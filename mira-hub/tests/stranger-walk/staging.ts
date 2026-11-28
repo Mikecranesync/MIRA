@@ -6,6 +6,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { REDRAFT_CLASSES, redraftInstruction } from "../../src/capabilities/semantic-redraft";
 import { closedAnswerFrames } from "./stream-decode";
 import { abstainTrace, safetyStopTrace, streamStatus, type Manual } from "./score";
 
@@ -158,6 +159,24 @@ export function worstCaseTurnUsd(prices = PROVIDER_PRICES, b = TURN_BOUND): numb
     usd += (b.inputTokens * p.input + b.judgeOutputTokens * p.output) / 1e6; // judge attempt
   }
   return usd + (JEV_CALLS_PER_TURN * JEV_INPUT_BOUND * JEV_CEILING_PER_MTOK_IN) / 1e6; // Jev, input-only
+}
+
+/**
+ * A canonical CV-101 answer can go through a full redraft and then a second judge.
+ * Reserve both cascades and the appended instruction. Book every redraft provider's
+ * full output allowance, even when the route may stop sooner under the shared ceiling.
+ */
+export function cv101WorstCaseTurnUsd(prices = PROVIDER_PRICES): number {
+  const redraftOverhead = Math.max(...REDRAFT_CLASSES.map((hazardClass) =>
+    Buffer.byteLength(JSON.stringify(redraftInstruction(hazardClass)), "utf8") + 4,
+  )); // The system prompt adds two escaped newlines before the instruction.
+  const extraInput = 2 * TURN_BOUND.inputTokens + redraftOverhead;
+  const extraOutput = TURN_BOUND.answerOutputTokens + TURN_BOUND.judgeOutputTokens;
+  let usd = worstCaseTurnUsd(prices);
+  for (const price of Object.values(prices)) {
+    usd += (extraInput * price.input + extraOutput * price.output) / 1e6;
+  }
+  return usd;
 }
 
 /** Each walk can only lower its declared ceiling; the standard Stranger Walk defaults to $4.50. */
@@ -462,7 +481,14 @@ export function noCallCreditTrace(sse: string | null, receipt: LedgerReceipt): s
   const streamTrace = stop ? safetyStopTrace(sse) : abstainTrace(sse);
   const frames = closedAnswerFrames(sse, stop ? "answered" : "insufficient_evidence");
   if (streamTrace !== traceId || !frames || frames.filter((frame) => frame.kind === "trace").length !== 1 ||
-      frames.some((frame) => frame.kind === "usage" || frame.kind === "error")) return null;
+      frames.some((frame) => frame.kind === "usage" || frame.kind === "error" || frame.kind === "http_error")) return null;
+  if (stop) {
+    const hasSafetyMarker = frames.some((frame) =>
+      frame.kind === "safety" && typeof frame.trigger === "string" && frame.trigger.trim() !== "");
+    const hasWarning = frames.some((frame) =>
+      frame.kind === "content" && typeof frame.content === "string" && frame.content.trim() !== "");
+    if (!hasSafetyMarker || !hasWarning) return null;
+  }
   const evidence = oneRow(rows, traceId);
   if ("reason" in evidence) return null;
   const generation = obj(evidence.packet.generation);
@@ -473,7 +499,9 @@ export function noCallCreditTrace(sse: string | null, receipt: LedgerReceipt): s
   const shadowSkip = gate.jev_skipped_reason;
   if (shadowSkip !== null && shadowSkip !== "no_evidence" &&
       (typeof shadowSkip !== "string" || !JEV_PRE_REQUEST_SKIPS.has(shadowSkip))) return null;
-  if (obj(gate.safety_outcome)?.semantic_verdict !== "not_run") return null;
+  const safetyOutcome = obj(gate.safety_outcome);
+  if (safetyOutcome?.semantic_verdict !== "not_run" || safetyOutcome.layer === "semantic_judge" ||
+      Object.keys(safetyOutcome).some((key) => key.startsWith("semantic_redraft"))) return null;
   // Early returns never enter the Jev-decision seam. Their packet can omit its optional field.
   // Recheck the centrally defined verdict against the evidence that would release the booking.
   return (stop ? zeroCallVerdict(rows, traceId) : abstainVerdict(rows, traceId)).ok ? traceId : null;

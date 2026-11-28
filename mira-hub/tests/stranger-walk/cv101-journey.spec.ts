@@ -23,7 +23,7 @@ import { extractTurn, UI } from "../fidelity/surfaces";
 import { cardsOf, viewerTargetOf } from "./extract";
 import { githubToken } from "./required-fixes";
 import { reserveWalkSpend, settleWalkSpend } from "./spend-ledger";
-import { assertOpenRouterCeiling, BudgetMeter, budgetUsdFromEnv, identity, ledgerVerdictFor, pricesFromEnv, releaseOwnPilotHold, runtimeDrift, runtimeOf, stagingBase, teardownTenant, worstCaseTurnUsd, type RuntimeIdentity } from "./staging";
+import { assertOpenRouterCeiling, BudgetMeter, budgetUsdFromEnv, identity, ledgerVerdictFor, pricesFromEnv, releaseOwnPilotHold, runtimeDrift, runtimeOf, stagingBase, teardownTenant, cv101WorstCaseTurnUsd, type RuntimeIdentity } from "./staging";
 import { decodeChatBody } from "./stream-decode";
 import { admitPaidTurn, reconcilePaidTurn, recoverSetupTenant, requireDeployedPricing, settlementOf } from "./journey-guard";
 import { judgeCautionPointer, persistedRowIdOf, readableTexts, savedRowFor, servedTurnOf, type RenderedPart, type RenderedTurn, type ServedCitation } from "./journey-judges";
@@ -390,7 +390,7 @@ test("cv101 journey", async () => {
   // Each refusal throws here, before an account, a reservation or a paid turn exists.
   const prices = PAID ? pricesFromEnv() : undefined;
   let pricingHash = "";
-  const meter = new BudgetMeter(runBudgetUsd, worstCaseTurnUsd(prices));
+  const meter = new BudgetMeter(runBudgetUsd, cv101WorstCaseTurnUsd(prices));
   if (PAID) {
     pricingHash = requireDeployedPricing(start.inferenceFingerprint, prices!);
     await assertOpenRouterCeiling();
@@ -813,7 +813,7 @@ test("cv101 journey", async () => {
     // teardown, so a hung browser call must never keep the spend settle or the tenant teardown from running.
     const end = await bounded("identity", 20_000, () => identity(base));
     const drift = end ? runtimeDrift(runtimeOf(start), runtimeOf(end)) : "end identity unreadable";
-    writeFileSync(path.join(OUT, "run-end.json"), JSON.stringify({ endedAt: new Date().toISOString(), drift, booked: meter.booked, peakBooked: meter.peakBooked, noCallCredits: meter.noCallCredits, turns: meter.turns, ids }, null, 1));
+    writeFileSync(path.join(OUT, "run-end.json"), JSON.stringify({ endedAt: new Date().toISOString(), drift, bookedPerTurnUsd: meter.perTurn, booked: meter.booked, peakBooked: meter.peakBooked, noCallCredits: meter.noCallCredits, turns: meter.turns, ids }, null, 1));
     persist();
     const receipt = receiptOf({ build: start.gitSha, target: TARGET, paid: PAID, runId: RUN_ID }, steps, STEP_IDS);
     overall = receipt.overall;

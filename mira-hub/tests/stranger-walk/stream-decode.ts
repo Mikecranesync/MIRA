@@ -38,7 +38,9 @@ export function repairMisdecodedStream(misdecoded: string): string {
   return Buffer.from(bytes).toString("utf8");
 }
 
-/** Require the Hub's single-data-line SSE frames, terminal status, and delimited [DONE]. */
+const ABSTAIN_TRAILERS = new Set(["identity_proposal", "manual_search_status", "followups", "component"]);
+
+/** Require the Hub's single-data-line SSE frames, one answer status, and delimited [DONE]. */
 export function closedAnswerFrames(sse: string | null, status: string): Record<string, unknown>[] | null {
   const events = (sse ?? "").split(/\r?\n\r?\n/);
   if (events.pop() !== "" || events.pop() !== "data: [DONE]") return null;
@@ -50,7 +52,11 @@ export function closedAnswerFrames(sse: string | null, status: string): Record<s
     if (!frame || typeof frame.kind !== "string") return null;
     frames.push(frame);
   }
-  const terminal = frames.at(-1);
-  return terminal?.kind === "status" && terminal.status === status &&
-    frames.filter((frame) => frame.kind === "status").length === 1 ? frames : null;
+  const statusIndex = frames.findIndex((frame) => frame.kind === "status");
+  if (statusIndex < 0 || frames[statusIndex].status !== status) return null;
+  const trailers = frames.slice(statusIndex + 1);
+  if (status === "insufficient_evidence") {
+    return trailers.every((frame) => ABSTAIN_TRAILERS.has(String(frame.kind))) ? frames : null;
+  }
+  return trailers.length === 0 ? frames : null;
 }

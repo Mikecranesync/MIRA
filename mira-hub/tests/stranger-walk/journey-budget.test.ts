@@ -64,6 +64,24 @@ describe("CV-101 journey budget", () => {
     expect(reserveWalkSpend).not.toHaveBeenCalled();
   });
 
+  it("books both answers and both judges on the real journey entry point", async () => {
+    const { worstCaseTurnUsd, BudgetMeter } = await import("./staging");
+    await expect(runJourney("0.50")).rejects.toThrow(/unit test stop/);
+    const receipt = JSON.parse(readFileSync(path.join(out, "run-end.json"), "utf8"));
+    const room = 0.11;
+    expect(new BudgetMeter(room, worstCaseTurnUsd()).canAfford()).toBe(true);
+    expect(receipt.bookedPerTurnUsd).toBeGreaterThan(room);
+    const meter = new BudgetMeter(room, receipt.bookedPerTurnUsd);
+    const { admitPaidTurn } = await import("./journey-guard");
+    const runtime = { gitSha: "build", builtAt: "time", deploymentGeneration: "gen", fingerprintHash: "fp" };
+    const send = vi.fn();
+    expect(() => {
+      admitPaidTurn(meter, runtime, runtime, "redraft-eligible");
+      send();
+    }).toThrow(/budget stop/);
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it.each(["1.01", "2", "5", "abc", "-0.01", "Infinity"])("rejects %s before preflight or paid work", async (raw) => {
     await expect(runJourney(raw)).rejects.toThrow(/outside the \$0–\$1 budget/);
     expect(test).toHaveBeenCalledOnce();

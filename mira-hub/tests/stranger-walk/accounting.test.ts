@@ -25,7 +25,7 @@ import { exitOk, receiptOf, verdictAfterStepError, type Step } from "./journey-r
 import fx from "./fixtures-accounting.json";
 import { abstainTrace, classify, scoreAll, scorecard, safetyStopTrace, type Corpus, type Observation } from "./score";
 import {
-  BUDGET, BudgetMeter, checkFingerprint, ledgerRowsFor, ledgerVerdictFor, JEV_CALLS_PER_TURN, JEV_CEILING_PER_MTOK_IN, JEV_INPUT_BOUND, pricesFromEnv,
+  BUDGET, BudgetMeter, checkFingerprint, cv101WorstCaseTurnUsd, ledgerRowsFor, ledgerVerdictFor, JEV_CALLS_PER_TURN, JEV_CEILING_PER_MTOK_IN, JEV_INPUT_BOUND, pricesFromEnv,
   PROVIDER_PRICES, runtimeDrift, servedVerdict, TURN_BOUND, worstCaseTurnUsd, zeroCallVerdict, abstainVerdict, type LedgerRow,
 } from "./staging";
 
@@ -561,8 +561,13 @@ describe("CV-101 paid admission and strict no-call credit", () => {
   const ids = ["S5", "S5b", "S6", "S7", "S8", "S12", "S9", "S17"];
   const originalTrace = JSON.parse(SERVED_SSE.split("\n").find((line) => line.includes('"kind":"trace"'))!.slice(6)).traceId as string;
 
-  it.each([[0, 6], [1, 7], [2, 8]])("with %i valid no-call receipts, dispatches %i turns within $0.50", async (credits, sent) => {
-    const meter = new BudgetMeter(0.5);
+  it.each([
+    { lane: "single-pass control", credits: 0, sent: 6, perTurn: worstCaseTurnUsd() },
+    { lane: "single-pass control", credits: 1, sent: 7, perTurn: worstCaseTurnUsd() },
+    { lane: "single-pass control", credits: 2, sent: 8, perTurn: worstCaseTurnUsd() },
+    { lane: "full redraft bound", credits: 2, sent: 5, perTurn: cv101WorstCaseTurnUsd() },
+  ])("$lane with $credits valid no-call receipts dispatches $sent turns within $0.50", async ({ credits, sent, perTurn }) => {
+    const meter = new BudgetMeter(0.5, perTurn);
     const steps: Step[] = [];
     for (const [index, id] of ids.entries()) {
       const step: Step = { id, verdict: "NOT TESTED", expected: "", actual: "", trace: [], shots: [], at: "" };
@@ -586,14 +591,16 @@ describe("CV-101 paid admission and strict no-call credit", () => {
     }
     expect(meter.unboundedReason).toBeNull();
     expect(meter.turns).toBe(sent);
-    expect(meter.booked).toBeCloseTo(0.461088, 8);
-    expect(meter.peakBooked).toBeCloseTo(0.461088, 8);
+    expect(meter.booked).toBeCloseTo((sent - credits) * perTurn, 8);
+    expect(meter.peakBooked).toBeCloseTo(meter.booked, 8);
+    expect(meter.peakBooked).toBeLessThanOrEqual(0.5);
     expect(meter.noCallCredits).toEqual([TRACE, ABSTAIN_TRACE].slice(0, credits));
     expect(steps.filter((step) => step.verdict === "BLOCKED").map((step) => step.id)).toEqual(ids.slice(sent));
     const receipt = receiptOf({ build: "build", target: "tablet", paid: true, runId: "proof" }, steps, ids);
-    expect(receipt.overall).toBe(credits === 2 ? "PASS" : "INCOMPLETE");
-    expect(exitOk(receipt.overall, true)).toBe(credits === 2);
-    if (credits === 2) expect(settlementOf(meter, 0.5).settle).toBe(false);
+    const completed = sent === ids.length;
+    expect(receipt.overall).toBe(completed ? "PASS" : "INCOMPLETE");
+    expect(exitOk(receipt.overall, true)).toBe(completed);
+    if (completed) expect(settlementOf(meter, 0.5).settle).toBe(false);
   });
 
   it.each([
@@ -608,6 +615,7 @@ describe("CV-101 paid admission and strict no-call credit", () => {
     ["sufficiency timeout", STOP_SSE, [stopRow({}, { answer_gate: { ...stopRow().evidence_packet!.answer_gate as object, jev_skipped_reason: "timeout" } })]],
     ["safety judge ran", STOP_SSE, [stopRow({}, { answer_gate: { ...stopRow().evidence_packet!.answer_gate as object, safety_outcome: { semantic_verdict: "safe" } } })]],
     ["missing SSE event delimiters", STOP_SSE.replaceAll("\n\n", "\n"), [stopRow()]],
+    ["warning content missing", STOP_SSE.split("\n\n").filter((event) => !event.includes('"kind":"content"')).join("\n\n"), [stopRow()]],
     ["content after terminal status", STOP_SSE.replace("data: [DONE]", 'data: {"kind":"content","content":"late"}\n\ndata: [DONE]'), [stopRow()]],
     ["incomplete stream", STOP_SSE.replace("data: [DONE]", ""), [stopRow()]],
     ["extra trace", STOP_SSE.replace("data: [DONE]", `data: {"kind":"trace","traceId":"${"f".repeat(32)}"}\n\ndata: [DONE]`), [stopRow()]],
@@ -626,6 +634,35 @@ describe("CV-101 paid admission and strict no-call credit", () => {
     skipped_reason: "disabled", signals: {}, failure_class: null, failure_class_confidence: null,
     failure_class_probabilities: null, latency_ms: null, input_tokens: null, model: null,
   };
+
+  it.each([
+    { kind: "identity_proposal", manufacturer: "Rockwell", model: "Micro820" },
+    { kind: "manual_search_status", manufacturer: "Rockwell", model: "Micro820", running: true },
+    { kind: "followups", suggestions: ["Use its manuals"] },
+    { kind: "component", componentId: null, actions: [] },
+  ])("credits a closed abstain with $kind after status", async (frame) => {
+    const sse = ABSTAIN_SSE.replace("data: [DONE]", `data: ${JSON.stringify(frame)}\n\ndata: [DONE]`);
+    const meter = new BudgetMeter(0.5);
+    admitPaidTurn(meter, runtime, runtime, "S6");
+    reconcilePaidTurn(meter, "S6", sse, await ledgerVerdictFor(tenant, sse, async () => [abstainRow()]));
+    expect(meter.booked).toBe(0);
+    expect(() => admitPaidTurn(meter, runtime, runtime, "S7")).not.toThrow();
+  });
+
+  it.each([[STOP_SSE, stopRow], [ABSTAIN_SSE, abstainRow]] as const)(
+    "keeps the reservation when a zero-call row reports a redraft", async (sse, makeRow) => {
+      const row = makeRow();
+      const answerGate = row.evidence_packet!.answer_gate as Record<string, unknown>;
+      answerGate.safety_outcome = { semantic_verdict: "not_run", semantic_redraft: "stopped_check" };
+      const meter = new BudgetMeter(0.5);
+      admitPaidTurn(meter, runtime, runtime, "no-call");
+      reconcilePaidTurn(meter, "no-call", sse, await ledgerVerdictFor(tenant, sse, async () => [row]));
+      expect(meter.booked).toBe(meter.perTurn);
+      expect(settlementOf(meter, 0.5).settle).toBe(false);
+      expect(() => admitPaidTurn(meter, runtime, runtime, "next")).toThrow(/budget stop/);
+    },
+  );
+
   it.each([[STOP_SSE, stopRow], [ABSTAIN_SSE, abstainRow]] as const)(
     "credits an empty skip record and rejects its contradictory evaluator results", async (sse, makeRow) => {
       for (const [decision, credit] of [
