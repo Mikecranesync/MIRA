@@ -26,6 +26,7 @@
  * fail-open at the caller: on any error the turn keeps exactly the retrieved chunks.
  */
 import type { PoolClient } from "pg";
+import { lineBreaks } from "@/capabilities/context-selection";
 import { exactModelKey } from "@/capabilities/table-rows";
 import { approvalGateEnabled, approvedSourceFilterSql, PAGE_LABEL_SQL, tableExclusionFor, type ManualChunk } from "@/lib/manual-rag";
 
@@ -216,7 +217,14 @@ export async function retrieveReferencedPageChunks(
 
   const templates = new Map<string, ManualChunk>();
   for (const c of retrieved) if (c.docId && c.sourceUrl && !templates.has(`${c.docId}\u0000${c.sourceUrl}`)) templates.set(`${c.docId}\u0000${c.sourceUrl}`, c);
-  const seen = new Set((opts.existing ?? retrieved).map((c) => identity(c.docId, c.sourceUrl, c.sourcePage, c.content)));
+  // Passage identity -> line breaks of the copy already held. A copy is a duplicate unless it keeps MORE row
+  // structure than the held one: a line-broken copy of a passage retrieval holds flattened is added, and
+  // the prompt then shows only that copy (modelVisibleChunks; native review 2 F1, the "see page N" path).
+  const seen = new Map<string, number>();
+  for (const c of opts.existing ?? retrieved) {
+    const k = identity(c.docId, c.sourceUrl, c.sourcePage, c.content);
+    seen.set(k, Math.max(seen.get(k) ?? -1, lineBreaks(c.content)));
+  }
   const out: ManualChunk[] = [];
   for (const r of read.rows as Array<Record<string, unknown>>) {
     const docId = String(r.doc_id);
@@ -230,8 +238,9 @@ export async function retrieveReferencedPageChunks(
     const content = String(r.content ?? "");
     const page = Number(r.pg);
     const key = identity(docId, sourceUrl, page, content);
-    if (seen.has(key)) continue;
-    seen.add(key);
+    const held = seen.get(key);
+    if (held !== undefined && held >= lineBreaks(content)) continue;
+    seen.set(key, lineBreaks(content));
     const label = typeof r.page_label === "string" && r.page_label.trim() ? r.page_label.trim() : null;
     out.push({
       ...tpl,

@@ -377,7 +377,8 @@ export function modelVisibleContent(content: string, question: string | undefine
 
 type DedupeChunk = { content: string; sourceUrl: string; sourcePage: number | null; docId?: string | null };
 
-const lineBreaks = (text: string): number => (text.trim().match(/\n/g) ?? []).length;
+/** Line breaks inside a passage (edges ignored): how much row structure a copy of it still has. */
+export const lineBreaks = (text: string): number => (text.trim().match(/\n/g) ?? []).length;
 
 /**
  * The retrieved passages the model is actually shown, in order (#6030 F1, native review 2).

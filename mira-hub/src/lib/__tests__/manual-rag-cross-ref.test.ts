@@ -154,6 +154,33 @@ describe("retrieveReferencedPageChunks — the read", () => {
     expect(out.map((c) => c.content)).toEqual(["Output range: 4 mV.", "Output range: 4 MV."]);
   });
 
+  // The F1 sibling (native review 2 F1, the "see page N" path): retrieval already holds a copy of the
+  // referenced page flattened onto one line; the page read returns the same passage with its line
+  // breaks. That copy is the one row selection needs, so it is added, and the prompt then shows it once.
+  describe("a line-broken copy of a passage retrieval already holds flattened", () => {
+    const hdr = "| Model | Parameter | Meaning |\n|---|---|---|";
+    const filler = Array.from({ length: 95 }, (_, i) => `| GS10 | A${100 + i} | synthetic unrelated filler ${i} |`);
+    const target = "| All variants | P06.53 | This is the complete requested synthetic definition |";
+    const structured = ["# GS10 parameters", hdr, ...filler, target].join("\n");
+    const flat = structured.replace(/\s+/g, " ");
+
+    it("is added from the referenced page, and the model sees the requested row once", async () => {
+      const flatHeld = doc(flat, 47, A, "a.pdf", "45");
+      const { client } = clientFor([resolveRow("45", 47)], [row(structured)]);
+      const added = await retrieveReferencedPageChunks(client, T, [referrer, flatHeld], { docIds: [A] });
+      expect(added.map((c) => c.content)).toEqual([structured]);
+      const ctx = buildGroundedContext([referrer, flatHeld, ...added], "What does P06.53 mean?");
+      expect(ctx).toContain(target);
+      expect(ctx.match(/^\[2\] /gm)).toHaveLength(1); // one copy of the page-47 passage, not both
+    });
+
+    it("control: a flattened copy is not added when retrieval already holds the line-broken one", async () => {
+      const structuredHeld = doc(structured, 47, A, "a.pdf", "45");
+      const { client } = clientFor([resolveRow("45", 47)], [row(flat)]);
+      expect(await retrieveReferencedPageChunks(client, T, [referrer, structuredHeld], { docIds: [A] })).toEqual([]);
+    });
+  });
+
   it("added pages share ONE citation chip with their page and the formatter adds nothing of its own", async () => {
     const { client } = clientFor([resolveRow("45", 47)], [row("Step A."), row("Step B.")]);
     const added = await retrieveReferencedPageChunks(client, T, [referrer], { docIds: [A] });
