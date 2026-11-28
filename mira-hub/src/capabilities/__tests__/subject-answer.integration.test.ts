@@ -4,12 +4,15 @@
 // mock can prove). Then the whole read: the saved answer decides what the notebook read shows.
 //
 // From mira-hub/ (throwaway database only), with the same setup as
-// confirmed-numbers.integration.test.ts (it needs migration 118 for the saved numbers):
+// confirmed-numbers.integration.test.ts (it needs migration 118 for the saved numbers), plus
+// 119_notebook_identity_revision.sql added to MIRA_INTEGRATION_EXTRA_MIGRATIONS (#6177):
 //   export TEST_DATABASE_URL=postgres://postgres:testpw@127.0.0.1:55685/mira_test MIRA_TEST_DB_CONFIRM=DISPOSABLE
 //   npx vitest run --config vitest.integration.config.ts src/capabilities/__tests__/subject-answer.integration.test.ts
 // Not wired into CI (same status as the other notebook integration tests).
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import pg from "pg";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { NextRequest } from "next/server";
 
 // R1/R2 F6: this suite deletes and writes rows, so it opens only a database the shared disposable
@@ -53,7 +56,19 @@ const READY = { manufacturer: "Siemens", model: "TP700", running: false, message
 const CONFIRMED_AT = "2026-11-27T00:00:00.000Z";
 const entry = (over: Record<string, string> = {}) => ({ number: N, code: N.replace(/-/g, ""), manufacturer: "Siemens", model: "TP700", confirmedAt: CONFIRMED_AT, ...over });
 /** The key of the fixture's identity and confirmation (R2 F9). */
-const KEY = subjectKey({ manufacturer: "Siemens", model: "TP700", catalogNumber: "" }, [entry()]);
+const KEY = subjectKey({ manufacturer: "Siemens", model: "TP700", catalogNumber: "", identityRevision: 0 }, [entry()]);
+/** #6177: the saved identity version (migration 119). */
+const MIGRATION_119 = join(__dirname, "../../../db/migrations/119_notebook_identity_revision.sql");
+const revision = async () =>
+  (await testPool.query<{ r: number }>(`SELECT identity_revision AS r FROM equipment_notebooks WHERE id = $1::uuid`, [NB])).rows[0]!.r;
+const setColumns = (assignments: string) => testPool.query(`UPDATE equipment_notebooks SET ${assignments} WHERE id = $1::uuid`, [NB]);
+const readNotebook = async (extra: Record<string, string>) =>
+  (await GET(
+    { nextUrl: { searchParams: new URLSearchParams({ threadId: THREAD, ...extra }) } } as unknown as NextRequest,
+    { params: Promise.resolve({ id: NB }) },
+  )).json();
+const answerTurn = (value: string, key = KEY) =>
+  POST({ json: async () => ({ answer: value, subjectKey: key }) } as unknown as NextRequest, { params: Promise.resolve({ id: NB, turnId: TURN }) });
 
 const save = (over: Partial<Parameters<typeof recordSubjectAnswer>[0]> = {}) =>
   recordSubjectAnswer({ tenantId: TENANT, notebookId: NB, turnId: TURN, ownerUserId: OWNER, answer: "this_machine", subjectKey: KEY, ...over });
@@ -229,6 +244,66 @@ d("recordSubjectAnswer + the notebook read (real Postgres, #6146)", () => {
     expect(latestSubjectAnswer(await evidence(), KEY)).toBe("this_machine");
   });
 
+  // #6177 (F9 of #6166): an identity change that is later undone leaves the notebook looking as it
+  // did, so the key needs the notebook's saved identity version (migration 119) to tell them apart.
+  it("migration 119: the identity version goes up once per real change to the maker, model or catalog number, and on nothing else", async () => {
+    expect(await revision()).toBe(0); // a new notebook starts at 0
+    await setColumns(`display_name = 'renamed', serial_number = 'S1', identity_status = 'candidate', confirmed_numbers = '[]'::jsonb, last_opened_at = now()`);
+    expect(await revision()).toBe(0);
+    await setColumns(`manufacturer = 'Siemens', model = 'TP700', catalog_number = ''`); // the same values written again
+    expect(await revision()).toBe(0);
+    await setColumns(`catalog_number = NULL`); // missing and empty are the same to the key
+    expect(await revision()).toBe(0);
+    await setColumns(`catalog_number = '6AV2124-0GC01-0AX0'`);
+    expect(await revision()).toBe(1);
+    await setColumns(`catalog_number = ''`);
+    expect(await revision()).toBe(2);
+    await setColumns(`manufacturer = 'Siemens AG'`);
+    expect(await revision()).toBe(3);
+    await setColumns(`manufacturer = 'Siemens', model = 'TP900'`); // one write, one step
+    expect(await revision()).toBe(4);
+    await setColumns(`identity_revision = 0`); // the count belongs to the trigger; a direct write cannot reset it
+    expect(await revision()).toBe(4);
+  });
+
+  it("after the catalog number is set and then cleared, an answer from the card shown before is refused and nothing is saved", async () => {
+    expect(await updateNotebook(TENANT, NB, { catalogNumber: N })).toBe(true);
+    expect(await updateNotebook(TENANT, NB, { catalogNumber: "" })).toBe(true);
+    const nb = (await testPool.query(`SELECT catalog_number, confirmed_numbers, identity_status FROM equipment_notebooks WHERE id = $1::uuid`, [NB])).rows[0];
+    expect(nb).toEqual({ catalog_number: "", confirmed_numbers: [entry()], identity_status: "user_confirmed" }); // precondition: it looks as before
+    expect(await save()).toBe("changed");
+    expect(await evidence()).toEqual([CITATION]);
+  });
+
+  it.each([
+    ["the name edited", { displayName: "renamed bench" }],
+    ["the same catalog number written again", { catalogNumber: "" }],
+  ])("control: after %s, the card shown before still saves", async (_label, patch) => {
+    expect(await updateNotebook(TENANT, NB, patch)).toBe(true);
+    expect(await save()).toBe("saved");
+  });
+
+  it("end to end (#6177): after the catalog number is set and cleared, the question is asked again and the card shown before is refused", async () => {
+    expect((await readNotebook({ canAskSubject: "1" })).subjectQuestion?.subjectKey).toBe(KEY);
+    expect((await answerTurn("this_machine")).status).toBe(200);
+    expect((await readNotebook({ canAskSubject: "1" })).manualSearch).toEqual(READY); // precondition: the answer counted
+    expect(await updateNotebook(TENANT, NB, { catalogNumber: N })).toBe(true);
+    expect(await updateNotebook(TENANT, NB, { catalogNumber: "" })).toBe(true);
+    const again = await readNotebook({ canAskSubject: "1" });
+    expect(again.manualSearch).toBeNull();
+    expect(again.manualSearchScope).toBe("other_model");
+    const newKey: string = again.subjectQuestion?.subjectKey;
+    expect(again.subjectQuestion).toEqual({ turnId: TURN, manufacturer: "Siemens", model: "TP700", subjectKey: newKey });
+    expect(newKey).toMatch(/^[0-9a-f]{64}$/);
+    expect(newKey).not.toBe(KEY);
+    const stale = await answerTurn("this_machine");
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toEqual({ error: "question_changed" });
+    expect((await answerTurn("this_machine", newKey)).status).toBe(200);
+    expect((await readNotebook({ canAskSubject: "1" })).manualSearch).toEqual(READY);
+    expect((await readNotebook({})).manualSearch).toEqual(READY); // an old client: main's result throughout
+  });
+
   it("end to end: asked, answered through the route, then shown; an old client never changes", async () => {
     const read = async (extra: Record<string, string>) =>
       (await GET(
@@ -276,5 +351,21 @@ d("recordSubjectAnswer + the notebook read (real Postgres, #6146)", () => {
     const oldAfter = await read({});
     expect(oldAfter.manualSearch).toEqual(READY);
     expect(oldAfter.turns[0].evidence).toEqual([CITATION]);
+  });
+
+  // Last on purpose: it applies migration 119 again, which would restore a trigger a mutation run
+  // removed and hide it from the walks above.
+  it("migration 119 applies again without changing anything", async () => {
+    await setColumns(`catalog_number = 'X1'`);
+    const sql = readFileSync(MIGRATION_119, "utf8");
+    await testPool.query(sql);
+    await testPool.query(sql);
+    expect(await revision()).toBe(1);
+    const triggers = await testPool.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM pg_trigger WHERE tgrelid = 'equipment_notebooks'::regclass AND tgname = 'equipment_notebooks_identity_revision'`,
+    );
+    expect(triggers.rows[0]!.n).toBe(1);
+    await setColumns(`catalog_number = 'X2'`);
+    expect(await revision()).toBe(2); // still one step per change
   });
 });

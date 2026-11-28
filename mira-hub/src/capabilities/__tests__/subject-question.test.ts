@@ -23,6 +23,12 @@ vi.mock("@/capabilities/confirmed-numbers", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/capabilities/confirmed-numbers")>()),
   readConfirmedNumbers,
 }));
+// #6177: the notebook's saved identity version, read only for a client that can be asked.
+const readIdentityRevision = vi.hoisted(() => vi.fn());
+vi.mock("@/capabilities/subject-question", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/capabilities/subject-question")>()),
+  readIdentityRevision,
+}));
 
 import { GET } from "@/app/api/equipment-notebooks/[id]/route";
 import { namesOtherMaker, latestSubjectAnswer, subjectKey, SUBJECT_ANSWER_KIND } from "@/capabilities/subject-question";
@@ -45,7 +51,7 @@ const READY = { manufacturer: "Siemens", model: "TP700", running: false, message
 const saved = (number: string) => ({ number, manufacturer: "Siemens", model: "TP700", confirmedAt: "2026-11-27T00:00:00.000Z" });
 const turn = (question: string, over: Record<string, unknown> = {}) => ({ id: "t", question, evidence: [] as unknown[], ownerUserId: "u_1", ...over });
 /** The key of the notebook's identity and confirmation in this fixture (R2 F9). */
-const SIEMENS_TP700 = { manufacturer: "Siemens", model: "TP700", catalogNumber: "" };
+const SIEMENS_TP700 = { manufacturer: "Siemens", model: "TP700", catalogNumber: "", identityRevision: 0 };
 const KEY = subjectKey(SIEMENS_TP700, [saved(N)]);
 const answered = (answer: string, key = KEY) => ({ kind: SUBJECT_ANSWER_KIND, answer, subjectKey: key, answeredAt: "2026-11-28T15:00:00.000Z" });
 
@@ -62,6 +68,7 @@ beforeEach(() => {
   vi.mocked(listTurns).mockResolvedValue([turn(TWO_MAKERS)] as never);
   currentManualSearchStatus.mockResolvedValue(READY);
   readConfirmedNumbers.mockResolvedValue([saved(N)]);
+  readIdentityRevision.mockResolvedValue(0);
 });
 
 describe("namesOtherMaker: does the question name a maker other than this machine's? (#6146)", () => {
@@ -361,7 +368,49 @@ describe("GET notebook detail: ask the technician (#6146)", () => {
     expect(subjectKey({ ...SIEMENS_TP700, catalogNumber: "6AV2124-0GC01-0AX0" }, [saved(N)])).not.toBe(base);
     expect(subjectKey(SIEMENS_TP700, [saved("6AV2124-0GC01-0AX1")])).not.toBe(base);
     expect(subjectKey(SIEMENS_TP700, [{ ...saved(N), confirmedAt: "2026-11-28T16:00:00.000Z" }])).not.toBe(base);
+    // #6177: and with the saved identity version.
+    expect(subjectKey({ ...SIEMENS_TP700, identityRevision: 2 }, [saved(N)])).not.toBe(base);
     expect(base).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  // #6177 (F9 of #6166): a catalog number set and then cleared leaves the identity looking as it
+  // did, but the notebook's saved identity version moved on, so an earlier answer no longer counts.
+  it("an answer given at an earlier identity version no longer counts: the question is asked again", async () => {
+    vi.mocked(listTurns).mockResolvedValue([turn(TWO_MAKERS, { evidence: [answered("this_machine")] })] as never);
+    readIdentityRevision.mockResolvedValue(2);
+    const current = subjectKey({ ...SIEMENS_TP700, identityRevision: 2 }, [saved(N)]);
+    expect(current).not.toBe(KEY); // precondition: the saved answer is for another version
+    const body = await (await GET(askingClient, params)).json();
+    expect(readIdentityRevision).toHaveBeenCalledWith(TENANT, NB);
+    expect(body.manualSearch).toBeNull();
+    expect(body.manualSearchScope).toBe("other_model");
+    expect(body.subjectQuestion).toEqual({ turnId: "t", manufacturer: "Siemens", model: "TP700", subjectKey: current });
+  });
+
+  it("control: at the same identity version the saved answer still counts", async () => {
+    vi.mocked(listTurns).mockResolvedValue([turn(TWO_MAKERS, { evidence: [answered("this_machine")] })] as never);
+    const body = await (await GET(askingClient, params)).json();
+    expect(readIdentityRevision).toHaveBeenCalledTimes(1); // precondition: the version was read
+    expect(body.manualSearch).toEqual(READY);
+    expect(body).not.toHaveProperty("subjectQuestion");
+  });
+
+  it("an old client's read never reads the identity version, and its result is main's", async () => {
+    readIdentityRevision.mockRejectedValue(new Error("column identity_revision does not exist"));
+    const body = await (await GET(oldClient, params)).json();
+    expect(readConfirmedNumbers).toHaveBeenCalledTimes(1); // precondition: the ticked-number case
+    expect(readIdentityRevision).not.toHaveBeenCalled();
+    expect(body.manualSearch).toEqual(READY);
+    expect(body).not.toHaveProperty("subjectQuestion");
+  });
+
+  it("a failed identity version read withholds the status and asks nothing", async () => {
+    readIdentityRevision.mockRejectedValue(new Error("column identity_revision does not exist"));
+    const body = await (await GET(askingClient, params)).json();
+    expect(readIdentityRevision).toHaveBeenCalledTimes(1); // precondition: the read was tried and failed
+    expect(body.manualSearch).toBeNull();
+    expect(body.manualSearchScope).toBe("other_model");
+    expect(body).not.toHaveProperty("subjectQuestion");
   });
 
   it("never asks on an ownerless legacy turn, which nobody can answer", async () => {

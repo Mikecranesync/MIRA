@@ -35,27 +35,57 @@ export const SUBJECT_KEY_RE = /^[0-9a-f]{64}$/;
 
 /**
  * #6146 R2 F9: the identity and confirmation a question was asked for: the notebook's maker, model
- * and catalog number as stored, and every confirmed number that counts for them, with when it was
- * confirmed. Saved with the answer, and checked when it is saved (under a lock on the notebook) and
- * when it is read.
+ * and catalog number as stored, its saved identity version (#6177), and every confirmed number that
+ * counts for them, with when it was confirmed. Saved with the answer, and checked when it is saved
+ * (under a lock on the notebook) and when it is read.
  *
  * What the real writers do to it: a corrected maker, model or catalog number changes it. Reopening
  * the identity (a hand-written status clears the numbers; a changed maker or model drops it to
  * candidate) and confirming it on the card again saves the number afresh with a new time, so the
  * key changes even when the identity is the same, and an earlier answer no longer counts. Submitting
  * the card again on an identity it already confirmed writes no number, so the key and the answer
- * stand. Because every confirmation gets a new time, going back to an earlier identity never brings
- * an old answer back.
+ * stand. #6177: an edit that is later undone (a catalog number set and then cleared, with no new
+ * confirmation) puts every stored value back, so the key also carries `identityRevision`, which
+ * migration 119's trigger moves on every real change to the maker, model or catalog number and
+ * never moves back. Going back to an earlier identity therefore never brings an old answer back.
  */
 export function subjectKey(
-  identity: { manufacturer: string | null | undefined; model: string | null | undefined; catalogNumber: string | null | undefined },
+  identity: {
+    manufacturer: string | null | undefined;
+    model: string | null | undefined;
+    catalogNumber: string | null | undefined;
+    identityRevision: number;
+  },
   entries: readonly ConfirmedNumberEntry[],
 ): string {
   const counted = entriesForIdentity(entries, identity)
     .map((e) => JSON.stringify([e.code ?? "", e.number, e.confirmedAt]))
     .sort();
-  const fields = [identity.manufacturer ?? "", identity.model ?? "", identity.catalogNumber ?? "", counted];
+  const fields = [identity.manufacturer ?? "", identity.model ?? "", identity.catalogNumber ?? "", identity.identityRevision, counted];
   return createHash("sha256").update(JSON.stringify(fields)).digest("hex");
+}
+
+/** #6177: the stored identity version as a count, or an error (never a guessed 0). */
+function identityRevisionOf(value: unknown): number {
+  const n = typeof value === "string" && /^\d+$/.test(value) ? Number(value) : value;
+  if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0) throw new Error("identity_revision is not a count");
+  return n;
+}
+
+/**
+ * #6177: the notebook's saved identity version (migration 119). Read only for a client that can be
+ * asked, so an old client's read never depends on the column. Throws when it cannot be read; the
+ * subject reader then withholds the status and asks nothing.
+ */
+export async function readIdentityRevision(tenantId: string, notebookId: string): Promise<number> {
+  const res = await withTenantContext(tenantId, (c) =>
+    c.query<{ identity_revision: unknown }>(
+      `SELECT identity_revision FROM equipment_notebooks WHERE tenant_id = $1::uuid AND id = $2::uuid`,
+      [tenantId, notebookId],
+    ),
+  );
+  if (!res.rows[0]) throw new Error("notebook not found");
+  return identityRevisionOf(res.rows[0].identity_revision);
 }
 
 /**
@@ -181,15 +211,26 @@ export async function recordSubjectAnswer(opts: {
   return withTenantContext(opts.tenantId, async (c): Promise<SubjectAnswerSave> => {
     // R2 F9: the notebook first, share-locked, so a confirmation or correction landing at the same
     // moment is waited for and then compared (the identity card locks the same row to write).
-    const notebook = await c.query<{ manufacturer: string | null; model: string | null; catalog_number: string | null; confirmed_numbers: unknown }>(
-      `SELECT manufacturer, model, catalog_number, confirmed_numbers FROM equipment_notebooks
+    const notebook = await c.query<{
+      manufacturer: string | null;
+      model: string | null;
+      catalog_number: string | null;
+      identity_revision: unknown;
+      confirmed_numbers: unknown;
+    }>(
+      `SELECT manufacturer, model, catalog_number, identity_revision, confirmed_numbers FROM equipment_notebooks
         WHERE tenant_id = $1::uuid AND id = $2::uuid FOR SHARE`,
       [opts.tenantId, opts.notebookId],
     );
     const nb = notebook.rows[0];
     if (!nb) return "not_found";
     const current = subjectKey(
-      { manufacturer: nb.manufacturer, model: nb.model, catalogNumber: nb.catalog_number },
+      {
+        manufacturer: nb.manufacturer,
+        model: nb.model,
+        catalogNumber: nb.catalog_number,
+        identityRevision: identityRevisionOf(nb.identity_revision),
+      },
       confirmedNumberEntries(nb.confirmed_numbers),
     );
     const key = [opts.turnId, opts.tenantId, opts.notebookId, opts.ownerUserId];
