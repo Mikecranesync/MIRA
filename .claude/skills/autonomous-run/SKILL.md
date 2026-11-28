@@ -12,7 +12,7 @@ The full theory of why long unsupervised LLM sessions degrade is in `wiki/refere
 
 ## Pre-flight — execute every check before the first real tool call
 
-A failed pre-flight is a STOP, not "proceed with caution". The 2026-04-25 run ignored its own setup; that's the failure mode this prevents. Run all seven, then ack the operator with the results before doing any work.
+A failed pre-flight is a STOP, not "proceed with caution". The 2026-04-25 run ignored its own setup; that's the failure mode this prevents. Run every check, then ack the operator with the results before doing any work.
 
 1. **Worktree isolation.** `git rev-parse --show-toplevel` — must not be `/Users/charlienode/MIRA` itself. Worktrees live under `.claude/worktrees/<name>`. If you're on the main checkout, refuse and ask the operator for the worktree path.
 
@@ -29,9 +29,11 @@ A failed pre-flight is a STOP, not "proceed with caution". The 2026-04-25 run ig
    - **The shared marker is not proof.** `/tmp/mira-claude-active.lock` is touched by every Claude session on the machine (SessionStart and `git-state-guard.sh`), so a fresh marker only shows that *some* session is active. Keep it for the cron activity check only; never use it to decide that this session's guards are on.
 
 4b. **Stop hook ran (after your FIRST turn ends).** The Stop command runs `stop-gate.sh` and then `.claude/hooks/stop.sh`, and `stop.sh` appends a timestamped entry to `docs/context/PROGRESS.local.md` in this checkout. Because the run works in its own worktree (step 1), only this session writes that file. At the start of the second turn, confirm it has an entry newer than the session start; if not, the Stop hook did not run for this session, so stop and write HANDOFF.
-   - **Known gap (#6185):** this entry proves `stop.sh` ran, not that `stop-gate.sh` passed. The entry has minute resolution and no session id, so a first Stop in the launch minute can look stale. Separately, `rm-guard.sh` allows the command if its Python helper crashes. Until #6185 adds per-guard receipts, treat these checks as strong evidence, not proof.
+   - **Make the first turn preflight-only.** Do no real work in turn 1, so the first Stop is a check of the hook, not of your work. If the first Stop falls in the same minute as launch and the entry looks no newer, that is inconclusive, not a failure: end one more preflight-only turn and check again.
 
 5. **No override env vars set, for any guard.** Each guard has its own off switch: `MIRA_ALLOW_PROD` (prod-guard), `MIRA_ALLOW_RM` (rm-guard), `MIRA_ALLOW_GIT_WEDGE` (git-state-guard) and `MIRA_SKIP_STOP_GATE` (stop-gate). Run `env | grep -E '^(MIRA_ALLOW_PROD|MIRA_ALLOW_RM|MIRA_ALLOW_GIT_WEDGE|MIRA_SKIP_STOP_GATE)='`; it must print nothing. If it prints anything, refuse, even if the value looks harmless: a human-supervised session may have left it set, and these overrides are for human-supervised use only.
+
+5b. **Unattended runs are ON HOLD until #6185 is closed.** These checks can prove that `prod-guard.sh` is live, but not that `rm-guard.sh`, `git-state-guard.sh` and `stop-gate.sh` actually work: `rm-guard.sh` lets a command through if its Python helper crashes, and the Stop gate leaves no record that it ran or passed for this session. Run `gh issue view 6185 --json state --jq .state`. If it is not `CLOSED` (or the command fails), **refuse the unattended run**: tell the operator that only a supervised session is allowed (a human present who reviews each push), and stop. Do not treat a passing preflight as permission while #6185 is open.
 
 6. **Coordination check (per the 90-day MVP plan).** Read `docs/plans/2026-04-19-mira-90-day-mvp.md` "Currently in-flight" section AND run the 3-command coordination check it specifies. Confirm no other parallel work targets the same files PLAN.md touches.
 
@@ -42,7 +44,7 @@ A failed pre-flight is a STOP, not "proceed with caution". The 2026-04-25 run ig
    - `subagent_dispatch_rules` — no parallel subagents on overlapping writes
    - `mira_overnight_scaffolding` — locations of the templates/hooks/wiki
 
-If all seven pass, ack with a single tight message: branch name, worktree path, the numbered scope items from PLAN.md, the explicit OUT-of-scope list. Then begin.
+If every check above passes (including 5b: #6185 closed), ack with a single tight message: branch name, worktree path, the numbered scope items from PLAN.md, the explicit OUT-of-scope list. Then begin.
 
 ## Operating procedure — every turn
 
