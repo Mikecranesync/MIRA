@@ -1313,8 +1313,9 @@ capabilities:
       time is bounded by the adapter's size limits (redraft 3,000 characters,
       identity 600, question 4,000; an input over one is recorded as
       error/budget and the rule is not run). Measured 2026-11-28 on one
-      development machine: a real staging redraft takes about 0.3 ms; the worst
-      constructed input at the limits took 98 ms (median 87 ms).
+      development machine: a real staging redraft takes about 0.3 ms; across 23
+      constructed worst-case inputs at the limits the slowest single call took
+      98 ms and the slowest median was 87 ms.
     # The Hub reads NOTEBOOK_REDRAFT_STEP_SUPPORT (TypeScript; only the exact
     # value "shadow" is on). feature_flag is omitted because
     # tools/capability_closure.py discovers flags in Python only.
@@ -1326,7 +1327,7 @@ capabilities:
       - "tools/qa/redraft_step_support_rate.py   # offline report over saved turn packets: of N served redrafts with a conclusive record, K would be stopped"
     environments:
       dev: unset
-      staging: "shadow by compose default (not observed)"   # docker-compose.staging-vps.yml forwards the flag with default "shadow", so the check turns ON in staging at the next staging deploy. Not observed on a deployed build. Doppler factorylm/stg was not read for this change; a non-empty value set there overrides the default.
+      staging: unset   # NOT observed, compose default is shadow: docker-compose.staging-vps.yml forwards the flag with default "shadow", so the check turns ON in staging at the next staging deploy. Not observed on a deployed build. Doppler factorylm/stg was not read for this change; a non-empty value set there overrides the default.
       production: unset                     # docker-compose.saas.yml forwards it with default "off"; owner switch
     state: deployed_disabled
     reason: >-
@@ -1372,7 +1373,9 @@ capabilities:
       fault's procedure. (2) The reader's test
       (tests/tools/test_redraft_step_support_rate.py) runs only in the Eval
       Offline job, which is outside CI Gate: it shows red on a pull request but
-      cannot fail the merge. (3) Rule-level findings of the 2026-11-28 review,
+      cannot fail the merge. The compose-default pin sits in the mira-hub-unit
+      suite, whose CI path filter lists no compose file: a pull request that
+      changes only a compose file skips it. (3) Rule-level findings of the 2026-11-28 review,
       not fixed here, to settle before any enforcement decision: four place
       words (inside, outside, beside, off) never end a name, so an ambiguous
       shortened name is served; a bracketed number of five or more digits
