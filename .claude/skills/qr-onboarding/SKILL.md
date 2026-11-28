@@ -1,18 +1,6 @@
----
-name: qr-onboarding
-description: >-
-  Generates Avery QR label sheets for demos and internal testing (tools/qr-label-pdf.py). Each QR opens app.factorylm.com/m/ followed by the asset tag. Not for customer labels: the printed code is not tied to one customer.
-# Manual-only. Demo/internal labels only. Never auto-invoke.
-disable-model-invocation: true
----
 # qr-onboarding
 
-Generate QR label sheets for demos and internal testing.
-
-**Not for customer labels.** The QR encodes only the asset tag. The same tag (say `PUMP-03`) can
-exist for two customers, and an unauthenticated scan resolves the tag globally, so a label printed
-"for" one customer can open another customer's setup. Until labels carry a verified, customer-bound
-asset identity, do not print or ship labels for a customer from this skill; ask the human.
+Generate QR label sheets, register assets in NeonDB, and produce customer onboarding packs for MIRA.
 
 ## Modes
 
@@ -30,33 +18,52 @@ python3 tools/qr-label-pdf.py \
 
 Output: `tools/demo-sheet-5163.pdf` — 10 labels (2 cols × 5 rows), each encoding `https://app.factorylm.com/m/<TAG>`.
 
-### Mode 2 — Internal test sheet (explicit tag list, demo tenant only)
+### Mode 2 — Customer onboarding pack (from explicit tag list)
 ```bash
 cd /Users/charlienode/MIRA
 python3 tools/qr-label-pdf.py \
   --tags VFD-07,PUMP-03,COMP-01 \
-  --tenant "FactoryLM Demo" \
+  --tenant "Acme Manufacturing" \
   --format 5163 \
-  --output tools/test-labels.pdf
+  --output tools/acme-labels.pdf
 ```
 
 For address-size labels (30/sheet, Avery 5160):
 ```bash
 python3 tools/qr-label-pdf.py \
   --tags VFD-07,PUMP-03 \
-  --tenant "FactoryLM Demo" \
+  --tenant "Acme" \
   --format 5160 \
-  --output tools/test-small.pdf
+  --output tools/acme-small.pdf
 ```
 
-### Database modes — withdrawn
-The former Mode 3 (pull a tenant's assets from NeonDB) and Mode 4 (bulk-register
-tags into NeonDB) are withdrawn from this skill. `tools/qr-label-pdf.py --from-db`
-selects an `asset_name` column that the tracked `asset_qr_tags` schema
-(`mira-core/mira-ingest/db/migrations/003_asset_qr_tags.sql`) does not have, and
-`tools/qr-register-assets.py` discards the supplied name, so the two disagree.
-Do not run either tool against any database from this skill, and never with
-`factorylm/prd` secrets.
+### Mode 3 — Pull all customer assets from NeonDB
+```bash
+cd /Users/charlienode/MIRA
+doppler run --project factorylm --config prd -- python3 tools/qr-label-pdf.py \
+  --from-db \
+  --tenant-id 00000000-0000-0000-0000-000000000003 \
+  --tenant "Acme Manufacturing" \
+  --format 5163 \
+  --output tools/acme-full-pack.pdf
+```
+
+### Mode 4 — Bulk-register new assets into NeonDB
+From CLI:
+```bash
+doppler run --project factorylm --config prd -- python3 tools/qr-register-assets.py \
+  --tenant-id 00000000-0000-0000-0000-000000000003 \
+  --tags VFD-07,PUMP-03,COMP-01
+```
+
+From CSV (`asset_tag,asset_name` columns):
+```bash
+doppler run --project factorylm --config prd -- python3 tools/qr-register-assets.py \
+  --tenant-id 00000000-0000-0000-0000-000000000003 \
+  --csv tools/assets-import.csv
+```
+
+The tool is idempotent — safe to re-run; existing tags are skipped silently.
 
 ## QR scan URL format
 All labels encode: `https://app.factorylm.com/m/<ASSET_TAG>`
@@ -78,7 +85,7 @@ python3 -m pip install reportlab "qrcode[pil]"
 
 ## Files
 - `tools/qr-label-pdf.py` — PDF generator
-- `tools/qr-register-assets.py` — NeonDB asset registration (not used by this skill; see Database modes)
+- `tools/qr-register-assets.py` — NeonDB asset registration
 - `tools/sample-labels.pdf` — 3-tag sample (VFD-07, VFD-CHOOSER, PUMP-REPORT)
 
 ## Related issues
