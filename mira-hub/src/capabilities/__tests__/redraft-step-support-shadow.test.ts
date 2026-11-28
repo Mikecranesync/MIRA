@@ -290,8 +290,10 @@ describe("never throws; an inconclusive run is `error`, not a verdict", () => {
     expect(r.attrs["mira.redraft_step_support_shadow.verdict"]).toBe("error");
   });
 
-  // MUTATION (red): as above (a `budget` gap read as would_stop). This one is the real rule's own budget stop.
-  it("the real rule on a redraft over its length cap: verdict error, reasons ['budget']", async () => {
+  // MUTATION (red): as above (a `budget` gap read as would_stop). No stand-in here: without the adapter's own
+  // size limits this is the real rule's length cap; with them the adapter answers before the rule is asked
+  // (the tests under "size limits" below pin which). Either way the record is error / budget.
+  it("a redraft over 100,000 characters (no stand-in rule): verdict error, reasons ['budget']", async () => {
     process.env[FLAG] = "shadow";
     const { shadowRedraftStepSupport } = await adapter();
     const long = `${"Torque the four manifold bolts to 38 Nm. ".repeat(2600)}[1]`;
@@ -355,7 +357,9 @@ describe("codes and counts only: no text of the redraft, the question, the ident
     for (const k of COUNT_KEYS) expect(typeof r.record[k]).toBe("number");
   });
 
-  // MUTATION (red): write to the input (normalise `input.identity` in place, sort or trim `input.chunks`).
+  // MUTATION (red): write to one of the input's own fields (e.g. lower-case `input.identity` in place).
+  // This row has ONE chunk, so a reorder or a trim of `input.chunks` is NOT seen here: the two
+  // three-chunk tests below see it.
   it("the input is not changed by the adapter", async () => {
     process.env[FLAG] = "shadow";
     const { shadowRedraftStepSupport } = await adapter();
@@ -363,5 +367,203 @@ describe("codes and counts only: no text of the redraft, the question, the ident
     const before = JSON.stringify(input);
     shadowRedraftStepSupport(input);
     expect(JSON.stringify(input)).toBe(before);
+  });
+
+  // The route hands the adapter its live chunk list and reads that list again afterwards (the evidence
+  // judge, the claim verifier, the evidence-frame label), so the adapter must leave it exactly as it was.
+  /** STOP_TWO's page as chunk [1], then two other fixture pages, with page numbers that are NOT in sorted order. */
+  const threeChunks = (): Input => {
+    const base = inputOf(STOP_TWO);
+    return {
+      ...base,
+      chunks: [
+        { content: base.chunks[0].content, sourceUrl: "doc", sourcePage: 7 },
+        { content: FIXTURE.pages[1], sourceUrl: "doc", sourcePage: 2 },
+        { content: FIXTURE.pages[2], sourceUrl: "doc-b", sourcePage: 5 },
+      ],
+    };
+  };
+  const deepFreeze = (input: Input): Input => {
+    for (const c of input.chunks) Object.freeze(c);
+    Object.freeze(input.chunks);
+    return Object.freeze(input);
+  };
+  function expectThreeChunksUntouched(input: Input, refs: Chunk[], before: string) {
+    expect(input.chunks).toHaveLength(3);
+    expect(input.chunks.map((c) => c.sourcePage)).toEqual([7, 2, 5]);
+    // The same three objects, in the same order, with the same content.
+    input.chunks.forEach((c, i) => expect(c).toBe(refs[i]));
+    expect(JSON.stringify(input)).toBe(before);
+  }
+
+  // MUTATION (red): reorder or trim the chunk list in place, behind a cast (the parameter is read-only):
+  //   (input.chunks as unknown as unknown[]).reverse();     (input.chunks as unknown as unknown[]).splice(1);
+  // On a frozen list either one throws inside the adapter, which then records `error`.
+  it("three chunks in non-sorted page order, deep-frozen: order, length and content unchanged, and the verdict is not `error`", async () => {
+    process.env[FLAG] = "shadow";
+    const { shadowRedraftStepSupport } = await adapter();
+    const input = deepFreeze(threeChunks());
+    // Preconditions: three different pages, not in page order, and really frozen all the way down.
+    expect(new Set(input.chunks.map((c) => c.content)).size).toBe(3);
+    expect(input.chunks.map((c) => c.sourcePage)).not.toEqual([...input.chunks.map((c) => c.sourcePage)].sort());
+    expect(Object.isFrozen(input) && Object.isFrozen(input.chunks) && input.chunks.every((c) => Object.isFrozen(c))).toBe(true);
+    const refs = [...input.chunks];
+    const before = JSON.stringify(input);
+
+    const r = expectClosedRecord(shadowRedraftStepSupport(input));
+    expect(ruleTap.calls).toHaveLength(1);
+    // A conclusive verdict: nothing in the adapter or the rule tried to write to the frozen input.
+    expect(["would_serve", "would_stop"]).toContain(r.record.verdict);
+    expect(r.record.reasons).not.toContain("error");
+    expect(r.record.reasons).not.toContain("budget");
+    expectThreeChunksUntouched(input, refs, before);
+    // Control: freezing is not what gives the verdict. The same input, not frozen, gives the same record.
+    expect(shadowRedraftStepSupport(threeChunks())).toEqual(r);
+  });
+
+  // MUTATION (red): as above. This is the list as the route hands it over (NOT frozen), so a reorder or a
+  // trim that a frozen list would have refused (or one wrapped in its own try/catch) is seen here.
+  it("three chunks in non-sorted page order, not frozen: order, length and content unchanged", async () => {
+    process.env[FLAG] = "shadow";
+    const { shadowRedraftStepSupport } = await adapter();
+    const input = threeChunks();
+    expect(Object.isFrozen(input.chunks)).toBe(false);
+    const refs = [...input.chunks];
+    const before = JSON.stringify(input);
+    const r = expectClosedRecord(shadowRedraftStepSupport(input));
+    expect(["would_serve", "would_stop"]).toContain(r.record.verdict);
+    expectThreeChunksUntouched(input, refs, before);
+  });
+});
+
+describe("size limits: an input over a limit is never handed to the rule (#6047 A1)", () => {
+  // The limits are written out here, not read from the adapter: a changed constant must not move these tests with it.
+  const LIMIT = { answer: 6000, identity: 600, question: 4000 } as const;
+  type Field = keyof typeof LIMIT;
+  const FIELDS = ["answer", "identity", "question"] as const;
+  /** A string of exactly `n` characters (`.length`, the unit the limits are in). */
+  const SEED = "Torque the four manifold bolts to 38 Nm [1]. ";
+  const sized = (n: number) => SEED.repeat(Math.ceil(n / SEED.length)).slice(0, n);
+  /** The served row with ONE field resized; the other two stay the fixture's own (far under their limits). */
+  const resized = (field: Field, n: number): Input => ({ ...inputOf(SERVE), [field]: sized(n) });
+  /** A stand-in rule that serves and writes counts: if the rule IS asked, the record says so. */
+  const servingRule = () => {
+    ruleTap.impl = (...a: unknown[]) => {
+      (a[4] as Counts).clauses_page = 2;
+      return [];
+    };
+  };
+  const BUDGET_RECORD = { rule: "r3", verdict: "error", reasons: ["budget"], ...ZERO };
+  const RULE_ASKED_RECORD = { rule: "r3", verdict: "would_serve", reasons: [], ...ZERO, clauses_page: 2 };
+
+  it("precondition: `sized` gives exact lengths, and the fixture row is far under all three limits", () => {
+    for (const n of [600, 601, 4000, 4001, 6000, 6001]) expect(sized(n)).toHaveLength(n);
+    const base = inputOf(SERVE);
+    for (const f of FIELDS) expect(base[f].length).toBeLessThan(LIMIT[f] / 2);
+  });
+
+  // MUTATION (red): change a limit's value, or stop exporting it by this name.
+  it("the three limits are exported by name: 6,000 (redraft), 600 (identity), 4,000 (question)", async () => {
+    const m = (await adapter()) as unknown as Record<string, unknown>;
+    expect(m.SHADOW_MAX_ANSWER_CHARS).toBe(6000);
+    expect(m.SHADOW_MAX_IDENTITY_CHARS).toBe(600);
+    expect(m.SHADOW_MAX_QUESTION_CHARS).toBe(4000);
+  });
+
+  // MUTATION (red): remove this field's check (each of the three removals fails its own row, and only that row).
+  it.each(FIELDS)("the %s one character over its limit: the rule is NOT called; the record is error / ['budget'] / zero counts", async (field) => {
+    process.env[FLAG] = "shadow";
+    const { shadowRedraftStepSupport } = await adapter();
+    servingRule();
+    const input = resized(field, LIMIT[field] + 1);
+    // Preconditions: this field is over by exactly one, and it is the only field over its limit.
+    expect(input[field]).toHaveLength(LIMIT[field] + 1);
+    for (const f of FIELDS) if (f !== field) expect(input[f].length).toBeLessThanOrEqual(LIMIT[f]);
+
+    const r = expectClosedRecord(shadowRedraftStepSupport(input));
+    expect(ruleTap.calls).toHaveLength(0);
+    expect(r.record).toEqual(BUDGET_RECORD);
+    expect(r.attrs).toEqual({ "mira.redraft_step_support_shadow.verdict": "error", "mira.redraft_step_support_shadow.rule": "r3" });
+  });
+
+  // Controls (the other direction). MUTATION (red): compare with `>=` instead of `>` (each fails its own row),
+  // or refuse every input.
+  it.each(FIELDS)("control: the %s exactly AT its limit: the rule IS called, once, and its verdict is recorded", async (field) => {
+    process.env[FLAG] = "shadow";
+    const { shadowRedraftStepSupport } = await adapter();
+    servingRule();
+    const input = resized(field, LIMIT[field]);
+    expect(input[field]).toHaveLength(LIMIT[field]);
+
+    const r = expectClosedRecord(shadowRedraftStepSupport(input));
+    expect(ruleTap.calls).toHaveLength(1);
+    // The rule was handed the full-length input, not a cut one.
+    const [answer, , question, identity] = ruleTap.calls[0] as RuleArgs;
+    expect({ answer, question, identity }).toEqual({ answer: input.answer, question: input.question, identity: input.identity });
+    expect(r.record).toEqual(RULE_ASKED_RECORD);
+  });
+
+  it("control: all three exactly at their limits at once: the rule is called once", async () => {
+    process.env[FLAG] = "shadow";
+    const { shadowRedraftStepSupport } = await adapter();
+    servingRule();
+    const input: Input = { ...inputOf(SERVE), answer: sized(LIMIT.answer), identity: sized(LIMIT.identity), question: sized(LIMIT.question) };
+    const r = expectClosedRecord(shadowRedraftStepSupport(input));
+    expect(ruleTap.calls).toHaveLength(1);
+    expect(r.record).toEqual(RULE_ASKED_RECORD);
+  });
+
+  // MUTATION (red): check the sizes before the flag (an oversized input then gets a record with the flag off).
+  it.each(FIELDS)("the flag unset, the %s over its limit: still null, and the rule is not called", async (field) => {
+    const { shadowRedraftStepSupport } = await adapter();
+    servingRule();
+    expect(shadowRedraftStepSupport(resized(field, LIMIT[field] + 1))).toBeNull();
+    expect(ruleTap.calls).toHaveLength(0);
+  });
+});
+
+describe("the adapter writes nothing to the console (#6047 C5)", () => {
+  const METHODS = ["log", "warn", "error", "info", "debug", "trace"] as const;
+  const spies: { name: string; spy: { mock: { calls: unknown[][] }; mockRestore: () => void } }[] = [];
+  beforeEach(() => {
+    for (const name of METHODS) spies.push({ name, spy: vi.spyOn(console, name).mockImplementation(() => {}) });
+  });
+  afterEach(() => {
+    for (const { spy } of spies.splice(0)) spy.mockRestore();
+  });
+  const consoleCalls = () => spies.flatMap(({ name, spy }) => spy.mock.calls.map((c) => [name, ...c]));
+
+  // MUTATION (red): log on the normal path (`console.log(input.answer, input.question)`), or in the catch
+  // (`console.error("[step-support shadow] failed", err, input.answer)`); the second fails only the "throws" row.
+  it.each([
+    ["a redraft the rule serves (real rule)", () => inputOf(SERVE), null, "would_serve"],
+    ["a redraft the rule stops (real rule)", () => inputOf(STOP_TWO), null, "would_stop"],
+    [
+      "the rule throws an Error that carries the redraft",
+      () => inputOf(STOP_ONE),
+      (...a: unknown[]) => {
+        throw new Error(`boom ${String(a[0])}`);
+      },
+      "error",
+    ],
+    ["the rule reports its budget", () => inputOf(SERVE), () => [{ citationId: null, reason: "budget" }], "error"],
+    // No verdict named: the adapter's size limit answers this one once it exists, the real rule before that.
+    ["a redraft of 6,001 characters (over the adapter's size limit)", () => ({ ...inputOf(SERVE), answer: "Torque the manifold bolts. ".repeat(223).slice(0, 6001) }), null, null],
+  ] as [string, () => Input, null | ((...a: unknown[]) => unknown), string | null][])("%s: no console call of any kind", async (_n, make, impl, verdict) => {
+    process.env[FLAG] = "shadow";
+    const { shadowRedraftStepSupport } = await adapter();
+    ruleTap.impl = impl;
+    const input = make();
+    if (verdict === null) expect(input.answer).toHaveLength(6001);
+    const r = expectClosedRecord(shadowRedraftStepSupport(input));
+    // Precondition: the path named was the one taken.
+    if (verdict !== null) expect(r.record.verdict).toBe(verdict);
+    expect(spies).toHaveLength(METHODS.length);
+    expect(consoleCalls()).toEqual([]);
+  });
+
+  it("control: the spies do see a console call", () => {
+    console.warn("seen");
+    expect(consoleCalls()).toEqual([["warn", "seen"]]);
   });
 });

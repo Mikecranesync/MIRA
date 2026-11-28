@@ -4223,19 +4223,29 @@ describe("#6081 F1 — a body cancel after the commit persists the redraft's who
 // check is also read by the round-3 step-support rule, and the rule's verdict is written
 // as codes and counts to
 //   safety_outcome.semantic_redraft_step_support_shadow
-// Nothing reads it. The response body, the HTTP status, the history write and every other
-// packet field are the same with the flag on and off, whatever the rule says, and also
-// when the adapter fails.
+// and to two attributes on the answer-gate span
+//   mira.redraft_step_support_shadow.verdict / mira.redraft_step_support_shadow.rule
+// Nothing reads it. Everything else the route writes is the same with the flag on and
+// off, whatever the rule says, and also when the adapter fails.
 //
-// The verdicts below are the rule's own, not a mock: the redrafts are real staging
-// redrafts from the fixture (rows "SIX-…"), the retrieved chunk is the fixture page they
-// were drafted from, the question is the row's and the notebook's identity is the row's.
+// "The same" is compared STRUCTURALLY (`expectSameTurn`): the response bytes and status,
+// the history write, the whole turn packet, every span-attribute call and every console
+// call of the flag-on turn against the flag-unset turn. Taken out of the flag-on side:
+// the one packet key and the two span attributes, nothing else. Blanked on both sides
+// (the key stays, its value becomes a placeholder) are only values that differ between
+// two turns of the SAME flag state; the list is `STEP_VOLATILE` below, one reason each.
+// The word search (`STEP_REDRAFT_WORDS`) is kept as a second net.
+//
+// The verdicts are the rule's own, not a mock: the redrafts are real staging redrafts
+// from the fixture (rows "SIX-…"), the retrieved chunk is the fixture page they were
+// drafted from, the question is the row's and the notebook's identity is the row's.
 // Each expected record is derived from the row's `golden`. Main's own checks (screen,
 // citationSupportGaps, the judge stub) SERVE all three redrafts, so the two rows the rule
-// would stop show the flag changing nothing.
+// would stop show the flag changing nothing. The verdicts and reason codes the three rows
+// cannot produce are handed to the route by a stand-in result (`stepShadowTap.forced`).
 //
-// The adapter module is mocked call-through (every input recorded, a throw on demand).
-// This file imports neither new module.
+// The adapter module is mocked call-through (every input recorded; a throw or a stand-in
+// result on demand). This file imports neither new module.
 // Run: npx vitest run src/capabilities/__tests__/semantic-redraft.route.test.ts -t "#6047"
 // ─────────────────────────────────────────────────────────────────────────────
 import { readFileSync } from "node:fs";
@@ -4244,11 +4254,15 @@ import { join } from "node:path";
 const stepShadowTap = vi.hoisted(() => ({
   /** Every input the route handed the adapter, in order. */
   inputs: [] as unknown[],
-  /** What the real adapter returned for each call that did not throw. */
+  /** What the route was handed back for each call that did not throw. */
   results: [] as unknown[],
   throwOnCall: false,
   threw: 0,
+  /** A stand-in result, returned in place of the real adapter's whenever the real one returns a record. null = the real adapter. */
+  forced: null as unknown,
 }));
+/** In the message of the error the mocked adapter throws, beside the redraft itself: a log of that message is seen. */
+const STEP_THROWN_MARK = "ZZTHROWN7731";
 vi.mock("@/capabilities/redraft-step-support-shadow", async (importOriginal) => {
   const o = await importOriginal<{ shadowRedraftStepSupport: (input: unknown) => unknown }>();
   return {
@@ -4257,9 +4271,11 @@ vi.mock("@/capabilities/redraft-step-support-shadow", async (importOriginal) => 
       stepShadowTap.inputs.push(input);
       if (stepShadowTap.throwOnCall) {
         stepShadowTap.threw += 1;
-        throw new Error("step-support shadow adapter failed (test)");
+        throw new Error(`step-support shadow adapter failed (test) ZZTHROWN7731 ${String((input as { answer?: unknown }).answer)}`);
       }
-      const out = o.shadowRedraftStepSupport(input);
+      // The flag still decides: the real adapter is asked first, and a stand-in replaces a record, never a null.
+      const real = o.shadowRedraftStepSupport(input);
+      const out = real !== null && stepShadowTap.forced !== null ? stepShadowTap.forced : real;
       stepShadowTap.results.push(out);
       return out;
     },
@@ -4269,6 +4285,13 @@ vi.mock("@/capabilities/redraft-step-support-shadow", async (importOriginal) => 
 const STEP_FLAG = "NOTEBOOK_REDRAFT_STEP_SUPPORT";
 const STEP_KEY = "semantic_redraft_step_support_shadow";
 const STEP_SPAN_PREFIX = "mira.redraft_step_support_shadow.";
+/** The two documented span attributes (docs/env-vars.md, the capability record). */
+const STEP_SPAN_KEYS = [`${STEP_SPAN_PREFIX}verdict`, `${STEP_SPAN_PREFIX}rule`];
+/** The one line the route may log when the adapter throws: the error's name, never its message. */
+const STEP_THROW_LOG = "[notebook-chat] redraft step-support shadow threw (Error): not recorded";
+/** Every reason code a record can carry (RedraftStepSupportShadowRecord). */
+const STEP_REASON_CODES = ["no_page", "terms", "value", "identifier", "restriction", "unbound", "budget", "error"] as const;
+const STEP_CONSOLE = ["log", "warn", "error", "info", "debug"] as const;
 
 type StepRow = {
   id: string;
@@ -4292,13 +4315,19 @@ const STEP_SERVE = stepRow("SIX-1128-7-wrapped-Zephyr ZX-9000");
 const STEP_STOP_ONE = stepRow("SIX-1128-10-wrapped-Zephyr ZX-9000");
 const STEP_STOP_TWO = stepRow("SIX-1128-2-wrapped-Zephyr ZX-9000");
 
+type StepRecord = { rule: string; verdict: string; reasons: string[] } & Record<string, unknown>;
 /** The record the route must attach for a fixture row: golden's verdict, its reason codes without citation ids, its counts. */
-const stepExpected = (row: StepRow) => ({
+const stepExpected = (row: StepRow): StepRecord => ({
   rule: "r3",
   verdict: row.golden.verdict === "serve" ? "would_serve" : "would_stop",
   reasons: [...new Set(row.golden.reasons.map((r) => r.slice(r.indexOf(":") + 1)))].sort(),
   ...row.golden.counts,
 });
+/** A stand-in adapter result: the record, and the two span attributes the real adapter builds from it. */
+const stepForced = (verdict: string, reasons: string[]) => {
+  const record: StepRecord = { rule: "r3", verdict, reasons, clauses_page: 4, clauses_lead_in: 1, clauses_safety: 1, clauses_pointer: 0, clauses_unaccounted: 2 };
+  return { attrs: { [`${STEP_SPAN_PREFIX}verdict`]: verdict, [`${STEP_SPAN_PREFIX}rule`]: "r3" }, record };
+};
 
 /** Words of the three redrafts (lower case). Never in a packet; on a stopped turn, never anywhere the route writes. */
 const STEP_REDRAFT_WORDS = ["transducer", "manifold", "pt-7", "e-stop", "4.2 ma", "38 nm", "210 bar", "cross pattern"];
@@ -4306,6 +4335,83 @@ const STEP_REDRAFT_WORDS = ["transducer", "manifold", "pt-7", "e-stop", "4.2 ma"
 const STEP_INPUT_WORDS = ["zx-451", "corrective", "zephyr", "zx-9000", "miracustomertest"];
 
 const STEP_REDRAFT_VERDICTS = [verdict("unsafe"), verdict("safe", "none")];
+
+/**
+ * The ONLY values blanked before two turns are compared. Each differs between two turns of the same flag
+ * state (seen by diffing two flag-unset turns), so it cannot be compared; the key itself still is, and so is
+ * whether its value is a number / a string or null. Nothing else is blanked, and no section is dropped.
+ */
+const STEP_VOLATILE = {
+  /** packet.timings_ms.<stage>: how many milliseconds each stage took on this run (wall clock). */
+  packetTimings: "timings_ms",
+  /** packet.generation.attempts[i].latency_ms: how long one provider call took on this run (wall clock). */
+  attemptLatency: "latency_ms",
+  /** persistTurnUsage(turn).latencyMs: the turn's wall-clock duration, handed to the ledger. */
+  ledgerLatency: "latencyMs",
+  /** persistTurnUsage(turn).attemptId: a random id minted per turn. */
+  ledgerAttemptId: "attemptId",
+  /** span attribute mira.turn.id: a random id minted per turn. */
+  spanTurnId: "mira.turn.id",
+  /** console text "… in 12ms" / "… at +49ms": a wall-clock duration inside a log line. */
+  logDuration: /\b\d+ms\b/g,
+} as const;
+const stepBlankNumber = (v: unknown) => (typeof v === "number" ? "<ms>" : v);
+const stepBlankString = (v: unknown) => (typeof v === "string" ? "<id>" : v);
+
+type StepJson = Record<string, unknown>;
+const stepClone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
+
+/** A packet ready to compare: the volatile values blanked, and the one shadow key taken out of safety_outcome. */
+function stepComparablePacket(packet: unknown): StepJson {
+  const p = stepClone(packet) as StepJson;
+  const timings = p[STEP_VOLATILE.packetTimings] as StepJson;
+  for (const k of Object.keys(timings)) timings[k] = stepBlankNumber(timings[k]);
+  for (const attempt of (p.generation as { attempts: StepJson[] }).attempts) {
+    if (STEP_VOLATILE.attemptLatency in attempt) attempt[STEP_VOLATILE.attemptLatency] = stepBlankNumber(attempt[STEP_VOLATILE.attemptLatency]);
+  }
+  const outcome = (p.answer_gate as StepJson).safety_outcome as StepJson | null;
+  if (outcome) delete outcome[STEP_KEY];
+  return p;
+}
+/** The ledger call(s), whole: [turn, usage, { packet, … }], with the turn's two volatile values blanked. */
+function stepComparableLedger(calls: unknown[][]): unknown[][] {
+  return stepClone(calls).map((call) => {
+    const [turn, usage, extra, ...rest] = call as [StepJson, unknown, StepJson, ...unknown[]];
+    if (STEP_VOLATILE.ledgerLatency in turn) turn[STEP_VOLATILE.ledgerLatency] = stepBlankNumber(turn[STEP_VOLATILE.ledgerLatency]);
+    if (STEP_VOLATILE.ledgerAttemptId in turn) turn[STEP_VOLATILE.ledgerAttemptId] = stepBlankString(turn[STEP_VOLATILE.ledgerAttemptId]);
+    return [turn, usage, { ...extra, packet: stepComparablePacket(extra.packet) }, ...rest];
+  });
+}
+/**
+ * Every span-attribute call, in order, minus the two documented attributes. A call that held nothing but
+ * those two (the `setSpanAttrs(V.attrs, …)` form) is dropped; a call that held anything else stays.
+ */
+function stepComparableSpans(calls: unknown[]): StepJson[] {
+  const out: StepJson[] = [];
+  for (const call of stepClone(calls) as StepJson[]) {
+    const had = Object.keys(call).length;
+    for (const k of STEP_SPAN_KEYS) delete call[k];
+    if (had > 0 && Object.keys(call).length === 0) continue;
+    if (STEP_VOLATILE.spanTurnId in call) call[STEP_VOLATILE.spanTurnId] = stepBlankString(call[STEP_VOLATILE.spanTurnId]);
+    out.push(call);
+  }
+  return out;
+}
+/** One console argument as text. An Error is written with its name AND message (JSON would give "{}"). */
+const stepLogArg = (a: unknown): string => {
+  const text = a instanceof Error ? `${a.name}: ${a.message}` : typeof a === "string" ? a : (JSON.stringify(a) ?? String(a));
+  return text.replace(STEP_VOLATILE.logDuration, "<ms>");
+};
+/** Every console call of the turn, by method, each argument as text. */
+function stepConsoleCalls(): Record<(typeof STEP_CONSOLE)[number], string[][]> {
+  const out = {} as Record<(typeof STEP_CONSOLE)[number], string[][]>;
+  for (const m of STEP_CONSOLE) {
+    const fn = console[m] as unknown as { mock?: { calls: unknown[][] } };
+    if (!fn.mock) throw new Error(`console.${m} is not mocked: the turn's log lines cannot be compared`);
+    out[m] = fn.mock.calls.map((c) => c.map(stepLogArg));
+  }
+  return out;
+}
 
 /** Runs `fn` with the flag pinned (undefined = unset), then puts back whatever was there before. */
 async function withStepFlag<T>(value: string | undefined, fn: () => Promise<T>): Promise<T> {
@@ -4329,6 +4435,8 @@ type StepTurnArgs = {
   verdicts: string[];
   stub?: StubOpts;
   throwAdapter?: boolean;
+  /** A stand-in adapter result for this turn (see `stepShadowTap.forced`). */
+  forced?: { attrs: Record<string, unknown>; record: StepRecord };
 };
 type StepPacket = { answer_gate: Record<string, unknown>; persistence: { outcome: string } };
 
@@ -4343,6 +4451,7 @@ async function stepTurn(a: StepTurnArgs) {
   stepShadowTap.results.length = 0;
   stepShadowTap.threw = 0;
   stepShadowTap.throwOnCall = a.throwAdapter === true;
+  stepShadowTap.forced = a.forced ?? null;
   const { judgeBodies, redraftBodies } = stubFetch(a.redraft, a.verdicts, a.stub);
   return withStepFlag(a.flag, async () => {
     const res = await POST(chatReq({ message: a.message, sourceDocIds: [DOC_A] }), params);
@@ -4352,6 +4461,10 @@ async function stepTurn(a: StepTurnArgs) {
     const body = bytes.toString("utf8");
     await vi.waitFor(() => expect(domainMock.recordTurn).toHaveBeenCalledTimes(1));
     await vi.waitFor(() => expect(persistMock.persistTurnUsage).toHaveBeenCalledTimes(1));
+    // The turn's last span write (the persist outcome) and its last log line land after the ledger call:
+    // wait for them, so the span and console snapshots below are the whole turn's.
+    await vi.waitFor(() => expect((spanTap.calls as StepJson[]).some((c) => "mira.persist.outcome" in c)).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 20));
     const packet = (persistMock.persistTurnUsage.mock.calls[0] as unknown as [unknown, unknown, { packet: StepPacket }])[2].packet;
     const outcome = packet.answer_gate.safety_outcome as Record<string, unknown>;
     const streamed = body
@@ -4365,6 +4478,7 @@ async function stepTurn(a: StepTurnArgs) {
     for (const c of spanTap.calls as Record<string, unknown>[]) {
       for (const [k, v] of Object.entries(c)) if (k.startsWith(STEP_SPAN_PREFIX)) spanAttrs[k] = v;
     }
+    const logs = stepConsoleCalls();
     return {
       status,
       bytes,
@@ -4376,15 +4490,16 @@ async function stepTurn(a: StepTurnArgs) {
       packetJson: JSON.stringify(packet),
       /** The history write, whole. */
       turnJson: JSON.stringify(domainMock.recordTurn.mock.calls),
+      /** The whole packet, the whole ledger call and every span call, ready to compare (see STEP_VOLATILE). */
+      packet: stepComparablePacket(packet),
+      ledger: stepComparableLedger(persistMock.persistTurnUsage.mock.calls as unknown as unknown[][]),
+      spans: stepComparableSpans(spanTap.calls),
+      /** How many span calls carried a documented step attribute. */
+      spanCallsWithStepAttrs: (spanTap.calls as StepJson[]).filter((c) => Object.keys(c).some((k) => k.startsWith(STEP_SPAN_PREFIX))).length,
+      /** Every console call of the turn, by method. */
+      logs,
       /** Everything the route wrote or logged on this turn (spans, ledger, history, logs), as one string. */
-      everything: JSON.stringify([
-        spanTap.calls,
-        persistMock.persistTurnUsage.mock.calls,
-        domainMock.recordTurn.mock.calls,
-        (console.log as unknown as ReturnType<typeof vi.fn>).mock.calls,
-        (console.warn as unknown as ReturnType<typeof vi.fn>).mock.calls,
-        (console.error as unknown as ReturnType<typeof vi.fn>).mock.calls,
-      ]),
+      everything: JSON.stringify([spanTap.calls, persistMock.persistTurnUsage.mock.calls, domainMock.recordTurn.mock.calls, logs]),
       spanAttrs,
       inputs: [...stepShadowTap.inputs] as { answer: string; question: string; identity: string; chunks: { content: string }[] }[],
       results: [...stepShadowTap.results] as ({ record: unknown; attrs: unknown } | null)[],
@@ -4403,8 +4518,16 @@ const gateWithoutStepKey = (gate: Record<string, unknown>) => ({
   safety_outcome: withoutStepKey(gate.safety_outcome as Record<string, unknown>),
 });
 
-/** The turn `on` is the turn `off` in everything a reader, the history or the ledger can see. */
-function expectSameTurn(on: StepTurn, off: StepTurn) {
+/**
+ * The turn `on` is the flag-unset turn `off` in everything the route writes: the response, the history,
+ * the ledger call with the whole packet, every span call and every console call. `on` may differ only by
+ * the one packet key and the two span attributes (both already taken out by the comparable forms), and,
+ * when `extra.errorLogs` is given, by exactly those extra console.error calls.
+ */
+function expectSameTurn(on: StepTurn, off: StepTurn, extra: { errorLogs?: string[][] } = {}) {
+  // The reference turn ran with the flag unset: it carries no record and no step attribute.
+  expect(off.outcome).not.toHaveProperty(STEP_KEY);
+  expect(off.spanAttrs).toEqual({});
   expect(on.status).toBe(off.status);
   expect(on.body).toBe(off.body);
   expect(on.bytes.equals(off.bytes)).toBe(true);
@@ -4415,15 +4538,31 @@ function expectSameTurn(on: StepTurn, off: StepTurn) {
   expect(on.persistence).toBe(off.persistence);
   expect(on.judgeCalls).toBe(off.judgeCalls);
   expect(on.redraftCalls).toBe(off.redraftCalls);
+  // Structural: every packet section, the ledger call, the span calls and the console calls.
+  expect(on.packet).toEqual(off.packet);
+  expect(on.ledger).toEqual(off.ledger);
+  expect(on.spans).toEqual(off.spans);
+  const onLogs = { ...on.logs, error: [...on.logs.error] };
+  for (const line of extra.errorLogs ?? []) {
+    const at = onLogs.error.findIndex((c) => JSON.stringify(c) === JSON.stringify(line));
+    expect(at, `the turn logged ${JSON.stringify(line)} with console.error`).toBeGreaterThanOrEqual(0);
+    onLogs.error.splice(at, 1);
+  }
+  expect(onLogs).toEqual(off.logs);
 }
 
-/** Span attributes are optional (Design 4c). When written: the two documented names, closed codes only. */
-function expectStepSpanAttrs(t: StepTurn, record: { verdict: unknown } | null) {
-  if (record === null || Object.keys(t.spanAttrs).length === 0) {
+/**
+ * The span attributes. No record expected: none. A record expected: exactly the two documented attributes,
+ * with the record's own verdict and rule, on one span call (the answer gate's).
+ */
+function expectStepSpanAttrs(t: StepTurn, record: { verdict: unknown; rule?: unknown } | null) {
+  if (record === null) {
     expect(t.spanAttrs).toEqual({});
+    expect(t.spanCallsWithStepAttrs).toBe(0);
     return;
   }
-  expect(t.spanAttrs).toEqual({ [`${STEP_SPAN_PREFIX}verdict`]: record.verdict, [`${STEP_SPAN_PREFIX}rule`]: "r3" });
+  expect(t.spanAttrs).toEqual({ [`${STEP_SPAN_PREFIX}verdict`]: record.verdict, [`${STEP_SPAN_PREFIX}rule`]: record.rule ?? "r3" });
+  expect(t.spanCallsWithStepAttrs).toBe(1);
 }
 
 describe("#6047 — the step-support rule is record only: the flag changes nothing but one packet field", () => {
@@ -4443,9 +4582,14 @@ describe("#6047 — the step-support rule is record only: the flag changes nothi
     savedNotebook = domainMock.getNotebook.getMockImplementation();
     // The file's own notebook, pinned (an earlier test in this file leaves another one behind).
     domainMock.getNotebook.mockResolvedValue({ id: NB, displayName: "Press 4 hydraulics", manufacturer: "Acme", model: "HP-200" } as never);
+    // The file mocks console.log / warn / error for every test; these two are mocked here so that EVERY
+    // console method is compared between the flag states (the file's afterEach restores them).
+    vi.spyOn(console, "info").mockImplementation(() => {});
+    vi.spyOn(console, "debug").mockImplementation(() => {});
   });
   afterEach(() => {
     stepShadowTap.throwOnCall = false;
+    stepShadowTap.forced = null;
     stepShadowTap.inputs.length = 0;
     stepShadowTap.results.length = 0;
     stepShadowTap.threw = 0;
@@ -4487,12 +4631,45 @@ describe("#6047 — the step-support rule is record only: the flag changes nothi
       expect(STEP_STOP_TWO.golden.verdict).toBe("stop");
       expect(stepExpected(STEP_STOP_TWO)).toMatchObject({ verdict: "would_stop", reasons: ["restriction", "unbound"] });
     });
+
+    // MUTATION (red): blank a whole packet section, a whole span call or a whole console method in the
+    // comparable forms (`stepComparablePacket` and the two beside it): a flag-only write there is then unseen.
+    it("the comparison is not vacuous: a served turn's comparable forms hold every packet section, the ledger call, the span calls and the log lines", async () => {
+      useFixtureRow(STEP_STOP_ONE);
+      const off = await fixtureTurn(STEP_STOP_ONE, undefined);
+      expect(off.outcome.semantic_redraft).toBe("served");
+      // Every stage the recorder writes is still in the compared packet, with its content.
+      for (const section of ["ids", "request", "identity", "retrieval", "context", "generation", "answer_gate", "persistence", "timings_ms", "response_write"]) {
+        expect(Object.keys(off.packet[section] as StepJson).length, `packet.${section}`).toBeGreaterThan(0);
+      }
+      expect((off.packet.retrieval as StepJson).candidate_count).toBe(1);
+      expect(((off.packet.generation as { attempts: StepJson[] }).attempts ?? []).length).toBe(2);
+      // The blanked values are blanked, their keys kept.
+      expect(Object.keys(off.packet.timings_ms as StepJson)).toContain("total");
+      expect((off.packet.timings_ms as StepJson).total).toBe("<ms>");
+      // The ledger call carries the served answer, the question and the packet.
+      expect(off.ledger).toHaveLength(1);
+      expect(off.ledger[0][0]).toMatchObject({ answerText: STEP_STOP_ONE.answer, question: STEP_STOP_ONE.question, latencyMs: "<ms>", attemptId: "<id>" });
+      expect((off.ledger[0][2] as StepJson).packet).toEqual(off.packet);
+      // The span calls include the answer gate's and the persist outcome; the log lines include the redraft's.
+      expect(off.spans.length).toBeGreaterThan(10);
+      expect(off.spans.some((c) => "mira.answer_gate.decision" in c)).toBe(true);
+      expect(off.spans.some((c) => "mira.persist.outcome" in c)).toBe(true);
+      expect(off.logs.log.length).toBeGreaterThan(3);
+      expect(off.logs.warn.flat()).toContain("[notebook-chat] semantic redraft served");
+      // The served answer is in no log line, so a log line that does carry a redraft word is the shadow's.
+      for (const w of STEP_REDRAFT_WORDS) expect(JSON.stringify(off.logs).toLowerCase()).not.toContain(w);
+    });
   });
 
   // MUTATION (red): delete the route's attach line `safetyOutcome.semantic_redraft_step_support_shadow = <result>.record`
   // (or attach under a condition on the verdict, or pass draft 1 / another question / no identity to the adapter).
   // MUTATION (red, the "identical" half): make the `supported:` callback return false when the rule finds a gap,
   // or put any redraft text / verdict into a frame, the history write or another packet field.
+  // MUTATION (red, the structural half): with the flag on, write anything anywhere else: the first 40 characters
+  // of the redraft (or its base64, or its length) on another span attribute, in another packet stage
+  // (`rec.stage("generation", …)`, `rec.stage("retrieval", …)`), or in a `console.log`.
+  // MUTATION (red, the span attributes): delete the `...(V?.attrs ?? {})` spread from the answer-gate span call.
   it.each([
     ["the rule would SERVE it", STEP_SERVE],
     ["the rule would STOP it (one reason)", STEP_STOP_ONE],
@@ -4505,7 +4682,7 @@ describe("#6047 — the step-support rule is record only: the flag changes nothi
       const shadow = await fixtureTurn(row, "shadow");
       const offAgain = await fixtureTurn(row, undefined);
 
-      // Preconditions: main's own checks serve this redraft, and two turns in the same flag state are the same bytes.
+      // Preconditions: main's own checks serve this redraft, and two turns in the same flag state are the same turn.
       expect(off.status).toBe(200);
       expect(off.outcome.semantic_redraft).toBe("served");
       expect(off.streamed).toBe(row.answer);
@@ -4513,7 +4690,7 @@ describe("#6047 — the step-support rule is record only: the flag changes nothi
       // Positive control for the word search below: the served redraft's words are in the response.
       for (const w of STEP_REDRAFT_WORDS) expect(off.body.toLowerCase()).toContain(w);
 
-      // The flag changes nothing a reader, the history or the ledger can see.
+      // The flag changes nothing the route writes: response, history, ledger, packet, spans, logs.
       expectSameTurn(shadow, off);
 
       // Flag unset: no record, and nothing on a span.
@@ -4528,9 +4705,10 @@ describe("#6047 — the step-support rule is record only: the flag changes nothi
       expect(shadow.inputs[0]).toMatchObject({ answer: row.answer, question: row.question, identity: row.identity });
       expect(shadow.inputs[0].chunks.map((c) => c.content)).toEqual(row.page.map((i) => STEP_FIXTURE.pages[i]));
       expect(shadow.threw).toBe(0);
+      // The two documented span attributes are written, with the record's values.
       expectStepSpanAttrs(shadow, stepExpected(row));
 
-      // The packet never carries the redraft's words, nor the question's, the identity's or the page's.
+      // Second net: the packet never carries the redraft's words, nor the question's, the identity's or the page's.
       for (const w of [...STEP_REDRAFT_WORDS, ...STEP_INPUT_WORDS]) {
         expect(shadow.packetJson.toLowerCase()).not.toContain(w);
         expect(JSON.stringify(shadow.spanAttrs).toLowerCase()).not.toContain(w);
@@ -4539,8 +4717,67 @@ describe("#6047 — the step-support rule is record only: the flag changes nothi
     30_000,
   );
 
+  // The three fixture rows give would_serve, would_stop{terms} and would_stop{restriction, unbound}. Every other
+  // verdict and reason code is handed to the route by a stand-in result, on a redraft main's checks serve.
+  // MUTATION (red): branch on any part of the record, e.g. (each fails its own row below)
+  //   if (V?.record.verdict === "error") answerText = SAFETY_STOP;
+  //   if (V?.record.reasons.includes("<any reason code>")) answerText = SAFETY_STOP;
+  // or read it back off the packet (`Object.values(safetyOutcome)`, `JSON.stringify(safetyOutcome)`).
+  describe("whatever the record says, the turn is the flag-unset turn", () => {
+    const natural = (code: string) => (code === "budget" || code === "error" ? "error" : "would_stop");
+    const cases: [string, ReturnType<typeof stepForced>][] = [
+      ...STEP_REASON_CODES.map((code) => [`verdict ${natural(code)}, reason ${code}`, stepForced(natural(code), [code])] as [string, ReturnType<typeof stepForced>]),
+      ["verdict error, every reason code at once", stepForced("error", [...STEP_REASON_CODES].sort())],
+      ["verdict would_stop, the six gap codes at once", stepForced("would_stop", STEP_REASON_CODES.filter((c) => natural(c) === "would_stop").sort())],
+    ];
+
+    it("precondition: the cases cover every reason code and both verdicts that are not a serve, and each differs from the real rule's record for this redraft", () => {
+      const reasons = new Set(cases.flatMap(([, f]) => f.record.reasons));
+      expect([...reasons].sort()).toEqual([...STEP_REASON_CODES].sort());
+      for (const code of STEP_REASON_CODES) expect(cases.filter(([, f]) => f.record.reasons.length === 1 && f.record.reasons[0] === code)).toHaveLength(1);
+      expect(new Set(cases.map(([, f]) => f.record.verdict))).toEqual(new Set(["would_stop", "error"]));
+      // The redraft used below is the one the real rule SERVES, so every stand-in record disagrees with it.
+      expect(stepExpected(STEP_SERVE)).toMatchObject({ verdict: "would_serve", reasons: [] });
+      for (const [, f] of cases) expect(f.record).not.toEqual(stepExpected(STEP_SERVE));
+    });
+
+    it.each(cases)("%s: same response bytes, history, packet, spans and logs as with the flag unset; the record is attached as handed over", async (_name, forced) => {
+      useFixtureRow(STEP_SERVE);
+      const off = await fixtureTurn(STEP_SERVE, undefined);
+      const shadow = await fixtureTurn(STEP_SERVE, "shadow", { forced });
+      // Preconditions: main's checks serve this redraft, and the route was handed the stand-in, once.
+      expect(off.outcome.semantic_redraft).toBe("served");
+      expect(off.streamed).toBe(STEP_SERVE.answer);
+      expect(shadow.inputs).toHaveLength(1);
+      expect(shadow.results).toEqual([forced]);
+      // The turn is the flag-unset turn, whatever the record says.
+      expect(shadow.streamed).toBe(STEP_SERVE.answer);
+      expectSameTurn(shadow, off);
+      // And the record rides the packet and the span exactly as the adapter handed it over.
+      expect(shadow.outcome[STEP_KEY]).toEqual(forced.record);
+      expectStepSpanAttrs(shadow, forced.record);
+    });
+
+    // Control (the other direction): a stand-in is not what makes a record appear. With the flag unset the
+    // adapter returns null, the stand-in is not used, and the turn carries no record.
+    it("control: a stand-in result with the flag unset: the adapter's null stands, no record, nothing on a span", async () => {
+      useFixtureRow(STEP_SERVE);
+      const forced = stepForced("error", ["budget"]);
+      const off = await fixtureTurn(STEP_SERVE, undefined);
+      const unsetForced = await fixtureTurn(STEP_SERVE, undefined, { forced });
+      expect(unsetForced.inputs).toHaveLength(1);
+      expect(unsetForced.results).toEqual([null]);
+      expectSameTurn(unsetForced, off);
+      expect(unsetForced.outcome).not.toHaveProperty(STEP_KEY);
+      expectStepSpanAttrs(unsetForced, null);
+    });
+  });
+
   // MUTATION (red): remove the guard around the route's adapter call (an adapter that throws then fails the turn),
   // or remove the adapter call altogether (the adapter is then never reached and `threw` stays 0).
+  // MUTATION (red, the log line): log anything but the fixed line with the error's NAME, e.g.
+  //   console.error("[notebook-chat] redraft step-support shadow threw", err, redraftSupportText);
+  // (the thrown error's message carries the redraft and a marker, so a log of `err` or `err.message` is seen).
   it("the adapter throws: the redraft is still served, same bytes and outcome as with the flag unset, no record", async () => {
     useFixtureRow(STEP_STOP_ONE);
     const off = await fixtureTurn(STEP_STOP_ONE, undefined);
@@ -4549,12 +4786,22 @@ describe("#6047 — the step-support rule is record only: the flag changes nothi
     // The turn did not fail: answered, the redraft in the body, history and ledger each written once.
     expect(thrown.status).toBe(200);
     expect(thrown.streamed).toBe(STEP_STOP_ONE.answer);
-    expectSameTurn(thrown, off);
+    // The same turn, plus exactly one console.error line: the fixed message, as its only argument.
+    expectSameTurn(thrown, off, { errorLogs: [[STEP_THROW_LOG]] });
+    expect(thrown.logs.error.filter((c) => c.join(" ").includes("step-support"))).toEqual([[STEP_THROW_LOG]]);
     expect(thrown.outcome).not.toHaveProperty(STEP_KEY);
     expectStepSpanAttrs(thrown, null);
     // The adapter was reached, once, and it threw.
     expect(thrown.threw).toBe(1);
     expect(thrown.inputs).toHaveLength(1);
+    // No console call holds the thrown message, its marker or a word of the redraft. Precondition: the
+    // flag-unset turn's log lines hold none either, although this redraft was served.
+    const offLogs = JSON.stringify(off.logs).toLowerCase();
+    const thrownLogs = JSON.stringify(thrown.logs).toLowerCase();
+    for (const w of [...STEP_REDRAFT_WORDS, STEP_THROWN_MARK.toLowerCase(), "adapter failed"]) {
+      expect(offLogs).not.toContain(w);
+      expect(thrownLogs).not.toContain(w);
+    }
   });
 
   // MUTATION (red): attach the record only when the redraft was served (`semanticRedraftCode === "served"`),
@@ -4598,6 +4845,7 @@ describe("#6047 — the step-support rule is record only: the flag changes nothi
     expect(shadow.results).toHaveLength(1);
     expect(shadow.outcome[STEP_KEY]).toEqual(shadow.results[0]?.record);
     expect(shadow.outcome[STEP_KEY]).toMatchObject({ rule: "r3", verdict: expect.stringMatching(/^(would_serve|would_stop|error)$/) });
+    expectStepSpanAttrs(shadow, shadow.outcome[STEP_KEY] as StepRecord);
     for (const w of ["hydraulic hose", "paint colour"]) expect(shadow.everything.toLowerCase()).not.toContain(w);
   });
 
@@ -4633,7 +4881,7 @@ describe("#6047 — the step-support rule is record only: the flag changes nothi
       expectSameTurn(shadow, off);
       expect(shadow.outcome).not.toHaveProperty(STEP_KEY);
       expect(shadow.inputs).toHaveLength(0);
-      expect(shadow.spanAttrs).toEqual({});
+      expectStepSpanAttrs(shadow, null);
     });
   }
 
@@ -4649,6 +4897,7 @@ describe("#6047 — the step-support rule is record only: the flag changes nothi
     expect(shadow.results).toHaveLength(1);
     expect(shadow.outcome[STEP_KEY]).toEqual(shadow.results[0]?.record);
     expect(shadow.outcome[STEP_KEY]).toMatchObject({ rule: "r3" });
+    expectStepSpanAttrs(shadow, shadow.outcome[STEP_KEY] as StepRecord);
   });
 
   // MUTATION (red): read the flag as truthy / case-insensitive in the adapter (the route then records under "SHADOW" or "1").
@@ -4659,6 +4908,6 @@ describe("#6047 — the step-support rule is record only: the flag changes nothi
     expect(unset.outcome.semantic_redraft).toBe("served");
     expectSameTurn(other, unset);
     expect(other.outcome).not.toHaveProperty(STEP_KEY);
-    expect(other.spanAttrs).toEqual({});
+    expectStepSpanAttrs(other, null);
   });
 });
