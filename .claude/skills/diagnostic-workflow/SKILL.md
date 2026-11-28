@@ -11,7 +11,7 @@ description: >-
 - `mira-bots/shared/engine.py` — Supervisor class, FSM, worker dispatch, state persistence
 - `mira-bots/shared/gsd_engine.py` — GSDEngine (thin wrapper used by bot adapters)
 - `mira-bots/shared/guardrails.py` — Intent classification, safety keywords, output validation
-- `mira-bots/prompts/diagnose/active.yaml` — Live system prompt (hot-reloadable, no restart needed)
+- `mira-bots/prompts/diagnose/active.yaml` — Live system prompt (read once per worker process; see "How to Modify the Diagnostic Prompt")
 - `mira-bots/shared/workers/` — vision_worker.py, rag_worker.py, print_worker.py, plc_worker.py
 
 ---
@@ -35,7 +35,7 @@ IDLE → ASSET_IDENTIFIED → Q1 → Q2 → Q3 → DIAGNOSIS → FIX_STEP → RE
 | DIAGNOSIS         | Root cause identified; presenting likely cause to technician.    |
 | FIX_STEP          | Walking tech through one action step at a time.                  |
 | RESOLVED          | Tech confirmed fix worked. Session closes.                       |
-| SAFETY_ALERT      | Safety keyword matched — STOP issued, no further questions.      |
+| SAFETY_ALERT      | Entered by `fsm.advance_state()` from the MODEL's output: `next_state: "SAFETY_ALERT"` (or its alias `ESCALATE`), or a `SAFETY_KEYWORDS` phrase in the model's reply. A classifier match on the technician's message only flags the reply (see Safety). |
 | ELECTRICAL_PRINT  | Photo classified as schematic/ladder logic; print_worker active. |
 
 State is stored per `chat_id` in SQLite `conversation_state` table (WAL mode). `_load_state()` / `_save_state()` in `engine.py`.
@@ -49,7 +49,7 @@ The `Supervisor.process_full()` method in `engine.py` routes each turn:
 ```
 message + optional photo_b64
     │
-    ├── safety keyword? → hazard banner + supervisor alert, routing continues
+    ├── safety match (two-tier classifier)? → hazard banner + supervisor alert, routing continues
     │
     ├── photo_b64 present?
     │       ├── VisionWorker.process() → vision_data
@@ -83,20 +83,18 @@ The LLM also returns a `confidence` field in its JSON response (`HIGH|MEDIUM|LOW
 
 ---
 
-## Safety Keyword Override
+## Safety Classification and Flagging
 
-`guardrails.py` defines 21 `SAFETY_KEYWORDS`:
-```python
-["exposed wire", "energized conductor", "arc flash", "lockout", "tagout",
- "loto", "smoke", "burn mark", "melted insulation", "electrical fire",
- "shock hazard", "rotating hazard", "pinch point", "entanglement",
- "confined space", "pressurized", "caught in", "crush hazard",
- "fall hazard", "chemical spill", "gas leak"]
-```
+`classify_intent()` in `mira-bots/shared/guardrails.py` returns `"safety"` in two tiers:
 
-If any keyword appears in the user message, `classify_intent()` returns `"safety"` (the router can also classify `safety_concern`). On the normal diagnostic path in `process_full()` this does **not** stop the turn: the engine records a hazard banner (`_SAFETY_FLAG` in `mira-bots/shared/engine.py`), fires `push_safety_alert`, and keeps routing; the `process_full()` wrapper puts the banner above whatever answer the turn makes. This is the owner decision of 2026-09-27, "flag, never block", pinned by `mira-bots/tests/test_engine_drive_pack_fastpath.py`. Other entry points may handle safety separately; check the one you are changing rather than assuming this path.
+- **Tier 1, always:** a phrase from `SAFETY_KEYWORDS_IMMEDIATE` (a physical hazard being observed) or `SAFETY_ACTION_PHRASES` (an unsafe action asked about or announced), or `detect_energized_electrical_hazard_intent()` (work on energized equipment). Educational wording does not excuse these.
+- **Tier 2, unless the question is educational:** a phrase from `SAFETY_KEYWORDS` (for example "arc flash", "lockout", "confined space"). If `_EDUCATIONAL_QUESTION_RE` matches ("what is arc flash", "how do I perform LOTO"), the turn is NOT safety and goes to normal RAG. `tests/test_safety_coverage.py` pins this carve-out.
 
-The LLM system prompt (`active.yaml`) also defines a SAFETY OVERRIDE for photo-based hazard detection (`next_state: "SAFETY_ALERT"`).
+Read the constants in `guardrails.py` for the current phrase lists rather than copying them here.
+
+A safety result (or the router's `safety_concern`) does **not** stop the turn on the normal diagnostic path in `process_full()`: the engine records a hazard banner (`_SAFETY_FLAG` in `mira-bots/shared/engine.py`), fires `push_safety_alert`, and keeps routing; the `process_full()` wrapper puts the banner above whatever answer the turn makes, and the classifier match by itself does not move the FSM into `SAFETY_ALERT`. This is the owner decision of 2026-09-27, "flag, never block", pinned by `mira-bots/tests/test_engine_drive_pack_fastpath.py`. Other entry points may handle safety separately; check the one you are changing rather than assuming this path.
+
+The LLM system prompt (`active.yaml`) also defines a SAFETY OVERRIDE for photo-based hazard detection (`next_state: "SAFETY_ALERT"`). The state is entered by `fsm.advance_state()` from the model's output only: that `next_state` (or its alias `ESCALATE`), or a `SAFETY_KEYWORDS` phrase in the model's reply.
 
 ---
 
@@ -104,7 +102,13 @@ The LLM system prompt (`active.yaml`) also defines a SAFETY OVERRIDE for photo-b
 
 The active system prompt lives at `mira-bots/prompts/diagnose/active.yaml`.
 
-The RAG worker owns it: `mira-bots/shared/workers/rag_worker.py` → `_active_system_prompt()` → `_yaml_system_prompt()`. The file is read **once per process and cached** (`lru_cache`), so an edit reaches the model only after the worker process restarts: restart your local dev bot, and on staging or production it arrives only through the governed deploy in `docs/environments.md`. When `MIRA_DIRECT_ANSWER_MODE` is on, the worker uses `DIRECT_ANSWER_SYSTEM_PROMPT` instead and ignores `active.yaml`.
+The RAG worker owns it: `mira-bots/shared/workers/rag_worker.py` → `_active_system_prompt()` → `_yaml_system_prompt()`. The file is read **once per process and cached** (`lru_cache`), so an edit reaches the model only after the worker loads the new file:
+
+- **Worker started directly from your checkout** (for example `python` against `mira-bots/`): restart that process.
+- **Local Docker Compose bot:** the Dockerfiles copy `mira-bots/prompts/` into the image and Compose does not mount it, so a restart keeps the OLD prompt. Rebuild and recreate the service (`docker compose build <service>` then `docker compose up -d <service>`).
+- **Staging or production:** only through the governed deploy in `docs/environments.md`.
+
+Before testing a new state or transition, bump `version` in `active.yaml` and confirm the worker reports it: the RAG worker puts it in the `prompt_version` metadata of its `trace_rag_query` trace. When `MIRA_DIRECT_ANSWER_MODE` is on, the worker uses `DIRECT_ANSWER_SYSTEM_PROMPT` instead and ignores `active.yaml`.
 
 Prompt structure (key fields):
 ```yaml
