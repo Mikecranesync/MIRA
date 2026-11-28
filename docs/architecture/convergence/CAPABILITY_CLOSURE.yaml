@@ -1301,22 +1301,27 @@ capabilities:
   # =========================================================================
   - id: oem_manual_cited_page_viewer
     purpose: >-
-      A citation on a public manufacturer manual opens the Hub's own copy of that
+      A citation on a public manufacturer manual opens the stored copy of that
       PDF at the cited page (#6119), so Android, which has no inline PDF viewer,
-      lands on the page instead of a download or page 1. The Hub fetches the
-      manual once from an allowlisted vendor host, stores it (migration 119,
-      oem_source_documents) and serves it from GET /api/oem-sources/{entryId}/.
+      lands on the page instead of a download or page 1. The trusted OEM crawler
+      stores the bytes it indexed (migration 119, oem_source_documents) in the
+      same transaction as the chunks; a vendor revision replaces both together.
+      The Hub only reads the stored copy, from GET /api/oem-sources/{entryId}/,
+      and never contacts a vendor.
     customer_outcome: >-
       A technician taps a manufacturer-manual citation on the tablet and sees the
-      cited page; when the Hub cannot load the manual, Open document still opens
-      the vendor's own address.
+      cited page of the edition MIRA quoted, labelled with the date it was read
+      in; when no copy is stored yet, Open document still opens the vendor's own
+      address.
     feature_flag: null   # hub TS flag MIRA_OEM_VIEWER — see notes
     entrypoints:
       - "mira-hub/src/app/api/oem-sources/[id]/route.ts"
       - "mira-hub/src/capabilities/oem-source-bytes.ts"
+      - "mira-crawler/ingest/source_documents.py"
     consumers:
       - "mira-hub/src/app/api/equipment-notebooks/[id]/chat/route.ts   # citation sourceEntryId"
       - "mira-hub/src/factorylm-ui/document-page-viewer-logic.ts"
+      - "mira-crawler/crawler/base_crawler.py   # ManufacturerCrawler pdf entries"
     environments:
       dev: unset
       staging: unset
@@ -1328,14 +1333,15 @@ capabilities:
       - mira-hub-unit   # oem-source-bytes / oem-source-route / document-page-viewer-logic tests
     required_checks: []
     evidence: []
-    rollback: "n/a - off in every environment; flag off makes citations keep their old vendor link and the byte route answer 404."
+    rollback: "n/a - off in every environment; flag off makes citations keep their old vendor link and the byte route answer 404. The crawler writes copies only once migration 119 exists."
     reason: >-
       Not deployed. Migration 119 sits in mira-hub/db/pending-migrations and is
-      applied nowhere shared; the flag stays off until it is applied, so no
-      citation can point at a route whose table does not exist yet.
+      applied nowhere shared; the flag stays off until it is applied and copies
+      are stored, so no citation can point at a route whose table does not exist yet.
     promotion_criteria:
-      - "Mike approves applying migration 119 to staging (then prod) and the copyright question (the Hub keeps and serves its own copy of public vendor PDFs)."
-      - "Staging walk on the Galaxy Tab S9 FE: the G120 CU240BE-2 F30011 citation opens at PDF page 906; a manual the Hub cannot load still opens at the vendor through Open document."
+      - "Mike approves applying migration 119 to staging (then prod) and the storage cost of keeping the shared library's PDFs in Neon."
+      - "On staging: one manual crawled, its stored copy's sha256 matches the indexed bytes, a second crawl downloads nothing, and the search-quality gate passes."
+      - "Staging walk on the Galaxy Tab S9 FE: the G120 CU240BE-2 F30011 citation opens at PDF page 906 with the edition line; a manual with no stored copy still opens at the vendor through Open document."
     review_by: "2026-12-15"
     notes: >-
       Gate flag is MIRA_OEM_VIEWER ("1"/"true" = on), read at call time by
@@ -1348,9 +1354,12 @@ capabilities:
       in docs/env-vars.md yet: tools/check_env_drift.py requires every
       documented var to be forwarded by a staging or production compose file,
       and forwarding it is a deploy change that comes with the migration 119
-      staging approval. The real-Postgres suite
-      (oem-source-bytes.integration.test.ts) needs a disposable database and is
-      not run by any CI job; it was run locally.
+      staging approval. The crawler side (stored copy, conditional GET, edition
+      swap, backfill) is locked by mira-crawler/tests/test_oem_source_copy.py in
+      the ci.yml crawler write-path step. The real-Postgres suites
+      (mira-hub oem-source-bytes.integration.test.ts and mira-crawler
+      test_oem_edition_swap_integration.py) need a disposable database and are
+      not run by any CI job; they were run locally.
 
 ignored_flags:
   - CRAWL_SCHEDULE_ENABLED          # default-ON operational schedule, not a gated capability
