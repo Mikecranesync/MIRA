@@ -144,18 +144,9 @@ Golden cases live in `tests/fixtures/golden/`. Each case has an input message, e
 docker compose logs -f mira-bot-telegram
 ```
 
-### Manual replay via engine
+### Live engine runs cost money
 
-Run from `mira-bots/` (or with it on `PYTHONPATH`) so `shared` is importable, and copy the current `Supervisor(...)` arguments from `mira-bots/telegram/bot.py`.
-
-```python
-import asyncio
-from shared.engine import Supervisor
-
-sup = Supervisor(...)  # arguments as in mira-bots/telegram/bot.py
-result = asyncio.run(sup.process_full("test_chat_id", "VFD showing OC fault"))
-print(result)
-```
+A turn through a real `Supervisor` calls the live inference cascade and can be billed. Don't use one to debug or replay (`.claude/rules/zero-token-architecture.md`): reproduce with the offline suites above or a unit test with a fake provider. A live probe needs the person's spending approval first and runs only against `factorylm/dev` or `factorylm/stg`.
 
 ---
 
