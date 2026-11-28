@@ -398,7 +398,10 @@ def store_new_source_edition(
                 inserted.append((entry_id, chunk))
         if not inserted:
             raise ValueError("store_new_source_edition: no chunk was accepted; nothing stored")
-        write_copy(conn)
+        if not is_private:
+            # The copy table is shared; a copy beside private text would publish it (R4 F15).
+            # write_copy also refuses an address the provenance policy keeps private.
+            write_copy(conn)
 
     graph = _BatchGraph(chunks_with_embeddings, tenant_id, manufacturer, model_number)
     for entry_id, chunk in inserted:

@@ -93,7 +93,9 @@ def world(monkeypatch):
     monkeypatch.setattr(
         sd,
         "backfill_copy",
-        lambda url, data, etag, lm: w["backfilled"].append((url, _sha(data), etag, lm)),
+        lambda url, data, etag, lm, tenant_id: (
+            w["backfilled"].append((url, _sha(data), etag, lm)) or tenant_id == SHARED
+        ),
     )
     # The fingerprints this URL's shared chunks record ("" = a chunk from before fingerprints).
     monkeypatch.setattr(

@@ -1625,25 +1625,37 @@ approved:
     reason: "#6119 A2 store_new_source_edition held-check, not a read surface: an existence probe (SELECT 1, no content) for the trusted OEM crawler's OWN rows at exactly one source_url, under a transaction advisory lock, so a manual the OEM tenant already holds is never re-indexed or swapped. Scoping to the writing tenant (config.oem_tenant_id) is the point: another tenant's copy of the same address must neither block the OEM write nor be touched."
     query_snippet: |
       SELECT 1 FROM knowledge_entries WHERE tenant_id = :tid AND source_url = :url LIMIT 1
-  "mira-crawler/tests/test_oem_edition_swap_integration.py:124":
+  "mira-crawler/ingest/source_documents.py:131":
+    approved_classification: TENANT-ONLY
+    query_sha256: "367196e77ff11eb96de205e59053b85f691b735b85a08641f0d507c094939c91"
+    reason: "#6119 R4 F15 backfill_copy guard, not a read surface: an existence probe (SELECT 1, no content) for the trusted OEM crawler's OWN chunks at exactly one source_url that are is_private, so a shared PDF copy is never written beside text the corpus keeps private. Scoping to the writing tenant (config.oem_tenant_id) is the point: it asks whether THIS tenant's indexed text for the address is private."
+    query_snippet: |
+      SELECT 1 FROM knowledge_entries WHERE tenant_id = :tid AND source_url = :url AND is_private LIMIT 1
+  "mira-crawler/tests/test_oem_edition_swap_integration.py:349":
+    approved_classification: UNFILTERED
+    query_sha256: "c791903f132cb2acfacc37206f484036127ab0aa3942c0044e478dd65aee0380"
+    reason: "Test assertion on a throwaway schema in a disposable loopback database (#6119 R4 F15): reads whether every fixture row at one unclassified address was forced private. One fixed address, no content returned. Not a product read surface."
+    query_snippet: |
+      SELECT bool_and(is_private) FROM knowledge_entries WHERE source_url=:u
+  "mira-crawler/tests/test_oem_edition_swap_integration.py:126":
     approved_classification: TENANT-ONLY
     query_sha256: "82cbd3609f671e96efeb85948bad481ab517251ff820acb4f13b27598da805c6"
     reason: "Test assertion on a throwaway schema in a disposable loopback database (#6119 A2): reads one tenant's row ids and text for one address to prove a held manual keeps the same rows and ids after a refused revision. Not a product read surface."
     query_snippet: |
       SELECT id::text, content FROM knowledge_entries WHERE tenant_id=:t AND source_url=:u ORDER BY content
-  "mira-crawler/tests/test_oem_edition_swap_integration.py:168":
+  "mira-crawler/tests/test_oem_edition_swap_integration.py:170":
     approved_classification: TENANT-ONLY
     query_sha256: "0cfde54cc9ae7731ae2f11c0dec9af4b799677ab7178d622ea14f9730245c0a0"
     reason: "Test assertion on a throwaway schema in a disposable loopback database (#6119 A2): reads the OEM tenant's rows for one address to prove a new manual is stored as verified and public while another tenant holds the same address. Not a product read surface."
     query_snippet: |
       SELECT content, verified, is_private FROM knowledge_entries WHERE tenant_id=:t AND source_url=:u ORDER BY content
-  "mira-crawler/tests/test_oem_edition_swap_integration.py:270":
+  "mira-crawler/tests/test_oem_edition_swap_integration.py:310":
     approved_classification: TENANT-ONLY
-    query_sha256: "ae5e170a2da0a42ba7e83d3d1daf1513ff67e379d88e68dc5c2c0484496d8909"
+    query_sha256: "711393f1197d86075d3dcb1fbba32c1c06e0fde666e7254411082862e9027063"
     reason: "Test assertion on a throwaway schema in a disposable loopback database (#6119 R3): reads the OEM tenant's rows for one address to prove each chunk records its file fingerprint and real-page marker. Not a product read surface."
     query_snippet: |
       SELECT metadata->>'content_sha256', metadata->>'page_provenance', source_page FROM knowledge_entries WHERE tenant_id=:t AND source_url=:u ORDER BY source_page
-  "mira-crawler/tests/test_oem_edition_swap_integration.py:287":
+  "mira-crawler/tests/test_oem_edition_swap_integration.py:327":
     approved_classification: UNFILTERED
     query_sha256: "234fde6119530c53dc96729cbd4fa433b8d3d36f8df794dbbe8cd3ff3cbf772b"
     reason: "Test assertion on a throwaway schema in a disposable loopback database (#6119 R3): lists the metadata keys of one fixture row to prove a writer that passes no fingerprint leaves metadata unchanged. One fixed address, no content returned. Not a product read surface."

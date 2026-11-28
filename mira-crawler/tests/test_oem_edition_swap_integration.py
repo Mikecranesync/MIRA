@@ -38,6 +38,8 @@ OEM = "78917b56-f85f-43bb-9a08-1bb98a6cd6c3"
 OTHER_TENANT = "6119beef-0000-4000-8000-0000000000aa"
 SRC = "https://cdn.automationdirect.com/static/manuals/gs10m/gs10m.pdf"
 OTHER_SRC = "https://cdn.automationdirect.com/static/manuals/gs20m/gs20m.pdf"
+# An origin the provenance policy has never classified: its text is ingested tenant-scoped.
+UNCLASSIFIED_SRC = "https://unlisted-vendor.example.net/manuals/x.pdf"
 MIGRATION = (
     Path(__file__).parents[2] / "mira-hub/db/pending-migrations/119_oem_source_documents.sql"
 ).read_text()
@@ -329,3 +331,64 @@ def test_r3_chunks_record_their_file_and_indexed_editions_reads_it_back(db) -> N
     assert "content_sha256" not in keys and "page_provenance" not in keys
     # Another tenant's chunks at the same address are not this tenant's edition.
     assert store.indexed_editions(SRC, OTHER_TENANT) == set()
+
+
+def test_r4_f15_an_unclassified_address_ingests_private_text_and_no_shared_copy(db) -> None:
+    store, source_documents, q = db
+    w = source_documents.copy_writer(UNCLASSIFIED_SRC, b"%PDF priv", None, None)
+    n = store.store_new_source_edition(
+        _chunks(UNCLASSIFIED_SRC, ["p-a", "p-b"]),
+        OEM,
+        UNCLASSIFIED_SRC,
+        w,
+        verified=True,
+        is_private=False,
+    )
+    assert n == 2
+    assert q(
+        "SELECT bool_and(is_private) FROM knowledge_entries WHERE source_url=:u",
+        u=UNCLASSIFIED_SRC,
+    ) == [(True,)]
+    assert _copy(q, UNCLASSIFIED_SRC) == []
+    # Control: a curated address in the same table still gets its shared copy.
+    _seed_edition_one(store, source_documents)
+    assert [bytes(r[0]) for r in _copy(q)] == [b"%PDF one"]
+
+
+def test_r4_f15_a_caller_declared_private_manual_gets_no_shared_copy(db) -> None:
+    store, source_documents, q = db
+    w = source_documents.copy_writer(SRC, b"%PDF one", None, None)
+    store.store_new_source_edition(_chunks(SRC, ["a"]), OEM, SRC, w, is_private=True)
+    assert _held(q) != []
+    assert _copy(q) == []
+
+
+def test_r4_f15_backfill_refuses_beside_private_chunks_and_serves_public_ones(db) -> None:
+    store, source_documents, q = db
+    store.insert_chunk(
+        tenant_id=OEM,
+        content="priv",
+        embedding=[0.1],
+        source_url=SRC,
+        chunk_index=0,
+        is_private=True,
+    )
+    assert source_documents.backfill_copy(SRC, b"%PDF one", None, None, OEM) is False
+    assert _copy(q) == []
+    # Control: public chunks at a curated address are backfilled.
+    store.insert_chunk(
+        tenant_id=OEM,
+        content="pub",
+        embedding=[0.1],
+        source_url=OTHER_SRC,
+        chunk_index=0,
+        is_private=False,
+    )
+    assert source_documents.backfill_copy(OTHER_SRC, b"%PDF two", None, None, OEM) is True
+    assert [bytes(r[0]) for r in _copy(q, OTHER_SRC)] == [b"%PDF two"]
+
+
+def test_r4_f15_backfill_refuses_an_unclassified_address(db) -> None:
+    store, source_documents, q = db
+    assert source_documents.backfill_copy(UNCLASSIFIED_SRC, b"%PDF x", None, None, OEM) is False
+    assert _copy(q, UNCLASSIFIED_SRC) == []

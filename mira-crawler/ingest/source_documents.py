@@ -11,6 +11,10 @@ A copy is written only inside ``store.store_new_source_edition`` (with the chunk
 manual not yet held, one transaction) or by ``backfill_copy`` when every chunk already
 held for that URL records that it was read from these exact bytes. A vendor revision of a
 held manual is never swapped in: the old edition and its copy stay (#6119 A2).
+
+The table is readable by the Hub's shared role, so a copy is written only for an address
+the provenance policy lets the corpus share (R4 F15). A policy-private or unclassified
+address still has its text ingested, tenant-scoped, exactly as before; it just gets no copy.
 """
 
 from __future__ import annotations
@@ -66,9 +70,25 @@ def stored_copy(url: str) -> dict | None:
     return dict(row) if row else None
 
 
+def shareable(url: str) -> bool:
+    """True only when the write-boundary policy would publish ``url``'s text to every tenant.
+
+    The same decision ``store.insert_chunk`` applies (``provenance.enforce_visibility``); an
+    unreadable policy, a blocked origin and an unclassified origin all answer False.
+    """
+    try:
+        from .provenance import enforce_visibility
+    except ImportError:  # pragma: no cover — flat-path layout
+        from provenance import enforce_visibility  # type: ignore[no-redef]
+
+    allowed, is_private, _reason = enforce_visibility(url, False)
+    return allowed and not is_private
+
+
 def copy_writer(url: str, data: bytes, etag: str | None, last_modified: str | None):
     """A ``write_copy(conn)`` for ``store.store_new_source_edition``: upserts the copy on the
-    caller's connection, inside its transaction."""
+    caller's connection, inside its transaction. Writes nothing for an address the corpus may
+    not share (R4 F15)."""
     from sqlalchemy import text
 
     params = {
@@ -82,17 +102,42 @@ def copy_writer(url: str, data: bytes, etag: str | None, last_modified: str | No
     }
 
     def write(conn) -> None:
+        if not shareable(url):
+            logger.warning("No shared copy for policy-private source %s", url[:100])
+            return
         conn.execute(text(_UPSERT_SQL), params)
 
     return write
 
 
-def backfill_copy(url: str, data: bytes, etag: str | None, last_modified: str | None) -> None:
-    """Store the copy of a manual whose chunks already exist and were indexed from ``data``."""
+def backfill_copy(
+    url: str, data: bytes, etag: str | None, last_modified: str | None, tenant_id: str
+) -> bool:
+    """Store the copy of a manual whose chunks already exist and were indexed from ``data``.
+
+    Only when every one of ``tenant_id``'s chunks at ``url`` is shared (R4 F15): a copy beside
+    private text would publish what the text keeps private. Returns whether a copy was written.
+    """
+    from sqlalchemy import text
+
     from .store import _engine
 
+    if not shareable(url):
+        logger.warning("No shared copy for policy-private source %s", url[:100])
+        return False
     with _engine().begin() as conn:
+        private = conn.execute(
+            text(
+                "SELECT 1 FROM knowledge_entries "
+                "WHERE tenant_id = :tid AND source_url = :url AND is_private LIMIT 1"
+            ),
+            {"tid": tenant_id, "url": url},
+        ).first()
+        if private:
+            logger.warning("No shared copy beside private chunks for %s", url[:100])
+            return False
         copy_writer(url, data, etag, last_modified)(conn)
+    return True
 
 
 def touch_checked(url: str, etag: str | None, last_modified: str | None) -> None:

@@ -176,8 +176,10 @@ class BaseCrawler:
                 # bytes, but the copy is missing: store it, no re-read. Only the rows'
                 # own fingerprint counts as proof (R3 F11) -- a local dedup record can say
                 # a file was indexed when none of its chunks were written.
-                source_documents.backfill_copy(url, data, etag, last_modified)
-                logger.info("Stored copy of already-indexed %s", url)
+                if source_documents.backfill_copy(
+                    url, data, etag, last_modified, self.config.oem_tenant_id
+                ):
+                    logger.info("Stored copy of already-indexed %s", url)
                 return 0
             if editions:
                 # Held already, from other bytes (a vendor revision, or rows from before
