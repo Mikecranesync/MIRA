@@ -339,6 +339,13 @@ describe("#5335 exact job-note recall", () => {
     expect(result).toContain("Note by you");
     expect(storeMock.readJobNotes).toHaveBeenCalledExactlyOnceWith(TENANT, NB, JOB_ID, "cv-machine-id", "u1", true);
     expect(nbMock.recordTurn).toHaveBeenCalledWith(TENANT, NB, expect.objectContaining({ answerText: result, model: null, evidence: [] }));
+    expect(persistTurnUsage).toHaveBeenCalledWith(
+      expect.objectContaining({ answerText: null, outcome: "answered" }),
+      expect.objectContaining({ provider: null, attempted: [] }),
+      expect.objectContaining({ packet: expect.objectContaining({
+        answer_gate: expect.objectContaining({ reason: "job_record_readback" }),
+      }) }),
+    );
     expect(JSON.stringify(persistTurnUsage.mock.calls)).not.toContain(PRIVATE_NOTE);
     expect(ragMock.retrieveNodeChunks).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
