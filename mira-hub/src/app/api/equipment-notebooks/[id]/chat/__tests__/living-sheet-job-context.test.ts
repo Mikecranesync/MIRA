@@ -36,7 +36,10 @@ vi.mock("@/lib/session", () => ({
 }));
 
 const nbMock = vi.hoisted(() => ({
+  LEGACY_THREAD_ID: "legacy",
   validateChatSources: vi.fn(async () => ({ ok: false, error: "no_sources_selected" })),
+  claimNotebookTurnRequest: vi.fn(async () => ({ status: "claimed", claimToken: "claim-token" })),
+  abandonNotebookTurnRequest: vi.fn(async () => undefined),
   getNotebook: vi.fn(),
   resolveBoundAsset: vi.fn(async () => ({ state: "unbound" as const })),
   recordTurn: vi.fn(async () => undefined),
@@ -61,7 +64,10 @@ vi.mock("@/lib/tenant-context", () => ({
   withTenantContext: vi.fn(async (_t: string, fn: (c: unknown) => unknown) => fn({ query: vi.fn(async () => ({ rows: [] })) })),
 }));
 vi.mock("@/lib/db", () => ({ default: { query: vi.fn(async () => ({ rows: [] })) } }));
-vi.mock("@/lib/inference/persist-usage", () => ({ persistTurnUsage: vi.fn(async () => undefined) }));
+const { persistTurnUsage } = vi.hoisted(() => ({
+  persistTurnUsage: vi.fn(async () => ({ persisted: true })),
+}));
+vi.mock("@/lib/inference/persist-usage", () => ({ persistTurnUsage }));
 
 // Legacy (seam-off) cascade so the raw provider body carries `messages`.
 const seamMock = vi.hoisted(() => ({
@@ -78,7 +84,18 @@ const seamMock = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/inference/canonical-cascade", () => seamMock);
 
-const storeMock = vi.hoisted(() => ({ loadJob: vi.fn() }));
+const { resolveComponentTurn } = vi.hoisted(() => ({ resolveComponentTurn: vi.fn() }));
+vi.mock("@/capabilities/bench-components/chat-turn", async (original) => ({
+  ...await original<typeof import("@/capabilities/bench-components/chat-turn")>(),
+  resolveComponentTurn,
+}));
+vi.mock("@/capabilities/bench-components/store", async (original) => ({
+  ...await original<typeof import("@/capabilities/bench-components/store")>(),
+  stampTurnComponent: vi.fn(async () => true),
+  listSelectionTurns: vi.fn(async () => []),
+}));
+
+const storeMock = vi.hoisted(() => ({ loadJob: vi.fn(), listOpenJobIdsForMachine: vi.fn(), readJobNotes: vi.fn() }));
 vi.mock("@/capabilities/living-sheet/store", () => storeMock);
 // withSheetReceipt is covered by receipt.test.ts / sheet-receipt-gating.test.ts;
 // this suite is purely about what reaches the ANSWER, so make it a passthrough.
@@ -287,5 +304,105 @@ describe("F08 wiring — the chat route keys sheet proposals on the turn id", ()
     const src = readFileSync(join(__dirname, "..", "route.ts"), "utf8");
     expect(src).toMatch(/const turnId = typeof b\?\.clientRequestId === "string" && isUuid\(b\.clientRequestId\)/);
     expect(src).toMatch(/sheetReceiptCtx = \{[^}]*techText: text, turnId \}/);
+  });
+});
+
+describe("#5335 exact job-note recall", () => {
+  const Q = "What did I note on the open CV-101 job?";
+  const PRIVATE_NOTE = "Saved observation sentinel: relay output 7 remained open.";
+  const OTHER_JOB = "44444444-4444-4444-8444-444444444444";
+
+  beforeEach(() => {
+    process.env.NOTEBOOK_LIVING_SHEET = "1";
+    nbMock.resolveBoundAsset.mockResolvedValue({
+      state: "resolved", entityId: "cv-machine-id", name: "CV-101 conveyor PLC",
+      unsPath: "factory.line.cv101", confirmedAt: "2026-11-28",
+    } as never);
+    nbMock.recordTurn.mockResolvedValue("turn-row-id" as never);
+    storeMock.listOpenJobIdsForMachine.mockResolvedValue([JOB_ID]);
+    storeMock.readJobNotes.mockResolvedValue({
+      status: "ok", title: "Relay inspection", finished: false, earlier: 0,
+      notes: [{ text: PRIVATE_NOTE, author: "Author with updated email", mine: true }],
+    });
+  });
+
+  async function answer(message: string, extra: Record<string, unknown> = {}) {
+    const res = await POST(req({ message, mode: "general", ...extra }), params);
+    const frames = (await res.text()).split("\n").filter((line) => line.startsWith("data: ") && line !== "data: [DONE]")
+      .map((line) => JSON.parse(line.slice(6)) as Record<string, unknown>);
+    return { result: frames.filter((frame) => frame.kind === "content").map((frame) => frame.content).join(""), frames };
+  }
+
+  it("reads the exact job and author after a fresh request, persists the reply, and keeps the note out of trace and later requests", async () => {
+    const { result, frames } = await answer(Q);
+    expect(result).toContain(PRIVATE_NOTE);
+    expect(result).toContain("Note by you");
+    expect(storeMock.readJobNotes).toHaveBeenCalledExactlyOnceWith(TENANT, NB, JOB_ID, "cv-machine-id", "u1", true);
+    expect(nbMock.recordTurn).toHaveBeenCalledWith(TENANT, NB, expect.objectContaining({ answerText: result, model: null, evidence: [] }));
+    expect(JSON.stringify(persistTurnUsage.mock.calls)).not.toContain(PRIVATE_NOTE);
+    expect(ragMock.retrieveNodeChunks).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(frames.find((frame) => frame.kind === "status")).toMatchObject({ status: "answered" });
+    await answer("What is a prox sensor?", { history: [{ role: "user", content: Q }, { role: "assistant", content: result }] });
+    expect(fetch).toHaveBeenCalled();
+    expect(JSON.stringify(vi.mocked(fetch).mock.calls)).not.toContain(PRIVATE_NOTE);
+  });
+
+  it.each(["CV-10", "CV-1010", "CV-202"])("does not disclose a note for %s", async (machine) => {
+    const { result } = await answer(`What did I note on the open ${machine} job?`);
+    expect(result).not.toContain(PRIVATE_NOTE);
+    expect(result).toMatch(/job sheet/i);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("does not read notes for an explicitly different machine after the job phrase", async () => {
+    const { result } = await answer("What did I note on the open job for CV-202?");
+    expect(result).not.toContain(PRIVATE_NOTE);
+    expect(result).toMatch(/job sheet/i);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("asks to open an exact job when multiple jobs are unfinished", async () => {
+    storeMock.listOpenJobIdsForMachine.mockResolvedValue([JOB_ID, OTHER_JOB]);
+    const { result } = await answer(Q);
+    expect(result).toMatch(/open the job you mean/i);
+    expect(storeMock.readJobNotes).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "What did I note on the open CV-101 job? What is a prox sensor?",
+    "What did I note on the open CV-101 job and what is a prox sensor?",
+  ])("leaves a mixed question on the normal path", async (message) => {
+    const { result } = await answer(message);
+    expect(result).not.toContain(PRIVATE_NOTE);
+    expect(storeMock.readJobNotes).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalled();
+  });
+
+  it("does not read whole-machine records when the resolved chat is scoped to a component", async () => {
+    const componentId = "66666666-6666-4666-8666-666666666666";
+    resolveComponentTurn.mockResolvedValueOnce({
+      kind: "scoped", component: { id: componentId }, revision: { revision: 1 },
+      selection: { version: 1, componentId, revision: 1 }, label: "Other component", identity: {},
+    });
+    nbMock.validateChatSources.mockResolvedValueOnce({ ok: true, docIds: ["source"], nodeId: "node" } as never);
+    const { result } = await answer(Q, {
+      mode: "equipment", livingSheetJobId: JOB_ID,
+      componentSelection: { componentId, selectionVersion: 1, threadId: null },
+      clientRequestId: "77777777-7777-4777-8777-777777777777",
+    });
+    expect(resolveComponentTurn).toHaveBeenCalledOnce();
+    expect(result).toMatch(/whole-machine view/);
+    expect(result).not.toContain(PRIVATE_NOTE);
+    expect(storeMock.readJobNotes).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("declines a job outside the authorized notebook or machine", async () => {
+    storeMock.readJobNotes.mockResolvedValue({ status: "job_not_found" });
+    const { result } = await answer(Q, { livingSheetJobId: OTHER_JOB });
+    expect(result).not.toContain(PRIVATE_NOTE);
+    expect(result).toMatch(/job sheet/i);
+    expect(fetch).not.toHaveBeenCalled();
   });
 });

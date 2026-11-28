@@ -504,6 +504,27 @@ export async function listJobs(tenantId: string, notebookId: string): Promise<Jo
   });
 }
 
+/** The two newest unfinished job ids on this exact notebook and machine. */
+export async function listOpenJobIdsForMachine(tenantId: string, notebookId: string, entityId: string): Promise<string[]> {
+  return withTenantContext(tenantId, async (c) => {
+    const { rows } = await c.query<{ job_id: string }>(
+      `SELECT e.job_id::text AS job_id
+         FROM work_sheet_events e
+        WHERE e.tenant_id = $1::uuid AND e.notebook_id = $2::uuid AND e.kind = 'job_started'
+          AND e.payload->'machine'->>'entityId' = $3
+          AND NOT EXISTS (
+            SELECT 1 FROM work_sheet_events f
+             WHERE f.tenant_id = e.tenant_id AND f.notebook_id = e.notebook_id
+               AND f.job_id = e.job_id AND f.kind = 'job_finished'
+          )
+        ORDER BY e.occurred_at DESC, e.job_id
+        LIMIT 2`,
+      [tenantId, notebookId, entityId],
+    );
+    return rows.map((row) => row.job_id);
+  });
+}
+
 // ---------------------------------------------------------------------------
 // listJobsActiveBetween (S6 — shift report)
 // ---------------------------------------------------------------------------
@@ -563,18 +584,52 @@ export async function listJobsActiveBetween(tenantId: string, fromIso: string, t
 
 export type LoadJobResult = { status: "ok"; view: SheetView } | { status: "job_not_found" };
 
-export async function loadJob(tenantId: string, notebookId: string, jobId: string, atSeq?: number): Promise<LoadJobResult> {
+async function loadJobEvents(tenantId: string, notebookId: string, jobId: string): Promise<StoredEvent[]> {
   return withTenantContext(tenantId, async (c) => {
-    const res = await c.query<EventRow>(
+    const { rows } = await c.query<EventRow>(
       `SELECT ${EVENT_COLS} FROM work_sheet_events
         WHERE tenant_id = $1::uuid AND notebook_id = $2::uuid AND job_id = $3::uuid
         ORDER BY seq ASC`,
       [tenantId, notebookId, jobId],
     );
-    if (res.rows.length === 0) return { status: "job_not_found" };
-    const events = res.rows.map(toStoredEvent);
-    const scoped = atSeq === undefined ? events : events.filter((e) => e.seq <= atSeq);
-    if (scoped.length === 0) return { status: "job_not_found" };
-    return { status: "ok", view: reduceSheet(scoped, jobId) };
+    return rows.map(toStoredEvent);
   });
+}
+
+export async function loadJob(tenantId: string, notebookId: string, jobId: string, atSeq?: number): Promise<LoadJobResult> {
+  const events = await loadJobEvents(tenantId, notebookId, jobId);
+  const scoped = atSeq === undefined ? events : events.filter((event) => event.seq <= atSeq);
+  return scoped.length === 0 ? { status: "job_not_found" } : { status: "ok", view: reduceSheet(scoped, jobId) };
+}
+
+type JobNoteRead = { status: "job_not_found" } | {
+  status: "ok";
+  title: string;
+  finished: boolean;
+  notes: { text: string; author: string | null; mine: boolean }[];
+  earlier: number;
+};
+
+/** Project only saved notes and author labels for a job started on the known machine. */
+export async function readJobNotes(
+  tenantId: string, notebookId: string, jobId: string, machineId: string, userId: string, mineOnly: boolean,
+): Promise<JobNoteRead> {
+  const events = await loadJobEvents(tenantId, notebookId, jobId);
+  const started = events[0];
+  if (started?.kind !== "job_started" || started.payload.machine.entityId !== machineId) {
+    return { status: "job_not_found" };
+  }
+  const notes = events.flatMap((event) => {
+    if (event.kind !== "note_added" || event.payload.noteKind !== "note") return [];
+    const mine = Boolean(userId) && event.actorUserId === userId;
+    if (mineOnly && !mine) return [];
+    return [{ text: event.payload.text, author: event.actorLabel, mine }];
+  });
+  return {
+    status: "ok",
+    title: started.payload.title,
+    finished: events.some((event) => event.kind === "job_finished"),
+    notes: notes.slice(-20),
+    earlier: Math.max(0, notes.length - 20),
+  };
 }

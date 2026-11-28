@@ -149,6 +149,52 @@ describe("served turns reconcile against the same ledger, Jev included", () => {
   });
 });
 
+describe("CV-101 S12 job-note accounting", () => {
+  const noteTrace = "9".repeat(32);
+  const sse = [
+    { kind: "trace", traceId: noteTrace },
+    { kind: "sources", citations: [] },
+    { kind: "content", content: "Saved job notes from the job sheet" },
+    { kind: "status", status: "answered" },
+  ].map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join("") + "data: [DONE]\n\n";
+  const row = stopRow({ outcome: "answered" }, {
+    trace_id: noteTrace,
+    answer_gate: {
+      invoked: true, reason: "job_record_readback", decision: "answered", jev_input_tokens: null,
+      jev_sufficient: null, jev_latency_ms: null, jev_skipped_reason: null,
+      safety_outcome: { semantic_verdict: "not_run" },
+    },
+  });
+
+  it("accepts a bounded S12 readback but leaves a full turn booked", async () => {
+    const meter = new BudgetMeter(0.5);
+    meter.book();
+    const receipt = await ledgerVerdictFor("test", sse, async () => [row]);
+    expect(receipt.verdict).toMatchObject({ ok: true, kind: "served", jobNoteReadback: true });
+    meter.verify("S12", sse, receipt.verdict);
+    expect(meter.unboundedReason).toBeNull();
+    expect(meter.booked).toBe(meter.perTurn);
+    expect(meter.canAfford()).toBe(true);
+  });
+
+  it.each([
+    ["missing row", sse, []],
+    ["duplicate row", sse, [row, row]],
+    ["different trace", sse, [{ ...row, evidence_packet: { ...row.evidence_packet, trace_id: "8".repeat(32) } }]],
+    ["provider named", sse, [{ ...row, provider: "OpenAI" }]],
+    ["no terminal marker", sse.replace("data: [DONE]", ""), [row]],
+    ["a Jev attempt", sse, [{ ...row, evidence_packet: { ...row.evidence_packet, jev_decision: { skipped_reason: "timeout" } } }]],
+    ["paid usage in the stream", sse.replace("data: [DONE]", 'data: {"kind":"usage","inputTokens":12}\n\ndata: [DONE]'), [row]],
+  ] as const)("halts the meter at %s", async (_label, stream, rows) => {
+    const meter = new BudgetMeter(0.5);
+    meter.book();
+    const receipt = await ledgerVerdictFor("test", stream, async () => [...rows]);
+    expect(receipt.verdict).toMatchObject({ ok: false });
+    meter.verify("S12", stream, receipt.verdict);
+    expect(meter.unbounded).toBe("S12");
+  });
+});
+
 describe("per-turn ledger read: the walk ties each stream to its own row before teardown deletes it", () => {
   const T = "11111111-2222-3333-4444-555555555555";
   it("a stop is checked as zero-call against the row for ITS trace and tenant", async () => {

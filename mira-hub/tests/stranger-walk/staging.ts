@@ -6,7 +6,8 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { abstainTrace, safetyStopTrace, streamStatus, type Manual } from "./score";
+import { JOB_NOTE_TRACE_REASON } from "../../src/capabilities/living-sheet/job-note-readback";
+import { abstainTrace, jobNoteReadbackTrace, safetyStopTrace, streamStatus, type Manual } from "./score";
 
 /** The ONLY base this walk may touch (same guard as retrieval-acceptance.yml). */
 export const STAGING = "https://app-staging.factorylm.com";
@@ -211,7 +212,8 @@ export type LedgerRow = {
   evidence_packet: Record<string, unknown> | null;
 };
 export type LedgerVerdict =
-  | { ok: true; kind: "zero_call" | "abstain" | "served"; answerUsd: number | null; jevInputTokens: number }
+  | { ok: true; kind: "zero_call" | "abstain"; answerUsd: number | null; jevInputTokens: number }
+  | { ok: true; kind: "served"; answerUsd: number | null; jevInputTokens: number; jobNoteReadback?: true }
   | { ok: false; reason: string };
 
 const obj = (v: unknown): Record<string, unknown> | null => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
@@ -329,6 +331,27 @@ export function servedVerdict(rows: LedgerRow[], traceId: string, streamedProvid
   return { ok: true, kind: "served", answerUsd, jevInputTokens: shadow + decision };
 }
 
+/** For S12 only: keep its booking while accepting a closed ledger that proves a no-model note read. */
+function jobNoteReadbackVerdict(rows: LedgerRow[], traceId: string, sse: string | null): LedgerVerdict {
+  if (jobNoteReadbackTrace(sse) !== traceId) return fail("job-note readback stream is incomplete or conflicting");
+  const one = oneRow(rows, traceId);
+  if ("reason" in one) return fail(one.reason);
+  const { row, packet } = one;
+  const gen = obj(packet.generation);
+  const gate = obj(packet.answer_gate);
+  if (row.provider !== null || row.model !== null || row.status !== "empty" || row.outcome !== "answered" ||
+      row.input_tokens !== null || row.output_tokens !== null || row.cost_usd_estimate !== null ||
+      !gen || !Array.isArray(gen.attempts) || gen.attempts.length !== 0 ||
+      gen.served_provider !== null || gen.served_model !== null || gen.input_tokens !== null || gen.output_tokens !== null ||
+      gate?.invoked !== true || gate.reason !== JOB_NOTE_TRACE_REASON || gate.decision !== "answered" ||
+      gate.jev_input_tokens !== null || gate.jev_sufficient !== null || gate.jev_latency_ms !== null ||
+      gate.jev_skipped_reason !== null || obj(gate.safety_outcome)?.semantic_verdict !== "not_run" ||
+      packet.jev_decision != null) {
+    return fail("closed job-note ledger does not prove that no paid lane ran");
+  }
+  return { ok: true, kind: "served", answerUsd: 0, jevInputTokens: 0, jobNoteReadback: true };
+}
+
 export class BudgetMeter {
   /** Booked (upper-bound) spend: turns × the worst case, never less than true spend. */
   booked = 0;
@@ -374,6 +397,10 @@ export class BudgetMeter {
       if (!ledger.ok) return this.halt(id, `abstain on trace ${abstain}: ${ledger.reason}`);
       if (ledger.kind !== "abstain") return this.halt(id, `abstain on trace ${abstain}: zero-call not proven (verdict is for a ${ledger.kind} turn, not an abstain)`);
       this.abstainTurns++;
+      return;
+    }
+    if (ledger?.ok && ledger.kind === "served" && ledger.jobNoteReadback) {
+      if (!jobNoteReadbackTrace(sse)) this.halt(id, "job-note readback ledger conflicts with the stream");
       return;
     }
     const u = turnUsage(sse);
@@ -449,7 +476,9 @@ export async function ledgerVerdictFor(
   try { rows = await read(tenantId, key); } catch (e) {
     return { traceId: key, rows: [], verdict: fail(`ledger read failed: ${(e as Error).message}`) };
   }
-  const verdict = stop ? zeroCallVerdict(rows, key) : abstain ? abstainVerdict(rows, key) : servedVerdict(rows, key, provider, prices);
+  const noteReadback = rows.some((row) => obj(obj(row.evidence_packet)?.answer_gate)?.reason === JOB_NOTE_TRACE_REASON);
+  const verdict = noteReadback ? jobNoteReadbackVerdict(rows, key, sse) :
+    stop ? zeroCallVerdict(rows, key) : abstain ? abstainVerdict(rows, key) : servedVerdict(rows, key, provider, prices);
   return { traceId: key, rows, verdict };
 }
 
