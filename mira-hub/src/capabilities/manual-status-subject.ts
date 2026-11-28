@@ -14,7 +14,7 @@ import {
 import { confirmedCatalogNumber } from "@/capabilities/notebook-manual-identity";
 import { DOCUMENT_BASES, SUBJECT_READ_STEPS } from "@/capabilities/conversation-subject";
 import { numbersForIdentity, type ConfirmedNumberEntry } from "@/capabilities/confirmed-numbers";
-import { latestSubjectAnswer, namesOtherMaker } from "@/capabilities/subject-question";
+import { hasSubjectAnswer, latestSubjectAnswer, namesOtherMaker } from "@/capabilities/subject-question";
 
 /** The conversation history the detail read returns, and the first window the subject reads. */
 export const TURN_WINDOW = 50;
@@ -157,10 +157,15 @@ export function subjectReader(input: {
     if (answer) return answer === "this_machine" ? "own" : "other";
     // A new question only under the newest answer the response holds (where the status sits), on a
     // turn this reader owns, and never on a failed answer: a retry rewrites that turn (R1 F2).
-    if (decider.id !== turns.at(-1)?.id || decider.ownerUserId !== viewerUserId) return "own";
-    if (decider.answerStatus === "error") return "own";
-    asked = { turnId: decider.id, subjectKey: key };
-    return "other";
+    const askable = decider.id === turns.at(-1)?.id && decider.ownerUserId === viewerUserId && decider.answerStatus !== "error";
+    if (askable) {
+      asked = { turnId: decider.id, subjectKey: key };
+      return "other";
+    }
+    // #6193 R1 F1: an answer given for an earlier identity or confirmation no longer decides, but it
+    // is not a turn nobody answered. Where it cannot be asked again, the status stays withheld rather
+    // than falling back to the ticked number's result. Only a turn never answered keeps main's.
+    return hasSubjectAnswer(decider.evidence) ? "other" : "own";
   };
   const scopeOf = async (rows: Turn[]): Promise<ReturnType<typeof threadStatusScope>> => {
     const questions = rows.map((t) => t.question);

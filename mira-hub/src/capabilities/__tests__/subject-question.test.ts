@@ -23,11 +23,12 @@ vi.mock("@/capabilities/confirmed-numbers", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/capabilities/confirmed-numbers")>()),
   readConfirmedNumbers,
 }));
-// #6177: the notebook's saved identity version, read only for a client that can be asked.
-const readIdentityRevision = vi.hoisted(() => vi.fn());
+// #6177 + #6193 R1 F2: the notebook's identity, saved identity version and confirmed numbers in
+// one read, made only for a client that can be asked.
+const readSubjectSnapshot = vi.hoisted(() => vi.fn());
 vi.mock("@/capabilities/subject-question", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/capabilities/subject-question")>()),
-  readIdentityRevision,
+  readSubjectSnapshot,
 }));
 
 import { GET } from "@/app/api/equipment-notebooks/[id]/route";
@@ -68,7 +69,7 @@ beforeEach(() => {
   vi.mocked(listTurns).mockResolvedValue([turn(TWO_MAKERS)] as never);
   currentManualSearchStatus.mockResolvedValue(READY);
   readConfirmedNumbers.mockResolvedValue([saved(N)]);
-  readIdentityRevision.mockResolvedValue(0);
+  readSubjectSnapshot.mockResolvedValue({ identity: SIEMENS_TP700, entries: [saved(N)] });
 });
 
 describe("namesOtherMaker: does the question name a maker other than this machine's? (#6146)", () => {
@@ -243,7 +244,7 @@ describe("GET notebook detail: ask the technician (#6146)", () => {
     vi.mocked(listTurns).mockResolvedValue([turn(TWO_MAKERS, { id: "t1" }), turn(NEWER, { id: "t2" })] as never);
     const body = await (await GET(askingClient, params)).json();
     expect(namesOtherMaker(NEWER, "Siemens", [N])).toBe(true); // precondition: only the deciding rule stops the ask
-    expect(readConfirmedNumbers).toHaveBeenCalledTimes(1); // precondition: still the ticked-number case
+    expect(readSubjectSnapshot).toHaveBeenCalledTimes(1); // precondition: still the ticked-number case
     expect(body.manualSearch).toEqual(READY);
     expect(body).not.toHaveProperty("subjectQuestion");
   });
@@ -261,7 +262,7 @@ describe("GET notebook detail: ask the technician (#6146)", () => {
       turn(ABB_ONLY, { id: "t2" }),
     ] as never);
     const body = await (await GET(askingClient, params)).json();
-    expect(readConfirmedNumbers).toHaveBeenCalledTimes(1); // precondition: the ticked-number case
+    expect(readSubjectSnapshot).toHaveBeenCalledTimes(1); // precondition: the ticked-number case
     expect(body.manualSearch).toBeNull();
     expect(body.manualSearchScope).toBe("other_model");
     expect(body).not.toHaveProperty("subjectQuestion");
@@ -305,7 +306,7 @@ describe("GET notebook detail: ask the technician (#6146)", () => {
   it("never asks on a failed answer, which a retry would rewrite", async () => {
     vi.mocked(listTurns).mockResolvedValue([turn(TWO_MAKERS, { answerStatus: "error" })] as never);
     const body = await (await GET(askingClient, params)).json();
-    expect(readConfirmedNumbers).toHaveBeenCalledTimes(1); // precondition: the ticked-number case
+    expect(readSubjectSnapshot).toHaveBeenCalledTimes(1); // precondition: the ticked-number case
     expect(body.manualSearch).toEqual(READY);
     expect(body).not.toHaveProperty("subjectQuestion");
   });
@@ -314,7 +315,7 @@ describe("GET notebook detail: ask the technician (#6146)", () => {
     const EATON = `Our Siemens TP700 Comfort panel trips whenever the Eaton part no. ${N} is fitted. What is the rated supply voltage?`;
     vi.mocked(listTurns).mockResolvedValue([turn(EATON)] as never);
     const body = await (await GET(askingClient, params)).json();
-    expect(readConfirmedNumbers).toHaveBeenCalledTimes(1); // precondition: the ticked-number case
+    expect(readSubjectSnapshot).toHaveBeenCalledTimes(1); // precondition: the ticked-number case
     expect(body.manualSearch).toBeNull();
     expect(body.subjectQuestion).toEqual({ turnId: "t", manufacturer: "Siemens", model: "TP700", subjectKey: KEY });
   });
@@ -324,7 +325,7 @@ describe("GET notebook detail: ask the technician (#6146)", () => {
     vi.mocked(listTurns).mockResolvedValueOnce(window as never).mockResolvedValueOnce([turn(TWO_MAKERS, { id: "old" }), ...window] as never);
     const body = await (await GET(askingClient, params)).json();
     expect(listTurns).toHaveBeenCalledTimes(2); // precondition: the wider read ran
-    expect(readConfirmedNumbers).toHaveBeenCalledTimes(1); // precondition: the ticked-number case
+    expect(readSubjectSnapshot).toHaveBeenCalledTimes(1); // precondition: the ticked-number case
     expect(body.manualSearch).toEqual(READY);
     expect(body).not.toHaveProperty("subjectQuestion");
   });
@@ -334,7 +335,7 @@ describe("GET notebook detail: ask the technician (#6146)", () => {
     vi.mocked(listTurns).mockResolvedValueOnce(window as never).mockResolvedValueOnce([...window, turn(TWO_MAKERS, { id: "late" })] as never);
     const body = await (await GET(askingClient, params)).json();
     expect(listTurns).toHaveBeenCalledTimes(2); // precondition: the wider read ran
-    expect(readConfirmedNumbers).toHaveBeenCalledTimes(1); // precondition: the ticked-number case
+    expect(readSubjectSnapshot).toHaveBeenCalledTimes(1); // precondition: the ticked-number case
     expect(body.turns.map((t: { id: string }) => t.id)).not.toContain("late");
     expect(body).not.toHaveProperty("subjectQuestion");
     expect(body.manualSearch).toEqual(READY);
@@ -351,7 +352,7 @@ describe("GET notebook detail: ask the technician (#6146)", () => {
   ])("asks on %s", async (question) => {
     vi.mocked(listTurns).mockResolvedValue([turn(question)] as never);
     const body = await (await GET(askingClient, params)).json();
-    expect(readConfirmedNumbers).toHaveBeenCalledTimes(1); // precondition: the ticked-number case
+    expect(readSubjectSnapshot).toHaveBeenCalledTimes(1); // precondition: the ticked-number case
     expect(body.manualSearch).toBeNull();
     expect(body.subjectQuestion).toEqual({ turnId: "t", manufacturer: "Siemens", model: "TP700", subjectKey: KEY });
   });
@@ -365,13 +366,52 @@ describe("GET notebook detail: ask the technician (#6146)", () => {
     ["this machine, given before the identity was confirmed again", answered("this_machine"), { confirmedAt: "2026-11-28T16:00:00.000Z" }],
   ])("'%s' no longer counts: the question is asked again", async (_label, answer, entry) => {
     vi.mocked(listTurns).mockResolvedValue([turn(TWO_MAKERS, { evidence: [answer] })] as never);
-    readConfirmedNumbers.mockResolvedValue([{ ...saved(N), ...entry }]);
+    readSubjectSnapshot.mockResolvedValue({ identity: SIEMENS_TP700, entries: [{ ...saved(N), ...entry }] });
     const current = subjectKey(SIEMENS_TP700, [{ ...saved(N), ...entry }]);
     expect((answer as { subjectKey: string }).subjectKey).not.toBe(current); // precondition: an answer for another key
     const body = await (await GET(askingClient, params)).json();
     expect(body.manualSearch).toBeNull();
     expect(body.manualSearchScope).toBe("other_model");
     expect(body.subjectQuestion).toEqual({ turnId: "t", manufacturer: "Siemens", model: "TP700", subjectKey: current });
+  });
+
+  // #6193 R1 F1: a saved answer that no longer counts (given before the identity changed) is not a
+  // turn nobody answered. Wherever its question still decides the thread and cannot be asked again
+  // (an older turn, one further back than the window, a failed answer), the status stays withheld.
+  // It is asked again only under the newest answer (the it.each above).
+  const STALE = subjectKey({ ...SIEMENS_TP700, identityRevision: 7 }, [saved(N)]);
+  it.each([
+    ["older than a follow-up that decides nothing", () => [turn(TWO_MAKERS, { id: "t1", evidence: [answered("@", STALE)] }), turn(ABB_ONLY, { id: "t2" })]],
+    ["on a failed answer", () => [turn(TWO_MAKERS, { answerStatus: "error", evidence: [answered("@", STALE)] })]],
+  ])("an answer that no longer counts, %s: withheld with no question, whatever it said", async (_label, rows) => {
+    expect(STALE).not.toBe(KEY); // precondition: the saved answer is for another key
+    for (const value of ["this_machine", "something_else"]) {
+      const list = rows().map((t) => ({ ...t, evidence: t.evidence.map((e) => ({ ...(e as object), answer: value })) }));
+      vi.mocked(listTurns).mockResolvedValue(list as never);
+      const body = await (await GET(askingClient, params)).json();
+      expect(body.manualSearch, value).toBeNull();
+      expect(body.manualSearchScope, value).toBe("other_model");
+      expect(body, value).not.toHaveProperty("subjectQuestion");
+    }
+  });
+
+  it.each(["this_machine", "something_else"])("an answer that no longer counts ('%s'), further back than the window: withheld, no question", async (value) => {
+    const window = fullWindow();
+    vi.mocked(listTurns)
+      .mockResolvedValueOnce(window as never)
+      .mockResolvedValueOnce([turn(TWO_MAKERS, { id: "old", evidence: [answered(value, STALE)] }), ...window] as never);
+    const body = await (await GET(askingClient, params)).json();
+    expect(listTurns).toHaveBeenCalledTimes(2); // precondition: the wider read ran
+    expect(body.manualSearch).toBeNull();
+    expect(body.manualSearchScope).toBe("other_model");
+    expect(body).not.toHaveProperty("subjectQuestion");
+  });
+
+  it("control: an old client keeps main's result with an answer that no longer counts on an older turn", async () => {
+    vi.mocked(listTurns).mockResolvedValue([turn(TWO_MAKERS, { id: "t1", evidence: [answered("something_else", STALE)] }), turn(ABB_ONLY, { id: "t2" })] as never);
+    const body = await (await GET(oldClient, params)).json();
+    expect(body.manualSearch).toEqual(READY);
+    expect(body).not.toHaveProperty("subjectQuestion");
   });
 
   it("the key changes with the maker, model, catalog number, ticked number and confirmation, and nothing else", () => {
@@ -394,11 +434,11 @@ describe("GET notebook detail: ask the technician (#6146)", () => {
   // did, but the notebook's saved identity version moved on, so an earlier answer no longer counts.
   it("an answer given at an earlier identity version no longer counts: the question is asked again", async () => {
     vi.mocked(listTurns).mockResolvedValue([turn(TWO_MAKERS, { evidence: [answered("this_machine")] })] as never);
-    readIdentityRevision.mockResolvedValue(2);
+    readSubjectSnapshot.mockResolvedValue({ identity: { ...SIEMENS_TP700, identityRevision: 2 }, entries: [saved(N)] });
     const current = subjectKey({ ...SIEMENS_TP700, identityRevision: 2 }, [saved(N)]);
     expect(current).not.toBe(KEY); // precondition: the saved answer is for another version
     const body = await (await GET(askingClient, params)).json();
-    expect(readIdentityRevision).toHaveBeenCalledWith(TENANT, NB);
+    expect(readSubjectSnapshot).toHaveBeenCalledWith(TENANT, NB);
     expect(body.manualSearch).toBeNull();
     expect(body.manualSearchScope).toBe("other_model");
     expect(body.subjectQuestion).toEqual({ turnId: "t", manufacturer: "Siemens", model: "TP700", subjectKey: current });
@@ -407,27 +447,53 @@ describe("GET notebook detail: ask the technician (#6146)", () => {
   it("control: at the same identity version the saved answer still counts", async () => {
     vi.mocked(listTurns).mockResolvedValue([turn(TWO_MAKERS, { evidence: [answered("this_machine")] })] as never);
     const body = await (await GET(askingClient, params)).json();
-    expect(readIdentityRevision).toHaveBeenCalledTimes(1); // precondition: the version was read
+    expect(readSubjectSnapshot).toHaveBeenCalledTimes(1); // precondition: the version was read
     expect(body.manualSearch).toEqual(READY);
     expect(body).not.toHaveProperty("subjectQuestion");
   });
 
   it("an old client's read never reads the identity version, and its result is main's", async () => {
-    readIdentityRevision.mockRejectedValue(new Error("column identity_revision does not exist"));
+    readSubjectSnapshot.mockRejectedValue(new Error("column identity_revision does not exist"));
     const body = await (await GET(oldClient, params)).json();
     expect(readConfirmedNumbers).toHaveBeenCalledTimes(1); // precondition: the ticked-number case
-    expect(readIdentityRevision).not.toHaveBeenCalled();
+    expect(readSubjectSnapshot).not.toHaveBeenCalled();
     expect(body.manualSearch).toEqual(READY);
     expect(body).not.toHaveProperty("subjectQuestion");
   });
 
-  it("a failed identity version read withholds the status and asks nothing", async () => {
-    readIdentityRevision.mockRejectedValue(new Error("column identity_revision does not exist"));
+  it("a failed snapshot read (identity version included) withholds the status and asks nothing", async () => {
+    readSubjectSnapshot.mockRejectedValue(new Error("column identity_revision does not exist"));
     const body = await (await GET(askingClient, params)).json();
-    expect(readIdentityRevision).toHaveBeenCalledTimes(1); // precondition: the read was tried and failed
+    expect(readSubjectSnapshot).toHaveBeenCalledTimes(1); // precondition: the read was tried and failed
     expect(body.manualSearch).toBeNull();
     expect(body.manualSearchScope).toBe("other_model");
     expect(body).not.toHaveProperty("subjectQuestion");
+  });
+
+  // #6193 R1 F2: the numbers and the key come from one snapshot. An identity edit that lands between
+  // the notebook read and the snapshot gives no card, never one keyed to a state that never existed.
+  it.each([
+    ["the catalog number", { catalogNumber: N }],
+    ["the maker", { manufacturer: "Siemens AG" }],
+    ["the model", { model: "TP900" }],
+  ])("an edit to %s during the read: withheld, no question", async (_label, edit) => {
+    readSubjectSnapshot.mockResolvedValue({ identity: { ...SIEMENS_TP700, ...edit, identityRevision: 1 }, entries: [saved(N)] });
+    const body = await (await GET(askingClient, params)).json();
+    expect(readSubjectSnapshot).toHaveBeenCalledTimes(1); // precondition: the snapshot was read
+    expect(body.manualSearch).toBeNull();
+    expect(body.manualSearchScope).toBe("other_model");
+    expect(body).not.toHaveProperty("subjectQuestion");
+  });
+
+  it("control: an asking client's numbers and key come from the snapshot; the separate numbers read is never made", async () => {
+    readConfirmedNumbers.mockResolvedValue([]); // had it been used, the thread would be withheld with no question
+    readSubjectSnapshot.mockResolvedValue({ identity: { ...SIEMENS_TP700, identityRevision: 3 }, entries: [saved(N)] });
+    const body = await (await GET(askingClient, params)).json();
+    expect(readConfirmedNumbers).not.toHaveBeenCalled();
+    expect(body.manualSearch).toBeNull();
+    expect(body.subjectQuestion).toEqual({
+      turnId: "t", manufacturer: "Siemens", model: "TP700", subjectKey: subjectKey({ ...SIEMENS_TP700, identityRevision: 3 }, [saved(N)]),
+    });
   });
 
   it("never asks on an ownerless legacy turn, which nobody can answer", async () => {
@@ -459,7 +525,7 @@ describe("GET notebook detail: ask the technician (#6146)", () => {
   });
 
   it("control: with no saved number the thread is withheld as on main, with no question", async () => {
-    readConfirmedNumbers.mockResolvedValue([]);
+    readSubjectSnapshot.mockResolvedValue({ identity: SIEMENS_TP700, entries: [] });
     const body = await (await GET(askingClient, params)).json();
     expect(body.manualSearchScope).toBe("other_model");
     expect(body).not.toHaveProperty("subjectQuestion");

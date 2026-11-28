@@ -72,20 +72,46 @@ function identityRevisionOf(value: unknown): number {
   return n;
 }
 
+/** What the key is built from, as one notebook row stores it. */
+export type SubjectSnapshot = {
+  identity: { manufacturer: string | null; model: string | null; catalogNumber: string | null; identityRevision: number };
+  entries: ConfirmedNumberEntry[];
+};
+
+const SNAPSHOT_COLUMNS = "manufacturer, model, catalog_number, identity_revision, confirmed_numbers";
+type SnapshotRow = {
+  manufacturer: string | null;
+  model: string | null;
+  catalog_number: string | null;
+  identity_revision: unknown;
+  confirmed_numbers: unknown;
+};
+const snapshotOf = (row: SnapshotRow): SubjectSnapshot => ({
+  identity: {
+    manufacturer: row.manufacturer,
+    model: row.model,
+    catalogNumber: row.catalog_number,
+    identityRevision: identityRevisionOf(row.identity_revision),
+  },
+  entries: confirmedNumberEntries(row.confirmed_numbers),
+});
+
 /**
- * #6177: the notebook's saved identity version (migration 119). Read only for a client that can be
- * asked, so an old client's read never depends on the column. Throws when it cannot be read; the
- * subject reader then withholds the status and asks nothing.
+ * #6177 + #6193 R1 F2: the notebook's identity, saved identity version (migration 119) and
+ * confirmed numbers, read in one statement, so the key built from them names a state the notebook
+ * was really in (the answer save reads the same columns). Read only for a client that can be
+ * asked, so an old client's read never depends on the new column. Throws when it cannot be read;
+ * the subject reader then withholds the status and asks nothing.
  */
-export async function readIdentityRevision(tenantId: string, notebookId: string): Promise<number> {
+export async function readSubjectSnapshot(tenantId: string, notebookId: string): Promise<SubjectSnapshot> {
   const res = await withTenantContext(tenantId, (c) =>
-    c.query<{ identity_revision: unknown }>(
-      `SELECT identity_revision FROM equipment_notebooks WHERE tenant_id = $1::uuid AND id = $2::uuid`,
-      [tenantId, notebookId],
-    ),
+    c.query<SnapshotRow>(`SELECT ${SNAPSHOT_COLUMNS} FROM equipment_notebooks WHERE tenant_id = $1::uuid AND id = $2::uuid`, [
+      tenantId,
+      notebookId,
+    ]),
   );
   if (!res.rows[0]) throw new Error("notebook not found");
-  return identityRevisionOf(res.rows[0].identity_revision);
+  return snapshotOf(res.rows[0]);
 }
 
 /**
@@ -183,6 +209,12 @@ export function latestSubjectAnswer(evidence: readonly unknown[] | null | undefi
   return null;
 }
 
+/** #6193 R1 F1: whether a turn holds a saved answer at all, current or not. An answer that no
+ *  longer counts still says the technician was asked, which a turn nobody answered does not. */
+export function hasSubjectAnswer(evidence: readonly unknown[] | null | undefined): boolean {
+  return (Array.isArray(evidence) ? evidence : []).some((e) => isSubjectAnswerEntry(e) && isSubjectAnswer(e.answer));
+}
+
 /** The turns as a client may see them: the saved answer is server-side state, never shown. A
  *  turn with no evidence list is returned as it is. */
 export function withoutSubjectAnswers<T extends { evidence: unknown[] }>(turns: readonly T[]): T[] {
@@ -214,28 +246,15 @@ export async function recordSubjectAnswer(opts: {
   return withTenantContext(opts.tenantId, async (c): Promise<SubjectAnswerSave> => {
     // R2 F9: the notebook first, share-locked, so a confirmation or correction landing at the same
     // moment is waited for and then compared (the identity card locks the same row to write).
-    const notebook = await c.query<{
-      manufacturer: string | null;
-      model: string | null;
-      catalog_number: string | null;
-      identity_revision: unknown;
-      confirmed_numbers: unknown;
-    }>(
-      `SELECT manufacturer, model, catalog_number, identity_revision, confirmed_numbers FROM equipment_notebooks
+    const notebook = await c.query<SnapshotRow>(
+      `SELECT ${SNAPSHOT_COLUMNS} FROM equipment_notebooks
         WHERE tenant_id = $1::uuid AND id = $2::uuid FOR SHARE`,
       [opts.tenantId, opts.notebookId],
     );
     const nb = notebook.rows[0];
     if (!nb) return "not_found";
-    const current = subjectKey(
-      {
-        manufacturer: nb.manufacturer,
-        model: nb.model,
-        catalogNumber: nb.catalog_number,
-        identityRevision: identityRevisionOf(nb.identity_revision),
-      },
-      confirmedNumberEntries(nb.confirmed_numbers),
-    );
+    const snapshot = snapshotOf(nb);
+    const current = subjectKey(snapshot.identity, snapshot.entries);
     const key = [opts.turnId, opts.tenantId, opts.notebookId, opts.ownerUserId];
     // R1 F2: never a failed answer, which a chat retry reopens and rewrites (the question is never
     // asked on one either).

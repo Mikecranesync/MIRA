@@ -306,6 +306,59 @@ d("recordSubjectAnswer + the notebook read (real Postgres, #6146)", () => {
     expect((await readNotebook({})).manualSearch).toEqual(READY); // an old client: main's result throughout
   });
 
+  // #6193 R1 F1: an answer that no longer counts is not "never asked". While its question still
+  // decides the thread, the status stays withheld; it is asked again only under the newest answer.
+  const FOLLOW_UP = "6146beef-0000-4000-8000-000000000005";
+  const addFollowUp = () =>
+    testPool.query(
+      `INSERT INTO equipment_notebook_turns (id, notebook_id, tenant_id, thread_id, question, evidence, owner_user_id, client_request_state, created_at)
+       VALUES ($1::uuid, $2::uuid, $3::uuid, $4, 'Does the ABB drive need its own breaker?', '[]'::jsonb, $5, 'complete', now() + interval '1 minute')`,
+      [FOLLOW_UP, NB, TENANT, THREAD, OWNER],
+    );
+  const stillWithheld = (body: { manualSearch: unknown; manualSearchScope?: string; subjectQuestion?: unknown }) => {
+    expect(body.manualSearch).toBeNull();
+    expect(body.manualSearchScope).toBe("other_model");
+    expect(body).not.toHaveProperty("subjectQuestion");
+  };
+  it.each([
+    ["the catalog number is set and cleared", async () => {
+      expect(await updateNotebook(TENANT, NB, { catalogNumber: N })).toBe(true);
+      expect(await updateNotebook(TENANT, NB, { catalogNumber: "" })).toBe(true);
+    }],
+    ["the identity is confirmed again", () => reopenAndConfirm()],
+  ])("R1 F1 (#6193): after %s, 'something else' under a follow-up keeps the status withheld, with no question", async (_label, edit) => {
+    expect((await answerTurn("something_else")).status).toBe(200);
+    await addFollowUp();
+    const before = await readNotebook({ canAskSubject: "1" });
+    expect(before.turns.map((t: { id: string }) => t.id)).toEqual([TURN, FOLLOW_UP]); // precondition: the follow-up is the newest answer
+    stillWithheld(before);
+    await edit();
+    expect((await readNotebook({ canAskSubject: "1" })).subjectQuestion).toBeUndefined();
+    const keyNow = subjectKey(
+      { manufacturer: "Siemens", model: "TP700", catalogNumber: "", identityRevision: await revision() },
+      ((await testPool.query<{ c: unknown }>(`SELECT confirmed_numbers AS c FROM equipment_notebooks WHERE id = $1::uuid`, [NB])).rows[0]!.c as never),
+    );
+    expect(keyNow).not.toBe(KEY); // precondition: the saved answer no longer counts
+    stillWithheld(await readNotebook({ canAskSubject: "1" }));
+    expect((await readNotebook({})).manualSearch).toEqual(READY); // an old client: main's result
+  });
+
+  // #6193 R1 F2: an identity edit committed while the read is running. The read loaded the notebook
+  // before the edit and the identity version after it; a card keyed to that mix would be refused by
+  // the answer route although nothing changed after it was shown.
+  it("R1 F2 (#6193): an identity edit landing during the read never yields a key for a state that never existed", async () => {
+    const MIXED = subjectKey({ manufacturer: "Siemens", model: "TP700", catalogNumber: "", identityRevision: 1 }, [entry()]);
+    currentManualSearchStatus.mockImplementationOnce(async () => {
+      expect(await updateNotebook(TENANT, NB, { catalogNumber: N })).toBe(true);
+      return READY;
+    });
+    const body = await readNotebook({ canAskSubject: "1" });
+    expect(body.notebook.catalogNumber).toBe(""); // precondition: the notebook was loaded before the edit
+    expect(await revision()).toBe(1); // precondition: the edit landed inside the read
+    expect(body.subjectQuestion?.subjectKey).not.toBe(MIXED);
+    stillWithheld(body);
+  });
+
   it("end to end: asked, answered through the route, then shown; an old client never changes", async () => {
     const read = async (extra: Record<string, string>) =>
       (await GET(
