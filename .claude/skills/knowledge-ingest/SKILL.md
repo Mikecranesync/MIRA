@@ -225,7 +225,7 @@ knowledge_entries
   ├── tenant_id, source_type, manufacturer, model_number
   ├── content (text), embedding (vector 768-dim)
   ├── embedding_gemma (vector 768-dim — planned)
-  ├── source_url, source_page (chunk_index)
+  ├── source_url, source_page (the PDF page number the chunk came from, never the chunk index; see the insert in mira-crawler/ingest/store.py)
   ├── metadata (jsonb: chunk_quality, section, ingest_policy, ...)
   └── chunk_type (text | table)
 

@@ -161,10 +161,12 @@ print(result)
 
 ## Adding a New FSM State
 
-1. Add the state name to `STATE_ORDER` list in `engine.py` (line ~42)
-2. Add it to `_VALID_STATES` frozenset
-3. Handle the transition in `_advance_state()` if needed
-4. Update the system prompt in `active.yaml` to instruct the LLM when to emit `next_state: "YOUR_STATE"`
+The authoritative state lists live in `mira-bots/shared/fsm.py`. `engine.py` only re-exports `STATE_ORDER` for old imports; don't edit it there.
+
+1. If the state belongs on the ordered diagnostic ladder (`IDLE → Q1 → Q2 → Q3 → DIAGNOSIS → FIX_STEP → RESOLVED`), add it to `STATE_ORDER` in `fsm.py` in its position. The backward-transition guard uses that order.
+2. Otherwise (a side state like `SAFETY_ALERT` or `AWAITING_UNS_CONFIRMATION`), add it only to the extra list inside `VALID_STATES` in `fsm.py`. The transition validator rejects any state missing from `VALID_STATES`.
+3. Handle the transition in `fsm.advance_state()` if needed.
+4. Update the system prompt in `active.yaml` to instruct the LLM when to emit `next_state: "YOUR_STATE"`.
 
 ---
 

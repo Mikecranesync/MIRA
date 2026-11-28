@@ -1,24 +1,24 @@
 ---
 name: mira-architecture-guardian
 description: >-
-  Use whenever a feature request, refactor proposal, or PR could expand MIRA outside its product wedge or break the grounded-by-default contract. Keeps Claude aligned with the North Star: Slack = front door, UNS/MQTT = nervous system, KG + component templates = memory, customer docs + work orders = evidence.
+  Use whenever a feature request, refactor proposal, or PR could expand MIRA outside its product wedge or break the grounded-by-default contract. Keeps Claude aligned with the North Star (NORTH_STAR.md): the same approved-context answer on every adapter, UNS/MQTT = nervous system, KG + component templates = memory, customer docs + work orders = evidence.
 ---
 
-> ⚠️ **Partly out of date** (Codex review #6155 F5): the "Slack = front door" framing below is superseded by `NORTH_STAR.md` (2026-06-22). The contract is the same approved-context answer on every adapter (Slack, Telegram, Ignition, QR, web). Never require a Slack dependency; judge grounding and evidence parity instead. Rewrite tracked in #6160.
+> Updated for `NORTH_STAR.md` (2026-06-22, Codex review #6155 F5): Slack-first is superseded. Never require a Slack dependency; judge grounding and evidence parity across adapters. A fuller rewrite is tracked in #6160.
 
 # MIRA Architecture Guardian
 
 ## When to invoke
 
 - Any new feature, refactor, or scope change touching `mira-bots/`, `mira-pipeline/`, `mira-mcp/`, `mira-crawler/`, `mira-cmms/`, or `mira-web/`.
-- Any PR that adds a new front door (web chat, REST endpoint, voice, etc.) — verify it preserves the Slack-first contract.
+- Any PR that adds a new front door (web chat, REST endpoint, voice, etc.) — verify it renders the same approved-context answer (same engine, same UNS gate, same grounding) as every other adapter.
 - Any commit that touches the FSM, the engine, or the response generator — verify grounding remains intact.
 - Any time a request sounds like "make MIRA do X" where X is generic.
 
 ## Architecture invariants
 
 1. **MIRA is not a generic AI chatbot.** It answers grounded maintenance questions. If a request would produce un-grounded chitchat, push back.
-2. **Slack is the front door.** Other adapters (Telegram, email, gchat, reddit) follow Slack's contract — same engine, same gate, same grounding. Slack is not optional.
+2. **Every adapter renders the same approved-context answer.** Slack, Telegram, Ignition, QR, web and email are consumption surfaces of one contract: same engine, same gate, same grounding. No adapter is required; none may fork the contract.
 3. **UNS / MQTT is the live context layer.** Plant context comes from `mira-crawler/ingest/uns.py` + the `mira-relay/` + Ignition tag streams. New context sources must integrate here, not bypass.
 4. **Component templates + knowledge graph are memory.** Reusable knowledge lives in `kg_entities` + `kg_relationships`. Per-tenant per-instance specifics extend the templates.
 5. **Customer docs and work orders are evidence.** Ingestion (manuals, drawings, work-order history) is what makes answers groundable. Never ungrounded.
