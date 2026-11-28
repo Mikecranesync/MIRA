@@ -7,6 +7,8 @@ import { extractQuestionTerms, isTableHeavy, smartTruncate } from "@/capabilitie
 import { extractPageReferences } from "@/capabilities/referenced-pages";
 import { checkAnswerHygiene } from "@/capabilities/answer-hygiene";
 
+/** main's notebook truncation, written out literally (lib/manual-rag.ts before #6030). */
+const mainTruncate = (t: string) => (t.length > 1200 ? `${t.slice(0, 1200)}…` : t);
 const pad = (s: string, n: number) => s + " ".repeat(Math.max(0, n - s.length));
 const row = (code: string, text: string) => `| ${code} | ${pad(text, 70)} |`;
 const RESTRICTION = "Model B only: F081 applies to frame B drives.";
@@ -17,11 +19,6 @@ function faultRows(): string[] {
   out.push(row("F081", "Comm loss on the option port; check the adapter"));
   return out;
 }
-/** Every table row in `out` must be accompanied by the restriction that scopes its table. */
-const rowsShownOnlyWithRestriction = (out: string, restriction: string) => {
-  const shownRows = out.split("\n").filter((l) => /^\| F\d{3} \|/.test(l));
-  return shownRows.length === 0 || out.includes(restriction);
-};
 
 describe("F6 HIGH: fail-safe rule — no table row without its notes, on every path", () => {
   it("a headingless chunk (enclosing heading outside the chunk) keeps the Applicability heading with the matched row", () => {
@@ -33,25 +30,21 @@ describe("F6 HIGH: fail-safe rule — no table row without its notes, on every p
     expect(out).toContain(RESTRICTION);
   });
 
-  it("a prose question with no lookup term does not fall back to a prefix that shows rows without their restriction", () => {
+  it("a prose question with no lookup term gets exactly main's truncation", () => {
     const text = ["## Fault codes", ...faultRows(), "", "### Applicability", RESTRICTION].join("\n");
     const terms = extractQuestionTerms("Why does the adapter keep losing communication?");
     expect(terms.exact.size + terms.symptoms.size).toBe(0); // precondition: the no-match path
-    const out = smartTruncate(text, terms);
-    expect(out.length).toBeLessThanOrEqual(2401);
-    expect(out).toMatch(/^\| F001 \|/m); // rows still reach the model, in document order ...
-    expect(out).toContain(RESTRICTION); // ... with their restriction
-    expect(rowsShownOnlyWithRestriction(out, RESTRICTION)).toBe(true);
+    // native review 5: no lookup term, so no compaction: exactly the live app's truncation (no worse than live)
+    expect(smartTruncate(text, terms)).toBe(mainTruncate(text));
   });
 
   it("the same holds with no question at all, and for a headingless plain-paragraph note", () => {
     const text = [...faultRows(), RESTRICTION].join("\n");
-    const out = smartTruncate(text);
-    expect(out).toContain(RESTRICTION);
-    expect(rowsShownOnlyWithRestriction(out, RESTRICTION)).toBe(true);
+    expect(text.length).toBeGreaterThan(2400);
+    expect(smartTruncate(text)).toBe(mainTruncate(text));
   });
 
-  it("a mixed passage (not table-heavy) with no match does not cut a table off from its note", () => {
+  it("a mixed passage (not table-heavy) with no match gets exactly main's truncation", () => {
     const prose = Array.from({ length: 30 }, (_, n) => `General handling note ${n}: keep the enclosure closed during operation and follow site rules.`);
     const table = ["| Code | Meaning |", "| --- | --- |", row("F081", "Comm loss on the option port; check the adapter"), row("F082", "Heatsink overtemperature")];
     const text = [...prose.slice(0, 10), "Handling summary: read the table below before servicing.", "", ...table, RESTRICTION, "", ...prose.slice(10)].join("\n");
@@ -59,18 +52,13 @@ describe("F6 HIGH: fail-safe rule — no table row without its notes, on every p
     const cut = text.indexOf(RESTRICTION);
     expect(cut).toBeLessThan(1200);
     expect(cut + RESTRICTION.length).toBeGreaterThan(1200); // precondition: the prefix cuts the note off
-    const out = smartTruncate(text, extractQuestionTerms("How do I keep the enclosure safe?"));
-    expect(out.length).toBeLessThanOrEqual(1201);
-    expect(rowsShownOnlyWithRestriction(out, RESTRICTION)).toBe(true);
+    expect(smartTruncate(text, extractQuestionTerms("How do I keep the enclosure safe?"))).toBe(mainTruncate(text));
   });
 
-  it("when no row fits beside a very long restriction, the rows are held and the model is told so", () => {
+  it("when the rest of the chunk cannot fit beside a matching row, the excerpt is exactly main's truncation", () => {
     const longNote = `Model B only. ${"This table applies to frame B drives built after 2019 with option card C. ".repeat(40)}`;
     const text = ["## Fault codes", ...faultRows(), longNote].join("\n");
-    const out = smartTruncate(text, extractQuestionTerms("Why does the adapter keep losing communication?"));
-    expect(out).not.toMatch(/^\| F\d{3} \|/m);
-    expect(out).toMatch(/rows not shown/);
-    expect(out.length).toBeLessThanOrEqual(2401);
+    expect(smartTruncate(text, extractQuestionTerms("What does F081 mean?"))).toBe(mainTruncate(text));
   });
 
   it("control: a table with no notes still keeps its prefix rows on the no-match path", () => {
@@ -80,11 +68,11 @@ describe("F6 HIGH: fail-safe rule — no table row without its notes, on every p
     expect(out).not.toMatch(/rows not shown/);
   });
 
-  it("control: a sibling section below a table under its own heading level is still not pulled in", () => {
+  it("control: a sibling section below a table stays after the row, under its own heading", () => {
     const text = ["## Fault codes", ...faultRows(), "", "## Wiring", "Terminal 07 is the common."].join("\n");
     const out = smartTruncate(text, extractQuestionTerms("What does F081 mean?"));
     expect(out).toContain("| F081 |");
-    expect(out).not.toContain("Terminal 07 is the common.");
+    expect(out.indexOf("| F081 |")).toBeLessThan(out.indexOf("## Wiring"));
   });
 });
 

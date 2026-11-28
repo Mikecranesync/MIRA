@@ -18,6 +18,8 @@ import { extractPageReferences } from "@/capabilities/referenced-pages";
 import { checkAnswerHygiene } from "@/capabilities/answer-hygiene";
 import { shadowVerifyCitedTurnResult } from "@/capabilities/claim-verifier-shadow";
 
+/** main's notebook truncation, written out literally (lib/manual-rag.ts before #6030). */
+const mainTruncate = (t: string) => (t.length > 1200 ? `${t.slice(0, 1200)}…` : t);
 const pad = (s: string, n: number) => s + " ".repeat(Math.max(0, n - s.length));
 const row = (code: string, text: string) => `| ${code} | ${pad(text, 70)} |`;
 
@@ -41,22 +43,24 @@ describe("F6 HIGH: a selected row never reaches the model without its model rest
     expect(out).toContain("Model B only");
   });
 
-  it("control: a sibling section at the table's own level is not pulled in as a note", () => {
+  // native review 5 (Mike: "Simpler rule, last try"): every non-row line is kept verbatim, so a sibling
+  // section stays in the excerpt AFTER the row, under its own heading; it is never read as the row's scope.
+  it("control: a sibling section at the table's own level stays below the row, under its own heading", () => {
     const text = ["## Fault codes", ...faultTable(), "", "## Wiring", "Terminal 07 is the common."].join("\n");
     const out = smartTruncate(text, extractQuestionTerms("What does F081 mean?"));
     expect(out).toContain("| F081 |");
-    expect(out).not.toContain("Terminal 07 is the common.");
+    expect(out.indexOf("## Fault codes")).toBeLessThan(out.indexOf("| F081 |"));
+    expect(out.indexOf("| F081 |")).toBeLessThan(out.indexOf("## Wiring"));
   });
 
-  it("holds a symptom row whole when its note cannot fit, instead of falling back to a prefix that shows it bare", () => {
+  // native review 5: a note too long to keep beside the row means the live app's truncation, exactly.
+  it("when the symptom row's note cannot fit, the excerpt is exactly main's truncation", () => {
     const rows = ["| Indicator | Meaning |", "| --- | --- |", row("Solid yellow", "Drive is in a warning state")];
     for (let n = 1; n <= 30; n++) rows.push(row(`State ${n}`, `Status ${n} of the drive`));
     const note = `Series C only. ${"This indication applies to Series C firmware 3 and later. ".repeat(50)}`;
     const text = ["## Status indicators", ...rows, note].join("\n");
     expect(isTableHeavy(text)).toBe(true);
-    const out = smartTruncate(text, extractQuestionTerms("What does solid yellow mean?"));
-    if (out.includes("| Solid yellow |")) expect(out).toContain("Series C only");
-    expect(out).toContain("matching rows not shown");
+    expect(smartTruncate(text, extractQuestionTerms("What does solid yellow mean?"))).toBe(mainTruncate(text));
   });
 });
 

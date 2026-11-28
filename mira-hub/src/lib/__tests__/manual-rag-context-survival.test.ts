@@ -18,6 +18,14 @@ import {
 } from "../manual-rag";
 import { makeChunk } from "./test-fixtures";
 import { pagesByCitation } from "@/capabilities/supporting-quote";
+import { smartTruncate } from "@/capabilities/context-selection";
+
+/** main's notebook truncation, written out literally (lib/manual-rag.ts before #6030). */
+const mainTruncate = (t: string) => (t.length > 1200 ? `${t.slice(0, 1200)}…` : t);
+/** The excerpt one chunk gets for a question. */
+const excerpt = (t: string, q: string) => smartTruncate(t, extractQuestionTerms(q));
+/** The last line before `at` that matches `re` (the heading or caption a row is read under). */
+const lastBefore = (text: string, at: number, re: RegExp) => text.slice(0, at).split("\n").filter((l) => re.test(l)).pop();
 
 /** Text of the single rendered block, without its `[n] head, p.N` label line. */
 function body(context: string): string {
@@ -205,19 +213,21 @@ describe("F6 — selection stays inside table boundaries", () => {
     "* F205 applies after firmware 2 (synthetic footnote)",
   ].join("\n");
 
-  it("renders the Model B row under Model B's heading, never Model A's", () => {
-    const context = buildGroundedContext([makeChunk(twoModels, 50)], "What does F205 mean?");
-    expect(context).toContain("# Model B only");
-    expect(context).toContain("| F205 | Synthetic model B condition |");
-    expect(context).not.toContain("Model A only");
-    expect(context).not.toContain("| A0");
-    expect(context.indexOf("# Model B only")).toBeLessThan(context.indexOf("F205 | Synthetic"));
+  // Capability given up under native review 5's rule (Mike: "Simpler rule, last try"): only the table that
+  // holds the asked-for row may be trimmed. Model A's whole table is part of "the rest of the chunk" and
+  // does not fit beside it, so this chunk gets exactly main's truncation.
+  it("a row of a second table whose first table is not asked about gets exactly main's truncation", () => {
+    expect(twoModels.length).toBeGreaterThan(TABLE_COMPACT_BUDGET);
+    expect(excerpt(twoModels, "What does F205 mean?")).toBe(mainTruncate(twoModels));
   });
 
-  it("keeps the footnote that qualifies the row and marks omitted spans", () => {
-    const context = buildGroundedContext([makeChunk(twoModels, 50)], "What does F205 mean?");
+  it("when both tables are asked about, every heading and the footnote are kept and omitted rows are marked", () => {
+    const context = buildGroundedContext([makeChunk(twoModels, 50)], "What do F205 and A030 mean?");
+    const at = context.indexOf("| F205 | Synthetic model B condition |");
+    expect(at).toBeGreaterThan(-1);
+    expect(lastBefore(context, at, /^#/)).toBe("# Model B only");
     expect(context).toContain("applies after firmware 2");
-    expect(context).toContain("[… omitted …]"); // Model A text dropped, said so
+    expect(context).toMatch(/\[… \d+ rows? omitted …\]/);
   });
 
   it("a row from table A is never adjacent to a row from table B without a marker", () => {
@@ -332,13 +342,10 @@ describe("F6 — selection stays inside table boundaries", () => {
     for (const n of notes) expect(context).toContain(n);
   });
 
-  it("qualifier block that cannot fit with the row holds the table instead of showing an unqualified row", () => {
+  it("a qualifier block that cannot fit with the row gives exactly main's truncation", () => {
     const qualifiers = ["# Model B only", ...Array.from({ length: 30 }, (_, i) => `Qualifier ${i} ${"must apply ".repeat(8)}`)];
     const text = [...qualifiers, header2, ...filler, "| F205 | Synthetic answer |"].join("\n");
-    const context = buildGroundedContext([makeChunk(text, 20)], "What is F205?");
-    expect(context).toContain("matching rows not shown");
-    expect(context).not.toContain("| F205 |");
-    expect(body(context).length).toBeLessThanOrEqual(TABLE_COMPACT_BUDGET);
+    expect(excerpt(text, "What is F205?")).toBe(mainTruncate(text));
   });
 
   // --- structural boundaries: plain captions, separated footnotes, mixed prose+table ---
@@ -363,13 +370,15 @@ describe("F6 — selection stays inside table boundaries", () => {
     expect(context).toContain("Synthetic intro line two.");
   });
 
-  it("two plain-captioned tables are never conflated: the Model B row carries only Model B's caption", () => {
+  it("two plain-captioned tables: asking about table B's row gives exactly main's truncation; asking both keeps each caption with its table", () => {
     const a = Array.from({ length: 150 }, (_, i) => `| A${i} | Synthetic A ${i} |`);
     const text = ["Model A only", "", header2, ...a, "", "Model B only", "", header2, "| F205 | Synthetic B answer |"].join("\n");
-    const context = buildGroundedContext([makeChunk(text, 20)], "What is F205?");
-    expect(context).toContain("Model B only");
-    expect(context).not.toContain("Model A only");
-    expect(context).not.toContain("| A0 |");
+    expect(excerpt(text, "What is F205?")).toBe(mainTruncate(text)); // capability given up (table A is "the rest")
+    const both = buildGroundedContext([makeChunk(text, 20)], "What are F205 and A70?");
+    const at = both.indexOf("| F205 | Synthetic B answer |");
+    expect(at).toBeGreaterThan(-1);
+    expect(lastBefore(both, at, /^Model [AB] only$/)).toBe("Model B only");
+    expect(both).not.toContain("| A0 |");
   });
 
   it("blank-separated footnotes all stay with the rows they qualify", () => {
@@ -381,9 +390,10 @@ describe("F6 — selection stays inside table boundaries", () => {
     // to Model B only") still scopes them, so the whole text up to the next heading/table stays...
     const text2 = [text, "", "Applies to Model B only (synthetic)."].join("\n");
     expect(buildGroundedContext([makeChunk(text2, 162)], "What does F081 Type 2 mean?")).toContain("Applies to Model B only (synthetic).");
-    // ...but text under the NEXT heading belongs to that section, not to these rows.
+    // ...and text under the NEXT heading stays below the rows, under that heading (native review 5).
     const text3 = [text, "", "# Unrelated synthetic section", "Unrelated synthetic prose paragraph."].join("\n");
-    expect(buildGroundedContext([makeChunk(text3, 162)], "What does F081 Type 2 mean?")).not.toContain("Unrelated synthetic prose");
+    const c3 = buildGroundedContext([makeChunk(text3, 162)], "What does F081 Type 2 mean?");
+    expect(c3.indexOf("| F081 |")).toBeLessThan(c3.indexOf("# Unrelated synthetic section"));
   });
 
   // --- native-review-2 F6: the row keeps its COMPLETE scope, or is withheld whole ---
@@ -408,8 +418,9 @@ describe("F6 — selection stays inside table boundaries", () => {
     expect(context).toContain("for Model B units.");
     expect(context.split("## Model B only").length - 1).toBe(1);
     const onlyF205 = buildGroundedContext([makeChunk(text, 20)], "What does F205 mean?");
-    expect(onlyF205).toContain(f205);
-    expect(onlyF205).not.toContain("Synthetic sibling prose.");
+    const at = onlyF205.indexOf(f205);
+    expect(at).toBeGreaterThan(-1);
+    expect(lastBefore(onlyF205, at, /^#/)).toBe("### Fault codes"); // the sibling section stays above, under its own heading
   });
   it("a cue-free note between two tables stays with the first table's row and is printed once", () => {
     const a = [header2, ...Array.from({ length: 70 }, (_, i) => `| A${i} | Synthetic A ${i} |`), "| F207 | Synthetic rating row |"];
@@ -421,43 +432,37 @@ describe("F6 — selection stays inside table boundaries", () => {
     const both = buildGroundedContext([makeChunk(text, 20)], "What are F207 and F208?");
     expect(both.split("Ratings above are for 480 V units.").length - 1).toBe(1);
   });
-  it("text before the next table is marked as running into it, so another table's caption cannot read as this row's scope", () => {
+  it("another table's caption stays with that table, after this row", () => {
     const a = Array.from({ length: 150 }, (_, i) => `| A${i} | Synthetic A ${i} |`);
     const text = ["Model A only", "", header2, ...a, "| F209 | Synthetic A target |", "", "Model B only", "", header2, "| F205 | Synthetic B answer |"].join("\n");
     const context = buildGroundedContext([makeChunk(text, 20)], "What is F209?");
     expect(context).toContain("| F209 | Synthetic A target |");
-    expect(context).toContain("Model A only");
-    expect(context).toMatch(/Model B only\n\[… the text above is followed directly by another table …\]/);
+    const at = context.indexOf("| F209 | Synthetic A target |");
+    expect(lastBefore(context, at, /^Model [AB] only$/)).toBe("Model A only");
+    expect(at).toBeLessThan(context.indexOf("Model B only"));
   });
-  it("control: when the complete scope cannot fit with the row, the row is withheld whole", () => {
+  it("control: when the complete scope cannot fit with the row, the excerpt is exactly main's truncation", () => {
     const lead = Array.from({ length: 30 }, (_, i) => `Synthetic scope line ${i} ${"applies only to Model B ".repeat(4)}`);
     const text = ["## Model B only", ...lead, "### Fault codes", ...codeTable].join("\n");
-    const context = buildGroundedContext([makeChunk(text, 20)], "What does F205 mean?");
-    expect(context).toContain("matching rows not shown");
-    expect(context).not.toContain("| F205 |");
-    expect(body(context).length).toBeLessThanOrEqual(TABLE_COMPACT_BUDGET);
+    expect(excerpt(text, "What does F205 mean?")).toBe(mainTruncate(text));
   });
 
   const prose80 = Array.from({ length: 80 }, () => "Synthetic surrounding descriptive prose.");
-  it("a late row of a small table in a mostly-prose passage survives with its heading, within the plain limit", () => {
+  // Capability given up under native review 5's rule: the surrounding prose cannot all fit, so this late
+  // row is not shown, exactly as on main.
+  it("a late row of a small table in a mostly-prose passage gets exactly main's truncation", () => {
     const text = [...prose80, "# Model B only", header2, "| F205 | Synthetic answer |"].join("\n");
     expect(text.length).toBeGreaterThan(MAX_CONTENT_CHARS);
-    const context = buildGroundedContext([makeChunk(text, 20)], "What is F205?");
-    expect(context).toContain("# Model B only");
-    expect(context).toContain("| F205 | Synthetic answer |");
-    expect(body(context).length).toBeLessThanOrEqual(MAX_CONTENT_CHARS);
+    expect(excerpt(text, "What is F205?")).toBe(mainTruncate(text));
   });
 
-  it("controls: prose with no matching table row keeps the old prefix; a giant row in a mixed passage is held whole", () => {
+  it("controls: prose with no matching table row keeps the old prefix; a giant row in a mixed passage gives main's truncation", () => {
     const text = [...prose80, "# Model B only", header2, "| F205 | Synthetic answer |"].join("\n");
     const prefix = buildGroundedContext([makeChunk(text, 20)], "What is the weather?");
     expect(prefix).toContain("Synthetic surrounding descriptive prose.");
     expect(prefix).not.toContain("F205");
     const giant = [...prose80, "# Model B only", header2, `| F205 | ${"x".repeat(1500)} |`].join("\n");
-    const held = buildGroundedContext([makeChunk(giant, 20)], "What is F205?");
-    expect(held).toContain("matching rows not shown");
-    expect(held).not.toContain("xxxxx");
-    expect(body(held).length).toBeLessThanOrEqual(MAX_CONTENT_CHARS);
+    expect(excerpt(giant, "What is F205?")).toBe(mainTruncate(giant));
   });
 
   // --- identifier coverage: the requested parameter outranks rows that only repeat the model word ---
