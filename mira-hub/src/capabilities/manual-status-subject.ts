@@ -141,17 +141,23 @@ export function subjectReader(input: {
   let asked: string | null = null;
   /**
    * #6146: a ticked number made this thread own, but the deciding question also names another
-   * maker. Asked only under the newest answer (where the status sits), on a turn the reader owns
-   * and so can answer; anything else keeps the ticked number's result.
+   * maker. A saved answer on that question decides; otherwise it is asked only under the newest
+   * answer (where the status sits), on a turn the reader owns and so can answer. Anything else
+   * keeps the ticked number's result.
    */
   const askedScope = (rows: Turn[], settled: Machine, confirmed: readonly string[]): ReturnType<typeof threadStatusScope> => {
-    const newest = rows.at(-1);
-    if (!newest || newest.id !== turns.at(-1)?.id || newest.ownerUserId !== viewerUserId) return "own";
-    if (threadStatusScope([newest.question], settled) === "undecided") return "own";
-    if (!namesOtherMaker(newest.question, machine.manufacturer, confirmed)) return "own";
-    const answer = latestSubjectAnswer(newest.evidence);
+    // The deciding question: the newest one that decides anything, as `threadStatusScope` reads them.
+    const decider = [...rows].reverse().find((t) => threadStatusScope([t.question], settled) !== "undecided");
+    if (!decider || !namesOtherMaker(decider.question, machine.manufacturer, confirmed)) return "own";
+    // R1 F1: a saved answer holds wherever its question still decides the thread, so a follow-up
+    // that decides nothing never brings back a status the technician turned down.
+    const answer = latestSubjectAnswer(decider.evidence);
     if (answer) return answer === "this_machine" ? "own" : "other";
-    asked = newest.id;
+    // A new question only under the newest answer the response holds (where the status sits), on a
+    // turn this reader owns, and never on a failed answer: a retry rewrites that turn (R1 F2).
+    if (decider.id !== turns.at(-1)?.id || decider.ownerUserId !== viewerUserId) return "own";
+    if (decider.answerStatus === "error") return "own";
+    asked = decider.id;
     return "other";
   };
   const scopeOf = async (rows: Turn[]): Promise<ReturnType<typeof threadStatusScope>> => {

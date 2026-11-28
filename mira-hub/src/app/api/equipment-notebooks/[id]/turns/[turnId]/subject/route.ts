@@ -5,8 +5,9 @@
  * notebook read (`subjectQuestion`) when a ticked number settles a question that also names
  * another maker. Body: `{ "answer": "this_machine" | "something_else" }`.
  *
- * Only the turn's owner can answer, only on a completed turn. Malformed ids and bodies are
- * answered before any database work (#6162), and a foreign or missing turn is the same 404.
+ * Only the turn's owner can answer, only on a completed turn that did not fail. Malformed ids and
+ * bodies are answered before any database work (#6162), including the session lookup, which
+ * reads the users table (R1 F7). A foreign or missing turn is the same 404.
  */
 import { NextRequest, NextResponse } from "next/server";
 import { sessionOr401 } from "@/lib/session";
@@ -20,8 +21,6 @@ export async function POST(
   req: NextRequest,
   { params }: { params: Promise<{ id: string; turnId: string }> },
 ) {
-  const ctx = await sessionOr401();
-  if (ctx instanceof NextResponse) return ctx;
   const { id, turnId } = await params;
   if (!UUID_RE.test(id) || !UUID_RE.test(turnId)) {
     return NextResponse.json({ error: "not_found" }, { status: 404 });
@@ -36,6 +35,8 @@ export async function POST(
   if (!isSubjectAnswer(answer)) {
     return NextResponse.json({ error: "invalid_answer" }, { status: 400 });
   }
+  const ctx = await sessionOr401();
+  if (ctx instanceof NextResponse) return ctx;
   try {
     const saved = await recordSubjectAnswer({ tenantId: ctx.tenantId, notebookId: id, turnId, ownerUserId: ctx.userId, answer });
     if (!saved) return NextResponse.json({ error: "not_found" }, { status: 404 });

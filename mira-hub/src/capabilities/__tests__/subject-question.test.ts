@@ -88,6 +88,15 @@ describe("namesOtherMaker: does the question name a maker other than this machin
     [`I called Parker. ${N} trips at start.`, SIEMENS, false],
     [`Ask Parker the part number. ${N} trips at start.`, SIEMENS, false],
     [`Reboot the ${N}. Parker is on site.`, SIEMENS, false],
+    [`Parker called. ${N} trips at start.`, SIEMENS, false],
+    // R1 F3: a label abbreviation's full stop is not a sentence end.
+    [`Is the Eaton part no. ${N} the right spare?`, SIEMENS, true],
+    [`Eaton cat. no. ${N} trips at start.`, SIEMENS, true],
+    // R1 F4: a hyphenated maker name counts with a space or a hyphen, as another maker or as this one.
+    [`The SEW-Eurodrive motor beside the ${N} trips.`, SIEMENS, true],
+    [`The SEW Eurodrive motor beside the ${N} trips.`, SIEMENS, true],
+    [`The SEW Eurodrive motor ${N} trips.`, "SEW-Eurodrive", false],
+    [`The SEW-Eurodrive motor ${N} trips.`, "SEW Eurodrive", false],
     // Only this machine's own maker, however it is written or stored.
     [`Our Siemens TP700 ${N} will not power up.`, SIEMENS, false],
     [`our siemens ${N} will not power up`, SIEMENS, false],
@@ -197,6 +206,72 @@ describe("GET notebook detail: ask the technician (#6146)", () => {
   // the read reaches further back (`WIDEST_SUBJECT_READ`).
   const ABB_ONLY = "Does the ABB drive need its own breaker?";
   const fullWindow = () => Array.from({ length: 50 }, (_, i) => turn(ABB_ONLY, { id: `w${i}` }));
+
+  // R1 F1: the answer belongs to the question it answered, and holds wherever that question still
+  // decides the thread. A follow-up that decides nothing asks nothing new.
+  it("'something else' still holds under a follow-up that decides nothing, with no new question", async () => {
+    vi.mocked(listTurns).mockResolvedValue([
+      turn(TWO_MAKERS, { id: "t1", evidence: [answered("something_else")] }),
+      turn(ABB_ONLY, { id: "t2" }),
+    ] as never);
+    const body = await (await GET(askingClient, params)).json();
+    expect(readConfirmedNumbers).toHaveBeenCalledTimes(1); // precondition: the ticked-number case
+    expect(body.manualSearch).toBeNull();
+    expect(body.manualSearchScope).toBe("other_model");
+    expect(body).not.toHaveProperty("subjectQuestion");
+  });
+
+  it("'this machine' still shows the status under a follow-up that decides nothing", async () => {
+    vi.mocked(listTurns).mockResolvedValue([
+      turn(TWO_MAKERS, { id: "t1", evidence: [answered("this_machine")] }),
+      turn(ABB_ONLY, { id: "t2" }),
+    ] as never);
+    const body = await (await GET(askingClient, params)).json();
+    expect(body.manualSearch).toEqual(READY);
+    expect(body).not.toHaveProperty("subjectQuestion");
+  });
+
+  it("'something else' further back than the window still holds", async () => {
+    const window = fullWindow();
+    vi.mocked(listTurns)
+      .mockResolvedValueOnce(window as never)
+      .mockResolvedValueOnce([turn(TWO_MAKERS, { id: "old", evidence: [answered("something_else")] }), ...window] as never);
+    const body = await (await GET(askingClient, params)).json();
+    expect(listTurns).toHaveBeenCalledTimes(2); // precondition: the wider read ran
+    expect(body.manualSearch).toBeNull();
+    expect(body.manualSearchScope).toBe("other_model");
+    expect(body).not.toHaveProperty("subjectQuestion");
+  });
+
+  it("a later question about this machine alone settles it again after 'something else'", async () => {
+    vi.mocked(listTurns).mockResolvedValue([
+      turn(TWO_MAKERS, { id: "t1", evidence: [answered("something_else")] }),
+      turn(ABB_ONLY, { id: "t2" }),
+      turn(ONE_MAKER, { id: "t3" }),
+    ] as never);
+    const body = await (await GET(askingClient, params)).json();
+    expect(body.manualSearch).toEqual(READY);
+    expect(body).not.toHaveProperty("subjectQuestion");
+  });
+
+  // R1 F2: a failed answer can be retried, and the retry rewrites the turn, so a failed turn is
+  // never asked about (and the answer route refuses it: see the Postgres suite).
+  it("never asks on a failed answer, which a retry would rewrite", async () => {
+    vi.mocked(listTurns).mockResolvedValue([turn(TWO_MAKERS, { answerStatus: "error" })] as never);
+    const body = await (await GET(askingClient, params)).json();
+    expect(readConfirmedNumbers).toHaveBeenCalledTimes(1); // precondition: the ticked-number case
+    expect(body.manualSearch).toEqual(READY);
+    expect(body).not.toHaveProperty("subjectQuestion");
+  });
+
+  it("asks on an 'Eaton part no.' question beside the ticked number", async () => {
+    const EATON = `Our Siemens TP700 Comfort panel trips whenever the Eaton part no. ${N} is fitted. What is the rated supply voltage?`;
+    vi.mocked(listTurns).mockResolvedValue([turn(EATON)] as never);
+    const body = await (await GET(askingClient, params)).json();
+    expect(readConfirmedNumbers).toHaveBeenCalledTimes(1); // precondition: the ticked-number case
+    expect(body.manualSearch).toBeNull();
+    expect(body.subjectQuestion).toEqual({ turnId: "t", manufacturer: "Siemens", model: "TP700" });
+  });
 
   it("beyond the window: a deciding question further back keeps main's result, with no question", async () => {
     const window = fullWindow();

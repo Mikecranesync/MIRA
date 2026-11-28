@@ -14,6 +14,12 @@ import type { NextRequest } from "next/server";
 
 const URL_ = process.env.TEST_DATABASE_URL;
 const { testPool } = vi.hoisted(() => {
+  // R1 F6: this suite deletes and writes rows, so a set URL must be a loopback database confirmed
+  // as disposable. Checked before the pool exists, so a wrong target is never contacted.
+  const url = process.env.TEST_DATABASE_URL;
+  if (url && (process.env.MIRA_TEST_DB_CONFIRM !== "DISPOSABLE" || !["127.0.0.1", "localhost", "::1", "[::1]"].includes(new URL(url).hostname))) {
+    throw new Error("subject-answer integration needs a loopback TEST_DATABASE_URL and MIRA_TEST_DB_CONFIRM=DISPOSABLE");
+  }
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { Pool } = require("pg");
   return { testPool: new Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 6 }) as import("pg").Pool };
@@ -126,6 +132,21 @@ d("recordSubjectAnswer + the notebook read (real Postgres, #6146)", () => {
     await setTurn({ state: "pending" });
     expect(await save()).toBe(false);
     expect(await evidence()).toEqual([CITATION]);
+  });
+
+  // R1 F2: a failed answer can be retried, and the retry rewrites the turn's evidence, so an
+  // answer saved on it would be lost. A failed turn is never asked about, and cannot be answered.
+  it("a failed answer cannot be answered", async () => {
+    await testPool.query(`UPDATE equipment_notebook_turns SET answer_status = 'error' WHERE id = $1::uuid`, [TURN]);
+    expect(await save()).toBe(false);
+    expect(await evidence()).toEqual([CITATION]);
+  });
+
+  it("control: an answered or an insufficient-evidence turn can be answered", async () => {
+    for (const status of ["answered", "insufficient_evidence"]) {
+      await testPool.query(`UPDATE equipment_notebook_turns SET answer_status = $2 WHERE id = $1::uuid`, [TURN, status]);
+      expect(await save()).toBe(true);
+    }
   });
 
   it("waits for a concurrent evidence write on the same turn and keeps it", async () => {

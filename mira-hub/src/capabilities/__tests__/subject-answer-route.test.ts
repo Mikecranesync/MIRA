@@ -75,6 +75,29 @@ describe("POST .../turns/[turnId]/subject (#6146)", () => {
     expect(recordSubjectAnswer).not.toHaveBeenCalled();
   });
 
+  // R1 F7: the session lookup reads the database, so bad input is answered before it, even when
+  // that lookup would fail.
+  it.each([
+    ["a malformed notebook id", () => POST(post({ answer: "this_machine" }), at("not-a-uuid", TURN)), 404],
+    ["a malformed turn id", () => POST(post({ answer: "this_machine" }), at(NB, "not-a-uuid")), 404],
+    ["a body that is not JSON", () => POST(post("{not json", true), at()), 400],
+    ["an unknown answer", () => POST(post({ answer: "maybe" }), at()), 400],
+  ])("%s is answered before the session lookup, even while that lookup is failing", async (_label, call, status) => {
+    vi.mocked(sessionOr401).mockResolvedValue(NextResponse.json({ error: "session_unavailable" }, { status: 503 }) as never);
+    const res = await call();
+    expect(res.status).toBe(status);
+    expect(sessionOr401).not.toHaveBeenCalled();
+    expect(recordSubjectAnswer).not.toHaveBeenCalled();
+  });
+
+  it("control: a well-formed answer still waits for the session, and its failure passes through", async () => {
+    vi.mocked(sessionOr401).mockResolvedValue(NextResponse.json({ error: "session_unavailable" }, { status: 503 }) as never);
+    const res = await POST(post({ answer: "this_machine" }), at());
+    expect(res.status).toBe(503);
+    expect(sessionOr401).toHaveBeenCalledTimes(1);
+    expect(recordSubjectAnswer).not.toHaveBeenCalled();
+  });
+
   it("a turn this user does not own, or that does not exist, is not found", async () => {
     recordSubjectAnswer.mockResolvedValue(false);
     const res = await POST(post({ answer: "this_machine" }), at());

@@ -88,7 +88,7 @@ function typedMakerNamesPart(text: string, matched: string, matchIndex: number, 
 function makerGroups(text: string, typedPart?: string, loose = false, anyCase = false): Map<string, string> {
   const hits = new Map<string, string>(); // group (first domain) -> longest matched name
   for (const { name, domains } of oemMakerTable()) {
-    const re = makerNamePattern(name);
+    const re = anyCase ? subjectMakerPattern(name) : makerNamePattern(name);
     const dictionary = DICTIONARY_MAKERS.has(name) && !anyCase;
     const named = [...text.matchAll(re)].some(
       (m) =>
@@ -112,8 +112,15 @@ function makerNamePattern(name: string): RegExp {
   return new RegExp(`(?<![A-Za-z0-9])${body}(?![A-Za-z0-9])`, "gi");
 }
 
+/** #6146 R1 F4: the subject check's pattern. A hyphen and a space in a maker name are the same
+ *  ("SEW Eurodrive"). Kept apart from `makerNamePattern`, so the live reader keeps its results. */
+function subjectMakerPattern(name: string): RegExp {
+  const body = escape(name).replace(/[-\s]+/g, "[\\s-]+");
+  return new RegExp(`(?<![A-Za-z0-9])${body}(?![A-Za-z0-9])`, "gi");
+}
+
 /** #6146: the maker groups a stored maker FIELD names. A field holds only a maker, so a name
- *  that is also an everyday word counts in any case ("Phoenix", "parker"). */
+ *  that is also an everyday word counts in any case ("Phoenix", "parker"), with any separator. */
 export function makerGroupsOnRecord(field: string | null | undefined): Set<string> {
   return new Set(field ? makerGroups(field, undefined, false, true).keys() : []);
 }
@@ -123,7 +130,7 @@ export function makerGroupsOnRecord(field: string | null | undefined): Set<strin
 export function makerMentions(text: string): { name: string; group: string; index: number; matched: string }[] {
   const out: { name: string; group: string; index: number; matched: string }[] = [];
   for (const { name, domains } of oemMakerTable()) {
-    for (const m of text.matchAll(makerNamePattern(name))) {
+    for (const m of text.matchAll(subjectMakerPattern(name))) {
       out.push({ name, group: domains[0] ?? name, index: m.index ?? 0, matched: m[0] });
     }
   }

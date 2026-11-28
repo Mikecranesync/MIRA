@@ -50,6 +50,10 @@ const EQUIPMENT_WORDS = new Set([
 const GAP_WORDS = new Set([...TYPED_MAKER_GAP_WORDS, "from", "by", "made"]);
 
 const SENTENCE_END = /[.!?\n]/;
+/** R1 F3: a label abbreviation's full stop ("part no.", "cat. no.") does not end the sentence. */
+const LABEL_ABBREVIATION = /(?<![A-Za-z])(no|cat)\.(?=[ \t]+\S)/gi;
+/** The text with those full stops blanked, same length, so match positions still line up. */
+const withoutLabelStops = (s: string) => s.replace(LABEL_ABBREVIATION, (m) => `${m.slice(0, -1)} `);
 const norm = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]/g, "");
 const bare = (w: string) => w.toLowerCase().replace(/[.#]$/, "");
 const wordsOf = (s: string) => s.split(/[\s,;:()"'“”‘’]+/).filter(Boolean);
@@ -61,8 +65,9 @@ const gapIsPhrase = (gap: string[]) =>
  *  words, equipment words or codes between. "I spoke with Parker", "in Phoenix", "SMC alarm" and
  *  "Sick of" do not. */
 function usedAsMaker(text: string, index: number, matched: string, numbers: ReadonlySet<string>): boolean {
-  const before = text.slice(0, index);
-  const after = text.slice(index + matched.length);
+  const scan = withoutLabelStops(text);
+  const before = scan.slice(0, index);
+  const after = scan.slice(index + matched.length);
   const startCut = Math.max(...[...before.matchAll(new RegExp(SENTENCE_END, "g"))].map((m) => (m.index ?? -1) + 1), 0);
   const endCut = after.search(SENTENCE_END);
   const wordsBefore = wordsOf(before.slice(startCut));
@@ -128,8 +133,10 @@ export async function recordSubjectAnswer(opts: {
 }): Promise<boolean> {
   return withTenantContext(opts.tenantId, async (c) => {
     const key = [opts.turnId, opts.tenantId, opts.notebookId, opts.ownerUserId];
+    // R1 F2: never a failed answer, which a chat retry reopens and rewrites (the question is never
+    // asked on one either).
     const where = `id = $1::uuid AND tenant_id = $2::uuid AND notebook_id = $3::uuid AND owner_user_id::text = $4
-       AND client_request_state = 'complete'`;
+       AND client_request_state = 'complete' AND answer_status IS DISTINCT FROM 'error'`;
     const locked = await c.query(`SELECT evidence FROM equipment_notebook_turns WHERE ${where} FOR UPDATE`, key);
     if (locked.rowCount !== 1) return false;
     const evidence: unknown[] = Array.isArray(locked.rows[0].evidence) ? locked.rows[0].evidence : [];
