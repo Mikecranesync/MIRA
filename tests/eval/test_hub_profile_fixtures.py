@@ -39,6 +39,31 @@ def test_control_a_non_hub_fixture_still_loads():
     assert any(Path(f["_path"]).name.startswith("01_") for f in _load_fixtures(FIXTURES_DIR))
 
 
+# Native review 2 F10 (#6157): the OFFLINE pipeline runner loaded the same numbered glob and ignored
+# `runner`, so an offline text/full evaluation graded the Hub-only scenarios against the wrong system
+# (75 and 76 as empty conversations). Both production loaders must apply the same exclusion.
+def test_offline_runner_does_not_load_hub_profile_fixtures(caplog):
+    from tests.eval.offline_run import _load_text_fixtures
+
+    caplog.set_level("INFO")
+    assert len(_hub_files()) == len(HUB_IDS)  # precondition: the Hub fixtures are on disk in the glob
+    loaded = {f["id"] for f in _load_text_fixtures()}
+    assert loaded.isdisjoint(HUB_IDS)
+    assert "Excluding 70_pf525_f081_table_row.yaml" in caplog.text  # disclosed, not silent
+
+
+def test_offline_runner_only_filter_cannot_bring_a_hub_fixture_back():
+    from tests.eval.offline_run import _load_text_fixtures
+
+    assert {f["id"] for f in _load_text_fixtures(only="70_")}.isdisjoint(HUB_IDS)
+
+
+def test_control_offline_runner_still_loads_a_pipeline_fixture():
+    from tests.eval.offline_run import _load_text_fixtures
+
+    assert any(Path(f["_path"]).name.startswith("01_") for f in _load_text_fixtures())
+
+
 ORIGINAL_5998 = "What causes overcurrent faults on a PowerFlex 525?"
 
 
