@@ -247,6 +247,7 @@
     "/api/namespace/path",
     "/api/namespace/tree",
     "/api/observability/coverage",
+    "/api/oem-sources/[id]",
     "/api/picker/dropbox/key",
     "/api/picker/google/token",
     "/api/pm-schedules",

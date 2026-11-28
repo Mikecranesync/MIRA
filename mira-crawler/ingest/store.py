@@ -77,8 +77,19 @@ def insert_chunk(
     verified: bool = False,
     *,
     is_private: bool,
+    conn=None,
+    edition_sha256: str = "",
+    page_provenance: str = "",
 ) -> str:
     """Insert a single chunk into knowledge_entries. Returns entry ID or empty string.
+
+    edition_sha256 / page_provenance (#6119 R3): the sha256 of the exact file this chunk
+    was read from, and "pdf_page" when page_num is that file's physical page. Written to
+    metadata only when given, so every other writer's rows are unchanged.
+
+    conn: run inside the caller's transaction (no commit). A failure then raises
+    instead of returning "", so the caller's transaction rolls back whole
+    (#6119 store_new_source_edition).
 
     is_private is REQUIRED (CU-03, finding I-1): the caller must make an
     explicit visibility decision. Shared OEM/public-crawl content passes
@@ -113,7 +124,9 @@ def insert_chunk(
     allowed, is_private, prov_reason = enforce_visibility(source_url, is_private)
     if not allowed:
         logger.warning(
-            "Refusing knowledge_entries write for %s — %s", (source_url or "<no url>")[:100], prov_reason
+            "Refusing knowledge_entries write for %s — %s",
+            (source_url or "<no url>")[:100],
+            prov_reason,
         )
         return ""
 
@@ -125,13 +138,14 @@ def insert_chunk(
         "source": "mira_crawler",
         "chunk_type": chunk_type,
     }
+    if edition_sha256:
+        metadata["content_sha256"] = edition_sha256
+    if page_provenance:
+        metadata["page_provenance"] = page_provenance
 
     img_emb_val = str(image_embedding) if image_embedding else None
 
-    try:
-        with _engine().connect() as conn:
-            conn.execute(
-                text("""
+    insert_sql = text("""
                     INSERT INTO knowledge_entries
                         (id, tenant_id, source_type, manufacturer, model_number,
                          content, embedding, source_url, source_page,
@@ -144,25 +158,30 @@ def insert_chunk(
                     ON CONFLICT (tenant_id, source_url, ((metadata->>'chunk_index')::int))
                     WHERE (metadata->>'chunk_index') IS NOT NULL
                     DO NOTHING
-                """),
-                {
-                    "id": entry_id,
-                    "tenant_id": tenant_id,
-                    "source_type": source_type,
-                    "manufacturer": manufacturer,
-                    "model_number": model_number,
-                    "content": content,
-                    "embedding": str(embedding),
-                    "source_url": source_url,
-                    "source_page": page_num,
-                    "metadata": json.dumps(metadata),
-                    "chunk_type": chunk_type,
-                    "is_private": is_private,
-                    "verified": verified,
-                    "image_embedding": img_emb_val,
-                },
-            )
-            conn.commit()
+""")
+    params = {
+        "id": entry_id,
+        "tenant_id": tenant_id,
+        "source_type": source_type,
+        "manufacturer": manufacturer,
+        "model_number": model_number,
+        "content": content,
+        "embedding": str(embedding),
+        "source_url": source_url,
+        "source_page": page_num,
+        "metadata": json.dumps(metadata),
+        "chunk_type": chunk_type,
+        "is_private": is_private,
+        "verified": verified,
+        "image_embedding": img_emb_val,
+    }
+    if conn is not None:
+        conn.execute(insert_sql, params)
+        return entry_id
+    try:
+        with _engine().connect() as c:
+            c.execute(insert_sql, params)
+            c.commit()
         return entry_id
     except Exception as e:
         logger.error("Insert failed: %s", e)
@@ -203,44 +222,8 @@ def store_chunks(
     entities — so direct callers of those (e.g. tasks/ingest.py) are covered
     too, not just this orchestrator.
     """
-    # Lazy-import KG modules so a misconfigured KG layer cannot break
-    # the chunk-insert hot path. Failures degrade to "we still wrote
-    # the vectors, we just didn't densify the graph this batch."
-    try:
-        from . import kg_writer
-        from .extractors.fault_codes import extract_fault_codes
-    except Exception as e:  # pragma: no cover — defensive
-        logger.warning("KG modules unavailable, skipping graph densification: %s", e)
-        kg_writer = None  # type: ignore[assignment]
-        extract_fault_codes = None  # type: ignore[assignment]
-
+    graph = _BatchGraph(chunks_with_embeddings, tenant_id, manufacturer, model_number)
     inserted = 0
-    equipment_id: str | None = None
-    manual_id: str | None = None
-
-    # Step 1 (per-batch): register the equipment + manual once. The same
-    # batch always carries chunks for one (mfr, model) combination — the
-    # caller is the per-URL processor in mira-crawler/tasks/ingest.py.
-    # #4141: a manual covering several models carries a comma-separated
-    # model_number for retrieval; it names no single machine, so it must not
-    # mint one combined equipment identity (or fault paths) in the graph.
-    graph_model = "" if "," in model_number else model_number
-    if kg_writer is not None and manufacturer and graph_model:
-        manual_url = next(
-            (c.get("source_url") for c, _ in chunks_with_embeddings if c.get("source_url")),
-            None,
-        )
-        manual_title = next(
-            (c.get("title") for c, _ in chunks_with_embeddings if c.get("title")),
-            None,
-        )
-        equipment_id, manual_id = kg_writer.register_equipment_and_manual(
-            tenant_id=tenant_id,
-            manufacturer=manufacturer,
-            model=graph_model,
-            manual_title=manual_title,
-            manual_url=manual_url,
-        )
 
     for chunk, embedding in chunks_with_embeddings:
         source_url = chunk.get("source_url", "")
@@ -251,54 +234,181 @@ def store_chunks(
             continue
 
         entry_id = insert_chunk(
-            tenant_id=tenant_id,
-            content=chunk["text"],
-            embedding=embedding,
-            source_url=source_url,
-            source_type=chunk.get("source_type", "equipment_manual"),
-            manufacturer=manufacturer,
-            model_number=model_number,
-            equipment_id=chunk.get("equipment_id", ""),
-            page_num=chunk.get("page_num"),
-            section=chunk.get("section", ""),
-            chunk_index=chunk_index,
-            chunk_type=chunk.get("chunk_type", "text"),
-            image_embedding=image_embedding,
+            **_chunk_fields(
+                chunk, embedding, tenant_id, manufacturer, model_number, image_embedding
+            ),
             verified=verified,
             is_private=is_private,
         )
         if not entry_id:
             continue
         inserted += 1
-
-        # Step 2: bridge the chunk row to its equipment entity, if known.
-        if kg_writer is not None and equipment_id:
-            kg_writer.link_chunk_to_equipment(entry_id, equipment_id)
-
-            # Step 3: extract fault codes from chunk text and densify the KG.
-            if extract_fault_codes is not None:
-                for match in extract_fault_codes(chunk.get("text", "")):
-                    kg_writer.register_fault_code(
-                        tenant_id=tenant_id,
-                        equipment_id=equipment_id,
-                        manufacturer=manufacturer,
-                        fault_code=match.normalized(),
-                        # Anchoring the fault under its model in the KB
-                        # tree gives the Hub a navigable
-                        # mfr/family/model/fault_codes/<code> path.
-                        model=graph_model,
-                        confidence=0.85,
-                        source_chunk_id=entry_id,
-                    )
+        graph.densify(entry_id, chunk)
 
     logger.info(
         "Stored %d/%d chunks (equipment_id=%s, manual_id=%s)",
         inserted,
         len(chunks_with_embeddings),
-        equipment_id,
-        manual_id,
+        graph.equipment_id,
+        graph.manual_id,
     )
     return inserted
+
+
+def _chunk_fields(chunk, embedding, tenant_id, manufacturer, model_number, image_embedding) -> dict:
+    return {
+        "tenant_id": tenant_id,
+        "content": chunk["text"],
+        "embedding": embedding,
+        "source_url": chunk.get("source_url", ""),
+        "source_type": chunk.get("source_type", "equipment_manual"),
+        "manufacturer": manufacturer,
+        "model_number": model_number,
+        "equipment_id": chunk.get("equipment_id", ""),
+        "page_num": chunk.get("page_num"),
+        "section": chunk.get("section", ""),
+        "chunk_index": chunk.get("chunk_index", 0),
+        "chunk_type": chunk.get("chunk_type", "text"),
+        "image_embedding": image_embedding,
+        "edition_sha256": chunk.get("edition_sha256", ""),
+        "page_provenance": chunk.get("page_provenance", ""),
+    }
+
+
+class _BatchGraph:
+    """UNS+KG flywheel for one batch (spec §4.4): the equipment + manual entities, then per
+    chunk the equipment link and fault codes. Every write is idempotent and best-effort: a
+    misconfigured KG layer degrades to "vectors written, graph not densified"."""
+
+    def __init__(self, chunks_with_embeddings, tenant_id, manufacturer, model_number) -> None:
+        # Lazy-import KG modules so a misconfigured KG layer cannot break
+        # the chunk-insert hot path.
+        try:
+            from . import kg_writer
+            from .extractors.fault_codes import extract_fault_codes
+        except Exception as e:  # pragma: no cover — defensive
+            logger.warning("KG modules unavailable, skipping graph densification: %s", e)
+            kg_writer = None  # type: ignore[assignment]
+            extract_fault_codes = None  # type: ignore[assignment]
+        self.kg_writer = kg_writer
+        self.extract_fault_codes = extract_fault_codes
+        self.tenant_id = tenant_id
+        self.manufacturer = manufacturer
+        self.equipment_id: str | None = None
+        self.manual_id: str | None = None
+
+        # Register the equipment + manual once. The same batch always carries
+        # chunks for one (mfr, model) combination — the caller is the per-URL
+        # processor. #4141: a manual covering several models carries a
+        # comma-separated model_number for retrieval; it names no single machine,
+        # so it must not mint one combined equipment identity (or fault paths).
+        self.graph_model = "" if "," in model_number else model_number
+        if kg_writer is not None and manufacturer and self.graph_model:
+            manual_url = next(
+                (c.get("source_url") for c, _ in chunks_with_embeddings if c.get("source_url")),
+                None,
+            )
+            manual_title = next(
+                (c.get("title") for c, _ in chunks_with_embeddings if c.get("title")),
+                None,
+            )
+            self.equipment_id, self.manual_id = kg_writer.register_equipment_and_manual(
+                tenant_id=tenant_id,
+                manufacturer=manufacturer,
+                model=self.graph_model,
+                manual_title=manual_title,
+                manual_url=manual_url,
+            )
+
+    def densify(self, entry_id: str, chunk: dict) -> None:
+        if self.kg_writer is None or not self.equipment_id:
+            return
+        # Bridge the chunk row to its equipment entity.
+        self.kg_writer.link_chunk_to_equipment(entry_id, self.equipment_id)
+        # Extract fault codes from chunk text and densify the KG.
+        if self.extract_fault_codes is None:
+            return
+        for match in self.extract_fault_codes(chunk.get("text", "")):
+            self.kg_writer.register_fault_code(
+                tenant_id=self.tenant_id,
+                equipment_id=self.equipment_id,
+                manufacturer=self.manufacturer,
+                fault_code=match.normalized(),
+                # Anchoring the fault under its model in the KB tree gives the
+                # Hub a navigable mfr/family/model/fault_codes/<code> path.
+                model=self.graph_model,
+                confidence=0.85,
+                source_chunk_id=entry_id,
+            )
+
+
+class EditionAlreadyIndexed(Exception):
+    """This tenant already holds chunks for the address: a new edition is never swapped in (#6119 A2)."""
+
+
+def store_new_source_edition(
+    chunks_with_embeddings: list[tuple[dict, list[float]]],
+    tenant_id: str,
+    source_url: str,
+    write_copy,
+    manufacturer: str = "",
+    model_number: str = "",
+    verified: bool = False,
+    *,
+    is_private: bool,
+) -> int:
+    """Index a manual this tenant does not hold yet, with its stored copy, in ONE transaction.
+
+    Inserts the chunks and calls ``write_copy(conn)`` for the matching PDF copy, all or
+    nothing. Nothing is ever deleted (#6119 A2): if the tenant already holds any chunk for
+    ``source_url`` -- an older edition, a legacy row, or a concurrent crawl that won the
+    race -- it raises ``EditionAlreadyIndexed`` and writes nothing, so cited rows keep their
+    ids and the kg evidence that points at them. A transaction-scoped advisory lock on the
+    (tenant, address) pair serialises two crawls of the same manual (R3 F10).
+
+    The graph densification runs after the commit, best-effort, as in ``store_chunks``.
+    Returns the number of chunks inserted; raises on failure.
+    """
+    from sqlalchemy import text
+
+    inserted: list[tuple[str, dict]] = []
+    with _engine().begin() as conn:
+        conn.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 6119))"),
+            {"k": f"{tenant_id}|{source_url}"},
+        )
+        held = conn.execute(
+            text(
+                "SELECT 1 FROM knowledge_entries WHERE tenant_id = :tid AND source_url = :url LIMIT 1"
+            ),
+            {"tid": tenant_id, "url": source_url},
+        ).first()
+        if held:
+            raise EditionAlreadyIndexed(source_url)
+        for chunk, embedding in chunks_with_embeddings:
+            if chunk.get("source_url", "") != source_url:
+                raise ValueError("store_new_source_edition: chunk from another source_url")
+            entry_id = insert_chunk(
+                **_chunk_fields(chunk, embedding, tenant_id, manufacturer, model_number, None),
+                verified=verified,
+                is_private=is_private,
+                conn=conn,
+            )
+            if entry_id:
+                inserted.append((entry_id, chunk))
+        if not inserted:
+            raise ValueError("store_new_source_edition: no chunk was accepted; nothing stored")
+        if not is_private:
+            # The copy table is shared; a copy beside private text would publish it (R4 F15).
+            # write_copy also refuses an address the provenance policy keeps private.
+            write_copy(conn)
+
+    graph = _BatchGraph(chunks_with_embeddings, tenant_id, manufacturer, model_number)
+    for entry_id, chunk in inserted:
+        graph.densify(entry_id, chunk)
+    logger.info("Indexed new edition of %s: %d chunks", source_url[:100], len(inserted))
+    return len(inserted)
+
 
 def ingested_source_urls(source_urls: list[str], tenant_id: str = "") -> set[str]:
     """Return which of ``source_urls`` actually have rows in knowledge_entries.
@@ -321,12 +431,36 @@ def ingested_source_urls(source_urls: list[str], tenant_id: str = "") -> set[str
             rows = conn.execute(
                 text(
                     "SELECT DISTINCT source_url FROM knowledge_entries "
-                    "WHERE source_url = ANY(:urls)"
-                    + (" AND tenant_id = :tid" if tenant_id else "")
+                    "WHERE source_url = ANY(:urls)" + (" AND tenant_id = :tid" if tenant_id else "")
                 ),
-                ({"urls": list(source_urls), "tid": tenant_id} if tenant_id else {"urls": list(source_urls)}),
+                (
+                    {"urls": list(source_urls), "tid": tenant_id}
+                    if tenant_id
+                    else {"urls": list(source_urls)}
+                ),
             ).fetchall()
         return {r[0] for r in rows if r and r[0]}
     except Exception as e:
         logger.warning("ingested_source_urls check failed (treating as none): %s", e)
         return set()
+
+
+def indexed_editions(source_url: str, tenant_id: str) -> set[str]:
+    """The file fingerprints this tenant's chunks for ``source_url`` were read from (#6119 R3 F11).
+
+    One entry per distinct ``metadata->>'content_sha256'``; a chunk written before
+    fingerprints existed contributes "". So ``{sha}`` alone proves every chunk came from
+    that exact file, and anything else (legacy rows, a mix, another edition) proves nothing.
+    Raises on a database error: the caller must not guess.
+    """
+    from sqlalchemy import text
+
+    with _engine().connect() as conn:
+        rows = conn.execute(
+            text(
+                "SELECT DISTINCT COALESCE(metadata->>'content_sha256', '') "
+                "FROM knowledge_entries WHERE tenant_id = :tid AND source_url = :url"
+            ),
+            {"tid": tenant_id, "url": source_url},
+        ).fetchall()
+    return {r[0] for r in rows}

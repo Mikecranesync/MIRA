@@ -377,6 +377,16 @@ approved:
     query_snippet: |
       FROM knowledge_entries
                   WHERE tenant_id = $1 AND doc_id = $2::uuid AND ingest_route = 'v2'
+  # Re-keyed 49 -> 59 by #6119 R3 (fixture now seeds the chunk's file fingerprint in its
+  # context window); the DELETE itself is unchanged, re-read 2026-11-28.
+  "mira-hub/src/capabilities/__tests__/oem-source-bytes.integration.test.ts:59":
+    approved_classification: UNFILTERED
+    query_sha256: "248e3db73c124878547b80f802f49300f1f092c4c9b461a6322fc13fdea4629e"
+    reason: "Fixture setup (#6119): deletes this suite's own two fixed-UUID knowledge_entries rows before re-seeding, on a DISPOSABLE test Postgres only (TEST_DATABASE_URL + MIRA_TEST_DB_CONFIRM=DISPOSABLE). Not a tenant read surface."
+  "mira-hub/src/capabilities/__tests__/oem-source-bytes.integration.test.ts:61":
+    approved_classification: UNFILTERED
+    query_sha256: "8707b53b827037caafa8ed047f71d9e3f8631d14b93b7cb239d4cab414d3e860"
+    reason: "Fixture teardown (#6119): same as :49, removes the suite's two fixed-UUID rows after the run on the disposable test Postgres. Not a tenant read surface."
   "mira-hub/src/lib/__tests__/notebook-isolation.test.ts:50":
     approved_classification: UNFILTERED
     query_sha256: "77a99070767e75fded5b01434c7683a6a4f8c69ed8832529b7d3da86f25fbeb0"
@@ -1048,17 +1058,30 @@ approved:
   # Re-keyed 297 -> 319 by the Gate 9 F1 fix
   # (provenance enforcement added above these queries). Query unchanged;
   # the hash moves because it is computed over surrounding context.
-  "mira-crawler/ingest/store.py:319":
+  # Re-keyed 319 -> 408 by #6119 (replace_source_edition added above; the
+  # function was also ruff-formatted). Query unchanged, re-read 2026-11-28.
+  # Moved 408 -> 420 by #6119 R3 (insert_chunk gained two optional metadata
+  # fields above it); query unchanged, re-read 2026-11-28.
+  "mira-crawler/ingest/store.py:420":
     approved_classification: TENANT-ONLY
-    query_sha256: "4355dfa79b46268581eb1d03737ac3cf155cea656dbe921c75e21f8e40329042"
+    query_sha256: "6f629a83e23c98e0b3441aec51e6e694f00ea7989354e2b52341100db1f9e3c6"
     reason: "Existence probe, not a retrieval surface — returns only which source_urls already have rows, never content, and feeds ingest_ledger.reconcile so a GUID/lastmod is marked processed only after the document is really in the corpus. Scoped to the ingesting tenant (MIRA_TENANT_ID): reconciliation must not observe another tenant's rows, and the shared OEM corpus is irrelevant to whether THIS crawler's enqueue succeeded. Legit TENANT-ONLY under the pure-tenant carve-out."
     query_snippet: |
       SELECT DISTINCT source_url FROM knowledge_entries
       WHERE source_url = ANY(:urls) AND tenant_id = :tid
+  "mira-crawler/ingest/store.py:449":
+    approved_classification: TENANT-ONLY
+    query_sha256: "2bce511bd7fd0a7de9e53951ca68c1e11641409fe878677a4abda6d7c4230fa7"
+    reason: "#6119 R3 indexed_editions: returns only the distinct file fingerprints the trusted OEM crawler's OWN chunks for one source_url record, never content, to decide whether a stored copy may be attached to them. Scoped to the writing tenant (config.oem_tenant_id) is the point: another tenant's rows at the same address prove nothing about this tenant's edition. Pure-tenant carve-out, not a retrieval surface."
+    query_snippet: |
+      SELECT DISTINCT COALESCE(metadata->>'content_sha256', '') FROM knowledge_entries WHERE tenant_id = :tid AND source_url = :url
+  # Re-hashed by #6119: insert_chunk gained an optional conn= (edition swap in
+  # one transaction), inside this entry's context window. The chunk_exists
+  # query itself is unchanged, re-read 2026-11-28.
   "mira-crawler/ingest/store.py:50":
     approved_classification: TENANT-ONLY
-    query_sha256: "30b997e0aa28eca658019752f85d1b4311b761cef0af144359f9283704373c73"
-    reason: "chunk_exists dedup guard — counts the tenant's OWN rows for the same source_url+chunk_index; cross-tenant matches would wrongly skip inserts, so TENANT-ONLY is the point (pure-tenant carve-out). Re-keyed in CU-03: the hash context window extends into insert_chunk's signature, which gained the required is_private param."
+    query_sha256: "d1f3a22b473a97be3add9a77c392055e320de5fe96715f72331979a085378f71"
+    reason: "chunk_exists dedup guard — counts the tenant's OWN rows for the same source_url+chunk_index; cross-tenant matches would wrongly skip inserts, so TENANT-ONLY is the point (pure-tenant carve-out). Re-keyed in CU-03: the hash context window extends into insert_chunk's signature, which gained the required is_private param; re-keyed again in #6119 R3 for the optional edition_sha256/page_provenance fields, and again in #6119 A2 when the edition swap below became store_new_source_edition (query unchanged, re-read 2026-11-28)."
     query_snippet: |
       SELECT COUNT(*) FROM knowledge_entries
                           WHERE tenant_id = :tid
@@ -1596,3 +1619,45 @@ approved:
     approved_classification: TENANT-ONLY
     query_sha256: "fc45869274388bf33284d85cb692e5f19a8589def76754f9122f9379131c0dbf"
     reason: "#5503 / PR #5510 fail-closed gate: INSERT ... SELECT copies one real stored row of this upload as the probe passage, replacing only its text and model-scope fields. Target is the connection-local TEMP knowledge_entries table created in beforeAll for a fixed synthetic TENANT, under BEGIN and final ROLLBACK (ON COMMIT DROP); requires a confirmed disposable PostgreSQL. Deliberately a private-upload test, not a shared OEM surface; no production pool or corpus data."
+  "mira-crawler/ingest/store.py:382":
+    approved_classification: TENANT-ONLY
+    query_sha256: "5bab674e479e4ddc26018cf38a4a080d5d308ac0fe75592e465241bf5edb0a09"
+    reason: "#6119 A2 store_new_source_edition held-check, not a read surface: an existence probe (SELECT 1, no content) for the trusted OEM crawler's OWN rows at exactly one source_url, under a transaction advisory lock, so a manual the OEM tenant already holds is never re-indexed or swapped. Scoping to the writing tenant (config.oem_tenant_id) is the point: another tenant's copy of the same address must neither block the OEM write nor be touched."
+    query_snippet: |
+      SELECT 1 FROM knowledge_entries WHERE tenant_id = :tid AND source_url = :url LIMIT 1
+  "mira-crawler/ingest/source_documents.py:131":
+    approved_classification: TENANT-ONLY
+    query_sha256: "367196e77ff11eb96de205e59053b85f691b735b85a08641f0d507c094939c91"
+    reason: "#6119 R4 F15 backfill_copy guard, not a read surface: an existence probe (SELECT 1, no content) for the trusted OEM crawler's OWN chunks at exactly one source_url that are is_private, so a shared PDF copy is never written beside text the corpus keeps private. Scoping to the writing tenant (config.oem_tenant_id) is the point: it asks whether THIS tenant's indexed text for the address is private."
+    query_snippet: |
+      SELECT 1 FROM knowledge_entries WHERE tenant_id = :tid AND source_url = :url AND is_private LIMIT 1
+  "mira-crawler/tests/test_oem_edition_swap_integration.py:349":
+    approved_classification: UNFILTERED
+    query_sha256: "c791903f132cb2acfacc37206f484036127ab0aa3942c0044e478dd65aee0380"
+    reason: "Test assertion on a throwaway schema in a disposable loopback database (#6119 R4 F15): reads whether every fixture row at one unclassified address was forced private. One fixed address, no content returned. Not a product read surface."
+    query_snippet: |
+      SELECT bool_and(is_private) FROM knowledge_entries WHERE source_url=:u
+  "mira-crawler/tests/test_oem_edition_swap_integration.py:126":
+    approved_classification: TENANT-ONLY
+    query_sha256: "82cbd3609f671e96efeb85948bad481ab517251ff820acb4f13b27598da805c6"
+    reason: "Test assertion on a throwaway schema in a disposable loopback database (#6119 A2): reads one tenant's row ids and text for one address to prove a held manual keeps the same rows and ids after a refused revision. Not a product read surface."
+    query_snippet: |
+      SELECT id::text, content FROM knowledge_entries WHERE tenant_id=:t AND source_url=:u ORDER BY content
+  "mira-crawler/tests/test_oem_edition_swap_integration.py:170":
+    approved_classification: TENANT-ONLY
+    query_sha256: "0cfde54cc9ae7731ae2f11c0dec9af4b799677ab7178d622ea14f9730245c0a0"
+    reason: "Test assertion on a throwaway schema in a disposable loopback database (#6119 A2): reads the OEM tenant's rows for one address to prove a new manual is stored as verified and public while another tenant holds the same address. Not a product read surface."
+    query_snippet: |
+      SELECT content, verified, is_private FROM knowledge_entries WHERE tenant_id=:t AND source_url=:u ORDER BY content
+  "mira-crawler/tests/test_oem_edition_swap_integration.py:310":
+    approved_classification: TENANT-ONLY
+    query_sha256: "711393f1197d86075d3dcb1fbba32c1c06e0fde666e7254411082862e9027063"
+    reason: "Test assertion on a throwaway schema in a disposable loopback database (#6119 R3): reads the OEM tenant's rows for one address to prove each chunk records its file fingerprint and real-page marker. Not a product read surface."
+    query_snippet: |
+      SELECT metadata->>'content_sha256', metadata->>'page_provenance', source_page FROM knowledge_entries WHERE tenant_id=:t AND source_url=:u ORDER BY source_page
+  "mira-crawler/tests/test_oem_edition_swap_integration.py:327":
+    approved_classification: UNFILTERED
+    query_sha256: "234fde6119530c53dc96729cbd4fa433b8d3d36f8df794dbbe8cd3ff3cbf772b"
+    reason: "Test assertion on a throwaway schema in a disposable loopback database (#6119 R3): lists the metadata keys of one fixture row to prove a writer that passes no fingerprint leaves metadata unchanged. One fixed address, no content returned. Not a product read surface."
+    query_snippet: |
+      SELECT array_agg(k ORDER BY k) FROM knowledge_entries, jsonb_object_keys(metadata) k WHERE source_url=:u

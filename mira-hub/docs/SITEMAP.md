@@ -262,6 +262,7 @@
 | `/api/namespace/path` | static | `api/namespace/path/route.ts` |
 | `/api/namespace/tree` | static | `api/namespace/tree/route.ts` |
 | `/api/observability/coverage` | static | `api/observability/coverage/route.ts` |
+| `/api/oem-sources/[id]` | dynamic | `api/oem-sources/[id]/route.ts` |
 | `/api/picker/dropbox/key` | static | `api/picker/dropbox/key/route.ts` |
 | `/api/picker/google/token` | static | `api/picker/google/token/route.ts` |
 | `/api/pm-schedules` | static | `api/pm-schedules/route.ts` |
