@@ -160,7 +160,7 @@ mira-bot-telegram:
    - Extract text and optional photo bytes
    - Call `_resize_for_vision()` if photo
    - Build a `NormalizedChatEvent` (`mira-bots/shared/chat/types.py`) with the real `platform`, the resolved `tenant_id` and `user_id`, and the conversation id, then `await dispatcher.dispatch(event)` through a `ChatDispatcher(engine, identity_service=...)`, as `mira-bots/slack/bot.py` and `mira-bots/telegram/bot.py` do
-   - Do not call `engine.process(chat_id, text, photo_b64=b64)` directly: it defaults `platform` to `telegram` and drops the tenant and user. If you must call it, pass `platform=`, `tenant_id=` and `mira_user_id=` explicitly
+   - Never call `engine.process(...)` directly from an externally reachable handler: it defaults `platform` to `telegram`, drops the tenant and user, and skips the dispatcher's fail-closed check that the sender is enrolled in that tenant
 5. Create `mira-bots/<platform>/Dockerfile` (copy an existing one as template)
 6. Add service to `mira-bots/docker-compose.yml`
 7. Add platform-specific env vars to `.env.template` with documentation

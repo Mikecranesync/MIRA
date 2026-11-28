@@ -39,9 +39,11 @@ doppler run -p factorylm -c stg -- py -3 tools/internet_print_test/runner.py \
 
 Always pass `--recipient` with the exact address the person approved. Without it the runner falls back to `MORNING_REPORT_EMAIL`. If no address was approved, or the approved address differs from the one in the command, stop before sending.
 
+A zero-spend regrade is `--regrade --no-judge` without `--send-email`. A fresh interpretation or a cloud-judged regrade needs the person's spending approval first.
+
 Interprets take minutes — **run it in the background** and confirm via `run.log`, don't block on it.
 
-**Flags:** `--dry-run` (default — no download/submit/email) · `--test-id <id[,id]>` · `--category <c>` · `--count <n>` · `--source-url <url>` · `--local-file <path>` · `--page <i>` (default 0) · `--dpi <n>` (default 200) · `--caption <text>` · `--regrade` (re-judge saved artifacts — **no re-interpret, no spend**) · `--resume` (skip cases already having `telegram_response.json`) · `--send-email` · `--recipient <addr>` (default from `MORNING_REPORT_EMAIL`) · `--no-judge` (offline) · `--telegram-production-path` (require the real handler).
+**Flags:** `--dry-run` (default — no download/submit/email) · `--test-id <id[,id]>` · `--category <c>` · `--count <n>` · `--source-url <url>` · `--local-file <path>` · `--page <i>` (default 0) · `--dpi <n>` (default 200) · `--caption <text>` · `--regrade` (re-judge saved artifacts; a case with no saved `telegram_response.json` is interpreted afresh, which spends, so check it exists first and stop if it does not; the judge itself is a paid cloud call unless `--no-judge` is also passed) · `--resume` (skip cases already having `telegram_response.json`) · `--send-email` · `--recipient <addr>` (default from `MORNING_REPORT_EMAIL`) · `--no-judge` (offline) · `--telegram-production-path` (require the real handler).
 
 ## Caption gate — use a passing phrase verbatim
 
