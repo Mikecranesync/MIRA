@@ -193,6 +193,32 @@ describe("GET notebook detail: ask the technician (#6146)", () => {
     expect(body).not.toHaveProperty("subjectQuestion");
   });
 
+  // The window holds 50 turns that name another maker but no model, so it settles nothing and
+  // the read reaches further back (`WIDEST_SUBJECT_READ`).
+  const ABB_ONLY = "Does the ABB drive need its own breaker?";
+  const fullWindow = () => Array.from({ length: 50 }, (_, i) => turn(ABB_ONLY, { id: `w${i}` }));
+
+  it("beyond the window: a deciding question further back keeps main's result, with no question", async () => {
+    const window = fullWindow();
+    vi.mocked(listTurns).mockResolvedValueOnce(window as never).mockResolvedValueOnce([turn(TWO_MAKERS, { id: "old" }), ...window] as never);
+    const body = await (await GET(askingClient, params)).json();
+    expect(listTurns).toHaveBeenCalledTimes(2); // precondition: the wider read ran
+    expect(readConfirmedNumbers).toHaveBeenCalledTimes(1); // precondition: the ticked-number case
+    expect(body.manualSearch).toEqual(READY);
+    expect(body).not.toHaveProperty("subjectQuestion");
+  });
+
+  it("never asks about a turn the response does not hold (one saved between the two reads)", async () => {
+    const window = fullWindow();
+    vi.mocked(listTurns).mockResolvedValueOnce(window as never).mockResolvedValueOnce([...window, turn(TWO_MAKERS, { id: "late" })] as never);
+    const body = await (await GET(askingClient, params)).json();
+    expect(listTurns).toHaveBeenCalledTimes(2); // precondition: the wider read ran
+    expect(readConfirmedNumbers).toHaveBeenCalledTimes(1); // precondition: the ticked-number case
+    expect(body.turns.map((t: { id: string }) => t.id)).not.toContain("late");
+    expect(body).not.toHaveProperty("subjectQuestion");
+    expect(body.manualSearch).toEqual(READY);
+  });
+
   it("never asks on an ownerless legacy turn, which nobody can answer", async () => {
     vi.mocked(listTurns).mockResolvedValue([turn(TWO_MAKERS, { ownerUserId: null })] as never);
     const body = await (await GET(askingClient, params)).json();
