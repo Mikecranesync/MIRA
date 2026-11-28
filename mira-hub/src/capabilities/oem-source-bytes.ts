@@ -104,15 +104,16 @@ export function oemCitationLink(chunk: Parameters<typeof oemSourceEntryId>[0] & 
   return { sourceEntryId, page: displayPage({ sourcePage: chunk.sourcePage ?? null, chunkIndex: chunk.chunkIndex ?? null }) };
 }
 
-/** The address a shared manual chunk came from, or null. Raw owner pool: RLS on
- *  knowledge_entries would hide the shared rows (knowledge-entries tenant law). */
-export const RESOLVE_SOURCE_SQL = `SELECT source_url FROM knowledge_entries
+/** The address a shared manual chunk came from and the fingerprint of the exact file its text
+ *  was read from (written by the trusted crawler at ingest, #6119 R3), or null. Raw owner pool:
+ *  RLS on knowledge_entries would hide the shared rows (knowledge-entries tenant law). */
+export const RESOLVE_SOURCE_SQL = `SELECT source_url, metadata->>'content_sha256' AS edition_sha256 FROM knowledge_entries
     WHERE id = $1::uuid AND is_private = false AND source_url ~ '^https?://' LIMIT 1`;
 
-/** The crawler's stored copy of that address: written only by the trusted OEM crawler, in the
- *  same transaction as the chunks it was indexed from, so it is always the indexed edition.
+/** The crawler's stored copy of that address, only when it is the very file the cited chunk was
+ *  read from: a chunk with no fingerprint, or from another edition, gets no copy (R3 F11/F12).
  *  Metadata only — the bytes are read in slices by `COPY_SLICE_SQL` (#6119 R2 F3). */
-export const STORED_COPY_SQL = `SELECT content_sha256, byte_length, fetched_at FROM oem_source_documents WHERE url_sha256 = $1`;
+export const STORED_COPY_SQL = `SELECT content_sha256, byte_length, fetched_at FROM oem_source_documents WHERE url_sha256 = $1 AND content_sha256 = $2`;
 
 /** One slice of that copy, pinned to the edition the delivery started with: if the crawler swaps
  *  in a revision mid-delivery the row no longer matches and the stream fails rather than splice
@@ -182,8 +183,10 @@ export async function oemSourceBytes(entryId: string, deps: SourceDeps = default
   const found = await deps.db.query(RESOLVE_SOURCE_SQL, [entryId]);
   const sourceUrl = String(found.rows[0]?.source_url ?? "");
   if (!sourceUrl) return { kind: "not_found" };
+  const edition = String(found.rows[0]?.edition_sha256 ?? "");
+  if (!/^[0-9a-f]{64}$/.test(edition)) return { kind: "not_stored" };
   const urlSha = sha256Hex(sourceUrl);
-  const row = (await deps.db.query(STORED_COPY_SQL, [urlSha])).rows[0] as StoredRow | undefined;
+  const row = (await deps.db.query(STORED_COPY_SQL, [urlSha, edition])).rows[0] as StoredRow | undefined;
   const byteLength = Number(row?.byte_length ?? 0);
   const contentSha = String(row?.content_sha256 ?? "");
   if (!row || !contentSha || !Number.isSafeInteger(byteLength) || byteLength <= 0) return { kind: "not_stored" };

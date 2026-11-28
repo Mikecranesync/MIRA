@@ -30,7 +30,9 @@ const URL_OK = "https://cache.industry.siemens.com/dl/files/g120.pdf";
 const PDF = Buffer.from("%PDF-1.7\n1 0 obj\n%%EOF\n");
 const READ_IN = new Date("2026-11-20T08:00:00.000Z");
 
-type Row = { url: string; isPrivate: boolean };
+/** `edition` is the file fingerprint the chunk recorded at ingest (R3): omitted = it matches the
+ *  copy stored for its address, null = a chunk written before fingerprints existed. */
+type Row = { url: string; isPrivate: boolean; edition?: string | null };
 
 type Copy = { content: Buffer; fetched_at: Date | null };
 
@@ -44,11 +46,15 @@ function fakeDb(entries: Record<string, Row>, copies: Record<string, Copy> = {})
     queries.push(sql);
     if (sql === RESOLVE_SOURCE_SQL) {
       const e = entries[String(params[0])];
-      return { rows: e && !e.isPrivate && /^https?:\/\//.test(e.url) ? [{ source_url: e.url }] : [] };
+      if (!e || e.isPrivate || !/^https?:\/\//.test(e.url)) return { rows: [] };
+      const stored = copies[e.url];
+      const edition = e.edition === undefined ? (stored ? shaOf(stored.content) : null) : e.edition;
+      return { rows: [{ source_url: e.url, edition_sha256: edition }] };
     }
     const c = Object.entries(copies).find(([url]) => sha256Hex(url) === params[0])?.[1];
     if (sql === STORED_COPY_SQL) {
-      return { rows: c ? [{ content_sha256: shaOf(c.content), byte_length: c.content.length, fetched_at: c.fetched_at }] : [] };
+      const hit = c && shaOf(c.content) === params[1];
+      return { rows: hit ? [{ content_sha256: shaOf(c.content), byte_length: c.content.length, fetched_at: c.fetched_at }] : [] };
     }
     if (sql === COPY_SLICE_SQL) {
       if (!c || shaOf(c.content) !== params[1]) return { rows: [] };
@@ -174,6 +180,29 @@ describe("oemSourceBytes — the stored edition, read only", () => {
     expect(queries).toEqual([RESOLVE_SOURCE_SQL, STORED_COPY_SQL]);
     if (out.kind === "ok") await out.stream.cancel();
   });
+  // R3 F11/F12: a citation opens only the exact file its quoted text was read from.
+  it("a chunk written before fingerprints is not_stored even when a copy exists, and the copy is never looked up", async () => {
+    const copies = { [URL_OK]: { content: PDF, fetched_at: READ_IN } };
+    const { deps, queries } = fakeDb({ [ENTRY]: { url: URL_OK, isPrivate: false, edition: null } }, copies);
+    expect(await oemSourceBytes(ENTRY, deps)).toEqual({ kind: "not_stored" });
+    expect(queries).toEqual([RESOLVE_SOURCE_SQL]);
+  });
+  it("a chunk from another edition of the same address is not_stored: a newer PDF is never served for an older quote", async () => {
+    const older = createHash("sha256").update("%PDF older edition").digest("hex");
+    const copies = { [URL_OK]: { content: PDF, fetched_at: READ_IN } };
+    const { deps, queries } = fakeDb({ [ENTRY]: { url: URL_OK, isPrivate: false, edition: older } }, copies);
+    expect(await oemSourceBytes(ENTRY, deps)).toEqual({ kind: "not_stored" });
+    expect(queries).toEqual([RESOLVE_SOURCE_SQL, STORED_COPY_SQL]);
+  });
+  it("a malformed fingerprint is not_stored and the copy is never looked up", async () => {
+    const copies = { [URL_OK]: { content: PDF, fetched_at: READ_IN } };
+    const { deps, queries } = fakeDb({ [ENTRY]: { url: URL_OK, isPrivate: false, edition: "not-a-sha" } }, copies);
+    expect(await oemSourceBytes(ENTRY, deps)).toEqual({ kind: "not_stored" });
+    expect(queries).toEqual([RESOLVE_SOURCE_SQL]);
+  });
+  it("the resolver returns the fingerprint the chunk recorded", () => {
+    expect(RESOLVE_SOURCE_SQL).toMatch(/metadata->>'content_sha256' AS edition_sha256/);
+  });
   it("a copy with no read-in time still serves, with an empty date", async () => {
     const { deps } = fakeDb({ [ENTRY]: { url: URL_OK, isPrivate: false } }, { [URL_OK]: { content: PDF, fetched_at: null } });
     const out = await oemSourceBytes(ENTRY, deps);
@@ -181,7 +210,9 @@ describe("oemSourceBytes — the stored edition, read only", () => {
     if (out.kind === "ok") await out.stream.cancel();
   });
   it("the Hub only selects from the copy table: metadata first, then bounded slices of one edition", () => {
-    expect(STORED_COPY_SQL).toBe("SELECT content_sha256, byte_length, fetched_at FROM oem_source_documents WHERE url_sha256 = $1");
+    expect(STORED_COPY_SQL).toBe(
+      "SELECT content_sha256, byte_length, fetched_at FROM oem_source_documents WHERE url_sha256 = $1 AND content_sha256 = $2",
+    );
     expect(COPY_SLICE_SQL).toMatch(/^SELECT substring\(content FROM \$3 FOR \$4\) AS part FROM oem_source_documents WHERE url_sha256 = \$1 AND content_sha256 = \$2$/);
   });
 });

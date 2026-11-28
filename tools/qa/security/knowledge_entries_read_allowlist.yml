@@ -377,9 +377,11 @@ approved:
     query_snippet: |
       FROM knowledge_entries
                   WHERE tenant_id = $1 AND doc_id = $2::uuid AND ingest_route = 'v2'
-  "mira-hub/src/capabilities/__tests__/oem-source-bytes.integration.test.ts:49":
+  # Re-keyed 49 -> 59 by #6119 R3 (fixture now seeds the chunk's file fingerprint in its
+  # context window); the DELETE itself is unchanged, re-read 2026-11-28.
+  "mira-hub/src/capabilities/__tests__/oem-source-bytes.integration.test.ts:59":
     approved_classification: UNFILTERED
-    query_sha256: "e255695f80690d88a99e334e3b3030dec6a63603834bd15d3bb847004c8c3dd8"
+    query_sha256: "248e3db73c124878547b80f802f49300f1f092c4c9b461a6322fc13fdea4629e"
     reason: "Fixture setup (#6119): deletes this suite's own two fixed-UUID knowledge_entries rows before re-seeding, on a DISPOSABLE test Postgres only (TEST_DATABASE_URL + MIRA_TEST_DB_CONFIRM=DISPOSABLE). Not a tenant read surface."
   "mira-hub/src/capabilities/__tests__/oem-source-bytes.integration.test.ts:61":
     approved_classification: UNFILTERED

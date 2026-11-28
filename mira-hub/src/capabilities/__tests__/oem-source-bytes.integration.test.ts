@@ -58,10 +58,10 @@ beforeAll(async () => {
   await testPool.query(MIGRATION); // idempotent: a second apply is a no-op, not an error
   await testPool.query(`DELETE FROM knowledge_entries WHERE id IN ($1::uuid, $2::uuid)`, [PUBLIC_ENTRY, PRIVATE_ENTRY]);
   await testPool.query(
-    `INSERT INTO knowledge_entries (id, tenant_id, content, source_url, source_page, is_private)
-     VALUES ($1::uuid, $3::uuid, 'F30011 line fault', $4, 906, false),
-            ($2::uuid, $3::uuid, 'private upload', $5, 1, true)`,
-    [PUBLIC_ENTRY, PRIVATE_ENTRY, TENANT, URL_OK, URL_PRIVATE],
+    `INSERT INTO knowledge_entries (id, tenant_id, content, source_url, source_page, is_private, metadata)
+     VALUES ($1::uuid, $3::uuid, 'F30011 line fault', $4, 906, false, jsonb_build_object('content_sha256', $6::text)),
+            ($2::uuid, $3::uuid, 'private upload', $5, 1, true, '{}'::jsonb)`,
+    [PUBLIC_ENTRY, PRIVATE_ENTRY, TENANT, URL_OK, URL_PRIVATE, createHash("sha256").update(PDF).digest("hex")],
   );
   await wipe();
 });
@@ -113,13 +113,21 @@ describe("migration 119 on a real Postgres", () => {
 describe("the resolver reads only shared rows", () => {
   it("a private row resolves to nothing; control: the public row resolves to its address", async () => {
     expect((await testPool.query(RESOLVE_SOURCE_SQL, [PRIVATE_ENTRY])).rows).toEqual([]);
-    expect((await testPool.query(RESOLVE_SOURCE_SQL, [PUBLIC_ENTRY])).rows).toEqual([{ source_url: URL_OK }]);
+    expect((await testPool.query(RESOLVE_SOURCE_SQL, [PUBLIC_ENTRY])).rows).toEqual([
+      { source_url: URL_OK, edition_sha256: createHash("sha256").update(PDF).digest("hex") },
+    ]);
   });
 });
 
 describe("the Hub serves the stored edition, or says it has none", () => {
   it("a shared manual with no stored copy is not_stored", async () => {
     await wipe();
+    expect(await oemSourceBytes(PUBLIC_ENTRY, deps)).toEqual({ kind: "not_stored" });
+  });
+
+  it("R3: a stored copy of another edition is not_stored, never served for this chunk's quote", async () => {
+    await wipe();
+    await crawlerStores(URL_OK, Buffer.from("%PDF-1.7\nrevised edition\n%%EOF\n"));
     expect(await oemSourceBytes(PUBLIC_ENTRY, deps)).toEqual({ kind: "not_stored" });
   });
 
