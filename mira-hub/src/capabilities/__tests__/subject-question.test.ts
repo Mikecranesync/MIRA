@@ -1,0 +1,230 @@
+// #6146 slice 1: ask the technician which machine a question is about, instead of guessing from
+// the wording, when a ticked number settles a thread whose question also names another maker
+// (#6127). Server side only. The question is asked only to a client that says it can show it
+// (`canAskSubject=1`, Mike's option A); every other client keeps main's result exactly.
+//
+// Run: cd mira-hub && npx vitest run src/capabilities/__tests__/subject-question
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import type { NextRequest } from "next/server";
+
+vi.mock("@/lib/session", () => ({ sessionOr401: vi.fn() }));
+vi.mock("@/lib/equipment-notebooks", () => ({
+  deleteNotebook: vi.fn(), getNotebook: vi.fn(), listSources: vi.fn(), listTurns: vi.fn(),
+  listThreads: vi.fn(async () => []), updateNotebook: vi.fn(), normalizeNotebookThreadId: vi.fn((v: string) => v),
+}));
+vi.mock("@/lib/workspace-files", () => ({ listFilesForTarget: vi.fn(async () => []) }));
+const currentManualSearchStatus = vi.hoisted(() => vi.fn());
+vi.mock("@/capabilities/notebook-manual-acquisition", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/capabilities/notebook-manual-acquisition")>();
+  return { ...actual, currentManualSearchStatus };
+});
+const readConfirmedNumbers = vi.hoisted(() => vi.fn());
+vi.mock("@/capabilities/confirmed-numbers", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/capabilities/confirmed-numbers")>()),
+  readConfirmedNumbers,
+}));
+
+import { GET } from "@/app/api/equipment-notebooks/[id]/route";
+import { namesOtherMaker, latestSubjectAnswer, SUBJECT_ANSWER_KIND } from "@/capabilities/subject-question";
+import { makerFromText } from "@/capabilities/candidate-identity";
+import { offeredOwnNumber } from "@/capabilities/notebook-manual-acquisition";
+import { sessionOr401 } from "@/lib/session";
+import { getNotebook, listSources, listTurns } from "@/lib/equipment-notebooks";
+
+const NB = "11111111-2222-3333-4444-555555555555";
+const TENANT = "00000000-0000-0000-0000-0000000000d1";
+const THREAD = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+const N = "6AV2124-0GC01-0AX0";
+const reqWith = (extra: Record<string, string>) =>
+  ({ nextUrl: { searchParams: new URLSearchParams({ threadId: THREAD, ...extra }) } }) as unknown as NextRequest;
+const oldClient = reqWith({});
+const askingClient = reqWith({ canAskSubject: "1" });
+const params = { params: Promise.resolve({ id: NB }) };
+const NOTEBOOK = { id: NB, displayName: "Panel", identityStatus: "user_confirmed", identitySourceType: "user", manufacturer: "Siemens", model: "TP700", catalogNumber: "" };
+const READY = { manufacturer: "Siemens", model: "TP700", running: false, message: "SIMATIC HMI Comfort Panels manual is ready in Sources." };
+const saved = (number: string) => ({ number, manufacturer: "Siemens", model: "TP700", confirmedAt: "2026-11-27T00:00:00.000Z" });
+const turn = (question: string, over: Record<string, unknown> = {}) => ({ id: "t", question, evidence: [] as unknown[], ownerUserId: "u_1", ...over });
+const answered = (answer: string) => ({ kind: SUBJECT_ANSWER_KIND, answer, answeredAt: "2026-11-28T15:00:00.000Z" });
+
+/** The #6127 walk: the ticked number settles it, and the question also names another maker. */
+const TWO_MAKERS = `Our Siemens TP700 Comfort panel ${N} trips when the ABB drive beside it starts. What is the rated supply voltage?`;
+/** The same machine with no other maker named: the saved number settles it, no question. */
+const ONE_MAKER = `Our Siemens TP700 Comfort panel ${N} will not power up. What is the rated supply voltage?`;
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.mocked(sessionOr401).mockResolvedValue({ userId: "u_1", tenantId: TENANT, email: "x@y", status: "trial", trialExpiresAt: null, role: "owner" } as never);
+  vi.mocked(getNotebook).mockResolvedValue(NOTEBOOK as never);
+  vi.mocked(listSources).mockResolvedValue([] as never);
+  vi.mocked(listTurns).mockResolvedValue([turn(TWO_MAKERS)] as never);
+  currentManualSearchStatus.mockResolvedValue(READY);
+  readConfirmedNumbers.mockResolvedValue([saved(N)]);
+});
+
+describe("namesOtherMaker: does the question name a maker other than this machine's? (#6146)", () => {
+  const SIEMENS = "Siemens";
+  // [question, maker on record, expected]. Doubtful rows ask: a wrong ask costs one tap.
+  const rows: [string, string | null, boolean][] = [
+    // Another maker named plainly, wherever it sits.
+    [`Our Siemens TP700 ${N} trips when the ABB drive next to it starts.`, SIEMENS, true],
+    [`Wiring the ${N} to a Rockwell PowerFlex 525`, SIEMENS, true],
+    [`Our 25B-D024N104 reads 5 siemens on the meter`, "Allen-Bradley", true],
+    [`the Siemens TP700 ${N} panel`, "Acme", true],
+    // An everyday-word maker used as a maker: before an equipment word, or near the number.
+    [`The Parker valve beside the ${N} panel leaks.`, SIEMENS, true],
+    [`the eaton breaker feeding the ${N}`, SIEMENS, true],
+    [`The SMC valve on the ${N} line sticks.`, SIEMENS, true],
+    [`The Phoenix terminal block under the ${N} is loose.`, SIEMENS, true],
+    [`the Banner light curtain next to the ${N}`, SIEMENS, true],
+    [`PARKER ${N} fault`, SIEMENS, true],
+    [`Is the ${N} from Eaton?`, SIEMENS, true],
+    // An everyday word used as an everyday word: a person, a place, an alarm.
+    [`I spoke with Parker about the ${N} panel.`, SIEMENS, false],
+    [`We are in Phoenix and the ${N} will not boot.`, SIEMENS, false],
+    [`SMC alarm on the ${N} after a power cut.`, SIEMENS, false],
+    [`Sick of the ${N} rebooting.`, SIEMENS, false],
+    [`Parker called. The ${N} is down.`, SIEMENS, false],
+    // Near the number only within one sentence.
+    [`I called Parker. ${N} trips at start.`, SIEMENS, false],
+    [`Ask Parker the part number. ${N} trips at start.`, SIEMENS, false],
+    [`Reboot the ${N}. Parker is on site.`, SIEMENS, false],
+    // Only this machine's own maker, however it is written or stored.
+    [`Our Siemens TP700 ${N} will not power up.`, SIEMENS, false],
+    [`our siemens ${N} will not power up`, SIEMENS, false],
+    [`Our Siemens TP700 ${N} will not power up.`, "SIEMENS", false],
+    [`The Phoenix terminal block ${N} is loose.`, "Phoenix", false],
+    [`the DURApulse drive ${N} trips`, "AutomationDirect", false],
+  ];
+  it.each(rows)("%s (maker on record %s) -> %s", (question, maker, expected) => {
+    const numbers = question.includes("25B-") ? ["25B-D024N104"] : [N];
+    expect(namesOtherMaker(question, maker, numbers)).toBe(expected);
+  });
+
+  // Control: the live readers the ask sits beside keep their results (they also feed the card's
+  // number offer and the candidate search, so the ask must not move them).
+  it("leaves the live maker check and the card's number offer as they were", () => {
+    expect(makerFromText(TWO_MAKERS)).toBeNull();
+    expect(makerFromText(ONE_MAKER)).toBe("SIEMENS");
+    expect(makerFromText(`SMC alarm on the ${N} after a power cut.`)).toBe("SMC");
+    expect(makerFromText(`I spoke with Parker about the ${N} panel.`)).toBeNull();
+    expect(offeredOwnNumber(TWO_MAKERS, { manufacturer: "Siemens", model: "TP700" })).toBe(N);
+    expect(offeredOwnNumber(ONE_MAKER, { manufacturer: "Siemens", model: "TP700" })).toBe(N);
+  });
+});
+
+describe("latestSubjectAnswer", () => {
+  it("reads the newest valid answer and ignores anything malformed", () => {
+    expect(latestSubjectAnswer([])).toBeNull();
+    expect(latestSubjectAnswer([answered("this_machine")])).toBe("this_machine");
+    expect(latestSubjectAnswer([answered("this_machine"), answered("something_else")])).toBe("something_else");
+    expect(latestSubjectAnswer([answered("something_else"), { kind: SUBJECT_ANSWER_KIND, answer: "maybe" }])).toBe("something_else");
+    expect(latestSubjectAnswer([{ kind: "identity_proposal", manufacturer: "Siemens", model: "TP700" }, null, "x"])).toBeNull();
+  });
+});
+
+describe("GET notebook detail: ask the technician (#6146)", () => {
+  it("an old client gets main's result: the ticked number shows the status, no question", async () => {
+    const body = await (await GET(oldClient, params)).json();
+    expect(readConfirmedNumbers).toHaveBeenCalledTimes(1); // precondition: the ticked-number case
+    expect(body.manualSearch).toEqual(READY);
+    expect(body).not.toHaveProperty("manualSearchScope");
+    expect(body).not.toHaveProperty("subjectQuestion");
+  });
+
+  it("a client that can ask gets the question and the status is withheld until answered", async () => {
+    const body = await (await GET(askingClient, params)).json();
+    expect(body.manualSearch).toBeNull();
+    expect(body.manualSearchScope).toBe("other_model");
+    expect(body.subjectQuestion).toEqual({ turnId: "t", manufacturer: "Siemens", model: "TP700" });
+  });
+
+  it("'this machine' shows the status and stops asking", async () => {
+    vi.mocked(listTurns).mockResolvedValue([turn(TWO_MAKERS, { evidence: [answered("this_machine")] })] as never);
+    const body = await (await GET(askingClient, params)).json();
+    expect(body.manualSearch).toEqual(READY);
+    expect(body).not.toHaveProperty("manualSearchScope");
+    expect(body).not.toHaveProperty("subjectQuestion");
+  });
+
+  it("'something else' withholds the status and stops asking", async () => {
+    vi.mocked(listTurns).mockResolvedValue([turn(TWO_MAKERS, { evidence: [answered("something_else")] })] as never);
+    const body = await (await GET(askingClient, params)).json();
+    expect(body.manualSearch).toBeNull();
+    expect(body.manualSearchScope).toBe("other_model");
+    expect(body).not.toHaveProperty("subjectQuestion");
+  });
+
+  it("an old client keeps main's result even when an answer is saved on the turn", async () => {
+    vi.mocked(listTurns).mockResolvedValue([turn(TWO_MAKERS, { evidence: [answered("something_else")] })] as never);
+    const body = await (await GET(oldClient, params)).json();
+    expect(body.manualSearch).toEqual(READY);
+    expect(body).not.toHaveProperty("manualSearchScope");
+  });
+
+  it("the saved answer never reaches any client in the turns it returns", async () => {
+    const citation = { docId: "d1", page: 4 };
+    vi.mocked(listTurns).mockResolvedValue([turn(TWO_MAKERS, { evidence: [citation, answered("this_machine")] })] as never);
+    for (const req of [oldClient, askingClient, { nextUrl: { searchParams: new URLSearchParams() } } as unknown as NextRequest]) {
+      const body = await (await GET(req, params)).json();
+      expect(body.turns[0].evidence).toEqual([citation]);
+    }
+  });
+
+  // The turn reader always fills in a list, but main served a turn without one (test doubles do
+  // this), so removing saved answers must not break the read either.
+  it("a turn with no evidence list is served as it is, to every client", async () => {
+    const bare = { id: "t", question: TWO_MAKERS, ownerUserId: "u_1" };
+    vi.mocked(listTurns).mockResolvedValue([bare] as never);
+    for (const req of [oldClient, askingClient]) {
+      const res = await GET(req, params);
+      expect(res.status).toBe(200);
+      expect((await res.json()).turns).toEqual([bare]);
+    }
+  });
+
+  it("asks only under the newest answer: an older deciding question keeps main's result", async () => {
+    // The newer question names another maker but no model, so it does not decide the thread.
+    const NEWER = "Does the ABB drive need its own breaker?";
+    vi.mocked(listTurns).mockResolvedValue([turn(TWO_MAKERS, { id: "t1" }), turn(NEWER, { id: "t2" })] as never);
+    const body = await (await GET(askingClient, params)).json();
+    expect(namesOtherMaker(NEWER, "Siemens", [N])).toBe(true); // precondition: only the deciding rule stops the ask
+    expect(readConfirmedNumbers).toHaveBeenCalledTimes(1); // precondition: still the ticked-number case
+    expect(body.manualSearch).toEqual(READY);
+    expect(body).not.toHaveProperty("subjectQuestion");
+  });
+
+  it("never asks on an ownerless legacy turn, which nobody can answer", async () => {
+    vi.mocked(listTurns).mockResolvedValue([turn(TWO_MAKERS, { ownerUserId: null })] as never);
+    const body = await (await GET(askingClient, params)).json();
+    expect(body.manualSearch).toEqual(READY);
+    expect(body).not.toHaveProperty("subjectQuestion");
+  });
+
+  it("a selected bench component still withholds, with no question", async () => {
+    vi.mocked(listTurns).mockResolvedValue([turn(TWO_MAKERS, { evidence: [{ kind: "component_attribution", componentId: "c1", revision: 1, selectionVersion: 1, label: "Spare drive" }] })] as never);
+    const body = await (await GET(askingClient, params)).json();
+    expect(body.manualSearchScope).toBe("other_model");
+    expect(body).not.toHaveProperty("subjectQuestion");
+  });
+
+  it("control: no other maker named, the saved number settles it with no question", async () => {
+    vi.mocked(listTurns).mockResolvedValue([turn(ONE_MAKER)] as never);
+    const body = await (await GET(askingClient, params)).json();
+    expect(body.manualSearch).toEqual(READY);
+    expect(body).not.toHaveProperty("subjectQuestion");
+  });
+
+  it("control: a person called Parker is not a maker, no question", async () => {
+    vi.mocked(listTurns).mockResolvedValue([turn(`I spoke with Parker about our Siemens TP700 ${N} panel.`)] as never);
+    const body = await (await GET(askingClient, params)).json();
+    expect(body.manualSearch).toEqual(READY);
+    expect(body).not.toHaveProperty("subjectQuestion");
+  });
+
+  it("control: with no saved number the thread is withheld as on main, with no question", async () => {
+    readConfirmedNumbers.mockResolvedValue([]);
+    const body = await (await GET(askingClient, params)).json();
+    expect(body.manualSearchScope).toBe("other_model");
+    expect(body).not.toHaveProperty("subjectQuestion");
+  });
+});

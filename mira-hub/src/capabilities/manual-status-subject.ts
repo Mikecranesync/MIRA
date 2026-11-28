@@ -14,6 +14,7 @@ import {
 import { confirmedCatalogNumber } from "@/capabilities/notebook-manual-identity";
 import { DOCUMENT_BASES, SUBJECT_READ_STEPS } from "@/capabilities/conversation-subject";
 import { numbersForIdentity, type ConfirmedNumberEntry } from "@/capabilities/confirmed-numbers";
+import { latestSubjectAnswer, namesOtherMaker } from "@/capabilities/subject-question";
 
 /** The conversation history the detail read returns, and the first window the subject reads. */
 export const TURN_WINDOW = 50;
@@ -131,10 +132,30 @@ export function subjectReader(input: {
   machine: Machine;
   /** #6085: numbers the technician confirmed; read only when the scope without them is "other". */
   confirmedNumbers?: () => Promise<readonly string[]>;
+  /** #6146: the client can show the subject question. Only then is a saved answer read or a
+   *  question asked; without it the read is main's, exactly (option A). */
+  canAsk?: boolean;
 }) {
-  const { tenantId, notebookId, viewerUserId, threadId, turns, machine, confirmedNumbers } = input;
+  const { tenantId, notebookId, viewerUserId, threadId, turns, machine, confirmedNumbers, canAsk } = input;
   let numbers: Promise<readonly string[]> | null = null;
-  const scopeOf = async (questions: string[]): Promise<ReturnType<typeof threadStatusScope>> => {
+  let asked: string | null = null;
+  /**
+   * #6146: a ticked number made this thread own, but the deciding question also names another
+   * maker. Asked only under the newest answer (where the status sits), on a turn the reader owns
+   * and so can answer; anything else keeps the ticked number's result.
+   */
+  const askedScope = (rows: Turn[], settled: Machine, confirmed: readonly string[]): ReturnType<typeof threadStatusScope> => {
+    const newest = rows.at(-1);
+    if (!newest || newest.id !== turns.at(-1)?.id || newest.ownerUserId !== viewerUserId) return "own";
+    if (threadStatusScope([newest.question], settled) === "undecided") return "own";
+    if (!namesOtherMaker(newest.question, machine.manufacturer, confirmed)) return "own";
+    const answer = latestSubjectAnswer(newest.evidence);
+    if (answer) return answer === "this_machine" ? "own" : "other";
+    asked = newest.id;
+    return "other";
+  };
+  const scopeOf = async (rows: Turn[]): Promise<ReturnType<typeof threadStatusScope>> => {
+    const questions = rows.map((t) => t.question);
     const scope = threadStatusScope(questions, machine);
     if (scope !== "other" || !confirmedNumbers) return scope;
     numbers ??= confirmedNumbers().catch((err: unknown) => {
@@ -142,16 +163,21 @@ export function subjectReader(input: {
       return [];
     });
     const confirmed = await numbers;
-    return confirmed.length ? threadStatusScope(questions, { ...machine, confirmedNumbers: confirmed }) : scope;
+    if (!confirmed.length) return scope;
+    const settled = { ...machine, confirmedNumbers: confirmed };
+    const withNumbers = threadStatusScope(questions, settled);
+    return withNumbers === "own" && canAsk ? askedScope(rows, settled, confirmed) : withNumbers;
   };
   return {
     /** Every saved question: what the shown status follows. */
     shown: async (): Promise<SubjectScope> => {
-      const scope = await scopeOf(turns.map((t) => t.question));
+      const scope = await scopeOf(turns);
       if (scope !== "undecided" || turns.length < TURN_WINDOW) return scope;
       const rows = await listTurns(tenantId, notebookId, WIDEST_SUBJECT_READ, { viewerUserId, threadId });
-      const widest = await scopeOf(rows.map((t) => t.question));
+      const widest = await scopeOf(rows);
       return widest === "undecided" && rows.length >= WIDEST_SUBJECT_READ ? "out_of_reach" : widest;
     },
+    /** #6146: the turn the technician is being asked about, once `shown` withheld for it. */
+    askedTurnId: (): string | null => asked,
   };
 }
