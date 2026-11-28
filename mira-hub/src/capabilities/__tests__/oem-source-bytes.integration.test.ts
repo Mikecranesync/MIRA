@@ -134,6 +134,33 @@ describe("the Hub serves the stored edition, or says it has none", () => {
     expect(Buffer.from(await new Response(out.stream).arrayBuffer())).toEqual(PDF);
   });
 
+  it("R3 F3: a slice read blocked in Postgres is cancelled by Postgres at its deadline, and the connection is reusable", async () => {
+    await wipe();
+    await crawlerStores(URL_OK, PDF);
+    const out = await oemSourceBytes(PUBLIC_ENTRY, { ...deps, sliceBytes: 5, sliceDeadlineMs: 300 });
+    if (out.kind !== "ok") throw new Error("not ok");
+    // Another session holds the table, so the slice SELECT waits on the lock like any stalled read.
+    const locker = await testPool.connect();
+    await locker.query("BEGIN");
+    await locker.query("LOCK TABLE oem_source_documents IN ACCESS EXCLUSIVE MODE");
+    try {
+      const started = Date.now();
+      await expect(out.stream.getReader().read()).rejects.toThrow(/statement timeout/);
+      expect(Date.now() - started).toBeLessThan(3000);
+      const waiting = await testPool.query(
+        `SELECT count(*)::int AS n FROM pg_stat_activity WHERE state = 'active' AND query LIKE 'SELECT substring(content%'`,
+      );
+      expect(waiting.rows[0].n).toBe(0); // Postgres stopped the read; nothing is left running
+    } finally {
+      await locker.query("ROLLBACK");
+      locker.release();
+    }
+    expect((await testPool.query("SELECT 1 AS ok")).rows).toEqual([{ ok: 1 }]);
+    const again = await oemSourceBytes(PUBLIC_ENTRY, { ...deps, sliceBytes: 5 });
+    if (again.kind !== "ok") throw new Error("not ok");
+    expect(Buffer.from(await new Response(again.stream).arrayBuffer())).toEqual(PDF);
+  });
+
   it("a private row is not found even when a copy exists at its address", async () => {
     await wipe();
     await crawlerStores(URL_PRIVATE, PDF);

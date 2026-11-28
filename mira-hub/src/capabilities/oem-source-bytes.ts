@@ -121,8 +121,12 @@ export const COPY_SLICE_SQL = `SELECT substring(content FROM $3 FOR $4) AS part 
 
 /** Bytes per slice. A delivery holds at most one slice in memory at a time. */
 export const SLICE_BYTES = 1024 * 1024;
-/** Deliveries one Hub process runs at once; more answer `busy` (the viewer offers the vendor link). */
-export const MAX_DELIVERIES = 4;
+/** Deliveries one Hub process runs at once; more answer `busy` (the viewer offers the vendor link).
+ *  Two of the Hub pool's five connections at most, so manuals can never starve the rest (R3 F3). */
+export const MAX_DELIVERIES = 2;
+/** Server-side deadline for one slice read (`SET LOCAL statement_timeout`): a stalled read is
+ *  cancelled by Postgres, its connection returns to the pool and the delivery fails (R3 F3). */
+export const SLICE_DEADLINE_MS = 5_000;
 /** A delivery whose reader asks for nothing for this long is ended and its slot freed. */
 export const IDLE_MS = 60_000;
 
@@ -134,9 +138,29 @@ export type OemSourceResult =
   | { kind: "not_stored" }
   | { kind: "busy" };
 
-type Db = { query: (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }> };
+type Query = (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>;
+type SliceClient = { query: Query; release: () => void };
+type Db = { query: Query; connect: () => Promise<SliceClient> };
 
-export type SourceDeps = { db: Db; sliceBytes?: number; idleMs?: number };
+export type SourceDeps = { db: Db; sliceBytes?: number; idleMs?: number; sliceDeadlineMs?: number };
+
+/** One slice in its own short read-only transaction, so the deadline applies to it alone. */
+async function readSlice(db: Db, params: unknown[], deadlineMs: number): Promise<Uint8Array | null> {
+  const client = await db.connect();
+  try {
+    await client.query("BEGIN READ ONLY");
+    // A literal: SET takes no bind parameters. Always a positive integer here.
+    await client.query(`SET LOCAL statement_timeout = ${Math.max(1, Math.floor(deadlineMs))}`);
+    const res = await client.query(COPY_SLICE_SQL, params);
+    await client.query("COMMIT");
+    return (res.rows[0]?.part as Uint8Array | null | undefined) ?? null;
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
 
 const defaultSourceDeps = (): SourceDeps => ({ db: pool as unknown as Db });
 
@@ -168,8 +192,11 @@ export async function oemSourceBytes(entryId: string, deps: SourceDeps = default
 
   const slice = deps.sliceBytes ?? SLICE_BYTES;
   const idleMs = deps.idleMs ?? IDLE_MS;
+  const deadlineMs = deps.sliceDeadlineMs ?? SLICE_DEADLINE_MS;
   let sent = 0;
   let released = false;
+  // A read still running when the client goes away keeps the slot until Postgres has stopped it.
+  let reading: Promise<unknown> | null = null;
   let idle: ReturnType<typeof setTimeout> | undefined;
   const release = () => {
     if (idle) clearTimeout(idle);
@@ -190,8 +217,11 @@ export async function oemSourceBytes(entryId: string, deps: SourceDeps = default
         if (idle) clearTimeout(idle);
         try {
           const want = Math.min(slice, byteLength - sent);
-          const res = await deps.db.query(COPY_SLICE_SQL, [urlSha, contentSha, sent + 1, want]);
-          const part = res.rows[0]?.part as Buffer | Uint8Array | null | undefined;
+          const read = readSlice(deps.db, [urlSha, contentSha, sent + 1, want], deadlineMs);
+          reading = read;
+          const part = await read.finally(() => {
+            reading = null;
+          });
           if (!part || part.length !== want) throw new Error("stored copy changed during delivery");
           sent += part.length;
           controller.enqueue(new Uint8Array(part));
@@ -210,7 +240,9 @@ export async function oemSourceBytes(entryId: string, deps: SourceDeps = default
         }
       },
       cancel() {
-        release();
+        if (idle) clearTimeout(idle);
+        if (reading) void reading.then(release, release);
+        else release();
       },
     },
     // Pull only when the reader has taken the previous slice.

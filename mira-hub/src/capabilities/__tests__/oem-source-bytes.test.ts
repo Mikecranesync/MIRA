@@ -58,7 +58,38 @@ function fakeDb(entries: Record<string, Row>, copies: Record<string, Copy> = {})
     }
     throw new Error(`unexpected SQL: ${sql}`);
   };
-  return { deps: { db: { query } } as unknown as SourceDeps, queries, sliceReads, copies };
+  // Slices run on a checked-out client inside a short transaction. `stall` makes slice reads hang
+  // the way a blocked Postgres statement does: only a `SET LOCAL statement_timeout` ends them, with
+  // Postgres's own error, after that many ms (R3 F3).
+  const pool = { checkedOut: 0, released: 0, deadlines: [] as number[], stall: false };
+  const connect = async () => {
+    pool.checkedOut += 1;
+    let deadline: number | null = null;
+    return {
+      release: () => {
+        pool.checkedOut -= 1;
+        pool.released += 1;
+      },
+      query: async (sql: string, params: unknown[] = []) => {
+        queries.push(sql);
+        if (sql === "BEGIN READ ONLY" || sql === "COMMIT" || sql === "ROLLBACK") return { rows: [] };
+        const m = /^SET LOCAL statement_timeout = (\d+)$/.exec(sql);
+        if (m) {
+          deadline = Number(m[1]);
+          pool.deadlines.push(deadline);
+          return { rows: [] };
+        }
+        if (sql === COPY_SLICE_SQL && pool.stall) {
+          return new Promise<never>((_, reject) => {
+            if (deadline !== null) setTimeout(() => reject(new Error("canceling statement due to statement timeout")), deadline);
+          });
+        }
+        if (sql === COPY_SLICE_SQL) return query(sql, params);
+        throw new Error(`unexpected SQL on a slice client: ${sql}`);
+      },
+    };
+  };
+  return { deps: { db: { query, connect } } as unknown as SourceDeps, queries, sliceReads, copies, pool };
 }
 
 async function readAll(stream: ReadableStream<Uint8Array>): Promise<Buffer> {
@@ -207,6 +238,50 @@ describe("oemSourceBytes — bounded delivery", () => {
     await new Promise((r) => setTimeout(r, 40));
     expect(deliveriesInFlight()).toBe(0);
     if (out.kind === "ok") await expect(out.stream.getReader().read()).rejects.toThrow(/idle/);
+  });
+  it("every slice read carries a database deadline and gives its connection back", async () => {
+    const { deps, pool } = world();
+    const out = await oemSourceBytes(ENTRY, { ...deps, sliceBytes: 4096, sliceDeadlineMs: 1234 });
+    if (out.kind !== "ok") throw new Error("not ok");
+    expect(await readAll(out.stream)).toEqual(BIG);
+    expect(pool.deadlines).toEqual([1234, 1234, 1234]);
+    expect(pool.checkedOut).toBe(0);
+    expect(pool.released).toBe(3);
+  });
+  it("R3 F3: stalled slice reads end at the deadline, free their slots and connections, and the next viewer is served", async () => {
+    const { deps, pool } = world();
+    pool.stall = true;
+    const open = [];
+    for (let i = 0; i < MAX_DELIVERIES; i++) open.push(await oemSourceBytes(ENTRY, { ...deps, sliceBytes: 1024, sliceDeadlineMs: 15 }));
+    const reads = open.map((o) => (o.kind === "ok" ? o.stream.getReader().read() : Promise.reject(new Error("not ok"))));
+    await new Promise((r) => setTimeout(r, 5));
+    expect(deliveriesInFlight()).toBe(MAX_DELIVERIES); // precondition: every slot is held by a stalled read
+    expect(pool.checkedOut).toBe(MAX_DELIVERIES);
+    for (const r of reads) await expect(r).rejects.toThrow(/statement timeout/);
+    expect(deliveriesInFlight()).toBe(0);
+    expect(pool.checkedOut).toBe(0);
+    pool.stall = false;
+    const next = await oemSourceBytes(ENTRY, deps);
+    if (next.kind !== "ok") throw new Error(`next viewer got ${next.kind}`);
+    expect(await readAll(next.stream)).toEqual(BIG);
+  });
+  it("R3 F3: a viewer that leaves mid-read keeps its slot only until the database has stopped that read", async () => {
+    const { deps, pool } = world();
+    pool.stall = true;
+    const out = await oemSourceBytes(ENTRY, { ...deps, sliceBytes: 1024, sliceDeadlineMs: 15 });
+    if (out.kind !== "ok") throw new Error("not ok");
+    const reader = out.stream.getReader();
+    const pending = reader.read().catch(() => null);
+    await new Promise((r) => setTimeout(r, 5));
+    await reader.cancel();
+    expect(deliveriesInFlight()).toBe(1); // the read is still running in Postgres
+    await pending;
+    await new Promise((r) => setTimeout(r, 30));
+    expect(deliveriesInFlight()).toBe(0);
+    expect(pool.checkedOut).toBe(0);
+  });
+  it("manual deliveries can hold at most two of the Hub pool's five connections", () => {
+    expect(MAX_DELIVERIES).toBeLessThanOrEqual(2);
   });
   it("a revision swapped in mid-delivery fails the stream rather than splice two editions", async () => {
     const { deps, copies } = world();
