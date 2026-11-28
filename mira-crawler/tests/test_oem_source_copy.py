@@ -1,0 +1,315 @@
+"""#6119: a curated OEM manual keeps its PDF copy, bound to the indexed edition.
+
+The stored copy (Hub migration 119) decides "changed or not"; the vendor is asked
+with a conditional GET; a revision swaps chunks and copy together. No network, no
+DB, no Ollama: the store, the copy table and the pipeline are stubbed.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+
+import pytest
+import yaml
+from config import CrawlerConfig
+from crawler import base_crawler
+from crawler.curriculum import CurriculumCrawler
+from crawler.manufacturer import ManufacturerCrawler
+
+SHARED = "78917b56-f85f-43bb-9a08-1bb98a6cd6c3"
+GARAGE = "e88bd0e8-8a84-4e30-9803-c0dc6efb07fe"
+URL = "https://cdn.automationdirect.com/static/manuals/gs10m/gs10m.pdf"
+OLD = b"%PDF-1.7 edition one %%EOF"
+NEW = b"%PDF-1.7 edition two %%EOF"
+
+
+def _sha(b: bytes) -> str:
+    return hashlib.sha256(b).hexdigest()
+
+
+def _config(tmp_path: Path) -> CrawlerConfig:
+    sources_file = tmp_path / "sources.yaml"
+    sources_file.write_text(yaml.dump({"tiers": {}}))
+    config = CrawlerConfig()
+    config.cache_dir = tmp_path / "cache"
+    config.dedup_db_path = tmp_path / "dedup.db"
+    config.sources_file = sources_file
+    config.rate_limit_sec = 0.0
+    config.mira_tenant_id = GARAGE
+    config.oem_tenant_id = SHARED
+    return config
+
+
+ENTRY = {
+    "url": URL,
+    "format": "pdf",
+    "source_type": "equipment_manual",
+    "manufacturer": "AutomationDirect",
+}
+
+
+class _Resp:
+    def __init__(self, status: int, content: bytes = b"", headers: dict | None = None) -> None:
+        self.status_code = status
+        self.content = content
+        self.headers = headers or {}
+
+    def raise_for_status(self) -> None:
+        if self.status_code >= 400:
+            raise RuntimeError(f"HTTP {self.status_code}")
+
+
+class _Client:
+    def __init__(self, resp: _Resp) -> None:
+        self.resp = resp
+        self.calls: list[dict] = []
+
+    def get(self, url, headers=None):
+        self.calls.append({"url": url, "headers": dict(headers or {})})
+        return self.resp
+
+
+@pytest.fixture
+def world(monkeypatch):
+    """Stub copy table, store and pipeline; record every call."""
+    w: dict = {
+        "stored": None,
+        "touched": [],
+        "backfilled": [],
+        "replaced": [],
+        "store_chunks": 0,
+        "embedded": 0,
+        "chunks_for_url": set(),
+    }
+
+    sd = base_crawler.source_documents
+    monkeypatch.setattr(sd, "stored_copy", lambda url: w["stored"])
+    monkeypatch.setattr(
+        sd, "touch_checked", lambda url, etag, lm: w["touched"].append((url, etag, lm))
+    )
+    monkeypatch.setattr(
+        sd,
+        "backfill_copy",
+        lambda url, data, etag, lm: w["backfilled"].append((url, _sha(data), etag, lm)),
+    )
+    monkeypatch.setattr(
+        base_crawler,
+        "ingested_source_urls",
+        lambda urls, tenant_id="": (
+            {u for u in urls if u in w["chunks_for_url"]} if tenant_id == SHARED else set()
+        ),
+    )
+
+    monkeypatch.setattr(
+        base_crawler, "extract_from_pdf", lambda data, min_chars=0, **kw: [{"text": "block"}]
+    )
+    monkeypatch.setattr(
+        base_crawler,
+        "chunk_blocks",
+        lambda blocks, **kw: [{"text": "chunk", "source_url": kw["source_url"], "chunk_index": 0}],
+    )
+
+    def _embed(chunks, **kw):
+        w["embedded"] += 1
+        return [(chunks[0], [0.1])]
+
+    monkeypatch.setattr(base_crawler, "embed_batch", _embed)
+
+    def _store_chunks(valid, **kw):
+        w["store_chunks"] += 1
+        return len(valid)
+
+    monkeypatch.setattr(base_crawler, "store_chunks", _store_chunks)
+
+    def _replace(
+        valid,
+        tenant_id,
+        source_url,
+        write_copy,
+        manufacturer="",
+        model_number="",
+        verified=False,
+        *,
+        is_private,
+    ):
+        w["replaced"].append(
+            {
+                "tenant": tenant_id,
+                "url": source_url,
+                "verified": verified,
+                "is_private": is_private,
+                "write_copy": write_copy,
+            }
+        )
+        return len(valid)
+
+    monkeypatch.setattr(base_crawler, "replace_source_edition", _replace)
+    return w
+
+
+def _crawler(tmp_path, cls=ManufacturerCrawler, resp: _Resp | None = None):
+    c = cls(_config(tmp_path))
+    c.robots.is_allowed = lambda url: True
+    if resp is not None:
+        c._client = _Client(resp)
+    return c
+
+
+# ── Asking the vendor first ────────────────────────────────────────────────
+
+
+def test_unchanged_304_downloads_nothing_and_indexes_nothing(tmp_path, world) -> None:
+    world["stored"] = {
+        "content_sha256": _sha(OLD),
+        "etag": '"e1"',
+        "last_modified": "Tue, 01 Oct 2026 00:00:00 GMT",
+    }
+    c = _crawler(tmp_path, resp=_Resp(304))
+    c.discover_urls = lambda: [ENTRY]
+
+    stats = c.crawl()
+
+    assert stats["skipped"] == 1 and stats["fetched"] == 0
+    assert c._client.calls[0]["headers"] == {
+        "If-None-Match": '"e1"',
+        "If-Modified-Since": "Tue, 01 Oct 2026 00:00:00 GMT",
+    }
+    assert world["touched"] == [(URL, None, None)]
+    assert world["embedded"] == 0 and world["replaced"] == []
+
+
+def test_a_manual_with_no_stored_copy_sends_no_conditional_headers(tmp_path, world) -> None:
+    c = _crawler(tmp_path, resp=_Resp(200, NEW, {"etag": '"e2"'}))
+    assert c.fetch_source_copy(URL) == NEW
+    assert c._client.calls[0]["headers"] == {}
+    assert c._validators[URL] == ('"e2"', None)
+
+
+def test_url_dedup_no_longer_hides_a_curated_manual_from_its_vendor(tmp_path, world) -> None:
+    """Before #6119 an already-indexed URL was never fetched again, so a revision was never seen."""
+    c = _crawler(tmp_path, resp=_Resp(200, NEW))
+    c.dedup.mark_indexed(OLD, source_url=URL)
+    assert c.fetch(URL) is None  # control: the generic path still skips it
+    assert c.fetch_source_copy(URL) == NEW
+
+
+def test_a_failed_copy_lookup_skips_the_manual_rather_than_reindexing_it(
+    tmp_path, world, monkeypatch
+) -> None:
+    def boom(url):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(base_crawler.source_documents, "stored_copy", boom)
+    c = _crawler(tmp_path, resp=_Resp(200, NEW))
+    assert c.fetch_source_copy(URL) is None
+    assert c._client.calls == []
+
+
+# ── The stored fingerprint decides ─────────────────────────────────────────
+
+
+def test_same_bytes_as_the_stored_edition_index_nothing(tmp_path, world) -> None:
+    world["stored"] = {"content_sha256": _sha(OLD), "etag": None, "last_modified": None}
+    c = _crawler(tmp_path)
+    c._validators[URL] = ('"e1"', None)
+    assert c.process(URL, OLD, ENTRY) == 0
+    assert world["embedded"] == 0 and world["replaced"] == []
+    assert world["touched"] == [(URL, '"e1"', None)]
+
+
+def test_lost_dedup_file_does_not_cause_a_reread_when_the_copy_matches(tmp_path, world) -> None:
+    """The local SQLite dedup is only a shortcut: an empty one + a matching stored copy = no work."""
+    world["stored"] = {"content_sha256": _sha(OLD), "etag": None, "last_modified": None}
+    c = _crawler(tmp_path)
+    assert not c.dedup.is_already_indexed(OLD)  # precondition: the dedup file knows nothing
+    assert c.process(URL, OLD, ENTRY) == 0
+    assert world["embedded"] == 0
+
+
+def test_a_vendor_revision_swaps_chunks_and_copy_together(tmp_path, world) -> None:
+    world["stored"] = {"content_sha256": _sha(OLD), "etag": '"e1"', "last_modified": None}
+    world["chunks_for_url"].add(URL)
+    c = _crawler(tmp_path)
+    c._validators[URL] = ('"e2"', "Wed, 02 Oct 2026 00:00:00 GMT")
+
+    assert c.process(URL, NEW, ENTRY) == 1
+
+    assert world["store_chunks"] == 0, (
+        "a revision must not go through store_chunks (it skips existing indexes)"
+    )
+    [r] = world["replaced"]
+    assert (r["tenant"], r["url"], r["verified"], r["is_private"]) == (SHARED, URL, True, False)
+    written: dict = {}
+
+    class _Conn:
+        def execute(self, _stmt, params):
+            written.update(params)
+
+    r["write_copy"](_Conn())
+    assert written["sha"] == _sha(NEW) and written["content"] == NEW
+    assert (written["etag"], written["lm"]) == ('"e2"', "Wed, 02 Oct 2026 00:00:00 GMT")
+    assert c.dedup.is_indexed_for(NEW, URL)
+
+
+def test_a_new_manual_is_indexed_with_its_copy(tmp_path, world) -> None:
+    c = _crawler(tmp_path)
+    assert c.process(URL, NEW, ENTRY) == 1
+    assert [r["url"] for r in world["replaced"]] == [URL]
+
+
+# ── Manuals indexed before copies were kept ────────────────────────────────
+
+
+def test_backfill_stores_the_copy_without_rereading_when_bytes_are_proven(tmp_path, world) -> None:
+    world["chunks_for_url"].add(URL)
+    c = _crawler(tmp_path)
+    c.dedup.mark_indexed(OLD, source_url=URL)
+    assert c.process(URL, OLD, ENTRY) == 0
+    assert world["backfilled"] == [(URL, _sha(OLD), None, None)]
+    assert world["embedded"] == 0 and world["replaced"] == []
+
+
+def test_backfill_refuses_bytes_indexed_for_another_address(tmp_path, world) -> None:
+    """Same bytes indexed for a different URL prove nothing about this URL's chunks."""
+    world["chunks_for_url"].add(URL)
+    c = _crawler(tmp_path)
+    c.dedup.mark_indexed(OLD, source_url="https://cdn.automationdirect.com/other.pdf")
+    assert c.process(URL, OLD, ENTRY) == 0  # content dedup: the old skip is kept
+    assert world["backfilled"] == [] and world["replaced"] == []
+
+
+def test_backfill_refuses_when_this_url_has_no_chunks(tmp_path, world) -> None:
+    c = _crawler(tmp_path)
+    c.dedup.mark_indexed(OLD, source_url=URL)
+    assert c.process(URL, OLD, ENTRY) == 1  # nothing indexed for it: index it with its copy
+    assert world["backfilled"] == [] and len(world["replaced"]) == 1
+
+
+def test_changed_bytes_with_old_chunks_and_no_copy_reindex(tmp_path, world) -> None:
+    world["chunks_for_url"].add(URL)
+    c = _crawler(tmp_path)
+    c.dedup.mark_indexed(OLD, source_url=URL)
+    assert c.process(URL, NEW, ENTRY) == 1
+    assert world["backfilled"] == [] and len(world["replaced"]) == 1
+
+
+# ── Everything else is unchanged ───────────────────────────────────────────
+
+
+def test_untrusted_crawlers_keep_the_old_path(tmp_path, world) -> None:
+    c = _crawler(tmp_path, cls=CurriculumCrawler)
+    assert not c.stores_source_copy(ENTRY)
+    assert c.process(URL, NEW, ENTRY) == 1
+    assert world["store_chunks"] == 1 and world["replaced"] == []
+
+
+def test_html_oem_sources_keep_the_old_path(tmp_path, world, monkeypatch) -> None:
+    monkeypatch.setattr(
+        base_crawler, "extract_from_html", lambda data, min_chars=0: [{"text": "block"}]
+    )
+    c = _crawler(tmp_path)
+    entry = {**ENTRY, "format": "html"}
+    assert not c.stores_source_copy(entry)
+    assert c.process(URL, b"<html>x</html>", entry) == 1
+    assert world["store_chunks"] == 1 and world["replaced"] == []

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { API_BASE } from "@/lib/config";
 import {
-  oemCopyNotice,
+  oemEditionNotice,
   failureMessage,
   filenameFromDisposition,
   isPdf,
@@ -157,21 +157,32 @@ describe("the viewer opens a manufacturer manual by its row id", () => {
     const req = parseViewerRequest(`?file=${FILE}&page=3`)!;
     expect(openDocumentHref(req, 3)).toBe(`${API_BASE}/api/namespace/files/${FILE}/#page=3`);
   });
-  it("a manual the Hub could not fetch says so and points at Open document", () => {
+  it("a manual the Hub could not load says so and points at Open document", () => {
     expect(failureMessage(502)).toBe("This manual can't be loaded here. Use Open document.");
   });
 });
 
-describe("oemCopyNotice — the Hub's copy is labelled, never passed off as the indexed edition (#6119)", () => {
+describe("oemEditionNotice — names the edition MIRA read, by construction the stored copy (#6119)", () => {
   const oem = { oemId: "6119beef-0000-4000-8000-000000000001", page: 906 };
-  it("a manufacturer manual names the day the Hub fetched it", () => {
-    expect(oemCopyNotice(oem, "2026-11-20T08:00:00.000Z")).toBe("Hub copy fetched 2026-11-20, not checked against the indexed edition.");
+  it("a manufacturer manual names the day its edition was read in", () => {
+    expect(oemEditionNotice(oem, "2026-11-20T08:00:00.000Z")).toBe("Manufacturer's manual, edition read in 2026-11-20.");
   });
-  it("a missing or unreadable date still says it is not checked", () => {
-    expect(oemCopyNotice(oem, null)).toBe("Hub copy, not checked against the indexed edition.");
-    expect(oemCopyNotice(oem, "yesterday-ish")).toBe("Hub copy, not checked against the indexed edition.");
+  it("a missing or unreadable date still names it a manufacturer's manual, and never claims a date", () => {
+    expect(oemEditionNotice(oem, null)).toBe("Manufacturer's manual.");
+    expect(oemEditionNotice(oem, "")).toBe("Manufacturer's manual.");
+    expect(oemEditionNotice(oem, "yesterday-ish")).toBe("Manufacturer's manual.");
   });
   it("control — a parked upload is the customer's own file and gets no notice", () => {
-    expect(oemCopyNotice({ fileId: "f-1", page: 3 }, "2026-11-20T08:00:00.000Z")).toBeNull();
+    expect(oemEditionNotice({ fileId: "f-1", page: 3 }, "2026-11-20T08:00:00.000Z")).toBeNull();
+  });
+});
+
+describe("a manufacturer manual not stored yet points at the vendor link (#6119)", () => {
+  it("404 on a manufacturer manual says it is not stored here yet", () => {
+    expect(failureMessage(404, true)).toBe("This manual isn't stored here yet. Use Open document.");
+  });
+  it("control — 404 on a workspace file still says it is gone", () => {
+    expect(failureMessage(404)).toMatch(/no longer/i);
+    expect(failureMessage(404, false)).toMatch(/no longer/i);
   });
 });

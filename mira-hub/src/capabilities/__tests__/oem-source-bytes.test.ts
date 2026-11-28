@@ -1,8 +1,7 @@
-// #6119: the server's copy of a public manufacturer manual. Every guard on the
-// fetch (allowlist, redirect re-check, private address, PDF magic, size cap,
-// negative cache) and the resolver's id-only input, with the DB and fetch stubbed.
-// The real-Postgres half (migration 119, the grant, the resolver SQL against a
-// private row, two concurrent misses) is oem-source-bytes.integration.test.ts.
+// #6119: the stored copy of a public manufacturer manual. The Hub only reads it: the copy is
+// written by the trusted OEM crawler with the chunks it was indexed from (mira-crawler
+// ingest/source_documents.py), so the Hub never contacts a vendor. DB stubbed here; the
+// real-Postgres half is oem-source-bytes.integration.test.ts.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -12,73 +11,39 @@ vi.mock("@/lib/db", () => ({ default: {} }));
 import {
   OEM_SOURCE_HOSTS,
   RESOLVE_SOURCE_SQL,
+  STORED_COPY_SQL,
   allowedSourceUrl,
-  fetchOemPdf,
-  isPrivateAddress,
-  looksLikePdf,
-  STORE_SQL,
   oemCitationLink,
   oemSourceBytes,
   oemSourceEntryId,
   pdfFilename,
-  type FetchDeps,
+  sha256Hex,
   type SourceDeps,
 } from "../oem-source-bytes";
 
 const ENTRY = "6119beef-0000-4000-8000-000000000001";
 const URL_OK = "https://cache.industry.siemens.com/dl/files/g120.pdf";
 const PDF = Buffer.from("%PDF-1.7\n1 0 obj\n%%EOF\n");
+const READ_IN = new Date("2026-11-20T08:00:00.000Z");
 
 type Row = { url: string; isPrivate: boolean };
-type Stored = { status: string; content: Buffer | null; retry_after: Date | null; http_status: number | null; fetched_at: Date };
-/** The database clock at the store; the result must carry this, not the request time. */
-const STORED_AT = new Date("2026-11-20T08:00:00.000Z");
 
-/** A database that honours the resolver's predicate (non-private, http(s)) and keeps the cache in memory. */
-function fakeDb(entries: Record<string, Row>) {
-  const cache = new Map<string, Stored>();
-  const stores: string[] = [];
-  const run = async (sql: string, params: unknown[] = []) => {
+/** A database that honours the resolver's predicate and holds the crawler's stored copies. */
+function fakeDb(entries: Record<string, Row>, copies: Record<string, { content: Buffer; fetched_at: Date | null }> = {}) {
+  const queries: string[] = [];
+  const query = async (sql: string, params: unknown[] = []) => {
+    queries.push(sql);
     if (sql === RESOLVE_SOURCE_SQL) {
       const e = entries[String(params[0])];
       return { rows: e && !e.isPrivate && /^https?:\/\//.test(e.url) ? [{ source_url: e.url }] : [] };
     }
-    if (sql.startsWith("SELECT status, content, retry_after, fetched_at FROM oem_source_documents")) {
-      const s = cache.get(String(params[0]));
-      return { rows: s ? [s] : [] };
+    if (sql === STORED_COPY_SQL) {
+      const c = Object.entries(copies).find(([url]) => sha256Hex(url) === params[0]);
+      return { rows: c ? [c[1]] : [] };
     }
-    if (sql.startsWith("INSERT INTO oem_source_documents")) {
-      const [sha, , status, http, content, , , , retryAfter] = params as [string, string, string, number | null, Buffer | null, string, string, number, Date | null];
-      // Mirrors STORE_SQL's WHERE: a stored good copy is never replaced.
-      if (cache.get(sha)?.status !== "ok") cache.set(sha, { status, content, retry_after: retryAfter, http_status: http, fetched_at: STORED_AT });
-      stores.push(status);
-      return { rows: [] };
-    }
-    return { rows: [] };
+    throw new Error(`unexpected SQL: ${sql}`);
   };
-  return { db: { query: run }, cache, stores };
-}
-
-function fakeFetch(routes: Record<string, () => Response>) {
-  const calls: string[] = [];
-  const fn = vi.fn(async (input: string | URL | Request) => {
-    const url = String(input);
-    calls.push(url);
-    const r = routes[url];
-    return r ? r() : new Response("missing", { status: 404 });
-  });
-  return { fn: fn as unknown as typeof fetch, calls };
-}
-
-const publicDns = async () => ["23.0.0.10"];
-
-function deps(db: ReturnType<typeof fakeDb>["db"], f: typeof fetch, over: Partial<FetchDeps> = {}, now = 1_000_000): SourceDeps {
-  return {
-    db: db as unknown as SourceDeps["db"],
-    fetch: { fetch: f, resolve: publicDns, timeoutMs: 5_000, maxBytes: 1024, ...over },
-    now: () => now,
-    log: () => undefined,
-  };
+  return { deps: { db: { query } } as unknown as SourceDeps, queries };
 }
 
 describe("allowedSourceUrl — https on a curated vendor host, nothing else", () => {
@@ -111,19 +76,7 @@ describe("OEM_SOURCE_HOSTS matches the curated OEM tiers of mira-crawler/sources
   });
 });
 
-describe("isPrivateAddress — the server never connects inward", () => {
-  it.each(["127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.12", "169.254.169.254", "100.70.49.126", "0.0.0.0", "::1", "fe80::1", "fd00::1", "::ffff:10.0.0.1", "garbage"])(
-    "%s is refused",
-    (a) => expect(isPrivateAddress(a)).toBe(true),
-  );
-  it.each(["23.0.0.10", "8.8.8.8", "2606:4700::1111"])("%s is public (control)", (a) => expect(isPrivateAddress(a)).toBe(false));
-});
-
 describe("small helpers", () => {
-  it("looksLikePdf needs the %PDF- magic", () => {
-    expect(looksLikePdf(PDF)).toBe(true);
-    expect(looksLikePdf(Buffer.from("<html>"))).toBe(false);
-  });
   it("pdfFilename is the last path segment, made safe", () => {
     expect(pdfFilename(URL_OK)).toBe("g120.pdf");
     expect(pdfFilename("https://cache.industry.siemens.com/")).toBe("manual.pdf");
@@ -134,124 +87,42 @@ describe("small helpers", () => {
   });
 });
 
-describe("oemSourceBytes — id in, bytes out; the URL never comes from the client", () => {
-  it("a non-UUID id, an unknown id, a private row and a non-http URL are not found, and nothing is fetched", async () => {
-    const { db } = fakeDb({
-      [ENTRY]: { url: URL_OK, isPrivate: true },
-      "6119beef-0000-4000-8000-000000000002": { url: "hub-upload://t/x.pdf", isPrivate: false },
-    });
-    const f = fakeFetch({ [URL_OK]: () => new Response(PDF) });
-    for (const id of ["../../etc/passwd", "6119beef-0000-4000-8000-00000000000f", ENTRY, "6119beef-0000-4000-8000-000000000002"]) {
-      expect(await oemSourceBytes(id, deps(db, f.fn))).toEqual({ kind: "not_found" });
-    }
-    expect(f.calls).toEqual([]);
-  });
+describe("oemSourceBytes — the stored edition, read only", () => {
+  const fetchSpy = vi.spyOn(globalThis, "fetch");
+  afterEach(() => expect(fetchSpy).not.toHaveBeenCalled());
 
-  it("a miss fetches once, stores, then serves; the next call is a cache hit with no fetch", async () => {
-    const { db, stores } = fakeDb({ [ENTRY]: { url: URL_OK, isPrivate: false } });
-    const f = fakeFetch({ [URL_OK]: () => new Response(PDF) });
-    const first = await oemSourceBytes(ENTRY, deps(db, f.fn));
-    expect(first).toEqual({ kind: "ok", bytes: PDF, filename: "g120.pdf", fetchedAt: STORED_AT.toISOString() });
-    expect(stores).toEqual(["ok"]);
-    const second = await oemSourceBytes(ENTRY, deps(db, f.fn, {}, Date.parse("2026-12-01T00:00:00Z")));
-    // The copy's own fetch date, not the time of this request: the viewer labels the page with it.
-    expect(second).toEqual({ kind: "ok", bytes: PDF, filename: "g120.pdf", fetchedAt: STORED_AT.toISOString() });
-    expect(f.calls).toEqual([URL_OK]);
+  it("serves the crawler's stored copy with the date that edition was read in", async () => {
+    const { deps } = fakeDb({ [ENTRY]: { url: URL_OK, isPrivate: false } }, { [URL_OK]: { content: PDF, fetched_at: READ_IN } });
+    expect(await oemSourceBytes(ENTRY, deps)).toEqual({ kind: "ok", bytes: PDF, filename: "g120.pdf", readInAt: READ_IN.toISOString() });
   });
-
-  it("a stored row with a host off the allowlist is unavailable and never fetched", async () => {
-    const { db, stores } = fakeDb({ [ENTRY]: { url: "https://evil.example.com/x.pdf", isPrivate: false } });
-    const f = fakeFetch({ "https://evil.example.com/x.pdf": () => new Response(PDF) });
-    expect(await oemSourceBytes(ENTRY, deps(db, f.fn))).toEqual({ kind: "unavailable" });
-    expect(f.calls).toEqual([]);
-    expect(stores).toEqual([]);
+  it("a shared manual with no stored copy is not_stored (the viewer falls back to the vendor link) and nothing is fetched", async () => {
+    const { deps } = fakeDb({ [ENTRY]: { url: URL_OK, isPrivate: false } });
+    expect(await oemSourceBytes(ENTRY, deps)).toEqual({ kind: "not_stored" });
   });
-
-  it("a redirect off the allowlist stores no bytes and is unavailable", async () => {
-    const { db, cache } = fakeDb({ [ENTRY]: { url: URL_OK, isPrivate: false } });
-    const f = fakeFetch({
-      [URL_OK]: () => new Response(null, { status: 302, headers: { location: "https://evil.example.com/x.pdf" } }),
-      "https://evil.example.com/x.pdf": () => new Response(PDF),
-    });
-    expect(await oemSourceBytes(ENTRY, deps(db, f.fn))).toEqual({ kind: "unavailable" });
-    expect(f.calls).toEqual([URL_OK]);
-    expect([...cache.values()].every((r) => r.content === null)).toBe(true);
+  it("a non-UUID id, an unknown id, a private row and a non-http URL are not found, and no copy is looked up", async () => {
+    const copies = { [URL_OK]: { content: PDF, fetched_at: READ_IN } };
+    const { deps, queries } = fakeDb({ [ENTRY]: { url: URL_OK, isPrivate: true }, ["6119beef-0000-4000-8000-000000000002"]: { url: "hub-upload://t/x.pdf", isPrivate: false } }, copies);
+    expect(await oemSourceBytes("../../etc", deps)).toEqual({ kind: "not_found" });
+    expect(await oemSourceBytes("6119beef-0000-4000-8000-0000000000ff", deps)).toEqual({ kind: "not_found" });
+    expect(await oemSourceBytes(ENTRY, deps)).toEqual({ kind: "not_found" });
+    expect(await oemSourceBytes("6119beef-0000-4000-8000-000000000002", deps)).toEqual({ kind: "not_found" });
+    expect(queries).not.toContain(STORED_COPY_SQL);
   });
-
-  it("control — a redirect that stays on the allowlist is followed", async () => {
-    const next = "https://cache.industry.siemens.com/dl/files/g120-r2.pdf";
-    const { db } = fakeDb({ [ENTRY]: { url: URL_OK, isPrivate: false } });
-    const f = fakeFetch({
-      [URL_OK]: () => new Response(null, { status: 301, headers: { location: next } }),
-      [next]: () => new Response(PDF),
-    });
-    expect((await oemSourceBytes(ENTRY, deps(db, f.fn))).kind).toBe("ok");
-    expect(f.calls).toEqual([URL_OK, next]);
+  it("the copy is looked up by the hash of the server-resolved URL, never anything the client sent", async () => {
+    const { deps, queries } = fakeDb({ [ENTRY]: { url: URL_OK, isPrivate: false } }, { [URL_OK]: { content: PDF, fetched_at: READ_IN } });
+    await oemSourceBytes(ENTRY, deps);
+    expect(queries).toEqual([RESOLVE_SOURCE_SQL, STORED_COPY_SQL]);
   });
-
-  it("a body that is not a PDF is stored as not_pdf and served as unavailable", async () => {
-    const { db, stores } = fakeDb({ [ENTRY]: { url: URL_OK, isPrivate: false } });
-    const f = fakeFetch({ [URL_OK]: () => new Response("<html>login</html>", { headers: { "content-type": "application/pdf" } }) });
-    expect(await oemSourceBytes(ENTRY, deps(db, f.fn))).toEqual({ kind: "unavailable" });
-    expect(stores).toEqual(["not_pdf"]);
+  it("a copy with no read-in time still serves, with an empty date", async () => {
+    const { deps } = fakeDb({ [ENTRY]: { url: URL_OK, isPrivate: false } }, { [URL_OK]: { content: PDF, fetched_at: null } });
+    expect(await oemSourceBytes(ENTRY, deps)).toMatchObject({ kind: "ok", readInAt: "" });
   });
-
-  it("an oversize body is aborted and stored as too_large", async () => {
-    const { db, stores } = fakeDb({ [ENTRY]: { url: URL_OK, isPrivate: false } });
-    const big = Buffer.concat([PDF, Buffer.alloc(4096)]);
-    const f = fakeFetch({ [URL_OK]: () => new Response(new ReadableStream({ start(c) { c.enqueue(new Uint8Array(big)); c.close(); } })) });
-    expect(await oemSourceBytes(ENTRY, deps(db, f.fn))).toEqual({ kind: "unavailable" });
-    expect(stores).toEqual(["too_large"]);
-  });
-
-  it("a declared oversize length is refused before reading", async () => {
-    const f = fakeFetch({ [URL_OK]: () => new Response(PDF, { headers: { "content-length": "999999" } }) });
-    const out = await fetchOemPdf(URL_OK, { fetch: f.fn, resolve: publicDns, timeoutMs: 5_000, maxBytes: 1024 });
-    expect(out.status).toBe("too_large");
-  });
-
-  it("a vendor 403 is host_refused with a retry window, and the next call does not fetch", async () => {
-    const { db, cache } = fakeDb({ [ENTRY]: { url: URL_OK, isPrivate: false } });
-    const f = fakeFetch({ [URL_OK]: () => new Response("no", { status: 403 }) });
-    expect(await oemSourceBytes(ENTRY, deps(db, f.fn))).toEqual({ kind: "unavailable" });
-    const row = [...cache.values()][0];
-    expect(row.status).toBe("host_refused");
-    expect(row.http_status).toBe(403);
-    expect(row.retry_after!.getTime()).toBeGreaterThan(1_000_000);
-    expect(await oemSourceBytes(ENTRY, deps(db, f.fn))).toEqual({ kind: "unavailable" });
-    expect(f.calls).toEqual([URL_OK]);
-  });
-
-  it("control — once the retry window has passed, the vendor is asked again", async () => {
-    const { db } = fakeDb({ [ENTRY]: { url: URL_OK, isPrivate: false } });
-    let status = 403;
-    const f = fakeFetch({ [URL_OK]: () => (status === 403 ? new Response("no", { status }) : new Response(PDF)) });
-    await oemSourceBytes(ENTRY, deps(db, f.fn, {}, 1_000_000));
-    status = 200;
-    const later = 1_000_000 + 7 * 60 * 60 * 1000;
-    expect((await oemSourceBytes(ENTRY, deps(db, f.fn, {}, later))).kind).toBe("ok");
-    expect(f.calls).toEqual([URL_OK, URL_OK]);
-  });
-
-  it("a host that resolves to a private address is never fetched", async () => {
-    const f = fakeFetch({ [URL_OK]: () => new Response(PDF) });
-    const out = await fetchOemPdf(URL_OK, { fetch: f.fn, resolve: async () => ["10.0.0.5"], timeoutMs: 5_000, maxBytes: 1024 });
-    expect(out.status).toBe("fetch_failed");
-    expect(f.calls).toEqual([]);
-  });
-
-  it("more than three redirects is a failure", async () => {
-    const hop = (n: number) => `https://cache.industry.siemens.com/r${n}.pdf`;
-    const routes: Record<string, () => Response> = {};
-    for (let i = 0; i < 6; i++) routes[hop(i)] = () => new Response(null, { status: 302, headers: { location: hop(i + 1) } });
-    const f = fakeFetch(routes);
-    const out = await fetchOemPdf(hop(0), { fetch: f.fn, resolve: publicDns, timeoutMs: 5_000, maxBytes: 1024 });
-    expect(out.status).toBe("fetch_failed");
-    expect(f.calls).toHaveLength(4);
+  it("the stored-copy read only selects; the Hub has no write path to it", () => {
+    expect(STORED_COPY_SQL).toMatch(/^SELECT content, fetched_at FROM oem_source_documents WHERE url_sha256 = \$1$/);
   });
 });
 
-describe("oemSourceEntryId — which citations open the Hub's copy", () => {
+describe("oemSourceEntryId — which citations open the stored copy", () => {
   beforeEach(() => vi.stubEnv("MIRA_OEM_VIEWER", "1"));
   afterEach(() => vi.unstubAllEnvs());
   const shared = { docId: null, isPrivate: false, entryId: ENTRY, sourceUrl: URL_OK };
@@ -277,7 +148,7 @@ describe("oemSourceEntryId — which citations open the Hub's copy", () => {
     vi.stubEnv("MIRA_OEM_VIEWER", "true");
     expect(oemSourceEntryId(shared)).toBe(ENTRY);
   });
-  it("an address the Hub would refuse to fetch keeps its raw vendor link (no dead end)", () => {
+  it("an address that is not a curated OEM host keeps its raw vendor link (no dead end)", () => {
     expect(oemSourceEntryId({ ...shared, sourceUrl: "https://forum.example.com/t/123" })).toBeNull();
     expect(oemSourceEntryId({ ...shared, sourceUrl: "http://cache.industry.siemens.com/dl/files/g120.pdf" })).toBeNull();
   });
@@ -296,76 +167,5 @@ describe("oemCitationLink — the page the viewer draws", () => {
   });
   it("no Hub copy means no link at all", () => {
     expect(oemCitationLink({ ...shared, isPrivate: true, sourcePage: 9, chunkIndex: 1 })).toBeNull();
-  });
-});
-
-describe("only a complete PDF is ever stored", () => {
-  const fd = (f: typeof fetch, over: Partial<FetchDeps> = {}): FetchDeps => ({ fetch: f, resolve: publicDns, timeoutMs: 5_000, maxBytes: 1024, ...over });
-  it("a 206 partial response is a failure, never a document", async () => {
-    const f = fakeFetch({ [URL_OK]: () => new Response(PDF, { status: 206 }) });
-    expect((await fetchOemPdf(URL_OK, fd(f.fn))).status).toBe("fetch_failed");
-  });
-  it("a 200 cut off before the %%EOF trailer is not_pdf", async () => {
-    const f = fakeFetch({ [URL_OK]: () => new Response(Buffer.from("%PDF-1.7\n1 0 obj\n")) });
-    expect((await fetchOemPdf(URL_OK, fd(f.fn))).status).toBe("not_pdf");
-  });
-  it("a body shorter than its declared content-length is not_pdf", async () => {
-    const f = fakeFetch({ [URL_OK]: () => new Response(PDF, { headers: { "content-length": String(PDF.byteLength + 10) } }) });
-    expect((await fetchOemPdf(URL_OK, fd(f.fn))).status).toBe("not_pdf");
-  });
-  it("control — a complete 200 PDF with a matching length is ok", async () => {
-    const f = fakeFetch({ [URL_OK]: () => new Response(PDF, { headers: { "content-length": String(PDF.byteLength) } }) });
-    expect((await fetchOemPdf(URL_OK, fd(f.fn))).status).toBe("ok");
-  });
-  it("a DNS lookup that never answers is held to the fetch deadline", async () => {
-    const f = fakeFetch({ [URL_OK]: () => new Response(PDF) });
-    const out = await fetchOemPdf(URL_OK, fd(f.fn, { resolve: () => new Promise<string[]>(() => undefined), timeoutMs: 30 }));
-    expect(out.status).toBe("fetch_failed");
-    expect(f.calls).toEqual([]);
-  });
-  it("a stored good copy is never replaced (the write only overwrites a non-ok row)", () => {
-    expect(STORE_SQL).toMatch(/ON CONFLICT \(url_sha256\) DO UPDATE SET[\s\S]*WHERE oem_source_documents\.status <> 'ok'\s*$/);
-  });
-});
-
-describe("downloads: one per manual, at most two at once, no held connection", () => {
-  /** A fetch that waits until released, so concurrent callers overlap. */
-  function gatedFetch() {
-    const calls: string[] = [];
-    let release!: () => void;
-    const gate = new Promise<void>((r) => (release = r));
-    const fn = vi.fn(async (input: string | URL | Request) => {
-      calls.push(String(input));
-      await gate;
-      return new Response(PDF);
-    });
-    return { fn: fn as unknown as typeof fetch, calls, release };
-  }
-  const urlN = (n: number) => `https://cache.industry.siemens.com/dl/files/m${n}.pdf`;
-  const idN = (n: number) => `6119beef-0000-4000-8000-00000000010${n}`;
-
-  it("concurrent misses for one manual share a single download", async () => {
-    const { db } = fakeDb({ [ENTRY]: { url: URL_OK, isPrivate: false } });
-    const g = gatedFetch();
-    const all = Promise.all([1, 2, 3].map(() => oemSourceBytes(ENTRY, deps(db, g.fn))));
-    await vi.waitFor(() => expect(g.calls).toHaveLength(1));
-    g.release();
-    const out = await all;
-    expect(out.map((r) => r.kind)).toEqual(["ok", "ok", "ok"]);
-    expect(g.calls).toEqual([URL_OK]);
-  });
-
-  it("a third distinct manual while two download answers unavailable at once, without fetching", async () => {
-    const entries = Object.fromEntries([1, 2, 3].map((n) => [idN(n), { url: urlN(n), isPrivate: false }]));
-    const { db } = fakeDb(entries);
-    const g = gatedFetch();
-    const first = [oemSourceBytes(idN(1), deps(db, g.fn)), oemSourceBytes(idN(2), deps(db, g.fn))];
-    await vi.waitFor(() => expect(g.calls).toHaveLength(2));
-    expect(await oemSourceBytes(idN(3), deps(db, g.fn))).toEqual({ kind: "unavailable" });
-    expect(g.calls).toEqual([urlN(1), urlN(2)]);
-    g.release();
-    expect((await Promise.all(first)).map((r) => r.kind)).toEqual(["ok", "ok"]);
-    // control — once they finish, the third is fetched normally
-    expect((await oemSourceBytes(idN(3), deps(db, g.fn))).kind).toBe("ok");
   });
 });

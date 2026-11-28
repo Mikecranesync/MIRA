@@ -14,7 +14,7 @@ import {
   pageToShow,
   parseViewerRequest,
   openDocumentHref,
-  oemCopyNotice,
+  oemEditionNotice,
   requestBytesHref,
   requestId,
   viewerMode,
@@ -71,7 +71,7 @@ export function DocumentPageViewer() {
         });
         if (abort.signal.aborted) return;
         if (!res.ok) {
-          setState({ kind: "failed", message: failureMessage(res.status) });
+          setState({ kind: "failed", message: failureMessage(res.status, "oemId" in req) });
           return;
         }
         if (!isPdf(res.headers.get("content-type"))) {
@@ -83,7 +83,7 @@ export function DocumentPageViewer() {
           return;
         }
         const name = filenameFromDisposition(res.headers.get("content-disposition")) ?? "Document";
-        const notice = oemCopyNotice(req, res.headers.get("x-source-fetched-at"));
+        const notice = oemEditionNotice(req, res.headers.get("x-source-read-in-at"));
         const data = new Uint8Array(await res.arrayBuffer());
         const { getDocumentProxy } = await import("unpdf");
         if (abort.signal.aborted) return;

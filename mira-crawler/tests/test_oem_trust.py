@@ -50,9 +50,7 @@ def captured(monkeypatch) -> dict:
             {"text": "chunk", "source_url": kwargs.get("source_url", "u"), "chunk_index": 0}
         ],
     )
-    monkeypatch.setattr(
-        base_crawler, "embed_batch", lambda chunks, **kwargs: [(chunks[0], [0.1])]
-    )
+    monkeypatch.setattr(base_crawler, "embed_batch", lambda chunks, **kwargs: [(chunks[0], [0.1])])
 
     def _fake_store(
         valid,
@@ -74,6 +72,33 @@ def captured(monkeypatch) -> dict:
         return len(valid)
 
     monkeypatch.setattr(base_crawler, "store_chunks", _fake_store)
+
+    # #6119: a curated OEM PDF goes through the edition swap (chunks + copy, one
+    # transaction) instead of store_chunks; capture the same fields from it.
+    def _fake_replace(
+        valid,
+        tenant_id,
+        source_url,
+        write_copy,
+        manufacturer="",
+        model_number="",
+        verified=False,
+        *,
+        is_private,
+    ):
+        box.update(
+            {
+                "tenant_id": tenant_id,
+                "verified": verified,
+                "is_private": is_private,
+                "model_number": model_number,
+                "replaced": source_url,
+            }
+        )
+        return len(valid)
+
+    monkeypatch.setattr(base_crawler, "replace_source_edition", _fake_replace)
+    monkeypatch.setattr(base_crawler.source_documents, "stored_copy", lambda url: None)
     return box
 
 
@@ -94,6 +119,7 @@ def test_manufacturer_crawl_writes_shared_pool_verified(tmp_path, captured) -> N
     assert captured["tenant_id"] == SHARED
     assert captured["verified"] is True
     assert captured["is_private"] is False  # OEM crawl -> shared corpus, never per-tenant
+    assert captured["replaced"] == "https://example.com/gs20m.pdf"  # chunks + copy together (#6119)
 
 
 def test_curriculum_crawl_is_unchanged(tmp_path, captured) -> None:
@@ -124,10 +150,10 @@ def test_index_crawl_resolves_direct_pdf_urls_not_portal_root(tmp_path, monkeypa
     crawler = ManufacturerCrawler(_make_config(tmp_path))
 
     html = (
-        b'<html><body>'
+        b"<html><body>"
         b'<a href="/docs/gs10-manual.pdf">GS10 manual</a>'
         b'<a href="https://cdn.example.com/gs20-manual.pdf">GS20 manual</a>'
-        b'</body></html>'
+        b"</body></html>"
     )
     monkeypatch.setattr(crawler, "fetch", lambda url: html)
 
@@ -139,7 +165,9 @@ def test_index_crawl_resolves_direct_pdf_urls_not_portal_root(tmp_path, monkeypa
         "https://www.automationdirect.com/docs/gs10-manual.pdf",
         "https://cdn.example.com/gs20-manual.pdf",
     ]
-    assert base_url not in urls, "index() must never hand the portal root to process() as source_url"
+    assert base_url not in urls, (
+        "index() must never hand the portal root to process() as source_url"
+    )
     assert all(u.endswith(".pdf") for u in urls)
 
 

@@ -1,5 +1,5 @@
 // #6119: GET /api/oem-sources/[id] — session first, then the capability's answer
-// mapped to a status. The fetch guards themselves are oem-source-bytes.test.ts.
+// mapped to a status. The stored-copy reader itself is oem-source-bytes.test.ts.
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { NextResponse } from "next/server";
 
@@ -46,14 +46,14 @@ describe("GET /api/oem-sources/[id]", () => {
 
   it("200 inline PDF with the safe headers", async () => {
     vi.mocked(sessionOr401).mockResolvedValue(session as never);
-    vi.mocked(oemSourceBytes).mockResolvedValue({ kind: "ok", bytes: Buffer.from("%PDF-1.7"), filename: "g120 list.pdf", fetchedAt: "2026-11-20T08:00:00.000Z" });
+    vi.mocked(oemSourceBytes).mockResolvedValue({ kind: "ok", bytes: Buffer.from("%PDF-1.7"), filename: "g120 list.pdf", readInAt: "2026-11-20T08:00:00.000Z" });
     const res = await GET(req(), params(ID));
     expect(res.status).toBe(200);
     expect(res.headers.get("Content-Type")).toBe("application/pdf");
     expect(res.headers.get("Content-Disposition")).toBe('inline; filename="g120 list.pdf"');
     expect(res.headers.get("Cache-Control")).toBe("private, max-age=3600");
     expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
-    expect(res.headers.get("X-Source-Fetched-At")).toBe("2026-11-20T08:00:00.000Z");
+    expect(res.headers.get("X-Source-Read-In-At")).toBe("2026-11-20T08:00:00.000Z");
     expect(Buffer.from(await res.arrayBuffer()).toString()).toBe("%PDF-1.7");
     expect(oemSourceBytes).toHaveBeenCalledWith(ID);
   });
@@ -64,13 +64,19 @@ describe("GET /api/oem-sources/[id]", () => {
     expect((await GET(req(), params("nope"))).status).toBe(404);
   });
 
-  it("502 source_unavailable when the vendor copy cannot be had, and when the lookup throws", async () => {
+  it("404 not_stored when the manual has no stored copy yet (the viewer falls back to the vendor link)", async () => {
     vi.mocked(sessionOr401).mockResolvedValue(session as never);
-    vi.mocked(oemSourceBytes).mockResolvedValue({ kind: "unavailable" });
+    vi.mocked(oemSourceBytes).mockResolvedValue({ kind: "not_stored" });
+    const res = await GET(req(), params(ID));
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: "not_stored" });
+  });
+
+  it("502 source_unavailable when the lookup throws", async () => {
+    vi.mocked(sessionOr401).mockResolvedValue(session as never);
+    vi.mocked(oemSourceBytes).mockRejectedValue(new Error("db down"));
     const res = await GET(req(), params(ID));
     expect(res.status).toBe(502);
     expect(await res.json()).toEqual({ error: "source_unavailable" });
-    vi.mocked(oemSourceBytes).mockRejectedValue(new Error("db down"));
-    expect((await GET(req(), params(ID))).status).toBe(502);
   });
 });

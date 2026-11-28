@@ -13,11 +13,12 @@ from urllib.parse import urlparse
 import httpx
 from crawler.rate_limiter import RateLimiter
 from crawler.robots_checker import RobotsChecker
+from ingest import source_documents
 from ingest.chunker import chunk_blocks
 from ingest.converter import extract_from_docling, extract_from_html, extract_from_pdf
 from ingest.dedup import DedupStore
 from ingest.embedder import embed_batch
-from ingest.store import store_chunks
+from ingest.store import ingested_source_urls, replace_source_edition, store_chunks
 
 from config import CrawlerConfig
 
@@ -43,6 +44,8 @@ class BaseCrawler:
         self.rate_limiter = RateLimiter(min_delay_sec=config.rate_limit_sec)
         self.dedup = DedupStore(db_path=config.dedup_db_path)
         self._client: httpx.Client | None = None
+        #: Vendor validators (etag, last_modified) from the last OEM fetch, by URL.
+        self._validators: dict[str, tuple[str | None, str | None]] = {}
 
     def _get_client(self) -> httpx.Client:
         """Lazy HTTP client with our user agent."""
@@ -92,6 +95,49 @@ class BaseCrawler:
             logger.warning("Fetch failed for %s: %s", url, e)
             return None
 
+    def stores_source_copy(self, entry: dict) -> bool:
+        """#6119: a curated OEM manual keeps its PDF copy, bound to the indexed edition."""
+        return self.oem_trusted and entry.get("format", "pdf") == "pdf"
+
+    def fetch_source_copy(self, url: str) -> bytes | None:
+        """Download a curated OEM manual only if the vendor changed it (#6119).
+
+        Unlike ``fetch`` there is no URL-dedup skip — that skip meant a vendor
+        revision was never seen. Instead the stored copy's validators go out as a
+        conditional GET: a 304 means unchanged and nothing is downloaded. A vendor
+        that ignores them still answers 200, and ``process`` compares fingerprints.
+        """
+        if not self.robots.is_allowed(url):
+            logger.info("Blocked by robots.txt: %s", url)
+            return None
+        try:
+            prior = source_documents.stored_copy(url)
+        except Exception as e:
+            logger.warning("Stored-copy lookup failed for %s, skipping this run: %s", url, e)
+            return None
+        headers = {}
+        if prior and prior.get("etag"):
+            headers["If-None-Match"] = prior["etag"]
+        if prior and prior.get("last_modified"):
+            headers["If-Modified-Since"] = prior["last_modified"]
+
+        self.rate_limiter.wait(urlparse(url).netloc)
+        try:
+            resp = self._get_client().get(url, headers=headers)
+            if resp.status_code == 304:
+                logger.info("Unchanged (304): %s", url)
+                source_documents.touch_checked(
+                    url, resp.headers.get("etag"), resp.headers.get("last-modified")
+                )
+                return None
+            resp.raise_for_status()
+        except Exception as e:
+            logger.warning("Fetch failed for %s: %s", url, e)
+            return None
+        self._validators[url] = (resp.headers.get("etag"), resp.headers.get("last-modified"))
+        logger.info("Fetched %s (%d bytes)", url, len(resp.content))
+        return resp.content
+
     def process(self, url: str, data: bytes, entry: dict) -> int:
         """Run the full ingest pipeline on fetched data.
 
@@ -104,8 +150,29 @@ class BaseCrawler:
         model_number = entry.get("model_number", "")
         filename = url.rsplit("/", 1)[-1] if "/" in url else ""
 
+        copy = self.stores_source_copy(entry)
+        etag, last_modified = self._validators.pop(url, (None, None))
+        if copy:
+            prior = source_documents.stored_copy(url)
+            if prior and prior["content_sha256"] == source_documents.content_sha256(data):
+                # Same bytes as the stored, indexed edition: nothing to do.
+                source_documents.touch_checked(url, etag, last_modified)
+                return 0
+            if not prior and self.dedup.is_indexed_for(data, url):
+                # Indexed before copies were kept, and the dedup store proves these exact
+                # bytes were the ones indexed for this url: keep the copy, no re-read.
+                if url in ingested_source_urls([url], tenant_id=self.config.oem_tenant_id):
+                    source_documents.backfill_copy(url, data, etag, last_modified)
+                    logger.info("Stored copy of already-indexed %s", url)
+                    return 0
+            elif not prior and self.dedup.is_already_indexed(data):
+                # Same bytes already indexed under another address: keep the old skip.
+                logger.info("Already indexed (content dedup): %s", url)
+                return 0
+            # New manual, or a vendor revision: index it, then swap below.
+
         # Content-level dedup
-        if self.dedup.is_already_indexed(data):
+        elif self.dedup.is_already_indexed(data):
             logger.info("Already indexed (content dedup): %s", url)
             return 0
 
@@ -157,12 +224,32 @@ class BaseCrawler:
         # Store. OEM-trusted crawlers write to the shared pool as verified so the
         # content is citable with MIRA_ENFORCE_APPROVED_RETRIEVAL on; every other
         # crawler keeps its prior tenant and stays unverified.
+        if copy:
+            # One transaction: old chunks out, new chunks and the matching copy in.
+            stored = replace_source_edition(
+                valid,
+                tenant_id=self.config.oem_tenant_id,
+                source_url=url,
+                write_copy=source_documents.copy_writer(url, data, etag, last_modified),
+                manufacturer=manufacturer,
+                model_number=model_number,
+                verified=True,
+                is_private=False,
+            )
+            self.dedup.mark_indexed(
+                data,
+                source_url=url,
+                source_type=source_type,
+                equipment_id=equipment_id,
+                chunk_count=stored,
+            )
+            logger.info("Ingested %s: %d chunks stored with its copy", url, stored)
+            return stored
+
         stored = store_chunks(
             valid,
             tenant_id=(
-                self.config.oem_tenant_id
-                if self.oem_trusted
-                else self.config.mira_tenant_id
+                self.config.oem_tenant_id if self.oem_trusted else self.config.mira_tenant_id
             ),
             manufacturer=manufacturer,
             model_number=model_number,
@@ -208,7 +295,11 @@ class BaseCrawler:
         for entry in urls:
             url = entry["url"]
             try:
-                data = self.fetch(url)
+                data = (
+                    self.fetch_source_copy(url)
+                    if self.stores_source_copy(entry)
+                    else self.fetch(url)
+                )
                 if data is None:
                     stats["skipped"] += 1
                     continue
@@ -222,8 +313,10 @@ class BaseCrawler:
 
         logger.info(
             "Crawl complete: %d fetched, %d skipped, %d chunks, %d errors",
-            stats["fetched"], stats["skipped"],
-            stats["stored_chunks"], stats["errors"],
+            stats["fetched"],
+            stats["skipped"],
+            stats["stored_chunks"],
+            stats["errors"],
         )
         return stats
 
