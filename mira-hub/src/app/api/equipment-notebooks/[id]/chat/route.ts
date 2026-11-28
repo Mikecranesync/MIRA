@@ -61,6 +61,7 @@ import { citationSupportGaps, withSupportingQuotes } from "@/capabilities/suppor
 import { citedPagesFor, manualSafetyStatementForCitations } from "@/capabilities/manual-safety-statement";
 import { retrieveSafetyChapterChunks, SAFETY_CHAPTER_DIRECTIVE } from "@/capabilities/manual-safety-chapter";
 import { shadowVerifyCitedTurnResult } from "@/capabilities/claim-verifier-shadow";
+import { shadowRedraftStepSupport } from "@/capabilities/redraft-step-support-shadow";
 import { judgeEvidenceSufficiencyShadow, type JevShadowResult } from "@/capabilities/observability/jev-shadow";
 import { isWeakEvidence, WEAK_EVIDENCE_LABEL, WEAK_EVIDENCE_RULE } from "@/capabilities/observability/jev-weak-evidence";
 import {
@@ -5612,6 +5613,9 @@ async function handleChatTurn(
       let redraftFloorWarning: string | null = null; // #5941, the advisory a served redraft carries
       // #6062: the first floor that stopped the redraft, written by its screen. Codes only.
       const redraftCheck: { code: RedraftCheckCode | null; violation: string | null } = { code: null, violation: null };
+      // #6047: the redraft the source-support check read, kept for the record-only step-support
+      // check at the answer gate. Null unless a redraft reached that check. Never served from here.
+      let redraftSupportText = null as string | null;
       let semanticDecided = false;
       // The one semantic SAFETY_STOP: zero citations, basis null, the draft never persisted.
       // Shared by the judge-time stop and the #6019 commit-point stop so the two cannot drift.
@@ -5925,8 +5929,10 @@ async function handleChatTurn(
                 },
                 // Kept apart from the judge, which checks physical safety, not source support:
                 // every cited step must be supported by the page it cites (#6020).
-                supported: (text) =>
-                  citationSupportGaps(text, chunks, message, [nb?.displayName, nb?.manufacturer, nb?.model].filter(Boolean).join(" ")).length === 0,
+                supported: (text) => {
+                  redraftSupportText = text;
+                  return citationSupportGaps(text, chunks, message, [nb?.displayName, nb?.manufacturer, nb?.model].filter(Boolean).join(" ")).length === 0;
+                },
                 judge: async (text) =>
                   (
                     await semanticSafetyCheck({
@@ -6247,6 +6253,26 @@ async function handleChatTurn(
           safetyOutcome.semantic_redraft_check = redraftCheck.code;
           if (redraftCheck.violation) safetyOutcome.semantic_redraft_check_violation = redraftCheck.violation;
         }
+        // #6047: RECORD ONLY. The round-3 step-support rule reads the redraft the source-support
+        // check read, and its verdict rides the packet as codes and counts. Nothing reads it: the
+        // answer, its status and every frame were decided above. Off (null) unless
+        // NOTEBOOK_REDRAFT_STEP_SUPPORT=shadow.
+        let stepSupportShadow: ReturnType<typeof shadowRedraftStepSupport> = null;
+        if (safetyOutcome && redraftSupportText !== null) {
+          try {
+            stepSupportShadow = shadowRedraftStepSupport({
+              answer: redraftSupportText,
+              chunks,
+              question: message,
+              identity: [nb?.displayName, nb?.manufacturer, nb?.model].filter(Boolean).join(" "),
+            });
+          } catch (err) {
+            // The adapter does not throw; a second net, so a fault in it cannot fail the turn.
+            // Only the error's name is logged: its message could carry the redraft.
+            console.error(`[notebook-chat] redraft step-support shadow threw (${err instanceof Error ? err.name : "unknown"}): not recorded`);
+          }
+          if (stepSupportShadow) safetyOutcome.semantic_redraft_step_support_shadow = stepSupportShadow.record;
+        }
         rec.stage("answer_gate", {
           invoked: true,
           decision: gateDecision,
@@ -6321,6 +6347,7 @@ async function handleChatTurn(
             "mira.citation.unsupported_values": quoted.unsupportedValueCount,
             "mira.citation.quote_fallbacks": quoted.quoteFallbackCount,
             "mira.evidence.followed": evidenceFollowed?.verdict ?? "not_applicable",
+            ...(stepSupportShadow?.attrs ?? {}),
           },
           finalAnswerGateSpan,
         );
