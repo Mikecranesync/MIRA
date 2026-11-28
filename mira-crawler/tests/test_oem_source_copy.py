@@ -38,6 +38,7 @@ def _config(tmp_path: Path) -> CrawlerConfig:
     config.rate_limit_sec = 0.0
     config.mira_tenant_id = GARAGE
     config.oem_tenant_id = SHARED
+    config.oem_source_copy = True
     return config
 
 
@@ -194,16 +195,49 @@ def test_url_dedup_no_longer_hides_a_curated_manual_from_its_vendor(tmp_path, wo
     assert c.fetch_source_copy(URL) == NEW
 
 
-def test_a_failed_copy_lookup_skips_the_manual_rather_than_reindexing_it(
+def test_a_failed_copy_lookup_is_a_crawl_error_not_a_quiet_skip(
     tmp_path, world, monkeypatch
 ) -> None:
+    """R3 F9: with the copy path on, a missing table must show up as an error."""
+
     def boom(url):
-        raise RuntimeError("db down")
+        raise RuntimeError('relation "oem_source_documents" does not exist')
 
     monkeypatch.setattr(base_crawler.source_documents, "stored_copy", boom)
     c = _crawler(tmp_path, resp=_Resp(200, NEW))
-    assert c.fetch_source_copy(URL) is None
-    assert c._client.calls == []
+    c.discover_urls = lambda: [ENTRY]
+    stats = c.crawl()
+    assert stats["errors"] == 1 and stats["skipped"] == 0
+    assert c._client.calls == [] and world["store_chunks"] == 0 and world["replaced"] == []
+
+
+def test_copy_path_off_is_the_pre_6119_path_even_without_the_table(
+    tmp_path, world, monkeypatch
+) -> None:
+    """R3 F9: merged before migration 119, the nightly OEM crawl still ingests new manuals."""
+
+    def boom(url):
+        raise AssertionError("the copy table must not be touched while the copy path is off")
+
+    monkeypatch.setattr(base_crawler.source_documents, "stored_copy", boom)
+    monkeypatch.delenv("MIRA_OEM_SOURCE_COPY", raising=False)
+    c = ManufacturerCrawler(_config(tmp_path))
+    c.config.oem_source_copy = CrawlerConfig().oem_source_copy  # the deployed default
+    assert c.config.oem_source_copy is False
+    c.robots.is_allowed = lambda url: True
+    c._client = _Client(_Resp(200, NEW))
+    c.discover_urls = lambda: [ENTRY]
+    stats = c.crawl()
+    assert stats["errors"] == 0 and stats["fetched"] == 1
+    assert world["store_chunks"] == 1 and world["replaced"] == []
+    assert c._client.calls[0]["headers"] == {}  # the plain fetch, no conditional GET
+
+
+def test_copy_path_flag_reads_the_environment(monkeypatch) -> None:
+    monkeypatch.setenv("MIRA_OEM_SOURCE_COPY", "true")
+    assert CrawlerConfig().oem_source_copy is True
+    monkeypatch.setenv("MIRA_OEM_SOURCE_COPY", "0")
+    assert CrawlerConfig().oem_source_copy is False
 
 
 # ── The stored fingerprint decides ─────────────────────────────────────────

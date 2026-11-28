@@ -12,12 +12,8 @@ class CrawlerConfig:
     """All crawler settings, loaded from environment variables."""
 
     # NeonDB
-    neon_database_url: str = field(
-        default_factory=lambda: os.getenv("NEON_DATABASE_URL", "")
-    )
-    mira_tenant_id: str = field(
-        default_factory=lambda: os.getenv("MIRA_TENANT_ID", "")
-    )
+    neon_database_url: str = field(default_factory=lambda: os.getenv("NEON_DATABASE_URL", ""))
+    mira_tenant_id: str = field(default_factory=lambda: os.getenv("MIRA_TENANT_ID", ""))
     # The shared OEM pool that retrieval actually reads
     # (mira-bots/shared/neon_recall.py binds it as :shared_tid on every stream).
     # Deliberately NOT mira_tenant_id: MIRA_TENANT_ID was repointed to the garage
@@ -55,9 +51,7 @@ class CrawlerConfig:
     cache_dir: Path = field(
         default_factory=lambda: Path(os.getenv("CRAWLER_CACHE_DIR", "/app/cache"))
     )
-    sources_file: Path = field(
-        default_factory=lambda: Path(__file__).parent / "sources.yaml"
-    )
+    sources_file: Path = field(default_factory=lambda: Path(__file__).parent / "sources.yaml")
     dedup_db_path: Path = field(
         default_factory=lambda: Path(os.getenv("DEDUP_DB_PATH", "/data/crawler_dedup.db"))
     )
@@ -66,14 +60,22 @@ class CrawlerConfig:
     chunk_min_chars: int = 200
     chunk_max_chars: int = 2000
 
+    # #6119: keep a copy of each curated OEM manual (Hub migration 119). Off until
+    # that table exists where this crawler writes; off = exactly the pre-#6119 path.
+    oem_source_copy: bool = field(
+        default_factory=lambda: (
+            os.getenv("MIRA_OEM_SOURCE_COPY", "false").lower() in ("true", "1", "yes")
+        )
+    )
+
     # Converter
     use_docling: bool = field(
-        default_factory=lambda: os.getenv("USE_DOCLING", "false").lower()
-        in ("true", "1", "yes")
+        default_factory=lambda: os.getenv("USE_DOCLING", "false").lower() in ("true", "1", "yes")
     )
 
     # Scheduler
     schedule_enabled: bool = field(
-        default_factory=lambda: os.getenv("CRAWL_SCHEDULE_ENABLED", "true").lower()
-        in ("true", "1", "yes")
+        default_factory=lambda: (
+            os.getenv("CRAWL_SCHEDULE_ENABLED", "true").lower() in ("true", "1", "yes")
+        )
     )

@@ -96,8 +96,14 @@ class BaseCrawler:
             return None
 
     def stores_source_copy(self, entry: dict) -> bool:
-        """#6119: a curated OEM manual keeps its PDF copy, bound to the indexed edition."""
-        return self.oem_trusted and entry.get("format", "pdf") == "pdf"
+        """#6119: a curated OEM manual keeps its PDF copy, bound to the indexed edition.
+
+        Only once MIRA_OEM_SOURCE_COPY is on, i.e. after migration 119 exists where this
+        crawler writes. Until then every manual takes the pre-#6119 path unchanged.
+        """
+        return (
+            self.oem_trusted and self.config.oem_source_copy and entry.get("format", "pdf") == "pdf"
+        )
 
     def fetch_source_copy(self, url: str) -> bytes | None:
         """Download a curated OEM manual only if the vendor changed it (#6119).
@@ -110,11 +116,9 @@ class BaseCrawler:
         if not self.robots.is_allowed(url):
             logger.info("Blocked by robots.txt: %s", url)
             return None
-        try:
-            prior = source_documents.stored_copy(url)
-        except Exception as e:
-            logger.warning("Stored-copy lookup failed for %s, skipping this run: %s", url, e)
-            return None
+        # With the copy path on, a failed lookup (table missing, DB down) is a crawl
+        # error, not a quiet skip: a skip would read as "nothing new" on the heartbeat.
+        prior = source_documents.stored_copy(url)
         headers = {}
         if prior and prior.get("etag"):
             headers["If-None-Match"] = prior["etag"]
