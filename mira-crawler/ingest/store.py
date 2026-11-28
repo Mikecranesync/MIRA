@@ -78,8 +78,14 @@ def insert_chunk(
     *,
     is_private: bool,
     conn=None,
+    edition_sha256: str = "",
+    page_provenance: str = "",
 ) -> str:
     """Insert a single chunk into knowledge_entries. Returns entry ID or empty string.
+
+    edition_sha256 / page_provenance (#6119 R3): the sha256 of the exact file this chunk
+    was read from, and "pdf_page" when page_num is that file's physical page. Written to
+    metadata only when given, so every other writer's rows are unchanged.
 
     conn: run inside the caller's transaction (no commit). A failure then raises
     instead of returning "", so the caller's transaction rolls back whole
@@ -132,6 +138,10 @@ def insert_chunk(
         "source": "mira_crawler",
         "chunk_type": chunk_type,
     }
+    if edition_sha256:
+        metadata["content_sha256"] = edition_sha256
+    if page_provenance:
+        metadata["page_provenance"] = page_provenance
 
     img_emb_val = str(image_embedding) if image_embedding else None
 
@@ -260,6 +270,8 @@ def _chunk_fields(chunk, embedding, tenant_id, manufacturer, model_number, image
         "chunk_index": chunk.get("chunk_index", 0),
         "chunk_type": chunk.get("chunk_type", "text"),
         "image_embedding": image_embedding,
+        "edition_sha256": chunk.get("edition_sha256", ""),
+        "page_provenance": chunk.get("page_provenance", ""),
     }
 
 
@@ -418,3 +430,24 @@ def ingested_source_urls(source_urls: list[str], tenant_id: str = "") -> set[str
     except Exception as e:
         logger.warning("ingested_source_urls check failed (treating as none): %s", e)
         return set()
+
+
+def indexed_editions(source_url: str, tenant_id: str) -> set[str]:
+    """The file fingerprints this tenant's chunks for ``source_url`` were read from (#6119 R3 F11).
+
+    One entry per distinct ``metadata->>'content_sha256'``; a chunk written before
+    fingerprints existed contributes "". So ``{sha}`` alone proves every chunk came from
+    that exact file, and anything else (legacy rows, a mix, another edition) proves nothing.
+    Raises on a database error: the caller must not guess.
+    """
+    from sqlalchemy import text
+
+    with _engine().connect() as conn:
+        rows = conn.execute(
+            text(
+                "SELECT DISTINCT COALESCE(metadata->>'content_sha256', '') "
+                "FROM knowledge_entries WHERE tenant_id = :tid AND source_url = :url"
+            ),
+            {"tid": tenant_id, "url": source_url},
+        ).fetchall()
+    return {r[0] for r in rows}

@@ -99,6 +99,7 @@ def captured(monkeypatch) -> dict:
 
     monkeypatch.setattr(base_crawler, "replace_source_edition", _fake_replace)
     monkeypatch.setattr(base_crawler.source_documents, "stored_copy", lambda url: None)
+    monkeypatch.setattr(base_crawler, "indexed_editions", lambda url, tenant_id: set())
     return box
 
 
@@ -119,6 +120,20 @@ def test_manufacturer_crawl_writes_shared_pool_verified(tmp_path, captured) -> N
     assert captured["tenant_id"] == SHARED
     assert captured["verified"] is True
     assert captured["is_private"] is False  # OEM crawl -> shared corpus, never per-tenant
+    assert "replaced" not in captured  # copy path off by default (#6119 R3 F9): today's write
+
+
+def test_manufacturer_crawl_with_the_copy_path_on_keeps_the_same_trust(tmp_path, captured) -> None:
+    config = _make_config(tmp_path)
+    config.oem_source_copy = True
+    stored = ManufacturerCrawler(config).process(
+        "https://example.com/gs20m.pdf", b"%PDF-1.4", _entry()
+    )
+
+    assert stored == 1
+    assert captured["tenant_id"] == SHARED
+    assert captured["verified"] is True
+    assert captured["is_private"] is False
     assert captured["replaced"] == "https://example.com/gs20m.pdf"  # chunks + copy together (#6119)
 
 

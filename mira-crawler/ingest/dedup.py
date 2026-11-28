@@ -76,18 +76,8 @@ class DedupStore:
         h = _file_hash(data)
         conn = self._connect()
         try:
-            row = conn.execute("SELECT 1 FROM ingested_docs WHERE file_hash = ?", (h,)).fetchone()
-            return row is not None
-        finally:
-            conn.close()
-
-    def is_indexed_for(self, data: bytes, url: str) -> bool:
-        """True when these exact bytes were indexed for this source URL (#6119 copy backfill)."""
-        conn = self._connect()
-        try:
             row = conn.execute(
-                "SELECT 1 FROM ingested_docs WHERE file_hash = ? AND source_url = ?",
-                (_file_hash(data), url),
+                "SELECT 1 FROM ingested_docs WHERE file_hash = ?", (h,)
             ).fetchone()
             return row is not None
         finally:
@@ -135,9 +125,7 @@ class DedupStore:
                 ),
             )
             conn.commit()
-            logger.info(
-                "Marked indexed: %s (hash=%s, chunks=%d)", source_url or "file", h, chunk_count
-            )
+            logger.info("Marked indexed: %s (hash=%s, chunks=%d)", source_url or "file", h, chunk_count)
             return h
         finally:
             conn.close()

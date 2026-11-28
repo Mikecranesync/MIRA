@@ -18,7 +18,7 @@ from ingest.chunker import chunk_blocks
 from ingest.converter import extract_from_docling, extract_from_html, extract_from_pdf
 from ingest.dedup import DedupStore
 from ingest.embedder import embed_batch
-from ingest.store import ingested_source_urls, replace_source_edition, store_chunks
+from ingest.store import indexed_editions, replace_source_edition, store_chunks
 
 from config import CrawlerConfig
 
@@ -162,14 +162,16 @@ class BaseCrawler:
                 # Same bytes as the stored, indexed edition: nothing to do.
                 source_documents.touch_checked(url, etag, last_modified)
                 return 0
-            if not prior and self.dedup.is_indexed_for(data, url):
-                # Indexed before copies were kept, and the dedup store proves these exact
-                # bytes were the ones indexed for this url: keep the copy, no re-read.
-                if url in ingested_source_urls([url], tenant_id=self.config.oem_tenant_id):
-                    source_documents.backfill_copy(url, data, etag, last_modified)
-                    logger.info("Stored copy of already-indexed %s", url)
-                    return 0
-            elif not prior and self.dedup.is_already_indexed(data):
+            sha = source_documents.content_sha256(data)
+            if not prior and indexed_editions(url, self.config.oem_tenant_id) == {sha}:
+                # Chunks are here and every one records that it was read from these exact
+                # bytes, but the copy is missing: store it, no re-read. Only the rows'
+                # own fingerprint counts as proof (R3 F11) -- a local dedup record can say
+                # a file was indexed when none of its chunks were written.
+                source_documents.backfill_copy(url, data, etag, last_modified)
+                logger.info("Stored copy of already-indexed %s", url)
+                return 0
+            if not prior and self.dedup.is_already_indexed(data):
                 # Same bytes already indexed under another address: keep the old skip.
                 logger.info("Already indexed (content dedup): %s", url)
                 return 0
@@ -210,6 +212,15 @@ class BaseCrawler:
         if not chunks:
             logger.warning("No chunks after chunking from %s", url)
             return 0
+
+        if copy:
+            # Each chunk records the exact file it was read from, and that its page is that
+            # file's physical page: the Hub opens a chunk's copy only when they match (R3).
+            sha = source_documents.content_sha256(data)
+            for chunk in chunks:
+                chunk["edition_sha256"] = sha
+                if chunk.get("page_num") is not None:
+                    chunk["page_provenance"] = "pdf_page"
 
         # Embed
         embedded = embed_batch(

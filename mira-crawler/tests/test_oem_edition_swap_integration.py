@@ -232,3 +232,62 @@ def test_the_hub_role_can_read_but_not_write_copies(db) -> None:
         )
     }
     assert grants == {"SELECT"}
+
+
+def test_r3_chunks_record_their_file_and_indexed_editions_reads_it_back(db) -> None:
+    """The fingerprint and page marker land in metadata; legacy rows read back as ''."""
+    store, source_documents, q = db
+    sha = source_documents.content_sha256(b"%PDF fp")
+    chunks = [
+        (
+            {
+                "text": "p47",
+                "source_url": SRC,
+                "chunk_index": 47,
+                "page_num": 47,
+                "edition_sha256": sha,
+                "page_provenance": "pdf_page",
+            },
+            [0.1],
+        ),
+        (
+            {
+                "text": "p48",
+                "source_url": SRC,
+                "chunk_index": 48,
+                "page_num": 48,
+                "edition_sha256": sha,
+                "page_provenance": "pdf_page",
+            },
+            [0.1],
+        ),
+    ]
+    w = source_documents.copy_writer(SRC, b"%PDF fp", None, None)
+    store.replace_source_edition(chunks, OEM, SRC, w, verified=True, is_private=False)
+    assert store.indexed_editions(SRC, OEM) == {sha}
+    meta = q(
+        "SELECT metadata->>'content_sha256', metadata->>'page_provenance', source_page "
+        "FROM knowledge_entries WHERE tenant_id=:t AND source_url=:u ORDER BY source_page",
+        t=OEM,
+        u=SRC,
+    )
+    assert [tuple(r) for r in meta] == [(sha, "pdf_page", 47), (sha, "pdf_page", 48)]
+
+    # Control: a writer that passes neither field leaves metadata as before, and reads back "".
+    store.insert_chunk(
+        tenant_id=OEM,
+        content="legacy",
+        embedding=[0.1],
+        source_url=OTHER_SRC,
+        chunk_index=0,
+        is_private=False,
+    )
+    assert store.indexed_editions(OTHER_SRC, OEM) == {""}
+    [(keys,)] = q(
+        "SELECT array_agg(k ORDER BY k) FROM knowledge_entries, jsonb_object_keys(metadata) k "
+        "WHERE source_url=:u",
+        u=OTHER_SRC,
+    )
+    assert "content_sha256" not in keys and "page_provenance" not in keys
+    # Another tenant's chunks at the same address are not this tenant's edition.
+    assert store.indexed_editions(SRC, OTHER_TENANT) == set()
