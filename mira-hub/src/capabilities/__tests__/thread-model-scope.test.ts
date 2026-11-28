@@ -210,6 +210,21 @@ describe("threadStatusScope: a number the technician confirmed (#6085)", () => {
     expect(threadStatusScope([unit], tickedM850)).toBe("other");
   });
 
+  // #6131 r7 F11: a maker's own brand on the maker table (DURApulse, AutomationDirect's drive line)
+  // is the same maker as the one on record; a real other maker still makes the number count for nothing.
+  it("a maker's own brand beside a ticked number counts as the machine's maker", () => {
+    const tickedGS = { manufacturer: "AutomationDirect", model: "GS11N", catalogNumber: "", recordCatalog: null, confirmedNumbers: ["GS11N-20P2"] };
+    expect(threadStatusScope(["I SPOKE WITH PARKER; THE AUTOMATIONDIRECT GS11N-20P2 WILL NOT POWER UP"], tickedGS)).toBe("own"); // precondition
+    expect(threadStatusScope(["I SPOKE WITH PARKER; THE DURAPULSE GS11N-20P2 WILL NOT POWER UP"], tickedGS)).toBe("own");
+    expect(threadStatusScope(["I SPOKE WITH PARKER; THE YASKAWA GS11N-20P2 WILL NOT POWER UP"], tickedGS)).toBe("other");
+  });
+
+  it("a maker on record naming two makers counts neither group as its own (fail closed)", () => {
+    const twoOnRecord = { ...ticked, manufacturer: "Siemens / ABB" };
+    expect(threadStatusScope(["How do I wire the 6AV2124-0GC01-0AX0?"], twoOnRecord)).toBe("own"); // precondition: the tick counts
+    expect(threadStatusScope(["How do I wire the ABB 6AV2124-0GC01-0AX0 in our Siemens cabinet?"], twoOnRecord)).toBe("other");
+  });
+
   // #6131 r1 F1: the saved-number rule reads makers from the folded question, as the model is
   // read, so another maker written with a nonbreaking hyphen beside a ticked number reads as it
   // does with the ASCII hyphen.

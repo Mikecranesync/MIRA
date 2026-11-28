@@ -480,6 +480,43 @@ describe("GET notebook detail: the maker on record read as the question is (#613
   });
 });
 
+// #6131 r7 F11: a maker's own brand on the maker table (DURApulse is AutomationDirect's drive line)
+// is the same maker in the saved-number rule, as AutomationDirect itself is. Main shows these.
+describe("GET notebook detail: a maker's own brand beside a saved number (#6131 r7 F11)", () => {
+  const GS11N = { ...NOTEBOOK, displayName: "Drive", manufacturer: "AutomationDirect", model: "GS11N" };
+  const READY_GS11N = { manufacturer: "AutomationDirect", model: "GS11N", running: false, message: "GS11N manual is ready in Sources." };
+  const ad = { manufacturer: "AutomationDirect", model: "GS11N" };
+  const read = async (question: string) => {
+    vi.mocked(getNotebook).mockResolvedValue(GS11N as never);
+    currentManualSearchStatus.mockResolvedValue(READY_GS11N);
+    readConfirmedNumbers.mockResolvedValue([saved("GS11N-20P2", "AutomationDirect", "GS11N")]);
+    vi.mocked(listTurns).mockResolvedValue([ask(question)] as never);
+    return (await GET(threadReq, params)).json();
+  };
+
+  it.each([
+    ["the brand in capitals", "I SPOKE WITH PARKER; THE DURAPULSE GS11N-20P2 WILL NOT POWER UP"],
+    ["the maker in capitals (control)", "I SPOKE WITH PARKER; THE AUTOMATIONDIRECT GS11N-20P2 WILL NOT POWER UP"],
+  ])("%s beside the saved number shows the status, and the card offers the number", async (_label, question) => {
+    const body = await read(question);
+    expect(readConfirmedNumbers).toHaveBeenCalledWith(TENANT, NB); // precondition: the number was read
+    expect(body.manualSearch).toEqual(READY_GS11N);
+    expect(body).not.toHaveProperty("manualSearchScope");
+    expect(offeredOwnNumber(question, ad)).toBe("GS11N-20P2");
+  });
+
+  it.each([
+    ["another maker in capitals", "I SPOKE WITH PARKER; THE YASKAWA GS11N-20P2 WILL NOT POWER UP"],
+    ["another maker's part beside the brand", "The DURApulse GS11N-20P2 next to the Yaskawa drive will not power up."],
+  ])("control: %s stays withheld with the number saved, and the card offers nothing", async (_label, question) => {
+    const body = await read(question);
+    expect(readConfirmedNumbers).toHaveBeenCalledWith(TENANT, NB);
+    expect(body.manualSearch).toBeNull();
+    expect(body.manualSearchScope).toBe("other_model");
+    expect(offeredOwnNumber(question, ad)).toBeNull();
+  });
+});
+
 describe("numbersForMachine", () => {
   const nb = (over: Partial<EquipmentNotebook> = {}) => ({ ...NOTEBOOK, ...over }) as unknown as EquipmentNotebook;
   const entries = [saved("6AV2124-0GC01-0AX0")];

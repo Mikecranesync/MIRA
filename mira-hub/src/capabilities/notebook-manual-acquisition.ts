@@ -1396,6 +1396,11 @@ export function threadStatusScope(
   // The saved-number rule compares each maker named as this first check does, so the two can
   // never disagree about which maker is this machine's.
   const isOwnMaker = (name: string) => Boolean(ownMaker) && maker(name) === ownMaker;
+  // #6131 r7 F11: a maker group on the maker table is this machine's when the maker on record names
+  // that one group (DURApulse is AutomationDirect's drive line). A record naming no group or several
+  // falls back to the name comparison above.
+  const storedGroups = makerGroupsNamedIn(stored);
+  const ownGroup = storedGroups.size === 1 ? [...storedGroups.keys()][0] : null;
   for (let i = questions.length - 1; i >= 0; i--) {
     const q = questions[i] ?? "";
     const named = modelsNamedIn(q, own);
@@ -1414,7 +1419,7 @@ export function threadStatusScope(
       // nearby part still withholds (an accepted cost: it fails safe).
       const ticked = [...named].filter((id) => !covered(recorded, id));
       if (!ticked.length) return "own";
-      return [...makerGroupsNamedIn(folded).values()].every(isOwnMaker) ? "own" : "other";
+      return [...makerGroupsNamedIn(folded)].every(([group, name]) => group === ownGroup || isOwnMaker(name)) ? "own" : "other";
     }
     if (machine.recordCatalog && returnsToRecord(q)) return "own";
   }
