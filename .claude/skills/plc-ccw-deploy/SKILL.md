@@ -13,7 +13,8 @@ description: >-
   mandatory e-stop/LOTO safety gate, and — most important — the line between what
   Claude can script (clone builder, kit-consistency guard, read-only .accdb check,
   historian telemetry verify) and what is irreducibly human (CCW GUI clicks,
-  physical e-stop, motor run).
+  physical e-stop, motor run). Use it instead of rediscovering this from scattered
+  plc/ docs every time.
 ---
 
 # PLC CCW Deploy (Micro820 / GS10 bench)

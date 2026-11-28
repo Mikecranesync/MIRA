@@ -11,7 +11,7 @@ description: >-
 ## When to invoke
 
 - Any new feature, refactor, or scope change touching `mira-bots/`, `mira-pipeline/`, `mira-mcp/`, `mira-crawler/`, `mira-cmms/`, or `mira-web/`.
-- Any PR that adds a new front door (web chat, REST endpoint, voice, etc.) — verify it renders the same approved-context answer (same engine, same UNS gate, same grounding) as every other adapter.
+- Any PR that adds a new front door (web chat, REST endpoint, voice, etc.) — verify it renders the same approved-context answer (same engine, same grounding) as every other adapter, and that it has verified UNS context before any asset-specific troubleshooting. How that context is verified depends on the surface: chat surfaces (Slack, Telegram, email, web chat) ask the technician to confirm (`.claude/rules/uns-confirmation-gate.md`); direct connections (Ignition, Perspective, MQTT/Sparkplug, PLC bridge, Hub display, QR deep-link) are certified by the connection and must **reject** a turn with no resolvable UNS identity (`{"error":"uns_required"}`), never fall back to asking the technician (`.claude/rules/direct-connection-uns-certified.md`).
 - Any commit that touches the FSM, the engine, or the response generator — verify grounding remains intact.
 - Any time a request sounds like "make MIRA do X" where X is generic.
 

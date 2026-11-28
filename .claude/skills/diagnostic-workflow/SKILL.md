@@ -99,7 +99,12 @@ The LLM system prompt (`active.yaml`) also defines a SAFETY OVERRIDE for photo-b
 2. Current state is `ELECTRICAL_PRINT`: stay there.
 3. Alias normalisation (`_STATE_ALIASES`, so `ESCALATE` becomes `SAFETY_ALERT`), then the `VALID_STATES` and backward-move checks.
 
-So `ESCALATE` does **not** reach `SAFETY_ALERT` while the session is in `ELECTRICAL_PRINT`; in direct `advance_state` tests, and on the RAG paths that call it, use the literal `SAFETY_ALERT`. **Genuine print follow-ups are different:** `engine.py` sends them to `_handle_electrical_print_followup`, which parses the reply and keeps the session in `ELECTRICAL_PRINT` without calling `advance_state`, so even a literal `SAFETY_ALERT` from a mocked print worker leaves the state at `ELECTRICAL_PRINT`. Fixtures for that path must assert `ELECTRICAL_PRINT`, and a unit test of `advance_state` alone is not evidence about it. The reply that step 1 scans is the engine-processed reply, not the raw model text: `engine.py` runs `check_output()` on it first and, on photo turns, may prepend the asset key and the technician's caption (`"<asset> — reported: <caption>"`). A safety phrase in that caption can therefore trigger `SAFETY_ALERT` even if the model never wrote it. Test against the processed reply.
+So `ESCALATE` does **not** reach `SAFETY_ALERT` while the session is in `ELECTRICAL_PRINT`; in direct `advance_state` tests, and on the RAG paths that call it, use the literal `SAFETY_ALERT`. **Genuine print follow-ups are different:** `engine.py` sends them to `_handle_electrical_print_followup`, which always sets `ELECTRICAL_PRINT` and never calls `advance_state`. It has two branches, and a fixture must say which one it tests:
+
+- **Saved session photo** (`_load_recent_session_photo` returns one): the reply comes from `_grounded_print_reply` (or `_build_print_reply` as fallback), and the print worker is **not** called. A mocked print worker here is never used, so a test that only asserts `ELECTRICAL_PRINT` proves nothing. Assert which helper produced the reply, then the state.
+- **No saved photo:** the reply comes from `self.print_.process`. Mock it to return a literal `SAFETY_ALERT`, assert the mock was awaited, and assert the state stays `ELECTRICAL_PRINT`.
+
+A unit test of `advance_state` alone is not evidence about either branch. The reply that step 1 scans is the engine-processed reply, not the raw model text: `engine.py` runs `check_output()` on it first and, on photo turns, may prepend the asset key and the technician's caption (`"<asset> — reported: <caption>"`). A safety phrase in that caption can therefore trigger `SAFETY_ALERT` even if the model never wrote it. Test against the processed reply.
 
 ---
 

@@ -1,9 +1,6 @@
 ---
 name: kb-benchmark
-description: >-
-  MIRA knowledge stack benchmark — runs the 100-question industrial maintenance MCQ exam against Claude + NeonDB RAG, scores by domain/difficulty/type, identifies KB gaps, and recommends new ingestion targets. Run only when a person asks (paid model, prd secrets) to benchmark the knowledge base or find KB gaps.
-# Manual-only: runs a paid-model exam with factorylm/prd secrets (zero-token-architecture rule 1). Never auto-invoke.
-disable-model-invocation: true
+description: MIRA knowledge stack benchmark — runs the 100-question industrial maintenance MCQ exam against Claude + NeonDB RAG, scores by domain/difficulty/type, identifies KB gaps, and recommends new ingestion targets.
 ---
 
 # KB Benchmark

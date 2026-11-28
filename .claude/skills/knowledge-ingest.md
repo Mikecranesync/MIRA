@@ -1,7 +1,6 @@
 ---
 name: knowledge-ingest
-description: >-
-  MIRA knowledge ingest pipeline — chunking (sentence+table aware, token-capped for Gemma), dual embedding (nomic + EmbeddingGemma planned), NeonDB storage, Apify/Firecrawl discovery, textbook source strategy, 7 ingest scripts, photo pipeline. Use when editing chunking, embedding or NeonDB storage in mira-crawler/ingest/ or mira-core/mira-ingest/, or planning a new knowledge-source ingest.
+description: MIRA knowledge ingest pipeline — chunking (sentence+table aware, token-capped for Gemma), dual embedding (nomic + EmbeddingGemma planned), NeonDB storage, Apify/Firecrawl discovery, textbook source strategy, 7 ingest scripts, photo pipeline
 ---
 
 # Knowledge Ingest
@@ -225,12 +224,7 @@ knowledge_entries
   ├── tenant_id, source_type, manufacturer, model_number
   ├── content (text), embedding (vector 768-dim)
   ├── embedding_gemma (vector 768-dim — planned)
-  ├── source_url, source_page (current writers store the physical PDF page or NULL: mira-crawler/ingest/store.py,
-  │     mira-core/mira-ingest/db/neon.py; they store page and chunk_index independently, so the two CAN be equal
-  │     on a valid row. LEGACY rows from gdrive / ingest_manuals.py stored the chunk ordinal instead. For DISPLAY
-  │     only, reuse displayPage() in mira-hub/src/lib/manual-rag.ts, which conservatively hides a page that equals
-  │     chunk_index. Equality is a heuristic, not proof: never use it to repair, null or delete a stored page.
-  │     Real page provenance comes from the source document and the writer that ingested it)
+  ├── source_url, source_page (chunk_index)
   ├── metadata (jsonb: chunk_quality, section, ingest_policy, ...)
   └── chunk_type (text | table)
 
