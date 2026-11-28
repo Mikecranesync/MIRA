@@ -25,6 +25,7 @@
 import type { EvidenceFollowedAssessment } from "./evidence-consistency";
 
 import type { JevDecisionRecord } from "./jev-decision";
+import type { StepSupportReason } from "../redraft-step-support";
 import type { RedraftCheckCode, RedraftOutcome } from "../semantic-redraft";
 
 export const TURN_EVIDENCE_PACKET_VERSION = "2" as const;
@@ -236,6 +237,10 @@ export type TurnEvidencePacketGeneration = {
  *  - semantic_redraft_check_violation (#6062): present only beside hazard_warning — the
  *    validator's own fixed violation id for the redraft (the same vocabulary as `violation`).
  *    No redraft text is recorded anywhere.
+ *  - semantic_redraft_step_support_shadow (#6047): RECORD ONLY. The round-3 step-support rule's
+ *    verdict on the redraft, as codes and counts. Nothing in the route reads it, and it never
+ *    changes an answer. Present only when a redraft reached the source-support check and
+ *    NOTEBOOK_REDRAFT_STEP_SUPPORT is `shadow`; absent, never null, otherwise. Never the redraft's text.
  */
 export type SafetyOutcome = {
   layer: "pre_llm_trigger" | "deterministic_floor" | "semantic_judge" | "none";
@@ -246,6 +251,27 @@ export type SafetyOutcome = {
   semantic_redraft?: RedraftOutcome;
   semantic_redraft_check?: RedraftCheckCode;
   semantic_redraft_check_violation?: string;
+  semantic_redraft_step_support_shadow?: RedraftStepSupportShadowRecord;
+};
+
+/**
+ * #6047: what the record-only step-support check (redraft-step-support-shadow.ts) says about one redraft.
+ * Closed vocabulary and counts only: no citation ids, no text of the redraft, the question or the pages.
+ *  - rule: the rule version that gave the verdict.
+ *  - verdict: would_serve (no gap), would_stop (at least one gap), or error (inconclusive: the rule hit its
+ *    work budget or length cap, or failed; the reasons say which).
+ *  - reasons: the gap reason codes, each once, sorted. Empty for would_serve.
+ *  - clauses_*: how many clauses of the redraft the rule accounted for, by kind, and how many it did not.
+ */
+export type RedraftStepSupportShadowRecord = {
+  rule: "r3";
+  verdict: "would_serve" | "would_stop" | "error";
+  reasons: StepSupportReason[];
+  clauses_page: number;
+  clauses_lead_in: number;
+  clauses_safety: number;
+  clauses_pointer: number;
+  clauses_unaccounted: number;
 };
 
 /**
