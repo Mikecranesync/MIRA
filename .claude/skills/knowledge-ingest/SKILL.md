@@ -225,7 +225,10 @@ knowledge_entries
   ├── tenant_id, source_type, manufacturer, model_number
   ├── content (text), embedding (vector 768-dim)
   ├── embedding_gemma (vector 768-dim — planned)
-  ├── source_url, source_page (the PDF page number the chunk came from, never the chunk index; see the insert in mira-crawler/ingest/store.py)
+  ├── source_url, source_page (current writers store the physical PDF page or NULL: mira-crawler/ingest/store.py,
+  │     mira-core/mira-ingest/db/neon.py. LEGACY rows from gdrive / ingest_manuals.py stored the chunk ordinal,
+  │     so a row whose source_page equals metadata chunk_index is a mis-stamp, not a page. Citation readers must
+  │     reuse displayPage() in mira-hub/src/lib/manual-rag.ts, which hides those values)
   ├── metadata (jsonb: chunk_quality, section, ingest_policy, ...)
   └── chunk_type (text | table)
 

@@ -49,7 +49,7 @@ The `Supervisor.process_full()` method in `engine.py` routes each turn:
 ```
 message + optional photo_b64
     │
-    ├── safety keyword? → STOP reply, SAFETY_ALERT state
+    ├── safety keyword? → hazard banner + supervisor alert, routing continues
     │
     ├── photo_b64 present?
     │       ├── VisionWorker.process() → vision_data
@@ -94,8 +94,7 @@ The LLM also returns a `confidence` field in its JSON response (`HIGH|MEDIUM|LOW
  "fall hazard", "chemical spill", "gas leak"]
 ```
 
-If any keyword appears in user message, `classify_intent()` returns `"safety"` and `process_full()` short-circuits immediately with:
-> "STOP — describe the hazard. De-energize the equipment first. Do not proceed until the area is safe."
+If any keyword appears in the user message, `classify_intent()` returns `"safety"` (the router can also classify `safety_concern`). On the normal diagnostic path in `process_full()` this does **not** stop the turn: the engine records a hazard banner (`_SAFETY_FLAG` in `mira-bots/shared/engine.py`), fires `push_safety_alert`, and keeps routing; the `process_full()` wrapper puts the banner above whatever answer the turn makes. This is the owner decision of 2026-09-27, "flag, never block", pinned by `mira-bots/tests/test_engine_drive_pack_fastpath.py`. Other entry points may handle safety separately; check the one you are changing rather than assuming this path.
 
 The LLM system prompt (`active.yaml`) also defines a SAFETY OVERRIDE for photo-based hazard detection (`next_state: "SAFETY_ALERT"`).
 
@@ -105,7 +104,7 @@ The LLM system prompt (`active.yaml`) also defines a SAFETY OVERRIDE for photo-b
 
 The active system prompt lives at `mira-bots/prompts/diagnose/active.yaml`.
 
-It is loaded fresh on **every inference call** by `router.py → get_system_prompt()` — no container restart needed.
+The RAG worker owns it: `mira-bots/shared/workers/rag_worker.py` → `_active_system_prompt()` → `_yaml_system_prompt()`. The file is read **once per process and cached** (`lru_cache`), so an edit reaches the model only after the worker process restarts: restart your local dev bot, and on staging or production it arrives only through the governed deploy in `docs/environments.md`. When `MIRA_DIRECT_ANSWER_MODE` is on, the worker uses `DIRECT_ANSWER_SYSTEM_PROMPT` instead and ignores `active.yaml`.
 
 Prompt structure (key fields):
 ```yaml
