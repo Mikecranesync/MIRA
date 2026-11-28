@@ -34,8 +34,10 @@ The value of a repeatable loop is that the *bar* lives in one place. Do not embe
 
 ```
 doppler run -p factorylm -c stg -- py -3 tools/internet_print_test/runner.py \
-  --telegram-production-path --test-id <id> --send-email
+  --telegram-production-path --test-id <id> --send-email --recipient <approved-address>
 ```
+
+Always pass `--recipient` with the exact address the person approved. Without it the runner falls back to `MORNING_REPORT_EMAIL`. If no address was approved, or the approved address differs from the one in the command, stop before sending.
 
 Interprets take minutes — **run it in the background** and confirm via `run.log`, don't block on it.
 
