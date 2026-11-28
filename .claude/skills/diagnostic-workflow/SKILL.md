@@ -9,7 +9,6 @@ description: >-
 ## Source Files
 
 - `mira-bots/shared/engine.py` — Supervisor class, FSM, worker dispatch, state persistence
-- `mira-bots/shared/gsd_engine.py` — GSDEngine (thin wrapper used by bot adapters)
 - `mira-bots/shared/guardrails.py` — Intent classification, safety keywords, output validation
 - `mira-bots/prompts/diagnose/active.yaml` — Live system prompt (read once per worker process; see "How to Modify the Diagnostic Prompt")
 - `mira-bots/shared/workers/` — vision_worker.py, rag_worker.py, print_worker.py, plc_worker.py

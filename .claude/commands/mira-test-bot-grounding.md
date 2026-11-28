@@ -41,15 +41,10 @@ PATH="/opt/homebrew/bin:$PATH" python3 -m pytest \
   tests/test_quality_gate_stream_aware.py \
   -v
 
-# Layer 4: LLM-judged benchmark including the GS11 case (needs GROQ_API_KEY)
-GROQ_API_KEY=$(doppler secrets get GROQ_API_KEY -p factorylm -c prd --plain) \
-  python3 mira-bots/benchmarks/deepeval_suite.py \
-    --mode offline \
-    --output /tmp/deepeval_results
-
-# Inspect the GS11 case specifically
-jq '.cases[]|select(.case_id=="de-in-06-gs11-modbus")' \
-  /tmp/deepeval_results/results_*.json
+# Layer 4 (LLM-judged deepeval benchmark) is NOT run by this command.
+# It makes paid network calls even with --mode offline. Run it only when the human
+# explicitly asks, with a stated dollar budget, from Doppler factorylm/dev (never prd),
+# and with OPENAI_API_KEY unset unless that provider was chosen.
 ```
 
 ## Interpretation
