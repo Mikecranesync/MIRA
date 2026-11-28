@@ -52,10 +52,13 @@ ENTRY = {
 
 
 class _Resp:
-    def __init__(self, status: int, content: bytes = b"", headers: dict | None = None) -> None:
+    def __init__(
+        self, status: int, content: bytes = b"", headers: dict | None = None, url: str = ""
+    ) -> None:
         self.status_code = status
         self.content = content
         self.headers = headers or {}
+        self.url = url  # the address the bytes came from after redirects; "" = not redirected
 
     def raise_for_status(self) -> None:
         if self.status_code >= 400:
@@ -187,6 +190,29 @@ def test_a_manual_with_no_stored_copy_sends_no_conditional_headers(tmp_path, wor
     c = _crawler(tmp_path, resp=_Resp(200, NEW, {"etag": '"e2"'}))
     assert c.fetch_source_copy(URL) == NEW
     assert c._client.calls[0]["headers"] == {}
+    assert c._validators[URL] == ('"e2"', None)
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "https://unlisted-vendor.example.net/manuals/gs10m.pdf",  # unclassified
+        "https://www.reddit.com/r/plc/gs10m.pdf",  # policy-private
+        "https://www.manualslib.com/manual/gs10m.pdf",  # blocked
+    ],
+)
+def test_r4_f22_a_redirect_to_an_origin_the_policy_does_not_share_is_not_ingested(
+    tmp_path, world, target
+) -> None:
+    c = _crawler(tmp_path, resp=_Resp(200, NEW, {"etag": '"e2"'}, url=target))
+    assert c.fetch_source_copy(URL) is None
+    assert URL not in c._validators
+
+
+def test_r4_f22_a_redirect_within_curated_origins_is_still_fetched(tmp_path, world) -> None:
+    other = "https://cdn.automationdirect.com/static/manuals/gs10m/gs10m-rev2.pdf"
+    c = _crawler(tmp_path, resp=_Resp(200, NEW, {"etag": '"e2"'}, url=other))
+    assert c.fetch_source_copy(URL) == NEW
     assert c._validators[URL] == ('"e2"', None)
 
 

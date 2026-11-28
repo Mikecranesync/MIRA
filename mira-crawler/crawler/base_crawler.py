@@ -145,6 +145,19 @@ class BaseCrawler:
         except Exception as e:
             logger.warning("Fetch failed for %s: %s", url, e)
             return None
+        # The client follows redirects, so the bytes may come from another origin than the
+        # curated address. Text and copy are published under the curated address, so the origin
+        # they actually came from must pass the same provenance policy, or nothing is written
+        # (R4 F22). A redirect within shared origins (http to https, a CDN path) still passes.
+        effective = str(getattr(resp, "url", "") or url)
+        if effective != url and not source_documents.shareable(effective):
+            logger.warning(
+                "Curated manual %s redirected to %s, an origin the provenance policy does not "
+                "share; skipped (add that origin to sources.yaml if it is the OEM's)",
+                url,
+                effective[:200],
+            )
+            return None
         self._validators[url] = (resp.headers.get("etag"), resp.headers.get("last-modified"))
         logger.info("Fetched %s (%d bytes)", url, len(resp.content))
         return resp.content
