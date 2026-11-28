@@ -25,7 +25,7 @@ vi.mock("@/capabilities/confirmed-numbers", async (importOriginal) => ({
 }));
 
 import { GET } from "@/app/api/equipment-notebooks/[id]/route";
-import { namesOtherMaker, latestSubjectAnswer, SUBJECT_ANSWER_KIND } from "@/capabilities/subject-question";
+import { namesOtherMaker, latestSubjectAnswer, subjectKey, SUBJECT_ANSWER_KIND } from "@/capabilities/subject-question";
 import { makerFromText } from "@/capabilities/candidate-identity";
 import { offeredOwnNumber } from "@/capabilities/notebook-manual-acquisition";
 import { sessionOr401 } from "@/lib/session";
@@ -44,7 +44,10 @@ const NOTEBOOK = { id: NB, displayName: "Panel", identityStatus: "user_confirmed
 const READY = { manufacturer: "Siemens", model: "TP700", running: false, message: "SIMATIC HMI Comfort Panels manual is ready in Sources." };
 const saved = (number: string) => ({ number, manufacturer: "Siemens", model: "TP700", confirmedAt: "2026-11-27T00:00:00.000Z" });
 const turn = (question: string, over: Record<string, unknown> = {}) => ({ id: "t", question, evidence: [] as unknown[], ownerUserId: "u_1", ...over });
-const answered = (answer: string) => ({ kind: SUBJECT_ANSWER_KIND, answer, answeredAt: "2026-11-28T15:00:00.000Z" });
+/** The key of the notebook's identity and confirmation in this fixture (R2 F9). */
+const SIEMENS_TP700 = { manufacturer: "Siemens", model: "TP700", catalogNumber: "" };
+const KEY = subjectKey(SIEMENS_TP700, [saved(N)]);
+const answered = (answer: string, key = KEY) => ({ kind: SUBJECT_ANSWER_KIND, answer, subjectKey: key, answeredAt: "2026-11-28T15:00:00.000Z" });
 
 /** The #6127 walk: the ticked number settles it, and the question also names another maker. */
 const TWO_MAKERS = `Our Siemens TP700 Comfort panel ${N} trips when the ABB drive beside it starts. What is the rated supply voltage?`;
@@ -97,6 +100,17 @@ describe("namesOtherMaker: does the question name a maker other than this machin
     [`The SEW Eurodrive motor beside the ${N} trips.`, SIEMENS, true],
     [`The SEW Eurodrive motor ${N} trips.`, "SEW-Eurodrive", false],
     [`The SEW-Eurodrive motor ${N} trips.`, "SEW Eurodrive", false],
+    // R2 F3: an order-number label and a bare number sign, on either side of the number.
+    [`Is the Eaton order number ${N} the right spare?`, SIEMENS, true],
+    [`Eaton order no. ${N} trips at start.`, SIEMENS, true],
+    [`Eaton part # ${N} trips at start.`, SIEMENS, true],
+    [`Is ${N} the Eaton order number?`, SIEMENS, true],
+    [`Parker called. Order number ${N} trips at start.`, SIEMENS, false],
+    // R2 F4: a non-breaking hyphen (U+2011) or space (U+00A0) is folded the way the other detectors fold it.
+    [`The SEW‑Eurodrive motor beside the ${N} trips.`, SIEMENS, true],
+    [`The SEW Eurodrive motor beside the ${N} trips.`, SIEMENS, true],
+    [`The SEW‑Eurodrive motor ${N} trips.`, "SEW-Eurodrive", false],
+    [`The SEW-Eurodrive motor ${N} trips.`, "SEW‑Eurodrive", false],
     // Only this machine's own maker, however it is written or stored.
     [`Our Siemens TP700 ${N} will not power up.`, SIEMENS, false],
     [`our siemens ${N} will not power up`, SIEMENS, false],
@@ -123,11 +137,11 @@ describe("namesOtherMaker: does the question name a maker other than this machin
 
 describe("latestSubjectAnswer", () => {
   it("reads the newest valid answer and ignores anything malformed", () => {
-    expect(latestSubjectAnswer([])).toBeNull();
-    expect(latestSubjectAnswer([answered("this_machine")])).toBe("this_machine");
-    expect(latestSubjectAnswer([answered("this_machine"), answered("something_else")])).toBe("something_else");
-    expect(latestSubjectAnswer([answered("something_else"), { kind: SUBJECT_ANSWER_KIND, answer: "maybe" }])).toBe("something_else");
-    expect(latestSubjectAnswer([{ kind: "identity_proposal", manufacturer: "Siemens", model: "TP700" }, null, "x"])).toBeNull();
+    expect(latestSubjectAnswer([], KEY)).toBeNull();
+    expect(latestSubjectAnswer([answered("this_machine")], KEY)).toBe("this_machine");
+    expect(latestSubjectAnswer([answered("this_machine"), answered("something_else")], KEY)).toBe("something_else");
+    expect(latestSubjectAnswer([answered("something_else"), { kind: SUBJECT_ANSWER_KIND, answer: "maybe", subjectKey: KEY }], KEY)).toBe("something_else");
+    expect(latestSubjectAnswer([{ kind: "identity_proposal", manufacturer: "Siemens", model: "TP700" }, null, "x"], KEY)).toBeNull();
   });
 });
 
@@ -144,7 +158,7 @@ describe("GET notebook detail: ask the technician (#6146)", () => {
     const body = await (await GET(askingClient, params)).json();
     expect(body.manualSearch).toBeNull();
     expect(body.manualSearchScope).toBe("other_model");
-    expect(body.subjectQuestion).toEqual({ turnId: "t", manufacturer: "Siemens", model: "TP700" });
+    expect(body.subjectQuestion).toEqual({ turnId: "t", manufacturer: "Siemens", model: "TP700", subjectKey: KEY });
   });
 
   it("'this machine' shows the status and stops asking", async () => {
@@ -270,7 +284,7 @@ describe("GET notebook detail: ask the technician (#6146)", () => {
     const body = await (await GET(askingClient, params)).json();
     expect(readConfirmedNumbers).toHaveBeenCalledTimes(1); // precondition: the ticked-number case
     expect(body.manualSearch).toBeNull();
-    expect(body.subjectQuestion).toEqual({ turnId: "t", manufacturer: "Siemens", model: "TP700" });
+    expect(body.subjectQuestion).toEqual({ turnId: "t", manufacturer: "Siemens", model: "TP700", subjectKey: KEY });
   });
 
   it("beyond the window: a deciding question further back keeps main's result, with no question", async () => {
@@ -292,6 +306,51 @@ describe("GET notebook detail: ask the technician (#6146)", () => {
     expect(body.turns.map((t: { id: string }) => t.id)).not.toContain("late");
     expect(body).not.toHaveProperty("subjectQuestion");
     expect(body.manualSearch).toEqual(READY);
+  });
+
+  // R2 F3: the same read, with the other order-number labels.
+  it.each([
+    `Our Siemens TP700 Comfort panel trips whenever the Eaton order number ${N} is fitted. What is the rated supply voltage?`,
+    `Our Siemens TP700 Comfort panel trips whenever the Eaton order no. ${N} is fitted. What is the rated supply voltage?`,
+    `Our Siemens TP700 Comfort panel trips whenever the Eaton part # ${N} is fitted. What is the rated supply voltage?`,
+  ])("asks on %s", async (question) => {
+    vi.mocked(listTurns).mockResolvedValue([turn(question)] as never);
+    const body = await (await GET(askingClient, params)).json();
+    expect(readConfirmedNumbers).toHaveBeenCalledTimes(1); // precondition: the ticked-number case
+    expect(body.manualSearch).toBeNull();
+    expect(body.subjectQuestion).toEqual({ turnId: "t", manufacturer: "Siemens", model: "TP700", subjectKey: KEY });
+  });
+
+  // R2 F9: an answer belongs to the identity and confirmation it was given for. After the maker
+  // is corrected, or the identity is confirmed again, the question is asked again.
+  const ABB_KEY = subjectKey({ ...SIEMENS_TP700, manufacturer: "ABB" }, [{ ...saved(N), manufacturer: "ABB" }]);
+  it.each([
+    ["this machine, given before the maker was corrected", answered("this_machine", ABB_KEY), {}],
+    ["something else, given before the maker was corrected", answered("something_else", ABB_KEY), {}],
+    ["this machine, given before the identity was confirmed again", answered("this_machine"), { confirmedAt: "2026-11-28T16:00:00.000Z" }],
+  ])("'%s' no longer counts: the question is asked again", async (_label, answer, entry) => {
+    vi.mocked(listTurns).mockResolvedValue([turn(TWO_MAKERS, { evidence: [answer] })] as never);
+    readConfirmedNumbers.mockResolvedValue([{ ...saved(N), ...entry }]);
+    const current = subjectKey(SIEMENS_TP700, [{ ...saved(N), ...entry }]);
+    expect((answer as { subjectKey: string }).subjectKey).not.toBe(current); // precondition: an answer for another key
+    const body = await (await GET(askingClient, params)).json();
+    expect(body.manualSearch).toBeNull();
+    expect(body.manualSearchScope).toBe("other_model");
+    expect(body.subjectQuestion).toEqual({ turnId: "t", manufacturer: "Siemens", model: "TP700", subjectKey: current });
+  });
+
+  it("the key changes with the maker, model, catalog number, ticked number and confirmation, and nothing else", () => {
+    const base = subjectKey(SIEMENS_TP700, [saved(N)]);
+    expect(subjectKey({ ...SIEMENS_TP700 }, [saved(N)])).toBe(base);
+    // An entry saved for another identity does not count for this one.
+    expect(subjectKey(SIEMENS_TP700, [saved(N), { ...saved("X1"), model: "KTP400" }])).toBe(base);
+    expect(subjectKey({ ...SIEMENS_TP700, manufacturer: "ABB" }, [saved(N)])).not.toBe(base);
+    expect(subjectKey({ ...SIEMENS_TP700, manufacturer: "Siemens AG" }, [saved(N)])).not.toBe(base);
+    expect(subjectKey({ ...SIEMENS_TP700, model: "TP900" }, [saved(N)])).not.toBe(base);
+    expect(subjectKey({ ...SIEMENS_TP700, catalogNumber: "6AV2124-0GC01-0AX0" }, [saved(N)])).not.toBe(base);
+    expect(subjectKey(SIEMENS_TP700, [saved("6AV2124-0GC01-0AX1")])).not.toBe(base);
+    expect(subjectKey(SIEMENS_TP700, [{ ...saved(N), confirmedAt: "2026-11-28T16:00:00.000Z" }])).not.toBe(base);
+    expect(base).toMatch(/^[0-9a-f]{64}$/);
   });
 
   it("never asks on an ownerless legacy turn, which nobody can answer", async () => {

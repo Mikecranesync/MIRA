@@ -21,7 +21,7 @@ import type { ManualSearchStatus } from "@/capabilities/notebook-manual-acquisit
 import { isComponentAttributionEntry } from "@/capabilities/bench-components/attribution";
 import { TURN_WINDOW, notebookManualStatus, numbersApply, numbersForMachine, subjectMachine, subjectReader } from "@/capabilities/manual-status-subject";
 import { readConfirmedNumbers } from "@/capabilities/confirmed-numbers";
-import { withoutSubjectAnswers, type SubjectQuestion } from "@/capabilities/subject-question";
+import { subjectKey, withoutSubjectAnswers, type SubjectQuestion } from "@/capabilities/subject-question";
 
 export const dynamic = "force-dynamic";
 
@@ -113,8 +113,12 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
       tenantId: ctx.tenantId, notebookId: id, viewerUserId: ctx.userId, threadId, turns, machine,
       // #6085: no reader unless confirmed numbers can count; the reader itself runs only
       // when this thread would otherwise be withheld.
+      // #6146 R2 F9: with the key of the identity and confirmation they belong to.
       confirmedNumbers: numbersApply(statusForSubject, notebook)
-        ? async () => numbersForMachine(await readConfirmedNumbers(ctx.tenantId, id), statusForSubject, notebook)
+        ? async () => {
+            const entries = await readConfirmedNumbers(ctx.tenantId, id);
+            return { numbers: numbersForMachine(entries, statusForSubject, notebook), subjectKey: subjectKey(notebook, entries) };
+          }
         : undefined,
       canAsk: canAskSubject,
     });
@@ -124,8 +128,8 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
       const scope = await subject.shown();
       if (scope === "out_of_reach") manualSearchScope = "out_of_reach";
       if (scope === "other") manualSearchScope = "other_model";
-      const askedTurnId = scope === "other" ? subject.askedTurnId() : null;
-      if (askedTurnId) subjectQuestion = { turnId: askedTurnId, manufacturer: machine.manufacturer ?? null, model: machine.model ?? null };
+      const asked = scope === "other" ? subject.asked() : null;
+      if (asked) subjectQuestion = { ...asked, manufacturer: machine.manufacturer ?? null, model: machine.model ?? null };
     } catch (err) {
       console.error("[equipment-notebooks] wider thread read failed (withholding the manual status):", err);
       manualSearch = null;

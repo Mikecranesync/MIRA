@@ -130,34 +130,36 @@ export function subjectReader(input: {
   threadId: string;
   turns: Turn[];
   machine: Machine;
-  /** #6085: numbers the technician confirmed; read only when the scope without them is "other". */
-  confirmedNumbers?: () => Promise<readonly string[]>;
+  /** #6085: numbers the technician confirmed; read only when the scope without them is "other".
+   *  #6146 R2 F9: with the `subjectKey` of the identity and confirmation they belong to. */
+  confirmedNumbers?: () => Promise<{ numbers: readonly string[]; subjectKey: string }>;
   /** #6146: the client can show the subject question. Only then is a saved answer read or a
    *  question asked; without it the read is main's, exactly (option A). */
   canAsk?: boolean;
 }) {
   const { tenantId, notebookId, viewerUserId, threadId, turns, machine, confirmedNumbers, canAsk } = input;
-  let numbers: Promise<readonly string[]> | null = null;
-  let asked: string | null = null;
+  let numbers: Promise<{ numbers: readonly string[]; subjectKey: string }> | null = null;
+  let asked: { turnId: string; subjectKey: string } | null = null;
   /**
    * #6146: a ticked number made this thread own, but the deciding question also names another
    * maker. A saved answer on that question decides; otherwise it is asked only under the newest
    * answer (where the status sits), on a turn the reader owns and so can answer. Anything else
    * keeps the ticked number's result.
    */
-  const askedScope = (rows: Turn[], settled: Machine, confirmed: readonly string[]): ReturnType<typeof threadStatusScope> => {
+  const askedScope = (rows: Turn[], settled: Machine, confirmed: readonly string[], key: string): ReturnType<typeof threadStatusScope> => {
     // The deciding question: the newest one that decides anything, as `threadStatusScope` reads them.
     const decider = [...rows].reverse().find((t) => threadStatusScope([t.question], settled) !== "undecided");
     if (!decider || !namesOtherMaker(decider.question, machine.manufacturer, confirmed)) return "own";
     // R1 F1: a saved answer holds wherever its question still decides the thread, so a follow-up
-    // that decides nothing never brings back a status the technician turned down.
-    const answer = latestSubjectAnswer(decider.evidence);
+    // that decides nothing never brings back a status the technician turned down. R2 F9: only an
+    // answer given for this identity and confirmation counts.
+    const answer = latestSubjectAnswer(decider.evidence, key);
     if (answer) return answer === "this_machine" ? "own" : "other";
     // A new question only under the newest answer the response holds (where the status sits), on a
     // turn this reader owns, and never on a failed answer: a retry rewrites that turn (R1 F2).
     if (decider.id !== turns.at(-1)?.id || decider.ownerUserId !== viewerUserId) return "own";
     if (decider.answerStatus === "error") return "own";
-    asked = decider.id;
+    asked = { turnId: decider.id, subjectKey: key };
     return "other";
   };
   const scopeOf = async (rows: Turn[]): Promise<ReturnType<typeof threadStatusScope>> => {
@@ -166,13 +168,13 @@ export function subjectReader(input: {
     if (scope !== "other" || !confirmedNumbers) return scope;
     numbers ??= confirmedNumbers().catch((err: unknown) => {
       console.warn(`[manual-status-subject] confirmed numbers unavailable notebook=${notebookId}: ${(err as Error).message}`);
-      return [];
+      return { numbers: [], subjectKey: "" };
     });
-    const confirmed = await numbers;
+    const { numbers: confirmed, subjectKey } = await numbers;
     if (!confirmed.length) return scope;
     const settled = { ...machine, confirmedNumbers: confirmed };
     const withNumbers = threadStatusScope(questions, settled);
-    return withNumbers === "own" && canAsk ? askedScope(rows, settled, confirmed) : withNumbers;
+    return withNumbers === "own" && canAsk ? askedScope(rows, settled, confirmed, subjectKey) : withNumbers;
   };
   return {
     /** Every saved question: what the shown status follows. */
@@ -183,7 +185,8 @@ export function subjectReader(input: {
       const widest = await scopeOf(rows);
       return widest === "undecided" && rows.length >= WIDEST_SUBJECT_READ ? "out_of_reach" : widest;
     },
-    /** #6146: the turn the technician is being asked about, once `shown` withheld for it. */
-    askedTurnId: (): string | null => asked,
+    /** #6146: the turn the technician is being asked about, once `shown` withheld for it, and the
+     *  `subjectKey` the answer must carry (R2 F9). */
+    asked: (): { turnId: string; subjectKey: string } | null => asked,
   };
 }

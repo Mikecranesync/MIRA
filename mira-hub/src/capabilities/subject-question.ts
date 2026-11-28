@@ -14,8 +14,11 @@
  * notebook read removes it from the turns it returns, because installed mobile builds draw any
  * evidence kind they do not know as an "Unrecognized part" box.
  */
+import { createHash } from "node:crypto";
 import { withTenantContext } from "@/lib/tenant-context";
 import { makerGroupsOnRecord, makerMentions, TYPED_MAKER_GAP_WORDS } from "./candidate-identity";
+import { confirmedNumberEntries, entriesForIdentity, type ConfirmedNumberEntry } from "./confirmed-numbers";
+import { foldForDetection } from "./detection-fold";
 
 export const SUBJECT_ANSWER_KIND = "subject_answer";
 export type SubjectAnswer = "this_machine" | "something_else";
@@ -24,8 +27,30 @@ export function isSubjectAnswer(value: unknown): value is SubjectAnswer {
   return value === "this_machine" || value === "something_else";
 }
 
-/** What the notebook read returns to a client that can ask (`canAskSubject=1`). */
-export type SubjectQuestion = { turnId: string; manufacturer: string | null; model: string | null };
+/** What the notebook read returns to a client that can ask (`canAskSubject=1`). The client sends
+ *  `subjectKey` back with the answer. */
+export type SubjectQuestion = { turnId: string; manufacturer: string | null; model: string | null; subjectKey: string };
+
+export const SUBJECT_KEY_RE = /^[0-9a-f]{64}$/;
+
+/**
+ * #6146 R2 F9: the identity and confirmation a question was asked for: the notebook's maker, model
+ * and catalog number as stored, and every confirmed number that counts for them, with when it was
+ * confirmed. A corrected maker, model or catalog number, or a new confirmation on the identity card
+ * (which saves its numbers again with a new time) gives a new key, so an earlier answer no longer
+ * counts and the question is asked again. Saved with the answer, and checked when it is saved
+ * (under a lock on the notebook) and when it is read.
+ */
+export function subjectKey(
+  identity: { manufacturer: string | null | undefined; model: string | null | undefined; catalogNumber: string | null | undefined },
+  entries: readonly ConfirmedNumberEntry[],
+): string {
+  const counted = entriesForIdentity(entries, identity)
+    .map((e) => JSON.stringify([e.code ?? "", e.number, e.confirmedAt]))
+    .sort();
+  const fields = [identity.manufacturer ?? "", identity.model ?? "", identity.catalogNumber ?? "", counted];
+  return createHash("sha256").update(JSON.stringify(fields)).digest("hex");
+}
 
 /**
  * Maker names that are also everyday words. Kept apart from the live reader's own list
@@ -46,8 +71,9 @@ const EQUIPMENT_WORDS = new Set([
   "terminal", "terminals", "block", "blocks", "connector", "connectors", "cable", "cables", "fuse", "fuses",
 ]);
 
-/** Words allowed between an everyday-word maker and the ticked number, on either side. */
-const GAP_WORDS = new Set([...TYPED_MAKER_GAP_WORDS, "from", "by", "made"]);
+/** Words allowed between an everyday-word maker and the ticked number, on either side. "order"
+ *  covers "order number" and "order no." (R2 F3). */
+const GAP_WORDS = new Set([...TYPED_MAKER_GAP_WORDS, "from", "by", "made", "order"]);
 
 const SENTENCE_END = /[.!?\n]/;
 /** R1 F3: a label abbreviation's full stop ("part no.", "cat. no.") does not end the sentence. */
@@ -57,8 +83,9 @@ const withoutLabelStops = (s: string) => s.replace(LABEL_ABBREVIATION, (m) => `$
 const norm = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]/g, "");
 const bare = (w: string) => w.toLowerCase().replace(/[.#]$/, "");
 const wordsOf = (s: string) => s.split(/[\s,;:()"'“”‘’]+/).filter(Boolean);
+/** A bare number sign ("part # 6AV…") is a number label, not an empty word (R2 F3). */
 const gapIsPhrase = (gap: string[]) =>
-  gap.length <= NEAR_NUMBER_WORDS && gap.every((w) => /\d/.test(w) || GAP_WORDS.has(bare(w)));
+  gap.length <= NEAR_NUMBER_WORDS && gap.every((w) => /\d/.test(w) || /^#+$/.test(w) || GAP_WORDS.has(bare(w)));
 
 /** An everyday-word maker counts when it is used like a maker: right before an equipment word,
  *  or within a few words of the ticked number in the same sentence, either side, with only part
@@ -87,23 +114,27 @@ function usedAsMaker(text: string, index: number, matched: string, numbers: Read
  * ticked numbers, as saved. Doubtful wording asks: a wrong question costs one tap.
  */
 export function namesOtherMaker(question: string, makerOnRecord: string | null | undefined, numbers: readonly string[]): boolean {
-  const own = makerGroupsOnRecord(makerOnRecord);
+  // R2 F4: fold look-alike hyphens and spaces first, as the other detectors do. Mentions and their
+  // context are both read from the folded text, so their positions line up.
+  const text = foldForDetection(question);
+  const own = makerGroupsOnRecord(makerOnRecord == null ? makerOnRecord : foldForDetection(makerOnRecord));
   const codes = new Set(numbers.map(norm).filter(Boolean));
-  return makerMentions(question).some(
-    (m) => !own.has(m.group) && (!EVERYDAY_MAKERS.has(m.name) || usedAsMaker(question, m.index, m.matched, codes)),
+  return makerMentions(text).some(
+    (m) => !own.has(m.group) && (!EVERYDAY_MAKERS.has(m.name) || usedAsMaker(text, m.index, m.matched, codes)),
   );
 }
 
-function isSubjectAnswerEntry(e: unknown): e is { kind: typeof SUBJECT_ANSWER_KIND; answer: unknown } {
+function isSubjectAnswerEntry(e: unknown): e is { kind: typeof SUBJECT_ANSWER_KIND; answer: unknown; subjectKey?: unknown } {
   return typeof e === "object" && e !== null && (e as { kind?: unknown }).kind === SUBJECT_ANSWER_KIND;
 }
 
-/** The newest valid answer saved on a turn, or null. */
-export function latestSubjectAnswer(evidence: readonly unknown[] | null | undefined): SubjectAnswer | null {
+/** The newest valid answer saved on a turn, or null. R2 F9: only an answer given for the question
+ *  `key` names (`subjectKey`) counts; one given for an earlier identity or confirmation does not. */
+export function latestSubjectAnswer(evidence: readonly unknown[] | null | undefined, key: string): SubjectAnswer | null {
   const list = Array.isArray(evidence) ? evidence : [];
   for (let i = list.length - 1; i >= 0; i--) {
     const e = list[i];
-    if (isSubjectAnswerEntry(e) && isSubjectAnswer(e.answer)) return e.answer;
+    if (isSubjectAnswerEntry(e) && isSubjectAnswer(e.answer)) return e.subjectKey === key ? e.answer : null;
   }
   return null;
 }
@@ -121,30 +152,49 @@ export function withoutSubjectAnswers<T extends { evidence: unknown[] }>(turns: 
 /**
  * Saves the technician's answer on their own completed turn, replacing any earlier answer (one
  * entry per turn, so repeated taps cannot grow the row). Row-locked like the part-search claim, so
- * a concurrent evidence append on the same row is never lost. False when no such turn exists for
- * this tenant, notebook and owner: an ownerless legacy turn never matches.
+ * a concurrent evidence append on the same row is never lost. "not_found" when no such turn exists
+ * for this tenant, notebook and owner: an ownerless legacy turn never matches. "changed" when the
+ * notebook's identity or confirmation is no longer the one the question was asked for (R2 F9): a
+ * card left open on another device cannot answer the new question.
  */
+export type SubjectAnswerSave = "saved" | "not_found" | "changed";
+
 export async function recordSubjectAnswer(opts: {
   tenantId: string;
   notebookId: string;
   turnId: string;
   ownerUserId: string;
   answer: SubjectAnswer;
-}): Promise<boolean> {
-  return withTenantContext(opts.tenantId, async (c) => {
+  subjectKey: string;
+}): Promise<SubjectAnswerSave> {
+  return withTenantContext(opts.tenantId, async (c): Promise<SubjectAnswerSave> => {
+    // R2 F9: the notebook first, share-locked, so a confirmation or correction landing at the same
+    // moment is waited for and then compared (the identity card locks the same row to write).
+    const notebook = await c.query<{ manufacturer: string | null; model: string | null; catalog_number: string | null; confirmed_numbers: unknown }>(
+      `SELECT manufacturer, model, catalog_number, confirmed_numbers FROM equipment_notebooks
+        WHERE tenant_id = $1::uuid AND id = $2::uuid FOR SHARE`,
+      [opts.tenantId, opts.notebookId],
+    );
+    const nb = notebook.rows[0];
+    if (!nb) return "not_found";
+    const current = subjectKey(
+      { manufacturer: nb.manufacturer, model: nb.model, catalogNumber: nb.catalog_number },
+      confirmedNumberEntries(nb.confirmed_numbers),
+    );
     const key = [opts.turnId, opts.tenantId, opts.notebookId, opts.ownerUserId];
     // R1 F2: never a failed answer, which a chat retry reopens and rewrites (the question is never
     // asked on one either).
     const where = `id = $1::uuid AND tenant_id = $2::uuid AND notebook_id = $3::uuid AND owner_user_id::text = $4
        AND client_request_state = 'complete' AND answer_status IS DISTINCT FROM 'error'`;
     const locked = await c.query(`SELECT evidence FROM equipment_notebook_turns WHERE ${where} FOR UPDATE`, key);
-    if (locked.rowCount !== 1) return false;
+    if (locked.rowCount !== 1) return "not_found";
+    if (opts.subjectKey !== current) return "changed";
     const evidence: unknown[] = Array.isArray(locked.rows[0].evidence) ? locked.rows[0].evidence : [];
     const next = [
       ...evidence.filter((e) => !isSubjectAnswerEntry(e)),
-      { kind: SUBJECT_ANSWER_KIND, answer: opts.answer, answeredAt: new Date().toISOString() },
+      { kind: SUBJECT_ANSWER_KIND, answer: opts.answer, subjectKey: opts.subjectKey, answeredAt: new Date().toISOString() },
     ];
     const r = await c.query(`UPDATE equipment_notebook_turns SET evidence = $5::jsonb WHERE ${where} RETURNING id`, [...key, JSON.stringify(next)]);
-    return (r.rowCount ?? 0) === 1;
+    return (r.rowCount ?? 0) === 1 ? "saved" : "not_found";
   });
 }

@@ -22,44 +22,51 @@ const TENANT = "00000000-0000-0000-0000-0000000000d1";
 const post = (body: unknown, raw = false) =>
   ({ json: async () => (raw ? JSON.parse(body as string) : body) }) as unknown as NextRequest;
 const at = (id = NB, turnId = TURN) => ({ params: Promise.resolve({ id, turnId }) });
+/** The key the question carried (R2 F9); any 64-character lowercase hex value. */
+const KEY = "ab".repeat(32);
 
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(sessionOr401).mockResolvedValue({ userId: "u_1", tenantId: TENANT, email: "x@y", status: "trial", trialExpiresAt: null, role: "owner" } as never);
-  recordSubjectAnswer.mockResolvedValue(true);
+  recordSubjectAnswer.mockResolvedValue("saved");
 });
 
 describe("POST .../turns/[turnId]/subject (#6146)", () => {
   it("saves the owner's answer on their turn", async () => {
-    const res = await POST(post({ answer: "this_machine" }), at());
+    const res = await POST(post({ answer: "this_machine", subjectKey: KEY }), at());
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ ok: true, answer: "this_machine" });
-    expect(recordSubjectAnswer).toHaveBeenCalledWith({ tenantId: TENANT, notebookId: NB, turnId: TURN, ownerUserId: "u_1", answer: "this_machine" });
+    expect(recordSubjectAnswer).toHaveBeenCalledWith({ tenantId: TENANT, notebookId: NB, turnId: TURN, ownerUserId: "u_1", answer: "this_machine", subjectKey: KEY });
   });
 
   it("saves 'something else' the same way", async () => {
-    const res = await POST(post({ answer: "something_else" }), at());
+    const res = await POST(post({ answer: "something_else", subjectKey: KEY }), at());
     expect(res.status).toBe(200);
-    expect(recordSubjectAnswer).toHaveBeenCalledWith(expect.objectContaining({ answer: "something_else" }));
+    expect(recordSubjectAnswer).toHaveBeenCalledWith(expect.objectContaining({ answer: "something_else", subjectKey: KEY }));
   });
 
   it("passes the session's refusal through untouched", async () => {
     vi.mocked(sessionOr401).mockResolvedValue(NextResponse.json({ error: "unauthorized" }, { status: 401 }) as never);
-    const res = await POST(post({ answer: "this_machine" }), at());
+    const res = await POST(post({ answer: "this_machine", subjectKey: KEY }), at());
     expect(res.status).toBe(401);
     expect(recordSubjectAnswer).not.toHaveBeenCalled();
   });
 
   it.each([["not-a-uuid", TURN], [NB, "not-a-uuid"]])("a malformed id (%s, %s) is not found, with no database work", async (id, turnId) => {
-    const res = await POST(post({ answer: "this_machine" }), at(id, turnId));
+    const res = await POST(post({ answer: "this_machine", subjectKey: KEY }), at(id, turnId));
     expect(res.status).toBe(404);
     expect(recordSubjectAnswer).not.toHaveBeenCalled();
   });
 
   it.each([
     ["no answer", {}],
-    ["an unknown answer", { answer: "maybe" }],
-    ["a non-string answer", { answer: 1 }],
+    ["an unknown answer", { answer: "maybe", subjectKey: KEY }],
+    ["a non-string answer", { answer: 1, subjectKey: KEY }],
+    // R2 F9: the key the question carried is required, in its exact form.
+    ["no question key", { answer: "this_machine" }],
+    ["a short question key", { answer: "this_machine", subjectKey: "ab" }],
+    ["an upper-case question key", { answer: "this_machine", subjectKey: KEY.toUpperCase() }],
+    ["a non-string question key", { answer: "this_machine", subjectKey: 1 }],
     ["a non-object body", "this_machine"],
     ["a null body", null],
   ])("%s is a 400 before any database work", async (_label, body) => {
@@ -78,10 +85,11 @@ describe("POST .../turns/[turnId]/subject (#6146)", () => {
   // R1 F7: the session lookup reads the database, so bad input is answered before it, even when
   // that lookup would fail.
   it.each([
-    ["a malformed notebook id", () => POST(post({ answer: "this_machine" }), at("not-a-uuid", TURN)), 404],
-    ["a malformed turn id", () => POST(post({ answer: "this_machine" }), at(NB, "not-a-uuid")), 404],
+    ["a malformed notebook id", () => POST(post({ answer: "this_machine", subjectKey: KEY }), at("not-a-uuid", TURN)), 404],
+    ["a malformed turn id", () => POST(post({ answer: "this_machine", subjectKey: KEY }), at(NB, "not-a-uuid")), 404],
     ["a body that is not JSON", () => POST(post("{not json", true), at()), 400],
-    ["an unknown answer", () => POST(post({ answer: "maybe" }), at()), 400],
+    ["an unknown answer", () => POST(post({ answer: "maybe", subjectKey: KEY }), at()), 400],
+    ["a missing question key", () => POST(post({ answer: "this_machine" }), at()), 400],
   ])("%s is answered before the session lookup, even while that lookup is failing", async (_label, call, status) => {
     vi.mocked(sessionOr401).mockResolvedValue(NextResponse.json({ error: "session_unavailable" }, { status: 503 }) as never);
     const res = await call();
@@ -92,22 +100,30 @@ describe("POST .../turns/[turnId]/subject (#6146)", () => {
 
   it("control: a well-formed answer still waits for the session, and its failure passes through", async () => {
     vi.mocked(sessionOr401).mockResolvedValue(NextResponse.json({ error: "session_unavailable" }, { status: 503 }) as never);
-    const res = await POST(post({ answer: "this_machine" }), at());
+    const res = await POST(post({ answer: "this_machine", subjectKey: KEY }), at());
     expect(res.status).toBe(503);
     expect(sessionOr401).toHaveBeenCalledTimes(1);
     expect(recordSubjectAnswer).not.toHaveBeenCalled();
   });
 
   it("a turn this user does not own, or that does not exist, is not found", async () => {
-    recordSubjectAnswer.mockResolvedValue(false);
-    const res = await POST(post({ answer: "this_machine" }), at());
+    recordSubjectAnswer.mockResolvedValue("not_found");
+    const res = await POST(post({ answer: "this_machine", subjectKey: KEY }), at());
     expect(res.status).toBe(404);
     expect(await res.json()).toEqual({ error: "not_found" });
   });
 
+  // R2 F9: a card shown before the identity was corrected or confirmed again cannot answer.
+  it("a question that changed since the card was shown is a 409 that saves nothing", async () => {
+    recordSubjectAnswer.mockResolvedValue("changed");
+    const res = await POST(post({ answer: "this_machine", subjectKey: KEY }), at());
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: "question_changed" });
+  });
+
   it("a database failure is a retryable 500 that says the answer was not saved", async () => {
     recordSubjectAnswer.mockRejectedValue(new Error("connection reset"));
-    const res = await POST(post({ answer: "this_machine" }), at());
+    const res = await POST(post({ answer: "this_machine", subjectKey: KEY }), at());
     expect(res.status).toBe(500);
     expect(await res.json()).toEqual({ error: "answer_not_saved" });
   });
