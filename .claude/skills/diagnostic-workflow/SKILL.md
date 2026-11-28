@@ -146,11 +146,13 @@ docker compose logs -f mira-bot-telegram
 
 ### Manual replay via engine
 
+Run from `mira-bots/` (or with it on `PYTHONPATH`) so `shared` is importable, and copy the current `Supervisor(...)` arguments from `mira-bots/telegram/bot.py`.
+
 ```python
 import asyncio
-from mira_bots.shared.engine import Supervisor
+from shared.engine import Supervisor
 
-sup = Supervisor(db_path="/tmp/test.db", openwebui_url="...", api_key="...", collection_id="...")
+sup = Supervisor(...)  # arguments as in mira-bots/telegram/bot.py
 result = asyncio.run(sup.process_full("test_chat_id", "VFD showing OC fault"))
 print(result)
 ```

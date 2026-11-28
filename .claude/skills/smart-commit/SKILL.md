@@ -5,6 +5,8 @@ description: Stage the files you changed and write a conventional commit message
 disable-model-invocation: true
 ---
 
+0. Run only in a checkout this session owns (its own worktree). In a shared checkout another session can stage files
+   between your review and the commit, so stop and ask instead.
 1. Run `git diff` and `git status` to understand exactly what changed
 2. Write a conventional commit message following CLAUDE.md commit convention:
    - `feat:` new feature
