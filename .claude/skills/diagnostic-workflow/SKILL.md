@@ -102,7 +102,7 @@ The LLM system prompt (`active.yaml`) also defines a SAFETY OVERRIDE for photo-b
 So `ESCALATE` does **not** reach `SAFETY_ALERT` while the session is in `ELECTRICAL_PRINT`; in direct `advance_state` tests, and on the RAG paths that call it, use the literal `SAFETY_ALERT`. **Genuine print follow-ups are different:** `engine.py` sends them to `_handle_electrical_print_followup`, which always sets `ELECTRICAL_PRINT` and never calls `advance_state`. It has two branches, and a fixture must say which one it tests:
 
 - **Saved session photo** (`_load_recent_session_photo` returns one): the reply comes from `_grounded_print_reply` (or `_build_print_reply` as fallback), and the print worker is **not** called. A mocked print worker here is never used, so a test that only asserts `ELECTRICAL_PRINT` proves nothing. Assert which helper produced the reply, then the state.
-- **No saved photo:** the reply comes from `self.print_.process`. Mock it to return a literal `SAFETY_ALERT`, assert the mock was awaited, and assert the state stays `ELECTRICAL_PRINT`.
+- **No saved photo:** the reply comes from `self.print_.process`, parsed by `_parse_response`. A bare `"SAFETY_ALERT"` string parses to no state request at all, so it proves nothing. Mock the worker to return a JSON string such as `'{"next_state": "SAFETY_ALERT", "reply": "Check terminal X1."}'` with a neutral reply, then assert the mock was awaited, the reply came from that response, and the persisted state stays `ELECTRICAL_PRINT`.
 
 A unit test of `advance_state` alone is not evidence about either branch. The reply that step 1 scans is the engine-processed reply, not the raw model text: `engine.py` runs `check_output()` on it first and, on photo turns, may prepend the asset key and the technician's caption (`"<asset> — reported: <caption>"`). A safety phrase in that caption can therefore trigger `SAFETY_ALERT` even if the model never wrote it. Test against the processed reply.
 
@@ -137,7 +137,8 @@ system_prompt: |
 **To update the prompt:**
 1. Edit `active.yaml` (keep the `system_prompt:` key)
 2. Keep Rule 9 response format intact — `engine.py` parses this JSON
-3. Test with regime4 (see below)
+3. Prove the edited text reached the model: run a RAG worker turn against a fake provider with a unique marker in `system_prompt`, and assert the marker is in the captured system message. `mira-bots/tests/test_rag_worker_prompt_source.py` covers the loader.
+4. Run regime4 (see below) as well. It only scores fixed strings and never loads the prompt, so it cannot show the edit took effect.
 
 ---
 
