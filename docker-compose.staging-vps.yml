@@ -352,6 +352,10 @@ services:
       # #4550 typed claim verifier, shadow only: writes mira.claim_verifier.* onto the
       # answer-gate span and never changes the answer. OFF unless set to "shadow".
       - NOTEBOOK_CLAIM_VERIFIER=${NOTEBOOK_CLAIM_VERIFIER:-off}
+      # #6047 redraft step-support rule (r3), record only: writes its verdict and counts to
+      # the turn packet and never changes or blocks an answer. ON in staging by
+      # default ("shadow"); any other value turns it off. Production compose forwards "off".
+      - NOTEBOOK_REDRAFT_STEP_SUPPORT=${NOTEBOOK_REDRAFT_STEP_SUPPORT:-shadow}
       # CU-RR1 cross-encoder rerank lane. OFF unless the environment sets
       # NOTEBOOK_RERANK=1. The service is the colocated mira-reranker below
       # (internal network only); any failure or >1.5 s keeps today's order.
