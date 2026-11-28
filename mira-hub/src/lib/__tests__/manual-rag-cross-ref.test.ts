@@ -48,6 +48,25 @@ describe("extractPageReferences — what a passage points to", () => {
     expect(extractPageReferences("WARNING! Read the instructions in chapter Safety on page 17.").labels).toEqual([]);
     expect(extractPageReferences("The drive operates at 480V. Page 40 is blank.").labels).toEqual([]);
   });
+
+  // Native review 2 F3: an unsupported compound token is read whole or not at all. It must never be
+  // cut back to its leading number ("12-34A" is not page 12), in a single or a listed reference.
+  it.each(["12-34A", "12-34567", "12-34.5", "12-A"])("unsupported compound label %s is not read as its numeric prefix", (label) => {
+    expect(extractPageReferences(`See page ${label}.`).labels).toEqual([]);
+    expect(extractPageReferences(`See page ${label} for wiring.`).labels).toEqual([]);
+    expect(extractPageReferences(`See pages 3 and ${label}.`).labels).not.toContain("12");
+    expect(extractPageReferences(`See page 3 and page ${label}.`).labels).toEqual(["3"]);
+  });
+
+  it.each([
+    ["See page 12.", ["12"]],
+    ["See page 12-34.", ["12-34"]],
+    ["See page 12-34 for wiring.", ["12-34"]],
+    ["See page 12 - 15 for wiring.", ["12"]],
+    ["See pages 12-34 and 40.", ["12-34", "40"]],
+  ])("control: complete label in %j is kept", (text, labels) => {
+    expect(extractPageReferences(text).labels).toEqual(labels);
+  });
 });
 
 describe("referenceTargets — bound to the originating document AND file", () => {

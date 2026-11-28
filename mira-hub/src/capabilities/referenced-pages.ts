@@ -44,9 +44,11 @@ export const REFERENCE_PAGE_TIMEOUT_MS = 3_000;
 export type PageReference = { docId: string; sourceUrl: string; label: string };
 
 // A printed page label token: digits, optionally "N-M" (chapter-section labels such as "2-15" are
-// exact labels, never numeric ranges). The lookahead rejects "17A" and "17.5".
+// exact labels, never numeric ranges). The lookahead rejects "17A" and "17.5", and a hyphen that
+// continues the token: without it "12-34A", "12-34567" or "12-34.5" backtracked to page "12"
+// (#6030 F3, native review 2). A token is read whole or not at all.
 const LABEL = "[0-9]{1,4}(?:-[0-9]{1,4})?";
-const END = "(?![0-9A-Za-z_]|\\.[0-9])";
+const END = "(?![0-9A-Za-z_]|\\.[0-9]|-[0-9A-Za-z])";
 const VERB = "(?:see|refer(?:s)?\\s+to|consult|check)";
 const SINGLE_RE = new RegExp(`\\b${VERB}\\s+(?:page|p\\.?)\\s*(${LABEL})${END}`, "gi");
 const LIST_RE = new RegExp(
