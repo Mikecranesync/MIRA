@@ -1,5 +1,7 @@
 ---
 name: telegram-bot-tuning
+description: >-
+  Screens MIRA Telegram bot conversations (SQLite interactions, NDJSON sessions, Docker logs, feedback_log), scores each session against conversational-AI quality standards, and proposes fixes with exact file references. Run only when a person asks (prd secrets) to review Telegram conversations, find bad bot interactions, or tune the Telegram bot.
 # Manual-only: runs with factorylm/prd secrets from a dev shell (CLAUDE.md hard constraint 4). Never auto-invoke.
 disable-model-invocation: true
 ---

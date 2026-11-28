@@ -1,7 +1,11 @@
 ---
 name: design-ship-routine
 description: Use whenever shipping a visible change to mira-web — a new view, restyled component, copy/layout edit on `/`, `/cmms`, `/pricing`, `/limitations`, etc. Captures the snapshot-before → implement → snapshot-after → PR → merge → deploy → verify-live → screenshot-proof loop with Playwright assertions. Skip only for invisible changes (server logic, routing).
+# Manual-only: its legacy mira-web route and manual VPS rebuild conflict with the UI cutover and deploy-vps.yml rules (Codex review #6154 F1). Never auto-invoke.
+disable-model-invocation: true
 ---
+
+> ⚠️ **Out of date in two places, so do not follow steps 1 or 6 as written** (Codex review #6154 F1). (1) New public presentation work goes to the shared FactoryLM shell, not legacy mira-web views; see `.claude/rules/factorylm-unified-ui-cutover.md`. (2) Never rebuild production by hand on the VPS. Production deploys go only through `deploy-vps.yml` with an approved release SHA, started by Mike. This skill stays manual-only until it is rewritten.
 
 # design-ship-routine
 

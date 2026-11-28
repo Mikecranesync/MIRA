@@ -1,7 +1,11 @@
 ---
 name: print-eval-email-loop
 description: Use when running a public OEM electrical print through MIRA's REAL Telegram print-translator production path to grade it and email one standalone report — the internet-print evaluation loop (tools/internet_print_test/runner.py). Triggers on "run the print email loop", "test a print", "run this diagram through the real path", "grade a print", "email me a print report", "run the next corpus case", or evaluating print-interpretation quality on a new drawing. One case at a time; the deterministic grader owns import safety, never the prose. Use this even when the user just names a manufacturer print and says "see how MIRA does with it".
+# Manual-only: spends paid inference and emails a report (Codex review #6154 F4; owner rule: ask Mike before spending or sending outside). Never auto-invoke.
+disable-model-invocation: true
 ---
+
+> ⚠️ **Spends money and sends email** (Codex review #6154 F4). Run only when a person asks. Before any paid interpret or send, state the dollar budget and the named recipient and get a yes. A request that only says "grade this print" means `--dry-run` only.
 
 # print-eval-email-loop
 
