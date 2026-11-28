@@ -1,13 +1,18 @@
 ---
 name: qr-onboarding
 description: >-
-  Generates Avery QR label sheets: a demo sheet, or a customer onboarding pack from an explicit tag list. Each QR opens app.factorylm.com/m/ followed by the asset tag. Use when printing QR labels or building a customer's onboarding pack (tools/qr-label-pdf.py).
-# Manual-only: customer packs go to real customers. Never auto-invoke.
+  Generates Avery QR label sheets for demos and internal testing (tools/qr-label-pdf.py). Each QR opens app.factorylm.com/m/ followed by the asset tag. Not for customer labels: the printed code is not tied to one customer.
+# Manual-only. Demo/internal labels only. Never auto-invoke.
 disable-model-invocation: true
 ---
 # qr-onboarding
 
-Generate QR label sheets and produce customer onboarding packs for MIRA.
+Generate QR label sheets for demos and internal testing.
+
+**Not for customer labels.** The QR encodes only the asset tag. The same tag (say `PUMP-03`) can
+exist for two customers, and an unauthenticated scan resolves the tag globally, so a label printed
+"for" one customer can open another customer's setup. Until labels carry a verified, customer-bound
+asset identity, do not print or ship labels for a customer from this skill; ask the human.
 
 ## Modes
 
@@ -25,23 +30,23 @@ python3 tools/qr-label-pdf.py \
 
 Output: `tools/demo-sheet-5163.pdf` — 10 labels (2 cols × 5 rows), each encoding `https://app.factorylm.com/m/<TAG>`.
 
-### Mode 2 — Customer onboarding pack (from explicit tag list)
+### Mode 2 — Internal test sheet (explicit tag list, demo tenant only)
 ```bash
 cd /Users/charlienode/MIRA
 python3 tools/qr-label-pdf.py \
   --tags VFD-07,PUMP-03,COMP-01 \
-  --tenant "Acme Manufacturing" \
+  --tenant "FactoryLM Demo" \
   --format 5163 \
-  --output tools/acme-labels.pdf
+  --output tools/test-labels.pdf
 ```
 
 For address-size labels (30/sheet, Avery 5160):
 ```bash
 python3 tools/qr-label-pdf.py \
   --tags VFD-07,PUMP-03 \
-  --tenant "Acme" \
+  --tenant "FactoryLM Demo" \
   --format 5160 \
-  --output tools/acme-small.pdf
+  --output tools/test-small.pdf
 ```
 
 ### Database modes — withdrawn
@@ -51,7 +56,7 @@ selects an `asset_name` column that the tracked `asset_qr_tags` schema
 (`mira-core/mira-ingest/db/migrations/003_asset_qr_tags.sql`) does not have, and
 `tools/qr-register-assets.py` discards the supplied name, so the two disagree.
 Do not run either tool against any database from this skill, and never with
-`factorylm/prd` secrets. Use Mode 2 with an explicit tag list instead.
+`factorylm/prd` secrets.
 
 ## QR scan URL format
 All labels encode: `https://app.factorylm.com/m/<ASSET_TAG>`

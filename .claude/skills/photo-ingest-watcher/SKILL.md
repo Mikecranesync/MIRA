@@ -48,49 +48,33 @@ gws drive files get \
   > mira-core/data/equipment_photos/incoming/FILENAME
 ```
 
-### 3. Run MIRA ingest (dry run first)
+### 3. List what arrived — this skill stops here
 
 ```bash
-doppler run --project factorylm --config prd -- \
-  python3 mira-core/scripts/ingest_equipment_photos.py --dry-run
+ls -la mira-core/data/equipment_photos/incoming/
 ```
 
-Review output. If results look correct, run without `--dry-run`:
-
-```bash
-doppler run --project factorylm --config prd -- \
-  python3 mira-core/scripts/ingest_equipment_photos.py
-```
-
-### 4. Verify NeonDB insertion
-
-```bash
-doppler run --project factorylm --config prd -- \
-  python3 -c "
-import sys; sys.path.insert(0, 'mira-core/mira-ingest')
-from db.neon import health_check
-hc = health_check()
-print(f'Knowledge entries: {hc[\"knowledge_entries\"]}')"
-```
+Report the file names and count to the human. **Do not run `ingest_equipment_photos.py` from this
+skill**, not even `--dry-run`: the dry run still sends every photo to a paid vision model with no
+cost limit, and a live run writes under whatever `MIRA_TENANT_ID` the shell has and can alter the
+database schema. Classification and import go through the governed ingest path, with a verified
+tenant, a stated budget, and staging before production (`docs/environments.md`). Never run it with
+`factorylm/prd` secrets from a dev shell.
 
 ## Rate Limits
 
 - Max 10 GWS API calls per minute (Drive list + download)
-- 1s sleep between Claude Vision classification calls (built into ingest script)
 - Daily Drive API quota: ~12,000 queries/user/day
 
 ## Error Handling
 
 - **GWS auth expired (exit 2):** Re-authenticate with `gws auth login -s drive`
 - **Drive folder not found:** Verify `MIRA_DRIVE_FOLDER_ID` in Doppler
-- **Claude Vision rate limit:** The ingest script has built-in 1s sleep between calls
-- **NeonDB connection error:** Verify `NEON_DATABASE_URL` in Doppler, check network
 
 ## Post-Run Summary
 
-After ingest completes, report to the user:
-1. Number of photos processed
-2. Confirmed nameplates (high/medium/low confidence counts)
-3. Equipment types found (motor, vfd, pump, etc.)
-4. Any errors or warnings
-5. Current NeonDB knowledge_entries total count
+After the download, report to the user:
+1. Number of new photos downloaded to `incoming/`
+2. Their file names
+3. Any Drive errors
+4. That classification and import have NOT run and need the governed ingest path

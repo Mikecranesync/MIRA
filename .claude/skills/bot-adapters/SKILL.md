@@ -11,7 +11,7 @@ description: MIRA bot adapter pattern — 4 platform implementations, how to add
 - `mira-bots/slack/bot.py` — Socket Mode; channel allowlist; dedup set
 - `mira-bots/teams/bot.py` — Microsoft Teams adapter
 - `mira-bots/whatsapp/bot.py` — WhatsApp adapter
-- `mira-bots/shared/gsd_engine.py` — shared engine imported by all adapters
+- `mira-bots/shared/engine.py` — `Supervisor`, the shared engine every adapter imports
 
 ---
 
@@ -20,7 +20,7 @@ description: MIRA bot adapter pattern — 4 platform implementations, how to add
 All four adapters share the same structure:
 
 ```
-1. Import GSDEngine from shared/gsd_engine.py
+1. Import Supervisor from shared/engine.py
 2. Instantiate engine with env vars at module load
 3. Register platform-specific event handlers
 4. Each handler:
@@ -31,7 +31,7 @@ All four adapters share the same structure:
    e. Send reply through platform API
 ```
 
-The `GSDEngine` (and underlying `Supervisor`) is platform-agnostic. The adapter's only job is translating platform events into `(chat_id, text, photo_b64)`.
+The `Supervisor` is platform-agnostic. The adapter's only job is translating platform events into `(chat_id, text, photo_b64)`.
 
 ---
 
@@ -120,7 +120,6 @@ mira-bots/
 ├── whatsapp/
 │   └── Dockerfile
 └── shared/           # imported by all, not a container
-    ├── gsd_engine.py
     ├── engine.py
     ├── guardrails.py
     ├── inference/router.py
@@ -150,7 +149,7 @@ mira-bot-telegram:
 ## How to Add a New Adapter
 
 1. Create `mira-bots/<platform>/bot.py`
-2. Import `from shared.gsd_engine import GSDEngine`
+2. Import `from shared.engine import Supervisor` (as `mira-bots/telegram/bot.py` does)
 3. Instantiate engine the same way as existing adapters
 4. Implement event handler:
    - Derive a unique `chat_id` string (must be consistent across turns for the same conversation)
@@ -168,9 +167,9 @@ mira-bot-telegram:
 All adapters import the engine the same way:
 
 ```python
-from shared.gsd_engine import GSDEngine
+from shared.engine import Supervisor
 
-engine = GSDEngine(
+engine = Supervisor(
     db_path=os.environ.get("MIRA_DB_PATH", "/data/mira.db"),
     openwebui_url=OPENWEBUI_BASE_URL,
     api_key=OPENWEBUI_API_KEY,
@@ -180,4 +179,4 @@ engine = GSDEngine(
 )
 ```
 
-`GSDEngine` wraps `Supervisor` from `engine.py`. The Supervisor is the authoritative entry point.
+`Supervisor` in `mira-bots/shared/engine.py` is the authoritative entry point. The old `shared/gsd_engine.py` wrapper no longer exists; copy the constructor from `mira-bots/telegram/bot.py` for the current arguments.

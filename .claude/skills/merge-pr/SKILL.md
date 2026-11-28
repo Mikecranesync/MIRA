@@ -83,7 +83,7 @@ the remote moved since your last fetch instead of silently clobbering it.
 gh pr checks <PR#> --watch
 ```
 
-- **All green** → proceed to merge.
+- **All green** → go to the review gate in step 5 (green CI alone is not enough).
 - **Red** → triage before touching anything: is it a real failure your rebase
   introduced, or pre-existing/flaky on `main`? Compare against `origin/main`'s
   latest run (`gh run list --branch main`). Per root CLAUDE.md's CI & Merge
@@ -93,16 +93,26 @@ gh pr checks <PR#> --watch
 - Still red after a genuine fix attempt and you can't converge → stop and ask,
   don't loop retries blindly (`session-discipline.md`).
 
-## 5. Merge
+## 5. Review gate, then a human merges the reviewed head
 
-Only with explicit user go-ahead (a merge is its own one-word OK, separate
-from having started this skill):
+Every push in steps 1–3 (and every PR body edit) creates a version nobody has
+reviewed yet. Green CI is not a review. Before any merge:
+
+1. Read the current head: `gh pr view <PR#> --json headRefOid --jq .headRefOid`.
+2. Confirm a passing adversarial review names **that exact SHA** and the current
+   body (`docs/adversarial-review-workflow.md`; the trusted runner is
+   `scripts/adversarial-review-trusted.sh` on `origin/main`). If the review is
+   missing, names an older SHA, or the body changed after it, **stop**: run or
+   request the review, do not merge.
+3. Stop here and hand the PR number and that SHA to the person who merges. This
+   skill does not merge. The merger pins the merge to the reviewed head so a
+   later push cannot slip in:
 
 ```bash
-gh pr merge <PR#> --squash --delete-branch
+gh pr merge <PR#> --squash --delete-branch --match-head-commit <reviewed-sha>
 ```
 
-Squash, conventional commit title, delete the branch after.
+If the head moved after the review, that command refuses; that is the point.
 
 ## 6. Confirm the release tag — don't hand-create a duplicate
 

@@ -38,21 +38,19 @@ You MUST run `/mira-test-bot-grounding` (or the equivalent pytest invocation bel
 ## Commands
 
 ```bash
-# All four layers — use this by default
-/mira-test-bot-grounding
-
-# Or run the offline subset directly (no GROQ_API_KEY needed):
+# Default pre-push check: the hermetic layers, no keys, no network, $0
 PATH="/opt/homebrew/bin:$PATH" python3 -m pytest \
   mira-bots/tests/test_recall_no_embedding_fallthrough.py \
   mira-bots/tests/test_engine_no_embedding_gs11.py \
   tests/test_quality_gate_stream_aware.py -v
 
-# LLM-judged benchmark (needs Doppler):
-GROQ_API_KEY=$(doppler secrets get GROQ_API_KEY -p factorylm -c prd --plain) \
-  python3 mira-bots/benchmarks/deepeval_suite.py \
-    --mode offline --output /tmp/deepeval_results
-jq '.cases[]|select(.case_id=="de-in-06-gs11-modbus")' /tmp/deepeval_results/results_*.json
 ```
+
+**The LLM-judged layer (`mira-bots/benchmarks/deepeval_suite.py`) is NOT a routine check.** Despite
+its `--mode offline` flag it calls a network judge, and it picks OpenAI first if an `OPENAI_API_KEY`
+is in the shell. Run it only when the human explicitly asks, with a stated dollar budget
+(`.claude/rules/zero-token-architecture.md`), from the `factorylm/dev` Doppler config, never `prd`,
+and with `OPENAI_API_KEY` unset unless the human chose that provider.
 
 ## How to interpret failures
 

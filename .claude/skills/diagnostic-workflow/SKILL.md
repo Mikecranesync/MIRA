@@ -8,7 +8,6 @@ description: MIRA Guided Socratic Dialogue FSM — states, workers, confidence s
 ## Source Files
 
 - `mira-bots/shared/engine.py` — Supervisor class, FSM, worker dispatch, state persistence
-- `mira-bots/shared/gsd_engine.py` — GSDEngine (thin wrapper used by bot adapters)
 - `mira-bots/shared/guardrails.py` — Intent classification, safety keywords, output validation
 - `mira-bots/prompts/diagnose/active.yaml` — Live system prompt (hot-reloadable, no restart needed)
 - `mira-bots/shared/workers/` — vision_worker.py, rag_worker.py, print_worker.py, plc_worker.py
