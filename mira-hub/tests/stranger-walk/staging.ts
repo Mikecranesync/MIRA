@@ -6,6 +6,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { closedAnswerFrames } from "./stream-decode";
 import { abstainTrace, safetyStopTrace, streamStatus, type Manual } from "./score";
 
 /** The ONLY base this walk may touch (same guard as retrieval-acceptance.yml). */
@@ -303,6 +304,11 @@ function jevDecisionNoCallProblem(value: unknown): string | null {
   if (decision.input_tokens != null || decision.latency_ms != null || decision.model != null) {
     return `Jev decision skipped ${reason} but records tokens, latency or a model`;
   }
+  const signals = obj(decision.signals);
+  if ((Object.hasOwn(decision, "signals") && (!signals || Object.keys(signals).length !== 0)) ||
+      decision.failure_class != null || decision.failure_class_confidence != null || decision.failure_class_probabilities != null) {
+    return `Jev decision skipped ${reason} but records evaluator results`;
+  }
   return null;
 }
 
@@ -448,29 +454,15 @@ function streamKeys(sse: string | null): { traceId: string | null; provider: str
 
 export type LedgerReceipt = { traceId: string | null; rows: LedgerRow[]; verdict: LedgerVerdict };
 
-/** A creditable stream ends cleanly and contains one trace and one terminal status. */
-function completeNoCallStream(sse: string | null, traceId: string, finalStatus: string): boolean {
-  const payloads = (sse ?? "").split("\n").filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trim());
-  if (payloads.pop() !== "[DONE]") return false;
-  let traces = 0;
-  let statuses = 0;
-  for (const payload of payloads) {
-    let frame: Record<string, unknown> | null;
-    try { frame = obj(JSON.parse(payload)); } catch { return false; }
-    if (!frame || typeof frame.kind !== "string" || frame.kind === "usage") return false;
-    if (frame.kind === "trace" && (++traces !== 1 || frame.traceId !== traceId)) return false;
-    if (frame.kind === "status" && (++statuses !== 1 || frame.status !== finalStatus)) return false;
-  }
-  return traces === 1 && statuses === 1;
-}
-
 /** Check the closed stream and its exact ledger row before CV-101 releases a booking. */
 export function noCallCreditTrace(sse: string | null, receipt: LedgerReceipt): string | null {
   const { traceId, verdict, rows } = receipt;
   if (!traceId || !verdict.ok || verdict.kind === "served" || verdict.answerUsd !== 0 || verdict.jevInputTokens !== 0) return null;
   const stop = verdict.kind === "zero_call";
   const streamTrace = stop ? safetyStopTrace(sse) : abstainTrace(sse);
-  if (streamTrace !== traceId || !completeNoCallStream(sse, traceId, stop ? "answered" : "insufficient_evidence")) return null;
+  const frames = closedAnswerFrames(sse, stop ? "answered" : "insufficient_evidence");
+  if (streamTrace !== traceId || !frames || frames.filter((frame) => frame.kind === "trace").length !== 1 ||
+      frames.some((frame) => frame.kind === "usage" || frame.kind === "error")) return null;
   const evidence = oneRow(rows, traceId);
   if ("reason" in evidence) return null;
   const generation = obj(evidence.packet.generation);

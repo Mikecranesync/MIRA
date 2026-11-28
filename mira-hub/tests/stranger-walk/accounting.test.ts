@@ -607,6 +607,8 @@ describe("CV-101 paid admission and strict no-call credit", () => {
     ["conflicting generation fields", STOP_SSE, [stopRow({}, { generation: { attempts: [], served_provider: null, served_model: "gpt-5.4-mini", input_tokens: null, output_tokens: null } })]],
     ["sufficiency timeout", STOP_SSE, [stopRow({}, { answer_gate: { ...stopRow().evidence_packet!.answer_gate as object, jev_skipped_reason: "timeout" } })]],
     ["safety judge ran", STOP_SSE, [stopRow({}, { answer_gate: { ...stopRow().evidence_packet!.answer_gate as object, safety_outcome: { semantic_verdict: "safe" } } })]],
+    ["missing SSE event delimiters", STOP_SSE.replaceAll("\n\n", "\n"), [stopRow()]],
+    ["content after terminal status", STOP_SSE.replace("data: [DONE]", 'data: {"kind":"content","content":"late"}\n\ndata: [DONE]'), [stopRow()]],
     ["incomplete stream", STOP_SSE.replace("data: [DONE]", ""), [stopRow()]],
     ["extra trace", STOP_SSE.replace("data: [DONE]", `data: {"kind":"trace","traceId":"${"f".repeat(32)}"}\n\ndata: [DONE]`), [stopRow()]],
     ["malformed stream data", STOP_SSE.replace("data: [DONE]", "data: {broken}\n\ndata: [DONE]"), [stopRow()]],
@@ -619,6 +621,30 @@ describe("CV-101 paid admission and strict no-call credit", () => {
     expect(settlementOf(meter, 0.5).settle).toBe(false);
     expect(() => admitPaidTurn(meter, runtime, runtime, "S6")).toThrow(/budget stop/);
   });
+
+  const disabled = {
+    skipped_reason: "disabled", signals: {}, failure_class: null, failure_class_confidence: null,
+    failure_class_probabilities: null, latency_ms: null, input_tokens: null, model: null,
+  };
+  it.each([[STOP_SSE, stopRow], [ABSTAIN_SSE, abstainRow]] as const)(
+    "credits an empty skip record and rejects its contradictory evaluator results", async (sse, makeRow) => {
+      for (const [decision, credit] of [
+        [disabled, true],
+        [{ ...disabled, signals: { follows_evidence: 0.98 } }, false],
+        [{ ...disabled, failure_class: "retrieval" }, false],
+        [{ ...disabled, failure_class_confidence: 0.98 }, false],
+        [{ ...disabled, failure_class_probabilities: { retrieval: 1 } }, false],
+      ] as const) {
+        const meter = new BudgetMeter(0.5);
+        admitPaidTurn(meter, runtime, runtime, "S5b");
+        const ledger = await ledgerVerdictFor(tenant, sse, async () => [makeRow({}, { jev_decision: decision })]);
+        reconcilePaidTurn(meter, "S5b", sse, ledger);
+        expect(meter.booked).toBeCloseTo(credit ? 0 : meter.perTurn);
+        expect(settlementOf(meter, 0.5).settle).toBe(credit);
+        if (!credit) expect(() => admitPaidTurn(meter, runtime, runtime, "S6")).toThrow(/budget stop/);
+      }
+    },
+  );
 
   it("credits each trace once and refuses a replay under a later admitted step", async () => {
     const meter = new BudgetMeter(0.5);
