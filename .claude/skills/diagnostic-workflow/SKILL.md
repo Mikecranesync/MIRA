@@ -35,7 +35,7 @@ IDLE → ASSET_IDENTIFIED → Q1 → Q2 → Q3 → DIAGNOSIS → FIX_STEP → RE
 | DIAGNOSIS         | Root cause identified; presenting likely cause to technician.    |
 | FIX_STEP          | Walking tech through one action step at a time.                  |
 | RESOLVED          | Tech confirmed fix worked. Session closes.                       |
-| SAFETY_ALERT      | Entered by `fsm.advance_state()` from the MODEL's output: `next_state: "SAFETY_ALERT"` (or its alias `ESCALATE`), or a `SAFETY_KEYWORDS` phrase in the model's reply. A classifier match on the technician's message only flags the reply (see Safety). |
+| SAFETY_ALERT      | Entered by `fsm.advance_state()` from the model's output: a literal `next_state: "SAFETY_ALERT"`, a `SAFETY_KEYWORDS` phrase in the engine-processed reply, or the alias `ESCALATE` (not while in `ELECTRICAL_PRINT`). See "Safety" for the order. A classifier match on the technician's message only flags the reply. |
 | ELECTRICAL_PRINT  | Photo classified as schematic/ladder logic; print_worker active. |
 
 State is stored per `chat_id` in SQLite `conversation_state` table (WAL mode). `_load_state()` / `_save_state()` in `engine.py`.
@@ -94,7 +94,13 @@ Read the constants in `guardrails.py` for the current phrase lists rather than c
 
 A safety result (or the router's `safety_concern`) does **not** stop the turn on the normal diagnostic path in `process_full()`: the engine records a hazard banner (`_SAFETY_FLAG` in `mira-bots/shared/engine.py`), fires `push_safety_alert`, and keeps routing; the `process_full()` wrapper puts the banner above whatever answer the turn makes, and the classifier match by itself does not move the FSM into `SAFETY_ALERT`. This is the owner decision of 2026-09-27, "flag, never block", pinned by `mira-bots/tests/test_engine_drive_pack_fastpath.py`. Other entry points may handle safety separately; check the one you are changing rather than assuming this path.
 
-The LLM system prompt (`active.yaml`) also defines a SAFETY OVERRIDE for photo-based hazard detection (`next_state: "SAFETY_ALERT"`). The state is entered by `fsm.advance_state()` from the model's output only: that `next_state` (or its alias `ESCALATE`), or a `SAFETY_KEYWORDS` phrase in the model's reply.
+The LLM system prompt (`active.yaml`) also defines a SAFETY OVERRIDE for photo-based hazard detection (`next_state: "SAFETY_ALERT"`). The state is entered only by `fsm.advance_state()`, which checks in this order:
+
+1. A `SAFETY_KEYWORDS` phrase in `parsed["reply"]`, or a literal `next_state == "SAFETY_ALERT"`: enter `SAFETY_ALERT`.
+2. Current state is `ELECTRICAL_PRINT`: stay there.
+3. Alias normalisation (`_STATE_ALIASES`, so `ESCALATE` becomes `SAFETY_ALERT`), then the `VALID_STATES` and backward-move checks.
+
+So `ESCALATE` does **not** reach `SAFETY_ALERT` while the session is in `ELECTRICAL_PRINT`; schematic test fixtures must use the literal `SAFETY_ALERT`. The reply that step 1 scans is the engine-processed reply, not the raw model text: `engine.py` runs `check_output()` on it first and, on photo turns, may prepend the asset key and the technician's caption (`"<asset> — reported: <caption>"`). A safety phrase in that caption can therefore trigger `SAFETY_ALERT` even if the model never wrote it. Test against the processed reply.
 
 ---
 
@@ -108,7 +114,7 @@ The RAG worker owns it: `mira-bots/shared/workers/rag_worker.py` → `_active_sy
 - **Local Docker Compose bot:** the Dockerfiles copy `mira-bots/prompts/` into the image and Compose does not mount it, so a restart keeps the OLD prompt. Rebuild and recreate the service (`docker compose build <service>` then `docker compose up -d <service>`).
 - **Staging or production:** only through the governed deploy in `docs/environments.md`.
 
-Before testing a new state or transition, bump `version` in `active.yaml` and confirm the worker reports it: the RAG worker puts it in the `prompt_version` metadata of its `trace_rag_query` trace. When `MIRA_DIRECT_ANSWER_MODE` is on, the worker uses `DIRECT_ANSWER_SYSTEM_PROMPT` instead and ignores `active.yaml`.
+Before testing a new state or transition, bump `version` in `active.yaml`. The `prompt_version` in the `trace_rag_query` trace is only a metadata check: `_load_prompt_meta()` reads the version separately from the prompt text, and if `system_prompt` is blank or missing the worker silently falls back to the built-in `GSD_SYSTEM_PROMPT` while the trace still shows your new version. To prove the edited text reached the model, put a unique marker in `system_prompt` and confirm it appears in the request your mock provider captured. When `MIRA_DIRECT_ANSWER_MODE` is on, the worker uses `DIRECT_ANSWER_SYSTEM_PROMPT` instead and ignores `active.yaml`.
 
 Prompt structure (key fields):
 ```yaml
