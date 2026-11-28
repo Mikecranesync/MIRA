@@ -165,7 +165,32 @@ async function openProject(page: Page, name: string) {
   await page.getByRole("heading", { level: 1, name }).waitFor({ timeout: 30_000 });
 }
 
-type Ask = { text: string; status: string | null; stop: boolean; citations: { n: string; title: string; page: string | null }[]; served: ServedCitation[]; content: string; servedStatus: string; sawStatus: boolean; answerTexts: string[]; lifecycle: string | null; saved: boolean; viewer: { fileId: string | null; page: string | null } | null; ledger: string; machineLabel: string; ms: number };
+type OpenedCitation = Awaited<ReturnType<typeof viewerTargetOf>> & { renderedPage: string | null };
+
+async function openFirstCitation(page: Page, turn: Locator, shotName: string): Promise<OpenedCitation | null> {
+  const inline = turn.getByRole("button", { name: /^Open citation / }).first();
+  const chip = (await inline.count()) ? inline : turn.locator('[data-part-type="source"]').first();
+  if (!(await chip.count())) return null;
+  await press(page, chip);
+  const dialog = page.getByRole("dialog", { name: "Source viewer" });
+  try {
+    const frame = UI.clone.viewerFrame(page);
+    const open = await frame.waitFor({ state: "visible", timeout: 20_000 }).then(() => true, () => false);
+    if (!open) return null;
+    const target = await viewerTargetOf(frame);
+    if (!target.fileId || !target.page) return { ...target, renderedPage: null };
+    const outcome = frame.contentFrame().locator('canvas[data-rendered-page], main[data-viewer-state="failed"]').first();
+    const visible = await outcome.waitFor({ state: "visible", timeout: 20_000 }).then(() => true, () => false);
+    const renderedPage = visible ? await outcome.getAttribute("data-rendered-page") : null;
+    return { ...target, renderedPage };
+  } finally {
+    await shot(page, shotName);
+    const close = dialog.getByRole("button", { name: "Close source viewer" });
+    if (await close.isVisible()) await press(page, close);
+  }
+}
+
+type Ask = { text: string; status: string | null; stop: boolean; citations: { n: string; title: string; page: string | null }[]; served: ServedCitation[]; content: string; servedStatus: string; sawStatus: boolean; answerTexts: string[]; lifecycle: string | null; saved: boolean; savedId: string | null; viewer: OpenedCitation | null; ledger: string; machineLabel: string; ms: number };
 
 /** Set once the run is priced: identity read + drift check before every paid dispatch (Codex r1 F1). */
 let paidRuntime: { base: string; start: RuntimeIdentity } | null = null;
@@ -231,18 +256,7 @@ async function ask(page: Page, q: string, meter: BudgetMeter, tenantId: string, 
   const whole = (await settled.innerText().catch(() => "")).replace(/\s+\n/g, "\n");
   writeFileSync(path.join(OUT, `turn-${shotN + 1}.txt`), `${q}\n----\n${whole}\n----SSE----\n${(sse ?? "").slice(0, 200_000)}`);
   const machineLabel = (whole.match(/(No machine[^\n]*|Machine:[^\n]*|CV-101[^\n]*evidence[^\n]*)/) ?? [""])[0];
-  let viewer: Ask["viewer"] = null;
-  if (openCitation) {
-    const inline = settled.getByRole("button", { name: /^Open citation / }).first();
-    const chip = (await inline.count()) ? inline : settled.locator('[data-part-type="source"]').first();
-    if (await chip.count()) {
-      await chip.click();
-      const open = await UI.clone.viewerFrame(page).waitFor({ state: "visible", timeout: 20_000 }).then(() => true, () => false);
-      if (open) viewer = await viewerTargetOf(UI.clone.viewerFrame(page));
-      await shot(page, "viewer");
-      await page.keyboard.press("Escape");
-    }
-  }
+  const viewer = openCitation ? await openFirstCitation(page, settled, "viewer") : null;
   void cardsOf;
   const servedTurn = await servedTurnOf(sse ?? "");
   // Every readable rendered answer text part, in order (banner and chips are not text parts). A part
@@ -261,7 +275,7 @@ async function ask(page: Page, q: string, meter: BudgetMeter, tenantId: string, 
     .catch(() => [] as RenderedPart[]);
   const answerTexts = readableTexts(parts);
   const lifecycle = await settled.getAttribute("data-lifecycle").catch(() => null);
-  return { text: whole, status, stop: rec.safety.kind === "stop", citations: rec.citations, served: servedTurn.citations, content: servedTurn.content, servedStatus: servedTurn.status, sawStatus: servedTurn.sawStatus, answerTexts, lifecycle, saved, viewer, ledger: lv ? (lv.verdict.ok ? lv.verdict.kind : `FAIL ${lv.verdict.reason}`) : "not read", machineLabel, ms: Date.now() - t0 };
+  return { text: whole, status, stop: rec.safety.kind === "stop", citations: rec.citations, served: servedTurn.citations, content: servedTurn.content, servedStatus: servedTurn.status, sawStatus: servedTurn.sawStatus, answerTexts, lifecycle, saved, savedId, viewer, ledger: lv ? (lv.verdict.ok ? lv.verdict.kind : `FAIL ${lv.verdict.reason}`) : "not read", machineLabel, ms: Date.now() - t0 };
 }
 
 async function newChat(page: Page) {
@@ -554,10 +568,18 @@ test("cv101 journey", async () => {
       await newChat(page);
       const a = await ask(page, Q_MAIN, meter, tenantId, true);
       const vals = RATINGS.map((re) => re.test(a.text));
-      const p19 = a.citations.some((c) => /\b19\b/.test(`${c.page ?? ""}`));
-      s.actual = `status=${a.status} ledger=${a.ledger} ${a.ms}ms; values 15A/1.5A/2A=${vals.join("/")} citesP19=${p19}; citations=${JSON.stringify(a.citations).slice(0, 300)}; machine="${a.machineLabel}"; viewer=${JSON.stringify(a.viewer)} (want file ${ids.fileId} page 19)`;
-      const viewerOk = a.viewer?.fileId === ids.fileId && a.viewer?.page === "19";
-      s.verdict = vals.every(Boolean) && p19 && viewerOk ? "PASS" : "FAIL";
+      const p19 = a.citations.some((c) => c.title === MANUAL.name && c.page === "19");
+      const streamedP19 = a.served.some((c) => c.fileId === ids.fileId && c.title === MANUAL.name && String(c.page) === "19");
+      let reopened: OpenedCitation | null = null;
+      if (a.savedId) {
+        await page.reload();
+        const saved = page.locator(`.fl-turn--aui[data-role="assistant"][data-turn-id="${a.savedId}"]`);
+        await saved.waitFor({ state: "visible", timeout: 30_000 });
+        reopened = await openFirstCitation(page, saved, "s5-viewer-after-reload");
+      }
+      s.actual = `status=${a.status} ledger=${a.ledger} ${a.ms}ms; values 15A/1.5A/2A=${vals.join("/")} citesP19=${p19} streamedP19=${streamedP19}; saved=${a.saved}; viewer=${JSON.stringify(a.viewer)} reopened=${JSON.stringify(reopened)} (want file ${ids.fileId} page 19 rendered)`;
+      const viewerOk = [a.viewer, reopened].every((target) => target?.fileId === ids.fileId && target?.page === "19" && target.renderedPage === "19");
+      s.verdict = vals.every(Boolean) && p19 && streamedP19 && viewerOk ? "PASS" : "FAIL";
     });
     await step("S5b-caution", "Revision 5 (pinned): a stop whose streamed and rendered answer are exactly the pinned paid2 stop text pointing to the p.5 warning, with a served page-5 warning citation on the attached manual", page, async (s) => {
       await newChat(page);
