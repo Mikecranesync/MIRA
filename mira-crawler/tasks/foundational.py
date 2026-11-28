@@ -66,6 +66,27 @@ DIRECT_TARGETS = [
         "manufacturer": "",
         "description": "OSHA eTool — Electrical Safety",
     },
+    {
+        "name": "dafi_21_101",
+        "url": "https://static.e-publishing.af.mil/production/1/af_a4/publication/dafi21-101/dafi21-101.pdf",
+        "source_type": "standard",
+        "manufacturer": "",
+        "description": "DAFI 21-101 Aircraft and Equipment Maintenance Management",
+    },
+    {
+        "name": "dafman_91_203",
+        "url": "https://static.e-publishing.af.mil/production/1/af_se/publication/dafman91-203/dafman91-203.pdf",
+        "source_type": "standard",
+        "manufacturer": "",
+        "description": "DAFMAN 91-203 Air Force Occupational Safety, Fire, and Health Standards",
+    },
+    {
+        "name": "afi_24_302",
+        "url": "https://static.e-publishing.af.mil/production/1/af_a4/publication/afi24-302/afi24-302.pdf",
+        "source_type": "standard",
+        "manufacturer": "",
+        "description": "AFI 24-302 Vehicle Management",
+    },
     # ── TIER 5: Technical reference PDFs ────────────────────────────
     {
         "name": "abb_motor_nameplate",

@@ -79,6 +79,31 @@ tiers:
       license: public-domain
       description: "OSHA eTool — Electrical Safety"
 
+    # Public Air Force publications (2026-11-28, for the RFI FA558726R1000
+    # response). e-Publishing PDFs marked "no releasability restrictions";
+    # US Government works, so public domain. Base supplements are left out:
+    # they are local and would outrank nothing.
+    dafi_21_101:
+      url: "https://static.e-publishing.af.mil/production/1/af_a4/publication/dafi21-101/dafi21-101.pdf"
+      type: standard
+      format: pdf
+      license: public-domain
+      description: "DAFI 21-101 Aircraft and Equipment Maintenance Management"
+
+    dafman_91_203:
+      url: "https://static.e-publishing.af.mil/production/1/af_se/publication/dafman91-203/dafman91-203.pdf"
+      type: standard
+      format: pdf
+      license: public-domain
+      description: "DAFMAN 91-203 Air Force Occupational Safety, Fire, and Health Standards"
+
+    afi_24_302:
+      url: "https://static.e-publishing.af.mil/production/1/af_a4/publication/afi24-302/afi24-302.pdf"
+      type: standard
+      format: pdf
+      license: public-domain
+      description: "AFI 24-302 Vehicle Management"
+
   # ── TIER 3: Manufacturer Free Docs ──────────────────────────────
   3_manufacturer:
     automationdirect_gs20:
