@@ -1,6 +1,6 @@
 ---
 name: ship-pr
-description: Use when turning working changes into a green, mergeable PR — branch fresh off main, run the affected tests + lint, distinguish pre-existing main failures from branch-introduced regressions, open a PR with an evidence body, and poll CI to green. The propose→CI→mergeable half of the ship loop. Hands off to the `ship` skill for merge→deploy→verify-live. Triggers on "open a PR", "get this PR green", "propose this change", "make this mergeable".
+description: Use when turning working changes into a green, mergeable PR — branch fresh off main, run the affected tests + lint, distinguish pre-existing main failures from branch-introduced regressions, open a PR with an evidence body, and poll CI to green. The propose→CI→mergeable half of the ship loop. Stops at mergeable; a human merges and production release follows the governed release process. Triggers on "open a PR", "get this PR green", "propose this change", "make this mergeable".
 ---
 
 # ship-pr
@@ -11,11 +11,17 @@ deploy.
 
 ## Route first (don't reimplement a sibling)
 
-- **Merge + deploy + verify-live** (a PR is already green/ready) → use `ship`.
-  This skill ends where `ship` begins.
-- **Visible mira-web change** (`/`, `/cmms`, `/pricing`, views, CSS) → use
-  `design-ship-routine` (snapshot→PR→deploy→verify:live). It owns the visual
-  proof loop.
+- **Merge** (a PR is already green/ready) → a human merges; see `merge-pr`
+  for the rebase→green→merge mechanics once that human OK exists.
+- **Deploy / verify-live** → not this skill. Production release follows the
+  governed process in `docs/environments.md` and root `CLAUDE.md`
+  § Environments (`deploy-vps.yml` with the approved release SHA and a matching
+  staging receipt), with its own explicit human authorization.
+- **Visible UI change** → new presentation goes into the shared FactoryLM shell
+  (`packages/factorylm-theme/**`, `packages/factorylm-interaction/**`,
+  `packages/factorylm-ui/**`, `apps/factorylm-ui-lab/**`) per
+  `.claude/rules/factorylm-unified-ui-cutover.md`. The legacy mira-web, Hub and
+  mobile presentation trees are feature-frozen; never add a page there.
 - **Commit hygiene only** (no PR yet) → `smart-commit`.
 - Otherwise continue below.
 
@@ -128,8 +134,8 @@ the checkpoint a future session resumes from (`session-discipline.md` §5).
 ## Done-when
 
 PR is open, CI is green (or every red is triaged to pre-existing/flaky with
-evidence), and the handoff is written. **Not** merged, **not** deployed — hand
-to `ship` for that.
+evidence), and the handoff is written. **Not** merged, **not** deployed — those
+need their own explicit human OK and the governed release process.
 
 ## What NOT to do
 
@@ -137,14 +143,17 @@ to `ship` for that.
 - ❌ `git add -A` over foreign WIP (`tools/__init__.py`, `ANTIGRAVITY_*.md`).
 - ❌ Report "+N passing" from a partial suite, or attribute a pre-existing main
   failure to your branch.
-- ❌ Merge or deploy here — that's `ship` / `design-ship-routine`, and it needs
-  its own explicit human OK.
+- ❌ Merge or deploy here — both need their own explicit human OK, and deploys
+  go only through the governed release process.
+- ❌ Add or change a page in the frozen mira-web / Hub / mobile presentation
+  trees — new UI goes into the shared FactoryLM shell.
 - ❌ Claim "PR is green" without reading the actual check rollup.
 
 ## Cross-references
 
-- `.claude/skills/ship/SKILL.md` — the merge→deploy→verify-live half this hands off to
-- `.claude/skills/design-ship-routine.md` — visible mira-web ship loop
+- `.claude/skills/merge-pr/SKILL.md` — merge mechanics, after a human OK
+- `.claude/rules/factorylm-unified-ui-cutover.md` — where new UI goes (shared shell)
+- `docs/environments.md` — governed staging→production promotion
 - `.claude/skills/smart-commit/SKILL.md` — commit hygiene before a PR exists
 - `.claude/rules/session-discipline.md` — scoped commits, regression recheck, checkpointing
 - `tools/hooks/git-state-guard.sh` — the P0 preflight guard reused in §0

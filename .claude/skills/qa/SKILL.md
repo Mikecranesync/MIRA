@@ -16,10 +16,10 @@ QA specs were repeatedly diagnosed as "VPS not deployed" — the spec ran agains
 1. **Confirm the build is live FIRST.** Before running any assertion:
    - Get the expected commit: `git rev-parse --short HEAD` (or the PR's merge sha).
    - Probe prod for it — a `/api/health` version field, image age, or a behavioural marker unique to this change.
-   - If the live build is older than the change under test → **stop**. The deploy hasn't landed; trigger/await it (see `ship`) before running the spec. Do NOT report the spec result as a regression.
+   - If the live build is older than the change under test → **stop**. The deploy hasn't landed; wait for the governed release (do not trigger a deploy yourself) before running the spec. Do NOT report the spec result as a regression.
 2. **Run the spec against the deployed URL** (not localhost — localhost can't catch deploy regressions):
    - Hub proof specs: `mira-hub/tests/e2e/proof-pr-<N>.spec.ts` (pattern: `reference_hub_proof_spec_pattern`).
-   - mira-web visible surfaces: prefer `design-ship-routine`'s `bun run verify:live`.
+   - mira-web visible surfaces: `cd mira-web && bun run verify:live` (Playwright check of the deployed site; it only writes local screenshots).
    - AskMira / kiosk: use the `askmira-tester` skill's regression bake.
    - Windows note: Playwright CDP/websocket handshake is blocked by Defender on this host — use the documented fallback (`chrome --headless=new --screenshot=...` or the playwright MCP) rather than connectOverCDP.
 3. **Report pass / skip / fail counts** explicitly — not "looks good". Quote failing assertions verbatim.
