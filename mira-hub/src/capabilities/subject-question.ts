@@ -117,8 +117,11 @@ const GAP_WORDS = new Set([
 
 const SENTENCE_END = /[.!?\n]/;
 /** R1 F3: a label abbreviation's full stop ("part no.", "cat. no.", "ref.", "Nr.") does not end
- *  the sentence. */
-const LABEL_ABBREVIATION = /(?<![A-Za-z])(no|cat|ref|nr)\.(?=[ \t]+\S)/gi;
+ *  the sentence. #6178: nor does it when a colon follows it ("order no.: 6AV…"). */
+const LABEL_ABBREVIATION = /(?<![A-Za-z])(no|cat|ref|nr)\.(?=[ \t]+\S|:)/gi;
+/** #6178: a possessive right after the maker ("Eaton's breaker") is part of the maker phrase, so
+ *  the word after it is the one read. The text is already folded, so the apostrophe is ASCII. */
+const POSSESSIVE = /^'s(?![A-Za-z0-9])/i;
 /** The text with those full stops blanked, same length, so match positions still line up. */
 const withoutLabelStops = (s: string) => s.replace(LABEL_ABBREVIATION, (m) => `${m.slice(0, -1)} `);
 const norm = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]/g, "");
@@ -135,7 +138,7 @@ const gapIsPhrase = (gap: string[]) =>
 function usedAsMaker(text: string, index: number, matched: string, numbers: ReadonlySet<string>): boolean {
   const scan = withoutLabelStops(text);
   const before = scan.slice(0, index);
-  const after = scan.slice(index + matched.length);
+  const after = scan.slice(index + matched.length).replace(POSSESSIVE, "");
   const startCut = Math.max(...[...before.matchAll(new RegExp(SENTENCE_END, "g"))].map((m) => (m.index ?? -1) + 1), 0);
   const endCut = after.search(SENTENCE_END);
   const wordsBefore = wordsOf(before.slice(startCut));
