@@ -117,6 +117,20 @@ describe("namesOtherMaker: does the question name a maker other than this machin
     [`Eaton Nr. ${N} trips at start.`, SIEMENS, true],
     [`Parker called about the item ${N} trips at start.`, SIEMENS, false],
     [`Parker sent a ref. ${N} trips at start.`, SIEMENS, false],
+    // #6178: a colon right after a label abbreviation's full stop, with or without a space.
+    [`Eaton order no.: ${N} trips at start.`, SIEMENS, true],
+    [`Eaton order no.:${N} trips at start.`, SIEMENS, true],
+    [`Is the Eaton cat. no.: ${N} the right spare?`, SIEMENS, true],
+    [`Is ${N} the Eaton ref.: spare?`, SIEMENS, true],
+    [`Parker said no.: ${N} trips at start.`, SIEMENS, false],
+    // #6178: a possessive maker, with either apostrophe, before an equipment word or a number label.
+    [`Eaton’s breaker beside the ${N} trips.`, SIEMENS, true],
+    [`Eaton's breaker beside the ${N} trips.`, SIEMENS, true],
+    [`EATON’S breaker beside the ${N} trips.`, SIEMENS, true],
+    [`Eaton's part no. ${N} trips at start.`, SIEMENS, true],
+    [`Is ${N} Eaton's?`, SIEMENS, true],
+    [`Parker's van is parked by the ${N} panel.`, SIEMENS, false],
+    [`I asked Parker's team about the ${N} panel.`, SIEMENS, false],
     // R2 F4: a non-breaking hyphen (U+2011) or space (U+00A0) is folded the way the other detectors fold it.
     [`The SEW‑Eurodrive motor beside the ${N} trips.`, SIEMENS, true],
     [`The SEW Eurodrive motor beside the ${N} trips.`, SIEMENS, true],
@@ -324,6 +338,9 @@ describe("GET notebook detail: ask the technician (#6146)", () => {
     `Our Siemens TP700 Comfort panel trips whenever the Eaton order number ${N} is fitted. What is the rated supply voltage?`,
     `Our Siemens TP700 Comfort panel trips whenever the Eaton order no. ${N} is fitted. What is the rated supply voltage?`,
     `Our Siemens TP700 Comfort panel trips whenever the Eaton part # ${N} is fitted. What is the rated supply voltage?`,
+    // #6178: a colon after the label's full stop, and a possessive maker.
+    `Our Siemens TP700 Comfort panel trips whenever the Eaton order no.: ${N} is fitted. What is the rated supply voltage?`,
+    `Our Siemens TP700 Comfort panel ${N} trips whenever Eaton’s breaker beside the ${N} opens. What is the rated supply voltage?`,
   ])("asks on %s", async (question) => {
     vi.mocked(listTurns).mockResolvedValue([turn(question)] as never);
     const body = await (await GET(askingClient, params)).json();
