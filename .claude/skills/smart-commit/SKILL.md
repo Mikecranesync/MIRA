@@ -1,6 +1,9 @@
 ---
 name: smart-commit
 description: Stage all changes and write a conventional commit message
+# Manual-only: steps 3-4 run `git add -A` and push to main, which bypasses the
+# PR + cross-review loop and session-discipline rule 3. Never auto-invoke.
+disable-model-invocation: true
 ---
 
 1. Run `git diff` and `git status` to understand exactly what changed

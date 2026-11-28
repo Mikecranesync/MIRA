@@ -1,6 +1,8 @@
 ---
 name: stripe
 description: Stripe CLI operations for MIRA beta onboarding — create product/price/webhook, test webhooks locally, switch test/live mode
+# Manual-only: runs with factorylm/prd secrets and can switch Stripe to live mode (real money; owner rule: ask Mike before spending). Never auto-invoke.
+disable-model-invocation: true
 ---
 
 ## Environment

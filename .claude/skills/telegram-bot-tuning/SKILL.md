@@ -1,3 +1,8 @@
+---
+name: telegram-bot-tuning
+# Manual-only: runs with factorylm/prd secrets from a dev shell (CLAUDE.md hard constraint 4). Never auto-invoke.
+disable-model-invocation: true
+---
 # telegram_bot_tuning
 
 Automated interaction screener for MIRA's Telegram bot. Tails SQLite interactions,

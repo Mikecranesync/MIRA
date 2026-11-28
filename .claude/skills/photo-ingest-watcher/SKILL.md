@@ -1,6 +1,8 @@
 ---
 name: photo-ingest-watcher
 description: Monitor Google Drive for new equipment photos and trigger MIRA ingest pipeline
+# Manual-only: runs with factorylm/prd secrets from a dev shell (CLAUDE.md hard constraint 4). Never auto-invoke.
+disable-model-invocation: true
 ---
 
 ## Overview
