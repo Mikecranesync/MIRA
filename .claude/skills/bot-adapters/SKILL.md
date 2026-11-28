@@ -1,6 +1,7 @@
 ---
 name: bot-adapters
-description: MIRA bot adapter pattern — 4 platform implementations, how to add a new adapter, Docker patterns, env vars per platform
+description: >-
+  MIRA bot adapter pattern — 4 platform implementations, how to add a new adapter, Docker patterns, env vars per platform. Use when adding or changing a chat platform adapter in mira-bots/ (telegram, slack, teams or whatsapp bot.py) or wiring a new front door to the shared engine.
 ---
 
 # Bot Adapters

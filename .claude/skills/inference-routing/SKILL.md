@@ -1,6 +1,7 @@
 ---
 name: inference-routing
-description: MIRA dual-backend inference — Claude API vs local Open WebUI/Ollama, PII sanitization, Langfuse telemetry, prompt loading
+description: >-
+  MIRA dual-backend inference — Claude API vs local Open WebUI/Ollama, PII sanitization, Langfuse telemetry, prompt loading. Use when touching mira-bots/shared/inference/router.py, LLM calls in rag_worker.py, Langfuse telemetry, or switching INFERENCE_BACKEND between cloud and local.
 ---
 
 # Inference Routing

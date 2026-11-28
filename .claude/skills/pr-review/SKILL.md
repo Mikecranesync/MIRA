@@ -1,6 +1,7 @@
 ---
 name: pr-review
-description: Independent read-only PR review pinned to an exact SHA, with a claim table and a read-back-verified posted verdict
+description: >-
+  Independent read-only PR review pinned to an exact SHA, with a claim table and a read-back-verified posted verdict. Use when asked to independently review a PR at an exact commit (args: PR number, SHA, optional claims). Read-only: never edits, pushes or merges.
 ---
 Args: $PR_NUMBER $SHA [claims]
 

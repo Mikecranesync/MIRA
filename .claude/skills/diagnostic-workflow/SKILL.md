@@ -1,6 +1,7 @@
 ---
 name: diagnostic-workflow
-description: MIRA Guided Socratic Dialogue FSM — states, workers, confidence scoring, safety override, and how to extend the diagnostic pipeline
+description: >-
+  MIRA Guided Socratic Dialogue FSM — states, workers, confidence scoring, safety override, and how to extend the diagnostic pipeline. Use when changing the diagnostic FSM, workers, confidence scoring or safety override in mira-bots/shared/engine.py, mira-bots/shared/workers/, guardrails.py, or the diagnose prompt (mira-bots/prompts/diagnose/active.yaml).
 ---
 
 # MIRA Diagnostic Workflow

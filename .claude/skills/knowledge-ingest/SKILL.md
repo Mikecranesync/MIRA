@@ -1,6 +1,7 @@
 ---
 name: knowledge-ingest
-description: MIRA knowledge ingest pipeline — chunking (sentence+table aware, token-capped for Gemma), dual embedding (nomic + EmbeddingGemma planned), NeonDB storage, Apify/Firecrawl discovery, textbook source strategy, 7 ingest scripts, photo pipeline
+description: >-
+  MIRA knowledge ingest pipeline — chunking (sentence+table aware, token-capped for Gemma), dual embedding (nomic + EmbeddingGemma planned), NeonDB storage, Apify/Firecrawl discovery, textbook source strategy, 7 ingest scripts, photo pipeline. Use when editing chunking, embedding or NeonDB storage in mira-crawler/ingest/ or mira-core/mira-ingest/, or planning a new knowledge-source ingest.
 ---
 
 # Knowledge Ingest
