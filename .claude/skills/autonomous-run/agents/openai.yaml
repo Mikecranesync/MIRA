@@ -1,0 +1,3 @@
+# Codex: never pick this skill on its own. Its preflight verifies Claude Code hooks only (Codex review #6155 F2).
+policy:
+  allow_implicit_invocation: false

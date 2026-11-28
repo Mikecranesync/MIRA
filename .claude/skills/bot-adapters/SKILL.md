@@ -4,6 +4,8 @@ description: >-
   MIRA bot adapter pattern — 4 platform implementations, how to add a new adapter, Docker patterns, env vars per platform. Use when adding or changing a chat platform adapter in mira-bots/ (telegram, slack, teams or whatsapp bot.py) or wiring a new front door to the shared engine.
 ---
 
+> ⚠️ **Partly out of date** (Codex review #6155 F4): `mira-bots/shared/gsd_engine.py` and `GSDEngine` no longer exist. Adapters use `Supervisor` from `mira-bots/shared/engine.py`; copy the import and setup pattern from a maintained adapter such as `mira-bots/telegram/bot.py`, not the recipe below. Rewrite tracked in #6159.
+
 # Bot Adapters
 
 ## Source Files

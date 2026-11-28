@@ -1,7 +1,7 @@
 ---
 name: inference-routing
 description: >-
-  MIRA dual-backend inference — Claude API vs local Open WebUI/Ollama, PII sanitization, Langfuse telemetry, prompt loading. Use when touching mira-bots/shared/inference/router.py, LLM calls in rag_worker.py, Langfuse telemetry, or switching INFERENCE_BACKEND between cloud and local.
+  MIRA dual-backend inference — cloud cascade (OpenAI, then OpenRouter) vs local Open WebUI/Ollama, PII sanitization, Langfuse telemetry, prompt loading. Use when touching mira-bots/shared/inference/router.py, LLM calls in rag_worker.py, Langfuse telemetry, or switching INFERENCE_BACKEND between cloud and local.
 ---
 
 # Inference Routing
@@ -34,7 +34,7 @@ Vision (VisionWorker + GLM-OCR) ALWAYS stays local regardless of INFERENCE_BACKE
 ### Switching Backends
 
 Set `INFERENCE_BACKEND` in Doppler `factorylm/prd`:
-- `"claude"` — routes LLM reasoning to Claude API
+- `"cloud"` — routes LLM reasoning to the cloud cascade (OpenAI, then OpenRouter; no Anthropic in the diagnostic cascade, see root `CLAUDE.md`). Any other value, including the legacy `"claude"`, leaves the router disabled.
 - `"local"` — routes to Open WebUI / Ollama
 
 No restart needed if using hot-reload. Otherwise `docker compose restart mira-bot-telegram`.

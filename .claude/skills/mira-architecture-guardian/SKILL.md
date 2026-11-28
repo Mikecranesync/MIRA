@@ -4,6 +4,8 @@ description: >-
   Use whenever a feature request, refactor proposal, or PR could expand MIRA outside its product wedge or break the grounded-by-default contract. Keeps Claude aligned with the North Star: Slack = front door, UNS/MQTT = nervous system, KG + component templates = memory, customer docs + work orders = evidence.
 ---
 
+> ⚠️ **Partly out of date** (Codex review #6155 F5): the "Slack = front door" framing below is superseded by `NORTH_STAR.md` (2026-06-22). The contract is the same approved-context answer on every adapter (Slack, Telegram, Ignition, QR, web). Never require a Slack dependency; judge grounding and evidence parity instead. Rewrite tracked in #6160.
+
 # MIRA Architecture Guardian
 
 ## When to invoke

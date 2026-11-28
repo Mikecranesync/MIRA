@@ -20,7 +20,7 @@ A failed pre-flight is a STOP, not "proceed with caution". The 2026-04-25 run ig
 
 3. **PLAN.md exists at branch root.** `test -f PLAN.md` — if missing, refuse. Template: `docs/templates/overnight-PLAN.md`. The PLAN must contain a numbered scope list, an explicit OUT-of-scope list, and per-task success criteria. If any of those are absent, ask the operator to fill them in before proceeding.
 
-4. **Hooks are wired.** `jq '.hooks | keys' .claude/settings.json` should return at least `Stop`, `PreToolUse`, `PostToolUse`, `SessionStart`. Confirm `Stop[0].hooks[0].command` references `tools/hooks/stop-gate.sh` and `PreToolUse[0].hooks[0].command` references `tools/hooks/prod-guard.sh`. If missing, refuse — the hooks are the safety net.
+4. **Hooks are wired (Claude Code only).** If this session is not Claude Code (for example Codex), **stop here and refuse**: these hooks live in `.claude/settings.json` and are not active for other clients, so the safeguards this preflight relies on would not run. `jq '.hooks | keys' .claude/settings.json` should return at least `Stop`, `PreToolUse`, `PostToolUse`, `SessionStart`. Confirm `Stop[0].hooks[0].command` references `tools/hooks/stop-gate.sh` and `PreToolUse[0].hooks[0].command` references `tools/hooks/prod-guard.sh`. If missing, refuse — the hooks are the safety net.
 
 5. **No override env vars set.** `echo "${MIRA_ALLOW_PROD:-}/${MIRA_SKIP_STOP_GATE:-}"` should print `/`. Those overrides exist for human-supervised use; an autonomous session has no business invoking them.
 
