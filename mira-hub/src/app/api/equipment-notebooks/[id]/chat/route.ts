@@ -2768,6 +2768,8 @@ async function handleChatTurn(
     if (componentScope) {
       // These records have a machine id, but no authoritative component binding.
       noteAnswer = "Open the Job sheet from the whole-machine view to read its saved notes.";
+    } else if (noteQuestion.target?.kind === "machine" && !jobNoteTargetMatches(noteQuestion.target, boundAsset)) {
+      noteAnswer = `That machine does not match this notebook’s confirmed machine. ${selectJob}`;
     } else {
       try {
         const jobIds = livingSheetJobId ? [livingSheetJobId] :
@@ -2795,7 +2797,12 @@ async function handleChatTurn(
           }
         }
       } catch {
-        noteAnswer = "I couldn’t read the saved notes. Reopen the Job sheet and try again.";
+        await abandonRequestClaim().catch(() => console.error("[notebook-chat] job-note request claim release failed"));
+        endRoot({ "mira.turn.aborted": true, "mira.error_code": "job_notes_unavailable" });
+        return NextResponse.json(
+          { error: "Saved job notes are temporarily unavailable. Try again.", code: "job_notes_unavailable" },
+          { status: 503, headers: { "Retry-After": "1" } },
+        );
       }
     }
     const responseText = `${JOB_NOTE_HEADER}\n\n${noteAnswer}`;

@@ -171,10 +171,21 @@ describe("CV-101 S12 job-note accounting", () => {
     meter.book();
     const receipt = await ledgerVerdictFor("test", sse, async () => [row]);
     expect(receipt.verdict).toMatchObject({ ok: true, kind: "served", jobNoteReadback: true });
-    meter.verify("S12", sse, receipt.verdict);
+    meter.verify("S12-recall", sse, receipt.verdict);
     expect(meter.unboundedReason).toBeNull();
     expect(meter.booked).toBe(meter.perTurn);
     expect(meter.canAfford()).toBe(true);
+  });
+
+  it("halts a non-S12 step even when the note stream and ledger are valid", async () => {
+    const meter = new BudgetMeter(0.5);
+    meter.book();
+    const receipt = await ledgerVerdictFor("test", sse, async () => [row]);
+    expect(receipt.verdict).toMatchObject({ ok: true, kind: "served", jobNoteReadback: true });
+    meter.verify("S6-wrong-model", sse, receipt.verdict);
+    expect(meter.unbounded).toBe("S6-wrong-model");
+    expect(meter.booked).toBe(meter.perTurn);
+    expect(meter.canAfford()).toBe(false);
   });
 
   it.each([
@@ -183,6 +194,9 @@ describe("CV-101 S12 job-note accounting", () => {
     ["different trace", sse, [{ ...row, evidence_packet: { ...row.evidence_packet, trace_id: "8".repeat(32) } }]],
     ["provider named", sse, [{ ...row, provider: "OpenAI" }]],
     ["no terminal marker", sse.replace("data: [DONE]", ""), [row]],
+    ["missing content", sse.replace(/data: {"kind":"content"[^\n]+\n\n/, ""), [row]],
+    ["error frame", sse.replace('data: {"kind":"status"', 'data: {"kind":"error","code":"interrupted"}\n\ndata: {"kind":"status"'), [row]],
+    ["missing event delimiters", sse.replaceAll("\n\n", "\n"), [row]],
     ["a Jev attempt", sse, [{ ...row, evidence_packet: { ...row.evidence_packet, jev_decision: { skipped_reason: "timeout" } } }]],
     ["paid usage in the stream", sse.replace("data: [DONE]", 'data: {"kind":"usage","inputTokens":12}\n\ndata: [DONE]'), [row]],
   ] as const)("halts the meter at %s", async (_label, stream, rows) => {
@@ -190,8 +204,8 @@ describe("CV-101 S12 job-note accounting", () => {
     meter.book();
     const receipt = await ledgerVerdictFor("test", stream, async () => [...rows]);
     expect(receipt.verdict).toMatchObject({ ok: false });
-    meter.verify("S12", stream, receipt.verdict);
-    expect(meter.unbounded).toBe("S12");
+    meter.verify("S12-recall", stream, receipt.verdict);
+    expect(meter.unbounded).toBe("S12-recall");
   });
 });
 

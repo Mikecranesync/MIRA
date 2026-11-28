@@ -121,6 +121,16 @@ const collapse = (t: string) => t.replace(/\s+/g, " ").trim();
  */
 export const visible = (t: string) => collapse(t.replace(/\*\*/g, ""));
 
+/** S12 must show the full stored note and its author in the saved reply for the verified receipt. */
+export function judgeSavedJobNote(
+  answer: { answerTexts: readonly string[]; saved: boolean; jobNoteReadback: boolean }, expectedNote: string,
+): boolean {
+  const expected = collapse(`Note by you: ${expectedNote}`);
+  return answer.saved && answer.jobNoteReadback && answer.answerTexts.some(
+    (text) => text.split(/\r?\n/).some((line) => collapse(line) === expected),
+  );
+}
+
 /**
  * S5b, revision 5 (Mike A, 2026-11-23; pinned text Mike A, 2026-11-25): the energized-work stop never
  * repeats a manual's words (#5349 posture). PASS = a terminal stop whose streamed body is exactly the

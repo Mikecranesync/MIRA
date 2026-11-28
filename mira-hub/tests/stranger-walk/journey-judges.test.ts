@@ -6,6 +6,7 @@ import {
   PINNED_S5B_STOP,
   WARNING_POINTER_TITLE,
   judgeCautionPointer,
+  judgeSavedJobNote,
   persistedRowIdOf,
   readableTexts,
   savedRowFor,
@@ -265,5 +266,18 @@ describe("savedRowFor (#5965, #5979: only the row the ledger recorded binds)", (
   });
   it("an assistant node with the ledger's row id but the question's role does not count", () => {
     expect(savedRowFor("r2", [{ id: "r2-q", role: "assistant", text: Q }, turns("r2")[1]], Q)).toBeNull();
+  });
+});
+
+describe("CV-101 S12 device acceptance", () => {
+  const note = "Synthetic test note: relay output suspected. Documentation check only.";
+  const complete = { saved: true, jobNoteReadback: true, answerTexts: [`Note by you: ${note}`] };
+  it("requires the complete saved note, technician attribution, and verified receipt", () => {
+    expect(judgeSavedJobNote(complete, note)).toBe(true);
+    expect(judgeSavedJobNote({ ...complete, answerTexts: ["Note by you: relay output suspected."] }, note)).toBe(false);
+    expect(judgeSavedJobNote({ ...complete, answerTexts: [note] }, note)).toBe(false);
+    expect(judgeSavedJobNote({ ...complete, answerTexts: [`Note by another technician: ${note}`] }, note)).toBe(false);
+    expect(judgeSavedJobNote({ ...complete, jobNoteReadback: false }, note)).toBe(false);
+    expect(judgeSavedJobNote({ ...complete, saved: false }, note)).toBe(false);
   });
 });

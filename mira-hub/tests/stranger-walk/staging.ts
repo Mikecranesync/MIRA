@@ -400,7 +400,9 @@ export class BudgetMeter {
       return;
     }
     if (ledger?.ok && ledger.kind === "served" && ledger.jobNoteReadback) {
-      if (!jobNoteReadbackTrace(sse)) this.halt(id, "job-note readback ledger conflicts with the stream");
+      if (id !== "S12-recall" || !jobNoteReadbackTrace(sse)) {
+        this.halt(id, "job-note readback is valid only for the complete S12 recall step");
+      }
       return;
     }
     const u = turnUsage(sse);

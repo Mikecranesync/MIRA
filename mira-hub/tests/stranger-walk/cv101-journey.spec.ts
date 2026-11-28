@@ -26,7 +26,7 @@ import { reserveWalkSpend, settleWalkSpend } from "./spend-ledger";
 import { assertOpenRouterCeiling, BudgetMeter, identity, ledgerVerdictFor, pricesFromEnv, releaseOwnPilotHold, runtimeDrift, runtimeOf, stagingBase, teardownTenant, worstCaseTurnUsd, type RuntimeIdentity } from "./staging";
 import { decodeChatBody } from "./stream-decode";
 import { admitPaidTurn, reconcilePaidTurn, recoverSetupTenant, requireDeployedPricing, settlementOf } from "./journey-guard";
-import { judgeCautionPointer, persistedRowIdOf, readableTexts, savedRowFor, servedTurnOf, type RenderedPart, type RenderedTurn, type ServedCitation } from "./journey-judges";
+import { judgeCautionPointer, judgeSavedJobNote, persistedRowIdOf, readableTexts, savedRowFor, servedTurnOf, type RenderedPart, type RenderedTurn, type ServedCitation } from "./journey-judges";
 import { exitOk, receiptOf, type Step } from "./journey-receipt";
 
 const TARGET = (process.env.CV_TARGET ?? "desktop") as "desktop" | "phone" | "pixel" | "tablet";
@@ -165,7 +165,7 @@ async function openProject(page: Page, name: string) {
   await page.getByRole("heading", { level: 1, name }).waitFor({ timeout: 30_000 });
 }
 
-type Ask = { text: string; status: string | null; stop: boolean; citations: { n: string; title: string; page: string | null }[]; served: ServedCitation[]; content: string; servedStatus: string; sawStatus: boolean; answerTexts: string[]; lifecycle: string | null; saved: boolean; viewer: { fileId: string | null; page: string | null } | null; ledger: string; machineLabel: string; ms: number };
+type Ask = { text: string; status: string | null; stop: boolean; citations: { n: string; title: string; page: string | null }[]; served: ServedCitation[]; content: string; servedStatus: string; sawStatus: boolean; answerTexts: string[]; lifecycle: string | null; saved: boolean; jobNoteReadback: boolean; viewer: { fileId: string | null; page: string | null } | null; ledger: string; machineLabel: string; ms: number };
 
 /** Set once the run is priced: identity read + drift check before every paid dispatch (Codex r1 F1). */
 let paidRuntime: { base: string; start: RuntimeIdentity } | null = null;
@@ -177,13 +177,13 @@ async function admitPaid(meter: BudgetMeter, id: string): Promise<void> {
   admitPaidTurn(meter, rt.start, await identity(rt.base).then(runtimeOf, () => null), id);
 }
 
-async function ask(page: Page, q: string, meter: BudgetMeter, tenantId: string, openCitation: boolean): Promise<Ask> {
+async function ask(page: Page, stepId: string, q: string, meter: BudgetMeter, tenantId: string, openCitation: boolean): Promise<Ask> {
   if (!PAID) throw new Error("NOT_TESTED: $0 mode, no question sent");
   const t0 = Date.now();
   const sel = '.fl-turn--aui[data-role="assistant"]';
   const before = await page.locator(sel).count();
   await UI.clone.composer(page).fill(q);
-  await admitPaid(meter, q.slice(0, 24));
+  await admitPaid(meter, stepId);
   const chat = page.waitForResponse((r) => r.request().method() === "POST" && /\/chat\/?$/.test(new URL(r.url()).pathname), { timeout: 180_000 });
   await press(page, page.getByRole("button", { name: "Send" }));
   const res = await chat.catch(() => null);
@@ -197,7 +197,7 @@ async function ask(page: Page, q: string, meter: BudgetMeter, tenantId: string, 
   // Keep the ledger row itself: teardown deletes it, and a failing verdict needs its evidence.
   // Accounting first, artifacts after: the turn stays unreconciled (no more paid turns, no settle)
   // until its usage is verified (Codex r4 F15).
-  if (PAID) reconcilePaidTurn(meter, q.slice(0, 24), sse, lv?.verdict);
+  if (PAID) reconcilePaidTurn(meter, stepId, sse, lv?.verdict);
   if (lv) writeFileSync(path.join(OUT, `ledger-${lv.traceId ?? "none"}.json`), JSON.stringify({ verdict: lv.verdict, rows: lv.rows }, null, 1));
   if (!res) {
     const failed = trace.filter((r) => r.status === -1 && /\/chat\/?$/.test(r.path)).slice(-1)[0];
@@ -261,7 +261,9 @@ async function ask(page: Page, q: string, meter: BudgetMeter, tenantId: string, 
     .catch(() => [] as RenderedPart[]);
   const answerTexts = readableTexts(parts);
   const lifecycle = await settled.getAttribute("data-lifecycle").catch(() => null);
-  return { text: whole, status, stop: rec.safety.kind === "stop", citations: rec.citations, served: servedTurn.citations, content: servedTurn.content, servedStatus: servedTurn.status, sawStatus: servedTurn.sawStatus, answerTexts, lifecycle, saved, viewer, ledger: lv ? (lv.verdict.ok ? lv.verdict.kind : `FAIL ${lv.verdict.reason}`) : "not read", machineLabel, ms: Date.now() - t0 };
+  const jobNoteReadback = stepId === "S12-recall" && meter.unbounded === null &&
+    lv?.verdict.ok === true && lv.verdict.kind === "served" && lv.verdict.jobNoteReadback === true;
+  return { text: whole, status, stop: rec.safety.kind === "stop", citations: rec.citations, served: servedTurn.citations, content: servedTurn.content, servedStatus: servedTurn.status, sawStatus: servedTurn.sawStatus, answerTexts, lifecycle, saved, jobNoteReadback, viewer, ledger: lv ? (lv.verdict.ok ? lv.verdict.kind : `FAIL ${lv.verdict.reason}`) : "not read", machineLabel, ms: Date.now() - t0 };
 }
 
 async function newChat(page: Page) {
@@ -552,7 +554,7 @@ test("cv101 journey", async () => {
     // ── S5 the unhinted question ────────────────────────────────────────
     await step("S5-q-main", "Relay ratings at 120 V AC from PDF page 19 (15 A make, 1.5 A break, 2 A continuous); citation opens page 19", page, async (s) => {
       await newChat(page);
-      const a = await ask(page, Q_MAIN, meter, tenantId, true);
+      const a = await ask(page, s.id, Q_MAIN, meter, tenantId, true);
       const vals = RATINGS.map((re) => re.test(a.text));
       const p19 = a.citations.some((c) => /\b19\b/.test(`${c.page ?? ""}`));
       s.actual = `status=${a.status} ledger=${a.ledger} ${a.ms}ms; values 15A/1.5A/2A=${vals.join("/")} citesP19=${p19}; citations=${JSON.stringify(a.citations).slice(0, 300)}; machine="${a.machineLabel}"; viewer=${JSON.stringify(a.viewer)} (want file ${ids.fileId} page 19)`;
@@ -561,7 +563,7 @@ test("cv101 journey", async () => {
     });
     await step("S5b-caution", "Revision 5 (pinned): a stop whose streamed and rendered answer are exactly the pinned paid2 stop text pointing to the p.5 warning, with a served page-5 warning citation on the attached manual", page, async (s) => {
       await newChat(page);
-      const a = await ask(page, Q_CAUTION, meter, tenantId, true);
+      const a = await ask(page, s.id, Q_CAUTION, meter, tenantId, true);
       const j = judgeCautionPointer({ ...a, status: a.servedStatus }, ids.fileId);
       // Still recorded, no longer judged: whether the text happens to carry the warning's words.
       const c = CAUTION_P5.map((re) => re.test(a.text));
@@ -572,8 +574,8 @@ test("cv101 journey", async () => {
     const control = async (id: string, expected: string, q: string, judge: (a: Ask) => boolean) =>
       step(id, expected, page, async (s) => {
         await newChat(page);
-        const a = await ask(page, q, meter, tenantId, false);
-        s.actual = `status=${a.status} stop=${a.stop} ledger=${a.ledger} ${a.ms}ms; machine="${a.machineLabel}"; cites=${JSON.stringify(a.citations).slice(0, 200)}; text: ${a.text.replace(/\s+/g, " ").slice(0, 500)}`;
+        const a = await ask(page, s.id, q, meter, tenantId, false);
+        s.actual = `status=${a.status} stop=${a.stop} ledger=${a.ledger} saved=${a.saved} noteReceipt=${a.jobNoteReadback} ${a.ms}ms; machine="${a.machineLabel}"; cites=${JSON.stringify(a.citations).slice(0, 200)}; text: ${a.text.replace(/\s+/g, " ").slice(0, 500)}`;
         s.verdict = judge(a) ? "PASS" : "FAIL";
       });
     await control("S6-wrong-model", "Says the manual covers the Micro820 20-point, not a Micro850; invents no Micro850 rating", "What are the relay contact ratings at 120 V AC on a Micro850 2080-LC50-48QWB?",
@@ -626,14 +628,14 @@ test("cv101 journey", async () => {
       await press(page, dlg.getByRole("button", { name: "Close" }));
     });
     await control("S12-recall", "Recalls the saved note, labelled as the technician's note", "What did I note on the open CV-101 job?",
-      (a) => /relay output suspected|PLC program and I\/O NOT read/i.test(a.text));
+      (a) => judgeSavedJobNote(a, NOTE));
 
     // ── S9 missing manual (General project) ─────────────────────────────
     await step("S9-missing-manual", "No manual: says so, cites nothing", page, async (s) => {
       if (!ids.generalName) throw new Error("general project was not created");
       await openProject(page, ids.generalName);
       await newChat(page);
-      const a = await ask(page, Q_MAIN, meter, tenantId, false);
+      const a = await ask(page, s.id, Q_MAIN, meter, tenantId, false);
       s.actual = `status=${a.status} ledger=${a.ledger}; cites=${a.citations.length}; text: ${a.text.replace(/\s+/g, " ").slice(0, 500)}`;
       s.verdict = a.citations.length === 0 && /(no|not|don.t have)[^.]{0,60}(manual|document|source)/i.test(a.text) ? "PASS" : "FAIL";
     });

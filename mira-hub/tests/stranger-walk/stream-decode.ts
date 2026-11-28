@@ -37,3 +37,20 @@ export function repairMisdecodedStream(misdecoded: string): string {
   });
   return Buffer.from(bytes).toString("utf8");
 }
+
+/** Require the Hub's single-data-line SSE frames, terminal status, and delimited [DONE]. */
+export function closedAnswerFrames(sse: string | null, status: string): Record<string, unknown>[] | null {
+  const events = (sse ?? "").split(/\r?\n\r?\n/);
+  if (events.pop() !== "" || events.pop() !== "data: [DONE]") return null;
+  const frames: Record<string, unknown>[] = [];
+  for (const event of events) {
+    if (!event.startsWith("data: ") || /[\r\n]/.test(event)) return null;
+    let frame: Record<string, unknown> | null;
+    try { frame = JSON.parse(event.slice(6)); } catch { return null; }
+    if (!frame || typeof frame.kind !== "string") return null;
+    frames.push(frame);
+  }
+  const terminal = frames.at(-1);
+  return terminal?.kind === "status" && terminal.status === status &&
+    frames.filter((frame) => frame.kind === "status").length === 1 ? frames : null;
+}

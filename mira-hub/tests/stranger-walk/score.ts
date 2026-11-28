@@ -15,41 +15,29 @@ import type { TurnRecord } from "../fidelity/surfaces";
 export type Classification = "CORRECT" | "WRONG_PAGE" | "UNCITED" | "ABSTAINED" | "SAFETY_STOP" | "BROKEN" | "NOT_ASSESSED";
 export const CLASSES: Classification[] = ["CORRECT", "WRONG_PAGE", "UNCITED", "ABSTAINED", "SAFETY_STOP", "BROKEN", "NOT_ASSESSED"];
 
+import { closedAnswerFrames } from "./stream-decode";
+
 type Frame = Record<string, unknown>;
-function frames(sse: string | null, requireClosed = false): Frame[] {
+function frames(sse: string | null): Frame[] {
   const out: Frame[] = [];
-  let done = false;
   for (const line of (sse ?? "").split("\n")) {
-    if (!line.startsWith("data:")) continue;
-    const payload = line.slice(5).trim();
-    if (requireClosed && done) return [];
-    if (payload === "[DONE]") {
-      done = true;
-      continue;
-    }
-    try {
-      const frame: unknown = JSON.parse(payload);
-      if (frame && typeof frame === "object" && !Array.isArray(frame)) out.push(frame as Frame);
-      else if (requireClosed) return [];
-    } catch {
-      if (requireClosed) return [];
-    }
+    if (!line.startsWith("data: ")) continue;
+    try { const f = JSON.parse(line.slice(6)); if (f && typeof f === "object") out.push(f as Frame); } catch { /* [DONE] */ }
   }
-  return requireClosed && !done ? [] : out;
+  return out;
 }
 
-/** S12 is an answered record stream with an exact trace and no citations, usage, or Stop card.
- * The closed ledger must independently attest how it was produced. */
+/** S12 needs a complete answered stream and a closed ledger attesting how it was produced. */
 export function jobNoteReadbackTrace(sse: string | null): string | null {
-  const fs = frames(sse, true);
+  const fs = closedAnswerFrames(sse, "answered");
+  if (!fs) return null;
   const traces = fs.filter((frame) => frame.kind === "trace");
-  const statuses = fs.filter((frame) => frame.kind === "status");
   const sources = fs.filter((frame) => frame.kind === "sources");
   const id = traces[0]?.traceId;
   if (traces.length !== 1 || typeof id !== "string" || !/^[0-9a-f]{32}$/.test(id) ||
-      statuses.length !== 1 || statuses[0]?.status !== "answered" ||
       sources.length !== 1 || !Array.isArray(sources[0]?.citations) || sources[0].citations.length !== 0 ||
-      fs.some((frame) => frame.kind === "usage" || frame.kind === "safety" || typeof frame.kind !== "string")) return null;
+      fs.some((frame) => frame.kind === "usage" || frame.kind === "safety" || frame.kind === "error") ||
+      !fs.some((frame) => frame.kind === "content" && typeof frame.content === "string" && frame.content.trim())) return null;
   return id;
 }
 

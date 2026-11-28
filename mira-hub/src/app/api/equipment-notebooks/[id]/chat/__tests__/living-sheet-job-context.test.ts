@@ -362,11 +362,41 @@ describe("#5335 exact job-note recall", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it("does not read notes for an explicitly different machine after the job phrase", async () => {
+  it("does not read notes for a different machine even when its name is the local job title", async () => {
+    storeMock.readJobNotes.mockResolvedValue({
+      status: "ok", title: "CV-202", finished: false, earlier: 0,
+      notes: [{ text: PRIVATE_NOTE, author: null, mine: true }],
+    });
     const { result } = await answer("What did I note on the open job for CV-202?");
     expect(result).not.toContain(PRIVATE_NOTE);
     expect(result).toMatch(/job sheet/i);
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("permits that same value when the question explicitly names the authorized job", async () => {
+    storeMock.readJobNotes.mockResolvedValue({
+      status: "ok", title: "CV-202", finished: false, earlier: 0,
+      notes: [{ text: PRIVATE_NOTE, author: null, mine: true }],
+    });
+    const { result } = await answer("What did I note on the job CV-202?", { livingSheetJobId: JOB_ID });
+    expect(result).toContain(PRIVATE_NOTE);
+    expect(storeMock.readJobNotes).toHaveBeenCalledWith(TENANT, NB, JOB_ID, "cv-machine-id", "u1", true);
+  });
+
+  it("releases a failed job read so a retry with the same request ID can answer", async () => {
+    const clientRequestId = "88888888-8888-4888-8888-888888888888";
+    const requestBody = { message: Q, mode: "general", clientRequestId, livingSheetJobId: JOB_ID };
+    storeMock.readJobNotes.mockRejectedValueOnce(new Error("job read timed out"));
+    const first = await POST(req(requestBody), params);
+    expect(first.status).toBe(503);
+    expect(first.headers.get("Retry-After")).toBeTruthy();
+    expect(nbMock.abandonNotebookTurnRequest).toHaveBeenCalledWith(TENANT, NB, "u1", clientRequestId, "claim-token");
+    expect(nbMock.recordTurn).not.toHaveBeenCalled();
+    expect(persistTurnUsage).not.toHaveBeenCalled();
+    const { result } = await answer(Q, { clientRequestId, livingSheetJobId: JOB_ID });
+    expect(result).toContain(PRIVATE_NOTE);
+    expect(storeMock.readJobNotes).toHaveBeenCalledTimes(2);
+    expect(nbMock.recordTurn).toHaveBeenCalledTimes(1);
   });
 
   it("asks to open an exact job when multiple jobs are unfinished", async () => {
