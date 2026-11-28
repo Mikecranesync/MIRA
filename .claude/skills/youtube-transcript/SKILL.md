@@ -13,12 +13,12 @@ description: Fetch the full transcript from any YouTube video URL or ID so Claud
 ## How to fetch
 
 ```bash
-uv run --with youtube-transcript-api python /Users/charlienode/MIRA/tools/youtube_transcript.py "<url_or_video_id>"
+uv run --with youtube-transcript-api python "$(git rev-parse --show-toplevel)/tools/youtube_transcript.py" "<url_or_video_id>"
 ```
 
 Non-English video — add a BCP-47 language code as the second argument:
 ```bash
-uv run --with youtube-transcript-api python /Users/charlienode/MIRA/tools/youtube_transcript.py "<url>" es
+uv run --with youtube-transcript-api python "$(git rev-parse --show-toplevel)/tools/youtube_transcript.py" "<url>" es
 ```
 
 ## Reading the output

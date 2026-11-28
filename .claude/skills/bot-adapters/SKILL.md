@@ -27,11 +27,12 @@ All four adapters share the same structure:
    a. Extract chat_id (platform-specific session key)
    b. Extract text and optional photo/file
    c. Resize image to MAX_VISION_PX if photo (cuts latency)
-   d. Call engine.process(chat_id, text, photo_b64=...) → reply
+   d. Build a NormalizedChatEvent (platform, tenant_id, user_id, chat id, text, attachments)
+      and send it through ChatDispatcher.dispatch() → reply
    e. Send reply through platform API
 ```
 
-The `Supervisor` is platform-agnostic. The adapter's only job is translating platform events into `(chat_id, text, photo_b64)`.
+The `Supervisor` is platform-agnostic. The adapter's only job is translating platform events into a `NormalizedChatEvent` that carries the platform and the resolved tenant and user.
 
 ---
 
@@ -155,7 +156,8 @@ mira-bot-telegram:
    - Derive a unique `chat_id` string (must be consistent across turns for the same conversation)
    - Extract text and optional photo bytes
    - Call `_resize_for_vision()` if photo
-   - Call `await engine.process(chat_id, text, photo_b64=b64)`
+   - Build a `NormalizedChatEvent` (`mira-bots/shared/chat/types.py`) with the real `platform`, the resolved `tenant_id` and `user_id`, and the conversation id, then `await dispatcher.dispatch(event)` through a `ChatDispatcher(engine, identity_service=...)`, as `mira-bots/slack/bot.py` and `mira-bots/telegram/bot.py` do
+   - Do not call `engine.process(chat_id, text, photo_b64=b64)` directly: it defaults `platform` to `telegram` and drops the tenant and user. If you must call it, pass `platform=`, `tenant_id=` and `mira_user_id=` explicitly
 5. Create `mira-bots/<platform>/Dockerfile` (copy an existing one as template)
 6. Add service to `mira-bots/docker-compose.yml`
 7. Add platform-specific env vars to `.env.template` with documentation
