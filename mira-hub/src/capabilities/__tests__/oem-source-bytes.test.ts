@@ -43,7 +43,6 @@ function fakeDb(entries: Record<string, Row>, copies: Record<string, Copy> = {})
   const sliceReads: number[] = [];
   const shaOf = (b: Buffer) => createHash("sha256").update(b).digest("hex");
   const query = async (sql: string, params: unknown[] = []) => {
-    queries.push(sql);
     if (sql === RESOLVE_SOURCE_SQL) {
       const e = entries[String(params[0])];
       if (!e || e.isPrivate || !/^https?:\/\//.test(e.url)) return { rows: [] };
@@ -67,9 +66,10 @@ function fakeDb(entries: Record<string, Row>, copies: Record<string, Copy> = {})
   // Slices run on a checked-out client inside a short transaction. `stall` makes slice reads hang
   // the way a blocked Postgres statement does: only a `SET LOCAL statement_timeout` ends them, with
   // Postgres's own error, after that many ms (R3 F3).
-  const pool = { checkedOut: 0, released: 0, deadlines: [] as number[], stall: false };
+  const pool = { checkedOut: 0, released: 0, connects: 0, deadlines: [] as number[], stall: false, stallMeta: false };
   const connect = async () => {
     pool.checkedOut += 1;
+    pool.connects += 1;
     let deadline: number | null = null;
     return {
       release: () => {
@@ -77,7 +77,6 @@ function fakeDb(entries: Record<string, Row>, copies: Record<string, Copy> = {})
         pool.released += 1;
       },
       query: async (sql: string, params: unknown[] = []) => {
-        queries.push(sql);
         if (sql === "BEGIN READ ONLY" || sql === "COMMIT" || sql === "ROLLBACK") return { rows: [] };
         const m = /^SET LOCAL statement_timeout = (\d+)$/.exec(sql);
         if (m) {
@@ -90,12 +89,26 @@ function fakeDb(entries: Record<string, Row>, copies: Record<string, Copy> = {})
             if (deadline !== null) setTimeout(() => reject(new Error("canceling statement due to statement timeout")), deadline);
           });
         }
-        if (sql === COPY_SLICE_SQL) return query(sql, params);
-        throw new Error(`unexpected SQL on a slice client: ${sql}`);
+        queries.push(sql);
+        if ((sql === RESOLVE_SOURCE_SQL || sql === STORED_COPY_SQL) && pool.stallMeta) {
+          return new Promise<never>((_, reject) => {
+            if (deadline !== null) setTimeout(() => reject(new Error("canceling statement due to statement timeout")), deadline);
+          });
+        }
+        if (sql === COPY_SLICE_SQL || sql === RESOLVE_SOURCE_SQL || sql === STORED_COPY_SQL) {
+          if (deadline === null) throw new Error(`no deadline set before: ${sql}`);
+          return query(sql, params);
+        }
+        throw new Error(`unexpected SQL on a pooled client: ${sql}`);
       },
     };
   };
-  return { deps: { db: { query, connect } } as unknown as SourceDeps, queries, sliceReads, copies, pool };
+  // Every read must go through a checked-out, deadline-bound client (R4 F16): the pool's own
+  // `query` takes no deadline, so using it fails the test.
+  const poolQuery = async (sql: string) => {
+    throw new Error(`pool.query used without a deadline: ${sql}`);
+  };
+  return { deps: { db: { query: poolQuery, connect } } as unknown as SourceDeps, queries, sliceReads, copies, pool };
 }
 
 async function readAll(stream: ReadableStream<Uint8Array>): Promise<Buffer> {
@@ -270,14 +283,50 @@ describe("oemSourceBytes — bounded delivery", () => {
     expect(deliveriesInFlight()).toBe(0);
     if (out.kind === "ok") await expect(out.stream.getReader().read()).rejects.toThrow(/idle/);
   });
-  it("every slice read carries a database deadline and gives its connection back", async () => {
+  it("the metadata step and every slice read carry a database deadline and give their connection back", async () => {
     const { deps, pool } = world();
     const out = await oemSourceBytes(ENTRY, { ...deps, sliceBytes: 4096, sliceDeadlineMs: 1234 });
     if (out.kind !== "ok") throw new Error("not ok");
     expect(await readAll(out.stream)).toEqual(BIG);
-    expect(pool.deadlines).toEqual([1234, 1234, 1234]);
+    expect(pool.deadlines).toEqual([1234, 1234, 1234, 1234]); // metadata, then three slices
     expect(pool.checkedOut).toBe(0);
-    expect(pool.released).toBe(3);
+    expect(pool.released).toBe(4);
+  });
+  // R4 F16: the slot is taken before any database work, so a stalled lookup cannot pile up
+  // connections past the limit and starve the rest of the Hub.
+  it("R4 F16: past the limit a request answers busy without taking a connection", async () => {
+    const { deps, pool } = world();
+    const open = [];
+    for (let i = 0; i < MAX_DELIVERIES; i++) open.push(await oemSourceBytes(ENTRY, deps));
+    expect(deliveriesInFlight()).toBe(MAX_DELIVERIES);
+    const before = pool.connects;
+    expect(await oemSourceBytes(ENTRY, deps)).toEqual({ kind: "busy" });
+    expect(pool.connects).toBe(before);
+    for (const o of open) if (o.kind === "ok") await o.stream.cancel();
+  });
+  it("R4 F16: stalled metadata lookups hold at most the limit's connections, end at the deadline, and free their slots", async () => {
+    const { deps, pool } = world();
+    pool.stallMeta = true;
+    const pending = Array.from({ length: MAX_DELIVERIES }, () => oemSourceBytes(ENTRY, { ...deps, sliceDeadlineMs: 15 }));
+    const extra = await Promise.all([oemSourceBytes(ENTRY, deps), oemSourceBytes(ENTRY, deps), oemSourceBytes(ENTRY, deps)]);
+    expect(extra).toEqual([{ kind: "busy" }, { kind: "busy" }, { kind: "busy" }]);
+    await new Promise((r) => setTimeout(r, 5));
+    expect(pool.checkedOut).toBe(MAX_DELIVERIES); // precondition: the lookups are stalled holding connections
+    for (const p of pending) await expect(p).rejects.toThrow(/statement timeout/);
+    expect(deliveriesInFlight()).toBe(0);
+    expect(pool.checkedOut).toBe(0);
+    pool.stallMeta = false;
+    const next = await oemSourceBytes(ENTRY, deps);
+    if (next.kind !== "ok") throw new Error(`next viewer got ${next.kind}`);
+    expect(await readAll(next.stream)).toEqual(BIG);
+  });
+  it("R4 F16: not_found and not_stored answers give their slot back", async () => {
+    const { deps } = fakeDb({ [ENTRY]: { url: URL_OK, isPrivate: false } });
+    for (let i = 0; i < MAX_DELIVERIES + 1; i++) {
+      expect(await oemSourceBytes(ENTRY, deps)).toEqual({ kind: "not_stored" });
+      expect(await oemSourceBytes("6119beef-0000-4000-8000-0000000000ff", deps)).toEqual({ kind: "not_found" });
+    }
+    expect(deliveriesInFlight()).toBe(0);
   });
   it("R3 F3: stalled slice reads end at the deadline, free their slots and connections, and the next viewer is served", async () => {
     const { deps, pool } = world();

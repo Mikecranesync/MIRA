@@ -131,8 +131,9 @@ export const SLICE_BYTES = 1024 * 1024;
 /** Deliveries one Hub process runs at once; more answer `busy` (the viewer offers the vendor link).
  *  Two of the Hub pool's five connections at most, so manuals can never starve the rest (R3 F3). */
 export const MAX_DELIVERIES = 2;
-/** Server-side deadline for one slice read (`SET LOCAL statement_timeout`): a stalled read is
- *  cancelled by Postgres, its connection returns to the pool and the delivery fails (R3 F3). */
+/** Server-side deadline for each database step (`SET LOCAL statement_timeout`): the metadata
+ *  lookup and every slice read. A stalled read is cancelled by Postgres, its connection returns to
+ *  the pool and the request fails to the vendor link (R3 F3, R4 F16). */
 export const SLICE_DEADLINE_MS = 5_000;
 /** A delivery whose reader asks for nothing for this long is ended and its slot freed. */
 export const IDLE_MS = 60_000;
@@ -151,22 +152,50 @@ type Db = { query: Query; connect: () => Promise<SliceClient> };
 
 export type SourceDeps = { db: Db; sliceBytes?: number; idleMs?: number; sliceDeadlineMs?: number };
 
-/** One slice in its own short read-only transaction, so the deadline applies to it alone. */
-async function readSlice(db: Db, params: unknown[], deadlineMs: number): Promise<Uint8Array | null> {
+/** One step on one pooled connection, in its own short read-only transaction under a server-side
+ *  deadline, so each step's deadline applies to it alone and the connection always goes back. */
+async function readOnly<T>(db: Db, deadlineMs: number, run: (query: Query) => Promise<T>): Promise<T> {
   const client = await db.connect();
   try {
     await client.query("BEGIN READ ONLY");
     // A literal: SET takes no bind parameters. Always a positive integer here.
     await client.query(`SET LOCAL statement_timeout = ${Math.max(1, Math.floor(deadlineMs))}`);
-    const res = await client.query(COPY_SLICE_SQL, params);
+    const out = await run((sql, params) => client.query(sql, params));
     await client.query("COMMIT");
-    return (res.rows[0]?.part as Uint8Array | null | undefined) ?? null;
+    return out;
   } catch (err) {
     await client.query("ROLLBACK").catch(() => {});
     throw err;
   } finally {
     client.release();
   }
+}
+
+async function readSlice(db: Db, params: unknown[], deadlineMs: number): Promise<Uint8Array | null> {
+  const res = await readOnly(db, deadlineMs, (query) => query(COPY_SLICE_SQL, params));
+  return (res.rows[0]?.part as Uint8Array | null | undefined) ?? null;
+}
+
+type Located =
+  | { kind: "not_found" }
+  | { kind: "not_stored" }
+  | { kind: "located"; sourceUrl: string; urlSha: string; contentSha: string; byteLength: number; row: StoredRow };
+
+/** Which stored copy the entry cites, if any: both metadata reads in one deadline-bound step. */
+async function locate(db: Db, entryId: string, deadlineMs: number): Promise<Located> {
+  return readOnly(db, deadlineMs, async (query) => {
+    const found = await query(RESOLVE_SOURCE_SQL, [entryId]);
+    const sourceUrl = String(found.rows[0]?.source_url ?? "");
+    if (!sourceUrl) return { kind: "not_found" };
+    const edition = String(found.rows[0]?.edition_sha256 ?? "");
+    if (!/^[0-9a-f]{64}$/.test(edition)) return { kind: "not_stored" };
+    const urlSha = sha256Hex(sourceUrl);
+    const row = (await query(STORED_COPY_SQL, [urlSha, edition])).rows[0] as StoredRow | undefined;
+    const byteLength = Number(row?.byte_length ?? 0);
+    const contentSha = String(row?.content_sha256 ?? "");
+    if (!row || !contentSha || !Number.isSafeInteger(byteLength) || byteLength <= 0) return { kind: "not_stored" };
+    return { kind: "located", sourceUrl, urlSha, contentSha, byteLength, row };
+  });
 }
 
 const defaultSourceDeps = (): SourceDeps => ({ db: pool as unknown as Db });
@@ -179,29 +208,33 @@ export function deliveriesInFlight(): number {
 
 /**
  * The public manual behind one shared knowledge_entries row, from the copy the crawler stored.
- * Two short metadata reads, then a stream that reads one slice per pull (backpressure: a slow
- * reader means no further reads), so memory per delivery is one slice however large the manual.
- * At most `MAX_DELIVERIES` run at once; the slot is freed when the stream ends, errors, is
- * cancelled (client gone) or sits idle for `IDLE_MS`. Nothing is fetched from a vendor.
+ * A slot is taken BEFORE any database work (R4 F16), so at most `MAX_DELIVERIES` requests touch
+ * the pool at once and the rest answer `busy` without a connection. One deadline-bound metadata
+ * step, then a stream that reads one slice per pull (backpressure: a slow reader means no further
+ * reads), so memory per delivery is one slice however large the manual. The slot is freed on any
+ * early answer or failure, and once streaming, when the stream ends, errors, is cancelled
+ * (client gone) or sits idle for `IDLE_MS`. Nothing is fetched from a vendor.
  */
 export async function oemSourceBytes(entryId: string, deps: SourceDeps = defaultSourceDeps()): Promise<OemSourceResult> {
   if (!isEntryId(entryId)) return { kind: "not_found" };
-  const found = await deps.db.query(RESOLVE_SOURCE_SQL, [entryId]);
-  const sourceUrl = String(found.rows[0]?.source_url ?? "");
-  if (!sourceUrl) return { kind: "not_found" };
-  const edition = String(found.rows[0]?.edition_sha256 ?? "");
-  if (!/^[0-9a-f]{64}$/.test(edition)) return { kind: "not_stored" };
-  const urlSha = sha256Hex(sourceUrl);
-  const row = (await deps.db.query(STORED_COPY_SQL, [urlSha, edition])).rows[0] as StoredRow | undefined;
-  const byteLength = Number(row?.byte_length ?? 0);
-  const contentSha = String(row?.content_sha256 ?? "");
-  if (!row || !contentSha || !Number.isSafeInteger(byteLength) || byteLength <= 0) return { kind: "not_stored" };
   if (inFlight >= MAX_DELIVERIES) return { kind: "busy" };
   inFlight += 1;
+  const deadlineMs = deps.sliceDeadlineMs ?? SLICE_DEADLINE_MS;
+  let located: Located;
+  try {
+    located = await locate(deps.db, entryId, deadlineMs);
+  } catch (err) {
+    inFlight -= 1;
+    throw err;
+  }
+  if (located.kind !== "located") {
+    inFlight -= 1;
+    return located;
+  }
+  const { sourceUrl, urlSha, contentSha, byteLength, row } = located;
 
   const slice = deps.sliceBytes ?? SLICE_BYTES;
   const idleMs = deps.idleMs ?? IDLE_MS;
-  const deadlineMs = deps.sliceDeadlineMs ?? SLICE_DEADLINE_MS;
   let sent = 0;
   let released = false;
   // A read still running when the client goes away keeps the slot until Postgres has stopped it.

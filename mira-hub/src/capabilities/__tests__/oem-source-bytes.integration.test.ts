@@ -169,6 +169,39 @@ describe("the Hub serves the stored edition, or says it has none", () => {
     expect(Buffer.from(await new Response(again.stream).arrayBuffer())).toEqual(PDF);
   });
 
+  it("R4 F16: a blocked metadata lookup holds at most the delivery limit's connections, is cancelled at its deadline, and the pool keeps serving", async () => {
+    await wipe();
+    await crawlerStores(URL_OK, PDF);
+    const locker = await testPool.connect();
+    await locker.query("BEGIN");
+    await locker.query("LOCK TABLE oem_source_documents IN ACCESS EXCLUSIVE MODE");
+    try {
+      const started = Date.now();
+      const pending = [0, 1].map(() => oemSourceBytes(PUBLIC_ENTRY, { ...deps, sliceDeadlineMs: 300 }));
+      // Past the limit: busy at once, without touching the pool.
+      const extra = await Promise.all([1, 2, 3].map(() => oemSourceBytes(PUBLIC_ENTRY, deps)));
+      expect(extra.map((e) => e.kind)).toEqual(["busy", "busy", "busy"]);
+      await new Promise((r) => setTimeout(r, 100));
+      const stalled = await testPool.query(
+        `SELECT count(*)::int AS n FROM pg_stat_activity WHERE state = 'active' AND query LIKE 'SELECT content_sha256, byte_length%'`,
+      );
+      expect(stalled.rows[0].n).toBe(2); // precondition: both lookups are blocked in Postgres
+      expect((await testPool.query("SELECT 1 AS ok")).rows).toEqual([{ ok: 1 }]); // unrelated work still served
+      for (const p of pending) await expect(p).rejects.toThrow(/statement timeout/);
+      expect(Date.now() - started).toBeLessThan(3000);
+      const left = await testPool.query(
+        `SELECT count(*)::int AS n FROM pg_stat_activity WHERE state = 'active' AND query LIKE 'SELECT content_sha256, byte_length%'`,
+      );
+      expect(left.rows[0].n).toBe(0);
+    } finally {
+      await locker.query("ROLLBACK");
+      locker.release();
+    }
+    const again = await oemSourceBytes(PUBLIC_ENTRY, deps);
+    if (again.kind !== "ok") throw new Error(`next viewer got ${again.kind}`);
+    expect(Buffer.from(await new Response(again.stream).arrayBuffer())).toEqual(PDF);
+  });
+
   it("a private row is not found even when a copy exists at its address", async () => {
     await wipe();
     await crawlerStores(URL_PRIVATE, PDF);
