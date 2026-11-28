@@ -178,8 +178,31 @@ describe("the prompt's language rule reads the thread like the output check does
   });
 });
 
+// Native review 3 F15: a manual's own corrective-action label is answer content, not drafting residue.
+describe("a cited Correction: label is released; a self-edit is still withheld", () => {
+  beforeEach(() => { process.env.NOTEBOOK_SEMANTIC_CHECK = "0"; });
+  it("the grounded corrective-action answer is answered, streamed and cited", async () => {
+    ragMock.retrieveNodeChunks.mockResolvedValue([one] as never);
+    const a = "**Correction:** Inspect the hydraulic hose for wear [1].";
+    stubProvider(a);
+    const r = await run("How do I correct the hose fault?");
+    expect(r.turn.answerStatus).toBe("answered");
+    expect(r.live).toBe(a);
+    expect(r.turn.answerText).toBe(a);
+    expect(r.turn.evidence).toEqual([expect.objectContaining({ docId: DOC_A, page: 162, citationId: "1" })]);
+  });
+  it("control: a draft that announces a self-rewrite is withheld as drafting residue", async () => {
+    ragMock.retrieveNodeChunks.mockResolvedValue([one] as never);
+    stubProvider("Correction: I was wrong above. Inspect the hydraulic hose for wear [1].");
+    const r = await run("How do I correct the hose fault?");
+    expect(r.turn.answerStatus).toBe("error");
+    expect(r.turn.answerText).toBeNull();
+    expect(r.turn.evidence).toContainEqual({ kind: "output_hygiene_failure", code: "draft_marker" });
+  });
+});
+
 describe("a failing draft is never released, and the failure is reported honestly", () => {
-  const BAD = "PF525-TEST reports ошибка in its drive status. F081 is DSI Comm Loss [1].";
+  const BAD ="PF525-TEST reports ошибка in its drive status. F081 is DSI Comm Loss [1].";
   it("a product code elsewhere does not exempt unexpected Cyrillic prose: neither streamed nor saved, no manual claim", async () => {
     ragMock.retrieveNodeChunks.mockResolvedValue([one] as never);
     stubProvider(BAD);

@@ -49,7 +49,8 @@ export type PageReference = { docId: string; sourceUrl: string; label: string };
 // continues the token: without it "12-34A", "12-34567" or "12-34.5" backtracked to page "12"
 // (#6030 F3, native review 2). A token is read whole or not at all.
 const LABEL = "[0-9]{1,4}(?:-[0-9]{1,4})?";
-const END = "(?![0-9A-Za-z_]|\\.[0-9]|-[0-9A-Za-z])";
+// Unicode hyphens/dashes and the minus sign continue a token exactly like "-" (native review 3 F3).
+const END = "(?![0-9A-Za-z_]|\\.[0-9]|[-\\u2010-\\u2015\\u2212][0-9A-Za-z])";
 const VERB = "(?:see|refer(?:s)?\\s+to|consult|check)";
 const SINGLE_RE = new RegExp(`\\b${VERB}\\s+(?:page|p\\.?)\\s*(${LABEL})${END}`, "gi");
 const LIST_RE = new RegExp(

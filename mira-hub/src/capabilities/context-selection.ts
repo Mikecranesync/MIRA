@@ -154,6 +154,9 @@ function parseTables(lines: string[]): TableBlock[] {
       while (stack.length > 0 && stack[stack.length - 1].level >= m[1].length) stack.pop();
       stack.push({ idx: k, level: m[1].length });
     }
+    // Level of the innermost heading in force: a deeper heading below the rows ("### Applicability" under
+    // "## Fault codes") is a subordinate part of this section and qualifies the table (native review 3 F6).
+    const inForce = stack.length > 0 ? stack[stack.length - 1].level : 0;
     const own = stack.length > 0 && stack[stack.length - 1].idx >= boundary ? stack.pop() : undefined;
     const context: number[] = [];
     for (const anc of stack) {
@@ -166,9 +169,14 @@ function parseTables(lines: string[]): TableBlock[] {
     const spanStart = own ? own.idx : boundary;
     for (const k of nonBlank(lines, spanStart, tableStart)) if (!context.includes(k)) context.push(k);
 
-    // Notes: everything below the rows up to the next heading or table, blank-separated or not.
+    // Notes: everything below the rows up to the next table or the next heading at the section's own level
+    // or above, blank-separated or not. With no heading in force, any heading ends them.
+    const endsNotes = (line: string): boolean => {
+      const m = HEADING_RE.exec(line);
+      return m !== null && (inForce === 0 || m[1].length <= inForce);
+    };
     let e = rowEnd;
-    while (e < lines.length && !HEADING_RE.test(lines[e]) && !PIPE_TABLE_ROW_RE.test(lines[e])) e++;
+    while (e < lines.length && !endsNotes(lines[e]) && !PIPE_TABLE_ROW_RE.test(lines[e])) e++;
     const notes = nonBlank(lines, rowEnd, e);
     const notesReachNextTable = e < lines.length && PIPE_TABLE_ROW_RE.test(lines[e]);
     const spanEnd = notes.length > 0 ? notes[notes.length - 1] + 1 : rowEnd;
@@ -211,9 +219,6 @@ function renderTable(t: TableBlock, lines: string[], rows: number[], emitted: Se
   return out.join("\n");
 }
 
-const hasText = (lines: string[], a: number, b: number): boolean =>
-  lines.slice(Math.max(a, 0), Math.max(b, 0)).some((l) => l.trim() !== "");
-
 /**
  * Select rows of an over-long table-heavy chunk that match the question, within
  * TABLE_COMPACT_BUDGET characters in total. Selection is per table: a kept row
@@ -224,14 +229,16 @@ const hasText = (lines: string[], a: number, b: number): boolean =>
  * exact hit as context while budget remains. Returns null when nothing matched
  * (a held-rows note is returned when matches exist but none fit), so the caller falls back to the row-boundary prefix.
  */
-function selectTableRows(text: string, terms: QuestionTerms, budget: number): string | null {
+function selectTableRows(text: string, terms: QuestionTerms, budget: number, fillProse = false): string | null {
   const lines = text.split("\n");
   const tables = parseTables(lines);
   if (tables.length === 0) return null;
   const exactRes = Array.from(terms.exact).map(exactTermRe);
   const symRes = Array.from(terms.symptoms).map(symptomTermRe);
 
-  type Cand = { t: number; r: number; pri: number; score: number };
+  // `want`: a row the question asked for (requested identifier or symptom match). When one of these cannot
+  // fit with its scope it is held and SAID to be held; it is never left to a prefix fallback (review 3 F6).
+  type Cand = { t: number; r: number; pri: number; score: number; want?: boolean };
   const exactHits: Cand[] = [];
   const symHits: Cand[] = [];
   // Which exact terms each row names, and in how many rows each term occurs (its frequency).
@@ -271,6 +278,17 @@ function selectTableRows(text: string, terms: QuestionTerms, budget: number): st
   symHits.sort((a, b) => b.score - a.score || a.t - b.t || a.r - b.r);
   const requested = exactHits.filter((x) => x.pri === 0);
   const scopeOnly = exactHits.filter((x) => x.pri !== 0);
+  for (const h of [...requested, ...symHits]) h.want = true;
+  // Every asked-for identifier keeps one complete row before optional neighbours (native review 3 F4):
+  // an identifier repeated in many rows (F082 in six variants) is not necessarily model scope, so one
+  // best row of each identifier no requested row names is reserved right after the requested rows.
+  const coverage: Cand[] = [];
+  exactRes.forEach((_, k) => {
+    if (!isScope[k]) return;
+    if (requested.some((h) => (rowTerms.get(`${h.t}:${h.r}`) ?? []).includes(k))) return;
+    const best = scopeOnly.find((h) => (rowTerms.get(`${h.t}:${h.r}`) ?? []).includes(k));
+    if (best && !coverage.includes(best)) coverage.push({ ...best, want: true });
+  });
   const neighbours: Cand[] = [];
   for (const h of requested) {
     const tb = tables[h.t];
@@ -278,9 +296,30 @@ function selectTableRows(text: string, terms: QuestionTerms, budget: number): st
     if (h.r - 1 >= tb.rowStart) neighbours.push({ t: h.t, r: h.r - 1, pri: 2, score: 0 });
   }
   // Requested rows first, then symptom rows, then the requested rows' neighbours, then scope-only rows.
-  const queue = [...requested.slice(0, 200), ...symHits.slice(0, 200), ...neighbours, ...scopeOnly.slice(0, 200)];
+  const queue = [...requested.slice(0, 200), ...coverage, ...symHits.slice(0, 200), ...neighbours, ...scopeOnly.slice(0, 200)];
 
   const selected = tables.map(() => new Set<number>());
+  // Prose lines kept verbatim outside the selected tables (mixed passages only, native review 3 F14).
+  const prose = new Set<number>();
+  /** Text between selected tables: kept prose lines, and one marker for each run of left-out text. */
+  const gap = (a: number, b: number, parts: string[]): void => {
+    let block: string[] = [];
+    let omitted = false;
+    for (let k = Math.max(a, 0); k < b; k++) {
+      if (lines[k].trim() === "") continue;
+      if (!prose.has(k)) {
+        if (block.length > 0) parts.push(block.join("\n"));
+        block = [];
+        omitted = true;
+        continue;
+      }
+      if (omitted) parts.push(OMITTED);
+      omitted = false;
+      block.push(lines[k]);
+    }
+    if (block.length > 0) parts.push(block.join("\n"));
+    if (omitted) parts.push(OMITTED);
+  };
   const assemble = (): string => {
     const parts: string[] = [];
     const emitted = new Set<number>();
@@ -288,17 +327,17 @@ function selectTableRows(text: string, terms: QuestionTerms, budget: number): st
     tables.forEach((tb, t) => {
       if (selected[t].size === 0) return;
       const firstScope = tb.context.find((k) => !emitted.has(k)) ?? tb.spanStart;
-      if (hasText(lines, lastEnd, Math.min(firstScope, tb.spanStart))) parts.push(OMITTED);
+      gap(lastEnd, Math.min(firstScope, tb.spanStart), parts);
       parts.push(renderTable(tb, lines, Array.from(selected[t]).sort((a, b) => a - b), emitted));
       lastEnd = Math.max(lastEnd, tb.spanEnd);
     });
-    if (hasText(lines, lastEnd, lines.length)) parts.push(OMITTED);
+    gap(lastEnd, lines.length, parts);
     return parts.join("\n\n");
   };
 
   // A table's heading/header/footnotes are charged the first time one of its
   // rows is added, and are never traded away for further rows.
-  let heldExact = 0;
+  let held = 0;
   let placed = 0;
   for (const c of queue) {
     if (selected[c.t].has(c.r)) continue;
@@ -308,12 +347,29 @@ function selectTableRows(text: string, terms: QuestionTerms, budget: number): st
       continue;
     }
     selected[c.t].delete(c.r);
-    if (c.pri === 0) heldExact++;
+    if (c.want) held++;
+  }
+  if (placed === 0 && held === 0) return null;
+  if (fillProse) {
+    // The passage's own prose (the sentence that may answer the question) keeps its place, in document
+    // order, while budget remains; a table row is not a reason to drop it.
+    const inSelected = new Set<number>();
+    tables.forEach((tb, t) => {
+      if (selected[t].size > 0) for (const k of [...tb.context, ...tb.notes]) inSelected.add(k);
+    });
+    for (let k = 0; k < lines.length; k++) {
+      if (lines[k].trim() === "" || PIPE_TABLE_ROW_RE.test(lines[k]) || inSelected.has(k)) continue;
+      prose.add(k);
+      if (assemble().length > budget - HELD_MARKER_RESERVE) {
+        prose.delete(k);
+        break;
+      }
+    }
   }
   const heldNote =
     "[… matching rows not shown: they do not fit the context budget alongside their heading, header and notes …]";
-  if (placed === 0) return heldExact > 0 ? heldNote : null;
-  return heldExact > 0 ? `${assemble()}\n\n${heldNote}` : assemble();
+  if (placed === 0 && prose.size === 0) return heldNote;
+  return held > 0 ? `${assemble()}\n\n${heldNote}` : assemble();
 }
 
 /**
@@ -331,7 +387,7 @@ export function smartTruncate(text: string, terms?: QuestionTerms): string {
   // A passage that mixes prose with a table (not table-heavy) takes the same row selection when a
   // table row matches the question, within the plain limit; otherwise it keeps its prefix.
   if (terms && (terms.exact.size > 0 || terms.symptoms.size > 0)) {
-    const picked = selectTableRows(text, terms, limit);
+    const picked = selectTableRows(text, terms, limit, !tableHeavy);
     if (picked) return picked;
   }
   if (!tableHeavy) return `${text.slice(0, limit)}…`;

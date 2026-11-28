@@ -47,9 +47,19 @@ export function expectedScripts(ctx: Pick<HygieneContext, "question" | "priorUse
   return threadScripts(ctx.question, ctx.priorUserTurns ?? []);
 }
 
+/**
+ * A manual's own corrective-action label ("**Correction:** Inspect the cable [1]."): capitalised, at the
+ * start of a line, on a line that cites a source, and not followed by a self-edit ("Correction: I made a
+ * mistake above"). Such a label is answer content, not drafting residue (native review 3 F15); a bare,
+ * uncited "correction: F081 is Type 2." still is.
+ */
+const CORRECTION_LABEL_RE =
+  /^[ \t>*#-]*(?:\*\*|__)?Correction:(?:\*\*|__)?(?![ \t*_]*(?:I\b|I'm\b|my\b|sorry\b|that\b|the (?:above|previous|earlier)\b|above\b|earlier\b|previously\b))(?=[^\n]*\[\d+\])/gm;
+
 export function checkAnswerHygiene(text: string, ctx: HygieneContext): HygieneVerdict {
+  const markerText = text.replace(CORRECTION_LABEL_RE, "");
   for (const marker of DRAFT_MARKERS) {
-    if (marker.test(text)) return { ok: false, code: "draft_marker", detail: marker.source };
+    if (marker.test(markerText)) return { ok: false, code: "draft_marker", detail: marker.source };
   }
   const expected = expectedScripts(ctx);
   const evidence = (ctx.sources ?? []).join("\n");

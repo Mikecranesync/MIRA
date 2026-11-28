@@ -13,7 +13,7 @@
 import { verifyAnswer } from "./claim-verifier";
 import { citationSourceKey } from "./citation-source-key";
 import type { TurnEvidencePacketClaimVerifier } from "./observability/turn-evidence-packet";
-import { modelVisibleContent } from "./context-selection";
+import { modelVisibleChunks, modelVisibleContent } from "./context-selection";
 
 /**
  * A chunk the model was shown. A stored table chunk (table-rows.ts) carries the exact keys of the
@@ -113,7 +113,8 @@ export function shadowVerifyCitedTurnResult(input: {
 }): ShadowResult | null {
   if (claimVerifierMode() !== "shadow") return null;
   const byKey = new Map<string, ShadowCitation>();
-  for (const c of input.chunks) {
+  // The copies the model was shown (one per duplicated passage), never a discarded duplicate (review 3 F1).
+  for (const c of modelVisibleChunks(input.chunks)) {
     const key = citationSourceKey(c);
     const g = byKey.get(key) ?? { page: c.sourcePage, chunks: [] };
     g.chunks.push({ text: c.content, tableModels: c.tableModels });
