@@ -259,7 +259,9 @@ export type SafetyOutcome = {
  * Closed vocabulary and counts only: no citation ids, no text of the redraft, the question or the pages.
  *  - rule: the rule version that gave the verdict.
  *  - verdict: would_serve (no gap), would_stop (at least one gap), or error (inconclusive: the rule hit its
- *    work budget or length cap, or failed; the reasons say which).
+ *    work budget or length cap, or failed; the reasons say which). An input over one of the adapter's size
+ *    limits (redraft 3,000 characters, identity 600, question 4,000) is not handed to the rule at all: it is
+ *    recorded as error with reasons ["budget"] and zero counts.
  *  - reasons: the gap reason codes, each once, sorted. Empty for would_serve.
  *  - clauses_*: how many clauses of the redraft the rule accounted for, by kind, and how many it did not.
  */

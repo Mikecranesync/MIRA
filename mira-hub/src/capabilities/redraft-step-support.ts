@@ -889,7 +889,11 @@ function run(answer: string, chunks: PageChunks, question: string, identity: str
   // hard segments: a line, or a sentence end followed by whitespace in ANY case
   const cleaned = answer
     .replace(/\r/g, "")
-    .replace(/[ \t\f\v\u00a0]+/g, " ") // runs of blanks first: every later pattern then works in linear time
+    // Runs of space, tab, form feed, vertical tab and U+00A0 become one space. That does NOT make every later
+    // pattern linear: other whitespace (U+2003, U+3000, U+2028 ...) is left as it is, and the strip on the line
+    // after this one can re-form a run of spaces. On such a run the `\s*\[\d+\]` strip further down costs the
+    // square of the run's length. A caller that must bound the time bounds the size of the redraft.
+    .replace(/[ \t\f\v\u00a0]+/g, " ")
     .replace(/\*\*|__|`/g, "")
     .replace(/(^|\n)[ \t]*(?:#{1,6}|>)[ \t]*/g, "$1")
     .replace(/(^|\n)[ \t]*(?:[-*•][ \t]+|\d{1,2}[.)][ \t]+|step[ \t]+\d{1,2}[ \t]*[.:)-]?[ \t]*)/gi, "$1")

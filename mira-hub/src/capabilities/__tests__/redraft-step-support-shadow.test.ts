@@ -438,7 +438,7 @@ describe("codes and counts only: no text of the redraft, the question, the ident
 
 describe("size limits: an input over a limit is never handed to the rule (#6047 A1)", () => {
   // The limits are written out here, not read from the adapter: a changed constant must not move these tests with it.
-  const LIMIT = { answer: 6000, identity: 600, question: 4000 } as const;
+  const LIMIT = { answer: 3000, identity: 600, question: 4000 } as const;
   type Field = keyof typeof LIMIT;
   const FIELDS = ["answer", "identity", "question"] as const;
   /** A string of exactly `n` characters (`.length`, the unit the limits are in). */
@@ -457,15 +457,15 @@ describe("size limits: an input over a limit is never handed to the rule (#6047 
   const RULE_ASKED_RECORD = { rule: "r3", verdict: "would_serve", reasons: [], ...ZERO, clauses_page: 2 };
 
   it("precondition: `sized` gives exact lengths, and the fixture row is far under all three limits", () => {
-    for (const n of [600, 601, 4000, 4001, 6000, 6001]) expect(sized(n)).toHaveLength(n);
+    for (const n of [600, 601, 4000, 4001, 3000, 3001]) expect(sized(n)).toHaveLength(n);
     const base = inputOf(SERVE);
     for (const f of FIELDS) expect(base[f].length).toBeLessThan(LIMIT[f] / 2);
   });
 
   // MUTATION (red): change a limit's value, or stop exporting it by this name.
-  it("the three limits are exported by name: 6,000 (redraft), 600 (identity), 4,000 (question)", async () => {
+  it("the three limits are exported by name: 3,000 (redraft), 600 (identity), 4,000 (question)", async () => {
     const m = (await adapter()) as unknown as Record<string, unknown>;
-    expect(m.SHADOW_MAX_ANSWER_CHARS).toBe(6000);
+    expect(m.SHADOW_MAX_ANSWER_CHARS).toBe(3000);
     expect(m.SHADOW_MAX_IDENTITY_CHARS).toBe(600);
     expect(m.SHADOW_MAX_QUESTION_CHARS).toBe(4000);
   });

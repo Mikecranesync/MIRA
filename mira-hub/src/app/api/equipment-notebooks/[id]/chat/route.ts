@@ -5615,7 +5615,7 @@ async function handleChatTurn(
       const redraftCheck: { code: RedraftCheckCode | null; violation: string | null } = { code: null, violation: null };
       // #6047: the redraft the source-support check read, kept for the record-only step-support
       // check at the answer gate. Null unless a redraft reached that check. Never served from here.
-      let redraftSupportText: string | null = null;
+      let redraftSupportText = null as string | null;
       let semanticDecided = false;
       // The one semantic SAFETY_STOP: zero citations, basis null, the draft never persisted.
       // Shared by the judge-time stop and the #6019 commit-point stop so the two cannot drift.
