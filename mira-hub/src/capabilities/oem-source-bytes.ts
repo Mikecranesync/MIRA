@@ -206,6 +206,24 @@ export function deliveriesInFlight(): number {
   return inFlight;
 }
 
+/** One of the `MAX_DELIVERIES` slots: given back once, however many times `release` is called. */
+export type DeliverySlot = { release: () => void };
+
+/** Take a slot, or null when all are held. The byte route takes one before its session lookup
+ *  (R5 F23), so no more than `MAX_DELIVERIES` manual requests touch the pool at any point. */
+export function admitDelivery(): DeliverySlot | null {
+  if (inFlight >= MAX_DELIVERIES) return null;
+  inFlight += 1;
+  let given = false;
+  return {
+    release: () => {
+      if (given) return;
+      given = true;
+      inFlight -= 1;
+    },
+  };
+}
+
 /**
  * The public manual behind one shared knowledge_entries row, from the copy the crawler stored.
  * A slot is taken BEFORE any database work (R4 F16), so at most `MAX_DELIVERIES` requests touch
@@ -215,20 +233,29 @@ export function deliveriesInFlight(): number {
  * early answer or failure, and once streaming, when the stream ends, errors, is cancelled
  * (client gone) or sits idle for `IDLE_MS`. Nothing is fetched from a vendor.
  */
-export async function oemSourceBytes(entryId: string, deps: SourceDeps = defaultSourceDeps()): Promise<OemSourceResult> {
-  if (!isEntryId(entryId)) return { kind: "not_found" };
-  if (inFlight >= MAX_DELIVERIES) return { kind: "busy" };
-  inFlight += 1;
+export async function oemSourceBytes(
+  entryId: string,
+  deps: SourceDeps = defaultSourceDeps(),
+  held?: DeliverySlot,
+): Promise<OemSourceResult> {
+  // A slot passed in (`held`) is owned from here on: released on every answer but a stream,
+  // and by the stream once it ends.
+  if (!isEntryId(entryId)) {
+    held?.release();
+    return { kind: "not_found" };
+  }
+  const slot = held ?? admitDelivery();
+  if (!slot) return { kind: "busy" };
   const deadlineMs = deps.sliceDeadlineMs ?? SLICE_DEADLINE_MS;
   let located: Located;
   try {
     located = await locate(deps.db, entryId, deadlineMs);
   } catch (err) {
-    inFlight -= 1;
+    slot.release();
     throw err;
   }
   if (located.kind !== "located") {
-    inFlight -= 1;
+    slot.release();
     return located;
   }
   const { sourceUrl, urlSha, contentSha, byteLength, row } = located;
@@ -236,16 +263,12 @@ export async function oemSourceBytes(entryId: string, deps: SourceDeps = default
   const slice = deps.sliceBytes ?? SLICE_BYTES;
   const idleMs = deps.idleMs ?? IDLE_MS;
   let sent = 0;
-  let released = false;
   // A read still running when the client goes away keeps the slot until Postgres has stopped it.
   let reading: Promise<unknown> | null = null;
   let idle: ReturnType<typeof setTimeout> | undefined;
   const release = () => {
     if (idle) clearTimeout(idle);
-    if (!released) {
-      released = true;
-      inFlight -= 1;
-    }
+    slot.release();
   };
   const stream = new ReadableStream<Uint8Array>(
     {

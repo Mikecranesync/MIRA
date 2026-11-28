@@ -10,6 +10,7 @@ import { join } from "node:path";
 vi.mock("@/lib/db", () => ({ default: {} }));
 
 import {
+  admitDelivery,
   OEM_SOURCE_HOSTS,
   RESOLVE_SOURCE_SQL,
   STORED_COPY_SQL,
@@ -319,6 +320,22 @@ describe("oemSourceBytes — bounded delivery", () => {
     const next = await oemSourceBytes(ENTRY, deps);
     if (next.kind !== "ok") throw new Error(`next viewer got ${next.kind}`);
     expect(await readAll(next.stream)).toEqual(BIG);
+  });
+  it("R5 F23: a slot the route already holds is used, not a second one, and is given back on every early answer", async () => {
+    const { deps } = world();
+    const held = admitDelivery();
+    if (!held) throw new Error("no slot");
+    const out = await oemSourceBytes(ENTRY, deps, held);
+    expect(out.kind).toBe("ok");
+    expect(deliveriesInFlight()).toBe(1); // the route's slot, not a second
+    if (out.kind === "ok") await readAll(out.stream);
+    expect(deliveriesInFlight()).toBe(0);
+    const { deps: none } = fakeDb({ [ENTRY]: { url: URL_OK, isPrivate: false } });
+    for (const id of [ENTRY, "6119beef-0000-4000-8000-0000000000ff", "../../etc"]) {
+      const slot = admitDelivery();
+      await oemSourceBytes(id, none, slot ?? undefined);
+      expect(deliveriesInFlight()).toBe(0);
+    }
   });
   it("R4 F16: not_found and not_stored answers give their slot back", async () => {
     const { deps } = fakeDb({ [ENTRY]: { url: URL_OK, isPrivate: false } });
