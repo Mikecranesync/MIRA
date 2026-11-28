@@ -1482,6 +1482,34 @@ function corpusClient(corpus: Array<Record<string, unknown>>) {
   return { client: { query } as unknown as PoolClient, calls };
 }
 
+// #6119 R3 F4: a chunk carries the crawler's real-page marker so a real page equal to its ordinal
+// is not mistaken for a legacy mis-stamp.
+describe("retrieveManualChunks — page provenance", () => {
+  it("both shared-manual queries select the marker and the chunk carries it; legacy rows carry null", async () => {
+    const { client, calls } = corpusClient([
+      row({ source_page: 47, chunk_index: "47", page_provenance: "pdf_page", rank: 0.9 }),
+      row({ source_page: 12, chunk_index: "12", source_url: "https://example.com/legacy.pdf", rank: 0.5 }),
+    ]);
+    const out = await retrieveManualChunks(client, "tenant-1", "torque motor mount bolts");
+    expect(out.map((c) => [c.sourcePage, c.pageProvenance])).toEqual([
+      [47, "pdf_page"],
+      [12, null],
+    ]);
+    expect(calls.length).toBeGreaterThan(0);
+    for (const c of calls) expect(c.sql).toContain("metadata->>'page_provenance' AS page_provenance");
+  });
+  it("the whole-token fault-code lane selects the marker too", async () => {
+    const { client, calls } = corpusClient([
+      row({ content: "E.OV1 means DC bus overvoltage during acceleration", source_page: 9, chunk_index: "9", page_provenance: "pdf_page" }),
+    ]);
+    const out = await retrieveManualChunks(client, "tenant-1", "what does E.OV1 mean", { manufacturer: "Allen-Bradley" });
+    const codeLane = calls.filter((c) => c.sql.includes("AND content ~* ANY("));
+    expect(codeLane.length).toBeGreaterThan(0); // precondition: the lane ran
+    for (const c of calls) expect(c.sql).toContain("metadata->>'page_provenance' AS page_provenance");
+    expect(out[0]?.pageProvenance).toBe("pdf_page");
+  });
+});
+
 describe("retrieveManualChunks same-family vendor fallback (#4068)", () => {
   const plc = (o: Record<string, unknown> = {}) =>
     row({

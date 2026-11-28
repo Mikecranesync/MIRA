@@ -368,6 +368,19 @@ describe("oemCitationLink — the page the viewer draws", () => {
     expect(oemCitationLink({ ...shared, sourcePage: 906, chunkIndex: 12 })).toEqual({ sourceEntryId: ENTRY, page: 906 });
     expect(oemCitationLink({ ...shared, sourcePage: 906, chunkIndex: null })).toEqual({ sourceEntryId: ENTRY, page: 906 });
   });
+  // R3 F4: the crawler marks a page that is the file's physical page; it is kept even when it equals
+  // the chunk ordinal. Without the marker the legacy guard still applies.
+  it("a crawler-marked real page equal to its chunk ordinal is kept", () => {
+    expect(oemCitationLink({ ...shared, sourcePage: 47, chunkIndex: 47, pageProvenance: "pdf_page" })).toEqual({
+      sourceEntryId: ENTRY,
+      page: 47,
+    });
+  });
+  it("an unknown marker, or a marked row with no usable page, asserts no page", () => {
+    expect(oemCitationLink({ ...shared, sourcePage: 47, chunkIndex: 47, pageProvenance: "ordinal" })).toEqual({ sourceEntryId: ENTRY, page: null });
+    expect(oemCitationLink({ ...shared, sourcePage: null, chunkIndex: 3, pageProvenance: "pdf_page" })).toEqual({ sourceEntryId: ENTRY, page: null });
+    expect(oemCitationLink({ ...shared, sourcePage: 0, chunkIndex: 0, pageProvenance: "pdf_page" })).toEqual({ sourceEntryId: ENTRY, page: null });
+  });
   it("no Hub copy means no link at all", () => {
     expect(oemCitationLink({ ...shared, isPrivate: true, sourcePage: 9, chunkIndex: 1 })).toBeNull();
   });

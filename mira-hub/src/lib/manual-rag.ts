@@ -108,6 +108,12 @@ export interface ManualChunk {
    */
   chunkIndex?: number | null;
   /**
+   * `metadata->>'page_provenance'`: "pdf_page" when the trusted OEM crawler recorded `sourcePage`
+   * as the file's physical page (#6119 R3 F4), so a real page equal to its ordinal is kept. Null
+   * for every other writer.
+   */
+  pageProvenance?: string | null;
+  /**
    * Garage pilot PR-1/PR-4: the exact keys (`exactModelKey`) of the models a stored table chunk is
    * about (`metadata.table_models`), empty for prose. Node path only; the answer path's shadow claim
    * verifier binds a quantity by the record's own row with it.
@@ -1460,6 +1466,7 @@ async function runBm25Query(
           source_page,
           ${PAGE_LABEL_SQL},
           metadata->>'chunk_index' AS chunk_index,
+          metadata->>'page_provenance' AS page_provenance,
           metadata->>'title' AS title,
           verified,
           id::text AS entry_id,
@@ -1550,6 +1557,7 @@ async function runBm25Query(
           source_page,
           ${PAGE_LABEL_SQL},
           metadata->>'chunk_index' AS chunk_index,
+          metadata->>'page_provenance' AS page_provenance,
           metadata->>'title' AS title,
           verified,
           id::text AS entry_id,
@@ -1587,6 +1595,7 @@ async function runBm25Query(
     sourcePage: r.source_page == null ? null : Number(r.source_page),
     pageLabel: pageLabelFromRow(r),
     chunkIndex: r.chunk_index == null ? null : Number(r.chunk_index),
+    pageProvenance: r.page_provenance == null ? null : String(r.page_provenance),
     title: String(r.title ?? ""),
     rank: Number(r.rank ?? 0),
     verified: r.verified === true,

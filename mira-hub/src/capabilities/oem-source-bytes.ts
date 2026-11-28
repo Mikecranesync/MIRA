@@ -93,15 +93,21 @@ export function oemSourceEntryId(chunk: {
 /**
  * The citation fields for the Hub's own copy, or null (the citation keeps its old link). The
  * viewer draws exactly `page`, so a legacy chunk ordinal stored as a page (#2910, see
- * `displayPage`) is no page at all rather than a wrong one.
+ * `displayPage`) is no page at all rather than a wrong one. A page the crawler marked as the
+ * file's physical page is kept even when it equals the ordinal (R3 F4).
  */
 export function oemCitationLink(chunk: Parameters<typeof oemSourceEntryId>[0] & {
   sourcePage?: number | null;
   chunkIndex?: number | null;
+  pageProvenance?: string | null;
 }): { sourceEntryId: string; page: number | null } | null {
   const sourceEntryId = oemSourceEntryId(chunk);
   if (!sourceEntryId) return null;
-  return { sourceEntryId, page: displayPage({ sourcePage: chunk.sourcePage ?? null, chunkIndex: chunk.chunkIndex ?? null }) };
+  const sourcePage = chunk.sourcePage ?? null;
+  if (chunk.pageProvenance === "pdf_page") {
+    return { sourceEntryId, page: Number.isSafeInteger(sourcePage) && (sourcePage as number) > 0 ? sourcePage : null };
+  }
+  return { sourceEntryId, page: displayPage({ sourcePage, chunkIndex: chunk.chunkIndex ?? null }) };
 }
 
 /** The address a shared manual chunk came from and the fingerprint of the exact file its text
