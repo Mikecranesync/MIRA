@@ -9,8 +9,23 @@ step-support rule (r3) WOULD have done:
       = {rule, verdict: would_serve|would_stop|error, reasons[], clauses_*}
 
 The record changes nothing; this report reads saved packets and prints how
-often the rule would stop a redraft, so enforcement can be decided on a real
-rate. Offline only: no network, no database, no model call. Always exits 0.
+often the rule would stop a redraft the product SERVED, so enforcement can be
+decided on a real rate. Offline only: no network, no database, no model call.
+Always exits 0.
+
+The headline counts served redrafts only:
+
+    of N served redrafts with a conclusive record, K would be stopped (RATE)
+
+A redraft the product already stopped (stopped_unsupported, stopped_judge_*)
+also carries a record, because it reached the source-support check; enforcing
+the rule would change nothing for it, so it is in neither N nor K. An ``error``
+record is inconclusive and is in neither. The table under the headline gives
+every verdict by redraft outcome.
+
+One turn is counted once: a packet whose ``ids.turn_id`` (or, when that is
+missing, its top-level ``trace_id``) was already read is dropped and counted
+under ``duplicate packets dropped``. A packet with neither id is never dropped.
 
 Accepted file shapes (a file may hold any of these, or a list of them):
   - a bare turn packet (an object with an ``answer_gate`` object);
@@ -21,6 +36,10 @@ Accepted file shapes (a file may hold any of these, or a list of them):
   - a database row ``{"evidence_packet": {...}}`` (decision_traces column).
 The diagnostics LIST response ``{"turns": [...]}`` carries no packet bodies and
 yields no packets. A file that is not valid JSON is reported, never fatal.
+A ``packet`` / ``evidence_packet`` held as a JSON string (a database column
+exported as text) is parsed and read. Each of these is listed by file under
+``warnings``: a file that yields no packet, a packet that had to be parsed from
+a string, and a string that is not JSON (not read, and never printed).
 
 Never prints answer, question or page text; the record holds none.
 
@@ -41,13 +60,42 @@ from typing import Any, Iterator
 
 RECORD_KEY = "semantic_redraft_step_support_shadow"
 CONCLUSIVE = ("would_serve", "would_stop")
+# The table's rows, in print order. The route writes a record only beside the first three.
+OUTCOME_ROWS = ("served", "stopped_unsupported", "stopped_judge_*", "other")
+WARN_NO_PACKET = "no packet found"
+WARN_STRING_PARSED = "packet held as a JSON string (parsed)"
+WARN_STRING_NOT_JSON = "packet held as a string that is not JSON (not read)"
+
+
+def outcome_row(redraft: Any) -> str:
+    """The table row a record belongs to, by its turn's ``semantic_redraft`` outcome."""
+    if redraft == "served" or redraft == "stopped_unsupported":
+        return redraft
+    if isinstance(redraft, str) and redraft.startswith("stopped_judge_"):
+        return "stopped_judge_*"
+    return "other"
+
+
+def turn_key(packet: dict[str, Any]) -> tuple[str, str] | None:
+    """What makes two saved packets the same turn; None when the packet carries no id."""
+    ids = packet.get("ids")
+    turn_id = ids.get("turn_id") if isinstance(ids, dict) else None
+    if isinstance(turn_id, str) and turn_id:
+        return ("turn_id", turn_id)
+    trace_id = packet.get("trace_id")
+    if isinstance(trace_id, str) and trace_id:
+        return ("trace_id", trace_id)
+    return None
 
 
 @dataclass
 class Summary:
     files_read: int = 0
     files_unreadable: list[tuple[str, str]] = field(default_factory=list)
+    warnings: list[tuple[str, str]] = field(default_factory=list)
     packets: int = 0
+    duplicates_dropped: int = 0
+    turns_seen: set[tuple[str, str]] = field(default_factory=set)
     redraft_turns: int = 0
     redraft_outcomes: Counter[str] = field(default_factory=Counter)
     records: int = 0
@@ -55,25 +103,28 @@ class Summary:
     verdicts: Counter[str] = field(default_factory=Counter)
     reasons: Counter[str] = field(default_factory=Counter)
     rules: Counter[str] = field(default_factory=Counter)
+    verdicts_by_outcome: dict[str, Counter[str]] = field(
+        default_factory=lambda: {row: Counter() for row in OUTCOME_ROWS}
+    )
 
     @property
-    def conclusive(self) -> int:
-        return sum(self.verdicts[v] for v in CONCLUSIVE)
+    def served_conclusive(self) -> int:
+        """Served redrafts whose record is a verdict (an error record is inconclusive)."""
+        return sum(self.verdicts_by_outcome["served"][v] for v in CONCLUSIVE)
 
     @property
-    def would_stop_rate(self) -> float | None:
-        """would_stop over CONCLUSIVE records only (error records are inconclusive)."""
-        n = self.conclusive
-        if n == 0:
-            return None
-        return self.verdicts["would_stop"] / n
+    def served_would_stop(self) -> int:
+        return self.verdicts_by_outcome["served"]["would_stop"]
 
 
-def iter_packets(obj: Any) -> Iterator[dict[str, Any]]:
-    """Yield every turn packet found in one decoded JSON value."""
+def iter_packets(obj: Any, notes: list[str]) -> Iterator[dict[str, Any]]:
+    """Yield every turn packet found in one decoded JSON value.
+
+    ``notes`` collects what the caller should warn about for this file. Never the text itself.
+    """
     if isinstance(obj, list):
         for item in obj:
-            yield from iter_packets(item)
+            yield from iter_packets(item, notes)
         return
     if not isinstance(obj, dict):
         return
@@ -81,11 +132,19 @@ def iter_packets(obj: Any) -> Iterator[dict[str, Any]]:
         yield obj
         return
     for key in ("packet", "evidence_packet"):
-        if isinstance(obj.get(key), (dict, list)):
-            yield from iter_packets(obj[key])
+        held = obj.get(key)
+        if isinstance(held, str):
+            try:
+                held = json.loads(held)
+            except json.JSONDecodeError:
+                notes.append(WARN_STRING_NOT_JSON)
+                return
+            notes.append(WARN_STRING_PARSED)
+        if isinstance(held, (dict, list)):
+            yield from iter_packets(held, notes)
             return
     if isinstance(obj.get("rows"), list):
-        yield from iter_packets(obj["rows"])
+        yield from iter_packets(obj["rows"], notes)
 
 
 def add_packet(s: Summary, packet: dict[str, Any]) -> None:
@@ -104,6 +163,7 @@ def add_packet(s: Summary, packet: dict[str, Any]) -> None:
     if not (isinstance(redraft, str) and redraft):
         s.records_without_redraft += 1
     s.verdicts[str(rec.get("verdict"))] += 1
+    s.verdicts_by_outcome[outcome_row(redraft)][str(rec.get("verdict"))] += 1
     s.rules[str(rec.get("rule"))] += 1
     reasons = rec.get("reasons")
     if isinstance(reasons, list):
@@ -130,8 +190,21 @@ def summarize(paths: list[Path]) -> Summary:
             s.files_unreadable.append((str(p), type(e).__name__))
             continue
         s.files_read += 1
-        for packet in iter_packets(data):
+        notes: list[str] = []
+        found = 0
+        for packet in iter_packets(data, notes):
+            found += 1
+            key = turn_key(packet)
+            if key is not None:
+                if key in s.turns_seen:
+                    s.duplicates_dropped += 1
+                    continue
+                s.turns_seen.add(key)
             add_packet(s, packet)
+        if found == 0:
+            notes.append(WARN_NO_PACKET)
+        for note in sorted(set(notes)):
+            s.warnings.append((str(p), note))
     return s
 
 
@@ -143,8 +216,12 @@ def render(s: Summary) -> str:
     ]
     for name, err in s.files_unreadable:
         L.append(f"  - {name}: {err}")
+    L.append(f"warnings: {len(s.warnings)}")
+    for name, what in s.warnings:
+        L.append(f"  - {name}: {what}")
     L += [
         f"packets read: {s.packets}",
+        f"duplicate packets dropped: {s.duplicates_dropped}",
         f"redraft turns: {s.redraft_turns}",
     ]
     for k, v in sorted(s.redraft_outcomes.items()):
@@ -160,14 +237,17 @@ def render(s: Summary) -> str:
         L.append(f"unrecognised verdicts: {dict(sorted(other.items()))}")
     if s.records_without_redraft:
         L.append(f"records on turns without a redraft (unexpected): {s.records_without_redraft}")
-    rate = s.would_stop_rate
-    if rate is None:
-        L.append("would-stop rate: n/a (N=0 conclusive records)")
-    else:
-        L.append(
-            f"would-stop rate: {rate:.1%} "
-            f"({s.verdicts['would_stop']}/{s.conclusive}, N={s.conclusive} conclusive records)"
-        )
+    # The headline: served redrafts only. Enforcing the rule changes nothing for a redraft the product
+    # already stopped, and an error record is not a verdict.
+    n, stopped = s.served_conclusive, s.served_would_stop
+    rate = "n/a" if n == 0 else f"{stopped / n:.1%}"
+    L.append(
+        f"of {n} served redrafts with a conclusive record, {stopped} would be stopped ({rate})"
+    )
+    L.append("verdict by redraft outcome (would_serve / would_stop / error):")
+    for row in OUTCOME_ROWS:
+        c = s.verdicts_by_outcome[row]
+        L.append(f"  {row}: {c['would_serve']} / {c['would_stop']} / {c['error']}")
     L.append("reasons:")
     if s.reasons:
         for k, v in sorted(s.reasons.items(), key=lambda kv: (-kv[1], kv[0])):
