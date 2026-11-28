@@ -4773,6 +4773,8 @@ async function handleChatTurn(
       ? appendManualContext(withObserved, chunks) + machineContext + coverageDirective + vendorFallbackDirective + (safetyChapterChunks.length > 0 ? SAFETY_CHAPTER_DIRECTIVE : "")
       : withObserved + machineContext + identityProposalDirective,
     message,
+    // The same thread the output check reads (#6030 F7): "F081?" after a Japanese thread stays Japanese.
+    turnHistory.filter((t) => t.role === "user").map((t) => t.content),
  )), lookContext), lookContext), lookContext);
   // appendManualContext only appends the grounding RULES — the excerpts
   // themselves ride in the user message (injection-hardened data channel),

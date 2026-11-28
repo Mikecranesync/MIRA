@@ -13,7 +13,7 @@
  *    legitimate quoted name elsewhere never exempts unexpected foreign prose.
  *  - Draft/meta markers ("rewrite:", "correction:", ...) are never part of an answer.
  */
-import { SCRIPT_PATTERNS, nonLatinScriptsIn, type ScriptGroup } from "./answer-language";
+import { SCRIPT_PATTERNS, threadScripts, type ScriptGroup } from "./answer-language";
 
 /** `detail` is safe to log: a script group and a count, or the fixed marker pattern; never candidate text. */
 export type HygieneVerdict = { ok: true } | { ok: false; code: "unexpected_script" | "draft_marker"; detail: string };
@@ -36,12 +36,6 @@ const DRAFT_MARKERS: readonly RegExp[] = [
   /actually,? (let me|i should)/i,
 ];
 
-/** A Latin-script message that carries real language of its own (at least two plain words), as opposed to an
- *  identifier-only follow-up such as "F081?". */
-function isClearLatinTurn(text: string): boolean {
-  return (text.match(/\p{L}{3,}/gu) ?? []).length >= 2;
-}
-
 /**
  * The scripts the technician's CURRENT turn calls for. A turn written in a non-Latin script expects exactly
  * that script. A clear Latin-script turn expects none, even in a thread that began in Japanese: the current
@@ -49,11 +43,8 @@ function isClearLatinTurn(text: string): boolean {
  * keeps the scripts the thread has been using.
  */
 export function expectedScripts(ctx: Pick<HygieneContext, "question" | "priorUserTurns">): Set<ScriptGroup> {
-  const own = nonLatinScriptsIn(ctx.question);
-  if (own.size > 0 || isClearLatinTurn(ctx.question)) return own;
-  const out = new Set<ScriptGroup>();
-  for (const t of ctx.priorUserTurns ?? []) for (const g of nonLatinScriptsIn(t)) out.add(g);
-  return out;
+  // One rule for the prompt and this check (answer-language.ts threadScripts, native review 2 F7).
+  return threadScripts(ctx.question, ctx.priorUserTurns ?? []);
 }
 
 export function checkAnswerHygiene(text: string, ctx: HygieneContext): HygieneVerdict {

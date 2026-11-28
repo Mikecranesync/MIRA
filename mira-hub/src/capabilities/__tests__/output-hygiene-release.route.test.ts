@@ -11,6 +11,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { resetOpenAiRunBudgetForTests } from "@/capabilities/openai-run-budget";
+import { ANSWER_LANGUAGE_RULE, ENGLISH_ANSWER_RULE } from "@/capabilities/answer-language";
 
 const TENANT = "11111111-1111-4111-8111-111111111111";
 const NB = "22222222-2222-4222-8222-222222222222";
@@ -149,6 +150,30 @@ describe("matching-language answers are preserved, with one ordinary provider re
     expect(r.turn.evidence).toEqual([expect.objectContaining({ docId: DOC_A, page: 162, citationId: "1" })]);
     expect(p.streamBodies).toHaveLength(1);
     expect((globalThis.fetch as unknown as ReturnType<typeof vi.fn>).mock.calls).toHaveLength(1); // no translation/judge/extra generation
+  });
+});
+
+// Native review 2 F7: the route hands the thread to the language rule, as it does to the output check.
+describe("the prompt's language rule reads the thread like the output check does", () => {
+  beforeEach(() => { process.env.NOTEBOOK_SEMANTIC_CHECK = "0"; });
+  const systemOf = (body: string): string => {
+    const msgs = JSON.parse(body).messages as Array<{ role: string; content: string }>;
+    return msgs.find((m) => m.role === "system")?.content ?? "";
+  };
+  const jaThread = [{ role: "user", content: "F081 の意味は何ですか？" }, { role: "assistant", content: "F081 は通信障害です [1]。" }];
+  it("\"F081?\" after a Japanese thread is not told to answer in English", async () => {
+    ragMock.retrieveNodeChunks.mockResolvedValue([one] as never);
+    const p = stubProvider("F081 は通信障害です。タイプ2では手動リセットが必要です [1]。");
+    await run("F081?", jaThread);
+    expect(p.streamBodies).toHaveLength(1);
+    expect(systemOf(p.streamBodies[0])).toContain(ANSWER_LANGUAGE_RULE);
+    expect(systemOf(p.streamBodies[0])).not.toContain(ENGLISH_ANSWER_RULE);
+  });
+  it("control: a clear English turn after the same thread is told English", async () => {
+    ragMock.retrieveNodeChunks.mockResolvedValue([one] as never);
+    const p = stubProvider("F081 is DSI Comm Loss; Type 2 requires manual reset [1].");
+    await run("What does F081 mean?", jaThread);
+    expect(systemOf(p.streamBodies[0])).toContain(ENGLISH_ANSWER_RULE);
   });
 });
 
