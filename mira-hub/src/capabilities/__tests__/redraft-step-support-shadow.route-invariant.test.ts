@@ -19,7 +19,7 @@
  *     callback is narrowed to `never` under the entry guard, and the adapter call then goes unchecked.)
  *  3. In the `supported:` callback, and nowhere else: `redraftSupportText = text;` once, then the
  *     enforced check exactly as it stands today:
- *       citationSupportGaps(text, chunks, message, [nb?.displayName, nb?.manufacturer, nb?.model].filter(Boolean).join(" ")).length === 0
+ *       citationSupportGaps(text, chunks, message, [nb?.displayName, nb?.manufacturer, nb?.model].filter(Boolean).join(" "), contextQuestion).length === 0
  *  4. `redraftSupportText` is otherwise only read: in the entry guard `redraftSupportText !== null`
  *     and as the adapter's `answer: redraftSupportText`.
  *  5. ONE call `shadowRedraftStepSupport(`, after the #6062 block
@@ -75,7 +75,8 @@ const ADAPTER = "shadowRedraftStepSupport";
 const FIELD = "semantic_redraft_step_support_shadow";
 const TEXT = "redraftSupportText";
 const IDENTITY = '[nb?.displayName, nb?.manufacturer, nb?.model].filter(Boolean).join(" ")';
-const ENFORCED = `citationSupportGaps(text, chunks, message, ${IDENTITY}).length === 0`;
+// #6030 passes the model's context question (the same one the prompt and the other validators use).
+const ENFORCED = `citationSupportGaps(text, chunks, message, ${IDENTITY}, contextQuestion).length === 0`;
 const ENTRY_GUARD = `if (safetyOutcome && ${TEXT} !== null)`;
 const DECLARATION = `let ${TEXT} = null as string | null;`;
 const FLAG = "NOTEBOOK_REDRAFT_STEP_SUPPORT";
