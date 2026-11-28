@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { admitPaidTurn, reconcilePaidTurn, recoverSetupTenant, requireDeployedPricing, settlementOf } from "./journey-guard";
 import fx from "./fixtures-accounting.json";
-import { BudgetMeter, pricesFromEnv, type LedgerVerdict, type RuntimeIdentity } from "./staging";
+import { BudgetMeter, pricesFromEnv, type RuntimeIdentity } from "./staging";
 
-/** A turn the meter can verify: the recorded energized-work stop with its proven zero-call ledger verdict. */
-const STOP_SSE = fx.safetyStop.sse;
-const ZERO_CALL: LedgerVerdict = { ok: true, kind: "zero_call", answerUsd: 0, jevInputTokens: 0 };
+const SERVED_SSE = fx.served.sse;
+const servedLedger = (traceId: string) => ({
+  traceId, rows: [], verdict: { ok: true, kind: "served", answerUsd: 0.01, jevInputTokens: 0 } as const,
+});
 const start: RuntimeIdentity = { gitSha: "a6e27e244", builtAt: "2026-11-22T13:01:24Z", deploymentGeneration: "gen-1", fingerprintHash: "fp-1" };
 
 describe("admitPaidTurn", () => {
@@ -34,9 +35,9 @@ describe("admitPaidTurn", () => {
   it("refuses a turn whose worst case would cross the cap", () => {
     const m = new BudgetMeter(0.5, 0.2);
     admitPaidTurn(m, start, start, "S5");
-    reconcilePaidTurn(m, "S5", STOP_SSE, ZERO_CALL);
+    reconcilePaidTurn(m, "S5", SERVED_SSE, servedLedger("S5-trace"));
     admitPaidTurn(m, start, start, "S5b");
-    reconcilePaidTurn(m, "S5b", STOP_SSE, ZERO_CALL);
+    reconcilePaidTurn(m, "S5b", SERVED_SSE, servedLedger("S5b-trace"));
     expect(() => admitPaidTurn(m, start, start, "S6")).toThrow(/next turn's worst case would cross the run cap/);
     expect(m.turns).toBe(2);
     expect(m.booked).toBeCloseTo(0.4);
@@ -47,13 +48,13 @@ describe("settlementOf", () => {
   it("settles a bounded run at what it booked", () => {
     const m = new BudgetMeter(1, 0.1);
     admitPaidTurn(m, start, start, "S5");
-    reconcilePaidTurn(m, "S5", STOP_SSE, ZERO_CALL);
+    reconcilePaidTurn(m, "S5", SERVED_SSE, servedLedger("S5-trace"));
     expect(settlementOf(m, 1)).toMatchObject({ settle: true });
   });
   it("keeps the whole reservation once the meter lost its bound", () => {
     const m = new BudgetMeter(1, 0.1);
     admitPaidTurn(m, start, start, "S5");
-    reconcilePaidTurn(m, "S5", STOP_SSE, ZERO_CALL);
+    reconcilePaidTurn(m, "S5", SERVED_SSE, servedLedger("S5-trace"));
     m.halt("S5", "served turn with tokens above the booked bound");
     const s = settlementOf(m, 1);
     expect(s.settle).toBe(false);
@@ -92,9 +93,9 @@ describe("unreconciled paid turn", () => {
   it("control: once reconciled, the next turn is admitted and the run settles", () => {
     const m = new BudgetMeter(1, 0.1);
     admitPaidTurn(m, start, start, "S5");
-    reconcilePaidTurn(m, "S5", STOP_SSE, ZERO_CALL);
+    reconcilePaidTurn(m, "S5", SERVED_SSE, servedLedger("S5-trace"));
     admitPaidTurn(m, start, start, "S5b");
-    reconcilePaidTurn(m, "S5b", STOP_SSE, ZERO_CALL);
+    reconcilePaidTurn(m, "S5b", SERVED_SSE, servedLedger("S5b-trace"));
     expect(settlementOf(m, 1)).toMatchObject({ settle: true });
   });
 });

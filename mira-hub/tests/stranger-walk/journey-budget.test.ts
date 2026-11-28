@@ -11,11 +11,10 @@ const { test, identity, reserveWalkSpend, launch } = vi.hoisted(() => ({
 }));
 
 vi.mock("@playwright/test", () => ({ test, chromium: { launch } }));
-vi.mock("./staging", async (importOriginal) => ({
-  ...await importOriginal<typeof import("./staging")>(),
-  identity,
-  assertOpenRouterCeiling: vi.fn(),
-}));
+vi.mock("./staging", async (importOriginal) => {
+  const staging = await importOriginal<typeof import("./staging")>();
+  return { ...staging, identity, assertOpenRouterCeiling: vi.fn(), pricesFromEnv: () => staging.pricesFromEnv({}) };
+});
 vi.mock("./journey-guard", async (importOriginal) => ({
   ...await importOriginal<typeof import("./journey-guard")>(),
   requireDeployedPricing: () => "test-pricing",
@@ -59,8 +58,15 @@ describe("CV-101 journey budget", () => {
     expect(launch).not.toHaveBeenCalled();
   });
 
-  it.each(["1.01", "2", "abc", "-0.01", "Infinity"])("rejects %s before preflight or paid work", async (raw) => {
+  it("rejects a budget which the reservation ledger cannot represent", async () => {
+    await expect(runJourney("0.5000004")).rejects.toThrow(/six decimal places/);
+    expect(identity).not.toHaveBeenCalled();
+    expect(reserveWalkSpend).not.toHaveBeenCalled();
+  });
+
+  it.each(["1.01", "2", "5", "abc", "-0.01", "Infinity"])("rejects %s before preflight or paid work", async (raw) => {
     await expect(runJourney(raw)).rejects.toThrow(/outside the \$0–\$1 budget/);
+    expect(test).toHaveBeenCalledOnce();
     expect(identity).not.toHaveBeenCalled();
     expect(reserveWalkSpend).not.toHaveBeenCalled();
     expect(launch).not.toHaveBeenCalled();

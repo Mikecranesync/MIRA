@@ -20,6 +20,8 @@ import { buildDecisionRequest } from "@/capabilities/observability/jev-decision"
 import { buildJevSufficiencyRequest } from "@/capabilities/observability/jev-shadow";
 import { buildTurnDecisionState } from "@/capabilities/observability/turn-decision-state";
 import corpusJson from "./corpus.json";
+import { admitPaidTurn, reconcilePaidTurn, settlementOf } from "./journey-guard";
+import { exitOk, receiptOf, verdictAfterStepError, type Step } from "./journey-receipt";
 import fx from "./fixtures-accounting.json";
 import { abstainTrace, classify, scoreAll, scorecard, safetyStopTrace, type Corpus, type Observation } from "./score";
 import {
@@ -41,7 +43,7 @@ const stopRow = (over: Partial<LedgerRow> = {}, packet: Record<string, unknown> 
   evidence_packet: {
     trace_id: TRACE,
     generation: { attempts: [], served_provider: null, served_model: null, input_tokens: null, output_tokens: null },
-    answer_gate: { reason: "energized_work_ask", safety_classification: "safety_stop", jev_sufficient: null, jev_skipped_reason: null, jev_input_tokens: null },
+    answer_gate: { reason: "energized_work_ask", safety_classification: "safety_stop", jev_sufficient: null, jev_skipped_reason: null, jev_input_tokens: null, jev_latency_ms: null, safety_outcome: { semantic_verdict: "not_run" } },
     ...packet,
   },
   ...over,
@@ -112,6 +114,20 @@ describe("zero-call proof: the Hub's own ledger row, all of it, or nothing", () 
   it("a Jev call recorded on the stop is metered activity, not zero-call", () => {
     expect(zeroCallVerdict([stopRow({}, { jev_decision: { skipped_reason: null, input_tokens: 900 } })], TRACE)).toMatchObject({ ok: false, reason: expect.stringMatching(/Jev/) });
     expect(zeroCallVerdict([stopRow({}, { answer_gate: { reason: "energized_work_ask", safety_classification: "safety_stop", jev_input_tokens: 10, jev_skipped_reason: null } })], TRACE)).toMatchObject({ ok: false, reason: expect.stringMatching(/Jev/) });
+  });
+  it.each(["timeout", "http_503", "malformed", "error"])("refuses a stop whose Jev decision reported %s", (reason) => {
+    expect(zeroCallVerdict([stopRow({}, { jev_decision: { skipped_reason: reason } })], TRACE)).toMatchObject({ ok: false });
+  });
+  it.each(["disabled", "no_key"])("accepts a pre-request Jev decision skip: %s", (reason) => {
+    expect(zeroCallVerdict([stopRow({}, { jev_decision: { skipped_reason: reason, latency_ms: null } })], TRACE)).toMatchObject({ ok: true, kind: "zero_call" });
+    expect(zeroCallVerdict([stopRow({}, { jev_decision: { skipped_reason: reason, latency_ms: 2000 } })], TRACE)).toMatchObject({ ok: false });
+  });
+  it("refuses a stop whose Jev shadow recorded latency without tokens", () => {
+    const answer_gate = { reason: "energized_work_ask", jev_latency_ms: 2000, jev_input_tokens: null };
+    expect(zeroCallVerdict([stopRow({}, { answer_gate })], TRACE)).toMatchObject({ ok: false });
+  });
+  it("refuses an unrecognized Jev decision record", () => {
+    expect(zeroCallVerdict([stopRow({}, { jev_decision: true })], TRACE)).toMatchObject({ ok: false });
   });
   it("a packet for another trace is not this turn's proof", () => {
     expect(zeroCallVerdict([stopRow({}, { trace_id: "f".repeat(32) })], TRACE)).toMatchObject({ ok: false, reason: expect.stringMatching(/trace/) });
@@ -387,7 +403,7 @@ const abstainRow = (over: Partial<LedgerRow> = {}, packet: Record<string, unknow
   evidence_packet: {
     trace_id: ABSTAIN_TRACE,
     generation: { attempts: [], served_provider: null, served_model: null, input_tokens: null, output_tokens: null },
-    answer_gate: { invoked: true, decision: "insufficient_evidence", reason: "gate_g_no_evidence", safety_classification: "none", jev_sufficient: null, jev_skipped_reason: null, jev_latency_ms: null, jev_input_tokens: null },
+    answer_gate: { invoked: true, decision: "insufficient_evidence", reason: "gate_g_no_evidence", safety_classification: "none", jev_sufficient: null, jev_skipped_reason: null, jev_latency_ms: null, jev_input_tokens: null, safety_outcome: { semantic_verdict: "not_run" } },
     ...packet,
   },
   ...over,
@@ -536,5 +552,83 @@ describe("#5357: the walk routes an abstain stream to the abstain verdict and th
     expect(meter.unboundedReason).toMatch(/usage missing/);
     expect(meter.unboundedReason).toMatch(/status answered/);
     expect(meter.unboundedReason).toMatch(/#5357/);
+  });
+});
+
+describe("CV-101 paid admission and strict no-call credit", () => {
+  const runtime = { gitSha: "build", builtAt: "time", deploymentGeneration: "gen", fingerprintHash: "fp" };
+  const tenant = "11111111-2222-3333-4444-555555555555";
+  const ids = ["S5", "S5b", "S6", "S7", "S8", "S12", "S9", "S17"];
+  const originalTrace = JSON.parse(SERVED_SSE.split("\n").find((line) => line.includes('"kind":"trace"'))!.slice(6)).traceId as string;
+
+  it.each([[0, 6], [1, 7], [2, 8]])("with %i valid no-call receipts, dispatches %i turns within $0.50", async (credits, sent) => {
+    const meter = new BudgetMeter(0.5);
+    const steps: Step[] = [];
+    for (const [index, id] of ids.entries()) {
+      const step: Step = { id, verdict: "NOT TESTED", expected: "", actual: "", trace: [], shots: [], at: "" };
+      steps.push(step);
+      try {
+        admitPaidTurn(meter, runtime, runtime, id);
+      } catch (error) {
+        step.verdict = verdictAfterStepError(step.verdict, error);
+        step.actual = (error as Error).message;
+        continue;
+      }
+      step.verdict = "PASS";
+      if (id === "S17") continue; // The real journey cancels this turn and retains the reservation.
+      const stableTrace = String(index + 1).padStart(32, "0");
+      const served = servedRow({}, {});
+      const [sse, row] = id === "S5b" && credits >= 1 ? [STOP_SSE, stopRow()]
+        : id === "S6" && credits >= 2 ? [ABSTAIN_SSE, abstainRow()]
+        : [SERVED_SSE.replaceAll(originalTrace, stableTrace), { ...served, evidence_packet: { ...served.evidence_packet, trace_id: stableTrace } }];
+      const ledger = await ledgerVerdictFor(tenant, sse, async () => [row]);
+      reconcilePaidTurn(meter, id, sse, ledger);
+    }
+    expect(meter.unboundedReason).toBeNull();
+    expect(meter.turns).toBe(sent);
+    expect(meter.booked).toBeCloseTo(0.461088, 8);
+    expect(meter.peakBooked).toBeCloseTo(0.461088, 8);
+    expect(meter.noCallCredits).toEqual([TRACE, ABSTAIN_TRACE].slice(0, credits));
+    expect(steps.filter((step) => step.verdict === "BLOCKED").map((step) => step.id)).toEqual(ids.slice(sent));
+    const receipt = receiptOf({ build: "build", target: "tablet", paid: true, runId: "proof" }, steps, ids);
+    expect(receipt.overall).toBe(credits === 2 ? "PASS" : "INCOMPLETE");
+    expect(exitOk(receipt.overall, true)).toBe(credits === 2);
+    if (credits === 2) expect(settlementOf(meter, 0.5).settle).toBe(false);
+  });
+
+  it.each([
+    ["missing row", STOP_SSE, []],
+    ["duplicate row", STOP_SSE, [stopRow(), stopRow()]],
+    ["wrong trace", STOP_SSE, [stopRow({}, { trace_id: "f".repeat(32) })]],
+    ["provider named", STOP_SSE, [stopRow({ provider: "OpenAI" })]],
+    ["timeout", STOP_SSE, [stopRow({}, { jev_decision: { skipped_reason: "timeout", latency_ms: 2000 } })]],
+    ["bad Jev type", STOP_SSE, [stopRow({}, { jev_decision: [] })]],
+    ["missing generation fields", STOP_SSE, [stopRow({}, { generation: { attempts: [] } })]],
+    ["conflicting generation fields", STOP_SSE, [stopRow({}, { generation: { attempts: [], served_provider: null, served_model: "gpt-5.4-mini", input_tokens: null, output_tokens: null } })]],
+    ["sufficiency timeout", STOP_SSE, [stopRow({}, { answer_gate: { ...stopRow().evidence_packet!.answer_gate as object, jev_skipped_reason: "timeout" } })]],
+    ["safety judge ran", STOP_SSE, [stopRow({}, { answer_gate: { ...stopRow().evidence_packet!.answer_gate as object, safety_outcome: { semantic_verdict: "safe" } } })]],
+    ["incomplete stream", STOP_SSE.replace("data: [DONE]", ""), [stopRow()]],
+    ["extra trace", STOP_SSE.replace("data: [DONE]", `data: {"kind":"trace","traceId":"${"f".repeat(32)}"}\n\ndata: [DONE]`), [stopRow()]],
+    ["malformed stream data", STOP_SSE.replace("data: [DONE]", "data: {broken}\n\ndata: [DONE]"), [stopRow()]],
+    ["conflicting status", STOP_SSE.replace("data: [DONE]", 'data: {"kind":"status","status":"error"}\n\ndata: [DONE]'), [stopRow()]],
+  ] as const)("keeps the full reservation for %s", async (_label, sse, rows) => {
+    const meter = new BudgetMeter(0.5);
+    admitPaidTurn(meter, runtime, runtime, "S5b");
+    reconcilePaidTurn(meter, "S5b", sse, await ledgerVerdictFor(tenant, sse, async () => [...rows]));
+    expect(meter.booked).toBeCloseTo(meter.perTurn);
+    expect(settlementOf(meter, 0.5).settle).toBe(false);
+    expect(() => admitPaidTurn(meter, runtime, runtime, "S6")).toThrow(/budget stop/);
+  });
+
+  it("credits each trace once and refuses a replay under a later admitted step", async () => {
+    const meter = new BudgetMeter(0.5);
+    const ledger = await ledgerVerdictFor(tenant, STOP_SSE, async () => [stopRow()]);
+    admitPaidTurn(meter, runtime, runtime, "S5b");
+    reconcilePaidTurn(meter, "S5b", STOP_SSE, ledger);
+    expect(meter.booked).toBe(0);
+    admitPaidTurn(meter, runtime, runtime, "S6");
+    reconcilePaidTurn(meter, "S6", STOP_SSE, ledger);
+    expect(meter.booked).toBeCloseTo(meter.perTurn);
+    expect(settlementOf(meter, 0.5).settle).toBe(false);
   });
 });

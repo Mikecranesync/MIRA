@@ -3,7 +3,7 @@
  * is unit-tested on its own: the same per-dispatch check the stranger walk makes (walk.spec.ts),
  * applied to every paid turn the journey sends, including the one it cancels.
  */
-import { checkFingerprint, runtimeDrift, type BudgetMeter, type LedgerVerdict, type RuntimeIdentity } from "./staging";
+import { checkFingerprint, noCallCreditTrace, runtimeDrift, type BudgetMeter, type LedgerReceipt, type RuntimeIdentity } from "./staging";
 
 /**
  * The paid turn admitted but not yet reconciled against the ledger, per meter. Every admitted turn
@@ -12,6 +12,9 @@ import { checkFingerprint, runtimeDrift, type BudgetMeter, type LedgerVerdict, t
  * Codex r3 F1), a turn whose step threw after Send (r4 F15) and any exit in between.
  */
 const openTurn = new WeakMap<object, string>();
+const seenTraces = new WeakMap<BudgetMeter, Set<string>>();
+
+export class PaidTurnBlockedError extends Error {}
 
 /**
  * Book one paid turn, or throw before anything is sent. Staging that changed since the run was
@@ -25,16 +28,31 @@ export function admitPaidTurn(meter: BudgetMeter, start: RuntimeIdentity, now: R
     throw new Error(`refused before dispatch: ${drift}`);
   }
   const open = openTurn.get(meter);
-  if (open) throw new Error(`refused before dispatch: paid turn ${open} was never reconciled`);
-  if (!meter.canAfford()) throw new Error(meter.unbounded ? `budget stop: ${meter.unbounded} — ${meter.unboundedReason}` : "budget stop: next turn's worst case would cross the run cap");
+  if (open) throw new PaidTurnBlockedError(`refused before dispatch: paid turn ${open} was never reconciled`);
+  if (!meter.canAfford()) throw new PaidTurnBlockedError(meter.unbounded ? `budget stop: ${meter.unbounded} — ${meter.unboundedReason}` : "budget stop: next turn's worst case would cross the run cap");
   meter.book();
   openTurn.set(meter, id);
 }
 
-/** Verify an admitted turn's usage against the ledger (BudgetMeter.verify), then close it. */
-export function reconcilePaidTurn(meter: BudgetMeter, id: string, sse: string | null, ledger: LedgerVerdict | undefined): void {
-  meter.verify(id, sse, ledger);
+/** Verify the admitted turn, and release its hold only for a complete, unique no-call receipt. */
+export function reconcilePaidTurn(meter: BudgetMeter, id: string, sse: string | null, ledger: LedgerReceipt | undefined): void {
+  if (openTurn.get(meter) !== id) return meter.halt(id, "ledger receipt does not match the admitted turn");
+  meter.verify(id, sse, ledger?.verdict);
   openTurn.delete(meter);
+  if (meter.unbounded !== null) return;
+  if (!ledger?.traceId) return meter.halt(id, "ledger receipt has no verified trace");
+
+  const seen = seenTraces.get(meter) ?? new Set<string>();
+  if (seen.has(ledger.traceId)) return meter.halt(id, `reused ledger trace ${ledger.traceId}`);
+  seen.add(ledger.traceId);
+  seenTraces.set(meter, seen);
+
+  if (ledger.verdict.ok && ledger.verdict.kind !== "served") {
+    const creditTrace = noCallCreditTrace(sse, ledger);
+    if (!creditTrace) return meter.halt(id, "no-call receipt is incomplete, malformed, or conflicts with the stream");
+    meter.noCallCredits.push(creditTrace);
+    meter.booked = (meter.turns - meter.noCallCredits.length) * meter.perTurn;
+  }
 }
 
 /**

@@ -27,7 +27,7 @@ import { assertOpenRouterCeiling, BudgetMeter, budgetUsdFromEnv, identity, ledge
 import { decodeChatBody } from "./stream-decode";
 import { admitPaidTurn, reconcilePaidTurn, recoverSetupTenant, requireDeployedPricing, settlementOf } from "./journey-guard";
 import { judgeCautionPointer, persistedRowIdOf, readableTexts, savedRowFor, servedTurnOf, type RenderedPart, type RenderedTurn, type ServedCitation } from "./journey-judges";
-import { exitOk, receiptOf, type Step } from "./journey-receipt";
+import { exitOk, receiptOf, verdictAfterStepError, type Step } from "./journey-receipt";
 
 const TARGET = (process.env.CV_TARGET ?? "desktop") as "desktop" | "phone" | "pixel" | "tablet";
 /** A real Android device driven over CDP: the attached Pixel or the Level-3 tablet. */
@@ -91,8 +91,7 @@ async function step(id: string, expected: string, page: Page, body: (s: Step) =>
   try {
     await body(s);
   } catch (e) {
-    if ((e as Error).message.startsWith("NOT_TESTED:")) s.verdict = "NOT TESTED";
-    else s.verdict = s.verdict === "NOT TESTED" ? "FAIL" : s.verdict;
+    s.verdict = verdictAfterStepError(s.verdict, e);
     s.actual = `${s.actual ? `${s.actual} | ` : ""}error: ${(e as Error).message.split("\n")[0].slice(0, 300)}`;
   }
   s.shots.push(await shot(page, id));
@@ -197,7 +196,7 @@ async function ask(page: Page, q: string, meter: BudgetMeter, tenantId: string, 
   // Keep the ledger row itself: teardown deletes it, and a failing verdict needs its evidence.
   // Accounting first, artifacts after: the turn stays unreconciled (no more paid turns, no settle)
   // until its usage is verified (Codex r4 F15).
-  if (PAID) reconcilePaidTurn(meter, q.slice(0, 24), sse, lv?.verdict);
+  if (PAID) reconcilePaidTurn(meter, q.slice(0, 24), sse, lv ?? undefined);
   if (lv) writeFileSync(path.join(OUT, `ledger-${lv.traceId ?? "none"}.json`), JSON.stringify({ verdict: lv.verdict, rows: lv.rows }, null, 1));
   if (!res) {
     const failed = trace.filter((r) => r.status === -1 && /\/chat\/?$/.test(r.path)).slice(-1)[0];
@@ -378,6 +377,9 @@ async function classifySetupToken(token: string): Promise<string | null> {
 
 test("cv101 journey", async () => {
   const runBudgetUsd = budgetUsdFromEnv(process.env, CV101_MAX_USD_PER_RUN);
+  if (Number(runBudgetUsd.toFixed(6)) !== runBudgetUsd) {
+    throw new Error("CV-101 budget must fit the campaign ledger's six decimal places — refusing to spend");
+  }
   test.setTimeout(90 * 60_000);
   mkdirSync(path.join(OUT, "shots"), { recursive: true });
   const base = stagingBase();
@@ -811,7 +813,7 @@ test("cv101 journey", async () => {
     // teardown, so a hung browser call must never keep the spend settle or the tenant teardown from running.
     const end = await bounded("identity", 20_000, () => identity(base));
     const drift = end ? runtimeDrift(runtimeOf(start), runtimeOf(end)) : "end identity unreadable";
-    writeFileSync(path.join(OUT, "run-end.json"), JSON.stringify({ endedAt: new Date().toISOString(), drift, booked: meter.booked, turns: meter.turns, ids }, null, 1));
+    writeFileSync(path.join(OUT, "run-end.json"), JSON.stringify({ endedAt: new Date().toISOString(), drift, booked: meter.booked, peakBooked: meter.peakBooked, noCallCredits: meter.noCallCredits, turns: meter.turns, ids }, null, 1));
     persist();
     const receipt = receiptOf({ build: start.gitSha, target: TARGET, paid: PAID, runId: RUN_ID }, steps, STEP_IDS);
     overall = receipt.overall;
