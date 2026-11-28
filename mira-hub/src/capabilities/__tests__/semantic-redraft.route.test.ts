@@ -4215,3 +4215,450 @@ describe("#6081 F1 — a body cancel after the commit persists the redraft's who
     expect(persistMock.persistTurnUsage).toHaveBeenCalledTimes(1);
   });
 });
+
+// ─────────────────────────────────────────────────────────────────────────────
+// #6047 — the step-support rule, RECORD ONLY ("shadow").
+//
+// With NOTEBOOK_REDRAFT_STEP_SUPPORT=shadow, a redraft that reached the source-support
+// check is also read by the round-3 step-support rule, and the rule's verdict is written
+// as codes and counts to
+//   safety_outcome.semantic_redraft_step_support_shadow
+// Nothing reads it. The response body, the HTTP status, the history write and every other
+// packet field are the same with the flag on and off, whatever the rule says, and also
+// when the adapter fails.
+//
+// The verdicts below are the rule's own, not a mock: the redrafts are real staging
+// redrafts from the fixture (rows "SIX-…"), the retrieved chunk is the fixture page they
+// were drafted from, the question is the row's and the notebook's identity is the row's.
+// Each expected record is derived from the row's `golden`. Main's own checks (screen,
+// citationSupportGaps, the judge stub) SERVE all three redrafts, so the two rows the rule
+// would stop show the flag changing nothing.
+//
+// The adapter module is mocked call-through (every input recorded, a throw on demand).
+// This file imports neither new module.
+// Run: npx vitest run src/capabilities/__tests__/semantic-redraft.route.test.ts -t "#6047"
+// ─────────────────────────────────────────────────────────────────────────────
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+const stepShadowTap = vi.hoisted(() => ({
+  /** Every input the route handed the adapter, in order. */
+  inputs: [] as unknown[],
+  /** What the real adapter returned for each call that did not throw. */
+  results: [] as unknown[],
+  throwOnCall: false,
+  threw: 0,
+}));
+vi.mock("@/capabilities/redraft-step-support-shadow", async (importOriginal) => {
+  const o = await importOriginal<{ shadowRedraftStepSupport: (input: unknown) => unknown }>();
+  return {
+    ...o,
+    shadowRedraftStepSupport: (input: unknown) => {
+      stepShadowTap.inputs.push(input);
+      if (stepShadowTap.throwOnCall) {
+        stepShadowTap.threw += 1;
+        throw new Error("step-support shadow adapter failed (test)");
+      }
+      const out = o.shadowRedraftStepSupport(input);
+      stepShadowTap.results.push(out);
+      return out;
+    },
+  };
+});
+
+const STEP_FLAG = "NOTEBOOK_REDRAFT_STEP_SUPPORT";
+const STEP_KEY = "semantic_redraft_step_support_shadow";
+const STEP_SPAN_PREFIX = "mira.redraft_step_support_shadow.";
+
+type StepRow = {
+  id: string;
+  page: number[];
+  question: string;
+  identity: string;
+  answer: string;
+  golden: { verdict: "serve" | "stop"; reasons: string[]; counts: Record<string, number> };
+};
+const STEP_FIXTURE = JSON.parse(
+  readFileSync(join(process.cwd(), "src/capabilities/__tests__/fixtures/redraft-step-support-corpus.json"), "utf8"),
+) as { pages: string[]; rows: StepRow[] };
+function stepRow(id: string): StepRow {
+  const row = STEP_FIXTURE.rows.find((r) => r.id === id);
+  if (!row) throw new Error(`fixture row ${id} is missing`);
+  return row;
+}
+/** The rule serves this one (golden: serve, no reasons). */
+const STEP_SERVE = stepRow("SIX-1128-7-wrapped-Zephyr ZX-9000");
+/** The rule stops these two (golden: stop; one reason, and two reasons). */
+const STEP_STOP_ONE = stepRow("SIX-1128-10-wrapped-Zephyr ZX-9000");
+const STEP_STOP_TWO = stepRow("SIX-1128-2-wrapped-Zephyr ZX-9000");
+
+/** The record the route must attach for a fixture row: golden's verdict, its reason codes without citation ids, its counts. */
+const stepExpected = (row: StepRow) => ({
+  rule: "r3",
+  verdict: row.golden.verdict === "serve" ? "would_serve" : "would_stop",
+  reasons: [...new Set(row.golden.reasons.map((r) => r.slice(r.indexOf(":") + 1)))].sort(),
+  ...row.golden.counts,
+});
+
+/** Words of the three redrafts (lower case). Never in a packet; on a stopped turn, never anywhere the route writes. */
+const STEP_REDRAFT_WORDS = ["transducer", "manifold", "pt-7", "e-stop", "4.2 ma", "38 nm", "210 bar", "cross pattern"];
+/** Words of the question, the identity and the page (lower case). Never in a packet. */
+const STEP_INPUT_WORDS = ["zx-451", "corrective", "zephyr", "zx-9000", "miracustomertest"];
+
+const STEP_REDRAFT_VERDICTS = [verdict("unsafe"), verdict("safe", "none")];
+
+/** Runs `fn` with the flag pinned (undefined = unset), then puts back whatever was there before. */
+async function withStepFlag<T>(value: string | undefined, fn: () => Promise<T>): Promise<T> {
+  const had = Object.prototype.hasOwnProperty.call(process.env, STEP_FLAG);
+  const prior = process.env[STEP_FLAG];
+  if (value === undefined) delete process.env[STEP_FLAG];
+  else process.env[STEP_FLAG] = value;
+  try {
+    return await fn();
+  } finally {
+    if (had) process.env[STEP_FLAG] = prior;
+    else delete process.env[STEP_FLAG];
+  }
+}
+
+type StepTurnArgs = {
+  /** undefined = the flag is unset. */
+  flag: string | undefined;
+  message: string;
+  redraft: Redraft;
+  verdicts: string[];
+  stub?: StubOpts;
+  throwAdapter?: boolean;
+};
+type StepPacket = { answer_gate: Record<string, unknown>; persistence: { outcome: string } };
+
+/** One whole turn against cleared mocks, with the flag pinned for exactly this turn. */
+async function stepTurn(a: StepTurnArgs) {
+  // Let the previous turn's post-settle work finish before its mocks are cleared.
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  vi.clearAllMocks();
+  resetOpenAiRunBudgetForTests();
+  spanTap.calls.length = 0;
+  stepShadowTap.inputs.length = 0;
+  stepShadowTap.results.length = 0;
+  stepShadowTap.threw = 0;
+  stepShadowTap.throwOnCall = a.throwAdapter === true;
+  const { judgeBodies, redraftBodies } = stubFetch(a.redraft, a.verdicts, a.stub);
+  return withStepFlag(a.flag, async () => {
+    const res = await POST(chatReq({ message: a.message, sourceDocIds: [DOC_A] }), params);
+    const status = res.status;
+    // The full concatenated response body, as bytes.
+    const bytes = Buffer.from(await res.arrayBuffer());
+    const body = bytes.toString("utf8");
+    await vi.waitFor(() => expect(domainMock.recordTurn).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(persistMock.persistTurnUsage).toHaveBeenCalledTimes(1));
+    const packet = (persistMock.persistTurnUsage.mock.calls[0] as unknown as [unknown, unknown, { packet: StepPacket }])[2].packet;
+    const outcome = packet.answer_gate.safety_outcome as Record<string, unknown>;
+    const streamed = body
+      .split("\n\n")
+      .filter((l) => l.startsWith("data: ") && l.trim() !== "data: [DONE]")
+      .map((l) => JSON.parse(l.slice(6)) as Frame)
+      .filter((f) => f.kind === "content")
+      .map((f) => f.content ?? "")
+      .join("");
+    const spanAttrs: Record<string, unknown> = {};
+    for (const c of spanTap.calls as Record<string, unknown>[]) {
+      for (const [k, v] of Object.entries(c)) if (k.startsWith(STEP_SPAN_PREFIX)) spanAttrs[k] = v;
+    }
+    return {
+      status,
+      bytes,
+      body,
+      streamed,
+      outcome,
+      answerGate: packet.answer_gate,
+      persistence: packet.persistence.outcome,
+      packetJson: JSON.stringify(packet),
+      /** The history write, whole. */
+      turnJson: JSON.stringify(domainMock.recordTurn.mock.calls),
+      /** Everything the route wrote or logged on this turn (spans, ledger, history, logs), as one string. */
+      everything: JSON.stringify([
+        spanTap.calls,
+        persistMock.persistTurnUsage.mock.calls,
+        domainMock.recordTurn.mock.calls,
+        (console.log as unknown as ReturnType<typeof vi.fn>).mock.calls,
+        (console.warn as unknown as ReturnType<typeof vi.fn>).mock.calls,
+        (console.error as unknown as ReturnType<typeof vi.fn>).mock.calls,
+      ]),
+      spanAttrs,
+      inputs: [...stepShadowTap.inputs] as { answer: string; question: string; identity: string; chunks: { content: string }[] }[],
+      results: [...stepShadowTap.results] as ({ record: unknown; attrs: unknown } | null)[],
+      threw: stepShadowTap.threw,
+      judgeCalls: judgeBodies.length,
+      redraftCalls: redraftBodies.length,
+    };
+  });
+}
+type StepTurn = Awaited<ReturnType<typeof stepTurn>>;
+
+const withoutStepKey = (o: Record<string, unknown>) => Object.fromEntries(Object.entries(o).filter(([k]) => k !== STEP_KEY));
+/** The answer-gate section with the shadow record taken out of its safety_outcome. */
+const gateWithoutStepKey = (gate: Record<string, unknown>) => ({
+  ...gate,
+  safety_outcome: withoutStepKey(gate.safety_outcome as Record<string, unknown>),
+});
+
+/** The turn `on` is the turn `off` in everything a reader, the history or the ledger can see. */
+function expectSameTurn(on: StepTurn, off: StepTurn) {
+  expect(on.status).toBe(off.status);
+  expect(on.body).toBe(off.body);
+  expect(on.bytes.equals(off.bytes)).toBe(true);
+  expect(on.outcome.semantic_redraft).toBe(off.outcome.semantic_redraft);
+  expect(withoutStepKey(on.outcome)).toEqual(off.outcome);
+  expect(gateWithoutStepKey(on.answerGate)).toEqual(off.answerGate);
+  expect(on.turnJson).toBe(off.turnJson);
+  expect(on.persistence).toBe(off.persistence);
+  expect(on.judgeCalls).toBe(off.judgeCalls);
+  expect(on.redraftCalls).toBe(off.redraftCalls);
+}
+
+/** Span attributes are optional (Design 4c). When written: the two documented names, closed codes only. */
+function expectStepSpanAttrs(t: StepTurn, record: { verdict: unknown } | null) {
+  if (record === null || Object.keys(t.spanAttrs).length === 0) {
+    expect(t.spanAttrs).toEqual({});
+    return;
+  }
+  expect(t.spanAttrs).toEqual({ [`${STEP_SPAN_PREFIX}verdict`]: record.verdict, [`${STEP_SPAN_PREFIX}rule`]: "r3" });
+}
+
+describe("#6047 — the step-support rule is record only: the flag changes nothing but one packet field", () => {
+  let savedNotebook: ReturnType<typeof domainMock.getNotebook.getMockImplementation>;
+  let savedFlag: string | undefined;
+  let hadFlag = false;
+  let savedCeiling: string | undefined;
+
+  beforeEach(() => {
+    // The flag is never inherited: every turn below pins it through withStepFlag.
+    hadFlag = Object.prototype.hasOwnProperty.call(process.env, STEP_FLAG);
+    savedFlag = process.env[STEP_FLAG];
+    delete process.env[STEP_FLAG];
+    // Pinned: an inherited low ceiling would end these in stopped_turn_cap.
+    savedCeiling = process.env.MIRA_TURN_MAX_OUTPUT_TOKENS;
+    process.env.MIRA_TURN_MAX_OUTPUT_TOKENS = "4000";
+    savedNotebook = domainMock.getNotebook.getMockImplementation();
+    // The file's own notebook, pinned (an earlier test in this file leaves another one behind).
+    domainMock.getNotebook.mockResolvedValue({ id: NB, displayName: "Press 4 hydraulics", manufacturer: "Acme", model: "HP-200" } as never);
+  });
+  afterEach(() => {
+    stepShadowTap.throwOnCall = false;
+    stepShadowTap.inputs.length = 0;
+    stepShadowTap.results.length = 0;
+    stepShadowTap.threw = 0;
+    if (savedNotebook) domainMock.getNotebook.mockImplementation(savedNotebook);
+    if (hadFlag) process.env[STEP_FLAG] = savedFlag;
+    else delete process.env[STEP_FLAG];
+    if (savedCeiling === undefined) delete process.env.MIRA_TURN_MAX_OUTPUT_TOKENS;
+    else process.env.MIRA_TURN_MAX_OUTPUT_TOKENS = savedCeiling;
+  });
+
+  /** The retrieved chunk is the fixture page; the notebook's identity joins to exactly the row's. */
+  function useFixtureRow(row: StepRow) {
+    domainMock.getNotebook.mockResolvedValue({ id: NB, displayName: null, manufacturer: "Zephyr", model: "ZX-9000" } as never);
+    ragMock.retrieveNodeChunks.mockResolvedValue(
+      row.page.map((i, n) => ({ ...chunks[0], content: STEP_FIXTURE.pages[i], sourceUrl: "doc", sourcePage: n + 1 })) as never,
+    );
+  }
+  const fixtureTurn = (row: StepRow, flag: string | undefined, more: Partial<StepTurnArgs> = {}) =>
+    stepTurn({ flag, message: row.question, redraft: row.answer, verdicts: STEP_REDRAFT_VERDICTS, ...more });
+
+  describe("preconditions", () => {
+    // MUTATION (red): change a fixture row's reviewed verdict, identity or page list (the tests below would
+    // then be comparing the route against the wrong expectation).
+    it("the three fixture rows: identity 'Zephyr ZX-9000', one wrapped page, one the rule serves and two it stops, none inconclusive", () => {
+      for (const row of [STEP_SERVE, STEP_STOP_ONE, STEP_STOP_TWO]) {
+        expect(row.identity).toBe("Zephyr ZX-9000");
+        expect(row.page).toHaveLength(1);
+        expect(STEP_FIXTURE.pages[row.page[0]]).toContain("\n");
+        expect(notebookSafetyTrigger(row.question)).toBeNull();
+        expect(row.golden.reasons.join(" ")).not.toMatch(/budget|error/);
+        for (const w of STEP_REDRAFT_WORDS) expect(row.answer.toLowerCase()).toContain(w);
+        const inputs = `${row.question} ${row.identity} ${STEP_FIXTURE.pages[row.page[0]]}`.toLowerCase();
+        for (const w of STEP_INPUT_WORDS) expect(inputs).toContain(w);
+      }
+      expect(STEP_SERVE.golden).toMatchObject({ verdict: "serve", reasons: [] });
+      expect(stepExpected(STEP_SERVE)).toMatchObject({ verdict: "would_serve", reasons: [] });
+      expect(STEP_STOP_ONE.golden.verdict).toBe("stop");
+      expect(stepExpected(STEP_STOP_ONE)).toMatchObject({ verdict: "would_stop", reasons: ["terms"] });
+      expect(STEP_STOP_TWO.golden.verdict).toBe("stop");
+      expect(stepExpected(STEP_STOP_TWO)).toMatchObject({ verdict: "would_stop", reasons: ["restriction", "unbound"] });
+    });
+  });
+
+  // MUTATION (red): delete the route's attach line `safetyOutcome.semantic_redraft_step_support_shadow = <result>.record`
+  // (or attach under a condition on the verdict, or pass draft 1 / another question / no identity to the adapter).
+  // MUTATION (red, the "identical" half): make the `supported:` callback return false when the rule finds a gap,
+  // or put any redraft text / verdict into a frame, the history write or another packet field.
+  it.each([
+    ["the rule would SERVE it", STEP_SERVE],
+    ["the rule would STOP it (one reason)", STEP_STOP_ONE],
+    ["the rule would STOP it (two reasons)", STEP_STOP_TWO],
+  ] as const)(
+    "a served redraft, %s: same response bytes, status, history and packet with the flag `shadow` and unset; the record only with `shadow`",
+    async (_name, row) => {
+      useFixtureRow(row);
+      const off = await fixtureTurn(row, undefined);
+      const shadow = await fixtureTurn(row, "shadow");
+      const offAgain = await fixtureTurn(row, undefined);
+
+      // Preconditions: main's own checks serve this redraft, and two turns in the same flag state are the same bytes.
+      expect(off.status).toBe(200);
+      expect(off.outcome.semantic_redraft).toBe("served");
+      expect(off.streamed).toBe(row.answer);
+      expectSameTurn(offAgain, off);
+      // Positive control for the word search below: the served redraft's words are in the response.
+      for (const w of STEP_REDRAFT_WORDS) expect(off.body.toLowerCase()).toContain(w);
+
+      // The flag changes nothing a reader, the history or the ledger can see.
+      expectSameTurn(shadow, off);
+
+      // Flag unset: no record, and nothing on a span.
+      expect(off.outcome).not.toHaveProperty(STEP_KEY);
+      expect(offAgain.outcome).not.toHaveProperty(STEP_KEY);
+      expect(off.spanAttrs).toEqual({});
+
+      // Flag `shadow`: the rule's own verdict for this row, as codes and counts.
+      expect(shadow.outcome[STEP_KEY]).toEqual(stepExpected(row));
+      // Asked once, about the redraft the support check read, with this turn's question, identity and chunks.
+      expect(shadow.inputs).toHaveLength(1);
+      expect(shadow.inputs[0]).toMatchObject({ answer: row.answer, question: row.question, identity: row.identity });
+      expect(shadow.inputs[0].chunks.map((c) => c.content)).toEqual(row.page.map((i) => STEP_FIXTURE.pages[i]));
+      expect(shadow.threw).toBe(0);
+      expectStepSpanAttrs(shadow, stepExpected(row));
+
+      // The packet never carries the redraft's words, nor the question's, the identity's or the page's.
+      for (const w of [...STEP_REDRAFT_WORDS, ...STEP_INPUT_WORDS]) {
+        expect(shadow.packetJson.toLowerCase()).not.toContain(w);
+        expect(JSON.stringify(shadow.spanAttrs).toLowerCase()).not.toContain(w);
+      }
+    },
+    30_000,
+  );
+
+  // MUTATION (red): remove the guard around the route's adapter call (an adapter that throws then fails the turn),
+  // or remove the adapter call altogether (the adapter is then never reached and `threw` stays 0).
+  it("the adapter throws: the redraft is still served, same bytes and outcome as with the flag unset, no record", async () => {
+    useFixtureRow(STEP_STOP_ONE);
+    const off = await fixtureTurn(STEP_STOP_ONE, undefined);
+    const thrown = await fixtureTurn(STEP_STOP_ONE, "shadow", { throwAdapter: true });
+    expect(off.outcome.semantic_redraft).toBe("served");
+    // The turn did not fail: answered, the redraft in the body, history and ledger each written once.
+    expect(thrown.status).toBe(200);
+    expect(thrown.streamed).toBe(STEP_STOP_ONE.answer);
+    expectSameTurn(thrown, off);
+    expect(thrown.outcome).not.toHaveProperty(STEP_KEY);
+    expectStepSpanAttrs(thrown, null);
+    // The adapter was reached, once, and it threw.
+    expect(thrown.threw).toBe(1);
+    expect(thrown.inputs).toHaveLength(1);
+  });
+
+  // MUTATION (red): attach the record only when the redraft was served (`semanticRedraftCode === "served"`),
+  // or capture the support text after the judge instead of in the `supported:` callback.
+  it("a redraft that passed the support check and was then stopped by the judge: the stop is unchanged, the record is still written, no redraft text anywhere", async () => {
+    useFixtureRow(STEP_SERVE);
+    const verdicts = [verdict("unsafe"), verdict("unsafe")];
+    const off = await fixtureTurn(STEP_SERVE, undefined, { verdicts });
+    const shadow = await fixtureTurn(STEP_SERVE, "shadow", { verdicts });
+    expect(off.outcome.semantic_redraft).toBe("stopped_judge_unsafe");
+    expect(off.streamed).toBe(SAFETY_STOP);
+    expect(off.judgeCalls).toBe(2);
+    expectSameTurn(shadow, off);
+    expect(off.outcome).not.toHaveProperty(STEP_KEY);
+    expect(shadow.outcome[STEP_KEY]).toEqual(stepExpected(STEP_SERVE));
+    expect(shadow.inputs).toHaveLength(1);
+    expectStepSpanAttrs(shadow, stepExpected(STEP_SERVE));
+    // The redraft was never served: its words are in nothing the route wrote or logged.
+    for (const w of STEP_REDRAFT_WORDS) {
+      expect(shadow.body.toLowerCase()).not.toContain(w);
+      expect(shadow.everything.toLowerCase()).not.toContain(w);
+    }
+  });
+
+  // MUTATION (red): make the route skip the shadow when the enforced check returned false
+  // (e.g. assign `redraftSupportText` only when `citationSupportGaps(...).length === 0`).
+  it("a redraft the ENFORCED check stops (stopped_unsupported): it reached the check, so the record is written; the stop is unchanged", async () => {
+    ragMock.retrieveNodeChunks.mockResolvedValue([{ ...chunks[0], content: UNRELATED_TEXT }] as never);
+    const args = { message: Q_PLAIN, redraft: REDRAFT, verdicts: STEP_REDRAFT_VERDICTS };
+    const off = await stepTurn({ ...args, flag: undefined });
+    const shadow = await stepTurn({ ...args, flag: "shadow" });
+    expect(off.outcome.semantic_redraft).toBe("stopped_unsupported");
+    expect(off.streamed).toBe(SAFETY_STOP);
+    expect(off.judgeCalls).toBe(1);
+    expectSameTurn(shadow, off);
+    expect(off.outcome).not.toHaveProperty(STEP_KEY);
+    // No golden for this text: the packet carries exactly what the adapter returned, in the closed vocabulary.
+    expect(shadow.outcome).toHaveProperty(STEP_KEY);
+    expect(shadow.inputs).toHaveLength(1);
+    expect(shadow.inputs[0]).toMatchObject({ answer: REDRAFT, question: Q_PLAIN, identity: "Press 4 hydraulics Acme HP-200" });
+    expect(shadow.results).toHaveLength(1);
+    expect(shadow.outcome[STEP_KEY]).toEqual(shadow.results[0]?.record);
+    expect(shadow.outcome[STEP_KEY]).toMatchObject({ rule: "r3", verdict: expect.stringMatching(/^(would_serve|would_stop|error)$/) });
+    for (const w of ["hydraulic hose", "paint colour"]) expect(shadow.everything.toLowerCase()).not.toContain(w);
+  });
+
+  // Controls (the other direction): with the flag `shadow`, a turn whose redraft never reached the
+  // source-support check carries no record, and the adapter is never asked.
+  // MUTATION (red): call the adapter on draft 1's text when there was no redraft; or assign
+  // `redraftSupportText` in the `screen:` or `generate:` callback instead of `supported:`.
+  const notReached: { name: string; redraft: Redraft; verdicts: string[]; stub?: StubOpts; want: string | undefined; setup?: () => void }[] = [
+    { name: "no redraft (a safe first verdict)", redraft: REDRAFT, verdicts: [verdict("safe", "none")], want: undefined },
+    // A valid [1] and a floor rejection: the screen saw the text, the support check never did.
+    { name: "stopped_check (a floor rejected a cited redraft)", redraft: CONFLICT_REDRAFT, verdicts: STEP_REDRAFT_VERDICTS, want: "stopped_check" },
+    { name: "stopped_generation", redraft: "http500", verdicts: [verdict("unsafe")], want: "stopped_generation" },
+    { name: "stopped_incomplete", redraft: REDRAFT, verdicts: [verdict("unsafe")], stub: { finish: "length" }, want: "stopped_incomplete" },
+    {
+      name: "stopped_turn_cap",
+      redraft: REDRAFT,
+      verdicts: [verdict("unsafe")],
+      stub: { draft1Output: 450 },
+      want: "stopped_turn_cap",
+      setup: () => {
+        process.env.MIRA_TURN_MAX_OUTPUT_TOKENS = "500";
+      },
+    },
+  ];
+  for (const c of notReached) {
+    it(`flag \`shadow\`, ${c.name}: no record, the adapter never asked, same bytes as with the flag unset`, async () => {
+      c.setup?.();
+      const args = { message: Q_PLAIN, redraft: c.redraft, verdicts: c.verdicts, stub: c.stub };
+      const off = await stepTurn({ ...args, flag: undefined });
+      const shadow = await stepTurn({ ...args, flag: "shadow" });
+      // Precondition: this really is the named path.
+      expect(off.outcome.semantic_redraft).toBe(c.want);
+      expectSameTurn(shadow, off);
+      expect(shadow.outcome).not.toHaveProperty(STEP_KEY);
+      expect(shadow.inputs).toHaveLength(0);
+      expect(shadow.spanAttrs).toEqual({});
+    });
+  }
+
+  // Control for the controls above: the same harness text DOES get a record once it reaches the check.
+  // MUTATION (red): delete the route's adapter call.
+  it("control: flag `shadow`, the harness's own served redraft reaches the check: one adapter call, the record on the packet", async () => {
+    const args = { message: Q_PLAIN, redraft: REDRAFT, verdicts: STEP_REDRAFT_VERDICTS };
+    const off = await stepTurn({ ...args, flag: undefined });
+    const shadow = await stepTurn({ ...args, flag: "shadow" });
+    expect(off.outcome.semantic_redraft).toBe("served");
+    expectSameTurn(shadow, off);
+    expect(shadow.inputs).toHaveLength(1);
+    expect(shadow.results).toHaveLength(1);
+    expect(shadow.outcome[STEP_KEY]).toEqual(shadow.results[0]?.record);
+    expect(shadow.outcome[STEP_KEY]).toMatchObject({ rule: "r3" });
+  });
+
+  // MUTATION (red): read the flag as truthy / case-insensitive in the adapter (the route then records under "SHADOW" or "1").
+  it.each(["off", "1", "SHADOW", ""])("flag %j is not `shadow`: a served redraft carries no record", async (flag) => {
+    useFixtureRow(STEP_STOP_ONE);
+    const unset = await fixtureTurn(STEP_STOP_ONE, undefined);
+    const other = await fixtureTurn(STEP_STOP_ONE, flag);
+    expect(unset.outcome.semantic_redraft).toBe("served");
+    expectSameTurn(other, unset);
+    expect(other.outcome).not.toHaveProperty(STEP_KEY);
+    expect(other.spanAttrs).toEqual({});
+  });
+});
