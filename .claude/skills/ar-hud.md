@@ -1,7 +1,6 @@
 ---
 name: ar-hud
-description: >-
-  Reference for the ARCHIVED mira-hud AR HUD desktop app (Express + Socket.IO architecture, procedure data format, Socket.IO events, MIRA proxy, overlay CSS). The module exists only on branch archive/mira-hud-2026-04. Use only when restoring or studying that archived app.
+description: MIRA AR HUD desktop app — Express + Socket.IO architecture, procedure data format, Socket.IO events, MIRA proxy, overlay CSS, how to add maintenance procedures
 ---
 
 # AR HUD

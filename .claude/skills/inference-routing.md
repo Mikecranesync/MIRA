@@ -1,10 +1,7 @@
 ---
 name: inference-routing
-description: >-
-  MIRA dual-backend inference — cloud cascade (OpenAI, then OpenRouter) vs local Open WebUI/Ollama, PII sanitization, Langfuse telemetry, prompt loading. Use when touching mira-bots/shared/inference/router.py, LLM calls in rag_worker.py, Langfuse telemetry, or switching INFERENCE_BACKEND between cloud and local.
+description: MIRA dual-backend inference — Claude API vs local Open WebUI/Ollama, PII sanitization, Langfuse telemetry, prompt loading
 ---
-
-> ⚠️ **Parts of this skill are out of date** (Codex review #6155 F3). What's true now: the cloud router is enabled only when `INFERENCE_BACKEND=cloud` **and** at least one provider key is set (`InferenceRouter.__init__` in `mira-bots/shared/inference/router.py`). The live providers are OpenAI, then OpenRouter (root `CLAUDE.md`, Hard Constraint 2). There is no Anthropic in the diagnostic cascade. When the router is disabled, `rag_worker` falls back to Open WebUI. Ignore the Anthropic / Claude API architecture, enabled-check and transport sections below. Change env vars in Doppler `factorylm/dev` → `stg` → `prd`, per `docs/environments.md`. Full rewrite tracked in #6165.
 
 # Inference Routing
 
@@ -36,7 +33,7 @@ Vision (VisionWorker + GLM-OCR) ALWAYS stays local regardless of INFERENCE_BACKE
 ### Switching Backends
 
 Set `INFERENCE_BACKEND` in Doppler `factorylm/prd`:
-- `"cloud"` — routes LLM reasoning to the cloud cascade (OpenAI, then OpenRouter; no Anthropic in the diagnostic cascade, see root `CLAUDE.md`). Any other value, including the legacy `"claude"`, leaves the router disabled.
+- `"claude"` — routes LLM reasoning to Claude API
 - `"local"` — routes to Open WebUI / Ollama
 
 No restart needed if using hot-reload. Otherwise `docker compose restart mira-bot-telegram`.

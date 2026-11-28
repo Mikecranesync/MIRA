@@ -6,14 +6,16 @@ description: Use when an open PR needs to go from "ready" to "merged" — rebase
 # merge-pr
 
 The rebase→push→green→merge→tag loop for an **already-open** PR. It
-does not create the PR (`ship-pr` does that) and does not deploy (`ship` does
-that) — it is the narrow middle: take a PR that exists and land it cleanly on
+does not create the PR (`ship-pr` does that) and does not deploy (production release is a
+separate, human-authorized step through the governed release process) — it is the narrow middle: take a PR that exists and land it cleanly on
 `main` with a confirmed release tag.
 
 ## Route first (don't reimplement a sibling)
 
 - **No PR yet** → use `ship-pr` to get one open and green, then come back here.
-- **PR is merged and needs deploying** → use `ship`.
+- **PR is merged and needs deploying** → stop. Deploys go through the governed
+  release process (`docs/environments.md`; `deploy-vps.yml` with the approved
+  release SHA and a matching staging receipt) with their own human OK.
 - Otherwise continue below.
 
 ## 0. Git-state preflight
@@ -150,7 +152,7 @@ checkpoint are confirmed to exist **at the merge commit**.
 ## Cross-references
 
 - `.claude/skills/ship-pr/SKILL.md` — gets a PR to green; hands off here
-- `.claude/skills/ship/SKILL.md` — merge→deploy→verify-live, for after this
+- `docs/environments.md` — governed staging→production promotion, for after this
 - `docs/versioning.md` — tag-derived versioning (no VERSION file), version-tag.yml
 - `.claude/rules/session-discipline.md` — regression recheck, scoped commits
 - `tools/hooks/git-state-guard.sh` — the P0 preflight guard reused in §0

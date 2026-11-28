@@ -1298,6 +1298,92 @@ capabilities:
       paged-equipment.test.tsx) run in the shared-ui job of
       factorylm-ui-lab.yml, which this validator does not read (ci.yml only).
 
+  - id: redraft_step_support_shadow
+    purpose: >-
+      #6047 record-only: when a #5941 redraft (the one retry after the safety
+      judge called draft 1 unsafe) reaches the source-support check, run the
+      deterministic step-support rule (r3) on it and write the verdict, reason
+      codes and clause counts to the turn evidence packet. It never changes or
+      blocks an answer; nothing in the route reads the record.
+    customer_outcome: >-
+      None directly. It measures, on real staging redrafts, how often the rule
+      would stop a served redraft, so the owner can decide on enforcement with
+      a real rate instead of the offline corpus alone. The check runs in the
+      request, before the answer is sent, only on a turn that had a redraft. Its
+      time is bounded by the adapter's size limits (redraft 3,000 characters,
+      identity 600, question 4,000; an input over one is recorded as
+      error/budget and the rule is not run). Measured 2026-11-28 on one
+      development machine: a real staging redraft takes about 0.3 ms; across 23
+      constructed worst-case inputs at the limits the slowest single call took
+      98 ms and the slowest median was 87 ms.
+    # The Hub reads NOTEBOOK_REDRAFT_STEP_SUPPORT (TypeScript; only the exact
+    # value "shadow" is on). feature_flag is omitted because
+    # tools/capability_closure.py discovers flags in Python only.
+    entrypoints:
+      - "mira-hub/src/capabilities/redraft-step-support.ts          # stepSupportGaps(): the r3 rule (port of the reviewed prototype)"
+      - "mira-hub/src/capabilities/redraft-step-support-shadow.ts   # redraftStepSupportMode() + shadowRedraftStepSupport(): never throws; size limits SHADOW_MAX_ANSWER_CHARS / _IDENTITY_CHARS / _QUESTION_CHARS"
+    consumers:
+      - "mira-hub/src/app/api/equipment-notebooks/[id]/chat/route.ts   # answer_gate.safety_outcome.semantic_redraft_step_support_shadow on the packet, plus mira.redraft_step_support_shadow.{verdict,rule} on the answer-gate span; record-only"
+      - "tools/qa/redraft_step_support_rate.py   # offline report over saved turn packets: of N served redrafts with a conclusive record, K would be stopped"
+    environments:
+      dev: unset
+      staging: unset   # NOT observed, compose default is shadow: docker-compose.staging-vps.yml forwards the flag with default "shadow", so the check turns ON in staging at the next staging deploy. Not observed on a deployed build. Doppler factorylm/stg was not read for this change; a non-empty value set there overrides the default.
+      production: unset                     # docker-compose.saas.yml forwards it with default "off"; owner switch
+    state: deployed_disabled
+    reason: >-
+      Owner decision 2026-11-28: ship the r3 rule in record-only mode. Offline,
+      it stops 508 of 513 hand-written wrong redrafts; the 5 it serves are known
+      false serves, pinned in the table test. It also stops 22 of 40 real
+      model redrafts and 2 of 6 real staging redrafts that were fine, so it is
+      not enforced. Recorded deployed_disabled until a staging packet carrying
+      the record has been observed on a deployed build. This state does NOT
+      mean the check is off in staging: the staging compose default is "shadow"
+      and takes effect at the next staging deploy. Production stays off until
+      the owner decides. #6047 stays open.
+    owner: "Mike Harper"
+    ci_jobs:
+      - mira-hub-unit        # redraft-step-support corpus (900 rows), shadow adapter, route + route-invariant suites
+    required_checks: []
+    evidence:
+      - "mira-hub/src/capabilities/__tests__/redraft-step-support.corpus.test.ts"
+      - "mira-hub/src/capabilities/__tests__/redraft-step-support-shadow.test.ts"
+      - "mira-hub/src/capabilities/__tests__/redraft-step-support-shadow.route-invariant.test.ts"
+      - "mira-hub/src/capabilities/__tests__/semantic-redraft.route.test.ts"
+    rollback: >-
+      Set NOTEBOOK_REDRAFT_STEP_SUPPORT to off and redeploy mira-hub: the rule
+      does not run and the packet key is absent. Do not clear the value to turn
+      it off: on staging an empty or unset value falls back to the compose
+      default, "shadow". Answers are identical either way.
+    blocker: null
+    acknowledged_rules: []
+    promotion_criteria:
+      - "Staging: after the next staging deploy, one notebook turn whose redraft reached the source-support check shows answer_gate.safety_outcome.semantic_redraft_step_support_shadow in its diagnostics packet; then move this record to staging_enabled."
+      - "Measurement: tools/qa/redraft_step_support_rate.py over saved staging packets reports, of N served redrafts with a conclusive record, how many the rule would stop; the owner decides on enforcement (#6047) from that rate."
+      - "Before any enforcement: the rule-level follow-ups listed under notes are fixed or declared."
+      - "Production: owner decision; record-only there too unless #6047 decides otherwise."
+    review_by: "2026-12-15"
+    notes: >-
+      Any change to the rule's code, its work budget or length cap, or the
+      supporting-quote helpers it imports reopens the offline measurement; the
+      numbers above belong to rule r3 as ported.
+      Known limits. (1) The rule serves 5 of the 513 hand-written wrong
+      redrafts in its table: KFS-name-line-object, KFS-warning-sentence-dropped,
+      R3-KFS-cv-other-fault-step, R3-KFS-cv-other-fault-plain and
+      R3-KFS-hpu-other-alarm-step. Three of them are a step taken from another
+      fault's procedure. (2) The reader's test
+      (tests/tools/test_redraft_step_support_rate.py) runs only in the Eval
+      Offline job, which is outside CI Gate: it shows red on a pull request but
+      cannot fail the merge. The compose-default pin sits in the mira-hub-unit
+      suite, whose CI path filter lists no compose file: a pull request that
+      changes only a compose file skips it. (3) Rule-level findings of the 2026-11-28 review,
+      not fixed here, to settle before any enforcement decision: four place
+      words (inside, outside, beside, off) never end a name, so an ambiguous
+      shortened name is served; a bracketed number of five or more digits
+      beside a valid marker is recorded as error, not as a stop; one loop is
+      not charged to the rule's work budget, which is why the adapter bounds
+      input size instead; ten rule lines are pinned by no table row; two list
+      entries (within, above) are dead.
+
 ignored_flags:
   - CRAWL_SCHEDULE_ENABLED          # default-ON operational schedule, not a gated capability
   - ENFORCE_PLAN_QUOTA              # billing/plan enforcement; belongs to the PLG surface
