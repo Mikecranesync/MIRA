@@ -35,6 +35,8 @@ const d = db.url ? describe : describe.skip;
 import { recordSubjectAnswer, latestSubjectAnswer, subjectKey, SUBJECT_ANSWER_KIND } from "@/capabilities/subject-question";
 import { GET } from "@/app/api/equipment-notebooks/[id]/route";
 import { POST } from "@/app/api/equipment-notebooks/[id]/turns/[turnId]/subject/route";
+import { updateNotebook } from "@/lib/equipment-notebooks";
+import { confirmNotebookIdentity } from "@/capabilities/notebook-manual-acquisition";
 import { sessionOr401 } from "@/lib/session";
 
 const TENANT = "6146beef-0000-4000-8000-000000000001";
@@ -55,12 +57,23 @@ const KEY = subjectKey({ manufacturer: "Siemens", model: "TP700", catalogNumber:
 
 const save = (over: Partial<Parameters<typeof recordSubjectAnswer>[0]> = {}) =>
   recordSubjectAnswer({ tenantId: TENANT, notebookId: NB, turnId: TURN, ownerUserId: OWNER, answer: "this_machine", subjectKey: KEY, ...over });
-/** The identity card confirming again (new confirmation time), or a corrected maker. */
-const reconfirm = (over: Record<string, string> = {}, c: { query: pg.Pool["query"] } = testPool) =>
-  c.query(
-    `UPDATE equipment_notebooks SET manufacturer = $2, confirmed_numbers = $3::jsonb WHERE id = $1::uuid`,
-    [NB, over.manufacturer ?? "Siemens", JSON.stringify([entry({ confirmedAt: "2026-11-28T16:00:00.000Z", ...over })])],
-  );
+/** The real writers (R3): the notebook PATCH reopens the identity (a hand-written status, or a
+ *  changed maker, which drops it to candidate), then the identity card confirms it again with the
+ *  tick, which saves the number afresh with a new confirmation time. */
+const reopenAndConfirm = async (manufacturer = "Siemens") => {
+  const reopen: Parameters<typeof updateNotebook>[2] =
+    manufacturer === "Siemens" ? { identityStatus: "candidate" } : { manufacturer };
+  expect(await updateNotebook(TENANT, NB, reopen)).toBe(true);
+  const card = await confirmNotebookIdentity(TENANT, NB, { manufacturer, model: "TP700", catalogNumber: "" }, { number: N, code: N.replace(/-/g, "") });
+  expect(card).toEqual({ ok: true, numberSaved: true });
+};
+/** A confirmation transaction holding the notebook row, as the card's does (it locks the row
+ *  FOR UPDATE first), and writing a new confirmation time. */
+const confirmInside = (c: pg.Client) =>
+  c.query(`UPDATE equipment_notebooks SET confirmed_numbers = $2::jsonb WHERE id = $1::uuid`, [
+    NB,
+    JSON.stringify([entry({ confirmedAt: "2026-11-28T16:00:00.000Z" })]),
+  ]);
 const evidence = async () =>
   ((await testPool.query<{ e: unknown[] }>(`SELECT evidence AS e FROM equipment_notebook_turns WHERE id = $1::uuid`, [TURN])).rows[0]!.e);
 const answers = (e: unknown[]) => e.filter((x) => (x as { kind?: string }).kind === SUBJECT_ANSWER_KIND);
@@ -177,28 +190,36 @@ d("recordSubjectAnswer + the notebook read (real Postgres, #6146)", () => {
 
   // R2 F9: an answer belongs to the identity and confirmation the question was asked for.
   it.each([
-    ["the identity card confirmed again", {}],
-    ["the maker corrected", { manufacturer: "Siemens AG" }],
-  ])("after %s, an answer from the card shown before is refused and nothing is saved", async (_label, over) => {
-    await reconfirm(over);
+    ["the identity reopened and confirmed again on the card", "Siemens"],
+    ["the maker corrected and confirmed on the card", "Siemens AG"],
+  ])("after %s, an answer from the card shown before is refused and nothing is saved", async (_label, manufacturer) => {
+    await reopenAndConfirm(manufacturer);
     expect(await save()).toBe("changed");
     expect(await evidence()).toEqual([CITATION]);
+  });
+
+  it("control: submitting the card again on the confirmed identity changes nothing, so the answer still saves", async () => {
+    const card = await confirmNotebookIdentity(TENANT, NB, { manufacturer: "Siemens", model: "TP700", catalogNumber: "" }, { number: N, code: N.replace(/-/g, "") });
+    expect(card).toEqual({ ok: true, numberSaved: true }); // precondition: the card accepted it
+    expect(await save()).toBe("saved");
   });
 
   it("a confirmation landing at the same moment is waited for, and the card shown before is then refused", async () => {
     let saving: ReturnType<typeof save> | undefined;
     let settled = false;
+    let waited = false;
     await client.query("BEGIN");
     try {
       await client.query(`SELECT 1 FROM equipment_notebooks WHERE id = $1::uuid FOR UPDATE`, [NB]);
-      await reconfirm({}, client);
+      await confirmInside(client);
       saving = save();
       void saving.then(() => { settled = true; });
       await new Promise((r) => setTimeout(r, 300));
+      waited = !settled; // read while the lock is still held
     } finally {
       await client.query("COMMIT"); // always, so a failed check never leaves the row locked
     }
-    expect(settled).toBe(false); // precondition: the save waited for the confirmation
+    expect(waited).toBe(true); // precondition: the save waited for the confirmation
     expect(await saving).toBe("changed");
     expect(await evidence()).toEqual([CITATION]);
   });
@@ -237,7 +258,7 @@ d("recordSubjectAnswer + the notebook read (real Postgres, #6146)", () => {
 
     // R2 F9: confirmed again, the saved answer no longer counts: the question is asked again under
     // a new key, the card shown before is refused, and the new card's answer decides.
-    await reconfirm();
+    await reopenAndConfirm();
     const again = await read({ canAskSubject: "1" });
     expect(again.manualSearch).toBeNull();
     expect(again.manualSearchScope).toBe("other_model");

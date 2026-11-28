@@ -36,10 +36,16 @@ export const SUBJECT_KEY_RE = /^[0-9a-f]{64}$/;
 /**
  * #6146 R2 F9: the identity and confirmation a question was asked for: the notebook's maker, model
  * and catalog number as stored, and every confirmed number that counts for them, with when it was
- * confirmed. A corrected maker, model or catalog number, or a new confirmation on the identity card
- * (which saves its numbers again with a new time) gives a new key, so an earlier answer no longer
- * counts and the question is asked again. Saved with the answer, and checked when it is saved
- * (under a lock on the notebook) and when it is read.
+ * confirmed. Saved with the answer, and checked when it is saved (under a lock on the notebook) and
+ * when it is read.
+ *
+ * What the real writers do to it: a corrected maker, model or catalog number changes it. Reopening
+ * the identity (a hand-written status clears the numbers; a changed maker or model drops it to
+ * candidate) and confirming it on the card again saves the number afresh with a new time, so the
+ * key changes even when the identity is the same, and an earlier answer no longer counts. Submitting
+ * the card again on an identity it already confirmed writes no number, so the key and the answer
+ * stand. Because every confirmation gets a new time, going back to an earlier identity never brings
+ * an old answer back.
  */
 export function subjectKey(
   identity: { manufacturer: string | null | undefined; model: string | null | undefined; catalogNumber: string | null | undefined },
@@ -72,12 +78,17 @@ const EQUIPMENT_WORDS = new Set([
 ]);
 
 /** Words allowed between an everyday-word maker and the ticked number, on either side. "order"
- *  covers "order number" and "order no." (R2 F3). */
-const GAP_WORDS = new Set([...TYPED_MAKER_GAP_WORDS, "from", "by", "made", "order"]);
+ *  covers "order number" and "order no." (R2 F3); the rest are the other common number labels
+ *  (R3). A label missing here only keeps main's result (the status shows, as on main). */
+const GAP_WORDS = new Set([
+  ...TYPED_MAKER_GAP_WORDS, "from", "by", "made",
+  "order", "item", "ref", "reference", "sku", "article", "catalogue", "product", "code", "nr",
+]);
 
 const SENTENCE_END = /[.!?\n]/;
-/** R1 F3: a label abbreviation's full stop ("part no.", "cat. no.") does not end the sentence. */
-const LABEL_ABBREVIATION = /(?<![A-Za-z])(no|cat)\.(?=[ \t]+\S)/gi;
+/** R1 F3: a label abbreviation's full stop ("part no.", "cat. no.", "ref.", "Nr.") does not end
+ *  the sentence. */
+const LABEL_ABBREVIATION = /(?<![A-Za-z])(no|cat|ref|nr)\.(?=[ \t]+\S)/gi;
 /** The text with those full stops blanked, same length, so match positions still line up. */
 const withoutLabelStops = (s: string) => s.replace(LABEL_ABBREVIATION, (m) => `${m.slice(0, -1)} `);
 const norm = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]/g, "");

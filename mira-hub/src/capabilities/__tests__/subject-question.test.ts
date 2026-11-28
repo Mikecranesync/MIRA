@@ -106,6 +106,17 @@ describe("namesOtherMaker: does the question name a maker other than this machin
     [`Eaton part # ${N} trips at start.`, SIEMENS, true],
     [`Is ${N} the Eaton order number?`, SIEMENS, true],
     [`Parker called. Order number ${N} trips at start.`, SIEMENS, false],
+    // R3: the other common number labels, so the label class is not found a third time.
+    [`Eaton item no. ${N} trips at start.`, SIEMENS, true],
+    [`Eaton ref. ${N} trips at start.`, SIEMENS, true],
+    [`Eaton reference ${N} trips at start.`, SIEMENS, true],
+    [`Eaton SKU ${N} trips at start.`, SIEMENS, true],
+    [`Is the Eaton article number ${N} the right spare?`, SIEMENS, true],
+    [`Eaton catalogue number ${N} trips at start.`, SIEMENS, true],
+    [`Eaton product code ${N} trips at start.`, SIEMENS, true],
+    [`Eaton Nr. ${N} trips at start.`, SIEMENS, true],
+    [`Parker called about the item ${N} trips at start.`, SIEMENS, false],
+    [`Parker sent a ref. ${N} trips at start.`, SIEMENS, false],
     // R2 F4: a non-breaking hyphen (U+2011) or space (U+00A0) is folded the way the other detectors fold it.
     [`The SEW‑Eurodrive motor beside the ${N} trips.`, SIEMENS, true],
     [`The SEW Eurodrive motor beside the ${N} trips.`, SIEMENS, true],
