@@ -121,7 +121,7 @@ bash install/smoke_test.sh
 - **ADRs:** `docs/adr/`
 - **Ops wiki:** `wiki/` — **Session start: read `wiki/hot.md`. Session end: update it.**
 - **Wiki schema:** `wiki/SCHEMA.md`
-- **Skills:** `.claude/skills/<name>/SKILL.md` (single source); Codex reads the same files through the symlinks in `.agents/skills/`
+- **Skills:** `.claude/skills/<name>/SKILL.md` (single source); Codex reads the same files through the symlinks in `.agents/skills/` (8 doctrine skills today). The links need a checkout with symlinks enabled (`git config core.symlinks` true, the default on macOS and Linux; on Windows turn on Developer Mode, set it, and re-checkout). With symlinks off they arrive as plain text files and Codex finds none of them
 - **Sprint state:** `.planning/STATE.md`
 - **Active 90-day MVP plan:** `docs/plans/2026-04-19-mira-90-day-mvp.md` — locked 2026-04-19 → 2026-07-19; **read its "Currently in-flight" section + run the 3-command coordination check before claiming any work**
 - **Dev loop (pre-commit + watcher):** `wiki/references/dev-loop.md`

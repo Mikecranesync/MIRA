@@ -9,6 +9,8 @@ description: Use when designing, modifying, or reviewing the technician flow whe
 
 **MIRA must not begin troubleshooting until it has resolved the technician's work context inside the Unified Namespace or asset namespace AND the technician has confirmed.**
 
+This gate is for **chat surfaces** (Slack, Telegram, email, web chat). **Direct machine connections** (Ignition, Perspective, MQTT/Sparkplug, PLC bridge, Hub display, QR deep-link) are certified by the connection: a turn that carries a resolvable UNS identity skips the confirmation and goes straight to grounded diagnosis, and an asset-specific turn without one is **rejected** (`{"error":"uns_required"}`), never answered with a chat confirmation (`.claude/rules/direct-connection-uns-certified.md`). General or educational questions need no gate on any surface.
+
 A code path that emits troubleshooting advice before the gate is a **bug**. The audit command `/mira-run-hallucination-audit` exists to find these.
 
 ## Required flow (8 steps)

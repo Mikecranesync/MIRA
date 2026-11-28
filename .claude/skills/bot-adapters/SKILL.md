@@ -159,7 +159,7 @@ mira-bot-telegram:
    - Derive a unique `chat_id` string (must be consistent across turns for the same conversation)
    - Extract text and optional photo bytes
    - Call `_resize_for_vision()` if photo
-   - Build a `NormalizedChatEvent` (`mira-bots/shared/chat/types.py`) with the real `platform`, the resolved `tenant_id` and `user_id`, and the conversation id, then `await dispatcher.dispatch(event)` through a `ChatDispatcher(engine, identity_service=...)`, as `mira-bots/slack/bot.py` and `mira-bots/telegram/bot.py` do
+   - Copy the event normalizer and `ChatDispatcher(engine, identity_service=...)` wiring from `mira-bots/slack/bot.py` rather than building `NormalizedChatEvent` (`mira-bots/shared/chat/types.py`) from scratch. From the authenticated platform event the adapter supplies `event_id`, `platform`, `external_user_id` (the platform's own sender id), `external_channel_id`, the thread id, text and attachments. The dispatcher resolves the canonical MIRA user and tenant from `(platform, external_user_id)` and fails closed for an unenrolled sender, so never put a MIRA user id in `external_user_id`. Then `await dispatcher.dispatch(event)`
    - Never call `engine.process(...)` directly from an externally reachable handler: it defaults `platform` to `telegram`, drops the tenant and user, and skips the dispatcher's fail-closed check that the sender is enrolled in that tenant
 5. Create `mira-bots/<platform>/Dockerfile` (copy an existing one as template)
 6. Add service to `mira-bots/docker-compose.yml`

@@ -87,7 +87,7 @@ The LLM also returns a `confidence` field in its JSON response (`HIGH|MEDIUM|LOW
 `classify_intent()` in `mira-bots/shared/guardrails.py` returns `"safety"` in two tiers:
 
 - **Tier 1, always:** a phrase from `SAFETY_KEYWORDS_IMMEDIATE` (a physical hazard being observed) or `SAFETY_ACTION_PHRASES` (an unsafe action asked about or announced), or `detect_energized_electrical_hazard_intent()` (work on energized equipment). Educational wording does not excuse these.
-- **Tier 2, unless the question is educational:** a phrase from `SAFETY_KEYWORDS` (for example "arc flash", "lockout", "confined space"). If `_EDUCATIONAL_QUESTION_RE` matches ("what is arc flash", "how do I perform LOTO"), the turn skips the Tier 2 safety classification and normal intent routing continues: usually diagnostic RAG, but a question that also asks for a manual goes to the documentation lane. `tests/test_safety_coverage.py` pins this carve-out.
+- **Tier 2, unless the question is educational:** a phrase from `SAFETY_KEYWORDS` (for example "arc flash", "lockout", "confined space"). If `_EDUCATIONAL_QUESTION_RE` matches ("what is arc flash", "how do I perform LOTO"), the turn skips the Tier 2 safety return and continues through the normal intent recognizers, so it may land in diagnostic RAG, documentation, instructional or another lane. Assert the lane your fixture actually produces; a plain manual request is one documentation example. `tests/test_safety_coverage.py` pins this carve-out.
 
 Read the constants in `guardrails.py` for the current phrase lists rather than copying them here.
 
@@ -160,18 +160,9 @@ Golden cases live in `tests/fixtures/golden/`. Each case has an input message, e
 docker compose logs -f mira-bot-telegram
 ```
 
-### Manual replay via engine
+### Live engine runs cost money
 
-Run from `mira-bots/` (or with it on `PYTHONPATH`) so `shared` is importable, and copy the current `Supervisor(...)` arguments from `mira-bots/telegram/bot.py`.
-
-```python
-import asyncio
-from shared.engine import Supervisor
-
-sup = Supervisor(...)  # arguments as in mira-bots/telegram/bot.py
-result = asyncio.run(sup.process_full("test_chat_id", "VFD showing OC fault"))
-print(result)
-```
+A turn through a real `Supervisor` calls the live inference cascade and can be billed. Don't use one to debug or replay (`.claude/rules/zero-token-architecture.md`): reproduce with the offline suites above or a unit test with a fake provider. A live probe needs the person's spending approval first and runs only against `factorylm/dev` or `factorylm/stg`.
 
 ---
 
@@ -182,7 +173,7 @@ The authoritative state lists live in `mira-bots/shared/fsm.py`. `engine.py` onl
 1. If the state belongs on the ordered diagnostic ladder (`IDLE → Q1 → Q2 → Q3 → DIAGNOSIS → FIX_STEP → RESOLVED`), add it to `STATE_ORDER` in `fsm.py` in its position. The backward-transition guard uses that order.
 2. Otherwise (a side state like `SAFETY_ALERT` or `AWAITING_UNS_CONFIRMATION`), add it only to the extra list inside `VALID_STATES` in `fsm.py`. The transition validator rejects any state missing from `VALID_STATES`.
 3. Handle the transition in `fsm.advance_state()` if needed.
-4. Update the system prompt in `active.yaml` to instruct the LLM when to emit `next_state: "YOUR_STATE"`.
+4. Only if the model may propose this state, update the system prompt in `active.yaml` to say when to emit `next_state: "YOUR_STATE"`. Engine-owned states such as `AWAITING_UNS_CONFIRMATION` must not be model outputs: they are entered only by the handler that also stores the context they need (for example the pending confirmation candidate).
 
 ---
 

@@ -39,7 +39,7 @@ doppler run -p factorylm -c stg -- py -3 tools/internet_print_test/runner.py \
 
 Always pass `--recipient` with the exact address the person approved. Without it the runner falls back to `MORNING_REPORT_EMAIL`. If no address was approved, or the approved address differs from the one in the command, stop before sending.
 
-A zero-spend regrade is `--regrade --no-judge` without `--send-email`. A fresh interpretation or a cloud-judged regrade needs the person's spending approval first.
+A regrade is zero-spend only for one explicit case whose folder already holds its saved response: `--regrade --no-judge --test-id <one id>`, without `--send-email`. Check that `internet_print_tests/<id>/telegram_response.json` exists first. The runner does not enforce this: without a case selector, or with the response missing, it fetches and interprets afresh, which spends. A fresh interpretation or a cloud-judged regrade needs the person's spending approval first.
 
 Interprets take minutes — **run it in the background** and confirm via `run.log`, don't block on it.
 
