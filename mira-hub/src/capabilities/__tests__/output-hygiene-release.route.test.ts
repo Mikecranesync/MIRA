@@ -201,6 +201,56 @@ describe("a cited Correction: label is released; a self-edit is still withheld",
   });
 });
 
+// Native review 4 F15: the same label inside ordinary Markdown structure (a heading, a numbered item).
+describe("a Correction heading or numbered item is released through POST; a self-edit is not", () => {
+  beforeEach(() => { process.env.NOTEBOOK_SEMANTIC_CHECK = "0"; });
+  it.each([
+    ["standalone heading, cited next line", "### Correction:\nInspect the hydraulic hose for wear [1]."],
+    ["numbered corrective-action item", "1. Correction: inspect the hydraulic hose for wear [1]."],
+  ])("%s: answered, streamed, saved and cited", async (_n, a) => {
+    ragMock.retrieveNodeChunks.mockResolvedValue([one] as never);
+    stubProvider(a);
+    const r = await run("How do I correct the hose fault?");
+    expect(r.turn.answerStatus).toBe("answered");
+    expect(r.live).toBe(a);
+    expect(r.turn.answerText).toBe(a);
+    expect(r.turn.evidence).toEqual([expect.objectContaining({ docId: DOC_A, page: 162, citationId: "1" })]);
+  });
+  it("control: a heading followed by a self-edit is withheld", async () => {
+    ragMock.retrieveNodeChunks.mockResolvedValue([one] as never);
+    stubProvider("### Correction:\nI was wrong above. Inspect the hydraulic hose for wear [1].");
+    const r = await run("How do I correct the hose fault?");
+    expect(r.turn.answerStatus).toBe("error");
+    expect(r.turn.answerText).toBeNull();
+  });
+});
+
+// Native review 4 F17: the usage ledger records a hygiene failure as an ERROR of the reply, not a refusal.
+describe("the turn ledger outcome of a hygiene failure", () => {
+  beforeEach(() => { process.env.NOTEBOOK_SEMANTIC_CHECK = "0"; });
+  const ledgerOutcome = () => {
+    const calls = persistMock.persistTurnUsage.mock.calls as unknown as Array<[{ outcome: string }]>;
+    expect(calls).toHaveLength(1);
+    return calls[0][0].outcome;
+  };
+  it("a rejected draft is saved as error and the ledger records error", async () => {
+    ragMock.retrieveNodeChunks.mockResolvedValue([one] as never);
+    stubProvider("PF525-TEST reports ошибка in its drive status. F081 is DSI Comm Loss [1].");
+    const r = await run("What does F081 mean?");
+    expect(r.turn.answerStatus).toBe("error");
+    await vi.waitFor(() => expect(persistMock.persistTurnUsage).toHaveBeenCalledTimes(1));
+    expect(ledgerOutcome()).toBe("error");
+  });
+  it("control: a clean answer is recorded as answered", async () => {
+    ragMock.retrieveNodeChunks.mockResolvedValue([one] as never);
+    stubProvider("F081 is DSI Comm Loss; Type 2 requires manual reset [1].");
+    const r = await run("What does F081 mean?");
+    expect(r.turn.answerStatus).toBe("answered");
+    await vi.waitFor(() => expect(persistMock.persistTurnUsage).toHaveBeenCalledTimes(1));
+    expect(ledgerOutcome()).toBe("answered");
+  });
+});
+
 describe("a failing draft is never released, and the failure is reported honestly", () => {
   const BAD ="PF525-TEST reports ошибка in its drive status. F081 is DSI Comm Loss [1].";
   it("a product code elsewhere does not exempt unexpected Cyrillic prose: neither streamed nor saved, no manual claim", async () => {

@@ -36,6 +36,13 @@ export const REFERENCE_MAX_TARGETS = 5;
 export const REFERENCE_ROWS_PER_PAGE = 8;
 /** Chunks added per turn, in total. */
 export const REFERENCE_MAX_ROWS = 20;
+/**
+ * Candidates READ per target page and in total. The caps above count ADMITTED, distinct chunks: model
+ * admission, unresolved-row rejection and duplicate suppression run after the read, so capping the read
+ * itself let inadmissible early chunks use up a page's budget (native review 4 F16). The scan is bounded.
+ */
+export const REFERENCE_SCAN_ROWS_PER_PAGE = REFERENCE_ROWS_PER_PAGE * 4;
+export const REFERENCE_SCAN_MAX_ROWS = REFERENCE_MAX_ROWS * 4;
 /** Wall-clock bound across the two queries, enforced on each query's own timeout and re-checked after each. */
 export const REFERENCE_DEADLINE_MS = 4_000;
 /** Per-query ceilings; each is also capped by what is left of REFERENCE_DEADLINE_MS. */
@@ -44,20 +51,22 @@ export const REFERENCE_PAGE_TIMEOUT_MS = 3_000;
 
 export type PageReference = { docId: string; sourceUrl: string; label: string };
 
-// A printed page label token: digits, optionally "N-M" (chapter-section labels such as "2-15" are
-// exact labels, never numeric ranges). The lookahead rejects "17A" and "17.5", and a hyphen that
-// continues the token: without it "12-34A", "12-34567" or "12-34.5" backtracked to page "12"
-// (#6030 F3, native review 2). A token is read whole or not at all.
-const LABEL = "[0-9]{1,4}(?:-[0-9]{1,4})?";
-// Unicode hyphens/dashes and the minus sign continue a token exactly like "-" (native review 3 F3).
-const END = "(?![0-9A-Za-z_]|\\.[0-9]|[-\\u2010-\\u2015\\u2212][0-9A-Za-z])";
+// A printed page label: digits, optionally "N-M" (chapter-section labels such as "2-15" are exact
+// labels, never numeric ranges). Each reference ITEM is read whole first, including any dash
+// continuation, spaced or not, ASCII or Unicode ("12-34A", "12–34", "12 – 34", "17.5"), and only an item
+// that is exactly a label is kept: a range or compound is never read as its first page, and an
+// unsupported item in a list does not cost the list's valid ones (#6030 F3, native reviews 2-4).
+const LABEL_RE = /^[0-9]{1,4}(?:-[0-9]{1,4})?$/;
+const DASH = "[-\\u2010-\\u2015\\u2212]";
+const PART = "[0-9A-Za-z_]*(?:\\.[0-9A-Za-z_]+)*";
+const ITEM = `[0-9]${PART}(?:(?:${DASH}[0-9A-Za-z_]|\\s*${DASH}\\s*[0-9])${PART})*`;
+const SEP = "\\s*(?:,\\s*and|,|and|&)\\s*";
 const VERB = "(?:see|refer(?:s)?\\s+to|consult|check)";
-const SINGLE_RE = new RegExp(`\\b${VERB}\\s+(?:page|p\\.?)\\s*(${LABEL})${END}`, "gi");
-const LIST_RE = new RegExp(
-  `\\b${VERB}\\s+(?:pages|pp\\.?)\\s*(${LABEL}(?:\\s*(?:,\\s*and|,|and|&)\\s*${LABEL})+)${END}`,
-  "gi",
-);
-const AND_PAGE_RE = new RegExp(`\\b(?:and|&)\\s+(?:page|p\\.?)\\s*(${LABEL})${END}`, "gi");
+const SINGLE_RE = new RegExp(`\\b${VERB}\\s+(?:page|p\\.?)\\s*(${ITEM})`, "gi");
+const LIST_RE = new RegExp(`\\b${VERB}\\s+(?:pages|pp\\.?)\\s*(${ITEM}(?:${SEP}${ITEM})+)`, "gi");
+const AND_PAGE_RE = new RegExp(`\\b(?:and|&)\\s+(?:page|p\\.?)\\s*(${ITEM})`, "gi");
+const ITEM_SPLIT_RE = new RegExp(`${SEP}(?=[0-9])`, "i");
+const isLabel = (item: string): boolean => LABEL_RE.test(item.trim());
 const SECTION_RE = /\b(?:see|refer(?:s)?\s+to|consult|check)\s+(?:section|sec\.?|§)\s*[0-9][0-9.]*/gi;
 
 /** The printed page labels a text points to, in order of appearance (deduped), and whether it also points to sections. */
@@ -65,18 +74,18 @@ export function extractPageReferences(text: string): { labels: string[]; section
   const hits: Array<{ at: number; label: string }> = [];
   for (const m of text.matchAll(LIST_RE)) {
     let at = m.index ?? 0;
-    for (const part of m[1].split(/\s*(?:,\s*and|,|and|&)\s*/i)) {
+    for (const part of m[1].split(ITEM_SPLIT_RE)) {
       const label = part.trim();
-      if (label) hits.push({ at: at++, label });
+      if (isLabel(label)) hits.push({ at: at++, label });
     }
   }
   for (const m of text.matchAll(SINGLE_RE)) {
     const at = m.index ?? 0;
-    hits.push({ at, label: m[1] });
+    if (isLabel(m[1])) hits.push({ at, label: m[1].trim() });
     // "see page 15 for specs and page 20 for wiring": a coordinated page in the same sentence.
     const rest = text.slice(at + m[0].length);
     const sentence = rest.split(/[.;](?=\s|$)/)[0];
-    for (const c of sentence.matchAll(AND_PAGE_RE)) hits.push({ at: at + m[0].length + (c.index ?? 0), label: c[1] });
+    for (const c of sentence.matchAll(AND_PAGE_RE)) if (isLabel(c[1])) hits.push({ at: at + m[0].length + (c.index ?? 0), label: c[1].trim() });
   }
   hits.sort((a, b) => a.at - b.at);
   const labels: string[] = [];
@@ -183,8 +192,8 @@ export async function retrieveReferencedPageChunks(
   const t2 = Math.min(REFERENCE_PAGE_TIMEOUT_MS, left());
   if (t2 < 1) return [];
 
-  // 2) those pages' chunks, bounded per page and in total.
-  const p2: unknown[] = [tenantId, scope, pages.map((p) => p.docId), pages.map((p) => p.sourceUrl), pages.map((p) => p.page), REFERENCE_ROWS_PER_PAGE, REFERENCE_MAX_ROWS];
+  // 2) those pages' chunks: a bounded candidate scan; the per-page and total caps apply to admitted chunks below.
+  const p2: unknown[] = [tenantId, scope, pages.map((p) => p.docId), pages.map((p) => p.sourceUrl), pages.map((p) => p.page), REFERENCE_SCAN_ROWS_PER_PAGE, REFERENCE_SCAN_MAX_ROWS];
   if (admitApproved) p2.push(approved);
   await client.query(`SET LOCAL statement_timeout = '${Math.floor(t2)}ms'`);
   const read = await client.query(
@@ -227,9 +236,13 @@ export async function retrieveReferencedPageChunks(
     seen.set(k, Math.max(seen.get(k) ?? -1, lineBreaks(c.content)));
   }
   const out: ManualChunk[] = [];
+  const perPage = new Map<string, number>();
   for (const r of read.rows as Array<Record<string, unknown>>) {
+    if (out.length >= REFERENCE_MAX_ROWS) break;
     const docId = String(r.doc_id);
     const sourceUrl = String(r.source_url);
+    const pageKey = `${docId}\u0000${sourceUrl}\u0000${String(r.pg)}`;
+    if ((perPage.get(pageKey) ?? 0) >= REFERENCE_ROWS_PER_PAGE) continue;
     const tpl = templates.get(`${docId}\u0000${sourceUrl}`);
     // A table line the layout parser could not tie to one column is nobody's value (table-rows.ts).
     if (!tpl || r.table_scope === "unresolved" || r.table_unqualified === true || String(r.table_unqualified) === "true") continue;
@@ -242,6 +255,7 @@ export async function retrieveReferencedPageChunks(
     const held = seen.get(key);
     if (held !== undefined && held >= lineBreaks(content)) continue;
     seen.set(key, lineBreaks(content));
+    perPage.set(pageKey, (perPage.get(pageKey) ?? 0) + 1);
     const label = typeof r.page_label === "string" && r.page_label.trim() ? r.page_label.trim() : null;
     out.push({
       ...tpl,

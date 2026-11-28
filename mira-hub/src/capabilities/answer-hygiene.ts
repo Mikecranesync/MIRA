@@ -49,12 +49,18 @@ export function expectedScripts(ctx: Pick<HygieneContext, "question" | "priorUse
 
 /**
  * A manual's own corrective-action label ("**Correction:** Inspect the cable [1]."): capitalised, at the
- * start of a line, on a line that cites a source, and not followed by a self-edit ("Correction: I made a
- * mistake above"). Such a label is answer content, not drafting residue (native review 3 F15); a bare,
- * uncited "correction: F081 is Type 2." still is.
+ * start of a line (also as a Markdown heading, quote, bullet or numbered item), citing a source on its
+ * own line or, when the label stands alone, on the next non-blank line, and not followed by a self-edit
+ * ("Correction: I made a mistake above"). Such a label is answer content, not drafting residue (native
+ * review 3/4 F15); a bare, uncited "correction: F081 is Type 2." still is.
  */
-const CORRECTION_LABEL_RE =
-  /^[ \t>*#-]*(?:\*\*|__)?Correction:(?:\*\*|__)?(?![ \t*_]*(?:I\b|I'm\b|my\b|sorry\b|that\b|the (?:above|previous|earlier)\b|above\b|earlier\b|previously\b))(?=[^\n]*\[\d+\])/gm;
+const SELF_EDIT = "(?:I\\b|I'm\\b|my\\b|sorry\\b|that\\b|the (?:above|previous|earlier)\\b|above\\b|earlier\\b|previously\\b)";
+const CORRECTION_LABEL_RE = new RegExp(
+  "^[ \\t>*#-]*(?:\\d{1,3}[.)][ \\t]+)?(?:\\*\\*|__)?Correction:(?:\\*\\*|__)?" +
+    `(?![\\s*_]*${SELF_EDIT})` +
+    "(?=[^\\n]*\\[\\d+\\]|[ \\t*_]*\\n(?:[ \\t]*\\n)*[^\\n]*\\[\\d+\\])",
+  "gm",
+);
 
 export function checkAnswerHygiene(text: string, ctx: HygieneContext): HygieneVerdict {
   const markerText = text.replace(CORRECTION_LABEL_RE, "");

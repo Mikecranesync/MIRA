@@ -96,6 +96,9 @@ const ROWS: Seed[] = [
   S({ doc: DOC_U, url: URL_A, page: 90, label: "88", content: "WARNING! U-WARN wait 5 minutes before touching the terminals." }),
   // a crowded page: more chunks than the per-page cap
   ...Array.from({ length: 12 }, (_, i) => S({ doc: DOC_A, url: URL_A, page: 70, label: "68", content: `A-CROWD chunk ${i}`, idx: i })),
+  // native review 4 F16: eight inadmissible chunks lead the page; only the ninth is evidence
+  ...Array.from({ length: 8 }, (_, i) => S({ doc: DOC_A, url: URL_A, page: 82, label: "80", content: `A-EXCLUDED unqualified line ${i}`, idx: i, extra: { table_unqualified: true } })),
+  S({ doc: DOC_A, url: URL_A, page: 82, label: "80", content: "A-ELIGIBLE ninth chunk answers the question", idx: 8 }),
 ];
 
 const chunk = (docId: string, sourceUrl: string, content: string, page = 1): ManualChunk => ({
@@ -195,6 +198,11 @@ describe.each<Lane>(["rls", "raw"])("referenced-page read on the %s lane (gate O
     const out = await run(lane, T, [chunk(DOC_A, URL_A, "see page 68.", 1)], [DOC_A]);
     expect(out).toHaveLength(REFERENCE_ROWS_PER_PAGE);
     expect(out.map((c) => c.content)[0]).toBe("A-CROWD chunk 0");
+  });
+
+  it("native review 4 F16: the per-page cap counts ADMITTED chunks, so inadmissible early chunks cannot use it up", async () => {
+    const out = (await run(lane, T, [chunk(DOC_A, URL_A, "see page 80.", 1)], [DOC_A])).map((c) => c.content);
+    expect(out).toEqual(["A-ELIGIBLE ninth chunk answers the question"]);
   });
 });
 

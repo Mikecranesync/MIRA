@@ -6277,10 +6277,14 @@ async function handleChatTurn(
         // the answer", the lifecycle answers "how did this accepted turn end" —
         // and a blocked answer that still shipped a replacement is a `refused`
         // turn, not an error.
+        // A hygiene failure is an ERROR of the reply (the saved turn says so too), not a refusal: counting
+        // malformed provider output as an intentional refusal skews refusal-rate reads (native review 4 F17).
         lifecycleOutcome = outputRejected
           ? outputRejected.kind === "unsafe_answer"
             ? "safety_stop"
-            : "refused"
+            : outputRejected.kind === "output_hygiene"
+              ? "error"
+              : "refused"
           : gateDecision === "insufficient_evidence"
             ? "abstained"
             : gateDecision === "error"

@@ -170,10 +170,13 @@ function parseTables(lines: string[]): TableBlock[] {
     for (const k of nonBlank(lines, spanStart, tableStart)) if (!context.includes(k)) context.push(k);
 
     // Notes: everything below the rows up to the next table or the next heading at the section's own level
-    // or above, blank-separated or not. With no heading in force, any heading ends them.
+    // or above, blank-separated or not. With no heading in force (the chunk starts inside a section whose
+    // heading is in an earlier chunk) the level of a heading below the rows cannot be known: it may be the
+    // table's own "### Applicability". It is kept with the table (native review 4 F6, fail-safe): a row
+    // whose scope cannot then fit is held, never shown without it.
     const endsNotes = (line: string): boolean => {
       const m = HEADING_RE.exec(line);
-      return m !== null && (inForce === 0 || m[1].length <= inForce);
+      return m !== null && inForce > 0 && m[1].length <= inForce;
     };
     let e = rowEnd;
     while (e < lines.length && !endsNotes(lines[e]) && !PIPE_TABLE_ROW_RE.test(lines[e])) e++;
@@ -279,24 +282,13 @@ function selectTableRows(text: string, terms: QuestionTerms, budget: number, fil
   const requested = exactHits.filter((x) => x.pri === 0);
   const scopeOnly = exactHits.filter((x) => x.pri !== 0);
   for (const h of [...requested, ...symHits]) h.want = true;
-  // Every asked-for identifier keeps one complete row before optional neighbours (native review 3 F4):
-  // an identifier repeated in many rows (F082 in six variants) is not necessarily model scope, so one
-  // best row of each identifier no requested row names is reserved right after the requested rows.
-  const coverage: Cand[] = [];
-  exactRes.forEach((_, k) => {
-    if (!isScope[k]) return;
-    if (requested.some((h) => (rowTerms.get(`${h.t}:${h.r}`) ?? []).includes(k))) return;
-    const best = scopeOnly.find((h) => (rowTerms.get(`${h.t}:${h.r}`) ?? []).includes(k));
-    if (best && !coverage.includes(best)) coverage.push({ ...best, want: true });
-  });
+  const names = (c: Cand, k: number): boolean => (rowTerms.get(`${c.t}:${c.r}`) ?? []).includes(k);
   const neighbours: Cand[] = [];
   for (const h of requested) {
     const tb = tables[h.t];
     if (h.r + 1 < tb.rowEnd) neighbours.push({ t: h.t, r: h.r + 1, pri: 2, score: 0 });
     if (h.r - 1 >= tb.rowStart) neighbours.push({ t: h.t, r: h.r - 1, pri: 2, score: 0 });
   }
-  // Requested rows first, then symptom rows, then the requested rows' neighbours, then scope-only rows.
-  const queue = [...requested.slice(0, 200), ...coverage, ...symHits.slice(0, 200), ...neighbours, ...scopeOnly.slice(0, 200)];
 
   const selected = tables.map(() => new Set<number>());
   // Prose lines kept verbatim outside the selected tables (mixed passages only, native review 3 F14).
@@ -334,42 +326,133 @@ function selectTableRows(text: string, terms: QuestionTerms, budget: number, fil
     gap(lastEnd, lines.length, parts);
     return parts.join("\n\n");
   };
+  const fits = (): boolean => assemble().length <= budget - HELD_MARKER_RESERVE;
 
   // A table's heading/header/footnotes are charged the first time one of its
   // rows is added, and are never traded away for further rows.
   let held = 0;
   let placed = 0;
-  for (const c of queue) {
-    if (selected[c.t].has(c.r)) continue;
+  const place = (c: Cand): boolean => {
+    if (selected[c.t].has(c.r)) return true;
     selected[c.t].add(c.r);
-    if (assemble().length <= budget - HELD_MARKER_RESERVE) {
+    if (fits()) {
       placed++;
-      continue;
+      return true;
     }
     selected[c.t].delete(c.r);
-    if (c.want) held++;
-  }
-  if (placed === 0 && held === 0) return null;
+    return false;
+  };
+  const tryRow = (c: Cand): void => {
+    if (!place(c) && c.want) held++;
+  };
+  /** Prose of the passage outside the selected tables' scope (mixed passages only). */
+  const proseCandidate = (k: number): boolean => {
+    if (lines[k].trim() === "" || PIPE_TABLE_ROW_RE.test(lines[k]) || prose.has(k)) return false;
+    return !tables.some((tb, t) => selected[t].size > 0 && (tb.context.includes(k) || tb.notes.includes(k)));
+  };
+  const addProse = (k: number): boolean => {
+    prose.add(k);
+    if (fits()) return true;
+    prose.delete(k);
+    return false;
+  };
+  const relevantLine = (k: number): boolean =>
+    exactRes.some((re) => re.test(lines[k].toUpperCase())) || symRes.some((re) => re.test(lines[k]));
+
+  // 1) Requested rows (rare identifiers), each whole under its full scope.
+  for (const c of requested.slice(0, 200)) tryRow(c);
+  // 2) Every asked-for identifier keeps one complete row before any optional row (native review 3/4 F4): an
+  //    identifier repeated in many rows (F082 in six variants) is not necessarily model scope. Each of its
+  //    rows is tried in turn until one FITS, so one oversized variant cannot forfeit the identifier.
+  exactRes.forEach((_, k) => {
+    if (!isScope[k] || requested.some((h) => names(h, k))) return;
+    const rowsOfK = scopeOnly.filter((h) => names(h, k)).slice(0, 200);
+    if (rowsOfK.length > 0 && !rowsOfK.some((h) => place(h))) held++;
+  });
+  // 3) In a mixed passage, prose that names the question's terms is kept before a weak symptom-word row
+  //    (native review 4 F14): a table matched by one word ("red" trim) cannot spend the prose answer's room.
+  if (fillProse) for (let k = 0; k < lines.length; k++) if (proseCandidate(k) && relevantLine(k)) addProse(k);
+  // 4) Symptom rows, most symptom words first.
+  for (const c of symHits.slice(0, 200)) tryRow(c);
+  // 5) The rest of the passage's own prose, in document order, while it fits (native review 3 F14).
   if (fillProse) {
-    // The passage's own prose (the sentence that may answer the question) keeps its place, in document
-    // order, while budget remains; a table row is not a reason to drop it.
-    const inSelected = new Set<number>();
-    tables.forEach((tb, t) => {
-      if (selected[t].size > 0) for (const k of [...tb.context, ...tb.notes]) inSelected.add(k);
-    });
     for (let k = 0; k < lines.length; k++) {
-      if (lines[k].trim() === "" || PIPE_TABLE_ROW_RE.test(lines[k]) || inSelected.has(k)) continue;
-      prose.add(k);
-      if (assemble().length > budget - HELD_MARKER_RESERVE) {
-        prose.delete(k);
-        break;
-      }
+      if (!proseCandidate(k)) continue;
+      if (!addProse(k)) break;
     }
   }
+  // 6) Optional context: the requested rows' neighbours, then scope-only rows.
+  for (const c of [...neighbours, ...scopeOnly.slice(0, 200)]) tryRow(c);
+
+  if (placed === 0 && held === 0) return null;
   const heldNote =
     "[… matching rows not shown: they do not fit the context budget alongside their heading, header and notes …]";
   if (placed === 0 && prose.size === 0) return heldNote;
   return held > 0 ? `${assemble()}\n\n${heldNote}` : assemble();
+}
+
+const FALLBACK_HELD =
+  "[… table rows not shown: they do not fit the context budget alongside their heading, header and notes …]";
+
+/** The plain prefix: whole lines up to the last complete table row for a table-heavy chunk, else characters. */
+function plainPrefix(text: string, limit: number, tableHeavy: boolean): string {
+  if (!tableHeavy) return `${text.slice(0, limit)}…`;
+  const lines = text.split("\n");
+  let accum = 0;
+  let lastCompleteRow = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const lineLen = lines[i].length + 1;
+    if (accum + lineLen > limit) {
+      if (lastCompleteRow > 0 && i > lastCompleteRow) {
+        return lines.slice(0, lastCompleteRow + 1).join("\n") + "\n…";
+      }
+      break;
+    }
+    accum += lineLen;
+    if (PIPE_TABLE_ROW_RE.test(lines[i]) || lines[i].trim() === "") {
+      lastCompleteRow = i;
+    }
+  }
+  return `${text.slice(0, limit)}…`;
+}
+
+/**
+ * The no-match fallback under the fail-safe rule (native review 4 F6): a prefix, EXCEPT that a table row
+ * is never shown without its table's complete notes. When the prefix would cut a table off from its notes,
+ * the text before that table is kept verbatim and the table is rendered with as many leading rows as fit
+ * beside its header and notes; when not even one row fits, its rows are held and the model is told so.
+ */
+function failSafePrefix(text: string, limit: number, tableHeavy: boolean): string {
+  const prefix = plainPrefix(text, limit, tableHeavy);
+  const shown = prefix.length - 1; // the prefix is always text.slice(0, shown) + "…"
+  const lines = text.split("\n");
+  const starts: number[] = [];
+  let off = 0;
+  for (const l of lines) {
+    starts.push(off);
+    off += l.length + 1;
+  }
+  const bad = parseTables(lines).find((t) => {
+    if (t.rowEnd <= t.rowStart || starts[t.rowStart] >= shown || t.notes.length === 0) return false;
+    const last = t.notes[t.notes.length - 1];
+    return starts[last] + lines[last].length > shown;
+  });
+  if (!bad) return prefix;
+  const tableStart = bad.rowStart - bad.header.length;
+  const before = lines.slice(0, tableStart).join("\n");
+  const join = (...p: string[]): string => p.filter((x) => x !== "").join("\n");
+  const tail = lines.slice(bad.spanEnd).some((l) => l.trim() !== "") ? OMITTED : "";
+  const above = new Set<number>(Array.from({ length: tableStart }, (_, k) => k));
+  let best: string | null = null;
+  for (let m = 1; m <= bad.rowEnd - bad.rowStart; m++) {
+    const rows = Array.from({ length: m }, (_, k) => bad.rowStart + k);
+    const out = join(before, renderTable(bad, lines, rows, new Set(above)), tail);
+    if (out.length > limit) break;
+    best = out;
+  }
+  if (best !== null) return best;
+  if (join(before, FALLBACK_HELD).length <= limit) return join(before, FALLBACK_HELD);
+  return join(failSafePrefix(before, limit - FALLBACK_HELD.length - 1, tableHeavy), FALLBACK_HELD);
 }
 
 /**
@@ -390,26 +473,8 @@ export function smartTruncate(text: string, terms?: QuestionTerms): string {
     const picked = selectTableRows(text, terms, limit, !tableHeavy);
     if (picked) return picked;
   }
-  if (!tableHeavy) return `${text.slice(0, limit)}…`;
-
-  // Fallback: truncate at row boundary
-  const lines = text.split("\n");
-  let accum = 0;
-  let lastCompleteRow = 0;
-  for (let i = 0; i < lines.length; i++) {
-    const lineLen = lines[i].length + 1;
-    if (accum + lineLen > limit) {
-      if (lastCompleteRow > 0 && i > lastCompleteRow) {
-        return lines.slice(0, lastCompleteRow + 1).join("\n") + "\n…";
-      }
-      break;
-    }
-    accum += lineLen;
-    if (PIPE_TABLE_ROW_RE.test(lines[i]) || lines[i].trim() === "") {
-      lastCompleteRow = i;
-    }
-  }
-  return `${text.slice(0, limit)}…`;
+  // Every other path (no question, no matching row) keeps a prefix, under the same fail-safe rule.
+  return failSafePrefix(text, limit, tableHeavy);
 }
 
 const FORGED_HEADER_RE = /---\s*\[\s*\d+\s*\][^\n]*?---/gi;

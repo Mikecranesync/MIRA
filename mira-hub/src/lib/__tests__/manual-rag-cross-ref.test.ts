@@ -62,7 +62,9 @@ describe("extractPageReferences — what a passage points to", () => {
     ["See page 12.", ["12"]],
     ["See page 12-34.", ["12-34"]],
     ["See page 12-34 for wiring.", ["12-34"]],
-    ["See page 12 - 15 for wiring.", ["12"]],
+    // Native review 4 F3: a spaced range is one item, read whole; it is not a label, so it yields nothing
+    // (it was ["12"], the first page of the range).
+    ["See page 12 - 15 for wiring.", []],
     ["See pages 12-34 and 40.", ["12-34", "40"]],
   ])("control: complete label in %j is kept", (text, labels) => {
     expect(extractPageReferences(text).labels).toEqual(labels);
