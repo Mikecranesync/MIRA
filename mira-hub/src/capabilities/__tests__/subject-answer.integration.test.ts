@@ -260,10 +260,12 @@ d("recordSubjectAnswer + the notebook read (real Postgres, #6146)", () => {
     expect(await revision()).toBe(2);
     await setColumns(`manufacturer = 'Siemens AG'`);
     expect(await revision()).toBe(3);
-    await setColumns(`manufacturer = 'Siemens', model = 'TP900'`); // one write, one step
+    await setColumns(`model = 'TP900'`);
     expect(await revision()).toBe(4);
+    await setColumns(`manufacturer = 'Siemens', model = 'TP700'`); // one write, one step
+    expect(await revision()).toBe(5);
     await setColumns(`identity_revision = 0`); // the count belongs to the trigger; a direct write cannot reset it
-    expect(await revision()).toBe(4);
+    expect(await revision()).toBe(5);
   });
 
   it("after the catalog number is set and then cleared, an answer from the card shown before is refused and nothing is saved", async () => {
