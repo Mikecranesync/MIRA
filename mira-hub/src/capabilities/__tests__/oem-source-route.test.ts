@@ -46,7 +46,7 @@ describe("GET /api/oem-sources/[id]", () => {
 
   it("200 inline PDF with the safe headers", async () => {
     vi.mocked(sessionOr401).mockResolvedValue(session as never);
-    vi.mocked(oemSourceBytes).mockResolvedValue({ kind: "ok", bytes: Buffer.from("%PDF-1.7"), filename: "g120 list.pdf", readInAt: "2026-11-20T08:00:00.000Z" });
+    vi.mocked(oemSourceBytes).mockResolvedValue({ kind: "ok", stream: new Blob([Buffer.from("%PDF-1.7")]).stream(), byteLength: 8, filename: "g120 list.pdf", readInAt: "2026-11-20T08:00:00.000Z" });
     const res = await GET(req(), params(ID));
     expect(res.status).toBe(200);
     expect(res.headers.get("Content-Type")).toBe("application/pdf");
@@ -54,6 +54,7 @@ describe("GET /api/oem-sources/[id]", () => {
     expect(res.headers.get("Cache-Control")).toBe("private, max-age=3600");
     expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
     expect(res.headers.get("X-Source-Read-In-At")).toBe("2026-11-20T08:00:00.000Z");
+    expect(res.headers.get("Content-Length")).toBe("8");
     expect(Buffer.from(await res.arrayBuffer()).toString()).toBe("%PDF-1.7");
     expect(oemSourceBytes).toHaveBeenCalledWith(ID);
   });
@@ -70,6 +71,15 @@ describe("GET /api/oem-sources/[id]", () => {
     const res = await GET(req(), params(ID));
     expect(res.status).toBe(404);
     expect(await res.json()).toEqual({ error: "not_stored" });
+  });
+
+  it("503 busy with Retry-After when too many manuals are being delivered (#6119 R2 F3)", async () => {
+    vi.mocked(sessionOr401).mockResolvedValue(session as never);
+    vi.mocked(oemSourceBytes).mockResolvedValue({ kind: "busy" });
+    const res = await GET(req(), params(ID));
+    expect(res.status).toBe(503);
+    expect(res.headers.get("Retry-After")).toBe("5");
+    expect(await res.json()).toEqual({ error: "busy" });
   });
 
   it("502 source_unavailable when the lookup throws", async () => {

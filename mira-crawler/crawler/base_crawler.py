@@ -220,6 +220,16 @@ class BaseCrawler:
         if not valid:
             logger.warning("All embeddings failed for %s", url)
             return 0
+        if copy and len(valid) != len(embedded):
+            # A revision replaces the old edition whole; a partly embedded one would drop
+            # sections. Keep the old edition and its copy, and try again on the next crawl.
+            logger.warning(
+                "Embeddings failed for %d of %d chunks from %s; edition not replaced",
+                len(embedded) - len(valid),
+                len(embedded),
+                url,
+            )
+            return 0
 
         # Store. OEM-trusted crawlers write to the shared pool as verified so the
         # content is citable with MIRA_ENFORCE_APPROVED_RETRIEVAL on; every other

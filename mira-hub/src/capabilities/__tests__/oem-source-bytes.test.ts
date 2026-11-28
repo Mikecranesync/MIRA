@@ -3,6 +3,7 @@
 // ingest/source_documents.py), so the Hub never contacts a vendor. DB stubbed here; the
 // real-Postgres half is oem-source-bytes.integration.test.ts.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -12,7 +13,10 @@ import {
   OEM_SOURCE_HOSTS,
   RESOLVE_SOURCE_SQL,
   STORED_COPY_SQL,
+  COPY_SLICE_SQL,
+  MAX_DELIVERIES,
   allowedSourceUrl,
+  deliveriesInFlight,
   oemCitationLink,
   oemSourceBytes,
   oemSourceEntryId,
@@ -28,22 +32,43 @@ const READ_IN = new Date("2026-11-20T08:00:00.000Z");
 
 type Row = { url: string; isPrivate: boolean };
 
-/** A database that honours the resolver's predicate and holds the crawler's stored copies. */
-function fakeDb(entries: Record<string, Row>, copies: Record<string, { content: Buffer; fetched_at: Date | null }> = {}) {
+type Copy = { content: Buffer; fetched_at: Date | null };
+
+/** A database that honours the resolver's predicate and holds the crawler's stored copies.
+ *  `swapTo` replaces a copy's bytes mid-delivery, the way a crawler revision would. */
+function fakeDb(entries: Record<string, Row>, copies: Record<string, Copy> = {}) {
   const queries: string[] = [];
+  const sliceReads: number[] = [];
+  const shaOf = (b: Buffer) => createHash("sha256").update(b).digest("hex");
   const query = async (sql: string, params: unknown[] = []) => {
     queries.push(sql);
     if (sql === RESOLVE_SOURCE_SQL) {
       const e = entries[String(params[0])];
       return { rows: e && !e.isPrivate && /^https?:\/\//.test(e.url) ? [{ source_url: e.url }] : [] };
     }
+    const c = Object.entries(copies).find(([url]) => sha256Hex(url) === params[0])?.[1];
     if (sql === STORED_COPY_SQL) {
-      const c = Object.entries(copies).find(([url]) => sha256Hex(url) === params[0]);
-      return { rows: c ? [c[1]] : [] };
+      return { rows: c ? [{ content_sha256: shaOf(c.content), byte_length: c.content.length, fetched_at: c.fetched_at }] : [] };
+    }
+    if (sql === COPY_SLICE_SQL) {
+      if (!c || shaOf(c.content) !== params[1]) return { rows: [] };
+      const from = Number(params[2]) - 1;
+      sliceReads.push(from);
+      return { rows: [{ part: c.content.subarray(from, from + Number(params[3])) }] };
     }
     throw new Error(`unexpected SQL: ${sql}`);
   };
-  return { deps: { db: { query } } as unknown as SourceDeps, queries };
+  return { deps: { db: { query } } as unknown as SourceDeps, queries, sliceReads, copies };
+}
+
+async function readAll(stream: ReadableStream<Uint8Array>): Promise<Buffer> {
+  const parts: Uint8Array[] = [];
+  const reader = stream.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return Buffer.concat(parts);
+    parts.push(value);
+  }
 }
 
 describe("allowedSourceUrl — https on a curated vendor host, nothing else", () => {
@@ -91,9 +116,13 @@ describe("oemSourceBytes — the stored edition, read only", () => {
   const fetchSpy = vi.spyOn(globalThis, "fetch");
   afterEach(() => expect(fetchSpy).not.toHaveBeenCalled());
 
-  it("serves the crawler's stored copy with the date that edition was read in", async () => {
+  it("serves the crawler's stored copy byte for byte, with the date that edition was read in", async () => {
     const { deps } = fakeDb({ [ENTRY]: { url: URL_OK, isPrivate: false } }, { [URL_OK]: { content: PDF, fetched_at: READ_IN } });
-    expect(await oemSourceBytes(ENTRY, deps)).toEqual({ kind: "ok", bytes: PDF, filename: "g120.pdf", readInAt: READ_IN.toISOString() });
+    const out = await oemSourceBytes(ENTRY, deps);
+    expect(out).toMatchObject({ kind: "ok", byteLength: PDF.length, filename: "g120.pdf", readInAt: READ_IN.toISOString() });
+    if (out.kind !== "ok") throw new Error("not ok");
+    expect(await readAll(out.stream)).toEqual(PDF);
+    expect(deliveriesInFlight()).toBe(0);
   });
   it("a shared manual with no stored copy is not_stored (the viewer falls back to the vendor link) and nothing is fetched", async () => {
     const { deps } = fakeDb({ [ENTRY]: { url: URL_OK, isPrivate: false } });
@@ -108,17 +137,85 @@ describe("oemSourceBytes — the stored edition, read only", () => {
     expect(await oemSourceBytes("6119beef-0000-4000-8000-000000000002", deps)).toEqual({ kind: "not_found" });
     expect(queries).not.toContain(STORED_COPY_SQL);
   });
-  it("the copy is looked up by the hash of the server-resolved URL, never anything the client sent", async () => {
+  it("the copy is looked up by the hash of the server-resolved URL, and no bytes are read before the reader asks", async () => {
     const { deps, queries } = fakeDb({ [ENTRY]: { url: URL_OK, isPrivate: false } }, { [URL_OK]: { content: PDF, fetched_at: READ_IN } });
-    await oemSourceBytes(ENTRY, deps);
+    const out = await oemSourceBytes(ENTRY, deps);
     expect(queries).toEqual([RESOLVE_SOURCE_SQL, STORED_COPY_SQL]);
+    if (out.kind === "ok") await out.stream.cancel();
   });
   it("a copy with no read-in time still serves, with an empty date", async () => {
     const { deps } = fakeDb({ [ENTRY]: { url: URL_OK, isPrivate: false } }, { [URL_OK]: { content: PDF, fetched_at: null } });
-    expect(await oemSourceBytes(ENTRY, deps)).toMatchObject({ kind: "ok", readInAt: "" });
+    const out = await oemSourceBytes(ENTRY, deps);
+    expect(out).toMatchObject({ kind: "ok", readInAt: "" });
+    if (out.kind === "ok") await out.stream.cancel();
   });
-  it("the stored-copy read only selects; the Hub has no write path to it", () => {
-    expect(STORED_COPY_SQL).toMatch(/^SELECT content, fetched_at FROM oem_source_documents WHERE url_sha256 = \$1$/);
+  it("the Hub only selects from the copy table: metadata first, then bounded slices of one edition", () => {
+    expect(STORED_COPY_SQL).toBe("SELECT content_sha256, byte_length, fetched_at FROM oem_source_documents WHERE url_sha256 = $1");
+    expect(COPY_SLICE_SQL).toMatch(/^SELECT substring\(content FROM \$3 FOR \$4\) AS part FROM oem_source_documents WHERE url_sha256 = \$1 AND content_sha256 = \$2$/);
+  });
+});
+
+// #6119 R2 F3: memory stays bounded however large the manual and however many open it at once.
+describe("oemSourceBytes — bounded delivery", () => {
+  const BIG = Buffer.alloc(10 * 1024, 7);
+  const world = () => fakeDb({ [ENTRY]: { url: URL_OK, isPrivate: false } }, { [URL_OK]: { content: BIG, fetched_at: READ_IN } });
+  afterEach(() => expect(deliveriesInFlight()).toBe(0));
+
+  it("reads one slice per pull: a reader that stops asking stops the reads", async () => {
+    const { deps, sliceReads } = world();
+    const out = await oemSourceBytes(ENTRY, { ...deps, sliceBytes: 1024 });
+    if (out.kind !== "ok") throw new Error("not ok");
+    const reader = out.stream.getReader();
+    const first = await reader.read();
+    expect(first.value?.length).toBe(1024);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(sliceReads.length).toBeLessThanOrEqual(2); // the slice delivered, at most one more queued
+    await reader.cancel();
+  });
+  it("delivers every slice of a large copy in order", async () => {
+    const { deps, sliceReads } = world();
+    const out = await oemSourceBytes(ENTRY, { ...deps, sliceBytes: 1024 });
+    if (out.kind !== "ok") throw new Error("not ok");
+    expect(await readAll(out.stream)).toEqual(BIG);
+    expect(sliceReads).toEqual([0, 1024, 2048, 3072, 4096, 5120, 6144, 7168, 8192, 9216]);
+  });
+  it(`at most ${MAX_DELIVERIES} deliveries at once; the next answers busy without reading bytes, and a finished one frees its slot`, async () => {
+    const { deps } = world();
+    const open = [];
+    for (let i = 0; i < MAX_DELIVERIES; i++) open.push(await oemSourceBytes(ENTRY, { ...deps, sliceBytes: 1024 }));
+    expect(open.every((o) => o.kind === "ok")).toBe(true);
+    expect(deliveriesInFlight()).toBe(MAX_DELIVERIES);
+    expect(await oemSourceBytes(ENTRY, deps)).toEqual({ kind: "busy" });
+    const first = open[0];
+    if (first.kind !== "ok") throw new Error("not ok");
+    await readAll(first.stream);
+    const again = await oemSourceBytes(ENTRY, deps);
+    expect(again.kind).toBe("ok"); // control: the freed slot is usable
+    for (const o of [...open.slice(1), again]) if (o.kind === "ok") await o.stream.cancel();
+  });
+  it("a client that goes away (cancel) frees its slot", async () => {
+    const { deps } = world();
+    const out = await oemSourceBytes(ENTRY, deps);
+    expect(deliveriesInFlight()).toBe(1);
+    if (out.kind === "ok") await out.stream.cancel();
+    expect(deliveriesInFlight()).toBe(0);
+  });
+  it("a reader that sits idle is ended and its slot freed", async () => {
+    const { deps } = world();
+    const out = await oemSourceBytes(ENTRY, { ...deps, idleMs: 10 });
+    expect(deliveriesInFlight()).toBe(1);
+    await new Promise((r) => setTimeout(r, 40));
+    expect(deliveriesInFlight()).toBe(0);
+    if (out.kind === "ok") await expect(out.stream.getReader().read()).rejects.toThrow(/idle/);
+  });
+  it("a revision swapped in mid-delivery fails the stream rather than splice two editions", async () => {
+    const { deps, copies } = world();
+    const out = await oemSourceBytes(ENTRY, { ...deps, sliceBytes: 1024 });
+    if (out.kind !== "ok") throw new Error("not ok");
+    const reader = out.stream.getReader();
+    await reader.read();
+    copies[URL_OK] = { content: Buffer.alloc(BIG.length, 9), fetched_at: READ_IN };
+    await expect((async () => { for (;;) { const r = await reader.read(); if (r.done) return; } })()).rejects.toThrow(/changed/);
   });
 });
 

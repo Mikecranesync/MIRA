@@ -57,7 +57,8 @@ export function DocumentPageViewer() {
       return;
     }
     const embedded = window.self !== window.top;
-    if (viewerMode(navigator.pdfViewerEnabled, { embedded, page: req.page }) === "native") {
+    const manufacturerManual = "oemId" in req;
+    if (viewerMode(navigator.pdfViewerEnabled, { embedded, page: req.page, manufacturerManual }) === "native") {
       window.location.replace(requestBytesHref(req, null));
       return;
     }
@@ -71,11 +72,12 @@ export function DocumentPageViewer() {
         });
         if (abort.signal.aborted) return;
         if (!res.ok) {
-          setState({ kind: "failed", message: failureMessage(res.status, "oemId" in req) });
+          const errorCode = manufacturerManual ? await res.json().then((b: { error?: unknown }) => (typeof b?.error === "string" ? b.error : null), () => null) : null;
+          setState({ kind: "failed", message: failureMessage(res.status, manufacturerManual, errorCode) });
           return;
         }
         if (!isPdf(res.headers.get("content-type"))) {
-          if (embedded) {
+          if (embedded || manufacturerManual) {
             setState({ kind: "failed", message: "Use Open document to view the original file." });
           } else {
             window.location.replace(requestBytesHref(req, null));

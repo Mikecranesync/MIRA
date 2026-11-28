@@ -252,6 +252,45 @@ def test_a_vendor_revision_swaps_chunks_and_copy_together(tmp_path, world) -> No
     assert c.dedup.is_indexed_for(NEW, URL)
 
 
+def test_a_partly_embedded_revision_keeps_the_old_edition(tmp_path, world, monkeypatch) -> None:
+    world["stored"] = {"content_sha256": _sha(OLD), "etag": None, "last_modified": None}
+    monkeypatch.setattr(
+        base_crawler,
+        "chunk_blocks",
+        lambda blocks, **kw: [
+            {"text": t, "source_url": kw["source_url"], "chunk_index": i}
+            for i, t in enumerate(["a", "b"])
+        ],
+    )
+    monkeypatch.setattr(
+        base_crawler, "embed_batch", lambda chunks, **kw: [(chunks[0], [0.1]), (chunks[1], None)]
+    )
+    c = _crawler(tmp_path)
+    assert c.process(URL, NEW, ENTRY) == 0
+    assert world["replaced"] == [] and world["store_chunks"] == 0
+    assert not c.dedup.is_indexed_for(NEW, URL)  # retried on the next crawl
+
+
+def test_untrusted_crawlers_still_store_partly_embedded_documents(
+    tmp_path, world, monkeypatch
+) -> None:
+    """Control: the all-or-nothing rule is only for the edition swap."""
+    monkeypatch.setattr(
+        base_crawler,
+        "chunk_blocks",
+        lambda blocks, **kw: [
+            {"text": t, "source_url": kw["source_url"], "chunk_index": i}
+            for i, t in enumerate(["a", "b"])
+        ],
+    )
+    monkeypatch.setattr(
+        base_crawler, "embed_batch", lambda chunks, **kw: [(chunks[0], [0.1]), (chunks[1], None)]
+    )
+    c = _crawler(tmp_path, cls=CurriculumCrawler)
+    assert c.process(URL, NEW, ENTRY) == 1
+    assert world["store_chunks"] == 1
+
+
 def test_a_new_manual_is_indexed_with_its_copy(tmp_path, world) -> None:
     c = _crawler(tmp_path)
     assert c.process(URL, NEW, ENTRY) == 1

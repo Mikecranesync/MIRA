@@ -110,38 +110,117 @@ export const RESOLVE_SOURCE_SQL = `SELECT source_url FROM knowledge_entries
     WHERE id = $1::uuid AND is_private = false AND source_url ~ '^https?://' LIMIT 1`;
 
 /** The crawler's stored copy of that address: written only by the trusted OEM crawler, in the
- *  same transaction as the chunks it was indexed from, so it is always the indexed edition. */
-export const STORED_COPY_SQL = `SELECT content, fetched_at FROM oem_source_documents WHERE url_sha256 = $1`;
+ *  same transaction as the chunks it was indexed from, so it is always the indexed edition.
+ *  Metadata only — the bytes are read in slices by `COPY_SLICE_SQL` (#6119 R2 F3). */
+export const STORED_COPY_SQL = `SELECT content_sha256, byte_length, fetched_at FROM oem_source_documents WHERE url_sha256 = $1`;
 
-type StoredRow = { content: Buffer | null; fetched_at?: Date | string | null };
+/** One slice of that copy, pinned to the edition the delivery started with: if the crawler swaps
+ *  in a revision mid-delivery the row no longer matches and the stream fails rather than splice
+ *  two editions. `substring` on bytea is 1-based. */
+export const COPY_SLICE_SQL = `SELECT substring(content FROM $3 FOR $4) AS part FROM oem_source_documents WHERE url_sha256 = $1 AND content_sha256 = $2`;
+
+/** Bytes per slice. A delivery holds at most one slice in memory at a time. */
+export const SLICE_BYTES = 1024 * 1024;
+/** Deliveries one Hub process runs at once; more answer `busy` (the viewer offers the vendor link). */
+export const MAX_DELIVERIES = 4;
+/** A delivery whose reader asks for nothing for this long is ended and its slot freed. */
+export const IDLE_MS = 60_000;
+
+type StoredRow = { content_sha256?: string | null; byte_length?: number | string | null; fetched_at?: Date | string | null };
 
 export type OemSourceResult =
-  | { kind: "ok"; bytes: Buffer; filename: string; readInAt: string }
+  | { kind: "ok"; stream: ReadableStream<Uint8Array>; byteLength: number; filename: string; readInAt: string }
   | { kind: "not_found" }
-  | { kind: "not_stored" };
+  | { kind: "not_stored" }
+  | { kind: "busy" };
 
 type Db = { query: (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }> };
 
-export type SourceDeps = { db: Db };
+export type SourceDeps = { db: Db; sliceBytes?: number; idleMs?: number };
 
 const defaultSourceDeps = (): SourceDeps => ({ db: pool as unknown as Db });
 
+let inFlight = 0;
+/** Deliveries currently holding a slot (tests and logs). */
+export function deliveriesInFlight(): number {
+  return inFlight;
+}
+
 /**
- * The bytes of the public manual behind one shared knowledge_entries row, from the copy the
- * crawler stored. Two short reads; nothing is fetched. `not_stored` (no copy yet, e.g. a manual
- * read in before this change and not re-crawled) sends the viewer to the vendor link.
+ * The public manual behind one shared knowledge_entries row, from the copy the crawler stored.
+ * Two short metadata reads, then a stream that reads one slice per pull (backpressure: a slow
+ * reader means no further reads), so memory per delivery is one slice however large the manual.
+ * At most `MAX_DELIVERIES` run at once; the slot is freed when the stream ends, errors, is
+ * cancelled (client gone) or sits idle for `IDLE_MS`. Nothing is fetched from a vendor.
  */
 export async function oemSourceBytes(entryId: string, deps: SourceDeps = defaultSourceDeps()): Promise<OemSourceResult> {
   if (!isEntryId(entryId)) return { kind: "not_found" };
   const found = await deps.db.query(RESOLVE_SOURCE_SQL, [entryId]);
   const sourceUrl = String(found.rows[0]?.source_url ?? "");
   if (!sourceUrl) return { kind: "not_found" };
-  const row = (await deps.db.query(STORED_COPY_SQL, [sha256Hex(sourceUrl)])).rows[0] as StoredRow | undefined;
-  if (!row?.content) return { kind: "not_stored" };
+  const urlSha = sha256Hex(sourceUrl);
+  const row = (await deps.db.query(STORED_COPY_SQL, [urlSha])).rows[0] as StoredRow | undefined;
+  const byteLength = Number(row?.byte_length ?? 0);
+  const contentSha = String(row?.content_sha256 ?? "");
+  if (!row || !contentSha || !Number.isSafeInteger(byteLength) || byteLength <= 0) return { kind: "not_stored" };
+  if (inFlight >= MAX_DELIVERIES) return { kind: "busy" };
+  inFlight += 1;
+
+  const slice = deps.sliceBytes ?? SLICE_BYTES;
+  const idleMs = deps.idleMs ?? IDLE_MS;
+  let sent = 0;
+  let released = false;
+  let idle: ReturnType<typeof setTimeout> | undefined;
+  const release = () => {
+    if (idle) clearTimeout(idle);
+    if (!released) {
+      released = true;
+      inFlight -= 1;
+    }
+  };
+  const stream = new ReadableStream<Uint8Array>(
+    {
+      start(controller) {
+        idle = setTimeout(() => {
+          release();
+          controller.error(new Error("oem source delivery idle"));
+        }, idleMs);
+      },
+      async pull(controller) {
+        if (idle) clearTimeout(idle);
+        try {
+          const want = Math.min(slice, byteLength - sent);
+          const res = await deps.db.query(COPY_SLICE_SQL, [urlSha, contentSha, sent + 1, want]);
+          const part = res.rows[0]?.part as Buffer | Uint8Array | null | undefined;
+          if (!part || part.length !== want) throw new Error("stored copy changed during delivery");
+          sent += part.length;
+          controller.enqueue(new Uint8Array(part));
+          if (sent >= byteLength) {
+            release();
+            controller.close();
+            return;
+          }
+          idle = setTimeout(() => {
+            release();
+            controller.error(new Error("oem source delivery idle"));
+          }, idleMs);
+        } catch (err) {
+          release();
+          controller.error(err);
+        }
+      },
+      cancel() {
+        release();
+      },
+    },
+    // Pull only when the reader has taken the previous slice.
+    { highWaterMark: 0 },
+  );
   const readIn = row.fetched_at ? new Date(row.fetched_at) : null;
   return {
     kind: "ok",
-    bytes: Buffer.from(row.content),
+    stream,
+    byteLength,
     filename: pdfFilename(sourceUrl),
     readInAt: readIn && Number.isFinite(readIn.getTime()) ? readIn.toISOString() : "",
   };

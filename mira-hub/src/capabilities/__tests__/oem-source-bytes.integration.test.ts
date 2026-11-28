@@ -126,9 +126,12 @@ describe("the Hub serves the stored edition, or says it has none", () => {
   it("a stored copy is served byte for byte, with the time that edition was read in", async () => {
     await wipe();
     await crawlerStores(URL_OK, PDF);
-    const out = await oemSourceBytes(PUBLIC_ENTRY, deps);
+    const out = await oemSourceBytes(PUBLIC_ENTRY, { ...deps, sliceBytes: 5 });
     const stored = (await testPool.query(`SELECT fetched_at FROM oem_source_documents WHERE source_url = $1`, [URL_OK])).rows[0];
-    expect(out).toEqual({ kind: "ok", bytes: PDF, filename: "6119-g120.pdf", readInAt: new Date(stored.fetched_at).toISOString() });
+    expect(out).toMatchObject({ kind: "ok", byteLength: PDF.length, filename: "6119-g120.pdf", readInAt: new Date(stored.fetched_at).toISOString() });
+    if (out.kind !== "ok") throw new Error("not ok");
+    // Read in 5-byte slices through the real substring() query: the bytes reassemble exactly.
+    expect(Buffer.from(await new Response(out.stream).arrayBuffer())).toEqual(PDF);
   });
 
   it("a private row is not found even when a copy exists at its address", async () => {

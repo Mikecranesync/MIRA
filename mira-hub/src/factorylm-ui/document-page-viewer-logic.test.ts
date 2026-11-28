@@ -58,6 +58,10 @@ describe("viewerMode", () => {
   it("lets a top-level uncited desktop viewer open the original directly", () => {
     expect(viewerMode(true, { embedded: false, page: null })).toBe("native");
   });
+  it("#6119 R2 F2: a manufacturer manual never hands off to the native viewer, so its edition line and vendor link stay", () => {
+    expect(viewerMode(true, { embedded: false, page: null, manufacturerManual: true })).toBe("render");
+    expect(viewerMode(true, { embedded: false, page: null, manufacturerManual: false })).toBe("native"); // control: an upload still may
+  });
   it("draws the page for Android Chrome and browsers without a viewer flag", () => {
     expect(viewerMode(false, { embedded: false, page: null })).toBe("render");
     expect(viewerMode(undefined, { embedded: false, page: null })).toBe("render");
@@ -111,6 +115,12 @@ describe("failureMessage and pageCaption say exactly what happened", () => {
     expect(failureMessage(401)).toMatch(/signed out/i);
     expect(failureMessage(404)).toMatch(/no longer/i);
     expect(failureMessage(500)).toMatch(/Open document/);
+  });
+  it("#6119 R2 F1/F3: a switched-off viewer and a busy Hub say so for a manufacturer manual", () => {
+    expect(failureMessage(404, true, "oem_viewer_disabled")).toBe("The manual viewer is off here. Use Open document.");
+    expect(failureMessage(404, true, "not_stored")).toBe("This manual isn't stored here yet. Use Open document.");
+    expect(failureMessage(503, true, "busy")).toBe("This manual is busy right now. Try again in a moment, or use Open document.");
+    expect(failureMessage(404, false, "oem_viewer_disabled")).toMatch(/no longer/i); // control: an upload's 404 is unchanged
   });
   it("names source, page and revision", () => {
     expect(pageCaption("GS10 manual.pdf", 47, 312, FILE)).toBe("GS10 manual.pdf · page 47 of 312 · file 3a0f78a2");

@@ -28,11 +28,16 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     if (result.kind === "not_found") return NextResponse.json({ error: "source not found" }, { status: 404 });
     // No stored copy yet: the viewer offers the vendor's own link instead.
     if (result.kind === "not_stored") return NextResponse.json({ error: "not_stored" }, { status: 404 });
+    // Too many manuals being delivered at once (memory bound, #6119 R2 F3): the viewer offers the vendor link.
+    if (result.kind === "busy") {
+      return NextResponse.json({ error: "busy" }, { status: 503, headers: { "Retry-After": "5" } });
+    }
     const safeFilename = encodeURIComponent(result.filename).replace(/%20/g, " ");
-    return new Response(new Uint8Array(result.bytes), {
+    return new Response(result.stream, {
       status: 200,
       headers: {
         "Content-Type": "application/pdf",
+        "Content-Length": String(result.byteLength),
         "Content-Disposition": `inline; filename="${safeFilename}"`,
         "Cache-Control": "private, max-age=3600",
         "X-Content-Type-Options": "nosniff",
