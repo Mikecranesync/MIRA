@@ -1,6 +1,8 @@
 ---
 name: promo-director
 description: Use this skill when the user asks to create, draft, render, or iterate a promo or product-demo video for MIRA / FactoryLM — landing-page hero, YouTube demo, ProductHunt launch reel, sales-enablement walkthrough, internal feature recap. Codifies the gold-standard director playbook (6-step Hook → Pain → Reveal → Demo → Proof → CTA, with industrial-buyer + direct-response overrides) into a runnable pipeline that emits manifest YAMLs and renders MP4s in parallel via the existing comic-pipeline. Mirrors Tyler Germain's 6-step Claude Code skill pattern, adapted for video. Trigger on phrases like "make a promo video", "render a demo", "draft a homepage hero", "produce a video for X feature", "stitch screenshots into a video", "iterate the demo", "generate a launch reel", "re-render with a real/Orpheus voice", "swap the voiceover", "the demo voice sounds wrong".
+# Manual-only: renders with factorylm/prd secrets and paid voice/model calls (owner rule: ask Mike before spending). Never auto-invoke.
+disable-model-invocation: true
 ---
 
 # promo-director

@@ -1,7 +1,11 @@
 ---
 name: conversation-forensic
 description: Analyze a real MIRA conversation from the live database. Pulls transcript, FSM trajectory, feedback, and photos. Grades quality on 6 dimensions, creates a benchmark YAML entry, and converts the session into an eval fixture. Trigger with "analyze my last conversation", "forensic on that session", "grade the last interaction", "check how MIRA did on that chat", "benchmark the last session", "what went wrong in that conversation".
+# Manual-only: reads production customer conversations over SSH (Codex review #6154 F2). Never auto-invoke.
+disable-model-invocation: true
 ---
+
+> ⚠️ **Production customer data** (Codex review #6154 F2). Read only a session the requesting person owns or names explicitly, and confirm its tenant and user before reading it. Never copy raw customer message text into a repository fixture; redact or synthesize it first. Manual-only.
 
 # Conversation Forensic Skill
 

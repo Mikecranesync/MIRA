@@ -2,6 +2,8 @@
 name: qr-onboarding
 description: >-
   Generates Avery QR label sheets (demo sheet or customer pack), registers assets in NeonDB, and builds customer onboarding packs; each QR opens app.factorylm.com/m/ followed by the asset tag. Use when printing QR labels, onboarding a customer's assets, or bulk-registering asset tags (tools/qr-label-pdf.py, tools/qr-register-assets.py).
+# Manual-only: Modes 3-4 read and write production NeonDB with factorylm/prd secrets (CLAUDE.md hard constraint 4). Never auto-invoke.
+disable-model-invocation: true
 ---
 # qr-onboarding
 
