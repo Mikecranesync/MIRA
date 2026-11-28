@@ -290,6 +290,12 @@ origins:
     confirmed_by: "CU-03a"
     reason: "community forum — unverified user content; ingestible but tenant-scoped, never shared corpus"
     feeders: [reddit._REDDIT_BASE]
+  "www.robins.af.mil":
+    classification: curated
+    visibility: shared
+    confirmed_by: "Mike 2026-11-28 — asked to add TO 36-1-191 for the RFI FA558726R1000 response"
+    reason: "WR-ALC's page of publicly releasable technical orders; the file carries Distribution Statement A (approved for public release, distribution unlimited); US Government work"
+    feeders: [foundational.DIRECT_TARGETS]
   "www.se.com":
     classification: curated
     visibility: shared

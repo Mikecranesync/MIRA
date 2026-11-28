@@ -87,6 +87,13 @@ DIRECT_TARGETS = [
         "manufacturer": "",
         "description": "AFI 24-302 Vehicle Management",
     },
+    {
+        "name": "to_36_1_191",
+        "url": "https://www.robins.af.mil/Portals/59/17%20Nov%202023_TO%2036-1-191_1.pdf",
+        "source_type": "standard",
+        "manufacturer": "",
+        "description": "TO 36-1-191 Technical and Managerial Reference for Motor Vehicle Maintenance (17 Nov 2023)",
+    },
     # ── TIER 5: Technical reference PDFs ────────────────────────────
     {
         "name": "abb_motor_nameplate",
