@@ -354,7 +354,12 @@ services:
       - NOTEBOOK_CLAIM_VERIFIER=${NOTEBOOK_CLAIM_VERIFIER:-off}
       # #6047 redraft step-support rule (r3), record only: writes its verdict and counts to
       # the turn packet and never changes or blocks an answer. ON in staging by
-      # default ("shadow"); any other value turns it off. Production compose forwards "off".
+      # default ("shadow"). To turn it off, set it to "off": an empty value falls back
+      # to "shadow". Production compose forwards "off". It runs in the request before
+      # the answer is sent, only on a turn that had a redraft, bounded by the adapter's
+      # size limits (redraft 3,000 characters, identity 600, question 4,000). Measured
+      # 2026-11-28: about 0.3 ms on a real redraft, 98 ms on the worst constructed
+      # input at the limits.
       - NOTEBOOK_REDRAFT_STEP_SUPPORT=${NOTEBOOK_REDRAFT_STEP_SUPPORT:-shadow}
       # CU-RR1 cross-encoder rerank lane. OFF unless the environment sets
       # NOTEBOOK_RERANK=1. The service is the colocated mira-reranker below
