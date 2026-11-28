@@ -52,8 +52,9 @@ vi.mock("@/lib/visual-evidence-context", async (importOriginal) => ({
 }));
 
 import { POST, replayedErrorStatus } from "@/app/api/equipment-notebooks/[id]/chat/route";
-import { turnsFromPersisted, type HubNotebookMeta } from "@/factorylm-ui/to-interaction";
-import { persistedTurns, type PersistedTurn } from "@/components/equipment/notebook-chat-utils";
+import { partsFromStream, turnsFromPersisted, type HubNotebookMeta } from "@/factorylm-ui/to-interaction";
+import { persistedTurns, readNotebookStream, type PersistedTurn } from "@/components/equipment/notebook-chat-utils";
+import { OUTPUT_HYGIENE_STATUS_MESSAGE } from "@/capabilities/answer-hygiene";
 const HYDRATE_META: HubNotebookMeta = { notebookId: NB, threadId: `notebook-${NB}:thread-t-1`, title: "Synthetic notebook", tenantId: TENANT, asset: null, identityConfirmed: false, capturedAt: "2026-11-27T04:00:00Z" };
 
 const chunk = (docId: string, page: number, content: string, extra: Record<string, unknown> = {}) => ({
@@ -234,6 +235,25 @@ describe("a failing draft is never released, and the failure is reported honestl
     // … and the classic notebook view use the same predicate.
     expect(persistedTurns([row])[1].stopped).toBeUndefined();
     expect(r.raw).not.toContain("ошибка");
+  });
+  // #6030 F8 wording: live and reload show the same failed-turn reason, the server's hygiene status copy,
+  // never the generic "could not be completed" (coordinator-approved adapter edit, to-interaction.ts).
+  it("#6030 F8: the rejected turn shows the hygiene status wording live and after reload", async () => {
+    ragMock.retrieveNodeChunks.mockResolvedValue([one] as never);
+    stubProvider(BAD);
+    const r = await run("What does F081 mean?");
+    const live = partsFromStream(await readNotebookStream(new Response(r.raw).body!.getReader(), () => undefined), { turnId: "live-hygiene" });
+    const row = { ...(turn() as unknown as PersistedTurn), id: "saved-hygiene", createdAt: "2026-11-27T04:00:00Z" };
+    const [, reloaded] = turnsFromPersisted(row, HYDRATE_META);
+    for (const parts of [live, reloaded.parts]) {
+      const errors = parts.filter((p) => p.type === "error");
+      expect(errors).toEqual([{ type: "error", error: { code: "provider_failure", message: OUTPUT_HYGIENE_STATUS_MESSAGE, retryable: false } }]);
+    }
+  });
+  it("#6030 F8 wording control: a provider failure with no hygiene marker keeps the generic copy", () => {
+    const row = { id: "plain-fail", question: "What does F081 mean?", answerStatus: "error", answerText: null, evidence: [], basis: null, createdAt: "2026-11-27T04:00:00Z" } as unknown as PersistedTurn;
+    const errors = turnsFromPersisted(row, HYDRATE_META)[1].parts.filter((p) => p.type === "error");
+    expect(errors).toEqual([{ type: "error", error: { code: "provider_failure", message: "The answer could not be completed.", retryable: false } }]);
   });
   it("#6030 F8 control: a genuine Stop with streamed text still reloads as stopped", () => {
     const row = { id: "real-stop", question: "What does F081 mean?", answerStatus: "error", answerText: "F081 means ", evidence: [], basis: null, createdAt: "2026-11-27T04:00:00Z" } as unknown as PersistedTurn;
