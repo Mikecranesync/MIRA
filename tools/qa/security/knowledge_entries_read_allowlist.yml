@@ -1080,8 +1080,8 @@ approved:
   # query itself is unchanged, re-read 2026-11-28.
   "mira-crawler/ingest/store.py:50":
     approved_classification: TENANT-ONLY
-    query_sha256: "371f2a081d5cc283c8bedac6aafbfba664c0346d9161fc7d429356a9eec006cd"
-    reason: "chunk_exists dedup guard — counts the tenant's OWN rows for the same source_url+chunk_index; cross-tenant matches would wrongly skip inserts, so TENANT-ONLY is the point (pure-tenant carve-out). Re-keyed in CU-03: the hash context window extends into insert_chunk's signature, which gained the required is_private param; re-keyed again in #6119 R3 for the optional edition_sha256/page_provenance fields (query unchanged, re-read 2026-11-28)."
+    query_sha256: "d1f3a22b473a97be3add9a77c392055e320de5fe96715f72331979a085378f71"
+    reason: "chunk_exists dedup guard — counts the tenant's OWN rows for the same source_url+chunk_index; cross-tenant matches would wrongly skip inserts, so TENANT-ONLY is the point (pure-tenant carve-out). Re-keyed in CU-03: the hash context window extends into insert_chunk's signature, which gained the required is_private param; re-keyed again in #6119 R3 for the optional edition_sha256/page_provenance fields, and again in #6119 A2 when the edition swap below became store_new_source_edition (query unchanged, re-read 2026-11-28)."
     query_snippet: |
       SELECT COUNT(*) FROM knowledge_entries
                           WHERE tenant_id = :tid
@@ -1619,28 +1619,24 @@ approved:
     approved_classification: TENANT-ONLY
     query_sha256: "fc45869274388bf33284d85cb692e5f19a8589def76754f9122f9379131c0dbf"
     reason: "#5503 / PR #5510 fail-closed gate: INSERT ... SELECT copies one real stored row of this upload as the probe passage, replacing only its text and model-scope fields. Target is the connection-local TEMP knowledge_entries table created in beforeAll for a fixed synthetic TENANT, under BEGIN and final ROLLBACK (ON COMMIT DROP); requires a confirmed disposable PostgreSQL. Deliberately a private-upload test, not a shared OEM surface; no production pool or corpus data."
-  "mira-crawler/ingest/store.py:361":
+  "mira-crawler/ingest/store.py:382":
     approved_classification: TENANT-ONLY
-    query_sha256: "cd46fa3e759eaf81d366478b68583a1dad53bb9dffe3ececb6c57d215f095381"
-    reason: "#6119 edition swap write, not a read surface: replace_source_edition deletes the trusted OEM crawler's OWN chunks for exactly one source_url in the OEM tenant (config.oem_tenant_id), inside the same transaction that inserts the new edition and its stored copy. Scoping to the writing tenant is the point: it must never delete another tenant's rows for the same address (a garage-tenant or customer copy keeps its rows)."
+    query_sha256: "5bab674e479e4ddc26018cf38a4a080d5d308ac0fe75592e465241bf5edb0a09"
+    reason: "#6119 A2 store_new_source_edition held-check, not a read surface: an existence probe (SELECT 1, no content) for the trusted OEM crawler's OWN rows at exactly one source_url, under a transaction advisory lock, so a manual the OEM tenant already holds is never re-indexed or swapped. Scoping to the writing tenant (config.oem_tenant_id) is the point: another tenant's copy of the same address must neither block the OEM write nor be touched."
     query_snippet: |
-      DELETE FROM knowledge_entries WHERE tenant_id = :tid AND source_url = :url
-  # Re-hashed by #6119 R3: the 100-line context window now reaches the appended
-  # fingerprint test; this query is unchanged, re-read 2026-11-28.
-  "mira-crawler/tests/test_oem_edition_swap_integration.py:140":
+      SELECT 1 FROM knowledge_entries WHERE tenant_id = :tid AND source_url = :url LIMIT 1
+  "mira-crawler/tests/test_oem_edition_swap_integration.py:124":
     approved_classification: TENANT-ONLY
-    query_sha256: "426f15081737038ddb982f32f6166217d0ce35180b20ed6a35c2cc5f836c9b0c"
-    reason: "Test assertion on a throwaway schema in a disposable loopback database: reads the OEM tenant's rows for one address to prove the edition swap replaced them. Not a product read surface."
+    query_sha256: "82cbd3609f671e96efeb85948bad481ab517251ff820acb4f13b27598da805c6"
+    reason: "Test assertion on a throwaway schema in a disposable loopback database (#6119 A2): reads one tenant's row ids and text for one address to prove a held manual keeps the same rows and ids after a refused revision. Not a product read surface."
+    query_snippet: |
+      SELECT id::text, content FROM knowledge_entries WHERE tenant_id=:t AND source_url=:u ORDER BY content
+  "mira-crawler/tests/test_oem_edition_swap_integration.py:168":
+    approved_classification: TENANT-ONLY
+    query_sha256: "0cfde54cc9ae7731ae2f11c0dec9af4b799677ab7178d622ea14f9730245c0a0"
+    reason: "Test assertion on a throwaway schema in a disposable loopback database (#6119 A2): reads the OEM tenant's rows for one address to prove a new manual is stored as verified and public while another tenant holds the same address. Not a product read surface."
     query_snippet: |
       SELECT content, verified, is_private FROM knowledge_entries WHERE tenant_id=:t AND source_url=:u ORDER BY content
-  # Re-hashed by #6119 R3: the 100-line context window now reaches the appended
-  # fingerprint test; this query is unchanged, re-read 2026-11-28.
-  "mira-crawler/tests/test_oem_edition_swap_integration.py:199":
-    approved_classification: TENANT-ONLY
-    query_sha256: "d53bb61cc0239e78646a3caf8edc42223691701bce836d16e7f283f816ccbc73"
-    reason: "Test assertion on a throwaway schema in a disposable loopback database: counts the OEM tenant's rows for one address to prove a failed swap kept the old edition. Not a product read surface."
-    query_snippet: |
-      SELECT 1 FROM knowledge_entries WHERE tenant_id=:t AND source_url=:u
   "mira-crawler/tests/test_oem_edition_swap_integration.py:270":
     approved_classification: TENANT-ONLY
     query_sha256: "ae5e170a2da0a42ba7e83d3d1daf1513ff67e379d88e68dc5c2c0484496d8909"

@@ -7,9 +7,10 @@ each fresh download, and its ``etag`` / ``last_modified`` let the nightly crawl 
 vendor first (a conditional GET) so an unchanged manual is not downloaded at all. The
 crawler's local SQLite dedup file is only a shortcut; losing it cannot cause a re-read.
 
-A copy is written only inside ``store.replace_source_edition`` (with the chunks, one
-transaction) or, for a manual indexed before this table existed, by ``backfill_copy``
-when the dedup store proves these exact bytes were the ones indexed for that URL.
+A copy is written only inside ``store.store_new_source_edition`` (with the chunks of a
+manual not yet held, one transaction) or by ``backfill_copy`` when every chunk already
+held for that URL records that it was read from these exact bytes. A vendor revision of a
+held manual is never swapped in: the old edition and its copy stay (#6119 A2).
 """
 
 from __future__ import annotations
@@ -66,7 +67,7 @@ def stored_copy(url: str) -> dict | None:
 
 
 def copy_writer(url: str, data: bytes, etag: str | None, last_modified: str | None):
-    """A ``write_copy(conn)`` for ``store.replace_source_edition``: upserts the copy on the
+    """A ``write_copy(conn)`` for ``store.store_new_source_edition``: upserts the copy on the
     caller's connection, inside its transaction."""
     from sqlalchemy import text
 

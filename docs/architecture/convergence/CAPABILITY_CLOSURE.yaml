@@ -1354,9 +1354,13 @@ capabilities:
       in docs/env-vars.md yet: tools/check_env_drift.py requires every
       documented var to be forwarded by a staging or production compose file,
       and forwarding it is a deploy change that comes with the migration 119
-      staging approval. The crawler side (stored copy, conditional GET, edition
-      swap, backfill) is locked by mira-crawler/tests/test_oem_source_copy.py in
-      the ci.yml crawler write-path step. The real-Postgres suites
+      staging approval. The crawler side (stored copy, conditional GET,
+      backfill, and the A2 rule that a manual already held is never swapped: a
+      vendor revision, or a manual indexed before chunks recorded their file, is
+      kept as it is and counted in the crawl's revisions_pending) is locked by
+      mira-crawler/tests/test_oem_source_copy.py in the ci.yml crawler
+      write-path step. Consequence of A2: manuals indexed before this change
+      keep the vendor link until a human-approved re-read, which is not built. The real-Postgres suites
       (mira-hub oem-source-bytes.integration.test.ts and mira-crawler
       test_oem_edition_swap_integration.py) need a disposable database and are
       not run by any CI job; they were run locally.

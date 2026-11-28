@@ -1,10 +1,11 @@
-"""#6119: a manual's edition swap is all-or-nothing, against a real, disposable Postgres.
+"""#6119 A2: a new manual and its copy are stored all-or-nothing, and a held manual is never
+swapped, against a real, disposable Postgres.
 
-`store.replace_source_edition` deletes the old chunks, inserts the new ones and writes
-the matching copy (Hub migration 119, applied from mira-hub/db/pending-migrations/) in
-one transaction. Proves: a revision replaces every old chunk (store_chunks would have
-kept them); a failure while writing the copy leaves the old chunks AND the old copy
-untouched; other addresses and other tenants are never touched.
+`store.store_new_source_edition` inserts the chunks and writes the matching copy (Hub
+migration 119, applied from mira-hub/db/pending-migrations/) in one transaction, and only
+when the tenant holds nothing at that address. Proves: a held manual is left exactly as it
+was (rows, ids, copy); a failure while writing leaves nothing behind; another tenant's rows
+neither block nor are touched; two crawls of one manual cannot both write.
 
 Runs in its own throwaway schema with a minimal knowledge_entries (pgvector is not
 needed to prove the transaction: `vector` is a text domain here). Skipped unless:
@@ -97,7 +98,7 @@ def _chunks(src: str, texts: list[str]):
 
 def _seed_edition_one(store, source_documents):
     w = source_documents.copy_writer(SRC, b"%PDF one", '"e1"', None)
-    store.replace_source_edition(
+    store.store_new_source_edition(
         _chunks(SRC, ["one-a", "one-b", "one-c"]), OEM, SRC, w, verified=True, is_private=False
     )
     store.insert_chunk(
@@ -118,91 +119,128 @@ def _seed_edition_one(store, source_documents):
     )
 
 
-def test_a_revision_replaces_every_old_chunk_and_the_copy(db) -> None:
-    store, source_documents, q = db
-    _seed_edition_one(store, source_documents)
-    assert sorted(
-        r[0]
-        for r in q(
-            "SELECT content FROM knowledge_entries WHERE tenant_id=:t AND source_url=:u",
-            t=OEM,
-            u=SRC,
-        )
-    ) == ["one-a", "one-b", "one-c"]
-
-    w = source_documents.copy_writer(SRC, b"%PDF two", '"e2"', "Wed, 02 Oct 2026 00:00:00 GMT")
-    n = store.replace_source_edition(
-        _chunks(SRC, ["two-a", "two-b"]), OEM, SRC, w, verified=True, is_private=False
+def _held(q, tenant=OEM, src=SRC):
+    return q(
+        "SELECT id::text, content FROM knowledge_entries WHERE tenant_id=:t AND source_url=:u "
+        "ORDER BY content",
+        t=tenant,
+        u=src,
     )
 
+
+def _copy(q, src=SRC):
+    return q("SELECT content, etag FROM oem_source_documents WHERE source_url=:u", u=src)
+
+
+def test_a2_a_held_manual_is_never_swapped(db) -> None:
+    store, source_documents, q = db
+    _seed_edition_one(store, source_documents)
+    before_rows, before_copy = _held(q), _copy(q)
+    assert [r[1] for r in before_rows] == ["one-a", "one-b", "one-c"]
+
+    w = source_documents.copy_writer(SRC, b"%PDF two", '"e2"', None)
+    with pytest.raises(store.EditionAlreadyIndexed):
+        store.store_new_source_edition(
+            _chunks(SRC, ["two-a", "two-b"]), OEM, SRC, w, verified=True, is_private=False
+        )
+
+    assert _held(q) == before_rows, "same rows, same ids: every old citation still resolves"
+    assert [(bytes(c), e) for c, e in _copy(q)] == [(bytes(c), e) for c, e in before_copy]
+    assert bytes(_copy(q)[0][0]) == b"%PDF one"
+
+
+def test_a2_another_tenants_rows_neither_block_nor_change(db) -> None:
+    store, source_documents, q = db
+    store.insert_chunk(
+        tenant_id=OTHER_TENANT,
+        content="garage copy",
+        embedding=[0.1],
+        source_url=SRC,
+        chunk_index=0,
+        is_private=False,
+    )
+    w = source_documents.copy_writer(SRC, b"%PDF one", None, None)
+    n = store.store_new_source_edition(
+        _chunks(SRC, ["one-a", "one-b"]), OEM, SRC, w, verified=True, is_private=False
+    )
     assert n == 2
     rows = q(
         "SELECT content, verified, is_private FROM knowledge_entries WHERE tenant_id=:t AND source_url=:u ORDER BY content",
         t=OEM,
         u=SRC,
     )
-    assert [tuple(r) for r in rows] == [("two-a", True, False), ("two-b", True, False)]
-    copy = q(
-        "SELECT content, content_sha256, etag, last_modified FROM oem_source_documents WHERE source_url=:u",
-        u=SRC,
-    )
-    assert bytes(copy[0][0]) == b"%PDF two" and copy[0][1] == source_documents.content_sha256(
-        b"%PDF two"
-    )
-    assert (copy[0][2], copy[0][3]) == ('"e2"', "Wed, 02 Oct 2026 00:00:00 GMT")
-    # Other addresses and other tenants are untouched.
-    assert (
-        q("SELECT content FROM knowledge_entries WHERE source_url=:u", u=OTHER_SRC)[0][0]
-        == "other manual"
-    )
-    assert (
-        q("SELECT content FROM knowledge_entries WHERE tenant_id=:t", t=OTHER_TENANT)[0][0]
-        == "garage copy"
-    )
+    assert [tuple(r) for r in rows] == [("one-a", True, False), ("one-b", True, False)]
+    assert bytes(_copy(q)[0][0]) == b"%PDF one"
+    assert [r[1] for r in _held(q, OTHER_TENANT)] == ["garage copy"]
 
 
-def test_a_failed_copy_write_keeps_the_old_edition_whole(db) -> None:
+def test_a_failed_copy_write_leaves_nothing_behind(db) -> None:
     store, source_documents, q = db
-    _seed_edition_one(store, source_documents)
 
     def broken(conn):
         raise RuntimeError("copy write failed")
 
     with pytest.raises(RuntimeError):
-        store.replace_source_edition(
-            _chunks(SRC, ["two-a"]), OEM, SRC, broken, verified=True, is_private=False
+        store.store_new_source_edition(
+            _chunks(SRC, ["one-a"]), OEM, SRC, broken, verified=True, is_private=False
         )
-
-    contents = sorted(
-        r[0]
-        for r in q(
-            "SELECT content FROM knowledge_entries WHERE tenant_id=:t AND source_url=:u",
-            t=OEM,
-            u=SRC,
-        )
-    )
-    assert contents == ["one-a", "one-b", "one-c"]
-    assert (
-        bytes(q("SELECT content FROM oem_source_documents WHERE source_url=:u", u=SRC)[0][0])
-        == b"%PDF one"
-    )
+    assert _held(q) == [] and _copy(q) == []
 
 
-def test_a_failed_chunk_insert_keeps_the_old_edition_whole(db) -> None:
+def test_a_failed_chunk_insert_leaves_nothing_behind(db) -> None:
     store, source_documents, q = db
-    _seed_edition_one(store, source_documents)
-    bad = [({"text": None, "source_url": SRC, "chunk_index": 0}, [0.1])]  # content NOT NULL
-    w = source_documents.copy_writer(SRC, b"%PDF two", None, None)
+    good_then_bad = [
+        ({"text": "one-a", "source_url": SRC, "chunk_index": 0}, [0.1]),
+        ({"text": None, "source_url": SRC, "chunk_index": 1}, [0.1]),  # content NOT NULL
+    ]
+    w = source_documents.copy_writer(SRC, b"%PDF one", None, None)
     with pytest.raises(Exception):
-        store.replace_source_edition(bad, OEM, SRC, w, verified=True, is_private=False)
-    assert (
-        len(q("SELECT 1 FROM knowledge_entries WHERE tenant_id=:t AND source_url=:u", t=OEM, u=SRC))
-        == 3
+        store.store_new_source_edition(good_then_bad, OEM, SRC, w, verified=True, is_private=False)
+    assert _held(q) == [] and _copy(q) == []
+
+
+def test_r3_f10_two_crawls_of_one_manual_cannot_both_write(db) -> None:
+    """A crawl that holds the address lock and commits first wins; the second waits, then refuses."""
+    import threading
+
+    from sqlalchemy import text
+
+    store, source_documents, q = db
+    first = store._engine().connect()
+    tx = first.begin()
+    first.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 6119))"), {"k": f"{OEM}|{SRC}"}
     )
-    assert (
-        bytes(q("SELECT content FROM oem_source_documents WHERE source_url=:u", u=SRC)[0][0])
-        == b"%PDF one"
+    store.insert_chunk(
+        tenant_id=OEM,
+        content="first crawl",
+        embedding=[0.1],
+        source_url=SRC,
+        chunk_index=0,
+        is_private=False,
+        conn=first,
     )
+    outcome: dict = {}
+
+    def second() -> None:
+        try:
+            w = source_documents.copy_writer(SRC, b"%PDF two", None, None)
+            outcome["n"] = store.store_new_source_edition(
+                _chunks(SRC, ["second crawl"]), OEM, SRC, w, verified=True, is_private=False
+            )
+        except Exception as e:  # noqa: BLE001 -- the assertion below names the expected type
+            outcome["err"] = e
+
+    t = threading.Thread(target=second)
+    t.start()
+    t.join(1.5)
+    assert t.is_alive(), "the second crawl must wait for the first one's lock"
+    tx.commit()
+    first.close()
+    t.join(10)
+    assert isinstance(outcome.get("err"), store.EditionAlreadyIndexed), outcome
+    assert [r[1] for r in _held(q)] == ["first crawl"]
+    assert _copy(q) == []
 
 
 def test_copy_lookup_and_touch_round_trip(db) -> None:
@@ -263,7 +301,7 @@ def test_r3_chunks_record_their_file_and_indexed_editions_reads_it_back(db) -> N
         ),
     ]
     w = source_documents.copy_writer(SRC, b"%PDF fp", None, None)
-    store.replace_source_edition(chunks, OEM, SRC, w, verified=True, is_private=False)
+    store.store_new_source_edition(chunks, OEM, SRC, w, verified=True, is_private=False)
     assert store.indexed_editions(SRC, OEM) == {sha}
     meta = q(
         "SELECT metadata->>'content_sha256', metadata->>'page_provenance', source_page "

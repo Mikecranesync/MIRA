@@ -73,8 +73,8 @@ def captured(monkeypatch) -> dict:
 
     monkeypatch.setattr(base_crawler, "store_chunks", _fake_store)
 
-    # #6119: a curated OEM PDF goes through the edition swap (chunks + copy, one
-    # transaction) instead of store_chunks; capture the same fields from it.
+    # #6119: a curated OEM PDF goes through store_new_source_edition (chunks + copy,
+    # one transaction) instead of store_chunks; capture the same fields from it.
     def _fake_replace(
         valid,
         tenant_id,
@@ -97,7 +97,7 @@ def captured(monkeypatch) -> dict:
         )
         return len(valid)
 
-    monkeypatch.setattr(base_crawler, "replace_source_edition", _fake_replace)
+    monkeypatch.setattr(base_crawler, "store_new_source_edition", _fake_replace)
     monkeypatch.setattr(base_crawler.source_documents, "stored_copy", lambda url: None)
     monkeypatch.setattr(base_crawler, "indexed_editions", lambda url, tenant_id: set())
     return box

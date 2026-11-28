@@ -89,7 +89,7 @@ def insert_chunk(
 
     conn: run inside the caller's transaction (no commit). A failure then raises
     instead of returning "", so the caller's transaction rolls back whole
-    (#6119 replace_source_edition).
+    (#6119 store_new_source_edition).
 
     is_private is REQUIRED (CU-03, finding I-1): the caller must make an
     explicit visibility decision. Shared OEM/public-crawl content passes
@@ -342,7 +342,11 @@ class _BatchGraph:
             )
 
 
-def replace_source_edition(
+class EditionAlreadyIndexed(Exception):
+    """This tenant already holds chunks for the address: a new edition is never swapped in (#6119 A2)."""
+
+
+def store_new_source_edition(
     chunks_with_embeddings: list[tuple[dict, list[float]]],
     tenant_id: str,
     source_url: str,
@@ -353,29 +357,37 @@ def replace_source_edition(
     *,
     is_private: bool,
 ) -> int:
-    """Swap one source document's indexed edition in ONE transaction (#6119).
+    """Index a manual this tenant does not hold yet, with its stored copy, in ONE transaction.
 
-    Deletes every chunk this tenant holds for ``source_url``, inserts the new
-    edition's chunks, and calls ``write_copy(conn)`` to store the matching PDF
-    copy — all or nothing. A failure anywhere rolls back and leaves the previous
-    edition (chunks and copy) exactly as it was. ``store_chunks`` cannot do this:
-    it skips every chunk index that already exists, so a revised manual at the
-    same URL kept its old text forever.
+    Inserts the chunks and calls ``write_copy(conn)`` for the matching PDF copy, all or
+    nothing. Nothing is ever deleted (#6119 A2): if the tenant already holds any chunk for
+    ``source_url`` -- an older edition, a legacy row, or a concurrent crawl that won the
+    race -- it raises ``EditionAlreadyIndexed`` and writes nothing, so cited rows keep their
+    ids and the kg evidence that points at them. A transaction-scoped advisory lock on the
+    (tenant, address) pair serialises two crawls of the same manual (R3 F10).
 
-    The graph densification runs after the commit, best-effort, as in
-    ``store_chunks``. Returns the number of chunks inserted; raises on failure.
+    The graph densification runs after the commit, best-effort, as in ``store_chunks``.
+    Returns the number of chunks inserted; raises on failure.
     """
     from sqlalchemy import text
 
     inserted: list[tuple[str, dict]] = []
     with _engine().begin() as conn:
         conn.execute(
-            text("DELETE FROM knowledge_entries WHERE tenant_id = :tid AND source_url = :url"),
-            {"tid": tenant_id, "url": source_url},
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 6119))"),
+            {"k": f"{tenant_id}|{source_url}"},
         )
+        held = conn.execute(
+            text(
+                "SELECT 1 FROM knowledge_entries WHERE tenant_id = :tid AND source_url = :url LIMIT 1"
+            ),
+            {"tid": tenant_id, "url": source_url},
+        ).first()
+        if held:
+            raise EditionAlreadyIndexed(source_url)
         for chunk, embedding in chunks_with_embeddings:
             if chunk.get("source_url", "") != source_url:
-                raise ValueError("replace_source_edition: chunk from another source_url")
+                raise ValueError("store_new_source_edition: chunk from another source_url")
             entry_id = insert_chunk(
                 **_chunk_fields(chunk, embedding, tenant_id, manufacturer, model_number, None),
                 verified=verified,
@@ -385,15 +397,13 @@ def replace_source_edition(
             if entry_id:
                 inserted.append((entry_id, chunk))
         if not inserted:
-            raise ValueError(
-                "replace_source_edition: no chunk was accepted; keeping the old edition"
-            )
+            raise ValueError("store_new_source_edition: no chunk was accepted; nothing stored")
         write_copy(conn)
 
     graph = _BatchGraph(chunks_with_embeddings, tenant_id, manufacturer, model_number)
     for entry_id, chunk in inserted:
         graph.densify(entry_id, chunk)
-    logger.info("Replaced edition of %s: %d chunks", source_url[:100], len(inserted))
+    logger.info("Indexed new edition of %s: %d chunks", source_url[:100], len(inserted))
     return len(inserted)
 
 

@@ -18,7 +18,12 @@ from ingest.chunker import chunk_blocks
 from ingest.converter import extract_from_docling, extract_from_html, extract_from_pdf
 from ingest.dedup import DedupStore
 from ingest.embedder import embed_batch
-from ingest.store import indexed_editions, replace_source_edition, store_chunks
+from ingest.store import (
+    EditionAlreadyIndexed,
+    indexed_editions,
+    store_chunks,
+    store_new_source_edition,
+)
 
 from config import CrawlerConfig
 
@@ -46,6 +51,8 @@ class BaseCrawler:
         self._client: httpx.Client | None = None
         #: Vendor validators (etag, last_modified) from the last OEM fetch, by URL.
         self._validators: dict[str, tuple[str | None, str | None]] = {}
+        # Held manuals whose vendor file changed this run: kept as they are, reported (#6119 A2).
+        self.revisions_pending: list[str] = []
 
     def _get_client(self) -> httpx.Client:
         """Lazy HTTP client with our user agent."""
@@ -163,7 +170,8 @@ class BaseCrawler:
                 source_documents.touch_checked(url, etag, last_modified)
                 return 0
             sha = source_documents.content_sha256(data)
-            if not prior and indexed_editions(url, self.config.oem_tenant_id) == {sha}:
+            editions = indexed_editions(url, self.config.oem_tenant_id)
+            if not prior and editions == {sha}:
                 # Chunks are here and every one records that it was read from these exact
                 # bytes, but the copy is missing: store it, no re-read. Only the rows'
                 # own fingerprint counts as proof (R3 F11) -- a local dedup record can say
@@ -171,11 +179,20 @@ class BaseCrawler:
                 source_documents.backfill_copy(url, data, etag, last_modified)
                 logger.info("Stored copy of already-indexed %s", url)
                 return 0
+            if editions:
+                # Held already, from other bytes (a vendor revision, or rows from before
+                # fingerprints): keep the indexed edition and its copy exactly as they are,
+                # so every existing citation still opens the file it quotes (#6119 A2).
+                # Nothing is re-read or swapped; the validators are not advanced, so the
+                # revision is reported again on every crawl until a human acts on it.
+                self.revisions_pending.append(url)
+                logger.warning("OEM revision pending, edition kept: %s", url)
+                return 0
             if not prior and self.dedup.is_already_indexed(data):
                 # Same bytes already indexed under another address: keep the old skip.
                 logger.info("Already indexed (content dedup): %s", url)
                 return 0
-            # New manual, or a vendor revision: index it, then swap below.
+            # A manual this tenant does not hold yet: index it with its copy below.
 
         # Content-level dedup
         elif self.dedup.is_already_indexed(data):
@@ -236,10 +253,10 @@ class BaseCrawler:
             logger.warning("All embeddings failed for %s", url)
             return 0
         if copy and len(valid) != len(embedded):
-            # A revision replaces the old edition whole; a partly embedded one would drop
-            # sections. Keep the old edition and its copy, and try again on the next crawl.
+            # A copy is stored only with its whole edition; a partly embedded one would
+            # drop sections. Store nothing, and try again on the next crawl.
             logger.warning(
-                "Embeddings failed for %d of %d chunks from %s; edition not replaced",
+                "Embeddings failed for %d of %d chunks from %s; edition not stored",
                 len(embedded) - len(valid),
                 len(embedded),
                 url,
@@ -250,17 +267,23 @@ class BaseCrawler:
         # content is citable with MIRA_ENFORCE_APPROVED_RETRIEVAL on; every other
         # crawler keeps its prior tenant and stays unverified.
         if copy:
-            # One transaction: old chunks out, new chunks and the matching copy in.
-            stored = replace_source_edition(
-                valid,
-                tenant_id=self.config.oem_tenant_id,
-                source_url=url,
-                write_copy=source_documents.copy_writer(url, data, etag, last_modified),
-                manufacturer=manufacturer,
-                model_number=model_number,
-                verified=True,
-                is_private=False,
-            )
+            # One transaction: the new manual's chunks and the matching copy, or nothing.
+            try:
+                stored = store_new_source_edition(
+                    valid,
+                    tenant_id=self.config.oem_tenant_id,
+                    source_url=url,
+                    write_copy=source_documents.copy_writer(url, data, etag, last_modified),
+                    manufacturer=manufacturer,
+                    model_number=model_number,
+                    verified=True,
+                    is_private=False,
+                )
+            except EditionAlreadyIndexed:
+                # Another crawl indexed this manual between the check above and the lock.
+                self.revisions_pending.append(url)
+                logger.warning("OEM manual indexed concurrently, edition kept: %s", url)
+                return 0
             self.dedup.mark_indexed(
                 data,
                 source_url=url,
@@ -299,7 +322,7 @@ class BaseCrawler:
     def crawl(self, dry_run: bool = False) -> dict:
         """Run the full crawl: discover → fetch → process.
 
-        Returns {total_urls, fetched, skipped, stored_chunks, errors}.
+        Returns {total_urls, fetched, skipped, stored_chunks, errors, revisions_pending}.
         """
         urls = self.discover_urls()
         logger.info("Discovered %d URLs to crawl", len(urls))
@@ -310,6 +333,7 @@ class BaseCrawler:
             "skipped": 0,
             "stored_chunks": 0,
             "errors": 0,
+            "revisions_pending": 0,
         }
 
         if dry_run:
@@ -336,12 +360,14 @@ class BaseCrawler:
                 logger.error("Error crawling %s: %s", url, e)
                 stats["errors"] += 1
 
+        stats["revisions_pending"] = len(self.revisions_pending)
         logger.info(
-            "Crawl complete: %d fetched, %d skipped, %d chunks, %d errors",
+            "Crawl complete: %d fetched, %d skipped, %d chunks, %d errors, %d revisions pending",
             stats["fetched"],
             stats["skipped"],
             stats["stored_chunks"],
             stats["errors"],
+            stats["revisions_pending"],
         )
         return stats
 

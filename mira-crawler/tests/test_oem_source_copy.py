@@ -1,7 +1,8 @@
 """#6119: a curated OEM manual keeps its PDF copy, bound to the indexed edition.
 
 The stored copy (Hub migration 119) decides "changed or not"; the vendor is asked
-with a conditional GET; a revision swaps chunks and copy together. No network, no
+with a conditional GET; a new manual is stored with its copy in one step, and a manual
+already held is never swapped (A2): a revision is kept as it is and reported. No network, no
 DB, no Ollama: the store, the copy table and the pipeline are stubbed.
 """
 
@@ -78,7 +79,7 @@ def world(monkeypatch):
         "stored": None,
         "touched": [],
         "backfilled": [],
-        "replaced": [],
+        "new_editions": [],
         "store_chunks": 0,
         "embedded": 0,
         "editions": {},
@@ -122,7 +123,7 @@ def world(monkeypatch):
 
     monkeypatch.setattr(base_crawler, "store_chunks", _store_chunks)
 
-    def _replace(
+    def _store_new(
         valid,
         tenant_id,
         source_url,
@@ -133,7 +134,7 @@ def world(monkeypatch):
         *,
         is_private,
     ):
-        w["replaced"].append(
+        w["new_editions"].append(
             {
                 "chunks": [c for c, _ in valid],
                 "tenant": tenant_id,
@@ -145,7 +146,7 @@ def world(monkeypatch):
         )
         return len(valid)
 
-    monkeypatch.setattr(base_crawler, "replace_source_edition", _replace)
+    monkeypatch.setattr(base_crawler, "store_new_source_edition", _store_new)
     return w
 
 
@@ -177,7 +178,7 @@ def test_unchanged_304_downloads_nothing_and_indexes_nothing(tmp_path, world) ->
         "If-Modified-Since": "Tue, 01 Oct 2026 00:00:00 GMT",
     }
     assert world["touched"] == [(URL, None, None)]
-    assert world["embedded"] == 0 and world["replaced"] == []
+    assert world["embedded"] == 0 and world["new_editions"] == []
 
 
 def test_a_manual_with_no_stored_copy_sends_no_conditional_headers(tmp_path, world) -> None:
@@ -208,7 +209,7 @@ def test_a_failed_copy_lookup_is_a_crawl_error_not_a_quiet_skip(
     c.discover_urls = lambda: [ENTRY]
     stats = c.crawl()
     assert stats["errors"] == 1 and stats["skipped"] == 0
-    assert c._client.calls == [] and world["store_chunks"] == 0 and world["replaced"] == []
+    assert c._client.calls == [] and world["store_chunks"] == 0 and world["new_editions"] == []
 
 
 def test_copy_path_off_is_the_pre_6119_path_even_without_the_table(
@@ -229,7 +230,7 @@ def test_copy_path_off_is_the_pre_6119_path_even_without_the_table(
     c.discover_urls = lambda: [ENTRY]
     stats = c.crawl()
     assert stats["errors"] == 0 and stats["fetched"] == 1
-    assert world["store_chunks"] == 1 and world["replaced"] == []
+    assert world["store_chunks"] == 1 and world["new_editions"] == []
     assert c._client.calls[0]["headers"] == {}  # the plain fetch, no conditional GET
 
 
@@ -248,7 +249,7 @@ def test_same_bytes_as_the_stored_edition_index_nothing(tmp_path, world) -> None
     c = _crawler(tmp_path)
     c._validators[URL] = ('"e1"', None)
     assert c.process(URL, OLD, ENTRY) == 0
-    assert world["embedded"] == 0 and world["replaced"] == []
+    assert world["embedded"] == 0 and world["new_editions"] == []
     assert world["touched"] == [(URL, '"e1"', None)]
 
 
@@ -261,18 +262,14 @@ def test_lost_dedup_file_does_not_cause_a_reread_when_the_copy_matches(tmp_path,
     assert world["embedded"] == 0
 
 
-def test_a_vendor_revision_swaps_chunks_and_copy_together(tmp_path, world) -> None:
-    world["stored"] = {"content_sha256": _sha(OLD), "etag": '"e1"', "last_modified": None}
-    world["editions"][URL] = {_sha(OLD)}
+def test_a_new_manual_is_stored_with_its_copy_in_one_step(tmp_path, world) -> None:
     c = _crawler(tmp_path)
     c._validators[URL] = ('"e2"', "Wed, 02 Oct 2026 00:00:00 GMT")
 
     assert c.process(URL, NEW, ENTRY) == 1
 
-    assert world["store_chunks"] == 0, (
-        "a revision must not go through store_chunks (it skips existing indexes)"
-    )
-    [r] = world["replaced"]
+    assert world["store_chunks"] == 0, "the copy path never goes through store_chunks"
+    [r] = world["new_editions"]
     assert (r["tenant"], r["url"], r["verified"], r["is_private"]) == (SHARED, URL, True, False)
     written: dict = {}
 
@@ -284,10 +281,51 @@ def test_a_vendor_revision_swaps_chunks_and_copy_together(tmp_path, world) -> No
     assert written["sha"] == _sha(NEW) and written["content"] == NEW
     assert (written["etag"], written["lm"]) == ('"e2"', "Wed, 02 Oct 2026 00:00:00 GMT")
     assert c.dedup.is_already_indexed(NEW)
+    assert c.revisions_pending == []
 
 
-def test_a_partly_embedded_revision_keeps_the_old_edition(tmp_path, world, monkeypatch) -> None:
+# ── A2: a held manual is never swapped (#6119) ─────────────────────────────
+
+
+def test_a2_a_vendor_revision_keeps_the_indexed_edition_and_is_reported(tmp_path, world) -> None:
+    world["stored"] = {"content_sha256": _sha(OLD), "etag": '"e1"', "last_modified": None}
+    world["editions"][URL] = {_sha(OLD)}
+    c = _crawler(tmp_path)
+    c._validators[URL] = ('"e2"', "Wed, 02 Oct 2026 00:00:00 GMT")
+
+    assert c.process(URL, NEW, ENTRY) == 0
+
+    assert world["new_editions"] == [] and world["store_chunks"] == 0 and world["backfilled"] == []
+    assert world["embedded"] == 0, "a revision is never re-read"
+    assert world["touched"] == [], "validators are not advanced, so the revision is seen again"
+    assert c.revisions_pending == [URL]
+    assert not c.dedup.is_already_indexed(NEW)
+
+
+def test_a2_a_manual_another_crawl_indexed_first_is_kept_and_reported(
+    tmp_path, world, monkeypatch
+) -> None:
+    def _lost_race(*a, **kw):
+        raise base_crawler.EditionAlreadyIndexed(URL)
+
+    monkeypatch.setattr(base_crawler, "store_new_source_edition", _lost_race)
+    c = _crawler(tmp_path)
+    assert c.process(URL, NEW, ENTRY) == 0
+    assert c.revisions_pending == [URL]
+    assert not c.dedup.is_already_indexed(NEW)
+
+
+def test_a2_the_crawl_reports_how_many_revisions_are_pending(tmp_path, world, monkeypatch) -> None:
     world["stored"] = {"content_sha256": _sha(OLD), "etag": None, "last_modified": None}
+    world["editions"][URL] = {_sha(OLD)}
+    c = _crawler(tmp_path)
+    monkeypatch.setattr(c, "discover_urls", lambda: [{**ENTRY, "url": URL}])
+    monkeypatch.setattr(c, "fetch_source_copy", lambda url: NEW)
+    stats = c.crawl()
+    assert stats["revisions_pending"] == 1 and stats["errors"] == 0 and stats["stored_chunks"] == 0
+
+
+def test_a_partly_embedded_new_manual_stores_nothing(tmp_path, world, monkeypatch) -> None:
     monkeypatch.setattr(
         base_crawler,
         "chunk_blocks",
@@ -301,14 +339,14 @@ def test_a_partly_embedded_revision_keeps_the_old_edition(tmp_path, world, monke
     )
     c = _crawler(tmp_path)
     assert c.process(URL, NEW, ENTRY) == 0
-    assert world["replaced"] == [] and world["store_chunks"] == 0
+    assert world["new_editions"] == [] and world["store_chunks"] == 0
     assert not c.dedup.is_already_indexed(NEW)  # retried on the next crawl
 
 
 def test_untrusted_crawlers_still_store_partly_embedded_documents(
     tmp_path, world, monkeypatch
 ) -> None:
-    """Control: the all-or-nothing rule is only for the edition swap."""
+    """Control: the all-or-nothing rule is only for the copy path."""
     monkeypatch.setattr(
         base_crawler,
         "chunk_blocks",
@@ -328,7 +366,7 @@ def test_untrusted_crawlers_still_store_partly_embedded_documents(
 def test_a_new_manual_is_indexed_with_its_copy(tmp_path, world) -> None:
     c = _crawler(tmp_path)
     assert c.process(URL, NEW, ENTRY) == 1
-    assert [r["url"] for r in world["replaced"]] == [URL]
+    assert [r["url"] for r in world["new_editions"]] == [URL]
 
 
 # ── Manuals indexed before copies were kept ────────────────────────────────
@@ -340,7 +378,7 @@ def test_backfill_stores_the_copy_when_every_chunk_records_these_bytes(tmp_path,
     assert not c.dedup.is_already_indexed(OLD)  # precondition: the local record plays no part
     assert c.process(URL, OLD, ENTRY) == 0
     assert world["backfilled"] == [(URL, _sha(OLD), None, None)]
-    assert world["embedded"] == 0 and world["replaced"] == []
+    assert world["embedded"] == 0 and world["new_editions"] == []
 
 
 def test_r3_f11_a_local_record_never_attaches_a_copy_to_unfingerprinted_chunks(
@@ -352,21 +390,26 @@ def test_r3_f11_a_local_record_never_attaches_a_copy_to_unfingerprinted_chunks(
     c = _crawler(tmp_path)
     c.dedup.mark_indexed(NEW, source_url=URL, chunk_count=0)
     assert c.process(URL, NEW, ENTRY) == 0
-    assert world["backfilled"] == [] and world["replaced"] == []
+    assert world["backfilled"] == [] and world["new_editions"] == []
+    assert c.revisions_pending == [URL]  # legacy rows keep the vendor link
 
 
 def test_r3_f11_partly_fingerprinted_chunks_prove_nothing(tmp_path, world) -> None:
     world["editions"][URL] = {_sha(OLD), ""}
     c = _crawler(tmp_path)
-    assert c.process(URL, OLD, ENTRY) == 1  # re-read: the copy comes only with its own chunks
-    assert world["backfilled"] == [] and len(world["replaced"]) == 1
+    assert c.process(URL, OLD, ENTRY) == 0  # A2: no copy, no re-read, no swap
+    assert world["backfilled"] == [] and world["new_editions"] == [] and world["embedded"] == 0
+    assert c.revisions_pending == [URL]
 
 
-def test_chunks_from_another_edition_are_reread_not_backfilled(tmp_path, world) -> None:
+def test_chunks_from_another_edition_without_a_copy_are_kept_not_backfilled(
+    tmp_path, world
+) -> None:
     world["editions"][URL] = {_sha(OLD)}
     c = _crawler(tmp_path)
-    assert c.process(URL, NEW, ENTRY) == 1
-    assert world["backfilled"] == [] and len(world["replaced"]) == 1
+    assert c.process(URL, NEW, ENTRY) == 0
+    assert world["backfilled"] == [] and world["new_editions"] == [] and world["embedded"] == 0
+    assert c.revisions_pending == [URL]
 
 
 def test_backfill_refuses_bytes_indexed_for_another_address(tmp_path, world) -> None:
@@ -374,13 +417,13 @@ def test_backfill_refuses_bytes_indexed_for_another_address(tmp_path, world) -> 
     c = _crawler(tmp_path)
     c.dedup.mark_indexed(OLD, source_url="https://cdn.automationdirect.com/other.pdf")
     assert c.process(URL, OLD, ENTRY) == 0  # content dedup: the old skip is kept
-    assert world["backfilled"] == [] and world["replaced"] == []
+    assert world["backfilled"] == [] and world["new_editions"] == []
 
 
 def test_a_manual_with_no_chunks_is_indexed_with_its_copy(tmp_path, world) -> None:
     c = _crawler(tmp_path)
     assert c.process(URL, OLD, ENTRY) == 1
-    assert world["backfilled"] == [] and len(world["replaced"]) == 1
+    assert world["backfilled"] == [] and len(world["new_editions"]) == 1
 
 
 # ── Every new chunk records the file it was read from ──────────────────────
@@ -402,7 +445,7 @@ def test_new_chunks_carry_their_files_fingerprint_and_real_page_marker(
     )
     c = _crawler(tmp_path)
     assert c.process(URL, NEW, ENTRY) == 2
-    [r] = world["replaced"]
+    [r] = world["new_editions"]
     assert [ch["edition_sha256"] for ch in r["chunks"]] == [_sha(NEW), _sha(NEW)]
     assert r["chunks"][0]["page_provenance"] == "pdf_page"  # page 47 == chunk 47, still real
     assert "page_provenance" not in r["chunks"][1]  # no page, no claim
@@ -428,7 +471,7 @@ def test_untrusted_crawlers_keep_the_old_path(tmp_path, world) -> None:
     c = _crawler(tmp_path, cls=CurriculumCrawler)
     assert not c.stores_source_copy(ENTRY)
     assert c.process(URL, NEW, ENTRY) == 1
-    assert world["store_chunks"] == 1 and world["replaced"] == []
+    assert world["store_chunks"] == 1 and world["new_editions"] == []
 
 
 def test_html_oem_sources_keep_the_old_path(tmp_path, world, monkeypatch) -> None:
@@ -439,4 +482,4 @@ def test_html_oem_sources_keep_the_old_path(tmp_path, world, monkeypatch) -> Non
     entry = {**ENTRY, "format": "html"}
     assert not c.stores_source_copy(entry)
     assert c.process(URL, b"<html>x</html>", entry) == 1
-    assert world["store_chunks"] == 1 and world["replaced"] == []
+    assert world["store_chunks"] == 1 and world["new_editions"] == []
