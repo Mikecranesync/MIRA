@@ -31,17 +31,19 @@ function frames(sse: string | null): Frame[] {
 const JOB_NOTE_FRAME_KINDS = new Set(["headers", "progress", "trace", "sources", "content", "status"]);
 
 /** S12 needs a complete answered stream and a closed ledger attesting how it was produced. */
-export function jobNoteReadbackTrace(sse: string | null): string | null {
+export function jobNoteReadbackStream(sse: string | null): { traceId: string; content: string } | null {
   const fs = closedAnswerFrames(sse, "answered");
   if (!fs) return null;
   const traces = fs.filter((frame) => frame.kind === "trace");
   const sources = fs.filter((frame) => frame.kind === "sources");
-  const id = traces[0]?.traceId;
-  if (traces.length !== 1 || typeof id !== "string" || !/^[0-9a-f]{32}$/.test(id) ||
+  const chunks = fs.filter((frame) => frame.kind === "content");
+  const traceId = traces[0]?.traceId;
+  if (traces.length !== 1 || typeof traceId !== "string" || !/^[0-9a-f]{32}$/.test(traceId) ||
       sources.length !== 1 || !Array.isArray(sources[0]?.citations) || sources[0].citations.length !== 0 ||
       fs.some((frame) => !JOB_NOTE_FRAME_KINDS.has(String(frame.kind))) ||
-      !fs.some((frame) => frame.kind === "content" && typeof frame.content === "string" && frame.content.trim())) return null;
-  return id;
+      chunks.some((frame) => typeof frame.content !== "string")) return null;
+  const content = chunks.map((frame) => frame.content).join("");
+  return content.trim() ? { traceId, content } : null;
 }
 
 /**

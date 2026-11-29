@@ -4,6 +4,20 @@
  * UTF-8; recordings made before that fix are repaired byte-for-byte (stream-decode.test.ts).
  */
 
+import { readNotebookStream } from "@/components/equipment/notebook-chat-utils";
+
+/** Replay captured bytes without normalizing the event boundaries the Hub received. */
+export function readCapturedHubStream(sse: string) {
+  const bytes = new TextEncoder().encode(sse);
+  const reader = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(bytes);
+      controller.close();
+    },
+  }).getReader();
+  return readNotebookStream(reader, () => {});
+}
+
 export function decodeChatBody(bytes: Uint8Array): string {
   return repairIfMisdecoded(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("utf8"));
 }

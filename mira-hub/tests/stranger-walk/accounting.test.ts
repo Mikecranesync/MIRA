@@ -21,6 +21,7 @@ import { buildJevSufficiencyRequest } from "@/capabilities/observability/jev-sha
 import { buildTurnDecisionState } from "@/capabilities/observability/turn-decision-state";
 import corpusJson from "./corpus.json";
 import { admitPaidTurn, reconcilePaidTurn, settlementOf } from "./journey-guard";
+import { servedTurnOf } from "./journey-judges";
 import { exitOk, receiptOf, verdictAfterStepError, type Step } from "./journey-receipt";
 import fx from "./fixtures-accounting.json";
 import { abstainTrace, classify, scoreAll, scorecard, safetyStopTrace, type Corpus, type Observation } from "./score";
@@ -191,6 +192,41 @@ describe("CV-101 S12 job-note accounting", () => {
     expect(meter.unboundedReason).toBeNull();
     expect(meter.booked).toBe(meter.perTurn);
     expect(meter.canAfford()).toBe(true);
+  });
+
+  it("#6210: reconciles LF so a later step can use the remaining budget", async () => {
+    const runtime = { gitSha: "build", builtAt: "start", deploymentGeneration: "gen", fingerprintHash: "fp" };
+    const meter = new BudgetMeter(0.5, 0.1);
+    const served = await servedTurnOf(sse);
+    expect(served).toMatchObject({ sawStatus: true, status: "answered", content: "Saved job notes from the job sheet" });
+    admitPaidTurn(meter, runtime, runtime, "S12-recall");
+    reconcilePaidTurn(meter, "S12-recall", sse, await ledgerVerdictFor("test", sse, async () => [row]));
+    expect(meter.booked).toBe(0.1);
+    expect(meter.noCallCredits).toEqual([]);
+    expect(() => admitPaidTurn(meter, runtime, runtime, "S9-missing-manual")).not.toThrow();
+  });
+
+  const mixedFraming = sse.replace('data: {"kind":"status"', [
+    'data: {"kind":"content","content":"\\nChannel 7"}\r\n\r\n',
+    'data: {"kind":"content","content":"\\nChannel 9"}\n\n',
+    'data: {"kind":"status"',
+  ].join(""));
+  it.each([
+    ["CRLF", sse.replaceAll("\n", "\r\n"), { sawStatus: false, content: "" }],
+    ["mixed framing drops only part of the note", mixedFraming, { sawStatus: true, content: "Saved job notes from the job sheet" }],
+  ] as const)("#6210: halts at S12 when the Hub reader loses content with %s", async (_label, body, expected) => {
+    const runtime = { gitSha: "build", builtAt: "start", deploymentGeneration: "gen", fingerprintHash: "fp" };
+    const meter = new BudgetMeter(0.5, 0.1);
+    expect(await servedTurnOf(body)).toMatchObject(expected);
+    admitPaidTurn(meter, runtime, runtime, "S12-recall");
+    const receipt = await ledgerVerdictFor("test", body, async () => [row]);
+    expect(receipt.verdict).toMatchObject({ ok: false, reason: expect.stringContaining("Hub stream reader") });
+    reconcilePaidTurn(meter, "S12-recall", body, receipt);
+    expect(meter.unbounded).toBe("S12-recall");
+    expect(meter.booked).toBe(0.1);
+    expect(meter.noCallCredits).toEqual([]);
+    expect(settlementOf(meter, 0.5).settle).toBe(false);
+    expect(() => admitPaidTurn(meter, runtime, runtime, "S9-missing-manual")).toThrow(/budget stop: S12-recall/);
   });
 
   it("halts a non-S12 step even when the note stream and ledger are valid", async () => {

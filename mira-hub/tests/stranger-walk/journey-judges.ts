@@ -1,7 +1,7 @@
 import { jobNoteLiteral } from "@/capabilities/living-sheet/job-note-readback";
-import { readNotebookStream } from "@/components/equipment/notebook-chat-utils";
 
 import { oneRow, type LedgerRow } from "./staging";
+import { readCapturedHubStream } from "./stream-decode";
 
 /**
  * Step judges for the CV-101 / Level-3 journey (cv101-journey.spec.ts) that read what the server
@@ -24,17 +24,8 @@ export type ServedTurn = { content: string; citations: ServedCitation[]; status:
  * space), same frame kinds (#5937 r1 F4). An unreadable body reads as empty.
  */
 export async function servedTurnOf(sse: string): Promise<ServedTurn> {
-  // Replayed exactly as received: a final frame with no terminating blank line is dropped, as the UI
-  // drops it (#5937 r2 F3).
-  const bytes = new TextEncoder().encode(sse);
-  const reader = new ReadableStream<Uint8Array>({
-    start(c) {
-      c.enqueue(bytes);
-      c.close();
-    },
-  }).getReader();
   try {
-    const r = await readNotebookStream(reader, () => {});
+    const r = await readCapturedHubStream(sse);
     return {
       content: r.content,
       citations: r.citations.map((c) => ({

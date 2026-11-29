@@ -8,8 +8,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { JOB_NOTE_TRACE_REASON } from "../../src/capabilities/living-sheet/job-note-readback";
 import { REDRAFT_CLASSES, redraftInstruction } from "../../src/capabilities/semantic-redraft";
-import { closedAnswerFrames } from "./stream-decode";
-import { abstainTrace, jobNoteReadbackTrace, safetyStopTrace, streamStatus, type Manual } from "./score";
+import { closedAnswerFrames, readCapturedHubStream } from "./stream-decode";
+import { abstainTrace, jobNoteReadbackStream, safetyStopTrace, streamStatus, type Manual } from "./score";
 
 /** The ONLY base this walk may touch (same guard as retrieval-acceptance.yml). */
 export const STAGING = "https://app-staging.factorylm.com";
@@ -366,8 +366,9 @@ export function servedVerdict(rows: LedgerRow[], traceId: string, streamedProvid
 }
 
 /** For S12 only: keep its booking while accepting a closed ledger that proves a no-model note read. */
-function jobNoteReadbackVerdict(rows: LedgerRow[], traceId: string, sse: string | null): LedgerVerdict {
-  if (jobNoteReadbackTrace(sse) !== traceId) return fail("job-note readback stream is incomplete or conflicting");
+async function jobNoteReadbackVerdict(rows: LedgerRow[], traceId: string, sse: string | null): Promise<LedgerVerdict> {
+  const stream = jobNoteReadbackStream(sse);
+  if (!sse || stream?.traceId !== traceId) return fail("job-note readback stream is incomplete or conflicting");
   const one = oneRow(rows, traceId);
   if ("reason" in one) return fail(one.reason);
   const { row, packet } = one;
@@ -382,6 +383,10 @@ function jobNoteReadbackVerdict(rows: LedgerRow[], traceId: string, sse: string 
       gate.jev_skipped_reason !== null || obj(gate.safety_outcome)?.semantic_verdict !== "not_run" ||
       packet.jev_decision != null) {
     return fail("closed job-note ledger does not prove that no paid lane ran");
+  }
+  const viewed = await readCapturedHubStream(sse).catch(() => null);
+  if (!viewed?.sawStatus || viewed.status !== "answered" || viewed.content !== stream.content) {
+    return fail("Hub stream reader did not receive the complete job-note answer");
   }
   return { ok: true, kind: "served", answerUsd: 0, jevInputTokens: 0, jobNoteReadback: true };
 }
@@ -441,7 +446,7 @@ export class BudgetMeter {
       return;
     }
     if (ledger?.ok && ledger.kind === "served" && ledger.jobNoteReadback) {
-      if (id !== "S12-recall" || !jobNoteReadbackTrace(sse)) {
+      if (id !== "S12-recall" || !jobNoteReadbackStream(sse)) {
         this.halt(id, "job-note readback is valid only for the complete S12 recall step");
       }
       return;
@@ -556,7 +561,7 @@ export async function ledgerVerdictFor(
     return { traceId: key, rows: [], verdict: fail(`ledger read failed: ${(e as Error).message}`) };
   }
   const noteReadback = rows.some((row) => obj(obj(row.evidence_packet)?.answer_gate)?.reason === JOB_NOTE_TRACE_REASON);
-  const verdict = noteReadback ? jobNoteReadbackVerdict(rows, key, sse) :
+  const verdict = noteReadback ? await jobNoteReadbackVerdict(rows, key, sse) :
     stop ? zeroCallVerdict(rows, key) : abstain ? abstainVerdict(rows, key) : servedVerdict(rows, key, provider, prices);
   return { traceId: key, rows, verdict };
 }
