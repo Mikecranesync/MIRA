@@ -148,15 +148,39 @@ describe("unreconciled paid turn", () => {
 describe("requireDeployedPricing", () => {
   // The shape accounting.test.ts uses for a fingerprint booked at or above every lane's price.
   const fp = { hash: "a".repeat(16), summary: {
-    canonicalSeam: true, maxOutputTokens: 4000,
+    canonicalSeam: true, maxOutputTokens: 4000, notebookMaxOutputTokens: 1400,
     providers: [{ name: "OpenAI", model: "gpt-5.4-mini", pricePerMtok: { input: 0.75, output: 4.5 } }, { name: "OpenRouter", model: "meta-llama/llama-3.3-70b-instruct", pricePerMtok: { input: 0.2, output: 0.52 } }],
-    optionalMetered: { jevShadow: true, jevDecision: true, queryRewrite: { enabled: false } },
+    optionalMetered: { jevShadow: true, jevDecision: true, queryRewrite: { enabled: false }, safetyJudge: { enabled: true, maxOutputTokens: 200, providers: [{ name: "OpenAI", model: "gpt-5.4-mini", pricePerMtok: { input: 0.75, output: 4.5 } }] } },
   } };
   const prices = pricesFromEnv({});
   it("refuses a paid run when staging serves no fingerprint", () => {
     expect(() => requireDeployedPricing(undefined, prices)).toThrow(/serves none.*refusing to spend/);
     expect(() => requireDeployedPricing(null, prices)).toThrow(/serves none.*refusing to spend/);
   });
+  it.each([undefined, 0, -5, 1.5, 1401])("refuses notebook output ceiling %s before spend", (cap) => {
+    expect(() => requireDeployedPricing({ ...fp, summary: { ...fp.summary, notebookMaxOutputTokens: cap } }, prices)).toThrow(/notebook answer cap.*refusing to spend/);
+  });
+
+  it("refuses an unreported safety judge lane", () => {
+    const optionalMetered = { ...fp.summary.optionalMetered, safetyJudge: undefined };
+    expect(() => requireDeployedPricing({ ...fp, summary: { ...fp.summary, optionalMetered } }, prices)).toThrow(/safety judge.*refusing to spend/);
+  });
+
+  it("refuses an enabled and unbooked question-judge lane", () => {
+    const optionalMetered = { ...fp.summary.optionalMetered, questionJudge: { enabled: true, maxOutputTokens: 64 } };
+    expect(() => requireDeployedPricing({ ...fp, summary: { ...fp.summary, optionalMetered } }, prices)).toThrow(/questionJudge.*refusing to spend/);
+  });
+
+  it("accepts explicitly disabled safety and question judges without requiring their prices", () => {
+    const optionalMetered = { ...fp.summary.optionalMetered, safetyJudge: { enabled: false }, questionJudge: { enabled: false } };
+    expect(requireDeployedPricing({ ...fp, summary: { ...fp.summary, optionalMetered } }, prices)).toBe(fp.hash);
+  });
+
+  it.each(["jevShadow", "jevDecision"] as const)("refuses an unreported %s flag", (flag) => {
+    const optionalMetered = { ...fp.summary.optionalMetered, [flag]: undefined };
+    expect(() => requireDeployedPricing({ ...fp, summary: { ...fp.summary, optionalMetered } }, prices)).toThrow(new RegExp(flag + ".*refusing to spend"));
+  });
+
   it("control: a fingerprint booked at or above every lane's price passes, and its hash is returned", () => {
     expect(requireDeployedPricing(fp, prices)).toBe("a".repeat(16));
   });

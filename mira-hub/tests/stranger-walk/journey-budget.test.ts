@@ -15,12 +15,19 @@ vi.mock("./staging", async (importOriginal) => {
   const staging = await importOriginal<typeof import("./staging")>();
   return { ...staging, identity, assertOpenRouterCeiling: vi.fn(), pricesFromEnv: () => staging.pricesFromEnv({}) };
 });
-vi.mock("./journey-guard", async (importOriginal) => ({
-  ...await importOriginal<typeof import("./journey-guard")>(),
-  requireDeployedPricing: () => "test-pricing",
-}));
 vi.mock("./required-fixes", () => ({ githubToken: () => "test-token" }));
 vi.mock("./spend-ledger", () => ({ reserveWalkSpend }));
+
+const pricing = {
+  hash: "a".repeat(16),
+  summary: {
+    canonicalSeam: true,
+    maxOutputTokens: 4000,
+    notebookMaxOutputTokens: 1400,
+    providers: [{ name: "OpenAI", model: "gpt-5.4-mini", pricePerMtok: { input: 0.75, output: 4.5 } }],
+    optionalMetered: { jevShadow: true, jevDecision: true, queryRewrite: { enabled: false }, safetyJudge: { enabled: false } },
+  },
+};
 
 describe("CV-101 journey budget", () => {
   let out: string;
@@ -33,7 +40,9 @@ describe("CV-101 journey budget", () => {
     vi.stubEnv("CV_TARGET", "desktop");
     vi.stubEnv("CV_PAID", "1");
     vi.stubEnv("STRANGER_WALK_BASE", undefined);
-    identity.mockResolvedValue({ gitSha: "test-build", builtAt: "test-time", deploymentGeneration: "test-gen" });
+    identity.mockResolvedValue({
+      gitSha: "test-build", builtAt: "test-time", deploymentGeneration: "test-gen", inferenceFingerprint: pricing,
+    });
     // Observe the actual reservation request, then stop the run before any browser or account is started.
     reserveWalkSpend.mockResolvedValue({ ok: false, reason: "unit test stop" });
   });
@@ -55,6 +64,17 @@ describe("CV-101 journey budget", () => {
     expect(reserveWalkSpend).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ usd: expected }));
     const receipt = JSON.parse(readFileSync(path.join(out, "run.json"), "utf8"));
     expect(receipt.budgetUsd).toBe(expected);
+    expect(launch).not.toHaveBeenCalled();
+  });
+
+  it("refuses the stage contract that omits the safety judge before reserving or launching", async () => {
+    const optionalMetered = { ...pricing.summary.optionalMetered, safetyJudge: undefined };
+    identity.mockResolvedValue({
+      gitSha: "test-build", builtAt: "test-time", deploymentGeneration: "test-gen",
+      inferenceFingerprint: { ...pricing, summary: { ...pricing.summary, optionalMetered } },
+    });
+    await expect(runJourney("0.50")).rejects.toThrow(/safety judge.*refusing to spend/);
+    expect(reserveWalkSpend).not.toHaveBeenCalled();
     expect(launch).not.toHaveBeenCalled();
   });
 

@@ -150,13 +150,36 @@ export async function recoverSetupTenant(classify: () => Promise<string | null>,
 }
 
 /**
- * The deployed Hub's own report of its paid lanes, checked against the prices the run books at.
- * The stranger walk tolerates a Hub that serves none (#5045); a paid journey does not: without it
- * nothing proves staging bills at or below the booking, so the run refuses before any reservation
- * (Codex r5 F23). Returns the fingerprint hash for the receipt.
+ * CV-101 checks the live Hub's reported request caps, lane flags and prices
+ * before making a campaign reservation (#5050, #5051). These declarations
+ * are one input to an all-provider cost bound.
  */
 export function requireDeployedPricing(fingerprint: unknown, prices: Record<string, { input: number; output: number }>): string {
   const fp = checkFingerprint(fingerprint, prices);
-  if (!fp.available) throw new Error("inference fingerprint: staging serves none, so its pricing cannot be checked — refusing to spend");
+  const refuse = (why: string): never => { throw new Error(`inference fingerprint: ${why} — refusing to spend`); };
+  if (!fp.available) return refuse("staging serves none, so its pricing cannot be checked");
+
+  // checkFingerprint validated this structure and the upper limits when present.
+  const { summary } = fingerprint as { summary: { notebookMaxOutputTokens?: number; optionalMetered: Record<string, unknown> } };
+  const answerCap = summary.notebookMaxOutputTokens;
+  if (typeof answerCap !== "number" || !Number.isSafeInteger(answerCap) || answerCap <= 0) {
+    return refuse("notebook answer cap is missing or invalid");
+  }
+  const lanes = summary.optionalMetered;
+  const judge = lanes.safetyJudge as { enabled: boolean; maxOutputTokens?: number } | undefined;
+  if (!judge) return refuse("safety judge lane is unreported");
+  const judgeCap = judge.maxOutputTokens;
+  if (judge.enabled && (typeof judgeCap !== "number" || !Number.isSafeInteger(judgeCap) || judgeCap <= 0)) {
+    return refuse("safety judge cap is invalid");
+  }
+  for (const lane of ["jevShadow", "jevDecision"]) {
+    if (typeof lanes[lane] !== "boolean") return refuse(`${lane} flag is unreported`);
+  }
+  const bookedLanes = new Set(["safetyJudge", "queryRewrite", "jevShadow", "jevDecision"]);
+  for (const [lane, config] of Object.entries(lanes)) {
+    if (bookedLanes.has(lane)) continue;
+    if (config && typeof config === "object" && "enabled" in config && config.enabled === false) continue;
+    return refuse(`unbooked lane ${lane} is enabled or its status is unknown`);
+  }
   return fp.hash;
 }
