@@ -464,6 +464,7 @@ services:
       - MIRA_TURN_MAX_OUTPUT_TOKENS=${MIRA_TURN_MAX_OUTPUT_TOKENS:-4000}
       # One owner-approved CV-101 qualification run. Empty leaves the meter off.
       - MIRA_CV101_SPEND_GRANT=${MIRA_CV101_SPEND_GRANT:-}
+      - MIRA_CV101_SPEND_PROOF_KEY=${MIRA_CV101_SPEND_PROOF_KEY:-}
       - HUB_CMMS_API_URL=http://stg-atlas-api:8080
       - ATLAS_API_USER=${ATLAS_API_USER:-}
       - ATLAS_API_PASSWORD=${ATLAS_API_PASSWORD:-}

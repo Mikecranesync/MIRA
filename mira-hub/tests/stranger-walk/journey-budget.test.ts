@@ -3,10 +3,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { test, identity, reserveWalkSpend, launch, connectOverCDP, androidPreflight, assertOpenRouterCeiling, pricedTurnUsd } = vi.hoisted(() => ({
+const { test, identity, reserveWalkSpend, settleWalkSpend, launch, connectOverCDP, androidPreflight, assertOpenRouterCeiling, pricedTurnUsd } = vi.hoisted(() => ({
   test: Object.assign(vi.fn(), { setTimeout: vi.fn() }),
   identity: vi.fn(),
   reserveWalkSpend: vi.fn(),
+  settleWalkSpend: vi.fn().mockResolvedValue("fixture settlement"),
   launch: vi.fn(),
   connectOverCDP: vi.fn(),
   androidPreflight: vi.fn(() => "3021"),
@@ -25,7 +26,7 @@ vi.mock("./staging", async (importOriginal) => {
   };
 });
 vi.mock("./required-fixes", () => ({ githubToken: () => "test-token" }));
-vi.mock("./spend-ledger", () => ({ reserveWalkSpend }));
+vi.mock("./spend-ledger", () => ({ reserveWalkSpend, settleWalkSpend }));
 
 const pricing = {
   hash: "a".repeat(16),
@@ -39,7 +40,7 @@ const pricing = {
 };
 
 const deployedSpend = {
-  runId: "grant-7258172175", fundedChat: true, turns: 8, paidTurns: 6, limitMicros: 1_150_000, microsPerTurn: 191_666,
+  runId: "grant-7258172175", fundedChat: true, signedReservation: true, turns: 8, paidTurns: 6, limitMicros: 1_150_000, microsPerTurn: 191_666,
   zeroCostSteps: ["S5b-caution", "S12-recall"],
 };
 
@@ -107,10 +108,11 @@ describe("CV-101 journey budget", () => {
     expect(launch).not.toHaveBeenCalled();
   });
 
-  function pinTabletGrant(frozenSpend?: typeof deployedSpend, availableTurns: number | null = 8) {
+  function pinTabletGrant(frozenSpend?: Omit<typeof deployedSpend, "signedReservation"> & { signedReservation?: boolean }, availableTurns: number | null = 8) {
     vi.stubEnv("CV_TARGET", "tablet");
     vi.stubEnv("CV_RUN_ID", "grant-7258172175");
     vi.stubEnv("CV_APPROVED_DEPLOYMENT_GENERATION", "test-gen");
+    vi.stubEnv("MIRA_CV101_SPEND_PROOF_KEY", "ab".repeat(32));
     identity.mockResolvedValue({
       gitSha: "test-build", builtAt: "test-time", deploymentGeneration: "test-gen",
       inferenceFingerprint: { ...pricing, summary: { ...pricing.summary, cv101FrozenSpend: frozenSpend } },
@@ -123,6 +125,13 @@ describe("CV-101 journey budget", () => {
     await expect(runJourney("1.15")).rejects.toThrow(/enforced CV-101 spend profile/);
     expect(reserveWalkSpend).not.toHaveBeenCalled();
     expect(launch).not.toHaveBeenCalled();
+  });
+
+  it("refuses an older funded route that has no signed-reservation requirement", async () => {
+    pinTabletGrant({ ...deployedSpend, signedReservation: undefined });
+    await expect(runJourney("1.15")).rejects.toThrow(/enforced CV-101 spend profile/);
+    expect(reserveWalkSpend).not.toHaveBeenCalled();
+    expect(connectOverCDP).not.toHaveBeenCalled();
   });
 
   it.each([null, 7])("refuses a correctly priced profile that cannot allocate all eight turns (%s)", async (available) => {
@@ -178,6 +187,14 @@ describe("CV-101 journey budget", () => {
     expect(connectOverCDP).not.toHaveBeenCalled();
   });
 
+  it("fails before writing a campaign reservation if the trusted runner lacks its signing key", async () => {
+    pinTabletGrant(deployedSpend);
+    vi.stubEnv("MIRA_CV101_SPEND_PROOF_KEY", undefined);
+    await expect(runJourney("1.15")).rejects.toThrow(/spend proof signing key/);
+    expect(reserveWalkSpend).not.toHaveBeenCalled();
+    expect(connectOverCDP).not.toHaveBeenCalled();
+  });
+
   it("uses the approved $1.15 amount and one fixed reservation ID for the pinned tablet generation", async () => {
     pinTabletGrant(deployedSpend);
     await expect(runJourney("1.15")).rejects.toThrow(/unit test stop/);
@@ -186,6 +203,33 @@ describe("CV-101 journey budget", () => {
     }));
     const preflight = JSON.parse(readFileSync(path.join(out, "spend-preflight.json"), "utf8"));
     expect(preflight).toMatchObject({ runBudgetUsd: 1.15, requiredPaidQuestions: 8, minimumBudgetUsd: 1.149996, fits: true });
+  });
+
+  it.each([false, true])("signs only after a newly won canonical reservation (%s)", async (won) => {
+    pinTabletGrant(deployedSpend);
+    const spend = await import("../../src/capabilities/cv101-frozen-spend");
+    const sign = vi.spyOn(spend, "signCv101GrantProof");
+    try {
+      reserveWalkSpend.mockImplementationOnce(async () => {
+        expect(sign).not.toHaveBeenCalled();
+        return won
+          ? { ok: true, entryId: "cv101-grant-7258172175", reservedUsd: 1.15, commentId: 123 }
+          : { ok: false, reason: "entry already in the ledger" };
+      });
+      if (won) {
+        connectOverCDP.mockImplementationOnce(async () => {
+          expect(sign).toHaveBeenCalledExactlyOnceWith(Buffer.from("ab".repeat(32), "hex"), "test-gen", 123);
+          throw new Error("stop before opening browser");
+        });
+      }
+      await expect(runJourney("1.15")).rejects.toThrow(won ? /stop before opening browser/ : /entry already in the ledger/);
+      if (!won) {
+        expect(sign).not.toHaveBeenCalled();
+        expect(connectOverCDP).not.toHaveBeenCalled();
+      }
+    } finally {
+      sign.mockRestore();
+    }
   });
 
   it.each([

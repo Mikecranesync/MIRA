@@ -26,7 +26,7 @@ import { reserveWalkSpend, settleWalkSpend } from "./spend-ledger";
 import { assertOpenRouterCeiling, BudgetMeter, budgetUsdFromEnv, CV101_JEV_BOOK, identity, ledgerVerdictFor, pricesFromEnv, PROVIDER_PRICES, releaseOwnPilotHold, runtimeDrift, runtimeOf, stagingBase, teardownTenant, cv101WorstCaseTurnUsd, type RuntimeIdentity } from "./staging";
 import type { SheetView } from "@/capabilities/living-sheet/reduce";
 import { NOTEBOOK_ATTEMPT_HEADER } from "@/lib/notebook-chat-types";
-import { CV101_FROZEN_SPEND, CV101_TOGETHER_RATE, CV101_ZERO_COST_QUESTIONS } from "../../src/capabilities/cv101-frozen-spend";
+import { cv101ProofKey, signCv101GrantProof, CV101_FROZEN_SPEND, CV101_TOGETHER_RATE, CV101_ZERO_COST_QUESTIONS } from "../../src/capabilities/cv101-frozen-spend";
 import { decodeChatBody } from "./stream-decode";
 import { admitPaidTurn, chatDispatchGuard, cv101SpendProofProblem, cv101StressTurnUsd, fundedNotebookChatUrl, reconcilePaidTurn, recoverSetupTenant, requireCv101FrozenSpend, requireDeployedPricing, settlementOf, withReadOnlyChatReload } from "./journey-guard";
 import { captureSavedJobEvidence, judgeCautionPointer, judgeSavedJobNote, judgeStoppedAnswer, persistedRowIdOf, readableTexts, savedRowFor, savedStoppedTurn, servedTurnOf, type RenderedPart, type RenderedTurn, type SavedJobEvidence, type ServedCitation, type StoredStopTurn } from "./journey-judges";
@@ -260,7 +260,7 @@ async function ask(page: Page, stepId: PaidStepId, q: string, meter: BudgetMeter
     if (!line.startsWith("data: ")) continue;
     try { const f = JSON.parse(line.slice(6)); if (f?.kind === "status") status = String(f.status); } catch { /* [DONE] */ }
   }
-  const lv = PAID && sse ? await ledgerVerdictFor(tenantId, sse, undefined, paidPrices, CV101_JEV_BOOK.inputTokens) : null;
+  const lv = PAID && sse ? await ledgerVerdictFor(tenantId, sse, undefined, paidPrices, CV101_JEV_BOOK.inputTokens, paidRuntime?.frozen === true) : null;
   // Keep the ledger row itself: teardown deletes it, and a failing verdict needs its evidence.
   // Accounting first, artifacts after: the turn stays unreconciled (no more paid turns, no settle)
   // until its usage is verified (Codex r4 F15).
@@ -442,6 +442,10 @@ test("cv101 journey", async () => {
   if (useGrant && (TARGET !== "tablet" || process.env.CV_APPROVED_DEPLOYMENT_GENERATION !== start.deploymentGeneration)) {
     throw new Error("CV-101 grant requires the approved tablet deployment generation — refusing to spend");
   }
+  const signingKey = useGrant ? cv101ProofKey() : null;
+  if (useGrant && !signingKey) {
+    throw new Error("CV-101 spend proof signing key is missing or invalid — refusing to spend");
+  }
   writeFileSync(path.join(OUT, "run.json"), JSON.stringify({ RUN_ID, TARGET, PAID, budgetUsd: runBudgetUsd, email: EMAIL, build: start.gitSha, builtAt: start.builtAt, generation: start.deploymentGeneration, startedAt: new Date().toISOString() }, null, 1));
   // Priced the way the stranger walk prices (walk.spec.ts): the deployed env's own rates, the Hub's
   // lane fingerprint and the OpenRouter ceiling are checked before any reservation (Codex r1 F1).
@@ -462,7 +466,7 @@ test("cv101 journey", async () => {
   const deployedSpend = useGrant ? requireCv101FrozenSpend(start, requiredPaidQuestions, meteredQuestions) : null;
   const deployedWorstCase = deployedSpend?.perTurnUsd ?? null;
   const meter = new BudgetMeter(runBudgetUsd, deployedWorstCase ?? cv101WorstCaseTurnUsd(prices), deployedSpend?.aggregateOutputTokens);
-  const dispatch = chatDispatchGuard(meter, base, PAID, useGrant ? start.deploymentGeneration! : undefined);
+  let dispatch = chatDispatchGuard(meter, base, PAID);
   if (PAID) {
     pricingHash = requireDeployedPricing(start.inferenceFingerprint, prices!);
     // Credits only exist after this run reconciles its own turns against the ledger.
@@ -483,7 +487,6 @@ test("cv101 journey", async () => {
       throw new Error(`CV-101 needs at least $${minimumBudgetUsd.toFixed(6)} for all ${requiredPaidQuestions} ${label}. $${runBudgetUsd.toFixed(6)} is available — refusing to spend`);
     }
     await assertOpenRouterCeiling();
-    paidRuntime = { base, start: runtimeOf(start), chat: dispatch, frozen: useGrant };
     paidPrices = prices;
   }
   const physicalChrome = DEVICE ? androidChromeRestart({ serial: process.env.ANDROID_SERIAL ?? "", endpoint: CDP_ENDPOINT }) : null;
@@ -502,6 +505,12 @@ test("cv101 journey", async () => {
     if (PAID) {
       reservation = await reserveWalkSpend({ token: githubToken(), repo: process.env.GITHUB_REPOSITORY, entryId: `cv101-${RUN_ID}`, usd: meter.budget, note: `CV-101 journey ${RUN_ID} on ${start.gitSha.slice(0, 9)} (${TARGET})` });
       if (!reservation.ok) throw new Error(`spend refused: ${reservation.reason}`);
+      if (signingKey) {
+        const generation = start.deploymentGeneration!;
+        const proof = signCv101GrantProof(signingKey, generation, reservation.commentId);
+        dispatch = chatDispatchGuard(meter, base, PAID, { generation, proof });
+      }
+      paidRuntime = { base, start: runtimeOf(start), chat: dispatch, frozen: useGrant };
     }
     ({ browser, ctx } = await newBrowser());
     started = true;

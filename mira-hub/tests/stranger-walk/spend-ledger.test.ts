@@ -53,6 +53,18 @@ describe("tally", () => {
   ])("fails closed on %s", (_n, body) => {
     expect(tally([{ id: 9, user: { login: "owner" }, body }], C).problems).toHaveLength(1);
   });
+  it("does not let a retirement close the canonical reservation or an ambiguous duplicate", () => {
+    const retire = (target: number): Comment => ({ id: 3, user: { login: "owner" },
+      body: entryBody(C, "r", "retire_duplicate", 0, "test", target) });
+    const first = entry(1, "r", "reservation", 1.15);
+    const duplicate = entry(2, "r", "reservation", 1.15);
+    expect(tally([first, duplicate, retire(1)], C).problems).toContain("comment 3: invalid duplicate retirement");
+    const different = entry(2, "r", "reservation", 1);
+    expect(tally([first, different, retire(2)], C).problems).toContain("comment 3: invalid duplicate retirement");
+    expect(tally([first, duplicate, retire(2)], C)).toMatchObject({ totalUsd: 1.15, problems: [] });
+    expect(tally([first, duplicate, retire(2), { ...retire(2), id: 4 }], C))
+      .toMatchObject({ totalUsd: 1.15, problems: [] });
+  });
   it("fails closed on a duplicate entry and on a settle without a reservation", () => {
     expect(tally([entry(1, "r", "reservation", 1), entry(2, "r", "reservation", 1)], C).problems[0]).toMatch(/duplicate reservation/);
     expect(tally([entry(1, "r", "settle", 1)], C).problems[0]).toMatch(/settle without a reservation/);
@@ -99,21 +111,43 @@ describe("reserveWalkSpend (#5081 acceptance)", () => {
     const dup = fakeGitHub([entry(1, "run-1", "reservation", 1)]);
     expect((await reserveWalkSpend({ ...dup.gh, entryId: "run-1", usd: 1, note: "n" })).ok).toBe(false);
   });
-  it("refuses a concurrent duplicate of the one-run grant without settling the original reservation", async () => {
-    const entryId = "cv101-grant-7258172175";
-    let raced = false;
-    const f = fakeGitHub([], {
-      onPost: (all) => {
-        if (raced) return;
-        raced = true;
-        all.unshift(entry(all[0].id - 1, entryId, "reservation", 1.15));
-      },
-    });
-    const result = await reserveWalkSpend({ ...f.gh, entryId, usd: 1.15, note: "duplicate launch" });
-    expect(result).toMatchObject({ ok: false, reason: expect.stringMatching(/duplicate reservation/) });
-    expect(f.comments).toHaveLength(2);
-    expect((await campaignTotal(f.gh)).totalUsd).toBe(1.15);
-  });
+  it.each(["normal", "failed before write", "failed after write"] as const)(
+    "keeps the canonical reservation and clears only the concurrent loser when retirement is %s",
+    async (retirement) => {
+      const f = fakeGitHub();
+      let lostRetirementResponse = false;
+      let readCount = 0;
+      let releaseInitialReads!: () => void;
+      const bothRead = new Promise<void>((resolve) => { releaseInitialReads = resolve; });
+      const racingFetch: typeof fetch = async (input, init) => {
+        const isRetirement = init?.method === "POST" &&
+          JSON.parse(String(init.body)).body.includes("kind: retire_duplicate");
+        if (isRetirement && retirement !== "normal" && !lostRetirementResponse) {
+          lostRetirementResponse = true;
+          if (retirement === "failed after write") await f.impl(input, init);
+          return new Response(null, { status: 503 });
+        }
+        const response = await f.impl(input, init);
+        if (!init?.method && readCount < 2) {
+          if (++readCount === 2) releaseInitialReads();
+          await bothRead;
+        }
+        return response;
+      };
+      const args = { ...f.gh, fetchImpl: racingFetch, entryId: "cv101-grant-7258172175", usd: 1.15, note: "same frozen launch" };
+      const replies = await Promise.all([reserveWalkSpend(args), reserveWalkSpend(args)]);
+      expect(replies).toEqual([
+        expect.objectContaining({ ok: true, commentId: 101, reservedUsd: 1.15 }),
+        expect.objectContaining({ ok: false, reason: expect.stringContaining("already booked by comment 101") }),
+      ]);
+      const retirementComments = f.comments.slice(2);
+      expect(retirementComments).toHaveLength(1);
+      expect(retirementComments[0].body).toContain("kind: retire_duplicate");
+      expect(retirementComments[0].body).toContain("reservation_comment_id: 102");
+      expect(await campaignTotal(f.gh)).toMatchObject({ totalUsd: 1.15, problems: [] });
+      await expect(reserveWalkSpend({ ...f.gh, entryId: "unrelated", usd: 1, note: "next work" })).resolves.toMatchObject({ ok: true });
+    },
+  );
 
   it("a concurrent reservation posted first wins; ours is released at $0 and refused", async () => {
     let raced = false;

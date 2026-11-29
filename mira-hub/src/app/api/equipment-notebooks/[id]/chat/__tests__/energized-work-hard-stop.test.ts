@@ -89,7 +89,7 @@ vi.mock("@/lib/inference/canonical-cascade", () => seamMock);
 
 import { POST } from "../route";
 import { sessionOr401 } from "@/lib/session";
-import { CV101_GENERATION_HEADER, cv101NoCallViolations, cv101BookedMicros, resetCv101TurnsForTests } from "@/capabilities/cv101-frozen-spend";
+import { CV101_GENERATION_HEADER, CV101_PROOF_HEADER, cv101NoCallViolations, cv101BookedMicros, resetCv101TurnsForTests, signCv101GrantProof } from "@/capabilities/cv101-frozen-spend";
 import { deploymentGeneration } from "@/lib/inference/runtime-identity";
 
 import { readNotebookStream } from "@/components/equipment/notebook-chat-utils";
@@ -446,6 +446,7 @@ describe("CV-101 S5b — the stop carries the manual's own warning about this as
     resetCv101TurnsForTests();
     vi.stubEnv("OTEL_RESOURCE_ATTRIBUTES", "deployment.environment.name=staging");
     vi.stubEnv("MIRA_CV101_SPEND_GRANT", "grant-7258172175");
+    vi.stubEnv("MIRA_CV101_SPEND_PROOF_KEY", "ab".repeat(32));
     seamMock.canonicalProviders.mockReturnValue([{ name: "Groq", url: "https://x/y", key: "k", model: "openai/gpt-oss-120b" }]);
     vi.stubEnv("NOTEBOOK_LIVING_SHEET", "1");
     vi.stubEnv("NOTEBOOK_ENERGIZED_HARD_STOP", "1");
@@ -463,6 +464,7 @@ describe("CV-101 S5b — the stop carries the manual's own warning about this as
       );
       const response = await POST(req({ message: S5B_ASK, sourceDocIds: [DOC_A] }, {
         [CV101_GENERATION_HEADER]: deploymentGeneration(),
+        [CV101_PROOF_HEADER]: signCv101GrantProof(Buffer.from("ab".repeat(32), "hex"), deploymentGeneration(), 123),
         "x-mira-progress": progress,
       }), params);
       expect(response.status).toBe(200);

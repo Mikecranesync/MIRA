@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { environmentName } from "./observability/config";
 import { openAiRunBudget } from "./openai-run-budget";
 import { OPENROUTER_TEXT_MODEL, OPENROUTER_TEXT_PRICE_CEILING } from "../lib/inference/canonical-cascade";
@@ -14,6 +15,7 @@ const zeroCostQuestions = new Set<string>(Object.values(CV101_ZERO_COST_QUESTION
 export const CV101_FROZEN_SPEND = {
   runId: "grant-7258172175",
   fundedChat: true,
+  signedReservation: true,
   turns: 8,
   paidTurns: 6,
   limitMicros: 1_150_000,
@@ -21,13 +23,14 @@ export const CV101_FROZEN_SPEND = {
   zeroCostSteps: Object.keys(CV101_ZERO_COST_QUESTIONS),
 } as const;
 export const CV101_GENERATION_HEADER = "x-mira-cv101-generation";
+export const CV101_PROOF_HEADER = "x-mira-cv101-spend-proof";
 // https://docs.typesafe.ai/models#context-length; direct callers keep standard context.
 export const CV101_JEV_BOOK = { inputTokens: 65_536, inputUsdPerMtok: 0.042 } as const;
 // https://www.together.ai/models/llama-3-3-70b
 export const CV101_TOGETHER_RATE = { input: 1.04, output: 1.04 } as const;
 const WALK_EMAIL = `strangerwalk-cv101-${CV101_FROZEN_SPEND.runId}@factorylm.com`;
 
-type TurnScope = { generation: string | null; remainingMicros?: number | null; zeroCost?: true };
+type TurnScope = { generation: string | null; proof: string | null; remainingMicros?: number | null; zeroCost?: true };
 type ProcessSpend = {
   scope: AsyncLocalStorage<TurnScope>;
   usedPaidTurns: number;
@@ -45,8 +48,33 @@ const spend = runtime.miraCv101FrozenSpend ??= {
   bookedMicros: 0,
 };
 
+export function cv101ProofKey(): Buffer | null {
+  const value = process.env.MIRA_CV101_SPEND_PROOF_KEY;
+  return value && /^[a-f0-9]{64}$/.test(value) ? Buffer.from(value, "hex") : null;
+}
+
+function cv101ProofMac(key: Buffer, generation: string, reservationId: number): Buffer {
+  const payload = JSON.stringify(["mira-cv101-spend-v1", CV101_FROZEN_SPEND.runId, generation, reservationId]);
+  return createHmac("sha256", key).update(payload).digest();
+}
+
+/** The trusted walker signs once after its successful canonical reservation. */
+export function signCv101GrantProof(key: Buffer, generation: string, reservationId: number): string {
+  if (!Number.isSafeInteger(reservationId) || reservationId < 1) throw new Error("invalid CV-101 campaign reservation ID");
+  return `${reservationId}.${cv101ProofMac(key, generation, reservationId).toString("hex")}`;
+}
+
+export function validCv101GrantProof(proof: string | null, generation: string): boolean {
+  const key = cv101ProofKey();
+  const parts = proof?.match(/^([1-9][0-9]{0,15})\.([a-f0-9]{64})$/);
+  if (!key || !parts) return false;
+  const reservationId = Number(parts[1]);
+  if (!Number.isSafeInteger(reservationId)) return false;
+  return timingSafeEqual(cv101ProofMac(key, generation, reservationId), Buffer.from(parts[2], "hex"));
+}
+
 export function cv101StageGrant() {
-  return environmentName() === "staging" && process.env.MIRA_CV101_SPEND_GRANT === CV101_FROZEN_SPEND.runId
+  return environmentName() === "staging" && process.env.MIRA_CV101_SPEND_GRANT === CV101_FROZEN_SPEND.runId && cv101ProofKey()
     ? CV101_FROZEN_SPEND
     : null;
 }
@@ -63,9 +91,9 @@ export function cv101NoCallViolations(): number | undefined {
   return cv101StageGrant() ? spend.noCallViolations : undefined;
 }
 
-export function withCv101SpendScope<T>(generation: string | null, run: () => T): T {
+export function withCv101SpendScope<T>(generation: string | null, run: () => T, proof: string | null = null): T {
   if (generation === null && !cv101StageGrant()) return run();
-  return spend.scope.run({ generation }, run);
+  return spend.scope.run({ generation, proof }, run);
 }
 
 export function admitCv101Turn(
@@ -83,6 +111,7 @@ export function admitCv101Turn(
   if (!qualificationReady || !cv101StageGrant()) return "cv101_spend_grant_inactive";
   if (!isWalk) return "cv101_spend_wrong_account";
   if (!turn || turn.generation !== deploymentGeneration) return "cv101_spend_wrong_generation";
+  if (!validCv101GrantProof(turn.proof, deploymentGeneration)) return "cv101_spend_invalid_proof";
   if (zeroCostQuestions.has(message)) {
     if (spend.usedZeroCostQuestions.has(message)) return "cv101_spend_turn_limit";
     spend.usedZeroCostQuestions.add(message);

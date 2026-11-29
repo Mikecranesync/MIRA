@@ -13,14 +13,14 @@
 import ledgerJson from "./spend-ledger.json";
 
 export type Campaign = { campaign: string; capUsd: number; issue: number; authors: string[] };
-export type Kind = "reservation" | "settle" | "external";
-export type Entry = { commentId: number; entryId: string; kind: Kind; usd: number; note: string };
+export type Kind = "reservation" | "settle" | "external" | "retire_duplicate";
+export type Entry = { commentId: number; entryId: string; kind: Kind; usd: number; note: string; retiredReservationId?: number };
 export type Comment = { id: number; user: { login: string } | null; body: string; html_url?: string };
 export type Tally = { totalUsd: number; entries: Entry[]; problems: string[] };
 
 export const CAMPAIGN: Campaign = ledgerJson as Campaign;
 export const MARKER = "[WALK-SPEND]";
-const KINDS: readonly Kind[] = ["reservation", "settle", "external"];
+const KINDS: readonly Kind[] = ["reservation", "settle", "external", "retire_duplicate"];
 const round6 = (v: number) => Math.round(v * 1e6) / 1e6;
 const ENTRY_ID = /^[A-Za-z0-9._:-]{1,80}$/;
 /** Checked BEFORE anything is posted: a malformed entry would block every later walk. */
@@ -49,7 +49,17 @@ export function parseEntry(c: Comment, campaign: Campaign): Entry | string | nul
   if (!ENTRY_ID.test(entryId)) return `comment ${c.id}: bad entry_id "${entryId}"`;
   if (!KINDS.includes(kind)) return `comment ${c.id}: bad kind "${String(kind)}"`;
   if (!/^\d{1,4}(\.\d{1,6})?$/.test(usdRaw)) return `comment ${c.id}: bad usd "${usdRaw}"`;
-  return { commentId: c.id, entryId, kind, usd: Number(usdRaw), note: kv.get("note") ?? "" };
+  const entry: Entry = { commentId: c.id, entryId, kind, usd: Number(usdRaw), note: kv.get("note") ?? "" };
+  const retiredId = kv.get("reservation_comment_id");
+  if (kind === "retire_duplicate") {
+    if (entry.usd !== 0 || !retiredId || !/^[1-9]\d*$/.test(retiredId) || !Number.isSafeInteger(Number(retiredId))) {
+      return `comment ${c.id}: invalid duplicate retirement`;
+    }
+    entry.retiredReservationId = Number(retiredId);
+  } else if (retiredId !== undefined) {
+    return `comment ${c.id}: unexpected reservation_comment_id`;
+  }
+  return entry;
 }
 
 /** The campaign total from every comment. `upTo` counts only entries posted at or before that
@@ -62,8 +72,29 @@ export function tally(comments: Comment[], campaign: Campaign = CAMPAIGN, upTo =
     if (typeof e === "string") problems.push(e);
     else if (e) entries.push(e);
   }
+  const authors = new Map(comments.map((comment) => [comment.id, comment.user?.login]));
+  const entriesByComment = new Map(entries.map((entry) => [entry.commentId, entry]));
+  const firstReservation = new Map<string, Entry>();
+  for (const entry of entries) {
+    if (entry.kind === "reservation" && !firstReservation.has(entry.entryId)) firstReservation.set(entry.entryId, entry);
+  }
+  const retired = new Set<number>();
+  for (const entry of entries) {
+    if (entry.kind !== "retire_duplicate") continue;
+    const loser = entriesByComment.get(entry.retiredReservationId!);
+    const winner = firstReservation.get(entry.entryId);
+    if (!winner || loser?.kind !== "reservation" || loser.entryId !== entry.entryId ||
+        loser.commentId <= winner.commentId || entry.commentId <= loser.commentId ||
+        winner.usd !== loser.usd || winner.note !== loser.note ||
+        authors.get(loser.commentId) !== authors.get(entry.commentId)) {
+      problems.push(`comment ${entry.commentId}: invalid duplicate retirement`);
+      continue;
+    }
+    retired.add(loser.commentId);
+  }
   const byId = new Map<string, { reservation?: Entry; settle?: Entry; external?: Entry }>();
   for (const e of entries) {
+    if (e.kind === "retire_duplicate" || retired.has(e.commentId)) continue;
     const slot = byId.get(e.entryId) ?? {};
     if (slot[e.kind]) problems.push(`entry ${e.entryId}: duplicate ${e.kind}`);
     if (e.kind === "external" && (slot.reservation || slot.settle)) problems.push(`entry ${e.entryId}: external reuses a run id`);
@@ -81,9 +112,11 @@ export function tally(comments: Comment[], campaign: Campaign = CAMPAIGN, upTo =
   return { totalUsd: round6(total), entries, problems };
 }
 
-export function entryBody(campaign: Campaign, entryId: string, kind: Kind, usd: number, note: string): string {
+export function entryBody(campaign: Campaign, entryId: string, kind: Kind, usd: number, note: string, retiredReservationId?: number): string {
   const safeNote = note.replace(/[\r\n]+/g, " ").slice(0, 300);
-  return [MARKER, `campaign: ${campaign.campaign}`, `entry_id: ${entryId}`, `kind: ${kind}`, `usd: ${round6(usd).toFixed(6)}`, `note: ${safeNote}`].join("\n");
+  const lines = [MARKER, `campaign: ${campaign.campaign}`, `entry_id: ${entryId}`, `kind: ${kind}`, `usd: ${round6(usd).toFixed(6)}`, `note: ${safeNote}`];
+  if (retiredReservationId !== undefined) lines.push(`reservation_comment_id: ${retiredReservationId}`);
+  return lines.join("\n");
 }
 
 type Gh = { token: string | null; repo?: string; fetchImpl?: typeof fetch; campaign?: Campaign };
@@ -91,7 +124,8 @@ type Gh = { token: string | null; repo?: string; fetchImpl?: typeof fetch; campa
 function client(o: Gh) {
   const f = o.fetchImpl ?? fetch;
   const campaign = o.campaign ?? CAMPAIGN;
-  const url = `https://api.github.com/repos/${o.repo || "Mikecranesync/MIRA"}/issues/${campaign.issue}/comments`;
+  const issueApi = `https://api.github.com/repos/${o.repo || "Mikecranesync/MIRA"}/issues`;
+  const url = `${issueApi}/${campaign.issue}/comments`;
   const headers = { Accept: "application/vnd.github+json", Authorization: `Bearer ${o.token}`, "X-GitHub-Api-Version": "2022-11-28" };
   return {
     campaign,
@@ -130,14 +164,44 @@ export async function reserveWalkSpend(o: Gh & { entryId: string; usd: number; n
     if (before.totalUsd + o.usd > campaign.capUsd + 1e-9) {
       return { ok: false, reason: `campaign ${campaign.campaign}: $${before.totalUsd.toFixed(4)} booked + $${o.usd.toFixed(4)} reservation would pass the $${campaign.capUsd.toFixed(2)} cap` };
     }
-    const mine = await gh.post(entryBody(campaign, o.entryId, "reservation", o.usd, o.note));
+    const body = entryBody(campaign, o.entryId, "reservation", o.usd, o.note);
+    const mine = await gh.post(body);
     // Race check: entries posted before ours (lower ids) win; if they push ours over, release it.
-    const after = tally(await gh.read(), campaign, mine.id);
-    if (!after.entries.some((e) => e.commentId === mine.id)) return { ok: false, reason: `reservation comment ${mine.id} not found on re-read — not booked` };
+    const comments = await gh.read();
+    const after = tally(comments, campaign, mine.id);
+    const own = after.entries.find((entry) => entry.commentId === mine.id);
+    const ownComment = comments.find((comment) => comment.id === mine.id);
+    if (own?.entryId !== o.entryId || own.kind !== "reservation" || own.usd !== round6(o.usd) ||
+        ownComment?.body.replace(/\r\n/g, "\n").trim() !== body.trim()) {
+      return { ok: false, reason: `reservation comment ${mine.id} missing or different on re-read — not booked` };
+    }
     if (after.problems.length) {
-      // A concurrent caller may have reserved the same run ID. Settling this ID
-      // here could release the other caller's live reservation.
-      return { ok: false, reason: `spend ledger #${campaign.issue} is malformed; reservation held: ${after.problems.join("; ")}` };
+      const retired = new Set(after.entries.map((entry) => entry.retiredReservationId));
+      const reservations = after.entries.filter((entry) => entry.entryId === o.entryId &&
+        entry.kind === "reservation" && !retired.has(entry.commentId));
+      const duplicate = `entry ${o.entryId}: duplicate reservation`;
+      // Only identical concurrent attempts are recoverable. Settling the id
+      // would release the winner as well. Append a retirement for this post.
+      const identicalRace = after.problems.every((problem) => problem === duplicate) &&
+        reservations.every((entry) => entry.usd === own.usd && entry.note === own.note);
+      if (!identicalRace) return { ok: false, reason: `spend ledger #${campaign.issue} is malformed; reservation held: ${after.problems.join("; ")}` };
+      if (reservations[0]?.commentId !== mine.id) {
+        const retirement = entryBody(campaign, o.entryId, "retire_duplicate", 0, "concurrent duplicate", mine.id);
+        try {
+          await gh.post(retirement);
+        } catch {
+          // The comment can be durable even if its response was lost. Repeating
+          // a valid retirement for the same loser does not affect the total.
+          const recorded = (await gh.read()).some((comment) =>
+            comment.id > mine.id && comment.user?.login === ownComment.user?.login && comment.body === retirement,
+          );
+          if (!recorded) await gh.post(retirement);
+        }
+        return { ok: false, reason: `concurrent reservation for ${o.entryId} already booked by comment ${reservations[0].commentId}` };
+      }
+    }
+    if (after.entries.some((entry) => entry.entryId === o.entryId && entry.kind === "settle")) {
+      return { ok: false, reason: `reservation for ${o.entryId} already settled` };
     }
     if (after.totalUsd > campaign.capUsd + 1e-9) {
       await gh.post(entryBody(campaign, o.entryId, "settle", 0, "released: a concurrent reservation reached the cap first")).catch(() => undefined);

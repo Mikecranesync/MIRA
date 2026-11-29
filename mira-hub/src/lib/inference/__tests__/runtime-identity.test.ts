@@ -78,6 +78,7 @@ describe("inferenceFingerprint", () => {
   it("reports the actual answer cap when the CV-101 serving cascade can reconcile usage", () => {
     process.env.OTEL_RESOURCE_ATTRIBUTES = "deployment.environment.name=staging";
     process.env.MIRA_CV101_SPEND_GRANT = "grant-7258172175";
+    process.env.MIRA_CV101_SPEND_PROOF_KEY = "ab".repeat(32);
     process.env.NOTEBOOK_LIVING_SHEET = "1";
     process.env.NOTEBOOK_ENERGIZED_HARD_STOP = "1";
     process.env.MIRA_TURN_MAX_OUTPUT_TOKENS = "400";

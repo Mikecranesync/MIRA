@@ -47,7 +47,7 @@ import { startTurnRecorder, type TurnRecorder } from "@/capabilities/observabili
 import type { SafetyOutcome, TurnEvidencePacket } from "@/capabilities/observability/turn-evidence-packet";
 import { citesOnlyUnconfirmedPhotoReadings } from "@/capabilities/photo-source";
 import { notebookQuestionTopK } from "@/capabilities/reranker";
-import { admitCv101Turn, bookCv101ProviderAttempt, CV101_GENERATION_HEADER, withCv101SpendScope } from "@/capabilities/cv101-frozen-spend";
+import { admitCv101Turn, bookCv101ProviderAttempt, CV101_GENERATION_HEADER, CV101_PROOF_HEADER, withCv101SpendScope } from "@/capabilities/cv101-frozen-spend";
 import { cv101RuntimeSpendProfile, deploymentGeneration, NOTEBOOK_ANSWER_MAX_OUTPUT_TOKENS } from "@/lib/inference/runtime-identity";
 import type { GenerationAttempt } from "@/capabilities/observability/turn-evidence-packet";
 import { ungroundedUnitClaim } from "@/capabilities/observability/anomalies";
@@ -7064,7 +7064,11 @@ async function handleChatTurn(
 const INGRESS_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function POST(req: NextRequest, routeCtx: { params: Promise<{ id: string }> }) {
-  return withCv101SpendScope(req.headers.get(CV101_GENERATION_HEADER), () => postNotebookChat(req, routeCtx));
+  return withCv101SpendScope(
+    req.headers.get(CV101_GENERATION_HEADER),
+    () => postNotebookChat(req, routeCtx),
+    req.headers.get(CV101_PROOF_HEADER),
+  );
 }
 
 async function postNotebookChat(req: NextRequest, routeCtx: { params: Promise<{ id: string }> }) {

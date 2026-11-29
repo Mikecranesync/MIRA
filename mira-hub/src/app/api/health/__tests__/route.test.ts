@@ -3,7 +3,7 @@
 // they run against the production gate rather than a compose default.
 import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/capabilities/auth-schema",()=>({assertAuthMigrationReady:vi.fn(async()=>undefined)}));
-import { admitCv101Turn, bookCv101ProviderAttempt, resetCv101TurnsForTests, withCv101SpendScope } from "@/capabilities/cv101-frozen-spend";
+import { admitCv101Turn, bookCv101ProviderAttempt, resetCv101TurnsForTests, signCv101GrantProof, withCv101SpendScope } from "@/capabilities/cv101-frozen-spend";
 import { GET } from "../route";
 
 const saved = { ...process.env };
@@ -103,6 +103,7 @@ describe("GET /api/health approvedRetrievalEnforced", () => {
       delete process.env.MIRA_CV101_SPEND_GRANT;
       expect(await (await GET()).json()).not.toHaveProperty("cv101AvailableTurns");
       process.env.MIRA_CV101_SPEND_GRANT = "grant-7258172175";
+      delete process.env.MIRA_CV101_SPEND_PROOF_KEY;
       process.env.NOTEBOOK_LIVING_SHEET = "0";
       expect(await (await GET()).json()).not.toHaveProperty("cv101AvailableTurns");
       process.env.NOTEBOOK_LIVING_SHEET = "1";
@@ -112,17 +113,20 @@ describe("GET /api/health approvedRetrievalEnforced", () => {
       process.env.MIRA_CANONICAL_SEAM = "1";
       process.env.OPENAI_API_KEY = "sk-test-not-a-real-key";
       process.env.OPENAI_MODEL = "gpt-5.4-mini";
+      expect(await (await GET()).json()).not.toHaveProperty("cv101AvailableTurns");
+      process.env.MIRA_CV101_SPEND_PROOF_KEY = "ab".repeat(32);
       const start = await (await GET()).json();
       expect(start).toMatchObject({ cv101AvailableTurns: 8, cv101BookedMicros: 0, cv101NoCallViolations: 0 });
+      expect(JSON.stringify(start)).not.toContain(process.env.MIRA_CV101_SPEND_PROOF_KEY);
       expect(start.inferenceFingerprint.summary.cv101FrozenSpend).toEqual({
-        runId: "grant-7258172175", fundedChat: true, turns: 8, paidTurns: 6, limitMicros: 1_150_000, microsPerTurn: 191_666,
+        runId: "grant-7258172175", fundedChat: true, signedReservation: true, turns: 8, paidTurns: 6, limitMicros: 1_150_000, microsPerTurn: 191_666,
         zeroCostSteps: ["S5b-caution", "S12-recall"],
       });
 
       withCv101SpendScope(start.deploymentGeneration, () => {
         expect(admitCv101Turn("strangerwalk-cv101-grant-7258172175@factorylm.com", start.deploymentGeneration, "What is the listed contact rating?", true)).toBeNull();
         expect(bookCv101ProviderAttempt({ name: "Jev", model: "jev-1.13.0" }, 65_536, 0)).toBe(true);
-      });
+      }, signCv101GrantProof(Buffer.from("ab".repeat(32), "hex"), start.deploymentGeneration, 123));
       const active = await (await GET()).json();
       expect(active).toMatchObject({ cv101AvailableTurns: 7, cv101BookedMicros: 2753 });
       expect(active.inferenceFingerprint.hash).toBe(start.inferenceFingerprint.hash);

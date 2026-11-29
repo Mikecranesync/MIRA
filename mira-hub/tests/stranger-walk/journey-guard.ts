@@ -4,7 +4,7 @@
  * applied to every paid turn the journey sends, including the one it cancels.
  */
 import type { BrowserContext, Page, Route } from "@playwright/test";
-import { CV101_FROZEN_SPEND, CV101_GENERATION_HEADER, CV101_JEV_BOOK } from "../../src/capabilities/cv101-frozen-spend";
+import { CV101_FROZEN_SPEND, CV101_GENERATION_HEADER, CV101_JEV_BOOK, CV101_PROOF_HEADER } from "../../src/capabilities/cv101-frozen-spend";
 import type { InferenceFingerprintSummary } from "../../src/lib/inference/runtime-identity";
 import { checkFingerprint, noCallCreditTrace, runtimeDrift, type BudgetMeter, type Identity, type LedgerReceipt, type RuntimeIdentity } from "./staging";
 
@@ -27,7 +27,7 @@ export function fundedNotebookChatUrl(url: URL): URL {
 }
 
 /** Tie the spend booking to the browser request across the whole journey and its restart. */
-export function chatDispatchGuard(meter: BudgetMeter, base: string, paid: boolean, frozenGeneration?: string) {
+export function chatDispatchGuard(meter: BudgetMeter, base: string, paid: boolean, funded?: { generation: string; proof: string }) {
   const origin = new URL(base).origin;
   const notebookChat = /^\/(?:hub\/)?api\/equipment-notebooks\/[^/]+\/chat\/?$/;
   let authorized: { stepId: string; page: Page; question: string } | null = null;
@@ -44,11 +44,11 @@ export function chatDispatchGuard(meter: BudgetMeter, base: string, paid: boolea
     if (booking && booking.stepId === stepId && !meter.unbounded && url.origin === origin && notebookChat.test(url.pathname)) {
       try {
         if (request.frame().page() === booking.page && request.postDataJSON()?.message === booking.question) {
-          if (frozenGeneration) {
+          if (funded) {
             const headers = await request.allHeaders();
             return route.fallback({
               url: fundedNotebookChatUrl(url).href,
-              headers: { ...headers, [CV101_GENERATION_HEADER]: frozenGeneration },
+              headers: { ...headers, [CV101_GENERATION_HEADER]: funded.generation, [CV101_PROOF_HEADER]: funded.proof },
             });
           }
           return route.fallback();
@@ -157,8 +157,10 @@ export function cv101SpendProofProblem(
     || typeof booked !== "number" || !Number.isSafeInteger(booked) || booked < 0) {
     return "incomplete frozen CV-101 spend counters from staging";
   }
-  if (booked === 0 && (meter.reconciledAnswerUsd > 0 || meter.jevInputTokens > 0)) {
-    return "frozen CV-101 spend counters report no provider bookings for reconciled usage";
+  const reconciledMicros = Math.round(meter.reconciledAnswerUsd * 1e6) +
+    Math.ceil(meter.jevInputTokens * CV101_JEV_BOOK.inputUsdPerMtok);
+  if (!Number.isSafeInteger(reconciledMicros) || booked < reconciledMicros) {
+    return "frozen CV-101 spend counters are below reconciled provider usage";
   }
   const admitted = turns - available;
   if (meter.turns === turns && admitted !== turns) {
@@ -247,7 +249,8 @@ export function requireCv101FrozenSpend(start: Identity, requiredTurns: number, 
   const aggregateOutputTokens = summary?.maxOutputTokens;
   if (summary?.canonicalSeam !== true || typeof aggregateOutputTokens !== "number" ||
       !Number.isSafeInteger(aggregateOutputTokens) || aggregateOutputTokens <= 0 ||
-      deployed?.runId !== CV101_FROZEN_SPEND.runId || deployed.fundedChat !== true || deployed.turns !== requiredTurns ||
+      deployed?.runId !== CV101_FROZEN_SPEND.runId || deployed.fundedChat !== true ||
+      deployed.signedReservation !== true || deployed.turns !== requiredTurns ||
       deployed.turns !== CV101_FROZEN_SPEND.turns || deployed.paidTurns !== paidTurns ||
       deployed.paidTurns !== CV101_FROZEN_SPEND.paidTurns || deployed.limitMicros !== CV101_FROZEN_SPEND.limitMicros ||
       deployed.microsPerTurn !== CV101_FROZEN_SPEND.microsPerTurn ||

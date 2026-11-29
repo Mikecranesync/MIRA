@@ -54,7 +54,7 @@ const stopRow = (over: Partial<LedgerRow> = {}, packet: Record<string, unknown> 
 /** A served answer's row: the main cascade ran on OpenAI, both Jev calls ran. */
 const servedRow = (over: Partial<LedgerRow> = {}, gate: Record<string, unknown> = {}, jevDecision: unknown = { skipped_reason: null, input_tokens: 964 }): LedgerRow => ({
   provider: "OpenAI", model: "gpt-5.4-mini", status: "ok", route_reason: "primary", outcome: "answered",
-  input_tokens: 3434, output_tokens: 155, cost_usd_estimate: "0.003273",
+  input_tokens: 3434, cached_input_tokens: 0, output_tokens: 155, cost_usd_estimate: "0.003273",
   evidence_packet: {
     trace_id: TRACE,
     generation: { attempts: [{ provider: "OpenAI" }], served_provider: "OpenAI" },
@@ -62,6 +62,44 @@ const servedRow = (over: Partial<LedgerRow> = {}, gate: Record<string, unknown> 
     jev_decision: jevDecision,
   },
   ...over,
+});
+
+describe("funded CV-101 ledger reconciliation", () => {
+  const staging = { gitSha: "fixture", builtAt: "fixture", deploymentGeneration: "gen", fingerprintHash: "fp" };
+  const complete = SERVED_SSE.replaceAll(SERVED_TRACE, TRACE);
+  const tenant = "00000000-0000-4000-8000-000000000001";
+
+  it.each([
+    { label: "missing terminal frames", sse: complete.split('data: {"kind":"status"')[0], row: servedRow() },
+    { label: "different ledger token counts", sse: complete, row: servedRow({ input_tokens: 50, output_tokens: 5 }) },
+    { label: "different ledger model", sse: complete, row: servedRow({ model: "gpt-5.4" }) },
+    { label: "different cached input counts", sse: complete, row: servedRow({ cached_input_tokens: 1 }) },
+    { label: "conflicting trace header", sse: complete.replace(`"x-mira-trace-id":"${TRACE}"`, `"x-mira-trace-id":"${"0".repeat(32)}"`), row: servedRow() },
+    { label: "duplicate trace frame", sse: `data: {"kind":"trace","traceId":"${TRACE}"}\n\n${complete}`, row: servedRow() },
+    { label: "HTTP error before the answered status", sse: `data: {"kind":"http_error","status":503,"body":{}}\n\n${complete}`, row: servedRow() },
+    { label: "stream error before the answered status", sse: `data: {"kind":"error","message":"stream failed"}\n\n${complete}`, row: servedRow() },
+    { label: "missing recorded cost", sse: complete, row: servedRow({ cost_usd_estimate: null }) },
+  ])("holds the reservation and next Send for $label", async ({ sse, row }) => {
+    const meter = new BudgetMeter(1.15, 0.191666, 4000);
+    admitPaidTurn(meter, staging, staging, "S5");
+    const receipt = await ledgerVerdictFor(tenant, sse, async () => [row], PROVIDER_PRICES, 65_536, true);
+    expect(receipt.verdict.ok).toBe(false);
+    reconcilePaidTurn(meter, "S5", sse, receipt);
+    expect(() => admitPaidTurn(meter, staging, staging, "S6")).toThrow();
+    expect(settlementOf(meter, 1.15).settle).toBe(false);
+  });
+
+  it("uses the recorded mixed-provider aggregate and accepts the documented followup trailer", async () => {
+    const sse = complete.replace('"inputTokens":3434', '"inputTokens":5000')
+      .replace('"outputTokens":155', '"outputTokens":1450').replace('"costUsdEstimate":0.003273', '"costUsdEstimate":0.002222');
+    const row = servedRow({ input_tokens: "5000", output_tokens: "1450", cost_usd_estimate: "0.002222" });
+    const receipt = await ledgerVerdictFor(tenant, sse, async () => [row], PROVIDER_PRICES, 65_536, true);
+    expect(receipt.verdict).toMatchObject({ ok: true, kind: "served", answerUsd: 0.002222 });
+    const meter = new BudgetMeter(1.15, 0.191666, 4000);
+    admitPaidTurn(meter, staging, staging, "S5");
+    reconcilePaidTurn(meter, "S5", sse, receipt);
+    expect(() => admitPaidTurn(meter, staging, staging, "S6")).not.toThrow();
+  });
 });
 
 describe("a deterministic safety stop is recognised from its stream, never from its wording", () => {

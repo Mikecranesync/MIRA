@@ -106,7 +106,7 @@ vi.mock("@/capabilities/living-sheet/receipt", () => ({ withSheetReceipt: vi.fn(
 
 import { POST } from "../route";
 import { sessionOr401 } from "@/lib/session";
-import { CV101_GENERATION_HEADER, cv101NoCallViolations, cv101BookedMicros, resetCv101TurnsForTests } from "@/capabilities/cv101-frozen-spend";
+import { CV101_GENERATION_HEADER, CV101_PROOF_HEADER, cv101NoCallViolations, cv101BookedMicros, resetCv101TurnsForTests, signCv101GrantProof } from "@/capabilities/cv101-frozen-spend";
 import { deploymentGeneration } from "@/lib/inference/runtime-identity";
 
 
@@ -366,6 +366,7 @@ describe("#5335 exact job-note recall", () => {
     resetCv101TurnsForTests();
     vi.stubEnv("OTEL_RESOURCE_ATTRIBUTES", "deployment.environment.name=staging");
     vi.stubEnv("MIRA_CV101_SPEND_GRANT", "grant-7258172175");
+    vi.stubEnv("MIRA_CV101_SPEND_PROOF_KEY", "ab".repeat(32));
     seamMock.canonicalSeamEnabled.mockReturnValue(true);
     seamMock.canonicalProviders.mockReturnValue([{ name: "OpenAI", model: "gpt-5.4-mini", key: "fixture-key" }]);
     vi.stubEnv("NOTEBOOK_LIVING_SHEET", "1");
@@ -383,6 +384,7 @@ describe("#5335 exact job-note recall", () => {
       nbMock.validateChatSources.mockResolvedValueOnce({ ok: true, docIds: [source], nodeId: "node-1" } as never);
       const res = await POST(req({ message: Q, sourceDocIds: [source] }, {
         [CV101_GENERATION_HEADER]: deploymentGeneration(),
+        [CV101_PROOF_HEADER]: signCv101GrantProof(Buffer.from("ab".repeat(32), "hex"), deploymentGeneration(), 123),
         "x-mira-progress": progress,
       }), params);
       expect(res.status).toBe(200);

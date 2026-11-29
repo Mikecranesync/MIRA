@@ -220,8 +220,16 @@ describe("CV-101 frozen spend closeout", () => {
   it("keeps the reservation when a billed run reports zero Hub bookings", () => {
     const meter = { turns: 8, booked: 1.149996, reconciledAnswerUsd: 0.03, jevInputTokens: 0 };
     const end = { cv101AvailableTurns: 0, cv101BookedMicros: 0, cv101NoCallViolations: 0 };
-    expect(cv101SpendProofProblem(end, meter)).toMatch(/no provider bookings for reconciled usage/);
+    expect(cv101SpendProofProblem(end, meter)).toMatch(/below reconciled provider usage/);
     expect(cv101SpendProofProblem({ ...end, cv101BookedMicros: 100_000 }, meter)).toBeNull();
+  });
+
+  it("requires the booked ceiling to cover reconciled answer and Jev usage", () => {
+    const meter = { turns: 8, booked: 1.149996, reconciledAnswerUsd: 0.02, jevInputTokens: 1_000 };
+    const end = { cv101AvailableTurns: 0, cv101BookedMicros: 1, cv101NoCallViolations: 0 };
+    expect(cv101SpendProofProblem(end, meter)).toMatch(/below reconciled/);
+    expect(cv101SpendProofProblem({ ...end, cv101BookedMicros: 20_041 }, meter)).toMatch(/below reconciled/);
+    expect(cv101SpendProofProblem({ ...end, cv101BookedMicros: 20_042 }, meter)).toBeNull();
   });
 
   it("requires all eight Hub admissions when the browser reports all eight questions", () => {
@@ -279,9 +287,9 @@ describe("CV-101 browser chat dispatch", () => {
     expect(settlementOf(meter, 0.50).settle).toBe(false);
   });
 
-  it("sends the frozen generation with only the booked POST and preserves its other headers", async () => {
+  it("sends the frozen generation and its proof with only the booked POST and preserves its other headers", async () => {
     const meter = new BudgetMeter(1.15, 0.14375);
-    const guard = chatDispatchGuard(meter, base, true, "frozen-stage");
+    const guard = chatDispatchGuard(meter, base, true, { generation: "frozen-stage", proof: "fixture-proof" });
     const ctx = { route: vi.fn<BrowserContext["route"]>() };
     await guard.install(ctx);
     admitPaidTurn(meter, start, start, "S5");
@@ -297,13 +305,13 @@ describe("CV-101 browser chat dispatch", () => {
     expect(abort).not.toHaveBeenCalled();
     expect(fallback).toHaveBeenCalledExactlyOnceWith({
       url: `${base}/api/equipment-notebooks/fixture/cv101-funded/chat/`,
-      headers: { "content-type": "application/json", "x-client-request-id": "fixture-request", "x-mira-cv101-generation": "frozen-stage" },
+      headers: { "content-type": "application/json", "x-client-request-id": "fixture-request", "x-mira-cv101-generation": "frozen-stage", "x-mira-cv101-spend-proof": "fixture-proof" },
     });
   });
 
   it.each([false, true])("uses only the funded route after admission when rollback=%s", async (rolledBack) => {
     const meter = new BudgetMeter(1.15, 0.191666);
-    const guard = chatDispatchGuard(meter, base, true, start.deploymentGeneration!);
+    const guard = chatDispatchGuard(meter, base, true, { generation: start.deploymentGeneration!, proof: "fixture-proof" });
     const ctx = { route: vi.fn<BrowserContext["route"]>() };
     await guard.install(ctx);
     admitPaidTurn(meter, start, start, "S5");

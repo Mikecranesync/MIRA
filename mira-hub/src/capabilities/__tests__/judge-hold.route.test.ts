@@ -88,7 +88,7 @@ import { evaluateTurnDecision } from "@/capabilities/observability/jev-decision"
 import { judgeEvidenceSufficiencyShadow } from "@/capabilities/observability/jev-shadow";
 import { buildTurnDecisionState } from "@/capabilities/observability/turn-decision-state";
 import { deploymentGeneration } from "@/lib/inference/runtime-identity";
-import { admitCv101Turn, bookCv101ProviderAttempt, cv101AvailableTurns, cv101BookedMicros, cv101NoCallViolations, resetCv101TurnsForTests, withCv101SpendScope } from "@/capabilities/cv101-frozen-spend";
+import { admitCv101Turn, bookCv101ProviderAttempt, cv101AvailableTurns, cv101BookedMicros, cv101NoCallViolations, resetCv101TurnsForTests, signCv101GrantProof, withCv101SpendScope } from "@/capabilities/cv101-frozen-spend";
 
 const NB = "22222222-2222-4222-8222-222222222222";
 const DOC_A = "33333333-3333-4333-8333-333333333333";
@@ -396,10 +396,18 @@ describe("a single booked call cannot replay its POST on an upstream redirect", 
 });
 
 describe("CV-101 frozen notebook spend", () => {
+  const proofKey = "ab".repeat(32);
+  function proofFor(generation: string): string {
+    return signCv101GrantProof(Buffer.from(proofKey, "hex"), generation, 123);
+  }
+  function withGrantedScope<T>(generation: string, run: () => T): T {
+    return withCv101SpendScope(generation, run, proofFor(generation));
+  }
   function enableGrantedRun() {
     resetCv101TurnsForTests();
     process.env.OTEL_RESOURCE_ATTRIBUTES = "deployment.environment.name=staging";
     process.env.MIRA_CV101_SPEND_GRANT = "grant-7258172175";
+    process.env.MIRA_CV101_SPEND_PROOF_KEY = proofKey;
     process.env.NOTEBOOK_LIVING_SHEET = "1";
     process.env.NOTEBOOK_ENERGIZED_HARD_STOP = "1";
     sessionMock.sessionOr401.mockResolvedValue({
@@ -412,7 +420,7 @@ describe("CV-101 frozen notebook spend", () => {
     enableGrantedRun();
     vi.resetModules();
     const second = await import("@/capabilities/cv101-frozen-spend");
-    await withCv101SpendScope(deploymentGeneration(), async () => {
+    await withGrantedScope(deploymentGeneration(), async () => {
       expect(admitCv101Turn("strangerwalk-cv101-grant-7258172175@factorylm.com", deploymentGeneration(), QUESTION, true)).toBeNull();
       expect(second.bookCv101ProviderAttempt({ name: "Jev", model: "jev-1.13.0" }, 65_536, 0)).toBe(true);
     });
@@ -421,9 +429,10 @@ describe("CV-101 frozen notebook spend", () => {
     expect(second.cv101BookedMicros()).toBe(2_753);
   });
 
-  function request(generation: string | null, progress = false) {
+  function request(generation: string | null, progress = false, proof = generation ? proofFor(generation) : "") {
     const headers = new Headers({ "content-type": "application/json" });
     if (generation !== null) headers.set("x-mira-cv101-generation", generation);
+    if (proof) headers.set("x-mira-cv101-spend-proof", proof);
     if (progress) headers.set("x-mira-progress", "1");
     return new NextRequest("http://test/api/equipment-notebooks/nb/chat", {
       method: "POST", headers, body: JSON.stringify({ message: QUESTION, sourceDocIds: [DOC_A] }),
@@ -438,6 +447,19 @@ describe("CV-101 frozen notebook spend", () => {
     expect(res.status).toBe(409);
     expect(calls.openaiAnswer).toBe(0);
   });
+
+  it.each(["", `123.${"0".repeat(64)}`, proofFor("earlier-process")])(
+    "refuses a missing, forged or stale proof on the shared route before booking", async (proof) => {
+      enableGrantedRun();
+      const calls = stubFetch();
+      const response = await POST(request(deploymentGeneration(), false, proof), params);
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual({ error: "cv101_spend_invalid_proof" });
+      expect(calls.openaiAnswer).toBe(0);
+      expect(cv101AvailableTurns()).toBe(8);
+      expect(cv101BookedMicros()).toBe(0);
+    },
+  );
 
   it.each(["NOTEBOOK_LIVING_SHEET", "NOTEBOOK_ENERGIZED_HARD_STOP"])("rejects the grant when its deterministic feature %s is disabled", async (flag) => {
     enableGrantedRun();
@@ -477,7 +499,7 @@ describe("CV-101 frozen notebook spend", () => {
     process.env.OPENROUTER_API_KEY = "fixture-openrouter";
     const outbound = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 529 }));
     vi.stubGlobal("fetch", outbound);
-    await withCv101SpendScope(deploymentGeneration(), async () => {
+    await withGrantedScope(deploymentGeneration(), async () => {
       expect(admitCv101Turn("strangerwalk-cv101-grant-7258172175@factorylm.com", deploymentGeneration(), QUESTION, true)).toBeNull();
       expect(bookCv101ProviderAttempt({ name: "OpenAI", model: "gpt-5.4-mini" }, 255_554, 0)).toBe(true);
       await expect(cascadeComplete([{ role: "user", content: QUESTION }])).resolves.toBeNull();
@@ -505,13 +527,13 @@ describe("CV-101 frozen notebook spend", () => {
   ])("cannot spend on the deterministic question %s", (question) => {
     enableGrantedRun();
     const generation = deploymentGeneration();
-    withCv101SpendScope(generation, () => {
+    withGrantedScope(generation, () => {
       expect(admitCv101Turn("strangerwalk-cv101-grant-7258172175@factorylm.com", generation, question, true)).toBeNull();
       expect(bookCv101ProviderAttempt({ name: "OpenAI", model: "gpt-5.4-mini" }, 1, 1)).toBe(false);
     });
     expect(cv101BookedMicros()).toBe(0);
     expect(cv101NoCallViolations()).toBe(1);
-    withCv101SpendScope(generation, () => {
+    withGrantedScope(generation, () => {
       expect(admitCv101Turn("strangerwalk-cv101-grant-7258172175@factorylm.com", generation, question, true)).toBe("cv101_spend_turn_limit");
     });
     expect(cv101AvailableTurns()).toBe(7);

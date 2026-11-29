@@ -247,6 +247,7 @@ export function turnUsage(sse: string | null, aggregateOutputTokens?: number): {
 export type LedgerRow = {
   provider: string | null; model: string | null; status: string | null; route_reason: string | null; outcome: string | null;
   input_tokens: number | string | null; output_tokens: number | string | null; cost_usd_estimate: number | string | null;
+  cached_input_tokens?: number | string | null;
   evidence_packet: Record<string, unknown> | null;
 };
 export type LedgerVerdict =
@@ -410,6 +411,58 @@ export function servedVerdict(
   return { ok: true, kind: "served", answerUsd, jevInputTokens: shadow + decision };
 }
 
+/** Funded served turns need the closed stream and its matching, recorded aggregate. */
+function fundedServedVerdict(
+  rows: LedgerRow[], traceId: string, sse: string | null,
+  prices: Record<string, { input: number; output: number }>, jevInputBound: number,
+): LedgerVerdict {
+  const frames = closedAnswerFrames(sse, "answered", true) ?? closedAnswerFrames(sse, "insufficient_evidence", true);
+  if (!frames) return fail("funded answer stream is not complete");
+  if (frames.some((frame) => frame.kind === "error" || frame.kind === "http_error")) {
+    return fail("funded answer stream contains a transport error");
+  }
+  const traces = frames.filter((frame) => frame.kind === "trace");
+  const conflictingHeader = frames.some((frame) => {
+    if (frame.kind !== "headers") return false;
+    const header = obj(frame.headers)?.["x-mira-trace-id"];
+    return header !== undefined && header !== traceId;
+  });
+  if (traces.length !== 1 || traces[0].traceId !== traceId || conflictingHeader) {
+    return fail("funded answer stream has conflicting trace identity");
+  }
+  const usages = frames.filter((frame) => frame.kind === "usage");
+  if (usages.length !== 1) return fail("funded answer stream does not have exactly one usage frame");
+  const usage = usages[0];
+  const one = oneRow(rows, traceId);
+  if ("reason" in one) return fail(one.reason);
+  const { row } = one;
+  if (typeof usage.provider !== "string" || !prices[usage.provider] || usage.provider !== row.provider ||
+      typeof usage.model !== "string" || !usage.model || usage.model !== row.model) {
+    return fail("funded answer stream and ledger provider or model disagree");
+  }
+  const normalizedTokens = (value: unknown) => {
+    const parsed = typeof value === "string" && /^\d+$/.test(value) ? Number(value) : value;
+    return typeof parsed === "number" && Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+  };
+  const cachedMatches = usage.cachedInputTokens === null
+    ? row.cached_input_tokens === null
+    : Number.isSafeInteger(usage.cachedInputTokens) && usage.cachedInputTokens === normalizedTokens(row.cached_input_tokens);
+  if (!Number.isSafeInteger(usage.inputTokens) || !Number.isSafeInteger(usage.outputTokens) || !cachedMatches ||
+      usage.inputTokens !== normalizedTokens(row.input_tokens) || usage.outputTokens !== normalizedTokens(row.output_tokens)) {
+    return fail("funded answer stream and ledger token counts disagree");
+  }
+  const answerUsd = count(typeof row.cost_usd_estimate === "string" && row.cost_usd_estimate.trim()
+    ? Number(row.cost_usd_estimate) : row.cost_usd_estimate);
+  const streamedUsd = count(usage.costUsdEstimate);
+  if (answerUsd === null || streamedUsd === null || Math.round(answerUsd * 1e6) !== Math.round(streamedUsd * 1e6)) {
+    return fail("funded answer stream and ledger need a matching aggregate cost");
+  }
+  const verdict = servedVerdict(rows, traceId, usage.provider, prices, jevInputBound);
+  // The route records the sum of billed drafts at their own rates. Applying
+  // the final provider's rate to the aggregate can invent a larger charge.
+  return verdict.ok && verdict.kind === "served" ? { ...verdict, answerUsd } : verdict;
+}
+
 /** Verify the complete S12 note stream against its closed, no-model ledger record. */
 async function jobNoteReadbackVerdict(rows: LedgerRow[], traceId: string, sse: string | null): Promise<LedgerVerdict> {
   const stream = jobNoteReadbackStream(sse);
@@ -532,7 +585,7 @@ export async function ledgerRowsFor(tenantId: string, traceId: string, opts: { d
     const deadline = Date.now() + (opts.waitMs ?? 20_000);
     for (;;) {
       const r = (await c.query(
-        `SELECT provider, model_used AS model, status, route_reason, outcome, input_tokens, output_tokens, cost_usd_estimate, evidence_packet
+        `SELECT provider, model_used AS model, status, route_reason, outcome, input_tokens, cached_input_tokens, output_tokens, cost_usd_estimate, evidence_packet
            FROM decision_traces WHERE tenant_id = $1 AND otel_trace_id = $2 AND lifecycle = 'closed'`,
         [tenantId, traceId],
       )) as { rows: LedgerRow[] };
@@ -603,6 +656,7 @@ export async function ledgerVerdictFor(
   read: (tenantId: string, traceId: string) => Promise<LedgerRow[]> = (t, tr) => ledgerRowsFor(t, tr),
   prices: Record<string, { input: number; output: number }> = PROVIDER_PRICES,
   jevInputBound = JEV_INPUT_BOUND,
+  funded = false,
 ): Promise<LedgerReceipt> {
   const stop = safetyStopTrace(sse);
   const abstain = abstainTrace(sse);
@@ -615,7 +669,9 @@ export async function ledgerVerdictFor(
   }
   const noteReadback = rows.some((row) => obj(obj(row.evidence_packet)?.answer_gate)?.reason === JOB_NOTE_TRACE_REASON);
   const verdict = noteReadback ? await jobNoteReadbackVerdict(rows, key, sse) :
-    stop ? zeroCallVerdict(rows, key) : abstain ? abstainVerdict(rows, key) : servedVerdict(rows, key, provider, prices, jevInputBound);
+    stop ? zeroCallVerdict(rows, key) : abstain ? abstainVerdict(rows, key) : funded
+      ? fundedServedVerdict(rows, key, sse, prices, jevInputBound)
+      : servedVerdict(rows, key, provider, prices, jevInputBound);
   return { traceId: key, rows, verdict };
 }
 
