@@ -69,14 +69,25 @@ export function Composer({ state, dispatch, adapter, hooks, attachmentTrapsTab =
   // which the host's outgoing message may still show — is not touched.
   const pendingRef = useRef(pending);
   const submitting = useRef(false);
-  // One per submission. `threadId` is the thread Stop first appears on, not the one sent from:
-  // a host may open the new conversation's thread as part of the send.
-  const stopGuard = useRef<{ readonly until: number; threadId?: string } | null>(null);
+  // One per submission. It follows the host's `busyOperationId`, across a thread change, once there
+  // is one. Until then it holds to `threadId`, the thread Stop first appears on (not the one sent
+  // from: a host may open the new conversation's thread as part of the send).
+  const stopGuard = useRef<{ readonly until: number; threadId?: string; operationId?: string } | null>(null);
   useLayoutEffect(() => {
+    const guard = stopGuard.current;
+    const operationId = hooks?.busyOperationId;
     if (!hooks?.busy) stopGuard.current = null;
-    else if (stopGuard.current) stopGuard.current.threadId ??= state.thread.id;
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- only when busy changes; a thread switch must not re-bind
-  }, [hooks?.busy]);
+    else if (!guard) return;
+    else if (guard.operationId !== undefined) {
+      if (operationId !== guard.operationId) stopGuard.current = null;
+    } else {
+      guard.threadId ??= state.thread.id;
+      if (operationId === undefined) return;
+      if (guard.threadId === state.thread.id) guard.operationId = operationId;
+      else stopGuard.current = null;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- a thread switch alone must not re-bind
+  }, [hooks?.busy, hooks?.busyOperationId]);
   const composerThread = useRef(state.thread.id);
   const composerDraft = useRef(state.draft);
   useLayoutEffect(() => {
@@ -401,7 +412,9 @@ export function Composer({ state, dispatch, adapter, hooks, attachmentTrapsTab =
             event.preventDefault();
             // detail 0 is keyboard or assistive activation, never the tail of a double-tap.
             const guard = stopGuard.current;
-            if (event.detail !== 0 && guard && guard.threadId === state.thread.id && performance.now() < guard.until) return;
+            if (event.detail !== 0 && guard && performance.now() < guard.until
+              && (guard.operationId !== undefined || guard.threadId === state.thread.id)) return;
+            stopGuard.current = null;
             hooks.onStop?.();
           }}><span aria-hidden="true">■</span><span className="fl-composer__label">Stop</span></button>
         : <button key="send" type="submit" className="fl-composer__send" aria-label="Send" disabled={!canSend || Boolean(hooks?.busy)}><span aria-hidden="true">↑</span><span className="fl-composer__label">Send</span></button>}

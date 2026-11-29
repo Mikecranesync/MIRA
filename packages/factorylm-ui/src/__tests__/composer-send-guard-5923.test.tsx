@@ -19,28 +19,37 @@ afterEach(() => {
   cleanup.splice(0).forEach(dispose => dispose());
 });
 
-function renderHost(options: { initialBusy?: boolean; checked?: boolean; throwSend?: boolean; opensThreadOnSend?: boolean } = {}) {
+function renderHost(options: {
+  initialBusy?: boolean; checked?: boolean; throwSend?: boolean;
+  opensThreadOnSend?: boolean; homeCreationPending?: boolean;
+  identifiesOperation?: boolean; initialOperationId?: string;
+} = {}) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
   const adapter = fakeAdapter();
   const calls = { sends: [] as string[], checks: [] as string[], accepted: 0, stops: 0 };
   let setBusy!: Dispatch<SetStateAction<boolean>>;
+  let setOperationId!: Dispatch<SetStateAction<string | undefined>>;
   let dispatch!: Dispatch<ShellAction>;
   let current!: ShellState;
   let pending: { resolve: () => void; reject: (error: Error) => void } | undefined;
 
   function Host() {
-    const [state, dispatchState] = useReducer(shellReducer, undefined, () => createShellState(getFixture(options.opensThreadOnSend ? "empty" : "general-ask"), PROFILES.web));
+    const [state, dispatchState] = useReducer(shellReducer, undefined, () => createShellState(getFixture(options.opensThreadOnSend || options.homeCreationPending ? "empty" : "general-ask"), PROFILES.web));
     const [busy, updateBusy] = useState(Boolean(options.initialBusy));
+    const [operationId, updateOperationId] = useState(options.initialOperationId);
     current = state;
     dispatch = dispatchState;
     setBusy = updateBusy;
-    const hooks: HostHooks = {
+    setOperationId = updateOperationId;
+    const hooks: HostHooks & { readonly busyOperationId?: string } = {
       busy,
+      ...(options.identifiesOperation ? { busyOperationId: operationId } : {}),
       onSend: text => {
         if (options.throwSend) throw new Error("Send was declined.");
         calls.sends.push(text);
+        if (options.identifiesOperation) updateOperationId("out-1");
         // The Home host creates the conversation while accepting this send;
         // Stop first appears with the new thread, not the Home thread.
         if (options.opensThreadOnSend) dispatchState({ type: "load-fixture", fixture: getFixture("general-ask") });
@@ -89,6 +98,12 @@ function renderHost(options: { initialBusy?: boolean; checked?: boolean; throwSe
     },
     complete: () => act(() => setBusy(false)),
     externalRequest: () => act(() => setBusy(true)),
+    identify: (id: string | undefined) => act(() => setOperationId(id)),
+    finishHomeCreation: () => act(() => {
+      setBusy(false);
+      dispatch({ type: "load-fixture", fixture: getFixture("general-ask") });
+      setBusy(true);
+    }),
     switchThread: () => act(() => dispatch({ type: "load-fixture", fixture: getFixture("grounded-answer") })),
     accept: async () => {
       if (!pending) throw new Error("No checked send is pending.");
@@ -258,6 +273,90 @@ describe("#5923 Send-to-Stop pointer guard", () => {
     expect(host.draft()).toBe(QUESTION);
     host.externalRequest();
     host.click("Stop");
+    expect(counts(host)).toEqual({ send: 0, check: 0, stop: 1 });
+  });
+
+  it("keeps one identified Home submission protected after busy first rendered on Home and creation opens its thread", () => {
+    const host = renderHost({ identifiesOperation: true, homeCreationPending: true });
+    host.begin();
+    const firstBusyThread = host.threadId();
+    host.finishHomeCreation();
+    expect(host.threadId()).not.toBe(firstBusyThread);
+    host.click("Stop", 1);
+    expect(counts(host)).toEqual({ send: 1, check: 0, stop: 0 });
+  });
+
+  it("lets a different identified operation in the same thread Stop immediately", () => {
+    const host = renderHost({ identifiesOperation: true });
+    host.begin();
+    const thread = host.threadId();
+    host.identify("out-2");
+    expect(host.threadId()).toBe(thread);
+    host.click("Stop", 1);
+    expect(counts(host)).toEqual({ send: 1, check: 0, stop: 1 });
+  });
+
+  it("ends protection when a known operation identity clears while the host remains busy", () => {
+    const host = renderHost({ identifiesOperation: true });
+    host.begin();
+    host.identify(undefined);
+    host.click("Stop", 1);
+    expect(counts(host)).toEqual({ send: 1, check: 0, stop: 1 });
+  });
+
+  for (const laterId of ["out-1", "out-2"]) {
+    it(`never re-arms a retired guard when cleared identity is later followed by ${laterId}`, () => {
+      const host = renderHost({ identifiesOperation: true });
+      host.begin();
+      host.identify(undefined);
+      host.identify(laterId);
+      host.click("Stop", 1);
+      expect(counts(host)).toEqual({ send: 1, check: 0, stop: 1 });
+    });
+  }
+
+  it("adopts the checked send's first identity on its original thread and preserves its own thread handoff", () => {
+    const host = renderHost({ checked: true, identifiesOperation: true, homeCreationPending: true });
+    host.begin();
+    // The check was busy before it published an outgoing composition.
+    host.identify("out-1");
+    host.finishHomeCreation();
+    host.click("Stop", 1);
+    expect(counts(host)).toEqual({ send: 0, check: 1, stop: 0 });
+  });
+
+  it("does not adopt a checked wait's first identity after an unrelated thread switch", () => {
+    const host = renderHost({ checked: true, identifiesOperation: true });
+    host.begin();
+    const submittedThread = host.threadId();
+    host.switchThread();
+    expect(host.threadId()).not.toBe(submittedThread);
+    host.identify("out-2");
+    host.click("Stop", 1);
+    expect(counts(host)).toEqual({ send: 0, check: 1, stop: 1 });
+  });
+
+  it("does not restart an expired deadline when a checked send first publishes its identity", async () => {
+    const host = renderHost({ checked: true, identifiesOperation: true });
+    host.begin();
+    await later();
+    host.identify("out-1");
+    host.click("Stop", 1);
+    expect(counts(host)).toEqual({ send: 0, check: 1, stop: 1 });
+  });
+
+  it("lets an unrelated thread Stop when the host filters away the previous operation's identity", () => {
+    const host = renderHost({ identifiesOperation: true });
+    host.begin();
+    host.switchThread();
+    host.identify(undefined);
+    host.click("Stop", 1);
+    expect(counts(host)).toEqual({ send: 1, check: 0, stop: 1 });
+  });
+
+  it("does not arm a guard merely because an initially-busy host publishes an identity", () => {
+    const host = renderHost({ initialBusy: true, identifiesOperation: true, initialOperationId: "out-1" });
+    host.click("Stop", 1);
     expect(counts(host)).toEqual({ send: 0, check: 0, stop: 1 });
   });
 });
