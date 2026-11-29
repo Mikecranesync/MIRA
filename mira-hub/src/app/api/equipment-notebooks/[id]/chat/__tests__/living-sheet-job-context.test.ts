@@ -430,6 +430,25 @@ describe("#5335 exact job-note recall", () => {
     expect(nbMock.recordTurn).toHaveBeenCalledWith(TENANT, NB, expect.objectContaining({ answerText: result }));
   });
 
+  it.each([
+    ["nonconsecutive list markers", ["Inputs:", "", "7. Thermal switch", "9. Discharge sensor", "", "3) Motor relay", "8) Limit switch"]],
+    ["indented notation", ["Inputs:", "", "    _DI7_ thermal switch", "\tDI9 discharge sensor"]],
+  ])("#6212 preserves %s as literal attributed note text", async (_label, lines) => {
+    storeMock.readJobNotes.mockResolvedValue({
+      status: "ok", title: "Relay check", finished: false, earlier: 0,
+      notes: [{ text: lines.join("\n"), author: "Riley [QA]", mine: false }],
+    });
+    const { result } = await answer("Show saved notes on the open CV-101 job?");
+    const html = renderToStaticMarkup(createElement(AnswerMarkdown, { content: result, citations: [] }));
+    const quote = html.match(/<blockquote\b[^>]*>[\s\S]*?<\/blockquote>/)?.[0] ?? "";
+    expect(quote).toContain("Note by Riley [QA]: Inputs:");
+    expect(quote).not.toMatch(/<(?:ol|ul|pre|code)\b/);
+    // The renderer lays out whitespace around break tags. Compare the literal note labels and text.
+    for (const entry of lines.slice(1).filter(Boolean)) expect(quote).toContain(entry.trimStart());
+    expect(nbMock.recordTurn).toHaveBeenCalledWith(TENANT, NB, expect.objectContaining({ answerText: result }));
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it("releases a failed job read so a retry with the same request ID can answer", async () => {
     const clientRequestId = "88888888-8888-4888-8888-888888888888";
     const requestBody = { message: Q, mode: "general", clientRequestId, livingSheetJobId: JOB_ID };
