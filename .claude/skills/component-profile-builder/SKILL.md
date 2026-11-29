@@ -1,6 +1,8 @@
 ---
 name: component-profile-builder
-description: Use when turning manuals, BOMs, PLC tags, wiring diagrams, work orders, and technician notes into reusable component profiles. Triggers on edits to `mira-crawler/ingest/`, manual ingestion flows, or when a customer onboarding spec arrives.
+description: Use when turning manuals, BOMs, PLC tags, wiring diagrams, work orders, and technician notes into reusable component profiles. Drafts the profile in memory or as a file; persisting proposals needs explicit authorization.
+# Manual-only: its last step can write knowledge-graph proposals to a database. Never auto-invoke.
+disable-model-invocation: true
 ---
 
 # Component Profile Builder
@@ -126,7 +128,7 @@ confidence: high     # overall — template (low) | proposed (medium) | verified
 5. **Mine work-order history** — call `work-order-history-miner` skill for known fixes + failure patterns.
 6. **Draft profile** — fill schema above. Unknowns stay `unknown`.
 7. **Score confidence** — overall is the **min** of populated-field confidences. A single low-confidence field caps the whole profile.
-8. **Propose relationships** — only through `mira-crawler/ingest/proposal_writer.propose_relationship` (see the `knowledge-graph-proposer` skill). Never auto-verify. `mira-component-graph-mcp` is spec-only.
+8. **Stop with a draft.** Hand back the profile and its proposed relationships as a file or message. Persisting them through `mira-crawler/ingest/proposal_writer.propose_relationship` (see the `knowledge-graph-proposer` skill) happens only after the person names the environment and tenant and approves the proposals. Never auto-verify. `mira-component-graph-mcp` is spec-only.
 
 ## SaaS value
 

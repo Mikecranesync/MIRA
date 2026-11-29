@@ -76,7 +76,7 @@ Turn raw CMMS work-order history into the intelligence MIRA needs to ground trou
 ## What to do when invoked
 
 1. Identify the CMMS surface — Atlas CMMS (`mira-cmms/`), MaintainX via Nango, or other tenant CMMS
-2. Pull work-order history scoped to the relevant asset(s) — read-only, via the `mira-mcp/server.py` `cmms_list_*` tools (`cmms_list_work_orders`, `cmms_list_assets`, `cmms_list_pm_schedules`)
+2. Get work-order history scoped to one tenant and the named asset(s), read-only. Do not use `cmms_list_work_orders` for this: it takes only a status and a limit, reads whatever CMMS account the MCP server is configured with, and cannot filter by tenant or asset, so it can return another tenant's records and miss older ones. Ask the person for an authorized asset-scoped export (or a tenant-bound, asset-filtered, paginated source they confirm); if none exists, stop and say so
 3. Run the aggregations above
 4. Generate findings per schema
 5. Propose KG relationships → hand off to `knowledge-graph-proposer` skill

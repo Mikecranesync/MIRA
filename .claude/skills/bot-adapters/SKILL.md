@@ -30,8 +30,12 @@ All four adapters share the same structure:
    a. Extract chat_id (platform-specific session key)
    b. Extract text and optional photo/file
    c. Resize image to MAX_VISION_PX if photo (cuts latency)
-   d. Build a NormalizedChatEvent (platform, tenant_id, user_id, chat id, text, attachments)
-      and send it through ChatDispatcher.dispatch() → reply
+   d. Normalize it the way SlackChatAdapter.normalize_incoming does: a NormalizedChatEvent
+      (mira-bots/shared/chat/types.py) with event_id, platform, external_user_id and
+      external_channel_id taken from the authenticated platform event, plus thread, text and
+      attachments. tenant_id and user_id are the canonical MIRA IDs the identity service
+      resolves; the dispatcher fails closed for an unenrolled sender. Then
+      ChatDispatcher.dispatch() → reply
    e. Send reply through platform API
 ```
 

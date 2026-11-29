@@ -30,6 +30,7 @@ OPERATIONAL = frozenset(
     {
         "autonomous-run",
         "bot-grounding-tests",
+        "component-profile-builder",
         "conversation-forensic",
         "defect-workflow",
         "design-ship-routine",
@@ -83,13 +84,17 @@ MAX_DESCRIPTION = 1024
 
 
 def _frontmatter(text: str) -> dict | None:
-    if not text.startswith("---"):
-        return None
-    parts = text.split("---", 2)
-    if len(parts) < 3:
+    # The header sits between two standalone `---` lines; a `---` inside a value
+    # or trailing text on a delimiter line must not count as a delimiter.
+    lines = text.splitlines()
+    if not lines or lines[0].rstrip() != "---":
         return None
     try:
-        data = yaml.safe_load(parts[1])
+        end = next(i for i in range(1, len(lines)) if lines[i].rstrip() == "---")
+    except StopIteration:
+        return None
+    try:
+        data = yaml.safe_load("\n".join(lines[1:end]))
     except yaml.YAMLError:
         return None
     return data if isinstance(data, dict) else None

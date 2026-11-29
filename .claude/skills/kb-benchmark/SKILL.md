@@ -163,6 +163,8 @@ doppler run --project factorylm --config stg -- \
   -F "file=@/path/to/manual.pdf"
 ```
 
+> **Before any Celery recipe below:** `doppler run` only sets the host shell. The task runs inside the already-running `mira-celery-worker`, with that container's own broker, Neon URL, tenant and Apify token. A human first confirms the worker belongs to an isolated staging Compose project and that its target database and tenant are staging. If that cannot be confirmed, stop; do not submit the task.
+
 ### URL via Celery ingest task
 ```bash
 doppler run --project factorylm --config stg -- \

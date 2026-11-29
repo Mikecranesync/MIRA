@@ -19,7 +19,9 @@ Three failure modes this prevents:
 
 ## When to invoke
 
-**Always** for: new server-rendered view (`renderHome`, `renderCmms`, ...), restyled component, copy/layout edit on a public surface, header/footer/nav change, new email template, anything in `mira-web/public/*.css` or `mira-web/src/views/`.
+> **Check the UI cutover rule first** (`.claude/rules/factorylm-unified-ui-cutover.md`). The mira-web presentation tree (`mira-web/src/views/`, `mira-web/public/**`) is feature-frozen. New screens and new presentation go into the shared shell (`packages/factorylm-theme/**`, `packages/factorylm-interaction/**`, `packages/factorylm-ui/**`, `apps/factorylm-ui-lab/**`) and the bounded adapter root `mira-web/src/factorylm-ui/**`. Editing a guarded legacy path is allowed only for a qualified exception with the `legacy-ui-exception` label and the PR-body section the rule describes. If the change is new presentation in a guarded path and no exception applies, stop and ask.
+
+**Use for** the snapshot, verify and proof loop on: a qualified legacy correction under an audited exception, a change to the bounded adapter root, header/footer/nav fixes, and email templates. Everything below about `head()`, Wave-B components and the verification map applies only to such audited legacy corrections.
 
 **Skip** for: server-only logic (no markup change), routing changes that don't alter rendered HTML, copy in robots/sitemap, or alt text only.
 
@@ -59,7 +61,7 @@ bun run snapshot:before http://localhost:3000/<route> <issue-label>
 ### 2. Implement
 
 - **Backend changes:** TDD. Write the test for the storage/util layer first, run it red, implement until green. Use dependency-injection (storage interface + in-memory adapter for tests) when the code touches NeonDB, so unit tests skip the `@neondatabase/serverless` Client import bug that breaks the existing test suite.
-- **View changes:** server-render through TypeScript helpers (`head()` + Wave-B components). Don't write static HTML files for new pages.
+- **View changes:** new pages go into the shared shell, not `mira-web/src/views/`. For an audited legacy correction only, keep to the existing TypeScript helpers (`head()` + Wave-B components). Don't write static HTML files.
 - **Tokens, not hex.** Reference `var(--fl-navy-900)`, never `#1B365D` directly.
 - **One H1, no skipped headings, semantic `<label>` even when visually-hidden.**
 
@@ -157,7 +159,7 @@ home: {
 }
 ```
 
-Extend this map when you add a new public surface. The discipline of writing the assertions BEFORE you ship doubles as a design checklist — what does this page need to be considered correct?
+Extend this map only for a surface covered by an audited legacy exception. The discipline of writing the assertions BEFORE you ship doubles as a design checklist — what does this page need to be considered correct?
 
 ## Tools
 

@@ -1696,9 +1696,17 @@ def test_skills_lint_catches_each_defect(tmp_path):
 
     (tmp_path / ".claude" / "skills" / "loose.md").write_text("# loose\n", encoding="utf-8")
     _write_skill(
-        tmp_path, "bad-yaml", "name: bad-yaml\ndescription: Has: an unquoted colon: here\n"
+        tmp_path,
+        "bad-yaml",
+        "name: bad-yaml\ndescription: Has: an unquoted colon: here\n",
     )
     _write_skill(tmp_path, "wrong-name", good.format(n="other"))
+    d = tmp_path / ".claude" / "skills" / "bad-delim"
+    d.mkdir(parents=True)
+    (d / "SKILL.md").write_text(
+        "--- name: bad-delim\ndescription: Stray text on the opening line.\n---\nBody.\n",
+        encoding="utf-8",
+    )
     _write_skill(tmp_path, "merge-pr", good.format(n="merge-pr"))
     _write_skill(tmp_path, "unlinked", good.format(n="unlinked"))
     (agents / "missing").symlink_to("../../.claude/skills/missing")
@@ -1715,5 +1723,17 @@ def test_skills_lint_catches_each_defect(tmp_path):
         ".agents/skills/missing: broken link",
         ".agents/skills/plain: must be a symlink",
         ".agents/skills/unlinked: missing; link it",
+        "bad-delim/SKILL.md: frontmatter",
     ):
         assert needle in out, (needle, out)
+
+
+def test_skills_lint_keeps_dashes_inside_a_description(tmp_path):
+    lint = _load_skills_lint()
+    desc = "Does a thing --- even with dashes. Use when needed."
+    d = _write_skill(tmp_path, "dashes", f'name: dashes\ndescription: "{desc}"\n')
+    agents = tmp_path / ".agents" / "skills"
+    agents.mkdir(parents=True)
+    (agents / "dashes").symlink_to("../../.claude/skills/dashes")
+    assert lint.lint(tmp_path) == []
+    assert lint._frontmatter((d / "SKILL.md").read_text(encoding="utf-8"))["description"] == desc
