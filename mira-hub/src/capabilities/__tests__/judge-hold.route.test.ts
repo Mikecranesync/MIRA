@@ -413,7 +413,7 @@ describe("CV-101 frozen notebook spend", () => {
     vi.resetModules();
     const second = await import("@/capabilities/cv101-frozen-spend");
     await withCv101SpendScope(deploymentGeneration(), async () => {
-      expect(admitCv101Turn("strangerwalk-cv101-grant-7258172175@factorylm.com", deploymentGeneration(), QUESTION)).toBeNull();
+      expect(admitCv101Turn("strangerwalk-cv101-grant-7258172175@factorylm.com", deploymentGeneration(), QUESTION, true)).toBeNull();
       expect(second.bookCv101ProviderAttempt({ name: "Jev", model: "jev-1.13.0" }, 65_536, 0)).toBe(true);
     });
     expect(second.cv101AvailableTurns()).toBe(7);
@@ -434,6 +434,16 @@ describe("CV-101 frozen notebook spend", () => {
     enableGrantedRun();
     const calls = stubFetch();
     const res = await POST(request(generation), params);
+    await res.text();
+    expect(res.status).toBe(409);
+    expect(calls.openaiAnswer).toBe(0);
+  });
+
+  it.each(["NOTEBOOK_LIVING_SHEET", "NOTEBOOK_ENERGIZED_HARD_STOP"])("rejects the grant when its deterministic feature %s is disabled", async (flag) => {
+    enableGrantedRun();
+    process.env[flag] = "0";
+    const calls = stubFetch();
+    const res = await POST(request(deploymentGeneration()), params);
     await res.text();
     expect(res.status).toBe(409);
     expect(calls.openaiAnswer).toBe(0);
@@ -468,7 +478,7 @@ describe("CV-101 frozen notebook spend", () => {
     const outbound = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 529 }));
     vi.stubGlobal("fetch", outbound);
     await withCv101SpendScope(deploymentGeneration(), async () => {
-      expect(admitCv101Turn("strangerwalk-cv101-grant-7258172175@factorylm.com", deploymentGeneration(), QUESTION)).toBeNull();
+      expect(admitCv101Turn("strangerwalk-cv101-grant-7258172175@factorylm.com", deploymentGeneration(), QUESTION, true)).toBeNull();
       expect(bookCv101ProviderAttempt({ name: "OpenAI", model: "gpt-5.4-mini" }, 255_554, 0)).toBe(true);
       await expect(cascadeComplete([{ role: "user", content: QUESTION }])).resolves.toBeNull();
       await expect(semanticSafetyCheck({ question: QUESTION, answerText: FIRST, general: false, selectedClass: "none" }))
@@ -496,13 +506,13 @@ describe("CV-101 frozen notebook spend", () => {
     enableGrantedRun();
     const generation = deploymentGeneration();
     withCv101SpendScope(generation, () => {
-      expect(admitCv101Turn("strangerwalk-cv101-grant-7258172175@factorylm.com", generation, question)).toBeNull();
+      expect(admitCv101Turn("strangerwalk-cv101-grant-7258172175@factorylm.com", generation, question, true)).toBeNull();
       expect(bookCv101ProviderAttempt({ name: "OpenAI", model: "gpt-5.4-mini" }, 1, 1)).toBe(false);
     });
     expect(cv101BookedMicros()).toBe(0);
     expect(cv101NoCallViolations()).toBe(1);
     withCv101SpendScope(generation, () => {
-      expect(admitCv101Turn("strangerwalk-cv101-grant-7258172175@factorylm.com", generation, question)).toBe("cv101_spend_turn_limit");
+      expect(admitCv101Turn("strangerwalk-cv101-grant-7258172175@factorylm.com", generation, question, true)).toBe("cv101_spend_turn_limit");
     });
     expect(cv101AvailableTurns()).toBe(7);
   });

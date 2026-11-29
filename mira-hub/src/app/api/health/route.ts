@@ -31,6 +31,7 @@ export async function GET() {
   void warmQueryEmbedder().catch(() => undefined);
   // Deploy identity (#2226) — baked at build time, surfaced here so the same
   // probe that reports liveness also says WHICH code is live. See /api/version.
+  const fingerprint = inferenceFingerprint();
   const identity = {
     version: process.env.MIRA_APP_VERSION || "unknown",
     gitSha: process.env.MIRA_GIT_SHA || "unknown",
@@ -40,10 +41,12 @@ export async function GET() {
     // the Stranger Walk can detect a same-image redeploy and price its budget
     // from the running Hub instead of its own Doppler snapshot. Non-secret.
     deploymentGeneration: deploymentGeneration(),
-    inferenceFingerprint: inferenceFingerprint(),
-    cv101AvailableTurns: cv101AvailableTurns(),
-    cv101BookedMicros: cv101BookedMicros(),
-    cv101NoCallViolations: cv101NoCallViolations(),
+    inferenceFingerprint: fingerprint,
+    ...(fingerprint.summary.cv101FrozenSpend ? {
+      cv101AvailableTurns: cv101AvailableTurns(),
+      cv101BookedMicros: cv101BookedMicros(),
+      cv101NoCallViolations: cv101NoCallViolations(),
+    } : {}),
   };
 
   // Effective retrieval-approval gate (Workstream B, PRD §8.2). Non-secret:

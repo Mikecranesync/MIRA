@@ -117,7 +117,7 @@ describe("GET /api/health approvedRetrievalEnforced", () => {
       });
 
       withCv101SpendScope(start.deploymentGeneration, () => {
-        expect(admitCv101Turn("strangerwalk-cv101-grant-7258172175@factorylm.com", start.deploymentGeneration, "What is the listed contact rating?")).toBeNull();
+        expect(admitCv101Turn("strangerwalk-cv101-grant-7258172175@factorylm.com", start.deploymentGeneration, "What is the listed contact rating?", true)).toBeNull();
         expect(bookCv101ProviderAttempt({ name: "Jev", model: "jev-1.13.0" }, 65_536, 0)).toBe(true);
       });
       const active = await (await GET()).json();

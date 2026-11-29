@@ -1,6 +1,4 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { energizedHardStopEnabled } from "./energized-work-stop";
-import { livingSheetEnabled } from "./living-sheet/flag";
 import { environmentName } from "./observability/config";
 import { openAiRunBudget } from "./openai-run-budget";
 import { OPENROUTER_TEXT_MODEL, OPENROUTER_TEXT_PRICE_CEILING } from "../lib/inference/canonical-cascade";
@@ -46,40 +44,42 @@ const spend = runtime.miraCv101FrozenSpend ??= {
   bookedMicros: 0,
 };
 
-export function cv101FrozenSpendProfile() {
-  return environmentName() === "staging" &&
-    process.env.MIRA_CV101_SPEND_GRANT === CV101_FROZEN_SPEND.runId &&
-    energizedHardStopEnabled() &&
-    livingSheetEnabled()
+export function cv101StageGrant() {
+  return environmentName() === "staging" && process.env.MIRA_CV101_SPEND_GRANT === CV101_FROZEN_SPEND.runId
     ? CV101_FROZEN_SPEND
     : null;
 }
 
 export function cv101AvailableTurns(): number | undefined {
-  return cv101FrozenSpendProfile() ? CV101_FROZEN_SPEND.turns - spend.usedPaidTurns - spend.usedZeroCostQuestions.size : undefined;
+  return cv101StageGrant() ? CV101_FROZEN_SPEND.turns - spend.usedPaidTurns - spend.usedZeroCostQuestions.size : undefined;
 }
 
 export function cv101BookedMicros(): number | undefined {
-  return cv101FrozenSpendProfile() ? spend.bookedMicros : undefined;
+  return cv101StageGrant() ? spend.bookedMicros : undefined;
 }
 
 export function cv101NoCallViolations(): number | undefined {
-  return cv101FrozenSpendProfile() ? spend.noCallViolations : undefined;
+  return cv101StageGrant() ? spend.noCallViolations : undefined;
 }
 
 export function withCv101SpendScope<T>(generation: string | null, run: () => T): T {
-  if (generation === null && !cv101FrozenSpendProfile()) return run();
+  if (generation === null && !cv101StageGrant()) return run();
   return spend.scope.run({ generation }, run);
 }
 
-export function admitCv101Turn(email: string | undefined, deploymentGeneration: string, message: string): string | null {
+export function admitCv101Turn(
+  email: string | undefined,
+  deploymentGeneration: string,
+  message: string,
+  qualificationReady: boolean,
+): string | null {
   const turn = spend.scope.getStore();
   const isWalk = email === WALK_EMAIL;
   if (!isWalk && turn?.generation == null) {
     if (turn) turn.remainingMicros = null;
     return null;
   }
-  if (!cv101FrozenSpendProfile()) return "cv101_spend_grant_inactive";
+  if (!qualificationReady || !cv101StageGrant()) return "cv101_spend_grant_inactive";
   if (!isWalk) return "cv101_spend_wrong_account";
   if (!turn || turn.generation !== deploymentGeneration) return "cv101_spend_wrong_generation";
   if (zeroCostQuestions.has(message)) {

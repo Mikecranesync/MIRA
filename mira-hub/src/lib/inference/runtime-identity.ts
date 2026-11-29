@@ -23,13 +23,15 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 
-import { cv101FrozenSpendProfile, CV101_TOGETHER_RATE, type CV101_FROZEN_SPEND } from "../../capabilities/cv101-frozen-spend";
+import { cv101StageGrant, CV101_TOGETHER_RATE, type CV101_FROZEN_SPEND } from "../../capabilities/cv101-frozen-spend";
+import { energizedHardStopEnabled } from "../../capabilities/energized-work-stop";
+import { livingSheetEnabled } from "../../capabilities/living-sheet/flag";
 import { JUDGE_OUTPUT_TOKENS, semanticCheckEnabled } from "../../capabilities/answer-safety-check";
 import { jevDecisionEnabled, jevShadowEnabled } from "../../capabilities/observability/config";
 import { openAiModelDispatchable } from "../../capabilities/openai-run-budget";
 import { QUERY_REWRITE_MAX_TOKENS, queryRewriteEnabled } from "../../capabilities/query-rewrite";
 import { classifierProviders } from "../llm/cascade";
-import { canonicalProviders, canonicalSeamEnabled, declaredPricePerMtok, maxOutputTokens, NOTEBOOK_ANSWER_MAX_OUTPUT_TOKENS } from "./canonical-cascade";
+import { canonicalProviders, canonicalSeamEnabled, declaredPricePerMtok, maxOutputTokens } from "./canonical-cascade";
 import { effectiveNotebookProviders } from "./legacy-cascade";
 
 // Next can load health and chat in separate route bundles in the same process.
@@ -38,6 +40,12 @@ const GENERATION = runtime.miraDeploymentGeneration ??= `${new Date().toISOStrin
 
 export function deploymentGeneration(): string {
   return GENERATION;
+}
+
+export const NOTEBOOK_ANSWER_MAX_OUTPUT_TOKENS = 1400;
+
+export function cv101RuntimeSpendProfile() {
+  return energizedHardStopEnabled() && livingSheetEnabled() ? cv101StageGrant() : null;
 }
 
 export type ProviderFingerprint = {
@@ -75,7 +83,7 @@ function envPrice(name: string): number | null {
 
 /** Name, model and booked rate only — never the key or URL. */
 function fingerprintOf(p: { name: string; model: string }): ProviderFingerprint {
-  let price = p.name === "Together" && cv101FrozenSpendProfile() && p.model === "meta-llama/Llama-3.3-70B-Instruct-Turbo"
+  let price = p.name === "Together" && cv101RuntimeSpendProfile() && p.model === "meta-llama/Llama-3.3-70B-Instruct-Turbo"
     ? CV101_TOGETHER_RATE
     : declaredPricePerMtok(p.name, p.model);
   if (price && p.name === "OpenAI") {
@@ -120,14 +128,17 @@ function safetyJudgeLane(): QueryRewriteLane {
 }
 
 export function inferenceFingerprint(): InferenceFingerprint {
-  const cv101FrozenSpend = cv101FrozenSpendProfile();
+  const cv101FrozenSpend = cv101RuntimeSpendProfile();
+  const canonicalSeam = canonicalSeamEnabled();
   const summary: InferenceFingerprintSummary = {
-    canonicalSeam: canonicalSeamEnabled(),
+    canonicalSeam,
     maxOutputTokens: maxOutputTokens(),
     providers: effectiveNotebookProviders().filter(dispatchable).map(fingerprintOf),
     ...(cv101FrozenSpend ? {
       cv101FrozenSpend,
-      notebookMaxOutputTokens: Math.min(maxOutputTokens(), NOTEBOOK_ANSWER_MAX_OUTPUT_TOKENS),
+      notebookMaxOutputTokens: canonicalSeam
+        ? Math.min(maxOutputTokens(), NOTEBOOK_ANSWER_MAX_OUTPUT_TOKENS)
+        : NOTEBOOK_ANSWER_MAX_OUTPUT_TOKENS,
     } : {}),
     optionalMetered: {
       jevShadow: jevShadowEnabled(),

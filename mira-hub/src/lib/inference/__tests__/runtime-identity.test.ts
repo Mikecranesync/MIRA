@@ -75,6 +75,17 @@ describe("deploymentGeneration", () => {
 });
 
 describe("inferenceFingerprint", () => {
+  it("reports the actual answer cap for a CV-101 grant under either serving cascade", () => {
+    process.env.OTEL_RESOURCE_ATTRIBUTES = "deployment.environment.name=staging";
+    process.env.MIRA_CV101_SPEND_GRANT = "grant-7258172175";
+    process.env.NOTEBOOK_LIVING_SHEET = "1";
+    process.env.NOTEBOOK_ENERGIZED_HARD_STOP = "1";
+    process.env.MIRA_TURN_MAX_OUTPUT_TOKENS = "400";
+    expect(inferenceFingerprint().summary.notebookMaxOutputTokens).toBe(400);
+    process.env.MIRA_CANONICAL_SEAM = "0";
+    expect(inferenceFingerprint().summary.notebookMaxOutputTokens).toBe(1400);
+  });
+
   it("hash is sha256 of the canonical summary, so the summary alone reproduces it", () => {
     const fp = inferenceFingerprint();
     const expected = createHash("sha256").update(JSON.stringify(fp.summary)).digest("hex").slice(0, 16);

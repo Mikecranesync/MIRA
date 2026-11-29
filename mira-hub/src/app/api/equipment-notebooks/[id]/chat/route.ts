@@ -48,7 +48,7 @@ import type { SafetyOutcome, TurnEvidencePacket } from "@/capabilities/observabi
 import { citesOnlyUnconfirmedPhotoReadings } from "@/capabilities/photo-source";
 import { notebookQuestionTopK } from "@/capabilities/reranker";
 import { admitCv101Turn, bookCv101ProviderAttempt, CV101_GENERATION_HEADER, withCv101SpendScope } from "@/capabilities/cv101-frozen-spend";
-import { deploymentGeneration } from "@/lib/inference/runtime-identity";
+import { cv101RuntimeSpendProfile, deploymentGeneration, NOTEBOOK_ANSWER_MAX_OUTPUT_TOKENS } from "@/lib/inference/runtime-identity";
 import type { GenerationAttempt } from "@/capabilities/observability/turn-evidence-packet";
 import { ungroundedUnitClaim } from "@/capabilities/observability/anomalies";
 import { finishedAfterChunk } from "@/capabilities/stream-stop";
@@ -208,7 +208,6 @@ import {
   usageFrame,
   usageFromRaw,
   type TurnUsage,
-  NOTEBOOK_ANSWER_MAX_OUTPUT_TOKENS,
 } from "@/lib/inference/canonical-cascade";
 import { legacyProviders } from "@/lib/inference/legacy-cascade";
 import { persistTurnUsage } from "@/lib/inference/persist-usage";
@@ -1364,7 +1363,7 @@ async function handleChatTurn(
   // untouched; with zero chunks it still abstains without calling a provider.
   const general = body.mode === "general";
   const message = (body.message ?? "").trim();
-  const spendRefusal = admitCv101Turn(ctx.email, deploymentGeneration(), message);
+  const spendRefusal = admitCv101Turn(ctx.email, deploymentGeneration(), message, cv101RuntimeSpendProfile() !== null);
   if (spendRefusal) return NextResponse.json({ error: spendRefusal }, { status: 409 });
   if (!message) return NextResponse.json({ error: "message_required" }, { status: 400 });
   if (message.length > 4000) {

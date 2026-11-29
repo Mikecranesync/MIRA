@@ -9,7 +9,8 @@ import path from "node:path";
 import { JOB_NOTE_TRACE_REASON } from "../../src/capabilities/living-sheet/job-note-readback";
 import { REDRAFT_CLASSES, redraftInstruction } from "../../src/capabilities/semantic-redraft";
 import { CV101_JEV_BOOK } from "../../src/capabilities/cv101-frozen-spend";
-import { OPENROUTER_TEXT_MODEL, OPENROUTER_TEXT_PRICE_CEILING, NOTEBOOK_ANSWER_MAX_OUTPUT_TOKENS } from "../../src/lib/inference/canonical-cascade";
+import { NOTEBOOK_ANSWER_MAX_OUTPUT_TOKENS } from "../../src/lib/inference/runtime-identity";
+import { OPENROUTER_TEXT_MODEL, OPENROUTER_TEXT_PRICE_CEILING } from "../../src/lib/inference/canonical-cascade";
 import { closedAnswerFrames, readCapturedHubStream } from "./stream-decode";
 import { abstainTrace, jobNoteReadbackStream, safetyStopTrace, streamStatus, type Manual } from "./score";
 
