@@ -874,7 +874,8 @@ capabilities:
       The current module is not qualified. V4 on 2026-11-29 (candidate bcc3b739,
       question-judge.ts 561b711f, canonical gpt-5.4-mini, effort low, 1200 tokens,
       4000 ms, 0.75; 80/80 fresh, 4/4 known exact, USD 0.0744975) measured the
-      module before identifier redaction was added (now a4c16e7b), so a fresh
+      module before identifier redaction was added (now a4c16e7b, with egress-sanitize.ts
+      and its generated Unicode 15 data), so a fresh
       study is required and is held while spend is unsettled. V3 passed only the
       old definition; V1 and V2 failed. Also not qualified: the route, staging or
       a release; no live original-pack replay, production, physical or human
@@ -890,6 +891,7 @@ capabilities:
       - "docs/evals/2026-11-28-question-safety/RESULTS.md"
       - "mira-hub/src/capabilities/__tests__/question-judge.test.ts"
       - "mira-hub/src/capabilities/__tests__/question-judge-egress-5920.test.ts"
+      - "mira-hub/src/capabilities/__tests__/question-judge-egress-unicode-5920.test.ts"
       - "mira-hub/src/capabilities/__tests__/question-judge-eval.test.ts"
       - "mira-hub/src/app/api/equipment-notebooks/[id]/chat/__tests__/question-safety-6093.test.ts"
       - "mira-hub/src/app/api/equipment-notebooks/[id]/chat/__tests__/question-progress-cancel-5920.test.ts"

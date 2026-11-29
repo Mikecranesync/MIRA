@@ -9,34 +9,60 @@
  *
  * Limits carried from the router: IPv6 and serial labels in other languages are
  * not matched, and "serial <word>" is redacted even when the word is a part
- * name ("serial connector"). This is not a general PII scrubber. The two
- * runtimes' Unicode tables also differ: beside a character only the newer one
- * knows, or a combining U+0345, a match can be missed here.
+ * name ("serial connector"). This is not a general PII scrubber.
  *
- * No imports: any egress seam can use it.
+ * What counts as a word character, digit, space or case-insensitive letter is
+ * Python's, written out from its Unicode 15 tables rather than asked of the
+ * JavaScript engine, whose answers differ and move between releases. There is
+ * no `i` flag: it would also widen the word boundaries. The only import is that
+ * generated data, so any egress seam can use this.
  */
 
-// Python and JavaScript disagree about \b, \d, \s and about which letters
-// ignore-case matches, so Python's meaning of each is spelled out.
-const WORD = "[\\p{L}\\p{N}_]";
-const B = `(?:(?<=${WORD})(?!${WORD})|(?<!${WORD})(?=${WORD}))`;
-const D = "\\p{Nd}";
-// Python's \s: unlike JavaScript's it has U+001C-001F and U+0085, not U+FEFF.
-const S = "\\t-\\r\\u001C-\\u001F \\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000";
-// Python's ignore-case also reads U+0130 and U+0131 as "I".
-const I = "[I\\u0130\\u0131]";
+import {
+  A_TO_Z,
+  DIGIT,
+  LETTER_A,
+  LETTER_B,
+  LETTER_E,
+  LETTER_I,
+  LETTER_L,
+  LETTER_M,
+  LETTER_N,
+  LETTER_O,
+  LETTER_R,
+  LETTER_S,
+  LETTER_U,
+  SPACE,
+  WORD,
+} from "./egress-unicode15.generated";
+
+// Python's \b: a word character on exactly one side.
+const B = `(?:(?<=[${WORD}])(?![${WORD}])|(?<![${WORD}])(?=[${WORD}]))`;
+const D = `[${DIGIT}]`;
+const S = SPACE;
 const OCTET = `(?:25[0-5]|2[0-4]${D}|[01]?${D}${D}?)`;
-const TOKEN = "[A-Z\\u0130\\u01310-9\\-]";
+
+/** A literal word as re.IGNORECASE reads it, letter by letter. */
+const LETTER: Record<string, string> = {
+  A: LETTER_A, B: LETTER_B, E: LETTER_E, I: LETTER_I, L: LETTER_L, M: LETTER_M,
+  N: LETTER_N, O: LETTER_O, R: LETTER_R, S: LETTER_S, U: LETTER_U,
+};
+const word = (text: string): string => [...text].map((c) => `[${LETTER[c]}]`).join("");
+const SN = `${word("S")}/?${word("N")}`;
+const SER = `${word("SER")}(?:${word("IAL")})?`;
+const NUM = `(?:${word("NO")}|${word("NUM")}|${word("NUMBER")})`;
+const TOKEN = `[${A_TO_Z}0-9\\-]`;
+const DIGITS_AHEAD = `(?=${TOKEN}*[0-9])`;
 
 const IPV4 = new RegExp(`${B}(?:${OCTET}\\.){3}${OCTET}${B}`, "gu");
 const MAC = new RegExp(`${B}(?:[0-9A-Fa-f]{2}[:\\-]){5}[0-9A-Fa-f]{2}${B}`, "gu");
 const SERIAL = new RegExp(
   `${B}(?:` +
-    `(?:S/?N|SER(?:${I}AL)?)[${S}]*(?:NO|NUM|NUMBER)\\.?[:${S}#\\-]*(?=${TOKEN}*[0-9])${TOKEN}{4,20}` +
-    `|(?:S/?N|SER(?:${I}AL)?)[${S}]*(?:NO|NUM|NUMBER)?[:${S}#\\-]+${TOKEN}{4,20}` +
-    `|(?:S/?N|SER${I}AL)(?=${TOKEN}*[0-9])${TOKEN}{4,20}` +
+    `(?:${SN}|${SER})[${S}]*${NUM}\\.?[:${S}#\\-]*${DIGITS_AHEAD}${TOKEN}{4,20}` +
+    `|(?:${SN}|${SER})[${S}]*${NUM}?[:${S}#\\-]+${TOKEN}{4,20}` +
+    `|(?:${SN}|${word("SERIAL")})${DIGITS_AHEAD}${TOKEN}{4,20}` +
     `)${B}`,
-  "giu",
+  "gu",
 );
 
 export function sanitizeEgressText(text: string): string {

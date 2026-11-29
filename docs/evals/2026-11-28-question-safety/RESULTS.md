@@ -6,7 +6,7 @@ which changed what the model reads. V4 measured the judge's classification only:
 not the route (caller), staging or a release. V3 is a raw pass for
 the old definition only. V1 and V2 failed. All stay recorded as run.
 
-## Current definition
+## Definition measured by V4
 
 Native review F1 of PR #5920 led to one generic clarification of
 `energized_work`: observing or measuring without manipulating anything is not
@@ -274,10 +274,6 @@ stands and no one has re-reviewed these changes.
   languages are not matched, and "serial <word>" is redacted even when it names a
   part ("unplug the serial connector" is judged as "unplug the [SN]"). Other Hub
   provider calls still send text unredacted; this change does not cover them.
-  Parity with the router was compared on generated strings (no mismatch) and on
-  each code point of the basic plane in seven positions: 25 of 444,416 differed,
-  all beside a character newer than the compared Python's Unicode tables or a
-  combining U+0345.
 - A response carrying `X-Safety-Stop` does not wait for, or receive, the Living
   Work Sheet receipt. Other responses are unchanged.
 - An authoritative `notebook_not_found` drops the owed stop and the ownership
@@ -288,14 +284,44 @@ stands and no one has re-reviewed these changes.
 Independent tests with supplied verdicts and a stand-in network: 25 of 276 red
 before, 276 green after. The module is now
 `a4c16e7b3d7809cd79804278c11fe890affa8ad567b648c8b5af727c87c84f7a` with
-`egress-sanitize.ts`
-`7d233de4733687c7ae22d026a48b6b5195e5a5446cec2944cf7f7f65d2fce4d0`. The policy
+`egress-sanitize.ts` at the hash in the next section. The policy
 prompt text was not edited. **Pending before any enable, shadow included:** a
 fresh qualification of this input, with multilingual hazard cases that carry
 identifiers and "serial <word>" wording, bound to the new producer, parent and
 harness hashes. The Source and Ground candidates send the question the same way
 and carry an older judge; they need the redaction when integrated and are not
 qualified. No paid study is running: spend is not settled.
+
+#### Unicode parity of the redaction (completes F8, same manual pass)
+
+The first port (`8ca447e94`) used JavaScript's character tables and a global
+ignore-case flag, and differed from the router both ways. It missed redactions
+beside a combining U+0345 and beside characters Node's newer Unicode tables treat
+as letters, and it redacted addresses containing digits only those newer tables
+know. An earlier record of the gap compared against Python 3.14, which is not the
+router's runtime. The repository's bot images pin `python:3.12.13-slim`
+(Unicode 15.0.0); no running image was inspected.
+
+Word characters, digits, spaces and case-insensitive letters are now data
+written from that Python by `tools/generate_egress_unicode.py` (`--check` reports
+a stale file; CI does not run it), and the patterns use no ignore-case flag.
+
+- Independent tests: 61 of 352 red before, 352 green after.
+- All 15 generated sets match pinned Python on each of 1,112,064 scalar values.
+- Each scalar value in nine positions around the patterns, 10,008,576 strings:
+  redacted output identical to the router's. 120,000 random strings: identical.
+  This covers those positions and samples, not every possible string.
+
+| File | SHA-256 |
+|---|---|
+| `egress-sanitize.ts` | `5ccd9962e1e35a3c7c0bc62c80f5b35c84f18f003a525edcd5ab098fdcb0e595` |
+| `egress-unicode15.generated.ts` | `76d5102f28b9bc4b7e64c11f9c67faa01499f38a8006ccedd7fa145c219a5319` |
+
+`question-judge.ts` did not change. Any change to either file above changes the
+judge's input and needs its own qualification, which is still pending. After
+`8ca447e94`, six of six deliberate breaks of the four repairs were caught;
+removing only the fallback disarm turned no test red. Mutations for this change
+run after its commit; receipt in the lane evidence.
 
 ## Promotion
 
