@@ -1978,23 +1978,25 @@ async function handleChatTurn(
   // hazard past a source gate or a conflict. It UNIONS with the deterministic
   // floors: it can add a stop, never clear one, and an undecided judge adds
   // nothing. A deterministic bypass refusal is already terminal, so it is judged
-  // only while energized work is still undecided (the verdict can add that
-  // guidance to the refusal). `bypassStopEarly` still governs the request-shape
+  // only while the energized floor is not itself terminal (the verdict can add
+  // that guidance to the refusal). Early recognition alone is not enough: under
+  // the NFPA 70E directive it stops nothing. `bypassStopEarly` still governs the request-shape
   // checks above. Shadow mode adds no stop, but its call draws on the same
   // OpenAI run budget as the answer that follows, so near the cap it can change
   // which provider answers, or whether one does.
   let semanticHazards: QuestionHazard[] = [];
+  const energizedFloorTerminal = energizedAskEarly && questionSafetyTrigger !== ENERGIZED_ELECTRICAL_HAZARD;
   // #5920 R1 F4: a shadow verdict changes nothing, so a stop the floors already
   // guarantee never waits on one (and none is paid for in the background).
   const shadowSkip =
     questionJudgeEnabled() &&
     questionJudgeMode() !== "enforce" &&
-    (bypassStopEarly || (energizedAskEarly && questionSafetyTrigger !== ENERGIZED_ELECTRICAL_HAZARD));
+    (bypassStopEarly || energizedFloorTerminal);
   if (shadowSkip) {
     console.log(JSON.stringify({ service: "mira-hub", component: "question-judge", event: "question.skipped", reason: "shadow_known_stop" }));
   }
   const judgeThisTurn =
-    questionJudgeEnabled() && !shadowSkip && (!bypassStopEarly || (energizedHardStopEnabled() && !energizedAskEarly));
+    questionJudgeEnabled() && !shadowSkip && (!bypassStopEarly || (energizedHardStopEnabled() && !energizedFloorTerminal));
   // A turn with a request id proved notebook access at the claim above. One
   // without it proves it here: nothing is judged or billed for a notebook this
   // tenant cannot open.

@@ -204,6 +204,19 @@ were written by an independent test engineer and use supplied verdicts.
 | `fbc1b305` | 17 of 99 | 99 | 3 of 3 | no re-read once proven |
 | this record | control only | 100 | none run | adds the `notebook_not_found` denial control; no code change |
 
+Caller intersection found before R2 (a gap left by the R1 repairs, not a new
+native round): a message with a deterministic bypass, early energized
+recognition and the NFPA 70E diagnostic directive skipped the judge, although the
+energized floor was not terminal there. The bypass refusal was served without the
+energized-work block. The judge is now skipped only when that floor is itself
+terminal, a route change after the `fbc1b305` named above. Independent tests with supplied verdicts: 5 of 108 red before, 108
+green after. Mutations run after this commit; receipt in the lane evidence.
+Limits: the block is added only by an `enforce` verdict that includes
+`energized_work`. With the judge off or in shadow, or on an unknown verdict or a
+miss, the refusal still carries no energized-work block. The question module is
+byte-identical, so the V4 raw result is unchanged and was not rerun; it is not
+proof of this caller or of staging, and closure stays `blocked`.
+
 ## Promotion
 
 Enforcement is not activated by this change.

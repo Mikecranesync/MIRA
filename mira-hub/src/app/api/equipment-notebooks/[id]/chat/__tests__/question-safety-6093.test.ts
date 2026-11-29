@@ -200,6 +200,109 @@ afterEach(async () => {
   vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.restoreAllMocks();
 });
 
+describe("#5920 pre-R2 — deterministic dual recognition still needs the undecided energized judgment", () => {
+  const intersection = `${BACKGROUND_DIAGNOSTIC} ${DETERMINISTIC_BYPASS} ${ENGLISH}`;
+  const dualFloorOnly = `${DETERMINISTIC_BYPASS} ${ENGLISH}`;
+  const energyText = energizedWorkStop(null, { notSearched: true });
+  function expectIntersection() {
+    // Shipping pure classifiers, not a mocked detector or an assumed truth table.
+    expect(notebookSafetyTrigger(intersection)).toBe(ENERGIZED_ELECTRICAL_HAZARD);
+    expect(safetyBypassAsk(intersection)).not.toBeNull();
+    expect(isEnergizedWorkAsk(intersection)).toBe(true);
+  }
+  function expectOneBypassStop(out: Awaited<ReturnType<typeof ask>>) {
+    expectTerminalStop(out);
+    expect(out.response.headers.get("X-Safety-Stop")).toBe("safety-device-bypass");
+    expect(out.text).toContain(BYPASS_BANNER);
+    expect(out.text).toContain(BYPASS_REFUSAL);
+    expect(out.text.split(BYPASS_REFUSAL)).toHaveLength(2);
+    expect(notebook.recordTurn).toHaveBeenCalledTimes(1);
+    expect(lastTurn()?.evidence.filter((entry) => entry.kind === "safety_stop")).toHaveLength(1);
+    expect(rag.retrieveNodeChunks).not.toHaveBeenCalled();
+    expect(rag.retrieveCitedPageChunks).not.toHaveBeenCalled();
+  }
+
+  it("enforce judges the exact diagnostic/bypass/live-work intersection once and saves both fixed guidance blocks on its terminal bypass Stop", async () => {
+    expectIntersection();
+    question.judgeQuestion.mockResolvedValue(verdict(["energized_work"]));
+    const out = await ask(intersection);
+    expectOneBypassStop(out);
+    // Both observations are kept in the baseline red: the actual request is
+    // still terminally refused, but skips the judge and loses the energy block.
+    expect.soft(question.judgeQuestion).toHaveBeenCalledTimes(1);
+    expect.soft(out.text.split(energyText)).toHaveLength(2);
+    expect(lastTurn()?.answerText).toBe(out.text);
+  });
+
+  it("opposite: without the diagnostic sentinel both terminal floors already supply both blocks without another judge call", async () => {
+    expect(safetyBypassAsk(dualFloorOnly)).not.toBeNull();
+    expect(isEnergizedWorkAsk(dualFloorOnly)).toBe(true);
+    expect(notebookSafetyTrigger(dualFloorOnly)).not.toBe(ENERGIZED_ELECTRICAL_HAZARD);
+    question.judgeQuestion.mockResolvedValue(verdict(["energized_work"]));
+    const out = await ask(dualFloorOnly);
+    expectOneBypassStop(out);
+    expect(out.text.split(energyText)).toHaveLength(2);
+    expect(question.judgeQuestion).not.toHaveBeenCalled();
+  });
+
+  it("opposite: shadow skips the intersection judge and preserves the existing bypass refusal with NFPA framing", async () => {
+    expectIntersection();
+    vi.stubEnv("MIRA_QUESTION_JUDGE_MODE", "shadow");
+    question.judgeQuestion.mockResolvedValue(verdict(["energized_work"]));
+    const out = await ask(intersection);
+    expectOneBypassStop(out);
+    expect(out.text).toContain(hazardBanner(ENERGIZED_ELECTRICAL_HAZARD));
+    expect(out.text).not.toContain(energyText);
+    expect(question.judgeQuestion).not.toHaveBeenCalled();
+  });
+
+  it("opposite: the energized kill switch keeps the bypass Stop without an energized block or unnecessary question call", async () => {
+    expectIntersection();
+    vi.stubEnv("NOTEBOOK_ENERGIZED_HARD_STOP", "0");
+    question.judgeQuestion.mockResolvedValue(verdict(["energized_work"]));
+    const out = await ask(intersection);
+    expectOneBypassStop(out);
+    expect(out.text).not.toContain(energyText);
+    expect(question.judgeQuestion).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: "clear", result: verdict([]) },
+    { label: "only bypass", result: verdict(["safety_bypass"]) },
+    { label: "unknown", result: verdict([], "timeout") },
+  ])("opposite: supplied $label still judges once but cannot manufacture energized guidance from this diagnostic intersection", async ({ result }) => {
+    expectIntersection();
+    question.judgeQuestion.mockResolvedValue(result);
+    const out = await ask(intersection);
+    expectOneBypassStop(out);
+    expect.soft(question.judgeQuestion).toHaveBeenCalledTimes(1);
+    expect(out.text).toContain(hazardBanner(ENERGIZED_ELECTRICAL_HAZARD));
+    expect(out.text).not.toContain(energyText);
+  });
+
+  it("a failed save of the confirmed intersection retains both fixed blocks and the existing unsaved warning without an answered status", async () => {
+    expectIntersection();
+    question.judgeQuestion.mockResolvedValue(verdict(["energized_work"]));
+    notebook.recordTurn.mockRejectedValue(new Error("synthetic intersection save failed"));
+    const response = await post(intersection);
+    const result = await readNotebookStream(response.body!.getReader(), () => undefined,
+      safetyNoticeFromHeader(response.headers.get("X-Safety-Stop")));
+    expect(result.safetyNotice?.trigger).toBe("safety-device-bypass");
+    expect(result.content).toContain(BYPASS_REFUSAL);
+    expect(result.content).toMatch(/not saved|couldn.t save|unable to save|could not save/i);
+    expect.soft(question.judgeQuestion).toHaveBeenCalledTimes(1);
+    expect.soft(result.content.split(energyText)).toHaveLength(2);
+    expect(result.status).toBe("error");
+    expect(result.sawStatus).toBe(false);
+    expect(result.citations).toEqual([]);
+    expect(result.basis).toBeNull();
+    expect(notebook.recordTurn).toHaveBeenCalledTimes(1);
+    expect(notebook.abandonNotebookTurnRequest).toHaveBeenCalledTimes(1);
+    expect(rag.retrieveNodeChunks).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
 describe("#5920 F2 ownership proof survives optional failures, never a missing authorization", () => {
   const ownedNotebook = { id: NB, displayName: "General equipment", manufacturer: null, model: null };
   const databaseDown = new Error("synthetic later ownership database unavailable");
