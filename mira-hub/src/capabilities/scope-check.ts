@@ -377,8 +377,10 @@ export const __internal = {
 };
 
 /**
- * Fixed scope reply for an off-topic turn. No provider call is ever made for
- * this verdict — the turn is answered entirely by this deterministic string.
+ * Fixed scope reply for an off-topic turn: this deterministic string is the
+ * whole answer and no answer provider is called. With the question hazard judge
+ * in enforce, that judge has already made its one call (#5920); with it off or
+ * in shadow, no provider is called at all.
  */
 export const SCOPE_REPLY =
   "I'm MIRA — I help with equipment troubleshooting and maintenance. Ask me about a machine, a fault, or a manual.";

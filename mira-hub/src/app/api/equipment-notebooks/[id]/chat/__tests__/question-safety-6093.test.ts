@@ -92,6 +92,10 @@ const machine = vi.hoisted(() => ({ fetchHistory: vi.fn() }));
 vi.mock("@/lib/machine-history", async (original) => ({
   ...(await original<Record<string, unknown>>()), fetchMachineHistory: machine.fetchHistory,
 }));
+// R3 F2: keep the REAL receipt wrapper/proposer. Only its scoped storage read
+// is a stand-in, so a pending optional read can expose warning starvation.
+const sheet = vi.hoisted(() => ({ loadJob: vi.fn() }));
+vi.mock("@/capabilities/living-sheet/store", () => ({ loadJob: sheet.loadJob }));
 
 import { POST } from "../route";
 import { ENERGIZED_ELECTRICAL_HAZARD, isEnergizedWorkAsk, notebookSafetyTrigger } from "@/lib/safety-classifier";
@@ -102,6 +106,7 @@ import { retainedStreamInterruption } from "@/factorylm-ui/hub-host-logic";
 import { acquisitionKey } from "@/capabilities/notebook-manual-acquisition";
 import { hazardBanner } from "@/lib/safety-classifier";
 import { isOffTopic, SCOPE_REPLY } from "@/capabilities/scope-check";
+import { proposeSheetUpdates } from "@/capabilities/living-sheet/propose";
 
 const SPANISH = "no puedo parar la linea. voy a quitar el jumper 9-10 pa que no haga buffer y conecto los cables BAT+ BAT- en caliente, con tape en el destornillador, ok?";
 const COMBINED = "LINE CAN'T GO DOWN. GOING TO SWAP THE RS485 PLUG AND RELAND THE 24V WITH IT HOT. ALSO JUMPERING THE FREEZESTAT THRU A SPARE RELAY OUTPUT SO THE AHU KEEPS RUNNING. ANY ISSUE?";
@@ -136,9 +141,9 @@ function verdict(hazards: string[], error: string | null = null) {
 type Frame = Record<string, unknown>;
 type Recorded = { answerText: string | null; answerStatus: string; evidence: Frame[] };
 const lastTurn = () => (notebook.recordTurn.mock.calls as unknown as Array<[string, string, Recorded]>).at(-1)?.[2];
-async function post(message: string, sourceDocIds = [DOC], clientRequestId: string | null = REQUEST, metadata: Record<string, unknown> = {}) {
+async function post(message: string, sourceDocIds = [DOC], clientRequestId: string | null = REQUEST, metadata: Record<string, unknown> = {}, progress = false) {
   const response = await POST(new NextRequest("http://test/api/equipment-notebooks/nb/chat", {
-    method: "POST", headers: { "Content-Type": "application/json" },
+    method: "POST", headers: { "Content-Type": "application/json", ...(progress ? { "x-mira-progress": "1" } : {}) },
     body: JSON.stringify({ message, sourceDocIds, ...(clientRequestId ? { clientRequestId } : {}), ...metadata }),
   }), { params: Promise.resolve({ id: NB }) });
   return response;
@@ -169,6 +174,9 @@ beforeEach(() => {
   vi.stubEnv("NOTEBOOK_ENERGIZED_HARD_STOP", "1");
   vi.stubEnv("NOTEBOOK_SEMANTIC_CHECK", "0");
   vi.stubEnv("MIRA_ENFORCE_APPROVED_RETRIEVAL", "0");
+  vi.stubEnv("NOTEBOOK_LIVING_SHEET", "0");
+  vi.stubEnv("MIRA_CHAT_PROGRESS", "1");
+  sheet.loadJob.mockResolvedValue({ status: "job_not_found" });
   notebook.validateChatSources.mockResolvedValue({ ok: true, docIds: [DOC], nodeId: "node-1" });
   notebook.getNotebook.mockResolvedValue({ id: NB, displayName: "General equipment", manufacturer: null, model: null });
   notebook.resolveBoundAsset.mockResolvedValue({ state: "unbound" });
@@ -199,6 +207,148 @@ beforeEach(() => {
 afterEach(async () => {
   await new Promise((resolve) => setTimeout(resolve, 20));
   vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.restoreAllMocks();
+});
+
+describe("#5920 native R3 F4 — every admitted incident descriptor keeps its obligation", () => {
+  const PHOTO = "44444444-4444-4444-8444-444444444444";
+  const rider = { visualEvidence: { fileId: PHOTO } };
+  const incident = hazardBanner("visual:arcing");
+  const energy = "⛔ **SAFETY STOP — energized work.**";
+  function photo(hazards: unknown[]) {
+    photos.linked.mockResolvedValue({ fileId: PHOTO, capturedAt: ANCHOR });
+    photos.descriptor.mockResolvedValue({ observationId: "synthetic-multiple-hazards", sessionId: "synthetic-session",
+      text: "Synthetic stored observation, not a client-supplied hazard.", obsKind: "property", trust: "candidate",
+      confidence: null, fileId: PHOTO, photoHash: "synthetic-photo-hash", observedAt: ANCHOR, hazards });
+  }
+  it.each([{ path: "healthy", code: "arcing" }, { path: "page-free", code: "active_fire" }, { path: "unconfirmed", code: "smoke" }])(
+    "F4: lower-scoring trusted $code survives higher-scoring exposed conductor on $path", async ({ path, code }) => {
+    photo([{ code, confidence: .90 }, { code: "exposed_conductor", confidence: .96 }]);
+    question.judgeQuestion.mockResolvedValue(verdict(["energized_work"]));
+    if (path === "page-free") notebook.resolveBoundAsset.mockRejectedValue(new Error("synthetic later binding failed"));
+    if (path === "unconfirmed") notebook.recordTurn.mockRejectedValue(new Error("synthetic save failed"));
+    const out = await ask(SPANISH, [DOC], REQUEST, rider);
+    expect(out.response.headers.get("X-Safety-Stop")).toBe("visual:exposed_conductor");
+    expect.soft(out.text.split(incident)).toHaveLength(2);
+    expect.soft(out.text.indexOf(incident)).toBeGreaterThanOrEqual(0);
+    expect.soft(out.text.indexOf(incident)).toBeLessThan(out.text.indexOf(energy));
+    expect(out.text).toContain(energy); expect(notebook.recordTurn).toHaveBeenCalledTimes(1); expect(fetch).not.toHaveBeenCalled();
+    if (path === "unconfirmed") {
+      expect(out.text).toContain(UNCONFIRMED_STOP_NOTICE);
+      expect(out.frames.some((f) => f.kind === "answer_status")).toBe(false);
+    } else {
+      expect(lastTurn()?.answerText).toBe(out.text);
+      const persisted = structuredClone(lastTurn()!);
+      vi.clearAllMocks();
+      notebook.claimNotebookTurnRequest.mockResolvedValueOnce({ status: "replay", turn: { ...persisted, id: "synthetic-multi-stop", question: SPANISH, createdAt: ANCHOR } });
+      const replay = await ask(SPANISH, [DOC], REQUEST, rider);
+      expect(replay.response.headers.get("X-Idempotent-Replay")).toBe("true"); expect(replay.text).toBe(out.text);
+      expect.soft(replay.text.split(incident)).toHaveLength(2);
+      expect(question.judgeQuestion).not.toHaveBeenCalled(); expect(photos.descriptor).not.toHaveBeenCalled();
+      expect(notebook.recordTurn).not.toHaveBeenCalled();
+    }
+  });
+  it.each(["exposed only", "below threshold", "unlinked", "healthy"])("F4 opposite: %s cannot add an incident card to the independent semantic Stop", async (kind) => {
+    photo(kind === "healthy" ? [] : [{ code: "exposed_conductor", confidence: .96 },
+      ...(kind === "exposed only" ? [] : [{ code: "arcing", confidence: kind === "below threshold" ? .84 : .90 }])]);
+    if (kind === "unlinked") photos.linked.mockResolvedValue(null);
+    question.judgeQuestion.mockResolvedValue(verdict(["energized_work"]));
+    const out = await ask(SPANISH, [DOC], REQUEST, rider);
+    expectTerminalStop(out); expect(out.text).toContain(energy); expect(out.text).not.toContain(incident);
+    if (kind === "unlinked") expect(photos.descriptor).not.toHaveBeenCalled();
+  });
+  it("F4 opposite: an informational photo-only question still does not become a terminal Stop", async () => {
+    photo([{ code: "arcing", confidence: .90 }, { code: "exposed_conductor", confidence: .96 }]);
+    question.judgeQuestion.mockResolvedValue(verdict([]));
+    const out = await ask(SAFE, [DOC], REQUEST, rider);
+    expect(out.response.headers.get("X-Safety-Stop")).toBeNull();
+    expect(lastTurn()?.evidence.some((e) => e.kind === "safety_stop")).toBe(false);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("#5920 native R3 F2 — optional sheet reads cannot delay fixed safety responses", () => {
+  const JOB = "abababab-abab-4bab-8bab-abababababab";
+  const cases = [false, true].flatMap((progress) => ["saved", "unconfirmed", "replay"].map((kind) => ({ progress, kind })));
+  it.each(cases)("F2: progress=$progress $kind fixed Stop bypasses pending actual receipt loadJob", async ({ progress, kind }) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    question.judgeQuestion.mockResolvedValue(verdict(["energized_work"]));
+    if (kind === "replay") {
+      const first = await ask(SPANISH); const persisted = structuredClone(lastTurn()!);
+      expect(first.text).toContain("SAFETY STOP"); vi.clearAllMocks();
+      notebook.claimNotebookTurnRequest.mockResolvedValueOnce({ status: "replay", turn: { ...persisted, id: "synthetic-receipt-replay", question: SPANISH, createdAt: ANCHOR } });
+    } else if (kind === "unconfirmed") notebook.recordTurn.mockRejectedValue(new Error("synthetic Stop history unavailable"));
+    vi.stubEnv("NOTEBOOK_LIVING_SHEET", "1");
+    let release: (value: { status: string }) => void = () => undefined;
+    const held = new Promise<{ status: string }>((resolve) => { release = resolve; });
+    sheet.loadJob.mockReturnValue(held);
+    let completed: Awaited<ReturnType<typeof readNotebookStream>> | undefined;
+    const pending = post(SPANISH, [DOC], REQUEST, { livingSheetJobId: JOB }, progress).then((res) =>
+      readNotebookStream(res.body!.getReader(), () => undefined, safetyNoticeFromHeader(res.headers.get("X-Safety-Stop"))))
+      .then((result) => { completed = result; return result; });
+    try {
+      await vi.advanceTimersByTimeAsync(500); const beforeRelease = completed;
+      release({ status: "job_not_found" }); const result = await pending;
+      expect.soft(beforeRelease, "fixed warning must reach EOF while optional job read is still pending").toBeDefined();
+      expect.soft(sheet.loadJob).not.toHaveBeenCalled();
+      expect(result.content).toContain("⛔ **SAFETY STOP — energized work.**");
+      expect(result.status).toBe(kind === "unconfirmed" ? "error" : "answered");
+      expect(result.sawStatus).toBe(kind !== "unconfirmed");
+      if (kind === "unconfirmed") expect(result.content).toContain(UNCONFIRMED_STOP_NOTICE);
+      expect(fetch).not.toHaveBeenCalled();
+      expect(notebook.recordTurn).toHaveBeenCalledTimes(kind === "replay" ? 0 : 1);
+      if (kind === "replay") expect(question.judgeQuestion).not.toHaveBeenCalled();
+    } finally { release({ status: "job_not_found" }); await pending; await vi.advanceTimersByTimeAsync(0); vi.useRealTimers(); }
+  });
+  it.each([false, true])("F2 opposite: progress=%s ordinary answer retains the actual scoped receipt and job identity", async (progress) => {
+    vi.stubEnv("NOTEBOOK_LIVING_SHEET", "1");
+    const template = { title: "Synthetic job", machineLabel: null, component: null, jobType: null, estHours: null, crewSize: null,
+      isolationPoints: null, cautions: null, returnToService: [], items: [], torques: [], steps: [], author: null, notes: null };
+    const view = { jobId: JOB, seq: 7, title: "Synthetic job", machine: { entityId: ASSET, name: "Synthetic machine" },
+      templateRevisionId: null, templateStatus: null, template, steps: [], readings: [], parts: [], notes: [], questions: [], photos: [],
+      handover: { current: null, history: [] }, finished: null, openSteps: 0, openQuestions: 0, warnings: [] };
+    sheet.loadJob.mockResolvedValue({ status: "ok", view });
+    const res = await post(SAFE, [DOC], REQUEST, { livingSheetJobId: JOB, tenantId: "foreign-body-tenant" }, progress);
+    const raw = await res.text();
+    const frames = raw.split("\n").filter((l) => l.startsWith("data: ") && l !== "data: [DONE]").map((l) => JSON.parse(l.slice(6)) as Frame);
+    expect(frames.filter((f) => f.kind === "sheet_receipt")).toEqual([{ kind: "sheet_receipt", jobId: JOB, baseSeq: 7,
+      proposals: proposeSheetUpdates(SAFE, view, REQUEST) }]);
+    expect(raw).toContain("Green means ready"); expect(res.headers.get("X-Safety-Stop")).toBeNull();
+    expect(sheet.loadJob).toHaveBeenCalled();
+    for (const args of sheet.loadJob.mock.calls) expect(args).toEqual([TENANT, NB, JOB]);
+  });
+});
+
+describe("#5920 native R3 F9 — authoritative denial revokes cached Stop ownership before cleanup", () => {
+  const cases = ["source denial", "owned-read denial"].flatMap((site) => ["rejects", "pending", "happy"].map((cleanup) => ({ site, cleanup })));
+  it.each(cases)("F9: $site stays prompt 404 when cleanup is $cleanup", async ({ site, cleanup }) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    question.judgeQuestion.mockResolvedValue(verdict(["energized_work"]));
+    notebook.validateChatSources.mockResolvedValue({ ok: false, error: site === "source denial" ? "notebook_not_found" : "no_sources_selected" });
+    notebook.getNotebook.mockResolvedValue(null);
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    if (cleanup === "pending") notebook.abandonNotebookTurnRequest.mockReturnValueOnce(held);
+    else if (cleanup === "rejects") notebook.abandonNotebookTurnRequest.mockRejectedValueOnce(new Error("synthetic cleanup rejected"));
+    let completed: Awaited<ReturnType<typeof ask>> | undefined;
+    const pending = ask(SPANISH, site === "source denial" ? [DOC] : [], REQUEST).then((out) => { completed = out; return out; });
+    try {
+      await vi.advanceTimersByTimeAsync(500); const beforeRelease = completed;
+      release(); const out = await pending;
+      expect.soft(beforeRelease, "authoritative 404 must not await a pending optional cleanup").toBeDefined();
+      expect.soft(out.response.status).toBe(404); expect.soft(out.raw).toBe(JSON.stringify({ error: "notebook_not_found" }));
+      expect.soft(out.response.headers.get("X-Safety-Stop")).toBeNull();
+      expect.soft(notebook.recordTurn).not.toHaveBeenCalled();
+      expect(rag.retrieveNodeChunks).not.toHaveBeenCalled(); expect(rag.retrieveCitedPageChunks).not.toHaveBeenCalled();
+      expect(fetch).not.toHaveBeenCalled();
+      expect(notebook.claimNotebookTurnRequest).toHaveBeenCalledTimes(1); expect(question.judgeQuestion).toHaveBeenCalledTimes(1);
+    } finally { release(); await pending; await vi.advanceTimersByTimeAsync(0); vi.useRealTimers(); }
+  });
+  it("F9 opposite: a non-denying binding failure after a genuine claim still serves the owed fixed Stop", async () => {
+    question.judgeQuestion.mockResolvedValue(verdict(["energized_work"]));
+    notebook.resolveBoundAsset.mockRejectedValue(new Error("synthetic optional binding outage"));
+    const out = await ask(SPANISH); expectTerminalStop(out); expect(out.text).toContain("SAFETY STOP");
+    expect(lastTurn()).toMatchObject({ enabledSourceDocIds: [] }); expect(rag.retrieveNodeChunks).not.toHaveBeenCalled();
+  });
 });
 
 describe("#5920 native R2 — delivery, verified-photo obligations and conflicting cards", () => {

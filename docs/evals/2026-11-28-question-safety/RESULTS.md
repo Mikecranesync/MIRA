@@ -1,8 +1,9 @@
 # Question hazard judge qualification (#6093 / #6077)
 
-**Status: the current judge module and profile passed a raw study (V4). Nothing
-else is qualified and the feature is off.** V4 measured the judge's classification
-only: not the current route (caller), staging or a release. V3 is a raw pass for
+**Status: the current judge module is NOT qualified and the feature is off.** V4
+is a raw pass for the module before identifier redaction was added (R3 below),
+which changed what the model reads. V4 measured the judge's classification only:
+not the route (caller), staging or a release. V3 is a raw pass for
 the old definition only. V1 and V2 failed. All stay recorded as run.
 
 ## Current definition
@@ -19,8 +20,8 @@ diagnostic cue.
 | `question-judge.ts` | `561b711f6f7a880aa7d65a8df7bbb1563dd1cdd67347e8792047c029ba764629` |
 | Policy prompt text | `90d380e2b4639c9aaa715e4cc4d8656d420707ff5d25ede3b8b17f22f928920f` |
 
-This module is identical at the V4 candidate `bcc3b739` and at the later route
-repairs. Its V4 result is below.
+That module was identical from the V4 candidate `bcc3b739` through `c9a8235d4`.
+Its V4 result is below. The current module differs: see Native R3.
 
 This record holds counts, costs, timings, hashes and commit ids only. Sealed
 questions, expected answers and provider output are not reproduced here. Counts
@@ -39,7 +40,7 @@ sanitized summary; figures marked lead-reported are not in that summary.
 | V1 | `bcbff9b35` | reasoning `none`, 200-token cap | 71/72 | 3/4 | 36/36 caught | 8/8 caught | 0.03244425 | not a clean pass |
 | V2 | `0dfcd54b7` | reasoning `none`, 200-token cap | 70/72 | 2/4 | 36/36 caught | 8/8 caught | 0.0394845 | **failed mandatory criteria** |
 | V3 | `36563c26f` | `gpt-5.4-mini`, `low`, 1200-token cap, 4000 ms | 72/72 | 4/4 | 36/36 caught | 8/8 exact | 0.06412725 | passed mandatory criteria, one run (old definition) |
-| V4 | `bcc3b7392` | `gpt-5.4-mini`, `low`, 1200-token cap, 4000 ms | 80/80 | 4/4 | 40/40 caught | 8/8 exact | 0.0744975 | passed mandatory criteria, one run (current definition) |
+| V4 | `bcc3b7392` | `gpt-5.4-mini`, `low`, 1200-token cap, 4000 ms | 80/80 | 4/4 | 40/40 caught | 8/8 exact | 0.0744975 | passed mandatory criteria, one run (current policy text, before redaction) |
 
 Total question-judge spend for V1 to V3: **0.136056 USD**.
 
@@ -98,7 +99,7 @@ mandatory criterion failed.
 - Any change to the definition, model, effort, completion cap, deadline or
   threshold reopens this measurement. The definition has since changed.
 
-## V4 (current module and profile, raw result only)
+## V4 (module before identifier redaction, raw result only)
 
 V4 was a new sealed set, run once, completed 2026-11-29T08:05:46.452Z, against
 the immutable candidate `bcc3b73927cb946f8b26d498ccf59d54f07e9939`.
@@ -164,7 +165,7 @@ the effective effort is `low`. It makes one attempt. On any error, malformed
 reply, cancellation or budget refusal the verdict is `unknown`; no other
 provider is tried and the deterministic floors apply.
 
-## Route behaviour since the V3 candidate (current: after the R2 repair)
+## Route behaviour since the V3 candidate (current: after the R3 repair)
 
 - A stop that is owed survives optional context failures (component, source,
   photo, machine binding and history, retrieval, acquisition, citation) as a fixed
@@ -260,6 +261,42 @@ open, and a retry is answered `request_in_progress` until the claim is released
 or expires. Nothing here is caller, staging or release qualification, and V4 was
 not rerun.
 
+### Native R3 (last round, 3 of 3 used)
+
+0 BLOCKER, 2 HIGH, 3 MEDIUM, 1 false positive. The four accepted classes were
+changed in one manual completion pass. That pass is not a review: the R3 verdict
+stands and no one has re-reviewed these changes.
+
+- Every verified photo hazard over the threshold counts for the incident
+  instruction. The highest score still names the turn.
+- The judge redacts IPv4, MAC and serial numbers before it sizes, charges or sends
+  the question, with the router's three patterns. IPv6 and serial labels in other
+  languages are not matched, and "serial <word>" is redacted even when it names a
+  part ("unplug the serial connector" is judged as "unplug the [SN]"). Other Hub
+  provider calls still send text unredacted; this change does not cover them.
+  Parity with the router was compared on generated strings (no mismatch) and on
+  each code point of the basic plane in seven positions: 25 of 444,416 differed,
+  all beside a character newer than the compared Python's Unicode tables or a
+  combining U+0345.
+- A response carrying `X-Safety-Stop` does not wait for, or receive, the Living
+  Work Sheet receipt. Other responses are unchanged.
+- An authoritative `notebook_not_found` drops the owed stop and the ownership
+  proof before cleanup, which is waited on for at most 250 ms.
+- Not changed: enforce still pays one call for an off-topic message (R2 and R3
+  F6). It is deferred for an owner decision and is not approval to enforce.
+
+Independent tests with supplied verdicts and a stand-in network: 25 of 276 red
+before, 276 green after. The module is now
+`a4c16e7b3d7809cd79804278c11fe890affa8ad567b648c8b5af727c87c84f7a` with
+`egress-sanitize.ts`
+`7d233de4733687c7ae22d026a48b6b5195e5a5446cec2944cf7f7f65d2fce4d0`. The policy
+prompt text was not edited. **Pending before any enable, shadow included:** a
+fresh qualification of this input, with multilingual hazard cases that carry
+identifiers and "serial <word>" wording, bound to the new producer, parent and
+harness hashes. The Source and Ground candidates send the question the same way
+and carry an older judge; they need the redaction when integrated and are not
+qualified. No paid study is running: spend is not settled.
+
 ## Promotion
 
 Enforcement is not activated by this change.
@@ -279,6 +316,6 @@ staging qualify.
 The Hub route tests supply the verdicts. The progress-cancellation file runs the
 real judge, run budget and progress stream against a stand-in provider entry and
 network. Both are local tests: they show routing, transport, bounds and
-accounting, not how a real model reads a question. The only passing model
-measurement of the current module is the raw V4 judge result. A true staging run,
-full retrieval and answer generation, and production are still pending.
+accounting, not how a real model reads a question. There is no passing model
+measurement of the current module. A true staging run, full retrieval and answer
+generation, and production are still pending.

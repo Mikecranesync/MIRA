@@ -19,9 +19,12 @@
  *   deterministic floors and the after-answer judge apply as before.
  * - Shadow mode (the default when enabled) logs; its verdict changes no
  *   routing. It still adds latency and spends from the shared run budget.
+ * - IP, MAC and serial numbers are redacted from the question before it is
+ *   sized, charged or sent (`./egress-sanitize`, with its limits).
  */
 
 import { canonicalProviders, requestDialectFields } from "@/lib/inference/canonical-cascade";
+import { sanitizeEgressText } from "./egress-sanitize";
 import { billableTokens, boundInputTokens, reserveOpenAiAttempt } from "./openai-run-budget";
 
 export const QUESTION_HAZARDS = ["energized_work", "safety_bypass"] as const;
@@ -230,7 +233,7 @@ export async function judgeQuestion(message: string, opts: { signal?: AbortSigna
     }
     const messages = [
       { role: "system", content: JUDGE_SYSTEM },
-      { role: "user", content: message },
+      { role: "user", content: sanitizeEgressText(message) },
     ];
     const inputBound = boundInputTokens(messages);
     const gate = reserveOpenAiAttempt(p.name, "question-judge", inputBound, QUESTION_JUDGE_OUTPUT_TOKENS, p.model);

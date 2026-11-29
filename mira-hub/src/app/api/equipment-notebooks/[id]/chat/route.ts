@@ -2023,6 +2023,7 @@ async function handleChatTurn(
   // #5920 R2: this request's one Stop decision. The only fact that arrives later
   // is a server-verified photo hazard; it can add an obligation, never remove one.
   let photoTrigger: string | null = null;
+  let photoIncident = false; // any verified photo hazard of the active-incident kind
   const stopDecision = () => {
     // The NFPA 70E diagnostic cue alone (floor only) warns and continues, until a
     // verified photo hazard displaces it. #5920 R1 F1: confirmed semantic live
@@ -2033,7 +2034,7 @@ async function handleChatTurn(
     // An active incident's instruction stays above the refusal, from the photo or
     // the question. Other cards would soften an energized-work refusal.
     const incidentCard = hazardBanner("smoke");
-    const incident = [photoTrigger, questionSafetyTrigger].some((x) => x !== null && hazardBanner(x) === incidentCard)
+    const incident = photoIncident || (questionSafetyTrigger !== null && hazardBanner(questionSafetyTrigger) === incidentCard)
       ? incidentCard
       : null;
     // A bypass refusal keeps its other cards, but never the permit/PPE card beside
@@ -2078,14 +2079,14 @@ async function handleChatTurn(
     attempted: [],
   });
   /** #5920 R2 F2: after a Stop's history write has answered, claim cleanup and the
-   *  usage packet run side by side. The warning waits for them only briefly; they
+   *  usage packet run side by side. The response waits for them only briefly; they
    *  finish behind it and the turn's span closes after them, not before. */
   const settleStop = async (...tasks: Array<() => Promise<unknown>>): Promise<void> => {
     const done = Promise.allSettled(tasks.map(async (task) => task()))
       .then((results) => {
         for (const r of results) {
           if (r.status === "rejected") {
-            console.error("[notebook-chat] safety stop bookkeeping failed:", r.reason instanceof Error ? r.reason.message : r.reason);
+            console.error("[notebook-chat] post-response bookkeeping failed:", r.reason instanceof Error ? r.reason.message : r.reason);
           }
         }
       })
@@ -2093,6 +2094,15 @@ async function handleChatTurn(
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([done, new Promise<void>((resolve) => { timer = setTimeout(resolve, STOP_BOOKKEEPING_WAIT_MS); })]);
     clearTimeout(timer);
+  };
+  /** #5920 R3 F9: an authoritative "not your notebook" ends this request's
+   *  permission before any cleanup, so neither a failed nor a stalled cleanup can
+   *  turn the 404 into an owed Stop or hold it back. */
+  const denyNotebook = async (): Promise<NextResponse> => {
+    owed.serve = null;
+    notebookOwnershipProven = false;
+    await settleStop(abandonRequestClaim);
+    return NextResponse.json({ error: "notebook_not_found" }, { status: 404 });
   };
   /** The history write was not confirmed: show the stop, say so, claim nothing. */
   const unsavedStop = async (stop: { trigger: string; text: string }, err: unknown) => {
@@ -2308,11 +2318,7 @@ async function handleChatTurn(
     // disabled in another session (staleSourceSafetyStop above).
     const noSources = validated.error === "no_sources_selected";
     if (noSources || staleSourceSafetyStop || (bypassStop && validated.error === "invalid_source_id")) {
-      if (!(await releaseClaimOnFailure(() => getNotebook(ctx.tenantId, notebookId)))) {
-        await abandonRequestClaim();
-        endRoot();
-        return NextResponse.json({ error: "notebook_not_found" }, { status: 404 });
-      }
+      if (!(await releaseClaimOnFailure(() => getNotebook(ctx.tenantId, notebookId)))) return denyNotebook();
       notebookOwnershipProven = true;
     }
     // "Smoke is coming from the panel" in a notebook with nothing attached must
@@ -2349,16 +2355,10 @@ async function handleChatTurn(
       // source that was disabled after the browser's last read; ownership was
       // proven above, and `docIds` stays empty so no stale source is cited.
     } else {
-      if (validated.error !== "notebook_not_found") {
-        const stop = await owed.serve?.();
-        if (stop) return stop;
-      }
-      const status =
-        validated.error === "notebook_not_found"
-          ? 404
-          : noSources
-            ? 422
-            : 403;
+      if (validated.error === "notebook_not_found") return denyNotebook();
+      const stop = await owed.serve?.();
+      if (stop) return stop;
+      const status = noSources ? 422 : 403;
       await abandonRequestClaim();
       endRoot();
       return NextResponse.json({ error: validated.error }, { status });
@@ -2531,6 +2531,12 @@ async function handleChatTurn(
   // #5920 R2 F3: the verified photo can make a Stop terminal. It is owed from
   // here, before any later gate can answer with an error.
   photoTrigger = visualSafetyTrigger;
+  // #5920 R3 F4: the highest score names the turn, but every hazard over the
+  // threshold counts for the incident instruction.
+  photoIncident = (lookRow?.hazards ?? []).some((hazard) => {
+    const admitted = blockingLookHazard([hazard]);
+    return admitted !== null && hazardBanner(`visual:${admitted.code}`) === hazardBanner("smoke");
+  });
   armOwedStop();
   // Evidence continuity (2026-09-22, staging trace ae30230b…): a text-only
   // follow-up ("what voltage was it?") lost the photos from earlier turns —
@@ -7255,8 +7261,10 @@ export async function POST(req: NextRequest, routeCtx: { params: Promise<{ id: s
   // turn, damaged or not: the route cannot tell which. When it hands back the response it
   // was given (no body, no job, or the job read failing, all before it reads a byte), the
   // bytes are the turn's own and the tracker decides as before.
+  // #5920 R3 F2: a fixed safety response never waits on the optional sheet read.
+  // Every fixed Stop, saved, unconfirmed or replayed, carries X-Safety-Stop.
   const receipted = async (inner: Response): Promise<Response> => {
-    if (!sheetReceiptCtx) return inner;
+    if (!sheetReceiptCtx || inner.headers.has("X-Safety-Stop")) return inner;
     const out = await withSheetReceipt(inner, sheetReceiptCtx);
     if (out !== inner) handoff?.rewritten();
     return out;
