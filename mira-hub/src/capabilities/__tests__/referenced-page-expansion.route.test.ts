@@ -137,6 +137,25 @@ describe("referenced-page expansion through the notebook POST", () => {
     expect(t.evidence).toEqual([expect.objectContaining({ citationId: "2", docId: DOC_A, page: 45, quote: STEPS })]);
   });
 
+  // #6219 end to end: retrieval holds a padded, line-broken copy of a page-45 passage whose 1200-character
+  // bound stops short of the fact; the referenced page holds the flattened copy that shows it.
+  it("#6219: the provider sees the fact a flatter copy of a held passage supplies, under the page-45 citation", async () => {
+    const pad = " ".repeat(50);
+    const lines = [...Array.from({ length: 20 }, (_, i) => `| PV1 | A${100 + i} | filler ${i} |${pad}`), "| All | P06.53 | FACT-6219 language menu definition |"];
+    const padded = lines.join("\n");
+    const flat = padded.replace(/\s+/g, " ");
+    ragMock.retrieveNodeChunks.mockResolvedValue([referrer(), referrer({ content: padded, sourcePage: 45, pageLabel: "45", rank: 2 })]);
+    corpus = [{ tenant: TENANT, docId: DOC_A, url: URL_A, page: 45, label: "45", content: flat }];
+    const f = stubProvider("See the language menu [2].");
+    const res = await POST(req({ message: QUESTION, sourceDocIds: [DOC_A] }), params);
+    await res.text();
+
+    const sent = userMessage(f);
+    const cited = sent.split(/^(?=\[\d+\] )/m).filter((b) => /^\[2\] [^\n]*p\.45\n/.test(b));
+    expect(cited.length).toBeGreaterThan(0);
+    expect(cited.some((b) => b.includes("FACT-6219"))).toBe(true);
+  });
+
   it("binds the read to (document, file, printed page) tuples, the validated scope and the tenant", async () => {
     corpus = [{ tenant: TENANT, docId: DOC_A, url: URL_A, page: 45, label: "45", content: STEPS }];
     stubProvider("ok [1]");

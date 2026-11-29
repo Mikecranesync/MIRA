@@ -203,6 +203,16 @@ describe("retrieveReferencedPageChunks — the read", () => {
       expect(ctx.match(/^\[2\] /gm)).toHaveLength(2); // two passages of page 47, both under citation [2]
     });
 
+    it("the total cap counts passages: three pages of eight distinct passages add twenty", async () => {
+      const resolved = [45, 46, 47].map((n) => ({ doc_id: A, source_url: "a.pdf", printed: String(n), first_pg: n + 2, last_pg: n + 2 }));
+      const rows = [47, 48, 49].flatMap((pg) => Array.from({ length: 8 }, (_, i) => row(`p${pg} passage ${i}`, { pg })));
+      const many = doc("see pages 45, 46 and 47.", 44, A, "a.pdf", "44");
+      const { client } = clientFor(resolved, rows);
+      const added = await retrieveReferencedPageChunks(client, T, [many], { docIds: [A] });
+      expect(added).toHaveLength(20);
+      expect(added.map((c) => c.content)).toEqual(rows.slice(0, 20).map((r) => r.content));
+    });
+
     it("control: eight DISTINCT passages still fill the page budget and a ninth is capped", async () => {
       const rows = Array.from({ length: 9 }, (_, i) => row(`distinct passage ${i}`));
       const { client } = clientFor([resolveRow("45", 47)], rows);
@@ -235,6 +245,12 @@ describe("retrieveReferencedPageChunks — the read", () => {
       const ctx = buildGroundedContext([referrer, paddedHeld, ...added]);
       const cited = ctx.split(/^(?=\[\d+\] )/m).filter((b) => b.startsWith("[2] "));
       expect(cited.some((b) => b.includes("FACT-6219"))).toBe(true);
+    });
+
+    it("one read holding the padded copy, the flat copy and a distinct row keeps both copies and the row", async () => {
+      const { client } = clientFor([resolveRow("45", 47)], [row(padded), row(flat), row("DISTINCT-6219 another passage")]);
+      const added = await retrieveReferencedPageChunks(client, T, [referrer], { docIds: [A] });
+      expect(added.map((c) => c.content)).toEqual([padded, flat, "DISTINCT-6219 another passage"]);
     });
 
     it("control: an equivalent-coverage flat copy is still not added", async () => {
