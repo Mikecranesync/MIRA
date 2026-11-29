@@ -80,6 +80,7 @@ vi.mock("@/lib/visual-evidence-context", async (importOriginal) => ({
 import { POST } from "@/app/api/equipment-notebooks/[id]/chat/route";
 import { OpenAiRunBudget, openAiRunBudget, resetOpenAiRunBudgetForTests } from "@/capabilities/openai-run-budget";
 import { JUDGE_OUTPUT_TOKENS, judgeHoldInputBound } from "@/capabilities/answer-safety-check";
+import { resetProviderHealthForTests } from "@/capabilities/provider-health";
 
 const NB = "22222222-2222-4222-8222-222222222222";
 const DOC_A = "33333333-3333-4333-8333-333333333333";
@@ -285,6 +286,35 @@ describe("#4355 option 1 — OpenAI answers only when its safety judge also fits
     expect(calls.openaiAnswer).toBe(1);
     expect(reserve.mock.calls.some(([, out]) => out === JUDGE_OUTPUT_TOKENS)).toBe(false);
   });
+
+  it.each([[408, true], [502, true], [504, true], [524, true], [429, false]] as const)(
+    "accounts for streaming HTTP %i before the next notebook send",
+    async (status, mayHaveBilled) => {
+      resetProviderHealthForTests();
+      const { answer, judge } = await measureHolds();
+      const answerCost = usd(...answer);
+      setCap((answerCost + usd(...judge)) * 1.0001);
+      const fetchMock = vi.fn<(url: string | URL | Request) => Promise<Response>>(async () => new Response(null, { status }));
+      vi.stubGlobal("fetch", fetchMock);
+
+      const budget = openAiRunBudget();
+      const post = async () => {
+        const res = await POST(chatReq({ message: QUESTION, sourceDocIds: [DOC_A] }), params);
+        await res.text();
+        await vi.waitFor(() => expect(budget.heldUsd).toBeCloseTo(0, 12));
+      };
+      await post();
+      expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).hostname)).toEqual(["api.openai.com"]);
+      expect(budget.spentUsd).toBeCloseTo(mayHaveBilled ? answerCost : 0, 10);
+      expect(budget.heldUsd).toBeCloseTo(0, 12);
+
+      // Any refusal on the next turn must come from spend accounting, not cooldown.
+      resetProviderHealthForTests();
+      await post();
+      expect(fetchMock).toHaveBeenCalledTimes(mayHaveBilled ? 1 : 2);
+      expect(budget.heldUsd).toBeCloseTo(0, 12);
+    },
+  );
 
   it("an answer that is never served (provider error) leaves no judge room held", async () => {
     const fetchMock = vi.fn(async () => new Response("upstream down", { status: 500 }));

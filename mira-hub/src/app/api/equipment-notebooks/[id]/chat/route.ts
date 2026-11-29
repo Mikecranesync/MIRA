@@ -55,6 +55,7 @@ import {
   boundInputTokens,
   logBudgetExhausted,
   openAiRunBudget,
+  providerFailureMayHaveBilled,
   type BudgetReservation,
 } from "@/capabilities/openai-run-budget";
 import { MODEL_VISIBLE_CHARS, citationSupportGaps, withSupportingQuotes } from "@/capabilities/supporting-quote";
@@ -5243,10 +5244,9 @@ async function handleChatTurn(
             providerFailures.push({ provider: provider.name, httpStatus: res.status, reason: "http_error" });
             health.markFailed(provider.name, res.status);
             genOutcome = "http_error";
-            // A rejection ran nothing billable: drop the hold. A 200 with no
-            // body was still served: book the worst case.
-            if (!res.ok) reservation?.release();
-            else reservation?.settle(inputBound, requestCap);
+            // Known rejections free the hold. Gateway failures and missing
+            // response bodies settle at the worst case in finally.
+            if (!res.ok && !providerFailureMayHaveBilled(res.status)) reservation?.release();
             continue;
           }
           const reader = res.body.getReader();
