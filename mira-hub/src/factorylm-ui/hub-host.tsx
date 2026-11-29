@@ -1730,6 +1730,7 @@ export function HubShellHost() {
       ? detailUnavailable ? "Couldn't load this project's details." : "Opening project…"
       : groundingLineFor(detail?.notebook ?? null, docIds.length),
     busy: busy || waitingToSend,
+    busyOperationId: busy && outgoing?.threadId === (selection ? shellThreadId(selection) : HOME_THREAD) ? outgoing.id : undefined,
   };
 
   const layers = useBackClosesLayers(view); // #5069: phone web Back closes the open layer first

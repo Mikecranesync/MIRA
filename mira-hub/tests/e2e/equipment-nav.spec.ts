@@ -945,7 +945,11 @@ for (const interruption of [
     }
     if (emptyStop) await expect(page.getByText("Checking the answer…", { exact: true })).toBeVisible();
     else await expect(page.getByText("Live partial answer.", { exact: true })).toBeVisible();
-    if (explicitStop) await page.getByRole("button", { name: "Stop", exact: true }).click();
+    if (explicitStop) {
+      // This is a deliberate pointer Stop, beyond the Send double-tap window (#5923).
+      await page.waitForTimeout(1250);
+      await page.getByRole("button", { name: "Stop", exact: true }).click();
+    }
     await projects.locator('[data-item-id="notebook-' + OTHER_NB + ':thread-legacy"]').click();
     if (explicitStop) {
       await expect(page).toHaveURL(new RegExp("notebook=" + OTHER_NB));
@@ -2701,6 +2705,8 @@ for (const interruption of [
     const other = projects.locator('[data-item-id="notebook-' + OTHER_NB + ':thread-legacy"]');
     const stop = page.locator('[data-part-type="safety_notice"][data-severity="stop"]');
     if (interruption.startsWith("explicit Stop")) {
+      // Preserve the pointer interaction while making its deliberate intent explicit (#5923).
+      await page.waitForTimeout(1250);
       await page.getByRole("button", { name: "Stop", exact: true }).click();
       await expect(stop).toBeVisible();
     }
