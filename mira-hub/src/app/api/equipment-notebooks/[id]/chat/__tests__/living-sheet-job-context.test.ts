@@ -386,15 +386,44 @@ describe("#5335 exact job-note recall", () => {
     expect(storeMock.readJobNotes).toHaveBeenCalledWith(TENANT, NB, JOB_ID, "cv-machine-id", "u1", true);
   });
 
-  it("keeps the job UUID distinct from a selected job's title", async () => {
-    storeMock.readJobNotes.mockResolvedValue({
-      status: "ok", title: OTHER_JOB, finished: false, earlier: 0,
-      notes: [{ text: PRIVATE_NOTE, author: null, mine: true }],
+  it.each(["open", "current"])("ignores a finished job rider for the %s CV-101 job", async (scope) => {
+    storeMock.readJobNotes.mockImplementation(async (_tenant, _notebook, jobId: string) => jobId === OTHER_JOB ? {
+      status: "ok", title: "Finished job A", finished: true, earlier: 0,
+      notes: [{ text: "Finished job A note.", author: "Avery", mine: false }],
+    } : {
+      status: "ok", title: "Unfinished job B", finished: false, earlier: 0,
+      notes: [{ text: "Current job B note.", author: "Riley", mine: false }],
     });
+    const { result } = await answer(`Show saved notes on the ${scope} CV-101 job?`, { livingSheetJobId: OTHER_JOB });
+    expect(result).toContain("Note by Riley: Current job B note.");
+    expect(result).not.toContain("Finished job A note.");
+    expect(storeMock.listOpenJobIdsForMachine).toHaveBeenCalledExactlyOnceWith(TENANT, NB, "cv-machine-id");
+    expect(storeMock.readJobNotes).toHaveBeenLastCalledWith(TENANT, NB, JOB_ID, "cv-machine-id", "u1", false);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("recalls an authorized finished job by exact ID after its sheet is dismissed", async () => {
+    storeMock.readJobNotes.mockResolvedValue({
+      status: "ok", title: "Finished job A", finished: true, earlier: 0,
+      notes: [{ text: "Finished job A note.", author: "Avery", mine: false }],
+    });
+    const { result } = await answer("Show saved notes on the job ID " + OTHER_JOB + "?");
+    expect(result).toContain("Note by Avery: Finished job A note.");
+    expect(storeMock.readJobNotes).toHaveBeenCalledExactlyOnceWith(TENANT, NB, OTHER_JOB, "cv-machine-id", "u1", false);
+    expect(storeMock.listOpenJobIdsForMachine).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("keeps the job UUID distinct from a selected job's title", async () => {
+    storeMock.readJobNotes.mockImplementation(async (_tenant, _notebook, jobId: string) => jobId === OTHER_JOB
+      ? { status: "job_not_found" } : {
+        status: "ok", title: OTHER_JOB, finished: false, earlier: 0,
+        notes: [{ text: PRIVATE_NOTE, author: null, mine: true }],
+      });
     const { result } = await answer("Show my notes on the job " + OTHER_JOB, { livingSheetJobId: JOB_ID });
     expect(result).not.toContain(PRIVATE_NOTE);
     expect(result).toMatch(/match that request/i);
-    expect(storeMock.readJobNotes).not.toHaveBeenCalled();
+    expect(storeMock.readJobNotes).toHaveBeenCalledExactlyOnceWith(TENANT, NB, OTHER_JOB, "cv-machine-id", "u1", true);
     expect(fetch).not.toHaveBeenCalled();
     const byId = await answer("Show my notes on the job ID " + JOB_ID, { livingSheetJobId: JOB_ID });
     expect(byId.result).toContain(PRIVATE_NOTE);

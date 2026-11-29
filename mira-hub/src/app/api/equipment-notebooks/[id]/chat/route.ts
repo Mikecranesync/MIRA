@@ -2774,17 +2774,24 @@ async function handleChatTurn(
       noteAnswer = `That machine does not match this notebook’s confirmed machine. ${selectJob}`;
     } else {
       try {
-        const jobIds = livingSheetJobId ? [livingSheetJobId] :
+        const exactJobId = noteQuestion.target?.kind === "jobId" ? noteQuestion.target.name : null;
+        const selectedId = exactJobId ?? livingSheetJobId;
+        const readNotes = (jobId: string) =>
+          readJobNotes(ctx.tenantId, notebookId, jobId, boundAsset.entityId, ctx.userId, noteQuestion.mine);
+        const selected = selectedId ? await readNotes(selectedId) : null;
+        // Older clients can still send a dismissed job. Fall back to unfinished
+        // jobs for that stale rider. An exact ID is checked against the requested status below.
+        const staleFinished = !exactJobId && noteQuestion.unfinishedOnly && selected?.status === "ok" && selected.finished;
+        const keepSelection = selectedId !== null && !staleFinished;
+        const jobIds = keepSelection ? [selectedId] :
           await listOpenJobIdsForMachine(ctx.tenantId, notebookId, boundAsset.entityId);
         const jobId = jobIds.length === 1 ? jobIds[0] : undefined;
         if (!jobId) {
           noteAnswer = jobIds.length === 0
             ? `There is no unfinished job for this machine. ${selectJob}`
             : `This machine has more than one unfinished job. ${selectJob}`;
-        } else if (noteQuestion.target?.kind === "jobId" && jobId.toLowerCase() !== noteQuestion.target.name) {
-          noteAnswer = noMatchingJob;
         } else {
-          const job = await readJobNotes(ctx.tenantId, notebookId, jobId, boundAsset.entityId, ctx.userId, noteQuestion.mine);
+          const job = keepSelection && selected ? selected : await readNotes(jobId);
           if (job.status !== "ok" || (noteQuestion.unfinishedOnly && job.finished) ||
               !jobNoteTargetMatches(noteQuestion.target, boundAsset, { id: jobId, title: job.title })) {
             noteAnswer = noMatchingJob;

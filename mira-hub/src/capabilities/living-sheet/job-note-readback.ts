@@ -21,10 +21,11 @@ export function parseJobNoteQuestion(message: string): NoteQuestion | null {
   const subject = /^(?:the )?(?:(open|current) )?(.+)$/.exec(question[2]);
   if (!subject) return null;
   const [, scope, label] = subject;
+  const unfinishedOnly = scope === "open" || scope === "current";
   let target: NoteTarget | null = null;
   let quoted = false;
   if (label === "job") {
-    return { mine, target, unfinishedOnly: scope === "open" };
+    return { mine, target, unfinishedOnly };
   } else if (label.startsWith("job named ")) {
     const name = label.slice("job named ".length);
     const delimited = /^"(.+)"$/.exec(name);
@@ -46,7 +47,7 @@ export function parseJobNoteQuestion(message: string): NoteQuestion | null {
   if (target.name.length > LABEL_FIELD_MAX || (!quoted &&
       (!/^[\p{L}\p{N}_. ()-]+$/u.test(target.name) ||
        /\b(?:and|or|what|how|why|should|can|may|then|also)\b/.test(target.name)))) return null;
-  return { mine, target, unfinishedOnly: scope === "open" };
+  return { mine, target, unfinishedOnly };
 }
 
 /** An equipment code is an exact token at the start of the confirmed asset's label. */
