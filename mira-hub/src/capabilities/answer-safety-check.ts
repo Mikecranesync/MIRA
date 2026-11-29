@@ -436,6 +436,7 @@ export async function semanticSafetyCheck(opts: {
       try {
         const res = await fetch(p.url, {
           method: "POST",
+          redirect: "error", // A redirect must not replay a metered POST.
           headers: { "Content-Type": "application/json", Authorization: `Bearer ${p.key}` },
           body: JSON.stringify({
             model: p.model,

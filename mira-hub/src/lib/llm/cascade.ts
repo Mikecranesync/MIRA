@@ -200,6 +200,7 @@ async function callOne(
   try {
     res = await fetch(provider.url, {
       method: "POST",
+      redirect: "error", // A redirect must not replay a metered POST.
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${provider.key}`,

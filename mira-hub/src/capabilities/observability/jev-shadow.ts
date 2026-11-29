@@ -156,6 +156,7 @@ export async function judgeEvidenceSufficiencyShadow(
   try {
     const res = await (opts.fetchImpl ?? fetch)(JEV_ENDPOINT, {
       method: "POST",
+      redirect: "error", // A redirect must not replay a metered POST.
       headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
       body: JSON.stringify(body),
       signal: controller.signal,

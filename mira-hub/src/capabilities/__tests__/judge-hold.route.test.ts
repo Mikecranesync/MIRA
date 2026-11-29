@@ -19,6 +19,8 @@
  * Mock scaffold mirrors stream-usage-drain.route.test.ts.
  * Run: npx vitest run src/capabilities/__tests__/judge-hold.route.test.ts
  */
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
@@ -79,8 +81,12 @@ vi.mock("@/lib/visual-evidence-context", async (importOriginal) => ({
 
 import { POST } from "@/app/api/equipment-notebooks/[id]/chat/route";
 import { OpenAiRunBudget, openAiRunBudget, resetOpenAiRunBudgetForTests } from "@/capabilities/openai-run-budget";
-import { JUDGE_OUTPUT_TOKENS, judgeHoldInputBound } from "@/capabilities/answer-safety-check";
+import { JUDGE_OUTPUT_TOKENS, judgeHoldInputBound, semanticSafetyCheck } from "@/capabilities/answer-safety-check";
 import { resetProviderHealthForTests } from "@/capabilities/provider-health";
+import { cascadeComplete } from "@/lib/llm/cascade";
+import { evaluateTurnDecision } from "@/capabilities/observability/jev-decision";
+import { judgeEvidenceSufficiencyShadow } from "@/capabilities/observability/jev-shadow";
+import { buildTurnDecisionState } from "@/capabilities/observability/turn-decision-state";
 
 const NB = "22222222-2222-4222-8222-222222222222";
 const DOC_A = "33333333-3333-4333-8333-333333333333";
@@ -325,5 +331,64 @@ describe("#4355 option 1 — OpenAI answers only when its safety judge also fits
     expect(fetchMock.mock.calls.length).toBeGreaterThan(0); // precondition: OpenAI was attempted
     // Dollar arithmetic may retain sub-picodollar IEEE-754 subtraction dust.
     expect(openAiRunBudget().heldUsd).toBeCloseTo(0, 12);
+  });
+});
+
+describe("a single booked call cannot replay its POST on an upstream redirect", () => {
+  const decisionState = buildTurnDecisionState({
+    question: QUESTION,
+    answer: FIRST,
+    gates: {
+      decision: "answered",
+      citations_shipped: 0,
+      evidence_sufficient: true,
+      ungrounded_unit_claim: false,
+      system_prompt_kind: "grounded",
+      retrieval_strategy: null,
+    },
+  });
+  const lanes = [
+    { label: "streaming answer", status: 307, openAi: true, send: run },
+    { label: "completion cascade", status: 308, openAi: true,
+      send: () => cascadeComplete([{ role: "user", content: QUESTION }]) },
+    { label: "semantic safety judge", status: 307, openAi: true,
+      send: () => semanticSafetyCheck({ question: QUESTION, answerText: FIRST, general: false, selectedClass: "none" }) },
+    { label: "Jev sufficiency", status: 308, openAi: false,
+      send: () => judgeEvidenceSufficiencyShadow(QUESTION, groundedChunks, { apiKey: "test-key" }) },
+    { label: "Jev decision", status: 307, openAi: false,
+      send: () => evaluateTurnDecision(decisionState, { apiKey: "test-key" }) },
+  ];
+
+  it.each(lanes)("$label blocks an HTTP $status replay", async ({ status, openAi, send }) => {
+    resetProviderHealthForTests();
+    delete process.env.OPENROUTER_API_KEY;
+    process.env.MIRA_JEV_SHADOW = openAi ? "0" : "1";
+    process.env.MIRA_JEV_DECISION = openAi ? "0" : "1";
+
+    const requests: string[] = [];
+    const server = createServer((request, response) => {
+      requests.push(`${request.method} ${request.url}`);
+      request.resume();
+      if (request.url === "/provider") response.writeHead(status, { location: "/replay" }).end();
+      else response.writeHead(429).end();
+    });
+    server.listen(0, "127.0.0.1");
+    try {
+      await once(server, "listening");
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Expected a loopback TCP port");
+      const nativeFetch = globalThis.fetch;
+      vi.stubGlobal("fetch", (_url: string, init?: RequestInit) =>
+        nativeFetch(`http://127.0.0.1:${address.port}/provider`, init),
+      );
+
+      await send();
+      expect(requests).toEqual(["POST /provider"]);
+      expect(openAiRunBudget().heldUsd).toBeCloseTo(0, 12);
+      if (openAi) expect(openAiRunBudget().spentUsd).toBeGreaterThan(0);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => server.close((err) => err ? reject(err) : resolve()));
+    }
   });
 });
