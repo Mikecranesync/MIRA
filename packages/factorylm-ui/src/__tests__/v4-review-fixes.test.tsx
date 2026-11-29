@@ -20,7 +20,7 @@ function show(hooks: Record<string, unknown>): HarnessView {
 
 const CONVERSATION_CSS = readFileSync(new URL("../conversation.css", import.meta.url), "utf8");
 
-describe("the action row survives a touch screen", () => {
+describe("the action row stays visible without hover", () => {
   it("reveals the row where hover does not exist", () => {
     // The row was revealed only on .fl-turn:hover. A phone has no hover, so on
     // the device the P0 this row exists to close stayed open — and no DOM test
@@ -30,9 +30,11 @@ describe("the action row survives a touch screen", () => {
     expect(hoverNone![1]).toMatch(/\.fl-turn__actions\s*\{[^}]*opacity:\s*1/);
   });
 
-  it("still reveals on hover and on keyboard focus where they do exist", () => {
-    expect(CONVERSATION_CSS).toMatch(/\.fl-turn:hover\s+\.fl-turn__actions\s*\{[^}]*opacity:\s*1/);
-    expect(CONVERSATION_CSS).toMatch(/\.fl-turn__action:focus-visible\s*\{[^}]*opacity:\s*1/);
+  it("keeps the parent visible before hover and preserves a visible keyboard focus outline", () => {
+    // #6080: a focused child's opacity cannot reveal an invisible parent.
+    // Completed-answer actions must already be visible on desktop as on touch.
+    expect(CONVERSATION_CSS).toMatch(/^\.fl-turn__actions\s*\{[^}]*opacity:\s*1\s*;/m);
+    expect(CONVERSATION_CSS).toMatch(/\.fl-turn__action:focus-visible\s*\{[^}]*outline:\s*2px/);
   });
 });
 
