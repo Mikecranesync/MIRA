@@ -61,6 +61,16 @@ export type RenderedPart = { text: string; opacities: readonly number[] };
 export const readableTexts = (parts: readonly RenderedPart[]): string[] =>
   parts.filter((p) => p.opacities.every((o) => o > 0)).map((p) => p.text);
 
+export function judgeStoppedAnswer(result: {
+  stopPressed: boolean;
+  answerCount: number;
+  lifecycle: string | null;
+  visibleNotices: readonly string[];
+}): boolean {
+  return result.stopPressed && result.answerCount === 1 && result.lifecycle === "stopped" &&
+    result.visibleNotices.some((notice) => notice.trim() === "Stopped before the answer completed.");
+}
+
 /** One rendered conversation turn as the browser shows it (`.fl-turn--aui`): its first text part. */
 export type RenderedTurn = { id: string; role: string; text: string };
 

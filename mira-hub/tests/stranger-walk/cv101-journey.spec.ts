@@ -18,7 +18,7 @@ import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { chromium, devices, test, type Browser, type BrowserContext, type Locator, type Page } from "@playwright/test";
+import { chromium, devices, expect, test, type Browser, type BrowserContext, type Locator, type Page } from "@playwright/test";
 import { extractTurn, UI } from "../fidelity/surfaces";
 import { cardsOf, viewerTargetOf } from "./extract";
 import { githubToken } from "./required-fixes";
@@ -26,7 +26,7 @@ import { reserveWalkSpend, settleWalkSpend } from "./spend-ledger";
 import { assertOpenRouterCeiling, BudgetMeter, budgetUsdFromEnv, identity, ledgerVerdictFor, pricesFromEnv, releaseOwnPilotHold, runtimeDrift, runtimeOf, stagingBase, teardownTenant, cv101WorstCaseTurnUsd, type RuntimeIdentity } from "./staging";
 import { decodeChatBody } from "./stream-decode";
 import { admitPaidTurn, reconcilePaidTurn, recoverSetupTenant, requireDeployedPricing, settlementOf, withReadOnlyChatReload } from "./journey-guard";
-import { judgeCautionPointer, judgeSavedJobNote, persistedRowIdOf, readableTexts, savedRowFor, servedTurnOf, type RenderedPart, type RenderedTurn, type ServedCitation } from "./journey-judges";
+import { judgeCautionPointer, judgeSavedJobNote, judgeStoppedAnswer, persistedRowIdOf, readableTexts, savedRowFor, servedTurnOf, type RenderedPart, type RenderedTurn, type ServedCitation } from "./journey-judges";
 import { exitOk, receiptOf, verdictAfterStepError, type Step } from "./journey-receipt";
 
 const TARGET = (process.env.CV_TARGET ?? "desktop") as "desktop" | "phone" | "pixel" | "tablet";
@@ -842,19 +842,31 @@ test("cv101 journey", async () => {
       if (!PAID) { s.verdict = "NOT TESTED"; s.actual = "$0 mode"; return; }
       await openProject(page, MACHINE);
       await newChat(page);
+      const answers = page.locator('.fl-turn--aui[data-role="assistant"]');
+      await expect(answers).toHaveCount(0, { timeout: 5_000 });
       await admitPaid(meter, "S17");
       // Never reconciled, by design: a cancelled stream has no ledger evidence of its cost, so the
       // open turn keeps the whole reservation counted (Codex r3 F1).
       await UI.clone.composer(page).fill("Explain every specification table in this Micro820 manual in detail with page numbers.");
       await press(page, page.getByRole("button", { name: "Send" }));
       await page.waitForTimeout(1_200);
-      const stop = page.getByRole("button", { name: /^Stop/ }).first();
-      const had = await stop.isVisible().catch(() => false);
-      if (had) await stop.click();
-      await page.waitForTimeout(4_000);
-      const t = (await page.locator('.fl-turn--aui[data-role="assistant"]').last().innerText().catch(() => "")).replace(/\s+/g, " ");
-      s.actual = `stop button=${had}; turn: "${t.slice(0, 300)}"`;
-      s.verdict = had && !/answered/i.test(t) ? "PASS" : "FAIL";
+      const stop = page.getByRole("button", { name: "Stop", exact: true });
+      const answer = answers.last();
+      const notice = answer.locator('[data-error-code="stopped"]');
+      let stopPressed = false;
+      if (await stop.isVisible()) {
+        await press(page, stop);
+        stopPressed = true;
+        await stop.waitFor({ state: "hidden", timeout: 10_000 });
+        await notice.waitFor({ state: "visible", timeout: 10_000 }).catch(() => undefined);
+      }
+      const [answerCount, lifecycle, visibleNotices] = await Promise.all([
+        answers.count(),
+        answer.getAttribute("data-lifecycle", { timeout: 1_000 }).catch(() => null),
+        visibleAnswerText(notice),
+      ]);
+      s.actual = `stop pressed=${stopPressed}; assistant turns=${answerCount}; lifecycle=${lifecycle ?? "missing"}; notice=${JSON.stringify(visibleNotices)}`;
+      s.verdict = judgeStoppedAnswer({ stopPressed, answerCount, lifecycle, visibleNotices }) ? "PASS" : "FAIL";
     });
   } finally {
     // Every cleanup step is bounded and independent: pixel1-charlie left no run-end.json and no

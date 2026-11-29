@@ -7,6 +7,7 @@ import {
   WARNING_POINTER_TITLE,
   judgeCautionPointer,
   judgeSavedJobNote,
+  judgeStoppedAnswer,
   persistedRowIdOf,
   readableTexts,
   savedRowFor,
@@ -302,5 +303,25 @@ describe("CV-101 S12 device acceptance", () => {
     expect(judgeSavedJobNote({ ...complete, savedNoteBlocks: [`Note by another technician: ${note}`] }, note)).toBe(false);
     expect(judgeSavedJobNote({ ...complete, jobNoteReadback: false }, note)).toBe(false);
     expect(judgeSavedJobNote({ ...complete, saved: false }, note)).toBe(false);
+  });
+});
+
+describe("S17 stop acceptance", () => {
+  const stoppedNotice = "Stopped before the answer completed.";
+
+  it("accepts a single stopped answer with the visible cancellation notice after Stop", () => {
+    expect(judgeStoppedAnswer({ stopPressed: true, answerCount: 1, lifecycle: "stopped", visibleNotices: [stoppedNotice] })).toBe(true);
+  });
+
+  it.each([
+    ["empty view", true, 0, null, []],
+    ["running answer", true, 1, "running", []],
+    ["completed before Stop took effect", true, 1, "completed", []],
+    ["provider failure", true, 1, "failed", ["The answer ended before it completed."]],
+    ["duplicate answers", true, 2, "stopped", [stoppedNotice]],
+    ["unknown outcome", true, 1, "stopped", []],
+    ["Stop was never pressed", false, 1, "stopped", [stoppedNotice]],
+  ] as const)("rejects %s", (_name, stopPressed, answerCount, lifecycle, visibleNotices) => {
+    expect(judgeStoppedAnswer({ stopPressed, answerCount, lifecycle, visibleNotices })).toBe(false);
   });
 });
