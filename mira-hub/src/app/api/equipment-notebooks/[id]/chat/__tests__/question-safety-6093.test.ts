@@ -223,6 +223,29 @@ describe("#5920 F2 ownership proof survives optional failures, never a missing a
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it("authoritative notebook_not_found source denial stays 404 after a successful claim and earlier authorized question judgment", async () => {
+    notebook.validateChatSources.mockResolvedValue({ ok: false, error: "notebook_not_found" });
+    question.judgeQuestion.mockResolvedValue(verdict(["energized_work"]));
+    const out = await ask(SPANISH, [DOC], REQUEST);
+    expect(out.response.status).toBe(404);
+    expect(JSON.parse(out.raw)).toEqual({ error: "notebook_not_found" });
+    expect(out.response.headers.get("X-Safety-Stop")).toBeNull();
+    expect(out.raw).not.toContain("SAFETY STOP");
+    expect(notebook.claimNotebookTurnRequest).toHaveBeenCalledWith(TENANT, NB,
+      expect.objectContaining({ ownerUserId: "u1", clientRequestId: REQUEST }));
+    expect(question.judgeQuestion).toHaveBeenCalledTimes(1);
+    expect(notebook.claimNotebookTurnRequest.mock.invocationCallOrder[0]).toBeLessThan(question.judgeQuestion.mock.invocationCallOrder[0]);
+    expect(question.judgeQuestion.mock.invocationCallOrder[0]).toBeLessThan(notebook.validateChatSources.mock.invocationCallOrder[0]);
+    expect(notebook.validateChatSources).toHaveBeenCalledWith(TENANT, NB, [DOC]);
+    expect(notebook.abandonNotebookTurnRequest).toHaveBeenCalledTimes(1);
+    expect(notebook.getNotebook).not.toHaveBeenCalled();
+    expect(notebook.resolveBoundAsset).not.toHaveBeenCalled();
+    expect(rag.retrieveNodeChunks).not.toHaveBeenCalled();
+    expect(rag.retrieveCitedPageChunks).not.toHaveBeenCalled();
+    expect(notebook.recordTurn).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it("opposite: failed initial ownership read cannot authorize or pay a semantic question", async () => {
     notebook.getNotebook.mockRejectedValue(databaseDown);
     await expect(ask(SPANISH, [DOC], null)).rejects.toThrow(databaseDown.message);

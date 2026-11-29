@@ -871,11 +871,12 @@ capabilities:
       production: unknown                   # forwarded by docker-compose.saas.yml
     state: blocked
     reason: >-
-      Not qualified. The energized_work definition changed after V3 (PR #5920 review
-      F1), so V3 (72/72 and 4/4 on candidate 36563c26f) is a raw result for the old
-      definition only; V1 and V2 failed and stay recorded. A new sealed study is
-      pending. Also outstanding: exact-head review, CI, staging, live original-pack
-      replay, production, physical and human acceptance. The code is not merged and
+      Raw module and profile qualification only: V4 on 2026-11-29 (candidate
+      bcc3b739, question-judge.ts 561b711f, canonical gpt-5.4-mini, effort low,
+      1200 tokens, 4000 ms, 0.75) was 80/80 fresh and 4/4 known exact, USD
+      0.0744975. V3 passed only the old definition; V1 and V2 failed. Not
+      qualified: the current route, staging or a release; no live original-pack
+      replay, production, physical or human acceptance. The code is not merged and
       the compose and code defaults keep the judge off.
     owner: "Mike Harper"
     ci_jobs:
@@ -890,10 +891,10 @@ capabilities:
     rollback: >-
       Leave MIRA_QUESTION_JUDGE_ENABLED unset (or anything other than 1) and redeploy
       mira-hub: no judge call is made and only the deterministic floors apply.
-    blocker: "#6093 - the changed definition has no model qualification; review, CI and staging are outstanding"
+    blocker: "#6093 - exact-head review, CI and same-generation staging qualification are outstanding"
     acknowledged_rules: []
     promotion_criteria:
-      - "A new sealed study (80 fresh plus 4 known) passes on the current definition: pure powered diagnostics clear, mixed diagnostic and manipulation asks flagged. Not run."
+      - "Raw model qualification of the current module and profile: met once (V4). Any change to the definition, model, effort, cap, deadline or threshold reopens it."
       - "The container receives that profile: OPENAI_API_KEY present, model gpt-5.4-mini and effective effort low, deadline 4000 ms, reasoning override unset. /api/health optionalMetered.questionJudge must list that one provider; an empty list means the judge is not running."
       - "Exact-head review of the qualified candidate, with CI green."
       - "Staging: the same generation that is to be released qualifies there with a funded, bounded suite that books the question judge (the Stranger Walk refuses while it is enabled), observing latency against the 4000 ms deadline and shared run-budget use."

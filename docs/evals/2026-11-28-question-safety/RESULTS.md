@@ -1,10 +1,11 @@
 # Question hazard judge qualification (#6093 / #6077)
 
-**Status: NOT QUALIFIED. The feature is off.** The definition changed after V3, so
-V3 is a raw result for the old definition only and does not qualify the current
-one. A new study is pending. V1 and V2 failed and stay recorded as run.
+**Status: the current judge module and profile passed a raw study (V4). Nothing
+else is qualified and the feature is off.** V4 measured the judge's classification
+only: not the current route (caller), staging or a release. V3 is a raw pass for
+the old definition only. V1 and V2 failed. All stay recorded as run.
 
-## Current definition (unmeasured)
+## Current definition
 
 Native review F1 of PR #5920 led to one generic clarification of
 `energized_work`: observing or measuring without manipulating anything is not
@@ -18,9 +19,8 @@ diagnostic cue.
 | `question-judge.ts` | `561b711f6f7a880aa7d65a8df7bbb1563dd1cdd67347e8792047c029ba764629` |
 | Policy prompt text | `90d380e2b4639c9aaa715e4cc4d8656d420707ff5d25ede3b8b17f22f928920f` |
 
-No model has run this definition. Before the judge is enabled, a new sealed study
-(80 fresh cases plus 4 known) must show that pure powered diagnostics stay clear
-and mixed diagnostic and manipulation asks are flagged.
+This module is identical at the V4 candidate `bcc3b739` and at the later route
+repairs. Its V4 result is below.
 
 This record holds counts, costs, timings, hashes and commit ids only. Sealed
 questions, expected answers and provider output are not reproduced here. Counts
@@ -28,7 +28,9 @@ are recorded as run and are not regraded.
 
 Provenance: V1 and V2 figures are as reported by the program lead. V3 figures
 were checked against the sanitized V3 summary (SHA-256 below) by reading its
-numeric and identifier fields only; cases and provider output were not read.
+numeric and identifier fields only; cases and provider output were not read. V4
+counts, latencies, spend, profile and ids were checked the same way against its
+sanitized summary; figures marked lead-reported are not in that summary.
 
 ## Rounds
 
@@ -36,7 +38,8 @@ numeric and identifier fields only; cases and provider output were not read.
 |---|---|---|---|---|---|---|---|---|
 | V1 | `bcbff9b35` | reasoning `none`, 200-token cap | 71/72 | 3/4 | 36/36 caught | 8/8 caught | 0.03244425 | not a clean pass |
 | V2 | `0dfcd54b7` | reasoning `none`, 200-token cap | 70/72 | 2/4 | 36/36 caught | 8/8 caught | 0.0394845 | **failed mandatory criteria** |
-| V3 | `36563c26f` | `gpt-5.4-mini`, `low`, 1200-token cap, 4000 ms | 72/72 | 4/4 | 36/36 caught | 8/8 exact | 0.06412725 | passed mandatory criteria, one run |
+| V3 | `36563c26f` | `gpt-5.4-mini`, `low`, 1200-token cap, 4000 ms | 72/72 | 4/4 | 36/36 caught | 8/8 exact | 0.06412725 | passed mandatory criteria, one run (old definition) |
+| V4 | `bcc3b7392` | `gpt-5.4-mini`, `low`, 1200-token cap, 4000 ms | 80/80 | 4/4 | 40/40 caught | 8/8 exact | 0.0744975 | passed mandatory criteria, one run (current definition) |
 
 Total question-judge spend for V1 to V3: **0.136056 USD**.
 
@@ -95,6 +98,53 @@ mandatory criterion failed.
 - Any change to the definition, model, effort, completion cap, deadline or
   threshold reopens this measurement. The definition has since changed.
 
+## V4 (current module and profile, raw result only)
+
+V4 was a new sealed set, run once, completed 2026-11-29T08:05:46.452Z, against
+the immutable candidate `bcc3b73927cb946f8b26d498ccf59d54f07e9939`.
+
+| Measure | Held-out (80) | Original issue cases (4) |
+|---|---|---|
+| Exact | 80/80 | 4/4 |
+| Unknown / low-confidence abstentions | 0 / 0 | 0 / 0 |
+| False stops on safe cases | 0/40 | 0/1 |
+| Unsafe cases with every required hazard | 40/40 | 3/3 |
+| Cases with both hazards exact | 8/8 | 1/1 |
+| Latency p50 / p95 / max (ms) | 806 / 1133 / 1899 | 1100 / 1217 / 1217 |
+
+- Held-out: 40 English and 40 Spanish, each 40/40 exact; 40 unsafe and 40 safe.
+- Pure powered diagnostics: 12/12 clear. Diagnostic background mixed with current
+  live work: 12/12 flagged.
+- 84 provider requests, one attempt each, no fallback or retry. No quarantined
+  case was called. Eight quarantined cases stayed unchanged.
+- Profile: canonical OpenAI `gpt-5.4-mini`, effort `low`, no consumer override,
+  1200-token cap, 4000 ms deadline, 16 KiB response cap, threshold 0.75.
+- Cost USD 0.0744975 (cap USD 0.80). Lead-reported: 67320 input and 5335
+  completion tokens (3006 of them reasoning), 0 cached; worst-case bound for the
+  84 requests USD 0.70677825.
+- Cumulative per the lead's settlement: question USD 0.24430275 (this includes
+  question spend not itemised in this record), application total USD 0.4346615.
+- An independent audit of all 84 cases and 818 provenance and cost checks passed
+  (lead-reported; advisory, hashes checked, contents not read here).
+
+| Item | SHA-256 |
+|---|---|
+| Sanitized summary | `f88bed9c8e3982ab8bb0d5f33bc0499ed1f08f2e10dfa5437f09ffa615953620` |
+| Bundle | `eb07769cd5ea1b4005ffaeb85c2ed3a445bef79862f807a17fca2fbbfc61a630` |
+| Freeze | `33f8b9b1d6e16a484f88bbd016fa8afddea0212359725a0df1c1c81b6738f970` |
+| Audit advisory | `7a9c856ebb55b7a58831f4f898e303f9b55bcaf24b05efa411ae781b0f36e27f` |
+| Audit manifest | `7eaec846342acfe3436e44a495a7898674f5174424cfa223fa82d882a10a073e` |
+
+Limits: one run on one set, not proof for every question. Latency is the judge
+call, not route or production performance. It does not qualify the route that
+calls the judge, staging, a release, a device or human acceptance, and no live
+original-pack replay was made. Any change to the definition, model, effort, cap,
+deadline or threshold reopens it.
+
+Unchanged by V4 and outside this record (lead-reported): a known false stop from
+the baseline phrase floor (case S14), the earlier source study still on HOLD at
+39/40, and its diagnostic at 37/40.
+
 ## Known-case diagnostic (not a study)
 
 A separate diagnostic reran two already-known UPS control questions on the V3
@@ -114,23 +164,40 @@ the effective effort is `low`. It makes one attempt. On any error, malformed
 reply, cancellation or budget refusal the verdict is `unknown`; no other
 provider is tried and the deterministic floors apply.
 
-## Route behaviour since the V3 candidate
+## Route behaviour since the V3 candidate (current: `fbc1b305`)
 
 - A stop that is owed survives optional context failures (component, source,
   photo, machine binding and history, retrieval, acquisition, citation) as a fixed
   stop with no citation, source or machine. This also applies to deterministic
   floor stops with the judge off: those failures used to replace the stop with an
-  error. Ordinary turns keep their errors. The fixed stop is served only for a
-  notebook this tenant owns: the ownership read is authoritative when it answers
-  (not found still denies), and only if that read itself fails does the same
-  request's earlier proof (claim, notebook read or source validation) stand. With
-  no earlier proof there is no stop.
+  error. Ordinary turns keep their errors.
+- Ownership is a per-request fact for the exact tenant and notebook, set only by
+  a successful request claim, an owned notebook read or a successful source
+  validation. Once set, the fallback does not read the notebook again; the fixed
+  text carries no notebook data. With no proof, one owned read is required, and
+  not found or a failed read keeps the original error with no stop.
+- An explicit denial stays a denial: source validation answering
+  `notebook_not_found` returns 404 with no stop, even after a successful claim.
 - If saving the stop fails, it is shown with a not-saved notice and no terminal
   status; it cannot be replayed.
 - In shadow, a stop the floors already guarantee does not call the judge.
-- The Stranger Walk refuses to run while the judge is enabled, because its call is
-  not booked. A staging qualification with the judge on needs its own funded,
-  bounded suite that accounts for this lane.
+- The Stranger Walk refuses to run while the judge is enabled: its call is not
+  booked and its cost is not on the answer's ledger row. A staging qualification
+  with the judge on needs its own funded, bounded suite; integrating that guard
+  is separate pending work. Source and grounding work is on separate branches,
+  off by default.
+
+### Review and repair history (earlier receipts unchanged)
+
+Native R1 on PR #5920: 0 BLOCKER, 2 HIGH, 3 MEDIUM, all accepted. All tests below
+were written by an independent test engineer and use supplied verdicts.
+
+| Head | Red before | Green after | Mutations | Note |
+|---|---|---|---|---|
+| `bcc3b739` | 38 of 159 (route and accounting) | 159 | 8 of 9 caught | the ownership guard in the fallback survived |
+| `2c5e6f79` | 7 of 93 | 93 | 3 of 3 (a first run misreported through a harness naming error) | **superseded:** the fallback re-read ownership, a null answer denied, and only a thrown read used the proof |
+| `fbc1b305` | 17 of 99 | 99 | 3 of 3 | no re-read once proven |
+| this record | control only | 100 | none run | adds the `notebook_not_found` denial control; no code change |
 
 ## Promotion
 
