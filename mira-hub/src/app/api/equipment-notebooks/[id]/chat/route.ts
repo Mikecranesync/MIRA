@@ -2079,9 +2079,11 @@ async function handleChatTurn(
     owed.serve = async () => {
       owed.serve = null;
       // Only for a notebook this tenant owns; otherwise the original error stands.
-      // An answer is authoritative (not found still denies). Only when the read
-      // itself fails does this request's earlier proof stand (#5920 F2).
-      const owned = await getNotebook(ctx.tenantId, notebookId).then(Boolean, () => notebookOwnershipProven);
+      // Proven earlier in this request, it is not read again: the fixed warning
+      // carries no notebook data and must not wait on, or be erased by, a later
+      // lookup. With no proof, not found or a failed read denies (#5920 F2).
+      const owned =
+        notebookOwnershipProven || (await getNotebook(ctx.tenantId, notebookId).then(Boolean, () => false));
       if (!owned) {
         await abandonRequestClaim().catch(() => undefined);
         endRoot();

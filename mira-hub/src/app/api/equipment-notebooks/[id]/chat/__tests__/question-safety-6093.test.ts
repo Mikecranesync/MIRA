@@ -235,6 +235,67 @@ describe("#5920 F2 ownership proof survives optional failures, never a missing a
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  const proofPaths = [
+    { proof: "successful claim", requestId: REQUEST, message: SPANISH, initialRead: false, judgeOff: false },
+    { proof: "pre-judge notebook read", requestId: null, message: SPANISH, initialRead: true, judgeOff: false },
+    { proof: "successful source validation", requestId: null, message: ENGLISH, initialRead: false, judgeOff: true },
+  ];
+  it.each(proofPaths.flatMap((path) => ["null", "hang"].map((lateResult) => ({ ...path, lateResult }))))(
+    "$proof is enough for the fixed warning without a later ownership read that would $lateResult",
+    async ({ proof, requestId, message, initialRead, judgeOff, lateResult }) => {
+      if (judgeOff) vi.stubEnv("MIRA_QUESTION_JUDGE_ENABLED", "0");
+      question.judgeQuestion.mockResolvedValue(verdict(["energized_work"]));
+      let release: (value: typeof ownedNotebook) => void = () => undefined;
+      const blockedRead = new Promise<typeof ownedNotebook>((resolve) => { release = resolve; });
+      notebook.getNotebook.mockImplementation(() => lateResult === "hang" ? blockedRead : Promise.resolve(null));
+      if (initialRead) notebook.getNotebook.mockResolvedValueOnce(ownedNotebook);
+      if (judgeOff) {
+        expect(isEnergizedWorkAsk(message)).toBe(true);
+        notebook.resolveBoundAsset.mockRejectedValue(new Error("synthetic cached-source binding failed"));
+      } else {
+        // The component read precedes source validation, so the claim and
+        // pre-judge-read paths each isolate their own sole authorization proof.
+        components.wholeMachine.mockRejectedValue(new Error("synthetic cached-proof component read failed"));
+      }
+      const pending = ask(message, [DOC], requestId);
+      const settled = pending.then((value) => ({ value }), (error: unknown) => ({ error }));
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let beforeRelease: Awaited<typeof settled> | null;
+      try {
+        beforeRelease = await Promise.race([settled, new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), 200);
+        })]);
+      } finally {
+        if (timer) clearTimeout(timer);
+        // Always clean up a failing baseline's blocked lookup before asserting.
+        release(ownedNotebook);
+      }
+      const completed = await settled;
+      if ("error" in completed) throw completed.error;
+      expectTerminalStop(completed.value);
+      expect(beforeRelease, "a proven fixed warning must not wait for another ownership DB read").not.toBeNull();
+      expect(notebook.getNotebook).toHaveBeenCalledTimes(initialRead ? 1 : 0);
+      expect(notebook.recordTurn).toHaveBeenCalledTimes(1);
+      expect(lastTurn()).toMatchObject({ enabledSourceDocIds: [], model: null, basis: null,
+        equipmentEntityId: null, assetUnsPath: null });
+      if (proof === "successful claim") {
+        expect(notebook.claimNotebookTurnRequest).toHaveBeenCalledWith(TENANT, NB,
+          expect.objectContaining({ ownerUserId: "u1", clientRequestId: REQUEST }));
+      } else expect(notebook.claimNotebookTurnRequest).not.toHaveBeenCalled();
+      if (initialRead) {
+        expect(notebook.getNotebook.mock.calls[0]).toEqual([TENANT, NB]);
+        expect(notebook.getNotebook.mock.invocationCallOrder[0]).toBeLessThan(question.judgeQuestion.mock.invocationCallOrder[0]);
+      }
+      if (judgeOff) {
+        expect(notebook.validateChatSources).toHaveBeenCalledWith(TENANT, NB, [DOC]);
+        expect(question.judgeQuestion).not.toHaveBeenCalled();
+      } else {
+        expect(notebook.validateChatSources).not.toHaveBeenCalled();
+        expect(question.judgeQuestion).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
+
   const dependencyFailures = [
     { label: "binding", metadata: {}, thrown: "synthetic combined binding failed", setup() {
       notebook.resolveBoundAsset.mockRejectedValue(new Error("synthetic combined binding failed"));
@@ -422,7 +483,7 @@ describe("#5920 native R1 — confirmed hazards survive diagnostic and evidence 
   const acquisitionRecord = { key: acquisitionKey(confirmedNotebook), state: "search_unavailable", source_removed: false,
     started_at: ANCHOR, finished_at: ANCHOR, candidate_host: null, match_state: null, oem_request_url: null };
   const lockout = { ...CHUNK, content: "WARNING: Disconnect all power before servicing. Lock out and tag out all energy sources." };
-  type Failure = { label: string; metadata: Record<string, unknown>; status?: number; code?: string; thrown?: string; searched?: boolean; setup: () => void };
+  type Failure = { label: string; metadata: Record<string, unknown>; status?: number; code?: string; thrown?: string; searched?: boolean; contextRead?: true; setup: () => void };
   const failures: Failure[] = [
     { label: "unresolvable binding", metadata: {}, status: 422, code: "uns_required", setup() {
       notebook.resolveBoundAsset.mockResolvedValue({ state: "unresolvable", entityId: ASSET });
@@ -438,7 +499,7 @@ describe("#5920 native R1 — confirmed hazards survive diagnostic and evidence 
       notebook.resolveBoundAsset.mockResolvedValue(RESOLVED_ASSET);
       machine.fetchHistory.mockRejectedValue(new Error("synthetic history read failed"));
     } },
-    { label: "primary retrieval error", metadata: {}, thrown: "synthetic primary retrieval failed", setup() {
+    { label: "primary retrieval error", metadata: {}, thrown: "synthetic primary retrieval failed", contextRead: true, setup() {
       rag.retrieveNodeChunks.mockRejectedValue(new Error("synthetic primary retrieval failed"));
     } },
     { label: "whole-machine component read error", metadata: {}, thrown: "synthetic scope read failed", searched: false, setup() {
@@ -469,31 +530,38 @@ describe("#5920 native R1 — confirmed hazards survive diagnostic and evidence 
       notebook.resolveBoundAsset.mockResolvedValue(RESOLVED_ASSET);
       machine.fetchHistory.mockResolvedValue({ ok: false, error: "unavailable" });
     } },
-    { label: "acquisition state read error", metadata: {}, thrown: "synthetic acquisition read failed", searched: true, setup() {
+    { label: "acquisition state read error", metadata: {}, thrown: "synthetic acquisition read failed", searched: true, contextRead: true, setup() {
       notebook.getNotebook.mockResolvedValue(confirmedNotebook); acquisition.enabled.mockReturnValue(true);
       acquisition.read.mockRejectedValue(new Error("synthetic acquisition read failed"));
     } },
-    { label: "acquisition reconciliation error", metadata: {}, thrown: "synthetic acquisition reconcile failed", searched: true, setup() {
+    { label: "acquisition reconciliation error", metadata: {}, thrown: "synthetic acquisition reconcile failed", searched: true, contextRead: true, setup() {
       notebook.getNotebook.mockResolvedValue(confirmedNotebook); acquisition.enabled.mockReturnValue(true);
       acquisition.read.mockResolvedValue(acquisitionRecord);
       acquisition.reconcile.mockRejectedValue(new Error("synthetic acquisition reconcile failed"));
     } },
-    { label: "acquisition start error", metadata: {}, thrown: "synthetic acquisition start failed", searched: true, setup() {
+    { label: "acquisition start error", metadata: {}, thrown: "synthetic acquisition start failed", searched: true, contextRead: true, setup() {
       notebook.getNotebook.mockResolvedValue(confirmedNotebook); acquisition.enabled.mockReturnValue(true);
       acquisition.read.mockResolvedValue(acquisitionRecord);
       acquisition.start.mockRejectedValue(new Error("synthetic acquisition start failed"));
     } },
-    { label: "citation origin read error", metadata: {}, thrown: "synthetic citation origin failed", searched: true, setup() {
+    { label: "citation origin read error", metadata: {}, thrown: "synthetic citation origin failed", searched: true, contextRead: true, setup() {
       rag.retrieveNodeChunks.mockResolvedValue([lockout]);
       notebook.originFileIdsByDoc.mockRejectedValue(new Error("synthetic citation origin failed"));
     } },
   ];
-  it.each(failures)("F2: confirmed energized-work Stop survives $label and replays the one fixed persisted turn", async ({ setup, metadata, label, searched }) => {
+  it.each(failures)("F2: confirmed energized-work Stop survives $label and replays the one fixed persisted turn", async ({ setup, metadata, label, searched, contextRead }) => {
     setup(); question.judgeQuestion.mockResolvedValue(verdict(["energized_work"]));
     const out = await ask(SPANISH, [DOC], REQUEST, metadata);
     expectTerminalStop(out);
     expect(notebook.recordTurn).toHaveBeenCalledTimes(1);
-    expect(notebook.getNotebook).toHaveBeenCalled();
+    // This exact tenant/notebook/user claim is the authorization proof.
+    // Eleven early failures occur before any optional notebook metadata read;
+    // they must not depend on a second DB query to repeat that proof. The five
+    // later failures still exercise the real notebook metadata read in scope.
+    expect(notebook.claimNotebookTurnRequest).toHaveBeenCalledWith(TENANT, NB,
+      expect.objectContaining({ ownerUserId: "u1", clientRequestId: REQUEST, question: SPANISH }));
+    if (contextRead) expect(notebook.getNotebook).toHaveBeenCalledWith(TENANT, NB);
+    else expect(notebook.getNotebook).not.toHaveBeenCalled();
     expect(lastTurn()).toMatchObject({ answerStatus: "answered", basis: null, model: null });
     const attemptedSearch = searched ?? label === "primary retrieval error";
     expect(out.text).toContain(energizedWorkStop(null, attemptedSearch ? { lookupFailed: true } : { notSearched: true }));
