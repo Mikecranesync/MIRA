@@ -19,6 +19,7 @@ export type Comment = { id: number; user: { login: string } | null; body: string
 export type Tally = { totalUsd: number; entries: Entry[]; problems: string[] };
 
 export const CAMPAIGN: Campaign = ledgerJson as Campaign;
+export const CAMPAIGN_REPOSITORY = "Mikecranesync/MIRA";
 export const MARKER = "[WALK-SPEND]";
 const KINDS: readonly Kind[] = ["reservation", "settle", "external", "retire_duplicate"];
 const round6 = (v: number) => Math.round(v * 1e6) / 1e6;
@@ -124,7 +125,7 @@ type Gh = { token: string | null; repo?: string; fetchImpl?: typeof fetch; campa
 function client(o: Gh) {
   const f = o.fetchImpl ?? fetch;
   const campaign = o.campaign ?? CAMPAIGN;
-  const issueApi = `https://api.github.com/repos/${o.repo || "Mikecranesync/MIRA"}/issues`;
+  const issueApi = `https://api.github.com/repos/${o.repo || CAMPAIGN_REPOSITORY}/issues`;
   const url = `${issueApi}/${campaign.issue}/comments`;
   const headers = { Accept: "application/vnd.github+json", Authorization: `Bearer ${o.token}`, "X-GitHub-Api-Version": "2022-11-28" };
   return {

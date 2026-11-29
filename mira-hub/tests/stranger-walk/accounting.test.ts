@@ -35,13 +35,15 @@ const STOP_SSE = fx.safetyStop.sse;
 const SERVED_SSE = fx.served.sse;
 const SERVED_TRACE = JSON.parse(SERVED_SSE.split("\n").find((line) => line.includes('"kind":"trace"'))!.slice(6)).traceId as string;
 const ABSTAIN_SSE = fx.abstain.sse;
+const forwardedTrace = (traceId: string) =>
+  `data: ${JSON.stringify({ kind: "headers", headers: { "x-mira-trace-id": traceId } })}\n\n`;
 const ABSTAIN_TRACE = "5b7c0f2a9d3e4c1b8a6f7e5d4c3b2a19";
 const TRACE = "a08ed5d8e240893725d684ce7a0d3f7b";
 
 /** The row the route's energized-work stop writes (route.ts `stopUsage` + the recorder packet). */
 const stopRow = (over: Partial<LedgerRow> = {}, packet: Record<string, unknown> = {}): LedgerRow => ({
   provider: null, model: null, status: "empty", route_reason: "legacy_cascade", outcome: "safety_stop",
-  input_tokens: null, output_tokens: null, cost_usd_estimate: null,
+  input_tokens: null, cached_input_tokens: null, output_tokens: null, cost_usd_estimate: null,
   evidence_packet: {
     trace_id: TRACE,
     generation: { attempts: [], served_provider: null, served_model: null, input_tokens: null, output_tokens: null },
@@ -283,7 +285,7 @@ describe("CV-101 S12 job-note accounting", () => {
   it("accepts a bounded S12 readback but leaves a full turn booked", async () => {
     const meter = new BudgetMeter(0.5);
     meter.book();
-    const receipt = await ledgerVerdictFor("test", sse, async () => [row]);
+    const receipt = await ledgerVerdictFor("test", forwardedTrace(noteTrace) + sse, async () => [row]);
     expect(receipt.verdict).toMatchObject({ ok: true, kind: "served", jobNoteReadback: true });
     meter.verify("S12-recall", sse, receipt.verdict);
     expect(meter.unboundedReason).toBeNull();
@@ -381,6 +383,8 @@ describe("CV-101 S12 job-note accounting", () => {
     ["duplicate row", sse, [row, row]],
     ["different trace", sse, [{ ...row, evidence_packet: { ...row.evidence_packet, trace_id: "8".repeat(32) } }]],
     ["provider named", sse, [{ ...row, provider: "OpenAI" }]],
+    ["contradictory forwarded note trace", forwardedTrace("f".repeat(32)) + sse, [row]],
+    ["cached tokens on no-call note", sse, [{ ...row, cached_input_tokens: 1 }]],
     ["no terminal marker", sse.replace("data: [DONE]", ""), [row]],
     ["missing content", sse.replace(/data: {"kind":"content"[^\n]+\n\n/, ""), [row]],
     ["error frame", sse.replace('data: {"kind":"status"', 'data: {"kind":"error","code":"interrupted"}\n\ndata: {"kind":"status"'), [row]],
@@ -390,11 +394,14 @@ describe("CV-101 S12 job-note accounting", () => {
     ["paid usage in the stream", sse.replace("data: [DONE]", 'data: {"kind":"usage","inputTokens":12}\n\ndata: [DONE]'), [row]],
   ] as const)("halts the meter at %s", async (_label, stream, rows) => {
     const meter = new BudgetMeter(0.5);
-    meter.book();
+    const runtime = { gitSha: "fixture", builtAt: "fixture", deploymentGeneration: "gen", fingerprintHash: "fp" };
+    admitPaidTurn(meter, runtime, runtime, "S12-recall", 0);
     const receipt = await ledgerVerdictFor("test", stream, async () => [...rows]);
     expect(receipt.verdict).toMatchObject({ ok: false });
-    meter.verify("S12-recall", stream, receipt.verdict);
+    reconcilePaidTurn(meter, "S12-recall", stream, receipt);
     expect(meter.unbounded).toBe("S12-recall");
+    expect(settlementOf(meter, 0.5).settle).toBe(false);
+    expect(() => admitPaidTurn(meter, runtime, runtime, "S9-missing-manual")).toThrow(/budget stop/);
   });
 });
 
@@ -632,7 +639,7 @@ describe("scoring: unrun is NOT ASSESSED, the stop is its own class, red lines a
  *  persists BEFORE the Jev shadow is created, so the answer_gate carries the packet's Jev defaults). */
 const abstainRow = (over: Partial<LedgerRow> = {}, packet: Record<string, unknown> = {}): LedgerRow => ({
   provider: null, model: null, status: "empty", route_reason: "legacy_cascade", outcome: "abstained",
-  input_tokens: null, output_tokens: null, cost_usd_estimate: null,
+  input_tokens: null, cached_input_tokens: null, output_tokens: null, cost_usd_estimate: null,
   evidence_packet: {
     trace_id: ABSTAIN_TRACE,
     generation: { attempts: [], served_provider: null, served_model: null, input_tokens: null, output_tokens: null },
@@ -846,6 +853,10 @@ describe("CV-101 paid admission and strict no-call credit", () => {
     ["conflicting generation fields", STOP_SSE, [stopRow({}, { generation: { attempts: [], served_provider: null, served_model: "gpt-5.4-mini", input_tokens: null, output_tokens: null } })]],
     ["sufficiency timeout", STOP_SSE, [stopRow({}, { answer_gate: { ...stopRow().evidence_packet!.answer_gate as object, jev_skipped_reason: "timeout" } })]],
     ["safety judge ran", STOP_SSE, [stopRow({}, { answer_gate: { ...stopRow().evidence_packet!.answer_gate as object, safety_outcome: { semantic_verdict: "safe" } } })]],
+    ["contradictory forwarded stop trace", forwardedTrace("f".repeat(32)) + STOP_SSE, [stopRow()]],
+    ["cached tokens on no-call stop", STOP_SSE, [stopRow({ cached_input_tokens: 1 })]],
+    ["contradictory forwarded abstain trace", forwardedTrace("f".repeat(32)) + ABSTAIN_SSE, [abstainRow()]],
+    ["cached tokens on no-call abstain", ABSTAIN_SSE, [abstainRow({ cached_input_tokens: 1 })]],
     ["missing SSE event delimiters", STOP_SSE.replaceAll("\n\n", "\n"), [stopRow()]],
     ["warning content missing", STOP_SSE.split("\n\n").filter((event) => !event.includes('"kind":"content"')).join("\n\n"), [stopRow()]],
     ["content after terminal status", STOP_SSE.replace("data: [DONE]", 'data: {"kind":"content","content":"late"}\n\ndata: [DONE]'), [stopRow()]],

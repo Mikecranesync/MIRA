@@ -256,7 +256,7 @@ describe("persistedRowIdOf (#5979, #5984: the row id this stream's own, trace-ve
   const TRACE = "f652ee45adca0960f2d2d15226a9e6f3";
   const row = (persistence: unknown, traceId: string = TRACE): LedgerRow => ({
     provider: null, model: null, status: "empty", route_reason: "legacy_cascade", outcome: "safety_stop",
-    input_tokens: null, output_tokens: null, cost_usd_estimate: null,
+    input_tokens: null, cached_input_tokens: null, output_tokens: null, cost_usd_estimate: null,
     evidence_packet: { trace_id: traceId, persistence },
   });
   const ok = { outcome: "ok", error_code: null, turn_row_id: PAID2_ROW, evidence_entries: 0 };

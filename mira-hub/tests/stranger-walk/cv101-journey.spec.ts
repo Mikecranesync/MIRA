@@ -6,8 +6,9 @@
  * is judged on what the screen said AND what the backend recorded. Expected outcomes live in
  * cv101-journey.scenarios.md and were written before the first paid run.
  *
- *   CV_TARGET=tablet CV_PAID=1 doppler run --project factorylm --config stg -- \
- *     env STRANGER_WALK_BUDGET_USD=0.50 npx playwright test --config tests/stranger-walk/playwright.cv101-journey.config.ts
+ * The funded tablet run requires CV_TARGET=tablet, CV_PAID=1, the approved
+ * CV_RUN_ID, its frozen CV_APPROVED_DEPLOYMENT_GENERATION, and STRANGER_WALK_BUDGET_USD=1.15.
+ * Launch the Playwright config with the approved factorylm/stg environment.
  *
  * Physical targets use CDP through the existing ADB forward for ANDROID_SERIAL. The walk uses
  * incognito contexts and cold-restarts Chrome on the claimed device for S11. CV_PAID unset: every
@@ -22,7 +23,7 @@ import { extractTurn, UI } from "../fidelity/surfaces";
 import { androidChromeRestart } from "./android-chrome-restart";
 import { cardsOf, viewerTargetOf } from "./extract";
 import { githubToken } from "./required-fixes";
-import { reserveWalkSpend, settleWalkSpend } from "./spend-ledger";
+import { CAMPAIGN_REPOSITORY, reserveWalkSpend, settleWalkSpend } from "./spend-ledger";
 import { assertOpenRouterCeiling, BudgetMeter, budgetUsdFromEnv, CV101_JEV_BOOK, identity, ledgerVerdictFor, pricesFromEnv, PROVIDER_PRICES, releaseOwnPilotHold, runtimeDrift, runtimeOf, stagingBase, teardownTenant, cv101WorstCaseTurnUsd, type RuntimeIdentity } from "./staging";
 import type { SheetView } from "@/capabilities/living-sheet/reduce";
 import { NOTEBOOK_ATTEMPT_HEADER } from "@/lib/notebook-chat-types";
@@ -426,8 +427,14 @@ test("cv101 journey", async () => {
   if (PAID && !process.env.STRANGER_WALK_BUDGET_USD?.trim()) {
     throw new Error("Paid CV-101 requires an explicit STRANGER_WALK_BUDGET_USD — refusing to spend");
   }
-  const useGrant = PAID && RUN_ID === CV101_FROZEN_SPEND.runId;
-  const maxUsd = useGrant ? CV101_FROZEN_SPEND.limitMicros / 1e6 : CV101_MAX_USD_PER_RUN;
+  if (PAID && RUN_ID !== CV101_FROZEN_SPEND.runId) {
+    throw new Error("Paid CV-101 requires an approved signed CV-101 grant — refusing to spend");
+  }
+  const configuredRepo = process.env.GITHUB_REPOSITORY;
+  if (PAID && configuredRepo && configuredRepo.toLowerCase() !== CAMPAIGN_REPOSITORY.toLowerCase()) {
+    throw new Error("Paid CV-101 requires the canonical CV-101 campaign repository — refusing to spend");
+  }
+  const maxUsd = PAID ? CV101_FROZEN_SPEND.limitMicros / 1e6 : CV101_MAX_USD_PER_RUN;
   const runBudgetUsd = budgetUsdFromEnv(process.env, maxUsd);
   if (Number(runBudgetUsd.toFixed(6)) !== runBudgetUsd) {
     throw new Error("CV-101 budget must fit the campaign ledger's six decimal places — refusing to spend");
@@ -439,11 +446,11 @@ test("cv101 journey", async () => {
   if (PAID && !start.deploymentGeneration?.trim()) {
     throw new Error("CV-101 staging deployment generation is missing — refusing to spend");
   }
-  if (useGrant && (TARGET !== "tablet" || process.env.CV_APPROVED_DEPLOYMENT_GENERATION !== start.deploymentGeneration)) {
+  if (PAID && (TARGET !== "tablet" || process.env.CV_APPROVED_DEPLOYMENT_GENERATION !== start.deploymentGeneration)) {
     throw new Error("CV-101 grant requires the approved tablet deployment generation — refusing to spend");
   }
-  const signingKey = useGrant ? cv101ProofKey() : null;
-  if (useGrant && !signingKey) {
+  const signingKey = PAID ? cv101ProofKey() : null;
+  if (PAID && !signingKey) {
     throw new Error("CV-101 spend proof signing key is missing or invalid — refusing to spend");
   }
   writeFileSync(path.join(OUT, "run.json"), JSON.stringify({ RUN_ID, TARGET, PAID, budgetUsd: runBudgetUsd, email: EMAIL, build: start.gitSha, builtAt: start.builtAt, generation: start.deploymentGeneration, startedAt: new Date().toISOString() }, null, 1));
@@ -451,7 +458,7 @@ test("cv101 journey", async () => {
   // lane fingerprint and the OpenRouter ceiling are checked before any reservation (Codex r1 F1).
   // Each refusal throws here, before an account, a reservation or a paid turn exists.
   const prices = PAID ? pricesFromEnv() : undefined;
-  if (useGrant && prices) {
+  if (prices) {
     prices.Together = CV101_TOGETHER_RATE;
     prices.OpenAI = {
       input: Math.max(prices.OpenAI.input, PROVIDER_PRICES.OpenAI.input),
@@ -460,31 +467,30 @@ test("cv101 journey", async () => {
   }
   let pricingHash = "";
   const requiredPaidQuestions = PAID_STEP_IDS.length;
-  const meteredQuestions = useGrant
+  const meteredQuestions = PAID
     ? PAID_STEP_IDS.filter((id) => !Object.hasOwn(CV101_ZERO_COST_QUESTIONS, id)).length
     : requiredPaidQuestions;
-  const deployedSpend = useGrant ? requireCv101FrozenSpend(start, requiredPaidQuestions, meteredQuestions) : null;
+  const deployedSpend = PAID ? requireCv101FrozenSpend(start, requiredPaidQuestions, meteredQuestions) : null;
   const deployedWorstCase = deployedSpend?.perTurnUsd ?? null;
   const meter = new BudgetMeter(runBudgetUsd, deployedWorstCase ?? cv101WorstCaseTurnUsd(prices), deployedSpend?.aggregateOutputTokens);
-  let dispatch = chatDispatchGuard(meter, base, PAID);
+  let dispatch = chatDispatchGuard(meter, base, false);
   if (PAID) {
     pricingHash = requireDeployedPricing(start.inferenceFingerprint, prices!);
     // Credits only exist after this run reconciles its own turns against the ledger.
-    const stressPerTurnUsd = useGrant ? cv101StressTurnUsd(start.inferenceFingerprint, prices!) : null;
-    const minimumBudgetUsd = Math.ceil(Math.max(meter.perTurn, stressPerTurnUsd ?? 0) * meteredQuestions * 1e6) / 1e6;
-    const stressFitsOneTurn = stressPerTurnUsd === null || stressPerTurnUsd <= meter.perTurn;
+    const stressPerTurnUsd = cv101StressTurnUsd(start.inferenceFingerprint, prices!);
+    const minimumBudgetUsd = Math.ceil(Math.max(meter.perTurn, stressPerTurnUsd) * meteredQuestions * 1e6) / 1e6;
+    const stressFitsOneTurn = stressPerTurnUsd <= meter.perTurn;
     const fits = minimumBudgetUsd <= runBudgetUsd && stressFitsOneTurn;
     writeFileSync(path.join(OUT, "spend-preflight.json"), JSON.stringify({
       pricingHash, runBudgetUsd, requiredPaidQuestions, paidStepIds: PAID_STEP_IDS, meteredQuestions,
-      noCallSteps: useGrant ? CV101_FROZEN_SPEND.zeroCostSteps : [], bookedPerTurnUsd: meter.perTurn, minimumBudgetUsd, fits,
+      noCallSteps: CV101_FROZEN_SPEND.zeroCostSteps, bookedPerTurnUsd: meter.perTurn, minimumBudgetUsd, fits,
       jevBooking: CV101_JEV_BOOK, deployedWorstCase, stressPerTurnUsd,
     }, null, 1));
     if (!stressFitsOneTurn) {
       throw new Error("CV-101 fallback stress case exceeds the staging per-turn allowance — refusing to spend");
     }
     if (!fits) {
-      const label = useGrant ? "questions" : "paid questions";
-      throw new Error(`CV-101 needs at least $${minimumBudgetUsd.toFixed(6)} for all ${requiredPaidQuestions} ${label}. $${runBudgetUsd.toFixed(6)} is available — refusing to spend`);
+      throw new Error(`CV-101 needs at least $${minimumBudgetUsd.toFixed(6)} for all ${requiredPaidQuestions} questions. $${runBudgetUsd.toFixed(6)} is available — refusing to spend`);
     }
     await assertOpenRouterCeiling();
     paidPrices = prices;
@@ -503,14 +509,12 @@ test("cv101 journey", async () => {
     // Reservation and browser start inside the lifecycle, so a CDP failure still writes the
     // receipt and settles the reservation (Codex r1 F5).
     if (PAID) {
-      reservation = await reserveWalkSpend({ token: githubToken(), repo: process.env.GITHUB_REPOSITORY, entryId: `cv101-${RUN_ID}`, usd: meter.budget, note: `CV-101 journey ${RUN_ID} on ${start.gitSha.slice(0, 9)} (${TARGET})` });
+      reservation = await reserveWalkSpend({ token: githubToken(), repo: CAMPAIGN_REPOSITORY, entryId: `cv101-${RUN_ID}`, usd: meter.budget, note: `CV-101 journey ${RUN_ID} on ${start.gitSha.slice(0, 9)} (${TARGET})` });
       if (!reservation.ok) throw new Error(`spend refused: ${reservation.reason}`);
-      if (signingKey) {
-        const generation = start.deploymentGeneration!;
-        const proof = signCv101GrantProof(signingKey, generation, reservation.commentId);
-        dispatch = chatDispatchGuard(meter, base, PAID, { generation, proof });
-      }
-      paidRuntime = { base, start: runtimeOf(start), chat: dispatch, frozen: useGrant };
+      const generation = start.deploymentGeneration!;
+      const proof = signCv101GrantProof(signingKey!, generation, reservation.commentId);
+      dispatch = chatDispatchGuard(meter, base, true, { generation, proof });
+      paidRuntime = { base, start: runtimeOf(start), chat: dispatch, frozen: true };
     }
     ({ browser, ctx } = await newBrowser());
     started = true;
@@ -961,7 +965,7 @@ test("cv101 journey", async () => {
       if (!notebookId) throw new Error("The CV-101 notebook id is missing");
       await admitPaid(meter, "S17-cancel-answer", page, question);
       const normalChatUrl = new URL(`/api/equipment-notebooks/${notebookId}/chat`, base);
-      const chatUrl = useGrant ? fundedNotebookChatUrl(normalChatUrl) : normalChatUrl;
+      const chatUrl = PAID ? fundedNotebookChatUrl(normalChatUrl) : normalChatUrl;
       const chat = page.waitForResponse((response) => {
         const url = new URL(response.url());
         return url.origin === chatUrl.origin && url.pathname.replace(/\/$/, "") === chatUrl.pathname &&
@@ -1018,7 +1022,7 @@ test("cv101 journey", async () => {
     // teardown, so a hung browser call must never keep the spend settle or the tenant teardown from running.
     const end = await bounded("identity", 20_000, () => identity(base));
     const drift = end ? runtimeDrift(runtimeOf(start), runtimeOf(end)) : "end identity unreadable";
-    const runtimeSpendProblem = useGrant ? cv101SpendProofProblem(end, meter) : null;
+    const runtimeSpendProblem = PAID ? cv101SpendProofProblem(end, meter) : null;
     const closeoutProblem = drift ?? runtimeSpendProblem;
     writeFileSync(path.join(OUT, "run-end.json"), JSON.stringify({
       endedAt: new Date().toISOString(), drift, runtimeSpendProblem,
@@ -1035,7 +1039,7 @@ test("cv101 journey", async () => {
       const plan = settlementOf(meter, r.reservedUsd, closeoutProblem);
       campaignNote = plan.note;
       if (plan.settle) {
-        const confirmed = await bounded("settle", 60_000, () => settleWalkSpend({ token: githubToken(), repo: process.env.GITHUB_REPOSITORY, entryId: r.entryId, reservedUsd: r.reservedUsd, bookedUsd: meter.booked, note: `${meter.turns} turns booked` }));
+        const confirmed = await bounded("settle", 60_000, () => settleWalkSpend({ token: githubToken(), repo: CAMPAIGN_REPOSITORY, entryId: r.entryId, reservedUsd: r.reservedUsd, bookedUsd: meter.booked, note: `${meter.turns} turns booked` }));
         campaignSettlementUnconfirmed = confirmed === null;
         campaignNote = confirmed ? `${plan.note} (${confirmed})` : `Settlement confirmation missing for ${r.entryId}.`;
       }
@@ -1043,7 +1047,7 @@ test("cv101 journey", async () => {
     const receipt = receiptOf({ build: start.gitSha, target: TARGET, paid: PAID, runId: RUN_ID, blockedChatPosts: dispatch.blocked, runtimeDrift: closeoutProblem, campaignSettlementUnconfirmed }, steps, STEP_IDS);
     overall = receipt.overall;
     writeFileSync(path.join(OUT, "receipt.md"), `${receipt.md}\n${PAID ? `Deployed pricing: fingerprint ${pricingHash || "not checked (run refused before pricing)"}\n` : ""}${campaignNote ? `Campaign spend: ${campaignNote}\n` : ""}`);
-    if (useGrant && !closeoutProblem && end?.cv101BookedMicros !== undefined) {
+    if (PAID && !closeoutProblem && end?.cv101BookedMicros !== undefined) {
       appendFileSync(path.join(OUT, "receipt.md"), `Hub booked a provider spend ceiling of $${(end.cv101BookedMicros / 1e6).toFixed(6)}.\n`);
     }
     if (started) {

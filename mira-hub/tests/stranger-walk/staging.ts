@@ -11,7 +11,7 @@ import { REDRAFT_CLASSES, redraftInstruction } from "../../src/capabilities/sema
 import { CV101_JEV_BOOK } from "../../src/capabilities/cv101-frozen-spend";
 import { NOTEBOOK_ANSWER_MAX_OUTPUT_TOKENS } from "../../src/lib/inference/runtime-identity";
 import { OPENROUTER_TEXT_MODEL, OPENROUTER_TEXT_PRICE_CEILING } from "../../src/lib/inference/canonical-cascade";
-import { closedAnswerFrames, readCapturedHubStream } from "./stream-decode";
+import { closedAnswerFrames, closedTraceId, readCapturedHubStream } from "./stream-decode";
 import { abstainTrace, jobNoteReadbackStream, safetyStopTrace, streamStatus, type Manual } from "./score";
 
 /** The ONLY base this walk may touch (same guard as retrieval-acceptance.yml). */
@@ -282,7 +282,7 @@ export function zeroCallVerdict(rows: LedgerRow[], traceId: string): LedgerVerdi
   if (row.provider !== null || row.model !== null) return fail(`paid call, usage missing: ledger names provider ${row.provider ?? "?"} model ${row.model ?? "?"}`);
   if (row.status !== "empty") return fail(`ledger status ${row.status ?? "null"}, not the stop's empty`);
   if (row.outcome !== "safety_stop") return fail(`ledger outcome ${row.outcome ?? "null"}, not safety_stop`);
-  if (row.input_tokens !== null || row.output_tokens !== null || row.cost_usd_estimate !== null) return fail("ledger records tokens or cost on the stop");
+  if (row.input_tokens !== null || row.cached_input_tokens !== null || row.output_tokens !== null || row.cost_usd_estimate !== null) return fail("ledger records tokens or cost on the stop");
   const gen = obj(packet.generation);
   if (!gen || !Array.isArray(gen.attempts)) return fail("ledger has no generation record: zero-call not proven");
   if (gen.attempts.length > 0) return fail(`ledger records ${gen.attempts.length} generation attempt(s)`);
@@ -313,7 +313,7 @@ export function abstainVerdict(rows: LedgerRow[], traceId: string): LedgerVerdic
   if (row.provider !== null || row.model !== null) return fail(`paid call, usage missing: ledger names provider ${row.provider ?? "?"} model ${row.model ?? "?"}`);
   if (row.status !== "empty") return fail(`ledger status ${row.status ?? "null"}, not the abstain's empty`);
   if (row.outcome !== "abstained") return fail(`ledger outcome ${row.outcome ?? "null"}, not abstained`);
-  if (row.input_tokens !== null || row.output_tokens !== null || row.cost_usd_estimate !== null) return fail("ledger records tokens or cost on the abstain");
+  if (row.input_tokens !== null || row.cached_input_tokens !== null || row.output_tokens !== null || row.cost_usd_estimate !== null) return fail("ledger records tokens or cost on the abstain");
   const gen = obj(packet.generation);
   if (!gen || !Array.isArray(gen.attempts)) return fail("ledger has no generation record: zero-call not proven");
   if (gen.attempts.length > 0) return fail(`ledger records ${gen.attempts.length} generation attempt(s)`);
@@ -421,13 +421,7 @@ function fundedServedVerdict(
   if (frames.some((frame) => frame.kind === "error" || frame.kind === "http_error")) {
     return fail("funded answer stream contains a transport error");
   }
-  const traces = frames.filter((frame) => frame.kind === "trace");
-  const conflictingHeader = frames.some((frame) => {
-    if (frame.kind !== "headers") return false;
-    const header = obj(frame.headers)?.["x-mira-trace-id"];
-    return header !== undefined && header !== traceId;
-  });
-  if (traces.length !== 1 || traces[0].traceId !== traceId || conflictingHeader) {
+  if (closedTraceId(frames) !== traceId) {
     return fail("funded answer stream has conflicting trace identity");
   }
   const usages = frames.filter((frame) => frame.kind === "usage");
@@ -473,7 +467,7 @@ async function jobNoteReadbackVerdict(rows: LedgerRow[], traceId: string, sse: s
   const gen = obj(packet.generation);
   const gate = obj(packet.answer_gate);
   if (row.provider !== null || row.model !== null || row.status !== "empty" || row.outcome !== "answered" ||
-      row.input_tokens !== null || row.output_tokens !== null || row.cost_usd_estimate !== null ||
+      row.input_tokens !== null || row.cached_input_tokens !== null || row.output_tokens !== null || row.cost_usd_estimate !== null ||
       !gen || !Array.isArray(gen.attempts) || gen.attempts.length !== 0 ||
       gen.served_provider !== null || gen.served_model !== null || gen.input_tokens !== null || gen.output_tokens !== null ||
       gate?.invoked !== true || gate.reason !== JOB_NOTE_TRACE_REASON || gate.decision !== "answered" ||
@@ -619,7 +613,7 @@ export function noCallCreditTrace(sse: string | null, receipt: LedgerReceipt): s
   const stop = verdict.kind === "zero_call";
   const streamTrace = stop ? safetyStopTrace(sse) : abstainTrace(sse);
   const frames = closedAnswerFrames(sse, stop ? "answered" : "insufficient_evidence");
-  if (streamTrace !== traceId || !frames || frames.filter((frame) => frame.kind === "trace").length !== 1 ||
+  if (streamTrace !== traceId || !frames || closedTraceId(frames) !== traceId ||
       frames.some((frame) => frame.kind === "usage" || frame.kind === "error" || frame.kind === "http_error")) return null;
   if (stop) {
     const hasSafetyMarker = frames.some((frame) =>

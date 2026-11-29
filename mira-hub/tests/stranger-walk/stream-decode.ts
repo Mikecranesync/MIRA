@@ -74,3 +74,15 @@ export function closedAnswerFrames(sse: string | null, status: string, allowAnsw
   }
   return trailers.length === 0 ? frames : null;
 }
+
+/** One trace identifies the stream and any trace headers forwarded by the progress wrapper. */
+export function closedTraceId(frames: readonly Record<string, unknown>[]): string | null {
+  const traces = frames.filter((frame) => frame.kind === "trace");
+  const trace = traces[0]?.traceId;
+  if (traces.length !== 1 || typeof trace !== "string" || !/^[a-f0-9]{32}$/.test(trace)) return null;
+  const conflictingHeader = frames.some((frame) =>
+    frame.kind === "headers" && frame.headers !== null && typeof frame.headers === "object" &&
+    Object.entries(frame.headers).some(([name, value]) => name.toLowerCase() === "x-mira-trace-id" && value !== trace),
+  );
+  return conflictingHeader ? null : trace;
+}

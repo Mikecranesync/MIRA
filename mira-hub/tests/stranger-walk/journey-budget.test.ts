@@ -26,7 +26,11 @@ vi.mock("./staging", async (importOriginal) => {
   };
 });
 vi.mock("./required-fixes", () => ({ githubToken: () => "test-token" }));
-vi.mock("./spend-ledger", () => ({ reserveWalkSpend, settleWalkSpend }));
+vi.mock("./spend-ledger", async (importOriginal) => ({
+  ...await importOriginal<typeof import("./spend-ledger")>(),
+  reserveWalkSpend,
+  settleWalkSpend,
+}));
 
 const pricing = {
   hash: "a".repeat(16),
@@ -58,10 +62,9 @@ describe("CV-101 journey budget", () => {
     vi.stubEnv("CV_RUN_ID", undefined);
     vi.stubEnv("CV_APPROVED_DEPLOYMENT_GENERATION", undefined);
     vi.stubEnv("CV_PAID", "1");
+    vi.stubEnv("GITHUB_REPOSITORY", undefined);
     vi.stubEnv("STRANGER_WALK_BASE", undefined);
-    identity.mockResolvedValue({
-      gitSha: "test-build", builtAt: "test-time", deploymentGeneration: "test-gen", inferenceFingerprint: pricing,
-    });
+    pinTabletGrant(deployedSpend);
     // Observe the actual reservation request, then stop the run before any browser or account is started.
     reserveWalkSpend.mockResolvedValue({ ok: false, reason: "unit test stop" });
   });
@@ -77,17 +80,6 @@ describe("CV-101 journey budget", () => {
     expect(test).toHaveBeenCalledOnce();
     await test.mock.calls[0][1]();
   }
-
-  it.each([["0.50", 0.5], ["1.00", 1]])("uses %s for both reservation and meter when all eight sends fit", async (raw, expected) => {
-    pricedTurnUsd.mockReturnValue(0.0625);
-    await expect(runJourney(raw)).rejects.toThrow(/unit test stop/);
-    expect(reserveWalkSpend).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ usd: expected }));
-    const receipt = JSON.parse(readFileSync(path.join(out, "run.json"), "utf8"));
-    expect(receipt.budgetUsd).toBe(expected);
-    const preflight = JSON.parse(readFileSync(path.join(out, "spend-preflight.json"), "utf8"));
-    expect(preflight).toMatchObject({ runBudgetUsd: expected, requiredPaidQuestions: 8, minimumBudgetUsd: 0.5, fits: true });
-    expect(launch).not.toHaveBeenCalled();
-  });
 
   it.each([undefined, "", " "])("refuses to infer authority from a missing budget (%s)", async (raw) => {
     pricedTurnUsd.mockReturnValue(0.0625);
@@ -119,6 +111,23 @@ describe("CV-101 journey budget", () => {
       cv101AvailableTurns: availableTurns, cv101BookedMicros: 0, cv101NoCallViolations: 0,
     });
   }
+
+  it("refuses a funded launch with a mirror repository before booking or opening the tablet", async () => {
+    pinTabletGrant(deployedSpend);
+    vi.stubEnv("GITHUB_REPOSITORY", "mirror/MIRA");
+    await expect(runJourney("1.15")).rejects.toThrow(/canonical CV-101 campaign repository/);
+    expect(reserveWalkSpend).not.toHaveBeenCalled();
+    expect(connectOverCDP).not.toHaveBeenCalled();
+  });
+
+  it("refuses an unapproved CV-101 paid run even if an ordinary chat would fit the budget", async () => {
+    pinTabletGrant(deployedSpend);
+    vi.stubEnv("CV_RUN_ID", "another-run");
+    pricedTurnUsd.mockReturnValue(0.0625);
+    await expect(runJourney("0.50")).rejects.toThrow(/approved signed CV-101 grant/);
+    expect(reserveWalkSpend).not.toHaveBeenCalled();
+    expect(connectOverCDP).not.toHaveBeenCalled();
+  });
 
   it("requires deployed attempt limits for the grant before any reservation", async () => {
     pinTabletGrant();
@@ -197,10 +206,13 @@ describe("CV-101 journey budget", () => {
 
   it("uses the approved $1.15 amount and one fixed reservation ID for the pinned tablet generation", async () => {
     pinTabletGrant(deployedSpend);
+    vi.stubEnv("GITHUB_REPOSITORY", "mikecranesync/mira");
     await expect(runJourney("1.15")).rejects.toThrow(/unit test stop/);
     expect(reserveWalkSpend).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      entryId: "cv101-grant-7258172175", usd: 1.15,
+      repo: "Mikecranesync/MIRA", entryId: "cv101-grant-7258172175", usd: 1.15,
     }));
+    const run = JSON.parse(readFileSync(path.join(out, "run.json"), "utf8"));
+    expect(run.budgetUsd).toBe(1.15);
     const preflight = JSON.parse(readFileSync(path.join(out, "spend-preflight.json"), "utf8"));
     expect(preflight).toMatchObject({ runBudgetUsd: 1.15, requiredPaidQuestions: 8, minimumBudgetUsd: 1.149996, fits: true });
   });
@@ -223,9 +235,14 @@ describe("CV-101 journey budget", () => {
         });
       }
       await expect(runJourney("1.15")).rejects.toThrow(won ? /stop before opening browser/ : /entry already in the ledger/);
-      if (!won) {
+      if (won) {
+        expect(settleWalkSpend).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          repo: "Mikecranesync/MIRA", entryId: "cv101-grant-7258172175",
+        }));
+      } else {
         expect(sign).not.toHaveBeenCalled();
         expect(connectOverCDP).not.toHaveBeenCalled();
+        expect(settleWalkSpend).not.toHaveBeenCalled();
       }
     } finally {
       sign.mockRestore();
@@ -288,6 +305,7 @@ describe("CV-101 journey budget", () => {
   });
 
   it("refuses the approved run key on a non-tablet target", async () => {
+    vi.stubEnv("CV_TARGET", "desktop");
     vi.stubEnv("CV_RUN_ID", "grant-7258172175");
     vi.stubEnv("CV_APPROVED_DEPLOYMENT_GENERATION", "test-gen");
     await expect(runJourney("1.15")).rejects.toThrow(/approved tablet deployment generation/);
@@ -303,34 +321,32 @@ describe("CV-101 journey budget", () => {
     expect(reserveWalkSpend).not.toHaveBeenCalled();
   });
 
-  it("does not increase the maximum for other run IDs", async () => {
-    vi.stubEnv("CV_TARGET", "tablet");
-    vi.stubEnv("CV_RUN_ID", "another-run");
-    vi.stubEnv("CV_APPROVED_DEPLOYMENT_GENERATION", "test-gen");
-    await expect(runJourney("1.15")).rejects.toThrow(/outside the \$0–\$1 budget/);
+  it("refuses to infer paid authority from a missing run ID", async () => {
+    vi.stubEnv("CV_RUN_ID", undefined);
+    await expect(runJourney("1.15")).rejects.toThrow(/approved signed CV-101 grant/);
+    expect(identity).not.toHaveBeenCalled();
     expect(reserveWalkSpend).not.toHaveBeenCalled();
   });
 
   it("refuses a paid walk whose current booking cannot cover all eight sends", async () => {
-    await expect(runJourney("0.50")).rejects.toThrow(/all 8 paid questions.*refusing to spend/);
+    await expect(runJourney("0.50")).rejects.toThrow(/all 8 questions.*refusing to spend/);
     expect(reserveWalkSpend).not.toHaveBeenCalled();
     expect(launch).not.toHaveBeenCalled();
     expect(assertOpenRouterCeiling).not.toHaveBeenCalled();
     const preflight = JSON.parse(readFileSync(path.join(out, "spend-preflight.json"), "utf8"));
     expect(preflight).toMatchObject({
-      runBudgetUsd: 0.5, requiredPaidQuestions: 8, minimumBudgetUsd: 1.047077, fits: false,
+      runBudgetUsd: 0.5, requiredPaidQuestions: 8, minimumBudgetUsd: 1.149996, fits: false,
     });
   });
 
-  it("rounds the minimum up in ledger units before booking anything", async () => {
-    pricedTurnUsd.mockReturnValue(0.0625000001);
-    await expect(runJourney("0.50")).rejects.toThrow(/\$0\.500001.*all 8 paid questions/);
+  it("refuses a budget one microdollar below the server-enforced bound", async () => {
+    await expect(runJourney("1.149995")).rejects.toThrow(/\$1\.149996.*all 8 questions/);
     expect(reserveWalkSpend).not.toHaveBeenCalled();
     expect(launch).not.toHaveBeenCalled();
   });
 
   it("does not treat a $0 paid request as a qualification walk", async () => {
-    await expect(runJourney("0")).rejects.toThrow(/all 8 paid questions.*refusing to spend/);
+    await expect(runJourney("0")).rejects.toThrow(/all 8 questions.*refusing to spend/);
     expect(reserveWalkSpend).not.toHaveBeenCalled();
     expect(launch).not.toHaveBeenCalled();
   });
@@ -339,9 +355,10 @@ describe("CV-101 journey budget", () => {
     const optionalMetered = { ...pricing.summary.optionalMetered, safetyJudge: undefined };
     identity.mockResolvedValue({
       gitSha: "test-build", builtAt: "test-time", deploymentGeneration: "test-gen",
-      inferenceFingerprint: { ...pricing, summary: { ...pricing.summary, optionalMetered } },
+      inferenceFingerprint: { ...pricing, summary: { ...pricing.summary, cv101FrozenSpend: deployedSpend, optionalMetered } },
+      cv101AvailableTurns: 8, cv101BookedMicros: 0, cv101NoCallViolations: 0,
     });
-    await expect(runJourney("0.50")).rejects.toThrow(/safety judge.*refusing to spend/);
+    await expect(runJourney("1.15")).rejects.toThrow(/safety judge.*refusing to spend/);
     expect(reserveWalkSpend).not.toHaveBeenCalled();
     expect(launch).not.toHaveBeenCalled();
   });
@@ -354,7 +371,7 @@ describe("CV-101 journey budget", () => {
 
   it("books both answers and both judges on the real journey entry point", async () => {
     const { worstCaseTurnUsd, BudgetMeter } = await import("./staging");
-    await expect(runJourney("0.50")).rejects.toThrow(/all 8 paid questions.*refusing to spend/);
+    await expect(runJourney("0.50")).rejects.toThrow(/all 8 questions.*refusing to spend/);
     const receipt = JSON.parse(readFileSync(path.join(out, "spend-preflight.json"), "utf8"));
     const room = 0.11;
     expect(new BudgetMeter(room, worstCaseTurnUsd()).canAfford()).toBe(true);
@@ -370,8 +387,8 @@ describe("CV-101 journey budget", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  it.each(["1.01", "2", "5", "abc", "-0.01", "Infinity"])("rejects %s before preflight or paid work", async (raw) => {
-    await expect(runJourney(raw)).rejects.toThrow(/outside the \$0–\$1 budget/);
+  it.each(["1.16", "2", "5", "abc", "-0.01", "Infinity"])("rejects %s before preflight or paid work", async (raw) => {
+    await expect(runJourney(raw)).rejects.toThrow(/outside the \$0–\$1\.15 budget/);
     expect(test).toHaveBeenCalledOnce();
     expect(identity).not.toHaveBeenCalled();
     expect(reserveWalkSpend).not.toHaveBeenCalled();
