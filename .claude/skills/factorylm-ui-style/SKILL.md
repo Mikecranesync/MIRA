@@ -14,7 +14,8 @@ are built in the shared FactoryLM shell: `packages/factorylm-theme/**`,
 through the adapter roots `mira-web/src/factorylm-ui/**` / `mira-hub/src/factorylm-ui/**` /
 `mira-mobile/src/factorylm-ui/**`. The legacy `mira-web`, `mira-hub` and `mira-mobile` presentation
 trees are frozen (`.claude/rules/factorylm-unified-ui-cutover.md`): change them only for an audited
-`legacy-ui-exception` (security fix, rollback correctness, parity, or the cutover mount). The
+exception (security fix, rollback correctness, parity, or the cutover mount), carrying the rule's
+`## Lifecycle guard rationale` and an exact-head Codex review; there is no label bypass. The
 runbook's mira-hub / mira-web theme notes apply to that permitted maintenance only, never to new
 screens. Offline tools (mira-contextualizer `gui/`) and Ignition views are not frozen.
 

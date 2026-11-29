@@ -22,21 +22,27 @@ Takeout ZIP processing.
 
 ## Full Pipeline (Takeout ZIPs -> MIRA KB)
 
-For bulk ingest from Google Takeout exports:
+For bulk ingest from Google Takeout exports, in two steps.
+
+**1. Organize and preview (no paid calls).** The wrapper's `--dry-run` organizes the photos into
+`<workdir>/organized_media` and lists them, then exits before any classification or ingest:
+
+```bash
+bash tools/mira_photo_pipeline.sh --workdir /path/to/takeout --dry-run
+```
+
+**2. Ingest, after approval.** State the photo count and estimated cost, get the user's OK, then
+run the ingest script directly on the organized folder with the approved cap:
 
 ```bash
 doppler run --project factorylm --config stg -- \
-  bash tools/mira_photo_pipeline.sh --workdir /path/to/takeout --local-ingest
+  python3 mira-core/scripts/ingest_equipment_photos.py \
+    --incoming-dir /path/to/takeout/organized_media --no-move --max-cost <approved USD>
 ```
 
-`--local-ingest` is the paid, knowledge-base-writing path. Run `--dry-run` first, then get approval.
-
-Dry run first to see what would be processed:
-
-```bash
-doppler run --project factorylm --config stg -- \
-  bash tools/mira_photo_pipeline.sh --workdir /path/to/takeout --dry-run
-```
+Do not use the wrapper's `--local-ingest` for this. It forwards no `--max-cost` (the script's
+default `0` means no limit), it passes `--source-prefix takeout`, and after a preview it finds no
+newly organized files and exits without ingesting.
 
 ## Drive Folder Monitoring
 

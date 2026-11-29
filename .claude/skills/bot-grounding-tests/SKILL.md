@@ -38,17 +38,16 @@ You MUST run `/mira-test-bot-grounding` (or the equivalent pytest invocation bel
 ## Commands
 
 ```bash
-# All four layers — use this by default
-/mira-test-bot-grounding
-
-# Or run the offline subset directly. Two invocations, because tests/ and
-# mira-bots/tests/ each have a conftest.py and pytest refuses to mix them:
+# Default: the hermetic layers (no network, no spend). Two invocations, because
+# tests/ and mira-bots/tests/ each have a conftest.py and pytest refuses to mix them:
 python3 -m pytest mira-bots/tests/test_recall_no_embedding_fallthrough.py \
   mira-bots/tests/test_engine_no_embedding_gs11.py -v
 python3 -m pytest tests/test_quality_gate_stream_aware.py -v
 
-# LLM-judged benchmark. It calls a paid LLM judge, hard-capped by
-# DEEPEVAL_JUDGE_BUDGET_USD (default $2). State the budget and get a yes first.
+# Optional, only when a person asks: LLM-judged benchmark. It calls a paid LLM
+# judge, hard-capped by DEEPEVAL_JUDGE_BUDGET_USD. State the budget and get a yes
+# first. Offline mode judges fixed reference answers, so it validates the
+# references, not the current bot.
 OUT="$(mktemp -d)"
 doppler run -p factorylm -c stg -- env DEEPEVAL_JUDGE_BUDGET_USD=<approved> \
   python3 mira-bots/benchmarks/deepeval_suite.py --mode offline --output "$OUT"

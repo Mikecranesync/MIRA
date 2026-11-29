@@ -1,9 +1,14 @@
 ---
 name: knowledge-ingest
 description: Reference for MIRA's knowledge-ingest pipeline (chunker, embeddings, NeonDB knowledge_entries, ingest scripts). Use when changing or debugging ingest, chunking, or KB writes.
+# Manual-only: its scripts write the knowledge base. Never auto-invoke.
+disable-model-invocation: true
 ---
 
-> Reference only. The scripts below write the knowledge base, and some spend money. Never run
+> Reference only. The scripts below write the knowledge base, and some spend money. Debugging is
+> read-only: read code, logs and existing rows, and run no ingest script. Before ANY ingest run,
+> even on `stg`, state the environment, the tenant and the exact inputs, and get the user's
+> explicit OK for that run. Never run
 > them against `prd` from a code session: run against `stg`, then seed or promote with approval
 > (`.claude/rules/session-discipline.md` section 4). Any paid crawl or embedding run needs the
 > user's explicit approval of the cost first.
@@ -257,8 +262,8 @@ About 83.5k rows, owned by the system tenant (`MIRA_SHARED_TENANT_ID`) and publi
 | `build_case_corpus.py` | Training corpus from interaction logs | inline |
 | `reddit_harvest.py` | Industrial maintenance Q&A from Reddit | inline |
 
-Never run these against `prd` from a code session. Run against `stg`, then seed or promote with
-approval. Customer sources (`ingest_gdrive_docs.py`, `ingest_gmail_takeout.py`) must keep writing
+Never run these against `prd` from a code session. Each run, including on `stg`, needs the
+user's OK for its environment, tenant and inputs first; seed or promote only with approval. Customer sources (`ingest_gdrive_docs.py`, `ingest_gmail_takeout.py`) must keep writing
 `is_private=True`.
 
 ---

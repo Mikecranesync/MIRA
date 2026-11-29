@@ -38,6 +38,7 @@ OPERATIONAL = frozenset(
         "finish-capability",
         "ignition-webdev",
         "kb-benchmark",
+        "knowledge-ingest",
         "knowledge-graph-proposer",
         "managing-the-knowledge-graph",
         "manual-ingestion-extractor",
