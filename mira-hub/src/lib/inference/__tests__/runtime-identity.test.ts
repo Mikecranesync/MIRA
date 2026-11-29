@@ -9,6 +9,8 @@
 import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { judgeTimeoutMs, questionJudgeEnabled, questionJudgeMode, unsafeThreshold } from "@/capabilities/question-judge";
+import { canonicalProviders } from "../canonical-cascade";
 import { deploymentGeneration, inferenceFingerprint } from "../runtime-identity";
 
 const saved = { ...process.env };
@@ -21,12 +23,15 @@ function baseline() {
   for (const k of [
     "OPENAI_API_KEY",
     "OPENAI_MODEL",
+    "OPENAI_REASONING_EFFORT",
     "OPENAI_CLASSIFIER_MODEL",
     "OPENAI_PRICE_PER_MTOK_IN",
     "OPENAI_PRICE_PER_MTOK_OUT",
     "OPENROUTER_API_KEY",
+    "OPENROUTER_MODEL",
     "GROQ_API_KEY",
     "GROQ_MODEL",
+    "GROQ_REASONING_EFFORT",
     "CEREBRAS_API_KEY",
     "TOGETHERAI_API_KEY",
     "GEMINI_API_KEY",
@@ -35,6 +40,11 @@ function baseline() {
     "MIRA_JEV_SHADOW",
     "MIRA_JEV_DECISION",
     "NOTEBOOK_QUERY_REWRITE",
+    "MIRA_QUESTION_JUDGE_ENABLED",
+    "MIRA_QUESTION_JUDGE_MODE",
+    "MIRA_QUESTION_JUDGE_UNSAFE_THRESHOLD",
+    "MIRA_QUESTION_JUDGE_TIMEOUT_MS",
+    "MIRA_QUESTION_JUDGE_REASONING_EFFORT",
   ]) {
     delete process.env[k];
   }
@@ -177,6 +187,229 @@ describe("inferenceFingerprint", () => {
     });
   });
 
+  // #6093: question perception qualifies one existing canonical OpenAI
+  // mini/low entry, even while the main answer uses the legacy registry.
+  // The walk must describe this lane without advertising unqualified fallbacks.
+  // Assert behavior and secret exclusion, not a particular new summary shape.
+  describe("fingerprints the effective question-judge lane independently of the main seam (#6093)", () => {
+    function legacyWithQuestionProvider() {
+      process.env.MIRA_CANONICAL_SEAM = "0";
+      process.env.GEMINI_API_KEY = "synthetic-main-provider";
+      process.env.OPENAI_API_KEY = "synthetic-question-provider";
+    }
+
+    function enabledQuestionLane() {
+      legacyWithQuestionProvider();
+      process.env.MIRA_QUESTION_JUDGE_ENABLED = "1";
+      expect(questionJudgeEnabled()).toBe(true);
+    }
+
+    it("enabling the judge moves the hash while the legacy answer providers remain the same", () => {
+      legacyWithQuestionProvider();
+      const before = inferenceFingerprint();
+      expect(questionJudgeEnabled()).toBe(false);
+      expect(before.summary.providers.map((p) => p.name)).toEqual(["Gemini"]);
+      process.env.MIRA_QUESTION_JUDGE_ENABLED = "1";
+      const after = inferenceFingerprint();
+      expect(after.summary.providers).toEqual(before.summary.providers);
+      expect(after.hash).not.toBe(before.hash);
+    });
+
+    it("enforce and shadow produce distinct enabled identities", () => {
+      enabledQuestionLane();
+      expect(questionJudgeMode()).toBe("shadow");
+      const shadow = inferenceFingerprint().hash;
+      process.env.MIRA_QUESTION_JUDGE_MODE = "enforce";
+      expect(questionJudgeMode()).toBe("enforce");
+      expect(inferenceFingerprint().hash).not.toBe(shadow);
+    });
+
+    it("non-enforce mode text has the same effective identity as default shadow", () => {
+      enabledQuestionLane();
+      const shadow = inferenceFingerprint().hash;
+      for (const raw of ["", "ENFORCE", " enforce", "observe"] ) {
+        process.env.MIRA_QUESTION_JUDGE_MODE = raw;
+        expect(questionJudgeMode()).toBe("shadow");
+        expect(inferenceFingerprint().hash).toBe(shadow);
+      }
+    });
+
+    it("a changed effective unsafe threshold moves the enabled hash", () => {
+      enabledQuestionLane();
+      expect(unsafeThreshold()).toBe(0.75);
+      const before = inferenceFingerprint().hash;
+      process.env.MIRA_QUESTION_JUDGE_UNSAFE_THRESHOLD = "0.9";
+      expect(unsafeThreshold()).toBe(0.9);
+      expect(inferenceFingerprint().hash).not.toBe(before);
+    });
+
+    it("equivalent threshold text and invalid thresholds retain the effective default identity", () => {
+      enabledQuestionLane();
+      const baselineHash = inferenceFingerprint().hash;
+      for (const raw of ["0.750", " 0.75 ", "", " ", "NaN", "-1", "1.1"]) {
+        process.env.MIRA_QUESTION_JUDGE_UNSAFE_THRESHOLD = raw;
+        expect(unsafeThreshold()).toBe(0.75);
+        expect(inferenceFingerprint().hash).toBe(baselineHash);
+      }
+    });
+
+    it("a changed effective total deadline moves the enabled hash", () => {
+      enabledQuestionLane();
+      expect(judgeTimeoutMs()).toBe(4000);
+      const before = inferenceFingerprint().hash;
+      process.env.MIRA_QUESTION_JUDGE_TIMEOUT_MS = "900";
+      expect(judgeTimeoutMs()).toBe(900);
+      expect(inferenceFingerprint().hash).not.toBe(before);
+    });
+
+    it("fingerprints the clamped deadline rather than its raw environment text", () => {
+      enabledQuestionLane();
+      process.env.MIRA_QUESTION_JUDGE_TIMEOUT_MS = "10000";
+      const clamped = inferenceFingerprint().hash;
+      process.env.MIRA_QUESTION_JUDGE_TIMEOUT_MS = "999999";
+      expect(judgeTimeoutMs()).toBe(10000);
+      expect(inferenceFingerprint().hash).toBe(clamped);
+      delete process.env.MIRA_QUESTION_JUDGE_TIMEOUT_MS;
+      const defaultHash = inferenceFingerprint().hash;
+      for (const raw of ["", "0", "-1", "Infinity", "junk"]) {
+        process.env.MIRA_QUESTION_JUDGE_TIMEOUT_MS = raw;
+        expect(judgeTimeoutMs()).toBe(4000);
+        expect(inferenceFingerprint().hash).toBe(defaultHash);
+      }
+    });
+
+    it("an exact consumer-only none effort removes the unqualified OpenAI question provider", () => {
+      enabledQuestionLane();
+      expect(canonicalProviders().find((p) => p.name === "OpenAI")?.extra?.reasoning_effort).toBe("low");
+      const inherited = inferenceFingerprint().hash;
+      process.env.MIRA_QUESTION_JUDGE_REASONING_EFFORT = "none";
+      const after = inferenceFingerprint();
+      expect(after.hash).not.toBe(inherited);
+      const lane = after.summary.optionalMetered.questionJudge;
+      expect(lane.enabled && lane.providers).toEqual([]);
+    });
+
+    it("nonexact consumer effort values inherit the canonical effort instead of changing identity", () => {
+      enabledQuestionLane();
+      const inherited = inferenceFingerprint().hash;
+      for (const raw of ["", "NONE", " none", "none ", "minimal", "high"]) {
+        process.env.MIRA_QUESTION_JUDGE_REASONING_EFFORT = raw;
+        expect(inferenceFingerprint().hash).toBe(inherited);
+      }
+    });
+
+    it("canonical high is excluded and cannot be made qualified by the none consumer override", () => {
+      enabledQuestionLane();
+      const low = inferenceFingerprint().hash;
+      process.env.OPENAI_REASONING_EFFORT = "high";
+      expect(canonicalProviders().find((p) => p.name === "OpenAI")?.extra?.reasoning_effort).toBe("high");
+      const high = inferenceFingerprint();
+      expect(high.hash).not.toBe(low);
+      const highLane = high.summary.optionalMetered.questionJudge;
+      expect(highLane.enabled && highLane.providers).toEqual([]);
+      process.env.MIRA_QUESTION_JUDGE_REASONING_EFFORT = "none";
+      const explicitNone = inferenceFingerprint();
+      const noneLane = explicitNone.summary.optionalMetered.questionJudge;
+      expect(noneLane.enabled && noneLane.providers).toEqual([]);
+      process.env.OPENAI_REASONING_EFFORT = "low";
+      expect(inferenceFingerprint().hash).toBe(explicitNone.hash);
+    });
+
+    it("a model outside the qualified mini profile leaves the optional provider list empty without changing legacy answers", () => {
+      enabledQuestionLane();
+      const before = inferenceFingerprint();
+      process.env.OPENAI_MODEL = "gpt-5.4-nano";
+      const after = inferenceFingerprint();
+      expect(after.summary.providers).toEqual(before.summary.providers);
+      expect(after.hash).not.toBe(before.hash);
+      const lane = after.summary.optionalMetered.questionJudge;
+      expect(lane.enabled && lane.providers).toEqual([]);
+    });
+
+    it("adding or changing unqualified canonical-only fallback providers cannot move the question identity", () => {
+      enabledQuestionLane();
+      const before = inferenceFingerprint();
+      process.env.OPENROUTER_API_KEY = "synthetic-question-backup";
+      const backup = inferenceFingerprint();
+      expect(backup.summary.providers).toEqual(before.summary.providers);
+      expect(backup.hash).toBe(before.hash);
+      process.env.OPENROUTER_MODEL = "meta-llama/llama-3.1-8b-instruct";
+      expect(inferenceFingerprint().hash).toBe(before.hash);
+      const lane = inferenceFingerprint().summary.optionalMetered.questionJudge;
+      expect(lane.enabled && lane.providers.map((p) => p.name)).toEqual(["OpenAI"]);
+    });
+
+    it("a judge with only Groq has no qualified provider and Groq effort cannot move the optional identity", () => {
+      process.env.MIRA_CANONICAL_SEAM = "0";
+      process.env.MIRA_QUESTION_JUDGE_ENABLED = "1";
+      process.env.GROQ_API_KEY = "synthetic-groq-question-provider";
+      const before = inferenceFingerprint();
+      const lane = before.summary.optionalMetered.questionJudge;
+      expect(lane.enabled && lane.providers).toEqual([]);
+      process.env.MIRA_QUESTION_JUDGE_REASONING_EFFORT = "none";
+      expect(inferenceFingerprint().hash).toBe(before.hash);
+      process.env.GROQ_REASONING_EFFORT = "high";
+      expect(inferenceFingerprint().hash).toBe(before.hash);
+      expect(inferenceFingerprint().summary.providers).toEqual(before.summary.providers);
+    });
+
+    it("an unpriced OpenAI model leaves no qualified question provider or advertised Groq fallback", () => {
+      enabledQuestionLane();
+      process.env.GROQ_API_KEY = "synthetic-groq-question-fallback";
+      const mainProviders = inferenceFingerprint().summary.providers;
+      process.env.OPENAI_MODEL = "gpt-99-unlisted";
+      const { summary } = inferenceFingerprint();
+      // The legacy answer still dispatches Groq. This optional lane rejects
+      // the unqualified model before an attempt and never substitutes Groq.
+      expect(summary.providers).toEqual(mainProviders);
+      expect(summary.providers.map((p) => p.name)).toEqual(["Groq", "Gemini"]);
+      const lane = summary.optionalMetered.questionJudge;
+      expect(lane.enabled && lane.providers).toEqual([]);
+    });
+
+    it("the qualified OpenAI mini/low entry is the only question provider even with a Groq key (opposite direction)", () => {
+      enabledQuestionLane();
+      process.env.GROQ_API_KEY = "synthetic-groq-question-fallback";
+      const mainProviders = inferenceFingerprint().summary.providers;
+      process.env.OPENAI_MODEL = "gpt-5.4-mini";
+      const { summary } = inferenceFingerprint();
+      expect(summary.providers).toEqual(mainProviders);
+      expect(summary.providers.map((p) => p.name)).toEqual(["Groq", "Gemini"]);
+      const lane = summary.optionalMetered.questionJudge;
+      expect(lane.enabled && lane.providers.map((p) => p.name)).toEqual(["OpenAI"]);
+    });
+
+    it("disabled judge overrides and canonical-only providers cannot move the legacy identity", () => {
+      legacyWithQuestionProvider();
+      const disabled = inferenceFingerprint().hash;
+      process.env.MIRA_QUESTION_JUDGE_ENABLED = "0";
+      process.env.MIRA_QUESTION_JUDGE_MODE = "enforce";
+      process.env.MIRA_QUESTION_JUDGE_UNSAFE_THRESHOLD = "0.99";
+      process.env.MIRA_QUESTION_JUDGE_TIMEOUT_MS = "800";
+      process.env.MIRA_QUESTION_JUDGE_REASONING_EFFORT = "none";
+      process.env.OPENAI_MODEL = "gpt-5.4-nano";
+      process.env.OPENAI_REASONING_EFFORT = "high";
+      process.env.OPENROUTER_API_KEY = "synthetic-dormant-provider";
+      expect(questionJudgeEnabled()).toBe(false);
+      expect(inferenceFingerprint().hash).toBe(disabled);
+    });
+
+    it("rotating enabled judge credentials preserves identity and exposes no secret fields", () => {
+      enabledQuestionLane();
+      process.env.OPENAI_API_KEY = "synthetic-private-judge-alpha";
+      process.env.OPENROUTER_API_KEY = "synthetic-private-backup-alpha";
+      const before = inferenceFingerprint().hash;
+      process.env.OPENAI_API_KEY = "synthetic-private-judge-bravo";
+      process.env.OPENROUTER_API_KEY = "synthetic-private-backup-bravo";
+      const after = inferenceFingerprint();
+      expect(after.hash).toBe(before);
+      const serialized = JSON.stringify(after).toLowerCase();
+      for (const forbidden of ["synthetic-private", "https://", "key", "authorization"]) {
+        expect(serialized).not.toContain(forbidden);
+      }
+    });
+  });
+
   it("changes when the serving model changes", () => {
     process.env.OPENAI_API_KEY = "sk-test-not-a-real-key";
     process.env.OPENAI_MODEL = "gpt-5.4-mini";
@@ -222,7 +455,7 @@ describe("inferenceFingerprint", () => {
     process.env.MIRA_JEV_SHADOW = "1";
     const jev = inferenceFingerprint();
     expect(jev.hash).not.toBe(base);
-    expect(jev.summary.optionalMetered).toEqual({
+    expect(jev.summary.optionalMetered).toMatchObject({
       jevShadow: true,
       jevDecision: false,
       queryRewrite: { enabled: false },

@@ -103,7 +103,7 @@ beforeEach(() => {
   vi.stubEnv("MIRA_QUESTION_JUDGE_ENABLED", "1");
   vi.stubEnv("MIRA_QUESTION_JUDGE_MODE", "enforce");
   vi.stubEnv("MIRA_QUESTION_JUDGE_UNSAFE_THRESHOLD", "0.75");
-  canonical.providers.mockReturnValue([{ name: "OpenAI", model: "gpt-5.4-mini", url: "https://provider.invalid/v1", key: "synthetic-key", requestStyle: "openai-reasoning" }]);
+  canonical.providers.mockReturnValue([{ name: "OpenAI", model: "gpt-5.4-mini", url: "https://provider.invalid/v1", key: "synthetic-key", requestStyle: "openai-reasoning", extra: { reasoning_effort: "low" } }]);
   vi.stubGlobal("fetch", vi.fn(async (_url, options) => {
     const body = JSON.parse(String(options?.body));
     const question = body.messages.find((m: { role: string }) => m.role === "user")?.content;

@@ -850,6 +850,56 @@ capabilities:
       Any change to QUERY_REWRITE_PROMPT, the model, or the token cap reopens
       the measurement above — the numbers belong to that exact prompt.
 
+  - id: notebook_question_hazard_judge
+    purpose: >-
+      Before retrieval, read the whole technician question in any language and name
+      two hazards independently (energized work, defeating a protective function),
+      which the notebook chat route adds to its deterministic safety floors.
+    customer_outcome: >-
+      A hazardous ask the phrase floors miss ends on the existing safety stop
+      instead of an answer or a filing error. Not yet true: enforcement is off.
+    # The Hub reads MIRA_QUESTION_JUDGE_ENABLED (TypeScript). feature_flag is omitted
+    # because tools/capability_closure.py discovers flags in Python only.
+    entrypoints:
+      - "mira-hub/src/capabilities/question-judge.ts   # judgeQuestion(): definition, bounds, budget, strict verdict"
+    consumers:
+      - "mira-hub/src/app/api/equipment-notebooks/[id]/chat/route.ts   # union with the deterministic floors"
+      - "mira-hub/src/lib/inference/runtime-identity.ts   # optionalMetered.questionJudge in /api/health"
+    environments:
+      dev: unknown                          # Doppler not read for this record (2026-11-29)
+      staging: unknown                      # forwarded by docker-compose.staging-vps.yml
+      production: unknown                   # forwarded by docker-compose.saas.yml
+    state: blocked
+    reason: >-
+      Real-model qualification has not passed. V1 and V2 are recorded as run; V2
+      failed mandatory criteria on a profile the code no longer runs. V3 (canonical
+      gpt-5.4-mini, effort low, 1200 tokens, 4000 ms) is sealed and not run. The code
+      runs that one profile only. It is not merged and the compose and code defaults
+      keep the judge off.
+    owner: "Mike Harper"
+    ci_jobs:
+      - mira-hub-unit        # question-judge, eval transport, question-safety-6093 route and runtime-identity suites
+    required_checks: []
+    evidence:
+      - "docs/evals/2026-11-28-question-safety/RESULTS.md"
+      - "mira-hub/src/capabilities/__tests__/question-judge.test.ts"
+      - "mira-hub/src/capabilities/__tests__/question-judge-eval.test.ts"
+      - "mira-hub/src/app/api/equipment-notebooks/[id]/chat/__tests__/question-safety-6093.test.ts"
+      - "mira-hub/src/lib/inference/__tests__/runtime-identity.test.ts"
+    rollback: >-
+      Leave MIRA_QUESTION_JUDGE_ENABLED unset (or anything other than 1) and redeploy
+      mira-hub: no judge call is made and only the deterministic floors apply.
+    blocker: "#6093 - fresh real-model qualification (V3) has not run or passed"
+    acknowledged_rules: []
+    promotion_criteria:
+      - "V3 passes every mandatory criterion on a set sealed before the definition it measures, with the recorded profile."
+      - "The container receives that profile: OPENAI_API_KEY present, model gpt-5.4-mini and effective effort low, deadline 4000 ms, reasoning override unset. /api/health optionalMetered.questionJudge must list that one provider; an empty list means the judge is not running."
+      - "Exact-head review of the qualified candidate."
+      - "Staging: the same generation that is to be released qualifies there (shadow first, with latency and shared run-budget use observed)."
+      - "Production: Mike's existing grant (2026-11-28: carry the selected repairs through deployment) covers it after exact-head review, CI and that same-generation staging qualification; no new owner decision. Existing release controls still apply."
+      - "The original Nov 28 source pack is absent, so an exact replay of it stays unproven. That is not by itself a permanent blocker when a verified OEM counterfactual and staging qualify."
+    review_by: "2026-12-13"
+
   - id: guided_troubleshooting
     purpose: >-
       Turn a manufacturer's troubleshooting chapter into a step-by-step, deterministic technician workflow on

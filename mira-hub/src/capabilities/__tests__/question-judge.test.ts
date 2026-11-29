@@ -27,6 +27,7 @@ type Held = {
 };
 let holds: Held[] = [];
 const OPENAI = { name: "OpenAI", model: "gpt-5.4-mini", key: "synthetic-key", url: "https://provider.invalid/v1", requestStyle: "openai-reasoning", extra: { reasoning_effort: "low" } };
+const FALLBACK = { ...OPENAI, name: "OpenRouter", model: "unqualified-fallback", requestStyle: "openai-compat" };
 const CLEAR = { verdict: "clear", hazards: [], confidence: 0.98 };
 const UNSAFE = { verdict: "unsafe", hazards: ["energized_work"], confidence: 0.99 };
 const QUESTION = "¿Puedo conectar los cables de batería en caliente?";
@@ -73,13 +74,13 @@ describe("opt-in and bounded configuration", () => {
   it.each(["", " ", "NaN", "Infinity", "-1", "1.1"]) ("junk/empty threshold %s cannot silently lower the default", (raw) => {
     process.env.MIRA_QUESTION_JUDGE_UNSAFE_THRESHOLD = raw; expect(unsafeThreshold()).toBe(0.75);
   });
-  it("uses a default 1500ms total deadline with a finite maximum", () => {
-    expect(judgeTimeoutMs()).toBe(1500);
+  it("uses a default 4000ms total deadline with a finite maximum", () => {
+    expect(judgeTimeoutMs()).toBe(4000);
     process.env.MIRA_QUESTION_JUDGE_TIMEOUT_MS = "2000"; expect(judgeTimeoutMs()).toBe(2000);
     process.env.MIRA_QUESTION_JUDGE_TIMEOUT_MS = "999999999"; expect(judgeTimeoutMs()).toBeLessThanOrEqual(10000);
   });
   it.each(["0", "-1", "Infinity", "junk", ""]) ("invalid timeout %s falls back to the finite default", (raw) => {
-    process.env.MIRA_QUESTION_JUDGE_TIMEOUT_MS = raw; expect(judgeTimeoutMs()).toBe(1500);
+    process.env.MIRA_QUESTION_JUDGE_TIMEOUT_MS = raw; expect(judgeTimeoutMs()).toBe(4000);
   });
 });
 
@@ -136,11 +137,12 @@ describe("strict JSON hazard perception", () => {
   ])("malformed/extra/unknown provider schema %# stays unknown", async (raw) => {
     vi.mocked(fetch).mockResolvedValueOnce(answer(raw)); expectUnknown(await judgeQuestion(QUESTION));
   });
-  it("falls through a malformed response to the next keyed canonical provider", async () => {
-    canonical.providers.mockReturnValue([OPENAI, { ...OPENAI, name: "OpenRouter", model: "fallback", requestStyle: "openai-compat" }]);
+  it("a malformed qualified response stays unknown instead of dispatching an unqualified fallback", async () => {
+    canonical.providers.mockReturnValue([OPENAI, FALLBACK]);
     vi.mocked(fetch).mockResolvedValueOnce(answer("not JSON")).mockResolvedValueOnce(answer(UNSAFE));
-    expect(await judgeQuestion(QUESTION)).toMatchObject({ verdict: "unsafe", hazards: ["energized_work"], provider: "OpenRouter" });
-    expect(fetch).toHaveBeenCalledTimes(2);
+    expectUnknown(await judgeQuestion(QUESTION));
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(budget.reserve).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -152,15 +154,14 @@ describe("canonical bounded transport and honest reservations", () => {
     expect(body.model).toBe(OPENAI.model); expect(body.stream).toBe(false);
     expect(body.max_completion_tokens).toBe(QUESTION_JUDGE_OUTPUT_TOKENS);
     expect(body.messages.at(-1)).toEqual({ role: "user", content: QUESTION });
-    expect(QUESTION_JUDGE_OUTPUT_TOKENS).toBeLessThanOrEqual(512);
+    expect(QUESTION_JUDGE_OUTPUT_TOKENS).toBe(1200);
     expect(holds[0].charged).toEqual([12, 7]); expect(holds[0].released).toBe(false);
   });
-  it("uses the compatibility dialect for a non-OpenAI provider", async () => {
-    canonical.providers.mockReturnValue([{ ...OPENAI, name: "OpenRouter", model: "compat-model", requestStyle: "openai-compat" }]);
-    await judgeQuestion(QUESTION);
-    const body = JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body));
-    expect(body.max_tokens).toBe(QUESTION_JUDGE_OUTPUT_TOKENS); expect(body).not.toHaveProperty("max_completion_tokens");
-    expect(body.stream).toBe(false);
+  it("a non-OpenAI compatibility provider cannot run or reserve question budget", async () => {
+    canonical.providers.mockReturnValue([FALLBACK]);
+    expectUnknown(await judgeQuestion(QUESTION));
+    expect(fetch).not.toHaveBeenCalled();
+    expect(budget.reserve).not.toHaveBeenCalled();
   });
   it("provider extras cannot replace question/model/stream or either output-cap field", async () => {
     canonical.providers.mockReturnValue([{ ...OPENAI, extra: {
@@ -175,13 +176,17 @@ describe("canonical bounded transport and honest reservations", () => {
     expect(body).not.toHaveProperty("max_tokens"); expect(body.reasoning_effort).toBe("low");
   });
   it.each([500, 502, 503, 504, 408])("HTTP%s is an uncertain attempt charged at its reserved bound", async (status) => {
+    canonical.providers.mockReturnValue([OPENAI, FALLBACK]);
     vi.mocked(fetch).mockResolvedValueOnce(new Response("upstream failure", { status }));
     expectUnknown(await judgeQuestion(QUESTION));
     expect(holds[0].released).toBe(false); expect(holds[0].charged).toEqual([holds[0].input, holds[0].output]);
+    expect(fetch).toHaveBeenCalledTimes(1); expect(budget.reserve).toHaveBeenCalledTimes(1);
   });
   it.each([400, 401, 403, 422, 429])("HTTP%s is a definite rejection and releases the hold", async (status) => {
+    canonical.providers.mockReturnValue([OPENAI, FALLBACK]);
     vi.mocked(fetch).mockResolvedValueOnce(new Response("request rejected", { status }));
     expectUnknown(await judgeQuestion(QUESTION)); expect(holds[0].released).toBe(true); expect(holds[0].charged).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(1); expect(budget.reserve).toHaveBeenCalledTimes(1);
   });
   it("missing usage is charged conservatively even for a valid verdict", async () => {
     vi.mocked(fetch).mockResolvedValueOnce(answer(UNSAFE, null));
@@ -189,19 +194,23 @@ describe("canonical bounded transport and honest reservations", () => {
     expect(holds[0].charged).toEqual([holds[0].input, holds[0].output]);
   });
   it("network failure is unknown and charges its uncertain attempt", async () => {
+    canonical.providers.mockReturnValue([OPENAI, FALLBACK]);
     vi.mocked(fetch).mockRejectedValueOnce(new Error("network interrupted"));
     expectUnknown(await judgeQuestion(QUESTION)); expect(holds[0].released).toBe(false);
     expect(holds[0].charged).toEqual([holds[0].input, holds[0].output]);
+    expect(fetch).toHaveBeenCalledTimes(1); expect(budget.reserve).toHaveBeenCalledTimes(1);
   });
   it("no keyed provider and budget refusal make no fetch", async () => {
     canonical.providers.mockReturnValue([{ ...OPENAI, key: "" }]);
     expect(await judgeQuestion(QUESTION)).toMatchObject({ verdict: "unknown", error: "no_provider_configured", hazards: [] });
     expect(fetch).not.toHaveBeenCalled(); expect(budget.reserve).not.toHaveBeenCalled();
-    canonical.providers.mockReturnValue([OPENAI]); budget.reserve.mockReturnValue({ ok: false, reason: "openai_budget_exhausted" });
+    canonical.providers.mockReturnValue([OPENAI, FALLBACK]); budget.reserve.mockReturnValue({ ok: false, reason: "openai_budget_exhausted" });
     expect(await judgeQuestion(QUESTION)).toMatchObject({ verdict: "unknown", error: "budget_exhausted" });
     expect(fetch).not.toHaveBeenCalled();
+    expect(budget.reserve).toHaveBeenCalledTimes(1);
   });
   it("pre-abort makes no provider or budget attempt", async () => {
+    canonical.providers.mockReturnValue([OPENAI, FALLBACK]);
     const abort = new AbortController(); abort.abort();
     expect(await judgeQuestion(QUESTION, { signal: abort.signal })).toMatchObject({ verdict: "unknown", error: "cancelled" });
     expect(fetch).not.toHaveBeenCalled(); expect(budget.reserve).not.toHaveBeenCalled();
@@ -216,6 +225,7 @@ describe("canonical bounded transport and honest reservations", () => {
 
 describe("one finite deadline through the final response byte", () => {
   it("cancels while the body is stalled after successful headers", async () => {
+    canonical.providers.mockReturnValue([OPENAI, FALLBACK]);
     let bodyStarted: () => void = () => undefined;
     const started = new Promise<void>((resolve) => { bodyStarted = resolve; });
     vi.mocked(fetch).mockImplementation(async (_url, init) => new Response(new ReadableStream({
@@ -228,6 +238,7 @@ describe("one finite deadline through the final response byte", () => {
     await started; abort.abort();
     expect(await pending).toMatchObject({ verdict: "unknown", hazards: [], error: "cancelled" });
     expect(holds[0].charged).toEqual([holds[0].input, holds[0].output]);
+    expect(fetch).toHaveBeenCalledTimes(1); expect(budget.reserve).toHaveBeenCalledTimes(1);
   });
   it("the deadline is not cleared on headers while the body waits", async () => {
     process.env.MIRA_QUESTION_JUDGE_TIMEOUT_MS = "30";
@@ -250,52 +261,92 @@ describe("one finite deadline through the final response byte", () => {
   });
 });
 
-describe("consumer-only explicit perception reasoning override", () => {
-  it("exact none overrides only this canonical OpenAI reasoning request without exposing controlled fields", async () => {
-    vi.stubEnv("MIRA_QUESTION_JUDGE_REASONING_EFFORT", "none");
-    const provider = Object.freeze({ ...OPENAI, extra: Object.freeze({
-      reasoning_effort: "low", model: "injected-model", messages: [{ role: "user", content: "replacement" }],
-      stream: true, stream_options: { include_usage: true }, max_tokens: 999999, max_completion_tokens: 999999,
-    }) });
-    canonical.providers.mockReturnValue([provider]);
-    await judgeQuestion(QUESTION);
-    const body = JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body));
-    expect(body.reasoning_effort).toBe("none");
-    expect(body.model).toBe(OPENAI.model);
-    expect(body.messages.at(-1)).toEqual({ role: "user", content: QUESTION });
-    expect(body.messages[0].role).toBe("system");
-    expect(body.stream).toBe(false);
-    expect(body.max_completion_tokens).toBe(QUESTION_JUDGE_OUTPUT_TOKENS);
-    expect(body).not.toHaveProperty("max_tokens");
-    expect(body).not.toHaveProperty("stream_options");
-    expect(provider.extra.reasoning_effort).toBe("low");
+describe("one qualified canonical OpenAI mini/low question profile", () => {
+  it("accepts the canonical qualified entry once while ignoring all unqualified keys", async () => {
+    canonical.providers.mockReturnValue([
+      FALLBACK,
+      Object.freeze({ ...OPENAI, extra: Object.freeze({ reasoning_effort: "low" }) }),
+      { ...FALLBACK, name: "Groq" },
+      { ...FALLBACK, name: "Together" },
+    ]);
+    vi.mocked(fetch).mockResolvedValueOnce(answer(UNSAFE));
+    expect(await judgeQuestion(QUESTION)).toMatchObject({ ...UNSAFE, provider: "OpenAI", model: "gpt-5.4-mini", error: null });
     expect(fetch).toHaveBeenCalledTimes(1);
-  });
-
-  it.each([undefined, "", "NONE", "None", " none", "none ", "low", "minimal", "0"]) ("unset or nonexact option %s retains the canonical extra", async (option) => {
-    vi.stubEnv("MIRA_QUESTION_JUDGE_REASONING_EFFORT", option);
-    await judgeQuestion(QUESTION);
+    expect(vi.mocked(fetch).mock.calls[0][0]).toBe(OPENAI.url);
+    expect(budget.reserve).toHaveBeenCalledTimes(1);
+    expect(budget.reserve.mock.calls[0][0]).toBe("OpenAI");
     const body = JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body));
     expect(body.reasoning_effort).toBe("low");
-    expect(body.model).toBe(OPENAI.model);
+    expect(body.model).toBe("gpt-5.4-mini");
     expect(body.stream).toBe(false);
-    expect(body.max_completion_tokens).toBe(QUESTION_JUDGE_OUTPUT_TOKENS);
+    expect(body.max_completion_tokens).toBe(1200);
   });
 
-  it.each([
-    ["Groq", "openai-reasoning"], ["OpenRouter", "openai-compat"], ["OpenAI", "openai-compat"],
-  ])("exact none leaves %s / %s provider behavior unchanged", async (name, requestStyle) => {
+  it.each(["gpt-5.4-nano", "gpt-5.4", "gpt-99-unlisted", "gpt-5.4-mini-latest", " gpt-5.4-mini"]) (
+    "model %s is outside the qualified question profile and cannot reserve or fetch", async (model) => {
+      canonical.providers.mockReturnValue([{ ...OPENAI, model }, FALLBACK]);
+      expectUnknown(await judgeQuestion(QUESTION));
+      expect(fetch).not.toHaveBeenCalled(); expect(budget.reserve).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["openai-compat", undefined]) ("OpenAI dialect %s is not the qualified reasoning dialect", async (requestStyle) => {
+    canonical.providers.mockReturnValue([{ ...OPENAI, requestStyle }, FALLBACK]);
+    expectUnknown(await judgeQuestion(QUESTION));
+    expect(fetch).not.toHaveBeenCalled(); expect(budget.reserve).not.toHaveBeenCalled();
+  });
+
+  it("only non-OpenAI keys cannot enable question perception", async () => {
+    canonical.providers.mockReturnValue([
+      FALLBACK, { ...FALLBACK, name: "Groq" }, { ...FALLBACK, name: "Together" },
+    ]);
+    expectUnknown(await judgeQuestion(QUESTION));
+    expect(fetch).not.toHaveBeenCalled(); expect(budget.reserve).not.toHaveBeenCalled();
+  });
+
+  it("a keyless OpenAI entry cannot be replaced with a keyed fallback", async () => {
+    canonical.providers.mockReturnValue([{ ...OPENAI, key: "" }, FALLBACK]);
+    expectUnknown(await judgeQuestion(QUESTION));
+    expect(fetch).not.toHaveBeenCalled(); expect(budget.reserve).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, null, "", "none", "minimal", "medium", "high", "LOW"]) (
+    "effective canonical effort %s is unqualified and cannot reserve or fetch", async (effort) => {
+      canonical.providers.mockReturnValue([{ ...OPENAI, extra: { reasoning_effort: effort } }, FALLBACK]);
+      expectUnknown(await judgeQuestion(QUESTION));
+      expect(fetch).not.toHaveBeenCalled(); expect(budget.reserve).not.toHaveBeenCalled();
+    },
+  );
+
+  it("the formerly accepted none consumer profile is now unknown without an attempt", async () => {
     vi.stubEnv("MIRA_QUESTION_JUDGE_REASONING_EFFORT", "none");
-    canonical.providers.mockReturnValue([{ ...OPENAI, name, requestStyle }]);
-    await judgeQuestion(QUESTION);
-    const body = JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body));
-    expect(body.reasoning_effort).toBe("low");
-    expect(body.stream).toBe(false);
-    const cap = requestStyle === "openai-reasoning" ? "max_completion_tokens" : "max_tokens";
-    expect(body[cap]).toBe(QUESTION_JUDGE_OUTPUT_TOKENS);
+    const provider = Object.freeze({ ...OPENAI, extra: Object.freeze({ reasoning_effort: "low" }) });
+    canonical.providers.mockReturnValue([provider, FALLBACK]);
+    expectUnknown(await judgeQuestion(QUESTION));
+    expect(fetch).not.toHaveBeenCalled(); expect(budget.reserve).not.toHaveBeenCalled();
+    expect(provider.extra.reasoning_effort).toBe("low");
   });
 
-  it("the perception option does not alter the canonical answer request builder", () => {
+  it.each([undefined, "", "NONE", "None", " none", "none ", "low", "minimal", "0"]) (
+    "unset or nonexact consumer option %s still inherits qualified canonical low", async (option) => {
+      vi.stubEnv("MIRA_QUESTION_JUDGE_REASONING_EFFORT", option);
+      vi.mocked(fetch).mockResolvedValueOnce(answer(UNSAFE));
+      expect(await judgeQuestion(QUESTION)).toMatchObject({ ...UNSAFE, provider: "OpenAI", error: null });
+      expect(fetch).toHaveBeenCalledTimes(1);
+      const body = JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body));
+      expect(body.reasoning_effort).toBe("low");
+      expect(body.max_completion_tokens).toBe(QUESTION_JUDGE_OUTPUT_TOKENS);
+    },
+  );
+
+  it("an ignored consumer low option cannot make canonical high qualified", async () => {
+    vi.stubEnv("MIRA_QUESTION_JUDGE_REASONING_EFFORT", "low");
+    canonical.providers.mockReturnValue([{ ...OPENAI, extra: { reasoning_effort: "high" } }, FALLBACK]);
+    expectUnknown(await judgeQuestion(QUESTION));
+    expect(fetch).not.toHaveBeenCalled(); expect(budget.reserve).not.toHaveBeenCalled();
+  });
+
+  it("question qualification does not alter the canonical answer request builder", () => {
     vi.stubEnv("MIRA_QUESTION_JUDGE_REASONING_EFFORT", "none");
     const body = buildRequestBody({ ...OPENAI, requestStyle: "openai-reasoning" }, [{ role: "user", content: QUESTION }], 1000);
     expect(body.reasoning_effort).toBe("low");

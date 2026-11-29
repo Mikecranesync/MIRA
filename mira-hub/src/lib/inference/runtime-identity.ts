@@ -13,8 +13,10 @@
  *   list when the seam is off, the canonical one when on, keyless entries
  *   dropped — #5048), each model id and its declared accounting rate, the
  *   per-turn output cap, the canonical seam flag and the optional metered
- *   lanes: Jev shadow/decision and the paid query-rewrite call with its own
- *   providers, model, cap and rate (#5049). Read at call time, so a Doppler
+ *   lanes: Jev shadow/decision, the paid query-rewrite call with its own
+ *   providers, model, cap and rate (#5049), and the question hazard judge:
+ *   its one qualified canonical OpenAI entry, or none, whatever the answer
+ *   seam (#6093). Read at call time, so a Doppler
  *   change the running Hub has not picked up is not reported, and one it has
  *   picked up is — which is exactly the question the walk asks.
  *
@@ -25,6 +27,15 @@ import { createHash, randomBytes } from "node:crypto";
 
 import { jevDecisionEnabled, jevShadowEnabled } from "../../capabilities/observability/config";
 import { openAiModelDispatchable } from "../../capabilities/openai-run-budget";
+import {
+  QUESTION_JUDGE_OUTPUT_TOKENS,
+  judgeTimeoutMs,
+  questionJudgeEnabled,
+  questionJudgeMode,
+  questionJudgeReasoningEffort,
+  resolveQuestionJudgeProvider,
+  unsafeThreshold,
+} from "../../capabilities/question-judge";
 import { QUERY_REWRITE_MAX_TOKENS, queryRewriteEnabled } from "../../capabilities/query-rewrite";
 import { classifierProviders } from "../llm/cascade";
 import { canonicalSeamEnabled, declaredPricePerMtok, maxOutputTokens } from "./canonical-cascade";
@@ -47,11 +58,27 @@ export type QueryRewriteLane =
   | { enabled: false }
   | { enabled: true; maxOutputTokens: number; providers: ProviderFingerprint[] };
 
+export type QuestionJudgeLane =
+  | { enabled: false }
+  | {
+      enabled: true;
+      mode: "shadow" | "enforce";
+      unsafeThreshold: number;
+      timeoutMs: number;
+      maxOutputTokens: number;
+      providers: (ProviderFingerprint & { reasoningEffort: string | null })[];
+    };
+
 export type InferenceFingerprintSummary = {
   canonicalSeam: boolean;
   maxOutputTokens: number;
   providers: ProviderFingerprint[];
-  optionalMetered: { jevShadow: boolean; jevDecision: boolean; queryRewrite: QueryRewriteLane };
+  optionalMetered: {
+    jevShadow: boolean;
+    jevDecision: boolean;
+    queryRewrite: QueryRewriteLane;
+    questionJudge: QuestionJudgeLane;
+  };
 };
 
 export type InferenceFingerprint = { hash: string; summary: InferenceFingerprintSummary };
@@ -97,6 +124,20 @@ function queryRewriteLane(): QueryRewriteLane {
   };
 }
 
+function questionJudgeLane(): QuestionJudgeLane {
+  if (!questionJudgeEnabled()) return { enabled: false };
+  // The judge's own resolver: an unqualified setup reports no provider.
+  const p = resolveQuestionJudgeProvider();
+  return {
+    enabled: true,
+    mode: questionJudgeMode(),
+    unsafeThreshold: unsafeThreshold(),
+    timeoutMs: judgeTimeoutMs(),
+    maxOutputTokens: QUESTION_JUDGE_OUTPUT_TOKENS,
+    providers: p ? [{ ...fingerprintOf(p), reasoningEffort: questionJudgeReasoningEffort(p) }] : [],
+  };
+}
+
 export function inferenceFingerprint(): InferenceFingerprint {
   const summary: InferenceFingerprintSummary = {
     canonicalSeam: canonicalSeamEnabled(),
@@ -106,6 +147,7 @@ export function inferenceFingerprint(): InferenceFingerprint {
       jevShadow: jevShadowEnabled(),
       jevDecision: jevDecisionEnabled(),
       queryRewrite: queryRewriteLane(),
+      questionJudge: questionJudgeLane(),
     },
   };
   const hash = createHash("sha256").update(JSON.stringify(summary)).digest("hex").slice(0, 16);
