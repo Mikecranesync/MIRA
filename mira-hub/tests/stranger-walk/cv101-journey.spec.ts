@@ -25,7 +25,7 @@ import { githubToken } from "./required-fixes";
 import { reserveWalkSpend, settleWalkSpend } from "./spend-ledger";
 import { assertOpenRouterCeiling, BudgetMeter, budgetUsdFromEnv, identity, ledgerVerdictFor, pricesFromEnv, releaseOwnPilotHold, runtimeDrift, runtimeOf, stagingBase, teardownTenant, cv101WorstCaseTurnUsd, type RuntimeIdentity } from "./staging";
 import { decodeChatBody } from "./stream-decode";
-import { admitPaidTurn, reconcilePaidTurn, recoverSetupTenant, requireDeployedPricing, settlementOf, withReadOnlyChatReload } from "./journey-guard";
+import { admitPaidTurn, chatDispatchGuard, reconcilePaidTurn, recoverSetupTenant, requireDeployedPricing, settlementOf, withReadOnlyChatReload } from "./journey-guard";
 import { judgeCautionPointer, judgeSavedJobNote, judgeStoppedAnswer, persistedRowIdOf, readableTexts, savedRowFor, servedTurnOf, type RenderedPart, type RenderedTurn, type ServedCitation } from "./journey-judges";
 import { exitOk, receiptOf, verdictAfterStepError, type Step } from "./journey-receipt";
 
@@ -201,13 +201,14 @@ async function openFirstCitation(page: Page, turn: Locator, shotName: string): P
 type Ask = { text: string; status: string | null; stop: boolean; citations: { n: string; title: string; page: string | null }[]; served: ServedCitation[]; content: string; servedStatus: string; sawStatus: boolean; answerTexts: string[]; savedNoteBlocks: string[]; lifecycle: string | null; saved: boolean; savedId: string | null; jobNoteReadback: boolean; viewer: OpenedCitation | null; ledger: string; machineLabel: string; ms: number };
 
 /** Set once the run is priced: identity read + drift check before every paid dispatch (Codex r1 F1). */
-let paidRuntime: { base: string; start: RuntimeIdentity } | null = null;
+let paidRuntime: { base: string; start: RuntimeIdentity; chat: ReturnType<typeof chatDispatchGuard> } | null = null;
 /** The validated prices the run booked at: reconciliation uses the same ones (Codex r2 F1). */
 let paidPrices: Record<string, { input: number; output: number }> | undefined;
-async function admitPaid(meter: BudgetMeter, id: string): Promise<void> {
+async function admitPaid(meter: BudgetMeter, id: string, page: Page, question: string): Promise<void> {
   if (!paidRuntime) throw new Error("refused before dispatch: run was never priced");
   const rt = paidRuntime;
   admitPaidTurn(meter, rt.start, await identity(rt.base).then(runtimeOf, () => null), id);
+  rt.chat.arm(id, page, question);
 }
 
 /** Measure the visible text and exclude transparent text or ancestors. */
@@ -230,7 +231,7 @@ async function ask(page: Page, stepId: string, q: string, meter: BudgetMeter, te
   const sel = '.fl-turn--aui[data-role="assistant"]';
   const before = await page.locator(sel).count();
   await UI.clone.composer(page).fill(q);
-  await admitPaid(meter, stepId);
+  await admitPaid(meter, stepId, page, q);
   const chat = page.waitForResponse((r) => r.request().method() === "POST" && /\/chat\/?$/.test(new URL(r.url()).pathname), { timeout: 180_000 });
   await press(page, page.getByRole("button", { name: "Send" }));
   const res = await chat.catch(() => null);
@@ -420,10 +421,11 @@ test("cv101 journey", async () => {
   const prices = PAID ? pricesFromEnv() : undefined;
   let pricingHash = "";
   const meter = new BudgetMeter(runBudgetUsd, cv101WorstCaseTurnUsd(prices));
+  const dispatch = chatDispatchGuard(meter, base, PAID);
   if (PAID) {
     pricingHash = requireDeployedPricing(start.inferenceFingerprint, prices!);
     await assertOpenRouterCeiling();
-    paidRuntime = { base, start: runtimeOf(start) };
+    paidRuntime = { base, start: runtimeOf(start), chat: dispatch };
     paidPrices = prices;
   }
   let reservation: Awaited<ReturnType<typeof reserveWalkSpend>> | null = null;
@@ -444,8 +446,8 @@ test("cv101 journey", async () => {
     ({ browser, ctx } = await newBrowser());
     started = true;
     traceContext(ctx);
+    await dispatch.install(ctx);
     let page = await ctx.newPage();
-    if (!PAID) await page.route(/\/chat\/?$/, (r) => (r.request().method() === "POST" ? r.abort() : r.fallback()));
     // ── S0 sign up: verified setup (#5747), the form a stranger fills ───
     // Two declared non-UI exceptions, both the beta-gate provisioner's: the "Email me a setup link"
     // request is answered here so staging's live mail key sends nothing, and the single-use setup
@@ -645,8 +647,8 @@ test("cv101 journey", async () => {
     if (!DEVICE) await browser.close();
     ({ browser, ctx } = await newBrowser());
     traceContext(ctx);
+    await dispatch.install(ctx);
     page = await ctx.newPage();
-    if (!PAID) await page.route(/\/chat\/?$/, (r) => (r.request().method() === "POST" ? r.abort() : r.fallback()));
     await page.goto(`${base}/v3/`);
     await step("S11-restart", "Same machine, job, note and photo after restart", page, async (s) => {
       await openProject(page, MACHINE);
@@ -844,10 +846,11 @@ test("cv101 journey", async () => {
       await newChat(page);
       const answers = page.locator('.fl-turn--aui[data-role="assistant"]');
       await expect(answers).toHaveCount(0, { timeout: 5_000 });
-      await admitPaid(meter, "S17");
+      const question = "Explain every specification table in this Micro820 manual in detail with page numbers.";
+      await UI.clone.composer(page).fill(question);
+      await admitPaid(meter, "S17", page, question);
       // Never reconciled, by design: a cancelled stream has no ledger evidence of its cost, so the
       // open turn keeps the whole reservation counted (Codex r3 F1).
-      await UI.clone.composer(page).fill("Explain every specification table in this Micro820 manual in detail with page numbers.");
       await press(page, page.getByRole("button", { name: "Send" }));
       await page.waitForTimeout(1_200);
       const stop = page.getByRole("button", { name: "Stop", exact: true });
@@ -873,9 +876,9 @@ test("cv101 journey", async () => {
     // teardown, so a hung browser call must never keep the spend settle or the tenant teardown from running.
     const end = await bounded("identity", 20_000, () => identity(base));
     const drift = end ? runtimeDrift(runtimeOf(start), runtimeOf(end)) : "end identity unreadable";
-    writeFileSync(path.join(OUT, "run-end.json"), JSON.stringify({ endedAt: new Date().toISOString(), drift, bookedPerTurnUsd: meter.perTurn, booked: meter.booked, peakBooked: meter.peakBooked, noCallCredits: meter.noCallCredits, turns: meter.turns, ids }, null, 1));
+    writeFileSync(path.join(OUT, "run-end.json"), JSON.stringify({ endedAt: new Date().toISOString(), drift, bookedPerTurnUsd: meter.perTurn, booked: meter.booked, peakBooked: meter.peakBooked, noCallCredits: meter.noCallCredits, turns: meter.turns, blockedChatPosts: dispatch.blocked, ids }, null, 1));
     persist();
-    const receipt = receiptOf({ build: start.gitSha, target: TARGET, paid: PAID, runId: RUN_ID }, steps, STEP_IDS);
+    const receipt = receiptOf({ build: start.gitSha, target: TARGET, paid: PAID, runId: RUN_ID, blockedChatPosts: dispatch.blocked }, steps, STEP_IDS);
     overall = receipt.overall;
     writeFileSync(path.join(OUT, "receipt.md"), `${receipt.md}\n${PAID ? `Deployed pricing: fingerprint ${pricingHash || "not checked (run refused before pricing)"}\n` : ""}${drift ? `Runtime drift during the run: ${drift}\n` : ""}`);
     if (reservation?.ok) {

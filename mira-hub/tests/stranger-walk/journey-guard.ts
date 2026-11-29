@@ -3,7 +3,7 @@
  * is unit-tested on its own: the same per-dispatch check the stranger walk makes (walk.spec.ts),
  * applied to every paid turn the journey sends, including the one it cancels.
  */
-import type { Page, Route } from "@playwright/test";
+import type { BrowserContext, Page, Route } from "@playwright/test";
 import { checkFingerprint, noCallCreditTrace, runtimeDrift, type BudgetMeter, type LedgerReceipt, type RuntimeIdentity } from "./staging";
 
 /**
@@ -16,6 +16,48 @@ const openTurn = new WeakMap<object, string>();
 const seenTraces = new WeakMap<BudgetMeter, Set<string>>();
 
 export class PaidTurnBlockedError extends Error {}
+
+/** Tie the spend booking to the browser request across the whole journey and its restart. */
+export function chatDispatchGuard(meter: BudgetMeter, base: string, paid: boolean) {
+  const origin = new URL(base).origin;
+  const notebookChat = /^\/(?:hub\/)?api\/equipment-notebooks\/[^/]+\/chat\/?$/;
+  let authorized: { stepId: string; page: Page; question: string } | null = null;
+  let blocked = 0;
+  const handle = (route: Route) => {
+    const request = route.request();
+    if (request.method() !== "POST") return route.fallback();
+    if (!paid) return route.abort();
+
+    const booking = authorized;
+    authorized = null;
+    const stepId = openTurn.get(meter);
+    const url = new URL(request.url());
+    if (booking && booking.stepId === stepId && !meter.unbounded && url.origin === origin && notebookChat.test(url.pathname)) {
+      try {
+        if (request.frame().page() === booking.page && request.postDataJSON()?.message === booking.question) {
+          return route.fallback();
+        }
+      } catch {
+        // A request without a usable frame or JSON body cannot use this booking.
+      }
+    }
+    blocked++;
+    meter.halt(stepId ?? "unbooked-chat", "blocked an unexpected browser chat POST");
+    return route.abort();
+  };
+  return {
+    get blocked() { return blocked; },
+    arm(stepId: string, page: Page, question: string) {
+      if (!paid || authorized || openTurn.get(meter) !== stepId || meter.unbounded) {
+        throw new Error("cannot arm a browser chat POST without a new open booking");
+      }
+      authorized = { stepId, page, question };
+    },
+    install(ctx: Pick<BrowserContext, "route">) {
+      return ctx.route((url) => /\/chat\/?$/.test(url.pathname), handle);
+    },
+  };
+}
 
 /** A reload may read a saved answer, but it has no booking for a new chat POST. */
 export async function withReadOnlyChatReload<T>(page: Pick<Page, "route" | "unroute">, capture: () => Promise<T>): Promise<T> {

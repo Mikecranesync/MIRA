@@ -18,11 +18,12 @@ export function verdictAfterStepError(previous: Verdict, error: unknown): Verdic
  * The run passes only when every expected step ran and passed: NOT TESTED, BLOCKED or a
  * missing step is never counted as a pass.
  */
-export function receiptOf(run: { build: string; target: string; paid: boolean; runId: string }, done: Step[], expected: readonly string[]): { overall: "PASS" | "FAIL" | "INCOMPLETE"; md: string } {
+export function receiptOf(run: { build: string; target: string; paid: boolean; runId: string; blockedChatPosts?: number }, done: Step[], expected: readonly string[]): { overall: "PASS" | "FAIL" | "INCOMPLETE"; md: string } {
   const byId = new Map(done.map((x) => [x.id, x]));
   const missing = expected.filter((id) => !byId.has(id));
   const count = (v: Verdict) => done.filter((x) => x.verdict === v).length;
-  const overall = count("FAIL") > 0 ? "FAIL" : missing.length || count("NOT TESTED") || count("BLOCKED") ? "INCOMPLETE" : "PASS";
+  const blockedChatPosts = run.blockedChatPosts ?? 0;
+  const overall = blockedChatPosts > 0 || count("FAIL") > 0 ? "FAIL" : missing.length || count("NOT TESTED") || count("BLOCKED") ? "INCOMPLETE" : "PASS";
   const cell = (t: string) => t.replace(/\|/g, "\\|").replace(/\s+/g, " ").slice(0, 400);
   const rows = expected.map((id) => {
     const x = byId.get(id);
@@ -35,6 +36,7 @@ export function receiptOf(run: { build: string; target: string; paid: boolean; r
     "",
     `PASS ${count("PASS")} · FAIL ${count("FAIL")} · NOT TESTED ${count("NOT TESTED")} · BLOCKED ${count("BLOCKED")} · NOT RUN ${missing.length} of ${expected.length}`,
     "",
+    ...(blockedChatPosts > 0 ? [`Unexpected chat POSTs blocked before dispatch: ${blockedChatPosts}`, ""] : []),
     "| Step | Verdict | Expected | Actual | Screenshots |",
     "|---|---|---|---|---|",
     ...rows,

@@ -1,6 +1,6 @@
-import type { Page, Request, Route } from "@playwright/test";
+import type { BrowserContext, Page, Request, Route } from "@playwright/test";
 import { describe, expect, it, vi } from "vitest";
-import { admitPaidTurn, reconcilePaidTurn, recoverSetupTenant, requireDeployedPricing, settlementOf, withReadOnlyChatReload } from "./journey-guard";
+import { admitPaidTurn, chatDispatchGuard, reconcilePaidTurn, recoverSetupTenant, requireDeployedPricing, settlementOf, withReadOnlyChatReload } from "./journey-guard";
 import fx from "./fixtures-accounting.json";
 import { BudgetMeter, pricesFromEnv, type RuntimeIdentity } from "./staging";
 
@@ -159,5 +159,85 @@ describe("requireDeployedPricing", () => {
   });
   it("control: a fingerprint booked at or above every lane's price passes, and its hash is returned", () => {
     expect(requireDeployedPricing(fp, prices)).toBe("a".repeat(16));
+  });
+});
+
+describe("CV-101 browser chat dispatch", () => {
+  const base = "https://staging.example";
+  const target = base + "/api/equipment-notebooks/fixture/chat/";
+  const page = {} as Page;
+  const otherPage = {} as Page;
+  const question = "Confirm this fixture question.";
+
+  async function setup(paid = true) {
+    const meter = new BudgetMeter(0.50, 0.06);
+    const guard = chatDispatchGuard(meter, base, paid);
+    const routeContext = { route: vi.fn<BrowserContext["route"]>() };
+    await guard.install(routeContext);
+    const [matches, handler] = routeContext.route.mock.calls[0];
+    expect(typeof matches === "function" && matches(new URL(target))).toBe(true);
+    const attempt = async ({ url = target, from = page, method = "POST", message = question } = {}) => {
+      const abort = vi.fn().mockResolvedValue(undefined);
+      const fallback = vi.fn().mockResolvedValue(undefined);
+      const request = { url: () => url, method: () => method, frame: () => ({ page: () => from }), postDataJSON: () => ({ message }) } as Request;
+      await handler({ request: () => request, abort, fallback } as unknown as Route, request);
+      return { passed: fallback.mock.calls.length === 1, blocked: abort.mock.calls.length === 1 };
+    };
+    return { meter, guard, attempt };
+  }
+
+  it("allows exactly one matching POST for a booking and blocks a duplicate", async () => {
+    const { meter, guard, attempt } = await setup();
+    admitPaidTurn(meter, start, start, "S5");
+    guard.arm("S5", page, question);
+    expect(await attempt({ method: "GET" })).toEqual({ passed: true, blocked: false });
+    expect(await attempt()).toEqual({ passed: true, blocked: false });
+    expect(await attempt()).toEqual({ passed: false, blocked: true });
+    expect(guard.blocked).toBe(1);
+    expect(meter.turns).toBe(1);
+    expect(settlementOf(meter, 0.50).settle).toBe(false);
+  });
+
+  it("allows the same question on a second, independently booked step", async () => {
+    const { meter, guard, attempt } = await setup();
+    for (const stepId of ["S5", "S9"]) {
+      admitPaidTurn(meter, start, start, stepId);
+      guard.arm(stepId, page, question);
+      expect(await attempt()).toEqual({ passed: true, blocked: false });
+      reconcilePaidTurn(meter, stepId, SERVED_SSE, servedLedger(stepId));
+    }
+    expect(meter.turns).toBe(2);
+    expect(guard.blocked).toBe(0);
+  });
+
+  it("refuses an unbooked dispatch and will not arm without an open booking", async () => {
+    const { meter, guard, attempt } = await setup();
+    expect(() => guard.arm("S5", page, question)).toThrow(/booking/);
+    expect(await attempt()).toEqual({ passed: false, blocked: true });
+    expect(meter.turns).toBe(0);
+    expect(() => admitPaidTurn(meter, start, start, "S5")).toThrow(/budget stop/);
+  });
+
+  it.each([
+    ["different origin", { url: "https://different.example/api/equipment-notebooks/fixture/chat/" }],
+    ["different route", { url: base + "/api/legacy/chat/" }],
+    ["different tab", { from: otherPage }],
+    ["different question", { message: "Unexpected retry" }],
+  ])("blocks a POST from a %s while one booking is armed", async (_label, adjustment) => {
+    const { meter, guard, attempt } = await setup();
+    admitPaidTurn(meter, start, start, "S5");
+    guard.arm("S5", page, question);
+    expect(await attempt(adjustment)).toEqual({ passed: false, blocked: true });
+    expect(await attempt()).toEqual({ passed: false, blocked: true });
+    expect(guard.blocked).toBe(2);
+  });
+
+  it("continues protecting the context created by S11 and blocks every chat POST in dry mode", async () => {
+    const { guard, attempt } = await setup(false);
+    expect(await attempt()).toEqual({ passed: false, blocked: true });
+    expect(await attempt({ method: "GET" })).toEqual({ passed: true, blocked: false });
+    const restarted = { route: vi.fn<BrowserContext["route"]>() };
+    await guard.install(restarted);
+    expect(restarted.route).toHaveBeenCalledOnce();
   });
 });
