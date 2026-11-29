@@ -58,6 +58,8 @@ export type CanonicalProvider = {
  * and a data policy verified live on 2026-10-14 (both default models have
  * zero-retention hosts).
  */
+export const NOTEBOOK_ANSWER_MAX_OUTPUT_TOKENS = 1400;
+
 export const OPENROUTER_TEXT_MODEL = "meta-llama/llama-3.3-70b-instruct";
 export const OPENROUTER_TEXT_PRICE_CEILING = { input: 1, output: 2.5 } as const;
 export const OPENROUTER_ROUTING = { data_collection: "deny", zdr: true } as const;

@@ -8,7 +8,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { JOB_NOTE_TRACE_REASON } from "../../src/capabilities/living-sheet/job-note-readback";
 import { REDRAFT_CLASSES, redraftInstruction } from "../../src/capabilities/semantic-redraft";
-import { OPENROUTER_TEXT_MODEL, OPENROUTER_TEXT_PRICE_CEILING } from "../../src/lib/inference/canonical-cascade";
+import { CV101_JEV_BOOK } from "../../src/capabilities/cv101-frozen-spend";
+import { OPENROUTER_TEXT_MODEL, OPENROUTER_TEXT_PRICE_CEILING, NOTEBOOK_ANSWER_MAX_OUTPUT_TOKENS } from "../../src/lib/inference/canonical-cascade";
 import { closedAnswerFrames, readCapturedHubStream } from "./stream-decode";
 import { abstainTrace, jobNoteReadbackStream, safetyStopTrace, streamStatus, type Manual } from "./score";
 
@@ -64,18 +65,14 @@ export const PROVIDER_PRICES: Record<string, { input: number; output: number }> 
   Cerebras: { input: 0.1, output: 0.6 },
   Together: { input: 0.88, output: 0.88 },
 };
-export const TURN_BOUND = { inputTokens: 8_000, answerOutputTokens: 1_400, judgeOutputTokens: 200 };
+export const TURN_BOUND = { inputTokens: 8_000, answerOutputTokens: NOTEBOOK_ANSWER_MAX_OUTPUT_TOKENS, judgeOutputTokens: 200 };
 
 /** The Standard Stranger Walk retains its existing Jev accounting policy. */
 export const JEV_CALLS_PER_TURN = 2;
 export const JEV_INPUT_BOUND = 16_000;
 export const JEV_CEILING_PER_MTOK_IN = 0.5;
 
-/** TypeSafe lists jev-1.13.0 at $0.042/M input tokens and 64k per request
- *  (https://docs.typesafe.ai/models). Use 65,536 as a conservative reading of 64k.
- *  Both Hub callers use the pinned model through direct HTTP without long-context
- *  headers. Unknown usage still keeps the reservation held. */
-export const CV101_JEV_BOOK = { inputTokens: 65_536, inputUsdPerMtok: 0.042 } as const;
+export { CV101_JEV_BOOK };
 
 /** OpenRouter's public per-host price list for one model (no key needed). The catalog is every host,
  *  not only the zero-retention ones the Hub routes to, so its maximum bounds whatever the Hub lands on. */
@@ -718,17 +715,33 @@ export async function releaseOwnPilotHold(tenantId: string, email: string, db?: 
   }
 }
 
-export type Identity = { gitSha: string; builtAt: string; deploymentGeneration: string | null; inferenceFingerprint: unknown };
+export type Identity = {
+  gitSha: string;
+  builtAt: string;
+  deploymentGeneration: string | null;
+  inferenceFingerprint: unknown;
+  cv101AvailableTurns?: number;
+  cv101BookedMicros?: number;
+};
 
 export async function identity(base: string): Promise<Identity> {
   const res = await fetch(`${base}/api/health/`, { cache: "no-store" });
   if (!res.ok) throw new Error(`health ${res.status}`);
-  const body = (await res.json()) as { gitSha?: string; builtAt?: string; deploymentGeneration?: unknown; inferenceFingerprint?: unknown };
+  const body = (await res.json()) as {
+    gitSha?: string;
+    builtAt?: string;
+    deploymentGeneration?: unknown;
+    inferenceFingerprint?: unknown;
+    cv101AvailableTurns?: unknown;
+    cv101BookedMicros?: unknown;
+  };
   if (!/^[0-9a-f]{40}$/.test(body.gitSha ?? "")) throw new Error(`health reported no 40-char gitSha (${body.gitSha})`);
   return {
     gitSha: body.gitSha!, builtAt: body.builtAt ?? "",
     deploymentGeneration: typeof body.deploymentGeneration === "string" ? body.deploymentGeneration : null,
     inferenceFingerprint: body.inferenceFingerprint,
+    cv101AvailableTurns: typeof body.cv101AvailableTurns === "number" ? body.cv101AvailableTurns : undefined,
+    cv101BookedMicros: typeof body.cv101BookedMicros === "number" ? body.cv101BookedMicros : undefined,
   };
 }
 

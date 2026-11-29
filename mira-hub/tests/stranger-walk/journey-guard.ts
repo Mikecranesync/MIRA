@@ -4,7 +4,9 @@
  * applied to every paid turn the journey sends, including the one it cancels.
  */
 import type { BrowserContext, Page, Route } from "@playwright/test";
-import { checkFingerprint, noCallCreditTrace, runtimeDrift, type BudgetMeter, type LedgerReceipt, type RuntimeIdentity } from "./staging";
+import { CV101_FROZEN_SPEND, CV101_GENERATION_HEADER, CV101_JEV_BOOK } from "../../src/capabilities/cv101-frozen-spend";
+import type { InferenceFingerprintSummary } from "../../src/lib/inference/runtime-identity";
+import { checkFingerprint, noCallCreditTrace, runtimeDrift, type BudgetMeter, type Identity, type LedgerReceipt, type RuntimeIdentity } from "./staging";
 
 /**
  * The paid turn admitted but not yet reconciled against the ledger, per meter. Every admitted turn
@@ -18,12 +20,12 @@ const seenTraces = new WeakMap<BudgetMeter, Set<string>>();
 export class PaidTurnBlockedError extends Error {}
 
 /** Tie the spend booking to the browser request across the whole journey and its restart. */
-export function chatDispatchGuard(meter: BudgetMeter, base: string, paid: boolean) {
+export function chatDispatchGuard(meter: BudgetMeter, base: string, paid: boolean, frozenGeneration?: string) {
   const origin = new URL(base).origin;
   const notebookChat = /^\/(?:hub\/)?api\/equipment-notebooks\/[^/]+\/chat\/?$/;
   let authorized: { stepId: string; page: Page; question: string } | null = null;
   let blocked = 0;
-  const handle = (route: Route) => {
+  const handle = async (route: Route) => {
     const request = route.request();
     if (request.method() !== "POST") return route.fallback();
     if (!paid) return route.abort();
@@ -35,6 +37,10 @@ export function chatDispatchGuard(meter: BudgetMeter, base: string, paid: boolea
     if (booking && booking.stepId === stepId && !meter.unbounded && url.origin === origin && notebookChat.test(url.pathname)) {
       try {
         if (request.frame().page() === booking.page && request.postDataJSON()?.message === booking.question) {
+          if (frozenGeneration) {
+            const headers = await request.allHeaders();
+            return route.fallback({ headers: { ...headers, [CV101_GENERATION_HEADER]: frozenGeneration } });
+          }
           return route.fallback();
         }
       } catch {
@@ -119,6 +125,24 @@ export function reconcilePaidTurn(meter: BudgetMeter, id: string, sse: string | 
   }
 }
 
+/** Keep the reservation when the same Hub cannot account for its scoped provider attempts. */
+export function cv101SpendProofProblem(
+  end: Pick<Identity, "cv101AvailableTurns" | "cv101BookedMicros"> | null,
+  meter: Pick<BudgetMeter, "turns" | "booked">,
+): string | null {
+  const { cv101AvailableTurns: available, cv101BookedMicros: booked } = end ?? {};
+  const { turns, microsPerTurn } = CV101_FROZEN_SPEND;
+  if (typeof available !== "number" || !Number.isInteger(available) || available < 0 || available > turns
+    || typeof booked !== "number" || !Number.isSafeInteger(booked) || booked < 0) {
+    return "incomplete frozen CV-101 spend counters from staging";
+  }
+  const admitted = turns - available;
+  if (admitted > meter.turns || booked > admitted * microsPerTurn || booked > Math.round(meter.booked * 1e6)) {
+    return "frozen CV-101 spend counters exceed the browser booking";
+  }
+  return null;
+}
+
 /**
  * Whether the run's reservation may be settled down to what was booked. Once the meter lost its
  * bound (usage out of bound or unreadable), booked no longer bounds true spend, so the whole
@@ -183,4 +207,32 @@ export function requireDeployedPricing(fingerprint: unknown, prices: Record<stri
     return refuse(`unbooked lane ${lane} is enabled or its status is unknown`);
   }
   return fp.hash;
+}
+
+/** Book the deployed hard allowance for every required send before a reservation. */
+export function requireCv101FrozenSpend(fp: unknown, requiredTurns: number, availableTurns?: number): number {
+  const deployed = (fp as { summary?: { cv101FrozenSpend?: Partial<typeof CV101_FROZEN_SPEND> } } | null)?.summary?.cv101FrozenSpend;
+  if (deployed?.runId !== CV101_FROZEN_SPEND.runId || deployed.turns !== requiredTurns ||
+      deployed.turns !== CV101_FROZEN_SPEND.turns || deployed.microsPerTurn !== CV101_FROZEN_SPEND.microsPerTurn) {
+    throw new Error("Staging does not report the exact enforced CV-101 spend profile — refusing to spend");
+  }
+  if (availableTurns !== requiredTurns) {
+    throw new Error("Staging does not have all eight turns available for CV-101 — refusing to spend");
+  }
+  return deployed.microsPerTurn / 1e6;
+}
+
+
+/** Reprice the observed answer and judge fixture sizes on the already-validated
+ * deployed cascades, including one redraft and rejudge. This launch check avoids
+ * exhausting the hard allowance on a known fallback scenario. */
+export function cv101StressTurnUsd(fp: unknown, prices: Record<string, { input: number; output: number }>): number {
+  const { summary } = fp as { summary: InferenceFingerprintSummary };
+  const judge = summary.optionalMetered.safetyJudge;
+  const laneMicros = (providers: InferenceFingerprintSummary["providers"], input: number, output: number) =>
+    providers.reduce((total, { name }) => total + prices[name].input * input + prices[name].output * output, 0);
+  const answer = laneMicros(summary.providers, 10_246, summary.notebookMaxOutputTokens!);
+  const safety = judge?.enabled ? laneMicros(judge.providers, 13_935, judge.maxOutputTokens) : 0;
+  const jev = CV101_JEV_BOOK.inputTokens * CV101_JEV_BOOK.inputUsdPerMtok;
+  return 2 * (answer + safety + jev) / 1e6;
 }

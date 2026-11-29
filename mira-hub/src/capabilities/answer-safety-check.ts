@@ -43,6 +43,7 @@
 
 import { canonicalProviders, requestDialectFields } from "@/lib/inference/canonical-cascade";
 import { billableTokens, boundInputTokens, providerFailureMayHaveBilled, reserveOpenAiAttempt, type BudgetReservation } from "./openai-run-budget";
+import { bookCv101ProviderAttempt } from "./cv101-frozen-spend";
 import type { JevShadowResult } from "@/capabilities/observability/jev-shadow";
 
 /** `NOTEBOOK_SEMANTIC_CHECK=0` is the kill switch for this layer only; the
@@ -431,6 +432,11 @@ export async function semanticSafetyCheck(opts: {
         continue;
       }
       const reservation = gate.reservation;
+      if (!bookCv101ProviderAttempt(p, inputBound, JUDGE_OUTPUT_TOKENS)) {
+        reservation?.release();
+        budgetRefused = true;
+        continue;
+      }
       const ac = new AbortController();
       const timer = setTimeout(() => ac.abort(), timeoutMs);
       try {

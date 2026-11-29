@@ -7,7 +7,7 @@
 // rates), so the walk can price its budget from what the Hub really bills with
 // instead of its own Doppler snapshot. Neither may carry a secret.
 import { createHash } from "node:crypto";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { deploymentGeneration, inferenceFingerprint } from "../runtime-identity";
 
@@ -52,6 +52,12 @@ describe("deploymentGeneration", () => {
     const b = deploymentGeneration();
     expect(a).toBe(b);
     expect(a.length).toBeGreaterThanOrEqual(20);
+  });
+
+  it("shares its generation across module instances in the same process", async () => {
+    vi.resetModules();
+    const second = await import("../runtime-identity");
+    expect(second.deploymentGeneration()).toBe(deploymentGeneration());
   });
 
   it("starts with the process boot instant so generations order by time", () => {

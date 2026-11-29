@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { cv101AvailableTurns, cv101BookedMicros } from "@/capabilities/cv101-frozen-spend";
 import { assertAuthMigrationReady } from "@/capabilities/auth-schema";
 
 import {
@@ -40,6 +41,8 @@ export async function GET() {
     // from the running Hub instead of its own Doppler snapshot. Non-secret.
     deploymentGeneration: deploymentGeneration(),
     inferenceFingerprint: inferenceFingerprint(),
+    cv101AvailableTurns: cv101AvailableTurns(),
+    cv101BookedMicros: cv101BookedMicros(),
   };
 
   // Effective retrieval-approval gate (Workstream B, PRD §8.2). Non-secret:

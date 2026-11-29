@@ -47,6 +47,8 @@ import { startTurnRecorder, type TurnRecorder } from "@/capabilities/observabili
 import type { SafetyOutcome, TurnEvidencePacket } from "@/capabilities/observability/turn-evidence-packet";
 import { citesOnlyUnconfirmedPhotoReadings } from "@/capabilities/photo-source";
 import { notebookQuestionTopK } from "@/capabilities/reranker";
+import { admitCv101Turn, bookCv101ProviderAttempt, CV101_GENERATION_HEADER, withCv101SpendScope } from "@/capabilities/cv101-frozen-spend";
+import { deploymentGeneration } from "@/lib/inference/runtime-identity";
 import type { GenerationAttempt } from "@/capabilities/observability/turn-evidence-packet";
 import { ungroundedUnitClaim } from "@/capabilities/observability/anomalies";
 import { finishedAfterChunk } from "@/capabilities/stream-stop";
@@ -206,6 +208,7 @@ import {
   usageFrame,
   usageFromRaw,
   type TurnUsage,
+  NOTEBOOK_ANSWER_MAX_OUTPUT_TOKENS,
 } from "@/lib/inference/canonical-cascade";
 import { legacyProviders } from "@/lib/inference/legacy-cascade";
 import { persistTurnUsage } from "@/lib/inference/persist-usage";
@@ -1304,6 +1307,8 @@ async function handleChatTurn(
   // Attribute it now, so a lost start is still countable against the tenant it
   // belonged to instead of only in the unscoped operator view.
   ingress.tenantId = ctx.tenantId;
+  const spendRefusal = admitCv101Turn(ctx.email, deploymentGeneration());
+  if (spendRefusal) return NextResponse.json({ error: spendRefusal }, { status: 409 });
   const { id: notebookId } = await params;
 
   let body: {
@@ -5134,7 +5139,8 @@ async function handleChatTurn(
       const inputBound = boundInputTokens(messages);
       // The completion cap the request ACTUALLY sends (the legacy body ignores
       // outputCap), so the hold is sized by what the provider may bill.
-      const requestCap = seam ? Math.min(coverageDirective ? 1400 : 800, outputCap) : coverageDirective ? 1400 : 800;
+      const answerCap = coverageDirective ? NOTEBOOK_ANSWER_MAX_OUTPUT_TOKENS : 800;
+      const requestCap = seam ? Math.min(answerCap, outputCap) : answerCap;
       // The semantic judge runs on every served answer while the gate is on, and
       // it calls OpenAI first. Its room is sized now, before the answer exists.
       const judgeWillRun = gate && semanticCheckEnabled();
@@ -5194,6 +5200,16 @@ async function handleChatTurn(
             judgeHold = { reservation: judgeVerdict.reservation, inputBound: judgeInputBound };
           }
           reservation = verdict.reservation;
+        }
+        if (!bookCv101ProviderAttempt(provider, inputBound, requestCap)) {
+          reservation?.release();
+          if (provider.name === "OpenAI") {
+            judgeHold?.reservation.release();
+            judgeHold = null;
+          }
+          if (seam) attempted.push(provider.name);
+          providerFailures.push({ provider: provider.name, httpStatus: null, reason: "budget_exhausted" });
+          continue;
         }
         genSpan = startStage(`chat ${provider.model}`);
         reportProgress(req, "generating_answer"); // once per turn, even across cascade attempts
@@ -7049,6 +7065,10 @@ async function handleChatTurn(
 const INGRESS_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function POST(req: NextRequest, routeCtx: { params: Promise<{ id: string }> }) {
+  return withCv101SpendScope(req.headers.get(CV101_GENERATION_HEADER), () => postNotebookChat(req, routeCtx));
+}
+
+async function postNotebookChat(req: NextRequest, routeCtx: { params: Promise<{ id: string }> }) {
   const attemptId = crypto.randomUUID();
   let notebookId: string | null = null;
   try {

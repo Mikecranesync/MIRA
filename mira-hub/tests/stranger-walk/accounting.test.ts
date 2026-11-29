@@ -428,9 +428,9 @@ describe("every metered lane is booked from production constants (#5044 Jev, #50
   });
   it("the answer bound covers the largest cap the notebook route actually sends (#5051), not the global 4000", () => {
     const route = readFileSync(path.join(__dirname, "../../src/app/api/equipment-notebooks/[id]/chat/route.ts"), "utf8");
-    const m = route.match(/const requestCap = seam \? Math\.min\(coverageDirective \? (\d+) : (\d+), outputCap\) : coverageDirective \? (\d+) : (\d+);/);
-    expect(m, "requestCap expression moved: re-derive TURN_BOUND.answerOutputTokens").not.toBeNull();
-    expect(Math.max(...m!.slice(1).map(Number))).toBeLessThanOrEqual(TURN_BOUND.answerOutputTokens);
+    expect(route).toContain("const answerCap = coverageDirective ? NOTEBOOK_ANSWER_MAX_OUTPUT_TOKENS : 800");
+    expect(route).toContain("const requestCap = seam ? Math.min(answerCap, outputCap) : answerCap");
+    expect(TURN_BOUND.answerOutputTokens).toBe(1400);
   });
   it("both production Jev requests, built from oversized inputs, stay under the booked input bound (chars bound tokens)", () => {
     const big = (n: number) => "Lorem ipsum dolor sit amet 0123456789 ".repeat(Math.ceil(n / 38)).slice(0, n);

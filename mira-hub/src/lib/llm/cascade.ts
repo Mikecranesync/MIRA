@@ -27,6 +27,8 @@ import {
   type BudgetReservation,
 } from "@/capabilities/openai-run-budget";
 
+import { bookCv101ProviderAttempt } from "@/capabilities/cv101-frozen-spend";
+
 interface CascadeProvider {
   name: string;
   url: string;
@@ -192,6 +194,11 @@ async function callOne(
       return null;
     }
     reservation = verdict.reservation;
+  }
+
+  if (!bookCv101ProviderAttempt(provider, inputBound, outputCap)) {
+    reservation?.release();
+    return null;
   }
 
   const report = (billed: boolean, usage: CascadeAttempt["usage"]) =>

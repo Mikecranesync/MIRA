@@ -87,6 +87,8 @@ import { cascadeComplete } from "@/lib/llm/cascade";
 import { evaluateTurnDecision } from "@/capabilities/observability/jev-decision";
 import { judgeEvidenceSufficiencyShadow } from "@/capabilities/observability/jev-shadow";
 import { buildTurnDecisionState } from "@/capabilities/observability/turn-decision-state";
+import { deploymentGeneration } from "@/lib/inference/runtime-identity";
+import { admitCv101Turn, bookCv101ProviderAttempt, cv101AvailableTurns, cv101BookedMicros, resetCv101TurnsForTests, withCv101SpendScope } from "@/capabilities/cv101-frozen-spend";
 
 const NB = "22222222-2222-4222-8222-222222222222";
 const DOC_A = "33333333-3333-4333-8333-333333333333";
@@ -390,5 +392,117 @@ describe("a single booked call cannot replay its POST on an upstream redirect", 
       server.closeAllConnections();
       await new Promise<void>((resolve, reject) => server.close((err) => err ? reject(err) : resolve()));
     }
+  });
+});
+
+describe("CV-101 frozen notebook spend", () => {
+  function enableGrantedRun() {
+    resetCv101TurnsForTests();
+    process.env.OTEL_RESOURCE_ATTRIBUTES = "deployment.environment.name=staging";
+    process.env.MIRA_CV101_SPEND_GRANT = "grant-7258172175";
+    sessionMock.sessionOr401.mockResolvedValue({
+      tenantId: TENANT_A, userId: "u1", email: "strangerwalk-cv101-grant-7258172175@factorylm.com",
+    } as never);
+    resetProviderHealthForTests();
+  }
+
+  it("shares the scoped spend and counters across route module instances", async () => {
+    enableGrantedRun();
+    vi.resetModules();
+    const second = await import("@/capabilities/cv101-frozen-spend");
+    await withCv101SpendScope(deploymentGeneration(), async () => {
+      expect(admitCv101Turn("strangerwalk-cv101-grant-7258172175@factorylm.com", deploymentGeneration())).toBeNull();
+      expect(second.bookCv101ProviderAttempt({ name: "Jev", model: "jev-1.13.0" }, 65_536, 0)).toBe(true);
+    });
+    expect(second.cv101AvailableTurns()).toBe(7);
+    expect(cv101BookedMicros()).toBe(2_753);
+    expect(second.cv101BookedMicros()).toBe(2_753);
+  });
+
+  function request(generation: string | null, progress = false) {
+    const headers = new Headers({ "content-type": "application/json" });
+    if (generation !== null) headers.set("x-mira-cv101-generation", generation);
+    if (progress) headers.set("x-mira-progress", "1");
+    return new NextRequest("http://test/api/equipment-notebooks/nb/chat", {
+      method: "POST", headers, body: JSON.stringify({ message: QUESTION, sourceDocIds: [DOC_A] }),
+    });
+  }
+
+  it.each([null, "other-generation"])("refuses a granted account outside its frozen generation (%s)", async (generation) => {
+    enableGrantedRun();
+    const calls = stubFetch();
+    const res = await POST(request(generation), params);
+    await res.text();
+    expect(res.status).toBe(409);
+    expect(calls.openaiAnswer).toBe(0);
+  });
+
+  it("refuses a frozen request marked for a Hub where the grant is disabled", async () => {
+    const calls = stubFetch();
+    const res = await POST(request(deploymentGeneration()), params);
+    await res.text();
+    expect(res.status).toBe(409);
+    expect(calls.openaiAnswer).toBe(0);
+  });
+
+  it.each([false, true])("refuses an over-budget provider before dialing even through progress=%s", async (progress) => {
+    enableGrantedRun();
+    process.env.MIRA_CHAT_PROGRESS = "1";
+    process.env.OPENAI_PRICE_PER_MTOK_IN = "100";
+    const calls = stubFetch();
+    const res = await POST(request(deploymentGeneration(), progress), params);
+    await res.text();
+    expect(calls.openaiAnswer).toBe(0);
+    expect(openAiRunBudget().heldUsd).toBeCloseTo(0, 12);
+  });
+
+  it("shares the allowance across completion, answer safety and both Jev requests", async () => {
+    enableGrantedRun();
+    process.env.MIRA_JEV_SHADOW = "1";
+    process.env.MIRA_JEV_DECISION = "1";
+    process.env.GROQ_API_KEY = "fixture-groq";
+    process.env.TOGETHERAI_API_KEY = "fixture-together";
+    process.env.OPENROUTER_API_KEY = "fixture-openrouter";
+    const outbound = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 529 }));
+    vi.stubGlobal("fetch", outbound);
+    await withCv101SpendScope(deploymentGeneration(), async () => {
+      expect(admitCv101Turn("strangerwalk-cv101-grant-7258172175@factorylm.com", deploymentGeneration())).toBeNull();
+      expect(bookCv101ProviderAttempt({ name: "OpenAI", model: "gpt-5.4-mini" }, 191_666, 0)).toBe(true);
+      await expect(cascadeComplete([{ role: "user", content: QUESTION }])).resolves.toBeNull();
+      await expect(semanticSafetyCheck({ question: QUESTION, answerText: FIRST, general: false, selectedClass: "none" }))
+        .resolves.toMatchObject({ verdict: "unknown", reason: "openai_budget_exhausted" });
+      await expect(judgeEvidenceSufficiencyShadow(QUESTION, groundedChunks, { apiKey: "fixture-jev" }))
+        .resolves.toMatchObject({ skipped_reason: "budget_exhausted" });
+      const state = buildTurnDecisionState({
+        question: QUESTION, answer: FIRST,
+        gates: {
+          decision: "answered", citations_shipped: 0, evidence_sufficient: true,
+          ungrounded_unit_claim: false, system_prompt_kind: "grounded", retrieval_strategy: null,
+        },
+      });
+      await expect(evaluateTurnDecision(state, { apiKey: "fixture-jev" }))
+        .resolves.toMatchObject({ skipped_reason: "budget_exhausted" });
+      expect(outbound).not.toHaveBeenCalled();
+      expect(openAiRunBudget().heldUsd).toBeCloseTo(0, 12);
+    });
+  });
+
+  it("allows only eight approved notebook POSTs on the pinned generation", async () => {
+    enableGrantedRun();
+    delete process.env.OPENAI_PRICE_PER_MTOK_IN;
+    const calls = stubFetch();
+    for (let n = 0; n < 8; n++) {
+      expect(cv101AvailableTurns()).toBe(8 - n);
+      const res = await POST(request(deploymentGeneration()), params);
+      await res.text();
+      expect(res.status).toBe(200);
+    }
+    const denied = await POST(request(deploymentGeneration()), params);
+    await denied.text();
+    expect(denied.status).toBe(409);
+    expect(calls.openaiAnswer).toBe(8);
+    expect(cv101AvailableTurns()).toBe(0);
+    expect(cv101BookedMicros()).toBeGreaterThan(0);
+    expect(cv101BookedMicros()).toBeLessThanOrEqual(1_150_000);
   });
 });

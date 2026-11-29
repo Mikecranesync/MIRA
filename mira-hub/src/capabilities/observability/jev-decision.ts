@@ -37,6 +37,7 @@
  * `turn-decision-state.ts` before it reaches this module.
  */
 
+import { bookCv101ProviderAttempt, CV101_JEV_BOOK } from "../cv101-frozen-spend";
 import { jevDecisionEnabled } from "./config";
 import { JEV_ENDPOINT, JEV_MODEL } from "./jev-shadow";
 import { setSpanAttrs } from "./tracing";
@@ -201,6 +202,10 @@ export async function evaluateTurnDecision(
   if (!jevDecisionEnabled()) return { ...base, skipped_reason: "disabled" };
   const apiKey = opts.apiKey ?? process.env.JEV_API_KEY;
   if (!apiKey) return { ...base, skipped_reason: "no_key" };
+
+  if (!bookCv101ProviderAttempt({ name: "Jev", model: JEV_MODEL }, CV101_JEV_BOOK.inputTokens, 0)) {
+    return { ...base, skipped_reason: "budget_exhausted" };
+  }
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);

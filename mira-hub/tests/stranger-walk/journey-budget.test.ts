@@ -35,6 +35,8 @@ const pricing = {
   },
 };
 
+const deployedSpend = { runId: "grant-7258172175", turns: 8, microsPerTurn: 143_750 };
+
 describe("CV-101 journey budget", () => {
   let out: string;
 
@@ -98,16 +100,88 @@ describe("CV-101 journey budget", () => {
     expect(launch).not.toHaveBeenCalled();
   });
 
-  it("uses the approved $1.15 amount and one fixed reservation ID for the pinned tablet generation", async () => {
+  function pinTabletGrant(frozenSpend?: typeof deployedSpend, availableTurns: number | null = 8) {
     vi.stubEnv("CV_TARGET", "tablet");
     vi.stubEnv("CV_RUN_ID", "grant-7258172175");
     vi.stubEnv("CV_APPROVED_DEPLOYMENT_GENERATION", "test-gen");
+    identity.mockResolvedValue({
+      gitSha: "test-build", builtAt: "test-time", deploymentGeneration: "test-gen",
+      inferenceFingerprint: { ...pricing, summary: { ...pricing.summary, cv101FrozenSpend: frozenSpend } },
+      cv101AvailableTurns: availableTurns,
+    });
+  }
+
+  it("requires deployed attempt limits for the grant before any reservation", async () => {
+    pinTabletGrant();
+    await expect(runJourney("1.15")).rejects.toThrow(/enforced CV-101 spend profile/);
+    expect(reserveWalkSpend).not.toHaveBeenCalled();
+    expect(launch).not.toHaveBeenCalled();
+  });
+
+  it.each([null, 7])("refuses a correctly priced profile that cannot allocate all eight turns (%s)", async (available) => {
+    pinTabletGrant(deployedSpend, available);
+    await expect(runJourney("1.15")).rejects.toThrow(/all eight turns available/);
+    expect(reserveWalkSpend).not.toHaveBeenCalled();
+    expect(launch).not.toHaveBeenCalled();
+  });
+
+  it("refuses before booking when the deployed worst case is higher than the approved launch amount", async () => {
+    pinTabletGrant(deployedSpend);
+    await expect(runJourney("1.10")).rejects.toThrow(/needs at least \$1\.150000/);
+    expect(reserveWalkSpend).not.toHaveBeenCalled();
+    expect(launch).not.toHaveBeenCalled();
+  });
+
+  it("refuses before reserving when the fallback stress case exceeds the approved amount despite the Hub cap", async () => {
+    pinTabletGrant(deployedSpend);
+    const providers = [
+      ...pricing.summary.providers,
+      { name: "OpenRouter", model: "meta-llama/llama-3.3-70b-instruct", pricePerMtok: { input: 0.2, output: 0.52 } },
+      { name: "Groq", model: "openai/gpt-oss-120b", pricePerMtok: { input: 0.15, output: 0.75 } },
+      { name: "Together", model: "meta-llama/Llama-3.3-70B-Instruct-Turbo", pricePerMtok: { input: 1.04, output: 1.04 } },
+    ];
+    identity.mockResolvedValue({
+      gitSha: "test-build", builtAt: "test-time", deploymentGeneration: "test-gen", cv101AvailableTurns: 8,
+      inferenceFingerprint: {
+        ...pricing,
+        summary: {
+          ...pricing.summary, providers, cv101FrozenSpend: deployedSpend,
+          optionalMetered: { ...pricing.summary.optionalMetered, safetyJudge: { enabled: true, maxOutputTokens: 200, providers } },
+        },
+      },
+    });
+    await expect(runJourney("1.15")).rejects.toThrow(/fallback stress case/);
+    expect(reserveWalkSpend).not.toHaveBeenCalled();
+    expect(launch).not.toHaveBeenCalled();
+    const preflight = JSON.parse(readFileSync(path.join(out, "spend-preflight.json"), "utf8"));
+    expect(preflight).toMatchObject({ bookedPerTurnUsd: 0.14375, fits: false });
+    expect(preflight.stressPerTurnUsd * 8).toBeGreaterThan(1.15);
+  });
+
+  it("uses the approved $1.15 amount and one fixed reservation ID for the pinned tablet generation", async () => {
+    pinTabletGrant(deployedSpend);
     await expect(runJourney("1.15")).rejects.toThrow(/unit test stop/);
     expect(reserveWalkSpend).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       entryId: "cv101-grant-7258172175", usd: 1.15,
     }));
     const preflight = JSON.parse(readFileSync(path.join(out, "spend-preflight.json"), "utf8"));
-    expect(preflight).toMatchObject({ runBudgetUsd: 1.15, requiredPaidQuestions: 8, fits: true });
+    expect(preflight).toMatchObject({ runBudgetUsd: 1.15, requiredPaidQuestions: 8, minimumBudgetUsd: 1.15, fits: true });
+  });
+
+  it("admits the exact profile produced by the Hub fingerprint and keeps the release frozen", async () => {
+    pinTabletGrant();
+    vi.stubEnv("OTEL_RESOURCE_ATTRIBUTES", "deployment.environment.name=staging");
+    vi.stubEnv("MIRA_CV101_SPEND_GRANT", deployedSpend.runId);
+    vi.stubEnv("MIRA_CANONICAL_SEAM", "1");
+    vi.stubEnv("OPENAI_API_KEY", "fixture-key");
+    const { inferenceFingerprint } = await import("../../src/lib/inference/runtime-identity");
+    const { cv101AvailableTurns } = await import("../../src/capabilities/cv101-frozen-spend");
+    identity.mockResolvedValue({
+      gitSha: "test-build", builtAt: "test-time", deploymentGeneration: "test-gen",
+      inferenceFingerprint: inferenceFingerprint(), cv101AvailableTurns: cv101AvailableTurns(),
+    });
+    await expect(runJourney("1.15")).rejects.toThrow(/unit test stop/);
+    expect(reserveWalkSpend).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ usd: 1.15 }));
   });
 
   it.each([undefined, "", "other-gen"])("refuses the one-run grant without the exact frozen generation (%s)", async (generation) => {

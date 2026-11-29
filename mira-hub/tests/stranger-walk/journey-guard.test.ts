@@ -1,6 +1,6 @@
 import type { BrowserContext, Page, Request, Route } from "@playwright/test";
 import { describe, expect, it, vi } from "vitest";
-import { admitPaidTurn, chatDispatchGuard, reconcilePaidTurn, recoverSetupTenant, requireDeployedPricing, settlementOf, withReadOnlyChatReload } from "./journey-guard";
+import { admitPaidTurn, chatDispatchGuard, cv101SpendProofProblem, reconcilePaidTurn, recoverSetupTenant, requireDeployedPricing, settlementOf, withReadOnlyChatReload } from "./journey-guard";
 import fx from "./fixtures-accounting.json";
 import { BudgetMeter, pricesFromEnv, type RuntimeIdentity } from "./staging";
 
@@ -196,6 +196,21 @@ describe("requireDeployedPricing", () => {
   });
 });
 
+describe("CV-101 frozen spend closeout", () => {
+  const browserMeter = { turns: 3, booked: 0.2875 };
+  it("accepts an in-bounds booking on the same frozen Hub", () => {
+    expect(cv101SpendProofProblem({ cv101AvailableTurns: 5, cv101BookedMicros: 280_001 }, browserMeter)).toBeNull();
+  });
+  it.each([
+    { cv101AvailableTurns: 5 },
+    { cv101AvailableTurns: 5, cv101BookedMicros: -1 },
+    { cv101AvailableTurns: 5, cv101BookedMicros: 287_501 },
+    { cv101AvailableTurns: 4, cv101BookedMicros: 200_000 },
+  ])("keeps the campaign booking if the Hub receipt cannot back it (%j)", (end) => {
+    expect(cv101SpendProofProblem(end, browserMeter)).toMatch(/frozen CV-101 spend/);
+  });
+});
+
 describe("CV-101 browser chat dispatch", () => {
   const base = "https://staging.example";
   const target = base + "/api/equipment-notebooks/fixture/chat/";
@@ -230,6 +245,27 @@ describe("CV-101 browser chat dispatch", () => {
     expect(guard.blocked).toBe(1);
     expect(meter.turns).toBe(1);
     expect(settlementOf(meter, 0.50).settle).toBe(false);
+  });
+
+  it("sends the frozen generation with only the booked POST and preserves its other headers", async () => {
+    const meter = new BudgetMeter(1.15, 0.14375);
+    const guard = chatDispatchGuard(meter, base, true, "frozen-stage");
+    const ctx = { route: vi.fn<BrowserContext["route"]>() };
+    await guard.install(ctx);
+    admitPaidTurn(meter, start, start, "S5");
+    guard.arm("S5", page, question);
+    const request = {
+      url: () => target, method: () => "POST", frame: () => ({ page: () => page }),
+      postDataJSON: () => ({ message: question }),
+      allHeaders: async () => ({ "content-type": "application/json", "x-client-request-id": "fixture-request" }),
+    } as unknown as Request;
+    const fallback = vi.fn().mockResolvedValue(undefined);
+    const abort = vi.fn().mockResolvedValue(undefined);
+    await ctx.route.mock.calls[0][1]({ request: () => request, fallback, abort } as unknown as Route, request);
+    expect(abort).not.toHaveBeenCalled();
+    expect(fallback).toHaveBeenCalledExactlyOnceWith({
+      headers: { "content-type": "application/json", "x-client-request-id": "fixture-request", "x-mira-cv101-generation": "frozen-stage" },
+    });
   });
 
   it("allows the same question on a second, independently booked step", async () => {
