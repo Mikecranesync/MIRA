@@ -1,0 +1,280 @@
+// #6146 slice 1: the technician's subject answer, against a real, disposable Postgres. Only the
+// turn's owner can answer, only on a completed turn; a second answer replaces the first; and the
+// save holds a row lock so an evidence write landing at the same moment is never lost (which no
+// mock can prove). Then the whole read: the saved answer decides what the notebook read shows.
+//
+// From mira-hub/ (throwaway database only), with the same setup as
+// confirmed-numbers.integration.test.ts (it needs migration 118 for the saved numbers):
+//   export TEST_DATABASE_URL=postgres://postgres:testpw@127.0.0.1:55685/mira_test MIRA_TEST_DB_CONFIRM=DISPOSABLE
+//   npx vitest run --config vitest.integration.config.ts src/capabilities/__tests__/subject-answer.integration.test.ts
+// Not wired into CI (same status as the other notebook integration tests).
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import pg from "pg";
+import type { NextRequest } from "next/server";
+
+// R1/R2 F6: this suite deletes and writes rows, so it opens only a database the shared disposable
+// check accepts, before any connection exists; the pool and the client get the checked address.
+const db = await vi.hoisted(async () => {
+  const { openSubjectAnswerDatabase } = await import("./subject-answer-database");
+  const { default: pgModule } = await import("pg");
+  const { TEST_DATABASE_URL, MIRA_TEST_DB_CONFIRM } = process.env;
+  return openSubjectAnswerDatabase({ TEST_DATABASE_URL, MIRA_TEST_DB_CONFIRM }, pgModule);
+});
+const testPool = db.pool as pg.Pool;
+vi.mock("@/lib/db", () => ({ default: db.pool }));
+vi.mock("@/lib/session", () => ({ sessionOr401: vi.fn() }));
+// The manual search status reads the manual library; the subject rule is what is under test.
+const currentManualSearchStatus = vi.hoisted(() => vi.fn());
+vi.mock("@/capabilities/notebook-manual-acquisition", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/capabilities/notebook-manual-acquisition")>()),
+  currentManualSearchStatus,
+}));
+vi.mock("@/lib/workspace-files", () => ({ listFilesForTarget: vi.fn(async () => []) }));
+const d = db.url ? describe : describe.skip;
+
+import { recordSubjectAnswer, latestSubjectAnswer, subjectKey, SUBJECT_ANSWER_KIND } from "@/capabilities/subject-question";
+import { GET } from "@/app/api/equipment-notebooks/[id]/route";
+import { POST } from "@/app/api/equipment-notebooks/[id]/turns/[turnId]/subject/route";
+import { updateNotebook } from "@/lib/equipment-notebooks";
+import { confirmNotebookIdentity } from "@/capabilities/notebook-manual-acquisition";
+import { sessionOr401 } from "@/lib/session";
+
+const TENANT = "6146beef-0000-4000-8000-000000000001";
+const OTHER_TENANT = "6146beef-0000-4000-8000-000000000009";
+const NODE = "6146beef-0000-4000-8000-000000000002";
+const NB = "6146beef-0000-4000-8000-000000000003";
+const TURN = "6146beef-0000-4000-8000-000000000004";
+const THREAD = "6146beef-0000-4000-8000-0000000000aa";
+const OWNER = "6146-owner";
+const N = "6AV2124-0GC01-0AX0";
+const TWO_MAKERS = `Our Siemens TP700 Comfort panel ${N} trips when the ABB drive beside it starts. What is the rated supply voltage?`;
+const CITATION = { docId: "d1", page: 4 };
+const READY = { manufacturer: "Siemens", model: "TP700", running: false, message: "SIMATIC HMI Comfort Panels manual is ready in Sources." };
+const CONFIRMED_AT = "2026-11-27T00:00:00.000Z";
+const entry = (over: Record<string, string> = {}) => ({ number: N, code: N.replace(/-/g, ""), manufacturer: "Siemens", model: "TP700", confirmedAt: CONFIRMED_AT, ...over });
+/** The key of the fixture's identity and confirmation (R2 F9). */
+const KEY = subjectKey({ manufacturer: "Siemens", model: "TP700", catalogNumber: "" }, [entry()]);
+
+const save = (over: Partial<Parameters<typeof recordSubjectAnswer>[0]> = {}) =>
+  recordSubjectAnswer({ tenantId: TENANT, notebookId: NB, turnId: TURN, ownerUserId: OWNER, answer: "this_machine", subjectKey: KEY, ...over });
+/** The real writers (R3): the notebook PATCH reopens the identity (a hand-written status, or a
+ *  changed maker, which drops it to candidate), then the identity card confirms it again with the
+ *  tick, which saves the number afresh with a new confirmation time. */
+const reopenAndConfirm = async (manufacturer = "Siemens") => {
+  const reopen: Parameters<typeof updateNotebook>[2] =
+    manufacturer === "Siemens" ? { identityStatus: "candidate" } : { manufacturer };
+  expect(await updateNotebook(TENANT, NB, reopen)).toBe(true);
+  const card = await confirmNotebookIdentity(TENANT, NB, { manufacturer, model: "TP700", catalogNumber: "" }, { number: N, code: N.replace(/-/g, "") });
+  expect(card).toEqual({ ok: true, numberSaved: true });
+};
+/** A confirmation transaction holding the notebook row, as the card's does (it locks the row
+ *  FOR UPDATE first), and writing a new confirmation time. */
+const confirmInside = (c: pg.Client) =>
+  c.query(`UPDATE equipment_notebooks SET confirmed_numbers = $2::jsonb WHERE id = $1::uuid`, [
+    NB,
+    JSON.stringify([entry({ confirmedAt: "2026-11-28T16:00:00.000Z" })]),
+  ]);
+const evidence = async () =>
+  ((await testPool.query<{ e: unknown[] }>(`SELECT evidence AS e FROM equipment_notebook_turns WHERE id = $1::uuid`, [TURN])).rows[0]!.e);
+const answers = (e: unknown[]) => e.filter((x) => (x as { kind?: string }).kind === SUBJECT_ANSWER_KIND);
+const setTurn = (fields: { owner?: string | null; state?: string }) =>
+  testPool.query(
+    `UPDATE equipment_notebook_turns SET owner_user_id = $2, client_request_state = $3 WHERE id = $1::uuid`,
+    [TURN, fields.owner === undefined ? OWNER : fields.owner, fields.state ?? "complete"],
+  );
+
+/** Turns first: removing a notebook does not remove its turns. */
+const wipe = async () => {
+  await testPool.query(`DELETE FROM equipment_notebook_turns WHERE tenant_id IN ($1::uuid, $2::uuid)`, [TENANT, OTHER_TENANT]);
+  await testPool.query(`DELETE FROM equipment_notebooks WHERE tenant_id IN ($1::uuid, $2::uuid)`, [TENANT, OTHER_TENANT]);
+};
+
+let client: pg.Client;
+
+d("recordSubjectAnswer + the notebook read (real Postgres, #6146)", () => {
+  beforeAll(async () => {
+    client = db.client as pg.Client;
+    await client.connect();
+  });
+  afterAll(async () => {
+    await wipe();
+    await client?.end();
+    await testPool.end();
+  });
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    await wipe();
+    await testPool.query(
+      `INSERT INTO equipment_notebooks (id, tenant_id, node_id, display_name, manufacturer, model, catalog_number,
+         identity_status, identity_source_type, confirmed_numbers)
+       VALUES ($1::uuid, $2::uuid, $3::uuid, 'subject bench', 'Siemens', 'TP700', '', 'user_confirmed', 'user', $4::jsonb)`,
+      [NB, TENANT, NODE, JSON.stringify([entry()])],
+    );
+    await testPool.query(
+      `INSERT INTO equipment_notebook_turns (id, notebook_id, tenant_id, thread_id, question, evidence, owner_user_id, client_request_state)
+       VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6::jsonb, $7, 'complete')`,
+      [TURN, NB, TENANT, THREAD, TWO_MAKERS, JSON.stringify([CITATION]), OWNER],
+    );
+    vi.mocked(sessionOr401).mockResolvedValue({ userId: OWNER, tenantId: TENANT, email: "x@y", status: "trial", trialExpiresAt: null, role: "owner" } as never);
+    currentManualSearchStatus.mockResolvedValue(READY);
+  });
+
+  it("saves one answer next to the turn's other evidence, and a second answer replaces it", async () => {
+    expect(await save()).toBe("saved");
+    let e = await evidence();
+    expect(e[0]).toEqual(CITATION);
+    expect(answers(e)).toHaveLength(1);
+    expect(latestSubjectAnswer(e, KEY)).toBe("this_machine");
+    expect(await save({ answer: "something_else" })).toBe("saved");
+    expect(await save({ answer: "something_else" })).toBe("saved");
+    e = await evidence();
+    expect(e[0]).toEqual(CITATION);
+    expect(answers(e)).toHaveLength(1);
+    expect(latestSubjectAnswer(e, KEY)).toBe("something_else");
+  });
+
+  it.each([
+    ["another user", { ownerUserId: "someone-else" }],
+    ["another tenant", { tenantId: OTHER_TENANT }],
+    ["another notebook", { notebookId: "6146beef-0000-4000-8000-0000000000ff" }],
+  ])("%s cannot answer, and the turn is unchanged", async (_label, over) => {
+    expect(await save(over)).toBe("not_found");
+    expect(await evidence()).toEqual([CITATION]);
+  });
+
+  it("an ownerless legacy turn cannot be answered", async () => {
+    await setTurn({ owner: null });
+    expect(await save()).toBe("not_found");
+    expect(await evidence()).toEqual([CITATION]);
+  });
+
+  it("a turn still being answered cannot be answered", async () => {
+    await setTurn({ state: "pending" });
+    expect(await save()).toBe("not_found");
+    expect(await evidence()).toEqual([CITATION]);
+  });
+
+  // R1 F2: a failed answer can be retried, and the retry rewrites the turn's evidence, so an
+  // answer saved on it would be lost. A failed turn is never asked about, and cannot be answered.
+  it("a failed answer cannot be answered", async () => {
+    await testPool.query(`UPDATE equipment_notebook_turns SET answer_status = 'error' WHERE id = $1::uuid`, [TURN]);
+    expect(await save()).toBe("not_found");
+    expect(await evidence()).toEqual([CITATION]);
+  });
+
+  it("control: an answered or an insufficient-evidence turn can be answered", async () => {
+    for (const status of ["answered", "insufficient_evidence"]) {
+      await testPool.query(`UPDATE equipment_notebook_turns SET answer_status = $2 WHERE id = $1::uuid`, [TURN, status]);
+      expect(await save()).toBe("saved");
+    }
+  });
+
+  it("waits for a concurrent evidence write on the same turn and keeps it", async () => {
+    await client.query("BEGIN");
+    await client.query(`SELECT 1 FROM equipment_notebook_turns WHERE id = $1::uuid FOR UPDATE`, [TURN]);
+    const saving = save();
+    let settled = false;
+    void saving.then(() => { settled = true; });
+    await new Promise((r) => setTimeout(r, 300));
+    expect(settled).toBe(false); // precondition: the save is waiting on the row lock
+    await client.query(
+      `UPDATE equipment_notebook_turns SET evidence = evidence || '[{"kind":"late_write"}]'::jsonb WHERE id = $1::uuid`,
+      [TURN],
+    );
+    await client.query("COMMIT");
+    expect(await saving).toBe("saved");
+    const e = await evidence();
+    expect(e).toContainEqual({ kind: "late_write" });
+    expect(latestSubjectAnswer(e, KEY)).toBe("this_machine");
+  });
+
+  // R2 F9: an answer belongs to the identity and confirmation the question was asked for.
+  it.each([
+    ["the identity reopened and confirmed again on the card", "Siemens"],
+    ["the maker corrected and confirmed on the card", "Siemens AG"],
+  ])("after %s, an answer from the card shown before is refused and nothing is saved", async (_label, manufacturer) => {
+    await reopenAndConfirm(manufacturer);
+    expect(await save()).toBe("changed");
+    expect(await evidence()).toEqual([CITATION]);
+  });
+
+  it("control: submitting the card again on the confirmed identity changes nothing, so the answer still saves", async () => {
+    const card = await confirmNotebookIdentity(TENANT, NB, { manufacturer: "Siemens", model: "TP700", catalogNumber: "" }, { number: N, code: N.replace(/-/g, "") });
+    expect(card).toEqual({ ok: true, numberSaved: true }); // precondition: the card accepted it
+    expect(await save()).toBe("saved");
+  });
+
+  it("a confirmation landing at the same moment is waited for, and the card shown before is then refused", async () => {
+    let saving: ReturnType<typeof save> | undefined;
+    let settled = false;
+    let waited = false;
+    await client.query("BEGIN");
+    try {
+      await client.query(`SELECT 1 FROM equipment_notebooks WHERE id = $1::uuid FOR UPDATE`, [NB]);
+      await confirmInside(client);
+      saving = save();
+      void saving.then(() => { settled = true; });
+      await new Promise((r) => setTimeout(r, 300));
+      waited = !settled; // read while the lock is still held
+    } finally {
+      await client.query("COMMIT"); // always, so a failed check never leaves the row locked
+    }
+    expect(waited).toBe(true); // precondition: the save waited for the confirmation
+    expect(await saving).toBe("changed");
+    expect(await evidence()).toEqual([CITATION]);
+  });
+
+  it("control: with the identity unchanged, the same key saves", async () => {
+    expect(await save()).toBe("saved");
+    expect(latestSubjectAnswer(await evidence(), KEY)).toBe("this_machine");
+  });
+
+  it("end to end: asked, answered through the route, then shown; an old client never changes", async () => {
+    const read = async (extra: Record<string, string>) =>
+      (await GET(
+        { nextUrl: { searchParams: new URLSearchParams({ threadId: THREAD, ...extra }) } } as unknown as NextRequest,
+        { params: Promise.resolve({ id: NB }) },
+      )).json();
+    const old = await read({});
+    expect(old.manualSearch).toEqual(READY); // main's result: the ticked number settles it
+    const asking = await read({ canAskSubject: "1" });
+    expect(asking.manualSearch).toBeNull();
+    expect(asking.manualSearchScope).toBe("other_model");
+    expect(asking.subjectQuestion).toEqual({ turnId: TURN, manufacturer: "Siemens", model: "TP700", subjectKey: KEY });
+
+    const answer = (value: string, key = KEY) =>
+      POST({ json: async () => ({ answer: value, subjectKey: key }) } as unknown as NextRequest, { params: Promise.resolve({ id: NB, turnId: TURN }) });
+    expect((await answer("something_else")).status).toBe(200);
+    const other = await read({ canAskSubject: "1" });
+    expect(other.manualSearch).toBeNull();
+    expect(other).not.toHaveProperty("subjectQuestion");
+    expect(other.turns[0].evidence).toEqual([CITATION]);
+
+    expect((await answer("this_machine")).status).toBe(200);
+    const own = await read({ canAskSubject: "1" });
+    expect(own.manualSearch).toEqual(READY);
+    expect(own).not.toHaveProperty("subjectQuestion");
+    expect(own.turns[0].evidence).toEqual([CITATION]);
+
+    // R2 F9: confirmed again, the saved answer no longer counts: the question is asked again under
+    // a new key, the card shown before is refused, and the new card's answer decides.
+    await reopenAndConfirm();
+    const again = await read({ canAskSubject: "1" });
+    expect(again.manualSearch).toBeNull();
+    expect(again.manualSearchScope).toBe("other_model");
+    const newKey: string = again.subjectQuestion?.subjectKey;
+    expect(again.subjectQuestion).toEqual({ turnId: TURN, manufacturer: "Siemens", model: "TP700", subjectKey: newKey });
+    expect(newKey).toMatch(/^[0-9a-f]{64}$/);
+    expect(newKey).not.toBe(KEY);
+    const stale = await answer("this_machine");
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toEqual({ error: "question_changed" });
+    expect((await read({ canAskSubject: "1" })).subjectQuestion?.subjectKey).toBe(newKey);
+    expect((await answer("this_machine", newKey)).status).toBe(200);
+    expect((await read({ canAskSubject: "1" })).manualSearch).toEqual(READY);
+
+    const oldAfter = await read({});
+    expect(oldAfter.manualSearch).toEqual(READY);
+    expect(oldAfter.turns[0].evidence).toEqual([CITATION]);
+  });
+});
