@@ -109,10 +109,13 @@ describe("GET /api/health approvedRetrievalEnforced", () => {
       process.env.NOTEBOOK_ENERGIZED_HARD_STOP = "0";
       expect(await (await GET()).json()).not.toHaveProperty("cv101AvailableTurns");
       process.env.NOTEBOOK_ENERGIZED_HARD_STOP = "1";
+      process.env.MIRA_CANONICAL_SEAM = "1";
+      process.env.OPENAI_API_KEY = "sk-test-not-a-real-key";
+      process.env.OPENAI_MODEL = "gpt-5.4-mini";
       const start = await (await GET()).json();
       expect(start).toMatchObject({ cv101AvailableTurns: 8, cv101BookedMicros: 0, cv101NoCallViolations: 0 });
       expect(start.inferenceFingerprint.summary.cv101FrozenSpend).toEqual({
-        runId: "grant-7258172175", turns: 8, paidTurns: 6, limitMicros: 1_150_000, microsPerTurn: 191_666,
+        runId: "grant-7258172175", fundedChat: true, turns: 8, paidTurns: 6, limitMicros: 1_150_000, microsPerTurn: 191_666,
         zeroCostSteps: ["S5b-caution", "S12-recall"],
       });
 

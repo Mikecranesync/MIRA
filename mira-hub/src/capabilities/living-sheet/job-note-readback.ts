@@ -69,10 +69,8 @@ export function withoutJobNoteAnswers<T extends { role: string; content: string 
 
 /** Render stored text as text even when the Markdown renderer sees special characters. */
 export function jobNoteLiteral(text: string): string {
-  return text.replace(/[\\`*_[\]<>#|~&!+=-]/g, "\\$&")
-    // A channel label at the start of a quoted line must not become a list marker.
-    .replace(/^([ \t]*\d{1,9})([.)])(?=[ \t]|$)/gm, "$1\\$2")
-    // Markdown decodes these as text after it has decided whether a line starts a code block.
-    .replace(/^[ \t]+/gm, (indent) => indent.replace(/[ \t]/g, (char) => `&#${char.charCodeAt(0)};`))
-    .replace(/\r\n?|\n/g, "\n> ");
+  return text.replace(/\r\n?/g, "\n").replace(/[\\`*_[\]<>#|~&!+=-]/g, "\\$&")
+    // Decode as text, after Markdown has parsed the quote as a single paragraph.
+    .replace(/^[ \t]+|[ \t]+$/gm, (spaces) => spaces.replace(/[ \t]/g, (char) => `&#${char.charCodeAt(0)};`))
+    .replace(/\n/g, "&#10;");
 }

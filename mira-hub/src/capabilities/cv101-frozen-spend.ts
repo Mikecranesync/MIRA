@@ -13,6 +13,7 @@ const zeroCostQuestions = new Set<string>(Object.values(CV101_ZERO_COST_QUESTION
 /** Owner approval in #5232, comment 7258172175, applies to one frozen CV-101 run. */
 export const CV101_FROZEN_SPEND = {
   runId: "grant-7258172175",
+  fundedChat: true,
   turns: 8,
   paidTurns: 6,
   limitMicros: 1_150_000,
@@ -121,6 +122,11 @@ function knownAttemptMicros(provider: Provider, input: number, output: number): 
     return CV101_JEV_BOOK.inputUsdPerMtok * input;
   }
   return Infinity;
+}
+
+/** The advertised answer cascade must include a provider the exact meter can book. */
+export function cv101AnswerProviderBookable(provider: Provider): boolean {
+  return Number.isFinite(knownAttemptMicros(provider, 1, 1));
 }
 
 /** Book the cost of the real request before dispatch. Ambiguous responses and

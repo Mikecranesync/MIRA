@@ -75,7 +75,7 @@ vi.mock("@/lib/inference/persist-usage", () => ({ persistTurnUsage }));
 // Legacy (seam-off) cascade so the raw provider body carries `messages`.
 const seamMock = vi.hoisted(() => ({
   canonicalSeamEnabled: vi.fn(() => false),
-  canonicalProviders: vi.fn(() => []),
+  canonicalProviders: vi.fn<() => { name: string; model: string; key: string }[]>(() => []),
   buildRequestBody: vi.fn(() => ({})),
   maxOutputTokens: vi.fn(() => 1000),
   routeReasonFor: vi.fn(() => "ok"),
@@ -366,6 +366,8 @@ describe("#5335 exact job-note recall", () => {
     resetCv101TurnsForTests();
     vi.stubEnv("OTEL_RESOURCE_ATTRIBUTES", "deployment.environment.name=staging");
     vi.stubEnv("MIRA_CV101_SPEND_GRANT", "grant-7258172175");
+    seamMock.canonicalSeamEnabled.mockReturnValue(true);
+    seamMock.canonicalProviders.mockReturnValue([{ name: "OpenAI", model: "gpt-5.4-mini", key: "fixture-key" }]);
     vi.stubEnv("NOTEBOOK_LIVING_SHEET", "1");
     vi.stubEnv("NOTEBOOK_ENERGIZED_HARD_STOP", "1");
     vi.stubEnv("MIRA_CHAT_PROGRESS", "1");
@@ -396,6 +398,8 @@ describe("#5335 exact job-note recall", () => {
       expect(cv101NoCallViolations()).toBe(0);
     } finally {
       resetCv101TurnsForTests();
+      seamMock.canonicalSeamEnabled.mockReturnValue(false);
+      seamMock.canonicalProviders.mockReturnValue([]);
       vi.unstubAllEnvs();
     }
   });
@@ -497,7 +501,7 @@ describe("#5335 exact job-note recall", () => {
     });
     const { result } = await answer(Q);
     const html = renderToStaticMarkup(createElement(AnswerMarkdown, { content: result, citations: [] }));
-    expect(html).toMatch(/Note by you: Controller output: &amp;lt; 5 A\.<br\/?>(?:\s*)Status message: &amp;amp; remaining\./);
+    expect(html).toContain("Note by you: Controller output: &amp;lt; 5 A.\nStatus message: &amp;amp; remaining.");
     expect(nbMock.recordTurn).toHaveBeenCalledWith(TENANT, NB, expect.objectContaining({ answerText: result }));
   });
 
@@ -514,8 +518,8 @@ describe("#5335 exact job-note recall", () => {
     const quote = html.match(/<blockquote\b[^>]*>[\s\S]*?<\/blockquote>/)?.[0] ?? "";
     expect(quote).toContain("Note by Riley [QA]: Inputs:");
     expect(quote).not.toMatch(/<(?:ol|ul|pre|code)\b/);
-    // The renderer lays out whitespace around break tags. Compare the literal note labels and text.
-    for (const entry of lines.slice(1).filter(Boolean)) expect(quote).toContain(entry.trimStart());
+    expect(quote).toMatch(/<p[^>]*white-space:pre-wrap/);
+    expect(quote).toContain(lines.slice(1).join("\n"));
     expect(nbMock.recordTurn).toHaveBeenCalledWith(TENANT, NB, expect.objectContaining({ answerText: result }));
     expect(fetch).not.toHaveBeenCalled();
   });

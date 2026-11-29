@@ -155,6 +155,22 @@ describe("unreconciled paid turn", () => {
   });
 });
 
+describe("frozen CV-101 usage reconciliation", () => {
+  it.each([[1450, true], [4001, false], [null, false]])(
+    "accounts for aggregate draft and redraft output %s", (tokens, admitted) => {
+      const meter = new BudgetMeter(1.15, 0.191666, 4000);
+      const usage = SERVED_SSE.replace('"outputTokens":155', `"outputTokens":${tokens}`);
+      admitPaidTurn(meter, start, start, "S5");
+      reconcilePaidTurn(meter, "S5", usage, servedLedger("redraft-trace"));
+      if (admitted) {
+        expect(() => admitPaidTurn(meter, start, start, "S9")).not.toThrow();
+      } else {
+        expect(() => admitPaidTurn(meter, start, start, "S9")).toThrow(/budget stop/);
+      }
+    },
+  );
+});
+
 describe("requireDeployedPricing", () => {
   // The shape accounting.test.ts uses for a fingerprint booked at or above every lane's price.
   const fp = { hash: "a".repeat(16), summary: {
@@ -197,12 +213,19 @@ describe("requireDeployedPricing", () => {
 });
 
 describe("CV-101 frozen spend closeout", () => {
-  const browserMeter = { turns: 3, booked: 0.2875 };
+  const browserMeter = { turns: 3, booked: 0.2875, reconciledAnswerUsd: 0, jevInputTokens: 0 };
   it("accepts an in-bounds booking on the same frozen Hub", () => {
     expect(cv101SpendProofProblem({ cv101AvailableTurns: 5, cv101BookedMicros: 280_001, cv101NoCallViolations: 0 }, browserMeter)).toBeNull();
   });
+  it("keeps the reservation when a billed run reports zero Hub bookings", () => {
+    const meter = { turns: 8, booked: 1.149996, reconciledAnswerUsd: 0.03, jevInputTokens: 0 };
+    const end = { cv101AvailableTurns: 0, cv101BookedMicros: 0, cv101NoCallViolations: 0 };
+    expect(cv101SpendProofProblem(end, meter)).toMatch(/no provider bookings for reconciled usage/);
+    expect(cv101SpendProofProblem({ ...end, cv101BookedMicros: 100_000 }, meter)).toBeNull();
+  });
+
   it("requires all eight Hub admissions when the browser reports all eight questions", () => {
-    const meter = { turns: 8, booked: 1.149996 };
+    const meter = { ...browserMeter, turns: 8, booked: 1.149996 };
     const end = { cv101AvailableTurns: 0, cv101BookedMicros: 1_149_996, cv101NoCallViolations: 0 };
     expect(cv101SpendProofProblem(end, meter)).toBeNull();
     expect(cv101SpendProofProblem({ ...end, cv101AvailableTurns: 1 }, meter)).toMatch(/all eight notebook requests/);
@@ -273,8 +296,36 @@ describe("CV-101 browser chat dispatch", () => {
     await ctx.route.mock.calls[0][1]({ request: () => request, fallback, abort } as unknown as Route, request);
     expect(abort).not.toHaveBeenCalled();
     expect(fallback).toHaveBeenCalledExactlyOnceWith({
+      url: `${base}/api/equipment-notebooks/fixture/cv101-funded/chat/`,
       headers: { "content-type": "application/json", "x-client-request-id": "fixture-request", "x-mira-cv101-generation": "frozen-stage" },
     });
+  });
+
+  it.each([false, true])("uses only the funded route after admission when rollback=%s", async (rolledBack) => {
+    const meter = new BudgetMeter(1.15, 0.191666);
+    const guard = chatDispatchGuard(meter, base, true, start.deploymentGeneration!);
+    const ctx = { route: vi.fn<BrowserContext["route"]>() };
+    await guard.install(ctx);
+    admitPaidTurn(meter, start, start, "S5");
+    guard.arm("S5", page, question);
+
+    const unmeteredProvider = vi.fn();
+    const meteredProvider = vi.fn();
+    const request = {
+      url: () => target, method: () => "POST", frame: () => ({ page: () => page }),
+      postDataJSON: () => ({ message: question }), allHeaders: async () => ({}),
+    } as unknown as Request;
+    const fallback: Route["fallback"] = async (options) => {
+      const path = new URL(options?.url ?? request.url()).pathname;
+      if (rolledBack && path === "/api/equipment-notebooks/fixture/chat/") unmeteredProvider();
+      if (!rolledBack && path === "/api/equipment-notebooks/fixture/cv101-funded/chat/" &&
+        options?.headers?.["x-mira-cv101-generation"] === start.deploymentGeneration) meteredProvider();
+    };
+    const abort = vi.fn().mockResolvedValue(undefined);
+    await ctx.route.mock.calls[0][1]({ request: () => request, fallback, abort } as unknown as Route, request);
+    expect(abort).not.toHaveBeenCalled();
+    expect(unmeteredProvider).not.toHaveBeenCalled();
+    expect(meteredProvider).toHaveBeenCalledTimes(rolledBack ? 0 : 1);
   });
 
   it("allows the same question on a second, independently booked step", async () => {

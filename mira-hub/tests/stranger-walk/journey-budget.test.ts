@@ -3,16 +3,19 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { test, identity, reserveWalkSpend, launch, assertOpenRouterCeiling, pricedTurnUsd } = vi.hoisted(() => ({
+const { test, identity, reserveWalkSpend, launch, connectOverCDP, androidPreflight, assertOpenRouterCeiling, pricedTurnUsd } = vi.hoisted(() => ({
   test: Object.assign(vi.fn(), { setTimeout: vi.fn() }),
   identity: vi.fn(),
   reserveWalkSpend: vi.fn(),
   launch: vi.fn(),
+  connectOverCDP: vi.fn(),
+  androidPreflight: vi.fn(() => "3021"),
   assertOpenRouterCeiling: vi.fn(),
   pricedTurnUsd: vi.fn<() => number | undefined>(),
 }));
 
-vi.mock("@playwright/test", () => ({ test, chromium: { launch } }));
+vi.mock("@playwright/test", () => ({ test, chromium: { launch, connectOverCDP } }));
+vi.mock("./android-chrome-restart", () => ({ androidChromeRestart: () => ({ preflight: androidPreflight }) }));
 vi.mock("./staging", async (importOriginal) => {
   const staging = await importOriginal<typeof import("./staging")>();
   return {
@@ -36,7 +39,7 @@ const pricing = {
 };
 
 const deployedSpend = {
-  runId: "grant-7258172175", turns: 8, paidTurns: 6, limitMicros: 1_150_000, microsPerTurn: 191_666,
+  runId: "grant-7258172175", fundedChat: true, turns: 8, paidTurns: 6, limitMicros: 1_150_000, microsPerTurn: 191_666,
   zeroCostSteps: ["S5b-caution", "S12-recall"],
 };
 
@@ -167,6 +170,14 @@ describe("CV-101 journey budget", () => {
     expect(preflight.stressPerTurnUsd * 8).toBeGreaterThan(1.15);
   });
 
+  it("refuses the pinned tablet run before booking if CDP belongs to another device", async () => {
+    pinTabletGrant(deployedSpend);
+    androidPreflight.mockImplementationOnce(() => { throw new Error("wrong device forward"); });
+    await expect(runJourney("1.15")).rejects.toThrow(/wrong device forward/);
+    expect(reserveWalkSpend).not.toHaveBeenCalled();
+    expect(connectOverCDP).not.toHaveBeenCalled();
+  });
+
   it("uses the approved $1.15 amount and one fixed reservation ID for the pinned tablet generation", async () => {
     pinTabletGrant(deployedSpend);
     await expect(runJourney("1.15")).rejects.toThrow(/unit test stop/);
@@ -175,6 +186,33 @@ describe("CV-101 journey budget", () => {
     }));
     const preflight = JSON.parse(readFileSync(path.join(out, "spend-preflight.json"), "utf8"));
     expect(preflight).toMatchObject({ runBudgetUsd: 1.15, requiredPaidQuestions: 8, minimumBudgetUsd: 1.149996, fits: true });
+  });
+
+  it.each([
+    { seam: "0", groq: "fixture-key" },
+    { seam: "1" },
+    { seam: "1", cerebras: "fixture-key" },
+  ])("refuses a real Hub profile when there is no metered usage contract (%j)", async ({ seam, groq, cerebras }) => {
+    pinTabletGrant();
+    vi.stubEnv("OTEL_RESOURCE_ATTRIBUTES", "deployment.environment.name=staging");
+    vi.stubEnv("MIRA_CV101_SPEND_GRANT", deployedSpend.runId);
+    vi.stubEnv("NOTEBOOK_LIVING_SHEET", "1");
+    vi.stubEnv("NOTEBOOK_ENERGIZED_HARD_STOP", "1");
+    vi.stubEnv("MIRA_CANONICAL_SEAM", seam);
+    vi.stubEnv("OPENAI_API_KEY", undefined);
+    vi.stubEnv("OPENROUTER_API_KEY", undefined);
+    vi.stubEnv("GROQ_API_KEY", groq);
+    vi.stubEnv("CEREBRAS_API_KEY", cerebras);
+    vi.stubEnv("TOGETHERAI_API_KEY", undefined);
+    const { inferenceFingerprint } = await import("../../src/lib/inference/runtime-identity");
+    identity.mockResolvedValue({
+      gitSha: "test-build", builtAt: "test-time", deploymentGeneration: "test-gen",
+      inferenceFingerprint: inferenceFingerprint(), cv101AvailableTurns: 8,
+      cv101BookedMicros: 0, cv101NoCallViolations: 0,
+    });
+    await expect(runJourney("1.15")).rejects.toThrow(/enforced CV-101 spend profile/);
+    expect(reserveWalkSpend).not.toHaveBeenCalled();
+    expect(launch).not.toHaveBeenCalled();
   });
 
   it("admits the exact profile produced by the Hub fingerprint and keeps the release frozen", async () => {

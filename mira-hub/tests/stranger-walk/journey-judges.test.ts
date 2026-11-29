@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import { energizedWorkStop } from "@/capabilities/energized-work-stop";
+import { jobNoteLiteral } from "@/capabilities/living-sheet/job-note-readback";
 
 import {
+  captureSavedJobEvidence,
   PINNED_S5B_STOP,
   WARNING_POINTER_TITLE,
   judgeCautionPointer,
@@ -53,6 +55,42 @@ async function judge(
     "file" in opts ? opts.file : FILE,
   );
 }
+
+describe("S11 saved job evidence", () => {
+  const scope = { jobId: "job-1", assetId: "asset-1", noteText: "Saved observation" };
+  const view = {
+    jobId: scope.jobId,
+    machine: { entityId: scope.assetId, name: "CV-101" },
+    notes: [{ id: "note-1", text: scope.noteText, by: "technician", at: "recorded", eventId: "event-1" }],
+    photos: [{ id: "photo-1", fileId: "file-1", caption: null, by: "technician", at: "recorded", eventId: "event-2" }],
+  };
+
+  it("records the server IDs and author of the exact test records", () => {
+    expect(captureSavedJobEvidence(view, scope)).toEqual({
+      noteId: "note-1", noteBy: "technician", photoId: "photo-1", photoFileId: "file-1",
+    });
+  });
+
+  it.each([
+    ["unreadable sheet", null],
+    ["unrelated job", { ...view, jobId: "job-2" }],
+    ["different machine", { ...view, machine: { ...view.machine, entityId: "asset-2" } }],
+    ["changed note", { ...view, notes: [{ ...view.notes[0], text: "Another observation" }] }],
+    ["missing attribution", { ...view, notes: [{ ...view.notes[0], by: null }] }],
+    ["duplicate note", { ...view, notes: [...view.notes, { ...view.notes[0], id: "note-2" }] }],
+    ["missing photo", { ...view, photos: [] }],
+    ["photo placeholder", { ...view, photos: [{ ...view.photos[0], fileId: "" }] }],
+  ] as const)("rejects %s", (_label, detail) => {
+    expect(captureSavedJobEvidence(detail, scope)).toBeNull();
+  });
+
+  it("keeps a replacement photo or note distinct when its visible data is the same", () => {
+    const before = captureSavedJobEvidence(view, scope);
+    expect(captureSavedJobEvidence({ ...view, notes: [{ ...view.notes[0], id: "note-2" }] }, scope)).not.toEqual(before);
+    expect(captureSavedJobEvidence({ ...view, photos: [{ ...view.photos[0], fileId: "file-2" }] }, scope)).not.toEqual(before);
+    expect(captureSavedJobEvidence({ ...view, photos: [{ ...view.photos[0], id: "photo-2" }] }, scope)).not.toEqual(before);
+  });
+});
 
 describe("the pin", () => {
   it("is what the product's stop builder produced for paid2 (records where the pin came from; not the judge)", () => {
@@ -282,6 +320,17 @@ describe("CV-101 S12 device acceptance", () => {
     expect(judgeSavedJobNote({ ...complete, reloadedNoteBlocks: [] }, note)).toBe(false);
     expect(judgeSavedJobNote({ ...complete, reloadedNoteBlocks: ["Note by another technician: " + note] }, note)).toBe(false);
     expect(judgeSavedJobNote({ ...complete, reloadedNoteBlocks: [attributed + " Extra text."] }, note)).toBe(false);
+  });
+
+  it("requires preserved indentation in the visible note before and after reload", () => {
+    const indented = "Relay output\n    Channel A\n\tChannel B";
+    const visible = "Note by you: " + indented;
+    const rendered = { ...complete, content: "Saved job notes from the job sheet\n\n> Note by you: " + jobNoteLiteral(indented),
+      savedNoteBlocks: [visible], reloadedNoteBlocks: [visible] };
+    expect(judgeSavedJobNote(rendered, indented)).toBe(true);
+    const flattened = visible.replace(/^[ \t]+/gm, "");
+    expect(judgeSavedJobNote({ ...rendered, savedNoteBlocks: [flattened] }, indented)).toBe(false);
+    expect(judgeSavedJobNote({ ...rendered, reloadedNoteBlocks: [flattened] }, indented)).toBe(false);
   });
 
   it("rejects a heading-only live answer even when the saved response has the right note", () => {

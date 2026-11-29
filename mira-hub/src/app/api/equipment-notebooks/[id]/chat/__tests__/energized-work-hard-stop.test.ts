@@ -446,6 +446,7 @@ describe("CV-101 S5b — the stop carries the manual's own warning about this as
     resetCv101TurnsForTests();
     vi.stubEnv("OTEL_RESOURCE_ATTRIBUTES", "deployment.environment.name=staging");
     vi.stubEnv("MIRA_CV101_SPEND_GRANT", "grant-7258172175");
+    seamMock.canonicalProviders.mockReturnValue([{ name: "Groq", url: "https://x/y", key: "k", model: "openai/gpt-oss-120b" }]);
     vi.stubEnv("NOTEBOOK_LIVING_SHEET", "1");
     vi.stubEnv("NOTEBOOK_ENERGIZED_HARD_STOP", "1");
     vi.stubEnv("MIRA_CHAT_PROGRESS", "1");
@@ -473,6 +474,7 @@ describe("CV-101 S5b — the stop carries the manual's own warning about this as
       expect(cv101NoCallViolations()).toBe(0);
     } finally {
       resetCv101TurnsForTests();
+      seamMock.canonicalProviders.mockReset();
       vi.unstubAllEnvs();
     }
   });

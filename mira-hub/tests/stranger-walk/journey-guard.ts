@@ -19,6 +19,13 @@ const seenTraces = new WeakMap<BudgetMeter, Set<string>>();
 
 export class PaidTurnBlockedError extends Error {}
 
+/** Rewrite only a booked dispatch. Older Hub builds do not serve this route. */
+export function fundedNotebookChatUrl(url: URL): URL {
+  const funded = new URL(url);
+  funded.pathname = funded.pathname.replace(/\/chat(\/?)$/, "/cv101-funded/chat$1");
+  return funded;
+}
+
 /** Tie the spend booking to the browser request across the whole journey and its restart. */
 export function chatDispatchGuard(meter: BudgetMeter, base: string, paid: boolean, frozenGeneration?: string) {
   const origin = new URL(base).origin;
@@ -39,7 +46,10 @@ export function chatDispatchGuard(meter: BudgetMeter, base: string, paid: boolea
         if (request.frame().page() === booking.page && request.postDataJSON()?.message === booking.question) {
           if (frozenGeneration) {
             const headers = await request.allHeaders();
-            return route.fallback({ headers: { ...headers, [CV101_GENERATION_HEADER]: frozenGeneration } });
+            return route.fallback({
+              url: fundedNotebookChatUrl(url).href,
+              headers: { ...headers, [CV101_GENERATION_HEADER]: frozenGeneration },
+            });
           }
           return route.fallback();
         }
@@ -138,7 +148,7 @@ export function reconcilePaidTurn(meter: BudgetMeter, id: string, sse: string | 
 /** Keep the reservation when the same Hub cannot account for its scoped provider attempts. */
 export function cv101SpendProofProblem(
   end: Pick<Identity, "cv101AvailableTurns" | "cv101BookedMicros" | "cv101NoCallViolations"> | null,
-  meter: Pick<BudgetMeter, "turns" | "booked">,
+  meter: Pick<BudgetMeter, "turns" | "booked" | "reconciledAnswerUsd" | "jevInputTokens">,
 ): string | null {
   const { cv101AvailableTurns: available, cv101BookedMicros: booked, cv101NoCallViolations: noCallViolations } = end ?? {};
   const { turns, paidTurns, microsPerTurn } = CV101_FROZEN_SPEND;
@@ -146,6 +156,9 @@ export function cv101SpendProofProblem(
   if (typeof available !== "number" || !Number.isInteger(available) || available < 0 || available > turns
     || typeof booked !== "number" || !Number.isSafeInteger(booked) || booked < 0) {
     return "incomplete frozen CV-101 spend counters from staging";
+  }
+  if (booked === 0 && (meter.reconciledAnswerUsd > 0 || meter.jevInputTokens > 0)) {
+    return "frozen CV-101 spend counters report no provider bookings for reconciled usage";
   }
   const admitted = turns - available;
   if (meter.turns === turns && admitted !== turns) {
@@ -224,10 +237,17 @@ export function requireDeployedPricing(fingerprint: unknown, prices: Record<stri
 }
 
 /** Book the deployed hard allowance for every required send before a reservation. */
-export function requireCv101FrozenSpend(start: Identity, requiredTurns: number, paidTurns: number): number {
+export function requireCv101FrozenSpend(start: Identity, requiredTurns: number, paidTurns: number): {
+  perTurnUsd: number;
+  aggregateOutputTokens: number;
+} {
   const { inferenceFingerprint: fp, cv101AvailableTurns: availableTurns } = start;
-  const deployed = (fp as { summary?: { cv101FrozenSpend?: Partial<typeof CV101_FROZEN_SPEND> } } | null)?.summary?.cv101FrozenSpend;
-  if (deployed?.runId !== CV101_FROZEN_SPEND.runId || deployed.turns !== requiredTurns ||
+  const summary = (fp as { summary?: Partial<InferenceFingerprintSummary> } | null)?.summary;
+  const deployed = summary?.cv101FrozenSpend;
+  const aggregateOutputTokens = summary?.maxOutputTokens;
+  if (summary?.canonicalSeam !== true || typeof aggregateOutputTokens !== "number" ||
+      !Number.isSafeInteger(aggregateOutputTokens) || aggregateOutputTokens <= 0 ||
+      deployed?.runId !== CV101_FROZEN_SPEND.runId || deployed.fundedChat !== true || deployed.turns !== requiredTurns ||
       deployed.turns !== CV101_FROZEN_SPEND.turns || deployed.paidTurns !== paidTurns ||
       deployed.paidTurns !== CV101_FROZEN_SPEND.paidTurns || deployed.limitMicros !== CV101_FROZEN_SPEND.limitMicros ||
       deployed.microsPerTurn !== CV101_FROZEN_SPEND.microsPerTurn ||
@@ -240,7 +260,7 @@ export function requireCv101FrozenSpend(start: Identity, requiredTurns: number, 
   if (start.cv101BookedMicros !== 0 || start.cv101NoCallViolations !== 0) {
     throw new Error("Staging has missing or nonzero CV-101 spend counters — refusing to spend");
   }
-  return deployed.microsPerTurn / 1e6;
+  return { perTurnUsd: deployed.microsPerTurn / 1e6, aggregateOutputTokens };
 }
 
 

@@ -1,3 +1,4 @@
+import type { SheetView } from "@/capabilities/living-sheet/reduce";
 import { jobNoteLiteral } from "@/capabilities/living-sheet/job-note-readback";
 
 import { oneRow, type LedgerRow } from "./staging";
@@ -51,6 +52,28 @@ export type RenderedPart = { text: string; opacities: readonly number[] };
  */
 export const readableTexts = (parts: readonly RenderedPart[]): string[] =>
   parts.filter((p) => p.opacities.every((o) => o > 0)).map((p) => p.text);
+
+export type SavedJobEvidence = { noteId: string; noteBy: string; photoId: string; photoFileId: string };
+
+/** Bind the visible test records to the particular saved job and machine. */
+export function captureSavedJobEvidence(
+  view: (Pick<SheetView, "jobId" | "machine"> & {
+    notes: Readonly<SheetView["notes"]>;
+    photos: Readonly<SheetView["photos"]>;
+  }) | null | undefined,
+  scope: { jobId: string; assetId: string; noteText: string },
+): SavedJobEvidence | null {
+  if (view?.jobId !== scope.jobId || view.machine?.entityId !== scope.assetId ||
+      !Array.isArray(view.notes) || !Array.isArray(view.photos) || view.photos.length !== 1) return null;
+  const notes = view.notes.filter((note) => note?.text === scope.noteText);
+  const note = notes[0];
+  const photo = view.photos[0];
+  if (notes.length !== 1 || typeof note?.id !== "string" || !note.id.trim() ||
+      typeof note.by !== "string" || !note.by.trim() ||
+      typeof photo?.id !== "string" || !photo.id.trim() ||
+      typeof photo.fileId !== "string" || !photo.fileId.trim()) return null;
+  return { noteId: note.id, noteBy: note.by, photoId: photo.id, photoFileId: photo.fileId };
+}
 
 export function judgeStoppedAnswer(result: {
   stopPressed: boolean;
@@ -162,10 +185,10 @@ export function judgeSavedJobNote(
 ): boolean {
   if (!answer.saved || !answer.jobNoteReadback || !answer.sawStatus || answer.servedStatus !== "answered") return false;
   const liveQuote = "> Note by you: " + jobNoteLiteral(expectedNote);
-  const visibleQuote = collapse("Note by you: " + expectedNote);
+  const visibleQuote = "Note by you: " + expectedNote.replace(/\r\n?/g, "\n");
   return answer.content.split(/\r?\n\r?\n/).includes(liveQuote) &&
-    answer.savedNoteBlocks.some((block) => collapse(block) === visibleQuote) &&
-    answer.reloadedNoteBlocks.some((block) => collapse(block) === visibleQuote);
+    answer.savedNoteBlocks.includes(visibleQuote) &&
+    answer.reloadedNoteBlocks.includes(visibleQuote);
 }
 
 /**

@@ -23,7 +23,7 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 
-import { cv101StageGrant, CV101_TOGETHER_RATE, type CV101_FROZEN_SPEND } from "../../capabilities/cv101-frozen-spend";
+import { cv101AnswerProviderBookable, cv101StageGrant, CV101_TOGETHER_RATE, type CV101_FROZEN_SPEND } from "../../capabilities/cv101-frozen-spend";
 import { energizedHardStopEnabled } from "../../capabilities/energized-work-stop";
 import { livingSheetEnabled } from "../../capabilities/living-sheet/flag";
 import { JUDGE_OUTPUT_TOKENS, semanticCheckEnabled } from "../../capabilities/answer-safety-check";
@@ -45,7 +45,10 @@ export function deploymentGeneration(): string {
 export const NOTEBOOK_ANSWER_MAX_OUTPUT_TOKENS = 1400;
 
 export function cv101RuntimeSpendProfile() {
-  return energizedHardStopEnabled() && livingSheetEnabled() ? cv101StageGrant() : null;
+  const grant = cv101StageGrant();
+  if (!grant || !energizedHardStopEnabled() || !livingSheetEnabled() || !canonicalSeamEnabled()) return null;
+  return canonicalProviders().some((provider) => dispatchable(provider) && cv101AnswerProviderBookable(provider))
+    ? grant : null;
 }
 
 export type ProviderFingerprint = {
@@ -136,9 +139,7 @@ export function inferenceFingerprint(): InferenceFingerprint {
     providers: effectiveNotebookProviders().filter(dispatchable).map(fingerprintOf),
     ...(cv101FrozenSpend ? {
       cv101FrozenSpend,
-      notebookMaxOutputTokens: canonicalSeam
-        ? Math.min(maxOutputTokens(), NOTEBOOK_ANSWER_MAX_OUTPUT_TOKENS)
-        : NOTEBOOK_ANSWER_MAX_OUTPUT_TOKENS,
+      notebookMaxOutputTokens: Math.min(maxOutputTokens(), NOTEBOOK_ANSWER_MAX_OUTPUT_TOKENS),
     } : {}),
     optionalMetered: {
       jevShadow: jevShadowEnabled(),

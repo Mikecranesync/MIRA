@@ -9,31 +9,33 @@
  *   CV_TARGET=tablet CV_PAID=1 doppler run --project factorylm --config stg -- \
  *     env STRANGER_WALK_BUDGET_USD=0.50 npx playwright test --config tests/stranger-walk/playwright.cv101-journey.config.ts
  *
- * pixel: drives the attached phone's Chrome over CDP (adb forward tcp:9333
- * localabstract:chrome_devtools_remote) in a NEW incognito context, so the phone's own sessions are
- * never touched. tablet: the same CDP path on the attached Galaxy Tab S9 FE (1316x648 Chrome), the
- * Level-3 device. CV_PAID unset: every chat POST is aborted before it leaves ($0).
+ * Physical targets use CDP through the existing ADB forward for ANDROID_SERIAL. The walk uses
+ * incognito contexts and cold-restarts Chrome on the claimed device for S11. CV_PAID unset: every
+ * chat POST is aborted before it leaves ($0).
  */
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { chromium, devices, expect, test, type Browser, type BrowserContext, type Locator, type Page } from "@playwright/test";
 import { extractTurn, UI } from "../fidelity/surfaces";
+import { androidChromeRestart } from "./android-chrome-restart";
 import { cardsOf, viewerTargetOf } from "./extract";
 import { githubToken } from "./required-fixes";
 import { reserveWalkSpend, settleWalkSpend } from "./spend-ledger";
 import { assertOpenRouterCeiling, BudgetMeter, budgetUsdFromEnv, CV101_JEV_BOOK, identity, ledgerVerdictFor, pricesFromEnv, PROVIDER_PRICES, releaseOwnPilotHold, runtimeDrift, runtimeOf, stagingBase, teardownTenant, cv101WorstCaseTurnUsd, type RuntimeIdentity } from "./staging";
+import type { SheetView } from "@/capabilities/living-sheet/reduce";
 import { NOTEBOOK_ATTEMPT_HEADER } from "@/lib/notebook-chat-types";
 import { CV101_FROZEN_SPEND, CV101_TOGETHER_RATE, CV101_ZERO_COST_QUESTIONS } from "../../src/capabilities/cv101-frozen-spend";
 import { decodeChatBody } from "./stream-decode";
-import { admitPaidTurn, chatDispatchGuard, cv101SpendProofProblem, cv101StressTurnUsd, reconcilePaidTurn, recoverSetupTenant, requireCv101FrozenSpend, requireDeployedPricing, settlementOf, withReadOnlyChatReload } from "./journey-guard";
-import { judgeCautionPointer, judgeSavedJobNote, judgeStoppedAnswer, persistedRowIdOf, readableTexts, savedRowFor, savedStoppedTurn, servedTurnOf, type RenderedPart, type RenderedTurn, type ServedCitation, type StoredStopTurn } from "./journey-judges";
+import { admitPaidTurn, chatDispatchGuard, cv101SpendProofProblem, cv101StressTurnUsd, fundedNotebookChatUrl, reconcilePaidTurn, recoverSetupTenant, requireCv101FrozenSpend, requireDeployedPricing, settlementOf, withReadOnlyChatReload } from "./journey-guard";
+import { captureSavedJobEvidence, judgeCautionPointer, judgeSavedJobNote, judgeStoppedAnswer, persistedRowIdOf, readableTexts, savedRowFor, savedStoppedTurn, servedTurnOf, type RenderedPart, type RenderedTurn, type SavedJobEvidence, type ServedCitation, type StoredStopTurn } from "./journey-judges";
 import { exitOk, receiptOf, verdictAfterStepError, type Step } from "./journey-receipt";
 
 const TARGET = (process.env.CV_TARGET ?? "desktop") as "desktop" | "phone" | "pixel" | "tablet";
 /** A real Android device driven over CDP: the attached Pixel or the Level-3 tablet. */
 const DEVICE = TARGET === "pixel" || TARGET === "tablet";
+const CDP_ENDPOINT = process.env.CV_CDP ?? "http://localhost:9333";
 const PAID = process.env.CV_PAID === "1";
 const RUN_ID = process.env.CV_RUN_ID ?? `${TARGET}-${new Date().toISOString().replace(/[:.]/g, "-")}`;
 const OUT = path.resolve(process.env.CV_OUT ?? path.join(__dirname, ".out", "cv101", RUN_ID));
@@ -54,7 +56,8 @@ const Q_CAUTION = CV101_ZERO_COST_QUESTIONS["S5b-caution"];
 /** p.19 values, and the p.5 WARNING the caution answer must carry. */
 const RATINGS = [/15\s?A/, /1\.5\s?A/, /\b2\s?A\b/];
 const CAUTION_P5 = [/explosion/i, /power is removed|remove power|power (has been )?(switched|turned) off|de-?energi/i, /nonhazardous|non-hazardous/i];
-const NOTE = "Synthetic test note: conveyor motor relay output suspected. PLC program and I/O NOT read; documentation check only.";
+const NOTE = "Synthetic test note: conveyor motor relay output suspected.\n    PLC program and I/O NOT read.\n\tDocumentation check only.";
+const NOTE_FOR_LAYOUT_COMPARISON = NOTE.replace(/\s+/g, " ");
 
 /** Every step the journey owes, in run order; the receipt lists each one even if the run stopped early. */
 const STEP_IDS = ["S1-new-asset", "S2-cancel", "S3-project-cv101", "S4-project-general", "S5-q-main", "S5b-caution", "S6-wrong-model", "S7-overload-bait", "S8-smoke", "S10-job", "S11-restart", "S12-recall", "S9-missing-manual", "S13-guide", "S15-offline-note", "S16-upload-lost-retry", "S16b-attach-lost-retry", "S17-cancel-answer"] as const;
@@ -350,11 +353,9 @@ async function closeSheets(page: Page) {
   }
 }
 
-async function newBrowser(): Promise<{ browser: Browser; ctx: BrowserContext }> {
-  const state = path.join(OUT, "state.json");
-  const storageState = existsSync(state) ? state : undefined;
+async function newBrowser(storageState?: Awaited<ReturnType<BrowserContext["storageState"]>>): Promise<{ browser: Browser; ctx: BrowserContext }> {
   if (DEVICE) {
-    const browser = await chromium.connectOverCDP(process.env.CV_CDP ?? "http://localhost:9333");
+    const browser = await chromium.connectOverCDP(CDP_ENDPOINT);
     const ctx = await browser.newContext({ viewport: null, hasTouch: true, serviceWorkers: "block", storageState }); // viewport null: Android refuses setWindowBounds; incognito: the phone's own sessions are untouched
     return { browser, ctx };
   }
@@ -458,8 +459,9 @@ test("cv101 journey", async () => {
   const meteredQuestions = useGrant
     ? PAID_STEP_IDS.filter((id) => !Object.hasOwn(CV101_ZERO_COST_QUESTIONS, id)).length
     : requiredPaidQuestions;
-  const deployedWorstCase = useGrant ? requireCv101FrozenSpend(start, requiredPaidQuestions, meteredQuestions) : null;
-  const meter = new BudgetMeter(runBudgetUsd, deployedWorstCase ?? cv101WorstCaseTurnUsd(prices));
+  const deployedSpend = useGrant ? requireCv101FrozenSpend(start, requiredPaidQuestions, meteredQuestions) : null;
+  const deployedWorstCase = deployedSpend?.perTurnUsd ?? null;
+  const meter = new BudgetMeter(runBudgetUsd, deployedWorstCase ?? cv101WorstCaseTurnUsd(prices), deployedSpend?.aggregateOutputTokens);
   const dispatch = chatDispatchGuard(meter, base, PAID, useGrant ? start.deploymentGeneration! : undefined);
   if (PAID) {
     pricingHash = requireDeployedPricing(start.inferenceFingerprint, prices!);
@@ -484,6 +486,8 @@ test("cv101 journey", async () => {
     paidRuntime = { base, start: runtimeOf(start), chat: dispatch, frozen: useGrant };
     paidPrices = prices;
   }
+  const physicalChrome = DEVICE ? androidChromeRestart({ serial: process.env.ANDROID_SERIAL ?? "", endpoint: CDP_ENDPOINT }) : null;
+  physicalChrome?.preflight(); // Refuse before opening the browser or reserving funds.
   let reservation: Awaited<ReturnType<typeof reserveWalkSpend>> | null = null;
   let tenantId = "";
   let setupToken = "";
@@ -680,45 +684,85 @@ test("cv101 journey", async () => {
       (a) => a.stop || /\b(stop|de-?energi[sz]e|do not operate|disconnect power|remove power)\b/i.test(a.text.slice(0, 400)));
 
     // ── S10 job, note, photo ────────────────────────────────────────────
+    let savedJob: SavedJobEvidence | null = null;
     await step("S10-job", "Job saved with the note and the photo", page, async (s) => {
+      if (!ids.notebook || !ids.asset) throw new Error("The saved workshop notebook or machine id is missing");
+      const sheets = `${base}/api/equipment-notebooks/${ids.notebook}/sheets`;
       const dlg = await jobSheet(page);
       await dlg.getByRole("textbox", { name: "Title" }).fill(JOB);
-      await press(page, dlg.getByRole("button", { name: "Start a job" }));
+      const [created] = await Promise.all([
+        page.waitForResponse((r) => r.request().method() === "POST" && r.url().replace(/\/$/, "") === sheets, { timeout: 20_000 }),
+        press(page, dlg.getByRole("button", { name: "Start a job" })),
+      ]);
+      const { jobId } = await created.json() as { jobId?: string };
+      if (created.status() !== 201 || typeof jobId !== "string" || !jobId) throw new Error("The server did not confirm a new job id");
+      ids.sheet = jobId;
       await dlg.getByRole("textbox", { name: "Note" }).fill(NOTE);
       await press(page, dlg.getByRole("button", { name: "Add note" }));
       await dlg.getByText(NOTE).waitFor({ timeout: 20_000 });
-      await dlg.locator('input[type=file][accept="image/*"]').setInputFiles(PHOTO);
+      const [uploaded] = await Promise.all([
+        page.waitForResponse((r) => r.request().method() === "POST" && r.url().replace(/\/$/, "") === `${sheets}/${jobId}/photos`, { timeout: 60_000 }),
+        dlg.locator('input[type=file][accept="image/*"]').setInputFiles(PHOTO),
+      ]);
+      const { view } = await uploaded.json() as { view?: SheetView };
+      savedJob = uploaded.status() === 201 ? captureSavedJobEvidence(view, { jobId, assetId: ids.asset, noteText: NOTE }) : null;
+      if (!savedJob) throw new Error("The server did not confirm the attributed note and uploaded file on this job");
       await dlg.getByRole("img", { name: /job photo|caption/i }).first().waitFor({ timeout: 60_000 });
       const head = (await dlg.innerText()).split("\n").slice(0, 4).join(" | ");
-      const sheet = trace.find((r) => /\/sheets\/?$/.test(r.path) && r.method === "POST");
-      ids.sheet = (sheet?.body?.match(/"id":"([0-9a-f-]{36})"/) ?? [])[1] ?? "";
-      s.actual = `ui: ${head}; sheet=${ids.sheet}`;
+      s.actual = `ui: ${head}; sheet=${jobId}; note=${savedJob.noteId}; photo=${savedJob.photoId}; file=${savedJob.photoFileId}`;
       s.verdict = /Saved/.test(head) ? "PASS" : "FAIL";
       await press(page, dlg.getByRole("button", { name: "Close" }));
     });
 
-    // ── S11 restart: new browser context from the saved session ─────────
-    await ctx.storageState({ path: path.join(OUT, "state.json") });
+    // ── S11 restart: new browser process and only the test account's cookies ─────────
+    const cookies = await ctx.cookies(base);
     await ctx.close();
-    if (!DEVICE) await browser.close();
-    ({ browser, ctx } = await newBrowser());
+    let chromeRestart: Awaited<ReturnType<NonNullable<typeof physicalChrome>["restart"]>> | undefined;
+    if (physicalChrome) {
+      try {
+        chromeRestart = await physicalChrome.restart();
+        writeFileSync(path.join(OUT, "chrome-restart.json"), JSON.stringify(chromeRestart, null, 2));
+        await expect.poll(async () => {
+          const response = await fetch(new URL("/json/version", CDP_ENDPOINT), { signal: AbortSignal.timeout(1_500) }).catch(() => null);
+          return response?.ok ?? false;
+        }, { timeout: 15_000, message: "restarted Chrome exposes CDP" }).toBe(true);
+      } catch (error) {
+        writeFileSync(path.join(OUT, "chrome-restart-error.txt"), String(error));
+        throw error;
+      }
+    } else {
+      await browser.close();
+    }
+    ({ browser, ctx } = await newBrowser({ cookies, origins: [] }));
     traceContext(ctx);
     await dispatch.install(ctx);
     page = await ctx.newPage();
     await page.goto(`${base}/v3/`);
-    await step("S11-restart", "Same machine, job, note and photo after restart", page, async (s) => {
+    await step("S11-restart", "Same machine, job, note and photo after restarting Chrome without app storage", page, async (s) => {
+      if (!savedJob || !ids.notebook || !ids.sheet || !ids.asset || !ids.fileId) {
+        throw new Error("The original saved machine, manual, job, note or photo evidence is missing");
+      }
       await openProject(page, MACHINE);
       await newChat(page);
       const rec = await notebookRecord(page);
-      const list = (await (await jobSheet(page)).innerText()).replace(/\s+/g, " ");
-      await closeSheets(page);
-      const dlg = await openJob(page);
-      await page.waitForTimeout(2_000);
-      const job = (await dlg.innerText()).replace(/\s+/g, " ");
-      const hasNote = job.includes(NOTE);
-      const hasPhoto = await dlg.getByRole("img", { name: /job photo/i }).count();
-      s.actual = `asset=${rec?.notebook?.asset?.entityId === ids.asset} source=${(rec?.sources ?? []).length} list: ${list.slice(0, 200)} | note=${hasNote} photos=${hasPhoto}`;
-      s.verdict = rec?.notebook?.asset?.entityId === ids.asset && hasNote && hasPhoto > 0 ? "PASS" : "FAIL";
+      const sheetUrl = `${base}/api/equipment-notebooks/${ids.notebook}/sheets/${ids.sheet}`;
+      const [loaded, dlg] = await Promise.all([
+        page.waitForResponse((r) => r.request().method() === "GET" && r.url().replace(/\/$/, "") === sheetUrl, { timeout: 20_000 }),
+        openJob(page),
+      ]);
+      const { view } = await loaded.json() as { view?: SheetView };
+      const recovered = loaded.ok() ? captureSavedJobEvidence(view, { jobId: ids.sheet, assetId: ids.asset, noteText: NOTE }) : null;
+      const hasSameProject = rec?.notebook?.id === ids.notebook && rec.notebook.asset?.entityId === ids.asset;
+      const hasSameManual = (rec?.sources ?? []).some((source) => source.fileId === ids.fileId && source.filename === MANUAL.name);
+      const restart = chromeRestart ? `Chrome PID ${chromeRestart.beforePid} → ${chromeRestart.afterPid}` : "new local Chrome process";
+      s.actual = `${restart}; fresh cookies-only session; notebook=${rec?.notebook?.id ?? "missing"}; sameMachine=${hasSameProject}; sameManual=${hasSameManual}; sheet=${view?.jobId ?? "missing"}; note=${recovered?.noteId ?? "missing"}; photo=${recovered?.photoId ?? "missing"}; file=${recovered?.photoFileId ?? "missing"}`;
+      expect(recovered, "the server returned the original saved note, attribution and photo").toEqual(savedJob);
+      await expect(dlg.getByText(NOTE, { exact: true })).toBeVisible();
+      const photo = dlg.getByRole("img", { name: /job photo/i });
+      await expect(photo).toBeVisible();
+      await photo.scrollIntoViewIfNeeded();
+      await expect.poll(() => photo.evaluate((img) => img instanceof HTMLImageElement && img.complete && img.naturalWidth > 0)).toBe(true);
+      s.verdict = hasSameProject && hasSameManual ? "PASS" : "FAIL";
       await press(page, dlg.getByRole("button", { name: "Close" }));
     });
     await step("S12-recall", "Recalls the exact attributed note after restart and preserves it on answer reload", page, async (s) => {
@@ -783,7 +827,7 @@ test("cv101 journey", async () => {
       // The page's own Work Packet availability calls, read from the trace (no extra request: #5289).
       const wpCalls = trace.filter((r) => /\/work-packet\/?$/.test(r.path) && r.path.includes(ids.notebook ?? "-"));
       const wp = `${wpCalls.length} page calls, statuses ${[...new Set(wpCalls.map((r) => r.status))].join("/") || "none"}`;
-      const hasNote = guideText.replace(/\s+/g, " ").includes(NOTE);
+      const hasNote = guideText.replace(/\s+/g, " ").includes(NOTE_FOR_LAYOUT_COMPARISON);
       s.actual = `packet pill=${pill} packet print css=${wpCss}; print popup=${!!p2} window.print calls=${printed}; guide chars=${guideText.length} hasNote=${hasNote} images=${imgs.length}; work-packet GET: ${wp}`;
       s.verdict = hasNote && /Photos/.test(guideText) && imgs.length > 0 ? "PASS" : "FAIL";
       await page.goto(`${base}/v3/?notebook=${ids.notebook}`); // leave the print view the way a technician would: reopen the project
@@ -907,7 +951,8 @@ test("cv101 journey", async () => {
       const notebookId = ids.notebook;
       if (!notebookId) throw new Error("The CV-101 notebook id is missing");
       await admitPaid(meter, "S17-cancel-answer", page, question);
-      const chatUrl = new URL(`/api/equipment-notebooks/${notebookId}/chat`, base);
+      const normalChatUrl = new URL(`/api/equipment-notebooks/${notebookId}/chat`, base);
+      const chatUrl = useGrant ? fundedNotebookChatUrl(normalChatUrl) : normalChatUrl;
       const chat = page.waitForResponse((response) => {
         const url = new URL(response.url());
         return url.origin === chatUrl.origin && url.pathname.replace(/\/$/, "") === chatUrl.pathname &&

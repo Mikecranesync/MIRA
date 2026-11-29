@@ -212,7 +212,7 @@ const count = (v: unknown): number | null => (typeof v === "number" && Number.is
 
 /** Did the turn's visible usage stay inside the bound the booking assumed? `readable: false` = no
  *  response, no usage frame, or null / negative / non-finite counts. */
-export function turnUsage(sse: string | null): { readable: boolean; inBound: boolean; inputTokens: number; outputTokens: number } {
+export function turnUsage(sse: string | null, aggregateOutputTokens?: number): { readable: boolean; inBound: boolean; inputTokens: number; outputTokens: number } {
   let frames = 0, input = 0, output = 0, priced = true;
   for (const line of (sse ?? "").split("\n")) {
     if (!line.startsWith("data: ")) continue;
@@ -221,6 +221,10 @@ export function turnUsage(sse: string | null): { readable: boolean; inBound: boo
     if (f?.kind !== "usage") continue;
     const i = count(f.inputTokens), c = count(f.cachedInputTokens ?? 0), o = count(f.outputTokens);
     if (i === null || c === null || o === null) return { readable: false, inBound: false, inputTokens: 0, outputTokens: 0 };
+    if (aggregateOutputTokens !== undefined &&
+      (!Number.isSafeInteger(i) || !Number.isSafeInteger(c) || !Number.isSafeInteger(o) || c > i)) {
+      return { readable: false, inBound: false, inputTokens: 0, outputTokens: 0 };
+    }
     input = Math.max(input, i); output = Math.max(output, o); frames++;
     // The booking priced the five cascade providers, and OpenRouter only on its pinned model. A
     // turn served by anything else was billed at a rate the booking never covered (fail closed).
@@ -230,8 +234,13 @@ export function turnUsage(sse: string | null): { readable: boolean; inBound: boo
       if (f.provider === "OpenRouter" && f.model !== OPENROUTER_PINNED_MODEL) priced = false;
     }
   }
-  if (!frames) return { readable: false, inBound: false, inputTokens: 0, outputTokens: 0 };
-  return { readable: true, inBound: priced && input <= TURN_BOUND.inputTokens && output <= TURN_BOUND.answerOutputTokens, inputTokens: input, outputTokens: output };
+  if (!frames || (aggregateOutputTokens !== undefined && frames !== 1)) {
+    return { readable: false, inBound: false, inputTokens: 0, outputTokens: 0 };
+  }
+  // A funded turn publishes aggregate draft/redraft usage and books each
+  // actual request's input and output allowance on the server.
+  const inputInBound = aggregateOutputTokens !== undefined || input <= TURN_BOUND.inputTokens;
+  return { readable: true, inBound: priced && inputInBound && output <= (aggregateOutputTokens ?? TURN_BOUND.answerOutputTokens), inputTokens: input, outputTokens: output };
 }
 
 /** One `decision_traces` row as the walk reads it (numeric columns may arrive as strings from pg). */
@@ -447,7 +456,11 @@ export class BudgetMeter {
   unknownAnswerCostTurns = 0;
   /** Jev input tokens the ledger recorded (priced at the declared ceiling when reported). */
   jevInputTokens = 0;
-  constructor(readonly budget = BUDGET.usdPerRun, readonly perTurn = BUDGET.usdBookedPerTurn) {}
+  constructor(
+    readonly budget = BUDGET.usdPerRun,
+    readonly perTurn = BUDGET.usdBookedPerTurn,
+    private readonly aggregateOutputTokens?: number,
+  ) {}
   /** May the next paid turn go out? Only if its worst case still fits. */
   canAfford(usd = this.perTurn): boolean { return this.unbounded === null && this.booked + usd <= this.budget + 1e-9; }
   /** Book a turn at dispatch — before the request leaves, so no later failure can skip it. */
@@ -487,12 +500,15 @@ export class BudgetMeter {
       }
       return;
     }
-    const u = turnUsage(sse);
+    const u = turnUsage(sse, this.aggregateOutputTokens);
     if (!u.readable) return this.halt(id, `usage missing or unreadable on a non-stop turn (stream status ${streamStatus(sse)}, no safety or insufficient_evidence shape): a paid call whose usage never reached the stream cannot be bounded; if this reply was deterministic, the Hub must stream a recognisable no-call shape (#5357)`);
     if (!u.inBound) return this.halt(id, `usage out of bound or unpriced (${u.inputTokens} in / ${u.outputTokens} out)`);
     if (!ledger) return;
     if (!ledger.ok) return this.halt(id, ledger.reason);
     if (ledger.kind !== "served") return this.halt(id, `${ledger.kind} verdict on a turn that streamed usage`);
+    if (ledger.answerUsd === null && this.aggregateOutputTokens !== undefined) {
+      return this.halt(id, "funded turn ledger does not report known answer usage");
+    }
     if (ledger.answerUsd === null) this.unknownAnswerCostTurns++;
     else this.reconciledAnswerUsd += ledger.answerUsd;
     this.jevInputTokens += ledger.jevInputTokens;
