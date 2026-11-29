@@ -25,6 +25,12 @@ export type HygieneContext = {
   priorUserTurns?: readonly string[];
   /** Evidence texts the model was shown (chunk text, titles, file names): where legitimate non-Latin names live. */
   sources?: readonly string[];
+  /**
+   * The citation numbers that resolve to a source of this turn ("1", "2", ...). When given, only those
+   * markers vouch for a correction label; an empty list means no marker resolves (a general answer). The
+   * technical-term exception is not applied at all without it (#6223 R1 F2).
+   */
+  citationIds?: readonly string[];
 };
 
 const DRAFT_MARKERS: readonly RegExp[] = [
@@ -55,33 +61,60 @@ export function expectedScripts(ctx: Pick<HygieneContext, "question" | "priorUse
  * review 3/4 F15); a bare, uncited "correction: F081 is Type 2." still is.
  */
 const SELF_EDIT = "(?:I\\b|I'm\\b|my\\b|sorry\\b|that\\b|the (?:above|previous|earlier)\\b|above\\b|earlier\\b|previously\\b)";
-const CORRECTION_LABEL_RE = new RegExp(
-  "^[ \\t>*#-]*(?:\\d{1,3}[.)][ \\t]+)?(?:\\*\\*|__)?Correction:(?:\\*\\*|__)?" +
-    `(?![\\s*_]*${SELF_EDIT})` +
-    "(?=[^\\n]*\\[\\d+\\]|[ \\t*_]*\\n(?:[ \\t]*\\n)*[^\\n]*\\[\\d+\\])",
-  "gm",
-);
+/** Markdown and punctuation a self-edit can hide behind: "**Fault correction:** (I was wrong above.)" (#6223 R1 F1). */
+const WRAPPERS = "[\\s*_()\\[\\]\"'“”‘’:;,.-]*";
+
+/** A citation marker that resolves: one of the turn's ids, any [n] when the ids are unknown, none for []. */
+function citationPattern(ids: readonly string[] | undefined): string {
+  if (ids === undefined) return "\\[\\d+\\]";
+  const live = ids.filter((id) => /^\d+$/.test(id));
+  return live.length > 0 ? `\\[(?:${live.join("|")})\\]` : "(?!)";
+}
+/** Cited on the label's own line or, when the label stands alone, on the next non-blank line. */
+const citedAhead = (cite: string) => `(?=[^\\n]*${cite}|[ \\t*_]*\\n(?:[ \\t]*\\n)*[^\\n]*${cite})`;
+
+const correctionLabelRe = (cite: string) =>
+  new RegExp(
+    "^[ \\t>*#-]*(?:\\d{1,3}[.)][ \\t]+)?(?:\\*\\*|__)?Correction:(?:\\*\\*|__)?" + `(?!${WRAPPERS}${SELF_EDIT})` + citedAhead(cite),
+    "gm",
+  );
 
 /**
- * "correction:" closing an ordinary technical term ("Power factor correction:", "**Fault correction:**",
- * "error correction:") is answer content, under the same citation and no-self-edit conditions as the label
- * above (#6194). The term is the word directly before "correction:", separated only by spaces or tabs, so a
- * clause break in front ("Wait, correction:", "(Correction:") still marks a self-edit. A line-start-only rule
- * was tried and reverted for missing exactly those two. Words that announce an edit rather than name a
- * technique ("Minor correction:", "Actually correction:") are not terms.
+ * "correction:" closing a technical term the cited manual itself uses ("Power factor correction:",
+ * "**Fault correction:**", "error correction:") is answer content (#6194). Positive evidence is required
+ * (#6223 R1 F1): the term ("<word> correction") must appear in the evidence the model was shown, a
+ * citation must resolve to a source of this turn (R1 F2), and no self-edit may follow, even behind
+ * Markdown or punctuation. The term is the word directly before "correction:", separated only by spaces
+ * or tabs, so a clause break in front ("Wait, correction:", "(Correction:") still marks a self-edit; a
+ * line-start-only rule was tried and reverted for missing exactly those two. Words that announce an edit
+ * ("Minor correction:", "Actually correction:") are never terms, even if a manual happens to use them.
  */
 const NOT_A_TERM =
   "(?:wait|actually|sorry|oops|ok|okay|so|no|yes|and|but|also|then|now|here|one|a|an|the|my|our|this|that|" +
   "quick|small|minor|slight|tiny|important|edit|update|self|another|further|final|last|first|second)";
-const TERM_CORRECTION_RE = new RegExp(
-  `(?<![A-Za-z0-9-])(?!${NOT_A_TERM}[ \\t])[A-Za-z][A-Za-z0-9-]*[ \\t]+correction:(?:\\*\\*|__)?` +
-    `(?![\\s*_]*${SELF_EDIT})` +
-    "(?=[^\\n]*\\[\\d+\\]|[ \\t*_]*\\n(?:[ \\t]*\\n)*[^\\n]*\\[\\d+\\])",
-  "gi",
-);
+const termCorrectionRe = (cite: string) =>
+  new RegExp(
+    `(?<![A-Za-z0-9-])(?!${NOT_A_TERM}[ \\t])([A-Za-z][A-Za-z0-9-]*)[ \\t]+correction:(?:\\*\\*|__)?` +
+      `(?!${WRAPPERS}${SELF_EDIT})` +
+      citedAhead(cite),
+    "gi",
+  );
+
+/** The scan copy with every correction label that is answer content removed; the answer itself is untouched. */
+function withoutCorrectionLabels(text: string, ctx: HygieneContext): string {
+  // R1 F3: a provider's CRLF must not hide the next-line citation of a standalone heading.
+  let scan = text.replace(/\r\n?/g, "\n").replace(correctionLabelRe(citationPattern(ctx.citationIds)), "");
+  if (ctx.citationIds !== undefined) {
+    const evidence = (ctx.sources ?? []).join("\n").toLowerCase().replace(/\s+/g, " ");
+    scan = scan.replace(termCorrectionRe(citationPattern(ctx.citationIds)), (m, term: string) =>
+      evidence.includes(`${term.toLowerCase()} correction`) ? "" : m,
+    );
+  }
+  return scan;
+}
 
 export function checkAnswerHygiene(text: string, ctx: HygieneContext): HygieneVerdict {
-  const markerText = text.replace(CORRECTION_LABEL_RE, "").replace(TERM_CORRECTION_RE, "");
+  const markerText = withoutCorrectionLabels(text, ctx);
   for (const marker of DRAFT_MARKERS) {
     if (marker.test(markerText)) return { ok: false, code: "draft_marker", detail: marker.source };
   }

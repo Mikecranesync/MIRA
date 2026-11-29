@@ -92,13 +92,22 @@ describe("draft markers", () => {
     "No information. Actually, I should check the table.",
     "correction: F081 is Type 2.",
   ])("flags %j", (t) => expect(verdict(t)).toMatchObject({ ok: false, code: "draft_marker" }));
-  // #6194: "correction:" closing a technical term is content; the reverted line-start rule's misses stay flagged.
+  // #6194: "correction:" closing a technical term the cited manual itself uses is content; the reverted
+  // line-start rule's misses stay flagged. The term must be in the evidence the model was shown, and the
+  // citation must resolve to a source of this turn (#6223 R1 F1/F2).
+  const TERM = {
+    ...EN,
+    sources: ["Power factor correction: set P0-40 to the recommended value. Fault correction: inspect the cable. Error correction: P0-12."],
+    citationIds: ["1"],
+  };
   it.each([
     "Power factor correction: use the recommended setting [1].",
     "**Fault correction:** Inspect the cable [1].",
     "Set P0-12 for error correction: enabled [1].",
     "### Power factor correction:\nUse the recommended setting [1].",
-  ])("does not flag the cited technical phrase %j", (t) => expect(verdict(t)).toEqual({ ok: true }));
+    "### Power factor correction:\r\nUse the recommended setting [1].", // R1 F3: CRLF from the provider
+    "### Power factor correction:\r\n\r\nUse the recommended setting [1].",
+  ])("does not flag the cited technical phrase %j", (t) => expect(verdict(t, TERM)).toEqual({ ok: true }));
   it.each([
     "Wait, correction: use 10 A [1].",
     "(Correction: use 10 A) [1].",
@@ -108,7 +117,23 @@ describe("draft markers", () => {
     "Actually correction: use 10 A [1].",
     "Fault correction: I was wrong above, use 10 A [1].",
     "Power factor correction: use 10 A [1]. Wait, correction: use 12 A [1].",
-  ])("still flags the self-edit %j", (t) => expect(verdict(t)).toMatchObject({ ok: false, code: "draft_marker" }));
+    // R1 F1: a term the sources never use is not a label, and a wrapped self-edit is still a self-edit.
+    "Use setting A [1]. Factual correction: use setting B [1].",
+    "**Fault correction:** (I was wrong above.) Inspect the cable [1].",
+    "Fault correction: \"Sorry, earlier I meant\" inspect the cable [1].",
+    // R1 F2: a citation-shaped marker that resolves to no source of this turn does not vouch.
+    "Power factor correction: check the equipment manual [99].",
+    "### Power factor correction:\nUse the recommended setting [99].",
+  ])("still flags the self-edit %j", (t) => expect(verdict(t, TERM)).toMatchObject({ ok: false, code: "draft_marker" }));
+  it("a general-lane turn (no sources, no citations) never qualifies for the term exception", () => {
+    expect(verdict("Power factor correction: check the equipment manual [99].", { ...EN, sources: [], citationIds: [] })).toMatchObject({ ok: false, code: "draft_marker" });
+    expect(verdict("Power factor correction: use the recommended setting [1].", { ...EN, sources: TERM.sources })).toMatchObject({ ok: false, code: "draft_marker" });
+  });
+  it("R1 F2: the manual's own Correction: label also needs a citation that resolves, when the turn's citations are known", () => {
+    expect(verdict("**Correction:** Inspect the cable [1].", { ...EN, citationIds: ["1"] })).toEqual({ ok: true });
+    expect(verdict("**Correction:** Inspect the cable [99].", { ...EN, citationIds: ["1"] })).toMatchObject({ ok: false, code: "draft_marker" });
+    expect(verdict("**Correction:** Inspect the cable [1].", { ...EN, citationIds: [] })).toMatchObject({ ok: false, code: "draft_marker" });
+  });
   it("does not flag ordinary instructions", () => {
     expect(verdict("Wait 5 minutes for the DC bus to discharge. Actually test with a meter first [1].")).toEqual({ ok: true });
     expect(verdict("Shielded cable is better than unshielded for long runs [1].")).toEqual({ ok: true });

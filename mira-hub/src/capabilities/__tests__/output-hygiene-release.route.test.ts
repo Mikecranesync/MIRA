@@ -230,11 +230,19 @@ describe("a Correction heading or numbered item is released through POST; a self
 // two self-edit shapes it missed are must-reject controls beside the two must-pass phrases.
 describe("#6194: a cited technical '<term> correction:' phrase is released; mid-line self-edits are not", () => {
   beforeEach(() => { process.env.NOTEBOOK_SEMANTIC_CHECK = "0"; });
+  // The manual itself names the techniques: the term exception needs that positive evidence (#6223 R1 F1).
+  const TERMS = chunk(DOC_A, 162, `${SOURCE} Power factor correction: set the recommended value. Fault correction: inspect the cable.`);
+  const withheld = (r: Awaited<ReturnType<typeof run>>) => {
+    expect(r.turn.answerStatus).toBe("error");
+    expect(r.turn.answerText).toBeNull();
+    expect(r.live).not.toMatch(/setting B|equipment manual|10 A/);
+    expect(r.turn.evidence).toContainEqual({ kind: "output_hygiene_failure", code: "draft_marker" });
+  };
   it.each([
     ["power factor correction", "Power factor correction: use the recommended setting [1]."],
     ["bold fault correction label", "**Fault correction:** Inspect the cable [1]."],
   ])("%s: answered, streamed, saved and cited", async (_n, a) => {
-    ragMock.retrieveNodeChunks.mockResolvedValue([one] as never);
+    ragMock.retrieveNodeChunks.mockResolvedValue([TERMS] as never);
     stubProvider(a);
     const r = await run("How do I correct the hose fault?");
     expect(r.turn.answerStatus).toBe("answered");
@@ -245,14 +253,27 @@ describe("#6194: a cited technical '<term> correction:' phrase is released; mid-
   it.each([
     ["comma self-edit", "Wait, correction: use 10 A [1]."],
     ["parenthesised self-edit", "(Correction: use 10 A) [1]."],
+    // R1 F1: a term the manual never uses, and a parenthesised self-edit after a real term.
+    ["term absent from the manual", "Use setting A [1]. Factual correction: use setting B [1]."],
+    ["wrapped self-edit after a real term", "**Fault correction:** (I was wrong above.) Use 10 A [1]."],
+    // R1 F2: a citation-shaped marker that resolves to no source of this turn.
+    ["unresolved [99] with one retrieved source", "Power factor correction: check the equipment manual [99]."],
   ])("control: %s is withheld as drafting residue", async (_n, a) => {
-    ragMock.retrieveNodeChunks.mockResolvedValue([one] as never);
+    ragMock.retrieveNodeChunks.mockResolvedValue([TERMS] as never);
     stubProvider(a);
-    const r = await run("How do I correct the hose fault?");
-    expect(r.turn.answerStatus).toBe("error");
-    expect(r.turn.answerText).toBeNull();
-    expect(r.live).not.toContain("10 A");
-    expect(r.turn.evidence).toContainEqual({ kind: "output_hygiene_failure", code: "draft_marker" });
+    withheld(await run("How do I correct the hose fault?"));
+  });
+  // Guard, not a red test: through POST this already held at the R1 head, because the general lane strips
+  // [n] from the stream (makeGeneralBracketStripper) before hygiene runs. The hygiene-level general case
+  // (no sources, no citation ids) is red in garbled-output.test.ts; this keeps the route path honest.
+  it("R1 F2: a general-mode turn with no retrieved sources cannot pass on a citation-shaped [99]", async () => {
+    ragMock.retrieveNodeChunks.mockResolvedValue([] as never);
+    const p = stubProvider("Power factor correction: check the equipment manual [99].");
+    const res = await POST(req({ message: "What is power factor correction?", mode: "general" }), params);
+    const raw = await res.text();
+    await vi.waitFor(() => expect(domainMock.recordTurn).toHaveBeenCalledTimes(1));
+    expect(p.streamBodies).toHaveLength(1); // the general answer was really drafted and judged by hygiene
+    withheld({ raw, live: contentOf(raw), turn: turn() as unknown as Turn });
   });
 });
 
