@@ -28,6 +28,7 @@
 - [Free technician access](https://factorylm.com/free-technicians): the free offer and its terms
 - [Start free](https://factorylm.com/start): account setup in three steps
 - [Limitations & safety](https://factorylm.com/limitations): what MIRA does and doesn't do, and what has been tested
+- [PowerFlex 525 fault codes](https://factorylm.com/powerflex-525-fault-codes): 48 codes from Rockwell's fault table with name, fault type and the 520-UM001 manual page
 - [Request a demo](https://factorylm.com/demo): 30 minutes with the founder
 - [About](https://factorylm.com/about)
 - [Fault code library](https://factorylm.com/blog/fault-codes)
@@ -36,7 +37,7 @@
 
 ## Company
 
-- FactoryLM, Inc., a Delaware corporation. Founder & CEO: Mike Harper, working with plants onsite in Central Florida or remotely.
+- FactoryLM is run by founder Mike Harper as a sole proprietorship in Florida, working with plants onsite in Central Florida or remotely.
 - Contact: mike@factorylm.com. Security: security@factorylm.com. Legal: legal@factorylm.com.
 - LinkedIn: https://www.linkedin.com/company/factorylm
 

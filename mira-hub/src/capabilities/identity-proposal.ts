@@ -36,15 +36,16 @@ import {
 } from "@/capabilities/model-token";
 import { resolveModelFromObservationText } from "@/lib/manual-rag";
 import { inferEquipmentType } from "@/lib/equipment-type";
-import { manufacturerSearchNames } from "@/lib/manufacturerNormalize";
+import { manufacturerInGroup, manufacturerSearchNames } from "@/lib/manufacturerNormalize";
 
 export interface IdentityProposal {
   manufacturer: string;
   model: string;
 }
 
-/** The SSE frame the notebook chat emits next to the normal answer. */
-export type NotebookIdentityProposalFrame = { kind: "identity_proposal" } & IdentityProposal;
+/** The SSE frame the notebook chat emits next to the normal answer. `offeredNumber` (#6085) is
+ *  the one typed number the card offers beside an unticked box (`offeredOwnNumber`). */
+export type NotebookIdentityProposalFrame = { kind: "identity_proposal"; offeredNumber?: string } & IdentityProposal;
 
 /** A single letter + 2–4 digits: a fault code, never a model (mirrors extractFaultCodes). */
 const FAULT_CODE_RE = /^[A-Za-z]\d{2,4}$/;
@@ -172,6 +173,39 @@ function isVariantCode(t: string | undefined): t is string {
  * number is not given to that maker (cheap review r7 on #5387).
  */
 const RANGE_WORDS: ReadonlyMap<string, RegExp> = new Map([["TESYS", /schneider/i]]);
+
+/**
+ * Machine names that are shaped like a fault code (one letter + 2–4 digits,
+ * FAULT_CODE_RE), each with its own maker: "Siemens G120" is a SINAMICS drive,
+ * while "F004" is a fault (#4095 gap 2, staging probe 2026-11-25). Closed list,
+ * like SERIES_WORDS: FAULT_CODE_RE stays the rule everywhere else, so a typed
+ * fault code never proposes a machine. A listed name is read as a model ONLY
+ * directly after its own maker's name, exactly as written in capitals, and only
+ * on the reading that runs the second-machine checks. "Siemens SINAMICS G120"
+ * still gets no proposal: namesAnotherProductLine rejects every series name on
+ * that reading, and loosening it is a separate change.
+ */
+const FAULT_SHAPED_MODELS: ReadonlyMap<string, RegExp> = new Map([["G120", /siemens/i]]);
+
+/**
+ * Fault and alarm numbers a maker writes in a fixed format that FAULT_CODE_RE
+ * (2–4 digits) does not cover, each with its own maker: SINAMICS faults and
+ * alarms are F or A + exactly 5 digits (F30011, A07910 — the G120 List Manuals,
+ * #6036). Closed list, maker-scoped, like FAULT_SHAPED_MODELS.
+ */
+const MAKER_FAULT_CODES: ReadonlyArray<{ maker: RegExp; code: RegExp }> = [{ maker: /siemens/i, code: /^[FA]\d{5}$/i }];
+
+/** True when `token` is one of `manufacturer`'s own fault/alarm numbers. */
+function isMakerFaultCode(token: string, manufacturer: string): boolean {
+  return MAKER_FAULT_CODES.some((f) => f.maker.test(manufacturer) && f.code.test(token));
+}
+
+/** The listed fault-shaped model that is `tokens[0]`, when it belongs to `manufacturer`, or null. */
+function faultShapedModelAt(tokens: string[], manufacturer: string): string | null {
+  const t = tokens[0];
+  if (!t || !FAULT_SHAPED_MODELS.has(t)) return null;
+  return FAULT_SHAPED_MODELS.get(t)!.test(manufacturer) ? t : null;
+}
 const RANGE_MEMBER_RE = /^[A-Z]$/;
 
 /**
@@ -260,7 +294,11 @@ export function modelAfterManufacturer(message: string, manufacturer: string, ra
     // always bound to the manufacturer named before it (Codex #4120 F1).
     const parsed = resolveModelFromObservationText(tokens.join(" "));
     if (parsed.ambiguous) continue;
-    const span = withSeriesPrefix(parsed.model, tokens) ?? parsed.model ?? modelSpanAt(wide, rangeNames ? manufacturer : null);
+    const span =
+      withSeriesPrefix(parsed.model, tokens) ??
+      parsed.model ??
+      modelSpanAt(wide, rangeNames ? manufacturer : null) ??
+      (rangeNames ? faultShapedModelAt(wide, manufacturer) : null);
     if (span) return span;
   }
   return null;
@@ -398,6 +436,13 @@ function modelMentions(message: string, chosenModel: string): string[] {
       out.push(t);
       continue;
     }
+    // A listed fault-shaped machine name ("G120") is a machine mention too, in
+    // any case: "Siemens G120C or g120" names two drives. This scan can only
+    // REMOVE a proposal.
+    if (FAULT_SHAPED_MODELS.has(t.toUpperCase())) {
+      out.push(t);
+      continue;
+    }
     // A series name and its digitless variant ("MOVITRAC LTP-B") is a machine.
     // Case-insensitive, like every other mention here: this scan can only REMOVE
     // a proposal ("MOVITRAC LTE-B and movitrac ltp-b" — #4248 review F2).
@@ -466,6 +511,16 @@ function sameMachine(mention: string, model: string, chosen: string): boolean {
   if (!/^6AV/i.test(mention)) return false;
   const paired = resolveModelFromObservationText(`${model} ${mention}`);
   return !paired.ambiguous && paired.model !== null && norm(paired.model) === chosen;
+}
+
+/**
+ * #6104 r3 F6: a Siemens 6AV order number the panel parser pairs with `model` (TP700 and
+ * 6AV2124-0GC01-0AX0 describe one nameplate), by `sameMachine`'s own reading. The confirmed-number
+ * reader uses it so a ticked panel number is tied to the card's panel by the proposer's rule, not a
+ * second one. Pure.
+ */
+export function panelOrderNumberPairs(number: string, model: string): boolean {
+  return /^6AV/i.test(number) && sameMachine(number, model, canonicalModel(model));
 }
 
 /**
@@ -660,12 +715,17 @@ function readProposal(message: string, knownManufacturers: readonly string[], ne
   for (const mention of manufacturerMentions(message, knownManufacturers)) {
     const model = modelAfterManufacturer(message.slice(mention.index), mention.text, newRules);
     if (!model) continue;
+    // A maker's own fault code is never that maker's machine ("Siemens F30011
+    // fault" proposed F30011 — #4095 gap 3). Tightening only: on both readings.
+    if (isMakerFaultCode(model, mention.text)) continue;
     candidates.set(`${norm(mention.text)}|${canonicalModel(model)}`, { manufacturer: mention.text, model });
   }
   if (candidates.size !== 1) return null;
   const only = [...candidates.values()][0];
   const chosen = canonicalModel(only.model);
-  const mentions = modelMentions(message, only.model);
+  // ...nor a second machine next to the chosen one ("Siemens G120 fault
+  // F30011"). Dropped only on the reading that runs the second-machine checks.
+  const mentions = modelMentions(message, only.model).filter((m) => !(newRules && isMakerFaultCode(m, only.manufacturer)));
   if (mentions.every((m) => sameMachine(m, only.model, chosen))) return only;
   const family = newRules ? familyNamedWithItsCatalogNumber(only.manufacturer, mentions) : null;
   return family ? { manufacturer: only.manufacturer, model: family } : null;
@@ -720,6 +780,86 @@ export function namesOnlyThisMachine(message: string, part: string): boolean {
     return modelMentions(text, part).every((m) => norm(m) === norm(part) || sameMachine(m, part, chosen));
   } catch {
     return false;
+  }
+}
+
+/** A library model label that may stand alone as a typed machine name. */
+function isStandaloneLabel(label: string): boolean {
+  if (label.length < 3 || label.length > MAX_MODEL_CHARS) return false;
+  if (!HAS_DIGIT.test(label) || !HAS_LETTER.test(label) || LONG_DIGIT_RUN.test(label)) return false;
+  if (/:\/\/|^www\./i.test(label)) return false; // a URL stored as a model
+  const tokens = label.split(/\s+/);
+  // A fault-code-shaped label ("G120", "F004") is never matched on its own:
+  // a typed fault code must never propose a machine.
+  if (tokens.some((t) => FAULT_CODE_RE.test(t))) return false;
+  if (tokens.length === 1) return isModelToken(label);
+  // A multi-word label must itself read as a machine name, because it is
+  // matched in any case: a real model token ("SMC-3 Soft Starter") or a family
+  // word with its number ("PowerFlex 525", "CENTERLINE 2100"). Never a rating,
+  // size or series the library happens to store as a model ("5 Ton",
+  // "3/4 TON", "Series 602", "drives g vg 4 manual" — staging, 2026-11-25).
+  if (tokens.some((t) => UNIT_WORD_RE.test(t) || /^tons?$/i.test(t))) return false;
+  if (tokens.some((t) => isModelToken(t))) return true;
+  const [first, second] = tokens;
+  const familyWord = CAMEL_FAMILY_RE.test(first) || (ALLCAPS_CODE_RE.test(first) && !GENERIC_TECH_WORDS.has(first));
+  return familyWord && isFamilyNumber(second);
+}
+
+/**
+ * #4095 gap 1 (AI-panel battery, 2026-11-25): a blank chat that names a model
+ * the shared library holds, but no maker — "What does PowerFlex 525 fault F004
+ * mean?" — gets the same proposal card as one that names both. The maker comes
+ * from the LIBRARY, never from the text, and only when the typed label is filed
+ * under exactly one vendor group. Still propose-only: nothing binds, retrieval
+ * on this turn is unchanged.
+ *
+ * Returns null (the corpus reader's rules stay in charge) whenever the message
+ * names any library maker, names two different library models, names another
+ * machine beside this one, or is ambiguous to the model parser. Pure; never throws.
+ */
+export function proposeFromLibraryModel(
+  message: string,
+  labels: readonly { manufacturer: string; model: string; rows: number }[],
+  knownManufacturers: readonly string[],
+): IdentityProposal | null {
+  try {
+    const text = withoutLabelValues(message);
+    if (manufacturerMentions(text, knownManufacturers).length > 0) return null;
+    if (resolveModelFromObservationText(text).ambiguous) return null;
+    const hits: { label: string; index: number; end: number }[] = [];
+    for (const label of new Set(labels.map((l) => l.model))) {
+      if (!isStandaloneLabel(label)) continue;
+      const pattern = label.split(/\s+/).map(escapeRegExp).join("\\s*");
+      for (const m of text.matchAll(new RegExp(`(?<![A-Za-z0-9])${pattern}(?![A-Za-z0-9])`, "ig"))) {
+        const index = m.index ?? 0;
+        const end = index + m[0].length;
+        const clash = hits.findIndex((h) => index < h.end && h.index < end);
+        if (clash === -1) hits.push({ label, index, end });
+        else if (end - index > hits[clash].end - hits[clash].index) hits[clash] = { label, index, end };
+      }
+    }
+    if (hits.length === 0) return null;
+    const key = canonicalModel(hits[0].label);
+    if (hits.some((h) => canonicalModel(h.label) !== key)) return null;
+    const filed = labels.filter((l) => canonicalModel(l.model) === key);
+    const sameGroup = (a: string, b: string) => manufacturerInGroup(a, b) || manufacturerInGroup(b, a);
+    if (!filed.every((l) => sameGroup(l.manufacturer, filed[0].manufacturer))) return null;
+    const model = hits.reduce((a, b) => (b.end - b.index > a.end - a.index ? b : a)).label;
+    if (!namesOnlyThisMachine(text, model)) return null;
+    // The same second-machine rules as proposeIdentityFromText: a product line
+    // or a joining word ("PowerFlex 525 vs Yaskawa V1000", "… and a GuardLogix").
+    // Read on the text WITHOUT the matched label, so the label's own family
+    // word ("PowerFlex") is not counted as another product line.
+    let rest = text;
+    for (const h of [...hits].sort((a, b) => b.index - a.index)) {
+      rest = rest.slice(0, h.index) + " ".repeat(h.end - h.index) + rest.slice(h.end);
+    }
+    if (namesAnotherProductLine(rest, model) || joinsTwoThings(rest)) return null;
+    const manufacturer = filed.reduce((a, b) => (b.rows > a.rows ? b : a)).manufacturer;
+    return { manufacturer, model };
+  } catch (err) {
+    console.error("[identity-proposal] library-model proposal failed (no proposal):", err instanceof Error ? err.message : err);
+    return null;
   }
 }
 

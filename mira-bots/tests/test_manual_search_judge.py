@@ -2076,6 +2076,41 @@ async def test_an_underscored_exact_part_number_is_offered(wired, monkeypatch, e
     assert r is not None and r["url"] == url and r["validated"] is False
 
 
+# A page main keeps at a low score that names neither the make nor the part number:
+# main ranks it, and the make screen refuses to offer it.
+_UNRELATED_PAGE = ("https://www.example-drives.com/p/cpu-1214c", "CPU 1214C compact manual")
+
+
+@pytest.mark.parametrize("beside", [[], [_UNRELATED_PAGE]], ids=["alone", "beside_a_ranked_page"])
+@pytest.mark.parametrize("enabled", ["1", "0"])
+async def test_an_offered_set_aside_page_is_on_the_trail_unread_and_selected(
+    wired, monkeypatch, enabled, beside
+):
+    # #5896 (#5890 Codex F7): main drops this page at score 0, so it is set aside and
+    # offered only at main's ending. The trail lists it once, as the offer: unread,
+    # selected, with the query pass that found it. It never joins main's pools. Beside
+    # a page main ranks, the judge's ranking is the trail's list, so it joins that too.
+    url, title = _UNDERSCORED[0]
+    assert search_mod._score(url, title, "Siemens", _SIMATIC) == 0  # set aside, not a candidate
+    for u, t in beside:
+        assert search_mod._score(u, t, "Siemens", _SIMATIC) > 0
+        assert not judge.relevant({"url": u, "title": t}, "Siemens", _SIMATIC)
+    hits = [*beside, (url, title)]
+    monkeypatch.setenv("MANUAL_JUDGE_ENABLED", enabled)
+    _serve(monkeypatch, hits)
+    with search_mod.acquisition_trail() as trail:
+        r = await search_mod.search_manual("Siemens", _SIMATIC, exact_part_number=True)
+        record = trail.to_dict(r and r["url"])
+    assert r is not None and r["url"] == url and r["validated"] is False, r
+    assert (trail.ranked is not None) is bool(enabled == "1" and beside), trail.ranked
+    first = trail.queries[0]["pass"].split()[0]  # every query returns the page
+    rows = [c for c in record["candidates"] if c["url"] == url]
+    assert len(rows) == 1, record["candidates"]
+    assert (rows[0]["read"], rows[0]["selected"], rows[0]["pass"]) == ("unread", True, first)
+    assert rows[0]["queue_pos"] is None and not trail.judge.get("queue"), trail.judge
+    assert record["candidate_count"] == len(hits), record
+
+
 @pytest.mark.parametrize("url,title", _UNDERSCORED, ids=["no_manual_word", "manual_word"])
 @pytest.mark.parametrize("enabled", ["1", "0"])
 async def test_control_the_same_page_on_a_model_lookup_is_not_offered(
@@ -2252,6 +2287,33 @@ async def test_the_typed_pass_retry_reads_an_exact_pdf_in_another_spelling(wired
     assert any("filetype:pdf" in q and "site:" not in q for q in sent), sent  # the retry ran
     assert set(router.read) == {_BROCHURE_PDF, _OTHER_PDF, _EXACT_PDF}, router.read
     assert r is not None and r["url"] == _EXACT_PDF and r["validated"] is True, r
+    # The retry's queue holds only the price list, so the exact PDF is read at main's
+    # ending, and that match lists both rounds' rejections, once each (#5898).
+    assert router.read[-1] == _EXACT_PDF, router.read
+    assert [x["url"] for x in r["judged_rejected"]] == [_BROCHURE_PDF, _OTHER_PDF], r
+
+
+async def test_an_extra_round_match_lists_a_retry_pdf_it_rejected_once(wired, monkeypatch):
+    # #5898: the retry leaves two exact-part PDFs unread, and main's ending reads both,
+    # rejecting one and matching the other. The rejected one is both a retry PDF and an
+    # extra-round read, and the match lists it once.
+    second = (f"{_FILES}/6es7214_1ag40_0xb0-manual.pdf", "6ES7214_1AG40_0XB0 manual")
+    router = _pdfs_to_read(monkeypatch, _EXACT_PDF, _BROCHURE_PDF, _OTHER_PDF, second[0])
+    sent = _serve_by_pass(
+        monkeypatch,
+        site=[(_BROCHURE_PDF, "Siemens SIMATIC S7-1200 brochure")],
+        typed=[
+            (_OTHER_PDF, "Siemens S7-1200 price list"),
+            (_EXACT_PDF, "6ES7214_1AG40_0XB0"),
+            second,
+        ],
+    )
+    r = await search_mod.search_manual("Siemens", _SIMATIC, exact_part_number=True)
+    assert _retry_ran(sent), sent
+    assert router.read[:2] == [_BROCHURE_PDF, _OTHER_PDF], router.read
+    assert sorted(router.read[2:]) == sorted([_EXACT_PDF, second[0]]), router.read
+    assert r is not None and r["url"] == _EXACT_PDF and r["validated"] is True, r
+    assert [x["url"] for x in r["judged_rejected"]] == [_BROCHURE_PDF, _OTHER_PDF, second[0]], r
 
 
 # #5890 F5 and round 2: `_collect` keeps exactly main's candidates, at main's scores. A
@@ -2468,6 +2530,22 @@ async def test_where_mains_own_page_is_refused_an_extra_page_is_offered(wired, m
     _serve(monkeypatch, [stranger, page])
     r = await search_mod.search_manual("GE", "M100")
     assert r is not None and r["url"] == page[0] and r["validated"] is False, r
+
+
+async def test_control_an_extra_page_from_mains_pool_is_on_the_trail_once(wired, monkeypatch):
+    # #5896 control: this extra page is main's own candidate, already on the trail, so
+    # offering it adds no second row. Only a set-aside page, on no list, joins it.
+    stranger = ("https://www.example-drives.com/p/m100", "Siemens M100 drive")
+    page = ("https://www.example-motors.com/library/ge-motors", "GE motors installation manual")
+    _serve(monkeypatch, [stranger, page])
+    with search_mod.acquisition_trail() as trail:
+        r = await search_mod.search_manual("GE", "M100")
+        record = trail.to_dict(r and r["url"])
+    assert r is not None and r["url"] == page[0], r
+    assert search_mod.trail_url(page[0]) == page[0]  # the row's URL is the page's
+    rows = [c for c in record["candidates"] if c["url"] == page[0]]
+    assert [x["selected"] for x in rows] == [True], record["candidates"]
+    assert record["candidate_count"] == 2, record
 
 
 async def test_a_joined_make_pdf_is_read_beside_the_judges_own(wired, monkeypatch):
@@ -4317,7 +4395,7 @@ def _fragment_preconditions(plain_title: str):
     assert judge.relevant(frag, "Siemens", _SIMATIC)
     assert not judge.relevant(plain, "Siemens", _SIMATIC)
     assert search_mod._names_part_number(plain, _SIMATIC)
-    assert search_mod._document_key(frag["url"]) == search_mod._document_key(plain["url"])
+    assert frag["url"].split("#", 1)[0] == plain["url"].split("#", 1)[0]
 
 
 async def test_a_fragment_form_of_a_rejected_pdf_is_not_read_again_before_mains_offer(
@@ -4402,6 +4480,47 @@ async def test_the_trail_gives_a_pdf_over_the_extra_cap_that_rounds_reason(wired
     assert rows[read_one]["queue_pos"] == 1 and rows[read_one]["read"] == "judged", rows[read_one]
     assert rows[left]["queue_pos"] is None, rows[left]
     assert rows[left]["not_queued"] == "over_max_total", rows[left]
+
+
+_EXACT_MANUAL = (f"{_FILES}/6es7214_1ag40_0xb0-manual.pdf", "6ES7214_1AG40_0XB0 manual")
+_EXACT_GUIDE = (f"{_FILES}/6es7214_1ag40_0xb0-guide.pdf", "6ES7214_1AG40_0XB0 guide")
+
+
+@pytest.mark.parametrize("ending", ["before_the_offer", "at_the_miss_ending"])
+async def test_the_trail_keeps_an_extra_rounds_upgrade_batch_limit(wired, monkeypatch, ending):
+    # #5903 (#5899 Codex F5): one PDF per batch. Main reads only the brochure; the
+    # extra round reads three exact-part PDFs. The first is a plain match, which earns
+    # one more batch, so the third is left unread for the batch limit. The trail gives
+    # it that reason, as main's round and the retry do; it does not list it as queued
+    # and unread with no reason.
+    for u, t in (_EXACT_MANUAL, _EXACT_GUIDE):
+        assert not judge.relevant({"url": u, "title": t}, "Siemens", _SIMATIC)
+        assert search_mod._names_part_number({"url": u, "title": t}, _SIMATIC)
+    _offer_preconditions()
+    monkeypatch.setattr(judge, "MAX_CANDIDATES", 1)
+    _readable(monkeypatch, _BROCHURE_PDF, _EXACT_PDF, _EXACT_MANUAL[0], _EXACT_GUIDE[0])
+    router = _Verdicts((), plain={_EXACT_MANUAL[0]})
+    monkeypatch.setattr(judge, "_router", router)
+    real, rounds = judge.judge_candidates, []
+
+    async def main_reads_one(make, model, candidates, **kw):
+        rounds.append(kw.get("max_total"))
+        if len(rounds) == 1:
+            kw["max_total"] = 1  # main's round: the brochure only
+        return await real(make, model, candidates, **kw)
+
+    monkeypatch.setattr(judge, "judge_candidates", main_reads_one)
+    page = [_SIEMENS_PAGE] if ending == "before_the_offer" else []
+    _serve(monkeypatch, page + [_SIEMENS_BROCHURE, _SIEMENS_EXACT, _EXACT_MANUAL, _EXACT_GUIDE])
+    with search_mod.acquisition_trail() as trail:
+        r = await search_mod.search_manual("Siemens", _SIMATIC, exact_part_number=True)
+    # Preconditions: main's round, then one extra round, read in this order.
+    assert len(rounds) == 2, rounds
+    assert router.read == [_BROCHURE_PDF, _EXACT_MANUAL[0], _EXACT_PDF], router.read
+    assert r is not None and r["url"] == _EXACT_MANUAL[0] and r["validated"] is True, r
+    row = {x["url"]: x for x in trail.to_dict(r["url"])["candidates"]}[_EXACT_GUIDE[0]]
+    assert row["read"] == "unread", row
+    assert row["not_queued"] == "upgrade_batch_limit", row
 
 
 async def test_an_exact_part_pdf_main_could_not_fetch_is_not_fetched_again_before_its_offer(
@@ -4943,14 +5062,21 @@ async def test_a_retry_miss_keeps_a_support_page_round_one_found(wired, monkeypa
 
 
 @pytest.mark.parametrize(
+    ("round_one", "handoff"),
+    [([], (None, -1)), ([_R1_OEM_SUPPORT_PAGE], (_R1_OEM_SUPPORT_PAGE[0], 120))],
+    ids=["no_round_one_page", "round_one_page"],
+)
+@pytest.mark.parametrize(
     "pdfs", [frozenset(), frozenset({_AD_CATALOG_PAGE[0]})], ids=["unread_offer", "probe_offer"]
 )
 async def test_a_caller_cancel_during_the_offer_retry_keeps_round_ones_handoff(
-    wired, monkeypatch, pdfs
+    wired, monkeypatch, pdfs, round_one, handoff
 ):
     # The caller cancels while the retry's PDF read hangs, after the retry's queries
     # recorded a third-party support page. The trail the endpoint exports must still
-    # carry round one's handoff (none here), as a miss does.
+    # carry round one's handoff, as a miss does: none, or the official support page
+    # round one's site query found, at its score (#5912). Restoring "none" alone would
+    # pass the first case and clear the page the Hub prefers in the second.
     real_fetch = judge.fetch_pdf_bytes
     hung: list[str] = []
 
@@ -4963,7 +5089,7 @@ async def test_a_caller_cancel_during_the_offer_retry_keeps_round_ones_handoff(
     monkeypatch.setattr(judge, "fetch_pdf_bytes", hang_on_the_manual)
     router, sent = _stall(
         monkeypatch,
-        q1_hits=_AD_READ + [_AD_CATALOG_PAGE],
+        q1_hits=_AD_READ + [_AD_CATALOG_PAGE] + round_one,
         q2_hits=[_RETRY_SUPPORT_PAGE, _GS10_MANUAL_HIT],
         pdfs=pdfs,
     )
@@ -4976,4 +5102,607 @@ async def test_a_caller_cancel_during_the_offer_retry_keeps_round_ones_handoff(
         page = (trail.search_page_url, trail.search_page_score)
     # Preconditions: the retry ran its queries and was cancelled inside its read.
     assert _typed(sent) and hung == [_GS10_MANUAL], (sent, hung)
-    assert page == (None, -1), page
+    assert page == handoff, page
+
+
+# #5900, #5902, #5897: two URLs that differ only by a fragment, under the same title,
+# are one document. The server never sees a fragment, so the judge reads the same text
+# under the same title. In one round the forms are read side by side, as main reads
+# them, and a match on any form makes the document the manual (#5902). After a
+# rejection the document is not read again in a later round (#5900), and where the
+# search would offer a form of it unread, it returns that rejection instead (#5897).
+# Every probe, read and query is main's, but for the re-reads #5900 skips. A different
+# title or query string is another input, so those forms stay separate.
+def _same_document(a, b) -> bool:
+    return a[0].split("#", 1)[0] == b[0].split("#", 1)[0] and a[1] == b[1]
+
+
+_S7_FORMS = (
+    (_SIMATIC_MANUAL + "#p1", _SIEMENS_MANUAL[1]),
+    (_SIMATIC_MANUAL + "#p2", _SIEMENS_MANUAL[1]),
+)
+_S7_EASY_BOOK = (
+    f"{_FILES}/s7-1200-6ES7214-1AG40-0XB0-easy-book.pdf",
+    "S7-1200 6ES7214-1AG40-0XB0 easy book",
+)
+
+
+def _s7_forms_ahead_of_the_easy_book():
+    score = search_mod._score
+    (p1, title), (p2, _) = _S7_FORMS
+    for u, t in (*_S7_FORMS, _S7_EASY_BOOK):
+        assert judge.relevant({"url": u, "title": t}, "Siemens", _SIMATIC)
+    assert score(p1, title, "Siemens", _SIMATIC) == score(p2, title, "Siemens", _SIMATIC)
+    assert score(*_S7_EASY_BOOK, "Siemens", _SIMATIC) < score(p1, title, "Siemens", _SIMATIC)
+    assert _same_document(*_S7_FORMS)
+
+
+async def test_a_split_verdict_returns_the_form_the_judge_matched(wired, monkeypatch):
+    # #5902: the two forms are read side by side, as on main, and the judge can disagree
+    # with itself, since the prompt carries the URL with its fragment. The document is
+    # then the manual, as main returns it, and the result never also lists it among the
+    # rejections. The trail keeps both verdicts as the judge gave them.
+    _s7_forms_ahead_of_the_easy_book()
+    _readable(monkeypatch, _S7_FORMS[0][0], _S7_FORMS[1][0], _S7_EASY_BOOK[0])
+    router = _Verdicts({_S7_FORMS[1][0]})
+    monkeypatch.setattr(judge, "_router", router)
+    _serve(monkeypatch, [*_S7_FORMS, _S7_EASY_BOOK])
+    with search_mod.acquisition_trail() as trail:
+        r = await search_mod.search_manual("Siemens", _SIMATIC)
+    everything = sorted([_S7_FORMS[0][0], _S7_FORMS[1][0], _S7_EASY_BOOK[0]])
+    assert sorted(router.read) == everything, router.read
+    assert r is not None and r["url"] == _S7_FORMS[1][0] and r["validated"] is True, r
+    assert r["reason"] == judge.REASON_JUDGED_MATCH, r
+    assert [x["url"] for x in r["judged_rejected"]] == [_S7_EASY_BOOK[0]], r["judged_rejected"]
+    # Precondition, and the trail: the judge read the first form and rejected it.
+    first = next(c for c in trail.ranked if c["url"] == _S7_FORMS[0][0])
+    assert judge.is_rejected(first), first
+    rows = [x for x in trail.to_dict(r["url"])["candidates"] if x["url"] == _SIMATIC_MANUAL]
+    assert sorted(x["read"] for x in rows) == ["judged", "judged"], rows
+
+
+@pytest.mark.parametrize("deadline", [None, 60], ids=["no-deadline", "deadline"])
+async def test_the_forms_of_one_pdf_in_a_batch_are_read_side_by_side(wired, monkeypatch, deadline):
+    # #5913 fresh review F1: read one after another, a document's forms made a batch last
+    # as long as all their reads together, so a deadline or the upgrade time box cut a
+    # later manual off. Every read in a batch is under way before any finishes, as on
+    # main, with a caller's deadline or without one. No read gives a verdict here, so a
+    # one-after-another reader would still read every form, only later.
+    a1, a2, b = (f"{_FILES}/a.pdf#p1", 60), (f"{_FILES}/a.pdf#p2", 59), (f"{_FILES}/b.pdf", 50)
+    cands = _round(a1, a2, b)
+    assert len(cands) <= judge.MAX_CANDIDATES
+    started: list[str] = []
+    all_started: list[bool] = []
+
+    async def fetch(url, *args, **kwargs):
+        started.append(url)
+        for _ in range(50):  # up to half a second for every read of the batch to start
+            if len(started) == len(cands):
+                break
+            await asyncio.sleep(0.01)
+        all_started.append(len(started) == len(cands))
+        return None
+
+    monkeypatch.setattr(judge, "fetch_pdf_bytes", fetch)
+    monkeypatch.setattr(judge, "_router", _Verdicts(()))
+    trace: dict = {}
+    at = None if deadline is None else _deadline(deadline)
+    await judge.judge_candidates("Acme", "X100", cands, deadline_at=at, trace=trace)
+    assert sorted(started) == sorted(c["url"] for c in cands), started
+    assert all_started == [True] * len(cands), started
+    assert trace["stop"] == "queue_exhausted", trace
+
+
+def _log_probes(monkeypatch) -> list[str]:
+    """Record each HEAD probe the search sends, in order, through the probe already set."""
+    probed: list[str] = []
+    real = search_mod.validate_pdf
+
+    async def probe(url):
+        probed.append(url)
+        return await real(url)
+
+    monkeypatch.setattr(search_mod, "validate_pdf", probe)
+    return probed
+
+
+# Two forms of a Siemens manual whose title names the make, so either may be offered
+# unread after a failed probe, and a brochure the judge also rejects.
+_SIEMENS_FORMS = (
+    (f"{_FILES}/siemens-s7-1200-system-manual.pdf#p1", "Siemens S7-1200 system manual"),
+    (f"{_FILES}/siemens-s7-1200-system-manual.pdf#p2", "Siemens S7-1200 system manual"),
+)
+
+
+@pytest.mark.parametrize("same_title", [True, False], ids=["same-title", "control-another-title"])
+@pytest.mark.parametrize("probe_ok", [True, False], ids=["probe-ok", "probe-fails"])
+async def test_an_unread_form_of_a_pdf_round_one_rejected_is_offered_as_that_rejection(
+    wired, monkeypatch, probe_ok, same_title
+):
+    # #5897: round one rejects the first form, and the second form's fetch fails. Main
+    # probes the second form and offers it unread, after the probe (probe-ok) or as the
+    # top scorer when the probe fails. The search now returns the rejection instead,
+    # at the same point and after the same probe. Control: under another title the
+    # second form is another document, and is offered unread as on main.
+    first, second = _SIEMENS_FORMS
+    if not same_title:
+        second = (second[0], "Siemens S7-1200 system manual, part 2")
+    assert _same_document(first, second) is same_title
+    for u, t in (first, second):
+        c = {"url": u, "title": t}
+        assert judge.relevant(c, "Siemens", _SIMATIC)
+        assert search_mod._may_offer_unread(c, "Siemens")
+    _readable(monkeypatch, first[0], second[0], _BROCHURE_PDF)
+    fetched = _fetch_fails(monkeypatch, second[0])
+    monkeypatch.setattr(judge, "_router", _Verdicts(()))
+    pdfs = frozenset({second[0]} if probe_ok else ())
+    _serve(monkeypatch, [first, second, _SIEMENS_BROCHURE], pdfs=pdfs)
+    probed = _log_probes(monkeypatch)
+    r = await search_mod.search_manual("Siemens", _SIMATIC)
+    # Preconditions: the second form was fetched and failed, and probed as on main.
+    assert second[0] in fetched, fetched
+    assert probed == [second[0]], probed
+    assert r is not None and r["validated"] is False, r
+    if same_title:
+        assert r["url"] == first[0] and r["reason"] == judge.REASON_JUDGED_REJECTED, r
+        listed = [x["url"] for x in r["judged_rejected"]]
+        assert first[0] in listed and _BROCHURE_PDF in listed, listed
+    else:
+        assert r["url"] == second[0] and r["reason"] == judge.REASON_JUDGE_UNAVAILABLE, r
+
+
+@pytest.mark.parametrize("same_title", [True, False], ids=["same-title", "control-another-title"])
+@pytest.mark.parametrize("probe_ok", [True, False], ids=["probe-ok", "probe-fails"])
+async def test_an_unread_form_of_a_pdf_the_exact_part_read_rejected_is_its_rejection(
+    wired, monkeypatch, probe_ok, same_title
+):
+    # #5913 Codex round 1 F1: the "#siemens" form names the make, so round one reads it,
+    # and its fetch fails. The plain form names only the whole part number, so the read
+    # before main's offer reads it, and the judge rejects it. Main then offered the
+    # "#siemens" form unread, after its probe or as the top scorer, with no rejection
+    # listed. Control: under another title the plain form is another document.
+    plain = _SIEMENS_EXACT if same_title else (_EXACT_PDF, "6ES7214_1AG40_0XB0 data sheet")
+    _fragment_preconditions(plain[1])
+    assert _same_document(_SIEMENS_EXACT_FRAG, plain) is same_title
+    _readable(monkeypatch, _SIEMENS_EXACT_FRAG[0], _EXACT_PDF)
+    fetched = _fetch_fails(monkeypatch, _SIEMENS_EXACT_FRAG[0])
+    router = _Verdicts(())
+    monkeypatch.setattr(judge, "_router", router)
+    pdfs = frozenset({_SIEMENS_EXACT_FRAG[0]} if probe_ok else ())
+    _serve(monkeypatch, [_SIEMENS_EXACT_FRAG, plain], pdfs=pdfs)
+    probed = _log_probes(monkeypatch)
+    r = await search_mod.search_manual("Siemens", _SIMATIC, exact_part_number=True)
+    # Preconditions: round one's read of the fragment form failed, the read before the
+    # offer read the plain form, and the probe is main's.
+    assert fetched[0] == _SIEMENS_EXACT_FRAG[0], fetched
+    assert router.read == [_EXACT_PDF], router.read
+    assert probed == [_SIEMENS_EXACT_FRAG[0]], probed
+    assert r is not None and r["validated"] is False, r
+    if same_title:
+        assert r["url"] == _EXACT_PDF and r["reason"] == judge.REASON_JUDGED_REJECTED, r
+        assert [x["url"] for x in r["judged_rejected"]] == [_EXACT_PDF], r["judged_rejected"]
+    else:
+        assert r["url"] == _SIEMENS_EXACT_FRAG[0], r
+        assert r["reason"] == judge.REASON_JUDGE_UNAVAILABLE, r
+
+
+# #5913 Codex round 1 F2: a data sheet's two forms, one rejected and one fetched with no
+# text, an unrelated Siemens PDF whose fetch fails, and the manual, an exact-part extra.
+_DS_URL = f"{_FILES}/6ES7214-1AG40-0XB0-data-sheet.pdf"
+_DS_FORMS = (
+    (_DS_URL + "#a", "Siemens 6ES7214-1AG40-0XB0 data sheet"),
+    (_DS_URL + "#b", "Siemens 6ES7214-1AG40-0XB0 data sheet"),
+)
+_S7_OTHER_PDF = (f"{_FILES}/siemens-s7-1200-other.pdf", "Siemens S7-1200 other")
+_PART_MANUAL = ("https://www.example-parts.com/library/6ES7214_1AG40_0XB0.pdf", "User guide")
+
+
+async def test_the_probes_before_an_offer_are_mains(wired, monkeypatch):
+    # Main's first unread candidate is the data sheet's second form. Its fetch already
+    # proved it a PDF, so it needs no probe, and the exact-part read runs at once and
+    # validates the manual. Taking that form out of the candidates sent a probe of the
+    # unrelated PDF first, and under a deadline that probe used the time the manual's
+    # read needed (Codex reproduced it with 10.01 seconds left and an 8-second probe).
+    score = search_mod._score
+    a, b = _DS_FORMS
+    assert _same_document(a, b)
+    for u, t in (a, b, _S7_OTHER_PDF):
+        assert judge.relevant({"url": u, "title": t}, "Siemens", _SIMATIC)
+    assert score(*b, "Siemens", _SIMATIC) > score(*_S7_OTHER_PDF, "Siemens", _SIMATIC)
+    manual = {"url": _PART_MANUAL[0], "title": _PART_MANUAL[1]}
+    assert not judge.relevant(manual, "Siemens", _SIMATIC)
+    assert search_mod._names_part_number(manual, _SIMATIC)
+    monkeypatch.setitem(TEXT, a[0], f"first pages of {a[0]}")
+    monkeypatch.setitem(TEXT, b[0], "")  # fetched, but no text to judge
+    _readable(monkeypatch, _PART_MANUAL[0])
+    router = _Verdicts({_PART_MANUAL[0]})
+    monkeypatch.setattr(judge, "_router", router)
+    _serve(monkeypatch, [a, b, _S7_OTHER_PDF, _PART_MANUAL])
+    probed = _log_probes(monkeypatch)
+    with search_mod.acquisition_trail() as trail:
+        r = await search_mod.search_manual("Siemens", _SIMATIC, exact_part_number=True)
+    second = next(c for c in trail.ranked if c["url"] == b[0])
+    assert second["validated"] is True and second["judge"]["status"] == "no_text", second
+    assert probed == [], probed
+    assert router.read == [a[0], _PART_MANUAL[0]], router.read
+    assert r is not None and r["url"] == _PART_MANUAL[0] and r["validated"] is True, r
+    assert [x["url"] for x in r["judged_rejected"]] == [a[0]], r["judged_rejected"]
+
+
+def _first_read_of(monkeypatch, url, stage):
+    """The first read of `url` ends without a verdict at `stage`; later reads succeed.
+    Returns the URLs fetched, in order."""
+    fetched: list[str] = []
+    real_fetch, real_extract, real_judge = (
+        judge.fetch_pdf_bytes,
+        judge.extract_text,
+        judge.judge_text,
+    )
+    failed: list[str] = []
+
+    async def judge_text(make, model, cand, text):
+        if cand["url"] == url and stage == "judge" and not failed:
+            failed.append(url)
+            return None
+        return await real_judge(make, model, cand, text)
+
+    async def fetch(u, max_bytes=judge.MAX_BYTES):
+        fetched.append(u)
+        if u == url and stage == "fetch" and not failed:
+            failed.append(u)
+            return None
+        return await real_fetch(u, max_bytes)
+
+    async def extract(data, max_pages=8, max_chars=7000):
+        if data[9:].decode() == url and stage == "text" and not failed:
+            failed.append(url)
+            return ""
+        return await real_extract(data, max_pages, max_chars)
+
+    monkeypatch.setattr(judge, "fetch_pdf_bytes", fetch)
+    monkeypatch.setattr(judge, "extract_text", extract)
+    monkeypatch.setattr(judge, "judge_text", judge_text)
+    return fetched
+
+
+@pytest.mark.parametrize(
+    ("stage", "status"),
+    [("fetch", "unfetched"), ("text", "no_text"), ("judge", "unavailable")],
+)
+async def test_a_form_whose_read_gave_no_verdict_is_read_under_its_other_form(
+    wired, monkeypatch, stage, status
+):
+    # #5913 review round 1: a read that ends with no verdict covers nothing (#5870), so
+    # the document's other form is read next, as main read both. Before this, the
+    # other form was left out unread and the search offered the unread first form.
+    _s7_forms_ahead_of_the_easy_book()
+    _readable(monkeypatch, _S7_FORMS[0][0], _S7_FORMS[1][0], _S7_EASY_BOOK[0])
+    fetched = _first_read_of(monkeypatch, _S7_FORMS[0][0], stage)
+    router = _Verdicts({_S7_FORMS[0][0], _S7_FORMS[1][0]})
+    monkeypatch.setattr(judge, "_router", router)
+    _serve(monkeypatch, [*_S7_FORMS])
+    with search_mod.acquisition_trail() as trail:
+        r = await search_mod.search_manual("Siemens", _SIMATIC)
+    assert fetched == [_S7_FORMS[0][0], _S7_FORMS[1][0]], fetched
+    assert router.read == [_S7_FORMS[1][0]], router.read
+    assert r is not None and r["url"] == _S7_FORMS[1][0] and r["validated"] is True, r
+    assert r["reason"] == judge.REASON_JUDGED_MATCH, r
+    # The trail queues the other form, with no reason left from the collapse.
+    assert trail.judge["queue"] == [_S7_FORMS[0][0], _S7_FORMS[1][0]], trail.judge
+    assert _S7_FORMS[1][0] not in trail.judge["not_queued"], trail.judge
+    # Trail rows drop the fragment: the first form's row shows its read without a
+    # verdict, the other form's row the verdict, each at its own queue position.
+    rows = [x for x in trail.to_dict(r["url"])["candidates"] if x["url"] == _SIMATIC_MANUAL]
+    got = sorted((x["queue_pos"], x["read"], x["not_queued"]) for x in rows)
+    assert got == [(0, status, None), (1, "judged", None)], rows
+
+
+async def test_a_failed_form_keeps_the_read_main_gave_its_other_form(wired, monkeypatch):
+    # #5913 review round 2: the cap counts every form, as main's does. With room for two
+    # reads, main reads both forms and validates the second when the first fails. The
+    # distinct manual is past the cap, on main and here.
+    _s7_forms_ahead_of_the_easy_book()
+    monkeypatch.setattr(judge, "MAX_TOTAL", 2)
+    _readable(monkeypatch, _S7_FORMS[0][0], _S7_FORMS[1][0], _S7_EASY_BOOK[0])
+    fetched = _first_read_of(monkeypatch, _S7_FORMS[0][0], "fetch")
+    router = _Verdicts({_S7_FORMS[0][0], _S7_FORMS[1][0]})
+    monkeypatch.setattr(judge, "_router", router)
+    _serve(monkeypatch, [*_S7_FORMS, _S7_EASY_BOOK])
+    with search_mod.acquisition_trail() as trail:
+        r = await search_mod.search_manual("Siemens", _SIMATIC)
+    assert fetched == [_S7_FORMS[0][0], _S7_FORMS[1][0]], fetched
+    assert r is not None and r["url"] == _S7_FORMS[1][0] and r["validated"] is True, r
+    assert trail.judge["not_queued"][_S7_EASY_BOOK[0]] == "over_max_total", trail.judge
+
+
+def _round(*urls_scores):
+    """Direct-PDF candidates for one judge round, in the given rank order."""
+    return [
+        {
+            "url": u,
+            "title": u.rsplit("/", 1)[-1].split("#", 1)[0],
+            "host": "www.example-files.com",
+            "score": s,
+            "doc_type": "installation_manual",
+            "is_direct_pdf": True,
+        }
+        for u, s in urls_scores
+    ]
+
+
+async def test_a_failed_form_is_read_when_distinct_documents_fill_the_cap(wired, monkeypatch):
+    # #5913 review round 2, at the default cap: six distinct documents, then two forms
+    # of one manual, then a seventh document. Main reads the six and both forms, and
+    # validates the second form when the first is not fetched.
+    docs = [(f"{_FILES}/doc{i}.pdf", 60 - i) for i in range(6)]
+    p1, p2 = f"{_FILES}/drive-manual.pdf#p1", f"{_FILES}/drive-manual.pdf#p2"
+    last = (f"{_FILES}/doc6.pdf", 30)
+    cands = _round(*docs, (p1, 40), (p2, 39), last)
+    assert judge.MAX_TOTAL == len(docs) + 2
+    _readable(monkeypatch, *(c["url"] for c in cands))
+    fetched = _first_read_of(monkeypatch, p1, "fetch")
+    monkeypatch.setattr(judge, "_router", _Verdicts({p2}))
+    trace: dict = {}
+    out = await judge.judge_candidates("Acme", "X100", cands, trace=trace)
+    assert sorted(fetched) == sorted([u for u, _ in docs] + [p1, p2]), fetched
+    assert judge.is_match(out[0]) and out[0]["url"] == p2, out[0]
+    assert trace["not_queued"] == {last[0]: "over_max_total"}, trace
+
+
+async def test_a_failed_form_is_read_before_the_next_document(wired, monkeypatch):
+    # One read per batch: the other form is read next, where main read it, so the
+    # round returns the manual main's round returns.
+    a1, a2, b = (f"{_FILES}/a.pdf#p1", 60), (f"{_FILES}/a.pdf#p2", 59), (f"{_FILES}/b.pdf", 50)
+    cands = _round(a1, a2, b)
+    monkeypatch.setattr(judge, "MAX_CANDIDATES", 1)
+    _readable(monkeypatch, a1[0], a2[0], b[0])
+    fetched = _first_read_of(monkeypatch, a1[0], "fetch")
+    monkeypatch.setattr(judge, "_router", _Verdicts({a1[0], a2[0], b[0]}))
+    out = await judge.judge_candidates("Acme", "X100", cands)
+    assert fetched == [a1[0], a2[0]], fetched
+    assert judge.is_ideal(out[0]) and out[0]["url"] == a2[0], out[0]
+
+
+async def test_a_failed_forms_other_form_is_read_in_its_own_rank_place(wired, monkeypatch):
+    # Main reads a1 (not fetched), b (not fetched), a2 (a plain match), then one more
+    # batch: c, the ideal manual. Read ahead of b, a2 would take that last batch and c
+    # would be cut, so the other form is read where main read it.
+    a1, b = (f"{_FILES}/a.pdf#p1", 60), (f"{_FILES}/b.pdf", 55)
+    a2, c = (f"{_FILES}/a.pdf#p2", 50), (f"{_FILES}/c.pdf", 45)
+    cands = _round(a1, b, a2, c)
+    monkeypatch.setattr(judge, "MAX_CANDIDATES", 1)
+    _readable(monkeypatch, a1[0], b[0], a2[0], c[0])
+    fetched = _fetch_fails(monkeypatch, a1[0], b[0])
+    monkeypatch.setattr(judge, "_router", _Verdicts({c[0]}, plain={a2[0]}))
+    out = await judge.judge_candidates("Acme", "X100", cands)
+    assert fetched == [a1[0], b[0], a2[0], c[0]], fetched
+    assert judge.is_ideal(out[0]) and out[0]["url"] == c[0], out[0]
+
+
+async def test_the_batches_stay_mains_when_a_documents_forms_give_no_verdict(wired, monkeypatch):
+    # Two reads a batch. Main's first batch is both forms of a, neither fetched; its
+    # second finds b, a plain match, which earns one more batch: d, the ideal manual.
+    # Reading a's second form a batch later would move d out of that last batch.
+    a1, a2 = (f"{_FILES}/a.pdf#p1", 60), (f"{_FILES}/a.pdf#p2", 59)
+    b, c, d = (f"{_FILES}/b.pdf", 55), (f"{_FILES}/c.pdf", 50), (f"{_FILES}/d.pdf", 45)
+    cands = _round(a1, a2, b, c, d)
+    monkeypatch.setattr(judge, "MAX_CANDIDATES", 2)
+    _readable(monkeypatch, *(x["url"] for x in cands))
+    fetched = _fetch_fails(monkeypatch, a1[0], a2[0], c[0])
+    monkeypatch.setattr(judge, "_router", _Verdicts({d[0]}, plain={b[0]}))
+    out = await judge.judge_candidates("Acme", "X100", cands)
+    assert fetched == [a1[0], a2[0], b[0], c[0], d[0]], fetched
+    assert judge.is_ideal(out[0]) and out[0]["url"] == d[0], out[0]
+
+
+def _fetch_fails(monkeypatch, *urls):
+    """Every fetch of `urls` returns nothing; the rest are served. Returns the URLs
+    fetched, in order."""
+    real_fetch = judge.fetch_pdf_bytes
+    fetched: list[str] = []
+
+    async def fetch(url, *args, **kwargs):
+        fetched.append(url)
+        return None if url in urls else await real_fetch(url, *args, **kwargs)
+
+    monkeypatch.setattr(judge, "fetch_pdf_bytes", fetch)
+    return fetched
+
+
+@pytest.mark.parametrize(
+    "second",
+    [
+        (_SIMATIC_MANUAL + "#p2", "S7-1200 6ES7214-1AG40-0XB0 system manual, volume 2"),
+        (_SIMATIC_MANUAL + "?rev=2", _SIEMENS_MANUAL[1]),
+    ],
+    ids=["another-title", "another-query-string"],
+)
+async def test_control_another_title_or_query_string_is_another_read(wired, monkeypatch, second):
+    first = _S7_FORMS[0]
+    assert not _same_document(first, second)
+    _readable(monkeypatch, first[0], second[0])
+    router = _Verdicts(())
+    monkeypatch.setattr(judge, "_router", router)
+    _serve(monkeypatch, [first, second])
+    r = await search_mod.search_manual("Siemens", _SIMATIC)
+    assert sorted(router.read) == sorted([first[0], second[0]]), router.read
+    assert r is not None and r["validated"] is False, r
+
+
+async def test_a_miss_ending_does_not_read_a_form_of_a_pdf_main_rejected(wired, monkeypatch):
+    # #5900, reproduced on main 13e0d3ef7: the "#siemens" form names the make, so main
+    # reads and rejects it. The plain form names the whole part number, so the miss
+    # ending would read it again and could return it validated.
+    _fragment_preconditions(_SIEMENS_EXACT[1])
+    _readable(monkeypatch, _SIEMENS_EXACT_FRAG[0], _EXACT_PDF)
+    router = _Verdicts({_EXACT_PDF})  # a second read would be accepted
+    monkeypatch.setattr(judge, "_router", router)
+    _serve(monkeypatch, [_SIEMENS_EXACT_FRAG, _SIEMENS_EXACT])
+    r = await search_mod.search_manual("Siemens", _SIMATIC, exact_part_number=True)
+    assert router.read == [_SIEMENS_EXACT_FRAG[0]], router.read
+    assert r is not None and r["url"] == _SIEMENS_EXACT_FRAG[0], r
+    assert r["validated"] is False and r["reason"] == judge.REASON_JUDGED_REJECTED, r
+
+
+async def test_control_a_miss_ending_reads_a_form_under_another_title(wired, monkeypatch):
+    other = (_EXACT_PDF, "6ES7214_1AG40_0XB0 system manual")
+    _fragment_preconditions(other[1])
+    _readable(monkeypatch, _SIEMENS_EXACT_FRAG[0], _EXACT_PDF)
+    router = _Verdicts({_EXACT_PDF})
+    monkeypatch.setattr(judge, "_router", router)
+    _serve(monkeypatch, [_SIEMENS_EXACT_FRAG, other])
+    r = await search_mod.search_manual("Siemens", _SIMATIC, exact_part_number=True)
+    assert router.read == [_SIEMENS_EXACT_FRAG[0], _EXACT_PDF], router.read
+    assert r is not None and r["url"] == _EXACT_PDF and r["validated"] is True, r
+
+
+async def test_a_miss_ending_does_not_read_a_form_the_retry_rejected(wired, monkeypatch):
+    # #5900: the typed-pass retry's own reads are not in round one's pool. Here round
+    # one rejects the brochure, the retry reads and rejects the "#siemens" form, and
+    # the plain form, an extra in round one's pool, is the same document.
+    _fragment_preconditions(_SIEMENS_EXACT[1])
+    _readable(monkeypatch, _BROCHURE_PDF, _SIEMENS_EXACT_FRAG[0], _EXACT_PDF)
+    router = _Verdicts({_EXACT_PDF})  # a read of the plain form would be accepted
+    monkeypatch.setattr(judge, "_router", router)
+    sent = _serve_by_pass(
+        monkeypatch, site=[_SIEMENS_BROCHURE, _SIEMENS_EXACT], typed=[_SIEMENS_EXACT_FRAG]
+    )
+    r = await search_mod.search_manual("Siemens", _SIMATIC, exact_part_number=True)
+    assert _retry_ran(sent), sent
+    assert router.read == [_BROCHURE_PDF, _SIEMENS_EXACT_FRAG[0]], router.read
+    assert r is not None and r["validated"] is False, r
+    assert r["reason"] == judge.REASON_JUDGED_REJECTED, r
+
+
+_AD_EXTRA_GS10 = (_AD_EXTRA_PDF[0] + "#gs10", _AD_EXTRA_PDF[1])
+
+
+@pytest.mark.parametrize("same_title", [True, False])
+async def test_a_miss_ending_reads_a_rejected_document_once_on_a_model_lookup(
+    wired, monkeypatch, same_title
+):
+    # #5897: the "#gs10" form names the model, so main reads and rejects it. The plain
+    # form names the make in another joining, so the miss ending would read it again.
+    # Control: a title with distinct evidence is new input, and is still read.
+    plain = (
+        _AD_EXTRA_PDF if same_title else (_AD_EXTRA_PDF[0], "Automation-Direct drive manual rev 3")
+    )
+    assert judge.relevant(
+        {"url": _AD_EXTRA_GS10[0], "title": _AD_EXTRA_GS10[1]}, "AutomationDirect", "GS10"
+    )
+    c = {"url": plain[0], "title": plain[1]}
+    assert not judge.relevant(c, "AutomationDirect", "GS10")
+    assert search_mod._names_make(c, "AutomationDirect")
+    assert _same_document(_AD_EXTRA_GS10, plain) is same_title
+    _readable(monkeypatch, _AD_EXTRA_GS10[0], plain[0])
+    router = _Verdicts(())
+    monkeypatch.setattr(judge, "_router", router)
+    _serve(monkeypatch, [_AD_EXTRA_GS10, plain])
+    r = await search_mod.search_manual("AutomationDirect", "GS10")
+    expected = [_AD_EXTRA_GS10[0]] if same_title else [_AD_EXTRA_GS10[0], plain[0]]
+    assert router.read == expected, router.read
+    assert r is not None and r["validated"] is False, r
+
+
+_AD_EXTRA_FORMS = (
+    (_AD_EXTRA_PDF[0] + "#p1", _AD_EXTRA_PDF[1]),
+    (_AD_EXTRA_PDF[0] + "#p2", _AD_EXTRA_PDF[1]),
+)
+
+
+@pytest.mark.parametrize("is_manual", [True, False])
+async def test_a_form_of_a_rejected_extra_is_not_offered_unread(wired, monkeypatch, is_manual):
+    # As in test_an_extra_pdf_judged_not_the_manual_is_neither_returned_nor_offered:
+    # main reads one PDF, which cannot be fetched, and ends with nothing judged. The
+    # extra reads there read one form, and main offers the other form unread. When the
+    # judge rejected the first, the search returns that rejection instead, as at its
+    # other unread offers (#5897).
+    score = search_mod._score
+    for u, t in (_AD_PLAIN_PDF, *_AD_EXTRA_FORMS):
+        assert not judge.relevant({"url": u, "title": t}, "AutomationDirect", "GS10")
+        assert score(u, t, "AutomationDirect", "GS10") == score(
+            *_AD_PLAIN_PDF, "AutomationDirect", "GS10"
+        )
+    for u, t in _AD_EXTRA_FORMS:
+        assert search_mod._may_offer_unread({"url": u, "title": t}, "AutomationDirect")
+    assert _AD_PLAIN_PDF[0] not in TEXT
+    monkeypatch.setattr(judge, "MAX_TOTAL", 1)
+    _readable(monkeypatch, *(u for u, _ in _AD_EXTRA_FORMS))
+    router = _Verdicts({_AD_EXTRA_FORMS[0][0]} if is_manual else ())
+    monkeypatch.setattr(judge, "_router", router)
+    _serve(monkeypatch, [_AD_PLAIN_PDF, *_AD_EXTRA_FORMS])
+    r = await search_mod.search_manual("AutomationDirect", "GS10")
+    assert router.read == [_AD_EXTRA_FORMS[0][0]], router.read
+    assert r is not None and r["url"] == _AD_EXTRA_FORMS[0][0], r
+    if is_manual:
+        assert r["validated"] is True, r
+    else:
+        assert r["validated"] is False and r["reason"] == judge.REASON_JUDGED_REJECTED, r
+        assert [x["url"] for x in r["judged_rejected"]] == [_AD_EXTRA_FORMS[0][0]], r
+
+
+# ── Rockwell communications-adapter filename rule ───────────────────────────
+
+_RA = "https://literature.rockwellautomation.com/idc/groups/literature/documents/"
+
+
+@pytest.mark.parametrize(
+    ("url", "kind"),
+    [
+        (_RA + "um/520com-um001_-en-e.pdf", "communications_adapter"),
+        (_RA + "um/520com-um002_-en-e.pdf", "communications_adapter"),
+        (_RA + "um/20comm-um010_-en-p.pdf", "communications_adapter"),
+        (_RA + "um/520-um001_-en-e.pdf", None),
+        (_RA + "du/520-du001_-en-e.pdf", None),
+        (_RA + "qs/520-qs001_-en-e.pdf", None),
+        ("https://other.example.com/um/520com-um001_-en-e.pdf", None),
+        ("", None),
+    ],
+)
+def test_oem_com_adapter_kind_is_a_rockwell_filename_fact(url, kind):
+    assert judge.oem_com_adapter_kind(url) == kind
+
+
+def _stored(url, is_manual=True, **extra):
+    return {
+        "url": url,
+        "judge": {"status": "judged", "is_manual": is_manual, "doc_type": "user_manual", **extra},
+    }
+
+
+def test_a_stored_yes_on_a_com_adapter_book_is_not_a_match():
+    c = _stored(_RA + "um/520com-um001_-en-e.pdf")
+    assert not judge.is_match(c) and judge.is_rejected(c)
+
+
+def test_a_stored_yes_on_a_coded_profile_is_not_a_match():
+    c = _stored(_RA + "pc/520-pc001_-en-p.pdf")
+    assert not judge.is_match(c) and judge.is_rejected(c)
+
+
+def test_a_stored_yes_on_the_drive_guide_stays_a_match():
+    c = _stored(_RA + "du/520-du001_-en-e.pdf")
+    assert judge.is_match(c) and not judge.is_rejected(c)
+
+
+def test_the_rule_is_off_when_the_identity_is_itself_a_com_part():
+    c = _stored(_RA + "um/520com-um001_-en-e.pdf", com_identity=True)
+    assert judge.is_match(c)
+
+
+@pytest.mark.parametrize(
+    ("model", "is_com"),
+    [("25-COMM-E2P", True), ("520COM", True), ("20-COMM-D", True), ("525", False), ("GS10", False)],
+)
+def test_identity_model_is_a_com_part(model, is_com):
+    assert judge.identity_is_com_part(model) is is_com
+
+
+async def test_a_fresh_verdict_on_a_com_book_is_downgraded_for_a_drive_identity(monkeypatch):
+    monkeypatch.setattr(judge, "_router", _SaysInstallManual())
+    cand = {"url": _RA + "um/520com-um001_-en-e.pdf", "title": ""}
+    drive = await judge.judge_text("Allen-Bradley", "525", dict(cand), "t")
+    assert drive["is_manual"] is False and drive["doc_type"] == "communications_adapter"
+    assert drive["downgraded"] is True
+    com = await judge.judge_text("Allen-Bradley", "25-COMM-E2P", dict(cand), "t")
+    assert com["is_manual"] is True and com["com_identity"] is True

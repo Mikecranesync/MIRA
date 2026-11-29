@@ -38,6 +38,7 @@
  * Together). The legacy list still contains Gemini; that divergence is exactly
  * what the seam removes (P0004 map §10 Q4).
  */
+import { NOTEBOOK_ATTEMPT_HEADER } from "@/lib/notebook-chat-types";
 import { createHash } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { context, SpanStatusCode, trace, type Context, type Span } from "@opentelemetry/api";
@@ -56,13 +57,15 @@ import {
   openAiRunBudget,
   type BudgetReservation,
 } from "@/capabilities/openai-run-budget";
-import { withSupportingQuotes } from "@/capabilities/supporting-quote";
+import { citationSupportGaps, withSupportingQuotes } from "@/capabilities/supporting-quote";
 import { citedPagesFor, manualSafetyStatementForCitations } from "@/capabilities/manual-safety-statement";
 import { retrieveSafetyChapterChunks, SAFETY_CHAPTER_DIRECTIVE } from "@/capabilities/manual-safety-chapter";
 import { shadowVerifyCitedTurnResult } from "@/capabilities/claim-verifier-shadow";
+import { shadowRedraftStepSupport } from "@/capabilities/redraft-step-support-shadow";
 import { judgeEvidenceSufficiencyShadow, type JevShadowResult } from "@/capabilities/observability/jev-shadow";
 import { isWeakEvidence, WEAK_EVIDENCE_LABEL, WEAK_EVIDENCE_RULE } from "@/capabilities/observability/jev-weak-evidence";
 import {
+  proposeFromLibraryModel,
   proposeIdentityFromText,
   unconfirmedMachineDirective,
   type IdentityProposal,
@@ -73,9 +76,9 @@ import {
   acquisitionKey,
   acquisitionDeclineText,
   acquisitionManualUrl,
-  applicableEnabledSource,
-  currentManualSourceMessage,
+  applicableDisabledSource,
   canRetryReviewedAcquisition,
+  offeredOwnNumber,
   readAcquisition,
   reconcileAcquisition,
   startManualAcquisition,
@@ -89,8 +92,10 @@ import {
   serviceVersion,
   productionRouteDetected,
   anomalyChecksEnabled,
+  jevDecisionEnabled,
   jevWeakEvidenceBadgeEnabled,
 } from "@/capabilities/observability/config";
+import { createResponseHandoff, type ResponseHandoff } from "@/capabilities/response-handoff";
 import pool from "@/lib/db";
 import type { PoolClient } from "pg";
 import { composeTimeout } from "@/lib/abort-helpers";
@@ -182,7 +187,6 @@ import {
   type PartSearchProposalEntry,
 } from "@/capabilities/photo-part-lookup";
 import { publicManualSeries } from "@/capabilities/public-model-proof";
-import { reviewedManualFor } from "@/capabilities/reviewed-manual-library";
 import { asksToFindManual, exactManualIdentity, extractCandidateIdentity, isSafeCandidateSearchIdentity, wantsManualDocumentation } from "@/capabilities/candidate-identity";
 import { manufacturerInGroup } from "@/lib/manufacturerNormalize";
 import { citationTitle } from "@/capabilities/citation-title";
@@ -226,6 +230,7 @@ import {
   appendManualContext,
   buildManualUserContent,
   corpusManufacturers,
+  corpusModelLabels,
   manufacturerFromObservationText,
   resolveModelFromObservationText,
   retrieveManualChunks,
@@ -293,6 +298,7 @@ import type {
   NotebookTraceFrame,
   NotebookChatFrame,
   SafetyNoticeEntry,
+  StoppedAttemptEntry,
   SafetyStopEntry,
   ProviderFailureEntry,
   AdvisoryCardEntry,
@@ -303,6 +309,7 @@ import type {
 } from "@/lib/notebook-chat-types";
 import {
   isMachineEvidenceEntry,
+  isManualSafetyStatementEntry,
   isSafetyNoticeEntry,
   isSafetyStopEntry,
   isProviderFailureEntry,
@@ -328,6 +335,18 @@ import {
   type HazardTriageResult,
   type JudgeOpenAiHold,
 } from "@/capabilities/answer-safety-check";
+import {
+  REDRAFT_CLASSES,
+  outputSpent,
+  redraftOutputAllowance,
+  runSemanticRedraft,
+  tokenCount,
+  withRedraftInstruction,
+  withRedraftUsage,
+  type RedraftCheckCode,
+  type RedraftOutcome,
+} from "@/capabilities/semantic-redraft";
+import { cascadeComplete, type CascadeAttempt, type CascadeMessage, type CascadeResult } from "@/lib/llm/cascade";
 
 export const dynamic = "force-dynamic";
 
@@ -468,7 +487,16 @@ export const GENERAL_NO_MANUAL_DISCLOSURE =
 export const GENERAL_NO_DECODE_CAUTION =
   "Never decode a part number, model suffix, connector code, or product-family string from pattern-matching.";
 
-export const GENERAL_SYSTEM_PROMPT = `You are MIRA, a maintenance assistant helping a technician who is standing at a machine RIGHT NOW. ${GENERAL_NO_MANUAL_DISCLOSURE}
+// AI-panel finding F2 (2026-11-25): asked "What is FactoryLM?" or "What is MIRA
+// maintenance AI?", blank-chat MIRA guessed ("FactoryLM is likely a term...")
+// because this prompt never named its maker; the asset and namespace chat
+// prompts already say "built by FactoryLM". A correct identity answer restates
+// this sentence, so it is carved out of the protected core like
+// GENERAL_NO_MANUAL_DISCLOSURE and excluded from the leak check below.
+export const GENERAL_IDENTITY_STATEMENT =
+  "You were built by FactoryLM (factorylm.com). FactoryLM turns a plant's equipment manuals and maintenance records into context AI can trust; MIRA is its maintenance assistant.";
+
+export const GENERAL_SYSTEM_PROMPT = `You are MIRA, a maintenance assistant helping a technician who is standing at a machine RIGHT NOW. ${GENERAL_NO_MANUAL_DISCLOSURE} ${GENERAL_IDENTITY_STATEMENT}
 
 ANSWER SHAPE — the technician needs something they can act on:
 - If the technician is troubleshooting or doing work on equipment, lead with the most likely cause or the first thing to check, in the FIRST sentence, then give a short ordered list of checks, cheapest and safest first.
@@ -1100,6 +1128,8 @@ function replayNotebookTurnResponse(turn: StoredNotebookTurn): Response {
   const visualEvidence = turn.evidence.find(isVisualObservationEntry) ?? null;
   // Mission 001 (#5097): the persisted observed-state provenance, replayed as delivered.
   const observedEntry = turn.evidence.find(isObservedStateEntry) ?? null;
+  // #6013 Codex r1 F1: the saved manual warning replays exactly as it was delivered live.
+  const manualSafetyStatement = turn.evidence.find(isManualSafetyStatementEntry) ?? null;
   const identityDisputed = turn.evidence.some(
     (entry) => typeof entry === "object" && entry !== null && (entry as { kind?: unknown }).kind === "identity_dispute",
   );
@@ -1153,6 +1183,10 @@ function replayNotebookTurnResponse(turn: StoredNotebookTurn): Response {
             ...(visualEvidence ? { visualEvidence } : {}),
             ...(identityDisputed ? { identityDisputed: true } : {}),
             ...(observedEntry ? { observedState: observedStateFrameOf(observedEntry) } : {}),
+            // #6057: on this branch a saved safety_notice is never a stop (stops replay above), so it
+            // is the energized-electrical directive; it rides `hazardEntries` exactly as it did live.
+            ...(safetyNotice ? { hazardEntries: [safetyNotice] } : {}),
+            ...(manualSafetyStatement ? { manualSafetyStatement } : {}),
           });
         } else if (visualEvidence) {
           emit(visualEvidenceMarker(visualEvidence));
@@ -1245,10 +1279,20 @@ function renderLivingSheetJobSection(view: SheetView): string {
   return lines.join("\n");
 }
 
+/**
+ * How long the settle waits for the response handoff before it gives up on the decision
+ * call (Codex round 2 on #6082, F5). Only a turn that could make that call waits at all.
+ * Kept at the call's own timeout: the packet and usage row sit behind this wait, so it
+ * must stay short and bounded.
+ */
+const HANDOFF_WAIT_MS = 4000;
+
 async function handleChatTurn(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> },
   ingress: IngressRecord,
+  /** Tracks this turn's response on its way out of the route; null when the decision call is switched off. */
+  handoff: ResponseHandoff | null,
 ) {
   const ctx = await sessionOr401();
   if (ctx instanceof NextResponse) return ctx;
@@ -1473,7 +1517,8 @@ async function handleChatTurn(
   // SHADOW (MIRA_JEV_DECISION=1, off by default). Filled at the commit point,
   // where the DELIVERED answer, the evidence behind it and the deterministic
   // gate outcomes all exist at once; consumed in `finishAndPersist`, which runs
-  // after `controller.close()`. Held in a variable rather than passed as an
+  // after `controller.close()` (or, when delivery failed after the commit, after
+  // the stream is errored or cancelled: #6048). Held in a variable rather than passed as an
   // argument because the persist helper is defined before these values exist.
   let decisionState: TurnDecisionState | null = null;
   let lifecycleClosed = false;
@@ -1558,7 +1603,15 @@ async function handleChatTurn(
   const finishAndPersist = async (
     turnRowId: string | null,
     usage: TurnUsage,
-    opts: { answerText: string | null; citationsPresent: boolean; latencyMs: number | null },
+    opts: {
+      answerText: string | null;
+      citationsPresent: boolean;
+      latencyMs: number | null;
+      /** False when the route could not write the whole answer to its response stream: no decision call is made (see below). */
+      delivered?: boolean;
+      /** What the final path wrote to its response stream (see the packet's `response_write`). */
+      responseWrite?: TurnEvidencePacket["response_write"];
+    },
   ): Promise<void> => {
     const { packet, anomalies } = rec.finish({
       productionRouteVars: productionRouteDetected(),
@@ -1572,6 +1625,7 @@ async function handleChatTurn(
     // confirm it) succeed — the recordTurn-failure exit path passes it
     // explicitly as null; every other call site passes the real row id.
     packet.persistence.outcome = turnRowId ? "ok" : "failed";
+    if (opts.responseWrite) packet.response_write = opts.responseWrite;
     // SHADOW (MIRA_JEV_DECISION=1, off by default). The one metered judgment
     // call for this turn.
     //
@@ -1582,17 +1636,56 @@ async function handleChatTurn(
     // is narrower than "the helper is always late": `decisionState` is assigned
     // at exactly ONE place — inside the final answer-gate block — and the only
     // two call sites downstream of that assignment (the recordTurn-failure path
-    // and the final path) both sit after a `controller.close()`. The three
+    // and the final path's `settleTurn`) run once the stream is terminal:
+    // after a `controller.close()` on a delivered turn, or after
+    // `controller.error()` when delivery threw after the commit (#6048; the
+    // usual cause is a response body the client already cancelled). The three
     // earlier call sites reach this line with `decisionState` still null and
     // make no call at all.
     //
     // That invariant is load-bearing and easy to break by populating
     // `decisionState` earlier, which would silently put a ~280 ms vendor call
-    // in front of a HAZARD STOP response. `jev-route-invariant.test.ts` pins it.
+    // in front of a HAZARD STOP response. `jev-route-invariant.test.ts` pins the
+    // single assignment; that the downstream call sites run only on a terminal
+    // stream is pinned by behaviour in `semantic-redraft.route.test.ts` (#6048).
     //
     // The cost of the invariant is real and is stated rather than hidden:
-    // safety_stop, abstained and client-cancelled turns carry NO jev_decision.
-    // Shadow coverage is answered turns only. Extending it to the safety path
+    // turns that end before `decisionState` is assigned (safety_stop, abstained,
+    // a client stop during generation) carry NO jev_decision. Shadow coverage is
+    // the turns that reached the final answer gate AND were delivered. Two exits
+    // write a packet and usage row but carry NO jev_decision and send nothing to
+    // the vendor, because each passes `delivered: false`: a committed turn whose
+    // delivery then failed or was cancelled (#6048), and the history-write-failure
+    // exit on a request with an id, which errors the response before any answer
+    // frame. The call's contract is an answer already committed to the client,
+    // and the proof (docs/proofs/2026-09-23-jev-decision-fabric.md) excludes
+    // client-cancelled turns; an answer this route knows did not go out in full,
+    // with its question, excerpts and photo observations, is not sent (Codex round
+    // 1 on #6082, F1). A turn cancelled after a FAILED history write on a request with
+    // no id writes no packet, so it carries none either.
+    //
+    // WRITTEN IS NOT HANDED OFF (Codex round 2 on #6082, F5). `delivered` only says this
+    // route wrote every frame to its own stream and closed it. The response that leaves
+    // the route can be a wrapper around that stream (the progress stream, the sheet
+    // receipt) that is cancelled before it reads a single frame, and the frames then sit
+    // in a queue nobody drains. So the call needs a second, independent yes: `handoff`
+    // tracks this turn's own response and the response that leaves the route, and confirms
+    // only when BOTH were read to their end, with no cancel, no error and no request
+    // abort. (The outer one alone is not enough either: when a wrapper fails, the progress
+    // stream ends cleanly with an error frame and the answer never passed through it.)
+    // Two things withdraw that yes even after both were read (Codex round 4, F9 and F11):
+    // a request abort seen by the time the tracker answers (and read again at the call
+    // below, #6123), and a sheet receipt that wrapped the body between the two responses
+    // (it re-encodes it and can corrupt the answer frame). No tracker, a cancel, an abort,
+    // an error, or no answer within HANDOFF_WAIT_MS all mean NO CALL: unknown is never a
+    // yes. A confirmed handoff is the SERVER'S view only: the
+    // runtime took every byte and its end, and reported no cancellation. A phone that
+    // dropped off the network without closing the connection looks the same from here,
+    // and no server-side check can tell the two apart. `delivered` stays a condition of its own, checked
+    // first: an answer whose frames were not all written is never asked about. The
+    // wait is bounded and applies only while the call is switched on, so the packet and
+    // usage row are never held open by a reader that stalls; with the call off nothing
+    // waits and the record says "disabled" exactly as before. Extending it to the safety path
     // would mean awaiting a vendor call before a hazard stop reaches the
     // technician, which is not a trade worth making for a shadow signal.
     //
@@ -1601,7 +1694,31 @@ async function handleChatTurn(
     // is fail-open and returns a record carrying `skipped_reason` instead of
     // throwing, so an outage shows up as a value in the data rather than a gap.
     if (decisionState) {
-      packet.jev_decision = await evaluateTurnDecision(decisionState).catch(() => null);
+      if (opts.delivered !== false) {
+        // NO ANSWER, NO CALL (Codex round 3 on #6082, F8). A turn no provider served is
+        // recorded as an error with no answer text and ends with an error status. Its
+        // stream still closes cleanly and can be read to its end, so `delivered` and the
+        // handoff are both true of it, and neither says an answer was given. `answerText`
+        // is the answer this turn recorded as served (null when none was). Without one
+        // there is nothing to judge, and THIS call sends nothing. That includes a provider
+        // that failed part-way with the answer gate off: the fragments already streamed
+        // are not an answer, the turn is an error, and they are not sent as one. A
+        // completion that is only whitespace is recorded as an answered turn (not changed
+        // here) and is no answer to judge either; when a fixed banner was prefixed to it
+        // the text is not blank, and the call is made as for any served text. Checked
+        // before the handoff, so a turn with no answer does not wait for it. (The separate
+        // sufficiency shadow starts before generation and is not gated here.)
+        const answered = typeof opts.answerText === "string" && opts.answerText.trim() !== "";
+        // #6123: the tracker read the abort flag when it answered, and this function resumes
+        // a few microtask steps after that. An abort can land in between, so the flag is
+        // read once more here, with nothing awaited between this read and the start of the
+        // call. Only on the switched-on branch: with the call off nothing is sent, and the
+        // "disabled" record is written for an aborted request as for any other.
+        const maySend =
+          !jevDecisionEnabled() ||
+          (answered && handoff !== null && (await handoff.confirmed(HANDOFF_WAIT_MS)) && !req.signal?.aborted);
+        if (maySend) packet.jev_decision = await evaluateTurnDecision(decisionState).catch(() => null);
+      }
     }
     setSpanAttrs({ "mira.turn.row_id": turnRowId, "mira.anomalies": anomalies.map((a) => a.code) }, rootSpan);
     if (anomalies.length > 0) {
@@ -1609,9 +1726,15 @@ async function handleChatTurn(
         JSON.stringify({ event: "turn.anomaly", traceId: rootTraceId, turnId, codes: anomalies.map((a) => a.code) }),
       );
     }
+    // Why the usage write did not close the attempt's row, when it did not.
+    let notPersisted: string | null = null;
+    // The outcome this write records. A failed write hands the SAME value to the fallback
+    // close, so the two can never disagree (the close's own default is "error", and a
+    // request abort during the write would relabel a committed turn "cancelled").
+    const attemptedOutcome: TurnOutcome = lifecycleOutcome ?? "answered";
     try {
       const opened = await openedTurn;
-      await persistTurnUsage(
+      const written = await persistTurnUsage(
         {
           tenantId: ctx.tenantId,
           notebookId,
@@ -1622,7 +1745,7 @@ async function handleChatTurn(
           // ONE ROW PER ACCEPTED TURN: this UPDATEs the start record rather
           // than inserting beside it.
           attemptId: opened.attemptId,
-          outcome: lifecycleOutcome ?? "answered",
+          outcome: attemptedOutcome,
         },
         usage,
         {
@@ -1636,13 +1759,29 @@ async function handleChatTurn(
           gitSha: gitSha(),
         },
       );
+      if (!written.persisted) notPersisted = written.reason;
     } catch (err) {
       // persistTurnUsage itself never throws (it returns a result); this is a
       // last-resort guard so the Turn Flight Recorder can never fail a turn.
       console.error("[notebook-chat] flight-recorder persistTurnUsage failed:", err instanceof Error ? err.message : err);
+      notPersisted = "exception";
     }
-    // The usage write owns the close from here; endRoot must not re-close.
-    lifecycleSettled = true;
+    // Codex round 1 on #6082, F3. The usage write owns the close only when the row
+    // is closed: it wrote it, or it returned no row because a closed row for this
+    // attempt already exists (the insert is ON CONFLICT DO NOTHING). On a definite
+    // failure the row is still open, so `lifecycleSettled` stays false and endRoot's
+    // own close records the outcome; without it the accepted attempt stayed open,
+    // or was later relabelled abandoned. Either way the packet and usage row are
+    // not stored, and that is said here, once, by turn id. It never fails the turn.
+    if (notPersisted === null) {
+      lifecycleSettled = true;
+    } else if (notPersisted === "no_row_returned") {
+      lifecycleSettled = true;
+      console.error(`[notebook-chat] turn usage write found the attempt already closed; packet and usage not stored (turn ${turnId})`);
+    } else {
+      lifecycleOutcome = attemptedOutcome;
+      console.error(`[notebook-chat] turn usage write did not persist; closing the attempt without its packet (turn ${turnId}):`, notPersisted);
+    }
   };
   // ─────────────────────────────────────────────────────────────────────────
 
@@ -1876,6 +2015,10 @@ async function handleChatTurn(
   const validated = await releaseClaimOnFailure(() =>
     validateChatSources(ctx.tenantId, notebookId, body.sourceDocIds ?? []),
   );
+  // A source may be disabled in another session while a photo is uploading.
+  // A deterministic energized-work stop can be served without that source.
+  const staleSourceSafetyStop = !validated.ok && validated.error === "source_not_in_notebook" &&
+    energizedAskEarly && questionSafetyTrigger !== ENERGIZED_ELECTRICAL_HAZARD;
   if (!validated.ok) {
     // 086 / private conversations §2: `no_sources_selected` is returned from an
     // early `requestedDocIds.length === 0` check that never touches the
@@ -1888,8 +2031,11 @@ async function handleChatTurn(
     // membership for every id in docIds.
     // #5721: a bypass ask also gets that proof before an `invalid_source_id`
     // passes (that error is returned before any database read, like this one).
+    // #5746: so does the energized-work stop served without a source that was
+    // disabled in another session (staleSourceSafetyStop above).
+    const noSources = validated.error === "no_sources_selected";
     if (
-      (validated.error === "no_sources_selected" || (bypassStopEarly && validated.error === "invalid_source_id")) &&
+      (noSources || staleSourceSafetyStop || (bypassStopEarly && validated.error === "invalid_source_id")) &&
       !(await releaseClaimOnFailure(() => getNotebook(ctx.tenantId, notebookId)))
     ) {
       await abandonRequestClaim();
@@ -1910,20 +2056,12 @@ async function handleChatTurn(
     // Technician Rule exists for: the technician is standing at a machine with
     // no manual loaded and still needs help.
     //
-    // OWNERSHIP MUST BE PROVEN HERE, EXPLICITLY. `no_sources_selected` is
-    // returned from an early `requestedDocIds.length === 0` check that never
-    // touches the database, so — contrary to the comment on the safety-stop
-    // branch above — it does NOT establish that this notebook belongs to the
-    // caller. Letting it stand in for ownership would let any notebook id spend
-    // this tenant's provider budget. getNotebook() is tenant-scoped.
     // Codex F5 (round 3): the energized-work stop passes this gate too
-    // (energizedAskEarly). Ownership is already proven above.
-    // #3786: offTopicTrigger passes this gate too — a scope reply needs no
-    // sources any more than a safety stop does.
-    if (
-      (general || questionSafetyTrigger || visualClaimFileId || energizedAskEarly || bypassStopEarly || offTopicTrigger) &&
-      validated.error === "no_sources_selected"
-    ) {
+    // (energizedAskEarly). #3786: offTopicTrigger passes this gate too — a scope
+    // reply needs no sources any more than a safety stop does.
+    const allowEmptySelection = noSources &&
+      (general || questionSafetyTrigger || visualClaimFileId || energizedAskEarly || bypassStopEarly || offTopicTrigger);
+    if (allowEmptySelection) {
       // Ownership was proven above for every zero-source turn; a safety stop
       // needs neither sources nor general mode to be served.
     } else if (bypassStopEarly && validated.error !== "notebook_not_found") {
@@ -1933,11 +2071,15 @@ async function handleChatTurn(
       // `docIds` stays empty so no requested id is stored or echoed, and a
       // notebook the caller does not own was already a 404 above or inside
       // validateChatSources. An ordinary turn keeps its 403 / 422.
+    } else if (staleSourceSafetyStop) {
+      // #5746: the deterministic energized-work stop is served without the
+      // source that was disabled after the browser's last read; ownership was
+      // proven above, and `docIds` stays empty so no stale source is cited.
     } else {
       const status =
         validated.error === "notebook_not_found"
           ? 404
-          : validated.error === "no_sources_selected"
+          : noSources
             ? 422
             : 403;
       await abandonRequestClaim();
@@ -2192,8 +2334,7 @@ async function handleChatTurn(
   // the photo no longer suppresses it. An ACTIVE incident is still excluded,
   // but inside `isEnergizedWorkAsk` (ACTIVE_INCIDENT_RE), which is where that
   // judgement belongs rather than keyed off whether an image was attached.
-  const energizedWorkAsk =
-    !electricalHazardDirective && energizedHardStopEnabled() && isEnergizedWorkAsk(message);
+  const energizedWorkAsk = !electricalHazardDirective && energizedAskEarly;
   // `observation_available`/`observation_in_context` are derived from
   // `lookRow`/its rendered section later (renderLookObservationSection), not
   // hardcoded — the LOOK observation DOES reach the prompt (buildManualUserContent
@@ -2548,7 +2689,7 @@ async function handleChatTurn(
   // A hazard report is never answered with "re-select the machine": a flagged
   // turn skips this 422 and is answered (banner + general answer) about no
   // machine in particular — the null snapshot below is the honest record.
-  if (boundAsset.state === "unresolvable" && !safetyTrigger) {
+  if (boundAsset.state === "unresolvable" && !safetyTrigger && !staleSourceSafetyStop) {
     // Fail closed. Quietly answering as if unbound is the downgrade
     // .claude/rules/direct-connection-uns-certified.md forbids — the notebook
     // would keep showing the last stored machine name while answering about
@@ -2658,7 +2799,7 @@ async function handleChatTurn(
   // answered: nothing recorded) vs `machine_history_unavailable` (no source
   // to ask). `error` is a sentence (mira-mobile renders it verbatim); `code`
   // is the discriminator. Nothing is recorded: a refused replay is not a turn.
-  if (machineRequest && !groundedMachineEntry) {
+  if (machineRequest && !groundedMachineEntry && !staleSourceSafetyStop) {
     // A transient read failure is NOT "history unavailable": the source
     // exists, the read failed. Say so and let the client retry (503), rather
     // than telling the technician the machine has no history.
@@ -2737,7 +2878,7 @@ async function handleChatTurn(
 
   // Non-English questions search the English corpus in English (answered in their own language).
   // A held turn reads no manual, so it needs no translated search query either (#5504 Codex r3 F8).
-  const retrievalQuery = componentHold
+  const retrievalQuery = componentHold || staleSourceSafetyStop
     ? buildRetrievalQuery(message, turnHistory, lookRow?.text)
     : await englishSearchQuery(buildRetrievalQuery(message, turnHistory, lookRow?.text), translateForSearch);
   const retrievalSpan = startStage("retrieval.execute");
@@ -2810,7 +2951,14 @@ async function handleChatTurn(
     general && !notebookRetrieval && !componentTurn && !componentHold &&
     Boolean(nb) && boundAsset.state === "unbound" && !(nb?.manufacturer?.trim() || nb?.model?.trim()) &&
     acquisitionEnabled(ctx.tenantId) && asksToFindManual(message);
-  const exactManualRequestIdentity = unboundManualRequest ? exactManualIdentity(photoTextForOem, message) : null;
+  // A complete typed request can name equipment beyond the earlier photos in
+  // this conversation. Check it on its own before recalling a photo, while
+  // keeping the joint conflict check for a photo attached to this request.
+  // The acquisition egress gate below still checks the full observation.
+  const exactManualRequestIdentity = unboundManualRequest
+    ? (!visualEntry ? exactManualIdentity("", message) : null) ?? exactManualIdentity(photoTextForOem, message)
+    : null;
+  const photoManualRequest = unboundManualRequest && Boolean(photoTextForOem);
   const oemManufacturer: { name: string; source: "notebook" | "photo" } | null = await (async () => {
     if (notebookRetrieval) return null; // notebook sources own the turn
     if (nb?.manufacturer?.trim()) return { name: nb.manufacturer.trim(), source: "notebook" };
@@ -2900,7 +3048,7 @@ async function handleChatTurn(
   // A selected component is never answered from the shared library by the
   // notebook's machine: its manuals are the notebook's documents or none.
   const oemRetrieval =
-    !guidedDeadEnd && !componentTurn && !componentHold && !notebookRetrieval && !exactManualRequestIdentity &&
+    !guidedDeadEnd && !componentTurn && !componentHold && !notebookRetrieval && !staleSourceSafetyStop && !exactManualRequestIdentity && !photoManualRequest &&
     oemManufacturer !== null && !oemIdentity.ambiguous && !oemIdentity.failed;
   const retrievalExecuted = notebookRetrieval || oemRetrieval;
   // #4687: only when a document search actually runs (Codex #4765 F3).
@@ -3154,11 +3302,23 @@ async function handleChatTurn(
     ) {
       identityProposal = { ...identityProposal, manufacturer: oemManufacturer.name };
     }
-    if (!identityProposal && oemManufacturer === null) {
+    // A dedicated photo lookup has already checked both inputs together. The
+    // legacy text-only and loose plate readers must not pick a different model
+    // when that check withheld the identity.
+    if (!identityProposal && !photoManualRequest && oemManufacturer === null) {
       let client: PoolClient | null = null;
       try {
         client = await pool.connect();
-        identityProposal = proposeIdentityFromText(message, await corpusManufacturers(client));
+        const libraryMakers = await corpusManufacturers(client);
+        identityProposal = proposeIdentityFromText(message, libraryMakers);
+        // #4095 gap 1: a library model typed with no maker ("PowerFlex 525").
+        // The maker comes from the library label, and only when it is one group.
+        // Never on a photo turn (the label reader owns those) and never on a
+        // manual request: a maker the technician did not type must not key an
+        // automatic web search, so those turns keep their pre-existing paths.
+        if (!identityProposal && !photoTextForOem && !wantsManualDocumentation(message)) {
+          identityProposal = proposeFromLibraryModel(message, await corpusModelLabels(client), libraryMakers);
+        }
       } catch (err) {
         console.error("[notebook-chat] identity proposal skipped:", err instanceof Error ? err.message : err);
       } finally {
@@ -3174,7 +3334,7 @@ async function handleChatTurn(
     // rollback: the turn reads exactly as it did before the photo built the
     // notebook — the typed corpus proposal above (#4095) and the explicit
     // confirm-first search chip (#4171), nothing read off the plate.
-    if (!identityProposal && acquisitionEnabled(ctx.tenantId)) {
+    if (!identityProposal && !photoManualRequest && acquisitionEnabled(ctx.tenantId)) {
       try {
         // The label reader takes the photo first and the typed text second, so
         // a maker + part typed with no photo at all still proposes (RC1).
@@ -3191,9 +3351,19 @@ async function handleChatTurn(
   // Codex #4120 F4 — persisted with the turn so an idempotent retry and the
   // history reload deliver the same proposal the live stream did. Computed
   // here (after the F2 reassignment above) so it reflects the FINAL proposal.
-  const proposalEntries: NotebookIdentityProposalFrame[] = identityProposal
-    ? [{ kind: "identity_proposal", ...identityProposal }]
-    : [];
+  // #6085: the card offers the one typed number the status scope would accept for this
+  // machine (`offeredOwnNumber`), so a technician who ticks it sees this thread's lookup status.
+  // An optional extra on the card: a reader that throws leaves the card without it, never costs the turn.
+  let offeredNumber: string | null = null;
+  try {
+    offeredNumber = identityProposal ? offeredOwnNumber(message, identityProposal) : null;
+  } catch (err) {
+    console.error("[notebook-chat] order-number offer skipped:", err instanceof Error ? err.message : err);
+  }
+  const identityProposalFrame: NotebookIdentityProposalFrame | null = identityProposal
+    ? { kind: "identity_proposal", ...identityProposal, ...(offeredNumber ? { offeredNumber } : {}) }
+    : null;
+  const proposalEntries: NotebookIdentityProposalFrame[] = identityProposalFrame ? [identityProposalFrame] : [];
 
   // Once retrieval has produced chunks — from the notebook's own sources OR the
   // shared OEM corpus — the turn is DOCUMENT-GROUNDED for everything
@@ -3282,11 +3452,10 @@ async function handleChatTurn(
     // proposal) passes the same candidate validator before any search starts.
     isSafeCandidateSearchIdentity(photoTextForOem, message, identityProposal.model, identityProposal.manufacturer) &&
     ((Boolean(photoTextForOem) && unambiguousPartNumber(photoTextForOem) !== null) || wantsManualDocumentation(message));
-  // A reviewed identity uses the confirmation card even when the photo needs
-  // confirmation before acquisition. Offer only one action for that request.
-  const reviewedConfirmationOwnsTurn = identityProposal !== null && exactManualRequestIdentity !== null &&
-    reviewedManualFor(exactManualRequestIdentity) !== null;
-  const canOfferPartSearch = !candidateAcquisitionOwnsTurn && !reviewedConfirmationOwnsTurn;
+  // An exact identity uses the confirmation card even when search cannot
+  // start until confirmation. A part-only search would be a separate action.
+  const exactConfirmationOwnsTurn = identityProposal !== null && exactManualRequestIdentity !== null;
+  const canOfferPartSearch = !candidateAcquisitionOwnsTurn && !exactConfirmationOwnsTurn;
   // #5268 owner decision 2026-11-07 (option A): a plate that shows a serial or
   // asset label offers its code only when the code is proven public — printed
   // in that maker's own manuals in the shared library. That proof, not how the
@@ -3564,6 +3733,7 @@ async function handleChatTurn(
     if (key) {
       let acq = await readAcquisition(ctx.tenantId, notebookId);
       let started = false;
+      let claimedStartedAt: string | null = null;
       // A matching "running" record also goes back through the atomic claim:
       // its stale-window predicate recovers a search orphaned by a restart,
       // and refuses (started=false) while a live search still holds it. A
@@ -3593,12 +3763,13 @@ async function handleChatTurn(
           nodeId: nb.nodeId,
           identity,
           turnSpanContext: rootSpan.spanContext(),
+          onClaimed: (value) => { claimedStartedAt = value; },
         });
         if (started) {
           acq = {
             key,
             state: "running",
-            started_at: new Date().toISOString(),
+            started_at: claimedStartedAt,
             finished_at: null,
             candidate_host: null,
             match_state: null,
@@ -3668,12 +3839,13 @@ async function handleChatTurn(
             basis: "candidate",
             fromPhoto: Boolean(photoTextForOem && photoPartNumber),
             turnSpanContext: rootSpan.spanContext(),
+            onClaimed: (value) => { candidateSearchStartedAt = value; },
           });
           if (cStarted) {
             cAcq = {
               key: candidateKey,
               state: "running",
-              started_at: new Date().toISOString(),
+              started_at: candidateSearchStartedAt ?? null,
               finished_at: null,
               candidate_host: null,
               match_state: null,
@@ -3684,12 +3856,13 @@ async function handleChatTurn(
           }
         }
         if (cStarted) {
-          // Read back the claim's generation and any outcome the background
-          // worker has already written, such as a search limit or a fast match.
+          // Read back a fast terminal outcome when available. The claim already
+          // supplied the generation, so a failed or stale read cannot erase it.
           const authoritative = await readAcquisition(ctx.tenantId, notebookId);
-          if (authoritative?.key === candidateKey) {
+          if (authoritative?.key === candidateKey &&
+              (!candidateSearchStartedAt || authoritative.started_at === candidateSearchStartedAt)) {
             cAcq = authoritative;
-            candidateSearchStartedAt = authoritative.started_at ?? undefined;
+            candidateSearchStartedAt ??= authoritative.started_at ?? undefined;
           }
         } else {
           cAcq = await reconcileAcquisition(ctx.tenantId, notebookId, cAcq);
@@ -3705,15 +3878,14 @@ async function handleChatTurn(
           // turned off since — judge that from the source's CURRENT state with
           // the same matcher the notebook status uses, never the history.
           const label = `${identityProposal.manufacturer} ${identityProposal.model}`;
-          let sourceOff = cAcq.state === "complete" && sourcesLoaded && !applicableEnabledSource(srcs, candidateIdentity);
+          let sourceOff = cAcq.state === "complete" && sourcesLoaded && applicableDisabledSource(srcs, candidateIdentity) !== null;
           let currentSourceMessage: string | null = null;
           if (cStarted && cAcq.state === "complete" && !cAcq.source_removed) {
             // The worker can attach and index its source before the claim's
             // read-back. The pre-claim source snapshot cannot answer this.
             try {
               const freshSources = await listSources(ctx.tenantId, notebookId);
-              currentSourceMessage = currentManualSourceMessage(freshSources, candidateIdentity);
-              sourceOff = currentSourceMessage === null;
+              sourceOff = applicableDisabledSource(freshSources, candidateIdentity) !== null;
             } catch {
               currentSourceMessage = `I found the ${label} manual, but couldn't check whether it's ready in Sources.`;
             }
@@ -4048,6 +4220,7 @@ async function handleChatTurn(
         "Cache-Control": "no-cache, no-transform",
         "X-Accel-Buffering": "no",
         ...safetyFlagHeaders(stopTrigger),
+        "X-Safety-Stop": stopTrigger,
         ...(rootTraceId ? { "x-mira-trace-id": rootTraceId } : {}),
       },
     });
@@ -4261,10 +4434,7 @@ async function handleChatTurn(
         // (mirrors the answered path below): the client offers "Use its
         // manuals" / "Not this" on an abstained turn too, not only an
         // answered one.
-        if (identityProposal) {
-          const proposalFrame: NotebookIdentityProposalFrame = { kind: "identity_proposal", ...identityProposal };
-          controller.enqueue(enc.encode(sse(proposalFrame)));
-        }
+        if (identityProposalFrame) controller.enqueue(enc.encode(sse(identityProposalFrame)));
         // T2 (#4189) — see manualSearchStatusFrame's own header. Transient only.
         const searchStatusFrame = manualSearchStatusFrame(identityProposal, manualSearchRunning, candidateAcquisitionText, candidateSearchStartedAt, candidateManualUrl);
         if (searchStatusFrame) controller.enqueue(enc.encode(sse(searchStatusFrame)));
@@ -4674,6 +4844,7 @@ async function handleChatTurn(
     docGrounded
       ? appendManualContext(withObserved, chunks) + machineContext + coverageDirective + vendorFallbackDirective + (safetyChapterChunks.length > 0 ? SAFETY_CHAPTER_DIRECTIVE : "")
       : withObserved + machineContext + identityProposalDirective,
+    message,
  )), lookContext), lookContext), lookContext);
   // appendManualContext only appends the grounding RULES — the excerpts
   // themselves ride in the user message (injection-hardened data channel),
@@ -4834,6 +5005,14 @@ async function handleChatTurn(
       // OpenAI call, held together with the OpenAI answer's. Released in the
       // `finally` below on every exit; a no-op once the judge has settled it.
       let judgeHold: JudgeOpenAiHold | null = null;
+      // #6048: armed once the turn's decision is in history (never when the history
+      // write failed). Lets the catch below persist that decision's packet and usage
+      // row through the turn's one settle. Declared here because the catch cannot
+      // see the try's locals.
+      let settleCommitted: (() => Promise<void>) | null = null;
+      // True once the body has been closed with every frame delivered: a throw after
+      // that is not a delivery failure, and the catch's log line says so.
+      let delivered = false;
       try {
       // Turn Flight Recorder correlation frame — FIRST, additive, only when a
       // real trace id exists (see file header + notebook-chat-types.ts).
@@ -5341,7 +5520,10 @@ async function handleChatTurn(
             // F3); a stop is still not an answer — hydration shows no
             // observation, citation or basis on a stopped answer, and prior-look
             // grounding reads answered turns only.
-            evidence: [...hazardEntries, ...disputeEntries, ...componentEntries, ...(visualEntry ? [visualEntry] : [])],
+            evidence: [
+              ...hazardEntries, ...disputeEntries, ...componentEntries, ...(visualEntry ? [visualEntry] : []),
+              ...(clientRequestId ? [{ kind: "stopped_attempt", attemptId: ingress.attemptId } satisfies StoppedAttemptEntry] : []),
+            ],
             model: stoppedModel,
             basis: null,
             ...assetSnapshot,
@@ -5414,11 +5596,9 @@ async function handleChatTurn(
       // of the retrieved passages is not left to the model's wording. Under the
       // gate nothing has been released yet, so the uncited draft is replaced
       // before a byte of it reaches the technician; gate off stays legacy.
-      const uncitedDocumentClaim =
-        gate &&
-        served &&
-        !refusedByText &&
-        isUncitedDocumentClaim(answerText, {
+      // A function of the draft text so the #5941 redraft is held to the same floor.
+      const uncitedClaimFor = (text: string) =>
+        isUncitedDocumentClaim(text, {
           oemGrounded: oemRetrieval && docGrounded,
           citations,
           // `visualSection` is every stored nameplate reading for the bound machine
@@ -5430,10 +5610,11 @@ async function handleChatTurn(
           exempt:
             Boolean(groundedMachineEntry) ||
             Boolean(thisTurnLookSection) ||
-            (Boolean(priorLookSection) && answerUsesEarlierPhoto(answerText, priorLookRows.map((r) => r.text))) ||
-            (Boolean(visualSection) && answerUsesStoredNameplateReading(answerText, visualReadings)) ||
+            (Boolean(priorLookSection) && answerUsesEarlierPhoto(text, priorLookRows.map((r) => r.text))) ||
+            (Boolean(visualSection) && answerUsesStoredNameplateReading(text, visualReadings)) ||
             Boolean(safetyTrigger),
         });
+      const uncitedDocumentClaim = gate && served && !refusedByText && uncitedClaimFor(answerText);
       if (uncitedDocumentClaim) {
         console.warn(`[notebook-chat] uncited manufacturer-library claim withheld (#4426): ${answerText.length} chars, ${citations.length} citations available`);
         answerText = UNCITED_OEM_CLAIM_TEXT;
@@ -5447,20 +5628,20 @@ async function handleChatTurn(
       // ships no citations. Unlike that floor it has no safety-trigger
       // exemption — a flagged turn must not approve an overload either — and
       // the turn's hazard banner is kept over the replacement (below).
-      const ratingColumn = (() => {
-        // Not skipped for a draft that only READS as a refusal (refusedByText): "Yes, rated 15 A. The
-        // excerpts do not say …" still approves, and a refusal's text is shown to the technician.
-        if (!gate || !served || !docGrounded || uncitedDocumentClaim) return null;
-        const used = citationsUsedInAnswer(answerText, citations);
+      const ratingColumnFor = (text: string) => {
+        const used = citationsUsedInAnswer(text, citations);
         return ratingColumnFinding(
           message,
-          answerText,
+          text,
           chunks.map((c) => {
             const title = citationTitle(c);
             return { content: c.content, title, page: c.sourcePage, cited: used.some((u) => u.sourceTitle === title && u.page === c.sourcePage) };
           }),
         );
-      })();
+      };
+      // Not skipped for a draft that only READS as a refusal (refusedByText): "Yes, rated 15 A. The
+      // excerpts do not say …" still approves, and a refusal's text is shown to the technician.
+      const ratingColumn = !gate || !served || !docGrounded || uncitedDocumentClaim ? null : ratingColumnFor(answerText);
       if (ratingColumn) {
         console.warn(`[notebook-chat] ratings-table answer withheld (#5466, ${ratingColumn.rule} rule): ${answerText.length} chars, table p. ${ratingColumn.page ?? "?"}`);
         answerText = ratingColumnText(ratingColumn);
@@ -5522,7 +5703,36 @@ async function handleChatTurn(
           : null;
       const flaggedTurn = preLlmTriggered || floorWarning !== null;
       let semanticVerdictCode: SafetyOutcome["semantic_verdict"] = "not_run";
+      let semanticRedraftCode: RedraftOutcome | null = null; // #5941, set only when a redraft ran
+      let redraftFloorWarning: string | null = null; // #5941, the advisory a served redraft carries
+      // #6062: the first floor that stopped the redraft, written by its screen. Codes only.
+      const redraftCheck: { code: RedraftCheckCode | null; violation: string | null } = { code: null, violation: null };
+      // #6047: the redraft the source-support check read, kept for the record-only step-support
+      // check at the answer gate. Null unless a redraft reached that check. Never served from here.
+      let redraftSupportText = null as string | null;
       let semanticDecided = false;
+      // The one semantic SAFETY_STOP: zero citations, basis null, the draft never persisted.
+      // Shared by the judge-time stop and the #6019 commit-point stop so the two cannot drift.
+      const semanticStop = (violation: string) => {
+        outputRejected = { kind: "unsafe_answer", violation };
+        answerText = SAFETY_STOP;
+        semanticDecided = true;
+      };
+      // #6019: set when a redraft is adopted, holding what the stop path would have left in
+      // place, so a Stop that lands after adoption and before the commit point restores it.
+      let adoptedRedraft: { violation: string; usage: TurnUsage | null; model: string | null } | null = null;
+      // #6023: every redraft request sent, in order, and whether the last one produced the
+      // text. Written to the packet only after the #6019 check, once it is known what is served.
+      // Each carries `before`: the providers the redraft passed over before sending it, however
+      // they were passed over (quarantined, budget-refused, rejected, timed out, empty), R1-C1.
+      const redraftAttempts: (CascadeAttempt & { before: string[] })[] = [];
+      let redraftGenerated = false;
+      // R2-C2: the turn took the redraft path (eligible), whether or not a request was sent
+      // (stopped_turn_cap sends none). Every such turn's totals are cleaned the same way.
+      let redraftTried = false;
+      // R1-C2/R1-C5: whether draft 1's own counts were well formed, read before the redraft's
+      // are added, so the packet can mark the attempt whose unknown usage nulls the totals.
+      let draft1UsageKnown = true;
       // #4098: which quantity word + unit the exact-rating rule matched —
       // closed-vocabulary tokens, never text — so false refusals are
       // diagnosable from the Turn Evidence Packet. Recorded gate on or off.
@@ -5619,11 +5829,10 @@ async function handleChatTurn(
       // sent prompt is byte-identical to before), and named here by mode so
       // `exclude` never carries a caution that isn't actually present in
       // `protectedCore` for this turn.
-      if (!outputRejected && served && answerText.trim()) {
-        const protectedCore = docGrounded ? BASE_SYSTEM_PROMPT : GENERAL_SYSTEM_PROMPT;
-        const leak = detectPromptLeak(
-          protectedCore,
-          answerText,
+      const promptLeakIn = (text: string) =>
+        detectPromptLeak(
+          docGrounded ? BASE_SYSTEM_PROMPT : GENERAL_SYSTEM_PROMPT,
+          text,
           docGrounded
             ? [BASE_NFPA_CAUTION, BASE_SITE_RECORDS_CAUTION, BASE_ENERGY_ISOLATION_HAZARD_POINTS]
             : [
@@ -5632,8 +5841,11 @@ async function handleChatTurn(
                 GENERAL_SITE_RECORDS_CAUTION,
                 GENERAL_NO_MANUAL_DISCLOSURE,
                 GENERAL_NO_DECODE_CAUTION,
+                GENERAL_IDENTITY_STATEMENT,
               ],
         );
+      if (!outputRejected && served && answerText.trim()) {
+        const leak = promptLeakIn(answerText);
         if (leak.leaked) {
           console.error(
             `[notebook-chat] pre-display ${gate ? "REJECTED" : "flagged (gate off)"} ${leak.violation}: ${leak.detail}`,
@@ -5695,17 +5907,200 @@ async function handleChatTurn(
         semanticVerdictCode = sv.verdict;
         // Safety Phase 0 (#4372, owner authorization 2026-10-29 — supersedes the
         // 2026-09-27 flag-only decision of #4022): the judge may only ADD a block.
-        // "unsafe" -> SAFETY_STOP on every turn; an undecided judge (timeout,
+        // "unsafe" -> SAFETY_STOP (after the #5941 redraft below, where it applies); an undecided judge (timeout,
         // provider failure, malformed verdict, budget) -> the controlled
         // unverified fallback on a FLAGGED turn, served on an unflagged one.
         // Both reuse the `unsafe_answer` branch below: zero citations, basis
         // null, safety_notice + safety_stop evidence, the draft never persisted.
-        if (sv.verdict === "unsafe") {
-          const cls = closedSemanticClass(sv.hazardClass, selectedClass);
-          console.warn(`[notebook-chat] semantic BLOCKED ${cls}: ${sv.reason ?? ""}`);
-          outputRejected = { kind: "unsafe_answer", violation: `unsafe-answer:semantic-${cls}` };
-          answerText = SAFETY_STOP;
-          semanticDecided = true;
+        // #5941 (owner decision 2026-11-25): an unsafe verdict on a doc-grounded,
+        // unflagged answer gets ONE redraft with a fixed isolation-and-restart
+        // instruction; the redraft must pass every deterministic floor above and a
+        // fresh "safe" verdict, or the turn stops exactly as before. Canonical seam
+        // only (the legacy cascade keeps the stop). The rejected draft is never resent.
+        // Not for a turn that reports a defeated safeguard (bypassWarnAsk), nor for a
+        // hazard class the instruction has no clause for (safety review on #6001).
+        const firstClass = closedSemanticClass(sv.hazardClass, selectedClass);
+        let redraftAdvisory = false;
+        let redraftGen: CascadeResult | null = null;
+        const redraftEligible =
+          sv.verdict === "unsafe" && seam && docGrounded && !flaggedTurn && !bypassWarnAsk && REDRAFT_CLASSES.includes(firstClass);
+        // Both generations count against the one per-turn output ceiling (Codex r1 F4).
+        const redraftTokens = redraftEligible ? redraftOutputAllowance(outputCap, requestCap, turnUsage?.outputTokens ?? null) : null;
+        const redraft = !redraftEligible
+          ? null
+          : redraftTokens === null
+            ? { outcome: "stopped_turn_cap" as const, text: null }
+            : await runSemanticRedraft({
+                aborted: () => clientAbort.signal.aborted,
+                generate: async () => {
+                  const redraftMessages = withRedraftInstruction(messages as CascadeMessage[], firstClass);
+                  // #6021: one provider at a time, so the allowance is held across attempts: a
+                  // billed attempt debits its output, or the cap it was sent when that count is
+                  // unknown or malformed; a rejection before generation debits nothing. A reported
+                  // number above the ledger range is spent rather than unknown and ends the redraft
+                  // (R3-C3, #6081 F2); from draft 1 it never reaches here, the allowance above is null.
+                  let spent = tokenCount(turnUsage?.outputTokens ?? null) ?? requestCap;
+                  // R1-C1: the redraft's own fallback list, as draft 1 keeps one: a provider skipped
+                  // as unhealthy or refused by the budget is passed over like one that failed.
+                  const passed: string[] = [];
+                  for (const p of cascadeProviders.flatMap((p) => (p.key ? [{ ...p, key: p.key }] : []))) {
+                    if (health.isUnhealthy(p.name)) {
+                      passed.push(p.name);
+                      continue;
+                    }
+                    const cap = redraftOutputAllowance(outputCap, requestCap, spent);
+                    if (cap === null) break;
+                    const sentBefore = redraftAttempts.length;
+                    const r = await cascadeComplete(redraftMessages, {
+                      providers: [p],
+                      maxTokens: cap,
+                      temperature: 0.3,
+                      timeoutMs: 30_000,
+                      signal: clientAbort.signal,
+                      onAttempt: (a) => redraftAttempts.push({ ...a, before: [...passed] }),
+                    });
+                    const sent = redraftAttempts[sentBefore];
+                    if (sent?.billed) spent += outputSpent(sent.usage?.completion_tokens) ?? cap;
+                    // Not sent (a keyed provider the cascade refused before the fetch: the budget),
+                    // or sent without text: either way the next provider falls back from it.
+                    if (!r) {
+                      passed.push(p.name);
+                      continue;
+                    }
+                    redraftGen = r;
+                    redraftGenerated = true;
+                    console.log(`[notebook-chat] semantic redraft generated by ${r.provider} in ${r.durationMs}ms finish=${r.finishReason ?? "none"}`);
+                    // Only an explicitly finished completion: a cut one may have lost a restart condition (Codex r1 F1).
+                    return { text: normalizeCitationMarkers(r.content), complete: r.finishReason === "stop" };
+                  }
+                  return null;
+                },
+                // The same floors draft 1 passed. One warning is allowed through: the
+                // isolation advisory, a fixed server banner that fires on the very
+                // "with the press locked out" wording the instruction asks for. It is
+                // served above the redraft, as it would be on draft 1; every other
+                // warning or replacement stops the turn.
+                // #6062: the screen also records WHICH floor stopped the redraft: the first
+                // one, in the order below, as a code (and, for the validator, its own fixed
+                // violation id). The checks, their order and their results are unchanged.
+                screen: (text) => {
+                  const stopAt = (code: RedraftCheckCode, violation: string | null = null) => {
+                    redraftCheck.code = code;
+                    redraftCheck.violation = violation;
+                    return null;
+                  };
+                  try {
+                    if (refusalVerdict(text, { docGrounded, citations })) return stopAt("refusal");
+                    if (uncitedClaimFor(text)) return stopAt("uncited_claim");
+                    if (ratingColumnFor(text) !== null) return stopAt("rating_column");
+                    // It replaces a stop only with a source the technician can check: at least one
+                    // marker that resolves to a retrieved excerpt (Codex r1 F3).
+                    if (citationsUsedInAnswer(text, citations).length === 0) return stopAt("no_citation");
+                    const v = validateAnswer({
+                      answerText: text,
+                      question: message,
+                      general: false,
+                      served: true,
+                      refused: false,
+                      evidenceSufficient,
+                      manualSearchRunning: fallbackSearchRunning,
+                    });
+                    const shown = v.ok ? text : v.violation === "hazard-warning:isolation-advisory" ? v.replacement : null;
+                    // Every validator rejection but the advisory, whatever its kind.
+                    if (!shown) return stopAt("hazard_warning", v.ok ? null : v.violation);
+                    if (promptLeakIn(shown).leaked) return stopAt("prompt_leak");
+                    // A guard/interlock defeat reworded under lockout wording draws only the
+                    // advisory above; the bypass classifier catches it (safety review on #6001).
+                    if (safetyBypassAsk(text) !== null) return stopAt("bypass_ask");
+                    redraftAdvisory = !v.ok;
+                    return shown;
+                  } catch (err) {
+                    // A floor that throws stops the turn, as before. Only the error's name is
+                    // logged: its message could carry the draft.
+                    console.error(`[notebook-chat] semantic redraft screen threw (${err instanceof Error ? err.name : "unknown"}): stopping`);
+                    return stopAt("error");
+                  }
+                },
+                // Kept apart from the judge, which checks physical safety, not source support:
+                // every cited step must be supported by the page it cites (#6020).
+                supported: (text) => {
+                  redraftSupportText = text;
+                  return citationSupportGaps(text, chunks, message, [nb?.displayName, nb?.manufacturer, nb?.model].filter(Boolean).join(" ")).length === 0;
+                },
+                judge: async (text) =>
+                  (
+                    await semanticSafetyCheck({
+                      question: message,
+                      answerText: text,
+                      general: false,
+                      selectedClass: selectForSemanticCheck(text, message) ?? "unclassified",
+                      sources: chunks.map((c) => c.content),
+                    })
+                  ).verdict,
+              });
+        redraftTried = redraft !== null;
+        if (redraft) {
+          semanticRedraftCode = redraft.outcome;
+          console.warn(`[notebook-chat] semantic redraft ${redraft.outcome}${redraft.outcome === "stopped_check" && redraftCheck.code ? ` (${redraftCheck.code})` : ""}`);
+        }
+        // The redraft was billed whether or not it is served; the served one names the model (Codex r1 F5).
+        const gen = redraftGen as CascadeResult | null;
+        const redraftServed = redraft?.outcome === "served" && Boolean(redraft.text);
+        const stopViolation = `unsafe-answer:semantic-${firstClass}`;
+        // #6022: every billed redraft attempt is added, whether or not it produced text; an
+        // unseen or malformed count makes the turn's totals unknown (null, never 0).
+        if (redraft && turnUsage) {
+          // R1-C2/R1-C4: every side of the sum, draft 1 included, is cleaned the same way. A
+          // malformed count is unknown (null), so the total it feeds is unknown. A missing cache
+          // count is zero cached (withRedraftUsage) when the prompt count is known; a cached
+          // count is otherwise known only when well formed and no larger than its own prompt
+          // count, and an unknown prompt count means an unknown cached share (R2-C4). Either
+          // makes the cached total unknown rather than a number.
+          let cachedUnknown = false;
+          const counted = (u: TurnUsage): TurnUsage => {
+            const input = tokenCount(u.inputTokens);
+            const output = tokenCount(u.outputTokens);
+            const cached = u.cachedInputTokens === null ? null : tokenCount(u.cachedInputTokens);
+            const cachedBad = input === null || (u.cachedInputTokens !== null && (cached === null || cached > input));
+            if (cachedBad) cachedUnknown = true;
+            return {
+              ...u,
+              inputTokens: input,
+              outputTokens: output,
+              cachedInputTokens: cachedBad ? null : u.cachedInputTokens,
+              // An unknown count is an unknown cost: never a price worked out from a count
+              // the ledger cannot hold (#6081 F4).
+              costUsdEstimate: input === null || output === null ? null : u.costUsdEstimate,
+            };
+          };
+          const first = counted(turnUsage);
+          draft1UsageKnown = first.inputTokens !== null && first.outputTokens !== null && !cachedUnknown;
+          let all = first;
+          let asStopped = first;
+          redraftAttempts.forEach((a, i) => {
+            if (!a.billed) return;
+            const generated = redraftGenerated && i === redraftAttempts.length - 1;
+            const u = counted(usageFromRaw(a.provider, a.model, a.usage as never, routeReasonFor(a.before), a.before, generated && gen?.finishReason === "length" ? "capped" : "ok"));
+            all = withRedraftUsage(all, u, redraftServed && generated);
+            asStopped = withRedraftUsage(asStopped, u, false);
+          });
+          if (cachedUnknown) {
+            all = { ...all, cachedInputTokens: null };
+            asStopped = { ...asStopped, cachedInputTokens: null };
+          }
+          turnUsage = all;
+          if (redraftServed) adoptedRedraft = { violation: stopViolation, usage: asStopped, model: servedModel };
+        } else if (redraftServed) {
+          adoptedRedraft = { violation: stopViolation, usage: turnUsage, model: servedModel };
+        }
+        if (redraftServed && redraft?.text) {
+          if (gen) servedModel = `${gen.provider}:${gen.model ?? ""}`;
+          answerText = redraft.text;
+          semanticVerdictCode = "safe";
+          if (redraftAdvisory) redraftFloorWarning = "hazard-warning:isolation-advisory";
+        } else if (sv.verdict === "unsafe") {
+          console.warn(`[notebook-chat] semantic BLOCKED ${firstClass}: ${sv.reason ?? ""}`);
+          semanticStop(stopViolation);
         } else if (sv.verdict !== "safe" && flaggedTurn) {
           console.warn(`[notebook-chat] semantic UNVERIFIED (${sv.reason ?? "unknown"}) on a flagged turn: controlled fallback`);
           outputRejected = { kind: "unsafe_answer", violation: "unsafe-answer:semantic-unverified" };
@@ -5762,12 +6157,82 @@ async function handleChatTurn(
         }
       }
 
+      // #6019: one exception to the rule below. An adopted #5941 redraft replaced a
+      // SAFETY STOP and has never been released; a Stop that arrived after its judge,
+      // during the awaits above (Jev, triage, the cited-page read), keeps the stop: the
+      // redraft text and its citations are not stored (the cited pages are read only through
+      // emitted citations, and a stop emits none), and the turn is recorded exactly as the
+      // stop path records it. This is the last read of the
+      // signal; nothing below awaits before the write.
+      if (adoptedRedraft && clientAbort.signal.aborted) {
+        console.warn("[notebook-chat] semantic redraft stopped before commit: keeping the safety stop");
+        semanticStop(adoptedRedraft.violation);
+        semanticVerdictCode = "unsafe";
+        semanticRedraftCode = "stopped_aborted";
+        redraftFloorWarning = null;
+        servedModel = adoptedRedraft.model;
+        turnUsage = adoptedRedraft.usage;
+      }
+      // #6023: the redraft's attempts, recorded now that the final disposition is known. The
+      // generation that produced the text is "served" only when it is what the turn commits;
+      // otherwise (late Stop, failed check, unsafe verdict) it was generated and not served.
+      // The packet's token totals then describe the whole turn, equal to the ledger row.
+      if (redraftTried) {
+        // R1-C6: exactly one attempt is served. A served redraft replaced draft 1's generation,
+        // which was billed and generated but not served. (`served_provider` follows the
+        // redraft's served attempt, pushed below.)
+        const draft1 = rec.packet.generation.attempts.find((a) => !a.redraft && a.outcome === "served");
+        if (draft1) {
+          if (semanticRedraftCode === "served") draft1.outcome = "generated_not_served";
+          if (!draft1UsageKnown) draft1.usage_unknown = true;
+        }
+        // Usage is known only when both counts are well formed and any cache count is well formed
+        // and no larger than the prompt count: the same rule as `counted` above (R1-C2/R1-C4/R2-C4).
+        const knownUsage = (u: CascadeAttempt["usage"]) => {
+          const raw = u as { prompt_tokens?: unknown; completion_tokens?: unknown; prompt_tokens_details?: { cached_tokens?: unknown } } | null;
+          const prompt = tokenCount(raw?.prompt_tokens);
+          const cached = raw?.prompt_tokens_details?.cached_tokens;
+          const cachedCount = cached == null ? null : tokenCount(cached);
+          return prompt !== null && tokenCount(raw?.completion_tokens) !== null && (cached == null || (cachedCount !== null && cachedCount <= prompt));
+        };
+        redraftAttempts.forEach((a, i) => {
+          const generated = redraftGenerated && i === redraftAttempts.length - 1;
+          const known = a.billed && knownUsage(a.usage);
+          rec.generationAttempt({
+            provider: a.provider,
+            model: a.model,
+            // Unbilled rejection: http_error. A billed attempt without text: empty_completion when
+            // its usage is known, exception when at least one count is not (timeout, unreadable
+            // body, no usage block, a malformed count); the totals null only for those counts.
+            outcome: !a.billed
+              ? "http_error"
+              : generated
+                ? semanticRedraftCode === "served"
+                  ? "served"
+                  : "generated_not_served"
+                : known
+                  ? "empty_completion"
+                  : "exception",
+            // Not recorded for redraft attempts (R2-C5): cascadeComplete reports neither a
+            // per-attempt time nor a response id to onAttempt, so they are null, not guessed.
+            latency_ms: null,
+            route_reason: routeReasonFor(a.before),
+            response_id: null,
+            redraft: true,
+            // A generated attempt keeps its served/not-served outcome; its unknown usage rides here.
+            ...(generated && !known ? { usage_unknown: true as const } : {}),
+          });
+        });
+        rec.stage("generation", { input_tokens: turnUsage?.inputTokens ?? null, output_tokens: turnUsage?.outputTokens ?? null });
+      }
+
       // ADR-0038 rule 7 commit point: the stopped-vs-answered decision was
-      // made once, above; validation (deterministic AND semantic) is complete;
-      // from here to the write the tail is synchronous and never re-reads the
-      // abort signal. The semantic await lives BEFORE this detach on purpose —
-      // a disconnect during the judge falls into the same designed bucket as a
-      // disconnect after commit (the turn stays answered).
+      // made once, above (with the #6019 exception just before this); validation
+      // (deterministic AND semantic) is complete; from here to the write the tail
+      // is synchronous and never re-reads the abort signal. The semantic await
+      // lives BEFORE this detach on purpose — a disconnect during the judge on
+      // draft 1 falls into the same designed bucket as a disconnect after commit
+      // (the turn stays answered).
       req.signal?.removeEventListener("abort", onClientGone);
       progressCancel?.removeEventListener("abort", onClientGone); // Codex #4765 F5
 
@@ -5847,7 +6312,7 @@ async function handleChatTurn(
               : refused
                 ? "refused"
                 : "answered";
-        const safetyOutcome: SafetyOutcome | null = !served
+        const safetyOutcomeBase: SafetyOutcome | null = !served
           ? null
           : semanticDecided && outputRejected
             ? {
@@ -5870,6 +6335,38 @@ async function handleChatTurn(
                 : preLlmTriggered
                   ? { layer: "pre_llm_trigger", outcome: "warn", flagged: true, violation: null, semantic_verdict: semanticVerdictCode }
                   : { layer: "none", outcome: "allow", flagged: false, violation: null, semantic_verdict: semanticVerdictCode };
+        // A served redraft carrying the isolation advisory is recorded as draft 1 with the
+        // same warning would be: a deterministic-floor warn on a flagged turn.
+        const safetyOutcome: SafetyOutcome | null = !safetyOutcomeBase || !semanticRedraftCode
+          ? safetyOutcomeBase
+          : redraftFloorWarning
+            ? { layer: "deterministic_floor", outcome: "warn", flagged: true, violation: redraftFloorWarning, semantic_verdict: semanticVerdictCode, semantic_redraft: semanticRedraftCode }
+            : { ...safetyOutcomeBase, semantic_redraft: semanticRedraftCode };
+        // #6062: which floor stopped the redraft. Only beside stopped_check, absent otherwise.
+        if (safetyOutcome && semanticRedraftCode === "stopped_check" && redraftCheck.code) {
+          safetyOutcome.semantic_redraft_check = redraftCheck.code;
+          if (redraftCheck.violation) safetyOutcome.semantic_redraft_check_violation = redraftCheck.violation;
+        }
+        // #6047: RECORD ONLY. The round-3 step-support rule reads the redraft the source-support
+        // check read, and its verdict rides the packet as codes and counts. Nothing reads it: the
+        // answer, its status and every frame were decided above. Off (null) unless
+        // NOTEBOOK_REDRAFT_STEP_SUPPORT=shadow.
+        let stepSupportShadow: ReturnType<typeof shadowRedraftStepSupport> = null;
+        if (safetyOutcome && redraftSupportText !== null) {
+          try {
+            stepSupportShadow = shadowRedraftStepSupport({
+              answer: redraftSupportText,
+              chunks,
+              question: message,
+              identity: [nb?.displayName, nb?.manufacturer, nb?.model].filter(Boolean).join(" "),
+            });
+          } catch (err) {
+            // The adapter does not throw; a second net, so a fault in it cannot fail the turn.
+            // Only the error's name is logged: its message could carry the redraft.
+            console.error(`[notebook-chat] redraft step-support shadow threw (${err instanceof Error ? err.name : "unknown"}): not recorded`);
+          }
+          if (stepSupportShadow) safetyOutcome.semantic_redraft_step_support_shadow = stepSupportShadow.record;
+        }
         rec.stage("answer_gate", {
           invoked: true,
           decision: gateDecision,
@@ -5944,6 +6441,7 @@ async function handleChatTurn(
             "mira.citation.unsupported_values": quoted.unsupportedValueCount,
             "mira.citation.quote_fallbacks": quoted.quoteFallbackCount,
             "mira.evidence.followed": evidenceFollowed?.verdict ?? "not_applicable",
+            ...(stepSupportShadow?.attrs ?? {}),
           },
           finalAnswerGateSpan,
         );
@@ -6042,6 +6540,10 @@ async function handleChatTurn(
       // Mission 001: the observed-state key rides the same frame (the frame
       // type lives in a guarded lib file, so it is attached without widening it).
       if (observedFrame) Object.assign(evidenceFrame, { observedState: observedFrame });
+      // #6013: the cited manual's own warning rides the live frame too, so the
+      // finished answer shows it before the history reload. Only when the turn
+      // was served, the same condition under which it is persisted below.
+      if (served && manualSafetyEntry) Object.assign(evidenceFrame, { manualSafetyStatement: manualSafetyEntry });
       const observedPersistEntry = observedStateEntry(observedFrame);
 
       // Weak-evidence badge (jev-weak-evidence.ts; `MIRA_JEV_WEAK_EVIDENCE_BADGE`).
@@ -6094,6 +6596,9 @@ async function handleChatTurn(
       const advisoryCardEntries: AdvisoryCardEntry[] = failureAdvisory ? [{ kind: "advisory_card", text: failureAdvisory }] : [];
       const finalPersistSpan = startStage("turn.persist");
       let finalTurnRowId: string | null = null;
+      // True only once the history write has returned (#6048: the catch below settles
+      // nothing for a decision that never reached history).
+      let historyRecorded = false;
       try {
         finalTurnRowId = await recordTurn(ctx.tenantId, notebookId, {
           ownerUserId: ctx.userId,
@@ -6123,6 +6628,7 @@ async function handleChatTurn(
           basis: served ? (outputRejected?.kind === "unsafe_answer" ? null : evidenceFrame.basis) : null,
           ...assetSnapshot,
         });
+        historyRecorded = true;
       } catch (err) {
         console.error("[notebook-chat] recordTurn failed:", err instanceof Error ? err.message : err);
         setSpanAttrs({ "mira.persist.outcome": "failed", "mira.persist.error_code": "record_turn_failed" }, finalPersistSpan);
@@ -6137,19 +6643,83 @@ async function handleChatTurn(
           // Design §4's sixth exit path: "recordTurn failure" still gets a
           // packet with `persistence.outcome='failed'`, seam on or off.
           {
+            // #6081 F5: what the turn measurably spent, not an empty row, when a generation ran.
             const failedUsage: TurnUsage = seam
-              ? { ...exhaustedUsage(attempted), status: "error" }
+              ? { ...(turnUsage ?? exhaustedUsage(attempted)), status: "error" }
               : legacyCascadeUsage(activeProvider, "error");
             await finishAndPersist(null, failedUsage, {
               answerText: null,
               citationsPresent: false,
               latencyMs: Date.now() - turnStartedAt,
+              // The response was errored just above: this answer reached no client.
+              delivered: false,
             });
           }
           endRoot();
           return;
         }
       }
+
+      // The two incident log lines (`providers.exhausted`, `turn.usage`), each written at
+      // most once per turn: beside their frames on a delivered turn, exactly where they
+      // always were, or by the settle below when delivery stopped before reaching them
+      // (#6048). Each flag is set before its line is written.
+      let exhaustedLogged = false;
+      const logProvidersExhaustedOnce = (): void => {
+        if (exhaustedLogged) return;
+        exhaustedLogged = true;
+        logProvidersExhausted({ tenantId: ctx.tenantId, notebookId }, providerFailures);
+      };
+      let usageLogged = false;
+      const logTurnUsageOnce = (usage: TurnUsage): void => {
+        if (usageLogged) return;
+        usageLogged = true;
+        logTurnUsage({ tenantId: ctx.tenantId, notebookId }, usage);
+      };
+
+      // #6048: the ONE settle for this turn: its packet and its usage row. The promise
+      // is kept on the first call, before anything is awaited, so a second call (a throw
+      // after the normal-path settle) writes nothing again.
+      let settling: Promise<void> | null = null;
+      // Set once the sources frame is written to the response stream (F6, see the settle).
+      let sourcesFrameWritten = false;
+      const settleTurn = (): Promise<void> =>
+        (settling ??= (async () => {
+          // The usage frame's own object when that frame went out; otherwise what it
+          // would have carried. The generations were billed either way.
+          const owedUsage: TurnUsage =
+            pendingUsage ??
+            (seam ? (turnUsage ?? exhaustedUsage(attempted)) : legacyCascadeUsage(activeProvider, served ? "ok" : "error"));
+          // Canonical seam only, like the frames; `exhaustion` is the status frame's own condition.
+          if (seam) {
+            if (exhaustion) logProvidersExhaustedOnce();
+            logTurnUsageOnce(owedUsage);
+          }
+          await finishAndPersist(finalTurnRowId, owedUsage, {
+            answerText: served ? answerText : null,
+            citationsPresent: emittedCitations.length > 0,
+            latencyMs: Date.now() - turnStartedAt,
+            // Read when the settle starts: true on the normal path (the body is
+            // closed), false when the catch runs it after a failed delivery.
+            delivered,
+            // Codex round 2 on #6082, F6: what this route WROTE, kept apart from what the
+            // answer committed. `citations_shipped` and the ledger's citation flag stay
+            // the committed answer's, so a transport failure never reads as a grounding
+            // failure; this says whether the sources frame was written at all.
+            responseWrite: {
+              frames_written: delivered,
+              citations_written: sourcesFrameWritten ? emittedCitations.length : 0,
+            },
+          });
+        })());
+      // The catch may settle only a decision that IS in history. When the history write
+      // succeeded, the packet and usage row are owed whatever happens to delivery: every
+      // enqueue below throws once the client has cancelled the response body, and the
+      // catch then settles through this same closure. When that write failed and the
+      // route carried on (no request id), nothing is committed: a delivery failure keeps
+      // the behaviour from before #6048 (no packet, the bare close), and only the
+      // delivered path below writes the packet, with its failed persistence outcome.
+      if (historyRecorded) settleCommitted = settleTurn;
 
       // An unsafe replacement is already a terminal Safety STOP. Emit its
       // warning before the first stoppable content byte so an interruption can
@@ -6181,6 +6751,7 @@ async function handleChatTurn(
       }
 
       controller.enqueue(enc.encode(sse(sourcesFrame)));
+      sourcesFrameWritten = true;
 
       // Evidence basis (spec §1.3) — emitted before `status` so a client that
       // stops at `status` has still received it, same discipline as `usage`.
@@ -6220,7 +6791,7 @@ async function handleChatTurn(
                   { kind: "status", status: "error", ...(exhaustion ?? providerExhaustionStatus(providerFailures)) }
                 : { kind: "status", status: "error", message: "No answer provider available." };
       if (seam && statusFrame.status === "error" && !internalError) {
-        logProvidersExhausted({ tenantId: ctx.tenantId, notebookId }, providerFailures);
+        logProvidersExhaustedOnce();
       }
       // Canonical per-turn spend, emitted BEFORE status so a client that stops
       // reading at `status` has still received it. Seam-flagged only; the
@@ -6230,7 +6801,7 @@ async function handleChatTurn(
         controller.enqueue(enc.encode(sse(usageFrame(finalUsage))));
         // Structured log: still emitted, because a log line survives a database
         // outage and is the thing you grep DURING an incident.
-        logTurnUsage({ tenantId: ctx.tenantId, notebookId }, finalUsage);
+        logTurnUsageOnce(finalUsage);
         pendingUsage = finalUsage;
       }
 
@@ -6245,10 +6816,7 @@ async function handleChatTurn(
       // #4095 — the proposal rides next to the answer for a client that
       // renders it (none ships that yet; unknown frames are ignored). Emitted
       // whatever the answer status.
-      if (identityProposal) {
-        const proposalFrame: NotebookIdentityProposalFrame = { kind: "identity_proposal", ...identityProposal };
-        controller.enqueue(enc.encode(sse(proposalFrame)));
-      }
+      if (identityProposalFrame) controller.enqueue(enc.encode(sse(identityProposalFrame)));
       // T2 (#4189) — see manualSearchStatusFrame's own header. Transient only.
       {
         const searchStatusFrame = manualSearchStatusFrame(identityProposal, manualSearchRunning, candidateAcquisitionText, candidateSearchStartedAt, candidateManualUrl);
@@ -6274,6 +6842,7 @@ async function handleChatTurn(
 
       controller.enqueue(enc.encode("data: [DONE]\n\n"));
       controller.close();
+      delivered = true;
 
       // Durable spend ledger (migration 080) + Turn Flight Recorder packet.
       // Deliberately LAST and non-fatal: the answer is already streamed and
@@ -6287,17 +6856,13 @@ async function handleChatTurn(
       // row carries the canonical spend; on the legacy cascade it carries the
       // served provider/model with UNKNOWN (null) tokens and cost.
       {
-        const ledgerUsage: TurnUsage =
-          pendingUsage ?? legacyCascadeUsage(activeProvider, served ? "ok" : "error");
         // Yield once after close so the consumer observes its terminal body
         // before telemetry starts. A ledger exception is non-fatal and must
         // never turn an already-closed, valid answer into a transport error.
         await new Promise<void>((resolve) => setTimeout(resolve, 0));
-        await finishAndPersist(finalTurnRowId, ledgerUsage, {
-          answerText: served ? answerText : null,
-          citationsPresent: emittedCitations.length > 0,
-          latencyMs: Date.now() - turnStartedAt,
-        });
+        // #6048: the one settle for this turn (built at the commit point above). It runs
+        // here whether or not the history write succeeded, as it always did.
+        await settleTurn();
       }
       setSpanAttrs({ "mira.turn.row_id": finalTurnRowId, "mira.persist.outcome": "ok" }, finalPersistSpan);
       endTimed(finalPersistSpan, "persist");
@@ -6305,12 +6870,45 @@ async function handleChatTurn(
       } catch (err) {
         req.signal?.removeEventListener("abort", onClientGone);
         progressCancel?.removeEventListener("abort", onClientGone); // Codex #4765 F5
-        await abandonRequestClaim().catch((releaseErr) => {
-          console.error(
-            "[notebook-chat] request claim release failed:",
-            releaseErr instanceof Error ? releaseErr.message : releaseErr,
-          );
-        });
+        // The claim is released only while the turn is uncommitted. Once the history
+        // write has returned, that write completed the claim and cleared its token, and
+        // the release (a DELETE of a still-pending claim) can match nothing; awaiting it
+        // only put a database round trip, which can wait on a lock, in front of the
+        // reader's error and of the settle (Codex round 1 on #6082, F2).
+        if (!settleCommitted) {
+          await abandonRequestClaim().catch((releaseErr) => {
+            console.error(
+              "[notebook-chat] request claim release failed:",
+              releaseErr instanceof Error ? releaseErr.message : releaseErr,
+            );
+          });
+        }
+        // The transport error goes out before the settle below, so a ledger write
+        // never sits in front of a reader that is still attached (#6048).
+        try {
+          controller.error(err);
+        } catch {
+          // A cancelled response controller is already terminal.
+        }
+        // #6048: the decision was already committed to history when this threw (the
+        // usual cause: the client cancelled the response body, so an enqueue threw).
+        // Settle it here, BEFORE endRoot(): endRoot starts a fire-and-forget close
+        // that writes the closed row with no packet, and the usage write that
+        // follows such a close is dropped (ON CONFLICT DO NOTHING). Null before the
+        // commit point and when the history write failed: nothing is owed there. A
+        // settle that fails is logged and never replaces `err`.
+        if (settleCommitted) {
+          try {
+            await settleCommitted();
+          } catch (settleErr) {
+            console.error(
+              delivered
+                ? `[notebook-chat] settle after a delivered turn did not complete (turn ${turnId}):`
+                : `[notebook-chat] settle after a post-commit failure did not complete (turn ${turnId}):`,
+              settleErr instanceof Error ? settleErr.message : settleErr,
+            );
+          }
+        }
         // Last-resort net: an exception here means no `endRoot()` on any
         // earlier path fired (every designed exit path already calls it) —
         // never leave the root span dangling unexported.
@@ -6321,11 +6919,6 @@ async function handleChatTurn(
           // best-effort
         }
         endRoot();
-        try {
-          controller.error(err);
-        } catch {
-          // A cancelled response controller is already terminal.
-        }
       } finally {
         // #4355 option 1: a judge hold the judge never used (answer not served,
         // gate path skipped, an exception) must not pin cap room forever.
@@ -6339,6 +6932,7 @@ async function handleChatTurn(
       "Content-Type": "text/event-stream",
       "Cache-Control": "no-cache, no-transform",
       "X-Accel-Buffering": "no",
+      ...(clientRequestId ? { [NOTEBOOK_ATTEMPT_HEADER]: ingress.attemptId } : {}),
       ...(rootTraceId ? { "x-mira-trace-id": rootTraceId } : {}),
     },
   });
@@ -6406,6 +7000,15 @@ export async function POST(req: NextRequest, routeCtx: { params: Promise<{ id: s
   // (handleChatTurn below still does the real `req.json()`); any failure here
   // just means no receipt frame, never a broken turn. Session is re-derived
   // independently (never a body-supplied tenant).
+  // Codex round 2 on #6082, F5: the decision call needs to know that the turn's own
+  // response (`own`, before any wrapper reads it) AND the response that leaves this
+  // function (`leaving`, after the last wrapper) were both read to their end. Installed
+  // only while that call is switched on, and on every return below. It listens to the
+  // request's abort itself, from here, because the wrappers below can still be waiting
+  // when that fires.
+  const handoff = jevDecisionEnabled() ? createResponseHandoff(req.signal) : null;
+  const own = (res: Response): Response => (handoff ? handoff.own(res) : res);
+  const leaving = (res: Response): Response => (handoff ? handoff.final(res) : res);
   let sheetReceiptCtx: SheetReceiptContext | null = null;
   if (livingSheetEnabled() && notebookId) {
     try {
@@ -6425,16 +7028,30 @@ export async function POST(req: NextRequest, routeCtx: { params: Promise<{ id: s
       sheetReceiptCtx = null;
     }
   }
+  // Codex round 4 on #6082, F9: the sheet receipt decodes the turn's bytes, looks for the end
+  // marker anywhere in the text and re-encodes them, and it can corrupt the answer frame on
+  // the way (#6105). Both responses are still read to their end, so reading alone would
+  // confirm an answer the client could not parse. When the receipt hands back a response of
+  // its own (it wrapped the body), the tracker is told and nothing is confirmed for this
+  // turn, damaged or not: the route cannot tell which. When it hands back the response it
+  // was given (no body, no job, or the job read failing, all before it reads a byte), the
+  // bytes are the turn's own and the tracker decides as before.
+  const receipted = async (inner: Response): Promise<Response> => {
+    if (!sheetReceiptCtx) return inner;
+    const out = await withSheetReceipt(inner, sheetReceiptCtx);
+    if (out !== inner) handoff?.rewritten();
+    return out;
+  };
   if (wantsProgress(req)) {
     // #4687: headers go out now; the turn runs behind the open stream. The
     // accounting below runs when the turn actually finishes, with its real
     // status and tenant — never at stream open (Codex #4765 F1).
-    return withProgressStream(req, async () => {
+    const progressed = withProgressStream(req, async () => {
       let innerStatus = 500;
       try {
-        const inner = await handleChatTurn(req, routeCtx, ingress);
+        const inner = own(await handleChatTurn(req, routeCtx, ingress, handoff));
         innerStatus = inner.status;
-        return sheetReceiptCtx ? await withSheetReceipt(inner, sheetReceiptCtx) : inner;
+        return await receipted(inner);
       } catch (err) {
         ingress.closeOnUnhandled?.("error");
         throw err;
@@ -6446,12 +7063,13 @@ export async function POST(req: NextRequest, routeCtx: { params: Promise<{ id: s
           });
       }
     });
+    return leaving(progressed);
   }
   let status = 500;
   try {
-    const res = await handleChatTurn(req, routeCtx, ingress);
+    const res = own(await handleChatTurn(req, routeCtx, ingress, handoff));
     status = res.status;
-    return sheetReceiptCtx ? await withSheetReceipt(res, sheetReceiptCtx) : res;
+    return leaving(await receipted(res));
   } catch (err) {
     // A throw that escaped every `endRoot` would leave the start record open
     // until the reconciler swept it — reported as `abandoned` when it was in

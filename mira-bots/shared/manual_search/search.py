@@ -649,20 +649,86 @@ _TRAIL_JUDGE_FIELDS = (
 )
 
 
-def _document_key(url: str) -> str:
-    """The document a server is asked for: the URL without its fragment, which never
-    leaves the client, but with its query string, which can select another document
-    (#5850). Compared only, against PDFs the judge rejected; the URL shown to the
-    technician keeps its fragment."""
-    return (url or "").split("#", 1)[0]
+def _without_userinfo(netloc):
+    """``netloc`` without a ``user:password@`` part, split where ``urlparse`` splits
+    it (the last ``@``). A search result is a third-party URL; its credentials never
+    reach the trail (#5933). Anything else passes through unchanged."""
+    return netloc.rpartition("@")[2] if isinstance(netloc, str) else netloc
+
+
+def _userinfo_of(netloc) -> str:
+    """The ``user:password`` part of ``netloc``, empty when there is none."""
+    return netloc.rpartition("@")[0] if isinstance(netloc, str) else ""
+
+
+# A browser (and the Hub's ``new URL``) reads an http(s) authority after ANY run of
+# slashes or backslashes, ends it at the first slash, backslash, ``?`` or ``#``, and
+# ends its userinfo at the last ``@``. Python's ``urlparse`` needs exactly ``//`` and
+# does not stop at a backslash, so the two can disagree about what the userinfo
+# and the host are (#5940 F1, F3).
+_BROWSER_AUTHORITY = re.compile(r"(?i)https?:[/\\]*([^/\\?#]*)")
+_TRAIL_HOST = re.compile(r"(?i)(?:[a-z0-9-]+(?:\.[a-z0-9-]+)*\.?|\[[0-9a-f:.]+\])(?::[0-9]{1,5})?")
+# Userinfo inside free text: an http(s), ftp or ws(s) URL after any run of slashes
+# or backslashes, as a browser reads it, or any other scheme after ``//``.
+_TEXT_URL_USERINFO = re.compile(
+    r"(?i)\b((?:https?|ftp|wss?):[/\\]*|[a-z][a-z0-9+.\-]*://)[^\s/\\?#]*@"
+)
+
+
+def _browser_userinfo_and_host(url: str) -> tuple[str, str] | None:
+    """(userinfo, host[:port]) as a browser splits an http(s) URL, else None."""
+    m = _BROWSER_AUTHORITY.match(re.sub(r"[\t\n\r]", "", url or "").strip())
+    if not m:
+        return None
+    userinfo, _, host = m.group(1).rpartition("@")
+    return userinfo, host
+
+
+def _unverifiable(url: str) -> bool:
+    """A URL holding an ``@`` that the trail cannot show safely: Python and a browser
+    split its authority differently, or its host is not plainly a hostname or an IP.
+    Shown, such a URL would carry its userinfo, or name a host a browser would not
+    go to. A URL with no ``@`` has no userinfo for any parser and is never refused."""
+    if "@" not in (url or ""):
+        return False
+    p = urlparse(url)
+    browser = _browser_userinfo_and_host(url)
+    return (
+        browser is None
+        or "\\" in p.netloc
+        or _without_userinfo(p.netloc) != browser[1]
+        or not _TRAIL_HOST.fullmatch(browser[1])
+    )
 
 
 def trail_url(url: str) -> str:
-    """The URL without its query string or fragment: signed download tokens
-    (ABB's ``x-sign``) are credentials-like and would make one document look
-    like many."""
+    """The URL without its userinfo, query string or fragment: a ``user:password``
+    part and signed download tokens (ABB's ``x-sign``) are credentials-like, and
+    the tokens would make one document look like many. Empty when the URL holds an
+    ``@`` the trail cannot verify (#5940 F1, F3): the Hub drops a row whose URL does
+    not parse, and the search itself still sees the original URL."""
+    if _unverifiable(url):
+        return ""
     p = urlparse(url or "")
-    return f"{p.scheme}://{p.netloc}{p.path}" if p.scheme and p.netloc else (url or "")[:200]
+    if p.scheme and p.netloc:
+        return f"{p.scheme}://{_without_userinfo(p.netloc)}{p.path}"
+    return (url or "")[:200]
+
+
+def _trail_title(title: str, url: str) -> str:
+    """The title without any URL userinfo, then cut to 120 characters (#5940 F2).
+    A provider may echo the link as its title, with or without a scheme, so the
+    candidate's own userinfo goes too. Scoring and selection keep the original."""
+    t = title or ""
+    if "@" in t:
+        t = _TEXT_URL_USERINFO.sub(r"\1", t)
+        own = {_userinfo_of(urlparse(url or "").netloc)}
+        browser = _browser_userinfo_and_host(url)
+        if browser is not None:
+            own.add(browser[0])
+        for userinfo in sorted(own - {""}, key=len, reverse=True):
+            t = t.replace(userinfo + "@", "")
+    return t[:120]
 
 
 @dataclass
@@ -686,8 +752,8 @@ class AcquisitionTrail:
             row = {
                 "rank": rank,
                 "url": trail_url(url),
-                "host": c.get("host", ""),
-                "title": (c.get("title") or "")[:120],
+                "host": "" if _unverifiable(url) else _without_userinfo(c.get("host", "")),
+                "title": _trail_title(c.get("title") or "", url),
                 "score": c.get("score"),
                 "pass": c.get("pass"),
                 "direct_pdf": bool(c.get("is_direct_pdf")),
@@ -1274,7 +1340,55 @@ async def search_manual(
     # without a manual (`_unless_extras`), so they never change what it reads, sends,
     # retries or answers before then (#5890 round 2).
     set_aside: list[dict] = []  # hits `_collect` drops
+    aside_pass: dict[int, str] = {}  # id of a set-aside hit -> the pass that set it aside
     retry_extras: list[dict] = []  # extra PDFs the typed-pass retry did not read
+    retry_read: list[dict] = []  # PDFs the typed-pass retry sent to the judge
+
+    def _read_so_far() -> list[dict]:
+        """Every candidate this search has sent to the judge, in any round. Round one's
+        reads and the extra reads are in ``candidates``; the retry's are kept in
+        ``retry_read``, since its result is discarded on a miss."""
+        return [*candidates, *retry_read]
+
+    def _rejected_documents() -> set[tuple[str, str]]:
+        """Every PDF this search has read and the judge rejected, in any round, as
+        :func:`_judge.same_document_key`. A form of one of these is not read again: the
+        server never sees a fragment, so the judge would get the text it already
+        rejected, under the same title (#5850, #5900)."""
+        return {_judge.same_document_key(c) for c in _read_so_far() if _judge.is_rejected(c)}
+
+    def _judged_rejection_of(offer: dict, listed: list[dict]) -> dict | None:
+        """The judge's rejection to return in place of ``offer``, an unread candidate
+        the search is about to offer, when the judge read and rejected another form of
+        its document in any round so far; otherwise None (#5897).
+
+        Only the answer changes: the offer is made where main makes it, after main's
+        probes, reads and queries. ``listed`` is the caller's list of rejections, and
+        a rejection from a later round is added to it, so the answer carries the
+        rejection it is."""
+        key = _judge.same_document_key(offer)
+        read = _read_so_far()
+        form = next(
+            (c for c in read if _judge.is_rejected(c) and _judge.same_document_key(c) == key),
+            None,
+        )
+        if form is None:
+            return None
+        known = {r["url"] for r in listed}
+        return _as_judged_rejection(
+            form, listed + [r for r in _rejections(read) if r["url"] not in known]
+        )
+
+    def _found(hits: list[dict], label: str, aside: list[dict] | None) -> list[dict]:
+        """`_collect` for one query pass. Its candidates carry the pass that found them
+        (acquisition trail only). The hits it sets aside in ``aside`` keep main's
+        fields; their pass is kept in ``aside_pass``, for the trail's copy of an offer
+        (#5896, #5935)."""
+        before = len(set_aside)
+        found = _tagged(_collect(hits, make, model, part_number, aside), label)
+        for c in set_aside[before:]:
+            aside_pass[id(c)] = label
+        return found
 
     def _extra(c: dict) -> bool:
         """The judge's relevance check misses it, but it names the make as a whole
@@ -1305,7 +1419,8 @@ async def search_manual(
                 # positions follow the others, a URL keeps the first position it
                 # was queued at, a PDF queued here is no longer listed as not
                 # queued, and one this round left out carries this round's reason
-                # unless an earlier round queued it (#5899 Codex F2).
+                # unless an earlier round queued it (#5899 Codex F2). That includes
+                # a PDF this round queued and then cut at its batch limit (#5903).
                 queued = list(trace.get("queue") or [])
                 prior = list(trail.judge.get("queue") or [])
                 queue = prior + [u for u in queued if u not in prior]
@@ -1314,12 +1429,18 @@ async def search_manual(
                 for u in queued:
                     not_queued.pop(u, None)
                 for u, why in (trace.get("not_queued") or {}).items():
-                    if u not in queue:
+                    if u not in prior:
                         not_queued[u] = why
                 if trace.get("stop"):
                     trail.judge["stop"] = trace["stop"]
         if read and _judge.is_match(read[0]):
-            return _as_judged_match(read[0], rejected + _rejections(read))
+            # The typed-pass retry's rejections too, as the retry's own match lists
+            # them, though a miss discards what the retry returns (#5898). A PDF the
+            # retry left unread and this round read is this round's, so each is listed
+            # once, in the order the rounds read them.
+            here = {c["url"] for c in read}
+            retry = [r for r in _rejections(retry_read) if r["url"] not in here]
+            return _as_judged_match(read[0], rejected + retry + _rejections(read))
         return None
 
     async def _exact_part_match(pool: list[dict], rejected: list[dict]) -> dict | None:
@@ -1330,13 +1451,8 @@ async def search_manual(
         only the make still wait for main's miss endings (``_unless_extras``)."""
         if not part_number:
             return None
-        # A fragment form of a PDF the judge read and rejected, under the same title,
-        # would give the judge the text it already rejected: the typed-pass retry's
-        # rule (#5850), applied here (#5899 Codex F1). No retry has run before main's
-        # offer, so ``pool`` holds every PDF read so far.
-        judged = {
-            (_document_key(c["url"]), c.get("title") or "") for c in pool if _judge.is_rejected(c)
-        }
+        # A form of a PDF the judge read and rejected is not read again (#5899 Codex F1).
+        rejected_documents = _rejected_documents()
         pdfs = [
             c
             for c in pool
@@ -1344,7 +1460,7 @@ async def search_manual(
             and not c.get("judge")
             and not _judge.relevant(c, make, model)
             and _names_part_number(c, part_number)
-            and (_document_key(c["url"]), c.get("title") or "") not in judged
+            and _judge.same_document_key(c) not in rejected_documents
         ]
         return await _judged_extra(pdfs, rejected)
 
@@ -1362,11 +1478,19 @@ async def search_manual(
         match among them is returned. Otherwise ``answer`` stands, untouched. Where
         that is nothing, the first extra page in ``pool`` or ``set_aside`` the make
         screen accepts is offered unread, as the search offers an unread page. The
-        retry's extras are read but never offered (#5844 Codex F5, F6)."""
+        retry's extras are read but never offered (#5844 Codex F5, F6).
+
+        A form of a document the judge rejected, in any round, is not read (#5900).
+        Where the offer below is one, the search returns that rejection (#5897)."""
         extras = [c for c in pool if _extra(c)]
         if judged:
+            rejected_documents = _rejected_documents()
             pdfs = [
-                c for c in (*extras, *retry_extras) if c.get("is_direct_pdf") and not c.get("judge")
+                c
+                for c in (*extras, *retry_extras)
+                if c.get("is_direct_pdf")
+                and not c.get("judge")
+                and _judge.same_document_key(c) not in rejected_documents
             ]
             match = await _judged_extra(pdfs, rejected)
             if match is not None:
@@ -1385,6 +1509,10 @@ async def search_manual(
             # but a stricter screen must apply to them too.
             if screen_unread and not _may_offer_unread(c, make, part_number):
                 continue
+            # After the reads above, whose rejections count too (#5897).
+            rejection = _judged_rejection_of(c, rejected)
+            if rejection is not None:
+                return rejection
             c["validated"] = False
             if judged:
                 c.setdefault("reason", _judge.REASON_JUDGE_UNAVAILABLE)
@@ -1392,6 +1520,17 @@ async def search_manual(
                     "reason_detail", "Could not read the candidate PDF — review before use."
                 )
                 c["judged_rejected"] = rejected
+            if trail is not None:
+                # A set-aside page is on no list the trail shows. It joins the trail's
+                # own copy as the offer, never main's candidate or judge pools (#5896).
+                # The trail's row is a copy that carries the pass; the offer returned
+                # keeps main's fields (#5935).
+                shown = trail.ranked if trail.ranked is not None else trail.candidates
+                if all(x["url"] != c["url"] for x in shown):
+                    row = {**c, "pass": aside_pass.get(id(c), c.get("pass"))}
+                    trail.candidates = list(trail.candidates) + [row]
+                    if trail.ranked is not None:
+                        trail.ranked = list(trail.ranked) + [row]
             return c
         return None
 
@@ -1540,7 +1679,7 @@ async def search_manual(
         q1 = f'"{model}" manual filetype:pdf site:{oem_domains[0]}'
         hits = await _send(q1, "q1 (site-scoped)")
         if hits:
-            candidates.extend(_tagged(_collect(hits, make, model, part_number, set_aside), "q1"))
+            candidates.extend(_found(hits, "q1", set_aside))
 
     typed_in_flight: str | None = None  # the retry's unanswered query, for the trail
     retry_unfinished = False  # the retry left a spelling unanswered or a PDF unread
@@ -1586,9 +1725,7 @@ async def search_manual(
                 retry_unfinished = True
             if hits is None:
                 continue
-            found = _tagged(
-                _collect(hits, make, model, part_number, None if second else set_aside), "q2"
-            )
+            found = _found(hits, "q2", None if second else set_aside)
             if i:
                 # A hit from a re-hyphenated form is a weaker signal than one
                 # from the nameplate's own spelling: it must not win a tie.
@@ -1634,17 +1771,13 @@ async def search_manual(
             # compared by its exact URL, as before, so an unread first-round copy,
             # a second form of a new document, or a form whose title tells the
             # judge something new stays readable (#5870 Codex F1, F2, F4).
-            judged = {
-                (_document_key(c["url"]), c.get("title") or "")
-                for c in ranked
-                if _judge.is_rejected(c)
-            }
+            judged = _rejected_documents()
             seen_urls = {c["url"] for c in ranked}
             more: list[dict] = []
             for c in sorted(found, key=lambda c: -c["score"]):
                 if c["url"] in seen_urls:
                     continue
-                if (_document_key(c["url"]), c.get("title") or "") in judged:
+                if _judge.same_document_key(c) in judged:
                     continue
                 seen_urls.add(c["url"])
                 more.append(c)
@@ -1677,6 +1810,9 @@ async def search_manual(
                 )
                 if second_trace.get("stop"):
                     judge_trace["stop"] = second_trace["stop"]
+            # Its rejections hold for the rest of the search, though a miss discards
+            # what this returns (#5900).
+            retry_read.extend(more)
             # Read at the end, only where the search would end without a manual.
             retry_extras.extend(
                 c for c in more if c.get("is_direct_pdf") and not c.get("judge") and _extra(c)
@@ -1758,7 +1894,7 @@ async def search_manual(
         q3 = f"{make} {model} manual support"
         hits = await _send(q3, "q3 (wide)")
         if hits:
-            candidates.extend(_tagged(_collect(hits, make, model, part_number, set_aside), "q3"))
+            candidates.extend(_found(hits, "q3", set_aside))
 
     if identification_link:
         from ..drive_packs.identification_link import classify_payload  # noqa: PLC0415
@@ -1906,6 +2042,10 @@ async def search_manual(
                     match = await _retry_before_offer(ranked, judge_trace)
                 if match is not None:
                     return match
+                # Those reads' rejections count too (#5897, #5913 Codex F1).
+                rejection = _judged_rejection_of(c, rejected_out)
+                if rejection is not None:
+                    return rejection
             c["validated"] = True
             if use_judge:
                 # The judge is on but this candidate was never READ (fetch
@@ -1953,6 +2093,9 @@ async def search_manual(
             match = await _retry_before_offer(ranked, judge_trace)
         if match is not None:
             return match
+        rejection = _judged_rejection_of(deduped[0], rejected_out)
+        if rejection is not None:
+            return rejection
     deduped[0]["validated"] = False
     if use_judge:
         deduped[0].setdefault("reason", _judge.REASON_JUDGE_UNAVAILABLE)
@@ -1980,11 +2123,16 @@ def _every_queued_pdf_rejected(ranked: list[dict], trace: dict) -> bool:
 
 
 def _rejections(ranked: list[dict]) -> list[dict]:
-    """Every judged rejection in ``ranked``, with the judge's reason."""
+    """Every judged rejection in ``ranked``, with the judge's reason. Two forms of one
+    document read side by side can get verdicts that disagree. The document is then
+    the manual, as main returns it, and its rejected form is not listed: one result
+    never calls a document both the manual and not the manual (#5902). The trail
+    keeps both verdicts as the judge gave them."""
+    matched = {_judge.same_document_key(c) for c in ranked if _judge.is_match(c)}
     return [
         {"url": c["url"], "reason": (c.get("judge") or {}).get("reason", "")}
         for c in ranked
-        if _judge.is_rejected(c)
+        if _judge.is_rejected(c) and _judge.same_document_key(c) not in matched
     ]
 
 

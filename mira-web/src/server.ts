@@ -46,6 +46,7 @@ import { renderHome } from "./views/home.js";
 import { renderCmms, renderSamplePlaceholder } from "./views/cmms.js";
 import { renderLimitations } from "./views/limitations.js";
 import { renderSecurity } from "./views/security.js";
+import { renderOffline } from "./views/offline.js";
 import {
   createMagicLink,
   validateAndConsumeToken,
@@ -119,6 +120,7 @@ import {
 } from "./lib/hub-provisioning-queue.js";
 import { FAULT_CODES } from "./data/fault-codes.js";
 import { BLOG_POSTS } from "./data/blog-posts.js";
+import { blogRedirectPath } from "./data/blog-redirects.js";
 import { buildSitemapXml } from "./lib/sitemap.js";
 import {
   renderBlogPost,
@@ -449,6 +451,11 @@ app.get("/security", (c) => {
   return c.html(renderSecurity(c.req.url));
 });
 
+// Offline page — where the disconnected tablet build stands (#5265). Status page, not a launch.
+app.get("/offline", (c) => {
+  return c.html(renderOffline(c.req.url));
+});
+
 // Sample workspace placeholder (#SO-070 AC4) — Phase-0 destination after sign-in.
 app.get("/sample", (c) => {
   return c.html(renderSamplePlaceholder());
@@ -565,6 +572,8 @@ app.get("/blog/fault-codes", (c) =>
 // Individual post or fault code article
 app.get("/blog/:slug", (c) => {
   const slug = c.req.param("slug");
+  const redirectTo = blogRedirectPath(slug);
+  if (redirectTo) return c.redirect(redirectTo, 301);
 
   // Check blog posts first
   const post = allBlogPosts.find((p) => p.slug === slug);

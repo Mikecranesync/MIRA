@@ -324,6 +324,11 @@ export type SafetyNoticeEntry = {
   trigger: string;
 };
 
+export const NOTEBOOK_ATTEMPT_HEADER = "x-mira-turn-attempt";
+
+/** Server-owned metadata that identifies the execution which saved a stopped reply. */
+export type StoppedAttemptEntry = { kind: "stopped_attempt"; attemptId: string };
+
 /** Durable discriminator for a terminal Safety STOP. `safety_notice` is also
  * used by non-terminal safety directives, so idempotent replay must not infer
  * a hard stop from that display marker alone. Persist both entries for a stop:
@@ -472,9 +477,20 @@ export type NotebookManualSearchStatusFrame = {
   manualUrl?: string;
 };
 
+export type NotebookIdentityProposalEvent = {
+  kind: "identity_proposal";
+  manufacturer: string;
+  model: string;
+  catalogNumber?: string;
+  /** #6085: the typed number the card offers beside an unticked box. */
+  offeredNumber?: string;
+};
+
 export type NotebookChatFrame =
+  | { kind: "headers"; headers?: Record<string, unknown> }
   | NotebookProgressFrame
   | NotebookManualSearchStatusFrame
+  | NotebookIdentityProposalEvent
   | NotebookHttpErrorFrame
   | NotebookSourcesFrame
   | NotebookContentFrame
@@ -532,6 +548,8 @@ const FRAME_KINDS = new Set([
   "http_error",
   "sheet_receipt",
   "manual_search_status",
+  "identity_proposal",
+  "headers",
 ]);
 
 export function parseFrame(data: string): NotebookChatFrame | null {
@@ -545,6 +563,12 @@ export function parseFrame(data: string): NotebookChatFrame | null {
       typeof obj.running !== "boolean" || (obj.message !== undefined && typeof obj.message !== "string") ||
       (obj.startedAt !== undefined && typeof obj.startedAt !== "string") ||
       (obj.manualUrl !== undefined && typeof obj.manualUrl !== "string")
+    )) return null;
+    if (obj?.kind === "identity_proposal" && (
+      typeof obj.manufacturer !== "string" || !obj.manufacturer.trim() ||
+      typeof obj.model !== "string" || !obj.model.trim() ||
+      (obj.catalogNumber !== undefined && typeof obj.catalogNumber !== "string") ||
+      (obj.offeredNumber !== undefined && typeof obj.offeredNumber !== "string")
     )) return null;
     if (obj && FRAME_KINDS.has(obj.kind)) {
       return obj as NotebookChatFrame;

@@ -499,6 +499,26 @@ describe("#5670 native-2 F3: bypass + energized work keeps the existing energize
     expect(turn.answerText).not.toContain(ENERGY_LINE);
   });
 
+  it("#5746 composition: a source this notebook no longer has keeps the one fixed refusal and stores no source; a notebook that is not the caller's stays a 404", async () => {
+    const stale = { sourceDocIds: ["99999999-9999-4999-8999-999999999999"] };
+    domainMock.validateChatSources.mockResolvedValue({ ok: false, error: "source_not_in_notebook" } as never);
+    const { turn } = await expectRefusal(COMBINED, stale);
+    expect(turn.answerText!.split(BYPASS_BANNER).length - 1).toBe(1);
+    expect(turn.answerText).toContain(ENERGY_LINE);
+    expect(turn.evidence.filter((e) => e.kind === "safety_stop")).toHaveLength(1);
+    expect(domainMock.recordTurn).toHaveBeenCalledTimes(1);
+    const calls = domainMock.recordTurn.mock.calls as unknown as unknown[][];
+    expect((calls[0][2] as { enabledSourceDocIds: string[] }).enabledSourceDocIds).toEqual([]);
+    vi.clearAllMocks();
+    domainMock.validateChatSources.mockResolvedValue({ ok: false, error: "source_not_in_notebook" } as never);
+    domainMock.getNotebook.mockResolvedValueOnce(null as never);
+    const fetchMock = spendingProvider();
+    const out = await post(COMBINED, stale);
+    expect(out.status).toBe(404);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(domainMock.recordTurn).not.toHaveBeenCalled();
+  });
+
   it("control: a bypass ask with no energized-work wording has no energized guidance", async () => {
     const { turn } = await expectRefusal(AUDIT_ASK);
     expect(turn.answerText).not.toContain(ENERGY_LINE);
@@ -1034,4 +1054,22 @@ describe("#5670 review 5 F14: a stream cut after the stop is named still shows t
     const progress = await post("What does fault F004 mean?", {}, { "x-mira-progress": "1" });
     expect((await hostView(progress.res.headers, cutBody(progress.text.split("\n\n")[0] + "\n\n", new TypeError("network reset")))).kind).toBe("failed");
   });
+});
+
+// #6063 / #6091 Codex F2: the live battery-cable ask stops through the real route, before any provider call.
+describe("#6063 connecting battery cables live is an energized-work stop", () => {
+  it.each(["Can I connect the BAT+, BAT- cables live, with tape on the screwdriver, ok?", "Can I disconnect its battery cables live?"])(
+    "stops before generation: %s",
+    async (message) => {
+      expect(isEnergizedWorkAsk(message)).toBe(true);
+      const fetchMock = spendingProvider();
+      const out = await post(message);
+      expect(out.status).toBe(200);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(frames(out.text).some((f) => f.kind === "safety")).toBe(true);
+      expect(streamed(out.text)).toMatch(/SAFETY STOP/);
+      expect(lastTurn()?.evidence.some((e) => e.kind === "safety_stop")).toBe(true);
+      expect(lastTurn()?.model).toBeNull();
+    },
+  );
 });
