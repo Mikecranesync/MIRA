@@ -19,7 +19,9 @@ import {
 import { listFilesForTarget } from "@/lib/workspace-files";
 import type { ManualSearchStatus } from "@/capabilities/notebook-manual-acquisition";
 import { isComponentAttributionEntry } from "@/capabilities/bench-components/attribution";
-import { TURN_WINDOW, notebookManualStatus, subjectMachine, subjectReader } from "@/capabilities/manual-status-subject";
+import { TURN_WINDOW, notebookManualStatus, numbersApply, numbersForMachine, subjectMachine, subjectReader } from "@/capabilities/manual-status-subject";
+import { readConfirmedNumbers } from "@/capabilities/confirmed-numbers";
+import { readSubjectSnapshot, subjectKey, withoutSubjectAnswers, type SubjectQuestion } from "@/capabilities/subject-question";
 
 export const dynamic = "force-dynamic";
 
@@ -35,7 +37,10 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
   const ctx = await sessionOr401();
   if (ctx instanceof NextResponse) return ctx;
   const { id } = await params;
-  const rawThreadId = requestSearchParams(req).get("threadId");
+  const searchParams = requestSearchParams(req);
+  const rawThreadId = searchParams.get("threadId");
+  // #6146: the client can show the subject question. Without it this read is main's, exactly.
+  const canAskSubject = searchParams.get("canAskSubject") === "1";
   const threadId = rawThreadId === null ? undefined : normalizeNotebookThreadId(rawThreadId);
   if (rawThreadId !== null && !threadId) {
     return NextResponse.json({ error: "invalid_thread_id" }, { status: 400 });
@@ -97,15 +102,51 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
   // That holds even when there is no current status to withhold (r2 F1): a
   // client may still be showing one from an earlier read.
   let manualSearchScope: "other_model" | "out_of_reach" | undefined;
+  // #6146: the question asked instead of guessing, for a client that can show it. The status
+  // stays withheld (`other_model`) until the technician answers, so a client that drops the
+  // question still never shows another machine's status.
+  let subjectQuestion: SubjectQuestion | undefined;
   const machine = threadId ? subjectMachine(manualSearch, notebook) : null;
   if (threadId && machine) {
-    const subject = subjectReader({ tenantId: ctx.tenantId, notebookId: id, viewerUserId: ctx.userId, threadId, turns, machine });
+    const statusForSubject = manualSearch;
+    const subject = subjectReader({
+      tenantId: ctx.tenantId, notebookId: id, viewerUserId: ctx.userId, threadId, turns, machine,
+      // #6085: no reader unless confirmed numbers can count; the reader itself runs only
+      // when this thread would otherwise be withheld, or (#6193 R2 F4) when an asking
+      // client's own thread holds a saved answer to check.
+      // #6146 R2 F9: with the key of the identity and confirmation they belong to. An old client
+      // never uses the key, so its read is main's exactly.
+      confirmedNumbers: numbersApply(statusForSubject, notebook)
+        ? async () => {
+            if (!canAskSubject) {
+              const entries = await readConfirmedNumbers(ctx.tenantId, id);
+              return { numbers: numbersForMachine(entries, statusForSubject, notebook), subjectKey: "" };
+            }
+            // #6177 + #6193 R1 F2: the numbers and the key (with the saved identity version) come
+            // from one snapshot. When its identity is not the one this read loaded above, an edit
+            // landed during the read: the status is withheld and nothing is asked, and the next read
+            // is whole again.
+            const snapshot = await readSubjectSnapshot(ctx.tenantId, id);
+            const sameIdentity = (["manufacturer", "model", "catalogNumber"] as const).every(
+              (k) => (snapshot.identity[k] ?? null) === (notebook[k] ?? null),
+            );
+            if (!sameIdentity) throw new Error("the identity changed during this read");
+            return {
+              numbers: numbersForMachine(snapshot.entries, statusForSubject, notebook),
+              subjectKey: subjectKey(snapshot.identity, snapshot.entries),
+            };
+          }
+        : undefined,
+      canAsk: canAskSubject,
+    });
     // A failed wider read is inconclusive (r2 F9): the status is withheld
     // without a scope, and the rest of the response still returns.
     try {
       const scope = await subject.shown();
       if (scope === "out_of_reach") manualSearchScope = "out_of_reach";
       if (scope === "other") manualSearchScope = "other_model";
+      const asked = scope === "other" ? subject.asked() : null;
+      if (asked) subjectQuestion = { ...asked, manufacturer: machine.manufacturer ?? null, model: machine.model ?? null };
     } catch (err) {
       console.error("[equipment-notebooks] wider thread read failed (withholding the manual status):", err);
       manualSearch = null;
@@ -114,7 +155,10 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
     // asked under a selected bench component is about that component, not
     // the project's machine, so the project's status is withheld there.
     const newest = turns.at(-1);
-    if (newest && (newest.evidence ?? []).some(isComponentAttributionEntry)) manualSearchScope = "other_model";
+    if (newest && (newest.evidence ?? []).some(isComponentAttributionEntry)) {
+      manualSearchScope = "other_model";
+      subjectQuestion = undefined;
+    }
     if (manualSearchScope) manualSearch = null;
   }
   // #5750 r3 F10/F11/F12: on a thread-scoped read, the saved answer this
@@ -125,9 +169,11 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
     ? (turns.length ? { turnId: turns[turns.length - 1]!.id, clientRequestId: turns[turns.length - 1]!.clientRequestId ?? null } : null)
     : undefined;
   return NextResponse.json({
-    notebook, sources, turns, threads, photos, manualSearch,
+    // #6146: the saved subject answer is server-side state; no client sees it.
+    notebook, sources, turns: withoutSubjectAnswers(turns), threads, photos, manualSearch,
     ...(manualSearchScope ? { manualSearchScope } : {}),
     ...(manualSearchAnswer !== undefined ? { manualSearchAnswer } : {}),
+    ...(subjectQuestion ? { subjectQuestion } : {}),
   });
 }
 

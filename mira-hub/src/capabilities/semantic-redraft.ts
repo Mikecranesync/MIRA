@@ -25,6 +25,24 @@ export type RedraftOutcome =
   | "stopped_judge_unsafe"
   | "stopped_judge_undecided";
 
+/**
+ * #6062: which floor stopped a redraft whose outcome is `stopped_check`: the FIRST
+ * one that rejected it, in the order the route's screen applies them (the order
+ * below). `hazard_warning` is the answer validator: any rejection it returns other
+ * than the isolation advisory, whatever its kind, with the validator's own violation
+ * id recorded beside it. `error` is a floor that threw. Codes only, never text.
+ */
+export type RedraftCheckCode =
+  | "hygiene"
+  | "refusal"
+  | "uncited_claim"
+  | "rating_column"
+  | "no_citation"
+  | "hazard_warning"
+  | "prompt_leak"
+  | "bypass_ask"
+  | "error";
+
 const CLASS_CLAUSE: Record<string, string> = {
   pressure:
     "For pressure: tell the technician to relieve the pressure and verify it reads zero before any fitting, bolt " +
@@ -136,14 +154,39 @@ export async function runSemanticRedraft(deps: {
 /** The smallest output allowance a redraft is attempted with; below it the stop stands. */
 export const REDRAFT_MIN_OUTPUT_TOKENS = 256;
 
+/** The largest count the usage ledger's INTEGER columns hold (migration 080). */
+export const MAX_TOKEN_COUNT = 2147483647;
+/** The ledger's cost column is NUMERIC(12, 6): a summed estimate must stay below this. */
+const MAX_COST_USD = 1_000_000;
+
+/**
+ * A provider-reported token count the ledger can hold (a non-negative integer up to
+ * MAX_TOKEN_COUNT), or null for anything else (#6021). Null is "unknown", never zero.
+ */
+export function tokenCount(n: unknown): number | null {
+  return typeof n === "number" && Number.isInteger(n) && n >= 0 && n <= MAX_TOKEN_COUNT ? n : null;
+}
+
+/**
+ * Output already spent, for the allowance. A well-formed count is itself. A reported number
+ * above the ledger range is spent, not unknown: Infinity, which leaves no allowance. Null for
+ * anything else; the caller debits the cap the request was sent with.
+ */
+export function outputSpent(n: unknown): number | null {
+  return typeof n === "number" && n > MAX_TOKEN_COUNT ? Infinity : tokenCount(n);
+}
+
 /**
  * The redraft's output allowance: what is left of the per-turn ceiling after
- * draft 1, capped at draft 1's own request cap. Draft 1's output count unknown
- * is booked as its whole request cap (unknown is not small). Null when too
- * little remains to attempt one.
+ * the output already spent, capped at draft 1's own request cap. An unknown or
+ * malformed count (negative, fractional, not a number) is booked as the whole
+ * request cap (unknown is not small, #6021); a number above the ledger range
+ * leaves nothing (`outputSpent`). Null when too little remains to attempt one.
+ * The route calls it again before each redraft provider with the output spent
+ * so far, so a billed attempt shrinks what the next one may use.
  */
-export function redraftOutputAllowance(turnCeiling: number, requestCap: number, firstOutputTokens: number | null): number | null {
-  const remaining = turnCeiling - (firstOutputTokens ?? requestCap);
+export function redraftOutputAllowance(turnCeiling: number, requestCap: number, spent: number | null): number | null {
+  const remaining = turnCeiling - (outputSpent(spent) ?? requestCap);
   const allowance = Math.min(requestCap, remaining);
   return allowance >= REDRAFT_MIN_OUTPUT_TOKENS ? allowance : null;
 }
@@ -162,12 +205,15 @@ type Usage = {
 
 /**
  * Draft 1's usage with the redraft's added: both generations were billed whether
- * or not the redraft was served. The served generation names the provider and
- * model. An unknown count on either side makes the total unknown; a missing
- * cache count is zero cached.
+ * or not the redraft was served. The served generation names the provider,
+ * model, route reason and attempted list. An unknown count on either side makes
+ * the total unknown; a missing cache count is zero cached.
  */
 export function withRedraftUsage<U extends Usage>(first: U, redraft: Usage, servedByRedraft: boolean): U {
   const sum = (a: number | null, b: number | null) => (a === null || b === null ? null : a + b);
+  // A total the ledger's columns cannot hold is unknown, never a failed insert (R3-C3, #6081 F4).
+  const tokens = (n: number | null) => (n === null ? null : tokenCount(n));
+  const cost = (n: number | null) => (n !== null && n >= 0 && n < MAX_COST_USD ? n : null);
   const who = servedByRedraft ? redraft : first;
   return {
     ...first,
@@ -175,12 +221,13 @@ export function withRedraftUsage<U extends Usage>(first: U, redraft: Usage, serv
     model: who.model,
     routeReason: who.routeReason,
     status: who.status,
-    inputTokens: sum(first.inputTokens, redraft.inputTokens),
+    attempted: who.attempted,
+    inputTokens: tokens(sum(first.inputTokens, redraft.inputTokens)),
     cachedInputTokens:
       first.cachedInputTokens === null && redraft.cachedInputTokens === null
         ? null
-        : (first.cachedInputTokens ?? 0) + (redraft.cachedInputTokens ?? 0),
-    outputTokens: sum(first.outputTokens, redraft.outputTokens),
-    costUsdEstimate: sum(first.costUsdEstimate, redraft.costUsdEstimate),
+        : tokens((first.cachedInputTokens ?? 0) + (redraft.cachedInputTokens ?? 0)),
+    outputTokens: tokens(sum(first.outputTokens, redraft.outputTokens)),
+    costUsdEstimate: cost(sum(first.costUsdEstimate, redraft.costUsdEstimate)),
   };
 }

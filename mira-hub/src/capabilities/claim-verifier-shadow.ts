@@ -11,7 +11,9 @@
  */
 
 import { verifyAnswer } from "./claim-verifier";
+import { citationSourceKey } from "./citation-source-key";
 import type { TurnEvidencePacketClaimVerifier } from "./observability/turn-evidence-packet";
+import { modelVisibleChunks } from "./context-selection";
 import { MODEL_VISIBLE_CHARS } from "./supporting-quote";
 
 /**
@@ -93,7 +95,7 @@ export function shadowVerifyTurn(input: Parameters<typeof shadowVerifyTurnResult
   return shadowVerifyTurnResult(input)?.attrs ?? null;
 }
 
-type PageChunk = { content: string; sourceUrl: string; sourcePage: number | null; tableModels?: readonly string[] | null };
+type PageChunk = { content: string; sourceUrl: string; sourcePage: number | null; docId?: string | null; tableModels?: readonly string[] | null };
 
 /**
  * Route entry point. Groups chunks exactly as `withSupportingQuotes` / buildCitations number them —
@@ -109,8 +111,9 @@ export function shadowVerifyCitedTurnResult(input: {
 }): ShadowResult | null {
   if (claimVerifierMode() !== "shadow") return null;
   const byKey = new Map<string, ShadowCitation>();
-  for (const c of input.chunks) {
-    const key = `${c.sourceUrl}::${c.sourcePage ?? ""}`;
+  // The copies the model was shown (one per duplicated passage), never a discarded duplicate (review 3 F1).
+  for (const c of modelVisibleChunks(input.chunks)) {
+    const key = citationSourceKey(c);
     const g = byKey.get(key) ?? { page: c.sourcePage, chunks: [] };
     g.chunks.push({ text: c.content, tableModels: c.tableModels });
     byKey.set(key, g);

@@ -125,6 +125,7 @@ import {
   sendRecoveryId,
   recoveryOwnsDraft,
   recoverySendBody,
+  identityConfirmBody,
 } from "./hub-host-logic";
 import { trackSafetyStop, type SafetyStopTracker } from "./safety-stop-marker";
 import { resumeProjectSelection } from "./project-resume";
@@ -1558,8 +1559,7 @@ export function HubShellHost() {
   const onConfirmIdentity = useCallback(async (proposal: IdentityProposal): Promise<ConfirmIdentityResult> => {
     const notebookId = selectionRef.current?.notebookId;
     if (!notebookId) throw new Error("no notebook selected");
-    const body: Record<string, string> = { manufacturer: proposal.manufacturer, model: proposal.model };
-    if (proposal.catalogNumber) body.catalogNumber = proposal.catalogNumber;
+    const body = identityConfirmBody(proposal);
     const res = await fetch(`${API_BASE}/api/equipment-notebooks/${encodeURIComponent(notebookId)}/identity/confirm/`, {
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json" },
@@ -1730,6 +1730,7 @@ export function HubShellHost() {
       ? detailUnavailable ? "Couldn't load this project's details." : "Opening project…"
       : groundingLineFor(detail?.notebook ?? null, docIds.length),
     busy: busy || waitingToSend,
+    busyOperationId: busy && outgoing?.threadId === (selection ? shellThreadId(selection) : HOME_THREAD) ? outgoing.id : undefined,
   };
 
   const layers = useBackClosesLayers(view); // #5069: phone web Back closes the open layer first

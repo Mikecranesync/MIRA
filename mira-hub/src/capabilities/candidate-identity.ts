@@ -52,7 +52,7 @@ const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const TYPED_MAKER_MAX_GAP_WORDS = 4;
 
 /** Words allowed between a typed dictionary-word maker and its part code. */
-const TYPED_MAKER_GAP_WORDS = new Set([
+export const TYPED_MAKER_GAP_WORDS: ReadonlySet<string> = new Set([
   "part", "pn", "p/n", "model", "series", "cat", "catalog", "no", "number", "type", "a", "an", "the",
   "sensor", "sensors", "photo", "eye", "photoeye", "photocell", "prox", "proximity", "switch", "valve",
   "valves", "cylinder", "regulator", "manifold", "fitting", "relay", "drive", "vfd", "inverter", "motor",
@@ -85,12 +85,11 @@ function typedMakerNamesPart(text: string, matched: string, matchIndex: number, 
  *  longest matched name. Aliases of one maker share a group. `typedPart`: the
  *  text is the technician's typed message and this is the part it names, which
  *  enables the typed-text rule for dictionary-word makers above. */
-function makerGroups(text: string, typedPart?: string, loose = false): Map<string, string> {
+function makerGroups(text: string, typedPart?: string, loose = false, anyCase = false): Map<string, string> {
   const hits = new Map<string, string>(); // group (first domain) -> longest matched name
   for (const { name, domains } of oemMakerTable()) {
-    const body = escape(name).replace(/\\-| /g, "[\\s-]+");
-    const re = new RegExp(`(?<![A-Za-z0-9])${body}(?![A-Za-z0-9])`, "gi");
-    const dictionary = DICTIONARY_MAKERS.has(name);
+    const re = anyCase ? subjectMakerPattern(name) : makerNamePattern(name);
+    const dictionary = DICTIONARY_MAKERS.has(name) && !anyCase;
     const named = [...text.matchAll(re)].some(
       (m) =>
         !dictionary ||
@@ -105,6 +104,37 @@ function makerGroups(text: string, typedPart?: string, loose = false): Map<strin
     if (!prior || name.length > prior.length) hits.set(group, name);
   }
   return hits;
+}
+
+/** One maker-table name as a whole word, spaces and hyphens interchangeable, any case. */
+function makerNamePattern(name: string): RegExp {
+  const body = escape(name).replace(/\\-| /g, "[\\s-]+");
+  return new RegExp(`(?<![A-Za-z0-9])${body}(?![A-Za-z0-9])`, "gi");
+}
+
+/** #6146 R1 F4: the subject check's pattern. A hyphen and a space in a maker name are the same
+ *  ("SEW Eurodrive"). Kept apart from `makerNamePattern`, so the live reader keeps its results. */
+function subjectMakerPattern(name: string): RegExp {
+  const body = escape(name).replace(/[-\s]+/g, "[\\s-]+");
+  return new RegExp(`(?<![A-Za-z0-9])${body}(?![A-Za-z0-9])`, "gi");
+}
+
+/** #6146: the maker groups a stored maker FIELD names. A field holds only a maker, so a name
+ *  that is also an everyday word counts in any case ("Phoenix", "parker"), with any separator. */
+export function makerGroupsOnRecord(field: string | null | undefined): Set<string> {
+  return new Set(field ? makerGroups(field, undefined, false, true).keys() : []);
+}
+
+/** #6146: every maker-table name written in `text`, in any case, with its group (the table's
+ *  first domain) and where it sits. The caller decides which mentions count. */
+export function makerMentions(text: string): { name: string; group: string; index: number; matched: string }[] {
+  const out: { name: string; group: string; index: number; matched: string }[] = [];
+  for (const { name, domains } of oemMakerTable()) {
+    for (const m of text.matchAll(subjectMakerPattern(name))) {
+      out.push({ name, group: domains[0] ?? name, index: m.index ?? 0, matched: m[0] });
+    }
+  }
+  return out;
 }
 
 /** The maker named in `text`, upper-cased as printed on a label, or null when

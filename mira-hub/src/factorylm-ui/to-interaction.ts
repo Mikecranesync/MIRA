@@ -41,6 +41,7 @@ import { isTerminalSafetyNotice, safetyNoticesOf } from "@/capabilities/conversa
 import {
   isMachineEvidenceEntry,
   isManualSafetyStatementEntry,
+  isOutputHygieneFailureEntry,
   isProviderFailureEntry,
   isSafetyNoticeEntry,
   isVisualObservationEntry,
@@ -49,12 +50,14 @@ import { API_BASE } from "@/lib/config";
 import { hazardBanner } from "@/lib/safety-classifier";
 import { viewerHref } from "./document-page-viewer-logic";
 import { PROVIDER_EXHAUSTION_COPY } from "@/capabilities/provider-health";
+import { OUTPUT_HYGIENE_STATUS_MESSAGE } from "@/capabilities/answer-hygiene";
 import type { PersistedTurn, StreamResult } from "@/components/equipment/notebook-chat-utils";
 import { BASIS_LABEL, splitEvidence } from "@/components/equipment/notebook-chat-utils";
 
 type StatusAwareStreamResult = StreamResult & { statusMessage?: string | null };
 
-const PROVIDER_FAILURE_MESSAGES = new Set(Object.values(PROVIDER_EXHAUSTION_COPY));
+// #6030 F8: the server's output-hygiene status is technician copy too, shown live and on reload alike.
+const PROVIDER_FAILURE_MESSAGES = new Set([...Object.values(PROVIDER_EXHAUSTION_COPY), OUTPUT_HYGIENE_STATUS_MESSAGE]);
 
 const GENERIC_ABSTENTION_COPY = "I couldn't find that in the selected sources.";
 const PHOTO_ABSTENTION_COPY =
@@ -360,6 +363,7 @@ export function identityProposalOf(evidence: readonly unknown[]): IdentityPropos
       manufacturer: r.manufacturer,
       model: r.model,
       ...(typeof r.catalogNumber === "string" && r.catalogNumber ? { catalogNumber: r.catalogNumber } : {}),
+      ...(typeof r.offeredNumber === "string" && r.offeredNumber ? { offeredNumber: r.offeredNumber } : {}),
     };
   }
   return null;
@@ -416,7 +420,8 @@ export function partsFromStream(
       const priorOutcome = opts.confirmedIdentity
         ? (sameManufacturerModel(result.identityProposal, opts.confirmedIdentity) ? "confirmed" : "superseded")
         : undefined;
-      parts.push({ type: "identity_proposal", ...result.identityProposal, ...(priorOutcome ? { priorOutcome } : {}) });
+      // #6104 r1 F2: the send's request id, which the saved copy carries too, keeps a tick.
+      parts.push({ type: "identity_proposal", ...result.identityProposal, ...(priorOutcome ? { priorOutcome } : {}), ...(opts.requestId ? { tickKey: opts.requestId } : {}) });
     }
     for (const c of result.citations) parts.push({ type: "source", source: sourceFor(c, opts.turnId, opts.requestId) });
     if (result.basis) parts.push(basisPart(result.basis, result.citations, opts.notebookDocIds));
@@ -548,7 +553,7 @@ export function turnsFromPersisted(row: PersistedTurn & { createdAt?: string }, 
     // with.
     const current = meta.confirmedIdentity ?? null;
     const priorOutcome = current ? (sameManufacturerModel(proposal, current) ? "confirmed" : "superseded") : undefined;
-    parts.push({ type: "identity_proposal", ...proposal, ...(priorOutcome ? { priorOutcome } : {}) });
+    parts.push({ type: "identity_proposal", ...proposal, ...(priorOutcome ? { priorOutcome } : {}), ...(row.clientRequestId ? { tickKey: row.clientRequestId } : {}) });
   }
   if (!stopped && row.answerStatus !== "error") {
     for (const c of citations) parts.push({ type: "source", source: sourceFor(c, answerId, row.clientRequestId) });
@@ -569,7 +574,8 @@ export function turnsFromPersisted(row: PersistedTurn & { createdAt?: string }, 
     // idempotent request (#4374 Codex R2); a scoped Retry is tracked on #4366.
     // `PersistedTurn.evidence` (guarded legacy type) predates this marker; read it as unknown.
     const failure = (row.evidence as readonly unknown[]).find(isProviderFailureEntry);
-    const message = failure ? PROVIDER_EXHAUSTION_COPY[failure.reason] : "The answer could not be completed.";
+    const hygiene = (row.evidence as readonly unknown[]).some(isOutputHygieneFailureEntry);
+    const message = failure ? PROVIDER_EXHAUSTION_COPY[failure.reason] : hygiene ? OUTPUT_HYGIENE_STATUS_MESSAGE : "The answer could not be completed.";
     parts.push({ type: "error", error: { code: "provider_failure", message, retryable: false } });
   }
 
