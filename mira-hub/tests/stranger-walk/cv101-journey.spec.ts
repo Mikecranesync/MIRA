@@ -25,7 +25,7 @@ import { githubToken } from "./required-fixes";
 import { reserveWalkSpend, settleWalkSpend } from "./spend-ledger";
 import { assertOpenRouterCeiling, BudgetMeter, budgetUsdFromEnv, identity, ledgerVerdictFor, pricesFromEnv, releaseOwnPilotHold, runtimeDrift, runtimeOf, stagingBase, teardownTenant, cv101WorstCaseTurnUsd, type RuntimeIdentity } from "./staging";
 import { decodeChatBody } from "./stream-decode";
-import { admitPaidTurn, reconcilePaidTurn, recoverSetupTenant, requireDeployedPricing, settlementOf } from "./journey-guard";
+import { admitPaidTurn, reconcilePaidTurn, recoverSetupTenant, requireDeployedPricing, settlementOf, withReadOnlyChatReload } from "./journey-guard";
 import { judgeCautionPointer, judgeSavedJobNote, persistedRowIdOf, readableTexts, savedRowFor, servedTurnOf, type RenderedPart, type RenderedTurn, type ServedCitation } from "./journey-judges";
 import { exitOk, receiptOf, verdictAfterStepError, type Step } from "./journey-receipt";
 
@@ -164,11 +164,13 @@ async function openProject(page: Page, name: string) {
   await page.getByRole("heading", { level: 1, name }).waitFor({ timeout: 30_000 });
 }
 
-async function reloadSavedAnswer(page: Page, savedId: string): Promise<Locator> {
-  await page.reload();
-  const saved = page.locator(`.fl-turn--aui[data-role="assistant"][data-turn-id="${savedId}"]`);
-  await saved.waitFor({ state: "visible", timeout: 30_000 });
-  return saved;
+async function captureReloadedAnswer<T>(page: Page, savedId: string, capture: (saved: Locator) => Promise<T>): Promise<T> {
+  return withReadOnlyChatReload(page, async () => {
+    await page.reload();
+    const saved = page.locator(`.fl-turn--aui[data-role="assistant"][data-turn-id="${savedId}"]`);
+    await saved.waitFor({ state: "visible", timeout: 30_000 });
+    return capture(saved);
+  });
 }
 
 type OpenedCitation = Awaited<ReturnType<typeof viewerTargetOf>> & { renderedPage: string | null };
@@ -336,7 +338,7 @@ async function newBrowser(): Promise<{ browser: Browser; ctx: BrowserContext }> 
   const storageState = existsSync(state) ? state : undefined;
   if (DEVICE) {
     const browser = await chromium.connectOverCDP(process.env.CV_CDP ?? "http://localhost:9333");
-    const ctx = await browser.newContext({ viewport: null, hasTouch: true, storageState }); // viewport null: Android refuses setWindowBounds; incognito: the phone's own sessions are untouched
+    const ctx = await browser.newContext({ viewport: null, hasTouch: true, serviceWorkers: "block", storageState }); // viewport null: Android refuses setWindowBounds; incognito: the phone's own sessions are untouched
     return { browser, ctx };
   }
   const browser = await chromium.launch({ channel: "chrome", headless: process.env.CV_HEADED !== "1" });
@@ -588,8 +590,8 @@ test("cv101 journey", async () => {
       const streamedP19 = a.served.some((c) => c.fileId === ids.fileId && c.title === MANUAL.name && String(c.page) === "19");
       let reopened: OpenedCitation | null = null;
       if (a.savedId) {
-        const saved = await reloadSavedAnswer(page, a.savedId);
-        reopened = await openFirstCitation(page, saved, "s5-viewer-after-reload");
+        reopened = await captureReloadedAnswer(page, a.savedId,
+          (saved) => openFirstCitation(page, saved, "s5-viewer-after-reload"));
       }
       s.actual = `status=${a.status} ledger=${a.ledger} ${a.ms}ms; values 15A/1.5A/2A=${vals.join("/")} citesP19=${p19} streamedP19=${streamedP19}; saved=${a.saved}; viewer=${JSON.stringify(a.viewer)} reopened=${JSON.stringify(reopened)} (want file ${ids.fileId} page 19 rendered)`;
       const viewerOk = [a.viewer, reopened].every((target) => target?.fileId === ids.fileId && target?.page === "19" && target.renderedPage === "19");
@@ -667,10 +669,11 @@ test("cv101 journey", async () => {
       s.actual = `status=${answer.servedStatus} saved=${answer.saved} noteReceipt=${answer.jobNoteReadback} savedQuoteCount=${answer.savedNoteBlocks.length}`;
       let reloadedNoteBlocks: string[] = [];
       if (answer.savedId) {
-        const saved = await reloadSavedAnswer(page, answer.savedId);
-        const notes = saved.locator('[data-part-type="text"] blockquote');
-        await notes.first().waitFor({ state: "visible", timeout: 15_000 }).catch(() => undefined);
-        reloadedNoteBlocks = await visibleAnswerText(notes);
+        reloadedNoteBlocks = await captureReloadedAnswer(page, answer.savedId, async (saved) => {
+          const notes = saved.locator('[data-part-type="text"] blockquote');
+          await notes.first().waitFor({ state: "visible", timeout: 15_000 }).catch(() => undefined);
+          return visibleAnswerText(notes);
+        });
       }
       s.actual += ` reloadedQuoteCount=${reloadedNoteBlocks.length}`;
       s.verdict = judgeSavedJobNote({ ...answer, reloadedNoteBlocks }, NOTE) ? "PASS" : "FAIL";

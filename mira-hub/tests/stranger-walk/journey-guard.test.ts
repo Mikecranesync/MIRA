@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
-import { admitPaidTurn, reconcilePaidTurn, recoverSetupTenant, requireDeployedPricing, settlementOf } from "./journey-guard";
+import type { Page, Request, Route } from "@playwright/test";
+import { describe, expect, it, vi } from "vitest";
+import { admitPaidTurn, reconcilePaidTurn, recoverSetupTenant, requireDeployedPricing, settlementOf, withReadOnlyChatReload } from "./journey-guard";
 import fx from "./fixtures-accounting.json";
 import { BudgetMeter, pricesFromEnv, type RuntimeIdentity } from "./staging";
 
@@ -8,6 +9,50 @@ const servedLedger = (traceId: string) => ({
   traceId, rows: [], verdict: { ok: true, kind: "served", answerUsd: 0.01, jevInputTokens: 0 } as const,
 });
 const start: RuntimeIdentity = { gitSha: "a6e27e244", builtAt: "2026-11-22T13:01:24Z", deploymentGeneration: "gen-1", fingerprintHash: "fp-1" };
+
+describe("withReadOnlyChatReload", () => {
+  const registration = {
+    dispose: vi.fn().mockResolvedValue(undefined),
+    [Symbol.asyncDispose]: vi.fn().mockResolvedValue(undefined),
+  };
+
+  it("allows saved-answer reads and fails if the page tries to resend a question", async () => {
+    const page = {
+      route: vi.fn<Page["route"]>().mockResolvedValue(registration),
+      unroute: vi.fn<Page["unroute"]>().mockResolvedValue(undefined),
+    };
+    const abort = vi.fn().mockResolvedValue(undefined);
+    const fallback = vi.fn().mockResolvedValue(undefined);
+    await expect(withReadOnlyChatReload(page, async () => {
+      const [matches, handle] = page.route.mock.calls[0];
+      expect(matches).toEqual(expect.any(Function));
+      if (typeof matches !== "function") throw new Error("expected a URL predicate");
+      expect(matches(new URL("https://staging.example/api/equipment-notebooks/test/chat/?thread=1"))).toBe(true);
+      expect(matches(new URL("https://staging.example/api/namespace/files/test/"))).toBe(false);
+      for (const method of ["GET", "POST"]) {
+        const request = { method: () => method } as Request;
+        await handle({ request: () => request, abort, fallback } as unknown as Route, request);
+      }
+      return "viewer rendered";
+    })).rejects.toThrow("Reload attempted to resend a saved question");
+
+    expect(fallback).toHaveBeenCalledOnce();
+    expect(abort).toHaveBeenCalledOnce();
+    expect(page.unroute).toHaveBeenCalledWith(...page.route.mock.calls[0].slice(0, 2));
+  });
+
+  it("returns reload evidence and clears its interceptor on success or capture failure", async () => {
+    const page = {
+      route: vi.fn<Page["route"]>().mockResolvedValue(registration),
+      unroute: vi.fn<Page["unroute"]>().mockResolvedValue(undefined),
+    };
+    await expect(withReadOnlyChatReload(page, async () => "same saved answer")).resolves.toBe("same saved answer");
+    await expect(withReadOnlyChatReload(page, async () => {
+      throw new Error("saved answer missing");
+    })).rejects.toThrow("saved answer missing");
+    expect(page.unroute).toHaveBeenCalledTimes(2);
+  });
+});
 
 describe("admitPaidTurn", () => {
   it("books a turn when staging is unchanged and the budget allows it", () => {

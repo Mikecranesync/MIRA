@@ -3,6 +3,7 @@
  * is unit-tested on its own: the same per-dispatch check the stranger walk makes (walk.spec.ts),
  * applied to every paid turn the journey sends, including the one it cancels.
  */
+import type { Page, Route } from "@playwright/test";
 import { checkFingerprint, noCallCreditTrace, runtimeDrift, type BudgetMeter, type LedgerReceipt, type RuntimeIdentity } from "./staging";
 
 /**
@@ -15,6 +16,27 @@ const openTurn = new WeakMap<object, string>();
 const seenTraces = new WeakMap<BudgetMeter, Set<string>>();
 
 export class PaidTurnBlockedError extends Error {}
+
+/** A reload may read a saved answer, but it has no booking for a new chat POST. */
+export async function withReadOnlyChatReload<T>(page: Pick<Page, "route" | "unroute">, capture: () => Promise<T>): Promise<T> {
+  const matchesChat = (url: URL) => /\/chat\/?$/.test(url.pathname);
+  let attemptedSend = false;
+  const guard = (route: Route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    attemptedSend = true;
+    return route.abort();
+  };
+
+  await page.route(matchesChat, guard);
+  try {
+    const result = await capture();
+    if (attemptedSend) throw new Error("Reload attempted to resend a saved question");
+    return result;
+  } finally {
+    await page.unroute(matchesChat, guard);
+  }
+}
+
 
 /**
  * Book one paid turn, or throw before anything is sent. Staging that changed since the run was
