@@ -44,7 +44,6 @@ OPERATIONAL = frozenset(
         "manual-ingestion-extractor",
         "merge-pr",
         "mobile-device-acceptance",
-        "photo-ingest-watcher",
         "plc-ccw-deploy",
         "plc-tag-mapper",
         "pr-review",
