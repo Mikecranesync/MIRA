@@ -26,11 +26,14 @@ export type HygieneContext = {
   /** Evidence texts the model was shown (chunk text, titles, file names): where legitimate non-Latin names live. */
   sources?: readonly string[];
   /**
-   * The citation numbers that resolve to a source of this turn ("1", "2", ...). When given, only those
-   * markers vouch for a correction label; an empty list means no marker resolves (a general answer). The
-   * technical-term exception is not applied at all without it (#6223 R1 F2).
+   * The model-visible passages of every page cited on this turn, numbered as the route numbers its
+   * citations: citedPages[n - 1] holds the passages of [n] (supporting-quote.ts pagesByCitation, cut and
+   * neutralised as in the prompt). Only these vouch for a correction label: [n] resolves when page n
+   * exists, and the "<term> correction:" exception also needs the term on that page. An empty list means
+   * no marker resolves (a general answer). Without it the term exception never applies, and the
+   * "Correction:" label keeps main's rule, any cited marker (#6223).
    */
-  citationIds?: readonly string[];
+  citedPages?: readonly (readonly string[])[];
 };
 
 const DRAFT_MARKERS: readonly RegExp[] = [
@@ -54,63 +57,104 @@ export function expectedScripts(ctx: Pick<HygieneContext, "question" | "priorUse
 }
 
 /**
- * A manual's own corrective-action label ("**Correction:** Inspect the cable [1]."): capitalised, at the
- * start of a line (also as a Markdown heading, quote, bullet or numbered item), citing a source on its
- * own line or, when the label stands alone, on the next non-blank line, and not followed by a self-edit
- * ("Correction: I made a mistake above"). Such a label is answer content, not drafting residue (native
- * review 3/4 F15); a bare, uncited "correction: F081 is Type 2." still is.
+ * A line as the technician reads it (#6223 R2 F3): heading marks, blockquote markers, bullets and list
+ * numbers are stripped from its start, and emphasis runs are dropped, so Markdown structure can never
+ * hide a self-edit from the label rules below. Only the scan copy is normalised; the answer is released
+ * exactly as written. The caller splits lines on every line break (R1 F3).
  */
-const SELF_EDIT = "(?:I\\b|I'm\\b|my\\b|sorry\\b|that\\b|the (?:above|previous|earlier)\\b|above\\b|earlier\\b|previously\\b)";
-/** Markdown and punctuation a self-edit can hide behind: "**Fault correction:** (I was wrong above.)" (#6223 R1 F1). */
-const WRAPPERS = "[\\s*_()\\[\\]\"'“”‘’:;,.-]*";
-
-/** A citation marker that resolves: one of the turn's ids, any [n] when the ids are unknown, none for []. */
-function citationPattern(ids: readonly string[] | undefined): string {
-  if (ids === undefined) return "\\[\\d+\\]";
-  const live = ids.filter((id) => /^\d+$/.test(id));
-  return live.length > 0 ? `\\[(?:${live.join("|")})\\]` : "(?!)";
+function visibleLine(line: string): string {
+  let s = line;
+  for (let prev = ""; prev !== s; ) {
+    prev = s;
+    s = s.replace(/^[ \t]*(?:>|#{1,6}|[-*+](?=[ \t])|\d{1,3}[.)](?=[ \t]))[ \t]*/, "");
+  }
+  return s.replace(/(?<![A-Za-z0-9])[*_]+|[*_]+(?![A-Za-z0-9])/g, "");
 }
-/** Cited on the label's own line or, when the label stands alone, on the next non-blank line. */
-const citedAhead = (cite: string) => `(?=[^\\n]*${cite}|[ \\t*_]*\\n(?:[ \\t]*\\n)*[^\\n]*${cite})`;
 
-const correctionLabelRe = (cite: string) =>
-  new RegExp(
-    "^[ \\t>*#-]*(?:\\d{1,3}[.)][ \\t]+)?(?:\\*\\*|__)?Correction:(?:\\*\\*|__)?" + `(?!${WRAPPERS}${SELF_EDIT})` + citedAhead(cite),
-    "gm",
-  );
+/** What follows a label: the rest of its line or, when the label stands alone, the next non-blank line. */
+function labelBody(lines: readonly string[], i: number, rest: string): string {
+  if (rest.trim()) return rest;
+  for (let j = i + 1; j < lines.length; j++) if (lines[j].trim()) return lines[j];
+  return "";
+}
+
+/** The corrective statement: the body's first sentence, plus any markers placed just after its closing punctuation. */
+function firstStatement(body: string): string {
+  const end = /[.!?](?=\s|$)/.exec(body);
+  if (!end) return body;
+  const cut = end.index + 1;
+  return body.slice(0, cut) + (/^(?:[ \t]*\[\d+\])*/.exec(body.slice(cut))?.[0] ?? "");
+}
+
+const markers = (s: string): number[] => [...s.matchAll(/\[(\d+)\]/g)].map((m) => Number(m[1]));
 
 /**
- * "correction:" closing a technical term the cited manual itself uses ("Power factor correction:",
- * "**Fault correction:**", "error correction:") is answer content (#6194). Positive evidence is required
- * (#6223 R1 F1): the term ("<word> correction") must appear in the evidence the model was shown, a
- * citation must resolve to a source of this turn (R1 F2), and no self-edit may follow, even behind
- * Markdown or punctuation. The term is the word directly before "correction:", separated only by spaces
- * or tabs, so a clause break in front ("Wait, correction:", "(Correction:") still marks a self-edit; a
+ * A body that opens with a self-edit ("Correction: I made a mistake above"), also behind quotes,
+ * parentheses or punctuation (#6223 R1 F1). The capitalised forms of the words a manual sentence can
+ * start with ("That valve", "Above 40 °C") keep main's reading and are not self-edits.
+ */
+const SELF_EDIT_LEAD =
+  /^[\s"'“”‘’()[\]:;,.-]*(?:I\b|I['’]m\b|[Mm]y\b|[Ss]orry\b|that\b|the (?:above|previous|earlier)\b|above\b|earlier\b|previously\b)/;
+/**
+ * Self-reference anywhere in a technical-term correction's statement ("Fault correction: the value I gave
+ * above was wrong, use 10 A [1]."). Main withholds every "<term> correction:", so this stricter reading can
+ * withhold an ordinary manual sentence ("the fuse above the terminal") but never releases less than main.
+ */
+const SELF_REFERENCE =
+  /(?<![\w'’])I(?:['’](?:m|ve|d|ll))?(?![\w'’/-])|\b(?:me|my|myself|sorry|apologi[sz]e[sd]?|apologies|mistake|misspoke|meant|wrong|incorrect(?:ly)?|previous(?:ly)?|earlier|above)\b/i;
+
+/**
+ * "correction:" closing a technical term ("Power factor correction:", "**Fault correction:**", "error
+ * correction:") is answer content (#6194) only when the page the corrective statement itself cites uses
+ * that exact term. The term is the word directly before "correction:", separated only by spaces or tabs,
+ * so a clause break in front ("Wait, correction:", "(Correction:") still marks a self-edit; a
  * line-start-only rule was tried and reverted for missing exactly those two. Words that announce an edit
  * ("Minor correction:", "Actually correction:") are never terms, even if a manual happens to use them.
  */
 const NOT_A_TERM =
   "(?:wait|actually|sorry|oops|ok|okay|so|no|yes|and|but|also|then|now|here|one|a|an|the|my|our|this|that|" +
   "quick|small|minor|slight|tiny|important|edit|update|self|another|further|final|last|first|second)";
-const termCorrectionRe = (cite: string) =>
-  new RegExp(
-    `(?<![A-Za-z0-9-])(?!${NOT_A_TERM}[ \\t])([A-Za-z][A-Za-z0-9-]*)[ \\t]+correction:(?:\\*\\*|__)?` +
-      `(?!${WRAPPERS}${SELF_EDIT})` +
-      citedAhead(cite),
-    "gi",
-  );
+const TERM_LABEL = new RegExp(`(?<![A-Za-z0-9-])(?!${NOT_A_TERM}[ \\t])([A-Za-z][A-Za-z0-9-]*)[ \\t]+correction:`, "gi");
 
-/** The scan copy with every correction label that is answer content removed; the answer itself is untouched. */
+/** One model-visible passage of the page uses "<term> correction" as whole words (#6223 R2 F1). */
+function pageUsesTerm(passages: readonly string[], term: string): boolean {
+  const phrase = new RegExp(`(?<![a-z0-9])${term.toLowerCase().replace(/[^a-z0-9]/g, "\\$&")} correction(?![a-z0-9])`);
+  return passages.some((p) => phrase.test(p.toLowerCase().replace(/\s+/g, " ")));
+}
+
+/**
+ * The scan copy with every correction label that is answer content removed; the answer itself is untouched.
+ *
+ *  - A manual's own "Correction:" label at the start of a line (native reviews 3 and 4, F15): its body,
+ *    on the same line or the next non-blank one, must not open with a self-edit and must carry a marker
+ *    that resolves on this turn (any marker when the caller passes no pages, as on main).
+ *  - A technical-term label (#6194): the corrective statement, its body's first sentence, must carry a
+ *    marker whose page uses the term in one of its passages (R2 F1/F2), and must hold no self-reference.
+ *    Without the per-citation pages there is no evidence, so the exception does not apply.
+ */
 function withoutCorrectionLabels(text: string, ctx: HygieneContext): string {
-  // R1 F3: a provider's CRLF must not hide the next-line citation of a standalone heading.
-  let scan = text.replace(/\r\n?/g, "\n").replace(correctionLabelRe(citationPattern(ctx.citationIds)), "");
-  if (ctx.citationIds !== undefined) {
-    const evidence = (ctx.sources ?? []).join("\n").toLowerCase().replace(/\s+/g, " ");
-    scan = scan.replace(termCorrectionRe(citationPattern(ctx.citationIds)), (m, term: string) =>
-      evidence.includes(`${term.toLowerCase()} correction`) ? "" : m,
-    );
-  }
-  return scan;
+  const pages = ctx.citedPages;
+  // Every line break JavaScript's ^ honours on main (CRLF, a bare CR, U+2028/U+2029) starts a line here
+  // too, so a provider's line endings can neither hide a next-line citation (R1 F3) nor merge two lines.
+  const lines = text.split(/\r\n?|[\n\u2028\u2029]/).map(visibleLine);
+  return lines
+    .map((line, i) => {
+      let out = line;
+      const label = /^Correction:/.exec(line);
+      if (label) {
+        const body = labelBody(lines, i, line.slice(label[0].length));
+        const resolves = markers(body).some((n) => pages === undefined || (n >= 1 && n <= pages.length));
+        if (!SELF_EDIT_LEAD.test(body) && resolves) out = line.slice(label[0].length);
+      }
+      if (pages === undefined) return out;
+      return out.replace(TERM_LABEL, (m: string, term: string, offset: number, s: string) => {
+        const statement = firstStatement(labelBody(lines, i, s.slice(offset + m.length)));
+        if (SELF_EDIT_LEAD.test(statement) || SELF_REFERENCE.test(statement)) return m;
+        const vouched = markers(statement).some((n) => n >= 1 && n <= pages.length && pageUsesTerm(pages[n - 1], term));
+        return vouched ? "" : m;
+      });
+    })
+    .join("\n");
 }
 
 export function checkAnswerHygiene(text: string, ctx: HygieneContext): HygieneVerdict {

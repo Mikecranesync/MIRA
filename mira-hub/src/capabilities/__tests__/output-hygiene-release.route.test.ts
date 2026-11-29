@@ -277,6 +277,57 @@ describe("#6194: a cited technical '<term> correction:' phrase is released; mid-
   });
 });
 
+// #6223 rebuild (R2): the term exception is authorised only by the page the corrective statement itself
+// cites (F1/F2), and a blockquote or list number does not hide a self-edit (F3). DOC_A and DOC_B share one
+// file name, so they are two citations only because the route numbers pages by document (citationSourceKey).
+describe("#6223 R2: only the page the correction cites vouches for its term; Markdown hides no self-edit", () => {
+  beforeEach(() => { process.env.NOTEBOOK_SEMANTIC_CHECK = "0"; });
+  const PLAIN = chunk(DOC_A, 162, `${SOURCE} Inspect the connector before the cable.`);
+  const LABEL = chunk(DOC_B, 7, "Fault correction: inspect the cable first. Connector wear is the other listed cause.");
+  const answered = (r: Awaited<ReturnType<typeof run>>, a: string) => {
+    expect(r.turn.answerStatus).toBe("answered");
+    expect(r.live).toBe(a);
+    expect(r.turn.answerText).toBe(a);
+  };
+  const withheld = (r: Awaited<ReturnType<typeof run>>) => {
+    expect(r.turn.answerStatus).toBe("error");
+    expect(r.turn.answerText).toBeNull();
+    expect(r.live).not.toMatch(/cable|connector|wrong/);
+    expect(r.turn.evidence).toContainEqual({ kind: "output_hygiene_failure", code: "draft_marker" });
+  };
+  it("F1: the correction cites [1], but only page [2] uses the term: withheld", async () => {
+    ragMock.retrieveNodeChunks.mockResolvedValue([PLAIN, LABEL] as never);
+    stubProvider("Inspect the connector first [1]. Fault correction: inspect the cable first [1].");
+    withheld(await run("How do I correct the hose fault?"));
+  });
+  it("F1 control: the correction cites [2], the page that uses the term: released and cited", async () => {
+    ragMock.retrieveNodeChunks.mockResolvedValue([PLAIN, LABEL] as never);
+    const a = "Inspect the connector first [1]. Fault correction: inspect the cable first [2].";
+    stubProvider(a);
+    const r = await run("How do I correct the hose fault?");
+    answered(r, a);
+    expect(r.turn.evidence).toEqual(expect.arrayContaining([expect.objectContaining({ docId: DOC_B, page: 7, citationId: "2" })]));
+  });
+  it.each([
+    ["F2: an unresolved [99] on the correction, a valid [1] on the next sentence", "Fault correction: inspect the cable first [99]. Connector wear is the other listed cause [1]."],
+    ["F3: a blockquoted self-edit under the heading", "### Fault correction:\n> I was wrong above. Inspect the cable first [1]."],
+    ["F3: a numbered self-edit under the heading", "### Fault correction:\n1. I was wrong above. Inspect the cable first [1]."],
+  ])("%s: withheld", async (_n, a) => {
+    ragMock.retrieveNodeChunks.mockResolvedValue([chunk(DOC_B, 7, LABEL.content)] as never);
+    stubProvider(a);
+    withheld(await run("How do I correct the hose fault?"));
+  });
+  it.each([
+    ["F2 control: the marker on the correction itself", "Fault correction: inspect the cable first [1]. Connector wear is the other listed cause [1]."],
+    ["F3 control: a blockquoted clean instruction under the heading", "### Fault correction:\n> Inspect the cable first [1]."],
+    ["F3 control: a numbered clean instruction under the heading", "### Fault correction:\n1. Inspect the cable first [1]."],
+  ])("%s: released", async (_n, a) => {
+    ragMock.retrieveNodeChunks.mockResolvedValue([chunk(DOC_B, 7, LABEL.content)] as never);
+    stubProvider(a);
+    answered(await run("How do I correct the hose fault?"), a);
+  });
+});
+
 // Native review 4 F17: the usage ledger records a hygiene failure as an ERROR of the reply, not a refusal.
 describe("the turn ledger outcome of a hygiene failure", () => {
   beforeEach(() => { process.env.NOTEBOOK_SEMANTIC_CHECK = "0"; });

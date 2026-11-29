@@ -57,7 +57,7 @@ import {
   openAiRunBudget,
   type BudgetReservation,
 } from "@/capabilities/openai-run-budget";
-import { MODEL_VISIBLE_CHARS, citationSupportGaps, withSupportingQuotes } from "@/capabilities/supporting-quote";
+import { MODEL_VISIBLE_CHARS, citationSupportGaps, pagesByCitation, withSupportingQuotes } from "@/capabilities/supporting-quote";
 import { citedPagesFor, manualSafetyStatementForCitations } from "@/capabilities/manual-safety-statement";
 import { retrieveSafetyChapterChunks, SAFETY_CHAPTER_DIRECTIVE } from "@/capabilities/manual-safety-chapter";
 import { shadowVerifyCitedTurnResult } from "@/capabilities/claim-verifier-shadow";
@@ -5634,9 +5634,11 @@ async function handleChatTurn(
           // Only what the model was actually SHOWN: the prompt's passages (one copy of a duplicate), their
           // 1200-character prefix, neutralised as in the prompt. Text cut from the prompt cannot legitimise the answer.
           sources: modelVisibleChunks(chunks).flatMap((c) => [neutralizeReferenceText(c.content.slice(0, MODEL_VISIBLE_CHARS)), c.title ?? "", c.sourceUrl ?? ""]),
-          // #6223 R1 F2: only a marker that resolves to a source of THIS turn vouches for a correction label;
-          // a general answer's [n] point at nothing and are stripped below.
-          citationIds: docGrounded ? citations.map((c) => c.citationId) : [],
+          // #6223: only a page cited on THIS turn vouches for a correction label, numbered as `citations`
+          // (pagesByCitation, cut and neutralised like `sources`); a general answer's [n] point at nothing.
+          citedPages: docGrounded
+            ? pagesByCitation(chunks).map((page) => page.map((t) => neutralizeReferenceText(t.slice(0, MODEL_VISIBLE_CHARS))))
+            : [],
         });
       let hygieneFailure: string | null = null;
       if (gate && served) {
