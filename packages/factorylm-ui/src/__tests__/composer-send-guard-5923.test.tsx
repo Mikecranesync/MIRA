@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { act, useReducer, useState, type Dispatch, type SetStateAction } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -14,9 +14,11 @@ import { fakeAdapter } from "./harness";
 const LATER_STOP_MS = 1250;
 const QUESTION = "what is the maximum baud rate?";
 const cleanup: (() => void)[] = [];
+const restoreClocks: (() => void)[] = [];
 
 afterEach(() => {
   cleanup.splice(0).forEach(dispose => dispose());
+  restoreClocks.splice(0).reverse().forEach(restore => restore());
 });
 
 function renderHost(options: {
@@ -75,8 +77,12 @@ function renderHost(options: {
     if (!found) throw new Error(`Expected a ${name} button.`);
     return found;
   };
-  const click = (name: string, detail = 1) => act(() => {
-    button(name).dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail }));
+  const click = (name: string, detail = 1, activationTime = performance.now()) => act(() => {
+    const event = new MouseEvent("click", { bubbles: true, cancelable: true, detail });
+    // Keep physical activation time in the same clock as the host, including
+    // when a queued-input test advances the handler clock independently.
+    Object.defineProperty(event, "timeStamp", { value: activationTime });
+    button(name).dispatchEvent(event);
   });
   const type = (text: string) => {
     const field = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Ask MIRA"]');
@@ -358,5 +364,111 @@ describe("#5923 Send-to-Stop pointer guard", () => {
     const host = renderHost({ initialBusy: true, identifiesOperation: true, initialOperationId: "out-1" });
     host.click("Stop", 1);
     expect(counts(host)).toEqual({ send: 0, check: 0, stop: 1 });
+  });
+});
+
+/** Only the clocks/input metadata are controlled; the actual Composer runs. */
+function inputClock() {
+  let now = 1000;
+  const origin = performance.timeOrigin;
+  const monotonic = spyOn(performance, "now").mockImplementation(() => now);
+  const wall = spyOn(Date, "now").mockImplementation(() => Math.trunc(origin + now));
+  restoreClocks.push(() => monotonic.mockRestore(), () => wall.mockRestore());
+  return { origin, at: (value: number) => { now = value; } };
+}
+
+describe("#5923 queued pointer activation uses event time (review F2)", () => {
+  for (const firstStamp of ["monotonic", "epoch", "invalid zero"] as const) {
+    it(`allows deliberate post-window Stop with a ${firstStamp} first Send timestamp`, () => {
+      const clock = inputClock();
+      const host = renderHost({ identifiesOperation: true });
+      host.type(QUESTION);
+      host.click("Send", 1, firstStamp === "invalid zero" ? 0 : firstStamp === "epoch" ? clock.origin + 1000 : 1000);
+      host.button("Stop");
+      clock.at(1900);
+      host.click("Stop", 1, 1650);
+      expect(counts(host)).toEqual({ send: 1, check: 0, stop: 1 });
+    });
+  }
+
+  for (const domain of ["monotonic", "epoch"] as const) {
+    for (const identifiesOperation of [false, true]) {
+      it(`suppresses a450ms activation handled at700ms (${domain}, identified=${identifiesOperation})`, () => {
+        const clock = inputClock();
+        const host = renderHost({ identifiesOperation });
+        host.begin();
+        clock.at(1700);
+        host.click("Stop", 1, (domain === "epoch" ? clock.origin : 0) + 1450);
+        expect(counts(host)).toEqual({ send: 1, check: 0, stop: 0 });
+        // An earlier queued click must never create an indefinite Stop lock.
+        clock.at(2200);
+        host.click("Stop", 1, (domain === "epoch" ? clock.origin : 0) + 2100);
+        expect(counts(host)).toEqual({ send: 1, check: 0, stop: 1 });
+      });
+    }
+
+    it(`allows deliberate650ms activation handled at900ms (${domain})`, () => {
+      const clock = inputClock();
+      const host = renderHost({ identifiesOperation: true });
+      host.begin();
+      clock.at(1900);
+      host.click("Stop", 1, (domain === "epoch" ? clock.origin : 0) + 1650);
+      expect(counts(host)).toEqual({ send: 1, check: 0, stop: 1 });
+    });
+
+    it(`preserves immediate keyboard/assistive Stop regardless of queued timestamp (${domain})`, () => {
+      const clock = inputClock();
+      const host = renderHost({ identifiesOperation: true });
+      host.begin();
+      clock.at(1300);
+      host.click("Stop", 0, (domain === "epoch" ? clock.origin : 0) + 1250);
+      expect(counts(host)).toEqual({ send: 1, check: 0, stop: 1 });
+    });
+  }
+
+  for (const [name, value] of [
+    ["zero", () => 0], ["negative", () => -1], ["NaN", () => NaN], ["infinity", () => Infinity],
+    ["future monotonic", () => 1800], ["future epoch", (origin: number) => origin + 1800],
+    ["pre-submission monotonic", () => 999], ["pre-submission epoch", (origin: number) => origin + 999],
+  ] as const) {
+    it(`falls back to current time for ${name} timestamp after expiry`, () => {
+      const clock = inputClock();
+      const host = renderHost({ identifiesOperation: true });
+      host.begin();
+      clock.at(1700);
+      host.click("Stop", 1, value(clock.origin));
+      expect(counts(host)).toEqual({ send: 1, check: 0, stop: 1 });
+    });
+  }
+
+  for (const value of [0, NaN, -1]) {
+    it(`keeps the owned submission protected when invalid timestamp ${value} falls back inside its interval`, () => {
+      const clock = inputClock();
+      const host = renderHost({ identifiesOperation: true });
+      host.begin();
+      clock.at(1300);
+      host.click("Stop", 1, value);
+      expect(counts(host)).toEqual({ send: 1, check: 0, stop: 0 });
+    });
+  }
+
+  it("does not apply an old activation timestamp to a different current operation", () => {
+    const clock = inputClock();
+    const host = renderHost({ identifiesOperation: true });
+    host.begin();
+    clock.at(1700);
+    host.identify("out-2");
+    host.click("Stop", 1, 1450);
+    expect(counts(host)).toEqual({ send: 1, check: 0, stop: 1 });
+  });
+
+  it("does not apply an old activation timestamp after unrelated legacy-thread navigation", () => {
+    const clock = inputClock();
+    const host = renderHost();
+    host.begin();
+    clock.at(1700);
+    host.switchThread();
+    host.click("Stop", 1, 1450);
+    expect(counts(host)).toEqual({ send: 1, check: 0, stop: 1 });
   });
 });
