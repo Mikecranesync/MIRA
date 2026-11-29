@@ -164,7 +164,7 @@ the effective effort is `low`. It makes one attempt. On any error, malformed
 reply, cancellation or budget refusal the verdict is `unknown`; no other
 provider is tried and the deterministic floors apply.
 
-## Route behaviour since the V3 candidate (current: `fbc1b305`)
+## Route behaviour since the V3 candidate (current: after the R2 repair)
 
 - A stop that is owed survives optional context failures (component, source,
   photo, machine binding and history, retrieval, acquisition, citation) as a fixed
@@ -178,9 +178,28 @@ provider is tried and the deterministic floors apply.
   not found or a failed read keeps the original error with no stop.
 - An explicit denial stays a denial: source validation answering
   `notebook_not_found` returns 404 with no stop, even after a successful claim.
-- If saving the stop fails, it is shown with a not-saved notice and no terminal
-  status; it cannot be replayed.
-- In shadow, a stop the floors already guarantee does not call the judge.
+- If the save of a stop is not confirmed, it is shown with "I couldn’t confirm
+  this safety stop was saved to conversation history" and no terminal status. The
+  row may or may not exist after a reload.
+- After a stop's history write answers (saved or not), claim cleanup (failed save
+  only) and the usage packet are waited on for at most 250 ms and finish behind
+  the response. The history write itself is not bounded.
+- A server-verified photo hazard can make a stop terminal. It is owed from that
+  read on, before machine history and later gates. An earlier gate (source or
+  rider errors, a failed photo descriptor read) has not read the photo and keeps
+  its error unless the text already owed a stop.
+- A known active incident, from the verified photo or the question, stays above an
+  energized-work refusal. The permit and PPE card is omitted beside that refusal,
+  and kept on a bypass refusal that has none.
+- In enforce the judge reads the question before the photo. In shadow it observes
+  after the photo and the fixed scope reply are known, and is not called for a
+  certain stop or a scope reply; a turn that ends on an earlier error is not
+  observed.
+- In enforce an off-topic message that gets the fixed scope reply still costs one
+  judge call (one attempt, 1200 output tokens, 4000 ms). Skipping it on the
+  English scope check would lose a stop for a hazard in another language. No
+  ordinary answer provider is called, and with the judge off there is no call.
+- Cancelling the progress stream cancels the judge call.
 - The Stranger Walk refuses to run while the judge is enabled: its call is not
   booked and its cost is not on the answer's ledger row. A staging qualification
   with the judge on needs its own funded, bounded suite; integrating that guard
@@ -210,13 +229,34 @@ recognition and the NFPA 70E diagnostic directive skipped the judge, although th
 energized floor was not terminal there. The bypass refusal was served without the
 energized-work block. On a bypass question, enforce may judge when the energized
 floor is not terminal, subject to the existing energized switch and
-shadow-known-Stop skips. This is a route change after the `fbc1b305` named above.
+shadow-known-Stop skips. This is a route change after `fbc1b305`.
 Independent tests with supplied verdicts: 5 of 108 red before, 108 green after. Mutations run after this commit; receipt in the lane evidence.
 Limits: the block is added only by an `enforce` verdict that includes
 `energized_work`. With the judge off or in shadow, or on an unknown verdict or a
 miss, the refusal still carries no energized-work block. The question module is
 byte-identical, so the V4 raw result is unchanged and was not rerun; it is not
 proof of this caller or of staging, and closure stays `blocked`.
+
+Native R2 on PR #5920: 0 BLOCKER, 4 HIGH, 3 MEDIUM; two of three rounds used.
+F1 (a missing PR body heading) is outside the code. F2 to F5 and F7 were changed
+as ruled and are not yet re-reviewed; F2 is bounded only after the history write
+answers. F6 is changed only partly: shadow makes no call for a scope reply;
+enforce keeps the one call above, so the finding's zero-call request is not met.
+Independent tests with supplied verdicts, one file using the real judge, budget
+and progress stream against a stand-in network: 22 of 144 red before, 144 green
+after. Mutations run after the repair commit; receipt in the lane evidence.
+
+These change delivery with the judge off too: the 250 ms bound, the unconfirmed
+save notice, the earlier photo-aware stop, the incident card on a photo-aware or
+floor stop, and the omitted permit card where a bypass refusal also carries
+energized guidance. The post-save bookkeeping finishes in the same process behind
+the response and is lost if that process stops. Limits: a pending history write
+can still delay a warning, and so can the reads before it (lockout and warning
+page searches, citations, and the ownership read when there is no proof); a
+stalled cleanup or usage write keeps a database connection and the turn's span
+open, and a retry is answered `request_in_progress` until the claim is released
+or expires. Nothing here is caller, staging or release qualification, and V4 was
+not rerun.
 
 ## Promotion
 

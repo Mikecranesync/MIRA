@@ -887,6 +887,7 @@ capabilities:
       - "mira-hub/src/capabilities/__tests__/question-judge.test.ts"
       - "mira-hub/src/capabilities/__tests__/question-judge-eval.test.ts"
       - "mira-hub/src/app/api/equipment-notebooks/[id]/chat/__tests__/question-safety-6093.test.ts"
+      - "mira-hub/src/app/api/equipment-notebooks/[id]/chat/__tests__/question-progress-cancel-5920.test.ts"
       - "mira-hub/src/lib/inference/__tests__/runtime-identity.test.ts"
     rollback: >-
       Leave MIRA_QUESTION_JUDGE_ENABLED unset (or anything other than 1) and redeploy
