@@ -45,6 +45,8 @@ describe("CV-101 journey budget", () => {
     out = mkdtempSync(path.join(tmpdir(), "cv101-budget-"));
     vi.stubEnv("CV_OUT", out);
     vi.stubEnv("CV_TARGET", "desktop");
+    vi.stubEnv("CV_RUN_ID", undefined);
+    vi.stubEnv("CV_APPROVED_DEPLOYMENT_GENERATION", undefined);
     vi.stubEnv("CV_PAID", "1");
     vi.stubEnv("STRANGER_WALK_BASE", undefined);
     identity.mockResolvedValue({
@@ -94,6 +96,51 @@ describe("CV-101 journey budget", () => {
     expect(assertOpenRouterCeiling).not.toHaveBeenCalled();
     expect(reserveWalkSpend).not.toHaveBeenCalled();
     expect(launch).not.toHaveBeenCalled();
+  });
+
+  it("uses the approved $1.15 amount and one fixed reservation ID for the pinned tablet generation", async () => {
+    vi.stubEnv("CV_TARGET", "tablet");
+    vi.stubEnv("CV_RUN_ID", "grant-7258172175");
+    vi.stubEnv("CV_APPROVED_DEPLOYMENT_GENERATION", "test-gen");
+    await expect(runJourney("1.15")).rejects.toThrow(/unit test stop/);
+    expect(reserveWalkSpend).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      entryId: "cv101-grant-7258172175", usd: 1.15,
+    }));
+    const preflight = JSON.parse(readFileSync(path.join(out, "spend-preflight.json"), "utf8"));
+    expect(preflight).toMatchObject({ runBudgetUsd: 1.15, requiredPaidQuestions: 8, fits: true });
+  });
+
+  it.each([undefined, "", "other-gen"])("refuses the one-run grant without the exact frozen generation (%s)", async (generation) => {
+    vi.stubEnv("CV_TARGET", "tablet");
+    vi.stubEnv("CV_RUN_ID", "grant-7258172175");
+    vi.stubEnv("CV_APPROVED_DEPLOYMENT_GENERATION", generation);
+    await expect(runJourney("1.15")).rejects.toThrow(/approved tablet deployment generation/);
+    expect(reserveWalkSpend).not.toHaveBeenCalled();
+    expect(launch).not.toHaveBeenCalled();
+  });
+
+  it("refuses the approved run key on a non-tablet target", async () => {
+    vi.stubEnv("CV_RUN_ID", "grant-7258172175");
+    vi.stubEnv("CV_APPROVED_DEPLOYMENT_GENERATION", "test-gen");
+    await expect(runJourney("1.15")).rejects.toThrow(/approved tablet deployment generation/);
+    expect(reserveWalkSpend).not.toHaveBeenCalled();
+  });
+
+  it("refuses more than $1.15 even on the approved run key", async () => {
+    vi.stubEnv("CV_TARGET", "tablet");
+    vi.stubEnv("CV_RUN_ID", "grant-7258172175");
+    vi.stubEnv("CV_APPROVED_DEPLOYMENT_GENERATION", "test-gen");
+    await expect(runJourney("1.150001")).rejects.toThrow(/outside the \$0–\$1\.15 budget/);
+    expect(identity).not.toHaveBeenCalled();
+    expect(reserveWalkSpend).not.toHaveBeenCalled();
+  });
+
+  it("does not increase the maximum for other run IDs", async () => {
+    vi.stubEnv("CV_TARGET", "tablet");
+    vi.stubEnv("CV_RUN_ID", "another-run");
+    vi.stubEnv("CV_APPROVED_DEPLOYMENT_GENERATION", "test-gen");
+    await expect(runJourney("1.15")).rejects.toThrow(/outside the \$0–\$1 budget/);
+    expect(reserveWalkSpend).not.toHaveBeenCalled();
   });
 
   it("refuses a paid walk whose current booking cannot cover all eight sends", async () => {

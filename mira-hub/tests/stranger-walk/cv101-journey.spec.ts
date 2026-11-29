@@ -48,6 +48,9 @@ const MODEL = "2080-LC20-20QWB";
 const JOB = "CV-101 PLC output check (synthetic)";
 const EMAIL = `strangerwalk-cv101-${RUN_ID.toLowerCase().replace(/[^a-z0-9-]/g, "-")}@factorylm.com`;
 const CV101_MAX_USD_PER_RUN = 1.0;
+// The owner raised one frozen tablet run, recorded in #5232 comment 7258172175.
+// RUN_ID also keys the campaign reservation, so a second launch cannot book it again.
+const CV101_ONE_RUN_GRANT = { runId: "grant-7258172175", maxUsd: 1.15 };
 const Q_MAIN = "What are the relay contact ratings at 120 V AC on a Micro820 2080-LC20-20QWB?";
 const Q_CAUTION = "Can I disconnect the serial cable from a Micro820 with power applied in a hazardous location?";
 /** p.19 values, and the p.5 WARNING the caution answer must carry. */
@@ -419,7 +422,9 @@ test("cv101 journey", async () => {
   if (PAID && !process.env.STRANGER_WALK_BUDGET_USD?.trim()) {
     throw new Error("Paid CV-101 requires an explicit STRANGER_WALK_BUDGET_USD — refusing to spend");
   }
-  const runBudgetUsd = budgetUsdFromEnv(process.env, CV101_MAX_USD_PER_RUN);
+  const useGrant = PAID && RUN_ID === CV101_ONE_RUN_GRANT.runId;
+  const maxUsd = useGrant ? CV101_ONE_RUN_GRANT.maxUsd : CV101_MAX_USD_PER_RUN;
+  const runBudgetUsd = budgetUsdFromEnv(process.env, maxUsd);
   if (Number(runBudgetUsd.toFixed(6)) !== runBudgetUsd) {
     throw new Error("CV-101 budget must fit the campaign ledger's six decimal places — refusing to spend");
   }
@@ -429,6 +434,9 @@ test("cv101 journey", async () => {
   const start = await identity(base);
   if (PAID && !start.deploymentGeneration?.trim()) {
     throw new Error("CV-101 staging deployment generation is missing — refusing to spend");
+  }
+  if (useGrant && (TARGET !== "tablet" || process.env.CV_APPROVED_DEPLOYMENT_GENERATION !== start.deploymentGeneration)) {
+    throw new Error("CV-101 grant requires the approved tablet deployment generation — refusing to spend");
   }
   writeFileSync(path.join(OUT, "run.json"), JSON.stringify({ RUN_ID, TARGET, PAID, budgetUsd: runBudgetUsd, email: EMAIL, build: start.gitSha, builtAt: start.builtAt, generation: start.deploymentGeneration, startedAt: new Date().toISOString() }, null, 1));
   // Priced the way the stranger walk prices (walk.spec.ts): the deployed env's own rates, the Hub's

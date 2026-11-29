@@ -99,6 +99,22 @@ describe("reserveWalkSpend (#5081 acceptance)", () => {
     const dup = fakeGitHub([entry(1, "run-1", "reservation", 1)]);
     expect((await reserveWalkSpend({ ...dup.gh, entryId: "run-1", usd: 1, note: "n" })).ok).toBe(false);
   });
+  it("refuses a concurrent duplicate of the one-run grant without settling the original reservation", async () => {
+    const entryId = "cv101-grant-7258172175";
+    let raced = false;
+    const f = fakeGitHub([], {
+      onPost: (all) => {
+        if (raced) return;
+        raced = true;
+        all.unshift(entry(all[0].id - 1, entryId, "reservation", 1.15));
+      },
+    });
+    const result = await reserveWalkSpend({ ...f.gh, entryId, usd: 1.15, note: "duplicate launch" });
+    expect(result).toMatchObject({ ok: false, reason: expect.stringMatching(/duplicate reservation/) });
+    expect(f.comments).toHaveLength(2);
+    expect((await campaignTotal(f.gh)).totalUsd).toBe(1.15);
+  });
+
   it("a concurrent reservation posted first wins; ours is released at $0 and refused", async () => {
     let raced = false;
     const f = fakeGitHub([entry(1, "earlier", "external", 6)], {

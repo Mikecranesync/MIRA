@@ -134,7 +134,12 @@ export async function reserveWalkSpend(o: Gh & { entryId: string; usd: number; n
     // Race check: entries posted before ours (lower ids) win; if they push ours over, release it.
     const after = tally(await gh.read(), campaign, mine.id);
     if (!after.entries.some((e) => e.commentId === mine.id)) return { ok: false, reason: `reservation comment ${mine.id} not found on re-read — not booked` };
-    if (after.problems.length || after.totalUsd > campaign.capUsd + 1e-9) {
+    if (after.problems.length) {
+      // A concurrent caller may have reserved the same run ID. Settling this ID
+      // here could release the other caller's live reservation.
+      return { ok: false, reason: `spend ledger #${campaign.issue} is malformed; reservation held: ${after.problems.join("; ")}` };
+    }
+    if (after.totalUsd > campaign.capUsd + 1e-9) {
       await gh.post(entryBody(campaign, o.entryId, "settle", 0, "released: a concurrent reservation reached the cap first")).catch(() => undefined);
       return { ok: false, reason: `campaign ${campaign.campaign}: a concurrent reservation reached the cap first ($${after.totalUsd.toFixed(4)} with ours) — released` };
     }
