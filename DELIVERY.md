@@ -1,6 +1,7 @@
 # FactoryLM / MIRA — Shared Delivery Plan
 
-Status date: 2026-11-27. Engineering coordination: Claude Desktop.
+Status date: 2026-11-27. Sequencing and dispatch: the orchestrator Mike designates
+([docs/ORCHESTRATOR.md](docs/ORCHESTRATOR.md)); Claude Desktop supports engineering coordination.
 Independent technical audit: Codex Desktop. Existing implementation and integration
 claims retain their owners until an acknowledged handoff.
 Strategy: [NORTH_STAR.md](NORTH_STAR.md).
@@ -148,15 +149,15 @@ mark it UNPUBLISHED, and publish/reconcile when access returns. Never imply peer
 
 ```text
 [DELIVERY-UPDATE: CHARLIE-CODEX | CHARLIE-CLAUDE | BRAVO-CODEX | BRAVO-CLAUDE]
-Updated: <ISO-8601 UTC>; session: <id>; claim: <link>
-Owner / contact: <agent, host, Desktop or CLI, verified receiver/task or GitHub thread>
-Goal / slice: <goal and issue>; branch / SHA: <exact>
-Item: <existing issue or PR; #5314 proposal>
+Goal / slice: <candidate full 40-hex head SHA>; <goal>; candidate #<n>; branch: <name>
+Updated: <ISO-8601 UTC>; session: <id>; claim: <full URL>
+Owner / contact: <agent, host, Desktop or CLI, verified receiver/task or GitHub thread URL>
+Item: <the candidate issue or PR, written as #n>
 Plan read: <DELIVERY.md commit/blob link>; acknowledgment: PROPOSED | MERGED
 Intended outcome: <observable technician result and acceptance IDs>
 Worktree / scope: <absolute path; owned paths/contracts; foreign WIP or none>
 Plan: <next bounded steps and dependencies>
-Reuse: <existing source, PRs, branches, tests and receipts checked; demonstrated gap if new code>
+Reuse: <existing source, PRs, branches, tests and receipts checked, by URL; demonstrated gap if new code>
 State: ACTIVE | BLOCKED | HANDOFF | COMPLETE
 Evidence: VERIFIED | REPORTED | NOT TESTED — <scope and receipt link>
 Stage: local | review/CI | staging | device | human | production
@@ -176,8 +177,18 @@ Decision for Mike: <specific decision, or none>
 Choose one lane marker, state, evidence label, stage and acknowledgment status per
 update; use extra short lines when evidence spans stages. COMPLETE means the owned slice's acceptance is proven, not
 that the entire product is accepted. FAIL is a valid test verdict; record it explicitly.
-Put the candidate's full head SHA on `Goal / slice` before any plan/source SHA:
-the current cockpit parser takes the first 40-character SHA in the report.
+Two constraints of the current cockpit parser (`tools/mission-control/reports.py`):
+
+- **The first SHA is the lane SHA.** It takes the first 40-character SHA anywhere in
+  the block, including one inside a link such as a commit-thread permalink. So
+  `Goal / slice` is the first line after the marker and starts with the candidate's
+  full head SHA.
+- **Every `#n` is a release candidate.** Each `#n` in the block must be
+  DEPLOYED:production and FIELD-VERIFIED before the cockpit can show GO. Write `#n`
+  only for the candidate. Cite every other PR or issue (reuse, background, the queue,
+  the claim) by full URL, or put it in a `<details>` block or the linked detail
+  record: the parser stops at the first `<details>`.
+
 Keep base/review/runtime revisions labelled separately; the cockpit is not their validator.
 
 The Claude Desktop coordinator maintains the existing combined acceptance summary
@@ -189,7 +200,11 @@ reports remain visible until reconciled against source or receipts.
 
 **Orchestrator:** day-to-day assignment, sequencing and handoffs follow
 [docs/ORCHESTRATOR.md](docs/ORCHESTRATOR.md) (adopted by Mike 2026-11-27). It grants no merge,
-deploy, spend, migration, OTA or device authority.
+deploy, spend, migration, OTA or device authority. The orchestrator is the single sequencing
+and dispatch authority: only it selects the next owner and sends the assignment. Any other
+coordinator, including the Claude Desktop role below, proposes to it unless Mike records a
+delegation or handoff in #5232. During a handoff the outgoing holder keeps dispatch until the
+incoming holder acknowledges the handoff on that record.
 
 **Enforcement scope:** this PR adds an instruction requirement, not an automated CI
 attestation, running monitor or dispatcher. Existing running sessions must explicitly
@@ -206,7 +221,7 @@ The complete integrated milestone and controlling acceptance scope above remain.
 
 | Role | Responsibility | Boundary |
 |---|---|---|
-| Claude Desktop — engineering coordinator | Reconcile existing claims and reports; select the next dependency in #5232; identify an execution owner, intended outcome, reuse candidates and acceptance evidence; maintain the combined summary. | A role designation is not proof of a live session or authority to interrupt, override a claim, spend, merge or deploy. Register the actual coordinator session and backup in #5232. |
+| Claude Desktop — engineering coordinator (support) | Reconcile existing claims and reports; maintain the combined summary; propose the next dependency, execution owner, intended outcome, reuse candidates and acceptance evidence to the orchestrator. | Does not select owners or dispatch assignments unless Mike records a delegation or handoff in #5232. A role designation is not proof of a live session or authority to interrupt, override a claim, spend, merge or deploy. Register the actual coordinator session and backup in #5232. |
 | Codex Desktop — independent technical auditor | Challenge the source/requirement mapping and completion claims; inspect exact source, tests, reviews and deployed evidence; identify unproven acceptance and regression risks. | Do not audit your own authored change as independent. This plan was authored by Codex and needs a separate authorized reviewer. Desktop audit does not substitute for the trusted-base R3 review producer. |
 | CLI agents — execution workers | Execute one claimed slice in an isolated worktree; recover and qualify existing work first; report using the template above; provide a reproducible handoff. | Preserve the repository's Claude implementation/Codex read-only review separation. An explicitly assigned exception remains bounded to that assignment; it grants no self-review. |
 | Mike — product and authorization owner | Decide supported offer/scope, resolve authority or requirement conflicts, arrange representative technicians, and make existing human-gated decisions. | Retain explicit merge, deploy, device, migration, sharing and spend boundaries and durable review budgets. |
@@ -280,7 +295,7 @@ existing owner and one next action. The worker then:
   trusted-base exact-head/body review. Different author/reviewer; CI alone is not
   review. A changed head/body invalidates old review; do not reset a spent ledger.
 - **Reassign:** reconcile the result in #5232 and the existing pilot ledger, then
-  select the next authorized unclaimed dependency. Record COMPLETE only for the
+  the orchestrator selects the next authorized unclaimed dependency. Record COMPLETE only for the
   proven slice. Preserve local/test/review/staging/device/human/production distinctions.
 
 Stop the affected action for overlapping ownership, uncertain authority, unsafe or
