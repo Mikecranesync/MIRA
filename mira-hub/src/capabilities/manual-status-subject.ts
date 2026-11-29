@@ -198,8 +198,9 @@ export function subjectReader(input: {
     const questions = rows.map((t) => t.question);
     const scope = threadStatusScope(questions, machine);
     // #6193 R2 F4: own without a ticked number (a catalog number, the model), on a thread holding a
-    // saved answer: the answer is checked as on the ticked-number path, but nothing new is asked. A
-    // thread with no saved answer is never read further.
+    // saved answer: the answer is checked as on the ticked-number path when a ticked number for this
+    // identity is on record (with none, it withholds, #6193 R3 F5), and a question nobody answered
+    // is never asked here. A thread with no saved answer is never read further.
     if (scope === "own") {
       if (!canAsk || !rows.some((t) => hasSubjectAnswer(t.evidence))) return scope;
       const { numbers: confirmed, subjectKey } = await readNumbers();

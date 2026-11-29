@@ -471,20 +471,31 @@ d("recordSubjectAnswer + the notebook read (real Postgres, #6146)", () => {
     expect(await updateNotebook(TENANT, NB, { catalogNumber: N })).toBe(true);
     const catKey = subjectKey({ ...catalogIdentity, identityRevision: await revision() }, [entry()]);
     expect((await readNotebook({ canAskSubject: "1" })).subjectQuestion?.subjectKey).toBe(catKey); // precondition: the card the technician was shown
+    const numbersOnRecord = async () =>
+      (await testPool.query<{ c: unknown[] }>(`SELECT confirmed_numbers AS c FROM equipment_notebooks WHERE id = $1::uuid`, [NB])).rows[0]!.c;
+    const noTickKey = async () => subjectKey({ ...catalogIdentity, identityRevision: await revision() }, []);
+    let previous: string | null = null;
     for (let pass = 1; pass <= 2; pass++) {
       expect(await updateNotebook(TENANT, NB, { identityStatus: "candidate" })).toBe(true);
+      expect(await numbersOnRecord()).toEqual([]); // precondition: reopening drops the ticked numbers
+      const reopened = await noTickKey();
+      if (previous) expect(reopened).toBe(previous); // precondition: a status-only reopen leaves the last key current
       const seen = await evidence();
       expect((await answerTurn("this_machine", catKey)).status).toBe(409);
+      // The key now on record: only the no-ticked-number rule refuses it.
+      expect((await answerTurn("this_machine", reopened)).status).toBe(409);
       expect(await evidence()).toEqual(seen);
       stillWithheld(await readNotebook({ canAskSubject: "1" }));
       expect(await confirmNotebookIdentity(TENANT, NB, catalogIdentity, { number: N, code: N.replace(/-/g, "") })).toEqual({ ok: true, numberSaved: false });
-      const noTick = subjectKey({ ...catalogIdentity, identityRevision: await revision() }, []);
-      expect(((await testPool.query<{ c: unknown[] }>(`SELECT confirmed_numbers AS c FROM equipment_notebooks WHERE id = $1::uuid`, [NB])).rows[0]!.c)).toEqual([]); // precondition: no ticked number is on record
+      expect(await numbersOnRecord()).toEqual([]); // precondition: no ticked number is on record
+      const noTick = await noTickKey();
+      expect(noTick).toBe(reopened); // precondition: confirming the same identity again leaves the key unchanged
       stillWithheld(await readNotebook({ canAskSubject: "1" }));
       expect((await answerTurn("this_machine", noTick)).status).toBe(409);
       expect(await evidence()).toEqual(seen);
       stillWithheld(await readNotebook({ canAskSubject: "1" }));
       expect((await readNotebook({})).manualSearch).toEqual(READY); // an old client: main's result
+      previous = noTick;
     }
   });
 

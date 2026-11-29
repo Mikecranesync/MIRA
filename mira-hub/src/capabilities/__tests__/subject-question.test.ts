@@ -415,9 +415,10 @@ describe("GET notebook detail: ask the technician (#6146)", () => {
   });
 
   // #6193 R2 F4: a saved answer governs its question whatever made the thread own. Here the
-  // catalog number (set to the number the question names) makes it own with no ticked number. Both
-  // the notebook read and the one-statement read carry the catalog-set identity, so no row is
-  // withheld by the edit-during-the-read check instead.
+  // catalog number (set to the number the question names) makes it own without the ticked number;
+  // one is still on record unless a row says otherwise, so the answer can be checked (R3 F5 below
+  // covers none on record). Both the notebook read and the one-statement read carry the catalog-set
+  // identity, so no row is withheld by the edit-during-the-read check instead.
   const CAT_NB = { ...NOTEBOOK, catalogNumber: N };
   const CAT_ID = { ...SIEMENS_TP700, catalogNumber: N, identityRevision: 1 };
   const CAT_KEY = subjectKey(CAT_ID, [saved(N)]);
