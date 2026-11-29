@@ -21,7 +21,7 @@ import type { ManualSearchStatus } from "@/capabilities/notebook-manual-acquisit
 import { isComponentAttributionEntry } from "@/capabilities/bench-components/attribution";
 import { TURN_WINDOW, notebookManualStatus, numbersApply, numbersForMachine, subjectMachine, subjectReader } from "@/capabilities/manual-status-subject";
 import { readConfirmedNumbers } from "@/capabilities/confirmed-numbers";
-import { subjectKey, withoutSubjectAnswers, type SubjectQuestion } from "@/capabilities/subject-question";
+import { readSubjectSnapshot, subjectKey, withoutSubjectAnswers, type SubjectQuestion } from "@/capabilities/subject-question";
 
 export const dynamic = "force-dynamic";
 
@@ -112,12 +112,29 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
     const subject = subjectReader({
       tenantId: ctx.tenantId, notebookId: id, viewerUserId: ctx.userId, threadId, turns, machine,
       // #6085: no reader unless confirmed numbers can count; the reader itself runs only
-      // when this thread would otherwise be withheld.
-      // #6146 R2 F9: with the key of the identity and confirmation they belong to.
+      // when this thread would otherwise be withheld, or (#6193 R2 F4) when an asking
+      // client's own thread holds a saved answer to check.
+      // #6146 R2 F9: with the key of the identity and confirmation they belong to. An old client
+      // never uses the key, so its read is main's exactly.
       confirmedNumbers: numbersApply(statusForSubject, notebook)
         ? async () => {
-            const entries = await readConfirmedNumbers(ctx.tenantId, id);
-            return { numbers: numbersForMachine(entries, statusForSubject, notebook), subjectKey: subjectKey(notebook, entries) };
+            if (!canAskSubject) {
+              const entries = await readConfirmedNumbers(ctx.tenantId, id);
+              return { numbers: numbersForMachine(entries, statusForSubject, notebook), subjectKey: "" };
+            }
+            // #6177 + #6193 R1 F2: the numbers and the key (with the saved identity version) come
+            // from one snapshot. When its identity is not the one this read loaded above, an edit
+            // landed during the read: the status is withheld and nothing is asked, and the next read
+            // is whole again.
+            const snapshot = await readSubjectSnapshot(ctx.tenantId, id);
+            const sameIdentity = (["manufacturer", "model", "catalogNumber"] as const).every(
+              (k) => (snapshot.identity[k] ?? null) === (notebook[k] ?? null),
+            );
+            if (!sameIdentity) throw new Error("the identity changed during this read");
+            return {
+              numbers: numbersForMachine(snapshot.entries, statusForSubject, notebook),
+              subjectKey: subjectKey(snapshot.identity, snapshot.entries),
+            };
           }
         : undefined,
       canAsk: canAskSubject,

@@ -35,27 +35,83 @@ export const SUBJECT_KEY_RE = /^[0-9a-f]{64}$/;
 
 /**
  * #6146 R2 F9: the identity and confirmation a question was asked for: the notebook's maker, model
- * and catalog number as stored, and every confirmed number that counts for them, with when it was
- * confirmed. Saved with the answer, and checked when it is saved (under a lock on the notebook) and
- * when it is read.
+ * and catalog number as stored, its saved identity version (#6177), and every confirmed number that
+ * counts for them, with when it was confirmed. Saved with the answer, and checked when it is saved
+ * (under a lock on the notebook) and when it is read.
  *
  * What the real writers do to it: a corrected maker, model or catalog number changes it. Reopening
  * the identity (a hand-written status clears the numbers; a changed maker or model drops it to
  * candidate) and confirming it on the card again saves the number afresh with a new time, so the
  * key changes even when the identity is the same, and an earlier answer no longer counts. Submitting
  * the card again on an identity it already confirmed writes no number, so the key and the answer
- * stand. Because every confirmation gets a new time, going back to an earlier identity never brings
- * an old answer back.
+ * stand. #6177: an edit that is later undone (a catalog number set and then cleared, with no new
+ * confirmation) puts every stored value back, so the key also carries `identityRevision`, which
+ * migration 119's trigger moves on every real change to the maker, model or catalog number and
+ * never moves back. Going back to an earlier identity therefore never brings an old answer back.
  */
 export function subjectKey(
-  identity: { manufacturer: string | null | undefined; model: string | null | undefined; catalogNumber: string | null | undefined },
+  identity: {
+    manufacturer: string | null | undefined;
+    model: string | null | undefined;
+    catalogNumber: string | null | undefined;
+    identityRevision: number;
+  },
   entries: readonly ConfirmedNumberEntry[],
 ): string {
   const counted = entriesForIdentity(entries, identity)
     .map((e) => JSON.stringify([e.code ?? "", e.number, e.confirmedAt]))
     .sort();
-  const fields = [identity.manufacturer ?? "", identity.model ?? "", identity.catalogNumber ?? "", counted];
+  const fields = [identity.manufacturer ?? "", identity.model ?? "", identity.catalogNumber ?? "", identity.identityRevision, counted];
   return createHash("sha256").update(JSON.stringify(fields)).digest("hex");
+}
+
+/** #6177: the stored identity version as a count, or an error (never a guessed 0). */
+function identityRevisionOf(value: unknown): number {
+  const n = typeof value === "string" && /^\d+$/.test(value) ? Number(value) : value;
+  if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0) throw new Error("identity_revision is not a count");
+  return n;
+}
+
+/** What the key is built from, as one notebook row stores it. */
+export type SubjectSnapshot = {
+  identity: { manufacturer: string | null; model: string | null; catalogNumber: string | null; identityRevision: number };
+  entries: ConfirmedNumberEntry[];
+};
+
+const SNAPSHOT_COLUMNS = "manufacturer, model, catalog_number, identity_revision, confirmed_numbers";
+type SnapshotRow = {
+  manufacturer: string | null;
+  model: string | null;
+  catalog_number: string | null;
+  identity_revision: unknown;
+  confirmed_numbers: unknown;
+};
+const snapshotOf = (row: SnapshotRow): SubjectSnapshot => ({
+  identity: {
+    manufacturer: row.manufacturer,
+    model: row.model,
+    catalogNumber: row.catalog_number,
+    identityRevision: identityRevisionOf(row.identity_revision),
+  },
+  entries: confirmedNumberEntries(row.confirmed_numbers),
+});
+
+/**
+ * #6177 + #6193 R1 F2: the notebook's identity, saved identity version (migration 119) and
+ * confirmed numbers, read in one statement, so the key built from them names a state the notebook
+ * was really in (the answer save reads the same columns). Read only for a client that can be
+ * asked, so an old client's read never depends on the new column. Throws when it cannot be read;
+ * the subject reader then withholds the status and asks nothing.
+ */
+export async function readSubjectSnapshot(tenantId: string, notebookId: string): Promise<SubjectSnapshot> {
+  const res = await withTenantContext(tenantId, (c) =>
+    c.query<SnapshotRow>(`SELECT ${SNAPSHOT_COLUMNS} FROM equipment_notebooks WHERE tenant_id = $1::uuid AND id = $2::uuid`, [
+      tenantId,
+      notebookId,
+    ]),
+  );
+  if (!res.rows[0]) throw new Error("notebook not found");
+  return snapshotOf(res.rows[0]);
 }
 
 /**
@@ -153,6 +209,12 @@ export function latestSubjectAnswer(evidence: readonly unknown[] | null | undefi
   return null;
 }
 
+/** #6193 R1 F1: whether a turn holds a saved answer at all, current or not. An answer that no
+ *  longer counts still says the technician was asked, which a turn nobody answered does not. */
+export function hasSubjectAnswer(evidence: readonly unknown[] | null | undefined): boolean {
+  return (Array.isArray(evidence) ? evidence : []).some((e) => isSubjectAnswerEntry(e) && isSubjectAnswer(e.answer));
+}
+
 /** The turns as a client may see them: the saved answer is server-side state, never shown. A
  *  turn with no evidence list is returned as it is. */
 export function withoutSubjectAnswers<T extends { evidence: unknown[] }>(turns: readonly T[]): T[] {
@@ -184,17 +246,15 @@ export async function recordSubjectAnswer(opts: {
   return withTenantContext(opts.tenantId, async (c): Promise<SubjectAnswerSave> => {
     // R2 F9: the notebook first, share-locked, so a confirmation or correction landing at the same
     // moment is waited for and then compared (the identity card locks the same row to write).
-    const notebook = await c.query<{ manufacturer: string | null; model: string | null; catalog_number: string | null; confirmed_numbers: unknown }>(
-      `SELECT manufacturer, model, catalog_number, confirmed_numbers FROM equipment_notebooks
+    const notebook = await c.query<SnapshotRow>(
+      `SELECT ${SNAPSHOT_COLUMNS} FROM equipment_notebooks
         WHERE tenant_id = $1::uuid AND id = $2::uuid FOR SHARE`,
       [opts.tenantId, opts.notebookId],
     );
     const nb = notebook.rows[0];
     if (!nb) return "not_found";
-    const current = subjectKey(
-      { manufacturer: nb.manufacturer, model: nb.model, catalogNumber: nb.catalog_number },
-      confirmedNumberEntries(nb.confirmed_numbers),
-    );
+    const snapshot = snapshotOf(nb);
+    const current = subjectKey(snapshot.identity, snapshot.entries);
     const key = [opts.turnId, opts.tenantId, opts.notebookId, opts.ownerUserId];
     // R1 F2: never a failed answer, which a chat retry reopens and rewrites (the question is never
     // asked on one either).
@@ -202,7 +262,10 @@ export async function recordSubjectAnswer(opts: {
        AND client_request_state = 'complete' AND answer_status IS DISTINCT FROM 'error'`;
     const locked = await c.query(`SELECT evidence FROM equipment_notebook_turns WHERE ${where} FOR UPDATE`, key);
     if (locked.rowCount !== 1) return "not_found";
-    if (opts.subjectKey !== current) return "changed";
+    // #6193 R3 F5: and only while a ticked number for this identity is on record, read under the
+    // same lock: a key without one holds no confirmation, so it would survive the identity being
+    // reopened and confirmed again.
+    if (opts.subjectKey !== current || entriesForIdentity(snapshot.entries, snapshot.identity).length === 0) return "changed";
     const evidence: unknown[] = Array.isArray(locked.rows[0].evidence) ? locked.rows[0].evidence : [];
     const next = [
       ...evidence.filter((e) => !isSubjectAnswerEntry(e)),

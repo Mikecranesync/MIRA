@@ -137,7 +137,7 @@ components:
     required: true
     expected:
       # The highest-numbered migration this release expects applied.
-      level: "118_notebook_confirmed_numbers.sql"
+      level: "119_notebook_identity_revision.sql"
     probe:
       kind: none
       why: >-
