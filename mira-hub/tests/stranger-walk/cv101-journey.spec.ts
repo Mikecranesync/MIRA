@@ -416,6 +416,9 @@ async function classifySetupToken(token: string): Promise<string | null> {
 }
 
 test("cv101 journey", async () => {
+  if (PAID && !process.env.STRANGER_WALK_BUDGET_USD?.trim()) {
+    throw new Error("Paid CV-101 requires an explicit STRANGER_WALK_BUDGET_USD — refusing to spend");
+  }
   const runBudgetUsd = budgetUsdFromEnv(process.env, CV101_MAX_USD_PER_RUN);
   if (Number(runBudgetUsd.toFixed(6)) !== runBudgetUsd) {
     throw new Error("CV-101 budget must fit the campaign ledger's six decimal places — refusing to spend");
@@ -424,6 +427,9 @@ test("cv101 journey", async () => {
   mkdirSync(path.join(OUT, "shots"), { recursive: true });
   const base = stagingBase();
   const start = await identity(base);
+  if (PAID && !start.deploymentGeneration?.trim()) {
+    throw new Error("CV-101 staging deployment generation is missing — refusing to spend");
+  }
   writeFileSync(path.join(OUT, "run.json"), JSON.stringify({ RUN_ID, TARGET, PAID, budgetUsd: runBudgetUsd, email: EMAIL, build: start.gitSha, builtAt: start.builtAt, generation: start.deploymentGeneration, startedAt: new Date().toISOString() }, null, 1));
   // Priced the way the stranger walk prices (walk.spec.ts): the deployed env's own rates, the Hub's
   // lane fingerprint and the OpenRouter ceiling are checked before any reservation (Codex r1 F1).

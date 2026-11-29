@@ -66,7 +66,7 @@ describe("CV-101 journey budget", () => {
     await test.mock.calls[0][1]();
   }
 
-  it.each([["0.50", 0.5], [undefined, 1], ["1.00", 1]])("uses %s for both reservation and meter when all eight sends fit", async (raw, expected) => {
+  it.each([["0.50", 0.5], ["1.00", 1]])("uses %s for both reservation and meter when all eight sends fit", async (raw, expected) => {
     pricedTurnUsd.mockReturnValue(0.0625);
     await expect(runJourney(raw)).rejects.toThrow(/unit test stop/);
     expect(reserveWalkSpend).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ usd: expected }));
@@ -74,6 +74,25 @@ describe("CV-101 journey budget", () => {
     expect(receipt.budgetUsd).toBe(expected);
     const preflight = JSON.parse(readFileSync(path.join(out, "spend-preflight.json"), "utf8"));
     expect(preflight).toMatchObject({ runBudgetUsd: expected, requiredPaidQuestions: 8, minimumBudgetUsd: 0.5, fits: true });
+    expect(launch).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, "", " "])("refuses to infer authority from a missing budget (%s)", async (raw) => {
+    pricedTurnUsd.mockReturnValue(0.0625);
+    await expect(runJourney(raw)).rejects.toThrow(/explicit STRANGER_WALK_BUDGET_USD/);
+    expect(identity).not.toHaveBeenCalled();
+    expect(reserveWalkSpend).not.toHaveBeenCalled();
+    expect(launch).not.toHaveBeenCalled();
+  });
+
+  it.each([null, "", " "])("refuses to pay when staging reports no deployment generation (%s)", async (generation) => {
+    pricedTurnUsd.mockReturnValue(0.0625);
+    identity.mockResolvedValue({
+      gitSha: "test-build", builtAt: "test-time", deploymentGeneration: generation, inferenceFingerprint: pricing,
+    });
+    await expect(runJourney("0.50")).rejects.toThrow(/staging deployment generation is missing/);
+    expect(assertOpenRouterCeiling).not.toHaveBeenCalled();
+    expect(reserveWalkSpend).not.toHaveBeenCalled();
     expect(launch).not.toHaveBeenCalled();
   });
 
