@@ -64,7 +64,7 @@ import { SafetyNotice } from "./SafetyNotice";
 import { IdentityDisputeNotice } from "./IdentityDisputeNotice";
 // The persisted-marker reader is the adapter's, not a second copy: one
 // definition of "is this turn a safety stop" serves both surfaces (FLEET-003).
-import { directiveSafetyNotice, hasIdentityDispute, terminalSafetyNotice } from "../chat-adapter/turns-to-parts";
+import { directiveSafetyNotice, hasIdentityDispute, interruptedTurn, terminalSafetyNotice } from "../chat-adapter/turns-to-parts";
 import { useChatUiChoice } from "../lib/chat-ui-pref";
 import { UnifiedChat, type UnifiedShellHost } from "./UnifiedChat";
 import { canCancelChatTransport } from "../lib/chat-transport-presentation";
@@ -443,14 +443,7 @@ export function NotebookScreen({
         a = await ask(general);
       }
       if (isTruncatedTurn(a)) {
-        const interrupted: ChatTurn = {
-          answer: a.answer,
-          citations: [],
-          status: "",
-          sawStatus: false,
-          ...(a.safetyTrigger !== undefined ? { safetyTrigger: a.safetyTrigger } : {}),
-          ...(a.identityDisputed ? { identityDisputed: true as const } : {}),
-        };
+        const interrupted: ChatTurn = interruptedTurn(a);
         setLiveTurns((t) => [...t, { q: question, a: interrupted, requestId }]);
         if (a.safetyTrigger === undefined) {
           setFailedSend(body);
@@ -485,6 +478,13 @@ export function NotebookScreen({
             requestId,
           },
         ]);
+      } else if (partial.safetyDirective !== undefined) {
+        // #6169 R2 F4: the stream threw after the energized warning arrived, so the request was
+        // sent. Keep the warning on an interrupted turn and offer the same-request retry, exactly
+        // as a stream that ended without its status does.
+        setLiveTurns((t) => [...t, { q: question, a: interruptedTurn(partial), requestId }]);
+        setFailedSend(body);
+        setChatError("The answer was interrupted — retry the same request.");
       } else {
         setQ(question);
         setFailedSend(body);

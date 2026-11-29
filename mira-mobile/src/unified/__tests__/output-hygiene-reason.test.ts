@@ -4,8 +4,8 @@
 // Run: cd mira-mobile && npx vitest run src/unified/__tests__/output-hygiene-reason
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { threadMessages } from "../../chat-adapter/turns-to-parts";
-import { ENERGIZED_ELECTRICAL_HAZARD, parseChatSse } from "../../lib/sse";
+import { interruptedTurn, threadMessages } from "../../chat-adapter/turns-to-parts";
+import { ENERGIZED_ELECTRICAL_HAZARD, isTruncatedTurn, parseChatSse } from "../../lib/sse";
 import { OUTPUT_HYGIENE_STATUS_MESSAGE, toThread, withLiveHygieneMarkers, type UnifiedNotebookMeta } from "../to-interaction";
 
 const META: UnifiedNotebookMeta = {
@@ -156,4 +156,55 @@ describe("#6169 R1 F2: hygiene failures never reopen a settled identity card", (
       }
     });
   }
+});
+
+// #6169 R2 F4 (SAFETY-ADJACENT): the Hub sends the 70E directive BEFORE its status frame, so a
+// transport that breaks between the two leaves the phone holding a warning it has already parsed.
+// The interrupted turn keeps it, as a warning, and still offers the transport retry. Both of
+// NotebookScreen's interrupted paths (a stream that ends without status, and a stream that throws
+// after the warning) build their live record through the same `interruptedTurn`.
+describe("#6169 R2 F4: an interrupted stream keeps the warning it already received", () => {
+  const severities = (parts: readonly { type: string }[]) =>
+    parts.filter((p) => p.type === "safety_notice").map((p) => (p as unknown as { notice: { severity: string } }).notice.severity);
+  const cutAfterWarning = () => parseChatSse(sseBody({ kind: "sources", citations: [] }, HAZARD_FRAME));
+  const project = (a: unknown) => answerTurn([], [{ q: "q", a } as never]);
+
+  it("precondition: the real parser holds the warning and saw no status", () => {
+    const a = cutAfterWarning();
+    expect(a.safetyDirective).toBe(ENERGIZED_ELECTRICAL_HAZARD);
+    expect(isTruncatedTurn(a)).toBe(true);
+  });
+
+  it("the interrupted turn is failed, keeps one warning, makes no grounding claim, and offers retry", () => {
+    const turn = project(interruptedTurn(cutAfterWarning()));
+    expect(turn.lifecycle).toBe("failed");
+    expect(severities(turn.parts)).toEqual(["warning"]);
+    expect(turn.parts.some((p) => p.type === "evidence_basis" || p.type === "source")).toBe(false);
+    const error = turn.parts.find((p) => p.type === "error") as unknown as { error: { retryable: boolean } };
+    expect(error.error.retryable).toBe(true);
+  });
+
+  it("a stream that throws after the warning keeps it too (same record)", () => {
+    const partial = { ...cutAfterWarning(), status: "" };
+    expect(severities(project(interruptedTurn(partial)).parts)).toEqual(["warning"]);
+  });
+
+  it("a hard stop already on the wire still wins: one terminal notice, no directive", () => {
+    const turn = project(interruptedTurn({ ...cutAfterWarning(), safetyTrigger: "loto" }));
+    expect(severities(turn.parts)).toHaveLength(1);
+    expect(severities(turn.parts)[0]).not.toBe("warning");
+    expect(turn.lifecycle).toBe("completed");
+  });
+
+  it("control: an interrupted stream with no warning shows no notice and still offers retry", () => {
+    const turn = project(interruptedTurn(parseChatSse(sseBody({ kind: "sources", citations: [] }, { kind: "content", content: "Check the" }))));
+    expect(severities(turn.parts)).toEqual([]);
+    expect(turn.lifecycle).toBe("failed");
+  });
+
+  it("NotebookScreen builds both interrupted paths through interruptedTurn", () => {
+    const screen = readFileSync(new URL("../../screens/NotebookScreen.tsx", import.meta.url), "utf8");
+    expect(screen).toMatch(/if \(isTruncatedTurn\(a\)\) \{\s*const interrupted: ChatTurn = interruptedTurn\(a\);/);
+    expect(screen).toMatch(/else if \(partial\.safetyDirective !== undefined\) \{[\s\S]{0,400}interruptedTurn\(partial\)/);
+  });
 });
