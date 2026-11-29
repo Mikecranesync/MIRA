@@ -25,21 +25,33 @@ type DedupeChunk = { content: string; sourceUrl: string; sourcePage: number | nu
 export const lineBreaks = (text: string): number => (text.trim().match(/\n/g) ?? []).length;
 
 /**
+ * Characters of one passage the prompt shows: lib/manual-rag.ts MAX_CONTENT_CHARS, kept here so this
+ * module stays import-free (pinned equal by manual-rag-context-survival.test.ts).
+ */
+export const SHOWN_CHARS = 1200;
+
+/** How much of a passage one copy shows, whitespace collapsed: copies of one passage share a prefix. */
+const shownReach = (text: string): number => text.slice(0, SHOWN_CHARS).replace(/\s+/g, " ").trim().length;
+
+/**
  * The retrieved passages the model is actually shown, in order (#6030 F1, native review 2).
  *
  * Keeps every DISTINCT passage; two passages of one page both reach the model under that page's
  * single citation number. Passages that are the same text once whitespace is collapsed — same
- * document, same page (null stays distinct from a number), case kept (4 mV vs 4 MV) — are one
- * passage and appear once, at the first one's position. Of those copies the one with the most line
- * breaks is kept: a copy flattened onto one line has lost the row and column structure the model
- * reads a table by, so it is kept only when no line-broken copy was retrieved.
+ * document, same page (null stays distinct from a number), case kept (4 mV vs 4 MV) — are copies of
+ * one passage, placed at the first copy's position. The copy with the most line breaks is kept: a copy
+ * flattened onto one line has lost the row and column structure the model reads a table by. Another
+ * copy is dropped only when the kept copy's bounded text reaches at least as far into the passage
+ * (#6201 Codex R1 F1): padding can push a line-broken copy's 1200-character bound short of what the
+ * flattened copy showed on main, and then the copy that reaches furthest is shown too, under the same
+ * citation, so no text main showed is lost.
  *
  * The prompt builder (lib/manual-rag.ts) and the validators (supporting-quote.ts pagesByCitation)
  * both read through this, so a validator never judges a copy the model did not see.
  */
 export function modelVisibleChunks<T extends DedupeChunk>(chunks: readonly T[]): T[] {
   const slot = new Map<string, number>();
-  const kept: T[] = [];
+  const groups: T[][] = [];
   for (const c of chunks) {
     const key = [
       c.docId ?? "",
@@ -49,11 +61,22 @@ export function modelVisibleChunks<T extends DedupeChunk>(chunks: readonly T[]):
     ].join("\u0000");
     const at = slot.get(key);
     if (at === undefined) {
-      slot.set(key, kept.length);
-      kept.push(c);
-    } else if (lineBreaks(c.content) > lineBreaks(kept[at].content)) {
-      kept[at] = c;
+      slot.set(key, groups.length);
+      groups.push([c]);
+    } else {
+      groups[at].push(c);
     }
+  }
+  const kept: T[] = [];
+  for (const copies of groups) {
+    let structured = copies[0];
+    let furthest = copies[0];
+    for (const c of copies) {
+      if (lineBreaks(c.content) > lineBreaks(structured.content)) structured = c;
+      if (shownReach(c.content) > shownReach(furthest.content)) furthest = c;
+    }
+    const covered = shownReach(structured.content) >= shownReach(furthest.content);
+    for (const c of copies) if (c === structured || (!covered && c === furthest)) kept.push(c);
   }
   return kept;
 }

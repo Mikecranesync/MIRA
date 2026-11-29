@@ -6,7 +6,9 @@
  * characters are a separate, still-open limitation. Every excerpt is a SYNTHETIC regression input.
  */
 import { describe, expect, it } from "vitest";
-import { buildGroundedContext, chunksToSources } from "../manual-rag";
+import { buildGroundedContext, chunksToSources, MAX_CONTENT_CHARS } from "../manual-rag";
+import { SHOWN_CHARS } from "@/capabilities/context-selection";
+import { MODEL_VISIBLE_CHARS } from "@/capabilities/supporting-quote";
 import { makeChunk } from "./test-fixtures";
 import { pagesByCitation } from "@/capabilities/supporting-quote";
 
@@ -73,6 +75,41 @@ describe("F1 — distinct passages on one page are kept", () => {
     ])("%s: the validators read the same single line-broken copy the model saw", (_name, order) => {
       const chunks = order.map((t) => makeChunk(t, 88));
       expect(pagesByCitation(chunks)).toEqual([[structured]]);
+    });
+  });
+
+  // #6201 Codex R1 F1 (HIGH): a copy is dropped only when the copy kept SHOWS everything it would
+  // have shown. A padded line-broken copy's 1200-character prefix can reach less of the passage than
+  // the flattened copy's prefix; main showed the flattened copy, so its reach must not be lost.
+  describe("a padded line-broken copy that shows less than the flattened copy", () => {
+    const lines = ["# Synthetic fault table"];
+    for (let n = 0; n < 20; n++) lines.push(`| A${100 + n} | synthetic unrelated filler ${n} |` + " ".repeat(40));
+    lines.push("| F081 | DSI Comm Loss | Type 2 |");
+    const structured = lines.join("\n");
+    const flat = structured.replace(/\s+/g, " ");
+    it.each([
+      ["flattened first", [flat, structured], [flat, structured]],
+      ["line-broken first", [structured, flat], [structured, flat]],
+    ])("%s: the answer main showed still reaches the model and the validators, under one citation", (_name, order, shown) => {
+      expect(structured.indexOf("DSI Comm Loss")).toBeGreaterThan(1200); // precondition: past the line-broken copy's bound
+      expect(flat.indexOf("DSI Comm Loss")).toBeLessThan(1200); // precondition: inside the flattened copy's bound
+      const chunks = order.map((t) => makeChunk(t, 88));
+      const context = buildGroundedContext(chunks);
+      expect(context).toContain("DSI Comm Loss");
+      expect(context).toContain("\n| A101 |"); // the line-broken copy is still shown too
+      expect(context.match(/^\[1\] /gm)).toHaveLength(2);
+      expect(context).not.toMatch(/^\[2\] /m);
+      expect(pagesByCitation(chunks)).toEqual([shown]);
+    });
+    it("the reach comparison uses the prompt's real bound", () => {
+    expect(SHOWN_CHARS).toBe(MAX_CONTENT_CHARS);
+    expect(SHOWN_CHARS).toBe(MODEL_VISIBLE_CHARS);
+  });
+  it("control: a copy the kept copy fully covers is still dropped", () => {
+      const unpadded = lines.map((l) => l.trimEnd()).join("\n");
+      const chunks = [makeChunk(unpadded.replace(/\s+/g, " "), 88), makeChunk(unpadded, 88)];
+      expect(pagesByCitation(chunks)).toEqual([[unpadded]]);
+      expect(buildGroundedContext(chunks).match(/^\[1\] /gm)).toHaveLength(1);
     });
   });
 

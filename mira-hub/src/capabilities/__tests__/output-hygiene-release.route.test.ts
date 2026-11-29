@@ -342,23 +342,23 @@ describe("a failing draft is never released, and the failure is reported honestl
     expect(r.live).not.toContain("ошибка");
     expect(r.turn.answerText ?? "").not.toContain("ошибка");
   });
-  // The hygiene evidence is the passages the prompt showed (one copy of a duplicate, neutralised), not
-  // every retrieved row: a dropped copy's longer reach or a forged delimiter's text is not evidence.
-  describe("only the shown copy of a duplicated passage is evidence", () => {
+  // The hygiene evidence is the passages the prompt showed (bounded and neutralised), not every
+  // retrieved row. #6201 Codex R1 F1: when a padded line-broken copy's bound falls short of the
+  // flattened copy's, the flattened copy is shown too, so text only it reaches is real evidence.
+  describe("evidence follows the copies the prompt shows", () => {
     const lines = ["F081 is DSI Comm Loss (synthetic)."];
     for (let n = 0; n < 20; n++) lines.push(`Ordinary synthetic background line ${n}.` + " ".repeat(40));
     lines.push("ошибка");
     const structured = lines.join("\n");
     const flat = structured.replace(/\s+/g, " ");
-    it("a word inside the dropped flattened copy's prefix (but past the shown copy's) does not pass", async () => {
-      expect(structured.indexOf("ошибка")).toBeGreaterThan(1200); // precondition: past the shown copy's bound
-      expect(flat.indexOf("ошибка")).toBeLessThan(1200); // precondition: inside the dropped copy's bound
+    it("a word only the further-reaching flattened copy shows is shown to the model and accepted", async () => {
+      expect(structured.indexOf("ошибка")).toBeGreaterThan(1200); // precondition: past the line-broken copy's bound
+      expect(flat.indexOf("ошибка")).toBeLessThan(1200); // precondition: inside the flattened copy's bound
       ragMock.retrieveNodeChunks.mockResolvedValue([chunk(DOC_A, 162, structured), chunk(DOC_A, 162, flat)] as never);
       const p = stubProvider("F081 ошибка means DSI Comm Loss [1].");
       const r = await run("What does F081 mean?");
-      expect(lastUser(p.streamBodies[0])).not.toContain("ошибка");
-      expect(r.live).not.toContain("ошибка");
-      expect(r.turn.answerText ?? "").not.toContain("ошибка");
+      expect(lastUser(p.streamBodies[0])).toContain("ошибка");
+      expect(r.turn.answerText).toBe("F081 ошибка means DSI Comm Loss [1].");
     });
     it("control: the same word is accepted when the copy the model was shown contains it", async () => {
       ragMock.retrieveNodeChunks.mockResolvedValue([chunk(DOC_A, 162, flat)] as never);
