@@ -24,9 +24,10 @@ import { cardsOf, viewerTargetOf } from "./extract";
 import { githubToken } from "./required-fixes";
 import { reserveWalkSpend, settleWalkSpend } from "./spend-ledger";
 import { assertOpenRouterCeiling, BudgetMeter, budgetUsdFromEnv, identity, ledgerVerdictFor, pricesFromEnv, releaseOwnPilotHold, runtimeDrift, runtimeOf, stagingBase, teardownTenant, cv101WorstCaseTurnUsd, type RuntimeIdentity } from "./staging";
+import { NOTEBOOK_ATTEMPT_HEADER } from "@/lib/notebook-chat-types";
 import { decodeChatBody } from "./stream-decode";
 import { admitPaidTurn, chatDispatchGuard, reconcilePaidTurn, recoverSetupTenant, requireDeployedPricing, settlementOf, withReadOnlyChatReload } from "./journey-guard";
-import { judgeCautionPointer, judgeSavedJobNote, judgeStoppedAnswer, persistedRowIdOf, readableTexts, savedRowFor, servedTurnOf, type RenderedPart, type RenderedTurn, type ServedCitation } from "./journey-judges";
+import { judgeCautionPointer, judgeSavedJobNote, judgeStoppedAnswer, persistedRowIdOf, readableTexts, savedRowFor, savedStoppedTurn, servedTurnOf, type RenderedPart, type RenderedTurn, type ServedCitation, type StoredStopTurn } from "./journey-judges";
 import { exitOk, receiptOf, verdictAfterStepError, type Step } from "./journey-receipt";
 
 const TARGET = (process.env.CV_TARGET ?? "desktop") as "desktop" | "phone" | "pixel" | "tablet";
@@ -110,12 +111,16 @@ function persist() {
 /** The record the page itself reads for the open project. */
 type NbSource = { filename: string; fileId?: string; status?: string; readiness?: { canChat?: boolean; label?: string; embeddingCoverage?: number; state?: string } };
 /** The fields of GET /api/equipment-notebooks/{id}/ this walk reads. */
-type NbRecord = { notebook?: { id?: string; asset?: { entityId?: string } | null }; sources?: NbSource[] };
+type NbRecord = { notebook?: { id?: string; asset?: { entityId?: string } | null }; sources?: NbSource[]; turns?: StoredStopTurn[] };
 
-async function notebookRecord(page: Page): Promise<NbRecord | null> {
+async function notebookRecord(page: Page, threadId?: string): Promise<NbRecord | null> {
   const id = new URL(page.url()).searchParams.get("notebook");
   if (!id) return null;
-  return page.evaluate(async (nb) => (await fetch(`/api/equipment-notebooks/${nb}/`, { cache: "no-store" })).json(), id);
+  return page.evaluate(async ({ nb, thread }) => {
+    const query = thread ? `?${new URLSearchParams({ threadId: thread })}` : "";
+    const response = await fetch(`/api/equipment-notebooks/${nb}/${query}`, { cache: "no-store", signal: AbortSignal.timeout(5_000) });
+    return response.ok ? response.json() : null;
+  }, { nb: id, thread: threadId });
 }
 
 /**
@@ -840,7 +845,7 @@ test("cv101 journey", async () => {
     await uploadCase("S16b-attach-lost-retry", "Attach retry test", "attach");
 
     // ── S17 cancel an answer ────────────────────────────────────────────
-    await step("S17-cancel-answer", "Stopped turn shows stopped, not answered", page, async (s) => {
+    await step("S17-cancel-answer", "The visible Stop and the stored cancellation match the server attempt", page, async (s) => {
       if (!PAID) { s.verdict = "NOT TESTED"; s.actual = "$0 mode"; return; }
       await openProject(page, MACHINE);
       await newChat(page);
@@ -848,13 +853,35 @@ test("cv101 journey", async () => {
       await expect(answers).toHaveCount(0, { timeout: 5_000 });
       const question = "Explain every specification table in this Micro820 manual in detail with page numbers.";
       await UI.clone.composer(page).fill(question);
+      const notebookId = ids.notebook;
+      if (!notebookId) throw new Error("The CV-101 notebook id is missing");
       await admitPaid(meter, "S17", page, question);
-      // Never reconciled, by design: a cancelled stream has no ledger evidence of its cost, so the
-      // open turn keeps the whole reservation counted (Codex r3 F1).
+      const chatUrl = new URL(`/api/equipment-notebooks/${notebookId}/chat`, base);
+      const chat = page.waitForResponse((response) => {
+        const url = new URL(response.url());
+        return url.origin === chatUrl.origin && url.pathname.replace(/\/$/, "") === chatUrl.pathname &&
+          response.request().method() === "POST";
+      }, { timeout: 180_000 }).catch(() => null);
       await press(page, page.getByRole("button", { name: "Send" }));
-      await page.waitForTimeout(1_200);
+      const response = await chat;
+      const sent = response?.request().postDataJSON() as { message?: unknown; clientRequestId?: unknown; threadId?: unknown } | null;
+      const attemptId = (await response?.headerValue(NOTEBOOK_ATTEMPT_HEADER)) ?? null;
+      const contentType = await response?.headerValue("content-type");
+      if (response?.status() !== 200 || !contentType?.startsWith("text/event-stream") ||
+          sent?.message !== question || typeof sent.clientRequestId !== "string" || typeof sent.threadId !== "string") {
+        throw new Error("The server did not identify the exact streaming attempt to stop");
+      }
+      const request = { clientRequestId: sent.clientRequestId, threadId: sent.threadId, question, attemptId };
+      const traceId = await response.headerValue("x-mira-trace-id");
+      // A stored Stop proves the result, not its cost. Keep this turn's full campaign hold.
       const stop = page.getByRole("button", { name: "Stop", exact: true });
       const answer = answers.last();
+      if (!attemptId) {
+        // The progress stream can open before the notebook handler enters generation.
+        const writing = answer.getByText("Writing the answer…", { exact: true });
+        const partial = answer.locator('[data-part-type="text"]').filter({ hasText: /\S/ });
+        await expect(writing.or(partial).filter({ visible: true }).first()).toBeVisible({ timeout: 60_000 });
+      }
       const notice = answer.locator('[data-error-code="stopped"]');
       let stopPressed = false;
       if (await stop.isVisible()) {
@@ -868,8 +895,18 @@ test("cv101 journey", async () => {
         answer.getAttribute("data-lifecycle", { timeout: 1_000 }).catch(() => null),
         visibleAnswerText(notice),
       ]);
-      s.actual = `stop pressed=${stopPressed}; assistant turns=${answerCount}; lifecycle=${lifecycle ?? "missing"}; notice=${JSON.stringify(visibleNotices)}`;
-      s.verdict = judgeStoppedAnswer({ stopPressed, answerCount, lifecycle, visibleNotices }) ? "PASS" : "FAIL";
+      const observation: { saved: ReturnType<typeof savedStoppedTurn> } = { saved: null };
+      if (stopPressed) {
+        await expect.poll(async () => {
+          const record = await notebookRecord(page, request.threadId).catch(() => null);
+          observation.saved = record?.notebook?.id === notebookId ? savedStoppedTurn(record.turns ?? [], request) : null;
+          return observation.saved;
+        }, { timeout: 15_000 }).not.toBeNull().catch(() => undefined);
+      }
+      const saved = observation.saved;
+      const savedStopId = saved?.id ?? null;
+      s.actual = `stop pressed=${stopPressed}; assistant turns=${answerCount}; lifecycle=${lifecycle ?? "missing"}; notice=${JSON.stringify(visibleNotices)}; saved stop=${savedStopId ?? "missing"}; request=${request.clientRequestId}; attempt=${saved?.attemptId ?? attemptId ?? "missing"}; trace=${traceId ?? "missing"}`;
+      s.verdict = judgeStoppedAnswer({ stopPressed, answerCount, lifecycle, visibleNotices, savedStopId }) ? "PASS" : "FAIL";
     });
   } finally {
     // Every cleanup step is bounded and independent: pixel1-charlie left no run-end.json and no

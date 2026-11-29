@@ -57,9 +57,38 @@ export function judgeStoppedAnswer(result: {
   answerCount: number;
   lifecycle: string | null;
   visibleNotices: readonly string[];
+  savedStopId: string | null;
 }): boolean {
-  return result.stopPressed && result.answerCount === 1 && result.lifecycle === "stopped" &&
+  return Boolean(result.savedStopId) && result.stopPressed && result.answerCount === 1 && result.lifecycle === "stopped" &&
     result.visibleNotices.some((notice) => notice.trim() === "Stopped before the answer completed.");
+}
+
+export type StoredStopTurn = {
+  id: string;
+  clientRequestId: string | null;
+  threadId: string | null;
+  question: string;
+  answerStatus: string;
+  evidence: readonly unknown[];
+};
+
+/** Use the server attempt header when available. The progress wrapper carries the header inside
+ * the stream, so a fresh thread with one allowed POST can also prove Stop by its saved request ID. */
+export function savedStoppedTurn(
+  turns: readonly StoredStopTurn[],
+  request: { clientRequestId: string; threadId: string; question: string; attemptId: string | null },
+): { id: string; attemptId: string } | null {
+  const matches = turns.filter((row) => row.clientRequestId === request.clientRequestId);
+  if (matches.length !== 1) return null;
+  const row = matches[0];
+  if (!row.id || row.threadId !== request.threadId || row.question !== request.question ||
+      row.answerStatus !== "error" || !Array.isArray(row.evidence)) return null;
+  const markers = row.evidence.filter((entry) => entry && typeof entry === "object" &&
+    "kind" in entry && entry.kind === "stopped_attempt");
+  const marker = markers[0];
+  if (markers.length !== 1 || !marker || !("attemptId" in marker) || typeof marker.attemptId !== "string" || !marker.attemptId ||
+      (request.attemptId !== null && marker.attemptId !== request.attemptId)) return null;
+  return { id: row.id, attemptId: marker.attemptId };
 }
 
 /** One rendered conversation turn as the browser shows it (`.fl-turn--aui`): its first text part. */

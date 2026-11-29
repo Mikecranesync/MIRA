@@ -11,6 +11,7 @@ import {
   persistedRowIdOf,
   readableTexts,
   savedRowFor,
+  savedStoppedTurn,
   servedTurnOf,
   visible,
 } from "./journey-judges";
@@ -309,8 +310,12 @@ describe("CV-101 S12 device acceptance", () => {
 describe("S17 stop acceptance", () => {
   const stoppedNotice = "Stopped before the answer completed.";
 
-  it("accepts a single stopped answer with the visible cancellation notice after Stop", () => {
-    expect(judgeStoppedAnswer({ stopPressed: true, answerCount: 1, lifecycle: "stopped", visibleNotices: [stoppedNotice] })).toBe(true);
+  it("accepts a single stopped answer with the visible cancellation notice and saved attempt after Stop", () => {
+    expect(judgeStoppedAnswer({ stopPressed: true, answerCount: 1, lifecycle: "stopped", visibleNotices: [stoppedNotice], savedStopId: "stop-row" })).toBe(true);
+  });
+
+  it("rejects a visible Stop with no server confirmation", () => {
+    expect(judgeStoppedAnswer({ stopPressed: true, answerCount: 1, lifecycle: "stopped", visibleNotices: [stoppedNotice], savedStopId: null })).toBe(false);
   });
 
   it.each([
@@ -322,6 +327,40 @@ describe("S17 stop acceptance", () => {
     ["unknown outcome", true, 1, "stopped", []],
     ["Stop was never pressed", false, 1, "stopped", [stoppedNotice]],
   ] as const)("rejects %s", (_name, stopPressed, answerCount, lifecycle, visibleNotices) => {
-    expect(judgeStoppedAnswer({ stopPressed, answerCount, lifecycle, visibleNotices })).toBe(false);
+    expect(judgeStoppedAnswer({ stopPressed, answerCount, lifecycle, visibleNotices, savedStopId: "stop-row" })).toBe(false);
+  });
+});
+
+describe("S17 stored Stop", () => {
+  const request = { clientRequestId: "request-1", threadId: "thread-1", question: "Synthetic question?", attemptId: "attempt-1" };
+  const stopped = {
+    id: "stop-row",
+    clientRequestId: request.clientRequestId,
+    threadId: request.threadId,
+    question: request.question,
+    answerStatus: "error",
+    evidence: [{ kind: "stopped_attempt", attemptId: request.attemptId }],
+  };
+
+  it("accepts the exact persisted request and attempt alongside unrelated history", () => {
+    expect(savedStoppedTurn([{ ...stopped, clientRequestId: "another-request" }, stopped], request))
+      .toEqual({ id: "stop-row", attemptId: "attempt-1" });
+  });
+
+  it("uses the one stored stop marker when progress framed the attempt header", () => {
+    expect(savedStoppedTurn([stopped], { ...request, attemptId: null })).toEqual({ id: "stop-row", attemptId: "attempt-1" });
+    expect(savedStoppedTurn([{ ...stopped, evidence: [...stopped.evidence, ...stopped.evidence] }], { ...request, attemptId: null })).toBeNull();
+  });
+
+  it.each([
+    ["a different request", [{ ...stopped, clientRequestId: "other" }]],
+    ["an older attempt of the same request", [{ ...stopped, evidence: [{ kind: "stopped_attempt", attemptId: "old" }] }]],
+    ["a different thread", [{ ...stopped, threadId: "other" }]],
+    ["a different message", [{ ...stopped, question: "Previous question?" }]],
+    ["a completed answer", [{ ...stopped, answerStatus: "answered" }]],
+    ["a generic error without the server Stop marker", [{ ...stopped, evidence: [] }]],
+    ["duplicate persisted rows", [stopped, { ...stopped, id: "duplicate" }]],
+  ] as const)("rejects %s", (_name, rows) => {
+    expect(savedStoppedTurn(rows, request)).toBeNull();
   });
 });
