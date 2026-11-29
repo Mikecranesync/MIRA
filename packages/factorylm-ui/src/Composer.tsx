@@ -36,6 +36,21 @@ export function composerKeyAction(event: ComposerKeyEvent): "send" | "newline" |
   return event.shiftKey ? "newline" : "send";
 }
 
+/** Stop takes Send's place, so the second tap of a double-tap would cancel the new answer (#5923).
+ * For this long after a send, pointer clicks on Stop are ignored; 600 ms covers a 450 ms second tap.
+ * Guard concept from #4924 / draft #5195. */
+const STOP_POINTER_GUARD_MS = 600;
+
+/** When the tap happened, not when its handler ran: a busy page can deliver a double-tap's second
+ * tap after the interval. A stamp not between `from` and now (zero, non-finite, future, older than
+ * the send) counts as now. */
+function tapTime(stamp: number, from: number): number {
+  const now = performance.now();
+  // Some engines stamp events with epoch milliseconds.
+  const at = stamp > now ? stamp - performance.timeOrigin : stamp;
+  return at >= from && at <= now ? at : now;
+}
+
 const OFFLINE_LABEL = { online: "Online", offline: "Offline", syncing: "Syncing", error: "Sync error" } as const;
 
 interface PendingAttachment {
@@ -64,6 +79,25 @@ export function Composer({ state, dispatch, adapter, hooks, attachmentTrapsTab =
   // which the host's outgoing message may still show — is not touched.
   const pendingRef = useRef(pending);
   const submitting = useRef(false);
+  // One per submission. It follows the host's `busyOperationId`, across a thread change, once there
+  // is one. Until then it holds to `threadId`, the thread Stop first appears on (not the one sent
+  // from: a host may open the new conversation's thread as part of the send).
+  const stopGuard = useRef<{ readonly from: number; readonly until: number; threadId?: string; operationId?: string } | null>(null);
+  useLayoutEffect(() => {
+    const guard = stopGuard.current;
+    const operationId = hooks?.busyOperationId;
+    if (!hooks?.busy) stopGuard.current = null;
+    else if (!guard) return;
+    else if (guard.operationId !== undefined) {
+      if (operationId !== guard.operationId) stopGuard.current = null;
+    } else {
+      guard.threadId ??= state.thread.id;
+      if (operationId === undefined) return;
+      if (guard.threadId === state.thread.id) guard.operationId = operationId;
+      else stopGuard.current = null;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- a thread switch alone must not re-bind
+  }, [hooks?.busy, hooks?.busyOperationId]);
   const composerThread = useRef(state.thread.id);
   const composerDraft = useRef(state.draft);
   useLayoutEffect(() => {
@@ -206,10 +240,14 @@ export function Composer({ state, dispatch, adapter, hooks, attachmentTrapsTab =
       dispatch({ type: "set-send-error", error: null });
     };
     const rejected = (error: unknown) => {
+      stopGuard.current = null;
       if (composerThread.current !== submittedThread) return;
       const message = error instanceof Error ? withoutStatusCode(error.message).trim() : "";
       dispatch({ type: "set-send-error", error: message || "Couldn't reach MIRA. Your message is saved." });
     };
+    // Armed before the host is called: it may show Stop before its send returns.
+    const armedAt = performance.now();
+    stopGuard.current = { from: armedAt, until: armedAt + STOP_POINTER_GUARD_MS };
     try {
       const attachments = sent.map(item => item.attachment);
       const ready = hooks?.onComposerSend
@@ -383,6 +421,11 @@ export function Composer({ state, dispatch, adapter, hooks, attachmentTrapsTab =
             // A synchronous abort can render the Send control before the
             // browser finishes processing this click.
             event.preventDefault();
+            // detail 0 is keyboard or assistive activation, never the tail of a double-tap.
+            const guard = stopGuard.current;
+            if (event.detail !== 0 && guard && tapTime(event.nativeEvent.timeStamp, guard.from) < guard.until
+              && (guard.operationId !== undefined || guard.threadId === state.thread.id)) return;
+            stopGuard.current = null;
             hooks.onStop?.();
           }}><span aria-hidden="true">■</span><span className="fl-composer__label">Stop</span></button>
         : <button key="send" type="submit" className="fl-composer__send" aria-label="Send" disabled={!canSend || Boolean(hooks?.busy)}><span aria-hidden="true">↑</span><span className="fl-composer__label">Send</span></button>}
