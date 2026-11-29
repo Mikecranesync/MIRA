@@ -1,0 +1,263 @@
+import { afterEach, describe, expect, it } from "bun:test";
+import { act, useReducer, useState, type Dispatch, type SetStateAction } from "react";
+import { createRoot } from "react-dom/client";
+import {
+  createShellState, getFixture, PROFILES, shellReducer,
+  type ShellAction, type ShellState,
+} from "@factorylm/interaction";
+import { Composer } from "../Composer";
+import type { HostHooks } from "../parts";
+import { fakeAdapter } from "./harness";
+
+// Black-box bound: an intentional Stop must work after this short interval.
+// Do not import a production timer constant or replace the repaired handler.
+const LATER_STOP_MS = 1250;
+const QUESTION = "what is the maximum baud rate?";
+const cleanup: (() => void)[] = [];
+
+afterEach(() => {
+  cleanup.splice(0).forEach(dispose => dispose());
+});
+
+function renderHost(options: { initialBusy?: boolean; checked?: boolean; throwSend?: boolean; opensThreadOnSend?: boolean } = {}) {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const adapter = fakeAdapter();
+  const calls = { sends: [] as string[], checks: [] as string[], accepted: 0, stops: 0 };
+  let setBusy!: Dispatch<SetStateAction<boolean>>;
+  let dispatch!: Dispatch<ShellAction>;
+  let current!: ShellState;
+  let pending: { resolve: () => void; reject: (error: Error) => void } | undefined;
+
+  function Host() {
+    const [state, dispatchState] = useReducer(shellReducer, undefined, () => createShellState(getFixture(options.opensThreadOnSend ? "empty" : "general-ask"), PROFILES.web));
+    const [busy, updateBusy] = useState(Boolean(options.initialBusy));
+    current = state;
+    dispatch = dispatchState;
+    setBusy = updateBusy;
+    const hooks: HostHooks = {
+      busy,
+      onSend: text => {
+        if (options.throwSend) throw new Error("Send was declined.");
+        calls.sends.push(text);
+        // The Home host creates the conversation while accepting this send;
+        // Stop first appears with the new thread, not the Home thread.
+        if (options.opensThreadOnSend) dispatchState({ type: "load-fixture", fixture: getFixture("general-ask") });
+        updateBusy(true);
+      },
+      onStop: () => { calls.stops++; updateBusy(false); },
+      ...(options.checked ? {
+        onComposerSend: (text: string) => {
+          calls.checks.push(text);
+          updateBusy(true);
+          return new Promise<void>((resolve, reject) => { pending = { resolve, reject }; });
+        },
+      } : {}),
+    };
+    return <Composer state={state} dispatch={dispatchState} adapter={adapter} hooks={hooks} />;
+  }
+
+  act(() => { root.render(<Host />); });
+  cleanup.push(() => { act(() => root.unmount()); container.remove(); });
+
+  const button = (name: string) => {
+    const found = Array.from(container.querySelectorAll("button")).find(button => button.getAttribute("aria-label") === name);
+    if (!found) throw new Error(`Expected a ${name} button.`);
+    return found;
+  };
+  const click = (name: string, detail = 1) => act(() => {
+    button(name).dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail }));
+  });
+  const type = (text: string) => {
+    const field = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Ask MIRA"]');
+    if (!field) throw new Error("Expected the real Composer message field.");
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, text);
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  };
+  return {
+    calls, container, button, click, type,
+    draft: () => current.draft,
+    threadId: () => current.thread.id,
+    begin: (text = QUESTION) => {
+      type(text);
+      expect(button("Send").disabled).toBe(false);
+      click("Send");
+      button("Stop");
+    },
+    complete: () => act(() => setBusy(false)),
+    externalRequest: () => act(() => setBusy(true)),
+    switchThread: () => act(() => dispatch({ type: "load-fixture", fixture: getFixture("grounded-answer") })),
+    accept: async () => {
+      if (!pending) throw new Error("No checked send is pending.");
+      const accepted = pending; pending = undefined;
+      await act(async () => {
+        calls.accepted++;
+        accepted.resolve();
+        await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+      });
+    },
+    reject: async () => {
+      if (!pending) throw new Error("No checked send is pending.");
+      const rejected = pending; pending = undefined;
+      await act(async () => {
+        setBusy(false);
+        rejected.reject(new Error("Send was declined."));
+        await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+      });
+    },
+  };
+}
+
+const later = () => new Promise<void>(resolve => setTimeout(resolve, LATER_STOP_MS));
+const counts = (host: ReturnType<typeof renderHost>) => ({ send: host.calls.sends.length, check: host.calls.checks.length, stop: host.calls.stops });
+
+describe("#5923 Send-to-Stop pointer guard", () => {
+  for (const detail of [1, 2]) {
+    it(`two immediate pointer activations send once and do not stop the answer (second click detail ${detail})`, () => {
+      const host = renderHost();
+      host.begin();
+      host.click("Stop", detail);
+      expect(counts(host)).toEqual({ send: 1, check: 0, stop: 0 });
+    });
+  }
+
+  it("protects a second tap when Home opens the answer's thread, then allows Stop after an unrelated thread switch", () => {
+    const host = renderHost({ opensThreadOnSend: true });
+    const homeThread = host.threadId();
+    host.begin();
+    const answerThread = host.threadId();
+    expect(answerThread).not.toBe(homeThread);
+    host.click("Stop", 1);
+    expect(counts(host)).toEqual({ send: 1, check: 0, stop: 0 });
+
+    host.switchThread();
+    expect(host.threadId()).not.toBe(answerThread);
+    host.click("Stop", 1);
+    expect(counts(host)).toEqual({ send: 1, check: 0, stop: 1 });
+  });
+
+  it("does not cancel on a second pointer tap 450ms after Send", async () => {
+    const host = renderHost();
+    host.begin();
+    // An ordinary slower double-tap must not fall through to Stop. This
+    // behavioral probe is independent of the implementation's timer constant.
+    await new Promise<void>(resolve => setTimeout(resolve, 450));
+    host.click("Stop", 1);
+    expect(counts(host)).toEqual({ send: 1, check: 0, stop: 0 });
+  });
+
+  it("preserves deliberate pointer Stop after the short guard interval", async () => {
+    const host = renderHost();
+    host.begin();
+    await later();
+    host.click("Stop");
+    expect(counts(host)).toEqual({ send: 1, check: 0, stop: 1 });
+    expect(host.button("Send").disabled).toBe(true);
+  });
+
+  it("preserves immediate keyboard or assistive activation of Stop (click detail 0)", () => {
+    const host = renderHost();
+    host.begin();
+    // Real Enter/Space browser activation is covered by the independent
+    // Chromium suite; its generated click has detail0, unlike a pointer click.
+    host.click("Stop", 0);
+    expect(counts(host)).toEqual({ send: 1, check: 0, stop: 1 });
+  });
+
+  it("lets a host that mounted already busy Stop immediately", () => {
+    const host = renderHost({ initialBusy: true });
+    host.click("Stop");
+    expect(counts(host)).toEqual({ send: 0, check: 0, stop: 1 });
+  });
+
+  it("guards the second pointer tap while onComposerSend is still awaiting acceptance", () => {
+    const host = renderHost({ checked: true });
+    host.begin();
+    host.click("Stop", 2);
+    expect(counts(host)).toEqual({ send: 0, check: 1, stop: 0 });
+    expect(host.draft()).toBe(QUESTION);
+    expect(host.calls.accepted).toBe(0);
+  });
+
+  it("does not restart the guard when slow acceptance resolves after the interval", async () => {
+    const host = renderHost({ checked: true });
+    host.begin();
+    await later();
+    await host.accept();
+    expect(host.draft()).toBe("");
+    host.click("Stop");
+    expect(counts(host)).toEqual({ send: 0, check: 1, stop: 1 });
+    expect(host.calls.accepted).toBe(1);
+  });
+
+  it("re-arms for a new send immediately after a fast completed answer", () => {
+    const host = renderHost();
+    host.begin();
+    host.complete();
+    host.begin("and how many drops?");
+    host.click("Stop", 2);
+    expect(counts(host)).toEqual({ send: 2, check: 0, stop: 0 });
+  });
+
+  it("re-arms a new send after the previous guard interval has expired", async () => {
+    const host = renderHost();
+    host.begin();
+    host.complete();
+    await later();
+    host.begin("and how many drops?");
+    host.click("Stop", 2);
+    expect(counts(host)).toEqual({ send: 2, check: 0, stop: 0 });
+  });
+
+  it("clears completed-send protection before a different host request becomes busy", () => {
+    const host = renderHost();
+    host.begin();
+    host.complete();
+    host.externalRequest();
+    host.click("Stop");
+    expect(counts(host)).toEqual({ send: 1, check: 0, stop: 1 });
+  });
+
+  it("clears rejected-send protection and keeps the rejected question", async () => {
+    const host = renderHost({ checked: true });
+    host.begin();
+    await host.reject();
+    expect(host.draft()).toBe(QUESTION);
+    host.externalRequest();
+    host.click("Stop");
+    expect(counts(host)).toEqual({ send: 0, check: 1, stop: 1 });
+    expect(host.draft()).toBe(QUESTION);
+  });
+
+  it("does not carry a previous thread's protection into an already-busy thread", () => {
+    const host = renderHost();
+    host.begin();
+    const previous = host.threadId();
+    host.switchThread();
+    expect(host.threadId()).not.toBe(previous);
+    host.click("Stop");
+    expect(counts(host)).toEqual({ send: 1, check: 0, stop: 1 });
+  });
+
+  it("clears protection after keyboard Stop before another external request", () => {
+    const host = renderHost();
+    host.begin();
+    host.click("Stop", 0);
+    host.externalRequest();
+    host.click("Stop");
+    expect(counts(host)).toEqual({ send: 1, check: 0, stop: 2 });
+  });
+
+  it("does not protect an external request after a synchronous send error", () => {
+    const host = renderHost({ throwSend: true });
+    host.type(QUESTION);
+    host.click("Send");
+    expect(host.draft()).toBe(QUESTION);
+    host.externalRequest();
+    host.click("Stop");
+    expect(counts(host)).toEqual({ send: 0, check: 0, stop: 1 });
+  });
+});
