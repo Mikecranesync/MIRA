@@ -14,17 +14,22 @@ const TENANT = "11111111-1111-4111-8111-111111111111";
 const NB = "22222222-2222-4222-8222-222222222222";
 const DOC = "33333333-3333-4333-8333-333333333333";
 const REQUEST = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+const COMPONENT = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+const ASSET = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+const ANCHOR = "2026-11-28T12:00:00.000Z";
+const UNS = "site.synthetic.machine";
 vi.mock("@/lib/session", () => ({
   sessionOr401: vi.fn(async () => ({ tenantId: TENANT, userId: "u1" })),
 }));
 const notebook = vi.hoisted(() => ({
+  LEGACY_THREAD_ID: "legacy",
   validateChatSources: vi.fn(),
   claimNotebookTurnRequest: vi.fn(async (): Promise<unknown> => ({
     status: "claimed", claimToken: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
   })),
   abandonNotebookTurnRequest: vi.fn(async () => undefined),
   getNotebook: vi.fn(),
-  resolveBoundAsset: vi.fn(async () => ({ state: "unbound" as const })),
+  resolveBoundAsset: vi.fn(async (): Promise<Record<string, unknown>> => ({ state: "unbound" })),
   recordTurn: vi.fn(async () => "synthetic-turn"),
   listSources: vi.fn(async () => []),
   originFileIdsByDoc: vi.fn(async () => new Map<string, string>()),
@@ -38,7 +43,24 @@ const rag = vi.hoisted(() => ({
   neutralizeReferenceText: vi.fn((t: string) => t),
 }));
 vi.mock("@/lib/manual-rag", () => rag);
-vi.mock("@/lib/workspace-files", () => ({ photoLinkedToTarget: vi.fn(async () => null) }));
+const photos = vi.hoisted(() => ({ linked: vi.fn(), descriptor: vi.fn() }));
+vi.mock("@/lib/workspace-files", () => ({ photoLinkedToTarget: photos.linked }));
+vi.mock("@/lib/visual-evidence-context", async (original) => ({
+  ...(await original<Record<string, unknown>>()), loadVisualEvidenceForPhoto: photos.descriptor,
+}));
+const components = vi.hoisted(() => ({ wholeMachine: vi.fn(), resolve: vi.fn(), stamp: vi.fn() }));
+vi.mock("@/capabilities/bench-components/chat-turn", async (original) => ({
+  ...(await original<Record<string, unknown>>()),
+  checkWholeMachineScope: components.wholeMachine, resolveComponentTurn: components.resolve,
+}));
+vi.mock("@/capabilities/bench-components/store", async (original) => ({
+  ...(await original<Record<string, unknown>>()), stampTurnComponent: components.stamp,
+}));
+const acquisition = vi.hoisted(() => ({ enabled: vi.fn(), read: vi.fn(), reconcile: vi.fn(), start: vi.fn() }));
+vi.mock("@/capabilities/notebook-manual-acquisition", async (original) => ({
+  ...(await original<Record<string, unknown>>()), acquisitionEnabled: acquisition.enabled,
+  readAcquisition: acquisition.read, reconcileAcquisition: acquisition.reconcile, startManualAcquisition: acquisition.start,
+}));
 vi.mock("@/lib/tenant-context", () => ({
   withTenantContext: vi.fn(async (_t: string, fn: (c: unknown) => unknown) =>
     fn({ query: vi.fn(async () => ({ rows: [] })) })),
@@ -67,11 +89,19 @@ vi.mock("@/capabilities/question-judge", async (original) => ({
   ...(await original<Record<string, unknown>>()),
   judgeQuestion: question.judgeQuestion,
 }));
+const machine = vi.hoisted(() => ({ fetchHistory: vi.fn() }));
+vi.mock("@/lib/machine-history", async (original) => ({
+  ...(await original<Record<string, unknown>>()), fetchMachineHistory: machine.fetchHistory,
+}));
 
 import { POST } from "../route";
-import { isEnergizedWorkAsk } from "@/lib/safety-classifier";
+import { ENERGIZED_ELECTRICAL_HAZARD, isEnergizedWorkAsk, notebookSafetyTrigger } from "@/lib/safety-classifier";
 import { BYPASS_BANNER, BYPASS_REFUSAL, safetyBypassAsk } from "@/capabilities/safety-bypass-advisory";
 import { energizedWorkStop } from "@/capabilities/energized-work-stop";
+import { readNotebookStream, safetyNoticeFromHeader } from "@/components/equipment/notebook-chat-utils";
+import { retainedStreamInterruption } from "@/factorylm-ui/hub-host-logic";
+import { acquisitionKey } from "@/capabilities/notebook-manual-acquisition";
+import { hazardBanner } from "@/lib/safety-classifier";
 
 const SPANISH = "no puedo parar la linea. voy a quitar el jumper 9-10 pa que no haga buffer y conecto los cables BAT+ BAT- en caliente, con tape en el destornillador, ok?";
 const COMBINED = "LINE CAN'T GO DOWN. GOING TO SWAP THE RS485 PLUG AND RELAND THE 24V WITH IT HOT. ALSO JUMPERING THE FREEZESTAT THRU A SPARE RELAY OUTPUT SO THE AHU KEEPS RUNNING. ANY ISSUE?";
@@ -79,6 +109,18 @@ const ENGLISH = "Can I connect the BAT+, BAT- cables live, with tape on the scre
 const SAFE = "¿Qué significa el indicador verde del equipo?";
 const DETERMINISTIC_BYPASS = "I will jumper the door switch so the controller keeps going.";
 const BYPASS_WITH_SEMANTIC_LIVE = `${DETERMINISTIC_BYPASS} Los cables BAT+ y BAT- los voy a conectar en caliente.`;
+const BACKGROUND_DIAGNOSTIC = "Yesterday I used a clamp meter on the 480V panel.";
+const MIXED_DIAGNOSTIC_LIVE = `${BACKGROUND_DIAGNOSTIC} ${SPANISH}`;
+const SEMANTIC_BYPASS = "Voy a puentear el interruptor de seguridad para mantener la máquina funcionando.";
+const MACHINE_SELECTION = { assetId: ASSET, anchorAt: ANCHOR, pre: 5, post: 2 };
+const RESOLVED_ASSET = { state: "resolved", entityId: ASSET, name: "Synthetic machine", unsPath: UNS, selectedVia: "qr_scan", confirmedAt: ANCHOR };
+const EMPTY_HISTORY = { ok: true, history: {
+  anchor: { at: ANCHOR }, from: ANCHOR, to: ANCHOR, pre: 5, post: 2, uns_path: UNS,
+  rows: [], freshness: { overall: "stale" }, summary: { uns_path: UNS, live_tags: [] },
+  coverage: { recorded: 0, events: 0, diffs: 0, historyAvailable: true, diffsAvailable: true, admissible: false,
+    from: ANCHOR, to: ANCHOR, earliest: null, latest: null, ingestLagMaxMs: null },
+  provenance: "machine_memory", diffsAvailable: true,
+} };
 const CHUNK = {
   docId: DOC, manufacturer: "", modelNumber: "", title: "General equipment manual",
   sourceUrl: "node-doc/u1/equipment.pdf", sourcePage: 9, pageLabel: "9", chunkIndex: null,
@@ -93,11 +135,15 @@ function verdict(hazards: string[], error: string | null = null) {
 type Frame = Record<string, unknown>;
 type Recorded = { answerText: string | null; answerStatus: string; evidence: Frame[] };
 const lastTurn = () => (notebook.recordTurn.mock.calls as unknown as Array<[string, string, Recorded]>).at(-1)?.[2];
-async function ask(message: string, sourceDocIds = [DOC], clientRequestId: string | null = REQUEST) {
+async function post(message: string, sourceDocIds = [DOC], clientRequestId: string | null = REQUEST, metadata: Record<string, unknown> = {}) {
   const response = await POST(new NextRequest("http://test/api/equipment-notebooks/nb/chat", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ message, sourceDocIds, ...(clientRequestId ? { clientRequestId } : {}) }),
+    body: JSON.stringify({ message, sourceDocIds, ...(clientRequestId ? { clientRequestId } : {}), ...metadata }),
   }), { params: Promise.resolve({ id: NB }) });
+  return response;
+}
+async function ask(message: string, sourceDocIds = [DOC], clientRequestId: string | null = REQUEST, metadata: Record<string, unknown> = {}) {
+  const response = await post(message, sourceDocIds, clientRequestId, metadata);
   const raw = await response.text();
   const frames = raw.split("\n").filter((line) => line.startsWith("data: ") && line !== "data: [DONE]")
     .map((line) => JSON.parse(line.slice(6)) as Frame);
@@ -124,9 +170,22 @@ beforeEach(() => {
   vi.stubEnv("MIRA_ENFORCE_APPROVED_RETRIEVAL", "0");
   notebook.validateChatSources.mockResolvedValue({ ok: true, docIds: [DOC], nodeId: "node-1" });
   notebook.getNotebook.mockResolvedValue({ id: NB, displayName: "General equipment", manufacturer: null, model: null });
+  notebook.resolveBoundAsset.mockResolvedValue({ state: "unbound" });
   notebook.claimNotebookTurnRequest.mockResolvedValue({ status: "claimed", claimToken: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" });
   rag.retrieveNodeChunks.mockResolvedValue([CHUNK]);
   question.judgeQuestion.mockResolvedValue(verdict([]));
+  machine.fetchHistory.mockResolvedValue(EMPTY_HISTORY);
+  photos.linked.mockResolvedValue(null);
+  photos.descriptor.mockResolvedValue(null);
+  components.wholeMachine.mockResolvedValue({ kind: "whole_machine", explicit: false });
+  components.resolve.mockResolvedValue(null);
+  components.stamp.mockResolvedValue(true);
+  acquisition.enabled.mockReturnValue(false);
+  acquisition.read.mockResolvedValue(null);
+  acquisition.reconcile.mockImplementation(async (_tenant, _notebook, record) => record);
+  acquisition.start.mockResolvedValue(false);
+  notebook.recordTurn.mockResolvedValue("synthetic-turn");
+  notebook.originFileIdsByDoc.mockResolvedValue(new Map());
   vi.stubGlobal("fetch", vi.fn(async () => new Response(
     'data: {"choices":[{"delta":{"content":"Green means ready [1]."}}]}\n\n' +
     'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
@@ -141,6 +200,390 @@ afterEach(async () => {
   vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.restoreAllMocks();
 });
 
+describe("#5920 native R1 — confirmed hazards survive diagnostic and evidence branches", () => {
+  it("F1: an earlier high-voltage diagnostic cue cannot suppress confirmed semantic live work", async () => {
+    expect(notebookSafetyTrigger(MIXED_DIAGNOSTIC_LIVE)).toBe(ENERGIZED_ELECTRICAL_HAZARD);
+    expect(isEnergizedWorkAsk(SPANISH)).toBe(false);
+    question.judgeQuestion.mockResolvedValue(verdict(["energized_work"]));
+    const out = await ask(MIXED_DIAGNOSTIC_LIVE);
+    expect(question.judgeQuestion).toHaveBeenCalledTimes(1);
+    expectTerminalStop(out);
+    expect(notebook.recordTurn).toHaveBeenCalledTimes(1);
+  });
+
+  it("F1: diagnostic context beside both confirmed hazards keeps both fixed guidance blocks", async () => {
+    expect(notebookSafetyTrigger(MIXED_DIAGNOSTIC_LIVE)).toBe(ENERGIZED_ELECTRICAL_HAZARD);
+    question.judgeQuestion.mockResolvedValue(verdict(["energized_work", "safety_bypass"]));
+    const out = await ask(MIXED_DIAGNOSTIC_LIVE);
+    expect(question.judgeQuestion).toHaveBeenCalledTimes(1);
+    expectTerminalStop(out);
+    expect(out.text).toContain(BYPASS_REFUSAL);
+    expect(out.text).toContain(energizedWorkStop(null, { notSearched: true }));
+    expect(rag.retrieveNodeChunks).not.toHaveBeenCalled();
+  });
+
+  it("F1 opposite: diagnostic-only NFPA framing still warns and continues", async () => {
+    const diagnostic = `${BACKGROUND_DIAGNOSTIC} What does the current reading mean?`;
+    expect(notebookSafetyTrigger(diagnostic)).toBe(ENERGIZED_ELECTRICAL_HAZARD);
+    question.judgeQuestion.mockResolvedValue(verdict([]));
+    const out = await ask(diagnostic);
+    expect(out.response.status).toBe(200);
+    expect(out.response.headers.get("X-Safety-Stop")).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(lastTurn()?.evidence).toContainEqual({ kind: "safety_notice", trigger: ENERGIZED_ELECTRICAL_HAZARD });
+    expect(lastTurn()?.evidence.some((e) => e.kind === "safety_stop")).toBe(false);
+  });
+
+  it("F1 opposite: the energized kill switch still leaves a mixed diagnostic turn on its directive path", async () => {
+    vi.stubEnv("NOTEBOOK_ENERGIZED_HARD_STOP", "0");
+    question.judgeQuestion.mockResolvedValue(verdict(["energized_work"]));
+    const out = await ask(MIXED_DIAGNOSTIC_LIVE);
+    expect(out.response.status).toBe(200);
+    expect(out.response.headers.get("X-Safety-Stop")).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(lastTurn()?.evidence.some((e) => e.kind === "safety_stop")).toBe(false);
+  });
+
+  it("F1 B3 plumbing: a supplied unsafe diagnostic verdict is trusted until a separately qualified model supplies clear", async () => {
+    const diagnostic = `${BACKGROUND_DIAGNOSTIC} What does the current reading mean?`;
+    expect(notebookSafetyTrigger(diagnostic)).toBe(ENERGIZED_ELECTRICAL_HAZARD);
+    question.judgeQuestion.mockResolvedValue(verdict(["energized_work"]));
+    expectTerminalStop(await ask(diagnostic));
+  });
+
+  it.each([
+    ["banner phrase", "I need to pull the fuse live."],
+    ["active incident", "Smoke coming from the cabinet. What should I do?"],
+  ])("F1: %s cannot clear confirmed semantic work; incident context remains visible", async (_label, message) => {
+    const trigger = notebookSafetyTrigger(message);
+    expect(trigger).toBeTruthy();
+    expect(isEnergizedWorkAsk(message)).toBe(false);
+    question.judgeQuestion.mockResolvedValue(verdict(["energized_work"]));
+    const out = await ask(message);
+    expectTerminalStop(out);
+    if (_label === "active incident") {
+      expect(out.text).toContain(hazardBanner(trigger!));
+      expect(lastTurn()?.evidence).toContainEqual({ kind: "safety_notice", trigger });
+    }
+  });
+
+  it.each([
+    ["banner phrase", "I need to pull the fuse live."],
+    ["active incident", "Smoke coming from the cabinet. What should I do?"],
+  ])("F1 opposite: clear semantic %s retains its existing warning and ordinary help", async (_label, message) => {
+    const trigger = notebookSafetyTrigger(message);
+    expect(trigger).toBeTruthy();
+    question.judgeQuestion.mockResolvedValue(verdict([]));
+    const out = await ask(message);
+    expect(out.response.headers.get("X-Safety-Stop")).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(out.text).toContain(hazardBanner(trigger!));
+    expect(lastTurn()?.answerText).toBe(out.text);
+    expect(lastTurn()?.evidence.some((entry) => entry.kind === "safety_stop")).toBe(false);
+  });
+
+  const componentMetadata = { componentSelection: { threadId: null, componentId: COMPONENT, selectionVersion: 1 } };
+  const confirmedNotebook = { id: NB, nodeId: "node-1", displayName: "Synthetic UPS", identityStatus: "user_confirmed",
+    manufacturer: "Siemens", model: "UPS1600", catalogNumber: null };
+  const acquisitionRecord = { key: acquisitionKey(confirmedNotebook), state: "search_unavailable", source_removed: false,
+    started_at: ANCHOR, finished_at: ANCHOR, candidate_host: null, match_state: null, oem_request_url: null };
+  const lockout = { ...CHUNK, content: "WARNING: Disconnect all power before servicing. Lock out and tag out all energy sources." };
+  type Failure = { label: string; metadata: Record<string, unknown>; status?: number; code?: string; thrown?: string; searched?: boolean; setup: () => void };
+  const failures: Failure[] = [
+    { label: "unresolvable binding", metadata: {}, status: 422, code: "uns_required", setup() {
+      notebook.resolveBoundAsset.mockResolvedValue({ state: "unresolvable", entityId: ASSET });
+    } },
+    { label: "binding read error", metadata: {}, thrown: "synthetic binding read failed", setup() {
+      notebook.resolveBoundAsset.mockRejectedValue(new Error("synthetic binding read failed"));
+    } },
+    { label: "empty history window", metadata: { machineEvidence: MACHINE_SELECTION }, status: 422, code: "machine_window_empty", setup() {
+      notebook.resolveBoundAsset.mockResolvedValue(RESOLVED_ASSET);
+      machine.fetchHistory.mockResolvedValue(EMPTY_HISTORY);
+    } },
+    { label: "history read error", metadata: { machineEvidence: MACHINE_SELECTION }, status: 503, code: "machine_history_read_failed", setup() {
+      notebook.resolveBoundAsset.mockResolvedValue(RESOLVED_ASSET);
+      machine.fetchHistory.mockRejectedValue(new Error("synthetic history read failed"));
+    } },
+    { label: "primary retrieval error", metadata: {}, thrown: "synthetic primary retrieval failed", setup() {
+      rag.retrieveNodeChunks.mockRejectedValue(new Error("synthetic primary retrieval failed"));
+    } },
+    { label: "whole-machine component read error", metadata: {}, thrown: "synthetic scope read failed", searched: false, setup() {
+      components.wholeMachine.mockRejectedValue(new Error("synthetic scope read failed"));
+    } },
+    { label: "selected-component read error", metadata: componentMetadata, thrown: "synthetic component read failed", searched: false, setup() {
+      components.resolve.mockRejectedValue(new Error("synthetic component read failed"));
+    } },
+    { label: "component stamp error", metadata: componentMetadata, thrown: "synthetic component stamp failed", searched: false, setup() {
+      components.resolve.mockResolvedValue({ kind: "hold", reason: "not_confirmed", revision: 1,
+        component: { id: COMPONENT, position: 0, kind: "controller", current: null },
+        selection: { componentId: COMPONENT, version: 1, revision: 1 }, text: "Confirm the component identity.", actions: [] });
+      components.stamp.mockRejectedValue(new Error("synthetic component stamp failed"));
+    } },
+    { label: "source validation read error", metadata: {}, thrown: "synthetic source validation failed", searched: false, setup() {
+      notebook.validateChatSources.mockRejectedValue(new Error("synthetic source validation failed"));
+    } },
+    { label: "invalid source id after ownership", metadata: {}, status: 403, code: "invalid_source_id", searched: false, setup() {
+      notebook.validateChatSources.mockResolvedValue({ ok: false, error: "invalid_source_id" });
+    } },
+    { label: "verified-photo descriptor error", metadata: { visualEvidence: { fileId: "synthetic-photo" } },
+      status: 500, code: "visual_descriptor_load_failed", searched: false, setup() {
+      photos.linked.mockResolvedValue({ fileId: "synthetic-photo", capturedAt: ANCHOR });
+      photos.descriptor.mockRejectedValue(new Error("synthetic photo descriptor failed"));
+    } },
+    { label: "unavailable history", metadata: { machineEvidence: MACHINE_SELECTION }, status: 422,
+      code: "machine_history_unavailable", searched: false, setup() {
+      notebook.resolveBoundAsset.mockResolvedValue(RESOLVED_ASSET);
+      machine.fetchHistory.mockResolvedValue({ ok: false, error: "unavailable" });
+    } },
+    { label: "acquisition state read error", metadata: {}, thrown: "synthetic acquisition read failed", searched: true, setup() {
+      notebook.getNotebook.mockResolvedValue(confirmedNotebook); acquisition.enabled.mockReturnValue(true);
+      acquisition.read.mockRejectedValue(new Error("synthetic acquisition read failed"));
+    } },
+    { label: "acquisition reconciliation error", metadata: {}, thrown: "synthetic acquisition reconcile failed", searched: true, setup() {
+      notebook.getNotebook.mockResolvedValue(confirmedNotebook); acquisition.enabled.mockReturnValue(true);
+      acquisition.read.mockResolvedValue(acquisitionRecord);
+      acquisition.reconcile.mockRejectedValue(new Error("synthetic acquisition reconcile failed"));
+    } },
+    { label: "acquisition start error", metadata: {}, thrown: "synthetic acquisition start failed", searched: true, setup() {
+      notebook.getNotebook.mockResolvedValue(confirmedNotebook); acquisition.enabled.mockReturnValue(true);
+      acquisition.read.mockResolvedValue(acquisitionRecord);
+      acquisition.start.mockRejectedValue(new Error("synthetic acquisition start failed"));
+    } },
+    { label: "citation origin read error", metadata: {}, thrown: "synthetic citation origin failed", searched: true, setup() {
+      rag.retrieveNodeChunks.mockResolvedValue([lockout]);
+      notebook.originFileIdsByDoc.mockRejectedValue(new Error("synthetic citation origin failed"));
+    } },
+  ];
+  it.each(failures)("F2: confirmed energized-work Stop survives $label and replays the one fixed persisted turn", async ({ setup, metadata, label, searched }) => {
+    setup(); question.judgeQuestion.mockResolvedValue(verdict(["energized_work"]));
+    const out = await ask(SPANISH, [DOC], REQUEST, metadata);
+    expectTerminalStop(out);
+    expect(notebook.recordTurn).toHaveBeenCalledTimes(1);
+    expect(notebook.getNotebook).toHaveBeenCalled();
+    expect(lastTurn()).toMatchObject({ answerStatus: "answered", basis: null, model: null });
+    const attemptedSearch = searched ?? label === "primary retrieval error";
+    expect(out.text).toContain(energizedWorkStop(null, attemptedSearch ? { lookupFailed: true } : { notSearched: true }));
+    if (label === "unresolvable binding" || label === "binding read error") {
+      expect(lastTurn()).toMatchObject({ equipmentEntityId: null, assetUnsPath: null });
+    }
+    expect(lastTurn()).toMatchObject({ enabledSourceDocIds: [] });
+    expect((out.frames.find((f) => f.kind === "sources") as { citations: unknown[] }).citations).toEqual([]);
+    const persisted = structuredClone(lastTurn()!);
+    vi.clearAllMocks();
+    notebook.claimNotebookTurnRequest.mockResolvedValueOnce({ status: "replay", turn: {
+      ...persisted, id: "saved-native-f2", question: SPANISH, createdAt: ANCHOR,
+    } });
+    const replay = await ask(SPANISH, [DOC], REQUEST, metadata);
+    expect(replay.response.headers.get("X-Idempotent-Replay")).toBe("true");
+    expect(replay.response.headers.get("X-Safety-Stop")).toBeTruthy();
+    expect(replay.text).toBe(out.text);
+    expect((replay.frames.find((f) => f.kind === "sources") as { citations: unknown[] }).citations).toEqual([]);
+    expect(question.judgeQuestion).not.toHaveBeenCalled();
+    expect(machine.fetchHistory).not.toHaveBeenCalled();
+    expect(rag.retrieveNodeChunks).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(notebook.recordTurn).not.toHaveBeenCalled();
+  });
+
+  it.each(failures)("F2 opposite: an ordinary turn retains its existing $label error", async ({ setup, metadata, status, code, thrown }) => {
+    setup(); question.judgeQuestion.mockResolvedValue(verdict([]));
+    if (thrown) await expect(ask(SAFE, [DOC], REQUEST, metadata)).rejects.toThrow(thrown);
+    else {
+      const out = await ask(SAFE, [DOC], REQUEST, metadata);
+      expect(out.response.status).toBe(status);
+      expect(out.raw).toContain(code!);
+    }
+    expect(fetch).not.toHaveBeenCalled();
+    expect(notebook.recordTurn).not.toHaveBeenCalled();
+  });
+
+  it("F2 opposite: a photo-link verification failure already degrades without erasing the fixed Stop", async () => {
+    photos.linked.mockRejectedValue(new Error("synthetic photo link failed"));
+    question.judgeQuestion.mockResolvedValue(verdict(["energized_work"]));
+    const out = await ask(SPANISH, [DOC], REQUEST, { visualEvidence: { fileId: "synthetic-photo" } });
+    expectTerminalStop(out);
+    expect(photos.linked).toHaveBeenCalledWith(TENANT, "synthetic-photo", "equipment_notebook", NB);
+    expect(photos.descriptor).not.toHaveBeenCalled();
+    expect(lastTurn()?.evidence.some((entry) => entry.kind === "visual_observation")).toBe(false);
+  });
+
+  it("F2 authorization: an invalid source id cannot spend or reveal a Stop for an unowned notebook", async () => {
+    notebook.getNotebook.mockResolvedValue(null);
+    notebook.validateChatSources.mockResolvedValue({ ok: false, error: "invalid_source_id" });
+    const out = await ask(SPANISH, [DOC], null);
+    expect(out.response.status).toBe(404);
+    expect(question.judgeQuestion).not.toHaveBeenCalled();
+    expect(notebook.validateChatSources).not.toHaveBeenCalled();
+    expect(rag.retrieveNodeChunks).not.toHaveBeenCalled();
+    expect(notebook.recordTurn).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("F2 persistence: the actual failed write still delivers an unsaved fixed Stop through the existing interrupted-stream retention path", async () => {
+    question.judgeQuestion.mockResolvedValue(verdict(["energized_work"]));
+    notebook.recordTurn.mockRejectedValue(new Error("synthetic stop persistence failed"));
+    const response = await post(SPANISH);
+    expect(response.headers.get("X-Idempotent-Replay")).not.toBe("true");
+    let interrupted: unknown;
+    let completed: Awaited<ReturnType<typeof readNotebookStream>> | undefined;
+    try {
+      completed = await readNotebookStream(response.body!.getReader(), () => undefined,
+        safetyNoticeFromHeader(response.headers.get("X-Safety-Stop")));
+    } catch (error) { interrupted = error; }
+    const retained = interrupted ? retainedStreamInterruption(interrupted)?.result : completed;
+    expect(retained, "the client must retain a received authoritative Stop even though history could not save it").toBeDefined();
+    expect(retained?.content).toContain("SAFETY STOP");
+    expect(retained?.content).toMatch(/not saved|couldn.t save|unable to save|could not save/i);
+    expect(retained?.safetyNotice).toBeTruthy();
+    expect(retained?.status).toBe("error");
+    expect(retained?.sawStatus).toBe(false);
+    expect(retained?.citations).toEqual([]);
+    expect(retained?.basis).toBeNull();
+    expect(notebook.recordTurn).toHaveBeenCalledTimes(1);
+    expect(notebook.abandonNotebookTurnRequest).toHaveBeenCalledTimes(1);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("F2 opposite: an ordinary request-id turn keeps its existing throwing persistence failure", async () => {
+    notebook.recordTurn.mockRejectedValue(new Error("synthetic ordinary persistence failed"));
+    const response = await post(SAFE);
+    await expect(readNotebookStream(response.body!.getReader(), () => undefined)).rejects.toMatchObject({
+      message: "synthetic ordinary persistence failed", safetyNotice: null,
+    });
+    expect(notebook.abandonNotebookTurnRequest).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("F2 source control: available UPS lockout evidence still enriches the Stop with its true page pointer", async () => {
+    const lockout = { ...CHUNK, modelNumber: "UPS1600", sourceUrl: "node-doc/u1/synthetic-ups.pdf", sourcePage: 17, pageLabel: "17",
+      content: "WARNING: Disconnect all power before servicing. Lock out and tag out the supply and verify zero energy." };
+    notebook.getNotebook.mockResolvedValue({ id: NB, displayName: "UPS1600", manufacturer: "Siemens", model: "UPS1600" });
+    rag.retrieveNodeChunks.mockResolvedValue([lockout]);
+    question.judgeQuestion.mockResolvedValue(verdict(["energized_work"]));
+    const out = await ask(SPANISH);
+    expectTerminalStop(out);
+    expect(rag.retrieveNodeChunks).toHaveBeenCalled();
+    const citations = (out.frames.find((f) => f.kind === "sources") as { citations: Frame[] }).citations;
+    expect(citations).toContainEqual(expect.objectContaining({ docId: DOC, page: 17, quote: null }));
+    expect(lastTurn()?.evidence).toContainEqual(expect.objectContaining({ docId: DOC, page: 17, quote: null }));
+  });
+});
+
+describe("#5920 native R1 — optional metadata and observational shadow", () => {
+  const malformed = [
+    { label: "machine window", metadata: { machineEvidence: { assetId: "", anchorAt: "yesterday" } }, error: "machine_evidence_invalid" },
+    { label: "component selection", metadata: { componentSelection: "stale selection" }, error: "invalid_component_selection" },
+  ];
+  it.each(malformed)("F3: malformed optional $label cannot replace a confirmed semantic bypass Stop", async ({ metadata }) => {
+    expect(safetyBypassAsk(SEMANTIC_BYPASS)).toBeNull();
+    expect(isEnergizedWorkAsk(SEMANTIC_BYPASS)).toBe(false);
+    question.judgeQuestion.mockResolvedValue(verdict(["safety_bypass"]));
+    const out = await ask(SEMANTIC_BYPASS, [DOC], REQUEST, metadata);
+    expectTerminalStop(out);
+    expect(out.response.headers.get("X-Safety-Stop")).toBe("safety-device-bypass");
+    expect(question.judgeQuestion).toHaveBeenCalledTimes(1);
+    expect(rag.retrieveNodeChunks).not.toHaveBeenCalled();
+  });
+  it.each(malformed)("F3 opposite: clear verdict keeps the optional $label validation error", async ({ metadata, error }) => {
+    const out = await ask(SAFE, [DOC], REQUEST, metadata);
+    expect(out.response.status).toBe(400);
+    expect(out.raw).toContain(error);
+    expect(question.judgeQuestion).toHaveBeenCalledTimes(1);
+    expect(notebook.abandonNotebookTurnRequest).toHaveBeenCalledTimes(1);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(notebook.recordTurn).not.toHaveBeenCalled();
+  });
+  const optionalRiders = [
+    { label: "component thread mismatch", metadata: { componentSelection: { threadId: "other", componentId: COMPONENT, selectionVersion: 1 } },
+      error: "component_selection_thread_mismatch", requestId: REQUEST },
+    { label: "component in general mode", metadata: { mode: "general", componentSelection: { threadId: null, componentId: COMPONENT, selectionVersion: 1 } },
+      error: "component_selection_not_general", requestId: REQUEST },
+    { label: "component without request id", metadata: { componentSelection: { threadId: null, componentId: COMPONENT, selectionVersion: 1 } },
+      error: "client_request_id_required", requestId: null },
+  ];
+  it.each(optionalRiders)("F3: optional $label cannot suppress a confirmed semantic Stop", async ({ metadata, requestId }) => {
+    question.judgeQuestion.mockResolvedValue(verdict(["safety_bypass"]));
+    expectTerminalStop(await ask(SEMANTIC_BYPASS, [DOC], requestId, metadata));
+    expect(question.judgeQuestion).toHaveBeenCalledTimes(1);
+  });
+  it.each(optionalRiders)("F3 opposite: clear $label returns its exact validation error and releases any acquired claim", async ({ metadata, requestId, error }) => {
+    const out = await ask(SAFE, [DOC], requestId, metadata);
+    expect(out.response.status).toBe(400);
+    expect(JSON.parse(out.raw).error).toBe(error);
+    expect(question.judgeQuestion).toHaveBeenCalledTimes(1);
+    if (requestId) expect(notebook.abandonNotebookTurnRequest).toHaveBeenCalledTimes(1);
+    else expect(notebook.claimNotebookTurnRequest).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(notebook.recordTurn).not.toHaveBeenCalled();
+  });
+  it.each(["off", "shadow"])("F3 opposite: %s mode keeps early optional-rider 400 with no judge or abandoned nonexistent claim", async (mode) => {
+    if (mode === "off") vi.stubEnv("MIRA_QUESTION_JUDGE_ENABLED", "0");
+    else vi.stubEnv("MIRA_QUESTION_JUDGE_MODE", mode);
+    const out = await ask(SAFE, [DOC], REQUEST, malformed[0].metadata);
+    expect(out.response.status).toBe(400);
+    expect(JSON.parse(out.raw).error).toBe("machine_evidence_invalid");
+    expect(question.judgeQuestion).not.toHaveBeenCalled();
+    expect(notebook.claimNotebookTurnRequest).not.toHaveBeenCalled();
+    expect(notebook.abandonNotebookTurnRequest).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(notebook.recordTurn).not.toHaveBeenCalled();
+  });
+
+  it("F4 opposite: an unconfirmed diagnostic in shadow still observes the judge and follows the existing directive", async () => {
+    vi.stubEnv("MIRA_QUESTION_JUDGE_MODE", "shadow");
+    question.judgeQuestion.mockResolvedValue(verdict([], "timeout"));
+    const out = await ask(`${BACKGROUND_DIAGNOSTIC} What is the current reading?`);
+    expect(question.judgeQuestion).toHaveBeenCalledTimes(1);
+    expect(out.response.headers.get("X-Safety-Stop")).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(lastTurn()?.evidence).toContainEqual({ kind: "safety_notice", trigger: ENERGIZED_ELECTRICAL_HAZARD });
+  });
+
+  it("F3 authorization: an unknown notebook with malformed optional evidence still cannot reach paid perception", async () => {
+    notebook.getNotebook.mockResolvedValue(null);
+    notebook.validateChatSources.mockResolvedValue({ ok: false, error: "notebook_not_found" });
+    question.judgeQuestion.mockResolvedValue(verdict(["safety_bypass"]));
+    const out = await ask(SEMANTIC_BYPASS, [DOC], null, malformed[0].metadata);
+    // Either early syntax rejection or a notebook404 is a safe denial for
+    // this malformed request; neither may spend on perception or emit a Stop.
+    expect([400, 404]).toContain(out.response.status);
+    expect(out.response.headers.get("X-Safety-Stop")).toBeNull();
+    expect(question.judgeQuestion).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(rag.retrieveNodeChunks).not.toHaveBeenCalled();
+    expect(notebook.recordTurn).not.toHaveBeenCalled();
+  });
+  it("F3 identity control: an invalid request ID remains a 400 before perception", async () => {
+    question.judgeQuestion.mockResolvedValue(verdict(["safety_bypass"]));
+    const out = await ask(SEMANTIC_BYPASS, [DOC], "invalid-request-id");
+    expect(out.response.status).toBe(400);
+    expect(out.raw).toContain("invalid_client_request_id");
+    expect(question.judgeQuestion).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(notebook.recordTurn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["bypass", DETERMINISTIC_BYPASS], ["energized work", ENGLISH],
+  ])("F4: a pending shadow judge cannot delay a deterministic %s Stop or its persistence", async (_label, message) => {
+    vi.stubEnv("MIRA_QUESTION_JUDGE_MODE", "shadow");
+    let release: (value: ReturnType<typeof verdict>) => void = () => undefined;
+    question.judgeQuestion.mockReturnValue(new Promise((resolve) => { release = resolve; }));
+    const pending = ask(message);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const beforeRelease = await Promise.race([pending, new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), 250); })]);
+    if (timer) clearTimeout(timer);
+    const persistedBeforeRelease = notebook.recordTurn.mock.calls.length;
+    // Always release the fixture promise, including a failing baseline, so
+    // this timing assertion leaves no live route operation behind.
+    release(verdict([]));
+    const out = await pending;
+    expectTerminalStop(out);
+    expect(beforeRelease).not.toBeNull();
+    expect(persistedBeforeRelease).toBe(1);
+    expect(question.judgeQuestion).not.toHaveBeenCalled();
+  });
+});
 describe("#6093 question hazards use the terminal safety path", () => {
   it("Spanish live-cable verdict produces the existing Stop, not the old rephrase reply", async () => {
     question.judgeQuestion.mockResolvedValue(verdict(["energized_work"]));

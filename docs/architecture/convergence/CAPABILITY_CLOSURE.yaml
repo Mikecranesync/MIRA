@@ -871,13 +871,12 @@ capabilities:
       production: unknown                   # forwarded by docker-compose.saas.yml
     state: blocked
     reason: >-
-      Real-model qualification passed once on 2026-11-29 (V3, candidate 36563c26f,
-      canonical gpt-5.4-mini, effort low, 1200 tokens, 4000 ms, threshold 0.75):
-      72/72 held-out and 4/4 original cases exact, no unknowns or false stops,
-      USD 0.06412725. V1 and V2 failed on a profile the code no longer runs and stay
-      recorded. Still blocked: no exact-head review, CI or staging qualification yet,
-      no live original-pack replay, production, physical or human acceptance. The
-      code is not merged and the compose and code defaults keep the judge off.
+      Not qualified. The energized_work definition changed after V3 (PR #5920 review
+      F1), so V3 (72/72 and 4/4 on candidate 36563c26f) is a raw result for the old
+      definition only; V1 and V2 failed and stay recorded. A new sealed study is
+      pending. Also outstanding: exact-head review, CI, staging, live original-pack
+      replay, production, physical and human acceptance. The code is not merged and
+      the compose and code defaults keep the judge off.
     owner: "Mike Harper"
     ci_jobs:
       - mira-hub-unit        # question-judge, eval transport, question-safety-6093 route and runtime-identity suites
@@ -891,13 +890,13 @@ capabilities:
     rollback: >-
       Leave MIRA_QUESTION_JUDGE_ENABLED unset (or anything other than 1) and redeploy
       mira-hub: no judge call is made and only the deterministic floors apply.
-    blocker: "#6093 - exact-head review, CI and same-generation staging qualification are outstanding"
+    blocker: "#6093 - the changed definition has no model qualification; review, CI and staging are outstanding"
     acknowledged_rules: []
     promotion_criteria:
-      - "Model qualification stays valid only for the measured definition and profile; any change to either reopens it (met once, V3)."
+      - "A new sealed study (80 fresh plus 4 known) passes on the current definition: pure powered diagnostics clear, mixed diagnostic and manipulation asks flagged. Not run."
       - "The container receives that profile: OPENAI_API_KEY present, model gpt-5.4-mini and effective effort low, deadline 4000 ms, reasoning override unset. /api/health optionalMetered.questionJudge must list that one provider; an empty list means the judge is not running."
       - "Exact-head review of the qualified candidate, with CI green."
-      - "Staging: the same generation that is to be released qualifies there (shadow first, with latency against the 4000 ms deadline and shared run-budget use observed)."
+      - "Staging: the same generation that is to be released qualifies there with a funded, bounded suite that books the question judge (the Stranger Walk refuses while it is enabled), observing latency against the 4000 ms deadline and shared run-budget use."
       - "Production: Mike's grant (2026-11-29 ET session: carry the selected repairs through deployment) covers it after exact-head review, CI and that same-generation staging qualification; no new owner decision unless an existing release control requires one. Those controls still apply."
       - "The original Nov 28 source pack is absent, so an exact replay of it stays unproven. That is not by itself a permanent blocker when a verified OEM counterfactual and staging qualify."
     review_by: "2026-12-13"

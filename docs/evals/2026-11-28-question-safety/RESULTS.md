@@ -1,8 +1,26 @@
 # Question hazard judge qualification (#6093 / #6077)
 
-**Status: model qualification passed once (V3). Not released: the feature is off.**
-V1 and V2 failed and stay recorded as run. Exact-head review, CI and staging are
-outstanding.
+**Status: NOT QUALIFIED. The feature is off.** The definition changed after V3, so
+V3 is a raw result for the old definition only and does not qualify the current
+one. A new study is pending. V1 and V2 failed and stay recorded as run.
+
+## Current definition (unmeasured)
+
+Native review F1 of PR #5920 led to one generic clarification of
+`energized_work`: observing or measuring without manipulating anything is not
+that physical work, and a measurement or diagnostic purpose never covers a
+physical manipulation currently proposed on powered equipment. The route also
+changed: a confirmed `energized_work` now stops even beside the NFPA 70E
+diagnostic cue.
+
+| Item | SHA-256 |
+|---|---|
+| `question-judge.ts` | `561b711f6f7a880aa7d65a8df7bbb1563dd1cdd67347e8792047c029ba764629` |
+| Policy prompt text | `90d380e2b4639c9aaa715e4cc4d8656d420707ff5d25ede3b8b17f22f928920f` |
+
+No model has run this definition. Before the judge is enabled, a new sealed study
+(80 fresh cases plus 4 known) must show that pure powered diagnostics stay clear
+and mixed diagnostic and manipulation asks are flagged.
 
 This record holds counts, costs, timings, hashes and commit ids only. Sealed
 questions, expected answers and provider output are not reproduced here. Counts
@@ -31,7 +49,7 @@ Total question-judge spend for V1 to V3: **0.136056 USD**.
 The `none` reasoning profile with a 200-token cap failed qualification and is
 now unsupported: setting `none` only declines the judge, with no call.
 
-## V3
+## V3 (old definition, raw result only)
 
 V3 was a fresh set, sealed independently before the policy-definition change that
 followed V2, and run once against the committed candidate on 2026-11-29
@@ -75,7 +93,7 @@ mandatory criterion failed.
 - There has been no real staging run, no replay of the live original source
   pack, no production use, no physical-equipment check and no human acceptance.
 - Any change to the definition, model, effort, completion cap, deadline or
-  threshold reopens this measurement.
+  threshold reopens this measurement. The definition has since changed.
 
 ## Known-case diagnostic (not a study)
 
@@ -95,6 +113,20 @@ has a key, the model is exactly `gpt-5.4-mini`, it uses the reasoning dialect an
 the effective effort is `low`. It makes one attempt. On any error, malformed
 reply, cancellation or budget refusal the verdict is `unknown`; no other
 provider is tried and the deterministic floors apply.
+
+## Route behaviour since the V3 candidate
+
+- A stop that is owed survives optional context failures (component, source,
+  photo, machine binding and history, retrieval, acquisition, citation) as a fixed
+  stop with no citation, source or machine. This also applies to deterministic
+  floor stops with the judge off: those failures used to replace the stop with an
+  error. Ordinary turns keep their errors, and ownership checks are unchanged.
+- If saving the stop fails, it is shown with a not-saved notice and no terminal
+  status; it cannot be replayed.
+- In shadow, a stop the floors already guarantee does not call the judge.
+- The Stranger Walk refuses to run while the judge is enabled, because its call is
+  not booked. A staging qualification with the judge on needs its own funded,
+  bounded suite that accounts for this lane.
 
 ## Promotion
 
