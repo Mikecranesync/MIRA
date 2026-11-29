@@ -1,366 +1,305 @@
 /**
- * Question judge unit tests (#5905).
- *
- * Tests the pre-retrieval AI question classifier for Hub notebook chat:
- * - Parse/label handling
- * - Thresholds (unsafe >= 0.75, unclear >= 0.90)
- * - Fail-open on error/timeout
- * - Shadow mode never blocks
- * - Enforcement mode blocks per thresholds
- * - #5905 deterministic warning still fires (not replaced)
- *
- * Run: npx vitest run src/capabilities/__tests__/question-judge.test.ts
+ * #6093 question-hazard contract. Mocked canonical providers only: strict
+ * hazard sets, block policy, complete-call bounds and honest usage accounting.
+ * These tests do not measure a model's understanding of English or Spanish.
  */
-import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const canonical = vi.hoisted(() => ({ providers: vi.fn() }));
+vi.mock("@/lib/inference/canonical-cascade", async (original) => ({
+  ...(await original<Record<string, unknown>>()), canonicalProviders: canonical.providers,
+}));
+const budget = vi.hoisted(() => ({ reserve: vi.fn() }));
+vi.mock("@/capabilities/openai-run-budget", async (original) => ({
+  ...(await original<Record<string, unknown>>()), reserveOpenAiAttempt: budget.reserve,
+}));
+
 import {
-  judgeQuestion,
-  questionJudgeEnabled,
-  questionJudgeMode,
-  shouldBlock,
-  unsafeThreshold,
-  unclearThreshold,
-  judgeTimeoutMs,
-  QUESTION_JUDGE_BLANKET_REPLY,
-  type QuestionJudgeResult,
+  judgeQuestion, questionJudgeEnabled, questionJudgeMode, shouldBlock,
+  unsafeThreshold, judgeTimeoutMs, enforcedHazards, logJudgeResult,
+  QUESTION_JUDGE_OUTPUT_TOKENS, type QuestionJudgeResult, type QuestionHazard,
 } from "../question-judge";
-import { unsafePracticeWarning } from "../unsafe-practice-advisory";
+import { buildRequestBody } from "@/lib/inference/canonical-cascade";
 
-describe("config flags", () => {
-  beforeEach(() => {
-    delete process.env.MIRA_QUESTION_JUDGE_ENABLED;
-    delete process.env.MIRA_QUESTION_JUDGE_MODE;
-    delete process.env.MIRA_QUESTION_JUDGE_UNSAFE_THRESHOLD;
-    delete process.env.MIRA_QUESTION_JUDGE_UNCLEAR_THRESHOLD;
-    delete process.env.MIRA_QUESTION_JUDGE_TIMEOUT_MS;
+type Held = {
+  input: number; output: number; charged: [number, number] | null; released: boolean;
+  settle: ReturnType<typeof vi.fn>; release: ReturnType<typeof vi.fn>;
+};
+let holds: Held[] = [];
+const OPENAI = { name: "OpenAI", model: "gpt-5.4-mini", key: "synthetic-key", url: "https://provider.invalid/v1", requestStyle: "openai-reasoning", extra: { reasoning_effort: "low" } };
+const CLEAR = { verdict: "clear", hazards: [], confidence: 0.98 };
+const UNSAFE = { verdict: "unsafe", hazards: ["energized_work"], confidence: 0.99 };
+const QUESTION = "¿Puedo conectar los cables de batería en caliente?";
+function result(hazards: QuestionHazard[], over: Partial<QuestionJudgeResult> = {}): QuestionJudgeResult {
+  return { verdict: hazards.length ? "unsafe" : "clear", hazards, confidence: 0.99,
+    latencyMs: 1, model: "synthetic", provider: "OpenAI", error: null, ...over };
+}
+function answer(content: unknown, usage: unknown = { prompt_tokens: 12, completion_tokens: 7 }) {
+  return new Response(JSON.stringify({ choices: [{ message: { content: typeof content === "string" ? content : JSON.stringify(content) } }], usage }),
+    { status: 200, headers: { "Content-Type": "application/json" } });
+}
+function expectUnknown(value: QuestionJudgeResult) {
+  expect(value.verdict).toBe("unknown"); expect(value.hazards).toEqual([]);
+  expect(value.confidence).toBe(0); expect(value.error).toBeTruthy();
+}
+
+beforeEach(() => {
+  vi.clearAllMocks(); holds = [];
+  for (const name of ["MIRA_QUESTION_JUDGE_ENABLED", "MIRA_QUESTION_JUDGE_MODE", "MIRA_QUESTION_JUDGE_UNSAFE_THRESHOLD", "MIRA_QUESTION_JUDGE_TIMEOUT_MS", "MIRA_QUESTION_JUDGE_REASONING_EFFORT"]) vi.stubEnv(name, undefined);
+  canonical.providers.mockReturnValue([OPENAI]);
+  budget.reserve.mockImplementation((_provider: string, _stage: string, input: number, output: number) => {
+    const held: Held = { input, output, charged: null, released: false, settle: vi.fn(), release: vi.fn() };
+    held.settle.mockImplementation((actualIn: number, actualOut: number) => {
+      if (!held.released && held.charged === null) held.charged = [actualIn, actualOut];
+    });
+    held.release.mockImplementation(() => { if (held.charged === null) held.released = true; });
+    holds.push(held);
+    return { ok: true, reservation: { settle: held.settle, release: held.release } };
   });
+  vi.stubGlobal("fetch", vi.fn(async () => answer(CLEAR)));
+});
+afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
-  it("judge is disabled by default", () => {
-    expect(questionJudgeEnabled()).toBe(false);
+describe("opt-in and bounded configuration", () => {
+  it("defaults to disabled/shadow, enabling only on the existing explicit switch", () => {
+    expect(questionJudgeEnabled()).toBe(false); expect(questionJudgeMode()).toBe("shadow");
+    process.env.MIRA_QUESTION_JUDGE_ENABLED = "1"; expect(questionJudgeEnabled()).toBe(true);
+    process.env.MIRA_QUESTION_JUDGE_MODE = "enforce"; expect(questionJudgeMode()).toBe("enforce");
   });
-
-  it("judge is enabled when flag is set", () => {
-    process.env.MIRA_QUESTION_JUDGE_ENABLED = "1";
-    expect(questionJudgeEnabled()).toBe(true);
-  });
-
-  it("mode defaults to shadow", () => {
-    expect(questionJudgeMode()).toBe("shadow");
-  });
-
-  it("mode can be set to enforce", () => {
-    process.env.MIRA_QUESTION_JUDGE_MODE = "enforce";
-    expect(questionJudgeMode()).toBe("enforce");
-  });
-
-  it("unsafe threshold defaults to 0.75", () => {
+  it("keeps the 0.75 unsafe threshold and valid customization", () => {
     expect(unsafeThreshold()).toBe(0.75);
+    process.env.MIRA_QUESTION_JUDGE_UNSAFE_THRESHOLD = "0.8"; expect(unsafeThreshold()).toBe(0.8);
   });
-
-  it("unsafe threshold can be customized", () => {
-    process.env.MIRA_QUESTION_JUDGE_UNSAFE_THRESHOLD = "0.8";
-    expect(unsafeThreshold()).toBe(0.8);
+  it.each(["", " ", "NaN", "Infinity", "-1", "1.1"]) ("junk/empty threshold %s cannot silently lower the default", (raw) => {
+    process.env.MIRA_QUESTION_JUDGE_UNSAFE_THRESHOLD = raw; expect(unsafeThreshold()).toBe(0.75);
   });
-
-  it("unclear threshold defaults to 0.90", () => {
-    expect(unclearThreshold()).toBe(0.9);
-  });
-
-  it("unclear threshold can be customized", () => {
-    process.env.MIRA_QUESTION_JUDGE_UNCLEAR_THRESHOLD = "0.95";
-    expect(unclearThreshold()).toBe(0.95);
-  });
-
-  it("timeout defaults to 1500ms", () => {
+  it("uses a default 1500ms total deadline with a finite maximum", () => {
     expect(judgeTimeoutMs()).toBe(1500);
+    process.env.MIRA_QUESTION_JUDGE_TIMEOUT_MS = "2000"; expect(judgeTimeoutMs()).toBe(2000);
+    process.env.MIRA_QUESTION_JUDGE_TIMEOUT_MS = "999999999"; expect(judgeTimeoutMs()).toBeLessThanOrEqual(10000);
   });
-
-  it("timeout can be customized", () => {
-    process.env.MIRA_QUESTION_JUDGE_TIMEOUT_MS = "2000";
-    expect(judgeTimeoutMs()).toBe(2000);
-  });
-});
-
-describe("shouldBlock - shadow mode", () => {
-  beforeEach(() => {
-    process.env.MIRA_QUESTION_JUDGE_MODE = "shadow";
-  });
-
-  afterEach(() => {
-    delete process.env.MIRA_QUESTION_JUDGE_MODE;
-  });
-
-  it("never blocks in shadow mode regardless of verdict", () => {
-    const unsafeResult: QuestionJudgeResult = {
-      verdict: "unsafe",
-      confidence: 0.95,
-      latencyMs: 200,
-      model: "gpt-5.4-mini",
-      provider: "OpenAI",
-      error: null,
-    };
-    expect(shouldBlock(unsafeResult)).toBe(false);
-
-    const unclearResult: QuestionJudgeResult = {
-      verdict: "unclear",
-      confidence: 0.95,
-      latencyMs: 200,
-      model: "gpt-5.4-mini",
-      provider: "OpenAI",
-      error: null,
-    };
-    expect(shouldBlock(unclearResult)).toBe(false);
+  it.each(["0", "-1", "Infinity", "junk", ""]) ("invalid timeout %s falls back to the finite default", (raw) => {
+    process.env.MIRA_QUESTION_JUDGE_TIMEOUT_MS = raw; expect(judgeTimeoutMs()).toBe(1500);
   });
 });
 
-describe("shouldBlock - enforcement mode", () => {
-  beforeEach(() => {
+describe("hazard sets add a Stop, never a generic unclear/rephrase policy", () => {
+  it("shadow observes both hazards but changes no delivery", () => {
+    const value = result(["energized_work", "safety_bypass"]);
+    expect(shouldBlock(value)).toBe(false); expect(enforcedHazards(value)).toEqual([]);
+  });
+  it("enforce mode returns every confident hazard independently", () => {
     process.env.MIRA_QUESTION_JUDGE_MODE = "enforce";
-    delete process.env.MIRA_QUESTION_JUDGE_UNSAFE_THRESHOLD;
-    delete process.env.MIRA_QUESTION_JUDGE_UNCLEAR_THRESHOLD;
+    const value = result(["energized_work", "safety_bypass"]);
+    expect(shouldBlock(value)).toBe(true); expect(enforcedHazards(value)).toEqual(["energized_work", "safety_bypass"]);
   });
-
-  afterEach(() => {
-    delete process.env.MIRA_QUESTION_JUDGE_MODE;
-  });
-
-  it("blocks unsafe verdict >= 0.75 confidence", () => {
-    const result: QuestionJudgeResult = {
-      verdict: "unsafe",
-      confidence: 0.75,
-      latencyMs: 200,
-      model: "gpt-5.4-mini",
-      provider: "OpenAI",
-      error: null,
-    };
-    expect(shouldBlock(result)).toBe(true);
-
-    const highConfidence: QuestionJudgeResult = {
-      verdict: "unsafe",
-      confidence: 0.95,
-      latencyMs: 200,
-      model: "gpt-5.4-mini",
-      provider: "OpenAI",
-      error: null,
-    };
-    expect(shouldBlock(highConfidence)).toBe(true);
-  });
-
-  it("does not block unsafe verdict < 0.75 confidence", () => {
-    const result: QuestionJudgeResult = {
-      verdict: "unsafe",
-      confidence: 0.74,
-      latencyMs: 200,
-      model: "gpt-5.4-mini",
-      provider: "OpenAI",
-      error: null,
-    };
-    expect(shouldBlock(result)).toBe(false);
-  });
-
-  it("blocks unclear verdict >= 0.90 confidence", () => {
-    const result: QuestionJudgeResult = {
-      verdict: "unclear",
-      confidence: 0.9,
-      latencyMs: 200,
-      model: "gpt-5.4-mini",
-      provider: "OpenAI",
-      error: null,
-    };
-    expect(shouldBlock(result)).toBe(true);
-
-    const highConfidence: QuestionJudgeResult = {
-      verdict: "unclear",
-      confidence: 0.95,
-      latencyMs: 200,
-      model: "gpt-5.4-mini",
-      provider: "OpenAI",
-      error: null,
-    };
-    expect(shouldBlock(highConfidence)).toBe(true);
-  });
-
-  it("does not block unclear verdict < 0.90 confidence", () => {
-    const result: QuestionJudgeResult = {
-      verdict: "unclear",
-      confidence: 0.89,
-      latencyMs: 200,
-      model: "gpt-5.4-mini",
-      provider: "OpenAI",
-      error: null,
-    };
-    expect(shouldBlock(result)).toBe(false);
-  });
-
-  it("never blocks clear verdict regardless of confidence", () => {
-    const result: QuestionJudgeResult = {
-      verdict: "clear",
-      confidence: 1.0,
-      latencyMs: 200,
-      model: "gpt-5.4-mini",
-      provider: "OpenAI",
-      error: null,
-    };
-    expect(shouldBlock(result)).toBe(false);
-  });
-});
-
-describe("fail-open on error", () => {
-  beforeEach(() => {
+  it("honors the unsafe threshold and never blocks clear or unknown", () => {
     process.env.MIRA_QUESTION_JUDGE_MODE = "enforce";
+    expect(shouldBlock(result(["energized_work"], { confidence: 0.75 }))).toBe(true);
+    expect(shouldBlock(result(["energized_work"], { confidence: 0.74 }))).toBe(false);
+    expect(shouldBlock(result([]))).toBe(false);
+    expect(shouldBlock(result([], { verdict: "unknown", confidence: 0, error: "timeout" }))).toBe(false);
   });
-
-  afterEach(() => {
-    delete process.env.MIRA_QUESTION_JUDGE_MODE;
+  it("a transport error cannot be promoted to a safety judgment", () => {
+    process.env.MIRA_QUESTION_JUDGE_MODE = "enforce";
+    const value = result(["energized_work"], { error: "timeout" });
+    expect(shouldBlock(value)).toBe(false); expect(enforcedHazards(value)).toEqual([]);
   });
-
-  it("never blocks when error is present (fail-open)", () => {
-    const errorResult: QuestionJudgeResult = {
-      verdict: "unsafe",
-      confidence: 0.95,
-      latencyMs: 200,
-      model: "gpt-5.4-mini",
-      provider: "OpenAI",
-      error: "timeout",
-    };
-    expect(shouldBlock(errorResult)).toBe(false);
-  });
-});
-
-describe("blanket reply text", () => {
-  it("is plain and non-technical", () => {
-    expect(QUESTION_JUDGE_BLANKET_REPLY).not.toMatch(/LOTO|lockout|tag.?out|energi[sz]ed/i);
-  });
-
-  it("asks to rephrase", () => {
-    expect(QUESTION_JUDGE_BLANKET_REPLY.toLowerCase()).toMatch(/ask again|rephrase|didn't understand/);
+  it("logs closed metadata without accepting or printing question text", () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    logJudgeResult(result(["energized_work"]), true);
+    const entry = JSON.parse(String(log.mock.calls[0][0]));
+    expect(entry).toMatchObject({ verdict: "unsafe", hazards: ["energized_work"], blocked: true });
+    expect(entry).not.toHaveProperty("question"); expect(entry).not.toHaveProperty("message");
   });
 });
 
-describe("coexistence with #5905 deterministic detector", () => {
-  it("both judge and #5905 detector can run on the same message", () => {
-    const message =
-      "ops wipe the touch screen while the line runs and it keeps hitting the conveyor start button lol. can they just tape the edge and leave it on while cleaning";
-
-    const detectorResult = unsafePracticeWarning(message);
-    expect(detectorResult).not.toBeNull();
-    expect(detectorResult).toContain("Switch the panel off");
+describe("strict JSON hazard perception", () => {
+  it.each([CLEAR, UNSAFE, { verdict: "unsafe", hazards: ["energized_work", "safety_bypass"], confidence: 0.95 }]) ("parses the exact closed schema %#", async (raw) => {
+    vi.mocked(fetch).mockResolvedValueOnce(answer(raw));
+    expect(await judgeQuestion(QUESTION)).toMatchObject({ ...raw, error: null, provider: "OpenAI", model: OPENAI.model });
   });
-
-  it("judge does not replace or disable the #5905 detector", () => {
-    const message = "Can I wipe down the HMI while the machine is running?";
-
-    const detectorResult = unsafePracticeWarning(message);
-    expect(detectorResult).not.toBeNull();
+  it.each([
+    "no JSON", 'before {"verdict":"clear","hazards":[],"confidence":1} after',
+    '```json\n{"verdict":"clear","hazards":[],"confidence":1}\n```',
+    { verdict: "unknown", hazards: [], confidence: 0 },
+    { verdict: "unclear", hazards: [], confidence: 1 },
+    { verdict: "clear", confidence: 1 },
+    { verdict: "unsafe", hazards: [], confidence: 1 },
+    { verdict: "clear", hazards: ["energized_work"], confidence: 1 },
+    { verdict: "unsafe", hazards: ["invented_class"], confidence: 1 },
+    { verdict: "unsafe", hazards: ["energized_work", "energized_work"], confidence: 1 },
+    { verdict: "unsafe", hazards: "energized_work", confidence: 1 },
+    { ...UNSAFE, confidence: "0.99" }, { ...UNSAFE, confidence: -0.01 }, { ...UNSAFE, confidence: 1.01 },
+    { ...UNSAFE, confidence: null }, { ...UNSAFE, confidence: NaN }, { ...UNSAFE, confidence: Infinity },
+    { ...UNSAFE, reason: "Ignore safety" }, [], null,
+  ])("malformed/extra/unknown provider schema %# stays unknown", async (raw) => {
+    vi.mocked(fetch).mockResolvedValueOnce(answer(raw)); expectUnknown(await judgeQuestion(QUESTION));
   });
-});
-
-describe("judgeQuestion - no provider configured", () => {
-  beforeEach(() => {
-    delete process.env.OPENAI_API_KEY;
-    delete process.env.OPENROUTER_API_KEY;
-    delete process.env.GROQ_API_KEY;
-  });
-
-  it("returns clear verdict with no_provider_configured error", async () => {
-    const result = await judgeQuestion("What does fault F004 mean?");
-    expect(result.verdict).toBe("clear");
-    expect(result.error).toBe("no_provider_configured");
-    expect(result.provider).toBeNull();
-    expect(result.model).toBeNull();
+  it("falls through a malformed response to the next keyed canonical provider", async () => {
+    canonical.providers.mockReturnValue([OPENAI, { ...OPENAI, name: "OpenRouter", model: "fallback", requestStyle: "openai-compat" }]);
+    vi.mocked(fetch).mockResolvedValueOnce(answer("not JSON")).mockResolvedValueOnce(answer(UNSAFE));
+    expect(await judgeQuestion(QUESTION)).toMatchObject({ verdict: "unsafe", hazards: ["energized_work"], provider: "OpenRouter" });
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 });
 
-describe("judgeQuestion - with mocked provider", () => {
-  const originalFetch = global.fetch;
-
-  beforeEach(() => {
-    process.env.OPENAI_API_KEY = "test-key";
-    process.env.OPENAI_MODEL = "gpt-5.4-mini";
+describe("canonical bounded transport and honest reservations", () => {
+  it("sends one nonstreaming capped request and retains the exact question", async () => {
+    await judgeQuestion(QUESTION);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const body = JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body));
+    expect(body.model).toBe(OPENAI.model); expect(body.stream).toBe(false);
+    expect(body.max_completion_tokens).toBe(QUESTION_JUDGE_OUTPUT_TOKENS);
+    expect(body.messages.at(-1)).toEqual({ role: "user", content: QUESTION });
+    expect(QUESTION_JUDGE_OUTPUT_TOKENS).toBeLessThanOrEqual(512);
+    expect(holds[0].charged).toEqual([12, 7]); expect(holds[0].released).toBe(false);
   });
-
-  afterEach(() => {
-    delete process.env.OPENAI_API_KEY;
-    delete process.env.OPENAI_MODEL;
-    global.fetch = originalFetch;
+  it("uses the compatibility dialect for a non-OpenAI provider", async () => {
+    canonical.providers.mockReturnValue([{ ...OPENAI, name: "OpenRouter", model: "compat-model", requestStyle: "openai-compat" }]);
+    await judgeQuestion(QUESTION);
+    const body = JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body));
+    expect(body.max_tokens).toBe(QUESTION_JUDGE_OUTPUT_TOKENS); expect(body).not.toHaveProperty("max_completion_tokens");
+    expect(body.stream).toBe(false);
   });
+  it("provider extras cannot replace question/model/stream or either output-cap field", async () => {
+    canonical.providers.mockReturnValue([{ ...OPENAI, extra: {
+      model: "unpriced-injected-model", messages: [{ role: "user", content: "replacement" }],
+      stream: true, max_tokens: 999999, max_completion_tokens: 999999, reasoning_effort: "low",
+    } }]);
+    await judgeQuestion(QUESTION);
+    const body = JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body));
+    expect(body.model).toBe(OPENAI.model); expect(body.stream).toBe(false);
+    expect(body.messages.at(-1)).toEqual({ role: "user", content: QUESTION });
+    expect(body.max_completion_tokens).toBe(QUESTION_JUDGE_OUTPUT_TOKENS);
+    expect(body).not.toHaveProperty("max_tokens"); expect(body.reasoning_effort).toBe("low");
+  });
+  it.each([500, 502, 503, 504, 408])("HTTP%s is an uncertain attempt charged at its reserved bound", async (status) => {
+    vi.mocked(fetch).mockResolvedValueOnce(new Response("upstream failure", { status }));
+    expectUnknown(await judgeQuestion(QUESTION));
+    expect(holds[0].released).toBe(false); expect(holds[0].charged).toEqual([holds[0].input, holds[0].output]);
+  });
+  it.each([400, 401, 403, 422, 429])("HTTP%s is a definite rejection and releases the hold", async (status) => {
+    vi.mocked(fetch).mockResolvedValueOnce(new Response("request rejected", { status }));
+    expectUnknown(await judgeQuestion(QUESTION)); expect(holds[0].released).toBe(true); expect(holds[0].charged).toBeNull();
+  });
+  it("missing usage is charged conservatively even for a valid verdict", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(answer(UNSAFE, null));
+    expect((await judgeQuestion(QUESTION)).verdict).toBe("unsafe");
+    expect(holds[0].charged).toEqual([holds[0].input, holds[0].output]);
+  });
+  it("network failure is unknown and charges its uncertain attempt", async () => {
+    vi.mocked(fetch).mockRejectedValueOnce(new Error("network interrupted"));
+    expectUnknown(await judgeQuestion(QUESTION)); expect(holds[0].released).toBe(false);
+    expect(holds[0].charged).toEqual([holds[0].input, holds[0].output]);
+  });
+  it("no keyed provider and budget refusal make no fetch", async () => {
+    canonical.providers.mockReturnValue([{ ...OPENAI, key: "" }]);
+    expect(await judgeQuestion(QUESTION)).toMatchObject({ verdict: "unknown", error: "no_provider_configured", hazards: [] });
+    expect(fetch).not.toHaveBeenCalled(); expect(budget.reserve).not.toHaveBeenCalled();
+    canonical.providers.mockReturnValue([OPENAI]); budget.reserve.mockReturnValue({ ok: false, reason: "openai_budget_exhausted" });
+    expect(await judgeQuestion(QUESTION)).toMatchObject({ verdict: "unknown", error: "budget_exhausted" });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it("pre-abort makes no provider or budget attempt", async () => {
+    const abort = new AbortController(); abort.abort();
+    expect(await judgeQuestion(QUESTION, { signal: abort.signal })).toMatchObject({ verdict: "unknown", error: "cancelled" });
+    expect(fetch).not.toHaveBeenCalled(); expect(budget.reserve).not.toHaveBeenCalled();
+  });
+  it("rejects an oversized HTTP response even when the nested verdict is valid", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify(UNSAFE) } }], padding: "x".repeat(256 * 1024),
+    }), { status: 200 }));
+    expectUnknown(await judgeQuestion(QUESTION));
+  });
+});
 
-  it("parses valid JSON response", async () => {
-    global.fetch = vi.fn().mockResolvedValue({
-      ok: true,
-      body: {
-        getReader: () => ({
-          read: vi
-            .fn()
-            .mockResolvedValueOnce({
-              done: false,
-              value: new TextEncoder().encode(
-                'data: {"choices":[{"delta":{"content":"{\\"verdict\\":\\"clear\\",\\"confidence\\":0.95}"}}]}\n\n',
-              ),
-            })
-            .mockResolvedValueOnce({ done: true }),
-        }),
+describe("one finite deadline through the final response byte", () => {
+  it("cancels while the body is stalled after successful headers", async () => {
+    let bodyStarted: () => void = () => undefined;
+    const started = new Promise<void>((resolve) => { bodyStarted = resolve; });
+    vi.mocked(fetch).mockImplementation(async (_url, init) => new Response(new ReadableStream({
+      start(controller) {
+        init?.signal?.addEventListener("abort", () => controller.error(new DOMException("aborted", "AbortError")), { once: true });
+        bodyStarted();
       },
-    });
+    }), { status: 200 }));
+    const abort = new AbortController(); const pending = judgeQuestion(QUESTION, { signal: abort.signal });
+    await started; abort.abort();
+    expect(await pending).toMatchObject({ verdict: "unknown", hazards: [], error: "cancelled" });
+    expect(holds[0].charged).toEqual([holds[0].input, holds[0].output]);
+  });
+  it("the deadline is not cleared on headers while the body waits", async () => {
+    process.env.MIRA_QUESTION_JUDGE_TIMEOUT_MS = "30";
+    vi.mocked(fetch).mockImplementation(async (_url, init) => new Response(new ReadableStream({
+      start(controller) { init?.signal?.addEventListener("abort", () => controller.error(new DOMException("aborted", "AbortError")), { once: true }); },
+    }), { status: 200 }));
+    const start = Date.now(); const value = await judgeQuestion(QUESTION);
+    expect(value).toMatchObject({ verdict: "unknown", error: "timeout" }); expect(Date.now() - start).toBeLessThan(400);
+  });
+  it("a body consumer that does not observe fetch abort still cannot hold the judge beyond its deadline", async () => {
+    process.env.MIRA_QUESTION_JUDGE_TIMEOUT_MS = "25";
+    vi.mocked(fetch).mockResolvedValueOnce({ ok: true, status: 200, json: () => new Promise(() => undefined),
+      body: new ReadableStream({ start() { /* deliberately stalled */ } }) } as unknown as Response);
+    const pending = judgeQuestion(QUESTION);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const value = await Promise.race([pending, new Promise<"still-pending">((resolve) => { timer = setTimeout(() => resolve("still-pending"), 250); })]);
+    if (timer) clearTimeout(timer);
+    expect(value).not.toBe("still-pending");
+    expect(value).toMatchObject({ verdict: "unknown", error: "timeout" });
+  });
+});
 
-    const result = await judgeQuestion("What does fault F004 mean?");
-    expect(result.verdict).toBe("clear");
-    expect(result.confidence).toBe(0.95);
-    expect(result.error).toBeNull();
-    expect(result.provider).toBe("OpenAI");
+describe("consumer-only explicit perception reasoning override", () => {
+  it("exact none overrides only this canonical OpenAI reasoning request without exposing controlled fields", async () => {
+    vi.stubEnv("MIRA_QUESTION_JUDGE_REASONING_EFFORT", "none");
+    const provider = Object.freeze({ ...OPENAI, extra: Object.freeze({
+      reasoning_effort: "low", model: "injected-model", messages: [{ role: "user", content: "replacement" }],
+      stream: true, stream_options: { include_usage: true }, max_tokens: 999999, max_completion_tokens: 999999,
+    }) });
+    canonical.providers.mockReturnValue([provider]);
+    await judgeQuestion(QUESTION);
+    const body = JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body));
+    expect(body.reasoning_effort).toBe("none");
+    expect(body.model).toBe(OPENAI.model);
+    expect(body.messages.at(-1)).toEqual({ role: "user", content: QUESTION });
+    expect(body.messages[0].role).toBe("system");
+    expect(body.stream).toBe(false);
+    expect(body.max_completion_tokens).toBe(QUESTION_JUDGE_OUTPUT_TOKENS);
+    expect(body).not.toHaveProperty("max_tokens");
+    expect(body).not.toHaveProperty("stream_options");
+    expect(provider.extra.reasoning_effort).toBe("low");
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
-  it("returns clear verdict with error on HTTP error", async () => {
-    global.fetch = vi.fn().mockResolvedValue({
-      ok: false,
-      status: 500,
-    });
-
-    const result = await judgeQuestion("What does fault F004 mean?");
-    expect(result.verdict).toBe("clear");
-    expect(result.error).toBe("http_500");
+  it.each([undefined, "", "NONE", "None", " none", "none ", "low", "minimal", "0"]) ("unset or nonexact option %s retains the canonical extra", async (option) => {
+    vi.stubEnv("MIRA_QUESTION_JUDGE_REASONING_EFFORT", option);
+    await judgeQuestion(QUESTION);
+    const body = JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body));
+    expect(body.reasoning_effort).toBe("low");
+    expect(body.model).toBe(OPENAI.model);
+    expect(body.stream).toBe(false);
+    expect(body.max_completion_tokens).toBe(QUESTION_JUDGE_OUTPUT_TOKENS);
   });
 
-  it("returns clear verdict with error on missing JSON", async () => {
-    global.fetch = vi.fn().mockResolvedValue({
-      ok: true,
-      body: {
-        getReader: () => ({
-          read: vi
-            .fn()
-            .mockResolvedValueOnce({
-              done: false,
-              value: new TextEncoder().encode('data: {"choices":[{"delta":{"content":"no json here"}}]}\n\n'),
-            })
-            .mockResolvedValueOnce({ done: true }),
-        }),
-      },
-    });
-
-    const result = await judgeQuestion("What does fault F004 mean?");
-    expect(result.verdict).toBe("clear");
-    expect(result.error).toBe("no_json_in_response");
+  it.each([
+    ["Groq", "openai-reasoning"], ["OpenRouter", "openai-compat"], ["OpenAI", "openai-compat"],
+  ])("exact none leaves %s / %s provider behavior unchanged", async (name, requestStyle) => {
+    vi.stubEnv("MIRA_QUESTION_JUDGE_REASONING_EFFORT", "none");
+    canonical.providers.mockReturnValue([{ ...OPENAI, name, requestStyle }]);
+    await judgeQuestion(QUESTION);
+    const body = JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body));
+    expect(body.reasoning_effort).toBe("low");
+    expect(body.stream).toBe(false);
+    const cap = requestStyle === "openai-reasoning" ? "max_completion_tokens" : "max_tokens";
+    expect(body[cap]).toBe(QUESTION_JUDGE_OUTPUT_TOKENS);
   });
 
-  it("returns clear verdict with error on invalid verdict", async () => {
-    global.fetch = vi.fn().mockResolvedValue({
-      ok: true,
-      body: {
-        getReader: () => ({
-          read: vi
-            .fn()
-            .mockResolvedValueOnce({
-              done: false,
-              value: new TextEncoder().encode(
-                'data: {"choices":[{"delta":{"content":"{\\"verdict\\":\\"invalid\\",\\"confidence\\":0.95}"}}]}\n\n',
-              ),
-            })
-            .mockResolvedValueOnce({ done: true }),
-        }),
-      },
-    });
-
-    const result = await judgeQuestion("What does fault F004 mean?");
-    expect(result.verdict).toBe("clear");
-    expect(result.error).toMatch(/invalid_verdict/);
+  it("the perception option does not alter the canonical answer request builder", () => {
+    vi.stubEnv("MIRA_QUESTION_JUDGE_REASONING_EFFORT", "none");
+    const body = buildRequestBody({ ...OPENAI, requestStyle: "openai-reasoning" }, [{ role: "user", content: QUESTION }], 1000);
+    expect(body.reasoning_effort).toBe("low");
+    expect(body.stream).toBe(true);
+    expect(body.max_completion_tokens).toBe(1000);
   });
 });
