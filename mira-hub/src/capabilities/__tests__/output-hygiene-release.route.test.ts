@@ -225,6 +225,37 @@ describe("a Correction heading or numbered item is released through POST; a self
   });
 });
 
+// #6194 (native review 5 F15): "correction:" closing an ordinary technical term is answer content. A
+// line-start-only rule was tried in round 5 and reverted because it let real self-edits through, so the
+// two self-edit shapes it missed are must-reject controls beside the two must-pass phrases.
+describe("#6194: a cited technical '<term> correction:' phrase is released; mid-line self-edits are not", () => {
+  beforeEach(() => { process.env.NOTEBOOK_SEMANTIC_CHECK = "0"; });
+  it.each([
+    ["power factor correction", "Power factor correction: use the recommended setting [1]."],
+    ["bold fault correction label", "**Fault correction:** Inspect the cable [1]."],
+  ])("%s: answered, streamed, saved and cited", async (_n, a) => {
+    ragMock.retrieveNodeChunks.mockResolvedValue([one] as never);
+    stubProvider(a);
+    const r = await run("How do I correct the hose fault?");
+    expect(r.turn.answerStatus).toBe("answered");
+    expect(r.live).toBe(a);
+    expect(r.turn.answerText).toBe(a);
+    expect(r.turn.evidence).toEqual([expect.objectContaining({ docId: DOC_A, page: 162, citationId: "1" })]);
+  });
+  it.each([
+    ["comma self-edit", "Wait, correction: use 10 A [1]."],
+    ["parenthesised self-edit", "(Correction: use 10 A) [1]."],
+  ])("control: %s is withheld as drafting residue", async (_n, a) => {
+    ragMock.retrieveNodeChunks.mockResolvedValue([one] as never);
+    stubProvider(a);
+    const r = await run("How do I correct the hose fault?");
+    expect(r.turn.answerStatus).toBe("error");
+    expect(r.turn.answerText).toBeNull();
+    expect(r.live).not.toContain("10 A");
+    expect(r.turn.evidence).toContainEqual({ kind: "output_hygiene_failure", code: "draft_marker" });
+  });
+});
+
 // Native review 4 F17: the usage ledger records a hygiene failure as an ERROR of the reply, not a refusal.
 describe("the turn ledger outcome of a hygiene failure", () => {
   beforeEach(() => { process.env.NOTEBOOK_SEMANTIC_CHECK = "0"; });

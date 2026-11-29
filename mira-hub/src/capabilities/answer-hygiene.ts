@@ -62,8 +62,26 @@ const CORRECTION_LABEL_RE = new RegExp(
   "gm",
 );
 
+/**
+ * "correction:" closing an ordinary technical term ("Power factor correction:", "**Fault correction:**",
+ * "error correction:") is answer content, under the same citation and no-self-edit conditions as the label
+ * above (#6194). The term is the word directly before "correction:", separated only by spaces or tabs, so a
+ * clause break in front ("Wait, correction:", "(Correction:") still marks a self-edit. A line-start-only rule
+ * was tried and reverted for missing exactly those two. Words that announce an edit rather than name a
+ * technique ("Minor correction:", "Actually correction:") are not terms.
+ */
+const NOT_A_TERM =
+  "(?:wait|actually|sorry|oops|ok|okay|so|no|yes|and|but|also|then|now|here|one|a|an|the|my|our|this|that|" +
+  "quick|small|minor|slight|tiny|important|edit|update|self|another|further|final|last|first|second)";
+const TERM_CORRECTION_RE = new RegExp(
+  `(?<![A-Za-z0-9-])(?!${NOT_A_TERM}[ \\t])[A-Za-z][A-Za-z0-9-]*[ \\t]+correction:(?:\\*\\*|__)?` +
+    `(?![\\s*_]*${SELF_EDIT})` +
+    "(?=[^\\n]*\\[\\d+\\]|[ \\t*_]*\\n(?:[ \\t]*\\n)*[^\\n]*\\[\\d+\\])",
+  "gi",
+);
+
 export function checkAnswerHygiene(text: string, ctx: HygieneContext): HygieneVerdict {
-  const markerText = text.replace(CORRECTION_LABEL_RE, "");
+  const markerText = text.replace(CORRECTION_LABEL_RE, "").replace(TERM_CORRECTION_RE, "");
   for (const marker of DRAFT_MARKERS) {
     if (marker.test(markerText)) return { ok: false, code: "draft_marker", detail: marker.source };
   }

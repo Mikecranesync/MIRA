@@ -92,6 +92,23 @@ describe("draft markers", () => {
     "No information. Actually, I should check the table.",
     "correction: F081 is Type 2.",
   ])("flags %j", (t) => expect(verdict(t)).toMatchObject({ ok: false, code: "draft_marker" }));
+  // #6194: "correction:" closing a technical term is content; the reverted line-start rule's misses stay flagged.
+  it.each([
+    "Power factor correction: use the recommended setting [1].",
+    "**Fault correction:** Inspect the cable [1].",
+    "Set P0-12 for error correction: enabled [1].",
+    "### Power factor correction:\nUse the recommended setting [1].",
+  ])("does not flag the cited technical phrase %j", (t) => expect(verdict(t)).toEqual({ ok: true }));
+  it.each([
+    "Wait, correction: use 10 A [1].",
+    "(Correction: use 10 A) [1].",
+    "Power factor correction: use the recommended setting.", // uncited: no source vouches for it
+    "Minor correction: use 10 A [1].",
+    "Quick correction: use 10 A [1].",
+    "Actually correction: use 10 A [1].",
+    "Fault correction: I was wrong above, use 10 A [1].",
+    "Power factor correction: use 10 A [1]. Wait, correction: use 12 A [1].",
+  ])("still flags the self-edit %j", (t) => expect(verdict(t)).toMatchObject({ ok: false, code: "draft_marker" }));
   it("does not flag ordinary instructions", () => {
     expect(verdict("Wait 5 minutes for the DC bus to discharge. Actually test with a meter first [1].")).toEqual({ ok: true });
     expect(verdict("Shielded cable is better than unshielded for long runs [1].")).toEqual({ ok: true });
