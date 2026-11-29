@@ -7,7 +7,7 @@ description: >
   GS10 talking", "what baud/parity is this serial device", RS-485 commissioning, or any
   Modbus/EtherNet-IP/CIP register-meaning question. Carries the codified fieldbus
   knowledge (so we stop re-teaching ourselves Modbus) and drives plc/discover.py.
-# Manual-only: scans live networks and buses. Claude-only (no Codex link).
+# Manual-only: scans live networks and buses. Explicit invocation only in either client.
 disable-model-invocation: true
 ---
 

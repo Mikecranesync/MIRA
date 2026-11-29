@@ -1,7 +1,7 @@
 ---
 name: product-orchestrator
 description: Meta-coordinator that audits every work stream across MIRA + factorylm and pushes them toward first paying customer. Use when asked to "orchestrate", "coordinate sessions", "audit work in flight", "what should I ship", "what should I kill", or when the user wants a single source of truth for what's happening across both repos.
-# Manual-only and Claude-only: runs on a schedule across repos and drafts GitHub actions. Never auto-invoke.
+# Manual-only: runs on a schedule across repos and drafts GitHub actions. Never auto-invoke.
 disable-model-invocation: true
 ---
 

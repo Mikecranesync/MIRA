@@ -14,7 +14,7 @@ description: >-
   Claude can script (clone builder, kit-consistency guard, read-only .accdb check,
   historian telemetry verify) and what is irreducibly human (CCW GUI clicks,
   physical e-stop, motor run).
-# Manual-only: stages PLC projects and guides a live PLC download. Claude-only (no Codex link).
+# Manual-only: stages PLC projects and guides a live PLC download. Explicit invocation only in either client.
 disable-model-invocation: true
 ---
 

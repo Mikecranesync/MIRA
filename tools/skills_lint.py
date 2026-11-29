@@ -49,6 +49,7 @@ OPERATIONAL = frozenset(
         "product-orchestrator",
         "promo-director",
         "qr-onboarding",
+        "ship",
         "ship-pr",
         "smart-commit",
         "stripe",
@@ -71,22 +72,6 @@ GUIDED = frozenset(
     }
 )
 GUIDED_MARKER = "actions ask first"
-
-# Operational skills Codex must not see at all: they act on main, on a plant
-# network, or run unattended. Every other skill must be linked for Codex.
-CLAUDE_ONLY = frozenset(
-    {
-        "autonomous-run",
-        "fieldbus-discovery",
-        "merge-pr",
-        "plc-ccw-deploy",
-        "product-orchestrator",
-        "ship-pr",
-    }
-)
-
-# Folders left as on main because another open PR owns them.
-UNCHECKED = frozenset({"ship"})
 
 NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 TAG_RE = re.compile(r"<[A-Za-z/][^>]*>")
@@ -177,8 +162,6 @@ def lint(root: Path) -> list[str]:
         if not skill_md.is_file():
             problems.append(f"{rel}: missing SKILL.md")
             continue
-        if d.name in UNCHECKED:
-            continue
         fm = _frontmatter(skill_md.read_text(encoding="utf-8"))
         if fm is None:
             problems.append(f"{rel}/SKILL.md: frontmatter is missing or not strict YAML")
@@ -197,11 +180,20 @@ def lint(root: Path) -> list[str]:
             if TAG_RE.search(desc):
                 problems.append(f"{rel}/SKILL.md: description contains an XML-like tag")
 
+    # Claude discovers root skill folders; every nested collection member must
+    # have one root alias, so both clients see the same canonical skill.
+    for collection in sorted(COLLECTIONS):
+        for member in sorted((claude / collection).glob("*/SKILL.md")):
+            alias = claude / member.parent.name
+            expected = f"{collection}/{member.parent.name}"
+            if not alias.is_symlink() or os.readlink(alias) != expected:
+                problems.append(
+                    f"{alias.relative_to(root)}: collection skill needs alias to {expected}"
+                )
+
     linked: set[str] = set()
     if agents.is_dir():
         for entry in sorted(agents.iterdir()):
-            if entry.name in COLLECTIONS:
-                continue
             rel = entry.relative_to(root)
             if not entry.is_symlink():
                 problems.append(f"{rel}: must be a symlink to ../../.claude/skills/{entry.name}")
@@ -245,9 +237,7 @@ def lint(root: Path) -> list[str]:
             )
         if GUIDED_MARKER not in (claude / name / "SKILL.md").read_text(encoding="utf-8").lower():
             problems.append(f"{rel}: guidance skill must say its consequential {GUIDED_MARKER}")
-    for name in sorted(CLAUDE_ONLY & linked):
-        problems.append(f".agents/skills/{name}: Claude-only skill must not be linked for Codex")
-    for name in sorted(set(skills) - CLAUDE_ONLY - linked):
+    for name in sorted(set(skills) - linked):
         problems.append(f".agents/skills/{name}: missing; link it to ../../.claude/skills/{name}")
     return problems
 

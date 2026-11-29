@@ -1719,7 +1719,7 @@ def test_skills_lint_catches_each_defect(tmp_path):
         "bad-yaml/SKILL.md: frontmatter",
         "wrong-name/SKILL.md: name 'other'",
         "merge-pr/SKILL.md: operational skill needs",
-        ".agents/skills/merge-pr: Claude-only",
+        "merge-pr/agents/openai.yaml: Codex-visible operational skill needs",
         ".agents/skills/missing: broken link",
         ".agents/skills/plain: must be a symlink",
         ".agents/skills/unlinked: missing; link it",
@@ -1781,4 +1781,24 @@ def test_skills_lint_rejects_malformed_codex_policy_and_unflagged_guidance(tmp_p
         "---\n" + good.format(n="qa") + "---\n> Guidance loads automatically; actions ask first.\n",
         encoding="utf-8",
     )
+    assert lint.lint(tmp_path) == []
+
+
+def test_skills_collection_has_one_shared_discoverable_copy(tmp_path):
+    lint = _load_skills_lint()
+    collection = tmp_path / ".claude" / "skills" / "marketing"
+    d = collection / "copywriting"
+    d.mkdir(parents=True)
+    (d / "SKILL.md").write_text(
+        "---\nname: copywriting\ndescription: Write marketing copy.\n---\nBody.\n"
+    )
+    agents = tmp_path / ".agents" / "skills"
+    agents.mkdir(parents=True)
+    (agents / "marketing").mkdir()
+    out = "\n".join(lint.lint(tmp_path))
+    assert "collection skill needs alias" in out
+    assert ".agents/skills/marketing: must be a symlink" in out
+    (agents / "marketing").rmdir()
+    (tmp_path / ".claude" / "skills" / "copywriting").symlink_to("marketing/copywriting")
+    (agents / "copywriting").symlink_to("../../.claude/skills/copywriting")
     assert lint.lint(tmp_path) == []
