@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { JOB_NOTE_TRACE_REASON } from "../../src/capabilities/living-sheet/job-note-readback";
 import { REDRAFT_CLASSES, redraftInstruction } from "../../src/capabilities/semantic-redraft";
+import { OPENROUTER_TEXT_MODEL, OPENROUTER_TEXT_PRICE_CEILING } from "../../src/lib/inference/canonical-cascade";
 import { closedAnswerFrames, readCapturedHubStream } from "./stream-decode";
 import { abstainTrace, jobNoteReadbackStream, safetyStopTrace, streamStatus, type Manual } from "./score";
 
@@ -49,13 +50,13 @@ export function stagingBase(): string {
  * a bound that no longer holds.
  */
 /** The one OpenRouter model the deployed cascade requests (`OPENROUTER_TEXT_MODEL`, canonical-cascade.ts). */
-export const OPENROUTER_PINNED_MODEL = "meta-llama/llama-3.3-70b-instruct";
+export const OPENROUTER_PINNED_MODEL = OPENROUTER_TEXT_MODEL;
 /**
  * $/Mtok booked for OpenRouter: a declared ceiling over every host that can serve the pinned model,
  * not the cascade's estimate. 2026-10-31 catalog max was 0.72 in / 2.253 out (Cloudflare fp8) across
  * 10 hosts. Preflight refuses to spend if the live catalog ever lists a host above this.
  */
-export const OPENROUTER_CEILING = { input: 1.0, output: 2.5 };
+export const OPENROUTER_CEILING = OPENROUTER_TEXT_PRICE_CEILING;
 export const PROVIDER_PRICES: Record<string, { input: number; output: number }> = {
   OpenAI: { input: 0.75, output: 4.5 },
   OpenRouter: OPENROUTER_CEILING,

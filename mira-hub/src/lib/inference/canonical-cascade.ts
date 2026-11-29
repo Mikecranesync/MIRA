@@ -59,6 +59,7 @@ export type CanonicalProvider = {
  * zero-retention hosts).
  */
 export const OPENROUTER_TEXT_MODEL = "meta-llama/llama-3.3-70b-instruct";
+export const OPENROUTER_TEXT_PRICE_CEILING = { input: 1, output: 2.5 } as const;
 export const OPENROUTER_ROUTING = { data_collection: "deny", zdr: true } as const;
 
 /**
@@ -93,7 +94,16 @@ export function openRouterProviders(): Array<CanonicalProvider & { key: string }
       url: "https://openrouter.ai/api/v1/chat/completions",
       key,
       model,
-      providerRouting: { ...OPENROUTER_ROUTING },
+      providerRouting: {
+        ...OPENROUTER_ROUTING,
+        ...(model === OPENROUTER_TEXT_MODEL ? {
+          max_price: {
+            prompt: OPENROUTER_TEXT_PRICE_CEILING.input,
+            completion: OPENROUTER_TEXT_PRICE_CEILING.output,
+            request: 0,
+          },
+        } : {}),
+      },
     },
   ];
 }
