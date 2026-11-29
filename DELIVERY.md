@@ -151,6 +151,7 @@ mark it UNPUBLISHED, and publish/reconcile when access returns. Never imply peer
 Updated: <ISO-8601 UTC>; session: <id>; claim: <link>
 Owner / contact: <agent, host, Desktop or CLI, verified receiver/task or GitHub thread>
 Goal / slice: <goal and issue>; branch / SHA: <exact>
+Item: <existing issue or PR; #5314 proposal>
 Plan read: <DELIVERY.md commit/blob link>; acknowledgment: PROPOSED | MERGED
 Intended outcome: <observable technician result and acceptance IDs>
 Worktree / scope: <absolute path; owned paths/contracts; foreign WIP or none>
@@ -159,6 +160,11 @@ Reuse: <existing source, PRs, branches, tests and receipts checked; demonstrated
 State: ACTIVE | BLOCKED | HANDOFF | COMPLETE
 Evidence: VERIFIED | REPORTED | NOT TESTED — <scope and receipt link>
 Stage: local | review/CI | staging | device | human | production
+Receipt: <exact command; backing record link if available>
+Host: <BRAVO|CHARLIE|ALPHA>  Worktree: <absolute path>
+SHA: <candidate full 40-hex>  Time: <UTC, to the second>  Exit: <code>
+Log: <path inside this worktree>  Count: <tests passed/failed/skipped>
+Not verified: <list, or none>
 Changed: <one sentence; preserve material earlier receipts>
 Progress: <observed result versus intended outcome; remaining acceptance IDs>
 Next: <one concrete action>; target: <ET date/time or not agreed>
@@ -285,6 +291,20 @@ invent acceptance or turn a status report into permission. Follow
 
 Adoption and first read order for each current session are in the
 [convergence crosswalk](docs/plans/2026-11-27-product-convergence.md#adoption-by-existing-agents).
+
+## Qualification and receipts
+
+Use the [qualification and receipts plan](docs/plans/2026-11-29-qualification-receipts.md)
+to list defect classes before coding, sweep sibling paths, compare base and candidate,
+and attach a worktree-local receipt to every pass/fail claim. Fold the fields into
+the existing #5314 `Item:` / `Receipt:` proposal; retain this report's marker, labels,
+states and stages. Put the candidate SHA before any other SHA.
+
+ENVIRONMENT_BLOCKED and FLAKY never satisfy a gate. Report a block once, then edit
+the same owner comment only when something changes. Continue only already-authorized
+work. At finish, close only the proven slice, reconcile the existing lane report and
+#5232 summary, and post SESSION CLOSEOUT. Independent exact-head/body review and its
+three-round cap still apply; this doctrine changes no hook or gate.
 
 ## Change and authority boundaries
 
