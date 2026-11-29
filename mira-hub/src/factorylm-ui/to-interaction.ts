@@ -414,6 +414,9 @@ export function partsFromStream(
   // stream loses its terminal status. Preserve that warning while continuing
   // to suppress every evidence claim on the truncated path.
   if ((truncated || stopped) && result.safetyNotice) parts.push(safetyNoticePart(result.safetyNotice));
+  // #6237: the energized directive (NFPA 70E) is a warning, not an answer claim, so a failed,
+  // truncated or stopped turn keeps the one it received. It classifies as a warning, never a stop.
+  if (nonAnswer && result.hazardNotice) parts.push(safetyNoticePart(result.hazardNotice));
 
   if (!nonAnswer) {
     if (result.identityProposal) {
@@ -577,6 +580,11 @@ export function turnsFromPersisted(row: PersistedTurn & { createdAt?: string }, 
     const hygiene = (row.evidence as readonly unknown[]).some(isOutputHygieneFailureEntry);
     const message = failure ? PROVIDER_EXHAUSTION_COPY[failure.reason] : hygiene ? OUTPUT_HYGIENE_STATUS_MESSAGE : "The answer could not be completed.";
     parts.push({ type: "error", error: { code: "provider_failure", message, retryable: false } });
+  }
+  // #6237: a saved failed or stopped turn keeps its non-terminal energized directive, the same
+  // warning the live turn showed. A stored terminal notice is never rendered on a failed turn.
+  if (stopped || row.answerStatus === "error") {
+    for (const n of notices) if (!isTerminalSafetyNotice(n)) parts.push(safetyNoticePart(n));
   }
 
   // Same precedence as `lifecycleFromStream`: a persisted TERMINAL refusal stays a
