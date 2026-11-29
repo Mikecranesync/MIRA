@@ -61,6 +61,8 @@ const URL_C = "node-doc/c/dup.pdf";
 const DOC_G = "a6000000-2222-4000-8000-0000000000a1"; // a confirmed GS11N-20P2 manual
 const URL_G = "node-doc/g/gs11n-20p2.pdf";
 const NODE_G = "a6000000-0000-4000-8000-00000000000e";
+const DOC_S = "a6000000-2222-4000-8000-0000000000b6"; // #6196: five referenced pages, early ones crowded with unusable rows
+const URL_S = "node-doc/s/scan.pdf";
 
 type Seed = { tenant?: string; doc: string; url: string; page: number; label: string | null; content: string; priv?: boolean; verified?: boolean; idx?: number; extra?: Record<string, unknown> };
 const S = (x: Seed) => x;
@@ -99,6 +101,13 @@ const ROWS: Seed[] = [
   // native review 4 F16: eight inadmissible chunks lead the page; only the ninth is evidence
   ...Array.from({ length: 8 }, (_, i) => S({ doc: DOC_A, url: URL_A, page: 82, label: "80", content: `A-EXCLUDED unqualified line ${i}`, idx: i, extra: { table_unqualified: true } })),
   S({ doc: DOC_A, url: URL_A, page: 82, label: "80", content: "A-ELIGIBLE ninth chunk answers the question", idx: 8 }),
+  // #6196: five referenced pages. The first three hold more unusable candidates than the whole-read scan
+  // limit allowed (3 x 33 > 80); each of the last two holds ONE eligible chunk.
+  ...[101, 102, 103].flatMap((pg) =>
+    Array.from({ length: 33 }, (_, i) => S({ doc: DOC_S, url: URL_S, page: pg, label: String(pg), content: `S-UNUSABLE p${pg} line ${i}`, idx: i, extra: { table_unqualified: true } })),
+  ),
+  S({ doc: DOC_S, url: URL_S, page: 104, label: "104", content: "S-ELIGIBLE page 104 answer" }),
+  S({ doc: DOC_S, url: URL_S, page: 105, label: "105", content: "S-ELIGIBLE page 105 answer" }),
 ];
 
 const chunk = (docId: string, sourceUrl: string, content: string, page = 1): ManualChunk => ({
@@ -203,6 +212,12 @@ describe.each<Lane>(["rls", "raw"])("referenced-page read on the %s lane (gate O
   it("native review 4 F16: the per-page cap counts ADMITTED chunks, so inadmissible early chunks cannot use it up", async () => {
     const out = (await run(lane, T, [chunk(DOC_A, URL_A, "see page 80.", 1)], [DOC_A])).map((c) => c.content);
     expect(out).toEqual(["A-ELIGIBLE ninth chunk answers the question"]);
+  });
+
+  it("#6196: unusable candidates on the first referenced pages cannot starve the later ones", async () => {
+    const referrer = chunk(DOC_S, URL_S, "See pages 101, 102, 103, 104 and 105.", 1);
+    const out = (await run(lane, T, [referrer], [DOC_S])).map((c) => c.content);
+    expect(out).toEqual(["S-ELIGIBLE page 104 answer", "S-ELIGIBLE page 105 answer"]);
   });
 });
 

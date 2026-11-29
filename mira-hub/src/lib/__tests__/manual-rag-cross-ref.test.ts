@@ -184,6 +184,67 @@ describe("retrieveReferencedPageChunks — the read", () => {
     });
   });
 
+  // #6214: the page budget is charged per PASSAGE, not per copy. Eight copies of one passage, each keeping
+  // more line breaks than the last, used to take all eight page slots and drop the distinct ninth row.
+  describe("#6214 copies of one passage share one page slot", () => {
+    const words = Array.from({ length: 10 }, (_, i) => `w${i}`);
+    // copy k: the first k word gaps are line breaks, so each copy keeps more structure than the one before
+    const copy = (k: number) => words.map((w, i) => (i === 0 ? w : `${i <= k ? "\n" : " "}${w}`)).join("");
+    const distinct = "DISTINCT-6214 the ninth row holds the answer";
+
+    it("the preferred copy and the distinct passage both reach the prompt under the page's one citation", async () => {
+      const copies = Array.from({ length: 8 }, (_, i) => row(copy(i + 1)));
+      const { client } = clientFor([resolveRow("45", 47)], [...copies, row(distinct)]);
+      const added = await retrieveReferencedPageChunks(client, T, [referrer], { docIds: [A] });
+      expect(added.map((c) => c.content)).toEqual([copy(8), distinct]); // one held copy, updated in place
+      const ctx = buildGroundedContext([referrer, ...added]);
+      expect(ctx).toContain(copy(8));
+      expect(ctx).toContain(distinct);
+      expect(ctx.match(/^\[2\] /gm)).toHaveLength(2); // two passages of page 47, both under citation [2]
+    });
+
+    it("control: eight DISTINCT passages still fill the page budget and a ninth is capped", async () => {
+      const rows = Array.from({ length: 9 }, (_, i) => row(`distinct passage ${i}`));
+      const { client } = clientFor([resolveRow("45", 47)], rows);
+      const added = await retrieveReferencedPageChunks(client, T, [referrer], { docIds: [A] });
+      expect(added.map((c) => c.content)).toEqual(rows.slice(0, 8).map((r) => r.content));
+    });
+  });
+
+  // #6219: admission uses the prompt's own coverage rule (modelVisibleChunks). Retrieval holds a padded,
+  // line-broken copy whose 1200-character bound stops short of the fact; the flattened copy from the page
+  // read shows it. That copy adds visible text, so it is admitted, under the original page citation.
+  describe("#6219 a flatter copy that shows more of a held passage", () => {
+    const pad = " ".repeat(50);
+    const filler = Array.from({ length: 20 }, (_, i) => `| GS10 | A${100 + i} | filler ${i} |${pad}`);
+    const fact = "| All variants | P06.53 | FACT-6219 complete synthetic definition |";
+    const padded = [...filler, fact].join("\n");
+    const flat = padded.replace(/\s+/g, " ");
+
+    it("precondition: the held copy's bound misses the fact and the flat copy's bound shows it", () => {
+      expect(padded.slice(0, 1200)).not.toContain("FACT-6219");
+      expect(flat.slice(0, 1200)).toContain("FACT-6219");
+    });
+
+    it("the flattened copy is admitted and the provider sees the fact under citation [2]", async () => {
+      const paddedHeld = doc(padded, 47, A, "a.pdf", "45");
+      const { client } = clientFor([resolveRow("45", 47)], [row(flat)]);
+      const added = await retrieveReferencedPageChunks(client, T, [referrer, paddedHeld], { docIds: [A] });
+      expect(added.map((c) => c.content)).toEqual([flat]);
+      expect(added[0]).toEqual(expect.objectContaining({ sourcePage: 47, docId: A, sourceUrl: "a.pdf" }));
+      const ctx = buildGroundedContext([referrer, paddedHeld, ...added]);
+      const cited = ctx.split(/^(?=\[\d+\] )/m).filter((b) => b.startsWith("[2] "));
+      expect(cited.some((b) => b.includes("FACT-6219"))).toBe(true);
+    });
+
+    it("control: an equivalent-coverage flat copy is still not added", async () => {
+      const unpadded = [...filler.map((l) => l.trimEnd()), fact].join("\n");
+      const held = doc(unpadded, 47, A, "a.pdf", "45");
+      const { client } = clientFor([resolveRow("45", 47)], [row(unpadded.replace(/\s+/g, " "))]);
+      expect(await retrieveReferencedPageChunks(client, T, [referrer, held], { docIds: [A] })).toEqual([]);
+    });
+  });
+
   it("added pages share ONE citation chip with their page and the formatter adds nothing of its own", async () => {
     const { client } = clientFor([resolveRow("45", 47)], [row("Step A."), row("Step B.")]);
     const added = await retrieveReferencedPageChunks(client, T, [referrer], { docIds: [A] });
