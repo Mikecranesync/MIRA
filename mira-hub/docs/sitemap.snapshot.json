@@ -189,6 +189,7 @@
     "/api/equipment-notebooks/[id]/sources/[docId]",
     "/api/equipment-notebooks/[id]/sources/[docId]/passage",
     "/api/equipment-notebooks/[id]/turns/[turnId]/diagnostics",
+    "/api/equipment-notebooks/[id]/turns/[turnId]/subject",
     "/api/equipment-notebooks/[id]/turns/diagnostics",
     "/api/equipment-notebooks/[id]/work-packet",
     "/api/equipment-notebooks/recognize-nameplate",

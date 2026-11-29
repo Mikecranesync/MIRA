@@ -204,6 +204,7 @@
 | `/api/equipment-notebooks/[id]/sources/[docId]` | dynamic | `api/equipment-notebooks/[id]/sources/[docId]/route.ts` |
 | `/api/equipment-notebooks/[id]/sources/[docId]/passage` | dynamic | `api/equipment-notebooks/[id]/sources/[docId]/passage/route.ts` |
 | `/api/equipment-notebooks/[id]/turns/[turnId]/diagnostics` | dynamic | `api/equipment-notebooks/[id]/turns/[turnId]/diagnostics/route.ts` |
+| `/api/equipment-notebooks/[id]/turns/[turnId]/subject` | dynamic | `api/equipment-notebooks/[id]/turns/[turnId]/subject/route.ts` |
 | `/api/equipment-notebooks/[id]/turns/diagnostics` | dynamic | `api/equipment-notebooks/[id]/turns/diagnostics/route.ts` |
 | `/api/equipment-notebooks/[id]/work-packet` | dynamic | `api/equipment-notebooks/[id]/work-packet/route.ts` |
 | `/api/equipment-notebooks/recognize-nameplate` | static | `api/equipment-notebooks/recognize-nameplate/route.ts` |

@@ -6,6 +6,7 @@ import {
   PINNED_S5B_STOP,
   WARNING_POINTER_TITLE,
   judgeCautionPointer,
+  judgeSavedJobNote,
   persistedRowIdOf,
   readableTexts,
   savedRowFor,
@@ -265,5 +266,35 @@ describe("savedRowFor (#5965, #5979: only the row the ledger recorded binds)", (
   });
   it("an assistant node with the ledger's row id but the question's role does not count", () => {
     expect(savedRowFor("r2", [{ id: "r2-q", role: "assistant", text: Q }, turns("r2")[1]], Q)).toBeNull();
+  });
+});
+
+describe("CV-101 S12 device acceptance", () => {
+  const note = "Synthetic test note: relay output suspected. Documentation check only.";
+  const attributed = "Note by you: " + note;
+  const complete = {
+    saved: true, jobNoteReadback: true, savedNoteBlocks: [attributed],
+    content: "Saved job notes from the job sheet\n\n> " + attributed, servedStatus: "answered", sawStatus: true,
+  };
+  it("rejects a heading-only live answer even when the saved response has the right note", () => {
+    expect(judgeSavedJobNote({ ...complete, content: "Saved job notes from the job sheet" }, note)).toBe(false);
+  });
+
+  it("rejects attribution text inside somebody else's multiline note", () => {
+    const other = "Note by another technician: Earlier observation\n" + attributed;
+    expect(judgeSavedJobNote({
+      ...complete, savedNoteBlocks: [other],
+      content: "Saved job notes from the job sheet\n\n> " + other.replaceAll("\n", "\n> "),
+    }, note)).toBe(false);
+    expect(judgeSavedJobNote({ ...complete, savedNoteBlocks: [] }, note)).toBe(false);
+  });
+
+  it("requires the complete saved note, technician attribution, and verified receipt", () => {
+    expect(judgeSavedJobNote(complete, note)).toBe(true);
+    expect(judgeSavedJobNote({ ...complete, savedNoteBlocks: ["Note by you: relay output suspected."] }, note)).toBe(false);
+    expect(judgeSavedJobNote({ ...complete, savedNoteBlocks: [note] }, note)).toBe(false);
+    expect(judgeSavedJobNote({ ...complete, savedNoteBlocks: [`Note by another technician: ${note}`] }, note)).toBe(false);
+    expect(judgeSavedJobNote({ ...complete, jobNoteReadback: false }, note)).toBe(false);
+    expect(judgeSavedJobNote({ ...complete, saved: false }, note)).toBe(false);
   });
 });

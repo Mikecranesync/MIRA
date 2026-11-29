@@ -7,6 +7,7 @@
  *
  * Reference: Task #4508, Stranger Walk safety-notice integration.
  */
+import { citationSourceKey } from './citation-source-key';
 import type { ManualSafetyStatementEntry } from '@/lib/notebook-chat-types';
 
 export interface ManualSafetyStatement {
@@ -17,10 +18,9 @@ export interface ManualSafetyStatement {
 // Shared with the cited-page SQL prefilter. Keep the condition and damage
 // consequence together and allow line breaks in text extracted from a PDF.
 export const OPERATING_CAUTION_PATTERN = String.raw`Note(?:\s+that|:)\s+((?:setting\s+(?:the\s+)?(?:acceleration|deceleration)\s+time\s+too\s+short|disabling\s+earth\s+fault\s+\(ground\s+fault\))\s+may\s+(?:cause\s+(?:motor|drive)\s+damage|damage\s+(?:the\s+)?drive))`;
-const OPERATING_CAUTION_SENTENCE = new RegExp(
-  String.raw`\b${OPERATING_CAUTION_PATTERN}\b((?:\b(?:approx|min|max)\.(?=\s*[+-]?\d)|[^.!?]|\.(?=\d)){0,160}(?:[!?]|\.(?!\d)))`,
-  'i',
-);
+const OPERATING_CAUTION_START = new RegExp(String.raw`\b${OPERATING_CAUTION_PATTERN}\b`, 'gi');
+const NUMBERED_CAUTION_ABBREVIATION = /\b(?:approx|min|max|figs?|secs?|refs?|no)$/i;
+const INCOMPLETE_CAUTION_END = /\b(?:[a-z]{1,4}\d+|[ad]\.\s*c|figs?|secs?|refs?|no|approx)$/i;
 
 const SAFETY_MARKERS = [
   'WARNING',
@@ -237,12 +237,28 @@ export function extractManualSafetyStatement(text: string): ManualSafetyStatemen
  * warnings in retrieval ranking, Safety chapter selection, or reported notices.
  */
 export function extractCitedOperatingCaution(text: string): ManualSafetyStatement | null {
-  const match = text.replace(/\s+/g, ' ').match(OPERATING_CAUTION_SENTENCE);
-  if (!match) return null;
-  const statement = match[1] + match[2];
-  // A chunk can break at the dot inside a parameter identifier.
-  if (/\b[a-z]{1,4}\d+\.$/i.test(statement)) return null;
-  return { marker: 'CAUTION (manual text)', statement };
+  const normalized = text.replace(/\s+/g, ' ');
+  const openers = [...normalized.matchAll(OPERATING_CAUTION_START)];
+  for (const [index, start] of openers.entries()) {
+    // A later caution cannot provide the sentence ending for an earlier note.
+    const suffix = normalized.slice(start.index + start[0].length, openers[index + 1]?.index);
+    for (const punctuation of suffix.slice(0, 161).matchAll(/[.!?]/g)) {
+      const offset = punctuation.index;
+      if (punctuation[0] === '.') {
+        const before = suffix.slice(0, offset);
+        const after = suffix.slice(offset + 1);
+        // A dot in a parameter or a decimal, and a reference followed by its number.
+        if (/^\d/.test(after) || (NUMBERED_CAUTION_ABBREVIATION.test(before) && /^\s*[+-]?\d/.test(after))) continue;
+        // The first dot of a.c. or d.c. and its final dot before a continuation.
+        if (/\b[ad]$/i.test(before) && /^\s*[cC]\./.test(after)) continue;
+        if (/\b[ad]\.\s*c$/i.test(before) && /^\s+[a-z0-9]/.test(after)) continue;
+        // An apparent end inside an identifier or abbreviation is ambiguous.
+        if (INCOMPLETE_CAUTION_END.test(before) || /\b[ad]$/.test(before)) break;
+      }
+      return { marker: 'CAUTION (manual text)', statement: start[1] + suffix.slice(0, offset + 1) };
+    }
+  }
+  return null;
 }
 
 /** The cited-source fields the helper reads (a subset of `EvidenceCitation`). */
@@ -250,7 +266,9 @@ type CitedSource = { citationId: string; docId: string; sourceTitle: string; pag
 /** The retrieved-chunk fields the helper reads (a subset of `ManualChunk`). */
 type PageChunk = { content: string; sourceUrl: string; sourcePage: number | null; docId?: string | null };
 
-const pageKey = (c: { sourceUrl: string; sourcePage: number | null }) => `${c.sourceUrl}::${c.sourcePage ?? ''}`;
+const pageKey = (c: { docId?: string | null; sourceUrl: string; sourcePage: number | null }) => citationSourceKey(c);
+/** The legacy (file, page) key: how a page chunk that carries no document id is matched. */
+const plainKey = (c: { sourceUrl: string; sourcePage: number | null }) => `${c.sourceUrl}::${c.sourcePage ?? ''}`;
 
 /** Retrieved chunks grouped by page, in `buildCitations` order: citationId n is group n. */
 function pageGroups(chunks: readonly PageChunk[]): PageChunk[][] {
@@ -282,7 +300,7 @@ export function citedPagesFor(
  *
  * Chunks are grouped exactly as the chat route's `buildCitations` numbers them
  * (and as `withSupportingQuotes` re-reads them): key
- * `${sourceUrl}::${sourcePage ?? ""}`, citationId n = the n-th distinct key.
+ * `${docId}::${sourceUrl}::${sourcePage ?? ""}` (docId omitted for a chunk with none), citationId n = the n-th distinct key.
  * Only the pages behind `citations` are read — the caller passes the EMITTED
  * citations, so a retrieved page the answer did not cite never counts. The
  * citations are walked in ascending citation number. An operating note is
@@ -297,9 +315,13 @@ export function manualSafetyStatementForCitations(
   // The rest of each cited page (#4509 Codex F1) joins ONLY a page retrieval already returned, so
   // it can add text to a cited page but never a new page or a shifted citation number.
   const index = new Map(groups.map((g, i) => [pageKey(g[0]), i] as const));
+  // A page chunk with no document id (a caller that predates doc-bound reads) matches by file+page, but
+  // only when exactly ONE retrieved document owns that page: it is never guessed between two.
+  const plain = new Map<string, number[]>();
+  groups.forEach((g, i) => plain.set(plainKey(g[0]), [...(plain.get(plainKey(g[0])) ?? []), i]));
   const pages = groups.map((g) => g.map((c) => c.content)); // citationId n ⇔ pages[n - 1]
   for (const c of pageChunks) {
-    const i = index.get(pageKey(c));
+    const i = c.docId ? index.get(pageKey(c)) : plain.get(plainKey(c))?.length === 1 ? plain.get(plainKey(c))![0] : undefined;
     if (i !== undefined) pages[i].push(c.content);
   }
   const ordered = [...citations].sort((a, b) => Number(a.citationId) - Number(b.citationId));

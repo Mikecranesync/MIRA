@@ -4,7 +4,7 @@
  * the shell's context snapshot says about the machine, which sources a turn is
  * allowed to cite, and what history the canonical route receives.
  */
-import { PROFILES, createShellState, shellReducer, type Attachment, type InteractionTurn, type ManualSearchStatus, type ShellAction, type QuestionTarget, type ShellFixture, type ShellState } from "../../../packages/factorylm-interaction/src";
+import { PROFILES, createShellState, shellReducer, type Attachment, type IdentityProposal, type InteractionTurn, type ManualSearchStatus, type ShellAction, type QuestionTarget, type ShellFixture, type ShellState } from "../../../packages/factorylm-interaction/src";
 import type { EquipmentNotebook, NotebookSource } from "@/lib/equipment-notebooks";
 import { buildChatBody, isAbortError, type ChatBody, type PersistedTurn, type StreamResult } from "@/components/equipment/notebook-chat-utils";
 import { isSafetyNoticeEntry } from "@/lib/notebook-chat-types";
@@ -694,6 +694,16 @@ export function enabledDocIds(sources: readonly Pick<NotebookSource, "docId" | "
   return sources.filter((s) => s.enabledByDefault && (s.matchState === "user_confirmed" || s.matchState === "verified")).map((s) => s.docId);
 }
 
+/** The ready manual a status names, only when this project's Sources would send it now. */
+export function currentReadyManualId(
+  status: { sourceState?: string; readySourceDocId?: string } | null | undefined,
+  sources: readonly (Pick<NotebookSource, "docId" | "enabledByDefault" | "matchState"> & { readiness?: { canChat: boolean } })[],
+): string | null {
+  if (status?.sourceState !== "ready" || !status.readySourceDocId) return null;
+  const source = sources.find(source => source.docId === status.readySourceDocId);
+  return source?.readiness?.canChat && enabledDocIds([source]).length > 0 ? source.docId : null;
+}
+
 /**
  * Re-read a project only while it is still the one on screen (#5456, Codex r1
  * F1 on #5488). A write started in project A can finish after the technician
@@ -1160,4 +1170,13 @@ export function recoveryRetryList(
     return live.stopped && value.state === "interrupted" && value.requestId === live.requestId && recovery.pointer.requestId === live.requestId
       ? [{ answerId: `${live.id}-a`, question: live.question, requestId: live.requestId }] : [];
   });
+}
+
+/** The identity confirm request body (#6085: a ticked number rides as `confirmedNumber`; an
+ *  offered but unticked one is never sent). */
+export function identityConfirmBody(proposal: IdentityProposal): Record<string, string> {
+  const body: Record<string, string> = { manufacturer: proposal.manufacturer, model: proposal.model };
+  if (proposal.catalogNumber) body.catalogNumber = proposal.catalogNumber;
+  if (proposal.confirmedNumber) body.confirmedNumber = proposal.confirmedNumber;
+  return body;
 }

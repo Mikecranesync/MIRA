@@ -975,6 +975,14 @@ services:
       - NOTEBOOK_SEMANTIC_CHECK=${NOTEBOOK_SEMANTIC_CHECK:-1}
       - NODE_DOC_PROPOSALS=${NODE_DOC_PROPOSALS:-1}
       - NODE_EMBED_ON_WRITE=${NODE_EMBED_ON_WRITE:-1}
+      # #6047 redraft step-support rule (r3), record only: with "shadow" it writes its
+      # verdict and counts to the turn packet and never changes an answer. OFF in
+      # production unless the owner sets exactly "shadow" in Doppler prd. When on, it
+      # runs in the request before the answer is sent, only on a turn that had a
+      # redraft, bounded by the adapter's size limits (redraft 3,000 characters,
+      # identity 600, question 4,000). Measured 2026-11-28: about 0.3 ms on a real
+      # redraft, 98 ms on the worst constructed input at the limits.
+      - NOTEBOOK_REDRAFT_STEP_SUPPORT=${NOTEBOOK_REDRAFT_STEP_SUPPORT:-off}
       # Nameplate crop-then-recognize (src/lib/nameplate/detect.ts): ONE shared
       # switch with the mira-ask endpoint above — the hub only calls
       # /nameplate/detect when this is "1", so a single Doppler flip turns the

@@ -252,7 +252,12 @@ function unknownInteractionPart(raw: unknown): InteractionPart {
       const model = rawString(r, "model");
       if (manufacturer && model) {
         const catalogNumber = rawString(r, "catalogNumber");
-        return { type: "identity_proposal", manufacturer, model, ...(catalogNumber ? { catalogNumber } : {}) };
+        const offeredNumber = rawString(r, "offeredNumber");
+        return {
+          type: "identity_proposal", manufacturer, model,
+          ...(catalogNumber ? { catalogNumber } : {}),
+          ...(offeredNumber ? { offeredNumber } : {}),
+        };
       }
     } else if (r.kind === "manual_search_status") {
       const manufacturer = rawString(r, "manufacturer");
@@ -318,6 +323,38 @@ export function toTurn(msg: AdapterMessage, meta: UnifiedNotebookMeta): Interact
   };
 }
 
+/**
+ * #6104 r1 F2: the send's request id for each answer turn, by the answer's turn id
+ * (`<rowId>-a` saved, `live-<i>-a` streamed: the `threadMessages` id scheme). A saved answer's
+ * clientRequestId is its streamed turn's requestId, so its identity card keeps the tick the
+ * technician gave the streamed one, and a card from another send does not inherit it.
+ */
+export function answerTickKeys(
+  rows: readonly { readonly id: string }[],
+  live: readonly { readonly requestId?: string }[],
+): ReadonlyMap<string, string> {
+  const keys = new Map<string, string>();
+  for (const row of rows) {
+    const requestId = (row as { clientRequestId?: unknown }).clientRequestId;
+    if (typeof requestId === "string" && requestId) keys.set(`${row.id}-a`, requestId);
+  }
+  live.forEach((turn, i) => { if (turn.requestId) keys.set(`live-${i}-a`, turn.requestId); });
+  return keys;
+}
+
+/** #6104 r1 F2: stamps each identity card with its answer's tick key (see `answerTickKeys`). */
+export function withTickKeys(thread: InteractionThread, keys: ReadonlyMap<string, string>): InteractionThread {
+  if (!keys.size) return thread;
+  let changed = false;
+  const turns = thread.turns.map((turn) => {
+    const tickKey = keys.get(turn.id);
+    if (!tickKey || !turn.parts.some((p) => p.type === "identity_proposal")) return turn;
+    changed = true;
+    return { ...turn, parts: turn.parts.map((p) => (p.type === "identity_proposal" ? { ...p, tickKey } : p)) };
+  });
+  return changed ? { ...thread, turns } : thread;
+}
+
 export function toThread(messages: readonly AdapterMessage[], meta: UnifiedNotebookMeta): InteractionThread {
   return {
     id: threadIdFor(meta),
@@ -375,7 +412,14 @@ export function latestManualSearchStatus(
 export function withManualSearchOverride(
   thread: InteractionThread,
   override: ManualSearchStatus | null,
-  options: { readonly allowAppend?: boolean } = {},
+  options: {
+    readonly allowAppend?: boolean;
+    /** #5750 r2: append under the Nth answer (1-based), the answer this
+     *  status was read with, instead of the newest one. A later answer never
+     *  inherits the status before a read that includes it. 0, or an answer
+     *  the thread does not have, appends nowhere. */
+    readonly appendAt?: number;
+  } = {},
 ): InteractionThread {
   if (!override) return thread;
   const allowAppend = options.allowAppend ?? true;
@@ -406,7 +450,12 @@ export function withManualSearchOverride(
   if (replaced) return { ...thread, turns: replacedTurns };
   if (!allowAppend) return thread;
   let lastAssistantIndex = -1;
-  for (let i = 0; i < replacedTurns.length; i++) if (replacedTurns[i]!.role === "assistant") lastAssistantIndex = i;
+  let answers = 0;
+  for (let i = 0; i < replacedTurns.length; i++) {
+    if (replacedTurns[i]!.role !== "assistant") continue;
+    answers += 1;
+    if (options.appendAt === undefined || answers === options.appendAt) lastAssistantIndex = i;
+  }
   if (lastAssistantIndex === -1) return thread;
   return {
     ...thread,
@@ -443,12 +492,14 @@ export function withManualSearchOverrides(
   thread: InteractionThread,
   historical: readonly ManualSearchStatus[],
   active: ManualSearchStatus | null,
+  /** #5750 r2: the answer (1-based) the active status was read with. */
+  activeAnchor?: number,
 ): InteractionThread {
   const afterHistorical = historical.reduce(
     (acc, status) => withManualSearchOverride(acc, status, { allowAppend: false }),
     thread,
   );
-  return withManualSearchOverride(afterHistorical, active);
+  return withManualSearchOverride(afterHistorical, active, activeAnchor === undefined ? {} : { appendAt: activeAnchor });
 }
 
 /** Citation lookup so the host's own viewer opens the real `ChatCitation` behind a shell `source`. */
