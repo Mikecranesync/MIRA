@@ -83,6 +83,17 @@ export const JEV_CEILING_PER_MTOK_IN = 0.5;
  *  not only the zero-retention ones the Hub routes to, so its maximum bounds whatever the Hub lands on. */
 export const OPENROUTER_ENDPOINTS_URL = `https://openrouter.ai/api/v1/models/${OPENROUTER_PINNED_MODEL}/endpoints`;
 
+function catalogTokenRate(value: unknown): number {
+  if (typeof value !== "number" && (typeof value !== "string" || !/^(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(value.trim()))) {
+    throw new Error("OpenRouter catalog has an unreadable host price — refusing to spend");
+  }
+  const rate = Number(value) * 1e6;
+  if (!Number.isFinite(rate) || rate < 0) {
+    throw new Error("OpenRouter catalog has an unreadable host price — refusing to spend");
+  }
+  return rate;
+}
+
 /** Highest input / output $/Mtok across the catalog's hosts. Throws on anything unreadable: wrong
  *  model, no hosts, or a non-finite / negative price — never a silent 0. */
 export function openRouterCatalogMax(catalog: unknown): { input: number; output: number; hosts: number } {
@@ -91,9 +102,8 @@ export function openRouterCatalogMax(catalog: unknown): { input: number; output:
   if (!Array.isArray(data.endpoints) || data.endpoints.length === 0) throw new Error("OpenRouter catalog lists no hosts — refusing to spend");
   let input = 0, output = 0;
   for (const e of data.endpoints as Array<{ pricing?: { prompt?: unknown; completion?: unknown } }>) {
-    const i = Number(e?.pricing?.prompt) * 1e6, o = Number(e?.pricing?.completion) * 1e6;
-    if (!Number.isFinite(i) || !Number.isFinite(o) || i < 0 || o < 0) throw new Error("OpenRouter catalog has an unreadable host price — refusing to spend");
-    input = Math.max(input, i); output = Math.max(output, o);
+    input = Math.max(input, catalogTokenRate(e?.pricing?.prompt));
+    output = Math.max(output, catalogTokenRate(e?.pricing?.completion));
   }
   return { input, output, hosts: data.endpoints.length };
 }
