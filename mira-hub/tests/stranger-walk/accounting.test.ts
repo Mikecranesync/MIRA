@@ -143,9 +143,51 @@ describe("served turns reconcile against the same ledger, Jev included", () => {
     const v = servedVerdict([servedRow({}, { jev_sufficient: null, jev_skipped_reason: "disabled", jev_input_tokens: null }, null)], TRACE, "OpenAI");
     expect(v).toEqual({ ok: true, kind: "served", answerUsd: 0.003273, jevInputTokens: 0 });
   });
+  it.each(["timeout", "http_503", "malformed", "error"])("retains the reservation when served-answer Jev reported %s", (reason) => {
+    const shadowFailure = servedRow({}, {
+      jev_skipped_reason: reason, jev_sufficient: null, jev_input_tokens: null, jev_latency_ms: 5,
+    }, null);
+    const decisionFailure = servedRow({}, {}, { skipped_reason: reason, input_tokens: null, latency_ms: 5 });
+    for (const row of [shadowFailure, decisionFailure]) {
+      const verdict = servedVerdict([row], TRACE, "OpenAI");
+      expect(verdict).toMatchObject({ ok: false, reason: expect.stringMatching(/Jev .*unknown usage/) });
+      const meter = new BudgetMeter(0.5, 0.1);
+      const runtime = { gitSha: "same", builtAt: "same", deploymentGeneration: "same", fingerprintHash: "same" };
+      admitPaidTurn(meter, runtime, runtime, "S5");
+      reconcilePaidTurn(meter, "S5", SERVED_SSE, { verdict, traceId: TRACE, rows: [row] });
+      expect(meter.booked).toBeCloseTo(0.1);
+      expect(settlementOf(meter, 0.5)).toMatchObject({ settle: false });
+      expect(() => admitPaidTurn(meter, runtime, runtime, "S6")).toThrow(/budget stop: S5/);
+    }
+  });
+  it("does not credit a stop or abstain with an unmeasured Jev sufficiency error", () => {
+    const skipped = { jev_skipped_reason: "error", jev_latency_ms: null, jev_input_tokens: null };
+    const stop = stopRow();
+    const abstain = abstainRow();
+    for (const [row, traceId, verify] of [
+      [stop, TRACE, zeroCallVerdict],
+      [abstain, ABSTAIN_TRACE, abstainVerdict],
+    ] as const) {
+      const packet = row.evidence_packet as { answer_gate: Record<string, unknown> };
+      const changed = { ...row, evidence_packet: { ...packet, answer_gate: { ...packet.answer_gate, ...skipped } } };
+      expect(verify([changed], traceId)).toMatchObject({ ok: false, reason: expect.stringMatching(/Jev sufficiency.*unknown usage/) });
+    }
+  });
+  it("accepts a real no-evidence skip but refuses a skip with recorded activity", () => {
+    const shadowSkip = { jev_skipped_reason: "no_evidence", jev_sufficient: null, jev_input_tokens: null };
+    const decisionSkip = { skipped_reason: "disabled", input_tokens: null };
+    expect(servedVerdict([servedRow({}, shadowSkip, decisionSkip)], TRACE, "OpenAI"))
+      .toMatchObject({ ok: true, jevInputTokens: 0 });
+    expect(servedVerdict([servedRow({}, { ...shadowSkip, jev_latency_ms: 5 }, decisionSkip)], TRACE, "OpenAI"))
+      .toMatchObject({ ok: false });
+    expect(servedVerdict([servedRow({}, shadowSkip, { ...decisionSkip, input_tokens: 10 })], TRACE, "OpenAI"))
+      .toMatchObject({ ok: false });
+    expect(servedVerdict([servedRow({}, shadowSkip, true)], TRACE, "OpenAI")).toMatchObject({ ok: false });
+  });
   it("a Jev call that ran with unknown usage is unknown spend: fail closed", () => {
     expect(servedVerdict([servedRow({}, { jev_input_tokens: null })], TRACE, "OpenAI")).toMatchObject({ ok: false, reason: expect.stringMatching(/Jev .*unknown/) });
     expect(servedVerdict([servedRow({}, {}, { skipped_reason: null, input_tokens: null })], TRACE, "OpenAI")).toMatchObject({ ok: false, reason: expect.stringMatching(/Jev .*unknown/) });
+    expect(servedVerdict([servedRow({}, { jev_input_tokens: " " })], TRACE, "OpenAI")).toMatchObject({ ok: false, reason: expect.stringMatching(/Jev .*unknown/) });
   });
   it("a Jev call above the booked input bound stops later paid turns", () => {
     expect(servedVerdict([servedRow({}, { jev_input_tokens: JEV_INPUT_BOUND + 1 })], TRACE, "OpenAI")).toMatchObject({ ok: false, reason: expect.stringMatching(/bound/) });

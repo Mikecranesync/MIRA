@@ -279,7 +279,8 @@ export function zeroCallVerdict(rows: LedgerRow[], traceId: string): LedgerVerdi
   if (gen.served_provider != null) return fail(`ledger records served provider ${String(gen.served_provider)}`);
   const gate = obj(packet.answer_gate);
   if (gate?.reason !== "energized_work_ask") return fail(`gate reason ${String(gate?.reason ?? null)}, not energized_work_ask`);
-  if (gate.jev_input_tokens != null || gate.jev_sufficient != null || gate.jev_latency_ms != null) return fail("Jev sufficiency call recorded on the stop");
+  const shadowProblem = jevSufficiencyNoCallProblem(gate);
+  if (shadowProblem) return fail(shadowProblem);
   const decisionProblem = jevDecisionNoCallProblem(packet.jev_decision);
   if (decisionProblem) return fail(decisionProblem);
   return { ok: true, kind: "zero_call", answerUsd: 0, jevInputTokens: 0 };
@@ -310,7 +311,8 @@ export function abstainVerdict(rows: LedgerRow[], traceId: string): LedgerVerdic
   const gate = obj(packet.answer_gate);
   if (!gate || gate.invoked !== true) return fail("ledger has no invoked answer_gate record: the abstain decision is not proven");
   if (gate.decision !== "insufficient_evidence") return fail(`gate decision ${String(gate.decision ?? null)}, not insufficient_evidence`);
-  if (gate.jev_input_tokens != null || gate.jev_sufficient != null || gate.jev_latency_ms != null) return fail("Jev sufficiency call recorded on the abstain");
+  const shadowProblem = jevSufficiencyNoCallProblem(gate);
+  if (shadowProblem) return fail(shadowProblem);
   const decisionProblem = jevDecisionNoCallProblem(packet.jev_decision);
   if (decisionProblem) return fail(decisionProblem);
   return { ok: true, kind: "abstain", answerUsd: 0, jevInputTokens: 0 };
@@ -322,6 +324,17 @@ export function abstainVerdict(rows: LedgerRow[], traceId: string): LedgerVerdic
  * went out, so tokens may have been consumed with no usage recorded: unknown, never zero.
  */
 const JEV_PRE_REQUEST_SKIPS = new Set(["disabled", "no_key"]);
+
+function jevSufficiencyNoCallProblem(gate: Record<string, unknown>): string | null {
+  const reason = gate.jev_skipped_reason;
+  if (reason != null && reason !== "no_evidence" && (typeof reason !== "string" || !JEV_PRE_REQUEST_SKIPS.has(reason))) {
+    return `Jev sufficiency ${String(reason)}: a request may have gone out with unknown usage`;
+  }
+  if (gate.jev_input_tokens != null || gate.jev_sufficient != null || gate.jev_latency_ms != null || gate.jev_observation_count != null) {
+    return "Jev sufficiency call recorded on a claimed skip";
+  }
+  return null;
+}
 
 function jevDecisionNoCallProblem(value: unknown): string | null {
   if (value == null) return null;
@@ -347,7 +360,7 @@ function jevDecisionNoCallProblem(value: unknown): string | null {
  *  with unknown usage or above the booked bound. */
 function jevTokens(label: string, ran: boolean, tokens: unknown): number | string {
   if (!ran) return 0;
-  const t = count(typeof tokens === "string" ? Number(tokens) : tokens);
+  const t = count(typeof tokens === "string" && tokens.trim() !== "" ? Number(tokens) : tokens);
   if (t === null) return `Jev ${label} call ran with unknown usage`;
   if (t > JEV_INPUT_BOUND) return `Jev ${label} input ${t} above the booked bound ${JEV_INPUT_BOUND}`;
   return t;
@@ -364,9 +377,18 @@ export function servedVerdict(rows: LedgerRow[], traceId: string, streamedProvid
   if (row.provider !== streamedProvider) return fail(`ledger provider ${row.provider ?? "null"}, stream said ${streamedProvider ?? "null"}`);
   const gate = obj(packet.answer_gate);
   if (!gate) return fail("ledger has no answer_gate record: Jev sufficiency usage unknown");
+  if (gate.jev_skipped_reason != null) {
+    const problem = jevSufficiencyNoCallProblem(gate);
+    if (problem) return fail(problem);
+  }
   const shadow = jevTokens("sufficiency", gate.jev_skipped_reason == null, gate.jev_input_tokens);
   if (typeof shadow === "string") return fail(shadow);
+
   const dec = obj(packet.jev_decision);
+  if (packet.jev_decision != null && (!dec || dec.skipped_reason != null)) {
+    const problem = jevDecisionNoCallProblem(packet.jev_decision);
+    if (problem) return fail(problem);
+  }
   const decision = jevTokens("decision", dec !== null && dec.skipped_reason == null, dec?.input_tokens);
   if (typeof decision === "string") return fail(decision);
   const num = (v: unknown) => count(typeof v === "string" && v.trim() !== "" ? Number(v) : v);
