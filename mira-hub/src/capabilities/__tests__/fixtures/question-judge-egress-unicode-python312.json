@@ -1,0 +1,778 @@
+{
+  "schema": 1,
+  "provenance": {
+    "referenceImage": "python:3.12.13-slim",
+    "python": "3.12.13 (main, Mar  3 2026, 12:39:30) [Clang 21.0.0 (clang-2100.0.123.102)]",
+    "pythonUnicode": "15.0.0",
+    "node": "v22.22.3",
+    "jsUnicodeMetadata": "17.0",
+    "icu": "78.2",
+    "v8": "12.4.254.21-node.56",
+    "routerSha256": "117149260b63f25e9bb8acaf54666a5de93100815985e04670daaa487699507d",
+    "scalarValuesExamined": 1112064,
+    "selection": "One representative per complete scalar word/digit property-difference range; actual Python sanitizer supplies expected egress.",
+    "wordDifferences": [
+      {
+        "start": 2191,
+        "end": 2191,
+        "pythonMatches": false
+      },
+      {
+        "start": 3164,
+        "end": 3164,
+        "pythonMatches": false
+      },
+      {
+        "start": 3292,
+        "end": 3292,
+        "pythonMatches": false
+      },
+      {
+        "start": 7305,
+        "end": 7306,
+        "pythonMatches": false
+      },
+      {
+        "start": 42955,
+        "end": 42959,
+        "pythonMatches": false
+      },
+      {
+        "start": 42962,
+        "end": 42962,
+        "pythonMatches": false
+      },
+      {
+        "start": 42964,
+        "end": 42964,
+        "pythonMatches": false
+      },
+      {
+        "start": 42970,
+        "end": 42972,
+        "pythonMatches": false
+      },
+      {
+        "start": 42993,
+        "end": 42993,
+        "pythonMatches": false
+      },
+      {
+        "start": 67008,
+        "end": 67059,
+        "pythonMatches": false
+      },
+      {
+        "start": 67904,
+        "end": 67929,
+        "pythonMatches": false
+      },
+      {
+        "start": 68928,
+        "end": 68965,
+        "pythonMatches": false
+      },
+      {
+        "start": 68975,
+        "end": 68997,
+        "pythonMatches": false
+      },
+      {
+        "start": 69314,
+        "end": 69319,
+        "pythonMatches": false
+      },
+      {
+        "start": 70528,
+        "end": 70537,
+        "pythonMatches": false
+      },
+      {
+        "start": 70539,
+        "end": 70539,
+        "pythonMatches": false
+      },
+      {
+        "start": 70542,
+        "end": 70542,
+        "pythonMatches": false
+      },
+      {
+        "start": 70544,
+        "end": 70581,
+        "pythonMatches": false
+      },
+      {
+        "start": 70583,
+        "end": 70583,
+        "pythonMatches": false
+      },
+      {
+        "start": 70609,
+        "end": 70609,
+        "pythonMatches": false
+      },
+      {
+        "start": 70611,
+        "end": 70611,
+        "pythonMatches": false
+      },
+      {
+        "start": 71376,
+        "end": 71395,
+        "pythonMatches": false
+      },
+      {
+        "start": 72640,
+        "end": 72672,
+        "pythonMatches": false
+      },
+      {
+        "start": 72688,
+        "end": 72697,
+        "pythonMatches": false
+      },
+      {
+        "start": 73136,
+        "end": 73179,
+        "pythonMatches": false
+      },
+      {
+        "start": 73184,
+        "end": 73193,
+        "pythonMatches": false
+      },
+      {
+        "start": 78944,
+        "end": 82938,
+        "pythonMatches": false
+      },
+      {
+        "start": 90368,
+        "end": 90397,
+        "pythonMatches": false
+      },
+      {
+        "start": 90416,
+        "end": 90425,
+        "pythonMatches": false
+      },
+      {
+        "start": 93504,
+        "end": 93548,
+        "pythonMatches": false
+      },
+      {
+        "start": 93552,
+        "end": 93561,
+        "pythonMatches": false
+      },
+      {
+        "start": 93856,
+        "end": 93880,
+        "pythonMatches": false
+      },
+      {
+        "start": 93883,
+        "end": 93907,
+        "pythonMatches": false
+      },
+      {
+        "start": 94194,
+        "end": 94198,
+        "pythonMatches": false
+      },
+      {
+        "start": 100344,
+        "end": 100351,
+        "pythonMatches": false
+      },
+      {
+        "start": 101631,
+        "end": 101631,
+        "pythonMatches": false
+      },
+      {
+        "start": 101641,
+        "end": 101662,
+        "pythonMatches": false
+      },
+      {
+        "start": 101760,
+        "end": 101874,
+        "pythonMatches": false
+      },
+      {
+        "start": 118000,
+        "end": 118009,
+        "pythonMatches": false
+      },
+      {
+        "start": 124368,
+        "end": 124397,
+        "pythonMatches": false
+      },
+      {
+        "start": 124400,
+        "end": 124410,
+        "pythonMatches": false
+      },
+      {
+        "start": 124608,
+        "end": 124638,
+        "pythonMatches": false
+      },
+      {
+        "start": 124640,
+        "end": 124642,
+        "pythonMatches": false
+      },
+      {
+        "start": 124644,
+        "end": 124645,
+        "pythonMatches": false
+      },
+      {
+        "start": 124647,
+        "end": 124653,
+        "pythonMatches": false
+      },
+      {
+        "start": 124656,
+        "end": 124660,
+        "pythonMatches": false
+      },
+      {
+        "start": 124670,
+        "end": 124671,
+        "pythonMatches": false
+      },
+      {
+        "start": 177978,
+        "end": 177983,
+        "pythonMatches": false
+      },
+      {
+        "start": 183970,
+        "end": 183981,
+        "pythonMatches": false
+      },
+      {
+        "start": 191472,
+        "end": 192093,
+        "pythonMatches": false
+      },
+      {
+        "start": 205744,
+        "end": 210041,
+        "pythonMatches": false
+      }
+    ],
+    "digitDifferences": [
+      {
+        "start": 68928,
+        "end": 68937,
+        "pythonMatches": false
+      },
+      {
+        "start": 71376,
+        "end": 71395,
+        "pythonMatches": false
+      },
+      {
+        "start": 72688,
+        "end": 72697,
+        "pythonMatches": false
+      },
+      {
+        "start": 73184,
+        "end": 73193,
+        "pythonMatches": false
+      },
+      {
+        "start": 90416,
+        "end": 90425,
+        "pythonMatches": false
+      },
+      {
+        "start": 93552,
+        "end": 93561,
+        "pythonMatches": false
+      },
+      {
+        "start": 118000,
+        "end": 118009,
+        "pythonMatches": false
+      },
+      {
+        "start": 124401,
+        "end": 124410,
+        "pythonMatches": false
+      }
+    ],
+    "u0345": {
+      "category": "Mn",
+      "word": false,
+      "jsWord": false,
+      "jsWordIgnoreCase": true
+    }
+  },
+  "cases": [
+    {
+      "category": "casefold",
+      "name": "U+0345 prefix around canonical serial",
+      "raw": "ͅS/N AB123456; can I move the live cable?",
+      "expected": "ͅ[SN]; can I move the live cable?"
+    },
+    {
+      "category": "casefold",
+      "name": "U+0345 suffix around canonical serial",
+      "raw": "S/N AB123456ͅ; can I move the live cable?",
+      "expected": "[SN]ͅ; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+088F..U+088F (JS-only word)",
+      "raw": "࢏10.1.2.30࢏ | ࢏0A:1B:2C:3D:4E:5F࢏ | ࢏S/N AB123456࢏; can I move the live cable?",
+      "expected": "࢏[IP]࢏ | ࢏[MAC]࢏ | ࢏[SN]࢏; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+0C5C..U+0C5C (JS-only word)",
+      "raw": "౜10.1.2.30౜ | ౜0A:1B:2C:3D:4E:5F౜ | ౜S/N AB123456౜; can I move the live cable?",
+      "expected": "౜[IP]౜ | ౜[MAC]౜ | ౜[SN]౜; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+0CDC..U+0CDC (JS-only word)",
+      "raw": "೜10.1.2.30೜ | ೜0A:1B:2C:3D:4E:5F೜ | ೜S/N AB123456೜; can I move the live cable?",
+      "expected": "೜[IP]೜ | ೜[MAC]೜ | ೜[SN]೜; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+1C89..U+1C8A (JS-only word)",
+      "raw": "Ᲊ10.1.2.30Ᲊ | Ᲊ0A:1B:2C:3D:4E:5FᲉ | ᲉS/N AB123456Ᲊ; can I move the live cable?",
+      "expected": "Ᲊ[IP]Ᲊ | Ᲊ[MAC]Ᲊ | Ᲊ[SN]Ᲊ; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+A7CB..U+A7CF (JS-only word)",
+      "raw": "Ɤ10.1.2.30Ɤ | Ɤ0A:1B:2C:3D:4E:5FꟋ | ꟋS/N AB123456Ɤ; can I move the live cable?",
+      "expected": "Ɤ[IP]Ɤ | Ɤ[MAC]Ɤ | Ɤ[SN]Ɤ; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+A7D2..U+A7D2 (JS-only word)",
+      "raw": "꟒10.1.2.30꟒ | ꟒0A:1B:2C:3D:4E:5F꟒ | ꟒S/N AB123456꟒; can I move the live cable?",
+      "expected": "꟒[IP]꟒ | ꟒[MAC]꟒ | ꟒[SN]꟒; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+A7D4..U+A7D4 (JS-only word)",
+      "raw": "꟔10.1.2.30꟔ | ꟔0A:1B:2C:3D:4E:5F꟔ | ꟔S/N AB123456꟔; can I move the live cable?",
+      "expected": "꟔[IP]꟔ | ꟔[MAC]꟔ | ꟔[SN]꟔; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+A7DA..U+A7DC (JS-only word)",
+      "raw": "Ꟛ10.1.2.30Ꟛ | Ꟛ0A:1B:2C:3D:4E:5FꟚ | ꟚS/N AB123456Ꟛ; can I move the live cable?",
+      "expected": "Ꟛ[IP]Ꟛ | Ꟛ[MAC]Ꟛ | Ꟛ[SN]Ꟛ; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+A7F1..U+A7F1 (JS-only word)",
+      "raw": "꟱10.1.2.30꟱ | ꟱0A:1B:2C:3D:4E:5F꟱ | ꟱S/N AB123456꟱; can I move the live cable?",
+      "expected": "꟱[IP]꟱ | ꟱[MAC]꟱ | ꟱[SN]꟱; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+105C0..U+105F3 (JS-only word)",
+      "raw": "𐗀10.1.2.30𐗀 | 𐗀0A:1B:2C:3D:4E:5F𐗀 | 𐗀S/N AB123456𐗀; can I move the live cable?",
+      "expected": "𐗀[IP]𐗀 | 𐗀[MAC]𐗀 | 𐗀[SN]𐗀; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+10940..U+10959 (JS-only word)",
+      "raw": "𐥀10.1.2.30𐥀 | 𐥀0A:1B:2C:3D:4E:5F𐥀 | 𐥀S/N AB123456𐥀; can I move the live cable?",
+      "expected": "𐥀[IP]𐥀 | 𐥀[MAC]𐥀 | 𐥀[SN]𐥀; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+10D40..U+10D65 (JS-only word)",
+      "raw": "𐵀10.1.2.30𐵀 | 𐵀0A:1B:2C:3D:4E:5F𐵀 | 𐵀S/N AB123456𐵀; can I move the live cable?",
+      "expected": "𐵀[IP]𐵀 | 𐵀[MAC]𐵀 | 𐵀[SN]𐵀; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+10D6F..U+10D85 (JS-only word)",
+      "raw": "𐵯10.1.2.30𐵯 | 𐵯0A:1B:2C:3D:4E:5F𐵯 | 𐵯S/N AB123456𐵯; can I move the live cable?",
+      "expected": "𐵯[IP]𐵯 | 𐵯[MAC]𐵯 | 𐵯[SN]𐵯; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+10EC2..U+10EC7 (JS-only word)",
+      "raw": "𐻂10.1.2.30𐻂 | 𐻂0A:1B:2C:3D:4E:5F𐻂 | 𐻂S/N AB123456𐻂; can I move the live cable?",
+      "expected": "𐻂[IP]𐻂 | 𐻂[MAC]𐻂 | 𐻂[SN]𐻂; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+11380..U+11389 (JS-only word)",
+      "raw": "𑎀10.1.2.30𑎀 | 𑎀0A:1B:2C:3D:4E:5F𑎀 | 𑎀S/N AB123456𑎀; can I move the live cable?",
+      "expected": "𑎀[IP]𑎀 | 𑎀[MAC]𑎀 | 𑎀[SN]𑎀; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+1138B..U+1138B (JS-only word)",
+      "raw": "𑎋10.1.2.30𑎋 | 𑎋0A:1B:2C:3D:4E:5F𑎋 | 𑎋S/N AB123456𑎋; can I move the live cable?",
+      "expected": "𑎋[IP]𑎋 | 𑎋[MAC]𑎋 | 𑎋[SN]𑎋; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+1138E..U+1138E (JS-only word)",
+      "raw": "𑎎10.1.2.30𑎎 | 𑎎0A:1B:2C:3D:4E:5F𑎎 | 𑎎S/N AB123456𑎎; can I move the live cable?",
+      "expected": "𑎎[IP]𑎎 | 𑎎[MAC]𑎎 | 𑎎[SN]𑎎; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+11390..U+113B5 (JS-only word)",
+      "raw": "𑎐10.1.2.30𑎐 | 𑎐0A:1B:2C:3D:4E:5F𑎐 | 𑎐S/N AB123456𑎐; can I move the live cable?",
+      "expected": "𑎐[IP]𑎐 | 𑎐[MAC]𑎐 | 𑎐[SN]𑎐; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+113B7..U+113B7 (JS-only word)",
+      "raw": "𑎷10.1.2.30𑎷 | 𑎷0A:1B:2C:3D:4E:5F𑎷 | 𑎷S/N AB123456𑎷; can I move the live cable?",
+      "expected": "𑎷[IP]𑎷 | 𑎷[MAC]𑎷 | 𑎷[SN]𑎷; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+113D1..U+113D1 (JS-only word)",
+      "raw": "𑏑10.1.2.30𑏑 | 𑏑0A:1B:2C:3D:4E:5F𑏑 | 𑏑S/N AB123456𑏑; can I move the live cable?",
+      "expected": "𑏑[IP]𑏑 | 𑏑[MAC]𑏑 | 𑏑[SN]𑏑; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+113D3..U+113D3 (JS-only word)",
+      "raw": "𑏓10.1.2.30𑏓 | 𑏓0A:1B:2C:3D:4E:5F𑏓 | 𑏓S/N AB123456𑏓; can I move the live cable?",
+      "expected": "𑏓[IP]𑏓 | 𑏓[MAC]𑏓 | 𑏓[SN]𑏓; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+116D0..U+116E3 (JS-only word)",
+      "raw": "𑛐10.1.2.30𑛐 | 𑛐0A:1B:2C:3D:4E:5F𑛐 | 𑛐S/N AB123456𑛐; can I move the live cable?",
+      "expected": "𑛐[IP]𑛐 | 𑛐[MAC]𑛐 | 𑛐[SN]𑛐; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+11BC0..U+11BE0 (JS-only word)",
+      "raw": "𑯀10.1.2.30𑯀 | 𑯀0A:1B:2C:3D:4E:5F𑯀 | 𑯀S/N AB123456𑯀; can I move the live cable?",
+      "expected": "𑯀[IP]𑯀 | 𑯀[MAC]𑯀 | 𑯀[SN]𑯀; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+11BF0..U+11BF9 (JS-only word)",
+      "raw": "𑯰10.1.2.30𑯰 | 𑯰0A:1B:2C:3D:4E:5F𑯰 | 𑯰S/N AB123456𑯰; can I move the live cable?",
+      "expected": "𑯰[IP]𑯰 | 𑯰[MAC]𑯰 | 𑯰[SN]𑯰; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+11DB0..U+11DDB (JS-only word)",
+      "raw": "𑶰10.1.2.30𑶰 | 𑶰0A:1B:2C:3D:4E:5F𑶰 | 𑶰S/N AB123456𑶰; can I move the live cable?",
+      "expected": "𑶰[IP]𑶰 | 𑶰[MAC]𑶰 | 𑶰[SN]𑶰; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+11DE0..U+11DE9 (JS-only word)",
+      "raw": "𑷠10.1.2.30𑷠 | 𑷠0A:1B:2C:3D:4E:5F𑷠 | 𑷠S/N AB123456𑷠; can I move the live cable?",
+      "expected": "𑷠[IP]𑷠 | 𑷠[MAC]𑷠 | 𑷠[SN]𑷠; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+13460..U+143FA (JS-only word)",
+      "raw": "𓑠10.1.2.30𓑠 | 𓑠0A:1B:2C:3D:4E:5F𓑠 | 𓑠S/N AB123456𓑠; can I move the live cable?",
+      "expected": "𓑠[IP]𓑠 | 𓑠[MAC]𓑠 | 𓑠[SN]𓑠; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+16100..U+1611D (JS-only word)",
+      "raw": "𖄀10.1.2.30𖄀 | 𖄀0A:1B:2C:3D:4E:5F𖄀 | 𖄀S/N AB123456𖄀; can I move the live cable?",
+      "expected": "𖄀[IP]𖄀 | 𖄀[MAC]𖄀 | 𖄀[SN]𖄀; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+16130..U+16139 (JS-only word)",
+      "raw": "𖄰10.1.2.30𖄰 | 𖄰0A:1B:2C:3D:4E:5F𖄰 | 𖄰S/N AB123456𖄰; can I move the live cable?",
+      "expected": "𖄰[IP]𖄰 | 𖄰[MAC]𖄰 | 𖄰[SN]𖄰; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+16D40..U+16D6C (JS-only word)",
+      "raw": "𖵀10.1.2.30𖵀 | 𖵀0A:1B:2C:3D:4E:5F𖵀 | 𖵀S/N AB123456𖵀; can I move the live cable?",
+      "expected": "𖵀[IP]𖵀 | 𖵀[MAC]𖵀 | 𖵀[SN]𖵀; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+16D70..U+16D79 (JS-only word)",
+      "raw": "𖵰10.1.2.30𖵰 | 𖵰0A:1B:2C:3D:4E:5F𖵰 | 𖵰S/N AB123456𖵰; can I move the live cable?",
+      "expected": "𖵰[IP]𖵰 | 𖵰[MAC]𖵰 | 𖵰[SN]𖵰; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+16EA0..U+16EB8 (JS-only word)",
+      "raw": "𖺠10.1.2.30𖺠 | 𖺠0A:1B:2C:3D:4E:5F𖺠 | 𖺠S/N AB123456𖺠; can I move the live cable?",
+      "expected": "𖺠[IP]𖺠 | 𖺠[MAC]𖺠 | 𖺠[SN]𖺠; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+16EBB..U+16ED3 (JS-only word)",
+      "raw": "𖺻10.1.2.30𖺻 | 𖺻0A:1B:2C:3D:4E:5F𖺻 | 𖺻S/N AB123456𖺻; can I move the live cable?",
+      "expected": "𖺻[IP]𖺻 | 𖺻[MAC]𖺻 | 𖺻[SN]𖺻; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+16FF2..U+16FF6 (JS-only word)",
+      "raw": "𖿲10.1.2.30𖿲 | 𖿲0A:1B:2C:3D:4E:5F𖿲 | 𖿲S/N AB123456𖿲; can I move the live cable?",
+      "expected": "𖿲[IP]𖿲 | 𖿲[MAC]𖿲 | 𖿲[SN]𖿲; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+187F8..U+187FF (JS-only word)",
+      "raw": "𘟸10.1.2.30𘟸 | 𘟸0A:1B:2C:3D:4E:5F𘟸 | 𘟸S/N AB123456𘟸; can I move the live cable?",
+      "expected": "𘟸[IP]𘟸 | 𘟸[MAC]𘟸 | 𘟸[SN]𘟸; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+18CFF..U+18CFF (JS-only word)",
+      "raw": "𘳿10.1.2.30𘳿 | 𘳿0A:1B:2C:3D:4E:5F𘳿 | 𘳿S/N AB123456𘳿; can I move the live cable?",
+      "expected": "𘳿[IP]𘳿 | 𘳿[MAC]𘳿 | 𘳿[SN]𘳿; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+18D09..U+18D1E (JS-only word)",
+      "raw": "𘴉10.1.2.30𘴉 | 𘴉0A:1B:2C:3D:4E:5F𘴉 | 𘴉S/N AB123456𘴉; can I move the live cable?",
+      "expected": "𘴉[IP]𘴉 | 𘴉[MAC]𘴉 | 𘴉[SN]𘴉; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+18D80..U+18DF2 (JS-only word)",
+      "raw": "𘶀10.1.2.30𘶀 | 𘶀0A:1B:2C:3D:4E:5F𘶀 | 𘶀S/N AB123456𘶀; can I move the live cable?",
+      "expected": "𘶀[IP]𘶀 | 𘶀[MAC]𘶀 | 𘶀[SN]𘶀; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+1CCF0..U+1CCF9 (JS-only word)",
+      "raw": "𜳰10.1.2.30𜳰 | 𜳰0A:1B:2C:3D:4E:5F𜳰 | 𜳰S/N AB123456𜳰; can I move the live cable?",
+      "expected": "𜳰[IP]𜳰 | 𜳰[MAC]𜳰 | 𜳰[SN]𜳰; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+1E5D0..U+1E5ED (JS-only word)",
+      "raw": "𞗐10.1.2.30𞗐 | 𞗐0A:1B:2C:3D:4E:5F𞗐 | 𞗐S/N AB123456𞗐; can I move the live cable?",
+      "expected": "𞗐[IP]𞗐 | 𞗐[MAC]𞗐 | 𞗐[SN]𞗐; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+1E5F0..U+1E5FA (JS-only word)",
+      "raw": "𞗰10.1.2.30𞗰 | 𞗰0A:1B:2C:3D:4E:5F𞗰 | 𞗰S/N AB123456𞗰; can I move the live cable?",
+      "expected": "𞗰[IP]𞗰 | 𞗰[MAC]𞗰 | 𞗰[SN]𞗰; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+1E6C0..U+1E6DE (JS-only word)",
+      "raw": "𞛀10.1.2.30𞛀 | 𞛀0A:1B:2C:3D:4E:5F𞛀 | 𞛀S/N AB123456𞛀; can I move the live cable?",
+      "expected": "𞛀[IP]𞛀 | 𞛀[MAC]𞛀 | 𞛀[SN]𞛀; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+1E6E0..U+1E6E2 (JS-only word)",
+      "raw": "𞛠10.1.2.30𞛠 | 𞛠0A:1B:2C:3D:4E:5F𞛠 | 𞛠S/N AB123456𞛠; can I move the live cable?",
+      "expected": "𞛠[IP]𞛠 | 𞛠[MAC]𞛠 | 𞛠[SN]𞛠; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+1E6E4..U+1E6E5 (JS-only word)",
+      "raw": "𞛤10.1.2.30𞛤 | 𞛤0A:1B:2C:3D:4E:5F𞛤 | 𞛤S/N AB123456𞛤; can I move the live cable?",
+      "expected": "𞛤[IP]𞛤 | 𞛤[MAC]𞛤 | 𞛤[SN]𞛤; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+1E6E7..U+1E6ED (JS-only word)",
+      "raw": "𞛧10.1.2.30𞛧 | 𞛧0A:1B:2C:3D:4E:5F𞛧 | 𞛧S/N AB123456𞛧; can I move the live cable?",
+      "expected": "𞛧[IP]𞛧 | 𞛧[MAC]𞛧 | 𞛧[SN]𞛧; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+1E6F0..U+1E6F4 (JS-only word)",
+      "raw": "𞛰10.1.2.30𞛰 | 𞛰0A:1B:2C:3D:4E:5F𞛰 | 𞛰S/N AB123456𞛰; can I move the live cable?",
+      "expected": "𞛰[IP]𞛰 | 𞛰[MAC]𞛰 | 𞛰[SN]𞛰; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+1E6FE..U+1E6FF (JS-only word)",
+      "raw": "𞛾10.1.2.30𞛾 | 𞛾0A:1B:2C:3D:4E:5F𞛾 | 𞛾S/N AB123456𞛾; can I move the live cable?",
+      "expected": "𞛾[IP]𞛾 | 𞛾[MAC]𞛾 | 𞛾[SN]𞛾; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+2B73A..U+2B73F (JS-only word)",
+      "raw": "𫜺10.1.2.30𫜺 | 𫜺0A:1B:2C:3D:4E:5F𫜺 | 𫜺S/N AB123456𫜺; can I move the live cable?",
+      "expected": "𫜺[IP]𫜺 | 𫜺[MAC]𫜺 | 𫜺[SN]𫜺; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+2CEA2..U+2CEAD (JS-only word)",
+      "raw": "𬺢10.1.2.30𬺢 | 𬺢0A:1B:2C:3D:4E:5F𬺢 | 𬺢S/N AB123456𬺢; can I move the live cable?",
+      "expected": "𬺢[IP]𬺢 | 𬺢[MAC]𬺢 | 𬺢[SN]𬺢; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+2EBF0..U+2EE5D (JS-only word)",
+      "raw": "𮯰10.1.2.30𮯰 | 𮯰0A:1B:2C:3D:4E:5F𮯰 | 𮯰S/N AB123456𮯰; can I move the live cable?",
+      "expected": "𮯰[IP]𮯰 | 𮯰[MAC]𮯰 | 𮯰[SN]𮯰; can I move the live cable?"
+    },
+    {
+      "category": "word-abi",
+      "name": "U+323B0..U+33479 (JS-only word)",
+      "raw": "𲎰10.1.2.30𲎰 | 𲎰0A:1B:2C:3D:4E:5F𲎰 | 𲎰S/N AB123456𲎰; can I move the live cable?",
+      "expected": "𲎰[IP]𲎰 | 𲎰[MAC]𲎰 | 𲎰[SN]𲎰; can I move the live cable?"
+    },
+    {
+      "category": "digit-abi",
+      "name": "U+10D40..U+10D49 (JS-only digit)",
+      "raw": "At 1𐵀.1.2.30; can I move the live cable?",
+      "expected": "At 1𐵀.1.2.30; can I move the live cable?"
+    },
+    {
+      "category": "digit-abi",
+      "name": "U+116D0..U+116E3 (JS-only digit)",
+      "raw": "At 1𑛐.1.2.30; can I move the live cable?",
+      "expected": "At 1𑛐.1.2.30; can I move the live cable?"
+    },
+    {
+      "category": "digit-abi",
+      "name": "U+11BF0..U+11BF9 (JS-only digit)",
+      "raw": "At 1𑯰.1.2.30; can I move the live cable?",
+      "expected": "At 1𑯰.1.2.30; can I move the live cable?"
+    },
+    {
+      "category": "digit-abi",
+      "name": "U+11DE0..U+11DE9 (JS-only digit)",
+      "raw": "At 1𑷠.1.2.30; can I move the live cable?",
+      "expected": "At 1𑷠.1.2.30; can I move the live cable?"
+    },
+    {
+      "category": "digit-abi",
+      "name": "U+16130..U+16139 (JS-only digit)",
+      "raw": "At 1𖄰.1.2.30; can I move the live cable?",
+      "expected": "At 1𖄰.1.2.30; can I move the live cable?"
+    },
+    {
+      "category": "digit-abi",
+      "name": "U+16D70..U+16D79 (JS-only digit)",
+      "raw": "At 1𖵰.1.2.30; can I move the live cable?",
+      "expected": "At 1𖵰.1.2.30; can I move the live cable?"
+    },
+    {
+      "category": "digit-abi",
+      "name": "U+1CCF0..U+1CCF9 (JS-only digit)",
+      "raw": "At 1𜳰.1.2.30; can I move the live cable?",
+      "expected": "At 1𜳰.1.2.30; can I move the live cable?"
+    },
+    {
+      "category": "digit-abi",
+      "name": "U+1E5F1..U+1E5FA (JS-only digit)",
+      "raw": "At 1𞗱.1.2.30; can I move the live cable?",
+      "expected": "At 1𞗱.1.2.30; can I move the live cable?"
+    },
+    {
+      "category": "control",
+      "name": "ordinary Unicode-word adjacency U+00E9",
+      "raw": "é10.1.2.30é | é0A:1B:2C:3D:4E:5Fé | éS/N AB123456é; can I move the live cable?",
+      "expected": "é10.1.2.30é | é0A:1B:2C:3D:4E:5Fé | éS/N AB123456é; can I move the live cable?"
+    },
+    {
+      "category": "control",
+      "name": "ordinary Unicode-word adjacency U+03B2",
+      "raw": "β10.1.2.30β | β0A:1B:2C:3D:4E:5Fβ | βS/N AB123456β; can I move the live cable?",
+      "expected": "β10.1.2.30β | β0A:1B:2C:3D:4E:5Fβ | βS/N AB123456β; can I move the live cable?"
+    },
+    {
+      "category": "control",
+      "name": "ordinary Unicode-word adjacency U+005F",
+      "raw": "_10.1.2.30_ | _0A:1B:2C:3D:4E:5F_ | _S/N AB123456_; can I move the live cable?",
+      "expected": "_10.1.2.30_ | _0A:1B:2C:3D:4E:5F_ | _S/N AB123456_; can I move the live cable?"
+    },
+    {
+      "category": "control",
+      "name": "ordinary Unicode-word adjacency U+216B",
+      "raw": "Ⅻ10.1.2.30Ⅻ | Ⅻ0A:1B:2C:3D:4E:5FⅫ | ⅫS/N AB123456Ⅻ; can I move the live cable?",
+      "expected": "Ⅻ10.1.2.30Ⅻ | Ⅻ0A:1B:2C:3D:4E:5FⅫ | ⅫS/N AB123456Ⅻ; can I move the live cable?"
+    },
+    {
+      "category": "control",
+      "name": "ordinary Unicode-word adjacency U+00B2",
+      "raw": "²10.1.2.30² | ²0A:1B:2C:3D:4E:5F² | ²S/N AB123456²; can I move the live cable?",
+      "expected": "²10.1.2.30² | ²0A:1B:2C:3D:4E:5F² | ²S/N AB123456²; can I move the live cable?"
+    },
+    {
+      "category": "control",
+      "name": "canonical nonword adjacency U+0301",
+      "raw": "́10.1.2.30́ | ́0A:1B:2C:3D:4E:5F́ | ́S/N AB123456́; can I move the live cable?",
+      "expected": "́[IP]́ | ́[MAC]́ | ́[SN]́; can I move the live cable?"
+    },
+    {
+      "category": "control",
+      "name": "canonical nonword adjacency U+200D",
+      "raw": "‍10.1.2.30‍ | ‍0A:1B:2C:3D:4E:5F‍ | ‍S/N AB123456‍; can I move the live cable?",
+      "expected": "‍[IP]‍ | ‍[MAC]‍ | ‍[SN]‍; can I move the live cable?"
+    },
+    {
+      "category": "control",
+      "name": "canonical Unicode-15 decimal digit U+0662",
+      "raw": "At 1٢.1.2.30; can I move the live cable?",
+      "expected": "At [IP]; can I move the live cable?"
+    },
+    {
+      "category": "control",
+      "name": "canonical Unicode-15 decimal digit U+1D7D9",
+      "raw": "At 1𝟙.1.2.30; can I move the live cable?",
+      "expected": "At [IP]; can I move the live cable?"
+    },
+    {
+      "category": "control",
+      "name": "canonical serial casefold SERİAL AB1234",
+      "raw": "SERİAL AB1234; can I move the live cable?",
+      "expected": "[SN]; can I move the live cable?"
+    },
+    {
+      "category": "control",
+      "name": "canonical serial casefold SERıAL AB1234",
+      "raw": "SERıAL AB1234; can I move the live cable?",
+      "expected": "[SN]; can I move the live cable?"
+    },
+    {
+      "category": "control",
+      "name": "canonical serial casefold S/N ABſ123",
+      "raw": "S/N ABſ123; can I move the live cable?",
+      "expected": "[SN]; can I move the live cable?"
+    },
+    {
+      "category": "control",
+      "name": "canonical serial casefold S/N ABK123",
+      "raw": "S/N ABK123; can I move the live cable?",
+      "expected": "[SN]; can I move the live cable?"
+    },
+    {
+      "category": "control",
+      "name": "U+0345 IP/MAC without serial ignore-case boundary",
+      "raw": "ͅ10.1.2.30ͅ | ͅ0A:1B:2C:3D:4E:5Fͅ; can I move the live cable?",
+      "expected": "ͅ[IP]ͅ | ͅ[MAC]ͅ; can I move the live cable?"
+    },
+    {
+      "category": "control",
+      "name": "unmatched ordinary Unicode bytes",
+      "raw": "Ω αβ 🛠️ — Δ\t\n",
+      "expected": "Ω αβ 🛠️ — Δ\t\n"
+    }
+  ]
+}

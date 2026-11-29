@@ -276,6 +276,25 @@ describe("every metered lane is booked from production constants (#5044 Jev, #50
     expect(() => pricesFromEnv({ NOTEBOOK_QUERY_REWRITE: "1" })).toThrow(/NOTEBOOK_QUERY_REWRITE/);
     expect(() => pricesFromEnv({ NOTEBOOK_QUERY_REWRITE: "0" })).not.toThrow(); // control
   });
+  it("#5920 F5: enabled question perception refuses env-only preflight even when no fingerprint is available", () => {
+    expect(() => pricesFromEnv({ MIRA_QUESTION_JUDGE_ENABLED: "1" })).toThrow(/MIRA_QUESTION_JUDGE_ENABLED/);
+  });
+  it.each([{}, { MIRA_QUESTION_JUDGE_ENABLED: "0" }])("#5920 F5 opposite: absent or disabled question perception preserves env preflight (%j)", (env) => {
+    expect(pricesFromEnv(env)).toEqual(pricesFromEnv({}));
+  });
+  const futureSafetyEnvFlags = ["NOTEBOOK_MANUAL_SAFETY_FACTS", "NOTEBOOK_MANUAL_GROUNDING_WARNING"];
+  it.each(futureSafetyEnvFlags.flatMap((flag) => ["enrich", " enrich ", "future-mode"].map((value) => ({ flag, value }))))(
+    "#5920 F5 generic guard: env-only $flag=$value refuses an unbooked lane without a fingerprint",
+    ({ flag, value }) => {
+      expect(() => pricesFromEnv({ [flag]: value })).toThrow(new RegExp(flag));
+    },
+  );
+  it.each(futureSafetyEnvFlags.flatMap((flag) => [undefined, "", " \t ", "off", " off ", "0", " 0 "].map((value) => ({ flag, value }))))(
+    "#5920 F5 generic guard opposite: env-only $flag=$value explicitly remains off",
+    ({ flag, value }) => {
+      expect(pricesFromEnv({ [flag]: value })).toEqual(pricesFromEnv({}));
+    },
+  );
   it("no corpus question would trigger the unflagged translate-for-search call", () => {
     const flagged = corpus.questions.filter((q) => looksNonEnglish(q.question)).map((q) => q.id);
     expect(flagged).toEqual([]);
@@ -314,6 +333,86 @@ describe("runtime identity (#5045): fingerprint when the Hub serves one, drift c
     const judge = (providers: unknown[]) => fp({ optionalMetered: { jevShadow: true, jevDecision: true, queryRewrite: { enabled: false }, safetyJudge: { enabled: true, maxOutputTokens: 200, providers } } });
     expect(checkFingerprint(judge([{ name: "OpenAI", model: "gpt-5.4-mini", pricePerMtok: { input: 0.75, output: 4.5 } }]), prices)).toMatchObject({ available: true });
     expect(() => checkFingerprint(judge([{ name: "OpenAI", model: "gpt-5.4-mini", pricePerMtok: null }]), prices)).toThrow(/refusing to spend/);
+  });
+  it.each(["shadow", "enforce"])("#5920 F5: rejects a dispatchable question judge in %s mode before any walk dispatch", (mode) => {
+    const fingerprint = fp({ optionalMetered: {
+      jevShadow: true, jevDecision: true, queryRewrite: { enabled: false },
+      questionJudge: { enabled: true, mode, unsafeThreshold: 0.75, timeoutMs: 1500, maxOutputTokens: 1200,
+        providers: [{ name: "OpenAI", model: "gpt-5.4-mini", pricePerMtok: { input: 0.75, output: 4.5 }, reasoningEffort: "none" }] },
+    } });
+    // The existing answer and answer-safety bookings do not book this extra
+    // per-question attempt. This invokes the real walk preflight, no model.
+    expect(() => checkFingerprint(fingerprint, prices)).toThrow(/question.?judge|question judge/i);
+  });
+  it("#5920 F5: a smaller cap does not make the extra question lane part of the old answer-judge booking", () => {
+    const fingerprint = fp({ optionalMetered: {
+      jevShadow: true, jevDecision: true, queryRewrite: { enabled: false },
+      questionJudge: { enabled: true, mode: "shadow", maxOutputTokens: 200,
+        providers: [{ name: "OpenAI", model: "gpt-5.4-mini", pricePerMtok: { input: 0.75, output: 4.5 } }] },
+    } });
+    expect(() => checkFingerprint(fingerprint, prices)).toThrow(/question.?judge|question judge/i);
+  });
+  it("#5920 F5: an enabled but empty-provider question lane still refuses preflight", () => {
+    const fingerprint = fp({ optionalMetered: {
+      jevShadow: true, jevDecision: true, queryRewrite: { enabled: false },
+      questionJudge: { enabled: true, maxOutputTokens: 200, providers: [] },
+    } });
+    expect(() => checkFingerprint(fingerprint, prices)).toThrow(/question.?judge|question judge/i);
+  });
+  it("#5920 F5 opposite: a disabled question-judge fingerprint preserves the current booked walk", () => {
+    const fingerprint = fp({ optionalMetered: {
+      jevShadow: true, jevDecision: true, queryRewrite: { enabled: false }, questionJudge: { enabled: false },
+    } });
+    expect(checkFingerprint(fingerprint, prices)).toEqual({ available: true, hash: "a".repeat(16) });
+  });
+  // Metadata literals mirror the actual runtime-identity exports at Source
+  // bfaaacbd40d7 and Ground d0725978b1d9. Future modules are intentionally NOT
+  // imported into this Q candidate, and these fixtures do not book their cost.
+  const unbookedProvider = { name: "OpenAI", model: "gpt-5.4-mini",
+    pricePerMtok: { input: 0.75, output: 4.5 }, reasoningEffort: "low" };
+  const actualUnbookedLanes = [
+    { key: "manualSafetyFacts", metadata: { enabled: true, factKinds: ["alternate_energy_remains"],
+      maxOutputTokens: 1200, timeoutMs: 4000, providers: [unbookedProvider] } },
+    { key: "manualGrounding", metadata: { enabled: true, phases: ["question_slots", "source_prohibitions"],
+      maxOutputTokens: 1200, callTimeoutMs: 4000, totalTimeoutMs: 8000,
+      rawWindowBytes: 4096, sourceMaxInputTokenBound: 32768, providers: [unbookedProvider] } },
+  ];
+  const withExtraLane = (key: string, metadata: unknown) => fp({ optionalMetered: {
+    jevShadow: true, jevDecision: true, queryRewrite: { enabled: false }, [key]: metadata,
+  } });
+  it.each(actualUnbookedLanes)("#5920 F5 generic guard: actual enabled $key metadata is unbooked and names the refused key", ({ key, metadata }) => {
+    expect(() => checkFingerprint(withExtraLane(key, metadata), prices)).toThrow(new RegExp(key));
+  });
+  it.each(actualUnbookedLanes)("#5920 F5 generic guard opposite: actual disabled $key metadata preserves the booked walk", ({ key }) => {
+    expect(checkFingerprint(withExtraLane(key, { enabled: false }), prices)).toEqual({ available: true, hash: "a".repeat(16) });
+  });
+  it.each([
+    { label: "empty providers and tiny cap", metadata: { enabled: true, maxOutputTokens: 1, providers: [] } },
+    { label: "already familiar provider and price", metadata: { enabled: true, maxOutputTokens: 1, providers: [unbookedProvider] } },
+  ])("#5920 F5 generic guard: an arbitrary future lane stays unbooked despite $label", ({ metadata }) => {
+    expect(() => checkFingerprint(withExtraLane("futurePaidLane", metadata), prices)).toThrow(/futurePaidLane/);
+  });
+  it.each([
+    { label: "boolean true", metadata: true },
+    { label: "boolean false", metadata: false },
+    { label: "string false", metadata: "false" },
+    { label: "null", metadata: null },
+    { label: "present undefined", metadata: undefined },
+    { label: "array", metadata: [] },
+    { label: "empty object", metadata: {} },
+    { label: "string enabled false", metadata: { enabled: "false" } },
+    { label: "numeric enabled zero", metadata: { enabled: 0 } },
+    { label: "null enabled", metadata: { enabled: null } },
+  ])("#5920 F5 generic guard: unknown $label metadata does not prove the lane OFF", ({ metadata }) => {
+    // The undefined case is a PRESENT own property; do not JSON-roundtrip it
+    // away and accidentally test absence instead of malformed metadata.
+    expect(() => checkFingerprint(withExtraLane("futurePaidLane", metadata), prices)).toThrow(/futurePaidLane/);
+  });
+  it.each([
+    { enabled: false },
+    { enabled: false, maxOutputTokens: 1, providers: [unbookedProvider] },
+  ])("#5920 F5 generic guard opposite: an unknown explicit disabled object is accepted (%j)", (metadata) => {
+    expect(checkFingerprint(withExtraLane("futurePaidLane", metadata), prices)).toEqual({ available: true, hash: "a".repeat(16) });
   });
   it("drift: any change of commit, build time, deployment generation or fingerprint between dispatches", () => {
     const base = { gitSha: "1".repeat(40), builtAt: "t0", deploymentGeneration: "g1", fingerprintHash: "h1" };

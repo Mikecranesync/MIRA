@@ -45,6 +45,7 @@ const CONSUMERS = [
   "app/api/namespace/node/[id]/chat/route.ts",
   "app/api/reports/generate/route.ts",
   "capabilities/answer-safety-check.ts",
+  "capabilities/question-judge.ts",
 ];
 
 describe("requestDialectFields — the single cap/temperature shaper", () => {

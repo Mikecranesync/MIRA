@@ -133,6 +133,15 @@ export function pricesFromEnv(env: Record<string, string | undefined> = process.
   // safety stop and is not in the booking. Anything but unset / "0" refuses (fail closed).
   const rewrite = (env.NOTEBOOK_QUERY_REWRITE ?? "").trim();
   if (rewrite !== "" && rewrite !== "0") throw new Error(`NOTEBOOK_QUERY_REWRITE=${rewrite}: an unbooked metered lane — refusing to spend`);
+  // The question hazard judge (#6093) is a metered call per question, in shadow too, and is
+  // not in the booking. This holds even when the Hub serves no fingerprint.
+  const questionJudge = (env.MIRA_QUESTION_JUDGE_ENABLED ?? "").trim();
+  if (questionJudge !== "" && questionJudge !== "0") throw new Error(`MIRA_QUESTION_JUDGE_ENABLED=${questionJudge}: an unbooked metered lane — refusing to spend`);
+  // Manual safety lanes whose calls are not booked either: only an explicit off passes.
+  for (const flag of ["NOTEBOOK_MANUAL_SAFETY_FACTS", "NOTEBOOK_MANUAL_GROUNDING_WARNING"]) {
+    const value = (env[flag] ?? "").trim();
+    if (value !== "" && value !== "off" && value !== "0") throw new Error(`${flag}=${value}: an unbooked metered lane — refusing to spend`);
+  }
   const rate = (k: string, fallback: number) => {
     const raw = env[k];
     if (raw === undefined || raw.trim() === "") return fallback;
@@ -481,6 +490,14 @@ export function checkFingerprint(fp: unknown, prices: Record<string, { input: nu
   if (cap !== undefined && (typeof cap !== "number" || cap > TURN_BOUND.answerOutputTokens)) refuse(`notebook answer cap ${String(cap)} above the booked ${TURN_BOUND.answerOutputTokens}`);
   const rewrite = obj(metered.queryRewrite);
   if (!rewrite || rewrite.enabled !== false) return refuse("query rewrite lane enabled or unreported (unbooked)");
+  // Absent (a Hub without the lane) or disabled only: any enabled mode, cap or provider list is unbooked.
+  if (metered.questionJudge !== undefined && obj(metered.questionJudge)?.enabled !== false) return refuse("question judge lane enabled or malformed (unbooked)");
+  // Any lane this walk does not handle is unbooked whatever price, cap or providers it reports:
+  // only an object saying enabled: false is off.
+  const handled = ["jevShadow", "jevDecision", "queryRewrite", "questionJudge", "safetyJudge"];
+  for (const key of Object.keys(metered)) {
+    if (!handled.includes(key) && obj(metered[key])?.enabled !== false) return refuse(`${key} lane enabled or malformed (unbooked)`);
+  }
   const judge = obj(metered.safetyJudge);
   if (metered.safetyJudge !== undefined) {
     if (!judge || typeof judge.enabled !== "boolean") return refuse("malformed safety-judge lane");

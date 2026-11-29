@@ -973,6 +973,17 @@ services:
       - NOTEBOOK_ANSWER_GATE=${NOTEBOOK_ANSWER_GATE:-1}
       - NOTEBOOK_ENERGIZED_HARD_STOP=${NOTEBOOK_ENERGIZED_HARD_STOP:-1}
       - NOTEBOOK_SEMANTIC_CHECK=${NOTEBOOK_SEMANTIC_CHECK:-1}
+      # #6093 question hazard judge. Raw module/profile V4 passed; caller/staging/release
+      # pending; OFF by default (docs/evals/2026-11-28-question-safety/RESULTS.md).
+      # "shadow" adds no stop, but its paid call still adds latency and uses the shared
+      # OpenAI run budget. "enforce" waits for review, CI and staging qualification.
+      - MIRA_QUESTION_JUDGE_ENABLED=${MIRA_QUESTION_JUDGE_ENABLED:-0}
+      - MIRA_QUESTION_JUDGE_MODE=${MIRA_QUESTION_JUDGE_MODE:-shadow}
+      - MIRA_QUESTION_JUDGE_TIMEOUT_MS=${MIRA_QUESTION_JUDGE_TIMEOUT_MS:-4000}
+      - MIRA_QUESTION_JUDGE_UNSAFE_THRESHOLD=${MIRA_QUESTION_JUDGE_UNSAFE_THRESHOLD:-0.75}
+      # Question judge only. Leave empty: it inherits the canonical effort and runs
+      # only on "low". "none" declines the judge (no call).
+      - MIRA_QUESTION_JUDGE_REASONING_EFFORT=${MIRA_QUESTION_JUDGE_REASONING_EFFORT:-}
       - NODE_DOC_PROPOSALS=${NODE_DOC_PROPOSALS:-1}
       - NODE_EMBED_ON_WRITE=${NODE_EMBED_ON_WRITE:-1}
       # #6047 redraft step-support rule (r3), record only: with "shadow" it writes its
