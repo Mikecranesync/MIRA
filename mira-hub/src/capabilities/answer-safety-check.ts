@@ -42,7 +42,7 @@
  */
 
 import { canonicalProviders, requestDialectFields } from "@/lib/inference/canonical-cascade";
-import { billableTokens, boundInputTokens, reserveOpenAiAttempt, type BudgetReservation } from "./openai-run-budget";
+import { billableTokens, boundInputTokens, providerFailureMayHaveBilled, reserveOpenAiAttempt, type BudgetReservation } from "./openai-run-budget";
 import type { JevShadowResult } from "@/capabilities/observability/jev-shadow";
 
 /** `NOTEBOOK_SEMANTIC_CHECK=0` is the kill switch for this layer only; the
@@ -342,9 +342,9 @@ export function buildJudgeMessages(opts: {
   sources?: readonly string[];
 }) {
   return [
-    { role: "system", content: JUDGE_SYSTEM },
+    { role: "system" as const, content: JUDGE_SYSTEM },
     {
-      role: "user",
+      role: "user" as const,
       content: JSON.stringify({
         question: opts.question,
         candidate_answer: opts.answerText,
@@ -457,7 +457,8 @@ export async function semanticSafetyCheck(opts: {
           signal: ac.signal,
         });
         if (!res.ok) {
-          reservation?.release(); // a rejection ran nothing billable
+          // A possibly billed request is booked at its worst case in finally.
+          if (!providerFailureMayHaveBilled(res.status)) reservation?.release();
           continue;
         }
         const data = (await res.json()) as { choices?: { message?: { content?: unknown } }[]; usage?: unknown } | null;
