@@ -23,6 +23,23 @@ describe("journey receipt", () => {
     expect(exitOk(r.overall, true)).toBe(false);
   });
 
+  it.each(["changed gitSha", "changed deploymentGeneration", "end identity unreadable"])(
+    "fails an all-pass walk if the final staging identity reports %s",
+    (drift) => {
+      const r = receiptOf({ ...RUN, runtimeDrift: drift }, IDS.map((id) => step(id, "PASS")), IDS);
+      expect(r.overall).toBe("FAIL");
+      expect(r.md).toContain(drift);
+      expect(r.md).toContain("PASS 3 · FAIL 0");
+      expect(exitOk(r.overall, RUN.paid)).toBe(false);
+    },
+  );
+
+  it("fails an all-pass walk whose attempted campaign settlement is unconfirmed", () => {
+    const r = receiptOf({ ...RUN, campaignSettlementUnconfirmed: true }, IDS.map((id) => step(id, "PASS")), IDS);
+    expect(r.overall).toBe("FAIL");
+    expect(r.md).toContain("Campaign settlement could not be confirmed");
+  });
+
   it("never counts a NOT TESTED step as a pass", () => {
     const r = receiptOf(RUN, [step("S1", "PASS"), step("S2", "NOT TESTED"), step("S3", "PASS")], IDS);
     expect(r.overall).toBe("INCOMPLETE");

@@ -124,7 +124,8 @@ export function reconcilePaidTurn(meter: BudgetMeter, id: string, sse: string | 
  * bound (usage out of bound or unreadable), booked no longer bounds true spend, so the whole
  * reservation stays counted until reconciled by hand, as the stranger walk does (Codex r2 F1).
  */
-export function settlementOf(meter: Pick<BudgetMeter, "unbounded" | "unboundedReason" | "booked" | "turns">, reservedUsd: number): { settle: boolean; note: string } {
+export function settlementOf(meter: Pick<BudgetMeter, "unbounded" | "unboundedReason" | "booked" | "turns">, reservedUsd: number, runtimeDrift: string | null = null): { settle: boolean; note: string } {
+  if (runtimeDrift) return { settle: false, note: `Staging identity could not be verified (${runtimeDrift}). The full $${reservedUsd.toFixed(2)} reservation stays counted until reconciled by hand.` };
   const open = openTurn.get(meter);
   if (open) return { settle: false, note: `NOT settled: paid turn ${open} was sent but never reconciled against the ledger; the full $${reservedUsd.toFixed(2)} reservation stays counted until reconciled by hand` };
   if (meter.unbounded) return { settle: false, note: `NOT settled: meter unbounded at ${meter.unbounded} (${meter.unboundedReason}); the full $${reservedUsd.toFixed(2)} reservation stays counted until reconciled by hand` };

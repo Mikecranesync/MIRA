@@ -90,6 +90,16 @@ describe("admitPaidTurn", () => {
 });
 
 describe("settlementOf", () => {
+  it.each(["changed gitSha", "changed deploymentGeneration", "end identity unreadable"])(
+    "keeps the full reservation after an otherwise reconciled run when the final identity reports %s",
+    (drift) => {
+      const meter = new BudgetMeter(0.5, 0.1);
+      meter.book();
+      expect(settlementOf(meter, 0.5)).toMatchObject({ settle: true });
+      expect(settlementOf(meter, 0.5, drift)).toEqual({ settle: false, note: expect.stringContaining(drift) });
+      expect(settlementOf(meter, 0.5, drift).note).toContain("$0.50");
+    },
+  );
   it("settles a bounded run at what it booked", () => {
     const m = new BudgetMeter(1, 0.1);
     admitPaidTurn(m, start, start, "S5");

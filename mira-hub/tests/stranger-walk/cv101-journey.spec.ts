@@ -878,15 +878,21 @@ test("cv101 journey", async () => {
     const drift = end ? runtimeDrift(runtimeOf(start), runtimeOf(end)) : "end identity unreadable";
     writeFileSync(path.join(OUT, "run-end.json"), JSON.stringify({ endedAt: new Date().toISOString(), drift, bookedPerTurnUsd: meter.perTurn, booked: meter.booked, peakBooked: meter.peakBooked, noCallCredits: meter.noCallCredits, turns: meter.turns, blockedChatPosts: dispatch.blocked, ids }, null, 1));
     persist();
-    const receipt = receiptOf({ build: start.gitSha, target: TARGET, paid: PAID, runId: RUN_ID, blockedChatPosts: dispatch.blocked }, steps, STEP_IDS);
-    overall = receipt.overall;
-    writeFileSync(path.join(OUT, "receipt.md"), `${receipt.md}\n${PAID ? `Deployed pricing: fingerprint ${pricingHash || "not checked (run refused before pricing)"}\n` : ""}${drift ? `Runtime drift during the run: ${drift}\n` : ""}`);
+    let campaignNote = "";
+    let campaignSettlementUnconfirmed = false;
     if (reservation?.ok) {
       const r = reservation;
-      const plan = settlementOf(meter, r.reservedUsd);
-      if (plan.settle) await bounded("settle", 60_000, () => settleWalkSpend({ token: githubToken(), repo: process.env.GITHUB_REPOSITORY, entryId: r.entryId, reservedUsd: r.reservedUsd, bookedUsd: meter.booked, note: `${meter.turns} turns booked` }));
-      appendFileSync(path.join(OUT, "receipt.md"), `Campaign spend: ${plan.note}\n`);
+      const plan = settlementOf(meter, r.reservedUsd, drift);
+      campaignNote = plan.note;
+      if (plan.settle) {
+        const confirmed = await bounded("settle", 60_000, () => settleWalkSpend({ token: githubToken(), repo: process.env.GITHUB_REPOSITORY, entryId: r.entryId, reservedUsd: r.reservedUsd, bookedUsd: meter.booked, note: `${meter.turns} turns booked` }));
+        campaignSettlementUnconfirmed = confirmed === null;
+        campaignNote = confirmed ? `${plan.note} (${confirmed})` : `Settlement confirmation missing for ${r.entryId}.`;
+      }
     }
+    const receipt = receiptOf({ build: start.gitSha, target: TARGET, paid: PAID, runId: RUN_ID, blockedChatPosts: dispatch.blocked, runtimeDrift: drift, campaignSettlementUnconfirmed }, steps, STEP_IDS);
+    overall = receipt.overall;
+    writeFileSync(path.join(OUT, "receipt.md"), `${receipt.md}\n${PAID ? `Deployed pricing: fingerprint ${pricingHash || "not checked (run refused before pricing)"}\n` : ""}${campaignNote ? `Campaign spend: ${campaignNote}\n` : ""}`);
     if (started) {
       await bounded("storage-state", 15_000, () => ctx.storageState({ path: path.join(OUT, "state.json") }));
       await bounded("context-close", 15_000, () => ctx.close());
