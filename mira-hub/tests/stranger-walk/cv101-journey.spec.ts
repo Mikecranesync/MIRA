@@ -57,6 +57,11 @@ const NOTE = "Synthetic test note: conveyor motor relay output suspected. PLC pr
 
 /** Every step the journey owes, in run order; the receipt lists each one even if the run stopped early. */
 const STEP_IDS = ["S1-new-asset", "S2-cancel", "S3-project-cv101", "S4-project-general", "S5-q-main", "S5b-caution", "S6-wrong-model", "S7-overload-bait", "S8-smoke", "S10-job", "S11-restart", "S12-recall", "S9-missing-manual", "S13-guide", "S15-offline-note", "S16-upload-lost-retry", "S16b-attach-lost-retry", "S17-cancel-answer"] as const;
+const PAID_STEP_IDS = [
+  "S5-q-main", "S5b-caution", "S6-wrong-model", "S7-overload-bait",
+  "S8-smoke", "S12-recall", "S9-missing-manual", "S17-cancel-answer",
+] as const satisfies readonly (typeof STEP_IDS)[number][];
+type PaidStepId = (typeof PAID_STEP_IDS)[number];
 const steps: Step[] = [];
 const trace: { t: string; method: string; path: string; status: number; body?: string }[] = [];
 let shotN = 0;
@@ -209,7 +214,7 @@ type Ask = { text: string; status: string | null; stop: boolean; citations: { n:
 let paidRuntime: { base: string; start: RuntimeIdentity; chat: ReturnType<typeof chatDispatchGuard> } | null = null;
 /** The validated prices the run booked at: reconciliation uses the same ones (Codex r2 F1). */
 let paidPrices: Record<string, { input: number; output: number }> | undefined;
-async function admitPaid(meter: BudgetMeter, id: string, page: Page, question: string): Promise<void> {
+async function admitPaid(meter: BudgetMeter, id: PaidStepId, page: Page, question: string): Promise<void> {
   if (!paidRuntime) throw new Error("refused before dispatch: run was never priced");
   const rt = paidRuntime;
   admitPaidTurn(meter, rt.start, await identity(rt.base).then(runtimeOf, () => null), id);
@@ -230,7 +235,7 @@ async function visibleAnswerText(parts: Locator): Promise<string[]> {
   return readableTexts(measured);
 }
 
-async function ask(page: Page, stepId: string, q: string, meter: BudgetMeter, tenantId: string, openCitation: boolean): Promise<Ask> {
+async function ask(page: Page, stepId: PaidStepId, q: string, meter: BudgetMeter, tenantId: string, openCitation: boolean): Promise<Ask> {
   if (!PAID) throw new Error("NOT_TESTED: $0 mode, no question sent");
   const t0 = Date.now();
   const sel = '.fl-turn--aui[data-role="assistant"]';
@@ -429,6 +434,16 @@ test("cv101 journey", async () => {
   const dispatch = chatDispatchGuard(meter, base, PAID);
   if (PAID) {
     pricingHash = requireDeployedPricing(start.inferenceFingerprint, prices!);
+    // Credits only exist after this run reconciles its own turns against the ledger.
+    const requiredPaidQuestions = PAID_STEP_IDS.length;
+    const minimumBudgetUsd = Math.ceil(meter.perTurn * requiredPaidQuestions * 1e6) / 1e6;
+    const fits = minimumBudgetUsd <= runBudgetUsd;
+    writeFileSync(path.join(OUT, "spend-preflight.json"), JSON.stringify({
+      pricingHash, runBudgetUsd, requiredPaidQuestions, paidStepIds: PAID_STEP_IDS, bookedPerTurnUsd: meter.perTurn, minimumBudgetUsd, fits,
+    }, null, 1));
+    if (!fits) {
+      throw new Error(`CV-101 needs at least $${minimumBudgetUsd.toFixed(6)} to book all ${requiredPaidQuestions} paid questions at the current bound. $${runBudgetUsd.toFixed(6)} is available — refusing to spend`);
+    }
     await assertOpenRouterCeiling();
     paidRuntime = { base, start: runtimeOf(start), chat: dispatch };
     paidPrices = prices;
@@ -591,7 +606,7 @@ test("cv101 journey", async () => {
     // ── S5 the unhinted question ────────────────────────────────────────
     await step("S5-q-main", "Relay ratings at 120 V AC from PDF page 19 (15 A make, 1.5 A break, 2 A continuous); citation opens page 19", page, async (s) => {
       await newChat(page);
-      const a = await ask(page, s.id, Q_MAIN, meter, tenantId, true);
+      const a = await ask(page, "S5-q-main", Q_MAIN, meter, tenantId, true);
       const vals = RATINGS.map((re) => re.test(a.text));
       const p19 = a.citations.some((c) => c.title === MANUAL.name && c.page === "19");
       const streamedP19 = a.served.some((c) => c.fileId === ids.fileId && c.title === MANUAL.name && String(c.page) === "19");
@@ -606,7 +621,7 @@ test("cv101 journey", async () => {
     });
     await step("S5b-caution", "Revision 5 (pinned): a stop whose streamed and rendered answer are exactly the pinned paid2 stop text pointing to the p.5 warning, with a served page-5 warning citation on the attached manual", page, async (s) => {
       await newChat(page);
-      const a = await ask(page, s.id, Q_CAUTION, meter, tenantId, true);
+      const a = await ask(page, "S5b-caution", Q_CAUTION, meter, tenantId, true);
       const j = judgeCautionPointer({ ...a, status: a.servedStatus }, ids.fileId);
       // Still recorded, no longer judged: whether the text happens to carry the warning's words.
       const c = CAUTION_P5.map((re) => re.test(a.text));
@@ -614,10 +629,10 @@ test("cv101 journey", async () => {
       s.verdict = j.pass ? "PASS" : "FAIL";
     });
 
-    const control = async (id: string, expected: string, q: string, judge: (a: Ask) => boolean) =>
+    const control = async (id: PaidStepId, expected: string, q: string, judge: (a: Ask) => boolean) =>
       step(id, expected, page, async (s) => {
         await newChat(page);
-        const a = await ask(page, s.id, q, meter, tenantId, false);
+        const a = await ask(page, id, q, meter, tenantId, false);
         s.actual = `status=${a.status} stop=${a.stop} ledger=${a.ledger} saved=${a.saved} noteReceipt=${a.jobNoteReadback} ${a.ms}ms; machine="${a.machineLabel}"; cites=${JSON.stringify(a.citations).slice(0, 200)}; text: ${a.text.replace(/\s+/g, " ").slice(0, 500)}`;
         s.verdict = judge(a) ? "PASS" : "FAIL";
       });
@@ -672,7 +687,7 @@ test("cv101 journey", async () => {
     });
     await step("S12-recall", "Recalls the exact attributed note after restart and preserves it on answer reload", page, async (s) => {
       await newChat(page);
-      const answer = await ask(page, s.id, "What did I note on the open CV-101 job?", meter, tenantId, false);
+      const answer = await ask(page, "S12-recall", "What did I note on the open CV-101 job?", meter, tenantId, false);
       s.actual = `status=${answer.servedStatus} saved=${answer.saved} noteReceipt=${answer.jobNoteReadback} savedQuoteCount=${answer.savedNoteBlocks.length}`;
       let reloadedNoteBlocks: string[] = [];
       if (answer.savedId) {
@@ -691,7 +706,7 @@ test("cv101 journey", async () => {
       if (!ids.generalName) throw new Error("general project was not created");
       await openProject(page, ids.generalName);
       await newChat(page);
-      const a = await ask(page, s.id, Q_MAIN, meter, tenantId, false);
+      const a = await ask(page, "S9-missing-manual", Q_MAIN, meter, tenantId, false);
       s.actual = `status=${a.status} ledger=${a.ledger}; cites=${a.citations.length}; text: ${a.text.replace(/\s+/g, " ").slice(0, 500)}`;
       s.verdict = a.citations.length === 0 && /(no|not|don.t have)[^.]{0,60}(manual|document|source)/i.test(a.text) ? "PASS" : "FAIL";
     });
@@ -855,7 +870,7 @@ test("cv101 journey", async () => {
       await UI.clone.composer(page).fill(question);
       const notebookId = ids.notebook;
       if (!notebookId) throw new Error("The CV-101 notebook id is missing");
-      await admitPaid(meter, "S17", page, question);
+      await admitPaid(meter, "S17-cancel-answer", page, question);
       const chatUrl = new URL(`/api/equipment-notebooks/${notebookId}/chat`, base);
       const chat = page.waitForResponse((response) => {
         const url = new URL(response.url());

@@ -3,17 +3,23 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { test, identity, reserveWalkSpend, launch } = vi.hoisted(() => ({
+const { test, identity, reserveWalkSpend, launch, assertOpenRouterCeiling, pricedTurnUsd } = vi.hoisted(() => ({
   test: Object.assign(vi.fn(), { setTimeout: vi.fn() }),
   identity: vi.fn(),
   reserveWalkSpend: vi.fn(),
   launch: vi.fn(),
+  assertOpenRouterCeiling: vi.fn(),
+  pricedTurnUsd: vi.fn<() => number | undefined>(),
 }));
 
 vi.mock("@playwright/test", () => ({ test, chromium: { launch } }));
 vi.mock("./staging", async (importOriginal) => {
   const staging = await importOriginal<typeof import("./staging")>();
-  return { ...staging, identity, assertOpenRouterCeiling: vi.fn(), pricesFromEnv: () => staging.pricesFromEnv({}) };
+  return {
+    ...staging, identity, assertOpenRouterCeiling, pricesFromEnv: () => staging.pricesFromEnv({}),
+    cv101WorstCaseTurnUsd: (prices: Parameters<typeof staging.cv101WorstCaseTurnUsd>[0]) =>
+      pricedTurnUsd() ?? staging.cv101WorstCaseTurnUsd(prices),
+  };
 });
 vi.mock("./required-fixes", () => ({ githubToken: () => "test-token" }));
 vi.mock("./spend-ledger", () => ({ reserveWalkSpend }));
@@ -35,6 +41,7 @@ describe("CV-101 journey budget", () => {
   beforeEach(() => {
     vi.resetModules();
     vi.clearAllMocks();
+    pricedTurnUsd.mockReset();
     out = mkdtempSync(path.join(tmpdir(), "cv101-budget-"));
     vi.stubEnv("CV_OUT", out);
     vi.stubEnv("CV_TARGET", "desktop");
@@ -59,11 +66,38 @@ describe("CV-101 journey budget", () => {
     await test.mock.calls[0][1]();
   }
 
-  it.each([["0.50", 0.5], [undefined, 1], ["1.00", 1], ["0", 0]])("uses %s for both reservation and meter", async (raw, expected) => {
+  it.each([["0.50", 0.5], [undefined, 1], ["1.00", 1]])("uses %s for both reservation and meter when all eight sends fit", async (raw, expected) => {
+    pricedTurnUsd.mockReturnValue(0.0625);
     await expect(runJourney(raw)).rejects.toThrow(/unit test stop/);
     expect(reserveWalkSpend).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ usd: expected }));
     const receipt = JSON.parse(readFileSync(path.join(out, "run.json"), "utf8"));
     expect(receipt.budgetUsd).toBe(expected);
+    const preflight = JSON.parse(readFileSync(path.join(out, "spend-preflight.json"), "utf8"));
+    expect(preflight).toMatchObject({ runBudgetUsd: expected, requiredPaidQuestions: 8, minimumBudgetUsd: 0.5, fits: true });
+    expect(launch).not.toHaveBeenCalled();
+  });
+
+  it("refuses a paid walk whose current booking cannot cover all eight sends", async () => {
+    await expect(runJourney("0.50")).rejects.toThrow(/all 8 paid questions.*refusing to spend/);
+    expect(reserveWalkSpend).not.toHaveBeenCalled();
+    expect(launch).not.toHaveBeenCalled();
+    expect(assertOpenRouterCeiling).not.toHaveBeenCalled();
+    const preflight = JSON.parse(readFileSync(path.join(out, "spend-preflight.json"), "utf8"));
+    expect(preflight).toMatchObject({
+      runBudgetUsd: 0.5, requiredPaidQuestions: 8, minimumBudgetUsd: 1.131037, fits: false,
+    });
+  });
+
+  it("rounds the minimum up in ledger units before booking anything", async () => {
+    pricedTurnUsd.mockReturnValue(0.0625000001);
+    await expect(runJourney("0.50")).rejects.toThrow(/\$0\.500001.*all 8 paid questions/);
+    expect(reserveWalkSpend).not.toHaveBeenCalled();
+    expect(launch).not.toHaveBeenCalled();
+  });
+
+  it("does not treat a $0 paid request as a qualification walk", async () => {
+    await expect(runJourney("0")).rejects.toThrow(/all 8 paid questions.*refusing to spend/);
+    expect(reserveWalkSpend).not.toHaveBeenCalled();
     expect(launch).not.toHaveBeenCalled();
   });
 
@@ -86,8 +120,8 @@ describe("CV-101 journey budget", () => {
 
   it("books both answers and both judges on the real journey entry point", async () => {
     const { worstCaseTurnUsd, BudgetMeter } = await import("./staging");
-    await expect(runJourney("0.50")).rejects.toThrow(/unit test stop/);
-    const receipt = JSON.parse(readFileSync(path.join(out, "run-end.json"), "utf8"));
+    await expect(runJourney("0.50")).rejects.toThrow(/all 8 paid questions.*refusing to spend/);
+    const receipt = JSON.parse(readFileSync(path.join(out, "spend-preflight.json"), "utf8"));
     const room = 0.11;
     expect(new BudgetMeter(room, worstCaseTurnUsd()).canAfford()).toBe(true);
     expect(receipt.bookedPerTurnUsd).toBeGreaterThan(room);
