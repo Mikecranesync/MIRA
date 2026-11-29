@@ -1887,6 +1887,11 @@ async function handleChatTurn(
   // a completed turn remains replayable even if a source is later detached;
   // a changed payload fails closed instead of inheriting that terminal truth.
   let requestClaimToken: string | null = null;
+  // #5920 F2: this request's own authorization fact for ctx.tenantId + notebookId,
+  // set only by a successful claim, notebook read or source validation that
+  // filtered on both. It lets an owed safety stop survive a later database
+  // failure; it admits no read, and every query stays tenant-scoped.
+  let notebookOwnershipProven = false;
   if (clientRequestId) {
     try {
       const claim = await claimNotebookTurnRequest(ctx.tenantId, notebookId, {
@@ -1925,6 +1930,7 @@ async function handleChatTurn(
         );
       }
       requestClaimToken = claim.claimToken;
+      notebookOwnershipProven = true; // the claim inserts only for an owned notebook
     } catch (err) {
       if (err instanceof NotebookNotFoundError) {
         endRoot();
@@ -1992,9 +1998,12 @@ async function handleChatTurn(
   // A turn with a request id proved notebook access at the claim above. One
   // without it proves it here: nothing is judged or billed for a notebook this
   // tenant cannot open.
-  if (judgeThisTurn && !clientRequestId && !(await releaseClaimOnFailure(() => getNotebook(ctx.tenantId, notebookId)))) {
-    endRoot();
-    return NextResponse.json({ error: "notebook_not_found" }, { status: 404 });
+  if (judgeThisTurn && !clientRequestId) {
+    if (!(await releaseClaimOnFailure(() => getNotebook(ctx.tenantId, notebookId)))) {
+      endRoot();
+      return NextResponse.json({ error: "notebook_not_found" }, { status: 404 });
+    }
+    notebookOwnershipProven = true;
   }
   if (judgeThisTurn) {
     const judged = await judgeQuestion(message, { signal: req.signal }).catch(() => null);
@@ -2070,7 +2079,9 @@ async function handleChatTurn(
     owed.serve = async () => {
       owed.serve = null;
       // Only for a notebook this tenant owns; otherwise the original error stands.
-      const owned = await getNotebook(ctx.tenantId, notebookId).catch(() => null);
+      // An answer is authoritative (not found still denies). Only when the read
+      // itself fails does this request's earlier proof stand (#5920 F2).
+      const owned = await getNotebook(ctx.tenantId, notebookId).then(Boolean, () => notebookOwnershipProven);
       if (!owned) {
         await abandonRequestClaim().catch(() => undefined);
         endRoot();
@@ -2247,6 +2258,7 @@ async function handleChatTurn(
   // A deterministic energized-work stop can be served without that source.
   const staleSourceSafetyStop = !validated.ok && validated.error === "source_not_in_notebook" &&
     energizedAsk && questionSafetyTrigger !== ENERGIZED_ELECTRICAL_HAZARD;
+  if (validated.ok) notebookOwnershipProven = true; // ok only after the tenant's own notebook row
   if (!validated.ok) {
     // 086 / private conversations §2: `no_sources_selected` is returned from an
     // early `requestedDocIds.length === 0` check that never touches the
@@ -2262,13 +2274,13 @@ async function handleChatTurn(
     // #5746: so does the energized-work stop served without a source that was
     // disabled in another session (staleSourceSafetyStop above).
     const noSources = validated.error === "no_sources_selected";
-    if (
-      (noSources || staleSourceSafetyStop || (bypassStop && validated.error === "invalid_source_id")) &&
-      !(await releaseClaimOnFailure(() => getNotebook(ctx.tenantId, notebookId)))
-    ) {
-      await abandonRequestClaim();
-      endRoot();
-      return NextResponse.json({ error: "notebook_not_found" }, { status: 404 });
+    if (noSources || staleSourceSafetyStop || (bypassStop && validated.error === "invalid_source_id")) {
+      if (!(await releaseClaimOnFailure(() => getNotebook(ctx.tenantId, notebookId)))) {
+        await abandonRequestClaim();
+        endRoot();
+        return NextResponse.json({ error: "notebook_not_found" }, { status: 404 });
+      }
+      notebookOwnershipProven = true;
     }
     // "Smoke is coming from the panel" in a notebook with nothing attached must
     // not be answered with a filing complaint. Ownership was proven by the

@@ -120,7 +120,11 @@ provider is tried and the deterministic floors apply.
   photo, machine binding and history, retrieval, acquisition, citation) as a fixed
   stop with no citation, source or machine. This also applies to deterministic
   floor stops with the judge off: those failures used to replace the stop with an
-  error. Ordinary turns keep their errors, and ownership checks are unchanged.
+  error. Ordinary turns keep their errors. The fixed stop is served only for a
+  notebook this tenant owns: the ownership read is authoritative when it answers
+  (not found still denies), and only if that read itself fails does the same
+  request's earlier proof (claim, notebook read or source validation) stand. With
+  no earlier proof there is no stop.
 - If saving the stop fails, it is shown with a not-saved notice and no terminal
   status; it cannot be replayed.
 - In shadow, a stop the floors already guarantee does not call the judge.

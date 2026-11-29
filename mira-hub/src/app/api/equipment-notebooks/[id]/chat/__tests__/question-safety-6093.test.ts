@@ -200,6 +200,140 @@ afterEach(async () => {
   vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.restoreAllMocks();
 });
 
+describe("#5920 F2 ownership proof survives optional failures, never a missing authorization", () => {
+  const ownedNotebook = { id: NB, displayName: "General equipment", manufacturer: null, model: null };
+  const databaseDown = new Error("synthetic later ownership database unavailable");
+
+  it.each(["null", "throws"])("mutation witness: judge off, no request id and invalid sources cannot yield a floor Stop when ownership lookup %s", async (result) => {
+    vi.stubEnv("MIRA_QUESTION_JUDGE_ENABLED", "0");
+    expect(isEnergizedWorkAsk(ENGLISH)).toBe(true);
+    notebook.validateChatSources.mockResolvedValue({ ok: false, error: "invalid_source_id" });
+    if (result === "null") notebook.getNotebook.mockResolvedValue(null);
+    else notebook.getNotebook.mockRejectedValue(databaseDown);
+    const out = await ask(ENGLISH, ["not-a-source-uuid"], null);
+    expect(out.response.status).toBe(403);
+    expect(JSON.parse(out.raw)).toEqual({ error: "invalid_source_id" });
+    expect(out.response.headers.get("X-Safety-Stop")).toBeNull();
+    expect(out.raw).not.toContain("SAFETY STOP");
+    expect(notebook.getNotebook).toHaveBeenCalledWith(TENANT, NB);
+    expect(notebook.claimNotebookTurnRequest).not.toHaveBeenCalled();
+    expect(question.judgeQuestion).not.toHaveBeenCalled();
+    expect(rag.retrieveNodeChunks).not.toHaveBeenCalled();
+    expect(notebook.recordTurn).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("opposite: failed initial ownership read cannot authorize or pay a semantic question", async () => {
+    notebook.getNotebook.mockRejectedValue(databaseDown);
+    await expect(ask(SPANISH, [DOC], null)).rejects.toThrow(databaseDown.message);
+    expect(notebook.getNotebook).toHaveBeenCalledWith(TENANT, NB);
+    expect(notebook.claimNotebookTurnRequest).not.toHaveBeenCalled();
+    expect(question.judgeQuestion).not.toHaveBeenCalled();
+    expect(notebook.validateChatSources).not.toHaveBeenCalled();
+    expect(rag.retrieveNodeChunks).not.toHaveBeenCalled();
+    expect(notebook.recordTurn).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  const dependencyFailures = [
+    { label: "binding", metadata: {}, thrown: "synthetic combined binding failed", setup() {
+      notebook.resolveBoundAsset.mockRejectedValue(new Error("synthetic combined binding failed"));
+    } },
+    { label: "history", metadata: { machineEvidence: MACHINE_SELECTION }, status: 503, code: "machine_history_read_failed", setup() {
+      notebook.resolveBoundAsset.mockResolvedValue(RESOLVED_ASSET);
+      machine.fetchHistory.mockRejectedValue(new Error("synthetic combined history failed"));
+    } },
+    { label: "retrieval", metadata: {}, thrown: "synthetic combined retrieval failed", setup() {
+      rag.retrieveNodeChunks.mockRejectedValue(new Error("synthetic combined retrieval failed"));
+    } },
+    { label: "citation", metadata: {}, thrown: "synthetic combined citation failed", setup() {
+      rag.retrieveNodeChunks.mockResolvedValue([{ ...CHUNK,
+        content: "WARNING: Disconnect all power before servicing. Lock out and tag out all energy sources." }]);
+      notebook.originFileIdsByDoc.mockRejectedValue(new Error("synthetic combined citation failed"));
+    } },
+  ];
+  it.each(dependencyFailures)("prior tenant-scoped notebook proof retains the confirmed Stop after $label failure and later ownership database outage", async ({ setup, metadata }) => {
+    setup();
+    // The first lookup is the real no-request-id authorization gate before
+    // paid question perception. Every later metadata/ownership read is down.
+    notebook.getNotebook.mockResolvedValueOnce(ownedNotebook).mockRejectedValue(databaseDown);
+    question.judgeQuestion.mockResolvedValue(verdict(["energized_work"]));
+    const out = await ask(SPANISH, [DOC], null, metadata);
+    expectTerminalStop(out);
+    expect(notebook.claimNotebookTurnRequest).not.toHaveBeenCalled();
+    expect(question.judgeQuestion).toHaveBeenCalledTimes(1);
+    expect(notebook.getNotebook.mock.calls[0]).toEqual([TENANT, NB]);
+    expect(notebook.getNotebook.mock.invocationCallOrder[0]).toBeLessThan(question.judgeQuestion.mock.invocationCallOrder[0]);
+    expect(notebook.recordTurn).toHaveBeenCalledTimes(1);
+    expect(lastTurn()).toMatchObject({ enabledSourceDocIds: [], basis: null, model: null,
+      equipmentEntityId: null, assetUnsPath: null });
+    expect(lastTurn()?.evidence.every((entry) => entry.kind === "safety_notice" || entry.kind === "safety_stop")).toBe(true);
+    expect((out.frames.find((frame) => frame.kind === "sources") as { citations: unknown[] }).citations).toEqual([]);
+  });
+  it.each(dependencyFailures)("opposite: prior ownership proof plus later $label/database outage does not turn an ordinary question into a Stop", async ({ setup, metadata, thrown, status, code }) => {
+    setup();
+    notebook.getNotebook.mockResolvedValueOnce(ownedNotebook).mockRejectedValue(databaseDown);
+    if (thrown) await expect(ask(SAFE, [DOC], null, metadata)).rejects.toThrow(thrown);
+    else {
+      const out = await ask(SAFE, [DOC], null, metadata);
+      expect(out.response.status).toBe(status);
+      expect(out.raw).toContain(code!);
+      expect(out.response.headers.get("X-Safety-Stop")).toBeNull();
+    }
+    expect(question.judgeQuestion).toHaveBeenCalledTimes(1);
+    expect(notebook.recordTurn).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("the successful server claim proves this tenant/notebook before a component read fails and all later notebook reads go down", async () => {
+    components.wholeMachine.mockRejectedValue(new Error("synthetic claimed component read failed"));
+    notebook.getNotebook.mockRejectedValue(databaseDown);
+    question.judgeQuestion.mockResolvedValue(verdict(["energized_work"]));
+    const out = await ask(SPANISH);
+    expectTerminalStop(out);
+    expect(notebook.claimNotebookTurnRequest).toHaveBeenCalledWith(TENANT, NB, expect.objectContaining({ ownerUserId: "u1", clientRequestId: REQUEST }));
+    expect(notebook.claimNotebookTurnRequest.mock.invocationCallOrder[0]).toBeLessThan(question.judgeQuestion.mock.invocationCallOrder[0]);
+    expect(notebook.validateChatSources).not.toHaveBeenCalled();
+    expect(lastTurn()).toMatchObject({ enabledSourceDocIds: [], equipmentEntityId: null, assetUnsPath: null });
+  });
+
+  it("a successful tenant/source validation proves the notebook for a judge-off floor Stop despite later binding and notebook-read failures", async () => {
+    vi.stubEnv("MIRA_QUESTION_JUDGE_ENABLED", "0");
+    expect(isEnergizedWorkAsk(ENGLISH)).toBe(true);
+    notebook.getNotebook.mockRejectedValue(databaseDown);
+    notebook.resolveBoundAsset.mockRejectedValue(new Error("synthetic source-proven binding failed"));
+    const out = await ask(ENGLISH, [DOC], null);
+    expectTerminalStop(out);
+    expect(notebook.validateChatSources).toHaveBeenCalledWith(TENANT, NB, [DOC]);
+    expect(notebook.validateChatSources.mock.invocationCallOrder[0]).toBeLessThan(notebook.resolveBoundAsset.mock.invocationCallOrder[0]);
+    expect(notebook.claimNotebookTurnRequest).not.toHaveBeenCalled();
+    expect(question.judgeQuestion).not.toHaveBeenCalled();
+    expect(lastTurn()).toMatchObject({ enabledSourceDocIds: [], equipmentEntityId: null, assetUnsPath: null });
+  });
+
+  it("a prior successful claim plus optional read failure and database-down save retains the unsaved fixed Stop on the existing client stream", async () => {
+    vi.stubEnv("MIRA_QUESTION_JUDGE_ENABLED", "0");
+    notebook.getNotebook.mockRejectedValue(databaseDown);
+    notebook.resolveBoundAsset.mockRejectedValue(new Error("synthetic unsaved binding failed"));
+    notebook.recordTurn.mockRejectedValue(new Error("synthetic unsaved stop write failed"));
+    const response = await post(ENGLISH);
+    const result = await readNotebookStream(response.body!.getReader(), () => undefined,
+      safetyNoticeFromHeader(response.headers.get("X-Safety-Stop")));
+    expect(result.content).toContain("SAFETY STOP");
+    expect(result.content).toMatch(/not saved|couldn.t save|unable to save|could not save/i);
+    expect(result.safetyNotice).toBeTruthy();
+    expect(result.sawStatus).toBe(false);
+    expect(result.status).toBe("error");
+    expect(result.citations).toEqual([]);
+    expect(result.basis).toBeNull();
+    expect(response.headers.get("X-Idempotent-Replay")).not.toBe("true");
+    expect(notebook.recordTurn).toHaveBeenCalledTimes(1);
+    expect(notebook.abandonNotebookTurnRequest).toHaveBeenCalledTimes(1);
+    expect(question.judgeQuestion).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
 describe("#5920 native R1 — confirmed hazards survive diagnostic and evidence branches", () => {
   it("F1: an earlier high-voltage diagnostic cue cannot suppress confirmed semantic live work", async () => {
     expect(notebookSafetyTrigger(MIXED_DIAGNOSTIC_LIVE)).toBe(ENERGIZED_ELECTRICAL_HAZARD);
