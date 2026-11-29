@@ -100,7 +100,13 @@ _UniqueKeyLoader.add_constructor(
 
 
 def _load(text: str):
-    return yaml.load(text, Loader=_UniqueKeyLoader)  # noqa: S506 - SafeLoader subclass
+    # Instantiate the restricted loader directly; retain SafeLoader constructors
+    # and strict duplicate-key handling without the generic yaml.load entrypoint.
+    loader = _UniqueKeyLoader(text)
+    try:
+        return loader.get_single_data()
+    finally:
+        loader.dispose()
 
 
 def _frontmatter(text: str) -> dict | None:

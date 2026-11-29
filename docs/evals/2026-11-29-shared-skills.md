@@ -4,7 +4,7 @@ Date: 2026-11-29. Scope: the MIRA project library on CHARLIE, plus the personal 
 
 ## Result
 
-Claude and Codex discover the same **53 project skills**, resolving to the same canonical files. There are **25 automatically eligible guidance skills** and **28 explicit-invocation operational skills**. Native loader checks reported no Codex errors or duplicate names; Claude exposes every canonical project name. Native inventory checks used no model inference. Architecture checks: **36 passed**; skills lint, Ruff, and whitespace checks clean.
+Claude and Codex discover the same **53 project skills**, resolving to the same canonical files. There are **25 automatically eligible guidance skills** and **28 explicit-invocation operational skills**. Native loader checks reported no Codex errors or duplicate names; Claude exposes every canonical project name. Native inventory checks used no model inference. Architecture checks: **37 passed** (including safe-YAML tag rejection); skills lint, Ruff, and whitespace checks clean.
 
 The canonical library remains `.claude/skills/`. Every Codex entry under `.agents/skills/` is a relative symlink. Eight root aliases expose the marketing collection to Claude. The 30 removed marketing-copy files match the canonical originals after the obsolete `.Codex/` path substitution; no marketing procedures were discarded. All seven formerly omitted operational skills have manual-only metadata in both clients. Availability grants no merge, deploy, device, or spending authority.
 

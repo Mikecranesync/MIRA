@@ -1802,3 +1802,9 @@ def test_skills_collection_has_one_shared_discoverable_copy(tmp_path):
     (tmp_path / ".claude" / "skills" / "copywriting").symlink_to("marketing/copywriting")
     (agents / "copywriting").symlink_to("../../.claude/skills/copywriting")
     assert lint.lint(tmp_path) == []
+
+
+def test_skills_lint_rejects_python_specific_yaml_tags():
+    lint = _load_skills_lint()
+    text = "---\nname: tagged\ndescription: example\nextra: !!python/tuple [1, 2]\n---\nBody.\n"
+    assert lint._frontmatter(text) is None
