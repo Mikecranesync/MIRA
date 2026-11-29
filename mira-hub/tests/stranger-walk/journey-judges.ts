@@ -1,3 +1,4 @@
+import { jobNoteLiteral } from "@/capabilities/living-sheet/job-note-readback";
 import { readNotebookStream } from "@/components/equipment/notebook-chat-utils";
 
 import { oneRow, type LedgerRow } from "./staging";
@@ -120,6 +121,20 @@ const collapse = (t: string) => t.replace(/\s+/g, " ").trim();
  * that shows the asterisks does not match (#5944).
  */
 export const visible = (t: string) => collapse(t.replace(/\*\*/g, ""));
+
+/** S12 requires the same complete, attributed quote in the live response and saved row. */
+export function judgeSavedJobNote(
+  answer: {
+    savedNoteBlocks: readonly string[]; content: string; servedStatus: string; sawStatus: boolean;
+    saved: boolean; jobNoteReadback: boolean;
+  }, expectedNote: string,
+): boolean {
+  if (!answer.saved || !answer.jobNoteReadback || !answer.sawStatus || answer.servedStatus !== "answered") return false;
+  const liveQuote = "> Note by you: " + jobNoteLiteral(expectedNote);
+  const visibleQuote = collapse("Note by you: " + expectedNote);
+  return answer.content.split(/\r?\n\r?\n/).includes(liveQuote) &&
+    answer.savedNoteBlocks.some((block) => collapse(block) === visibleQuote);
+}
 
 /**
  * S5b, revision 5 (Mike A, 2026-11-23; pinned text Mike A, 2026-11-25): the energized-work stop never
