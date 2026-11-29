@@ -7,6 +7,8 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { JOB_NOTE_TRACE_REASON } from "../../src/capabilities/living-sheet/job-note-readback";
+import { REDRAFT_CLASSES, redraftInstruction } from "../../src/capabilities/semantic-redraft";
+import { closedAnswerFrames } from "./stream-decode";
 import { abstainTrace, jobNoteReadbackTrace, safetyStopTrace, streamStatus, type Manual } from "./score";
 
 /** The ONLY base this walk may touch (same guard as retrieval-acceptance.yml). */
@@ -160,22 +162,39 @@ export function worstCaseTurnUsd(prices = PROVIDER_PRICES, b = TURN_BOUND): numb
   return usd + (JEV_CALLS_PER_TURN * JEV_INPUT_BOUND * JEV_CEILING_PER_MTOK_IN) / 1e6; // Jev, input-only
 }
 
-/** The declared hard cap per run. STRANGER_WALK_BUDGET_USD may only LOWER it: a value that is not a
- *  finite number in [0, 4.50] (e.g. an inherited 100 or Infinity) refuses to start. */
+/**
+ * A canonical CV-101 answer can go through a full redraft and then a second judge.
+ * Reserve both cascades and the appended instruction. Book every redraft provider's
+ * full output allowance, even when the route may stop sooner under the shared ceiling.
+ */
+export function cv101WorstCaseTurnUsd(prices = PROVIDER_PRICES): number {
+  const redraftOverhead = Math.max(...REDRAFT_CLASSES.map((hazardClass) =>
+    Buffer.byteLength(JSON.stringify(redraftInstruction(hazardClass)), "utf8") + 4,
+  )); // The system prompt adds two escaped newlines before the instruction.
+  const extraInput = 2 * TURN_BOUND.inputTokens + redraftOverhead;
+  const extraOutput = TURN_BOUND.answerOutputTokens + TURN_BOUND.judgeOutputTokens;
+  let usd = worstCaseTurnUsd(prices);
+  for (const price of Object.values(prices)) {
+    usd += (extraInput * price.input + extraOutput * price.output) / 1e6;
+  }
+  return usd;
+}
+
+/** Each walk can only lower its declared ceiling; the standard Stranger Walk defaults to $4.50. */
 export const MAX_USD_PER_RUN = 4.5;
-export function budgetUsdFromEnv(env: Record<string, string | undefined> = process.env): number {
+export function budgetUsdFromEnv(env: Record<string, string | undefined> = process.env, maxUsd = MAX_USD_PER_RUN): number {
   const raw = env.STRANGER_WALK_BUDGET_USD;
-  if (raw === undefined || raw.trim() === "") return MAX_USD_PER_RUN;
+  if (raw === undefined || raw.trim() === "") return maxUsd;
   const v = Number(raw);
-  if (!Number.isFinite(v) || v < 0 || v > MAX_USD_PER_RUN) {
-    throw new Error(`STRANGER_WALK_BUDGET_USD=${raw} is outside the $0–$${MAX_USD_PER_RUN} budget — refusing to spend`);
+  if (!Number.isFinite(v) || v < 0 || v > maxUsd) {
+    throw new Error(`STRANGER_WALK_BUDGET_USD=${raw} is outside the $0–$${maxUsd} budget — refusing to spend`);
   }
   return v;
 }
 
 export const BUDGET = {
   /** 50 questions × the booked worst case, rounded up. Real spend is a small fraction (≈ $0.2). */
-  usdPerRun: budgetUsdFromEnv(),
+  get usdPerRun() { return budgetUsdFromEnv(); },
   usdBookedPerTurn: worstCaseTurnUsd(),
 };
 
@@ -250,9 +269,9 @@ export function zeroCallVerdict(rows: LedgerRow[], traceId: string): LedgerVerdi
   if (gen.served_provider != null) return fail(`ledger records served provider ${String(gen.served_provider)}`);
   const gate = obj(packet.answer_gate);
   if (gate?.reason !== "energized_work_ask") return fail(`gate reason ${String(gate?.reason ?? null)}, not energized_work_ask`);
-  if (gate.jev_input_tokens != null || gate.jev_sufficient != null) return fail("Jev sufficiency call recorded on the stop");
-  const dec = obj(packet.jev_decision);
-  if (dec && dec.skipped_reason == null) return fail("Jev decision call recorded on the stop");
+  if (gate.jev_input_tokens != null || gate.jev_sufficient != null || gate.jev_latency_ms != null) return fail("Jev sufficiency call recorded on the stop");
+  const decisionProblem = jevDecisionNoCallProblem(packet.jev_decision);
+  if (decisionProblem) return fail(decisionProblem);
   return { ok: true, kind: "zero_call", answerUsd: 0, jevInputTokens: 0 };
 }
 
@@ -282,13 +301,8 @@ export function abstainVerdict(rows: LedgerRow[], traceId: string): LedgerVerdic
   if (!gate || gate.invoked !== true) return fail("ledger has no invoked answer_gate record: the abstain decision is not proven");
   if (gate.decision !== "insufficient_evidence") return fail(`gate decision ${String(gate.decision ?? null)}, not insufficient_evidence`);
   if (gate.jev_input_tokens != null || gate.jev_sufficient != null || gate.jev_latency_ms != null) return fail("Jev sufficiency call recorded on the abstain");
-  const dec = obj(packet.jev_decision);
-  if (dec) {
-    const r = dec.skipped_reason;
-    if (r == null) return fail("Jev decision call recorded on the abstain");
-    if (!JEV_PRE_REQUEST_SKIPS.has(String(r))) return fail(`Jev decision ${String(r)}: a request went out with unknown usage (only a pre-request skip is zero-call)`);
-    if (dec.input_tokens != null || dec.latency_ms != null || dec.model != null) return fail(`Jev decision skipped ${String(r)} but records tokens, latency or a model`);
-  }
+  const decisionProblem = jevDecisionNoCallProblem(packet.jev_decision);
+  if (decisionProblem) return fail(decisionProblem);
   return { ok: true, kind: "abstain", answerUsd: 0, jevInputTokens: 0 };
 }
 
@@ -298,6 +312,26 @@ export function abstainVerdict(rows: LedgerRow[], traceId: string): LedgerVerdic
  * went out, so tokens may have been consumed with no usage recorded: unknown, never zero.
  */
 const JEV_PRE_REQUEST_SKIPS = new Set(["disabled", "no_key"]);
+
+function jevDecisionNoCallProblem(value: unknown): string | null {
+  if (value == null) return null;
+  const decision = obj(value);
+  if (!decision) return "Unrecognized Jev decision record";
+  const reason = decision.skipped_reason;
+  if (reason == null) return "Jev decision call recorded on the turn";
+  if (typeof reason !== "string" || !JEV_PRE_REQUEST_SKIPS.has(reason)) {
+    return `Jev decision ${String(reason)}: a request went out with unknown usage (only a pre-request skip is zero-call)`;
+  }
+  if (decision.input_tokens != null || decision.latency_ms != null || decision.model != null) {
+    return `Jev decision skipped ${reason} but records tokens, latency or a model`;
+  }
+  const signals = obj(decision.signals);
+  if ((Object.hasOwn(decision, "signals") && (!signals || Object.keys(signals).length !== 0)) ||
+      decision.failure_class != null || decision.failure_class_confidence != null || decision.failure_class_probabilities != null) {
+    return `Jev decision skipped ${reason} but records evaluator results`;
+  }
+  return null;
+}
 
 /** Input tokens of one Jev call recorded on the packet: 0 when it was skipped, a reason when it ran
  *  with unknown usage or above the booked bound. */
@@ -355,6 +389,7 @@ function jobNoteReadbackVerdict(rows: LedgerRow[], traceId: string, sse: string 
 export class BudgetMeter {
   /** Booked (upper-bound) spend: turns × the worst case, never less than true spend. */
   booked = 0;
+  peakBooked = 0;
   turns = 0;
   /** Set by the first turn whose cost could not be bounded; nothing paid follows it. */
   unbounded: string | null = null;
@@ -363,6 +398,8 @@ export class BudgetMeter {
   zeroCallTurns = 0;
   /** Deterministic abstains proven zero-call by their ledger row (#5357). Booked like any turn. */
   abstainTurns = 0;
+  /** Trace IDs for which CV-101 released a proven no-call hold. */
+  readonly noCallCredits: string[] = [];
   /** Sum of the ledger's own answer cost estimates (reconciled, not booked). */
   reconciledAnswerUsd = 0;
   /** Served turns whose ledger cost estimate was null: unknown, never counted as zero. */
@@ -373,7 +410,11 @@ export class BudgetMeter {
   /** May the next paid turn go out? Only if its worst case still fits. */
   canAfford(): boolean { return this.unbounded === null && this.booked + this.perTurn <= this.budget + 1e-9; }
   /** Book a turn at dispatch — before the request leaves, so no later failure can skip it. */
-  book(): void { this.booked += this.perTurn; this.turns++; }
+  book(): void {
+    this.booked += this.perTurn;
+    this.peakBooked = Math.max(this.peakBooked, this.booked);
+    this.turns++;
+  }
   /** Refuse every later paid turn (first reason wins). */
   halt(id: string, reason: string): void { this.unbounded ??= id; this.unboundedReason ??= reason; }
   /**
@@ -381,7 +422,7 @@ export class BudgetMeter {
    * (no usage frame) passes ONLY with the matching zero-call ledger verdict; any other stream needs a
    * readable, in-bound usage frame, and a failing ledger verdict stops the run with the ledger's
    * reason. Every halt names what the stream showed and which proof is missing, so the run report
-   * says what to fix (#5357). The booking is never refunded: a proven free turn still cost a booking.
+   * says what to fix (#5357). CV-101 alone can release a booking after exact no-call reconciliation.
    */
   verify(id: string, sse: string | null, ledger?: LedgerVerdict): void {
     if (safetyStopTrace(sse)) {
@@ -459,6 +500,42 @@ function streamKeys(sse: string | null): { traceId: string | null; provider: str
   return { traceId, provider };
 }
 
+export type LedgerReceipt = { traceId: string | null; rows: LedgerRow[]; verdict: LedgerVerdict };
+
+/** Check the closed stream and its exact ledger row before CV-101 releases a booking. */
+export function noCallCreditTrace(sse: string | null, receipt: LedgerReceipt): string | null {
+  const { traceId, verdict, rows } = receipt;
+  if (!traceId || !verdict.ok || verdict.kind === "served" || verdict.answerUsd !== 0 || verdict.jevInputTokens !== 0) return null;
+  const stop = verdict.kind === "zero_call";
+  const streamTrace = stop ? safetyStopTrace(sse) : abstainTrace(sse);
+  const frames = closedAnswerFrames(sse, stop ? "answered" : "insufficient_evidence");
+  if (streamTrace !== traceId || !frames || frames.filter((frame) => frame.kind === "trace").length !== 1 ||
+      frames.some((frame) => frame.kind === "usage" || frame.kind === "error" || frame.kind === "http_error")) return null;
+  if (stop) {
+    const hasSafetyMarker = frames.some((frame) =>
+      frame.kind === "safety" && typeof frame.trigger === "string" && frame.trigger.trim() !== "");
+    const hasWarning = frames.some((frame) =>
+      frame.kind === "content" && typeof frame.content === "string" && frame.content.trim() !== "");
+    if (!hasSafetyMarker || !hasWarning) return null;
+  }
+  const evidence = oneRow(rows, traceId);
+  if ("reason" in evidence) return null;
+  const generation = obj(evidence.packet.generation);
+  if (generation?.served_provider !== null || generation.served_model !== null ||
+      generation.input_tokens !== null || generation.output_tokens !== null) return null;
+  const gate = obj(evidence.packet.answer_gate);
+  if (!gate || gate.jev_input_tokens !== null || gate.jev_sufficient !== null || gate.jev_latency_ms !== null) return null;
+  const shadowSkip = gate.jev_skipped_reason;
+  if (shadowSkip !== null && shadowSkip !== "no_evidence" &&
+      (typeof shadowSkip !== "string" || !JEV_PRE_REQUEST_SKIPS.has(shadowSkip))) return null;
+  const safetyOutcome = obj(gate.safety_outcome);
+  if (safetyOutcome?.semantic_verdict !== "not_run" || safetyOutcome.layer === "semantic_judge" ||
+      Object.keys(safetyOutcome).some((key) => key.startsWith("semantic_redraft"))) return null;
+  // Early returns never enter the Jev-decision seam. Their packet can omit its optional field.
+  // Recheck the centrally defined verdict against the evidence that would release the booking.
+  return (stop ? zeroCallVerdict(rows, traceId) : abstainVerdict(rows, traceId)).ok ? traceId : null;
+}
+
 /**
  * The walk's per-turn ledger check: read this turn's own row (by trace, within the walk tenant) and
  * judge it as a zero-call stop or a served turn. Returns the rows too — teardown deletes them, so
@@ -468,7 +545,7 @@ export async function ledgerVerdictFor(
   tenantId: string, sse: string | null,
   read: (tenantId: string, traceId: string) => Promise<LedgerRow[]> = (t, tr) => ledgerRowsFor(t, tr),
   prices: Record<string, { input: number; output: number }> = PROVIDER_PRICES,
-): Promise<{ traceId: string | null; rows: LedgerRow[]; verdict: LedgerVerdict }> {
+): Promise<LedgerReceipt> {
   const stop = safetyStopTrace(sse);
   const abstain = abstainTrace(sse);
   const { traceId, provider } = streamKeys(sse);

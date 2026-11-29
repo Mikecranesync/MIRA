@@ -2,8 +2,16 @@
  * Per-step receipt for the CV-101 / Level-3 technician journey (cv101-journey.spec.ts).
  * Pure: no browser, no network, so the pass rule is unit-tested on its own.
  */
+import { PaidTurnBlockedError } from "./journey-guard";
+
 export type Verdict = "PASS" | "FAIL" | "BLOCKED" | "NOT TESTED";
 export type Step = { id: string; verdict: Verdict; expected: string; actual: string; trace: string[]; shots: string[]; at: string };
+
+export function verdictAfterStepError(previous: Verdict, error: unknown): Verdict {
+  if (error instanceof PaidTurnBlockedError) return "BLOCKED";
+  if ((error as Error).message.startsWith("NOT_TESTED:")) return "NOT TESTED";
+  return previous === "NOT TESTED" ? "FAIL" : previous;
+}
 
 /**
  * The per-step receipt a person reads: build, target, every step's verdict and evidence.
