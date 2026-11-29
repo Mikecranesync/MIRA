@@ -186,6 +186,11 @@ provider is tried and the deterministic floors apply.
   with the judge on needs its own funded, bounded suite; integrating that guard
   is separate pending work. Source and grounding work is on separate branches,
   off by default.
+- The walk's preflight also refuses any other optional metered lane in the
+  runtime identity that is not an object with `enabled: false`, and the
+  `NOTEBOOK_MANUAL_SAFETY_FACTS` and `NOTEBOOK_MANUAL_GROUNDING_WARNING` switches
+  unless unset, empty, `off` or `0`. Those runtimes are not in this change. This
+  is a spend guard, not a booking or a qualification.
 
 ### Review and repair history (earlier receipts unchanged)
 
