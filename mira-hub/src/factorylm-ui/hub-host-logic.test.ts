@@ -771,7 +771,8 @@ describe("every way the Hub sends a chat question", () => {
   // #5746 (Mike, 2026-11-26): the Hub asks the chat route nothing about the manual. A question
   // asked while the project's manual is prepared gets the route's reply, as on main.
   it("sends no manual-wait request and handles no manual refusal", () => {
-    expect(callback("send")).toContain('headers: { "Content-Type": "application/json", "x-mira-progress": "1" }');
+    // #5669 adds the request's own id header (x-client-request-id) after these two; nothing manual-related.
+    expect(callback("send")).toContain('headers: { "Content-Type": "application/json", "x-mira-progress": "1", "x-client-request-id": pointer.requestId }');
     for (const word of ["x-mira-manual-wait", "manual_not_ready", "manual_unavailable", "manualWait"]) expect(HOST).not.toContain(word);
   });
 

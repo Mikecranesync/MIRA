@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { InteractionTurn } from "../../../packages/factorylm-interaction/src";
 import type { PersistedTurn } from "@/components/equipment/notebook-chat-utils";
 import { mergeTurnRows, pinsAfterDetailLoad, reconcileLiveRows, recoveryRetryList, rowConfirmsStreamOutcome, rowSignature, withStoppedExchangeRetry } from "./hub-host-logic";
-import { citationIndex, answerTurnId, sourceIdFor } from "./to-interaction";
+import { citationIndex, citationSourceId, answerTurnId } from "./to-interaction";
 import { withPersistedRetry } from "./persisted-retry";
 
 type Row = PersistedTurn & { clientRequestId: string | null; createdAt: string };
@@ -75,7 +75,8 @@ describe("F11 citations index the rows that are rendered", () => {
     const old = row("old", 0, { evidence: [cited("old")] as never });
     const window = Array.from({ length: 55 }, (_, i) => row(`n${i}`, i + 1));
     const rendered = mergeTurnRows([old], window);
-    const key = sourceIdFor(answerTurnId("old"), "1");
+    // Main keys a saved row's citation by its request (citationSourceId); this row carries one.
+    const key = citationSourceId(cited("old") as never, answerTurnId("old"), old.clientRequestId);
     expect(citationIndex(window).has(key)).toBe(false);          // the pre-repair index (detail.turns only)
     expect(citationIndex(rendered).get(key)?.fileId).toBe("file-old"); // the rendered rows
   });

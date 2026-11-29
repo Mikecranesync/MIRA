@@ -57,7 +57,7 @@ function realSend(draft: string, scopeRefusal = false, succeed = false, refusalC
     retainedByThreadRef, setRetainedByThread: vi.fn(), hostMountedRef: { current: true }, manualSearchDriverRef: { current: null },
     selectionRef: { current: sel }, setSettledFollowups: vi.fn(), setLive, setBusy: vi.fn(), setSheetReceipt: vi.fn(), parseSheetReceipts: vi.fn(),
     setComponentFrame: vi.fn(), setRecoveries: vi.fn(), setRecoveryEpoch: vi.fn(), setSignedOut: vi.fn(), setBenchView: vi.fn(),
-    dropOutgoing: vi.fn(), outgoingOwner: { current: null }, dispatch, fetch, setPinnedTurns: vi.fn(),
+    dropOutgoing: vi.fn(), outgoingOwner: { current: null }, dispatch, fetch, setPinnedTurns: vi.fn(), recordStatusOrigin: vi.fn(), setSendPaused: vi.fn(),
     setBenchRefresh: vi.fn(), loadDetail: vi.fn(async () => true), loadNotebooks: vi.fn(async () => undefined),
   };
   const send = hostCallback("send", deps);
