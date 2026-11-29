@@ -31,15 +31,28 @@ function isEntry(v: unknown): v is ConfirmedNumberEntry {
   return typeof r.number === "string" && typeof r.manufacturer === "string" && typeof r.model === "string" && typeof r.confirmedAt === "string";
 }
 
+/** The saved entries that belong to this identity: same maker (vendor group) and model. */
+export function entriesForIdentity(
+  entries: readonly ConfirmedNumberEntry[],
+  identity: { manufacturer: string | null | undefined; model: string | null | undefined },
+): ConfirmedNumberEntry[] {
+  const maker = makerKey(identity.manufacturer);
+  const model = key(identity.model);
+  if (!maker || !model) return [];
+  return entries.filter((e) => makerKey(e.manufacturer) === maker && key(e.model) === model);
+}
+
 /** The saved numbers that belong to this identity: same maker (vendor group) and model. */
 export function numbersForIdentity(
   entries: readonly ConfirmedNumberEntry[],
   identity: { manufacturer: string | null | undefined; model: string | null | undefined },
 ): string[] {
-  const maker = makerKey(identity.manufacturer);
-  const model = key(identity.model);
-  if (!maker || !model) return [];
-  return entries.filter((e) => makerKey(e.manufacturer) === maker && key(e.model) === model).map((e) => e.number);
+  return entriesForIdentity(entries, identity).map((e) => e.number);
+}
+
+/** #6146 R2 F9: the valid entries in a stored `confirmed_numbers` value. */
+export function confirmedNumberEntries(value: unknown): ConfirmedNumberEntry[] {
+  return Array.isArray(value) ? value.filter(isEntry) : [];
 }
 
 /** The notebook's saved numbers. Never throws: any error (including a missing column before the
