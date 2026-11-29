@@ -37,6 +37,8 @@ export interface HostHooks {
   readonly onComposerSend?: (text: string, attachments: readonly Attachment[]) => void | Promise<void>;
   /** Stop the in-flight answer; shown only while `busy`. */
   readonly onStop?: () => void;
+  /** Names the open conversation's busy send; unchanged if the host moves that send to a new thread. */
+  readonly busyOperationId?: string;
   /**
    * Retry the host's failed send. Retry is OFFERED only when this is provided:
    * without a host to re-send, a Retry button would flip to "Retry requested"

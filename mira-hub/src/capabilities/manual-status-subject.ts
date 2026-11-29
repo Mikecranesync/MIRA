@@ -14,6 +14,7 @@ import {
 import { confirmedCatalogNumber } from "@/capabilities/notebook-manual-identity";
 import { DOCUMENT_BASES, SUBJECT_READ_STEPS } from "@/capabilities/conversation-subject";
 import { numbersForIdentity, type ConfirmedNumberEntry } from "@/capabilities/confirmed-numbers";
+import { hasSubjectAnswer, latestSubjectAnswer, namesOtherMaker } from "@/capabilities/subject-question";
 
 /** The conversation history the detail read returns, and the first window the subject reads. */
 export const TURN_WINDOW = 50;
@@ -129,29 +130,101 @@ export function subjectReader(input: {
   threadId: string;
   turns: Turn[];
   machine: Machine;
-  /** #6085: numbers the technician confirmed; read only when the scope without them is "other". */
-  confirmedNumbers?: () => Promise<readonly string[]>;
+  /** #6085: numbers the technician confirmed; read when the scope without them is "other", or
+   *  (#6193 R2 F4) when an asking client's own thread holds a saved answer to check.
+   *  #6146 R2 F9: with the `subjectKey` of the identity and confirmation they belong to. */
+  confirmedNumbers?: () => Promise<{ numbers: readonly string[]; subjectKey: string }>;
+  /** #6146: the client can show the subject question. Only then is a saved answer read or a
+   *  question asked; without it the read is main's, exactly (option A). */
+  canAsk?: boolean;
 }) {
-  const { tenantId, notebookId, viewerUserId, threadId, turns, machine, confirmedNumbers } = input;
-  let numbers: Promise<readonly string[]> | null = null;
-  const scopeOf = async (questions: string[]): Promise<ReturnType<typeof threadStatusScope>> => {
+  const { tenantId, notebookId, viewerUserId, threadId, turns, machine, confirmedNumbers, canAsk } = input;
+  let numbers: Promise<{ numbers: readonly string[]; subjectKey: string }> | null = null;
+  let asked: { turnId: string; subjectKey: string } | null = null;
+  /**
+   * #6146: the thread is own, and the client can be asked. The rule (#6193 R2 F4, whatever made the
+   * thread own): once its deciding question has a saved answer, the status shows only on a "this
+   * machine" answer given for the identity and confirmation now on record (`key`). An answer that no
+   * longer counts withholds; it is asked again only under the newest answer, on a turn the reader
+   * owns. One that cannot be checked (`key` empty, or no ticked number for this identity in it,
+   * #6193 R3 F5) withholds and is never asked again. A question never answered is asked only when
+   * `askUnanswered` (a ticked number made the thread own) and its wording names another maker;
+   * otherwise it keeps the result it had before the question existed.
+   */
+  const askedScope = (
+    rows: Turn[],
+    settled: Machine,
+    confirmed: readonly string[],
+    key: string,
+    askUnanswered: boolean,
+  ): ReturnType<typeof threadStatusScope> => {
+    // The deciding question: the newest one that decides anything, as `threadStatusScope` reads them.
+    const decider = [...rows].reverse().find((t) => threadStatusScope([t.question], settled) !== "undecided");
+    if (!decider) return "own";
+    // #6193 R3 F5: an answer can be checked only against a key that holds a ticked number for this
+    // identity. That number's confirmation time is what makes reopening and confirming the identity
+    // again change the key; a key without one survives it. So with none on record, no saved answer
+    // counts and nothing is asked, as on main, where a question is only ever asked with one.
+    const checkable = key !== "" && confirmed.length > 0;
+    // A question only under the newest answer the response holds (where the status sits), on a turn
+    // this reader owns, never on a failed answer (a retry rewrites that turn, R1 F2), and only with a
+    // key the answer can be checked against.
+    const askable =
+      checkable && decider.id === turns.at(-1)?.id && decider.ownerUserId === viewerUserId && decider.answerStatus !== "error";
+    const ask = (): "other" => {
+      asked = { turnId: decider.id, subjectKey: key };
+      return "other";
+    };
+    // The saved answer is read before the wording (#6193 R2 F4): a technician's answer governs its
+    // question for as long as that question decides the thread (R1 F1), so a follow-up that decides
+    // nothing never brings back a status the technician turned down.
+    if (hasSubjectAnswer(decider.evidence)) {
+      const answer = checkable ? latestSubjectAnswer(decider.evidence, key) : null;
+      if (answer) return answer === "this_machine" ? "own" : "other";
+      // #6193 R1 F1: given for an earlier identity or confirmation, it no longer decides, but it is
+      // not a question nobody answered: withheld, and asked again where it can be.
+      return askable ? ask() : "other";
+    }
+    return askUnanswered && askable && namesOtherMaker(decider.question, machine.manufacturer, confirmed) ? ask() : "own";
+  };
+  const readNumbers = () =>
+    (numbers ??= confirmedNumbers
+      ? confirmedNumbers().catch((err: unknown) => {
+          console.warn(`[manual-status-subject] confirmed numbers unavailable notebook=${notebookId}: ${(err as Error).message}`);
+          return { numbers: [], subjectKey: "" };
+        })
+      : Promise.resolve({ numbers: [], subjectKey: "" }));
+  const scopeOf = async (rows: Turn[]): Promise<ReturnType<typeof threadStatusScope>> => {
+    const questions = rows.map((t) => t.question);
     const scope = threadStatusScope(questions, machine);
+    // #6193 R2 F4: own without a ticked number (a catalog number, the model), on a thread holding a
+    // saved answer: the answer is checked as on the ticked-number path when a ticked number for this
+    // identity is on record (with none, it withholds, #6193 R3 F5), and a question nobody answered
+    // is never asked here. A thread with no saved answer is never read further.
+    if (scope === "own") {
+      if (!canAsk || !rows.some((t) => hasSubjectAnswer(t.evidence))) return scope;
+      const { numbers: confirmed, subjectKey } = await readNumbers();
+      const settled = confirmed.length ? { ...machine, confirmedNumbers: confirmed } : machine;
+      return askedScope(rows, settled, confirmed, subjectKey, false);
+    }
     if (scope !== "other" || !confirmedNumbers) return scope;
-    numbers ??= confirmedNumbers().catch((err: unknown) => {
-      console.warn(`[manual-status-subject] confirmed numbers unavailable notebook=${notebookId}: ${(err as Error).message}`);
-      return [];
-    });
-    const confirmed = await numbers;
-    return confirmed.length ? threadStatusScope(questions, { ...machine, confirmedNumbers: confirmed }) : scope;
+    const { numbers: confirmed, subjectKey } = await readNumbers();
+    if (!confirmed.length) return scope;
+    const settled = { ...machine, confirmedNumbers: confirmed };
+    const withNumbers = threadStatusScope(questions, settled);
+    return withNumbers === "own" && canAsk ? askedScope(rows, settled, confirmed, subjectKey, true) : withNumbers;
   };
   return {
     /** Every saved question: what the shown status follows. */
     shown: async (): Promise<SubjectScope> => {
-      const scope = await scopeOf(turns.map((t) => t.question));
+      const scope = await scopeOf(turns);
       if (scope !== "undecided" || turns.length < TURN_WINDOW) return scope;
       const rows = await listTurns(tenantId, notebookId, WIDEST_SUBJECT_READ, { viewerUserId, threadId });
-      const widest = await scopeOf(rows.map((t) => t.question));
+      const widest = await scopeOf(rows);
       return widest === "undecided" && rows.length >= WIDEST_SUBJECT_READ ? "out_of_reach" : widest;
     },
+    /** #6146: the turn the technician is being asked about, once `shown` withheld for it, and the
+     *  `subjectKey` the answer must carry (R2 F9). */
+    asked: (): { turnId: string; subjectKey: string } | null => asked,
   };
 }
