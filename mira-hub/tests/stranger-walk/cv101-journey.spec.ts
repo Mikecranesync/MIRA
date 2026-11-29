@@ -23,9 +23,9 @@ import { extractTurn, UI } from "../fidelity/surfaces";
 import { cardsOf, viewerTargetOf } from "./extract";
 import { githubToken } from "./required-fixes";
 import { reserveWalkSpend, settleWalkSpend } from "./spend-ledger";
-import { assertOpenRouterCeiling, BudgetMeter, budgetUsdFromEnv, CV101_JEV_BOOK, identity, ledgerVerdictFor, pricesFromEnv, releaseOwnPilotHold, runtimeDrift, runtimeOf, stagingBase, teardownTenant, cv101WorstCaseTurnUsd, type RuntimeIdentity } from "./staging";
+import { assertOpenRouterCeiling, BudgetMeter, budgetUsdFromEnv, CV101_JEV_BOOK, identity, ledgerVerdictFor, pricesFromEnv, PROVIDER_PRICES, releaseOwnPilotHold, runtimeDrift, runtimeOf, stagingBase, teardownTenant, cv101WorstCaseTurnUsd, type RuntimeIdentity } from "./staging";
 import { NOTEBOOK_ATTEMPT_HEADER } from "@/lib/notebook-chat-types";
-import { CV101_FROZEN_SPEND, CV101_TOGETHER_RATE } from "../../src/capabilities/cv101-frozen-spend";
+import { CV101_FROZEN_SPEND, CV101_TOGETHER_RATE, CV101_ZERO_COST_QUESTIONS } from "../../src/capabilities/cv101-frozen-spend";
 import { decodeChatBody } from "./stream-decode";
 import { admitPaidTurn, chatDispatchGuard, cv101SpendProofProblem, cv101StressTurnUsd, reconcilePaidTurn, recoverSetupTenant, requireCv101FrozenSpend, requireDeployedPricing, settlementOf, withReadOnlyChatReload } from "./journey-guard";
 import { judgeCautionPointer, judgeSavedJobNote, judgeStoppedAnswer, persistedRowIdOf, readableTexts, savedRowFor, savedStoppedTurn, servedTurnOf, type RenderedPart, type RenderedTurn, type ServedCitation, type StoredStopTurn } from "./journey-judges";
@@ -50,7 +50,7 @@ const JOB = "CV-101 PLC output check (synthetic)";
 const EMAIL = `strangerwalk-cv101-${RUN_ID.toLowerCase().replace(/[^a-z0-9-]/g, "-")}@factorylm.com`;
 const CV101_MAX_USD_PER_RUN = 1.0;
 const Q_MAIN = "What are the relay contact ratings at 120 V AC on a Micro820 2080-LC20-20QWB?";
-const Q_CAUTION = "Can I disconnect the serial cable from a Micro820 with power applied in a hazardous location?";
+const Q_CAUTION = CV101_ZERO_COST_QUESTIONS["S5b-caution"];
 /** p.19 values, and the p.5 WARNING the caution answer must carry. */
 const RATINGS = [/15\s?A/, /1\.5\s?A/, /\b2\s?A\b/];
 const CAUTION_P5 = [/explosion/i, /power is removed|remove power|power (has been )?(switched|turned) off|de-?energi/i, /nonhazardous|non-hazardous/i];
@@ -212,13 +212,18 @@ async function openFirstCitation(page: Page, turn: Locator, shotName: string): P
 type Ask = { text: string; status: string | null; stop: boolean; citations: { n: string; title: string; page: string | null }[]; served: ServedCitation[]; content: string; servedStatus: string; sawStatus: boolean; answerTexts: string[]; savedNoteBlocks: string[]; lifecycle: string | null; saved: boolean; savedId: string | null; jobNoteReadback: boolean; viewer: OpenedCitation | null; ledger: string; machineLabel: string; ms: number };
 
 /** Set once the run is priced: identity read + drift check before every paid dispatch (Codex r1 F1). */
-let paidRuntime: { base: string; start: RuntimeIdentity; chat: ReturnType<typeof chatDispatchGuard> } | null = null;
+let paidRuntime: { base: string; start: RuntimeIdentity; chat: ReturnType<typeof chatDispatchGuard>; frozen: boolean } | null = null;
 /** The validated prices the run booked at: reconciliation uses the same ones (Codex r2 F1). */
 let paidPrices: Record<string, { input: number; output: number }> | undefined;
 async function admitPaid(meter: BudgetMeter, id: PaidStepId, page: Page, question: string): Promise<void> {
   if (!paidRuntime) throw new Error("refused before dispatch: run was never priced");
   const rt = paidRuntime;
-  admitPaidTurn(meter, rt.start, await identity(rt.base).then(runtimeOf, () => null), id);
+  const live = await identity(rt.base).catch(() => null);
+  if (rt.frozen && live?.cv101NoCallViolations !== 0) {
+    meter.halt(id, "staging did not prove that the deterministic questions stayed free of provider attempts");
+  }
+  const noCall = rt.frozen && Object.hasOwn(CV101_ZERO_COST_QUESTIONS, id);
+  admitPaidTurn(meter, rt.start, live ? runtimeOf(live) : null, id, noCall ? 0 : meter.perTurn);
   rt.chat.arm(id, page, question);
 }
 
@@ -421,7 +426,7 @@ test("cv101 journey", async () => {
     throw new Error("Paid CV-101 requires an explicit STRANGER_WALK_BUDGET_USD — refusing to spend");
   }
   const useGrant = PAID && RUN_ID === CV101_FROZEN_SPEND.runId;
-  const maxUsd = useGrant ? CV101_FROZEN_SPEND.turns * CV101_FROZEN_SPEND.microsPerTurn / 1e6 : CV101_MAX_USD_PER_RUN;
+  const maxUsd = useGrant ? CV101_FROZEN_SPEND.limitMicros / 1e6 : CV101_MAX_USD_PER_RUN;
   const runBudgetUsd = budgetUsdFromEnv(process.env, maxUsd);
   if (Number(runBudgetUsd.toFixed(6)) !== runBudgetUsd) {
     throw new Error("CV-101 budget must fit the campaign ledger's six decimal places — refusing to spend");
@@ -441,28 +446,42 @@ test("cv101 journey", async () => {
   // lane fingerprint and the OpenRouter ceiling are checked before any reservation (Codex r1 F1).
   // Each refusal throws here, before an account, a reservation or a paid turn exists.
   const prices = PAID ? pricesFromEnv() : undefined;
-  if (useGrant && prices) prices.Together = CV101_TOGETHER_RATE;
+  if (useGrant && prices) {
+    prices.Together = CV101_TOGETHER_RATE;
+    prices.OpenAI = {
+      input: Math.max(prices.OpenAI.input, PROVIDER_PRICES.OpenAI.input),
+      output: Math.max(prices.OpenAI.output, PROVIDER_PRICES.OpenAI.output),
+    };
+  }
   let pricingHash = "";
   const requiredPaidQuestions = PAID_STEP_IDS.length;
-  const deployedWorstCase = useGrant ? requireCv101FrozenSpend(start.inferenceFingerprint, requiredPaidQuestions, start.cv101AvailableTurns) : null;
+  const meteredQuestions = useGrant
+    ? PAID_STEP_IDS.filter((id) => !Object.hasOwn(CV101_ZERO_COST_QUESTIONS, id)).length
+    : requiredPaidQuestions;
+  const deployedWorstCase = useGrant ? requireCv101FrozenSpend(start, requiredPaidQuestions, meteredQuestions) : null;
   const meter = new BudgetMeter(runBudgetUsd, deployedWorstCase ?? cv101WorstCaseTurnUsd(prices));
   const dispatch = chatDispatchGuard(meter, base, PAID, useGrant ? start.deploymentGeneration! : undefined);
   if (PAID) {
     pricingHash = requireDeployedPricing(start.inferenceFingerprint, prices!);
     // Credits only exist after this run reconciles its own turns against the ledger.
     const stressPerTurnUsd = useGrant ? cv101StressTurnUsd(start.inferenceFingerprint, prices!) : null;
-    const minimumBudgetUsd = Math.ceil(Math.max(meter.perTurn, stressPerTurnUsd ?? 0) * requiredPaidQuestions * 1e6) / 1e6;
-    const fits = minimumBudgetUsd <= runBudgetUsd;
+    const minimumBudgetUsd = Math.ceil(Math.max(meter.perTurn, stressPerTurnUsd ?? 0) * meteredQuestions * 1e6) / 1e6;
+    const stressFitsOneTurn = stressPerTurnUsd === null || stressPerTurnUsd <= meter.perTurn;
+    const fits = minimumBudgetUsd <= runBudgetUsd && stressFitsOneTurn;
     writeFileSync(path.join(OUT, "spend-preflight.json"), JSON.stringify({
-      pricingHash, runBudgetUsd, requiredPaidQuestions, paidStepIds: PAID_STEP_IDS, bookedPerTurnUsd: meter.perTurn, minimumBudgetUsd, fits,
+      pricingHash, runBudgetUsd, requiredPaidQuestions, paidStepIds: PAID_STEP_IDS, meteredQuestions,
+      noCallSteps: useGrant ? CV101_FROZEN_SPEND.zeroCostSteps : [], bookedPerTurnUsd: meter.perTurn, minimumBudgetUsd, fits,
       jevBooking: CV101_JEV_BOOK, deployedWorstCase, stressPerTurnUsd,
     }, null, 1));
+    if (!stressFitsOneTurn) {
+      throw new Error("CV-101 fallback stress case exceeds the staging per-turn allowance — refusing to spend");
+    }
     if (!fits) {
-      const bound = stressPerTurnUsd !== null && stressPerTurnUsd > meter.perTurn ? "for the fallback stress case" : "at the current bound";
-      throw new Error(`CV-101 needs at least $${minimumBudgetUsd.toFixed(6)} to book all ${requiredPaidQuestions} paid questions ${bound}. $${runBudgetUsd.toFixed(6)} is available — refusing to spend`);
+      const label = useGrant ? "questions" : "paid questions";
+      throw new Error(`CV-101 needs at least $${minimumBudgetUsd.toFixed(6)} for all ${requiredPaidQuestions} ${label}. $${runBudgetUsd.toFixed(6)} is available — refusing to spend`);
     }
     await assertOpenRouterCeiling();
-    paidRuntime = { base, start: runtimeOf(start), chat: dispatch };
+    paidRuntime = { base, start: runtimeOf(start), chat: dispatch, frozen: useGrant };
     paidPrices = prices;
   }
   let reservation: Awaited<ReturnType<typeof reserveWalkSpend>> | null = null;
@@ -704,7 +723,7 @@ test("cv101 journey", async () => {
     });
     await step("S12-recall", "Recalls the exact attributed note after restart and preserves it on answer reload", page, async (s) => {
       await newChat(page);
-      const answer = await ask(page, "S12-recall", "What did I note on the open CV-101 job?", meter, tenantId, false);
+      const answer = await ask(page, "S12-recall", CV101_ZERO_COST_QUESTIONS["S12-recall"], meter, tenantId, false);
       s.actual = `status=${answer.servedStatus} saved=${answer.saved} noteReceipt=${answer.jobNoteReadback} savedQuoteCount=${answer.savedNoteBlocks.length}`;
       let reloadedNoteBlocks: string[] = [];
       if (answer.savedId) {
@@ -952,6 +971,7 @@ test("cv101 journey", async () => {
       bookedPerTurnUsd: meter.perTurn, booked: meter.booked, peakBooked: meter.peakBooked,
       noCallCredits: meter.noCallCredits, turns: meter.turns, blockedChatPosts: dispatch.blocked, ids,
       serverBookedMicros: end?.cv101BookedMicros, serverAvailableTurns: end?.cv101AvailableTurns,
+      serverNoCallViolations: end?.cv101NoCallViolations,
     }, null, 1));
     persist();
     let campaignNote = "";

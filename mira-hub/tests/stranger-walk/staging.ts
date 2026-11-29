@@ -400,7 +400,7 @@ export function servedVerdict(
   return { ok: true, kind: "served", answerUsd, jevInputTokens: shadow + decision };
 }
 
-/** For S12 only: keep its booking while accepting a closed ledger that proves a no-model note read. */
+/** Verify the complete S12 note stream against its closed, no-model ledger record. */
 async function jobNoteReadbackVerdict(rows: LedgerRow[], traceId: string, sse: string | null): Promise<LedgerVerdict> {
   const stream = jobNoteReadbackStream(sse);
   if (!sse || stream?.traceId !== traceId) return fail("job-note readback stream is incomplete or conflicting");
@@ -448,10 +448,10 @@ export class BudgetMeter {
   jevInputTokens = 0;
   constructor(readonly budget = BUDGET.usdPerRun, readonly perTurn = BUDGET.usdBookedPerTurn) {}
   /** May the next paid turn go out? Only if its worst case still fits. */
-  canAfford(): boolean { return this.unbounded === null && this.booked + this.perTurn <= this.budget + 1e-9; }
+  canAfford(usd = this.perTurn): boolean { return this.unbounded === null && this.booked + usd <= this.budget + 1e-9; }
   /** Book a turn at dispatch — before the request leaves, so no later failure can skip it. */
-  book(): void {
-    this.booked += this.perTurn;
+  book(usd = this.perTurn): void {
+    this.booked += usd;
     this.peakBooked = Math.max(this.peakBooked, this.booked);
     this.turns++;
   }
@@ -722,6 +722,7 @@ export type Identity = {
   inferenceFingerprint: unknown;
   cv101AvailableTurns?: number;
   cv101BookedMicros?: number;
+  cv101NoCallViolations?: number;
 };
 
 export async function identity(base: string): Promise<Identity> {
@@ -734,6 +735,7 @@ export async function identity(base: string): Promise<Identity> {
     inferenceFingerprint?: unknown;
     cv101AvailableTurns?: unknown;
     cv101BookedMicros?: unknown;
+    cv101NoCallViolations?: unknown;
   };
   if (!/^[0-9a-f]{40}$/.test(body.gitSha ?? "")) throw new Error(`health reported no 40-char gitSha (${body.gitSha})`);
   return {
@@ -742,6 +744,7 @@ export async function identity(base: string): Promise<Identity> {
     inferenceFingerprint: body.inferenceFingerprint,
     cv101AvailableTurns: typeof body.cv101AvailableTurns === "number" ? body.cv101AvailableTurns : undefined,
     cv101BookedMicros: typeof body.cv101BookedMicros === "number" ? body.cv101BookedMicros : undefined,
+    cv101NoCallViolations: typeof body.cv101NoCallViolations === "number" ? body.cv101NoCallViolations : undefined,
   };
 }
 

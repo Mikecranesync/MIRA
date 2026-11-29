@@ -14,7 +14,7 @@ import { checkFingerprint, noCallCreditTrace, runtimeDrift, type BudgetMeter, ty
  * admitted and the reservation is never settled down. This one rule covers a cancelled turn (S17,
  * Codex r3 F1), a turn whose step threw after Send (r4 F15) and any exit in between.
  */
-const openTurn = new WeakMap<object, string>();
+const openTurn = new WeakMap<object, { id: string; usd: number }>();
 const seenTraces = new WeakMap<BudgetMeter, Set<string>>();
 
 export class PaidTurnBlockedError extends Error {}
@@ -32,7 +32,7 @@ export function chatDispatchGuard(meter: BudgetMeter, base: string, paid: boolea
 
     const booking = authorized;
     authorized = null;
-    const stepId = openTurn.get(meter);
+    const stepId = openTurn.get(meter)?.id;
     const url = new URL(request.url());
     if (booking && booking.stepId === stepId && !meter.unbounded && url.origin === origin && notebookChat.test(url.pathname)) {
       try {
@@ -54,7 +54,7 @@ export function chatDispatchGuard(meter: BudgetMeter, base: string, paid: boolea
   return {
     get blocked() { return blocked; },
     arm(stepId: string, page: Page, question: string) {
-      if (!paid || authorized || openTurn.get(meter) !== stepId || meter.unbounded) {
+      if (!paid || authorized || openTurn.get(meter)?.id !== stepId || meter.unbounded) {
         throw new Error("cannot arm a browser chat POST without a new open booking");
       }
       authorized = { stepId, page, question };
@@ -91,26 +91,34 @@ export async function withReadOnlyChatReload<T>(page: Pick<Page, "route" | "unro
  * priced (or whose identity cannot be read) halts the meter, so every later turn is refused too:
  * paid1-tablet sent S5b while a6e27e244 was deploying under it.
  */
-export function admitPaidTurn(meter: BudgetMeter, start: RuntimeIdentity, now: RuntimeIdentity | null, id: string): void {
+export function admitPaidTurn(meter: BudgetMeter, start: RuntimeIdentity, now: RuntimeIdentity | null, id: string, usd = meter.perTurn): void {
   const drift = runtimeDrift(start, now);
   if (drift) {
     meter.halt(id, drift);
     throw new Error(`refused before dispatch: ${drift}`);
   }
   const open = openTurn.get(meter);
-  if (open) throw new PaidTurnBlockedError(`refused before dispatch: paid turn ${open} was never reconciled`);
-  if (!meter.canAfford()) throw new PaidTurnBlockedError(meter.unbounded ? `budget stop: ${meter.unbounded} — ${meter.unboundedReason}` : "budget stop: next turn's worst case would cross the run cap");
-  meter.book();
-  openTurn.set(meter, id);
+  if (open) throw new PaidTurnBlockedError(`refused before dispatch: paid turn ${open.id} was never reconciled`);
+  if (!meter.canAfford(usd)) throw new PaidTurnBlockedError(meter.unbounded ? `budget stop: ${meter.unbounded} — ${meter.unboundedReason}` : "budget stop: next turn's worst case would cross the run cap");
+  meter.book(usd);
+  openTurn.set(meter, { id, usd });
 }
 
 /** Verify the admitted turn, and release its hold only for a complete, unique no-call receipt. */
 export function reconcilePaidTurn(meter: BudgetMeter, id: string, sse: string | null, ledger: LedgerReceipt | undefined): void {
-  if (openTurn.get(meter) !== id) return meter.halt(id, "ledger receipt does not match the admitted turn");
+  const hold = openTurn.get(meter);
+  if (hold?.id !== id) return meter.halt(id, "ledger receipt does not match the admitted turn");
   meter.verify(id, sse, ledger?.verdict);
   openTurn.delete(meter);
   if (meter.unbounded !== null) return;
   if (!ledger?.traceId) return meter.halt(id, "ledger receipt has no verified trace");
+
+  if (hold.usd === 0 && !(ledger.verdict.ok && (
+    (id === "S5b-caution" && ledger.verdict.kind === "zero_call") ||
+    (id === "S12-recall" && ledger.verdict.kind === "served" && ledger.verdict.jobNoteReadback === true)
+  ))) {
+    return meter.halt(id, "expected a complete deterministic receipt for a zero-cost turn");
+  }
 
   const seen = seenTraces.get(meter) ?? new Set<string>();
   if (seen.has(ledger.traceId)) return meter.halt(id, `reused ledger trace ${ledger.traceId}`);
@@ -120,24 +128,30 @@ export function reconcilePaidTurn(meter: BudgetMeter, id: string, sse: string | 
   if (ledger.verdict.ok && ledger.verdict.kind !== "served") {
     const creditTrace = noCallCreditTrace(sse, ledger);
     if (!creditTrace) return meter.halt(id, "no-call receipt is incomplete, malformed, or conflicts with the stream");
-    meter.noCallCredits.push(creditTrace);
-    meter.booked = (meter.turns - meter.noCallCredits.length) * meter.perTurn;
+    if (hold.usd > 0) {
+      meter.noCallCredits.push(creditTrace);
+      meter.booked = Math.max(0, meter.booked - hold.usd);
+    }
   }
 }
 
 /** Keep the reservation when the same Hub cannot account for its scoped provider attempts. */
 export function cv101SpendProofProblem(
-  end: Pick<Identity, "cv101AvailableTurns" | "cv101BookedMicros"> | null,
+  end: Pick<Identity, "cv101AvailableTurns" | "cv101BookedMicros" | "cv101NoCallViolations"> | null,
   meter: Pick<BudgetMeter, "turns" | "booked">,
 ): string | null {
-  const { cv101AvailableTurns: available, cv101BookedMicros: booked } = end ?? {};
-  const { turns, microsPerTurn } = CV101_FROZEN_SPEND;
+  const { cv101AvailableTurns: available, cv101BookedMicros: booked, cv101NoCallViolations: noCallViolations } = end ?? {};
+  const { turns, paidTurns, microsPerTurn } = CV101_FROZEN_SPEND;
+  if (noCallViolations !== 0) return "missing or failed frozen CV-101 spend proof for no-call steps";
   if (typeof available !== "number" || !Number.isInteger(available) || available < 0 || available > turns
     || typeof booked !== "number" || !Number.isSafeInteger(booked) || booked < 0) {
     return "incomplete frozen CV-101 spend counters from staging";
   }
   const admitted = turns - available;
-  if (admitted > meter.turns || booked > admitted * microsPerTurn || booked > Math.round(meter.booked * 1e6)) {
+  if (meter.turns === turns && admitted !== turns) {
+    return "frozen CV-101 spend receipt did not confirm all eight notebook requests";
+  }
+  if (admitted > meter.turns || booked > Math.min(admitted, paidTurns) * microsPerTurn || booked > Math.round(meter.booked * 1e6)) {
     return "frozen CV-101 spend counters exceed the browser booking";
   }
   return null;
@@ -151,7 +165,7 @@ export function cv101SpendProofProblem(
 export function settlementOf(meter: Pick<BudgetMeter, "unbounded" | "unboundedReason" | "booked" | "turns">, reservedUsd: number, runtimeDrift: string | null = null): { settle: boolean; note: string } {
   if (runtimeDrift) return { settle: false, note: `Staging identity could not be verified (${runtimeDrift}). The full $${reservedUsd.toFixed(2)} reservation stays counted until reconciled by hand.` };
   const open = openTurn.get(meter);
-  if (open) return { settle: false, note: `NOT settled: paid turn ${open} was sent but never reconciled against the ledger; the full $${reservedUsd.toFixed(2)} reservation stays counted until reconciled by hand` };
+  if (open) return { settle: false, note: `NOT settled: paid turn ${open.id} was sent but never reconciled against the ledger; the full $${reservedUsd.toFixed(2)} reservation stays counted until reconciled by hand` };
   if (meter.unbounded) return { settle: false, note: `NOT settled: meter unbounded at ${meter.unbounded} (${meter.unboundedReason}); the full $${reservedUsd.toFixed(2)} reservation stays counted until reconciled by hand` };
   return { settle: true, note: `settled at $${Math.min(meter.booked, reservedUsd).toFixed(4)} booked over ${meter.turns} turns` };
 }
@@ -210,14 +224,21 @@ export function requireDeployedPricing(fingerprint: unknown, prices: Record<stri
 }
 
 /** Book the deployed hard allowance for every required send before a reservation. */
-export function requireCv101FrozenSpend(fp: unknown, requiredTurns: number, availableTurns?: number): number {
+export function requireCv101FrozenSpend(start: Identity, requiredTurns: number, paidTurns: number): number {
+  const { inferenceFingerprint: fp, cv101AvailableTurns: availableTurns } = start;
   const deployed = (fp as { summary?: { cv101FrozenSpend?: Partial<typeof CV101_FROZEN_SPEND> } } | null)?.summary?.cv101FrozenSpend;
   if (deployed?.runId !== CV101_FROZEN_SPEND.runId || deployed.turns !== requiredTurns ||
-      deployed.turns !== CV101_FROZEN_SPEND.turns || deployed.microsPerTurn !== CV101_FROZEN_SPEND.microsPerTurn) {
+      deployed.turns !== CV101_FROZEN_SPEND.turns || deployed.paidTurns !== paidTurns ||
+      deployed.paidTurns !== CV101_FROZEN_SPEND.paidTurns || deployed.limitMicros !== CV101_FROZEN_SPEND.limitMicros ||
+      deployed.microsPerTurn !== CV101_FROZEN_SPEND.microsPerTurn ||
+      JSON.stringify(deployed.zeroCostSteps) !== JSON.stringify(CV101_FROZEN_SPEND.zeroCostSteps)) {
     throw new Error("Staging does not report the exact enforced CV-101 spend profile — refusing to spend");
   }
   if (availableTurns !== requiredTurns) {
     throw new Error("Staging does not have all eight turns available for CV-101 — refusing to spend");
+  }
+  if (start.cv101BookedMicros !== 0 || start.cv101NoCallViolations !== 0) {
+    throw new Error("Staging has missing or nonzero CV-101 spend counters — refusing to spend");
   }
   return deployed.microsPerTurn / 1e6;
 }

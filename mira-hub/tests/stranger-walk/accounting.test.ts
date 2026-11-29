@@ -253,6 +253,45 @@ describe("CV-101 S12 job-note accounting", () => {
     expect(meter.canAfford()).toBe(true);
   });
 
+  it("admits all eight frozen sends with six paid allowances and no assumed credits", async () => {
+    const runtime = { gitSha: "build", builtAt: "start", deploymentGeneration: "gen", fingerprintHash: "fp" };
+    const meter = new BudgetMeter(1.15, 0.191666);
+    const ids = ["S5-q-main", "S5b-caution", "S6-wrong-model", "S7-overload-bait",
+      "S8-smoke", "S12-recall", "S9-missing-manual", "S17-cancel-answer"];
+    for (const [index, id] of ids.entries()) {
+      const zero = id === "S5b-caution" || id === "S12-recall";
+      admitPaidTurn(meter, runtime, runtime, id, zero ? 0 : meter.perTurn);
+      if (id === "S17-cancel-answer") continue;
+      const traceId = String(index + 1).padStart(32, "0");
+      const base = servedRow({}, {});
+      const [stream, ledgerRow] = id === "S5b-caution" ? [STOP_SSE, stopRow()]
+        : id === "S12-recall" ? [sse, row]
+        : [SERVED_SSE.replaceAll(SERVED_TRACE, traceId), { ...base, evidence_packet: { ...base.evidence_packet, trace_id: traceId } }];
+      reconcilePaidTurn(meter, id, stream, await ledgerVerdictFor("test", stream, async () => [ledgerRow]));
+    }
+    expect(meter.turns).toBe(8);
+    expect(meter.booked).toBeCloseTo(1.149996, 9);
+    expect(meter.noCallCredits).toEqual([]);
+    expect(meter.unboundedReason).toBeNull();
+    expect(settlementOf(meter, 1.15)).toMatchObject({ settle: false, note: expect.stringContaining("S17-cancel-answer") });
+  });
+
+  it("refuses the next send if S12 returns a paid reply despite its zero-cost allocation", async () => {
+    const runtime = { gitSha: "build", builtAt: "start", deploymentGeneration: "gen", fingerprintHash: "fp" };
+    const meter = new BudgetMeter(1.15, 0.191666);
+    admitPaidTurn(meter, runtime, runtime, "S12-recall", 0);
+    const traceId = "7".repeat(32);
+    const paidStream = SERVED_SSE.replaceAll(SERVED_TRACE, traceId);
+    const base = servedRow({}, {});
+    const paidRow = { ...base, evidence_packet: { ...base.evidence_packet, trace_id: traceId } };
+    const paid = await ledgerVerdictFor("test", paidStream, async () => [paidRow]);
+    expect(paid.verdict).toMatchObject({ ok: true, kind: "served" });
+    reconcilePaidTurn(meter, "S12-recall", paidStream, paid);
+    expect(meter.unboundedReason).toMatch(/deterministic receipt/);
+    expect(() => admitPaidTurn(meter, runtime, runtime, "S9-missing-manual")).toThrow(/budget stop: S12-recall/);
+    expect(settlementOf(meter, 1.15).settle).toBe(false);
+  });
+
   it("#6210: reconciles LF so a later step can use the remaining budget", async () => {
     const runtime = { gitSha: "build", builtAt: "start", deploymentGeneration: "gen", fingerprintHash: "fp" };
     const meter = new BudgetMeter(0.5, 0.1);

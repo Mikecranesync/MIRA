@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { cv101AvailableTurns, cv101BookedMicros } from "@/capabilities/cv101-frozen-spend";
+import { cv101AvailableTurns, cv101BookedMicros, cv101NoCallViolations } from "@/capabilities/cv101-frozen-spend";
 import { assertAuthMigrationReady } from "@/capabilities/auth-schema";
 
 import {
@@ -43,6 +43,7 @@ export async function GET() {
     inferenceFingerprint: inferenceFingerprint(),
     cv101AvailableTurns: cv101AvailableTurns(),
     cv101BookedMicros: cv101BookedMicros(),
+    cv101NoCallViolations: cv101NoCallViolations(),
   };
 
   // Effective retrieval-approval gate (Workstream B, PRD §8.2). Non-secret:

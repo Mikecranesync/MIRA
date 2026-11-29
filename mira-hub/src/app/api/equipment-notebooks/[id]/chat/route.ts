@@ -1307,8 +1307,6 @@ async function handleChatTurn(
   // Attribute it now, so a lost start is still countable against the tenant it
   // belonged to instead of only in the unscoped operator view.
   ingress.tenantId = ctx.tenantId;
-  const spendRefusal = admitCv101Turn(ctx.email, deploymentGeneration());
-  if (spendRefusal) return NextResponse.json({ error: spendRefusal }, { status: 409 });
   const { id: notebookId } = await params;
 
   let body: {
@@ -1366,6 +1364,8 @@ async function handleChatTurn(
   // untouched; with zero chunks it still abstains without calling a provider.
   const general = body.mode === "general";
   const message = (body.message ?? "").trim();
+  const spendRefusal = admitCv101Turn(ctx.email, deploymentGeneration(), message);
+  if (spendRefusal) return NextResponse.json({ error: spendRefusal }, { status: 409 });
   if (!message) return NextResponse.json({ error: "message_required" }, { status: 400 });
   if (message.length > 4000) {
     return NextResponse.json({ error: "message_too_long" }, { status: 400 });

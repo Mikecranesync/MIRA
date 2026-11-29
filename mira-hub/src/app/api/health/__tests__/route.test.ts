@@ -103,14 +103,21 @@ describe("GET /api/health approvedRetrievalEnforced", () => {
       delete process.env.MIRA_CV101_SPEND_GRANT;
       expect(await (await GET()).json()).not.toHaveProperty("cv101AvailableTurns");
       process.env.MIRA_CV101_SPEND_GRANT = "grant-7258172175";
+      process.env.NOTEBOOK_LIVING_SHEET = "0";
+      expect(await (await GET()).json()).not.toHaveProperty("cv101AvailableTurns");
+      process.env.NOTEBOOK_LIVING_SHEET = "1";
+      process.env.NOTEBOOK_ENERGIZED_HARD_STOP = "0";
+      expect(await (await GET()).json()).not.toHaveProperty("cv101AvailableTurns");
+      process.env.NOTEBOOK_ENERGIZED_HARD_STOP = "1";
       const start = await (await GET()).json();
-      expect(start).toMatchObject({ cv101AvailableTurns: 8, cv101BookedMicros: 0 });
+      expect(start).toMatchObject({ cv101AvailableTurns: 8, cv101BookedMicros: 0, cv101NoCallViolations: 0 });
       expect(start.inferenceFingerprint.summary.cv101FrozenSpend).toEqual({
-        runId: "grant-7258172175", turns: 8, microsPerTurn: 143_750,
+        runId: "grant-7258172175", turns: 8, paidTurns: 6, limitMicros: 1_150_000, microsPerTurn: 191_666,
+        zeroCostSteps: ["S5b-caution", "S12-recall"],
       });
 
       withCv101SpendScope(start.deploymentGeneration, () => {
-        expect(admitCv101Turn("strangerwalk-cv101-grant-7258172175@factorylm.com", start.deploymentGeneration)).toBeNull();
+        expect(admitCv101Turn("strangerwalk-cv101-grant-7258172175@factorylm.com", start.deploymentGeneration, "What is the listed contact rating?")).toBeNull();
         expect(bookCv101ProviderAttempt({ name: "Jev", model: "jev-1.13.0" }, 65_536, 0)).toBe(true);
       });
       const active = await (await GET()).json();

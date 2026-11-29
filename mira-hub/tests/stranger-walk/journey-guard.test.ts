@@ -199,13 +199,22 @@ describe("requireDeployedPricing", () => {
 describe("CV-101 frozen spend closeout", () => {
   const browserMeter = { turns: 3, booked: 0.2875 };
   it("accepts an in-bounds booking on the same frozen Hub", () => {
-    expect(cv101SpendProofProblem({ cv101AvailableTurns: 5, cv101BookedMicros: 280_001 }, browserMeter)).toBeNull();
+    expect(cv101SpendProofProblem({ cv101AvailableTurns: 5, cv101BookedMicros: 280_001, cv101NoCallViolations: 0 }, browserMeter)).toBeNull();
   });
+  it("requires all eight Hub admissions when the browser reports all eight questions", () => {
+    const meter = { turns: 8, booked: 1.149996 };
+    const end = { cv101AvailableTurns: 0, cv101BookedMicros: 1_149_996, cv101NoCallViolations: 0 };
+    expect(cv101SpendProofProblem(end, meter)).toBeNull();
+    expect(cv101SpendProofProblem({ ...end, cv101AvailableTurns: 1 }, meter)).toMatch(/all eight notebook requests/);
+    expect(cv101SpendProofProblem({ ...end, cv101BookedMicros: 1_149_997 }, meter)).toMatch(/exceed the browser booking/);
+  });
+
   it.each([
-    { cv101AvailableTurns: 5 },
-    { cv101AvailableTurns: 5, cv101BookedMicros: -1 },
-    { cv101AvailableTurns: 5, cv101BookedMicros: 287_501 },
-    { cv101AvailableTurns: 4, cv101BookedMicros: 200_000 },
+    { cv101AvailableTurns: 5, cv101NoCallViolations: 0 },
+    { cv101AvailableTurns: 5, cv101BookedMicros: -1, cv101NoCallViolations: 0 },
+    { cv101AvailableTurns: 5, cv101BookedMicros: 287_501, cv101NoCallViolations: 0 },
+    { cv101AvailableTurns: 4, cv101BookedMicros: 200_000, cv101NoCallViolations: 0 },
+    { cv101AvailableTurns: 5, cv101BookedMicros: 280_001, cv101NoCallViolations: 1 },
   ])("keeps the campaign booking if the Hub receipt cannot back it (%j)", (end) => {
     expect(cv101SpendProofProblem(end, browserMeter)).toMatch(/frozen CV-101 spend/);
   });

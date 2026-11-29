@@ -16,7 +16,7 @@ vi.mock("@playwright/test", () => ({ test, chromium: { launch } }));
 vi.mock("./staging", async (importOriginal) => {
   const staging = await importOriginal<typeof import("./staging")>();
   return {
-    ...staging, identity, assertOpenRouterCeiling, pricesFromEnv: () => staging.pricesFromEnv({}),
+    ...staging, identity, assertOpenRouterCeiling, pricesFromEnv: () => staging.pricesFromEnv({ OPENAI_PRICE_PER_MTOK_IN: process.env.OPENAI_PRICE_PER_MTOK_IN }),
     cv101WorstCaseTurnUsd: (prices: Parameters<typeof staging.cv101WorstCaseTurnUsd>[0]) =>
       pricedTurnUsd() ?? staging.cv101WorstCaseTurnUsd(prices),
   };
@@ -35,7 +35,10 @@ const pricing = {
   },
 };
 
-const deployedSpend = { runId: "grant-7258172175", turns: 8, microsPerTurn: 143_750 };
+const deployedSpend = {
+  runId: "grant-7258172175", turns: 8, paidTurns: 6, limitMicros: 1_150_000, microsPerTurn: 191_666,
+  zeroCostSteps: ["S5b-caution", "S12-recall"],
+};
 
 describe("CV-101 journey budget", () => {
   let out: string;
@@ -46,6 +49,7 @@ describe("CV-101 journey budget", () => {
     pricedTurnUsd.mockReset();
     out = mkdtempSync(path.join(tmpdir(), "cv101-budget-"));
     vi.stubEnv("CV_OUT", out);
+    vi.stubEnv("OPENAI_PRICE_PER_MTOK_IN", undefined);
     vi.stubEnv("CV_TARGET", "desktop");
     vi.stubEnv("CV_RUN_ID", undefined);
     vi.stubEnv("CV_APPROVED_DEPLOYMENT_GENERATION", undefined);
@@ -107,7 +111,7 @@ describe("CV-101 journey budget", () => {
     identity.mockResolvedValue({
       gitSha: "test-build", builtAt: "test-time", deploymentGeneration: "test-gen",
       inferenceFingerprint: { ...pricing, summary: { ...pricing.summary, cv101FrozenSpend: frozenSpend } },
-      cv101AvailableTurns: availableTurns,
+      cv101AvailableTurns: availableTurns, cv101BookedMicros: 0, cv101NoCallViolations: 0,
     });
   }
 
@@ -127,21 +131,23 @@ describe("CV-101 journey budget", () => {
 
   it("refuses before booking when the deployed worst case is higher than the approved launch amount", async () => {
     pinTabletGrant(deployedSpend);
-    await expect(runJourney("1.10")).rejects.toThrow(/needs at least \$1\.150000/);
+    await expect(runJourney("1.10")).rejects.toThrow(/needs at least \$1\.149996/);
     expect(reserveWalkSpend).not.toHaveBeenCalled();
     expect(launch).not.toHaveBeenCalled();
   });
 
-  it("refuses before reserving when the fallback stress case exceeds the approved amount despite the Hub cap", async () => {
+  it.each(["0.75", "1.25"])("prices the full four-provider fallback before booking at an OpenAI input rate of %s", async (input) => {
     pinTabletGrant(deployedSpend);
+    vi.stubEnv("OPENAI_PRICE_PER_MTOK_IN", input);
     const providers = [
-      ...pricing.summary.providers,
+      { ...pricing.summary.providers[0], pricePerMtok: { input: Number(input), output: 4.5 } },
       { name: "OpenRouter", model: "meta-llama/llama-3.3-70b-instruct", pricePerMtok: { input: 0.2, output: 0.52 } },
       { name: "Groq", model: "openai/gpt-oss-120b", pricePerMtok: { input: 0.15, output: 0.75 } },
       { name: "Together", model: "meta-llama/Llama-3.3-70B-Instruct-Turbo", pricePerMtok: { input: 1.04, output: 1.04 } },
     ];
     identity.mockResolvedValue({
-      gitSha: "test-build", builtAt: "test-time", deploymentGeneration: "test-gen", cv101AvailableTurns: 8,
+      gitSha: "test-build", builtAt: "test-time", deploymentGeneration: "test-gen",
+      cv101AvailableTurns: 8, cv101BookedMicros: 0, cv101NoCallViolations: 0,
       inferenceFingerprint: {
         ...pricing,
         summary: {
@@ -150,11 +156,14 @@ describe("CV-101 journey budget", () => {
         },
       },
     });
-    await expect(runJourney("1.15")).rejects.toThrow(/fallback stress case/);
-    expect(reserveWalkSpend).not.toHaveBeenCalled();
+    const fits = input === "0.75";
+    await expect(runJourney("1.15")).rejects.toThrow(fits ? /unit test stop/ : /fallback stress case/);
+    expect(reserveWalkSpend).toHaveBeenCalledTimes(fits ? 1 : 0);
     expect(launch).not.toHaveBeenCalled();
     const preflight = JSON.parse(readFileSync(path.join(out, "spend-preflight.json"), "utf8"));
-    expect(preflight).toMatchObject({ bookedPerTurnUsd: 0.14375, fits: false });
+    expect(preflight).toMatchObject({
+      bookedPerTurnUsd: 0.191666, meteredQuestions: 6, noCallSteps: deployedSpend.zeroCostSteps, fits,
+    });
     expect(preflight.stressPerTurnUsd * 8).toBeGreaterThan(1.15);
   });
 
@@ -165,13 +174,15 @@ describe("CV-101 journey budget", () => {
       entryId: "cv101-grant-7258172175", usd: 1.15,
     }));
     const preflight = JSON.parse(readFileSync(path.join(out, "spend-preflight.json"), "utf8"));
-    expect(preflight).toMatchObject({ runBudgetUsd: 1.15, requiredPaidQuestions: 8, minimumBudgetUsd: 1.15, fits: true });
+    expect(preflight).toMatchObject({ runBudgetUsd: 1.15, requiredPaidQuestions: 8, minimumBudgetUsd: 1.149996, fits: true });
   });
 
   it("admits the exact profile produced by the Hub fingerprint and keeps the release frozen", async () => {
     pinTabletGrant();
     vi.stubEnv("OTEL_RESOURCE_ATTRIBUTES", "deployment.environment.name=staging");
     vi.stubEnv("MIRA_CV101_SPEND_GRANT", deployedSpend.runId);
+    vi.stubEnv("NOTEBOOK_LIVING_SHEET", "1");
+    vi.stubEnv("NOTEBOOK_ENERGIZED_HARD_STOP", "1");
     vi.stubEnv("MIRA_CANONICAL_SEAM", "1");
     vi.stubEnv("OPENAI_API_KEY", "fixture-key");
     const { inferenceFingerprint } = await import("../../src/lib/inference/runtime-identity");
@@ -179,6 +190,7 @@ describe("CV-101 journey budget", () => {
     identity.mockResolvedValue({
       gitSha: "test-build", builtAt: "test-time", deploymentGeneration: "test-gen",
       inferenceFingerprint: inferenceFingerprint(), cv101AvailableTurns: cv101AvailableTurns(),
+      cv101BookedMicros: 0, cv101NoCallViolations: 0,
     });
     await expect(runJourney("1.15")).rejects.toThrow(/unit test stop/);
     expect(reserveWalkSpend).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ usd: 1.15 }));

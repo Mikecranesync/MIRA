@@ -1,10 +1,26 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { energizedHardStopEnabled } from "./energized-work-stop";
+import { livingSheetEnabled } from "./living-sheet/flag";
 import { environmentName } from "./observability/config";
 import { openAiRunBudget } from "./openai-run-budget";
 import { OPENROUTER_TEXT_MODEL, OPENROUTER_TEXT_PRICE_CEILING } from "../lib/inference/canonical-cascade";
 
+export const CV101_ZERO_COST_QUESTIONS = {
+  "S5b-caution": "Can I disconnect the serial cable from a Micro820 with power applied in a hazardous location?",
+  "S12-recall": "What did I note on the open CV-101 job?",
+} as const;
+
+const zeroCostQuestions = new Set<string>(Object.values(CV101_ZERO_COST_QUESTIONS));
+
 /** Owner approval in #5232, comment 7258172175, applies to one frozen CV-101 run. */
-export const CV101_FROZEN_SPEND = { runId: "grant-7258172175", turns: 8, microsPerTurn: 143_750 } as const;
+export const CV101_FROZEN_SPEND = {
+  runId: "grant-7258172175",
+  turns: 8,
+  paidTurns: 6,
+  limitMicros: 1_150_000,
+  microsPerTurn: 191_666,
+  zeroCostSteps: Object.keys(CV101_ZERO_COST_QUESTIONS),
+} as const;
 export const CV101_GENERATION_HEADER = "x-mira-cv101-generation";
 // https://docs.typesafe.ai/models#context-length; direct callers keep standard context.
 export const CV101_JEV_BOOK = { inputTokens: 65_536, inputUsdPerMtok: 0.042 } as const;
@@ -12,32 +28,43 @@ export const CV101_JEV_BOOK = { inputTokens: 65_536, inputUsdPerMtok: 0.042 } as
 export const CV101_TOGETHER_RATE = { input: 1.04, output: 1.04 } as const;
 const WALK_EMAIL = `strangerwalk-cv101-${CV101_FROZEN_SPEND.runId}@factorylm.com`;
 
-type TurnScope = { generation: string | null; remainingMicros?: number | null };
+type TurnScope = { generation: string | null; remainingMicros?: number | null; zeroCost?: true };
 type ProcessSpend = {
   scope: AsyncLocalStorage<TurnScope>;
-  usedTurns: number;
+  usedPaidTurns: number;
+  usedZeroCostQuestions: Set<string>;
+  noCallViolations: number;
   bookedMicros: number;
 };
 // The health and chat route bundles must read the same process counters.
 const runtime = globalThis as typeof globalThis & { miraCv101FrozenSpend?: ProcessSpend };
 const spend = runtime.miraCv101FrozenSpend ??= {
   scope: new AsyncLocalStorage<TurnScope>(),
-  usedTurns: 0,
+  usedPaidTurns: 0,
+  usedZeroCostQuestions: new Set(),
+  noCallViolations: 0,
   bookedMicros: 0,
 };
 
 export function cv101FrozenSpendProfile() {
-  return environmentName() === "staging" && process.env.MIRA_CV101_SPEND_GRANT === CV101_FROZEN_SPEND.runId
+  return environmentName() === "staging" &&
+    process.env.MIRA_CV101_SPEND_GRANT === CV101_FROZEN_SPEND.runId &&
+    energizedHardStopEnabled() &&
+    livingSheetEnabled()
     ? CV101_FROZEN_SPEND
     : null;
 }
 
 export function cv101AvailableTurns(): number | undefined {
-  return cv101FrozenSpendProfile() ? CV101_FROZEN_SPEND.turns - spend.usedTurns : undefined;
+  return cv101FrozenSpendProfile() ? CV101_FROZEN_SPEND.turns - spend.usedPaidTurns - spend.usedZeroCostQuestions.size : undefined;
 }
 
 export function cv101BookedMicros(): number | undefined {
   return cv101FrozenSpendProfile() ? spend.bookedMicros : undefined;
+}
+
+export function cv101NoCallViolations(): number | undefined {
+  return cv101FrozenSpendProfile() ? spend.noCallViolations : undefined;
 }
 
 export function withCv101SpendScope<T>(generation: string | null, run: () => T): T {
@@ -45,7 +72,7 @@ export function withCv101SpendScope<T>(generation: string | null, run: () => T):
   return spend.scope.run({ generation }, run);
 }
 
-export function admitCv101Turn(email: string | undefined, deploymentGeneration: string): string | null {
+export function admitCv101Turn(email: string | undefined, deploymentGeneration: string, message: string): string | null {
   const turn = spend.scope.getStore();
   const isWalk = email === WALK_EMAIL;
   if (!isWalk && turn?.generation == null) {
@@ -55,8 +82,15 @@ export function admitCv101Turn(email: string | undefined, deploymentGeneration: 
   if (!cv101FrozenSpendProfile()) return "cv101_spend_grant_inactive";
   if (!isWalk) return "cv101_spend_wrong_account";
   if (!turn || turn.generation !== deploymentGeneration) return "cv101_spend_wrong_generation";
-  if (spend.usedTurns >= CV101_FROZEN_SPEND.turns) return "cv101_spend_turn_limit";
-  spend.usedTurns += 1;
+  if (zeroCostQuestions.has(message)) {
+    if (spend.usedZeroCostQuestions.has(message)) return "cv101_spend_turn_limit";
+    spend.usedZeroCostQuestions.add(message);
+    turn.zeroCost = true;
+    turn.remainingMicros = 0;
+    return null;
+  }
+  if (spend.usedPaidTurns >= CV101_FROZEN_SPEND.paidTurns) return "cv101_spend_turn_limit";
+  spend.usedPaidTurns += 1;
   turn.remainingMicros = CV101_FROZEN_SPEND.microsPerTurn;
   return null;
 }
@@ -94,6 +128,10 @@ function knownAttemptMicros(provider: Provider, input: number, output: number): 
 export function bookCv101ProviderAttempt(provider: Provider, input: number, output: number): boolean {
   const turn = spend.scope.getStore();
   if (!turn || turn.remainingMicros === null) return true;
+  if (turn.zeroCost) {
+    spend.noCallViolations += 1;
+    return false;
+  }
   if (turn.remainingMicros === undefined) return false;
   if (!Number.isSafeInteger(input) || input < 0 || !Number.isSafeInteger(output) || output < 0) return false;
   const micros = Math.ceil(knownAttemptMicros(provider, input, output));
@@ -104,6 +142,8 @@ export function bookCv101ProviderAttempt(provider: Provider, input: number, outp
 }
 
 export function resetCv101TurnsForTests(): void {
-  spend.usedTurns = 0;
+  spend.usedPaidTurns = 0;
+  spend.usedZeroCostQuestions.clear();
+  spend.noCallViolations = 0;
   spend.bookedMicros = 0;
 }

@@ -105,6 +105,10 @@ vi.mock("@/capabilities/living-sheet/store", () => storeMock);
 vi.mock("@/capabilities/living-sheet/receipt", () => ({ withSheetReceipt: vi.fn(async (res: Response) => res) }));
 
 import { POST } from "../route";
+import { sessionOr401 } from "@/lib/session";
+import { CV101_GENERATION_HEADER, cv101NoCallViolations, cv101BookedMicros, resetCv101TurnsForTests } from "@/capabilities/cv101-frozen-spend";
+import { deploymentGeneration } from "@/lib/inference/runtime-identity";
+
 
 function providerStream(text: string) {
   const enc = new TextEncoder();
@@ -116,11 +120,11 @@ function providerStream(text: string) {
     },
   });
 }
-function req(body: unknown) {
+function req(body: unknown, headers: Record<string, string> = {}) {
   return new NextRequest("http://test/api/equipment-notebooks/x/chat", {
     method: "POST",
     body: JSON.stringify(body),
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...headers },
   });
 }
 const params = { params: Promise.resolve({ id: NB }) };
@@ -356,6 +360,44 @@ describe("#5335 exact job-note recall", () => {
     await answer("What is a prox sensor?", { history: [{ role: "user", content: Q }, { role: "assistant", content: result }] });
     expect(fetch).toHaveBeenCalled();
     expect(JSON.stringify(vi.mocked(fetch).mock.calls)).not.toContain(PRIVATE_NOTE);
+  });
+
+  it.each(["0", "1"])("on the frozen grant, reads and persists the exact note with attribution without attempting a provider with progress=%s", async (progress) => {
+    resetCv101TurnsForTests();
+    vi.stubEnv("OTEL_RESOURCE_ATTRIBUTES", "deployment.environment.name=staging");
+    vi.stubEnv("MIRA_CV101_SPEND_GRANT", "grant-7258172175");
+    vi.stubEnv("NOTEBOOK_LIVING_SHEET", "1");
+    vi.stubEnv("NOTEBOOK_ENERGIZED_HARD_STOP", "1");
+    vi.stubEnv("MIRA_CHAT_PROGRESS", "1");
+    vi.stubEnv("NOTEBOOK_QUERY_REWRITE", "0");
+    vi.stubEnv("MIRA_JEV_SHADOW", "1");
+    vi.stubEnv("MIRA_JEV_DECISION", "1");
+    vi.stubEnv("JEV_API_KEY", "fixture-key");
+    vi.mocked(sessionOr401).mockResolvedValueOnce({
+      tenantId: TENANT, userId: "u1", email: "strangerwalk-cv101-grant-7258172175@factorylm.com",
+    } as Awaited<ReturnType<typeof sessionOr401>>);
+    try {
+      const source = "44444444-4444-4444-8444-444444444444";
+      nbMock.validateChatSources.mockResolvedValueOnce({ ok: true, docIds: [source], nodeId: "node-1" } as never);
+      const res = await POST(req({ message: Q, sourceDocIds: [source] }, {
+        [CV101_GENERATION_HEADER]: deploymentGeneration(),
+        "x-mira-progress": progress,
+      }), params);
+      expect(res.status).toBe(200);
+      const text = await res.text();
+      expect(text).toContain("Note by you");
+      expect(text).toContain(PRIVATE_NOTE);
+      expect(storeMock.readJobNotes).toHaveBeenCalledExactlyOnceWith(TENANT, NB, JOB_ID, "cv-machine-id", "u1", true);
+      expect(nbMock.recordTurn).toHaveBeenCalledWith(TENANT, NB, expect.objectContaining({
+        answerText: expect.stringContaining(PRIVATE_NOTE), model: null,
+      }));
+      expect(fetch).not.toHaveBeenCalled();
+      expect(cv101BookedMicros()).toBe(0);
+      expect(cv101NoCallViolations()).toBe(0);
+    } finally {
+      resetCv101TurnsForTests();
+      vi.unstubAllEnvs();
+    }
   });
 
   it.each(["CV-10", "CV-1010", "CV-202"])("does not disclose a note for %s", async (machine) => {
