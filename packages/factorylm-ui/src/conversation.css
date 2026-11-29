@@ -63,8 +63,8 @@
 .fl-turn[data-role="user"] .fl-turn__parts { justify-items: end; }
 /* Per-message action row: rendered on assistant turns only. Subtle styling — muted icons,
    no fill, appears without shouting. Touch targets >= 44px while staying visually small.
-   Calm: only show on hover for reading flow; fade in gently. */
-.fl-turn__actions { display: flex; gap: var(--fl-workspace-space-3); align-items: center; margin-block-start: var(--fl-workspace-space-2); opacity: 0; transition: opacity 200ms ease-in-out; }
+   Visible without hover, so keyboard focus is never on an invisible row. */
+.fl-turn__actions { display: flex; gap: var(--fl-workspace-space-3); align-items: center; margin-block-start: var(--fl-workspace-space-2); opacity: 1; transition: opacity 200ms ease-in-out; }
 .fl-turn:hover .fl-turn__actions { opacity: 1; }
 .fl-turn__action:focus-visible { opacity: 1; }
 /* A touch screen has no hover, so the reveal-on-hover treatment hid the action
