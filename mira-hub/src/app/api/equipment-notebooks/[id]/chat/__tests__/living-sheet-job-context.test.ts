@@ -26,6 +26,9 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { AnswerMarkdown } from "@/components/equipment/notebook-markdown";
 
 const TENANT = "11111111-1111-4111-8111-111111111111";
 const NB = "22222222-2222-4222-8222-222222222222";
@@ -383,6 +386,50 @@ describe("#5335 exact job-note recall", () => {
     expect(storeMock.readJobNotes).toHaveBeenCalledWith(TENANT, NB, JOB_ID, "cv-machine-id", "u1", true);
   });
 
+  it("keeps the job UUID distinct from a selected job's title", async () => {
+    storeMock.readJobNotes.mockResolvedValue({
+      status: "ok", title: OTHER_JOB, finished: false, earlier: 0,
+      notes: [{ text: PRIVATE_NOTE, author: null, mine: true }],
+    });
+    const { result } = await answer("Show my notes on the job " + OTHER_JOB, { livingSheetJobId: JOB_ID });
+    expect(result).not.toContain(PRIVATE_NOTE);
+    expect(result).toMatch(/match that request/i);
+    expect(storeMock.readJobNotes).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+    const byId = await answer("Show my notes on the job ID " + JOB_ID, { livingSheetJobId: JOB_ID });
+    expect(byId.result).toContain(PRIVATE_NOTE);
+    const byTitle = await answer('Show my notes on the job named "' + OTHER_JOB + '"', { livingSheetJobId: JOB_ID });
+    expect(byTitle.result).toContain(PRIVATE_NOTE);
+  });
+
+  it.each([
+    ["CV-101 PLC output check (synthetic)", "CV-101 PLC output check (synthetic)"],
+    ["Day job", "Day job"],
+    ["Checks & readings? (after shift)", '"Checks & readings? (after shift)"'],
+    ["A".repeat(180), '"' + "A".repeat(180) + '"'],
+  ])("recalls a selected job with the exact title %s without inference", async (title, writtenTitle) => {
+    storeMock.readJobNotes.mockResolvedValue({
+      status: "ok", title, finished: false, earlier: 0,
+      notes: [{ text: PRIVATE_NOTE, author: null, mine: true }],
+    });
+    const { result } = await answer("Show my notes on the job named " + writtenTitle + "?", { livingSheetJobId: JOB_ID });
+    expect(result).toContain(PRIVATE_NOTE);
+    expect(storeMock.readJobNotes).toHaveBeenCalledOnce();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("preserves literal entity spellings and line breaks through the chat renderer", async () => {
+    const note = "Controller output: &lt; 5 A.\nStatus message: &amp; remaining.";
+    storeMock.readJobNotes.mockResolvedValue({
+      status: "ok", title: "Relay check", finished: false, earlier: 0,
+      notes: [{ text: note, author: null, mine: true }],
+    });
+    const { result } = await answer(Q);
+    const html = renderToStaticMarkup(createElement(AnswerMarkdown, { content: result, citations: [] }));
+    expect(html).toMatch(/Note by you: Controller output: &amp;lt; 5 A\.<br\/?>(?:\s*)Status message: &amp;amp; remaining\./);
+    expect(nbMock.recordTurn).toHaveBeenCalledWith(TENANT, NB, expect.objectContaining({ answerText: result }));
+  });
+
   it("releases a failed job read so a retry with the same request ID can answer", async () => {
     const clientRequestId = "88888888-8888-4888-8888-888888888888";
     const requestBody = { message: Q, mode: "general", clientRequestId, livingSheetJobId: JOB_ID };
@@ -409,6 +456,8 @@ describe("#5335 exact job-note recall", () => {
   it.each([
     "What did I note on the open CV-101 job? What is a prox sensor?",
     "What did I note on the open CV-101 job and what is a prox sensor?",
+    'Show my notes on the job named "Day job". What is a prox sensor?',
+    'Show my notes on the job named "Day job" and what is a prox sensor?',
   ])("leaves a mixed question on the normal path", async (message) => {
     const { result } = await answer(message);
     expect(result).not.toContain(PRIVATE_NOTE);

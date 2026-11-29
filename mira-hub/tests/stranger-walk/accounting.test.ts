@@ -196,6 +196,7 @@ describe("CV-101 S12 job-note accounting", () => {
     ["no terminal marker", sse.replace("data: [DONE]", ""), [row]],
     ["missing content", sse.replace(/data: {"kind":"content"[^\n]+\n\n/, ""), [row]],
     ["error frame", sse.replace('data: {"kind":"status"', 'data: {"kind":"error","code":"interrupted"}\n\ndata: {"kind":"status"'), [row]],
+    ["terminal HTTP error frame", sse.replace('data: {"kind":"status"', 'data: {"kind":"http_error","status":503,"body":{}}\n\ndata: {"kind":"status"'), [row]],
     ["missing event delimiters", sse.replaceAll("\n\n", "\n"), [row]],
     ["a Jev attempt", sse, [{ ...row, evidence_packet: { ...row.evidence_packet, jev_decision: { skipped_reason: "timeout" } } }]],
     ["paid usage in the stream", sse.replace("data: [DONE]", 'data: {"kind":"usage","inputTokens":12}\n\ndata: [DONE]'), [row]],

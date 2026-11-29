@@ -1,3 +1,4 @@
+import { jobNoteLiteral } from "@/capabilities/living-sheet/job-note-readback";
 import { readNotebookStream } from "@/components/equipment/notebook-chat-utils";
 
 import { oneRow, type LedgerRow } from "./staging";
@@ -121,14 +122,18 @@ const collapse = (t: string) => t.replace(/\s+/g, " ").trim();
  */
 export const visible = (t: string) => collapse(t.replace(/\*\*/g, ""));
 
-/** S12 must show the full stored note and its author in the saved reply for the verified receipt. */
+/** S12 requires the same complete, attributed quote in the live response and saved row. */
 export function judgeSavedJobNote(
-  answer: { answerTexts: readonly string[]; saved: boolean; jobNoteReadback: boolean }, expectedNote: string,
+  answer: {
+    savedNoteBlocks: readonly string[]; content: string; servedStatus: string; sawStatus: boolean;
+    saved: boolean; jobNoteReadback: boolean;
+  }, expectedNote: string,
 ): boolean {
-  const expected = collapse(`Note by you: ${expectedNote}`);
-  return answer.saved && answer.jobNoteReadback && answer.answerTexts.some(
-    (text) => text.split(/\r?\n/).some((line) => collapse(line) === expected),
-  );
+  if (!answer.saved || !answer.jobNoteReadback || !answer.sawStatus || answer.servedStatus !== "answered") return false;
+  const liveQuote = "> Note by you: " + jobNoteLiteral(expectedNote);
+  const visibleQuote = collapse("Note by you: " + expectedNote);
+  return answer.content.split(/\r?\n\r?\n/).includes(liveQuote) &&
+    answer.savedNoteBlocks.some((block) => collapse(block) === visibleQuote);
 }
 
 /**

@@ -27,6 +27,9 @@ function frames(sse: string | null): Frame[] {
   return out;
 }
 
+// The progress wrapper can prepend headers and progress. Other frames contradict the readback shape.
+const JOB_NOTE_FRAME_KINDS = new Set(["headers", "progress", "trace", "sources", "content", "status"]);
+
 /** S12 needs a complete answered stream and a closed ledger attesting how it was produced. */
 export function jobNoteReadbackTrace(sse: string | null): string | null {
   const fs = closedAnswerFrames(sse, "answered");
@@ -36,7 +39,7 @@ export function jobNoteReadbackTrace(sse: string | null): string | null {
   const id = traces[0]?.traceId;
   if (traces.length !== 1 || typeof id !== "string" || !/^[0-9a-f]{32}$/.test(id) ||
       sources.length !== 1 || !Array.isArray(sources[0]?.citations) || sources[0].citations.length !== 0 ||
-      fs.some((frame) => frame.kind === "usage" || frame.kind === "safety" || frame.kind === "error") ||
+      fs.some((frame) => !JOB_NOTE_FRAME_KINDS.has(String(frame.kind))) ||
       !fs.some((frame) => frame.kind === "content" && typeof frame.content === "string" && frame.content.trim())) return null;
   return id;
 }

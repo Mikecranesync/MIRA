@@ -2765,6 +2765,7 @@ async function handleChatTurn(
     : null;
   if (noteQuestion && boundAsset.state === "resolved" && boundAsset.confirmedAt && !identityDisputed) {
     const selectJob = "Open the job you mean in the Job sheet and ask again.";
+    const noMatchingJob = "I couldn’t match that request to this machine’s job. " + selectJob;
     let noteAnswer: string;
     if (componentScope) {
       // These records have a machine id, but no authoritative component binding.
@@ -2780,11 +2781,13 @@ async function handleChatTurn(
           noteAnswer = jobIds.length === 0
             ? `There is no unfinished job for this machine. ${selectJob}`
             : `This machine has more than one unfinished job. ${selectJob}`;
+        } else if (noteQuestion.target?.kind === "jobId" && jobId.toLowerCase() !== noteQuestion.target.name) {
+          noteAnswer = noMatchingJob;
         } else {
           const job = await readJobNotes(ctx.tenantId, notebookId, jobId, boundAsset.entityId, ctx.userId, noteQuestion.mine);
           if (job.status !== "ok" || (noteQuestion.unfinishedOnly && job.finished) ||
               !jobNoteTargetMatches(noteQuestion.target, boundAsset, { id: jobId, title: job.title })) {
-            noteAnswer = `I couldn’t match that request to this machine’s job. ${selectJob}`;
+            noteAnswer = noMatchingJob;
           } else {
             const lines = [`Job: ${jobNoteLiteral(job.title)} (${job.finished ? "finished" : "in progress"}).`,
               "These are technician records.", ""];

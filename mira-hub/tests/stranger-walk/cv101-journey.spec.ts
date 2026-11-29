@@ -165,7 +165,7 @@ async function openProject(page: Page, name: string) {
   await page.getByRole("heading", { level: 1, name }).waitFor({ timeout: 30_000 });
 }
 
-type Ask = { text: string; status: string | null; stop: boolean; citations: { n: string; title: string; page: string | null }[]; served: ServedCitation[]; content: string; servedStatus: string; sawStatus: boolean; answerTexts: string[]; lifecycle: string | null; saved: boolean; jobNoteReadback: boolean; viewer: { fileId: string | null; page: string | null } | null; ledger: string; machineLabel: string; ms: number };
+type Ask = { text: string; status: string | null; stop: boolean; citations: { n: string; title: string; page: string | null }[]; served: ServedCitation[]; content: string; servedStatus: string; sawStatus: boolean; answerTexts: string[]; savedNoteBlocks: string[]; lifecycle: string | null; saved: boolean; jobNoteReadback: boolean; viewer: { fileId: string | null; page: string | null } | null; ledger: string; machineLabel: string; ms: number };
 
 /** Set once the run is priced: identity read + drift check before every paid dispatch (Codex r1 F1). */
 let paidRuntime: { base: string; start: RuntimeIdentity } | null = null;
@@ -175,6 +175,20 @@ async function admitPaid(meter: BudgetMeter, id: string): Promise<void> {
   if (!paidRuntime) throw new Error("refused before dispatch: run was never priced");
   const rt = paidRuntime;
   admitPaidTurn(meter, rt.start, await identity(rt.base).then(runtimeOf, () => null), id);
+}
+
+/** Measure the visible text and exclude transparent text or ancestors. */
+async function visibleAnswerText(parts: Locator): Promise<string[]> {
+  const measured = await parts.filter({ visible: true }).evaluateAll((elements) =>
+    elements.map((element) => {
+      const opacities: number[] = [];
+      for (let node: Element | null = element; node; node = node.parentElement) {
+        opacities.push(parseFloat(getComputedStyle(node).opacity));
+      }
+      return { text: (element as HTMLElement).innerText, opacities };
+    }),
+  ).catch(() => [] as RenderedPart[]);
+  return readableTexts(measured);
 }
 
 async function ask(page: Page, stepId: string, q: string, meter: BudgetMeter, tenantId: string, openCitation: boolean): Promise<Ask> {
@@ -245,25 +259,15 @@ async function ask(page: Page, stepId: string, q: string, meter: BudgetMeter, te
   }
   void cardsOf;
   const servedTurn = await servedTurnOf(sse ?? "");
-  // Every readable rendered answer text part, in order (banner and chips are not text parts). A part
-  // hidden by CSS (#5944) or fully transparent through any ancestor (#5946) is not what the
-  // technician reads.
-  const parts = await settled
-    .locator('[data-part-type="text"]')
-    .filter({ visible: true })
-    .evaluateAll((els) =>
-      els.map((el) => {
-        const opacities: number[] = [];
-        for (let n: Element | null = el; n; n = n.parentElement) opacities.push(parseFloat(getComputedStyle(n).opacity));
-        return { text: (el as HTMLElement).innerText, opacities };
-      }),
-    )
-    .catch(() => [] as RenderedPart[]);
-  const answerTexts = readableTexts(parts);
+  const textParts = settled.locator('[data-part-type="text"]');
+  const answerTexts = await visibleAnswerText(textParts);
+  // Preserve each note's quote boundary instead of looking for a plausible line in arbitrary text.
+  const savedNoteBlocks = stepId === "S12-recall" && saved
+    ? await visibleAnswerText(textParts.locator("blockquote")) : [];
   const lifecycle = await settled.getAttribute("data-lifecycle").catch(() => null);
   const jobNoteReadback = stepId === "S12-recall" && meter.unbounded === null &&
     lv?.verdict.ok === true && lv.verdict.kind === "served" && lv.verdict.jobNoteReadback === true;
-  return { text: whole, status, stop: rec.safety.kind === "stop", citations: rec.citations, served: servedTurn.citations, content: servedTurn.content, servedStatus: servedTurn.status, sawStatus: servedTurn.sawStatus, answerTexts, lifecycle, saved, jobNoteReadback, viewer, ledger: lv ? (lv.verdict.ok ? lv.verdict.kind : `FAIL ${lv.verdict.reason}`) : "not read", machineLabel, ms: Date.now() - t0 };
+  return { text: whole, status, stop: rec.safety.kind === "stop", citations: rec.citations, served: servedTurn.citations, content: servedTurn.content, servedStatus: servedTurn.status, sawStatus: servedTurn.sawStatus, answerTexts, savedNoteBlocks, lifecycle, saved, jobNoteReadback, viewer, ledger: lv ? (lv.verdict.ok ? lv.verdict.kind : `FAIL ${lv.verdict.reason}`) : "not read", machineLabel, ms: Date.now() - t0 };
 }
 
 async function newChat(page: Page) {
