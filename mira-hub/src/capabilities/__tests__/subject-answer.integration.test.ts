@@ -39,6 +39,7 @@ import { recordSubjectAnswer, latestSubjectAnswer, subjectKey, SUBJECT_ANSWER_KI
 import { GET } from "@/app/api/equipment-notebooks/[id]/route";
 import { POST } from "@/app/api/equipment-notebooks/[id]/turns/[turnId]/subject/route";
 import { updateNotebook } from "@/lib/equipment-notebooks";
+import { confirmedNumberEntries } from "@/capabilities/confirmed-numbers";
 import { confirmNotebookIdentity } from "@/capabilities/notebook-manual-acquisition";
 import { sessionOr401 } from "@/lib/session";
 
@@ -104,6 +105,21 @@ const wipe = async () => {
   await testPool.query(`DELETE FROM equipment_notebooks WHERE tenant_id IN ($1::uuid, $2::uuid)`, [TENANT, OTHER_TENANT]);
 };
 
+/** The bench notebook (Siemens TP700, number ticked on the identity card) and its two-maker question. */
+const seed = async () => {
+  await testPool.query(
+    `INSERT INTO equipment_notebooks (id, tenant_id, node_id, display_name, manufacturer, model, catalog_number,
+       identity_status, identity_source_type, confirmed_numbers)
+     VALUES ($1::uuid, $2::uuid, $3::uuid, 'subject bench', 'Siemens', 'TP700', '', 'user_confirmed', 'user', $4::jsonb)`,
+    [NB, TENANT, NODE, JSON.stringify([entry()])],
+  );
+  await testPool.query(
+    `INSERT INTO equipment_notebook_turns (id, notebook_id, tenant_id, thread_id, question, evidence, owner_user_id, client_request_state)
+     VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6::jsonb, $7, 'complete')`,
+    [TURN, NB, TENANT, THREAD, TWO_MAKERS, JSON.stringify([CITATION]), OWNER],
+  );
+};
+
 let client: pg.Client;
 
 d("recordSubjectAnswer + the notebook read (real Postgres, #6146)", () => {
@@ -119,17 +135,7 @@ d("recordSubjectAnswer + the notebook read (real Postgres, #6146)", () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     await wipe();
-    await testPool.query(
-      `INSERT INTO equipment_notebooks (id, tenant_id, node_id, display_name, manufacturer, model, catalog_number,
-         identity_status, identity_source_type, confirmed_numbers)
-       VALUES ($1::uuid, $2::uuid, $3::uuid, 'subject bench', 'Siemens', 'TP700', '', 'user_confirmed', 'user', $4::jsonb)`,
-      [NB, TENANT, NODE, JSON.stringify([entry()])],
-    );
-    await testPool.query(
-      `INSERT INTO equipment_notebook_turns (id, notebook_id, tenant_id, thread_id, question, evidence, owner_user_id, client_request_state)
-       VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6::jsonb, $7, 'complete')`,
-      [TURN, NB, TENANT, THREAD, TWO_MAKERS, JSON.stringify([CITATION]), OWNER],
-    );
+    await seed();
     vi.mocked(sessionOr401).mockResolvedValue({ userId: OWNER, tenantId: TENANT, email: "x@y", status: "trial", trialExpiresAt: null, role: "owner" } as never);
     currentManualSearchStatus.mockResolvedValue(READY);
   });
@@ -323,6 +329,8 @@ d("recordSubjectAnswer + the notebook read (real Postgres, #6146)", () => {
   it.each([
     ["the catalog number is set and cleared", async () => {
       expect(await updateNotebook(TENANT, NB, { catalogNumber: N })).toBe(true);
+      // #6193 R2 F4: read while the question's number is still the catalog number on record.
+      stillWithheld(await readNotebook({ canAskSubject: "1" }));
       expect(await updateNotebook(TENANT, NB, { catalogNumber: "" })).toBe(true);
     }],
     ["the identity is confirmed again", () => reopenAndConfirm()],
@@ -357,6 +365,92 @@ d("recordSubjectAnswer + the notebook read (real Postgres, #6146)", () => {
     expect(await revision()).toBe(1); // precondition: the edit landed inside the read
     expect(body.subjectQuestion?.subjectKey).not.toBe(MIXED);
     stillWithheld(body);
+  });
+
+  // #6193 R2 F4: the rule as a class, not one path. From "answered, with a follow-up that decides
+  // nothing", every one- and two-step sequence of real identity writes. After every step, for a
+  // client that can be asked: the status shows only on 'this machine' whose key is still the one it
+  // was given for, and nothing is asked (the answered question is not the newest). With no answer
+  // saved, that client gets an old client's result; an old client's result never depends on the
+  // answer.
+  const keyNow = async () => {
+    const r = (
+      await testPool.query<{ m: string | null; mo: string | null; c: string | null; rev: unknown; n: unknown }>(
+        `SELECT manufacturer AS m, model AS mo, catalog_number AS c, identity_revision AS rev, confirmed_numbers AS n
+           FROM equipment_notebooks WHERE id = $1::uuid`,
+        [NB],
+      )
+    ).rows[0]!;
+    return subjectKey({ manufacturer: r.m, model: r.mo, catalogNumber: r.c, identityRevision: Number(r.rev) }, confirmedNumberEntries(r.n));
+  };
+  const IDENTITY_WRITES: [string, () => Promise<unknown>][] = [
+    ["the catalog number set to the question's number", () => updateNotebook(TENANT, NB, { catalogNumber: N })],
+    ["another catalog number set", () => updateNotebook(TENANT, NB, { catalogNumber: "6AV2124-0GC01-0AX1" })],
+    ["the catalog number cleared", () => updateNotebook(TENANT, NB, { catalogNumber: "" })],
+    ["the maker changed", () => updateNotebook(TENANT, NB, { manufacturer: "Siemens AG" })],
+    ["the model changed", () => updateNotebook(TENANT, NB, { model: "TP900" })],
+    ["the identity confirmed again", () => reopenAndConfirm()],
+    ["the same values written again", async () => {
+      const r = (
+        await testPool.query<{ m: string; mo: string; c: string | null }>(
+          `SELECT manufacturer AS m, model AS mo, catalog_number AS c FROM equipment_notebooks WHERE id = $1::uuid`,
+          [NB],
+        )
+      ).rows[0]!;
+      return updateNotebook(TENANT, NB, { manufacturer: r.m, model: r.mo, catalogNumber: r.c ?? "" });
+    }],
+  ];
+  const SEQUENCES = [
+    ...IDENTITY_WRITES.map((a) => [a]),
+    ...IDENTITY_WRITES.flatMap((a) => IDENTITY_WRITES.map((b) => [a, b])),
+  ].map((seq) => [seq.map(([label]) => label).join(", then "), seq] as const);
+  it.each(SEQUENCES)("R2 F4 (#6193): after %s, a saved answer still decides", async (_label, seq) => {
+    const oldResults: string[][] = [];
+    for (const answer of ["this_machine", "something_else", null] as const) {
+      await wipe();
+      await seed();
+      if (answer) expect((await answerTurn(answer)).status).toBe(200);
+      await addFollowUp();
+      expect(await keyNow()).toBe(KEY); // precondition: the start state is the one the answer was given for
+      const old: string[] = [];
+      for (const [step, write] of [["the start", null] as const, ...seq]) {
+        if (write) await write();
+        const asking = await readNotebook({ canAskSubject: "1" });
+        const plain = await readNotebook({});
+        old.push(JSON.stringify([plain.manualSearch, plain.manualSearchScope ?? null, plain.subjectQuestion ?? null]));
+        const where = `${answer ?? "no answer"} after ${step}`;
+        if (answer) {
+          const current = (await keyNow()) === KEY;
+          expect(asking.manualSearch !== null, where).toBe(answer === "this_machine" && current);
+          expect(asking.subjectQuestion, where).toBeUndefined();
+        } else {
+          expect([asking.manualSearch, asking.manualSearchScope ?? null, asking.subjectQuestion ?? null], where).toEqual([
+            plain.manualSearch, plain.manualSearchScope ?? null, null,
+          ]);
+        }
+      }
+      oldResults.push(old);
+    }
+    expect(oldResults[0]).toEqual(oldResults[2]);
+    expect(oldResults[1]).toEqual(oldResults[2]);
+  }, 30000);
+
+  it("R2 F4 (#6193): with the catalog number set to the question's number, asked again, the answer saved through the route, then followed", async () => {
+    expect((await answerTurn("something_else")).status).toBe(200);
+    expect(await updateNotebook(TENANT, NB, { catalogNumber: N })).toBe(true);
+    expect(await revision()).toBe(1); // precondition: the edit counted
+    const catKey = subjectKey({ manufacturer: "Siemens", model: "TP700", catalogNumber: N, identityRevision: 1 }, [entry()]);
+    expect((await readNotebook({})).manualSearch).toEqual(READY); // precondition: the catalog number alone makes the thread own
+    const asked = await readNotebook({ canAskSubject: "1" });
+    expect(asked.manualSearch).toBeNull();
+    expect(asked.manualSearchScope).toBe("other_model");
+    expect(asked.subjectQuestion).toEqual({ turnId: TURN, manufacturer: "Siemens", model: "TP700", subjectKey: catKey });
+    expect((await answerTurn("this_machine", catKey)).status).toBe(200);
+    const shown = await readNotebook({ canAskSubject: "1" });
+    expect(shown.manualSearch).toEqual(READY);
+    expect(shown).not.toHaveProperty("subjectQuestion");
+    expect((await answerTurn("something_else", catKey)).status).toBe(200);
+    stillWithheld(await readNotebook({ canAskSubject: "1" }));
   });
 
   it("end to end: asked, answered through the route, then shown; an old client never changes", async () => {
