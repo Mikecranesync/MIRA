@@ -1,6 +1,8 @@
 ---
 name: plc-tag-mapper
 description: Use when mapping PLC tags to physical components and UNS paths. Triggers on edits to `plc/`, `mira-connect/`, `ignition/`, or when a customer onboarding includes a PLC tag CSV export.
+# Manual-only: persists proposed tag mappings. Never auto-invoke.
+disable-model-invocation: true
 ---
 
 # PLC Tag Mapper
@@ -27,7 +29,7 @@ Persisted as:
   "uns_path": "enterprise.stardust_racers...conveyor_b16",
   "evidence": [
     {"type": "ladder_comment",     "ref": "MainProgram.Conveyor_B16.rung12"},
-    {"type": "naming_convention",  "ref": "<Asset>_<Component>_<Action> per docs/specs/plc-naming.md"},
+    {"type": "naming_convention",  "ref": "<Asset>_<Component>_<Action> per the customer naming convention supplied with the export"},
     {"type": "technician_confirm", "user_id": "...", "session_id": "..."}
   ],
   "confidence": "verified|proposed|low",
@@ -46,8 +48,9 @@ Persisted as:
    - Admin-approved mapping
 2. **Verified vs proposed.** Mappings start as `proposed`. Promotion to `verified` requires admin/technician sign-off.
 3. **Confidence required** on every mapping.
-4. **Don't write to PLCs.** This skill is read-side only. PLC writes are explicitly out of scope.
+4. **Don't write to PLCs.** This skill is read-side only. Never open a fieldbus socket or run `plc/live_monitor.py` or `plc/live-plc-bridge/bridge.py` (write-capable, bench-only). Work from exported files only (`.claude/rules/fieldbus-readonly.md`).
 5. **UNS-tag every mapping.** `uns_path` mandatory.
+6. **Customer data stays out of the repo.** Customer tag exports are kept outside the repo. Mappings are per-tenant, never cross-tenant.
 
 ## Tag formats supported
 
@@ -67,7 +70,7 @@ Persisted as:
    - Check naming-convention spec if one exists for this customer
    - Search for the tag name in manual ingestion output (sometimes manuals reference tag tables)
    - Cross-reference with any technician confirmation history
-4. **Generate proposed mappings** — never verified-by-default. Persist via `propose_tag_component_mapping` (mira-plc-map-mcp) or directly into `kg_entities`+`kg_relationships` with status `proposed`.
+4. **Generate proposed mappings** — never verified-by-default. Persist as `tag_entities` rows (`mira-hub/db/migrations/025_tag_entities.sql`) with `approval_state='proposed'` plus an `ai_suggestions` row of type `tag_mapping` (migration 027). Never insert into `kg_relationships` directly. The `mira-plc-map-mcp` tools are spec-only.
 5. **For ambiguous tags**, generate a confirmation question for the technician: "Is `Conveyor_B16_Run` the run command for the Section B16 conveyor motor?"
 6. **Maintain a mapping audit log** — every status change tracked.
 
@@ -97,7 +100,6 @@ These patterns provide **evidence type `naming_convention`**, not verified meani
 
 - `plc/ccw/` — Micro820 Structured Text + tag config
 - `ignition/` — Ignition tag exports
-- `.claude/mcp/mira-plc-map-mcp-spec.md`
+- `.claude/mcp/mira-plc-map-mcp-spec.md` (spec only)
 - `.claude/skills/component-profile-builder/SKILL.md`
 - `.claude/skills/knowledge-graph-proposer/SKILL.md`
-- `docs/specs/sparkplug-uns-bridge-spec.md` — Sparkplug → UNS mapping

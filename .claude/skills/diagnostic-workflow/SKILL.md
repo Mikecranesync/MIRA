@@ -36,6 +36,9 @@ IDLE → ASSET_IDENTIFIED → Q1 → Q2 → Q3 → DIAGNOSIS → FIX_STEP → RE
 | RESOLVED          | Tech confirmed fix worked. Session closes.                       |
 | SAFETY_ALERT      | Entered by `fsm.advance_state()` from the model's output: a literal `next_state: "SAFETY_ALERT"`, a `SAFETY_KEYWORDS` phrase in the engine-processed reply, or the alias `ESCALATE` (not while in `ELECTRICAL_PRINT`). See "Safety" for the order. A classifier match on the technician's message only flags the reply. |
 | ELECTRICAL_PRINT  | Photo classified as schematic/ladder logic; print_worker active. |
+| DIAGNOSIS_REVISION | Tech disputes the diagnosis; the model may emit it.             |
+| QUERY_UNDERSTANDING | Clarifying an unclear question (aliases `CLARIFY_QUERY`, `CLARIFICATION_NEEDED`). |
+| AWAITING_UNS_CONFIRMATION | Engine-owned UNS location-confirmation gate; never a model output. |
 
 State is stored per `chat_id` in SQLite `conversation_state` table (WAL mode). `_load_state()` / `_save_state()` in `engine.py`.
 
@@ -120,19 +123,7 @@ The RAG worker owns it: `mira-bots/shared/workers/rag_worker.py` → `_active_sy
 
 Before testing a new state or transition, bump `version` in `active.yaml`. The `prompt_version` in the `trace_rag_query` trace is only a metadata check: `_load_prompt_meta()` reads the version separately from the prompt text, and if `system_prompt` is blank or missing the worker silently falls back to the built-in `GSD_SYSTEM_PROMPT` while the trace still shows your new version. To prove the edited text reached the model, put a unique marker in `system_prompt` and confirm it appears in the request your mock provider captured. When `MIRA_DIRECT_ANSWER_MODE` is on, the worker uses `DIRECT_ANSWER_SYSTEM_PROMPT` instead and ignores `active.yaml`.
 
-Prompt structure (key fields):
-```yaml
-version: "0.3"
-model: "claude-3-5-haiku-20241022"
-status: "active"
-system_prompt: |
-  You are MIRA...
-  RULES:
-  1. NEVER ANSWER DIRECTLY.
-  ...
-  9. RESPONSE FORMAT: Return JSON only:
-     {"next_state": "STATE", "reply": "...", "options": [...], "confidence": "HIGH|MEDIUM|LOW"}
-```
+Prompt structure: top-level fields are `version`, `codename`, `date`, `model`, `status`, `notes`, `known_failures` and `system_prompt: |`. Rule 9 inside `system_prompt` is the JSON response contract `{next_state, reply, options, confidence}`. Read the file for the current values; don't hand-copy them from here.
 
 **To update the prompt:**
 1. Edit `active.yaml` (keep the `system_prompt:` key)
@@ -144,20 +135,19 @@ system_prompt: |
 
 ## Testing the Diagnostic Pipeline
 
-### Regime 4 — Golden cases (offline, no LLM)
+### Regime 4 — Synthetic question tiers
 
 ```bash
-cd /path/to/MIRA
-pytest tests/ -k "regime4" -v
+pytest tests/regime4_synthetic -m regime4 -v
 ```
 
-Golden cases live in `tests/fixtures/golden/`. Each case has an input message, expected FSM state transition, and confidence expectation.
+This runs the synthetic-question tiers in `tests/regime4_synthetic/` (`tier_definitions.yaml`). It does not test FSM transitions. For FSM state and safety behaviour use `mira-bots/tests/test_engine_drive_pack_fastpath.py`, `mira-bots/tests/test_ctx_fresh_thread_pivot.py` and `tests/test_safety_coverage.py`.
 
 ### Live Telegram test
 
 ```bash
 # Send a message to the bot, check logs
-docker compose logs -f mira-bot-telegram
+docker compose -f mira-bots/docker-compose.yml logs -f telegram-bot
 ```
 
 ### Live engine runs cost money

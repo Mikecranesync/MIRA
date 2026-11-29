@@ -8,7 +8,9 @@ description: >
   seed take", "wrong manufacturer chunks", "recall looks thin". Diagnoses retrieval at
   the PRODUCTION layer (recall_knowledge) — NOT through a benchmark harness wrapper —
   and carries the verify-before-guessing discipline that turned a wrong "ranking fix"
-  into the real NULL-embedding fix (2026-06-17, PRs #2083/#2085).
+  into the real NULL-embedding fix (2026-06-17, PRs #2083/#2085). Its backfill writes
+  embeddings and its bench spends money, so run it only when a person asks.
+disable-model-invocation: true
 ---
 
 # Retrieval Diagnostics
@@ -46,7 +48,7 @@ the other. Identify which one the failing surface uses BEFORE you diagnose:
 
 For the Hub path, run the raw diagnostic as the BM25 SQL itself (AND-tsquery then
 OR-fallback) against staging via `node` + `mira-hub`'s `pg` — NOT `recall_knowledge`.
-The public `POST /api/quickstart/ask/` is unauthenticated and a fast prod-side check.
+Staging's public `POST /api/quickstart/ask/` is unauthenticated and a fast check. It calls inference, so do not probe production from a session without the person's yes.
 
 ## Failure mode: hybrid-corpus tenant visibility (the surface sees 0 OEM chunks)
 
@@ -81,10 +83,10 @@ The honest post-fix behavior is to refuse, not fabricate. Discriminators:
 
 ```sql
 -- which vendor actually documents this fault code?
-SELECT manufacturer, count(*) FROM knowledge_entries WHERE content ILIKE '%<code>%' GROUP BY 1 ORDER BY 2 DESC;
+SELECT manufacturer, count(*) FROM knowledge_entries WHERE content ILIKE '%<code>%' AND is_private = false GROUP BY 1 ORDER BY 2 DESC;
 -- is this model tagged to the vendor the asset/user claims?
 SELECT manufacturer, model_number, count(*) FROM knowledge_entries
-WHERE model_number ILIKE '%<model>%' OR content ILIKE '%<model>%' GROUP BY 1,2 ORDER BY 3 DESC;
+WHERE (model_number ILIKE '%<model>%' OR content ILIKE '%<model>%') AND is_private = false GROUP BY 1,2 ORDER BY 3 DESC;
 ```
 
 If the model/code is tagged to a *different* vendor than the asset, that's a data
@@ -140,7 +142,8 @@ Never spec a ranking/RRF fix for what is actually a content or embedding gap. Co
 ```sql
 -- answer exists?
 SELECT manufacturer, model_number, source_page, left(content,120)
-FROM knowledge_entries WHERE content ILIKE '%<answer phrase>%' LIMIT 10;
+FROM knowledge_entries WHERE content ILIKE '%<answer phrase>%' AND is_private = false LIMIT 10;
+-- never print rows with is_private = true: they are tenant uploads
 -- is it embedded? (NULL embedding ⇒ invisible to vector + product streams)
 SELECT source_type, count(*) total, count(*) FILTER (WHERE embedding IS NULL) no_emb
 FROM knowledge_entries GROUP BY source_type ORDER BY no_emb DESC;
@@ -156,7 +159,7 @@ drop → cross-vendor (`uns_resolver.canonical_vendor`, #2083).
 
 SQL seeds insert text-only rows (no `embedding` column) → `embedding = NULL` →
 invisible to the vector + product-name streams. Repair (full procedure:
-`docs/runbooks/retrieval-embedding-coverage.md`):
+`docs/runbooks/retrieval-embedding-coverage.md`). Never run the non-dry-run backfill against `prd`; a production repair goes through that runbook and a human, not this skill:
 
 ```bash
 # dry-run, then backfill (staging; ANALYZE built-in)
@@ -167,6 +170,9 @@ NEON_DATABASE_URL=<stg> python -m pytest tests/test_embedding_coverage_canary.py
 ```
 
 ### 4. `mira_bench` before/after — "prove the lift, net not gross"
+
+This spends: each question runs a grounded answer, a baseline answer and an LLM judge through the
+metered cascade. State a budget and get a yes first; `--only` narrows the run to chosen questions.
 
 ```bash
 doppler run -p factorylm -c stg -- python tests/mira_bench.py --output docs/evaluations/runs/<date>-<label>/

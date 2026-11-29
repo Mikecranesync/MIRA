@@ -1,6 +1,6 @@
 ---
 name: factorylm-ui-style
-description: Use when building or editing ANY FactoryLM/MIRA front end — the offline tools (mira-contextualizer, mira-plc-parser gui/), the shared FactoryLM UI shell, an Ignition Perspective view, or permitted maintenance of the frozen mira-hub / mira-web screens (new screens go in the shared shell). Enforces one shared visual system via design tokens (flat/modern, muted-normal + color-for-state). Trigger on any HTML/CSS/Tailwind/Perspective change, a new tool window, or a request to "match the style / keep it consistent". Co-activates with industrial-hmi-scada-design for operator screens.
+description: Use when building or editing ANY FactoryLM/MIRA front end — the offline tools (mira-contextualizer gui/), the shared FactoryLM UI shell, an Ignition Perspective view, or permitted maintenance of the frozen mira-hub / mira-web screens (new screens go in the shared shell). Enforces one shared visual system via design tokens (flat/modern, muted-normal + color-for-state). Trigger on any HTML/CSS/Tailwind/Perspective change, a new tool window, or a request to "match the style / keep it consistent". Co-activates with the user-level industrial-hmi-scada-design skill (not in this repo) for operator screens.
 ---
 
 # FactoryLM UI Style
@@ -16,7 +16,7 @@ through the adapter roots `mira-web/src/factorylm-ui/**` / `mira-hub/src/factory
 trees are frozen (`.claude/rules/factorylm-unified-ui-cutover.md`): change them only for an audited
 `legacy-ui-exception` (security fix, rollback correctness, parity, or the cutover mount). The
 runbook's mira-hub / mira-web theme notes apply to that permitted maintenance only, never to new
-screens. Offline tools (mira-contextualizer, mira-plc-parser `gui/`) and Ignition views are not frozen.
+screens. Offline tools (mira-contextualizer `gui/`) and Ignition views are not frozen.
 
 **Read first:** `docs/design/factorylm-style.md` (runbook) · `docs/design/factorylm-tokens.css`
 (canonical tokens) · `.claude/rules/ui-style.md` (the law).
@@ -30,9 +30,9 @@ screens. Offline tools (mira-contextualizer, mira-plc-parser `gui/`) and Ignitio
    a token to the canonical file (and the runbook), then sync copies — don't paste a hex.
 3. **Flat, not Win95.** 1px `--fl-line` borders, `--fl-radius`, `--fl-shadow`. No bevels/gradients.
 4. **Muted normal; color = state only.** ok=green, warn=amber, fault=red, off=gray; accent=indigo for
-   actions/selection only. (Operator screens: also apply `industrial-hmi-scada-design`.)
+   actions/selection only. (Operator screens: also apply the user-level `industrial-hmi-scada-design` skill, which is not in this repo.)
 5. **Bundle it.** Plain-HTML tool's PyInstaller spec `datas` MUST include `factorylm-tokens.css`.
-6. **Re-skin legacy CSS by remapping its variables to `--fl-*`** (see mira-plc-parser Tag Mapper),
+6. **Re-skin legacy CSS by remapping its variables to `--fl-*`** (see `mira-contextualizer/mira_contextualizer/gui/factorylm-tokens.css`),
    not by rewriting every rule.
 
 ## Component cheatsheet

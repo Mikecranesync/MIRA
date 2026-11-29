@@ -1,0 +1,199 @@
+"""Lint the repo's agent skills so Claude Code and Codex both load them safely.
+
+Claude Code loads ``.claude/skills/<name>/SKILL.md``; Codex loads
+``.agents/skills/<name>/SKILL.md``, which here is a symlink to the same folder.
+A loose ``.claude/skills/*.md`` file loads in neither tool, a header that is
+not strict YAML is skipped by Codex, and a skill that merges, deploys, spends
+money or writes data must never be picked by a model on its own.
+
+Usage: ``python tools/skills_lint.py [repo_root]``. Exits 1 with one line per
+problem, 0 when clean. Stdlib + PyYAML only.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import sys
+from pathlib import Path
+
+import yaml
+
+# Folders under .claude/skills that are skill *collections*, not skills.
+COLLECTIONS = frozenset({"marketing"})
+
+# Skills that act: merge, push, deploy, post, email, spend money, write data,
+# touch customer data, talk to a plant. A model must never pick these on its
+# own, so each needs `disable-model-invocation: true`, and, when Codex can see
+# it, `agents/openai.yaml` with `allow_implicit_invocation: false`.
+OPERATIONAL = frozenset(
+    {
+        "autonomous-run",
+        "bot-grounding-tests",
+        "conversation-forensic",
+        "defect-workflow",
+        "design-ship-routine",
+        "fieldbus-discovery",
+        "finish-capability",
+        "ignition-webdev",
+        "kb-benchmark",
+        "knowledge-graph-proposer",
+        "managing-the-knowledge-graph",
+        "manual-ingestion-extractor",
+        "merge-pr",
+        "mobile-device-acceptance",
+        "photo-ingest-watcher",
+        "plc-ccw-deploy",
+        "plc-tag-mapper",
+        "pr-review",
+        "print-eval-email-loop",
+        "product-orchestrator",
+        "promo-director",
+        "qa",
+        "qr-onboarding",
+        "retrieval-diagnostics",
+        "ship-pr",
+        "smart-commit",
+        "stripe",
+        "telegram-bot-tuning",
+        "web-review",
+        "work-order-history-miner",
+    }
+)
+
+# Operational skills Codex must not see at all: they act on main, on a plant
+# network, or run unattended. Every other skill must be linked for Codex.
+CLAUDE_ONLY = frozenset(
+    {
+        "autonomous-run",
+        "fieldbus-discovery",
+        "merge-pr",
+        "plc-ccw-deploy",
+        "product-orchestrator",
+        "ship-pr",
+    }
+)
+
+# Folders left as on main because another open PR owns them.
+UNCHECKED = frozenset({"ship"})
+
+NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+TAG_RE = re.compile(r"<[A-Za-z/][^>]*>")
+MAX_DESCRIPTION = 1024
+
+
+def _frontmatter(text: str) -> dict | None:
+    if not text.startswith("---"):
+        return None
+    parts = text.split("---", 2)
+    if len(parts) < 3:
+        return None
+    try:
+        data = yaml.safe_load(parts[1])
+    except yaml.YAMLError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _implicit_allowed(skill_dir: Path) -> bool:
+    cfg = skill_dir / "agents" / "openai.yaml"
+    if not cfg.is_file():
+        return True
+    try:
+        data = yaml.safe_load(cfg.read_text(encoding="utf-8")) or {}
+    except yaml.YAMLError:
+        return True
+    policy = data.get("policy") if isinstance(data, dict) else None
+    return not (isinstance(policy, dict) and policy.get("allow_implicit_invocation") is False)
+
+
+def lint(root: Path) -> list[str]:
+    problems: list[str] = []
+    claude = root / ".claude" / "skills"
+    agents = root / ".agents" / "skills"
+
+    for path in sorted(claude.glob("*.md")):
+        problems.append(f"{path.relative_to(root)}: loose skill file; move it to <name>/SKILL.md")
+
+    skills: dict[str, dict] = {}
+    for d in sorted(p for p in claude.iterdir() if p.is_dir()):
+        if d.name in COLLECTIONS:
+            continue
+        rel = d.relative_to(root)
+        if not NAME_RE.match(d.name):
+            problems.append(f"{rel}: folder name must be lowercase-hyphen")
+        skill_md = d / "SKILL.md"
+        if not skill_md.is_file():
+            problems.append(f"{rel}: missing SKILL.md")
+            continue
+        if d.name in UNCHECKED:
+            continue
+        fm = _frontmatter(skill_md.read_text(encoding="utf-8"))
+        if fm is None:
+            problems.append(f"{rel}/SKILL.md: frontmatter is missing or not strict YAML")
+            continue
+        skills[d.name] = fm
+        if fm.get("name") != d.name:
+            problems.append(f"{rel}/SKILL.md: name {fm.get('name')!r} must equal the folder name")
+        desc = fm.get("description")
+        if not isinstance(desc, str) or not desc.strip():
+            problems.append(f"{rel}/SKILL.md: description is missing")
+        else:
+            if len(desc) > MAX_DESCRIPTION:
+                problems.append(
+                    f"{rel}/SKILL.md: description is {len(desc)} chars (max {MAX_DESCRIPTION})"
+                )
+            if TAG_RE.search(desc):
+                problems.append(f"{rel}/SKILL.md: description contains an XML-like tag")
+
+    linked: set[str] = set()
+    if agents.is_dir():
+        for entry in sorted(agents.iterdir()):
+            if entry.name in COLLECTIONS:
+                continue
+            rel = entry.relative_to(root)
+            if not entry.is_symlink():
+                problems.append(f"{rel}: must be a symlink to ../../.claude/skills/{entry.name}")
+                continue
+            target = os.readlink(entry)
+            if target != f"../../.claude/skills/{entry.name}":
+                problems.append(
+                    f"{rel}: points to {target!r}, expected ../../.claude/skills/{entry.name}"
+                )
+            if not (entry / "SKILL.md").is_file():
+                problems.append(f"{rel}: broken link")
+            linked.add(entry.name)
+
+    for name in sorted(OPERATIONAL):
+        fm = skills.get(name)
+        if fm is None:
+            continue
+        rel = f".claude/skills/{name}/SKILL.md"
+        if fm.get("disable-model-invocation") is not True:
+            problems.append(f"{rel}: operational skill needs `disable-model-invocation: true`")
+        if name in linked and _implicit_allowed(claude / name):
+            problems.append(
+                f".claude/skills/{name}/agents/openai.yaml: Codex-visible operational skill needs "
+                "policy.allow_implicit_invocation: false"
+            )
+    for name in sorted(CLAUDE_ONLY & linked):
+        problems.append(f".agents/skills/{name}: Claude-only skill must not be linked for Codex")
+    for name in sorted(set(skills) - CLAUDE_ONLY - linked):
+        problems.append(f".agents/skills/{name}: missing; link it to ../../.claude/skills/{name}")
+    return problems
+
+
+def main(argv: list[str]) -> int:
+    root = Path(argv[1]) if len(argv) > 1 else Path(__file__).resolve().parent.parent
+    problems = lint(root)
+    for p in problems:
+        print(p)
+    if problems:
+        print(f"skills_lint: {len(problems)} problem(s)")
+        return 1
+    print("skills_lint: clean")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

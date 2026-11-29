@@ -7,6 +7,8 @@ description: >-
   adding any os.getenv("*_ENABLED"). Enforces that merged is not done:
   connected, tested by a named CI job, enabled somewhere real, proven with
   evidence — or explicitly blocked/deferred/retired in the registry.
+# Manual-only: it reads Doppler flag state and edits the capability registry. Run only when a person asks; never auto-invoke.
+disable-model-invocation: true
 ---
 
 # Finish a capability
@@ -25,6 +27,7 @@ Three failures, all the same shape, all found in one audit:
 - **Configured on, enforced off.** `MIRA_ENFORCE_APPROVED_RETRIEVAL` was `'true'`
   in Doppler prd and forwarded by **no** compose file, so the container read its
   `"false"` default. A security control that everyone believed was on (#3328).
+  (History: `docker-compose.saas.yml` now forwards it.)
 - **Enabled but unproven.** The run-diff engine is enabled in production and its
   three test suites run in no CI job. Nobody has looked at a single diff.
 - **Documented as absent while running.** Issue #2341 still says the run engine
@@ -44,8 +47,11 @@ one, that is the finding — say so rather than filling it in.
    several suites here exist and run nowhere (#3089). Is that job in `ci-gate`'s
    `needs`? If not, it cannot fail a merge and is not a guard.
 4. **Environment and flag state** — what is the flag, and what is it set to in
-   dev/staging/prod? Read Doppler (`doppler secrets --project factorylm --config
-   <env>`); the repository alone will mislead you, because a compose
+   dev/staging/prod? Read Doppler by name only: `doppler secrets --only-names --project factorylm
+   --config <env>` confirms the flag exists, and for a boolean flag only,
+   `doppler secrets get <FLAG> --plain --project factorylm --config <env>`. Never
+   run bare `doppler secrets` (it prints every secret value), and never read a
+   non-flag value from prd. The repository alone will mislead you, because a compose
    `${VAR:-0}` fallback looks identical to a real default.
 5. **Evidence or blocker** — what artifact proves it works? "Enabled" is not
    "proven". No artifact ⇒ record a blocker, do not claim done.
@@ -70,7 +76,7 @@ otherwise, so a flag cannot stay anonymous.
 
 ## Honest states
 
-`implemented_unconnected` · `connected_ci_missing` · `deployed_disabled` ·
+`implemented_unconnected` · `connected_ci_missing` · `canary_enabled` · `deployed_disabled` ·
 `staging_enabled` · `production_enabled` · `blocked` · `deferred` · `retired`
 
 Do not record `production_enabled` without a Doppler observation, and do not

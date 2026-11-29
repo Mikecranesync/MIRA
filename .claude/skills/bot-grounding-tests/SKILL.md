@@ -1,6 +1,7 @@
 ---
 name: bot-grounding-tests
-description: Use when editing mira-bots/shared/neon_recall.py, mira-bots/shared/workers/rag_worker.py, mira-bots/shared/engine.py recall path, mira-bots/benchmarks/deepeval_suite.py, mira-bots/shared/inference/router.py, tests/golden_*.csv, or any code that affects whether bot replies cite KB chunks vs. fall back to generic industrial knowledge. Surfaces the GS11 regression test suite installed 2026-05-18 after the Ollama-embed-sidecar-down demo failure. Mandatory pre-push check for retrieval-layer edits.
+description: Use when editing mira-bots/shared/neon_recall.py, mira-bots/shared/workers/rag_worker.py, mira-bots/shared/engine.py recall path, mira-bots/benchmarks/deepeval_suite.py, mira-bots/shared/inference/router.py, tests/golden_*.csv, or any code that affects whether bot replies cite KB chunks vs. fall back to generic industrial knowledge. Surfaces the GS11 regression test suite installed 2026-05-18 after the Ollama-embed-sidecar-down demo failure. Mandatory pre-push check for retrieval-layer edits. The LLM-judged layer spends money, so run it only when a person asks.
+disable-model-invocation: true
 ---
 
 # Bot grounding test surface
@@ -20,7 +21,6 @@ Each layer's narrow unit test passed. The composite — embed sidecar down → B
 The full failure pattern is documented in:
 
 - `wiki/references/bot-grounding-tests.md` — reference doc
-- `.claude/projects/-Users-charlienode-MIRA/memory/project_recall_embedding_gate.md` — memory record
 
 ## When to invoke this skill
 
@@ -41,18 +41,21 @@ You MUST run `/mira-test-bot-grounding` (or the equivalent pytest invocation bel
 # All four layers — use this by default
 /mira-test-bot-grounding
 
-# Or run the offline subset directly (no GROQ_API_KEY needed):
-PATH="/opt/homebrew/bin:$PATH" python3 -m pytest \
-  mira-bots/tests/test_recall_no_embedding_fallthrough.py \
-  mira-bots/tests/test_engine_no_embedding_gs11.py \
-  tests/test_quality_gate_stream_aware.py -v
+# Or run the offline subset directly. Two invocations, because tests/ and
+# mira-bots/tests/ each have a conftest.py and pytest refuses to mix them:
+python3 -m pytest mira-bots/tests/test_recall_no_embedding_fallthrough.py \
+  mira-bots/tests/test_engine_no_embedding_gs11.py -v
+python3 -m pytest tests/test_quality_gate_stream_aware.py -v
 
-# LLM-judged benchmark (needs Doppler):
-GROQ_API_KEY=$(doppler secrets get GROQ_API_KEY -p factorylm -c prd --plain) \
-  python3 mira-bots/benchmarks/deepeval_suite.py \
-    --mode offline --output /tmp/deepeval_results
-jq '.cases[]|select(.case_id=="de-in-06-gs11-modbus")' /tmp/deepeval_results/results_*.json
+# LLM-judged benchmark. It calls a paid LLM judge, hard-capped by
+# DEEPEVAL_JUDGE_BUDGET_USD (default $2). State the budget and get a yes first.
+OUT="$(mktemp -d)"
+doppler run -p factorylm -c stg -- env DEEPEVAL_JUDGE_BUDGET_USD=<approved> \
+  python3 mira-bots/benchmarks/deepeval_suite.py --mode offline --output "$OUT"
+jq '.case_results[]|select(.case_id=="de-in-06-gs11-modbus")' "$OUT"/deepeval_offline_*.json
 ```
+
+Never run `doppler secrets get`, and never load `prd` secrets for this skill.
 
 ## How to interpret failures
 
@@ -93,7 +96,7 @@ Add CSV row to `tests/golden_gs11_conveyor.csv` only if you also want to drive i
 - **Don't** delete the BM25 stream "to simplify retrieval". It's the lexical safety net for embed-sidecar-down. Removal = Florida-demo-grade regression.
 - **Don't** apply cosine thresholds to merged chunks without inspecting `retrieval_streams`. ts_rank_cd / hardcoded ILIKE / structured-fault scores are not cosine-comparable.
 - **Don't** bypass the quality gate by injecting chunks straight into `_build_prompt_with_chunks` from outside `recall_knowledge`. The gate is the cross-vendor protection.
-- **Don't** promote `golden_gs11_conveyor.csv` to a hard CI gate before fixing `evals/query_stub.py:108` (uses removed Anthropic) and the hardcoded `nomic-embed-text:latest` (not on VPS).
+- **Don't** promote `golden_gs11_conveyor.csv` to a hard CI gate before fixing `evals/query_stub.py` (its `_query_live` path uses removed Anthropic) and the hardcoded `nomic-embed-text:latest` (not on VPS).
 - **Don't** silence failures by lowering the deepeval pass-rate gate (currently 85%). If pass rate drops, fix the failure or update the golden, don't reduce the threshold.
 
 ## Cross-references
@@ -101,6 +104,5 @@ Add CSV row to `tests/golden_gs11_conveyor.csv` only if you also want to drive i
 - Slash command — `.claude/commands/mira-test-bot-grounding.md`
 - Reference doc — `wiki/references/bot-grounding-tests.md`
 - Hot cache — `wiki/hot.md` 2026-05-19 entry
-- Memory — `feedback_lock_in_chronic_ops_bugs.md`, `project_recall_embedding_gate.md`
-- Complementary skill — `.claude/skills/kb-benchmark.md` (broader 100-MCQ exam — domain coverage, not grounding gate)
+- Complementary skill — `.claude/skills/kb-benchmark/SKILL.md` (broader 100-MCQ exam — domain coverage, not grounding gate)
 - Related command — `/mira-run-hallucination-audit` (static grep for risk patterns — complementary, not a substitute)

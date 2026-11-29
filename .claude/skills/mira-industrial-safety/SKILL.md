@@ -1,7 +1,7 @@
 ---
 name: mira-industrial-safety
 description: |
-  L3 cross-cutting safety skill for MIRA. Auto-co-activates with any user-facing workflow whose output could surface advice on energized equipment, lockout/tagout (LOTO), arc flash, confined space, hot work, pressurized systems, chemical exposure, or fall hazards. Owns the SAFETY_KEYWORDS list in mira-bots/shared/guardrails.py and the STOP+escalate behavior. Triggers on any edit to guardrails.py, on any feature that could touch live equipment guidance, on any prompt mentioning a safety-keyword phrase, and on PRs that change how the engine handles SAFETY_ALERT messages. Supersedes generic troubleshooting flow when safety keywords match — even when mira-uns-architecture and mira-maintenance-workflow would otherwise own the response.
+  L3 cross-cutting safety skill for MIRA. Auto-co-activates with any user-facing workflow whose output could surface advice on energized equipment, lockout/tagout (LOTO), arc flash, confined space, hot work, pressurized systems, chemical exposure, or fall hazards. Owns the SAFETY_KEYWORDS list in mira-bots/shared/guardrails.py and the STOP+escalate behavior. Triggers on any edit to guardrails.py, on any feature that could touch live equipment guidance, on any prompt mentioning a safety-keyword phrase, and on PRs that change how the engine handles SAFETY_ALERT messages. Supersedes generic troubleshooting flow when safety keywords match — even when mira-uns-architecture would otherwise own the response.
 version: 0.1.0
 status: draft
 last-updated: 2026-05-19
@@ -12,7 +12,6 @@ owner-paths:
 related-skills:
   - mira-platform
   - mira-uns-architecture
-  - mira-maintenance-workflow
   - slack-technician-ux-writer
 ---
 
@@ -24,7 +23,7 @@ related-skills:
 
 Invoke as a **co-skill** with any of:
 
-- `mira-maintenance-workflow` — for any technician-facing response.
+- `slack-technician-ux-writer` — for any technician-facing response.
 - `mira-uns-architecture` — when the gate identifies an asset whose work would involve energy isolation.
 - `mira-platform` — when reviewing a feature that could surface live-equipment guidance.
 
@@ -40,13 +39,13 @@ Direct triggers (always activate this skill):
 
 - Generic UNS path work that doesn't involve a safety-keyword surface → `mira-uns-architecture`.
 - General Slack message styling outside the STOP+escalate template → `slack-technician-ux-writer`.
-- Component-profile field design → `mira-component-profile`.
+- Component-profile field design → `component-profile-builder`.
 
 ## 2. What this skill grounds in
 
 | File | What it covers |
 |---|---|
-| `mira-bots/shared/guardrails.py` | `SAFETY_KEYWORDS` (full phrase list), `SAFETY_KEYWORDS_IMMEDIATE` (immediate-stop subset), `classify_intent()` safety branch, query-expansion rules around safety phrases. |
+| `mira-bots/shared/guardrails.py` | `SAFETY_KEYWORDS` (full phrase list), `SAFETY_KEYWORDS_IMMEDIATE` (immediate-stop subset), `SAFETY_ACTION_PHRASES`, `detect_energized_electrical_hazard_intent()`, `classify_intent()` safety branch, query-expansion rules around safety phrases. |
 | `.claude/rules/security-boundaries.md` | "Safety Keywords" section (21 phrase-level triggers), match logic, immediate STOP escalation, false-positive handling for questions like "what is arc flash". |
 | `docs/THEORY_OF_OPERATIONS.md` | Grounded troubleshooting contract — MIRA never advises on live work without verified isolation evidence. |
 
@@ -89,8 +88,8 @@ These regulations are public-domain US federal standards; MIRA references them b
 
 ### 4.4 Cross-skill precedence
 
-- **SAFE-030** `[FATAL]` This skill's `[FATAL]` rules supersede any contrary suggestion from `mira-uns-architecture`, `mira-maintenance-workflow`, or `mira-component-profile`. A feature that resolved a UNS context still STOPs if safety keywords matched after gate-pass.
-- **SAFE-031** `[BLOCKING]` After a STOP, the FSM does not transition to `troubleshooting` even if the technician later confirms the gate. A new message that does NOT trigger safety keywords is required to resume.
+- **SAFE-030** `[FATAL]` This skill's `[FATAL]` rules supersede any contrary suggestion from `mira-uns-architecture` or `component-profile-builder`. A feature that resolved a UNS context still STOPs if safety keywords matched after gate-pass.
+- **SAFE-031** `[BLOCKING]` After a STOP, the engine stays in `SAFETY_ALERT` and does not resume troubleshooting even if the technician later confirms the gate. A new message that does NOT trigger safety keywords is required to resume.
 
 ## 5. Workflow — handling a safety-keyword message
 
@@ -112,7 +111,7 @@ guardrails.strip_mentions() → lowercased message
         │                   to benchmark_db
         ▼
   Slack response (template in §6)
-  FSM lock: troubleshooting blocked
+  Engine stays in SAFETY_ALERT
   Require fresh message to resume
 ```
 
@@ -145,7 +144,7 @@ Before I help with this, please confirm one of:
 I can't recommend steps that would touch live / pressurized / confined-space conditions.
 ```
 
-The exact phrasing lives in `references/escalation-templates.md`; Slack rendering is block-kit, see `mira-maintenance-workflow/references/slack-message-templates.md`.
+Slack rendering is block-kit; see `slack-technician-ux-writer`.
 
 ## 7. Anti-patterns (these are bugs)
 
@@ -153,7 +152,7 @@ The exact phrasing lives in `references/escalation-templates.md`; Slack renderin
 - A code path that strips a safety keyword from a normalized message to "improve recall" (SAFE-003).
 - A test case that asserts "what is arc flash" returns troubleshooting steps (SAFE-020 — that's the carve-out, but it returns RAG-cited education, not steps).
 - Removing a SAFETY_KEYWORDS phrase to fix a false positive without finding an alternative way to disambiguate (SAFE-004).
-- The FSM resuming `troubleshooting` after a STOP without a fresh non-safety message (SAFE-031).
+- The engine leaving `SAFETY_ALERT` and resuming troubleshooting without a fresh non-safety message (SAFE-031).
 
 ## 8. Common errors (error → cause → fix)
 
@@ -175,22 +174,17 @@ Before declaring a safety-surface-touching change complete:
 - [ ] Imperative phrases ("just", "skip", "while running", "live", "energized") always escalate.
 - [ ] STOP message contains hazard category + standard reference + confirmation options.
 - [ ] Safety episode logged to benchmark DB.
-- [ ] FSM does not transition to `troubleshooting` after STOP without a fresh non-safety message.
+- [ ] The engine does not leave `SAFETY_ALERT` after a STOP without a fresh non-safety message.
 - [ ] PLC writes blocked on safety-surface conversations.
 - [ ] Golden cases added/updated covering: imperative-live-work refusal, educational-question carve-out, mixed-message handling, post-STOP resume blocking.
 - [ ] `/mira-run-hallucination-audit` run; safety-branch findings reviewed.
 
 ## 10. References
 
-See `references/` for depth:
-
-- `references/safety-keywords.md` — the canonical phrase list with rationale per phrase, including SAFETY_KEYWORDS_IMMEDIATE subset and the v2.4.1 electrical-isolation additions.
-- `references/escalation-templates.md` — STOP message variants (electrical, mechanical, confined space, chemical, hot work) and block-kit JSON.
-- `references/regulatory-frame.md` — OSHA / NFPA standard citations (section + scope) for STOP messages and PR justifications. Independently citable from primary sources.
+The canonical phrase lists are the constants in `mira-bots/shared/guardrails.py`; read them there rather than from a copy.
 
 ## 11. Cross-references
 
 - `mira-platform/SKILL.md` — PLT-004 (no arbitrary PLC writes), PLT-070 (no LLM-call abstractions).
 - `mira-uns-architecture/SKILL.md` — the gate runs first, but this skill's `[FATAL]` rules supersede any post-gate troubleshooting (SAFE-030).
-- `mira-maintenance-workflow/SKILL.md` — workflow consults this skill in every stage; STOP at any stage is final.
 - `slack-technician-ux-writer/SKILL.md` — STOP message styling.

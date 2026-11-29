@@ -1658,3 +1658,62 @@ def test_registry_tags_checker_catches_violations():
     commented = "mod-a: # note\n  path: a/\n"
     entries, tag_lines, _ = scan_registry_tags(commented)
     assert entries == 1 and tag_lines == 0, "trailing-comment key evaded the entry count"
+
+
+# ---------------------------------------------------------------------------
+# Contract: agent skills load in Claude Code and Codex, and operational skills
+# are never model-invoked (tools/skills_lint.py).
+# ---------------------------------------------------------------------------
+
+
+def _load_skills_lint():
+    spec = importlib.util.spec_from_file_location("skills_lint", _ROOT / "tools" / "skills_lint.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_repo_skills_are_lint_clean():
+    problems = _load_skills_lint().lint(_ROOT)
+    assert problems == [], "\n".join(problems)
+
+
+def _write_skill(base, name, header, body="Body.\n"):
+    d = base / ".claude" / "skills" / name
+    d.mkdir(parents=True)
+    (d / "SKILL.md").write_text(f"---\n{header}---\n{body}", encoding="utf-8")
+    return d
+
+
+def test_skills_lint_catches_each_defect(tmp_path):
+    lint = _load_skills_lint()
+    good = "name: {n}\ndescription: Does a thing. Use when the thing is needed.\n"
+    _write_skill(tmp_path, "ok-skill", good.format(n="ok-skill"))
+    agents = tmp_path / ".agents" / "skills"
+    agents.mkdir(parents=True)
+    (agents / "ok-skill").symlink_to("../../.claude/skills/ok-skill")
+    assert lint.lint(tmp_path) == []
+
+    (tmp_path / ".claude" / "skills" / "loose.md").write_text("# loose\n", encoding="utf-8")
+    _write_skill(
+        tmp_path, "bad-yaml", "name: bad-yaml\ndescription: Has: an unquoted colon: here\n"
+    )
+    _write_skill(tmp_path, "wrong-name", good.format(n="other"))
+    _write_skill(tmp_path, "merge-pr", good.format(n="merge-pr"))
+    _write_skill(tmp_path, "unlinked", good.format(n="unlinked"))
+    (agents / "missing").symlink_to("../../.claude/skills/missing")
+    (agents / "merge-pr").symlink_to("../../.claude/skills/merge-pr")
+    (agents / "plain").mkdir()
+
+    out = "\n".join(lint.lint(tmp_path))
+    for needle in (
+        "loose.md: loose skill file",
+        "bad-yaml/SKILL.md: frontmatter",
+        "wrong-name/SKILL.md: name 'other'",
+        "merge-pr/SKILL.md: operational skill needs",
+        ".agents/skills/merge-pr: Claude-only",
+        ".agents/skills/missing: broken link",
+        ".agents/skills/plain: must be a symlink",
+        ".agents/skills/unlinked: missing; link it",
+    ):
+        assert needle in out, (needle, out)

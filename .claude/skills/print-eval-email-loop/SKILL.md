@@ -24,7 +24,7 @@ The value of a repeatable loop is that the *bar* lives in one place. Do not embe
 ## The loop (one case at a time)
 
 1. **Pick the case.** A `test_id` from `tools/internet_print_test/sources.json`, or a new `--source-url` / `--local-file`. For the corpus queue + what's already run, see the durable spec §6.
-2. **Verify the page BEFORE spending an interpret.** A paid interpret is ~90–250 s and real money — don't burn it on a cover/TOC page. Preview with `--dry-run` (the default: validates + plans, no download/submit/email), and eyeball that the selected `--page` is the actual schematic. Several corpus `page` values needed correcting this way; page choice is load-bearing (a Siemens case moved 110→127 to hit the real wiring).
+2. **Verify the page BEFORE spending an interpret.** A paid interpret is ~90–250 s and real money — don't burn it on a cover/TOC page. Preview with `--dry-run --test-id <id>` (validates + plans, no download/submit/email), and eyeball that the selected `--page` is the actual schematic. Always pass `--dry-run` explicitly for a preview: dry-run is the default only when NO selector flag is given, and any of `--test-id`, `--source-url`, `--local-file`, `--count`, `--category`, `--regrade` or `--send-email` makes it run, with a paid interpret. Several corpus `page` values needed correcting this way; page choice is load-bearing (a Siemens case moved 110→127 to hit the real wiring).
 3. **Run through the REAL production path** (see command below). PDFs are **not** interpreted in prod — the runner renders the selected page to PNG (PyMuPDF) and submits via the **photo** path, exactly what a technician gets by photographing a print. `--telegram-production-path` pre-flights the real bot import and **exits 2** if it can't load, so you can never accidentally grade a mock.
 4. **Grade.** The runner produces the deterministic grade (import safety) and, unless `--no-judge`, the qualitative LLM judge. The deterministic verdict is authoritative — a qualitative judge may explain a failure but never clears it.
 5. **Email exactly one report** (`--send-email`). One case = one email. An ungraded result is **HELD**, never sent — a report must always carry a score/tier/verdict.
@@ -33,21 +33,21 @@ The value of a repeatable loop is that the *bar* lives in one place. Do not embe
 ## Canonical command
 
 ```
-doppler run -p factorylm -c stg -- py -3 tools/internet_print_test/runner.py \
+doppler run -p factorylm -c stg -- python3 tools/internet_print_test/runner.py \
   --telegram-production-path --test-id <id> --send-email --recipient <approved-address>
 ```
 
-Always pass `--recipient` with the exact address the person approved. Without it the runner falls back to `MORNING_REPORT_EMAIL`. If no address was approved, or the approved address differs from the one in the command, stop before sending.
+Always pass `--recipient` with the exact address the person approved. Without it the runner falls back to `MORNING_REPORT_EMAIL`, and with that unset to an address hard-coded in `mailer.py`; never rely on either. If no address was approved, or the approved address differs from the one in the command, stop before sending.
 
 A regrade is zero-spend only for one explicit case whose folder already holds its saved response: `--regrade --no-judge --test-id <one id>`, without `--send-email`. Check that `internet_print_tests/<id>/telegram_response.json` exists first. The runner does not enforce this: without a case selector, or with the response missing, it fetches and interprets afresh, which spends. A fresh interpretation or a cloud-judged regrade needs the person's spending approval first.
 
 Interprets take minutes — **run it in the background** and confirm via `run.log`, don't block on it.
 
-**Flags:** `--dry-run` (default — no download/submit/email) · `--test-id <id[,id]>` · `--category <c>` · `--count <n>` · `--source-url <url>` · `--local-file <path>` · `--page <i>` (default 0) · `--dpi <n>` (default 200) · `--caption <text>` · `--regrade` (re-judge saved artifacts; a case with no saved `telegram_response.json` is interpreted afresh, which spends, so check it exists first and stop if it does not; the judge itself is a paid cloud call unless `--no-judge` is also passed) · `--resume` (skip cases already having `telegram_response.json`) · `--send-email` · `--recipient <addr>` (default from `MORNING_REPORT_EMAIL`) · `--no-judge` (offline) · `--telegram-production-path` (require the real handler).
+**Flags:** `--dry-run` (default only when no selector flag is given — no download/submit/email) · `--test-id <id[,id]>` · `--category <c>` · `--count <n>` · `--source-url <url>` · `--local-file <path>` · `--page <i>` (default 0) · `--dpi <n>` (default 200) · `--caption <text>` · `--regrade` (re-judge saved artifacts; a case with no saved `telegram_response.json` is interpreted afresh, which spends, so check it exists first and stop if it does not; the judge itself is a paid cloud call unless `--no-judge` is also passed) · `--resume` (skip cases already having `telegram_response.json`) · `--send-email` · `--recipient <addr>` (default from `MORNING_REPORT_EMAIL`) · `--no-judge` (offline) · `--telegram-production-path` (require the real handler) · `--allow-degraded-ocr` (do not use for grading; without it the runner exits 2 when the Tesseract OCR floor is missing).
 
 ## Caption gate — use a passing phrase verbatim
 
-The production caption gate (`mira-bots/shared/print_translator.py`) is a **substring** match against fixed phrases, so a single inserted word breaks it — "Explain this **safety** circuit" is REJECTED. Use one of these verbatim (each contains a listed phrase):
+The production caption gate is `print_translator.is_print_question()` (signal-based, `mira-bots/shared/print_translator.py`). The runner default `--caption 'Explain this print.'` passes. If a caption is declined, use one of these verified phrases verbatim:
 
 - `Explain this print.`
 - `Explain this circuit.`
@@ -57,7 +57,7 @@ The production caption gate (`mira-bots/shared/print_translator.py`) is a **subs
 
 ## Safety & secrets (already enforced — respect, don't reimplement)
 
-`safety.py` fails **closed**: robots.txt (disallow → drop, e.g. Yaskawa V1000), a content-sniffed MIME allowlist `{pdf,jpeg,png,webp,tiff}`, a 60 MB cap, 30 s timeout, 3 s/host politeness, and archive/executable magic rejection. Only public, robots-permitted manufacturer documents. Secrets come from **Doppler `factorylm/stg`** (`ANTHROPIC_API_KEY`, `RESEND_API_KEY`, `MORNING_REPORT_EMAIL`, `RESEND_FROM`, `PRINT_VISION_PROVIDER=anthropic`) — never printed, never committed; every reported response is secret-redacted.
+`safety.py` fails **closed**: robots.txt (disallow → drop, e.g. Yaskawa V1000), a content-sniffed MIME allowlist `{pdf,jpeg,png,webp,tiff}`, a 60 MB cap, 30 s timeout, 3 s/host politeness, and archive/executable magic rejection. Only public, robots-permitted manufacturer documents. Secrets come from **Doppler `factorylm/stg`** (`OPENAI_API_KEY` for the default interpreter, since `PRINT_VISION_PROVIDER` defaults to `openai` with `anthropic` or `together` optional; plus `RESEND_API_KEY`, `RESEND_FROM`, `MORNING_REPORT_EMAIL`) — never printed, never committed; every reported response is secret-redacted.
 
 ## Artifacts (immutable per run) — `internet_print_tests/<id>/`
 
@@ -73,7 +73,7 @@ The case ran against the real production path, `run.log` shows the `email send: 
 - ❌ Send more than one email per case, or retry a failed send into duplicates.
 - ❌ Email an ungraded result (it must be HELD).
 - ❌ Add scoring thresholds, label grammar, truth data, or manufacturer rules to this skill — that's the grader/`rubric.json`.
-- ❌ Reword a caption so a word lands between gate phrases (it will be rejected).
+- ❌ Use an unverified caption without checking it passes the gate (start from the list above).
 - ❌ Swap a source just because it scored badly — replace only for access/robots/corruption/wrong-page reasons, and record why.
 
 ## Status

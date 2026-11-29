@@ -102,12 +102,14 @@ git ls-remote --heads origin '<your branch patterns>'
 Every worktree you created is removed, every branch you created is merged or
 explicitly parked with a reason. Use `git worktree remove <path>` — on Windows a
 plain `rm -rf` fails on locked files and leaves a corrupt registration behind.
+Never remove a worktree that is dirty or whose branch is flagged `UNPUSHED:` or
+`NO-REMOTE`. Report it instead.
 
 ## What the handoff must state
 
 Split the report in two, because they need different actions:
 
-**Mine** — merge SHAs, resulting `/VERSION`, what was verified and how, what
+**Mine** — merge SHAs, resulting `v<X.Y.Z>` tag (`git tag --list 'v*' --sort=-v:refname | head -1`), what was verified and how, what
 was deliberately not done and why, worktrees/branches cleaned up.
 
 **Not mine / pre-existing** — counts and paths only. Dirty checkouts, stashes,
@@ -151,4 +153,4 @@ means a job will fetch it later, not that it has been fetched.
 - `.claude/rules/subagent-worktree-isolation.md` — why parallel work gets its own worktree
 - `.claude/rules/dangerous-commands-safety.md` — print the resolved path before anything destructive
 - `docs/environments.md` — what may never be mutated from a session
-- `.planning/STATE.md` — the durable checkpoint a long task writes as it goes
+- `.planning/STATE.md` — the durable checkpoint a long task writes as it goes (gitignored; it exists only in a checkout that created it)

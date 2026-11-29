@@ -19,9 +19,10 @@ disable-model-invocation: true
    - `chore:` build system, deps, tooling
    - `BREAKING:` breaking change (use with another type)
 3. First check `git diff --cached`: if anything is already staged that you did not stage, stop and ask. Stage only your
-   own changes, named explicitly: `git add <path> <path>`, or `git add -p <path>` when a file also holds someone else's
-   edits. Never `git add -A` or `git add .` (`.claude/rules/session-discipline.md` §3). Read the full `git diff --cached`
+   own changes, named explicitly: `git add <path> <path>`. When a file also holds someone else's edits, stage your
+   hunks non-interactively (`git diff <path>` to a patch file in the scratchpad, cut it down to your hunks, then
+   `git apply --cached <patch>`); otherwise stop and ask. Never `git add -A` or `git add .` (`.claude/rules/session-discipline.md` §3). Read the full `git diff --cached`
    before committing; if you cannot tell your hunks from other work, stop and ask.
 4. Run `git commit -m "<message>"` and stop. **Do not push.** Publishing goes through a feature branch and a PR
    (`ship-pr` skill), never straight to main.
-5. Update `.planning/STATE.md` — mark completed task, set next task
+5. If `.planning/STATE.md` exists in this checkout, update it — mark completed task, set next task

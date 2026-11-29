@@ -2,6 +2,8 @@
 name: pr-review
 description: >-
   Independent read-only PR review pinned to an exact SHA, with a claim table and a read-back-verified posted verdict. Use when asked to independently review a PR at an exact commit (args: PR number, SHA, optional claims). Read-only: never edits, pushes or merges.
+# Manual-only: it posts a PR comment. Run only when a person asks; never auto-invoke.
+disable-model-invocation: true
 ---
 Args: $PR_NUMBER $SHA [claims]
 
@@ -16,7 +18,7 @@ Args: $PR_NUMBER $SHA [claims]
    - overall PASS / FAIL / PARTIAL, tagged STATIC-ONLY if step 5 was impossible
    - `Limitations:`, listing what was not checked and why
 7. Immediately before posting, read head and base together in ONE call: `gh pr view $PR_NUMBER --json headRefOid,baseRefOid`. Don't reuse earlier values. If `headRefOid` is not $SHA, `baseRefOid` is not `BASE`, or the call fails, report SUPERSEDED (or BLOCKED) and stop without posting. Name both SHAs in `verdict.md`.
-8. Post via `gh pr comment $PR_NUMBER --body-file verdict.md`.
-9. READ BACK: `gh api repos/Mikecranesync/MIRA/issues/$PR_NUMBER/comments --jq '.[-3:][] | {id, html_url, head: .body[0:80]}'`. Quote the URL of your comment in the final message. If it is not there, say POST UNCONFIRMED; retry at most once. Never report "posted" from the fact that the command ran.
+8. Post only if the invoking request asked for a posted verdict; otherwise print `verdict.md` and stop. To post: `gh pr comment $PR_NUMBER --body-file verdict.md`.
+9. READ BACK: `gh pr view $PR_NUMBER --json comments --jq '.comments[-3:][] | {url, head: (.body[0:80])}'` (a bare `gh api .../comments` returns only the first 30 comments, so on a busy PR your verdict would be missing). Quote the URL of your comment in the final message. If it is not there, say POST UNCONFIRMED; retry at most once. Never report "posted" from the fact that the command ran.
 
 Never modify source files, push, merge, or label.
