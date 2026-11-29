@@ -33,6 +33,7 @@ import {
 const corpus = corpusJson as Corpus;
 const STOP_SSE = fx.safetyStop.sse;
 const SERVED_SSE = fx.served.sse;
+const SERVED_TRACE = JSON.parse(SERVED_SSE.split("\n").find((line) => line.includes('"kind":"trace"'))!.slice(6)).traceId as string;
 const ABSTAIN_SSE = fx.abstain.sse;
 const ABSTAIN_TRACE = "5b7c0f2a9d3e4c1b8a6f7e5d4c3b2a19";
 const TRACE = "a08ed5d8e240893725d684ce7a0d3f7b";
@@ -191,6 +192,22 @@ describe("served turns reconcile against the same ledger, Jev included", () => {
   });
   it("a Jev call above the booked input bound stops later paid turns", () => {
     expect(servedVerdict([servedRow({}, { jev_input_tokens: JEV_INPUT_BOUND + 1 })], TRACE, "OpenAI")).toMatchObject({ ok: false, reason: expect.stringMatching(/bound/) });
+  });
+  it("uses the documented Jev per-request context for CV-101 without widening the standard walk", async () => {
+    const tenant = "00000000-0000-4000-8000-000000000001";
+    const limit = 65_536;
+    const sse = SERVED_SSE.replaceAll(SERVED_TRACE, TRACE);
+    const rowAtLimit = servedRow({}, { jev_input_tokens: limit }, { skipped_reason: null, input_tokens: limit });
+    expect((await ledgerVerdictFor(tenant, sse, async () => [rowAtLimit])).verdict).toMatchObject({ ok: false });
+    expect((await ledgerVerdictFor(tenant, sse, async () => [rowAtLimit], PROVIDER_PRICES, limit)).verdict)
+      .toMatchObject({ ok: true, jevInputTokens: limit * 2 });
+    for (const row of [
+      servedRow({}, { jev_input_tokens: limit + 1 }),
+      servedRow({}, {}, { skipped_reason: null, input_tokens: limit + 1 }),
+    ]) {
+      expect((await ledgerVerdictFor(tenant, sse, async () => [row], PROVIDER_PRICES, limit)).verdict)
+        .toMatchObject({ ok: false, reason: expect.stringMatching(/above the booked bound 65536/) });
+    }
   });
   it("a ledger provider that disagrees with the stream, a missing row, or a foreign trace is not reconciled", () => {
     expect(servedVerdict([servedRow()], TRACE, "OpenRouter")).toMatchObject({ ok: false, reason: expect.stringMatching(/provider/) });
@@ -698,7 +715,6 @@ describe("CV-101 paid admission and strict no-call credit", () => {
   const runtime = { gitSha: "build", builtAt: "time", deploymentGeneration: "gen", fingerprintHash: "fp" };
   const tenant = "11111111-2222-3333-4444-555555555555";
   const ids = ["S5", "S5b", "S6", "S7", "S8", "S12", "S9", "S17"];
-  const originalTrace = JSON.parse(SERVED_SSE.split("\n").find((line) => line.includes('"kind":"trace"'))!.slice(6)).traceId as string;
 
   it.each([
     { lane: "single-pass control", credits: 0, sent: 6, perTurn: worstCaseTurnUsd() },
@@ -724,7 +740,7 @@ describe("CV-101 paid admission and strict no-call credit", () => {
       const served = servedRow({}, {});
       const [sse, row] = id === "S5b" && credits >= 1 ? [STOP_SSE, stopRow()]
         : id === "S6" && credits >= 2 ? [ABSTAIN_SSE, abstainRow()]
-        : [SERVED_SSE.replaceAll(originalTrace, stableTrace), { ...served, evidence_packet: { ...served.evidence_packet, trace_id: stableTrace } }];
+        : [SERVED_SSE.replaceAll(SERVED_TRACE, stableTrace), { ...served, evidence_packet: { ...served.evidence_packet, trace_id: stableTrace } }];
       const ledger = await ledgerVerdictFor(tenant, sse, async () => [row]);
       reconcilePaidTurn(meter, id, sse, ledger);
     }

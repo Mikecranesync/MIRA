@@ -150,7 +150,7 @@ describe("CV-101 journey budget", () => {
     expect(assertOpenRouterCeiling).not.toHaveBeenCalled();
     const preflight = JSON.parse(readFileSync(path.join(out, "spend-preflight.json"), "utf8"));
     expect(preflight).toMatchObject({
-      runBudgetUsd: 0.5, requiredPaidQuestions: 8, minimumBudgetUsd: 1.131037, fits: false,
+      runBudgetUsd: 0.5, requiredPaidQuestions: 8, minimumBudgetUsd: 1.047077, fits: false,
     });
   });
 

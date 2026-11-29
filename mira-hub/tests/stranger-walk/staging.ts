@@ -66,19 +66,16 @@ export const PROVIDER_PRICES: Record<string, { input: number; output: number }> 
 };
 export const TURN_BOUND = { inputTokens: 8_000, answerOutputTokens: 1_400, judgeOutputTokens: 200 };
 
-/**
- * Jev (TypeSafe AI, `jev-1.13.0`, #5044): the Hub's two metered calls per turn — the sufficiency
- * shadow (`judgeEvidenceSufficiencyShadow`) and the decision fabric (`evaluateTurnDecision`). Billed on
- * INPUT tokens only. The repo declares no price; the measured rate on record is ~$0.042/Mtok
- * ($0.000911 / 21,683 tokens in docs/proofs/2026-09-23-jev-evaluation-for-capture.md; $0.0079 /
- * 187,838 in 2026-10-12-jev-shadow-adjudication.md), so it is booked at a declared CEILING of
- * $0.50/Mtok (~12x measured) — an owner-accepted assumption, not a vendor-published price.
- * Input bound: both request builders truncate every field; their worst-case body is pinned below the
- * bound by accounting.test.ts (characters bound tokens). Booked on every turn, run or skipped.
- */
+/** The Standard Stranger Walk retains its existing Jev accounting policy. */
 export const JEV_CALLS_PER_TURN = 2;
 export const JEV_INPUT_BOUND = 16_000;
 export const JEV_CEILING_PER_MTOK_IN = 0.5;
+
+/** TypeSafe lists jev-1.13.0 at $0.042/M input tokens and 64k per request
+ *  (https://docs.typesafe.ai/models). Use 65,536 as a conservative reading of 64k.
+ *  Both Hub callers use the pinned model through direct HTTP without long-context
+ *  headers. Unknown usage still keeps the reservation held. */
+export const CV101_JEV_BOOK = { inputTokens: 65_536, inputUsdPerMtok: 0.042 } as const;
 
 /** OpenRouter's public per-host price list for one model (no key needed). The catalog is every host,
  *  not only the zero-retention ones the Hub routes to, so its maximum bounds whatever the Hub lands on. */
@@ -164,13 +161,17 @@ export function pricesFromEnv(env: Record<string, string | undefined> = process.
 
 /** $ upper bound of one turn: the answer and the judge, each attempted on every provider, plus
  *  both Jev calls at the declared ceiling. */
-export function worstCaseTurnUsd(prices = PROVIDER_PRICES, b = TURN_BOUND): number {
+export function worstCaseTurnUsd(
+  prices = PROVIDER_PRICES,
+  b = TURN_BOUND,
+  jev = { inputTokens: JEV_INPUT_BOUND, inputUsdPerMtok: JEV_CEILING_PER_MTOK_IN },
+): number {
   let usd = 0;
   for (const p of Object.values(prices)) {
     usd += (b.inputTokens * p.input + b.answerOutputTokens * p.output) / 1e6; // answer attempt
     usd += (b.inputTokens * p.input + b.judgeOutputTokens * p.output) / 1e6; // judge attempt
   }
-  return usd + (JEV_CALLS_PER_TURN * JEV_INPUT_BOUND * JEV_CEILING_PER_MTOK_IN) / 1e6; // Jev, input-only
+  return usd + (JEV_CALLS_PER_TURN * jev.inputTokens * jev.inputUsdPerMtok) / 1e6; // Jev, input-only
 }
 
 /**
@@ -184,7 +185,7 @@ export function cv101WorstCaseTurnUsd(prices = PROVIDER_PRICES): number {
   )); // The system prompt adds two escaped newlines before the instruction.
   const extraInput = 2 * TURN_BOUND.inputTokens + redraftOverhead;
   const extraOutput = TURN_BOUND.answerOutputTokens + TURN_BOUND.judgeOutputTokens;
-  let usd = worstCaseTurnUsd(prices);
+  let usd = worstCaseTurnUsd(prices, TURN_BOUND, CV101_JEV_BOOK);
   for (const price of Object.values(prices)) {
     usd += (extraInput * price.input + extraOutput * price.output) / 1e6;
   }
@@ -359,11 +360,11 @@ function jevDecisionNoCallProblem(value: unknown): string | null {
 
 /** Input tokens of one Jev call recorded on the packet: 0 when it was skipped, a reason when it ran
  *  with unknown usage or above the booked bound. */
-function jevTokens(label: string, ran: boolean, tokens: unknown): number | string {
+function jevTokens(label: string, ran: boolean, tokens: unknown, inputBound: number): number | string {
   if (!ran) return 0;
   const t = count(typeof tokens === "string" && tokens.trim() !== "" ? Number(tokens) : tokens);
   if (t === null) return `Jev ${label} call ran with unknown usage`;
-  if (t > JEV_INPUT_BOUND) return `Jev ${label} input ${t} above the booked bound ${JEV_INPUT_BOUND}`;
+  if (t > inputBound) return `Jev ${label} input ${t} above the booked bound ${inputBound}`;
   return t;
 }
 
@@ -371,7 +372,11 @@ function jevTokens(label: string, ran: boolean, tokens: unknown): number | strin
  *  has known, in-bound usage. Answer cost = the ledger's OWN token counts at the booked rate (cached
  *  input billed in full, so ≥ true cost): staging rows carry `cost_usd_estimate` NULL (read 2026-10-31).
  *  Unknown tokens are an unknown cost, never zero. */
-export function servedVerdict(rows: LedgerRow[], traceId: string, streamedProvider: string | null, prices: Record<string, { input: number; output: number }> = PROVIDER_PRICES): LedgerVerdict {
+export function servedVerdict(
+  rows: LedgerRow[], traceId: string, streamedProvider: string | null,
+  prices: Record<string, { input: number; output: number }> = PROVIDER_PRICES,
+  jevInputBound = JEV_INPUT_BOUND,
+): LedgerVerdict {
   const one = oneRow(rows, traceId);
   if ("reason" in one) return fail(one.reason);
   const { row, packet } = one;
@@ -382,7 +387,7 @@ export function servedVerdict(rows: LedgerRow[], traceId: string, streamedProvid
     const problem = jevSufficiencyNoCallProblem(gate);
     if (problem) return fail(problem);
   }
-  const shadow = jevTokens("sufficiency", gate.jev_skipped_reason == null, gate.jev_input_tokens);
+  const shadow = jevTokens("sufficiency", gate.jev_skipped_reason == null, gate.jev_input_tokens, jevInputBound);
   if (typeof shadow === "string") return fail(shadow);
 
   const dec = obj(packet.jev_decision);
@@ -390,7 +395,7 @@ export function servedVerdict(rows: LedgerRow[], traceId: string, streamedProvid
     const problem = jevDecisionNoCallProblem(packet.jev_decision);
     if (problem) return fail(problem);
   }
-  const decision = jevTokens("decision", dec !== null && dec.skipped_reason == null, dec?.input_tokens);
+  const decision = jevTokens("decision", dec !== null && dec.skipped_reason == null, dec?.input_tokens, jevInputBound);
   if (typeof decision === "string") return fail(decision);
   const num = (v: unknown) => count(typeof v === "string" && v.trim() !== "" ? Number(v) : v);
   const tin = num(row.input_tokens), tout = num(row.output_tokens), rate = row.provider ? prices[row.provider] : undefined;
@@ -583,6 +588,7 @@ export async function ledgerVerdictFor(
   tenantId: string, sse: string | null,
   read: (tenantId: string, traceId: string) => Promise<LedgerRow[]> = (t, tr) => ledgerRowsFor(t, tr),
   prices: Record<string, { input: number; output: number }> = PROVIDER_PRICES,
+  jevInputBound = JEV_INPUT_BOUND,
 ): Promise<LedgerReceipt> {
   const stop = safetyStopTrace(sse);
   const abstain = abstainTrace(sse);
@@ -595,7 +601,7 @@ export async function ledgerVerdictFor(
   }
   const noteReadback = rows.some((row) => obj(obj(row.evidence_packet)?.answer_gate)?.reason === JOB_NOTE_TRACE_REASON);
   const verdict = noteReadback ? await jobNoteReadbackVerdict(rows, key, sse) :
-    stop ? zeroCallVerdict(rows, key) : abstain ? abstainVerdict(rows, key) : servedVerdict(rows, key, provider, prices);
+    stop ? zeroCallVerdict(rows, key) : abstain ? abstainVerdict(rows, key) : servedVerdict(rows, key, provider, prices, jevInputBound);
   return { traceId: key, rows, verdict };
 }
 

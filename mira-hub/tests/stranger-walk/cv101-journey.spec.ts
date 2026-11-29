@@ -23,7 +23,7 @@ import { extractTurn, UI } from "../fidelity/surfaces";
 import { cardsOf, viewerTargetOf } from "./extract";
 import { githubToken } from "./required-fixes";
 import { reserveWalkSpend, settleWalkSpend } from "./spend-ledger";
-import { assertOpenRouterCeiling, BudgetMeter, budgetUsdFromEnv, identity, ledgerVerdictFor, pricesFromEnv, releaseOwnPilotHold, runtimeDrift, runtimeOf, stagingBase, teardownTenant, cv101WorstCaseTurnUsd, type RuntimeIdentity } from "./staging";
+import { assertOpenRouterCeiling, BudgetMeter, budgetUsdFromEnv, CV101_JEV_BOOK, identity, ledgerVerdictFor, pricesFromEnv, releaseOwnPilotHold, runtimeDrift, runtimeOf, stagingBase, teardownTenant, cv101WorstCaseTurnUsd, type RuntimeIdentity } from "./staging";
 import { NOTEBOOK_ATTEMPT_HEADER } from "@/lib/notebook-chat-types";
 import { decodeChatBody } from "./stream-decode";
 import { admitPaidTurn, chatDispatchGuard, reconcilePaidTurn, recoverSetupTenant, requireDeployedPricing, settlementOf, withReadOnlyChatReload } from "./journey-guard";
@@ -254,7 +254,7 @@ async function ask(page: Page, stepId: PaidStepId, q: string, meter: BudgetMeter
     if (!line.startsWith("data: ")) continue;
     try { const f = JSON.parse(line.slice(6)); if (f?.kind === "status") status = String(f.status); } catch { /* [DONE] */ }
   }
-  const lv = PAID && sse ? await ledgerVerdictFor(tenantId, sse, undefined, paidPrices) : null;
+  const lv = PAID && sse ? await ledgerVerdictFor(tenantId, sse, undefined, paidPrices, CV101_JEV_BOOK.inputTokens) : null;
   // Keep the ledger row itself: teardown deletes it, and a failing verdict needs its evidence.
   // Accounting first, artifacts after: the turn stays unreconciled (no more paid turns, no settle)
   // until its usage is verified (Codex r4 F15).
@@ -454,6 +454,7 @@ test("cv101 journey", async () => {
     const fits = minimumBudgetUsd <= runBudgetUsd;
     writeFileSync(path.join(OUT, "spend-preflight.json"), JSON.stringify({
       pricingHash, runBudgetUsd, requiredPaidQuestions, paidStepIds: PAID_STEP_IDS, bookedPerTurnUsd: meter.perTurn, minimumBudgetUsd, fits,
+      jevBooking: CV101_JEV_BOOK,
     }, null, 1));
     if (!fits) {
       throw new Error(`CV-101 needs at least $${minimumBudgetUsd.toFixed(6)} to book all ${requiredPaidQuestions} paid questions at the current bound. $${runBudgetUsd.toFixed(6)} is available — refusing to spend`);
