@@ -106,7 +106,8 @@ import { authorizeGuidedDeadEnd, guidedProcedureEnabled } from "@/capabilities/g
 import { isUuid } from "@/capabilities/fix-records";
 import { livingSheetEnabled } from "@/capabilities/living-sheet/flag";
 import { withSheetReceipt, type SheetReceiptContext } from "@/capabilities/living-sheet/receipt";
-import { loadJob } from "@/capabilities/living-sheet/store";
+import { listOpenJobIdsForMachine, loadJob, readJobNotes } from "@/capabilities/living-sheet/store";
+import { JOB_NOTE_HEADER, JOB_NOTE_TRACE_REASON, jobNoteLiteral, jobNoteTargetMatches, parseJobNoteQuestion, withoutJobNoteAnswers } from "@/capabilities/living-sheet/job-note-readback";
 import type { SheetView } from "@/capabilities/living-sheet/reduce";
 import {
   abandonNotebookTurnRequest,
@@ -2012,6 +2013,9 @@ async function handleChatTurn(
     }
   }
 
+  // Readbacks are visible in notebook history, but none of their text is model context.
+  turnHistory = withoutJobNoteAnswers(turnHistory);
+
   // PRD §27: no sources selected is an explicit, honest state — not a silent
   // fall-through to the global corpus.
   const validated = await releaseClaimOnFailure(() =>
@@ -2759,6 +2763,97 @@ async function handleChatTurn(
       },
       { status: 422, headers: safetyFlagHeaders(safetyTrigger) },
     );
+  }
+
+  // Notes are a response-only read of the authorized job sheet. The normal safety
+  // and identity checks above take precedence, and no retrieval or inference starts here.
+  const noteQuestion = livingSheetEnabled() && !componentHold && !safetyTrigger &&
+    !electricalHazardDirective && !energizedWorkAsk && !staleSourceSafetyStop &&
+    flagBannerBase === null && !visualEntry && !machineRequest
+    ? parseJobNoteQuestion(message)
+    : null;
+  if (noteQuestion && boundAsset.state === "resolved" && boundAsset.confirmedAt && !identityDisputed) {
+    const selectJob = "Open the job you mean in the Job sheet and ask again.";
+    const noMatchingJob = "I couldn’t match that request to this machine’s job. " + selectJob;
+    let noteAnswer: string;
+    if (componentScope) {
+      // These records have a machine id, but no authoritative component binding.
+      noteAnswer = "Open the Job sheet from the whole-machine view to read its saved notes.";
+    } else if (noteQuestion.target?.kind === "machine" && !jobNoteTargetMatches(noteQuestion.target, boundAsset)) {
+      noteAnswer = `That machine does not match this notebook’s confirmed machine. ${selectJob}`;
+    } else {
+      try {
+        const jobIds = livingSheetJobId ? [livingSheetJobId] :
+          await listOpenJobIdsForMachine(ctx.tenantId, notebookId, boundAsset.entityId);
+        const jobId = jobIds.length === 1 ? jobIds[0] : undefined;
+        if (!jobId) {
+          noteAnswer = jobIds.length === 0
+            ? `There is no unfinished job for this machine. ${selectJob}`
+            : `This machine has more than one unfinished job. ${selectJob}`;
+        } else if (noteQuestion.target?.kind === "jobId" && jobId.toLowerCase() !== noteQuestion.target.name) {
+          noteAnswer = noMatchingJob;
+        } else {
+          const job = await readJobNotes(ctx.tenantId, notebookId, jobId, boundAsset.entityId, ctx.userId, noteQuestion.mine);
+          if (job.status !== "ok" || (noteQuestion.unfinishedOnly && job.finished) ||
+              !jobNoteTargetMatches(noteQuestion.target, boundAsset, { id: jobId, title: job.title })) {
+            noteAnswer = noMatchingJob;
+          } else {
+            const lines = [`Job: ${jobNoteLiteral(job.title)} (${job.finished ? "finished" : "in progress"}).`,
+              "These are technician records.", ""];
+            for (const note of job.notes) {
+              const author = note.mine ? "you" : jobNoteLiteral(note.author ?? "an unidentified technician");
+              lines.push(`> Note by ${author}: ${jobNoteLiteral(note.text)}`, "");
+            }
+            if (!job.notes.length) lines.push(noteQuestion.mine ? "There are no saved notes from you on this job." : "There are no saved notes on this job.");
+            if (job.earlier) lines.push(`${job.earlier} earlier notes are available in the Job sheet.`);
+            noteAnswer = lines.join("\n").trimEnd();
+          }
+        }
+      } catch {
+        await abandonRequestClaim().catch(() => console.error("[notebook-chat] job-note request claim release failed"));
+        endRoot({ "mira.turn.aborted": true, "mira.error_code": "job_notes_unavailable" });
+        return NextResponse.json(
+          { error: "Saved job notes are temporarily unavailable. Try again.", code: "job_notes_unavailable" },
+          { status: 503, headers: { "Retry-After": "1" } },
+        );
+      }
+    }
+    const responseText = `${JOB_NOTE_HEADER}\n\n${noteAnswer}`;
+    const usage: TurnUsage = {
+      provider: null, model: null, routeReason: "legacy_cascade", inputTokens: null,
+      cachedInputTokens: null, outputTokens: null, costUsdEstimate: null, status: "empty", attempted: [],
+    };
+    lifecycleOutcome = "answered";
+    rec.stage("answer_gate", {
+      invoked: true, decision: "answered", reason: JOB_NOTE_TRACE_REASON,
+      safety_classification: "none",
+      safety_outcome: { layer: "none", outcome: "allow", flagged: false, violation: null, semantic_verdict: "not_run" },
+    });
+    const rowId = await releaseClaimOnFailure(() => recordTurn(ctx.tenantId, notebookId, {
+      ownerUserId: ctx.userId, threadId, clientRequestId, claimToken: requestClaimToken,
+      question: message, answerStatus: "answered", answerText: responseText, enabledSourceDocIds: docIds,
+      evidence: [], model: null, basis: null, ...assetSnapshot,
+    }));
+    // The notebook stores the response; decision telemetry receives only gate and turn metadata.
+    await finishAndPersist(rowId, usage, { answerText: null, citationsPresent: false, latencyMs: null });
+    endRoot();
+    const traceFrame: NotebookTraceFrame = { kind: "trace", traceId: rootTraceId ?? "", turnId };
+    const sources: NotebookSourcesFrame = { kind: "sources", citations: [], sourceSnapshot: docIds };
+    const status: NotebookStatusFrame = { kind: "status", status: "answered" };
+    return new Response([
+      ...(rootTraceId ? [sse(traceFrame)] : []),
+      sse(sources),
+      ...chunkForRelease(responseText).map((piece) => sse({ kind: "content", content: piece })),
+      sse(status),
+      "data: [DONE]\n\n",
+    ].join(""), {
+      headers: {
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "no-cache, no-transform",
+        "X-Accel-Buffering": "no",
+        ...(rootTraceId ? { "x-mira-trace-id": rootTraceId } : {}),
+      },
+    });
   }
 
   // Machine-context inputs, loaded BEFORE retrieval (moved up 2026-09-22):
@@ -6994,7 +7089,7 @@ export async function POST(req: NextRequest, routeCtx: { params: Promise<{ id: s
       const b = await req.clone().json();
       const text = typeof b?.message === "string" ? b.message.trim() : "";
       const jobId = b?.livingSheetJobId;
-      if (text && typeof jobId === "string" && isUuid(jobId)) {
+      if (text && !parseJobNoteQuestion(text) && typeof jobId === "string" && isUuid(jobId)) {
         const sctx = await sessionOr401();
         if (!(sctx instanceof NextResponse)) {
           // F08: the turn's own id keys the proposals, so the same words in two
