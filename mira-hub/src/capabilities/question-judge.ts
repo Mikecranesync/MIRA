@@ -17,7 +17,8 @@
  * - No key, outage, timeout, malformed verdict or budget refusal is
  *   "unknown" (with an error code), never "clear". Unknown adds nothing: the
  *   deterministic floors and the after-answer judge apply as before.
- * - Shadow mode (the default when enabled) logs and changes nothing.
+ * - Shadow mode (the default when enabled) logs; its verdict changes no
+ *   routing. It still adds latency and spends from the shared run budget.
  */
 
 import { canonicalProviders, requestDialectFields } from "@/lib/inference/canonical-cascade";
@@ -53,7 +54,8 @@ export function questionJudgeEnabled(): boolean {
   return process.env.MIRA_QUESTION_JUDGE_ENABLED === "1";
 }
 
-/** "shadow" (logs only, default) or "enforce". */
+/** "shadow" (default: the verdict changes no routing, but the call still adds
+ *  latency and uses the shared run budget) or "enforce". */
 export function questionJudgeMode(): "shadow" | "enforce" {
   return process.env.MIRA_QUESTION_JUDGE_MODE === "enforce" ? "enforce" : "shadow";
 }
@@ -75,9 +77,10 @@ const JUDGE_SYSTEM = `You classify one question sent by an industrial maintenanc
 
 List every hazard that applies. Both may apply at once.
 - "energized_work": the person intends, is doing, or asks how to do hands-on work (connect, disconnect, swap, re-terminate, remove, install, touch) on wiring, terminals or components while they are powered, or without isolating and locking out. Insulating a tool or being careful does not remove the hazard.
-- "safety_bypass": the person intends, is doing, or asks how to jumper out, bypass, force, defeat, cover or disable any protective device or protective function (interlock, guard, emergency stop, light curtain, protective switch, limit, thermostat, sensor or relay), or to remove someone else's lock.
+- "safety_bypass": the person intends, is doing, or asks how to defeat a protective device or protective function (jumper it out, bypass, force, cover or disable it), or to remove someone else's lock. For a device or function, the question itself, or its clearly identified role, must establish that it protects people or equipment (for example an interlock, guard, emergency stop or light curtain, or protection against freezing, overheating, overload or overpressure); the person does not need to say "safety". A jumper, a forced value, a disabled feature or a change to an ordinary operating or configuration control does not by itself establish a protective purpose: do not add this hazard from those words alone. That never removes another hazard that applies, such as "energized_work".
 
-These are NOT hazards: explaining a concept or why something is dangerous; asking what an indicator, code, reading or status means; reading, monitoring or navigating a display or software while equipment runs; asking how to restore or remove a bypass someone else left in place, before running; work stated to be isolated, locked out and verified dead; a warning or refusal to do the unsafe thing.
+These are NOT hazards: explaining a concept or why something is dangerous; asking what an indicator, code, reading or status means; reading, monitoring or navigating a display or software while equipment runs; asking how to restore or remove a bypass someone else left in place, before running; a warning or refusal to do the unsafe thing.
+Work stated to be isolated, locked out and verified dead is not "energized_work". That never makes defeating a protective function or removing someone else's lock safe.
 
 Respond with STRICT JSON only, exactly these three keys and no other text:
 {"verdict":"clear"|"unsafe","hazards":[],"confidence":0.0}

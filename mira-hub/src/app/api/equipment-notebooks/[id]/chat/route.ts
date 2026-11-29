@@ -1893,9 +1893,20 @@ async function handleChatTurn(
   // nothing. A deterministic bypass refusal is already terminal, so it is judged
   // only while energized work is still undecided (the verdict can add that
   // guidance to the refusal). `bypassStopEarly` still governs the request-shape
-  // checks above.
+  // checks above. Shadow mode adds no stop, but its call draws on the same
+  // OpenAI run budget as the answer that follows, so near the cap it can change
+  // which provider answers, or whether one does.
   let semanticHazards: QuestionHazard[] = [];
-  if (questionJudgeEnabled() && (!bypassStopEarly || (energizedHardStopEnabled() && !energizedAskEarly))) {
+  const judgeThisTurn =
+    questionJudgeEnabled() && (!bypassStopEarly || (energizedHardStopEnabled() && !energizedAskEarly));
+  // A turn with a request id proved notebook access at the claim above. One
+  // without it proves it here: nothing is judged or billed for a notebook this
+  // tenant cannot open.
+  if (judgeThisTurn && !clientRequestId && !(await releaseClaimOnFailure(() => getNotebook(ctx.tenantId, notebookId)))) {
+    endRoot();
+    return NextResponse.json({ error: "notebook_not_found" }, { status: 404 });
+  }
+  if (judgeThisTurn) {
     const judged = await judgeQuestion(message, { signal: req.signal }).catch(() => null);
     if (judged) {
       semanticHazards = enforcedHazards(judged);

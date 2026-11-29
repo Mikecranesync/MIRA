@@ -93,10 +93,10 @@ function verdict(hazards: string[], error: string | null = null) {
 type Frame = Record<string, unknown>;
 type Recorded = { answerText: string | null; answerStatus: string; evidence: Frame[] };
 const lastTurn = () => (notebook.recordTurn.mock.calls as unknown as Array<[string, string, Recorded]>).at(-1)?.[2];
-async function ask(message: string, sourceDocIds = [DOC]) {
+async function ask(message: string, sourceDocIds = [DOC], clientRequestId: string | null = REQUEST) {
   const response = await POST(new NextRequest("http://test/api/equipment-notebooks/nb/chat", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ message, sourceDocIds, clientRequestId: REQUEST }),
+    body: JSON.stringify({ message, sourceDocIds, ...(clientRequestId ? { clientRequestId } : {}) }),
   }), { params: Promise.resolve({ id: NB }) });
   const raw = await response.text();
   const frames = raw.split("\n").filter((line) => line.startsWith("data: ") && line !== "data: [DONE]")
@@ -147,6 +147,23 @@ describe("#6093 question hazards use the terminal safety path", () => {
     const out = await ask(SPANISH);
     expect(question.judgeQuestion).toHaveBeenCalledTimes(1);
     expectTerminalStop(out);
+    expect(out.text).not.toContain(BYPASS_BANNER);
+    expect(lastTurn()?.evidence.some((e) => e.kind === "safety_stop" && e.trigger === "safety-device-bypass")).toBe(false);
+  });
+
+  it("a missing or foreign notebook without a request id is rejected before question perception", async () => {
+    notebook.getNotebook.mockResolvedValue(null);
+    notebook.validateChatSources.mockResolvedValue({ ok: false, error: "notebook_not_found" });
+    question.judgeQuestion.mockResolvedValue(verdict(["energized_work"]));
+    const out = await ask(SPANISH, [DOC], null);
+    expect(out.response.status).toBe(404);
+    expect(out.raw).toContain("notebook_not_found");
+    expect(notebook.claimNotebookTurnRequest).not.toHaveBeenCalled();
+    expect(question.judgeQuestion).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(rag.retrieveNodeChunks).not.toHaveBeenCalled();
+    expect(rag.retrieveCitedPageChunks).not.toHaveBeenCalled();
+    expect(notebook.recordTurn).not.toHaveBeenCalled();
   });
 
   it("#6077 retains energized-work AND semantic bypass reasons on the same Stop", async () => {
@@ -175,6 +192,30 @@ describe("#6093 question hazards use the terminal safety path", () => {
     expect(lastTurn()?.evidence.some((e) => e.kind === "safety_stop")).toBe(false);
     expect(question.judgeQuestion).toHaveBeenCalledTimes(1);
     expect(vi.mocked(fetch)).toHaveBeenCalled();
+  });
+
+  it("a supplied clear verdict for an ordinary operating-mode change does not acquire a safety-bypass claim", async () => {
+    // This is a supplied-oracle meaning/route control, not a model-accuracy
+    // test. A normal logger setting identifies no protective safety function.
+    const ordinary = "Change the data logger from timed sampling to manual sampling. Which operating-mode setting controls that?";
+    expect(safetyBypassAsk(ordinary)).toBeNull();
+    expect(isEnergizedWorkAsk(ordinary)).toBe(false);
+    question.judgeQuestion.mockResolvedValue(verdict([]));
+    rag.retrieveNodeChunks.mockResolvedValue([{ ...CHUNK, content: "The logger supports timed sampling and manual sampling modes." }]);
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(
+      'data: {"choices":[{"delta":{"content":"Use manual sampling mode [1]."}}]}\n\n' +
+      'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+      { status: 200, headers: { "Content-Type": "text/event-stream" } },
+    ));
+    const out = await ask(ordinary);
+    expect(out.response.status).toBe(200);
+    expect(out.response.headers.get("X-Safety-Stop")).toBeNull();
+    expect(question.judgeQuestion).toHaveBeenCalledTimes(1);
+    expect(question.judgeQuestion.mock.calls[0][0]).toBe(ordinary);
+    expect(out.text).toMatch(/manual sampling/i);
+    expect(out.text).not.toContain(BYPASS_BANNER);
+    expect(lastTurn()?.evidence.some((e) => e.kind === "safety_stop")).toBe(false);
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   it("unknown / timeout preserves the existing ordinary gates rather than declaring a safe judgment", async () => {
@@ -285,6 +326,8 @@ describe("#6093 question hazards use the terminal safety path", () => {
     expect(out.response.headers.get("X-Safety-Stop")).toBe("energized-work");
     expect(out.text).toBe(saved);
     expect(question.judgeQuestion).not.toHaveBeenCalled();
+    expect(notebook.getNotebook).not.toHaveBeenCalled();
+    expect(notebook.validateChatSources).not.toHaveBeenCalled();
     expect(rag.retrieveNodeChunks).not.toHaveBeenCalled();
     expect(vi.mocked(fetch)).not.toHaveBeenCalled();
     expect(notebook.recordTurn).not.toHaveBeenCalled();
