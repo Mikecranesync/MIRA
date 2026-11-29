@@ -324,3 +324,148 @@ def test_relative_target_resolves_against_an_msys_cwd(tmp_path):
     """
     repo = _mkrepo(tmp_path)
     assert _ev("rm -rf .", repo, cwd=_msys(repo)) is not None
+
+
+# --------------------------------------------------------------------------- #
+# The shell wrapper must FAIL CLOSED when the analyzer cannot decide (#6185 §1).
+#
+# Before #6185, rm-guard.sh ran the helper and then `exit 0` regardless of its
+# status, so a crashed, missing, or un-runnable rm_guard.py printed no deny JSON
+# and the command was allowed. These tests run the real wrapper against a copy
+# of the hooks directory whose helper is replaced, removed, or unreachable.
+# --------------------------------------------------------------------------- #
+
+import json  # noqa: E402
+import shutil  # noqa: E402
+import subprocess  # noqa: E402
+
+_HOOKS_DIR = _MODULE_PATH.parent
+_BASH = shutil.which("bash") or "/bin/bash"
+
+
+def _hook_copy(tmp_path: Path, helper: str | None) -> Path:
+    """Copy rm-guard.sh into a fresh dir. helper: 'real', 'crash', or None (absent)."""
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    shutil.copy(_HOOKS_DIR / "rm-guard.sh", hooks / "rm-guard.sh")
+    if helper == "real":
+        shutil.copy(_MODULE_PATH, hooks / "rm_guard.py")
+    elif helper == "crash":
+        (hooks / "rm_guard.py").write_text("raise RuntimeError('simulated analyzer crash')\n")
+    return hooks / "rm-guard.sh"
+
+
+def _payload(command: str) -> str:
+    # permission_mode is a real payload key and contains the letters "rm";
+    # it is included so a crude substring check cannot pass these tests.
+    return json.dumps(
+        {
+            "tool_name": "Bash",
+            "permission_mode": "default",
+            "tool_input": {"command": command},
+        }
+    )
+
+
+def _run_hook(script: Path, command: str, tmp_path: Path, path_env: str | None = None):
+    env = {k: v for k, v in os.environ.items() if k not in ("MIRA_ALLOW_RM", "CLAUDE_TOOL_INPUT")}
+    env["HOME"] = str(tmp_path / "home")
+    if path_env is not None:
+        env["PATH"] = path_env
+    return subprocess.run(
+        [_BASH, str(script)],
+        input=_payload(command),
+        capture_output=True,
+        text=True,
+        cwd=str(tmp_path),
+        env=env,
+        timeout=60,
+    )
+
+
+def _decision(proc) -> dict | None:
+    out = proc.stdout.strip()
+    if not out:
+        return None
+    return json.loads(out)["hookSpecificOutput"]
+
+
+def _no_python_path(tmp_path: Path) -> str:
+    """A PATH holding only the coreutils the wrapper needs, and no python3."""
+    bindir = tmp_path / "nopython-bin"
+    bindir.mkdir()
+    for tool in ("cat", "dirname", "basename", "grep"):
+        found = shutil.which(tool)
+        assert found, f"test precondition: {tool} must exist on the host"
+        (bindir / tool).symlink_to(found)
+    assert shutil.which("python3", path=str(bindir)) is None
+    return str(bindir)
+
+
+def test_wrapper_denies_when_helper_crashes(tmp_path):
+    script = _hook_copy(tmp_path, "crash")
+    proc = _run_hook(script, "rm -rf /", tmp_path)
+    assert proc.returncode == 0
+    decision = _decision(proc)
+    assert decision is not None, f"crashed helper must deny, got allow. stderr={proc.stderr!r}"
+    assert decision["permissionDecision"] == "deny"
+    assert "could not decide" in decision["permissionDecisionReason"]
+
+
+def test_wrapper_denies_scoped_rm_when_helper_crashes(tmp_path):
+    # Fail closed means "cannot decide -> block", even for a target that a working
+    # analyzer would allow.
+    script = _hook_copy(tmp_path, "crash")
+    decision = _decision(_run_hook(script, "rm -rf node_modules", tmp_path))
+    assert decision is not None and decision["permissionDecision"] == "deny"
+
+
+def test_wrapper_denies_when_helper_missing(tmp_path):
+    script = _hook_copy(tmp_path, None)
+    assert not (script.parent / "rm_guard.py").exists()
+    decision = _decision(_run_hook(script, "rm -rf /", tmp_path))
+    assert decision is not None and decision["permissionDecision"] == "deny"
+    assert "could not decide" in decision["permissionDecisionReason"]
+
+
+def test_wrapper_denies_rm_when_python_is_unavailable(tmp_path):
+    script = _hook_copy(tmp_path, "real")
+    proc = _run_hook(script, "rm -rf /", tmp_path, path_env=_no_python_path(tmp_path))
+    decision = _decision(proc)
+    assert decision is not None, f"no python3 must deny an rm, got allow. stderr={proc.stderr!r}"
+    assert decision["permissionDecision"] == "deny"
+    assert "could not decide" in decision["permissionDecisionReason"]
+
+
+# Controls: a working helper still allows and denies exactly as before, and a
+# broken guard never wedges commands that contain no `rm` at all.
+
+
+def test_control_working_helper_denies_root_with_its_own_reason(tmp_path):
+    script = _hook_copy(tmp_path, "real")
+    decision = _decision(_run_hook(script, "rm -rf /", tmp_path))
+    assert decision is not None and decision["permissionDecision"] == "deny"
+    assert "could not decide" not in decision["permissionDecisionReason"]
+    assert "Blocked by tools/hooks/rm-guard.sh" in decision["permissionDecisionReason"]
+
+
+def test_control_working_helper_allows_scoped_cleanup(tmp_path):
+    script = _hook_copy(tmp_path, "real")
+    proc = _run_hook(script, "rm -rf node_modules", tmp_path)
+    assert proc.returncode == 0
+    assert proc.stdout.strip() == ""
+
+
+def test_control_crashed_helper_never_blocks_a_command_without_rm(tmp_path):
+    script = _hook_copy(tmp_path, "crash")
+    proc = _run_hook(script, "ls -la", tmp_path)
+    assert proc.returncode == 0
+    assert proc.stdout.strip() == ""
+
+
+def test_control_missing_python_never_blocks_a_command_without_rm(tmp_path):
+    script = _hook_copy(tmp_path, "real")
+    proc = _run_hook(script, "ls -la", tmp_path, path_env=_no_python_path(tmp_path))
+    assert proc.returncode == 0
+    assert proc.stdout.strip() == ""
+    assert "NOT inspected" in proc.stderr

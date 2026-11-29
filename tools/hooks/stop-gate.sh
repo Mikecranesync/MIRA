@@ -11,16 +11,78 @@
 #   3. mira-hub `npm run build` if any mira-hub/* changed and node_modules present
 #
 # Per-session escape hatch: MIRA_SKIP_STOP_GATE=1 (use sparingly; defeats the purpose).
+#
+# Receipt (#6185): every run appends one JSON line to
+#   $(git rev-parse --absolute-git-dir)/mira-guard-receipts/<session>.jsonl
+# with guard, session, result (approve | block | skipped), UTC time to the
+# second, HEAD, worktree and the status of each gate (not-run | pass | fail |
+# tool-missing | prereq-missing | lock-race). The git dir differs per worktree
+# and the file name carries the session id, so a session can prove that ITS
+# OWN Stop gate ran, in its own checkout. Writing the receipt never changes the
+# decision: a write failure is reported on stderr only.
 
 set -uo pipefail
 
+# Session id: the harness env var first, then the Stop payload on stdin.
+SESSION_ID="${CLAUDE_CODE_SESSION_ID:-}"
+STOP_PAYLOAD=""
+if [ ! -t 0 ]; then
+  STOP_PAYLOAD=$(cat 2>/dev/null || true)
+fi
+if [ -z "$SESSION_ID" ] && [ -n "$STOP_PAYLOAD" ]; then
+  SESSION_ID=$(printf '%s' "$STOP_PAYLOAD" | python3 -c '
+import json, sys
+try:
+    print(json.load(sys.stdin).get("session_id", "") or "")
+except Exception:
+    print("")
+' 2>/dev/null || true)
+fi
+[ -n "$SESSION_ID" ] || SESSION_ID="unknown"
+
+GATE_RUFF="not-run"
+GATE_SHELLCHECK="not-run"
+GATE_HUB="not-run"
+
+json_str() {
+  local s=$1
+  s=${s//\\/\\\\}
+  s=${s//\"/\\\"}
+  printf '"%s"' "$s"
+}
+
+# write_receipt <result> <reason>. Best effort: never alters stdout or the exit.
+write_receipt() {
+  local gitdir dir sid head now line
+  if ! gitdir=$(git -C "$ROOT" rev-parse --absolute-git-dir 2>/dev/null); then
+    echo "stop-gate: no git dir under $ROOT, receipt NOT written (decision unchanged)" >&2
+    return 0
+  fi
+  dir="$gitdir/mira-guard-receipts"
+  sid=$(printf '%s' "$SESSION_ID" | tr -c 'A-Za-z0-9._-' '_')
+  case "$sid" in ''|.|..) sid="_${sid}" ;; esac
+  head=$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)
+  now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  line="{\"guard\":\"stop-gate\",\"session\":$(json_str "$sid"),\"result\":$(json_str "$1"),\"time\":\"$now\",\"head\":$(json_str "$head"),\"worktree\":$(json_str "$ROOT"),\"gates\":{\"ruff\":\"$GATE_RUFF\",\"shellcheck\":\"$GATE_SHELLCHECK\",\"hub_build\":\"$GATE_HUB\"},\"reason\":$(json_str "$2")}"
+  if ! { mkdir -p "$dir" && printf '%s\n' "$line" >>"$dir/$sid.jsonl"; } 2>/dev/null; then
+    echo "stop-gate: could not write receipt to $dir/$sid.jsonl (decision unchanged)" >&2
+  fi
+  return 0
+}
+
+ROOT="${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
+
 if [ "${MIRA_SKIP_STOP_GATE:-0}" = "1" ]; then
+  write_receipt skipped "MIRA_SKIP_STOP_GATE=1"
   echo '{"decision":"approve"}'
   exit 0
 fi
 
-ROOT="${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
-cd "$ROOT" 2>/dev/null || { echo '{"decision":"approve"}'; exit 0; }
+cd "$ROOT" 2>/dev/null || {
+  write_receipt approve-unchecked "cannot cd to $ROOT"
+  echo '{"decision":"approve"}'
+  exit 0
+}
 
 # Scope to what THIS branch added on top of main (not unrelated recent commits
 # from other people). Falls back to HEAD~5 if no main branch reference exists.
@@ -59,18 +121,32 @@ FAILS=()
 # --force-exclude honours pyproject.toml's [tool.ruff] exclude list even when
 # files are passed explicitly (Jython under ignition/webdev/ would otherwise
 # be linted as if it were CPython and fail with F821 on system.*/java.io.*).
-if [ -n "$CHANGED_PY" ] && command -v ruff >/dev/null 2>&1; then
-  # shellcheck disable=SC2086
-  if ! ruff check --force-exclude $CHANGED_PY --quiet >/tmp/mira-stop-ruff.log 2>&1; then
-    FAILS+=("ruff failed (cat /tmp/mira-stop-ruff.log)")
+if [ -n "$CHANGED_PY" ]; then
+  if command -v ruff >/dev/null 2>&1; then
+    # shellcheck disable=SC2086
+    if ! ruff check --force-exclude $CHANGED_PY --quiet >/tmp/mira-stop-ruff.log 2>&1; then
+      FAILS+=("ruff failed (cat /tmp/mira-stop-ruff.log)")
+      GATE_RUFF="fail"
+    else
+      GATE_RUFF="pass"
+    fi
+  else
+    GATE_RUFF="tool-missing"
   fi
 fi
 
 # Gate 2: shellcheck on changed shell scripts.
-if [ -n "$CHANGED_SH" ] && command -v shellcheck >/dev/null 2>&1; then
-  # shellcheck disable=SC2086
-  if ! shellcheck -S warning $CHANGED_SH >/tmp/mira-stop-shellcheck.log 2>&1; then
-    FAILS+=("shellcheck failed (cat /tmp/mira-stop-shellcheck.log)")
+if [ -n "$CHANGED_SH" ]; then
+  if command -v shellcheck >/dev/null 2>&1; then
+    # shellcheck disable=SC2086
+    if ! shellcheck -S warning $CHANGED_SH >/tmp/mira-stop-shellcheck.log 2>&1; then
+      FAILS+=("shellcheck failed (cat /tmp/mira-stop-shellcheck.log)")
+      GATE_SHELLCHECK="fail"
+    else
+      GATE_SHELLCHECK="pass"
+    fi
+  else
+    GATE_SHELLCHECK="tool-missing"
   fi
 fi
 
@@ -91,12 +167,20 @@ if [ -n "$CHANGED_HUB" ] && [ -f "mira-hub/package.json" ] && [ -d "mira-hub/nod
   else
     ( cd mira-hub && npm run build >"$BUILD_LOG" 2>&1 ); build_rc=$?
   fi
-  if [ "$build_rc" -ne 0 ] && ! grep -q "Another next build process is already running" "$BUILD_LOG"; then
+  if [ "$build_rc" -eq 0 ]; then
+    GATE_HUB="pass"
+  elif grep -q "Another next build process is already running" "$BUILD_LOG"; then
+    GATE_HUB="lock-race"
+  else
     FAILS+=("mira-hub build failed (tail /tmp/mira-hub-stop-build.log)")
+    GATE_HUB="fail"
   fi
+elif [ -n "$CHANGED_HUB" ]; then
+  GATE_HUB="prereq-missing"
 fi
 
 if [ ${#FAILS[@]} -eq 0 ]; then
+  write_receipt approve ""
   echo '{"decision":"approve"}'
   exit 0
 fi
@@ -106,6 +190,7 @@ reason="Stop blocked — fix gates before claiming done: "
 for f in "${FAILS[@]}"; do
   reason+="$f; "
 done
+write_receipt block "$reason"
 
 # Use python for JSON-safe escaping (handles quotes, backslashes, newlines).
 esc=$(printf '%s' "$reason" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))' 2>/dev/null || printf '"%s"' "${reason//\"/\\\"}")
