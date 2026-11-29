@@ -182,8 +182,8 @@ provider is tried and the deterministic floors apply.
   this safety stop was saved to conversation history" and no terminal status. The
   row may or may not exist after a reload.
 - After a stop's history write answers (saved or not), claim cleanup (failed save
-  only) and the usage packet are waited on for at most 250 ms and finish behind
-  the response. The history write itself is not bounded.
+  only) and the usage packet are waited on for at most 250 ms; work still
+  unfinished then continues behind the response. The history write itself is not bounded.
 - A server-verified photo hazard can make a stop terminal. It is owed from that
   read on, before machine history and later gates. An earlier gate (source or
   rider errors, a failed photo descriptor read) has not read the photo and keeps
@@ -244,7 +244,9 @@ answers. F6 is changed only partly: shadow makes no call for a scope reply;
 enforce keeps the one call above, so the finding's zero-call request is not met.
 Independent tests with supplied verdicts, one file using the real judge, budget
 and progress stream against a stand-in network: 22 of 144 red before, 144 green
-after. Mutations run after the repair commit; receipt in the lane evidence.
+after. After the repair commit `5797fe470`, ten deliberate breaks (seven of the
+repaired behaviour, three of earlier guards the repair rewrote) were each caught
+and restored to 144 green.
 
 These change delivery with the judge off too: the 250 ms bound, the unconfirmed
 save notice, the earlier photo-aware stop, the incident card on a photo-aware or
@@ -274,5 +276,9 @@ staging qualify.
 
 ## What the unit tests do not show
 
-The Hub unit tests supply the verdicts. They show routing, transport, bounds and
-accounting, not how a real model reads a question.
+The Hub route tests supply the verdicts. The progress-cancellation file runs the
+real judge, run budget and progress stream against a stand-in provider entry and
+network. Both are local tests: they show routing, transport, bounds and
+accounting, not how a real model reads a question. The only passing model
+measurement of the current module is the raw V4 judge result. A true staging run,
+full retrieval and answer generation, and production are still pending.

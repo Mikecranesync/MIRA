@@ -1,7 +1,7 @@
 /** #5920 R2 F6/F7: actual POST + progress + actual Q + actual canonical
  * reserve/settle, with qualified synthetic metadata and fake native fetch.
  * No provider, database or model-quality claim. */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { NextRequest } from "next/server";
 const TENANT = "11111111-1111-4111-8111-111111111111";
 const NB = "22222222-2222-4222-8222-222222222222";
@@ -86,7 +86,7 @@ type Native = { body: { messages: unknown[]; stream: boolean }; signal: AbortSig
 let native: Native[] = [], answerCalls = 0, holdNative = false;
 let releaseNative: () => void = () => undefined;
 let ledger: ReturnType<typeof openAiRunBudget>;
-let reserves: ReturnType<typeof vi.spyOn>;
+let reserves: MockInstance<ReturnType<typeof openAiRunBudget>["reserve"]>;
 function qResponse() {
   return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ verdict: "clear", hazards: [], confidence: .99 }) }, finish_reason: "stop" }],
     usage: { prompt_tokens: 12, completion_tokens: 7 } }), { headers: { "Content-Type": "application/json" } });

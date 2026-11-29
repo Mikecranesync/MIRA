@@ -27,7 +27,7 @@ const notebook = vi.hoisted(() => ({
   claimNotebookTurnRequest: vi.fn(async (): Promise<unknown> => ({
     status: "claimed", claimToken: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
   })),
-  abandonNotebookTurnRequest: vi.fn(async () => undefined),
+  abandonNotebookTurnRequest: vi.fn(async (): Promise<void> => undefined),
   getNotebook: vi.fn(),
   resolveBoundAsset: vi.fn(async (): Promise<Record<string, unknown>> => ({ state: "unbound" })),
   recordTurn: vi.fn(async () => "synthetic-turn"),
