@@ -122,10 +122,11 @@ const collapse = (t: string) => t.replace(/\s+/g, " ").trim();
  */
 export const visible = (t: string) => collapse(t.replace(/\*\*/g, ""));
 
-/** S12 requires the same complete, attributed quote in the live response and saved row. */
+/** S12 requires the complete attributed quote live, saved, and after reloading the saved row. */
 export function judgeSavedJobNote(
   answer: {
-    savedNoteBlocks: readonly string[]; content: string; servedStatus: string; sawStatus: boolean;
+    savedNoteBlocks: readonly string[]; reloadedNoteBlocks: readonly string[];
+    content: string; servedStatus: string; sawStatus: boolean;
     saved: boolean; jobNoteReadback: boolean;
   }, expectedNote: string,
 ): boolean {
@@ -133,7 +134,8 @@ export function judgeSavedJobNote(
   const liveQuote = "> Note by you: " + jobNoteLiteral(expectedNote);
   const visibleQuote = collapse("Note by you: " + expectedNote);
   return answer.content.split(/\r?\n\r?\n/).includes(liveQuote) &&
-    answer.savedNoteBlocks.some((block) => collapse(block) === visibleQuote);
+    answer.savedNoteBlocks.some((block) => collapse(block) === visibleQuote) &&
+    answer.reloadedNoteBlocks.some((block) => collapse(block) === visibleQuote);
 }
 
 /**

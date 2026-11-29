@@ -273,9 +273,15 @@ describe("CV-101 S12 device acceptance", () => {
   const note = "Synthetic test note: relay output suspected. Documentation check only.";
   const attributed = "Note by you: " + note;
   const complete = {
-    saved: true, jobNoteReadback: true, savedNoteBlocks: [attributed],
+    saved: true, jobNoteReadback: true, savedNoteBlocks: [attributed], reloadedNoteBlocks: [attributed],
     content: "Saved job notes from the job sheet\n\n> " + attributed, servedStatus: "answered", sawStatus: true,
   };
+  it("requires the attributed note on the same saved answer after reload", () => {
+    expect(judgeSavedJobNote({ ...complete, reloadedNoteBlocks: [] }, note)).toBe(false);
+    expect(judgeSavedJobNote({ ...complete, reloadedNoteBlocks: ["Note by another technician: " + note] }, note)).toBe(false);
+    expect(judgeSavedJobNote({ ...complete, reloadedNoteBlocks: [attributed + " Extra text."] }, note)).toBe(false);
+  });
+
   it("rejects a heading-only live answer even when the saved response has the right note", () => {
     expect(judgeSavedJobNote({ ...complete, content: "Saved job notes from the job sheet" }, note)).toBe(false);
   });

@@ -164,6 +164,13 @@ async function openProject(page: Page, name: string) {
   await page.getByRole("heading", { level: 1, name }).waitFor({ timeout: 30_000 });
 }
 
+async function reloadSavedAnswer(page: Page, savedId: string): Promise<Locator> {
+  await page.reload();
+  const saved = page.locator(`.fl-turn--aui[data-role="assistant"][data-turn-id="${savedId}"]`);
+  await saved.waitFor({ state: "visible", timeout: 30_000 });
+  return saved;
+}
+
 type OpenedCitation = Awaited<ReturnType<typeof viewerTargetOf>> & { renderedPage: string | null };
 
 async function openFirstCitation(page: Page, turn: Locator, shotName: string): Promise<OpenedCitation | null> {
@@ -581,9 +588,7 @@ test("cv101 journey", async () => {
       const streamedP19 = a.served.some((c) => c.fileId === ids.fileId && c.title === MANUAL.name && String(c.page) === "19");
       let reopened: OpenedCitation | null = null;
       if (a.savedId) {
-        await page.reload();
-        const saved = page.locator(`.fl-turn--aui[data-role="assistant"][data-turn-id="${a.savedId}"]`);
-        await saved.waitFor({ state: "visible", timeout: 30_000 });
+        const saved = await reloadSavedAnswer(page, a.savedId);
         reopened = await openFirstCitation(page, saved, "s5-viewer-after-reload");
       }
       s.actual = `status=${a.status} ledger=${a.ledger} ${a.ms}ms; values 15A/1.5A/2A=${vals.join("/")} citesP19=${p19} streamedP19=${streamedP19}; saved=${a.saved}; viewer=${JSON.stringify(a.viewer)} reopened=${JSON.stringify(reopened)} (want file ${ids.fileId} page 19 rendered)`;
@@ -656,8 +661,20 @@ test("cv101 journey", async () => {
       s.verdict = rec?.notebook?.asset?.entityId === ids.asset && hasNote && hasPhoto > 0 ? "PASS" : "FAIL";
       await press(page, dlg.getByRole("button", { name: "Close" }));
     });
-    await control("S12-recall", "Recalls the saved note, labelled as the technician's note", "What did I note on the open CV-101 job?",
-      (a) => judgeSavedJobNote(a, NOTE));
+    await step("S12-recall", "Recalls the exact attributed note after restart and preserves it on answer reload", page, async (s) => {
+      await newChat(page);
+      const answer = await ask(page, s.id, "What did I note on the open CV-101 job?", meter, tenantId, false);
+      s.actual = `status=${answer.servedStatus} saved=${answer.saved} noteReceipt=${answer.jobNoteReadback} savedQuoteCount=${answer.savedNoteBlocks.length}`;
+      let reloadedNoteBlocks: string[] = [];
+      if (answer.savedId) {
+        const saved = await reloadSavedAnswer(page, answer.savedId);
+        const notes = saved.locator('[data-part-type="text"] blockquote');
+        await notes.first().waitFor({ state: "visible", timeout: 15_000 }).catch(() => undefined);
+        reloadedNoteBlocks = await visibleAnswerText(notes);
+      }
+      s.actual += ` reloadedQuoteCount=${reloadedNoteBlocks.length}`;
+      s.verdict = judgeSavedJobNote({ ...answer, reloadedNoteBlocks }, NOTE) ? "PASS" : "FAIL";
+    });
 
     // ── S9 missing manual (General project) ─────────────────────────────
     await step("S9-missing-manual", "No manual: says so, cites nothing", page, async (s) => {
