@@ -27,7 +27,7 @@ import { type PhotoDocumentKind, photoDocumentShape, productWrittenBody } from "
 import { withoutSharedTableHeader } from "@/capabilities/section-table-scope";
 import { exactModelKey } from "@/capabilities/table-rows";
 import { citationSourceKey } from "@/capabilities/citation-source-key";
-import { modelVisibleChunks } from "@/capabilities/context-selection";
+import { modelVisibleChunks, neutralizeReferenceText } from "@/capabilities/context-selection";
 import { confirmedCatalogNumber } from "@/capabilities/notebook-manual-identity";
 import { embedQueryDetailed, hybridRetrievalEnabled, rrfMerge, vectorLiteral } from "@/capabilities/hybrid-retrieval";
 import { setSpanAttrs } from "@/capabilities/observability/tracing";
@@ -146,17 +146,11 @@ export interface ManualSource {
 }
 
 export const MAX_CONTENT_CHARS = 1200;
-const FORGED_HEADER_RE = /---\s*\[\s*\d+\s*\][^\n]*?---/gi;
-const SOURCE_TAG_RE = /\[Source:[^\]]+\]/gi;
 
-// Exported (not just module-local) so other prompt-interpolation call sites —
-// e.g. the chat route's machine-memory section (review Q1, PR #2414) — can
-// reuse this same forged-header/source-tag stripping instead of duplicating it.
-export function neutralizeReferenceText(text: string): string {
-  return text
-    .replace(FORGED_HEADER_RE, "[REF_DELIMITER]")
-    .replace(SOURCE_TAG_RE, "[ref]");
-}
+// Exported (not just module-local) so other prompt-interpolation call sites — e.g. the chat route's
+// machine-memory section (review Q1, PR #2414) — reuse the same forged-header/source-tag stripping.
+// Defined in context-selection.ts (import-free) so the route's output-hygiene evidence reads it too.
+export { neutralizeReferenceText };
 
 function catalogNumbersIn(text: string): ModelNumber[] {
   // Two reviewed readers. The identity reader's numbers (it joins a spaced "GS11N - 20P2" that

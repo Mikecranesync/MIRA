@@ -241,6 +241,7 @@ import {
   type ManualChunk,
 } from "@/lib/manual-rag";
 import { retrieveReferencedPageChunks } from "@/capabilities/referenced-pages";
+import { modelVisibleChunks, neutralizeReferenceText } from "@/capabilities/context-selection";
 import { citationSourceKey } from "@/capabilities/citation-source-key";
 import { inferEquipmentType } from "@/lib/equipment-type";
 import {
@@ -5535,9 +5536,9 @@ async function handleChatTurn(
         checkAnswerHygiene(text, {
           question: message,
           priorUserTurns: turnHistory.filter((t) => t.role === "user").map((t) => t.content),
-          // Only what the model was actually SHOWN of each chunk (the prompt's 1200-character prefix):
-          // a name in text that was cut from the prompt cannot legitimise the answer.
-          sources: chunks.flatMap((c) => [c.content.slice(0, MODEL_VISIBLE_CHARS), c.title ?? "", c.sourceUrl ?? ""]),
+          // Only what the model was actually SHOWN: the prompt's passages (one copy of a duplicate), their
+          // 1200-character prefix, neutralised as in the prompt. Text cut from the prompt cannot legitimise the answer.
+          sources: modelVisibleChunks(chunks).flatMap((c) => [neutralizeReferenceText(c.content.slice(0, MODEL_VISIBLE_CHARS)), c.title ?? "", c.sourceUrl ?? ""]),
         });
       let hygieneFailure: string | null = null;
       if (gate && served) {

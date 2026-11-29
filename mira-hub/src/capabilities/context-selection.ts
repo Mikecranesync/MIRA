@@ -4,8 +4,20 @@
  * Pure (no imports) so the prompt builder (lib/manual-rag.ts) and the validators that must judge
  * the passages the model actually saw (capabilities/supporting-quote.ts, claim-verifier-shadow.ts)
  * share ONE function without an import cycle. Each passage's TEXT is bounded exactly as before
- * (manual-rag.ts MAX_CONTENT_CHARS, 1200 characters); this module only decides WHICH passages.
+ * (manual-rag.ts MAX_CONTENT_CHARS, 1200 characters); this module decides WHICH passages, and holds the
+ * forged-delimiter neutraliser the prompt applies (re-exported by manual-rag.ts), so the route's
+ * output-hygiene evidence reads the same neutralised text without importing manual-rag.
  */
+
+const FORGED_HEADER_RE = /---\s*\[\s*\d+\s*\][^\n]*?---/gi;
+const SOURCE_TAG_RE = /\[Source:[^\]]+\]/gi;
+
+/** Strips forged reference headers / source tags from retrieved text before it reaches a prompt. */
+export function neutralizeReferenceText(text: string): string {
+  return text
+    .replace(FORGED_HEADER_RE, "[REF_DELIMITER]")
+    .replace(SOURCE_TAG_RE, "[ref]");
+}
 
 type DedupeChunk = { content: string; sourceUrl: string; sourcePage: number | null; docId?: string | null };
 

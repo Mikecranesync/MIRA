@@ -1,7 +1,7 @@
 /**
  * #6030 F10 — the executable Hub notebook cases (tests/eval/fixtures 73 and 76, `runner: hub_notebook`) through the notebook POST.
  *
- * Real: the notebook chat route, manual-rag prompt/citation builders, context selection, the page
+ * Real: the notebook chat route, manual-rag prompt/citation builders, passage dedup (context-selection), the page
  * expansion (retrieveReferencedPageChunks), validators. Controlled (stated limits): auth/session, notebook
  * domain functions, ORDINARY retrieval (returns the fixture's `retrieval` chunks), the provider (a stubbed
  * stream returning the fixture's provider_answer; no model is called) and an in-memory tenant SQL emulator
