@@ -5,7 +5,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { threadMessages } from "../../chat-adapter/turns-to-parts";
-import { ENERGIZED_ELECTRICAL_HAZARD } from "../../lib/sse";
+import { ENERGIZED_ELECTRICAL_HAZARD, parseChatSse } from "../../lib/sse";
 import { OUTPUT_HYGIENE_STATUS_MESSAGE, toThread, withLiveHygieneMarkers, type UnifiedNotebookMeta } from "../to-interaction";
 
 const META: UnifiedNotebookMeta = {
@@ -101,4 +101,59 @@ describe("#6169 the chat screen feeds live turns through the marker", () => {
     const host = readFileSync(new URL("../../screens/UnifiedChat.tsx", import.meta.url), "utf8");
     expect(host).toMatch(/const messages = useMemo\(\s*\(\) => withLiveHygieneMarkers\(threadMessages\(turns, liveTurns, shownPending\), liveTurns\)/);
   });
+});
+
+// #6169 R1 F1 (SAFETY): the Hub's real stream shape for a hygiene failure on an energized
+// question, fresh and replayed (pinned on the Hub side by
+// mira-hub/src/capabilities/__tests__/hygiene-hazard-stream.route.test.ts): a basis-less evidence
+// frame carrying only the 70E directive, then the hygiene status. Fed through the REAL mobile parser.
+const HAZARD_FRAME = { kind: "evidence", hazardEntries: [{ kind: "safety_notice", trigger: ENERGIZED_ELECTRICAL_HAZARD }] };
+const sseBody = (...frames: unknown[]) => frames.map((f) => `data: ${JSON.stringify(f)}\n\n`).join("") + "data: [DONE]\n\n";
+const HYGIENE_STATUS = { kind: "status", status: "error", message: HUB_MESSAGE };
+
+describe("#6169 R1 F1: the energized warning survives a hygiene failure, live, replayed and reloaded", () => {
+  const error = { type: "error", error: { code: "provider_failure", message: HUB_MESSAGE, retryable: false } };
+  const warnings = (parts: readonly { type: string }[]) =>
+    parts.filter((p) => p.type === "safety_notice").map((p) => (p as unknown as { notice: { severity: string } }).notice.severity);
+  it("fresh and replayed streams (same frames) show the warning, as a warning, with the hygiene error", () => {
+    for (const body of [
+      sseBody({ kind: "sources", citations: [] }, HAZARD_FRAME, HYGIENE_STATUS),
+      sseBody({ kind: "sources", citations: [], sourceSnapshot: [] }, HAZARD_FRAME, HYGIENE_STATUS),
+    ]) {
+      const a = parseChatSse(body);
+      const turn = answerTurn([], [{ q: "q", a } as never]);
+      expect(turn.lifecycle).toBe("failed");
+      expect(warnings(turn.parts)).toEqual(["warning"]);
+      expect(turn.parts).toContainEqual(error);
+      expect(turn.parts.some((p) => p.type === "evidence_basis")).toBe(false); // no grounding claim
+    }
+  });
+  it("the reloaded row agrees with the live stream", () => {
+    const live = answerTurn([], [{ q: "q", a: parseChatSse(sseBody(HAZARD_FRAME, HYGIENE_STATUS)) } as never]);
+    const saved = answerTurn([savedRow([{ kind: "safety_notice", trigger: ENERGIZED_ELECTRICAL_HAZARD }, { kind: "output_hygiene_failure", code: "draft_marker" }])], []);
+    expect(live.parts).toEqual(saved.parts);
+  });
+});
+
+// #6169 R1 F2: a hygiene-failed turn's machine-identity card settles against the notebook's
+// CURRENT identity exactly like any other turn's, live and saved.
+describe("#6169 R1 F2: hygiene failures never reopen a settled identity card", () => {
+  const PROPOSAL = { kind: "identity_proposal", manufacturer: "SMC", model: "SS5Y3-DUW01302" };
+  const withIdentity = (confirmedIdentity: { manufacturer: string; model: string }) => ({ ...META, confirmedIdentity });
+  const project = (meta: UnifiedNotebookMeta, rows: never[], live: { q: string; a: never }[]) =>
+    toThread(withLiveHygieneMarkers(threadMessages(rows, live, null), live), meta).turns.find((t) => t.role === "assistant")!;
+  const liveWithProposal = () => [{ q: "q", a: parseChatSse(sseBody(PROPOSAL, HYGIENE_STATUS)) as never }];
+  const savedWithProposal = () => [savedRow([PROPOSAL, { kind: "output_hygiene_failure", code: "draft_marker" }])];
+  for (const [label, current, outcome] of [
+    ["matching", { manufacturer: "smc", model: "ss5y3 duw01302" }, "confirmed"],
+    ["different", { manufacturer: "Rockwell Automation", model: "PowerFlex 525" }, "superseded"],
+  ] as const) {
+    it(`${label} confirmed identity -> ${outcome}, live and saved`, () => {
+      for (const turn of [project(withIdentity(current), [], liveWithProposal()), project(withIdentity(current), savedWithProposal(), [])]) {
+        expect(turn.lifecycle).toBe("failed");
+        expect(turn.parts).toContainEqual(expect.objectContaining({ type: "identity_proposal", manufacturer: "SMC", priorOutcome: outcome }));
+        expect(turn.parts).toContainEqual({ type: "error", error: { code: "provider_failure", message: HUB_MESSAGE, retryable: false } });
+      }
+    });
+  }
 });

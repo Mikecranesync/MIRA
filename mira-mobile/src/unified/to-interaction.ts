@@ -368,9 +368,10 @@ export function toTurn(msg: AdapterMessage, meta: UnifiedNotebookMeta): Interact
     id: msg.id,
     threadId: threadIdFor(meta),
     role: msg.role,
-    parts: hygiene
-      ? withHygieneReason(msg).map(toInteractionPart).map(hygieneErrorPart)
-      : msg.parts.map(toInteractionPart).map((part) => settleIdentityProposal(part, meta)),
+    // #6169 R1 F2: the hygiene branch only drops the fallback text and marker and rewords the
+    // error; every retained part (an identity card included) settles exactly as on any turn.
+    parts: (hygiene ? withHygieneReason(msg).map(toInteractionPart).map(hygieneErrorPart) : msg.parts.map(toInteractionPart))
+      .map((part) => settleIdentityProposal(part, meta)),
     lifecycle: lifecycleOf(msg),
     context: contextFor(meta, disputed),
     createdAt: meta.capturedAt,
