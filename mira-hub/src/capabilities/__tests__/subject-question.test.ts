@@ -421,9 +421,9 @@ describe("GET notebook detail: ask the technician (#6146)", () => {
   const CAT_NB = { ...NOTEBOOK, catalogNumber: N };
   const CAT_ID = { ...SIEMENS_TP700, catalogNumber: N, identityRevision: 1 };
   const CAT_KEY = subjectKey(CAT_ID, [saved(N)]);
-  const catalogSet = (notebook: Record<string, unknown> = CAT_NB) => {
+  const catalogSet = (notebook: Record<string, unknown> = CAT_NB, entries: unknown[] = [saved(N)]) => {
     vi.mocked(getNotebook).mockResolvedValue(notebook as never);
-    readSubjectSnapshot.mockResolvedValue({ identity: CAT_ID, entries: [saved(N)] });
+    readSubjectSnapshot.mockResolvedValue({ identity: CAT_ID, entries });
   };
   const withheldNoQuestion = (body: Record<string, unknown>, label = "") => {
     expect(body.manualSearch, label).toBeNull();
@@ -516,6 +516,35 @@ describe("GET notebook detail: ask the technician (#6146)", () => {
     vi.mocked(listTurns).mockResolvedValue([turn(PARKER_NEAR_NUMBER, { evidence: [answered("something_else")] })] as never);
     await oldClientShows();
     withheldNoQuestion(await (await GET(askingClient, params)).json());
+  });
+
+  // #6193 R3 F5: a key with no ticked number in it holds no confirmation, so reopening and
+  // confirming the same identity again leaves it unchanged. No question is asked on such a key, and
+  // no answer saved under one counts: the status stays withheld until a question about this machine
+  // alone, or a ticked number, settles it.
+  const NO_TICK_KEY = subjectKey(CAT_ID, []);
+  it("R3 F5: catalog number set, no ticked number, an answer that no longer counts on the newest question: withheld, no question", async () => {
+    catalogSet(CAT_NB, []);
+    vi.mocked(listTurns).mockResolvedValue([turn(TWO_MAKERS, { evidence: [answered("this_machine")] })] as never);
+    await oldClientShows();
+    expect(NO_TICK_KEY).not.toBe(KEY); // precondition: the saved answer no longer counts
+    withheldNoQuestion(await (await GET(askingClient, params)).json());
+    expect(readSubjectSnapshot).toHaveBeenCalledTimes(1); // precondition: the identity now on record was read
+  });
+
+  it("R3 F5: catalog number set, 'this machine' saved under a key with no ticked number: withheld, no question", async () => {
+    catalogSet(CAT_NB, []);
+    vi.mocked(listTurns).mockResolvedValue([turn(TWO_MAKERS, { evidence: [answered("this_machine", NO_TICK_KEY)] })] as never);
+    await oldClientShows();
+    withheldNoQuestion(await (await GET(askingClient, params)).json());
+    expect(readSubjectSnapshot).toHaveBeenCalledTimes(1); // precondition: the key now on record was read, and it is the saved one
+  });
+
+  it("control: the same stale answer with the ticked number still on record is asked again", async () => {
+    catalogSet(CAT_NB, [saved(N)]);
+    vi.mocked(listTurns).mockResolvedValue([turn(TWO_MAKERS, { evidence: [answered("this_machine")] })] as never);
+    const body = await (await GET(askingClient, params)).json();
+    expect(body.subjectQuestion).toEqual({ turnId: "t", manufacturer: "Siemens", model: "TP700", subjectKey: CAT_KEY });
   });
 
   it("the key changes with the maker, model, catalog number, ticked number and confirmation, and nothing else", () => {

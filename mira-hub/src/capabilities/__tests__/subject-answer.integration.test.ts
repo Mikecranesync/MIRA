@@ -453,6 +453,41 @@ d("recordSubjectAnswer + the notebook read (real Postgres, #6146)", () => {
     stillWithheld(await readNotebook({ canAskSubject: "1" }));
   });
 
+  // #6193 R3 F5: a key with no ticked number holds no confirmation, so reopening and confirming the
+  // same identity again does not change it. The save refuses any answer while no ticked number for
+  // this identity is on record, in the same locked read that checks the key.
+  it("R3 F5 (#6193): with no ticked number on record, an answer is refused even with the current key", async () => {
+    await setColumns(`confirmed_numbers = '[]'::jsonb`);
+    const current = subjectKey({ manufacturer: "Siemens", model: "TP700", catalogNumber: "", identityRevision: await revision() }, []);
+    const before = await evidence();
+    expect(await save({ subjectKey: current })).toBe("changed");
+    expect(await evidence()).toEqual(before);
+    expect(answers(await evidence())).toHaveLength(0); // precondition: nothing was saved before either
+  });
+
+  it("R3 F5 (#6193): reopened and confirmed again with the catalog number and no tick: never asked, the old card refused, still withheld", async () => {
+    const catalogIdentity = { manufacturer: "Siemens", model: "TP700", catalogNumber: N };
+    expect((await answerTurn("something_else")).status).toBe(200);
+    expect(await updateNotebook(TENANT, NB, { catalogNumber: N })).toBe(true);
+    const catKey = subjectKey({ ...catalogIdentity, identityRevision: await revision() }, [entry()]);
+    expect((await readNotebook({ canAskSubject: "1" })).subjectQuestion?.subjectKey).toBe(catKey); // precondition: the card the technician was shown
+    for (let pass = 1; pass <= 2; pass++) {
+      expect(await updateNotebook(TENANT, NB, { identityStatus: "candidate" })).toBe(true);
+      const seen = await evidence();
+      expect((await answerTurn("this_machine", catKey)).status).toBe(409);
+      expect(await evidence()).toEqual(seen);
+      stillWithheld(await readNotebook({ canAskSubject: "1" }));
+      expect(await confirmNotebookIdentity(TENANT, NB, catalogIdentity, { number: N, code: N.replace(/-/g, "") })).toEqual({ ok: true, numberSaved: false });
+      const noTick = subjectKey({ ...catalogIdentity, identityRevision: await revision() }, []);
+      expect(((await testPool.query<{ c: unknown[] }>(`SELECT confirmed_numbers AS c FROM equipment_notebooks WHERE id = $1::uuid`, [NB])).rows[0]!.c)).toEqual([]); // precondition: no ticked number is on record
+      stillWithheld(await readNotebook({ canAskSubject: "1" }));
+      expect((await answerTurn("this_machine", noTick)).status).toBe(409);
+      expect(await evidence()).toEqual(seen);
+      stillWithheld(await readNotebook({ canAskSubject: "1" }));
+      expect((await readNotebook({})).manualSearch).toEqual(READY); // an old client: main's result
+    }
+  });
+
   it("end to end: asked, answered through the route, then shown; an old client never changes", async () => {
     const read = async (extra: Record<string, string>) =>
       (await GET(

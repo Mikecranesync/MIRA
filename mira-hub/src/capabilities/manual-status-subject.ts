@@ -145,8 +145,9 @@ export function subjectReader(input: {
    * #6146: the thread is own, and the client can be asked. The rule (#6193 R2 F4, whatever made the
    * thread own): once its deciding question has a saved answer, the status shows only on a "this
    * machine" answer given for the identity and confirmation now on record (`key`). An answer that no
-   * longer counts (or that cannot be checked, `key` empty) withholds; it is asked again only under
-   * the newest answer, on a turn the reader owns. A question never answered is asked only when
+   * longer counts withholds; it is asked again only under the newest answer, on a turn the reader
+   * owns. One that cannot be checked (`key` empty, or no ticked number for this identity in it,
+   * #6193 R3 F5) withholds and is never asked again. A question never answered is asked only when
    * `askUnanswered` (a ticked number made the thread own) and its wording names another maker;
    * otherwise it keeps the result it had before the question existed.
    */
@@ -160,11 +161,16 @@ export function subjectReader(input: {
     // The deciding question: the newest one that decides anything, as `threadStatusScope` reads them.
     const decider = [...rows].reverse().find((t) => threadStatusScope([t.question], settled) !== "undecided");
     if (!decider) return "own";
+    // #6193 R3 F5: an answer can be checked only against a key that holds a ticked number for this
+    // identity. That number's confirmation time is what makes reopening and confirming the identity
+    // again change the key; a key without one survives it. So with none on record, no saved answer
+    // counts and nothing is asked, as on main, where a question is only ever asked with one.
+    const checkable = key !== "" && confirmed.length > 0;
     // A question only under the newest answer the response holds (where the status sits), on a turn
     // this reader owns, never on a failed answer (a retry rewrites that turn, R1 F2), and only with a
     // key the answer can be checked against.
     const askable =
-      key !== "" && decider.id === turns.at(-1)?.id && decider.ownerUserId === viewerUserId && decider.answerStatus !== "error";
+      checkable && decider.id === turns.at(-1)?.id && decider.ownerUserId === viewerUserId && decider.answerStatus !== "error";
     const ask = (): "other" => {
       asked = { turnId: decider.id, subjectKey: key };
       return "other";
@@ -173,7 +179,7 @@ export function subjectReader(input: {
     // question for as long as that question decides the thread (R1 F1), so a follow-up that decides
     // nothing never brings back a status the technician turned down.
     if (hasSubjectAnswer(decider.evidence)) {
-      const answer = key ? latestSubjectAnswer(decider.evidence, key) : null;
+      const answer = checkable ? latestSubjectAnswer(decider.evidence, key) : null;
       if (answer) return answer === "this_machine" ? "own" : "other";
       // #6193 R1 F1: given for an earlier identity or confirmation, it no longer decides, but it is
       // not a question nobody answered: withheld, and asked again where it can be.

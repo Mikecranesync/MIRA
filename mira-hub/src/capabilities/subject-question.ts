@@ -262,7 +262,10 @@ export async function recordSubjectAnswer(opts: {
        AND client_request_state = 'complete' AND answer_status IS DISTINCT FROM 'error'`;
     const locked = await c.query(`SELECT evidence FROM equipment_notebook_turns WHERE ${where} FOR UPDATE`, key);
     if (locked.rowCount !== 1) return "not_found";
-    if (opts.subjectKey !== current) return "changed";
+    // #6193 R3 F5: and only while a ticked number for this identity is on record, read under the
+    // same lock: a key without one holds no confirmation, so it would survive the identity being
+    // reopened and confirmed again.
+    if (opts.subjectKey !== current || entriesForIdentity(snapshot.entries, snapshot.identity).length === 0) return "changed";
     const evidence: unknown[] = Array.isArray(locked.rows[0].evidence) ? locked.rows[0].evidence : [];
     const next = [
       ...evidence.filter((e) => !isSubjectAnswerEntry(e)),
