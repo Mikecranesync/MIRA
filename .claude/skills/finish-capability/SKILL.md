@@ -1,15 +1,9 @@
 ---
 name: finish-capability
-description: >-
-  Use when a capability, feature, or flag-gated behaviour is about to be called
-  done, shipped, or complete — and when adding a new gate flag. Trigger on "is
-  this done", "ready to merge", "ship it", "turn it on", "enable in prod", or on
-  adding any os.getenv("*_ENABLED"). Enforces that merged is not done:
-  connected, tested by a named CI job, enabled somewhere real, proven with
-  evidence — or explicitly blocked/deferred/retired in the registry.
-# Manual-only: it reads Doppler flag state and edits the capability registry. Run only when a person asks; never auto-invoke.
-disable-model-invocation: true
+description: "Closure checklist before calling a capability, feature or flag-gated behaviour done, shipped or ready to merge, and when adding any *_ENABLED gate flag. Enforces that merged is not done: connected, tested by a named CI job, enabled somewhere real, proven with evidence, or explicitly blocked, deferred or retired in the registry."
 ---
+
+> **The checklist loads automatically; actions ask first.** Answering the seven questions from the repository is read-only. Reading a flag's value in Doppler and editing `CAPABILITY_CLOSURE.yaml` each need the user's explicit OK, naming the environment or the change.
 
 # Finish a capability
 
@@ -47,7 +41,7 @@ one, that is the finding — say so rather than filling it in.
    several suites here exist and run nowhere (#3089). Is that job in `ci-gate`'s
    `needs`? If not, it cannot fail a merge and is not a guard.
 4. **Environment and flag state** — what is the flag, and what is it set to in
-   dev/staging/prod? Read Doppler by name only: `doppler secrets --only-names --project factorylm
+   dev/staging/prod? Ask the user before any Doppler read, naming the environment. Read Doppler by name only: `doppler secrets --only-names --project factorylm
    --config <env>` confirms the flag exists, and for a boolean flag only,
    `doppler secrets get <FLAG> --plain --project factorylm --config <env>`. Never
    run bare `doppler secrets` (it prints every secret value), and never read a
@@ -56,7 +50,7 @@ one, that is the finding — say so rather than filling it in.
 5. **Evidence or blocker** — what artifact proves it works? "Enabled" is not
    "proven". No artifact ⇒ record a blocker, do not claim done.
 6. **Rollback** — how is it turned off, and has that been checked?
-7. **Registry** — update `CAPABILITY_CLOSURE.yaml` and run the validator.
+7. **Registry** — propose the `CAPABILITY_CLOSURE.yaml` change, apply it once the user agrees, and run the validator.
 
 ## If you are enabling a flag
 

@@ -1,9 +1,11 @@
 ---
 name: session-handoff
-description: Use at the end of a working session, before handing off, or when asked "what's left / what's unmerged / did we push everything". Screens the repo for uncommitted work, stray worktrees, unpushed branches, stashes, and outstanding operator-only actions — and enforces the rule that foreign WIP is never swept into a commit.
+description: Read-only end-of-session screen. Use before handing off, or when asked "what's left / what's unmerged / did we push everything". Screens the repo for uncommitted work, stray worktrees, unpushed branches, stashes, and outstanding operator-only actions — and enforces the rule that foreign WIP is never swept into a commit.
 ---
 
 # Session Handoff
+
+> **Guidance loads automatically; actions ask first.** The screen below is read-only. Removing a worktree, deleting a branch, committing or pushing needs the user's explicit OK for each named item.
 
 The purpose of a handoff is not to make the tree look clean. It is to make the
 **real state legible** — including the parts that are someone else's problem, and
@@ -99,11 +101,15 @@ git worktree list | grep -E '<your worktree paths>'
 git ls-remote --heads origin '<your branch patterns>'
 ```
 
-Every worktree you created is removed, every branch you created is merged or
-explicitly parked with a reason. Use `git worktree remove <path>` — on Windows a
-plain `rm -rf` fails on locked files and leaves a corrupt registration behind.
-Never remove a worktree that is dirty or whose branch is flagged `UNPUSHED:` or
-`NO-REMOTE`. Report it instead.
+List every worktree and branch you created, with its state. This screen is
+read-only: a status or "what's left" question never removes anything.
+
+Remove a worktree only when the user explicitly asks to close out the session, and
+only the worktrees they name or confirm from your list (a clean, pushed worktree may
+be parked on purpose for the next session). Use `git worktree remove <path>` — on
+Windows a plain `rm -rf` fails on locked files and leaves a corrupt registration
+behind. Never remove a worktree that is dirty or whose branch is flagged
+`UNPUSHED:` or `NO-REMOTE`. Report it instead.
 
 ## What the handoff must state
 

@@ -1,17 +1,9 @@
 ---
 name: retrieval-diagnostics
-description: >
-  Use when a MIRA bot/chat answer is ungrounded, refuses ("the KB does not contain
-  enough information") for content that should exist, cites the wrong vendor, or when
-  seeds/uploads just landed and you need to confirm they're retrievable. Trigger on:
-  "why did MIRA refuse / not cite", "retrieval miss", "the bench regressed", "did the
-  seed take", "wrong manufacturer chunks", "recall looks thin". Diagnoses retrieval at
-  the PRODUCTION layer (recall_knowledge) — NOT through a benchmark harness wrapper —
-  and carries the verify-before-guessing discipline that turned a wrong "ranking fix"
-  into the real NULL-embedding fix (2026-06-17, PRs #2083/#2085). Its backfill writes
-  embeddings and its bench spends money, so run it only when a person asks.
-disable-model-invocation: true
+description: "Diagnose MIRA retrieval misses on the production recall path. Use when an answer is ungrounded, refuses for content that should exist, cites the wrong vendor, a bench regressed, or a seed or upload needs to be confirmed retrievable. Read-only diagnosis loads automatically; the backfill and the bench ask first."
 ---
+
+> **Guidance loads automatically; actions ask first.** Actions 1 and 2 are read-only reads on staging. Action 3 (backfill) writes embeddings and action 4 (bench) spends money: each needs the user's explicit OK first, on staging only.
 
 # Retrieval Diagnostics
 
@@ -156,6 +148,8 @@ exists + NULL embedding → coverage (action 3); doesn't exist → seed it; wron
 drop → cross-vendor (`uns_resolver.canonical_vendor`, #2083).
 
 ### 3. Embedding-coverage backfill + canary — "make seeded chunks retrievable"
+
+**Writes the knowledge base: stop and get the user's OK before the non-dry-run backfill.**
 
 SQL seeds insert text-only rows (no `embedding` column) → `embedding = NULL` →
 invisible to the vector + product-name streams. Repair (full procedure:

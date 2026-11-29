@@ -1,8 +1,9 @@
 ---
 name: bot-grounding-tests
-description: Use when editing mira-bots/shared/neon_recall.py, mira-bots/shared/workers/rag_worker.py, mira-bots/shared/engine.py recall path, mira-bots/benchmarks/deepeval_suite.py, mira-bots/shared/inference/router.py, tests/golden_*.csv, or any code that affects whether bot replies cite KB chunks vs. fall back to generic industrial knowledge. Surfaces the GS11 regression test suite installed 2026-05-18 after the Ollama-embed-sidecar-down demo failure. Mandatory pre-push check for retrieval-layer edits. The LLM-judged layer spends money, so run it only when a person asks.
-disable-model-invocation: true
+description: "Grounding regression checks for retrieval-layer edits. Use before pushing changes to neon_recall.py, rag_worker.py, the engine recall path, deepeval_suite.py, router.py or tests/golden_*.csv, or when bot replies stop citing KB chunks. The default checks are hermetic and free; the LLM-judged layer spends money and asks first."
 ---
+
+> **Guidance loads automatically; actions ask first.** The default pytest layers are hermetic, with no network and no spend. The LLM-judged layer needs an approved budget and staging config.
 
 # Bot grounding test surface
 

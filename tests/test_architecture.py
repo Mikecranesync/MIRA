@@ -1737,3 +1737,48 @@ def test_skills_lint_keeps_dashes_inside_a_description(tmp_path):
     (agents / "dashes").symlink_to("../../.claude/skills/dashes")
     assert lint.lint(tmp_path) == []
     assert lint._frontmatter((d / "SKILL.md").read_text(encoding="utf-8"))["description"] == desc
+
+
+def test_skills_lint_rejects_malformed_codex_policy_and_unflagged_guidance(tmp_path):
+    lint = _load_skills_lint()
+    good = "name: {n}\ndescription: Does a thing. Use when the thing is needed.\n"
+    agents = tmp_path / ".agents" / "skills"
+    agents.mkdir(parents=True)
+
+    d = _write_skill(
+        tmp_path, "stripe", good.format(n="stripe") + "disable-model-invocation: true\n"
+    )
+    (d / "agents").mkdir()
+    (d / "agents" / "openai.yaml").write_text(
+        "policy:\n  allow_implicit_invocation: true\n  allow_implicit_invocation: false\n",
+        encoding="utf-8",
+    )
+    (agents / "stripe").symlink_to("../../.claude/skills/stripe")
+
+    q = _write_skill(tmp_path, "qa", good.format(n="qa"))
+    (q / "agents").mkdir()
+    (q / "agents" / "openai.yaml").write_text(
+        'policy:\n  allow_implicit_invocation: "no"\n', encoding="utf-8"
+    )
+    (agents / "qa").symlink_to("../../.claude/skills/qa")
+
+    out = "\n".join(lint.lint(tmp_path))
+    for needle in (
+        "stripe/agents/openai.yaml: invalid YAML",
+        "stripe/agents/openai.yaml: Codex-visible operational skill needs",
+        "qa/agents/openai.yaml: policy.allow_implicit_invocation must be true or false",
+        "qa/SKILL.md: guidance skill must say its consequential actions ask first",
+    ):
+        assert needle in out, (needle, out)
+
+    (d / "agents" / "openai.yaml").write_text(
+        "policy:\n  allow_implicit_invocation: false\n", encoding="utf-8"
+    )
+    (q / "agents" / "openai.yaml").write_text(
+        "policy:\n  allow_implicit_invocation: true\n", encoding="utf-8"
+    )
+    (q / "SKILL.md").write_text(
+        "---\n" + good.format(n="qa") + "---\n> Guidance loads automatically; actions ask first.\n",
+        encoding="utf-8",
+    )
+    assert lint.lint(tmp_path) == []

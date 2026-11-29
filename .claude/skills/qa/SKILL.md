@@ -1,9 +1,9 @@
 ---
 name: qa
-description: Use when running a Playwright/E2E QA spec against a deployed environment — confirms the latest commit is actually live FIRST, then runs the spec, reports pass/skip/fail counts, and updates the linked GitHub issue. Prevents the recurring false "QA failed" that is really "the deploy hadn't landed yet". Triggers on "run QA", "run the Playwright spec", "verify the deploy", "regression check the live site".
-# Manual-only: it runs specs against deployed environments and comments on GitHub issues. Run only when a person asks; never auto-invoke.
-disable-model-invocation: true
+description: "QA against a deployed environment. Use when asked to run QA or a Playwright/E2E spec, verify a deploy, or regression-check the live site. Confirms the latest commit is actually live before trusting a failure, then reports pass/skip/fail counts."
 ---
+
+> **Guidance loads automatically; actions ask first.** Checking which build is live is read-only. Running a spec against a deployed environment needs the user's go-ahead naming the environment, and posting to a GitHub issue needs them to confirm the drafted text.
 
 # qa
 
@@ -19,7 +19,7 @@ QA specs were repeatedly diagnosed as "VPS not deployed" — the spec ran agains
    - Get the expected commit: `git rev-parse --short HEAD` (or the PR's merge sha).
    - Probe prod for it — a `/api/health` version field, image age, or a behavioural marker unique to this change.
    - If the live build is older than the change under test → **stop**. The deploy hasn't landed; await it before running the spec, and never trigger a deploy from here. Do NOT report the spec result as a regression.
-2. **Run the spec against the deployed URL** (not localhost — localhost can't catch deploy regressions). Against production, run only read-only specs; a spec that creates accounts, sends email or touches billing targets staging:
+2. **After the user's go-ahead naming the environment, run the spec against the deployed URL** (not localhost — localhost can't catch deploy regressions). Against production, run only read-only specs; a spec that creates accounts, sends email or touches billing targets staging:
    - Hub proof specs: `mira-hub/tests/e2e/*-proof.spec.ts` (for example `folder-brain-proof.spec.ts`).
    - mira-web visible surfaces: prefer `design-ship-routine`'s `bun run verify:live`.
    - AskMira / kiosk: follow `docs/runbooks/kiosk-askmira-deploy-and-verify.md`.

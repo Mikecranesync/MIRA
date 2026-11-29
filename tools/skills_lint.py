@@ -29,13 +29,11 @@ COLLECTIONS = frozenset({"marketing"})
 OPERATIONAL = frozenset(
     {
         "autonomous-run",
-        "bot-grounding-tests",
         "component-profile-builder",
         "conversation-forensic",
         "defect-workflow",
         "design-ship-routine",
         "fieldbus-discovery",
-        "finish-capability",
         "ignition-webdev",
         "kb-benchmark",
         "knowledge-ingest",
@@ -50,9 +48,7 @@ OPERATIONAL = frozenset(
         "print-eval-email-loop",
         "product-orchestrator",
         "promo-director",
-        "qa",
         "qr-onboarding",
-        "retrieval-diagnostics",
         "ship-pr",
         "smart-commit",
         "stripe",
@@ -61,6 +57,20 @@ OPERATIONAL = frozenset(
         "work-order-history-miner",
     }
 )
+
+# Guidance skills that load automatically in both tools but contain steps that
+# act. Each must not be manual-only, must allow implicit invocation for Codex,
+# and must state in its body that those steps ask first.
+GUIDED = frozenset(
+    {
+        "bot-grounding-tests",
+        "finish-capability",
+        "qa",
+        "retrieval-diagnostics",
+        "session-handoff",
+    }
+)
+GUIDED_MARKER = "actions ask first"
 
 # Operational skills Codex must not see at all: they act on main, on a plant
 # network, or run unattended. Every other skill must be linked for Codex.
@@ -83,6 +93,31 @@ TAG_RE = re.compile(r"<[A-Za-z/][^>]*>")
 MAX_DESCRIPTION = 1024
 
 
+class _UniqueKeyLoader(yaml.SafeLoader):
+    """SafeLoader that rejects duplicate mapping keys, as typed loaders do."""
+
+
+def _construct_unique_mapping(loader, node, deep=False):
+    keys = set()
+    for key_node, _ in node.value:
+        key = loader.construct_object(key_node, deep=deep)
+        if key in keys:
+            raise yaml.constructor.ConstructorError(
+                None, None, f"duplicate key {key!r}", key_node.start_mark
+            )
+        keys.add(key)
+    return loader.construct_mapping(node, deep=deep)
+
+
+_UniqueKeyLoader.add_constructor(
+    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_unique_mapping
+)
+
+
+def _load(text: str):
+    return yaml.load(text, Loader=_UniqueKeyLoader)  # noqa: S506 - SafeLoader subclass
+
+
 def _frontmatter(text: str) -> dict | None:
     # The header sits between two standalone `---` lines; a `---` inside a value
     # or trailing text on a delimiter line must not count as a delimiter.
@@ -94,22 +129,33 @@ def _frontmatter(text: str) -> dict | None:
     except StopIteration:
         return None
     try:
-        data = yaml.safe_load("\n".join(lines[1:end]))
+        data = _load("\n".join(lines[1:end]))
     except yaml.YAMLError:
         return None
     return data if isinstance(data, dict) else None
 
 
-def _implicit_allowed(skill_dir: Path) -> bool:
+def _codex_policy(skill_dir: Path) -> tuple[bool | None, str | None]:
+    """Return (allow_implicit_invocation, problem) from agents/openai.yaml.
+
+    (None, None) when the file is absent. Codex discards metadata it cannot
+    deserialize and falls back to implicit invocation, so anything malformed is
+    a problem, not a silent default.
+    """
     cfg = skill_dir / "agents" / "openai.yaml"
     if not cfg.is_file():
-        return True
+        return None, None
     try:
-        data = yaml.safe_load(cfg.read_text(encoding="utf-8")) or {}
-    except yaml.YAMLError:
-        return True
+        data = _load(cfg.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        return None, f"invalid YAML ({str(exc).splitlines()[0]})"
     policy = data.get("policy") if isinstance(data, dict) else None
-    return not (isinstance(policy, dict) and policy.get("allow_implicit_invocation") is False)
+    if not isinstance(policy, dict):
+        return None, "needs a `policy:` mapping"
+    value = policy.get("allow_implicit_invocation")
+    if not isinstance(value, bool):
+        return None, "policy.allow_implicit_invocation must be true or false"
+    return value, None
 
 
 def lint(root: Path) -> list[str]:
@@ -169,6 +215,11 @@ def lint(root: Path) -> list[str]:
                 problems.append(f"{rel}: broken link")
             linked.add(entry.name)
 
+    for name in sorted(skills):
+        _, err = _codex_policy(claude / name)
+        if err:
+            problems.append(f".claude/skills/{name}/agents/openai.yaml: {err}")
+
     for name in sorted(OPERATIONAL):
         fm = skills.get(name)
         if fm is None:
@@ -176,11 +227,24 @@ def lint(root: Path) -> list[str]:
         rel = f".claude/skills/{name}/SKILL.md"
         if fm.get("disable-model-invocation") is not True:
             problems.append(f"{rel}: operational skill needs `disable-model-invocation: true`")
-        if name in linked and _implicit_allowed(claude / name):
+        if name in linked and _codex_policy(claude / name)[0] is not False:
             problems.append(
                 f".claude/skills/{name}/agents/openai.yaml: Codex-visible operational skill needs "
                 "policy.allow_implicit_invocation: false"
             )
+    for name in sorted(GUIDED):
+        fm = skills.get(name)
+        if fm is None:
+            continue
+        rel = f".claude/skills/{name}/SKILL.md"
+        if fm.get("disable-model-invocation") is True:
+            problems.append(f"{rel}: guidance skill must load automatically")
+        if _codex_policy(claude / name)[0] is False:
+            problems.append(
+                f".claude/skills/{name}/agents/openai.yaml: guidance skill must allow implicit invocation"
+            )
+        if GUIDED_MARKER not in (claude / name / "SKILL.md").read_text(encoding="utf-8").lower():
+            problems.append(f"{rel}: guidance skill must say its consequential {GUIDED_MARKER}")
     for name in sorted(CLAUDE_ONLY & linked):
         problems.append(f".agents/skills/{name}: Claude-only skill must not be linked for Codex")
     for name in sorted(set(skills) - CLAUDE_ONLY - linked):

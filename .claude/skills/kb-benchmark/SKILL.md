@@ -26,42 +26,22 @@ it misses.
 
 ## Benchmark Modes
 
-### Full run — Claude + RAG (standard)
+> **RAG runs are disabled.** With `--rag`, `tests/mira_eval.py` retrieves under whatever
+> `MIRA_TENANT_ID` is set, which includes that tenant's private uploads, and sends the chunk
+> text to the cloud provider. Until the runner restricts retrieval to the shared public corpus
+> (tracked in #6209), do not run any `--rag` recipe. Say so and stop if asked.
+
+### Baseline — model knowledge only (no KB)
+
+After the user approves a dollar budget:
+
 ```bash
-cd "$(git rev-parse --show-toplevel)"
 doppler run --project factorylm --config stg -- \
-  python3 tests/mira_eval.py --claude --rag --ollama-url "$OLLAMA_BASE_URL"
+  python3 tests/mira_eval.py --openai --budget-usd <approved>
 ```
 
-### RAG ablation — Claude without KB (shows baseline model knowledge)
-```bash
-doppler run --project factorylm --config stg -- \
-  python3 tests/mira_eval.py --claude
-```
-
-### Domain spotlight — isolate one weak area
-```bash
-doppler run --project factorylm --config stg -- \
-  python3 tests/mira_eval.py --claude --rag \
-  --ollama-url "$OLLAMA_BASE_URL" \
-  --domain "Motor Theory"
-```
-
-### Hard questions only
-```bash
-doppler run --project factorylm --config stg -- \
-  python3 tests/mira_eval.py --claude --rag \
-  --ollama-url "$OLLAMA_BASE_URL" \
-  --difficulty hard
-```
-
-### Quick smoke test (first 20 questions)
-```bash
-doppler run --project factorylm --config stg -- \
-  python3 tests/mira_eval.py --claude --rag \
-  --ollama-url "$OLLAMA_BASE_URL" \
-  --limit 20
-```
+Add `--domain "<substring>"`, `--difficulty easy|medium|hard` or `--limit <n>` to narrow the
+run. `--claude` has no budget cap; use it only with the owner's explicit approval.
 
 ---
 
