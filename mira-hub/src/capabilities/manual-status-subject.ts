@@ -130,7 +130,8 @@ export function subjectReader(input: {
   threadId: string;
   turns: Turn[];
   machine: Machine;
-  /** #6085: numbers the technician confirmed; read only when the scope without them is "other".
+  /** #6085: numbers the technician confirmed; read when the scope without them is "other", or
+   *  (#6193 R2 F4) when an asking client's own thread holds a saved answer to check.
    *  #6146 R2 F9: with the `subjectKey` of the identity and confirmation they belong to. */
   confirmedNumbers?: () => Promise<{ numbers: readonly string[]; subjectKey: string }>;
   /** #6146: the client can show the subject question. Only then is a saved answer read or a

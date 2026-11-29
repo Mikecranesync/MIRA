@@ -112,7 +112,8 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
     const subject = subjectReader({
       tenantId: ctx.tenantId, notebookId: id, viewerUserId: ctx.userId, threadId, turns, machine,
       // #6085: no reader unless confirmed numbers can count; the reader itself runs only
-      // when this thread would otherwise be withheld.
+      // when this thread would otherwise be withheld, or (#6193 R2 F4) when an asking
+      // client's own thread holds a saved answer to check.
       // #6146 R2 F9: with the key of the identity and confirmation they belong to. An old client
       // never uses the key, so its read is main's exactly.
       confirmedNumbers: numbersApply(statusForSubject, notebook)
