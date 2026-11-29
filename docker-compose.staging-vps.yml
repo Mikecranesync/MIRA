@@ -462,6 +462,8 @@ services:
       - MIRA_EQUIPMENT_NAV=${MIRA_EQUIPMENT_NAV:-0}
       # Per-turn output ceiling under the seam (cost guard).
       - MIRA_TURN_MAX_OUTPUT_TOKENS=${MIRA_TURN_MAX_OUTPUT_TOKENS:-4000}
+      # One owner-approved CV-101 qualification run. Empty leaves the meter off.
+      - MIRA_CV101_SPEND_GRANT=${MIRA_CV101_SPEND_GRANT:-}
       - HUB_CMMS_API_URL=http://stg-atlas-api:8080
       - ATLAS_API_USER=${ATLAS_API_USER:-}
       - ATLAS_API_PASSWORD=${ATLAS_API_PASSWORD:-}

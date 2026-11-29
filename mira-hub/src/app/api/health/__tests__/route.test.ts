@@ -3,6 +3,7 @@
 // they run against the production gate rather than a compose default.
 import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/capabilities/auth-schema",()=>({assertAuthMigrationReady:vi.fn(async()=>undefined)}));
+import { admitCv101Turn, bookCv101ProviderAttempt, resetCv101TurnsForTests, withCv101SpendScope } from "@/capabilities/cv101-frozen-spend";
 import { GET } from "../route";
 
 const saved = { ...process.env };
@@ -91,6 +92,39 @@ describe("GET /api/health approvedRetrievalEnforced", () => {
       expect(after.inferenceFingerprint.hash).not.toBe(before.inferenceFingerprint.hash);
       expect(after.deploymentGeneration).toBe(before.deploymentGeneration);
     });
+  });
+
+  it("publishes CV-101 spend counters only for the approved staging grant", async () => {
+    process.env.NEON_DATABASE_URL = "postgres://x";
+    process.env.INGEST_URL = "http://ingest";
+    resetCv101TurnsForTests();
+    try {
+      process.env.OTEL_RESOURCE_ATTRIBUTES = "deployment.environment.name=staging";
+      delete process.env.MIRA_CV101_SPEND_GRANT;
+      expect(await (await GET()).json()).not.toHaveProperty("cv101AvailableTurns");
+      process.env.MIRA_CV101_SPEND_GRANT = "grant-7258172175";
+      const start = await (await GET()).json();
+      expect(start).toMatchObject({ cv101AvailableTurns: 8, cv101BookedMicros: 0 });
+      expect(start.inferenceFingerprint.summary.cv101FrozenSpend).toEqual({
+        runId: "grant-7258172175", turns: 8, microsPerTurn: 143_750,
+      });
+
+      withCv101SpendScope(start.deploymentGeneration, () => {
+        expect(admitCv101Turn("strangerwalk-cv101-grant-7258172175@factorylm.com", start.deploymentGeneration)).toBeNull();
+        expect(bookCv101ProviderAttempt({ name: "Jev", model: "jev-1.13.0" }, 65_536, 0)).toBe(true);
+      });
+      const active = await (await GET()).json();
+      expect(active).toMatchObject({ cv101AvailableTurns: 7, cv101BookedMicros: 2753 });
+      expect(active.inferenceFingerprint.hash).toBe(start.inferenceFingerprint.hash);
+
+      process.env.OTEL_RESOURCE_ATTRIBUTES = "deployment.environment.name=production";
+      const production = await (await GET()).json();
+      expect(production).not.toHaveProperty("cv101AvailableTurns");
+      expect(production).not.toHaveProperty("cv101BookedMicros");
+      expect(production.inferenceFingerprint.summary).not.toHaveProperty("cv101FrozenSpend");
+    } finally {
+      resetCv101TurnsForTests();
+    }
   });
 
   describe("telemetry", () => {
