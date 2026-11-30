@@ -70,16 +70,16 @@ const INCOMPLETE_TAIL =
   /^(?:[ \t]*[/^×±~⎓=·⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻₀₁₂₃₄₅₆₇₈₉]|[-.,]\p{L}|[^\s\p{L}\d]\d|[ \t]*[-(]?[ \t]*(?:ac|dc|a\.c\.|d\.c\.|rms|r\.m\.s\.|peak|pk-pk|pk|p-p|pp|avg)(?![\p{L}\d]))/u;
 /**
  * Where an excerpt was cut (#6213 R5): context-selection.ts modelVisibleEvidence puts this private-use
- * character in place of the first character the model was not shown. A value is unfinished, never
- * usable, when the cut falls where this parser would still be deciding whether the quantity goes on
- * (the tail is normalized first, so every kind of space counts): right after it, or after one mark
- * ("24 m" of "24 mm", "24 V-" of "24 V-DC", "24 V." of "24 V.DC"), or after spaces in the next word or
- * continuing sign ("24 N · m" of "24 N · m/s", "24 V D" of "24 V DC", "24 V (" of "24 V (AC)").
- * After a mark and a space nothing continues a quantity, so "24 psi. " keeps a complete 24 psi.
+ * character in place of the first character the model was not shown. `continues` decides whether a
+ * quantity goes on from at most: spaces, one "-" or "(", spaces, and one run of non-space characters
+ * (a sign, a mark and a letter or digit, a waveform qualifier, a second unit word). So a value is
+ * unfinished, never usable, when the cut falls inside that much of its tail: "24 m" of "24 mm", "24 V(A"
+ * of "24 V(AC)", "24 V- " of "24 V- DC", "24 V p-" of "24 V p-p", "24 N · m" plus any run of spaces of
+ * "24 N · m/s" (the tail is normalized first, so every kind of space counts). Past it the tail is decided:
+ * after "24 psi. ", "24 psi for " or a line break nothing the omitted text holds can continue the value.
  */
 export const CUT_MARK = "\uE000";
-const CUT_AHEAD =
-  /^(?:[^\s\p{L}\d]?|[ \t]+[-(/^×±~⎓=·⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻₀₁₂₃₄₅₆₇₈₉]?[ \t]*(?:[\p{L}°µΩ%℃℉][\p{L}\d·.]*)?)\uE000/u;
+const CUT_AHEAD = /^[ \t]*(?:[-(][ \t]*)?\S*\uE000/u;
 // "1.000" / "2.500" is a thousands group in one locale and three decimals in another: unusable.
 // A leading zero ("0.125") can only be a decimal.
 const AMBIGUOUS_GROUP = /^[1-9]\d{0,2}\.\d{3}$/;

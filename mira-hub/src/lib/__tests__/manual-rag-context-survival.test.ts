@@ -684,6 +684,125 @@ describe("F1 — distinct passages on one page are kept", () => {
     });
   });
 
+  // R5 (advisor sweep): every reader, every cut position. A cut copy may prove less than the whole passage,
+  // never more: whatever a reader accepts from the cut text it accepts from the full text too.
+  describe("R5 sweep: a cut anywhere in a value's continuation proves nothing the full text does not", () => {
+    const SPACES: Array<[string, string]> = [["space", " "], ["tab", "\t"], ["nbsp", "\u00a0"], ["narrow nbsp", "\u202f"], ["double", "  "]];
+    // [label, full value text, claims an answer might cite]
+    const QUANTITIES: Array<[string, string, string[]]> = [
+      ["mm", "24 mm", ["24 m", "24 mm"]],
+      ["V DC", "24 V DC", ["24 V"]],
+      ["V(AC)", "24 V(AC)", ["24 V"]],
+      ["V (AC)", "24 V (AC)", ["24 V"]],
+      ["V-DC", "24 V-DC", ["24 V"]],
+      ["V- DC", "24 V- DC", ["24 V"]],
+      ["V p-p", "24 V p-p", ["24 V"]],
+      ["V pk-pk", "24 V pk-pk", ["24 V"]],
+      ["V r.m.s.", "24 V r.m.s.", ["24 V"]],
+      ["V a.c.", "24 V a.c.", ["24 V"]],
+      ["V ±5%", "24 V ±5%", ["24 V"]],
+      ["V/48 V", "24 V/48 V", ["24 V"]],
+      ["psi rms", "24 psi rms", ["24 psi"]],
+      ["N·m/s", "24 N · m/s", ["24 N·m"]],
+      ["kW h", "24 kW h", ["24 kW"]],
+    ];
+    const usable = (text: string) => findValues(text, "source").filter((v) => v.usable).map((v) => `${v.nums.join(" ")} ${v.unit}`);
+    // the shown text ends at `k` characters of `full`; the rest of the passage follows the bound
+    const cutAt = (full: string, k: number) => " ".repeat(1200 - k) + full;
+    it.each(SPACES)("the value parser, spaces as %s", (_kind, sp) => {
+      let checked = 0;
+      for (const [, value] of QUANTITIES) {
+        const full = `Setting ${value} for the drive.`.replaceAll(" ", sp);
+        const from = full.indexOf("24") + 1;
+        for (let k = from; k <= full.indexOf("for") + 3; k++) {
+          const cut = full.slice(0, k) + CUT_MARK;
+          for (const v of usable(cut)) expect([k, v, usable(full)]).toEqual([k, v, expect.arrayContaining([v])]);
+          checked++;
+        }
+      }
+      expect(checked).toBeGreaterThan(150); // precondition: the sweep ran
+    });
+    it("the citation gap check, the quotes and the redraft step check", () => {
+      const q = "What is the setting?";
+      let checked = 0;
+      for (const [, value, claims] of QUANTITIES) {
+        const full = `Setting ${value} for the drive.`;
+        const from = full.indexOf("24") + 1;
+        for (const claim of claims) {
+          const answer = `The setting is ${claim} [1].`;
+          const whole = [makeChunk(full, 60)];
+          const gapFull = citationSupportGaps(answer, whole, q).some((g) => g.reason === "value");
+          const quoteFull = withSupportingQuotes([{ citationId: "1", quote: null }], whole, answer, q).unsupportedValueCount;
+          const stepFull = stepSupportGaps(answer, whole, q).some((g) => g.reason === "value");
+          for (let k = from; k <= full.indexOf("for") + 3; k++) {
+            const chunks = [makeChunk(cutAt(full, k), 60)];
+            const label = `${value} | ${claim} | cut after ${JSON.stringify(full.slice(0, k))}`;
+            if (!citationSupportGaps(answer, chunks, q).some((g) => g.reason === "value")) expect([label, gapFull]).toEqual([label, false]);
+            if (withSupportingQuotes([{ citationId: "1", quote: null }], chunks, answer, q).unsupportedValueCount === 0) expect([label, quoteFull]).toEqual([label, 0]);
+            if (!stepSupportGaps(answer, chunks, q).some((g) => g.reason === "value")) expect([label, stepFull]).toEqual([label, false]);
+            checked++;
+          }
+        }
+      }
+      expect(checked).toBeGreaterThan(150);
+    });
+    it("the shadow claim verifier, on quantities and typed codes", () => {
+      const CODES: Array<[string, string[]]> = [
+        ["Fault code F081-2 is shown.", ["F081-2", "F081"]],
+        ["Fault code F081.2 is shown.", ["F081.2", "F081"]],
+        ["Fault code F0812 is shown.", ["F0812", "F081"]],
+        ["Parameter P06.03 is set.", ["P06.03", "P06.0", "P06"]],
+        ["Address S:3/10 holds it.", ["S:3/10", "S:3/1"]],
+        ["Status bit 12 is set.", ["bit 12", "bit 1"]],
+        ["Identifier 0x700 is used.", ["0x700", "0x70"]],
+        ["Identifier 700h is used.", ["700h", "70h"]],
+        ...QUANTITIES.map(([, v, claims]) => [`Setting ${v} for the drive.`, claims] as [string, string[]]),
+      ];
+      process.env.NOTEBOOK_CLAIM_VERIFIER = "shadow";
+      try {
+        const verdict = (claim: string, text: string) =>
+          shadowVerifyTurnResult({ question: "Which value does the page give?", answer: `The page gives ${claim} [1].`, citations: [{ page: 60, chunks: [text] }] })?.record.verdict;
+        let checked = 0;
+        let supportedFull = 0;
+        for (const [full, claims] of CODES) {
+          const start = full.search(/\d/) - 2;
+          for (const claim of claims) {
+            const onFull = verdict(claim, full);
+            if (onFull === "supported") supportedFull++;
+            for (let k = Math.max(1, start); k <= full.length - 6; k++) {
+              const label = `${full} | ${claim} | cut after ${JSON.stringify(full.slice(0, k))}`;
+              if (verdict(claim, cutAt(full, k)) === "supported") expect([label, onFull]).toEqual([label, "supported"]);
+              checked++;
+            }
+          }
+        }
+        expect(checked).toBeGreaterThan(300);
+        expect(supportedFull).toBeGreaterThan(7); // precondition: the verifier does read these claims
+      } finally {
+        delete process.env.NOTEBOOK_CLAIM_VERIFIER;
+      }
+    });
+  });
+
+  // R5 (advisor): the source's own private-use glyph is not a cut.
+  it("a private-use glyph inside the shown text is not read as the cut", () => {
+    const q = "What is the setting?";
+    const answer = "The setting is 24 psi [1].";
+    const text = `Setting 24 psi${CUT_MARK} for the pump.`;
+    expect(modelVisibleEvidence(text)).not.toContain(CUT_MARK);
+    expect(citationSupportGaps(answer, [makeChunk(text, 61)], q).filter((g) => g.reason === "value")).toEqual([]);
+  });
+  it("a fragment the cut ends is no word of the page for the word check", () => {
+    const q = "What should be checked?";
+    const answer = "Check the preset [1].";
+    const prefix = "Synthetic pump data ";
+    const tail = "Check the pres";
+    const cut = makeChunk(prefix + " ".repeat(1200 - prefix.length - tail.length) + tail + "sure gauge.", 62);
+    const whole = makeChunk("Synthetic pump data Check the pressure gauge.", 62);
+    expect(citationSupportGaps(answer, [whole], q).map((g) => g.reason)).toContain("terms"); // precondition: preset is not on the page
+    expect(citationSupportGaps(answer, [cut], q).map((g) => g.reason)).toContain("terms");
+  });
+
   it("unknown-page passages are neither dropped nor merged with a numbered page", () => {
     const a = makeChunk("Unknown page passage ONE.", null as unknown as number);
     const b = makeChunk("Unknown page passage TWO.", null as unknown as number);

@@ -207,8 +207,9 @@ type PageChunk = { content: string; sourceUrl: string; sourcePage: number | null
  *  pages[n - 1] is the page the model saw as [n]. Only the passages the model was shown
  *  (modelVisibleChunks, #6030 F1): a duplicate copy dropped from the prompt is not evidence.
  *  Each text is what the model saw of it (modelVisibleText: bounded, reference-scrubbed, #6213 R1
- *  F1), so a value the scrubber removed from the prompt is not evidence either, less a value the bound
- *  cuts (modelVisibleEvidence, #6213 R2 F4): "24 m…" of "24 mm" is no proof of 24 m. The texts are already
+ *  F1), so a value the scrubber removed from the prompt is not evidence either. Where the bound cut the
+ *  passage the text ends in the cut mark (modelVisibleEvidence, #6213 R5), so "24 m…" of "24 mm" is no
+ *  proof of 24 m: each reader judges what runs into the mark by its own grammar. The texts are already
  *  bounded; a reader never cuts them again (#6213 R3 F6). */
 export function pagesByCitation(chunks: readonly PageChunk[]): string[][] {
   const byKey = new Map<string, string[]>();
@@ -294,7 +295,8 @@ export function citationSupportGaps(
     const claims = (assigned.get(id) ?? []).filter((c) => c.usable);
     if (claims.some((c) => !srcVals.some((s) => satisfies(s, c)))) gaps.push({ citationId: id, reason: "value" });
   }
-  const pageTokens = pages.map((p) => supportTerms(p.join(" ")));
+  // a word the cut mark directly follows is a fragment, not a word of the page (#6213 R5)
+  const pageTokens = pages.map((p) => supportTerms(p.join(" ").replace(/[\p{L}\p{N}-]*\uE000/gu, " ")));
   const known = new Set(supportTerms(`${question} ${identity}`));
   for (const [rs, re] of regions(answer)) {
     const region = answer.slice(rs, re);

@@ -54,9 +54,11 @@ export const modelVisibleEvidence = (content: string): string => withCut(modelVi
  *  character, the whitespace the bound left and CUT_MARK. The raw-excerpt readers (supportingQuote, the
  *  shadow verifier without `shown`) mark their own bounded prefix the same way. */
 export function withCut(shown: string, content: string): string {
+  // a private-use glyph the source itself holds (a symbol-font character from PDF extraction) is not a cut
+  const text = shown.replaceAll(CUT_MARK, "\uFFFD");
   const omitted = content.slice(SHOWN_CHARS);
   const lead = /^\s*/.exec(omitted)?.[0] ?? "";
-  return lead.length === omitted.length ? shown : shown + lead + CUT_MARK;
+  return lead.length === omitted.length ? text : text + lead + CUT_MARK;
 }
 
 /**
