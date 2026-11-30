@@ -30,7 +30,7 @@ import { NOTEBOOK_ATTEMPT_HEADER } from "@/lib/notebook-chat-types";
 import { cv101ProofKey, signCv101GrantProof, CV101_FROZEN_SPEND, CV101_TOGETHER_RATE, CV101_ZERO_COST_QUESTIONS } from "../../src/capabilities/cv101-frozen-spend";
 import { decodeChatBody } from "./stream-decode";
 import { admitPaidTurn, chatDispatchGuard, cv101SpendProofProblem, cv101StressTurnUsd, fundedNotebookChatUrl, heldTurnOf, reconciledVerified, reconcilePaidTurn, recoverSetupTenant, requireCv101FrozenSpend, requireDeployedPricing, settlementOf, withReadOnlyChatReload } from "./journey-guard";
-import { attemptEvidenceFor, closeOutDir, HELD_ATTEMPT_KEYS_FILE, parseHeldKeys, readOutDirJson, responseKeys, retireHeldMarker, staleHeldFiles, writeHeldMarker, type OutDirCloseout } from "./held-attempt";
+import { attemptEvidenceFor, closeOutDir, HELD_ATTEMPT_KEYS_FILE, keysForSavedStop, parseHeldKeys, readOutDirJson, responseKeys, retireHeldMarker, staleHeldFiles, writeHeldMarker, type OutDirCloseout } from "./held-attempt";
 import { captureSavedJobEvidence, judgeCautionPointer, judgeSavedJobNote, judgeStoppedAnswer, persistedRowIdOf, readableTexts, savedRowFor, savedStoppedTurn, servedTurnOf, type RenderedPart, type RenderedTurn, type SavedJobEvidence, type ServedCitation, type StoredStopTurn } from "./journey-judges";
 import { exitOk, receiptOf, verdictAfterStepError, type Step } from "./journey-receipt";
 
@@ -992,7 +992,7 @@ test("cv101 journey", async () => {
       const traceId = (await response?.headerValue("x-mira-trace-id")) ?? null;
       // Keys first: the check below can throw after the send was booked. S17 is never reconciled,
       // so its marker is never retired (#6239).
-      writeHeldMarker(OUT, await responseKeys("S17-cancel-answer", response));
+      const heldKeys = writeHeldMarker(OUT, await responseKeys("S17-cancel-answer", response));
       if (response?.status() !== 200 || !contentType?.startsWith("text/event-stream") ||
           sent?.message !== question || typeof sent.clientRequestId !== "string" || typeof sent.threadId !== "string") {
         throw new Error("The server did not identify the exact streaming attempt to stop");
@@ -1029,6 +1029,10 @@ test("cv101 journey", async () => {
         }, { timeout: 15_000 }).not.toBeNull().catch(() => undefined);
       }
       const saved = observation.saved;
+      // The progress response names no attempt, so the marker so far holds only the request id. The
+      // saved stop's own attempt now names it: closeout needs that attempt's rows, never another
+      // attempt under the same request (#6239 r3 F9). With no saved stop the tenant is kept.
+      if (saved) writeHeldMarker(OUT, keysForSavedStop(heldKeys, saved));
       const savedStopId = saved?.id ?? null;
       s.actual = `stop pressed=${stopPressed}; assistant turns=${answerCount}; lifecycle=${lifecycle ?? "missing"}; notice=${JSON.stringify(visibleNotices)}; saved stop=${savedStopId ?? "missing"}; request=${request.clientRequestId}; attempt=${saved?.attemptId ?? attemptId ?? "missing"}; trace=${traceId ?? "missing"}`;
       s.verdict = judgeStoppedAnswer({ stopPressed, answerCount, lifecycle, visibleNotices, savedStopId }) ? "PASS" : "FAIL";

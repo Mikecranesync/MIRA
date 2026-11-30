@@ -114,6 +114,16 @@ export function writeHeldMarker(dir: string, keys: HeldAttemptKeys): HeldAttempt
   return keys;
 }
 
+/**
+ * The marker once the notebook readback finds the saved stop (#6239 r3 F9). The progress response
+ * carries no attempt header, so the first marker holds only the request id; the saved stop's own
+ * attempt then fills it, and closeout needs that attempt's rows, not any attempt under the request
+ * id. Keys that already name an attempt, or a readback that found nothing, are left as they are.
+ */
+export function keysForSavedStop(keys: HeldAttemptKeys, saved: { attemptId: string } | null): HeldAttemptKeys {
+  return saved && keys.attemptId === null ? { ...keys, attemptId: saved.attemptId } : keys;
+}
+
 /** Remove the marker once its step is reconciled. A marker naming another step is left alone. */
 export function retireHeldMarker(dir: string, stepId: string): boolean {
   const file = path.join(dir, HELD_ATTEMPT_KEYS_FILE);
@@ -244,10 +254,12 @@ export async function attemptEvidenceFor(
 
 /**
  * Whether the tenant may be swept, and the copy to write first. No held turn: sweep as before. A
- * held turn sweeps only when the copy that will be on disk (the earlier copy merged with a fresh
- * read) is complete, or when a person who reconciled it by hand says so (`reconciledByHand`); even
- * then the rows found are copied first. A copy written for another tenant or attempt is never used
- * and never overwritten.
+ * held turn sweeps only when its keys name its own attempt and the copy that will be on disk (the
+ * earlier copy merged with a fresh read) is complete, or when a person who reconciled it by hand
+ * says so (`reconciledByHand`); even then the rows found are copied first. Keys holding only the
+ * request id copy what that finds and keep the tenant: another attempt under the same request must
+ * never stand in for the held one (#6239 r3 F9). A copy written for another tenant or attempt is
+ * never used and never overwritten.
  */
 export async function closeoutHeldAttempt(opts: {
   tenantId: string;
@@ -270,7 +282,8 @@ export async function closeoutHeldAttempt(opts: {
   if (onDisk && !prior) {
     return { sweep: ack, archive: null, note: kept(`held paid turn ${held.id}: the copy on disk was written for another tenant or attempt, so it is left as it is`) };
   }
-  if (prior && evidenceComplete(prior, keys.attemptId)) return { sweep: true, archive: null, note: null };
+  const named = keys.attemptId !== null;
+  if (named && prior && evidenceComplete(prior, keys.attemptId)) return { sweep: true, archive: null, note: null };
   let read: AttemptEvidence;
   try {
     read = await opts.read(keys);
@@ -280,8 +293,9 @@ export async function closeoutHeldAttempt(opts: {
   const merged = mergeEvidence(prior, read);
   const complete = evidenceComplete(merged, keys.attemptId);
   const archive: HeldAttemptArchive = { keys, tenantId: opts.tenantId, readAt: (opts.now ?? (() => new Date()))().toISOString(), complete, ...merged };
-  if (complete) return { sweep: true, archive, note: null };
-  return { sweep: ack, archive, note: kept(`held paid turn ${held.id}: accounting rows not complete yet (${merged.traces.length} ledger and ${merged.ingress.length} ingress rows copied)`) };
+  if (complete && named) return { sweep: true, archive, note: null };
+  const why = named ? "accounting rows not complete yet" : "no attempt id names the held turn, so only what its request id finds is copied";
+  return { sweep: ack, archive, note: kept(`held paid turn ${held.id}: ${why} (${merged.traces.length} ledger and ${merged.ingress.length} ingress rows copied)`) };
 }
 
 const nullableString = (v: unknown) => v === null || typeof v === "string";

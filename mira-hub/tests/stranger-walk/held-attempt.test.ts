@@ -31,8 +31,10 @@ import {
   HELD_READ_CLOSE_MS,
   HELD_READ_GRACE_MS,
   HELD_READ_WAIT_MS,
+  keysForSavedStop,
   mergeEvidence,
   outDirHeldCloseout,
+  parseHeldKeys,
   pgDbClient,
   readOutDirJson,
   responseKeys,
@@ -879,5 +881,100 @@ describe("#6239: the journey and the teardown script sweep only after the held-a
     expect(lock).toBeGreaterThan(-1);
     expect(publish).toBeGreaterThan(lock);
     expect(unlock).toBeGreaterThan(publish);
+  });
+});
+
+describe("#6239 r3 F9: a sweep needs the held turn's own attempt, and S17 names it from its saved stop", () => {
+  // The progress response S17 reads carries no attempt header, so its first marker holds only the
+  // request id. Attempt A (earlier, complete) and attempt B (the saved stop) share that request id.
+  const headerless = { request: () => ({ postDataJSON: () => ({ message: "stop me", clientRequestId: "req-17" }) }), headerValue: async () => null };
+  const savedB = { attemptId: OTHER };
+  const aRows = [started, closed];
+  const requestOnly: HeldAttemptKeys = { ...keys, attemptId: null };
+  const copyOf = (d: string) => JSON.parse(readFileSync(path.join(d, HELD_ATTEMPT_EVIDENCE_FILE), "utf8"));
+  /** The marker as S17 leaves it on disk: its response keys, then renamed from the readback. */
+  const s17Dir = async (saved: { attemptId: string } | null) => {
+    const d = mkdtempSync(path.join(tmpdir(), "held-named-"));
+    writeHeldMarker(d, await responseKeys("S17-cancel-answer", headerless));
+    const first = parseHeldKeys(readOutDirJson(d, HELD_ATTEMPT_KEYS_FILE));
+    expect(first).toEqual({ stepId: "S17-cancel-answer", clientRequestId: "req-17", attemptId: null, traceId: null });
+    writeHeldMarker(d, keysForSavedStop(first!, saved));
+    return d;
+  };
+  /** The shared out-dir closeout over a staging double; the sweep records the copy it found on disk. */
+  const closeout = (d: string, traces: Rows, ingressRows: Rows, reconciledByHand = false) => {
+    const { db, seen } = stagingDb([traces], [ingressRows]);
+    const swept: unknown[] = [];
+    const run = closeOutDir(d, {
+      tenantId: T,
+      reconciledByHand,
+      read: (k) => attemptEvidenceFor(T, k, { db, waitMs: 20, pollMs: 5 }),
+      sweep: () => { swept.push(copyOf(d)); return "swept"; },
+    });
+    return { run, seen, swept };
+  };
+
+  it("the readback's attempt fills a headerless marker and keeps its request id", () => {
+    expect(keysForSavedStop(requestOnly, savedB)).toEqual({ ...requestOnly, attemptId: OTHER });
+  });
+
+  it("keys that already name an attempt, and a readback that found no saved stop, are left as they are", () => {
+    expect(keysForSavedStop(keys, savedB)).toEqual(keys);
+    expect(keysForSavedStop(requestOnly, null)).toEqual(requestOnly);
+  });
+
+  it("saved stop B, complete rows for A alone under the same request: the marker names B, A's rows are copied, the tenant is kept", async () => {
+    const d = await s17Dir(savedB);
+    expect(parseHeldKeys(readOutDirJson(d, HELD_ATTEMPT_KEYS_FILE))).toMatchObject({ clientRequestId: "req-17", attemptId: OTHER });
+    const c = closeout(d, aRows, ingress);
+    expect(await c.run).toMatchObject({ sweep: false, swept: null });
+    expect(c.swept).toEqual([]);
+    expect(copyOf(d)).toMatchObject({ complete: false, keys: { clientRequestId: "req-17", attemptId: OTHER }, traces: aRows, ingress });
+  });
+
+  it("control: with B's own complete rows added, closeout copies both attempts and then sweeps", async () => {
+    const d = await s17Dir(savedB);
+    const c = closeout(d, [...aRows, ...otherPair], [...ingress, ...otherIngress]);
+    expect(await c.run).toMatchObject({ sweep: true, swept: "swept" });
+    expect(c.swept).toHaveLength(1);
+    const copy = c.swept[0] as { complete: boolean; traces: Rows; ingress: Rows };
+    expect(copy.complete).toBe(true);
+    expect(copy.traces).toHaveLength(4);
+    expect(copy.traces).toEqual(expect.arrayContaining([...aRows, ...otherPair]));
+    expect(copy.ingress).toEqual(expect.arrayContaining([...ingress, ...otherIngress]));
+  });
+
+  it("no readback named the stop: what the request id finds is copied, complete or not, and the tenant is kept", async () => {
+    const d = await s17Dir(null);
+    const c = closeout(d, aRows, ingress);
+    expect(await c.run).toMatchObject({ sweep: false, swept: null, note: expect.stringMatching(/no attempt id names the held turn/) });
+    expect(copyOf(d)).toMatchObject({ complete: true, traces: aRows, ingress });
+  });
+
+  it("a complete copy already on disk for a request-only marker does not sweep either", async () => {
+    const d = await s17Dir(null);
+    writeFileSync(path.join(d, HELD_ATTEMPT_EVIDENCE_FILE), JSON.stringify(archiveOf({ keys: parseHeldKeys(readOutDirJson(d, HELD_ATTEMPT_KEYS_FILE)) })));
+    expect(await closeout(d, aRows, ingress).run).toMatchObject({ sweep: false, swept: null });
+  });
+
+  it("control: the reconciled acknowledgement sweeps a request-only marker, after copying what the request id finds", async () => {
+    const d = await s17Dir(null);
+    const c = closeout(d, aRows, ingress, true);
+    expect(await c.run).toMatchObject({ sweep: true, swept: "swept" });
+    expect(c.swept[0]).toMatchObject({ traces: aRows, ingress });
+  });
+
+  it("S17 renames its marker from the readback, after the poll and before the verdict", () => {
+    const code = readFileSync(path.join(__dirname, "cv101-journey.spec.ts"), "utf8").replace(/^\s*(\/\/|\*).*$/gm, "");
+    const keysWrite = code.indexOf('const heldKeys = writeHeldMarker(OUT, await responseKeys("S17-cancel-answer", response));');
+    const poll = code.indexOf("observation.saved = record?.notebook?.id === notebookId ? savedStoppedTurn(record.turns ?? [], request) : null;", keysWrite);
+    const saved = code.indexOf("const saved = observation.saved;", poll);
+    const named = code.indexOf("if (saved) writeHeldMarker(OUT, keysForSavedStop(heldKeys, saved));", saved);
+    const verdict = code.indexOf("s.verdict = judgeStoppedAnswer(", named);
+    expect(keysWrite).toBeGreaterThan(-1);
+    expect(poll).toBeGreaterThan(keysWrite);
+    expect(saved).toBeGreaterThan(poll);
+    expect(named).toBeGreaterThan(saved);
+    expect(verdict).toBeGreaterThan(named);
   });
 });
