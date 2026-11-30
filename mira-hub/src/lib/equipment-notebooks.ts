@@ -1497,6 +1497,10 @@ export async function claimNotebookTurnRequest(
   if (!owner) throw new Error("claimNotebookTurnRequest requires ownerUserId (server-derived)");
   const payload = JSON.stringify(request.requestPayload ?? null);
   return withTenantContext(tenantId, async (c) => {
+    // A completed error row is reclaimed for a same-ID retry (a provider failure deserves a
+    // second try) EXCEPT a terminal safety stop and, #6169 R2 F1, a reply rejected for output
+    // hygiene: that row IS the answer, and its saved 70E warning replays instead of a second
+    // provider call that could answer differently. A new request id always gets a fresh turn.
     const res = await c.query(
       `WITH candidate AS (
          SELECT gen_random_uuid() AS token
@@ -1528,7 +1532,7 @@ export async function claimNotebookTurnRequest(
                  AND t.answer_status = 'error'
                  AND NOT EXISTS (
                    SELECT 1 FROM jsonb_array_elements(COALESCE(t.evidence, '[]'::jsonb)) e
-                    WHERE e->>'kind' = 'safety_stop'
+                    WHERE e->>'kind' IN ('safety_stop', 'output_hygiene_failure')
                  ))
              ) THEN 'pending' ELSE t.client_request_state END,
            client_request_started_at = CASE WHEN
@@ -1542,7 +1546,7 @@ export async function claimNotebookTurnRequest(
                  AND t.answer_status = 'error'
                  AND NOT EXISTS (
                    SELECT 1 FROM jsonb_array_elements(COALESCE(t.evidence, '[]'::jsonb)) e
-                    WHERE e->>'kind' = 'safety_stop'
+                    WHERE e->>'kind' IN ('safety_stop', 'output_hygiene_failure')
                  ))
              ) THEN now() ELSE t.client_request_started_at END,
            client_request_claim_token = CASE WHEN
@@ -1556,7 +1560,7 @@ export async function claimNotebookTurnRequest(
                  AND t.answer_status = 'error'
                  AND NOT EXISTS (
                    SELECT 1 FROM jsonb_array_elements(COALESCE(t.evidence, '[]'::jsonb)) e
-                    WHERE e->>'kind' = 'safety_stop'
+                    WHERE e->>'kind' IN ('safety_stop', 'output_hygiene_failure')
                  ))
              ) THEN (SELECT token FROM candidate) ELSE t.client_request_claim_token END,
            client_request_payload = CASE WHEN
@@ -1570,7 +1574,7 @@ export async function claimNotebookTurnRequest(
                  AND t.answer_status = 'error'
                  AND NOT EXISTS (
                    SELECT 1 FROM jsonb_array_elements(COALESCE(t.evidence, '[]'::jsonb)) e
-                    WHERE e->>'kind' = 'safety_stop'
+                    WHERE e->>'kind' IN ('safety_stop', 'output_hygiene_failure')
                  ))
              ) THEN $7::jsonb ELSE t.client_request_payload END
          RETURNING t.client_request_claim_token::text AS claim_token,
