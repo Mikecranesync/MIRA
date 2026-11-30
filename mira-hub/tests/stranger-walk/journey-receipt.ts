@@ -2,19 +2,37 @@
  * Per-step receipt for the CV-101 / Level-3 technician journey (cv101-journey.spec.ts).
  * Pure: no browser, no network, so the pass rule is unit-tested on its own.
  */
+import { PaidTurnBlockedError } from "./journey-guard";
+
 export type Verdict = "PASS" | "FAIL" | "BLOCKED" | "NOT TESTED";
 export type Step = { id: string; verdict: Verdict; expected: string; actual: string; trace: string[]; shots: string[]; at: string };
+
+export function verdictAfterStepError(previous: Verdict, error: unknown): Verdict {
+  if (error instanceof PaidTurnBlockedError) return "BLOCKED";
+  if ((error as Error).message.startsWith("NOT_TESTED:")) return "NOT TESTED";
+  return previous === "NOT TESTED" ? "FAIL" : previous;
+}
 
 /**
  * The per-step receipt a person reads: build, target, every step's verdict and evidence.
  * The run passes only when every expected step ran and passed: NOT TESTED, BLOCKED or a
  * missing step is never counted as a pass.
  */
-export function receiptOf(run: { build: string; target: string; paid: boolean; runId: string }, done: Step[], expected: readonly string[]): { overall: "PASS" | "FAIL" | "INCOMPLETE"; md: string } {
+export function receiptOf(run: {
+  build: string;
+  target: string;
+  paid: boolean;
+  runId: string;
+  blockedChatPosts?: number;
+  runtimeDrift?: string | null;
+  campaignSettlementUnconfirmed?: boolean;
+}, done: Step[], expected: readonly string[]): { overall: "PASS" | "FAIL" | "INCOMPLETE"; md: string } {
   const byId = new Map(done.map((x) => [x.id, x]));
   const missing = expected.filter((id) => !byId.has(id));
   const count = (v: Verdict) => done.filter((x) => x.verdict === v).length;
-  const overall = count("FAIL") > 0 ? "FAIL" : missing.length || count("NOT TESTED") || count("BLOCKED") ? "INCOMPLETE" : "PASS";
+  const blockedChatPosts = run.blockedChatPosts ?? 0;
+  const invalid = blockedChatPosts > 0 || Boolean(run.runtimeDrift) || run.campaignSettlementUnconfirmed;
+  const overall = invalid || count("FAIL") > 0 ? "FAIL" : missing.length || count("NOT TESTED") || count("BLOCKED") ? "INCOMPLETE" : "PASS";
   const cell = (t: string) => t.replace(/\|/g, "\\|").replace(/\s+/g, " ").slice(0, 400);
   const rows = expected.map((id) => {
     const x = byId.get(id);
@@ -27,6 +45,9 @@ export function receiptOf(run: { build: string; target: string; paid: boolean; r
     "",
     `PASS ${count("PASS")} · FAIL ${count("FAIL")} · NOT TESTED ${count("NOT TESTED")} · BLOCKED ${count("BLOCKED")} · NOT RUN ${missing.length} of ${expected.length}`,
     "",
+    ...(blockedChatPosts > 0 ? [`Unexpected chat POSTs blocked before dispatch: ${blockedChatPosts}`, ""] : []),
+    ...(run.runtimeDrift ? [`Staging identity check failed (${run.runtimeDrift}).`, ""] : []),
+    ...(run.campaignSettlementUnconfirmed ? ["Campaign settlement could not be confirmed. Check the campaign ledger before retrying.", ""] : []),
     "| Step | Verdict | Expected | Actual | Screenshots |",
     "|---|---|---|---|---|",
     ...rows,

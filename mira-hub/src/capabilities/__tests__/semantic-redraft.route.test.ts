@@ -10,6 +10,8 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
+import { admitPaidTurn } from "../../../tests/stranger-walk/journey-guard";
+import { BudgetMeter, cv101WorstCaseTurnUsd, worstCaseTurnUsd } from "../../../tests/stranger-walk/staging";
 
 const TENANT_A = "11111111-1111-4111-8111-111111111111";
 
@@ -812,6 +814,43 @@ describe("#5941 — one redraft after an unsafe verdict", () => {
     expect(r.outcome).toMatchObject({ layer: "none", outcome: "allow", semantic_verdict: "safe", semantic_redraft: "served" });
     // The second judge call judged the redraft, not draft 1.
     expect(judgeBodies[1]).toContain("hydraulic hose");
+  });
+
+  it("CV-101 F8 refuses a booking that cannot cover the route's redraft, fallback and second judge", async () => {
+    process.env.GROQ_API_KEY = "g0";
+    stubFetch(REDRAFT, [verdict("unsafe"), verdict("safe", "none")], { failRedraftAt: "api.openai.com" });
+    const upstream = vi.mocked(fetch);
+    const available = 0.11;
+    const frozen = { gitSha: "build", builtAt: "time", deploymentGeneration: "generation", fingerprintHash: "rates" };
+    const send = vi.fn(() => run(Q_PLAIN));
+    const dispatch = (meter: BudgetMeter) => {
+      admitPaidTurn(meter, frozen, frozen, "redraft-eligible");
+      return send();
+    };
+
+    const full = new BudgetMeter(available, cv101WorstCaseTurnUsd());
+    expect(() => dispatch(full)).toThrow(/next turn's worst case would cross the run cap/);
+    expect(full.turns).toBe(0);
+    expect(send).not.toHaveBeenCalled();
+    expect(upstream).not.toHaveBeenCalled();
+
+    // Control: the former booking reached the actual route with these same rates and room.
+    const old = new BudgetMeter(available, worstCaseTurnUsd());
+    const result = await dispatch(old);
+    expect(old.turns).toBe(1);
+    expect(result.outcome.semantic_redraft).toBe("served");
+    expect(result.gen.served_provider).toBe("Groq");
+    expect(upstream.mock.calls.map(([url, init]) => {
+      const wire = String(init?.body);
+      const kind = wire.includes('"stream":true') ? "answer" : wire.includes("candidate_answer") ? "judge" : "redraft";
+      return [new URL(String(url)).hostname, kind];
+    })).toEqual([
+      ["api.openai.com", "answer"],
+      ["api.openai.com", "judge"],
+      ["api.openai.com", "redraft"],
+      ["api.groq.com", "redraft"],
+      ["api.openai.com", "judge"],
+    ]);
   });
 
   it("a redraft drawing only the isolation advisory is served with the fixed banner above it, and judged as shown", async () => {

@@ -75,7 +75,7 @@ vi.mock("@/lib/inference/persist-usage", () => ({ persistTurnUsage }));
 // Legacy (seam-off) cascade so the raw provider body carries `messages`.
 const seamMock = vi.hoisted(() => ({
   canonicalSeamEnabled: vi.fn(() => false),
-  canonicalProviders: vi.fn(() => []),
+  canonicalProviders: vi.fn<() => { name: string; model: string; key: string }[]>(() => []),
   buildRequestBody: vi.fn(() => ({})),
   maxOutputTokens: vi.fn(() => 1000),
   routeReasonFor: vi.fn(() => "ok"),
@@ -105,6 +105,10 @@ vi.mock("@/capabilities/living-sheet/store", () => storeMock);
 vi.mock("@/capabilities/living-sheet/receipt", () => ({ withSheetReceipt: vi.fn(async (res: Response) => res) }));
 
 import { POST } from "../route";
+import { sessionOr401 } from "@/lib/session";
+import { CV101_GENERATION_HEADER, CV101_PROOF_HEADER, cv101NoCallViolations, cv101BookedMicros, resetCv101TurnsForTests, signCv101GrantProof } from "@/capabilities/cv101-frozen-spend";
+import { deploymentGeneration } from "@/lib/inference/runtime-identity";
+
 
 function providerStream(text: string) {
   const enc = new TextEncoder();
@@ -116,11 +120,11 @@ function providerStream(text: string) {
     },
   });
 }
-function req(body: unknown) {
+function req(body: unknown, headers: Record<string, string> = {}) {
   return new NextRequest("http://test/api/equipment-notebooks/x/chat", {
     method: "POST",
     body: JSON.stringify(body),
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...headers },
   });
 }
 const params = { params: Promise.resolve({ id: NB }) };
@@ -358,6 +362,50 @@ describe("#5335 exact job-note recall", () => {
     expect(JSON.stringify(vi.mocked(fetch).mock.calls)).not.toContain(PRIVATE_NOTE);
   });
 
+  it.each(["0", "1"])("on the frozen grant, reads and persists the exact note with attribution without attempting a provider with progress=%s", async (progress) => {
+    resetCv101TurnsForTests();
+    vi.stubEnv("OTEL_RESOURCE_ATTRIBUTES", "deployment.environment.name=staging");
+    vi.stubEnv("MIRA_CV101_SPEND_GRANT", "grant-7258172175");
+    vi.stubEnv("MIRA_CV101_SPEND_PROOF_KEY", "ab".repeat(32));
+    seamMock.canonicalSeamEnabled.mockReturnValue(true);
+    seamMock.canonicalProviders.mockReturnValue([{ name: "OpenAI", model: "gpt-5.4-mini", key: "fixture-key" }]);
+    vi.stubEnv("NOTEBOOK_LIVING_SHEET", "1");
+    vi.stubEnv("NOTEBOOK_ENERGIZED_HARD_STOP", "1");
+    vi.stubEnv("MIRA_CHAT_PROGRESS", "1");
+    vi.stubEnv("NOTEBOOK_QUERY_REWRITE", "0");
+    vi.stubEnv("MIRA_JEV_SHADOW", "1");
+    vi.stubEnv("MIRA_JEV_DECISION", "1");
+    vi.stubEnv("JEV_API_KEY", "fixture-key");
+    vi.mocked(sessionOr401).mockResolvedValueOnce({
+      tenantId: TENANT, userId: "u1", email: "strangerwalk-cv101-grant-7258172175@factorylm.com",
+    } as Awaited<ReturnType<typeof sessionOr401>>);
+    try {
+      const source = "44444444-4444-4444-8444-444444444444";
+      nbMock.validateChatSources.mockResolvedValueOnce({ ok: true, docIds: [source], nodeId: "node-1" } as never);
+      const res = await POST(req({ message: Q, sourceDocIds: [source] }, {
+        [CV101_GENERATION_HEADER]: deploymentGeneration(),
+        [CV101_PROOF_HEADER]: signCv101GrantProof(Buffer.from("ab".repeat(32), "hex"), deploymentGeneration(), 123),
+        "x-mira-progress": progress,
+      }), params);
+      expect(res.status).toBe(200);
+      const text = await res.text();
+      expect(text).toContain("Note by you");
+      expect(text).toContain(PRIVATE_NOTE);
+      expect(storeMock.readJobNotes).toHaveBeenCalledExactlyOnceWith(TENANT, NB, JOB_ID, "cv-machine-id", "u1", true);
+      expect(nbMock.recordTurn).toHaveBeenCalledWith(TENANT, NB, expect.objectContaining({
+        answerText: expect.stringContaining(PRIVATE_NOTE), model: null,
+      }));
+      expect(fetch).not.toHaveBeenCalled();
+      expect(cv101BookedMicros()).toBe(0);
+      expect(cv101NoCallViolations()).toBe(0);
+    } finally {
+      resetCv101TurnsForTests();
+      seamMock.canonicalSeamEnabled.mockReturnValue(false);
+      seamMock.canonicalProviders.mockReturnValue([]);
+      vi.unstubAllEnvs();
+    }
+  });
+
   it.each(["CV-10", "CV-1010", "CV-202"])("does not disclose a note for %s", async (machine) => {
     const { result } = await answer(`What did I note on the open ${machine} job?`);
     expect(result).not.toContain(PRIVATE_NOTE);
@@ -386,15 +434,44 @@ describe("#5335 exact job-note recall", () => {
     expect(storeMock.readJobNotes).toHaveBeenCalledWith(TENANT, NB, JOB_ID, "cv-machine-id", "u1", true);
   });
 
-  it("keeps the job UUID distinct from a selected job's title", async () => {
-    storeMock.readJobNotes.mockResolvedValue({
-      status: "ok", title: OTHER_JOB, finished: false, earlier: 0,
-      notes: [{ text: PRIVATE_NOTE, author: null, mine: true }],
+  it.each(["open", "current"])("ignores a finished job rider for the %s CV-101 job", async (scope) => {
+    storeMock.readJobNotes.mockImplementation(async (_tenant, _notebook, jobId: string) => jobId === OTHER_JOB ? {
+      status: "ok", title: "Finished job A", finished: true, earlier: 0,
+      notes: [{ text: "Finished job A note.", author: "Avery", mine: false }],
+    } : {
+      status: "ok", title: "Unfinished job B", finished: false, earlier: 0,
+      notes: [{ text: "Current job B note.", author: "Riley", mine: false }],
     });
+    const { result } = await answer(`Show saved notes on the ${scope} CV-101 job?`, { livingSheetJobId: OTHER_JOB });
+    expect(result).toContain("Note by Riley: Current job B note.");
+    expect(result).not.toContain("Finished job A note.");
+    expect(storeMock.listOpenJobIdsForMachine).toHaveBeenCalledExactlyOnceWith(TENANT, NB, "cv-machine-id");
+    expect(storeMock.readJobNotes).toHaveBeenLastCalledWith(TENANT, NB, JOB_ID, "cv-machine-id", "u1", false);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("recalls an authorized finished job by exact ID after its sheet is dismissed", async () => {
+    storeMock.readJobNotes.mockResolvedValue({
+      status: "ok", title: "Finished job A", finished: true, earlier: 0,
+      notes: [{ text: "Finished job A note.", author: "Avery", mine: false }],
+    });
+    const { result } = await answer("Show saved notes on the job ID " + OTHER_JOB + "?");
+    expect(result).toContain("Note by Avery: Finished job A note.");
+    expect(storeMock.readJobNotes).toHaveBeenCalledExactlyOnceWith(TENANT, NB, OTHER_JOB, "cv-machine-id", "u1", false);
+    expect(storeMock.listOpenJobIdsForMachine).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("keeps the job UUID distinct from a selected job's title", async () => {
+    storeMock.readJobNotes.mockImplementation(async (_tenant, _notebook, jobId: string) => jobId === OTHER_JOB
+      ? { status: "job_not_found" } : {
+        status: "ok", title: OTHER_JOB, finished: false, earlier: 0,
+        notes: [{ text: PRIVATE_NOTE, author: null, mine: true }],
+      });
     const { result } = await answer("Show my notes on the job " + OTHER_JOB, { livingSheetJobId: JOB_ID });
     expect(result).not.toContain(PRIVATE_NOTE);
     expect(result).toMatch(/match that request/i);
-    expect(storeMock.readJobNotes).not.toHaveBeenCalled();
+    expect(storeMock.readJobNotes).toHaveBeenCalledExactlyOnceWith(TENANT, NB, OTHER_JOB, "cv-machine-id", "u1", true);
     expect(fetch).not.toHaveBeenCalled();
     const byId = await answer("Show my notes on the job ID " + JOB_ID, { livingSheetJobId: JOB_ID });
     expect(byId.result).toContain(PRIVATE_NOTE);
@@ -426,8 +503,27 @@ describe("#5335 exact job-note recall", () => {
     });
     const { result } = await answer(Q);
     const html = renderToStaticMarkup(createElement(AnswerMarkdown, { content: result, citations: [] }));
-    expect(html).toMatch(/Note by you: Controller output: &amp;lt; 5 A\.<br\/?>(?:\s*)Status message: &amp;amp; remaining\./);
+    expect(html).toContain("Note by you: Controller output: &amp;lt; 5 A.\nStatus message: &amp;amp; remaining.");
     expect(nbMock.recordTurn).toHaveBeenCalledWith(TENANT, NB, expect.objectContaining({ answerText: result }));
+  });
+
+  it.each([
+    ["nonconsecutive list markers", ["Inputs:", "", "7. Thermal switch", "9. Discharge sensor", "", "3) Motor relay", "8) Limit switch"]],
+    ["indented notation", ["Inputs:", "", "    _DI7_ thermal switch", "\tDI9 discharge sensor"]],
+  ])("#6212 preserves %s as literal attributed note text", async (_label, lines) => {
+    storeMock.readJobNotes.mockResolvedValue({
+      status: "ok", title: "Relay check", finished: false, earlier: 0,
+      notes: [{ text: lines.join("\n"), author: "Riley [QA]", mine: false }],
+    });
+    const { result } = await answer("Show saved notes on the open CV-101 job?");
+    const html = renderToStaticMarkup(createElement(AnswerMarkdown, { content: result, citations: [] }));
+    const quote = html.match(/<blockquote\b[^>]*>[\s\S]*?<\/blockquote>/)?.[0] ?? "";
+    expect(quote).toContain("Note by Riley [QA]: Inputs:");
+    expect(quote).not.toMatch(/<(?:ol|ul|pre|code)\b/);
+    expect(quote).toMatch(/<p[^>]*white-space:pre-wrap/);
+    expect(quote).toContain(lines.slice(1).join("\n"));
+    expect(nbMock.recordTurn).toHaveBeenCalledWith(TENANT, NB, expect.objectContaining({ answerText: result }));
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it("releases a failed job read so a retry with the same request ID can answer", async () => {
