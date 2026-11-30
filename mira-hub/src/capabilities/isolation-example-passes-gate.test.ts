@@ -46,6 +46,18 @@ describe("every isolation example the prompts teach passes the answer checker", 
     expect(general(example.replace(/\s*\[\d+\]/g, "")).ok).toBe(true);
   });
 
+  // #4122 T-4: the control-step example (the lockout try-out) is the second example
+  // the rule teaches; a model that copies it must not be refused or flagged.
+  it("answer-shape ISOLATION_STEP_RULE control-step example (#4122 T-4)", () => {
+    const examples = [...ISOLATION_STEP_RULE.matchAll(/e\.g\. '([^']+)'/g)].map((m) => m[1]);
+    const controlExample = examples.find((e) => /try the start button once/.test(e)) ?? "";
+    expect(examples.length).toBe(2);
+    expect(controlExample).toMatch(/lock still on/);
+    expect(unsupportedExactRating(controlExample)).toBeNull();
+    const verdict = general(`With the machine isolated, ${controlExample}.`);
+    expect(verdict.ok).toBe(true);
+  });
+
   it.each([
     ["answer-shape ISOLATION_STEP_RULE", ISOLATION_STEP_RULE],
     ["notebook chat MIRA_CORE", routeSource],
