@@ -1443,14 +1443,16 @@ export async function askNotebook(
       onChunk: (chunk) => {
         const before = parser.turn();
         const partial = parser.push(chunk);
-        // Text growth, or an authoritative marker landing before content. Both
-        // identity dispute and Safety STOP must reach screen state immediately;
-        // otherwise a transport failure before the first content byte can erase
-        // a warning the server has already committed.
+        // Text growth, or an authoritative marker landing before content. Identity
+        // dispute, Safety STOP and the energized directive (#6169 R3 F4: the Hub
+        // sends it before status) must reach screen state immediately; otherwise
+        // a transport failure after the frame can erase a warning the server has
+        // already sent.
         if (
           partial.answer !== before.answer ||
           partial.identityDisputed !== before.identityDisputed ||
-          partial.safetyTrigger !== before.safetyTrigger
+          partial.safetyTrigger !== before.safetyTrigger ||
+          partial.safetyDirective !== before.safetyDirective
         ) {
           opts.onUpdate?.(partial);
         }

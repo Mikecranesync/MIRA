@@ -69,6 +69,7 @@ import {
   toThread,
   withManualSearchOverrides,
   withTickKeys,
+  withLiveHygieneMarkers,
   type UnifiedNotebookMeta,
 } from "../unified/to-interaction";
 import type { ChatV2Handlers } from "./ChatV2";
@@ -501,7 +502,12 @@ function UnifiedChatForNotebook({
     () => pending ?? (composingQuestion !== null ? { q: composingQuestion, a: COMPOSING_TURN } : null),
     [pending, composingQuestion],
   );
-  const messages = useMemo(() => threadMessages(turns, liveTurns, shownPending), [turns, liveTurns, shownPending]);
+  // #6169: a live reply the Hub rejected for output hygiene carries the saved row's marker,
+  // so it shows the server's explanation live exactly as it will after reload.
+  const messages = useMemo(
+    () => withLiveHygieneMarkers(threadMessages(turns, liveTurns, shownPending), liveTurns),
+    [turns, liveTurns, shownPending],
+  );
   const citations = useMemo(() => citationIndex(messages), [messages]);
   const [state, dispatch] = useReducer(shellReducer, undefined, () => initialState(messages, fullMeta, host));
   // Whether the shell's send-error banner is still up, as of the last render.
