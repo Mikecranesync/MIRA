@@ -1127,7 +1127,9 @@ describe("#6239 r3 F8: teardown's read wait always ends, with its client closed,
 describe("#6271: a request-only copy left by an overlapping teardown is upgraded once S17 names its attempt", () => {
   // S17's first marker holds only the request id. A standalone teardown that reads it publishes its
   // copy under those keys; S17 then names the saved stop's attempt. That copy must not strand the
-  // marker, and it must never decide a sweep on its own: the named attempt is always read again.
+  // marker, and it must never decide a sweep on its own: the named attempt is always read again, and
+  // until a fresh read confirms it the copy keeps the request-only keys, so the no-read shortcut for
+  // an exact copy never applies to it (#6273 r1 F1).
   const requestOnly: HeldAttemptKeys = { ...keys, attemptId: null };
   const complete: AttemptEvidence = { traces: [started, closed], ingress };
   const copyOf = (d: string) => JSON.parse(readFileSync(path.join(d, HELD_ATTEMPT_EVIDENCE_FILE), "utf8"));
@@ -1168,7 +1170,7 @@ describe("#6271: a request-only copy left by an overlapping teardown is upgraded
     const r = counted({ traces: [started, closed, newer], ingress });
     expect(await closeout(d, r.read)).toMatchObject({ sweep: false, swept: null, note: expect.stringMatching(/not complete/) });
     expect(r.calls).toEqual([keys]);
-    expect(copyOf(d)).toMatchObject({ keys, complete: false });
+    expect(copyOf(d)).toMatchObject({ keys: requestOnly, complete: false });
     expect(copyOf(d).traces).toEqual(expect.arrayContaining([started, closed, newer]));
   });
 
@@ -1192,24 +1194,50 @@ describe("#6271: a request-only copy left by an overlapping teardown is upgraded
     expect(copyOf(d).keys).toEqual(keys);
   });
 
-  it("with the acknowledgement, an upgraded copy is still read and published under the named keys before the sweep", async () => {
+  it("with the acknowledgement, an upgraded copy is still read and published before the sweep, keeping the request-only keys the read did not confirm", async () => {
     const d = dirWith(keys, requestOnlyCopy({ traces: [started], ingress: [arrived] }));
     const r = counted({ traces: [started], ingress: [] });
     expect(await closeout(d, r.read, true)).toMatchObject({ sweep: true, swept: "swept" });
     expect(r.calls).toEqual([keys]);
-    expect(copyOf(d)).toMatchObject({ keys, complete: false, traces: [started], ingress: [arrived] });
+    expect(copyOf(d)).toMatchObject({ keys: requestOnly, complete: false, traces: [started], ingress: [arrived] });
   });
 
   it.each([
     ["a read that finds nothing", async () => ({ traces: [], ingress: [] }) as AttemptEvidence],
     ["a read that finds only another attempt's complete rows", async () => ({ traces: otherPair, ingress: otherIngress }) as AttemptEvidence],
     ["a read that fails after its ledger query", async (): Promise<AttemptEvidence> => { throw new HeldReadError("ingress query stalled", { traces: [started, closed], ingress: [] }); }],
-  ])("a complete request-only copy never sweeps on its own rows: %s keeps the tenant, and the merged copy is published", async (_label, read) => {
+  ])("a complete request-only copy never sweeps on its own rows: %s keeps the tenant, and the merged copy is published under the request-only keys", async (_label, read) => {
     const d = dirWith(keys, requestOnlyCopy({ complete: true }));
     expect(evidenceComplete(copyOf(d), ATTEMPT)).toBe(true);
     expect(await closeout(d, read)).toMatchObject({ sweep: false, swept: null });
-    expect(copyOf(d)).toMatchObject({ keys });
+    expect(copyOf(d)).toMatchObject({ keys: requestOnly });
     expect(copyOf(d).traces).toEqual(expect.arrayContaining([started, closed]));
+  });
+
+  it.each([
+    ["a read that finds nothing", async () => ({ traces: [], ingress: [] }) as AttemptEvidence],
+    ["a read that finds only another attempt's complete rows", async () => ({ traces: otherPair, ingress: otherIngress }) as AttemptEvidence],
+    ["a read that fails after its ledger query", async (): Promise<AttemptEvidence> => { throw new HeldReadError("ingress query stalled", { traces: [started, closed], ingress: [] }); }],
+  ])("#6273 r1 F1: after %s, the next closeout reads again, keeps the earlier rows, and refuses on a newer open attempt", async (_label, firstRead) => {
+    const d = dirWith(keys, requestOnlyCopy({ complete: true }));
+    expect(await closeout(d, firstRead)).toMatchObject({ sweep: false, swept: null });
+    const newer = { ...started, attempt_id: OTHER };
+    const retry = counted({ traces: [newer], ingress: [] });
+    expect(await closeout(d, retry.read)).toMatchObject({ sweep: false, swept: null });
+    expect(retry.calls).toEqual([keys]);
+    expect(copyOf(d).traces).toEqual(expect.arrayContaining([started, closed, newer]));
+  });
+
+  it("#6273 r1 F1 control: once a fresh read confirms the named attempt, the copy is published under the named keys and then swept", async () => {
+    const d = dirWith(keys, requestOnlyCopy({ complete: true }));
+    await closeout(d, async (): Promise<AttemptEvidence> => { throw new HeldReadError("ingress query stalled", { traces: [started, closed], ingress: [] }); });
+    const retry = counted(complete);
+    const onSweep: unknown[] = [];
+    const done = await closeOutDir(d, { tenantId: T, read: retry.read, sweep: () => { onSweep.push(copyOf(d)); return "swept"; } });
+    expect(done).toMatchObject({ sweep: true, swept: "swept" });
+    expect(retry.calls).toEqual([keys]);
+    expect(onSweep).toHaveLength(1);
+    expect(onSweep[0]).toMatchObject({ keys, complete: true, traces: [started, closed], ingress });
   });
 
   it("control: the same complete copy with a fresh read that shows the named attempt complete sweeps", async () => {

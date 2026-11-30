@@ -111,7 +111,9 @@ export function boundArchive(archived: unknown, tenantId: string, keys: HeldAtte
  * S17 may then name the saved stop's attempt. A copy for this tenant, this step and this request id,
  * written before any attempt was named, joins the next read. It never decides on its own: the named
  * attempt is always read again, and a sweep needs that read itself to show it complete as well as
- * the merged copy. Anything else stays bound to its exact keys.
+ * the merged copy. The merged copy takes the marker's keys only once such a read confirms it; until
+ * then it keeps the request-only keys, so it never becomes an exact copy that skips the read
+ * (#6273 r1 F1). Anything else stays bound to its exact keys.
  */
 export function upgradableArchive(archived: unknown, tenantId: string, keys: HeldAttemptKeys): AttemptEvidence | null {
   if (keys.attemptId === null || !archived || typeof archived !== "object") return null;
@@ -352,10 +354,13 @@ export async function closeoutHeldAttempt(opts: {
   }
   const merged = mergeEvidence(prior, read);
   const complete = evidenceComplete(merged, keys.attemptId);
-  const archive: HeldAttemptArchive = { keys, tenantId: opts.tenantId, readAt: (opts.now ?? (() => new Date()))().toISOString(), complete, ...merged };
   // An upgraded copy never decides on its own rows: the fresh read must show the named attempt complete too (#6271).
   const upgraded = prior !== null && exact === null;
   const fresh = !upgraded || evidenceComplete(read, keys.attemptId);
+  // Until a fresh read confirms the named attempt, the copy keeps the request-only keys, so the no-read shortcut
+  // for an exact copy never applies to it and the next closeout reads again (#6273 r1 F1).
+  const archiveKeys = fresh ? keys : { ...keys, attemptId: null };
+  const archive: HeldAttemptArchive = { keys: archiveKeys, tenantId: opts.tenantId, readAt: (opts.now ?? (() => new Date()))().toISOString(), complete, ...merged };
   if (complete && named && fresh) return { sweep: true, archive, note: null };
   const why = unreadable ?? (!named ? "no attempt id names the held turn, so only what its request id finds is copied"
     : complete ? "the copy from before the attempt was named is complete, but this read does not show the named attempt complete yet" : "accounting rows not complete yet");
