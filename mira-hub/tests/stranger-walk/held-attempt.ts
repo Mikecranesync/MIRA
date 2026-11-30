@@ -16,12 +16,20 @@
  * Read-only: SELECTs for the walk's own tenant. Ingress is read only for attempt ids that tenant's
  * ledger holds, including the arrival row, which the route writes before auth and so with no tenant.
  */
-import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import path from "node:path";
 import { NOTEBOOK_ATTEMPT_HEADER } from "../../src/lib/notebook-chat-types";
 
 export const HELD_ATTEMPT_KEYS_FILE = "held-attempt.json";
 export const HELD_ATTEMPT_EVIDENCE_FILE = "held-attempt-evidence.json";
+/** Held while one closeout reads, writes the copy and sweeps; a second closeout refuses (#6239 r2). */
+export const HELD_ATTEMPT_LOCK_FILE = "held-attempt.lock";
+/** The read polls for complete rows this long, may run this much longer, and closes within this. */
+export const HELD_READ_WAIT_MS = 20_000;
+export const HELD_READ_GRACE_MS = 10_000;
+export const HELD_READ_CLOSE_MS = 2_000;
+/** The closeout decision's bound; the whole read must fit inside it. */
+export const HELD_CLOSEOUT_BOUND_MS = 60_000;
 
 export type HeldAttemptKeys = { stepId: string; clientRequestId: string | null; attemptId: string | null; traceId: string | null };
 type Row = Record<string, unknown>;
@@ -30,6 +38,8 @@ export type HeldAttemptArchive = { keys: HeldAttemptKeys; tenantId: string; read
 export type HeldAttemptCloseout = { sweep: boolean; archive: HeldAttemptArchive | null; note: string | null };
 
 type Queryable = { query: (sql: string, params: unknown[]) => Promise<unknown> };
+/** A client the read opens and closes itself. `destroy` drops the socket when a polite close cannot finish. */
+export type DbClient = Queryable & { connect(): Promise<unknown>; end(): Promise<unknown>; destroy?(): void };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const attemptIds = (traces: Row[]) => [...new Set(traces.map((r) => r.attempt_id).filter((v): v is string => typeof v === "string"))];
@@ -46,11 +56,17 @@ export function attemptClosed(evidence: AttemptEvidence, attemptId: string | nul
   return (attemptId === null ? closed.size > 0 : closed.has(attemptId)) && [...started].every((id) => closed.has(id));
 }
 
-/** Complete: the ledger is closed, and every attempt it holds has both its arrival and response rows. */
+/**
+ * Complete: the ledger is closed, every attempt it holds has a closed row carrying the accounting
+ * writer's evidence packet, and both its arrival and response rows. The route's lifecycle fallback
+ * (a usage write that failed) closes the attempt with no packet, so that row alone never completes
+ * it. Provider, tokens and cost may be null: a stopped attempt leaves them unknown (#6239 r2 F7).
+ */
 export function evidenceComplete(evidence: AttemptEvidence, attemptId: string | null): boolean {
   if (!attemptClosed(evidence, attemptId)) return false;
+  const accounted = (id: string) => evidence.traces.some((r) => r.attempt_id === id && r.lifecycle === "closed" && r.evidence_packet != null);
   const has = (id: string, phase: string) => evidence.ingress.some((r) => r.attempt_id === id && r.phase === phase);
-  return attemptIds(evidence.traces).every((id) => has(id, "arrived") && has(id, "responded"));
+  return attemptIds(evidence.traces).every((id) => accounted(id) && has(id, "arrived") && has(id, "responded"));
 }
 
 /**
@@ -108,7 +124,7 @@ export function retireHeldMarker(dir: string, stepId: string): boolean {
 
 /** Held-attempt files already in an out dir: a fresh run must start without any. */
 export function staleHeldFiles(dir: string): string[] {
-  return [HELD_ATTEMPT_KEYS_FILE, HELD_ATTEMPT_EVIDENCE_FILE].filter((f) => existsSync(path.join(dir, f)));
+  return [HELD_ATTEMPT_KEYS_FILE, HELD_ATTEMPT_EVIDENCE_FILE, HELD_ATTEMPT_LOCK_FILE].filter((f) => existsSync(path.join(dir, f)));
 }
 
 type ChatResponse = { request(): { postDataJSON(): unknown }; headerValue(name: string): Promise<string | null> };
@@ -122,29 +138,74 @@ export async function responseKeys(stepId: string, response: ChatResponse | null
   return { stepId, clientRequestId, attemptId: await header(NOTEBOOK_ATTEMPT_HEADER), traceId: await header("x-mira-trace-id") };
 }
 
+type PgClient = {
+  connect(): Promise<unknown>;
+  query(sql: string, params: unknown[]): Promise<unknown>;
+  end(): Promise<unknown>;
+  connection?: { stream?: { destroy(): void } };
+};
+
+/**
+ * A pg client as the read's DbClient. pg's own end() destroys the socket only when a query is
+ * active; a polite close to a server that never reads can wait for ever, so `destroy` drops the
+ * socket the same way pg does internally.
+ */
+export function pgDbClient(pg: PgClient): DbClient {
+  return {
+    connect: () => pg.connect(),
+    query: (sql, params) => pg.query(sql, params),
+    end: () => pg.end(),
+    destroy: () => pg.connection?.stream?.destroy(),
+  };
+}
+
+/** The staging client the read opens when none is given. */
+async function stagingClient(): Promise<DbClient> {
+  if (!process.env.NEON_DATABASE_URL) throw new Error("NEON_DATABASE_URL unset — cannot read the held attempt");
+  const { Client } = await import("pg");
+  return pgDbClient(new Client({ connectionString: process.env.NEON_DATABASE_URL, ssl: { rejectUnauthorized: false } }) as unknown as PgClient);
+}
+
+/** `work`, or a rejection naming `what` once `ms` passes. The timer never outlives the race. */
+export async function withinDeadline<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, fail) => { timer = setTimeout(() => fail(new Error(`${what} did not finish within ${ms} ms`)), ms); });
+  try { return await Promise.race([work, late]); } finally { clearTimeout(timer); }
+}
+
 /**
  * The held attempt's ledger and ingress rows, polled until they are complete or `waitMs` passes.
  * Ingress is read only for attempt ids the tenant's ledger holds, arrivals (no tenant) included.
+ *
+ * One deadline covers connecting and every query: it starts before the connection and ends
+ * `waitMs + graceMs` later, so a connection that never completes or a SELECT that never returns
+ * rejects (closeout then keeps the tenant as unreadable). The client is closed on every exit; a
+ * close that does not finish within `closeMs` destroys the socket instead (#6239 r2 F8).
  */
 export async function attemptEvidenceFor(
   tenantId: string,
   keys: HeldAttemptKeys,
-  opts: { db?: Queryable; waitMs?: number; pollMs?: number } = {},
+  opts: { db?: Queryable; client?: () => Promise<DbClient>; waitMs?: number; pollMs?: number; graceMs?: number; closeMs?: number } = {},
 ): Promise<AttemptEvidence> {
   if (!UUID.test(tenantId)) throw new Error(`refusing: not a tenant uuid: ${tenantId}`);
   if (keys.attemptId !== null && !UUID.test(keys.attemptId)) throw new Error(`refusing: not an attempt id: ${keys.attemptId}`);
   if (keys.attemptId === null && !keys.clientRequestId) throw new Error("refusing: no key for the held attempt");
-  let c: (Queryable & { end?: () => Promise<void> }) | undefined = opts.db;
-  if (!c) {
-    if (!process.env.NEON_DATABASE_URL) throw new Error("NEON_DATABASE_URL unset — cannot read the held attempt");
-    const { Client } = await import("pg");
-    const pg = new Client({ connectionString: process.env.NEON_DATABASE_URL, ssl: { rejectUnauthorized: false } });
-    await pg.connect();
-    c = pg;
-  }
-  try {
-    const deadline = Date.now() + (opts.waitMs ?? 20_000);
+  const waitMs = opts.waitMs ?? HELD_READ_WAIT_MS;
+  const hardMs = waitMs + (opts.graceMs ?? Math.min(HELD_READ_GRACE_MS, waitMs));
+  const deadline = Date.now() + waitMs;
+  let client: DbClient | undefined;
+  let stopped = false;
+  const work = (async (): Promise<AttemptEvidence> => {
+    let c: Queryable | undefined = opts.db;
+    if (!c) {
+      const made = await (opts.client ?? stagingClient)();
+      client = made;
+      if (stopped) throw new Error("the held-attempt read was stopped");
+      await made.connect();
+      c = made;
+    }
     for (;;) {
+      if (stopped) throw new Error("the held-attempt read was stopped");
       const last = Date.now() >= deadline;
       const t = (await c.query(
         `SELECT attempt_id, lifecycle, outcome, provider, model_used AS model, status, route_reason,
@@ -165,10 +226,19 @@ export async function attemptEvidenceFor(
         ingress = i.rows;
       }
       if (last || evidenceComplete({ traces, ingress }, keys.attemptId)) return { traces, ingress };
-      await new Promise((ok) => setTimeout(ok, opts.pollMs ?? 1_000));
+      await new Promise((ok) => setTimeout(ok, Math.min(opts.pollMs ?? 1_000, Math.max(0, deadline - Date.now()))));
     }
+  })();
+  try {
+    return await withinDeadline(work, hardMs, "the held-attempt read");
   } finally {
-    if (!opts.db) await c.end?.();
+    stopped = true;
+    work.catch(() => undefined);
+    const owned = client;
+    if (owned) {
+      const closed = await withinDeadline(Promise.resolve().then(() => owned.end()), opts.closeMs ?? HELD_READ_CLOSE_MS, "closing the held-attempt read").then(() => true, () => false);
+      if (!closed) owned.destroy?.();
+    }
   }
 }
 
@@ -239,4 +309,63 @@ export async function outDirHeldCloseout(opts: {
   if (!opts.markerPresent) return { sweep: true, archive: null, note: null };
   const keys = parseHeldKeys(opts.keys);
   return closeoutHeldAttempt({ tenantId: opts.tenantId, archived: opts.archived, held: { id: keys?.stepId ?? "unknown" }, keys, read: opts.read, reconciledByHand: opts.reconciledByHand });
+}
+
+export type OutDirCloseout<T> = { sweep: boolean; note: string | null; swept: T | null };
+
+/** Publish the copy whole: write a temporary file beside it, then rename it into place. */
+function publishCopy(dir: string, archive: HeldAttemptArchive): void {
+  const file = path.join(dir, HELD_ATTEMPT_EVIDENCE_FILE);
+  const tmp = `${file}.tmp`;
+  writeFileSync(tmp, JSON.stringify(archive, null, 1));
+  renameSync(tmp, file);
+}
+
+/**
+ * The closeout both entry points run over an out dir: the journey's closeout and teardown.ts
+ * (#6239 r2 F6). No marker: sweep as before, with no lock (every stranger-walk out dir). A marker:
+ * take the out dir's lock by exclusive create, so a second closeout (or a leftover lock from one
+ * killed mid-run) refuses instead of racing; read the marker and copy as they are now, under the
+ * lock; decide within `boundMs`; publish the copy whole; and run the sweep while still holding
+ * the lock. The lock is removed on every return and throw.
+ */
+export async function closeOutDir<T>(dir: string, opts: {
+  tenantId: string;
+  read: (keys: HeldAttemptKeys) => Promise<AttemptEvidence>;
+  sweep: () => T | Promise<T>;
+  reconciledByHand?: boolean;
+  boundMs?: number;
+}): Promise<OutDirCloseout<T>> {
+  if (!existsSync(path.join(dir, HELD_ATTEMPT_KEYS_FILE))) return { sweep: true, note: null, swept: await opts.sweep() };
+  const lock = path.join(dir, HELD_ATTEMPT_LOCK_FILE);
+  let fd: number;
+  try {
+    fd = openSync(lock, "wx");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+    return { sweep: false, swept: null, note: `another closeout holds ${HELD_ATTEMPT_LOCK_FILE} in this out dir, so the tenant is kept; if none is running (one was killed), remove that file and run the teardown again` };
+  }
+  try {
+    try { writeSync(fd, JSON.stringify({ pid: process.pid, at: new Date().toISOString() })); } finally { closeSync(fd); }
+    const ack = opts.reconciledByHand === true;
+    const copyPresent = existsSync(path.join(dir, HELD_ATTEMPT_EVIDENCE_FILE));
+    const archived = copyPresent ? readOutDirJson(dir, HELD_ATTEMPT_EVIDENCE_FILE) : null;
+    if (copyPresent && archived === null) {
+      return { sweep: ack, swept: ack ? await opts.sweep() : null, note: `the copy on disk (${HELD_ATTEMPT_EVIDENCE_FILE}) cannot be read, so it is left as it is; ${ack ? "swept on the reconciled acknowledgement" : "tenant kept"}` };
+    }
+    let decision: HeldAttemptCloseout;
+    try {
+      decision = await withinDeadline(
+        outDirHeldCloseout({ tenantId: opts.tenantId, markerPresent: true, keys: readOutDirJson(dir, HELD_ATTEMPT_KEYS_FILE), archived, read: opts.read, reconciledByHand: ack }),
+        opts.boundMs ?? HELD_CLOSEOUT_BOUND_MS,
+        "the held-attempt closeout",
+      );
+    } catch (e) {
+      return { sweep: false, swept: null, note: `${(e as Error).message}; tenant kept` };
+    }
+    if (decision.archive) publishCopy(dir, decision.archive);
+    return { sweep: decision.sweep, note: decision.note, swept: decision.sweep ? await opts.sweep() : null };
+  } finally {
+    try { unlinkSync(lock); } catch { /* already gone */ }
+  }
 }

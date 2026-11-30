@@ -16,7 +16,7 @@
  */
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { chromium, devices, expect, test, type Browser, type BrowserContext, type Locator, type Page } from "@playwright/test";
 import { extractTurn, UI } from "../fidelity/surfaces";
@@ -30,7 +30,7 @@ import { NOTEBOOK_ATTEMPT_HEADER } from "@/lib/notebook-chat-types";
 import { cv101ProofKey, signCv101GrantProof, CV101_FROZEN_SPEND, CV101_TOGETHER_RATE, CV101_ZERO_COST_QUESTIONS } from "../../src/capabilities/cv101-frozen-spend";
 import { decodeChatBody } from "./stream-decode";
 import { admitPaidTurn, chatDispatchGuard, cv101SpendProofProblem, cv101StressTurnUsd, fundedNotebookChatUrl, heldTurnOf, reconciledVerified, reconcilePaidTurn, recoverSetupTenant, requireCv101FrozenSpend, requireDeployedPricing, settlementOf, withReadOnlyChatReload } from "./journey-guard";
-import { attemptEvidenceFor, HELD_ATTEMPT_EVIDENCE_FILE, HELD_ATTEMPT_KEYS_FILE, outDirHeldCloseout, parseHeldKeys, readOutDirJson, responseKeys, retireHeldMarker, staleHeldFiles, writeHeldMarker } from "./held-attempt";
+import { attemptEvidenceFor, closeOutDir, HELD_ATTEMPT_KEYS_FILE, parseHeldKeys, readOutDirJson, responseKeys, retireHeldMarker, staleHeldFiles, writeHeldMarker, type OutDirCloseout } from "./held-attempt";
 import { captureSavedJobEvidence, judgeCautionPointer, judgeSavedJobNote, judgeStoppedAnswer, persistedRowIdOf, readableTexts, savedRowFor, savedStoppedTurn, servedTurnOf, type RenderedPart, type RenderedTurn, type SavedJobEvidence, type ServedCitation, type StoredStopTurn } from "./journey-judges";
 import { exitOk, receiptOf, verdictAfterStepError, type Step } from "./journey-receipt";
 
@@ -1085,18 +1085,30 @@ test("cv101 journey", async () => {
       }
     }
     // A held paid turn keeps its full reservation for a person to reconcile, from exactly the
-    // decision_traces and turn_ingress rows the sweep deletes. Copy them first; sweep only on the
-    // closeout's yes. A timeout or error (null) keeps the tenant (#6239).
-    // The marker and copy on disk decide, exactly as teardown.ts decides later.
+    // decision_traces and turn_ingress rows the sweep deletes. The shared out-dir closeout (the same
+    // one teardown.ts runs) takes the out dir's lock, copies them, and sweeps only on its yes, from
+    // inside the lock. It bounds its own decision, so it is never raced and abandoned here: an
+    // abandoned closeout could sweep after the receipt said the tenant was kept (#6239 r2 F6).
+    // A thrown error keeps the tenant.
     const held = heldTurnOf(meter);
     if (held && parseHeldKeys(readOutDirJson(OUT, HELD_ATTEMPT_KEYS_FILE))?.stepId !== held.id) writeHeldMarker(OUT, { stepId: held.id, clientRequestId: null, attemptId: null, traceId: null });
-    const heldCloseout = tenantId ? await bounded("held-attempt", 60_000, () => outDirHeldCloseout({ tenantId, markerPresent: existsSync(path.join(OUT, HELD_ATTEMPT_KEYS_FILE)), keys: readOutDirJson(OUT, HELD_ATTEMPT_KEYS_FILE), archived: readOutDirJson(OUT, HELD_ATTEMPT_EVIDENCE_FILE), read: (k) => attemptEvidenceFor(tenantId, k) })) : null;
-    if (heldCloseout?.archive) writeFileSync(path.join(OUT, HELD_ATTEMPT_EVIDENCE_FILE), JSON.stringify(heldCloseout.archive, null, 1));
+    let heldCloseout: OutDirCloseout<ReturnType<typeof teardownTenant> | null> | null = null;
+    if (tenantId) {
+      try {
+        heldCloseout = await closeOutDir(OUT, {
+          tenantId,
+          read: (k) => attemptEvidenceFor(tenantId, k),
+          sweep: () => (process.env.CV_KEEP === "1" ? null : teardownTenant(tenantId)),
+        });
+      } catch (e) {
+        writeFileSync(path.join(OUT, "cleanup-error-held-attempt.txt"), String(e));
+      }
+    }
     if (tenantId && heldCloseout?.sweep !== true) {
       const why = heldCloseout?.note ?? "the held-attempt closeout did not finish";
       appendFileSync(path.join(OUT, "receipt.md"), `Teardown held: ${why}. After reconciling, sweep with CV_HELD_RECONCILED=1 teardown.ts ${OUT}\n`);
     }
-    if (tenantId && process.env.CV_KEEP !== "1" && heldCloseout?.sweep === true) writeFileSync(path.join(OUT, "teardown.txt"), JSON.stringify(teardownTenant(tenantId)));
+    if (heldCloseout?.swept) writeFileSync(path.join(OUT, "teardown.txt"), JSON.stringify(heldCloseout.swept));
   }
   // Receipt written and cleanup done: now the command's exit agrees with it (Codex r1 F2).
   if (!exitOk(overall, PAID)) throw new Error(`journey ${overall}${PAID ? " (paid run)" : ""}: see ${path.join(OUT, "receipt.md")}`);

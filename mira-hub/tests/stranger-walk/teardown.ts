@@ -5,10 +5,13 @@
  * exist but could not be swept.
  *
  *   doppler run --project factorylm --config stg -- bun run tests/stranger-walk/teardown.ts <out dir>
+ *
+ * CV_HELD_READ_WAIT_MS (a positive whole number) shortens or lengthens how long a held attempt's
+ * rows are polled for; the read's deadline scales with it. Unset, the default wait applies.
  */
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { attemptEvidenceFor, HELD_ATTEMPT_EVIDENCE_FILE, HELD_ATTEMPT_KEYS_FILE, outDirHeldCloseout, readOutDirJson } from "./held-attempt";
+import { attemptEvidenceFor, closeOutDir } from "./held-attempt";
 import { teardownTenant, tenantIdForEmail } from "./staging";
 
 const out = process.argv[2] ?? "";
@@ -27,20 +30,19 @@ if (!tenant) {
   console.log(email ? `no tenant exists for ${email}` : "no tenant was created");
   process.exit(0);
 }
-// A CV-101 run whose admitted paid turn never reconciled left its keys here (#6239). Unless a
-// complete copy for this tenant and these keys is already here, read and merge the rows, write the
-// copy, and refuse while it is incomplete. A person who reconciled the turn by hand overrides with
+// A CV-101 run whose admitted paid turn never reconciled left its keys here (#6239). The shared
+// out-dir closeout holds the out dir's lock, reads and merges the rows into the copy, and sweeps
+// only on its yes, all before the lock is released; it refuses while the copy is incomplete or
+// another closeout holds the lock. A person who reconciled the turn by hand overrides with
 // CV_HELD_RECONCILED=1; the rows found are still copied.
-const held = await outDirHeldCloseout({
+const wait = Number(process.env.CV_HELD_READ_WAIT_MS);
+const held = await closeOutDir(out, {
   tenantId: tenant,
-  markerPresent: existsSync(path.join(out, HELD_ATTEMPT_KEYS_FILE)),
-  keys: readOutDirJson(out, HELD_ATTEMPT_KEYS_FILE),
-  archived: readOutDirJson(out, HELD_ATTEMPT_EVIDENCE_FILE),
   reconciledByHand: process.env.CV_HELD_RECONCILED === "1",
-  read: (k) => attemptEvidenceFor(tenant, k),
+  read: (k) => attemptEvidenceFor(tenant, k, { waitMs: Number.isInteger(wait) && wait > 0 ? wait : undefined }),
+  sweep: () => teardownTenant(tenant),
 });
-if (held.archive) writeFileSync(path.join(out, HELD_ATTEMPT_EVIDENCE_FILE), JSON.stringify(held.archive, null, 1));
-if (!held.sweep) { console.log(`teardown REFUSED — ${held.note}`); process.exit(1); }
-const td = teardownTenant(tenant);
+if (!held.sweep || !held.swept) { console.log(`teardown REFUSED — ${held.note}`); process.exit(1); }
+const td = held.swept;
 console.log(`teardown ${td.ok ? "OK" : "FAILED"} — ${td.detail}`);
 process.exit(td.ok ? 0 : 1);

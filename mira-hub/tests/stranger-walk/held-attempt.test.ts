@@ -10,8 +10,9 @@
  * row is a snapshot taken before auth, so it carries no tenant; the `responded` row is written after
  * the turn returns, not awaited, with the tenant.
  */
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -20,17 +21,25 @@ import {
   attemptClosed,
   attemptEvidenceFor,
   boundArchive,
+  closeOutDir,
   closeoutHeldAttempt,
   evidenceComplete,
   HELD_ATTEMPT_EVIDENCE_FILE,
   HELD_ATTEMPT_KEYS_FILE,
+  HELD_ATTEMPT_LOCK_FILE,
+  HELD_CLOSEOUT_BOUND_MS,
+  HELD_READ_CLOSE_MS,
+  HELD_READ_GRACE_MS,
+  HELD_READ_WAIT_MS,
   mergeEvidence,
   outDirHeldCloseout,
+  pgDbClient,
   readOutDirJson,
   responseKeys,
   retireHeldMarker,
   staleHeldFiles,
   writeHeldMarker,
+  type AttemptEvidence,
   type HeldAttemptKeys,
 } from "./held-attempt";
 import fx from "./fixtures-accounting.json";
@@ -46,7 +55,9 @@ const started = {
   attempt_id: ATTEMPT, lifecycle: "started", outcome: null, provider: null, model: null, status: null,
   input_tokens: null, cached_input_tokens: null, output_tokens: null, cost_usd_estimate: null, client_request_id: "req-17",
 };
-const closed = { ...started, lifecycle: "closed", outcome: "cancelled", provider: "OpenAI", model: "OpenAI:gpt-5.4-mini", status: "error" };
+// The staging shape of a stopped attempt's closed row (all 114 since turn_ingress began): the
+// accounting packet is present, and provider, tokens and cost are null.
+const closed = { ...started, lifecycle: "closed", outcome: "cancelled", status: "error", evidence_packet: { stopped: true } };
 const arrived = { attempt_id: ATTEMPT, phase: "arrived", tenant_id: null, http_status: null };
 const responded = { attempt_id: ATTEMPT, phase: "responded", tenant_id: T, http_status: 200 };
 const ingress = [arrived, responded];
@@ -378,6 +389,8 @@ describe("#6239: the held marker on disk", () => {
     expect(staleHeldFiles(d)).toEqual([HELD_ATTEMPT_EVIDENCE_FILE]);
     writeHeldMarker(d, keys);
     expect(staleHeldFiles(d)).toEqual([HELD_ATTEMPT_KEYS_FILE, HELD_ATTEMPT_EVIDENCE_FILE]);
+    writeFileSync(path.join(d, HELD_ATTEMPT_LOCK_FILE), "{}");
+    expect(staleHeldFiles(d)).toEqual([HELD_ATTEMPT_KEYS_FILE, HELD_ATTEMPT_EVIDENCE_FILE, HELD_ATTEMPT_LOCK_FILE]);
   });
 
   it("keys come from the sent request and the response headers; no response means no keys", async () => {
@@ -385,6 +398,270 @@ describe("#6239: the held marker on disk", () => {
     expect(await responseKeys("S5-ask", res)).toEqual({ stepId: "S5-ask", clientRequestId: "req-5", attemptId: ATTEMPT, traceId: "2".repeat(32) });
     expect(await responseKeys("S5-ask", fakeResponse(null, {}))).toEqual({ stepId: "S5-ask", clientRequestId: null, attemptId: null, traceId: null });
     expect(await responseKeys("S5-ask", null)).toEqual({ stepId: "S5-ask", clientRequestId: null, attemptId: null, traceId: null });
+  });
+});
+
+describe("#6239 r2: a stopped attempt is accounted only when its closed row carries the accounting packet", () => {
+  // The route's lifecycle fallback (turn-lifecycle closeTurn) copies the started row, which has no
+  // packet, when the usage write failed: a closed row with no packet and no provider.
+  const fallback = { ...closed, evidence_packet: null };
+  const stopped = { tenantId: T, held: { id: keys.stepId }, keys };
+
+  it("precondition: the control row is the staging shape: a packet, with no provider, tokens or cost", () => {
+    expect(closed.evidence_packet).not.toBeNull();
+    for (const f of ["provider", "input_tokens", "cached_input_tokens", "output_tokens", "cost_usd_estimate"]) expect((closed as Record<string, unknown>)[f]).toBeNull();
+    expect(fallback.evidence_packet).toBeNull();
+  });
+
+  it("the route's fallback close, with both ingress phases, is copied as found and the tenant is kept", async () => {
+    expect(attemptClosed({ traces: [started, fallback], ingress }, ATTEMPT)).toBe(true);
+    expect(evidenceComplete({ traces: [started, fallback], ingress }, ATTEMPT)).toBe(false);
+    const out = await closeoutHeldAttempt({ ...stopped, read: async () => ({ traces: [started, fallback], ingress }) });
+    expect(out.sweep).toBe(false);
+    expect(out.archive).toMatchObject({ complete: false, traces: [started, fallback], ingress });
+    expect(out.note).toMatch(/S17-cancel-answer.*not complete.*kept/);
+  });
+
+  it("control: a packet-bearing cancelled row whose provider, tokens and cost are null sweeps", async () => {
+    const out = await closeoutHeldAttempt({ ...stopped, read: async () => ({ traces: [started, closed], ingress }) });
+    expect(out).toMatchObject({ sweep: true, archive: { complete: true, traces: [started, closed] } });
+  });
+
+  it("every attempt found needs its packet: a retry's fallback close for the same request keeps the tenant", async () => {
+    const traces = [started, closed, { ...started, attempt_id: OTHER }, { ...fallback, attempt_id: OTHER }];
+    expect(evidenceComplete({ traces, ingress: [...ingress, ...otherIngress] }, ATTEMPT)).toBe(false);
+    expect(evidenceComplete({ traces: [...traces.slice(0, 2), ...otherPair], ingress: [...ingress, ...otherIngress] }, ATTEMPT)).toBe(true);
+  });
+
+  it("a person's reconciled acknowledgement still sweeps a fallback close, copying it first", async () => {
+    const out = await closeoutHeldAttempt({ ...stopped, reconciledByHand: true, read: async () => ({ traces: [started, fallback], ingress }) });
+    expect(out).toMatchObject({ sweep: true, archive: { complete: false, traces: [started, fallback] } });
+  });
+});
+
+describe("#6239 r2: the held-attempt read finishes within its deadline however the database stalls", () => {
+  const never = <V>() => new Promise<V>(() => {});
+  type Fake = { connect(): Promise<unknown>; query(sql: string, params: unknown[]): Promise<unknown>; end(): Promise<unknown>; destroy(): void };
+  const fake = (over: Partial<Fake>) => {
+    const calls = { connect: 0, query: 0, end: 0, destroy: 0 };
+    const make = async (): Promise<Fake> => ({
+      connect: () => { calls.connect++; return (over.connect ?? (async () => undefined))(); },
+      query: (sql: string, params: unknown[]) => { calls.query++; return (over.query ?? (async () => ({ rows: [] })))(sql, params); },
+      end: () => { calls.end++; return (over.end ?? (async () => undefined))(); },
+      destroy: () => { calls.destroy++; },
+    });
+    return { calls, make };
+  };
+  const quick = { waitMs: 30, graceMs: 30, closeMs: 30, pollMs: 5 };
+  const timed = async (work: Promise<unknown>) => {
+    const t0 = Date.now();
+    const err = await work.then(() => null, (e: Error) => e);
+    return { err, ms: Date.now() - t0 };
+  };
+
+  it("a connection that never completes rejects within the deadline and closes the client", async () => {
+    const f = fake({ connect: () => never() });
+    const r = await timed(attemptEvidenceFor(T, keys, { ...quick, client: f.make }));
+    expect(r.err?.message).toMatch(/did not finish within 60 ms/);
+    expect(r.ms).toBeLessThan(1_000);
+    expect(f.calls).toMatchObject({ connect: 1, query: 0, end: 1, destroy: 0 });
+  });
+
+  it("an established connection whose SELECT never returns rejects within the deadline and closes the client", async () => {
+    const f = fake({ query: () => never() });
+    const r = await timed(attemptEvidenceFor(T, keys, { ...quick, client: f.make }));
+    expect(r.err?.message).toMatch(/did not finish within 60 ms/);
+    expect(r.ms).toBeLessThan(1_000);
+    expect(f.calls).toMatchObject({ connect: 1, query: 1, end: 1 });
+  });
+
+  it("a close that also hangs still returns within the deadline plus the close bound, and the socket is destroyed", async () => {
+    const f = fake({ connect: () => never(), end: () => never() });
+    const r = await timed(attemptEvidenceFor(T, keys, { ...quick, client: f.make }));
+    expect(r.err?.message).toMatch(/did not finish/);
+    expect(r.ms).toBeLessThan(1_000);
+    expect(f.calls).toMatchObject({ end: 1, destroy: 1 });
+  });
+
+  it("the poll deadline starts before connecting: a slow connect leaves no time for a second poll", async () => {
+    let connected = 0;
+    const f = fake({ connect: () => new Promise((ok) => setTimeout(() => { connected = Date.now(); ok(undefined); }, 40)) });
+    const r = await timed(attemptEvidenceFor(T, keys, { waitMs: 30, graceMs: 500, closeMs: 30, pollMs: 200, client: f.make }));
+    expect(connected).toBeGreaterThan(0);
+    expect(r.err).toBeNull();
+    expect(f.calls.query).toBe(1);
+    expect(r.ms).toBeLessThan(150);
+  });
+
+  it("control: a read that answers in time returns its rows and closes the client once", async () => {
+    const f = fake({ query: async (sql: string) => ({ rows: /FROM turn_ingress/.test(sql) ? ingress : [started, closed] }) });
+    const out = await attemptEvidenceFor(T, keys, { ...quick, client: f.make });
+    expect(out).toEqual({ traces: [started, closed], ingress });
+    expect(f.calls.end).toBe(1);
+  });
+
+  // Real pg clients against a local listener that accepts and never answers: one server reads what
+  // it is sent (a stalled database), one never reads at all (a wedged one).
+  const silentServer = async (reads: boolean) => {
+    const sockets: net.Socket[] = [];
+    const closedSockets: net.Socket[] = [];
+    const server = net.createServer((s) => { sockets.push(s); s.on("close", () => closedSockets.push(s)); if (reads) s.resume(); else s.pause(); });
+    await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
+    const url = `postgres://walk:walk@127.0.0.1:${(server.address() as net.AddressInfo).port}/walk`;
+    return { sockets, closedSockets, url, stop: () => { for (const s of sockets) s.destroy(); server.close(); } };
+  };
+  const realClient = async (url: string) => {
+    const { Client } = await import("pg");
+    const raw = new Client({ connectionString: url });
+    return { raw: raw as unknown as { connection: { stream: { destroyed: boolean } } }, make: async () => pgDbClient(raw as never) };
+  };
+
+  it("a real pg client against a server that reads and never answers rejects in time and its socket closes", async () => {
+    const srv = await silentServer(true);
+    try {
+      const c = await realClient(srv.url);
+      const r = await timed(attemptEvidenceFor(T, keys, { waitMs: 150, graceMs: 100, closeMs: 500, client: c.make }));
+      expect(r.err?.message).toMatch(/did not finish within 250 ms/);
+      expect(r.ms).toBeLessThan(2_000);
+      const until = Date.now() + 2_000;
+      while (srv.closedSockets.length < srv.sockets.length && Date.now() < until) await new Promise((ok) => setTimeout(ok, 10));
+      expect(srv.sockets.length).toBe(1);
+      expect(srv.closedSockets.length).toBe(1);
+      expect(c.raw.connection.stream.destroyed).toBe(true);
+    } finally {
+      srv.stop();
+    }
+  });
+
+  it("a real pg client against a server that never reads: the polite close cannot finish, so the socket is destroyed", async () => {
+    const srv = await silentServer(false);
+    try {
+      const c = await realClient(srv.url);
+      const r = await timed(attemptEvidenceFor(T, keys, { waitMs: 150, graceMs: 100, closeMs: 200, client: c.make }));
+      expect(r.err?.message).toMatch(/did not finish within 250 ms/);
+      expect(r.ms).toBeLessThan(2_000);
+      expect(srv.sockets.length).toBe(1);
+      expect(c.raw.connection.stream.destroyed).toBe(true);
+    } finally {
+      srv.stop();
+    }
+  });
+
+  it("the defaults fit inside the closeout's own bound", () => {
+    expect(HELD_READ_WAIT_MS + HELD_READ_GRACE_MS + HELD_READ_CLOSE_MS).toBeLessThan(HELD_CLOSEOUT_BOUND_MS);
+  });
+});
+
+describe("#6239 r2: one closeout at a time per out dir, and the copy on disk never shrinks", () => {
+  const deferred = <V>() => { let resolve!: (v: V) => void; const p = new Promise<V>((ok) => { resolve = ok; }); return { p, resolve }; };
+  const heldDir = () => { const d = mkdtempSync(path.join(tmpdir(), "held-lock-")); writeHeldMarker(d, keys); return d; };
+  const copyOf = (d: string) => JSON.parse(readFileSync(path.join(d, HELD_ATTEMPT_EVIDENCE_FILE), "utf8"));
+  const lockOf = (d: string) => existsSync(path.join(d, HELD_ATTEMPT_LOCK_FILE));
+  const complete: AttemptEvidence = { traces: [started, closed], ingress };
+  const counted = (evidence: AttemptEvidence) => { const n = { reads: 0 }; return { n, read: async () => { n.reads++; return evidence; } }; };
+
+  it("a second closeout while the first is reading refuses, reading and writing nothing; the first then copies and sweeps", async () => {
+    const d = heldDir();
+    const gate = deferred<AttemptEvidence>();
+    let sweeps = 0;
+    const first = closeOutDir(d, { tenantId: T, read: () => gate.p, sweep: () => ++sweeps });
+    const late = counted({ traces: [], ingress: [] });
+    const second = await closeOutDir(d, { tenantId: T, read: late.read, sweep: () => ++sweeps });
+    expect(second).toMatchObject({ sweep: false, swept: null, note: expect.stringMatching(/held-attempt\.lock/) });
+    expect(late.n.reads).toBe(0);
+    expect(existsSync(path.join(d, HELD_ATTEMPT_EVIDENCE_FILE))).toBe(false);
+    gate.resolve(complete);
+    expect(await first).toMatchObject({ sweep: true, swept: 1 });
+    expect(sweeps).toBe(1);
+    expect(copyOf(d)).toMatchObject({ complete: true, traces: [started, closed], ingress: [arrived, responded] });
+    expect(lockOf(d)).toBe(false);
+  });
+
+  it("a second closeout while the first is sweeping refuses: the lock is held through the sweep", async () => {
+    const d = heldDir();
+    const gate = deferred<string>();
+    let sweeping = false;
+    const first = closeOutDir(d, { tenantId: T, read: async () => complete, sweep: () => { sweeping = true; return gate.p; } });
+    const until = Date.now() + 2_000;
+    while (!sweeping && Date.now() < until) await new Promise((ok) => setTimeout(ok, 1));
+    expect(sweeping).toBe(true);
+    const late = counted({ traces: [], ingress: [] });
+    expect(await closeOutDir(d, { tenantId: T, read: late.read, sweep: () => "second" })).toMatchObject({ sweep: false, swept: null });
+    expect(late.n.reads).toBe(0);
+    gate.resolve("swept");
+    expect(await first).toMatchObject({ sweep: true, swept: "swept" });
+    expect(copyOf(d)).toMatchObject({ traces: [started, closed], ingress: [arrived, responded] });
+    expect(lockOf(d)).toBe(false);
+  });
+
+  it("after a copy and sweep, a later closeout reading an empty database leaves the complete copy byte for byte", async () => {
+    const d = heldDir();
+    expect(await closeOutDir(d, { tenantId: T, read: async () => complete, sweep: () => "swept" })).toMatchObject({ sweep: true });
+    const bytes = readFileSync(path.join(d, HELD_ATTEMPT_EVIDENCE_FILE), "utf8");
+    const late = counted({ traces: [], ingress: [] });
+    expect(await closeOutDir(d, { tenantId: T, read: late.read, sweep: () => "again" })).toMatchObject({ sweep: true, swept: "again" });
+    expect(readFileSync(path.join(d, HELD_ATTEMPT_EVIDENCE_FILE), "utf8")).toBe(bytes);
+  });
+
+  it("a lock left by a closeout killed mid-run refuses, even with the reconciled acknowledgement, and is left as it is", async () => {
+    const d = heldDir();
+    writeFileSync(path.join(d, HELD_ATTEMPT_LOCK_FILE), "{\"pid\":1}");
+    const r = counted(complete);
+    let sweeps = 0;
+    const out = await closeOutDir(d, { tenantId: T, read: r.read, reconciledByHand: true, sweep: () => ++sweeps });
+    expect(out).toMatchObject({ sweep: false, swept: null, note: expect.stringMatching(/held-attempt\.lock.*remove/) });
+    expect(r.n.reads).toBe(0);
+    expect(sweeps).toBe(0);
+    expect(readFileSync(path.join(d, HELD_ATTEMPT_LOCK_FILE), "utf8")).toBe("{\"pid\":1}");
+  });
+
+  it("control: an out dir with no held marker sweeps as before, beside a leftover lock, reading nothing", async () => {
+    const d = mkdtempSync(path.join(tmpdir(), "held-lock-"));
+    writeFileSync(path.join(d, HELD_ATTEMPT_LOCK_FILE), "x");
+    const r = counted(complete);
+    expect(await closeOutDir(d, { tenantId: T, read: r.read, sweep: () => "swept" })).toEqual({ sweep: true, note: null, swept: "swept" });
+    expect(r.n.reads).toBe(0);
+    expect(readFileSync(path.join(d, HELD_ATTEMPT_LOCK_FILE), "utf8")).toBe("x");
+  });
+
+  it("the lock is released after a refusal, after a sweep, and after a sweep that throws", async () => {
+    const kept = heldDir();
+    expect(await closeOutDir(kept, { tenantId: T, read: async () => ({ traces: [started], ingress }), sweep: () => "no" })).toMatchObject({ sweep: false, swept: null });
+    expect(lockOf(kept)).toBe(false);
+    const swept = heldDir();
+    expect(await closeOutDir(swept, { tenantId: T, read: async () => complete, sweep: () => "yes" })).toMatchObject({ sweep: true, swept: "yes" });
+    expect(lockOf(swept)).toBe(false);
+    const threw = heldDir();
+    await expect(closeOutDir(threw, { tenantId: T, read: async () => complete, sweep: () => { throw new Error("sweep broke"); } })).rejects.toThrow("sweep broke");
+    expect(lockOf(threw)).toBe(false);
+    expect(copyOf(threw)).toMatchObject({ complete: true });
+  });
+
+  it("a decision that does not finish within its bound keeps the tenant, never sweeps, and releases the lock", async () => {
+    const d = heldDir();
+    let sweeps = 0;
+    const t0 = Date.now();
+    const out = await closeOutDir(d, { tenantId: T, read: () => new Promise<AttemptEvidence>(() => {}), boundMs: 50, sweep: () => ++sweeps });
+    expect(out).toMatchObject({ sweep: false, swept: null, note: expect.stringMatching(/did not finish within 50 ms.*kept/) });
+    expect(Date.now() - t0).toBeLessThan(1_000);
+    expect(sweeps).toBe(0);
+    expect(lockOf(d)).toBe(false);
+  });
+
+  it("a copy that exists but cannot be parsed is left byte for byte and the tenant is kept, reading nothing", async () => {
+    const d = heldDir();
+    writeFileSync(path.join(d, HELD_ATTEMPT_EVIDENCE_FILE), "{\"keys\":");
+    const r = counted(complete);
+    const out = await closeOutDir(d, { tenantId: T, read: r.read, sweep: () => "swept" });
+    expect(out).toMatchObject({ sweep: false, swept: null, note: expect.stringMatching(/cannot be read.*kept/) });
+    expect(r.n.reads).toBe(0);
+    expect(readFileSync(path.join(d, HELD_ATTEMPT_EVIDENCE_FILE), "utf8")).toBe("{\"keys\":");
+  });
+
+  it("the copy is published whole: nothing but the marker and the copy is left in the out dir", async () => {
+    const d = heldDir();
+    await closeOutDir(d, { tenantId: T, read: async () => ({ traces: [started], ingress }), sweep: () => "no" });
+    expect(readdirSync(d).sort()).toEqual([HELD_ATTEMPT_EVIDENCE_FILE, HELD_ATTEMPT_KEYS_FILE].sort());
   });
 });
 
@@ -413,6 +690,16 @@ describe("#6239: teardown.ts itself, run with no database credentials it could r
     return d;
   };
   const SWEPT = /NEON_DATABASE_URL unset — tenant NOT swept/;
+  // The same child, spawned without blocking, so a listener in this process can accept its socket.
+  const runAsync = (script: string, args: string[], extra: Record<string, string>, killMs: number) =>
+    new Promise<{ status: number | null; out: string }>((done) => {
+      const child = spawn("bun", [...BUN, script, ...args], { cwd: cwdWithSentinel(), env: childEnv(extra) });
+      let out = "";
+      child.stdout.on("data", (b) => { out += String(b); });
+      child.stderr.on("data", (b) => { out += String(b); });
+      const kill = setTimeout(() => child.kill("SIGKILL"), killMs);
+      child.on("close", (status) => { clearTimeout(kill); done({ status, out }); });
+    });
 
   it("precondition: the child's own environment has no database URL, with a sentinel .env in its working directory", () => {
     const probe = path.join(mkdtempSync(path.join(tmpdir(), "held-probe-")), "probe.ts");
@@ -450,6 +737,41 @@ describe("#6239: teardown.ts itself, run with no database credentials it could r
   it("the reconciled acknowledgement reaches the sweep", () => {
     expect(run(SCRIPT, [outDir({ [HELD_ATTEMPT_KEYS_FILE]: keys })], { CV_HELD_RECONCILED: "1" }).out).toMatch(SWEPT);
   }, 60_000);
+
+  it("a held marker beside a lock another closeout holds is refused, naming the lock, even when reconciled", () => {
+    const d = outDir({ [HELD_ATTEMPT_KEYS_FILE]: keys, [HELD_ATTEMPT_LOCK_FILE]: { pid: 1 } });
+    const r = run(SCRIPT, [d], { CV_HELD_RECONCILED: "1" });
+    expect(r.status).toBe(1);
+    expect(r.out).toMatch(/teardown REFUSED — .*held-attempt\.lock/);
+    expect(r.out).not.toMatch(SWEPT);
+    expect(existsSync(path.join(d, HELD_ATTEMPT_LOCK_FILE))).toBe(true);
+  }, 60_000);
+
+  it("control: an out dir with no marker beside a leftover lock reaches the sweep as before", () => {
+    expect(run(SCRIPT, [outDir({ [HELD_ATTEMPT_LOCK_FILE]: { pid: 1 } })]).out).toMatch(SWEPT);
+  }, 60_000);
+
+  it("a database that accepts and never answers: teardown refuses within the read deadline, never reaching the sweep", async () => {
+    const sockets: net.Socket[] = [];
+    const server = net.createServer((s) => { sockets.push(s); });
+    await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
+    try {
+      const port = (server.address() as net.AddressInfo).port;
+      const d = outDir({ [HELD_ATTEMPT_KEYS_FILE]: keys });
+      const t0 = Date.now();
+      const r = await runAsync(SCRIPT, [d], { NEON_DATABASE_URL: `postgres://walk:walk@127.0.0.1:${port}/walk`, CV_HELD_READ_WAIT_MS: "300" }, 20_000);
+      const ms = Date.now() - t0;
+      expect(sockets.length).toBeGreaterThan(0);
+      expect(r.status).toBe(1);
+      expect(r.out).toMatch(/teardown REFUSED — .*unreadable .*did not finish within 600 ms/);
+      expect(r.out).not.toMatch(/teardown (OK|FAILED)/);
+      expect(ms).toBeLessThan(15_000);
+      expect(existsSync(path.join(d, HELD_ATTEMPT_LOCK_FILE))).toBe(false);
+    } finally {
+      server.close();
+      for (const s of sockets) s.destroy();
+    }
+  }, 30_000);
 });
 
 describe("#6239: the journey and the teardown script sweep only after the held-attempt closeout", () => {
@@ -513,33 +835,49 @@ describe("#6239: the journey and the teardown script sweep only after the held-a
     expect(tenant).toBeGreaterThan(thrown);
   });
 
-  it("closeout decides from the marker and copy on disk, writes the copy, and sweeps only on its yes", () => {
+  it("closeout runs the shared out-dir closeout, unraced, and sweeps only from inside it", () => {
     const code = strip("cv101-journey.spec.ts");
     const sweeps = [...code.matchAll(/teardownTenant\(tenantId\)/g)];
     expect(sweeps).toHaveLength(1);
     const heldRead = after(code, "const held = heldTurnOf(meter);");
     const otherHeld = after(code, "if (held && parseHeldKeys(readOutDirJson(OUT, HELD_ATTEMPT_KEYS_FILE))?.stepId !== held.id) writeHeldMarker(OUT, { stepId: held.id, clientRequestId: null, attemptId: null, traceId: null });");
-    const closeout = after(code, 'await bounded("held-attempt", 60_000, () => outDirHeldCloseout({ tenantId, markerPresent: existsSync(path.join(OUT, HELD_ATTEMPT_KEYS_FILE)), keys: readOutDirJson(OUT, HELD_ATTEMPT_KEYS_FILE), archived: readOutDirJson(OUT, HELD_ATTEMPT_EVIDENCE_FILE), read: (k) => attemptEvidenceFor(tenantId, k) }))');
-    const archive = after(code, "if (heldCloseout?.archive) writeFileSync(path.join(OUT, HELD_ATTEMPT_EVIDENCE_FILE)");
+    const closeout = after(code, "heldCloseout = await closeOutDir(OUT, {");
+    const receiptHeld = after(code, "if (tenantId && heldCloseout?.sweep !== true)");
     expect(heldRead).toBeGreaterThan(after(code, "The server did not identify the exact streaming attempt to stop"));
     expect(otherHeld).toBeGreaterThan(heldRead);
     expect(closeout).toBeGreaterThan(otherHeld);
-    expect(archive).toBeGreaterThan(closeout);
-    expect(sweeps[0].index!).toBeGreaterThan(archive);
-    const gate = code.slice(code.lastIndexOf("\n", sweeps[0].index!), sweeps[0].index!);
-    expect(gate).toMatch(/process\.env\.CV_KEEP !== "1"/);
-    expect(gate).toMatch(/heldCloseout\?\.sweep === true/);
+    expect(receiptHeld).toBeGreaterThan(closeout);
+    const call = code.slice(closeout, code.indexOf("});", closeout));
+    expect(call).toMatch(/read: \(k\) => attemptEvidenceFor\(tenantId, k\)/);
+    expect(call).toMatch(/sweep: \(\) => \(process\.env\.CV_KEEP === "1" \? null : teardownTenant\(tenantId\)\)/);
+    expect(sweeps[0].index!).toBeGreaterThan(closeout);
+    expect(sweeps[0].index!).toBeLessThan(closeout + call.length);
+    expect(code).not.toMatch(/bounded\("held-attempt"/);
+    expect(code).not.toMatch(/outDirHeldCloseout/);
   });
 
-  it("teardown.ts runs the out-dir closeout for its tenant, keeps its copy, and exits before the sweep on a no", () => {
+  it("teardown.ts runs the shared out-dir closeout for its tenant, sweeps only from inside it, and exits on a no", () => {
     const code = strip("teardown.ts");
-    const closeout = after(code, /= await outDirHeldCloseout\(\{\s*tenantId: tenant,/);
-    const archive = after(code, "if (held.archive) writeFileSync(path.join(out, HELD_ATTEMPT_EVIDENCE_FILE)");
-    const refuse = after(code, /if \(!held\.sweep\)[^\n]*\n?[^\n]*process\.exit\(1\)/);
-    const sweep = after(code, "teardownTenant(tenant)");
+    const closeout = after(code, /= await closeOutDir\(out, \{\s*tenantId: tenant,/);
+    const sweep = after(code, "sweep: () => teardownTenant(tenant)");
+    const refuse = after(code, /if \(!held\.sweep[^\n]*\n?[^\n]*process\.exit\(1\)/);
+    expect([...code.matchAll(/teardownTenant\(/g)]).toHaveLength(1);
     expect(closeout).toBeGreaterThan(-1);
-    expect(archive).toBeGreaterThan(closeout);
-    expect(refuse).toBeGreaterThan(archive);
-    expect(sweep).toBeGreaterThan(refuse);
+    expect(sweep).toBeGreaterThan(closeout);
+    expect(refuse).toBeGreaterThan(sweep);
+    expect(code).not.toMatch(/HELD_ATTEMPT_EVIDENCE_FILE/);
+    expect(code).not.toMatch(/outDirHeldCloseout/);
+  });
+
+  it("the copy is written only through a temporary file renamed into place, under the lock", () => {
+    const code = strip("held-attempt.ts");
+    expect(code).not.toMatch(/writeFileSync\(path\.join\(dir, HELD_ATTEMPT_EVIDENCE_FILE\)/);
+    expect([...code.matchAll(/renameSync\(/g)]).toHaveLength(1);
+    const lock = after(code, 'openSync(lock, "wx")');
+    const publish = after(code, "publishCopy(dir, decision.archive)");
+    const unlock = after(code, "unlinkSync(lock)");
+    expect(lock).toBeGreaterThan(-1);
+    expect(publish).toBeGreaterThan(lock);
+    expect(unlock).toBeGreaterThan(publish);
   });
 });

@@ -158,13 +158,24 @@ Two further conditions (#5943, #5944):
   paid ask records the attempt keys from its response and retires the marker only once it
   reconciled with verified accounting (the meter did not halt) and its ledger row is kept. S17 records its keys before its response checks and is never retired. So
   a marker left behind names the one admitted turn that never reconciled, even in a killed run.
-- At closeout the journey and `teardown.ts <out>` run one decision over the files on disk: read the
-  rows, merge them with any earlier `held-attempt-evidence.json` (later rows win, no row is
-  dropped), write the copy, and sweep only when that copy is complete: the closed accounting row,
-  plus the `arrived` and `responded` ingress rows for every attempt it holds. The `arrived` row
-  carries no tenant, so it is read by attempt id for attempts the tenant's ledger holds.
-- A copy written for another tenant or attempt is never used and never overwritten, and a run
-  refuses to start in an out dir that already holds either file.
+- At closeout the journey and `teardown.ts <out>` run one shared closeout over the files on disk.
+  With a marker it first takes the out dir's lock, `held-attempt.lock`, by exclusive create; a
+  second closeout, or a lock left by one that was killed, refuses and keeps the tenant (a person
+  removes a leftover lock by hand). Under the lock it reads the marker and copy as they are now,
+  reads the rows, merges them with that copy (later rows win, no row is dropped), publishes the
+  copy whole (a temporary file renamed into place), and sweeps, still holding the lock, only when
+  the copy is complete: for every attempt it holds, a closed row carrying the accounting writer's
+  evidence packet, plus the `arrived` and `responded` ingress rows. The route's lifecycle fallback
+  closes an attempt without the packet when its usage write failed, so that row alone keeps the
+  tenant; provider, tokens and cost may be null. The `arrived` row carries no tenant, so it is
+  read by attempt id for attempts the tenant's ledger holds.
+- The database read has one deadline over connecting and every query (20 s of polling plus a
+  grace of up to 10 s), then closes its client within 2 s, dropping the socket if the close
+  cannot finish; the closeout's own decision is bounded at 60 s. `CV_HELD_READ_WAIT_MS` changes
+  the polling wait for `teardown.ts`.
+- A copy written for another tenant or attempt, or one that cannot be parsed, is never used and
+  never overwritten, and a run refuses to start in an out dir that already holds the marker, the
+  copy or the lock. Out dirs without a marker sweep as before and take no lock.
 - An incomplete or unreadable copy keeps the tenant and says so in `receipt.md`; a person who
   reconciled the turn can set `CV_HELD_RECONCILED=1`, and the rows found are still copied. The
   receipt verdict is unchanged by a kept tenant.
