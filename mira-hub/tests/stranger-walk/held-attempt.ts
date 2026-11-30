@@ -30,6 +30,7 @@ export const HELD_READ_GRACE_MS = 10_000;
 export const HELD_READ_CLOSE_MS = 2_000;
 /** The closeout decision's bound; the whole read must fit inside it. */
 export const HELD_CLOSEOUT_BOUND_MS = 60_000;
+export const HELD_READ_MARGIN_MS = 3_000;
 
 export type HeldAttemptKeys = { stepId: string; clientRequestId: string | null; attemptId: string | null; traceId: string | null };
 type Row = Record<string, unknown>;
@@ -192,6 +193,24 @@ export async function withinDeadline<T>(work: Promise<T>, ms: number, what: stri
  * rejects (closeout then keeps the tenant as unreadable). The client is closed on every exit; a
  * close that does not finish within `closeMs` destroys the socket instead (#6239 r2 F8).
  */
+/**
+ * The poll wait teardown.ts gives the held-attempt read, from CV_HELD_READ_WAIT_MS (#6239 r3 F8).
+ * Unset or not a positive whole number: the default. A longer value is cut to the longest wait
+ * whose deadline (the wait plus its grace) and the bounded client close still end inside the
+ * closeout bound, with a margin: about 45 s against the 60 s bound. The read then always finishes,
+ * closes its client and goes through the acknowledgement decision while the out dir's lock is
+ * held, and the closeout bound is left as a backstop for a read that ignores its own deadline.
+ */
+export function heldReadWaitMs(raw: string | undefined, t: { boundMs?: number; graceMs?: number; closeMs?: number; marginMs?: number } = {}): number {
+  const asked = Number(raw);
+  const wait = Number.isInteger(asked) && asked > 0 ? asked : HELD_READ_WAIT_MS;
+  const room = (t.boundMs ?? HELD_CLOSEOUT_BOUND_MS) - (t.closeMs ?? HELD_READ_CLOSE_MS) - (t.marginMs ?? HELD_READ_MARGIN_MS);
+  const grace = t.graceMs ?? HELD_READ_GRACE_MS;
+  // The read's grace is min(grace, wait): a wait at or above the grace leaves room minus grace; a
+  // shorter one doubles, so it gets half the room.
+  return Math.max(0, Math.min(wait, room - grace >= grace ? room - grace : Math.floor(room / 2)));
+}
+
 /** A held-attempt read that failed, with the rows its earlier queries returned (#6239 r3 F10). */
 export class HeldReadError extends Error {
   readonly partial: AttemptEvidence;
@@ -365,7 +384,10 @@ function publishCopy(dir: string, archive: HeldAttemptArchive): void {
  * take the out dir's lock by exclusive create, so a second closeout (or a leftover lock from one
  * killed mid-run) refuses instead of racing; read the marker and copy as they are now, under the
  * lock; decide within `boundMs`; publish the copy whole; and run the sweep while still holding
- * the lock. The lock is removed on every return and throw.
+ * the lock. The lock is removed on every return and throw. `boundMs` is a backstop: a read with a
+ * wait from heldReadWaitMs always ends first, with its client closed, and goes through the
+ * acknowledgement decision (#6239 r3 F8). A read that overruns the bound may still hold its
+ * connection, so the bound refuses even with the acknowledgement.
  */
 export async function closeOutDir<T>(dir: string, opts: {
   tenantId: string;

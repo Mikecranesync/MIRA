@@ -30,8 +30,10 @@ import {
   HELD_CLOSEOUT_BOUND_MS,
   HELD_READ_CLOSE_MS,
   HELD_READ_GRACE_MS,
+  HELD_READ_MARGIN_MS,
   HELD_READ_WAIT_MS,
   HeldReadError,
+  heldReadWaitMs,
   keysForSavedStop,
   mergeEvidence,
   outDirHeldCloseout,
@@ -1046,5 +1048,70 @@ describe("#6239 r3 F10: rows read before a later query fails are kept, published
     const out = await closeOutDir(d, { tenantId: T, read: (k) => attemptEvidenceFor(T, k, { ...quick, client: refused }), sweep: () => "swept" });
     expect(out).toMatchObject({ sweep: false, swept: null, note: expect.stringMatching(/unreadable \(connection refused\)/) });
     expect(existsSync(path.join(d, HELD_ATTEMPT_EVIDENCE_FILE))).toBe(false);
+  });
+});
+
+describe("#6239 r3 F8: teardown's read wait always ends, with its client closed, inside the closeout bound", () => {
+  const never = <V>() => new Promise<V>(() => {});
+  const heldDir = () => { const d = mkdtempSync(path.join(tmpdir(), "held-wait-")); writeHeldMarker(d, keys); return d; };
+  const lockOf = (d: string) => existsSync(path.join(d, HELD_ATTEMPT_LOCK_FILE));
+  // Scaled: a 400 ms closeout bound, with the read's grace, close and margin at 50 ms each.
+  const t = { boundMs: 400, graceMs: 50, closeMs: 50, marginMs: 50 };
+  /** The shared out-dir closeout over a database that connects and never answers, logging the order of events. */
+  const stalled = async (d: string, raw: string, reconciledByHand = false) => {
+    const events: string[] = [];
+    const client = async () => ({ connect: async () => undefined, query: () => never(), end: async () => { events.push(`client closed, lock held=${lockOf(d)}`); } });
+    const out = await closeOutDir(d, {
+      tenantId: T,
+      reconciledByHand,
+      boundMs: t.boundMs,
+      read: (k) => attemptEvidenceFor(T, k, { client, waitMs: heldReadWaitMs(raw, t), graceMs: t.graceMs, closeMs: t.closeMs, pollMs: 5 }),
+      sweep: () => { events.push(`swept, lock held=${lockOf(d)}`); return "swept"; },
+    });
+    events.push(`returned, lock held=${lockOf(d)}`);
+    return { out, events };
+  };
+
+  it("unset, empty, zero, negative or fractional falls back to the default wait, which fits as it is", () => {
+    for (const raw of [undefined, "", "0", "-5", "1.5", "soon"]) expect(heldReadWaitMs(raw)).toBe(HELD_READ_WAIT_MS);
+  });
+
+  it("an override longer than the bound is cut so the wait, its grace, the client close and the margin end inside it", () => {
+    const w = heldReadWaitMs("120000");
+    expect(w).toBe(45_000);
+    expect(w + Math.min(HELD_READ_GRACE_MS, w) + HELD_READ_CLOSE_MS + HELD_READ_MARGIN_MS).toBeLessThanOrEqual(HELD_CLOSEOUT_BOUND_MS);
+    expect(heldReadWaitMs("10000", t)).toBe(250);
+  });
+
+  it("control: an override that already fits is kept", () => {
+    expect(heldReadWaitMs("300")).toBe(300);
+    expect(heldReadWaitMs("45000")).toBe(45_000);
+  });
+
+  it("a stalled database and an over-budget override: the read's own deadline fires, its client closes under the lock, the tenant is kept", async () => {
+    const r = await stalled(heldDir(), "10000");
+    expect(r.out).toMatchObject({ sweep: false, swept: null, note: expect.stringMatching(/attempt records unreadable \(the held-attempt read did not finish within 300 ms\).*tenant kept/) });
+    expect(r.events).toEqual(["client closed, lock held=true", "returned, lock held=false"]);
+  });
+
+  it("with the reconciled acknowledgement, the same read goes through the acknowledgement: client closed, then swept, both under the lock", async () => {
+    const r = await stalled(heldDir(), "10000", true);
+    expect(r.out).toMatchObject({ sweep: true, swept: "swept", note: expect.stringMatching(/unreadable.*swept on the reconciled acknowledgement/) });
+    expect(r.events).toEqual(["client closed, lock held=true", "swept, lock held=true", "returned, lock held=false"]);
+  });
+
+  it("control: the bound stays a backstop for a read that ignores its own deadline, and refuses even with the acknowledgement", async () => {
+    const d = heldDir();
+    let sweeps = 0;
+    const out = await closeOutDir(d, { tenantId: T, reconciledByHand: true, read: () => never(), boundMs: 50, sweep: () => ++sweeps });
+    expect(out).toMatchObject({ sweep: false, swept: null, note: expect.stringMatching(/did not finish within 50 ms.*kept/) });
+    expect(sweeps).toBe(0);
+    expect(lockOf(d)).toBe(false);
+  });
+
+  it("teardown.ts takes its wait only through heldReadWaitMs", () => {
+    const code = readFileSync(path.join(__dirname, "teardown.ts"), "utf8").replace(/^\s*(\/\/|\*).*$/gm, "");
+    expect(code).toMatch(/read: \(k\) => attemptEvidenceFor\(tenant, k, \{ waitMs: heldReadWaitMs\(process\.env\.CV_HELD_READ_WAIT_MS\) \}\)/);
+    expect([...code.matchAll(/CV_HELD_READ_WAIT_MS/g)]).toHaveLength(1);
   });
 });

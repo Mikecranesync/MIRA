@@ -7,11 +7,13 @@
  *   doppler run --project factorylm --config stg -- bun run tests/stranger-walk/teardown.ts <out dir>
  *
  * CV_HELD_READ_WAIT_MS (a positive whole number) shortens or lengthens how long a held attempt's
- * rows are polled for; the read's deadline scales with it. Unset, the default wait applies.
+ * rows are polled for; the read's deadline scales with it. Unset, the default wait applies. A value
+ * past about 45 s is cut so the read and its client close always end inside the closeout's 60 s
+ * bound (heldReadWaitMs, #6239 r3 F8).
  */
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { attemptEvidenceFor, closeOutDir } from "./held-attempt";
+import { attemptEvidenceFor, closeOutDir, heldReadWaitMs } from "./held-attempt";
 import { teardownTenant, tenantIdForEmail } from "./staging";
 
 const out = process.argv[2] ?? "";
@@ -35,11 +37,10 @@ if (!tenant) {
 // only on its yes, all before the lock is released; it refuses while the copy is incomplete or
 // another closeout holds the lock. A person who reconciled the turn by hand overrides with
 // CV_HELD_RECONCILED=1; the rows found are still copied.
-const wait = Number(process.env.CV_HELD_READ_WAIT_MS);
 const held = await closeOutDir(out, {
   tenantId: tenant,
   reconciledByHand: process.env.CV_HELD_RECONCILED === "1",
-  read: (k) => attemptEvidenceFor(tenant, k, { waitMs: Number.isInteger(wait) && wait > 0 ? wait : undefined }),
+  read: (k) => attemptEvidenceFor(tenant, k, { waitMs: heldReadWaitMs(process.env.CV_HELD_READ_WAIT_MS) }),
   sweep: () => teardownTenant(tenant),
 });
 if (!held.sweep || !held.swept) { console.log(`teardown REFUSED — ${held.note}`); process.exit(1); }
