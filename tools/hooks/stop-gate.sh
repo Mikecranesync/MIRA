@@ -22,7 +22,8 @@
 # change-discovery step (merge base, a git diff, or the session's touched-files
 # log) is recorded as approve-unchecked with the failing step in reason, never
 # as a clean approve (#6230 R2 F6). Gate logs and the hub build lock live in
-# MIRA_STOP_GATE_TMP (default /tmp). The git dir differs per
+# MIRA_STOP_GATE_TMP (default /tmp); each run writes its logs to its own
+# mira-stop-gate.XXXXXX dir there. The git dir differs per
 # worktree, and the file name is a readable prefix of the session id plus a
 # hash of the exact id, so two sessions never share a file. The record is
 # serialized by python3's json module. Writing it never changes the decision:
@@ -59,6 +60,39 @@ DISCOVERY_ERRORS=()
 # Lock and log location. Tests point this at their own temp dir so they can
 # never truncate a live session's /tmp logs (#6230 R2 F8).
 GATE_TMP="${MIRA_STOP_GATE_TMP:-/tmp}"
+
+# Path-list helpers (#6230 R3 F6). Pure bash on newline-separated text, so no
+# external tool (sort, comm, grep) can fail and silently empty the gated set.
+# bash 3.2-safe: no arrays, no mapfile, no here-strings (those need TMPDIR).
+unique_lines() {
+  local IFS=$'\n' f seen=$'\n'
+  set -f
+  for f in $1; do
+    case "$seen" in *$'\n'"$f"$'\n'*) continue ;; esac
+    seen+="$f"$'\n'
+    printf '%s\n' "$f"
+  done
+  set +f
+}
+# lines_in TEXT SET: the lines of TEXT that are also lines of SET.
+lines_in() {
+  local IFS=$'\n' f set=$'\n'"$2"$'\n'
+  set -f
+  for f in $1; do
+    case "$set" in *$'\n'"$f"$'\n'*) printf '%s\n' "$f" ;; esac
+  done
+  set +f
+}
+# lines_matching TEXT GLOB: the lines of TEXT that match GLOB.
+lines_matching() {
+  local IFS=$'\n' f
+  set -f
+  for f in $1; do
+    # shellcheck disable=SC2254  # $2 is deliberately a pattern
+    case "$f" in $2) printf '%s\n' "$f" ;; esac
+  done
+  set +f
+}
 
 # write_receipt <result> <reason>. Best effort: never alters stdout or the exit.
 write_receipt() {
@@ -147,8 +181,7 @@ if ! DIFF_STAGED=$(git diff --cached --name-only 2>/dev/null); then
   DISCOVERY_ERRORS+=("git diff --cached --name-only failed")
   DIFF_STAGED=""
 fi
-CHANGED=$(printf '%s\n%s\n%s\n' "$DIFF_BASE" "$DIFF_WORK" "$DIFF_STAGED" \
-  | sort -u | grep -v '^$' || true)
+CHANGED=$(unique_lines "$DIFF_BASE"$'\n'"$DIFF_WORK"$'\n'"$DIFF_STAGED")
 
 # If this session logged which files it touched (PostToolUse hook appends to log),
 # intersect with CHANGED so we only gate on files THIS session modified.
@@ -161,18 +194,32 @@ fi
 
 if [ -f "$SESSION_TOUCHED_LOG" ]; then
   # Intersect: only files that are BOTH changed AND touched by this session.
-  # If the log cannot be read, the intersection would silently be empty and
-  # skip every gate, so gate every changed file instead and record why.
-  if [ -r "$SESSION_TOUCHED_LOG" ]; then
-    CHANGED=$(comm -12 <(printf '%s\n' $CHANGED | sort) <(sort -u "$SESSION_TOUCHED_LOG") || true)
+  # If the log cannot be read, narrowing would silently empty the set and skip
+  # every gate, so gate every changed file instead and record why.
+  if { TOUCHED=$(<"$SESSION_TOUCHED_LOG"); } 2>/dev/null; then
+    CHANGED=$(lines_in "$CHANGED" "$TOUCHED")
   else
-    DISCOVERY_ERRORS+=("session touched-files log unreadable, gating every changed file")
+    DISCOVERY_ERRORS+=("could not read the session touched-files log, gating every changed file")
   fi
 fi
 
-CHANGED_PY=$(echo "$CHANGED" | grep '\.py$' || true)
-CHANGED_SH=$(echo "$CHANGED" | grep '\.sh$' || true)
-CHANGED_HUB=$(echo "$CHANGED" | grep '^mira-hub/' || true)
+CHANGED_PY=$(lines_matching "$CHANGED" '*.py')
+CHANGED_SH=$(lines_matching "$CHANGED" '*.sh')
+CHANGED_HUB=$(lines_matching "$CHANGED" 'mira-hub/*')
+
+# One log dir per invocation (#6230 R3 F10), so a concurrent Stop in another
+# worktree can never overwrite the log this run classifies or cites. Without
+# it, gates still run and decide on exit status alone, and the reason says
+# there is no log.
+RUN_DIR=""
+if [ -n "$CHANGED_PY$CHANGED_SH$CHANGED_HUB" ]; then
+  RUN_DIR=$(mktemp -d "$GATE_TMP/mira-stop-gate.XXXXXX" 2>/dev/null) || RUN_DIR=""
+fi
+log_path() { if [ -n "$RUN_DIR" ]; then printf '%s' "$RUN_DIR/$1"; else printf '/dev/null'; fi; }
+log_ref() {
+  if [ -n "$RUN_DIR" ]; then printf 'see %s' "$RUN_DIR/$1"
+  else printf 'no log: could not create a run dir under %s' "$GATE_TMP"; fi
+}
 
 FAILS=()
 
@@ -183,8 +230,8 @@ FAILS=()
 if [ -n "$CHANGED_PY" ]; then
   if command -v ruff >/dev/null 2>&1; then
     # shellcheck disable=SC2086
-    if ! ruff check --force-exclude $CHANGED_PY --quiet >"$GATE_TMP/mira-stop-ruff.log" 2>&1; then
-      FAILS+=("ruff failed (cat $GATE_TMP/mira-stop-ruff.log)")
+    if ! ruff check --force-exclude $CHANGED_PY --quiet >"$(log_path ruff.log)" 2>&1; then
+      FAILS+=("ruff failed ($(log_ref ruff.log))")
       GATE_RUFF="fail"
     else
       GATE_RUFF="pass"
@@ -198,8 +245,8 @@ fi
 if [ -n "$CHANGED_SH" ]; then
   if command -v shellcheck >/dev/null 2>&1; then
     # shellcheck disable=SC2086
-    if ! shellcheck -S warning $CHANGED_SH >"$GATE_TMP/mira-stop-shellcheck.log" 2>&1; then
-      FAILS+=("shellcheck failed (cat $GATE_TMP/mira-stop-shellcheck.log)")
+    if ! shellcheck -S warning $CHANGED_SH >"$(log_path shellcheck.log)" 2>&1; then
+      FAILS+=("shellcheck failed ($(log_ref shellcheck.log))")
       GATE_SHELLCHECK="fail"
     else
       GATE_SHELLCHECK="pass"
@@ -219,34 +266,46 @@ if [ -n "$CHANGED_HUB" ] && [ -f "mira-hub/package.json" ] && [ -d "mira-hub/nod
   # by walking up to packages/node_modules. CI and the Dockerfile create this
   # gitignored symlink (#3839); without it `next build` fails module-not-found.
   ln -sfn ../mira-hub/node_modules packages/node_modules
-  BUILD_LOG="$GATE_TMP/mira-hub-stop-build.log"
+  BUILD_LOG=$(log_path hub-build.log)
   BUILD_LOCK="$GATE_TMP/mira-hub-stop-build.lock"
-  # The subshell reports the lock outcome on its own stdout (the build's output
-  # goes to BUILD_LOG), so no temp file is needed (#6230 R2 F7). A lock wait
-  # that times out skips the build: recorded as lock-timeout, and it does not
-  # block. An empty outcome means the lock file could not even be opened, so
-  # the build never ran: recorded as lock-error, and it blocks, as before.
+  # The lock is shared on purpose: it serializes builds across sessions. The
+  # subshell reports the lock outcome on its own stdout (the build output goes
+  # to BUILD_LOG), so no temp file is needed (#6230 R2 F7). flock's contention
+  # status is pinned to 98 with -E, so only real contention is lock-timeout
+  # (does not block); any other flock failure, or a lock file that cannot be
+  # opened (empty outcome), is lock-error and blocks (#6230 R3 F9).
   if command -v flock >/dev/null 2>&1; then
-    lock_state=$( ( if flock -w 300 9; then echo acquired; else echo timeout; exit 0; fi
+    lock_state=$( ( flock -E 98 -w 300 9; frc=$?
+                    if [ "$frc" -eq 98 ]; then echo timeout; exit 0; fi
+                    if [ "$frc" -ne 0 ]; then echo "flock-error $frc"; exit 0; fi
+                    echo acquired
                     cd mira-hub && npm run build >"$BUILD_LOG" 2>&1 ) 9>"$BUILD_LOCK" )
     build_rc=$?
   else
     lock_state="no-flock"
     ( cd mira-hub && npm run build >"$BUILD_LOG" 2>&1 ); build_rc=$?
   fi
-  if [ "$lock_state" = "timeout" ]; then
-    GATE_HUB="lock-timeout"
-  elif [ "$lock_state" != "acquired" ] && [ "$lock_state" != "no-flock" ]; then
-    FAILS+=("mira-hub build not run: could not open the build lock $BUILD_LOCK")
-    GATE_HUB="lock-error"
-  elif [ "$build_rc" -eq 0 ]; then
-    GATE_HUB="pass"
-  elif grep -q "Another next build process is already running" "$BUILD_LOG" 2>/dev/null; then
-    GATE_HUB="lock-race"
-  else
-    FAILS+=("mira-hub build failed (tail $BUILD_LOG)")
-    GATE_HUB="fail"
-  fi
+  case "$lock_state" in
+    timeout)
+      GATE_HUB="lock-timeout" ;;
+    acquired|no-flock)
+      build_text=""
+      [ -n "$RUN_DIR" ] && { build_text=$(<"$BUILD_LOG"); } 2>/dev/null
+      if [ "$build_rc" -eq 0 ]; then
+        GATE_HUB="pass"
+      elif [[ "$build_text" == *"Another next build process is already running"* ]]; then
+        GATE_HUB="lock-race"
+      else
+        FAILS+=("mira-hub build failed ($(log_ref hub-build.log))")
+        GATE_HUB="fail"
+      fi ;;
+    "flock-error "*)
+      FAILS+=("mira-hub build not run: flock exited ${lock_state#flock-error } on $BUILD_LOCK")
+      GATE_HUB="lock-error" ;;
+    *)
+      FAILS+=("mira-hub build not run: could not open the build lock $BUILD_LOCK")
+      GATE_HUB="lock-error" ;;
+  esac
 elif [ -n "$CHANGED_HUB" ]; then
   GATE_HUB="prereq-missing"
 fi

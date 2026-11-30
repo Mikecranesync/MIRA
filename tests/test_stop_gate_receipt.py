@@ -327,6 +327,15 @@ def test_receipt_names_the_head_that_was_checked_and_records_a_move(repo, tmp_pa
 # #6230 R1 F2: a hub build skipped on a lock timeout is not recorded as a pass.
 
 
+def _run_dirs(repo: Path) -> list[Path]:
+    return sorted(_gate_tmp(repo).glob("mira-stop-gate.*"))
+
+
+def _run_log(repo: Path, name: str) -> Path:
+    (run,) = _run_dirs(repo)
+    return run / name
+
+
 def _hub_repo(repo: Path) -> None:
     (repo / "mira-hub" / "node_modules").mkdir(parents=True)
     (repo / "mira-hub" / "package.json").write_text("{}\n")
@@ -349,7 +358,7 @@ def _hub_bin(tmp_path: Path, *, flock_rc: int, npm_rc: int) -> tuple[str, Path]:
 
 def test_hub_build_lock_timeout_is_recorded_as_lock_timeout(repo, tmp_path):
     _hub_repo(repo)
-    path, marker = _hub_bin(tmp_path, flock_rc=1, npm_rc=0)
+    path, marker = _hub_bin(tmp_path, flock_rc=98, npm_rc=0)
     proc = _run(repo, "sess-lock", path=path)
     assert not marker.exists(), "npm must not run when the lock was not acquired"
     # Existing policy is kept: a lock timeout does not block the Stop.
@@ -408,7 +417,7 @@ def test_receipt_failure_does_not_change_a_block(repo, tmp_path):
 
 def test_lock_timeout_without_a_usable_tmpdir_is_still_lock_timeout(repo, tmp_path):
     _hub_repo(repo)
-    path, marker = _hub_bin(tmp_path, flock_rc=1, npm_rc=0)
+    path, marker = _hub_bin(tmp_path, flock_rc=98, npm_rc=0)
     missing = tmp_path / "no-such-tmpdir"
     assert not missing.exists()
     proc = _run(repo, "sess-lock-notmp", path=path, extra={"TMPDIR": str(missing)})
@@ -442,7 +451,7 @@ def test_hub_build_log_is_written_under_the_gate_tmp_dir(repo, tmp_path):
     _hub_repo(repo)
     path, _ = _hub_bin(tmp_path, flock_rc=0, npm_rc=1)
     proc = _run(repo, "sess-hublog", path=path)
-    log = _gate_tmp(repo) / "mira-hub-stop-build.log"
+    log = _run_log(repo, "hub-build.log")
     assert "fake build output" in log.read_text()
     assert str(log) in _decision(proc)["reason"]
 
@@ -452,7 +461,7 @@ def test_ruff_log_is_written_under_the_gate_tmp_dir(repo, tmp_path):
     _git(repo, "add", "bad.py")
     fake = _fake_tool_bin(tmp_path, "ruff", 1)
     proc = _run(repo, "sess-rufflog", path=f"{fake}{os.pathsep}{os.environ['PATH']}")
-    log = _gate_tmp(repo) / "mira-stop-ruff.log"
+    log = _run_log(repo, "ruff.log")
     assert "simulated ruff finding" in log.read_text()
     assert str(log) in _decision(proc)["reason"]
 
@@ -462,7 +471,7 @@ def test_shellcheck_log_is_written_under_the_gate_tmp_dir(repo, tmp_path):
     _git(repo, "add", "bad.sh")
     fake = _fake_tool_bin(tmp_path, "shellcheck", 1)
     proc = _run(repo, "sess-sclog", path=f"{fake}{os.pathsep}{os.environ['PATH']}")
-    log = _gate_tmp(repo) / "mira-stop-shellcheck.log"
+    log = _run_log(repo, "shellcheck.log")
     assert "simulated shellcheck finding" in log.read_text()
     assert str(log) in _decision(proc)["reason"]
 
@@ -536,3 +545,162 @@ def test_control_readable_touched_files_log_still_narrows_the_gate(repo, tmp_pat
     (rec,) = _lines(repo, "sess-narrow")
     assert rec["result"] == "approve"
     assert rec["gates"]["ruff"] == "not-run"
+
+
+# #6230 R3 F9: only flock's pinned contention status is lock-timeout. Any
+# other flock failure after the lock file opened is lock-error.
+
+
+@pytest.mark.parametrize("flock_rc", [1, 64])
+def test_flock_utility_error_is_a_lock_error_not_contention(repo, tmp_path, flock_rc):
+    _hub_repo(repo)
+    path, marker = _hub_bin(tmp_path, flock_rc=flock_rc, npm_rc=0)
+    proc = _run(repo, f"sess-flockerr-{flock_rc}", path=path)
+    assert not marker.exists(), "npm must not run when flock did not grant the lock"
+    decision = _decision(proc)
+    assert decision["decision"] == "block"
+    assert f"flock exited {flock_rc}" in decision["reason"]
+    (rec,) = _lines(repo, f"sess-flockerr-{flock_rc}")
+    assert rec["gates"]["hub_build"] == "lock-error"
+
+
+# #6230 R3 F10: each invocation classifies its OWN build log. A concurrent
+# Stop writing a contention message to a shared log cannot turn this run's
+# compile failure into a benign lock-race.
+
+
+def test_a_concurrent_writer_cannot_reclassify_this_runs_build_failure(repo, tmp_path):
+    _hub_repo(repo)
+    d = tmp_path / "hub-bin-racing"
+    d.mkdir()
+    marker = tmp_path / "npm-ran-racing"
+    # The build fails with a real compile error. While it runs, a "second Stop"
+    # writes Next's contention message into every log path a shared-log design
+    # could have used.
+    (d / "flock").write_text("#!/bin/sh\nexit 0\n")
+    (d / "npm").write_text(
+        "#!/bin/sh\n"
+        f"echo ran >> '{marker}'\n"
+        "echo 'Type error: simulated compile failure'\n"
+        'printf "Another next build process is already running\\n" '
+        '> "$MIRA_STOP_GATE_TMP/mira-hub-stop-build.log"\n'
+        "exit 1\n"
+    )
+    for f in ("flock", "npm"):
+        (d / f).chmod(0o755)
+    proc = _run(repo, "sess-race", path=f"{d}{os.pathsep}{os.environ['PATH']}")
+    assert marker.exists()
+    decision = _decision(proc)
+    assert decision["decision"] == "block"
+    own = _run_log(repo, "hub-build.log")
+    assert "simulated compile failure" in own.read_text()
+    assert str(own) in decision["reason"]
+    (rec,) = _lines(repo, "sess-race")
+    assert rec["gates"]["hub_build"] == "fail"
+
+
+def test_each_invocation_gets_its_own_log_dir(repo, tmp_path):
+    (repo / "bad.py").write_text("x = 1\n")
+    _git(repo, "add", "bad.py")
+    fake = _fake_tool_bin(tmp_path, "ruff", 1)
+    path = f"{fake}{os.pathsep}{os.environ['PATH']}"
+    first = _decision(_run(repo, "sess-run-1", path=path))["reason"]
+    second = _decision(_run(repo, "sess-run-2", path=path))["reason"]
+    runs = _run_dirs(repo)
+    assert len(runs) == 2
+    assert str(runs[0]) in first + second and str(runs[1]) in first + second
+    assert first != second
+
+
+def test_no_run_dir_still_gates_and_says_there_is_no_log(repo, tmp_path):
+    (repo / "bad.py").write_text("x = 1\n")
+    _git(repo, "add", "bad.py")
+    not_a_dir = tmp_path / "gate-tmp-file"
+    not_a_dir.write_text("x\n")
+    fake = _fake_tool_bin(tmp_path, "ruff", 1)
+    proc = _run(
+        repo,
+        "sess-nolog",
+        path=f"{fake}{os.pathsep}{os.environ['PATH']}",
+        extra={"MIRA_STOP_GATE_TMP": str(not_a_dir)},
+    )
+    decision = _decision(proc)
+    assert decision["decision"] == "block"
+    assert "no log" in decision["reason"]
+
+
+# #6230 R3 F6: path-list processing uses no external tool that can fail and
+# empty the gated set. Even with sort, comm and grep all broken, a changed
+# file is still gated.
+
+
+def _broken_text_tools(tmp_path: Path) -> str:
+    d = tmp_path / "broken-text-tools"
+    d.mkdir()
+    for name in ("sort", "comm", "grep"):
+        (d / name).write_text("#!/bin/sh\necho 'simulated tool failure' >&2\nexit 2\n")
+        (d / name).chmod(0o755)
+    return str(d)
+
+
+def test_broken_sort_comm_grep_cannot_skip_a_changed_file(repo, tmp_path):
+    (repo / "bad.py").write_text("x = 1\n")
+    _git(repo, "add", "bad.py")
+    fake = _fake_tool_bin(tmp_path, "ruff", 1)
+    path = os.pathsep.join([_broken_text_tools(tmp_path), str(fake), os.environ["PATH"]])
+    proc = _run(repo, "sess-broken-tools", path=path)
+    assert _decision(proc)["decision"] == "block"
+    (rec,) = _lines(repo, "sess-broken-tools")
+    assert rec["gates"]["ruff"] == "fail"
+
+
+def test_broken_text_tools_cannot_skip_narrowing_to_the_touched_log(repo, tmp_path):
+    (repo / "bad.py").write_text("x = 1\n")
+    _git(repo, "add", "bad.py")
+    common = Path(_git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    log = common / "claude-sessions" / "sess-broken-touch-touched-files"
+    log.parent.mkdir()
+    log.write_text("bad.py\n")
+    fake = _fake_tool_bin(tmp_path, "ruff", 1)
+    path = os.pathsep.join([_broken_text_tools(tmp_path), str(fake), os.environ["PATH"]])
+    proc = _run(repo, "sess-broken-touch", path=path)
+    assert _decision(proc)["decision"] == "block"
+    (rec,) = _lines(repo, "sess-broken-touch")
+    assert rec["gates"]["ruff"] == "fail"
+
+
+def test_control_touched_log_narrowing_keeps_only_touched_files(repo, tmp_path):
+    (repo / "bad.py").write_text("x = 1\n")
+    (repo / "other.py").write_text("y = 2\n")
+    _git(repo, "add", "bad.py", "other.py")
+    common = Path(_git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    log = common / "claude-sessions" / "sess-keep-touched-files"
+    log.parent.mkdir()
+    log.write_text("other.py\n")
+    d = tmp_path / "args-ruff-bin"
+    d.mkdir()
+    seen = tmp_path / "ruff-args"
+    (d / "ruff").write_text(f"#!/bin/sh\necho \"$@\" > '{seen}'\nexit 0\n")
+    (d / "ruff").chmod(0o755)
+    proc = _run(repo, "sess-keep", path=f"{d}{os.pathsep}{os.environ['PATH']}")
+    assert _decision(proc) == {"decision": "approve"}
+    args = seen.read_text().split()
+    assert "other.py" in args and "bad.py" not in args
+
+
+def test_control_contention_message_in_this_runs_own_log_is_a_lock_race(repo, tmp_path):
+    # The benign case the lock-race rule exists for: this run's own build lost
+    # Next's build lock. It is recorded as lock-race and does not block.
+    _hub_repo(repo)
+    d = tmp_path / "hub-bin-lockrace"
+    d.mkdir()
+    (d / "flock").write_text("#!/bin/sh\nexit 0\n")
+    (d / "npm").write_text(
+        "#!/bin/sh\necho 'Another next build process is already running'\nexit 1\n"
+    )
+    for f in ("flock", "npm"):
+        (d / f).chmod(0o755)
+    proc = _run(repo, "sess-lockrace", path=f"{d}{os.pathsep}{os.environ['PATH']}")
+    assert _decision(proc) == {"decision": "approve"}
+    (rec,) = _lines(repo, "sess-lockrace")
+    assert rec["gates"]["hub_build"] == "lock-race"

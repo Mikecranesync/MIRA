@@ -551,21 +551,86 @@ def test_unparseable_payload_with_rm_is_denied(tmp_path):
     assert decision is not None and decision["permissionDecision"] == "deny"
 
 
-def test_control_no_decoder_and_no_rm_still_passes_loudly(tmp_path):
+# #6230 R3: ONE input decision. A non-empty payload that no decoder can read
+# is denied outright, whatever its text and whatever the legacy env holds.
+
+
+def test_no_decoder_denies_even_a_payload_without_rm(tmp_path):
     script = _hook_copy(tmp_path, "real")
     payload = '{"tool_input":{"command":"ls -la"}}'
     proc = _run_raw(script, payload, tmp_path, path_env=_no_python_path(tmp_path, jq=False))
-    assert proc.returncode == 0
-    assert proc.stdout.strip() == ""
-    assert "NOT inspected" in proc.stderr
+    decision = _decision(proc)
+    assert decision is not None and decision["permissionDecision"] == "deny"
 
 
-def test_control_unparseable_payload_without_rm_passes_loudly(tmp_path):
+def test_unparseable_payload_without_rm_is_denied(tmp_path):
     script = _hook_copy(tmp_path, "real")
     proc = _run_raw(script, "not json; ls -la", tmp_path)
+    decision = _decision(proc)
+    assert decision is not None and decision["permissionDecision"] == "deny"
+
+
+def test_undecodable_payload_ignores_a_harmless_legacy_env(tmp_path):
+    # The R3 bypass: a stale, harmless CLAUDE_TOOL_INPUT must not stand in for
+    # a canonical payload that could not be decoded.
+    script = _hook_copy(tmp_path, "real")
+    path = _no_python_path(tmp_path, jq=False)
+    proc = _run_with_env(
+        script, "rm -rf /", tmp_path, path_env=path, extra={"CLAUDE_TOOL_INPUT": "ls -la"}
+    )
+    decision = _decision(proc)
+    assert decision is not None and decision["permissionDecision"] == "deny"
+
+
+def test_unparseable_payload_ignores_a_harmless_legacy_env(tmp_path):
+    script = _hook_copy(tmp_path, "real")
+    proc = _run_raw_env(script, "not json; rm -rf /", tmp_path, {"CLAUDE_TOOL_INPUT": "ls -la"})
+    decision = _decision(proc)
+    assert decision is not None and decision["permissionDecision"] == "deny"
+
+
+def test_control_override_allows_an_undecodable_payload(tmp_path):
+    script = _hook_copy(tmp_path, "real")
+    proc = _run_raw_env(script, "not json; rm -rf /", tmp_path, {"MIRA_ALLOW_RM": "1"})
+    assert proc.returncode == 0
+    assert proc.stdout.strip() == ""
+
+
+def test_control_empty_stdin_uses_the_legacy_env_and_inspects_it(tmp_path):
+    script = _hook_copy(tmp_path, "real")
+    proc = _run_raw_env(script, "", tmp_path, {"CLAUDE_TOOL_INPUT": "rm -rf /"})
+    decision = _decision(proc)
+    assert decision is not None and decision["permissionDecision"] == "deny"
+
+
+def test_control_empty_stdin_with_harmless_legacy_env_is_allowed(tmp_path):
+    script = _hook_copy(tmp_path, "real")
+    proc = _run_raw_env(script, "", tmp_path, {"CLAUDE_TOOL_INPUT": "ls -la"})
+    assert proc.returncode == 0
+    assert proc.stdout.strip() == ""
+
+
+def test_control_empty_stdin_and_no_legacy_env_passes_loudly(tmp_path):
+    script = _hook_copy(tmp_path, "real")
+    proc = _run_raw_env(script, "", tmp_path, {})
     assert proc.returncode == 0
     assert proc.stdout.strip() == ""
     assert "NOT inspected" in proc.stderr
+
+
+def _run_raw_env(script: Path, payload: str, tmp_path: Path, extra: dict):
+    env = {k: v for k, v in os.environ.items() if k not in ("MIRA_ALLOW_RM", "CLAUDE_TOOL_INPUT")}
+    env["HOME"] = str(tmp_path / "home")
+    env.update(extra)
+    return subprocess.run(
+        [_BASH, str(script)],
+        input=payload,
+        capture_output=True,
+        text=True,
+        cwd=str(tmp_path),
+        env=env,
+        timeout=60,
+    )
 
 
 # #6230 R2 F1: if the stdin read itself fails, the command was never seen, so

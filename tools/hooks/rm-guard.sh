@@ -36,27 +36,38 @@ deny_undecided() {
   exit 0
 }
 
-# Pull the bash command FIRST (this drains stdin) so every early-exit below is
-# safe — exiting before reading stdin would SIGPIPE the caller writing the
-# PreToolUse payload. Prefer stdin (canonical), fall back to env var.
+# Operator override: allow without inspecting. Every "cannot decide" path below
+# calls undecidable(), so the override is honored in exactly one way.
+undecidable() {
+  [ "${MIRA_ALLOW_RM:-0}" = "1" ] && exit 0
+  deny_undecided "$1"
+}
+
+# ---- The ONE input decision (#6230 R3) ------------------------------------
+# Exactly one source supplies the command, decided here and nowhere else:
+#   stdin read FAILED              -> deny (undecidable)
+#   stdin non-empty, decodes       -> the decoded tool_input.command
+#   stdin non-empty, undecodable   -> deny (undecidable); the legacy env is
+#                                     never consulted, whatever it holds
+#   stdin read OK but empty        -> legacy $CLAUDE_TOOL_INPUT
+#   stdin is a terminal (no pipe)  -> legacy $CLAUDE_TOOL_INPUT
+# $CLAUDE_TOOL_INPUT is EMPTY in every current harness build (verified
+# 2026-08-09 by dumping the hook environment); it exists only for an older
+# harness that sent no stdin payload. stdin is drained first, so no exit below
+# can SIGPIPE the caller writing the payload.
 cmd=""
-payload=""
-decoded=0
-if [ ! -t 0 ]; then
+if [ -t 0 ]; then
+  cmd="${CLAUDE_TOOL_INPUT:-}"
+else
   payload=$(cat 2>/dev/null)
   read_rc=$?
-  # A failed read means the command was never seen (#6230 R2 F1). Deny it,
-  # even if some bytes arrived and look harmless; only the operator override
-  # lets an unread request through.
-  if [ "$read_rc" -ne 0 ]; then
-    [ "${MIRA_ALLOW_RM:-0}" = "1" ] && exit 0
-    deny_undecided "could not read the PreToolUse payload from stdin (reader exited $read_rc)"
-  fi
-  if [ -n "$payload" ]; then
-    # Decoder 1: python3 (isolated, so a json.py in the cwd cannot shadow the
-    # stdlib). It exits 3 on a payload it cannot read, so a parse failure is
-    # never confused with "no command".
-    if cmd=$(printf '%s' "$payload" | python3 -I -c '
+  [ "$read_rc" -eq 0 ] \
+    || undecidable "could not read the PreToolUse payload from stdin (reader exited $read_rc)"
+  if [ -z "$payload" ]; then
+    cmd="${CLAUDE_TOOL_INPUT:-}"
+  # Decoder 1: python3, isolated so a json.py in the cwd cannot shadow the
+  # stdlib. It exits 3 on any payload it cannot read.
+  elif cmd=$(printf '%s' "$payload" | python3 -I -c '
 import json, sys
 try:
     d = json.load(sys.stdin)
@@ -64,47 +75,31 @@ try:
 except Exception:
     sys.exit(3)
 ' 2>/dev/null); then
-      decoded=1
-    # Decoder 2: jq, so a missing python3 still decodes the command exactly.
-    elif command -v jq >/dev/null 2>&1 \
-         && cmd=$(printf '%s' "$payload" | jq -r '.tool_input.command // ""' 2>/dev/null); then
-      decoded=1
-    else
-      cmd=""
-    fi
+    :
+  # Decoder 2: jq, so a missing or broken python3 still decodes exactly.
+  elif command -v jq >/dev/null 2>&1 \
+       && cmd=$(printf '%s' "$payload" | jq -er '.tool_input.command // ""' 2>/dev/null); then
+    :
+  else
+    # A non-empty payload nobody could decode. With no decoder installed this
+    # denies every Bash call until python3 or jq is restored; that is the cost
+    # of failing closed.
+    undecidable "no decoder (python3, then jq) could read the non-empty payload"
   fi
 fi
-# Legacy fallback. $CLAUDE_TOOL_INPUT is EMPTY in every current harness build
-# (verified 2026-08-09 by dumping the hook environment), so this can no longer
-# fire; it is retained only for an older harness that did populate it.
-[ -z "$cmd" ] && cmd="${CLAUDE_TOOL_INPUT:-}"
+# ---------------------------------------------------------------------------
 
-# Neither decoder could read the payload (#6230 R1 F1). The command is not
-# known, so the payload can only be cleared when its raw text cannot hold an
-# rm at all: no "rm" anywhere and no JSON \u escape that could spell one.
-# Bash pattern matching on the variable, not a grep pipe, so a large payload
-# cannot lose a match to SIGPIPE. A real harness payload always carries
-# "permission_mode", so with no decoder every Bash call is denied until
-# python3 or jq is restored; that is the cost of failing closed. The
-# MIRA_ALLOW_RM override still wins.
-if [ -n "$payload" ] && [ "$decoded" -eq 0 ] && [ -z "$cmd" ] \
-   && [ "${MIRA_ALLOW_RM:-0}" != "1" ]; then
-  case "$payload" in
-    *rm*|*'\u'*) deny_undecided "no decoder (python3, then jq) could read the payload" ;;
-  esac
-fi
-
-# Fail open, but NEVER silently. This guard can only allow-by-default when it has
-# no command to inspect — blocking every Bash call would wedge the session. The
-# danger is that a future break in the stdin read above lands here and looks
-# identical to "nothing to inspect", which is exactly how the dead-hook class of
-# 2026-08-09 stayed invisible for months. So say so on stderr.
+# Nothing to inspect: allowed, but NEVER silently. Reached only when stdin was
+# read successfully and was empty (or is a terminal) and no legacy input was
+# set, or when a decoded payload carried no command. Say so on stderr, so a
+# future plumbing break here never looks like a clean pass (the dead-hook
+# class of 2026-08-09 stayed invisible for months).
 if [ -z "$cmd" ]; then
-  echo "$(basename "$0"): no PreToolUse payload on stdin or in env - NOT inspected, allowing. If you see this on a real command, the payload plumbing is broken." >&2
+  echo "$(basename "$0"): no command in the PreToolUse payload or env - NOT inspected, allowing. If you see this on a real command, the payload plumbing is broken." >&2
   exit 0
 fi
 
-# Operator override — silent allow (stdin already drained above).
+# Operator override — silent allow.
 if [ "${MIRA_ALLOW_RM:-0}" = "1" ]; then
   exit 0
 fi
