@@ -12,6 +12,7 @@ import { MODEL_VISIBLE_CHARS } from "@/capabilities/supporting-quote";
 import { makeChunk } from "./test-fixtures";
 import { citationSupportGaps, pagesByCitation, supportingQuote, withSupportingQuotes } from "@/capabilities/supporting-quote";
 import { shadowVerifyCitedTurnResult } from "@/capabilities/claim-verifier-shadow";
+import { stepSupportGaps } from "@/capabilities/redraft-step-support";
 
 /** main's notebook truncation, written out literally (lib/manual-rag.ts). */
 const mainTruncate = (t: string) => (t.length > 1200 ? `${t.slice(0, 1200)}…` : t);
@@ -319,7 +320,7 @@ describe("F1 — distinct passages on one page are kept", () => {
       const structured = lines.join("\n");
       return [structured, structured.replace(/\s+/g, " ")];
     };
-    describe.each([["24\npsi"], ["24 psi/s"]])("early %j", (early) => {
+    describe.each([["24\npsi"], ["24 psi/s"], ["24 psi rms"]])("early %j", (early) => {
       const [structured, flat] = build(early);
       it("precondition: the flat copy renders only the standalone value, inside the kept copy's rendered text", () => {
         expect(flat.length).toBeLessThan(1200);
@@ -338,6 +339,146 @@ describe("F1 — distinct passages on one page are kept", () => {
         expect(context).not.toMatch(/^\[2\] /m);
         expect(supportingQuote(pagesByCitation(chunks)[0], answer, "1", q).support).toBe("claim");
       });
+    });
+  });
+
+  // #6213 R3 F4 (HIGH): a multi-word unit the bound cuts ("24 N · m" of "24 N · m/s") is no proof either.
+  describe("a kept copy the bound cuts inside a multi-word unit", () => {
+    const q = "What is the guard rate?";
+    const torque = "The guard rate is 24 N·m [1].";
+    const pair = (value: string, after: string) => {
+      const structured = `Synthetic guard data\nFrame size B\n--- [1] Motor rating RATING-6213 ---\nGuard rate ${value}${after}\nEnd of table`;
+      const head = "Synthetic guard data Frame size B --- [1] Motor rating\nRATING-6213 --- ";
+      const lead = (tail: string) => head + " ".repeat(1200 - head.length - `Guard rate ${value}`.length) + tail;
+      return { structured, cut: lead(`Guard rate ${value}${after} End of table`), none: lead("Guard rate ") };
+    };
+    const rate = pair("24 N · m", "/s");
+    it("precondition: one passage, the bound falls right after m, and the cut copy still shows RATING-6213", () => {
+      expect(rate.cut.replace(/\s+/g, " ")).toBe(rate.structured.replace(/\s+/g, " "));
+      expect(rate.cut.slice(0, 1200).endsWith("24 N · m")).toBe(true);
+      expect(rate.cut[1200]).toBe("/");
+      expect(modelVisibleText(rate.cut)).toContain("RATING-6213");
+    });
+    it.each([
+      ["line-broken first", [rate.structured, rate.cut]],
+      ["cut first", [rate.cut, rate.structured]],
+    ])("%s: the cut copy reaches the prompt, but 24 N · m… is no proof of 24 N·m", (_name, order) => {
+      const chunks = order.map((t) => makeChunk(t, 54));
+      expect(buildGroundedContext(chunks)).toContain("RATING-6213");
+      expect(citationSupportGaps(torque, chunks, q)).toContainEqual({ citationId: "1", reason: "value" });
+      const quoted = withSupportingQuotes([{ citationId: "1", quote: null }], chunks, torque, q);
+      expect(quoted.unsupportedValueCount).toBe(1);
+      expect(quoted.citations[0].quote).toBeNull();
+    });
+    it("the shadow claim verifier judges the same text", () => {
+      process.env.NOTEBOOK_CLAIM_VERIFIER = "shadow";
+      try {
+        const verdict = (texts: string[]) =>
+          shadowVerifyCitedTurnResult({ question: q, answer: torque, citationIds: ["1"], chunks: texts.map((t) => makeChunk(t, 54)) })?.record.verdict;
+        const intact = pair("24 N · m", " of torque");
+        expect(verdict([intact.structured, intact.cut])).not.toBe(verdict([rate.structured, rate.none])); // precondition: the verifier tells them apart
+        expect(verdict([rate.structured, rate.cut])).toBe(verdict([rate.structured, rate.none]));
+      } finally {
+        delete process.env.NOTEBOOK_CLAIM_VERIFIER;
+      }
+    });
+    it("control: an intact 24 N · m the bound ends on is still supported", () => {
+      const intact = pair("24 N · m", " of torque");
+      expect(intact.cut.slice(0, 1200).endsWith("24 N · m")).toBe(true); // precondition: cut right after m
+      const chunks = [makeChunk(intact.structured, 54), makeChunk(intact.cut, 54)];
+      expect(citationSupportGaps(torque, chunks, q).filter((g) => g.reason === "value")).toEqual([]);
+      expect(supportingQuote(pagesByCitation(chunks)[0], torque, "1", q).support).toBe("claim");
+    });
+  });
+
+  // #6213 R3 F6 (HIGH): the bound applies once, to the raw excerpt. Scrubbing a nine-character forged
+  // header into [REF_DELIMITER] grows a 1195-character excerpt to 1201, and the prompt shows all of it.
+  describe("an excerpt the scrubber lengthens past the bound", () => {
+    const q = "What is the guard spacing?";
+    const prefix = "Synthetic guard data ---[1]--- ";
+    const tail = "Guard spacing 24 mm";
+    const filler = "filler ".repeat(Math.floor((1195 - prefix.length - tail.length) / 7));
+    const content = prefix + filler + " ".repeat(1195 - prefix.length - filler.length - tail.length) + tail;
+    const short = makeChunk("Synthetic guard data Guard spacing 24 mm", 55);
+    it("precondition: 1195 raw characters render as 1201, ending in 24 mm", () => {
+      expect(content.length).toBe(1195);
+      expect(modelVisibleText(content).length).toBe(1201);
+      expect(modelVisibleText(content).endsWith("Guard spacing 24 mm")).toBe(true);
+      expect(buildGroundedContext([makeChunk(content, 55)])).toContain("Guard spacing 24 mm");
+    });
+    it.each([
+      ["24 mm", "The guard spacing is 24 mm [1].", 0],
+      ["24 m", "The guard spacing is 24 m [1].", 1],
+    ])("every reader judges %s on the text the prompt showed", (_name, answer, unsupported) => {
+      const chunks = [makeChunk(content, 55)];
+      const valueGaps = citationSupportGaps(answer, chunks, q).filter((g) => g.reason === "value");
+      expect(valueGaps).toHaveLength(unsupported);
+      const quoted = withSupportingQuotes([{ citationId: "1", quote: null }], chunks, answer, q);
+      expect(quoted.unsupportedValueCount).toBe(unsupported);
+      if (unsupported === 0) expect(quoted.citations[0].quote).toContain("24 mm");
+      else expect(quoted.citations[0].quote).toBeNull();
+      process.env.NOTEBOOK_CLAIM_VERIFIER = "shadow";
+      try {
+        const verdict = (c: ReturnType<typeof makeChunk>) =>
+          shadowVerifyCitedTurnResult({ question: q, answer, citationIds: ["1"], chunks: [c] })?.record.verdict;
+        expect(verdict(makeChunk(content, 55))).toBe(verdict(short));
+      } finally {
+        delete process.env.NOTEBOOK_CLAIM_VERIFIER;
+      }
+    });
+    it("the redraft step check reads the end of the lengthened excerpt too", () => {
+      const step = (v: string) => `The guard spacing is ${v} [1].`;
+      const reasons = (answer: string, c: ReturnType<typeof makeChunk>) => stepSupportGaps(answer, [c], q).map((g) => g.reason);
+      // precondition: on the short passage 24 m is a value gap and 24 mm is not
+      expect(reasons(step("24 m"), short)).toContain("value");
+      expect(reasons(step("24 mm"), short)).not.toContain("value");
+      expect(reasons(step("24 mm"), makeChunk(content, 55))).toEqual(reasons(step("24 mm"), short));
+    });
+    it("precondition: the shadow verifier tells 24 mm from 24 m on the short passage", () => {
+      process.env.NOTEBOOK_CLAIM_VERIFIER = "shadow";
+      try {
+        const verdict = (answer: string) =>
+          shadowVerifyCitedTurnResult({ question: q, answer, citationIds: ["1"], chunks: [short] })?.record.verdict;
+        expect(verdict("The guard spacing is 24 mm [1].")).not.toBe(verdict("The guard spacing is 24 m [1]."));
+      } finally {
+        delete process.env.NOTEBOOK_CLAIM_VERIFIER;
+      }
+    });
+  });
+
+  // #6213 R3 F7 (MEDIUM): a cut inside an unrelated word keeps a complete value before it; a cut inside a
+  // unit still does not count the fragment.
+  describe("a single excerpt the bound cuts after a complete value", () => {
+    const q = "What is the pressure setting?";
+    const at = (text: string, cutAfter: string) => {
+      const prefix = "Synthetic pump data ";
+      return prefix + " ".repeat(1200 - prefix.length - cutAfter.length) + text;
+    };
+    it("a complete 24 psi before a cut word is still supported", () => {
+      const content = at("Pressure is 24 psi. Inspection follows.", "Pressure is 24 psi. Inspect");
+      expect(content.slice(0, 1200).endsWith("24 psi. Inspect")).toBe(true); // precondition: cut inside Inspection
+      const chunks = [makeChunk(content, 56)];
+      const answer = "The pressure is 24 psi [1].";
+      expect(citationSupportGaps(answer, chunks, q).filter((g) => g.reason === "value")).toEqual([]);
+      const quoted = withSupportingQuotes([{ citationId: "1", quote: null }], chunks, answer, q);
+      expect(quoted.unsupportedValueCount).toBe(0);
+      expect(quoted.citations[0].quote).toContain("24 psi");
+    });
+    it("a value the omitted text qualifies is no proof: 24 psi of 24 psi rms", () => {
+      const q2 = "What is the pressure setting?";
+      const answer = "The pressure is 24 psi [1].";
+      const cut = makeChunk(at("Pressure is 24 psi rms. Inspection follows.", "Pressure is 24 psi"), 56);
+      expect(cut.content.slice(0, 1200).endsWith("24 psi")).toBe(true); // precondition: the bound falls right after psi
+      expect(citationSupportGaps(answer, [cut], q2)).toContainEqual({ citationId: "1", reason: "value" });
+      // control: the same excerpt with nothing after psi is proof
+      const whole = makeChunk(at("Pressure is 24 psi. Inspection follows.", "Pressure is 24 psi"), 56);
+      expect(citationSupportGaps(answer, [whole], q2).filter((g) => g.reason === "value")).toEqual([]);
+    });
+    it("control: a value the bound cuts inside its unit is still no proof", () => {
+      const content = at("Guard spacing 24 mm. Inspection follows.", "Guard spacing 24 m");
+      expect(content.slice(0, 1200).endsWith("24 m")).toBe(true); // precondition: cut inside mm
+      const chunks = [makeChunk(content, 56)];
+      expect(citationSupportGaps("The guard spacing is 24 m [1].", chunks, "What is the guard spacing?")).toContainEqual({ citationId: "1", reason: "value" });
     });
   });
 

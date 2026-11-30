@@ -1,13 +1,14 @@
 /**
  * The retrieved passages the model is actually shown (#6030 F1).
  *
- * Pure (no imports) so the prompt builder (lib/manual-rag.ts) and the validators that must judge
- * the passages the model actually saw (capabilities/supporting-quote.ts, claim-verifier-shadow.ts)
- * share ONE function without an import cycle. Each passage's TEXT is bounded exactly as before
+ * Imports only the pure value parser (value-parser.ts), so the prompt builder (lib/manual-rag.ts) and the
+ * validators that must judge the passages the model actually saw (capabilities/supporting-quote.ts,
+ * claim-verifier-shadow.ts) share ONE function without an import cycle. Each passage's TEXT is bounded exactly as before
  * (manual-rag.ts MAX_CONTENT_CHARS, 1200 characters); this module decides WHICH passages, and holds the
  * forged-delimiter neutraliser the prompt applies (re-exported by manual-rag.ts), so the route's
  * output-hygiene evidence reads the same neutralised text without importing manual-rag.
  */
+import { findValues, type Value } from "./value-parser";
 
 const FORGED_HEADER_RE = /---\s*\[\s*\d+\s*\][^\n]*?---/gi;
 const SOURCE_TAG_RE = /\[Source:[^\]]+\]/gi;
@@ -38,37 +39,48 @@ export const SHOWN_CHARS = 1200;
  */
 export const modelVisibleText = (content: string): string => neutralizeReferenceText(content.slice(0, SHOWN_CHARS));
 
-/**
- * A number (or range) on the last shown line followed by at most two more words up to the cut: a value the
- * omitted text may still continue ("24 m" of "24 mm", "10 to 2" of "10 to 20 mm", "24 V" of "24 V DC").
- */
-const CUT_VALUE_RE =
-  /(?<![\p{L}\p{N}.])(?:[-−±≤≥<>]=?[ \t]*)?\d+(?:[.,]\d*)*(?:[ \t]*(?:-|–|…|\.\.\.|to)[ \t]*[-−]?[ \t]*(?:\d+(?:[.,]\d*)*)?)?(?:[ \t]*[^\s|]+){0,2}[ \t]*$/u;
+/** How far past a value the citation parser looks to decide that nothing continues it (value-parser.ts tailAt). */
+const PARSER_TAIL = 64;
+
+/** The parser reads `a` (one value of the shown text) as the readers would read it in the whole passage `b`:
+ *  same span (so same numbers and unit), and usable in both ("24 psi" of "24 psi rms" is not). */
+const sameValue = (a: Value, b: Value | undefined): boolean => b !== undefined && a.end === b.end && a.usable === b.usable;
+
+const evidenceCache = new Map<string, string>();
 
 /**
- * What the evidence readers may treat as shown (#6213 R2 F4): modelVisibleText, less a value the bound cuts
- * (supporting-quote.ts pagesByCitation, the shadow claim verifier). The prompt still shows the fragment,
- * with its ellipsis; the readers never take "24 m…" as proof of 24 m. A cut the omitted text cannot
- * continue (end of passage, or a line break next) keeps the whole text.
+ * What the evidence readers may treat as shown (#6213 R2 F4, R3 F4/F7): modelVisibleText, less any value
+ * the citation parser reads differently once the text the bound cut off follows it. The readers
+ * (supporting-quote.ts pagesByCitation, the shadow claim verifier) take this text as already bounded and
+ * never cut it again (R3 F6). The prompt still shows the fragment with its ellipsis; "24 m…" of "24 mm",
+ * "24 N · m…" of "24 N · m/s" and "24 V…" of "24 V DC" are no proof, while "24 psi. Inspect…" keeps its
+ * complete 24 psi. A value the parser reads the same way either way is kept, so is everything before it.
  */
 export function modelVisibleEvidence(content: string): string {
   const shown = modelVisibleText(content);
-  if (content.length <= SHOWN_CHARS || /^[ \t]*(?:[\r\n]|$)/.test(content.slice(SHOWN_CHARS))) return shown;
-  const from = Math.max(shown.lastIndexOf("\n"), shown.lastIndexOf("\r")) + 1;
-  const m = CUT_VALUE_RE.exec(shown.slice(from));
-  return m ? shown.slice(0, from + m.index) : shown;
+  if (content.length <= SHOWN_CHARS) return shown;
+  const hit = evidenceCache.get(content);
+  if (hit !== undefined) return hit;
+  // The whole passage as the parser would read it: the shown text, then what the bound left out.
+  const truth = new Map(findValues(shown + content.slice(SHOWN_CHARS, SHOWN_CHARS + PARSER_TAIL), "source").map((v) => [v.start, v]));
+  let text = shown;
+  for (;;) {
+    const changed = findValues(text, "source").find((v) => v.end + PARSER_TAIL >= text.length && !sameValue(v, truth.get(v.start)));
+    if (!changed) break;
+    text = text.slice(0, changed.start);
+  }
+  if (evidenceCache.size >= 512) evidenceCache.clear();
+  evidenceCache.set(content, text);
+  return text;
 }
 
 /**
- * Each number with its sign, range and next word, as one line lays them out (#6213 R2 F5): "24\npsi"
- * gives "24", "24 psi/s" gives "24 psi/s", "24 psi" gives "24 psi". The evidence readers read a value
- * only within one line and reject one a "/" or a qualifier continues, so a copy that collapses to the
- * same words can still show a value no other copy does.
+ * The values the citation readers can use from one copy (#6213 R2 F5, R3 F5): "24\npsi", "24 psi/s" and
+ * "24 psi rms" give none, "24 psi" gives 24 psi. A copy that collapses to the same words can still be the
+ * only one a reader can take a value from.
  */
-const QUANTITY_RE =
-  /(?<![\p{L}\p{N}.])(?:[-−±≤≥<>]=?[ \t]*)?\d+(?:\.\d+)?(?:[ \t]*(?:-|–|…|\.\.\.|to)[ \t]*[-−]?[ \t]*\d+(?:\.\d+)?)?(?:[ \t]*[^\s\d]\S*)?/gu;
-const quantities = (content: string): Set<string> =>
-  new Set([...modelVisibleEvidence(content).matchAll(QUANTITY_RE)].map((m) => m[0].replace(/[ \t]+/g, " ")));
+const usableValues = (content: string): Set<string> =>
+  new Set(findValues(modelVisibleEvidence(content), "source").filter((v) => v.usable).map((v) => `${v.nums.join(" ")} ${v.unit}`));
 
 /**
  * The model-visible text of one copy, whitespace collapsed for comparing copies. Coverage is judged on
@@ -113,8 +125,9 @@ function shows(shown: string, text: string, fragmentEnd: boolean): boolean {
  * short of what the flattened copy showed on main, and the reference scrubber can remove a span from one
  * copy that a differently placed line break keeps in another. Such a copy is shown too, under the same
  * citation, so no text main showed is lost. A copy is also kept when it lays out a value differently
- * (#6213 R2 F5): every number-and-word it shows on one line must also appear that way in the copy that
- * covers it, or the copy may be the only one the evidence readers can read the value from. Without scrubbing this is the reach rule: rendered copies
+ * (#6213 R2/R3 F5): every value the citation parser can use from it must also be usable from the copy that
+ * covers it, or the copy may be the only one the evidence readers can read the value from. Without
+ * scrubbing this is the reach rule: rendered copies
  * are then prefixes of one text, so only the copy reaching furthest can add anything.
  *
  * The prompt builder (lib/manual-rag.ts) and the validators (supporting-quote.ts pagesByCitation)
@@ -142,15 +155,19 @@ export function modelVisibleChunks<T extends DedupeChunk>(chunks: readonly T[]):
   for (const copies of groups) {
     let structured = copies[0];
     for (const c of copies) if (lineBreaks(c.content) > lineBreaks(structured.content)) structured = c;
-    const shown = [{ text: rendered(structured.content), qty: quantities(structured.content) }];
+    const usable = new Map<T, Set<string>>();
+    const usableOf = (c: T): Set<string> => usable.get(c) ?? usable.set(c, usableValues(c.content)).get(c)!;
+    const shown = [{ c: structured, text: rendered(structured.content) }];
     const keep = new Set<T>([structured]);
     const extras = copies
       .filter((c) => c !== structured)
-      .map((c) => ({ c, text: rendered(c.content), fragmentEnd: cutInsideToken(c.content), qty: quantities(c.content) }))
+      .map((c) => ({ c, text: rendered(c.content), fragmentEnd: cutInsideToken(c.content) }))
       .sort((a, b) => b.text.length - a.text.length);
-    for (const { c, text, fragmentEnd, qty } of extras) {
-      if (shown.some((s) => shows(s.text, text, fragmentEnd) && [...qty].every((q) => s.qty.has(q)))) continue;
-      shown.push({ text, qty });
+    for (const { c, text, fragmentEnd } of extras) {
+      const covered = (s: { c: T; text: string }) =>
+        shows(s.text, text, fragmentEnd) && [...usableOf(c)].every((v) => usableOf(s.c).has(v));
+      if (shown.some(covered)) continue;
+      shown.push({ c, text });
       keep.add(c);
     }
     for (const c of copies) if (keep.has(c)) kept.push(c);

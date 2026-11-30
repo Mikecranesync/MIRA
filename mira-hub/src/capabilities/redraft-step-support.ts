@@ -16,7 +16,7 @@
  * and counts (__tests__/redraft-step-support.corpus.test.ts). Shared helpers of supporting-quote.ts are imported
  * read-only. The result holds reason codes and counts only, never a word of the redraft.
  */
-import { MODEL_VISIBLE_CHARS, pagesByCitation, tableUnit } from "./supporting-quote";
+import { pagesByCitation, tableUnit } from "./supporting-quote";
 
 export const REDRAFT_STEP_SUPPORT_RULE = "r3" as const;
 
@@ -306,8 +306,9 @@ function buildStmt(text: string): Stmt | null {
 }
 
 function statementsOf(content: string): Stmt[] {
-  // an excerpt is read at the length the model was shown
-  let text = content.slice(0, MODEL_VISIBLE_CHARS).replace(/\r/g, "");
+  // an excerpt is read at the length the model was shown: pagesByCitation's texts are already bounded,
+  // so cutting them again would drop the end of an excerpt the scrubber lengthened (#6213 R3 F6)
+  let text = content.replace(/\r/g, "");
   // the printed list number is not a value, but it is kept beside the statement: a numeric step reference of the redraft is checked against it
   text = text.replace(/(^|\n)[ \t]*(?:(\d{1,2})[.)]|[-*•])[ \t]+/g, (_m, a: string, n?: string) => `${a}\u0002${n ? `\u0003${n}\u0003` : ""} `);
   text = text.replace(/([.:;!?])[ \t]+(\d{1,2})[.)][ \t]+(?=\p{L})/gu, "$1 \u0002\u0003$2\u0003 ");

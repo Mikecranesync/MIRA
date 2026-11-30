@@ -42,7 +42,11 @@ export function shadowVerifyTurnResult(input: {
   citations: ShadowCitation[];
   /** The record's confirmed catalog number (notebook-manual-identity.ts `confirmedCatalogNumber`), if any. */
   recordCatalogNumber?: string | null;
-}): ShadowResult | null {
+}, opts: {
+  /** The chunk texts are already the model-visible evidence (modelVisibleEvidence): read them as given,
+   *  never cut again (#6213 R3 F6). Raw chunk texts (the default) are cut to the model-visible prefix. */
+  shown?: boolean;
+} = {}): ShadowResult | null {
   if (claimVerifierMode() !== "shadow") return null;
   try {
     // One evidence record per cited page of one document, never merged by page number: two manuals
@@ -52,7 +56,10 @@ export function shadowVerifyTurnResult(input: {
     // as rows (it binds a quantity by the record's own lines); without one every chunk is page
     // text in its original order, exactly as before.
     const record = input.recordCatalogNumber?.trim() || null;
-    const visible = (c: ShadowChunk) => (typeof c === "string" ? c : c.text).slice(0, MODEL_VISIBLE_CHARS);
+    const visible = (c: ShadowChunk) => {
+      const text = typeof c === "string" ? c : c.text;
+      return opts.shown ? text : text.slice(0, MODEL_VISIBLE_CHARS);
+    };
     const isRow = (c: ShadowChunk): c is { text: string; tableModels: readonly string[] } =>
       record !== null && typeof c !== "string" && (c.tableModels?.length ?? 0) > 0;
     const evidence = input.citations
@@ -120,7 +127,10 @@ export function shadowVerifyCitedTurnResult(input: {
   }
   const pages = [...byKey.values()];
   const citations = input.citationIds.map((id) => pages[Number(id) - 1]).filter((g): g is ShadowCitation => Boolean(g));
-  return shadowVerifyTurnResult({ question: input.question, answer: input.answer, citations, recordCatalogNumber: input.recordCatalogNumber });
+  return shadowVerifyTurnResult(
+    { question: input.question, answer: input.answer, citations, recordCatalogNumber: input.recordCatalogNumber },
+    { shown: true },
+  );
 }
 
 /** Trace attributes only — the shape the first shadow callers took. */
