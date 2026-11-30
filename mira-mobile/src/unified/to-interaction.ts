@@ -154,6 +154,58 @@ const SAFETY_STOP_MESSAGE =
 const ELECTRICAL_DIRECTIVE_MESSAGE =
   "Energized electrical work: this answer is framed by the NFPA 70E directive. De-energize, lock out, and verify absence of voltage before any hands-on step.";
 
+/** #6169: byte-for-byte the Hub's `OUTPUT_HYGIENE_STATUS_MESSAGE`
+ *  (`mira-hub/src/capabilities/answer-hygiene.ts`): the status the server streams, and the
+ *  reason its saved `output_hygiene_failure` marker stands for, when it rejects a garbled
+ *  reply. The two shells say the same thing about the same turn. */
+export const OUTPUT_HYGIENE_STATUS_MESSAGE = "I could not produce a clean reply this time. Please ask again.";
+
+function isHygieneMarker(part: MessagePart): boolean {
+  if (part.type !== "unknown") return false;
+  const raw = part.raw;
+  return typeof raw === "object" && raw !== null && (raw as { kind?: unknown }).kind === "output_hygiene_failure";
+}
+
+/** #6169: a failed reply the Hub rejected for output hygiene. The saved row carries the
+ *  marker in its evidence (it arrives here as an `unknown` part); a live turn carries it
+ *  once `withLiveHygieneMarkers` has read the server's status frame. Either way the turn's
+ *  error says the server's explanation (never retryable, as the Hub's own projection in
+ *  `mira-hub/src/factorylm-ui/to-interaction.ts`), the generic fallback text and the marker
+ *  itself are dropped, and EVERY other part is kept: a hygiene failure on an energized
+ *  electrical question still saves its safety_notice (route.ts `hazardEntries`), and a
+ *  safety notice is never hidden. */
+function withHygieneReason(msg: AdapterMessage): readonly MessagePart[] {
+  if (msg.lifecycle !== "failed" || !msg.parts.some(isHygieneMarker)) return msg.parts;
+  return msg.parts.filter((part) => part.type !== "text" && !isHygieneMarker(part));
+}
+
+function hygieneErrorPart(part: InteractionPart): InteractionPart {
+  return part.type === "error" && part.error.code === "provider_failure"
+    ? { type: "error", error: { code: "provider_failure", message: OUTPUT_HYGIENE_STATUS_MESSAGE, retryable: false } }
+    : part;
+}
+
+/** #6169: the live path's half. The server's hygiene status message reaches the phone only
+ *  on the live turn (`statusMessage`); the shared adapter folds error statuses into generic
+ *  copy before the canonical adapter sees them. Stamp the same marker the saved row
+ *  carries, so a live turn and its reload take one path. Ids follow `threadMessages`
+ *  (`live-<i>-a`); only a failed answer whose server status IS the hygiene message is touched. */
+export function withLiveHygieneMarkers(
+  messages: readonly AdapterMessage[],
+  live: readonly { readonly a: { readonly status: string; readonly statusMessage?: string } }[],
+): AdapterMessage[] {
+  const marked = new Set<string>();
+  live.forEach((turn, i) => {
+    if (turn.a.status === "error" && turn.a.statusMessage?.trim() === OUTPUT_HYGIENE_STATUS_MESSAGE) marked.add(`live-${i}-a`);
+  });
+  if (!marked.size) return [...messages];
+  return messages.map((msg) =>
+    marked.has(msg.id) && msg.lifecycle === "failed" && !msg.parts.some(isHygieneMarker)
+      ? { ...msg, parts: [...msg.parts, { type: "unknown", raw: { kind: "output_hygiene_failure" } }] }
+      : msg,
+  );
+}
+
 export function toInteractionPart(part: MessagePart): InteractionPart {
   switch (part.type) {
     case "text":
@@ -311,11 +363,15 @@ function settleIdentityProposal(part: InteractionPart, meta: UnifiedNotebookMeta
 
 export function toTurn(msg: AdapterMessage, meta: UnifiedNotebookMeta): InteractionTurn {
   const disputed = msg.parts.some((part) => part.type === "identity_dispute");
+  const hygiene = msg.lifecycle === "failed" && msg.parts.some(isHygieneMarker);
   return {
     id: msg.id,
     threadId: threadIdFor(meta),
     role: msg.role,
-    parts: msg.parts.map(toInteractionPart).map((part) => settleIdentityProposal(part, meta)),
+    // #6169 R1 F2: the hygiene branch only drops the fallback text and marker and rewords the
+    // error; every retained part (an identity card included) settles exactly as on any turn.
+    parts: (hygiene ? withHygieneReason(msg).map(toInteractionPart).map(hygieneErrorPart) : msg.parts.map(toInteractionPart))
+      .map((part) => settleIdentityProposal(part, meta)),
     lifecycle: lifecycleOf(msg),
     context: contextFor(meta, disputed),
     createdAt: meta.capturedAt,
