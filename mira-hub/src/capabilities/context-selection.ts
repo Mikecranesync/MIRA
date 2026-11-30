@@ -8,7 +8,7 @@
  * forged-delimiter neutraliser the prompt applies (re-exported by manual-rag.ts), so the route's
  * output-hygiene evidence reads the same neutralised text without importing manual-rag.
  */
-import { findValues, type Value } from "./value-parser";
+import { findValues, tailAt, type Value } from "./value-parser";
 
 const FORGED_HEADER_RE = /---\s*\[\s*\d+\s*\][^\n]*?---/gi;
 const SOURCE_TAG_RE = /\[Source:[^\]]+\]/gi;
@@ -39,8 +39,36 @@ export const SHOWN_CHARS = 1200;
  */
 export const modelVisibleText = (content: string): string => neutralizeReferenceText(content.slice(0, SHOWN_CHARS));
 
-/** How far past a value the citation parser looks to decide that nothing continues it (value-parser.ts tailAt). */
+/** How far past a value the citation parser looks to decide that nothing continues it: value-parser.ts
+ *  tailAt's default, counted AFTER each run of spaces/tabs collapses to one (#6213 R4 F8). */
 const PARSER_TAIL = 64;
+
+/** The text as the shadow claim verifier reads it (claim-verifier.ts joinWrappedLines): a line break
+ *  between two non-space characters becomes one space. `at[i]` is the index in `s` of `text[i]`. */
+function joinedLines(s: string): { text: string; at: number[] } {
+  let text = "";
+  const at: number[] = [];
+  let from = 0;
+  for (const m of s.matchAll(/(?<=\S)[ \t]*\n[ \t]*(?=\S)/g)) {
+    const i0 = m.index ?? 0;
+    for (let i = from; i < i0; i++) (text += s[i]), at.push(i);
+    text += " ";
+    at.push(i0);
+    from = i0 + m[0].length;
+  }
+  for (let i = from; i < s.length; i++) (text += s[i]), at.push(i);
+  return { text, at };
+}
+
+/** The two ways a reader lays the text out: line by line (citation gaps, quotes, redraft steps) and with
+ *  wrapped lines joined (the shadow claim verifier). Each maps a view index back to the text. */
+const VIEWS: ReadonlyArray<(s: string) => { text: string; at: number[] | null }> = [
+  (s) => ({ text: s, at: null }),
+  joinedLines,
+];
+
+/** The omitted text goes on with a letter or digit: a bound there cuts inside a word. */
+const WORD_GOES_ON = /^[\p{L}\p{N}]/u;
 
 /** The parser reads `a` (one value of the shown text) as the readers would read it in the whole passage `b`:
  *  same span (so same numbers and unit), and usable in both ("24 psi" of "24 psi rms" is not). */
@@ -61,13 +89,29 @@ export function modelVisibleEvidence(content: string): string {
   if (content.length <= SHOWN_CHARS) return shown;
   const hit = evidenceCache.get(content);
   if (hit !== undefined) return hit;
-  // The whole passage as the parser would read it: the shown text, then what the bound left out.
-  const truth = new Map(findValues(shown + content.slice(SHOWN_CHARS, SHOWN_CHARS + PARSER_TAIL), "source").map((v) => [v.start, v]));
-  let text = shown;
+  const omitted = content.slice(SHOWN_CHARS);
+  // The whole passage as each reader would read it: the shown text, then everything the bound left out
+  // (never a fixed raw window: a run of alignment spaces collapses inside the parser's look-ahead, R4 F8).
+  const truths = VIEWS.map((view) => {
+    const w = view(shown + omitted);
+    return new Map(findValues(w.text, "source").map((v) => [w.at ? w.at[v.start] : v.start, v]));
+  });
+  // A bound inside a word leaves a fragment no reader may take for a whole token: "m" of "mm" on a wrapped
+  // line, "F081" of the fault code F0812 (R4 F9). The fragment goes; whatever came before it stays.
+  let text = WORD_GOES_ON.test(omitted) ? shown.replace(/[\p{L}\p{N}]+$/u, "") : shown;
   for (;;) {
-    const changed = findValues(text, "source").find((v) => v.end + PARSER_TAIL >= text.length && !sameValue(v, truth.get(v.start)));
-    if (!changed) break;
-    text = text.slice(0, changed.start);
+    let cutAt = -1;
+    VIEWS.some((view, k) => {
+      const t = view(text);
+      const changed = findValues(t.text, "source").find((v) => {
+        const start = t.at ? t.at[v.start] : v.start;
+        return tailAt(t.text, v.end).length < PARSER_TAIL && !sameValue(v, truths[k].get(start));
+      });
+      if (changed) cutAt = t.at ? t.at[changed.start] : changed.start;
+      return changed !== undefined;
+    });
+    if (cutAt < 0) break;
+    text = text.slice(0, cutAt);
   }
   if (evidenceCache.size >= 512) evidenceCache.clear();
   evidenceCache.set(content, text);

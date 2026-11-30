@@ -84,7 +84,7 @@ function continues(tail: string, tailKeep: string): boolean {
 
 /** The next `max` characters from `from`, each run of spaces/tabs collapsed to one space: a run
  *  of any length can neither hide what follows it nor cost backtracking. Linear in the run. */
-function tailAt(s: string, from: number, max = 64): string {
+export function tailAt(s: string, from: number, max = 64): string {
   let out = "";
   for (let i = from; i < s.length && out.length < max; i++) {
     const ch = s[i] === "\t" ? " " : s[i];

@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { buildGroundedContext, chunksToSources, MAX_CONTENT_CHARS } from "../manual-rag";
-import { modelVisibleText, neutralizeReferenceText, SHOWN_CHARS } from "@/capabilities/context-selection";
+import { modelVisibleEvidence, modelVisibleText, neutralizeReferenceText, SHOWN_CHARS } from "@/capabilities/context-selection";
 import { MODEL_VISIBLE_CHARS } from "@/capabilities/supporting-quote";
 import { makeChunk } from "./test-fixtures";
 import { citationSupportGaps, pagesByCitation, supportingQuote, withSupportingQuotes } from "@/capabilities/supporting-quote";
@@ -249,7 +249,9 @@ describe("F1 — distinct passages on one page are kept", () => {
       expect(extra).not.toBe(""); // precondition: the bound falls inside a word of the extra copy
       expect(modelVisibleText(full).replace(/\s+/g, " ")).toContain(modelVisibleText(extra).replace(/\s+/g, " "));
       const chunks = [makeChunk(extra, 41), makeChunk(full, 41)];
-      expect(pagesByCitation(chunks)).toEqual([[modelVisibleText(full)]]);
+      // one copy reaches the readers; its own bound falls inside a word too, so its evidence ends before that fragment (R4 F9)
+      expect(pagesByCitation(chunks)).toEqual([[modelVisibleEvidence(full)]]);
+      expect(modelVisibleText(full).startsWith(modelVisibleEvidence(full))).toBe(true);
       expect(buildGroundedContext(chunks).match(/^\[1\] /gm)).toHaveLength(1);
     });
   });
@@ -388,6 +390,121 @@ describe("F1 — distinct passages on one page are kept", () => {
       const chunks = [makeChunk(intact.structured, 54), makeChunk(intact.cut, 54)];
       expect(citationSupportGaps(torque, chunks, q).filter((g) => g.reason === "value")).toEqual([]);
       expect(supportingQuote(pagesByCitation(chunks)[0], torque, "1", q).support).toBe("claim");
+    });
+  });
+
+  // #6213 R4 F8 (HIGH): the parser collapses a run of alignment spaces before its 64-character look-ahead,
+  // so a continuation past such a run, on either side of the cut, still changes what the value is.
+  describe("a kept copy whose cut value is padded by a long run of spaces", () => {
+    const q = "What is the guard rate?";
+    const torque = "The guard rate is 24 N·m [1].";
+    const pad = " ".repeat(90);
+    const head = "Synthetic guard data Frame size B --- [1] Motor rating\nRATING-6213 --- ";
+    const structured = `Synthetic guard data\nFrame size B\n--- [1] Motor rating RATING-6213 ---\nGuard rate 24 N · m${pad}/s\nEnd of table`;
+    // `shownTail` is how the 1200 shown characters end; the rest of the line follows the cut.
+    const copy = (shownTail: string, rest: string) => head + " ".repeat(1200 - head.length - shownTail.length) + shownTail + rest;
+    const cases: Array<[string, string]> = [
+      ["spaces after the cut", copy("Guard rate 24 N · m", `${pad}/s End of table`)],
+      ["spaces before the cut", copy(`Guard rate 24 N · m${pad}`, "/s End of table")],
+    ];
+    const none = copy("Guard rate ", "");
+    describe.each(cases)("%s", (_name, cut) => {
+      it("precondition: one passage, and the cut copy still shows RATING-6213", () => {
+        expect(cut.replace(/\s+/g, " ")).toBe(structured.replace(/\s+/g, " "));
+        expect(cut.slice(1200).trimStart().startsWith("/s")).toBe(true);
+        expect(modelVisibleText(cut)).toContain("RATING-6213");
+      });
+      it.each([
+        ["line-broken first", () => [structured, cut]],
+        ["cut first", () => [cut, structured]],
+      ])("%s: the cut copy reaches the prompt, but 24 N · m is no proof of torque", (_o, order) => {
+        const chunks = order().map((t) => makeChunk(t, 57));
+        expect(buildGroundedContext(chunks)).toContain("RATING-6213");
+        expect(citationSupportGaps(torque, chunks, q)).toContainEqual({ citationId: "1", reason: "value" });
+        const quoted = withSupportingQuotes([{ citationId: "1", quote: null }], chunks, torque, q);
+        expect(quoted.unsupportedValueCount).toBe(1);
+        expect(quoted.citations[0].quote).toBeNull();
+        process.env.NOTEBOOK_CLAIM_VERIFIER = "shadow";
+        try {
+          const verdict = (texts: string[]) =>
+            shadowVerifyCitedTurnResult({ question: q, answer: torque, citationIds: ["1"], chunks: texts.map((t) => makeChunk(t, 57)) })?.record.verdict;
+          expect(verdict(order())).toBe(verdict([structured, none]));
+        } finally {
+          delete process.env.NOTEBOOK_CLAIM_VERIFIER;
+        }
+      });
+    });
+    it("control: a standalone 24 N · m after the same padding is still supported", () => {
+      const intact = copy(`Guard rate 24 N · m${pad}`, " of torque End of table");
+      const intactStructured = structured.replace("/s", "of torque");
+      const chunks = [makeChunk(intactStructured, 57), makeChunk(intact, 57)];
+      expect(citationSupportGaps(torque, chunks, q).filter((g) => g.reason === "value")).toEqual([]);
+      expect(supportingQuote(pagesByCitation(chunks)[0], torque, "1", q).support).toBe("claim");
+      process.env.NOTEBOOK_CLAIM_VERIFIER = "shadow";
+      try {
+        const verdict = (texts: string[]) =>
+          shadowVerifyCitedTurnResult({ question: q, answer: torque, citationIds: ["1"], chunks: texts.map((t) => makeChunk(t, 57)) })?.record.verdict;
+        expect(verdict([intactStructured, intact])).not.toBe(verdict([structured, none])); // precondition: the verifier tells them apart
+      } finally {
+        delete process.env.NOTEBOOK_CLAIM_VERIFIER;
+      }
+    });
+  });
+
+  // #6213 R4 F9 (MEDIUM): the shadow verifier joins wrapped lines and matches fault codes, so a cut inside a
+  // unit on the next line, or inside a fault code, must not leave a fragment it can read as a whole claim.
+  describe("the shadow verifier and a fragment at the cut", () => {
+    // The spaces around the first line break make the joined text shorter than the excerpt: a cut found in
+    // the joined text must be mapped back, or the evidence would end early.
+    const head = "Synthetic drive data  \n  Frame size B --- [1] Drive rating\nRATING-6213 --- ";
+    const shadow = (question: string, answer: string, texts: string[]) => {
+      process.env.NOTEBOOK_CLAIM_VERIFIER = "shadow";
+      try {
+        return shadowVerifyCitedTurnResult({ question, answer, citationIds: ["1"], chunks: texts.map((t) => makeChunk(t, 58)) })?.record.verdict;
+      } finally {
+        delete process.env.NOTEBOOK_CLAIM_VERIFIER;
+      }
+    };
+    // `shown` is the line the 1200 shown characters end on (its first line break kept); `rest` follows the cut.
+    const pair = (label: string, shown: string, rest: string) => {
+      const structured = `Synthetic drive data\nFrame size B\n--- [1] Drive rating RATING-6213 ---\n${label} ${shown}${rest}\nEnd of table`;
+      const tail = `${label} ${shown}`;
+      const cut = head + " ".repeat(1200 - head.length - tail.length) + tail + rest + " End of table";
+      return { structured, cut };
+    };
+    const cases: Array<[string, string, string, string, string, string]> = [
+      ["24\\nm of 24\\nmm", "Guard spacing", "24\nm", "m", "What is the guard spacing?", "The guard spacing is 24 m [1]."],
+      ["F081 of F0812", "Fault code", "F081", "2", "Which fault code is shown?", "The drive shows fault F081 [1]."],
+      ["24\\npsi of 24\\npsi rms", "Pressure setting", "24\npsi", " rms", "What is the pressure setting?", "The pressure setting is 24 psi [1]."],
+      ["24 V of 24 V DC", "Supply", "24 V", " DC", "What is the supply?", "The supply is 24 V [1]."],
+    ];
+    describe.each(cases)("%s", (_name, label, shown, rest, question, answer) => {
+      const { structured, cut } = pair(label, shown, rest);
+      it("precondition: one passage, the cut copy is kept, and the bound falls inside the value", () => {
+        expect(cut.replace(/\s+/g, " ")).toBe(structured.replace(/\s+/g, " "));
+        expect(cut.slice(0, 1200).endsWith(shown)).toBe(true);
+        expect(cut.slice(1200).startsWith(rest)).toBe(true);
+        expect(buildGroundedContext([makeChunk(structured, 58), makeChunk(cut, 58)])).toContain("RATING-6213");
+      });
+      it("the evidence ends right before the value, and keeps everything the parser reads the same", () => {
+        expect(modelVisibleEvidence(cut)).toBe(cut.slice(0, cut.lastIndexOf(`${label} `) + label.length + 1));
+      });
+      it.each([
+        ["line-broken first", () => [structured, cut]],
+        ["cut first", () => [cut, structured]],
+      ])("%s: the fragment is no shadow support", (_o, order) => {
+        expect(shadow(question, answer, order())).toBe("unsupported");
+      });
+    });
+    it("controls: an intact wrapped 24\\nmm, a wrapped 24\\npsi and a standalone F081 are shadow-supported", () => {
+      const psi = pair("Pressure setting", "24\npsi", " for the pump");
+      const volts = pair("Supply", "24 V", " for the drive");
+      expect(shadow("What is the supply?", "The supply is 24 V [1].", [volts.structured, volts.cut])).toBe("supported");
+      expect(shadow("What is the pressure setting?", "The pressure setting is 24 psi [1].", [psi.structured, psi.cut])).toBe("supported");
+      const mm = pair("Guard spacing", "24\nmm", " of travel");
+      expect(shadow("What is the guard spacing?", "The guard spacing is 24 mm [1].", [mm.structured, mm.cut])).toBe("supported");
+      const code = pair("Fault code", "F081", " is shown");
+      expect(shadow("Which fault code is shown?", "The drive shows fault F081 [1].", [code.structured, code.cut])).toBe("supported");
     });
   });
 
