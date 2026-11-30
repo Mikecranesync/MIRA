@@ -31,6 +31,7 @@ import {
   HELD_READ_CLOSE_MS,
   HELD_READ_GRACE_MS,
   HELD_READ_WAIT_MS,
+  HeldReadError,
   keysForSavedStop,
   mergeEvidence,
   outDirHeldCloseout,
@@ -976,5 +977,74 @@ describe("#6239 r3 F9: a sweep needs the held turn's own attempt, and S17 names 
     expect(saved).toBeGreaterThan(poll);
     expect(named).toBeGreaterThan(saved);
     expect(verdict).toBeGreaterThan(named);
+  });
+});
+
+describe("#6239 r3 F10: rows read before a later query fails are kept, published, and decided on", () => {
+  const never = <V>() => new Promise<V>(() => {});
+  const quick = { waitMs: 30, graceMs: 30, closeMs: 30, pollMs: 5 };
+  const client = (query: (sql: string) => Promise<unknown>, connect = async () => undefined) =>
+    async () => ({ connect, query, end: async () => undefined });
+  const heldDir = () => { const d = mkdtempSync(path.join(tmpdir(), "held-partial-")); writeHeldMarker(d, keys); return d; };
+  const copyOf = (d: string) => JSON.parse(readFileSync(path.join(d, HELD_ATTEMPT_EVIDENCE_FILE), "utf8"));
+  // The ledger answers with the held attempt's closed row; the ingress query then never returns.
+  const ledgerThenStall = client(async (sql) => (/FROM turn_ingress/.test(sql) ? never() : { rows: [started, closed] }));
+
+  it("the read rejects with the ledger rows it already has when the ingress query stalls", async () => {
+    const err = await attemptEvidenceFor(T, keys, { ...quick, client: ledgerThenStall }).then(() => null, (e: unknown) => e);
+    expect(err).toBeInstanceOf(HeldReadError);
+    expect((err as HeldReadError).message).toMatch(/did not finish within 60 ms/);
+    expect((err as HeldReadError).partial).toEqual({ traces: [started, closed], ingress: [] });
+  });
+
+  it("ingress rows read on an earlier poll are kept when a later ledger query stalls", async () => {
+    let ledgerReads = 0;
+    const c = client(async (sql) => {
+      if (/FROM turn_ingress/.test(sql)) return { rows: [arrived] };
+      return ledgerReads++ === 0 ? { rows: [started, closed] } : never();
+    });
+    const err = await attemptEvidenceFor(T, keys, { waitMs: 200, graceMs: 30, closeMs: 30, pollMs: 5, client: c }).then(() => null, (e: unknown) => e);
+    expect(ledgerReads).toBe(2);
+    expect((err as HeldReadError).partial).toEqual({ traces: [started, closed], ingress: [arrived] });
+  });
+
+  it("with the reconciled acknowledgement, the sweep runs after the partial copy is published: it holds the ledger rows, marked incomplete", async () => {
+    const d = heldDir();
+    let seenBySweep: unknown = null;
+    const out = await closeOutDir(d, {
+      tenantId: T,
+      reconciledByHand: true,
+      read: (k) => attemptEvidenceFor(T, k, { ...quick, client: ledgerThenStall }),
+      sweep: () => { seenBySweep = copyOf(d); return "swept"; },
+    });
+    expect(out).toMatchObject({ sweep: true, swept: "swept", note: expect.stringMatching(/unreadable.*swept on the reconciled acknowledgement/) });
+    expect(seenBySweep).toMatchObject({ complete: false, keys, tenantId: T, traces: [started, closed], ingress: [] });
+  });
+
+  it("without it, the same partial copy is written and the tenant is kept", async () => {
+    const d = heldDir();
+    let sweeps = 0;
+    const out = await closeOutDir(d, { tenantId: T, read: (k) => attemptEvidenceFor(T, k, { ...quick, client: ledgerThenStall }), sweep: () => ++sweeps });
+    expect(out).toMatchObject({ sweep: false, swept: null, note: expect.stringMatching(/unreadable.*tenant kept/) });
+    expect(sweeps).toBe(0);
+    expect(copyOf(d)).toMatchObject({ complete: false, keys, tenantId: T, traces: [started, closed], ingress: [] });
+  });
+
+  it("the partial rows merge into the copy already on disk, which never shrinks, and the merged rows decide as on any read", async () => {
+    const d = heldDir();
+    writeFileSync(path.join(d, HELD_ATTEMPT_EVIDENCE_FILE), JSON.stringify(archiveOf({ complete: false, traces: [started] })));
+    let sweeps = 0;
+    const out = await closeOutDir(d, { tenantId: T, read: (k) => attemptEvidenceFor(T, k, { ...quick, client: ledgerThenStall }), sweep: () => ++sweeps });
+    expect(copyOf(d)).toMatchObject({ complete: true, traces: [started, closed], ingress });
+    expect(out).toMatchObject({ sweep: true, note: null });
+    expect(sweeps).toBe(1);
+  });
+
+  it("control: a read that fails before any query returns rows copies nothing and keeps the tenant", async () => {
+    const d = heldDir();
+    const refused = client(async () => ({ rows: [] }), async () => { throw new Error("connection refused"); });
+    const out = await closeOutDir(d, { tenantId: T, read: (k) => attemptEvidenceFor(T, k, { ...quick, client: refused }), sweep: () => "swept" });
+    expect(out).toMatchObject({ sweep: false, swept: null, note: expect.stringMatching(/unreadable \(connection refused\)/) });
+    expect(existsSync(path.join(d, HELD_ATTEMPT_EVIDENCE_FILE))).toBe(false);
   });
 });

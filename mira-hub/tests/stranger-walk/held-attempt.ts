@@ -192,6 +192,16 @@ export async function withinDeadline<T>(work: Promise<T>, ms: number, what: stri
  * rejects (closeout then keeps the tenant as unreadable). The client is closed on every exit; a
  * close that does not finish within `closeMs` destroys the socket instead (#6239 r2 F8).
  */
+/** A held-attempt read that failed, with the rows its earlier queries returned (#6239 r3 F10). */
+export class HeldReadError extends Error {
+  readonly partial: AttemptEvidence;
+  constructor(message: string, partial: AttemptEvidence) {
+    super(message);
+    this.name = "HeldReadError";
+    this.partial = partial;
+  }
+}
+
 export async function attemptEvidenceFor(
   tenantId: string,
   keys: HeldAttemptKeys,
@@ -205,6 +215,8 @@ export async function attemptEvidenceFor(
   const deadline = Date.now() + waitMs;
   let client: DbClient | undefined;
   let stopped = false;
+  // Every row a query has returned so far; a later failure hands these back, never drops them.
+  let seen: AttemptEvidence = { traces: [], ingress: [] };
   const work = (async (): Promise<AttemptEvidence> => {
     let c: Queryable | undefined = opts.db;
     if (!c) {
@@ -225,6 +237,7 @@ export async function attemptEvidenceFor(
         [tenantId, keys.attemptId, keys.clientRequestId],
       )) as { rows: Row[] };
       const traces = t.rows;
+      seen = mergeEvidence(seen, { traces, ingress: [] });
       const ids = attemptIds(traces);
       let ingress: Row[] = [];
       if (ids.length && (last || attemptClosed({ traces, ingress }, keys.attemptId))) {
@@ -234,6 +247,7 @@ export async function attemptEvidenceFor(
           [tenantId, ids],
         )) as { rows: Row[] };
         ingress = i.rows;
+        seen = mergeEvidence(seen, { traces: [], ingress });
       }
       if (last || evidenceComplete({ traces, ingress }, keys.attemptId)) return { traces, ingress };
       await new Promise((ok) => setTimeout(ok, Math.min(opts.pollMs ?? 1_000, Math.max(0, deadline - Date.now()))));
@@ -241,6 +255,8 @@ export async function attemptEvidenceFor(
   })();
   try {
     return await withinDeadline(work, hardMs, "the held-attempt read");
+  } catch (e) {
+    throw new HeldReadError((e as Error).message, seen);
   } finally {
     stopped = true;
     work.catch(() => undefined);
@@ -285,16 +301,24 @@ export async function closeoutHeldAttempt(opts: {
   const named = keys.attemptId !== null;
   if (named && prior && evidenceComplete(prior, keys.attemptId)) return { sweep: true, archive: null, note: null };
   let read: AttemptEvidence;
+  let unreadable: string | null = null;
   try {
     read = await opts.read(keys);
   } catch (e) {
-    return { sweep: ack, archive: null, note: kept(`held paid turn ${held.id}: attempt records unreadable (${(e as Error).message})`) };
+    unreadable = `attempt records unreadable (${(e as Error).message})`;
+    const partial = e instanceof HeldReadError ? e.partial : null;
+    if (!partial || (!partial.traces.length && !partial.ingress.length)) {
+      return { sweep: ack, archive: null, note: kept(`held paid turn ${held.id}: ${unreadable}`) };
+    }
+    // The rows its earlier queries returned are merged and published like any read, before any
+    // sweep, and decide the same way (#6239 r3 F10).
+    read = partial;
   }
   const merged = mergeEvidence(prior, read);
   const complete = evidenceComplete(merged, keys.attemptId);
   const archive: HeldAttemptArchive = { keys, tenantId: opts.tenantId, readAt: (opts.now ?? (() => new Date()))().toISOString(), complete, ...merged };
   if (complete && named) return { sweep: true, archive, note: null };
-  const why = named ? "accounting rows not complete yet" : "no attempt id names the held turn, so only what its request id finds is copied";
+  const why = unreadable ?? (named ? "accounting rows not complete yet" : "no attempt id names the held turn, so only what its request id finds is copied");
   return { sweep: ack, archive, note: kept(`held paid turn ${held.id}: ${why} (${merged.traces.length} ledger and ${merged.ingress.length} ingress rows copied)`) };
 }
 
