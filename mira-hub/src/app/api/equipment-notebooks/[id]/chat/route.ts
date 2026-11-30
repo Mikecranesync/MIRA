@@ -295,6 +295,7 @@ import type {
   MachineEvidenceEntry,
   NotebookContentFrame,
   NotebookBasisEvidenceFrame,
+  NotebookEvidenceFrame,
   NotebookEvidenceMarkerFrame,
   NotebookFollowupsFrame,
   NotebookManualSearchStatusFrame,
@@ -1194,8 +1195,12 @@ function replayNotebookTurnResponse(turn: StoredNotebookTurn): Response {
             ...(safetyNotice ? { hazardEntries: [safetyNotice] } : {}),
             ...(manualSafetyStatement ? { manualSafetyStatement } : {}),
           });
-        } else if (visualEvidence) {
-          emit(visualEvidenceMarker(visualEvidence));
+        } else {
+          if (visualEvidence) emit(visualEvidenceMarker(visualEvidence));
+          // #6169 R1 F1 (SAFETY): a basis-less saved turn (a rejected reply) replays its
+          // energized-electrical directive as delivered live. On this branch a saved
+          // safety_notice is never a stop (stops replay above).
+          if (safetyNotice) emit({ kind: "evidence", hazardEntries: [safetyNotice] });
         }
       }
 
@@ -6874,6 +6879,11 @@ async function handleChatTurn(
         if (visualEntry) controller.enqueue(enc.encode(sse(visualEvidenceMarker(visualEntry))));
       } else if (outputRejected?.kind !== "output_hygiene") {
         controller.enqueue(enc.encode(sse(evidenceFrame)));
+      } else if (hazardEntries.length > 0) {
+        // #6169 R1 F1 (SAFETY): a rejected reply claims no basis, but the energized-electrical
+        // directive the question earned still reaches the technician live — on the same field
+        // the saved row and its replay carry, never as a terminal stop.
+        controller.enqueue(enc.encode(sse({ kind: "evidence", hazardEntries } satisfies NotebookEvidenceFrame)));
       }
 
       const statusFrame: NotebookStatusFrame =
