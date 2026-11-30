@@ -47,6 +47,8 @@ import { startTurnRecorder, type TurnRecorder } from "@/capabilities/observabili
 import type { SafetyOutcome, TurnEvidencePacket } from "@/capabilities/observability/turn-evidence-packet";
 import { citesOnlyUnconfirmedPhotoReadings } from "@/capabilities/photo-source";
 import { notebookQuestionTopK } from "@/capabilities/reranker";
+import { admitCv101Turn, bookCv101ProviderAttempt, CV101_GENERATION_HEADER, CV101_PROOF_HEADER, withCv101SpendScope } from "@/capabilities/cv101-frozen-spend";
+import { cv101RuntimeSpendProfile, deploymentGeneration, NOTEBOOK_ANSWER_MAX_OUTPUT_TOKENS } from "@/lib/inference/runtime-identity";
 import type { GenerationAttempt } from "@/capabilities/observability/turn-evidence-packet";
 import { ungroundedUnitClaim } from "@/capabilities/observability/anomalies";
 import { finishedAfterChunk } from "@/capabilities/stream-stop";
@@ -55,9 +57,10 @@ import {
   boundInputTokens,
   logBudgetExhausted,
   openAiRunBudget,
+  providerFailureMayHaveBilled,
   type BudgetReservation,
 } from "@/capabilities/openai-run-budget";
-import { MODEL_VISIBLE_CHARS, citationSupportGaps, withSupportingQuotes } from "@/capabilities/supporting-quote";
+import { MODEL_VISIBLE_CHARS, citationSupportGaps, pagesByCitation, withSupportingQuotes } from "@/capabilities/supporting-quote";
 import { citedPagesFor, manualSafetyStatementForCitations } from "@/capabilities/manual-safety-statement";
 import { retrieveSafetyChapterChunks, SAFETY_CHAPTER_DIRECTIVE } from "@/capabilities/manual-safety-chapter";
 import { shadowVerifyCitedTurnResult } from "@/capabilities/claim-verifier-shadow";
@@ -292,6 +295,7 @@ import type {
   MachineEvidenceEntry,
   NotebookContentFrame,
   NotebookBasisEvidenceFrame,
+  NotebookEvidenceFrame,
   NotebookEvidenceMarkerFrame,
   NotebookFollowupsFrame,
   NotebookManualSearchStatusFrame,
@@ -1191,8 +1195,12 @@ function replayNotebookTurnResponse(turn: StoredNotebookTurn): Response {
             ...(safetyNotice ? { hazardEntries: [safetyNotice] } : {}),
             ...(manualSafetyStatement ? { manualSafetyStatement } : {}),
           });
-        } else if (visualEvidence) {
-          emit(visualEvidenceMarker(visualEvidence));
+        } else {
+          if (visualEvidence) emit(visualEvidenceMarker(visualEvidence));
+          // #6169 R1 F1 (SAFETY): a basis-less saved turn (a rejected reply) replays its
+          // energized-electrical directive as delivered live. On this branch a saved
+          // safety_notice is never a stop (stops replay above).
+          if (safetyNotice) emit({ kind: "evidence", hazardEntries: [safetyNotice] });
         }
       }
 
@@ -1360,6 +1368,8 @@ async function handleChatTurn(
   // untouched; with zero chunks it still abstains without calling a provider.
   const general = body.mode === "general";
   const message = (body.message ?? "").trim();
+  const spendRefusal = admitCv101Turn(ctx.email, deploymentGeneration(), message, cv101RuntimeSpendProfile() !== null);
+  if (spendRefusal) return NextResponse.json({ error: spendRefusal }, { status: 409 });
   if (!message) return NextResponse.json({ error: "message_required" }, { status: 400 });
   if (message.length > 4000) {
     return NextResponse.json({ error: "message_too_long" }, { status: 400 });
@@ -2783,17 +2793,24 @@ async function handleChatTurn(
       noteAnswer = `That machine does not match this notebook’s confirmed machine. ${selectJob}`;
     } else {
       try {
-        const jobIds = livingSheetJobId ? [livingSheetJobId] :
+        const exactJobId = noteQuestion.target?.kind === "jobId" ? noteQuestion.target.name : null;
+        const selectedId = exactJobId ?? livingSheetJobId;
+        const readNotes = (jobId: string) =>
+          readJobNotes(ctx.tenantId, notebookId, jobId, boundAsset.entityId, ctx.userId, noteQuestion.mine);
+        const selected = selectedId ? await readNotes(selectedId) : null;
+        // Older clients can still send a dismissed job. Fall back to unfinished
+        // jobs for that stale rider. An exact ID is checked against the requested status below.
+        const staleFinished = !exactJobId && noteQuestion.unfinishedOnly && selected?.status === "ok" && selected.finished;
+        const keepSelection = selectedId !== null && !staleFinished;
+        const jobIds = keepSelection ? [selectedId] :
           await listOpenJobIdsForMachine(ctx.tenantId, notebookId, boundAsset.entityId);
         const jobId = jobIds.length === 1 ? jobIds[0] : undefined;
         if (!jobId) {
           noteAnswer = jobIds.length === 0
             ? `There is no unfinished job for this machine. ${selectJob}`
             : `This machine has more than one unfinished job. ${selectJob}`;
-        } else if (noteQuestion.target?.kind === "jobId" && jobId.toLowerCase() !== noteQuestion.target.name) {
-          noteAnswer = noMatchingJob;
         } else {
-          const job = await readJobNotes(ctx.tenantId, notebookId, jobId, boundAsset.entityId, ctx.userId, noteQuestion.mine);
+          const job = keepSelection && selected ? selected : await readNotes(jobId);
           if (job.status !== "ok" || (noteQuestion.unfinishedOnly && job.finished) ||
               !jobNoteTargetMatches(noteQuestion.target, boundAsset, { id: jobId, title: job.title })) {
             noteAnswer = noMatchingJob;
@@ -5126,7 +5143,8 @@ async function handleChatTurn(
       const inputBound = boundInputTokens(messages);
       // The completion cap the request ACTUALLY sends (the legacy body ignores
       // outputCap), so the hold is sized by what the provider may bill.
-      const requestCap = seam ? Math.min(coverageDirective ? 1400 : 800, outputCap) : coverageDirective ? 1400 : 800;
+      const answerCap = coverageDirective ? NOTEBOOK_ANSWER_MAX_OUTPUT_TOKENS : 800;
+      const requestCap = seam ? Math.min(answerCap, outputCap) : answerCap;
       // The semantic judge runs on every served answer while the gate is on, and
       // it calls OpenAI first. Its room is sized now, before the answer exists.
       const judgeWillRun = gate && semanticCheckEnabled();
@@ -5187,6 +5205,16 @@ async function handleChatTurn(
           }
           reservation = verdict.reservation;
         }
+        if (!bookCv101ProviderAttempt(provider, inputBound, requestCap)) {
+          reservation?.release();
+          if (provider.name === "OpenAI") {
+            judgeHold?.reservation.release();
+            judgeHold = null;
+          }
+          if (seam) attempted.push(provider.name);
+          providerFailures.push({ provider: provider.name, httpStatus: null, reason: "budget_exhausted" });
+          continue;
+        }
         genSpan = startStage(`chat ${provider.model}`);
         reportProgress(req, "generating_answer"); // once per turn, even across cascade attempts
         genOutcome = "exception";
@@ -5195,6 +5223,7 @@ async function handleChatTurn(
         try {
           const res = await fetch(provider.url, {
             method: "POST",
+            redirect: "error", // A redirect must not replay a metered POST.
             headers: {
               "Content-Type": "application/json",
               Authorization: `Bearer ${provider.key}`,
@@ -5236,10 +5265,9 @@ async function handleChatTurn(
             providerFailures.push({ provider: provider.name, httpStatus: res.status, reason: "http_error" });
             health.markFailed(provider.name, res.status);
             genOutcome = "http_error";
-            // A rejection ran nothing billable: drop the hold. A 200 with no
-            // body was still served: book the worst case.
-            if (!res.ok) reservation?.release();
-            else reservation?.settle(inputBound, requestCap);
+            // Known rejections free the hold. Gateway failures and missing
+            // response bodies settle at the worst case in finally.
+            if (!res.ok && !providerFailureMayHaveBilled(res.status)) reservation?.release();
             continue;
           }
           const reader = res.body.getReader();
@@ -5634,6 +5662,11 @@ async function handleChatTurn(
           // Only what the model was actually SHOWN: the prompt's passages (one copy of a duplicate), their
           // 1200-character prefix, neutralised as in the prompt. Text cut from the prompt cannot legitimise the answer.
           sources: modelVisibleChunks(chunks).flatMap((c) => [neutralizeReferenceText(c.content.slice(0, MODEL_VISIBLE_CHARS)), c.title ?? "", c.sourceUrl ?? ""]),
+          // #6223: only a page cited on THIS turn vouches for a correction label, numbered as `citations`
+          // (pagesByCitation, cut and neutralised like `sources`); a general answer's [n] point at nothing.
+          citedPages: docGrounded
+            ? pagesByCitation(chunks).map((page) => page.map((t) => neutralizeReferenceText(t.slice(0, MODEL_VISIBLE_CHARS))))
+            : [],
         });
       let hygieneFailure: string | null = null;
       if (gate && served) {
@@ -6846,6 +6879,11 @@ async function handleChatTurn(
         if (visualEntry) controller.enqueue(enc.encode(sse(visualEvidenceMarker(visualEntry))));
       } else if (outputRejected?.kind !== "output_hygiene") {
         controller.enqueue(enc.encode(sse(evidenceFrame)));
+      } else if (hazardEntries.length > 0) {
+        // #6169 R1 F1 (SAFETY): a rejected reply claims no basis, but the energized-electrical
+        // directive the question earned still reaches the technician live — on the same field
+        // the saved row and its replay carry, never as a terminal stop.
+        controller.enqueue(enc.encode(sse({ kind: "evidence", hazardEntries } satisfies NotebookEvidenceFrame)));
       }
 
       const statusFrame: NotebookStatusFrame =
@@ -7041,6 +7079,14 @@ async function handleChatTurn(
 const INGRESS_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function POST(req: NextRequest, routeCtx: { params: Promise<{ id: string }> }) {
+  return withCv101SpendScope(
+    req.headers.get(CV101_GENERATION_HEADER),
+    () => postNotebookChat(req, routeCtx),
+    req.headers.get(CV101_PROOF_HEADER),
+  );
+}
+
+async function postNotebookChat(req: NextRequest, routeCtx: { params: Promise<{ id: string }> }) {
   const attemptId = crypto.randomUUID();
   let notebookId: string | null = null;
   try {

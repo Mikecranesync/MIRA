@@ -28,11 +28,20 @@ export async function cardsOf(turn: Locator): Promise<Observation["cards"]> {
   })));
 }
 
-/** The opened source viewer's resolved target: `/api/namespace/files/<fileId>…#page=<n>`. */
-export async function viewerTargetOf(frame: Locator): Promise<{ fileId: string | null; page: string | null }> {
-  const src = (await frame.getAttribute("src")) ?? "";
-  return {
-    fileId: /\/files\/([0-9a-f-]{36})/.exec(src)?.[1] ?? null,
-    page: /#page=(\d+)/.exec(src)?.[1] ?? null,
-  };
+/** The parked file and page requested by the cited-page viewer or an older raw-file frame. */
+export async function viewerTargetOf(frame: Pick<Locator, "getAttribute">): Promise<{ fileId: string | null; page: string | null }> {
+  const src = await frame.getAttribute("src");
+  const empty = { fileId: null, page: null };
+  if (!src || !URL.canParse(src, "https://app-staging.factorylm.com")) return empty;
+  const url = new URL(src, "https://app-staging.factorylm.com");
+  const viewer = /^(?:\/hub)?\/v3\/source\/?$/.test(url.pathname);
+  const params = viewer ? url.searchParams : new URLSearchParams(url.hash.slice(1));
+  const files = url.searchParams.getAll("file");
+  if (viewer && (files.length !== 1 || params.has("oem"))) return empty;
+  const legacyFile = /^(?:\/hub)?\/api\/namespace\/files\/([^/]+)\/?$/.exec(url.pathname)?.[1];
+  const fileId = viewer ? files[0] : legacyFile;
+  if (!fileId || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(fileId)) return empty;
+  const raw = params.get("page");
+  const page = raw && /^\d+$/.test(raw) ? Number(raw) : NaN;
+  return { fileId, page: Number.isSafeInteger(page) && page > 0 ? String(page) : null };
 }

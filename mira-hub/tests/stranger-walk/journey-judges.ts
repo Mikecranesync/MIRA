@@ -1,7 +1,8 @@
+import type { SheetView } from "@/capabilities/living-sheet/reduce";
 import { jobNoteLiteral } from "@/capabilities/living-sheet/job-note-readback";
-import { readNotebookStream } from "@/components/equipment/notebook-chat-utils";
 
 import { oneRow, type LedgerRow } from "./staging";
+import { readCapturedHubStream } from "./stream-decode";
 
 /**
  * Step judges for the CV-101 / Level-3 journey (cv101-journey.spec.ts) that read what the server
@@ -24,17 +25,8 @@ export type ServedTurn = { content: string; citations: ServedCitation[]; status:
  * space), same frame kinds (#5937 r1 F4). An unreadable body reads as empty.
  */
 export async function servedTurnOf(sse: string): Promise<ServedTurn> {
-  // Replayed exactly as received: a final frame with no terminating blank line is dropped, as the UI
-  // drops it (#5937 r2 F3).
-  const bytes = new TextEncoder().encode(sse);
-  const reader = new ReadableStream<Uint8Array>({
-    start(c) {
-      c.enqueue(bytes);
-      c.close();
-    },
-  }).getReader();
   try {
-    const r = await readNotebookStream(reader, () => {});
+    const r = await readCapturedHubStream(sse);
     return {
       content: r.content,
       citations: r.citations.map((c) => ({
@@ -60,6 +52,67 @@ export type RenderedPart = { text: string; opacities: readonly number[] };
  */
 export const readableTexts = (parts: readonly RenderedPart[]): string[] =>
   parts.filter((p) => p.opacities.every((o) => o > 0)).map((p) => p.text);
+
+export type SavedJobEvidence = { noteId: string; noteBy: string; photoId: string; photoFileId: string };
+
+/** Bind the visible test records to the particular saved job and machine. */
+export function captureSavedJobEvidence(
+  view: (Pick<SheetView, "jobId" | "machine"> & {
+    notes: Readonly<SheetView["notes"]>;
+    photos: Readonly<SheetView["photos"]>;
+  }) | null | undefined,
+  scope: { jobId: string; assetId: string; noteText: string },
+): SavedJobEvidence | null {
+  if (view?.jobId !== scope.jobId || view.machine?.entityId !== scope.assetId ||
+      !Array.isArray(view.notes) || !Array.isArray(view.photos) || view.photos.length !== 1) return null;
+  const notes = view.notes.filter((note) => note?.text === scope.noteText);
+  const note = notes[0];
+  const photo = view.photos[0];
+  if (notes.length !== 1 || typeof note?.id !== "string" || !note.id.trim() ||
+      typeof note.by !== "string" || !note.by.trim() ||
+      typeof photo?.id !== "string" || !photo.id.trim() ||
+      typeof photo.fileId !== "string" || !photo.fileId.trim()) return null;
+  return { noteId: note.id, noteBy: note.by, photoId: photo.id, photoFileId: photo.fileId };
+}
+
+export function judgeStoppedAnswer(result: {
+  stopPressed: boolean;
+  answerCount: number;
+  lifecycle: string | null;
+  visibleNotices: readonly string[];
+  savedStopId: string | null;
+}): boolean {
+  return Boolean(result.savedStopId) && result.stopPressed && result.answerCount === 1 && result.lifecycle === "stopped" &&
+    result.visibleNotices.some((notice) => notice.trim() === "Stopped before the answer completed.");
+}
+
+export type StoredStopTurn = {
+  id: string;
+  clientRequestId: string | null;
+  threadId: string | null;
+  question: string;
+  answerStatus: string;
+  evidence: readonly unknown[];
+};
+
+/** Use the server attempt header when available. The progress wrapper carries the header inside
+ * the stream, so a fresh thread with one allowed POST can also prove Stop by its saved request ID. */
+export function savedStoppedTurn(
+  turns: readonly StoredStopTurn[],
+  request: { clientRequestId: string; threadId: string; question: string; attemptId: string | null },
+): { id: string; attemptId: string } | null {
+  const matches = turns.filter((row) => row.clientRequestId === request.clientRequestId);
+  if (matches.length !== 1) return null;
+  const row = matches[0];
+  if (!row.id || row.threadId !== request.threadId || row.question !== request.question ||
+      row.answerStatus !== "error" || !Array.isArray(row.evidence)) return null;
+  const markers = row.evidence.filter((entry) => entry && typeof entry === "object" &&
+    "kind" in entry && entry.kind === "stopped_attempt");
+  const marker = markers[0];
+  if (markers.length !== 1 || !marker || !("attemptId" in marker) || typeof marker.attemptId !== "string" || !marker.attemptId ||
+      (request.attemptId !== null && marker.attemptId !== request.attemptId)) return null;
+  return { id: row.id, attemptId: marker.attemptId };
+}
 
 /** One rendered conversation turn as the browser shows it (`.fl-turn--aui`): its first text part. */
 export type RenderedTurn = { id: string; role: string; text: string };
@@ -122,18 +175,20 @@ const collapse = (t: string) => t.replace(/\s+/g, " ").trim();
  */
 export const visible = (t: string) => collapse(t.replace(/\*\*/g, ""));
 
-/** S12 requires the same complete, attributed quote in the live response and saved row. */
+/** S12 requires the complete attributed quote live, saved, and after reloading the saved row. */
 export function judgeSavedJobNote(
   answer: {
-    savedNoteBlocks: readonly string[]; content: string; servedStatus: string; sawStatus: boolean;
+    savedNoteBlocks: readonly string[]; reloadedNoteBlocks: readonly string[];
+    content: string; servedStatus: string; sawStatus: boolean;
     saved: boolean; jobNoteReadback: boolean;
   }, expectedNote: string,
 ): boolean {
   if (!answer.saved || !answer.jobNoteReadback || !answer.sawStatus || answer.servedStatus !== "answered") return false;
   const liveQuote = "> Note by you: " + jobNoteLiteral(expectedNote);
-  const visibleQuote = collapse("Note by you: " + expectedNote);
+  const visibleQuote = "Note by you: " + expectedNote.replace(/\r\n?/g, "\n");
   return answer.content.split(/\r?\n\r?\n/).includes(liveQuote) &&
-    answer.savedNoteBlocks.some((block) => collapse(block) === visibleQuote);
+    answer.savedNoteBlocks.includes(visibleQuote) &&
+    answer.reloadedNoteBlocks.includes(visibleQuote);
 }
 
 /**

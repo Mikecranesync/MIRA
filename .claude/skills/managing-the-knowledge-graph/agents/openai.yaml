@@ -1,0 +1,3 @@
+# Codex: never pick this skill on its own (see SKILL.md frontmatter note).
+policy:
+  allow_implicit_invocation: false

@@ -1,6 +1,8 @@
 ---
 name: merge-pr
 description: Use when an open PR needs to go from "ready" to "merged" — rebase it onto main, push, watch CI to green, then merge and confirm the release tag. Triggers on "merge this PR", "rebase and merge", "get this to green and merge", "land this PR".
+# Manual-only: it rebases, force-pushes and merges. Start it only when a person asks; never auto-invoke.
+disable-model-invocation: true
 ---
 
 # merge-pr
@@ -19,6 +21,8 @@ that) — it is the narrow middle: take a PR that exists and land it cleanly on
 ## 0. Git-state preflight
 
 Reuse the same guard `ship-pr` uses — never rebase into an already-wedged tree.
+
+Stop and ask unless all three hold: this is a linked worktree you created (`git rev-parse --git-dir` differs from `git rev-parse --git-common-dir`), HEAD is not `main`/`develop`, and the PR head branch is yours (`gh pr view <N> --json headRefName,author`). Rebasing a shared checkout or someone else's PR branch is a stop-and-ask.
 
 ```bash
 git rev-parse --abbrev-ref HEAD
@@ -66,6 +70,8 @@ Release notes come from the merged PRs, categorised by label per
 line is unaffected.
 
 ## 3. Push
+
+Push only after the rebase is clean. Tell the user the branch and the old and new SHAs first, and confirm with them if the PR already has review comments.
 
 ```bash
 git push --force-with-lease origin HEAD

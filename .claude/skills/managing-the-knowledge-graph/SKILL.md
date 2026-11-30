@@ -1,6 +1,8 @@
 ---
 name: managing-the-knowledge-graph
 description: Use when adding or changing knowledge-graph relationships, edge types, proposal generation, or the /graph review UI in the MIRA Hub (mira-hub) — including inferring component↔manual/work-order/fault/PLC-tag links, or touching kg_entities / kg_relationships / relationship_proposals / the inference worker.
+# Manual-only: runs a worker that writes relationship_proposals for a tenant. Never auto-invoke.
+disable-model-invocation: true
 ---
 
 # Managing the MIRA Knowledge Graph
@@ -24,7 +26,7 @@ Dashed edge = proposed by MIRA. Solid edge = verified by a human. All code is in
 | "Inserting directly keeps the audit trail cleaner" | The proposal → decide path **is** the audit trail. |
 | "Just this once / it's obvious" | Violating the letter is violating the spirit. Propose it. |
 
-**Red flags — STOP and rewrite as a proposal if you catch yourself writing:** `INSERT INTO kg_relationships` inside a generator/worker; `approval_state='verified'` anywhere except the decide route; "auto-promote", "skip review", "confidence > X → verify".
+**Red flags — STOP and rewrite as a proposal if you catch yourself writing:** `INSERT INTO kg_relationships` inside a generator/worker; `approval_state='verified'` anywhere except the decide route; "auto-promote", "skip review", "confidence > X → verify"; setting `MIRA_KG_INGEST_AUTOVERIFY` (a legacy bulk auto-verify path in `mira-crawler/ingest/kg_writer.py`; never set it in a session).
 
 ## Adding a new relationship (the pattern)
 
@@ -45,7 +47,7 @@ Dashed edge = proposed by MIRA. Solid edge = verified by a human. All code is in
 - `kg_entities` UNIQUE key is **(tenant_id, entity_type, `name`)** — not `entity_id`. Seeding/renaming by name collides with real nodes; SELECT-then-INSERT, never blind upsert on entity_id.
 - Every query is **tenant-scoped** (`tenant_id = $1`, RLS). Take tenant from the session (`sessionOr401`), never a client param.
 - Migrations: never auto-apply to prod. Use the **Apply NeonDB Migrations** GitHub workflow, **staging first** (`mode=dry-run` → `apply`), `--ref` the branch that has the file.
-- Run the worker: `npx tsx scripts/kg-infer-proposals.ts --tenant-id <uuid>` (use bun if present; if `tsx` rejects top-level `await` under this CommonJS package, run an ESM `.mts` copy).
+- Run the worker: `npx tsx scripts/kg-infer-proposals.ts --tenant-id <uuid>` (use bun if present; if `tsx` rejects top-level `await` under this CommonJS package, run an ESM `.mts` copy). It writes proposals for that tenant using `NEON_DATABASE_URL`, so run it only against dev or staging (`doppler run -p factorylm -c stg`) with a seeded test tenant. Never a customer tenant UUID or prd, and do not paste tenant rows into the session or the repo.
 
 ## Relationship priorities (build order)
 
