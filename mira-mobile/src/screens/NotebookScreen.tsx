@@ -395,15 +395,18 @@ export function NotebookScreen({
     if (replay) {
       setLiveTurns((current) => {
         const last = current.at(-1);
-        return last?.q === question && isTruncatedTurn(last.a) && last.a.safetyTrigger === undefined
+        return last?.requestId === replay.clientRequestId && isTruncatedTurn(last.a) && last.a.safetyTrigger === undefined
           ? current.slice(0, -1)
           : current;
       });
     }
     const ctl = new AbortController();
     abortRef.current = ctl;
-    // The request whose answer the live turn will show (#4639).
-    let requestId = body.clientRequestId;
+    // The request whose answer the live turn will show (#4639). #6169 R3 F6: its FULL
+    // payload, because the general fallback below replaces the grounded request, and a
+    // Retry of an interrupted turn must resend the request that was interrupted.
+    let active: PendingSend = body;
+    let requestId = active.clientRequestId;
     setQ("");
     setFailedSend(null);
     setBusy(true);
@@ -439,6 +442,7 @@ export function NotebookScreen({
         !ctl.signal.aborted
       ) {
         const general: PendingSend = { ...body, scope: [], mode: "general", clientRequestId: crypto.randomUUID() };
+        active = general;
         requestId = general.clientRequestId;
         a = await ask(general);
       }
@@ -446,7 +450,7 @@ export function NotebookScreen({
         const interrupted: ChatTurn = interruptedTurn(a);
         setLiveTurns((t) => [...t, { q: question, a: interrupted, requestId }]);
         if (a.safetyTrigger === undefined) {
-          setFailedSend(body);
+          setFailedSend(active);
           setChatError("The answer was interrupted — retry the same request.");
         }
       } else {
@@ -483,11 +487,11 @@ export function NotebookScreen({
         // sent. Keep the warning on an interrupted turn and offer the same-request retry, exactly
         // as a stream that ended without its status does.
         setLiveTurns((t) => [...t, { q: question, a: interruptedTurn(partial), requestId }]);
-        setFailedSend(body);
+        setFailedSend(active);
         setChatError("The answer was interrupted — retry the same request.");
       } else {
         setQ(question);
-        setFailedSend(body);
+        setFailedSend(active);
         setChatError(apiErrorCopy(e, "Your question wasn't sent — try again."));
       }
     } finally {
