@@ -29,7 +29,7 @@ import type { SheetView } from "@/capabilities/living-sheet/reduce";
 import { NOTEBOOK_ATTEMPT_HEADER } from "@/lib/notebook-chat-types";
 import { cv101ProofKey, signCv101GrantProof, CV101_FROZEN_SPEND, CV101_TOGETHER_RATE, CV101_ZERO_COST_QUESTIONS } from "../../src/capabilities/cv101-frozen-spend";
 import { decodeChatBody } from "./stream-decode";
-import { admitPaidTurn, chatDispatchGuard, cv101SpendProofProblem, cv101StressTurnUsd, fundedNotebookChatUrl, heldTurnOf, reconcilePaidTurn, recoverSetupTenant, requireCv101FrozenSpend, requireDeployedPricing, settlementOf, withReadOnlyChatReload } from "./journey-guard";
+import { admitPaidTurn, chatDispatchGuard, cv101SpendProofProblem, cv101StressTurnUsd, fundedNotebookChatUrl, heldTurnOf, reconciledVerified, reconcilePaidTurn, recoverSetupTenant, requireCv101FrozenSpend, requireDeployedPricing, settlementOf, withReadOnlyChatReload } from "./journey-guard";
 import { attemptEvidenceFor, HELD_ATTEMPT_EVIDENCE_FILE, HELD_ATTEMPT_KEYS_FILE, outDirHeldCloseout, parseHeldKeys, readOutDirJson, responseKeys, retireHeldMarker, staleHeldFiles, writeHeldMarker } from "./held-attempt";
 import { captureSavedJobEvidence, judgeCautionPointer, judgeSavedJobNote, judgeStoppedAnswer, persistedRowIdOf, readableTexts, savedRowFor, savedStoppedTurn, servedTurnOf, type RenderedPart, type RenderedTurn, type SavedJobEvidence, type ServedCitation, type StoredStopTurn } from "./journey-judges";
 import { exitOk, receiptOf, verdictAfterStepError, type Step } from "./journey-receipt";
@@ -273,8 +273,9 @@ async function ask(page: Page, stepId: PaidStepId, q: string, meter: BudgetMeter
   // until its usage is verified (Codex r4 F15).
   if (PAID) reconcilePaidTurn(meter, stepId, sse, lv ?? undefined);
   if (lv) writeFileSync(path.join(OUT, `ledger-${lv.traceId ?? "none"}.json`), JSON.stringify({ verdict: lv.verdict, rows: lv.rows }, null, 1));
-  // Reconciled and its ledger row kept: the marker has done its job (#6239).
-  if (heldTurnOf(meter)?.id !== stepId) retireHeldMarker(OUT, stepId);
+  // Reconciled with verified accounting and its ledger row kept: the marker has done its job. A
+  // lost response also releases the hold, but halts the meter, so its marker stays (#6239).
+  if (lv && reconciledVerified(meter, stepId)) retireHeldMarker(OUT, stepId);
   if (!res) {
     const failed = trace.filter((r) => r.status === -1 && /\/chat\/?$/.test(r.path)).slice(-1)[0];
     const alert = await page.getByText(/Couldn.t reach MIRA|Send error|Something went wrong/i).first().innerText().catch(() => "");

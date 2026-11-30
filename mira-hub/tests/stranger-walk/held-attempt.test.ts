@@ -33,7 +33,8 @@ import {
   writeHeldMarker,
   type HeldAttemptKeys,
 } from "./held-attempt";
-import { admitPaidTurn, heldTurnOf, settlementOf } from "./journey-guard";
+import fx from "./fixtures-accounting.json";
+import { admitPaidTurn, heldTurnOf, reconciledVerified, reconcilePaidTurn, settlementOf } from "./journey-guard";
 import { BudgetMeter } from "./staging";
 
 const T = "11111111-2222-3333-4444-555555555555";
@@ -319,6 +320,34 @@ describe("#6239: the copy on disk decides the sweep", () => {
   });
 });
 
+describe("#6239: a paid ask retires its marker only on verified accounting", () => {
+  const admitted = () => {
+    const meter = new BudgetMeter(1, 0.1);
+    admitPaidTurn(meter, runtime, runtime, "S5-ask");
+    return meter;
+  };
+  const served = { traceId: "S5-trace", rows: [], verdict: { ok: true, kind: "served", answerUsd: 0.01, jevInputTokens: 0 } as const };
+
+  it("a lost response releases the hold but halts the meter, so it is not verified and the marker stays", () => {
+    const meter = admitted();
+    reconcilePaidTurn(meter, "S5-ask", null, undefined);
+    expect(heldTurnOf(meter)).toBeNull();
+    expect(meter.unbounded).toBe("S5-ask");
+    expect(reconciledVerified(meter, "S5-ask")).toBe(false);
+  });
+
+  it("a turn admitted and not yet reconciled is not verified", () => {
+    expect(reconciledVerified(admitted(), "S5-ask")).toBe(false);
+  });
+
+  it("control: a served turn with its verified ledger receipt is verified", () => {
+    const meter = admitted();
+    reconcilePaidTurn(meter, "S5-ask", fx.served.sse, served);
+    expect(meter.unbounded).toBeNull();
+    expect(reconciledVerified(meter, "S5-ask")).toBe(true);
+  });
+});
+
 describe("#6239: the held marker on disk", () => {
   const dir = () => mkdtempSync(path.join(tmpdir(), "held-marker-"));
   const fakeResponse = (sent: unknown, headers: Record<string, string>) => ({
@@ -441,7 +470,7 @@ describe("#6239: the journey and the teardown script sweep only after the held-a
     expect(arm).toBeGreaterThan(marker);
   });
 
-  it("an ordinary paid ask records its keys on the response and retires the marker only after reconciling and keeping its ledger row", () => {
+  it("an ordinary paid ask records its keys on the response and retires the marker only after verified reconciling and keeping its ledger row", () => {
     const code = strip("cv101-journey.spec.ts");
     const fn = after(code, "async function ask(");
     const admit = after(code, "await admitPaid(meter, stepId, page, q);", fn);
@@ -449,7 +478,7 @@ describe("#6239: the journey and the teardown script sweep only after the held-a
     const keysWrite = after(code, "writeHeldMarker(OUT, await responseKeys(stepId, res));", fn);
     const reconcile = after(code, "reconcilePaidTurn(meter, stepId, sse, lv ?? undefined);", fn);
     const ledger = after(code, "if (lv) writeFileSync(path.join(OUT, `ledger-", fn);
-    const retire = after(code, "if (heldTurnOf(meter)?.id !== stepId) retireHeldMarker(OUT, stepId);", fn);
+    const retire = after(code, "if (lv && reconciledVerified(meter, stepId)) retireHeldMarker(OUT, stepId);", fn);
     const noResponse = after(code, "if (!res) {", fn);
     expect(admit).toBeGreaterThan(fn);
     expect(send).toBeGreaterThan(admit);

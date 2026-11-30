@@ -120,6 +120,15 @@ export function heldTurnOf(meter: BudgetMeter): { id: string; usd: number } | nu
   return open ? { ...open } : null;
 }
 
+/**
+ * Whether the admitted turn `id` reconciled with verified accounting: its hold is released and the
+ * meter did not halt. A lost or unreadable response also releases the hold (the meter halts
+ * instead), so a released hold alone does not prove the turn's rows were kept (#6239 r1).
+ */
+export function reconciledVerified(meter: BudgetMeter, id: string): boolean {
+  return openTurn.get(meter)?.id !== id && meter.unbounded === null;
+}
+
 /** Verify the admitted turn, and release its hold only for a complete, unique no-call receipt. */
 export function reconcilePaidTurn(meter: BudgetMeter, id: string, sse: string | null, ledger: LedgerReceipt | undefined): void {
   const hold = openTurn.get(meter);

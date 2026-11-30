@@ -155,8 +155,8 @@ Two further conditions (#5943, #5944):
 - S17 is stopped after a provider dispatch, so its paid turn stays held and the reservation is
   reconciled by hand from its `decision_traces` and `turn_ingress` rows, which the sweep deletes.
 - Every paid admission (zero-cost ones included) writes `held-attempt.json` before its dispatch; a
-  paid ask records the attempt keys from its response and retires the marker once reconciled and
-  its ledger row is kept. S17 records its keys before its response checks and is never retired. So
+  paid ask records the attempt keys from its response and retires the marker only once it
+  reconciled with verified accounting (the meter did not halt) and its ledger row is kept. S17 records its keys before its response checks and is never retired. So
   a marker left behind names the one admitted turn that never reconciled, even in a killed run.
 - At closeout the journey and `teardown.ts <out>` run one decision over the files on disk: read the
   rows, merge them with any earlier `held-attempt-evidence.json` (later rows win, no row is
