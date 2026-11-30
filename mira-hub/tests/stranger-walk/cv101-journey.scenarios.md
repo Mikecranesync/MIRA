@@ -153,10 +153,18 @@ Two further conditions (#5943, #5944):
 ## Revision 6 — 2026-11-30, closeout keeps the held S17 attempt (#6239, expectations unchanged)
 
 - S17 is stopped after a provider dispatch, so its paid turn stays held and the reservation is
-  reconciled by hand from its `decision_traces` and `turn_ingress` rows, which the sweep deletes. The
-  run writes `held-attempt.json` (the attempt keys) before the send and again before the response
-  checks, and at closeout copies those rows to `held-attempt-evidence.json` before any sweep.
-- The tenant is swept only once that copy holds the closed accounting row. An unreadable, unkeyed or
-  still-open attempt keeps the tenant and says so in `receipt.md`; `teardown.ts <out>` runs the same
-  check and refuses until it passes, or until a person who reconciled the turn sets
-  `CV_HELD_RECONCILED=1`. The receipt verdict is unchanged by a kept tenant.
+  reconciled by hand from its `decision_traces` and `turn_ingress` rows, which the sweep deletes.
+- Every paid admission (zero-cost ones included) writes `held-attempt.json` before its dispatch; a
+  paid ask records the attempt keys from its response and retires the marker once reconciled and
+  its ledger row is kept. S17 records its keys before its response checks and is never retired. So
+  a marker left behind names the one admitted turn that never reconciled, even in a killed run.
+- At closeout the journey and `teardown.ts <out>` run one decision over the files on disk: read the
+  rows, merge them with any earlier `held-attempt-evidence.json` (later rows win, no row is
+  dropped), write the copy, and sweep only when that copy is complete: the closed accounting row,
+  plus the `arrived` and `responded` ingress rows for every attempt it holds. The `arrived` row
+  carries no tenant, so it is read by attempt id for attempts the tenant's ledger holds.
+- A copy written for another tenant or attempt is never used and never overwritten, and a run
+  refuses to start in an out dir that already holds either file.
+- An incomplete or unreadable copy keeps the tenant and says so in `receipt.md`; a person who
+  reconciled the turn can set `CV_HELD_RECONCILED=1`, and the rows found are still copied. The
+  receipt verdict is unchanged by a kept tenant.

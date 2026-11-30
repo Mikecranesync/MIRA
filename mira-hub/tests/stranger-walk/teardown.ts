@@ -8,7 +8,7 @@
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { attemptEvidenceFor, HELD_ATTEMPT_EVIDENCE_FILE, HELD_ATTEMPT_KEYS_FILE, outDirHeldCloseout } from "./held-attempt";
+import { attemptEvidenceFor, HELD_ATTEMPT_EVIDENCE_FILE, HELD_ATTEMPT_KEYS_FILE, outDirHeldCloseout, readOutDirJson } from "./held-attempt";
 import { teardownTenant, tenantIdForEmail } from "./staging";
 
 const out = process.argv[2] ?? "";
@@ -27,14 +27,15 @@ if (!tenant) {
   console.log(email ? `no tenant exists for ${email}` : "no tenant was created");
   process.exit(0);
 }
-// A CV-101 run that held a paid turn left its keys here (#6239). Unless its closed accounting rows
-// are already archived, copy them before the sweep, and refuse while they cannot be. A person who
-// reconciled the turn by hand overrides with CV_HELD_RECONCILED=1; the rows found are still copied.
-const json = (f: string): unknown => { try { return JSON.parse(read(f) || "null"); } catch { return null; } };
+// A CV-101 run whose admitted paid turn never reconciled left its keys here (#6239). Unless a
+// complete copy for this tenant and these keys is already here, read and merge the rows, write the
+// copy, and refuse while it is incomplete. A person who reconciled the turn by hand overrides with
+// CV_HELD_RECONCILED=1; the rows found are still copied.
 const held = await outDirHeldCloseout({
+  tenantId: tenant,
   markerPresent: existsSync(path.join(out, HELD_ATTEMPT_KEYS_FILE)),
-  keys: json(HELD_ATTEMPT_KEYS_FILE),
-  archived: json(HELD_ATTEMPT_EVIDENCE_FILE),
+  keys: readOutDirJson(out, HELD_ATTEMPT_KEYS_FILE),
+  archived: readOutDirJson(out, HELD_ATTEMPT_EVIDENCE_FILE),
   reconciledByHand: process.env.CV_HELD_RECONCILED === "1",
   read: (k) => attemptEvidenceFor(tenant, k),
 });
