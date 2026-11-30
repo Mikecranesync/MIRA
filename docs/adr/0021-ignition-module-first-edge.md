@@ -89,7 +89,7 @@ These are hard nos for the customer-shipped surface — anti-patterns from §8 o
 - [`docs/specs/ignition-exchange-spec.md`](../specs/ignition-exchange-spec.md) — sibling spec for the Exchange listing (D9).
 - [`.claude/rules/fieldbus-readonly.md`](../../.claude/rules/fieldbus-readonly.md) — extended scope: customer-shipped surfaces never open a fieldbus socket.
 - [`.claude/rules/direct-connection-uns-certified.md`](../../.claude/rules/direct-connection-uns-certified.md) — direct-connection surfaces certify UNS by construction, reject turns without a UNS identifier.
-- [`.claude/skills/mira-architecture-guardian/SKILL.md`](../../.claude/skills/mira-architecture-guardian/SKILL.md) — PR-time invariants this ADR implies.
+- [`.claude/skills/mira-platform/SKILL.md`](../../.claude/skills/mira-platform/SKILL.md) — PR-time invariants this ADR implies.
 - [`.claude/skills/mira-saas-scope-guard/SKILL.md`](../../.claude/skills/mira-saas-scope-guard/SKILL.md) — scope classifier covering the anti-patterns above.
 - ADR-0017 — proposal state machine (referenced by audit log + tag-import wizard).
 - ADR-0013 — Hub schema canonicalization (audit_log migration lives there).

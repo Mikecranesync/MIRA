@@ -99,5 +99,5 @@ Add CSV row to `tests/golden_gs11_conveyor.csv` only if you also want to drive i
 - Slash command — `.claude/commands/mira-test-bot-grounding.md`
 - Reference doc — `wiki/references/bot-grounding-tests.md`
 - Hot cache — `wiki/hot.md` 2026-05-19 entry
-- Complementary skill — `.claude/skills/kb-benchmark/SKILL.md` (broader 100-MCQ exam — domain coverage, not grounding gate)
+- Complementary runner — `tests/mira_eval.py` (broader 100-MCQ exam — domain coverage, not grounding gate; do not use `--rag`, #6209)
 - Related command — `/mira-run-hallucination-audit` (static grep for risk patterns — complementary, not a substitute)

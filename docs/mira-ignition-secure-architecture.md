@@ -366,7 +366,7 @@ These deserve a Mike decision before the next planning round, but do not block t
 - [`.claude/rules/fieldbus-readonly.md`](../.claude/rules/fieldbus-readonly.md) — read-only discovery rule (extend to live_monitor.py)
 - [`.claude/rules/uns-compliance.md`](../.claude/rules/uns-compliance.md) — UNS data shape
 - [`.claude/rules/security-boundaries.md`](../.claude/rules/security-boundaries.md) — secrets, PII, safety
-- [`.claude/skills/mira-architecture-guardian/SKILL.md`](../.claude/skills/mira-architecture-guardian/SKILL.md) — invariants enforced at PR time
+- [`.claude/skills/mira-platform/SKILL.md`](../.claude/skills/mira-platform/SKILL.md) — invariants enforced at PR time
 - [`.claude/skills/mira-saas-scope-guard/SKILL.md`](../.claude/skills/mira-saas-scope-guard/SKILL.md) — scope classifier (matches §8 anti-patterns)
 
 ## 13. Change Log

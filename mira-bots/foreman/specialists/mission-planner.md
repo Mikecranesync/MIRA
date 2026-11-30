@@ -1,7 +1,7 @@
 ---
 name: mission-planner
 title: Mission Planner
-maps_to: handbook §7.4 orchestrator duties + .claude/skills/product-orchestrator/
+maps_to: handbook §7.4 orchestrator duties
 plane: grok
 ---
 

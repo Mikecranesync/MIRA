@@ -5,6 +5,10 @@ Fires 100 multiple-choice industrial maintenance questions at Open WebUI's
 OpenAI-compatible API, parses the model's answer letter, and scores against
 the answer key. Outputs JSON results, CSV summary, and human-readable report.
 
+Do not run with --rag: it retrieves under MIRA_TENANT_ID, including that tenant's
+private uploads, and sends the chunk text to a cloud provider (#6209). Paid backends
+need an approved dollar budget first.
+
 Usage:
     python tests/mira_eval.py                           # All 100 questions
     python tests/mira_eval.py --limit 10                # First 10 only

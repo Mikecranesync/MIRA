@@ -143,6 +143,16 @@ established, the reviewer reports a BLOCKER.
   marker—before starting (`.claude/rules/multi-session-protocol.md`). Serial
   merge order does not authorize concurrent authorship.
 
+## Checking an audited `mira-web` correction
+
+Run from `mira-web/`. Before and after the change:
+`bun run snapshot:before <local-url> <label>`, then `bun run snapshot:after <local-url> <label>`.
+After the owner has deployed it: `bun run verify:live https://factorylm.com <surface>`, where
+`<surface>` is `home`, `cmms`, `sample`, `legacy-home` or `legacy-cmms`
+(`mira-web/scripts/verify-deployment.ts`). Screenshots land in `docs/design-history/<date>-<label>/`.
+A non-zero exit means the change is not proven live. Production deploys are owner-only
+(`docs/environments.md`).
+
 ## Dynamic-workflow reporting and its proof boundary
 
 The implementation and verification workflows may finish with one reporter

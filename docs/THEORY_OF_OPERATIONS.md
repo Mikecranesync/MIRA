@@ -266,7 +266,7 @@ CLAUDE.md files (root + `.claude/CLAUDE.md`) point at this doc as the primary No
 
 ## Cross-References
 
-- **Architecture invariants enforced by skill:** `.claude/skills/mira-architecture-guardian/SKILL.md`
+- **Architecture invariants enforced by skill:** `.claude/skills/mira-platform/SKILL.md`
 - **Scope classifier:** `.claude/skills/mira-saas-scope-guard/SKILL.md`
 - **UNS gate UX:** `.claude/skills/uns-location-gate-designer/SKILL.md`, `.claude/skills/slack-technician-ux-writer/SKILL.md`
 - **Layer rules:** `docs/ARCHITECTURE.md`

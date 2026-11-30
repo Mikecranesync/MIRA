@@ -21,7 +21,7 @@ QA specs were repeatedly diagnosed as "VPS not deployed" — the spec ran agains
    - If the live build is older than the change under test → **stop**. The deploy hasn't landed; await it before running the spec, and never trigger a deploy from here. Do NOT report the spec result as a regression.
 2. **After the user's go-ahead naming the environment, run the spec against the deployed URL** (not localhost — localhost can't catch deploy regressions). Against production, run only read-only specs; a spec that creates accounts, sends email or touches billing targets staging:
    - Hub proof specs: `mira-hub/tests/e2e/*-proof.spec.ts` (for example `folder-brain-proof.spec.ts`).
-   - mira-web visible surfaces: prefer `design-ship-routine`'s `bun run verify:live`.
+   - mira-web visible surfaces: prefer `bun run verify:live` (see "Checking an audited `mira-web` correction" in `.claude/rules/factorylm-unified-ui-cutover.md`).
    - AskMira / kiosk: follow `docs/runbooks/kiosk-askmira-deploy-and-verify.md`.
    - On Windows hosts with Defender, the Playwright CDP/websocket handshake can be blocked — use the documented fallback (`chrome --headless=new --screenshot=...` or the playwright MCP) rather than connectOverCDP.
 3. **Report pass / skip / fail counts** explicitly — not "looks good". Quote failing assertions verbatim.

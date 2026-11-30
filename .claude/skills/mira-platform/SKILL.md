@@ -25,7 +25,7 @@ related-skills:
 
 # mira-platform
 
-> **Status:** Draft (Phase 6 of the Fuuz-adaptation initiative). Replaces the role of `mira-architecture-guardian/` once Phase A of the implementation roadmap completes. Until then, both can coexist; this skill is the more comprehensive target shape.
+> **Status:** Draft. This skill is the architecture reference; it took over from the removed `mira-architecture-guardian` skill.
 
 ## 1. When to invoke
 
@@ -34,7 +34,7 @@ Invoke as a **co-skill** whenever any of the following hold:
 - A feature request, PR, or refactor could expand MIRA's surface area beyond the maintenance-intelligence wedge.
 - A PR touches `mira-bots/`, `mira-pipeline/`, `mira-mcp/`, `mira-crawler/`, `mira-cmms/`, `mira-web/`, `mira-bridge/`, `mira-relay/`, or `mira-hub/`.
 - Any task involves provider selection, secrets, environment boundaries, the screenshot rule, or the commit convention.
-- A reply needs to be checked against MIRA's North Star ("Slack = front door, UNS/MQTT = nervous system, KG + component templates = memory, customer docs + work orders = evidence").
+- A reply needs to be checked against MIRA's North Star ("the same approved-context answer on every adapter, UNS/MQTT = nervous system, KG + component templates = memory, customer docs + work orders = evidence").
 
 ### Do NOT trigger as the primary skill for
 
@@ -69,8 +69,8 @@ If a constraint here doesn't trace to one of these files, that's a bug in this s
 
 ```
         ┌─────────────────────────────────────────┐
-        │ Slack technician (front door)            │
-        │ (Telegram / Teams optional, same engine) │
+        │ Adapters: Slack, Telegram, Ignition, QR, │
+        │ web, email (one contract, none required) │
         └────────────────┬─────────────────────────┘
                          │
         ┌────────────────▼─────────────────────────┐
@@ -89,14 +89,14 @@ UNS / MQTT          KG + component        Customer docs +
  system)            (memory)              (evidence)
 ```
 
-Lines that cross these layers do so through the engine. New front doors must connect to the engine; new context sources must register through the UNS layer; new evidence sources must be cited through the citation-compliance pipeline.
+Lines that cross these layers do so through the engine. New adapters must connect to the engine; new context sources must register through the UNS layer; new evidence sources must be cited through the citation-compliance pipeline.
 
 ## 4. Constraints
 
 ### 4.1 Product wedge
 
 - **PLT-001** `[FATAL]` MIRA is not a generic chatbot. Replies that are not grounded in plant context, manuals, work orders, or component templates must be rerouted to "I don't have evidence for that yet."
-- **PLT-002** `[FATAL]` Slack is the front door. Adding a new front door (web chat, voice, email, etc.) must preserve the Slack contract: same engine, same gate, same grounding. See `.claude/CLAUDE.md` "North Star architecture".
+- **PLT-002** `[FATAL]` Every adapter renders the same approved-context answer. Slack, Telegram, Ignition, QR, web and email are consumption surfaces of one contract: same engine, same gate, same grounding. No adapter is required, and none may fork the contract. Never require a Slack dependency; judge grounding and evidence parity across adapters. See `NORTH_STAR.md`.
 - **PLT-003** `[FATAL]` Never replace SCADA or CMMS. MIRA augments them; it never becomes them. Cross-check with `mira-saas-scope-guard` before approving any feature that looks SCADA-adjacent.
 - **PLT-004** `[FATAL]` Never expose arbitrary PLC writes through MIRA. PLC reads via `mira-relay`/`mira-connect` (when shipped) are read-only by default; write paths require a separate, audited interface and explicit human approval.
 
@@ -160,7 +160,7 @@ See `docs/environments.md` for the full table.
 ## 5. Workflow — reviewing a feature proposal
 
 1. **Locate the wedge.** Does this request align with the maintenance-intelligence wedge? If unclear → activate `mira-saas-scope-guard` and reroute.
-2. **Locate the front door.** Does this preserve Slack as the front door? If a new front door is proposed, does it route through `mira-bots/shared/engine.py`?
+2. **Locate the adapter.** Does a new or changed adapter route through `mira-bots/shared/engine.py` and render the same approved-context answer?
 3. **Locate the evidence.** Does this surface grounded answers (UNS, KG, manuals, WO history) or does it produce un-grounded chat? If un-grounded, refuse.
 4. **Locate the safety surface.** Could this surface advice on energized equipment, LOTO, confined spaces? If yes → activate `mira-industrial-safety`.
 5. **Locate the environment.** Does this touch prod NeonDB, the VPS, the production bot, or the KG `verified` set without staging gate? If yes → refuse or require explicit human override.
@@ -183,7 +183,7 @@ See `docs/environments.md` for the full table.
 Before declaring a feature proposal aligned with `mira-platform`, confirm all of:
 
 - [ ] Aligned with the maintenance-intelligence wedge (or explicitly out-of-scope and routed to `mira-saas-scope-guard`).
-- [ ] Slack front door preserved (or new adapter routes through `shared/engine.py`).
+- [ ] Adapter parity preserved: any new or changed adapter routes through `shared/engine.py` with the same gate and grounding.
 - [ ] Provider cascade preserved (OpenAI → OpenRouter; no Anthropic in the diagnostic cascade).
 - [ ] Environment boundaries respected (no prod psql, no direct VPS docker compose, no feature-branch traffic to `@FactoryLM_Diagnose`).
 - [ ] Secrets via Doppler.

@@ -1,6 +1,6 @@
 ---
 name: ship
-description: Use when taking a merged-or-ready feature branch live end-to-end — rebase on main, merge the PR, deploy the affected VPS service, and verify the live endpoint before reporting success. The cross-service ship loop. For visible mira-web changes delegate to design-ship-routine; for mira-ask/kiosk follow the kiosk runbook. Triggers on "ship it", "deploy this", "take it live", "merge and deploy".
+description: Use when taking a merged-or-ready feature branch live end-to-end — rebase on main, merge the PR, deploy the affected VPS service, and verify the live endpoint before reporting success. The cross-service ship loop. For visible mira-web changes see the UI cutover rule; for mira-ask/kiosk follow the kiosk runbook. Triggers on "ship it", "deploy this", "take it live", "merge and deploy".
 disable-model-invocation: true
 ---
 
@@ -10,7 +10,7 @@ The end-to-end loop for taking a change live: rebase → merge → deploy → ve
 
 ## First: route to the right owner
 
-- **Visible mira-web change** (`/`, `/cmms`, `/pricing`, views, CSS) → use `design-ship-routine` instead. It owns snapshot→PR→deploy→`verify:live`. Don't reimplement it here.
+- **Visible mira-web change** (`/`, `/cmms`, `/pricing`, views, CSS) → follow `.claude/rules/factorylm-unified-ui-cutover.md`, including its snapshot and `verify:live` checks.
 - **mira-ask / kiosk / `ask_api` / engine kiosk fast-path** → follow `docs/runbooks/kiosk-askmira-deploy-and-verify.md`. Critical: `mira-ask` is NOT in the deploy-vps default targets — dispatch explicitly.
 - **Engine / RAG / FSM / classifier change** → must pass the staging gate (`smoke-test.yml` + relevant `tests/eval/` regime) BEFORE merge. No exceptions.
 - **Anything else (backend service, infra)** → continue below.
@@ -51,4 +51,3 @@ Live endpoint returns 200 AND the new behaviour is observed on prod — not on m
 - ❌ Auto-switch/force-push a branch with an open PR.
 - ❌ Rely on the auto-deploy default targets for `mira-ask` / `mira-web`.
 - ❌ Skip the staging gate for engine/RAG/FSM/classifier changes.
-- ❌ Duplicate the mira-web ship steps here — delegate to `design-ship-routine`.

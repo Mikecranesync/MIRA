@@ -1,7 +1,7 @@
 ---
 name: product-researcher
 title: Product Researcher
-maps_to: handbook §14.3 + .claude/skills/product-orchestrator/
+maps_to: handbook §14.3
 plane: grok
 ---
 
