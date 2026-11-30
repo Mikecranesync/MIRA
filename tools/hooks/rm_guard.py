@@ -210,7 +210,7 @@ def _is_ancestor_or_equal(a: str, b: str) -> bool:
     return a == b or b.startswith(a + "/")
 
 
-def _danger(p: str, home: str, repo_root: Optional[str]) -> Optional[str]:
+def _danger(p: str, home: str, repo_root: Optional[str], project_root: str = "") -> Optional[str]:
     pn = _norm(p)
     # A bare drive root ("c:/") is the Windows equivalent of "/" — both name an
     # entire filesystem. `rm -rf /` under Git Bash resolves to the MSYS install
@@ -225,6 +225,12 @@ def _danger(p: str, home: str, repo_root: Optional[str]) -> Optional[str]:
         repo_r = os.path.realpath(repo_root)
         if _is_ancestor_or_equal(p, repo_r):
             return "the repository root ({})".format(repo_r)
+    if project_root:
+        # The configured project (CLAUDE_PROJECT_DIR), protected even when the
+        # hook runs outside it, where cwd-based discovery cannot see it.
+        project_r = os.path.realpath(project_root)
+        if _is_ancestor_or_equal(p, project_r):
+            return "the project root ({})".format(project_r)
     if os.path.basename(pn.rstrip("/")) == ".git":
         return "a .git admin directory ({})".format(p)
     if repo_root is None:
@@ -241,6 +247,7 @@ def evaluate(
     home: Optional[str] = None,
     repo_root: Optional[str] = None,
     resolve_root: Optional[Callable[[], Optional[str]]] = None,
+    project_root: str = "",
 ) -> Optional[str]:
     """Return a human-readable deny reason if `command` contains a catastrophic
     recursive+force `rm`, else None. Pure analysis — never executes anything.
@@ -292,7 +299,7 @@ def evaluate(
                 candidates.append(os.path.dirname(expanded) or ".")
             for cand in candidates:
                 resolved = _resolve(cand, cwd)
-                reason = _danger(resolved, home, root())
+                reason = _danger(resolved, home, root(), project_root)
                 if reason:
                     return "'{}' resolves to {}".format(op, reason)
     return None
@@ -337,6 +344,30 @@ def _root_contains_cwd(root: str, cwd: str) -> bool:
         return False
 
 
+def _nearer_marker(root: str, cwd: str) -> bool:
+    """True if a directory between cwd (inclusive) and root (exclusive) holds a
+    `.git` entry, or one cannot be checked (#6256 r3). Git's own discovery
+    stops at the nearest marker, so an answer above one comes from inherited
+    settings (GIT_DIR/GIT_WORK_TREE) naming an enclosing worktree, and would
+    hide the nearer checkout. A linked worktree's `.git` is a file; lstat sees
+    both kinds."""
+    root_r = _norm(os.path.realpath(root)).rstrip("/") or "/"
+    d = os.path.realpath(cwd)
+    while (_norm(d).rstrip("/") or "/") != root_r:
+        try:
+            os.lstat(os.path.join(d, ".git"))
+            return True
+        except (FileNotFoundError, NotADirectoryError):
+            pass
+        except OSError:
+            return True
+        parent = os.path.dirname(d)
+        if parent == d:
+            return True  # never reached root: not a containing answer
+        d = parent
+    return False
+
+
 def _git_toplevel(cwd: str) -> Optional[str]:
     """The repository root; "" when cwd is confirmed outside any repository;
     None when the lookup failed (error, timeout, git missing, or an answer
@@ -358,12 +389,18 @@ def _git_toplevel(cwd: str) -> Optional[str]:
             # Empty output decodes to "", which is not absolute, so it fails
             # the containment check like any other unusable answer.
             root = os.fsdecode(raw)
-            if _root_contains_cwd(root, cwd):
+            if _root_contains_cwd(root, cwd) and not _nearer_marker(root, cwd):
                 return root
     except (OSError, subprocess.SubprocessError, ValueError):
         # ValueError covers UnicodeDecodeError from an undecodable path.
         pass
     return None if _may_be_in_a_repo(cwd) else ""
+
+
+def _project_root() -> str:
+    """The configured project directory, if it is an absolute path; "" otherwise."""
+    p = os.environ.get("CLAUDE_PROJECT_DIR", "")
+    return p if os.path.isabs(p) else ""
 
 
 def main() -> int:
@@ -378,6 +415,7 @@ def main() -> int:
             env=dict(os.environ),
             home=os.environ.get("HOME", ""),
             resolve_root=lambda: _git_toplevel(cwd),
+            project_root=_project_root(),
         )
     except RootUnknown as exc:
         print(
