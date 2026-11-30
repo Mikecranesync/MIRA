@@ -1,6 +1,6 @@
 ---
 name: ship-pr
-description: Use when turning working changes into a green, mergeable PR — branch fresh off main, run the affected tests + lint, distinguish pre-existing main failures from branch-introduced regressions, open a PR with an evidence body, and poll CI to green. The propose→CI→mergeable half of the ship loop. Hands off to the `ship` skill for merge→deploy→verify-live. Triggers on "open a PR", "get this PR green", "propose this change", "make this mergeable".
+description: Use when turning working changes into a green, mergeable PR — branch fresh off main, run the affected tests + lint, distinguish pre-existing main failures from branch-introduced regressions, open a PR with an evidence body, and poll CI to green. The propose→CI→mergeable half of the ship loop. Hands off to `merge-pr` for merging; deploys are owner-dispatched. Triggers on "open a PR", "get this PR green", "propose this change", "make this mergeable".
 # Manual-only: it creates branches, pushes and opens PRs. Start it only when a person asks; never auto-invoke.
 disable-model-invocation: true
 ---
@@ -13,12 +13,15 @@ deploy.
 
 ## Route first (don't reimplement a sibling)
 
-- **Merge + deploy + verify-live** (a PR is already green/ready) → use `ship`.
-  This skill ends where `ship` begins.
-- **Visible mira-web change** (`/`, `/cmms`, `/pricing`, views, CSS) → use
-  `design-ship-routine` (snapshot→PR→deploy→verify:live). It owns the visual
-  proof loop.
-- **Commit hygiene only** (no PR yet) → `smart-commit`.
+- **Merge** (a PR is already green/ready) → use `merge-pr`.
+- **Deploy** → owner-dispatched, per `docs/environments.md` (`mira-ask`:
+  `docs/runbooks/kiosk-askmira-deploy-and-verify.md`). Shipped means the new
+  behaviour was observed live, not that it merged.
+- **Visible mira-web change** (`/`, `/cmms`, `/pricing`, views, CSS) → read
+  `.claude/rules/factorylm-unified-ui-cutover.md` first; that tree is frozen and
+  the rule names the snapshot and live checks.
+- **Commit hygiene only** (no PR yet) → stage named paths only and write a
+  conventional commit (`.claude/rules/session-discipline.md` §3).
 - Otherwise continue below.
 
 ## 0. Git-state preflight (reuse the P0 guard)
@@ -134,7 +137,7 @@ the checkpoint a future session resumes from (`session-discipline.md` §5).
 
 PR is open, CI is green (or every red is triaged to pre-existing/flaky with
 evidence), and the handoff is written. **Not** merged, **not** deployed — hand
-to `ship` for that.
+to `merge-pr` for merging.
 
 ## What NOT to do
 
@@ -142,15 +145,14 @@ to `ship` for that.
 - ❌ `git add -A` over foreign WIP (`tools/__init__.py`, `ANTIGRAVITY_*.md`).
 - ❌ Report "+N passing" from a partial suite, or attribute a pre-existing main
   failure to your branch.
-- ❌ Merge or deploy here — that's `ship` / `design-ship-routine`, and it needs
+- ❌ Merge or deploy here — that's `merge-pr` and the owner's deploy, and each needs
   its own explicit human OK.
 - ❌ Claim "PR is green" without reading the actual check rollup.
 
 ## Cross-references
 
-- `.claude/skills/ship/SKILL.md` — the merge→deploy→verify-live half this hands off to
-- `.claude/skills/design-ship-routine/SKILL.md` — visible mira-web ship loop
-- `.claude/skills/smart-commit/SKILL.md` — commit hygiene before a PR exists
+- `.claude/skills/merge-pr/SKILL.md` — the merge step this hands off to
+- `.claude/rules/factorylm-unified-ui-cutover.md` — visible mira-web changes
 - `.claude/rules/session-discipline.md` — scoped commits, regression recheck, checkpointing
 - `tools/hooks/git-state-guard.sh` — the P0 preflight guard reused in §0
 - `docs/environments.md` — staging gate + promotion discipline

@@ -86,6 +86,6 @@ When invoked on a request:
 ## Cross-references
 
 - `.claude/CLAUDE.md` — product rules
-- `.claude/skills/mira-architecture-guardian/SKILL.md` — architecture-level pushback
+- `.claude/skills/mira-platform/SKILL.md` — architecture-level pushback
 - `.claude/skills/uns-location-gate-designer/SKILL.md` — gate that anchors the wedge (chat surfaces confirm the asset; direct connections are certified by the connection)
 - Root `CLAUDE.md` — current modules + deferred ones (mira-hud, mira-prototype archived; mira-connect deferred)

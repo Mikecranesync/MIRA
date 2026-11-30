@@ -21,7 +21,7 @@ describes the new **self-maintenance** layer that closes the loop.
 │                              13-agent roster · scheduled tasks     │
 ├────────────────────────────────────────────────────────────────────┤
 │  L3  Skills (50+)            promo-director · brand-voice ·        │
-│                              kb-benchmark · diagnostic-workflow … │
+│                              diagnostic-workflow …                │
 ├────────────────────────────────────────────────────────────────────┤
 │  L2  Memory                  ~/.claude/projects/.../memory/        │
 │                              MEMORY.md index + atomic notes        │
