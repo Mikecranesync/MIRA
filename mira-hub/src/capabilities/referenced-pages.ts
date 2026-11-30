@@ -59,7 +59,12 @@ export type PageReference = { docId: string; sourceUrl: string; label: string };
 const LABEL_RE = /^[0-9]{1,4}(?:-[0-9]{1,4})?$/;
 const DASH = "[-\\u2010-\\u2015\\u2212]";
 const PART = "[0-9A-Za-z_]*(?:\\.[0-9A-Za-z_]+)*";
-const ITEM = `[0-9]${PART}(?:(?:${DASH}[0-9A-Za-z_]|\\s*${DASH}\\s*[0-9])${PART})*`;
+// A spaced continuation is part of the item only when it is a digit ("12 - 34"), a lone capital letter that
+// ends the reference ("12 - A.", "12 - A and 45") or a word range ("12 to 34", "through", "thru"). A dash
+// followed by a word ("12 - check wiring", "12 — the drive", "12 - A new fuse") starts a new clause (#6195).
+const SPACED_LETTER = `\\s*${DASH}\\s*[A-Z](?=\\s*(?:[.,;:)]|$|(?:and|&)\\b))`;
+const WORD_RANGE = `\\s+(?:to|through|thru)\\s+[0-9]`;
+const ITEM = `[0-9]${PART}(?:(?:${DASH}[0-9A-Za-z_]|\\s*${DASH}\\s*[0-9]|${WORD_RANGE})${PART}|${SPACED_LETTER})*`;
 const SEP = "\\s*(?:,\\s*and|,|and|&)\\s*";
 const VERB = "(?:see|refer(?:s)?\\s+to|consult|check)";
 const SINGLE_RE = new RegExp(`\\b${VERB}\\s+(?:page|p\\.?)\\s*(${ITEM})`, "gi");
