@@ -558,3 +558,49 @@ describe("the semantic redraft faces the same check", () => {
     expect(r.turn.answerText).toMatch(/SAFETY STOP/);
   });
 });
+
+// #6223 round 3 (https://github.com/Mikecranesync/MIRA/pull/6223#issuecomment-7266178897): F4 and F5 through POST.
+describe("#6223 R3: only a citation the route can emit vouches; an indented label reads as on main", () => {
+  beforeEach(() => { process.env.NOTEBOOK_SEMANTIC_CHECK = "0"; });
+  const LABEL = chunk(DOC_B, 7, "Fault correction: inspect the cable first. Connector wear is the other listed cause.");
+  const withheldTurn = (r: Awaited<ReturnType<typeof run>>) => {
+    expect(r.turn.answerStatus).toBe("error");
+    expect(r.turn.answerText).toBeNull();
+    expect(r.turn.evidence).toContainEqual({ kind: "output_hygiene_failure", code: "draft_marker" });
+  };
+  it.each([
+    ["F4: a padded [01]", "Fault correction: inspect the cable first [01]."],
+    ["F4: a provider 【01】 marker", "Fault correction: inspect the cable first 【01】."],
+  ])("%s on the correction: withheld, never released without its card", async (_n, a) => {
+    ragMock.retrieveNodeChunks.mockResolvedValue([LABEL] as never);
+    stubProvider(a);
+    const r = await run("How do I correct the hose fault?");
+    withheldTurn(r);
+    expect(r.live).not.toMatch(/cable/);
+  });
+  it("F4 control: the canonical [1] is released with the matching evidence card", async () => {
+    ragMock.retrieveNodeChunks.mockResolvedValue([LABEL] as never);
+    const a = "Fault correction: inspect the cable first [1].";
+    stubProvider(a);
+    const r = await run("How do I correct the hose fault?");
+    expect(r.turn.answerStatus).toBe("answered");
+    expect(r.live).toBe(a);
+    expect(r.turn.answerText).toBe(a);
+    expect(r.turn.evidence).toEqual(expect.arrayContaining([expect.objectContaining({ docId: DOC_B, page: 7, citationId: "1" })]));
+  });
+  it("F5: an indented **Correction:** under a numbered step is answered, streamed and saved exactly", async () => {
+    ragMock.retrieveNodeChunks.mockResolvedValue([one] as never);
+    const a = "1. Check the hydraulic hose [1].\n\n   **Correction:** Inspect the hydraulic hose for wear [1].";
+    stubProvider(a);
+    const r = await run("How do I correct the hose fault?");
+    expect(r.turn.answerStatus).toBe("answered");
+    expect(r.live).toBe(a);
+    expect(r.turn.answerText).toBe(a);
+    expect(r.turn.evidence).toEqual([expect.objectContaining({ docId: DOC_A, page: 162, citationId: "1" })]);
+  });
+  it("F5 control: the same indented label over a self-edit is withheld", async () => {
+    ragMock.retrieveNodeChunks.mockResolvedValue([one] as never);
+    stubProvider("1. Check the hydraulic hose [1].\n\n   **Correction:** I was wrong above [1].");
+    withheldTurn(await run("How do I correct the hose fault?"));
+  });
+});

@@ -117,3 +117,35 @@ describe("the manual's own Correction: label", () => {
     withheld("Check the drive [1].\rCorrection: I was wrong above [1].", Q);
   });
 });
+
+// #6223 round 3 (https://github.com/Mikecranesync/MIRA/pull/6223#issuecomment-7266178897).
+describe("#6223 R3: citation ids, indentation, closing quotes and hyphenated terms", () => {
+  const LABEL_PAGE: Ctx = { ...Q, citedPages: [["Fault correction: inspect the cable. Connector wear is the other listed cause."]] };
+  it("F4: a padded marker is not a citation id the route emits, so it vouches for nothing", () => {
+    withheld("Fault correction: inspect the cable [01].", LABEL_PAGE);
+    withheld("**Correction:** Inspect the cable [01].", PAGE1);
+    withheld("**Correction:** Inspect the cable [0].", PAGE1);
+    released("Fault correction: inspect the cable [1].", LABEL_PAGE);
+    released("**Correction:** Inspect the cable [1].", PAGE1);
+  });
+  it("F4 control: a caller that passes no pages keeps main's any-marker rule for the Correction: label", () => {
+    released("**Correction:** Inspect the cable [01].", Q);
+  });
+  it("F5: an indented label under a numbered step is read as main reads it", () => {
+    released("1. Check the drive [1].\n\n   **Correction:** Inspect the cable [1].", PAGE1);
+    released("1. Check the drive [1].\n\n\tCorrection: Inspect the cable [1].", PAGE1);
+    withheld("1. Check the drive [1].\n\n   **Correction:** I was wrong above [1].", PAGE1);
+    withheld("1. Check the drive [1].\n\n   **Correction:** Inspect the cable [99].", PAGE1);
+  });
+  it("F2: a closing quote or bracket after the full stop still ends the corrective statement", () => {
+    withheld("Fault correction: “Inspect the cable [99].” Connector wear is the other listed cause [1].", LABEL_PAGE);
+    withheld("Fault correction: (inspect the cable [99].) Connector wear is the other listed cause [1].", LABEL_PAGE);
+    released("Fault correction: “Inspect the cable [1].” Connector wear is the other listed cause [1].", LABEL_PAGE);
+    released("Fault correction: “Inspect the cable.” [1]", LABEL_PAGE);
+  });
+  it("F6: the page's term must match the answer's term in full, hyphenated compounds included", () => {
+    const EARTH: Ctx = { ...Q, citedPages: [["Earth-fault correction: inspect the cable."]] };
+    withheld("Fault correction: inspect the cable [1].", EARTH);
+    released("Earth-fault correction: inspect the cable [1].", EARTH);
+  });
+});

@@ -78,15 +78,30 @@ function labelBody(lines: readonly string[], i: number, rest: string): string {
   return "";
 }
 
-/** The corrective statement: the body's first sentence, plus any markers placed just after its closing punctuation. */
+/**
+ * The corrective statement: the body's first sentence, plus any markers placed just after its closing
+ * punctuation. Closing quotes and brackets after the full stop belong to the sentence (#6223 R3 F2), so a
+ * quoted correction cannot borrow the marker of the sentence after it.
+ */
 function firstStatement(body: string): string {
-  const end = /[.!?](?=\s|$)/.exec(body);
+  const end = /[.!?]["'”’»)\]]*(?=\s|$)/.exec(body);
   if (!end) return body;
-  const cut = end.index + 1;
+  const cut = end.index + end[0].length;
   return body.slice(0, cut) + (/^(?:[ \t]*\[\d+\])*/.exec(body.slice(cut))?.[0] ?? "");
 }
 
-const markers = (s: string): number[] => [...s.matchAll(/\[(\d+)\]/g)].map((m) => Number(m[1]));
+/** The citation ids a statement's markers name, as written: the route matches the text, so "01" is not "1". */
+const markers = (s: string): string[] => [...s.matchAll(/\[(\d+)\]/g)].map((m) => m[1]);
+
+/**
+ * The page of this turn a marker resolves to, or 0. It resolves only when its text is a citation id the
+ * route emits and matches (`citationsUsedInAnswer`, ids "1".."n"): "[01]" or "【01】" names no evidence
+ * card, so it vouches for nothing (#6223 R3 F4).
+ */
+function citedPage(id: string, pageCount: number): number {
+  const n = Number(id);
+  return String(n) === id && n >= 1 && n <= pageCount ? n : 0;
+}
 
 /**
  * A body that opens with a self-edit ("Correction: I made a mistake above"), also behind quotes,
@@ -116,9 +131,13 @@ const NOT_A_TERM =
   "quick|small|minor|slight|tiny|important|edit|update|self|another|further|final|last|first|second)";
 const TERM_LABEL = new RegExp(`(?<![A-Za-z0-9-])(?!${NOT_A_TERM}[ \\t])([A-Za-z][A-Za-z0-9-]*)[ \\t]+correction:`, "gi");
 
-/** One model-visible passage of the page uses "<term> correction" as whole words (#6223 R2 F1). */
+/**
+ * One model-visible passage of the page uses "<term> correction" as whole words (#6223 R2 F1). A hyphen
+ * joins words in the page as it does in the answer's term, so "Earth-fault correction" does not vouch for
+ * "Fault correction" (R3 F6).
+ */
 function pageUsesTerm(passages: readonly string[], term: string): boolean {
-  const phrase = new RegExp(`(?<![a-z0-9])${term.toLowerCase().replace(/[^a-z0-9]/g, "\\$&")} correction(?![a-z0-9])`);
+  const phrase = new RegExp(`(?<![a-z0-9-])${term.toLowerCase().replace(/[^a-z0-9]/g, "\\$&")} correction(?![a-z0-9])`);
   return passages.some((p) => phrase.test(p.toLowerCase().replace(/\s+/g, " ")));
 }
 
@@ -140,17 +159,21 @@ function withoutCorrectionLabels(text: string, ctx: HygieneContext): string {
   return lines
     .map((line, i) => {
       let out = line;
-      const label = /^Correction:/.exec(line);
+      // Leading spaces or tabs are allowed, as on main: an indented label under a numbered step (R3 F5).
+      const label = /^[ \t]*Correction:/.exec(line);
       if (label) {
         const body = labelBody(lines, i, line.slice(label[0].length));
-        const resolves = markers(body).some((n) => pages === undefined || (n >= 1 && n <= pages.length));
+        const resolves = markers(body).some((id) => pages === undefined || citedPage(id, pages.length) > 0);
         if (!SELF_EDIT_LEAD.test(body) && resolves) out = line.slice(label[0].length);
       }
       if (pages === undefined) return out;
       return out.replace(TERM_LABEL, (m: string, term: string, offset: number, s: string) => {
         const statement = firstStatement(labelBody(lines, i, s.slice(offset + m.length)));
         if (SELF_EDIT_LEAD.test(statement) || SELF_REFERENCE.test(statement)) return m;
-        const vouched = markers(statement).some((n) => n >= 1 && n <= pages.length && pageUsesTerm(pages[n - 1], term));
+        const vouched = markers(statement).some((id) => {
+          const n = citedPage(id, pages.length);
+          return n > 0 && pageUsesTerm(pages[n - 1], term);
+        });
         return vouched ? "" : m;
       });
     })
