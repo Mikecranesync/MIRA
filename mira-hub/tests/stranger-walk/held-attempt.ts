@@ -110,7 +110,8 @@ export function boundArchive(archived: unknown, tenantId: string, keys: HeldAtte
  * only the request id; a standalone teardown that read it publishes its copy under those keys, and
  * S17 may then name the saved stop's attempt. A copy for this tenant, this step and this request id,
  * written before any attempt was named, joins the next read. It never decides on its own: the named
- * attempt is always read again before any sweep. Anything else stays bound to its exact keys.
+ * attempt is always read again, and a sweep needs that read itself to show it complete as well as
+ * the merged copy. Anything else stays bound to its exact keys.
  */
 export function upgradableArchive(archived: unknown, tenantId: string, keys: HeldAttemptKeys): AttemptEvidence | null {
   if (keys.attemptId === null || !archived || typeof archived !== "object") return null;
@@ -352,8 +353,12 @@ export async function closeoutHeldAttempt(opts: {
   const merged = mergeEvidence(prior, read);
   const complete = evidenceComplete(merged, keys.attemptId);
   const archive: HeldAttemptArchive = { keys, tenantId: opts.tenantId, readAt: (opts.now ?? (() => new Date()))().toISOString(), complete, ...merged };
-  if (complete && named) return { sweep: true, archive, note: null };
-  const why = unreadable ?? (named ? "accounting rows not complete yet" : "no attempt id names the held turn, so only what its request id finds is copied");
+  // An upgraded copy never decides on its own rows: the fresh read must show the named attempt complete too (#6271).
+  const upgraded = prior !== null && exact === null;
+  const fresh = !upgraded || evidenceComplete(read, keys.attemptId);
+  if (complete && named && fresh) return { sweep: true, archive, note: null };
+  const why = unreadable ?? (!named ? "no attempt id names the held turn, so only what its request id finds is copied"
+    : complete ? "the copy from before the attempt was named is complete, but this read does not show the named attempt complete yet" : "accounting rows not complete yet");
   return { sweep: ack, archive, note: kept(`held paid turn ${held.id}: ${why} (${merged.traces.length} ledger and ${merged.ingress.length} ingress rows copied)`) };
 }
 

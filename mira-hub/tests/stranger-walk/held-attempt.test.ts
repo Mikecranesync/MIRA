@@ -1200,6 +1200,23 @@ describe("#6271: a request-only copy left by an overlapping teardown is upgraded
     expect(copyOf(d)).toMatchObject({ keys, complete: false, traces: [started], ingress: [arrived] });
   });
 
+  it.each([
+    ["a read that finds nothing", async () => ({ traces: [], ingress: [] }) as AttemptEvidence],
+    ["a read that finds only another attempt's complete rows", async () => ({ traces: otherPair, ingress: otherIngress }) as AttemptEvidence],
+    ["a read that fails after its ledger query", async (): Promise<AttemptEvidence> => { throw new HeldReadError("ingress query stalled", { traces: [started, closed], ingress: [] }); }],
+  ])("a complete request-only copy never sweeps on its own rows: %s keeps the tenant, and the merged copy is published", async (_label, read) => {
+    const d = dirWith(keys, requestOnlyCopy({ complete: true }));
+    expect(evidenceComplete(copyOf(d), ATTEMPT)).toBe(true);
+    expect(await closeout(d, read)).toMatchObject({ sweep: false, swept: null });
+    expect(copyOf(d)).toMatchObject({ keys });
+    expect(copyOf(d).traces).toEqual(expect.arrayContaining([started, closed]));
+  });
+
+  it("control: the same complete copy with a fresh read that shows the named attempt complete sweeps", async () => {
+    const d = dirWith(keys, requestOnlyCopy({ complete: true }));
+    expect(await closeout(d, counted(complete).read)).toMatchObject({ sweep: true, swept: "swept" });
+  });
+
   it("only a request-only copy for this tenant, step and request id upgrades, and only to a marker that names an attempt", () => {
     expect(upgradableArchive(requestOnlyCopy(), T, keys)).toEqual({ traces: [started, closed], ingress });
     expect(upgradableArchive(requestOnlyCopy(), T, requestOnly)).toBeNull();

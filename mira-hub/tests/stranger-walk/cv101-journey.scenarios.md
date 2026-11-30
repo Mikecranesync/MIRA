@@ -197,7 +197,7 @@ Two further conditions (#5943, #5944):
   saved stop's attempt. That copy no longer strands the marker.
 - Once the marker names an attempt, a copy written for this tenant, this step and this request id
   before any attempt was named joins the next read. It never decides a sweep on its own: the named
-  attempt is always read again, the merged copy is published under the marker's keys, and the
-  sweep follows the same rule as any read. A failed read leaves the earlier copy as it is, so a
-  later run can still upgrade it.
+  attempt is always read again, the merged copy is published under the marker's keys, and a sweep
+  needs both that read and the merged copy to show the named attempt complete. A read that fails
+  before any rows come back leaves the earlier copy as it is, so a later run can still upgrade it.
 - Every other copy for different keys is still never used and never overwritten (revision 6).
