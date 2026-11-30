@@ -337,6 +337,9 @@ def _git_toplevel(cwd: str) -> Optional[str]:
             # Remove only the record terminator: a path may legitimately end
             # in whitespace. Bytes are decoded with the filesystem codec.
             raw = out.stdout[:-1] if out.stdout.endswith(b"\n") else out.stdout
+            if os.name == "nt" and raw.endswith(b"\r"):
+                # A CRLF terminator; a CR can never end a Windows file name.
+                raw = raw[:-1]
             if raw:
                 return os.fsdecode(raw)
     except (OSError, subprocess.SubprocessError, ValueError):

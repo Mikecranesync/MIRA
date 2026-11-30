@@ -1005,7 +1005,24 @@ def test_git_toplevel_undecodable_bytes_never_raise(tmp_path, monkeypatch):
 
     monkeypatch.setattr(rm_guard.subprocess, "run", out)
     got = rm_guard._git_toplevel(str(tmp_path))
-    assert got is None or got.startswith("/x/")
+    if os.name == "nt":
+        assert got is None or got.startswith("/x/")
+    else:
+        # A lossy decode would hand the guard a different path than git named.
+        assert isinstance(got, str) and os.fsencode(got) == b"/x/\xff\xfeco"
+
+
+@pytest.mark.parametrize(
+    "os_name,want",
+    [("posix", "/x/checkout\r"), ("nt", "/x/checkout")],
+)
+def test_git_toplevel_crlf_only_on_windows(tmp_path, monkeypatch, os_name, want):
+    def out(*a, **k):
+        return subprocess.CompletedProcess(a, 0, b"/x/checkout\r\n", b"")
+
+    monkeypatch.setattr(rm_guard.subprocess, "run", out)
+    monkeypatch.setattr(rm_guard.os, "name", os_name)
+    assert rm_guard._git_toplevel(str(tmp_path)) == want
 
 
 def test_root_lookup_runs_once_per_command(tmp_path, monkeypatch, capsys):
