@@ -9,6 +9,22 @@ disable-model-invocation: true
 
 The full doctrine: `docs/agents/subagent-development-handbook.md` §14.1. Contract registry: `docs/contracts/contract-index.yaml`. This skill is the operational checklist with the repository's real commands.
 
+## Qualification before handoff
+
+Use [Qualification and receipts](../../../docs/plans/2026-11-29-qualification-receipts.md#d-qualification-checklist-defect-class-first)
+alongside these phases; this is doctrine, not a hook or a replacement review lane.
+
+- [ ] Preflight: CodeGraph for non-doc coding; trusted-base lifecycle guard where relevant.
+- [ ] Before coding, list defect classes: sibling and failure/error paths, short/empty input, timing margins, ID formats, tenant scope, Python/TypeScript parity.
+- [ ] Red on the real regression, with passed/failed/skipped counts.
+- [ ] Green on the regression and preservation controls, with counts.
+- [ ] Mutation proof; rerun it if refactoring moved the mutated lines.
+- [ ] Grep sibling paths for the same class; list matches and dispositions.
+- [ ] Read-only pre-handoff subagent, briefed as root reviewer on the complete goal and evidence.
+
+Keep the different-session independent exact-head/body review and three-round cap.
+
+
 ## Phases
 
 1. **Intake.** Record the exact interaction, observed vs expected output, current commit, related battery fixture, severity, safety impact, and the user's stop conditions.

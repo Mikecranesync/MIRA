@@ -11,7 +11,7 @@
 | Surface | Count |
 |---|---|
 | Pages | **71** (12 dynamic) |
-| API routes | **214** (89 dynamic) |
+| API routes | **215** (90 dynamic) |
 
 ## Pages (71)
 
@@ -89,7 +89,7 @@
 | `/workorders/[id]` | dynamic | `(hub)/workorders/[id]/page.tsx` |
 | `/workorders/new` | static | `(hub)/workorders/new/page.tsx` |
 
-## API routes (214)
+## API routes (215)
 
 | Route | Kind | Source |
 |---|---|---|
@@ -185,6 +185,7 @@
 | `/api/equipment-notebooks/[id]/components` | dynamic | `api/equipment-notebooks/[id]/components/route.ts` |
 | `/api/equipment-notebooks/[id]/components/[componentId]/revisions` | dynamic | `api/equipment-notebooks/[id]/components/[componentId]/revisions/route.ts` |
 | `/api/equipment-notebooks/[id]/components/selection` | dynamic | `api/equipment-notebooks/[id]/components/selection/route.ts` |
+| `/api/equipment-notebooks/[id]/cv101-funded/chat` | dynamic | `api/equipment-notebooks/[id]/cv101-funded/chat/route.ts` |
 | `/api/equipment-notebooks/[id]/fixes` | dynamic | `api/equipment-notebooks/[id]/fixes/route.ts` |
 | `/api/equipment-notebooks/[id]/identity/confirm` | dynamic | `api/equipment-notebooks/[id]/identity/confirm/route.ts` |
 | `/api/equipment-notebooks/[id]/look` | dynamic | `api/equipment-notebooks/[id]/look/route.ts` |

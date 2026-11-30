@@ -202,6 +202,19 @@ export type NotebookEvidenceMarkerFrame =
       machineEvidence?: never;
       identityDisputed?: never;
       visualEvidence: VisualObservationEntry;
+    }
+  | {
+      /** #6169 R1 F1: the energized-electrical directive on a turn that claims no basis (a reply
+       *  rejected for output hygiene, fresh or replayed). Carries the 70E warning and nothing
+       *  else: no grounding claim, and never a terminal `safety` frame. Same field every client
+       *  already reads off the basis-bearing frame. */
+      kind: "evidence";
+      basis?: never;
+      label?: never;
+      machineEvidence?: never;
+      identityDisputed?: never;
+      visualEvidence?: never;
+      hazardEntries: SafetyNoticeEntry[];
     };
 
 export type NotebookEvidenceFrame = NotebookBasisEvidenceFrame | NotebookEvidenceMarkerFrame;
@@ -356,6 +369,19 @@ export type ProviderFailureEntry = {
   kind: "provider_failure";
   reason: "all_providers_failed" | "no_provider_configured" | "budget_exhausted";
 };
+
+/** Durable marker that a turn ended because the REPLY failed output hygiene (#6030 F7/F8), not because
+ * the sources lacked the answer or a provider failed. Persisted so a reload shows the same status. */
+export type OutputHygieneFailureEntry = {
+  kind: "output_hygiene_failure";
+  code: "unexpected_script" | "draft_marker";
+};
+
+export function isOutputHygieneFailureEntry(e: unknown): e is OutputHygieneFailureEntry {
+  if (typeof e !== "object" || e === null) return false;
+  const { kind, code } = e as { kind?: unknown; code?: unknown };
+  return kind === "output_hygiene_failure" && (code === "unexpected_script" || code === "draft_marker");
+}
 
 export function isProviderFailureEntry(e: unknown): e is ProviderFailureEntry {
   if (typeof e !== "object" || e === null) return false;

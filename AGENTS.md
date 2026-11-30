@@ -11,6 +11,8 @@
 
 At session start/resume, read [DELIVERY.md](DELIVERY.md) for goals, ET deadlines and lane ownership, then refresh your existing owner status in [#5232](https://github.com/Mikecranesync/MIRA/issues/5232). Record the plan revision you read; update at material changes, handoff and session end, and link that comment from delivery PRs. Follow the plan's evidence and same-lane ownership rules. This adds no merge/deploy/spend authority or replacement for existing claims/reviews. Coordination roles, message templates and the review-operator rule: [docs/ORCHESTRATOR.md](docs/ORCHESTRATOR.md).
 
+Follow its **Product convergence operating loop**: the orchestrator Mike designates ([docs/ORCHESTRATOR.md](docs/ORCHESTRATOR.md)) is the single sequencing and dispatch authority, Claude Desktop supports coordination, Codex Desktop independently audits, and CLI workers execute existing claims. Report intended outcome, plan, reuse, progress/evidence, blockers and next action using its template. Consume the linked acceptance/recovery crosswalk; recover and reuse before new code. Active sessions acknowledge the exact revision; existing ownership and safety/SDLC gates persist.
+
 ## Reuse task guidance
 
 Before broad exploration, consult the matching `.agents/skills/<name>/SKILL.md`: retrieval regression checks → `bot-grounding-tests`; retrieval failures → `retrieval-diagnostics`; QA evidence/run planning → `qa`; completion → `finish-capability`; handoff/resume → `session-handoff`. Load only matching guidance and needed references. Existing user authorization remains valid; guidance does not grant new action authority.

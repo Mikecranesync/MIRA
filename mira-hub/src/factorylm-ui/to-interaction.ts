@@ -41,6 +41,7 @@ import { isTerminalSafetyNotice, safetyNoticesOf } from "@/capabilities/conversa
 import {
   isMachineEvidenceEntry,
   isManualSafetyStatementEntry,
+  isOutputHygieneFailureEntry,
   isProviderFailureEntry,
   isSafetyNoticeEntry,
   isVisualObservationEntry,
@@ -49,12 +50,14 @@ import { API_BASE } from "@/lib/config";
 import { hazardBanner } from "@/lib/safety-classifier";
 import { viewerHref } from "./document-page-viewer-logic";
 import { PROVIDER_EXHAUSTION_COPY } from "@/capabilities/provider-health";
+import { OUTPUT_HYGIENE_STATUS_MESSAGE } from "@/capabilities/answer-hygiene";
 import type { PersistedTurn, StreamResult } from "@/components/equipment/notebook-chat-utils";
 import { BASIS_LABEL, splitEvidence } from "@/components/equipment/notebook-chat-utils";
 
 type StatusAwareStreamResult = StreamResult & { statusMessage?: string | null };
 
-const PROVIDER_FAILURE_MESSAGES = new Set(Object.values(PROVIDER_EXHAUSTION_COPY));
+// #6030 F8: the server's output-hygiene status is technician copy too, shown live and on reload alike.
+const PROVIDER_FAILURE_MESSAGES = new Set([...Object.values(PROVIDER_EXHAUSTION_COPY), OUTPUT_HYGIENE_STATUS_MESSAGE]);
 
 const GENERIC_ABSTENTION_COPY = "I couldn't find that in the selected sources.";
 const PHOTO_ABSTENTION_COPY =
@@ -571,7 +574,8 @@ export function turnsFromPersisted(row: PersistedTurn & { createdAt?: string }, 
     // idempotent request (#4374 Codex R2); a scoped Retry is tracked on #4366.
     // `PersistedTurn.evidence` (guarded legacy type) predates this marker; read it as unknown.
     const failure = (row.evidence as readonly unknown[]).find(isProviderFailureEntry);
-    const message = failure ? PROVIDER_EXHAUSTION_COPY[failure.reason] : "The answer could not be completed.";
+    const hygiene = (row.evidence as readonly unknown[]).some(isOutputHygieneFailureEntry);
+    const message = failure ? PROVIDER_EXHAUSTION_COPY[failure.reason] : hygiene ? OUTPUT_HYGIENE_STATUS_MESSAGE : "The answer could not be completed.";
     parts.push({ type: "error", error: { code: "provider_failure", message, retryable: false } });
   }
 

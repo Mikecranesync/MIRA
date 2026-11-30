@@ -62,6 +62,7 @@ from tests.eval import llm_replay  # noqa: E402
 from tests.eval.grader import ScenarioGrade, grade_scenario  # noqa: E402
 from tests.eval.judge import DIMENSIONS, Judge, JudgeResult  # noqa: E402
 from tests.eval.local_pipeline import LocalPipeline, image_to_b64  # noqa: E402
+from tests.eval.run_eval import HUB_NOTEBOOK_RUNNER  # noqa: E402
 
 # ── Rich display ──────────────────────────────────────────────────────────────
 
@@ -105,6 +106,11 @@ def _load_text_fixtures(only: str = "") -> list[dict]:
         with open(path) as f:
             fixture = yaml.safe_load(f)
         if "id" not in fixture:
+            continue
+        if fixture.get("runner") == HUB_NOTEBOOK_RUNNER:
+            # Same exclusion as run_eval._load_fixtures (#6030 F10, #6157): the Hub notebook harness runs these
+            # against the real notebook route; this pipeline cannot verify them. Excluded and disclosed.
+            logger.info("Excluding %s from the offline pipeline runner — runner=%s (Hub notebook harness)", path.name, HUB_NOTEBOOK_RUNNER)
             continue
         fixture["_path"] = str(path)
         # --only substring filter (2026-08-05): run a targeted slice — e.g.

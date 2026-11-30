@@ -12,7 +12,9 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cascadeComplete } from "@/lib/llm/cascade";
-import { openAiRunBudget, resetOpenAiRunBudgetForTests } from "@/capabilities/openai-run-budget";
+import { boundInputTokens, OpenAiRunBudget, openAiRunBudget, resetOpenAiRunBudgetForTests } from "@/capabilities/openai-run-budget";
+import { buildJudgeMessages, JUDGE_OUTPUT_TOKENS, semanticSafetyCheck } from "@/capabilities/answer-safety-check";
+import { canonicalProviders } from "@/lib/inference/canonical-cascade";
 
 const ENV = { ...process.env };
 beforeEach(() => {
@@ -124,7 +126,7 @@ describe("lib/llm/cascade — the OpenAI leg is spend-capped", () => {
     expect(openAiRunBudget().calls).toBe(1);
   });
 
-  it("a failed OpenAI request (non-OK status) releases its hold: the next call may still use OpenAI", async () => {
+  it("an OpenAI rejection releases its hold so the next call may still use OpenAI", async () => {
     process.env.OPENAI_RUN_BUDGET_USD = "0.004";
     const calls = stubFetch({ status: 500 });
     expect((await cascadeComplete(MESSAGES))?.provider).toBe("Groq");
@@ -132,6 +134,36 @@ describe("lib/llm/cascade — the OpenAI leg is spend-capped", () => {
     expect(openAiRunBudget().calls).toBe(0);
     await cascadeComplete(MESSAGES);
     expect(hosts(calls)).toEqual(["api.openai.com", "api.groq.com", "api.openai.com", "api.groq.com"]);
+  });
+
+  it.each([408, 502, 504, 524, 429])("shares OpenAI spend after HTTP %i between completion and the safety judge", async (status) => {
+    for (const name of ["OPENROUTER_API_KEY", "GROQ_API_KEY", "CEREBRAS_API_KEY", "TOGETHERAI_API_KEY"]) delete process.env[name];
+    const provider = canonicalProviders().find((entry) => entry.name === "OpenAI");
+    if (!provider) throw new Error("The test requires an OpenAI provider");
+    const args = { question: "Fixture question", answerText: "Fixture answer", general: false, selectedClass: "unclassified" };
+    const messages = buildJudgeMessages(args);
+    const booking = new OpenAiRunBudget().estimateUsd(boundInputTokens(messages), JUDGE_OUTPUT_TOKENS, provider.model);
+    process.env.OPENAI_RUN_BUDGET_USD = String(booking + 1e-8);
+    const completion = async () => {
+      await expect(cascadeComplete(messages, {
+        maxTokens: JUDGE_OUTPUT_TOKENS,
+        providers: [{ ...provider, key: provider.key }],
+      })).resolves.toBeNull();
+    };
+    const judge = async () => {
+      expect((await semanticSafetyCheck(args)).verdict).toBe("unknown");
+    };
+    for (const [first, second] of [[completion, judge], [judge, completion]]) {
+      resetOpenAiRunBudgetForTests();
+      const calls = stubFetch({ status });
+      await first();
+      const spent = openAiRunBudget().spentUsd;
+      await second();
+      expect(hosts(calls)).toEqual(status === 429 ? ["api.openai.com", "api.openai.com"] : ["api.openai.com"]);
+      expect(openAiRunBudget().heldUsd).toBe(0);
+      expect(openAiRunBudget().spentUsd).toBeCloseTo(status === 429 ? 0 : booking, 10);
+      expect(openAiRunBudget().spentUsd).toBe(spent);
+    }
   });
 
   it("a transport failure (timeout after the request was accepted) books the WORST CASE: repeated timeouts cannot spend past the cap", async () => {
@@ -311,12 +343,15 @@ describe("#6022 F5 — every contacted attempt reaches the caller", () => {
     expect(seen.map(brief)).toEqual([{ provider: "Groq", billed: false, usage: null }]);
   });
 
-  it("control (every caller): a gateway timeout from OpenAI frees the shared run budget's hold, as any non-2xx always has", async () => {
+  it("an OpenAI gateway timeout books the worst case and the fallback still serves", async () => {
     stubHosts({ "api.openai.com": { status: 504 }, "api.groq.com": { content: "ok", usage: { prompt_tokens: 50, completion_tokens: 20 } } });
-    expect((await cascadeComplete(MESSAGES, { providers: [OPENAI, GROQ], maxTokens: 300 }))?.provider).toBe("Groq");
-    expect(openAiRunBudget().heldUsd).toBe(0);
-    expect(openAiRunBudget().spentUsd).toBe(0);
-    expect(openAiRunBudget().calls).toBe(0);
+    const budget = openAiRunBudget();
+    const maxTokens = 300;
+    const booking = budget.estimateUsd(boundInputTokens(MESSAGES), maxTokens, OPENAI.model);
+    expect((await cascadeComplete(MESSAGES, { providers: [OPENAI, GROQ], maxTokens }))?.provider).toBe("Groq");
+    expect(budget.heldUsd).toBe(0);
+    expect(budget.spentUsd).toBe(booking);
+    expect(budget.calls).toBe(1);
   });
 
   it("F5: an HTTP 500 before generation is reported as not billed", async () => {

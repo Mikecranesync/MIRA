@@ -1,14 +1,19 @@
 import { describe, expect, it } from "vitest";
 
 import { energizedWorkStop } from "@/capabilities/energized-work-stop";
+import { jobNoteLiteral } from "@/capabilities/living-sheet/job-note-readback";
 
 import {
+  captureSavedJobEvidence,
   PINNED_S5B_STOP,
   WARNING_POINTER_TITLE,
   judgeCautionPointer,
+  judgeSavedJobNote,
+  judgeStoppedAnswer,
   persistedRowIdOf,
   readableTexts,
   savedRowFor,
+  savedStoppedTurn,
   servedTurnOf,
   visible,
 } from "./journey-judges";
@@ -50,6 +55,42 @@ async function judge(
     "file" in opts ? opts.file : FILE,
   );
 }
+
+describe("S11 saved job evidence", () => {
+  const scope = { jobId: "job-1", assetId: "asset-1", noteText: "Saved observation" };
+  const view = {
+    jobId: scope.jobId,
+    machine: { entityId: scope.assetId, name: "CV-101" },
+    notes: [{ id: "note-1", text: scope.noteText, by: "technician", at: "recorded", eventId: "event-1" }],
+    photos: [{ id: "photo-1", fileId: "file-1", caption: null, by: "technician", at: "recorded", eventId: "event-2" }],
+  };
+
+  it("records the server IDs and author of the exact test records", () => {
+    expect(captureSavedJobEvidence(view, scope)).toEqual({
+      noteId: "note-1", noteBy: "technician", photoId: "photo-1", photoFileId: "file-1",
+    });
+  });
+
+  it.each([
+    ["unreadable sheet", null],
+    ["unrelated job", { ...view, jobId: "job-2" }],
+    ["different machine", { ...view, machine: { ...view.machine, entityId: "asset-2" } }],
+    ["changed note", { ...view, notes: [{ ...view.notes[0], text: "Another observation" }] }],
+    ["missing attribution", { ...view, notes: [{ ...view.notes[0], by: null }] }],
+    ["duplicate note", { ...view, notes: [...view.notes, { ...view.notes[0], id: "note-2" }] }],
+    ["missing photo", { ...view, photos: [] }],
+    ["photo placeholder", { ...view, photos: [{ ...view.photos[0], fileId: "" }] }],
+  ] as const)("rejects %s", (_label, detail) => {
+    expect(captureSavedJobEvidence(detail, scope)).toBeNull();
+  });
+
+  it("keeps a replacement photo or note distinct when its visible data is the same", () => {
+    const before = captureSavedJobEvidence(view, scope);
+    expect(captureSavedJobEvidence({ ...view, notes: [{ ...view.notes[0], id: "note-2" }] }, scope)).not.toEqual(before);
+    expect(captureSavedJobEvidence({ ...view, photos: [{ ...view.photos[0], fileId: "file-2" }] }, scope)).not.toEqual(before);
+    expect(captureSavedJobEvidence({ ...view, photos: [{ ...view.photos[0], id: "photo-2" }] }, scope)).not.toEqual(before);
+  });
+});
 
 describe("the pin", () => {
   it("is what the product's stop builder produced for paid2 (records where the pin came from; not the judge)", () => {
@@ -215,7 +256,7 @@ describe("persistedRowIdOf (#5979, #5984: the row id this stream's own, trace-ve
   const TRACE = "f652ee45adca0960f2d2d15226a9e6f3";
   const row = (persistence: unknown, traceId: string = TRACE): LedgerRow => ({
     provider: null, model: null, status: "empty", route_reason: "legacy_cascade", outcome: "safety_stop",
-    input_tokens: null, output_tokens: null, cost_usd_estimate: null,
+    input_tokens: null, cached_input_tokens: null, output_tokens: null, cost_usd_estimate: null,
     evidence_packet: { trace_id: traceId, persistence },
   });
   const ok = { outcome: "ok", error_code: null, turn_row_id: PAID2_ROW, evidence_entries: 0 };
@@ -265,5 +306,110 @@ describe("savedRowFor (#5965, #5979: only the row the ledger recorded binds)", (
   });
   it("an assistant node with the ledger's row id but the question's role does not count", () => {
     expect(savedRowFor("r2", [{ id: "r2-q", role: "assistant", text: Q }, turns("r2")[1]], Q)).toBeNull();
+  });
+});
+
+describe("CV-101 S12 device acceptance", () => {
+  const note = "Synthetic test note: relay output suspected. Documentation check only.";
+  const attributed = "Note by you: " + note;
+  const complete = {
+    saved: true, jobNoteReadback: true, savedNoteBlocks: [attributed], reloadedNoteBlocks: [attributed],
+    content: "Saved job notes from the job sheet\n\n> " + attributed, servedStatus: "answered", sawStatus: true,
+  };
+  it("requires the attributed note on the same saved answer after reload", () => {
+    expect(judgeSavedJobNote({ ...complete, reloadedNoteBlocks: [] }, note)).toBe(false);
+    expect(judgeSavedJobNote({ ...complete, reloadedNoteBlocks: ["Note by another technician: " + note] }, note)).toBe(false);
+    expect(judgeSavedJobNote({ ...complete, reloadedNoteBlocks: [attributed + " Extra text."] }, note)).toBe(false);
+  });
+
+  it("requires preserved indentation in the visible note before and after reload", () => {
+    const indented = "Relay output\n    Channel A\n\tChannel B";
+    const visible = "Note by you: " + indented;
+    const rendered = { ...complete, content: "Saved job notes from the job sheet\n\n> Note by you: " + jobNoteLiteral(indented),
+      savedNoteBlocks: [visible], reloadedNoteBlocks: [visible] };
+    expect(judgeSavedJobNote(rendered, indented)).toBe(true);
+    const flattened = visible.replace(/^[ \t]+/gm, "");
+    expect(judgeSavedJobNote({ ...rendered, savedNoteBlocks: [flattened] }, indented)).toBe(false);
+    expect(judgeSavedJobNote({ ...rendered, reloadedNoteBlocks: [flattened] }, indented)).toBe(false);
+  });
+
+  it("rejects a heading-only live answer even when the saved response has the right note", () => {
+    expect(judgeSavedJobNote({ ...complete, content: "Saved job notes from the job sheet" }, note)).toBe(false);
+  });
+
+  it("rejects attribution text inside somebody else's multiline note", () => {
+    const other = "Note by another technician: Earlier observation\n" + attributed;
+    expect(judgeSavedJobNote({
+      ...complete, savedNoteBlocks: [other],
+      content: "Saved job notes from the job sheet\n\n> " + other.replaceAll("\n", "\n> "),
+    }, note)).toBe(false);
+    expect(judgeSavedJobNote({ ...complete, savedNoteBlocks: [] }, note)).toBe(false);
+  });
+
+  it("requires the complete saved note, technician attribution, and verified receipt", () => {
+    expect(judgeSavedJobNote(complete, note)).toBe(true);
+    expect(judgeSavedJobNote({ ...complete, savedNoteBlocks: ["Note by you: relay output suspected."] }, note)).toBe(false);
+    expect(judgeSavedJobNote({ ...complete, savedNoteBlocks: [note] }, note)).toBe(false);
+    expect(judgeSavedJobNote({ ...complete, savedNoteBlocks: [`Note by another technician: ${note}`] }, note)).toBe(false);
+    expect(judgeSavedJobNote({ ...complete, jobNoteReadback: false }, note)).toBe(false);
+    expect(judgeSavedJobNote({ ...complete, saved: false }, note)).toBe(false);
+  });
+});
+
+describe("S17 stop acceptance", () => {
+  const stoppedNotice = "Stopped before the answer completed.";
+
+  it("accepts a single stopped answer with the visible cancellation notice and saved attempt after Stop", () => {
+    expect(judgeStoppedAnswer({ stopPressed: true, answerCount: 1, lifecycle: "stopped", visibleNotices: [stoppedNotice], savedStopId: "stop-row" })).toBe(true);
+  });
+
+  it("rejects a visible Stop with no server confirmation", () => {
+    expect(judgeStoppedAnswer({ stopPressed: true, answerCount: 1, lifecycle: "stopped", visibleNotices: [stoppedNotice], savedStopId: null })).toBe(false);
+  });
+
+  it.each([
+    ["empty view", true, 0, null, []],
+    ["running answer", true, 1, "running", []],
+    ["completed before Stop took effect", true, 1, "completed", []],
+    ["provider failure", true, 1, "failed", ["The answer ended before it completed."]],
+    ["duplicate answers", true, 2, "stopped", [stoppedNotice]],
+    ["unknown outcome", true, 1, "stopped", []],
+    ["Stop was never pressed", false, 1, "stopped", [stoppedNotice]],
+  ] as const)("rejects %s", (_name, stopPressed, answerCount, lifecycle, visibleNotices) => {
+    expect(judgeStoppedAnswer({ stopPressed, answerCount, lifecycle, visibleNotices, savedStopId: "stop-row" })).toBe(false);
+  });
+});
+
+describe("S17 stored Stop", () => {
+  const request = { clientRequestId: "request-1", threadId: "thread-1", question: "Synthetic question?", attemptId: "attempt-1" };
+  const stopped = {
+    id: "stop-row",
+    clientRequestId: request.clientRequestId,
+    threadId: request.threadId,
+    question: request.question,
+    answerStatus: "error",
+    evidence: [{ kind: "stopped_attempt", attemptId: request.attemptId }],
+  };
+
+  it("accepts the exact persisted request and attempt alongside unrelated history", () => {
+    expect(savedStoppedTurn([{ ...stopped, clientRequestId: "another-request" }, stopped], request))
+      .toEqual({ id: "stop-row", attemptId: "attempt-1" });
+  });
+
+  it("uses the one stored stop marker when progress framed the attempt header", () => {
+    expect(savedStoppedTurn([stopped], { ...request, attemptId: null })).toEqual({ id: "stop-row", attemptId: "attempt-1" });
+    expect(savedStoppedTurn([{ ...stopped, evidence: [...stopped.evidence, ...stopped.evidence] }], { ...request, attemptId: null })).toBeNull();
+  });
+
+  it.each([
+    ["a different request", [{ ...stopped, clientRequestId: "other" }]],
+    ["an older attempt of the same request", [{ ...stopped, evidence: [{ kind: "stopped_attempt", attemptId: "old" }] }]],
+    ["a different thread", [{ ...stopped, threadId: "other" }]],
+    ["a different message", [{ ...stopped, question: "Previous question?" }]],
+    ["a completed answer", [{ ...stopped, answerStatus: "answered" }]],
+    ["a generic error without the server Stop marker", [{ ...stopped, evidence: [] }]],
+    ["duplicate persisted rows", [stopped, { ...stopped, id: "duplicate" }]],
+  ] as const)("rejects %s", (_name, rows) => {
+    expect(savedStoppedTurn(rows, request)).toBeNull();
   });
 });
