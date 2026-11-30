@@ -507,11 +507,17 @@ export function persistedMeta(
 }
 
 /** A persisted GET row → its two turns (question, answer). STOPPED-TURN CONTRACT
- *  (STRM-2): `answerStatus==="error"` with text is a stopped turn (partial shown,
- *  no citations/basis/evidence); with null text it is the provider-failure copy. */
+ *  (STRM-2): `answerStatus==="error"` with text or a `stopped_attempt` marker is a stopped
+ *  turn (partial shown, no citations/basis/evidence); otherwise it is the provider-failure copy. */
 export function turnsFromPersisted(row: PersistedTurn & { createdAt?: string }, meta: HubNotebookMeta): InteractionTurn[] {
   const at = row.createdAt ?? meta.capturedAt;
-  const stopped = row.answerStatus === "error" && !!row.answerText;
+  // #6240 R2 F5: the route records a technician Stop with a `stopped_attempt` marker, and with the
+  // answer gate on it saves no text, so the marker decides. Partial text still marks an older row.
+  // `PersistedTurn.evidence` (guarded legacy type) predates this marker; read it as unknown.
+  const stopMarked = (row.evidence as readonly unknown[]).some(
+    (e) => typeof e === "object" && e !== null && (e as { kind?: unknown }).kind === "stopped_attempt",
+  );
+  const stopped = row.answerStatus === "error" && (!!row.answerText || stopMarked);
   const disputed = hasIdentityDispute(row.evidence);
   const threadId = threadIdFor(meta);
   const { citations, machineEvidence, visualEvidence } = splitEvidence(row.evidence);
