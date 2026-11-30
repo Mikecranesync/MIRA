@@ -43,6 +43,17 @@ export function asksAboutElectricalHazard(text: string): boolean {
  *  insensitive) contributes manufacturer-vocabulary terms to the query set. */
 const SYNONYMS: ReadonlyArray<readonly [RegExp, readonly string[]]> = [
   [/\bslow(?:\s|-)?down\b|\bramp\s*down\b|\bdecel\w*\b/i, ["deceleration", "decel time"]],
+  // Answer Test 2026-11-27 Q11: "I just killed power to the GS10. How long until I can
+  // open it up?" shares no word with the manual's answer ("Wait at least FIVE minutes
+  // after all display lamps have turned off", GS10 p. 6-3; 10 minutes, p. 6-4), so the
+  // search landed on the dEb/Lv power-loss page instead. Fires on power-removed or
+  // how-long-before-opening phrasing; adds the manual's own wait-time words. A bare
+  // "powered off" does not fire: "powered off but is there still live voltage" is the
+  // hazard rule's question, and these words would lift the wrong passage there.
+  [
+    /\b(?:killed|kill|cut|shut\s*off|turned\s*off|removed|pulled|dropped|locked\s*out)\s+(?:the\s+)?(?:main\s+)?(?:power|mains|supply|feed)\b|\bhow\s+long\b[^.?!]*\b(?:open|touch|work\s+on|service|get\s+into|take\s+(?:the\s+)?cover)\b/i,
+    ["wait minutes", "display lamps turned off", "capacitor discharge"],
+  ],
   [/\b(?:too )?long to stop\b|\bstop(?:ping)?\s*time\b|\btakes? (?:too )?long to stop\b|\bslow to stop\b/i, ["deceleration", "decel time"]],
   [/\bspeed(?:\s|-)?up\b|\bramp\s*up\b|\baccel\w*\b/i, ["acceleration", "accel time"]],
   [/\bramp\b/i, ["accel time", "decel time"]],
@@ -118,8 +129,15 @@ export type ExpandedQuery = {
 // or 3+ digits (ABB 3210).
 // A 1–2 digit number is meaningless alone, so it stays bound to its keyword
 // ("Alarm 7"). Plain words ("this", "history", "mean") never qualify.
+// Answer Test 2026-11-27 Q2: "GS10 just tripped CE10" named no code, because
+// "tripped" is not "trip" — `\btrip` matched, and the "ped" left over was read
+// as the token. The keyword now takes its everyday inflections (trips, tripped,
+// faulted, alarms) and must end on a word boundary.
 const CODE_AFTER_KEYWORD =
-  /\b(fault|alarm|warning|error|trip)(?:\s+code)?\s*#?\s*([A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*)/gi;
+  /\b(fault(?:s|ed|ing)?|alarm(?:s|ed|ing)?|warning|error(?:s)?|trip(?:s|ped|ping)?)\b(?:\s+code)?\s*#?\s*([A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*)/gi;
+/** The keyword's own form, for the "Alarm 7" phrase: only the bare keyword
+ *  names a numbered row ("alarms 7" is not how a manual writes it). */
+const BARE_CODE_KEYWORD = /^(fault|alarm|warning|error|trip)$/i;
 const DOTTED_CODE = /\b[A-Za-z]{1,3}\.[A-Za-z]{1,4}\d{0,3}\b/g;
 
 function codeLike(tok: string): boolean {
@@ -139,7 +157,31 @@ function codeLike(tok: string): boolean {
 // #4224 follow-up — the keyword can come AFTER the code ("overcurrent oC fault",
 // "F4 trips"). Same shape test as the forward rule, except a bare number never
 // qualifies here: "PowerFlex 753 fault" names a model, not a code.
-const CODE_BEFORE_KEYWORD = /\b([A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*)\s+(fault|alarm|warning|error|trip)s?\b/gi;
+const CODE_BEFORE_KEYWORD = /\b([A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*)\s+(fault|alarm|warning|error|trip)(?:s|ed|ped|ping|ing)?\b/gi;
+
+// Answer Test 2026-11-27 Q10: "GS10 shows GFF. What does it mean?" A drive's
+// display says the code; the technician says it "shows", "reads" or "is
+// flashing" it, with no fault keyword. After such a verb, a code-shaped token
+// (CE10, oC) counts, and so does a short all-caps word (GFF, OCA, bUS reads as
+// mixed case already) unless it is an ordinary acronym or status word. A bare
+// number never counts here: "the meter reads 480" is a reading, not a code.
+// A token that turns out to name the product is still demoted by the
+// selectivity guard in retrieveNodeChunks.
+const CODE_AFTER_DISPLAY_VERB =
+  /\b(?:shows?|showing|displays?|displaying|reads|flashing|flashes|threw|throws|throwing)\s+(?:an?\s+|the\s+)?(?:code\s+)?([A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*)/gi;
+const NOT_A_DISPLAY_CODE = new Set([
+  "PLC", "VFD", "HMI", "LED", "LCD", "RPM", "AMP", "AMPS", "VAC", "VDC", "CPU", "USB",
+  "RUN", "STOP", "OFF", "ON", "OK", "YES", "NO", "ALL", "THE", "AND", "FOR", "NOT",
+  "MSG", "COM", "COMM", "NET", "LINK", "HZ", "KW", "HP", "MAX", "MIN", "SET", "END",
+]);
+function displayCodeLike(tok: string): boolean {
+  if (/^\d+$/.test(tok)) return false;
+  if (codeLike(tok)) return true;
+  const up = tok.toUpperCase();
+  if (NOT_A_DISPLAY_CODE.has(up)) return false;
+  if (DRIVE_MNEMONICS.has(tok)) return true;
+  return /^[A-Z]{3,4}$/.test(tok);
+}
 
 // Two-letter all-caps drive mnemonics (OC, OV, UV, GF, OL, OH). Not code-like
 // on their own, so they count only in a bare terse message where there is
@@ -183,6 +225,17 @@ const CAPS_MNEMONIC = {
 // inside F40…F49 on every fault page. One letter only: a two-letter prefix is
 // a family name or a drive mnemonic ("GS10", "oC"), never a zero-padded ID.
 export function codeSpellings(tok: string): string[] {
+  // Answer Test 2026-11-27 Q5: "register 0x2001" found only the one page that
+  // writes "0x2001" (a block-transfer example), never the address table, which
+  // prints the hex address bare under a Hex column ("2001 48194 20001") or
+  // with an H suffix in other manuals ("2001H"). A 0x code is searched under
+  // all three spellings; the selectivity guard demotes a bare form that turns
+  // out to be common in the document.
+  const hex = /^0x([0-9A-Fa-f]{2,8})$/.exec(tok.trim());
+  if (hex) {
+    const digits = hex[1]!.toUpperCase();
+    return [...new Set([tok, `${digits}H`, digits])];
+  }
   const m = /^([A-Za-z])(\d{2,4})$/.exec(tok.trim());
   if (!m) return [tok];
   const [, letters, digits] = m;
@@ -208,8 +261,12 @@ function extractCodeTokens(q: string): string[] {
   const out = new Set<string>();
   for (const m of q.matchAll(CODE_AFTER_KEYWORD)) {
     const tok = m[2];
-    if (/^\d{1,2}$/.test(tok)) out.add(`${m[1]} ${tok}`);
-    else if (codeLike(tok)) out.add(tok);
+    if (/^\d{1,2}$/.test(tok)) {
+      if (BARE_CODE_KEYWORD.test(m[1])) out.add(`${m[1]} ${tok}`);
+    } else if (codeLike(tok)) out.add(tok);
+  }
+  for (const m of q.matchAll(CODE_AFTER_DISPLAY_VERB)) {
+    if (displayCodeLike(m[1])) out.add(m[1]);
   }
   for (const m of q.matchAll(CODE_BEFORE_KEYWORD)) {
     const tok = m[1];
