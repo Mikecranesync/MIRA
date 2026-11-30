@@ -12,7 +12,7 @@
 //
 // Run: cd mira-mobile && npx vitest run src/unified/__tests__/interrupted-send-6229
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 class ResizeObserverStub {
   observe() {}
@@ -22,6 +22,10 @@ class ResizeObserverStub {
 (globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= ResizeObserverStub;
 if (!("scrollTo" in Element.prototype)) {
   Object.defineProperty(Element.prototype, "scrollTo", { value: () => {}, writable: true });
+}
+
+if (!("scrollIntoView" in Element.prototype)) {
+  Object.defineProperty(Element.prototype, "scrollIntoView", { value: () => {}, writable: true });
 }
 
 const { askNotebook, getNotebookDetail, realAsk } = vi.hoisted(() => ({
@@ -52,6 +56,7 @@ vi.mock("../../api/resources", async (importOriginal) => {
 });
 
 import { NotebookScreen } from "../../screens/NotebookScreen";
+import { liveTurnMessages } from "../../chat-adapter/turns-to-parts";
 import { ENERGIZED_ELECTRICAL_HAZARD, type ChatTurn } from "../../lib/sse";
 
 const frame = (o: unknown) => `data: ${JSON.stringify(o)}\n\n`;
@@ -120,6 +125,103 @@ const SURFACES: [string, boolean][] = [
   ["classic", false],
   ["ChatV2", true],
 ];
+
+describe("#6242 when a retry is stopped", () => {
+  it("keeps a received electrical directive on a stopped live turn", () => {
+    const [, answer] = liveTurnMessages("q", {
+      answer: "",
+      citations: [],
+      status: "stopped",
+      sawStatus: false,
+      safetyDirective: ENERGIZED_ELECTRICAL_HAZARD,
+    }, 0);
+    expect(answer.parts).toContainEqual({
+      type: "safety_notice",
+      trigger: ENERGIZED_ELECTRICAL_HAZARD,
+      terminal: false,
+    });
+    expect(answer.lifecycle).toBe("stopped");
+  });
+});
+
+describe.each([...SURFACES, ["Unified", true]] as const)("#6242 on %s", (surface, available) => {
+  it("keeps the received warning through a retry that fails before headers", async () => {
+    let finishRetriedStream!: () => void;
+    const incompleteBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(frame({ kind: "content", content: "The retry started to answer." })));
+        finishRetriedStream = () => controller.close();
+      },
+    });
+    let rejectRetry!: (error: TypeError) => void;
+    const retryResponse = new Promise<Response>((_resolve, reject) => { rejectRetry = reject; });
+    const chatFetch = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(rejectingAfter(HAZARD_FRAME))
+      .mockReturnValueOnce(retryResponse)
+      .mockResolvedValueOnce(new Response(incompleteBody, { headers: { "Content-Type": "text/event-stream" } }))
+      .mockResolvedValueOnce(new Response(
+        frame({ kind: "content", content: "The replacement answer arrived." }) +
+        frame({ kind: "status", status: "answered" }),
+        { headers: { "Content-Type": "text/event-stream" } },
+      ));
+    vi.stubGlobal("fetch", (path: RequestInfo | URL, init?: RequestInit) =>
+      init?.method === "POST" ? chatFetch(path, init) : Promise.resolve(Response.json(detail())),
+    );
+    askNotebook.mockImplementation(realAsk.fn!);
+
+    const question = "Can this energized equipment be inspected?";
+    const retryButton = { name: surface === "Unified" ? "Try again" : "Retry", exact: true };
+    if (surface === "Unified") {
+      render(
+        <NotebookScreen
+          id="nb1"
+          backRef={{ current: null }}
+          onExit={() => {}}
+          chromeless
+          unifiedShell={{ projects: [], machines: [], onOpenItem: () => {} }}
+        />,
+      );
+      const input = await screen.findByRole("textbox");
+      fireEvent.change(input, { target: { value: question } });
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    } else {
+      mount(available);
+      await ask(question);
+    }
+
+    const transcript = surface === "Unified" ? within(screen.getByLabelText("Conversation")) : screen;
+    const warnings = () => document.querySelectorAll(
+      '[data-testid="safety-notice"][data-variant="directive"], [data-part-type="safety_notice"][data-severity="warning"]',
+    );
+    const firstRetry = await screen.findByRole("button", retryButton);
+    expect(warnings()).toHaveLength(1);
+    await act(async () => fireEvent.click(firstRetry));
+    await waitFor(() => expect(chatFetch).toHaveBeenCalledTimes(2));
+    expect.soft(warnings()).toHaveLength(1);
+    await act(async () => rejectRetry(new TypeError("network connection was lost")));
+    const nextRetry = await screen.findByRole("button", retryButton);
+    expect(warnings()).toHaveLength(1);
+    expect(transcript.getAllByText(question)).toHaveLength(1);
+    expect(screen.queryAllByText(/the answer was interrupted/i)).not.toHaveLength(0);
+
+    await act(async () => fireEvent.click(nextRetry));
+    expect(await screen.findByText("The retry started to answer.")).toBeTruthy();
+    expect.soft(warnings()).toHaveLength(1);
+    await act(async () => finishRetriedStream());
+    const finalRetry = await screen.findByRole("button", retryButton);
+    expect(warnings()).toHaveLength(1);
+
+    await act(async () => fireEvent.click(finalRetry));
+    expect(await screen.findByText("The replacement answer arrived.")).toBeTruthy();
+    expect(transcript.getAllByText(question)).toHaveLength(1);
+    expect(warnings()).toHaveLength(0);
+    expect(screen.queryByRole("button", retryButton)).toBeNull();
+    expect(chatFetch).toHaveBeenCalledTimes(4);
+    const ids = chatFetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).clientRequestId);
+    expect(ids[0]).toEqual(expect.any(String));
+    expect(ids).toEqual([ids[0], ids[0], ids[0], ids[0]]);
+  });
+});
 
 describe.each(SURFACES)("#6169 R3 F4 on the screen (%s): a read that rejects after the warning", (_n, available) => {
   it("keeps one warning, makes no claim, and retries the SAME request", async () => {
