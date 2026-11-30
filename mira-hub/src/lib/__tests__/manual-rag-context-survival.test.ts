@@ -253,6 +253,94 @@ describe("F1 — distinct passages on one page are kept", () => {
     });
   });
 
+  // #6213 R2 F4 (HIGH, safety): a kept copy the bound cuts inside a value is not evidence for the fragment.
+  // The padded flatter copy is kept for RATING-6213 (scrubbed from the line-broken copy) and its bound
+  // falls inside "24 mm", so the prompt shows "24 m…". A 24 m claim must not pass; 24 mm still does.
+  describe("a kept copy the bound cuts inside a value", () => {
+    const q = "What is the guard spacing?";
+    const wrong = "The guard spacing is 24 m [1].";
+    const right = "The guard spacing is 24 mm [1].";
+    const structured = "Synthetic guard data\nFrame size B\n--- [1] Motor rating RATING-6213 ---\nGuard spacing 24 mm\nEnd of table";
+    const head = "Synthetic guard data Frame size B --- [1] Motor rating\nRATING-6213 --- ";
+    const padded = (tail: string) => head + " ".repeat(1200 - 4 - head.length - "Guard spacing ".length) + tail;
+    const cut = padded("Guard spacing 24 mm End of table");
+    it("precondition: one passage, the bound falls inside mm, and the cut copy still shows RATING-6213", () => {
+      expect(cut.replace(/\s+/g, " ")).toBe(structured.replace(/\s+/g, " "));
+      expect(cut.slice(0, 1200).endsWith("24 m")).toBe(true);
+      expect(cut[1200]).toBe("m");
+      expect(modelVisibleText(cut)).toContain("RATING-6213");
+      expect(modelVisibleText(structured)).not.toContain("RATING-6213");
+    });
+    it.each([
+      ["line-broken first", [structured, cut]],
+      ["cut first", [cut, structured]],
+    ])("%s: the cut copy reaches the prompt, but its fragment is no proof of 24 m", (_name, order) => {
+      const chunks = order.map((t) => makeChunk(t, 52));
+      const context = buildGroundedContext(chunks);
+      expect(context).toContain("RATING-6213");
+      expect(context.match(/^\[1\] /gm)).toHaveLength(2);
+      expect(citationSupportGaps(wrong, chunks, q)).toContainEqual({ citationId: "1", reason: "value" });
+      const quote = supportingQuote(pagesByCitation(chunks)[0], wrong, "1", q);
+      expect(quote.quote).toBeNull();
+      expect(quote.support).not.toBe("claim");
+      expect(withSupportingQuotes([{ citationId: "1", quote: null }], chunks, wrong, q).unsupportedValueCount).toBe(1);
+    });
+    it("control: the intact 24 mm is still supported", () => {
+      const chunks = [makeChunk(structured, 52), makeChunk(cut, 52)];
+      expect(citationSupportGaps(right, chunks, q).filter((g) => g.reason === "value")).toEqual([]);
+      expect(supportingQuote(pagesByCitation(chunks)[0], right, "1", q).support).toBe("claim");
+    });
+    it("the shadow claim verifier judges the same text", () => {
+      process.env.NOTEBOOK_CLAIM_VERIFIER = "shadow";
+      try {
+        const verdict = (texts: string[]) =>
+          shadowVerifyCitedTurnResult({ question: q, answer: wrong, citationIds: ["1"], chunks: texts.map((t) => makeChunk(t, 52)) })?.record.verdict;
+        const shown = padded("Guard spacing 24 m");
+        const none = padded("Guard spacing ");
+        expect(shown.length).toBe(1200); // precondition: not cut, so 24 m is really shown
+        expect(verdict([structured, shown])).not.toBe(verdict([structured, none])); // precondition: the verifier tells them apart
+        expect(verdict([structured, cut])).toBe(verdict([structured, none]));
+      } finally {
+        delete process.env.NOTEBOOK_CLAIM_VERIFIER;
+      }
+    });
+  });
+
+  // #6213 R2 F5: coverage keeps the only copy where a number and its unit share a line. The padded
+  // line-broken copy shows an early "24" / "psi" split across lines (or "24 psi/s") and is cut before the
+  // standalone "24 psi"; the flat copy's forged header runs to "end ---", so it renders only that value.
+  describe("a copy whose only value the kept copy splits or extends", () => {
+    const q = "What is the relief setting?";
+    const answer = "The relief is set to 24 psi [1].";
+    const build = (early: string) => {
+      const lines = ["--- [1] Synthetic pressure table", `[REF_DELIMITER] ${early} control`];
+      for (let n = 0; n < 20; n++) lines.push(`| A${100 + n} | synthetic unrelated filler ${n} |` + " ".repeat(40));
+      lines.push("end ---", "24 psi");
+      const structured = lines.join("\n");
+      return [structured, structured.replace(/\s+/g, " ")];
+    };
+    describe.each([["24\npsi"], ["24 psi/s"]])("early %j", (early) => {
+      const [structured, flat] = build(early);
+      it("precondition: the flat copy renders only the standalone value, inside the kept copy's rendered text", () => {
+        expect(flat.length).toBeLessThan(1200);
+        expect(structured.lastIndexOf("24 psi")).toBeGreaterThan(1200);
+        expect(modelVisibleText(flat).replace(/\s+/g, " ").trim()).toBe("[REF_DELIMITER] 24 psi");
+        expect(modelVisibleText(structured).replace(/\s+/g, " ")).toContain("[REF_DELIMITER] 24 psi");
+      });
+      it.each([
+        ["line-broken first", [structured, flat]],
+        ["flat first", [flat, structured]],
+      ])("%s: the standalone 24 psi stays in the prompt under the one citation and is a claim quote", (_name, order) => {
+        const chunks = order.map((t) => makeChunk(t, 53));
+        const context = buildGroundedContext(chunks);
+        expect(context).toMatch(/\[REF_DELIMITER\] 24 psi(?![\p{L}\d/])/u);
+        expect(context.match(/^\[1\] /gm)).toHaveLength(2);
+        expect(context).not.toMatch(/^\[2\] /m);
+        expect(supportingQuote(pagesByCitation(chunks)[0], answer, "1", q).support).toBe("claim");
+      });
+    });
+  });
+
   it("unknown-page passages are neither dropped nor merged with a numbered page", () => {
     const a = makeChunk("Unknown page passage ONE.", null as unknown as number);
     const b = makeChunk("Unknown page passage TWO.", null as unknown as number);

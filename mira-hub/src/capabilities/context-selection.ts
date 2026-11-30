@@ -39,6 +39,38 @@ export const SHOWN_CHARS = 1200;
 export const modelVisibleText = (content: string): string => neutralizeReferenceText(content.slice(0, SHOWN_CHARS));
 
 /**
+ * A number (or range) on the last shown line followed by at most two more words up to the cut: a value the
+ * omitted text may still continue ("24 m" of "24 mm", "10 to 2" of "10 to 20 mm", "24 V" of "24 V DC").
+ */
+const CUT_VALUE_RE =
+  /(?<![\p{L}\p{N}.])(?:[-−±≤≥<>]=?[ \t]*)?\d+(?:[.,]\d*)*(?:[ \t]*(?:-|–|…|\.\.\.|to)[ \t]*[-−]?[ \t]*(?:\d+(?:[.,]\d*)*)?)?(?:[ \t]*[^\s|]+){0,2}[ \t]*$/u;
+
+/**
+ * What the evidence readers may treat as shown (#6213 R2 F4): modelVisibleText, less a value the bound cuts
+ * (supporting-quote.ts pagesByCitation, the shadow claim verifier). The prompt still shows the fragment,
+ * with its ellipsis; the readers never take "24 m…" as proof of 24 m. A cut the omitted text cannot
+ * continue (end of passage, or a line break next) keeps the whole text.
+ */
+export function modelVisibleEvidence(content: string): string {
+  const shown = modelVisibleText(content);
+  if (content.length <= SHOWN_CHARS || /^[ \t]*(?:[\r\n]|$)/.test(content.slice(SHOWN_CHARS))) return shown;
+  const from = Math.max(shown.lastIndexOf("\n"), shown.lastIndexOf("\r")) + 1;
+  const m = CUT_VALUE_RE.exec(shown.slice(from));
+  return m ? shown.slice(0, from + m.index) : shown;
+}
+
+/**
+ * Each number with its sign, range and next word, as one line lays them out (#6213 R2 F5): "24\npsi"
+ * gives "24", "24 psi/s" gives "24 psi/s", "24 psi" gives "24 psi". The evidence readers read a value
+ * only within one line and reject one a "/" or a qualifier continues, so a copy that collapses to the
+ * same words can still show a value no other copy does.
+ */
+const QUANTITY_RE =
+  /(?<![\p{L}\p{N}.])(?:[-−±≤≥<>]=?[ \t]*)?\d+(?:\.\d+)?(?:[ \t]*(?:-|–|…|\.\.\.|to)[ \t]*[-−]?[ \t]*\d+(?:\.\d+)?)?(?:[ \t]*[^\s\d]\S*)?/gu;
+const quantities = (content: string): Set<string> =>
+  new Set([...modelVisibleEvidence(content).matchAll(QUANTITY_RE)].map((m) => m[0].replace(/[ \t]+/g, " ")));
+
+/**
  * The model-visible text of one copy, whitespace collapsed for comparing copies. Coverage is judged on
  * this, not on the raw text (#6213): where a copy's line breaks fall changes what the scrubber removes,
  * so two copies of one passage can show different facts.
@@ -80,7 +112,9 @@ function shows(shown: string, text: string, fragmentEnd: boolean): boolean {
  * a kept copy (#6201 Codex R1 F1, #6213): padding can push a line-broken copy's 1200-character bound
  * short of what the flattened copy showed on main, and the reference scrubber can remove a span from one
  * copy that a differently placed line break keeps in another. Such a copy is shown too, under the same
- * citation, so no text main showed is lost. Without scrubbing this is the reach rule: rendered copies
+ * citation, so no text main showed is lost. A copy is also kept when it lays out a value differently
+ * (#6213 R2 F5): every number-and-word it shows on one line must also appear that way in the copy that
+ * covers it, or the copy may be the only one the evidence readers can read the value from. Without scrubbing this is the reach rule: rendered copies
  * are then prefixes of one text, so only the copy reaching furthest can add anything.
  *
  * The prompt builder (lib/manual-rag.ts) and the validators (supporting-quote.ts pagesByCitation)
@@ -108,15 +142,15 @@ export function modelVisibleChunks<T extends DedupeChunk>(chunks: readonly T[]):
   for (const copies of groups) {
     let structured = copies[0];
     for (const c of copies) if (lineBreaks(c.content) > lineBreaks(structured.content)) structured = c;
-    const shown = [rendered(structured.content)];
+    const shown = [{ text: rendered(structured.content), qty: quantities(structured.content) }];
     const keep = new Set<T>([structured]);
     const extras = copies
       .filter((c) => c !== structured)
-      .map((c) => ({ c, text: rendered(c.content), fragmentEnd: cutInsideToken(c.content) }))
+      .map((c) => ({ c, text: rendered(c.content), fragmentEnd: cutInsideToken(c.content), qty: quantities(c.content) }))
       .sort((a, b) => b.text.length - a.text.length);
-    for (const { c, text, fragmentEnd } of extras) {
-      if (shown.some((s) => shows(s, text, fragmentEnd))) continue;
-      shown.push(text);
+    for (const { c, text, fragmentEnd, qty } of extras) {
+      if (shown.some((s) => shows(s.text, text, fragmentEnd) && [...qty].every((q) => s.qty.has(q)))) continue;
+      shown.push({ text, qty });
       keep.add(c);
     }
     for (const c of copies) if (keep.has(c)) kept.push(c);
