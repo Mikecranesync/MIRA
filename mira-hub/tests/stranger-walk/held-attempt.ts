@@ -111,9 +111,10 @@ export function boundArchive(archived: unknown, tenantId: string, keys: HeldAtte
  * S17 may then name the saved stop's attempt. A copy for this tenant, this step and this request id,
  * written before any attempt was named, joins the next read. It never decides on its own: the named
  * attempt is always read again, and a sweep needs that read itself to show it complete as well as
- * the merged copy. The merged copy takes the marker's keys only once such a read confirms it; until
- * then it keeps the request-only keys, so it never becomes an exact copy that skips the read
- * (#6273 r1 F1). Anything else stays bound to its exact keys.
+ * the merged copy. The merged copy always keeps the request-only keys, even after such a read
+ * confirms it, so it never becomes an exact copy that skips the read: that sweep may still keep the
+ * tenant, and a later attempt under the same request must be read (#6273 r1 F1, r2 F3). Anything
+ * else stays bound to its exact keys.
  */
 export function upgradableArchive(archived: unknown, tenantId: string, keys: HeldAttemptKeys): AttemptEvidence | null {
   if (keys.attemptId === null || !archived || typeof archived !== "object") return null;
@@ -357,9 +358,11 @@ export async function closeoutHeldAttempt(opts: {
   // An upgraded copy never decides on its own rows: the fresh read must show the named attempt complete too (#6271).
   const upgraded = prior !== null && exact === null;
   const fresh = !upgraded || evidenceComplete(read, keys.attemptId);
-  // Until a fresh read confirms the named attempt, the copy keeps the request-only keys, so the no-read shortcut
-  // for an exact copy never applies to it and the next closeout reads again (#6273 r1 F1).
-  const archiveKeys = fresh ? keys : { ...keys, attemptId: null };
+  // An upgraded copy keeps the request-only keys even once a read confirms the named attempt, so the no-read
+  // shortcut for an exact copy never applies to it and every later closeout reads again (#6273 r1 F1). A
+  // confirmed sweep may still keep the tenant (CV_KEEP=1, a failed teardown), and a later attempt under the
+  // same request must then be read, not trusted from this copy (#6273 r2 F3).
+  const archiveKeys = upgraded ? { ...keys, attemptId: null } : keys;
   const archive: HeldAttemptArchive = { keys: archiveKeys, tenantId: opts.tenantId, readAt: (opts.now ?? (() => new Date()))().toISOString(), complete, ...merged };
   if (complete && named && fresh) return { sweep: true, archive, note: null };
   const why = unreadable ?? (!named ? "no attempt id names the held turn, so only what its request id finds is copied"

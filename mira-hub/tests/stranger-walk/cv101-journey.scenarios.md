@@ -198,8 +198,9 @@ Two further conditions (#5943, #5944):
 - Once the marker names an attempt, a copy written for this tenant, this step and this request id
   before any attempt was named joins the next read. It never decides a sweep on its own: the named
   attempt is always read again, and a sweep needs both that read and the merged copy to show the
-  named attempt complete. The merged copy is published before any sweep; it takes the marker's keys
-  only when that read confirms the named attempt, and otherwise keeps the request-only keys, so the
-  next closeout reads again instead of trusting it. A read that fails before any rows come back
-  leaves the earlier copy as it is, so a later run can still upgrade it.
+  named attempt complete. The merged copy is published before any sweep and always keeps the
+  request-only keys, even once that read confirms the named attempt, so every later closeout reads
+  again instead of trusting it: a confirmed sweep can still keep the tenant (`CV_KEEP=1`, a failed
+  teardown), and a later attempt under the same request must then be read. A read that fails before
+  any rows come back leaves the earlier copy as it is, so a later run can still use it.
 - Every other copy for different keys is still never used and never overwritten (revision 6).
