@@ -33,6 +33,8 @@ import {
   selectionFromSearch,
   shellThreadId,
   stoppedStreamResult,
+  STOP_ARM_DELAY_MS,
+  stopArmed,
   type HubSelection,
 } from "./hub-host-logic";
 
@@ -57,6 +59,28 @@ describe("sendFailureMessage — #4311 the browser's network wording never reach
   it("never yields an empty banner", () => {
     expect(sendFailureMessage(new Error(""))).toMatch(/couldn't answer/);
     expect(sendFailureMessage(undefined)).toMatch(/couldn't answer/);
+  });
+});
+
+describe("stopArmed — #4924 a second tap on Send never stops the answer", () => {
+  it("is not armed in the first moment after a send starts", () => {
+    expect(stopArmed(1_000, 1_000)).toBe(false);
+    expect(stopArmed(1_000, 1_200)).toBe(false); // the 200 ms double tap from the Oct 28 walk
+    expect(stopArmed(1_000, 1_000 + STOP_ARM_DELAY_MS - 1)).toBe(false);
+  });
+
+  it("is armed once the guard has passed (a deliberate Stop works)", () => {
+    expect(stopArmed(1_000, 1_000 + STOP_ARM_DELAY_MS)).toBe(true);
+    expect(stopArmed(1_000, 30_000)).toBe(true);
+  });
+
+  it("is not armed when nothing is running", () => {
+    expect(stopArmed(null, 30_000)).toBe(false);
+  });
+
+  it("the guard is short: well under a second", () => {
+    expect(STOP_ARM_DELAY_MS).toBeGreaterThanOrEqual(300);
+    expect(STOP_ARM_DELAY_MS).toBeLessThanOrEqual(600);
   });
 });
 
@@ -747,7 +771,8 @@ describe("every way the Hub sends a chat question", () => {
   // #5746 (Mike, 2026-11-26): the Hub asks the chat route nothing about the manual. A question
   // asked while the project's manual is prepared gets the route's reply, as on main.
   it("sends no manual-wait request and handles no manual refusal", () => {
-    expect(callback("send")).toContain('headers: { "Content-Type": "application/json", "x-mira-progress": "1" }');
+    // #5669 adds the request's own id header (x-client-request-id) after these two; nothing manual-related.
+    expect(callback("send")).toContain('headers: { "Content-Type": "application/json", "x-mira-progress": "1", "x-client-request-id": pointer.requestId }');
     for (const word of ["x-mira-manual-wait", "manual_not_ready", "manual_unavailable", "manualWait"]) expect(HOST).not.toContain(word);
   });
 

@@ -180,6 +180,7 @@
     "/api/equipment-notebooks/[id]/observations/preview",
     "/api/equipment-notebooks/[id]/photos/[fileId]/source",
     "/api/equipment-notebooks/[id]/procedure",
+    "/api/equipment-notebooks/[id]/requests/[requestId]",
     "/api/equipment-notebooks/[id]/sheets",
     "/api/equipment-notebooks/[id]/sheets/[jobId]",
     "/api/equipment-notebooks/[id]/sheets/[jobId]/events",
