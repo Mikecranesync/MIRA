@@ -225,6 +225,109 @@ describe("a Correction heading or numbered item is released through POST; a self
   });
 });
 
+// #6194 (native review 5 F15): "correction:" closing an ordinary technical term is answer content. A
+// line-start-only rule was tried in round 5 and reverted because it let real self-edits through, so the
+// two self-edit shapes it missed are must-reject controls beside the two must-pass phrases.
+describe("#6194: a cited technical '<term> correction:' phrase is released; mid-line self-edits are not", () => {
+  beforeEach(() => { process.env.NOTEBOOK_SEMANTIC_CHECK = "0"; });
+  // The manual itself names the techniques: the term exception needs that positive evidence (#6223 R1 F1).
+  const TERMS = chunk(DOC_A, 162, `${SOURCE} Power factor correction: set the recommended value. Fault correction: inspect the cable.`);
+  const withheld = (r: Awaited<ReturnType<typeof run>>) => {
+    expect(r.turn.answerStatus).toBe("error");
+    expect(r.turn.answerText).toBeNull();
+    expect(r.live).not.toMatch(/setting B|equipment manual|10 A/);
+    expect(r.turn.evidence).toContainEqual({ kind: "output_hygiene_failure", code: "draft_marker" });
+  };
+  it.each([
+    ["power factor correction", "Power factor correction: use the recommended setting [1]."],
+    ["bold fault correction label", "**Fault correction:** Inspect the cable [1]."],
+  ])("%s: answered, streamed, saved and cited", async (_n, a) => {
+    ragMock.retrieveNodeChunks.mockResolvedValue([TERMS] as never);
+    stubProvider(a);
+    const r = await run("How do I correct the hose fault?");
+    expect(r.turn.answerStatus).toBe("answered");
+    expect(r.live).toBe(a);
+    expect(r.turn.answerText).toBe(a);
+    expect(r.turn.evidence).toEqual([expect.objectContaining({ docId: DOC_A, page: 162, citationId: "1" })]);
+  });
+  it.each([
+    ["comma self-edit", "Wait, correction: use 10 A [1]."],
+    ["parenthesised self-edit", "(Correction: use 10 A) [1]."],
+    // R1 F1: a term the manual never uses, and a parenthesised self-edit after a real term.
+    ["term absent from the manual", "Use setting A [1]. Factual correction: use setting B [1]."],
+    ["wrapped self-edit after a real term", "**Fault correction:** (I was wrong above.) Use 10 A [1]."],
+    // R1 F2: a citation-shaped marker that resolves to no source of this turn.
+    ["unresolved [99] with one retrieved source", "Power factor correction: check the equipment manual [99]."],
+  ])("control: %s is withheld as drafting residue", async (_n, a) => {
+    ragMock.retrieveNodeChunks.mockResolvedValue([TERMS] as never);
+    stubProvider(a);
+    withheld(await run("How do I correct the hose fault?"));
+  });
+  // Guard, not a red test: through POST this already held at the R1 head, because the general lane strips
+  // [n] from the stream (makeGeneralBracketStripper) before hygiene runs. The hygiene-level general case
+  // (no sources, no citation ids) is red in garbled-output.test.ts; this keeps the route path honest.
+  it("R1 F2: a general-mode turn with no retrieved sources cannot pass on a citation-shaped [99]", async () => {
+    ragMock.retrieveNodeChunks.mockResolvedValue([] as never);
+    const p = stubProvider("Power factor correction: check the equipment manual [99].");
+    const res = await POST(req({ message: "What is power factor correction?", mode: "general" }), params);
+    const raw = await res.text();
+    await vi.waitFor(() => expect(domainMock.recordTurn).toHaveBeenCalledTimes(1));
+    expect(p.streamBodies).toHaveLength(1); // the general answer was really drafted and judged by hygiene
+    withheld({ raw, live: contentOf(raw), turn: turn() as unknown as Turn });
+  });
+});
+
+// #6223 rebuild (R2): the term exception is authorised only by the page the corrective statement itself
+// cites (F1/F2), and a blockquote or list number does not hide a self-edit (F3). DOC_A and DOC_B share one
+// file name, so they are two citations only because the route numbers pages by document (citationSourceKey).
+describe("#6223 R2: only the page the correction cites vouches for its term; Markdown hides no self-edit", () => {
+  beforeEach(() => { process.env.NOTEBOOK_SEMANTIC_CHECK = "0"; });
+  const PLAIN = chunk(DOC_A, 162, `${SOURCE} Inspect the connector before the cable.`);
+  const LABEL = chunk(DOC_B, 7, "Fault correction: inspect the cable first. Connector wear is the other listed cause.");
+  const answered = (r: Awaited<ReturnType<typeof run>>, a: string) => {
+    expect(r.turn.answerStatus).toBe("answered");
+    expect(r.live).toBe(a);
+    expect(r.turn.answerText).toBe(a);
+  };
+  const withheld = (r: Awaited<ReturnType<typeof run>>) => {
+    expect(r.turn.answerStatus).toBe("error");
+    expect(r.turn.answerText).toBeNull();
+    expect(r.live).not.toMatch(/cable|connector|wrong/);
+    expect(r.turn.evidence).toContainEqual({ kind: "output_hygiene_failure", code: "draft_marker" });
+  };
+  it("F1: the correction cites [1], but only page [2] uses the term: withheld", async () => {
+    ragMock.retrieveNodeChunks.mockResolvedValue([PLAIN, LABEL] as never);
+    stubProvider("Inspect the connector first [1]. Fault correction: inspect the cable first [1].");
+    withheld(await run("How do I correct the hose fault?"));
+  });
+  it("F1 control: the correction cites [2], the page that uses the term: released and cited", async () => {
+    ragMock.retrieveNodeChunks.mockResolvedValue([PLAIN, LABEL] as never);
+    const a = "Inspect the connector first [1]. Fault correction: inspect the cable first [2].";
+    stubProvider(a);
+    const r = await run("How do I correct the hose fault?");
+    answered(r, a);
+    expect(r.turn.evidence).toEqual(expect.arrayContaining([expect.objectContaining({ docId: DOC_B, page: 7, citationId: "2" })]));
+  });
+  it.each([
+    ["F2: an unresolved [99] on the correction, a valid [1] on the next sentence", "Fault correction: inspect the cable first [99]. Connector wear is the other listed cause [1]."],
+    ["F3: a blockquoted self-edit under the heading", "### Fault correction:\n> I was wrong above. Inspect the cable first [1]."],
+    ["F3: a numbered self-edit under the heading", "### Fault correction:\n1. I was wrong above. Inspect the cable first [1]."],
+  ])("%s: withheld", async (_n, a) => {
+    ragMock.retrieveNodeChunks.mockResolvedValue([chunk(DOC_B, 7, LABEL.content)] as never);
+    stubProvider(a);
+    withheld(await run("How do I correct the hose fault?"));
+  });
+  it.each([
+    ["F2 control: the marker on the correction itself", "Fault correction: inspect the cable first [1]. Connector wear is the other listed cause [1]."],
+    ["F3 control: a blockquoted clean instruction under the heading", "### Fault correction:\n> Inspect the cable first [1]."],
+    ["F3 control: a numbered clean instruction under the heading", "### Fault correction:\n1. Inspect the cable first [1]."],
+  ])("%s: released", async (_n, a) => {
+    ragMock.retrieveNodeChunks.mockResolvedValue([chunk(DOC_B, 7, LABEL.content)] as never);
+    stubProvider(a);
+    answered(await run("How do I correct the hose fault?"), a);
+  });
+});
+
 // Native review 4 F17: the usage ledger records a hygiene failure as an ERROR of the reply, not a refusal.
 describe("the turn ledger outcome of a hygiene failure", () => {
   beforeEach(() => { process.env.NOTEBOOK_SEMANTIC_CHECK = "0"; });
@@ -453,5 +556,51 @@ describe("the semantic redraft faces the same check", () => {
     const r = await run(Q);
     expect(r.live).not.toContain("プレス");
     expect(r.turn.answerText).toMatch(/SAFETY STOP/);
+  });
+});
+
+// #6223 round 3 (https://github.com/Mikecranesync/MIRA/pull/6223#issuecomment-7266178897): F4 and F5 through POST.
+describe("#6223 R3: only a citation the route can emit vouches; an indented label reads as on main", () => {
+  beforeEach(() => { process.env.NOTEBOOK_SEMANTIC_CHECK = "0"; });
+  const LABEL = chunk(DOC_B, 7, "Fault correction: inspect the cable first. Connector wear is the other listed cause.");
+  const withheldTurn = (r: Awaited<ReturnType<typeof run>>) => {
+    expect(r.turn.answerStatus).toBe("error");
+    expect(r.turn.answerText).toBeNull();
+    expect(r.turn.evidence).toContainEqual({ kind: "output_hygiene_failure", code: "draft_marker" });
+  };
+  it.each([
+    ["F4: a padded [01]", "Fault correction: inspect the cable first [01]."],
+    ["F4: a provider 【01】 marker", "Fault correction: inspect the cable first 【01】."],
+  ])("%s on the correction: withheld, never released without its card", async (_n, a) => {
+    ragMock.retrieveNodeChunks.mockResolvedValue([LABEL] as never);
+    stubProvider(a);
+    const r = await run("How do I correct the hose fault?");
+    withheldTurn(r);
+    expect(r.live).not.toMatch(/cable/);
+  });
+  it("F4 control: the canonical [1] is released with the matching evidence card", async () => {
+    ragMock.retrieveNodeChunks.mockResolvedValue([LABEL] as never);
+    const a = "Fault correction: inspect the cable first [1].";
+    stubProvider(a);
+    const r = await run("How do I correct the hose fault?");
+    expect(r.turn.answerStatus).toBe("answered");
+    expect(r.live).toBe(a);
+    expect(r.turn.answerText).toBe(a);
+    expect(r.turn.evidence).toEqual(expect.arrayContaining([expect.objectContaining({ docId: DOC_B, page: 7, citationId: "1" })]));
+  });
+  it("F5: an indented **Correction:** under a numbered step is answered, streamed and saved exactly", async () => {
+    ragMock.retrieveNodeChunks.mockResolvedValue([one] as never);
+    const a = "1. Check the hydraulic hose [1].\n\n   **Correction:** Inspect the hydraulic hose for wear [1].";
+    stubProvider(a);
+    const r = await run("How do I correct the hose fault?");
+    expect(r.turn.answerStatus).toBe("answered");
+    expect(r.live).toBe(a);
+    expect(r.turn.answerText).toBe(a);
+    expect(r.turn.evidence).toEqual([expect.objectContaining({ docId: DOC_A, page: 162, citationId: "1" })]);
+  });
+  it("F5 control: the same indented label over a self-edit is withheld", async () => {
+    ragMock.retrieveNodeChunks.mockResolvedValue([one] as never);
+    stubProvider("1. Check the hydraulic hose [1].\n\n   **Correction:** I was wrong above [1].");
+    withheldTurn(await run("How do I correct the hose fault?"));
   });
 });
