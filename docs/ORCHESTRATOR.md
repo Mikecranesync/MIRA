@@ -12,6 +12,8 @@ The orchestrator is the foreman for the AI workers. It does not write product co
 one owner per change, sequences work, passes Mike's decisions down and brings proof back up.
 Current holder: the Claude session Mike designates (2026-11-27: a cloud Claude session working
 through CHARLIE). The CHARLIE Codex integration lane in DELIVERY.md keeps its integration duties.
+It is the only session that selects the next owner and dispatches assignments; the Claude Desktop
+coordinator in DELIVERY.md proposes to it unless Mike records a delegation or handoff in #5232.
 
 Operating policy: recover, reuse, integrate, repair and verify before building anything new.
 

@@ -242,7 +242,8 @@ describe("source contract — every Hub OpenAI spend path goes through the budge
     expect(route).toMatch(/const inputBound = boundInputTokens\(messages\);/);
     // Codex r1 F3 on #4355: the hold and every worst-case settle use the cap the
     // request SENDS; the legacy body ignores outputCap.
-    expect(route).toMatch(/const requestCap = seam \? Math\.min\(coverageDirective \? 1400 : 800, outputCap\) : coverageDirective \? 1400 : 800;/);
+    expect(route).toContain("const answerCap = coverageDirective ? NOTEBOOK_ANSWER_MAX_OUTPUT_TOKENS : 800;");
+    expect(route).toContain("const requestCap = seam ? Math.min(answerCap, outputCap) : answerCap;");
     expect(route).toMatch(/max_tokens: requestCap,/);
     expect(route).toMatch(/openAiRunBudget\(\)\.reserve\(inputBound, requestCap, provider\.model\)/);
     expect(route).not.toMatch(/reservation\?\.settle\(inputBound, outputCap\)/);
@@ -253,7 +254,7 @@ describe("source contract — every Hub OpenAI spend path goes through the budge
     // …and before the fetch.
     const fetchAt = route.indexOf("const res = await fetch(provider.url", reserveAt);
     expect(fetchAt).toBeGreaterThan(reserveAt);
-    expect(route).toMatch(/if \(!res\.ok\) reservation\?\.release\(\);/);
+    expect(route).toMatch(/if \(!res\.ok && !providerFailureMayHaveBilled\(res\.status\)\) reservation\?\.release\(\);/);
     // Served: billable usage from THIS attempt's usage block; unknown counts book the bound / cap.
     expect(route).toMatch(/reservation\?\.settle\(\.\.\.billableTokens\(attemptUsage, inputBound, requestCap\)\);/);
     expect(route).not.toMatch(/responseBuffer\.join\(""\)\.length \/ 4\),?\s*\);/);
