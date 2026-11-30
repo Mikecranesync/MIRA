@@ -1,7 +1,7 @@
 ---
 name: mira-platform
 description: |
-  Read-only doctrine and architecture reference for MIRA. Co-activates with any other MIRA domain or workflow skill to provide cross-cutting constraints — North Star, environment boundaries, provider cascade, hard constraints (PRD §4), and screenshot/commit conventions. Use when reviewing a feature proposal, refactor, or PR for alignment with the product wedge. Do NOT trigger as the *primary* skill for UNS resolution (mira-uns-architecture), component profile work (mira-component-profile), maintenance workflow design (mira-maintenance-workflow), or safety-keyword handling (mira-industrial-safety) — those have dedicated specialized skills; this one provides the ceiling, not the answer.
+  Read-only doctrine and architecture reference for MIRA. Co-activates with any other MIRA domain or workflow skill to provide cross-cutting constraints — North Star, environment boundaries, provider cascade, hard constraints (PRD §4), and screenshot/commit conventions. Use when reviewing a feature proposal, refactor, or PR for alignment with the product wedge. Do NOT trigger as the *primary* skill for UNS resolution (mira-uns-architecture), component profile work (component-profile-builder), maintenance workflow design (diagnostic-workflow), or safety-keyword handling (mira-industrial-safety) — those have dedicated specialized skills; this one provides the ceiling, not the answer.
 version: 0.1.0
 status: draft
 last-updated: 2026-05-19
@@ -19,8 +19,7 @@ owner-paths:
 related-skills:
   - mira-uns-architecture
   - mira-industrial-safety
-  - mira-component-profile
-  - mira-maintenance-workflow
+  - component-profile-builder
   - mira-saas-scope-guard
 ---
 
@@ -40,8 +39,8 @@ Invoke as a **co-skill** whenever any of the following hold:
 ### Do NOT trigger as the primary skill for
 
 - UNS path construction or resolution → use `mira-uns-architecture`.
-- Component-profile design → use `mira-component-profile`.
-- Technician dialogue or troubleshooting flow → use `mira-maintenance-workflow`.
+- Component-profile design → use `component-profile-builder`.
+- Technician dialogue or troubleshooting flow → use `diagnostic-workflow`.
 - Safety keyword handling → use `mira-industrial-safety`.
 - SaaS scope classification of an inbound request → use `mira-saas-scope-guard`.
 
@@ -80,7 +79,7 @@ If a constraint here doesn't trace to one of these files, that's a bug in this s
         │  • UNS resolver (uns_resolver.py)        │
         │  • Confirmation gate                     │
         │  • Grounding + citation compliance       │
-        │  • Inference cascade (Groq→Cerebras→Gem) │
+        │  • Inference cascade (OpenAI→OpenRouter) │
         └────────────────┬─────────────────────────┘
                          │
    ┌─────────────────────┼──────────────────────────┐
@@ -103,13 +102,13 @@ Lines that cross these layers do so through the engine. New front doors must con
 
 ### 4.2 Inference + provider cascade
 
-- **PLT-010** `[FATAL]` Never reintroduce Anthropic as an LLM provider. Removed PR #610 (verified by memory). Provider cascade is **Groq → Cerebras → Gemini**.
+- **PLT-010** `[FATAL]` The live cascade is **OpenAI (`gpt-5.4-mini`) then OpenRouter** (key-gated, no Claude models). Groq and Together are deprecated and Cerebras is archived; do not restore or pay for them. Never reintroduce Anthropic in the diagnostic cascade (removed PR #610; the sole carve-out is the PrintSynth print-vision interpreter).
 - **PLT-011** `[WARNING]` Always go through `InferenceRouter.complete()` (`mira-bots/shared/inference/router.py`). Default behavior includes PII sanitization (IP/MAC/SN). Setting `sanitize=False` requires a justified comment in the PR.
 - **PLT-012** `[STYLE]` Single-provider direct calls are a code smell. If you find one in the codebase, file an issue or fix it in the same PR.
 
 ### 4.3 Environment boundaries
 
-See `references/environment-doctrine.md` for the full table.
+See `docs/environments.md` for the full table.
 
 - **PLT-020** `[FATAL]` Never run `psql` or raw SQL against prod NeonDB from a code session. Use staging, dev, or `db-inspect.yml`. Enforced by `tools/hooks/prod-guard.sh`.
 - **PLT-021** `[FATAL]` Never restart, rebuild, or `docker compose` a VPS container directly. Use `deploy-vps.yml`.
@@ -131,7 +130,7 @@ See `references/environment-doctrine.md` for the full table.
 
 ### 4.6 Grounding contract
 
-- **PLT-050** `[FATAL]` MIRA must not begin troubleshooting before the UNS gate confirms. See `mira-uns-architecture` and `.claude/CLAUDE.md` "non-negotiable UNS location-confirmation gate".
+- **PLT-050** `[FATAL]` Chat surfaces (Slack, Telegram, email, web): confirm the UNS location before troubleshooting. Direct connections (Ignition, MQTT/Sparkplug, PLC bridge, Hub display, QR) are UNS-certified by construction and skip the chat gate; an asset-specific turn with no UNS identifier is rejected with `uns_required`. General or educational questions need no gate. See `.claude/rules/uns-confirmation-gate.md` and `.claude/rules/direct-connection-uns-certified.md`.
 - **PLT-051** `[WARNING]` Every claim cites at least one of: UNS / asset namespace, MQTT / live tag data, PLC tag map, customer manuals, wiring diagrams, work-order history, verified KG relationships, technician confirmation, admin-approved component profile.
 - **PLT-052** `[WARNING]` Feature changes that can lower groundedness scores must call that out in the PR. See `mira-bots/shared/citation_compliance.py` and `mira-bots/shared/benchmark_db.py`.
 
@@ -147,7 +146,7 @@ See `references/environment-doctrine.md` for the full table.
 
 ### 4.9 Python standards
 
-- **PLT-080** `[STYLE]` Python 3.12; modern type hints (`list[str]`, `str | None`); `uv` for package management; `ruff` for lint/format. See `references/hard-constraints.md` and `.claude/rules/python-standards.md`.
+- **PLT-080** `[STYLE]` Python 3.12; modern type hints (`list[str]`, `str | None`); `uv` for package management; `ruff` for lint/format. See `.claude/rules/python-standards.md`.
 - **PLT-081** `[WARNING]` `httpx` for HTTP, not `requests`. `yaml.safe_load`, never `yaml.load`. NeonDB with `NullPool`. SQLite with `PRAGMA journal_mode=WAL`.
 
 ### 4.10 Commits
@@ -156,7 +155,7 @@ See `references/environment-doctrine.md` for the full table.
 
 ### 4.11 Screenshot rule
 
-- **PLT-100** `[BLOCKING]` For visible `mira-web` UI changes, save before/after Playwright proofs to `docs/promo-screenshots/` with format `YYYY-MM-DD_feature_viewport.png`. See `references/screenshot-rule.md`.
+- **PLT-100** `[BLOCKING]` For visible `mira-web` UI changes, save before/after Playwright proofs to `docs/promo-screenshots/` with format `YYYY-MM-DD_feature_viewport.png`. See the root `CLAUDE.md` screenshot rule.
 
 ## 5. Workflow — reviewing a feature proposal
 
@@ -172,7 +171,7 @@ See `references/environment-doctrine.md` for the full table.
 
 | Error / symptom | Likely cause | Fix |
 |---|---|---|
-| "Anthropic key not set" appears in logs | Someone reintroduced an Anthropic provider | Remove the provider; restore Groq → Cerebras → Gemini cascade (PLT-010) |
+| "Anthropic key not set" appears in logs | Someone reintroduced an Anthropic provider | Remove the provider; keep the OpenAI → OpenRouter cascade (PLT-010) |
 | Prod NeonDB write from a feature branch | `prod-guard.sh` bypassed via `MIRA_ALLOW_PROD=1` | Revert the write; rerun against staging |
 | Engine PR merged without smoke test | `smoke-test.yml` skipped | Run smoke against `factorylm.com` + `app.factorylm.com`; rollback if fails |
 | Grounding score drop after merge | A change weakened evidence requirements | Surface in PR, revert if not justified by a feature change |
@@ -185,10 +184,10 @@ Before declaring a feature proposal aligned with `mira-platform`, confirm all of
 
 - [ ] Aligned with the maintenance-intelligence wedge (or explicitly out-of-scope and routed to `mira-saas-scope-guard`).
 - [ ] Slack front door preserved (or new adapter routes through `shared/engine.py`).
-- [ ] Provider cascade preserved (Groq → Cerebras → Gemini; no Anthropic).
+- [ ] Provider cascade preserved (OpenAI → OpenRouter; no Anthropic in the diagnostic cascade).
 - [ ] Environment boundaries respected (no prod psql, no direct VPS docker compose, no feature-branch traffic to `@FactoryLM_Diagnose`).
 - [ ] Secrets via Doppler.
-- [ ] UNS gate preserved (or explicitly evolved through `mira-uns-architecture`).
+- [ ] UNS gate preserved for chat surfaces; direct connections stay certified-or-rejected (`uns_required`); educational questions stay ungated.
 - [ ] Safety keywords still trigger STOP+escalate (`mira-industrial-safety` consulted if applicable).
 - [ ] KG `verified` state still requires admin promotion.
 - [ ] No LangChain / TensorFlow / n8n / generic LLM-abstraction framework introduced.
@@ -197,17 +196,14 @@ Before declaring a feature proposal aligned with `mira-platform`, confirm all of
 
 ## 8. References
 
-See `references/` for depth:
-
-- `references/provider-cascade.md` — cascade order, fallback semantics, error handling.
-- `references/environment-doctrine.md` — full dev/staging/prod table, promotion workflow, hotfix bypass.
-- `references/screenshot-rule.md` — Playwright proof format, viewport rules, archive location.
-- `references/hard-constraints.md` — PRD §4 hard constraints in canonical form.
+- `mira-bots/shared/inference/router.py` — cascade order, fallback semantics, error handling.
+- `docs/environments.md` — full dev/staging/prod table, promotion workflow, hotfix bypass.
+- Root `CLAUDE.md` — screenshot rule and PRD section 4 hard constraints.
 
 ## 9. Cross-references
 
 - `mira-uns-architecture/SKILL.md` — UNS path construction, resolver, location gate.
 - `mira-industrial-safety/SKILL.md` — safety keyword handling, escalation.
-- `mira-component-profile/SKILL.md` — reusable component memory.
-- `mira-maintenance-workflow/SKILL.md` — technician dialogue + troubleshooting flow.
+- `component-profile-builder/SKILL.md` — reusable component memory.
+- `diagnostic-workflow/SKILL.md` — technician dialogue + troubleshooting flow.
 - `mira-saas-scope-guard/SKILL.md` — scope classification of inbound requests.

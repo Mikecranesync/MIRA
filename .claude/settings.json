@@ -110,7 +110,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "echo '--- MIRA v2.0 ---' && git log --oneline -5 && echo '--- Skills ---' && ls .claude/skills/*.md 2>/dev/null | xargs -I{} basename {} .md | tr '\\n' ' ' && echo && echo '--- Effort ---' && echo \"CLAUDE_CODE_EFFORT_LEVEL=${CLAUDE_CODE_EFFORT_LEVEL:-default} (use /effort to change; xhigh recommended for engine.py / shared/inference work)\""
+            "command": "echo '--- MIRA v2.0 ---' && git log --oneline -5 && echo '--- Skill files ---' && find -L .claude/skills -type f -name SKILL.md | sed -E 's@.*/([^/]+)/SKILL.md$@\\1@' | sort -u | tr '\\n' ' ' && echo && echo '--- Effort ---' && echo \"CLAUDE_CODE_EFFORT_LEVEL=${CLAUDE_CODE_EFFORT_LEVEL:-default} (use /effort to change; xhigh recommended for engine.py / shared/inference work)\""
           },
           {
             "type": "command",
