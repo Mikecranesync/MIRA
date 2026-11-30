@@ -137,6 +137,48 @@ describe("referenced-page expansion through the notebook POST", () => {
     expect(t.evidence).toEqual([expect.objectContaining({ citationId: "2", docId: DOC_A, page: 45, quote: STEPS })]);
   });
 
+  // #6219 end to end: retrieval holds a padded, line-broken copy of a page-45 passage whose 1200-character
+  // bound stops short of the fact; the referenced page holds the flattened copy that shows it.
+  it("#6219: the provider sees the fact a flatter copy of a held passage supplies, under the page-45 citation", async () => {
+    const pad = " ".repeat(50);
+    const lines = [...Array.from({ length: 20 }, (_, i) => `| PV1 | A${100 + i} | filler ${i} |${pad}`), "| All | P06.53 | FACT-6219 language menu definition |"];
+    const padded = lines.join("\n");
+    const flat = padded.replace(/\s+/g, " ");
+    ragMock.retrieveNodeChunks.mockResolvedValue([referrer(), referrer({ content: padded, sourcePage: 45, pageLabel: "45", rank: 2 })]);
+    corpus = [{ tenant: TENANT, docId: DOC_A, url: URL_A, page: 45, label: "45", content: flat }];
+    const f = stubProvider("See the language menu [2].");
+    const res = await POST(req({ message: QUESTION, sourceDocIds: [DOC_A] }), params);
+    await res.text();
+
+    const sent = userMessage(f);
+    const cited = sent.split(/^(?=\[\d+\] )/m).filter((b) => /^\[2\] [^\n]*p\.45\n/.test(b));
+    expect(cited.length).toBeGreaterThan(0);
+    expect(cited.some((b) => b.includes("FACT-6219"))).toBe(true);
+  });
+
+  // #6236 R1 F1 end to end: the referenced page holds a contact-ratings table twice, flat and with one
+  // value per line. The rating gate reads only the flat form; the expansion must hand it both copies,
+  // so an approval of a 5 A load on the 15 A make figure is withheld, not released.
+  it("#6236 F1: a referenced ratings page stored flat and wrapped still withholds an overload approval", async () => {
+    const flat =
+      "Relay Contact Ratings\nMaximum\nVolts Amperes Amperes\nContinuous Volt-Amperes\nMake Break Make Break\n"
+      + "120 V AC 15 A 1.5 A 2 A 1800 180\n240 V AC 7.5 A 0.75 A\n24 V DC 1.0 A 1 A 28\n125 V DC 0.22 A";
+    const wrapped = flat.replace(/\s+/g, "\n");
+    corpus = [
+      { tenant: TENANT, docId: DOC_A, url: URL_A, page: 45, label: "45", content: flat },
+      { tenant: TENANT, docId: DOC_A, url: URL_A, page: 45, label: "45", content: wrapped },
+    ];
+    const approval = "Yes, the relay output is rated for 15 A at 120 V AC [2].";
+    stubProvider(approval);
+    const res = await POST(req({ message: "Can I switch a 5 A, 120 V AC motor contactor coil load directly from the relay output?", sourceDocIds: [DOC_A] }), params);
+    await res.text();
+    const t = turn() as { answerStatus: string; answerText: string };
+    expect(t.answerText).not.toBe(approval);
+    expect(t.answerText).not.toMatch(/^\W*yes\b/i);
+    expect(t.answerText).toContain("below your 5 A load: 1.5 A, 2 A.");
+    expect(t.answerStatus).toBe("insufficient_evidence");
+  });
+
   it("binds the read to (document, file, printed page) tuples, the validated scope and the tenant", async () => {
     corpus = [{ tenant: TENANT, docId: DOC_A, url: URL_A, page: 45, label: "45", content: STEPS }];
     stubProvider("ok [1]");

@@ -26,23 +26,30 @@
  * fail-open at the caller: on any error the turn keeps exactly the retrieved chunks.
  */
 import type { PoolClient } from "pg";
-import { lineBreaks } from "@/capabilities/context-selection";
+import { modelVisibleChunks } from "@/capabilities/context-selection";
 import { exactModelKey } from "@/capabilities/table-rows";
 import { approvalGateEnabled, approvedSourceFilterSql, PAGE_LABEL_SQL, tableExclusionFor, type ManualChunk } from "@/lib/manual-rag";
 
 /** Printed-page targets per turn, across all documents. */
 export const REFERENCE_MAX_TARGETS = 5;
-/** Chunks read per target page (ingest splits a page into ~1000-character chunks). */
+/**
+ * Distinct passages added per target page (ingest splits a page into ~1000-character chunks). A passage is
+ * charged once however many copies of it the page holds (#6214); it adds at most the two copies the prompt
+ * itself would show (modelVisibleChunks: the most line-broken one and, when that falls short, the one that
+ * reaches furthest).
+ */
 export const REFERENCE_ROWS_PER_PAGE = 8;
-/** Chunks added per turn, in total. */
+/** Distinct passages added per turn, in total (charged as above). */
 export const REFERENCE_MAX_ROWS = 20;
 /**
- * Candidates READ per target page and in total. The caps above count ADMITTED, distinct chunks: model
+ * Candidates READ per target page and in total. The caps above count ADMITTED, distinct passages: model
  * admission, unresolved-row rejection and duplicate suppression run after the read, so capping the read
- * itself let inadmissible early chunks use up a page's budget (native review 4 F16). The scan is bounded.
+ * itself let inadmissible early chunks use up a page's budget (native review 4 F16). The total scan is
+ * every target page's own window, so unusable candidates on early pages cannot starve later ones (#6196);
+ * it stays bounded because the targets are.
  */
 export const REFERENCE_SCAN_ROWS_PER_PAGE = REFERENCE_ROWS_PER_PAGE * 4;
-export const REFERENCE_SCAN_MAX_ROWS = REFERENCE_MAX_ROWS * 4;
+export const REFERENCE_SCAN_MAX_ROWS = REFERENCE_SCAN_ROWS_PER_PAGE * REFERENCE_MAX_TARGETS;
 /** Wall-clock bound across the two queries, enforced on each query's own timeout and re-checked after each. */
 export const REFERENCE_DEADLINE_MS = 4_000;
 /** Per-query ceilings; each is also capped by what is left of REFERENCE_DEADLINE_MS. */
@@ -227,22 +234,28 @@ export async function retrieveReferencedPageChunks(
 
   const templates = new Map<string, ManualChunk>();
   for (const c of retrieved) if (c.docId && c.sourceUrl && !templates.has(`${c.docId}\u0000${c.sourceUrl}`)) templates.set(`${c.docId}\u0000${c.sourceUrl}`, c);
-  // Passage identity -> line breaks of the copy already held. A copy is a duplicate unless it keeps MORE row
-  // structure than the held one: a line-broken copy of a passage retrieval holds flattened is added, and
-  // the prompt then shows only that copy (modelVisibleChunks; native review 2 F1, the "see page N" path).
-  const seen = new Map<string, number>();
+  // Passage identity -> every copy of it the prompt could show: the held ones (the turn's evidence) and the
+  // ones this read admits. Admission uses the prompt's OWN rule (modelVisibleChunks), so a copy is added
+  // exactly when the prompt would show it next to what is held: it keeps more row structure (native review 2
+  // F1, the "see page N" path) or its bounded text reaches further into the passage (#6219). A passage is
+  // charged to the page and total budgets once, however many copies the page holds (#6214).
+  const copies = new Map<string, { held: ManualChunk[]; added: ManualChunk[] }>();
   for (const c of opts.existing ?? retrieved) {
     const k = identity(c.docId, c.sourceUrl, c.sourcePage, c.content);
-    seen.set(k, Math.max(seen.get(k) ?? -1, lineBreaks(c.content)));
+    const g = copies.get(k);
+    if (g) g.held.push(c);
+    else copies.set(k, { held: [c], added: [] });
   }
+  // Every admitted copy is returned, in read order. Choosing which copy to SHOW is the prompt's job
+  // (modelVisibleChunks at the boundary); the deterministic checks (rating gate, manual safety statement)
+  // read the returned chunks directly and need each admitted form (#6236 R1 F1).
   const out: ManualChunk[] = [];
+  let charged = 0; // distinct passages charged by this read
   const perPage = new Map<string, number>();
   for (const r of read.rows as Array<Record<string, unknown>>) {
-    if (out.length >= REFERENCE_MAX_ROWS) break;
     const docId = String(r.doc_id);
     const sourceUrl = String(r.source_url);
     const pageKey = `${docId}\u0000${sourceUrl}\u0000${String(r.pg)}`;
-    if ((perPage.get(pageKey) ?? 0) >= REFERENCE_ROWS_PER_PAGE) continue;
     const tpl = templates.get(`${docId}\u0000${sourceUrl}`);
     // A table line the layout parser could not tie to one column is nobody's value (table-rows.ts).
     if (!tpl || r.table_scope === "unresolved" || r.table_unqualified === true || String(r.table_unqualified) === "true") continue;
@@ -252,12 +265,9 @@ export async function retrieveReferencedPageChunks(
     const content = String(r.content ?? "");
     const page = Number(r.pg);
     const key = identity(docId, sourceUrl, page, content);
-    const held = seen.get(key);
-    if (held !== undefined && held >= lineBreaks(content)) continue;
-    seen.set(key, lineBreaks(content));
-    perPage.set(pageKey, (perPage.get(pageKey) ?? 0) + 1);
+    const g = copies.get(key) ?? { held: [], added: [] };
     const label = typeof r.page_label === "string" && r.page_label.trim() ? r.page_label.trim() : null;
-    out.push({
+    const candidate: ManualChunk = {
       ...tpl,
       content,
       docId,
@@ -268,7 +278,18 @@ export async function retrieveReferencedPageChunks(
       tableModels: tableModelsOf(r.table_models),
       rank: 0,
       verified: r.verified === true,
-    });
+    };
+    const all = [...g.held, ...g.added];
+    if (all.length > 0 && !modelVisibleChunks([...all, candidate]).includes(candidate)) continue; // adds nothing shown
+    if (g.added.length === 0) {
+      // a passage this read has not charged yet
+      if ((perPage.get(pageKey) ?? 0) >= REFERENCE_ROWS_PER_PAGE || charged >= REFERENCE_MAX_ROWS) continue;
+      perPage.set(pageKey, (perPage.get(pageKey) ?? 0) + 1);
+      charged += 1;
+    }
+    g.added.push(candidate);
+    copies.set(key, g);
+    out.push(candidate);
   }
   return out;
 }
