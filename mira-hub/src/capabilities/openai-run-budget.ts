@@ -235,7 +235,7 @@ export class OpenAiRunBudget {
    * lands in. The caller `settle`s with actual usage when the response lands
    * (or with the worst case when the outcome is unknown, e.g. a timeout after
    * the request was accepted) and `release`s only when the provider rejected
-   * the request without billable work (a non-OK status). `precheck`/`record`
+   * the request without billable work. `precheck`/`record`
    * stay for callers that serialize their own requests.
    */
   reserve(inputTokens: number, outputTokens: number, model?: string | null): ReserveVerdict {
@@ -271,10 +271,17 @@ export class OpenAiRunBudget {
   }
 }
 
+const AMBIGUOUS_PROVIDER_FAILURES = new Set([408, 502, 504, 524]);
+
+/** A timeout or gateway error gives no receipt that upstream declined the request. */
+export function providerFailureMayHaveBilled(status: number): boolean {
+  return AMBIGUOUS_PROVIDER_FAILURES.has(status);
+}
+
 export type BudgetReservation = {
   /** The response landed (or the outcome is unknown): replace the hold with the usage to book. Returns this call's cost. */
   settle(inputTokens: number, outputTokens: number): number;
-  /** The provider rejected the request without billable work (non-OK status): drop the hold. */
+  /** No billable work ran: drop the hold. */
   release(): void;
 };
 

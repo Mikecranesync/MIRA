@@ -78,17 +78,39 @@ that run. Every pass or fail claim carries:
 Receipt: <command>
 Host: <BRAVO|CHARLIE|ALPHA>  Worktree: <absolute path>
 SHA: <full 40-hex>  Time: <UTC, to the second>  Exit: <code>
+Tree: clean | DIRTY — <files>
 Log: <path inside this worktree>  Count: <tests passed/failed/skipped>
+Retained: <reviewer-accessible URL>  sha256: <digest of the retained copy>
 Not verified: <list, or none>
 ```
 
 - A claim citing a log outside its own worktree is **invalid**. Resolve symlinks
   before checking containment; a worktree-local link to a shared log is still outside.
   Keep the log, command exit status, counts and exact revision together.
-- Put the candidate SHA on `Goal / slice:` before any plan, base, review or runtime
-  SHA: the existing parser selects the **first 40-character SHA**. Baseline receipts
-  identify their own worktree and base SHA later. Do not copy a prior receipt onto
-  a new head. Avoid pipelines that replace the command's exit code with `tail`'s.
+- **The tree must be the commit.** Immediately before the run,
+  `git status --porcelain --untracked-files=all` must print nothing; record
+  `Tree: clean`. Write the log to a path that check ignores, for example an
+  `evidence/` directory listed in `$(git rev-parse --git-path info/exclude)`. A test
+  that reads an ignored fixture or local data file (not installed dependencies) names
+  it under `Not verified`. A run with any tracked change or untracked input records
+  `Tree: DIRTY — <files>` and is provisional: `REPORTED — UNVERIFIED: dirty tree`,
+  never an exact-SHA PASS. Commit, then rerun from a clean checkout of that commit
+  before handoff or gate use.
+- **Capture is not retention.** The worktree log proves capture; it does not survive
+  teardown. Before removing the worktree, and before a receipt is used at a handoff
+  or gate, preserve a copy the reviewer can read: a `<details>` block in a comment on
+  the implementation PR or issue (the report parser never reads `<details>`), or a CI
+  artifact of the same SHA. Redact secrets and tenant data, and say so if you did; a
+  long log may keep the summary and every failure, marked as trimmed. Put the URL and
+  the sha256 of the retained copy on `Retained:`, next to the original Host,
+  Worktree, SHA and Time, so any reader can recompute the match. A receipt whose only
+  log is a removed or private path stays REPORTED at handoff.
+- Start the block with `Goal / slice:` and the candidate SHA: the existing parser
+  selects the **first 40-character SHA** in the block, even inside a link, and treats
+  **every `#n`** as a release candidate. Write `#n` only for the candidate; cite other
+  PRs and issues by URL or inside `<details>` (DELIVERY's two parser constraints).
+  Baseline receipts identify their own worktree and base SHA later. Do not copy a
+  prior receipt onto a new head. Avoid pipelines that replace the command's exit code with `tail`'s.
 - Fill the existing DELIVERY report, choosing one lane marker and strict enum
   value per field; append these receipt lines to that same block. Use
   `Evidence: VERIFIED — DIFF_REGRESSION; FAIL: <scope>` for an observed regression.
@@ -147,14 +169,16 @@ independent approval and grants no paid-round, merge or deploy authority.
 
 1. Close the claim as COMPLETE for the **proven slice only**; preserve unverified
    product, runtime and acceptance scope.
-2. Update the lane's existing owner-managed `[DELIVERY-UPDATE]` and #5232's existing
+2. Retain each receipt's log as in §C, then remove the worktree under the
+   [teardown rule](../../.claude/rules/subagent-worktree-isolation.md); never the reverse.
+3. Update the lane's existing owner-managed `[DELIVERY-UPDATE]` and #5232's existing
    combined summary, then post SESSION CLOSEOUT using
    [multi-session protocol §9](../../.claude/rules/multi-session-protocol.md#9-session-closeout-required-for-substantial-work)
    and the existing [ORCHESTRATOR HANDOFF](https://github.com/Mikecranesync/MIRA/blob/daea12d5989015747a47b14595e8433c33e982d5/docs/ORCHESTRATOR.md).
    A specialist sends the material update to the designated lane/summary owners;
    it does not overwrite another active owner's comment. Until acknowledged and
    incorporated, that reconciliation stays pending rather than being reported done.
-3. Take the next already-authorized item, or stop and send the one coordinator
+4. Take the next already-authorized item, or stop and send the one coordinator
    message above. This follows multi-session protocol §8, bounded continuation.
 
 ## F. Four walkthroughs of past incidents — not proofs
@@ -174,6 +198,7 @@ Stage: local
 Receipt: npm --prefix mira-hub test -- src/factorylm-ui/hub-host-busy-operation-5923.test.ts
 Host: BRAVO  Worktree: /worktrees/send-stop
 SHA: 1111111111111111111111111111111111111111  Time: 2026-11-29T00:00:01Z  Exit: 1
+Tree: clean
 Log: /worktrees/send-stop/evidence/450ms.log  Count: 7 passed/1 failed/0 skipped
 Not verified: CI, staging, device, human acceptance
 ```
@@ -190,6 +215,7 @@ Stage: local
 Receipt: npm --prefix mira-hub run build
 Host: BRAVO  Worktree: /worktrees/4681
 SHA: 1111111111111111111111111111111111111111  Time: 2026-11-29T00:00:02Z  Exit: 1
+Tree: clean
 Log: /worktrees/4681/evidence/build.log  Count: 0 passed/0 failed/0 skipped; build aborted
 Not verified: successful build, CI, staging, device
 ```
@@ -225,7 +251,9 @@ Stage: local
 Receipt: git diff --check
 Host: BRAVO  Worktree: /worktrees/docs
 SHA: 1111111111111111111111111111111111111111  Time: 2026-11-29T00:00:04Z  Exit: 0
+Tree: clean
 Log: /worktrees/docs/evidence/diff-check.log  Count: 0 passed/0 failed/0 skipped; 1 documentation check passed
+Retained: <PR comment URL>  sha256: 2222222222222222222222222222222222222222222222222222222222222222
 Not verified: independent review, hosted CI, merge, adoption
 ```
 
