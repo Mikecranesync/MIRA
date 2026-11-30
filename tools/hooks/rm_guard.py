@@ -40,7 +40,7 @@ import re
 import shlex
 import subprocess
 import sys
-from typing import Optional
+from typing import Callable, Optional
 
 
 class RootUnknown(Exception):
@@ -240,20 +240,32 @@ def evaluate(
     env: Optional[dict] = None,
     home: Optional[str] = None,
     repo_root: Optional[str] = None,
-    repo_root_unknown: bool = False,
+    resolve_root: Optional[Callable[[], Optional[str]]] = None,
 ) -> Optional[str]:
     """Return a human-readable deny reason if `command` contains a catastrophic
     recursive+force `rm`, else None. Pure analysis — never executes anything.
 
-    repo_root_unknown=True means the root lookup failed: any recursive+force
-    target that is not denied for another reason raises RootUnknown. Commands
-    without a recursive+force rm are unaffected.
+    repo_root is a known root ("" for none). resolve_root, when given, is a
+    lazy lookup used instead: called at most once, and only for a
+    recursive+force rm that has operands. The root is unknown when it returns
+    None. With the root unknown, any recursive+force
+    target that is not denied for another reason, including an operand that
+    cannot be resolved without executing it, raises RootUnknown. Commands
+    without a recursive+force rm never trigger the lookup.
     """
     if not command or "rm" not in command:
         return None
     env = dict(env) if env is not None else dict(os.environ)
     home = home if home is not None else env.get("HOME", "")
-    repo_root = None if repo_root_unknown else (repo_root or "")
+    fixed_root = repo_root or ""
+    looked_up: list = []
+
+    def root() -> Optional[str]:
+        if resolve_root is None:
+            return fixed_root
+        if not looked_up:
+            looked_up.append(resolve_root())
+        return looked_up[0]
 
     tokens = _tokenize(command)
     if tokens is None:
@@ -268,14 +280,19 @@ def evaluate(
         for op in operands:
             expanded = _expand(op, merged_env, home)
             if expanded is None:
-                continue  # command substitution — unresolvable, doctrine covers it
+                # Command substitution: never executed, so its target is
+                # unknown. With a known root the doctrine covers it; with an
+                # unknown root it might be the root, so it is undecidable.
+                if root() is None:
+                    raise RootUnknown(op)
+                continue
             # Check the operand itself, plus the directory it globs (`/*`, `~/*`).
             candidates = [expanded]
             if expanded.endswith("*"):
                 candidates.append(os.path.dirname(expanded) or ".")
             for cand in candidates:
                 resolved = _resolve(cand, cwd)
-                reason = _danger(resolved, home, repo_root)
+                reason = _danger(resolved, home, root())
                 if reason:
                     return "'{}' resolves to {}".format(op, reason)
     return None
@@ -314,12 +331,16 @@ def _git_toplevel(cwd: str) -> Optional[str]:
             ["git", "rev-parse", "--show-toplevel"],
             cwd=cwd,
             capture_output=True,
-            text=True,
             timeout=5,
         )
-        if out.returncode == 0 and out.stdout.strip():
-            return out.stdout.strip()
-    except (OSError, subprocess.SubprocessError):
+        if out.returncode == 0:
+            # Remove only the record terminator: a path may legitimately end
+            # in whitespace. Bytes are decoded with the filesystem codec.
+            raw = out.stdout[:-1] if out.stdout.endswith(b"\n") else out.stdout
+            if raw:
+                return os.fsdecode(raw)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        # ValueError covers UnicodeDecodeError from an undecodable path.
         pass
     return None if _may_be_in_a_repo(cwd) else ""
 
@@ -329,15 +350,13 @@ def main() -> int:
     if not command.strip():
         return 0
     cwd = os.getcwd()
-    repo_root = _git_toplevel(cwd)
     try:
         reason = evaluate(
             command,
             cwd=cwd,
             env=dict(os.environ),
             home=os.environ.get("HOME", ""),
-            repo_root=repo_root,
-            repo_root_unknown=repo_root is None,
+            resolve_root=lambda: _git_toplevel(cwd),
         )
     except RootUnknown as exc:
         print(

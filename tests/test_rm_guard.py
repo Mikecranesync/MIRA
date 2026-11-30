@@ -855,7 +855,7 @@ def test_git_toplevel_failure_with_git_dir_set_is_unknown(tmp_path, monkeypatch)
     plain.mkdir()
 
     def fail(*a, **k):
-        return subprocess.CompletedProcess(a, 1, "", "simulated")
+        return subprocess.CompletedProcess(a, 1, b"", b"simulated")
 
     monkeypatch.setattr(rm_guard.subprocess, "run", fail)
     monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere.git"))
@@ -871,7 +871,7 @@ def test_git_toplevel_unreadable_ancestor_is_unknown_not_no_repo(tmp_path, monke
         return real_lstat(p, *a, **k)
 
     def fail(*a, **k):
-        return subprocess.CompletedProcess(a, 1, "", "simulated")
+        return subprocess.CompletedProcess(a, 1, b"", b"simulated")
 
     plain = tmp_path / "plain"
     plain.mkdir()
@@ -892,9 +892,128 @@ def test_git_toplevel_success_with_empty_output_inside_a_checkout_is_unknown(tmp
     co = _checkout(tmp_path)
 
     def empty(*a, **k):
-        return subprocess.CompletedProcess(a, 0, "\n", "")
+        return subprocess.CompletedProcess(a, 0, b"\n", b"")
 
     monkeypatch.setattr(rm_guard.subprocess, "run", empty)
     monkeypatch.delenv("GIT_DIR", raising=False)
     monkeypatch.delenv("GIT_WORK_TREE", raising=False)
     assert rm_guard._git_toplevel(str(co)) is None
+
+
+# --------------------------------------------------------------------------- #
+# #6256 round 1 review.
+# --------------------------------------------------------------------------- #
+
+
+def _git_fail_env(tmp_path: Path) -> str:
+    return _bin_with(tmp_path, "bin", git="fail")
+
+
+@pytest.mark.parametrize("operand", ['"$(pwd)"', "`pwd`", '"$(touch EXECUTED)"'])
+def test_unknown_root_unresolved_operand_is_denied_and_never_executed(tmp_path, operand):
+    # F1: with the root unknown, an operand only known at run time could be the root.
+    co = _checkout(tmp_path)
+    script = _hook_copy(tmp_path, "real")
+    proc = _run_in(script, f"rm -rf {operand}", tmp_path, co, _git_fail_env(tmp_path))
+    d = _decision(proc)
+    assert d is not None and d["permissionDecision"] == "deny", proc.stderr
+    assert not (co / "EXECUTED").exists() and not (tmp_path / "EXECUTED").exists()
+
+
+def test_control_known_root_unresolved_operand_keeps_the_existing_behavior(tmp_path):
+    co = _checkout(tmp_path)
+    script = _hook_copy(tmp_path, "real")
+    path = _bin_with(tmp_path, "bin-realgit", git="real")
+    (Path(path) / "git").symlink_to(shutil.which("git"))
+    proc = _run_in(script, 'rm -rf "$(touch EXECUTED)"', tmp_path, co, path)
+    assert proc.returncode == 0 and _decision(proc) is None, proc.stderr
+    assert not (co / "EXECUTED").exists()
+
+
+def _space_checkout(tmp_path: Path) -> Path:
+    co = tmp_path / "checkout "
+    co.mkdir()
+    subprocess.run(["git", "init", "-q", str(co)], check=True, timeout=30)
+    (co / "node_modules").mkdir()
+    return co
+
+
+def test_checkout_path_ending_in_a_space_keeps_its_root_protection(tmp_path):
+    # F2: only the record terminator may be removed from git's output.
+    co = _space_checkout(tmp_path)
+    script = _hook_copy(tmp_path, "real")
+    path = _bin_with(tmp_path, "bin-realgit", git="real")
+    (Path(path) / "git").symlink_to(shutil.which("git"))
+    real = os.path.realpath(str(co))
+    assert real.endswith(" "), "test precondition: the checkout name ends in a space"
+    d = _decision(_run_in(script, f"rm -rf '{real}'", tmp_path, co, path))
+    assert d is not None and "repository root" in d["permissionDecisionReason"]
+    assert _decision(_run_in(script, f"rm -rf '{real}/node_modules'", tmp_path, co, path)) is None
+
+
+def test_git_toplevel_keeps_trailing_whitespace_of_the_path(tmp_path, monkeypatch):
+    def out(*a, **k):
+        return subprocess.CompletedProcess(a, 0, b"/x/checkout \n", b"")
+
+    monkeypatch.setattr(rm_guard.subprocess, "run", out)
+    assert rm_guard._git_toplevel(str(tmp_path)) == "/x/checkout "
+
+
+def _main_with(monkeypatch, capsys, cwd: Path, command: str, run) -> tuple[int, str, int]:
+    import io
+
+    calls = []
+
+    def recording(*a, **k):
+        calls.append(a)
+        return run(*a, **k)
+
+    monkeypatch.setattr(rm_guard.subprocess, "run", recording)
+    monkeypatch.setattr(rm_guard.sys, "stdin", io.StringIO(command))
+    monkeypatch.chdir(cwd)
+    monkeypatch.delenv("GIT_DIR", raising=False)
+    monkeypatch.delenv("GIT_WORK_TREE", raising=False)
+    rc = rm_guard.main()
+    return rc, capsys.readouterr().out, len(calls)
+
+
+def _undecodable(*a, **k):
+    raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "simulated undecodable git output")
+
+
+def test_undecodable_git_output_does_not_block_a_command_without_recursive_force_rm(
+    tmp_path, monkeypatch, capsys
+):
+    # F3: a command that never needs the root must not depend on the lookup.
+    co = _checkout(tmp_path)
+    rc, out, calls = _main_with(monkeypatch, capsys, co, "git rm --cached sample.txt", _undecodable)
+    assert (rc, out) == (0, "")
+    assert calls == 0, "the root lookup must not run for a command that does not need it"
+
+
+def test_undecodable_git_output_keeps_a_recursive_force_delete_protected(
+    tmp_path, monkeypatch, capsys
+):
+    co = _checkout(tmp_path)
+    rc, out, calls = _main_with(monkeypatch, capsys, co, "rm -rf node_modules", _undecodable)
+    assert rc == 3 and out == "" and calls == 1
+
+
+def test_git_toplevel_undecodable_bytes_never_raise(tmp_path, monkeypatch):
+    def out(*a, **k):
+        return subprocess.CompletedProcess(a, 0, b"/x/\xff\xfeco\n", b"")
+
+    monkeypatch.setattr(rm_guard.subprocess, "run", out)
+    got = rm_guard._git_toplevel(str(tmp_path))
+    assert got is None or got.startswith("/x/")
+
+
+def test_root_lookup_runs_once_per_command(tmp_path, monkeypatch, capsys):
+    co = _checkout(tmp_path)
+    root = os.path.realpath(str(co)).encode() + b"\n"
+
+    def ok(*a, **k):
+        return subprocess.CompletedProcess(a, 0, root, b"")
+
+    rc, out, calls = _main_with(monkeypatch, capsys, co, "rm -rf node_modules a b && rm -rf c", ok)
+    assert (rc, out) == (0, "") and calls == 1
