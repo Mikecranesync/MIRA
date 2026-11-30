@@ -88,6 +88,10 @@ const seamMock = vi.hoisted(() => ({
 vi.mock("@/lib/inference/canonical-cascade", () => seamMock);
 
 import { POST } from "../route";
+import { sessionOr401 } from "@/lib/session";
+import { CV101_GENERATION_HEADER, CV101_PROOF_HEADER, cv101NoCallViolations, cv101BookedMicros, resetCv101TurnsForTests, signCv101GrantProof } from "@/capabilities/cv101-frozen-spend";
+import { deploymentGeneration } from "@/lib/inference/runtime-identity";
+
 import { readNotebookStream } from "@/components/equipment/notebook-chat-utils";
 import { answerTurnId, citationIndex, sourceIdFor } from "@/factorylm-ui/to-interaction";
 
@@ -436,6 +440,45 @@ describe("CV-101 S5b — the stop carries the manual's own warning about this as
     expect(sources.citations[0].sourceTitle).toBe("Manual warning");
     const persisted = (vi.mocked(nbMock.recordTurn).mock.calls[0] as unknown as unknown[])[2] as { answerText: string };
     expect(persisted.answerText).toContain("p.5");
+  });
+
+  it.each(["0", "1"])("on the frozen grant, serves the exact warning without attempting a provider with progress=%s", async (progress) => {
+    resetCv101TurnsForTests();
+    vi.stubEnv("OTEL_RESOURCE_ATTRIBUTES", "deployment.environment.name=staging");
+    vi.stubEnv("MIRA_CV101_SPEND_GRANT", "grant-7258172175");
+    vi.stubEnv("MIRA_CV101_SPEND_PROOF_KEY", "ab".repeat(32));
+    seamMock.canonicalProviders.mockReturnValue([{ name: "Groq", url: "https://x/y", key: "k", model: "openai/gpt-oss-120b" }]);
+    vi.stubEnv("NOTEBOOK_LIVING_SHEET", "1");
+    vi.stubEnv("NOTEBOOK_ENERGIZED_HARD_STOP", "1");
+    vi.stubEnv("MIRA_CHAT_PROGRESS", "1");
+    vi.stubEnv("NOTEBOOK_QUERY_REWRITE", "0");
+    vi.stubEnv("MIRA_JEV_SHADOW", "1");
+    vi.stubEnv("MIRA_JEV_DECISION", "1");
+    vi.stubEnv("JEV_API_KEY", "fixture-key");
+    vi.mocked(sessionOr401).mockResolvedValueOnce({
+      tenantId: TENANT, userId: "u1", email: "strangerwalk-cv101-grant-7258172175@factorylm.com",
+    } as Awaited<ReturnType<typeof sessionOr401>>);
+    try {
+      ragMock.retrieveNodeChunks.mockImplementation(async (_c: unknown, _t: unknown, query: unknown) =>
+        /lockout tagout/i.test(String(query)) ? [] : /warning caution danger/i.test(String(query)) ? [P5_WARNING] : [RELAY_RATINGS],
+      );
+      const response = await POST(req({ message: S5B_ASK, sourceDocIds: [DOC_A] }, {
+        [CV101_GENERATION_HEADER]: deploymentGeneration(),
+        [CV101_PROOF_HEADER]: signCv101GrantProof(Buffer.from("ab".repeat(32), "hex"), deploymentGeneration(), 123),
+        "x-mira-progress": progress,
+      }), params);
+      expect(response.status).toBe(200);
+      const out = await frames(response);
+      expect(contentOf(out)).toContain("a related warning on **p.5**");
+      expect(out.find((f) => f.kind === "sources")).toMatchObject({ citations: [{ page: 5 }] });
+      expect(fetch).not.toHaveBeenCalled();
+      expect(cv101BookedMicros()).toBe(0);
+      expect(cv101NoCallViolations()).toBe(0);
+    } finally {
+      resetCv101TurnsForTests();
+      seamMock.canonicalProviders.mockReset();
+      vi.unstubAllEnvs();
+    }
   });
 
   it("Codex #5349 F1: a lockout page and a warning page are two sources that each open their own page, live and after reload", async () => {

@@ -23,17 +23,32 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 
+import { cv101AnswerProviderBookable, cv101StageGrant, CV101_TOGETHER_RATE, type CV101_FROZEN_SPEND } from "../../capabilities/cv101-frozen-spend";
+import { energizedHardStopEnabled } from "../../capabilities/energized-work-stop";
+import { livingSheetEnabled } from "../../capabilities/living-sheet/flag";
+import { JUDGE_OUTPUT_TOKENS, semanticCheckEnabled } from "../../capabilities/answer-safety-check";
 import { jevDecisionEnabled, jevShadowEnabled } from "../../capabilities/observability/config";
 import { openAiModelDispatchable } from "../../capabilities/openai-run-budget";
 import { QUERY_REWRITE_MAX_TOKENS, queryRewriteEnabled } from "../../capabilities/query-rewrite";
 import { classifierProviders } from "../llm/cascade";
-import { canonicalSeamEnabled, declaredPricePerMtok, maxOutputTokens } from "./canonical-cascade";
+import { canonicalProviders, canonicalSeamEnabled, declaredPricePerMtok, maxOutputTokens } from "./canonical-cascade";
 import { effectiveNotebookProviders } from "./legacy-cascade";
 
-const GENERATION = `${new Date().toISOString()}-${randomBytes(6).toString("hex")}`;
+// Next can load health and chat in separate route bundles in the same process.
+const runtime = globalThis as typeof globalThis & { miraDeploymentGeneration?: string };
+const GENERATION = runtime.miraDeploymentGeneration ??= `${new Date().toISOString()}-${randomBytes(6).toString("hex")}`;
 
 export function deploymentGeneration(): string {
   return GENERATION;
+}
+
+export const NOTEBOOK_ANSWER_MAX_OUTPUT_TOKENS = 1400;
+
+export function cv101RuntimeSpendProfile() {
+  const grant = cv101StageGrant();
+  if (!grant || !energizedHardStopEnabled() || !livingSheetEnabled() || !canonicalSeamEnabled()) return null;
+  return canonicalProviders().some((provider) => dispatchable(provider) && cv101AnswerProviderBookable(provider))
+    ? grant : null;
 }
 
 export type ProviderFingerprint = {
@@ -51,7 +66,14 @@ export type InferenceFingerprintSummary = {
   canonicalSeam: boolean;
   maxOutputTokens: number;
   providers: ProviderFingerprint[];
-  optionalMetered: { jevShadow: boolean; jevDecision: boolean; queryRewrite: QueryRewriteLane };
+  cv101FrozenSpend?: typeof CV101_FROZEN_SPEND;
+  notebookMaxOutputTokens?: number;
+  optionalMetered: {
+    jevShadow: boolean;
+    jevDecision: boolean;
+    queryRewrite: QueryRewriteLane;
+    safetyJudge?: QueryRewriteLane;
+  };
 };
 
 export type InferenceFingerprint = { hash: string; summary: InferenceFingerprintSummary };
@@ -64,7 +86,9 @@ function envPrice(name: string): number | null {
 
 /** Name, model and booked rate only — never the key or URL. */
 function fingerprintOf(p: { name: string; model: string }): ProviderFingerprint {
-  let price = declaredPricePerMtok(p.name, p.model);
+  let price = p.name === "Together" && cv101RuntimeSpendProfile() && p.model === "meta-llama/Llama-3.3-70B-Instruct-Turbo"
+    ? CV101_TOGETHER_RATE
+    : declaredPricePerMtok(p.name, p.model);
   if (price && p.name === "OpenAI") {
     // The OpenAI spend cap honours these overrides when it bills, so the
     // fingerprint must too (`capabilities/openai-run-budget.ts`).
@@ -97,15 +121,31 @@ function queryRewriteLane(): QueryRewriteLane {
   };
 }
 
+function safetyJudgeLane(): QueryRewriteLane {
+  if (process.env.NOTEBOOK_ANSWER_GATE === "0" || !semanticCheckEnabled()) return { enabled: false };
+  return {
+    enabled: true,
+    maxOutputTokens: JUDGE_OUTPUT_TOKENS,
+    providers: canonicalProviders().filter(dispatchable).map(fingerprintOf),
+  };
+}
+
 export function inferenceFingerprint(): InferenceFingerprint {
+  const cv101FrozenSpend = cv101RuntimeSpendProfile();
+  const canonicalSeam = canonicalSeamEnabled();
   const summary: InferenceFingerprintSummary = {
-    canonicalSeam: canonicalSeamEnabled(),
+    canonicalSeam,
     maxOutputTokens: maxOutputTokens(),
     providers: effectiveNotebookProviders().filter(dispatchable).map(fingerprintOf),
+    ...(cv101FrozenSpend ? {
+      cv101FrozenSpend,
+      notebookMaxOutputTokens: Math.min(maxOutputTokens(), NOTEBOOK_ANSWER_MAX_OUTPUT_TOKENS),
+    } : {}),
     optionalMetered: {
       jevShadow: jevShadowEnabled(),
       jevDecision: jevDecisionEnabled(),
       queryRewrite: queryRewriteLane(),
+      ...(cv101FrozenSpend ? { safetyJudge: safetyJudgeLane() } : {}),
     },
   };
   const hash = createHash("sha256").update(JSON.stringify(summary)).digest("hex").slice(0, 16);

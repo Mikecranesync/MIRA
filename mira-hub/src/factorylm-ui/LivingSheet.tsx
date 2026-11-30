@@ -543,6 +543,11 @@ export function LivingSheet({ notebookId, technicianName, onSheetOpenChange, rec
   useEffect(() => {
     onSheetOpenChangeRef.current = onSheetOpenChange;
   }, [onSheetOpenChange]);
+  // A hidden sheet may retain its selected job for reopening, but it cannot
+  // set chat's job rider, even if starting or loading a job finishes offscreen.
+  useEffect(() => {
+    onSheetOpenChangeRef.current(open && openJobId ? { notebookId, jobId: openJobId } : null);
+  }, [open, openJobId, notebookId]);
   useEffect(
     () => () => {
       onSheetOpenChangeRef.current(null);
@@ -722,7 +727,6 @@ export function LivingSheet({ notebookId, technicianName, onSheetOpenChange, rec
       setPendingPhotoAttempt((a) => (photoAttemptBelongsTo(a, notebookId, jobId) ? a : null));
       setPhotoError(null);
       setConfirmStep(null);
-      onSheetOpenChange({ notebookId, jobId });
       // Codex #5276 F2: the badge belongs to the job on screen. Another job's
       // replay finishing off screen must never leave this one on "Saving…".
       setBadge({ saving: drainingJobRef.current === jobId, queued: 0, conflict: false });
@@ -739,7 +743,7 @@ export function LivingSheet({ notebookId, technicianName, onSheetOpenChange, rec
         }
       });
     },
-    [notebookId, scopeId, onSheetOpenChange, loadSheet, refreshBadge, refreshWorkOrder],
+    [notebookId, scopeId, loadSheet, refreshBadge, refreshWorkOrder],
   );
 
   const closeJob = useCallback(() => {
@@ -752,8 +756,7 @@ export function LivingSheet({ notebookId, technicianName, onSheetOpenChange, rec
     setNotAccepted([]);
     setLastRejection(null);
     setRejectionError(null);
-    onSheetOpenChange(null);
-  }, [onSheetOpenChange]);
+  }, []);
 
   // #5212: dismiss removes the stored record; the row goes only once storage agrees.
   const onDismissRejected = useCallback(

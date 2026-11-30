@@ -16,6 +16,30 @@ describe("journey receipt", () => {
     expect(r.md).toContain("PASS 3 · FAIL 0 · NOT TESTED 0 · BLOCKED 0 · NOT RUN 0 of 3");
   });
 
+  it("fails the overall run when the browser tried an unexpected chat POST", () => {
+    const r = receiptOf({ ...RUN, blockedChatPosts: 1 }, IDS.map((id) => step(id, "PASS")), IDS);
+    expect(r.overall).toBe("FAIL");
+    expect(r.md).toContain("Unexpected chat POSTs blocked before dispatch: 1");
+    expect(exitOk(r.overall, true)).toBe(false);
+  });
+
+  it.each(["changed gitSha", "changed deploymentGeneration", "end identity unreadable"])(
+    "fails an all-pass walk if the final staging identity reports %s",
+    (drift) => {
+      const r = receiptOf({ ...RUN, runtimeDrift: drift }, IDS.map((id) => step(id, "PASS")), IDS);
+      expect(r.overall).toBe("FAIL");
+      expect(r.md).toContain(drift);
+      expect(r.md).toContain("PASS 3 · FAIL 0");
+      expect(exitOk(r.overall, RUN.paid)).toBe(false);
+    },
+  );
+
+  it("fails an all-pass walk whose attempted campaign settlement is unconfirmed", () => {
+    const r = receiptOf({ ...RUN, campaignSettlementUnconfirmed: true }, IDS.map((id) => step(id, "PASS")), IDS);
+    expect(r.overall).toBe("FAIL");
+    expect(r.md).toContain("Campaign settlement could not be confirmed");
+  });
+
   it("never counts a NOT TESTED step as a pass", () => {
     const r = receiptOf(RUN, [step("S1", "PASS"), step("S2", "NOT TESTED"), step("S3", "PASS")], IDS);
     expect(r.overall).toBe("INCOMPLETE");

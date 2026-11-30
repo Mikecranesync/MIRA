@@ -25,9 +25,11 @@ import {
   requestDialectFields,
 } from "@/lib/inference/canonical-cascade";
 import { cascadeComplete } from "@/lib/llm/cascade";
+import { semanticSafetyCheck } from "@/capabilities/answer-safety-check";
 
 const ENV = { ...process.env };
-const ROUTING = { data_collection: "deny", zdr: true };
+const DATA_POLICY = { data_collection: "deny", zdr: true };
+const ROUTING = { ...DATA_POLICY, max_price: { prompt: 1, completion: 2.5, request: 0 } };
 const CLEAR = [
   "OPENAI_API_KEY",
   "OPENAI_MODEL",
@@ -96,6 +98,7 @@ describe("canonical cascade — OpenRouter backup tier", () => {
     process.env.OPENROUTER_API_KEY = "kr";
     process.env.OPENROUTER_MODEL = "openai/gpt-oss-120b";
     expect(canonicalProviders()[0]).toMatchObject({ name: "OpenRouter", model: "openai/gpt-oss-120b" });
+    expect(canonicalProviders()[0].providerRouting).toEqual(DATA_POLICY);
   });
 
   it.each(REFUSED)("refuses %s — the provider is dropped, never served as Claude", (model) => {
@@ -107,7 +110,7 @@ describe("canonical cascade — OpenRouter backup tier", () => {
   });
 });
 
-describe("request body — the data policy rides on every consumer path", () => {
+describe("request body — data policy and the pinned model price ceiling", () => {
   it("requestDialectFields adds it for OpenRouter", () => {
     process.env.OPENROUTER_API_KEY = "kr";
     const [or] = canonicalProviders();
@@ -126,6 +129,16 @@ describe("request body — the data policy rides on every consumer path", () => 
       max_tokens: 300,
       provider: ROUTING,
     });
+  });
+
+  it("the semantic safety judge sends the ceiling on its actual OpenRouter POST", async () => {
+    process.env.OPENROUTER_API_KEY = "kr";
+    const calls = stubFetch();
+    await semanticSafetyCheck({
+      question: "Fixture question", answerText: "Fixture answer", general: false, selectedClass: "none",
+    });
+    expect(calls.map((call) => new URL(call.url).host)).toEqual(["openrouter.ai"]);
+    expect(calls[0].body).toMatchObject({ stream: false, provider: ROUTING });
   });
 
   it("control: Groq's dialect fields are unchanged", () => {
