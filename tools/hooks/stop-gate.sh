@@ -18,7 +18,11 @@
 # none), result (approve | block | skipped | approve-unchecked), UTC time to
 # the second, the HEAD the gates checked, the HEAD at the end, head_moved,
 # worktree, reason and each gate's status (not-run | pass | fail | tool-missing
-# | prereq-missing | lock-race | lock-timeout). The git dir differs per
+# | prereq-missing | lock-race | lock-timeout | lock-error). A failed
+# change-discovery step (merge base, a git diff, or the session's touched-files
+# log) is recorded as approve-unchecked with the failing step in reason, never
+# as a clean approve (#6230 R2 F6). Gate logs and the hub build lock live in
+# MIRA_STOP_GATE_TMP (default /tmp). The git dir differs per
 # worktree, and the file name is a readable prefix of the session id plus a
 # hash of the exact id, so two sessions never share a file. The record is
 # serialized by python3's json module. Writing it never changes the decision:
@@ -51,6 +55,10 @@ GATE_RUFF="not-run"
 GATE_SHELLCHECK="not-run"
 GATE_HUB="not-run"
 HEAD_AT_START=""
+DISCOVERY_ERRORS=()
+# Lock and log location. Tests point this at their own temp dir so they can
+# never truncate a live session's /tmp logs (#6230 R2 F8).
+GATE_TMP="${MIRA_STOP_GATE_TMP:-/tmp}"
 
 # write_receipt <result> <reason>. Best effort: never alters stdout or the exit.
 write_receipt() {
@@ -118,14 +126,27 @@ cd "$ROOT" 2>/dev/null || {
 # Scope to what THIS branch added on top of main (not unrelated recent commits
 # from other people). Falls back to HEAD~5 if no main branch reference exists.
 # Every revision below is pinned to HEAD_AT_START, not a fresh HEAD.
-MERGE_BASE=$(git merge-base origin/main "$REV" 2>/dev/null \
+# Each step's status is kept (#6230 R2 F6): a failed step is recorded, so an
+# incomplete scan never produces the same receipt as a clean checkout.
+if ! MERGE_BASE=$(git merge-base origin/main "$REV" 2>/dev/null \
           || git merge-base main "$REV" 2>/dev/null \
           || git rev-parse "${REV}~5" 2>/dev/null \
-          || git rev-parse "$REV" 2>/dev/null \
-          || echo "HEAD")
-DIFF_BASE=$(git diff --name-only "${MERGE_BASE}...${REV}" 2>/dev/null || true)
-DIFF_WORK=$(git diff --name-only 2>/dev/null || true)
-DIFF_STAGED=$(git diff --cached --name-only 2>/dev/null || true)
+          || git rev-parse "$REV" 2>/dev/null); then
+  DISCOVERY_ERRORS+=("no merge base or revision for ${REV}")
+  MERGE_BASE="HEAD"
+fi
+if ! DIFF_BASE=$(git diff --name-only "${MERGE_BASE}...${REV}" 2>/dev/null); then
+  DISCOVERY_ERRORS+=("git diff --name-only ${MERGE_BASE}...${REV} failed")
+  DIFF_BASE=""
+fi
+if ! DIFF_WORK=$(git diff --name-only 2>/dev/null); then
+  DISCOVERY_ERRORS+=("git diff --name-only (worktree) failed")
+  DIFF_WORK=""
+fi
+if ! DIFF_STAGED=$(git diff --cached --name-only 2>/dev/null); then
+  DISCOVERY_ERRORS+=("git diff --cached --name-only failed")
+  DIFF_STAGED=""
+fi
 CHANGED=$(printf '%s\n%s\n%s\n' "$DIFF_BASE" "$DIFF_WORK" "$DIFF_STAGED" \
   | sort -u | grep -v '^$' || true)
 
@@ -139,8 +160,14 @@ if [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then
 fi
 
 if [ -f "$SESSION_TOUCHED_LOG" ]; then
-  # Intersect: only files that are BOTH changed AND touched by this session
-  CHANGED=$(comm -12 <(printf '%s\n' $CHANGED | sort) <(sort -u "$SESSION_TOUCHED_LOG") || true)
+  # Intersect: only files that are BOTH changed AND touched by this session.
+  # If the log cannot be read, the intersection would silently be empty and
+  # skip every gate, so gate every changed file instead and record why.
+  if [ -r "$SESSION_TOUCHED_LOG" ]; then
+    CHANGED=$(comm -12 <(printf '%s\n' $CHANGED | sort) <(sort -u "$SESSION_TOUCHED_LOG") || true)
+  else
+    DISCOVERY_ERRORS+=("session touched-files log unreadable, gating every changed file")
+  fi
 fi
 
 CHANGED_PY=$(echo "$CHANGED" | grep '\.py$' || true)
@@ -156,8 +183,8 @@ FAILS=()
 if [ -n "$CHANGED_PY" ]; then
   if command -v ruff >/dev/null 2>&1; then
     # shellcheck disable=SC2086
-    if ! ruff check --force-exclude $CHANGED_PY --quiet >/tmp/mira-stop-ruff.log 2>&1; then
-      FAILS+=("ruff failed (cat /tmp/mira-stop-ruff.log)")
+    if ! ruff check --force-exclude $CHANGED_PY --quiet >"$GATE_TMP/mira-stop-ruff.log" 2>&1; then
+      FAILS+=("ruff failed (cat $GATE_TMP/mira-stop-ruff.log)")
       GATE_RUFF="fail"
     else
       GATE_RUFF="pass"
@@ -171,8 +198,8 @@ fi
 if [ -n "$CHANGED_SH" ]; then
   if command -v shellcheck >/dev/null 2>&1; then
     # shellcheck disable=SC2086
-    if ! shellcheck -S warning $CHANGED_SH >/tmp/mira-stop-shellcheck.log 2>&1; then
-      FAILS+=("shellcheck failed (cat /tmp/mira-stop-shellcheck.log)")
+    if ! shellcheck -S warning $CHANGED_SH >"$GATE_TMP/mira-stop-shellcheck.log" 2>&1; then
+      FAILS+=("shellcheck failed (cat $GATE_TMP/mira-stop-shellcheck.log)")
       GATE_SHELLCHECK="fail"
     else
       GATE_SHELLCHECK="pass"
@@ -192,42 +219,50 @@ if [ -n "$CHANGED_HUB" ] && [ -f "mira-hub/package.json" ] && [ -d "mira-hub/nod
   # by walking up to packages/node_modules. CI and the Dockerfile create this
   # gitignored symlink (#3839); without it `next build` fails module-not-found.
   ln -sfn ../mira-hub/node_modules packages/node_modules
-  BUILD_LOG=/tmp/mira-hub-stop-build.log
-  # A lock wait that times out skips the build. That is NOT a pass (#6230 R1
-  # F2): the subshell drops a sentinel file so the skip is recorded as
-  # lock-timeout. The Stop decision for a timeout is unchanged (it does not
-  # block). If no sentinel can be made, a timeout exits 1 and therefore blocks,
-  # which is the conservative side.
-  LOCK_MISS=""
+  BUILD_LOG="$GATE_TMP/mira-hub-stop-build.log"
+  BUILD_LOCK="$GATE_TMP/mira-hub-stop-build.lock"
+  # The subshell reports the lock outcome on its own stdout (the build's output
+  # goes to BUILD_LOG), so no temp file is needed (#6230 R2 F7). A lock wait
+  # that times out skips the build: recorded as lock-timeout, and it does not
+  # block. An empty outcome means the lock file could not even be opened, so
+  # the build never ran: recorded as lock-error, and it blocks, as before.
   if command -v flock >/dev/null 2>&1; then
-    LOCK_MISS=$(mktemp "${TMPDIR:-/tmp}/mira-stop-lockmiss.XXXXXX" 2>/dev/null) || LOCK_MISS=""
-    ( flock -w 300 9 || { [ -n "$LOCK_MISS" ] && echo timeout >"$LOCK_MISS" && exit 0; exit 1; }
-      cd mira-hub && npm run build >"$BUILD_LOG" 2>&1 ) 9>/tmp/mira-hub-stop-build.lock
+    lock_state=$( ( if flock -w 300 9; then echo acquired; else echo timeout; exit 0; fi
+                    cd mira-hub && npm run build >"$BUILD_LOG" 2>&1 ) 9>"$BUILD_LOCK" )
     build_rc=$?
   else
+    lock_state="no-flock"
     ( cd mira-hub && npm run build >"$BUILD_LOG" 2>&1 ); build_rc=$?
   fi
-  lock_missed=0
-  if [ -n "$LOCK_MISS" ]; then
-    [ -s "$LOCK_MISS" ] && lock_missed=1
-    rm -f "$LOCK_MISS"
-  fi
-  if [ "$lock_missed" -eq 1 ]; then
+  if [ "$lock_state" = "timeout" ]; then
     GATE_HUB="lock-timeout"
+  elif [ "$lock_state" != "acquired" ] && [ "$lock_state" != "no-flock" ]; then
+    FAILS+=("mira-hub build not run: could not open the build lock $BUILD_LOCK")
+    GATE_HUB="lock-error"
   elif [ "$build_rc" -eq 0 ]; then
     GATE_HUB="pass"
-  elif grep -q "Another next build process is already running" "$BUILD_LOG"; then
+  elif grep -q "Another next build process is already running" "$BUILD_LOG" 2>/dev/null; then
     GATE_HUB="lock-race"
   else
-    FAILS+=("mira-hub build failed (tail /tmp/mira-hub-stop-build.log)")
+    FAILS+=("mira-hub build failed (tail $BUILD_LOG)")
     GATE_HUB="fail"
   fi
 elif [ -n "$CHANGED_HUB" ]; then
   GATE_HUB="prereq-missing"
 fi
 
+DISCOVERY_NOTE=""
+if [ ${#DISCOVERY_ERRORS[@]} -gt 0 ]; then
+  DISCOVERY_NOTE="change discovery incomplete: $(IFS=';'; printf '%s' "${DISCOVERY_ERRORS[*]}")"
+  echo "stop-gate: $DISCOVERY_NOTE" >&2
+fi
+
 if [ ${#FAILS[@]} -eq 0 ]; then
-  write_receipt approve ""
+  if [ -n "$DISCOVERY_NOTE" ]; then
+    write_receipt approve-unchecked "$DISCOVERY_NOTE"
+  else
+    write_receipt approve ""
+  fi
   echo '{"decision":"approve"}'
   exit 0
 fi
@@ -237,7 +272,7 @@ reason="Stop blocked — fix gates before claiming done: "
 for f in "${FAILS[@]}"; do
   reason+="$f; "
 done
-write_receipt block "$reason"
+write_receipt block "${reason}${DISCOVERY_NOTE}"
 
 # Use python for JSON-safe escaping (handles quotes, backslashes, newlines).
 esc=$(printf '%s' "$reason" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))' 2>/dev/null || printf '"%s"' "${reason//\"/\\\"}")

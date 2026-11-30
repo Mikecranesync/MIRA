@@ -48,13 +48,28 @@ def repo(tmp_path: Path) -> Path:
     return r
 
 
+def _gate_tmp(project: Path) -> Path:
+    """This test's own lock/log dir (#6230 R2 F8): never the host's /tmp files,
+    which a live Stop gate in another session may be using."""
+    d = project.parent / "gate-tmp"
+    d.mkdir(exist_ok=True)
+    return d
+
+
 def _env(project: Path, session: str | None, path: str | None = None) -> dict:
     env = {
         k: v
         for k, v in os.environ.items()
-        if k not in ("CLAUDE_CODE_SESSION_ID", "MIRA_SKIP_STOP_GATE", "CLAUDE_PROJECT_DIR")
+        if k
+        not in (
+            "CLAUDE_CODE_SESSION_ID",
+            "MIRA_SKIP_STOP_GATE",
+            "CLAUDE_PROJECT_DIR",
+            "MIRA_STOP_GATE_TMP",
+        )
     }
     env["CLAUDE_PROJECT_DIR"] = str(project)
+    env["MIRA_STOP_GATE_TMP"] = str(_gate_tmp(project))
     if session is not None:
         env["CLAUDE_CODE_SESSION_ID"] = session
     if path is not None:
@@ -324,7 +339,9 @@ def _hub_bin(tmp_path: Path, *, flock_rc: int, npm_rc: int) -> tuple[str, Path]:
     d.mkdir()
     marker = tmp_path / f"npm-ran-{flock_rc}-{npm_rc}"
     (d / "flock").write_text(f"#!/bin/sh\nexit {flock_rc}\n")
-    (d / "npm").write_text(f"#!/bin/sh\necho ran >> '{marker}'\nexit {npm_rc}\n")
+    (d / "npm").write_text(
+        f"#!/bin/sh\necho ran >> '{marker}'\necho 'fake build output'\nexit {npm_rc}\n"
+    )
     for f in ("flock", "npm"):
         (d / f).chmod(0o755)
     return f"{d}{os.pathsep}{os.environ['PATH']}", marker
@@ -383,3 +400,139 @@ def test_receipt_failure_does_not_change_a_block(repo, tmp_path):
     proc = _run(repo, "sess-ro-block", path=f"{fake}{os.pathsep}{os.environ['PATH']}")
     assert proc.returncode == 0
     assert _decision(proc)["decision"] == "block"
+
+
+# #6230 R2 F7: the lock outcome travels without a temp file, so a lock timeout
+# is still a lock timeout when no temp file can be made.
+
+
+def test_lock_timeout_without_a_usable_tmpdir_is_still_lock_timeout(repo, tmp_path):
+    _hub_repo(repo)
+    path, marker = _hub_bin(tmp_path, flock_rc=1, npm_rc=0)
+    missing = tmp_path / "no-such-tmpdir"
+    assert not missing.exists()
+    proc = _run(repo, "sess-lock-notmp", path=path, extra={"TMPDIR": str(missing)})
+    assert not marker.exists(), "npm must not run when the lock was not acquired"
+    assert _decision(proc) == {"decision": "approve"}
+    (rec,) = _lines(repo, "sess-lock-notmp")
+    assert rec["gates"]["hub_build"] == "lock-timeout"
+
+
+def test_unopenable_build_lock_is_a_lock_error_and_blocks(repo, tmp_path):
+    # The lock file cannot be opened, so the build never runs. That is recorded
+    # as lock-error (not a build failure) and blocks, as the base did.
+    _hub_repo(repo)
+    path, marker = _hub_bin(tmp_path, flock_rc=0, npm_rc=0)
+    not_a_dir = tmp_path / "gate-tmp-is-a-file"
+    not_a_dir.write_text("x\n")
+    proc = _run(repo, "sess-lockerr", path=path, extra={"MIRA_STOP_GATE_TMP": str(not_a_dir)})
+    assert not marker.exists(), "npm must not run when the lock file cannot be opened"
+    decision = _decision(proc)
+    assert decision["decision"] == "block"
+    assert "build lock" in decision["reason"]
+    (rec,) = _lines(repo, "sess-lockerr")
+    assert rec["gates"]["hub_build"] == "lock-error"
+
+
+# #6230 R2 F8: gate logs go to MIRA_STOP_GATE_TMP, so these tests never touch
+# the /tmp logs a live Stop gate in another session may be writing.
+
+
+def test_hub_build_log_is_written_under_the_gate_tmp_dir(repo, tmp_path):
+    _hub_repo(repo)
+    path, _ = _hub_bin(tmp_path, flock_rc=0, npm_rc=1)
+    proc = _run(repo, "sess-hublog", path=path)
+    log = _gate_tmp(repo) / "mira-hub-stop-build.log"
+    assert "fake build output" in log.read_text()
+    assert str(log) in _decision(proc)["reason"]
+
+
+def test_ruff_log_is_written_under_the_gate_tmp_dir(repo, tmp_path):
+    (repo / "bad.py").write_text("x = 1\n")
+    _git(repo, "add", "bad.py")
+    fake = _fake_tool_bin(tmp_path, "ruff", 1)
+    proc = _run(repo, "sess-rufflog", path=f"{fake}{os.pathsep}{os.environ['PATH']}")
+    log = _gate_tmp(repo) / "mira-stop-ruff.log"
+    assert "simulated ruff finding" in log.read_text()
+    assert str(log) in _decision(proc)["reason"]
+
+
+def test_shellcheck_log_is_written_under_the_gate_tmp_dir(repo, tmp_path):
+    (repo / "bad.sh").write_text("echo x\n")
+    _git(repo, "add", "bad.sh")
+    fake = _fake_tool_bin(tmp_path, "shellcheck", 1)
+    proc = _run(repo, "sess-sclog", path=f"{fake}{os.pathsep}{os.environ['PATH']}")
+    log = _gate_tmp(repo) / "mira-stop-shellcheck.log"
+    assert "simulated shellcheck finding" in log.read_text()
+    assert str(log) in _decision(proc)["reason"]
+
+
+# #6230 R2 F6: if change discovery fails, the receipt says so; it never looks
+# like a scan of a clean checkout.
+
+
+def _git_failing_bin(tmp_path: Path, mode: str) -> str:
+    real = shutil.which("git")
+    assert real, "test precondition: git must exist on the host"
+    cond = {
+        "range": '[ "$1" = diff ] && [ "$2" = --name-only ] && [[ "${3:-}" == *...* ]]',
+        "work": '[ "$1" = diff ] && [ "$2" = --name-only ] && [ "$#" -eq 2 ]',
+        "cached": '[ "$1" = diff ] && [ "$2" = --cached ]',
+    }[mode]
+    d = tmp_path / f"git-fail-{mode}"
+    d.mkdir()
+    (d / "git").write_text(
+        "#!/bin/bash\n"
+        f"if {cond}; then echo 'fatal: simulated index read failure' >&2; exit 128; fi\n"
+        f'exec "{real}" "$@"\n'
+    )
+    (d / "git").chmod(0o755)
+    return f"{d}{os.pathsep}{os.environ['PATH']}"
+
+
+@pytest.mark.parametrize("mode", ["range", "work", "cached"])
+def test_failed_change_discovery_is_recorded_as_unchecked(repo, tmp_path, mode):
+    proc = _run(repo, f"sess-disc-{mode}", path=_git_failing_bin(tmp_path, mode))
+    assert _decision(proc) == {"decision": "approve"}
+    (rec,) = _lines(repo, f"sess-disc-{mode}")
+    assert rec["result"] == "approve-unchecked"
+    assert "git diff" in rec["reason"]
+    assert "change discovery incomplete" in proc.stderr
+
+
+def test_unreadable_touched_files_log_gates_every_changed_file(repo, tmp_path):
+    # The session log cannot be read, so the gate cannot narrow to this
+    # session's files. It gates all changed files instead of none.
+    (repo / "bad.py").write_text("x = 1\n")
+    _git(repo, "add", "bad.py")
+    common = Path(_git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    log = common / "claude-sessions" / "sess-touch-touched-files"
+    log.parent.mkdir()
+    log.write_text("README.md\n")
+    log.chmod(0)
+    try:
+        if os.access(log, os.R_OK):
+            pytest.skip("running as a user who can read a mode-000 file")
+        fake = _fake_tool_bin(tmp_path, "ruff", 1)
+        proc = _run(repo, "sess-touch", path=f"{fake}{os.pathsep}{os.environ['PATH']}")
+    finally:
+        log.chmod(0o644)
+    assert _decision(proc)["decision"] == "block"
+    (rec,) = _lines(repo, "sess-touch")
+    assert rec["gates"]["ruff"] == "fail"
+    assert "touched-files" in rec["reason"]
+
+
+def test_control_readable_touched_files_log_still_narrows_the_gate(repo, tmp_path):
+    (repo / "bad.py").write_text("x = 1\n")
+    _git(repo, "add", "bad.py")
+    common = Path(_git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    log = common / "claude-sessions" / "sess-narrow-touched-files"
+    log.parent.mkdir()
+    log.write_text("README.md\n")
+    fake = _fake_tool_bin(tmp_path, "ruff", 1)
+    proc = _run(repo, "sess-narrow", path=f"{fake}{os.pathsep}{os.environ['PATH']}")
+    assert _decision(proc) == {"decision": "approve"}
+    (rec,) = _lines(repo, "sess-narrow")
+    assert rec["result"] == "approve"
+    assert rec["gates"]["ruff"] == "not-run"

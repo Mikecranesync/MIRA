@@ -18,7 +18,10 @@
 # Fails CLOSED when it cannot decide (#6185): if python3 or rm_guard.py crashes,
 # is missing, or exits non-zero on a command that contains `rm`, the command is
 # denied. Before #6185 the wrapper ended in an unconditional `exit 0`, so a
-# broken analyzer silently allowed everything.
+# broken analyzer silently allowed everything. It also denies when the stdin
+# read fails, and when neither python3 nor jq can decode a payload that could
+# hold an rm (#6230). Only an empty, successfully read stdin with no command
+# passes uninspected, and it says so on stderr.
 #
 # Emits PreToolUse permission JSON on stdout (deny) or nothing (allow), matching
 # tools/hooks/prod-guard.sh.
@@ -29,7 +32,7 @@ set -uo pipefail
 # must work even when python3 itself is what broke.
 deny_undecided() {
   echo "$(basename "$0"): $1 - DENYING (fail closed)." >&2
-  printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Blocked by tools/hooks/rm-guard.sh: the guard could not decide whether this rm is safe, because its analyzer failed (see the stderr line above). Fix python3 or tools/hooks/rm_guard.py, or set MIRA_ALLOW_RM=1 per-shell if this delete is truly intended."}}'
+  printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Blocked by tools/hooks/rm-guard.sh: the guard could not decide whether this command is safe, because it could not read or analyze it (the stderr line above names the cause: the stdin read, python3/jq, or tools/hooks/rm_guard.py). Fix that cause, or set MIRA_ALLOW_RM=1 per-shell if this command is truly intended."}}'
   exit 0
 }
 
@@ -40,7 +43,15 @@ cmd=""
 payload=""
 decoded=0
 if [ ! -t 0 ]; then
-  payload=$(cat 2>/dev/null || true)
+  payload=$(cat 2>/dev/null)
+  read_rc=$?
+  # A failed read means the command was never seen (#6230 R2 F1). Deny it,
+  # even if some bytes arrived and look harmless; only the operator override
+  # lets an unread request through.
+  if [ "$read_rc" -ne 0 ]; then
+    [ "${MIRA_ALLOW_RM:-0}" = "1" ] && exit 0
+    deny_undecided "could not read the PreToolUse payload from stdin (reader exited $read_rc)"
+  fi
   if [ -n "$payload" ]; then
     # Decoder 1: python3 (isolated, so a json.py in the cwd cannot shadow the
     # stdlib). It exits 3 on a payload it cannot read, so a parse failure is

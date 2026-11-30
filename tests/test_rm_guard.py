@@ -566,3 +566,83 @@ def test_control_unparseable_payload_without_rm_passes_loudly(tmp_path):
     assert proc.returncode == 0
     assert proc.stdout.strip() == ""
     assert "NOT inspected" in proc.stderr
+
+
+# #6230 R2 F1: if the stdin read itself fails, the command was never seen, so
+# the guard denies, whatever the payload would have said. Only the operator
+# override MIRA_ALLOW_RM=1 lets it through.
+
+
+def _failing_reader_path(tmp_path: Path, *, after_bytes: bool) -> str:
+    """PATH with a `cat` that exits 1, either before or after echoing stdin."""
+    d = tmp_path / ("cat-fails-after-bin" if after_bytes else "cat-fails-before-bin")
+    d.mkdir()
+    real_cat = shutil.which("cat")
+    assert real_cat, "test precondition: cat must exist on the host"
+    body = f"'{real_cat}'\nexit 1\n" if after_bytes else "exit 1\n"
+    (d / "cat").write_text("#!/bin/sh\n" + body)
+    (d / "cat").chmod(0o755)
+    return f"{d}{os.pathsep}{os.environ['PATH']}"
+
+
+def _run_with_env(script: Path, command: str, tmp_path: Path, path_env: str, extra: dict):
+    env = {k: v for k, v in os.environ.items() if k not in ("MIRA_ALLOW_RM", "CLAUDE_TOOL_INPUT")}
+    env["HOME"] = str(tmp_path / "home")
+    env["PATH"] = path_env
+    env.update(extra)
+    return subprocess.run(
+        [_BASH, str(script)],
+        input=_payload(command),
+        capture_output=True,
+        text=True,
+        cwd=str(tmp_path),
+        env=env,
+        timeout=60,
+    )
+
+
+def test_failed_read_with_no_bytes_denies_a_harmless_command(tmp_path):
+    script = _hook_copy(tmp_path, "real")
+    proc = _run_hook(
+        script, "ls -la", tmp_path, path_env=_failing_reader_path(tmp_path, after_bytes=False)
+    )
+    decision = _decision(proc)
+    assert decision is not None and decision["permissionDecision"] == "deny"
+    assert "could not decide" in decision["permissionDecisionReason"]
+    assert "read" in proc.stderr
+
+
+def test_failed_read_after_full_bytes_still_denies(tmp_path):
+    # The reader delivered a complete, harmless payload and then failed: a
+    # failed read is never trusted, even when the bytes look fine.
+    script = _hook_copy(tmp_path, "real")
+    proc = _run_hook(
+        script, "ls -la", tmp_path, path_env=_failing_reader_path(tmp_path, after_bytes=True)
+    )
+    decision = _decision(proc)
+    assert decision is not None and decision["permissionDecision"] == "deny"
+
+
+def test_failed_read_denies_a_protected_rm(tmp_path):
+    script = _hook_copy(tmp_path, "real")
+    proc = _run_hook(
+        script, "rm -rf /", tmp_path, path_env=_failing_reader_path(tmp_path, after_bytes=False)
+    )
+    decision = _decision(proc)
+    assert decision is not None and decision["permissionDecision"] == "deny"
+
+
+def test_control_failed_read_is_allowed_only_with_the_operator_override(tmp_path):
+    script = _hook_copy(tmp_path, "real")
+    path = _failing_reader_path(tmp_path, after_bytes=False)
+    proc = _run_with_env(script, "ls -la", tmp_path, path, {"MIRA_ALLOW_RM": "1"})
+    assert proc.returncode == 0
+    assert proc.stdout.strip() == ""
+
+
+def test_control_working_reader_allows_a_harmless_command(tmp_path):
+    script = _hook_copy(tmp_path, "real")
+    proc = _run_hook(script, "ls -la", tmp_path)
+    assert proc.returncode == 0
+    assert proc.stdout.strip() == ""
+    assert "NOT inspected" not in proc.stderr
