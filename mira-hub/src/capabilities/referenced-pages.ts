@@ -246,7 +246,11 @@ export async function retrieveReferencedPageChunks(
     if (g) g.held.push(c);
     else copies.set(k, { held: [c], added: [] });
   }
-  const order: string[] = []; // passages charged by this read, in the order first admitted
+  // Every admitted copy is returned, in read order. Choosing which copy to SHOW is the prompt's job
+  // (modelVisibleChunks at the boundary); the deterministic checks (rating gate, manual safety statement)
+  // read the returned chunks directly and need each admitted form (#6236 R1 F1).
+  const out: ManualChunk[] = [];
+  let charged = 0; // distinct passages charged by this read
   const perPage = new Map<string, number>();
   for (const r of read.rows as Array<Record<string, unknown>>) {
     const docId = String(r.doc_id);
@@ -279,18 +283,13 @@ export async function retrieveReferencedPageChunks(
     if (all.length > 0 && !modelVisibleChunks([...all, candidate]).includes(candidate)) continue; // adds nothing shown
     if (g.added.length === 0) {
       // a passage this read has not charged yet
-      if ((perPage.get(pageKey) ?? 0) >= REFERENCE_ROWS_PER_PAGE || order.length >= REFERENCE_MAX_ROWS) continue;
+      if ((perPage.get(pageKey) ?? 0) >= REFERENCE_ROWS_PER_PAGE || charged >= REFERENCE_MAX_ROWS) continue;
       perPage.set(pageKey, (perPage.get(pageKey) ?? 0) + 1);
-      order.push(key);
+      charged += 1;
     }
     g.added.push(candidate);
     copies.set(key, g);
-  }
-  // Each charged passage keeps only the copies the prompt will show: a superseded copy is replaced in place.
-  const out: ManualChunk[] = [];
-  for (const key of order) {
-    const g = copies.get(key)!;
-    for (const c of modelVisibleChunks([...g.held, ...g.added])) if (g.added.includes(c)) out.push(c);
+    out.push(candidate);
   }
   return out;
 }

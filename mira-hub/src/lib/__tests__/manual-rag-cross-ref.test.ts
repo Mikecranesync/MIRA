@@ -14,6 +14,7 @@ import {
   retrieveReferencedPageChunks,
 } from "@/capabilities/referenced-pages";
 import { makeChunk } from "./test-fixtures";
+import { ratingColumnFinding } from "@/capabilities/rating-column";
 
 const A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
@@ -196,9 +197,11 @@ describe("retrieveReferencedPageChunks — the read", () => {
       const copies = Array.from({ length: 8 }, (_, i) => row(copy(i + 1)));
       const { client } = clientFor([resolveRow("45", 47)], [...copies, row(distinct)]);
       const added = await retrieveReferencedPageChunks(client, T, [referrer], { docIds: [A] });
-      expect(added.map((c) => c.content)).toEqual([copy(8), distinct]); // one held copy, updated in place
+      // every admitted copy is returned (#6236 F1); together they used ONE page slot, so the ninth row fits
+      expect(added.map((c) => c.content)).toEqual([...Array.from({ length: 8 }, (_, i) => copy(i + 1)), distinct]);
       const ctx = buildGroundedContext([referrer, ...added]);
-      expect(ctx).toContain(copy(8));
+      expect(ctx).toContain(copy(8)); // the prompt shows the most line-broken copy
+      expect(ctx).not.toContain(copy(1));
       expect(ctx).toContain(distinct);
       expect(ctx.match(/^\[2\] /gm)).toHaveLength(2); // two passages of page 47, both under citation [2]
     });
@@ -258,6 +261,36 @@ describe("retrieveReferencedPageChunks — the read", () => {
       const held = doc(unpadded, 47, A, "a.pdf", "45");
       const { client } = clientFor([resolveRow("45", 47)], [row(unpadded.replace(/\s+/g, " "))]);
       expect(await retrieveReferencedPageChunks(client, T, [referrer, held], { docIds: [A] })).toEqual([]);
+    });
+  });
+
+  // #6236 R1 F1: copy selection is the PROMPT's job (modelVisibleChunks at the boundary). The reader
+  // returns every copy it admits, because the deterministic checks read the returned chunks directly:
+  // the rating gate reads a contact-ratings table only in its flat form, so keeping only the
+  // line-broken copy silently turned the overload check off.
+  describe("#6236 F1 every admitted copy reaches the deterministic checks", () => {
+    // Page 19 of 2080-IN009B-EN-P as extracted (the rating-column.test.ts fixture).
+    const flat =
+      "Relay Contact Ratings\nMaximum\nVolts Amperes Amperes\nContinuous Volt-Amperes\nMake Break Make Break\n"
+      + "120 V AC 15 A 1.5 A 2 A 1800 180\n240 V AC 7.5 A 0.75 A\n24 V DC 1.0 A 1 A 28\n125 V DC 0.22 A";
+    const wrapped = flat.replace(/\s+/g, "\n"); // the same passage, one value per line
+    const LOAD_Q = "Can I switch a 5 A, 120 V AC motor contactor coil load directly from a Micro820 relay output?";
+    const APPROVAL = "Yes, the Micro820 relay output is rated for 15 A at 120 V AC [2].";
+    const cited = (cs: Array<{ content: string }>) => cs.map((c) => ({ content: c.content, title: "m.pdf", page: 47, cited: true }));
+
+    it("precondition: the flat copy trips the load rule and the wrapped copy alone does not", () => {
+      expect(ratingColumnFinding(LOAD_Q, APPROVAL, cited([{ content: flat }]))).not.toBeNull();
+      expect(ratingColumnFinding(LOAD_Q, APPROVAL, cited([{ content: wrapped }]))).toBeNull();
+    });
+
+    it("both copies are returned, so the rating gate still withholds the overload approval", async () => {
+      const { client } = clientFor([resolveRow("45", 47)], [row(flat), row(wrapped)]);
+      const added = await retrieveReferencedPageChunks(client, T, [referrer], { docIds: [A] });
+      expect(added.map((c) => c.content)).toEqual([flat, wrapped]);
+      expect(ratingColumnFinding(LOAD_Q, APPROVAL, cited(added))).not.toBeNull();
+      // and the prompt still shows the passage once under its page citation
+      const ctx = buildGroundedContext([referrer, ...added]);
+      expect(ctx.match(/^\[2\] /gm)).toHaveLength(1);
     });
   });
 
