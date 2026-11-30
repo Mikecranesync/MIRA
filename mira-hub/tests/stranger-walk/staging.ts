@@ -457,6 +457,16 @@ function fundedServedVerdict(
   return verdict.ok && verdict.kind === "served" ? { ...verdict, answerUsd } : verdict;
 }
 
+/**
+ * True when a turn's safety record shows the semantic lane: a verdict other than `not_run`, the
+ * semantic-judge layer, or any semantic redraft field. Each is paid-model activity, so a no-call
+ * credit and the S12 note readback both refuse it (#6238).
+ */
+function semanticLaneRecorded(safetyOutcome: Record<string, unknown> | null): boolean {
+  return safetyOutcome?.semantic_verdict !== "not_run" || safetyOutcome.layer === "semantic_judge" ||
+    Object.keys(safetyOutcome).some((key) => key.startsWith("semantic_redraft"));
+}
+
 /** Verify the complete S12 note stream against its closed, no-model ledger record. */
 async function jobNoteReadbackVerdict(rows: LedgerRow[], traceId: string, sse: string | null): Promise<LedgerVerdict> {
   const stream = jobNoteReadbackStream(sse);
@@ -466,13 +476,17 @@ async function jobNoteReadbackVerdict(rows: LedgerRow[], traceId: string, sse: s
   const { row, packet } = one;
   const gen = obj(packet.generation);
   const gate = obj(packet.answer_gate);
+  const safety = obj(gate?.safety_outcome);
+  // The route writes S12's safety record as a deterministic allow (layer none); anything else, a
+  // semantic field, or a Jev observation count (zero included) means another lane ran (#6238).
   if (row.provider !== null || row.model !== null || row.status !== "empty" || row.outcome !== "answered" ||
       row.input_tokens !== null || row.cached_input_tokens !== null || row.output_tokens !== null || row.cost_usd_estimate !== null ||
       !gen || !Array.isArray(gen.attempts) || gen.attempts.length !== 0 ||
       gen.served_provider !== null || gen.served_model !== null || gen.input_tokens !== null || gen.output_tokens !== null ||
       gate?.invoked !== true || gate.reason !== JOB_NOTE_TRACE_REASON || gate.decision !== "answered" ||
       gate.jev_input_tokens !== null || gate.jev_sufficient !== null || gate.jev_latency_ms !== null ||
-      gate.jev_skipped_reason !== null || obj(gate.safety_outcome)?.semantic_verdict !== "not_run" ||
+      gate.jev_skipped_reason !== null || gate.jev_observation_count != null ||
+      semanticLaneRecorded(safety) || safety?.layer !== "none" || safety.outcome !== "allow" ||
       packet.jev_decision != null) {
     return fail("closed job-note ledger does not prove that no paid lane ran");
   }
@@ -632,9 +646,7 @@ export function noCallCreditTrace(sse: string | null, receipt: LedgerReceipt): s
   const shadowSkip = gate.jev_skipped_reason;
   if (shadowSkip !== null && shadowSkip !== "no_evidence" &&
       (typeof shadowSkip !== "string" || !JEV_PRE_REQUEST_SKIPS.has(shadowSkip))) return null;
-  const safetyOutcome = obj(gate.safety_outcome);
-  if (safetyOutcome?.semantic_verdict !== "not_run" || safetyOutcome.layer === "semantic_judge" ||
-      Object.keys(safetyOutcome).some((key) => key.startsWith("semantic_redraft"))) return null;
+  if (semanticLaneRecorded(obj(gate.safety_outcome))) return null;
   // Early returns never enter the Jev-decision seam. Their packet can omit its optional field.
   // Recheck the centrally defined verdict against the evidence that would release the booking.
   return (stop ? zeroCallVerdict(rows, traceId) : abstainVerdict(rows, traceId)).ok ? traceId : null;
