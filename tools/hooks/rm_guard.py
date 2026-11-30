@@ -322,10 +322,25 @@ def _may_be_in_a_repo(cwd: str) -> bool:
         d = parent
 
 
+def _root_contains_cwd(root: str, cwd: str) -> bool:
+    """True only if git's answer is an absolute path that contains cwd once
+    both are resolved (#6256 r2). Inherited GIT_DIR/GIT_WORK_TREE can make git
+    report a different worktree, and extra output lines yield a path that names
+    nothing; neither may stand in for the checkout the hook runs in. (An
+    ancestor of an existing cwd is always an existing directory, so no separate
+    directory test is needed.)"""
+    try:
+        if not os.path.isabs(root):
+            return False
+        return _is_ancestor_or_equal(os.path.realpath(root), os.path.realpath(cwd))
+    except (OSError, ValueError):
+        return False
+
+
 def _git_toplevel(cwd: str) -> Optional[str]:
     """The repository root; "" when cwd is confirmed outside any repository;
-    None when the lookup failed (error, timeout, git missing) inside what may
-    be a repository (#6252)."""
+    None when the lookup failed (error, timeout, git missing, or an answer
+    that does not contain cwd) inside what may be a repository (#6252)."""
     try:
         out = subprocess.run(
             ["git", "rev-parse", "--show-toplevel"],
@@ -340,8 +355,11 @@ def _git_toplevel(cwd: str) -> Optional[str]:
             if os.name == "nt" and raw.endswith(b"\r"):
                 # A CRLF terminator; a CR can never end a Windows file name.
                 raw = raw[:-1]
-            if raw:
-                return os.fsdecode(raw)
+            # Empty output decodes to "", which is not absolute, so it fails
+            # the containment check like any other unusable answer.
+            root = os.fsdecode(raw)
+            if _root_contains_cwd(root, cwd):
+                return root
     except (OSError, subprocess.SubprocessError, ValueError):
         # ValueError covers UnicodeDecodeError from an undecodable path.
         pass

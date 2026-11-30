@@ -753,7 +753,14 @@ def _bin_with(tmp_path: Path, name: str, *, git: str | None) -> str:
     return str(bindir)
 
 
-def _run_in(script: Path, command: str, tmp_path: Path, cwd: Path, path_env: str | None = None):
+def _run_in(
+    script: Path,
+    command: str,
+    tmp_path: Path,
+    cwd: Path,
+    path_env: str | None = None,
+    extra_env: dict | None = None,
+):
     env = {
         k: v
         for k, v in os.environ.items()
@@ -762,6 +769,8 @@ def _run_in(script: Path, command: str, tmp_path: Path, cwd: Path, path_env: str
     env["HOME"] = str(tmp_path / "home")
     if path_env is not None:
         env["PATH"] = path_env
+    if extra_env:
+        env.update(extra_env)
     return subprocess.run(
         [_BASH, str(script)],
         input=_payload(command),
@@ -938,6 +947,7 @@ def _space_checkout(tmp_path: Path) -> Path:
     return co
 
 
+@pytest.mark.skipif(os.name == "nt", reason="ordinary Windows paths cannot keep a trailing space")
 def test_checkout_path_ending_in_a_space_keeps_its_root_protection(tmp_path):
     # F2: only the record terminator may be removed from git's output.
     co = _space_checkout(tmp_path)
@@ -955,6 +965,8 @@ def test_git_toplevel_keeps_trailing_whitespace_of_the_path(tmp_path, monkeypatc
     def out(*a, **k):
         return subprocess.CompletedProcess(a, 0, b"/x/checkout \n", b"")
 
+    # Parsing only: the containment check is covered by its own tests.
+    monkeypatch.setattr(rm_guard, "_root_contains_cwd", lambda root, cwd: True)
     monkeypatch.setattr(rm_guard.subprocess, "run", out)
     assert rm_guard._git_toplevel(str(tmp_path)) == "/x/checkout "
 
@@ -1003,6 +1015,8 @@ def test_git_toplevel_undecodable_bytes_never_raise(tmp_path, monkeypatch):
     def out(*a, **k):
         return subprocess.CompletedProcess(a, 0, b"/x/\xff\xfeco\n", b"")
 
+    # Parsing only: the containment check is covered by its own tests.
+    monkeypatch.setattr(rm_guard, "_root_contains_cwd", lambda root, cwd: True)
     monkeypatch.setattr(rm_guard.subprocess, "run", out)
     got = rm_guard._git_toplevel(str(tmp_path))
     if os.name == "nt":
@@ -1020,6 +1034,8 @@ def test_git_toplevel_crlf_only_on_windows(tmp_path, monkeypatch, os_name, want)
     def out(*a, **k):
         return subprocess.CompletedProcess(a, 0, b"/x/checkout\r\n", b"")
 
+    # Parsing only: the containment check is covered by its own tests.
+    monkeypatch.setattr(rm_guard, "_root_contains_cwd", lambda root, cwd: True)
     monkeypatch.setattr(rm_guard.subprocess, "run", out)
     monkeypatch.setattr(rm_guard.os, "name", os_name)
     assert rm_guard._git_toplevel(str(tmp_path)) == want
@@ -1034,3 +1050,110 @@ def test_root_lookup_runs_once_per_command(tmp_path, monkeypatch, capsys):
 
     rc, out, calls = _main_with(monkeypatch, capsys, co, "rm -rf node_modules a b && rm -rf c", ok)
     assert (rc, out) == (0, "") and calls == 1
+
+
+# --------------------------------------------------------------------------- #
+# #6256 round 2 review: a successful lookup must name a root that contains
+# the hook's working directory before it is trusted.
+# --------------------------------------------------------------------------- #
+
+
+def _other_repo(tmp_path: Path) -> Path:
+    other = tmp_path / "other"
+    other.mkdir()
+    subprocess.run(["git", "init", "-q", str(other)], check=True, timeout=30)
+    return other
+
+
+def test_git_selecting_another_worktree_does_not_clear_deleting_this_checkout(tmp_path):
+    co = _checkout(tmp_path)
+    other = _other_repo(tmp_path)
+    script = _hook_copy(tmp_path, "real")
+    extra = {"GIT_DIR": str(other / ".git"), "GIT_WORK_TREE": str(other)}
+    reported = subprocess.run(
+        ["git", "rev-parse", "--show-toplevel"],
+        cwd=str(co),
+        env={**os.environ, **extra},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert reported.returncode == 0, "test precondition: git succeeds under the inherited settings"
+    assert os.path.realpath(reported.stdout.rstrip("\n")) == os.path.realpath(str(other)), (
+        "test precondition: git reports the OTHER worktree"
+    )
+    real = os.path.realpath(str(co))
+    d = _decision(_run_in(script, f"rm -rf '{real}'", tmp_path, co, extra_env=extra))
+    assert d is not None and d["permissionDecision"] == "deny"
+
+
+def test_control_git_work_tree_naming_this_checkout_is_trusted(tmp_path):
+    co = _checkout(tmp_path)
+    script = _hook_copy(tmp_path, "real")
+    extra = {"GIT_DIR": str(co / ".git"), "GIT_WORK_TREE": str(co)}
+    real = os.path.realpath(str(co))
+    d = _decision(_run_in(script, f"rm -rf '{real}'", tmp_path, co, extra_env=extra))
+    assert d is not None and "repository root" in d["permissionDecisionReason"]
+    assert _decision(_run_in(script, "rm -rf node_modules", tmp_path, co, extra_env=extra)) is None
+
+
+@pytest.mark.parametrize(
+    "stdout",
+    [
+        pytest.param(lambda root: b"/x/diagnostic\n" + root + b"\n", id="diagnostic-before-root"),
+        pytest.param(lambda root: b"/nonexistent/elsewhere\n", id="nonexistent-root"),
+        pytest.param(lambda root: b".\n", id="relative-root"),
+    ],
+)
+def test_git_toplevel_rejects_a_root_that_does_not_contain_cwd(tmp_path, monkeypatch, stdout):
+    co = _checkout(tmp_path)
+    root = os.fsencode(os.path.realpath(str(co)))
+
+    def out(*a, **k):
+        return subprocess.CompletedProcess(a, 0, stdout(root), b"")
+
+    monkeypatch.setattr(rm_guard.subprocess, "run", out)
+    monkeypatch.delenv("GIT_DIR", raising=False)
+    monkeypatch.delenv("GIT_WORK_TREE", raising=False)
+    # From inside the checkout, a relative "." would name it; git never
+    # answers with a relative root, so that answer is not trusted either.
+    monkeypatch.chdir(co)
+    assert rm_guard._git_toplevel(str(co)) is None
+
+
+def test_malformed_success_output_denies_deleting_the_checkout(tmp_path, monkeypatch, capsys):
+    co = _checkout(tmp_path)
+    root = os.fsencode(os.path.realpath(str(co)))
+
+    def out(*a, **k):
+        return subprocess.CompletedProcess(a, 0, b"/x/diagnostic\n" + root + b"\n", b"")
+
+    rc, stdout, _calls = _main_with(monkeypatch, capsys, co, "rm -rf " + os.fsdecode(root), out)
+    assert rc == 3 or "deny" in stdout
+
+
+def test_control_git_toplevel_accepts_a_root_through_a_symlinked_cwd(tmp_path, monkeypatch):
+    co = _checkout(tmp_path)
+    (co / "sub").mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(co / "sub")
+    root = os.fsencode(os.path.realpath(str(co)))
+
+    def out(*a, **k):
+        return subprocess.CompletedProcess(a, 0, root + b"\n", b"")
+
+    monkeypatch.setattr(rm_guard.subprocess, "run", out)
+    assert rm_guard._git_toplevel(str(link)) == os.fsdecode(root)
+
+
+def test_control_git_toplevel_accepts_a_symlinked_root(tmp_path, monkeypatch):
+    co = _checkout(tmp_path)
+    (co / "sub").mkdir()
+    link = tmp_path / "root-link"
+    link.symlink_to(co)
+
+    def out(*a, **k):
+        return subprocess.CompletedProcess(a, 0, os.fsencode(str(link)) + b"\n", b"")
+
+    monkeypatch.setattr(rm_guard.subprocess, "run", out)
+    assert rm_guard._git_toplevel(os.path.realpath(str(co / "sub"))) == str(link)
