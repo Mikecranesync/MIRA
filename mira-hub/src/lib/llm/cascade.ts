@@ -23,8 +23,11 @@ import {
   boundInputTokens,
   logBudgetExhausted,
   openAiRunBudget,
+  providerFailureMayHaveBilled,
   type BudgetReservation,
 } from "@/capabilities/openai-run-budget";
+
+import { bookCv101ProviderAttempt } from "@/capabilities/cv101-frozen-spend";
 
 interface CascadeProvider {
   name: string;
@@ -116,13 +119,6 @@ export interface CascadeResult {
 
 type CallOutcome = Pick<CascadeResult, "content" | "finishReason" | "usage">;
 
-/**
- * Statuses a gateway sends when its relay to the provider timed out or broke: request timeout,
- * bad gateway, gateway timeout, and the Cloudflare origin timeout. None establishes that the
- * provider did not run the request.
- */
-const GATEWAY_AMBIGUOUS: ReadonlySet<number> = new Set([408, 502, 504, 524]);
-
 /** One provider request the cascade actually sent (#6022), reported to `CascadeOpts.onAttempt`. */
 export interface CascadeAttempt {
   provider: string;
@@ -200,12 +196,18 @@ async function callOne(
     reservation = verdict.reservation;
   }
 
+  if (!bookCv101ProviderAttempt(provider, inputBound, outputCap)) {
+    reservation?.release();
+    return null;
+  }
+
   const report = (billed: boolean, usage: CascadeAttempt["usage"]) =>
     opts.onAttempt?.({ provider: provider.name, model: provider.model, billed, usage });
   let res: Response;
   try {
     res = await fetch(provider.url, {
       method: "POST",
+      redirect: "error", // A redirect must not replay a metered POST.
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${provider.key}`,
@@ -224,12 +226,10 @@ async function callOne(
     return null;
   }
   if (!res.ok) {
-    // The provider answered with a rejection: nothing billable ran. The exception is a gateway
-    // reporting that its relay to the provider timed out or broke (GATEWAY_AMBIGUOUS): the
-    // request may have been forwarded and run, so the caller is told it may have been billed
-    // (#6081 F3). The shared run budget frees its hold on every non-2xx, as it always has.
-    reservation?.release();
-    report(GATEWAY_AMBIGUOUS.has(res.status), null);
+    const mayHaveBilled = providerFailureMayHaveBilled(res.status);
+    if (mayHaveBilled) reservation?.settle(inputBound, outputCap);
+    else reservation?.release();
+    report(mayHaveBilled, null);
     return null;
   }
   let parsed: {

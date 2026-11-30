@@ -119,7 +119,7 @@ Current claims, human prerequisites and review-budget stops take precedence.
 | 2 — Close continuity and durability seams | Existing `buildRetrievalQuery`, saved-turn history, component subject and #5669; reuse #6081/#6082 accounting repair. Reproduce #6106 before selecting code or a paid rewrite. | Existing #5669/route owners; coordinator claims only an unowned #6106 diagnostic slice after overlap reread. | Reopened-thread X80 receipt plus history/query trace; reload/retry/cancel/concurrency/asset-switch negatives, original context and one persisted exchange. Hand independent auditor the exact repaired composition. |
 | 3 — Reuse find/onboard/manual capabilities | Merged #5602/#5614/#5625/#5746; recovery #5544/#5545; retain proposed FIND #5628 and ontology stack. | Current equipment/shared-UI/ontology owners; serial writing lease. Requires supported scope and current model/manual contract. | Actual find→select→photo/identity→manual ready→first cited answer. If #5628 adopted, all FIND-01–10 and Mike's exact acceptance. No recreated navigator/ingest service. |
 | 4 — Join the existing living record and verified reuse | Observation state, packet/job sheet, #5874, #5089, #5212/#5033 and existing outcome contracts. | State/outcome/packet owners after schema/ledger authority reconciliation G02; G05/G06/G08. Optional CMMS owner only if offered. | Raw/corrected/confirmed provenance, saved packet/PDF, restart, scoped later recall and technician B; strict unresolved/permission negatives. |
-| 5 — Freeze and independently accept the complete candidate | Existing #5794 real-route/tablet harness, stranger walk, mobile harness, ledger and release receipts. Recover historical failures as regression inputs; do not transfer their results to new builds. | Existing integration/device owners; Claude Desktop coordinates, independent Codex audit and human assessors. G01–G10 applicable gates precede G11/G12. | Full manifest and every J1–J11 receipt; required review/CI, actual staging/device results and representative human evidence. Named gaps and rollback before any separately authorized release. |
+| 5 — Freeze and independently accept the complete candidate | Existing #5794 real-route/tablet harness, stranger walk, mobile harness, ledger and release receipts. Recover historical failures as regression inputs; do not transfer their results to new builds. | Existing integration/device owners; the orchestrator sequences with Claude Desktop support, independent Codex audit and human assessors. G01–G10 applicable gates precede G11/G12. | Full manifest and every J1–J11 receipt; required review/CI, actual staging/device results and representative human evidence. Named gaps and rollback before any separately authorized release. |
 | 6 — Continue only from observed failures or offered dependencies | Existing capability registry/backlog, customer corrections and remaining L1–L14 cases; live/offline/distribution only under selected scope. | Coordinator reranks #5232; current owner or acknowledged reassignment. | One authorized next slice, reusable source and a demonstrated remaining gap. No speculative platform or feature program. |
 
 ## Adoption by existing agents
@@ -141,7 +141,8 @@ existing contact. Current workers finish their safe boundary under existing auth
    through that owner. Never overwrite another live lane report. Put the plan read,
    intended outcome, reuse, observed progress, blockers and one next action in it.
 4. Claude Desktop records its real coordinator session/contact and backup, reconciles
-   all owner ACKs, then chooses the next already-authorized dependency in #5232.
+   all owner ACKs, then proposes the next already-authorized dependency to the
+   [orchestrator](../ORCHESTRATOR.md), which alone selects and dispatches it.
    Codex Desktop registers a separate auditor and verifies the plan/acceptance mapping;
    it cannot independently approve its own authored plan or repairs.
 5. Each CLI owner checks its current head, worktree/paths, authority and overlap,
@@ -156,7 +157,7 @@ existing contact. Current workers finish their safe boundary under existing auth
 
 | Existing audience | Read next / required response | Present adoption evidence |
 |---|---|---|
-| Claude Desktop coordinator | Confirm actual session/contact and backup; reconcile queue and release-owner boundaries with the four current lanes. | Role requested by user; no session ACK observed. |
+| Claude Desktop coordinator | Confirm actual session/contact and backup; reconcile queue and release-owner boundaries with the four current lanes; propose sequencing to the orchestrator, which alone dispatches. | Role requested by user; no session ACK observed. |
 | Codex Desktop auditor | Separate author/reviewer identity, inspect full requirements/current evidence and report unproven rows. | This specialist authored the draft; separate independent audit pending. |
 | BRAVO Claude identity worker (`vw7va12u`, reported #6104) | Preserve identity/migration claim and exact review ledger; report current PR head, outcome and integration dependencies. | Live broker report observed; this plan not dispatched. |
 | BRAVO Claude redraft worker (`2mquvvlx`, reported #6081/#6082) | Preserve route/cascade ownership; report current accounting candidate and dependency/stop conditions. | Live broker report observed; this plan not dispatched. |

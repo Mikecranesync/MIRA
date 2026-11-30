@@ -4,6 +4,20 @@
  * UTF-8; recordings made before that fix are repaired byte-for-byte (stream-decode.test.ts).
  */
 
+import { readNotebookStream } from "@/components/equipment/notebook-chat-utils";
+
+/** Replay captured bytes without normalizing the event boundaries the Hub received. */
+export function readCapturedHubStream(sse: string) {
+  const bytes = new TextEncoder().encode(sse);
+  const reader = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(bytes);
+      controller.close();
+    },
+  }).getReader();
+  return readNotebookStream(reader, () => {});
+}
+
 export function decodeChatBody(bytes: Uint8Array): string {
   return repairIfMisdecoded(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("utf8"));
 }
@@ -38,8 +52,10 @@ export function repairMisdecodedStream(misdecoded: string): string {
   return Buffer.from(bytes).toString("utf8");
 }
 
-/** Require the Hub's single-data-line SSE frames, terminal status, and delimited [DONE]. */
-export function closedAnswerFrames(sse: string | null, status: string): Record<string, unknown>[] | null {
+const ANSWER_TRAILERS = new Set(["identity_proposal", "manual_search_status", "followups", "component"]);
+
+/** Require the Hub's single-data-line SSE frames, one answer status, and delimited [DONE]. */
+export function closedAnswerFrames(sse: string | null, status: string, allowAnswerTrailers = false): Record<string, unknown>[] | null {
   const events = (sse ?? "").split(/\r?\n\r?\n/);
   if (events.pop() !== "" || events.pop() !== "data: [DONE]") return null;
   const frames: Record<string, unknown>[] = [];
@@ -50,7 +66,23 @@ export function closedAnswerFrames(sse: string | null, status: string): Record<s
     if (!frame || typeof frame.kind !== "string") return null;
     frames.push(frame);
   }
-  const terminal = frames.at(-1);
-  return terminal?.kind === "status" && terminal.status === status &&
-    frames.filter((frame) => frame.kind === "status").length === 1 ? frames : null;
+  const statusIndex = frames.findIndex((frame) => frame.kind === "status");
+  if (statusIndex < 0 || frames[statusIndex].status !== status) return null;
+  const trailers = frames.slice(statusIndex + 1);
+  if (status === "insufficient_evidence" || allowAnswerTrailers) {
+    return trailers.every((frame) => ANSWER_TRAILERS.has(String(frame.kind))) ? frames : null;
+  }
+  return trailers.length === 0 ? frames : null;
+}
+
+/** One trace identifies the stream and any trace headers forwarded by the progress wrapper. */
+export function closedTraceId(frames: readonly Record<string, unknown>[]): string | null {
+  const traces = frames.filter((frame) => frame.kind === "trace");
+  const trace = traces[0]?.traceId;
+  if (traces.length !== 1 || typeof trace !== "string" || !/^[a-f0-9]{32}$/.test(trace)) return null;
+  const conflictingHeader = frames.some((frame) =>
+    frame.kind === "headers" && frame.headers !== null && typeof frame.headers === "object" &&
+    Object.entries(frame.headers).some(([name, value]) => name.toLowerCase() === "x-mira-trace-id" && value !== trace),
+  );
+  return conflictingHeader ? null : trace;
 }
