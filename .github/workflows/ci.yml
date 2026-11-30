@@ -984,6 +984,14 @@ jobs:
         # same "written but never wired" gap called out in the step below.
         run: pytest tests/test_rm_guard.py -v
 
+      - name: Stop-gate session receipt tests
+        # tests/test_stop_gate_receipt.py (#6185) runs the real stop-gate.sh in
+        # throwaway git repos and worktrees: each Stop leaves a receipt keyed by
+        # session in its own checkout, and a failed receipt write never changes
+        # the decision. Gated here (architecture-check is in ci-gate's needs) so
+        # the proof that a session's own guard ran cannot silently rot.
+        run: pytest tests/test_stop_gate_receipt.py -v
+
       - name: Check Hub Unit Tests path-filter contract
         # tests/test_hub_unit_filter_contract.py was written for this job
         # (its docstring: "pytest + pyyaml only — matches the Architecture
