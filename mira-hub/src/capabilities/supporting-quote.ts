@@ -15,7 +15,7 @@
  */
 import { claimIdentifiers } from "@/lib/quote-window";
 import { citationSourceKey } from "./citation-source-key";
-import { modelVisibleChunks } from "./context-selection";
+import { modelVisibleChunks, modelVisibleText } from "./context-selection";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Root } from "mdast";
@@ -652,12 +652,14 @@ type PageChunk = { content: string; sourceUrl: string; sourcePage: number | null
 /** Chunk texts grouped by page exactly as buildCitations numbers them — key
  *  `${sourceUrl}::${sourcePage ?? ""}`, citationId = first-appearance order — so
  *  pages[n - 1] is the page the model saw as [n]. Only the passages the model was shown
- *  (modelVisibleChunks, #6030 F1): a duplicate copy dropped from the prompt is not evidence. */
+ *  (modelVisibleChunks, #6030 F1): a duplicate copy dropped from the prompt is not evidence.
+ *  Each text is what the model saw of it (modelVisibleText: bounded, reference-scrubbed, #6213 R1
+ *  F1), so a value the scrubber removed from the prompt is not evidence either. */
 export function pagesByCitation(chunks: readonly PageChunk[]): string[][] {
   const byKey = new Map<string, string[]>();
   for (const c of modelVisibleChunks(chunks)) {
     const key = citationSourceKey(c);
-    byKey.set(key, [...(byKey.get(key) ?? []), c.content]);
+    byKey.set(key, [...(byKey.get(key) ?? []), modelVisibleText(c.content)]);
   }
   return [...byKey.values()];
 }

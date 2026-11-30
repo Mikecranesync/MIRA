@@ -13,7 +13,7 @@
 import { verifyAnswer } from "./claim-verifier";
 import { citationSourceKey } from "./citation-source-key";
 import type { TurnEvidencePacketClaimVerifier } from "./observability/turn-evidence-packet";
-import { modelVisibleChunks } from "./context-selection";
+import { modelVisibleChunks, modelVisibleText } from "./context-selection";
 import { MODEL_VISIBLE_CHARS } from "./supporting-quote";
 
 /**
@@ -115,7 +115,7 @@ export function shadowVerifyCitedTurnResult(input: {
   for (const c of modelVisibleChunks(input.chunks)) {
     const key = citationSourceKey(c);
     const g = byKey.get(key) ?? { page: c.sourcePage, chunks: [] };
-    g.chunks.push({ text: c.content, tableModels: c.tableModels });
+    g.chunks.push({ text: modelVisibleText(c.content), tableModels: c.tableModels });
     byKey.set(key, g);
   }
   const pages = [...byKey.values()];

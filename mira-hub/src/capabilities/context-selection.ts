@@ -31,12 +31,42 @@ export const lineBreaks = (text: string): number => (text.trim().match(/\n/g) ??
 export const SHOWN_CHARS = 1200;
 
 /**
- * The text the prompt renders for one copy (bounded, then reference-scrubbed, as lib/manual-rag.ts does),
- * whitespace collapsed. Coverage is judged on this, not on the raw text (#6213): where a copy's line
- * breaks fall changes what the scrubber removes, so two copies of one passage can render different facts.
+ * The text of one passage the model is shown: bounded to SHOWN_CHARS, then reference-scrubbed, line
+ * breaks kept. The prompt renders exactly this (lib/manual-rag.ts adds an ellipsis when the passage was
+ * cut) and the evidence readers judge exactly this (supporting-quote.ts pagesByCitation, the shadow claim
+ * verifier), so a value the scrubber removed from the prompt never counts as support (#6213 R1 F1).
  */
-const rendered = (text: string): string =>
-  neutralizeReferenceText(text.slice(0, SHOWN_CHARS)).replace(/\s+/g, " ").trim();
+export const modelVisibleText = (content: string): string => neutralizeReferenceText(content.slice(0, SHOWN_CHARS));
+
+/**
+ * The model-visible text of one copy, whitespace collapsed for comparing copies. Coverage is judged on
+ * this, not on the raw text (#6213): where a copy's line breaks fall changes what the scrubber removes,
+ * so two copies of one passage can show different facts.
+ */
+const rendered = (text: string): string => modelVisibleText(text).replace(/\s+/g, " ").trim();
+
+const TOKEN_CHAR = /[\p{L}\p{N}]/u;
+const isTokenChar = (ch: string | undefined): boolean => ch !== undefined && TOKEN_CHAR.test(ch);
+
+/** The bound cuts this copy inside a word: its last rendered token is a fragment, not a whole value. */
+const cutInsideToken = (content: string): boolean =>
+  content.length > SHOWN_CHARS && isTokenChar(content[SHOWN_CHARS - 1]) && isTokenChar(content[SHOWN_CHARS]);
+
+/**
+ * `text` (one copy's rendered text) is already shown by `shown` (a kept copy's) only when it appears there
+ * on whole-token boundaries (#6213 R1 F2): "[REF_DELIMITER] 24 V" is not shown by "[REF_DELIMITER] 24 VDC".
+ * A copy the bound cut inside a word ends on a fragment of a longer word, so its last edge is not checked.
+ */
+function shows(shown: string, text: string, fragmentEnd: boolean): boolean {
+  if (text.length === 0) return true;
+  for (let at = shown.indexOf(text); at !== -1; at = shown.indexOf(text, at + 1)) {
+    const startOk = !(isTokenChar(text[0]) && isTokenChar(shown[at - 1]));
+    const end = at + text.length;
+    const endOk = fragmentEnd || !(isTokenChar(text[text.length - 1]) && isTokenChar(shown[end]));
+    if (startOk && endOk) return true;
+  }
+  return false;
+}
 
 /**
  * The retrieved passages the model is actually shown, in order (#6030 F1, native review 2).
@@ -82,10 +112,10 @@ export function modelVisibleChunks<T extends DedupeChunk>(chunks: readonly T[]):
     const keep = new Set<T>([structured]);
     const extras = copies
       .filter((c) => c !== structured)
-      .map((c) => ({ c, text: rendered(c.content) }))
+      .map((c) => ({ c, text: rendered(c.content), fragmentEnd: cutInsideToken(c.content) }))
       .sort((a, b) => b.text.length - a.text.length);
-    for (const { c, text } of extras) {
-      if (shown.some((s) => s.includes(text))) continue;
+    for (const { c, text, fragmentEnd } of extras) {
+      if (shown.some((s) => shows(s, text, fragmentEnd))) continue;
       shown.push(text);
       keep.add(c);
     }

@@ -27,7 +27,7 @@ import { type PhotoDocumentKind, photoDocumentShape, productWrittenBody } from "
 import { withoutSharedTableHeader } from "@/capabilities/section-table-scope";
 import { exactModelKey } from "@/capabilities/table-rows";
 import { citationSourceKey } from "@/capabilities/citation-source-key";
-import { modelVisibleChunks, neutralizeReferenceText } from "@/capabilities/context-selection";
+import { modelVisibleChunks, modelVisibleText, neutralizeReferenceText } from "@/capabilities/context-selection";
 import { confirmedCatalogNumber } from "@/capabilities/notebook-manual-identity";
 import { embedQueryDetailed, hybridRetrievalEnabled, rrfMerge, vectorLiteral } from "@/capabilities/hybrid-retrieval";
 import { setSpanAttrs } from "@/capabilities/observability/tracing";
@@ -3502,10 +3502,8 @@ export function buildGroundedContext(chunks: ManualChunk[]): string {
     const head = headBits.join(" ") || c.title || "OEM document";
     const shownPage = displayPage(c);
     const page = shownPage != null ? `, p.${shownPage}` : "";
-    const rawContent = c.content.length > MAX_CONTENT_CHARS
-      ? `${c.content.slice(0, MAX_CONTENT_CHARS)}…`
-      : c.content;
-    const content = neutralizeReferenceText(rawContent);
+    // The same bounded, scrubbed text the evidence readers judge (modelVisibleText, #6213 R1 F1).
+    const content = modelVisibleText(c.content) + (c.content.length > MAX_CONTENT_CHARS ? "…" : "");
     return `[${n}] ${head}${page}\n${content}`;
   });
   return blocks.join("\n\n---\n\n");

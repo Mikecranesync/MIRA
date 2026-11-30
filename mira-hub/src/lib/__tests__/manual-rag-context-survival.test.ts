@@ -7,10 +7,11 @@
  */
 import { describe, expect, it } from "vitest";
 import { buildGroundedContext, chunksToSources, MAX_CONTENT_CHARS } from "../manual-rag";
-import { neutralizeReferenceText, SHOWN_CHARS } from "@/capabilities/context-selection";
+import { modelVisibleText, neutralizeReferenceText, SHOWN_CHARS } from "@/capabilities/context-selection";
 import { MODEL_VISIBLE_CHARS } from "@/capabilities/supporting-quote";
 import { makeChunk } from "./test-fixtures";
-import { pagesByCitation } from "@/capabilities/supporting-quote";
+import { citationSupportGaps, pagesByCitation, supportingQuote, withSupportingQuotes } from "@/capabilities/supporting-quote";
+import { shadowVerifyCitedTurnResult } from "@/capabilities/claim-verifier-shadow";
 
 /** main's notebook truncation, written out literally (lib/manual-rag.ts). */
 const mainTruncate = (t: string) => (t.length > 1200 ? `${t.slice(0, 1200)}…` : t);
@@ -74,7 +75,7 @@ describe("F1 — distinct passages on one page are kept", () => {
       ["line-broken first", [structured, flat]],
     ])("%s: the validators read the same single line-broken copy the model saw", (_name, order) => {
       const chunks = order.map((t) => makeChunk(t, 88));
-      expect(pagesByCitation(chunks)).toEqual([[structured]]);
+      expect(pagesByCitation(chunks)).toEqual([[modelVisibleText(structured)]]);
     });
   });
 
@@ -99,7 +100,7 @@ describe("F1 — distinct passages on one page are kept", () => {
       expect(context).toContain("\n| A101 |"); // the line-broken copy is still shown too
       expect(context.match(/^\[1\] /gm)).toHaveLength(2);
       expect(context).not.toMatch(/^\[2\] /m);
-      expect(pagesByCitation(chunks)).toEqual([shown]);
+      expect(pagesByCitation(chunks)).toEqual([shown.map(modelVisibleText)]);
     });
     it("the reach comparison uses the prompt's real bound", () => {
     expect(SHOWN_CHARS).toBe(MAX_CONTENT_CHARS);
@@ -113,7 +114,7 @@ describe("F1 — distinct passages on one page are kept", () => {
       expect(reach(half)).toBeGreaterThan(reach(structured)); // precondition: adds over the line-broken copy
       expect(reach(half)).toBeLessThan(reach(flat)); // precondition: the flat copy covers it
       const chunks = [half, structured, flat].map((t) => makeChunk(t, 88));
-      expect(pagesByCitation(chunks)).toEqual([[structured, flat]]);
+      expect(pagesByCitation(chunks)).toEqual([[structured, flat].map(modelVisibleText)]);
       expect(buildGroundedContext(chunks).match(/^\[1\] /gm)).toHaveLength(2);
     });
   it("control: a copy the kept copy fully covers is still dropped", () => {
@@ -145,13 +146,109 @@ describe("F1 — distinct passages on one page are kept", () => {
       expect(context).toContain("RATING-6213");
       expect(context.match(/^\[1\] /gm)).toHaveLength(2);
       expect(context).not.toMatch(/^\[2\] /m);
-      expect(pagesByCitation(chunks)).toEqual([order]);
+      expect(pagesByCitation(chunks)).toEqual([order.map(modelVisibleText)]);
     });
     it("control: copies that render the same text still appear once", () => {
       const a = "Synthetic drive data\nFrame size B\n--- [1] Motor rating 7.5 kW ---\nEnd";
       const b = "Synthetic drive data Frame size B --- [1] Motor rating 7.5 kW --- End";
       const chunks = [makeChunk(b, 31), makeChunk(a, 31)];
-      expect(pagesByCitation(chunks)).toEqual([[a]]);
+      expect(pagesByCitation(chunks)).toEqual([[modelVisibleText(a)]]);
+      expect(buildGroundedContext(chunks).match(/^\[1\] /gm)).toHaveLength(1);
+    });
+  });
+
+  // #6213 R1 F1 (HIGH, safety): the evidence readers judge the text the model saw, not a copy's raw text.
+  // Both copies hold a source tag with a voltage, which the prompt scrubs from both. The flatter copy is
+  // kept because an unrelated span (RATING-6213) survives the scrubber only there; its raw text still
+  // holds "24 V" on one line, and that must not let the answer's 24 V pass as supported.
+  describe("a value the scrubber removed from a kept copy is not evidence", () => {
+    const q = "What is the supply voltage?";
+    const answer = "The supply is 24 V [1].";
+    const pair = (tagA: string, tagB: string) => [
+      `Synthetic drive data\nFrame size B\n--- [1] Motor rating RATING-6213 ---\n${tagA}\nEnd of table`,
+      `Synthetic drive data Frame size B --- [1] Motor rating\nRATING-6213 --- ${tagB} End of table`,
+    ];
+    const [structured, flat] = pair("[Source: Voltage 24\nV]", "[Source: Voltage 24 V]");
+    it("precondition: one passage, the flat copy's raw text holds 24 V, the scrubber removes it", () => {
+      expect(structured.replace(/\s+/g, " ")).toBe(flat.replace(/\s+/g, " "));
+      expect(flat).toContain("Voltage 24 V");
+      expect(modelVisibleText(flat)).not.toMatch(/24\s*V/);
+      expect(modelVisibleText(flat)).toContain("RATING-6213");
+    });
+    it.each([
+      ["line-broken first", [structured, flat]],
+      ["flat first", [flat, structured]],
+    ])("%s: the extra copy reaches the prompt, the voltage does not, and the validators find no support", (_name, order) => {
+      const chunks = order.map((t) => makeChunk(t, 31));
+      const context = buildGroundedContext(chunks);
+      expect(context).toContain("RATING-6213");
+      expect(context).not.toMatch(/24\s*V/);
+      expect(citationSupportGaps(answer, chunks, q)).toContainEqual({ citationId: "1", reason: "value" });
+      const quote = supportingQuote(pagesByCitation(chunks)[0], answer, "1", q);
+      expect(quote.quote).toBeNull();
+      expect(quote.support).not.toBe("claim");
+      expect(withSupportingQuotes([{ citationId: "1", quote: null }], chunks, answer, q).unsupportedValueCount).toBe(1);
+    });
+    it("the shadow claim verifier judges the same text", () => {
+      process.env.NOTEBOOK_CLAIM_VERIFIER = "shadow";
+      try {
+        const verdict = (texts: string[]) =>
+          shadowVerifyCitedTurnResult({ question: q, answer, citationIds: ["1"], chunks: texts.map((t) => makeChunk(t, 31)) })?.record.verdict;
+        const [plainA, plainB] = pair("Voltage 24 V", "Voltage 24 V");
+        const [noneA, noneB] = pair("Voltage unlisted", "Voltage unlisted");
+        expect(verdict([plainA, plainB])).not.toBe(verdict([noneA, noneB])); // precondition: the verifier tells them apart
+        expect(verdict([structured, flat])).toBe(verdict([noneA, noneB]));
+      } finally {
+        delete process.env.NOTEBOOK_CLAIM_VERIFIER;
+      }
+    });
+    it("control: a voltage the prompt does show is still evidence", () => {
+      const [a, b] = pair("Voltage 24 V", "Voltage 24 V");
+      const chunks = [makeChunk(a, 31), makeChunk(b, 31)];
+      expect(buildGroundedContext(chunks)).toContain("Voltage 24 V");
+      expect(citationSupportGaps(answer, chunks, q).filter((g) => g.reason === "value")).toEqual([]);
+      expect(supportingQuote(pagesByCitation(chunks)[0], answer, "1", q).support).toBe("claim");
+    });
+  });
+
+  // #6213 R1 F2: coverage respects whole tokens. The padded line-broken copy reaches an early literal
+  // "[REF_DELIMITER] 24 VDC" but is cut before the passage's last line; the flat copy's forged header runs
+  // to "end ---", so it renders only "[REF_DELIMITER] 24 V" — a distinct value, not a piece of "24 VDC".
+  describe("a copy whose rendered text matches only part of a word", () => {
+    const lines = ["--- [1] Synthetic supply table", "[REF_DELIMITER] 24 VDC control"];
+    for (let n = 0; n < 20; n++) lines.push(`| A${100 + n} | synthetic unrelated filler ${n} |` + " ".repeat(40));
+    lines.push("end ---", "24 V");
+    const structured = lines.join("\n");
+    const flat = structured.replace(/\s+/g, " ");
+    it("precondition: the flat copy renders only the standalone value, inside the kept copy's 24 VDC", () => {
+      expect(flat.length).toBeLessThan(1200);
+      expect(structured.lastIndexOf("24 V")).toBeGreaterThan(1200);
+      expect(modelVisibleText(flat).replace(/\s+/g, " ").trim()).toBe("[REF_DELIMITER] 24 V");
+      expect(modelVisibleText(structured).replace(/\s+/g, " ")).toContain("[REF_DELIMITER] 24 VDC");
+    });
+    it.each([
+      ["line-broken first", [structured, flat]],
+      ["flat first", [flat, structured]],
+    ])("%s: both 24 VDC and the standalone 24 V reach the prompt under one citation", (_name, order) => {
+      const chunks = order.map((t) => makeChunk(t, 40));
+      const context = buildGroundedContext(chunks);
+      expect(context).toContain("24 VDC");
+      expect(context).toMatch(/24 V(?![A-Za-z])/);
+      expect(context.match(/^\[1\] /gm)).toHaveLength(2);
+      expect(context).not.toMatch(/^\[2\] /m);
+    });
+    it("control: a copy the bound cuts inside a word is still covered by a copy that shows the whole word", () => {
+      const words = Array.from({ length: 300 }, (_, i) => `token${i}`);
+      const full = words.map((w, i) => (i % 10 === 9 ? `${w}\n` : `${w} `)).join("").trim();
+      let extra = "";
+      for (let k = 1; k < 12; k++) {
+        const candidate = `${words[0]}${" ".repeat(k + 1)}${words.slice(1).join(" ")}`;
+        if (/[a-z0-9]/.test(candidate[1199]) && /[a-z0-9]/.test(candidate[1200])) { extra = candidate; break; }
+      }
+      expect(extra).not.toBe(""); // precondition: the bound falls inside a word of the extra copy
+      expect(modelVisibleText(full).replace(/\s+/g, " ")).toContain(modelVisibleText(extra).replace(/\s+/g, " "));
+      const chunks = [makeChunk(extra, 41), makeChunk(full, 41)];
+      expect(pagesByCitation(chunks)).toEqual([[modelVisibleText(full)]]);
       expect(buildGroundedContext(chunks).match(/^\[1\] /gm)).toHaveLength(1);
     });
   });
