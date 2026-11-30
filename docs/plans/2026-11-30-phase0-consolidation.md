@@ -128,8 +128,8 @@ a branch, stash, database, credential or running service:
 - Its 3 modified and 257 untracked files are committed to a local, never-pushed
   `archive/shared-checkout-2026-11-30` branch (260/260 blobs verified). They are also on the T7 drive.
 - About 20 processes run from that checkout: agent sessions, MCP servers and the MiraDrop watcher. Per Mike's rule that silence is not consent and dirty
-  checkouts are never reset automatically, it stays on its old branch until those sessions say OK or
-  Mike says go.
+  checkouts are never reset automatically, it stays on its old branch until exclusive access is confirmed. Mike approved the
+  synchronization on that condition (§9).
 - BRAVO's checkout has the same problem: 596 behind, 1 local commit, 8 dirty paths. It was not
   touched.
 
@@ -178,21 +178,26 @@ would otherwise insert at the same line.
 Decided 2026-11-30:
 - Restore CHARLIE (1 A).
 - The master plan is authoritative (C5 = A).
-- Keep the existing orchestrator; ChatGPT is a planning advisor (#6278 D1 = B).
+- Keep the existing orchestrator; ChatGPT advises (#6278 D1 = B).
 
-Still open:
-1. **Shared checkout (C6).** Either Mike says go now, or it waits for explicit OKs from the sessions
-   working in it.
-2. **BRAVO checkout.** Apply the same archive-then-update fix, or leave it.
-3. **Disk to 30 GiB.** Choose among the owner's-call items in §6.
-4. **C3/C4.** Refresh THEORY_OF_OPERATIONS and name the one canonical PRD. This can wait.
-5. **Operating-model proposals (§15).** Approve, reorder or drop each item. None is implemented in this PR.
-6. **Human-only items flagged by §13:**
-   - The nightly eval-fixer job's unattended sign-in ends 2026-12-04 to 12-07. Run
-     `claude setup-token` before then.
-   - CHARLIE has no Time Machine destination configured.
-   - A public runbook (`tools/factorylm_ai/review_console_v2/RUNBOOK.md`) contains a live access key
-     for a tailnet-only tool. Rotate the key, then remove it from the file.
+Decided later the same day (decision record on #5232):
+1. **Credentials.** Renew the eval-fixer sign-in before 2026-12-04. Rotate and revoke the exposed
+   review-console key, and remove it from documentation (#6280).
+2. **Review.** Independent review of #6278 and this PR is approved.
+3. **Shared checkouts (CHARLIE and BRAVO).** Synchronize to `main`, but only after:
+   - backups are verified
+   - exclusive access is confirmed
+
+   Executable flags, unique commits and new changes are preserved, and active sessions are not
+   disrupted.
+4. **Disk to 30 GiB.** Use verified, recoverable archives of Codex worktrees and the unused Colima
+   profiles. Claude VM images stay untouched. Destructive application-state changes need approval.
+5. **#6256.** The HIGH finding F8 is not accepted. Mike authorized one bounded remediation (F8 + F9)
+   and one more independent review.
+6. **§15 backlog** approved in the order shown there.
+7. **GS10 test** resumes with its existing owner.
+
+Still open: C3/C4 (refresh THEORY_OF_OPERATIONS; name the one canonical PRD). This can wait.
 
 ## 10. Historical planning index (sanitized, public)
 
@@ -535,17 +540,20 @@ Nothing new is built:
 Rule: an item reaches the founder only if it needs a decision (merge, deploy, spend, migration,
 scope, or a disputed finding). Everything else goes to the coordinator.
 
-## 15. Reuse backlog and implementation proposals (prioritized; nothing implemented here)
+## 15. Reuse backlog and implementation proposals
 
-| # | Item | Reuses | Needs |
+**Approved by Mike on 2026-11-30, in this order.** Each item still goes through independent review
+and the existing merge, deploy and spend approvals. Nothing is implemented in this PR.
+
+| # | Item | Reuses | Status / needs |
 |---|---|---|---|
-| 1 | Land the AGENTS.md header fix | #4761 (rebase assigned 2026-11-30, not yet confirmed) | independent review, then Mike's merge |
-| 2 | Repair or retire the 4 failing scheduled workflows plus `stranger-walk` | existing workflows and issues | owner decision per job |
-| 3 | Make the offline scorecard measure MIRA again | #1876, after checking for overlap with #5569 | #6278 mission M2 |
-| 4 | Daily digest with a "decisions waiting" block | #6278 M1 design, `reports.py` | Mike's go on M1 |
-| 5 | Drift and credential fields in the hourly disk-health report | the existing disk-health job | small host-script change |
-| 6 | Heartbeat lines in the broker, hub and watcher | existing loops | small changes, review |
-| 7 | Runbook cleanup moves 1–8 (§11) | existing files | docs PRs |
-| 8 | Architecture conflicts (§12) | existing files | docs PRs |
-| 9 | Rotate the leaked review-console access key and scrub it from the runbook | — | Mike or the tool owner |
-| 10 | Time Machine to an external drive | macOS | Mike |
+| 1 | **Credential rotation:** rotate the review-console access key that was exposed in a public runbook, and renew the eval-fixer's unattended sign-in before 2026-12-04 | existing server `config.json`; `claude setup-token` | Key removed from the runbook in draft [#6280](https://github.com/Mikecranesync/MIRA/pull/6280). The key stays in git history, so rotation on the PLC laptop is required (it is offline). Sign-in renewal needs Mike's interactive login. |
+| 2 | **Instruction consistency:** make AGENTS.md agree with CLAUDE.md (C1/C2), and fix C7 | [#4761](https://github.com/Mikecranesync/MIRA/pull/4761) | rebase, independent review, Mike's merge |
+| 3 | **M1 planning digest:** the daily GitHub digest with a "decisions waiting" block (§14) | #6278 mission M1 design, `tools/mission-control/reports.py` | first digest |
+| 4 | **M2 scorecard:** make the offline scorecard measure MIRA again | #1876, after checking for overlap with #5569 | #6278 mission M2 |
+| 5 | **Architecture correction:** fix the conflicts in §12 (flowchart cascade, duplicate ARCHITECTURE.md, ADR index, stale overview) | existing files | small docs PRs |
+| 6 | **Scheduled workflow recovery:** repair or retire the 4 failing workflows plus `stranger-walk` | existing workflows and their auto-filed issues | owner decision per workflow |
+| 7 | **Drift monitoring:** add checkout drift and credential-expiry fields to the hourly disk-health report (G1, G5) | existing disk-health job, session preflight | small host-script change |
+| 8 | **Backups:** Time Machine or an equivalent scheduled backup to an external drive (G6) | macOS, the existing T7 offloads | Mike sets it up |
+| 9 | **Heartbeats** in the broker, hub and watcher (G4) | existing loops | small changes, review |
+| 10 | **Runbook cleanup** moves 1–8 (§11) | existing files | docs PRs |
