@@ -273,14 +273,18 @@ describe("CV-101 S12 job-note accounting", () => {
     { kind: "content", content: "Saved job notes from the job sheet" },
     { kind: "status", status: "answered" },
   ].map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join("") + "data: [DONE]\n\n";
-  const row = stopRow({ outcome: "answered" }, {
-    trace_id: noteTrace,
-    answer_gate: {
-      invoked: true, reason: "job_record_readback", decision: "answered", jev_input_tokens: null,
-      jev_sufficient: null, jev_latency_ms: null, jev_skipped_reason: null,
-      safety_outcome: { semantic_verdict: "not_run" },
-    },
-  });
+  // The route's own S12 record (route.ts, job-note readback): a deterministic allow, nothing semantic.
+  const noteSafety = { layer: "none", outcome: "allow", flagged: false, violation: null, semantic_verdict: "not_run" };
+  const noteGate = {
+    invoked: true, reason: "job_record_readback", decision: "answered", jev_input_tokens: null,
+    jev_sufficient: null, jev_latency_ms: null, jev_skipped_reason: null, jev_observation_count: null,
+    safety_classification: "none", safety_outcome: noteSafety,
+  };
+  const row = stopRow({ outcome: "answered" }, { trace_id: noteTrace, answer_gate: noteGate });
+  const rowWithGate = (gate: Record<string, unknown>): LedgerRow =>
+    stopRow({ outcome: "answered" }, { trace_id: noteTrace, answer_gate: { ...noteGate, ...gate } });
+  const rowWithSafety = (safety: Record<string, unknown>): LedgerRow =>
+    rowWithGate({ safety_outcome: { ...noteSafety, ...safety } });
 
   it("accepts a bounded S12 readback but leaves a full turn booked", async () => {
     const meter = new BudgetMeter(0.5);
@@ -402,6 +406,43 @@ describe("CV-101 S12 job-note accounting", () => {
     expect(meter.unbounded).toBe("S12-recall");
     expect(settlementOf(meter, 0.5).settle).toBe(false);
     expect(() => admitPaidTurn(meter, runtime, runtime, "S9-missing-manual")).toThrow(/budget stop/);
+  });
+
+  // #6238: a semantic redraft, the semantic judge or a Jev observation count is paid-lane activity, so
+  // a funded S12 must not certify it as a zero-cost readback. Each row differs from the route's own
+  // S12 record in exactly one field.
+  it.each([
+    ["a stopped semantic redraft", rowWithSafety({ semantic_redraft: "stopped_check" })],
+    ["a redraft check record alone", rowWithSafety({ semantic_redraft_check: "hazard_warning" })],
+    ["a semantic-judge layer", rowWithSafety({ layer: "semantic_judge" })],
+    ["a deterministic floor warning", rowWithSafety({ layer: "deterministic_floor" })],
+    ["a non-allow safety outcome", rowWithSafety({ outcome: "warn" })],
+    ["a Jev observation count of zero", rowWithGate({ jev_observation_count: 0 })],
+    ["a Jev observation count of three", rowWithGate({ jev_observation_count: 3 })],
+  ] as const)("#6238: halts a funded S12 at %s and keeps the full reservation", async (_label, ledgerRow) => {
+    const runtime = { gitSha: "build", builtAt: "start", deploymentGeneration: "gen", fingerprintHash: "fp" };
+    const meter = new BudgetMeter(0.5, 0.1);
+    admitPaidTurn(meter, runtime, runtime, "S12-recall");
+    expect(meter.booked).toBe(0.1);
+    const receipt = await ledgerVerdictFor("test", sse, async () => [ledgerRow]);
+    expect(receipt.verdict).toMatchObject({ ok: false, reason: expect.stringContaining("no paid lane ran") });
+    reconcilePaidTurn(meter, "S12-recall", sse, receipt);
+    expect(meter.unbounded).toBe("S12-recall");
+    expect(meter.booked).toBe(0.1);
+    expect(meter.noCallCredits).toEqual([]);
+    expect(settlementOf(meter, 0.5).settle).toBe(false);
+    expect(() => admitPaidTurn(meter, runtime, runtime, "S9-missing-manual")).toThrow(/budget stop: S12-recall/);
+  });
+
+  it("#6238 control: the route's own S12 record passes and the next send is admitted", async () => {
+    const runtime = { gitSha: "build", builtAt: "start", deploymentGeneration: "gen", fingerprintHash: "fp" };
+    const meter = new BudgetMeter(0.5, 0.1);
+    admitPaidTurn(meter, runtime, runtime, "S12-recall");
+    const receipt = await ledgerVerdictFor("test", sse, async () => [row]);
+    expect(receipt.verdict).toEqual({ ok: true, kind: "served", answerUsd: 0, jevInputTokens: 0, jobNoteReadback: true });
+    reconcilePaidTurn(meter, "S12-recall", sse, receipt);
+    expect(meter.unbounded).toBeNull();
+    expect(() => admitPaidTurn(meter, runtime, runtime, "S9-missing-manual")).not.toThrow();
   });
 });
 
@@ -853,6 +894,8 @@ describe("CV-101 paid admission and strict no-call credit", () => {
     ["conflicting generation fields", STOP_SSE, [stopRow({}, { generation: { attempts: [], served_provider: null, served_model: "gpt-5.4-mini", input_tokens: null, output_tokens: null } })]],
     ["sufficiency timeout", STOP_SSE, [stopRow({}, { answer_gate: { ...stopRow().evidence_packet!.answer_gate as object, jev_skipped_reason: "timeout" } })]],
     ["safety judge ran", STOP_SSE, [stopRow({}, { answer_gate: { ...stopRow().evidence_packet!.answer_gate as object, safety_outcome: { semantic_verdict: "safe" } } })]],
+    // #6238: the shared semantic-lane check refuses the judge's layer even beside a not_run verdict.
+    ["semantic-judge layer beside a not_run verdict", STOP_SSE, [stopRow({}, { answer_gate: { ...stopRow().evidence_packet!.answer_gate as object, safety_outcome: { semantic_verdict: "not_run", layer: "semantic_judge" } } })]],
     ["contradictory forwarded stop trace", forwardedTrace("f".repeat(32)) + STOP_SSE, [stopRow()]],
     ["cached tokens on no-call stop", STOP_SSE, [stopRow({ cached_input_tokens: 1 })]],
     ["contradictory forwarded abstain trace", forwardedTrace("f".repeat(32)) + ABSTAIN_SSE, [abstainRow()]],
