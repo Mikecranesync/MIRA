@@ -15,7 +15,7 @@ Follow its **Product convergence operating loop**: the orchestrator Mike designa
 
 ## Reuse task guidance
 
-Before broad exploration, consult the matching `.agents/skills/<name>/SKILL.md`: retrieval regression checks → `bot-grounding-tests`; retrieval failures → `retrieval-diagnostics`; QA evidence/run planning → `qa`; completion → `finish-capability`; handoff/resume → `session-handoff`. Load only matching guidance and needed references. Existing user authorization remains valid; guidance does not grant new action authority.
+Before broad exploration, consult the matching `.agents/skills/<name>/SKILL.md`: retrieval regression checks → `bot-grounding-tests`; retrieval failures → `retrieval-diagnostics`; Hub notebook answers, citations or flags → `notebook-answer-path`; QA evidence/run planning → `qa`; completion → `finish-capability`; handoff/resume → `session-handoff`. Load only matching guidance and needed references. Existing user authorization remains valid; guidance does not grant new action authority.
 
 ## Coding Principles → `wiki/references/coding-principles.md`
 ## KANBAN Board → `wiki/references/kanban.md`
