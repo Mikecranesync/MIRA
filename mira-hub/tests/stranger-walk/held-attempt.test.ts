@@ -1083,6 +1083,13 @@ describe("#6239 r3 F8: teardown's read wait always ends, with its client closed,
     expect(heldReadWaitMs("10000", t)).toBe(250);
   });
 
+  it("a room shorter than two graces gives the wait half of it, since the grace then equals the wait; never below zero", () => {
+    const short = { boundMs: 100, graceMs: 50, closeMs: 10, marginMs: 10 };
+    expect(heldReadWaitMs("1000", short)).toBe(40);
+    expect(40 + Math.min(50, 40) + 10 + 10).toBeLessThanOrEqual(100);
+    expect(heldReadWaitMs("1000", { ...short, boundMs: 10 })).toBe(0);
+  });
+
   it("control: an override that already fits is kept", () => {
     expect(heldReadWaitMs("300")).toBe(300);
     expect(heldReadWaitMs("45000")).toBe(45_000);
