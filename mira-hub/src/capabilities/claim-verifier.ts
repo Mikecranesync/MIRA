@@ -21,6 +21,7 @@
 
 import { findValues, normalize } from "./supporting-quote";
 import { exactModelKey } from "./table-rows";
+import { CUT_MARK } from "./value-parser";
 
 export type ClaimKind = "bit" | "address" | "code" | "pin" | "hex" | "quantity";
 
@@ -136,8 +137,14 @@ function qtyKey(v: { nums: number[]; unit: string | null }): string {
 /** Every offset in `text` (already `flat`) where the claim's value is stated. */
 function valueOffsets(claim: TypedClaim, text: string, raw: string): number[] {
   const hits: number[] = [];
+  // A match the excerpt's cut ends (context-selection.ts modelVisibleEvidence puts CUT_MARK where the
+  // model's text stopped) may go on past it in this verifier's own grammar: "F081" of F0812 or F081-2,
+  // "bit 1" of bit 12, "s:3/1" of s:3/10. Each pattern takes in its own trailing separators (a code's
+  // spaces, "." and "-"), so a match the cut ends is one the mark directly follows: no proof (#6213 R5
+  // F12). Quantities decide this in the value parser (value-parser.ts).
+  const atCut = (m: RegExpMatchArray) => text.startsWith(CUT_MARK, (m.index ?? 0) + m[0].length);
   const push = (re: RegExp, ok: (m: RegExpMatchArray) => boolean) => {
-    for (const m of text.matchAll(re)) if (ok(m)) hits.push(m.index ?? 0);
+    for (const m of text.matchAll(re)) if (ok(m) && !atCut(m)) hits.push(m.index ?? 0);
   };
   const val = claim.key.slice(claim.key.indexOf(":") + 1);
   switch (claim.kind) {
