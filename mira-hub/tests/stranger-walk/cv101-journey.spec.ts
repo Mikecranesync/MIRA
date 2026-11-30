@@ -29,7 +29,8 @@ import type { SheetView } from "@/capabilities/living-sheet/reduce";
 import { NOTEBOOK_ATTEMPT_HEADER } from "@/lib/notebook-chat-types";
 import { cv101ProofKey, signCv101GrantProof, CV101_FROZEN_SPEND, CV101_TOGETHER_RATE, CV101_ZERO_COST_QUESTIONS } from "../../src/capabilities/cv101-frozen-spend";
 import { decodeChatBody } from "./stream-decode";
-import { admitPaidTurn, chatDispatchGuard, cv101SpendProofProblem, cv101StressTurnUsd, fundedNotebookChatUrl, reconcilePaidTurn, recoverSetupTenant, requireCv101FrozenSpend, requireDeployedPricing, settlementOf, withReadOnlyChatReload } from "./journey-guard";
+import { admitPaidTurn, chatDispatchGuard, cv101SpendProofProblem, cv101StressTurnUsd, fundedNotebookChatUrl, heldTurnOf, reconciledVerified, reconcilePaidTurn, recoverSetupTenant, requireCv101FrozenSpend, requireDeployedPricing, settlementOf, withReadOnlyChatReload } from "./journey-guard";
+import { attemptEvidenceFor, closeOutDir, HELD_ATTEMPT_KEYS_FILE, keysForSavedStop, parseHeldKeys, readOutDirJson, responseKeys, retireHeldMarker, staleHeldFiles, writeHeldMarker, type OutDirCloseout } from "./held-attempt";
 import { captureSavedJobEvidence, judgeCautionPointer, judgeSavedJobNote, judgeStoppedAnswer, persistedRowIdOf, readableTexts, savedRowFor, savedStoppedTurn, servedTurnOf, type RenderedPart, type RenderedTurn, type SavedJobEvidence, type ServedCitation, type StoredStopTurn } from "./journey-judges";
 import { exitOk, receiptOf, verdictAfterStepError, type Step } from "./journey-receipt";
 
@@ -116,6 +117,7 @@ function persist() {
   writeFileSync(path.join(OUT, "steps.json"), JSON.stringify(steps, null, 1));
   writeFileSync(path.join(OUT, "trace.json"), JSON.stringify(trace, null, 1));
 }
+
 
 
 /** The record the page itself reads for the open project. */
@@ -228,6 +230,9 @@ async function admitPaid(meter: BudgetMeter, id: PaidStepId, page: Page, questio
   }
   const noCall = rt.frozen && Object.hasOwn(CV101_ZERO_COST_QUESTIONS, id);
   admitPaidTurn(meter, rt.start, live ? runtimeOf(live) : null, id, noCall ? 0 : meter.perTurn);
+  // Admitted: until this turn reconciles, a run killed from here on must leave its marker, so a
+  // later teardown.ts keeps the tenant and its rows (#6239). Zero-cost admissions get one too.
+  writeHeldMarker(OUT, { stepId: id, clientRequestId: null, attemptId: null, traceId: null });
   rt.chat.arm(id, page, question);
 }
 
@@ -255,6 +260,7 @@ async function ask(page: Page, stepId: PaidStepId, q: string, meter: BudgetMeter
   const chat = page.waitForResponse((r) => r.request().method() === "POST" && /\/chat\/?$/.test(new URL(r.url()).pathname), { timeout: 180_000 });
   await press(page, page.getByRole("button", { name: "Send" }));
   const res = await chat.catch(() => null);
+  writeHeldMarker(OUT, await responseKeys(stepId, res));
   const sse = res && res.status() === 200 ? await res.body().then((b) => decodeChatBody(b), () => null) : null;
   let status: string | null = null;
   for (const line of (sse ?? "").split("\n")) {
@@ -267,6 +273,9 @@ async function ask(page: Page, stepId: PaidStepId, q: string, meter: BudgetMeter
   // until its usage is verified (Codex r4 F15).
   if (PAID) reconcilePaidTurn(meter, stepId, sse, lv ?? undefined);
   if (lv) writeFileSync(path.join(OUT, `ledger-${lv.traceId ?? "none"}.json`), JSON.stringify({ verdict: lv.verdict, rows: lv.rows }, null, 1));
+  // Reconciled with verified accounting and its ledger row kept: the marker has done its job. A
+  // lost response also releases the hold, but halts the meter, so its marker stays (#6239).
+  if (lv && reconciledVerified(meter, stepId)) retireHeldMarker(OUT, stepId);
   if (!res) {
     const failed = trace.filter((r) => r.status === -1 && /\/chat\/?$/.test(r.path)).slice(-1)[0];
     const alert = await page.getByText(/Couldn.t reach MIRA|Send error|Something went wrong/i).first().innerText().catch(() => "");
@@ -441,6 +450,10 @@ test("cv101 journey", async () => {
   }
   test.setTimeout(90 * 60_000);
   mkdirSync(path.join(OUT, "shots"), { recursive: true });
+  // A reused out dir must not carry an earlier run's held marker or copy: the closeout would read
+  // them as this run's (#6239).
+  const stale = staleHeldFiles(OUT);
+  if (stale.length) throw new Error(`refusing: ${OUT} already holds ${stale.join(", ")} from an earlier run; finish its teardown.ts or pick a fresh CV_OUT`);
   const base = stagingBase();
   const start = await identity(base);
   if (PAID && !start.deploymentGeneration?.trim()) {
@@ -976,12 +989,15 @@ test("cv101 journey", async () => {
       const sent = response?.request().postDataJSON() as { message?: unknown; clientRequestId?: unknown; threadId?: unknown } | null;
       const attemptId = (await response?.headerValue(NOTEBOOK_ATTEMPT_HEADER)) ?? null;
       const contentType = await response?.headerValue("content-type");
+      const traceId = (await response?.headerValue("x-mira-trace-id")) ?? null;
+      // Keys first: the check below can throw after the send was booked. S17 is never reconciled,
+      // so its marker is never retired (#6239).
+      const heldKeys = writeHeldMarker(OUT, await responseKeys("S17-cancel-answer", response));
       if (response?.status() !== 200 || !contentType?.startsWith("text/event-stream") ||
           sent?.message !== question || typeof sent.clientRequestId !== "string" || typeof sent.threadId !== "string") {
         throw new Error("The server did not identify the exact streaming attempt to stop");
       }
       const request = { clientRequestId: sent.clientRequestId, threadId: sent.threadId, question, attemptId };
-      const traceId = await response.headerValue("x-mira-trace-id");
       // A stored Stop proves the result, not its cost. Keep this turn's full campaign hold.
       const stop = page.getByRole("button", { name: "Stop", exact: true });
       const answer = answers.last();
@@ -1013,6 +1029,10 @@ test("cv101 journey", async () => {
         }, { timeout: 15_000 }).not.toBeNull().catch(() => undefined);
       }
       const saved = observation.saved;
+      // The progress response names no attempt, so the marker so far holds only the request id. The
+      // saved stop's own attempt now names it: closeout needs that attempt's rows, never another
+      // attempt under the same request (#6239 r3 F9). With no saved stop the tenant is kept.
+      if (saved) writeHeldMarker(OUT, keysForSavedStop(heldKeys, saved));
       const savedStopId = saved?.id ?? null;
       s.actual = `stop pressed=${stopPressed}; assistant turns=${answerCount}; lifecycle=${lifecycle ?? "missing"}; notice=${JSON.stringify(visibleNotices)}; saved stop=${savedStopId ?? "missing"}; request=${request.clientRequestId}; attempt=${saved?.attemptId ?? attemptId ?? "missing"}; trace=${traceId ?? "missing"}`;
       s.verdict = judgeStoppedAnswer({ stopPressed, answerCount, lifecycle, visibleNotices, savedStopId }) ? "PASS" : "FAIL";
@@ -1068,7 +1088,31 @@ test("cv101 journey", async () => {
         overall = "FAIL";
       }
     }
-    if (tenantId && process.env.CV_KEEP !== "1") writeFileSync(path.join(OUT, "teardown.txt"), JSON.stringify(teardownTenant(tenantId)));
+    // A held paid turn keeps its full reservation for a person to reconcile, from exactly the
+    // decision_traces and turn_ingress rows the sweep deletes. The shared out-dir closeout (the same
+    // one teardown.ts runs) takes the out dir's lock, copies them, and sweeps only on its yes, from
+    // inside the lock. It bounds its own decision, so it is never raced and abandoned here: an
+    // abandoned closeout could sweep after the receipt said the tenant was kept (#6239 r2 F6).
+    // A thrown error keeps the tenant.
+    const held = heldTurnOf(meter);
+    if (held && parseHeldKeys(readOutDirJson(OUT, HELD_ATTEMPT_KEYS_FILE))?.stepId !== held.id) writeHeldMarker(OUT, { stepId: held.id, clientRequestId: null, attemptId: null, traceId: null });
+    let heldCloseout: OutDirCloseout<ReturnType<typeof teardownTenant> | null> | null = null;
+    if (tenantId) {
+      try {
+        heldCloseout = await closeOutDir(OUT, {
+          tenantId,
+          read: (k) => attemptEvidenceFor(tenantId, k),
+          sweep: () => (process.env.CV_KEEP === "1" ? null : teardownTenant(tenantId)),
+        });
+      } catch (e) {
+        writeFileSync(path.join(OUT, "cleanup-error-held-attempt.txt"), String(e));
+      }
+    }
+    if (tenantId && heldCloseout?.sweep !== true) {
+      const why = heldCloseout?.note ?? "the held-attempt closeout did not finish";
+      appendFileSync(path.join(OUT, "receipt.md"), `Teardown held: ${why}. After reconciling, sweep with CV_HELD_RECONCILED=1 teardown.ts ${OUT}\n`);
+    }
+    if (heldCloseout?.swept) writeFileSync(path.join(OUT, "teardown.txt"), JSON.stringify(heldCloseout.swept));
   }
   // Receipt written and cleanup done: now the command's exit agrees with it (Codex r1 F2).
   if (!exitOk(overall, PAID)) throw new Error(`journey ${overall}${PAID ? " (paid run)" : ""}: see ${path.join(OUT, "receipt.md")}`);
