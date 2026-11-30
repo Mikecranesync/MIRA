@@ -13,8 +13,9 @@ description: >-
   mandatory e-stop/LOTO safety gate, and — most important — the line between what
   Claude can script (clone builder, kit-consistency guard, read-only .accdb check,
   historian telemetry verify) and what is irreducibly human (CCW GUI clicks,
-  physical e-stop, motor run). Use it instead of rediscovering this from scattered
-  plc/ docs every time.
+  physical e-stop, motor run).
+# Manual-only: stages PLC projects and guides a live PLC download. Explicit invocation only in either client.
+disable-model-invocation: true
 ---
 
 # PLC CCW Deploy (Micro820 / GS10 bench)
@@ -28,6 +29,10 @@ stale variable checklist, registers stuck at 0). Honor them.
 > Customer PLC reads go through Ignition (or the future Sparkplug subscriber);
 > customer PLC writes do not exist. See `.claude/rules/fieldbus-readonly.md` and
 > `.claude/rules/train-before-deploy.md` (read-only in beta).
+>
+> **Host:** runs only on the Windows CCW laptop. The scripts default to that
+> laptop's CCW folder; pass `--ccw-root <path>` to `build_conv_simple_2_0.py` if
+> your CCW folder is elsewhere.
 
 ## 0. The one thing to internalize: the AI/human boundary
 
@@ -126,9 +131,11 @@ between versions (V1.9 had 9 incl. `read_sel`; V2.0 has **8** — `read_sel` dro
   (kW×1000). V1.8 never read these → torque/rpm/power sat at 0.
 - **Write** `0x2001` (cmd word + freq setpoint) via FC16; obeyed only if `P00.20=1 /
   P00.21=2`. `vfd_ctrl_enable=FALSE` ⇒ read-only.
-- **Comms params (bench-verified):** GS10 `P09.00=1`, `P09.01=96` (9600), `P09.04=12`
-  (8N1 RTU), `P09.09=10.0 ms` ← critical (default 2.0 ms ⇒ ErrorID-55). PLC Serial
-  Port 2: 9600/8/None/1, Modbus RTU Master, RS485.
+- **Comms params:** GS10 `P09.00=1`, `P09.01=96` (9600), Modbus RTU Master, RS485 on
+  PLC Serial Port 2. For the protocol/stop-bit setting (`P09.04`) and the response
+  delay (`P09.09`), check the current values in `plc/GS10_Integration_Guide.md`
+  before relying on them; older bench notes disagree with the guide, and the drive
+  and the PLC serial port must match each other.
 - **Drive monitor preconditions** for non-zero load regs: rpm needs `P05.03`+`P05.04`;
   torque needs `P00.11=2` (SVC) + auto-tune (`P05.00`); power computes from V×I once
   loaded.
@@ -200,16 +207,17 @@ divisor, not a PLC bug).
 | `plc/conv_simple_anomaly/verify_v2_telemetry.py` | step-6 acceptance verifier (`--watch`) | read-only HTTP |
 | `plc/conv_simple_anomaly/live_capture.py` | full-tag coverage logger (run while cycling functions; LIVE/no_data per tag) — **run this FIRST after a download** to spot a missed `.ccwmod` import (clean 400107-110-live / 400118-125-no_data split) before chasing program/drive causes | read-only HTTP |
 | `plc/inject_vars_accdb.py` | pre-inject vars to `.accdb` | ⚠️ **bench-only bet**, symbol-table-desync risk — do NOT use on a safety deploy |
-| `plc/ccw_autoflash_1_9.py` | pywinauto GUI Build/Download | ⚠️ untested, degrades gracefully, human-watched only; never blind near a motor |
-| `plc/deploy_modbus_map.py` | write the Modbus map config | deliberate config-write tool, not a runtime path |
+| `plc/ccw_autoflash_1_9.py` | pywinauto GUI Build/Download | ⚠️ untested, human-watched only. Claude never runs it with `--build` or `--download-to-live-plc`: a human flashes the PLC |
+| `plc/deploy_modbus_map.py` | write the Modbus map config | deliberate config-write tool, not a runtime path. Run with `--dry-run` first; never pass `--force` (it skips the CCW-open check) |
 | `plc/discover.py` | read-only fieldbus discovery | read-only (Ethernet side-effect-free; serial needs `--serial-bus-idle`) |
 
 ## 9. After a clean, e-stop-validated flash (close the loop)
 
 Export `Prog_init` → copy the `.stf` over the repo `plc/Prog_init_ConvSimple_v2.0.st`
-**and** the CCW dir (always both — see `[[feedback_always_copy_prog2]]`) → commit
-(conventional `feat(plc):`/`fix(plc):`) → update `wiki/hot.md`. The commit happens
-**after** the physical safety re-validation, not before.
+**and** the CCW dir (always both — see `[[feedback_always_copy_prog2]]`). Only after
+the human reports the e-stop PASS: make the change on a feature branch in its own
+worktree and open a PR (conventional `feat(plc):`/`fix(plc):`). Do not commit in a
+shared checkout, and do not push without the user's go-ahead.
 
 ## 10. Cross-references
 
