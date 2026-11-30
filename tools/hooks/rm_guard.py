@@ -42,6 +42,17 @@ import subprocess
 import sys
 from typing import Optional
 
+
+class RootUnknown(Exception):
+    """The repository root could not be established (#6252).
+
+    A failed or timed-out `git rev-parse` is NOT the same as "not in a
+    repository": treating it as such silently dropped the repo-root protection
+    and let `rm -rf <repo root>` through. main() turns this into a non-zero exit,
+    which rm-guard.sh denies (fail closed).
+    """
+
+
 # Shell separators that end one simple command and begin the next.
 _SEP_TOKENS = {";", "&&", "||", "|", "&"}
 
@@ -199,7 +210,7 @@ def _is_ancestor_or_equal(a: str, b: str) -> bool:
     return a == b or b.startswith(a + "/")
 
 
-def _danger(p: str, home: str, repo_root: str) -> Optional[str]:
+def _danger(p: str, home: str, repo_root: Optional[str]) -> Optional[str]:
     pn = _norm(p)
     # A bare drive root ("c:/") is the Windows equivalent of "/" — both name an
     # entire filesystem. `rm -rf /` under Git Bash resolves to the MSYS install
@@ -216,6 +227,9 @@ def _danger(p: str, home: str, repo_root: str) -> Optional[str]:
             return "the repository root ({})".format(repo_r)
     if os.path.basename(pn.rstrip("/")) == ".git":
         return "a .git admin directory ({})".format(p)
+    if repo_root is None:
+        # Unknown root: p might be it, so this delete cannot be decided.
+        raise RootUnknown(p)
     return None
 
 
@@ -226,15 +240,20 @@ def evaluate(
     env: Optional[dict] = None,
     home: Optional[str] = None,
     repo_root: Optional[str] = None,
+    repo_root_unknown: bool = False,
 ) -> Optional[str]:
     """Return a human-readable deny reason if `command` contains a catastrophic
     recursive+force `rm`, else None. Pure analysis — never executes anything.
+
+    repo_root_unknown=True means the root lookup failed: any recursive+force
+    target that is not denied for another reason raises RootUnknown. Commands
+    without a recursive+force rm are unaffected.
     """
     if not command or "rm" not in command:
         return None
     env = dict(env) if env is not None else dict(os.environ)
     home = home if home is not None else env.get("HOME", "")
-    repo_root = repo_root or ""
+    repo_root = None if repo_root_unknown else (repo_root or "")
 
     tokens = _tokenize(command)
     if tokens is None:
@@ -262,7 +281,34 @@ def evaluate(
     return None
 
 
-def _git_toplevel(cwd: str) -> str:
+def _may_be_in_a_repo(cwd: str) -> bool:
+    """True unless no ancestor of cwd can hold a repository marker.
+
+    Deliberately independent of git (and of git's locale-dependent messages):
+    walks up looking for a `.git` entry. An ancestor whose `.git` cannot be
+    checked (permission error) counts as "may be a repo", never "no repo".
+    """
+    if os.environ.get("GIT_DIR") or os.environ.get("GIT_WORK_TREE"):
+        return True
+    d = os.path.realpath(cwd)
+    while True:
+        try:
+            os.lstat(os.path.join(d, ".git"))
+            return True
+        except (FileNotFoundError, NotADirectoryError):
+            pass
+        except OSError:
+            return True
+        parent = os.path.dirname(d)
+        if parent == d:
+            return False
+        d = parent
+
+
+def _git_toplevel(cwd: str) -> Optional[str]:
+    """The repository root; "" when cwd is confirmed outside any repository;
+    None when the lookup failed (error, timeout, git missing) inside what may
+    be a repository (#6252)."""
     try:
         out = subprocess.run(
             ["git", "rev-parse", "--show-toplevel"],
@@ -271,11 +317,11 @@ def _git_toplevel(cwd: str) -> str:
             text=True,
             timeout=5,
         )
-        if out.returncode == 0:
+        if out.returncode == 0 and out.stdout.strip():
             return out.stdout.strip()
-    except Exception:
+    except (OSError, subprocess.SubprocessError):
         pass
-    return ""
+    return None if _may_be_in_a_repo(cwd) else ""
 
 
 def main() -> int:
@@ -283,13 +329,26 @@ def main() -> int:
     if not command.strip():
         return 0
     cwd = os.getcwd()
-    reason = evaluate(
-        command,
-        cwd=cwd,
-        env=dict(os.environ),
-        home=os.environ.get("HOME", ""),
-        repo_root=_git_toplevel(cwd),
-    )
+    repo_root = _git_toplevel(cwd)
+    try:
+        reason = evaluate(
+            command,
+            cwd=cwd,
+            env=dict(os.environ),
+            home=os.environ.get("HOME", ""),
+            repo_root=repo_root,
+            repo_root_unknown=repo_root is None,
+        )
+    except RootUnknown as exc:
+        print(
+            "rm_guard.py: could not establish the repository root for "
+            + cwd
+            + " (git rev-parse failed or timed out), so a recursive+force delete of "
+            + str(exc)
+            + " might target it; refusing to decide.",
+            file=sys.stderr,
+        )
+        return 3
     if reason:
         msg = (
             "Blocked by tools/hooks/rm-guard.sh: this recursive+force `rm` targets "

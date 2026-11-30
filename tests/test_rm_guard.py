@@ -711,3 +711,190 @@ def test_control_working_reader_allows_a_harmless_command(tmp_path):
     assert proc.returncode == 0
     assert proc.stdout.strip() == ""
     assert "NOT inspected" not in proc.stderr
+
+
+# --------------------------------------------------------------------------- #
+# #6252 (#6230 R4 F11): a failed repository-root lookup must not drop the
+# repository-root protection. Before the fix, any git failure (error exit,
+# timeout, git missing) returned "" — the same value as "not in a repo" — so
+# `rm -rf <repo root>` was allowed with a clean, successful verdict.
+# --------------------------------------------------------------------------- #
+
+
+def _checkout(tmp_path: Path) -> Path:
+    """A real git checkout (marker + init), so a working git finds its root."""
+    co = tmp_path / "checkout"
+    co.mkdir()
+    subprocess.run(["git", "init", "-q", str(co)], check=True, timeout=30)
+    (co / "node_modules").mkdir()
+    return co
+
+
+def _bin_with(tmp_path: Path, name: str, *, git: str | None) -> str:
+    """A PATH dir with the wrapper's tools plus python3, and git as: a failing
+    fake ("fail" exits 1, "notrepo" exits 128 like git outside a repo), or
+    absent (None)."""
+    bindir = tmp_path / name
+    bindir.mkdir()
+    for tool in ("cat", "dirname", "basename", "python3"):
+        found = shutil.which(tool)
+        assert found, f"test precondition: {tool} must exist on the host"
+        (bindir / tool).symlink_to(found)
+    if git == "fail":
+        (bindir / "git").write_text("#!/bin/sh\necho 'simulated git failure' >&2\nexit 1\n")
+        (bindir / "git").chmod(0o755)
+    elif git == "notrepo":
+        (bindir / "git").write_text(
+            "#!/bin/sh\necho 'fatal: not a git repository (or any of the parent directories): .git' >&2\nexit 128\n"
+        )
+        (bindir / "git").chmod(0o755)
+    if git is None:
+        assert shutil.which("git", path=str(bindir)) is None
+    return str(bindir)
+
+
+def _run_in(script: Path, command: str, tmp_path: Path, cwd: Path, path_env: str | None = None):
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("MIRA_ALLOW_RM", "CLAUDE_TOOL_INPUT", "GIT_DIR", "GIT_WORK_TREE")
+    }
+    env["HOME"] = str(tmp_path / "home")
+    if path_env is not None:
+        env["PATH"] = path_env
+    return subprocess.run(
+        [_BASH, str(script)],
+        input=_payload(command),
+        capture_output=True,
+        text=True,
+        cwd=str(cwd),
+        env=env,
+        timeout=60,
+    )
+
+
+@pytest.mark.parametrize("git", ["fail", "notrepo", None])
+def test_failed_root_lookup_in_a_checkout_denies_deleting_the_repo_root(tmp_path, git):
+    co = _checkout(tmp_path)
+    script = _hook_copy(tmp_path, "real")
+    proc = _run_in(script, "rm -rf .", tmp_path, co, _bin_with(tmp_path, "bin", git=git))
+    d = _decision(proc)
+    assert d is not None and d["permissionDecision"] == "deny", proc.stderr
+    assert "repository root" in proc.stderr
+
+
+def test_failed_root_lookup_in_a_checkout_denies_a_scoped_cleanup_too(tmp_path):
+    # Without the root, the guard cannot tell a scoped target from the root,
+    # so any recursive+force delete is undecidable there. It says so.
+    co = _checkout(tmp_path)
+    script = _hook_copy(tmp_path, "real")
+    proc = _run_in(
+        script, "rm -rf node_modules", tmp_path, co, _bin_with(tmp_path, "bin", git="fail")
+    )
+    d = _decision(proc)
+    assert d is not None and d["permissionDecision"] == "deny"
+
+
+def test_control_failed_root_lookup_outside_any_repo_still_allows_scoped_cleanup(tmp_path):
+    plain = tmp_path / "plain"
+    (plain / "build").mkdir(parents=True)
+    probe = plain
+    while probe != probe.parent:  # precondition: no repository marker above it
+        assert not (probe / ".git").exists(), f"test precondition: {probe} has a .git"
+        probe = probe.parent
+    script = _hook_copy(tmp_path, "real")
+    proc = _run_in(script, "rm -rf build", tmp_path, plain, _bin_with(tmp_path, "bin", git="fail"))
+    assert proc.returncode == 0 and _decision(proc) is None, proc.stderr
+
+
+def test_control_failed_root_lookup_outside_any_repo_still_denies_root_with_its_reason(tmp_path):
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    script = _hook_copy(tmp_path, "real")
+    proc = _run_in(script, "rm -rf /", tmp_path, plain, _bin_with(tmp_path, "bin", git="fail"))
+    d = _decision(proc)
+    assert d is not None and "root filesystem" in d["permissionDecisionReason"]
+
+
+def test_control_failed_root_lookup_never_blocks_a_command_without_recursive_force_rm(tmp_path):
+    co = _checkout(tmp_path)
+    script = _hook_copy(tmp_path, "real")
+    path = _bin_with(tmp_path, "bin", git="fail")
+    for cmd in ("rm notes.txt", "git rm -r --cached x", "ls -la"):
+        proc = _run_in(script, cmd, tmp_path, co, path)
+        assert proc.returncode == 0 and _decision(proc) is None, (cmd, proc.stderr)
+
+
+def test_control_working_git_in_a_checkout_denies_root_and_allows_scoped(tmp_path):
+    co = _checkout(tmp_path)
+    script = _hook_copy(tmp_path, "real")
+    path = _bin_with(tmp_path, "bin-realgit", git="real")
+    (Path(path) / "git").symlink_to(shutil.which("git"))
+    root = _decision(_run_in(script, "rm -rf .", tmp_path, co, path))
+    assert root is not None and "repository root" in root["permissionDecisionReason"]
+    assert _decision(_run_in(script, "rm -rf node_modules", tmp_path, co, path)) is None
+
+
+def test_git_toplevel_timeout_inside_a_checkout_is_unknown(tmp_path, monkeypatch):
+    co = _checkout(tmp_path)
+
+    def boom(*a, **k):
+        raise subprocess.TimeoutExpired(cmd="git", timeout=5)
+
+    monkeypatch.setattr(rm_guard.subprocess, "run", boom)
+    monkeypatch.delenv("GIT_DIR", raising=False)
+    monkeypatch.delenv("GIT_WORK_TREE", raising=False)
+    assert rm_guard._git_toplevel(str(co)) is None
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert rm_guard._git_toplevel(str(plain)) == ""
+
+
+def test_git_toplevel_failure_with_git_dir_set_is_unknown(tmp_path, monkeypatch):
+    plain = tmp_path / "plain"
+    plain.mkdir()
+
+    def fail(*a, **k):
+        return subprocess.CompletedProcess(a, 1, "", "simulated")
+
+    monkeypatch.setattr(rm_guard.subprocess, "run", fail)
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere.git"))
+    assert rm_guard._git_toplevel(str(plain)) is None
+
+
+def test_git_toplevel_unreadable_ancestor_is_unknown_not_no_repo(tmp_path, monkeypatch):
+    real_lstat = os.lstat
+
+    def denied(p, *a, **k):
+        if str(p).endswith(".git"):
+            raise PermissionError(13, "simulated", str(p))
+        return real_lstat(p, *a, **k)
+
+    def fail(*a, **k):
+        return subprocess.CompletedProcess(a, 1, "", "simulated")
+
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    monkeypatch.setattr(rm_guard.subprocess, "run", fail)
+    monkeypatch.setattr(rm_guard.os, "lstat", denied)
+    monkeypatch.delenv("GIT_DIR", raising=False)
+    monkeypatch.delenv("GIT_WORK_TREE", raising=False)
+    assert rm_guard._git_toplevel(str(plain)) is None
+
+
+def test_control_git_toplevel_returns_the_real_root(tmp_path):
+    co = _checkout(tmp_path)
+    (co / "sub").mkdir()
+    assert os.path.realpath(rm_guard._git_toplevel(str(co / "sub"))) == os.path.realpath(str(co))
+
+
+def test_git_toplevel_success_with_empty_output_inside_a_checkout_is_unknown(tmp_path, monkeypatch):
+    co = _checkout(tmp_path)
+
+    def empty(*a, **k):
+        return subprocess.CompletedProcess(a, 0, "\n", "")
+
+    monkeypatch.setattr(rm_guard.subprocess, "run", empty)
+    monkeypatch.delenv("GIT_DIR", raising=False)
+    monkeypatch.delenv("GIT_WORK_TREE", raising=False)
+    assert rm_guard._git_toplevel(str(co)) is None
