@@ -46,7 +46,6 @@ OPERATIONAL = frozenset(
         "print-eval-email-loop",
         "promo-director",
         "qr-onboarding",
-        "ship",
         "ship-pr",
         "stripe",
         "telegram-bot-tuning",
