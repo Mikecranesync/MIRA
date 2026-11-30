@@ -24,8 +24,9 @@ Evidence labels used here: **VERIFIED** (observed this session, command reproduc
 |---|---|---|
 | D0a | Founder daily review starts as a **GitHub issue digest** (§5) | Mike, 2026-11-30, this session |
 | D0b | Phase 1 baseline uses **existing evidence plus free checks** ($0); a fresh paid run moves to the backlog | Mike, 2026-11-30 |
-| D1 | Master plan §7 says "ChatGPT coordinates and prioritizes," which conflicts with the orchestrator charter. Options: **(A)** Mike designates ChatGPT as orchestrator and a later reviewed PR updates ORCHESTRATOR.md; **(B)** keep the charter and treat ChatGPT as a planning advisor feeding the designated orchestrator. | **OPEN, Mike** |
+| D1 | Master plan §7 says "ChatGPT coordinates and prioritizes," which conflicts with the orchestrator charter. Options: **(A)** Mike designates ChatGPT as orchestrator and a later reviewed PR updates ORCHESTRATOR.md; **(B)** keep the charter and treat ChatGPT as a planning advisor feeding the designated orchestrator. | **DECIDED 2026-11-30: (B)** — keep the charter; ChatGPT gives strategic direction ([record](https://github.com/Mikecranesync/MIRA/issues/5232#issuecomment-7294140244)) |
 | D2 | Adopt the §6 thresholds as targets only after each metric has a defined denominator and set (§4). Until then they stay proposed. | OPEN, Mike, after M4 |
+| D4 | Decision-trace retention (carried from the June plan, open question D8 Q8): how long raw and summary decision traces are kept, given storage cost. | OPEN, Mike |
 | D3 | Customer interaction data in the review queue | Not authorized (master plan §4). Internal tests and Mike's own MIRA use only. |
 
 ## 2. What already exists (reuse map)
@@ -147,6 +148,26 @@ evidence; stop at its fence.
 
 ## 8. Phase 1 stop condition
 
-This document, the baseline and the master plan are ready for independent review. Outstanding
-founder decisions: **D1** (coordination role), **D2** (thresholds, after M4) and the paid baseline run
-(backlog 1). No schedule, issue, assignment or release was created under this plan.
+This document, the baseline and the master plan are ready for independent review. Mike decided on
+2026-11-30: D1 (B, keep the charter), the paid GS10 baseline run (approved, $0.50 cap, assigned) and the master
+plan as the plan of record. Still open: **D2** (thresholds, after M4) and **D4** (decision-trace retention).
+
+## 9. Carried forward from the June 2026 plan
+
+The [June 2026 master architecture plan](2026-06-01-mira-master-architecture-plan.md) is superseded by the master
+plan (decision 2). Before it was marked superseded, its 19 requirement, decision and open-question items were
+checked against `main` on 2026-11-30. Eight are already built; for example, decision traces, the tag event stream,
+the flaky-input detector, the UNS confirmation gate and direct-connection certification. Two (its 12-agent dispatch
+plan and its build order) are superseded by the bounded missions in §7. Most of the rest is covered by §3. Carried forward:
+
+| Item | June plan source | Status on `main` | Where it lands |
+|---|---|---|---|
+| One MCP call that returns an asset's full context (asset, components, tags, documents, work orders): `get_asset_context` | §1.2 gap list, §3 Agent 10 | Not started: no such tool in `mira-mcp/server.py`; `docs/mira/current-repo-inventory.md` still lists it as gap G5 | Backlog candidate under R10, after the pilot journey |
+| Per-tag live and historical reads as agent tools: `read_tag_value`, `read_tag_history` | §1.2, Phase 11 | Not started: not in `mira-mcp/server.py` | Backlog candidate under R10, read-only by rule |
+| Does a `cmms_fault_history` table exist? It blocks the 90-day fault-recurrence signal | D8 Q2 | Unknown; still open in `docs/specs/uns-kg-unification-spec.md` | Open question under R11 |
+| Decision-trace retention | D8 Q8 | Not decided anywhere found | Decision D4 above |
+
+Root `PLAN.md` is not a plan of record. It is the per-branch scope-lock file the `autonomous-run` skill rewrites each
+session (template `docs/templates/overnight-PLAN.md`), so it stays where it is and has nothing to carry forward. Files
+that cite the June plan, including applied migration headers that must never be edited, keep their links; the June
+plan carries a superseded notice instead of moving.

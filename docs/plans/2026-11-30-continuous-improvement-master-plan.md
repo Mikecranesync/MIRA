@@ -1,6 +1,6 @@
 # FactoryLM / MIRA Continuous Improvement Master Plan v1.0
 
-> **Status: PROPOSED.** Owner: Mike Harper. Recorded 2026-11-30 from the founder's consolidated
+> **Status: AUTHORITATIVE** — Mike decided on 2026-11-30 that this is the plan of record ([decision record](https://github.com/Mikecranesync/MIRA/issues/5232#issuecomment-7294140244), decision 2). It takes effect when this document merges. It supersedes the [June 2026 master architecture plan](2026-06-01-mira-master-architecture-plan.md); the still-open items carried over from that plan are listed in the [Phase 1 document §9](2026-11-30-continuous-improvement-phase1.md#9-carried-forward-from-the-june-2026-plan). Owner: Mike Harper. Recorded 2026-11-30 from the founder's consolidated
 > planning document (ten planning interviews); the text below is unchanged except for one redaction
 > noted in §10.
 >
@@ -14,10 +14,10 @@
 > [2026-11-30-continuous-improvement-phase1.md](2026-11-30-continuous-improvement-phase1.md);
 > the baseline is in [docs/eval/2026-11-30-gs10-journey-baseline.md](../eval/2026-11-30-gs10-journey-baseline.md).
 >
-> **Open conflict (Mike decides).** §7 says "ChatGPT coordinates and prioritizes." The current
-> [orchestrator charter](../ORCHESTRATOR.md) gives sequencing and dispatch to the orchestrator Mike
-> designates, with Claude Desktop supporting and Codex Desktop auditing. Until Mike records a
-> decision on #5232, the charter stays in force. See the Phase 1 document, decision D1.
+> **Coordination (decided 2026-11-30, [decision record](https://github.com/Mikecranesync/MIRA/issues/5232#issuecomment-7294140244), decision 3).** Where §7 says "ChatGPT coordinates
+> and prioritizes," read it as strategic direction, planning and prioritization. Operational sequencing and dispatch
+> stay with the orchestrator under the [orchestrator charter](../ORCHESTRATOR.md). GitHub remains the shared source of
+> truth. No new orchestration system is built.
 
 ---
 
