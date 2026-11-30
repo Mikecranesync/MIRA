@@ -309,6 +309,10 @@ function statementsOf(content: string): Stmt[] {
   // an excerpt is read at the length the model was shown: pagesByCitation's texts are already bounded,
   // so cutting them again would drop the end of an excerpt the scrubber lengthened (#6213 R3 F6)
   let text = content.replace(/\r/g, "");
+  // where the excerpt was cut (modelVisibleEvidence's mark), the word the cut touches on its line may go
+  // on past it ("24 m" of "24 mm", "24 V" of "24 V DC"), so this reader drops it; a word that ends a
+  // sentence before a space, or a line the cut follows, stays whole (#6213 R5)
+  text = text.replace(/(\S*)([^\S\n]*)\uE000$/u, (_m, w: string, gap: string) => (gap && /[.!?;:]$/.test(w) ? w : ""));
   // the printed list number is not a value, but it is kept beside the statement: a numeric step reference of the redraft is checked against it
   text = text.replace(/(^|\n)[ \t]*(?:(\d{1,2})[.)]|[-*•])[ \t]+/g, (_m, a: string, n?: string) => `${a}\u0002${n ? `\u0003${n}\u0003` : ""} `);
   text = text.replace(/([.:;!?])[ \t]+(\d{1,2})[.)][ \t]+(?=\p{L})/gu, "$1 \u0002\u0003$2\u0003 ");

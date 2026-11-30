@@ -13,7 +13,7 @@
 import { verifyAnswer } from "./claim-verifier";
 import { citationSourceKey } from "./citation-source-key";
 import type { TurnEvidencePacketClaimVerifier } from "./observability/turn-evidence-packet";
-import { modelVisibleChunks, modelVisibleEvidence } from "./context-selection";
+import { modelVisibleChunks, modelVisibleEvidence, withCut } from "./context-selection";
 import { MODEL_VISIBLE_CHARS } from "./supporting-quote";
 
 /**
@@ -58,7 +58,7 @@ export function shadowVerifyTurnResult(input: {
     const record = input.recordCatalogNumber?.trim() || null;
     const visible = (c: ShadowChunk) => {
       const text = typeof c === "string" ? c : c.text;
-      return opts.shown ? text : text.slice(0, MODEL_VISIBLE_CHARS);
+      return opts.shown ? text : withCut(text.slice(0, MODEL_VISIBLE_CHARS), text);
     };
     const isRow = (c: ShadowChunk): c is { text: string; tableModels: readonly string[] } =>
       record !== null && typeof c !== "string" && (c.tableModels?.length ?? 0) > 0;

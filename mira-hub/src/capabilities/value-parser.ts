@@ -68,6 +68,18 @@ const VALUE_RE = new RegExp(
 // ac, dc, a.c., d.c., rms, r.m.s., peak, pk, pk-pk, p-p, pp, avg.
 const INCOMPLETE_TAIL =
   /^(?:[ \t]*[/^×±~⎓=·⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻₀₁₂₃₄₅₆₇₈₉]|[-.,]\p{L}|[^\s\p{L}\d]\d|[ \t]*[-(]?[ \t]*(?:ac|dc|a\.c\.|d\.c\.|rms|r\.m\.s\.|peak|pk-pk|pk|p-p|pp|avg)(?![\p{L}\d]))/u;
+/**
+ * Where an excerpt was cut (#6213 R5): context-selection.ts modelVisibleEvidence puts this private-use
+ * character in place of the first character the model was not shown. A value is unfinished, never
+ * usable, when the cut falls where this parser would still be deciding whether the quantity goes on
+ * (the tail is normalized first, so every kind of space counts): right after it, or after one mark
+ * ("24 m" of "24 mm", "24 V-" of "24 V-DC", "24 V." of "24 V.DC"), or after spaces in the next word or
+ * continuing sign ("24 N · m" of "24 N · m/s", "24 V D" of "24 V DC", "24 V (" of "24 V (AC)").
+ * After a mark and a space nothing continues a quantity, so "24 psi. " keeps a complete 24 psi.
+ */
+export const CUT_MARK = "\uE000";
+const CUT_AHEAD =
+  /^(?:[^\s\p{L}\d]?|[ \t]+[-(/^×±~⎓=·⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻₀₁₂₃₄₅₆₇₈₉]?[ \t]*(?:[\p{L}°µΩ%℃℉][\p{L}\d·.]*)?)\uE000/u;
 // "1.000" / "2.500" is a thousands group in one locale and three decimals in another: unusable.
 // A leading zero ("0.125") can only be a decimal.
 const AMBIGUOUS_GROUP = /^[1-9]\d{0,2}\.\d{3}$/;
@@ -75,6 +87,7 @@ const AMBIGUOUS_GROUP = /^[1-9]\d{0,2}\.\d{3}$/;
 /** Does the text after a value continue its quantity? `tail` is lowercase-normalized,
  *  `tailKeep` the same text with case kept (unit symbols are case-sensitive). */
 function continues(tail: string, tailKeep: string): boolean {
+  if (CUT_AHEAD.test(tail)) return true;
   if (INCOMPLETE_TAIL.test(tail)) return true;
   // A second table unit after a space (12 kW h, 12 m s⁻¹). "in" is the one table word that is
   // overwhelmingly the English preposition ("24 V in the cabinet"), so it never continues.
@@ -84,7 +97,7 @@ function continues(tail: string, tailKeep: string): boolean {
 
 /** The next `max` characters from `from`, each run of spaces/tabs collapsed to one space: a run
  *  of any length can neither hide what follows it nor cost backtracking. Linear in the run. */
-export function tailAt(s: string, from: number, max = 64): string {
+function tailAt(s: string, from: number, max = 64): string {
   let out = "";
   for (let i = from; i < s.length && out.length < max; i++) {
     const ch = s[i] === "\t" ? " " : s[i];

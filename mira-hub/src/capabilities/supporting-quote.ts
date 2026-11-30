@@ -15,7 +15,7 @@
  */
 import { claimIdentifiers } from "@/lib/quote-window";
 import { citationSourceKey } from "./citation-source-key";
-import { modelVisibleChunks, modelVisibleEvidence } from "./context-selection";
+import { modelVisibleChunks, modelVisibleEvidence, withCut } from "./context-selection";
 import { findValues, normalize, type Value } from "./value-parser";
 // The parser moved to value-parser.ts (#6213 R3) so context-selection can read values without an import cycle.
 export { findValues, normalize, tableUnit, type Value } from "./value-parser";
@@ -139,7 +139,7 @@ export function supportingQuote(
   citationId: string,
   question: string,
 ): SupportingQuote {
-  return quoteFromShown(chunks.map((c) => c.slice(0, MODEL_VISIBLE_CHARS)), answer, citationId, question);
+  return quoteFromShown(chunks.map((c) => withCut(c.slice(0, MODEL_VISIBLE_CHARS), c)), answer, citationId, question);
 }
 
 /** The quote from texts the model was shown, read as given (#6213 R3 F6: scrubbing can lengthen a shown
@@ -192,7 +192,8 @@ function quoteFromShown(
   const w = cands[0];
   const text = chunks[w.chunk];
   return {
-    quote: (w.start > 0 ? "…" : "") + text.slice(w.start, w.start + SPAN),
+    // the cut mark (modelVisibleEvidence) is shown as the prompt shows the cut: an ellipsis
+    quote: (w.start > 0 ? "…" : "") + text.slice(w.start, w.start + SPAN).replace(/\s*\uE000$/, "…"),
     support: w.covered === claims.length ? "claim" : "partial",
     unsupported,
   };

@@ -10,8 +10,9 @@ import { buildGroundedContext, chunksToSources, MAX_CONTENT_CHARS } from "../man
 import { modelVisibleEvidence, modelVisibleText, neutralizeReferenceText, SHOWN_CHARS } from "@/capabilities/context-selection";
 import { MODEL_VISIBLE_CHARS } from "@/capabilities/supporting-quote";
 import { makeChunk } from "./test-fixtures";
-import { citationSupportGaps, pagesByCitation, supportingQuote, withSupportingQuotes } from "@/capabilities/supporting-quote";
-import { shadowVerifyCitedTurnResult } from "@/capabilities/claim-verifier-shadow";
+import { CUT_MARK } from "@/capabilities/value-parser";
+import { citationSupportGaps, findValues, pagesByCitation, supportingQuote, withSupportingQuotes } from "@/capabilities/supporting-quote";
+import { shadowVerifyCitedTurnResult, shadowVerifyTurnResult } from "@/capabilities/claim-verifier-shadow";
 import { stepSupportGaps } from "@/capabilities/redraft-step-support";
 
 /** main's notebook truncation, written out literally (lib/manual-rag.ts). */
@@ -76,7 +77,7 @@ describe("F1 — distinct passages on one page are kept", () => {
       ["line-broken first", [structured, flat]],
     ])("%s: the validators read the same single line-broken copy the model saw", (_name, order) => {
       const chunks = order.map((t) => makeChunk(t, 88));
-      expect(pagesByCitation(chunks)).toEqual([[modelVisibleText(structured)]]);
+      expect(pagesByCitation(chunks)).toEqual([[modelVisibleEvidence(structured)]]);
     });
   });
 
@@ -101,7 +102,7 @@ describe("F1 — distinct passages on one page are kept", () => {
       expect(context).toContain("\n| A101 |"); // the line-broken copy is still shown too
       expect(context.match(/^\[1\] /gm)).toHaveLength(2);
       expect(context).not.toMatch(/^\[2\] /m);
-      expect(pagesByCitation(chunks)).toEqual([shown.map(modelVisibleText)]);
+      expect(pagesByCitation(chunks)).toEqual([shown.map(modelVisibleEvidence)]);
     });
     it("the reach comparison uses the prompt's real bound", () => {
     expect(SHOWN_CHARS).toBe(MAX_CONTENT_CHARS);
@@ -115,7 +116,7 @@ describe("F1 — distinct passages on one page are kept", () => {
       expect(reach(half)).toBeGreaterThan(reach(structured)); // precondition: adds over the line-broken copy
       expect(reach(half)).toBeLessThan(reach(flat)); // precondition: the flat copy covers it
       const chunks = [half, structured, flat].map((t) => makeChunk(t, 88));
-      expect(pagesByCitation(chunks)).toEqual([[structured, flat].map(modelVisibleText)]);
+      expect(pagesByCitation(chunks)).toEqual([[structured, flat].map(modelVisibleEvidence)]);
       expect(buildGroundedContext(chunks).match(/^\[1\] /gm)).toHaveLength(2);
     });
   it("control: a copy the kept copy fully covers is still dropped", () => {
@@ -249,9 +250,8 @@ describe("F1 — distinct passages on one page are kept", () => {
       expect(extra).not.toBe(""); // precondition: the bound falls inside a word of the extra copy
       expect(modelVisibleText(full).replace(/\s+/g, " ")).toContain(modelVisibleText(extra).replace(/\s+/g, " "));
       const chunks = [makeChunk(extra, 41), makeChunk(full, 41)];
-      // one copy reaches the readers; its own bound falls inside a word too, so its evidence ends before that fragment (R4 F9)
-      expect(pagesByCitation(chunks)).toEqual([[modelVisibleEvidence(full)]]);
-      expect(modelVisibleText(full).startsWith(modelVisibleEvidence(full))).toBe(true);
+      // one copy reaches the readers: the text the model saw, its cut marked (R5)
+      expect(pagesByCitation(chunks)).toEqual([[modelVisibleText(full) + CUT_MARK]]);
       expect(buildGroundedContext(chunks).match(/^\[1\] /gm)).toHaveLength(1);
     });
   });
@@ -287,6 +287,25 @@ describe("F1 — distinct passages on one page are kept", () => {
       expect(quote.quote).toBeNull();
       expect(quote.support).not.toBe("claim");
       expect(withSupportingQuotes([{ citationId: "1", quote: null }], chunks, wrong, q).unsupportedValueCount).toBe(1);
+    });
+    it.each([
+      ["line-broken first", [structured, cut]],
+      ["cut first", [cut, structured]],
+    ])("%s: the redraft step check finds no 24 m in the fragment either (R5)", (_name, order) => {
+      const chunks = order.map((t) => makeChunk(t, 52));
+      expect(stepSupportGaps(wrong, chunks, q).map((g) => g.reason)).toContain("value");
+      expect(stepSupportGaps(right, chunks, q).map((g) => g.reason)).not.toContain("value"); // control
+    });
+    it("raw excerpts handed to the shadow verifier are cut and marked the same way (R5)", () => {
+      process.env.NOTEBOOK_CLAIM_VERIFIER = "shadow";
+      try {
+        const verdict = (answer: string, text: string) =>
+          shadowVerifyTurnResult({ question: q, answer, citations: [{ page: 52, chunks: [text] }] })?.record.verdict;
+        expect(verdict(right, structured)).toBe("supported"); // precondition: the verifier reads 24 mm
+        expect(verdict(wrong, cut)).toBe("unsupported");
+      } finally {
+        delete process.env.NOTEBOOK_CLAIM_VERIFIER;
+      }
     });
     it("control: the intact 24 mm is still supported", () => {
       const chunks = [makeChunk(structured, 52), makeChunk(cut, 52)];
@@ -395,10 +414,15 @@ describe("F1 — distinct passages on one page are kept", () => {
 
   // #6213 R4 F8 (HIGH): the parser collapses a run of alignment spaces before its 64-character look-ahead,
   // so a continuation past such a run, on either side of the cut, still changes what the value is.
-  describe("a kept copy whose cut value is padded by a long run of spaces", () => {
+  // R5 F11 (HIGH): the same with nonbreaking spaces (U+00A0, U+202F), which the parser normalizes to spaces.
+  describe.each([
+    ["spaces", " "],
+    ["nonbreaking spaces", "\u00a0"],
+    ["narrow nonbreaking spaces", "\u202f"],
+  ])("a kept copy whose cut value is padded by a long run of %s", (_kind, space) => {
     const q = "What is the guard rate?";
     const torque = "The guard rate is 24 N·m [1].";
-    const pad = " ".repeat(90);
+    const pad = space.repeat(90);
     const head = "Synthetic guard data Frame size B --- [1] Motor rating\nRATING-6213 --- ";
     const structured = `Synthetic guard data\nFrame size B\n--- [1] Motor rating RATING-6213 ---\nGuard rate 24 N · m${pad}/s\nEnd of table`;
     // `shownTail` is how the 1200 shown characters end; the rest of the line follows the cut.
@@ -435,7 +459,8 @@ describe("F1 — distinct passages on one page are kept", () => {
       });
     });
     it("control: a standalone 24 N · m after the same padding is still supported", () => {
-      const intact = copy(`Guard rate 24 N · m${pad}`, " of torque End of table");
+      // the word after the value is inside the bound, so the parser can read that nothing continues it
+      const intact = copy(`Guard rate 24 N · m${pad} of `, "torque End of table");
       const intactStructured = structured.replace("/s", "of torque");
       const chunks = [makeChunk(intactStructured, 57), makeChunk(intact, 57)];
       expect(citationSupportGaps(torque, chunks, q).filter((g) => g.reason === "value")).toEqual([]);
@@ -477,6 +502,8 @@ describe("F1 — distinct passages on one page are kept", () => {
       ["F081 of F0812", "Fault code", "F081", "2", "Which fault code is shown?", "The drive shows fault F081 [1]."],
       ["24\\npsi of 24\\npsi rms", "Pressure setting", "24\npsi", " rms", "What is the pressure setting?", "The pressure setting is 24 psi [1]."],
       ["24 V of 24 V DC", "Supply", "24 V", " DC", "What is the supply?", "The supply is 24 V [1]."],
+      // R5 F12: a separator the code grammar reads through
+      ["F081 of F081-2", "Fault code", "F081", "-2", "Which fault code is shown?", "The drive shows fault F081 [1]."],
     ];
     describe.each(cases)("%s", (_name, label, shown, rest, question, answer) => {
       const { structured, cut } = pair(label, shown, rest);
@@ -486,8 +513,8 @@ describe("F1 — distinct passages on one page are kept", () => {
         expect(cut.slice(1200).startsWith(rest)).toBe(true);
         expect(buildGroundedContext([makeChunk(structured, 58), makeChunk(cut, 58)])).toContain("RATING-6213");
       });
-      it("the evidence ends right before the value, and keeps everything the parser reads the same", () => {
-        expect(modelVisibleEvidence(cut)).toBe(cut.slice(0, cut.lastIndexOf(`${label} `) + label.length + 1));
+      it("the evidence is the text the model saw, with its cut marked after the whitespace the bound left", () => {
+        expect(modelVisibleEvidence(cut)).toBe(modelVisibleText(cut) + (/^\s*/.exec(rest)?.[0] ?? "") + CUT_MARK);
       });
       it.each([
         ["line-broken first", () => [structured, cut]],
@@ -587,15 +614,73 @@ describe("F1 — distinct passages on one page are kept", () => {
       const cut = makeChunk(at("Pressure is 24 psi rms. Inspection follows.", "Pressure is 24 psi"), 56);
       expect(cut.content.slice(0, 1200).endsWith("24 psi")).toBe(true); // precondition: the bound falls right after psi
       expect(citationSupportGaps(answer, [cut], q2)).toContainEqual({ citationId: "1", reason: "value" });
-      // control: the same excerpt with nothing after psi is proof
-      const whole = makeChunk(at("Pressure is 24 psi. Inspection follows.", "Pressure is 24 psi"), 56);
+      // R5: a value the cut follows directly is no proof whatever the omitted text is: its own look-ahead
+      // reaches the cut (decision record 5232#issuecomment-7268721327)
+      const atCut = makeChunk(at("Pressure is 24 psi. Inspection follows.", "Pressure is 24 psi"), 56);
+      expect(citationSupportGaps(answer, [atCut], q2)).toContainEqual({ citationId: "1", reason: "value" });
+      // control: after a full stop and a space nothing continues a quantity, so the cut there keeps 24 psi
+      const whole = makeChunk(at("Pressure is 24 psi. Inspection follows.", "Pressure is 24 psi. "), 56);
+      expect(whole.content.slice(0, 1200).endsWith("24 psi. ")).toBe(true);
       expect(citationSupportGaps(answer, [whole], q2).filter((g) => g.reason === "value")).toEqual([]);
+      // the redraft step check reads the same: a sentence the cut follows after its space stays whole
+      expect(stepSupportGaps(answer, [whole], q2).map((g) => g.reason)).not.toContain("value");
+      expect(stepSupportGaps(answer, [atCut], q2).map((g) => g.reason)).toContain("value");
     });
     it("control: a value the bound cuts inside its unit is still no proof", () => {
       const content = at("Guard spacing 24 mm. Inspection follows.", "Guard spacing 24 m");
       expect(content.slice(0, 1200).endsWith("24 m")).toBe(true); // precondition: cut inside mm
       const chunks = [makeChunk(content, 56)];
       expect(citationSupportGaps("The guard spacing is 24 m [1].", chunks, "What is the guard spacing?")).toContainEqual({ citationId: "1", reason: "value" });
+    });
+  });
+
+  // R5 F13 (MEDIUM): the line readers keep a complete value that a line break ends, even when the next
+  // line, which the bound cut, starts with a word the shadow verifier's joined text would read as a qualifier.
+  describe("a complete value a line break ends at the cut", () => {
+    const q = "What is the pressure setting?";
+    const answer = "The pressure setting is 24 psi [1].";
+    const line = "Pressure setting is 24 psi";
+    const prefix = "Synthetic pump data ";
+    const content = prefix + " ".repeat(1200 - prefix.length - line.length) + line + "\nAC motor insulation class F.";
+    const chunks = [makeChunk(content, 59)];
+    it("precondition: the bound falls right after psi, before the line break", () => {
+      expect(content.slice(0, 1200).endsWith("24 psi")).toBe(true);
+      expect(content[1200]).toBe("\n");
+      expect(buildGroundedContext(chunks)).toContain("24 psi");
+    });
+    it("the citation gap check, the quote and the redraft step check keep 24 psi", () => {
+      expect(citationSupportGaps(answer, chunks, q).filter((g) => g.reason === "value")).toEqual([]);
+      const quoted = withSupportingQuotes([{ citationId: "1", quote: null }], chunks, answer, q);
+      expect(quoted.unsupportedValueCount).toBe(0);
+      expect(quoted.citations[0].quote).toContain("24 psi");
+      expect(quoted.citations[0].quote).not.toContain(CUT_MARK); // the cut is shown as the prompt shows it
+      expect(String(quoted.citations[0].quote).endsWith("…")).toBe(true);
+      expect(stepSupportGaps(answer, chunks, q).map((g) => g.reason)).not.toContain("value");
+    });
+    it("control: the same value cut inside its line is a value gap", () => {
+      const cutLine = makeChunk(prefix + " ".repeat(1200 - prefix.length - line.length) + line + " AC motor", 59);
+      expect(citationSupportGaps(answer, [cutLine], q)).toContainEqual({ citationId: "1", reason: "value" });
+    });
+  });
+
+  // R5: the value parser itself decides that a quantity running into the cut is unfinished.
+  describe("the value parser at a cut mark", () => {
+    const usable = (text: string) => findValues(text, "source").filter((v) => v.usable).map((v) => `${v.nums.join(" ")} ${v.unit}`);
+    it.each([
+      ["right after the unit", "Supply 24 V"],
+      ["after a hyphen", "Supply 24 V-"],
+      ["inside the next word", "Supply 24 V D"],
+      ["after an opening bracket", "Supply 24 V ("],
+      ["after spaces of any kind", "Supply 24 V\u00a0\u00a0\u202f "],
+      ["after a full stop", "Supply 24 V."],
+    ])("%s: no usable value", (_name, text) => {
+      expect(usable(`${text}${CUT_MARK}`)).toEqual([]);
+      expect(usable(`${text.replace(/[-(.D]$/, "").trimEnd()} for the drive.`)).toEqual(["24 V"]); // control: the same value, nothing cut
+    });
+    it("control: after a full stop and a space, or on an earlier line, the value is complete", () => {
+      expect(usable(`Supply 24 V. ${CUT_MARK}`)).toEqual(["24 V"]);
+      expect(usable(`Supply 24 V\n${CUT_MARK}`)).toEqual(["24 V"]);
+      expect(usable(`Supply 24 V for the ${CUT_MARK}`)).toEqual(["24 V"]);
     });
   });
 
