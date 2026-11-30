@@ -30,8 +30,13 @@ export const lineBreaks = (text: string): number => (text.trim().match(/\n/g) ??
  */
 export const SHOWN_CHARS = 1200;
 
-/** How much of a passage one copy shows, whitespace collapsed: copies of one passage share a prefix. */
-const shownReach = (text: string): number => text.slice(0, SHOWN_CHARS).replace(/\s+/g, " ").trim().length;
+/**
+ * The text the prompt renders for one copy (bounded, then reference-scrubbed, as lib/manual-rag.ts does),
+ * whitespace collapsed. Coverage is judged on this, not on the raw text (#6213): where a copy's line
+ * breaks fall changes what the scrubber removes, so two copies of one passage can render different facts.
+ */
+const rendered = (text: string): string =>
+  neutralizeReferenceText(text.slice(0, SHOWN_CHARS)).replace(/\s+/g, " ").trim();
 
 /**
  * The retrieved passages the model is actually shown, in order (#6030 F1, native review 2).
@@ -41,10 +46,12 @@ const shownReach = (text: string): number => text.slice(0, SHOWN_CHARS).replace(
  * document, same page (null stays distinct from a number), case kept (4 mV vs 4 MV) — are copies of
  * one passage, placed at the first copy's position. The copy with the most line breaks is kept: a copy
  * flattened onto one line has lost the row and column structure the model reads a table by. Another
- * copy is dropped only when the kept copy's bounded text reaches at least as far into the passage
- * (#6201 Codex R1 F1): padding can push a line-broken copy's 1200-character bound short of what the
- * flattened copy showed on main, and then the copy that reaches furthest is shown too, under the same
- * citation, so no text main showed is lost.
+ * copy is dropped only when what the prompt renders for it is already contained in what it renders for
+ * a kept copy (#6201 Codex R1 F1, #6213): padding can push a line-broken copy's 1200-character bound
+ * short of what the flattened copy showed on main, and the reference scrubber can remove a span from one
+ * copy that a differently placed line break keeps in another. Such a copy is shown too, under the same
+ * citation, so no text main showed is lost. Without scrubbing this is the reach rule: rendered copies
+ * are then prefixes of one text, so only the copy reaching furthest can add anything.
  *
  * The prompt builder (lib/manual-rag.ts) and the validators (supporting-quote.ts pagesByCitation)
  * both read through this, so a validator never judges a copy the model did not see.
@@ -70,13 +77,19 @@ export function modelVisibleChunks<T extends DedupeChunk>(chunks: readonly T[]):
   const kept: T[] = [];
   for (const copies of groups) {
     let structured = copies[0];
-    let furthest = copies[0];
-    for (const c of copies) {
-      if (lineBreaks(c.content) > lineBreaks(structured.content)) structured = c;
-      if (shownReach(c.content) > shownReach(furthest.content)) furthest = c;
+    for (const c of copies) if (lineBreaks(c.content) > lineBreaks(structured.content)) structured = c;
+    const shown = [rendered(structured.content)];
+    const keep = new Set<T>([structured]);
+    const extras = copies
+      .filter((c) => c !== structured)
+      .map((c) => ({ c, text: rendered(c.content) }))
+      .sort((a, b) => b.text.length - a.text.length);
+    for (const { c, text } of extras) {
+      if (shown.some((s) => s.includes(text))) continue;
+      shown.push(text);
+      keep.add(c);
     }
-    const covered = shownReach(structured.content) >= shownReach(furthest.content);
-    for (const c of copies) if (c === structured || (!covered && c === furthest)) kept.push(c);
+    for (const c of copies) if (keep.has(c)) kept.push(c);
   }
   return kept;
 }
