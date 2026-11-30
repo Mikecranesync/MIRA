@@ -29,7 +29,8 @@ import type { SheetView } from "@/capabilities/living-sheet/reduce";
 import { NOTEBOOK_ATTEMPT_HEADER } from "@/lib/notebook-chat-types";
 import { cv101ProofKey, signCv101GrantProof, CV101_FROZEN_SPEND, CV101_TOGETHER_RATE, CV101_ZERO_COST_QUESTIONS } from "../../src/capabilities/cv101-frozen-spend";
 import { decodeChatBody } from "./stream-decode";
-import { admitPaidTurn, chatDispatchGuard, cv101SpendProofProblem, cv101StressTurnUsd, fundedNotebookChatUrl, reconcilePaidTurn, recoverSetupTenant, requireCv101FrozenSpend, requireDeployedPricing, settlementOf, withReadOnlyChatReload } from "./journey-guard";
+import { admitPaidTurn, chatDispatchGuard, cv101SpendProofProblem, cv101StressTurnUsd, fundedNotebookChatUrl, heldTurnOf, reconcilePaidTurn, recoverSetupTenant, requireCv101FrozenSpend, requireDeployedPricing, settlementOf, withReadOnlyChatReload } from "./journey-guard";
+import { attemptEvidenceFor, closeoutHeldAttempt, HELD_ATTEMPT_EVIDENCE_FILE, HELD_ATTEMPT_KEYS_FILE, type HeldAttemptKeys } from "./held-attempt";
 import { captureSavedJobEvidence, judgeCautionPointer, judgeSavedJobNote, judgeStoppedAnswer, persistedRowIdOf, readableTexts, savedRowFor, savedStoppedTurn, servedTurnOf, type RenderedPart, type RenderedTurn, type SavedJobEvidence, type ServedCitation, type StoredStopTurn } from "./journey-judges";
 import { exitOk, receiptOf, verdictAfterStepError, type Step } from "./journey-receipt";
 
@@ -115,6 +116,12 @@ async function step(id: string, expected: string, page: Page, body: (s: Step) =>
 function persist() {
   writeFileSync(path.join(OUT, "steps.json"), JSON.stringify(steps, null, 1));
   writeFileSync(path.join(OUT, "trace.json"), JSON.stringify(trace, null, 1));
+}
+
+/** Record a held paid attempt's keys in the out dir, so teardown.ts can find its rows too (#6239). */
+function writeHeldKeys(keys: HeldAttemptKeys): HeldAttemptKeys {
+  writeFileSync(path.join(OUT, HELD_ATTEMPT_KEYS_FILE), JSON.stringify(keys, null, 1));
+  return keys;
 }
 
 
@@ -504,6 +511,8 @@ test("cv101 journey", async () => {
   let ctx!: BrowserContext;
   let started = false;
   const ids: Record<string, string | undefined> = {};
+  // Assigned inside the S17 step's callback, so keep TypeScript from narrowing it to null here.
+  let heldKeys = null as HeldAttemptKeys | null;
   let overall: Parameters<typeof exitOk>[0] = "INCOMPLETE";
   try {
     // Reservation and browser start inside the lifecycle, so a CDP failure still writes the
@@ -964,6 +973,8 @@ test("cv101 journey", async () => {
       const notebookId = ids.notebook;
       if (!notebookId) throw new Error("The CV-101 notebook id is missing");
       await admitPaid(meter, "S17-cancel-answer", page, question);
+      // S17 is never reconciled: a run killed from here on must still leave the held marker (#6239).
+      heldKeys = writeHeldKeys({ stepId: "S17-cancel-answer", clientRequestId: null, attemptId: null, traceId: null });
       const normalChatUrl = new URL(`/api/equipment-notebooks/${notebookId}/chat`, base);
       const chatUrl = PAID ? fundedNotebookChatUrl(normalChatUrl) : normalChatUrl;
       const chat = page.waitForResponse((response) => {
@@ -976,12 +987,14 @@ test("cv101 journey", async () => {
       const sent = response?.request().postDataJSON() as { message?: unknown; clientRequestId?: unknown; threadId?: unknown } | null;
       const attemptId = (await response?.headerValue(NOTEBOOK_ATTEMPT_HEADER)) ?? null;
       const contentType = await response?.headerValue("content-type");
+      const traceId = (await response?.headerValue("x-mira-trace-id")) ?? null;
+      // Keys first: the check below can throw after the send was booked (#6239).
+      heldKeys = writeHeldKeys({ stepId: "S17-cancel-answer", clientRequestId: typeof sent?.clientRequestId === "string" ? sent.clientRequestId : null, attemptId, traceId });
       if (response?.status() !== 200 || !contentType?.startsWith("text/event-stream") ||
           sent?.message !== question || typeof sent.clientRequestId !== "string" || typeof sent.threadId !== "string") {
         throw new Error("The server did not identify the exact streaming attempt to stop");
       }
       const request = { clientRequestId: sent.clientRequestId, threadId: sent.threadId, question, attemptId };
-      const traceId = await response.headerValue("x-mira-trace-id");
       // A stored Stop proves the result, not its cost. Keep this turn's full campaign hold.
       const stop = page.getByRole("button", { name: "Stop", exact: true });
       const answer = answers.last();
@@ -1068,7 +1081,19 @@ test("cv101 journey", async () => {
         overall = "FAIL";
       }
     }
-    if (tenantId && process.env.CV_KEEP !== "1") writeFileSync(path.join(OUT, "teardown.txt"), JSON.stringify(teardownTenant(tenantId)));
+    // A held paid turn keeps its full reservation for a person to reconcile, from exactly the
+    // decision_traces and turn_ingress rows the sweep deletes. Copy them first; sweep only on the
+    // closeout's yes. A timeout or error (null) keeps the tenant (#6239).
+    const held = heldTurnOf(meter);
+    if (held && heldKeys?.stepId !== held.id) heldKeys = writeHeldKeys({ stepId: held.id, clientRequestId: null, attemptId: null, traceId: null });
+    const heldKeysAtClose = heldKeys;
+    const heldCloseout = tenantId ? await bounded("held-attempt", 60_000, () => closeoutHeldAttempt({ held, keys: heldKeysAtClose, read: (k) => attemptEvidenceFor(tenantId, k) })) : null;
+    if (heldCloseout?.archive) writeFileSync(path.join(OUT, HELD_ATTEMPT_EVIDENCE_FILE), JSON.stringify(heldCloseout.archive, null, 1));
+    if (tenantId && heldCloseout?.sweep !== true) {
+      const why = heldCloseout?.note ?? "the held-attempt closeout did not finish";
+      appendFileSync(path.join(OUT, "receipt.md"), `Teardown held: ${why}. After reconciling, sweep with CV_HELD_RECONCILED=1 teardown.ts ${OUT}\n`);
+    }
+    if (tenantId && process.env.CV_KEEP !== "1" && heldCloseout?.sweep === true) writeFileSync(path.join(OUT, "teardown.txt"), JSON.stringify(teardownTenant(tenantId)));
   }
   // Receipt written and cleanup done: now the command's exit agrees with it (Codex r1 F2).
   if (!exitOk(overall, PAID)) throw new Error(`journey ${overall}${PAID ? " (paid run)" : ""}: see ${path.join(OUT, "receipt.md")}`);

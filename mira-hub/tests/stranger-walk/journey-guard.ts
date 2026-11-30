@@ -114,6 +114,12 @@ export function admitPaidTurn(meter: BudgetMeter, start: RuntimeIdentity, now: R
   openTurn.set(meter, { id, usd });
 }
 
+/** The paid turn this meter admitted and has not reconciled, if any (#6239). */
+export function heldTurnOf(meter: BudgetMeter): { id: string; usd: number } | null {
+  const open = openTurn.get(meter);
+  return open ? { ...open } : null;
+}
+
 /** Verify the admitted turn, and release its hold only for a complete, unique no-call receipt. */
 export function reconcilePaidTurn(meter: BudgetMeter, id: string, sse: string | null, ledger: LedgerReceipt | undefined): void {
   const hold = openTurn.get(meter);

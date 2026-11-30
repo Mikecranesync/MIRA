@@ -149,3 +149,14 @@ Two further conditions (#5943, #5944):
 - A text part that is fully transparent, itself or through an ancestor, does not count as readable
   (#5946).
 
+
+## Revision 6 — 2026-11-30, closeout keeps the held S17 attempt (#6239, expectations unchanged)
+
+- S17 is stopped after a provider dispatch, so its paid turn stays held and the reservation is
+  reconciled by hand from its `decision_traces` and `turn_ingress` rows, which the sweep deletes. The
+  run writes `held-attempt.json` (the attempt keys) before the send and again before the response
+  checks, and at closeout copies those rows to `held-attempt-evidence.json` before any sweep.
+- The tenant is swept only once that copy holds the closed accounting row. An unreadable, unkeyed or
+  still-open attempt keeps the tenant and says so in `receipt.md`; `teardown.ts <out>` runs the same
+  check and refuses until it passes, or until a person who reconciled the turn sets
+  `CV_HELD_RECONCILED=1`. The receipt verdict is unchanged by a kept tenant.
