@@ -189,3 +189,15 @@ Two further conditions (#5943, #5944):
 - An incomplete or unreadable copy keeps the tenant and says so in `receipt.md`; a person who
   reconciled the turn can set `CV_HELD_RECONCILED=1`, and the rows found are still copied. The
   receipt verdict is unchanged by a kept tenant.
+
+## Revision 7 — 2026-11-30, a request-only copy is upgraded once S17 names its attempt (#6271, expectations unchanged)
+
+- S17 renames its marker outside the closeout lock. A standalone `teardown.ts` that read the marker
+  while it held only the request id can publish its copy under those keys after S17 has named the
+  saved stop's attempt. That copy no longer strands the marker.
+- Once the marker names an attempt, a copy written for this tenant, this step and this request id
+  before any attempt was named joins the next read. It never decides a sweep on its own: the named
+  attempt is always read again, the merged copy is published under the marker's keys, and the
+  sweep follows the same rule as any read. A failed read leaves the earlier copy as it is, so a
+  later run can still upgrade it.
+- Every other copy for different keys is still never used and never overwritten (revision 6).

@@ -43,6 +43,7 @@ import {
   responseKeys,
   retireHeldMarker,
   staleHeldFiles,
+  upgradableArchive,
   writeHeldMarker,
   type AttemptEvidence,
   type HeldAttemptKeys,
@@ -1120,5 +1121,105 @@ describe("#6239 r3 F8: teardown's read wait always ends, with its client closed,
     const code = readFileSync(path.join(__dirname, "teardown.ts"), "utf8").replace(/^\s*(\/\/|\*).*$/gm, "");
     expect(code).toMatch(/read: \(k\) => attemptEvidenceFor\(tenant, k, \{ waitMs: heldReadWaitMs\(process\.env\.CV_HELD_READ_WAIT_MS\) \}\)/);
     expect([...code.matchAll(/CV_HELD_READ_WAIT_MS/g)]).toHaveLength(1);
+  });
+});
+
+describe("#6271: a request-only copy left by an overlapping teardown is upgraded once S17 names its attempt", () => {
+  // S17's first marker holds only the request id. A standalone teardown that reads it publishes its
+  // copy under those keys; S17 then names the saved stop's attempt. That copy must not strand the
+  // marker, and it must never decide a sweep on its own: the named attempt is always read again.
+  const requestOnly: HeldAttemptKeys = { ...keys, attemptId: null };
+  const complete: AttemptEvidence = { traces: [started, closed], ingress };
+  const copyOf = (d: string) => JSON.parse(readFileSync(path.join(d, HELD_ATTEMPT_EVIDENCE_FILE), "utf8"));
+  const rawCopy = (d: string) => readFileSync(path.join(d, HELD_ATTEMPT_EVIDENCE_FILE), "utf8");
+  const dirWith = (marker: HeldAttemptKeys, copy?: unknown) => {
+    const d = mkdtempSync(path.join(tmpdir(), "held-upgrade-"));
+    writeHeldMarker(d, marker);
+    if (copy !== undefined) writeFileSync(path.join(d, HELD_ATTEMPT_EVIDENCE_FILE), JSON.stringify(copy, null, 1));
+    return d;
+  };
+  const requestOnlyCopy = (over: Record<string, unknown> = {}) => archiveOf({ keys: requestOnly, complete: false, ...over });
+  const closeout = (d: string, read: (k: HeldAttemptKeys) => Promise<AttemptEvidence>, reconciledByHand = false) =>
+    closeOutDir(d, { tenantId: T, reconciledByHand, read, sweep: () => "swept" });
+  const counted = (evidence: AttemptEvidence) => {
+    const calls: HeldAttemptKeys[] = [];
+    return { calls, read: async (k: HeldAttemptKeys) => { calls.push(k); return evidence; } };
+  };
+
+  it("the overlap: S17 names its attempt during a teardown's read; the retry archives that attempt and sweeps without the acknowledgement", async () => {
+    const d = dirWith(requestOnly);
+    const first = await closeout(d, async (k) => {
+      expect(k).toEqual(requestOnly);
+      writeHeldMarker(d, keysForSavedStop(requestOnly, { attemptId: ATTEMPT }));
+      return complete;
+    });
+    expect(first).toMatchObject({ sweep: false, swept: null });
+    expect(parseHeldKeys(readOutDirJson(d, HELD_ATTEMPT_KEYS_FILE))).toEqual(keys);
+    expect(copyOf(d).keys).toEqual(requestOnly);
+    const retry = counted(complete);
+    expect(await closeout(d, retry.read)).toMatchObject({ sweep: true, swept: "swept" });
+    expect(retry.calls).toEqual([keys]);
+    expect(copyOf(d)).toMatchObject({ keys, tenantId: T, complete: true, traces: [started, closed], ingress });
+  });
+
+  it("an upgraded copy never decides alone: the named attempt is read again, and a newer attempt under the request keeps the tenant", async () => {
+    const d = dirWith(keys, requestOnlyCopy({ complete: true }));
+    const newer = { ...started, attempt_id: OTHER };
+    const r = counted({ traces: [started, closed, newer], ingress });
+    expect(await closeout(d, r.read)).toMatchObject({ sweep: false, swept: null, note: expect.stringMatching(/not complete/) });
+    expect(r.calls).toEqual([keys]);
+    expect(copyOf(d)).toMatchObject({ keys, complete: false });
+    expect(copyOf(d).traces).toEqual(expect.arrayContaining([started, closed, newer]));
+  });
+
+  it("a row only the request-only copy holds is kept in the upgraded copy and still decides", async () => {
+    const earlier = { ...started, attempt_id: OTHER };
+    const d = dirWith(keys, requestOnlyCopy({ traces: [started, closed, earlier] }));
+    const r = counted(complete);
+    expect(await closeout(d, r.read)).toMatchObject({ sweep: false, swept: null });
+    expect(r.calls).toEqual([keys]);
+    expect(copyOf(d)).toMatchObject({ keys, complete: false });
+    expect(copyOf(d).traces).toEqual(expect.arrayContaining([started, closed, earlier]));
+  });
+
+  it("an unreadable retry keeps the tenant and leaves the request-only copy as it is; the next retry still upgrades", async () => {
+    const d = dirWith(keys, requestOnlyCopy());
+    const before = rawCopy(d);
+    const down = await closeout(d, async () => { throw new Error("staging unreachable"); });
+    expect(down).toMatchObject({ sweep: false, swept: null, note: expect.stringMatching(/unreadable \(staging unreachable\)/) });
+    expect(rawCopy(d)).toBe(before);
+    expect(await closeout(d, counted(complete).read)).toMatchObject({ sweep: true, swept: "swept" });
+    expect(copyOf(d).keys).toEqual(keys);
+  });
+
+  it("with the acknowledgement, an upgraded copy is still read and published under the named keys before the sweep", async () => {
+    const d = dirWith(keys, requestOnlyCopy({ traces: [started], ingress: [arrived] }));
+    const r = counted({ traces: [started], ingress: [] });
+    expect(await closeout(d, r.read, true)).toMatchObject({ sweep: true, swept: "swept" });
+    expect(r.calls).toEqual([keys]);
+    expect(copyOf(d)).toMatchObject({ keys, complete: false, traces: [started], ingress: [arrived] });
+  });
+
+  it("only a request-only copy for this tenant, step and request id upgrades, and only to a marker that names an attempt", () => {
+    expect(upgradableArchive(requestOnlyCopy(), T, keys)).toEqual({ traces: [started, closed], ingress });
+    expect(upgradableArchive(requestOnlyCopy(), T, requestOnly)).toBeNull();
+    expect(upgradableArchive(archiveOf(), T, keys)).toBeNull();
+    expect(upgradableArchive(requestOnlyCopy({ traces: "rows" }), T, keys)).toBeNull();
+  });
+
+  it.each([
+    ["a request-only copy for another request id", keys, () => requestOnlyCopy({ keys: { ...requestOnly, clientRequestId: "req-OTHER" } })],
+    ["a request-only copy for another step", keys, () => requestOnlyCopy({ keys: { ...requestOnly, stepId: "S5-ask" } })],
+    ["a request-only copy for another tenant", keys, () => requestOnlyCopy({ tenantId: T_OTHER })],
+    ["a copy naming another attempt (#6239 r1 F1)", keys, () => archiveOf({ keys: { ...keys, attemptId: OTHER } })],
+    ["a copy with neither id", keys, () => requestOnlyCopy({ keys: { ...requestOnly, clientRequestId: null } })],
+    ["a named copy under a request-only marker", requestOnly, () => archiveOf()],
+  ])("control: %s is never used, never overwritten, and reads nothing", async (_label, marker, copy) => {
+    const d = dirWith(marker, copy());
+    const before = rawCopy(d);
+    const r = counted(complete);
+    expect(await closeout(d, r.read)).toMatchObject({ sweep: false, swept: null, note: expect.stringMatching(/another tenant or attempt/) });
+    expect(r.calls).toHaveLength(0);
+    expect(rawCopy(d)).toBe(before);
   });
 });

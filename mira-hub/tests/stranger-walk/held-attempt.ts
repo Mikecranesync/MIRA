@@ -105,6 +105,20 @@ export function boundArchive(archived: unknown, tenantId: string, keys: HeldAtte
   return traces && ingress ? { traces, ingress } : null;
 }
 
+/**
+ * The rows of a request-only copy the marker has since outgrown (#6271). S17's first marker holds
+ * only the request id; a standalone teardown that read it publishes its copy under those keys, and
+ * S17 may then name the saved stop's attempt. A copy for this tenant, this step and this request id,
+ * written before any attempt was named, joins the next read. It never decides on its own: the named
+ * attempt is always read again before any sweep. Anything else stays bound to its exact keys.
+ */
+export function upgradableArchive(archived: unknown, tenantId: string, keys: HeldAttemptKeys): AttemptEvidence | null {
+  if (keys.attemptId === null || !archived || typeof archived !== "object") return null;
+  const stored = parseHeldKeys((archived as Row).keys);
+  if (!stored || stored.attemptId !== null || stored.stepId !== keys.stepId || stored.clientRequestId !== keys.clientRequestId) return null;
+  return boundArchive(archived, tenantId, stored);
+}
+
 /** A JSON file in an out dir, or null when it is missing or unreadable. */
 export function readOutDirJson(dir: string, file: string): unknown {
   try { return JSON.parse(readFileSync(path.join(dir, file), "utf8")); } catch { return null; }
@@ -313,12 +327,14 @@ export async function closeoutHeldAttempt(opts: {
     return { sweep: ack, archive: null, note: kept(`held paid turn ${held.id} has no recorded attempt key`) };
   }
   const onDisk = opts.archived !== null && opts.archived !== undefined;
-  const prior = onDisk ? boundArchive(opts.archived, opts.tenantId, keys) : null;
+  const exact = onDisk ? boundArchive(opts.archived, opts.tenantId, keys) : null;
+  // A request-only copy left by a teardown that overlapped S17's naming joins the read (#6271).
+  const prior = exact ?? (onDisk ? upgradableArchive(opts.archived, opts.tenantId, keys) : null);
   if (onDisk && !prior) {
     return { sweep: ack, archive: null, note: kept(`held paid turn ${held.id}: the copy on disk was written for another tenant or attempt, so it is left as it is`) };
   }
   const named = keys.attemptId !== null;
-  if (named && prior && evidenceComplete(prior, keys.attemptId)) return { sweep: true, archive: null, note: null };
+  if (named && exact && evidenceComplete(exact, keys.attemptId)) return { sweep: true, archive: null, note: null };
   let read: AttemptEvidence;
   let unreadable: string | null = null;
   try {
