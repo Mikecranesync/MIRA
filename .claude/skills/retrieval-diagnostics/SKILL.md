@@ -1,9 +1,9 @@
 ---
 name: retrieval-diagnostics
-description: "Diagnose MIRA retrieval misses on the production recall path. Use when an answer is ungrounded, refuses for content that should exist, cites the wrong vendor, a bench regressed, or a seed or upload needs to be confirmed retrievable. Read-only diagnosis loads automatically; the backfill and the bench ask first."
+description: "Diagnose MIRA retrieval misses on the production recall path. Use when an answer is ungrounded, refuses for content that should exist, cites the wrong vendor, a bench regressed, or a seed or upload needs to be confirmed retrievable. Read-only diagnosis loads automatically; the backfill asks first; the bench is disabled."
 ---
 
-> **Guidance loads automatically; actions ask first.** Actions 1 and 2 are read-only reads on staging. Action 3 (backfill) writes embeddings and action 4 (bench) spends money: each needs the user's explicit OK first, on staging only.
+> **Guidance loads automatically; actions ask first.** Actions 1 and 2 are read-only reads on staging. Action 3 (backfill) writes embeddings and needs the user's explicit OK first, on staging only. Action 4 (bench) is disabled (#6209).
 
 # Retrieval Diagnostics
 
@@ -163,14 +163,15 @@ doppler run -p factorylm -c stg -- python tools/backfill_knowledge_embeddings.py
 NEON_DATABASE_URL=<stg> python -m pytest tests/test_embedding_coverage_canary.py -v
 ```
 
-### 4. `mira_bench` before/after — "prove the lift, net not gross"
+### 4. `mira_bench` before/after — disabled
 
-This spends: each question runs a grounded answer, a baseline answer and an LLM judge through the
-metered cascade. State a budget and get a yes first; `--only` narrows the run to chosen questions.
+> **Do not run `tests/mira_bench.py`.** Its retrieval admits the effective tenant's and the shared
+> tenant's rows with no `is_private` filter, then puts that text into a cloud model request, so
+> private uploads can leave the tenant boundary. It stays disabled until the runner restricts
+> retrieval to the shared public corpus (tracked in #6209). Say so and stop if asked. Prove a
+> retrieval change with actions 1 and 2 instead.
 
-```bash
-doppler run -p factorylm -c stg -- python tests/mira_bench.py --output docs/evaluations/runs/<date>-<label>/
-```
+For reading a **previously recorded** run:
 
 Compare **grounded total** and **grounded-vs-baseline** against the prior run, and
 report **per-question net** (a +10 on Q01 is meaningless if two others go −6). The
