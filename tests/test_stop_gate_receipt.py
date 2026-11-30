@@ -6,8 +6,10 @@ only minute resolution, and proves that stop.sh ran rather than the gate. So
 an unattended run could not show that ITS OWN guard ran.
 
 The receipt lives in the checkout's own git dir (`git rev-parse --git-dir`,
-which differs per worktree) at `mira-guard-receipts/<session>.jsonl`, one JSON
-line per Stop. These tests run the real script against throwaway git repos.
+which differs per worktree) under `mira-guard-receipts/`, one JSON line per
+Stop, in a file named from a readable prefix of the session id plus a hash of
+the exact id. Tests find records by their `session` value, not by file name.
+These tests run the real script against throwaway git repos.
 """
 
 from __future__ import annotations
@@ -78,10 +80,28 @@ def _receipt_dir(checkout: Path) -> Path:
     return Path(_git(checkout, "rev-parse", "--absolute-git-dir")) / "mira-guard-receipts"
 
 
-def _lines(checkout: Path, session: str) -> list[dict]:
-    f = _receipt_dir(checkout) / f"{session}.jsonl"
-    assert f.is_file(), f"no receipt at {f}"
-    return [json.loads(line) for line in f.read_text().splitlines() if line.strip()]
+def _files(checkout: Path) -> dict[str, list[dict]]:
+    """Every receipt file in this checkout, parsed one JSON record per line."""
+    d = _receipt_dir(checkout)
+    if not d.is_dir():
+        return {}
+    return {
+        f.name: [json.loads(line) for line in f.read_text().split("\n") if line.strip()]
+        for f in sorted(d.glob("*.jsonl"))
+    }
+
+
+def _lines(checkout: Path, session: str | None) -> list[dict]:
+    """The records for `session`, which must all sit in exactly one file."""
+    hits = {
+        name: recs
+        for name, recs in _files(checkout).items()
+        if any(r["session"] == session for r in recs)
+    }
+    assert len(hits) == 1, f"session {session!r} must have exactly one receipt file, got {hits}"
+    (recs,) = hits.values()
+    assert all(r["session"] == session for r in recs), f"foreign records share the file: {recs}"
+    return recs
 
 
 def _fake_tool_bin(tmp_path: Path, name: str, rc: int) -> Path:
@@ -125,7 +145,11 @@ def test_approve_writes_a_receipt_for_this_session(repo):
     assert rec["session"] == "sess-a"
     assert rec["result"] == "approve"
     assert TIME_RE.match(rec["time"]), rec["time"]
-    assert rec["head"] == _git(repo, "rev-parse", "HEAD")
+    assert rec["session_source"] == "env"
+    head = _git(repo, "rev-parse", "HEAD")
+    assert rec["head"] == head
+    assert rec["head_at_end"] == head
+    assert rec["head_moved"] is False
     assert rec["worktree"] == str(repo)
     assert rec["gates"] == {"ruff": "not-run", "shellcheck": "not-run", "hub_build": "not-run"}
 
@@ -215,8 +239,126 @@ def test_session_comes_from_the_stop_payload_when_env_is_unset(repo):
 def test_session_id_cannot_escape_the_receipt_dir(repo):
     _run(repo, "../../escape")
     files = sorted(p.name for p in _receipt_dir(repo).iterdir())
-    assert len(files) == 1 and "/" not in files[0] and files[0] != "..jsonl"
+    assert len(files) == 1 and "/" not in files[0] and not files[0].startswith(".")
     assert not (repo.parent / "escape.jsonl").exists()
+    (rec,) = _lines(repo, "../../escape")
+    assert rec["session"] == "../../escape"
+
+
+# #6230 R1 F5: distinct ids that sanitize alike must not share a file, and a
+# missing id is recorded as missing rather than as a made-up name.
+
+
+def test_ids_that_sanitize_alike_keep_separate_receipts(repo):
+    _run(repo, "sess/a")
+    _run(repo, "sess_a")
+    assert len(_files(repo)) == 2
+    assert [r["session"] for r in _lines(repo, "sess/a")] == ["sess/a"]
+    assert [r["session"] for r in _lines(repo, "sess_a")] == ["sess_a"]
+
+
+def test_missing_session_is_recorded_as_unattributed(repo):
+    proc = _run(repo, None)
+    assert _decision(proc) == {"decision": "approve"}
+    (rec,) = _lines(repo, None)
+    assert rec["session"] is None
+    assert rec["session_source"] == "none"
+
+
+# #6230 R1 F3: the receipt is real JSON for any checkout path.
+
+
+def test_receipt_is_one_valid_json_line_for_a_path_with_tab_and_newline(tmp_path):
+    odd = tmp_path / "re\tpo\nx"
+    odd.mkdir()
+    _git(odd, "init", "-q", "-b", "main")
+    _git(odd, "config", "user.email", "t@example.com")
+    _git(odd, "config", "user.name", "t")
+    (odd / "README.md").write_text("x\n")
+    _git(odd, "add", "README.md")
+    _git(odd, "commit", "-q", "-m", "init")
+    proc = _run(odd, "sess-odd")
+    assert _decision(proc) == {"decision": "approve"}
+    (only,) = list(_receipt_dir(odd).glob("*.jsonl"))
+    raw = only.read_text()
+    assert raw.count("\n") == 1 and raw.endswith("\n"), repr(raw)
+    rec = json.loads(raw)
+    assert rec["worktree"] == str(odd)
+
+
+# #6230 R1 F4: HEAD is captured before the gate inputs; a move is recorded.
+
+
+def test_receipt_names_the_head_that_was_checked_and_records_a_move(repo, tmp_path):
+    (repo / "ok.py").write_text("x = 1\n")
+    _git(repo, "add", "ok.py")
+    start = _git(repo, "rev-parse", "HEAD")
+    d = tmp_path / "moving-ruff-bin"
+    d.mkdir()
+    tool = d / "ruff"
+    # A checker that advances HEAD in the same checkout while it runs.
+    tool.write_text("#!/bin/sh\ngit commit -q -m 'moved during the gate' >/dev/null 2>&1\nexit 0\n")
+    tool.chmod(0o755)
+    proc = _run(repo, "sess-move", path=f"{d}{os.pathsep}{os.environ['PATH']}")
+    assert _decision(proc) == {"decision": "approve"}
+    end = _git(repo, "rev-parse", "HEAD")
+    assert end != start, "test precondition: the fake checker must have moved HEAD"
+    (rec,) = _lines(repo, "sess-move")
+    assert rec["head"] == start
+    assert rec["head_at_end"] == end
+    assert rec["head_moved"] is True
+
+
+# #6230 R1 F2: a hub build skipped on a lock timeout is not recorded as a pass.
+
+
+def _hub_repo(repo: Path) -> None:
+    (repo / "mira-hub" / "node_modules").mkdir(parents=True)
+    (repo / "mira-hub" / "package.json").write_text("{}\n")
+    (repo / "mira-hub" / "page.ts").write_text("export {}\n")
+    _git(repo, "add", "mira-hub/package.json", "mira-hub/page.ts")
+
+
+def _hub_bin(tmp_path: Path, *, flock_rc: int, npm_rc: int) -> tuple[str, Path]:
+    d = tmp_path / f"hub-bin-{flock_rc}-{npm_rc}"
+    d.mkdir()
+    marker = tmp_path / f"npm-ran-{flock_rc}-{npm_rc}"
+    (d / "flock").write_text(f"#!/bin/sh\nexit {flock_rc}\n")
+    (d / "npm").write_text(f"#!/bin/sh\necho ran >> '{marker}'\nexit {npm_rc}\n")
+    for f in ("flock", "npm"):
+        (d / f).chmod(0o755)
+    return f"{d}{os.pathsep}{os.environ['PATH']}", marker
+
+
+def test_hub_build_lock_timeout_is_recorded_as_lock_timeout(repo, tmp_path):
+    _hub_repo(repo)
+    path, marker = _hub_bin(tmp_path, flock_rc=1, npm_rc=0)
+    proc = _run(repo, "sess-lock", path=path)
+    assert not marker.exists(), "npm must not run when the lock was not acquired"
+    # Existing policy is kept: a lock timeout does not block the Stop.
+    assert _decision(proc) == {"decision": "approve"}
+    (rec,) = _lines(repo, "sess-lock")
+    assert rec["gates"]["hub_build"] == "lock-timeout"
+
+
+def test_control_hub_build_that_runs_and_passes_is_a_pass(repo, tmp_path):
+    _hub_repo(repo)
+    path, marker = _hub_bin(tmp_path, flock_rc=0, npm_rc=0)
+    proc = _run(repo, "sess-hub-ok", path=path)
+    assert marker.exists(), "npm must run when the lock is acquired"
+    assert _decision(proc) == {"decision": "approve"}
+    (rec,) = _lines(repo, "sess-hub-ok")
+    assert rec["gates"]["hub_build"] == "pass"
+
+
+def test_control_hub_build_that_runs_and_fails_blocks(repo, tmp_path):
+    _hub_repo(repo)
+    path, marker = _hub_bin(tmp_path, flock_rc=0, npm_rc=1)
+    proc = _run(repo, "sess-hub-bad", path=path)
+    assert marker.exists()
+    assert _decision(proc)["decision"] == "block"
+    (rec,) = _lines(repo, "sess-hub-bad")
+    assert rec["gates"]["hub_build"] == "fail"
 
 
 # --------------------------------------------------------------------------- #

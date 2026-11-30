@@ -38,19 +38,29 @@ deny_undecided() {
 # PreToolUse payload. Prefer stdin (canonical), fall back to env var.
 cmd=""
 payload=""
-parse_rc=0
+decoded=0
 if [ ! -t 0 ]; then
   payload=$(cat 2>/dev/null || true)
   if [ -n "$payload" ]; then
-    cmd=$(printf '%s' "$payload" | python3 -c '
+    # Decoder 1: python3 (isolated, so a json.py in the cwd cannot shadow the
+    # stdlib). It exits 3 on a payload it cannot read, so a parse failure is
+    # never confused with "no command".
+    if cmd=$(printf '%s' "$payload" | python3 -I -c '
 import json, sys
 try:
     d = json.load(sys.stdin)
     print(d.get("tool_input", {}).get("command", "") or "")
 except Exception:
-    print("")
-' 2>/dev/null)
-    parse_rc=$?
+    sys.exit(3)
+' 2>/dev/null); then
+      decoded=1
+    # Decoder 2: jq, so a missing python3 still decodes the command exactly.
+    elif command -v jq >/dev/null 2>&1 \
+         && cmd=$(printf '%s' "$payload" | jq -r '.tool_input.command // ""' 2>/dev/null); then
+      decoded=1
+    else
+      cmd=""
+    fi
   fi
 fi
 # Legacy fallback. $CLAUDE_TOOL_INPUT is EMPTY in every current harness build
@@ -58,15 +68,19 @@ fi
 # fire; it is retained only for an older harness that did populate it.
 [ -z "$cmd" ] && cmd="${CLAUDE_TOOL_INPUT:-}"
 
-# The payload parser itself could not run (python3 missing or broken). A
-# payload that names an `rm` as a whole word cannot be cleared, so deny it
-# (the MIRA_ALLOW_RM override still wins). Anything else still fails open
-# below, loudly, so a broken python3 does not wedge every Bash call. The word
-# match keeps keys like "permission_mode", which contain the letters "rm",
-# from tripping it.
-if [ -z "$cmd" ] && [ "$parse_rc" -ne 0 ] && [ "${MIRA_ALLOW_RM:-0}" != "1" ] \
-   && printf '%s' "$payload" | grep -Eq '(^|[^[:alnum:]_])rm([^[:alnum:]_]|$)'; then
-  deny_undecided "payload parser exited $parse_rc"
+# Neither decoder could read the payload (#6230 R1 F1). The command is not
+# known, so the payload can only be cleared when its raw text cannot hold an
+# rm at all: no "rm" anywhere and no JSON \u escape that could spell one.
+# Bash pattern matching on the variable, not a grep pipe, so a large payload
+# cannot lose a match to SIGPIPE. A real harness payload always carries
+# "permission_mode", so with no decoder every Bash call is denied until
+# python3 or jq is restored; that is the cost of failing closed. The
+# MIRA_ALLOW_RM override still wins.
+if [ -n "$payload" ] && [ "$decoded" -eq 0 ] && [ -z "$cmd" ] \
+   && [ "${MIRA_ALLOW_RM:-0}" != "1" ]; then
+  case "$payload" in
+    *rm*|*'\u'*) deny_undecided "no decoder (python3, then jq) could read the payload" ;;
+  esac
 fi
 
 # Fail open, but NEVER silently. This guard can only allow-by-default when it has

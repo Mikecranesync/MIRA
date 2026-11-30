@@ -390,16 +390,41 @@ def _decision(proc) -> dict | None:
     return json.loads(out)["hookSpecificOutput"]
 
 
-def _no_python_path(tmp_path: Path) -> str:
-    """A PATH holding only the coreutils the wrapper needs, and no python3."""
-    bindir = tmp_path / "nopython-bin"
+def _no_python_path(tmp_path: Path, *, jq: bool = True) -> str:
+    """A PATH holding only the coreutils the wrapper needs, and no python3.
+
+    jq=True keeps jq (the wrapper's second decoder); jq=False removes it too.
+    """
+    bindir = tmp_path / ("nopython-jq-bin" if jq else "nopython-nojq-bin")
     bindir.mkdir()
-    for tool in ("cat", "dirname", "basename", "grep"):
+    tools = ["cat", "dirname", "basename", "grep"] + (["jq"] if jq else [])
+    for tool in tools:
         found = shutil.which(tool)
         assert found, f"test precondition: {tool} must exist on the host"
         (bindir / tool).symlink_to(found)
     assert shutil.which("python3", path=str(bindir)) is None
+    assert (shutil.which("jq", path=str(bindir)) is None) is (not jq)
     return str(bindir)
+
+
+def _run_raw(script: Path, payload: str, tmp_path: Path, path_env: str | None = None):
+    """Like _run_hook, but sends `payload` verbatim (not built by _payload)."""
+    env = {k: v for k, v in os.environ.items() if k not in ("MIRA_ALLOW_RM", "CLAUDE_TOOL_INPUT")}
+    env["HOME"] = str(tmp_path / "home")
+    if path_env is not None:
+        env["PATH"] = path_env
+    return subprocess.run(
+        [_BASH, str(script)],
+        input=payload,
+        capture_output=True,
+        text=True,
+        cwd=str(tmp_path),
+        env=env,
+        timeout=60,
+    )
+
+
+_MULTILINE_PROTECTED = "echo start\nrm -rf /\necho done"
 
 
 def test_wrapper_denies_when_helper_crashes(tmp_path):
@@ -464,8 +489,80 @@ def test_control_crashed_helper_never_blocks_a_command_without_rm(tmp_path):
 
 
 def test_control_missing_python_never_blocks_a_command_without_rm(tmp_path):
+    # jq decodes the command, it contains no rm, so it is cleared (not denied).
     script = _hook_copy(tmp_path, "real")
     proc = _run_hook(script, "ls -la", tmp_path, path_env=_no_python_path(tmp_path))
+    assert proc.returncode == 0
+    assert proc.stdout.strip() == ""
+
+
+# #6230 R1 F1: with python3 unavailable, the fallback must decode the command
+# reliably and deny whenever it cannot clear the request. Multiline commands,
+# JSON escapes and payloads larger than a pipe buffer all used to slip through.
+
+
+def test_no_python_with_jq_denies_multiline_protected_rm(tmp_path):
+    script = _hook_copy(tmp_path, "real")
+    decision = _decision(
+        _run_hook(script, _MULTILINE_PROTECTED, tmp_path, path_env=_no_python_path(tmp_path))
+    )
+    assert decision is not None and decision["permissionDecision"] == "deny"
+
+
+def test_no_python_no_jq_denies_multiline_protected_rm(tmp_path):
+    script = _hook_copy(tmp_path, "real")
+    path = _no_python_path(tmp_path, jq=False)
+    decision = _decision(_run_hook(script, _MULTILINE_PROTECTED, tmp_path, path_env=path))
+    assert decision is not None and decision["permissionDecision"] == "deny"
+    assert "could not decide" in decision["permissionDecisionReason"]
+
+
+def test_no_python_no_jq_denies_json_escaped_rm(tmp_path):
+    # "rm" is how JSON may spell "rm"; the raw text holds no "rm" word.
+    script = _hook_copy(tmp_path, "real")
+    payload = '{"tool_name":"Bash","tool_input":{"command":"echo a\\n\\u0072m -rf /"}}'
+    assert json.loads(payload)["tool_input"]["command"] == "echo a\nrm -rf /"
+    proc = _run_raw(script, payload, tmp_path, path_env=_no_python_path(tmp_path, jq=False))
+    decision = _decision(proc)
+    assert decision is not None and decision["permissionDecision"] == "deny"
+
+
+def test_no_python_no_jq_denies_payload_larger_than_a_pipe_buffer(tmp_path):
+    script = _hook_copy(tmp_path, "real")
+    command = "echo " + "x" * 200_000 + "\nrm -rf /"
+    assert len(_payload(command)) > 65_536
+    path = _no_python_path(tmp_path, jq=False)
+    decision = _decision(_run_hook(script, command, tmp_path, path_env=path))
+    assert decision is not None and decision["permissionDecision"] == "deny"
+
+
+def test_no_python_with_jq_denies_payload_larger_than_a_pipe_buffer(tmp_path):
+    script = _hook_copy(tmp_path, "real")
+    command = "echo " + "x" * 200_000 + "\nrm -rf /"
+    decision = _decision(_run_hook(script, command, tmp_path, path_env=_no_python_path(tmp_path)))
+    assert decision is not None and decision["permissionDecision"] == "deny"
+
+
+def test_unparseable_payload_with_rm_is_denied(tmp_path):
+    # Not JSON at all: neither decoder can read it, and it mentions rm.
+    script = _hook_copy(tmp_path, "real")
+    proc = _run_raw(script, "not json; rm -rf /", tmp_path)
+    decision = _decision(proc)
+    assert decision is not None and decision["permissionDecision"] == "deny"
+
+
+def test_control_no_decoder_and_no_rm_still_passes_loudly(tmp_path):
+    script = _hook_copy(tmp_path, "real")
+    payload = '{"tool_input":{"command":"ls -la"}}'
+    proc = _run_raw(script, payload, tmp_path, path_env=_no_python_path(tmp_path, jq=False))
+    assert proc.returncode == 0
+    assert proc.stdout.strip() == ""
+    assert "NOT inspected" in proc.stderr
+
+
+def test_control_unparseable_payload_without_rm_passes_loudly(tmp_path):
+    script = _hook_copy(tmp_path, "real")
+    proc = _run_raw(script, "not json; ls -la", tmp_path)
     assert proc.returncode == 0
     assert proc.stdout.strip() == ""
     assert "NOT inspected" in proc.stderr

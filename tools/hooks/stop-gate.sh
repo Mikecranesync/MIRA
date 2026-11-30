@@ -12,65 +12,96 @@
 #
 # Per-session escape hatch: MIRA_SKIP_STOP_GATE=1 (use sparingly; defeats the purpose).
 #
-# Receipt (#6185): every run appends one JSON line to
-#   $(git rev-parse --absolute-git-dir)/mira-guard-receipts/<session>.jsonl
-# with guard, session, result (approve | block | skipped), UTC time to the
-# second, HEAD, worktree and the status of each gate (not-run | pass | fail |
-# tool-missing | prereq-missing | lock-race). The git dir differs per worktree
-# and the file name carries the session id, so a session can prove that ITS
-# OWN Stop gate ran, in its own checkout. Writing the receipt never changes the
-# decision: a write failure is reported on stderr only.
+# Receipt (#6185): every run appends one JSON line under
+#   $(git rev-parse --absolute-git-dir)/mira-guard-receipts/
+# with guard, session (null when unknown), session_source (env | payload |
+# none), result (approve | block | skipped | approve-unchecked), UTC time to
+# the second, the HEAD the gates checked, the HEAD at the end, head_moved,
+# worktree, reason and each gate's status (not-run | pass | fail | tool-missing
+# | prereq-missing | lock-race | lock-timeout). The git dir differs per
+# worktree, and the file name is a readable prefix of the session id plus a
+# hash of the exact id, so two sessions never share a file. The record is
+# serialized by python3's json module. Writing it never changes the decision:
+# any failure is reported on stderr only.
 
 set -uo pipefail
 
 # Session id: the harness env var first, then the Stop payload on stdin.
 SESSION_ID="${CLAUDE_CODE_SESSION_ID:-}"
+SESSION_SOURCE="env"
 STOP_PAYLOAD=""
 if [ ! -t 0 ]; then
   STOP_PAYLOAD=$(cat 2>/dev/null || true)
 fi
-if [ -z "$SESSION_ID" ] && [ -n "$STOP_PAYLOAD" ]; then
-  SESSION_ID=$(printf '%s' "$STOP_PAYLOAD" | python3 -c '
+if [ -z "$SESSION_ID" ]; then
+  SESSION_SOURCE="none"
+  if [ -n "$STOP_PAYLOAD" ]; then
+    SESSION_ID=$(printf '%s' "$STOP_PAYLOAD" | python3 -I -c '
 import json, sys
 try:
     print(json.load(sys.stdin).get("session_id", "") or "")
 except Exception:
     print("")
 ' 2>/dev/null || true)
+    [ -n "$SESSION_ID" ] && SESSION_SOURCE="payload"
+  fi
 fi
-[ -n "$SESSION_ID" ] || SESSION_ID="unknown"
 
 GATE_RUFF="not-run"
 GATE_SHELLCHECK="not-run"
 GATE_HUB="not-run"
-
-json_str() {
-  local s=$1
-  s=${s//\\/\\\\}
-  s=${s//\"/\\\"}
-  printf '"%s"' "$s"
-}
+HEAD_AT_START=""
 
 # write_receipt <result> <reason>. Best effort: never alters stdout or the exit.
 write_receipt() {
-  local gitdir dir sid head now line
+  local gitdir head_end
   if ! gitdir=$(git -C "$ROOT" rev-parse --absolute-git-dir 2>/dev/null); then
     echo "stop-gate: no git dir under $ROOT, receipt NOT written (decision unchanged)" >&2
     return 0
   fi
-  dir="$gitdir/mira-guard-receipts"
-  sid=$(printf '%s' "$SESSION_ID" | tr -c 'A-Za-z0-9._-' '_')
-  case "$sid" in ''|.|..) sid="_${sid}" ;; esac
-  head=$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)
-  now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-  line="{\"guard\":\"stop-gate\",\"session\":$(json_str "$sid"),\"result\":$(json_str "$1"),\"time\":\"$now\",\"head\":$(json_str "$head"),\"worktree\":$(json_str "$ROOT"),\"gates\":{\"ruff\":\"$GATE_RUFF\",\"shellcheck\":\"$GATE_SHELLCHECK\",\"hub_build\":\"$GATE_HUB\"},\"reason\":$(json_str "$2")}"
-  if ! { mkdir -p "$dir" && printf '%s\n' "$line" >>"$dir/$sid.jsonl"; } 2>/dev/null; then
-    echo "stop-gate: could not write receipt to $dir/$sid.jsonl (decision unchanged)" >&2
+  head_end=$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || true)
+  if ! RCPT_DIR="$gitdir/mira-guard-receipts" RCPT_SESSION="$SESSION_ID" \
+       RCPT_SESSION_SOURCE="$SESSION_SOURCE" RCPT_RESULT="$1" RCPT_REASON="$2" \
+       RCPT_HEAD="$HEAD_AT_START" RCPT_HEAD_END="$head_end" RCPT_WORKTREE="$ROOT" \
+       RCPT_RUFF="$GATE_RUFF" RCPT_SHELLCHECK="$GATE_SHELLCHECK" RCPT_HUB="$GATE_HUB" \
+       python3 -I -c '
+import datetime, hashlib, json, os, re
+e = os.environ
+sid = e["RCPT_SESSION"]
+if sid:
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", sid)[:48].lstrip(".") or "session"
+    name = safe + "-" + hashlib.sha256(sid.encode("utf-8", "surrogateescape")).hexdigest()[:16]
+else:
+    name = "unattributed"
+head, head_end = e["RCPT_HEAD"] or None, e["RCPT_HEAD_END"] or None
+rec = {
+    "guard": "stop-gate",
+    "session": sid or None,
+    "session_source": e["RCPT_SESSION_SOURCE"],
+    "result": e["RCPT_RESULT"],
+    "time": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    "head": head,
+    "head_at_end": head_end,
+    "head_moved": head != head_end,
+    "worktree": e["RCPT_WORKTREE"],
+    "gates": {"ruff": e["RCPT_RUFF"], "shellcheck": e["RCPT_SHELLCHECK"], "hub_build": e["RCPT_HUB"]},
+    "reason": e["RCPT_REASON"],
+}
+line = json.dumps(rec, separators=(",", ":"))
+os.makedirs(e["RCPT_DIR"], exist_ok=True)
+with open(os.path.join(e["RCPT_DIR"], name + ".jsonl"), "a", encoding="utf-8") as f:
+    f.write(line + "\n")
+' >/dev/null 2>&1; then
+    echo "stop-gate: could not write receipt under $gitdir/mira-guard-receipts (decision unchanged)" >&2
   fi
   return 0
 }
 
 ROOT="${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
+# Captured BEFORE any gate input is computed (#6230 R1 F4): the receipt names
+# the revision that was checked, and records head_at_end if HEAD moved.
+HEAD_AT_START=$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || true)
+REV="${HEAD_AT_START:-HEAD}"
 
 if [ "${MIRA_SKIP_STOP_GATE:-0}" = "1" ]; then
   write_receipt skipped "MIRA_SKIP_STOP_GATE=1"
@@ -86,12 +117,13 @@ cd "$ROOT" 2>/dev/null || {
 
 # Scope to what THIS branch added on top of main (not unrelated recent commits
 # from other people). Falls back to HEAD~5 if no main branch reference exists.
-MERGE_BASE=$(git merge-base origin/main HEAD 2>/dev/null \
-          || git merge-base main HEAD 2>/dev/null \
-          || git rev-parse HEAD~5 2>/dev/null \
-          || git rev-parse HEAD 2>/dev/null \
+# Every revision below is pinned to HEAD_AT_START, not a fresh HEAD.
+MERGE_BASE=$(git merge-base origin/main "$REV" 2>/dev/null \
+          || git merge-base main "$REV" 2>/dev/null \
+          || git rev-parse "${REV}~5" 2>/dev/null \
+          || git rev-parse "$REV" 2>/dev/null \
           || echo "HEAD")
-DIFF_BASE=$(git diff --name-only "${MERGE_BASE}...HEAD" 2>/dev/null || true)
+DIFF_BASE=$(git diff --name-only "${MERGE_BASE}...${REV}" 2>/dev/null || true)
 DIFF_WORK=$(git diff --name-only 2>/dev/null || true)
 DIFF_STAGED=$(git diff --cached --name-only 2>/dev/null || true)
 CHANGED=$(printf '%s\n%s\n%s\n' "$DIFF_BASE" "$DIFF_WORK" "$DIFF_STAGED" \
@@ -161,13 +193,28 @@ if [ -n "$CHANGED_HUB" ] && [ -f "mira-hub/package.json" ] && [ -d "mira-hub/nod
   # gitignored symlink (#3839); without it `next build` fails module-not-found.
   ln -sfn ../mira-hub/node_modules packages/node_modules
   BUILD_LOG=/tmp/mira-hub-stop-build.log
+  # A lock wait that times out skips the build. That is NOT a pass (#6230 R1
+  # F2): the subshell drops a sentinel file so the skip is recorded as
+  # lock-timeout. The Stop decision for a timeout is unchanged (it does not
+  # block). If no sentinel can be made, a timeout exits 1 and therefore blocks,
+  # which is the conservative side.
+  LOCK_MISS=""
   if command -v flock >/dev/null 2>&1; then
-    ( flock -w 300 9 || exit 0; cd mira-hub && npm run build >"$BUILD_LOG" 2>&1 ) 9>/tmp/mira-hub-stop-build.lock
+    LOCK_MISS=$(mktemp "${TMPDIR:-/tmp}/mira-stop-lockmiss.XXXXXX" 2>/dev/null) || LOCK_MISS=""
+    ( flock -w 300 9 || { [ -n "$LOCK_MISS" ] && echo timeout >"$LOCK_MISS" && exit 0; exit 1; }
+      cd mira-hub && npm run build >"$BUILD_LOG" 2>&1 ) 9>/tmp/mira-hub-stop-build.lock
     build_rc=$?
   else
     ( cd mira-hub && npm run build >"$BUILD_LOG" 2>&1 ); build_rc=$?
   fi
-  if [ "$build_rc" -eq 0 ]; then
+  lock_missed=0
+  if [ -n "$LOCK_MISS" ]; then
+    [ -s "$LOCK_MISS" ] && lock_missed=1
+    rm -f "$LOCK_MISS"
+  fi
+  if [ "$lock_missed" -eq 1 ]; then
+    GATE_HUB="lock-timeout"
+  elif [ "$build_rc" -eq 0 ]; then
     GATE_HUB="pass"
   elif grep -q "Another next build process is already running" "$BUILD_LOG"; then
     GATE_HUB="lock-race"
