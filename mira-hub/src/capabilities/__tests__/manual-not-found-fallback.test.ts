@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { exactRatingMatch } from "../answer-validation";
 import {
   MANUAL_NOT_FOUND_DIRECTIVE,
+  asksForCriticalValue,
   manualNotFoundArm,
   manualNotFoundPreface,
   type GateGArmInputs,
@@ -27,6 +28,7 @@ const none: GateGArmInputs = {
   notebookRetrieval: false,
   documentedValueAsk: false,
   searchIncomplete: false,
+  searchRan: true,
 };
 
 describe("manualNotFoundArm — which Gate G arms become labelled general help (ADR-0040 decision 1)", () => {
@@ -150,5 +152,32 @@ describe("the exact-rating floor covers a requirement stated as fact (ADR-0040: 
     "Typical sensors require 24 V DC.",
   ])("leaves general guidance alone: %s", (s) => {
     expect(exactRatingMatch(s)).toBeNull();
+  });
+});
+
+describe("Codex #6286 r1: photo arm needs a search; direct value asks keep the refusal", () => {
+  it("a photo turn where no search ran keeps the refusal (F5)", () => {
+    expect(manualNotFoundArm({ ...none, visualEntry: true, searchRan: false })).toBeNull();
+    expect(manualNotFoundArm({ ...none, visualEntry: true, searchRan: true })).toBe("photo_no_match");
+  });
+  it.each([
+    "what should the relief valve be set to",
+    "¿Cuál es el voltaje de alimentación de este variador?",
+    "how much torque on the terminal screws",
+    "what size fuse does it take",
+    "what is the carrier frequency setting",
+    "¿qué presión de trabajo tiene la bomba?",
+  ])("asks for a critical value: %s", (q) => {
+    expect(asksForCriticalValue(q)).toBe(true);
+  });
+  it.each([
+    "the drive keeps running hot, what should I check first",
+    "how does a VFD work",
+    "¿por qué se calienta el variador?",
+    "what should I check when the conveyor stops",
+    "what causes an overcurrent trip",
+    "why is the motor making a grinding noise",
+  ])("ordinary question, not a value ask: %s", (q) => {
+    expect(asksForCriticalValue(q)).toBe(false);
   });
 });

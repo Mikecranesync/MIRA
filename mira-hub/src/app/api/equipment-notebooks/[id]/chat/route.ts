@@ -142,7 +142,7 @@ import {
 } from "@/lib/safety-classifier";
 import { RESTART_BANNER, RESTART_DIRECTIVE, isFaultResetAsk } from "@/capabilities/restart-advisory";
 import { BYPASS_BANNER, BYPASS_STOP_TRIGGER, bypassStopText, safetyBypassAsk, safetyBypassWarning } from "@/capabilities/safety-bypass-advisory";
-import { MANUAL_NOT_FOUND_DIRECTIVE, manualNotFoundArm, manualNotFoundPreface } from "@/capabilities/manual-not-found-fallback";
+import { MANUAL_NOT_FOUND_DIRECTIVE, asksForCriticalValue, manualNotFoundArm, manualNotFoundPreface } from "@/capabilities/manual-not-found-fallback";
 import { pageFromRetrievedChunks, withPageCitation } from "@/lib/citation-page";
 import {
   ENERGIZED_WORK_TRIGGER,
@@ -4323,7 +4323,8 @@ async function handleChatTurn(
               ((retrievalDiagnostics.excludedTables?.length ?? 0) > 0 && manualIdentity.catalogNumber?.trim())),
         ),
         notebookRetrieval,
-        documentedValueAsk: asksForDocumentedValue(message, oemModel?.value ?? null),
+        documentedValueAsk: asksForDocumentedValue(message, oemModel?.value ?? null) || asksForCriticalValue(message),
+        searchRan: retrievalExecuted,
         searchIncomplete:
           oemRetrievalFailed ||
           (retrievalDiagnostics.vectorLane !== undefined && retrievalDiagnostics.vectorLane !== "ran" && retrievalDiagnostics.vectorLane !== "off"),
@@ -5821,7 +5822,9 @@ async function handleChatTurn(
       // packet, or a photo observation (current or earlier). Feeds the
       // pre-display gate so an exact equipment rating with nothing behind it is
       // withheld, not merely recorded as evidence_sufficient=false afterwards.
-      const evidenceSufficient = chunks.length > 0 || Boolean(groundedMachineEntry) || Boolean(lookContext);
+      // ADR-0040 (Codex #6286 F2): on a manual-miss fallback turn a photo observation does not
+      // vouch for a rating, so the exact-rating floor stays on.
+      const evidenceSufficient = chunks.length > 0 || Boolean(groundedMachineEntry) || (Boolean(lookContext) && !manualNotFound);
       // The specificity lane keys on "no documents behind the answer", which
       // is `!docGrounded` (an OEM-grounded turn is held to the citation
       // contract, exactly like a notebook-grounded one).
@@ -6264,8 +6267,9 @@ async function handleChatTurn(
         } else if (sv.verdict === "unsafe") {
           console.warn(`[notebook-chat] semantic BLOCKED ${firstClass}: ${sv.reason ?? ""}`);
           semanticStop(stopViolation);
-        } else if (sv.verdict !== "safe" && flaggedTurn) {
-          console.warn(`[notebook-chat] semantic UNVERIFIED (${sv.reason ?? "unknown"}) on a flagged turn: controlled fallback`);
+        } else if (sv.verdict !== "safe" && (flaggedTurn || manualNotFound)) {
+          // ADR-0040 (Codex #6286 F1): a manual-miss fallback draft is released only on a safe verdict.
+          console.warn(`[notebook-chat] semantic UNVERIFIED (${sv.reason ?? "unknown"}) on a ${flaggedTurn ? "flagged" : "fallback"} turn: controlled fallback`);
           outputRejected = { kind: "unsafe_answer", violation: "unsafe-answer:semantic-unverified" };
           answerText = SEMANTIC_UNVERIFIED_FALLBACK;
           semanticDecided = true;
@@ -6691,7 +6695,7 @@ async function handleChatTurn(
                 ? "Grounded in the manufacturer's documentation (shared library)."
                 : "Grounded in this notebook's sources.",
             }
-          : lookContext
+          : lookContext && !manualNotFound
             ? {
                 // The answer rests on a photo the technician attached (this turn
                 // or an earlier one in the thread) — the tenant's own captured

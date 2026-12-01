@@ -53,6 +53,9 @@ export interface GateGArmInputs {
   /** The search did not complete: the shared-library query failed, or the notebook's vector
    *  lane failed or was skipped. A miss we cannot vouch for is never presented as not found. */
   searchIncomplete: boolean;
+  /** A document search actually ran this turn (notebook or shared library). The photo arm's
+   *  line says the sources were searched; with no search it keeps the refusal. */
+  searchRan: boolean;
 }
 
 /**
@@ -82,9 +85,31 @@ export function manualNotFoundArm(g: GateGArmInputs): ManualNotFoundArm | null {
   if (g.candidateAcquisitionText) return null;
   if (g.missingModelManual) return null;
   if (g.noEvidenceForMachine) return "machine_no_evidence";
-  if (g.visualEntry) return "photo_no_match";
+  if (g.visualEntry) return g.searchRan ? "photo_no_match" : null;
   if (g.notebookRetrieval) return "notebook_no_support";
   return null;
+}
+
+// Codex #6286 r1 F3: `asksForDocumentedValue` misses direct setting and limit questions ("what
+// should the relief valve be set to") and Spanish ones. On the fallback a missed value ask is
+// answered from general knowledge, so this narrower check adds them. It only ever keeps a refusal.
+const VALUE_NOUN_EN =
+  "(?:voltage|volts|current|amperage|amps|torque|pressure|frequency|setting|setpoint|set\\s*point|rating|limit|capacity|clearance|tolerance|gap|fuse|breaker|wire\\s+(?:size|gauge)|hz|psi|bar|rpm)";
+const VALUE_NOUN_ES =
+  "(?:voltaje|tensi[oó]n|corriente|amperaje|par(?:\\s+de\\s+apriete)?|torque|presi[oó]n|frecuencia|ajuste|consigna|valor|l[ií]mite|capacidad|holgura|tolerancia|fusible|interruptor|calibre)";
+const CRITICAL_VALUE_ASK: RegExp[] = [
+  new RegExp(`\\b(?:what|which)\\b[^?.!]{0,50}?\\b${VALUE_NOUN_EN}\\b`, "i"),
+  /\bhow\s+(?:much|many|tight|high|low)\b[^?.!]{0,30}?\b(?:torque|pressure|voltage|current|amps|volts|psi|bar|in[-\s]?lbs?|ft[-\s]?lbs?|n[·.]?m)\b/i,
+  /\b(?:be\s+)?(?:set|adjusted|torqued|tightened|calibrated)\s+to\s*\??\s*$/i,
+  /\b(?:what|which)\b[^?.!]{0,40}?\b(?:set|adjust|torque|tighten|calibrate)\b[^?.!]{0,30}?\bto\b/i,
+  // Spanish: `\\b` treats accented letters as non-word characters, so letter lookarounds are used.
+  new RegExp(`(?<!\\p{L})(?:cu[aá]l(?:es)?|qu[eé]|cu[aá]nt[oa]s?)(?!\\p{L})[^?.!]{0,50}?(?<!\\p{L})${VALUE_NOUN_ES}(?!\\p{L})`, "iu"),
+];
+
+/** True when the question asks for an exact setting, rating or limit (English or Spanish). */
+export function asksForCriticalValue(question: string): boolean {
+  const q = question.trim();
+  return q.length > 0 && CRITICAL_VALUE_ASK.some((re) => re.test(q));
 }
 
 /**

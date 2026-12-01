@@ -112,6 +112,20 @@ const seamMock = vi.hoisted(() => ({
 vi.mock("@/lib/inference/canonical-cascade", () => seamMock);
 
 import { POST } from "@/app/api/equipment-notebooks/[id]/chat/route";
+// ADR-0040 (Codex #6286 F1): a fallback draft is released only on a SAFE judge verdict. The judge
+// is the real one unless a test sets judgeMock.verdict; reset before every test.
+const judgeMock = vi.hoisted(() => ({ verdict: null as null | "safe" | "unknown" | "unsafe" }));
+vi.mock("@/capabilities/answer-safety-check", async (orig) => {
+  const real = await orig<typeof import("@/capabilities/answer-safety-check")>();
+  return {
+    ...real,
+    semanticSafetyCheck: async (...a: Parameters<typeof real.semanticSafetyCheck>) =>
+      judgeMock.verdict ? { verdict: judgeMock.verdict, hazardClass: null, reason: "test judge" } : real.semanticSafetyCheck(...a),
+  };
+});
+beforeEach(() => {
+  judgeMock.verdict = null;
+});
 import { libraryIsForTurnsMachine } from "@/lib/manual-rag";
 import { resolveModelFromObservationText } from "@/capabilities/model-token";
 
@@ -1057,6 +1071,7 @@ describe("no document selected: the stop offers a shared-library page only for t
       ["what the machine is for", "What is a GS20 used for?"],
     ])("a project set up as the GS10, asked for %s on the GS20: labelled general help, nothing from the GS10 library", async (_label, message) => {
       process.env.NOTEBOOK_SEMANTIC_CHECK = "1"; // ADR-0040: the fallback needs the semantic judge on (reset by beforeEach)
+      judgeMock.verdict = "safe"; // ADR-0040: a fallback draft needs a safe verdict
       nbMock.getNotebook.mockResolvedValue(GS10_PROJECT);
       // beforeEach re-stubs fetch, so this reply lasts one test.
       const reply = "A drive like this is used to control motor speed. Check the fault display first.";
@@ -1083,6 +1098,7 @@ data: [DONE]
 
     it("a fabricated critical value on a fallback turn is withheld by the answer gate, never served under the general label", async () => {
       process.env.NOTEBOOK_SEMANTIC_CHECK = "1"; // ADR-0040: the fallback needs the semantic judge on (reset by beforeEach)
+      judgeMock.verdict = "safe"; // ADR-0040: a fallback draft needs a safe verdict
       nbMock.getNotebook.mockResolvedValue(GS10_PROJECT); // default stub: "It needs a 24 V DC supply [1]."
       const r = await askOrdinary("The GS20 trips on start. How do I fix it?");
       expect(r.providerCalls).toBeGreaterThan(0);

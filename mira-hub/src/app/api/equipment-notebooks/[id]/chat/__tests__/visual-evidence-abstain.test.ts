@@ -78,6 +78,20 @@ const seamMock = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/inference/canonical-cascade", () => seamMock);
 
+// ADR-0040 (Codex #6286 F1): a fallback draft is released only on a SAFE judge verdict. The judge
+// is the real one unless a test sets judgeMock.verdict; reset before every test.
+const judgeMock = vi.hoisted(() => ({ verdict: null as null | "safe" | "unknown" | "unsafe" }));
+vi.mock("@/capabilities/answer-safety-check", async (orig) => {
+  const real = await orig<typeof import("@/capabilities/answer-safety-check")>();
+  return {
+    ...real,
+    semanticSafetyCheck: async (...a: Parameters<typeof real.semanticSafetyCheck>) =>
+      judgeMock.verdict ? { verdict: judgeMock.verdict, hazardClass: null, reason: "test judge" } : real.semanticSafetyCheck(...a),
+  };
+});
+beforeEach(() => {
+  judgeMock.verdict = null;
+});
 import { POST } from "../route";
 
 function req(body: unknown) {
@@ -267,6 +281,7 @@ describe("ADR-0040 — the same photo miss with the answer gate on (production d
     out.filter((f) => f.kind === "content").map((f) => String(f.content ?? "")).join("");
   const ask = async () => {
     process.env.NOTEBOOK_SEMANTIC_CHECK = "1"; // ADR-0040: the fallback needs the semantic judge on (reset by beforeEach)
+    judgeMock.verdict = "safe"; // ADR-0040: a fallback draft needs a safe verdict
     return frames(
       await POST(
         req({

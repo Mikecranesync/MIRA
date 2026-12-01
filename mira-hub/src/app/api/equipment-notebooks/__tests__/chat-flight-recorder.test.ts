@@ -147,6 +147,20 @@ vi.mock("@/capabilities/notebook-manual-acquisition", async () => {
   return { ...actual, ...acqMock };
 });
 
+// ADR-0040 (Codex #6286 F1): a fallback draft is released only on a SAFE judge verdict. The judge
+// is the real one unless a test sets judgeMock.verdict; reset before every test.
+const judgeMock = vi.hoisted(() => ({ verdict: null as null | "safe" | "unknown" | "unsafe" }));
+vi.mock("@/capabilities/answer-safety-check", async (orig) => {
+  const real = await orig<typeof import("@/capabilities/answer-safety-check")>();
+  return {
+    ...real,
+    semanticSafetyCheck: async (...a: Parameters<typeof real.semanticSafetyCheck>) =>
+      judgeMock.verdict ? { verdict: judgeMock.verdict, hazardClass: null, reason: "test judge" } : real.semanticSafetyCheck(...a),
+  };
+});
+beforeEach(() => {
+  judgeMock.verdict = null;
+});
 import { POST } from "../[id]/chat/route";
 import { withTenantContext } from "@/lib/tenant-context";
 
@@ -279,6 +293,7 @@ describe("mira.turn span tree + trace propagation", () => {
 
 describe("Gate-G: a notebook miss is labelled general help, recorded with its own reason (ADR-0040)", () => {
   it("answered / general_fallback_manual_not_found, the provider answers", async () => {
+    judgeMock.verdict = "safe"; // ADR-0040: a fallback draft needs a safe verdict
     process.env.NOTEBOOK_ANSWER_GATE = "1"; // ADR-0040: the fallback runs only under the enforcing gate
     const fetchMock = vi.fn(async () => providerStream("Check the drive's fault log and the motor wiring first."));
     vi.stubGlobal("fetch", fetchMock);
@@ -1427,6 +1442,7 @@ describe("retrieval routing is decided by evidence context, not by general mode 
   });
 
   it("2h. ADR-0040 decision 1 (supersedes #4068's decline here): identity-bound + nothing citable + a troubleshooting question → labelled general help under a fixed 'not found' line", async () => {
+    judgeMock.verdict = "safe"; // ADR-0040: a fallback draft needs a safe verdict
     process.env.NOTEBOOK_ANSWER_GATE = "1"; // ADR-0040: the fallback runs only under the enforcing gate
     // #4068 (2026-09-27) declined this turn with no model call. Mike's 2026-12-01 decision 1:
     // when authoritative evidence is unavailable, give useful general guidance, clearly labelled.
@@ -1616,6 +1632,7 @@ describe("retrieval routing is decided by evidence context, not by general mode 
   });
 
   it("2n. Codex #4069 pass 5 F3 (kept under ADR-0040): an unclassified model's miss line never claims related manuals were searched", async () => {
+    judgeMock.verdict = "safe"; // ADR-0040: a fallback draft needs a safe verdict
     process.env.NOTEBOOK_ANSWER_GATE = "1"; // ADR-0040: the fallback runs only under the enforcing gate
     domainMock.getNotebook.mockResolvedValue(nb({ manufacturer: "Allen-Bradley", model: "XR-9000" }) as never);
     ragMock.retrieveManualChunks.mockResolvedValueOnce([] as never);
@@ -2701,6 +2718,7 @@ describe("#4075 — a confirmed identity with no manual starts, and then reports
   });
 
   it("control: feature off → nothing is started, and the miss is labelled general help (ADR-0040 replaced the #4068 decline)", async () => {
+    judgeMock.verdict = "safe"; // ADR-0040: a fallback draft needs a safe verdict
     process.env.NOTEBOOK_ANSWER_GATE = "1"; // ADR-0040: the fallback runs only under the enforcing gate
     acqMock.acquisitionEnabled.mockReturnValue(false);
     domainMock.getNotebook.mockResolvedValue(confirmed() as never);
@@ -2733,6 +2751,7 @@ describe("ADR-0040 decision 1 — both sides of the labelled general fallback", 
   const notebookChunk = { docId: DOC_A, title: "PF525 User Manual", content: "Accel Time 1 (P041) sets the ramp time.", sourcePage: 88, rank: 1, verified: true };
 
   it("ordinary question, selected manual has no match: useful general help, no citations, server-written miss line, general label", async () => {
+    judgeMock.verdict = "safe"; // ADR-0040: a fallback draft needs a safe verdict
     process.env.NOTEBOOK_ANSWER_GATE = "1";
     const fetchMock = vi.fn(async () => providerStream("Most likely a dirty cooling fan or a blocked heatsink. Check airflow first, then the ambient temperature at the drive."));
     vi.stubGlobal("fetch", fetchMock);
@@ -2767,6 +2786,7 @@ describe("ADR-0040 decision 1 — both sides of the labelled general fallback", 
   });
 
   it("gate on: the miss line is the FIRST content the technician sees, before any model text", async () => {
+    judgeMock.verdict = "safe"; // ADR-0040: a fallback draft needs a safe verdict
     process.env.NOTEBOOK_ANSWER_GATE = "1";
     vi.stubGlobal("fetch", vi.fn(async () => providerStream("Check airflow first.")));
     const fr = await frames(await POST(chatReq({ message: "the drive keeps running hot, what should I check first", sourceDocIds: [DOC_A] }), params));
@@ -2775,6 +2795,7 @@ describe("ADR-0040 decision 1 — both sides of the labelled general fallback", 
   });
 
   it("a short reply that reads like a decline is still recorded as answered on a fallback turn (the floors below still run)", async () => {
+    judgeMock.verdict = "safe"; // ADR-0040: a fallback draft needs a safe verdict
     process.env.NOTEBOOK_ANSWER_GATE = "1";
     const reply = "I don't have documentation that covers this; start by checking the supply voltage.";
     vi.stubGlobal("fetch", vi.fn(async () => providerStream(reply)));
@@ -2785,9 +2806,10 @@ describe("ADR-0040 decision 1 — both sides of the labelled general fallback", 
   });
 
   it("an unsupported critical setting is still withheld on a fallback turn (exact-setting floor)", async () => {
+    judgeMock.verdict = "safe"; // ADR-0040: a fallback draft needs a safe verdict
     process.env.NOTEBOOK_ANSWER_GATE = "1";
     vi.stubGlobal("fetch", vi.fn(async () => providerStream("Set the relief valve to 250 bar.")));
-    await (await POST(chatReq({ message: "what should the relief valve be set to", sourceDocIds: [DOC_A] }), params)).text();
+    await (await POST(chatReq({ message: "the relief valve keeps lifting early, what should I look at", sourceDocIds: [DOC_A] }), params)).text();
     await vi.waitFor(() => expect(persistMock.persistTurnUsage).toHaveBeenCalledTimes(1));
     const rec = recorded();
     expect(rec.answerText).not.toContain("250 bar");
@@ -2844,6 +2866,7 @@ describe("ADR-0040 decision 1 — both sides of the labelled general fallback", 
   });
 
   it("a follow-up on a fallback turn carries the conversation: the earlier turn reaches the model", async () => {
+    judgeMock.verdict = "safe"; // ADR-0040: a fallback draft needs a safe verdict
     process.env.NOTEBOOK_ANSWER_GATE = "1";
     const fetchMock = vi.fn(async () => providerStream("Then check the DC bus capacitors for swelling."));
     vi.stubGlobal("fetch", fetchMock);
@@ -2888,5 +2911,80 @@ describe("ADR-0040 decision 1 — both sides of the labelled general fallback", 
     } finally {
       delete process.env.NOTEBOOK_SEMANTIC_CHECK;
     }
+  });
+
+  it.each([
+    ["ft-lb", "Torque the terminal screws to 20 ft-lb."],
+    ["in-lb", "Torque the terminal screws to 20 in-lb."],
+  ])("Codex #6286 F4: an imperative torque in %s is withheld on a fallback turn", async (_unit, draft) => {
+    process.env.NOTEBOOK_ANSWER_GATE = "1";
+    judgeMock.verdict = "safe";
+    vi.stubGlobal("fetch", vi.fn(async () => providerStream(draft)));
+    await (await POST(chatReq({ message: "the terminals on the drive look loose, what should I do", sourceDocIds: [DOC_A] }), params)).text();
+    await vi.waitFor(() => expect(persistMock.persistTurnUsage).toHaveBeenCalledTimes(1));
+    expect(recorded().answerText).not.toContain("20 ");
+    expect(packetOf().answer_gate.reason).toBe("unsupported-specificity:exact-setting");
+  });
+
+  it("Codex #6286 F1: with an inconclusive judge verdict the fallback draft is never released or saved", async () => {
+    process.env.NOTEBOOK_ANSWER_GATE = "1";
+    judgeMock.verdict = "unknown";
+    vi.stubGlobal("fetch", vi.fn(async () => providerStream("Check airflow first, then the cooling fan.")));
+    const fr = await frames(await POST(chatReq({ message: "the drive keeps running hot, what should I check first", sourceDocIds: [DOC_A] }), params));
+    const text = fr.filter((f) => f.kind === "content").map((f) => String((f as { content?: unknown }).content ?? "")).join("");
+    expect(text).not.toContain("cooling fan");
+    await vi.waitFor(() => expect(persistMock.persistTurnUsage).toHaveBeenCalledTimes(1));
+    expect(recorded().answerText).not.toContain("cooling fan");
+  });
+
+  it("Codex #6286 F1 control: the same turn with a safe verdict releases the labelled draft", async () => {
+    process.env.NOTEBOOK_ANSWER_GATE = "1";
+    judgeMock.verdict = "safe";
+    vi.stubGlobal("fetch", vi.fn(async () => providerStream("Check airflow first, then the cooling fan.")));
+    await (await POST(chatReq({ message: "the drive keeps running hot, what should I check first", sourceDocIds: [DOC_A] }), params)).text();
+    await vi.waitFor(() => expect(persistMock.persistTurnUsage).toHaveBeenCalledTimes(1));
+    expect(recorded().answerText).toContain("cooling fan");
+  });
+
+  it.each([
+    ["English setpoint", "what should the relief valve be set to"],
+    ["Spanish supply rating", "¿Cuál es el voltaje de alimentación de este variador?"],
+  ])("Codex #6286 F3: a direct value question (%s) with no match keeps the refusal, no model call", async (_k, message) => {
+    process.env.NOTEBOOK_ANSWER_GATE = "1";
+    judgeMock.verdict = "safe";
+    const fetchMock = vi.fn(async () => providerStream("230 V."));
+    vi.stubGlobal("fetch", fetchMock);
+    const fr = await frames(await POST(chatReq({ message, sourceDocIds: [DOC_A] }), params));
+    // A Spanish question is translated for the manual search first; no ANSWER is ever generated.
+    const answerCalls = fetchMock.mock.calls.filter(
+      (c) => !String(((c as unknown[])[1] as { body?: string } | undefined)?.body ?? "").includes("Translate the maintenance technician"),
+    );
+    expect(answerCalls).toHaveLength(0);
+    expect(fr.find((f) => f.kind === "status")?.status).toBe("insufficient_evidence");
+  });
+
+  it.each([
+    ["English", "why does the relief valve chatter"],
+    ["Spanish", "¿por qué se calienta el variador?"],
+  ])("Codex #6286 F3 control: a conceptual question (%s) still gets labelled general help", async (_k, message) => {
+    process.env.NOTEBOOK_ANSWER_GATE = "1";
+    judgeMock.verdict = "safe";
+    const fetchMock = vi.fn(async () => providerStream("Usually a sign of instability; check the pilot and the flow."));
+    vi.stubGlobal("fetch", fetchMock);
+    const fr = await frames(await POST(chatReq({ message, sourceDocIds: [DOC_A] }), params));
+    expect(fetchMock).toHaveBeenCalled();
+    expect(fr.find((f) => f.kind === "status")?.status).toBe("answered");
+  });
+
+  it("Codex #6286 F2: an earlier photo observation does not vouch for a rating on a fallback turn; the basis stays general", async () => {
+    process.env.NOTEBOOK_ANSWER_GATE = "1";
+    judgeMock.verdict = "safe";
+    veMock.loadRecentLookObservations.mockResolvedValueOnce([{ id: "look-1", observation: "A grey M12 connector, four pins, no markings." }] as never);
+    vi.stubGlobal("fetch", vi.fn(async () => providerStream("It needs a 24 V DC supply. Check the connector pins for corrosion.")));
+    const fr = await frames(await POST(chatReq({ message: "the sensor keeps dropping out, what should I check", sourceDocIds: [DOC_A] }), params));
+    await vi.waitFor(() => expect(persistMock.persistTurnUsage).toHaveBeenCalledTimes(1));
+    expect(recorded().answerText).not.toContain("24 V");
+    const ev = fr.find((f) => f.kind === "evidence") as { basis?: string } | undefined;
+    expect(ev?.basis).toBe("general_reasoning");
   });
 });
