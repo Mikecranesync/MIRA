@@ -118,7 +118,12 @@ beforeEach(() => {
   process.env.GROQ_API_KEY = "k";
   nbMock.validateChatSources.mockResolvedValue({ ok: true, docIds: [DOC_A], nodeId: "node-1" });
   nbMock.getNotebook.mockResolvedValue({ id: NB, displayName: "CV-101", manufacturer: null, model: null });
-  ragMock.retrieveNodeChunks.mockResolvedValue([]); // nothing retrieved — the Gate G case
+  // Nothing retrieved — the Gate G case — from a search that completed with the vector lane off.
+  ragMock.retrieveNodeChunks.mockImplementation((async (...a: unknown[]) => {
+    const opts = a[3] as { diagnostics?: { vectorLane?: string } } | undefined;
+    if (opts?.diagnostics) opts.diagnostics.vectorLane = "off";
+    return [];
+  }) as never);
   filesMock.photoLinkedToTarget.mockResolvedValue(null);
   vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: 500 })));
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
@@ -294,15 +299,12 @@ describe("ADR-0040 — the same photo miss with the answer gate on (production d
     );
   };
 
-  it("a verified photo with nothing matched: answered, the photo miss line first, no citations", async () => {
+  it("Codex #6286 r2 F5: a verified photo with nothing matched keeps its refusal in this PR (no model call)", async () => {
     filesMock.photoLinkedToTarget.mockResolvedValue({ fileId: PHOTO, capturedAt: CAPTURED_AT });
-    reply("That looks like a terminal block on a DIN rail. Compare its labels with the wiring diagram.");
+    reply("That looks like a terminal block on a DIN rail.");
     const out = await ask();
-    expect(vi.mocked(fetch)).toHaveBeenCalled();
-    expect((out.find((f) => f.kind === "status") as { status: string }).status).toBe("answered");
-    expect(contentOf(out).startsWith("ⓘ I saw your photo, but I couldn't find anything about it in the selected sources.")).toBe(true);
-    const sources = out.find((f) => f.kind === "sources") as { citations?: unknown[] } | undefined;
-    expect(sources?.citations ?? []).toEqual([]);
+    expect(contentOf(out)).not.toContain("terminal block");
+    expect((out.find((f) => f.kind === "status") as { status: string }).status).not.toBe("answered");
   });
 
   it("an unverifiable photo claim is dropped: the notebook miss line, never 'I saw your photo'", async () => {

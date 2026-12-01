@@ -142,7 +142,7 @@ import {
 } from "@/lib/safety-classifier";
 import { RESTART_BANNER, RESTART_DIRECTIVE, isFaultResetAsk } from "@/capabilities/restart-advisory";
 import { BYPASS_BANNER, BYPASS_STOP_TRIGGER, bypassStopText, safetyBypassAsk, safetyBypassWarning } from "@/capabilities/safety-bypass-advisory";
-import { MANUAL_NOT_FOUND_DIRECTIVE, asksForCriticalValue, manualNotFoundArm, manualNotFoundPreface } from "@/capabilities/manual-not-found-fallback";
+import { MANUAL_NOT_FOUND_DIRECTIVE, manualNotFoundArm, manualNotFoundPreface, unsuppliedQuantity } from "@/capabilities/manual-not-found-fallback";
 import { pageFromRetrievedChunks, withPageCitation } from "@/lib/citation-page";
 import {
   ENERGIZED_WORK_TRIGGER,
@@ -326,7 +326,7 @@ import {
   isWeakEvidenceEntry,
 } from "@/lib/notebook-chat-types";
 import { buildFollowupSuggestions } from "@/lib/notebook-followups";
-import { chunkForRelease, validateAnswer } from "@/capabilities/answer-validation";
+import { chunkForRelease, specificityFallback, validateAnswer } from "@/capabilities/answer-validation";
 import { detectPromptLeak, PROMPT_LEAK_REFUSAL } from "@/capabilities/prompt-leak-guard";
 import { declineKind, declineText, unidentifiedServiceDecline } from "@/capabilities/decline-next-step";
 import { asksAboutThisEquipment, asksForDocumentedValue } from "@/capabilities/documented-value-question";
@@ -4323,11 +4323,12 @@ async function handleChatTurn(
               ((retrievalDiagnostics.excludedTables?.length ?? 0) > 0 && manualIdentity.catalogNumber?.trim())),
         ),
         notebookRetrieval,
-        documentedValueAsk: asksForDocumentedValue(message, oemModel?.value ?? null) || asksForCriticalValue(message),
-        searchRan: retrievalExecuted,
+        documentedValueAsk: asksForDocumentedValue(message, oemModel?.value ?? null),
+        // Proceed only on a search known to have completed: the notebook search must report its
+        // vector lane as ran or off (Codex #6286 cheap lane: an unreported lane is not a completed miss).
         searchIncomplete:
           oemRetrievalFailed ||
-          (retrievalDiagnostics.vectorLane !== undefined && retrievalDiagnostics.vectorLane !== "ran" && retrievalDiagnostics.vectorLane !== "off"),
+          (notebookRetrieval && retrievalDiagnostics.vectorLane !== "ran" && retrievalDiagnostics.vectorLane !== "off"),
       })
     : null;
   const manualNotFoundPrefaceText = manualNotFound
@@ -5923,6 +5924,17 @@ async function handleChatTurn(
             outputRejected = { kind: validation.kind, violation: validation.violation };
             answerText = validation.replacement;
           }
+        }
+      }
+
+      // ADR-0040 (Codex #6286 r2): the structural floor for manual-miss fallback turns. A quantity
+      // the technician did not write is withheld whatever its phrasing, unit spelling or language.
+      if (gate && manualNotFound && !outputRejected) {
+        const quantity = unsuppliedQuantity(answerText, message);
+        if (quantity) {
+          console.error(`[notebook-chat] pre-display REJECTED unsupported-specificity:fallback-quantity`);
+          outputRejected = { kind: "unsupported_specificity", violation: "unsupported-specificity:fallback-quantity" };
+          answerText = specificityFallback(null, { manualSearchRunning: fallbackSearchRunning });
         }
       }
 

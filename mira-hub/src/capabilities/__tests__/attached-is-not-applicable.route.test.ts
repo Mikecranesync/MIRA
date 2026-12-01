@@ -1092,6 +1092,7 @@ data: [DONE]
       expect(r.citations, "nothing from the project's library is cited").toEqual([]);
       expect(r.text).toMatch(/not the GS20/);
       expect(r.text).toContain("general guidance, not from your manual");
+      expect(r.text, "the help itself was delivered").toContain("Check the fault display first");
       expect(r.text, "the wrong-manual value is not served").not.toMatch(/24 V/);
       expect(db.sql.filter(claimsManualSearch)).toEqual([]);
     });

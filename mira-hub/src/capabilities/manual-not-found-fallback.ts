@@ -53,9 +53,6 @@ export interface GateGArmInputs {
   /** The search did not complete: the shared-library query failed, or the notebook's vector
    *  lane failed or was skipped. A miss we cannot vouch for is never presented as not found. */
   searchIncomplete: boolean;
-  /** A document search actually ran this turn (notebook or shared library). The photo arm's
-   *  line says the sources were searched; with no search it keeps the refusal. */
-  searchRan: boolean;
 }
 
 /**
@@ -85,31 +82,48 @@ export function manualNotFoundArm(g: GateGArmInputs): ManualNotFoundArm | null {
   if (g.candidateAcquisitionText) return null;
   if (g.missingModelManual) return null;
   if (g.noEvidenceForMachine) return "machine_no_evidence";
-  if (g.visualEntry) return g.searchRan ? "photo_no_match" : null;
+  // Codex #6286 r2 F5: the photo arm is not converted in this PR (a separate Stage 1 photo slice).
+  // The model may not have an observation of the image, so a photo miss keeps its refusal.
+  if (g.visualEntry) return null;
   if (g.notebookRetrieval) return "notebook_no_support";
   return null;
 }
 
-// Codex #6286 r1 F3: `asksForDocumentedValue` misses direct setting and limit questions ("what
-// should the relief valve be set to") and Spanish ones. On the fallback a missed value ask is
-// answered from general knowledge, so this narrower check adds them. It only ever keeps a refusal.
-const VALUE_NOUN_EN =
-  "(?:voltage|volts|current|amperage|amps|torque|pressure|frequency|setting|setpoint|set\\s*point|rating|limit|capacity|clearance|tolerance|gap|fuse|breaker|wire\\s+(?:size|gauge)|hz|psi|bar|rpm)";
-const VALUE_NOUN_ES =
-  "(?:voltaje|tensi[oó]n|corriente|amperaje|par(?:\\s+de\\s+apriete)?|torque|presi[oó]n|frecuencia|ajuste|consigna|valor|l[ií]mite|capacidad|holgura|tolerancia|fusible|interruptor|calibre)";
-const CRITICAL_VALUE_ASK: RegExp[] = [
-  new RegExp(`\\b(?:what|which)\\b[^?.!]{0,50}?\\b${VALUE_NOUN_EN}\\b`, "i"),
-  /\bhow\s+(?:much|many|tight|high|low)\b[^?.!]{0,30}?\b(?:torque|pressure|voltage|current|amps|volts|psi|bar|in[-\s]?lbs?|ft[-\s]?lbs?|n[·.]?m)\b/i,
-  /\b(?:be\s+)?(?:set|adjusted|torqued|tightened|calibrated)\s+to\s*\??\s*$/i,
-  /\b(?:what|which)\b[^?.!]{0,40}?\b(?:set|adjust|torque|tighten|calibrate)\b[^?.!]{0,30}?\bto\b/i,
-  // Spanish: `\\b` treats accented letters as non-word characters, so letter lookarounds are used.
-  new RegExp(`(?<!\\p{L})(?:cu[aá]l(?:es)?|qu[eé]|cu[aá]nt[oa]s?)(?!\\p{L})[^?.!]{0,50}?(?<!\\p{L})${VALUE_NOUN_ES}(?!\\p{L})`, "iu"),
-];
+// Codex #6286 r2: lists of value phrasings, units and languages kept leaking (each review found a
+// member the list missed). The fallback floor is instead structural: on a manual-miss turn a
+// QUANTITY (a number with a unit) may appear in the answer only if the technician wrote that
+// number. Zero is exempt (a dead check reads 0 V), and so are compounds such as "3-wire" or
+// "480 V-class". Spelled-out numbers ("twenty-four volts") are not caught; see the PR hazard ledger.
+const QUANTITY_UNIT =
+  "(?:k?v(?:dc|ac|olts?)?|m?a(?:mps?|mperes?)?|amperios?|voltios?|k?hz|rpm|r/min|bar|psi|k?pa|mpa|" +
+  "n[\\s·.\\-]?m|lbf?[\\s·.\\-]?(?:in|ft)|(?:in|ft)[\\s·.\\-]?lbf?s?|°\\s?[cf]?|celsius|fahrenheit|grados|" +
+  "mm|cm|m|in(?:ch(?:es)?)?|pulgadas?|kw|hp|kva|ohms?|ω|µf|uf|%|" +
+  "s|sec(?:onds?)?|segundos?|min(?:utes?|utos?)?|h|hrs?|hours?|horas?|ms)";
+const QUANTITY_RE = new RegExp(
+  `(?<![\\p{L}\\p{N}_.,])(\\d+(?:[.,]\\d+)?)(?:\\s*(?:-|–|to|a|y|and|or|o)\\s*\\d+(?:[.,]\\d+)?)?\\s*${QUANTITY_UNIT}(?![\\p{L}\\p{N}_])`,
+  "giu",
+);
 
-/** True when the question asks for an exact setting, rating or limit (English or Spanish). */
-export function asksForCriticalValue(question: string): boolean {
-  const q = question.trim();
-  return q.length > 0 && CRITICAL_VALUE_ASK.some((re) => re.test(q));
+function quantityNumbers(text: string): { num: string; excerpt: string }[] {
+  const out: { num: string; excerpt: string }[] = [];
+  for (const m of text.matchAll(QUANTITY_RE)) {
+    const num = m[1].replace(",", ".");
+    if (Number(num) === 0) continue;
+    const after = text.slice((m.index ?? 0) + m[0].length, (m.index ?? 0) + m[0].length + 2);
+    if (/^-\p{L}/u.test(after)) continue;
+    out.push({ num, excerpt: m[0] });
+  }
+  return out;
+}
+
+/** The first quantity in `draft` whose number the technician did not write, or null. */
+export function unsuppliedQuantity(draft: string, question: string): string | null {
+  const supplied = new Set([
+    ...quantityNumbers(question).map((q) => q.num),
+    ...[...question.matchAll(/\d+(?:[.,]\d+)?/g)].map((m) => m[0].replace(",", ".")),
+  ]);
+  const hit = quantityNumbers(draft).find((q) => !supplied.has(q.num));
+  return hit ? hit.excerpt : null;
 }
 
 /**

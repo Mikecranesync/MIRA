@@ -273,6 +273,7 @@ const expectOrdinaryFallback = (fr: Awaited<ReturnType<typeof frames>>) => {
   expect(fr.find((f) => f.kind === "status")?.status).toBe("answered");
   const text = fr.filter((f) => f.kind === "content").map((f) => String(f.content ?? "")).join("");
   expect(text).toContain("general guidance, not from your manual");
+  expect(text).toContain("bypass contactor coil"); // the help itself was delivered, not only the miss line
 };
 
 describe("guided dead end — the narrow exception to #4068 (now: dead end vs ordinary ADR-0040 fallback)", () => {
