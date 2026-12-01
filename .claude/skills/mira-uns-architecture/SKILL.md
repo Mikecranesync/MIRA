@@ -108,13 +108,14 @@ A code path that emits an **asset-specific** claim (value, fault meaning, wiring
 When implementing or reviewing the gate, walk these steps in order:
 
 1. **Receive technician message** at the front-door adapter (Slack: `mira-bots/slack/bot.py`).
-2. **Extract candidates** — asset, line, area, machine, component, symptom, fault_code — from message text + thread context + user profile. All extraction lives in `uns_resolver.py`; do not duplicate.
-3. **Search the UNS** via `uns_resolver.resolve_uns_path()`. For multi-candidate use `resolve_uns_path_multi()`.
-4. **Identify candidates** — top K (default 3) `(site, area, line, asset, component, fault, evidence)` tuples.
-5. **Gather evidence** for the top candidate: message hint, work-order history hit, PLC tag match, manual reference, prior session context, technician profile hint.
-6. **Send safe, labelled general guidance with the confirmation message** to Slack (ADR-0040 I2): what the symptom usually means and safe first checks, nothing specific to the installed machine. The structured payload contains site / area / line / machine / asset / component / fault / evidence list / confidence band / confirm-buttons.
-7. **Wait** for confirmation, correction, or "different asset" before any asset-specific claim or identity-dependent action. Implement timeout + re-prompt cycle. General help keeps flowing meanwhile.
-8. **Only after confirmation** clear `pending_uns_confirm` and give asset-specific claims and steps.
+2. **Reply at once with safe, labelled general guidance** (ADR-0040 I2): what the symptom usually means and safe, non-intrusive first checks, nothing specific to the installed machine. This reply never waits for the steps below: it goes out the same way when the lookup is slow, fails, or finds nothing.
+3. **Extract candidates** — asset, line, area, machine, component, symptom, fault_code — from message text + thread context + user profile. All extraction lives in `uns_resolver.py`; do not duplicate.
+4. **Search the UNS** via `uns_resolver.resolve_uns_path()`. For multi-candidate use `resolve_uns_path_multi()`.
+5. **Identify candidates** — top K (default 3) `(site, area, line, asset, component, fault, evidence)` tuples.
+6. **Gather evidence** for the top candidate: message hint, work-order history hit, PLC tag match, manual reference, prior session context, technician profile hint.
+7. **Add the confirmation** — in the first reply when it is ready, otherwise as a follow-up: with a candidate, the structured payload (site / area / line / machine / asset / component / fault / evidence list / confidence band / confirm-buttons); with zero candidates, a targeted question for asset, line or component.
+8. **Wait** for confirmation, correction, or "different asset" before any asset-specific claim or identity-dependent action. Implement timeout + re-prompt cycle. General help keeps flowing meanwhile.
+9. **Only after confirmation** clear `pending_uns_confirm` and give asset-specific claims and steps.
 
 ### Confirmation message shape
 
@@ -145,7 +146,7 @@ Slack rendering uses block-kit; the engine returns a structured payload that the
 
 ## 6. Edge cases
 
-- **No UNS match at all** → don't fabricate. Ask for asset/line/component (UNS-022, UNS-023).
+- **No UNS match at all** → don't fabricate. Give the labelled general guidance (step 2) and ask for asset/line/component (UNS-022, UNS-023).
 - **Multiple equally-likely candidates** → present top 2 side-by-side and ask the technician to pick.
 - **Technician corrects the candidate** → record the correction as evidence for future inference; begin troubleshooting with the corrected context.
 - **Technician changes asset mid-thread** → reset the gate (UNS-025).

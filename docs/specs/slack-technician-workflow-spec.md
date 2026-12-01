@@ -68,19 +68,22 @@ General/educational questions answer immediately without the gate.
 ```
 1. Detect intent (asset-specific vs general)
 2. If asset-specific:
-   a. Resolve candidate context from signals:
+   a. Reply at once with safe, labelled general guidance for the symptom (ADR-0040 I2). This
+      reply never waits for resolution: it goes out the same way when the lookup below is slow,
+      fails, or finds nothing.
+   b. Resolve candidate context from signals:
       - QR scan (highest)
       - Slack channel topic / pinned asset
       - Thread parent's confirmed context
       - Message text ("PE-001", "the inverter", "line 3")
       - Attached photo (CV asset detection)
       - Fault code in conversation history
-   b. Compute confidence (high / medium / low / none)
-   c. Send confirmation card with proposed Site/Area/Line/Asset/Component, together with safe,
-      labelled general guidance for the symptom (ADR-0040 I2)
-   d. Wait for technician confirmation (Approve / Edit / Different asset) before asset-specific
+   c. Compute confidence (high / medium / low / none)
+   d. Add the confirmation card with proposed Site/Area/Line/Asset/Component (with the first
+      reply when ready, otherwise as a follow-up); at confidence `none`, a targeted question
+   e. Wait for technician confirmation (Approve / Edit / Different asset) before asset-specific
       claims or identity-dependent actions
-   e. On confirm: create Troubleshooting Session, then answer asset-specifically
+   f. On confirm: create Troubleshooting Session, then answer asset-specifically
 3. Give labelled general help immediately; even at HIGH confidence, confirm before asset-specific claims (ADR-0040).
 ```
 
@@ -90,8 +93,8 @@ General/educational questions answer immediately without the gate.
 |-------|---------|----------|
 | `high` | QR scan, exact tag match, pinned channel asset, confirmed thread ancestor | Pre-fill confirmation card, single click to confirm |
 | `medium` | Strong text match + plausible channel context | Confirmation card with top 1-3 candidates |
-| `low` | Vague reference, photo-only, fault code without site | "Which asset are you on?" picker with browse |
-| `none` | Pure pronoun / no signal | Ask user to scan QR or pick from list |
+| `low` | Vague reference, photo-only, fault code without site | General help, plus "Which asset are you on?" picker with browse |
+| `none` | Pure pronoun / no signal | General help, plus a request to scan QR or pick from list |
 
 ---
 

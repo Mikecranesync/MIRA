@@ -1846,9 +1846,10 @@ _VISION_REQUIRED = [
             "**I4 Safety is not negotiable.**",
             "a safety device, refusal to give energized-work procedures on high-energy equipment, and read-only",
             "**I5 Context upgrades, never gates.**",
-            "Confirmation is asked for only when an",
+            # Codex #6283 r6 F4: the complete operative clauses of I5 and I6, not their openings.
+            "Confirmation is asked for only when an equipment-specific or safety-critical action depends on identity.",
             "**I6 Model output is not plant truth.**",
-            "learns from use becomes a proposal; only human",
+            "What MIRA learns from use becomes a proposal; only human approval makes it trusted knowledge",
             "**I7 Use the intelligence; don't re-implement it.**",
             "it does not subtract capability.",
         )
@@ -1942,7 +1943,8 @@ def vision_violations(read) -> list[str]:
             # The needle must sit inside its own top-level invariant item, not in a blockquote,
             # an example, or another invariant (Codex #6283 r4 F4).
             visible = _invariant_items(visible).get(_invariant_of(needle), "")
-        if needle not in visible:
+        # Whitespace-normalised, so an ordinary line wrap inside a clause is not a removal.
+        if " ".join(needle.split()) not in " ".join(visible.split()):
             out.append(f"{path}: canonical vision statement removed: {needle!r}")
     for path, needle in _VISION_FORBIDDEN:
         text = read(path)
@@ -2023,6 +2025,21 @@ def _section(text: str, heading: str):
 def _read_repo(path: str):
     p = _ROOT / path
     return p.read_text(encoding="utf-8") if p.exists() else None
+
+
+def test_vision_checker_catches_a_removed_operative_clause_of_i5_and_i6():
+    """Codex #6283 r6 F4: deleting the concluding line of I5 or I6 (heading and opening kept) fails."""
+    adr = _read_repo(_VISION_ADR)
+    for line in (
+        "  equipment-specific or safety-critical action depends on identity.",
+        "  approval makes it trusted knowledge (ADR-0017, ADR-0029).",
+    ):
+        assert line + "\n" in adr, line
+        mutated = adr.replace(line + "\n", "", 1)
+        violations = vision_violations(
+            lambda path, m=mutated: m if path == _VISION_ADR else _read_repo(path)
+        )
+        assert violations, line
 
 
 def test_product_vision_is_not_narrowed():
