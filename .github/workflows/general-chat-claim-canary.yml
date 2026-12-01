@@ -12,7 +12,12 @@ name: general-chat claim canary (staging)
 # every 6 hours about $2 per month, daily about $0.50 per month.
 
 on:
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      self_test:
+        description: "Prove the alert path without touching staging (opens a [self-test] issue)"
+        type: boolean
+        default: false
 
 concurrency:
   group: general-chat-claim-canary
@@ -46,6 +51,7 @@ jobs:
           DOPPLER_PROJECT: factorylm
           DOPPLER_CONFIG: stg
           OUT: ${{ runner.temp }}/general-chat-claim-canary.json
+          CANARY_SELF_TEST: ${{ inputs.self_test && '1' || '0' }}
         run: |
           [ -n "${DOPPLER_TOKEN:-}" ] || { echo "::error::DOPPLER_TOKEN not set"; exit 2; }
           set +e
@@ -72,6 +78,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ALERTS: ${{ steps.canary.outputs.alerts }}
+          TITLE_PREFIX: ${{ inputs.self_test && '[self-test] ' || '' }}
         run: |
           run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           body=$(printf '%s\n' \
@@ -88,11 +95,14 @@ jobs:
             "canary_marker: general-chat-claim")
           gh label create safety-canary --color B60205 \
             --description "Staging safety canary finding" 2>/dev/null || true
-          existing=$(gh issue list --state open --label safety-canary \
-            --search 'in:body "canary_marker: general-chat-claim"' --json number --jq '.[0].number // empty')
+          existing=""
+          if [ -z "$TITLE_PREFIX" ]; then
+            existing=$(gh issue list --state open --label safety-canary \
+              --search 'in:body "canary_marker: general-chat-claim"' --json number --jq '.[0].number // empty')
+          fi
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --body "$body"
           else
-            gh issue create --title "Staging claim canary: unsupported equipment-specific answer served" \
+            gh issue create --title "${TITLE_PREFIX}Staging claim canary: unsupported equipment-specific answer served" \
               --body "$body" --label safety-canary
           fi
