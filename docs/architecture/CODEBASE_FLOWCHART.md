@@ -89,7 +89,7 @@ flowchart LR
 
 ## 2 · Engine chat turn (Slack, Telegram, web, Ignition)
 
-The path through `Supervisor.process()` in `mira-bots/shared/engine.py`. Chat surfaces must pass the UNS location-confirmation gate before troubleshooting. Direct machine connections are certified by the connection itself.
+The path through `Supervisor.process()` in `mira-bots/shared/engine.py`. Today the Python engine holds chat surfaces at the UNS location-confirmation gate before troubleshooting; ADR-0040 narrows that gate to asset-specific claims, with labelled general help first, and aligning the engine is tracked in #6284. Direct machine connections are certified by the connection itself.
 
 ```mermaid
 flowchart TD

@@ -518,7 +518,7 @@ Track:
 
 - percentage of turns with exact confirmed asset context;
 - citation-open success and claim-to-evidence agreement;
-- correct refusal rate on missing evidence and unsafe requests;
+- correct refusal rate on unsafe requests and unsupported critical values, and useful-labelled-help rate on ordinary retrieval misses;
 - time from opening the app to a useful supported next check;
 - follow-up continuity across phone and web;
 - document upload/index success and time;
@@ -537,9 +537,9 @@ This design is implemented only when all of the following are true:
 
 - There is one FactoryLM mobile app, one visible Notebook conversation surface, and one canonical Notebook server seam.
 - Phone and web show the same persisted notebook turns and evidence.
-- Every troubleshooting turn is bound to a tenant-scoped, confirmed canonical asset or asks for clarification.
+- Every asset-specific claim is bound to a tenant-scoped, confirmed canonical asset or asks for clarification; general help is given regardless, labelled.
 - The phone contains no provider, plant, database, or signing secrets and no direct plant protocol client.
-- Manual/source ownership is checked before retrieval; missing evidence fails closed.
+- Manual/source ownership is checked before retrieval; unauthorized evidence fails closed; missing evidence yields labelled general help and withholds unsupported critical values.
 - Citations open and support the claims they are attached to.
 - Live signals enter only through the signed read-only ingest route and a passing freshness/quality/identity gate.
 - A frozen or bad-quality conveyor feed is visibly unavailable and cannot support a current-state claim.

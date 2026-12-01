@@ -25,7 +25,7 @@ Run across:
 
 ### 2. Verify evidence citation in response paths
 
-For every code path that emits a final answer to a user, confirm it:
+For every code path that emits an equipment-specific claim to a user, confirm it:
 - Cites at least one source: UNS path, doc reference, work-order ID, PLC tag, KG relationship, or technician confirmation
 - Goes through `mira-bots/shared/citation_compliance.py`
 - Increments `evidence_utilization` in `mira-bots/shared/benchmark_db.py`
@@ -58,7 +58,7 @@ Write or update `docs/hallucination-audit.md` with:
 2. **Summary** — count by P0/P1/P2/P3.
 3. **Findings table** — file:line, category, risk, suggested fix (1 line).
 4. **UNS gate verification** — pass/fail + the file:line that enforces it (or doesn't).
-5. **Evidence citation coverage** — % of response paths that cite. Aim for 100% in production paths.
+5. **Evidence citation coverage** — % of equipment-specific claims that cite. Aim for 100%. Labelled general answers are counted separately (they must carry the general label and no citations), not as uncited claims.
 6. **Suggested code changes** — concrete diffs as fenced blocks. Do NOT apply automatically. Surface to the user / PR reviewer for approval.
 
 ## Constraints

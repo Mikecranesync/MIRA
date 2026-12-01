@@ -167,7 +167,7 @@ Tag every source with a type so the UI can icon/color it and so retrieval can fi
 
 ### 6.1 The defining feature: grounded, cited answers
 This is the product's core and must be built faithfully:
-- Answers are generated **only** from retrieved passages of the **included** sources. If the sources don't contain the answer, the assistant says so rather than hallucinating.
+- Answers drawn from the **included** sources cite them. If the sources don't contain the answer, the assistant says so plainly **and** gives clearly labelled general guidance (no citations, no unsupported critical values) rather than refusing or hallucinating (amended 2026-12-01, ADR-0040 decision 1).
 - Answers render **Markdown** (headings, **bold lead-ins**, bulleted steps, tables, code/mono for error codes & specs).
 - **Inline citation chips**: small numbered pills (e.g. `1`, `2`) placed immediately after the sentence/claim they support. **Clicking a chip opens the Source Viewer at the exact cited passage** (highlighted).
 - Multi-step "thinking" status while generating (observed states: *"Searching your docs…" → "Refining response approach…"*). Show a lightweight animated status line.
@@ -184,7 +184,7 @@ This is the product's core and must be built faithfully:
 
 ### 6.3 System-prompt requirements (maintenance tuning)
 The RAG generation prompt must:
-1. Answer strictly from retrieved context; cite each claim; if unknown, say so.
+1. Cite each claim drawn from retrieved context; when the context has no answer, say so and give labelled general guidance that never states an unsupported critical value (ADR-0040).
 2. Prefer **numbered, step-by-step** procedures for repair/PM questions.
 3. **Surface safety first**: if a procedure involves hazardous energy, lead with a LOTO/PPE safety note and a visible **safety banner** in the UI.
 4. Preserve exact values verbatim (torque specs, part numbers, error codes, voltages) — never paraphrase a number.

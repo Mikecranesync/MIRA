@@ -1904,6 +1904,20 @@ _VISION_FORBIDDEN = [
     (".claude/CLAUDE.md", "renders the *same approved-context answer*"),
     (".claude/CLAUDE.md", "each renders the same approved-context answer"),
     (".claude/skills/mira-architecture-guardian/SKILL.md", "**MIRA is not a generic AI chatbot.**"),
+    ("docs/THEORY_OF_OPERATIONS.md", "No answer without at least one cited source."),
+    (
+        ".claude/skills/uns-location-gate-designer/SKILL.md",
+        "- Returning troubleshooting advice on the first message without confirmation.",
+    ),
+    (
+        ".claude/commands/mira-run-hallucination-audit.md",
+        "% of response paths that cite. Aim for 100% in production paths.",
+    ),
+    (
+        "docs/prd/2026-08-13-factorylm-notebook-build-spec.md",
+        "1. Answer strictly from retrieved context;",
+    ),
+    ("docs/specs/mira-technician-app-dogfood-system.md", "missing evidence fails closed."),
 ]
 
 

@@ -65,7 +65,8 @@ Slack rendering uses block-kit; the engine returns a structured payload that the
 
 ## Anti-patterns (these are bugs)
 
-- Returning troubleshooting advice on the first message without confirmation.
+- Making an asset-specific claim (value, fault meaning, reset step, wiring for a named machine) on the first message without confirmation. (Labelled general help on the first message is required behaviour — ADR-0040.)
+- Replying with only a confirmation question when the maintenance question could have been answered generally.
 - Defaulting to "common asset" or "Line 1" or any other guess.
 - Marking confidence high without a UNS match.
 - Skipping the gate when the technician uses imperative language ("just tell me how to fix the conveyor").

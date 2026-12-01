@@ -91,7 +91,7 @@ Can you confirm the manufacturer + model? I'll ingest the manual and remember it
 2. Identify the message type — confirmation, troubleshooting, low-confidence, out-of-scope, KB-gap
 3. Apply the structure rules + match a sample style above
 4. Render via Slack block-kit where useful (buttons for confirm, emoji reactions for thumbs-up flow)
-5. Verify the response cites at least one evidence source (UNS path / doc / WO / KG / technician)
+5. Verify every equipment-specific claim cites at least one evidence source (UNS path / doc / WO / KG / technician), and that general help carries the general label and no citations (ADR-0040 I3)
 6. Add a golden case in `tests/golden_factorylm.csv` for the new message shape
 
 ## Anti-patterns (these annoy technicians)
