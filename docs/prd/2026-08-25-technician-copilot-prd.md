@@ -87,8 +87,9 @@ means physical-Pixel proof — **Mike-only**, never claimed by an agent.
 
 ### CONV — the conversation (ChatGPT half)
 
-- **CONV-1 (done)** Assetless, sourceless, authenticated general answer, opt-in per turn,
-  amber-labelled, citations force-empty. *Gate: general-mode tests green; grounded path
+- **CONV-1 (done; superseded in part by ADR-0040)** Assetless, sourceless, authenticated general answer,
+  amber-labelled, citations force-empty. Shipped as opt-in per turn; the ADR-0040 target is the
+  automatic fallback in §1.4 / GRND-1, with no per-turn opt-in required. *Gate: general-mode tests green; grounded path
   byte-identical.*
 - **CONV-2 [P2]** Evidence basis persists. Migration adds `basis TEXT NULL` (+ CHECK on
   ladder values) to `equipment_notebook_turns`; chat route writes it; turns list returns

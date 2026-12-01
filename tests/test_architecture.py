@@ -1937,6 +1937,9 @@ def vision_violations(read) -> list[str]:
             if visible is None:
                 out.append(f"{path}: the visible '{_VISION_ADR_SECTION}' section is missing")
                 continue
+            # The needle must sit inside its own top-level invariant item, not in a blockquote,
+            # an example, or another invariant (Codex #6283 r4 F4).
+            visible = _invariant_items(visible).get(_invariant_of(needle), "")
         if needle not in visible:
             out.append(f"{path}: canonical vision statement removed: {needle!r}")
     for path, needle in _VISION_FORBIDDEN:
@@ -1965,9 +1968,45 @@ _VISION_ADR_PREAMBLE = frozenset(
 
 
 def _visible(text: str) -> str:
-    """Rendered text only: HTML comments and fenced blocks are not binding (Codex #6283 r3 F4)."""
+    """Rendered text only: HTML comments and fenced blocks (indented too) are not binding
+    (Codex #6283 r3 F4, r4 F4)."""
     text = re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL)
-    return re.sub(r"^(```|~~~).*?^\1[^\n]*$", "", text, flags=re.DOTALL | re.MULTILINE)
+    return re.sub(r"^[ \t]*(```|~~~).*?^[ \t]*\1[^\n]*$", "", text, flags=re.DOTALL | re.MULTILINE)
+
+
+def _invariant_of(needle: str):
+    """The invariant id ("I2") a required ADR needle belongs to: its own heading, or the nearest
+    heading listed before it in _VISION_REQUIRED."""
+    current = None
+    for path, n in _VISION_REQUIRED:
+        if path != _VISION_ADR:
+            continue
+        m = re.match(r"\*\*(I\d+) ", n)
+        if m:
+            current = m.group(1)
+        if n == needle:
+            return current
+    return None
+
+
+def _invariant_items(section: str) -> dict:
+    """Top-level `- **In ...` list items and their indented continuation lines, keyed by id.
+    Blockquotes, nested items and anything outside such an item are not invariant text."""
+    items, current = {}, None
+    for line in section.splitlines():
+        m = re.match(r"^- \*\*(I\d+) ", line)
+        if m:
+            current = m.group(1)
+            items[current] = line + "\n"
+        elif (
+            current
+            and re.match(r"^[ \t]+\S", line)
+            and not re.match(r"^[ \t]+([-*>]|\d+\.)\s", line)
+        ):
+            items[current] += line + "\n"
+        else:
+            current = None
+    return items
 
 
 def _section(text: str, heading: str):
@@ -1998,7 +2037,13 @@ def test_vision_checker_catches_violations():
     good = {path: "" for path, _ in _VISION_REQUIRED + _VISION_FORBIDDEN}
     good[_VISION_ADR] = _VISION_ADR_SECTION + " (binding)\n"
     for path, needle in _VISION_REQUIRED:
-        good[path] += needle + "\n"
+        if path == _VISION_ADR and needle not in _VISION_ADR_PREAMBLE:
+            # Invariant text is a top-level list item plus indented continuation lines.
+            good[path] += ("- " if re.match(r"\*\*I\d+ ", needle) else "  ") + needle + "\n"
+        else:
+            good[path] = (
+                needle + "\n" + good[path] if path == _VISION_ADR else good[path] + needle + "\n"
+            )
     assert vision_violations(good.get) == []
 
     removed = dict(good)
@@ -2031,6 +2076,25 @@ def test_vision_checker_catches_violations():
         hidden = dict(good)
         hidden[_VISION_ADR] = hidden[_VISION_ADR].replace(i2, "") + wrap[0] + i2 + wrap[1] + "\n"
         assert any("I2" in v for v in vision_violations(hidden.get)), wrap
+
+    # Copied verbatim into an indented fence or a blockquote inside the section: gone (r4 F4).
+    i2_item = "- " + i2 + "\n"
+    for wrap in (("  ```text\n  ", "\n  ```"), ("> Superseded: ", "")):
+        quoted = dict(good)
+        quoted[_VISION_ADR] = (
+            quoted[_VISION_ADR].replace(i2_item, "") + wrap[0] + i2 + wrap[1] + "\n"
+        )
+        assert any("I2" in v for v in vision_violations(quoted.get)), wrap
+
+    # I2's body sentence moved under a different invariant: gone.
+    i2_body = next(
+        n for p, n in _VISION_REQUIRED if p == _VISION_ADR and n.startswith("Refusal is reserved")
+    )
+    swapped = dict(good)
+    swapped[_VISION_ADR] = (
+        swapped[_VISION_ADR].replace("  " + i2_body + "\n", "") + "  " + i2_body + "\n"
+    )
+    assert any("Refusal is reserved" in v for v in vision_violations(swapped.get))
 
     # Moved out of the Product invariants section into a later section: gone.
     moved = dict(good)

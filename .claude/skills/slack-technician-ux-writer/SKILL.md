@@ -35,7 +35,10 @@ Evidence:
 • PLC fault code matches 1.SOC_B16_2
 • Work-order history shows 14 repeats in 6 months
 
-Confirm this is the asset before I troubleshoot.
+General guidance while you confirm: an "occupied too long" fault usually means
+the sensor is blocked, dirty or misaligned. Look for product or debris in the beam.
+
+Confirm this is the asset and I'll give you the steps for it.
 ```
 
 ## Sample style — troubleshooting steps (after confirmation)
@@ -63,7 +66,8 @@ I'm not sure which asset you mean. The "conveyor" string matches:
 • Line 5 / Conveyor Section B16
 • Line 3 / Conveyor Section B22
 
-Which one?
+Which one? (General guidance meanwhile: check the e-stops and the drive display
+before resetting anything.)
 ```
 
 ## Sample style — out-of-scope

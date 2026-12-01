@@ -13,10 +13,10 @@
 Build a three-panel web application:
 
 1. **Sources** (left) — ingest equipment documentation (manuals, SOPs, schematics, work-order history, sensor logs) and manage which sources are "in context."
-2. **Chat** (center) — ask natural-language questions and get answers **grounded strictly in the ingested sources, with inline numbered citations** back to the exact passage.
+2. **Chat** (center) — ask natural-language questions and get answers **grounded in the ingested sources, with inline numbered citations** back to the exact passage when the sources cover the question, and **useful, labelled general guidance with zero citations** when they do not (ADR-0040).
 3. **Studio** (right) — generate reusable artifacts from the sources: **Troubleshooting Guide, Audio Overview (shift briefing), Maintenance Report, Flashcards, Quiz, Mind Map, Data Table, Video/Slide walkthrough**.
 
-Under the hood it is a **RAG (retrieval-augmented generation) system**: documents are parsed, chunked, embedded, and stored in a vector database; user questions retrieve the most relevant chunks, which are fed to an LLM that must answer only from retrieved context and cite sources.
+Under the hood it is a **RAG (retrieval-augmented generation) system**: documents are parsed, chunked, embedded, and stored in a vector database; user questions retrieve the most relevant chunks, which are fed to an LLM that cites them for every source-backed claim; on a miss it gives labelled general guidance instead of refusing, and never invents a critical value.
 
 Stack (recommended default): **Next.js (React) + TypeScript** frontend, **FastAPI (Python)** backend, **Postgres + pgvector** for data and vectors, **S3-compatible** object storage for files, an **LLM via API (Gemini / Claude / GPT-class)** for generation, and an **embedding model** for retrieval. Deployable to cloud **and** on-premise (a hard requirement for many factory buyers).
 
@@ -402,7 +402,7 @@ Repo scaffold (frontend + backend + docker-compose), design tokens (`factorylm-d
 - Sources panel: list, include/exclude checkboxes, processing status, Source Viewer.
 - Chat: RAG retrieval + **streaming grounded answers with inline citation chips** → clicking a chip opens the cited passage. Per-answer actions, follow-up chips, "goal" selector, save-to-note.
 - Responsive 3-panel ↔ tab-switcher layout; light/dark.
-- **Definition of done for MVP:** a technician uploads a real equipment manual and gets a correct, cited, step-by-step answer to a maintenance question on desktop and mobile.
+- **Definition of done for MVP:** a technician uploads a real equipment manual and gets a correct, cited, step-by-step answer to a maintenance question on desktop and mobile; an ordinary question the manual does not cover, and an assetless, sourceless first question, both get useful labelled general guidance (acceptance item 4).
 
 ### Phase 2 — Studio + differentiators (weeks 5–8)
 - Studio: **Reports (RCA/PM checklist)** and **Data Table (error-code/spec extraction)** first, then **Audio Overview (Shift Briefing)**, then Flashcards/Quiz, then Mind Map.

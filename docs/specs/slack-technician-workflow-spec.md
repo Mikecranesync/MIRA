@@ -394,11 +394,16 @@ A technician should never have to leave Slack to do their job with MIRA. Photos,
 
 ### 9.1 Happy path — known asset
 
+Per ADR-0040 I2, the first reply carries safe, labelled general guidance alongside the confirmation; only asset-specific claims and steps wait for it. (The Python engine's confirmation-only first reply is interim behaviour, #6284.)
+
 ```
 [#line-3-conveyor, thread]
 Tech: "PE-001 won't run. Fault light is flashing."
 
 MIRA (gate fires, high confidence — channel pinned to Line 3 Conveyor PE-001):
+  > General guidance while we confirm the machine: a flashing fault light usually
+  > means the drive latched a fault. Read the fault code on the drive display before
+  > resetting anything, and keep clear of the conveyor until it is isolated.
   > I think this is about:
   > Site: NorthPlant / Area: Packaging / Line: 3 / Asset: PE-001 (Conveyor) / Component: drive
   > [Approve] [Edit asset] [Different asset]
@@ -427,6 +432,8 @@ MIRA: Session closed. Resolution logged. KG updated: fault drive_fault on PE-001
 Tech: "the conveyor is stopped"
 
 MIRA (gate fires, low confidence — no channel binding, multiple conveyors exist):
+  > General guidance first: check for an active e-stop, a tripped drive or a jammed
+  > photo-eye before anything else, and keep clear until the conveyor is isolated.
   > Which conveyor? I see 4 on your site:
   > [ ] PE-001 — Line 3 Packaging
   > [ ] PE-104 — Line 1 Mixing
