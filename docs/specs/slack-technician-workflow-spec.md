@@ -10,6 +10,8 @@
 ## 0. One-Line Summary
 
 > **Slack is the front door. MIRA is the translator. UNS is the live factory language.**
+>
+> *(Scope note 2026-12-01, ADR-0040: this spec covers the Slack adapter. Product-wide, the conversation is the front door and Slack is one adapter.)*
 
 MIRA is a **Slack-first, natural-language input surface** for industrial maintenance. Technicians work in Slack — talking, photographing, asking, flagging. MIRA listens, resolves ambiguous human input into the customer's UNS (Unified Namespace), confirms context, then troubleshoots, monitors, and remembers.
 

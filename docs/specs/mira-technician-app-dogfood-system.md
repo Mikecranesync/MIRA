@@ -303,7 +303,7 @@ Every entry path follows the same gate:
 5. Ask the technician to confirm when the context is new, changed, or ambiguous.
 6. Bind the notebook turn to the canonical asset ID and UNS path.
 7. Record how the asset was selected and when it was confirmed.
-8. If resolution or confirmation fails, ask a context question; do not guess and do not troubleshoot.
+8. If resolution or confirmation fails, ask a context question and make no asset-specific claim; keep giving labelled general help (§1.1, §1.4, ADR-0040).
 
 An alias helps find an asset but never replaces canonical identity. Changing asset context is a visible event, not an invisible prompt mutation.
 

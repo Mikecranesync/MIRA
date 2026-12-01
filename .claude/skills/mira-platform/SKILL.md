@@ -96,7 +96,7 @@ Lines that cross these layers do so through the engine. New front doors must con
 ### 4.1 Product wedge
 
 - **PLT-001** `[FATAL]` MIRA is the AI assistant for industrial maintenance (ADR-0040). Every reply is useful and labelled by what it rests on: equipment-specific claims are grounded in plant context, manuals, work orders or component templates; anything else is clearly labelled general guidance with no page citations and no unsupported critical values. Off-topic (non-maintenance) drift is out of scope.
-- **PLT-002** `[FATAL]` The conversation is the front door (ADR-0040 I1); the phone/web shell is the primary surface and Slack is one adapter. Every front door preserves the same contract: same engine, same evidence labels, same safety. See `.claude/CLAUDE.md` "North Star architecture".
+- **PLT-002** `[FATAL]` The conversation is the front door (ADR-0040 I1); Slack is one adapter among the shared shell and the other surfaces. Every front door preserves the same contract: same engine, same evidence labels, same safety. See `.claude/CLAUDE.md` "North Star architecture".
 - **PLT-003** `[FATAL]` Never replace SCADA or CMMS. MIRA augments them; it never becomes them. Cross-check with `mira-saas-scope-guard` before approving any feature that looks SCADA-adjacent.
 - **PLT-004** `[FATAL]` Never expose arbitrary PLC writes through MIRA. PLC reads via `mira-relay`/`mira-connect` (when shipped) are read-only by default; write paths require a separate, audited interface and explicit human approval.
 

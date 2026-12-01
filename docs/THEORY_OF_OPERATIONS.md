@@ -105,7 +105,7 @@ Dependencies flow downward. Front doors call the engine; engine calls memory + e
 These are non-negotiable. A PR that breaks one of them is a bug, not a feature.
 
 1. **MIRA is the AI assistant for industrial maintenance** (amended 2026-12-01, ADR-0040). It helps with any maintenance question, citing evidence where it has it and labelling general guidance where it doesn't. Refuse off-topic drift, not missing evidence.
-2. *(Superseded 2026-12-01 by ADR-0040 I1: the conversation — phone and web shell first — is the front door; Slack is one adapter.)* **Slack is the front door.** Other adapters (Web Hub, Telegram, monday.com) follow Slack's contract — same engine, same gate, same grounding. The Web Hub is a parallel adapter for visual workflows, not a replacement.
+2. *(Superseded 2026-12-01 by ADR-0040 I1: the conversation is the front door; Slack is one adapter.)* **Slack is the front door.** Other adapters (Web Hub, Telegram, monday.com) follow Slack's contract — same engine, same gate, same grounding. The Web Hub is a parallel adapter for visual workflows, not a replacement.
 3. **UNS / MQTT is the live context layer.** Plant context comes from the namespace + relay + Ignition streams. New live sources integrate here; they do not bypass.
 4. **Knowledge graph is memory.** Every edge has a status (`proposed` / `verified` / `rejected` / `deprecated`). LLM-generated edges enter as `proposed`. Promotion to `verified` is a human action.
 5. **Customer docs and work orders are evidence.** Manuals, drawings, work-order history, and technician confirmations are what makes answers groundable. Never ungrounded.
