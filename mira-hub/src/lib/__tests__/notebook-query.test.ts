@@ -5,6 +5,7 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  leadWithRecordRows,
   expandIndustrialQuery,
   rerankChunks,
   sanitizeHistory,
@@ -18,6 +19,7 @@ import {
   classifyIntent,
   diversifyByPage,
   codeTokenMatcher,
+  isNavigationChunk,
   type ChatHistoryTurn,
 } from "../notebook-query";
 
@@ -55,6 +57,37 @@ describe("expandIndustrialQuery", () => {
     expect(expandIndustrialQuery("what does fault F004 mean").exactTokens).toContain("F004");
     expect(expandIndustrialQuery("tell me about A410").exactTokens).toContain("A410");
     expect(expandIndustrialQuery("read b001").exactTokens).toContain("B001");
+  });
+
+  // #5127 — a catalog number whose prefix carries a letter (PowerFlex 4
+  // "22A-B4P5N104", Micro820 "2080-LC20-20QWB") was no exact token, so the
+  // ratings row it names never reached the excerpts under NOTEBOOK_LEXICAL_V2
+  // (staging replay: pf4.pdf p.78/p.83 hold it verbatim, top 6 missed both).
+  it("extracts a catalog number with a letter in its prefix verbatim", () => {
+    expect(expandIndustrialQuery("what is the input current for a 22A-B4P5N104").exactTokens).toContain("22A-B4P5N104");
+    expect(expandIndustrialQuery("wiring for the 2080-LC20-20QWB").exactTokens).toContain("2080-LC20-20QWB");
+    expect(expandIndustrialQuery("output current of the 25B-D4P0N114").exactTokens).toContain("25B-D4P0N114");
+  });
+
+  it("does not read a voltage range or a date as a catalog number", () => {
+    expect(expandIndustrialQuery("is it rated 120-240V").exactTokens).toEqual([]);
+    expect(expandIndustrialQuery("what changed on 2026-10-31").exactTokens).toEqual([]);
+    expect(expandIndustrialQuery("rated 380-480VAC input").exactTokens).toEqual([]);
+  });
+
+  // Codex F1 on #5139 — later segments may be numeric-only ("-12") or
+  // letter-only ("-AWA", "-EN", "-E"). The match must consume the whole
+  // hyphenated token; a leftover hyphen fails rather than emit a prefix.
+  it("extracts a multi-segment catalog number intact and not its prefix", () => {
+    const awa = expandIndustrialQuery("wiring for 2080-LC10-12-AWA").exactTokens;
+    expect(awa).toContain("2080-LC10-12-AWA");
+    expect(awa).not.toContain("2080-LC10");
+    const qwb = expandIndustrialQuery("wiring for the 2080-LC10-12-QWB").exactTokens;
+    expect(qwb).toContain("2080-LC10-12-QWB");
+    expect(qwb).not.toContain("2080-LC10");
+    const pub = expandIndustrialQuery("see 22B-UM001J-EN-E").exactTokens;
+    expect(pub).toContain("22B-UM001J-EN-E");
+    expect(pub).not.toContain("22B-UM001J");
   });
 
   it("extracts a terminal number as a zero-padded exact token", () => {
@@ -196,6 +229,16 @@ describe("rerankChunks", () => {
     const a = mk("alpha content", 0.9);
     const b = mk("beta content", 0.3);
     expect(rerankChunks(e, [b, a])).toEqual([a, b]);
+  });
+
+  // Codex F1 on #5139 — a shared family prefix as an exact token would
+  // give both LC10 variants the +3 dominance bonus, so ts_rank would keep
+  // the unasked variant first. The full catalog number must be the token.
+  it("ranks the asked LC10 variant above another LC10 variant", () => {
+    const e = expandIndustrialQuery("wiring for 2080-LC10-12-AWA");
+    const asked = mk("DC Inputs 2080-LC10-12-AWA wiring and COM0 terminals", 0.1, 10);
+    const other = mk("DC Inputs 2080-LC10-12-QWB 24V version wiring", 0.9, 11);
+    expect(rerankChunks(e, [other, asked])[0]).toBe(asked);
   });
 });
 
@@ -728,5 +771,147 @@ describe("rerankChunks — intent-gated content features", () => {
     const e = expandIndustrialQuery("motor poles parameter");
     const out = rerankChunks(e, [paramIndex, procedure], { intent: "param_lookup" });
     expect(out[0]).toBe(paramIndex); // higher ts_rank wins; no index penalty
+  });
+});
+
+// Foreman T-038 1d (docs/briefs/2026-10-25, batch 2 #3): an ABB panel shows an
+// alarm as "A5001", but the manual's alarm table (ACS355 p.356) lists "5001 …
+// Check panel connection". Every lane searched only "A5001", so the forum
+// question abstained with the answer in the manual.
+describe("expandIndustrialQuery — panel letter + 4-digit code also searches the digits", () => {
+  const forum = "I have tried to connect abb acs355 with com cable with pinout on this site posted but after many tries i get a fault code on drive a5001 and i have learned in manual that this is control pannel connection problem how can i solve this problem help me pls";
+
+  it("the batch-2 forum wording searches 5001 as well as A5001", () => {
+    const e = expandIndustrialQuery(forum);
+    expect(e.exactTokens).toContain("A5001");
+    expect(e.exactTokens).toContain("5001");
+  });
+
+  it("an F + 4-digit fault code also searches its digits", () => {
+    expect(expandIndustrialQuery("ACS355 fault F0001 after power up").exactTokens).toContain("0001");
+  });
+
+  it("control: a 3-digit parameter ID (PowerFlex A410) adds no bare-digit token", () => {
+    const e = expandIndustrialQuery("what does PowerFlex parameter A410 do");
+    expect(e.exactTokens).toContain("A410");
+    expect(e.exactTokens).not.toContain("410");
+  });
+
+  it("control: a model token (ACS355) adds no bare-digit token", () => {
+    expect(expandIndustrialQuery("ACS355 panel connection problem").exactTokens).not.toContain("355");
+  });
+});
+
+// Pre-registered 2026-10-26 (docs/evals/2026-10-26-lexical-v2-navigation-demotion-preregistration.md):
+// under NOTEBOOK_LEXICAL_V2 the Micro810 contents (p.5) and index (p.123) chunks led
+// over the page that explains the topic (p.51, "controller password").
+describe("isNavigationChunk + demoteNavigation", () => {
+  const mk = (content: string, rank: number, page: number) => ({ content, rank, sourcePage: page, docId: "d" });
+  const contents = [
+    "Table of Contents",
+    "Preface Who Should Use this Manual . . . . . . . . . . . . . . . 3",
+    "Purpose of this Manual . . . . . . . . . . . . . . . . . . . . 3",
+    "Controller Security . . . . . . . . . . . . . . . . . . . . . . 51",
+    "Controller Password . . . . . . . . . . . . . . . . . . . . . . 51",
+  ].join("\n");
+  const index = [
+    "Index",
+    "About Your Controller 11",
+    "Accessories 65",
+    "Agency Certifications 11",
+    "CE mark 11, 12",
+    "Compliance to European Union Directives 11",
+    "controller password 51",
+    "DIN Rail Mounting 23",
+    "disconnecting main power 15",
+    "low current relay chart 61",
+  ].join("\n");
+  const answer = mk(
+    "Controller Password. Set a password to restrict access to the controller. When the controller is locked, " +
+      "you must enter the password before you can upload or download the project.",
+    0.6,
+    51,
+  );
+  const faultTable = [
+    "Fault code Description Action",
+    "0xF003 The controller was powered off during execution. Cycle power and download the program.",
+    "0xF301 A hardware fault occurred. Replace the controller if the fault persists after a power cycle.",
+  ].join("\n");
+
+  it("recognises dot-leader contents and back-of-book index chunks", () => {
+    expect(isNavigationChunk(contents)).toBe(true);
+    expect(isNavigationChunk(index)).toBe(true);
+  });
+
+  it("does not flag prose or a fault table", () => {
+    expect(isNavigationChunk(answer.content)).toBe(false);
+    expect(isNavigationChunk(faultTable)).toBe(false);
+  });
+
+  it("does not flag a short spec list whose lines end in numbers", () => {
+    // A value table is an answer, not a pointer: under 8 entry lines never qualifies.
+    expect(isNavigationChunk("Input voltage 24\nOutput current 2\nNumber of relays 4\nWeight 450")).toBe(false);
+  });
+
+  it("recognises a heading-less index continuation chunk", () => {
+    const terms = ["backup", "baud rate", "battery", "cable", "coast", "configuration", "controller password",
+      "counter", "current cycle time", "data types", "directory structure", "disconnecting main power",
+      "embedded serial port", "execution rules", "function block", "grounding", "heat", "input states",
+      "installation", "jam detection", "keypad", "logic"];
+    expect(isNavigationChunk(terms.map((t, i) => `${t} ${10 + i}`).join("\n"))).toBe(true);
+  });
+
+  // Codex F1 on #4832: an 8-row spec table read as an index and fell out of the top 6.
+  it("keeps an 8-row specification table in the final context", () => {
+    const spec = mk(
+      ["Controller specifications", "Input voltage 24", "Output current 2", "Number of relays 4", "Weight 450",
+        "Digital inputs 8", "Analog inputs 2", "Digital outputs 4", "Analog outputs 1"].join("\n"),
+      1.0,
+      12,
+    );
+    expect(isNavigationChunk(spec.content)).toBe(false);
+    const prose = [1, 2, 3, 4, 5, 6].map((n) => mk(`General description of the controller family, part ${n}.`, 0.3, 20 + n));
+    const e = expandIndustrialQuery("What is the number of relays on this controller?");
+    const top6 = rerankChunks(e, [spec, ...prose], { intent: "spec", demoteNavigation: true }).slice(0, 6);
+    expect(top6).toContain(spec);
+  });
+
+  it("demotes contents/index chunks below the answer page when asked", () => {
+    const e = expandIndustrialQuery("Where does the Micro810 manual cover controller password?");
+    const pool = [mk(contents, 1.0, 5), mk(index, 0.95, 123), answer];
+    expect(rerankChunks(e, pool, { intent: "generic", demoteNavigation: true })[0]).toBe(answer);
+  });
+
+  it("leaves the order unchanged without demoteNavigation (flag-off parity)", () => {
+    const e = expandIndustrialQuery("Where does the Micro810 manual cover controller password?");
+    const pool = [mk(contents, 1.0, 5), mk(index, 0.95, 123), answer];
+    expect(rerankChunks(e, pool, { intent: "generic" })[0].sourcePage).toBe(5);
+  });
+
+  it("keeps a navigation chunk when it is the only candidate", () => {
+    const e = expandIndustrialQuery("controller password");
+    const only = mk(index, 0.5, 123);
+    expect(rerankChunks(e, [only], { demoteNavigation: true })).toEqual([only]);
+  });
+});
+
+describe("leadWithRecordRows (#5449)", () => {
+  type C = { id: string; own: boolean; shared: number };
+  const c = (id: string, own: boolean, shared: number): C => ({ id, own, shared });
+  const run = (xs: C[], seats?: number) => leadWithRecordRows(xs, (x) => x.own, (x) => x.shared, seats).map((x) => x.id);
+
+  it("moves own rows that share a question lexeme to the head, most shared first, keeping the rest in order", () => {
+    expect(run([c("p1", false, 3), c("p2", false, 2), c("own-a", true, 1), c("p3", false, 1), c("own-b", true, 2)])).toEqual(["own-b", "own-a", "p1", "p2", "p3"]);
+  });
+
+  it("seats at most `seats` rows", () => {
+    expect(run([c("p1", false, 3), c("own-a", true, 1), c("own-b", true, 1), c("own-c", true, 1)], 2)).toEqual(["own-a", "own-b", "p1", "own-c"]);
+  });
+
+  it("leaves an own row that shares no lexeme where it was, and returns the same array when nothing is seated", () => {
+    const xs = [c("p1", false, 3), c("own-a", true, 0)];
+    expect(leadWithRecordRows(xs, (x) => x.own, (x) => x.shared)).toBe(xs);
+    expect(run([], 2)).toEqual([]);
+    expect(leadWithRecordRows(xs, (x) => x.own, (x) => x.shared, 0)).toBe(xs);
   });
 });

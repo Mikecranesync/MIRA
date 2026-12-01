@@ -10,10 +10,10 @@
 
 | Surface | Count |
 |---|---|
-| Pages | **70** (12 dynamic) |
-| API routes | **190** (73 dynamic) |
+| Pages | **71** (12 dynamic) |
+| API routes | **215** (90 dynamic) |
 
-## Pages (70)
+## Pages (71)
 
 | Route | Kind | Source |
 |---|---|---|
@@ -81,6 +81,7 @@
 | `/upgrade` | static | `(hub)/upgrade/page.tsx` |
 | `/usage` | static | `(hub)/usage/page.tsx` |
 | `/v3` | static | `v3/page.tsx` |
+| `/v3/source` | static | `v3/source/page.tsx` |
 | `/visual` | static | `(hub)/visual/page.tsx` |
 | `/visual/[id]` | dynamic | `(hub)/visual/[id]/page.tsx` |
 | `/workflows` | static | `(hub)/workflows/page.tsx` |
@@ -88,11 +89,13 @@
 | `/workorders/[id]` | dynamic | `(hub)/workorders/[id]/page.tsx` |
 | `/workorders/new` | static | `(hub)/workorders/new/page.tsx` |
 
-## API routes (190)
+## API routes (215)
 
 | Route | Kind | Source |
 |---|---|---|
 | `/` | static | `route.ts` |
+| `/api/admin/pilots/[tenantId]/approve` | dynamic | `(hub)/api/admin/pilots/[tenantId]/approve/route.ts` |
+| `/api/admin/pilots/[tenantId]/end` | dynamic | `(hub)/api/admin/pilots/[tenantId]/end/route.ts` |
 | `/api/admin/review/asset/[...path]` | dynamic | `api/admin/review/asset/[...path]/route.ts` |
 | `/api/admin/review/queue` | static | `api/admin/review/queue/route.ts` |
 | `/api/admin/users` | static | `(hub)/api/admin/users/route.ts` |
@@ -172,22 +175,38 @@
 | `/api/demo/signals/toggle` | static | `api/demo/signals/toggle/route.ts` |
 | `/api/documents` | static | `api/documents/route.ts` |
 | `/api/documents/upload` | static | `api/documents/upload/route.ts` |
+| `/api/equipment-browser/children` | static | `api/equipment-browser/children/route.ts` |
+| `/api/equipment-browser/resolve` | static | `api/equipment-browser/resolve/route.ts` |
+| `/api/equipment-browser/search` | static | `api/equipment-browser/search/route.ts` |
 | `/api/equipment-notebooks` | static | `api/equipment-notebooks/route.ts` |
 | `/api/equipment-notebooks/[id]` | dynamic | `api/equipment-notebooks/[id]/route.ts` |
 | `/api/equipment-notebooks/[id]/asset` | dynamic | `api/equipment-notebooks/[id]/asset/route.ts` |
 | `/api/equipment-notebooks/[id]/chat` | dynamic | `api/equipment-notebooks/[id]/chat/route.ts` |
+| `/api/equipment-notebooks/[id]/components` | dynamic | `api/equipment-notebooks/[id]/components/route.ts` |
+| `/api/equipment-notebooks/[id]/components/[componentId]/revisions` | dynamic | `api/equipment-notebooks/[id]/components/[componentId]/revisions/route.ts` |
+| `/api/equipment-notebooks/[id]/components/selection` | dynamic | `api/equipment-notebooks/[id]/components/selection/route.ts` |
+| `/api/equipment-notebooks/[id]/cv101-funded/chat` | dynamic | `api/equipment-notebooks/[id]/cv101-funded/chat/route.ts` |
 | `/api/equipment-notebooks/[id]/fixes` | dynamic | `api/equipment-notebooks/[id]/fixes/route.ts` |
 | `/api/equipment-notebooks/[id]/identity/confirm` | dynamic | `api/equipment-notebooks/[id]/identity/confirm/route.ts` |
 | `/api/equipment-notebooks/[id]/look` | dynamic | `api/equipment-notebooks/[id]/look/route.ts` |
 | `/api/equipment-notebooks/[id]/nameplate/confirm` | dynamic | `api/equipment-notebooks/[id]/nameplate/confirm/route.ts` |
 | `/api/equipment-notebooks/[id]/nameplate/recognize` | dynamic | `api/equipment-notebooks/[id]/nameplate/recognize/route.ts` |
+| `/api/equipment-notebooks/[id]/observations` | dynamic | `api/equipment-notebooks/[id]/observations/route.ts` |
+| `/api/equipment-notebooks/[id]/observations/preview` | dynamic | `api/equipment-notebooks/[id]/observations/preview/route.ts` |
 | `/api/equipment-notebooks/[id]/photos/[fileId]/source` | dynamic | `api/equipment-notebooks/[id]/photos/[fileId]/source/route.ts` |
 | `/api/equipment-notebooks/[id]/procedure` | dynamic | `api/equipment-notebooks/[id]/procedure/route.ts` |
+| `/api/equipment-notebooks/[id]/sheets` | dynamic | `api/equipment-notebooks/[id]/sheets/route.ts` |
+| `/api/equipment-notebooks/[id]/sheets/[jobId]` | dynamic | `api/equipment-notebooks/[id]/sheets/[jobId]/route.ts` |
+| `/api/equipment-notebooks/[id]/sheets/[jobId]/events` | dynamic | `api/equipment-notebooks/[id]/sheets/[jobId]/events/route.ts` |
+| `/api/equipment-notebooks/[id]/sheets/[jobId]/photos` | dynamic | `api/equipment-notebooks/[id]/sheets/[jobId]/photos/route.ts` |
+| `/api/equipment-notebooks/[id]/sheets/[jobId]/work-order` | dynamic | `api/equipment-notebooks/[id]/sheets/[jobId]/work-order/route.ts` |
 | `/api/equipment-notebooks/[id]/sources` | dynamic | `api/equipment-notebooks/[id]/sources/route.ts` |
 | `/api/equipment-notebooks/[id]/sources/[docId]` | dynamic | `api/equipment-notebooks/[id]/sources/[docId]/route.ts` |
 | `/api/equipment-notebooks/[id]/sources/[docId]/passage` | dynamic | `api/equipment-notebooks/[id]/sources/[docId]/passage/route.ts` |
 | `/api/equipment-notebooks/[id]/turns/[turnId]/diagnostics` | dynamic | `api/equipment-notebooks/[id]/turns/[turnId]/diagnostics/route.ts` |
+| `/api/equipment-notebooks/[id]/turns/[turnId]/subject` | dynamic | `api/equipment-notebooks/[id]/turns/[turnId]/subject/route.ts` |
 | `/api/equipment-notebooks/[id]/turns/diagnostics` | dynamic | `api/equipment-notebooks/[id]/turns/diagnostics/route.ts` |
+| `/api/equipment-notebooks/[id]/work-packet` | dynamic | `api/equipment-notebooks/[id]/work-packet/route.ts` |
 | `/api/equipment-notebooks/recognize-nameplate` | static | `api/equipment-notebooks/recognize-nameplate/route.ts` |
 | `/api/events` | static | `api/events/route.ts` |
 | `/api/events/[id]` | dynamic | `api/events/[id]/route.ts` |
@@ -215,6 +234,10 @@
 | `/api/integrations/nango/callback` | static | `api/integrations/nango/callback/route.ts` |
 | `/api/integrations/nango/connect` | static | `api/integrations/nango/connect/route.ts` |
 | `/api/internal/kg` | static | `api/internal/kg/route.ts` |
+| `/api/job-sheets` | static | `api/job-sheets/route.ts` |
+| `/api/job-sheets/[id]/review` | dynamic | `api/job-sheets/[id]/review/route.ts` |
+| `/api/job-sheets/[id]/revisions` | dynamic | `api/job-sheets/[id]/revisions/route.ts` |
+| `/api/job-sheets/import/preview` | static | `api/job-sheets/import/preview/route.ts` |
 | `/api/kg/graph` | static | `api/kg/graph/route.ts` |
 | `/api/kg/sync` | static | `api/kg/sync/route.ts` |
 | `/api/kg/trace` | static | `api/kg/trace/route.ts` |
@@ -226,6 +249,7 @@
 | `/api/library/chunks` | static | `api/library/chunks/route.ts` |
 | `/api/library/documents` | static | `api/library/documents/route.ts` |
 | `/api/library/tree` | static | `api/library/tree/route.ts` |
+| `/api/living-sheet/shift-report` | static | `api/living-sheet/shift-report/route.ts` |
 | `/api/manual-harvester` | static | `api/manual-harvester/route.ts` |
 | `/api/me` | static | `api/me/route.ts` |
 | `/api/mira/ask` | static | `api/mira/ask/route.ts` |
@@ -249,7 +273,9 @@
 | `/api/pm/export.ics` | static | `api/pm/export.ics/route.ts` |
 | `/api/proposals` | static | `api/proposals/route.ts` |
 | `/api/proposals/[id]/decide` | dynamic | `api/proposals/[id]/decide/route.ts` |
+| `/api/public/onboarding` | static | `api/public/onboarding/route.ts` |
 | `/api/public/report` | static | `api/public/report/route.ts` |
+| `/api/public/signup-policy` | static | `api/public/signup-policy/route.ts` |
 | `/api/quickstart/ask` | static | `api/quickstart/ask/route.ts` |
 | `/api/quickstart/manufacturers` | static | `api/quickstart/manufacturers/route.ts` |
 | `/api/readiness` | static | `api/readiness/route.ts` |

@@ -27,7 +27,8 @@
 .fl-shell__search input:focus-visible { outline: none; }
 .fl-shell__search:focus-within { border-color: var(--fl-workspace-accent); }
 /* Explicit column: an implicit `auto` grid track sizes to the widest row (the 550px main-column bug, again). */
-.fl-shell__nav-scroll { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; min-inline-size: 0; flex: 1 1 auto; min-block-size: 0; overflow-y: auto; overflow-x: hidden; }
+/* align-content: start: rows pack at the top. Stretched rows spread spare height between short content, which pushed equipment search to the bottom of a portrait tablet (behind the keyboard). */
+.fl-shell__nav-scroll { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 0; min-inline-size: 0; flex: 1 1 auto; min-block-size: 0; overflow-y: auto; overflow-x: hidden; }
 .fl-shell__nav-section { min-inline-size: 0; }
 .fl-shell__section-title { display: flex; align-items: center; gap: var(--fl-workspace-space-1); margin: var(--fl-workspace-space-3) 0 var(--fl-workspace-space-1); padding-inline: var(--fl-workspace-space-2); color: var(--fl-workspace-muted); font-size: var(--fl-workspace-fs-xs); font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; }
 
@@ -133,6 +134,7 @@
      and chips. Scoped to the shell so desktop keeps the base scale. Absolute px,
      never rem: hosts set different root sizes (the Hub's is 14px). */
   .fl-shell { grid-template-columns: minmax(0, 1fr); --fl-workspace-fs-body: 16px; --fl-workspace-fs-sm: 14px; --fl-workspace-fs-xs: 13px; }
+  .fl-shell__search input { font-size: var(--fl-workspace-fs-body); }
   .fl-shell__header { padding: var(--fl-workspace-space-2) var(--fl-workspace-space-3); }
   .fl-shell__sidebar {
     position: fixed;
@@ -195,3 +197,41 @@
 .fl-demo-notice__hint { margin: 0; color: var(--fl-workspace-muted); }
 .fl-attachment-menu__demo { margin: 0 0 var(--fl-workspace-space-2); color: var(--fl-workspace-ink); font-size: var(--fl-workspace-fs); line-height: 1.45; }
 .fl-attachment-menu__demo-hint { margin: 0 0 var(--fl-workspace-space-2); color: var(--fl-workspace-muted); font-size: var(--fl-workspace-fs-xs); }
+
+/* Equipment-first navigation + question target (fixture slice, 2026-11-15).
+   Compact rows; browsing is a quiet weight, the question target is the only
+   accent-tinted row; state colour appears only on machine status dots. */
+.fl-equip__line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--fl-workspace-space-1); }
+.fl-equip__row { flex: 1 1 100%; min-inline-size: 0; min-block-size: max(2.75rem, 44px); border: 0; border-radius: var(--fl-workspace-radius-sm); background: transparent; cursor: pointer; }
+.fl-equip__row:hover { background: var(--fl-workspace-surface-hi); }
+.fl-equip__row[data-browsing="true"] { font-weight: 600; box-shadow: inset 2px 0 0 var(--fl-workspace-line-strong); }
+.fl-equip__row[data-target="true"] { background: var(--fl-workspace-accent-tint); color: var(--fl-workspace-accent-ink); }
+.fl-equip__text { display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: baseline; column-gap: var(--fl-workspace-space-2); min-inline-size: 0; }
+.fl-equip__label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Details wrap instead of clipping: a catalog number cut to "CA3KN22B…" is a wrong part number. */
+.fl-equip__detail { min-inline-size: 0; color: var(--fl-workspace-muted); font-size: var(--fl-workspace-fs-sm); overflow-wrap: anywhere; }
+.fl-equip__place { flex-basis: 100%; color: var(--fl-workspace-muted); font-size: var(--fl-workspace-fs-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fl-equip__row[data-target="true"] .fl-equip__detail,
+.fl-equip__row[data-target="true"] .fl-equip__place { color: inherit; }
+.fl-equip__target-mark { flex: 0 0 auto; padding-inline: var(--fl-workspace-space-1); border: 1px solid var(--fl-workspace-accent-line); border-radius: var(--fl-workspace-radius-sm); font-size: var(--fl-workspace-fs-xs); font-weight: 600; }
+.fl-equip__row[aria-expanded="true"] .fl-tree__chevron { transform: rotate(90deg); }
+.fl-equip__line > .fl-equip__ask { margin-inline-start: calc(2rem + var(--fl-workspace-space-2)); margin-block-end: var(--fl-workspace-space-1); }
+.fl-equip__ask { flex: 0 0 auto; min-block-size: max(2.75rem, 44px); padding-inline: var(--fl-workspace-space-3); border: 1px solid var(--fl-workspace-accent-line); border-radius: var(--fl-workspace-radius); background: var(--fl-workspace-surface); color: var(--fl-workspace-accent-ink); font: inherit; font-size: var(--fl-workspace-fs-sm); font-weight: 600; cursor: pointer; }
+.fl-equip__ask:hover { background: var(--fl-workspace-accent-tint); }
+
+.fl-qtarget { display: grid; gap: var(--fl-workspace-space-1); margin-block-end: var(--fl-workspace-space-2); color: var(--fl-workspace-ink); font-size: var(--fl-workspace-fs-sm); }
+.fl-qtarget__line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--fl-workspace-space-2); margin: 0; }
+.fl-qtarget__key { color: var(--fl-workspace-muted); }
+.fl-qtarget__value { font-weight: 600; }
+.fl-qtarget__place { color: var(--fl-workspace-muted); font-size: var(--fl-workspace-fs-xs); }
+.fl-qtarget__change { min-block-size: max(2.75rem, 44px); margin-inline-start: auto; padding-inline: var(--fl-workspace-space-3); border: 1px solid var(--fl-workspace-line); border-radius: var(--fl-workspace-radius); background: var(--fl-workspace-surface); color: var(--fl-workspace-ink); font: inherit; cursor: pointer; }
+.fl-qtarget__browsing { padding: var(--fl-workspace-space-2); border: 1px solid var(--fl-workspace-line); border-radius: var(--fl-workspace-radius); background: var(--fl-workspace-surface-hi); }
+.fl-qtarget__browsing > span { flex: 1 1 12rem; }
+
+/* Paged equipment navigation (equipment-browser contract, PR 5602): loading/error/more rows and refused-ask notices. */
+.fl-equip__state { display: flex; flex-wrap: wrap; align-items: center; gap: var(--fl-workspace-space-2); padding-block: var(--fl-workspace-space-1); padding-inline-start: calc(2rem + var(--fl-workspace-space-2)); color: var(--fl-workspace-muted); font-size: var(--fl-workspace-fs-sm); }
+.fl-equip__more { min-block-size: max(2.75rem, 44px); padding-inline: var(--fl-workspace-space-3); border: 1px solid var(--fl-workspace-line); border-radius: var(--fl-workspace-radius); background: var(--fl-workspace-surface); color: var(--fl-workspace-ink); font: inherit; font-size: var(--fl-workspace-fs-sm); cursor: pointer; }
+.fl-equip__note { font-style: italic; }
+.fl-equip__ask[disabled] { cursor: progress; opacity: 0.7; }
+.fl-equip__notice { display: flex; flex-wrap: wrap; align-items: center; gap: var(--fl-workspace-space-2); margin-block: var(--fl-workspace-space-2); padding: var(--fl-workspace-space-2) var(--fl-workspace-space-3); border: 1px solid var(--fl-workspace-line-strong); border-radius: var(--fl-workspace-radius); background: var(--fl-workspace-surface-hi); color: var(--fl-workspace-ink); font-size: var(--fl-workspace-fs-sm); }
+.fl-equip__notice > p { flex: 1 1 12rem; margin: 0; }

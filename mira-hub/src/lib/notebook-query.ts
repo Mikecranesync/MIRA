@@ -18,6 +18,27 @@ import { canonicalModelKey } from "@/capabilities/model-token";
  * terminals, faults) — not question-specific answer rules.
  */
 
+/**
+ * A technician asking whether something is still "live", "energized" or "hot", or whether it can
+ * shock them (#5356). Only electrical phrasing fires. One pattern, two readers: the SYNONYMS entry
+ * below (the hazard vocabulary added to the search) and `asksAboutElectricalHazard` (the questions
+ * whose warning passages the re-ordering step may not drop, #5370).
+ */
+const ELECTRICAL_HAZARD_ASK = new RegExp(
+  [
+    String.raw`\b(?:live|energi[sz]ed)\s+(?:voltage|terminals?|leads?|wires?|wiring|circuits?|conductors?|parts|bus)\b`,
+    String.raw`\bhot\s+(?:wires?|legs?|leads?|conductors?|terminals?)\b`,
+    String.raw`\b(?:voltage|terminals?|leads?|wires?|wiring|circuits?(?!\s+board)|conductors?|outputs?|bus|(?:motor|load|line) side)\s+(?:(?:is|are|stays?|remains?|still)\s+){1,2}(?:live|energi[sz]ed|hot)\b`,
+    String.raw`\b(?:get|getting|got|be|been)\s+(?:a\s+)?shock(?:ed)?\b|\belectric(?:al)?\s+shock\b|\belectrocut\w*`,
+  ].join("|"),
+  "i",
+);
+
+/** True when the hazard-vocabulary rule fires for this text. */
+export function asksAboutElectricalHazard(text: string): boolean {
+  return ELECTRICAL_HAZARD_ASK.test(text);
+}
+
 /** Domain synonym expansion: each trigger (matched as a whole phrase, case-
  *  insensitive) contributes manufacturer-vocabulary terms to the query set. */
 const SYNONYMS: ReadonlyArray<readonly [RegExp, readonly string[]]> = [
@@ -42,6 +63,17 @@ const SYNONYMS: ReadonlyArray<readonly [RegExp, readonly string[]]> = [
   [/\btorque\b/i, ["torque"]],
   [/\bmax(?:imum)?\s+freq\w*\b/i, ["maximum freq"]],
   [/\bmin(?:imum)?\s+freq\w*\b/i, ["minimum freq"]],
+  // #5356: a technician asks whether something is still "live", "energized" or
+  // "hot", or whether it can shock them; manuals put that answer in a hazard
+  // statement worded "hazardous/dangerous voltage" or "shock hazard" (SMC Flex
+  // p.103). Only electrical phrasing fires: "live voltage", "hot wire", "the
+  // terminals are still live", "get shocked". "runs hot and output current is
+  // high" (temperature), "live data on the output terminals" and "mechanical
+  // shock rating" do not (Codex F1 on #5362).
+  [
+    ELECTRICAL_HAZARD_ASK,
+    ["hazardous voltage", "dangerous voltage", "shock hazard"],
+  ],
 ];
 
 /** Patterns for exact tokens that MUST be retrievable verbatim (they name a
@@ -51,6 +83,15 @@ const EXACT_PATTERNS: ReadonlyArray<RegExp> = [
   /\bF\d{2,4}\b/gi, // fault codes: F004
   /\b25[AB]-[A-Z0-9]+\b/gi, // PowerFlex catalog numbers
   /\b\d{2,3}-[A-Z]\d{2,}\b/gi, // generic catalog-ish
+  // #5127 — Rockwell catalog numbers whose prefix carries a letter or whose
+  // body has more segments: PowerFlex 4 "22A-B4P5N104", Micro820
+  // "2080-LC20-20QWB", Micro810 "2080-LC10-12-AWA", publication
+  // "22B-UM001J-EN-E". The first body segment starts with a letter and holds
+  // two digits; later segments may be numeric-only or letter-only. (?!-)
+  // refuses a prefix when another hyphenated segment follows, so a partial
+  // "2080-LC10" is not extracted from "2080-LC10-12-AWA". Voltage ranges
+  // ("120-240V", "380-480VAC") and dates stay ordinary text.
+  /\b\d{2,4}[A-Z]?-[A-Z](?=(?:[A-Z0-9]*\d){2})[A-Z0-9]{3,}(?:-[A-Z0-9]+)*(?!-)\b/gi,
 ];
 
 export type ExpandedQuery = {
@@ -132,6 +173,37 @@ const CAPS_MNEMONIC = {
   test: (w: string): boolean => DRIVE_MNEMONICS.has(w),
 };
 
+// A technician types a code from memory, the manual prints it from a table, and
+// the two disagree on leading zeros: forum-new fn-pf40-4 asked about "F081"
+// where the PowerFlex 40 manual lists "F81 Comm Loss", and fn-pf40-6 wrote
+// "A51-A54" for "A051…A054". Each spelling names the same row, so a code is
+// searched under both: the significant digits padded to three ("A51" → "A051",
+// "F81" → "F081") and the zeros stripped ("F081" → "F81"). A stripped form
+// keeps at least two digits — "F004" never becomes "F4", whose substring sits
+// inside F40…F49 on every fault page. One letter only: a two-letter prefix is
+// a family name or a drive mnemonic ("GS10", "oC"), never a zero-padded ID.
+export function codeSpellings(tok: string): string[] {
+  const m = /^([A-Za-z])(\d{2,4})$/.exec(tok.trim());
+  if (!m) return [tok];
+  const [, letters, digits] = m;
+  const out = new Set<string>([tok]);
+  const significant = digits.replace(/^0+/, "");
+  if (significant.length >= 2 && significant !== digits) out.add(`${letters}${significant}`);
+  if (digits.length < 3) out.add(`${letters}${digits.padStart(3, "0")}`);
+  return [...out];
+}
+
+// "parameter 60" / "param 60" / "parameters 60, 61" — the manual's own way of
+// naming a row in a numbered parameter list (E3 Plus "Input Assembly,
+// Parameter 60"). The number alone is meaningless; bound to its keyword it is
+// a whole-token phrase, like "Alarm 7".
+const PARAMETER_REF = /\b(?:parameter|param)s?\s*#?\s*(\d{1,4})\b/gi;
+
+// A hexadecimal code ("0xF003", Micro800 controller error codes) is a code by
+// its prefix alone: nothing else in a technician's sentence starts with 0x. It
+// needs no fault keyword next to it ("What does 0xF003 mean?").
+const HEX_CODE = /\b0x[0-9A-Fa-f]{2,8}\b/g;
+
 function extractCodeTokens(q: string): string[] {
   const out = new Set<string>();
   for (const m of q.matchAll(CODE_AFTER_KEYWORD)) {
@@ -155,7 +227,9 @@ function extractCodeTokens(q: string): string[] {
   if (words.length > 0 && words.length <= 2 && words.every((w) => codeLike(w) || CAPS_MNEMONIC.test(w))) {
     for (const w of words) out.add(w);
   }
-  return [...out];
+  for (const m of q.matchAll(PARAMETER_REF)) out.add(`parameter ${m[1]}`);
+  for (const m of q.matchAll(HEX_CODE)) out.add(m[0]);
+  return [...out].flatMap(codeSpellings).filter((t, i, a) => a.indexOf(t) === i);
 }
 
 /** The machine a retrieval lane is bound to (the notebook's or LOOK's identity). */
@@ -248,6 +322,25 @@ export function prioritizeCurrentCodeEvidence<T extends { content: string }>(
   return current.length === 0 ? ranked : [...current, ...rest];
 }
 
+/** Up to `seats` chunks of the record's OWN table rows lead the ranked list — only those that share at
+ *  least one question lexeme (#5449: the catalog-number exact lane puts the own row in the pool at rank 0,
+ *  and the lexical rerank cuts it behind prose when the row label does not carry the question's words —
+ *  "supply voltage" vs "Rated Voltage/Frequency"; the Micro820 row carries no "Micro820"). A row sharing no
+ *  lexeme (a fault-code question) is left where the rerank put it; `shared` returns that count. Order
+ *  among the seated rows: more shared lexemes first, then the rerank's order. */
+export function leadWithRecordRows<T>(ranked: T[], isRecordRow: (c: T) => boolean, shared: (c: T) => number, seats = 2): T[] {
+  if (seats <= 0 || ranked.length === 0) return ranked;
+  const own = ranked
+    .map((c, i) => ({ c, i, n: isRecordRow(c) ? shared(c) : 0 }))
+    .filter((x) => x.n > 0)
+    .sort((a, b) => b.n - a.n || a.i - b.i)
+    .slice(0, seats)
+    .map((x) => x.c);
+  if (own.length === 0) return ranked;
+  const lead = new Set(own);
+  return [...own, ...ranked.filter((c) => !lead.has(c))];
+}
+
 /** One source for both match sites: the SQL exact lane (`content ~* sql`) and
  *  the rerank boost (`re.test`). Whole token, case-insensitive, any whitespace
  *  between words, regex metacharacters (the dot in E.OV1) taken literally. */
@@ -280,6 +373,16 @@ export function expandIndustrialQuery(query: string): ExpandedQuery {
       if (/^[a-z]/i.test(tok) || /-/.test(tok)) exact.add(tok.toUpperCase());
     }
   }
+  // Foreman T-038 1d: a drive panel shows an alarm or fault as a letter plus
+  // the code ("A5001"), while the manual's code table lists the digits only
+  // (ACS355 p.356 "5001 … Check panel connection"). An A/F prefix on EXACTLY
+  // four digits also searches the digits; 3-digit parameter IDs (A410) do not.
+  for (const tok of [...exact]) {
+    const code = /^[AF](\d{4})$/.exec(tok);
+    if (code) exact.add(code[1]!);
+  }
+  // Both zero-padding spellings of a parameter or fault ID (see codeSpellings).
+  for (const tok of [...exact]) for (const s of codeSpellings(tok)) exact.add(s.toUpperCase());
   // "terminal 07" / "term 7" → the terminal number as an exact token.
   for (const m of lower.matchAll(/\b(?:terminal|term|digital input|din)\s*#?\s*0*(\d{1,2})\b/g)) {
     exact.add(`0${m[1]}`.slice(-2)); // 7 → "07"
@@ -297,7 +400,7 @@ export function expandIndustrialQuery(query: string): ExpandedQuery {
   // whole-token recall/rank lane. They remain query candidates, not identity.
   const quotedCodes = quoted.filter(token => /^[A-Za-z0-9_.-]+$/.test(token)
     && (codeLike(token) || /^[A-Z]{2,}$/.test(token)));
-  const codeTokens = [...new Set([...extractCodeTokens(q), ...quotedCodes])].slice(0, 4);
+  const codeTokens = [...new Set([...extractCodeTokens(q), ...quotedCodes])].slice(0, 8);
   const phrases = quoted.filter(phrase => !codeTokens.includes(phrase));
 
   // Build variants: original first (precision), then original + each synonym
@@ -310,7 +413,7 @@ export function expandIndustrialQuery(query: string): ExpandedQuery {
 
   return {
     variants: [...new Set(variants)].slice(0, 4),
-    exactTokens: [...exact].slice(0, 8),
+    exactTokens: [...exact].slice(0, 12),
     codeTokens,
     phrases: phrases.slice(0, 4),
   };
@@ -321,6 +424,9 @@ export type Rerankable = {
   rank: number; // ts_rank_cd from SQL (may be 0 for ILIKE-only candidates)
   sourcePage: number | null;
   docId: string | null;
+  /** IDF-weighted share of the question's lexemes this chunk holds (0..1),
+   *  computed by the caller over the retrieval scope; absent = 0. */
+  idfCover?: number;
 };
 
 // ---------------------------------------------------------------------------
@@ -364,6 +470,34 @@ function indexiness(text: string): number {
   const prose = countMatches(text, PROSE_WORDS);
   return ids / w - prose / w; // param-index heavy minus prose-heavy
 }
+// A table of contents or back-of-book index lists every section title once, so it
+// holds every topic word of a "where is X covered" question. Under
+// NOTEBOOK_LEXICAL_V2's presence-only IDF sum (no term frequency, no length
+// normalisation) such a chunk outranks the page that explains the topic
+// (Micro810: pp. 5, 123, 124 led over p. 51 for "controller password").
+// Shape-only and narrow: dot-leader contents lines, or short lines ending in
+// page references. Thresholds are pre-registered in
+// docs/evals/2026-10-26-lexical-v2-navigation-demotion-preregistration.md (amendment 1).
+const DOT_LEADER = /(?:\.\s?){4,}\s*\d{1,4}\b/g;
+const INDEX_ENTRY = /^[A-Za-z0-9].{0,58}\s\d{1,4}(?:,\s*\d{1,4})*$/;
+const PAGE_REFS = /\s\d{1,4}(?:,\s*\d{1,4})*$/;
+
+/** True when a chunk reads as a table of contents or a back-of-book index. */
+export function isNavigationChunk(text: string): boolean {
+  if (countMatches(text, DOT_LEADER) >= 3) return true;
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (lines.length === 0) return false;
+  const entries = lines.filter((l) => l.length <= 60 && INDEX_ENTRY.test(l));
+  if (entries.length < 8 || entries.length / lines.length < 0.5) return false;
+  if (lines.includes("Index")) return true;
+  // A continuation chunk of an index carries no heading. Line shape alone cannot
+  // tell "controller password 51" from a spec row "Number of relays 4" (Codex F1
+  // on #4832), so require index scale: 20+ entries whose label holds no digit.
+  // A spec or rating table is shorter, or its labels carry catalog numbers.
+  const wordEntries = entries.filter((l) => !/\d/.test(l.replace(PAGE_REFS, ""))).length;
+  return wordEntries >= 20;
+}
+
 function procedureScore(text: string): number {
   return Math.min(countMatches(text, PROC_SIGNALS), 6) / 6;
 }
@@ -445,6 +579,7 @@ export type RerankTraceRow = {
   index: number;
   proc: number;
   comm: number;
+  cover: number;
 };
 
 /**
@@ -458,13 +593,20 @@ export type RerankTraceRow = {
 export function rerankChunks<T extends Rerankable>(
   expanded: ExpandedQuery,
   chunks: T[],
-  opts?: { intent?: Intent; trace?: RerankTraceRow[] },
+  opts?: { intent?: Intent; trace?: RerankTraceRow[]; demoteNavigation?: boolean; idfCoverWeight?: number },
 ): T[] {
   const exact = expanded.exactTokens.map((t) => t.toLowerCase());
   const phrases = expanded.phrases.map((p) => p.toLowerCase());
   const codeRes = (expanded.codeTokens ?? []).map((t) => codeTokenMatcher(t).re);
+  // #5356: boost on the ADDED vocabulary only. The fold-in variant ("<question>
+  // <synonyms>") repeats the technician's own words, which nearly every candidate
+  // shares, so with it in the set every chunk reached the 4-hit cap and the
+  // synonym bonus could not single out the chunk worded like the manual (SMC Flex
+  // p.103 "hazardous voltage" sat at 15th). The pure-synonym variant and a query
+  // rewrite still count.
   const synTerms = expanded.variants
     .slice(1)
+    .filter((v) => !v.startsWith(`${expanded.variants[0]} `))
     .join(" ")
     .toLowerCase()
     .split(/\s+/)
@@ -479,6 +621,13 @@ export function rerankChunks<T extends Rerankable>(
   const scored = chunks.map((c, i) => {
     const text = c.content.toLowerCase();
     let score = (c.rank / maxRank) * 1.0; // 0..1 base
+    // Rarity, which ts_rank_cd ignores: the chunk that holds the question's
+    // rare words ("bootp", "local/remote") over one that repeats its common
+    // ones. Cover is 0..1 and SCALES the base (a chunk must score on the
+    // question's words at all before rarity can lift it), so a cover-only hit
+    // on forum chatter ("decided", "small project") cannot outrank a chunk that
+    // matches the question densely. 0 when the caller computed no cover.
+    score *= 1 + (c.idfCover ?? 0) * (opts?.idfCoverWeight ?? 0);
     let exactHit = false;
     // Exact-ID dominance is right when the ID is the SUBJECT (spec/param/fault
     // lookups). On a procedure question the ID is thread context, not the
@@ -521,12 +670,16 @@ export function rerankChunks<T extends Rerankable>(
       // parameter table IS spec material), just a value-material boost.
       score += specScore(c.content) * 1.5;
     }
+    // Contents/index pages are pointers, not answers: demote (never drop) them,
+    // for every intent, when the caller asks. A navigation chunk that names the
+    // asked code still outranks one that doesn't (exact hit +3.0 > penalty 2.0).
+    if (opts?.demoteNavigation && isNavigationChunk(c.content)) score -= 2.0;
     // broad / param_lookup / spec / generic: no index penalty. (Broad already has
     // facet fan-out + page diversity; an index penalty here MEASURABLY regressed
     // "what protections?" — protection evidence lives in fault tables that read
     // as index-like, so penalizing them demoted the answer's own evidence.)
 
-    opts?.trace?.push({ page: c.sourcePage, base: c.rank, score, exactHit, index: idx, proc, comm });
+    opts?.trace?.push({ page: c.sourcePage, base: c.rank, score, exactHit, index: idx, proc, comm, cover: c.idfCover ?? 0 });
     return { c, score, exactHit, i };
   });
 

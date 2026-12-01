@@ -14,6 +14,7 @@
 
 import { createHash } from "node:crypto";
 import { withTenantContext } from "@/lib/tenant-context";
+import { enqueueFixRecordedEvent, type EnqueueResult } from "@/capabilities/cmms-dispatch";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -107,7 +108,17 @@ export function validateFixInput(body: unknown): ValidateFixInputResult {
   return { ok: true, value: { symptom, fix, faultCode, sourceTurnId, clientRequestId } };
 }
 
-function mapRow(r: Record<string, unknown>): FixRecord {
+/**
+ * node-postgres returns timestamptz as a JS Date; String(Date) is not ISO-8601
+ * (#4060). Serialize every timestamp the record exposes as ISO-8601. A value
+ * that does not parse is passed through unchanged rather than throwing.
+ */
+export function toIsoTimestamp(value: unknown): string {
+  const d = value instanceof Date ? value : new Date(String(value));
+  return Number.isNaN(d.getTime()) ? String(value) : d.toISOString();
+}
+
+export function mapRow(r: Record<string, unknown>): FixRecord {
   return {
     id: String(r.id),
     notebookId: String(r.notebook_id),
@@ -116,12 +127,15 @@ function mapRow(r: Record<string, unknown>): FixRecord {
     faultCode: (r.fault_code as string) ?? null,
     fix: String(r.fix),
     recordedBy: (r.recorded_by as string) ?? null,
-    createdAt: String(r.created_at),
+    createdAt: toIsoTimestamp(r.created_at),
   };
 }
 
 export type InsertFixResult =
-  | { status: "created"; fix: FixRecord }
+  /** `event` is the domain event enqueued in the SAME transaction (#5020):
+   *  its delivery is `queued` only when the tenant's CMMS connection policy
+   *  opted in; otherwise the record is `saved` and nothing leaves the Hub. */
+  | { status: "created"; fix: FixRecord; event: EnqueueResult }
   | { status: "existing"; fix: FixRecord }
   | { status: "request_id_conflict" }
   | { status: "binding_changed" }
@@ -213,7 +227,26 @@ export async function insertFixRecord(
         fingerprint,
       ],
     );
-    if (res.rows.length > 0) return { status: "created", fix: mapRow(res.rows[0] as Record<string, unknown>) };
+    if (res.rows.length > 0) {
+      const fix = mapRow(res.rows[0] as Record<string, unknown>);
+      // #5020 slice B: the accepted record and its domain event commit together
+      // (same withTenantContext transaction, same client). If the event cannot
+      // be written the fix is not written either — never a saved fix whose
+      // event silently vanished, never an event for a fix that rolled back.
+      const event = await enqueueFixRecordedEvent(c, {
+        tenantId,
+        notebookId,
+        fixRecordId: fix.id,
+        sourceTurnId: input.sourceTurnId,
+        equipmentEntityId: fix.equipmentEntityId,
+        symptom: fix.symptom,
+        faultCode: fix.faultCode,
+        fix: fix.fix,
+        recordedBy,
+        occurredAt: fix.createdAt,
+      });
+      return { status: "created", fix, event };
+    }
     const prior = await c.query(
       `SELECT ${RETURN_COLS}, request_fingerprint FROM asset_fix_records
         WHERE tenant_id = $1::uuid AND notebook_id = $2::uuid AND client_request_id = $3::uuid`,

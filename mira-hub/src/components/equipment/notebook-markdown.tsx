@@ -19,9 +19,10 @@ import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkBreaks from "remark-breaks";
 import { findAndReplace } from "mdast-util-find-and-replace";
-import type { Root } from "mdast";
+import type { Root, Text } from "mdast";
 import { Check, Copy } from "lucide-react";
 import type { EvidenceCitation } from "@/lib/notebook-chat-types";
+import { JOB_NOTE_HEADER } from "@/capabilities/living-sheet/job-note-readback";
 
 /** Href prefix used to smuggle a citation marker through the mdast `link` node
  *  to the `a` component renderer. Never reaches the DOM as an <a>. */
@@ -145,6 +146,7 @@ export function AnswerMarkdown({
   onCite?: (c: EvidenceCitation) => void;
 }) {
   const citationIds = new Set(citations.map((c) => c.citationId));
+  const savedJobNote = content.startsWith(`${JOB_NOTE_HEADER}\n\n`);
   const components: Components = {
     a: ({ href, children, ...rest }) => {
       if (href?.startsWith(CITE_HREF_PREFIX)) {
@@ -195,7 +197,7 @@ export function AnswerMarkdown({
     ul: ({ children }) => <ul className="my-1 list-disc pl-5">{children}</ul>,
     ol: ({ children }) => <ol className="my-1 list-decimal pl-5">{children}</ol>,
     li: ({ children }) => <li className="my-0.5">{children}</li>,
-    p: ({ children }) => <p className="my-1">{children}</p>,
+    p: ({ children }) => <p className="my-1" style={savedJobNote ? { whiteSpace: "pre-wrap" } : undefined}>{children}</p>,
     h1: ({ children }) => <h3 className="mt-2 mb-1 text-base font-semibold">{children}</h3>,
     h2: ({ children }) => <h3 className="mt-2 mb-1 text-sm font-semibold">{children}</h3>,
     h3: ({ children }) => <h4 className="mt-2 mb-1 text-sm font-semibold">{children}</h4>,
@@ -207,7 +209,12 @@ export function AnswerMarkdown({
   };
   return (
     <ReactMarkdown
-      remarkPlugins={[remarkGfm, remarkBreaks, [remarkCitationChips, { citationIds }]]}
+      remarkPlugins={[remarkGfm, ...(savedJobNote ? [] : [remarkBreaks]), [remarkCitationChips, { citationIds }]]}
+      // The standard Markdown-to-HTML text handler trims indentation next to
+      // line breaks. Render the decoded note as literal text instead.
+      remarkRehypeOptions={savedJobNote ? {
+        handlers: { text: (_state, node: Text) => ({ type: "text", value: node.value }) },
+      } : undefined}
       components={components}
       // Only http(s)/mailto plus our chip hrefs survive; javascript: etc. are
       // stripped by react-markdown's default url transform.

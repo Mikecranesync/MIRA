@@ -1,21 +1,24 @@
 ---
 name: mira-architecture-guardian
-description: Use whenever a feature request, refactor proposal, or PR could expand MIRA outside its product wedge or break the grounded-by-default contract. Keeps Claude aligned with the North Star: Slack = front door, UNS/MQTT = nervous system, KG + component templates = memory, customer docs + work orders = evidence.
+description: >-
+  Use whenever a feature request, refactor proposal, or PR could expand MIRA outside its product wedge or break the grounded-by-default contract. Keeps Claude aligned with the North Star (NORTH_STAR.md): the same approved-context answer on every adapter, UNS/MQTT = nervous system, KG + component templates = memory, customer docs + work orders = evidence.
 ---
+
+> Updated for `NORTH_STAR.md` (2026-06-22, Codex review #6155 F5): Slack-first is superseded. Never require a Slack dependency; judge grounding and evidence parity across adapters. A fuller rewrite is tracked in #6160.
 
 # MIRA Architecture Guardian
 
 ## When to invoke
 
 - Any new feature, refactor, or scope change touching `mira-bots/`, `mira-pipeline/`, `mira-mcp/`, `mira-crawler/`, `mira-cmms/`, or `mira-web/`.
-- Any PR that adds a new front door (web chat, REST endpoint, voice, etc.) — verify it preserves the Slack-first contract.
+- Any PR that adds a new front door (web chat, REST endpoint, voice, etc.) — verify it renders the same approved-context answer (same engine, same grounding) as every other adapter, and that it has verified UNS context before any asset-specific troubleshooting. How that context is verified depends on the surface: chat surfaces (Slack, Telegram, email, web chat) ask the technician to confirm (`.claude/rules/uns-confirmation-gate.md`); direct connections (Ignition, Perspective, MQTT/Sparkplug, PLC bridge, Hub display, QR deep-link) are certified by the connection and must **reject** an asset-specific troubleshooting turn with no resolvable UNS identity (`{"error":"uns_required"}`), never fall back to asking the technician. General or educational questions ("what is a VFD?") need no UNS identity and are answered, and turns flagged `cross_asset` are handled as surveys (`.claude/rules/direct-connection-uns-certified.md`, "When this does NOT apply").
 - Any commit that touches the FSM, the engine, or the response generator — verify grounding remains intact.
 - Any time a request sounds like "make MIRA do X" where X is generic.
 
 ## Architecture invariants
 
 1. **MIRA is not a generic AI chatbot.** It answers grounded maintenance questions. If a request would produce un-grounded chitchat, push back.
-2. **Slack is the front door.** Other adapters (Telegram, email, gchat, reddit) follow Slack's contract — same engine, same gate, same grounding. Slack is not optional.
+2. **Every adapter renders the same approved-context answer.** Slack, Telegram, Ignition, QR, web and email are consumption surfaces of one contract: same engine, same gate, same grounding. No adapter is required; none may fork the contract.
 3. **UNS / MQTT is the live context layer.** Plant context comes from `mira-crawler/ingest/uns.py` + the `mira-relay/` + Ignition tag streams. New context sources must integrate here, not bypass.
 4. **Component templates + knowledge graph are memory.** Reusable knowledge lives in `kg_entities` + `kg_relationships`. Per-tenant per-instance specifics extend the templates.
 5. **Customer docs and work orders are evidence.** Ingestion (manuals, drawings, work-order history) is what makes answers groundable. Never ungrounded.

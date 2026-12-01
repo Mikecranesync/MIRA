@@ -7,6 +7,8 @@ description: >
   GS10 talking", "what baud/parity is this serial device", RS-485 commissioning, or any
   Modbus/EtherNet-IP/CIP register-meaning question. Carries the codified fieldbus
   knowledge (so we stop re-teaching ourselves Modbus) and drives plc/discover.py.
+# Manual-only: scans live networks and buses. Explicit invocation only in either client.
+disable-model-invocation: true
 ---
 
 # Fieldbus Discovery
@@ -34,6 +36,8 @@ python plc/discover.py
 
 # explicit subnet + RS-485 sweep for the GS10
 # NOTE: --serial REQUIRES --serial-bus-idle (RS-485 is single-master; see below).
+# STOP first: ask the human to confirm the PLC/bus master is offline (or this
+# adapter is the sole master). Claude never adds --serial-bus-idle on its own.
 python plc/discover.py --subnet 192.168.1.0/24 \
     --serial /dev/tty.usbserial-XXXX --serial-bus-idle
 
@@ -73,7 +77,8 @@ a profile — don't hard-code it in the tool.** Contract: `device-profiles/_sche
 - **Read** FCs (all discovery uses): FC1 coils, FC2 discrete inputs, FC3 holding regs,
   FC4 input regs. **Write** FCs (never in discovery): FC5/6/15/16.
 - Addresses: `4xxxxx` = holding register (1-based display), Modbus offset = display − 400001.
-  Coils `0xxxxx`. The deployed Micro820 map is `plc/MbSrvConf_v4.xml` (22 coils + 17 HRs).
+  Coils `0xxxxx`. The deployed Micro820 map is `plc/MbSrvConf_v4.xml` (count its coils and
+  holding registers from the file; don't rely on a remembered number).
 - RTU framing string `8N2` = 8 data bits / No parity / 2 stop bits.
 
 ### EtherNet/IP / CIP List Identity
@@ -99,13 +104,15 @@ is ~`combos × addrs × timeout`: default ≈ a few minutes, `--thorough` (addr 
 
 - **Micro820 Modbus returns exception 1 (ILLEGAL_FUNCTION) on every read until the
   MbSrvConf map is deployed** in CCW. TCP 502 opens, reads fail. Fix:
-  `python plc/deploy_modbus_map.py --auto` (drops the 22/17 v4 map).
+  `python plc/deploy_modbus_map.py --auto --dry-run` first, then without `--dry-run` once a human confirms (drops the v4 map).
 - **GS10 P09.04=13 is 8N2, NOT 8N1.** (`RESUME_VFD_COMMISSIONING.md` had `12`/8N1 — wrong;
   `GS10_Integration_Guide.md` is authoritative.) Wrong framing = silent no-reply.
 - **MSG-block ErrorID=255 = the message never completed** → the CCW serial port config
   was never actually downloaded (a CCW download/sync problem), **not** a wiring fault.
 - **ErrorID 55 / fault CE10 (58) = comm timeout** → swap D+/D−, recheck baud/parity, P09.03.
-- **Built-in RS-485 is Channel 0, not Channel 2.**
+- **Micro820 embedded RS-485 is Channel 2** for the live Prog_init lineage
+  (`plc/GS10_Integration_Guide.md`). Channel 0 belonged to the retired Prog2 lineage.
+  (`device-profiles/micro820.yaml` still says Channel 0; trust the guide.)
 
 These live authoritatively in `device-profiles/{gs10,micro820}.yaml` `gotchas:` — update
 the profile when you learn a new one, not this file.

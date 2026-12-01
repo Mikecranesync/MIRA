@@ -1,5 +1,5 @@
 import type { PlatformAdapter, ProjectItem, ShellAction, ShellState } from "@factorylm/interaction";
-import { useEffect, useRef, useState, type Dispatch, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type Dispatch, type ReactNode } from "react";
 import { AssistantThread } from "./assistant/AssistantThread";
 import { Composer } from "./Composer";
 import { Conversation } from "./Conversation";
@@ -31,6 +31,10 @@ export interface FactoryLMShellProps {
    * The composer, header, navigation and layers are identical for both.
    */
   readonly conversationSurface?: ConversationSurface;
+  /** Host-owned navigation body; replaces the project tree when present (see Sidebar). */
+  readonly navigationContent?: ReactNode;
+  /** Rendered at the top of the composer, inside its sticky area (e.g. the question target). */
+  readonly composerAccessory?: ReactNode;
 }
 
 export type ConversationSurface = "classic" | "assistant";
@@ -125,16 +129,26 @@ export function closeLayerAction(layer: LayerName): ShellAction {
   }
 }
 
-export function FactoryLMShell({ state, dispatch, adapter, hooks, onOpenItem, onSelectProject, navigationFooter, conversationSurface = "classic" }: FactoryLMShellProps) {
+export function FactoryLMShell({ state, dispatch, adapter, hooks, onOpenItem, onSelectProject, navigationFooter, conversationSurface = "classic", navigationContent, composerAccessory }: FactoryLMShellProps) {
   // Only an accepted composer send re-arms scrolling. Message IDs can change
   // when a live answer is persisted or older history is refreshed.
   const [sendRevision, setSendRevision] = useState(0);
+  // #5746 r6 F7: the composer's own send, so Try again on a draft goes through the host's check.
+  const composerSubmit = useRef<(() => boolean) | null>(null);
+  const submitDraft = useCallback(() => composerSubmit.current?.() ?? false, []);
   const composerHooks = hooks?.onSend ? {
     ...hooks,
     onSend: (...args: Parameters<NonNullable<HostHooks["onSend"]>>) => {
       hooks.onSend!(...args);
       setSendRevision((revision) => revision + 1);
     },
+    ...(hooks.onComposerSend ? {
+      onComposerSend: (...args: Parameters<NonNullable<HostHooks["onComposerSend"]>>) => {
+        const accepted = hooks.onComposerSend!(...args);
+        if (accepted) return accepted.then(() => setSendRevision(revision => revision + 1));
+        setSendRevision(revision => revision + 1);
+      },
+    } : {}),
   } : hooks;
   const composerDispatch: Dispatch<ShellAction> = (action) => {
     dispatch(action);
@@ -166,6 +180,8 @@ export function FactoryLMShell({ state, dispatch, adapter, hooks, onOpenItem, on
   // so re-renders never re-subscribe two document listeners.
   const closeTopRef = useRef(closeTop);
   closeTopRef.current = closeTop;
+  const topLayerRef = useRef(top);
+  topLayerRef.current = top;
 
   useEffect(() => {
     // A native modal <dialog> (the photo viewer) sits above every shell layer:
@@ -173,7 +189,8 @@ export function FactoryLMShell({ state, dispatch, adapter, hooks, onOpenItem, on
     // underneath — never navigates away from an open photo.
     const openDialog = () => document.querySelector<HTMLDialogElement>("dialog[open]");
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || openDialog()) return;
+      // Escape dismisses a layer; only an explicit Back may leave the thread.
+      if (event.key !== "Escape" || event.defaultPrevented || openDialog() || topLayerRef.current === null) return;
       event.preventDefault();
       closeTopRef.current();
     };
@@ -202,7 +219,7 @@ export function FactoryLMShell({ state, dispatch, adapter, hooks, onOpenItem, on
   >
     {scrimLayer ? <div className="fl-scrim" data-layer={scrimLayer} aria-hidden="true" onClick={closeTop} /> : null}
     <Overlay layer="navigation" active={state.navigationVisible} modal={layered} trapsTab={top === "navigation"}>
-      <Sidebar state={state} dispatch={dispatch} onOpenItem={onOpenItem} onSelectProject={onSelectProject} footer={navigationFooter} inert={layered && !state.navigationVisible} hooks={hooks} />
+      <Sidebar state={state} dispatch={dispatch} onOpenItem={onOpenItem} onSelectProject={onSelectProject} footer={navigationFooter} content={navigationContent} inert={layered && !state.navigationVisible} hooks={hooks} />
     </Overlay>
     <main className="fl-shell__main">
       <ThreadHeader state={state} dispatch={dispatch} />
@@ -212,8 +229,13 @@ export function FactoryLMShell({ state, dispatch, adapter, hooks, onOpenItem, on
       {conversationSurface === "assistant"
         ? <AssistantThread sendRevision={sendRevision} state={state} dispatch={dispatch} adapter={adapter} hooks={hooks} />
         : <Conversation sendRevision={sendRevision} state={state} dispatch={dispatch} adapter={adapter} hooks={hooks} />}
-      {state.sendError ? <SendError error={state.sendError} dispatch={dispatch} draft={state.draft} turnId={state.thread.turns.at(-1)?.id} hooks={hooks} /> : null}
-      <Composer state={state} dispatch={composerDispatch} adapter={adapter} hooks={composerHooks} attachmentTrapsTab={top === "attachment-menu"} />
+      {/* The send error rides with the composer (#5572): the page scrolls and the
+          composer is pinned to the bottom, so a banner left in the flow above it
+          stays under the composer until the very end of the thread. */}
+      <div className="fl-shell__dock" data-menu-open={top === "attachment-menu" ? "true" : undefined}>
+        {state.sendError ? <SendError error={state.sendError} dispatch={dispatch} draft={state.draft} turnId={state.thread.turns.at(-1)?.id} hooks={hooks} submitDraft={hooks?.onComposerSend ? submitDraft : undefined} /> : null}
+        <Composer state={state} dispatch={composerDispatch} adapter={adapter} hooks={composerHooks} attachmentTrapsTab={top === "attachment-menu"} accessory={composerAccessory} submitRef={composerSubmit} />
+      </div>
     </main>
     <Overlay layer="inspector" active={inspectorOpen(state)} modal={layered} trapsTab={top === "inspector"}>
       <Inspector state={state} />

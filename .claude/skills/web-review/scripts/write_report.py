@@ -3,7 +3,7 @@
 
 Usage:
   python3 write_report.py --host factorylm.com --findings-file /tmp/f.json \
-                          --out /Users/factorylm/mira/wiki/reviews/2026-04-25-factorylm.com.md
+                          --out wiki/reviews/2026-04-25-factorylm.com.md
 """
 from __future__ import annotations
 

@@ -15,6 +15,9 @@
 //   POST /preventive-maintenances/search    — same paging shape
 //   GET  /assets/{id}, /work-orders/{id}    — single record
 //   GET  /health-check                      — liveness probe
+//   GET  /comments/count/{workOrderId}      — { count } — v1.6.0+ only; 404/405 on older deploys (#5020)
+//   POST /comments                          — { workOrder:{id}, content } → CommentShowDTO
+//   POST /comments/search/{workOrderId}     — {} → CommentShowDTO[] (includes synthetic system rows)
 //
 // Asset IDs in Atlas are integers; we transport them as strings on the NeonDB
 // side (`atlas_id TEXT`) and coerce when calling Atlas. Same for PM IDs.
@@ -26,6 +29,35 @@
 const TOKEN_TTL_MS = 23 * 60 * 60 * 1000;
 const DEFAULT_TIMEOUT_MS = 10_000;
 const SEARCH_TIMEOUT_MS = 15_000;
+
+// Atlas v1.8.0 cannot serve two requests for the same account at once (#5205).
+// It hands every request the same cached, detached user object and lazily
+// loads its `superAccountRelations` on each search; concurrent loads race and
+// fail with NullPointerException / IllegalStateException / Hibernate
+// LazyInitializationException (WorkOrderService.java:551,
+// PreventiveMaintenanceController.java:70). Sequential calls never fail, warm
+// or cold. So every request for one Atlas account waits for the previous one.
+// This only orders requests inside one Node process; another process using the
+// same account can still collide.
+const accountLanes = new Map<string, Promise<void>>();
+
+export function atlasAccountKey(baseUrl: string, user: string): string {
+  return `${baseUrl.replace(/\/$/, "")}\n${user}`;
+}
+
+export function runInAtlasAccountLane<T>(key: string, task: () => Promise<T>): Promise<T> {
+  const previous = accountLanes.get(key) ?? Promise.resolve();
+  const run = previous.then(task);
+  const settled = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  accountLanes.set(key, settled);
+  void settled.then(() => {
+    if (accountLanes.get(key) === settled) accountLanes.delete(key);
+  });
+  return run;
+}
 
 export interface AtlasClientOptions {
   /** Full base URL including any /api prefix the gateway requires. */
@@ -73,6 +105,18 @@ export interface AtlasPM {
   description?: string;
   asset?: { id: number } | null;
   updatedAt?: string;
+  [k: string]: unknown;
+}
+
+// Atlas v1.6.0+ CommentShowDTO. `search` results also include synthetic
+// system-generated history rows (system=true) that are not technician notes —
+// callers filter those out when looking for a delivered work-log marker.
+export interface AtlasComment {
+  id: number;
+  content?: string;
+  system?: boolean;
+  createdAt?: string;
+  user?: { id?: number; firstName?: string; lastName?: string } | null;
   [k: string]: unknown;
 }
 
@@ -154,27 +198,29 @@ export class AtlasClient {
     if (!token) {
       throw new AtlasAuthError("Atlas not configured (ATLAS_API_USER/PASSWORD missing)");
     }
-    const res = await fetch(`${this.baseUrl}${path}`, {
-      method,
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`,
-      },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(timeoutMs),
+    return runInAtlasAccountLane(atlasAccountKey(this.baseUrl, this.user), async () => {
+      const res = await fetch(`${this.baseUrl}${path}`, {
+        method,
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (res.status === 401 || res.status === 403) {
+        // Token may have expired earlier than expected; drop cache so the next
+        // worker tick re-authenticates rather than spinning on stale credentials.
+        this.invalidateToken();
+      }
+      if (!res.ok) {
+        const text = await res.text().catch(() => "");
+        throw new AtlasHttpError(res.status, text, path);
+      }
+      // Some Atlas DELETE/PATCH endpoints return 204 No Content; handle gracefully.
+      if (res.status === 204) return {} as T;
+      return (await res.json()) as T;
     });
-    if (res.status === 401 || res.status === 403) {
-      // Token may have expired earlier than expected; drop cache so the next
-      // worker tick re-authenticates rather than spinning on stale credentials.
-      this.invalidateToken();
-    }
-    if (!res.ok) {
-      const text = await res.text().catch(() => "");
-      throw new AtlasHttpError(res.status, text, path);
-    }
-    // Some Atlas DELETE/PATCH endpoints return 204 No Content; handle gracefully.
-    if (res.status === 204) return {} as T;
-    return (await res.json()) as T;
   }
 
   // ── Work orders ─────────────────────────────────────────────────────────────
@@ -269,6 +315,23 @@ export class AtlasClient {
     } catch (e) {
       return { ok: false, error: String(e) };
     }
+  }
+
+  // ── Comments (work-order write-back, #5020) ──────────────────────────────────
+  // Only present on Atlas v1.6.0+ (upstream fabbff237, 2026-04-08). On older
+  // deploys every /comments/* request 404s or 405s — callers must treat that
+  // as "unsupported", never as a signal to fall back to a destructive write.
+
+  countComments(workOrderId: string | number): Promise<{ count: number }> {
+    return this.request("GET", `/comments/count/${workOrderId}`);
+  }
+
+  createComment(payload: { workOrder: { id: number }; content: string }): Promise<AtlasComment> {
+    return this.request("POST", "/comments", payload);
+  }
+
+  searchComments(workOrderId: string | number): Promise<AtlasComment[]> {
+    return this.request("POST", `/comments/search/${workOrderId}`, {});
   }
 }
 

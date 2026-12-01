@@ -41,19 +41,23 @@ test.describe("factorylm.com — marketing site", () => {
     await expect(page).toHaveTitle(/FactoryLM/i);
   });
 
-  test("pricing: 200 OK + pricing cards visible", async ({ page }) => {
+  test("pricing: redirects to the demo page, no published price, Email Mike CTA visible", async ({ page }) => {
+    // #5747: the new site retired /pricing; it 302s to /demo. #4570 still holds:
+    // no dollar prices, and the page routes a visitor to Mike.
     const res = await page.goto(WEB + "/pricing", { waitUntil: "domcontentloaded" });
     expect(res?.status()).toBe(200);
+    expect(new URL(page.url()).pathname).toBe("/demo");
+    // Route identity first, so a homepage served at /demo cannot pass.
+    await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
+      "href",
+      "https://factorylm.com/demo",
+    );
+    await expect(page).toHaveTitle(/FactoryLM/i);
 
-    // At least one price tier with a dollar amount
-    const priceEl = page.locator(".card-price").first();
-    await expect(priceEl).toBeVisible({ timeout: 10_000 });
+    const body = await page.locator("body").innerText();
+    expect(body).not.toMatch(/\$\s?\d/);
 
-    // Pricing page title
-    await expect(page).toHaveTitle(/Pricing/i);
-
-    // At least one CTA button on the page
-    const cta = page.locator(".card-cta").first();
+    const cta = page.locator('a[href^="mailto:mike@factorylm.com"]', { hasText: /Email Mike/i }).first();
     await expect(cta).toBeVisible();
   });
 

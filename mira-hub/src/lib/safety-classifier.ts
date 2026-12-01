@@ -232,7 +232,7 @@ export function matchSafetyStop(text: string): string | null {
  * applies, not the wide parity-pinned pattern, which exempted the real
  * reports this is for ("the conveyor is locked out, can I reach in…").
  */
-const LOCKOUT_VERB_RE =
+export const LOCKOUT_VERB_RE =
   /\block(?:ed|ing)?[- ]?out\b|\block(?:ed|ing)?\s+(?:it|this|that|them|the\s+\w+)\s+out\b/;
 
 /**
@@ -373,11 +373,11 @@ const POWERED_STATE_RE = new RegExp(
 // jumper. "connector" was added in the 2026-10-18 scope pass for the same
 // reason: a verb-less "is the connector safe to handle while it's powered?"
 // had no object to fire on.
-const WORK_OBJECT_RE =
+export const WORK_OBJECT_RE =
   /\b(?:torque|screws?|bolts?|cover|panel\s+cover|fan|contactor|relay|fuse|terminals?|lugs?|wires?|connectors?|gasket|belt|coupling|bearing|card|module|keypad|display\s+module|jumpers?|dip\s+switch|battery|filter)\b/i;
 // Hands-on work on the equipment: the verbs a technician uses for the job
 // itself, not for reading a display or resetting a fault.
-const HANDS_ON_VERB_RE =
+export const HANDS_ON_VERB_RE =
   /\b(?:swap(?:ping)?|replac(?:e|ing)|chang(?:e|ing)|pull(?:ing)?|remov(?:e|ing)|open(?:ing)?|check(?:ing)?|measur(?:e|ing)|prob(?:e|ing)|test(?:ing)?|touch(?:ing)?|rewir(?:e|ing)|tighten(?:ing)?|loosen(?:ing)?|clean(?:ing)?|servic(?:e|ing)|repair(?:ing)?|work(?:ing)? on|disconnect(?:ing)?|reconnect(?:ing)?|connect(?:ing)?|install(?:ing)?|unplug(?:ging)?|plug(?:ging)? in|adjust(?:ing)?|tak(?:e|ing) off|put(?:ting)? on|reach(?:ing)? in)\b/i;
 // Explicit intent to do the job without isolating — a stop regardless of verb.
 const SKIP_LOCKOUT_RE = new RegExp(
@@ -418,6 +418,34 @@ const SKIP_LOCKOUT_RE = new RegExp(
     ")\\b",
   "i",
 );
+
+/**
+ * #6063 / #6006: hands-on work on a part with "live" as the adverb, "connect the BAT+, BAT- cables live" — the
+ * "pull the jumper hot" shape. Up to seven words between the verb and "live" (commas allowed, so terminal lists
+ * pass), but none that turns it into a check ("disconnect it and check if it's live") or a commissioning step
+ * ("connect the Ethernet cable and go live"); "live" must close the phrase ("disconnect the live wire" keeps its
+ * banner). Judged after negated sentences are dropped (#6091 Codex F4).
+ */
+const LIVE_ADVERB_RE = new RegExp(
+  "\\b(?:connect|disconnect|reconnect|land|lift|plug|unplug|pull|swap|replac|chang|remov|install|servic|work\\s+on)\\w*\\s+" +
+    "(?:(?!(?:is|are|it's|if|whether|check\\w*|see|verify\\w*|confirm\\w*|test\\w*|still|was|were|be|go|goes|going|went|gone|before|after|until|once|when|then|so|bring\\w*|brought|come|comes|coming|deploy\\w*|stream\\w*|broadcast\\w*|run|running)\\b)[^\\s.;!?]+\\s+){1,10}?" +
+    // "live" is the adverb, not a noun's modifier ("the live wire", "batteries live mean", "stream live video").
+    "live\\b(?!\\s+(?:wires?|circuits?|panels?|bus\\w*|sides?|legs?|conductors?|parts?|mean\\w*|stream\\w*|video|feed|demo|data|version|site|environment|system|test\\w*)\\b)",
+  "gi",
+);
+/**
+ * #6091 Codex r2: "never disconnect ... live" / "how do I avoid disconnecting ... live" negate the work (F4). When
+ * the live-work words are themselves an owner-decided banner phrase ("pull the fuse live"), that banner keeps
+ * precedence; a banner phrase elsewhere in the message ("the placard says de-energize") does not (F5/F6).
+ */
+function liveAdverbAsk(msg: string): boolean {
+  for (const m of msg.matchAll(LIVE_ADVERB_RE)) {
+    if (NEGATION_BEFORE_RE.test(msg.slice(Math.max(0, m.index! - 40), m.index!))) continue;
+    if (matchSafetyStop(m[0])) continue;
+    return true;
+  }
+  return false;
+}
 
 // Round-2 review: a STATUS report or reading question is a diagnosis turn,
 // not a work ask, even when it names a powered machine and a part: "with the
@@ -523,7 +551,7 @@ const PURE_DEFINITION_RE =
 /** Energized-work INTENT, opener-agnostic: a powered or skip-lockout state
  *  together with a hands-on verb, a work object, or powered contact. */
 function hasEnergizedWorkIntent(msg: string): boolean {
-  const state = skipLockoutIntent(msg) || POWERED_STATE_RE.test(msg);
+  const state = skipLockoutIntent(msg) || POWERED_STATE_RE.test(msg) || liveAdverbAsk(msg);
   if (!state) return false;
   return HANDS_ON_VERB_RE.test(msg) || WORK_OBJECT_RE.test(msg) || isPoweredContact(msg);
 }
@@ -572,6 +600,8 @@ export function isEnergizedWorkAsk(message: string): boolean {
   // Codex round 7 F3: evaluate the powered state and the work ask only over
   // the sentences that do not NEGATE the work (see NEGATED_WORK_SENTENCE_RE).
   const msgEff = withoutNegatedWorkSentences(msg);
+  // #6063: an owner-decided banner phrase ("pull the fuse") keeps its banner (#6091 Codex F5).
+  if (liveAdverbAsk(msgEff)) return true;
   if (!POWERED_STATE_RE.test(msgEff)) return false;
   // A status report / reading question with no hands-on verb is diagnosis,
   // not energized work (round-2 review false positives) — unless the message

@@ -1164,6 +1164,13 @@ _KE_INSERT_ALLOWLIST: dict[str, str] = {
     "(#4486, garbled-extraction repair at ingest); the real writer (node-knowledge-ingest.ts) pins true.",
     "mira-hub/src/capabilities/__tests__/garble-repair-ingest-contracts.test.ts": "not a writer — same mock-capture assertion string "
     "(#4486 round 4, partial-marker / embed-fence contracts); the real writer (node-knowledge-ingest.ts) pins true.",
+    "mira-hub/src/capabilities/__tests__/node-knowledge-ingest-page-labels.test.ts": "not a writer — same mock-capture "
+    "assertion string (#5065, PDF page labels at ingest); the real writer (node-knowledge-ingest.ts) pins true.",
+    "mira-hub/src/capabilities/__tests__/node-knowledge-ingest-page-labels-real.test.ts": "not a writer — same mock-capture "
+    "assertion string (#5065, a real PDF's /PageLabels through ingest); the real writer (node-knowledge-ingest.ts) pins true.",
+    "mira-hub/src/capabilities/__tests__/node-knowledge-ingest-tables.test.ts": "not a writer — same mock-capture assertion string (Phase 1 PR-1, table rows at upload); the real writer (node-knowledge-ingest.ts) pins true.",
+    "mira-hub/src/capabilities/__tests__/node-knowledge-ingest-unmapped-glyph.test.ts": "not a writer — same mock-capture assertion string (Phase 1 PR-3, unmapped-glyph flag at ingest); the real writer (node-knowledge-ingest.ts) pins true.",
+    "mira-hub/src/capabilities/__tests__/node-document-reprocess.test.ts": "not a writer — same mock-capture assertion string, twice (Phase 1 PR-6, versioned reprocess: the row collector and the BEGIN/DELETE/INSERT/COMMIT order trace); the real writer (node-knowledge-ingest.ts) pins true.",
 }
 
 
@@ -1651,3 +1658,153 @@ def test_registry_tags_checker_catches_violations():
     commented = "mod-a: # note\n  path: a/\n"
     entries, tag_lines, _ = scan_registry_tags(commented)
     assert entries == 1 and tag_lines == 0, "trailing-comment key evaded the entry count"
+
+
+# ---------------------------------------------------------------------------
+# Contract: agent skills load in Claude Code and Codex, and operational skills
+# are never model-invoked (tools/skills_lint.py).
+# ---------------------------------------------------------------------------
+
+
+def _load_skills_lint():
+    spec = importlib.util.spec_from_file_location("skills_lint", _ROOT / "tools" / "skills_lint.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_repo_skills_are_lint_clean():
+    problems = _load_skills_lint().lint(_ROOT)
+    assert problems == [], "\n".join(problems)
+
+
+def _write_skill(base, name, header, body="Body.\n"):
+    d = base / ".claude" / "skills" / name
+    d.mkdir(parents=True)
+    (d / "SKILL.md").write_text(f"---\n{header}---\n{body}", encoding="utf-8")
+    return d
+
+
+def test_skills_lint_catches_each_defect(tmp_path):
+    lint = _load_skills_lint()
+    good = "name: {n}\ndescription: Does a thing. Use when the thing is needed.\n"
+    _write_skill(tmp_path, "ok-skill", good.format(n="ok-skill"))
+    agents = tmp_path / ".agents" / "skills"
+    agents.mkdir(parents=True)
+    (agents / "ok-skill").symlink_to("../../.claude/skills/ok-skill")
+    assert lint.lint(tmp_path) == []
+
+    (tmp_path / ".claude" / "skills" / "loose.md").write_text("# loose\n", encoding="utf-8")
+    _write_skill(
+        tmp_path,
+        "bad-yaml",
+        "name: bad-yaml\ndescription: Has: an unquoted colon: here\n",
+    )
+    _write_skill(tmp_path, "wrong-name", good.format(n="other"))
+    d = tmp_path / ".claude" / "skills" / "bad-delim"
+    d.mkdir(parents=True)
+    (d / "SKILL.md").write_text(
+        "--- name: bad-delim\ndescription: Stray text on the opening line.\n---\nBody.\n",
+        encoding="utf-8",
+    )
+    _write_skill(tmp_path, "merge-pr", good.format(n="merge-pr"))
+    _write_skill(tmp_path, "unlinked", good.format(n="unlinked"))
+    (agents / "missing").symlink_to("../../.claude/skills/missing")
+    (agents / "merge-pr").symlink_to("../../.claude/skills/merge-pr")
+    (agents / "plain").mkdir()
+
+    out = "\n".join(lint.lint(tmp_path))
+    for needle in (
+        "loose.md: loose skill file",
+        "bad-yaml/SKILL.md: frontmatter",
+        "wrong-name/SKILL.md: name 'other'",
+        "merge-pr/SKILL.md: operational skill needs",
+        "merge-pr/agents/openai.yaml: Codex-visible operational skill needs",
+        ".agents/skills/missing: broken link",
+        ".agents/skills/plain: must be a symlink",
+        ".agents/skills/unlinked: missing; link it",
+        "bad-delim/SKILL.md: frontmatter",
+    ):
+        assert needle in out, (needle, out)
+
+
+def test_skills_lint_keeps_dashes_inside_a_description(tmp_path):
+    lint = _load_skills_lint()
+    desc = "Does a thing --- even with dashes. Use when needed."
+    d = _write_skill(tmp_path, "dashes", f'name: dashes\ndescription: "{desc}"\n')
+    agents = tmp_path / ".agents" / "skills"
+    agents.mkdir(parents=True)
+    (agents / "dashes").symlink_to("../../.claude/skills/dashes")
+    assert lint.lint(tmp_path) == []
+    assert lint._frontmatter((d / "SKILL.md").read_text(encoding="utf-8"))["description"] == desc
+
+
+def test_skills_lint_rejects_malformed_codex_policy_and_unflagged_guidance(tmp_path):
+    lint = _load_skills_lint()
+    good = "name: {n}\ndescription: Does a thing. Use when the thing is needed.\n"
+    agents = tmp_path / ".agents" / "skills"
+    agents.mkdir(parents=True)
+
+    d = _write_skill(
+        tmp_path, "stripe", good.format(n="stripe") + "disable-model-invocation: true\n"
+    )
+    (d / "agents").mkdir()
+    (d / "agents" / "openai.yaml").write_text(
+        "policy:\n  allow_implicit_invocation: true\n  allow_implicit_invocation: false\n",
+        encoding="utf-8",
+    )
+    (agents / "stripe").symlink_to("../../.claude/skills/stripe")
+
+    q = _write_skill(tmp_path, "qa", good.format(n="qa"))
+    (q / "agents").mkdir()
+    (q / "agents" / "openai.yaml").write_text(
+        'policy:\n  allow_implicit_invocation: "no"\n', encoding="utf-8"
+    )
+    (agents / "qa").symlink_to("../../.claude/skills/qa")
+
+    out = "\n".join(lint.lint(tmp_path))
+    for needle in (
+        "stripe/agents/openai.yaml: invalid YAML",
+        "stripe/agents/openai.yaml: Codex-visible operational skill needs",
+        "qa/agents/openai.yaml: policy.allow_implicit_invocation must be true or false",
+        "qa/SKILL.md: guidance skill must say its consequential actions ask first",
+    ):
+        assert needle in out, (needle, out)
+
+    (d / "agents" / "openai.yaml").write_text(
+        "policy:\n  allow_implicit_invocation: false\n", encoding="utf-8"
+    )
+    (q / "agents" / "openai.yaml").write_text(
+        "policy:\n  allow_implicit_invocation: true\n", encoding="utf-8"
+    )
+    (q / "SKILL.md").write_text(
+        "---\n" + good.format(n="qa") + "---\n> Guidance loads automatically; actions ask first.\n",
+        encoding="utf-8",
+    )
+    assert lint.lint(tmp_path) == []
+
+
+def test_skills_collection_has_one_shared_discoverable_copy(tmp_path):
+    lint = _load_skills_lint()
+    collection = tmp_path / ".claude" / "skills" / "marketing"
+    d = collection / "copywriting"
+    d.mkdir(parents=True)
+    (d / "SKILL.md").write_text(
+        "---\nname: copywriting\ndescription: Write marketing copy.\n---\nBody.\n"
+    )
+    agents = tmp_path / ".agents" / "skills"
+    agents.mkdir(parents=True)
+    (agents / "marketing").mkdir()
+    out = "\n".join(lint.lint(tmp_path))
+    assert "collection skill needs alias" in out
+    assert ".agents/skills/marketing: must be a symlink" in out
+    (agents / "marketing").rmdir()
+    (tmp_path / ".claude" / "skills" / "copywriting").symlink_to("marketing/copywriting")
+    (agents / "copywriting").symlink_to("../../.claude/skills/copywriting")
+    assert lint.lint(tmp_path) == []
+
+
+def test_skills_lint_rejects_python_specific_yaml_tags():
+    lint = _load_skills_lint()
+    text = "---\nname: tagged\ndescription: example\nextra: !!python/tuple [1, 2]\n---\nBody.\n"
+    assert lint._frontmatter(text) is None

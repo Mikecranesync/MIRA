@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { StreamResult, PersistedTurn } from "@/components/equipment/notebook-chat-utils";
 import type { EvidenceCitation } from "@/lib/notebook-chat-types";
-import { ENERGIZED_ELECTRICAL_HAZARD } from "@/lib/safety-classifier";
+import { ENERGIZED_ELECTRICAL_HAZARD, hazardBanner } from "@/lib/safety-classifier";
 import {
   answerTurnId,
   basisKind,
@@ -13,11 +13,16 @@ import {
   identityProposalOf,
   isTerminalSafetyNotice,
   lifecycleFromStream,
+  livePartsWhileRunning,
   partsFromStream,
   sourceFor,
   sourceIdFor,
   threadFromPersisted,
   turnsFromPersisted,
+  manualStatusForThread,
+  withHostManualStatus,
+  liveAnswerTurnId,
+  manualStatusKey,
   withManualSearchStatus,
   withSettledFollowups,
   type HubNotebookMeta,
@@ -292,6 +297,51 @@ describe("turnsFromPersisted — hydration mirrors the classic web notebook", ()
     expect(a3.context).toMatchObject({ machineId: "asset-uuid-OLD", machineIdentity: "unconfirmed", evidenceAuthorization: "not_authorized" });
   });
 
+  it("a stored equipment snapshot survives reload without inventing a telemetry card", () => {
+    const [q, a] = turnsFromPersisted(row({ equipmentEntityId: "asset-uuid-1" }), meta);
+    expect(q.context).toMatchObject({ machineId: "asset-uuid-1" });
+    expect(a.context).toMatchObject({ machineId: "asset-uuid-1", machineIdentity: "confirmed", evidenceAuthorization: "authorized" });
+    expect(a.parts.some((p) => p.type === "machine_evidence")).toBe(false);
+  });
+
+  it("a recorded equipment snapshot never follows a notebook's later rebind", () => {
+    const [, a] = turnsFromPersisted(row({ equipmentEntityId: "asset-uuid-OLD" }), meta);
+    expect(a.context).toMatchObject({ machineId: "asset-uuid-OLD", machineIdentity: "unconfirmed", evidenceAuthorization: "not_authorized" });
+  });
+
+  it.each(["Machine-CV101", "AAAAAAAA-0000-4000-8000-00000000000A"])("compares the opaque equipment key %s exactly, like the database", (key) => {
+    const exact = { ...meta, asset: { id: key, name: "CV-101" } };
+    const [, same] = turnsFromPersisted(row({ equipmentEntityId: key }), exact);
+    expect(same.context).toMatchObject({ machineId: key, machineIdentity: "confirmed", evidenceAuthorization: "authorized" });
+    const [, different] = turnsFromPersisted(row({ equipmentEntityId: key.toLowerCase() }), exact);
+    expect(different.context).toMatchObject({ machineId: key.toLowerCase(), machineIdentity: "unconfirmed", evidenceAuthorization: "not_authorized" });
+  });
+
+  it("a snapshot alone never confirms an unconfirmed notebook identity", () => {
+    const [, a] = turnsFromPersisted(row({ equipmentEntityId: "asset-uuid-1" }), { ...meta, identityConfirmed: false });
+    expect(a.context).toMatchObject({ machineId: "asset-uuid-1", machineIdentity: "unconfirmed", evidenceAuthorization: "not_authorized" });
+  });
+
+  it("an empty recorded key retains the legacy telemetry identity fallback", () => {
+    const [, a] = turnsFromPersisted(row({ equipmentEntityId: "", evidence: [citation, {
+      kind: "machine_evidence", assetId: "asset-uuid-1", anchorAt: AT, pre: 30, post: 30, rowCount: 2, freshness: "unknown",
+    }] }), meta);
+    expect(a.context).toMatchObject({ machineId: "asset-uuid-1", machineIdentity: "confirmed", evidenceAuthorization: "authorized" });
+  });
+
+  it("an unbound recorded turn is not backfilled from the current notebook", () => {
+    const [, a] = turnsFromPersisted(row({ equipmentEntityId: null }), meta);
+    expect(a.context.machineId).toBeUndefined();
+    expect(a.context.machineIdentity).toBe("not_applicable");
+  });
+
+  it("contradictory telemetry cannot override or authorize the recorded machine", () => {
+    const [, a] = turnsFromPersisted(row({ equipmentEntityId: "asset-uuid-1", evidence: [citation, {
+      kind: "machine_evidence", assetId: "asset-uuid-OTHER", anchorAt: AT, pre: 30, post: 30, rowCount: 2, freshness: "unknown",
+    }] }), meta);
+    expect(a.context).toMatchObject({ machineId: "asset-uuid-1", machineIdentity: "unconfirmed", evidenceAuthorization: "not_authorized" });
+  });
+
   it("a persisted safety refusal hydrates as safety_stop, not completed (Codex #3839 F2)", () => {
     const [, a] = turnsFromPersisted(row({ evidence: [citation, { kind: "safety_notice", trigger: "arc flash" }] }), meta);
     expect(a.lifecycle).toBe("safety_stop");
@@ -369,6 +419,13 @@ describe("turnsFromPersisted — hydration mirrors the classic web notebook", ()
 // same pattern as hasIdentityDispute, so reload renders the SAME confirm
 // card the live turn offered.
 describe("identityProposalOf / turnsFromPersisted — the confirm card on reload", () => {
+  it("#6085: carries the offered order number from the saved card", () => {
+    expect(identityProposalOf([{ kind: "identity_proposal", manufacturer: "Siemens", model: "TP700", offeredNumber: "6AV2124-0GC01-0AX0" }]))
+      .toEqual({ manufacturer: "Siemens", model: "TP700", offeredNumber: "6AV2124-0GC01-0AX0" });
+    expect(identityProposalOf([{ kind: "identity_proposal", manufacturer: "Siemens", model: "TP700", offeredNumber: 6 }]))
+      .toEqual({ manufacturer: "Siemens", model: "TP700" });
+  });
+
   const proposal = { kind: "identity_proposal" as const, manufacturer: "SMC", model: "SS5Y3-DUW01302" };
 
   it("reads a persisted identity_proposal entry", () => {
@@ -497,6 +554,71 @@ describe("withManualSearchStatus — the post-refresh render path (#4189 F6)", (
     const userOnly = [{ ...threadFromPersisted([row()], meta).turns[0]! }];
     const out = withManualSearchStatus(userOnly, { manufacturer: "SMC", model: "X", running: true });
     expect(out).toEqual(userOnly);
+  });
+});
+
+// #5750 r2 F7 (web): the detail read's ready line was checked against the
+// thread as that read saw it. While a look-alike answer streams (or before a
+// read includes it), the line must stay under the saved answer, not move onto
+// the new one.
+describe("manualStatusForThread (#5750 r3)", () => {
+  const RUNNING = { running: true, model: "GS11N-20P2" };
+  it("shows nothing when the detail read withheld the status for this thread", () => {
+    expect(manualStatusForThread(RUNNING, "other_model")).toBeNull();
+    expect(manualStatusForThread(RUNNING, "out_of_reach")).toBeNull();
+  });
+  it("control: without a withheld scope the status the host follows still shows", () => {
+    expect(manualStatusForThread(RUNNING, undefined)).toBe(RUNNING);
+    expect(manualStatusForThread(null, undefined)).toBeNull();
+  });
+});
+
+describe("withHostManualStatus — the status sits under the answer it belongs to (#5750 r3)", () => {
+  const READY = { manufacturer: "AutomationDirect", model: "GS11N-20P2", running: false, message: "ready", manualUrl: "https://app.example.test/hub/v3/source/?file=f&page=26", startedAt: "gen-1" };
+  const saved = [row(), row({ id: "turn-2", createdAt: "2026-09-17T12:05:00.000Z" })];
+  const savedTurns = threadFromPersisted(saved, meta).turns;
+  const live = [
+    { ...savedTurns[0]!, id: "live-req-9-q", role: "user" as const },
+    { ...savedTurns[1]!, id: liveAnswerTurnId("req-9"), role: "assistant" as const, parts: [], lifecycle: "running" as const },
+  ];
+  const statusOn = (turns: readonly { id: string; parts: readonly { type: string }[] }[]) =>
+    turns.filter((t) => t.parts.some((p) => p.type === "manual_search_status")).map((t) => t.id);
+
+  it("puts a detail status under the saved answer the read named, not the one streaming", () => {
+    const out = withHostManualStatus([...savedTurns, ...live], READY, { turnId: "turn-1" }, saved);
+    expect(statusOn(out)).toEqual([answerTurnId("turn-1")]);
+  });
+
+  // Codex r3 F11: a running search seeded from detail, then a poll with no
+  // status and no scope; the follower keeps the running status. It stays
+  // with the answer the detail read named, never the sibling streaming now.
+  it("keeps a followed status under its recorded answer while a sibling streams", () => {
+    const running = { ...READY, running: true, message: undefined, manualUrl: undefined };
+    const out = withHostManualStatus([...savedTurns, ...live], running, { turnId: "turn-2" }, saved);
+    expect(statusOn(out)).toEqual([answerTurnId("turn-2")]);
+  });
+
+  it("shows nothing for a status with no recorded answer, or a read that saw no answer", () => {
+    expect(statusOn(withHostManualStatus([...savedTurns, ...live], READY, undefined, saved))).toEqual([]);
+    expect(statusOn(withHostManualStatus([...savedTurns, ...live], READY, null, saved))).toEqual([]);
+  });
+
+  it("shows nothing when the named answer is not in the thread yet", () => {
+    expect(statusOn(withHostManualStatus(savedTurns, READY, { turnId: "turn-from-another-device" }, saved))).toEqual([]);
+  });
+
+  it("puts a live lookup under the send that streamed it, then under that send's saved row", () => {
+    const own = { ...READY, running: true };
+    expect(statusOn(withHostManualStatus([...savedTurns, ...live], own, { requestId: "req-9" }, saved))).toEqual([liveAnswerTurnId("req-9")]);
+    const afterSave = [...saved, row({ id: "turn-3", createdAt: "2026-09-17T12:10:00.000Z", clientRequestId: "req-9" } as never)];
+    const turns = threadFromPersisted(afterSave, meta).turns;
+    expect(statusOn(withHostManualStatus(turns, own, { requestId: "req-9" }, afterSave as never))).toEqual([answerTurnId("turn-3")]);
+  });
+
+  it("keys a status by its generation and machine", () => {
+    expect(manualStatusKey(READY)).toBe(manualStatusKey({ ...READY, running: true, message: "other" }));
+    expect(manualStatusKey(READY)).not.toBe(manualStatusKey({ ...READY, model: "ACS580", manufacturer: "ABB" }));
+    expect(manualStatusKey(READY)).not.toBe(manualStatusKey({ ...READY, startedAt: undefined }));
   });
 });
 
@@ -661,5 +783,105 @@ describe("evidence basis chip — a caption, never the server key (#4025)", () =
     for (const part of both([citation], ["doc-1"], "verified_by_oem")) {
       expect(part?.basis).toEqual({ kind: "general_reasoning", label: CAPTIONS.general_reasoning, authorized: false });
     }
+  });
+});
+
+describe("#5989: the active-incident directive leads the answer", () => {
+  const INCIDENT = hazardBanner("smoke");
+  // As the route formats it: the banner, the page mark it appends (withPageCitation), then the answer.
+  const DIRECTIVE = `${INCIDENT} (p.5)`;
+  const STEPS = "1. Stop the conveyor from the upstream disconnect.\n2. Keep the enclosure closed.";
+  const smokeAnswer = `${DIRECTIVE}\n\n${STEPS}`;
+  // paid3-tablet S8: the cited p.5 serial-cable warning, as the route persists it (#4508).
+  const manualWarning = {
+    kind: "manual_safety_statement",
+    marker: "DANGER",
+    statement: "If you connect or disconnect the serial cable with power applied, an electrical arc can occur.",
+    sourceDocId: "doc-1",
+    sourceCitationId: "2",
+    sourceTitle: "2080-IN009B-EN-P.pdf",
+    page: 5,
+  };
+  const attributionA = { kind: "component_attribution", componentId: "comp-a", revision: 1, selectionVersion: 1, label: "Relay output A" };
+  // `PersistedTurn.evidence` (guarded legacy type) predates these entries; the adapter reads it as unknown.
+  const ev = (...e: unknown[]) => [citation, ...e] as unknown as PersistedTurn["evidence"];
+  type Part = ReturnType<typeof partsFromStream>[number];
+  const texts = (parts: readonly Part[]) => parts.flatMap((p) => (p.type === "text" ? [p.text] : []));
+  const name = (t: string) => (t === DIRECTIVE ? "directive" : t === STEPS ? "steps" : t.startsWith("About: ") ? "label" : `text:${t}`);
+  const order = (parts: readonly Part[]) => parts.map((p) => (p.type === "text" ? name(p.text) : p.type));
+
+  it("precondition: the incident banner is the classifier's smoke banner", () => {
+    expect(INCIDENT).toMatch(/^⚠️ \*\*Possible active incident\.\*\*/);
+  });
+
+  it("saved turn: directive, then the cited manual warning, then the steps", () => {
+    const [, a] = turnsFromPersisted(row({ answerText: smokeAnswer, evidence: ev(manualWarning) }), meta);
+    expect(a.parts.map((p) => p.type)).toEqual(["text", "safety_notice", "text", "source", "evidence_basis"]);
+    expect(texts(a.parts)).toEqual([DIRECTIVE, STEPS]);
+    expect(a.parts[1]).toMatchObject({ type: "safety_notice", notice: { severity: "warning" } });
+  });
+
+  it("nothing is lost: copy and read-aloud text keep the whole answer", () => {
+    const [, a] = turnsFromPersisted(row({ answerText: smokeAnswer, evidence: ev(manualWarning) }), meta);
+    expect(texts(a.parts).join("\n\n")).toBe(smokeAnswer);
+  });
+
+  it("a directive-only answer moves whole, with no empty text part", () => {
+    const [, a] = turnsFromPersisted(row({ answerText: DIRECTIVE, evidence: ev(manualWarning) }), meta);
+    expect(texts(a.parts)).toEqual([DIRECTIVE]);
+  });
+
+  it("control: any other answer keeps the manual's warning first and its text whole", () => {
+    const [, a] = turnsFromPersisted(row({ answerText: STEPS, evidence: ev(manualWarning) }), meta);
+    expect(a.parts.map((p) => p.type)).toEqual(["safety_notice", "text", "source", "evidence_basis"]);
+    expect(texts(a.parts)).toEqual([STEPS]);
+  });
+
+  it("control: the directive quoted mid-answer does not lead", () => {
+    const [, a] = turnsFromPersisted(row({ answerText: `Earlier you were told: ${INCIDENT}`, evidence: ev(manualWarning) }), meta);
+    expect(a.parts[0].type).toBe("safety_notice");
+  });
+
+  it("the turn's own component label stays above the steps, saved and live, with or without a warning", () => {
+    const [, saved] = turnsFromPersisted(row({ answerText: smokeAnswer, evidence: ev(manualWarning, attributionA) }), meta);
+    expect(order(saved.parts).slice(0, 4)).toEqual(["directive", "safety_notice", "label", "steps"]);
+    const [, bare] = turnsFromPersisted(row({ answerText: smokeAnswer, evidence: ev(attributionA) }), meta);
+    expect(texts(bare.parts)).toEqual([DIRECTIVE, "About: Relay output A", STEPS]);
+    const done = partsFromStream(stream({ content: smokeAnswer }), { ...LIVE, componentLabel: "Relay output A" });
+    expect(texts(done)).toEqual([DIRECTIVE, "About: Relay output A", STEPS]);
+    const running = livePartsWhileRunning(smokeAnswer, undefined, { expected: true, label: "Relay output A" });
+    expect(texts(running)).toEqual([DIRECTIVE, "About: Relay output A", STEPS]);
+  });
+
+  it("live turn: the directive comes before a warning-level hazard banner, the steps after it", () => {
+    const parts = partsFromStream(stream({ content: smokeAnswer, hazardNotice: { kind: "safety_notice", trigger: ENERGIZED_ELECTRICAL_HAZARD } }), LIVE);
+    expect(order(parts).slice(0, 3)).toEqual(["directive", "safety_notice", "steps"]);
+    expect(parts[1]).toMatchObject({ notice: { severity: "warning" } });
+  });
+
+  it("control: a Safety STOP still comes before the directive", () => {
+    const parts = partsFromStream(stream({ content: smokeAnswer, safetyNotice: { kind: "safety_notice", trigger: "smoke coming" } }), { stopped: true, ...LIVE });
+    expect(parts[0]).toMatchObject({ type: "safety_notice", notice: { severity: "stop" } });
+    expect(texts(parts)[0]).toBe(DIRECTIVE);
+  });
+});
+
+// #6104 r1 F2: the saved card replaces the streamed one under a new turn id, so the card keeps a
+// tick by the send's request id, which both copies carry.
+describe("the streamed card and its saved copy share a tick key (#6104 r1 F2)", () => {
+  const proposal = { manufacturer: "Siemens", model: "TP700", offeredNumber: "6AV2124-0GC01-0AX0" };
+  const cardIn = (parts: readonly { type: string }[]) => parts.find((p) => p.type === "identity_proposal");
+
+  it("both carry the send's request id", () => {
+    const live = cardIn(partsFromStream(stream({ identityProposal: proposal }), { ...LIVE, requestId: "req-6104" }));
+    const [, saved] = turnsFromPersisted(row({ clientRequestId: "req-6104", evidence: [{ kind: "identity_proposal", ...proposal }] as unknown as PersistedTurn["evidence"] }), meta);
+    expect(live).toMatchObject({ ...proposal, tickKey: "req-6104" });
+    expect(cardIn(saved!.parts)).toMatchObject({ ...proposal, tickKey: "req-6104" });
+  });
+
+  it("control: a card with no request id carries no tick key", () => {
+    expect(cardIn(partsFromStream(stream({ identityProposal: proposal }), LIVE))).not.toHaveProperty("tickKey");
+    const [, saved] = turnsFromPersisted(row({ clientRequestId: null, evidence: [{ kind: "identity_proposal", ...proposal }] as unknown as PersistedTurn["evidence"] }), meta);
+    expect(cardIn(saved!.parts)).not.toHaveProperty("tickKey");
   });
 });
