@@ -39,7 +39,7 @@ Evidence labels used here: **VERIFIED** (observed this session, command reproduc
 | Acceptance journey (§10) | [Convergence matrix](2026-11-27-product-convergence.md) rows P0 and C1–C9 / J1–J11 / G01–G12; CV-101 harness [#5794](https://github.com/Mikecranesync/MIRA/pull/5794); private pilot ledger | The §10 checklist maps onto these rows (§3) |
 | Separate discovery / dev / held-out / field sets; frozen qualification (§5) | Sealed sets under CHARLIE `.planning/`; private backup repo; harness spend ledger | Sealed sets never go into this public repo |
 | Analyze → Measure → Improve → Validate → Protect (§5) | [Continuous learning factory spec](../specs/continuous-learning-factory/README.md), [SELF_IMPROVEMENT](../evaluations/SELF_IMPROVEMENT.md), `.github/workflows/eval-replay-gate.yml` | Extend these. No second loop. |
-| Eval runners | `cv101-live-gate.yml`, `retrieval-acceptance.yml`, `deepeval-ci.yml`, `dogfood-judge-heartbeat.yml`, `answer_radar/`, `tests/beta/beta_ready_upload_retrieval_citation.py` | See §4 for which scorecard row each can feed |
+| Eval runners | `retrieval-acceptance.yml`, `deepeval-ci.yml`, `dogfood-judge-heartbeat.yml`, `answer_radar/`, `tests/beta/beta_ready_upload_retrieval_citation.py` | See §4 for which scorecard row each can feed. `cv101-live-gate.yml` is **telemetry monitoring** (hourly / manual tag-freshness verdicts, `tests/test_cv101_live_gate.py`), not a journey evaluation. |
 | Candidate skills (§8): error discovery, eval builder, calibration, improvement, eval-to-GTM | `.claude/skills/`: `qa`, `bot-grounding-tests`, `retrieval-diagnostics`, `kb-benchmark`, `finish-capability`, `knowledge-graph-proposer`, `print-eval-email-loop`, `product-orchestrator` | Extend `qa` (eval builder) and `retrieval-diagnostics` (error discovery) first. No new skill until one of these demonstrably does not fit. |
 | Pilot gates | [Gate and Blocker Register](../GATE_AND_BLOCKER_REGISTER.md), proposed trust gates [#4875](https://github.com/Mikecranesync/MIRA/pull/4875), [#4372](https://github.com/Mikecranesync/MIRA/issues/4372) | Stricter existing gates always persist |
 
@@ -51,7 +51,7 @@ Rows reference the convergence matrix by outcome name. Issue states were checked
 | # | Master plan requirement | Existing code (IN-CODE on `main`) | Convergence row / issues | Evidence | Gap |
 |---|---|---|---|---|---|
 | R1 | Identify exact make/model/serial from a nameplate photo | `mira-hub/src/lib/nameplate/`; bot path `mira-bots/ask_api/nameplate_detect.py` + `ocr_extract.py` (flag off by default) | P0 Equipment photo identification; [#3788](https://github.com/Mikecranesync/MIRA/issues/3788) | REPORTED on `6da4ab674` | Fresh deployed run |
-| R2 | Find the correct OEM manual automatically | `mira-bots/ask_api/manual_discovery.py`; notebook manual acquisition (migrations 100–104) | P0 Applicable manual acquisition; [#5285](https://github.com/Mikecranesync/MIRA/issues/5285), [#2779](https://github.com/Mikecranesync/MIRA/issues/2779) | REPORTED (substitute manual) | Real GS10 upload blocked/UNKNOWN ([#5289](https://github.com/Mikecranesync/MIRA/issues/5289)) |
+| R2 | Find the correct OEM manual automatically | `mira-bots/ask_api/manual_discovery.py`; notebook manual acquisition (migrations 100–104) | P0 Applicable manual acquisition; [#5285](https://github.com/Mikecranesync/MIRA/issues/5285), [#2779](https://github.com/Mikecranesync/MIRA/issues/2779) | **None for automatic selection.** The substitute walk supplies a preselected PDF (harness S3 `setInputFiles`), so it is REPORTED evidence of manual **attachment and parse readiness** only | Automatic identification → discovery → selection of the applicable OEM revision is UNVERIFIED until a receipt runs from the equipment identity with no preselected file and rejects an adjacent model or revision. Real GS10 upload blocked/UNKNOWN ([#5289](https://github.com/Mikecranesync/MIRA/issues/5289)) |
 | R3 | Save equipment identity; support correction and withdrawal | migrations 118/119 (`identity_revision`), `mira-hub/src/capabilities/confirmed-numbers.ts`, `identity-proposal.ts` | P0 Equipment identity and unified namespace | IN-CODE | Deployed check |
 | R4 | Accurate direct answers with citations that open the exact page | `mira-hub/src/app/(hub)/equipment/[id]/source/[docId]/page.tsx`, `answer-shape.ts` | P0 Accurate cited answers; [#6119](https://github.com/Mikecranesync/MIRA/issues/6119), PR [#6147](https://github.com/Mikecranesync/MIRA/pull/6147) (parked), [#6190](https://github.com/Mikecranesync/MIRA/issues/6190), [#5305](https://github.com/Mikecranesync/MIRA/issues/5305) | REPORTED: S5 failed on Android | Phone viewer |
 | R5 | Remember equipment and conversation | `conversation-subject.ts`, notebook turns | P0 Conversational continuity; [#6106](https://github.com/Mikecranesync/MIRA/issues/6106), PR [#5669](https://github.com/Mikecranesync/MIRA/pull/5669) | #6106 re-reproduced 11-27/28 | Continuity defect |
@@ -64,7 +64,7 @@ Rows reference the convergence matrix by outcome name. Issue states were checked
 | R12 | Human feedback: thumbs up/down, mobile review, comparisons, voice notes | `WhyMiraThinksThis.tsx` → `POST /api/decision-trace/[id]/feedback` → `decision_trace_feedback` (055); admin trace page PR [#6124](https://github.com/Mikecranesync/MIRA/pull/6124) open | none | VERIFIED: rendered only in `AssetChat` (asset page), **not in the notebook chat** | Notebook-chat capture; review queue (§5) |
 | R13 | Separate datasets, calibrated judges, frozen qualification | sealed sets (private); [#4101](https://github.com/Mikecranesync/MIRA/issues/4101), [#4820](https://github.com/Mikecranesync/MIRA/issues/4820) | Qualification and receipts | REPORTED | Expert key unfinished; judge calibration not done |
 | R14 | Release gates you can trust | `evals/scripts/release_gate.py` | [#4340](https://github.com/Mikecranesync/MIRA/issues/4340) (false-green risk) | REPORTED open | Fix before any gate is trusted |
-| R15 | Triggers: daily deployed-app check, PR regressions, end-to-end after each staging deploy, weekly evaluation | `cv101-live-gate.yml`, `dogfood-judge-heartbeat.yml`, #1876 daily | — | #1876 failing on DNS | Repair the daily check; no new schedules without Mike |
+| R15 | Triggers: daily deployed-app check, PR regressions, end-to-end after each staging deploy, weekly evaluation | Daily deployed-app check: #1876 daily scorecard. PR regressions: `retrieval-acceptance.yml`, `deepeval-ci.yml`, `eval-replay-gate.yml`. End-to-end after each staging deploy: **no runner** (`cv101-live-gate.yml` checks bench telemetry freshness only and cannot stand in for a journey receipt). Weekly evaluation: **no runner**. | — | #1876 failing on DNS | Repair the daily check. Staging-deploy journey and weekly evaluation are **gaps**: no exact-build journey receipt is produced today. No new schedules without Mike |
 | R16 | Commercial evidence (§9) | `docs/gtm/`, NORTH_STAR wedge | DELIVERY goals 3–5 | — | Method design only, in parallel; internal tests cannot prove customer value |
 
 ## 4. Proposed scorecard: what can be measured today
@@ -89,9 +89,11 @@ has a set, a denominator and eligibility rules.
 ## 5. Founder 15-minute daily review (D0a)
 
 **Interface:** one long-lived GitHub issue, *"Daily expert review queue"*, to be opened in Phase 2
-by mission M1. Each day the assigned agent posts **one comment** with 5–10 items. Mike reviews in
-the GitHub mobile app: 👍 or 👎 reaction per item, and a reply (voice-to-text) for corrections. This
-needs no application change, and GitHub stays the canonical record.
+by mission M1. Each day the assigned agent posts **one comment** with 5–10 items, each with a stable
+item ID (`D<date>-<n>`). Mike reviews in the GitHub mobile app and answers with **one reply** that
+lists a verdict per ID (`D1130-2 good`, `D1130-5 bad: <correction>`; voice-to-text works). Reactions
+are not used for verdicts: GitHub keys a reaction to the whole comment, so it cannot say which item
+was judged. This needs no application change, and GitHub stays the canonical record.
 
 Each item has:
 - the original question and MIRA's answer (abridged, with a link to the full trace);
@@ -105,10 +107,19 @@ Each item has:
 own MIRA conversations. **No customer interactions** without separate authorization (D3).
 Sealed qualification items never go into the public queue; they would stop being held-out.
 
+**Public-safe check (before every post).** The issue is public. For every excerpt and link the agent
+checks for and removes: serial numbers and other private equipment identifiers, tenant or account
+IDs, internal URLs (staging hosts, private buckets, trace pages), credentials, and internal document
+text beyond a short cited line. Full conversations, traces and private citations stay in the private
+store; the public item links to them only by an opaque reference. If redaction would remove the
+context needed to judge the item, the item is **withheld** from the public digest and listed in the
+private store instead. The digest comment states that the check ran.
+
 **Where judgments go:** the agent copies Mike's verdicts into the private label store next to the
-sealed sets (the same place the #4101 marks live). A 👎 on a reproducible failure becomes an issue
-with a regression test requirement. Reactions are read back with
-`gh api .../issues/comments/<id>/reactions` before anything is counted.
+sealed sets (the same place the #4101 marks live). A **bad** verdict on a reproducible failure
+becomes an issue with a regression test requirement. Before anything is counted, the agent reads the
+reply back, checks that its author is Mike, and maps each verdict to its item ID. A missing,
+ambiguous or unknown ID stays **unreviewed**; replies and reactions from anyone else have no effect.
 
 **Later (backlog 7):** once the digest proves the workflow, show the existing verdict buttons in the
 notebook chat and reuse the admin trace page from PR #6124 as the review surface, instead of
@@ -118,7 +129,7 @@ building a new one.
 
 | # | Item | Issues | Why now |
 |---|---|---|---|
-| 1 | Fresh GS10 baseline on one identified staging build: #5289 probe, then one harness run with the real GS10 manual ($0.50 cap, Mike's OK) | #5289, #5458, #5794 | First journey has never been run on the real manual |
+| 1 | Fresh GS10 baseline on one identified staging build: #5289 probe, then a **reviewed GS10 scenario and matching spend preflight** (see M3), then one harness run with the real GS10 manual ($0.50 cap, Mike's OK) | #5289, #5458, #5794 | First journey has never been run on the real manual |
 | 2 | Make the daily scorecard measure MIRA again | #1876 | 43/47 failures are DNS |
 | 3 | Close the release-gate false-green risk | #4340 | No gate can be trusted until fixed |
 | 4 | Conversation continuity | #6106, #5669 | Pilot-blocking category "memory failure" |
@@ -139,9 +150,9 @@ evidence; stop at its fence.
 
 | Mission | Outcome | Reuse | Fence | Evidence to return | Owner |
 |---|---|---|---|---|---|
-| M1 Daily digest pilot | 3 consecutive daily digests Mike can do in 15 minutes | §5 format, harness/overnight outputs, `gh` | No DB writes, no customer data, no sealed items | Issue URL, 3 comment URLs, reaction read-back, Mike's time per day | Unassigned (Claude) |
+| M1 Daily digest pilot | 3 consecutive daily digests Mike can do in 15 minutes | §5 format, harness/overnight outputs, `gh` | No DB writes, no customer data, no sealed items; public-safe check on every excerpt and link (§5) | Issue URL, 3 comment URLs, per-ID verdict read-back (author checked), withheld-item count, Mike's time per day | Unassigned (Claude) |
 | M2 Scorecard infra repair | #1876 failures reflect content, not DNS | existing eval-fixer runner | Fix the environment/config only; no scoring changes | Before/after run on the same SHA, failure breakdown | Unassigned (Codex) |
-| M3 GS10 fresh baseline | One GS10 harness result on an identified staging build | #5289 probe, #5794 harness, spend ledger | $0.50 cap; needs Mike's OK; no deploy | Build SHA, per-step receipt, cost | f7ppt3vs (existing #5289 queue) |
+| M3 GS10 fresh baseline | One GS10 harness result on an identified staging build | #5289 probe, #5794 harness, spend ledger | $0.50 cap; needs Mike's OK; no deploy. **Prerequisites before any paid dispatch:** (a) a reviewed GS10 scenario: `mira-hub/tests/stranger-walk/cv101-journey.spec.ts` hard-codes the Micro820 fixture, questions, citation assertions and grant checks, so swapping only the PDF still asserts Micro820; (b) a matching spend grant: `mira-hub/src/capabilities/cv101-frozen-spend.ts` binds funded turns to one frozen CV-101 run with a $1.15 limit, not to a $0.50 GS10 run. Keep the existing grant controls; do not loosen them. (c) A zero-spend preflight that resolves the GS10 fixture, model, questions, citation assertions and deployment identity, and shows the paid path refusing a mismatched grant or a projected cost above $0.50. The scenario PR names which §10 acceptance steps it covers | Build SHA, preflight receipt, per-step receipt, cost | f7ppt3vs (existing #5289 queue) |
 | M4 Scorecard definitions | Denominator, eligibility, abstention and severity per §6 metric, mapped to existing sets | §4 table, qualification and receipts | Docs only; no thresholds adopted (D2) | Reviewed docs PR | Unassigned (Claude) |
 | M5 Feedback-surface check | Confirm on staging whether the notebook chat offers any answer feedback | `git grep` result in §3 R12 | Read-only staging; no account changes | Screenshot + build SHA | Unassigned |
 | M6 Continuity | #6106 reproduced, then fixed with a regression test | #5669, `conversation-subject.ts` | Convergence row 2 owner; no takeover | Repro trace before/after on one build | Existing #5669 owner (f7ppt3vs queue) |
@@ -166,6 +177,11 @@ plan and its build order) are superseded by the bounded missions in §7. Most of
 | Per-tag live and historical reads as agent tools: `read_tag_value`, `read_tag_history` | §1.2, Phase 11 | Not started: not in `mira-mcp/server.py` | Backlog candidate under R10, read-only by rule |
 | Does a `cmms_fault_history` table exist? It blocks the 90-day fault-recurrence signal | D8 Q2 | Unknown; still open in `docs/specs/uns-kg-unification-spec.md` | Open question under R11 |
 | Decision-trace retention | D8 Q8 | Not decided anywhere found | Decision D4 above |
+| `approved_tags.json` → `approved_tags` table cutover needs a dual-write window | D8 Q11; [ADR-0022](../adr/0022-decision-trace-and-tag-stream-storage.md) "Negative / deferred" | Open: the Ignition tag reader `ignition/webdev/FactoryLM/api/tags/doGet.py` still reads the JSON file, so removing it fails closed | **Deferred** under R10. Any tag-allowlist work keeps the JSON file until a dual-write window is planned and reviewed |
+| `tag_events` partitioning strategy | D8 Q7; ADR-0022 "Negative / deferred" | Deferred until volume warrants | **Deferred** under R10; revisit when tag volume is measured |
+
+Active governance pointers now resolve to the master plan: `NORTH_STAR.md` and
+`docs/agents/domain.md` were updated in this PR. Historical citations elsewhere keep their links.
 
 Root `PLAN.md` is not a plan of record. It is the per-branch scope-lock file the `autonomous-run` skill rewrites each
 session (template `docs/templates/overnight-PLAN.md`), so it stays where it is and has nothing to carry forward. Files

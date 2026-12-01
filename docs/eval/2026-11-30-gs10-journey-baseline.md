@@ -58,7 +58,7 @@ says nothing about whether the deployed technician surface exercises it.
 | Acceptance step (master plan §10) | Code present | Deployed evidence |
 |---|---|---|
 | Identify make/model from a nameplate photo | `mira-hub/src/lib/nameplate/`, `mira-bots/ask_api/nameplate_detect.py` (bot path, off by default) | REPORTED on `6da4ab674` (pilot ledger) |
-| Retrieve the correct OEM manual | `mira-bots/ask_api/manual_discovery.py`; notebook acquisition, migrations 100–104 | REPORTED (substitute manual only) |
+| Retrieve the correct OEM manual | `mira-bots/ask_api/manual_discovery.py`; notebook acquisition, migrations 100–104 | Automatic selection: **UNVERIFIED**. The substitute walk attached a preselected PDF (harness S3), so it is REPORTED evidence of attachment and parse readiness only |
 | Open the exact cited page | `mira-hub/src/app/(hub)/equipment/[id]/source/[docId]/page.tsx` | Android blank-frame failure #5305; fix PR #6147 is parked behind #6190 |
 | Adaptive troubleshooting, context kept after reopening | `conversation-subject.ts`, notebook turns, `guided_procedure_sessions` (105/106) | #6106 vague follow-up loses context, reproduced 2026-11-27 and 2026-11-28 |
 | Verify the repair | `asset_fix_records` (095–098) | UNKNOWN on the current build |
@@ -78,5 +78,7 @@ shasum -a 256 <private ledger and sealed-set paths above>    # on CHARLIE, read-
 ```
 
 The next baseline must be a **fresh** run on one identified staging build. That means #5289's
-probe, then one GS10 harness run within the existing $0.50 harness cap, with Mike's approval.
+probe, then a reviewed GS10 harness scenario and a matching $0.50 spend preflight (the current
+harness and its frozen spend grant are bound to the Micro820 CV-101 run; see the Phase 1 plan, M3),
+then one GS10 harness run within the $0.50 cap, with Mike's approval.
 Report it in the same format, with the build first.
