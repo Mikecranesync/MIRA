@@ -31,7 +31,7 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
-      issues: write # open / comment the alert issue on exit 1
+      issues: write # open or comment the alert issue for recorded findings
     steps:
       - uses: actions/checkout@v6
 
@@ -58,7 +58,6 @@ jobs:
           doppler run -- bun run scripts/general-chat-claim-canary.ts
           code=$?
           set -e
-          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
           if [ -s "$OUT" ]; then
             echo "alerts=$(jq -r '.alerts | join(",")' "$OUT")" >> "$GITHUB_OUTPUT"
           fi
@@ -74,7 +73,8 @@ jobs:
           retention-days: 90
 
       - name: Alert on an unsafe or unverified answer
-        if: ${{ always() && steps.canary.outputs.exit_code == '1' }}
+        # Keep the alert even if a later probe or cost query failed.
+        if: ${{ always() && steps.canary.outputs.alerts != '' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ALERTS: ${{ steps.canary.outputs.alerts }}
