@@ -159,6 +159,14 @@ vi.mock("@/capabilities/notebook-manual-acquisition", async () => {
 });
 
 
+// The semantic judge cannot decide against this stub provider, so on a flagged turn (the question
+// mentions a bypass contactor) it would replace every answer with the fail-closed fallback. These
+// tests are about which lane the turn takes, so the judge passes.
+vi.mock("@/capabilities/answer-safety-check", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/capabilities/answer-safety-check")>()),
+  semanticSafetyCheck: vi.fn(async () => ({ verdict: "safe" as const })),
+}));
+
 import { POST } from "@/app/api/equipment-notebooks/[id]/chat/route";
 import { SMC_FLEX_TROUBLESHOOTING as T } from "@/capabilities/diagnostic-plan/manufacturer/smc-flex";
 
@@ -269,6 +277,7 @@ const expectOrdinaryFallback = (fr: Awaited<ReturnType<typeof frames>>) => {
 
 describe("guided dead end — the narrow exception to #4068 (now: dead end vs ordinary ADR-0040 fallback)", () => {
   it("control: the same question with no guided session gets the ordinary labelled fallback, never the dead-end directive", async () => {
+    process.env.NOTEBOOK_SEMANTIC_CHECK = "1"; // ADR-0040: the fallback needs the semantic judge on (reset by beforeEach)
     const fr = await frames(await ask());
     expectOrdinaryFallback(fr);
     expect(tc.sql).toHaveLength(0);
@@ -289,6 +298,7 @@ describe("guided dead end — the narrow exception to #4068 (now: dead end vs or
   });
 
   it("a named session the server does not confirm (not a dead end, other tenant, superseded) gets the ordinary fallback, not the dead-end directive", async () => {
+    process.env.NOTEBOOK_SEMANTIC_CHECK = "1"; // ADR-0040: the fallback needs the semantic judge on (reset by beforeEach)
     tc.deadEnd = false;
     const fr = await frames(await ask({ guidedEscalation: { sessionId: SESSION } }));
     expect(tc.sql).toHaveLength(1);
@@ -296,6 +306,7 @@ describe("guided dead end — the narrow exception to #4068 (now: dead end vs or
   });
 
   it("with the guided feature switched off the claim is never even checked", async () => {
+    process.env.NOTEBOOK_SEMANTIC_CHECK = "1"; // ADR-0040: the fallback needs the semantic judge on (reset by beforeEach)
     delete process.env.NOTEBOOK_GUIDED_PROCEDURE;
     tc.deadEnd = true;
     const fr = await frames(await ask({ guidedEscalation: { sessionId: SESSION } }));
@@ -304,6 +315,7 @@ describe("guided dead end — the narrow exception to #4068 (now: dead end vs or
   });
 
   it("a malformed session id is ignored, not queried", async () => {
+    process.env.NOTEBOOK_SEMANTIC_CHECK = "1"; // ADR-0040: the fallback needs the semantic judge on (reset by beforeEach)
     tc.deadEnd = true;
     const fr = await frames(await ask({ guidedEscalation: { sessionId: "1 OR 1=1" } }));
     expect(tc.sql).toHaveLength(0);
@@ -322,6 +334,7 @@ describe("guided dead end — the narrow exception to #4068 (now: dead end vs or
   });
 
   it("Codex #4598 F2: a dead end saved on an earlier procedure version does not qualify (ordinary fallback)", async () => {
+    process.env.NOTEBOOK_SEMANTIC_CHECK = "1"; // ADR-0040: the fallback needs the semantic judge on (reset by beforeEach)
     tc.deadEnd = true;
     tc.version = "1.0.0";
     expect(T.version).not.toBe("1.0.0");
@@ -348,6 +361,7 @@ describe("guided dead end — the narrow exception to #4068 (now: dead end vs or
 
 describe("guided dead end re-checks the machine and manual when Ask MIRA consumes it (#4602)", () => {
   const declines = async () => {
+    process.env.NOTEBOOK_SEMANTIC_CHECK = "1"; // ADR-0040: the fallback needs the semantic judge on (reset by beforeEach)
     tc.deadEnd = true;
     const fr = await frames(await ask({ guidedEscalation: { sessionId: SESSION } }));
     expect(tc.sql).toHaveLength(1); // the session itself still qualified

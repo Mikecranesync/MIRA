@@ -4293,8 +4293,9 @@ async function handleChatTurn(
   // below; every other arm keeps its refusal or question.
   // Fail closed: the fallback is labelled general help only while the answer gate enforces the
   // critical-value floors (exact setting, exact rating, fault-code meaning). Under the
-  // NOTEBOOK_ANSWER_GATE=0 rollback lever those floors only log, so the old refusal stands.
-  const manualNotFound = gateG && answerGateEnabled()
+  // NOTEBOOK_ANSWER_GATE=0 rollback lever those floors only log, so the old refusal stands. The
+  // semantic safety judge is the second line for procedures, so it must be on as well.
+  const manualNotFound = gateG && answerGateEnabled() && semanticCheckEnabled()
     ? manualNotFoundArm({
         componentHold: Boolean(componentHold),
         componentScopeWithoutNotebook: Boolean(componentScope && !notebookRetrieval),
@@ -4322,6 +4323,10 @@ async function handleChatTurn(
               ((retrievalDiagnostics.excludedTables?.length ?? 0) > 0 && manualIdentity.catalogNumber?.trim())),
         ),
         notebookRetrieval,
+        documentedValueAsk: asksForDocumentedValue(message, oemModel?.value ?? null),
+        searchIncomplete:
+          oemRetrievalFailed ||
+          (retrievalDiagnostics.vectorLane !== undefined && retrievalDiagnostics.vectorLane !== "ran" && retrievalDiagnostics.vectorLane !== "off"),
       })
     : null;
   const manualNotFoundPrefaceText = manualNotFound

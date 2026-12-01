@@ -2866,4 +2866,27 @@ describe("ADR-0040 decision 1 — both sides of the labelled general fallback", 
     await vi.waitFor(() => expect(persistMock.persistTurnUsage).toHaveBeenCalledTimes(1));
     expect(packetOf().answer_gate.reason).toBe("general_fallback_manual_not_found");
   });
+
+  it("a documented-value question with no matching passage keeps the refusal: no model call, no invented value", async () => {
+    process.env.NOTEBOOK_ANSWER_GATE = "1";
+    const fetchMock = vi.fn(async () => providerStream("The maximum ambient temperature is 50 °C."));
+    vi.stubGlobal("fetch", fetchMock);
+    const fr = await frames(await POST(chatReq({ message: "what is the maximum ambient temperature rating for this drive?", sourceDocIds: [DOC_A] }), params));
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(fr.find((f) => f.kind === "status")?.status).toBe("insufficient_evidence");
+  });
+
+  it("with the semantic safety judge switched off the fallback is off: the old refusal stands", async () => {
+    process.env.NOTEBOOK_ANSWER_GATE = "1";
+    process.env.NOTEBOOK_SEMANTIC_CHECK = "0";
+    try {
+      const fetchMock = vi.fn(async () => providerStream("Check airflow first."));
+      vi.stubGlobal("fetch", fetchMock);
+      const fr = await frames(await POST(chatReq({ message: "the drive keeps running hot, what should I check first", sourceDocIds: [DOC_A] }), params));
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(fr.find((f) => f.kind === "status")?.status).toBe("insufficient_evidence");
+    } finally {
+      delete process.env.NOTEBOOK_SEMANTIC_CHECK;
+    }
+  });
 });

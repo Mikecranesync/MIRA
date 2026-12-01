@@ -25,6 +25,8 @@ const none: GateGArmInputs = {
   visualEntry: false,
   wrongModelGuard: false,
   notebookRetrieval: false,
+  documentedValueAsk: false,
+  searchIncomplete: false,
 };
 
 describe("manualNotFoundArm — which Gate G arms become labelled general help (ADR-0040 decision 1)", () => {
@@ -58,14 +60,30 @@ describe("manualNotFoundArm — which Gate G arms become labelled general help (
     expect(manualNotFoundArm({ ...none, libraryNotForAsk: true })).toBe("library_other_model");
   });
 
-  it("a wrong-model guard is never answered around — neither for a notebook miss nor a photo", () => {
+  it("a wrong-model guard is never answered around — whatever convertible arm also holds", () => {
     expect(manualNotFoundArm({ ...none, wrongModelGuard: true, notebookRetrieval: true })).toBeNull();
     expect(manualNotFoundArm({ ...none, wrongModelGuard: true, visualEntry: true, notebookRetrieval: true })).toBeNull();
+    expect(manualNotFoundArm({ ...none, wrongModelGuard: true, libraryNotForAsk: true })).toBeNull();
+    expect(manualNotFoundArm({ ...none, wrongModelGuard: true, noEvidenceForMachine: true })).toBeNull();
   });
 
   it("the library being unreachable outranks 'not found' — a failed search is never a miss", () => {
     expect(manualNotFoundArm({ ...none, libraryUnreachableForMachine: true, noEvidenceForMachine: true })).toBeNull();
   });
+
+  it.each(["notebookRetrieval", "noEvidenceForMachine", "libraryNotForAsk", "visualEntry"] as const)(
+    "a question asking for a documented value keeps the refusal on %s (critical values stay blocked)",
+    (key) => {
+      expect(manualNotFoundArm({ ...none, [key]: true, documentedValueAsk: true })).toBeNull();
+    },
+  );
+
+  it.each(["notebookRetrieval", "noEvidenceForMachine", "libraryNotForAsk", "visualEntry"] as const)(
+    "an incomplete search keeps the refusal on %s (never presented as not found)",
+    (key) => {
+      expect(manualNotFoundArm({ ...none, [key]: true, searchIncomplete: true })).toBeNull();
+    },
+  );
 
   it("nothing true → no fallback", () => {
     expect(manualNotFoundArm(none)).toBeNull();
@@ -114,6 +132,9 @@ describe("the exact-rating floor covers a requirement stated as fact (ADR-0040: 
     "The drive requires 480 V.",
     "This unit runs on 120 VAC.",
     "It requires at least 6 bar.",
+    "It draws 5 A.",
+    "It operates at 230 V.",
+    "The drive needs a 15 A fuse.",
   ])("blocks %s", (s) => {
     expect(exactRatingMatch(s)).not.toBeNull();
   });
@@ -124,6 +145,9 @@ describe("the exact-rating floor covers a requirement stated as fact (ADR-0040: 
     "Read the supply voltage on the nameplate.",
     "It needs a new fuse.",
     "Measure the voltage with the panel locked out.",
+    "You'll need 2 in-line fuses.",
+    "The visit requires 5 a.m. access to the plant.",
+    "Typical sensors require 24 V DC.",
   ])("leaves general guidance alone: %s", (s) => {
     expect(exactRatingMatch(s)).toBeNull();
   });

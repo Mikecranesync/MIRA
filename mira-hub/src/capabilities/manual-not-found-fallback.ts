@@ -46,6 +46,13 @@ export interface GateGArmInputs {
    *  mismatch, subject out of reach, unlisted model, other product, excluded tables). */
   wrongModelGuard: boolean;
   notebookRetrieval: boolean;
+  /** The question asks for a documented value (rating, setting, torque, limit…) — the
+   *  `asksForDocumentedValue` predicate the missingModelManual arm already uses. An unsupported
+   *  critical value is withheld on every arm, never answered from general knowledge. */
+  documentedValueAsk: boolean;
+  /** The search did not complete: the shared-library query failed, or the notebook's vector
+   *  lane failed or was skipped. A miss we cannot vouch for is never presented as not found. */
+  searchIncomplete: boolean;
 }
 
 /**
@@ -55,6 +62,13 @@ export interface GateGArmInputs {
  * refusal: the photo arm sits above those guards in the route, and answering would hide them.
  */
 export function manualNotFoundArm(g: GateGArmInputs): ManualNotFoundArm | null {
+  // A wrong-model guard is never answered around, whatever else holds. Today the guards need the
+  // notebook's own retrieval and the two library arms need the shared-library search, which the
+  // route runs only when notebook retrieval does not (route.ts `oemRetrieval`), so the two never
+  // meet. Checking first keeps that true if the paths are ever combined.
+  if (g.wrongModelGuard) return null;
+  if (g.documentedValueAsk) return null;
+  if (g.searchIncomplete) return null;
   if (g.componentHold) return null;
   if (g.componentScopeWithoutNotebook) return null;
   if (g.libraryUnreachableForMachine) return null;
@@ -68,8 +82,7 @@ export function manualNotFoundArm(g: GateGArmInputs): ManualNotFoundArm | null {
   if (g.candidateAcquisitionText) return null;
   if (g.missingModelManual) return null;
   if (g.noEvidenceForMachine) return "machine_no_evidence";
-  if (g.visualEntry) return g.wrongModelGuard ? null : "photo_no_match";
-  if (g.wrongModelGuard) return null;
+  if (g.visualEntry) return "photo_no_match";
   if (g.notebookRetrieval) return "notebook_no_support";
   return null;
 }
@@ -80,7 +93,7 @@ export function manualNotFoundArm(g: GateGArmInputs): ManualNotFoundArm | null {
  */
 export const MANUAL_NOT_FOUND_DIRECTIVE = `MANUAL SEARCHED, NOTHING MATCHED — this overrides ONLY the "no manual" and "searched no documentation" premises above; every SAFETY and HONESTY instruction still applies in full. The technician's manuals were searched for this question and no passage matched. A line above your answer already tells them that, so do not repeat it and do not say what any manual does or does not contain. Help from general knowledge:
 - Give the general guidance an experienced maintenance technician would give for this kind of equipment and question.
-- Never state a model-specific value as fact (rating, setpoint, parameter number or value, torque, clearance, voltage, or what a fault or alarm code means on this model). Say where to confirm it instead: the manual section, the nameplate, or the drive or controller display.
+- Never state a model-specific value as fact (rating, setpoint, parameter number or value, torque, fuse or breaker size, carrier frequency, clearance, voltage, discharge or wait time, or what a fault or alarm code means on this model). Say where to confirm it instead: the manual section, the nameplate, or the drive or controller display.
 - Never cite pages and never write bracketed markers.`;
 
 const CONFIRM = "Confirm any value or model-specific step in the manual or on the nameplate before you act.";

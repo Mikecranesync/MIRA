@@ -1056,6 +1056,7 @@ describe("no document selected: the stop offers a shared-library page only for t
       ["a troubleshooting step", "The GS20 trips on start. How do I fix it?"],
       ["what the machine is for", "What is a GS20 used for?"],
     ])("a project set up as the GS10, asked for %s on the GS20: labelled general help, nothing from the GS10 library", async (_label, message) => {
+      process.env.NOTEBOOK_SEMANTIC_CHECK = "1"; // ADR-0040: the fallback needs the semantic judge on (reset by beforeEach)
       nbMock.getNotebook.mockResolvedValue(GS10_PROJECT);
       // beforeEach re-stubs fetch, so this reply lasts one test.
       const reply = "A drive like this is used to control motor speed. Check the fault display first.";
@@ -1081,6 +1082,7 @@ data: [DONE]
     });
 
     it("a fabricated critical value on a fallback turn is withheld by the answer gate, never served under the general label", async () => {
+      process.env.NOTEBOOK_SEMANTIC_CHECK = "1"; // ADR-0040: the fallback needs the semantic judge on (reset by beforeEach)
       nbMock.getNotebook.mockResolvedValue(GS10_PROJECT); // default stub: "It needs a 24 V DC supply [1]."
       const r = await askOrdinary("The GS20 trips on start. How do I fix it?");
       expect(r.providerCalls).toBeGreaterThan(0);

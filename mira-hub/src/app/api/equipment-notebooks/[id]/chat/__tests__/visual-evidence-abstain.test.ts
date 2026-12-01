@@ -265,8 +265,9 @@ describe("ADR-0040 — the same photo miss with the answer gate on (production d
     );
   const contentOf = (out: Record<string, unknown>[]) =>
     out.filter((f) => f.kind === "content").map((f) => String(f.content ?? "")).join("");
-  const ask = async () =>
-    frames(
+  const ask = async () => {
+    process.env.NOTEBOOK_SEMANTIC_CHECK = "1"; // ADR-0040: the fallback needs the semantic judge on (reset by beforeEach)
+    return frames(
       await POST(
         req({
           message: "what am I looking at here",
@@ -276,6 +277,7 @@ describe("ADR-0040 — the same photo miss with the answer gate on (production d
         params,
       ),
     );
+  };
 
   it("a verified photo with nothing matched: answered, the photo miss line first, no citations", async () => {
     filesMock.photoLinkedToTarget.mockResolvedValue({ fileId: PHOTO, capturedAt: CAPTURED_AT });
