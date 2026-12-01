@@ -1906,6 +1906,7 @@ _VISION_FORBIDDEN = [
     (".claude/skills/mira-architecture-guardian/SKILL.md", "**MIRA is not a generic AI chatbot.**"),
     ("docs/THEORY_OF_OPERATIONS.md", "No answer without at least one cited source."),
     ("docs/THEORY_OF_OPERATIONS.md", "before any troubleshooting answer."),
+    (".claude/skills/mira-saas-scope-guard/SKILL.md", "render the same approved-context answer."),
     (
         ".claude/skills/uns-location-gate-designer/SKILL.md",
         "- Returning troubleshooting advice on the first message without confirmation.",
