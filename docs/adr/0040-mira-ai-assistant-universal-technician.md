@@ -38,7 +38,7 @@ interpretation, component relationships, ISA-95/UNS hierarchy, maintenance histo
 institutional knowledge and optional read-only connectivity. That complexity lives behind the
 conversation.
 
-Owner decisions of 2026-12-01 (decision record above, which carries decision 3's "tools and lead generators" wording; "GS10/CV-101 is an engineering acceptance case" is from Mike's same-day founder directive "Return to the Original Product Vision", given in the coordinator session and accepted by these decisions):
+Owner decisions of 2026-12-01 (decision record above; decision 3's last two sentences quote Mike's same-day founder directive "Return to the Original Product Vision", given in the coordinator session and accepted by these decisions):
 
 1. **Useful help without evidence.** When authoritative evidence is unavailable, MIRA automatically
    gives useful general guidance, clearly distinguished from verified technical facts. A retrieval
@@ -48,9 +48,9 @@ Owner decisions of 2026-12-01 (decision record above, which carries decision 3's
    required only where an equipment-specific or safety-critical action depends on identity.
 3. **Positioning.** MIRA is the AI assistant for industrial maintenance; FactoryLM is the industrial
    layer. Drive packs, Drive Commander, print interpretation, guided troubleshooting, notebooks and
-   other specialist capabilities are **tools the assistant uses** and may be offered as free lead
-   generators. They do not define or limit the product. GS10/CV-101 is an engineering acceptance
-   case, not a product boundary.
+   other specialist capabilities are **tools the assistant uses** and lead generators, not the product
+   boundary. "Specialized tools may also serve as free offerings and lead-generation channels."
+   "GS10 remains an engineering acceptance case, not our commercial product boundary."
 4. **Quality before premature cost optimization.** Approved models are benchmarked on the same
    representative questions; cost per useful answer is measured before additional spending is
    requested. Spending still requires Mike's authorization.
