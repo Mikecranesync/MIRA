@@ -1905,6 +1905,7 @@ _VISION_FORBIDDEN = [
     (".claude/CLAUDE.md", "each renders the same approved-context answer"),
     (".claude/skills/mira-architecture-guardian/SKILL.md", "**MIRA is not a generic AI chatbot.**"),
     ("docs/THEORY_OF_OPERATIONS.md", "No answer without at least one cited source."),
+    ("docs/THEORY_OF_OPERATIONS.md", "before any troubleshooting answer."),
     (
         ".claude/skills/uns-location-gate-designer/SKILL.md",
         "- Returning troubleshooting advice on the first message without confirmation.",
@@ -1932,9 +1933,15 @@ def vision_violations(read) -> list[str]:
             out.append(f"{path}: canonical vision statement removed: {needle!r}")
     for path, needle in _VISION_FORBIDDEN:
         text = read(path)
-        if text is not None and needle in text:
+        # Case- and whitespace-insensitive: a capitalisation or line-wrap change must not let a
+        # superseded rule back in. Rewording is still the reviewer's job (ADR-0040).
+        if text is not None and _squash(needle) in _squash(text):
             out.append(f"{path}: superseded narrowing rule reintroduced: {needle!r}")
     return out
+
+
+def _squash(s: str) -> str:
+    return " ".join(s.split()).casefold()
 
 
 def _read_repo(path: str):
@@ -1975,6 +1982,12 @@ def test_vision_checker_catches_violations():
         "No confirmed namespace context, no troubleshooting.\n"
     )
     assert any("reintroduced" in v for v in vision_violations(reintroduced.get))
+
+    recased = dict(good)
+    recased[".claude/rules/uns-confirmation-gate.md"] += (
+        "No Confirmed Namespace Context,\n  no TROUBLESHOOTING.\n"
+    )
+    assert any("reintroduced" in v for v in vision_violations(recased.get))
 
     missing = dict(good)
     del missing["NORTH_STAR.md"]

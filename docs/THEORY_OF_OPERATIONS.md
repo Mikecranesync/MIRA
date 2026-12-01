@@ -110,7 +110,7 @@ These are non-negotiable. A PR that breaks one of them is a bug, not a feature.
 4. **Knowledge graph is memory.** Every edge has a status (`proposed` / `verified` / `rejected` / `deprecated`). LLM-generated edges enter as `proposed`. Promotion to `verified` is a human action.
 5. **Customer docs and work orders are evidence.** Manuals, drawings, work-order history, and technician confirmations are what makes answers groundable. Never ungrounded.
 6. **Every answer says what it rests on** (amended 2026-12-01, ADR-0040 I3). Equipment-specific claims cite at least one source; without one, the answer is clearly labelled general guidance with no citations and no unsupported critical values. The citation_compliance hook exists for this reason.
-7. **Confirmation over guessing.** The UNS Location-Confirmation Gate must resolve the technician's work context (site / area / line / machine / asset / component / fault) before any troubleshooting answer. A confirmation question is cheaper than a wrong answer in a plant.
+7. **Confirmation over guessing** (amended 2026-12-01, ADR-0040 I5). The UNS Location-Confirmation Gate must resolve the technician's work context (site / area / line / machine / asset / component / fault) before any asset-specific claim; labelled general help comes first. A confirmation question is cheaper than a wrong answer in a plant.
 
 ## The Levels-Unlock Model (AI Readiness)
 
