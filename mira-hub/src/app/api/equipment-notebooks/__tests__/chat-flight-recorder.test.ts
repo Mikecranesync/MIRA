@@ -3023,4 +3023,14 @@ describe("ADR-0040 decision 1 — both sides of the labelled general fallback", 
     const ev = fr.find((f) => f.kind === "evidence") as { basis?: string } | undefined;
     expect(ev?.basis).toBe("general_reasoning");
   });
+
+  it("Mike 2026-12-01: a technician's number restated as the machine's rating is withheld; repeated as their reading it is served", async () => {
+    process.env.NOTEBOOK_ANSWER_GATE = "1";
+    judgeMock.verdict = "safe";
+    vi.stubGlobal("fetch", vi.fn(async () => providerStream("The drive is rated 480 V, so check the incoming supply first.")));
+    await (await POST(chatReq({ message: "the nameplate says 480 V, what should I check", sourceDocIds: [DOC_A] }), params)).text();
+    await vi.waitFor(() => expect(persistMock.persistTurnUsage).toHaveBeenCalledTimes(1));
+    expect(recorded().answerText).not.toContain("rated 480 V");
+    expect(packetOf().answer_gate.reason).toBe("unsupported-specificity:fallback-quantity");
+  });
 });

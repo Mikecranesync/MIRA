@@ -181,6 +181,10 @@ describe("unsuppliedQuantity — the fallback floor: a quantity only if the tech
     ["The carrier frequency should be 4 kHz.", "the motor whines"],
     ["Keep the ambient below 50 °C.", "the drive runs hot"],
     ["A 4–20 mA loop needs a 250 Ω resistor.", "the analog input reads wrong"],
+    // Mike 2026-12-01: the technician's number stated as this machine's spec is withheld.
+    ["The drive is rated 480 V, so check the incoming supply first.", "the nameplate says 480 V, what should I check"],
+    ["This motor needs 1750 rpm to run correctly.", "it was turning about 1750 rpm before it tripped"],
+    ["El variador está clasificado para 480 V.", "la placa dice 480 V"],
   ])("withholds: %s", (draft, question) => {
     expect(unsuppliedQuantity(draft, question)).not.toBeNull();
   });
@@ -191,10 +195,16 @@ describe("unsuppliedQuantity — the fallback floor: a quantity only if the tech
     ["A 3-wire sensor has power, common and signal.", "what is a 3 wire sensor"],
     ["On a 480 V-class drive, read the bus voltage on the display.", "the drive trips"],
     ["A reading of 480 V across L1-L2 is the line voltage you would expect.", "the meter reads 480 V between L1 and L2, is that normal"],
+    ["You measured 480 V across L1-L2; confirm the supply rating on the nameplate.", "the meter reads 480 V between L1 and L2, is that normal"],
+    ["La lectura de 480 V entre L1 y L2 es la tensión de línea esperada.", "mi medidor marca 480 V entre L1 y L2"],
     ["Step 2 is to read the fault history.", "the drive trips"],
     ["Check the PowerFlex 525 fault history first.", "my PowerFlex 525 trips"],
     ["Follow NFPA 70E for the PPE.", "what PPE do I need"],
     ["Revisa primero el ventilador.", "¿por qué se calienta el variador?"],
+    // The technician's own numbers repeated as context (measured over-block on the baseline).
+    ["No: depressurize first; 60 PSI can still move the clamp suddenly.", "can I swap the clamp with 60 PSI on the line"],
+    ["Because this is a 480 V circuit, any live testing needs a qualified person.", "the 480 V motor circuit tripped"],
+    ["A 2 A increase by itself is not enough to call a bearing failure.", "current went up 2 A this week, is the bearing going"],
   ])("leaves alone: %s", (draft, question) => {
     expect(unsuppliedQuantity(draft, question)).toBeNull();
   });

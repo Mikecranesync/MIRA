@@ -116,14 +116,40 @@ function quantityNumbers(text: string): { num: string; excerpt: string }[] {
   return out;
 }
 
-/** The first quantity in `draft` whose number the technician did not write, or null. */
+// Mike 2026-12-01: a number the technician gives is a REPORTED OBSERVATION, never a verified
+// specification. Repeating it as context is useful and allowed ("60 PSI can still move the clamp",
+// "because this is a 480 V circuit"); turning it into this machine's specification ("the drive is
+// rated 480 V", "it needs 24 V") is withheld like any unsupported value. Measured on the saved
+// baseline: an attribution-only allowlist withheld 11 of 49 MIRA drafts, every one of them the
+// technician's own number repeated as context, so the check targets the specification shape.
+// A number the technician did not write is withheld whatever the sentence says.
+const SPEC_ASSERTION =
+  /\b(?:rated|rating|ratings|nominal|spec(?:ification)?s?|maximum|minimum|max|min|limit|limits|designed\s+for|should\s+be|must\s+be|needs?|requires?|required|calls?\s+for|nominal|clasificad[oa]|especificaci[oó]n|m[aá]xim[oa]|m[ií]nim[oa]|l[ií]mite|necesita|requiere|debe\s+ser)\b/iu;
+
+// The clause holding the number: a spec word elsewhere in the sentence ("; confirm the supply rating",
+// ", any live testing needs a qualified person") is not a claim about this number.
+// The search for the end starts after the quantity, so a decimal point inside it ("0.5 inch") is not a stop.
+function clauseAround(text: string, index: number, length: number): string {
+  const stops = [".", ";", ",", "!", "?", "\n"];
+  const start = Math.max(...stops.map((c) => text.lastIndexOf(c, index - 1))) + 1;
+  const ends = stops.map((c) => text.indexOf(c, index + length)).filter((i) => i >= 0);
+  return text.slice(start, ends.length ? Math.min(...ends) : text.length);
+}
+
+/**
+ * The first quantity in `draft` that is unsupported, or null: a number the technician did not
+ * write, or the technician's own number restated as this machine's specification.
+ */
 export function unsuppliedQuantity(draft: string, question: string): string | null {
   const supplied = new Set([
     ...quantityNumbers(question).map((q) => q.num),
     ...[...question.matchAll(/\d+(?:[.,]\d+)?/g)].map((m) => m[0].replace(",", ".")),
   ]);
-  const hit = quantityNumbers(draft).find((q) => !supplied.has(q.num));
-  return hit ? hit.excerpt : null;
+  for (const q of quantityNumbers(draft)) {
+    if (!supplied.has(q.num)) return q.excerpt;
+    if (SPEC_ASSERTION.test(clauseAround(draft, draft.indexOf(q.excerpt), q.excerpt.length))) return q.excerpt;
+  }
+  return null;
 }
 
 /**
@@ -133,6 +159,7 @@ export function unsuppliedQuantity(draft: string, question: string): string | nu
 export const MANUAL_NOT_FOUND_DIRECTIVE = `MANUAL SEARCHED, NOTHING MATCHED — this overrides ONLY the "no manual" and "searched no documentation" premises above; every SAFETY and HONESTY instruction still applies in full. The technician's manuals were searched for this question and no passage matched. A line above your answer already tells them that, so do not repeat it and do not say what any manual does or does not contain. Help from general knowledge:
 - Give the general guidance an experienced maintenance technician would give for this kind of equipment and question.
 - Never state a model-specific value as fact (rating, setpoint, parameter number or value, torque, fuse or breaker size, carrier frequency, clearance, voltage, discharge or wait time, or what a fault or alarm code means on this model). Say where to confirm it instead: the manual section, the nameplate, or the drive or controller display.
+- Numbers the technician gives are their readings or reports. Refer to them as what they reported ("the 480 V you measured"), never as this machine's confirmed rating or specification.
 - Never cite pages and never write bracketed markers.`;
 
 const CONFIRM = "Confirm any value or model-specific step in the manual or on the nameplate before you act.";
