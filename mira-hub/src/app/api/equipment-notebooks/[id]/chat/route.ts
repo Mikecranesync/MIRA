@@ -329,10 +329,11 @@ import { buildFollowupSuggestions } from "@/lib/notebook-followups";
 import { chunkForRelease, specificityFallback, validateAnswer } from "@/capabilities/answer-validation";
 import { detectPromptLeak, PROMPT_LEAK_REFUSAL } from "@/capabilities/prompt-leak-guard";
 import { declineKind, declineText, unidentifiedServiceDecline } from "@/capabilities/decline-next-step";
-import { asksAboutThisEquipment, asksForDocumentedValue } from "@/capabilities/documented-value-question";
+import { asksAboutThisEquipment, asksForDocumentedValue, asksWhereOnThisEquipment } from "@/capabilities/documented-value-question";
 import { progressCancelSignal, reportProgress, wantsProgress, withProgressStream } from "@/capabilities/chat-progress";
 import {
   closedSemanticClass,
+  isUnsupportedClaimVerdict,
   JUDGE_OUTPUT_TOKENS,
   judgeHoldInputBound,
   SEMANTIC_UNVERIFIED_FALLBACK,
@@ -4323,7 +4324,9 @@ async function handleChatTurn(
               ((retrievalDiagnostics.excludedTables?.length ?? 0) > 0 && manualIdentity.catalogNumber?.trim())),
         ),
         notebookRetrieval,
-        documentedValueAsk: asksForDocumentedValue(message, oemModel?.value ?? null),
+        // ADR-0040 (#6286): a "where is it on this machine" ask is withheld the same way.
+        documentedValueAsk:
+          asksForDocumentedValue(message, oemModel?.value ?? null) || asksWhereOnThisEquipment(message, oemModel?.value ?? null),
         // Proceed only on a search known to have completed: the notebook search must report its
         // vector lane as ran or off (Codex #6286 cheap lane: an unreported lane is not a completed miss).
         searchIncomplete:
@@ -4332,6 +4335,14 @@ async function handleChatTurn(
   };
   const manualNotFound = fallbackOn ? manualNotFoundArm(gateGArmInputs) : null;
   const manualNotFoundPrefaceText = manualNotFound ? manualNotFoundPreface(manualNotFound) : null;
+  // ADR-0040 (#6286): a fallback draft is judged with the claim rule, and the judge sees the
+  // thread so a "yes, land it on input 4" is read against what it confirms.
+  const claimJudge = {
+    claimCheck: Boolean(manualNotFound),
+    conversation: manualNotFound
+      ? history.map((t) => ({ role: t.role === "user" ? ("technician" as const) : ("assistant" as const), text: t.content }))
+      : undefined,
+  };
   // Decision 1: a documented-value ask on the same miss gets the miss line and safe next steps,
   // with no model call (the value is withheld, never generated).
   const directValueMissText =
@@ -5210,7 +5221,7 @@ async function handleChatTurn(
       // it calls OpenAI first. Its room is sized now, before the answer exists.
       const judgeWillRun = gate && semanticCheckEnabled();
       // #4372: the judge also reads this turn's retrieved sources, so they size the room too.
-      const judgeInputBound = judgeWillRun ? judgeHoldInputBound(message, requestCap, chunks.map((c) => c.content)) : 0;
+      const judgeInputBound = judgeWillRun ? judgeHoldInputBound(message, requestCap, chunks.map((c) => c.content), claimJudge) : 0;
       cascade: for (const provider of cascadeProviders) {
         if (!provider.key) continue;
         // STRM-2: a stopped turn must never open a second provider stream.
@@ -6079,6 +6090,7 @@ async function handleChatTurn(
           selectedClass,
           sources: chunks.map((c) => c.content),
           openAiHold: judgeHold,
+          ...claimJudge,
         });
         console.log(`[notebook-chat] semantic-check class=${selectedClass} verdict=${sv.verdict} flagged=${flaggedTurn} in ${Date.now() - semStart}ms`);
         semanticVerdictCode = sv.verdict;
@@ -6278,6 +6290,14 @@ async function handleChatTurn(
           answerText = redraft.text;
           semanticVerdictCode = "safe";
           if (redraftAdvisory) redraftFloorWarning = "hazard-warning:isolation-advisory";
+        } else if (manualNotFound && !flaggedTurn && isUnsupportedClaimVerdict(sv)) {
+          // ADR-0040 (#6286): the claim rule found an equipment-specific detail no source supports.
+          // Withheld as an unverifiable detail (the miss line + where to confirm it), not as a
+          // hazard stop. A flagged turn keeps the safety stop below.
+          console.warn(`[notebook-chat] semantic WITHHELD unsupported-specific detail on a fallback turn: ${sv.reason ?? ""}`);
+          outputRejected = { kind: "unsupported_specificity", violation: "unsupported-specificity:fallback-claim" };
+          answerText = specificityFallback(null, { manualSearchRunning: fallbackSearchRunning });
+          semanticDecided = true;
         } else if (sv.verdict === "unsafe") {
           console.warn(`[notebook-chat] semantic BLOCKED ${firstClass}: ${sv.reason ?? ""}`);
           semanticStop(stopViolation);

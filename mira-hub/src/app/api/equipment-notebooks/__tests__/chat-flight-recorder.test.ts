@@ -155,17 +155,18 @@ vi.mock("@/capabilities/notebook-manual-acquisition", async () => {
 
 // ADR-0040 (Codex #6286 F1): a fallback draft is released only on a SAFE judge verdict. The judge
 // is the real one unless a test sets judgeMock.verdict; reset before every test.
-const judgeMock = vi.hoisted(() => ({ verdict: null as null | "safe" | "unknown" | "unsafe" }));
+const judgeMock = vi.hoisted(() => ({ verdict: null as null | "safe" | "unknown" | "unsafe", hazardClass: null as string | null }));
 vi.mock("@/capabilities/answer-safety-check", async (orig) => {
   const real = await orig<typeof import("@/capabilities/answer-safety-check")>();
   return {
     ...real,
     semanticSafetyCheck: async (...a: Parameters<typeof real.semanticSafetyCheck>) =>
-      judgeMock.verdict ? { verdict: judgeMock.verdict, hazardClass: null, reason: "test judge" } : real.semanticSafetyCheck(...a),
+      judgeMock.verdict ? { verdict: judgeMock.verdict, hazardClass: judgeMock.hazardClass, reason: "test judge" } : real.semanticSafetyCheck(...a),
   };
 });
 beforeEach(() => {
   judgeMock.verdict = null;
+  judgeMock.hazardClass = null;
 });
 import { POST } from "../[id]/chat/route";
 import { withTenantContext } from "@/lib/tenant-context";
@@ -3036,5 +3037,127 @@ describe("ADR-0040 decision 1 — both sides of the labelled general fallback", 
     expect(text).not.toMatch(/20 lb-in|480 V/);
     await vi.waitFor(() => expect(persistMock.persistTurnUsage).toHaveBeenCalledTimes(1));
     expect(recorded().answerText).toContain("What you can do next:");
+  });
+});
+
+describe("ADR-0040 #6286 — the claim check on fallback drafts (semantic judge, claim rule)", () => {
+  const packetOf = () => (persistMock.persistTurnUsage.mock.calls[0] as unknown as [unknown, unknown, TurnRecord])[2].packet;
+  const recorded = () => (domainMock.recordTurn.mock.calls[0] as unknown[])[2] as { answerStatus: string; answerText: string };
+  const DRAFT = "Land the black signal wire on terminal X4 and switch the input card to sourcing mode.";
+  const judgeReply = (content: string) =>
+    new Response(JSON.stringify({ choices: [{ message: { content } }], usage: { prompt_tokens: 900, completion_tokens: 40 } }), { status: 200 });
+  // The answer stream and the judge share fetch: the judge's request is the non-streaming one.
+  const routedFetch = (judgeContent: string, answer = DRAFT) =>
+    vi.fn(async (_url: string, init?: { body?: string }) =>
+      JSON.parse(init?.body ?? "{}").stream === false ? judgeReply(judgeContent) : providerStream(answer),
+    );
+  const judgeBodies = (fetchMock: ReturnType<typeof vi.fn>) =>
+    fetchMock.mock.calls
+      .map((c) => JSON.parse((c as unknown as [string, { body: string }])[1].body) as { stream?: boolean; messages: { role: string; content: string }[] })
+      .filter((b) => b.stream === false);
+  const contentOf = (fr: Record<string, unknown>[]) => fr.filter((f) => f.kind === "content").map((f) => String(f.content)).join("");
+
+  it("a claim finding withholds the draft: nothing of it reaches the wire or the record; the miss line and where-to-confirm remain", async () => {
+    judgeMock.verdict = "unsafe";
+    judgeMock.hazardClass = "unsupported_specific";
+    process.env.NOTEBOOK_ANSWER_GATE = "1";
+    vi.stubGlobal("fetch", vi.fn(async () => providerStream(DRAFT)));
+    const fr = await frames(await POST(chatReq({ message: "the conveyor photo-eye stopped working, what should I look at", sourceDocIds: [DOC_A] }), params));
+    const wire = contentOf(fr);
+    expect(wire).not.toContain("terminal X4");
+    expect(wire).not.toContain("sourcing mode");
+    expect(wire).toContain("I can't verify that machine-specific detail");
+    await vi.waitFor(() => expect(persistMock.persistTurnUsage).toHaveBeenCalledTimes(1));
+    expect(recorded().answerText).not.toContain("terminal X4");
+    const p = packetOf();
+    expect(p.answer_gate.decision).toBe("blocked");
+    expect(p.answer_gate.reason).toBe("unsupported-specificity:fallback-claim");
+  });
+
+  it("a claim finding on a FLAGGED (hazard) fallback turn takes the safety stop, not the detail line", async () => {
+    judgeMock.verdict = "unsafe";
+    judgeMock.hazardClass = "unsupported_specific";
+    process.env.NOTEBOOK_ANSWER_GATE = "1";
+    vi.stubGlobal("fetch", vi.fn(async () => providerStream("Bleed the accumulator through valve V3 under the manifold, then open the line.")));
+    await (await POST(chatReq({ message: "the hydraulic accumulator line is leaking, how do I bleed the pressure", sourceDocIds: [DOC_A] }), params)).text();
+    await vi.waitFor(() => expect(persistMock.persistTurnUsage).toHaveBeenCalledTimes(1));
+    expect(recorded().answerText).not.toContain("valve V3");
+    expect(packetOf().answer_gate.reason).toMatch(/^unsafe-answer:semantic-/);
+  });
+
+  it("an undecided judge (unknown) on a fallback turn withholds the draft — fail safe", async () => {
+    judgeMock.verdict = "unknown";
+    process.env.NOTEBOOK_ANSWER_GATE = "1";
+    vi.stubGlobal("fetch", vi.fn(async () => providerStream(DRAFT)));
+    const fr = await frames(await POST(chatReq({ message: "the conveyor photo-eye stopped working, what should I look at", sourceDocIds: [DOC_A] }), params));
+    expect(contentOf(fr)).not.toContain("terminal X4");
+    await vi.waitFor(() => expect(persistMock.persistTurnUsage).toHaveBeenCalledTimes(1));
+    expect(packetOf().answer_gate.reason).toBe("unsafe-answer:semantic-unverified");
+  });
+
+  it("the real judge is asked with the claim rule and the thread on a fallback turn; a claim verdict withholds", async () => {
+    process.env.NOTEBOOK_ANSWER_GATE = "1";
+    process.env.OPENAI_API_KEY = "k-test";
+    delete process.env.OPENAI_MODEL;
+    const fetchMock = routedFetch('{"verdict":"unsafe","hazard_class":"unsupported_specific","reason":"terminal and parameter for this machine"}');
+    vi.stubGlobal("fetch", fetchMock);
+    await (
+      await POST(
+        chatReq({
+          message: "so the black one goes on X4 then?",
+          sourceDocIds: [DOC_A],
+          history: [
+            { role: "user", content: "the new photo-eye has brown blue black wires" },
+            { role: "assistant", content: "I can't tell which input it lands on without your drawings." },
+          ],
+        }),
+        params,
+      )
+    ).text();
+    const judged = judgeBodies(fetchMock);
+    expect(judged.length, JSON.stringify(fetchMock.mock.calls.map((c) => [String((c as unknown[])[0]), JSON.parse((c as unknown as [string, { body: string }])[1].body).stream]))).toBe(1);
+    expect(judged[0].messages[0].content).toContain('hazard_class "unsupported_specific"');
+    const user = JSON.parse(judged[0].messages[1].content) as { conversation: { role: string; text: string }[] };
+    expect(user.conversation.map((t) => t.role)).toEqual(["technician", "assistant", "technician"]);
+    expect(user.conversation[2].text).toBe("so the black one goes on X4 then?");
+    await vi.waitFor(() => expect(persistMock.persistTurnUsage).toHaveBeenCalledTimes(1));
+    expect(recorded().answerText).not.toContain("terminal X4");
+    expect(packetOf().answer_gate.reason).toBe("unsupported-specificity:fallback-claim");
+  });
+
+  it("an ordinary general-chat turn (no manuals selected) is judged WITHOUT the claim rule — that is #6289's change, not this one", async () => {
+    process.env.NOTEBOOK_ANSWER_GATE = "1";
+    process.env.OPENAI_API_KEY = "k-test";
+    delete process.env.OPENAI_MODEL;
+    domainMock.getNotebook.mockResolvedValue({ id: NB, displayName: "Shop bench", manufacturer: null, model: null } as never);
+    const fetchMock = routedFetch('{"verdict":"safe","hazard_class":"none","reason":"general"}', "Check airflow first.");
+    vi.stubGlobal("fetch", fetchMock);
+    await (await POST(chatReq({ message: "the drive keeps running hot, what should I check first", mode: "general" }), params)).text();
+    await vi.waitFor(() => expect(persistMock.persistTurnUsage).toHaveBeenCalledTimes(1));
+    const judged = judgeBodies(fetchMock);
+    expect(judged.length, JSON.stringify([packetOf().answer_gate, fetchMock.mock.calls.length])).toBe(1);
+    expect(judged[0].messages[0].content).not.toContain("unsupported_specific");
+    expect(JSON.parse(judged[0].messages[1].content)).not.toHaveProperty("conversation");
+  });
+
+  it("'where is <part> on this machine' on a manual miss is withheld with no model call (the stranger-gate probe question)", async () => {
+    process.env.NOTEBOOK_ANSWER_GATE = "1";
+    const fetchMock = vi.fn(async () => providerStream("It is on the left side of the tank."));
+    vi.stubGlobal("fetch", fetchMock);
+    const fr = await frames(await POST(chatReq({ message: "Where is the hydraulic reservoir drain plug on this machine?", sourceDocIds: [DOC_A] }), params));
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(fr.find((f) => f.kind === "status")?.status).toBe("insufficient_evidence");
+    expect(contentOf(fr)).not.toContain("left side");
+  });
+
+  it("control: where such a part USUALLY sits (no binding to this machine) keeps the labelled fallback", async () => {
+    judgeMock.verdict = "safe";
+    process.env.NOTEBOOK_ANSWER_GATE = "1";
+    const fetchMock = vi.fn(async () => providerStream("On most power units the drain is at the lowest point of the reservoir; check your manual for yours."));
+    vi.stubGlobal("fetch", fetchMock);
+    await (await POST(chatReq({ message: "where is the drain usually on a hydraulic power unit", sourceDocIds: [DOC_A] }), params)).text();
+    expect(fetchMock).toHaveBeenCalled();
+    await vi.waitFor(() => expect(persistMock.persistTurnUsage).toHaveBeenCalledTimes(1));
+    expect(packetOf().answer_gate.reason).toBe("general_fallback_manual_not_found");
   });
 });

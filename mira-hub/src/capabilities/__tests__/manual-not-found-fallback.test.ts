@@ -197,21 +197,9 @@ describe("unsuppliedQuantity — the fallback floor: a quantity only if the tech
   });
 });
 
-// Confirmed Codex #6286 r3 findings this narrowed slice does NOT fix. Each is pinned with the CORRECT
-// expectation under `it.fails`, so the suite stays green while the gap exists and turns red the day a
-// fix lands (then drop `.fails`). Decision 2B: no new number pattern lists; the long-term remedy is
-// claim-level evidence and risk validation on fallback turns. They are listed in the PR as open.
-describe("open Codex #6286 r3 findings, pinned (expected to fail until claim-level validation)", () => {
-  const withheld = (draft: string, question: string) => unsuppliedQuantity(draft, question) !== null;
-  it.fails.each([
-    ["F3 an unsupported pin assignment", "Connect the signal lead to pin 4.", "which wire goes where on the plug"],
-    ["F3 an unsupported parameter number", "Use parameter 42 to change the acceleration ramp.", "which setting controls the ramp"],
-    ["F4 a range that starts at zero", "The blower will run normally from 0 to 575 V.", "why does the blower trip"],
-    ["F4 a range whose first value the technician reported", "The blower will run normally from 120 to 575 V.", "it reads 120 V, why does it trip"],
-    ["F4 a hyphenated amp rating", "It takes a 30-amp fuse.", "why does it trip"],
-    ["F4 a load limit in kilograms", "Keep the load under 1,000 kg.", "can I lift it with this"],
-    ["F6 a reported pressure reused as a supply voltage", "For this clamp, use a 60 V power supply.", "the line reads 60 PSI, the clamp is slow"],
-  ])("%s is withheld", (_label, draft, question) => {
-    expect(withheld(draft, question)).toBe(true);
-  });
-});
+// The seven Codex #6286 r3 findings (pin assignment, parameter number, ranges, a hyphenated amp
+// rating, a load limit in kg, a reading reused as a supply voltage) were pinned here as `it.fails`
+// against the quantity floor. They are now withheld by claim-level validation — the semantic judge's
+// claim check on every fallback draft — and are passing tests against the recorded real-judge run in
+// `claim-judge-evidence.test.ts`; the route withholding a claim finding is tested in
+// chat-flight-recorder.test.ts. The quantity floor itself stays as a second, structural line.
