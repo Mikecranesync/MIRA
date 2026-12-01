@@ -309,6 +309,9 @@ describe("E10 — general-lane invented specificity is replaced with the control
   it("E11 negative control: a fluent concept answer passes through byte-identical", async () => {
     domainMock.validateChatSources.mockResolvedValue({ ok: true, docIds: [], nodeId: "n1" } as never);
     ragMock.retrieveNodeChunks.mockResolvedValue([] as never);
+    // #6289: a general-chat draft is released on the measured claim judge's safe verdict.
+    process.env.OPENAI_API_KEY = "k-test";
+    delete process.env.OPENAI_MODEL;
     const concept =
       "A VFD trips on overload when output current exceeds the set limit for longer than the overload time. Check for binding, heat, and an undersized motor.";
     vi.stubGlobal(
