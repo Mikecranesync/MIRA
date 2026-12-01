@@ -1879,6 +1879,9 @@ _VISION_FORBIDDEN = [
     ("docs/specs/mira-answer-quality-standard.md", "asks for confirmation before troubleshooting"),
     ("docs/agents/subagent-development-handbook.md", "not a generic chatbot and not a thin"),
     ("docs/specs/mira-technician-app-dogfood-system.md", "do not guess and do not troubleshoot"),
+    ("CLAUDE.md", "each renders the *same approved-context answer*"),
+    (".claude/CLAUDE.md", "renders the *same approved-context answer*"),
+    (".claude/CLAUDE.md", "each renders the same approved-context answer"),
 ]
 
 
