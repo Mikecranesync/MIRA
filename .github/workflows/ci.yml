@@ -445,6 +445,11 @@ jobs:
         # Pins the PowerFlex 525 F004 fix (2026-05-12) and other intent /
         # clarification invariants. Hermetic, no LLM, runs in <1s.
         run: pytest tests/bot_regression.py -v
+      - name: Staging judge scoring tests (confirmation, isolation hard fail, providers)
+        # Hermetic: stubbed draws and a mock HTTP transport, no model call. Pins that a
+        # confirmation redraw cannot clear an isolation hard fail and that the judge
+        # reads the whole reply (Codex #6283 r7 F6, F8).
+        run: pytest tests/test_staging_judge_confirmation.py tests/test_staging_judge_isolation.py tests/test_staging_judge_providers.py -v -p no:cacheprovider
 
       - name: Golden-case harvester (flywheel Phase 4a)
         # Pure core of tools/harvest_golden_cases.py — renders corrected
