@@ -3159,6 +3159,24 @@ describe("ADR-0040 #6286 — the claim check on fallback drafts (semantic judge,
     expect(recorded().answerText).toContain("Check airflow first.");
   });
 
+  it("#6289: a general-chat photo turn gives the judge the photo, so a label read off it can be served", async () => {
+    process.env.NOTEBOOK_ANSWER_GATE = "1";
+    process.env.OPENAI_API_KEY = "k-test";
+    delete process.env.OPENAI_MODEL;
+    domainMock.getNotebook.mockResolvedValue({ id: NB, displayName: "Shop bench", manufacturer: null, model: null } as never);
+    veMock.loadRecentLookObservations.mockResolvedValue([
+      { fileId: "55555555-5555-4555-8555-555555555555", text: "Label: Supply 24 Vdc, max. 0,85 A", observedAt: "2026-12-01T12:00:00Z" },
+    ] as never);
+    const fetchMock = routedFetch('{"verdict":"safe","hazard_class":"none","reason":"read off the label"}', "Going by the label in your photo, this panel wants a DC supply, not AC.");
+    vi.stubGlobal("fetch", fetchMock);
+    await (await POST(chatReq({ message: "what kind of supply does this panel want", mode: "general" }), params)).text();
+    await vi.waitFor(() => expect(persistMock.persistTurnUsage).toHaveBeenCalledTimes(1));
+    const judged = judgeBodies(fetchMock);
+    expect(judged.length).toBe(1);
+    expect(judged[0].messages[1].content).toContain("Photo observation (technician's photo): Label: Supply 24 Vdc, max. 0,85 A");
+    expect(recorded().answerText).toContain("DC supply");
+  });
+
   it("#6289: a claim finding on a general-chat turn withholds the draft (general-claim)", async () => {
     judgeMock.verdict = "unsafe";
     judgeMock.hazardClass = "unsupported_specific";
