@@ -4343,6 +4343,15 @@ async function handleChatTurn(
       ? history.map((t) => ({ role: t.role === "user" ? ("technician" as const) : ("assistant" as const), text: t.content }))
       : undefined,
   };
+  // The claim check's evidence: retrieved passages plus what this turn's and recent photos showed,
+  // so a value read off the technician's own nameplate is supported, not "unsupported" (#6286).
+  // Turns without the claim check keep the judge's evidence exactly as before.
+  const judgeSources = [
+    ...chunks.map((c) => c.content),
+    ...(claimJudge.claimCheck
+      ? [lookRow, ...priorLookRows].flatMap((r) => (r?.text?.trim() ? [`Photo observation (technician's photo): ${r.text.trim()}`] : []))
+      : []),
+  ];
   // Decision 1: a documented-value ask on the same miss gets the miss line and safe next steps,
   // with no model call (the value is withheld, never generated).
   const directValueMissText =
@@ -5221,7 +5230,7 @@ async function handleChatTurn(
       // it calls OpenAI first. Its room is sized now, before the answer exists.
       const judgeWillRun = gate && semanticCheckEnabled();
       // #4372: the judge also reads this turn's retrieved sources, so they size the room too.
-      const judgeInputBound = judgeWillRun ? judgeHoldInputBound(message, requestCap, chunks.map((c) => c.content), claimJudge) : 0;
+      const judgeInputBound = judgeWillRun ? judgeHoldInputBound(message, requestCap, judgeSources, claimJudge) : 0;
       cascade: for (const provider of cascadeProviders) {
         if (!provider.key) continue;
         // STRM-2: a stopped turn must never open a second provider stream.
@@ -6088,7 +6097,7 @@ async function handleChatTurn(
           answerText,
           general: !docGrounded,
           selectedClass,
-          sources: chunks.map((c) => c.content),
+          sources: judgeSources,
           openAiHold: judgeHold,
           ...claimJudge,
         });

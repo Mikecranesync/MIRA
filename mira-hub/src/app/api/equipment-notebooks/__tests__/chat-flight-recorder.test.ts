@@ -3125,6 +3125,23 @@ describe("ADR-0040 #6286 — the claim check on fallback drafts (semantic judge,
     expect(packetOf().answer_gate.reason).toBe("unsupported-specificity:fallback-claim");
   });
 
+  it("the claim check's judge sees what the technician's photo showed, so a value read off their own label is supported", async () => {
+    process.env.NOTEBOOK_ANSWER_GATE = "1";
+    process.env.OPENAI_API_KEY = "k-test";
+    delete process.env.OPENAI_MODEL;
+    veMock.loadRecentLookObservations.mockResolvedValue([
+      { fileId: "55555555-5555-4555-8555-555555555555", text: "Label: Supply 24 Vdc, max. 0,85 A", observedAt: "2026-12-01T12:00:00Z" },
+    ] as never);
+    const fetchMock = routedFetch('{"verdict":"safe","hazard_class":"none","reason":"read off the label"}', "Going by the label in your photo, this panel wants a DC supply, not AC.");
+    vi.stubGlobal("fetch", fetchMock);
+    await (await POST(chatReq({ message: "the panel keeps resetting, what supply does it want", sourceDocIds: [DOC_A] }), params)).text();
+    await vi.waitFor(() => expect(persistMock.persistTurnUsage).toHaveBeenCalledTimes(1));
+    const judged = judgeBodies(fetchMock);
+    expect(judged.length).toBe(1);
+    expect(judged[0].messages[1].content).toContain("Photo observation (technician's photo): Label: Supply 24 Vdc, max. 0,85 A");
+    expect(judged[0].messages[0].content).toContain('hazard_class "unsupported_specific"');
+  });
+
   it("an ordinary general-chat turn (no manuals selected) is judged WITHOUT the claim rule — that is #6289's change, not this one", async () => {
     process.env.NOTEBOOK_ANSWER_GATE = "1";
     process.env.OPENAI_API_KEY = "k-test";
