@@ -11,7 +11,8 @@
 > substance below stands as FactoryLM's role; the positioning lines marked *superseded* do not.
 
 > **Canonical strategy. Updated 2026-07-18.** This document states the infrastructure wedge — the
-> context layer and grounded agent. The **first product wedge** (Phase 1) is **Drive Commander**, a
+> context layer and grounded agent. *(Superseded 2026-12-01 by ADR-0040 decision 3: Drive Commander is a
+> tool the assistant uses and a lead generator, not the product boundary.)* The **first product wedge** (Phase 1) is **Drive Commander**, a
 > read-only VFD troubleshooting tool, per issue #2577, PR #2504, and ADR-0025. This NORTH_STAR is
 > the foundation that Drive Commander (and future services) are built on; read NORTH_STAR first to
 > understand the product philosophy, then see **`docs/adr/0025-drive-intelligence-packs-and-drive-commander.md`**
