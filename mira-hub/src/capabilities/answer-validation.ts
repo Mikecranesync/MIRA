@@ -818,6 +818,16 @@ function withoutRtdDefinitions(sentence: string): string {
 export function exactRatingMatch(text: string): ExactRatingMatch | null {
   for (const sentence of text.split(/(?<=[.!?])\s+|\n+/)) {
     if (!sentence.trim()) continue;
+    // A requirement stated as fact ("It needs a 24 V DC supply"). A hedge counts only in the
+    // requirement's own clause, so "Most drives like this need 24 V" passes while "Typical drives
+    // are used in many plants, and this one needs 24 V" is still caught (cheap lane on #6286).
+    const req = withoutRtdDefinitions(sentence);
+    const rm = REQUIREMENT_RE.exec(req);
+    if (rm) {
+      const clause = req.slice(0, rm.index).split(/[,;:]|\b(?:and|but|while|whereas)\b/i).pop() ?? "";
+      const hedged = HEDGE.test(`${clause} ${rm[0]}`) || REQUIREMENT_HEDGE.test(clause);
+      if (!hedged) return { excerpt: rm[0].slice(0, 160), term: "requirement", unit: rm[1].toLowerCase().replace(/\s+/g, "") };
+    }
     if (HEDGE.test(sentence)) continue;
     // Report the claim that survives the exemption, not the exempt definition
     // (#4108 review round 2 F3: gate_match must name what actually blocked).
@@ -829,8 +839,6 @@ export function exactRatingMatch(text: string): ExactRatingMatch | null {
         unit: (m[2] ?? m[3] ?? "").toLowerCase().replace(/\s+/g, ""),
       };
     }
-    const r = REQUIREMENT_HEDGE.test(sentence) ? null : REQUIREMENT_RE.exec(withoutRtdDefinitions(sentence));
-    if (r) return { excerpt: r[0].slice(0, 160), term: "requirement", unit: r[1].toLowerCase().replace(/\s+/g, "") };
   }
   return null;
 }

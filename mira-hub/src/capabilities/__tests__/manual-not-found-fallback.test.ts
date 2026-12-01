@@ -131,6 +131,7 @@ describe("MANUAL_NOT_FOUND_DIRECTIVE", () => {
 describe("the exact-rating floor covers a requirement stated as fact (ADR-0040: critical values stay blocked)", () => {
   it.each([
     "It needs a 24 V DC supply.",
+    "Typical drives are used in many plants, and this one needs a 24 V DC supply.",
     "The drive requires 480 V.",
     "This unit runs on 120 VAC.",
     "It requires at least 6 bar.",
