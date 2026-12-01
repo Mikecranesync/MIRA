@@ -1,5 +1,15 @@
 # FactoryLM / MIRA — North Star
 
+> **AUTHORITATIVE PRODUCT VISION (owner decision 2026-12-01) — `docs/adr/0040-mira-ai-assistant-universal-technician.md`.** MIRA is the AI assistant for
+> industrial maintenance, the maintenance equivalent of ChatGPT or Claude. FactoryLM provides the
+> industrial contextualization, knowledge and digital-transformation layer underneath it. A technician
+> who has configured nothing gets useful help immediately; evidence changes the label on an answer,
+> never whether help is given; labels never replace safety checks or justify unsupported critical
+> specifications. Drive packs, Drive Commander, print interpretation, guided troubleshooting and
+> notebooks are tools the assistant uses (and may be free lead generators), not the product boundary.
+> **Where anything below conflicts with this block, this block and ADR-0040 win.** The context-layer
+> substance below stands as FactoryLM's role; the positioning lines marked *superseded* do not.
+
 > **Canonical strategy. Updated 2026-07-18.** This document states the infrastructure wedge — the
 > context layer and grounded agent. The **first product wedge** (Phase 1) is **Drive Commander**, a
 > read-only VFD troubleshooting tool, per issue #2577, PR #2504, and ADR-0025. This NORTH_STAR is
@@ -36,7 +46,7 @@ that *proves the context is real* by diagnosing with cited sources.**
 The product is **the context**. The agent is the **proof**. We own the part everyone else assumes is
 already done: turning mess into trusted, asset-bound, AI-ready context.
 
-**Lead with the context platform, never with the copilot.** "AI maintenance copilot" is a crowded
+*Superseded 2026-12-01 (ADR-0040, decision 3): MIRA now leads as the AI assistant for industrial maintenance, with FactoryLM as the layer that makes it trustworthy. Kept for history:* **Lead with the context platform, never with the copilot.** "AI maintenance copilot" is a crowded
 category we lose on distribution. "The layer that makes any maintenance AI trustworthy on *your*
 messy factory" is the empty chair. Infrastructure first, AI second — *never* lead with "AI CMMS."
 

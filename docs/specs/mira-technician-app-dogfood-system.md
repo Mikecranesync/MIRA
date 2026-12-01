@@ -78,17 +78,25 @@ citation and refusal machinery already in `lib/notebook-chat-types.ts`.
 
 **MIRA must never present general model reasoning as though it came from an OEM manual.**
 
-## 1.4 The Notebook grounding rule is NOT relaxed
+## 1.4 Evidence labels, not refusals (amended 2026-12-01)
 
-The Equipment Notebook's strictness is a feature: with no valid source it refuses rather than
-inventing a machine-specific answer. **General mode is a different evidentiary state, not an
-exemption.**
+**Amended by owner decision 2026-12-01 (ADR-0040; #5232 comment 7300623685).** This section
+previously said a Notebook with no valid source refuses *without calling the model* and that general
+help is offered only when the technician explicitly asks for it. That is **superseded**: it made
+missing evidence a reason to withhold help, which contradicts §1.1.
 
-- The Notebook must not silently treat source-free general knowledge as machine evidence.
-- If a technician is inside a Notebook with no source and wants general help, the UI offers it
-  **explicitly** ("Ask generally - not grounded in this machine's documents") rather than quietly
-  changing the evidence contract.
-- The technician always knows which contract they are under.
+What is binding now:
+
+- **When authoritative evidence is unavailable, MIRA automatically gives useful general guidance**,
+  clearly distinguished from verified technical facts. A retrieval miss is stated as a miss ("I
+  couldn't find this in your documents"), never as proof the document lacks it.
+- **General guidance is never dressed up as machine evidence.** It carries no page citations and
+  states no unsupported critical equipment-specific value (ratings, setpoints, parameter values,
+  torque, clearances, voltages, a specific model's fault-code meaning). Where such a value is the
+  question, MIRA says it needs the document or confirmed identity, and offers how to get it.
+- **A label never substitutes for a required safety check** (§10). Safety behaviour is identical at
+  every evidence level.
+- The technician always knows which kind of evidence each part of an answer rests on (§1.3).
 
 **No second conversation store, no second Chat tab.** Section 2 already forbids a parallel generic
 Chat tab; the universal front door therefore lives *inside* the Notebook tab and shares its

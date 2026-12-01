@@ -1808,3 +1808,99 @@ def test_skills_lint_rejects_python_specific_yaml_tags():
     lint = _load_skills_lint()
     text = "---\nname: tagged\ndescription: example\nextra: !!python/tuple [1, 2]\n---\nBody.\n"
     assert lint._frontmatter(text) is None
+
+
+# ---------------------------------------------------------------------------
+# Contract 11: the product vision cannot be quietly narrowed (ADR-0040)
+# ---------------------------------------------------------------------------
+# Owner decision 2026-12-01 (#5232 comment 7300623685): MIRA is the AI assistant
+# for industrial maintenance; help never waits on setup; missing evidence changes
+# the label, not whether help is given. Between Oct and Nov 2026 that vision was
+# narrowed one locally-reasonable rule at a time. This contract makes narrowing
+# visible: removing a canonical statement, or reintroducing a superseded
+# narrowing rule, fails CI and forces the change through review with a new owner
+# decision (ADR-0040 "Changing this ADR").
+
+_VISION_ADR = "docs/adr/0040-mira-ai-assistant-universal-technician.md"
+_VISION_DECISION_URL = "https://github.com/Mikecranesync/MIRA/issues/5232#issuecomment-7300623685"
+
+# (file, text that MUST be present)
+_VISION_REQUIRED = [
+    (_VISION_ADR, "**Status:** Accepted"),
+    (_VISION_ADR, _VISION_DECISION_URL),
+    (_VISION_ADR, "MIRA is the AI assistant for industrial maintenance"),
+    *[(_VISION_ADR, f"**I{n} ") for n in range(1, 8)],
+    ("docs/specs/mira-technician-app-dogfood-system.md", "## 1.1 The Universal Technician Rule"),
+    ("docs/specs/mira-technician-app-dogfood-system.md", "## 1.4 Evidence labels, not refusals"),
+    (".claude/rules/uns-confirmation-gate.md", "never unlocks the right to be helped"),
+    ("CLAUDE.md", _VISION_ADR),
+    (".claude/CLAUDE.md", _VISION_ADR),
+    ("NORTH_STAR.md", _VISION_ADR),
+]
+
+# (file, superseded narrowing text that must NOT come back)
+_VISION_FORBIDDEN = [
+    (
+        "docs/specs/mira-technician-app-dogfood-system.md",
+        "## 1.4 The Notebook grounding rule is NOT relaxed",
+    ),
+    (
+        ".claude/rules/uns-confirmation-gate.md",
+        "No confirmed namespace context, no troubleshooting.",
+    ),
+    (".claude/rules/uns-confirmation-gate.md", "always confirm before troubleshooting"),
+    (".claude/CLAUDE.md", "MIRA must not begin troubleshooting until"),
+    (".claude/CLAUDE.md", "Begin troubleshooting before the UNS gate confirms"),
+]
+
+
+def vision_violations(read) -> list[str]:
+    """Return narrowing violations. `read(path)` returns file text or None if absent."""
+    out = []
+    for path, needle in _VISION_REQUIRED:
+        text = read(path)
+        if text is None:
+            out.append(f"{path}: missing file (ADR-0040 vision lock)")
+        elif needle not in text:
+            out.append(f"{path}: canonical vision statement removed: {needle!r}")
+    for path, needle in _VISION_FORBIDDEN:
+        text = read(path)
+        if text is not None and needle in text:
+            out.append(f"{path}: superseded narrowing rule reintroduced: {needle!r}")
+    return out
+
+
+def _read_repo(path: str):
+    p = _ROOT / path
+    return p.read_text(encoding="utf-8") if p.exists() else None
+
+
+def test_product_vision_is_not_narrowed():
+    violations = vision_violations(_read_repo)
+    assert not violations, (
+        "The authoritative product vision (ADR-0040) was narrowed. Changing it needs a new "
+        "owner decision record and a superseding ADR, then an update to Contract 11.\n"
+        + "\n".join(violations)
+    )
+
+
+def test_vision_checker_catches_violations():
+    """The Contract 11 guard must FAIL on a removed statement and on a reintroduced rule."""
+    good = {path: "" for path, _ in _VISION_REQUIRED + _VISION_FORBIDDEN}
+    for path, needle in _VISION_REQUIRED:
+        good[path] += needle + "\n"
+    assert vision_violations(good.get) == []
+
+    removed = dict(good)
+    removed[_VISION_ADR] = removed[_VISION_ADR].replace("**I4 ", "")
+    assert any("I4" in v for v in vision_violations(removed.get))
+
+    reintroduced = dict(good)
+    reintroduced[".claude/rules/uns-confirmation-gate.md"] += (
+        "No confirmed namespace context, no troubleshooting.\n"
+    )
+    assert any("reintroduced" in v for v in vision_violations(reintroduced.get))
+
+    missing = dict(good)
+    del missing["NORTH_STAR.md"]
+    assert any("missing file" in v for v in vision_violations(missing.get))
