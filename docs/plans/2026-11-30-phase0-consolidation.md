@@ -224,7 +224,7 @@ Nothing here is sealed evaluation content.
 
 ## 11. Runbook inventory
 
-There are 127 runbook, procedure or playbook files on `main`, as of 2026-11-30. That count covers
+There are 128 runbook, procedure or playbook files on `main`, as of 2026-11-30. That count covers
 `docs/runbooks/` plus runbook-named files elsewhere. It excludes `docs/eval*` run artifacts and the
 README being rebuilt. Each row was checked read-only against `origin/main`. For every file, the
 paths it tells you to use were tested with `git cat-file -e`.
@@ -233,7 +233,7 @@ paths it tells you to use were tested with `git cat-file -e`.
 
 | Disposition | Files |
 |---|---|
-| KEEP | 90 |
+| KEEP | 91 |
 | RECOVER | 15 |
 | ARCHIVE | 16 |
 | CONSOLIDATE | 1 |
@@ -421,6 +421,7 @@ were not reachable from it.
 | `docs/runbooks/staging-twin-review.md` | Operating model for reviewing changes on the staging digital-twin before prod | 2026-09-08 | KEEP — current model section accurate; historical section already marked deprecated in-file |
 | `docs/runbooks/staging-vps.md` | Current co-hosted staging VPS runbook: ports, isolation rules, services | 2026-09-21 | KEEP — most current staging infra doc |
 | `docs/runbooks/trigger-dev-ingest-scheduler.md` | Wiring/cron map/failure modes for Trigger.dev→FastAPI→Celery ingest scheduler | 2026-07-06 | KEEP — doc itself flags its own tests aren't in main CI (a noted gap, not fixed) |
+| `docs/runbooks/turn-flight-recorder.md` | Trace a bad technician answer from the phone in about 60 seconds (Turn Flight Recorder) | 2026-09-22 | KEEP |
 | `docs/runbooks/vps-hang-recovery.md` | Diagnose/recover a VPS that ACKs TCP but is hung at app/OS layer | 2026-05-15 | KEEP |
 | `docs/runbooks/vps-health-check.md` | Day-to-day VPS/container health-check commands + escalation pointers | 2026-06-07 | KEEP |
 | `docs/ops/gchat-install-runbook.md` | Customer-facing install runbook for MIRA's Google Chat bot | 2026-04-21 | KEEP |
@@ -454,6 +455,9 @@ archived. Layers:
 - Single asset identity (`convergence/ASSET_IDENTITY.md`). Five schemes still exist.
 - Ontology foundation (ADR-0032).
 - Vision zero-token (ADR-0028, PR-0 scope).
+- ADR-0036, manual-discovery half: bounded, identity-only Serper discovery is **accepted**
+  (owner decision D1, 2026-09-30), within the ADR's "Accepted Serper scope". The nameplate-vision
+  half is listed under proposed below.
 - PrintSense provider hardening (ADR-0031; production activation retired).
 
 **Proposed only.** These are not decided, even where other documents cite them as settled:
@@ -461,7 +465,8 @@ archived. Layers:
 - ADR-0037 (both files)
 - ADR-0038
 - convergence `OWNERSHIP.md`, which awaits ratification as ADRs
-- ADR-0036 (split)
+- ADR-0036, nameplate-vision half only: runtime nameplate vision (Together / optional Groq) awaits
+  its own owner decision.
 
 **Historical:**
 - ADR-0001, 0003, 0004, 0005 and 0007

@@ -8,7 +8,7 @@ This page is the one place to start. It does not repeat other documents. For eac
 the **authoritative** document and points to the runbook that tells you what to do. If two documents
 disagree, the one named here wins. Report the disagreement under "Known conflicts" below.
 
-The full inventory of 127 runbook-like files, each with a proposed disposition, is in
+The full inventory of 128 runbook-like files, each with a proposed disposition, is in
 [§11 of the Phase 0 consolidation](../plans/2026-11-30-phase0-consolidation.md#11-runbook-inventory).
 **ARCHIVE** there is a *proposal*. Nothing has been moved or deleted.
 
@@ -18,8 +18,11 @@ The full inventory of 127 runbook-like files, each with a proposed disposition, 
   work, and they are where the founder spends attention. Memory, sync, orchestration, backups and
   monitoring are background work. They run on schedules and must not need the founder unless
   something fails ([§13](../plans/2026-11-30-phase0-consolidation.md#13-background-services-and-gaps)).
-- **Read from `origin/main`, not from a local checkout.** A stale checkout loads stale rules. Use
-  `git show origin/main:<file>` or work in a fresh worktree at `origin/main`.
+- **Read from a current `origin/main`, not from a local checkout.** A stale checkout loads stale
+  rules. First run `git fetch origin main` and confirm it succeeded (or compare
+  `git rev-parse origin/main` with `git ls-remote origin refs/heads/main`). Then use
+  `git show origin/main:<file>` or a fresh worktree at that commit. If the fetch fails, treat the
+  ref's freshness as UNKNOWN and say so in any report built on it.
 - **GitHub is the source of truth** for claims, decisions and evidence. Live assignments are
   [`DELIVERY.md`](../../DELIVERY.md) and issue
   [#5232](https://github.com/Mikecranesync/MIRA/issues/5232).
@@ -90,12 +93,13 @@ The full inventory of 127 runbook-like files, each with a proposed disposition, 
 
 | Need | Runbook |
 |---|---|
-| Deploy merged code to production | [`deploy-to-production.md`](deploy-to-production.md), then [`2026-09-19-prod-smoke-after-first-ovh-dispatch.md`](2026-09-19-prod-smoke-after-first-ovh-dispatch.md) |
-| Roll back | [`rollback.md`](rollback.md) (replaces `hubv3-rollback.md`) |
+| Deploy merged code to production | **Authoritative:** [SDLC v1 §6–§8](../architecture/mira-sdlc-v1.md) (acceptance receipt, production authorization, deployment) and the current `.github/workflows/deploy-vps.yml`. Success means the workflow's deployed-SHA check passed and wrote a production receipt for the approved SHA. An HTTP 200 alone is **not** proof: the previous release can still be serving. [`deploy-to-production.md`](deploy-to-production.md) is **under correction**: its troubleshooting table lists retired dispatch inputs and it treats an HTTP 200 as success. Use it only for background, and check every input against the workflow file. [`2026-09-19-prod-smoke-after-first-ovh-dispatch.md`](2026-09-19-prod-smoke-after-first-ovh-dispatch.md) is scoped to the first OVH dispatch only. |
+| Roll back | [`rollback.md`](rollback.md) (replaces `hubv3-rollback.md`). A rollback is a new `deploy-vps.yml` dispatch of an earlier approved SHA, held to the same receipt and deployed-SHA check. |
 | Migrations | [`apply-migrations.md`](apply-migrations.md), [`migration-apply-and-drift.md`](migration-apply-and-drift.md) |
-| Merge a PR safely | [`merge-prs.md`](merge-prs.md) |
+| Merge a PR safely | **Authoritative:** [SDLC v1 §4.3](../architecture/mira-sdlc-v1.md#43-independent-exact-head-codex-review--authoritative-where-required). [`merge-prs.md`](merge-prs.md) for mechanics, but always pin the head: `gh pr merge <n> --squash --match-head-commit <reviewed-sha>`. |
 | Staging | [`staging-vps.md`](staging-vps.md), [`staging-twin-review.md`](staging-twin-review.md) |
-| VPS health / hang / 502 | [`vps-health-check.md`](vps-health-check.md), [`vps-hang-recovery.md`](vps-hang-recovery.md), [`fix-hub-502.md`](fix-hub-502.md), [`fix-hub-container-removed.md`](fix-hub-container-removed.md) |
+| VPS health / hang / 502 | [`vps-health-check.md`](vps-health-check.md), [`vps-hang-recovery.md`](vps-hang-recovery.md), [`fix-hub-502.md`](fix-hub-502.md), [`fix-hub-container-removed.md`](fix-hub-container-removed.md). Any recovery that redeploys goes through `deploy-vps.yml` with its current inputs (see the deploy row). |
+| Trace a bad technician answer | [`turn-flight-recorder.md`](turn-flight-recorder.md) |
 | Ignition | [`provision-ignition-hmac.md`](provision-ignition-hmac.md), [`activate-ignition-ask-mira.md`](activate-ignition-ask-mira.md), [`reset-ignition-trial.md`](reset-ignition-trial.md) |
 | Mobile release / OTA | [`../release/android/README.md`](../release/android/README.md), [`ota-updates-host-cutover.md`](ota-updates-host-cutover.md) |
 | Versioning | [`docs/versioning.md`](../versioning.md) |
@@ -106,8 +110,9 @@ The full inventory of 127 runbook-like files, each with a proposed disposition, 
 One loop. Every step leaves its record on GitHub.
 
 1. **Research (foreground).** Start from a customer outcome in `NORTH_STAR.md` or the master
-   plan. Check what already exists first: the reuse register (Phase 0 §5), `git ls-files` on
-   `origin/main`, and merged PRs. Write findings to a doc or issue with evidence labels
+   plan. Check what already exists first: the reuse register (Phase 0 §5), the committed tree at a
+   verified-current `origin/main` (`git ls-tree -r --name-only origin/main -- <dir>`; `git ls-files`
+   reads the index, not a revision), and merged PRs. Write findings to a doc or issue with evidence labels
    (VERIFIED / REPORTED / UNKNOWN). Paid inference is used only to validate an artifact, with a
    declared budget ([zero-token rule](../../.claude/rules/zero-token-architecture.md)).
 2. **Plan (foreground, founder decides).** State the outcome, what is reused, the scope fence,
@@ -117,10 +122,14 @@ One loop. Every step leaves its record on GitHub.
    it is not a plan.
 3. **Claim.** Post a durable claim (an issue, a draft PR, or a `[WORK-CLAIM]`), then re-read
    the claim namespace to settle races (multi-session protocol §2).
-4. **Execute.** Work in an isolated worktree at `origin/main`. Commit small verified slices,
+4. **Execute.** Work in an isolated worktree at a freshly fetched `origin/main`. Commit small verified slices,
    and run the local gates before every push.
-5. **Review.** A non-author reviews the exact head SHA (adversarial review, at most three
-   rounds). CI must be green on that same head. A new commit makes earlier verdicts stale.
+5. **Review.** A non-author reviews the exact head SHA **and** the exact PR body
+   ([SDLC v1 §4.3](../architecture/mira-sdlc-v1.md#43-independent-exact-head-codex-review--authoritative-where-required)).
+   CI must be green on that same head. A new commit **or a PR-body edit** makes an earlier verdict
+   stale and needs a fresh one. Three rounds is the autonomous cap; after it, the documented
+   CONVERGED and owner-authorized escalation paths apply. At merge, pin the reviewed head with
+   `--match-head-commit <sha>` so a head that moved after verification is refused.
 6. **Ship (founder approval).** Merging, deploying, spending money and running migrations each
    need Mike's yes. A capability is done only when it is connected, tested, enabled and proven
    on the deployed app (Mission Control: IMPLEMENTED → TESTED → REVIEWED → DEPLOYED →
@@ -158,4 +167,7 @@ Status: CURRENT | DRAFT | HISTORICAL (superseded by <link>)
 - `docs/architecture/README.md` still indexes the 2026-03-23 `SYSTEM_OVERVIEW.md` as current.
 - `staging-environment.md` (older topology) vs `staging-vps.md` (current).
 - Four HubV3 acceptance runbooks cite a PRD path that does not exist on `main`.
+- `deploy-to-production.md` lists retired `deploy-vps.yml` inputs and treats an HTTP 200 as a
+  successful deploy. SDLC v1 §6–§8 and the workflow file win until it is corrected.
+- `merge-prs.md` shows merge commands without `--match-head-commit`. SDLC v1 §4.3 wins.
 - Full list with dispositions: Phase 0 §3, §11 and §12.
