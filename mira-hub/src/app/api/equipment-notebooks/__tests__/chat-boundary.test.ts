@@ -14,7 +14,7 @@
  *  - a grounded turn passes the validated doc set to retrieveNodeChunks as
  *    `docIds` (SQL-level enforcement) and persists the source snapshot.
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { NextRequest } from "next/server";
 
 const sessionMock = vi.hoisted(() => ({
@@ -97,6 +97,10 @@ describe("chat boundary", () => {
   });
 
   it("abstains with structured insufficient_evidence on zero chunks — provider never called, turn persisted", async () => {
+    // ADR-0040: with the answer gate on, this miss is labelled general help (both-sides suite in
+    // chat-flight-recorder). This test pins the refusal path, run here under the rollback lever.
+    vi.stubEnv("NOTEBOOK_ANSWER_GATE", "0");
+    onTestFinished(() => { vi.unstubAllEnvs(); });
     domainMock.validateChatSources.mockResolvedValue({ ok: true, docIds: [DOC_A], nodeId: "n1" });
     ragMock.retrieveNodeChunks.mockResolvedValue([]);
     const res = await POST(chatReq({ message: "unanswerable", sourceDocIds: [DOC_A] }), params);
@@ -119,6 +123,10 @@ describe("chat boundary", () => {
   });
 
   it("passes the VALIDATED doc set to retrieval as docIds (SQL-enforced allowed set)", async () => {
+    // ADR-0040: with the answer gate on, this miss is labelled general help (both-sides suite in
+    // chat-flight-recorder). This test pins the refusal path, run here under the rollback lever.
+    vi.stubEnv("NOTEBOOK_ANSWER_GATE", "0");
+    onTestFinished(() => { vi.unstubAllEnvs(); });
     domainMock.validateChatSources.mockResolvedValue({ ok: true, docIds: [DOC_A], nodeId: "n1" });
     ragMock.retrieveNodeChunks.mockResolvedValue([]);
     await POST(chatReq({ message: "q", sourceDocIds: [DOC_A] }), params);

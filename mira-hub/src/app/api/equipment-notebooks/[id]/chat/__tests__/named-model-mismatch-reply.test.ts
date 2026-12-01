@@ -7,7 +7,7 @@
  *
  * Run: npx vitest run "src/app/api/equipment-notebooks/[id]/chat/__tests__/named-model-mismatch-reply.test.ts"
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { NextRequest } from "next/server";
 
 const TENANT = "11111111-1111-4111-8111-111111111111";
@@ -143,6 +143,10 @@ describe("CV-101 S6 — a wrong-model ask names the mismatch and answers nothing
   });
 
   it("control: without proof of a mismatch the generic refusal is unchanged", async () => {
+    // ADR-0040: with the answer gate on, this miss is labelled general help (both-sides suite in
+    // chat-flight-recorder). This test pins the refusal path, run here under the rollback lever.
+    vi.stubEnv("NOTEBOOK_ANSWER_GATE", "0");
+    onTestFinished(() => { vi.unstubAllEnvs(); });
     ragMock.retrieveNodeChunks.mockImplementation(async () => []);
     const out = await frames(await POST(req({ message: S6_ASK, sourceDocIds: [DOC_A] }), params));
     const status = out.find((f) => f.kind === "status") as { status: string; message?: string };

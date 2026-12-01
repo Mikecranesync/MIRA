@@ -142,6 +142,7 @@ import {
 } from "@/lib/safety-classifier";
 import { RESTART_BANNER, RESTART_DIRECTIVE, isFaultResetAsk } from "@/capabilities/restart-advisory";
 import { BYPASS_BANNER, BYPASS_STOP_TRIGGER, bypassStopText, safetyBypassAsk, safetyBypassWarning } from "@/capabilities/safety-bypass-advisory";
+import { MANUAL_NOT_FOUND_DIRECTIVE, manualNotFoundArm, manualNotFoundPreface } from "@/capabilities/manual-not-found-fallback";
 import { pageFromRetrievedChunks, withPageCitation } from "@/lib/citation-page";
 import {
   ENERGIZED_WORK_TRIGGER,
@@ -4285,7 +4286,52 @@ async function handleChatTurn(
   // A flagged hazard turn is never swallowed by this abstain (owner decision
   // 2026-09-27): with no documents it takes the general lane, so the tech gets
   // the hazard banner and an answer instead of "couldn't find that".
-  if (componentHold || (chunks.length === 0 && (!general || libraryNotForAsk || missingModelManual || noEvidenceForMachine || unidentifiedServiceText || photoPartLookup || photoPartCompatibilityText || unboundManualRequest) && !groundedMachineEntry && !safetyTrigger)) {
+  const gateG = Boolean(componentHold || (chunks.length === 0 && (!general || libraryNotForAsk || missingModelManual || noEvidenceForMachine || unidentifiedServiceText || photoPartLookup || photoPartCompatibilityText || unboundManualRequest) && !groundedMachineEntry && !safetyTrigger));
+  // ADR-0040 decision 1 (Mike, 2026-12-01): four of Gate G's arms no longer refuse without the
+  // model. A manual miss becomes labelled general guidance under a fixed server-written preface
+  // (manual-not-found-fallback.ts). The arm is chosen in the same order as `abstainAnswerBase`
+  // below; every other arm keeps its refusal or question.
+  // Fail closed: the fallback is labelled general help only while the answer gate enforces the
+  // critical-value floors (exact setting, exact rating, fault-code meaning). Under the
+  // NOTEBOOK_ANSWER_GATE=0 rollback lever those floors only log, so the old refusal stands.
+  const manualNotFound = gateG && answerGateEnabled()
+    ? manualNotFoundArm({
+        componentHold: Boolean(componentHold),
+        componentScopeWithoutNotebook: Boolean(componentScope && !notebookRetrieval),
+        libraryUnreachableForMachine: Boolean(oemRetrievalFailed && (missingModelManual || noEvidenceForMachine)),
+        unidentifiedServiceDecline: Boolean(unidentifiedServiceText),
+        photoPartLookup: Boolean(photoPartLookup),
+        photoPartCompatibility: Boolean(photoPartCompatibilityText),
+        libraryNotForAsk: Boolean(libraryNotForAsk),
+        libraryNotForAskDocumentedValue: Boolean(libraryNotForAsk && libraryNotForAsk.requested.some((m) => asksForDocumentedValue(message, m))),
+        declineForMachine: Boolean((missingModelManual || noEvidenceForMachine) && declineKind(message)),
+        acquisitionText: Boolean(acquisitionText),
+        unboundManualRequest: Boolean(unboundManualRequest),
+        candidateAcquisitionText: Boolean(candidateAcquisitionText),
+        missingModelManual: Boolean(missingModelManual),
+        noEvidenceForMachine: Boolean(noEvidenceForMachine),
+        visualEntry: Boolean(visualEntry),
+        wrongModelGuard: Boolean(
+          notebookRetrieval &&
+            (retrievalDiagnostics.siblingOfRecordAsk ||
+              retrievalDiagnostics.ambiguousModelAsk ||
+              retrievalDiagnostics.namedModelMismatch ||
+              retrievalDiagnostics.subjectOutOfReach ||
+              retrievalDiagnostics.unlistedModelRefusal ||
+              retrievalDiagnostics.otherProductRefusal ||
+              ((retrievalDiagnostics.excludedTables?.length ?? 0) > 0 && manualIdentity.catalogNumber?.trim())),
+        ),
+        notebookRetrieval,
+      })
+    : null;
+  const manualNotFoundPrefaceText = manualNotFound
+    ? manualNotFoundPreface(manualNotFound, {
+        machine: typeof noEvidenceForMachine === "string" ? noEvidenceForMachine : null,
+        requestedModel: libraryNotForAsk ? libraryNotForAsk.requested.join(", ") : null,
+        boundModel: libraryNotForAsk && oemManufacturer ? `${oemManufacturer.name} ${libraryNotForAsk.boundModel}` : null,
+      })
+    : null;
+  if (gateG && !manualNotFound) {
     // Gate G — abstain honestly, persist the turn, never call the provider.
     // #4015: "couldn't find that in the documentation I have", not "I don't have
     // the manual" — a zero-hit scoped search does not prove the manual is absent
@@ -4829,6 +4875,10 @@ async function handleChatTurn(
       ? `⚠️ No page of the ${oemManufacturer?.name ?? ""} ${oemModel.value} manual matched this question. The closest match is a related manual (${fallbackSources.join(", ")}). ` +
         `Anything taken from it may differ on your ${oemModel.value} — confirm them in your ${oemModel.value} manual before you act.`
       : null;
+  // The fixed line placed above the answer: the related-manual warning (#4068) or the
+  // manual-not-found preface (ADR-0040). Mutually exclusive: the first needs retrieved chunks,
+  // the second exists only when none were retrieved.
+  const answerPreface = relatedManualWarning ?? manualNotFoundPrefaceText;
   const vendorFallbackDirective =
     oemModel && chunks.some((c) => c.retrievalScope === "vendor_fallback")
       ? `\n\nRELATED-MANUAL EXCERPTS — no page of the ${oemManufacturer?.name ?? ""} ${oemModel.value} manual matched this question; ` +
@@ -4842,7 +4892,9 @@ async function handleChatTurn(
     ? BASE_SYSTEM_PROMPT
     : guidedDeadEnd
       ? `${GENERAL_SYSTEM_PROMPT}\n\n${GUIDED_DEAD_END_DIRECTIVE}`
-      : GENERAL_SYSTEM_PROMPT;
+      : manualNotFound
+        ? `${GENERAL_SYSTEM_PROMPT}\n\n${MANUAL_NOT_FOUND_DIRECTIVE}`
+        : GENERAL_SYSTEM_PROMPT;
   const basePrompt = `${modePrompt}\n\n${FIELD_OBSERVATION_DIRECTIVE}`;
   // #3763: hazard-intent turns carry the NFPA 70E directive in BOTH modes; with
   // no hazard the string is byte-identical to before.
@@ -5346,10 +5398,10 @@ async function handleChatTurn(
                           enc.encode(sse({ kind: "content", content: `${advisoryBannerBase}\n\n` } as NotebookContentFrame)),
                         );
                       }
-                      if (relatedManualWarning && !relatedWarningStreamed) {
+                      if (answerPreface && !relatedWarningStreamed) {
                         relatedWarningStreamed = true;
                         controller.enqueue(
-                          enc.encode(sse({ kind: "content", content: `${relatedManualWarning}\n\n` } as NotebookContentFrame)),
+                          enc.encode(sse({ kind: "content", content: `${answerPreface}\n\n` } as NotebookContentFrame)),
                         );
                       }
                       const frame: NotebookContentFrame = { kind: "content", content: norm };
@@ -5539,8 +5591,8 @@ async function handleChatTurn(
         // be stored (a Stop before validation never flushes unchecked text).
         // Codex #4069 pass 18 F2: gate off, the related-manual warning already
         // streamed ahead of this text — the saved turn carries what the tech saw.
-        if (relatedWarningStreamed && relatedManualWarning && partial.length) {
-          partial = `${relatedManualWarning}\n\n${partial}`;
+        if (relatedWarningStreamed && answerPreface && partial.length) {
+          partial = `${answerPreface}\n\n${partial}`;
         }
         const partialText = gate ? null : partial.length ? (flagBanner ? `${flagBanner}\n\n${partial}` : partial) : null;
         const stoppedModel = activeProvider ? `${activeProvider.name}:${activeProvider.model}` : null;
@@ -5690,7 +5742,9 @@ async function handleChatTurn(
       // shipped source is not a refusal just because it also states a
       // limitation. `isRefusal` itself is unchanged (the observability mirror
       // below still reports the raw phrase match).
-      const refusedByText = served && hygieneFailure === null && refusalVerdict(answerText, { docGrounded, citations });
+      // ADR-0040: a manual-not-found fallback is general help by construction. A short answer that
+      // reads like a decline is still recorded as answered, so the exact-setting floor below runs.
+      const refusedByText = served && hygieneFailure === null && !manualNotFound && refusalVerdict(answerText, { docGrounded, citations });
       // #4426 deterministic floor: a manufacturer-library answer that cites none
       // of the retrieved passages is not left to the model's wording. Under the
       // gate nothing has been released yet, so the uncited draft is replaced
@@ -6216,16 +6270,21 @@ async function handleChatTurn(
       }
 
       // #5466: the ratings floor replaces the draft but the turn's hazard still stands, so its banner stays.
-      if (flagBanner && served && (!refused || ratingColumn !== null || Boolean(bypassWarnAsk)) && !outputRejected && answerText) answerText = `${flagBanner}\n\n${answerText}`;
+      // ADR-0040: the same holds when the specificity floor withholds an unsupported value — the
+      // replacement is a "can't verify that detail" line, not a safety text, so the hazard banner
+      // stays above it. Safety replacements (unsafe_answer) keep their own text and no banner.
+      const bannerSurvivesReplacement = !outputRejected || outputRejected.kind === "unsupported_specificity";
+      if (flagBanner && served && (!refused || ratingColumn !== null || Boolean(bypassWarnAsk)) && bannerSurvivesReplacement && answerText) answerText = `${flagBanner}\n\n${answerText}`;
 
       // #4068 — owner decision 2026-09-27 ("allow with a warning"): an answer
       // grounded on related-manual pages (the same-family fallback) may relay
       // that manual's steps, but ALWAYS under a fixed, server-written warning —
       // never left to the model's phrasing. Stacked below any hazard banner.
-      if (relatedManualWarning && served && !refused && !outputRejected && answerText) {
+      // ADR-0040: the manual-not-found preface rides the same seam, under the same rules.
+      if (answerPreface && served && !refused && !outputRejected && answerText) {
         answerText = flagBanner && answerText.startsWith(flagBanner)
-          ? `${flagBanner}\n\n${relatedManualWarning}${answerText.slice(flagBanner.length)}`
-          : `${relatedManualWarning}\n\n${answerText}`;
+          ? `${flagBanner}\n\n${answerPreface}${answerText.slice(flagBanner.length)}`
+          : `${answerPreface}\n\n${answerText}`;
       }
 
       // The Jev shadow judgment (started before generation) is collected here,
@@ -6390,7 +6449,9 @@ async function handleChatTurn(
                 : ratingColumn
                   ? `rating_column_${ratingColumn.rule}`
                   : "refusal_regex"
-              : "served";
+              : manualNotFound
+                ? "general_fallback_manual_not_found"
+                : "served";
         const gateDecision: "answered" | "insufficient_evidence" | "blocked" | "error" = outputRejected
           ? "blocked"
           : answerStatus;

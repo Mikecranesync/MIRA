@@ -1044,13 +1044,58 @@ describe("no document selected: the stop offers a shared-library page only for t
       expect(db.sql.filter(claimsManualSearch), "no manual search is claimed or started for the project's model").toEqual([]);
     };
 
+    it("a project set up as the GS10, asked for a documented value on the GS20: declined, the GS20 named, no provider asked", async () => {
+      nbMock.getNotebook.mockResolvedValue(GS10_PROJECT);
+      expectDeclinedForTheAskedModel(await askOrdinary("The GS20 will not start. What supply voltage does it need?"), /GS20/);
+    });
+
+    // ADR-0040 decision 1: an ordinary question about another model is no longer refused. It gets
+    // labelled general help that says the project's pages are for a different model, cites nothing
+    // from them, and never serves the GS10's value.
     it.each([
-      ["a documented value", "The GS20 will not start. What supply voltage does it need?"],
       ["a troubleshooting step", "The GS20 trips on start. How do I fix it?"],
       ["what the machine is for", "What is a GS20 used for?"],
-    ])("a project set up as the GS10, asked for %s on the GS20: declined, the GS20 named, no provider asked", async (_label, message) => {
+    ])("a project set up as the GS10, asked for %s on the GS20: labelled general help, nothing from the GS10 library", async (_label, message) => {
       nbMock.getNotebook.mockResolvedValue(GS10_PROJECT);
-      expectDeclinedForTheAskedModel(await askOrdinary(message), /GS20/);
+      // beforeEach re-stubs fetch, so this reply lasts one test.
+      const reply = "A drive like this is used to control motor speed. Check the fault display first.";
+      vi.mocked(fetch).mockImplementation(
+        async () =>
+          new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: reply } }] })}
+
+data: [DONE]
+
+`, {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream" },
+          }),
+      );
+      const r = await askOrdinary(message);
+      expect(r.providerCalls).toBeGreaterThan(0);
+      expect(r.status).toBe("answered");
+      expect(r.citations, "nothing from the project's library is cited").toEqual([]);
+      expect(r.text).toMatch(/not the GS20/);
+      expect(r.text).toContain("general guidance, not from your manual");
+      expect(r.text, "the wrong-manual value is not served").not.toMatch(/24 V/);
+      expect(db.sql.filter(claimsManualSearch)).toEqual([]);
+    });
+
+    it("a fabricated critical value on a fallback turn is withheld by the answer gate, never served under the general label", async () => {
+      nbMock.getNotebook.mockResolvedValue(GS10_PROJECT); // default stub: "It needs a 24 V DC supply [1]."
+      const r = await askOrdinary("The GS20 trips on start. How do I fix it?");
+      expect(r.providerCalls).toBeGreaterThan(0);
+      expect(r.text).not.toMatch(/24 V/);
+      expect(r.citations).toEqual([]);
+    });
+
+    it("with the answer gate rolled back (NOTEBOOK_ANSWER_GATE=0) the fallback is off: the old refusal stands", async () => {
+      process.env.NOTEBOOK_ANSWER_GATE = "0";
+      try {
+        nbMock.getNotebook.mockResolvedValue(GS10_PROJECT);
+        expectDeclinedForTheAskedModel(await askOrdinary("The GS20 trips on start. How do I fix it?"), /GS20/);
+      } finally {
+        delete process.env.NOTEBOOK_ANSWER_GATE;
+      }
     });
 
     it("the same when nobody confirmed the project's model", async () => {

@@ -20,7 +20,7 @@
  * An unverifiable claim is still dropped, still logged, and the abstain is
  * byte-identical to before.
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { NextRequest } from "next/server";
 
 const TENANT = "11111111-1111-4111-8111-111111111111";
@@ -113,6 +113,10 @@ beforeEach(() => {
 
 describe("#3788 — verified photo + zero chunks: the abstain carries the photo", () => {
   it("verifies the photo BEFORE abstaining, persists it on the abstain turn, and emits the visual evidence frame", async () => {
+    // ADR-0040: with the answer gate on, this miss is labelled general help (both-sides suite in
+    // chat-flight-recorder). This test pins the refusal path, run here under the rollback lever.
+    vi.stubEnv("NOTEBOOK_ANSWER_GATE", "0");
+    onTestFinished(() => { vi.unstubAllEnvs(); });
     filesMock.photoLinkedToTarget.mockResolvedValue({ fileId: PHOTO, capturedAt: CAPTURED_AT });
 
     const res = await POST(
@@ -166,6 +170,10 @@ describe("#3788 — verified photo + zero chunks: the abstain carries the photo"
   });
 
   it("an unverifiable claim is dropped, logged, and the abstain is unchanged (no evidence frame, plain message)", async () => {
+    // ADR-0040: with the answer gate on, this miss is labelled general help (both-sides suite in
+    // chat-flight-recorder). This test pins the refusal path, run here under the rollback lever.
+    vi.stubEnv("NOTEBOOK_ANSWER_GATE", "0");
+    onTestFinished(() => { vi.unstubAllEnvs(); });
     filesMock.photoLinkedToTarget.mockResolvedValue(null);
 
     const res = await POST(
@@ -229,6 +237,10 @@ describe("#3788 — verified photo + zero chunks: the abstain carries the photo"
   });
 
   it("no photo claim: the document abstain names the notebook manuals without a photo lookup or frame", async () => {
+    // ADR-0040: with the answer gate on, this miss is labelled general help (both-sides suite in
+    // chat-flight-recorder). This test pins the refusal path, run here under the rollback lever.
+    vi.stubEnv("NOTEBOOK_ANSWER_GATE", "0");
+    onTestFinished(() => { vi.unstubAllEnvs(); });
     const res = await POST(req({ message: "what am I looking at here", sourceDocIds: [DOC_A] }), params);
     const out = await frames(res);
     expect(filesMock.photoLinkedToTarget).not.toHaveBeenCalled();
@@ -236,5 +248,51 @@ describe("#3788 — verified photo + zero chunks: the abstain carries the photo"
     const status = out[1] as { message: string };
     expect(status.message).toContain("notebook's manuals");
     expect(status.message).not.toContain("I saw your photo");
+  });
+});
+
+describe("ADR-0040 — the same photo miss with the answer gate on (production default): labelled general help", () => {
+  const reply = (text: string) =>
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\ndata: [DONE]\n\n`, {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream" },
+          }),
+      ),
+    );
+  const contentOf = (out: Record<string, unknown>[]) =>
+    out.filter((f) => f.kind === "content").map((f) => String(f.content ?? "")).join("");
+  const ask = async () =>
+    frames(
+      await POST(
+        req({
+          message: "what am I looking at here",
+          sourceDocIds: [DOC_A],
+          visualEvidence: { fileId: PHOTO, capturedAt: "client-supplied-and-ignored" },
+        }),
+        params,
+      ),
+    );
+
+  it("a verified photo with nothing matched: answered, the photo miss line first, no citations", async () => {
+    filesMock.photoLinkedToTarget.mockResolvedValue({ fileId: PHOTO, capturedAt: CAPTURED_AT });
+    reply("That looks like a terminal block on a DIN rail. Compare its labels with the wiring diagram.");
+    const out = await ask();
+    expect(vi.mocked(fetch)).toHaveBeenCalled();
+    expect((out.find((f) => f.kind === "status") as { status: string }).status).toBe("answered");
+    expect(contentOf(out).startsWith("ⓘ I saw your photo, but I couldn't find anything about it in the selected sources.")).toBe(true);
+    const sources = out.find((f) => f.kind === "sources") as { citations?: unknown[] } | undefined;
+    expect(sources?.citations ?? []).toEqual([]);
+  });
+
+  it("an unverifiable photo claim is dropped: the notebook miss line, never 'I saw your photo'", async () => {
+    filesMock.photoLinkedToTarget.mockResolvedValue(null);
+    reply("Compare the part's labels with the wiring diagram.");
+    const out = await ask();
+    expect(contentOf(out)).toContain("I couldn't find this in the manuals selected for this notebook.");
+    expect(contentOf(out)).not.toContain("I saw your photo");
   });
 });

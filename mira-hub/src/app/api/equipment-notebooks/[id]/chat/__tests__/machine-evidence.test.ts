@@ -17,7 +17,7 @@
  *   - without `machineEvidence` nothing changes (the rest of the suite is the
  *     byte-identical proof; this file adds the explicit no-section check).
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { NextRequest } from "next/server";
 
 const TENANT = "11111111-1111-4111-8111-111111111111";
@@ -411,6 +411,10 @@ describe("Gate G -- a non-empty machine window is grounding (BLOCKER-1)", () => 
   });
 
   it("NO machineEvidence at all + zero chunks: the abstain is untouched (the document lane never changed)", async () => {
+    // ADR-0040: with the answer gate on, this miss is labelled general help (both-sides suite in
+    // chat-flight-recorder). This test pins the refusal path, run here under the rollback lever.
+    vi.stubEnv("NOTEBOOK_ANSWER_GATE", "0");
+    onTestFinished(() => { vi.unstubAllEnvs(); });
     ragMock.retrieveNodeChunks.mockResolvedValue([]);
     const fr = await frames(await POST(req({ message: "x", sourceDocIds: [DOC_A] }), params));
     expect(fr.find((f) => f.kind === "status")!.status).toBe("insufficient_evidence");

@@ -10,7 +10,7 @@
  *
  * Run: npx vitest run src/capabilities/__tests__/unlisted-model-refusal-reply.test.ts
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { NextRequest } from "next/server";
 
 const TENANT = "11111111-1111-4111-8111-111111111111";
@@ -177,6 +177,10 @@ describe("#5369 — a model number no attached manual is shown to cover", () => 
   });
 
   it("control: without that proof the generic refusal is unchanged", async () => {
+    // ADR-0040: with the answer gate on, this miss is labelled general help (both-sides suite in
+    // chat-flight-recorder). This test pins the refusal path, run here under the rollback lever.
+    vi.stubEnv("NOTEBOOK_ANSWER_GATE", "0");
+    onTestFinished(() => { vi.unstubAllEnvs(); });
     ragMock.retrieveNodeChunks.mockImplementation(async () => []);
     const { status } = await ask();
     expect(status.status).toBe("insufficient_evidence");
@@ -203,6 +207,10 @@ describe("garage pilot L3/L4 — every passage found was another model's table",
   });
 
   it("control: with nothing excluded the generic refusal is unchanged", async () => {
+    // ADR-0040: with the answer gate on, this miss is labelled general help (both-sides suite in
+    // chat-flight-recorder). This test pins the refusal path, run here under the rollback lever.
+    vi.stubEnv("NOTEBOOK_ANSWER_GATE", "0");
+    onTestFinished(() => { vi.unstubAllEnvs(); });
     gs10();
     retrievalReports({ excludedTables: [] });
     const { status } = await ask("What is its rated input current?");

@@ -722,6 +722,17 @@ const EXACT_RATING_RE = new RegExp(
   "i",
 );
 
+// ADR-0040 (2026-12-01): a requirement asserted as this machine's fact — "it needs a 24 V DC
+// supply", "requires 480 V" — is the same unsupported rating as "the supply voltage is 24 V", with
+// the requirement verb in place of the quantity word. Labelled general help now reaches this lane
+// whenever a manual search finds nothing, so the grammar has to cover the way a model actually
+// phrases a requirement. Hedged sentences ("most drives need a 24 V supply") are skipped as before,
+// and an instruction without a value ("check the 24 V control supply") never has the verb.
+const REQUIREMENT_RE = new RegExp(
+  `\\b(?:needs?|requires?|runs?\\s+on)\\s+(?:an?\\s+|at\\s+least\\s+)?(?:${RANGE}|${NUM})\\s*(${UNIT})\\b`,
+  "i",
+);
+
 /** A sentence-level scan: the rating claim must live in a sentence that is not
  *  hedged, so "industrial HMIs typically run 0–50 °C" survives while
  *  "the operating range is 0…+50 °C" (asserted as this machine's fact) does not. */
@@ -810,6 +821,8 @@ export function exactRatingMatch(text: string): ExactRatingMatch | null {
         unit: (m[2] ?? m[3] ?? "").toLowerCase().replace(/\s+/g, ""),
       };
     }
+    const r = REQUIREMENT_RE.exec(withoutRtdDefinitions(sentence));
+    if (r) return { excerpt: r[0].slice(0, 160), term: "requirement", unit: r[1].toLowerCase().replace(/\s+/g, "") };
   }
   return null;
 }
