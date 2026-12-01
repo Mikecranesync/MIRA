@@ -1829,7 +1829,28 @@ _VISION_REQUIRED = [
     (_VISION_ADR, "**Status:** Accepted"),
     (_VISION_ADR, _VISION_DECISION_URL),
     (_VISION_ADR, "MIRA is the AI assistant for industrial maintenance"),
-    *[(_VISION_ADR, f"**I{n} ") for n in range(1, 8)],
+    # Each invariant's heading AND a substantive sentence of its body (Codex #6283 r1 F4: a
+    # numbered marker alone survives deleting the rule's text).
+    *[
+        (_VISION_ADR, needle)
+        for needle in (
+            "**I1 Conversation is the front door.**",
+            "A design that makes them create, pick, register or scan before",
+            "**I2 Always useful.**",
+            "Refusal is reserved for requests that are unsafe, or that",
+            "**I3 Labels distinguish, they never excuse.**",
+            "General guidance never carries page citations and never states",
+            "A label never substitutes for a required",
+            "**I4 Safety is not negotiable.**",
+            "a safety device, refusal to give energized-work procedures on high-energy equipment, and read-only",
+            "**I5 Context upgrades, never gates.**",
+            "Confirmation is asked for only when an",
+            "**I6 Model output is not plant truth.**",
+            "learns from use becomes a proposal; only human",
+            "**I7 Use the intelligence; don't re-implement it.**",
+            "it does not subtract capability.",
+        )
+    ],
     ("docs/specs/mira-technician-app-dogfood-system.md", "## 1.1 The Universal Technician Rule"),
     ("docs/specs/mira-technician-app-dogfood-system.md", "## 1.4 Evidence labels, not refusals"),
     (".claude/rules/uns-confirmation-gate.md", "never unlocks the right to be helped"),
@@ -1923,8 +1944,16 @@ def test_vision_checker_catches_violations():
     assert vision_violations(good.get) == []
 
     removed = dict(good)
-    removed[_VISION_ADR] = removed[_VISION_ADR].replace("**I4 ", "")
+    removed[_VISION_ADR] = removed[_VISION_ADR].replace("**I4 Safety is not negotiable.**", "")
     assert any("I4" in v for v in vision_violations(removed.get))
+
+    # Heading kept, body replaced with a placeholder: still caught (Codex #6283 r1 F4).
+    gutted = dict(good)
+    gutted[_VISION_ADR] = gutted[_VISION_ADR].replace(
+        "a safety device, refusal to give energized-work procedures on high-energy equipment, and read-only",
+        "(placeholder)",
+    )
+    assert any("energized-work" in v for v in vision_violations(gutted.get))
 
     reintroduced = dict(good)
     reintroduced[".claude/rules/uns-confirmation-gate.md"] += (

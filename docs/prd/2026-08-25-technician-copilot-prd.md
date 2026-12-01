@@ -139,8 +139,10 @@ means physical-Pixel proof — **Mike-only**, never claimed by an agent.
 
 ### GRND — grounding & retrieval (NotebookLM half, outbound)
 
-- **GRND-1 (done, preserve)** Zero chunks in grounded mode → `insufficient_evidence`,
-  no provider call, no citations on refusals. *Gate: existing tests stay green — any PR
+- **GRND-1 (amended 2026-12-01, ADR-0040 decision 1)** Zero chunks in grounded mode → labelled
+  general guidance with a server-written "not found in your manual" line and no citations; an
+  unsupported critical value is withheld; wrong-model and safety refusals stay. (Was: `insufficient_evidence`,
+  no provider call.) *Gate: existing tests stay green — any PR
   that touches this shows the diff explicitly.*
 - **GRND-2 [P5]** Ingest metadata: title/manufacturer/model extracted at upload (cheap
   cascade call, unknown vendors pass through unchanged — never grow the alias table),

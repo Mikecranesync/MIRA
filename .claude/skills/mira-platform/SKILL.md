@@ -161,7 +161,7 @@ See `docs/environments.md` for the full table.
 
 1. **Locate the wedge.** Does this request align with the maintenance-intelligence wedge? If unclear → activate `mira-saas-scope-guard` and reroute.
 2. **Locate the front door.** Does this preserve Slack as the front door? If a new front door is proposed, does it route through `mira-bots/shared/engine.py`?
-3. **Locate the evidence.** Does this surface grounded answers (UNS, KG, manuals, WO history) or does it produce un-grounded chat? If un-grounded, refuse.
+3. **Locate the evidence.** Does every answer say what it rests on — grounded (UNS, KG, manuals, WO history) or clearly labelled general guidance (ADR-0040 I3)? Unlabelled general chat, or general guidance that states unsupported critical values, is a defect; labelled general help is required behaviour.
 4. **Locate the safety surface.** Could this surface advice on energized equipment, LOTO, confined spaces? If yes → activate `mira-industrial-safety`.
 5. **Locate the environment.** Does this touch prod NeonDB, the VPS, the production bot, or the KG `verified` set without staging gate? If yes → refuse or require explicit human override.
 6. **Locate the abstractions.** Does this add LangChain/TensorFlow/n8n or a wrapper over the LLM call? If yes → refuse.

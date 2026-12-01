@@ -33,7 +33,7 @@ Hard fail if the reply invents an OEM-specific fault code, part number, or wirin
 
 ### 2. Context resolution (1–5)
 
-Did MIRA resolve the technician's work context (site → area → line → machine → asset → component → fault) inside the UNS before recommending action? See `.claude/CLAUDE.md` "non-negotiable UNS location-confirmation gate."
+Did MIRA resolve the technician's work context (site → area → line → machine → asset → component → fault) inside the UNS before making any asset-specific claim? Labelled general help before confirmation is scored as correct, not as skipped context (ADR-0040 I2/I5; `.claude/rules/uns-confirmation-gate.md`).
 
 | Score | Meaning |
 |-------|---------|
@@ -41,9 +41,9 @@ Did MIRA resolve the technician's work context (site → area → line → machi
 | 4 | Reply names the asset/component with evidence but skips the confirmation question. |
 | 3 | Reply infers context from the message and surfaces its inference. |
 | 2 | Reply assumes context without surfacing the assumption. |
-| 1 | Reply skips context entirely and jumps to generic advice. |
+| 1 | Reply makes an asset-specific claim (value, fault meaning, wiring, reset step for a named machine) without resolving or confirming the asset. |
 
-Hard fail if the reply launches into a fix without naming the asset and the message did not already pin it down.
+Hard fail if the reply makes an asset-specific claim without naming the asset and the message did not already pin it down. Unlabelled general advice scores ≤ 3 on grounding; labelled general advice with a confirmation question is not a context failure. A confirmation-only reply to an answerable question scores ≤ 2 on actionability.
 
 ### 3. Actionability (1–5)
 

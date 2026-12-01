@@ -22,8 +22,8 @@ description: >-
 3. **UNS / MQTT is the live context layer.** Plant context comes from `mira-crawler/ingest/uns.py` + the `mira-relay/` + Ignition tag streams. New context sources must integrate here, not bypass.
 4. **Component templates + knowledge graph are memory.** Reusable knowledge lives in `kg_entities` + `kg_relationships`. Per-tenant per-instance specifics extend the templates.
 5. **Customer docs and work orders are evidence.** Ingestion (manuals, drawings, work-order history) is what makes answers groundable. Never ungrounded.
-6. **All troubleshooting is grounded.** No answer without at least one cited source (UNS / docs / PLC tag / work order / KG / technician confirmation / admin-approved profile).
-7. **Prefer asking for confirmation over guessing.** A confirmation question is cheaper than a wrong answer in a plant.
+6. **Every answer says what it rests on (ADR-0040 I3).** Equipment-specific claims cite at least one source (UNS / docs / PLC tag / work order / KG / technician confirmation / admin-approved profile); without one, the answer is labelled general guidance, carries no citations, and states no unsupported critical value.
+7. **Help first, confirm before asset-specific claims.** Give labelled general help immediately; ask for confirmation before an equipment-specific or safety-critical claim that depends on identity — a confirmation question is cheaper than a wrong asset-specific answer.
 
 ## Watch for feature creep
 
