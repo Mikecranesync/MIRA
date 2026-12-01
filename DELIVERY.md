@@ -188,6 +188,10 @@ Two constraints of the current cockpit parser (`tools/mission-control/reports.py
   only for the candidate. Cite every other PR or issue (reuse, background, the queue,
   the claim) by full URL, or put it in a `<details>` block or the linked detail
   record: the parser stops at the first `<details>`.
+- **A `<details>` block ends the report.** Everything after it is dropped (State,
+  Evidence, Stage, receipt lines, next action), and a block before `Updated:` discards
+  the whole report. Put every current report and receipt field first, then start any
+  `<details>` block on its own line at the very end.
 
 Keep base/review/runtime revisions labelled separately; the cockpit is not their validator.
 
@@ -204,7 +208,11 @@ deploy, spend, migration, OTA or device authority. The orchestrator is the singl
 and dispatch authority: only it selects the next owner and sends the assignment. Any other
 coordinator, including the Claude Desktop role below, proposes to it unless Mike records a
 delegation or handoff in #5232. During a handoff the outgoing holder keeps dispatch until the
-incoming holder acknowledges the handoff on that record.
+incoming holder acknowledges the handoff on that record. A delegation record must name
+the one dispatcher for its scope, when that authority starts and when it returns. While
+it is active, the incumbent does not dispatch work in that scope, and the delegate does
+not dispatch outside it, so exactly one session can send an in-scope assignment before
+activation, during the delegation and after it expires.
 
 **Enforcement scope:** this PR adds an instruction requirement, not an automated CI
 attestation, running monitor or dispatcher. Existing running sessions must explicitly
