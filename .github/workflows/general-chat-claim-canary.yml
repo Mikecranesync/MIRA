@@ -98,7 +98,8 @@ jobs:
           existing=""
           if [ -z "$TITLE_PREFIX" ]; then
             existing=$(gh issue list --state open --label safety-canary \
-              --search 'in:body "canary_marker: general-chat-claim"' --json number --jq '.[0].number // empty')
+              --search 'in:body "canary_marker: general-chat-claim"' --json number,title \
+              --jq 'map(select(.title | startswith("[self-test]") | not)) | .[0].number // empty')
           fi
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --body "$body"
