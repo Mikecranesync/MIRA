@@ -1837,6 +1837,8 @@ _VISION_REQUIRED = [
             "**I1 Conversation is the front door.**",
             "A design that makes them create, pick, register or scan before",
             "**I2 Always useful.**",
+            "Missing, mismatched or unapproved evidence changes the *label* of the answer,",
+            "not whether the technician gets help.",
             "Refusal is reserved for requests that are unsafe, or that",
             "**I3 Labels distinguish, they never excuse.**",
             "General guidance never carries page citations and never states",
@@ -2095,6 +2097,13 @@ def test_vision_checker_catches_violations():
         swapped[_VISION_ADR].replace("  " + i2_body + "\n", "") + "  " + i2_body + "\n"
     )
     assert any("Refusal is reserved" in v for v in vision_violations(swapped.get))
+
+    # I2's central sentence deleted, heading and refusal exception kept: caught (Codex #6283 r5 F4).
+    gutted_i2 = dict(good)
+    gutted_i2[_VISION_ADR] = gutted_i2[_VISION_ADR].replace(
+        "  Missing, mismatched or unapproved evidence changes the *label* of the answer,\n", ""
+    )
+    assert any("changes the *label*" in v for v in vision_violations(gutted_i2.get))
 
     # Moved out of the Product invariants section into a later section: gone.
     moved = dict(good)

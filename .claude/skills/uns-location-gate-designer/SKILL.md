@@ -20,7 +20,7 @@ A code path that emits asset-specific claims before the gate is a **bug**; so is
 3. **Search the UNS / asset namespace** via `uns_resolver.resolve_uns_path()` per `docs/specs/uns-message-resolver-spec.md`. Backed by `kg_entities` (NeonDB) and `mira-crawler/ingest/uns.py` builders.
 4. **Identify candidate contexts** — top K (default 3) ranked tuples of `(site, area, line, asset, component, fault, evidence)`.
 5. **Gather evidence** — for the top candidate, attach: message hint, work-order history hit, PLC tag match, manual reference, prior session context, technician hint.
-6. **Send the confirmation message** to Slack — see template below.
+6. **Send the confirmation message with safe, labelled general guidance** to Slack — see template below (ADR-0040 I2).
 7. **Wait** for confirmation, correction, or "different asset". Implement a timeout + re-prompt cycle.
 8. **Only after confirmation, make asset-specific claims** (general help has been flowing since step 1). In `mira-bots/shared/engine.py` the turn is held by the `pending_uns_confirm` context flag until the technician answers; only gated intents (`_GATED_INTENTS`) are held.
 
@@ -43,7 +43,10 @@ Evidence:
 
 Confidence: high
 
-Confirm this is correct before I troubleshoot.
+General guidance meanwhile (not specific to this machine): an "occupied too long" fault usually means the
+sensor is blocked, dirty or misaligned; look for product or debris in the beam.
+
+Confirm this is correct and I'll give you the steps for this sensor.
 [ ✅ Yes ]   [ ✏️ Different asset ]   [ ❌ Wrong, let me clarify ]
 ```
 

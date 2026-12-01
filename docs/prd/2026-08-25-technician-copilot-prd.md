@@ -142,9 +142,13 @@ means physical-Pixel proof — **Mike-only**, never claimed by an agent.
 
 - **GRND-1 (amended 2026-12-01, ADR-0040 decision 1)** Zero chunks in grounded mode → labelled
   general guidance with a server-written "not found in your manual" line and no citations; an
-  unsupported critical value is withheld; wrong-model and safety refusals stay. (Was: `insufficient_evidence`,
-  no provider call.) *Gate: existing tests stay green — any PR
-  that touches this shows the diff explicitly.*
+  unsupported critical value is withheld; safety refusals stay. A mismatched (wrong-model) source is
+  kept out of retrieval and citations, and the target for an ordinary, answerable question is the same
+  labelled general guidance; refusal is reserved for unsafe requests and unsupported critical specifics
+  (ADR-0040 I2). *Interim:* the Hub notebook route still refuses wrong-model turns until that slice
+  ships, so the existing named-model-mismatch tests (no provider call for a critical rating) keep
+  applying, and the ordinary-question case is the slice's acceptance test. (Was: `insufficient_evidence`,
+  no provider call.) *Gate: existing tests stay green — any PR that touches this shows the diff explicitly.*
 - **GRND-2 [P5]** Ingest metadata: title/manufacturer/model extracted at upload (cheap
   cascade call, unknown vendors pass through unchanged — never grow the alias table),
   written on chunks + a doc-level record. Un-inerts model-scoped retrieval for uploads

@@ -112,9 +112,9 @@ When implementing or reviewing the gate, walk these steps in order:
 3. **Search the UNS** via `uns_resolver.resolve_uns_path()`. For multi-candidate use `resolve_uns_path_multi()`.
 4. **Identify candidates** — top K (default 3) `(site, area, line, asset, component, fault, evidence)` tuples.
 5. **Gather evidence** for the top candidate: message hint, work-order history hit, PLC tag match, manual reference, prior session context, technician profile hint.
-6. **Send the confirmation message** to Slack. The structured payload contains site / area / line / machine / asset / component / fault / evidence list / confidence band / confirm-buttons.
-7. **Wait** for confirmation, correction, or "different asset". Implement timeout + re-prompt cycle.
-8. **Only after confirmation** clear `pending_uns_confirm` and begin troubleshooting.
+6. **Send safe, labelled general guidance with the confirmation message** to Slack (ADR-0040 I2): what the symptom usually means and safe first checks, nothing specific to the installed machine. The structured payload contains site / area / line / machine / asset / component / fault / evidence list / confidence band / confirm-buttons.
+7. **Wait** for confirmation, correction, or "different asset" before any asset-specific claim or identity-dependent action. Implement timeout + re-prompt cycle. General help keeps flowing meanwhile.
+8. **Only after confirmation** clear `pending_uns_confirm` and give asset-specific claims and steps.
 
 ### Confirmation message shape
 
@@ -135,7 +135,9 @@ Evidence:
 
 Confidence: <high|medium|low>
 
-Confirm before I troubleshoot.
+General guidance meanwhile (not specific to this machine): <what the symptom usually means and safe first checks>.
+
+Confirm this is the asset and I'll give you the steps for it.
 [ ✅ Yes ]   [ ✏️ Different asset ]   [ ❌ Wrong, let me clarify ]
 ```
 

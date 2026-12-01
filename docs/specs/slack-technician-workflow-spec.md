@@ -76,9 +76,11 @@ General/educational questions answer immediately without the gate.
       - Attached photo (CV asset detection)
       - Fault code in conversation history
    b. Compute confidence (high / medium / low / none)
-   c. Send confirmation card with proposed Site/Area/Line/Asset/Component
-   d. Wait for technician confirmation (Approve / Edit / Different asset)
-   e. On confirm: create Troubleshooting Session, then answer
+   c. Send confirmation card with proposed Site/Area/Line/Asset/Component, together with safe,
+      labelled general guidance for the symptom (ADR-0040 I2)
+   d. Wait for technician confirmation (Approve / Edit / Different asset) before asset-specific
+      claims or identity-dependent actions
+   e. On confirm: create Troubleshooting Session, then answer asset-specifically
 3. Give labelled general help immediately; even at HIGH confidence, confirm before asset-specific claims (ADR-0040).
 ```
 
