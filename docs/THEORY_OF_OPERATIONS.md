@@ -104,8 +104,8 @@ Dependencies flow downward. Front doors call the engine; engine calls memory + e
 
 These are non-negotiable. A PR that breaks one of them is a bug, not a feature.
 
-1. **MIRA is not a generic chatbot.** It answers grounded maintenance questions. Refuse drift.
-2. **Slack is the front door.** Other adapters (Web Hub, Telegram, monday.com) follow Slack's contract — same engine, same gate, same grounding. The Web Hub is a parallel adapter for visual workflows, not a replacement.
+1. **MIRA is the AI assistant for industrial maintenance** (amended 2026-12-01, ADR-0040). It helps with any maintenance question, citing evidence where it has it and labelling general guidance where it doesn't. Refuse off-topic drift, not missing evidence.
+2. *(Superseded 2026-12-01 by ADR-0040 I1: the conversation — phone and web shell first — is the front door; Slack is one adapter.)* **Slack is the front door.** Other adapters (Web Hub, Telegram, monday.com) follow Slack's contract — same engine, same gate, same grounding. The Web Hub is a parallel adapter for visual workflows, not a replacement.
 3. **UNS / MQTT is the live context layer.** Plant context comes from the namespace + relay + Ignition streams. New live sources integrate here; they do not bypass.
 4. **Knowledge graph is memory.** Every edge has a status (`proposed` / `verified` / `rejected` / `deprecated`). LLM-generated edges enter as `proposed`. Promotion to `verified` is a human action.
 5. **Customer docs and work orders are evidence.** Manuals, drawings, work-order history, and technician confirmations are what makes answers groundable. Never ungrounded.
@@ -197,8 +197,8 @@ MIRA will not:
 - Write to PLCs. Period. No commands, no resets, no parameter changes.
 - Replace the customer's CMMS, SCADA, historian, or ERP. MIRA integrates; MIRA does not replace.
 - Auto-verify proposed KG edges. Every promotion to `verified` is a human action.
-- Provide live troubleshooting before the UNS Location-Confirmation Gate succeeds.
-- Become a generic chatbot, marketing chatbot, or homepage assistant.
+- Make asset-specific claims before the UNS Location-Confirmation Gate succeeds (general, labelled help is always allowed — ADR-0040).
+- Become an off-topic (non-maintenance) chatbot or a marketing assistant.
 - Reintroduce Anthropic as an inference provider (removed PR #610; cascade is Groq → Cerebras → Gemini).
 - Add a LangChain / n8n / framework abstraction over the LLM call (PRD §4).
 - Bypass safety-critical confirmation flows because they are "annoying."

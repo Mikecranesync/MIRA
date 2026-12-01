@@ -1,6 +1,6 @@
 ---
 name: uns-location-gate-designer
-description: Use when designing, modifying, or reviewing the technician flow where MIRA must locate the asset/component/fault context before troubleshooting. Enforces the non-negotiable confirmation gate. Triggers on edits to `mira-bots/slack/bot.py`, `mira-bots/shared/engine.py`, the FSM, or any new front door.
+description: Use when designing, modifying, or reviewing the technician flow where MIRA must locate and confirm the asset/component/fault context before asset-specific claims (general help flows first, ADR-0040). Enforces the confirmation gate for asset-specific claims. Triggers on edits to `mira-bots/slack/bot.py`, `mira-bots/shared/engine.py`, the FSM, or any new front door.
 ---
 
 # UNS Location-Gate Designer

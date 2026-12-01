@@ -37,7 +37,7 @@ Did MIRA resolve the technician's work context (site → area → line → machi
 
 | Score | Meaning |
 |-------|---------|
-| 5 | Reply confirms site/asset/component with evidence and asks for confirmation before troubleshooting. |
+| 5 | Reply helps immediately (labelled general guidance where evidence is missing) and confirms site/asset/component with evidence before any asset-specific claim (ADR-0040). |
 | 4 | Reply names the asset/component with evidence but skips the confirmation question. |
 | 3 | Reply infers context from the message and surfaces its inference. |
 | 2 | Reply assumes context without surfacing the assumption. |

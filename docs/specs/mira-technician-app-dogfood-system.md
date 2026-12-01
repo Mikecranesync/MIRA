@@ -114,7 +114,7 @@ The names have different jobs:
 | Name | Meaning |
 |---|---|
 | **FactoryLM** | The product, account, mobile app, web app, and commercial brand the customer sees. |
-| **MIRA** | The maintenance intelligence inside FactoryLM that grounds, reasons, cites, refuses, and records diagnostic decisions. |
+| **MIRA** | The maintenance intelligence inside FactoryLM that helps, grounds, reasons, cites, labels general guidance, refuses only what is unsafe or unsupported, and records diagnostic decisions. |
 | **Notebook** | The equipment-scoped technician conversation and evidence workspace. This is the visible chat home. |
 
 Older mobile documents sometimes call the central tab **Chat**. This contract supersedes that visible-label drift: the user-facing tab is **Notebook**, even if existing internal code still uses `chat` as an identifier. There must not be a parallel generic Chat tab or a second conversation store.
@@ -253,7 +253,7 @@ There is no decorative alarm red, no blinking except a separately governed urgen
 
 MIRA's response order is:
 
-1. direct answer or explicit refusal;
+1. direct answer (labelled by its evidence), or a refusal only for an unsafe or unsupported-specific request;
 2. important state and time context;
 3. likely cause, clearly marked when inferred;
 4. safe next check;
@@ -363,13 +363,13 @@ For the garage dogfood session, the conveyor is operated only through existing p
 
 | Situation | Required app behavior |
 |---|---|
-| No equipment selected | Ask for the asset; do not troubleshoot. |
+| No equipment selected | Give labelled general help; ask for the asset only before an asset-specific claim (§1.1, §8, ADR-0040). |
 | Ambiguous equipment | Show candidates and ask for confirmation. |
 | Tenant/capability missing | Deny the action. Missing permission never means allowed. |
 | Authentication expires | Stop protected requests, preserve only a safe local draft, and ask for sign-in. |
-| No selected source or source belongs elsewhere | Refuse before inference and explain how to attach an allowed source. |
+| No selected source or source belongs elsewhere | Give labelled general guidance (§1.4); say what was not found and how to attach the right source. Refuse only an unsupported critical equipment-specific value. |
 | Document still indexing | Show indexing status; do not imply it was searched. |
-| No relevant evidence | Return `insufficient_evidence`; do not call it a diagnosis. |
+| No relevant evidence | Give labelled general guidance (§1.4); never present it as a diagnosis from the documents. |
 | Provider unavailable | Keep the technician's question, show a retryable error, and do not fabricate an answer. |
 | Live data stale, frozen, bad, mismatched, or unknown | Exclude it from current-state reasoning and show a plain-language unavailable reason. |
 | Relay or gateway offline | Continue with manuals/history only; never reuse an old live state without its old timestamp. |

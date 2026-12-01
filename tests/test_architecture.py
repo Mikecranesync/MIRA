@@ -1864,6 +1864,20 @@ _VISION_FORBIDDEN = [
         ".claude/commands/mira-run-hallucination-audit.md",
         "Flag any code path that emits a final answer WITHOUT those.",
     ),
+    (
+        ".claude/skills/mira-platform/SKILL.md",
+        'must be rerouted to "I don\'t have evidence for that yet."',
+    ),
+    (".claude/skills/mira-saas-scope-guard/SKILL.md", "we're not ChatGPT for factories"),
+    ("docs/THEORY_OF_OPERATIONS.md", "1. **MIRA is not a generic chatbot.**"),
+    (
+        "docs/THEORY_OF_OPERATIONS.md",
+        "- Provide live troubleshooting before the UNS Location-Confirmation Gate succeeds.",
+    ),
+    ("docs/specs/mira-technician-app-dogfood-system.md", "Refuse before inference"),
+    ("docs/specs/slack-technician-workflow-spec.md", "always confirm before troubleshooting"),
+    ("docs/specs/mira-answer-quality-standard.md", "asks for confirmation before troubleshooting"),
+    ("docs/agents/subagent-development-handbook.md", "not a generic chatbot and not a thin"),
 ]
 
 

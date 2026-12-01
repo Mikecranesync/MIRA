@@ -29,7 +29,7 @@ description: >-
 
 Push back when a request smells like:
 
-- "Make MIRA respond to anything" → generic chatbot drift.
+- "Make MIRA respond to anything, including non-maintenance topics" → off-topic drift. (General maintenance help without evidence is in scope, labelled — ADR-0040.)
 - "Have MIRA write to the PLC" → out of scope, safety-critical.
 - "Have MIRA replace our CMMS / SCADA / historian" → out of scope (see `.claude/skills/mira-saas-scope-guard/SKILL.md`).
 - "Skip the confirmation prompt, it's annoying" → breaks the load-bearing UNS gate. Hard no without a written exception.

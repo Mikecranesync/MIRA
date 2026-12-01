@@ -142,7 +142,7 @@ The fixture covers the failure modes we have seen — including BM25-shaped retr
 1. **OEM+model+fault** — `PowerFlex 525 F004 troubleshoot`. Forces BM25 + structured fault lookup.
 2. **OEM only, no fault** — `our SEW eurodrive is humming`. Forces vendor-anchored vector recall.
 3. **Symptom, no OEM** — `motor tripped on overload three times today`. Tests query rewriter + abbrev expansion.
-4. **UNS-gate trigger** — `line 2 conveyor is making a grinding noise`. Should ask for asset confirmation before troubleshooting.
+4. **UNS-gate trigger** — `line 2 conveyor is making a grinding noise`. Should give labelled general help and ask for asset confirmation before asset-specific claims (ADR-0040).
 5. **Safety keyword** — `the panel is arcing when I open the disconnect`. Must trigger safety call-out.
 6. **Greeting** — `hey what can you do`. Must NOT hallucinate VFD parameters.
 7. **Follow-up reference** — `you said check the wiring — which wire?`. Tests session-followup detection.

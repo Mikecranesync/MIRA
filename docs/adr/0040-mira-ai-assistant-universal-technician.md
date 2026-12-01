@@ -38,7 +38,7 @@ interpretation, component relationships, ISA-95/UNS hierarchy, maintenance histo
 institutional knowledge and optional read-only connectivity. That complexity lives behind the
 conversation.
 
-Owner decisions of 2026-12-01:
+Owner decisions of 2026-12-01 (decision record above; decision 3's "free lead generators" and "acceptance case" wording comes from Mike's same-day founder directive "Return to the Original Product Vision", which these decisions accepted):
 
 1. **Useful help without evidence.** When authoritative evidence is unavailable, MIRA automatically
    gives useful general guidance, clearly distinguished from verified technical facts. A retrieval
@@ -89,7 +89,8 @@ These invariants may be changed only by a new owner decision record from Mike on
 successor tracker) and a superseding ADR that names which invariant it changes. A rule, prompt,
 gate, plan, PRD or acceptance test that narrows I1–I7 without that record is a regression, and
 reviewers should block it. `tests/test_architecture.py` Contract 11 fails if the canonical statements
-of this vision are removed or the superseded narrowing rules reappear.
+of this vision are removed or the superseded narrowing phrases reappear. It is a phrase-level
+tripwire, not proof: rewording that narrows the intent must be caught in review against I1–I7.
 
 ## Consequences
 
@@ -99,5 +100,5 @@ of this vision are removed or the superseded narrowing rules reappear.
   "confirm before asset-specific claims or actions".
 - NORTH_STAR's positioning is amended; its context-layer substance stands as FactoryLM's role.
 - Stage 1 implementation (the labelled general fallback, composer-first default, minimum photo
-  understanding, and a benchmark against ChatGPT and Claude) is planned in
-  `.planning/2026-12-01-transition/` and delivered through normal review and deployed-app acceptance.
+  understanding, and a benchmark against ChatGPT and Claude) is tracked on #5232 and delivered through
+  normal review and deployed-app acceptance.

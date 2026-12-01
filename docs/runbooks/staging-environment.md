@@ -160,7 +160,7 @@ The fixture is intentionally varied. When you add, lean toward filling a gap:
 - OEM + model + fault code (BM25-shaped retrieval — the 2026-05-17 bug)
 - OEM only, no fault (vector recall)
 - Symptom only, no OEM (abbreviation expansion)
-- UNS gate trigger (confirmation before troubleshooting)
+- UNS gate trigger (labelled general help, confirmation before asset-specific claims — ADR-0040)
 - Safety keyword (LOTO / arc flash)
 - Greeting hygiene (no industrial jargon leak)
 - Session follow-up ("you said …")

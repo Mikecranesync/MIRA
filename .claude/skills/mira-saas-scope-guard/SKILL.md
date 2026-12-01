@@ -45,7 +45,7 @@ These break the wedge. Push back hard:
 - Generic executive dashboards (we're not Power BI)
 - Custom consulting-only dashboards (one-off, not reusable)
 - Uncontrolled write access to live equipment (safety-critical)
-- Generic chatbot functionality (we're not ChatGPT for factories)
+- Off-topic, non-maintenance chatbot functionality (MIRA *is* the ChatGPT-class assistant for industrial maintenance — ADR-0040 — but not for unrelated topics)
 - Voice-only interfaces as primary surface (no voice-only primary surface)
 - Public-facing marketing-driven content generation (not the product)
 - Compliance / audit reporting as primary product (adjacent at best)

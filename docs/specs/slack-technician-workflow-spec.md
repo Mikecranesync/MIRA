@@ -35,7 +35,7 @@ MIRA is a **Slack-first, natural-language input surface** for industrial mainten
 
 ## 2. The UNS Location Confirmation Gate (HARD RULE)
 
-> **"No confirmed namespace context, no troubleshooting."**
+> *(Amended 2026-12-01, ADR-0040: confirmation gates asset-specific claims, not help.)* **"No confirmed namespace context, no asset-specific claims."**
 
 Before MIRA gives asset-specific troubleshooting guidance, live-signal interpretation, reset advice, wiring references, component recommendations, or fault reasoning, it **MUST** resolve and **confirm** the technician's current `Site/Area/Line/Asset/Component/Fault` context in the customer's UNS namespace.
 
@@ -77,7 +77,7 @@ General/educational questions answer immediately without the gate.
    c. Send confirmation card with proposed Site/Area/Line/Asset/Component
    d. Wait for technician confirmation (Approve / Edit / Different asset)
    e. On confirm: create Troubleshooting Session, then answer
-3. Even at HIGH confidence, always confirm before troubleshooting.
+3. Give labelled general help immediately; even at HIGH confidence, confirm before asset-specific claims (ADR-0040).
 ```
 
 ### 2.4 Confidence levels
@@ -510,7 +510,7 @@ Out of scope for MVP (defer):
 These go in product copy, onboarding, and internal docs:
 
 - **"Slack is the front door. MIRA is the translator. UNS is the live factory language."**
-- **"No confirmed namespace context, no troubleshooting."**
+- **"No confirmed namespace context, no asset-specific claims."** (ADR-0040)
 - **"The LLM proposes. The graph remembers. The human verifies. MIRA gets smarter."**
 
 ---

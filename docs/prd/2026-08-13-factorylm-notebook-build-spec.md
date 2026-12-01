@@ -36,7 +36,7 @@ Maintenance teams lose an estimated ~30% of their time hunting through scattered
 - **Cut Mean-Time-To-Repair (MTTR):** instant retrieval of the exact procedure, torque spec, or error-code meaning instead of searching binders.
 - **Capture tribal knowledge:** senior technicians' notes and past work orders become permanently queryable, surviving retirement and turnover.
 - **Reduce failures & cost:** industry RAG deployments report large reductions in equipment failures and maintenance cost by removing procedural ambiguity. *(Directional, cite in marketing not in-product.)*
-- **Trust through citations:** unlike a generic chatbot, every answer is grounded in the plant's own documents and shows its sources — critical in safety-sensitive environments.
+- **Trust through citations:** unlike a generic chatbot, every answer says what it rests on — cited to the plant's own documents when it has them, clearly labelled general guidance when it doesn't (ADR-0040) — critical in safety-sensitive environments.
 - **Faster onboarding:** new technicians ramp up by asking questions instead of reading 800-page manuals.
 
 ### 1.4 Non-goals (v1)
