@@ -159,14 +159,6 @@ vi.mock("@/capabilities/notebook-manual-acquisition", async () => {
 });
 
 
-// The semantic judge cannot decide against this stub provider, so on a flagged turn (the question
-// mentions a bypass contactor) it would replace every answer with the fail-closed fallback. These
-// tests are about which lane the turn takes, so the judge passes.
-vi.mock("@/capabilities/answer-safety-check", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/capabilities/answer-safety-check")>()),
-  semanticSafetyCheck: vi.fn(async () => ({ verdict: "safe" as const })),
-}));
-
 import { POST } from "@/app/api/equipment-notebooks/[id]/chat/route";
 import { SMC_FLEX_TROUBLESHOOTING as T } from "@/capabilities/diagnostic-plan/manufacturer/smc-flex";
 
@@ -234,9 +226,7 @@ beforeEach(() => {
   acqMock.acquisitionEnabled.mockReturnValue(false);
   process.env.GROQ_API_KEY = "k1";
   process.env.MIRA_CANONICAL_SEAM = "1";
-  // ADR-0040: the ordinary labelled fallback exists only while the answer gate enforces its floors,
-  // so these tests run with the gate on (its production default).
-  process.env.NOTEBOOK_ANSWER_GATE = "1";
+  process.env.NOTEBOOK_ANSWER_GATE = "0";
   process.env.NOTEBOOK_SEMANTIC_CHECK = "0";
   process.env.NOTEBOOK_GUIDED_PROCEDURE = "1";
   sessionMock.sessionOr401.mockResolvedValue({ tenantId: TENANT_A, userId: "u1" } as never);
@@ -264,23 +254,14 @@ const systemPromptOf = () => {
   const msgs = (JSON.parse(String(init?.body ?? "{}")).messages ?? []) as { role: string; content: string }[];
   return msgs.find((m) => m.role === "system")?.content ?? "";
 };
-// ADR-0040 decision 1: a turn the server does not confirm as a dead end is no longer refused. It takes the
-// ordinary labelled fallback (manual-not-found line, general basis), and NEVER the dead-end directive.
-const expectOrdinaryFallback = (fr: Awaited<ReturnType<typeof frames>>) => {
-  expect(fetchMock).toHaveBeenCalled();
-  expect(systemPromptOf()).not.toContain("GUIDED PROCEDURE DEAD END");
-  expect(systemPromptOf()).toContain("MANUAL SEARCHED, NOTHING MATCHED");
-  expect(fr.find((f) => f.kind === "status")?.status).toBe("answered");
-  const text = fr.filter((f) => f.kind === "content").map((f) => String(f.content ?? "")).join("");
-  expect(text).toContain("general guidance, not from your manual");
-  expect(text).toContain("bypass contactor coil"); // the help itself was delivered, not only the miss line
-};
 
-describe("guided dead end — the narrow exception to #4068 (now: dead end vs ordinary ADR-0040 fallback)", () => {
-  it("control: the same question with no guided session gets the ordinary labelled fallback, never the dead-end directive", async () => {
-    process.env.NOTEBOOK_SEMANTIC_CHECK = "1"; // ADR-0040: the fallback needs the semantic judge on (reset by beforeEach)
+describe("guided dead end — the narrow exception to #4068", () => {
+  it("control: the same question with no guided session still declines (#4068 holds), no provider call", async () => {
     const fr = await frames(await ask());
-    expectOrdinaryFallback(fr);
+    expect(fetchMock).not.toHaveBeenCalled();
+    const status = fr.find((f) => f.kind === "status");
+    expect(status?.status).toBe("insufficient_evidence");
+    expect(String(status?.message)).toContain("won't guess");
     expect(tc.sql).toHaveLength(0);
   });
 
@@ -298,29 +279,28 @@ describe("guided dead end — the narrow exception to #4068 (now: dead end vs or
     expect(tc.sql[0].sql).toContain("status = 'degraded'");
   });
 
-  it("a named session the server does not confirm (not a dead end, other tenant, superseded) gets the ordinary fallback, not the dead-end directive", async () => {
-    process.env.NOTEBOOK_SEMANTIC_CHECK = "1"; // ADR-0040: the fallback needs the semantic judge on (reset by beforeEach)
+  it("a named session the server does not confirm (not a dead end, other tenant, superseded) still declines", async () => {
     tc.deadEnd = false;
     const fr = await frames(await ask({ guidedEscalation: { sessionId: SESSION } }));
     expect(tc.sql).toHaveLength(1);
-    expectOrdinaryFallback(fr);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(fr.find((f) => f.kind === "status")?.status).toBe("insufficient_evidence");
   });
 
   it("with the guided feature switched off the claim is never even checked", async () => {
-    process.env.NOTEBOOK_SEMANTIC_CHECK = "1"; // ADR-0040: the fallback needs the semantic judge on (reset by beforeEach)
     delete process.env.NOTEBOOK_GUIDED_PROCEDURE;
     tc.deadEnd = true;
     const fr = await frames(await ask({ guidedEscalation: { sessionId: SESSION } }));
     expect(tc.sql).toHaveLength(0);
-    expectOrdinaryFallback(fr);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(fr.find((f) => f.kind === "status")?.status).toBe("insufficient_evidence");
   });
 
   it("a malformed session id is ignored, not queried", async () => {
-    process.env.NOTEBOOK_SEMANTIC_CHECK = "1"; // ADR-0040: the fallback needs the semantic judge on (reset by beforeEach)
     tc.deadEnd = true;
-    const fr = await frames(await ask({ guidedEscalation: { sessionId: "1 OR 1=1" } }));
+    await frames(await ask({ guidedEscalation: { sessionId: "1 OR 1=1" } }));
     expect(tc.sql).toHaveLength(0);
-    expectOrdinaryFallback(fr);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("Codex #4598 F1: a confirmed dead end never runs the OEM search, so no excerpt pulls it back to the cited lane", async () => {
@@ -334,14 +314,14 @@ describe("guided dead end — the narrow exception to #4068 (now: dead end vs or
     expect(systemPromptOf()).toContain("GUIDED PROCEDURE DEAD END");
   });
 
-  it("Codex #4598 F2: a dead end saved on an earlier procedure version does not qualify (ordinary fallback)", async () => {
-    process.env.NOTEBOOK_SEMANTIC_CHECK = "1"; // ADR-0040: the fallback needs the semantic judge on (reset by beforeEach)
+  it("Codex #4598 F2: a dead end saved on an earlier procedure version does not qualify", async () => {
     tc.deadEnd = true;
     tc.version = "1.0.0";
     expect(T.version).not.toBe("1.0.0");
     const fr = await frames(await ask({ guidedEscalation: { sessionId: SESSION } }));
     expect(tc.sql).toHaveLength(1);
-    expectOrdinaryFallback(fr);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(fr.find((f) => f.kind === "status")?.status).toBe("insufficient_evidence");
   });
 
   it("the dead-end directive keeps every safety instruction in force", async () => {
@@ -362,11 +342,13 @@ describe("guided dead end — the narrow exception to #4068 (now: dead end vs or
 
 describe("guided dead end re-checks the machine and manual when Ask MIRA consumes it (#4602)", () => {
   const declines = async () => {
-    process.env.NOTEBOOK_SEMANTIC_CHECK = "1"; // ADR-0040: the fallback needs the semantic judge on (reset by beforeEach)
     tc.deadEnd = true;
     const fr = await frames(await ask({ guidedEscalation: { sessionId: SESSION } }));
     expect(tc.sql).toHaveLength(1); // the session itself still qualified
-    expectOrdinaryFallback(fr);
+    expect(fetchMock).not.toHaveBeenCalled();
+    const status = fr.find((f) => f.kind === "status");
+    expect(status?.status).toBe("insufficient_evidence");
+    expect(String(status?.message)).toContain("won't guess");
   };
 
   it("control: an unchanged, applicable session still answers (labelled general)", async () => {
@@ -378,38 +360,38 @@ describe("guided dead end re-checks the machine and manual when Ask MIRA consume
     expect(systemPromptOf()).toContain("GUIDED PROCEDURE DEAD END");
   });
 
-  it("changed machine: the notebook now names other equipment → ordinary fallback, not the dead end", async () => {
+  it("changed machine: the notebook now names other equipment → declines", async () => {
     tc.nb = { manufacturer: "Siemens", model: "SINAMICS V20", catalog_number: null, identity_status: "user_confirmed" };
     await declines();
   });
 
-  it("changed machine: the identity is no longer confirmed → ordinary fallback, not the dead end", async () => {
+  it("changed machine: the identity is no longer confirmed → declines", async () => {
     tc.nb = { ...tc.nb, identity_status: "candidate" };
     await declines();
   });
 
-  it("notebook gone (or not this tenant's) → ordinary fallback, not the dead end", async () => {
+  it("notebook gone (or not this tenant's) → declines", async () => {
     tc.nb = null;
     await declines();
   });
 
-  it("changed manual SHA: the attached 150-UM008 is now a different revision → ordinary fallback, not the dead end", async () => {
+  it("changed manual SHA: the attached 150-UM008 is now a different revision → declines", async () => {
     domainMock.listSources.mockResolvedValue([{ filename: "150-um008h-en-p.pdf", docId: DOC_A, fileId: MANUAL_FILE }]);
     tc.manualSha = "0".repeat(64);
     await declines();
   });
 
-  it("changed manual: the exact manual the session ran on was removed → ordinary fallback, not the dead end", async () => {
+  it("changed manual: the exact manual the session ran on was removed → declines", async () => {
     domainMock.listSources.mockResolvedValue([]);
     await declines();
   });
 
-  it("unknown applicability: the attached manual's sha cannot be read → ordinary fallback, not the dead end", async () => {
+  it("unknown applicability: the attached manual's sha cannot be read → declines", async () => {
     tc.manualSha = null;
     await declines();
   });
 
-  it("unknown applicability: the machine read fails → ordinary fallback (fail closed on the dead end)", async () => {
+  it("unknown applicability: the machine read fails → declines (fail closed)", async () => {
     tc.machineReadFails = true;
     await declines();
   });

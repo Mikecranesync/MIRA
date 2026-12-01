@@ -1453,26 +1453,23 @@ describe("retrieval routing is decided by evidence context, not by general mode 
     expect(fr.find((f) => f.kind === "status")?.status).toBe("answered");
   });
 
-  it("2h. ADR-0040 decision 1 (supersedes #4068's decline here): identity-bound + nothing citable + a troubleshooting question → labelled general help under a fixed 'not found' line", async () => {
-    judgeMock.verdict = "safe"; // ADR-0040: a fallback draft needs a safe verdict
-    process.env.NOTEBOOK_ANSWER_GATE = "1"; // ADR-0040: the fallback runs only under the enforcing gate
-    // #4068 (2026-09-27) declined this turn with no model call. Mike's 2026-12-01 decision 1:
-    // when authoritative evidence is unavailable, give useful general guidance, clearly labelled.
-    // The miss is stated as a miss by the server, never left to the model's wording.
+  it("2h. #4068 (owner decision 2026-09-27): identity-bound + nothing citable + a troubleshooting question → honest decline, no provider call", async () => {
+    // Before #4068 this turn answered from general reasoning with no citation
+    // (it was 2e's old fixture). The owner chose: widen to the same family,
+    // then decline honestly — never an uncited answer about THIS machine.
     domainMock.getNotebook.mockResolvedValue(nb({ manufacturer: "Siemens", model: "TP700 Comfort" }) as never);
     ragMock.retrieveManualChunks.mockResolvedValueOnce([] as never);
-    const fetchMock = vi.fn(async () => providerStream("Start with the supply cable and its connector, then read the panel event log for the reboot cause."));
+    const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
     const fr = await frames(await POST(chatReq({ message: "it keeps rebooting, what do I check first", mode: "general" }), params));
-    expect(fetchMock).toHaveBeenCalled(); // the answer call; the gate's checks may follow
-    expect(fr.find((f) => f.kind === "status")?.status).toBe("answered");
-    const firstContent = fr.find((f) => f.kind === "content");
-    expect(String(firstContent?.content)).toContain("I couldn't find this in the Siemens TP700 Comfort manual pages I have");
-    expect(fr.filter((f) => f.kind === "content").map((f) => String((f as { content?: unknown }).content ?? "")).join("")).toContain("supply cable"); // the help itself was delivered
+    expect(fetchMock).not.toHaveBeenCalled();
+    const status = fr.find((f) => f.kind === "status");
+    expect(status?.status).toBe("insufficient_evidence");
+    expect(String(status?.message)).toContain("Siemens TP700 Comfort manuals");
+    expect(String(status?.message)).toContain("won't guess");
     await vi.waitFor(() => expect(persistMock.persistTurnUsage).toHaveBeenCalledTimes(1));
     const p = packetOf();
-    expect(p.answer_gate.reason).toBe("general_fallback_manual_not_found");
-    expect(p.context.system_prompt_kind).toBe("general");
+    expect(p.answer_gate.reason).toBe("identity_bound_no_evidence");
   });
 
   it("2h-i. 2026-09-28 Answer Radar seed 006: a passcode request declines toward the owner/OEM, not a manual upload", async () => {
@@ -1532,25 +1529,16 @@ describe("retrieval routing is decided by evidence context, not by general mode 
     expect(String(status?.message)).toContain("AUMA service");
   });
 
-  it("2j. ADR-0040: a mixed teaching+troubleshooting question about this machine gets labelled general help, told not to decode the model's fault code", async () => {
-    judgeMock.verdict = "safe"; // ADR-0040: a fallback draft needs a safe verdict
-    process.env.NOTEBOOK_ANSWER_GATE = "1"; // ADR-0040: the fallback runs only under the enforcing gate
+  it("2j. Codex #4069 F1: a mixed teaching+troubleshooting question about this machine still declines", async () => {
     domainMock.getNotebook.mockResolvedValue(nb({ manufacturer: "Allen-Bradley", model: "PowerFlex 525" }) as never);
     ragMock.retrieveManualChunks.mockResolvedValueOnce([] as never);
-    const fetchMock = vi.fn(async () => providerStream("A trip stops the output to protect the drive. Read the fault code on the display and check it against the fault table in your manual."));
+    const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
     const fr = await frames(
       await POST(chatReq({ message: "How does my drive work when it trips on F005, and what should I check first?", mode: "general" }), params),
     );
-    expect(fetchMock).toHaveBeenCalled();
-    const system = JSON.parse((fetchMock.mock.calls[0] as unknown as [string, { body: string }])[1].body).messages[0].content as string;
-    expect(system).toContain("what a fault or alarm code means on this model");
-    expect(fr.find((f) => f.kind === "status")?.status).toBe("answered");
-    // Codex #6286 r2 F8: the labelled guidance itself reaches the technician and the history.
-    const text = fr.filter((f) => f.kind === "content").map((f) => String((f as { content?: unknown }).content ?? "")).join("");
-    expect(text).toContain("check it against the fault table");
-    await vi.waitFor(() => expect(persistMock.persistTurnUsage).toHaveBeenCalledTimes(1));
-    expect(((domainMock.recordTurn.mock.calls[0] as unknown[])[2] as { answerText: string }).answerText).toContain("check it against the fault table");
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(fr.find((f) => f.kind === "status")?.status).toBe("insufficient_evidence");
   });
 
   it("2k. Codex #4069 F4: a FAILED OEM query is never presented as 'couldn't find it' — retryable, honest", async () => {
@@ -1650,16 +1638,14 @@ describe("retrieval routing is decided by evidence context, not by general mode 
     }
   });
 
-  it("2n. Codex #4069 pass 5 F3 (kept under ADR-0040): an unclassified model's miss line never claims related manuals were searched", async () => {
-    judgeMock.verdict = "safe"; // ADR-0040: a fallback draft needs a safe verdict
-    process.env.NOTEBOOK_ANSWER_GATE = "1"; // ADR-0040: the fallback runs only under the enforcing gate
+  it("2n. Codex #4069 pass 5 F3: an unclassified model's decline never claims related manuals were searched", async () => {
     domainMock.getNotebook.mockResolvedValue(nb({ manufacturer: "Allen-Bradley", model: "XR-9000" }) as never);
     ragMock.retrieveManualChunks.mockResolvedValueOnce([] as never);
-    vi.stubGlobal("fetch", vi.fn(async () => providerStream("Check the network cable and the node address first.")));
+    vi.stubGlobal("fetch", vi.fn());
     const fr = await frames(await POST(chatReq({ message: "it stopped communicating, what should I check first", mode: "general" }), params));
-    const miss = String(fr.find((f) => f.kind === "content")?.content);
-    expect(miss).toContain("Allen-Bradley XR-9000 manual pages");
-    expect(miss).not.toContain("related manuals");
+    const msg = String(fr.find((f) => f.kind === "status")?.message);
+    expect(msg).toContain("Allen-Bradley XR-9000 manuals");
+    expect(msg).not.toContain("related manuals");
   });
 
   it("2i. #4068: a hazard turn is never swallowed by the new decline (owner decision: flag, never block)", async () => {
@@ -2736,29 +2722,26 @@ describe("#4075 — a confirmed identity with no manual starts, and then reports
     expect(packetOf().retrieval.manual_acquisition).toMatchObject({ state: "running", started_this_turn: false });
   });
 
-  it("control: feature off → nothing is started, and the miss is labelled general help (ADR-0040 replaced the #4068 decline)", async () => {
-    judgeMock.verdict = "safe"; // ADR-0040: a fallback draft needs a safe verdict
-    process.env.NOTEBOOK_ANSWER_GATE = "1"; // ADR-0040: the fallback runs only under the enforcing gate
+  it("control: feature off → the #4068 decline is unchanged and nothing is started", async () => {
     acqMock.acquisitionEnabled.mockReturnValue(false);
     domainMock.getNotebook.mockResolvedValue(confirmed() as never);
-    const fr = await ask("Start with the supply and the cable to the panel.");
+    const fr = await ask();
     expect(acqMock.startManualAcquisition).not.toHaveBeenCalled();
     expect(acqMock.readAcquisition).not.toHaveBeenCalled();
-    expect(fr.find((f) => f.kind === "status")?.status).toBe("answered");
-    expect(String(fr.find((f) => f.kind === "content")?.content)).toContain("Siemens TP700 Comfort manual pages I have");
-    expect(fr.filter((f) => f.kind === "content").map((f) => String((f as { content?: unknown }).content ?? "")).join("")).toContain("supply and the cable"); // the help itself was delivered
+    const msg = String(fr.find((f) => f.kind === "status")?.message);
+    expect(msg).toContain("Siemens TP700 Comfort manuals");
+    expect(msg).toContain("won't guess");
     await vi.waitFor(() => expect(persistMock.persistTurnUsage).toHaveBeenCalledTimes(1));
     expect(packetOf().retrieval.manual_acquisition).toBeNull();
   });
 
   it("control: an identity the technician did NOT confirm never starts a search", async () => {
-    process.env.NOTEBOOK_ANSWER_GATE = "1"; // ADR-0040: the fallback runs only under the enforcing gate
     acqMock.acquisitionEnabled.mockReturnValue(true);
     acqMock.readAcquisition.mockResolvedValue(null);
     domainMock.getNotebook.mockResolvedValue(confirmed({ identityStatus: "candidate" }) as never);
-    const fr = await ask("Start with the supply and the cable to the panel.");
+    const fr = await ask();
     expect(acqMock.startManualAcquisition).not.toHaveBeenCalled();
-    expect(fr.find((f) => f.kind === "status")?.status).toBe("answered");
+    expect(String(fr.find((f) => f.kind === "status")?.message)).toContain("won't guess");
   });
 });
 
@@ -2944,7 +2927,7 @@ describe("ADR-0040 decision 1 — both sides of the labelled general fallback", 
     await (await POST(chatReq({ message: "the terminals on the drive look loose, what should I do", sourceDocIds: [DOC_A] }), params)).text();
     await vi.waitFor(() => expect(persistMock.persistTurnUsage).toHaveBeenCalledTimes(1));
     expect(recorded().answerText).not.toContain("20 ");
-    expect(packetOf().answer_gate.reason).toBe("unsupported-specificity:exact-setting");
+    expect(packetOf().answer_gate.reason).toMatch(/^unsupported-specificity:/);
   });
 
   it("Codex #6286 F1: with an inconclusive judge verdict the fallback draft is never released or saved", async () => {
@@ -3024,7 +3007,7 @@ describe("ADR-0040 decision 1 — both sides of the labelled general fallback", 
     expect(ev?.basis).toBe("general_reasoning");
   });
 
-  it("Mike 2026-12-01: a technician's number restated as the machine's rating is withheld; repeated as their reading it is served", async () => {
+  it("Mike 2026-12-01: a technician's number restated as the machine's rating is withheld (a reported reading is not a spec)", async () => {
     process.env.NOTEBOOK_ANSWER_GATE = "1";
     judgeMock.verdict = "safe";
     vi.stubGlobal("fetch", vi.fn(async () => providerStream("The drive is rated 480 V, so check the incoming supply first.")));
@@ -3032,5 +3015,26 @@ describe("ADR-0040 decision 1 — both sides of the labelled general fallback", 
     await vi.waitFor(() => expect(persistMock.persistTurnUsage).toHaveBeenCalledTimes(1));
     expect(recorded().answerText).not.toContain("rated 480 V");
     expect(packetOf().answer_gate.reason).toBe("unsupported-specificity:fallback-quantity");
+  });
+
+  it.each([
+    ["a supply rating", "what is the supply voltage rating for this drive"],
+    ["a terminal torque", "what torque do the terminal screws take"],
+  ])("decision 1: a direct ask for %s on a selected-manuals miss gets the miss line and safe next steps, with no model call", async (_label, message) => {
+    process.env.NOTEBOOK_ANSWER_GATE = "1";
+    judgeMock.verdict = "safe";
+    const fetchMock = vi.fn(async () => providerStream("Torque them to 20 lb-in and use a 480 V supply."));
+    vi.stubGlobal("fetch", fetchMock);
+    const fr = await frames(await POST(chatReq({ message, sourceDocIds: [DOC_A] }), params));
+    // A Gate G reply rides the status frame's message (no generated content frames).
+    const status = fr.find((f) => f.kind === "status") as { status?: string; message?: string } | undefined;
+    const text = String(status?.message ?? "");
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(status?.status).toBe("insufficient_evidence");
+    expect(text).toContain("I couldn't find this in the manuals selected for this notebook");
+    expect(text).toContain("What you can do next:");
+    expect(text).not.toMatch(/20 lb-in|480 V/);
+    await vi.waitFor(() => expect(persistMock.persistTurnUsage).toHaveBeenCalledTimes(1));
+    expect(recorded().answerText).toContain("What you can do next:");
   });
 });

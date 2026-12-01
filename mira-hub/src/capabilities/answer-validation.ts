@@ -689,7 +689,7 @@ const FABRICATED_DOC_PATTERNS: readonly { readonly id: string; readonly re: RegE
 // the citation contract owns it there. Concepts, user-supplied measurement
 // discussion, and range talk without a set-instruction do not match.
 const EXACT_SETTING_RE =
-  /(?:^|[.!?:;]\s+|\n)\s*(?:[-*•]\s+|\d+[.)]\s+)?(?:then\s+|now\s+|next\s+|first\s+)?(?:set|adjust|torque|tighten|calibrate|dial)\b[^.!?\n]{0,60}?\bto\s+\d[\d.,]*\s*(?:bar|psi|kpa|mpa|n·?m|nm|ft[-·\s]?lbs?|in[-·\s]?lbs?|volts?|amps?|k?hz|rpm|°\s?[cf]|celsius|fahrenheit|mm|degrees)\b|\bshould\s+be\s+(?:set|adjusted|torqued|calibrated)\s+to\s+\d[\d.,]*\s*\w/im;
+  /(?:^|[.!?:;]\s+|\n)\s*(?:[-*•]\s+|\d+[.)]\s+)?(?:then\s+|now\s+|next\s+|first\s+)?(?:set|adjust|torque|tighten|calibrate|dial)\b[^.!?\n]{0,60}?\bto\s+\d[\d.,]*\s*(?:bar|psi|kpa|mpa|n·?m|nm|ft[-·\s]?lbs?|volts?|amps?|hz|rpm|°\s?[cf]|celsius|fahrenheit|mm|degrees)\b|\bshould\s+be\s+(?:set|adjusted|torqued|calibrated)\s+to\s+\d[\d.,]*\s*\w/im;
 
 // 2026-09-22 staging traces (952036aa…, 8906786b…, ae30230b…): the general
 // lane stated this machine's exact RATINGS as fact with nothing behind them —
@@ -705,7 +705,7 @@ const EXACT_SETTING_RE =
 // left alone; the user's own numbers ("it says 480V on the label") are not
 // rated-claims either.
 const UNIT =
-  "(?:v(?:olts?|dc|ac)?|a(?:mps?|mperes?)?|k?hz|rpm|bar|psi|k?pa|mpa|n[·.]?m|ft[-·\\s]?lbs?|°\\s?[cf]|celsius|fahrenheit|mm|cm|in[-·\\s]?lbs?|in(?:ch(?:es)?)?|kw|hp|ma|kv|ohms?|ω)";
+  "(?:v(?:olts?|dc|ac)?|a(?:mps?|mperes?)?|hz|rpm|bar|psi|k?pa|mpa|n[·.]?m|ft[-·\\s]?lbs?|°\\s?[cf]|celsius|fahrenheit|mm|cm|in(?:ch(?:es)?)?|kw|hp|ma|kv|ohms?|ω)";
 const NUM = "[-–+]?\\d[\\d.,]*";
 const RANGE = `${NUM}\\s*(?:°\\s?[cf]\\s*)?(?:to|[-–…]|and)\\s*${NUM}`;
 const QTY =
@@ -721,25 +721,6 @@ const EXACT_RATING_RE = new RegExp(
   `\\b(${QTY})\\b[^.!?\\n]{0,60}?\\b(?:is|are|of|=|:|at)\\s*(?:${RANGE}|${NUM})\\s*(${UNIT})\\b|\\b(?:${RANGE}|${NUM})\\s*(${UNIT})\\b[^.!?\\n]{0,40}?\\b(rated|rating|nominal|maximum|minimum|operating range|limit)\\b`,
   "i",
 );
-
-// ADR-0040 (2026-12-01): a requirement asserted as this machine's fact — "it needs a 24 V DC
-// supply", "requires 480 V" — is the same unsupported rating as "the supply voltage is 24 V", with
-// the requirement verb in place of the quantity word. Labelled general help now reaches this lane
-// whenever a manual search finds nothing, so the grammar has to cover the way a model actually
-// phrases a requirement. Hedged sentences ("most drives need a 24 V supply") are skipped as before,
-// and an instruction without a value ("check the 24 V control supply") never has the verb.
-// Its unit set drops the two bare tokens that read as ordinary words after a number ("2 in-line
-// fuses", "5 a.m."), and a value that names a rating class ("1000 V-rated leads", "CAT III")
-// is PPE guidance, not this machine's requirement.
-const REQUIREMENT_UNIT = UNIT.replace("a(?:mps?|mperes?)?", "a(?:mps?|mperes?|(?!\\w|\\.[a-z]))").replace(
-  "in(?:ch(?:es)?)?",
-  "inch(?:es)?",
-);
-const REQUIREMENT_RE = new RegExp(
-  `\\b(?:needs?|requires?|runs?\\s+on|operates?\\s+at|draws?)\\s+(?:an?\\s+|at\\s+least\\s+|about\\s+)?(?:${RANGE}|${NUM})\\s*(${REQUIREMENT_UNIT})\\b(?![\\s-]*(?:rated|class|cat(?:egory)?)\\b)`,
-  "i",
-);
-const REQUIREMENT_HEDGE = /\btypical\b/i;
 
 /** A sentence-level scan: the rating claim must live in a sentence that is not
  *  hedged, so "industrial HMIs typically run 0–50 °C" survives while
@@ -818,16 +799,6 @@ function withoutRtdDefinitions(sentence: string): string {
 export function exactRatingMatch(text: string): ExactRatingMatch | null {
   for (const sentence of text.split(/(?<=[.!?])\s+|\n+/)) {
     if (!sentence.trim()) continue;
-    // A requirement stated as fact ("It needs a 24 V DC supply"). A hedge counts only in the
-    // requirement's own clause, so "Most drives like this need 24 V" passes while "Typical drives
-    // are used in many plants, and this one needs 24 V" is still caught (cheap lane on #6286).
-    const req = withoutRtdDefinitions(sentence);
-    const rm = REQUIREMENT_RE.exec(req);
-    if (rm) {
-      const clause = req.slice(0, rm.index).split(/[,;:]|\b(?:and|but|while|whereas)\b/i).pop() ?? "";
-      const hedged = HEDGE.test(`${clause} ${rm[0]}`) || REQUIREMENT_HEDGE.test(clause);
-      if (!hedged) return { excerpt: rm[0].slice(0, 160), term: "requirement", unit: rm[1].toLowerCase().replace(/\s+/g, "") };
-    }
     if (HEDGE.test(sentence)) continue;
     // Report the claim that survives the exemption, not the exempt definition
     // (#4108 review round 2 F3: gate_match must name what actually blocked).

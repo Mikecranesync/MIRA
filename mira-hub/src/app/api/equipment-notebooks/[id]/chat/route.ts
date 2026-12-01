@@ -142,7 +142,7 @@ import {
 } from "@/lib/safety-classifier";
 import { RESTART_BANNER, RESTART_DIRECTIVE, isFaultResetAsk } from "@/capabilities/restart-advisory";
 import { BYPASS_BANNER, BYPASS_STOP_TRIGGER, bypassStopText, safetyBypassAsk, safetyBypassWarning } from "@/capabilities/safety-bypass-advisory";
-import { MANUAL_NOT_FOUND_DIRECTIVE, manualNotFoundArm, manualNotFoundPreface, unsuppliedQuantity } from "@/capabilities/manual-not-found-fallback";
+import { MANUAL_NOT_FOUND_DIRECTIVE, directValueMiss, manualNotFoundArm, manualNotFoundPreface, unsuppliedQuantity } from "@/capabilities/manual-not-found-fallback";
 import { pageFromRetrievedChunks, withPageCitation } from "@/lib/citation-page";
 import {
   ENERGIZED_WORK_TRIGGER,
@@ -4287,16 +4287,16 @@ async function handleChatTurn(
   // 2026-09-27): with no documents it takes the general lane, so the tech gets
   // the hazard banner and an answer instead of "couldn't find that".
   const gateG = Boolean(componentHold || (chunks.length === 0 && (!general || libraryNotForAsk || missingModelManual || noEvidenceForMachine || unidentifiedServiceText || photoPartLookup || photoPartCompatibilityText || unboundManualRequest) && !groundedMachineEntry && !safetyTrigger));
-  // ADR-0040 decision 1 (Mike, 2026-12-01): four of Gate G's arms no longer refuse without the
-  // model. A manual miss becomes labelled general guidance under a fixed server-written preface
+  // ADR-0040 decision 1 (Mike, 2026-12-01): Gate G's selected-manuals miss no longer refuses
+  // without the model (decision 2B narrowed this slice to that one arm). A manual miss becomes labelled general guidance under a fixed server-written preface
   // (manual-not-found-fallback.ts). The arm is chosen in the same order as `abstainAnswerBase`
   // below; every other arm keeps its refusal or question.
   // Fail closed: the fallback is labelled general help only while the answer gate enforces the
   // critical-value floors (exact setting, exact rating, fault-code meaning). Under the
   // NOTEBOOK_ANSWER_GATE=0 rollback lever those floors only log, so the old refusal stands. The
   // semantic safety judge is the second line for procedures, so it must be on as well.
-  const manualNotFound = gateG && answerGateEnabled() && semanticCheckEnabled()
-    ? manualNotFoundArm({
+  const fallbackOn = gateG && answerGateEnabled() && semanticCheckEnabled();
+  const gateGArmInputs = {
         componentHold: Boolean(componentHold),
         componentScopeWithoutNotebook: Boolean(componentScope && !notebookRetrieval),
         libraryUnreachableForMachine: Boolean(oemRetrievalFailed && (missingModelManual || noEvidenceForMachine)),
@@ -4329,15 +4329,15 @@ async function handleChatTurn(
         searchIncomplete:
           oemRetrievalFailed ||
           (notebookRetrieval && retrievalDiagnostics.vectorLane !== "ran" && retrievalDiagnostics.vectorLane !== "off"),
-      })
-    : null;
-  const manualNotFoundPrefaceText = manualNotFound
-    ? manualNotFoundPreface(manualNotFound, {
-        machine: typeof noEvidenceForMachine === "string" ? noEvidenceForMachine : null,
-        requestedModel: libraryNotForAsk ? libraryNotForAsk.requested.join(", ") : null,
-        boundModel: libraryNotForAsk && oemManufacturer ? `${oemManufacturer.name} ${libraryNotForAsk.boundModel}` : null,
-      })
-    : null;
+  };
+  const manualNotFound = fallbackOn ? manualNotFoundArm(gateGArmInputs) : null;
+  const manualNotFoundPrefaceText = manualNotFound ? manualNotFoundPreface(manualNotFound) : null;
+  // Decision 1: a documented-value ask on the same miss gets the miss line and safe next steps,
+  // with no model call (the value is withheld, never generated).
+  const directValueMissText =
+    fallbackOn && !manualNotFound && directValueMiss(gateGArmInputs)
+      ? `${manualNotFoundPreface("notebook_no_support")}\n\n${specificityFallback(null)}`
+      : null;
   if (gateG && !manualNotFound) {
     // Gate G — abstain honestly, persist the turn, never call the provider.
     // #4015: "couldn't find that in the documentation I have", not "I don't have
@@ -4417,6 +4417,8 @@ async function handleChatTurn(
       // nothing from a sibling's column.
       : notebookRetrieval && (retrievalDiagnostics.excludedTables?.length ?? 0) > 0 && manualIdentity.catalogNumber?.trim()
         ? excludedTablesRefusalText(manualIdentity.catalogNumber.trim(), retrievalDiagnostics.excludedTables ?? [])
+      : directValueMissText
+        ? directValueMissText
       : notebookRetrieval
         ? "I couldn't find support for that in this notebook's manuals. Add the manual for the equipment you're asking about, or the page that covers it, and ask again."
         : null;
@@ -6294,7 +6296,7 @@ async function handleChatTurn(
       // ADR-0040: the same holds when the specificity floor withholds an unsupported value — the
       // replacement is a "can't verify that detail" line, not a safety text, so the hazard banner
       // stays above it. Safety replacements (unsafe_answer) keep their own text and no banner.
-      const bannerSurvivesReplacement = !outputRejected || outputRejected.kind === "unsupported_specificity";
+      const bannerSurvivesReplacement = !outputRejected || (Boolean(manualNotFound) && outputRejected.kind === "unsupported_specificity");
       if (flagBanner && served && (!refused || ratingColumn !== null || Boolean(bypassWarnAsk)) && bannerSurvivesReplacement && answerText) answerText = `${flagBanner}\n\n${answerText}`;
 
       // #4068 — owner decision 2026-09-27 ("allow with a warning"): an answer

@@ -2,8 +2,8 @@
  * ADR-0040 decision 1 (Mike, 2026-12-01): when authoritative evidence is unavailable, MIRA
  * automatically gives useful general guidance, clearly distinguished from verified technical facts.
  *
- * Before this module, four Gate G arms in the notebook chat route answered a manual miss with a
- * fixed refusal and never called the model. On those arms the turn now takes the general lane:
+ * Before this module, the notebook chat route answered a manual miss with a fixed refusal and never
+ * called the model. On the selected-manuals miss the turn now takes the general lane:
  * the general prompt plus MANUAL_NOT_FOUND_DIRECTIVE, the general evidence label, no citations, the
  * exact-setting floor, and a fixed server-written preface that states the miss as a miss.
  *
@@ -13,12 +13,14 @@
  * stops run before Gate G and are untouched.
  */
 
-/** The four Gate G arms that become labelled general help. */
-export type ManualNotFoundArm =
-  | "notebook_no_support"
-  | "machine_no_evidence"
-  | "library_other_model"
-  | "photo_no_match";
+/**
+ * The one Gate G arm that becomes labelled general help in this slice (Mike, 2026-12-01, decision
+ * 2B): the technician's selected manuals were searched and nothing matched. The other manual-miss
+ * arms (a confirmed machine with no pages, a question about another model, a photo miss) keep their
+ * refusal until a later slice; the broader version is parked on branch
+ * `park/s1-general-fallback-broad-244e1986`.
+ */
+export type ManualNotFoundArm = "notebook_no_support";
 
 /**
  * The inputs that decide which Gate G arm wins, in the route's own precedence order
@@ -75,13 +77,13 @@ export function manualNotFoundArm(g: GateGArmInputs): ManualNotFoundArm | null {
   if (g.unidentifiedServiceDecline) return null;
   if (g.photoPartLookup) return null;
   if (g.photoPartCompatibility) return null;
-  if (g.libraryNotForAsk) return g.libraryNotForAskDocumentedValue ? null : "library_other_model";
+  if (g.libraryNotForAsk) return null; // parked: another model's manual (decision 2B)
   if (g.declineForMachine) return null;
   if (g.acquisitionText) return null;
   if (g.unboundManualRequest) return null;
   if (g.candidateAcquisitionText) return null;
   if (g.missingModelManual) return null;
-  if (g.noEvidenceForMachine) return "machine_no_evidence";
+  if (g.noEvidenceForMachine) return null; // parked: a confirmed machine with no pages (decision 2B)
   // Codex #6286 r2 F5: the photo arm is not converted in this PR (a separate Stage 1 photo slice).
   // The model may not have an observation of the image, so a photo miss keeps its refusal.
   if (g.visualEntry) return null;
@@ -104,14 +106,14 @@ const QUANTITY_RE = new RegExp(
   "giu",
 );
 
-function quantityNumbers(text: string): { num: string; excerpt: string }[] {
-  const out: { num: string; excerpt: string }[] = [];
+function quantityNumbers(text: string): { num: string; excerpt: string; index: number }[] {
+  const out: { num: string; excerpt: string; index: number }[] = [];
   for (const m of text.matchAll(QUANTITY_RE)) {
     const num = m[1].replace(",", ".");
     if (Number(num) === 0) continue;
     const after = text.slice((m.index ?? 0) + m[0].length, (m.index ?? 0) + m[0].length + 2);
     if (/^-\p{L}/u.test(after)) continue;
-    out.push({ num, excerpt: m[0] });
+    out.push({ num, excerpt: m[0], index: m.index ?? 0 });
   }
   return out;
 }
@@ -147,7 +149,9 @@ export function unsuppliedQuantity(draft: string, question: string): string | nu
   ]);
   for (const q of quantityNumbers(draft)) {
     if (!supplied.has(q.num)) return q.excerpt;
-    if (SPEC_ASSERTION.test(clauseAround(draft, draft.indexOf(q.excerpt), q.excerpt.length))) return q.excerpt;
+    // Each occurrence at its own offset (Codex #6286 r3 F6): a repeat of the same text is checked
+    // where it stands, not where the first copy stands.
+    if (SPEC_ASSERTION.test(clauseAround(draft, q.index, q.excerpt.length))) return q.excerpt;
   }
   return null;
 }
@@ -168,23 +172,17 @@ const CONFIRM = "Confirm any value or model-specific step in the manual or on th
  * The fixed, server-written line placed above a fallback answer. States what was searched and not
  * found (a miss, never proof the document lacks it) and that what follows is general guidance.
  */
-export function manualNotFoundPreface(
-  arm: ManualNotFoundArm,
-  ctx: { machine?: string | null; requestedModel?: string | null; boundModel?: string | null } = {},
-): string {
-  const general = "What follows is general guidance, not from your manual.";
-  switch (arm) {
-    case "notebook_no_support":
-      return `ⓘ I couldn't find this in the manuals selected for this notebook. ${general} ${CONFIRM}`;
-    case "machine_no_evidence":
-      return ctx.machine
-        ? `ⓘ I couldn't find this in the ${ctx.machine} manual pages I have. ${general} ${CONFIRM}`
-        : `ⓘ I couldn't find this in the manual pages I have for this machine. ${general} ${CONFIRM}`;
-    case "library_other_model":
-      return ctx.requestedModel && ctx.boundModel
-        ? `ⓘ The manual pages I have are for the ${ctx.boundModel}, not the ${ctx.requestedModel}, so none of this comes from them. ${general} ${CONFIRM}`
-        : `ⓘ The manual pages I have are for a different model, so none of this comes from them. ${general} ${CONFIRM}`;
-    case "photo_no_match":
-      return `ⓘ I saw your photo, but I couldn't find anything about it in the selected sources. ${general} ${CONFIRM}`;
-  }
+export function manualNotFoundPreface(_arm: ManualNotFoundArm): string {
+  return `ⓘ I couldn't find this in the manuals selected for this notebook. What follows is general guidance, not from your manual. ${CONFIRM}`;
+}
+
+/**
+ * Decision 1 (Mike, 2026-12-01): a question that asks for a documented value (rating, setting,
+ * torque, limit…) on a turn that would otherwise take the fallback is answered with no model call:
+ * the same miss line, then the existing safe-next-steps text. The value is withheld; the technician
+ * still gets where to find it and what to check safely. True only when the documented-value ask is
+ * the sole reason the fallback did not run.
+ */
+export function directValueMiss(g: GateGArmInputs): boolean {
+  return g.documentedValueAsk && manualNotFoundArm({ ...g, documentedValueAsk: false }) === "notebook_no_support";
 }

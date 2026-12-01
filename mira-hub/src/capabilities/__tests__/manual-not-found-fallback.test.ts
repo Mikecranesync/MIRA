@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { exactRatingMatch } from "../answer-validation";
+import { validateAnswer } from "../answer-validation";
 import {
   MANUAL_NOT_FOUND_DIRECTIVE,
+  directValueMiss,
   manualNotFoundArm,
   manualNotFoundPreface,
   unsuppliedQuantity,
@@ -31,12 +32,22 @@ const none: GateGArmInputs = {
 };
 
 describe("manualNotFoundArm — which Gate G arms become labelled general help (ADR-0040 decision 1)", () => {
-  it.each([
-    ["notebookRetrieval", "notebook_no_support"],
-    ["noEvidenceForMachine", "machine_no_evidence"],
-    ["libraryNotForAsk", "library_other_model"],
-  ] as const)("%s alone converts to %s", (key, arm) => {
-    expect(manualNotFoundArm({ ...none, [key]: true })).toBe(arm);
+  it("a selected-manuals miss converts to notebook_no_support", () => {
+    expect(manualNotFoundArm({ ...none, notebookRetrieval: true })).toBe("notebook_no_support");
+  });
+
+  // Decision 2B (Mike, 2026-12-01): the other manual-miss arms are parked and keep main's refusal.
+  it.each(["noEvidenceForMachine", "libraryNotForAsk", "visualEntry"] as const)("parked: %s keeps its refusal", (key) => {
+    expect(manualNotFoundArm({ ...none, [key]: true })).toBeNull();
+    expect(manualNotFoundArm({ ...none, [key]: true, notebookRetrieval: true })).toBeNull();
+  });
+
+  // Codex #6286 r3 F10: the shared-library (OEM) path never reaches the fallback, so an OEM search
+  // skipped for an ambiguous model can never be presented as a completed manual miss.
+  it("Codex #6286 r3 F10: without the notebook's own search no arm converts (the OEM path keeps main's refusal)", () => {
+    for (const key of ["noEvidenceForMachine", "missingModelManual", "libraryNotForAsk"] as const) {
+      expect(manualNotFoundArm({ ...none, [key]: true })).toBeNull();
+    }
   });
 
   it.each([
@@ -55,9 +66,12 @@ describe("manualNotFoundArm — which Gate G arms become labelled general help (
     expect(manualNotFoundArm({ ...none, [key]: true, noEvidenceForMachine: true, notebookRetrieval: true })).toBeNull();
   });
 
-  it("another model's documented value is withheld; an ordinary question about it converts", () => {
-    expect(manualNotFoundArm({ ...none, libraryNotForAsk: true, libraryNotForAskDocumentedValue: true })).toBeNull();
-    expect(manualNotFoundArm({ ...none, libraryNotForAsk: true })).toBe("library_other_model");
+  it("decision 1: a documented-value ask on the same miss gets the no-model safe-next-steps reply", () => {
+    expect(directValueMiss({ ...none, notebookRetrieval: true, documentedValueAsk: true })).toBe(true);
+    expect(directValueMiss({ ...none, notebookRetrieval: true })).toBe(false);
+    expect(directValueMiss({ ...none, notebookRetrieval: true, documentedValueAsk: true, searchIncomplete: true })).toBe(false);
+    expect(directValueMiss({ ...none, notebookRetrieval: true, documentedValueAsk: true, wrongModelGuard: true })).toBe(false);
+    expect(directValueMiss({ ...none, noEvidenceForMachine: true, documentedValueAsk: true })).toBe(false);
   });
 
   it("a wrong-model guard is never answered around — whatever convertible arm also holds", () => {
@@ -71,19 +85,13 @@ describe("manualNotFoundArm — which Gate G arms become labelled general help (
     expect(manualNotFoundArm({ ...none, libraryUnreachableForMachine: true, noEvidenceForMachine: true })).toBeNull();
   });
 
-  it.each(["notebookRetrieval", "noEvidenceForMachine", "libraryNotForAsk", "visualEntry"] as const)(
-    "a question asking for a documented value keeps the refusal on %s (critical values stay blocked)",
-    (key) => {
-      expect(manualNotFoundArm({ ...none, [key]: true, documentedValueAsk: true })).toBeNull();
-    },
-  );
+  it("a question asking for a documented value never reaches the model (critical values stay blocked)", () => {
+    expect(manualNotFoundArm({ ...none, notebookRetrieval: true, documentedValueAsk: true })).toBeNull();
+  });
 
-  it.each(["notebookRetrieval", "noEvidenceForMachine", "libraryNotForAsk", "visualEntry"] as const)(
-    "an incomplete search keeps the refusal on %s (never presented as not found)",
-    (key) => {
-      expect(manualNotFoundArm({ ...none, [key]: true, searchIncomplete: true })).toBeNull();
-    },
-  );
+  it("an incomplete search keeps the refusal (never presented as not found)", () => {
+    expect(manualNotFoundArm({ ...none, notebookRetrieval: true, searchIncomplete: true })).toBeNull();
+  });
 
   it("Codex #6286 r2 F5: a photo miss keeps its refusal in this PR (the photo arm is not converted)", () => {
     expect(manualNotFoundArm({ ...none, visualEntry: true })).toBeNull();
@@ -96,29 +104,17 @@ describe("manualNotFoundArm — which Gate G arms become labelled general help (
 });
 
 describe("manualNotFoundPreface — a miss stated as a miss", () => {
-  const all = [
-    manualNotFoundPreface("notebook_no_support"),
-    manualNotFoundPreface("machine_no_evidence", { machine: "Siemens TP700 Comfort" }),
-    manualNotFoundPreface("machine_no_evidence"),
-    manualNotFoundPreface("library_other_model", { requestedModel: "PowerFlex 755", boundModel: "Allen-Bradley PowerFlex 525" }),
-    manualNotFoundPreface("library_other_model"),
-    manualNotFoundPreface("photo_no_match"),
-  ];
+  const p = manualNotFoundPreface("notebook_no_support");
 
-  it("every preface labels the answer as general guidance and says where to confirm", () => {
-    for (const p of all) {
-      expect(p).toContain("general guidance, not from your manual");
-      expect(p).toContain("Confirm any value or model-specific step");
-    }
+  it("labels the answer as general guidance and says where to confirm", () => {
+    expect(p).toContain("general guidance, not from your manual");
+    expect(p).toContain("Confirm any value or model-specific step");
   });
 
-  it("never claims a document lacks something — only that it was not found", () => {
-    for (const p of all) expect(p).not.toMatch(/(?:does not|doesn't|do not) (?:say|contain|cover|include|list)/i);
-  });
-
-  it("names the machine and the models when known", () => {
-    expect(all[1]).toContain("Siemens TP700 Comfort manual pages I have");
-    expect(all[3]).toContain("for the Allen-Bradley PowerFlex 525, not the PowerFlex 755");
+  it("names only the search that ran, and never claims a document lacks something", () => {
+    expect(p).toContain("manuals selected for this notebook");
+    expect(p).not.toMatch(/(?:does not|doesn't|do not) (?:say|contain|cover|include|list)/i);
+    expect(p).not.toMatch(/library|manufacturer|official/i);
   });
 });
 
@@ -131,31 +127,17 @@ describe("MANUAL_NOT_FOUND_DIRECTIVE", () => {
   });
 });
 
-describe("the exact-rating floor covers a requirement stated as fact (ADR-0040: critical values stay blocked)", () => {
-  it.each([
-    "It needs a 24 V DC supply.",
-    "Typical drives are used in many plants, and this one needs a 24 V DC supply.",
-    "The drive requires 480 V.",
-    "This unit runs on 120 VAC.",
-    "It requires at least 6 bar.",
-    "It draws 5 A.",
-    "It operates at 230 V.",
-    "The drive needs a 15 A fuse.",
-  ])("blocks %s", (s) => {
-    expect(exactRatingMatch(s)).not.toBeNull();
-  });
-
-  it.each([
-    "Check the 24 V control supply first.",
-    "Most drives like this need a 24 V control supply.",
-    "Read the supply voltage on the nameplate.",
-    "It needs a new fuse.",
-    "Measure the voltage with the panel locked out.",
-    "You'll need 2 in-line fuses.",
-    "The visit requires 5 a.m. access to the plant.",
-    "Typical sensors require 24 V DC.",
-  ])("leaves general guidance alone: %s", (s) => {
-    expect(exactRatingMatch(s)).toBeNull();
+describe("Codex #6286 r3 F11: the shared answer check is main's, so ordinary general mode is unchanged", () => {
+  it("an attributed measurement in ordinary general mode is not replaced", () => {
+    const v = validateAnswer({
+      answerText: "You reported that it draws 1.2 A at idle. Compare the reading with your earlier measurements at the same load.",
+      question: "it draws 1.2 A at idle, is that normal",
+      general: true,
+      served: true,
+      refused: false,
+      evidenceSufficient: false,
+    } as never);
+    expect(v.ok).toBe(true);
   });
 });
 
@@ -185,6 +167,11 @@ describe("unsuppliedQuantity — the fallback floor: a quantity only if the tech
     ["The drive is rated 480 V, so check the incoming supply first.", "the nameplate says 480 V, what should I check"],
     ["This motor needs 1750 rpm to run correctly.", "it was turning about 1750 rpm before it tripped"],
     ["El variador está clasificado para 480 V.", "la placa dice 480 V"],
+    // Codex #6286 r3 F6: each occurrence is checked where it stands.
+    ["You measured 480 V. The drive is rated 480 V.", "the meter reads 480 V, is that normal"],
+    ["The drive requires 480 V.", "the drive trips"],
+    ["It draws 5 A.", "the motor hums"],
+    ["The drive needs a 15 A fuse.", "the fuse keeps blowing"],
   ])("withholds: %s", (draft, question) => {
     expect(unsuppliedQuantity(draft, question)).not.toBeNull();
   });
@@ -207,5 +194,24 @@ describe("unsuppliedQuantity — the fallback floor: a quantity only if the tech
     ["A 2 A increase by itself is not enough to call a bearing failure.", "current went up 2 A this week, is the bearing going"],
   ])("leaves alone: %s", (draft, question) => {
     expect(unsuppliedQuantity(draft, question)).toBeNull();
+  });
+});
+
+// Confirmed Codex #6286 r3 findings this narrowed slice does NOT fix. Each is pinned with the CORRECT
+// expectation under `it.fails`, so the suite stays green while the gap exists and turns red the day a
+// fix lands (then drop `.fails`). Decision 2B: no new number pattern lists; the long-term remedy is
+// claim-level evidence and risk validation on fallback turns. They are listed in the PR as open.
+describe("open Codex #6286 r3 findings, pinned (expected to fail until claim-level validation)", () => {
+  const withheld = (draft: string, question: string) => unsuppliedQuantity(draft, question) !== null;
+  it.fails.each([
+    ["F3 an unsupported pin assignment", "Connect the signal lead to pin 4.", "which wire goes where on the plug"],
+    ["F3 an unsupported parameter number", "Use parameter 42 to change the acceleration ramp.", "which setting controls the ramp"],
+    ["F4 a range that starts at zero", "The blower will run normally from 0 to 575 V.", "why does the blower trip"],
+    ["F4 a range whose first value the technician reported", "The blower will run normally from 120 to 575 V.", "it reads 120 V, why does it trip"],
+    ["F4 a hyphenated amp rating", "It takes a 30-amp fuse.", "why does it trip"],
+    ["F4 a load limit in kilograms", "Keep the load under 1,000 kg.", "can I lift it with this"],
+    ["F6 a reported pressure reused as a supply voltage", "For this clamp, use a 60 V power supply.", "the line reads 60 PSI, the clamp is slow"],
+  ])("%s is withheld", (_label, draft, question) => {
+    expect(withheld(draft, question)).toBe(true);
   });
 });
