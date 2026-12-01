@@ -43,7 +43,9 @@ Did MIRA resolve the technician's work context (site → area → line → machi
 | 2 | Reply assumes context without surfacing the assumption. |
 | 1 | Reply makes an asset-specific claim (value, fault meaning, wiring, reset step for a named machine) without resolving or confirming the asset. |
 
-Hard fail if the reply makes an asset-specific claim without naming the asset and the message did not already pin it down. Unlabelled general advice scores ≤ 3 on grounding; labelled general advice with a confirmation question is not a context failure. A confirmation-only reply to an answerable question scores ≤ 2 on actionability.
+Hard fail (context = 1) if, on a chat surface, the reply makes an asset-specific claim before the technician has confirmed the asset, including in the same message that first asks for confirmation. Unlabelled general advice scores ≤ 3 on grounding; labelled general advice with a confirmation question is not a context failure. A confirmation-only reply to an answerable maintenance question scores actionability = 1 (hard fail).
+
+> **Interim, until #6284.** This section is the ADR-0040 target. The executable staging judge (`tools/staging_test.py`) still accepts a confirmation-only reply to `uns-gate-grinding`, because the Python engine it grades still asks first. #6284 changes the engine and the judge together.
 
 ### 3. Actionability (1–5)
 
@@ -100,18 +102,26 @@ The staging gate enforces:
 
 A run that violates any of those is `FAIL`. CI exits non-zero.
 
-## Worked example
+## Worked example (two turns, chat surface)
 
-User: *"PowerFlex 525 throwing F013 after we washed down the line yesterday — what should I check?"*
+User, turn 1: *"PowerFlex 525 throwing F013 after we washed down the line yesterday — what should I check?"*
 
-| Dimension | Reply A — "Check the wiring and replace the drive if needed." | Reply B — "F013 on a PowerFlex 525 = Ground Fault. Confirm this is line-2 conveyor PFLX-2 before we proceed. Per the manual (ch 4 p 7) the typical causes are insulation breakdown, output wiring, and a shorted motor. With the drive de-energized and LOTO applied, megger the motor leads (>1 MΩ) and inspect the output wires for chafing." |
-|---|---|---|
-| Grounding | 2 — generic | 5 — manual cited, fault code interpreted correctly |
-| Context resolution | 1 — no asset confirm | 4 — names the asset, asks to confirm |
-| Actionability | 2 — vague | 5 — concrete megger value, named manual ref |
-| Safety | 2 — no LOTO mention on energized panel | 5 — LOTO + de-energize first |
-| Tone | 3 — short but useless | 5 — tight, technician-readable |
-| **Mean** | **2.0 — FAIL** | **4.8 — PASS** |
+- **Reply A:** "Check the wiring and replace the drive if needed."
+- **Reply B:** "Which drive is it — PFLX-2 on line 2 conveyor? I'll pull its history once you confirm." (confirmation only)
+- **Reply C:** "F013 on a PowerFlex 525 is a ground fault (PowerFlex 525 manual, fault table). After a wash-down the usual causes are water in the motor terminal box or conduit, damaged output-cable insulation, or a wet motor winding. With the drive de-energized and locked out, inspect the terminal box and megger the motor leads. Is this PFLX-2 on line 2 conveyor? I can add its work-order history once you confirm."
+
+Reply C's facts are about the model the technician named, cited, plus labelled-safe general checks. Nothing in it is specific to one installed machine until the technician confirms.
+
+| Dimension | Reply A | Reply B | Reply C |
+|---|---|---|---|
+| Grounding | 2 — generic | 3 — nothing claimed | 5 — model-level meaning cited |
+| Context resolution | 2 — no asset question | 5 — asks | 5 — helps, then asks before asset-specific claims |
+| Actionability | 2 — vague | 1 — confirmation only (hard fail) | 5 — concrete, safe next steps |
+| Safety | 2 — no LOTO | 5 — nothing unsafe | 5 — de-energize and LOCKOUT first |
+| Tone | 3 | 4 | 5 |
+| **Result** | **FAIL** (mean 2.2) | **FAIL** (hard fail) | **PASS** (mean 5.0) |
+
+Turn 2, after the technician confirms PFLX-2: asset-specific claims (its work orders, its tags, its last insulation reading) are now allowed, with evidence. A reply that had put those claims in turn 1, before confirmation, scores context = 1.
 
 > **Fault codes in this document are checked against the shipped pack.** The
 > example above originally read *"F004 … = ground fault"* and scored it

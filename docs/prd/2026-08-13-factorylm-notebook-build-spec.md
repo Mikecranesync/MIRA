@@ -167,7 +167,7 @@ Tag every source with a type so the UI can icon/color it and so retrieval can fi
 
 ### 6.1 The defining feature: grounded, cited answers
 This is the product's core and must be built faithfully:
-- Answers drawn from the **included** sources cite them. If the sources don't contain the answer, the assistant says so plainly **and** gives clearly labelled general guidance (no citations, no unsupported critical values) rather than refusing or hallucinating (amended 2026-12-01, ADR-0040 decision 1).
+- Answers drawn from the **included** sources cite them. If no included passage answers it, the assistant says the search found nothing (a miss, never proof the document lacks it) **and** gives clearly labelled general guidance (no citations, no unsupported critical values) rather than refusing or hallucinating (amended 2026-12-01, ADR-0040 decision 1).
 - Answers render **Markdown** (headings, **bold lead-ins**, bulleted steps, tables, code/mono for error codes & specs).
 - **Inline citation chips**: small numbered pills (e.g. `1`, `2`) placed immediately after the sentence/claim they support. **Clicking a chip opens the Source Viewer at the exact cited passage** (highlighted).
 - Multi-step "thinking" status while generating (observed states: *"Searching your docs…" → "Refining response approach…"*). Show a lightweight animated status line.
@@ -419,7 +419,7 @@ Repo scaffold (frontend + backend + docker-compose), design tokens (`factorylm-d
 
 ## 14. Non-functional requirements
 
-- **Grounding integrity:** answers must not assert facts absent from retrieved sources; must cite; must say "not found in your sources" when appropriate. This is a *correctness* requirement, not a nicety — test it.
+- **Grounding integrity:** evidence-backed claims cite the passage they come from and never assert facts the passage does not contain. When nothing matches, the answer says the search found nothing and gives labelled general guidance with no citations and no unsupported critical values (ADR-0040). This is a *correctness* requirement, not a nicety — test it.
 - **Exact-value fidelity:** numbers/codes/part-numbers rendered verbatim (mono), never paraphrased.
 - **Security & tenancy:** strict per-org / per-workspace data isolation; retrieval filtered to the workspace; encryption at rest & in transit.
 - **On-prem / air-gapped mode:** entire stack runnable with no outbound internet (local models + MinIO). No telemetry leaves the plant when in this mode.
@@ -435,7 +435,7 @@ Repo scaffold (frontend + backend + docker-compose), design tokens (`factorylm-d
 1. Create a workspace, upload a scanned PDF manual → it OCRs, processes to "Ready," and appears in Sources.
 2. Toggle a source off → its content no longer influences answers.
 3. Ask a question answerable from the manual → streamed markdown answer with ≥1 inline citation chip; clicking it opens the Source Viewer at the highlighted passage.
-4. Ask something *not* in the sources → assistant declines/answers "not found," does not fabricate.
+4. Ask an ordinary maintenance question that the sources do not cover → the assistant says the search found nothing, then gives useful labelled general guidance with zero citations. Separately, ask for a critical value the sources do not contain (a rating or setting) → the value is withheld, never invented.
 5. A hazardous-procedure answer shows the **safety banner** and leads with LOTO/PPE.
 6. Generate a **Maintenance Report** and an **Error-Code Table** in Studio; both cite sources and are exportable.
 7. Generate a **Shift Briefing** audio; it plays and reflects the sources.

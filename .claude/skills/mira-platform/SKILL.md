@@ -160,7 +160,7 @@ See `docs/environments.md` for the full table.
 ## 5. Workflow — reviewing a feature proposal
 
 1. **Locate the wedge.** Does this request align with the maintenance-intelligence wedge? If unclear → activate `mira-saas-scope-guard` and reroute.
-2. **Locate the front door.** Does this preserve Slack as the front door? If a new front door is proposed, does it route through `mira-bots/shared/engine.py`?
+2. **Locate the surface.** The conversation is the front door (PLT-002); Slack is one adapter. Does the surface reuse the canonical server seam for its workflow (the Notebook chat endpoint for web and mobile, `shared/engine.py` for the bot adapters) and keep the shared evidence and safety contract? A surface that forks evidence or safety handling is a defect.
 3. **Locate the evidence.** Does every answer say what it rests on — grounded (UNS, KG, manuals, WO history) or clearly labelled general guidance (ADR-0040 I3)? Unlabelled general chat, or general guidance that states unsupported critical values, is a defect; labelled general help is required behaviour.
 4. **Locate the safety surface.** Could this surface advice on energized equipment, LOTO, confined spaces? If yes → activate `mira-industrial-safety`.
 5. **Locate the environment.** Does this touch prod NeonDB, the VPS, the production bot, or the KG `verified` set without staging gate? If yes → refuse or require explicit human override.
@@ -183,7 +183,7 @@ See `docs/environments.md` for the full table.
 Before declaring a feature proposal aligned with `mira-platform`, confirm all of:
 
 - [ ] Aligned with the maintenance-intelligence wedge (or explicitly out-of-scope and routed to `mira-saas-scope-guard`).
-- [ ] Slack front door preserved (or new adapter routes through `shared/engine.py`).
+- [ ] Surface reuses its canonical server seam and the shared evidence and safety contract (PLT-002); no forked evidence or safety path.
 - [ ] Provider cascade preserved (OpenAI → OpenRouter; no Anthropic in the diagnostic cascade).
 - [ ] Environment boundaries respected (no prod psql, no direct VPS docker compose, no feature-branch traffic to `@FactoryLM_Diagnose`).
 - [ ] Secrets via Doppler.

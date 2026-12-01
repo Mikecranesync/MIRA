@@ -63,7 +63,12 @@ A code path that makes an asset-specific claim before step 7 is a **bug**; so is
 
 ## Grounded troubleshooting
 
-MIRA must ground every claim in at least one of:
+Two kinds of answer, judged differently (ADR-0040 I2/I3):
+
+- **Asset-specific claims** (a value, setting, fault meaning, wiring or reset step for a named machine) need confirmed identity on chat surfaces and evidence behind them.
+- **General help** given before identity is confirmed, or when no evidence matches, is required behaviour. It is judged on clear labelling (`general_reasoning`), safe guidance, and no unsupported critical values, not on citations.
+
+Every asset-specific claim must be grounded in at least one of:
 
 - UNS / asset namespace
 - MQTT / live tag data (when available)
@@ -77,7 +82,7 @@ MIRA must ground every claim in at least one of:
 
 Existing groundedness hooks Claude must preserve and use:
 
-- `mira-bots/shared/citation_compliance.py` — every reply should be grounded
+- `mira-bots/shared/citation_compliance.py` — every evidence-backed claim is cited; general help is labelled instead
 - `mira-bots/shared/engine.py` — 1–5 groundedness scoring, low-groundedness episode tracking, KB-gap admission prompts
 - `mira-bots/shared/benchmark_db.py` — `evidence_utilization`, `evidence_packet`
 

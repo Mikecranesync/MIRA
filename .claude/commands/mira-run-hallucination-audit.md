@@ -11,7 +11,7 @@ Search prompts, agents, engine code, response-generation code for patterns that 
 - Risk words in prompt templates: `assume`, `probably`, `likely`, `default`, `usually`, `typically`, `most`, `generally`, `in general`
 - Hardcoded fake plant context: any string literal like `"Site A"`, `"Line 1"`, `"Pump-001"` outside of `tests/` or fixtures
 - Unlabelled fallbacks: general text that reaches the technician without the `general_reasoning` label, or that states specific values/citations it cannot support (a labelled general fallback is required behaviour, ADR-0040)
-- Format strings that pass user message directly to LLM without UNS resolve first
+- Format strings that pass the user message to the LLM for an asset-specific claim (value, fault meaning, wiring, reset step for a named machine) without UNS resolution and confirmation. A prompt that gives labelled general help before resolution is required behaviour (ADR-0040), not a risk
 
 Run across:
 - `mira-bots/shared/` (engine, guardrails, intent classifier, prompt templates)
@@ -45,8 +45,9 @@ In `mira-crawler/ingest/`:
 
 ### 5. Score risk per finding
 
-- **P0** — code path can ship an ungrounded answer to a technician's Slack.
-- **P1** — code path can ship an ungrounded answer to a non-customer surface (eval, internal dashboard, draft work order).
+- **P0** — code path can ship an ungrounded asset-specific claim, an unlabelled general answer, an unsupported critical value, or a confirmation-only reply to an answerable maintenance question to a technician.
+- **P1** — the same, on a non-customer surface (eval, internal dashboard, draft work order).
+- **Not a finding** — safe, labelled general help before identity is confirmed or when no evidence matches (ADR-0040 I2/I3).
 - **P2** — code path uses risk language in a prompt but downstream guardrails likely catch it.
 - **P3** — style / lint, not a functional risk.
 

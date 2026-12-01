@@ -65,7 +65,7 @@ Invoke for any task that:
 - **General or educational questions** ("what is a VFD?") need no gate.
 - **`cross_asset` turns** are handled as surveys, not single-asset diagnosis.
 
-A code path that emits troubleshooting advice before the gate is a **bug**. `/mira-run-hallucination-audit` exists to find these.
+A code path that emits an **asset-specific** claim (value, fault meaning, wiring, reset step for a named machine) before the gate is a **bug**. Safe, labelled general help before the gate is required (ADR-0040 I2), and so is answering an answerable maintenance question rather than replying with a confirmation question alone. `/mira-run-hallucination-audit` checks both directions.
 
 ## 4. Constraints
 

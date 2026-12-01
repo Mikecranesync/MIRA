@@ -1930,7 +1930,14 @@ def vision_violations(read) -> list[str]:
         text = read(path)
         if text is None:
             out.append(f"{path}: missing file (ADR-0040 vision lock)")
-        elif needle not in text:
+            continue
+        visible = _visible(text)
+        if path == _VISION_ADR and needle not in _VISION_ADR_PREAMBLE:
+            visible = _section(visible, _VISION_ADR_SECTION)
+            if visible is None:
+                out.append(f"{path}: the visible '{_VISION_ADR_SECTION}' section is missing")
+                continue
+        if needle not in visible:
             out.append(f"{path}: canonical vision statement removed: {needle!r}")
     for path, needle in _VISION_FORBIDDEN:
         text = read(path)
@@ -1943,6 +1950,33 @@ def vision_violations(read) -> list[str]:
 
 def _squash(s: str) -> str:
     return " ".join(s.split()).casefold()
+
+
+_VISION_ADR_SECTION = "## Product invariants"
+# The ADR's status, decision link and one-line identity sit above the invariants; every other
+# required ADR line is invariant text and must be visible INSIDE the Product invariants section.
+_VISION_ADR_PREAMBLE = frozenset(
+    {
+        "**Status:** Accepted",
+        _VISION_DECISION_URL,
+        "MIRA is the AI assistant for industrial maintenance",
+    }
+)
+
+
+def _visible(text: str) -> str:
+    """Rendered text only: HTML comments and fenced blocks are not binding (Codex #6283 r3 F4)."""
+    text = re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL)
+    return re.sub(r"^(```|~~~).*?^\1[^\n]*$", "", text, flags=re.DOTALL | re.MULTILINE)
+
+
+def _section(text: str, heading: str):
+    """The body of the `heading` section up to the next level-2 heading, or None if absent."""
+    m = re.search(rf"^{re.escape(heading)}\b.*$", text, flags=re.MULTILINE)
+    if not m:
+        return None
+    nxt = re.search(r"^## ", text[m.end() :], flags=re.MULTILINE)
+    return text[m.end() : m.end() + nxt.start()] if nxt else text[m.end() :]
 
 
 def _read_repo(path: str):
@@ -1962,6 +1996,7 @@ def test_product_vision_is_not_narrowed():
 def test_vision_checker_catches_violations():
     """The Contract 11 guard must FAIL on a removed statement and on a reintroduced rule."""
     good = {path: "" for path, _ in _VISION_REQUIRED + _VISION_FORBIDDEN}
+    good[_VISION_ADR] = _VISION_ADR_SECTION + " (binding)\n"
     for path, needle in _VISION_REQUIRED:
         good[path] += needle + "\n"
     assert vision_violations(good.get) == []
@@ -1989,6 +2024,18 @@ def test_vision_checker_catches_violations():
         "No Confirmed Namespace Context,\n  no TROUBLESHOOTING.\n"
     )
     assert any("reintroduced" in v for v in vision_violations(recased.get))
+
+    # An invariant moved, verbatim, into an HTML comment or a fenced block is gone (Codex #6283 r3 F4).
+    i2 = next(n for p, n in _VISION_REQUIRED if p == _VISION_ADR and "I2" in n)
+    for wrap in (("<!-- ", " -->"), ("```text\n", "\n```")):
+        hidden = dict(good)
+        hidden[_VISION_ADR] = hidden[_VISION_ADR].replace(i2, "") + wrap[0] + i2 + wrap[1] + "\n"
+        assert any("I2" in v for v in vision_violations(hidden.get)), wrap
+
+    # Moved out of the Product invariants section into a later section: gone.
+    moved = dict(good)
+    moved[_VISION_ADR] = moved[_VISION_ADR].replace(i2, "") + "## Consequences\n" + i2 + "\n"
+    assert any("I2" in v for v in vision_violations(moved.get))
 
     missing = dict(good)
     del missing["NORTH_STAR.md"]
