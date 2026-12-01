@@ -38,7 +38,7 @@ It is a general AI assistant **for industrial maintenance** (not for unrelated t
 | **Component templates + KG** | Memory — reusable asset/component knowledge | NeonDB `kg_entities` + `kg_relationships` (migrations 004/005) |
 | **Customer docs + work orders** | Evidence — what we cite | `mira-crawler/ingest/`, `mira-mcp/server.py` (CMMS tools), `mira-cmms/` (Atlas) |
 
-Slack is the first **front door** — *not* the wedge (the wedge is the context layer; `NORTH_STAR.md`). Telegram/email/Ignition/QR adapters at `mira-bots/` are **retained consumption surfaces**: each renders the same approved-context answer and follows the engine's contract, not the other way around.
+Slack is one adapter, not the front door (ADR-0040 I1: the conversation is). Telegram/email/Ignition/QR adapters at `mira-bots/` are **retained consumption surfaces**: each renders the same answer under the same evidence labels — approved context where it exists, labelled general guidance where it doesn't — and follows the engine's contract, not the other way around.
 
 ## The UNS location-confirmation gate (asset-specific claims only)
 

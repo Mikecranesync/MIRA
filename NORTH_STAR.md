@@ -54,7 +54,8 @@ messy factory" is the empty chair. Infrastructure first, AI second — *never* l
 > Once context is trusted, MIRA the agent should reach techs wherever they already are — **Slack,
 > Telegram, the Ignition "Ask MIRA" panel, QR-scan, web.** Adapters are valued consumption/distribution
 > surfaces; the only rule is that **every adapter renders the same approved-context answer** (same
-> citations, same score, same read-only guarantee). Context is the product; the surfaces are how the
+> citations, same score, same read-only guarantee). *(Amended 2026-12-01, ADR-0040: the same answer
+> under the same evidence labels — approved context where it exists, labelled general guidance where it doesn't.)* Context is the product; the surfaces are how the
 > proof reaches people. Both are real.
 
 > **One evidence shape per producer — "same answer" starts before the answer.** "Every adapter renders
