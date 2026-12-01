@@ -1878,6 +1878,7 @@ _VISION_FORBIDDEN = [
     ("docs/specs/slack-technician-workflow-spec.md", "always confirm before troubleshooting"),
     ("docs/specs/mira-answer-quality-standard.md", "asks for confirmation before troubleshooting"),
     ("docs/agents/subagent-development-handbook.md", "not a generic chatbot and not a thin"),
+    ("docs/specs/mira-technician-app-dogfood-system.md", "do not guess and do not troubleshoot"),
 ]
 
 
