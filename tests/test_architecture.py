@@ -1836,6 +1836,7 @@ _VISION_REQUIRED = [
     ("CLAUDE.md", _VISION_ADR),
     (".claude/CLAUDE.md", _VISION_ADR),
     ("NORTH_STAR.md", _VISION_ADR),
+    ("AGENTS.md", _VISION_ADR),
 ]
 
 # (file, superseded narrowing text that must NOT come back)
@@ -1851,6 +1852,18 @@ _VISION_FORBIDDEN = [
     (".claude/rules/uns-confirmation-gate.md", "always confirm before troubleshooting"),
     (".claude/CLAUDE.md", "MIRA must not begin troubleshooting until"),
     (".claude/CLAUDE.md", "Begin troubleshooting before the UNS gate confirms"),
+    (
+        ".claude/skills/uns-location-gate-designer/SKILL.md",
+        "**MIRA must not begin troubleshooting until it has resolved",
+    ),
+    (
+        ".claude/skills/slack-technician-ux-writer/SKILL.md",
+        "- **Ask for confirmation before troubleshooting**",
+    ),
+    (
+        ".claude/commands/mira-run-hallucination-audit.md",
+        "Flag any code path that emits a final answer WITHOUT those.",
+    ),
 ]
 
 

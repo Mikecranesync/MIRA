@@ -35,7 +35,7 @@ locked behind setup.
 3. **Evidence ladder (§1.3).** Every answer carries its basis:
    `general_reasoning | identified_component | oem_documentation | workspace_evidence |
    machine_history | live_machine_evidence`. The UI never implies equal certainty.
-4. **Grounding not relaxed (§1.4).** Grounded mode with zero retrieved chunks refuses
+4. *(Amended 2026-12-01 by ADR-0040: missing evidence now yields automatic, labelled general guidance; constitution §1.4 rewritten. Original text kept for history.)* **Grounding not relaxed (§1.4).** Grounded mode with zero retrieved chunks refuses
    with **no provider call**. General mode is opt-in per turn, never a silent fallback.
    One conversation store. No parallel Chat tab (`nav.ts` is a frozen 5-tab contract).
 

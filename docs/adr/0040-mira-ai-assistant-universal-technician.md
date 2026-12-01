@@ -18,11 +18,12 @@ confirm"); NORTH_STAR's "lead with the context platform, never with the copilot"
 
 The product was approved three times as a general, conversation-first assistant: a technician who
 has configured nothing still gets useful help; context makes answers more specific but never
-unlocks the right to ask. Between October and November 2026 the implementation narrowed: the
-default answer rule became "answer only from the excerpts", missing evidence produced canned
-refusals without calling the model, the composer-first home stayed a canary route, a chat rule
-required asset confirmation before any troubleshooting, and a drives/GS10 acceptance case came to
-read as the product boundary. Each step was locally reasonable; together they hid a capable model
+unlocks the right to ask. Yet the same documents, and the code built from them, kept rules that
+narrowed it: the constitution's own §1.4 (August 2026) required a refusal without calling the model
+whenever a selected manual had no matching passage and made general help opt-in; the answer prompt
+says "answer only from the excerpts"; roughly nineteen canned no-model refusal branches grew around
+missing or mismatched evidence; a chat rule required asset confirmation before any troubleshooting;
+and in October–November a drives/GS10 acceptance case came to read as the product boundary. Each step was locally reasonable; together they hid a capable model
 behind gates. This ADR fixes the vision in one place so it cannot be narrowed again by accretion.
 
 ## Decision

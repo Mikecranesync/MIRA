@@ -10,7 +10,7 @@ Search prompts, agents, engine code, response-generation code for patterns that 
 
 - Risk words in prompt templates: `assume`, `probably`, `likely`, `default`, `usually`, `typically`, `most`, `generally`, `in general`
 - Hardcoded fake plant context: any string literal like `"Site A"`, `"Line 1"`, `"Pump-001"` outside of `tests/` or fixtures
-- "Helpful" fallbacks: `else: return "I think..."` or similar that respond before grounding
+- Unlabelled fallbacks: general text that reaches the technician without the `general_reasoning` label, or that states specific values/citations it cannot support (a labelled general fallback is required behaviour, ADR-0040)
 - Format strings that pass user message directly to LLM without UNS resolve first
 
 Run across:
@@ -30,7 +30,7 @@ For every code path that emits a final answer to a user, confirm it:
 - Goes through `mira-bots/shared/citation_compliance.py`
 - Increments `evidence_utilization` in `mira-bots/shared/benchmark_db.py`
 
-Flag any code path that emits a final answer WITHOUT those.
+Flag any code path that emits an equipment-specific claim WITHOUT those, or presents general reasoning as if it came from a source. A clearly labelled `general_reasoning` answer with no page citations and no unsupported critical values is correct behaviour (ADR-0040 I2/I3), not a finding.
 
 ### 3. Verify the UNS confirmation gate
 

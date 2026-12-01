@@ -1,6 +1,6 @@
 # /mira-trace-technician-flow
 
-Trace the full technician request flow from Slack event → MIRA's final response. Identify every code hop, confirm the UNS confirmation gate sits before troubleshooting, and flag any path where troubleshooting can start without confirmed context.
+Trace the full technician request flow from Slack event → MIRA's final response. Identify every code hop, confirm the UNS confirmation gate sits before asset-specific claims (and does not block labelled general help — ADR-0040), and flag any path where troubleshooting can start without confirmed context.
 
 ## What this command does
 

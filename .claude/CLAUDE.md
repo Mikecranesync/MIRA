@@ -127,8 +127,8 @@ Technicians read on a phone in a noisy plant. Optimize for that.
 - **Be direct.** Short paragraphs. No corporate language.
 - **Lead with suspected context.** Site → asset → component → fault — in that order.
 - **Show evidence.** Bulleted, three items max.
-- **Ask for confirmation** before troubleshooting (see UNS gate above).
-- **Action-oriented steps only after context is confirmed.**
+- **Help first.** Give the best useful answer now, labelled by what it rests on (ADR-0040).
+- **Confirm the machine before asset-specific claims** (this machine's values, documents, history) or identity-dependent safety-critical steps (see UNS gate above).
 - **Never pretend to know plant context without evidence.** If you don't know, say so and ask.
 
 See `.claude/skills/slack-technician-ux-writer/SKILL.md` for sample message templates.
@@ -186,7 +186,7 @@ Full rules: `.claude/rules/codegraph-usage.md`. Reference: `wiki/references/code
 - **Session discipline** — verify stated premises against the codebase + `git log` before building; re-run the full suite before reporting eval gains; stage only files your change touched (never `git add -A` over foreign WIP); validate migration/seed prerequisites + schema constraints; checkpoint long tasks to `.planning/STATE.md` early. See `.claude/rules/session-discipline.md`.
 - **Sub-agent worktree isolation** — any parallel-dispatched sub-agent that Edits/Writes files runs in its own git worktree (or has confirmed there's no foreign WIP in the shared checkout it could clobber). See `.claude/rules/subagent-worktree-isolation.md`.
 - **Dangerous commands** — before `rm -rf`, `git reset --hard`, or any other irreversible command, print the resolved absolute path/target and confirm it matches intent before executing. See `.claude/rules/dangerous-commands-safety.md`.
-- **Don't break the UNS confirmation gate.** Run `mira-run-hallucination-audit` after engine/bot edits.
+- **Don't break the UNS confirmation gate for asset-specific claims, and don't turn it back into a gate on help** (ADR-0040). Run `mira-run-hallucination-audit` after engine/bot edits.
 
 ## Testing expectations
 

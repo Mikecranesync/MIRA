@@ -7,11 +7,11 @@ description: Use when designing, modifying, or reviewing the technician flow whe
 
 ## The non-negotiable rule
 
-**MIRA must not begin troubleshooting until it has resolved the technician's work context inside the Unified Namespace or asset namespace AND the technician has confirmed.**
+**Amended 2026-12-01 (ADR-0040, decision 2).** MIRA helps immediately with labelled general guidance and identifies equipment in the background. **MIRA must not make an asset-specific claim, or recommend an identity-dependent safety-critical action, until it has resolved the technician's work context inside the Unified Namespace or asset namespace AND the technician has confirmed.**
 
 This gate is for **chat surfaces** (Slack, Telegram, email, web chat). **Direct machine connections** (Ignition, Perspective, MQTT/Sparkplug, PLC bridge, Hub display, QR deep-link) are certified by the connection: a turn that carries a resolvable UNS identity skips the confirmation and goes straight to grounded diagnosis, and an asset-specific turn without one is **rejected** (`{"error":"uns_required"}`), never answered with a chat confirmation (`.claude/rules/direct-connection-uns-certified.md`). General or educational questions need no gate on any surface, and turns flagged `cross_asset` are handled as surveys, not single-asset diagnosis.
 
-A code path that emits troubleshooting advice before the gate is a **bug**. The audit command `/mira-run-hallucination-audit` exists to find these.
+A code path that emits asset-specific claims before the gate is a **bug**; so is one that withholds general help until the gate passes. The audit command `/mira-run-hallucination-audit` exists to find these.
 
 ## Required flow (8 steps)
 
@@ -22,7 +22,7 @@ A code path that emits troubleshooting advice before the gate is a **bug**. The 
 5. **Gather evidence** — for the top candidate, attach: message hint, work-order history hit, PLC tag match, manual reference, prior session context, technician hint.
 6. **Send the confirmation message** to Slack — see template below.
 7. **Wait** for confirmation, correction, or "different asset". Implement a timeout + re-prompt cycle.
-8. **Only after confirmation, enter troubleshooting mode.** In `mira-bots/shared/engine.py` the turn is held by the `pending_uns_confirm` context flag until the technician answers; only gated intents (`_GATED_INTENTS`) are held.
+8. **Only after confirmation, make asset-specific claims** (general help has been flowing since step 1). In `mira-bots/shared/engine.py` the turn is held by the `pending_uns_confirm` context flag until the technician answers; only gated intents (`_GATED_INTENTS`) are held.
 
 ## Confirmation message template
 

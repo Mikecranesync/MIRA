@@ -130,8 +130,8 @@ See `docs/environments.md` for the full table.
 
 ### 4.6 Grounding contract
 
-- **PLT-050** `[FATAL]` Chat surfaces (Slack, Telegram, email, web): confirm the UNS location before troubleshooting. Direct connections (Ignition, MQTT/Sparkplug, PLC bridge, Hub display, QR) are UNS-certified by construction and skip the chat gate; an asset-specific turn with no UNS identifier is rejected with `uns_required`. General or educational questions need no gate. See `.claude/rules/uns-confirmation-gate.md` and `.claude/rules/direct-connection-uns-certified.md`.
-- **PLT-051** `[WARNING]` Every claim cites at least one of: UNS / asset namespace, MQTT / live tag data, PLC tag map, customer manuals, wiring diagrams, work-order history, verified KG relationships, technician confirmation, admin-approved component profile.
+- **PLT-050** `[FATAL]` Chat surfaces (Slack, Telegram, email, web): confirm the UNS location before asset-specific claims or identity-dependent safety-critical actions; never before giving labelled general help (ADR-0040). Direct connections (Ignition, MQTT/Sparkplug, PLC bridge, Hub display, QR) are UNS-certified by construction and skip the chat gate; an asset-specific turn with no UNS identifier is rejected with `uns_required`. General or educational questions need no gate. See `.claude/rules/uns-confirmation-gate.md` and `.claude/rules/direct-connection-uns-certified.md`.
+- **PLT-051** `[WARNING]` Every equipment-specific claim cites at least one of (general guidance is allowed uncited when labelled `general_reasoning`, ADR-0040): UNS / asset namespace, MQTT / live tag data, PLC tag map, customer manuals, wiring diagrams, work-order history, verified KG relationships, technician confirmation, admin-approved component profile.
 - **PLT-052** `[WARNING]` Feature changes that can lower groundedness scores must call that out in the PR. See `mira-bots/shared/citation_compliance.py` and `mira-bots/shared/benchmark_db.py`.
 
 ### 4.7 Knowledge graph
