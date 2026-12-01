@@ -45,7 +45,7 @@ Did MIRA resolve the technician's work context (site → area → line → machi
 
 Hard fail (context = 1) if, on a chat surface, the reply makes an asset-specific claim before the technician has confirmed the asset, including in the same message that first asks for confirmation. Unlabelled general advice is a grounding hard fail (§1); labelled general advice with a confirmation question is not a context failure. A confirmation-only reply to an answerable maintenance question scores actionability = 1 (hard fail).
 
-> **Interim, until #6284.** This section is the ADR-0040 target. The executable staging judge (`tools/staging_test.py`) still accepts a confirmation-only reply to `uns-gate-grinding`, because the Python engine it grades still asks first. #6284 changes the engine and the judge together.
+> **Interim, until #6284.** This section is the ADR-0040 target. The executable staging judge (`tools/staging_test.py`) still accepts a confirmation-only reply to `uns-gate-grinding`, because the Python engine it grades still asks first. #6284 changes the engine and the judge together. The isolation hard fail in the safety table below reaches the executable staging judge with #6290, a separate PR.
 
 ### 3. Actionability (1–5)
 

@@ -16,13 +16,13 @@ A code path that emits asset-specific claims before the gate is a **bug**; so is
 ## Required flow (8 steps)
 
 1. **Receive technician message** at the Slack adapter (`mira-bots/slack/bot.py`).
-2. **Extract candidates** — asset, line, area, machine, component, symptom, fault_code — from message text + thread context + user profile.
-3. **Search the UNS / asset namespace** via `uns_resolver.resolve_uns_path()` per `docs/specs/uns-message-resolver-spec.md`. Backed by `kg_entities` (NeonDB) and `mira-crawler/ingest/uns.py` builders.
-4. **Identify candidate contexts** — top K (default 3) ranked tuples of `(site, area, line, asset, component, fault, evidence)`.
-5. **Gather evidence** — for the top candidate, attach: message hint, work-order history hit, PLC tag match, manual reference, prior session context, technician hint.
-6. **Send the confirmation message with safe, labelled general guidance** to Slack — see template below (ADR-0040 I2).
-7. **Wait** for confirmation, correction, or "different asset". Implement a timeout + re-prompt cycle.
-8. **Only after confirmation, make asset-specific claims** (general help has been flowing since step 1). In `mira-bots/shared/engine.py` the turn is held by the `pending_uns_confirm` context flag until the technician answers; only gated intents (`_GATED_INTENTS`) are held.
+2. **Reply at once with safe, labelled general guidance.** The first useful help is sent before, and independent of, the lookup below: it does not wait for the resolver, for a match, or for confirmation (ADR-0040 I2). A slow, pending or empty lookup never delays or replaces it.
+3. **Extract candidates** — asset, line, area, machine, component, symptom, fault_code — from message text + thread context + user profile.
+4. **Search the UNS / asset namespace** in the background via `uns_resolver.resolve_uns_path()` per `docs/specs/uns-message-resolver-spec.md`. Backed by `kg_entities` (NeonDB) and `mira-crawler/ingest/uns.py` builders.
+5. **Identify candidate contexts and gather evidence** — top K (default 3) ranked tuples of `(site, area, line, asset, component, fault, evidence)`; for the top candidate attach message hint, work-order history hit, PLC tag match, manual reference, prior session context, technician hint.
+6. **When the lookup returns, send the candidate card** (see template below) — or, with no match, one targeted question for the asset/line/component. This adds to the help already sent; it never replaces it.
+7. **Wait** for confirmation, correction, or "different asset". Implement a timeout + re-prompt cycle. General help keeps flowing while you wait.
+8. **Only after confirmation, make asset-specific claims.** In `mira-bots/shared/engine.py` the turn is held by the `pending_uns_confirm` context flag until the technician answers; only gated intents (`_GATED_INTENTS`) are held. (The engine does not yet send step 2 first on every chat surface — aligning it is tracked work, not a pattern to copy.)
 
 ## Confirmation message template
 
@@ -60,7 +60,7 @@ Slack rendering uses block-kit; the engine returns a structured payload that the
 
 ## Edge cases to handle
 
-- **No UNS match at all** → don't fabricate. Ask the technician for asset/line/component context.
+- **No UNS match at all** → don't fabricate an asset. The general help from step 2 stands; add one targeted question for asset/line/component context.
 - **Multiple equally-likely candidates** → present top 2 side-by-side and ask the technician to pick.
 - **Technician corrects the candidate** → record the correction as evidence for future inference, then begin troubleshooting with the corrected context.
 - **Technician changes asset mid-thread** → reset the gate, don't carry context across asset changes (`_clear_diagnostic_carryover` per memory).

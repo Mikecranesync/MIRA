@@ -49,12 +49,12 @@ Slack is one adapter, not the front door (ADR-0040 I1: the conversation is). Tel
 Required flow (enforced in `mira-bots/shared/engine.py`):
 
 1. Receive technician message.
-2. Extract candidate `asset`, `area`, `line`, `machine`, `component`, `symptom`, `fault_code`.
-3. Search the UNS (`uns_resolver.resolve_uns_path()` per `docs/specs/maintenance-namespace-builder-spec.md` § "The UNS Location-Confirmation Gate").
+2. **Reply at once with safe, labelled general guidance** — before, and independent of, the lookup below; a slow, pending or empty lookup never delays or replaces it.
+3. Extract candidate `asset`, `area`, `line`, `machine`, `component`, `symptom`, `fault_code`, and search the UNS in the background (`uns_resolver.resolve_uns_path()` per `docs/specs/maintenance-namespace-builder-spec.md` § "The UNS Location-Confirmation Gate").
 4. Identify candidate context(s).
 5. Gather evidence (UNS hit, work-order history, manual reference, PLC tag, prior session, technician hint).
-6. **Send a confirmation message** identifying site / area / line / machine / asset / component / fault, evidence used, confidence level, and a confirmation question.
-7. **Wait for confirmation or correction.**
+6. **When the lookup returns, send a confirmation card** identifying site / area / line / machine / asset / component / fault, evidence used, confidence level, and a confirmation question — or, with no match, one targeted question. It adds to the help already sent.
+7. **Wait for confirmation or correction** (general help keeps flowing).
 8. Only then make asset-specific claims (this machine's documents, values, history, live signals).
 
 A code path that makes an asset-specific claim before step 7 is a **bug**; so is a chat path that withholds general help until step 7. The `mira-run-hallucination-audit` command exists to find such paths.

@@ -1857,6 +1857,12 @@ _VISION_REQUIRED = [
     ("docs/specs/mira-technician-app-dogfood-system.md", "## 1.1 The Universal Technician Rule"),
     ("docs/specs/mira-technician-app-dogfood-system.md", "## 1.4 Evidence labels, not refusals"),
     (".claude/rules/uns-confirmation-gate.md", "never unlocks the right to be helped"),
+    # Codex #6283 r7 F1: both ordered recipes send general help first, independent of the lookup.
+    (
+        ".claude/skills/uns-location-gate-designer/SKILL.md",
+        "The first useful help is sent before, and independent of, the lookup below",
+    ),
+    (".claude/CLAUDE.md", "before, and independent of, the lookup below"),
     ("CLAUDE.md", _VISION_ADR),
     (".claude/CLAUDE.md", _VISION_ADR),
     ("NORTH_STAR.md", _VISION_ADR),
@@ -1923,6 +1929,14 @@ _VISION_FORBIDDEN = [
         "1. Answer strictly from retrieved context;",
     ),
     ("docs/specs/mira-technician-app-dogfood-system.md", "missing evidence fails closed."),
+    (
+        ".claude/skills/uns-location-gate-designer/SKILL.md",
+        "6. **Send the confirmation message with safe, labelled general guidance**",
+    ),
+    (
+        ".claude/skills/uns-location-gate-designer/SKILL.md",
+        "Ask the technician for asset/line/component context.",
+    ),
 ]
 
 
