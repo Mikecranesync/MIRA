@@ -1903,6 +1903,7 @@ _VISION_FORBIDDEN = [
     ("CLAUDE.md", "each renders the *same approved-context answer*"),
     (".claude/CLAUDE.md", "renders the *same approved-context answer*"),
     (".claude/CLAUDE.md", "each renders the same approved-context answer"),
+    (".claude/skills/mira-architecture-guardian/SKILL.md", "**MIRA is not a generic AI chatbot.**"),
 ]
 
 

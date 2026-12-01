@@ -94,7 +94,7 @@ tripwire, not proof: rewording that narrows the intent must be caught in review 
 
 ## Consequences
 
-- Constitution §1.4 is amended (see that section); §8's asset-specific-claims gate already matches
+- Constitution §1.4 (`docs/specs/mira-technician-app-dogfood-system.md`) is amended in this change (see that section); §8's asset-specific-claims gate already matches
   decision 2 and stands.
 - `.claude/rules/uns-confirmation-gate.md` is amended from "confirm before troubleshooting" to
   "confirm before asset-specific claims or actions".

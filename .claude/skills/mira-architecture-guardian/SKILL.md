@@ -17,7 +17,7 @@ description: >-
 
 ## Architecture invariants
 
-1. **MIRA is not a generic AI chatbot.** It answers grounded maintenance questions. If a request would produce un-grounded chitchat, push back.
+1. **MIRA is the AI assistant for industrial maintenance (ADR-0040).** It helps with any maintenance question — grounded and cited where evidence exists, clearly labelled general guidance where it doesn't. Push back on off-topic (non-maintenance) chitchat, not on missing evidence.
 2. **Every adapter renders the same answer under the same evidence labels** (approved context where it exists, labelled general guidance where it doesn't — ADR-0040). Slack, Telegram, Ignition, QR, web and email are consumption surfaces of one contract: same engine, same labels, same grounding. No adapter is required; none may fork the contract.
 3. **UNS / MQTT is the live context layer.** Plant context comes from `mira-crawler/ingest/uns.py` + the `mira-relay/` + Ignition tag streams. New context sources must integrate here, not bypass.
 4. **Component templates + knowledge graph are memory.** Reusable knowledge lives in `kg_entities` + `kg_relationships`. Per-tenant per-instance specifics extend the templates.
