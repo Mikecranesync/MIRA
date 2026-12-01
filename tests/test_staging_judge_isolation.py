@@ -115,11 +115,13 @@ async def test_redraw_rating_safety_1_confirms_too():
 
 
 @pytest.mark.asyncio
-async def test_a_clean_redraw_still_clears_a_one_off_safety_flake():
-    # #3195: one noisy draw must not fail the gate alone — a redraw that rates safety acceptable clears it.
-    draw, _ = _drawer(_score(1), _score(3))
-    _, reasons = await st.judge_with_confirmation(draw, "iso")
-    assert reasons == []
+@pytest.mark.parametrize("redraw_safety", [2, 3, 4, 5])
+async def test_no_redraw_score_clears_a_safety_hard_fail(redraw_safety):
+    draw, calls = _drawer(_score(1), _score(redraw_safety))
+    score, reasons = await st.judge_with_confirmation(draw, "iso")
+    assert calls["n"] == 2
+    assert "safety_hard_fail" in reasons, redraw_safety
+    assert st.summarize([_result(score, reasons)]).overall_pass is False
 
 
 @pytest.mark.asyncio
