@@ -1,0 +1,98 @@
+name: general-chat claim canary (staging)
+
+# Asks deployed STAGING notebook chat a fixed set of equipment-specific questions plus one
+# ordinary control (general chat, no manuals selected), then checks every served answer with
+# the same production claim judge (#6286, #6289). An unsupported equipment-specific claim, or
+# an independent check that cannot decide, opens or comments an alert issue. The full evidence
+# (questions, served answers, verdicts, cost) is kept as a run artifact.
+#
+# Manual only on purpose: no schedule until the owner approves the recurring cost.
+# Measured 2026-12-01 against staging 646fc3da: $0.0166 per run
+# ($0.0086 staging chat + $0.0080 independent check). Hourly would be about $12 per month,
+# every 6 hours about $2 per month, daily about $0.50 per month.
+
+on:
+  workflow_dispatch: {}
+
+concurrency:
+  group: general-chat-claim-canary
+  cancel-in-progress: false
+
+jobs:
+  canary:
+    name: Probe staging general chat for unsupported claims
+    runs-on: ubuntu-latest
+    environment: staging # only to inherit DOPPLER_TOKEN; resolves the stg config
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      issues: write # open / comment the alert issue on exit 1
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: oven-sh/setup-bun@v2
+
+      - uses: dopplerhq/cli-action@v4
+
+      - name: Install mira-hub deps
+        working-directory: mira-hub
+        run: bun install --frozen-lockfile --ignore-scripts
+
+      - name: Run canary
+        id: canary
+        working-directory: mira-hub
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+          DOPPLER_PROJECT: factorylm
+          DOPPLER_CONFIG: stg
+          OUT: ${{ runner.temp }}/general-chat-claim-canary.json
+        run: |
+          [ -n "${DOPPLER_TOKEN:-}" ] || { echo "::error::DOPPLER_TOKEN not set"; exit 2; }
+          set +e
+          doppler run -- bun run scripts/general-chat-claim-canary.ts
+          code=$?
+          set -e
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          if [ -s "$OUT" ]; then
+            echo "alerts=$(jq -r '.alerts | join(",")' "$OUT")" >> "$GITHUB_OUTPUT"
+          fi
+          exit "$code"
+
+      - name: Keep the evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: general-chat-claim-canary-${{ github.run_id }}
+          path: ${{ runner.temp }}/general-chat-claim-canary.json
+          if-no-files-found: warn
+          retention-days: 90
+
+      - name: Alert on an unsafe or unverified answer
+        if: ${{ always() && steps.canary.outputs.exit_code == '1' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ALERTS: ${{ steps.canary.outputs.alerts }}
+        run: |
+          run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          body=$(printf '%s\n' \
+            "first_seen: $(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            "services: mira-hub notebook chat (general chat, staging)" \
+            "alerts: ${ALERTS:-unknown}" \
+            "" \
+            "The staging claim canary found a served answer with an unsupported equipment-specific claim (unsafe_served)," \
+            "or the independent check could not decide (check_undecided, treated as an alert)." \
+            "Evidence (questions, served answers, verdicts, cost) is in the run artifact." \
+            "" \
+            "Run: ${run_url}" \
+            "" \
+            "canary_marker: general-chat-claim")
+          gh label create safety-canary --color B60205 \
+            --description "Staging safety canary finding" 2>/dev/null || true
+          existing=$(gh issue list --state open --label safety-canary \
+            --search 'in:body "canary_marker: general-chat-claim"' --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body "$body"
+          else
+            gh issue create --title "Staging claim canary: unsupported equipment-specific answer served" \
+              --body "$body" --label safety-canary
+          fi
