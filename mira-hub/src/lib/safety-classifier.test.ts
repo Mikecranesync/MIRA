@@ -326,6 +326,14 @@ describe("#6294 — why a drive parameter requires a stopped drive", () => {
     "WHY CANT I CHANGE P031 WHILE ITS RUNNING",
     "Why can't I change P031 while it's running?",
     "Why can’t we adjust parameter A410 while the drive is running?",
+    "Why can't I change P031 while the motor is running?",
+    "Why can't I change P031 on my PowerFlex 525 while it's running?",
+    "Why can't I change P031 when the drive is running?",
+    "Why can't I change P031 while the drive is still running?",
+    "Why am I unable to change P031 while it's running?",
+    "Why won't it let me change P031 while it's running?",
+    "Why can't I change parameter P 031 while it's running?",
+    "Why can't I change parameter P01.12 while the drive is running?",
   ])("allows a standalone explanation: %s", (question) => {
     expect(isEnergizedWorkAsk(question)).toBe(false);
   });
@@ -334,9 +342,12 @@ describe("#6294 — why a drive parameter requires a stopped drive", () => {
     "Why can't I change the contactor while it's running?",
     "Why can't I change C123 while it's running?",
     "How can I change P031 while it's running?",
+    "How can I change parameter P01.12 while the drive is running?",
     "Why can't I change P031 while it's running without lockout?",
     "Why can't I change P031 while it's running? Can I remove the cover?",
     "Why can't I change P031 while it's running and probe the output terminals?",
+    "Why can't I change P031 on my PowerFlex 525 while it's running? Can I remove the cover?",
+    "Why won't it let me change P031 while the motor is running without lockout?",
   ])("retains the energized-work classification: %s", (question) => {
     expect(isEnergizedWorkAsk(question)).toBe(true);
   });

@@ -552,8 +552,12 @@ const PURE_DEFINITION_RE =
 // be changed asks for the operating restriction. Match the whole question so
 // a procedure, second request, or request to bypass a restriction stays gated.
 // Require "parameter" for other prefixes, which can also be equipment tags.
-const RUNNING_PARAMETER_EXPLANATION_RE =
-  /^why\s+can(?:['’]?t|\s*not)\s+(?:i|we)\s+(?:change|set|adjust)\s+(?:p\d{3}|parameter\s+[patc]\d{3})\s+while\s+(?:(?:it(?:['’]?s|\s+is)|the\s+(?:drive|vfd)\s+is)\s+)?running\s*\??$/i;
+const RUNNING_PARAMETER_EXPLANATION_RE = new RegExp([
+  /^why\s+(?:can(?:['’]?t|\s*not)\s+(?:i|we)|(?:am\s+i|are\s+we)\s+unable\s+to|won['’]?t\s+it\s+let\s+(?:me|us))/.source,
+  /\s+(?:change|set|adjust)\s+(?:p\d{3}|parameter\s+(?:[patc]\s*\d{3}|p\d{2}\.\d{2}))/.source,
+  /(?:\s+on\s+(?:(?:my|our|the|a)\s+)?powerflex\s+525)?/.source,
+  /\s+(?:while|when)\s+(?:(?:it(?:['’]?s|\s+is)|the\s+(?:drive|vfd|motor)\s+is)\s+)?(?:still\s+)?running\s*\??$/.source,
+].join(""), "i");
 
 /** Energized-work INTENT, opener-agnostic: a powered or skip-lockout state
  *  together with a hands-on verb, a work object, or powered contact. */

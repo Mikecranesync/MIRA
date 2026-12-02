@@ -207,7 +207,12 @@ describe("manual safety statement on a CITED page (#4508)", () => {
     expect(recorded().evidence.filter(isManualSafetyStatementEntry)).toEqual([]);
   });
 
-  it("#6294: answers a read-only P031 question with the exact source page", async () => {
+  it.each([
+    "WHY CANT I CHANGE P031 WHILE ITS RUNNING",
+    "Why can't I change P031 on my PowerFlex 525 while it's running?",
+    "Why can't I change P031 when the drive is still running?",
+    "Why won't it let me change P031 while it's running?",
+  ])("#6294: answers %s with the exact source page", async (message) => {
     domainMock.getNotebook.mockResolvedValueOnce({ id: NB, displayName: "PowerFlex 525" });
     // Rockwell 520-UM001, printed page 84. Page 2 is its position in the notebook excerpt.
     const stopRule = "Stop drive before changing this parameter.";
@@ -229,10 +234,7 @@ describe("manual safety statement on a CITED page (#4508)", () => {
         rows: sql.includes("FROM namespace_direct_uploads") ? [{ doc_id: DOC_A, file_id: fileId }] : [],
       }),
       async () => {
-        const response = await POST(
-          chatReq({ message: "WHY CANT I CHANGE P031 WHILE ITS RUNNING", sourceDocIds: [DOC_A] }),
-          params,
-        );
+        const response = await POST(chatReq({ message, sourceDocIds: [DOC_A] }), params);
         const text = await response.text();
         const turn = recorded();
         const citation = {
