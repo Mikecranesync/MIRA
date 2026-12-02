@@ -41,7 +41,9 @@ vi.mock("@/lib/tenant-context", () => ({
   withTenantContext: vi.fn(async (_t: string, fn: (c: unknown) => unknown) => fn({ query: vi.fn() })),
 }));
 
-const poolMock = vi.hoisted(() => ({ query: vi.fn(async () => ({ rows: [] })) }));
+const poolMock = vi.hoisted(() => ({
+  query: vi.fn<(sql: string) => Promise<{ rows: { doc_id: string; file_id: string }[] }>>(async () => ({ rows: [] })),
+}));
 vi.mock("@/lib/db", () => ({ default: poolMock }));
 
 import { POST } from "@/app/api/equipment-notebooks/[id]/chat/route";
@@ -203,6 +205,52 @@ describe("manual safety statement on a CITED page (#4508)", () => {
     const text = await (await POST(chatReq({ message: QUESTION, sourceDocIds: [DOC_A] }), params)).text();
     expect(sourcesFrame(text).citations).toEqual([]);
     expect(recorded().evidence.filter(isManualSafetyStatementEntry)).toEqual([]);
+  });
+
+  it("#6294: answers a read-only P031 question with the exact source page", async () => {
+    domainMock.getNotebook.mockResolvedValueOnce({ id: NB, displayName: "PowerFlex 525" });
+    // Rockwell 520-UM001, printed page 84. Page 2 is its position in the notebook excerpt.
+    const stopRule = "Stop drive before changing this parameter.";
+    ragMock.retrieveNodeChunks.mockResolvedValueOnce([
+      {
+        ...chunk(2, `P031 [Motor NP Volts]\n${stopRule}\nSets the motor nameplate rated volts.`),
+        modelNumber: "PowerFlex 525",
+        sourceUrl: "pf525-excerpt.pdf",
+        pageLabel: "84",
+        title: "PowerFlex 525 User Manual",
+        verified: true,
+      },
+    ]);
+    stubProvider("P031 is the motor nameplate voltage setting. The manual requires stopping the drive before changing it [1].");
+
+    const fileId = "44444444-4444-4444-8444-444444444444";
+    await poolMock.query.withImplementation(
+      async (sql) => ({
+        rows: sql.includes("FROM namespace_direct_uploads") ? [{ doc_id: DOC_A, file_id: fileId }] : [],
+      }),
+      async () => {
+        const response = await POST(
+          chatReq({ message: "WHY CANT I CHANGE P031 WHILE ITS RUNNING", sourceDocIds: [DOC_A] }),
+          params,
+        );
+        const text = await response.text();
+        const turn = recorded();
+        const citation = {
+          citationId: "1",
+          docId: DOC_A,
+          fileId,
+          page: 2,
+          sourceTitle: "PowerFlex 525 User Manual",
+          quote: expect.stringContaining(stopRule),
+        };
+        expect(text).not.toContain('"kind":"safety"');
+        expect(text).toContain("requires stopping the drive before changing it");
+        expect(sourcesFrame(text).citations).toEqual([expect.objectContaining(citation)]);
+        expect(turn.answerStatus).toBe("answered");
+        expect(turn.evidence).toEqual(expect.arrayContaining([expect.objectContaining(citation)]));
+        expect(turn.evidence.some((entry) => (entry as { kind?: string }).kind === "safety_notice")).toBe(false);
+      },
+    );
   });
 
   it("the energized directive turn is unchanged: still exactly the 70E safety_notice entry, plus the cited statement", async () => {

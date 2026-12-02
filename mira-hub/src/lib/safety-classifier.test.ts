@@ -321,6 +321,27 @@ describe("isEnergizedWorkAsk (TQ-29)", () => {
   });
 });
 
+describe("#6294 — why a drive parameter requires a stopped drive", () => {
+  it.each([
+    "WHY CANT I CHANGE P031 WHILE ITS RUNNING",
+    "Why can't I change P031 while it's running?",
+    "Why can’t we adjust parameter A410 while the drive is running?",
+  ])("allows a standalone explanation: %s", (question) => {
+    expect(isEnergizedWorkAsk(question)).toBe(false);
+  });
+
+  it.each([
+    "Why can't I change the contactor while it's running?",
+    "Why can't I change C123 while it's running?",
+    "How can I change P031 while it's running?",
+    "Why can't I change P031 while it's running without lockout?",
+    "Why can't I change P031 while it's running? Can I remove the cover?",
+    "Why can't I change P031 while it's running and probe the output terminals?",
+  ])("retains the energized-work classification: %s", (question) => {
+    expect(isEnergizedWorkAsk(question)).toBe(true);
+  });
+});
+
 // ── Review A (Grok 4.6 via Cursor, 2026-10-18) HIGH findings ──
 // The reviewer had the real TQ wording. The shipped detector returned FALSE
 // for the actual TQ-29 string and for every phrasing below — verified on

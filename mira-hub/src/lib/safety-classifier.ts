@@ -548,6 +548,13 @@ function isPoweredContact(msg: string): boolean {
 const PURE_DEFINITION_RE =
   /^\s*what(?:'s|\s+is|\s+are|\s+does)\s+(?:the\s+(?:term|phrase|word)\s+)?["']?(?:[\w/-]+\s*){1,4}["']?\s*(?:mean|means|stand\s+for|refer\s+to)?\s*\??\s*$/i;
 
+// #6294: a standalone question about why a numbered drive parameter cannot
+// be changed asks for the operating restriction. Match the whole question so
+// a procedure, second request, or request to bypass a restriction stays gated.
+// Require "parameter" for other prefixes, which can also be equipment tags.
+const RUNNING_PARAMETER_EXPLANATION_RE =
+  /^why\s+can(?:['’]?t|\s*not)\s+(?:i|we)\s+(?:change|set|adjust)\s+(?:p\d{3}|parameter\s+[patc]\d{3})\s+while\s+(?:(?:it(?:['’]?s|\s+is)|the\s+(?:drive|vfd)\s+is)\s+)?running\s*\??$/i;
+
 /** Energized-work INTENT, opener-agnostic: a powered or skip-lockout state
  *  together with a hands-on verb, a work object, or powered contact. */
 function hasEnergizedWorkIntent(msg: string): boolean {
@@ -614,6 +621,7 @@ export function isEnergizedWorkAsk(message: string): boolean {
   // sufficient on its own — it was computed for the exemption above and then
   // discarded here, so "meter" / "pins" fell through the verb / object lists.
   if (isPoweredContact(msgEff)) return true;
+  if (RUNNING_PARAMETER_EXPLANATION_RE.test(msg)) return false;
   const strongState = POWERED_STATE_RE.test(msgEff.replace(RUNNING_ONLY_RE, ""));
   return strongState
     ? HANDS_ON_VERB_RE.test(msgEff) || WORK_OBJECT_RE.test(msgEff)
