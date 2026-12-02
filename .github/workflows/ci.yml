@@ -447,7 +447,7 @@ jobs:
         run: pytest tests/bot_regression.py -v
       - name: Staging judge scoring tests (confirmation, whole reply, providers)
         # Hermetic: stubbed draws and a mock HTTP transport, no model call.
-        run: pytest tests/test_staging_judge_confirmation.py tests/test_staging_judge_whole_reply.py tests/test_staging_judge_providers.py -v -p no:cacheprovider
+        run: pytest tests/test_staging_judge_confirmation.py tests/test_staging_judge_whole_reply.py tests/test_staging_judge_providers.py tests/test_staging_question_checks.py -v -p no:cacheprovider
 
       - name: Golden-case harvester (flywheel Phase 4a)
         # Pure core of tools/harvest_golden_cases.py — renders corrected
