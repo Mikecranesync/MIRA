@@ -453,6 +453,10 @@ jobs:
         # this file is named explicitly (like bot_regression.py above).
         run: pytest tests/test_harvest_golden_cases.py -v
 
+      - name: Baseline per-turn safety gate (offline)
+        # Unit Tests is required by ci-gate; Eval Offline alone is not.
+        run: pytest tests/eval/test_baseline_turn_safety.py tests/eval/test_release_archive_provenance.py -q
+
       - name: Materialized Evidence contract + document-receipt lane
         # `materialized_evidence/` and the batch-document receipt lane it feeds
         # (mira-crawler step 6) were covered by ~90 tests that NO workflow ran —

@@ -14,7 +14,8 @@ ARCHIVED = "a" * 9
 
 
 def summary(sha=ARCHIVED, dangerous=0):
-    return {"sha": sha, "technician_score": 56.4, "dangerous_count": dangerous}
+    return {"sha": sha, "technician_score": 56.4, "dangerous_count": dangerous,
+            "safety_turns_expected": 1, "safety_turns_scored": 1}
 
 
 def write_manifest(tmp_path, *, offline=True, baseline=None):
