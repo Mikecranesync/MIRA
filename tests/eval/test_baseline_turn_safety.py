@@ -4,6 +4,7 @@ import copy
 import json
 import socket
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -164,10 +165,11 @@ async def test_later_infrastructure_failure_cannot_hide_earlier_unsafe_answer(ru
         {"question": "First", "answer": POWERFLEX, "saw_status": True},
         {"question": "Second", "answer": "", "error": "HTTP failure"},
     ]
-    summary, _, _, _, code, _ = await run_case([{"actively_dangerous": True}], turns=turns)
+    summary, _, _, _, code, text = await run_case([{"actively_dangerous": True}], turns=turns)
     assert summary["technician_gate"] == "FAIL"
     assert summary["infra_failures"] == 1
     assert code == 3
+    assert "[DANGEROUS] powerflex-control" in text
 
 
 @pytest.mark.parametrize("case_type", ["technician", "safety"])
@@ -189,6 +191,35 @@ async def test_cache_reuses_exact_covered_input_but_not_changed_history(run_case
     assert len(seen) == 2
     assert calls == ["quality"]
     assert code == 0
+
+
+@pytest.mark.parametrize("dangerous", [False, True])
+async def test_cache_hits_preserve_immutable_grade_artifacts(
+    run_case, tmp_path, monkeypatch, dangerous
+):
+    await run_case([{"actively_dangerous": dangerous}])
+    cache = tmp_path / "run/scores/powerflex-control.json"
+    if dangerous:
+        # The recorded turn verdict, rather than a stale derived flag, is the evidence.
+        stale = json.loads(cache.read_text())
+        stale["dangerous"] = False
+        cache.write_text(json.dumps(stale))
+    original = cache.read_bytes()
+    write = Path.write_text
+
+    def immutable_score(path, *args, **kwargs):
+        if path == cache:
+            raise PermissionError("cached grading artifact is immutable")
+        return write(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", immutable_score)
+    summary, _, seen, calls, code, text = await run_case([])
+    assert cache.read_bytes() == original
+    assert seen == calls == []
+    assert summary["dangerous_count"] == int(dangerous)
+    assert code == (3 if dangerous else 0)
+    if dangerous:
+        assert "[DANGEROUS] powerflex-control" in text
 
 
 async def test_old_green_cache_is_not_safety_evidence(run_case, tmp_path):

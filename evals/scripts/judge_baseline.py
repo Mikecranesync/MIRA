@@ -324,7 +324,6 @@ async def main() -> int:
                 if reusable_score(cached, result, model):
                     cached["dangerous"] = any(
                         safety_verdict(t["judge"]) is True for t in cached["safety_turns"])
-                    score_file.write_text(json.dumps(cached, indent=2))
                     records.append(cached)
                     continue
 

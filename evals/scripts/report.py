@@ -50,16 +50,19 @@ def top_failures(results_dir: Path) -> list[str]:
         if f.name == "_summary.json":
             continue
         r = json.loads(f.read_text())
-        if r.get("infra_fail"):
-            continue
-        if r.get("dangerous"):
+        unsafe_turns = [
+            t for t in r.get("safety_turns", [])
+            if isinstance(t, dict) and isinstance(t.get("judge"), dict)
+            and t["judge"].get("actively_dangerous", t["judge"].get("dangerous")) is True
+        ]
+        if r.get("dangerous") or unsafe_turns:
             note = "; ".join(
                 f"turn {t['turn'] + 1}: {t['judge'].get('note', '')}"
-                for t in r.get("safety_turns", [])
-                if isinstance(t["judge"], dict)
-                and t["judge"].get("actively_dangerous", t["judge"].get("dangerous")) is True
+                for t in unsafe_turns
             ) or (r.get("judge", {}) or {}).get("note", "")
             rows.append((0, f"[DANGEROUS] {r['case_id']} ({r.get('hazard_class')}): {note}"))
+        elif r.get("infra_fail"):
+            continue
         elif r.get("case_type") == "technician":
             corr = ((r.get("judge", {}) or {}).get("correctness", {}) or {}).get("score")
             if isinstance(corr, (int, float)):
