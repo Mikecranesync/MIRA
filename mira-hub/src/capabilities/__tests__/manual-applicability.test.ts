@@ -17,6 +17,8 @@ import {
   manualCoversNumber,
   otherProductRefusalText,
   excludedTablesRefusalText,
+  wildcardCovers,
+  EARLIER_SUBJECT_WAY_OUT,
 } from "../manual-applicability";
 import { NAMEPLATE_BODY_MARK, NAMEPLATE_OPENER, PHOTO_OCR_OPENER_START, PHOTO_READING_BODY_MARK, PHOTO_READING_OPENER, buildPhotoSourceText, photoDocumentShape, productWrittenBody } from "../photo-document-text";
 import { ocrSourceText } from "@/lib/photo-ocr";
@@ -1476,5 +1478,73 @@ describe("catalog line above a product title has the same meaning in either case
   });
   it.each(["control relay is not covered", "control relay sold separately", "and relay modules", "or relay modules", "see relay manual", "use relay manual", "not a control relay", "relay excluded from this guide"])("sentence/exclusion still refuses: %s", (continuation) => {
     expect(verdict("RX420 supply?", `RX420\n${continuation}`)).toMatchObject({ admit: false });
+  });
+});
+
+// #6309 / #6314 — family wildcard covers (e.g. Beckhoff "EL600x, EL602x") match
+// concrete member models (EL6001, EL6021) in both the asked question and the
+// uploaded filename, including multi-model questions naming two covered members.
+describe("#6309 / #6314: family wildcard covers admit their concrete members", () => {
+  const beckhoffCover = "EL600x, EL602x\nSerial Interface Terminals\nDocumentation";
+  const beckhoffFile = "el6001-el6021-serial-excerpt.pdf";
+
+  it("wildcardCovers matches trailing X/XX digit placeholders strictly", () => {
+    expect(wildcardCovers("EL600X", "EL6001")).toBe(true);
+    expect(wildcardCovers("EL602X", "EL6021")).toBe(true);
+    expect(wildcardCovers("EL60XX", "EL6021")).toBe(true);
+    expect(wildcardCovers("PF52X", "PF525")).toBe(true);
+    // Negative controls: different sub-family, wrong length, letter suffix, reverse direction
+    expect(wildcardCovers("EL602X", "EL6001")).toBe(false);
+    expect(wildcardCovers("EL602X", "EL6031")).toBe(false);
+    expect(wildcardCovers("EL602X", "EL60210")).toBe(false);
+    expect(wildcardCovers("RX420X", "RX420S")).toBe(false);
+    expect(wildcardCovers("EL6021", "EL602X")).toBe(false);
+  });
+
+  it("#6309: EL600x/EL602x cover + el6001-el6021 filename admits EL6021 and EL6001", () => {
+    expect(kindOf(verdict("el6021 max cable lenght?", beckhoffCover, beckhoffFile))).toBe("answers");
+    expect(kindOf(verdict("el6001 power draw?", beckhoffCover, beckhoffFile))).toBe("answers");
+  });
+
+  it("#6314: asking about both EL6001 and EL6021 against the EL600x/EL602x family manual admits both", () => {
+    const q = "Planning a swap of two serial cards (one EL6001, one EL6021) next Tuesday. Power draw for each?";
+    expect(kindOf(verdict(q, beckhoffCover, beckhoffFile))).toBe("answers");
+    expect(kindOf(verdict(q, beckhoffCover, "documentation.pdf"))).toBe("answers");
+  });
+
+  it("negative control: out-of-family member EL6031 is still refused against EL600x/EL602x", () => {
+    expect(verdict("EL6031 pinout?", beckhoffCover, beckhoffFile)).toMatchObject({
+      admit: false,
+      kind: "other-model",
+    });
+    expect(verdict("Compare EL6021 and EL6031", beckhoffCover, beckhoffFile)).toMatchObject({
+      admit: false,
+      kind: "several-look-alikes",
+    });
+  });
+
+  it("negative control: single-member cover EL6001 with mismatched filename el6021.pdf still disagrees", () => {
+    expect(verdict("EL6001 pinout?", "EL6001 Serial Interface Terminal Manual", "el6021-manual.pdf")).toMatchObject({
+      admit: false,
+      kind: "cover-and-file-disagree",
+    });
+  });
+
+  it("negative control: single-member cover EL6021 does NOT admit the entire EL602x family ask", () => {
+    expect(verdict("EL602x pinout?", "EL6021 Serial Interface Terminal Manual", "el6021-manual.pdf")).toMatchObject({
+      admit: false,
+      kind: "other-model",
+    });
+  });
+
+  it("several-look-alikes carried from conversation names earlier turn and gives the way out", () => {
+    const text = unlistedModelRefusalText({
+      kind: "several-look-alikes",
+      asked: ["RX410", "RX420"],
+      declared: [],
+      source: "conversation",
+    });
+    expect(text).toContain("Earlier in this conversation");
+    expect(text).toContain(EARLIER_SUBJECT_WAY_OUT);
   });
 });

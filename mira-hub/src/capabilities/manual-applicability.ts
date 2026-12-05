@@ -684,9 +684,35 @@ type OneVerdict =
 
 const stemOf = (filename: string) => filename.replace(/\.[a-z0-9]{1,6}$/i, "");
 
+/**
+ * #6309 / #6314 — Does a family wildcard on a cover ("EL600X", "EL602X", "EL60XX")
+ * cover a concrete member model ("EL6001", "EL6021")?
+ *
+ * Matches ONLY when:
+ *   - `patternKey` ends in 1 or 2 `X` characters immediately preceded by a digit
+ *     (e.g. `EL602X`, `EL60XX`, `PF52X`) with a prefix of >=3 chars containing
+ *     at least one letter; AND
+ *   - `memberKey` has the exact same length, starts with that prefix, and fills
+ *     the trailing `X` position(s) strictly with digits.
+ *
+ * Never treats letter-suffix variants (`RX420X` vs `RX420S`) or another family
+ * (`EL602X` vs `EL6001` or `EL6031`) as a match.
+ */
+export function wildcardCovers(patternKey: string, memberKey: string): boolean {
+  const m = /^([A-Z0-9]*\d)(X{1,2})$/.exec(patternKey);
+  if (!m) return false;
+  const [, prefix] = m;
+  if (prefix.length < 3 || !/[A-Z]/.test(prefix)) return false;
+  if (memberKey.length !== patternKey.length || !memberKey.startsWith(prefix)) return false;
+  return /^\d+$/.test(memberKey.slice(prefix.length));
+}
+
+const coverMatches = (declared: ModelNumber, target: ModelNumber): boolean =>
+  declared.key === target.key || wildcardCovers(declared.key, target.key);
+
 function coverageOf(asked: ModelNumber, heading: string, filename: string, writtenAs: PhotoDocumentKind | null): OneVerdict {
   const inFamily = (n: ModelNumber) => sameFamily(n, asked);
-  const isAsked = (n: ModelNumber) => n.key === asked.key;
+  const isAsked = (n: ModelNumber) => coverMatches(n, asked);
   const familyOn = (text: string) => coverNumbersIn(text).filter(inFamily);
   // A photo reading or a confirmed nameplate THE PRODUCT WROTE: what was read
   // off the photo is the evidence, sentence or not. Its filename is the
@@ -735,7 +761,7 @@ function coverageOf(asked: ModelNumber, heading: string, filename: string, writt
   }
   if (declared === null) return { kind: "coverage-not-shown" };
   const cover = declared;
-  if (onFile.length > 0 && !onFile.some((f) => cover.some((c) => c.key === f.key))) return { kind: "cover-and-file-disagree" };
+  if (onFile.length > 0 && !onFile.some((f) => cover.some((c) => coverMatches(c, f) || coverMatches(f, c)))) return { kind: "cover-and-file-disagree" };
   return cover.some(isAsked) ? { kind: "covers" } : { kind: "other-model", declared: [...new Set(cover.map((c) => c.label))] };
 }
 
@@ -978,6 +1004,9 @@ export function unlistedModelRefusalText(r: UnlistedModelRefusal): string {
     case "cover-and-file-disagree":
       return `The manual in this notebook has a cover and a file name that point at different models, so I can't confirm it covers the ${asked} ${whose}, and I won't answer from it. Check that the right file is attached, or add the ${asked} manual, and ask again.`;
     case "several-look-alikes":
+      if (r.source === "conversation") {
+        return `Earlier in this conversation you named the ${r.asked.join(" and the ")}. They are different models, and no manual in this notebook is shown to cover all of them, so I won't answer from one model's manual for another. ${EARLIER_SUBJECT_WAY_OUT} Otherwise ask about one model at a time.`;
+      }
       return `You named the ${r.asked.join(" and the ")}. They are different models, and no manual in this notebook is shown to cover all of them, so I won't answer from one model's manual for another. Ask about one model at a time.`;
     default:
       return `I can't confirm that the manual in this notebook covers the ${asked} ${whose}. A similar model number appears on its cover or in its file name, but nothing there shows the manual is for the ${asked}, so I won't answer from it. ${add}`;
