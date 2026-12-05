@@ -3,6 +3,8 @@ import { Hono } from "hono";
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { hubOrigin, hubUrl, PRODUCTION_HUB_ORIGIN } from "../capabilities/hub-origin.js";
+import { isCheckoutEnabled } from "../capabilities/checkout-gate.js";
+import { renderOptionAPricingHtml } from "./pricing-plg.js";
 
 interface MarketingManifest {
   routes: Record<string, string>;
@@ -55,6 +57,15 @@ export async function marketingAliasRedirect(method: string, requestUrl: string,
   const bare = url.pathname.length > 1 ? url.pathname.replace(/\/+$/, "") : url.pathname;
   const slashVariant = bare !== url.pathname && bare !== "";
   if (!inScope(url.pathname) && !(slashVariant && inScope(bare))) return null;
+  if (isCheckoutEnabled()) {
+    if (url.pathname === "/pricing") return null;
+    if (bare === "/pricing" && slashVariant) {
+      return new Response(null, { status: 302, headers: { Location: "/pricing" + url.search, "Cache-Control": "no-store" } });
+    }
+    if (bare === "/buy") {
+      return new Response(null, { status: 302, headers: { Location: "/pricing" + url.search, "Cache-Control": "no-store" } });
+    }
+  }
   const { manifest: map } = await manifest();
   const target = map.redirects[url.pathname]
     ?? (slashVariant ? map.redirects[bare] ?? (Object.hasOwn(map.routes, bare) ? bare : undefined) : undefined);
@@ -140,6 +151,20 @@ export function createFactorylmMarketingRouter() {
         headers: { "Content-Type": "application/xml; charset=utf-8", "X-FactoryLM-Site": "next-" + identity },
       });
       return;
+    }
+    if (url.pathname === "/pricing" && isCheckoutEnabled()) {
+      const staging = hubOrigin() !== PRODUCTION_HUB_ORIGIN;
+      const body = instrumentMarketingHtml(renderOptionAPricingHtml({ checkoutStatus: url.searchParams.get("checkout") }))
+        .replaceAll(PRODUCTION_HUB_ORIGIN + "/signup/", hubUrl("/signup/"))
+        .replaceAll(PRODUCTION_HUB_ORIGIN + "/login/", hubUrl("/login/"));
+      const headers: Record<string, string> = {
+        "Content-Type": "text/html; charset=utf-8",
+        "Content-Length": String(Buffer.byteLength(body)),
+        "Cache-Control": "no-cache",
+        "X-FactoryLM-Site": "next-" + identity,
+      };
+      if (staging) headers["X-Robots-Tag"] = "noindex, nofollow";
+      return new Response(c.req.method === "HEAD" ? null : body, { status: 200, headers });
     }
     let file = map.routes[url.pathname];
     if (url.pathname.startsWith("/factorylm-next-assets/")) {

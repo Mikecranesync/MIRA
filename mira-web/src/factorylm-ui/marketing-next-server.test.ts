@@ -7,12 +7,18 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { app } from "../server.js";
 
-const prior = { next: process.env.FACTORYLM_MARKETING_NEXT, free: process.env.MIRA_FREE_TECHNICIANS };
+const prior = {
+  next: process.env.FACTORYLM_MARKETING_NEXT,
+  free: process.env.MIRA_FREE_TECHNICIANS,
+  checkout: process.env.PLG_CHECKOUT_ENABLED,
+};
 afterEach(() => {
   if (prior.next === undefined) delete process.env.FACTORYLM_MARKETING_NEXT;
   else process.env.FACTORYLM_MARKETING_NEXT = prior.next;
   if (prior.free === undefined) delete process.env.MIRA_FREE_TECHNICIANS;
   else process.env.MIRA_FREE_TECHNICIANS = prior.free;
+  if (prior.checkout === undefined) delete process.env.PLG_CHECKOUT_ENABLED;
+  else process.env.PLG_CHECKOUT_ENABLED = prior.checkout;
 });
 
 const STAGING = "https://staging-web.factorylm.test";
@@ -117,5 +123,22 @@ describe("marketing aliases through the full server", () => {
     for (const gone of ["/pricing", "/cmms", "/assess", "/buy"]) expect(locs).not.toContain(gone);
     for (const added of ["/mira", "/free-technicians", "/start", "/demo", "/about"]) expect(locs).toContain(added);
     expect(new Set(locs).size).toBe(locs.length);
+  });
+
+  test("PLG_CHECKOUT_ENABLED=1 serves Option A /pricing on staging web and normalizes /buy → /pricing", async () => {
+    process.env.FACTORYLM_MARKETING_NEXT = "true";
+    process.env.MIRA_FREE_TECHNICIANS = "true";
+    process.env.PLG_CHECKOUT_ENABLED = "1";
+    const pricing = await app.request(`${STAGING}/pricing`, { headers: { host: "staging-web.factorylm.test" } });
+    expect(pricing.status).toBe(200);
+    const body = await pricing.text();
+    expect(body).toContain("$97");
+    expect(body).toContain('href="/api/checkout/session"');
+
+    const buy = await app.request(`${STAGING}/buy/?from=qr`, { headers: { host: "staging-web.factorylm.test" } });
+    expectSameOriginAlias(buy, "/pricing?from=qr");
+
+    const appHost = await app.request("https://app.factorylm.com/pricing", { headers: { host: "app.factorylm.com" } });
+    expect(appHost.status).not.toBe(302);
   });
 });

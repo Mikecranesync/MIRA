@@ -68,8 +68,8 @@ export async function createCheckoutSession(
     subscription_data: {
       metadata: { tenant_id: tenantId },
     },
-    success_url: `${BASE_URL()}/cmms?payment=success`,
-    cancel_url: `${BASE_URL()}/cmms?payment=cancelled`,
+    success_url: hubUrl("/v3/?checkout=success"),
+    cancel_url: `${BASE_URL()}/pricing?checkout=cancelled`,
   });
 
   if (!session.url) throw new Error("Stripe session created without URL");
@@ -113,7 +113,7 @@ export async function createDirectCheckoutSession(): Promise<string> {
     mode: "subscription",
     line_items: [{ price: priceId, quantity: 1 }],
     customer: customer.id,
-    success_url: hubUrl("/feed/?checkout=success"),
+    success_url: hubUrl("/v3/?checkout=success"),
     cancel_url: `${base}/pricing?checkout=cancelled`,
     allow_promotion_codes: true,
   });
