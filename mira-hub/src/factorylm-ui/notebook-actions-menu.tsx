@@ -240,8 +240,8 @@ const ROW: CSSProperties = { display: "flex", justifyContent: "flex-end", alignI
 const HIDDEN_ROW: CSSProperties = { display: "none" };
 const CHIP: CSSProperties = {
   display: "inline-flex", alignItems: "center", minHeight: 48, maxWidth: "min(56vw, 320px)", paddingInlineEnd: 4,
-  borderRadius: "var(--fl-radius-pill, 999px)", background: "var(--fl-accent-tint)", color: "var(--fl-accent-ink)",
-  border: "1px solid var(--fl-line)",
+  borderRadius: "var(--fl-workspace-radius-pill)", background: "var(--fl-workspace-accent-tint)", color: "var(--fl-workspace-accent-ink)",
+  border: "1px solid var(--fl-workspace-accent-line)",
 };
 const CHIP_LABEL: CSSProperties = {
   minHeight: 46, padding: "0 6px 0 16px", border: 0, background: "none", color: "inherit", font: "inherit", fontWeight: 600,
@@ -253,34 +253,34 @@ const CHIP_CLEAR: CSSProperties = {
 };
 const MORE: CSSProperties = {
   position: "relative", display: "inline-flex", alignItems: "center", gap: 8, minHeight: 48, padding: "0 18px",
-  borderRadius: "var(--fl-radius-pill, 999px)", border: "1px solid var(--fl-line-strong)",
-  background: "var(--fl-surface)", color: "var(--fl-ink)", font: "inherit", fontWeight: 600, cursor: "pointer",
-  boxShadow: "var(--fl-shadow)",
+  borderRadius: "var(--fl-workspace-radius-pill)", border: "1px solid var(--fl-workspace-line-strong)",
+  background: "var(--fl-workspace-surface)", color: "var(--fl-workspace-ink)", font: "inherit", fontWeight: 600, cursor: "pointer",
+  boxShadow: "var(--fl-workspace-shadow)",
 };
-const MORE_OPEN: CSSProperties = { background: "var(--fl-accent-tint)", color: "var(--fl-accent-ink)" };
+const MORE_OPEN: CSSProperties = { background: "var(--fl-workspace-accent-tint)", color: "var(--fl-workspace-accent-ink)" };
 const DOT: CSSProperties = {
   position: "absolute", top: 8, right: 10, width: 9, height: 9, borderRadius: "50%",
-  background: "var(--fl-warn)", border: "2px solid var(--fl-surface)",
+  background: "var(--fl-workspace-warn)", border: "2px solid var(--fl-workspace-surface)",
 };
 const SHEET: CSSProperties = {
   position: "fixed", margin: 0, left: "auto", bottom: "auto",
-  maxHeight: "calc(100dvh - 140px)", overflowY: "auto", padding: 8, color: "var(--fl-ink)",
-  background: "var(--fl-surface)", border: "1px solid var(--fl-line)", borderRadius: "var(--fl-radius-card, 16px)",
-  boxShadow: "var(--fl-shadow-pop)",
+  maxHeight: "calc(100dvh - 140px)", overflowY: "auto", padding: 8, color: "var(--fl-workspace-ink)",
+  background: "var(--fl-workspace-surface)", border: "1px solid var(--fl-workspace-line-strong)", borderRadius: "var(--fl-workspace-radius-card)",
+  boxShadow: "var(--fl-workspace-shadow-pop)",
 };
 const HEADING: CSSProperties = {
-  margin: "6px 10px", fontSize: 12, letterSpacing: ".06em", textTransform: "uppercase", color: "var(--fl-muted)", fontWeight: 700,
+  margin: "6px 10px", fontSize: 12, letterSpacing: ".06em", textTransform: "uppercase", color: "var(--fl-workspace-muted)", fontWeight: 700,
 };
 const ITEM: CSSProperties = {
   display: "flex", gap: 14, alignItems: "center", width: "100%", minHeight: 60, padding: "8px 10px", border: 0,
   background: "none", borderRadius: 12, textAlign: "start", font: "inherit", color: "inherit", cursor: "pointer",
 };
 const ICON_BOX: CSSProperties = {
-  flex: "none", width: 40, height: 40, borderRadius: 10, display: "grid", placeItems: "center", background: "var(--fl-bg)",
+  flex: "none", width: 40, height: 40, borderRadius: 10, display: "grid", placeItems: "center", background: "var(--fl-workspace-bg)",
 };
 const LABEL: CSSProperties = { display: "block", fontSize: 16, fontWeight: 600 };
-const DESCRIPTION: CSSProperties = { display: "block", fontSize: 13.5, color: "var(--fl-muted)", marginTop: 2 };
+const DESCRIPTION: CSSProperties = { display: "block", fontSize: 13.5, color: "var(--fl-workspace-muted)", marginTop: 2 };
 const STATUS: CSSProperties = {
   display: "inline-block", marginInlineStart: 6, verticalAlign: 2, padding: "3px 9px", borderRadius: 999,
-  fontSize: 11.5, fontWeight: 700, color: "var(--fl-ink)", background: "var(--fl-warn-bg)", border: "1px solid var(--fl-warn)",
+  fontSize: 11.5, fontWeight: 700, color: "var(--fl-workspace-warn-ink)", background: "var(--fl-workspace-warn-tint)", border: "1px solid var(--fl-workspace-warn-line)",
 };

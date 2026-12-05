@@ -345,6 +345,24 @@ export function HubShellHost() {
   const adapter = useMemo(() => createWebAdapter(browserAdapterDeps()), []);
 
   const [state, dispatch] = useReducer(hubHostReducer, undefined, initialHubShellState);
+  // Restore technician's Daylight Floor vs Control-Room Dark choice on mount (SSR stays light).
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem("fl-workspace-theme");
+      if (saved === "dark" || saved === "light") dispatch({ type: "set-theme", theme: saved });
+    } catch {
+      // Storage unavailable (private mode / restricted WebView): keep default light mode.
+    }
+  }, []);
+  const toggleTheme = useCallback(() => {
+    const next = state.theme === "dark" ? "light" : "dark";
+    dispatch({ type: "set-theme", theme: next });
+    try {
+      window.localStorage.setItem("fl-workspace-theme", next);
+    } catch {
+      // Ignore storage write errors.
+    }
+  }, [state.theme]);
   const sendRecoveries = state.sendRecoveryByThread?.get(state.thread.id);
   const failedBody = sendRecoveries?.at(-1) ?? null;
   const attachmentDraftThreads = state.attachmentDraftThreads ?? NO_ATTACHMENT_DRAFTS;
@@ -1879,6 +1897,18 @@ export function HubShellHost() {
         </> } : {})}
         onOpenItem={onOpenItem}
         onSelectProject={onSelectProject}
+        headerActions={
+          <button
+            type="button"
+            className="fl-theme-toggle"
+            data-testid="theme-toggle"
+            aria-pressed={view.theme === "dark"}
+            aria-label={view.theme === "dark" ? "Switch to Daylight Floor mode" : "Switch to Control-Room Dark mode"}
+            onClick={toggleTheme}
+          >
+            {view.theme === "dark" ? "Daylight" : "Dark"}
+          </button>
+        }
         navigationFooter={
           <HubAccountFooter
             email={authSession?.user?.email}
@@ -1903,7 +1933,8 @@ export function HubShellHost() {
         }
       />
       {/* The notebook's tools sit behind one More button (Mike, 2026-11-20); each still decides when it
-          is available and owns what it opens. */}
+          is available and owns what it opens. Descendant data-theme inherits the technician's choice. */}
+      <div data-theme={view.theme}>
       <NotebookActionsMenuProvider>
       {/* WP-1: shown only when the route is enabled and a manufacturer procedure applies. */}
       {selection && detail && (
@@ -2086,6 +2117,7 @@ export function HubShellHost() {
           setPendingApprovals((m) => ({ ...m, [notebookId]: [...new Set([...(m[notebookId] ?? []), ...fileIds])] }))}
         onWritten={() => void loadNotebooks().catch((error) => console.warn("[hub-host] project list refresh failed", error))}
       />
+      </div>
     </div>
   );
 }

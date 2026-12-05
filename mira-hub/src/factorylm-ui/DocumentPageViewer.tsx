@@ -37,14 +37,32 @@ const wrap: CSSProperties = {
   boxSizing: "border-box",
 };
 const bar: CSSProperties = { display: "flex", flexWrap: "wrap", alignItems: "center", gap: "var(--fl-workspace-space-2)", marginBlockEnd: "var(--fl-workspace-space-2)" };
-const button: CSSProperties = { minHeight: 44, minWidth: 44, padding: "0 var(--fl-workspace-space-3)", border: "1px solid var(--fl-workspace-line)", borderRadius: "var(--fl-workspace-radius-sm)", background: "var(--fl-workspace-surface)", color: "var(--fl-workspace-ink)", font: "inherit" };
-const canvasStyle: CSSProperties = { display: "block", width: "100%", height: "auto", border: "1px solid var(--fl-workspace-line)" };
+const button: CSSProperties = { minHeight: 44, minWidth: 44, padding: "0 var(--fl-workspace-space-3)", border: "1px solid var(--fl-workspace-line-strong)", borderRadius: "var(--fl-workspace-radius)", background: "var(--fl-workspace-surface)", color: "var(--fl-workspace-ink)", font: "inherit", fontWeight: 600, cursor: "pointer" };
+const linkStyle: CSSProperties = { marginInlineStart: "auto", color: "var(--fl-workspace-accent-ink)", fontWeight: 600, textDecoration: "underline", textUnderlineOffset: "3px" };
+const canvasStyle: CSSProperties = { display: "block", width: "100%", height: "auto", border: "1px solid var(--fl-workspace-line-strong)", borderRadius: "var(--fl-workspace-radius)", boxShadow: "var(--fl-workspace-shadow)" };
 
 export function DocumentPageViewer() {
   const [request, setRequest] = useState<ViewerRequest | null | undefined>(undefined);
   const [state, setState] = useState<ViewState>({ kind: "loading" });
   const [doc, setDoc] = useState<PdfDoc | null>(null);
+  const [theme, setTheme] = useState<"light" | "dark">("light");
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    const readTheme = () => {
+      try {
+        setTheme(window.localStorage.getItem("fl-workspace-theme") === "dark" ? "dark" : "light");
+      } catch {
+        setTheme("light");
+      }
+    };
+    readTheme();
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === "fl-workspace-theme") readTheme();
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
 
   useEffect(() => {
     const req = parseViewerRequest(window.location.search);
@@ -147,11 +165,11 @@ export function DocumentPageViewer() {
   });
   const rendered = state.kind === "ready" && state.rendered;
   const openDocument = request ? (
-    <a href={nativeFileHref(request.fileId, request.page)} target="_blank" rel="noopener noreferrer">Open document</a>
+    <a href={nativeFileHref(request.fileId, request.page)} style={linkStyle} target="_blank" rel="noopener noreferrer">Open document</a>
   ) : null;
 
   return (
-    <main style={wrap} data-viewer-state={state.kind === "ready" && !rendered ? "loading" : state.kind}>
+    <main style={wrap} data-theme={theme} data-viewer-state={state.kind === "ready" && !rendered ? "loading" : state.kind}>
       {state.kind === "loading" ? (
         <>
           <p role="status">Opening the cited page…</p>
