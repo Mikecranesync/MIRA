@@ -245,7 +245,7 @@ import {
   type AdmittedCover,
   type ManualChunk,
 } from "@/lib/manual-rag";
-import { retrieveReferencedPageChunks } from "@/capabilities/referenced-pages";
+import { retrieveReferencedPageChunks, retrieveSamePageSiblingChunks } from "@/capabilities/referenced-pages";
 import { modelVisibleChunks, neutralizeReferenceText } from "@/capabilities/context-selection";
 import { citationSourceKey } from "@/capabilities/citation-source-key";
 import { inferEquipmentType } from "@/lib/equipment-type";
@@ -3232,9 +3232,27 @@ async function handleChatTurn(
       console.warn("[notebook-chat] referenced-page read failed (retrieved chunks only):", err instanceof Error ? err.message : err);
     }
   }
+  // #6300: complete partially retrieved dense spec-table pages by pulling the remaining admitted
+  // sibling chunks on the same physical page (same doc/approval/model-table scope, appended last
+  // so no citation number moves; same-page chunks share the page's single `[n]`). Fail-open.
+  let samePageSiblingChunks: ManualChunk[] = [];
+  if (notebookRetrieval && !oemRetrieval && retrievedChunks.length > 0) {
+    try {
+      samePageSiblingChunks = await withTenantContext(ctx.tenantId, (client) =>
+        retrieveSamePageSiblingChunks(client, ctx.tenantId, retrievedChunks, {
+          docIds,
+          approvedSourceDocIds: docIds,
+          existing: [...retrievedChunks, ...safetyChapterChunks, ...referencedPageChunks],
+          recordNumber: retrievalDiagnostics.recordNumber ?? null,
+        }),
+      );
+    } catch (err) {
+      console.warn("[notebook-chat] same-page sibling read failed (retrieved chunks only):", err instanceof Error ? err.message : err);
+    }
+  }
   const chunks: ManualChunk[] =
-    safetyChapterChunks.length > 0 || referencedPageChunks.length > 0
-      ? [...retrievedChunks, ...safetyChapterChunks, ...referencedPageChunks]
+    safetyChapterChunks.length > 0 || referencedPageChunks.length > 0 || samePageSiblingChunks.length > 0
+      ? [...retrievedChunks, ...safetyChapterChunks, ...referencedPageChunks, ...samePageSiblingChunks]
       : retrievedChunks;
   // No document selected and the library's pages were for the bound model, not
   // the model this message names: the turn has no passages (so nothing below

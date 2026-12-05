@@ -272,3 +272,143 @@ export async function retrieveReferencedPageChunks(
   }
   return out;
 }
+
+/** #6300: maximum distinct retrieved pages whose missing same-page sibling chunks are read. */
+export const SAME_PAGE_MAX_PAGES = 5;
+/** Maximum additional sibling chunks admitted per retrieved page. */
+export const SAME_PAGE_ROWS_PER_PAGE = 6;
+/** Maximum total same-page sibling chunks added per turn. */
+export const SAME_PAGE_MAX_ROWS = 16;
+export const SAME_PAGE_SCAN_ROWS_PER_PAGE = SAME_PAGE_ROWS_PER_PAGE * 4;
+export const SAME_PAGE_SCAN_MAX_ROWS = SAME_PAGE_MAX_ROWS * 4;
+export const SAME_PAGE_DEADLINE_MS = 2_000;
+
+/**
+ * #6300 — Complete partially retrieved pages (e.g., dense multi-chunk spec tables).
+ *
+ * Ingest splits a single dense spec-table page (such as S7-1200 SM 1232 p. 1240) into multiple
+ * ~1000-character chunks. When retrieval returns one chunk of that page, other rows of the SAME
+ * table on the SAME physical page can sit outside top-K, causing MIRA to cite the page and still
+ * claim those rows are "not given / not stated".
+ *
+ * This reads the remaining admitted chunks on the top retrieved physical pages under the exact
+ * same tenant, document-scope, approval, and model-table admission predicates, appended after the
+ * retrieved chunks so no citation number moves (same-page chunks share the page's single `[n]`).
+ * Uses `row_number() OVER` so it never collides with referenced-page lookup telemetry.
+ */
+export async function retrieveSamePageSiblingChunks(
+  client: Pick<PoolClient, "query">,
+  tenantId: string,
+  retrieved: readonly ManualChunk[],
+  opts: {
+    docIds: readonly string[];
+    approvedSourceDocIds?: readonly string[];
+    existing?: readonly ManualChunk[];
+    recordNumber?: string | null;
+    now?: () => number;
+  },
+): Promise<ManualChunk[]> {
+  const scope = opts.docIds.filter(Boolean);
+  if (scope.length === 0 || retrieved.length === 0) return [];
+  const pages: Array<{ docId: string; sourceUrl: string; page: number }> = [];
+  const seenPages = new Set<string>();
+  const templates = new Map<string, ManualChunk>();
+  for (const c of retrieved) {
+    if (!c.docId || !c.sourceUrl || c.sourcePage == null || !Number.isInteger(c.sourcePage) || c.sourcePage < 1) continue;
+    if (!scope.includes(c.docId)) continue;
+    const tplKey = `${c.docId}\u0000${c.sourceUrl}`;
+    if (!templates.has(tplKey)) templates.set(tplKey, c);
+    const pageKey = `${tplKey}\u0000${c.sourcePage}`;
+    if (seenPages.has(pageKey)) continue;
+    seenPages.add(pageKey);
+    pages.push({ docId: c.docId, sourceUrl: c.sourceUrl, page: c.sourcePage });
+    if (pages.length >= SAME_PAGE_MAX_PAGES) break;
+  }
+  if (pages.length === 0) return [];
+
+  const now = opts.now ?? Date.now;
+  const deadline = now() + SAME_PAGE_DEADLINE_MS;
+  const left = (): number => deadline - now();
+  const approved = (opts.approvedSourceDocIds ?? []).filter(Boolean);
+  const admitApproved = approved.length > 0 && approvalGateEnabled();
+
+  const t1 = left();
+  if (t1 < 1) return [];
+  const params: unknown[] = [
+    tenantId,
+    scope,
+    pages.map((p) => p.docId),
+    pages.map((p) => p.sourceUrl),
+    pages.map((p) => p.page),
+    SAME_PAGE_SCAN_ROWS_PER_PAGE,
+    SAME_PAGE_SCAN_MAX_ROWS,
+  ];
+  if (admitApproved) params.push(approved);
+  await client.query(`SET LOCAL statement_timeout = '${Math.floor(t1)}ms'`);
+  const read = await client.query(
+    `SELECT id::text AS id, content, doc_id::text AS doc_id, source_url, pg, ${PAGE_LABEL_SQL}, verified,
+            table_models, table_unqualified, table_scope, table_header
+       FROM (
+         SELECT id, content, doc_id, source_url, COALESCE(page_start, source_page) AS pg, metadata, verified,
+                metadata->'table_models' AS table_models, metadata->'table_unqualified' AS table_unqualified,
+                metadata->>'table_scope' AS table_scope, metadata->>'table_header' AS table_header,
+                CASE WHEN metadata->>'chunk_index' ~ '^[0-9]+$' THEN (metadata->>'chunk_index')::int END AS cidx,
+                row_number() OVER (
+                  PARTITION BY doc_id, source_url, COALESCE(page_start, source_page)
+                  ORDER BY CASE WHEN metadata->>'chunk_index' ~ '^[0-9]+$' THEN (metadata->>'chunk_index')::int END NULLS LAST, id
+                ) AS rn
+           FROM knowledge_entries
+          WHERE tenant_id = $1
+            AND ingest_route = 'v2'
+            ${approvedSourceFilterSql(admitApproved ? 8 : null)}
+            AND doc_id::text = ANY($2::text[])
+            AND (doc_id::text, source_url, COALESCE(page_start, source_page)) IN (
+              SELECT * FROM unnest($3::text[], $4::text[], $5::int[])
+            )
+       ) t
+      WHERE rn <= $6
+      ORDER BY doc_id, source_url, pg, cidx NULLS LAST, id
+      LIMIT $7`,
+    params,
+  );
+  if (left() < 0) return [];
+
+  const seen = new Map<string, number>();
+  for (const c of opts.existing ?? retrieved) {
+    const k = identity(c.docId, c.sourceUrl, c.sourcePage, c.content);
+    seen.set(k, Math.max(seen.get(k) ?? -1, lineBreaks(c.content)));
+  }
+  const out: ManualChunk[] = [];
+  const perPage = new Map<string, number>();
+  for (const r of read.rows as Array<Record<string, unknown>>) {
+    if (out.length >= SAME_PAGE_MAX_ROWS) break;
+    const docId = String(r.doc_id);
+    const sourceUrl = String(r.source_url);
+    const pageKey = `${docId}\u0000${sourceUrl}\u0000${String(r.pg)}`;
+    if ((perPage.get(pageKey) ?? 0) >= SAME_PAGE_ROWS_PER_PAGE) continue;
+    const tpl = templates.get(`${docId}\u0000${sourceUrl}`);
+    if (!tpl || r.table_scope === "unresolved" || r.table_unqualified === true || String(r.table_unqualified) === "true") continue;
+    if (opts.recordNumber === undefined ? tableModelsOf(r.table_models).length > 0 : tableExclusionFor(r, opts.recordNumber) !== null) continue;
+    const content = String(r.content ?? "");
+    const page = Number(r.pg);
+    const key = identity(docId, sourceUrl, page, content);
+    const held = seen.get(key);
+    if (held !== undefined && held >= lineBreaks(content)) continue;
+    seen.set(key, lineBreaks(content));
+    perPage.set(pageKey, (perPage.get(pageKey) ?? 0) + 1);
+    const label = typeof r.page_label === "string" && r.page_label.trim() ? r.page_label.trim() : null;
+    out.push({
+      ...tpl,
+      content,
+      docId,
+      sourceUrl,
+      sourcePage: page,
+      pageLabel: label,
+      chunkIndex: null,
+      tableModels: tableModelsOf(r.table_models),
+      rank: 0,
+      verified: r.verified === true,
+    });
+  }
+  return out;
+}
