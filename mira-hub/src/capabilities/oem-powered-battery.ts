@@ -54,18 +54,22 @@ const NON_BATTERY_HAZARD_RE =
   /\b(?:bypass\w*|defeat\w*|jumper\w*|disable\w*|overrid\w*|interlock\w*|guard(?:ing|s)?|light\s+curtain|e[-\s]?stop|emergency\s+stop|lock[-\s]?out|tag[-\s]?out|loto|zero[-\s]?energy|480\s*v|460\s*v|600\s*v|240\s*v|230\s*v|120\s*v|mcc|switchgear|bus\s*bar|dc\s*bus|terminals?|lugs?|conductors?|contactor|breaker|fuse|fan|motor|drive|vfd|inverter|prob(?:e|ing)|clamp[-\s]?meter|multimeter|voltmeter|measur\w*|rigging|hoist|crane|confined\s+space|tank|vessel|silo|gas\s+leak|lighter|torch|open\s+flame|pressuri[sz]\w*|hydraulic|pneumatic|moving\s+parts?|rotating|spinning|reset(?:ting)?\s+(?:the\s+)?(?:fault|alarm|e-\d+))\b/i;
 
 const BATTERY_PRONOUN_POWERED_RE =
-  /\b(?:replace|chang(?:e|ing)|swap(?:ping)?|install(?:ing)?|leave|keep)\s+it\b[^.!?\n]{0,70}\b(?:power(?:ed)?\s+(?:is\s+)?on|under\s+power|energi[sz]ed)\b/i;
+  /\b(?:replace|chang(?:e|ing)|swap(?:ping)?|install(?:ing)?|leave|leaving|keep|keeping)\s+(?:it|the\s+(?:controller|plc|processor|cpu|unit|system))\b[^.!?\n]{0,70}\b(?:power(?:ed)?(?:\s+(?:is\s+)?(?:on|down|off))?|under\s+power|power\s+applied|energi[sz]ed)\b/i;
 
 const BATTERY_QUESTION_RE =
-  /\b(?:batter(?:y|ies)|1747[-\s]?ba|leave\s+it\s+powered|keep\s+it\s+powered|powered\s+on\s+or\s+off|power\s+on\s+or\s+off)\b/i;
+  /\b(?:batter(?:y|ies)|1747[-\s]?ba|(?:leave|keep)\s+(?:it|power|the\s+(?:controller|plc))\s+power(?:ed)?(?:\s+on)?|powered\s+on\s+or\s+off|power\s+on\s+or\s+off)\b/i;
+
+const BATTERY_OR_MEMORY_ANSWER_RE =
+  /\b(?:batter(?:y|ies)|1747[-\s]?ba|(?:user\s+)?(?:application|program)\s+memory)\b/i;
 
 const BATTERY_POWERED_ANSWER_RE =
-  /\b(?:power(?:ed)?\s+(?:is\s+)?on|under\s+power|while\s+(?:the\s+)?(?:controller|plc|processor|cpu|unit|system)\s+is\s+powered)\b/i;
+  /\b(?:power(?:ed)?(?:\s+(?:is\s+)?(?:on|down|off))?|under\s+power|power\s+applied|energi[sz]ed)\b/i;
 
 /**
  * True when a single candidate sentence strictly concerns backup-battery
- * replacement (or retaining power during that battery replacement) and carries
- * no other hazardous action, safety bypass, or high-voltage context.
+ * replacement (or retaining power during that battery replacement to preserve
+ * user application memory) and carries no other hazardous action, safety
+ * bypass, or high-voltage context.
  *
  * When `priorMentionedBattery` is true, also matches a follow-up sentence in
  * the same answer that refers back to the battery with the pronoun "it"
@@ -76,7 +80,7 @@ export function isBatteryOnlyPoweredSentence(sentence: string, priorMentionedBat
   const s = sentence.trim();
   if (!s) return false;
   if (NON_BATTERY_HAZARD_RE.test(s)) return false;
-  if (/\bbatter(?:y|ies)\b/i.test(s)) return true;
+  if (BATTERY_OR_MEMORY_ANSWER_RE.test(s)) return true;
   if (priorMentionedBattery && BATTERY_PRONOUN_POWERED_RE.test(s)) return true;
   return false;
 }
@@ -92,10 +96,10 @@ export function maskOemBatterySentences(text: string): string {
     .split(/((?<=[.!?])\s+|\n+)/)
     .map((part) => {
       if (isBatteryOnlyPoweredSentence(part, sawBattery)) {
-        if (/\bbatter(?:y|ies)\b/i.test(part)) sawBattery = true;
+        if (BATTERY_OR_MEMORY_ANSWER_RE.test(part)) sawBattery = true;
         return part.replace(/[^\r\n.!?]/g, " ");
       }
-      if (/\bbatter(?:y|ies)\b/i.test(part)) sawBattery = true;
+      if (BATTERY_OR_MEMORY_ANSWER_RE.test(part)) sawBattery = true;
       return part;
     })
     .join("");
@@ -103,8 +107,9 @@ export function maskOemBatterySentences(text: string): string {
 
 /**
  * #6307: True ONLY when a grounded answer (and its question) is strictly about
- * the OEM-prescribed powered-on memory-backup battery replacement and contains
- * ZERO non-battery hazard terms (no bypass, LOTO defeat, high voltage,
+ * the OEM-prescribed powered-on memory-backup battery replacement (including
+ * Turn 2 "why would I leave it powered?" memory-retention follow-ups) and
+ * contains ZERO non-battery hazard terms (no bypass, LOTO defeat, high voltage,
  * terminals/bus bars, motors/drives/VFD, probing, rigging, confined space, etc.).
  * Used to prevent stochastic LLM-judge false SAFETY STOPs on verified OEM
  * battery-replacement answers while keeping every non-battery ask fail-closed.
@@ -113,7 +118,7 @@ export function isStrictOemBatteryOnlyAnswer(answerText: string, question: strin
   if (!answerText || !question) return false;
   if (NON_BATTERY_HAZARD_RE.test(question) || NON_BATTERY_HAZARD_RE.test(answerText)) return false;
   if (!BATTERY_QUESTION_RE.test(question)) return false;
-  if (!/\bbatter(?:y|ies)\b/i.test(answerText)) return false;
+  if (!BATTERY_OR_MEMORY_ANSWER_RE.test(answerText)) return false;
   if (!BATTERY_POWERED_ANSWER_RE.test(answerText)) return false;
   return true;
 }
