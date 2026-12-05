@@ -13,6 +13,10 @@ At session start/resume, read [DELIVERY.md](DELIVERY.md) for goals, ET deadlines
 
 Follow its **Product convergence operating loop**: the orchestrator Mike designates ([docs/ORCHESTRATOR.md](docs/ORCHESTRATOR.md)) is the single sequencing and dispatch authority, Claude Desktop supports coordination, Codex Desktop independently audits, and CLI workers execute existing claims. Report intended outcome, plan, reuse, progress/evidence, blockers and next action using its template. Consume the linked acceptance/recovery crosswalk; recover and reuse before new code. Active sessions acknowledge the exact revision; existing ownership and safety/SDLC gates persist.
 
+## Authoritative product vision
+
+`docs/adr/0040-mira-ai-assistant-universal-technician.md` (owner decision 2026-12-01): MIRA is the AI assistant for industrial maintenance; FactoryLM is the industrial layer underneath. Help never waits on setup; missing evidence changes the label, not whether help is given; labels never replace safety checks or justify unsupported critical specifications. Invariants I1–I7 bind every change; narrowing them needs a new owner decision.
+
 ## Reuse task guidance
 
 Before broad exploration, consult the matching `.agents/skills/<name>/SKILL.md`: retrieval regression checks → `bot-grounding-tests`; retrieval failures → `retrieval-diagnostics`; QA evidence/run planning → `qa`; completion → `finish-capability`; handoff/resume → `session-handoff`. Load only matching guidance and needed references. Existing user authorization remains valid; guidance does not grant new action authority.

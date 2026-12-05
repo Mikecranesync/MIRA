@@ -7,7 +7,7 @@ description: Use whenever a feature request, customer ask, or PR proposes expand
 
 Prevent feature creep. Keep the product sellable as a focused industrial-maintenance-intelligence SaaS.
 
-The product wedge is **the maintenance-context layer that makes messy factory data trustworthy for AI, plus the grounded agent (MIRA) that proves it by diagnosing with citations** (`NORTH_STAR.md`). Lead with the context layer, not the copilot. Adapters (Slack, Telegram, Teams, Ignition, QR, web) are retained surfaces that render the same approved-context answer. Anything outside that needs strong justification.
+The product (ADR-0040, 2026-12-01) is **MIRA, the AI assistant for industrial maintenance, on FactoryLM's industrial context and knowledge layer**. Scope is industrial maintenance — general help across equipment is in scope; unrelated topics, SCADA/CMMS replacement and control writes are not. Adapters (Slack, Telegram, Teams, Ignition, QR, web) are retained surfaces that render the same answer: grounded and cited where approved context exists, labelled general guidance where it does not. Anything outside that needs strong justification.
 
 ## Three tiers
 
@@ -45,7 +45,7 @@ These break the wedge. Push back hard:
 - Generic executive dashboards (we're not Power BI)
 - Custom consulting-only dashboards (one-off, not reusable)
 - Uncontrolled write access to live equipment (safety-critical)
-- Generic chatbot functionality (we're not ChatGPT for factories)
+- Off-topic, non-maintenance chatbot functionality (MIRA *is* the ChatGPT-class assistant for industrial maintenance — ADR-0040 — but not for unrelated topics)
 - Voice-only interfaces as primary surface (no voice-only primary surface)
 - Public-facing marketing-driven content generation (not the product)
 - Compliance / audit reporting as primary product (adjacent at best)

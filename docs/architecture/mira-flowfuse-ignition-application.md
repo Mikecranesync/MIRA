@@ -17,7 +17,7 @@ These are scope walls, not preferences (`mira-saas-scope-guard`):
 - **MIRA does not replace Ignition.** No SCADA, no HMI replacement, no historian replacement. The customer keeps Ignition; MIRA rides on top as an Ignition Module (ADR-0021).
 - **MIRA does not host the customer's MQTT broker.** Making ourselves the broker competes with Mosquitto/HiveMQ/Cirrus Link and adds plant-side ops we don't want (ADR-0021, rejected alternatives).
 - **MIRA does not write to the plant.** Read-only toward equipment; no PLC/VFD writes ship.
-- **MIRA is not a generic chatbot.** Every answer is grounded and UNS-located, or it asks first.
+- **MIRA is the AI assistant for industrial maintenance (ADR-0040).** Every answer is labelled by its evidence; asset-specific claims are grounded and UNS-located, or MIRA asks first.
 
 ## What each layer does *for* MIRA
 
@@ -37,7 +37,7 @@ This is the existing flow, with real components named:
 technician chat (Slack / Ignition HMI / Telegram)
    → intent classification + safety keywords        (mira-bots/shared/guardrails.py, engine.py)
    → UNS asset/component resolution                 (mira-bots/shared/uns_resolver.py)
-   → UNS CONFIRMATION GATE — confirm before troubleshooting   (engine.py; non-negotiable)
+   → UNS CONFIRMATION GATE — confirm before asset-specific claims (engine.py; ADR-0040)
    → live tag snapshot (where available)            (ask_api/app.py today; see gap below)
    → document + KG retrieval (manuals, wiring, WOs)  (rag_worker.py, neon_recall.py)
    → cited answer                                    (citation_compliance.py)

@@ -65,7 +65,7 @@ Invoke for any task that:
 - **General or educational questions** ("what is a VFD?") need no gate.
 - **`cross_asset` turns** are handled as surveys, not single-asset diagnosis.
 
-A code path that emits troubleshooting advice before the gate is a **bug**. `/mira-run-hallucination-audit` exists to find these.
+A code path that emits an **asset-specific** claim (value, fault meaning, wiring, reset step for a named machine) before the gate is a **bug**. Safe, labelled general help before the gate is required (ADR-0040 I2), and so is answering an answerable maintenance question rather than replying with a confirmation question alone. `/mira-run-hallucination-audit` checks both directions.
 
 ## 4. Constraints
 
@@ -86,7 +86,7 @@ A code path that emits troubleshooting advice before the gate is a **bug**. `/mi
 
 ### 4.3 The location gate
 
-- **UNS-020** `[FATAL]` On a chat surface, a gated intent cannot reach troubleshooting without passing through the gate. New chat front doors (Teams, email, voice, web chat) must invoke the gate; they cannot bypass to direct LLM completion. New direct-connection surfaces instead carry a UNS identifier on every turn and reject a turn without one (§3).
+- **UNS-020** `[FATAL]` On a chat surface, an **asset-specific** claim or identity-dependent action (a value, fault meaning, wiring, reset step or procedure for the installed machine) cannot be emitted without passing through the gate. Safe, labelled general guidance before confirmation is required, not blocked (ADR-0040 I2, §3). New chat front doors (Teams, email, voice, web chat) must invoke the gate; they cannot bypass to direct LLM completion. New direct-connection surfaces instead carry a UNS identifier on every turn and reject a turn without one (§3).
 - **UNS-021** `[FATAL]` Never auto-confirm context based on a thumbs-up emoji reaction or a single-character reply. Require text confirmation or an explicit button click.
 - **UNS-022** `[FATAL]` Never default to "common asset", "Line 1", or any other guess. When no UNS match exists, ask for context; do not fabricate.
 - **UNS-023** `[WARNING]` When confidence is `low` (only message-text hint, no UNS match), ask the technician for context rather than presenting a candidate.
@@ -108,13 +108,14 @@ A code path that emits troubleshooting advice before the gate is a **bug**. `/mi
 When implementing or reviewing the gate, walk these steps in order:
 
 1. **Receive technician message** at the front-door adapter (Slack: `mira-bots/slack/bot.py`).
-2. **Extract candidates** — asset, line, area, machine, component, symptom, fault_code — from message text + thread context + user profile. All extraction lives in `uns_resolver.py`; do not duplicate.
-3. **Search the UNS** via `uns_resolver.resolve_uns_path()`. For multi-candidate use `resolve_uns_path_multi()`.
-4. **Identify candidates** — top K (default 3) `(site, area, line, asset, component, fault, evidence)` tuples.
-5. **Gather evidence** for the top candidate: message hint, work-order history hit, PLC tag match, manual reference, prior session context, technician profile hint.
-6. **Send the confirmation message** to Slack. The structured payload contains site / area / line / machine / asset / component / fault / evidence list / confidence band / confirm-buttons.
-7. **Wait** for confirmation, correction, or "different asset". Implement timeout + re-prompt cycle.
-8. **Only after confirmation** clear `pending_uns_confirm` and begin troubleshooting.
+2. **Reply at once with safe, labelled general guidance** (ADR-0040 I2): what the symptom usually means and safe, non-intrusive first checks, nothing specific to the installed machine. This reply never waits for the steps below: it goes out the same way when the lookup is slow, fails, or finds nothing.
+3. **Extract candidates** — asset, line, area, machine, component, symptom, fault_code — from message text + thread context + user profile. All extraction lives in `uns_resolver.py`; do not duplicate.
+4. **Search the UNS** via `uns_resolver.resolve_uns_path()`. For multi-candidate use `resolve_uns_path_multi()`.
+5. **Identify candidates** — top K (default 3) `(site, area, line, asset, component, fault, evidence)` tuples.
+6. **Gather evidence** for the top candidate: message hint, work-order history hit, PLC tag match, manual reference, prior session context, technician profile hint.
+7. **Add the confirmation** — in the first reply when it is ready, otherwise as a follow-up: with a candidate, the structured payload (site / area / line / machine / asset / component / fault / evidence list / confidence band / confirm-buttons); with zero candidates, a targeted question for asset, line or component.
+8. **Wait** for confirmation, correction, or "different asset" before any asset-specific claim or identity-dependent action. Implement timeout + re-prompt cycle. General help keeps flowing meanwhile.
+9. **Only after confirmation** clear `pending_uns_confirm` and give asset-specific claims and steps.
 
 ### Confirmation message shape
 
@@ -135,7 +136,9 @@ Evidence:
 
 Confidence: <high|medium|low>
 
-Confirm before I troubleshoot.
+General guidance meanwhile (not specific to this machine): <what the symptom usually means and safe first checks>.
+
+Confirm this is the asset and I'll give you the steps for it.
 [ ✅ Yes ]   [ ✏️ Different asset ]   [ ❌ Wrong, let me clarify ]
 ```
 
@@ -143,19 +146,20 @@ Slack rendering uses block-kit; the engine returns a structured payload that the
 
 ## 6. Edge cases
 
-- **No UNS match at all** → don't fabricate. Ask for asset/line/component (UNS-022, UNS-023).
+- **No UNS match at all** → don't fabricate. Give the labelled general guidance (step 2) and ask for asset/line/component (UNS-022, UNS-023).
 - **Multiple equally-likely candidates** → present top 2 side-by-side and ask the technician to pick.
 - **Technician corrects the candidate** → record the correction as evidence for future inference; begin troubleshooting with the corrected context.
 - **Technician changes asset mid-thread** → reset the gate (UNS-025).
 - **Quick repeat fault on same asset** → prior-session context is evidence, but still confirm.
-- **Imperative language ("just tell me how to fix the conveyor")** → still gate. The gate is cheap; the bug is expensive.
+- **Imperative language ("just tell me how to fix the conveyor")** → give safe, labelled general guidance now and still gate the asset-specific steps. The gate is cheap; an unconfirmed machine-specific claim is expensive.
 
 ## 7. Anti-patterns (these are bugs)
 
-- Returning troubleshooting advice on the first message without confirmation (UNS-020).
+- Returning an asset-specific claim or identity-dependent step on the first message without confirmation (UNS-020).
+- Replying to an answerable maintenance question with a confirmation question alone (ADR-0040 I2).
 - Defaulting to a guess (UNS-022).
 - Marking confidence `high` without a UNS match (UNS-024).
-- Skipping the gate when the technician uses imperative language.
+- Skipping the gate for asset-specific steps when the technician uses imperative language.
 - Auto-verifying the candidate after a thumbs-up reaction (UNS-021).
 - Hand-formatting `f"enterprise.knowledge_base.{mfr}.{model}"` (UNS-001).
 - Lowercase ad-hoc via `.lower().replace(" ", "_")` (UNS-002).
@@ -166,7 +170,7 @@ Slack rendering uses block-kit; the engine returns a structured payload that the
 |---|---|---|
 | Resolver returns `model="f0004"` for "powerflex 525 f0004" | Fault code not stripped from model candidates | Verify `_extract_fault_codes()` runs before `_find_model_near_vendor()` (UNS-011) |
 | UNS path has mixed case | Slug not via `uns.slug()` | Replace ad-hoc lowercasing with `uns.slug()` (UNS-002, UNS-003) |
-| Engine begins troubleshooting on first message | FSM transition allowed pre-gate | Audit `mira-bots/shared/engine.py`; restore the `pending_uns_confirm` gate for gated intents (UNS-020) |
+| Engine emits an asset-specific claim or step on the first message | FSM transition allowed pre-gate | Audit `mira-bots/shared/engine.py`; keep the `pending_uns_confirm` gate on asset-specific content while still serving labelled general guidance (UNS-020; the Python engine's confirmation-only first reply is interim, #6284) |
 | `kg_entities` rows missing `uns_path` | New writer skipped the resolver | Add `uns_path` population at the writer or migrate with backfill (UNS-030) |
 | MQTT topic ingestion produces invalid ltree | Free-form replace shortcut | Route through `uns.py` builders (UNS-040) |
 | Context persists after technician switches asset | `_clear_diagnostic_carryover` not called | Wire it on asset-change detection (UNS-025) |
@@ -183,7 +187,7 @@ Before declaring a UNS-touching change complete, verify all of:
 - [ ] Resolver extraction happens once per turn; downstream consumers read `state["uns_context"]`.
 - [ ] Confidence reported to the technician in bands (derived from the resolver's float).
 - [ ] Offline mode produces a useful result (DB optional).
-- [ ] On chat surfaces, gated intents cannot reach troubleshooting without passing the gate; direct connections reject turns without a UNS identifier.
+- [ ] On chat surfaces, asset-specific claims and identity-dependent steps cannot be emitted without passing the gate, and answerable questions still get safe, labelled general guidance; direct connections reject turns without a UNS identifier.
 - [ ] The confirmation message contains site / area / line / machine / asset / component / fault + evidence + confidence + buttons.
 - [ ] Auto-confirmation on emoji reactions blocked.
 - [ ] `_clear_diagnostic_carryover` wired on asset-change.

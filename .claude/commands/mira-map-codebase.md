@@ -19,7 +19,7 @@ Produce or refresh a high-level map of the MIRA codebase, the critical product f
 3. **Trace the MIRA-critical flow** (use `/mira-trace-technician-flow` for the deep version) and list each hop's file path.
 4. **Identify missing architecture pieces** against `.claude/CLAUDE.md`:
    - Is the UNS resolver wired into the Slack handler?
-   - Is the confirmation-gate enforced before troubleshooting?
+   - Is the confirmation-gate enforced before asset-specific claims, without blocking labelled general help (ADR-0040)?
    - Are KG writes going through `kg_writer.py`?
    - Are ingest chunks tagged with `uns_path`?
    - Are work-order creates draft-first?

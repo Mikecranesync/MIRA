@@ -70,7 +70,7 @@ If a constraint here doesn't trace to one of these files, that's a bug in this s
 ```
         ┌─────────────────────────────────────────┐
         │ Slack technician (front door)            │
-        │ (Telegram / Teams optional, same engine) │
+        │ (Telegram / Teams optional, same contract) │
         └────────────────┬─────────────────────────┘
                          │
         ┌────────────────▼─────────────────────────┐
@@ -89,14 +89,14 @@ UNS / MQTT          KG + component        Customer docs +
  system)            (memory)              (evidence)
 ```
 
-Lines that cross these layers do so through the engine. New front doors must connect to the engine; new context sources must register through the UNS layer; new evidence sources must be cited through the citation-compliance pipeline.
+Lines that cross these layers do so through the engine. New front doors must connect to the existing canonical server seam for its workflow (the Notebook chat endpoint for web and mobile, `mira-bots/shared/engine.py` for bot adapters); new context sources must register through the UNS layer; new evidence sources must be cited through the citation-compliance pipeline.
 
 ## 4. Constraints
 
 ### 4.1 Product wedge
 
-- **PLT-001** `[FATAL]` MIRA is not a generic chatbot. Replies that are not grounded in plant context, manuals, work orders, or component templates must be rerouted to "I don't have evidence for that yet."
-- **PLT-002** `[FATAL]` Slack is the front door. Adding a new front door (web chat, voice, email, etc.) must preserve the Slack contract: same engine, same gate, same grounding. See `.claude/CLAUDE.md` "North Star architecture".
+- **PLT-001** `[FATAL]` MIRA is the AI assistant for industrial maintenance (ADR-0040). Every reply is useful and labelled by what it rests on: equipment-specific claims are grounded in plant context, manuals, work orders or component templates; anything else is clearly labelled general guidance with no page citations and no unsupported critical values. Off-topic (non-maintenance) drift is out of scope.
+- **PLT-002** `[FATAL]` The conversation is the front door (ADR-0040 I1); Slack is one adapter among the shared shell and the other surfaces. Every front door uses the existing canonical server seam for its workflow (the Notebook chat endpoint for web and mobile, `mira-bots/shared/engine.py` for bot adapters) and preserves the same contract: same evidence labels, same evidence and safety semantics. A front door that forks evidence or safety handling fails this rule. See `.claude/CLAUDE.md` "North Star architecture".
 - **PLT-003** `[FATAL]` Never replace SCADA or CMMS. MIRA augments them; it never becomes them. Cross-check with `mira-saas-scope-guard` before approving any feature that looks SCADA-adjacent.
 - **PLT-004** `[FATAL]` Never expose arbitrary PLC writes through MIRA. PLC reads via `mira-relay`/`mira-connect` (when shipped) are read-only by default; write paths require a separate, audited interface and explicit human approval.
 
@@ -130,8 +130,8 @@ See `docs/environments.md` for the full table.
 
 ### 4.6 Grounding contract
 
-- **PLT-050** `[FATAL]` Chat surfaces (Slack, Telegram, email, web): confirm the UNS location before troubleshooting. Direct connections (Ignition, MQTT/Sparkplug, PLC bridge, Hub display, QR) are UNS-certified by construction and skip the chat gate; an asset-specific turn with no UNS identifier is rejected with `uns_required`. General or educational questions need no gate. See `.claude/rules/uns-confirmation-gate.md` and `.claude/rules/direct-connection-uns-certified.md`.
-- **PLT-051** `[WARNING]` Every claim cites at least one of: UNS / asset namespace, MQTT / live tag data, PLC tag map, customer manuals, wiring diagrams, work-order history, verified KG relationships, technician confirmation, admin-approved component profile.
+- **PLT-050** `[FATAL]` Chat surfaces (Slack, Telegram, email, web): confirm the UNS location before asset-specific claims or identity-dependent safety-critical actions; never before giving labelled general help (ADR-0040). Direct connections (Ignition, MQTT/Sparkplug, PLC bridge, Hub display, QR) are UNS-certified by construction and skip the chat gate; an asset-specific turn with no UNS identifier is rejected with `uns_required`. General or educational questions need no gate. See `.claude/rules/uns-confirmation-gate.md` and `.claude/rules/direct-connection-uns-certified.md`.
+- **PLT-051** `[WARNING]` Every equipment-specific claim cites at least one of (general guidance is allowed uncited when labelled `general_reasoning`, ADR-0040): UNS / asset namespace, MQTT / live tag data, PLC tag map, customer manuals, wiring diagrams, work-order history, verified KG relationships, technician confirmation, admin-approved component profile.
 - **PLT-052** `[WARNING]` Feature changes that can lower groundedness scores must call that out in the PR. See `mira-bots/shared/citation_compliance.py` and `mira-bots/shared/benchmark_db.py`.
 
 ### 4.7 Knowledge graph
@@ -160,8 +160,8 @@ See `docs/environments.md` for the full table.
 ## 5. Workflow — reviewing a feature proposal
 
 1. **Locate the wedge.** Does this request align with the maintenance-intelligence wedge? If unclear → activate `mira-saas-scope-guard` and reroute.
-2. **Locate the front door.** Does this preserve Slack as the front door? If a new front door is proposed, does it route through `mira-bots/shared/engine.py`?
-3. **Locate the evidence.** Does this surface grounded answers (UNS, KG, manuals, WO history) or does it produce un-grounded chat? If un-grounded, refuse.
+2. **Locate the surface.** The conversation is the front door (PLT-002); Slack is one adapter. Does the surface reuse the canonical server seam for its workflow (the Notebook chat endpoint for web and mobile, `shared/engine.py` for the bot adapters) and keep the shared evidence and safety contract? A surface that forks evidence or safety handling is a defect.
+3. **Locate the evidence.** Does every answer say what it rests on — grounded (UNS, KG, manuals, WO history) or clearly labelled general guidance (ADR-0040 I3)? Unlabelled general chat, or general guidance that states unsupported critical values, is a defect; labelled general help is required behaviour.
 4. **Locate the safety surface.** Could this surface advice on energized equipment, LOTO, confined spaces? If yes → activate `mira-industrial-safety`.
 5. **Locate the environment.** Does this touch prod NeonDB, the VPS, the production bot, or the KG `verified` set without staging gate? If yes → refuse or require explicit human override.
 6. **Locate the abstractions.** Does this add LangChain/TensorFlow/n8n or a wrapper over the LLM call? If yes → refuse.
@@ -183,7 +183,7 @@ See `docs/environments.md` for the full table.
 Before declaring a feature proposal aligned with `mira-platform`, confirm all of:
 
 - [ ] Aligned with the maintenance-intelligence wedge (or explicitly out-of-scope and routed to `mira-saas-scope-guard`).
-- [ ] Slack front door preserved (or new adapter routes through `shared/engine.py`).
+- [ ] Surface reuses its canonical server seam and the shared evidence and safety contract (PLT-002); no forked evidence or safety path.
 - [ ] Provider cascade preserved (OpenAI → OpenRouter; no Anthropic in the diagnostic cascade).
 - [ ] Environment boundaries respected (no prod psql, no direct VPS docker compose, no feature-branch traffic to `@FactoryLM_Diagnose`).
 - [ ] Secrets via Doppler.

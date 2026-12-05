@@ -13,10 +13,10 @@
 Build a three-panel web application:
 
 1. **Sources** (left) — ingest equipment documentation (manuals, SOPs, schematics, work-order history, sensor logs) and manage which sources are "in context."
-2. **Chat** (center) — ask natural-language questions and get answers **grounded strictly in the ingested sources, with inline numbered citations** back to the exact passage.
+2. **Chat** (center) — ask natural-language questions and get answers **grounded in the ingested sources, with inline numbered citations** back to the exact passage when the sources cover the question, and **useful, labelled general guidance with zero citations** when they do not (ADR-0040).
 3. **Studio** (right) — generate reusable artifacts from the sources: **Troubleshooting Guide, Audio Overview (shift briefing), Maintenance Report, Flashcards, Quiz, Mind Map, Data Table, Video/Slide walkthrough**.
 
-Under the hood it is a **RAG (retrieval-augmented generation) system**: documents are parsed, chunked, embedded, and stored in a vector database; user questions retrieve the most relevant chunks, which are fed to an LLM that must answer only from retrieved context and cite sources.
+Under the hood it is a **RAG (retrieval-augmented generation) system**: documents are parsed, chunked, embedded, and stored in a vector database; user questions retrieve the most relevant chunks, which are fed to an LLM that cites them for every source-backed claim; on a miss it gives labelled general guidance instead of refusing, and never invents a critical value.
 
 Stack (recommended default): **Next.js (React) + TypeScript** frontend, **FastAPI (Python)** backend, **Postgres + pgvector** for data and vectors, **S3-compatible** object storage for files, an **LLM via API (Gemini / Claude / GPT-class)** for generation, and an **embedding model** for retrieval. Deployable to cloud **and** on-premise (a hard requirement for many factory buyers).
 
@@ -36,7 +36,7 @@ Maintenance teams lose an estimated ~30% of their time hunting through scattered
 - **Cut Mean-Time-To-Repair (MTTR):** instant retrieval of the exact procedure, torque spec, or error-code meaning instead of searching binders.
 - **Capture tribal knowledge:** senior technicians' notes and past work orders become permanently queryable, surviving retirement and turnover.
 - **Reduce failures & cost:** industry RAG deployments report large reductions in equipment failures and maintenance cost by removing procedural ambiguity. *(Directional, cite in marketing not in-product.)*
-- **Trust through citations:** unlike a generic chatbot, every answer is grounded in the plant's own documents and shows its sources — critical in safety-sensitive environments.
+- **Trust through citations:** unlike a generic chatbot, every answer says what it rests on — cited to the plant's own documents when it has them, clearly labelled general guidance when it doesn't (ADR-0040) — critical in safety-sensitive environments.
 - **Faster onboarding:** new technicians ramp up by asking questions instead of reading 800-page manuals.
 
 ### 1.4 Non-goals (v1)
@@ -167,7 +167,7 @@ Tag every source with a type so the UI can icon/color it and so retrieval can fi
 
 ### 6.1 The defining feature: grounded, cited answers
 This is the product's core and must be built faithfully:
-- Answers are generated **only** from retrieved passages of the **included** sources. If the sources don't contain the answer, the assistant says so rather than hallucinating.
+- Answers drawn from the **included** sources cite them. If no included passage answers it, the assistant says the search found nothing (a miss, never proof the document lacks it) **and** gives clearly labelled general guidance (no citations, no unsupported critical values) rather than refusing or hallucinating (amended 2026-12-01, ADR-0040 decision 1).
 - Answers render **Markdown** (headings, **bold lead-ins**, bulleted steps, tables, code/mono for error codes & specs).
 - **Inline citation chips**: small numbered pills (e.g. `1`, `2`) placed immediately after the sentence/claim they support. **Clicking a chip opens the Source Viewer at the exact cited passage** (highlighted).
 - Multi-step "thinking" status while generating (observed states: *"Searching your docs…" → "Refining response approach…"*). Show a lightweight animated status line.
@@ -184,7 +184,7 @@ This is the product's core and must be built faithfully:
 
 ### 6.3 System-prompt requirements (maintenance tuning)
 The RAG generation prompt must:
-1. Answer strictly from retrieved context; cite each claim; if unknown, say so.
+1. Cite each claim drawn from retrieved context; when the context has no answer, say so and give labelled general guidance that never states an unsupported critical value (ADR-0040).
 2. Prefer **numbered, step-by-step** procedures for repair/PM questions.
 3. **Surface safety first**: if a procedure involves hazardous energy, lead with a LOTO/PPE safety note and a visible **safety banner** in the UI.
 4. Preserve exact values verbatim (torque specs, part numbers, error codes, voltages) — never paraphrase a number.
@@ -402,7 +402,7 @@ Repo scaffold (frontend + backend + docker-compose), design tokens (`factorylm-d
 - Sources panel: list, include/exclude checkboxes, processing status, Source Viewer.
 - Chat: RAG retrieval + **streaming grounded answers with inline citation chips** → clicking a chip opens the cited passage. Per-answer actions, follow-up chips, "goal" selector, save-to-note.
 - Responsive 3-panel ↔ tab-switcher layout; light/dark.
-- **Definition of done for MVP:** a technician uploads a real equipment manual and gets a correct, cited, step-by-step answer to a maintenance question on desktop and mobile.
+- **Definition of done for MVP:** a technician uploads a real equipment manual and gets a correct, cited, step-by-step answer to a maintenance question on desktop and mobile; an ordinary question the manual does not cover, and an assetless, sourceless first question, both get useful labelled general guidance (acceptance item 4).
 
 ### Phase 2 — Studio + differentiators (weeks 5–8)
 - Studio: **Reports (RCA/PM checklist)** and **Data Table (error-code/spec extraction)** first, then **Audio Overview (Shift Briefing)**, then Flashcards/Quiz, then Mind Map.
@@ -419,7 +419,7 @@ Repo scaffold (frontend + backend + docker-compose), design tokens (`factorylm-d
 
 ## 14. Non-functional requirements
 
-- **Grounding integrity:** answers must not assert facts absent from retrieved sources; must cite; must say "not found in your sources" when appropriate. This is a *correctness* requirement, not a nicety — test it.
+- **Grounding integrity:** evidence-backed claims cite the passage they come from and never assert facts the passage does not contain. When nothing matches, the answer says the search found nothing and gives labelled general guidance with no citations and no unsupported critical values (ADR-0040). This is a *correctness* requirement, not a nicety — test it.
 - **Exact-value fidelity:** numbers/codes/part-numbers rendered verbatim (mono), never paraphrased.
 - **Security & tenancy:** strict per-org / per-workspace data isolation; retrieval filtered to the workspace; encryption at rest & in transit.
 - **On-prem / air-gapped mode:** entire stack runnable with no outbound internet (local models + MinIO). No telemetry leaves the plant when in this mode.
@@ -435,7 +435,7 @@ Repo scaffold (frontend + backend + docker-compose), design tokens (`factorylm-d
 1. Create a workspace, upload a scanned PDF manual → it OCRs, processes to "Ready," and appears in Sources.
 2. Toggle a source off → its content no longer influences answers.
 3. Ask a question answerable from the manual → streamed markdown answer with ≥1 inline citation chip; clicking it opens the Source Viewer at the highlighted passage.
-4. Ask something *not* in the sources → assistant declines/answers "not found," does not fabricate.
+4. Ask an ordinary maintenance question that the sources do not cover → the assistant says the search found nothing, then gives useful labelled general guidance with zero citations. Separately, ask for a critical value the sources do not contain (a rating or setting) → the value is withheld, never invented.
 5. A hazardous-procedure answer shows the **safety banner** and leads with LOTO/PPE.
 6. Generate a **Maintenance Report** and an **Error-Code Table** in Studio; both cite sources and are exportable.
 7. Generate a **Shift Briefing** audio; it plays and reflects the sources.
