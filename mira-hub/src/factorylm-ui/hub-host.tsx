@@ -1962,7 +1962,19 @@ export function HubShellHost() {
       )}
       {/* #5089 + Shift Passdown Slice 1: asset-scoped approved fixes with clickable OEM page links. */}
       {selection && <SavedFixes key={`saved-fixes|${selection.notebookId}`} notebookId={selection.notebookId} refresh={fixesSaved} scope="asset" onOpenCitedPage={(cp) => setPassdownCitedViewer(cp)} />}
-      {selection && <PassdownMenuAction key={`passdown-action|${selection.notebookId}`} enabled={true} onOpen={() => openPassdownSheet(null)} />}
+      {selection && (
+        <PassdownMenuAction
+          key={`passdown-action|${selection.notebookId}`}
+          enabled={Boolean(
+            (openedPagesByNotebook[selection.notebookId]?.length ?? 0) > 0 ||
+              view.thread.turns.length > 0 ||
+              (detail?.sources ?? []).some(
+                (s) => Boolean(s.originFileId) || /\.(png|jpe?g|webp|heic)$/i.test(s.filename ?? ""),
+              ),
+          )}
+          onOpen={() => openPassdownSheet(null)}
+        />
+      )}
       {/* #4982: shown only when NOTEBOOK_WORK_PACKET is on (the panel renders nothing on 404). */}
       {selection && (
         <WorkPacketPanel
