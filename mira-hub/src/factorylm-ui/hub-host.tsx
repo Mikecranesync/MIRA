@@ -1528,7 +1528,7 @@ export function HubShellHost() {
                   page: parsed.page,
                   docId: cite?.docId ?? null,
                   filename: part.source.title || null,
-                  printedLabel: cite?.pageLabel ?? null,
+                  printedLabel: part.source.locator || null,
                   openedAt: new Date().toISOString(),
                 }),
               }));
