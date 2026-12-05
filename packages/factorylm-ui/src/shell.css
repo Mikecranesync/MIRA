@@ -64,7 +64,7 @@
 /* Inline citation pills inside answer prose must NOT inherit the 44x44px block button floor
    (which inflated [1] into a giant blue square breaking line height); keep a crisp 20px pill
    visually and extend its touch target via ::after. */
-.fl-shell button.fl-inline-cite {
+.fl-shell button[aria-label^="Open citation "] {
   position: relative;
   min-block-size: 20px;
   min-inline-size: 20px;
@@ -79,13 +79,13 @@
   vertical-align: 0.12em;
   transition: transform 140ms ease, filter 140ms ease;
 }
-.fl-shell button.fl-inline-cite::after {
+.fl-shell button[aria-label^="Open citation "]::after {
   content: "";
   position: absolute;
   inset: -10px;
 }
-.fl-shell button.fl-inline-cite:hover { filter: brightness(1.08); transform: translateY(-0.5px); }
-.fl-shell button.fl-inline-cite:active { transform: translateY(0); }
+.fl-shell button[aria-label^="Open citation "]:hover { filter: brightness(1.08); transform: translateY(-0.5px); }
+.fl-shell button[aria-label^="Open citation "]:active { transform: translateY(0); }
 /* The one current row is styled whether it is a button (host opener) or an inert <li>. */
 .fl-shell button[aria-current="page"],
 .fl-tree__row[aria-current="page"] { background: var(--fl-workspace-accent-tint); color: var(--fl-workspace-accent-ink); font-weight: 600; }

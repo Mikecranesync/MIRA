@@ -120,13 +120,13 @@ export function CodeBlock({ children }: { children?: ReactNode }) {
   );
 }
 
-/** Compact rounded superscript citation chip; keeps accessible touch area via CSS ::after without blowing up line height. */
+/** Rounded numbered chip ≥24px — PRD §26 forbids tiny hit targets. */
 export function CitationChip({ c, onCite }: { c: EvidenceCitation; onCite?: (c: EvidenceCitation) => void }) {
   return (
     <button
       type="button"
       onClick={() => onCite?.(c)}
-      className="fl-inline-cite mx-0.5 inline-flex min-h-[20px] min-w-[20px] items-center justify-center rounded-full px-1.5 text-[11px] font-semibold leading-none align-baseline"
+      className="mx-0.5 inline-flex min-h-[24px] min-w-[24px] items-center justify-center rounded-full px-1.5 text-xs font-semibold align-baseline"
       style={{ background: "var(--brand-blue)", color: "white" }}
       aria-label={`Open citation ${c.citationId}: ${c.sourceTitle}${c.page != null ? `, page ${c.page}` : ""}`}
     >
