@@ -64,4 +64,4 @@ Especially watch for conflicts with:
 
 ## Marketplace objective lock
 
-The monday.com marketplace lock (through 2026-07-19) has **expired**; the current scope anchor is `NORTH_STAR.md` + `docs/plans/2026-06-01-mira-master-architecture-plan.md` (root `CLAUDE.md` § North Star). Engineering skills that propose architectural changes, refactors, or new features still check that anchor or capture the idea in `docs/ideation/` for later. This is enforced by the `mira-saas-scope-guard` skill — invoke it when a Pocock skill output proposes scope expansion.
+The monday.com marketplace lock (through 2026-07-19) has **expired**; the current scope anchor is `NORTH_STAR.md` + `docs/plans/2026-11-30-continuous-improvement-master-plan.md` (which superseded the June 2026 master architecture plan). Engineering skills that propose architectural changes, refactors, or new features still check that anchor or capture the idea in `docs/ideation/` for later. This is enforced by the `mira-saas-scope-guard` skill — invoke it when a Pocock skill output proposes scope expansion.
