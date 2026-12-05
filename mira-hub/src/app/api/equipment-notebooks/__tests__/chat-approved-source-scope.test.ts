@@ -9,7 +9,7 @@
  * requested DOC_A, derived DOC_B) makes the two sets differ, so the test can
  * tell authority from echo.
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { NextRequest } from "next/server";
 
 const sessionMock = vi.hoisted(() => ({
@@ -59,6 +59,10 @@ beforeEach(() => {
 
 describe("chat route — approvedSourceDocIds is the server-derived set", () => {
   it("passes validateChatSources' derived docIds as approvedSourceDocIds (not the client's request)", async () => {
+    // ADR-0040: with the answer gate on, this miss is labelled general help (both-sides suite in
+    // chat-flight-recorder). This test pins the refusal path, run here under the rollback lever.
+    vi.stubEnv("NOTEBOOK_ANSWER_GATE", "0");
+    onTestFinished(() => { vi.unstubAllEnvs(); });
     domainMock.validateChatSources.mockResolvedValue({ ok: true, docIds: [DOC_B], nodeId: "n1" });
     ragMock.retrieveNodeChunks.mockResolvedValue([]);
     await POST(chatReq({ message: "q", sourceDocIds: [DOC_A] }), params);
