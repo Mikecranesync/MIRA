@@ -14,7 +14,7 @@
  */
 import { useState, type CSSProperties, type FormEvent } from "react";
 import type { FixDraftCorrection, FixVerificationStatus } from "@/capabilities/fix-records";
-import { computeCorrectionDeltas, type PassdownDraft } from "./passdown-draft";
+import { computeCorrectionDeltas, formatCitedPageLabel, type PassdownDraft } from "./passdown-draft";
 import { useMenuItem } from "./notebook-actions-menu";
 
 const PASSDOWN_MENU_ITEM = {
@@ -223,7 +223,7 @@ export function PassdownDraftSheet(props: PassdownDraftSheetProps) {
             <div>
               {draft.citedPages.map((p) => (
                 <span key={`${p.fileId}:${p.page}`} style={CHIP_STYLE}>
-                  {p.filename ?? "OEM manual"} · p. {p.printedLabel ?? p.page}
+                  {p.filename ?? "OEM manual"} · {formatCitedPageLabel(p.printedLabel, p.page)}
                 </span>
               ))}
             </div>

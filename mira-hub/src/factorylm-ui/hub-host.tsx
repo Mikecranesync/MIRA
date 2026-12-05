@@ -73,6 +73,7 @@ import { PassdownDraftSheet, PassdownMenuAction, type PassdownApprovalPayload } 
 import {
   buildPassdownDraft,
   citedPageViewerHref,
+  formatCitedPageLabel,
   parseOpenedPdfHref,
   recordPageOpened,
   type OpenedPageEvent,
@@ -2008,42 +2009,6 @@ export function HubShellHost() {
       )}
       {/* #5302: manuals saved into this project that are not sources yet; renders nothing otherwise.
           Last row of the actions column, so it is on screen and never covers the buttons above. */}
-      {passdownDraft && (
-        <PassdownDraftSheet
-          draft={passdownDraft.draft}
-          machineName={detail?.notebook.displayName ?? null}
-          busy={passdownBusy}
-          error={passdownError}
-          onCancel={() => {
-            setPassdownDraft(null);
-            setPassdownError(null);
-          }}
-          onApprove={onApprovePassdown}
-        />
-      )}
-      {passdownCitedViewer && (
-        <aside
-          className="fl-source-viewer fl-source-viewer--document"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Passdown OEM page viewer"
-          data-testid="passdown-cited-viewer"
-        >
-          <div className="fl-source-viewer__head">
-            <p className="fl-card__label">OEM documentation · opened from shift passdown</p>
-            <button type="button" aria-label="Close source viewer" onClick={() => setPassdownCitedViewer(null)}>
-              Close
-            </button>
-          </div>
-          <h2>{passdownCitedViewer.filename ?? "OEM manual"}</h2>
-          <p className="fl-source-viewer__locator">Page {passdownCitedViewer.printedLabel ?? passdownCitedViewer.page}</p>
-          <iframe
-            className="fl-source-viewer__frame"
-            title={`${passdownCitedViewer.filename ?? "OEM manual"} page ${passdownCitedViewer.page}`}
-            src={citedPageViewerHref(passdownCitedViewer.fileId, passdownCitedViewer.page)}
-          />
-        </aside>
-      )}
       {selection && detail && detail.notebook.id === selection.notebookId && (
         <PendingManuals
           key={`pending-manuals|${selection.notebookId}`}
@@ -2089,7 +2054,7 @@ export function HubShellHost() {
             </button>
           </div>
           <h2>{passdownCitedViewer.filename ?? "OEM manual"}</h2>
-          <p className="fl-source-viewer__locator">Page {passdownCitedViewer.printedLabel ?? passdownCitedViewer.page}</p>
+          <p className="fl-source-viewer__locator">{formatCitedPageLabel(passdownCitedViewer.printedLabel, passdownCitedViewer.page)}</p>
           <iframe
             className="fl-source-viewer__frame"
             title={`${passdownCitedViewer.filename ?? "OEM manual"} page ${passdownCitedViewer.page}`}

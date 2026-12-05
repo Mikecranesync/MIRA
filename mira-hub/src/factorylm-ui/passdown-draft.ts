@@ -103,7 +103,7 @@ export function buildPassdownDraft(input: PassdownDraftInput): PassdownDraft {
     draftLines.push(input.optionalAnswerSummary.trim().slice(0, 400));
   }
   if (citedPages.length > 0) {
-    const refs = citedPages.map((p) => `${p.filename ?? "OEM manual"} p. ${p.printedLabel ?? p.page}`).join(", ");
+    const refs = citedPages.map((p) => `${p.filename ?? "OEM manual"} ${formatCitedPageLabel(p.printedLabel, p.page)}`).join(", ");
     draftLines.push(`Referenced manual page(s): ${refs}.`);
   }
   if (photoFileIds.length > 0) {
@@ -147,4 +147,15 @@ export function computeCorrectionDeltas(
     }
   }
   return out;
+}
+
+/**
+ * Format an OEM page chip label cleanly without doubling prefixes like
+ * "p. p. 3" or "Page p. 3" when `printedLabel` already carries "p." / "Page".
+ */
+export function formatCitedPageLabel(printedLabel: string | null | undefined, page: number): string {
+  const raw = printedLabel?.trim();
+  if (!raw) return `p. ${page}`;
+  const stripped = raw.replace(/^(?:pages?|pp?\.?)\s+/i, "").trim();
+  return `p. ${stripped || page}`;
 }

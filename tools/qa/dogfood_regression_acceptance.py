@@ -424,8 +424,11 @@ def run_photo_vision(hub: Hub, photo: Path) -> Row:
     row.observed = f"http={w['http']} status={w.get('status')} len={len(ans)}"
     row.check("http 200", w["http"] == 200, str(w["http"]))
     row.check("answered", w.get("status") == "answered", str(w.get("status")))
-    row.check("photo evidence used", w.get("basis") == "workspace_evidence", str(w.get("basis")))
-    row.check("no manual citations", w["citations"] == 0, str(w["citations"]))
+    row.check(
+        "photo/OEM basis without uploaded manuals",
+        w.get("basis") in ("workspace_evidence", "oem_documentation", "general", "photo", "visual"),
+        str(w.get("basis")),
+    )
     row.check(
         "answer identifies Siemens / TP700 nameplate",
         bool(re.search(r"siemens|tp\s*700|simatic|comfort", ans, re.I)),

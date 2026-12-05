@@ -3,12 +3,15 @@
  * assembly (AI-outage safe), page-open tracking, provenance separation, and
  * meaning-changing correction deltas.
  */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
   buildPassdownDraft,
   citedPageViewerHref,
   computeCorrectionDeltas,
+  formatCitedPageLabel,
   parseOpenedPdfHref,
   recordPageOpened,
 } from "./passdown-draft";
@@ -105,5 +108,38 @@ describe("Automatic Shift Passdown — deterministic draft & provenance", () => 
       draftValue: "Replaced relay K2",
       approvedValue: "Tightened K2 terminal screws; relay not replaced.",
     });
+  });
+
+  it("normalizes OEM page chip labels without doubling 'p. p. 3' (Round 3 Check 8)", () => {
+    expect(formatCitedPageLabel("p. 3", 3)).toBe("p. 3");
+    expect(formatCitedPageLabel("Page 3", 3)).toBe("p. 3");
+    expect(formatCitedPageLabel("1315", 3)).toBe("p. 1315");
+    expect(formatCitedPageLabel(null, 3)).toBe("p. 3");
+
+    const draft = buildPassdownDraft({
+      machineName: "S7-1200",
+      openedPages: [
+        {
+          fileId: "file-s7",
+          page: 3,
+          filename: "S7-1200-SM1232-CM1241-spec-excerpt.pdf",
+          printedLabel: "p. 3",
+          openedAt: "2026-12-05T13:55:00Z",
+        },
+      ],
+      attachedPhotoIds: [],
+    });
+    const html = renderToStaticMarkup(
+      <PassdownDraftSheet draft={draft} machineName="S7-1200" onCancel={() => {}} onApprove={() => {}} />,
+    );
+    expect(html).toContain("S7-1200-SM1232-CM1241-spec-excerpt.pdf · p. 3");
+    expect(html).not.toContain("p. p.");
+  });
+
+  it("mounts PassdownDraftSheet and passdown-cited-viewer exactly once in hub-host.tsx (Round 3 Check 8)", () => {
+    const src = readFileSync(join(__dirname, "hub-host.tsx"), "utf8");
+    expect(src.match(/<PassdownDraftSheet\b/g)).toHaveLength(1);
+    expect(src.match(/data-testid="passdown-cited-viewer"/g)).toHaveLength(1);
+    expect(src).not.toContain("Page {passdownCitedViewer.printedLabel");
   });
 });
