@@ -55,11 +55,17 @@ import { finishedAfterChunk } from "@/capabilities/stream-stop";
 import {
   billableTokens,
   boundInputTokens,
+  imagePartMaxTokens,
   logBudgetExhausted,
   openAiRunBudget,
   providerFailureMayHaveBilled,
   type BudgetReservation,
 } from "@/capabilities/openai-run-budget";
+import {
+  directPhotoVisionEnabled,
+  loadPhotoDataUrl,
+  withDirectPhotoForProvider,
+} from "@/capabilities/photo-vision-messages";
 import { MODEL_VISIBLE_CHARS, citationSupportGaps, pagesByCitation, withSupportingQuotes } from "@/capabilities/supporting-quote";
 import { citedPagesFor, manualSafetyStatementForCitations } from "@/capabilities/manual-safety-statement";
 import { retrieveSafetyChapterChunks, SAFETY_CHAPTER_DIRECTIVE } from "@/capabilities/manual-safety-chapter";
@@ -5218,12 +5224,34 @@ async function handleChatTurn(
       let genResponseId: string | null = null;
       let genAttemptIndex = 0;
 
+      // Stage 1 direct photo-to-OpenAI-vision: when this turn has a server-verified
+      // photo AND an OpenAI vision-verified provider is configured in the cascade,
+      // load the photo once (fail-open to text-only LOOK context if unavailable).
+      let directPhotoDataUrl: string | null = null;
+      if (
+        visualEntry &&
+        directPhotoVisionEnabled() &&
+        cascadeProviders.some((p) => p.name === "OpenAI" && Boolean(p.key) && imagePartMaxTokens(p.model) !== null)
+      ) {
+        try {
+          const loaded = await withTenantContext(ctx.tenantId, (c) =>
+            loadPhotoDataUrl(c, ctx.tenantId, visualEntry.fileId),
+          );
+          directPhotoDataUrl = loaded?.dataUrl ?? null;
+        } catch (err) {
+          console.warn(
+            "[notebook-chat] direct photo vision load failed (continuing with text observation):",
+            err instanceof Error ? err.message : err,
+          );
+        }
+      }
       // Per-run OpenAI spend hard stop (owner directive 2026-10-11): the worst
       // case of a request is HELD for its whole life, not merely pre-checked,
       // so concurrent turns cannot each pass against the same unspent balance
       // (Gate 7 on #4355; the same discipline as lib/llm/cascade.ts). The hold
       // is sized by an UPPER bound on the input, never the chars/4 average.
       const inputBound = boundInputTokens(messages);
+      const baseInputBound = inputBound;
       // The completion cap the request ACTUALLY sends (the legacy body ignores
       // outputCap), so the hold is sized by what the provider may bill.
       const answerCap = coverageDirective ? NOTEBOOK_ANSWER_MAX_OUTPUT_TOKENS : 800;
@@ -5259,6 +5287,8 @@ async function handleChatTurn(
         // This attempt's own usage block. `rawUsage` lives across the whole
         // cascade, so a block from an earlier provider must never price this one.
         let attemptUsage: unknown = null;
+        const providerInput = withDirectPhotoForProvider(messages, provider, directPhotoDataUrl);
+        const inputBound = baseInputBound + providerInput.extraImageTokens;
         if (provider.name === "OpenAI") {
           const verdict = openAiRunBudget().reserve(inputBound, requestCap, provider.model);
           if (!verdict.ok) {
@@ -5321,12 +5351,12 @@ async function handleChatTurn(
               seam
                 ? buildRequestBody(
                     provider as never,
-                    messages,
+                    providerInput.messages,
                     requestCap,
                   )
                 : {
                     model: provider.model,
-                    messages,
+                    messages: providerInput.messages,
                     stream: true,
                     max_tokens: requestCap,
                     temperature: 0.3,
@@ -5555,7 +5585,7 @@ async function handleChatTurn(
                 "mira.gen.attempt_index": genAttemptIndex,
                 "mira.gen.route_reason": routeReasonFor(attempted),
                 "mira.gen.outcome": genOutcome,
-                "mira.gen.has_image_input": false,
+                "mira.gen.has_image_input": providerInput.attachedImage,
                 "mira.gen.has_observation_text": Boolean(lookContext),
               },
               genSpan,
