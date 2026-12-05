@@ -366,3 +366,45 @@ describe('#4509 Codex r5 F4 — an unpunctuated standalone marker line', () => {
     expect(extractManualSafetyStatement('WARNINGS\nSee chapter 2.')).toBeNull();
   });
 });
+
+describe('#6307 / #4831 — preserve 3-sentence OEM warning caveat without bleeding across bullets', () => {
+  it('keeps the explicit nonhazardous-area caveat on Rockwell 1766-UM001P p. 25 (one sentence per line)', () => {
+    const text = [
+      'WARNING: When you connect or disconnect the battery an electrical arc can occur.',
+      'This could cause an explosion in hazardous location installations.',
+      'Be sure that the area is nonhazardous before proceeding.',
+      'For Safety information on the handling of lithium batteries, see publication AG-TD054.',
+    ].join('\n');
+    const r = extractManualSafetyStatement(text);
+    expect(r).toEqual({
+      marker: 'WARNING',
+      statement:
+        'When you connect or disconnect the battery an electrical arc can occur. This could cause an explosion in hazardous location installations. Be sure that the area is nonhazardous before proceeding.',
+    });
+  });
+
+  it('keeps the explicit nonhazardous-area caveat when PDF extraction hard-wraps mid-sentence', () => {
+    const text = [
+      'WARNING: When you connect or disconnect the battery an electrical arc can occur.',
+      'This could cause an explosion in hazardous location installations. Be sure that the',
+      'area is nonhazardous before proceeding.',
+      'For Safety information on the handling of lithium batteries, see publication AG-TD054.',
+    ].join('\n');
+    const r = extractManualSafetyStatement(text);
+    expect(r?.marker).toBe('WARNING');
+    expect(r?.statement).toContain('Be sure that the area is nonhazardous before proceeding.');
+    expect(r?.statement).not.toContain('AG-TD054');
+  });
+
+  it('stops before a second bullet inside a multi-bullet WARNING block', () => {
+    const text = [
+      'WARNING:',
+      '• First hazard sentence. Second consequence sentence.',
+      '• Unrelated second bullet that must not merge.',
+    ].join('\n');
+    const r = extractManualSafetyStatement(text);
+    expect(r?.marker).toBe('WARNING');
+    expect(r?.statement).toContain('First hazard sentence');
+    expect(r?.statement).not.toContain('Unrelated second bullet');
+  });
+});

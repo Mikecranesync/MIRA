@@ -64,7 +64,10 @@ function findMarkerAndStatement(text: string): ManualSafetyStatement | null {
 
         // Continue collecting lines until a sentence boundary or meaningful gap. A standalone
         // marker may be separated from its text by up to two blank layout lines (#4509 Codex r2 F2).
-        let sentenceCount = afterMarker ? 1 : 0;
+        // Count actual completed sentences (up to 3) so standard 3-sentence OEM warnings
+        // (e.g. Rockwell hazard + consequence + "Be sure that the area is nonhazardous before
+        // proceeding.", #6307 / #4831) stay intact instead of dropping the actionable caveat.
+        let sentenceCount = afterMarker ? (afterMarker.match(/[.!?](?:\s|$)/g) ?? []).length : 0;
         let start = i + 1;
         if (!afterMarker) {
           for (let gap = 0; gap < 2 && start < lines.length && !lines[start].trim(); gap++) start++;
@@ -72,11 +75,18 @@ function findMarkerAndStatement(text: string): ManualSafetyStatement | null {
         for (let j = start; j < lines.length && statementLines.join(' ').length < 500; j++) {
           const nextLine = lines[j].trim();
           if (!nextLine) break; // Stop at blank lines
+          if (
+            statementLines.length > 0 &&
+            (SAFETY_MARKERS.some((m) => new RegExp(`^[\\s\\-•*▪●■◆►▶⚠!]*(${m})(?:[:!\\s]|$)`).test(nextLine)) ||
+              /^[•▪●■◆►▶]/.test(nextLine))
+          ) {
+            break;
+          }
           statementLines.push(nextLine);
-          // Count sentences (rough heuristic: ends with . ! or ?)
-          if (/[.!?]$/.test(nextLine)) {
-            sentenceCount++;
-            if (sentenceCount >= 2) break; // Collect up to ~2 sentences
+          const endsOnLine = (nextLine.match(/[.!?](?:\s|$)/g) ?? []).length;
+          if (endsOnLine > 0) {
+            sentenceCount += endsOnLine;
+            if (sentenceCount >= 3) break;
           }
         }
 
