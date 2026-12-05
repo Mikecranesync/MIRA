@@ -105,7 +105,7 @@ describe("#6300 — retrieveSamePageSiblingChunks", () => {
     expect(chunksToSources(combined)).toHaveLength(1);
   });
 
-  it("enforces model-table admission and drops unresolved/unqualified/other-model sibling rows", async () => {
+  it("enforces model-table admission and drops unresolved/unqualified/other-model sibling rows when a catalog record is bound", async () => {
     const client = fakeClient([
       {
         id: "c-unresolved",
@@ -118,6 +118,19 @@ describe("#6300 — retrieveSamePageSiblingChunks", () => {
         table_models: null,
         table_unqualified: false,
         table_scope: "unresolved",
+        table_header: null,
+      },
+      {
+        id: "c-unqualified",
+        content: "Flat unqualified column row 999 A",
+        doc_id: DOC_A,
+        source_url: URL_A,
+        pg: 6,
+        page_label: "1240",
+        verified: true,
+        table_models: ["GS11N20P2", "GS11N20P5"],
+        table_unqualified: true,
+        table_scope: null,
         table_header: null,
       },
       {
@@ -156,6 +169,173 @@ describe("#6300 — retrieveSamePageSiblingChunks", () => {
 
     expect(siblings).toHaveLength(1);
     expect(siblings[0].content).toBe("GS11N-20P2 power draw: 1.8 W");
+  });
+
+  it("fails closed on unqualified/model-tagged rows when recordNumber is omitted (undefined)", async () => {
+    const client = fakeClient([
+      {
+        id: "c-unqual",
+        content: "Current consumption (SM Bus) 80 mA",
+        doc_id: DOC_A,
+        source_url: URL_A,
+        pg: 6,
+        page_label: "1240",
+        verified: true,
+        table_models: ["6ES72324HB320XB0", "6ES72324HD320XB0"],
+        table_unqualified: true,
+        table_scope: null,
+        table_header: null,
+      },
+      {
+        id: "c-plain",
+        content: "Plain prose note for all models.",
+        doc_id: DOC_A,
+        source_url: URL_A,
+        pg: 6,
+        page_label: "1240",
+        verified: true,
+        table_models: null,
+        table_unqualified: false,
+        table_scope: null,
+        table_header: null,
+      },
+    ]);
+
+    const siblings = await retrieveSamePageSiblingChunks(client, TENANT, [sm1232TopChunk], {
+      docIds: [DOC_A],
+      existing: [sm1232TopChunk],
+    });
+
+    expect(siblings.map((s) => s.content)).toEqual(["Plain prose note for all models."]);
+  });
+
+  it("admits unreviewed multi-row spec-table siblings (table_unqualified) on general notebooks (recordNumber: null) — SM 1232 80/45 mA & CM 1241 707 V DC", async () => {
+    const cm1241TopChunk: ManualChunk = {
+      ...sm1232TopChunk,
+      content: "A.16.4.3 CM 1241 RS422/485 specifications\nTable A-257 General specifications",
+      sourcePage: 3,
+      pageLabel: "1315",
+    };
+    const sm1232PowerRow: ManualChunk = {
+      ...sm1232TopChunk,
+      content: "Weight 180 grams\nPower dissipation 1.8 W 2.0 W",
+      sourcePage: 2,
+      pageLabel: "1240",
+    };
+    const models = ["6ES72324HB320XB0", "6ES72324HD320XB0"];
+    // Simulate 25 tiny 1-line unreviewed table rows on p. 2 (exceeding the old 6-row cap)
+    // plus CM 1241 isolation on p. 3.
+    const rows: Array<Record<string, unknown>> = [
+      {
+        id: "p2-header",
+        content: "A.10.2 SM 1232 analog output module specifications",
+        doc_id: DOC_A,
+        source_url: URL_A,
+        pg: 2,
+        page_label: "1240",
+        verified: true,
+        table_models: null,
+        table_unqualified: false,
+        table_scope: null,
+        table_header: null,
+      },
+      {
+        id: "p2-power",
+        content: sm1232PowerRow.content,
+        doc_id: DOC_A,
+        source_url: URL_A,
+        pg: 2,
+        page_label: "1240",
+        verified: true,
+        table_models: models,
+        table_unqualified: true,
+        table_scope: null,
+        table_header: null,
+      },
+      {
+        id: "p2-smbus",
+        content: "Current consumption (SM Bus) 80 mA",
+        doc_id: DOC_A,
+        source_url: URL_A,
+        pg: 2,
+        page_label: "1240",
+        verified: true,
+        table_models: models,
+        table_unqualified: true,
+        table_scope: null,
+        table_header: null,
+      },
+      {
+        id: "p2-24v",
+        content: "Current consumption (24 V DC) 45 mA (no load)",
+        doc_id: DOC_A,
+        source_url: URL_A,
+        pg: 2,
+        page_label: "1240",
+        verified: true,
+        table_models: models,
+        table_unqualified: true,
+        table_scope: null,
+        table_header: null,
+      },
+      ...Array.from({ length: 18 }, (_, i) => ({
+        id: `p2-mid-${i}`,
+        content: `Spec row ${i}: value ${i}`,
+        doc_id: DOC_A,
+        source_url: URL_A,
+        pg: 2,
+        page_label: "1240",
+        verified: true,
+        table_models: models,
+        table_unqualified: true,
+        table_scope: null,
+        table_header: null,
+      })),
+      {
+        id: "p2-iso",
+        content: "Isolation (field side to logic) none",
+        doc_id: DOC_A,
+        source_url: URL_A,
+        pg: 2,
+        page_label: "1240",
+        verified: true,
+        table_models: models,
+        table_unqualified: true,
+        table_scope: null,
+        table_header: null,
+      },
+      {
+        id: "p3-iso",
+        content: "Isolation\nRS485 signal to chassis ground\nRS485 signal to CPU logic common\n707 V DC (type test)",
+        doc_id: DOC_A,
+        source_url: URL_A,
+        pg: 3,
+        page_label: "1315",
+        verified: true,
+        table_models: models,
+        table_unqualified: true,
+        table_scope: null,
+        table_header: null,
+      },
+    ];
+
+    const client = fakeClient(rows);
+    const retrieved = [cm1241TopChunk, sm1232PowerRow];
+    const siblings = await retrieveSamePageSiblingChunks(client, TENANT, retrieved, {
+      docIds: [DOC_A],
+      approvedSourceDocIds: [DOC_A],
+      existing: retrieved,
+      recordNumber: null,
+    });
+
+    const ctx = buildGroundedContext([...retrieved, ...siblings]);
+    expect(ctx).toContain("Current consumption (SM Bus) 80 mA");
+    expect(ctx).toContain("Current consumption (24 V DC) 45 mA (no load)");
+    expect(ctx).toContain("Isolation (field side to logic) none");
+    expect(ctx).toContain("707 V DC (type test)");
+    // Still only 2 citation slots ([1] p. 3, [2] p. 2) — zero citation shift.
+    expect(ctx).not.toContain("[3]");
+    expect(chunksToSources([...retrieved, ...siblings])).toHaveLength(2);
   });
 
   it("returns empty without querying when docIds excludes the retrieved chunk", async () => {
