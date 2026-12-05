@@ -274,7 +274,13 @@ export function extractCitedOperatingCaution(text: string): ManualSafetyStatemen
 /** The cited-source fields the helper reads (a subset of `EvidenceCitation`). */
 type CitedSource = { citationId: string; docId: string; sourceTitle: string; page: number | null };
 /** The retrieved-chunk fields the helper reads (a subset of `ManualChunk`). */
-type PageChunk = { content: string; sourceUrl: string; sourcePage: number | null; docId?: string | null };
+type PageChunk = {
+  content: string;
+  sourceUrl: string;
+  sourcePage: number | null;
+  docId?: string | null;
+  pageChunkOrder?: number | null;
+};
 
 const pageKey = (c: { docId?: string | null; sourceUrl: string; sourcePage: number | null }) => citationSourceKey(c);
 /** The legacy (file, page) key: how a page chunk that carries no document id is matched. */
@@ -336,16 +342,49 @@ export function stitchPageChunks(chunks: readonly string[]): string {
   for (let i = 1; i < unique.length; i++) {
     const next = unique[i];
     const maxOverlap = Math.min(merged.length, next.length, 400);
-    let overlap = 0;
+    let forwardOverlap = 0;
     for (let len = maxOverlap; len >= 20; len--) {
       if (merged.endsWith(next.slice(0, len))) {
-        overlap = len;
+        forwardOverlap = len;
         break;
       }
     }
-    merged = overlap > 0 ? merged + next.slice(overlap) : `${merged}\n${next}`;
+    if (forwardOverlap > 0) {
+      merged = merged + next.slice(forwardOverlap);
+      continue;
+    }
+    let reverseOverlap = 0;
+    for (let len = maxOverlap; len >= 20; len--) {
+      if (next.endsWith(merged.slice(0, len))) {
+        reverseOverlap = len;
+        break;
+      }
+    }
+    merged = reverseOverlap > 0 ? next + merged.slice(reverseOverlap) : `${merged}\n${next}`;
   }
   return merged;
+}
+
+type OrderedPageItem = { content: string; order: number | null; seq: number };
+
+/**
+ * Order chunks belonging to a single cited page in true document reading order
+ * (`pageChunkOrder` ascending) when available, so retrieval-relevance ordering
+ * (e.g. middle chunk `[cidx=1]` returned ahead of top-of-page `[cidx=0]` and
+ * trailing `[cidx=2]`, Round 4 4b) never stitches an earlier page header/footer
+ * into the middle of a multi-sentence OEM warning.
+ */
+function orderSamePageChunks(items: readonly OrderedPageItem[]): string[] {
+  const hasOrder = items.some((it) => it.order != null);
+  if (!hasOrder) return items.map((it) => it.content);
+  return [...items]
+    .sort((a, b) => {
+      if (a.order != null && b.order != null && a.order !== b.order) return a.order - b.order;
+      if (a.order != null && b.order == null) return -1;
+      if (a.order == null && b.order != null) return 1;
+      return a.seq - b.seq;
+    })
+    .map((it) => it.content);
 }
 
 export function manualSafetyStatementForCitations(
@@ -361,16 +400,20 @@ export function manualSafetyStatementForCitations(
   // only when exactly ONE retrieved document owns that page: it is never guessed between two.
   const plain = new Map<string, number[]>();
   groups.forEach((g, i) => plain.set(plainKey(g[0]), [...(plain.get(plainKey(g[0])) ?? []), i]));
-  const pages = groups.map((g) => g.map((c) => c.content)); // citationId n ⇔ pages[n - 1]
+  let seq = 0;
+  const pages: OrderedPageItem[][] = groups.map((g) =>
+    g.map((c) => ({ content: c.content, order: c.pageChunkOrder ?? null, seq: seq++ })),
+  ); // citationId n ⇔ pages[n - 1]
   for (const c of pageChunks) {
     const i = c.docId ? index.get(pageKey(c)) : plain.get(plainKey(c))?.length === 1 ? plain.get(plainKey(c))![0] : undefined;
-    if (i !== undefined) pages[i].push(c.content);
+    if (i !== undefined) pages[i].push({ content: c.content, order: c.pageChunkOrder ?? null, seq: seq++ });
   }
   const ordered = [...citations].sort((a, b) => Number(a.citationId) - Number(b.citationId));
   let fallback: ManualSafetyStatementEntry | null = null;
   for (const c of ordered) {
-    const rawContents = pages[Number(c.citationId) - 1] ?? [];
-    const candidates = rawContents.length > 1 ? [stitchPageChunks(rawContents), ...rawContents] : rawContents;
+    const rawItems = pages[Number(c.citationId) - 1] ?? [];
+    const orderedContents = orderSamePageChunks(rawItems);
+    const candidates = orderedContents.length > 1 ? [stitchPageChunks(orderedContents), ...orderedContents] : orderedContents;
     for (const content of candidates) {
       const warning = extractManualSafetyStatement(content);
       const hit = warning ?? (fallback ? null : extractCitedOperatingCaution(content));

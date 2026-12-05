@@ -179,4 +179,38 @@ describe("operating cautions written as manual notes", () => {
       "When you connect or disconnect the battery an electrical arc can occur. This could cause an explosion in hazardous location installations. Be sure that the area is nonhazardous before proceeding.",
     );
   });
+
+  it("orders same-page chunks by pageChunkOrder so an earlier header/footer chunk never contaminates a split WARNING (Round 4 4b)", () => {
+    const chunk0Header =
+      "Rockwell Automation Publication 1766-UM001P-EN-P - March 2024 25\n" +
+      "Chapter 2          Install Your Controller\n" +
+      "4. Use a screwdriver as in step 1 to remove the memory module in the future.\n" +
+      "Use the Battery The MicroLogix 1400 controller is equipped with a replaceable battery (catalog number 1747-BA).";
+    const chunk1WarningStart =
+      "If you replace the battery when the controller is powered down you will lose all user application memory. Replace the battery when the controller is powered on.\n" +
+      "WARNING: When you connect or disconnect the battery an electrical arc can occur.\n" +
+      "This could cause an explosion in hazardous location installations.";
+    const chunk2WarningEnd =
+      "Be sure that the area is nonhazardous before proceeding.\n" +
+      "For Safety information on the handling of lithium batteries, see publication AG-TD054.";
+
+    // Exact Round 4 4b runtime order: retrieval returned cidx=1 first, then same-page sibling expansion
+    // appended cidx=0 (page header + step 4) followed by cidx=2 (sentence 3 of WARNING).
+    const res = manualSafetyStatementForCitations(
+      [cite("1", 2)],
+      [
+        { ...page(2, chunk1WarningStart), pageChunkOrder: 1 },
+        { ...page(2, chunk0Header), pageChunkOrder: 0 },
+        { ...page(2, chunk2WarningEnd), pageChunkOrder: 2 },
+      ],
+    );
+    expect(res).toMatchObject({
+      marker: "WARNING",
+      statement:
+        "When you connect or disconnect the battery an electrical arc can occur. This could cause an explosion in hazardous location installations. Be sure that the area is nonhazardous before proceeding.",
+      page: 2,
+    });
+    expect(res?.statement).not.toContain("Rockwell Automation Publication");
+    expect(res?.statement).not.toContain("memory module");
+  });
 });
