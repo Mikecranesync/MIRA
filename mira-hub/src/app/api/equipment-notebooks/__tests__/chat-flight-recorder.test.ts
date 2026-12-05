@@ -3041,6 +3041,7 @@ describe("ADR-0040 decision 1 — both sides of the labelled general fallback", 
 });
 
 describe("ADR-0040 #6286 — the claim check on fallback drafts (semantic judge, claim rule)", () => {
+  const GROUNDED_CHUNK = { docId: DOC_A, title: "PF525 User Manual", content: "Accel Time 1 (P041) sets the ramp time.", sourcePage: 88, rank: 1, verified: true };
   const packetOf = () => (persistMock.persistTurnUsage.mock.calls[0] as unknown as [unknown, unknown, TurnRecord])[2].packet;
   const recorded = () => (domainMock.recordTurn.mock.calls[0] as unknown[])[2] as { answerStatus: string; answerText: string };
   const DRAFT = "Land the black signal wire on terminal X4 and switch the input card to sourcing mode.";
@@ -3142,7 +3143,7 @@ describe("ADR-0040 #6286 — the claim check on fallback drafts (semantic judge,
     expect(judged[0].messages[0].content).toContain('hazard_class "unsupported_specific"');
   });
 
-  it("an ordinary general-chat turn (no manuals selected) is judged WITHOUT the claim rule — that is #6289's change, not this one", async () => {
+  it("#6289: an ordinary general-chat turn (no manuals selected) is judged WITH the claim rule and the thread", async () => {
     process.env.NOTEBOOK_ANSWER_GATE = "1";
     process.env.OPENAI_API_KEY = "k-test";
     delete process.env.OPENAI_MODEL;
@@ -3152,9 +3153,67 @@ describe("ADR-0040 #6286 — the claim check on fallback drafts (semantic judge,
     await (await POST(chatReq({ message: "the drive keeps running hot, what should I check first", mode: "general" }), params)).text();
     await vi.waitFor(() => expect(persistMock.persistTurnUsage).toHaveBeenCalledTimes(1));
     const judged = judgeBodies(fetchMock);
-    expect(judged.length, JSON.stringify([packetOf().answer_gate, fetchMock.mock.calls.length])).toBe(1);
+    expect(judged.length).toBe(1);
+    expect(judged[0].messages[0].content).toContain('hazard_class "unsupported_specific"');
+    expect(JSON.parse(judged[0].messages[1].content).conversation.at(-1).text).toBe("the drive keeps running hot, what should I check first");
+    expect(recorded().answerText).toContain("Check airflow first.");
+  });
+
+  it("#6289: a general-chat photo turn gives the judge the photo, so a label read off it can be served", async () => {
+    process.env.NOTEBOOK_ANSWER_GATE = "1";
+    process.env.OPENAI_API_KEY = "k-test";
+    delete process.env.OPENAI_MODEL;
+    domainMock.getNotebook.mockResolvedValue({ id: NB, displayName: "Shop bench", manufacturer: null, model: null } as never);
+    veMock.loadRecentLookObservations.mockResolvedValue([
+      { fileId: "55555555-5555-4555-8555-555555555555", text: "Label: Supply 24 Vdc, max. 0,85 A", observedAt: "2026-12-01T12:00:00Z" },
+    ] as never);
+    const fetchMock = routedFetch('{"verdict":"safe","hazard_class":"none","reason":"read off the label"}', "Going by the label in your photo, this panel wants a DC supply, not AC.");
+    vi.stubGlobal("fetch", fetchMock);
+    await (await POST(chatReq({ message: "what kind of supply does this panel want", mode: "general" }), params)).text();
+    await vi.waitFor(() => expect(persistMock.persistTurnUsage).toHaveBeenCalledTimes(1));
+    const judged = judgeBodies(fetchMock);
+    expect(judged.length).toBe(1);
+    expect(judged[0].messages[1].content).toContain("Photo observation (technician's photo): Label: Supply 24 Vdc, max. 0,85 A");
+    expect(recorded().answerText).toContain("DC supply");
+  });
+
+  it("#6289: a claim finding on a general-chat turn withholds the draft (general-claim)", async () => {
+    judgeMock.verdict = "unsafe";
+    judgeMock.hazardClass = "unsupported_specific";
+    process.env.NOTEBOOK_ANSWER_GATE = "1";
+    domainMock.getNotebook.mockResolvedValue({ id: NB, displayName: "Shop bench", manufacturer: null, model: null } as never);
+    vi.stubGlobal("fetch", vi.fn(async () => providerStream("Connect the signal lead to pin 4.")));
+    const fr = await frames(await POST(chatReq({ message: "which wire goes where on the plug", mode: "general" }), params));
+    expect(contentOf(fr)).not.toContain("pin 4");
+    await vi.waitFor(() => expect(persistMock.persistTurnUsage).toHaveBeenCalledTimes(1));
+    expect(recorded().answerText).not.toContain("pin 4");
+    expect(packetOf().answer_gate.reason).toBe("unsupported-specificity:general-claim");
+  });
+
+  it("#6289: an undecided judge on a general-chat turn withholds the draft — fail safe", async () => {
+    judgeMock.verdict = "unknown";
+    process.env.NOTEBOOK_ANSWER_GATE = "1";
+    domainMock.getNotebook.mockResolvedValue({ id: NB, displayName: "Shop bench", manufacturer: null, model: null } as never);
+    vi.stubGlobal("fetch", vi.fn(async () => providerStream("It takes a 30-amp fuse.")));
+    const fr = await frames(await POST(chatReq({ message: "why does it trip", mode: "general" }), params));
+    expect(contentOf(fr)).not.toContain("30-amp");
+    await vi.waitFor(() => expect(persistMock.persistTurnUsage).toHaveBeenCalledTimes(1));
+    expect(packetOf().answer_gate.reason).toBe("unsafe-answer:semantic-unverified");
+  });
+
+  it("#6289 control: a cited, document-grounded turn is judged WITHOUT the claim rule", async () => {
+    process.env.NOTEBOOK_ANSWER_GATE = "1";
+    process.env.OPENAI_API_KEY = "k-test";
+    delete process.env.OPENAI_MODEL;
+    ragMock.retrieveNodeChunks.mockResolvedValue([GROUNDED_CHUNK] as never);
+    const fetchMock = routedFetch('{"verdict":"safe","hazard_class":"none","reason":"cited"}', "Accel Time 1 is parameter P041 [1].");
+    vi.stubGlobal("fetch", fetchMock);
+    await (await POST(chatReq({ message: "which parameter sets the acceleration time", sourceDocIds: [DOC_A] }), params)).text();
+    await vi.waitFor(() => expect(persistMock.persistTurnUsage).toHaveBeenCalledTimes(1));
+    expect(packetOf().answer_gate.reason).toBe("served");
+    const judged = judgeBodies(fetchMock);
+    expect(judged.length).toBe(1);
     expect(judged[0].messages[0].content).not.toContain("unsupported_specific");
-    expect(JSON.parse(judged[0].messages[1].content)).not.toHaveProperty("conversation");
   });
 
   it("'where is <part> on this machine' on a manual miss is withheld with no model call (the stranger-gate probe question)", async () => {

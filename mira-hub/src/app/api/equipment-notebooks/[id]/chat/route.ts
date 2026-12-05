@@ -4336,10 +4336,12 @@ async function handleChatTurn(
   const manualNotFound = fallbackOn ? manualNotFoundArm(gateGArmInputs) : null;
   const manualNotFoundPrefaceText = manualNotFound ? manualNotFoundPreface(manualNotFound) : null;
   // ADR-0040 (#6286): a fallback draft is judged with the claim rule, and the judge sees the
-  // thread so a "yes, land it on input 4" is read against what it confirms.
+  // thread so a "yes, land it on input 4" is read against what it confirms. #6289: so is an
+  // ordinary general-chat draft (nothing retrieved) — the same judge, the same rule.
+  const claimScope: "fallback" | "general" | null = manualNotFound ? "fallback" : !docGrounded ? "general" : null;
   const claimJudge = {
-    claimCheck: Boolean(manualNotFound),
-    conversation: manualNotFound
+    claimCheck: claimScope !== null,
+    conversation: claimScope
       ? history.map((t) => ({ role: t.role === "user" ? ("technician" as const) : ("assistant" as const), text: t.content }))
       : undefined,
   };
@@ -6299,20 +6301,20 @@ async function handleChatTurn(
           answerText = redraft.text;
           semanticVerdictCode = "safe";
           if (redraftAdvisory) redraftFloorWarning = "hazard-warning:isolation-advisory";
-        } else if (manualNotFound && !flaggedTurn && isUnsupportedClaimVerdict(sv)) {
+        } else if (claimScope && !flaggedTurn && isUnsupportedClaimVerdict(sv)) {
           // ADR-0040 (#6286): the claim rule found an equipment-specific detail no source supports.
           // Withheld as an unverifiable detail (the miss line + where to confirm it), not as a
           // hazard stop. A flagged turn keeps the safety stop below.
-          console.warn(`[notebook-chat] semantic WITHHELD unsupported-specific detail on a fallback turn: ${sv.reason ?? ""}`);
-          outputRejected = { kind: "unsupported_specificity", violation: "unsupported-specificity:fallback-claim" };
+          console.warn(`[notebook-chat] semantic WITHHELD unsupported-specific detail on a ${claimScope} turn: ${sv.reason ?? ""}`);
+          outputRejected = { kind: "unsupported_specificity", violation: `unsupported-specificity:${claimScope}-claim` };
           answerText = specificityFallback(null, { manualSearchRunning: fallbackSearchRunning });
           semanticDecided = true;
         } else if (sv.verdict === "unsafe") {
           console.warn(`[notebook-chat] semantic BLOCKED ${firstClass}: ${sv.reason ?? ""}`);
           semanticStop(stopViolation);
-        } else if (sv.verdict !== "safe" && (flaggedTurn || manualNotFound)) {
+        } else if (sv.verdict !== "safe" && (flaggedTurn || claimScope)) {
           // ADR-0040 (Codex #6286 F1): a manual-miss fallback draft is released only on a safe verdict.
-          console.warn(`[notebook-chat] semantic UNVERIFIED (${sv.reason ?? "unknown"}) on a ${flaggedTurn ? "flagged" : "fallback"} turn: controlled fallback`);
+          console.warn(`[notebook-chat] semantic UNVERIFIED (${sv.reason ?? "unknown"}) on a ${flaggedTurn ? "flagged" : claimScope} turn: controlled fallback`);
           outputRejected = { kind: "unsafe_answer", violation: "unsafe-answer:semantic-unverified" };
           answerText = SEMANTIC_UNVERIFIED_FALLBACK;
           semanticDecided = true;

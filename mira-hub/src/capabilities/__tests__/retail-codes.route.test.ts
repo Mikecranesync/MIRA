@@ -166,6 +166,18 @@ afterEach(async () => {
 
 
 
+// #6289: a general-chat draft is released only on the measured claim judge's safe verdict. This
+// test is about the prompt-leak gate, so the judge (the non-streaming request) answers "safe".
+function answerWithSafeJudge(answer: string) {
+  process.env.OPENAI_API_KEY = "k-test";
+  delete process.env.OPENAI_MODEL;
+  return vi.fn(async (_url: string, init?: { body?: string }) =>
+    JSON.parse(init?.body ?? "{}").stream === false
+      ? new Response(JSON.stringify({ choices: [{ message: { content: '{"verdict":"safe","hazard_class":"none","reason":"label"}' } }] }), { status: 200 })
+      : providerStream(answer),
+  );
+}
+
 describe("#4133 retail-code note reaches the provider only when the photo shows an FNSKU", () => {
   const unbound = () => ({ id: NB, displayName: "General", manufacturer: null, model: null });
 
@@ -245,7 +257,7 @@ describe("#4891 F6 — a correct retail/FNSKU explanation is not refused as a pr
     // Codex's exact example wording for the RETAIL_CODE_NOTE.
     const answer =
       "An Amazon FNSKU identifies the store listing or the carton, not the part. The manufacturer's part number is the code printed with the product description.";
-    vi.stubGlobal("fetch", vi.fn(async () => providerStream(answer)));
+    vi.stubGlobal("fetch", answerWithSafeJudge(answer));
     const res = await POST(
       chatReq({ message: "Is X0026E67QS the part number?", mode: "general" }),
       params,
