@@ -160,6 +160,9 @@ const MachineEvidencePart: DataMessagePartComponent = ({ data }) => {
  *  instead — a second "grounded" badge would be noise. */
 const BasisPart: DataMessagePartComponent = ({ data }) => {
   const d = data as unknown as { basis: string; label: string | null };
+  if (d.basis.startsWith("offline_")) {
+    return <div className="evidence-basis-machine">{d.label}</div>;
+  }
   if (d.basis === "general_reasoning") {
     return (
       <div className="evidence-basis-general" data-testid="basis-general">

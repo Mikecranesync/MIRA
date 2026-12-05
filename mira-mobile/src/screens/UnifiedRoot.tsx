@@ -36,6 +36,8 @@ import {
 import { NotebookScreen } from "./NotebookScreen";
 import type { UnifiedShellHost } from "./UnifiedChat";
 import { UnifiedChat } from "./UnifiedChat";
+import { answerOffline, isOffline, isTransportFailure, supportsOfflinePacks } from "../offline/offline-router";
+import type { ChatTurn } from "../lib/sse";
 import { UnifiedAboutUpdates } from "../unified/UnifiedAboutUpdates";
 import { UnifiedCreateProject } from "../unified/UnifiedCreateProject";
 import { UnifiedProjectRoot } from "../unified/UnifiedProjectRoot";
@@ -117,7 +119,9 @@ export function UnifiedRoot({ me, backRef, onSignOut, deepLink, onDeepLinkConsum
         setSelectedThreadId(lastThread && notebook?.threads?.some((thread) => thread.id === lastThread) ? lastThread : latestThreadId(notebook));
         setHomeVisible(true);
       } catch (e) {
-        if (live) setError(apiErrorCopy(e, "Could not load notebooks."));
+        if (!live) return;
+        if (supportsOfflinePacks() && isTransportFailure(e)) setNotebooks([]);
+        else setError(apiErrorCopy(e, "Could not load notebooks."));
       }
     })();
     return () => {
@@ -241,6 +245,7 @@ export function UnifiedRoot({ me, backRef, onSignOut, deepLink, onDeepLinkConsum
   // still slips through is dropped rather than starting a second create.
   const homeSendInFlight = useRef(false);
   const [homeSending, setHomeSending] = useState(false);
+  const [offlineTurns, setOfflineTurns] = useState<{ q: string; a: ChatTurn }[]>([]);
   // "Still on the home composer" for the fences below: HOME is also left by
   // opening the New-project form or About, which do not clear `homeVisible`
   // (Codex #4350 r7 F10).
@@ -299,6 +304,24 @@ export function UnifiedRoot({ me, backRef, onSignOut, deepLink, onDeepLinkConsum
       // thread's composition path asks its default question (r2 F3).
       if (text !== null) setQueuedQuestion(text);
     };
+    const canAnswerOffline = supportsOfflinePacks() && text !== null && text.trim().length > 0 && carry.length === 0;
+    const gen = homeGenRef.current;
+    const stillThisSend = () => onHomeRef.current && homeGenRef.current === gen;
+    const replyOffline = async (question: string) => {
+      const a = await answerOffline(question);
+      if (stillThisSend()) setOfflineTurns((current) => [...current, { q: question, a }]);
+    };
+    const finish = () => {
+      homeSendInFlight.current = false;
+      setHomeSending(false);
+    };
+    if (isOffline() && canAnswerOffline && text !== null) {
+      homeSendInFlight.current = true;
+      setHomeSending(true);
+      void replyOffline(text).finally(finish);
+      return;
+    }
+    if (text === null) setOfflineTurns([]);
     const plan = homeSendPlan(notebooks);
     if (plan.kind === "loading") return;
     if (plan.kind === "existing") {
@@ -307,8 +330,6 @@ export function UnifiedRoot({ me, backRef, onSignOut, deepLink, onDeepLinkConsum
     }
     homeSendInFlight.current = true;
     setHomeSending(true);
-    const gen = homeGenRef.current;
-    const stillThisSend = () => onHomeRef.current && homeGenRef.current === gen;
     void createNotebook(plan.body)
       .then(
         (created) => {
@@ -321,6 +342,7 @@ export function UnifiedRoot({ me, backRef, onSignOut, deepLink, onDeepLinkConsum
         },
         (e: unknown) => {
           if (!stillThisSend()) return;
+          if (canAnswerOffline && text !== null && isTransportFailure(e)) return replyOffline(text);
           // Never the root's fatal error: that unmounts the composer with the
           // question in it and leaves nothing on screen that can recover.
           failedHomeAttachments.current = carry;
@@ -334,10 +356,7 @@ export function UnifiedRoot({ me, backRef, onSignOut, deepLink, onDeepLinkConsum
           );
         },
       )
-      .finally(() => {
-        homeSendInFlight.current = false;
-        setHomeSending(false);
-      });
+      .finally(finish);
   }, [notebooks, startNewThread]);
 
   const openPreferredNotebook = useCallback((): string | null => {
@@ -583,7 +602,7 @@ export function UnifiedRoot({ me, backRef, onSignOut, deepLink, onDeepLinkConsum
         {notice}
         <UnifiedChat
           turns={[]}
-          liveTurns={[]}
+          liveTurns={offlineTurns}
           pending={null}
           busy={homeSending}
           canStop={false}

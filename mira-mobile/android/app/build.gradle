@@ -1,4 +1,9 @@
 apply plugin: 'com.android.application'
+apply plugin: 'org.jetbrains.kotlin.android'
+
+kotlin {
+    jvmToolchain(21)
+}
 
 // Release signing (Google Play upload key). Secrets live in android/keystore.properties
 // (gitignored) + a keystore file OUTSIDE the repo — see docs/release/android/signing.md.
@@ -28,6 +33,10 @@ def hasSigning = hasEnvSigning || keystorePropertiesFile.exists()
 android {
     namespace = "com.factorylm.mira"
     compileSdk = rootProject.ext.compileSdkVersion
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_21
+        targetCompatibility JavaVersion.VERSION_21
+    }
     buildFeatures {
         buildConfig = true
     }

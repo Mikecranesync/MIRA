@@ -653,3 +653,8 @@ textarea {
   background: currentColor; animation: v2pulse 1s ease-in-out infinite;
 }
 @keyframes v2pulse { 0%,100% { opacity: .35 } 50% { opacity: 1 } }
+
+/* Public offline chat only accepts text, using the same composer as notebook chat. */
+.offline-chat .fl-composer__icon[aria-label="Add attachment"] {
+  display: none;
+}

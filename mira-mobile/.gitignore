@@ -21,3 +21,6 @@ ios/App/App.xcodeproj/xcuserdata/
 # OTA staging output (artifacts are uploaded to the VPS, never committed)
 ota-out/
 ota-unsigned/
+
+# The checksum-pinned public OEM pack is an intentional Vite asset.
+!/public/assets/databases/mira_offline_packs.db

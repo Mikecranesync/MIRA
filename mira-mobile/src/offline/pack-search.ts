@@ -1,0 +1,138 @@
+import { Capacitor } from "@capacitor/core";
+import { CapacitorSQLite, SQLiteConnection, type SQLiteDBConnection } from "@capacitor-community/sqlite";
+
+const DATABASE = "mira_offline_packs";
+const connections = new SQLiteConnection(CapacitorSQLite);
+let opening: Promise<SQLiteDBConnection> | undefined;
+
+function openPack(): Promise<SQLiteDBConnection> {
+  opening ??= (async () => {
+    await connections.copyFromAssets(false);
+    const db = await connections.createConnection(DATABASE, false, "no-encryption", 1, true);
+    try {
+      await db.open();
+      return db;
+    } catch (error) {
+      await connections.closeConnection(DATABASE, true).catch(() => {});
+      throw error;
+    }
+  })().catch((error) => {
+    opening = undefined;
+    throw error;
+  });
+  return opening;
+}
+
+interface PackItem {
+  doc_id: string;
+  series: string;
+  kind: string;
+  code: string | null;
+  title: string;
+  printed_page: string | null;
+  pdf_page: string | null;
+  provenance_tier: string;
+  trust_tier: string;
+}
+
+interface ConceptPair {
+  label: string;
+  source_series: string;
+  source_code: string;
+  source_page: string | null;
+  source_doc_id: string;
+  target_series: string;
+  target_code: string;
+  target_page: string | null;
+  target_doc_id: string;
+}
+
+type QueryPack = <Row>(sql: string, params: string[]) => Promise<Row[]>;
+
+export type PackResult =
+  | { kind: "lookup"; items: PackItem[] }
+  | { kind: "crosswalk"; pairs: ConceptPair[] };
+
+const CROSSWALK_MODELS = [
+  { name: /\b(?:power\s*flex|pf)\s*525\b/i, series: "%powerflex 525" },
+  { name: /\bgs\s*10\b/i, series: "%gs10" },
+  { name: /\b(?:magnetek|impulse\s*g\+?\s*mini)\b/i, series: "%impulse g+ mini" },
+  { name: /\b(?:power\s*flex|pf)\s*40\b/i, series: "%powerflex 40" },
+];
+
+const SEARCH_ITEMS = `
+  SELECT i.doc_id, i.series, i.kind, i.code, i.title,
+    i.printed_page, i.pdf_page, i.provenance_tier, m.trust_tier
+  FROM pack_items_fts
+  JOIN pack_items AS i ON i.id = pack_items_fts.rowid
+  JOIN pack_manifests AS m ON m.doc_id = i.doc_id
+  WHERE pack_items_fts MATCH ?
+    AND (? = '' OR instr(' ' || lower(i.code) || ' ', ' ' || ? || ' ') > 0)
+    AND (? = '' OR (' ' || lower(i.series) || ' ') LIKE ?)
+    AND i.kind IN ('fault', 'parameter', 'guide', 'safety_caution')
+  ORDER BY
+    CASE WHEN i.provenance_tier = 'manual_cited' AND
+      (nullif(trim(i.printed_page), '') IS NOT NULL OR nullif(trim(i.pdf_page), '') IS NOT NULL)
+      THEN 0 ELSE 1 END,
+    bm25(pack_items_fts, 0, 4, 7, 5, 0, 0), i.id
+  LIMIT 5`;
+
+const CROSSWALK = `
+  WITH mappings AS (
+    SELECT c.label, s.series AS source_series, s.code AS source_code,
+      s.page_ref AS source_page, s.doc_id AS source_doc_id,
+      t.series AS target_series, t.code AS target_code,
+      t.page_ref AS target_page, t.doc_id AS target_doc_id,
+      row_number() OVER (PARTITION BY c.concept_id ORDER BY
+        CASE WHEN nullif(trim(s.page_ref), '') IS NOT NULL AND
+          nullif(trim(t.page_ref), '') IS NOT NULL THEN 0 ELSE 1 END, s.id, t.id) AS rank
+    FROM concept_mappings AS s
+    JOIN concept_mappings AS t ON t.concept_id = s.concept_id
+    JOIN canonical_concepts AS c ON c.concept_id = s.concept_id
+    WHERE lower(s.series) LIKE ? AND lower(t.series) LIKE ?
+      AND (? = '' OR instr(' ' || lower(s.code) || ' ', ' ' || ? || ' ') > 0)
+  )
+  SELECT * FROM mappings WHERE rank = 1 ORDER BY label`;
+
+const COMMON_WORDS = new Set([
+  "a", "an", "and", "at", "can", "code", "does", "drive", "fault", "for", "get",
+  "how", "i", "is", "it", "lookup", "mean", "meaning", "my", "on", "parameter",
+  "please", "show", "the", "to", "what", "with",
+]);
+
+const normalize = (value: string) => value.toLowerCase().replace(/\s+/g, " ").trim();
+
+export async function searchPack(question: string, query: QueryPack): Promise<PackResult> {
+  const normalized = normalize(question).slice(0, 500);
+  const swap = normalized.split(/\s*(?:->|→)\s*|\s+(?:to|vs\.?)\s+/, 2);
+  const source = CROSSWALK_MODELS.find((model) => model.name.test(swap[0]));
+  if (source && swap[1]) {
+    const targets = CROSSWALK_MODELS.filter((model) => model !== source && model.name.test(swap[1]));
+    if (targets.length > 0) {
+      const code = swap[0].match(/\b[a-z]+\d+(?:[.-]\d+)*\b/g)?.reverse().find((token) => !source.name.test(token)) ?? "";
+      const pairs = await Promise.all(targets.map(({ series }) =>
+        query<ConceptPair>(CROSSWALK, [source.series, series, code, code]),
+      ));
+      return { kind: "crosswalk", pairs: pairs.flat() };
+    }
+  }
+
+  const text = source ? normalized.replace(source.name, "") : normalized;
+  const tokens = (text.match(/[a-z0-9]+/g) ?? []).filter((token) => !COMMON_WORDS.has(token)).slice(0, 12);
+  if (tokens.length === 0) return { kind: "lookup", items: [] };
+
+  const code = source ? (text.match(/\b[a-z]+\d+(?:[.-]\d+)*\b/)?.[0] ?? "") : "";
+  const fts = `{series code title}: (${tokens.map((token) => `"${token}"`).join(" AND ")})`;
+  const series = source ? source.series.replace("%", "% ") + " %" : "";
+  return { kind: "lookup", items: await query<PackItem>(SEARCH_ITEMS, [fts, code, code, series, series]) };
+}
+
+/** Android SQLCipher provides FTS5. Queries use the public, bundled DB in read-only mode. */
+export async function searchBundledPack(question: string): Promise<PackResult> {
+  if (Capacitor.getPlatform() !== "android") throw new Error("Offline drive packs require Android");
+  const db = await openPack();
+  return searchPack(question, async <Row>(sql: string, params: string[]) => {
+    const { values } = await db.query(sql, params);
+    return (values ?? []) as Row[];
+  });
+}
