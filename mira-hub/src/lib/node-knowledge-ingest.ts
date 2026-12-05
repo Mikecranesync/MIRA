@@ -202,7 +202,14 @@ export function chunkText(
           window.lastIndexOf("\n\n"),
           window.lastIndexOf(". "),
         );
-        if (brk > size * 0.5) end = i + brk + 1;
+        if (brk > size * 0.5) {
+          end = i + brk + 1;
+        } else {
+          // #6300: dense single-newline spec tables carry no paragraph breaks or
+          // sentence periods; break on a line boundary instead of cutting a row mid-value.
+          const nl = window.lastIndexOf("\n");
+          if (nl > size * 0.5) end = i + nl + 1;
+        }
       }
     }
     const piece = clean.slice(i, end).trim();

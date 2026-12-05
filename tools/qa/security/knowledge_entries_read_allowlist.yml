@@ -1631,3 +1631,22 @@ approved:
             LIMIT $7`,
           p2,
         );
+  "mira-hub/src/capabilities/referenced-pages.ts:360":
+    approved_classification: TENANT-ONLY
+    query_sha256: "807ff88ecac069bdd391db8c5ce14deee910b3b18c31bcc71bfe390217770ceb"
+    reason: "NEW (#6300): retrieveSamePageSiblingChunks — reads the remaining admitted chunks of the same physical page(s) already retrieved on the notebook non-OEM path so dense multi-chunk spec tables stay whole. Pure-tenant surface, exact same scope predicates as retrieveReferencedPageChunks step 2: tenant_id=$1, ingest_route='v2', doc_id::text = ANY($2) (the validated notebook document set), the same approvedSourceFilterSql clause retrieval uses (bound as $8 only when the approval gate is on), and (doc_id, source_url, page) IN unnest($3,$4,$5) built strictly from chunks already admitted this turn. Bounded: row_number() window caps rows per page ($6), LIMIT $7 caps total rows, SET LOCAL statement_timeout enforces the 2s deadline, and returned rows face the same tableExclusionFor model-table admission filter. Notebook non-OEM path only, so is_private=false would read the shared OEM corpus this must exclude."
+    query_snippet: |
+      FROM knowledge_entries
+                WHERE tenant_id = $1
+                  AND ingest_route = 'v2'
+                  ${approvedSourceFilterSql(admitApproved ? 8 : null)}
+                  AND doc_id::text = ANY($2::text[])
+                  AND (doc_id::text, source_url, COALESCE(page_start, source_page)) IN (
+                    SELECT * FROM unnest($3::text[], $4::text[], $5::int[])
+                  )
+             ) t
+            WHERE rn <= $6
+            ORDER BY doc_id, source_url, pg, cidx NULLS LAST, id
+            LIMIT $7`,
+          params,
+        );
