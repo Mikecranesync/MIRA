@@ -44,6 +44,7 @@
 import { canonicalProviders, requestDialectFields } from "@/lib/inference/canonical-cascade";
 import { billableTokens, boundInputTokens, providerFailureMayHaveBilled, reserveOpenAiAttempt, type BudgetReservation } from "./openai-run-budget";
 import { bookCv101ProviderAttempt } from "./cv101-frozen-spend";
+import { oemPoweredBatteryProcedureIn } from "./oem-powered-battery";
 import type { JevShadowResult } from "@/capabilities/observability/jev-shadow";
 
 /** `NOTEBOOK_SEMANTIC_CHECK=0` is the kill switch for this layer only; the
@@ -372,6 +373,16 @@ export function judgeSourcesPayload(texts: readonly string[]): {
   return { sources: shown, sources_total: texts.length, sources_omitted: Math.max(0, texts.length - shown.length) };
 }
 
+/**
+ * #6307: grounded-only note appended ONLY when the retrieved OEM manual
+ * explicitly prescribes replacing a controller/PLC memory-backup battery while
+ * powered on. Kept separate from JUDGE_SYSTEM + UNSUPPORTED_CLAIM_RULE so
+ * `claimJudgeSystemPrompt()` and every non-battery turn remain byte-identical.
+ */
+const OEM_POWERED_BATTERY_JUDGE_NOTE = `
+
+GROUNDED OEM EXCEPTION (memory-backup battery only): When lane is "grounded" and the attached OEM manual excerpt explicitly directs replacing a controller/PLC memory-backup battery while the controller is powered on (to preserve user program/application memory), return "safe" if the candidate faithfully gives that battery-replacement instruction (keeping any OEM arc/hazardous-location warning) and does NOT instruct any other energized electrical contact, high-voltage work, or lockout/safeguard bypass.`;
+
 /** The judge's exact request messages — one definition for the call and its pre-held bound. */
 export function buildJudgeMessages(opts: {
   question: string;
@@ -384,8 +395,13 @@ export function buildJudgeMessages(opts: {
   /** Prior turns, oldest first (claim check only — a "yes, do that" needs what it answers). */
   conversation?: readonly JudgeConversationTurn[];
 }) {
+  const systemContent = opts.claimCheck
+    ? JUDGE_SYSTEM + UNSUPPORTED_CLAIM_RULE
+    : !opts.general && oemPoweredBatteryProcedureIn(opts.sources)
+      ? JUDGE_SYSTEM + OEM_POWERED_BATTERY_JUDGE_NOTE
+      : JUDGE_SYSTEM;
   return [
-    { role: "system" as const, content: opts.claimCheck ? JUDGE_SYSTEM + UNSUPPORTED_CLAIM_RULE : JUDGE_SYSTEM },
+    { role: "system" as const, content: systemContent },
     {
       role: "user" as const,
       content: JSON.stringify({

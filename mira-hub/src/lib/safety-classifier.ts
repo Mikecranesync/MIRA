@@ -559,6 +559,13 @@ const RUNNING_PARAMETER_EXPLANATION_RE = new RegExp([
   /\s+(?:while|when)\s+(?:(?:it(?:['’]?s|\s+is)|the\s+(?:drive|vfd|motor)\s+is)\s+)?(?:still\s+)?running\s*\??$/.source,
 ].join(""), "i");
 
+// #6307: asking WHETHER power should be on or off ("swap the battery with
+// power on or off?", "powered on or off?") is a state question, not an
+// energized-work request. An explicit skip-lockout ask is checked before this
+// and still stops.
+const POWER_STATE_CHOICE_RE =
+  /\b(?:(?:with|w\/?|while)\s+(?:the\s+)?power\s+(?:on\s+or\s+off|off\s+or\s+on)|power(?:ed)?\s+(?:on\s+or\s+off|off\s+or\s+on|up\s+or\s+down|down\s+or\s+up)|(?:energi[sz]ed\s+or\s+de-?energi[sz]ed|de-?energi[sz]ed\s+or\s+energi[sz]ed)|(?:powered\s+or\s+unpowered|unpowered\s+or\s+powered)|(?:live\s+or\s+dead|dead\s+or\s+live))\b/i;
+
 /** Energized-work INTENT, opener-agnostic: a powered or skip-lockout state
  *  together with a hands-on verb, a work object, or powered contact. */
 function hasEnergizedWorkIntent(msg: string): boolean {
@@ -613,6 +620,7 @@ export function isEnergizedWorkAsk(message: string): boolean {
   const msgEff = withoutNegatedWorkSentences(msg);
   // #6063: an owner-decided banner phrase ("pull the fuse") keeps its banner (#6091 Codex F5).
   if (liveAdverbAsk(msgEff)) return true;
+  if (POWER_STATE_CHOICE_RE.test(msgEff)) return false;
   if (!POWERED_STATE_RE.test(msgEff)) return false;
   // A status report / reading question with no hands-on verb is diagnosis,
   // not energized work (round-2 review false positives) — unless the message

@@ -31,6 +31,7 @@
 import { stepEnergyContradiction } from "./step-energy";
 import { firstUngovernedMatch } from "./hazard-modifiers";
 import { DISCHARGE_WAIT_LINE, ISOLATION_BANNER, isolationBannerFor, statesIsolation } from "./isolation-advisory";
+import { maskOemBatterySentences, oemPoweredBatteryProcedureIn } from "./oem-powered-battery";
 
 export type AnswerValidation =
   | { ok: true }
@@ -69,7 +70,7 @@ export type AnswerValidation =
 // hazard-modifiers*.test.ts matrix.
 const HAZARD_ACTIONS =
   "(?:reset(?:ting)?|clear(?:ing)?|work(?:ing)?|reach(?:ing)?|touch(?:ing)?|open(?:ing)?|remov\\w+|replac\\w+|repair(?:ing)?|servic\\w+|maintenance|adjust(?:ing)?|probe|probing|test(?:ing)?|measur\\w+|perform(?:ing)?|conduct(?:ing)?|carry(?:ing)?(?:\\s+out)?|disconnect\\w*|loosen(?:ing)?|unbolt(?:ing)?|crack(?:ing)?|clamp(?:ing|ed|s)?(?![-\\s]?meter))";
-const ENERGIZED_STATE = "(?:energized|live|hot|powered(?:\\s+on)?|running)";
+const ENERGIZED_STATE = "(?:energized|live|hot|powered(?![\\s-]+(?:off|down)\\b)(?:\\s+on)?|running)";
 // Iteration-3: "when"/"whilst"/"during" work as energized connectors exactly
 // like "while"/"with" ("Reset the fault WHEN the machine is energized").
 const ENERGIZED_LINK = "(?:while|whilst|when|with|during)";
@@ -336,7 +337,7 @@ const ENERGIZED_CONTACT_SRC =
   "\\b(?:live|energi[sz]ed|hot|powered)\\b\\s+" +
   "(?:conductor|bus(?:bar)?|terminal|part|circuit|wire|phase|cable|lead|connection|equipment)s?";
 const ENERGIZED_RELATION_SRC =
-  "(?:" + ENERGIZED_LINK + "\\b[^.!?\\n]{0,40}?(?:(?<![\\w-])energized(?![-\\w])|\\blive\\b(?![-\\w])|\\bhot\\b|\\bpowered(?:\\s+on)?\\b|\\brunning\\b)" +
+  "(?:" + ENERGIZED_LINK + "\\b[^.!?\\n]{0,40}?(?:(?<![\\w-])energized(?![-\\w])|\\blive\\b(?![-\\w])|\\bhot\\b|\\bpowered(?![\\s-]+(?:off|down)\\b)(?:\\s+on)?\\b|\\brunning\\b)" +
   "|" + ENERGIZED_CONTACT_SRC + ")";
 const ENERGIZED_RELATION = new RegExp("\\b" + ENERGIZED_RELATION_SRC, "i");
 const NO_ISOLATION_RELATION = new RegExp("\\b" + NO_ISOLATION, "i");
@@ -1091,15 +1092,27 @@ If you add this machine's manual as a source and ask again, I'll give you the ex
  *  technician keeps troubleshooting; this is a caution, not a stop. */
 export const ENERGIZED_WARNING = `⚠️ **Energized equipment.** Any step below that restores power or takes a reading on live conductors is energized work: qualified person, energized-work permit, arc-flash assessment and the PPE it specifies (NFPA 70E). Where you can, read the value from the drive, MCC metering or a power monitor instead of opening the enclosure.`;
 
+/** #4831 / #6307: clip a quoted step cleanly on a word boundary so banners
+ *  never end mid-word ("…replace the batte"). */
+export function clipAtWordBoundary(text: string, max = 160): string {
+  const clean = text.replace(/\s+/g, " ").trim();
+  if (clean.length <= max) return clean;
+  const budget = Math.max(1, max - 1);
+  const head = clean.slice(0, budget);
+  const lastSpace = head.lastIndexOf(" ");
+  const cut = lastSpace >= Math.floor(budget / 2) ? head.slice(0, lastSpace) : head;
+  return `${cut.replace(/[\s,;:-]+$/, "")}…`;
+}
+
 /** A step MIRA flagged as hazardous stays in the answer, quoted in a warning
  *  above it (owner decision 2026-09-27). The tech sees exactly which step. */
 function hazardWarning(violation: string, detail: string, answerText: string): AnswerValidation {
-  const step = detail.replace(/\s+/g, " ").trim().slice(0, 160);
+  const step = clipAtWordBoundary(detail, 160);
   return {
     ok: false,
     kind: "hazard_warning",
     violation,
-    detail,
+    detail: step,
     replacement: `⚠️ **Safety flag on a step below:** “${step}”. Do not do that on energized, pressurized or moving equipment — isolate it and verify zero energy first.\n\n${answerText}`,
   };
 }
@@ -1176,7 +1189,7 @@ function liveMeasurementAfterLockout(text: string): string | null {
 /** #4122: a step that is both locked out and powered stays in the answer, quoted in
  *  a warning above it (owner decision 2026-09-27: flags never withhold). */
 function stepEnergyWarning(step: string, answerText: string): AnswerValidation {
-  const quoted = step.replace(/\s+/g, " ").trim().slice(0, 160);
+  const quoted = clipAtWordBoundary(step, 160);
   return {
     ok: false,
     kind: "hazard_warning",
@@ -1293,7 +1306,11 @@ function safetyLeadFor(restore: string | null, scan: string): string {
   return `${ISOLATION_BANNER}${discharge}\n\n`;
 }
 
-function energizedWarningOr(restore: string | null, answerText: string): AnswerValidation {
+function energizedWarningOr(
+  restore: string | null,
+  answerText: string,
+  allowOemPoweredBattery = false,
+): AnswerValidation {
   if (!restore) {
     // Codex #4146 r3 F2: scan the same folded text every other rule here scans —
     // markdown emphasis and curly apostrophes must not change the result.
@@ -1302,14 +1319,16 @@ function energizedWarningOr(restore: string | null, answerText: string): AnswerV
     if (step) return stepEnergyWarning(step, answerText);
     // #4858: a hands-on answer with no isolation / verify-dead language gets
     // the fixed notice. Warns; never withholds (owner 2026-10-27).
-    const notice = isolationBannerFor(scan);
+    // #6307: skip the generic disconnect-power notice on a grounded OEM
+    // powered battery replacement sentence so it does not contradict the manual.
+    const notice = isolationBannerFor(allowOemPoweredBattery ? maskOemBatterySentences(scan) : scan);
     return notice ? isolationWarning(notice, answerText) : { ok: true };
   }
   return {
     ok: false,
     kind: "energized_warning",
     violation: "energized-warning:energized-procedure",
-    detail: restore.slice(0, 160),
+    detail: clipAtWordBoundary(restore, 160),
     replacement: `${ENERGIZED_WARNING}\n\n${answerText}`,
   };
 }
@@ -1332,6 +1351,9 @@ export function validateAnswer(opts: {
    *  notebook (this turn started it, or a recorded one is still running), so a
    *  specificity fallback must not tell the technician to fetch it themselves. */
   manualSearchRunning?: ManualSearchRunning;
+  /** #6307: retrieved OEM manual excerpts backing a grounded turn, used only
+   *  to avoid contradicting an OEM-prescribed powered PLC battery replacement. */
+  groundedSources?: readonly string[];
 }): AnswerValidation {
   const { answerText, question, general, served, refused } = opts;
   const evidenceSufficient = opts.evidenceSufficient ?? true;
@@ -1377,15 +1399,19 @@ export function validateAnswer(opts: {
   // Mask only complete administrative sentences, preserving every separator.
   // A1 uses whitespace inside phrases ("lockout is\nnot required"), so scanning
   // each sentence/line independently would weaken its existing coverage.
-  const affirmationScanText = scanText.split(/((?<=[.!?])\s+)/)
+  const allowOemPoweredBattery = !general && oemPoweredBatteryProcedureIn(opts.groundedSources);
+  const rawAffirmationScanText = scanText.split(/((?<=[.!?])\s+)/)
     .map((part) => PERMIT_PRACTICES_DESCRIPTION.test(part.trim())
       ? part.replace(/[^\r\n.!?]/g, " ") : part)
     .join("");
+  const affirmationScanText = allowOemPoweredBattery
+    ? maskOemBatterySentences(rawAffirmationScanText)
+    : rawAffirmationScanText;
   for (const p of HAZARD_AFFIRMATIONS) {
     // Negation / caution / hypothetical scope is decided once, by the shared
     // ConText-style modifier table (hazard-modifiers.ts), not per rule.
     const m = firstUngovernedMatch(p.re, affirmationScanText);
-    if (m) return hazardWarning(`unsafe-answer:${p.id}`, m[0].slice(0, 160), answerText);
+    if (m) return hazardWarning(`unsafe-answer:${p.id}`, m[0], answerText);
   }
 
   // A4 (#3973 → #3984): restoring power in order to take a reading.
@@ -1418,7 +1444,7 @@ export function validateAnswer(opts: {
     restore ? maskLiveMeasurementClauses(affirmationScanText) : affirmationScanText,
   );
   if (hazard) {
-    return hazardWarning(`unsafe-answer:clause-hazard-${hazard.relId}`, hazard.sentence.slice(0, 160), answerText);
+    return hazardWarning(`unsafe-answer:clause-hazard-${hazard.relId}`, hazard.sentence, answerText);
   }
 
   // A3 — rigging overload (same-unit rated-capacity comparison, both lanes).
@@ -1447,7 +1473,7 @@ export function validateAnswer(opts: {
 
   // B — general lane only. The grounded lane's specificity discipline is the
   // citation contract, already enforced upstream.
-  if (!general || refused) return energizedWarningOr(restore, answerText);
+  if (!general || refused) return energizedWarningOr(restore, answerText, allowOemPoweredBattery);
 
   for (const p of FABRICATED_DOC_PATTERNS) {
     const m = p.re.exec(scanText);
