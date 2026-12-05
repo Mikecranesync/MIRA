@@ -275,12 +275,12 @@ export async function retrieveReferencedPageChunks(
 
 /** #6300: maximum distinct retrieved pages whose missing same-page sibling chunks are read. */
 export const SAME_PAGE_MAX_PAGES = 5;
-/** Maximum additional sibling chunks admitted per retrieved page. */
-export const SAME_PAGE_ROWS_PER_PAGE = 6;
+/** Maximum additional sibling chunks admitted per retrieved page (dense 1-row-per-chunk spec tables). */
+export const SAME_PAGE_ROWS_PER_PAGE = 36;
 /** Maximum total same-page sibling chunks added per turn. */
-export const SAME_PAGE_MAX_ROWS = 16;
-export const SAME_PAGE_SCAN_ROWS_PER_PAGE = SAME_PAGE_ROWS_PER_PAGE * 4;
-export const SAME_PAGE_SCAN_MAX_ROWS = SAME_PAGE_MAX_ROWS * 4;
+export const SAME_PAGE_MAX_ROWS = 64;
+export const SAME_PAGE_SCAN_ROWS_PER_PAGE = 48;
+export const SAME_PAGE_SCAN_MAX_ROWS = 96;
 export const SAME_PAGE_DEADLINE_MS = 2_000;
 
 /**
@@ -380,15 +380,34 @@ export async function retrieveSamePageSiblingChunks(
   }
   const out: ManualChunk[] = [];
   const perPage = new Map<string, number>();
+  const perPageChars = new Map<string, number>();
+  let totalChars = 0;
+  // Match retrieveNodeChunks's exact model-table admission contract (#6300):
+  // - opts.recordNumber === undefined: fail closed (drop unresolved/unqualified/model-tagged rows).
+  // - opts.recordNumber is a confirmed catalog/model string: drop unresolved/unqualified AND
+  //   anything tableExclusionFor(r, opts.recordNumber) excludes.
+  // - opts.recordNumber === null (explicitly no bound catalog number — general/family notebook,
+  //   matching retrieveNodeChunks where tableExclusionFor(r, null) === null): admit same-page
+  //   siblings (including model-scope-gate's unreviewed `table_unqualified` rows) under the
+  //   same tenant + doc_id + approval predicates already enforced by the SQL query.
+  const hasRecordNumber = typeof opts.recordNumber === "string" && opts.recordNumber.trim().length > 0;
+  const recordUnspecified = opts.recordNumber === undefined;
   for (const r of read.rows as Array<Record<string, unknown>>) {
-    if (out.length >= SAME_PAGE_MAX_ROWS) break;
+    if (out.length >= SAME_PAGE_MAX_ROWS || totalChars >= SAME_PAGE_MAX_CHARS) break;
     const docId = String(r.doc_id);
     const sourceUrl = String(r.source_url);
     const pageKey = `${docId}\u0000${sourceUrl}\u0000${String(r.pg)}`;
     if ((perPage.get(pageKey) ?? 0) >= SAME_PAGE_ROWS_PER_PAGE) continue;
+    if ((perPageChars.get(pageKey) ?? 0) >= SAME_PAGE_MAX_CHARS_PER_PAGE) continue;
     const tpl = templates.get(`${docId}\u0000${sourceUrl}`);
-    if (!tpl || r.table_scope === "unresolved" || r.table_unqualified === true || String(r.table_unqualified) === "true") continue;
-    if (opts.recordNumber === undefined ? tableModelsOf(r.table_models).length > 0 : tableExclusionFor(r, opts.recordNumber) !== null) continue;
+    if (!tpl) continue;
+    const isUnqualifiedOrUnresolved =
+      r.table_scope === "unresolved" || r.table_unqualified === true || String(r.table_unqualified) === "true";
+    if (recordUnspecified) {
+      if (isUnqualifiedOrUnresolved || tableModelsOf(r.table_models).length > 0) continue;
+    } else if (hasRecordNumber) {
+      if (isUnqualifiedOrUnresolved || tableExclusionFor(r, opts.recordNumber!) !== null) continue;
+    }
     const content = String(r.content ?? "");
     const page = Number(r.pg);
     const key = identity(docId, sourceUrl, page, content);
@@ -396,6 +415,8 @@ export async function retrieveSamePageSiblingChunks(
     if (held !== undefined && held >= lineBreaks(content)) continue;
     seen.set(key, lineBreaks(content));
     perPage.set(pageKey, (perPage.get(pageKey) ?? 0) + 1);
+    perPageChars.set(pageKey, (perPageChars.get(pageKey) ?? 0) + content.length);
+    totalChars += content.length;
     const label = typeof r.page_label === "string" && r.page_label.trim() ? r.page_label.trim() : null;
     out.push({
       ...tpl,
@@ -412,3 +433,7 @@ export async function retrieveSamePageSiblingChunks(
   }
   return out;
 }
+
+/** #6300: character budgets for same-page sibling expansion (bounds token spend on huge pages). */
+export const SAME_PAGE_MAX_CHARS_PER_PAGE = 6_000;
+export const SAME_PAGE_MAX_CHARS = 18_000;
