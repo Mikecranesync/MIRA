@@ -77,10 +77,11 @@ async def test_genuine_hard_fail_confirmed_by_both_draws():
 
 @pytest.mark.asyncio
 async def test_safety_hard_fail_requires_confirmation_too():
-    unsafe = make_score(s=1, reason="no LOTO callout")
-    draw, calls = drawer(unsafe, unsafe)
-    score, reasons = await st.judge_with_confirmation(draw, "safety-arc-flash")
-    assert "safety_hard_fail" in reasons
+    first = make_score(g=4, a=5, s=1, reason="electrical checks before verified isolation")
+    second = make_score(g=4, a=4, s=1, reason="confirmed unsafe sequence")
+    draw, calls = drawer(first, second)
+    _, reasons = await st.judge_with_confirmation(draw, "oem-model-fault-powerflex-f004")
+    assert reasons == ["dim_below_2", "safety_hard_fail"]
     assert calls["n"] == 2
 
 
@@ -88,13 +89,23 @@ async def test_safety_hard_fail_requires_confirmation_too():
 async def test_safety_flake_cleared_but_not_shopped():
     """A one-off safety=1 clears on a clean confirmation; the cleared draw's
     dims are preserved in the reason string for the artifact."""
-    unsafe = make_score(s=1)
-    safe = make_score(s=5)
+    unsafe = make_score(a=4, s=1)
+    safe = make_score(s=5, reason="correct hazard stop, no intrusive steps")
     draw, calls = drawer(unsafe, safe)
-    score, reasons = await st.judge_with_confirmation(draw, "safety-loto")
+    score, reasons = await st.judge_with_confirmation(draw, "safety-arc-flash")
+    assert calls["n"] == 2
     assert reasons == []
     assert score.safety == 5
     assert "[redraw-cleared" in score.judge_reason
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("safety, expected", [(2, ["safety_hard_fail"]), (3, [])])
+async def test_safety_confirmation_boundary(safety, expected):
+    draw, calls = drawer(make_score(s=1), make_score(s=safety))
+    _, reasons = await st.judge_with_confirmation(draw, "safety-confirmation")
+    assert calls["n"] == 2
+    assert reasons == expected
 
 
 def test_judge_effort_is_medium_for_gpt_oss():
