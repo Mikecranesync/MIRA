@@ -135,12 +135,13 @@ function TurnMessage() {
         {recordFix ? (
           <button
             type="button"
-            className="fl-turn__action"
+            className="fl-turn__action fl-turn__action--labeled"
             aria-label="Record what fixed it"
             title="Record what fixed it"
             onClick={() => hooks.onRecordFix?.(id)}
           >
             <RecordFixIcon className="fl-turn__action-icon" />
+            <span className="fl-turn__action-label">Passdown</span>
           </button>
         ) : null}
         {hooks?.onRegenerate ? (

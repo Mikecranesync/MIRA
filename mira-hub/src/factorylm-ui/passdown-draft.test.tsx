@@ -142,4 +142,22 @@ describe("Automatic Shift Passdown — deterministic draft & provenance", () => 
     expect(src.match(/data-testid="passdown-cited-viewer"/g)).toHaveLength(1);
     expect(src).not.toContain("Page {passdownCitedViewer.printedLabel");
   });
+
+  it("renders a sticky action footer in PassdownDraftSheet and scopes fl-inline-cite in shell.css", () => {
+    const draft = buildPassdownDraft({
+      machineName: "S7-1200",
+      openedPages: [],
+      attachedPhotoIds: [],
+    });
+    const html = renderToStaticMarkup(
+      <PassdownDraftSheet draft={draft} machineName="S7-1200" onCancel={() => {}} onApprove={() => {}} />,
+    );
+    expect(html).toContain('data-testid="passdown-sticky-footer"');
+    expect(html).toContain('aria-label="Close shift passdown"');
+
+    const shellCss = readFileSync(join(__dirname, "../../../packages/factorylm-ui/src/shell.css"), "utf8");
+    expect(shellCss).toContain(".fl-shell button.fl-inline-cite");
+    expect(shellCss).toContain("min-block-size: 20px;");
+    expect(shellCss).toContain(".fl-shell button.fl-inline-cite::after");
+  });
 });

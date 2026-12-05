@@ -42,13 +42,28 @@ const ITEM_STYLE: CSSProperties = {
 const MUTED_STYLE: CSSProperties = { color: "var(--fl-muted)", fontSize: "var(--fl-fs-sm)" };
 
 const BADGE_STYLE: CSSProperties = {
-  display: "inline-block",
-  padding: "2px 8px",
-  borderRadius: "var(--fl-radius)",
+  display: "inline-flex",
+  alignItems: "center",
+  padding: "3px 10px",
+  borderRadius: "var(--fl-workspace-radius-pill, 9999px)",
   border: "1px solid var(--fl-line)",
-  fontSize: "var(--fl-fs-sm)",
+  fontSize: "var(--fl-fs-xs, 12px)",
   fontWeight: 600,
-  marginBottom: 6,
+  marginBottom: 8,
+};
+
+const PENDING_BADGE_STYLE: CSSProperties = {
+  ...BADGE_STYLE,
+  borderColor: "var(--fl-workspace-warn-line, var(--fl-line))",
+  background: "var(--fl-workspace-warn-tint, var(--fl-surface))",
+  color: "var(--fl-workspace-warn-ink, var(--fl-ink))",
+};
+
+const VERIFIED_BADGE_STYLE: CSSProperties = {
+  ...BADGE_STYLE,
+  borderColor: "var(--fl-workspace-ok-line, var(--fl-line))",
+  background: "var(--fl-workspace-ok-tint, var(--fl-surface))",
+  color: "var(--fl-workspace-ok-ink, var(--fl-ink))",
 };
 
 const PAGE_CHIP_STYLE: CSSProperties = {
@@ -110,12 +125,12 @@ export function SavedFixesView(props: SavedFixesViewProps) {
               return (
                 <li key={f.id} style={ITEM_STYLE} data-testid="saved-fix">
                   {f.verificationStatus === "pending_verification" && (
-                    <div style={BADGE_STYLE} data-testid="saved-fix-pending-verification">
+                    <div style={PENDING_BADGE_STYLE} data-testid="saved-fix-pending-verification">
                       Verification pending
                     </div>
                   )}
                   {f.verificationStatus === "verified" && (
-                    <div style={BADGE_STYLE} data-testid="saved-fix-verified">
+                    <div style={VERIFIED_BADGE_STYLE} data-testid="saved-fix-verified">
                       Verified by technician
                     </div>
                   )}
