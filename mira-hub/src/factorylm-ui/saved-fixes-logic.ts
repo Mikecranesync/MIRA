@@ -6,13 +6,19 @@
  * The server already scopes the list to the machine the project is bound to now.
  */
 
-/** What the list shows for one saved fix. */
+import type { FixCitedPage, FixDraftCorrection, FixEvidence, FixVerificationStatus } from "@/capabilities/fix-records";
+
+/** What the list shows for one saved fix / shift passdown. */
 export interface SavedFix {
   id: string;
   symptom: string;
   faultCode: string | null;
   fix: string;
   createdAt: string;
+  evidence?: FixEvidence;
+  verificationStatus?: FixVerificationStatus;
+  verificationNote?: string | null;
+  draftCorrections?: FixDraftCorrection[];
 }
 
 export interface SavedFixesPage {
@@ -25,6 +31,28 @@ export interface SavedFixesPage {
 
 const text = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v : null);
 
+function parseCitedPages(raw: unknown): FixCitedPage[] {
+  if (!Array.isArray(raw)) return [];
+  const out: FixCitedPage[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const o = item as Record<string, unknown>;
+    const fileId = text(o.fileId);
+    const page = typeof o.page === "number" && Number.isInteger(o.page) && o.page >= 1 ? o.page : 0;
+    if (!fileId || page < 1) continue;
+    out.push({
+      fileId,
+      page,
+      docId: text(o.docId),
+      filename: text(o.filename),
+      printedLabel: text(o.printedLabel),
+      openedAt: text(o.openedAt),
+      provenance: "page_opened",
+    });
+  }
+  return out;
+}
+
 function parseFix(raw: unknown): SavedFix | null {
   if (!raw || typeof raw !== "object") return null;
   const r = raw as Record<string, unknown>;
@@ -32,7 +60,30 @@ function parseFix(raw: unknown): SavedFix | null {
   const symptom = text(r.symptom);
   const fix = text(r.fix);
   if (!id || !symptom || !fix) return null;
-  return { id, symptom, faultCode: text(r.faultCode), fix, createdAt: text(r.createdAt) ?? "" };
+  const out: SavedFix = { id, symptom, faultCode: text(r.faultCode), fix, createdAt: text(r.createdAt) ?? "" };
+  if (r.evidence && typeof r.evidence === "object" && !Array.isArray(r.evidence)) {
+    const ev = r.evidence as Record<string, unknown>;
+    const citedPages = parseCitedPages(ev.citedPages);
+    const photoFileIds = Array.isArray(ev.photoFileIds)
+      ? ev.photoFileIds.map(text).filter((p): p is string => p !== null)
+      : [];
+    if (citedPages.length > 0 || photoFileIds.length > 0) {
+      out.evidence = { citedPages, photoFileIds };
+    }
+  }
+  if (
+    r.verificationStatus === "unverified" ||
+    r.verificationStatus === "pending_verification" ||
+    r.verificationStatus === "verified"
+  ) {
+    out.verificationStatus = r.verificationStatus;
+  }
+  const vNote = text(r.verificationNote);
+  if (vNote) out.verificationNote = vNote;
+  if (Array.isArray(r.draftCorrections) && r.draftCorrections.length > 0) {
+    out.draftCorrections = r.draftCorrections as FixDraftCorrection[];
+  }
+  return out;
 }
 
 /** A fixes page from the route's JSON, or null when the body is not one. */
@@ -51,10 +102,15 @@ export async function loadSavedFixes(
   apiBase: string,
   notebookId: string,
   before?: string,
+  scope?: "notebook" | "asset",
 ): Promise<SavedFixesPage | null> {
-  const url = `${apiBase}/api/equipment-notebooks/${encodeURIComponent(notebookId)}/fixes/`;
+  const base = `${apiBase}/api/equipment-notebooks/${encodeURIComponent(notebookId)}/fixes/`;
+  const params: string[] = [];
+  if (before) params.push(`before=${encodeURIComponent(before)}`);
+  if (scope === "asset") params.push("scope=asset");
+  const url = params.length > 0 ? `${base}?${params.join("&")}` : base;
   try {
-    const res = await fetchImpl(before ? `${url}?before=${encodeURIComponent(before)}` : url, {
+    const res = await fetchImpl(url, {
       credentials: "include",
       headers: { accept: "application/json" },
     });
