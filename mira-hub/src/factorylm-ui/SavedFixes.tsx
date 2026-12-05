@@ -10,8 +10,10 @@
  * Styling uses the shared --fl-* tokens only.
  */
 import { useCallback, useEffect, useReducer, useRef, useState, type CSSProperties } from "react";
+import type { FixCitedPage } from "@/capabilities/fix-records";
 import { API_BASE } from "@/lib/config";
 import { OBS_PILL_STYLE } from "./MachineObservations";
+import { citedPageViewerHref } from "./passdown-draft";
 import {
   fixWhenLabel,
   fixesReducer,
@@ -39,6 +41,29 @@ const ITEM_STYLE: CSSProperties = {
 
 const MUTED_STYLE: CSSProperties = { color: "var(--fl-muted)", fontSize: "var(--fl-fs-sm)" };
 
+const BADGE_STYLE: CSSProperties = {
+  display: "inline-block",
+  padding: "2px 8px",
+  borderRadius: "var(--fl-radius)",
+  border: "1px solid var(--fl-line)",
+  fontSize: "var(--fl-fs-sm)",
+  fontWeight: 600,
+  marginBottom: 6,
+};
+
+const PAGE_CHIP_STYLE: CSSProperties = {
+  minHeight: 36,
+  padding: "4px 10px",
+  marginRight: 6,
+  marginTop: 6,
+  borderRadius: "var(--fl-radius)",
+  border: "1px solid var(--fl-line)",
+  background: "var(--fl-surface)",
+  color: "var(--fl-ink)",
+  cursor: "pointer",
+  fontSize: "var(--fl-fs-sm)",
+};
+
 export interface SavedFixesViewProps {
   fixes: SavedFix[];
   hasMore: boolean;
@@ -51,6 +76,7 @@ export interface SavedFixesViewProps {
   onToggle: () => void;
   onClose: () => void;
   onMore: () => void;
+  onOpenCitedPage?: (page: FixCitedPage) => void;
   /** Opened from the More list instead (Mike, 2026-11-20): no pill of its own. */
   hidePill?: boolean;
 }
@@ -79,13 +105,65 @@ export function SavedFixesView(props: SavedFixesViewProps) {
           <ul style={{ margin: 0, padding: 0 }}>
             {fixes.map((f) => {
               const when = fixWhenLabel(f.createdAt, locale, timeZone);
+              const citedPages = f.evidence?.citedPages ?? [];
+              const photoCount = f.evidence?.photoFileIds?.length ?? 0;
               return (
                 <li key={f.id} style={ITEM_STYLE} data-testid="saved-fix">
+                  {f.verificationStatus === "pending_verification" && (
+                    <div style={BADGE_STYLE} data-testid="saved-fix-pending-verification">
+                      Verification pending
+                    </div>
+                  )}
+                  {f.verificationStatus === "verified" && (
+                    <div style={BADGE_STYLE} data-testid="saved-fix-verified">
+                      Verified by technician
+                    </div>
+                  )}
                   <div style={MUTED_STYLE}>Problem</div>
                   <div>{f.symptom}</div>
                   {f.faultCode && <div style={MUTED_STYLE}>Fault code {f.faultCode}</div>}
                   <div style={{ ...MUTED_STYLE, marginTop: 8 }}>What fixed it</div>
                   <div style={{ whiteSpace: "pre-wrap" }}>{f.fix}</div>
+                  {f.verificationNote && (
+                    <div style={{ marginTop: 8 }} data-testid="saved-fix-verification-note">
+                      <div style={MUTED_STYLE}>Verification note</div>
+                      <div style={{ whiteSpace: "pre-wrap" }}>{f.verificationNote}</div>
+                    </div>
+                  )}
+                  {citedPages.length > 0 && (
+                    <div style={{ marginTop: 6 }} data-testid="saved-fix-cited-pages">
+                      <div style={MUTED_STYLE}>Opened OEM pages</div>
+                      <div>
+                        {citedPages.map((cp) =>
+                          props.onOpenCitedPage ? (
+                            <button
+                              key={`${cp.fileId}:${cp.page}`}
+                              type="button"
+                              style={PAGE_CHIP_STYLE}
+                              data-testid="saved-fix-cited-page"
+                              onClick={() => props.onOpenCitedPage?.(cp)}
+                            >
+                              {cp.filename ?? "OEM manual"} · p. {cp.printedLabel ?? cp.page}
+                            </button>
+                          ) : (
+                            <a
+                              key={`${cp.fileId}:${cp.page}`}
+                              href={citedPageViewerHref(cp.fileId, cp.page)}
+                              style={{ ...PAGE_CHIP_STYLE, display: "inline-block", textDecoration: "none" }}
+                              data-testid="saved-fix-cited-page"
+                            >
+                              {cp.filename ?? "OEM manual"} · p. {cp.printedLabel ?? cp.page}
+                            </a>
+                          ),
+                        )}
+                      </div>
+                    </div>
+                  )}
+                  {photoCount > 0 && (
+                    <div style={{ ...MUTED_STYLE, marginTop: 6 }}>
+                      {photoCount} attached job photo{photoCount === 1 ? "" : "s"}
+                    </div>
+                  )}
                   {when && <div style={{ ...MUTED_STYLE, marginTop: 8 }}>Saved {when}</div>}
                 </li>
               );
@@ -108,7 +186,17 @@ export function SavedFixesView(props: SavedFixesViewProps) {
  * the new fix is listed without a reload; a reload reads the same route from scratch.
  * What the list holds as reads come back is decided in `fixesReducer` (tested there).
  */
-export function SavedFixes({ notebookId, refresh }: { notebookId: string; refresh: number }) {
+export function SavedFixes({
+  notebookId,
+  refresh,
+  scope = "asset",
+  onOpenCitedPage,
+}: {
+  notebookId: string;
+  refresh: number;
+  scope?: "notebook" | "asset";
+  onOpenCitedPage?: (page: FixCitedPage) => void;
+}) {
   const [state, dispatch] = useReducer(fixesReducer, null);
   const [open, setOpen] = useState(false);
   // Set in the effect's setup, not only at first render: StrictMode runs cleanup then setup again.
@@ -119,25 +207,32 @@ export function SavedFixes({ notebookId, refresh }: { notebookId: string; refres
   useEffect(() => {
     mounted.current = true;
     const mine = ++latest.current;
-    void loadSavedFixes(fetch, API_BASE, notebookId).then((page) => {
+    void loadSavedFixes(fetch, API_BASE, notebookId, undefined, scope).then((page) => {
       if (mounted.current && mine === latest.current) dispatch({ type: "first-page", page });
     });
     return () => { mounted.current = false; };
-  }, [notebookId, refresh]);
+  }, [notebookId, refresh, scope]);
 
   const before = state?.cursor ?? null;
   const loadingMore = state?.loadingMore ?? false;
   const onMore = useCallback(() => {
     if (!before || loadingMore) return;
     dispatch({ type: "more-started" });
-    void loadSavedFixes(fetch, API_BASE, notebookId, before).then((page) => {
+    void loadSavedFixes(fetch, API_BASE, notebookId, before, scope).then((page) => {
       if (mounted.current) dispatch({ type: "more-loaded", before, page });
     });
-  }, [before, loadingMore, notebookId]);
+  }, [before, loadingMore, notebookId, scope]);
 
+  const hasPending = Boolean(state?.fixes.some((f) => f.verificationStatus === "pending_verification"));
   const { inMenu } = useMenuItem(
     state && state.fixes.length > 0
-      ? { id: "saved-fixes", label: savedFixesPillLabel(state.fixes.length, state.cursor !== null), description: savedFixesHeading(state.assetConfirmed) }
+      ? {
+          id: "saved-fixes",
+          label: hasPending
+            ? `${savedFixesPillLabel(state.fixes.length, state.cursor !== null)} · Verification pending`
+            : savedFixesPillLabel(state.fixes.length, state.cursor !== null),
+          description: savedFixesHeading(state.assetConfirmed),
+        }
       : null,
     () => setOpen(true),
   );
@@ -145,10 +240,11 @@ export function SavedFixes({ notebookId, refresh }: { notebookId: string; refres
   if (!state) return null;
   return (
     <SavedFixesView
-      hidePill={inMenu}
+      hidePill={inMenu && !hasPending}
       fixes={state.fixes} hasMore={state.cursor !== null} loadingMore={state.loadingMore} moreError={state.moreError}
       open={open} assetConfirmed={state.assetConfirmed}
       onToggle={() => setOpen((v) => !v)} onClose={() => setOpen(false)} onMore={onMore}
+      onOpenCitedPage={onOpenCitedPage}
     />
   );
 }

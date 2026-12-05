@@ -12,8 +12,26 @@ const item = (id: MenuItemId, status?: string): MenuItem => ({ id, label: id, de
 
 describe("orderItems", () => {
   it("lists the tools in job order however they registered", () => {
-    const shuffled = [item("job-sheet"), item("equipment"), item("saved-fixes"), item("guided"), item("work-packet"), item("part"), item("machine-state")];
-    expect(orderItems(shuffled).map((i) => i.id)).toEqual(["equipment", "part", "guided", "machine-state", "saved-fixes", "work-packet", "job-sheet"]);
+    const shuffled = [
+      item("job-sheet"),
+      item("equipment"),
+      item("record-shift-passdown"),
+      item("saved-fixes"),
+      item("guided"),
+      item("work-packet"),
+      item("part"),
+      item("machine-state"),
+    ];
+    expect(orderItems(shuffled).map((i) => i.id)).toEqual([
+      "equipment",
+      "part",
+      "guided",
+      "machine-state",
+      "saved-fixes",
+      "record-shift-passdown",
+      "work-packet",
+      "job-sheet",
+    ]);
   });
 
   it("keeps only what registered", () => {
@@ -21,7 +39,7 @@ describe("orderItems", () => {
   });
 
   it("covers every tool exactly once", () => {
-    expect(new Set(MENU_ORDER).size).toBe(7);
+    expect(new Set(MENU_ORDER).size).toBe(8);
   });
 });
 

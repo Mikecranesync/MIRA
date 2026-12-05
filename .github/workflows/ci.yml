@@ -1813,7 +1813,7 @@ jobs:
       # FK (112). tenant_cmms_config comes from
       # db/integration-fixtures/001_tenant_cmms_config.sql, applied before the
       # extra migrations by setup-integration-db.mjs.
-      MIRA_INTEGRATION_EXTRA_MIGRATIONS: "095_asset_fix_records.sql,096_asset_fix_records_notebook_fk.sql,097_asset_fix_records_idempotency.sql,098_asset_fix_records_request_fingerprint.sql,111_notebook_domain_events_outbox.sql,112_notebook_domain_events_notebook_fk.sql"
+      MIRA_INTEGRATION_EXTRA_MIGRATIONS: "095_asset_fix_records.sql,096_asset_fix_records_notebook_fk.sql,097_asset_fix_records_idempotency.sql,098_asset_fix_records_request_fingerprint.sql,111_notebook_domain_events_outbox.sql,112_notebook_domain_events_notebook_fk.sql,120_shift_passdown_evidence.sql"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
@@ -1825,6 +1825,7 @@ jobs:
               - 'package.json'
               - 'mira-hub/db/migrations/11[12]_notebook_domain_events_*.sql'
               - 'mira-hub/db/migrations/09[5-8]_asset_fix_records*.sql'
+              - 'mira-hub/db/migrations/120_shift_passdown_evidence.sql'
               - 'mira-hub/db/integration-fixtures/**'
               - 'mira-hub/src/capabilities/cmms-dispatch/**'
               - 'mira-hub/src/capabilities/fix-records.ts'

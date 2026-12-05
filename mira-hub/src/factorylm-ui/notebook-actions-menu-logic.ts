@@ -4,7 +4,15 @@
  * orders and groups what is registered, so the list reads the same whichever tool answered first.
  */
 
-export type MenuItemId = "equipment" | "part" | "guided" | "machine-state" | "saved-fixes" | "work-packet" | "job-sheet";
+export type MenuItemId =
+  | "equipment"
+  | "part"
+  | "guided"
+  | "machine-state"
+  | "saved-fixes"
+  | "record-shift-passdown"
+  | "work-packet"
+  | "job-sheet";
 export type MenuGroup = "Find" | "Fix" | "Job";
 
 export interface MenuItem {
@@ -16,11 +24,20 @@ export interface MenuItem {
 }
 
 /** The order of a job: find the equipment and the part, work out the fault, then do the job. */
-export const MENU_ORDER: readonly MenuItemId[] = ["equipment", "part", "guided", "machine-state", "saved-fixes", "work-packet", "job-sheet"];
+export const MENU_ORDER: readonly MenuItemId[] = [
+  "equipment",
+  "part",
+  "guided",
+  "machine-state",
+  "saved-fixes",
+  "record-shift-passdown",
+  "work-packet",
+  "job-sheet",
+];
 
 export const MENU_GROUP: Record<MenuItemId, MenuGroup> = {
   equipment: "Find", part: "Find",
-  guided: "Fix", "machine-state": "Fix", "saved-fixes": "Fix",
+  guided: "Fix", "machine-state": "Fix", "saved-fixes": "Fix", "record-shift-passdown": "Fix",
   "work-packet": "Job", "job-sheet": "Job",
 };
 

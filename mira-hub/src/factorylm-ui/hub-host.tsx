@@ -69,6 +69,16 @@ import { GuidedProcedure } from "./GuidedProcedure";
 import { MachineObservations } from "./MachineObservations";
 import { EquipmentNav } from "./EquipmentNav";
 import { SavedFixes } from "./SavedFixes";
+import { PassdownDraftSheet, PassdownMenuAction, type PassdownApprovalPayload } from "./PassdownDraftSheet";
+import {
+  buildPassdownDraft,
+  citedPageViewerHref,
+  parseOpenedPdfHref,
+  recordPageOpened,
+  type OpenedPageEvent,
+  type PassdownDraft,
+} from "./passdown-draft";
+import type { FixCitedPage } from "@/capabilities/fix-records";
 import { WorkPacketPanel } from "./WorkPacketPanel";
 import { wantsPacketOpen } from "./work-packet-view";
 import { LivingSheet } from "./LivingSheet";
@@ -231,6 +241,16 @@ export function HubShellHost() {
   const [signedOut, setSignedOut] = useState(false);
   // #5089: bumped after a fix is saved, so the Saved fixes list re-reads without a reload.
   const [fixesSaved, setFixesSaved] = useState(0);
+  // Shift passdown (Slice 1): session-local opened OEM pages (per notebook) + pre-populated draft sheet.
+  const [openedPagesByNotebook, setOpenedPagesByNotebook] = useState<Record<string, OpenedPageEvent[]>>({});
+  const [passdownDraft, setPassdownDraft] = useState<{
+    notebookId: string;
+    turnKey: string;
+    draft: PassdownDraft;
+  } | null>(null);
+  const [passdownBusy, setPassdownBusy] = useState(false);
+  const [passdownError, setPassdownError] = useState<string | null>(null);
+  const [passdownCitedViewer, setPassdownCitedViewer] = useState<FixCitedPage | null>(null);
   const { data: authSession } = useSession();
   const [signingOut, setSigningOut] = useState(false);
   const [notebooks, setNotebooks] = useState<HubNotebook[] | null>(null);
@@ -1493,9 +1513,33 @@ export function HubShellHost() {
    * thread that now contains the source, so the selection survives.
    */
   const openSource = useCallback((sourceId: string) => {
+    const nbId = selectionRef.current?.notebookId;
+    if (nbId) {
+      for (const turn of view.thread.turns) {
+        for (const part of turn.parts) {
+          if (part.type === "source" && part.source.id === sourceId) {
+            const parsed = parseOpenedPdfHref(part.source.href);
+            if (parsed) {
+              const cite = citations.get(sourceId);
+              setOpenedPagesByNotebook((prev) => ({
+                ...prev,
+                [nbId]: recordPageOpened(prev[nbId] ?? [], {
+                  fileId: parsed.fileId,
+                  page: parsed.page,
+                  docId: cite?.docId ?? null,
+                  filename: part.source.title || null,
+                  printedLabel: part.source.locator || null,
+                  openedAt: new Date().toISOString(),
+                }),
+              }));
+            }
+          }
+        }
+      }
+    }
     dispatch({ type: "hydrate", data: { thread: view.thread, projects: view.projects, machines: view.machines, activeContext: view.activeContext } });
     dispatch({ type: "select-source", sourceId });
-  }, [view]);
+  }, [citations, view]);
 
   // Answer text renders through the classic notebook's markdown + inline
   // citation marks, gated on the turn's own source parts.
@@ -1628,40 +1672,72 @@ export function HubShellHost() {
     };
   }, [loadDetail, seedManualSearch]);
 
-  // Plant memory (migration 095): record what fixed the machine, filed under
-  // the question this answer replied to. The platform prompt/alert dialogs are
-  // the capture UI (commodity-before-custom); the next answer on this notebook
-  // is grounded on the record.
-  const onRecordFix = useCallback(async (turnId: string) => {
+  // Plant memory + Automatic Shift Passdown (Slice 1): open a pre-populated,
+  // deterministic passdown sheet (works with or without an AI turn — safe during AI outages).
+  const openPassdownSheet = useCallback((turnId: string | null) => {
     const notebookId = selectionRef.current?.notebookId;
-    const symptom = fixSymptomFor(view.thread.turns, turnId);
-    // The server files the fix under the machine THIS answer was served for
-    // (Codex #4058 post-cap F1), so the answer's server turn id travels with it.
-    const sourceTurnId = serverTurnIdFor(turnId);
-    if (!notebookId || !symptom || !sourceTurnId || typeof window === "undefined") return;
-    const fix = window.prompt(`What fixed it?\n\nProblem: ${symptom}`)?.trim();
-    if (!fix) return;
-    const clientRequestId = fixRequestIds.idFor(turnId, fix);
+    if (!notebookId) return;
+    const symptom = turnId ? fixSymptomFor(view.thread.turns, turnId) : null;
+    const sourceTurnId = turnId ? serverTurnIdFor(turnId) : null;
+    if (turnId && (!symptom || !sourceTurnId)) return;
+    const openedPages = openedPagesByNotebook[notebookId] ?? [];
+    const attachedPhotoIds = (detail?.sources ?? [])
+      .map((s) => s.originFileId)
+      .filter((id): id is string => Boolean(id));
+    const draft = buildPassdownDraft({
+      machineName: detail?.notebook.displayName ?? null,
+      symptom,
+      openedPages,
+      attachedPhotoIds,
+      sourceTurnId,
+    });
+    setPassdownError(null);
+    setPassdownDraft({ notebookId, turnKey: turnId ?? `direct:${notebookId}`, draft });
+  }, [detail, openedPagesByNotebook, view.thread.turns]);
+
+  const onRecordFix = useCallback((turnId: string) => {
+    openPassdownSheet(turnId);
+  }, [openPassdownSheet]);
+
+  const onApprovePassdown = useCallback(async (payload: PassdownApprovalPayload) => {
+    if (!passdownDraft) return;
+    const { notebookId, turnKey } = passdownDraft;
+    const clientRequestId = fixRequestIds.idFor(turnKey, `${payload.symptom}|${payload.fix}|${payload.verificationStatus}|${payload.verificationNote ?? ""}`);
+    setPassdownBusy(true);
+    setPassdownError(null);
     try {
       const res = await fetch(`${API_BASE}/api/equipment-notebooks/${encodeURIComponent(notebookId)}/fixes/`, {
         method: "POST",
         headers: { "content-type": "application/json", accept: "application/json" },
-        body: JSON.stringify({ symptom, fix, clientRequestId, sourceTurnId }),
+        body: JSON.stringify({
+          symptom: payload.symptom,
+          faultCode: payload.faultCode,
+          fix: payload.fix,
+          clientRequestId,
+          sourceTurnId: payload.sourceTurnId,
+          ...(payload.recordMode === "direct_passdown" ? { recordMode: "direct_passdown" } : {}),
+          evidence: payload.evidence,
+          verificationStatus: payload.verificationStatus,
+          verificationNote: payload.verificationNote,
+          draftCorrections: payload.draftCorrections,
+        }),
       });
       if (res.ok) {
         setFixesSaved((n) => n + 1);
-        fixRequestIds.settle(turnId, fix);
-        window.alert("Fix saved as a technician note. MIRA does not use it in its answers.");
+        fixRequestIds.settle(turnKey, `${payload.symptom}|${payload.fix}|${payload.verificationStatus}|${payload.verificationNote ?? ""}`);
+        setPassdownDraft(null);
         return;
       }
-      const body = (await res.json().catch(() => null)) as { error?: string } | null;
+      const body = (await res.json().catch(() => null)) as { error?: string; message?: string } | null;
       const refusal = fixRefusalMessage(body?.error);
-      if (refusal) fixRequestIds.settle(turnId, fix);
-      window.alert(refusal ?? "Could not save the fix. Try again.");
+      if (refusal) fixRequestIds.settle(turnKey, `${payload.symptom}|${payload.fix}|${payload.verificationStatus}|${payload.verificationNote ?? ""}`);
+      setPassdownError(refusal ?? body?.message ?? "Could not save the passdown. Try again.");
     } catch {
-      window.alert("Could not save the fix. Check the connection and try again.");
+      setPassdownError("Could not save the passdown. Check the connection and try again.");
+    } finally {
+      setPassdownBusy(false);
     }
-  }, [fixRequestIds, view.thread.turns]);
+  }, [fixRequestIds, passdownDraft]);
 
   // Keep a photo from this conversation as one of the machine's sources, then
   // reload the notebook so the next question's source scope includes it.
@@ -1884,8 +1960,21 @@ export function HubShellHost() {
           notebookId={selection.notebookId}
         />
       )}
-      {/* #5089: the fixes saved on this project, read back after a reload; nothing while there are none. */}
-      {selection && <SavedFixes key={`saved-fixes|${selection.notebookId}`} notebookId={selection.notebookId} refresh={fixesSaved} />}
+      {/* #5089 + Shift Passdown Slice 1: asset-scoped approved fixes with clickable OEM page links. */}
+      {selection && <SavedFixes key={`saved-fixes|${selection.notebookId}`} notebookId={selection.notebookId} refresh={fixesSaved} scope="asset" onOpenCitedPage={(cp) => setPassdownCitedViewer(cp)} />}
+      {selection && (
+        <PassdownMenuAction
+          key={`passdown-action|${selection.notebookId}`}
+          enabled={Boolean(
+            (openedPagesByNotebook[selection.notebookId]?.length ?? 0) > 0 ||
+              view.thread.turns.length > 0 ||
+              (detail?.sources ?? []).some(
+                (s) => Boolean(s.originFileId) || /\.(png|jpe?g|webp|heic)$/i.test(s.filename ?? ""),
+              ),
+          )}
+          onOpen={() => openPassdownSheet(null)}
+        />
+      )}
       {/* #4982: shown only when NOTEBOOK_WORK_PACKET is on (the panel renders nothing on 404). */}
       {selection && (
         <WorkPacketPanel
@@ -1919,6 +2008,42 @@ export function HubShellHost() {
       )}
       {/* #5302: manuals saved into this project that are not sources yet; renders nothing otherwise.
           Last row of the actions column, so it is on screen and never covers the buttons above. */}
+      {passdownDraft && (
+        <PassdownDraftSheet
+          draft={passdownDraft.draft}
+          machineName={detail?.notebook.displayName ?? null}
+          busy={passdownBusy}
+          error={passdownError}
+          onCancel={() => {
+            setPassdownDraft(null);
+            setPassdownError(null);
+          }}
+          onApprove={onApprovePassdown}
+        />
+      )}
+      {passdownCitedViewer && (
+        <aside
+          className="fl-source-viewer fl-source-viewer--document"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Passdown OEM page viewer"
+          data-testid="passdown-cited-viewer"
+        >
+          <div className="fl-source-viewer__head">
+            <p className="fl-card__label">OEM documentation · opened from shift passdown</p>
+            <button type="button" aria-label="Close source viewer" onClick={() => setPassdownCitedViewer(null)}>
+              Close
+            </button>
+          </div>
+          <h2>{passdownCitedViewer.filename ?? "OEM manual"}</h2>
+          <p className="fl-source-viewer__locator">Page {passdownCitedViewer.printedLabel ?? passdownCitedViewer.page}</p>
+          <iframe
+            className="fl-source-viewer__frame"
+            title={`${passdownCitedViewer.filename ?? "OEM manual"} page ${passdownCitedViewer.page}`}
+            src={citedPageViewerHref(passdownCitedViewer.fileId, passdownCitedViewer.page)}
+          />
+        </aside>
+      )}
       {selection && detail && detail.notebook.id === selection.notebookId && (
         <PendingManuals
           key={`pending-manuals|${selection.notebookId}`}
@@ -1936,6 +2061,42 @@ export function HubShellHost() {
       )}
       {/* #5456: sources of this project that answers do not use (a manual saved switched off), each
           with its one next step; renders nothing when every source is in use. */}
+      {passdownDraft && (
+        <PassdownDraftSheet
+          draft={passdownDraft.draft}
+          machineName={detail?.notebook.displayName ?? null}
+          busy={passdownBusy}
+          error={passdownError}
+          onCancel={() => {
+            setPassdownDraft(null);
+            setPassdownError(null);
+          }}
+          onApprove={onApprovePassdown}
+        />
+      )}
+      {passdownCitedViewer && (
+        <aside
+          className="fl-source-viewer fl-source-viewer--document"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Passdown OEM page viewer"
+          data-testid="passdown-cited-viewer"
+        >
+          <div className="fl-source-viewer__head">
+            <p className="fl-card__label">OEM documentation · opened from shift passdown</p>
+            <button type="button" aria-label="Close source viewer" onClick={() => setPassdownCitedViewer(null)}>
+              Close
+            </button>
+          </div>
+          <h2>{passdownCitedViewer.filename ?? "OEM manual"}</h2>
+          <p className="fl-source-viewer__locator">Page {passdownCitedViewer.printedLabel ?? passdownCitedViewer.page}</p>
+          <iframe
+            className="fl-source-viewer__frame"
+            title={`${passdownCitedViewer.filename ?? "OEM manual"} page ${passdownCitedViewer.page}`}
+            src={citedPageViewerHref(passdownCitedViewer.fileId, passdownCitedViewer.page)}
+          />
+        </aside>
+      )}
       {selection && detail && detail.notebook.id === selection.notebookId && (
         <ParkedSources
           key={`parked-sources|${selection.notebookId}`}

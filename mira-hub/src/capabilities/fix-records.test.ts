@@ -124,6 +124,31 @@ describe("validateFixInput", () => {
       error: "invalid_source_turn_id",
     });
   });
+
+  it("accepts a direct_passdown fix with sourceTurnId: null (AI outage) plus evidence, verification, and corrections", () => {
+    const res = validateFixInput({
+      symptom: "CV-101 conveyor trips on startup",
+      fix: "Tightened K2 terminal screws; relay not replaced",
+      clientRequestId: RID,
+      sourceTurnId: null,
+      recordMode: "direct_passdown",
+      verificationStatus: "pending_verification",
+      verificationNote: "Needs 10-min full-load check on Shift 2",
+      evidence: {
+        citedPages: [{ fileId: "file-gs10", page: 139, filename: "GS10.pdf", printedLabel: "4-69" }],
+        photoFileIds: ["photo-1"],
+      },
+      draftCorrections: [{ field: "fix", draftValue: "Replaced relay K2", approvedValue: "Tightened K2 terminal screws; relay not replaced" }],
+    });
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.value.sourceTurnId).toBeNull();
+      expect(res.value.recordMode).toBe("direct_passdown");
+      expect(res.value.verificationStatus).toBe("pending_verification");
+      expect(res.value.evidence?.citedPages[0]?.provenance).toBe("page_opened");
+      expect(res.value.draftCorrections).toHaveLength(1);
+    }
+  });
 });
 
 describe("clientRequestId / isUuid", () => {

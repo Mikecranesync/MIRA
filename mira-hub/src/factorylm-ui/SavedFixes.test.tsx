@@ -80,6 +80,29 @@ describe("SavedFixesView", () => {
     expect(render({ open: true, hasMore: true, moreError: "More saved fixes could not be loaded." })).toContain('role="alert"');
   });
 
+  it("shows pending verification badge, verification note, and clickable OEM page chips", () => {
+    const html = render({
+      open: true,
+      fixes: [
+        fix(1, {
+          verificationStatus: "pending_verification",
+          verificationNote: "Needs 10-min full-load check on Shift 2",
+          evidence: {
+            citedPages: [
+              { fileId: "file-gs10", page: 139, filename: "GS10.pdf", printedLabel: "4-69", provenance: "page_opened" },
+            ],
+            photoFileIds: ["photo-1"],
+          },
+        }),
+      ],
+    });
+    expect(html).toContain("Verification pending");
+    expect(html).toContain("Needs 10-min full-load check on Shift 2");
+    expect(html).toContain("GS10.pdf · p. 4-69");
+    expect(html).toContain("/v3/source/?file=file-gs10&amp;page=139");
+    expect(html).toContain("1 attached job photo");
+  });
+
   it("uses the shared tokens only: no colour is written out", () => {
     const src = readFileSync(join(__dirname, "SavedFixes.tsx"), "utf8");
     // A hex colour inside a string or after a colon (issue numbers in comments are not colours).
@@ -105,7 +128,7 @@ describe("the host shows the list and refreshes it after a save", () => {
   });
 
   it("a successful save bumps the refresh counter", () => {
-    const save = src.slice(src.indexOf("const onRecordFix = useCallback"), src.indexOf("}, [fixRequestIds, view.thread.turns]);"));
+    const save = src.slice(src.indexOf("const onApprovePassdown = useCallback"), src.indexOf("}, [fixRequestIds, passdownDraft]);"));
     expect(save).toMatch(/if \(res\.ok\) \{\s*setFixesSaved\(\(n\) => n \+ 1\);/);
   });
 });

@@ -219,6 +219,7 @@ const ICONS: Record<MenuItemId, string> = {
   guided: "M5 4h10l4 4v12H5zM9 12h6M9 16h4",
   "machine-state": "M3 12h4l2-6 4 12 2-6h6",
   "saved-fixes": "M6 4h12v16l-6-4-6 4z",
+  "record-shift-passdown": "M9 5h6M9 3h6v4H9zM5 7h14v14H5zM9 14l2 2 4-4",
   "work-packet": "M4 7h16v13H4zM9 7V5h6v2",
   "job-sheet": "M5 3h14v18H5zM9 8h6M9 12h6M9 16h3",
 };
