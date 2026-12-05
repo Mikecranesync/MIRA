@@ -110,6 +110,13 @@ export interface ManualChunk {
    */
   chunkIndex?: number | null;
   /**
+   * True within-page reading order from ingest (`metadata->>'chunk_index'`),
+   * carried separately from `chunkIndex` so v2 node rows keep `chunkIndex: null`
+   * (preserving the #2910 legacy guard) while same-page stitching reconstructs
+   * physical reading order (e.g. multi-chunk OEM warnings, #6307 / Round 4 4b).
+   */
+  pageChunkOrder?: number | null;
+  /**
    * Garage pilot PR-1/PR-4: the exact keys (`exactModelKey`) of the models a stored table chunk is
    * about (`metadata.table_models`), empty for prose. Node path only; the answer path's shadow claim
    * verifier binds a quantity by the record's own row with it.
@@ -2143,6 +2150,7 @@ export async function retrieveNodeChunks(
           source_page,
           page_start,
           ${PAGE_LABEL_SQL},
+          metadata->>'chunk_index' AS page_chunk_order,
           section_path,
           metadata->>'filename' AS filename,
           metadata->'table_models' AS table_models, metadata->'table_unqualified' AS table_unqualified, metadata->>'table_scope' AS table_scope, metadata->>'table_header' AS table_header,
@@ -2201,6 +2209,7 @@ export async function retrieveNodeChunks(
           source_page,
           page_start,
           ${PAGE_LABEL_SQL},
+          metadata->>'chunk_index' AS page_chunk_order,
           section_path,
           metadata->>'filename' AS filename,
           metadata->'table_models' AS table_models, metadata->'table_unqualified' AS table_unqualified, metadata->>'table_scope' AS table_scope, metadata->>'table_header' AS table_header,
@@ -2317,6 +2326,7 @@ export async function retrieveNodeChunks(
             source_page,
             page_start,
             ${PAGE_LABEL_SQL},
+            metadata->>'chunk_index' AS page_chunk_order,
             section_path,
             metadata->>'filename' AS filename,
             metadata->'table_models' AS table_models, metadata->'table_unqualified' AS table_unqualified, metadata->>'table_scope' AS table_scope, metadata->>'table_header' AS table_header,
@@ -2492,6 +2502,7 @@ export async function retrieveNodeChunks(
         `SELECT
             content, doc_id::text AS doc_id, source_url, source_page, page_start,
             ${PAGE_LABEL_SQL},
+            metadata->>'chunk_index' AS page_chunk_order,
             section_path, metadata->>'filename' AS filename, metadata->'table_models' AS table_models, metadata->'table_unqualified' AS table_unqualified, metadata->>'table_scope' AS table_scope, metadata->>'table_header' AS table_header, verified,
             ${documentHeadingSql},
             tsvector_to_array(content_tsv) AS lexemes,
@@ -3050,6 +3061,7 @@ export async function retrieveNodeChunks(
                 source_url,
                 source_page,
                 page_start,
+                metadata->>'chunk_index' AS page_chunk_order,
                 section_path,
                 metadata->>'filename' AS filename,
                 metadata->'table_models' AS table_models, metadata->'table_unqualified' AS table_unqualified, metadata->>'table_scope' AS table_scope, metadata->>'table_header' AS table_header,
@@ -3402,6 +3414,10 @@ export async function retrieveNodeChunks(
     // Node/v2 path sources a real page from page_start — never a chunk ordinal —
     // so leave chunkIndex null and always render the page (the #2910 guard is a no-op here).
     chunkIndex: null,
+    pageChunkOrder:
+      r.page_chunk_order != null && /^[0-9]+$/.test(String(r.page_chunk_order).trim())
+        ? Number(String(r.page_chunk_order).trim())
+        : null,
     title: String(r.filename ?? r.section_path ?? "Attached document"),
     rank: Number(r.rank ?? 0),
     verified: r.verified === true,
@@ -3625,7 +3641,7 @@ export async function retrieveCitedPageChunks(
   tenantId: string,
   pages: readonly CitedPageRef[],
   opts: { approvedSourceDocIds?: string[]; now?: () => number } = {},
-): Promise<Array<{ content: string; sourceUrl: string; sourcePage: number; docId?: string }>> {
+): Promise<Array<{ content: string; sourceUrl: string; sourcePage: number; docId?: string; pageChunkOrder?: number | null }>> {
   if (pages.length === 0) return [];
   const base: unknown[] = [
     tenantId,
@@ -3642,7 +3658,7 @@ export async function retrieveCitedPageChunks(
   const keyOf = (doc: string, url: string, page: number) => `${doc}\u0000${url}\u0000${page}`;
   const wanted = new Set(pages.map((p) => keyOf(p.docId, p.sourceUrl, p.page)));
   const warned = new Set<string>();
-  const selected = new Map<string, { content: string; sourceUrl: string; sourcePage: number; docId?: string }>();
+  const selected = new Map<string, { content: string; sourceUrl: string; sourcePage: number; docId?: string; pageChunkOrder?: number | null }>();
   // A row that carries no document id (older callers/mocks) resolves to the ONE wanted document of that file+page.
   const soleDoc = new Map<string, string | null>();
   for (const p of pages) {
@@ -3654,7 +3670,8 @@ export async function retrieveCitedPageChunks(
   for (;;) {
     const params = cursor === null ? base : [...base, cursor];
     const res = await client.query(
-      `SELECT id, content, doc_id::text AS doc_id, source_url, COALESCE(page_start, source_page) AS page
+      `SELECT id, content, doc_id::text AS doc_id, source_url, COALESCE(page_start, source_page) AS page,
+              metadata->>'chunk_index' AS page_chunk_order
          FROM knowledge_entries
         WHERE tenant_id = $1
           AND ingest_route = 'v2'
@@ -3671,7 +3688,17 @@ export async function retrieveCitedPageChunks(
     const rows = res.rows as Array<Record<string, unknown>>;
     for (const r of rows) {
       const given = r.doc_id ? String(r.doc_id) : null;
-      const row = { content: String(r.content ?? ""), sourceUrl: String(r.source_url ?? ""), sourcePage: Number(r.page), ...(given ? { docId: given } : {}) };
+      const pco =
+        r.page_chunk_order != null && /^[0-9]+$/.test(String(r.page_chunk_order).trim())
+          ? Number(String(r.page_chunk_order).trim())
+          : null;
+      const row = {
+        content: String(r.content ?? ""),
+        sourceUrl: String(r.source_url ?? ""),
+        sourcePage: Number(r.page),
+        ...(given ? { docId: given } : {}),
+        ...(pco !== null ? { pageChunkOrder: pco } : {}),
+      };
       const owner = given ?? soleDoc.get(`${row.sourceUrl}\u0000${row.sourcePage}`);
       if (!owner) continue; // no document id and more than one candidate: never guessed
       const key = keyOf(owner, row.sourceUrl, row.sourcePage);

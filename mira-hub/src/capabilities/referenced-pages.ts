@@ -198,6 +198,7 @@ export async function retrieveReferencedPageChunks(
   await client.query(`SET LOCAL statement_timeout = '${Math.floor(t2)}ms'`);
   const read = await client.query(
     `SELECT id::text AS id, content, doc_id::text AS doc_id, source_url, pg, ${PAGE_LABEL_SQL}, verified,
+            cidx AS page_chunk_order,
             table_models, table_unqualified, table_scope, table_header
        FROM (
          SELECT id, content, doc_id, source_url, COALESCE(page_start, source_page) AS pg, metadata, verified,
@@ -265,6 +266,10 @@ export async function retrieveReferencedPageChunks(
       sourcePage: page,
       pageLabel: label,
       chunkIndex: null,
+      pageChunkOrder:
+        r.page_chunk_order != null && /^[0-9]+$/.test(String(r.page_chunk_order).trim())
+          ? Number(String(r.page_chunk_order).trim())
+          : null,
       tableModels: tableModelsOf(r.table_models),
       rank: 0,
       verified: r.verified === true,
@@ -282,6 +287,103 @@ export const SAME_PAGE_MAX_ROWS = 64;
 export const SAME_PAGE_SCAN_ROWS_PER_PAGE = 48;
 export const SAME_PAGE_SCAN_MAX_ROWS = 96;
 export const SAME_PAGE_DEADLINE_MS = 2_000;
+/** #6300 / Round 4 5a: maximum adjacent continuation pages (`pg ± 1`) scanned per turn. */
+export const ADJACENT_SPEC_MAX_PAGES = 4;
+
+const SPEC_TABLE_PAGE_RE =
+  /\b(?:technical\s+data|table\s+[a-z0-9-]+|specifications?|power\s+(?:loss|dissipation|supply)|current\s+consumption|\bisolation\b)/i;
+
+const SPEC_MODULE_EXCLUDED_PREFIXES = new Set([
+  "RS",
+  "IEC",
+  "ISO",
+  "DIN",
+  "AWG",
+  "IEEE",
+  "ANSI",
+  "NFPA",
+  "OSHA",
+  "NEMA",
+  "UL",
+  "CSA",
+  "IP",
+  "STEP",
+  "CAT",
+  "FIG",
+  "PAGE",
+  "PUB",
+  "REV",
+  "TABLE",
+  "PART",
+  "CHAP",
+  "SEC",
+  "NOTE",
+  "TYPE",
+  "VER",
+  "MOD",
+  "MAX",
+  "MIN",
+  "NOM",
+  "TYP",
+  "VDC",
+  "VAC",
+  "DC",
+  "AC",
+  "AP",
+  "MHZ",
+  "KHZ",
+]);
+
+const SPEC_QUERY_STOPWORDS = new Set([
+  "about", "after", "again", "also", "been", "before", "being", "between", "both",
+  "check", "could", "data", "does", "dont", "each", "either", "every", "find", "from",
+  "give", "have", "into", "just", "list", "look", "manual", "manuals", "module",
+  "modules", "more", "most", "much", "must", "need", "neither", "none", "only", "onto",
+  "other", "over", "page", "pages", "please", "rating", "ratings", "same", "sheet",
+  "should", "show", "some", "spec", "specs", "specification", "specifications", "state",
+  "such", "tell", "than", "that", "their", "them", "then", "there", "these", "they",
+  "this", "those", "through", "under", "unit", "units", "value", "values", "very",
+  "want", "were", "what", "when", "where", "whether", "which", "while", "will", "with",
+  "would", "your",
+]);
+
+/**
+ * Extract normalized industrial module/catalog identifiers from a spec-table page
+ * (e.g. `CM 1241` -> `CM1241`, `SM 1232` -> `SM1232`, `6ES7241-1CH32-0XB0` -> `6ES72411CH320XB0`),
+ * excluding generic protocol/standard tokens (`RS485`, `RS422`, `IEC`, `IP20`, etc.).
+ */
+export function extractSpecModuleKeys(text: string): Set<string> {
+  const keys = new Set<string>();
+  const re = /\b(?:([A-Z]{2,4})[\s-](\d{3,4}[A-Z0-9-]*)|([A-Z]{2,3})(\d{3,4}[A-Z0-9-]*)|(\d[A-Z0-9]{2,}-\d?[A-Z0-9-]{2,}))\b/g;
+  for (const m of text.matchAll(re)) {
+    const prefix = (m[1] ?? m[3] ?? "").toUpperCase();
+    if (prefix && SPEC_MODULE_EXCLUDED_PREFIXES.has(prefix)) continue;
+    const raw = m[0].toUpperCase();
+    if (/^\d{4}-\d{2,4}$/.test(raw)) continue;
+    const norm = raw.replace(/[^A-Z0-9]/g, "");
+    if (norm.length >= 5) keys.add(norm);
+  }
+  return keys;
+}
+
+/**
+ * Extract substantive non-model question stems (e.g. `"isolated"` -> `"isolat"`, `"power"` -> `"power"`)
+ * to verify an adjacent continuation page actually supplies a requested spec facet that is absent
+ * from the already-retrieved page.
+ */
+export function extractQuestionSpecStems(query: string, moduleKeys: ReadonlySet<string>): string[] {
+  const stems = new Set<string>();
+  const qModules = extractSpecModuleKeys(query);
+  for (const raw of query.toLowerCase().split(/[^a-z0-9]+/)) {
+    if (raw.length < 4 || /^\d+$/.test(raw) || SPEC_QUERY_STOPWORDS.has(raw)) continue;
+    const upper = raw.toUpperCase();
+    if (moduleKeys.has(upper) || qModules.has(upper)) continue;
+    if (/\d/.test(raw)) continue;
+    const stem = raw.length >= 6 ? raw.slice(0, 6) : raw;
+    stems.add(stem);
+  }
+  return [...stems];
+}
 
 /**
  * #6300 — Complete partially retrieved pages (e.g., dense multi-chunk spec tables).
@@ -305,6 +407,10 @@ export async function retrieveSamePageSiblingChunks(
     approvedSourceDocIds?: readonly string[];
     existing?: readonly ManualChunk[];
     recordNumber?: string | null;
+    /** Optional user question text: when set, also checks immediately adjacent pages (`pg ± 1`)
+     *  of retrieved spec-table pages that share the same module identifier and supply a requested
+     *  spec facet missing from the retrieved page (e.g. CM 1241 Isolation on p. 3 beside Power on p. 4, #6300). */
+    query?: string | null;
     now?: () => number;
   },
 ): Promise<ManualChunk[]> {
@@ -332,45 +438,54 @@ export async function retrieveSamePageSiblingChunks(
   const approved = (opts.approvedSourceDocIds ?? []).filter(Boolean);
   const admitApproved = approved.length > 0 && approvalGateEnabled();
 
+  const readScopedPageRows = async (
+    pageTargets: ReadonlyArray<{ docId: string; sourceUrl: string; page: number }>,
+    timeoutMs: number,
+  ): Promise<Array<Record<string, unknown>>> => {
+    const qParams: unknown[] = [
+      tenantId,
+      scope,
+      pageTargets.map((p) => p.docId),
+      pageTargets.map((p) => p.sourceUrl),
+      pageTargets.map((p) => p.page),
+      SAME_PAGE_SCAN_ROWS_PER_PAGE,
+      SAME_PAGE_SCAN_MAX_ROWS,
+    ];
+    if (admitApproved) qParams.push(approved);
+    await client.query(`SET LOCAL statement_timeout = '${Math.floor(timeoutMs)}ms'`);
+    const qRead = await client.query(
+      `SELECT id::text AS id, content, doc_id::text AS doc_id, source_url, pg, ${PAGE_LABEL_SQL}, verified,
+              cidx AS page_chunk_order,
+              table_models, table_unqualified, table_scope, table_header
+         FROM (
+           SELECT id, content, doc_id, source_url, COALESCE(page_start, source_page) AS pg, metadata, verified,
+                  metadata->'table_models' AS table_models, metadata->'table_unqualified' AS table_unqualified,
+                  metadata->>'table_scope' AS table_scope, metadata->>'table_header' AS table_header,
+                  CASE WHEN metadata->>'chunk_index' ~ '^[0-9]+$' THEN (metadata->>'chunk_index')::int END AS cidx,
+                  row_number() OVER (
+                    PARTITION BY doc_id, source_url, COALESCE(page_start, source_page)
+                    ORDER BY CASE WHEN metadata->>'chunk_index' ~ '^[0-9]+$' THEN (metadata->>'chunk_index')::int END NULLS LAST, id
+                  ) AS rn
+             FROM knowledge_entries
+            WHERE tenant_id = $1
+              AND ingest_route = 'v2'
+              ${approvedSourceFilterSql(admitApproved ? 8 : null)}
+              AND doc_id::text = ANY($2::text[])
+              AND (doc_id::text, source_url, COALESCE(page_start, source_page)) IN (
+                SELECT * FROM unnest($3::text[], $4::text[], $5::int[])
+              )
+         ) t
+        WHERE rn <= $6
+        ORDER BY doc_id, source_url, pg, cidx NULLS LAST, id
+        LIMIT $7`,
+      qParams,
+    );
+    return qRead.rows as Array<Record<string, unknown>>;
+  };
+
   const t1 = left();
   if (t1 < 1) return [];
-  const params: unknown[] = [
-    tenantId,
-    scope,
-    pages.map((p) => p.docId),
-    pages.map((p) => p.sourceUrl),
-    pages.map((p) => p.page),
-    SAME_PAGE_SCAN_ROWS_PER_PAGE,
-    SAME_PAGE_SCAN_MAX_ROWS,
-  ];
-  if (admitApproved) params.push(approved);
-  await client.query(`SET LOCAL statement_timeout = '${Math.floor(t1)}ms'`);
-  const read = await client.query(
-    `SELECT id::text AS id, content, doc_id::text AS doc_id, source_url, pg, ${PAGE_LABEL_SQL}, verified,
-            table_models, table_unqualified, table_scope, table_header
-       FROM (
-         SELECT id, content, doc_id, source_url, COALESCE(page_start, source_page) AS pg, metadata, verified,
-                metadata->'table_models' AS table_models, metadata->'table_unqualified' AS table_unqualified,
-                metadata->>'table_scope' AS table_scope, metadata->>'table_header' AS table_header,
-                CASE WHEN metadata->>'chunk_index' ~ '^[0-9]+$' THEN (metadata->>'chunk_index')::int END AS cidx,
-                row_number() OVER (
-                  PARTITION BY doc_id, source_url, COALESCE(page_start, source_page)
-                  ORDER BY CASE WHEN metadata->>'chunk_index' ~ '^[0-9]+$' THEN (metadata->>'chunk_index')::int END NULLS LAST, id
-                ) AS rn
-           FROM knowledge_entries
-          WHERE tenant_id = $1
-            AND ingest_route = 'v2'
-            ${approvedSourceFilterSql(admitApproved ? 8 : null)}
-            AND doc_id::text = ANY($2::text[])
-            AND (doc_id::text, source_url, COALESCE(page_start, source_page)) IN (
-              SELECT * FROM unnest($3::text[], $4::text[], $5::int[])
-            )
-       ) t
-      WHERE rn <= $6
-      ORDER BY doc_id, source_url, pg, cidx NULLS LAST, id
-      LIMIT $7`,
-    params,
-  );
+  const readRows = await readScopedPageRows(pages, t1);
   if (left() < 0) return [];
 
   const seen = new Map<string, number>();
@@ -392,7 +507,7 @@ export async function retrieveSamePageSiblingChunks(
   //   same tenant + doc_id + approval predicates already enforced by the SQL query.
   const hasRecordNumber = typeof opts.recordNumber === "string" && opts.recordNumber.trim().length > 0;
   const recordUnspecified = opts.recordNumber === undefined;
-  for (const r of read.rows as Array<Record<string, unknown>>) {
+  for (const r of readRows) {
     if (out.length >= SAME_PAGE_MAX_ROWS || totalChars >= SAME_PAGE_MAX_CHARS) break;
     const docId = String(r.doc_id);
     const sourceUrl = String(r.source_url);
@@ -426,10 +541,149 @@ export async function retrieveSamePageSiblingChunks(
       sourcePage: page,
       pageLabel: label,
       chunkIndex: null,
+      pageChunkOrder:
+        r.page_chunk_order != null && /^[0-9]+$/.test(String(r.page_chunk_order).trim())
+          ? Number(String(r.page_chunk_order).trim())
+          : null,
       tableModels: tableModelsOf(r.table_models),
       rank: 0,
       verified: r.verified === true,
     });
+  }
+
+  // #6300 / Round 4 5a: Multi-page module specification continuation.
+  // When a module's spec tables span consecutive pages (e.g., CM 1241 Table A-258 Isolation on p. 3
+  // and Table A-259 Power supply on p. 4), a combined multi-module query can land on one page of
+  // the module without retrieving its continuation page. If a retrieved spec-table page carries a
+  // module identifier and lacks a substantive question facet (e.g. "isolated"), check `pg - 1` and
+  // `pg + 1` in the exact same `(tenant, doc, file)` under identical admission predicates, admitting
+  // an adjacent page ONLY when it shares the same module identifier AND supplies a missing facet.
+  const queryText = (opts.query ?? "").trim();
+  if (queryText && left() >= 100 && out.length < SAME_PAGE_MAX_ROWS && totalChars < SAME_PAGE_MAX_CHARS) {
+    const existingPages = new Set<string>(seenPages);
+    for (const c of opts.existing ?? []) {
+      if (c.docId && c.sourceUrl && c.sourcePage != null) {
+        existingPages.add(`${c.docId}\u0000${c.sourceUrl}\u0000${c.sourcePage}`);
+      }
+    }
+    const pageTextByKey = new Map<string, string>();
+    for (const c of [...retrieved, ...out]) {
+      if (!c.docId || !c.sourceUrl || c.sourcePage == null) continue;
+      const pk = `${c.docId}\u0000${c.sourceUrl}\u0000${c.sourcePage}`;
+      pageTextByKey.set(pk, `${pageTextByKey.get(pk) ?? ""}\n${c.content}`);
+    }
+    type AdjacentTrigger = {
+      moduleKeys: Set<string>;
+      missingStems: string[];
+    };
+    type AdjacentCandidate = {
+      docId: string;
+      sourceUrl: string;
+      adjPage: number;
+      triggers: AdjacentTrigger[];
+    };
+    const adjByKey = new Map<string, AdjacentCandidate>();
+    for (const p of pages) {
+      const pk = `${p.docId}\u0000${p.sourceUrl}\u0000${p.page}`;
+      const text = pageTextByKey.get(pk) ?? "";
+      if (!SPEC_TABLE_PAGE_RE.test(text)) continue;
+      const moduleKeys = extractSpecModuleKeys(text);
+      if (moduleKeys.size === 0) continue;
+      const stems = extractQuestionSpecStems(queryText, moduleKeys);
+      const lowerText = text.toLowerCase();
+      const missingStems = stems.filter((s) => !lowerText.includes(s));
+      if (missingStems.length === 0) continue;
+      for (const adjPage of [p.page - 1, p.page + 1]) {
+        if (adjPage < 1) continue;
+        const adjKey = `${p.docId}\u0000${p.sourceUrl}\u0000${adjPage}`;
+        if (existingPages.has(adjKey)) continue;
+        const existingCandidate = adjByKey.get(adjKey);
+        if (existingCandidate) {
+          existingCandidate.triggers.push({ moduleKeys, missingStems });
+        } else if (adjByKey.size < ADJACENT_SPEC_MAX_PAGES) {
+          adjByKey.set(adjKey, {
+            docId: p.docId,
+            sourceUrl: p.sourceUrl,
+            adjPage,
+            triggers: [{ moduleKeys, missingStems }],
+          });
+        }
+      }
+    }
+    const adjTargets = [...adjByKey.values()];
+    if (adjTargets.length > 0 && left() >= 100) {
+      const adjRows = await readScopedPageRows(
+        adjTargets.map((a) => ({ docId: a.docId, sourceUrl: a.sourceUrl, page: a.adjPage })),
+        left(),
+      );
+      if (left() >= 0) {
+        const groupedAdj = new Map<string, Array<Record<string, unknown>>>();
+        for (const r of adjRows) {
+          const isUnqualifiedOrUnresolved =
+            r.table_scope === "unresolved" || r.table_unqualified === true || String(r.table_unqualified) === "true";
+          if (recordUnspecified) {
+            if (isUnqualifiedOrUnresolved || tableModelsOf(r.table_models).length > 0) continue;
+          } else if (hasRecordNumber) {
+            if (isUnqualifiedOrUnresolved || tableExclusionFor(r, opts.recordNumber!) !== null) continue;
+          }
+          const ak = `${String(r.doc_id)}\u0000${String(r.source_url)}\u0000${String(r.pg)}`;
+          groupedAdj.set(ak, [...(groupedAdj.get(ak) ?? []), r]);
+        }
+        for (const target of adjTargets) {
+          if (out.length >= SAME_PAGE_MAX_ROWS || totalChars >= SAME_PAGE_MAX_CHARS) break;
+          const ak = `${target.docId}\u0000${target.sourceUrl}\u0000${target.adjPage}`;
+          const rows = groupedAdj.get(ak);
+          if (!rows || rows.length === 0) continue;
+          const combinedText = rows.map((r) => String(r.content ?? "")).join("\n");
+          const adjModules = extractSpecModuleKeys(combinedText);
+          const lowerAdj = combinedText.toLowerCase();
+          const matchedTrigger = target.triggers.some((tr) => {
+            let sharesModule = false;
+            for (const mk of tr.moduleKeys) {
+              if (adjModules.has(mk)) {
+                sharesModule = true;
+                break;
+              }
+            }
+            return sharesModule && tr.missingStems.some((s) => lowerAdj.includes(s));
+          });
+          if (!matchedTrigger) continue;
+          const tpl = templates.get(`${target.docId}\u0000${target.sourceUrl}`);
+          if (!tpl) continue;
+          for (const r of rows) {
+            if (out.length >= SAME_PAGE_MAX_ROWS || totalChars >= SAME_PAGE_MAX_CHARS) break;
+            if ((perPage.get(ak) ?? 0) >= SAME_PAGE_ROWS_PER_PAGE) break;
+            if ((perPageChars.get(ak) ?? 0) >= SAME_PAGE_MAX_CHARS_PER_PAGE) break;
+            const content = String(r.content ?? "");
+            const page = Number(r.pg);
+            const key = identity(target.docId, target.sourceUrl, page, content);
+            const held = seen.get(key);
+            if (held !== undefined && held >= lineBreaks(content)) continue;
+            seen.set(key, lineBreaks(content));
+            perPage.set(ak, (perPage.get(ak) ?? 0) + 1);
+            perPageChars.set(ak, (perPageChars.get(ak) ?? 0) + content.length);
+            totalChars += content.length;
+            const label = typeof r.page_label === "string" && r.page_label.trim() ? r.page_label.trim() : null;
+            out.push({
+              ...tpl,
+              content,
+              docId: target.docId,
+              sourceUrl: target.sourceUrl,
+              sourcePage: page,
+              pageLabel: label,
+              chunkIndex: null,
+              pageChunkOrder:
+                r.page_chunk_order != null && /^[0-9]+$/.test(String(r.page_chunk_order).trim())
+                  ? Number(String(r.page_chunk_order).trim())
+                  : null,
+              tableModels: tableModelsOf(r.table_models),
+              rank: 0,
+              verified: r.verified === true,
+            });
+          }
+        }
+      }
+    }
   }
   return out;
 }

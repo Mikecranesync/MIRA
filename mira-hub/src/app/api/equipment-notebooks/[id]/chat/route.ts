@@ -3251,6 +3251,7 @@ async function handleChatTurn(
           approvedSourceDocIds: docIds,
           existing: [...retrievedChunks, ...safetyChapterChunks, ...referencedPageChunks],
           recordNumber: retrievalDiagnostics.recordNumber ?? null,
+          query: message,
         }),
       );
     } catch (err) {

@@ -347,6 +347,204 @@ describe("#6300 — retrieveSamePageSiblingChunks", () => {
     expect(out).toEqual([]);
     expect(client.query).not.toHaveBeenCalled();
   });
+
+  it("pulls adjacent spec-table continuation page (p. 3 CM 1241 Isolation 707 V DC) when retrieval landed on p. 2 and p. 4 (Round 4 5a)", async () => {
+    const sm1232P2: ManualChunk = {
+      content:
+        "A.10.2 SM 1232 analog output module specifications\nTable A-149 General specifications\nTechnical data SM 1232 AQ 2 x 14 bit\nPower dissipation 1.8 W\nCurrent consumption (SM Bus) 80 mA\nCurrent consumption (24 V DC) 45 mA (no load)\nIsolation (field side to logic) none\nIsolation (24 V to output) none",
+      docId: DOC_A,
+      sourceUrl: URL_A,
+      sourcePage: 2,
+      pageLabel: "1240",
+      title: "S7-1200-SM1232-CM1241-spec-excerpt.pdf",
+      manufacturer: "",
+      modelNumber: "",
+      rank: 2,
+      verified: true,
+      chunkIndex: null,
+      pageChunkOrder: 0,
+    };
+    const cm1241P4: ManualChunk = {
+      content:
+        "Technical data CM 1241 RS422/485\nFlow control XON/XOFF supported for the RS422 mode\nTable A-259 Power supply\nTechnical data CM 1241 RS422/485\nPower loss (dissipation) 1.1 W\nFrom +5 V DC 220 mA",
+      docId: DOC_A,
+      sourceUrl: URL_A,
+      sourcePage: 4,
+      pageLabel: "1316",
+      title: "S7-1200-SM1232-CM1241-spec-excerpt.pdf",
+      manufacturer: "",
+      modelNumber: "",
+      rank: 1,
+      verified: true,
+      chunkIndex: null,
+      pageChunkOrder: 0,
+    };
+
+    const allRowsByPage: Record<number, Array<Record<string, unknown>>> = {
+      1: [
+        {
+          id: "p1-c0",
+          content: "SIMATIC S7-1200 Programmable controller System Manual V4.6\nTechnical specifications A\nCalculating a power budget B",
+          doc_id: DOC_A,
+          source_url: URL_A,
+          pg: 1,
+          page_label: "1",
+          page_chunk_order: 0,
+          verified: true,
+          table_models: null,
+          table_unqualified: false,
+          table_scope: null,
+          table_header: null,
+        },
+      ],
+      2: [
+        {
+          id: "p2-c0",
+          content: sm1232P2.content,
+          doc_id: DOC_A,
+          source_url: URL_A,
+          pg: 2,
+          page_label: "1240",
+          page_chunk_order: 0,
+          verified: true,
+          table_models: null,
+          table_unqualified: false,
+          table_scope: null,
+          table_header: null,
+        },
+      ],
+      3: [
+        {
+          id: "p3-c0",
+          content:
+            "A.16.4.3 CM 1241 RS422/485 specifications\nTable A-257 General specifications\nTechnical data CM 1241 RS422/485\nArticle number 6ES7241-1CH32-0XB0",
+          doc_id: DOC_A,
+          source_url: URL_A,
+          pg: 3,
+          page_label: "1315",
+          page_chunk_order: 0,
+          verified: true,
+          table_models: null,
+          table_unqualified: false,
+          table_scope: null,
+          table_header: null,
+        },
+        {
+          id: "p3-c1",
+          content:
+            "Receiver input impedance 5.4K ohm min.\nIsolation\nRS485 signal to chassis ground\nRS485 signal to CPU logic common\n707 V DC (type test)",
+          doc_id: DOC_A,
+          source_url: URL_A,
+          pg: 3,
+          page_label: "1315",
+          page_chunk_order: 1,
+          verified: true,
+          table_models: null,
+          table_unqualified: false,
+          table_scope: null,
+          table_header: null,
+        },
+      ],
+      4: [
+        {
+          id: "p4-c0",
+          content: cm1241P4.content,
+          doc_id: DOC_A,
+          source_url: URL_A,
+          pg: 4,
+          page_label: "1316",
+          page_chunk_order: 0,
+          verified: true,
+          table_models: null,
+          table_unqualified: false,
+          table_scope: null,
+          table_header: null,
+        },
+      ],
+    };
+
+    const client = {
+      query: vi.fn(async (sql: string, params?: unknown[]) => {
+        if (sql.includes("SET LOCAL")) return { rows: [] };
+        const requestedPages = (params?.[4] as number[] | undefined) ?? [];
+        return { rows: requestedPages.flatMap((pg) => allRowsByPage[pg] ?? []) };
+      }),
+    };
+
+    // Put SM 1232 (p. 2) FIRST and CM 1241 (p. 4) SECOND to ensure merged triggers still match p. 3 via CM 1241.
+    const retrieved = [sm1232P2, cm1241P4];
+    const expanded = await retrieveSamePageSiblingChunks(client, TENANT, retrieved, {
+      docIds: [DOC_A],
+      approvedSourceDocIds: [DOC_A],
+      existing: retrieved,
+      recordNumber: null,
+      query: "For the job sheet: list the power draw of the CM 1241 and of the SM 1232 AQ 2x14, and say whether either is isolated.",
+    });
+
+    // Page 3 (CM 1241 Isolation 707 V DC) is admitted with both chunks in cidx order; TOC page 1 is NOT admitted.
+    expect(expanded.map((c) => c.sourcePage)).toEqual([3, 3]);
+    expect(expanded.map((c) => c.pageChunkOrder)).toEqual([0, 1]);
+    const combined = [...retrieved, ...expanded];
+    const ctx = buildGroundedContext(combined);
+    expect(ctx).toContain("707 V DC (type test)");
+    expect(ctx).toContain("[1]");
+    expect(ctx).toContain("[2]");
+    expect(ctx).toContain("[3]");
+    // Clickable sources cover p. 2, p. 4, and p. 3 — never p. 1 TOC.
+    expect(chunksToSources(combined).map((s) => s.page)).toEqual([2, 4, 3]);
+  });
+
+  it("does not admit an adjacent page that belongs to a different module", async () => {
+    const cm1241P4: ManualChunk = {
+      content: "Technical data CM 1241 RS422/485\nTable A-259 Power supply\nPower loss (dissipation) 1.1 W\nFrom +5 V DC 220 mA",
+      docId: DOC_A,
+      sourceUrl: URL_A,
+      sourcePage: 4,
+      pageLabel: "1316",
+      title: "S7-1200-SM1232-CM1241-spec-excerpt.pdf",
+      manufacturer: "",
+      modelNumber: "",
+      rank: 1,
+      verified: true,
+      chunkIndex: null,
+    };
+    const client = {
+      query: vi.fn(async (sql: string, params?: unknown[]) => {
+        if (sql.includes("SET LOCAL")) return { rows: [] };
+        const requestedPages = (params?.[4] as number[] | undefined) ?? [];
+        if (requestedPages.includes(3)) {
+          return {
+            rows: [
+              {
+                id: "p3-other",
+                content: "Technical data SM 1221 DI 8x24VDC\nIsolation 500 V AC",
+                doc_id: DOC_A,
+                source_url: URL_A,
+                pg: 3,
+                page_label: "1200",
+                page_chunk_order: 0,
+                verified: true,
+                table_models: null,
+                table_unqualified: false,
+                table_scope: null,
+                table_header: null,
+              },
+            ],
+          };
+        }
+        return { rows: [] };
+      }),
+    };
+
+    const expanded = await retrieveSamePageSiblingChunks(client, TENANT, [cm1241P4], {
+      docIds: [DOC_A],
+      approvedSourceDocIds: [DOC_A],
+      existing: [cm1241P4],
+      recordNumber: null,
+      query: "What is the power draw and isolation of CM 1241?",
+    });
+    expect(expanded).toEqual([]);
+  });
 });
 
 describe("#6300 — chunkText preserves single-newline spec-table rows", () => {
