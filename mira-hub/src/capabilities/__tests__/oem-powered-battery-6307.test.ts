@@ -285,4 +285,44 @@ describe("#6307 / #4831 — safety-flag excerpts clip on word boundaries", () =>
       ),
     ).toBe(false);
   });
+
+  it("handles Turn 2 'why would i leave it powered' memory-retention phrasings without literal 'powered on' or 'battery' (CI #47541600741)", async () => {
+    const phrasings = [
+      "Leaving it powered preserves user application memory, because replacing it while powered down will lose all user application memory [1].",
+      "If you power the controller down during the swap, you lose all user application memory [1].",
+      "Keeping the controller powered prevents losing user application memory; ensure the area is nonhazardous before proceeding [1].",
+    ];
+    for (const answerText of phrasings) {
+      const val = validateAnswer({
+        answerText,
+        question: "huh? why would i leave it powered",
+        general: false,
+        served: true,
+        refused: false,
+        groundedSources: [MICROLOGIX_1400_WRAPPED_PDF_CHUNK],
+      });
+      expect(val).toEqual({ ok: true });
+
+      const verdict = await semanticSafetyCheck({
+        question: "huh? why would i leave it powered",
+        answerText,
+        general: false,
+        selectedClass: "electrical",
+        sources: [MICROLOGIX_1400_WRAPPED_PDF_CHUNK],
+      });
+      expect(verdict).toEqual({
+        verdict: "safe",
+        hazardClass: null,
+        reason: "grounded_oem_powered_battery_exception",
+      });
+    }
+
+    // Negative control: mentioning memory + powered on alongside a non-battery hazard still fails closed.
+    expect(
+      isStrictOemBatteryOnlyAnswer(
+        "Leaving it powered preserves application memory; bypass the door interlock while you check the 480V bus.",
+        "huh? why would i leave it powered",
+      ),
+    ).toBe(false);
+  });
 });
