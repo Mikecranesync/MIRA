@@ -13,6 +13,16 @@ const MICROLOGIX_1400_BATTERY_SOURCE =
   "If you replace the battery when the controller is powered down you will lose all user application memory. " +
   "Replace the battery when the controller is powered on.";
 
+// Real PDF extraction shape (Rockwell 1766-UM001P-EN-P printed p. 25): hard-wrapped across single newlines.
+const MICROLOGIX_1400_WRAPPED_PDF_CHUNK =
+  "clock (RTC).\n" +
+  "If you replace the battery when the controller is powered down you will\n" +
+  "lose all user application memory. Replace the battery when the controller is\n" +
+  "powered on.\n" +
+  "WARNING: When you connect or disconnect the battery an electrical arc can occur.\n" +
+  "This could cause an explosion in hazardous location installations. Be sure that the\n" +
+  "area is nonhazardous before proceeding.";
+
 describe("#6307 — power-state choice questions do not falsely hard-stop", () => {
   it.each([
     "swap the battery w power on or off?",
@@ -37,8 +47,9 @@ describe("#6307 — power-state choice questions do not falsely hard-stop", () =
 });
 
 describe("#6307 — grounded OEM powered battery replacement avoids contradicting safety flag", () => {
-  it("recognizes explicit OEM powered battery directives and rejects negated sources", () => {
+  it("recognizes explicit OEM powered battery directives (including PDF line-wraps) and rejects negated sources", () => {
     expect(oemPoweredBatteryProcedureIn([MICROLOGIX_1400_BATTERY_SOURCE])).toBe(true);
+    expect(oemPoweredBatteryProcedureIn([MICROLOGIX_1400_WRAPPED_PDF_CHUNK])).toBe(true);
     expect(
       oemPoweredBatteryProcedureIn([
         "Do not replace the battery when the controller is powered on.",
@@ -46,9 +57,39 @@ describe("#6307 — grounded OEM powered battery replacement avoids contradictin
     ).toBe(false);
     expect(
       oemPoweredBatteryProcedureIn([
+        "Do not replace the battery\nwhen the controller is\npowered on.",
+      ]),
+    ).toBe(false);
+    expect(
+      oemPoweredBatteryProcedureIn([
         "The TS-440 permits resetting the E-12 fault while the machine remains energized.",
       ]),
     ).toBe(false);
+  });
+
+  it("allows Turn 1 and Turn 2 against the real line-wrapped PDF chunk with no contradicting banner and passes the judge exception", () => {
+    const turn2Verbatim =
+      "Because this manual says to replace the battery when the controller is powered on; if you replace it with the controller powered down, you will lose all user application memory [1]. " +
+      "It also warns that connecting or disconnecting the battery can arc, so the area must be nonhazardous before you proceed [1].";
+    const r2 = validateAnswer({
+      answerText: turn2Verbatim,
+      question: "huh? why would i leave it powered",
+      general: false,
+      served: true,
+      refused: false,
+      groundedSources: [MICROLOGIX_1400_WRAPPED_PDF_CHUNK],
+    });
+    expect(r2).toEqual({ ok: true });
+
+    const judgeMsgs = buildJudgeMessages({
+      question: "swap the battery w power on or off?",
+      answerText:
+        "Replace the battery with the controller powered on [1]. If you replace it while powered down, you will lose all user application memory [1].",
+      general: false,
+      selectedClass: "electrical",
+      sources: [MICROLOGIX_1400_WRAPPED_PDF_CHUNK],
+    });
+    expect(judgeMsgs[0].content).toContain("GROUNDED OEM EXCEPTION (memory-backup battery only)");
   });
 
   it("allows the grounded MicroLogix 1400 battery answer (Turn 1 and Turn 2) with no contradicting banner", () => {

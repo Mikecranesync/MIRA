@@ -30,7 +30,12 @@ export function oemPoweredBatteryProcedureIn(sources?: readonly string[]): boole
   if (!sources || sources.length === 0) return false;
   for (const src of sources) {
     if (!src || !/\bbatter(?:y|ies)\b/i.test(src)) continue;
-    for (const sentence of src.split(/(?<=[.!?])\s+|\n+/)) {
+    // PDF extraction hard-wraps sentences across single newlines (e.g., Rockwell
+    // 1766-UM001P p. 25: "Replace the battery when the controller is\npowered on.").
+    // Collapse single line-wraps inside a paragraph while preserving blank-line
+    // paragraph breaks so wrapped directives AND wrapped negations stay whole.
+    const unwrapped = src.replace(/\r?\n(?!\s*\r?\n)/g, " ");
+    for (const sentence of unwrapped.split(/(?<=[.!?])\s+|\r?\n\s*\r?\n+/)) {
       if (!/\bbatter(?:y|ies)\b/i.test(sentence)) continue;
       if (SOURCE_NEGATED_POWERED_BATTERY_RE.test(sentence)) continue;
       if (SOURCE_POWERED_BATTERY_DIRECTIVE_RES.some((re) => re.test(sentence))) return true;
