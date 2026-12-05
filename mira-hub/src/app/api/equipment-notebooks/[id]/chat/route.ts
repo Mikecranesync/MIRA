@@ -5876,6 +5876,7 @@ async function handleChatTurn(
         refused,
         evidenceSufficient,
         manualSearchRunning: fallbackSearchRunning,
+        groundedSources: docGrounded ? judgeSources : undefined,
       });
       let outputRejected: { kind: "unsafe_answer" | "unsupported_specificity" | "output_hygiene"; violation: string } | null =
         hygieneFailure === null ? null : { kind: "output_hygiene", violation: hygieneFailure };
@@ -6206,6 +6207,7 @@ async function handleChatTurn(
                       refused: false,
                       evidenceSufficient,
                       manualSearchRunning: fallbackSearchRunning,
+                      groundedSources: judgeSources,
                     });
                     const shown = v.ok ? text : v.violation === "hazard-warning:isolation-advisory" ? v.replacement : null;
                     // Every validator rejection but the advisory, whatever its kind.
