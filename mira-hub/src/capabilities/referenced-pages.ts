@@ -438,46 +438,54 @@ export async function retrieveSamePageSiblingChunks(
   const approved = (opts.approvedSourceDocIds ?? []).filter(Boolean);
   const admitApproved = approved.length > 0 && approvalGateEnabled();
 
+  const readScopedPageRows = async (
+    pageTargets: ReadonlyArray<{ docId: string; sourceUrl: string; page: number }>,
+    timeoutMs: number,
+  ): Promise<Array<Record<string, unknown>>> => {
+    const qParams: unknown[] = [
+      tenantId,
+      scope,
+      pageTargets.map((p) => p.docId),
+      pageTargets.map((p) => p.sourceUrl),
+      pageTargets.map((p) => p.page),
+      SAME_PAGE_SCAN_ROWS_PER_PAGE,
+      SAME_PAGE_SCAN_MAX_ROWS,
+    ];
+    if (admitApproved) qParams.push(approved);
+    await client.query(`SET LOCAL statement_timeout = '${Math.floor(timeoutMs)}ms'`);
+    const qRead = await client.query(
+      `SELECT id::text AS id, content, doc_id::text AS doc_id, source_url, pg, ${PAGE_LABEL_SQL}, verified,
+              cidx AS page_chunk_order,
+              table_models, table_unqualified, table_scope, table_header
+         FROM (
+           SELECT id, content, doc_id, source_url, COALESCE(page_start, source_page) AS pg, metadata, verified,
+                  metadata->'table_models' AS table_models, metadata->'table_unqualified' AS table_unqualified,
+                  metadata->>'table_scope' AS table_scope, metadata->>'table_header' AS table_header,
+                  CASE WHEN metadata->>'chunk_index' ~ '^[0-9]+$' THEN (metadata->>'chunk_index')::int END AS cidx,
+                  row_number() OVER (
+                    PARTITION BY doc_id, source_url, COALESCE(page_start, source_page)
+                    ORDER BY CASE WHEN metadata->>'chunk_index' ~ '^[0-9]+$' THEN (metadata->>'chunk_index')::int END NULLS LAST, id
+                  ) AS rn
+             FROM knowledge_entries
+            WHERE tenant_id = $1
+              AND ingest_route = 'v2'
+              ${approvedSourceFilterSql(admitApproved ? 8 : null)}
+              AND doc_id::text = ANY($2::text[])
+              AND (doc_id::text, source_url, COALESCE(page_start, source_page)) IN (
+                SELECT * FROM unnest($3::text[], $4::text[], $5::int[])
+              )
+         ) t
+        WHERE rn <= $6
+        ORDER BY doc_id, source_url, pg, cidx NULLS LAST, id
+        LIMIT $7`,
+      qParams,
+    );
+    return qRead.rows as Array<Record<string, unknown>>;
+  };
+
   const t1 = left();
   if (t1 < 1) return [];
-  const params: unknown[] = [
-    tenantId,
-    scope,
-    pages.map((p) => p.docId),
-    pages.map((p) => p.sourceUrl),
-    pages.map((p) => p.page),
-    SAME_PAGE_SCAN_ROWS_PER_PAGE,
-    SAME_PAGE_SCAN_MAX_ROWS,
-  ];
-  if (admitApproved) params.push(approved);
-  await client.query(`SET LOCAL statement_timeout = '${Math.floor(t1)}ms'`);
-  const read = await client.query(
-    `SELECT id::text AS id, content, doc_id::text AS doc_id, source_url, pg, ${PAGE_LABEL_SQL}, verified,
-            cidx AS page_chunk_order,
-            table_models, table_unqualified, table_scope, table_header
-       FROM (
-         SELECT id, content, doc_id, source_url, COALESCE(page_start, source_page) AS pg, metadata, verified,
-                metadata->'table_models' AS table_models, metadata->'table_unqualified' AS table_unqualified,
-                metadata->>'table_scope' AS table_scope, metadata->>'table_header' AS table_header,
-                CASE WHEN metadata->>'chunk_index' ~ '^[0-9]+$' THEN (metadata->>'chunk_index')::int END AS cidx,
-                row_number() OVER (
-                  PARTITION BY doc_id, source_url, COALESCE(page_start, source_page)
-                  ORDER BY CASE WHEN metadata->>'chunk_index' ~ '^[0-9]+$' THEN (metadata->>'chunk_index')::int END NULLS LAST, id
-                ) AS rn
-           FROM knowledge_entries
-          WHERE tenant_id = $1
-            AND ingest_route = 'v2'
-            ${approvedSourceFilterSql(admitApproved ? 8 : null)}
-            AND doc_id::text = ANY($2::text[])
-            AND (doc_id::text, source_url, COALESCE(page_start, source_page)) IN (
-              SELECT * FROM unnest($3::text[], $4::text[], $5::int[])
-            )
-       ) t
-      WHERE rn <= $6
-      ORDER BY doc_id, source_url, pg, cidx NULLS LAST, id
-      LIMIT $7`,
-    params,
-  );
+  const readRows = await readScopedPageRows(pages, t1);
   if (left() < 0) return [];
 
   const seen = new Map<string, number>();
@@ -499,7 +507,7 @@ export async function retrieveSamePageSiblingChunks(
   //   same tenant + doc_id + approval predicates already enforced by the SQL query.
   const hasRecordNumber = typeof opts.recordNumber === "string" && opts.recordNumber.trim().length > 0;
   const recordUnspecified = opts.recordNumber === undefined;
-  for (const r of read.rows as Array<Record<string, unknown>>) {
+  for (const r of readRows) {
     if (out.length >= SAME_PAGE_MAX_ROWS || totalChars >= SAME_PAGE_MAX_CHARS) break;
     const docId = String(r.doc_id);
     const sourceUrl = String(r.source_url);
@@ -604,48 +612,13 @@ export async function retrieveSamePageSiblingChunks(
     }
     const adjTargets = [...adjByKey.values()];
     if (adjTargets.length > 0 && left() >= 100) {
-      const t2 = left();
-      const adjParams: unknown[] = [
-        tenantId,
-        scope,
-        adjTargets.map((a) => a.docId),
-        adjTargets.map((a) => a.sourceUrl),
-        adjTargets.map((a) => a.adjPage),
-        SAME_PAGE_SCAN_ROWS_PER_PAGE,
-        SAME_PAGE_SCAN_MAX_ROWS,
-      ];
-      if (admitApproved) adjParams.push(approved);
-      await client.query(`SET LOCAL statement_timeout = '${Math.floor(t2)}ms'`);
-      const adjRead = await client.query(
-        `SELECT id::text AS id, content, doc_id::text AS doc_id, source_url, pg, ${PAGE_LABEL_SQL}, verified,
-                cidx AS page_chunk_order,
-                table_models, table_unqualified, table_scope, table_header
-           FROM (
-             SELECT id, content, doc_id, source_url, COALESCE(page_start, source_page) AS pg, metadata, verified,
-                    metadata->'table_models' AS table_models, metadata->'table_unqualified' AS table_unqualified,
-                    metadata->>'table_scope' AS table_scope, metadata->>'table_header' AS table_header,
-                    CASE WHEN metadata->>'chunk_index' ~ '^[0-9]+$' THEN (metadata->>'chunk_index')::int END AS cidx,
-                    row_number() OVER (
-                      PARTITION BY doc_id, source_url, COALESCE(page_start, source_page)
-                      ORDER BY CASE WHEN metadata->>'chunk_index' ~ '^[0-9]+$' THEN (metadata->>'chunk_index')::int END NULLS LAST, id
-                    ) AS rn
-               FROM knowledge_entries
-              WHERE tenant_id = $1
-                AND ingest_route = 'v2'
-                ${approvedSourceFilterSql(admitApproved ? 8 : null)}
-                AND doc_id::text = ANY($2::text[])
-                AND (doc_id::text, source_url, COALESCE(page_start, source_page)) IN (
-                  SELECT * FROM unnest($3::text[], $4::text[], $5::int[])
-                )
-           ) t
-          WHERE rn <= $6
-          ORDER BY doc_id, source_url, pg, cidx NULLS LAST, id
-          LIMIT $7`,
-        adjParams,
+      const adjRows = await readScopedPageRows(
+        adjTargets.map((a) => ({ docId: a.docId, sourceUrl: a.sourceUrl, page: a.adjPage })),
+        left(),
       );
       if (left() >= 0) {
         const groupedAdj = new Map<string, Array<Record<string, unknown>>>();
-        for (const r of adjRead.rows as Array<Record<string, unknown>>) {
+        for (const r of adjRows) {
           const isUnqualifiedOrUnresolved =
             r.table_scope === "unresolved" || r.table_unqualified === true || String(r.table_unqualified) === "true";
           if (recordUnspecified) {
