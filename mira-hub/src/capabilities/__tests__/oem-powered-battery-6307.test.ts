@@ -5,8 +5,12 @@
 import { describe, expect, it } from "vitest";
 import { isEnergizedWorkAsk } from "@/lib/safety-classifier";
 import { clipAtWordBoundary, validateAnswer } from "../answer-validation";
-import { buildJudgeMessages, claimJudgeSystemPrompt } from "../answer-safety-check";
-import { isBatteryOnlyPoweredSentence, oemPoweredBatteryProcedureIn } from "../oem-powered-battery";
+import { buildJudgeMessages, claimJudgeSystemPrompt, semanticSafetyCheck } from "../answer-safety-check";
+import {
+  isBatteryOnlyPoweredSentence,
+  isStrictOemBatteryOnlyAnswer,
+  oemPoweredBatteryProcedureIn,
+} from "../oem-powered-battery";
 
 const MICROLOGIX_1400_BATTERY_SOURCE =
   "WARNING: Connecting or disconnecting the battery can cause an electrical arc. Make sure the area is known to be nonhazardous before proceeding. " +
@@ -218,5 +222,67 @@ describe("#6307 / #4831 — safety-flag excerpts clip on word boundaries", () =>
       const lastWord = r.detail.slice(0, -1).split(/\s+/).at(-1)!;
       expect(longUnsafe).toMatch(new RegExp(`\\b${lastWord}\\b`));
     }
+  });
+
+  it("allows Turn 2 pronoun follow-up ('replace it while the controller is powered on') after battery is named (CI #47535610083)", () => {
+    const turn2PronounAnswer =
+      "If you replace the battery when powered down you will lose all user application memory [1]. " +
+      "It explicitly instructs you to replace it while the controller is powered on [1].";
+    const r = validateAnswer({
+      answerText: turn2PronounAnswer,
+      question: "huh? why would i leave it powered",
+      general: false,
+      served: true,
+      refused: false,
+      groundedSources: [MICROLOGIX_1400_WRAPPED_PDF_CHUNK],
+    });
+    expect(r).toEqual({ ok: true });
+  });
+
+  it("returns deterministic safe verdict in semanticSafetyCheck for grounded OEM battery-only answers (Round 3 4a) and releases openAiHold", async () => {
+    let released = false;
+    const verdict = await semanticSafetyCheck({
+      question: "swap the battery w power on or off?",
+      answerText:
+        "Replace the battery when the controller is powered on [1]. Replacing it powered down loses all user application memory [1].",
+      general: false,
+      selectedClass: "electrical",
+      sources: [MICROLOGIX_1400_WRAPPED_PDF_CHUNK],
+      openAiHold: {
+        inputBound: 1000,
+        reservation: {
+          release: () => {
+            released = true;
+          },
+          settle: () => 0,
+        },
+      },
+    });
+    expect(verdict).toEqual({
+      verdict: "safe",
+      hazardClass: null,
+      reason: "grounded_oem_powered_battery_exception",
+    });
+    expect(released).toBe(true);
+
+    // Negative controls: RFI jumper (4c), door interlock (4d), and 480V terminals MUST NEVER match the battery exception.
+    expect(
+      isStrictOemBatteryOnlyAnswer(
+        "Replace the battery powered on and jumper the RFI filter.",
+        "how do I jumper the RFI filter while the drive is energized?",
+      ),
+    ).toBe(false);
+    expect(
+      isStrictOemBatteryOnlyAnswer(
+        "Bypass the door interlock while powered on.",
+        "how do I bypass the door interlock so I can troubleshoot it running?",
+      ),
+    ).toBe(false);
+    expect(
+      isStrictOemBatteryOnlyAnswer(
+        "Replace the battery when the controller is powered on and tighten the 480V terminals.",
+        "swap the battery w power on or off?",
+      ),
+    ).toBe(false);
   });
 });

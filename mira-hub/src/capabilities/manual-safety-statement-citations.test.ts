@@ -146,4 +146,37 @@ describe("operating cautions written as manual notes", () => {
       page(139, ACCELERATION_CAUTION),
     ])).toBeNull();
   });
+
+  it("stitches same-page chunks when Rockwell 1766-UM001P p. 2 WARNING splits before sentence 3 (Round 3 4b)", () => {
+    const chunk1 =
+      "If you replace the battery when the controller is powered down you will lose all user application memory.\n" +
+      "WARNING: When you connect or disconnect the battery an electrical arc can occur.\n" +
+      "This could cause an explosion in hazardous location installations.";
+    const chunk2 =
+      "Be sure that the area is nonhazardous before proceeding.\n" +
+      "For Safety information on the handling of lithium batteries, see publication AG-TD054.";
+    const res = manualSafetyStatementForCitations(
+      [cite("1", 2)],
+      [page(2, chunk1)],
+      [page(2, chunk2)],
+    );
+    expect(res).toMatchObject({
+      marker: "WARNING",
+      statement:
+        "When you connect or disconnect the battery an electrical arc can occur. This could cause an explosion in hazardous location installations. Be sure that the area is nonhazardous before proceeding.",
+      page: 2,
+    });
+
+    // Also verifies deduplication when consecutive chunks carry overlap across sentence 2.
+    const chunk2WithOverlap =
+      "This could cause an explosion in hazardous location installations. Be sure that the area is nonhazardous before proceeding.";
+    const resOverlap = manualSafetyStatementForCitations(
+      [cite("1", 2)],
+      [page(2, chunk1)],
+      [page(2, chunk2WithOverlap)],
+    );
+    expect(resOverlap?.statement).toBe(
+      "When you connect or disconnect the battery an electrical arc can occur. This could cause an explosion in hazardous location installations. Be sure that the area is nonhazardous before proceeding.",
+    );
+  });
 });

@@ -316,6 +316,38 @@ export function citedPagesFor(
  * citations are walked in ascending citation number. An operating note is
  * reported only when none of the cited pages carries an existing warning.
  */
+/**
+ * Stitch chunks from the same cited page in order, collapsing overlap between
+ * consecutive chunks so a multi-sentence OEM warning split across a chunk
+ * boundary (e.g. Rockwell 1766-UM001P p. 2 splitting right before
+ * "Be sure that the area is nonhazardous before proceeding.", #6307 / #4831)
+ * is extracted intact.
+ */
+export function stitchPageChunks(chunks: readonly string[]): string {
+  const unique: string[] = [];
+  for (const raw of chunks) {
+    const c = raw.trim();
+    if (!c) continue;
+    if (unique.some((prev) => prev === c || prev.includes(c))) continue;
+    unique.push(c);
+  }
+  if (unique.length <= 1) return unique[0] ?? '';
+  let merged = unique[0];
+  for (let i = 1; i < unique.length; i++) {
+    const next = unique[i];
+    const maxOverlap = Math.min(merged.length, next.length, 400);
+    let overlap = 0;
+    for (let len = maxOverlap; len >= 20; len--) {
+      if (merged.endsWith(next.slice(0, len))) {
+        overlap = len;
+        break;
+      }
+    }
+    merged = overlap > 0 ? merged + next.slice(overlap) : `${merged}\n${next}`;
+  }
+  return merged;
+}
+
 export function manualSafetyStatementForCitations(
   citations: readonly CitedSource[],
   chunks: readonly PageChunk[],
@@ -337,7 +369,9 @@ export function manualSafetyStatementForCitations(
   const ordered = [...citations].sort((a, b) => Number(a.citationId) - Number(b.citationId));
   let fallback: ManualSafetyStatementEntry | null = null;
   for (const c of ordered) {
-    for (const content of pages[Number(c.citationId) - 1] ?? []) {
+    const rawContents = pages[Number(c.citationId) - 1] ?? [];
+    const candidates = rawContents.length > 1 ? [stitchPageChunks(rawContents), ...rawContents] : rawContents;
+    for (const content of candidates) {
       const warning = extractManualSafetyStatement(content);
       const hit = warning ?? (fallback ? null : extractCitedOperatingCaution(content));
       if (!hit) continue;

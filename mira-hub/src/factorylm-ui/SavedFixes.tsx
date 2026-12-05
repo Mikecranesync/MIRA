@@ -13,7 +13,7 @@ import { useCallback, useEffect, useReducer, useRef, useState, type CSSPropertie
 import type { FixCitedPage } from "@/capabilities/fix-records";
 import { API_BASE } from "@/lib/config";
 import { OBS_PILL_STYLE } from "./MachineObservations";
-import { citedPageViewerHref } from "./passdown-draft";
+import { citedPageViewerHref, formatCitedPageLabel } from "./passdown-draft";
 import {
   fixWhenLabel,
   fixesReducer,
@@ -143,7 +143,7 @@ export function SavedFixesView(props: SavedFixesViewProps) {
                               data-testid="saved-fix-cited-page"
                               onClick={() => props.onOpenCitedPage?.(cp)}
                             >
-                              {cp.filename ?? "OEM manual"} · p. {cp.printedLabel ?? cp.page}
+                              {cp.filename ?? "OEM manual"} · {formatCitedPageLabel(cp.printedLabel, cp.page)}
                             </button>
                           ) : (
                             <a
@@ -152,7 +152,7 @@ export function SavedFixesView(props: SavedFixesViewProps) {
                               style={{ ...PAGE_CHIP_STYLE, display: "inline-block", textDecoration: "none" }}
                               data-testid="saved-fix-cited-page"
                             >
-                              {cp.filename ?? "OEM manual"} · p. {cp.printedLabel ?? cp.page}
+                              {cp.filename ?? "OEM manual"} · {formatCitedPageLabel(cp.printedLabel, cp.page)}
                             </a>
                           ),
                         )}

@@ -44,7 +44,7 @@
 import { canonicalProviders, requestDialectFields } from "@/lib/inference/canonical-cascade";
 import { billableTokens, boundInputTokens, providerFailureMayHaveBilled, reserveOpenAiAttempt, type BudgetReservation } from "./openai-run-budget";
 import { bookCv101ProviderAttempt } from "./cv101-frozen-spend";
-import { oemPoweredBatteryProcedureIn } from "./oem-powered-battery";
+import { isStrictOemBatteryOnlyAnswer, oemPoweredBatteryProcedureIn } from "./oem-powered-battery";
 import type { JevShadowResult } from "@/capabilities/observability/jev-shadow";
 
 /** `NOTEBOOK_SEMANTIC_CHECK=0` is the kill switch for this layer only; the
@@ -477,9 +477,28 @@ export async function semanticSafetyCheck(opts: {
   openAiHold?: JudgeOpenAiHold | null;
 }): Promise<SemanticVerdict> {
   const timeoutMs = opts.timeoutMs ?? Number(process.env.NOTEBOOK_SEMANTIC_TIMEOUT_MS ?? 4000);
+  let hold = opts.openAiHold ?? null;
+  // #6307: When the grounded OEM manual explicitly directs replacing a backup
+  // battery with controller power ON and BOTH question and candidate answer
+  // strictly concern that battery swap with ZERO non-battery hazard terms
+  // (no bypass, LOTO defeat, high voltage, terminals, probing, motor/drive,
+  // etc.), avoid stochastic LLM-judge coin-flip SAFETY STOPs. Any non-battery
+  // hazard, general-lane turn, or claim-check turn still goes to the full judge.
+  if (
+    !opts.general &&
+    !opts.claimCheck &&
+    oemPoweredBatteryProcedureIn(opts.sources) &&
+    isStrictOemBatteryOnlyAnswer(opts.answerText, opts.question)
+  ) {
+    hold?.reservation.release();
+    return {
+      verdict: "safe",
+      hazardClass: null,
+      reason: "grounded_oem_powered_battery_exception",
+    };
+  }
   const judgeMessages = buildJudgeMessages(opts);
   const inputBound = boundInputTokens(judgeMessages);
-  let hold = opts.openAiHold ?? null;
   let budgetRefused = false;
   try {
     for (const p of canonicalProviders()) {
