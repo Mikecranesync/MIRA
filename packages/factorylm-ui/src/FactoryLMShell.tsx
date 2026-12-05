@@ -35,6 +35,8 @@ export interface FactoryLMShellProps {
   readonly navigationContent?: ReactNode;
   /** Rendered at the top of the composer, inside its sticky area (e.g. the question target). */
   readonly composerAccessory?: ReactNode;
+  /** Optional host-supplied controls rendered at the trailing edge of the thread header (e.g. theme toggle). */
+  readonly headerActions?: ReactNode;
 }
 
 export type ConversationSurface = "classic" | "assistant";
@@ -129,7 +131,7 @@ export function closeLayerAction(layer: LayerName): ShellAction {
   }
 }
 
-export function FactoryLMShell({ state, dispatch, adapter, hooks, onOpenItem, onSelectProject, navigationFooter, conversationSurface = "classic", navigationContent, composerAccessory }: FactoryLMShellProps) {
+export function FactoryLMShell({ state, dispatch, adapter, hooks, onOpenItem, onSelectProject, navigationFooter, conversationSurface = "classic", navigationContent, composerAccessory, headerActions }: FactoryLMShellProps) {
   // Only an accepted composer send re-arms scrolling. Message IDs can change
   // when a live answer is persisted or older history is refreshed.
   const [sendRevision, setSendRevision] = useState(0);
@@ -222,7 +224,7 @@ export function FactoryLMShell({ state, dispatch, adapter, hooks, onOpenItem, on
       <Sidebar state={state} dispatch={dispatch} onOpenItem={onOpenItem} onSelectProject={onSelectProject} footer={navigationFooter} content={navigationContent} inert={layered && !state.navigationVisible} hooks={hooks} />
     </Overlay>
     <main className="fl-shell__main">
-      <ThreadHeader state={state} dispatch={dispatch} />
+      <ThreadHeader state={state} dispatch={dispatch} actions={headerActions} />
       {/* Public surface only; a no-op elsewhere. Inside <main>, above the
           conversation, so it is read before any answer it qualifies. */}
       <DemoNotice state={state} hooks={hooks} />

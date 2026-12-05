@@ -37,13 +37,13 @@ const SHEET_STYLE: CSSProperties = {
   flexDirection: "column",
   overflow: "hidden",
   zIndex: 70,
-  background: "var(--fl-surface)",
-  color: "var(--fl-ink)",
-  borderTop: "1px solid var(--fl-line)",
-  borderTopLeftRadius: "var(--fl-radius-lg, 14px)",
-  borderTopRightRadius: "var(--fl-radius-lg, 14px)",
-  boxShadow: "var(--fl-shadow)",
-  fontFamily: "var(--fl-font)",
+  background: "var(--fl-workspace-surface)",
+  color: "var(--fl-workspace-ink)",
+  borderTop: "1px solid var(--fl-workspace-line-strong)",
+  borderTopLeftRadius: "var(--fl-workspace-radius-card)",
+  borderTopRightRadius: "var(--fl-workspace-radius-card)",
+  boxShadow: "var(--fl-workspace-shadow-pop)",
+  fontFamily: "var(--fl-workspace-font)",
 };
 
 const SHEET_HEADER_STYLE: CSSProperties = {
@@ -53,7 +53,7 @@ const SHEET_HEADER_STYLE: CSSProperties = {
   gap: 12,
   flex: "0 0 auto",
   padding: "16px 20px 12px",
-  borderBottom: "1px solid var(--fl-line)",
+  borderBottom: "1px solid var(--fl-workspace-line)",
 };
 
 const SHEET_FORM_STYLE: CSSProperties = {
@@ -76,14 +76,15 @@ const SHEET_FOOTER_STYLE: CSSProperties = {
   alignItems: "center",
   gap: 10,
   padding: "12px 20px",
-  borderTop: "1px solid var(--fl-line)",
-  background: "var(--fl-surface)",
+  borderTop: "1px solid var(--fl-workspace-line)",
+  background: "var(--fl-workspace-surface)",
 };
 
 const LABEL_STYLE: CSSProperties = {
   display: "block",
-  fontSize: "var(--fl-fs-sm)",
-  color: "var(--fl-muted)",
+  fontSize: "var(--fl-workspace-fs-sm)",
+  fontWeight: 600,
+  color: "var(--fl-workspace-muted)",
   marginTop: 12,
   marginBottom: 4,
 };
@@ -92,28 +93,30 @@ const INPUT_STYLE: CSSProperties = {
   width: "100%",
   boxSizing: "border-box",
   padding: "10px 12px",
-  borderRadius: "var(--fl-radius)",
-  border: "1px solid var(--fl-line)",
-  background: "var(--fl-surface)",
-  color: "var(--fl-ink)",
-  fontFamily: "var(--fl-font)",
-  fontSize: "var(--fl-fs-md, 15px)",
+  borderRadius: "var(--fl-workspace-radius)",
+  border: "1px solid var(--fl-workspace-line-strong)",
+  background: "var(--fl-workspace-bg)",
+  color: "var(--fl-workspace-ink)",
+  fontFamily: "var(--fl-workspace-font)",
+  fontSize: "var(--fl-workspace-fs-body)",
 };
 
 const BUTTON_STYLE: CSSProperties = {
   minHeight: 44,
   padding: "8px 16px",
-  borderRadius: "var(--fl-radius)",
-  border: "1px solid var(--fl-line)",
-  background: "var(--fl-surface)",
-  color: "var(--fl-ink)",
+  borderRadius: "var(--fl-workspace-radius)",
+  border: "1px solid var(--fl-workspace-line-strong)",
+  background: "var(--fl-workspace-surface)",
+  color: "var(--fl-workspace-ink)",
+  fontWeight: 600,
   cursor: "pointer",
 };
 
 const PRIMARY_BUTTON_STYLE: CSSProperties = {
   ...BUTTON_STYLE,
-  background: "var(--fl-accent)",
-  color: "var(--fl-surface)",
+  borderColor: "var(--fl-workspace-accent)",
+  background: "var(--fl-workspace-accent)",
+  color: "var(--fl-workspace-surface)",
 };
 
 const CHIP_STYLE: CSSProperties = {
@@ -121,9 +124,11 @@ const CHIP_STYLE: CSSProperties = {
   alignItems: "center",
   gap: 6,
   padding: "4px 10px",
-  borderRadius: "var(--fl-radius)",
-  border: "1px solid var(--fl-line)",
-  fontSize: "var(--fl-fs-sm)",
+  borderRadius: "var(--fl-workspace-radius-pill)",
+  border: "1px solid var(--fl-workspace-line-strong)",
+  background: "var(--fl-workspace-bg)",
+  color: "var(--fl-workspace-ink)",
+  fontSize: "var(--fl-workspace-fs-sm)",
   marginRight: 6,
   marginBottom: 6,
 };
@@ -198,10 +203,10 @@ export function PassdownDraftSheet(props: PassdownDraftSheetProps) {
     >
       <header style={SHEET_HEADER_STYLE}>
         <div>
-          <h2 style={{ margin: 0, fontSize: "var(--fl-fs-lg, 18px)" }}>
+          <h2 style={{ margin: 0, fontSize: "var(--fl-workspace-fs-title)" }}>
             Record what fixed it{machineName ? ` · ${machineName}` : ""}
           </h2>
-          <p style={{ margin: "4px 0 0", fontSize: "var(--fl-fs-sm)", color: "var(--fl-muted)" }}>
+          <p style={{ margin: "4px 0 0", fontSize: "var(--fl-workspace-fs-sm)", color: "var(--fl-workspace-muted)" }}>
             Pre-filled from your opened manual pages, photos, and notes. Review before saving for next shift.
           </p>
         </div>
@@ -306,7 +311,7 @@ export function PassdownDraftSheet(props: PassdownDraftSheetProps) {
           />
 
           {error && (
-            <p role="alert" style={{ color: "var(--fl-ink)", marginTop: 10, fontWeight: 600 }}>
+            <p role="alert" style={{ color: "var(--fl-workspace-fault-ink)", marginTop: 10, fontWeight: 600 }}>
               {error}
             </p>
           )}

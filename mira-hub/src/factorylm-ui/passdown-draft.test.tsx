@@ -159,5 +159,16 @@ describe("Automatic Shift Passdown — deterministic draft & provenance", () => 
     expect(shellCss).toContain('.fl-shell button[aria-label^="Open citation "]');
     expect(shellCss).toContain("min-block-size: 20px;");
     expect(shellCss).toContain('.fl-shell button[aria-label^="Open citation "]::after');
+    expect(shellCss).toContain(".fl-theme-toggle");
+
+    const conversationCss = readFileSync(join(__dirname, "../../../packages/factorylm-ui/src/conversation.css"), "utf8");
+    expect(conversationCss).toContain("border-inline-start-width: 4px;");
+    expect(conversationCss).toContain("font-variant-numeric: tabular-nums;");
+    expect(conversationCss).toContain("@keyframes flViewerSlideEnd");
+    expect(conversationCss).toContain("@media (prefers-reduced-motion: reduce)");
+
+    const hubHost = readFileSync(join(__dirname, "hub-host.tsx"), "utf8");
+    expect(hubHost).toContain('data-testid="theme-toggle"');
+    expect(hubHost).toContain("fl-workspace-theme");
   });
 });
