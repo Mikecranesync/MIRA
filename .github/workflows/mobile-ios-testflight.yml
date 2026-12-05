@@ -1,0 +1,241 @@
+name: Mobile iOS — build + TestFlight upload
+
+# Manual dispatch only (macOS GitHub runners bill at 10x Linux minutes and
+# TestFlight uploads change what pilot technicians install on iPhone/iPad).
+#
+# Required GitHub repository secrets when upload_testflight == "yes":
+#   ASC_KEY_ID     - App Store Connect API Key ID (e.g. ABC123DEF4)
+#   ASC_ISSUER_ID  - App Store Connect Issuer UUID
+#   ASC_KEY_P8     - Full contents of AuthKey_<KEY_ID>.p8 (or base64-encoded)
+#   APPLE_TEAM_ID  - 10-character Apple Developer Team ID
+#
+# When upload_testflight == "no", this runs a full secret-free unsigned iOS
+# archive on macos-latest to prove the Capacitor + Swift + web bundle builds.
+
+on:
+  workflow_dispatch:
+    inputs:
+      flavor:
+        description: "Target backend flavor baked into Info.plist"
+        required: true
+        default: "production"
+        type: choice
+        options: ["production", "staging"]
+      upload_testflight:
+        description: "Cloud-sign and upload to TestFlight? ('no' = unsigned compile/archive check only)"
+        required: true
+        default: "no"
+        type: choice
+        options: ["no", "yes"]
+      marketing_version:
+        description: "Optional iOS MARKETING_VERSION (default: 1.0.0)"
+        required: false
+        default: "1.0.0"
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: mobile-ios-testflight
+  cancel-in-progress: false
+
+jobs:
+  verify-mobile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.0
+      - name: Install mobile dependencies
+        working-directory: mira-mobile
+        run: bun install --frozen-lockfile
+      - name: Mobile unit tests
+        working-directory: mira-mobile
+        run: bun run test
+
+  build-ios:
+    needs: verify-mobile
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.0
+
+      - name: Validate release inputs and Apple credentials (when uploading)
+        env:
+          UPLOAD_TESTFLIGHT: ${{ inputs.upload_testflight }}
+          MARKETING_VERSION: ${{ inputs.marketing_version }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$MARKETING_VERSION" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "::error::marketing_version must look like X.Y or X.Y.Z (got: $MARKETING_VERSION)"
+            exit 1
+          fi
+          if [ "$UPLOAD_TESTFLIGHT" = "yes" ]; then
+            missing=()
+            [ -n "$ASC_KEY_ID" ] || missing+=(ASC_KEY_ID)
+            [ -n "$ASC_ISSUER_ID" ] || missing+=(ASC_ISSUER_ID)
+            [ -n "$ASC_KEY_P8" ] || missing+=(ASC_KEY_P8)
+            [ -n "$APPLE_TEAM_ID" ] || missing+=(APPLE_TEAM_ID)
+            if [ "${#missing[@]}" -gt 0 ]; then
+              echo "::error::Missing required GitHub Secrets for TestFlight upload: ${missing[*]}"
+              exit 1
+            fi
+          fi
+
+      - name: Install mobile dependencies
+        working-directory: mira-mobile
+        run: bun install --frozen-lockfile
+
+      - name: Resolve server-issued packaged replay floor
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          RUN_JSON="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT")"
+          FLM_PACKAGED_BUILD_MINIMUM_EPOCH="$(RUN_JSON="$RUN_JSON" node --input-type=module -e '
+            import { workflowAttemptBuildEpoch } from "./mira-mobile/scripts/native-fingerprint.mjs";
+            process.stdout.write(workflowAttemptBuildEpoch(JSON.parse(process.env.RUN_JSON ?? "null"), {
+              runId: process.env.GITHUB_RUN_ID, runAttempt: process.env.GITHUB_RUN_ATTEMPT, headSha: process.env.GITHUB_SHA,
+            }));
+          ')"
+          [[ "$FLM_PACKAGED_BUILD_MINIMUM_EPOCH" =~ ^[0-9]+$ ]]
+          echo "FLM_PACKAGED_BUILD_MINIMUM_EPOCH=$FLM_PACKAGED_BUILD_MINIMUM_EPOCH" >> "$GITHUB_ENV"
+
+      - name: Build web bundle (tsc + Vite)
+        working-directory: mira-mobile
+        env:
+          FLM_GOVERNED_RELEASE_BUILD: "1"
+        run: bun run build
+
+      - name: Sync Capacitor iOS project (regenerates SPM plugin links)
+        working-directory: mira-mobile
+        run: node node_modules/@capacitor/cli/bin/capacitor sync ios
+
+      - name: Stamp Info.plist flavor and build version
+        env:
+          FLAVOR: ${{ inputs.flavor }}
+        run: |
+          set -euo pipefail
+          PLIST="mira-mobile/ios/App/App/Info.plist"
+          if [ "$FLAVOR" = "staging" ]; then
+            API_BASE="https://app-staging.factorylm.com"
+            DL_HOST="app-staging.factorylm.com"
+            DL_SCHEME="factorylmstaging"
+          else
+            API_BASE="https://app.factorylm.com"
+            DL_HOST="app.factorylm.com"
+            DL_SCHEME="factorylm"
+          fi
+          /usr/libexec/PlistBuddy -c "Set :FLM_API_BASE $API_BASE" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Set :FLM_DEEP_LINK_HOST $DL_HOST" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Set :FLM_DEEP_LINK_SCHEME $DL_SCHEME" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleURLTypes:0:CFBundleURLSchemes:0 $DL_SCHEME" "$PLIST"
+          echo "Stamped iOS flavor=$FLAVOR apiBase=$API_BASE scheme=$DL_SCHEME"
+
+      - name: Archive unsigned iOS app (dry-run verification)
+        if: inputs.upload_testflight == 'no'
+        env:
+          MARKETING_VERSION: ${{ inputs.marketing_version }}
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project mira-mobile/ios/App/App.xcodeproj \
+            -scheme App \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/FactoryLM.xcarchive" \
+            MARKETING_VERSION="$MARKETING_VERSION" \
+            CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            archive
+          test -d "$RUNNER_TEMP/FactoryLM.xcarchive/Products/Applications/App.app"
+          echo "Unsigned iOS archive succeeded (App.app verified)"
+
+      - name: Archive, cloud-sign, and upload to TestFlight
+        if: inputs.upload_testflight == 'yes'
+        env:
+          MARKETING_VERSION: ${{ inputs.marketing_version }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          KEY_PATH="$RUNNER_TEMP/AuthKey_${ASC_KEY_ID}.p8"
+          if printf '%s' "$ASC_KEY_P8" | grep -q "BEGIN PRIVATE KEY"; then
+            printf '%s\n' "$ASC_KEY_P8" > "$KEY_PATH"
+          else
+            printf '%s' "$ASC_KEY_P8" | base64 --decode > "$KEY_PATH"
+          fi
+          chmod 600 "$KEY_PATH"
+
+          xcodebuild \
+            -project mira-mobile/ios/App/App.xcodeproj \
+            -scheme App \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/FactoryLM.xcarchive" \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+            CODE_SIGN_STYLE=Automatic \
+            MARKETING_VERSION="$MARKETING_VERSION" \
+            CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$KEY_PATH" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+            archive
+
+          EXPORT_PLIST="$RUNNER_TEMP/ExportOptions.plist"
+          cat > "$EXPORT_PLIST" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>app-store-connect</string>
+            <key>destination</key>
+            <string>upload</string>
+            <key>signingStyle</key>
+            <string>automatic</string>
+            <key>teamID</key>
+            <string>${APPLE_TEAM_ID}</string>
+            <key>uploadSymbols</key>
+            <true/>
+          </dict>
+          </plist>
+          EOF
+
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/FactoryLM.xcarchive" \
+            -exportOptionsPlist "$EXPORT_PLIST" \
+            -exportPath "$RUNNER_TEMP/export" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$KEY_PATH" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+
+          echo "Uploaded FactoryLM iOS ${MARKETING_VERSION} (${GITHUB_RUN_NUMBER}) to TestFlight"
+
+      - name: Clean up temporary Apple API key
+        if: always()
+        run: rm -f "$RUNNER_TEMP"/AuthKey_*.p8 "$RUNNER_TEMP/ExportOptions.plist"
