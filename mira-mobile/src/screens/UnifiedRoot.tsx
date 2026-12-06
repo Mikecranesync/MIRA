@@ -36,7 +36,7 @@ import {
 import { NotebookScreen } from "./NotebookScreen";
 import type { UnifiedShellHost } from "./UnifiedChat";
 import { UnifiedChat } from "./UnifiedChat";
-import { answerOffline, isOffline, isTransportFailure, supportsOfflinePacks } from "../offline/offline-router";
+import { answerOffline, isOfflineForPacks, isTransportFailure, supportsOfflinePacks } from "../offline/offline-router";
 import type { ChatTurn } from "../lib/sse";
 import { UnifiedAboutUpdates } from "../unified/UnifiedAboutUpdates";
 import { UnifiedCreateProject } from "../unified/UnifiedCreateProject";
@@ -86,7 +86,7 @@ export function UnifiedRoot({ me, backRef, onSignOut, deepLink, onDeepLinkConsum
   // `homeVisible`; every funnel that opens a thread (`open`, `startNewThread`)
   // clears this the same way it already clears `homeVisible`.
   const [projectRootVisible, setProjectRootVisible] = useState(false);
-  const [queuedQuestion, setQueuedQuestion] = useState<string | null>(null);
+  const [queuedQuestion, setQueuedQuestion] = useState<{ text: string; canAnswerOffline: boolean } | null>(null);
   // A HOME send that could not create General is a failed SEND, not a dead
   // app (Codex #4350 F1): the composer stays, the banner says why, the
   // question comes back, and Try again re-attempts. Mirrors the Hub host's
@@ -142,6 +142,7 @@ export function UnifiedRoot({ me, backRef, onSignOut, deepLink, onDeepLinkConsum
         ? selectedThreadId
         : null;
     const activeThread = threadId ?? restored ?? latestThreadId(notebook);
+    setQueuedQuestion(null);
     setSelected(id);
     setSelectedThreadId(activeThread);
     setQueuedOpenAddSources(false);
@@ -227,6 +228,7 @@ export function UnifiedRoot({ me, backRef, onSignOut, deepLink, onDeepLinkConsum
     const id = notebookId ?? preferredNotebookId();
     if (!id) return null;
     const threadId = createThreadId();
+    setQueuedQuestion(null);
     setSelected(id);
     setSelectedThreadId(threadId);
     setLocalThreads((current) => ({ ...current, [id]: [threadId, ...(current[id] ?? [])] }));
@@ -297,66 +299,62 @@ export function UnifiedRoot({ me, backRef, onSignOut, deepLink, onDeepLinkConsum
     // a send after Dismiss, or New chat drops it (r8 F11).
     const retrying = opts.retry && fresh.length === 0 && text !== null && text === homeFailedQuestionRef.current;
     const carry = retrying ? kept : fresh;
+    const offlineQuestion = supportsOfflinePacks() && text?.trim() && carry.length === 0 ? text : null;
     const handoff = (id: string) => {
       stashAttachments(carry);
       startNewThread(id);
-      // An empty text is still a submission when evidence was attached: the
-      // thread's composition path asks its default question (r2 F3).
-      if (text !== null) setQueuedQuestion(text);
+      // An empty text is still a submission when evidence was attached.
+      if (text !== null) setQueuedQuestion({ text, canAnswerOffline: offlineQuestion !== null });
     };
-    const canAnswerOffline = supportsOfflinePacks() && text !== null && text.trim().length > 0 && carry.length === 0;
+
+    homeSendInFlight.current = true;
+    setHomeSending(true);
     const gen = homeGenRef.current;
     const stillThisSend = () => onHomeRef.current && homeGenRef.current === gen;
     const replyOffline = async (question: string) => {
       const a = await answerOffline(question);
       if (stillThisSend()) setOfflineTurns((current) => [...current, { q: question, a }]);
     };
-    const finish = () => {
+
+    const run = async () => {
+      if (offlineQuestion && await isOfflineForPacks()) {
+        if (stillThisSend()) await replyOffline(offlineQuestion);
+        return;
+      }
+      if (!stillThisSend()) return;
+      if (text === null) setOfflineTurns([]);
+      const plan = homeSendPlan(notebooks);
+      if (plan.kind === "loading") return;
+      if (plan.kind === "existing") {
+        handoff(plan.notebookId);
+        return;
+      }
+
+      try {
+        const created = await createNotebook(plan.body);
+        setNotebooks((current) => (current?.some((nb) => nb.id === created.id) ? current : [created, ...(current ?? [])]));
+        // A create that finishes after leaving Home cannot redirect the technician.
+        if (stillThisSend()) handoff(created.id);
+      } catch (error) {
+        if (!stillThisSend()) return;
+        if (offlineQuestion && isTransportFailure(error)) {
+          await replyOffline(offlineQuestion);
+          return;
+        }
+        failedHomeAttachments.current = carry;
+        const restored = text === "" && carry.length > 0 ? defaultQuestionFor(carry) : text;
+        setHomeFailedQuestion(restored);
+        setHomeSendError(
+          apiErrorCopy(error, "Could not create a project for your question.") +
+            (carry.length > 0 ? " Your attachment is kept for Try again; changing the question drops it." : ""),
+        );
+      }
+    };
+
+    void run().finally(() => {
       homeSendInFlight.current = false;
       setHomeSending(false);
-    };
-    if (isOffline() && canAnswerOffline && text !== null) {
-      homeSendInFlight.current = true;
-      setHomeSending(true);
-      void replyOffline(text).finally(finish);
-      return;
-    }
-    if (text === null) setOfflineTurns([]);
-    const plan = homeSendPlan(notebooks);
-    if (plan.kind === "loading") return;
-    if (plan.kind === "existing") {
-      handoff(plan.notebookId);
-      return;
-    }
-    homeSendInFlight.current = true;
-    setHomeSending(true);
-    void createNotebook(plan.body)
-      .then(
-        (created) => {
-          setNotebooks((current) => (current?.some((nb) => nb.id === created.id) ? current : [created, ...(current ?? [])]));
-          // The technician opened something else while this was in flight:
-          // the send is abandoned, never a hijack of where they went — even
-          // if they are back on HOME by now.
-          if (!stillThisSend()) return;
-          handoff(created.id);
-        },
-        (e: unknown) => {
-          if (!stillThisSend()) return;
-          if (canAnswerOffline && text !== null && isTransportFailure(e)) return replyOffline(text);
-          // Never the root's fatal error: that unmounts the composer with the
-          // question in it and leaves nothing on screen that can recover.
-          failedHomeAttachments.current = carry;
-          // An attachment-only send has no text to put back; restore the
-          // question the thread would have asked, so Try again can (r3 F4).
-          const restored = text === "" && carry.length > 0 ? defaultQuestionFor(carry) : text;
-          setHomeFailedQuestion(restored);
-          setHomeSendError(
-            apiErrorCopy(e, "Could not create a project for your question.") +
-              (carry.length > 0 ? " Your attachment is kept for Try again; changing the question drops it." : ""),
-          );
-        },
-      )
-      .finally(finish);
+    });
   }, [notebooks, startNewThread]);
 
   const openPreferredNotebook = useCallback((): string | null => {
@@ -639,11 +637,9 @@ export function UnifiedRoot({ me, backRef, onSignOut, deepLink, onDeepLinkConsum
             },
           }}
           host={host}
-          // The exact line /v3 renders for "no project picked"
-          // (mira-hub/src/factorylm-ui/hub-host-logic.ts groundingLineFor):
-          // identical surfaces, identical words (row 8).
-          groundingLine={() =>
-            "General question — answered from general knowledge, nothing cited. Pick a project to ask about its manuals."}
+          groundingLine={() => offlineTurns.length > 0
+            ? "Offline replies use public drive packs and stay on this screen."
+            : "General question — answered from general knowledge, nothing cited. Pick a project to ask about its manuals."}
           // No notebook exists yet, so nothing can upload here; the shell holds
           // the bytes and hands them to the thread this send creates.
           attachmentNotebookId={null}
@@ -698,7 +694,8 @@ export function UnifiedRoot({ me, backRef, onSignOut, deepLink, onDeepLinkConsum
         // fabricated, empty "FactoryLM" project page (#4188 light review).
         onExit={() => (currentProject ? setProjectRootVisible(true) : setHomeVisible(true))}
         onOpenNotebook={open}
-        initialQuestion={queuedQuestion}
+        initialQuestion={queuedQuestion?.text}
+        allowOfflineInitialQuestion={queuedQuestion?.canAnswerOffline}
         onInitialQuestionSent={() => setQueuedQuestion(null)}
         onInitialAddSourcesConsumed={() => setQueuedOpenAddSources(false)}
         initialSensorStart={queuedSensorStart}

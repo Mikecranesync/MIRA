@@ -66,6 +66,7 @@
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Phase 4: QR scan via WebView getUserMedia (Capacitor bridges the
          runtime permission prompt). Camera hardware is NOT required — the
          scanner degrades to its no-camera state. -->

@@ -156,6 +156,7 @@ export function NotebookScreen({
   chromeless = false,
   unifiedShell,
   initialQuestion,
+  allowOfflineInitialQuestion,
   onInitialQuestionSent,
   initialSensorStart,
   onInitialSensorStartConsumed,
@@ -175,6 +176,8 @@ export function NotebookScreen({
   unifiedShell?: UnifiedShellHost;
   /** A composer-home send queued by UnifiedRoot before this notebook mounted. */
   initialQuestion?: string | null;
+  /** Home established that this question has no queued attachments. */
+  allowOfflineInitialQuestion?: boolean;
   onInitialQuestionSent?: () => void;
   /** Root-owned Add Photo/File entry consumed by this mount's initial sheet state. */
   onInitialAddSourcesConsumed?: () => void;
@@ -330,8 +333,15 @@ export function NotebookScreen({
   }, [detail, liveTurns, busy, panel, pending]);
 
   if (detail.state === "loading") return <Loading what="notebook" />;
-  if (detail.state === "error" && initialQuestion == null && supportsOfflinePacks() && isTransportFailure(detail.error)) {
-    return <OfflineChat onExit={onExit} />;
+  if (
+    detail.state === "error" &&
+    (initialQuestion == null || allowOfflineInitialQuestion) &&
+    supportsOfflinePacks() && isTransportFailure(detail.error)
+  ) {
+    return <OfflineChat initialQuestion={initialQuestion} onExit={() => {
+      onInitialQuestionSent?.();
+      onExit();
+    }} />;
   }
   if (detail.state === "error")
     return (

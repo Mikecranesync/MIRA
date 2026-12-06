@@ -20,7 +20,7 @@ import {
 import { extractAssetTag } from "./lib/tags";
 import { Login } from "./screens/Login";
 import { OfflineChat } from "./factorylm-ui/offline/OfflineChat";
-import { isOffline, supportsOfflinePacks } from "./offline/offline-router";
+import { isOfflineForPacks, supportsOfflinePacks } from "./offline/offline-router";
 import { UnifiedRoot, type UnifiedDeepLink } from "./screens/UnifiedRoot";
 import { closeTopTransientLayer } from "./lib/transient-layer";
 import { signOutSyncInProgressCopy, signOutWarningCopy } from "./lib/sign-out-copy";
@@ -48,8 +48,7 @@ type AppProps = {
 export default function App({ onBundleReady }: AppProps) {
   const [me, setMe] = useState<Me | null>(null);
   const [booted, setBooted] = useState(false);
-  const [offline, setOffline] = useState(isOffline);
-  const usePublicOfflineChat = offline && supportsOfflinePacks();
+  const [publicOffline, setPublicOffline] = useState(false);
   // A deep link (QR sticker, app link) resolves inside the unified shell: the
   // tag opens the machine's notebook in the drawer, not a retired tab route.
   const [deepLink, setDeepLink] = useState<UnifiedDeepLink | null>(null);
@@ -73,16 +72,6 @@ export default function App({ onBundleReady }: AppProps) {
   }, [onBundleReady]);
 
   useEffect(() => {
-    const updateOffline = () => setOffline(isOffline());
-    window.addEventListener("online", updateOffline);
-    window.addEventListener("offline", updateOffline);
-    return () => {
-      window.removeEventListener("online", updateOffline);
-      window.removeEventListener("offline", updateOffline);
-    };
-  }, []);
-
-  useEffect(() => {
     void (async () => {
       let cleanupMarker: { value: string | null };
       try {
@@ -104,7 +93,8 @@ export default function App({ onBundleReady }: AppProps) {
         setBooted(true);
         return;
       }
-      if (isOffline() && supportsOfflinePacks()) {
+      if (supportsOfflinePacks() && await isOfflineForPacks()) {
+        setPublicOffline(true);
         setBooted(true);
         return;
       }
@@ -264,11 +254,17 @@ export default function App({ onBundleReady }: AppProps) {
     );
   }
 
-  if (!me && usePublicOfflineChat) return <OfflineChat />;
+  if (publicOffline) {
+    return <OfflineChat onExit={() => setPublicOffline(false)} exitLabel="Sign in" />;
+  }
 
   if (!me)
     return (
       <Login
+        onUseOffline={supportsOfflinePacks() ? () => {
+          authGeneration.current += 1;
+          setPublicOffline(true);
+        } : undefined}
         onSignInStarted={() => {
           // The instant a sign-in is committed, retire the boot-time getMe():
           // advancing the generation NOW (not on success) means a late success

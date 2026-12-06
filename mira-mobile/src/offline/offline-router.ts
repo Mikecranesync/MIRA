@@ -1,4 +1,4 @@
-import { Capacitor } from "@capacitor/core";
+import { Capacitor, registerPlugin } from "@capacitor/core";
 import { ApiError } from "../api/client";
 import type { ChatTurn } from "../lib/sse";
 import { evaluateOfflineSafety } from "./offline-safety";
@@ -15,6 +15,20 @@ export function supportsOfflinePacks(): boolean {
 
 export function isOffline(): boolean {
   return typeof navigator !== "undefined" && navigator.onLine === false;
+}
+
+const OfflineConnectivity = registerPlugin<{ getStatus(): Promise<{ connected: boolean }> }>("OfflineConnectivity");
+
+export async function isOfflineForPacks(): Promise<boolean> {
+  if (isOffline()) return true;
+  if (!supportsOfflinePacks()) return false;
+
+  try {
+    return (await OfflineConnectivity.getStatus()).connected === false;
+  } catch {
+    // An unavailable bridge leaves typed transport errors and manual entry as fallbacks.
+    return false;
+  }
 }
 
 export function isTransportFailure(error: unknown): boolean {

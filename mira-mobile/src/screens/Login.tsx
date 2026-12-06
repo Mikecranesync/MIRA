@@ -17,8 +17,10 @@ import { INVITE_HYDRATION_FAILED_COPY } from "../factorylm-ui/invite/invite-copy
 export function Login({
   onSignedIn,
   onSignInStarted,
+  onUseOffline,
 }: {
   onSignedIn: () => Promise<void>;
+  onUseOffline?: () => void;
   // Fired the instant the technician commits to a sign-in, BEFORE any network
   // work. App uses it to retire a boot-time getMe() still in flight (#3799): a
   // late success body for the previously-persisted session must not render its
@@ -39,6 +41,11 @@ export function Login({
   // mid-flight and start another.
   const [inviteBusy, setInviteBusy] = useState(false);
   const anyBusy = busy || inviteBusy;
+  const offlineAction = onUseOffline && (
+    <button type="button" disabled={anyBusy} onClick={onUseOffline}>
+      Use Offline Manuals &amp; Safety
+    </button>
+  );
   // #4470 round 2 F1: InviteSignIn remounts on every mode switch; its
   // recovery state (pasted link + the token whose exchange already set a
   // session) lives here so switching modes cannot drop it and force a retry
@@ -50,6 +57,7 @@ export function Login({
       <div className="shell">
         <div className="topbar">FactoryLM</div>
         <div className="content bottompad">
+          {offlineAction}
           <InviteSignIn
             onSignedIn={onSignedIn}
             onSignInStarted={onSignInStarted}
@@ -75,6 +83,7 @@ export function Login({
     <div className="shell">
       <div className="topbar">FactoryLM</div>
       <div className="content bottompad">
+        {offlineAction}
         <div className="card">
           <h3>Sign in</h3>
           <label>Email</label>
