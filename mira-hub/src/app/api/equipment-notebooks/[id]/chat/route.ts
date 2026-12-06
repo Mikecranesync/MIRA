@@ -6517,6 +6517,15 @@ async function handleChatTurn(
         message,
       );
       const emittedCitations = quoted.citations;
+      // THIRD BRACKET GUARD. Answer Test 2026-11-27 (Q6, Q10, Q16, Q17, Q19): retrieval
+      // found pages (docGrounded), the draft cited them, then the turn emitted no
+      // citation at all — a refusal or a rejected draft ships zero. The second
+      // guard strips markers only when nothing was retrieved, so "[3]" reached the
+      // technician under "General guidance — not grounded", pointing at nothing.
+      // A turn that emits no citation shows no marker. Gate on: this text is what
+      // is released and persisted below. Gate off: the stream already went out,
+      // and this cleans the stored copy the history reload shows.
+      if (emittedCitations.length === 0) answerText = answerText.replace(/\s*\[\d+\]/g, "");
       // #4508: the manual's own safety statement (WARNING/CAUTION/… or narrow
       // hazard prose) on a page the answer CITES. Read from the emitted
       // citations only — empty on refused/rejected/unsafe turns, so the stop

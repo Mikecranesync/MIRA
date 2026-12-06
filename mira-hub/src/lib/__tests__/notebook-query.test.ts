@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import {
   leadWithRecordRows,
   expandIndustrialQuery,
+  codeSpellings,
   rerankChunks,
   sanitizeHistory,
   isReferentialFollowup,
@@ -913,5 +914,58 @@ describe("leadWithRecordRows (#5449)", () => {
     expect(leadWithRecordRows(xs, (x) => x.own, (x) => x.shared)).toBe(xs);
     expect(run([], 2)).toEqual([]);
     expect(leadWithRecordRows(xs, (x) => x.own, (x) => x.shared, 0)).toBe(xs);
+  });
+});
+
+// Answer Test 2026-11-27: the GS10 manual prints CE10 (p. 6-8, 6-33), GFF
+// (p. 6-19) and the 2001 frequency address (p. 5-6) as searchable text, yet
+// MIRA refused all three. Each question named its code in a way the code
+// lane did not read, so the page that answers was out-ranked.
+describe("Answer Test 2026-11-27 code spellings", () => {
+  const codes = (q: string) => expandIndustrialQuery(q).codeTokens;
+
+  it("reads a code after an inflected fault keyword (Q2: tripped CE10)", () => {
+    expect(codes("GS10 just tripped CE10 while the PLC was polling it. What do I check?")).toEqual(["CE10"]);
+    expect(codes("drive faulted OC1 again")).toEqual(["OC1"]);
+    expect(codes("it trips with F81 fault").sort()).toEqual(["F081", "F81"]);
+  });
+
+  it("reads a code the display shows, with no fault keyword (Q10: shows GFF)", () => {
+    expect(codes("GS10 shows GFF. What does it mean?")).toEqual(["GFF"]);
+    expect(codes("display is flashing ocA")).toEqual(["ocA"]);
+  });
+
+  it("does not read ordinary words, acronyms or readings after a display verb", () => {
+    expect(codes("the HMI shows PLC offline")).toEqual([]);
+    expect(codes("the display shows RUN")).toEqual([]);
+    expect(codes("the meter reads 480 on the bus")).toEqual([]);
+    expect(codes("the screen shows the main menu")).toEqual([]);
+    expect(codes("the drive shows no comm error at all")).toEqual([]);
+  });
+
+  it("keeps the numbered-row phrase to the bare keyword", () => {
+    expect(codes("Alarm 7 on the panel")).toEqual(["Alarm 7"]);
+    expect(codes("alarms 7 times a day")).toEqual([]);
+  });
+
+  it("searches a 0x address under its bare and H spellings too (Q5: 0x2001)", () => {
+    expect(codes("I wrote 30 to register 0x2001 for 30 Hz and the motor is barely turning.")).toEqual(["0x2001", "2001H", "2001"]);
+    expect(codeSpellings("0xF003")).toEqual(["0xF003", "F003H", "F003"]);
+  });
+});
+
+describe("Answer Test 2026-11-27 Q11 wait-time vocabulary", () => {
+  const variants = (q: string) => expandIndustrialQuery(q).variants.join(" | ");
+
+  it("adds the manual's wait-time words when power was removed or opening is asked", () => {
+    expect(variants("I just killed power to the GS10. How long until I can open it up?")).toContain("wait minutes");
+    expect(variants("how long after I cut the power can I touch the terminals?")).toContain("capacitor discharge");
+    expect(variants("how long before I can open the drive cover")).toContain("display lamps turned off");
+  });
+
+  it("leaves unrelated how-long questions alone", () => {
+    expect(variants("how long is the accel time on this drive?")).not.toContain("wait minutes");
+    expect(variants("GS10 shows GFF. What does it mean?")).not.toContain("capacitor discharge");
+    expect(variants("smc flex is powered off but is there still live voltage on the motor side")).not.toContain("wait minutes");
   });
 });
