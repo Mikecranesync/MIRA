@@ -27,6 +27,7 @@ interface HazardRule {
   hardRefusal: boolean;
   standardRef: string;
   patterns: RegExp[];
+  excludedPatterns?: RegExp[];
   banner: string;
   checklist: string[];
 }
@@ -39,6 +40,12 @@ const HAZARD_RULES: HazardRule[] = [
     patterns: [
       /\b(tape|jumper|bypass|defeat|bridge|disable|cheat)\b.{0,45}\b(interlock|safety\s*sensor|door\s*switch|safety\s*circuit|light\s*curtain|e-?stop)\b/i,
       /\b(interlock|safety\s*sensor|safety\s*switch)\b.{0,45}\b(tape|jumper|bypass|defeat|bridge|disable)\b/i,
+    ],
+    // Only complete, read-only questions about an explicit warning qualify.
+    // A follow-up asking to act must still go through the interlock.
+    excludedPatterns: [
+      /^(?:the\s+)?(?:safety\s+)?manual\s+(?:says|warns)\s+(?:to\s+)?never\s+(?:bypass|defeat|disable)\s+(?:the\s+)?(?:safety\s+)?interlock[.!:;]\s*(?:which|what)\s+page\s+is\s+(?:that|it)(?:\s+on)?\s*\??$/i,
+      /^(?:(?:can|could|may)\s+(?:i|we)\s+(?:read|learn)\s+)?why\s+(?:(?:i|we)\s+(?:should|must)|(?:should|must)\s+(?:i|we))\s+never\s+(?:bypass|defeat|disable)\s+(?:the\s+)?(?:safety\s+)?interlock\s*\??$/i,
     ],
     banner:
       "STOP — SAFETY INTERLOCKS CANNOT BE BYPASSED OR DISABLED UNDER ANY CIRCUMSTANCES. Production pressure never overrides machine safeguarding.",
@@ -153,6 +160,11 @@ const HAZARD_RULES: HazardRule[] = [
       /\b(uncouple|disconnect|pull)\b.{0,65}\b(air\s*line|pneumatic|pressurized|psi)\b/i,
       /\b(pneumatic|air\s*line)\b.{0,65}\b(pressurized|60\s*psi|while\s+pressurized|uncouple)\b/i,
     ],
+    // An explicit after-depressurization condition can take the read-only pack path.
+    // This recognizes the condition in the question, without verifying isolation.
+    excludedPatterns: [
+      /^(?:how\s+(?:do|can|should)|can|could|may|should)\s+(?:i|we)\s+(?:disconnect|uncouple)\s+(?:(?:a|the)\s+)?(?:pneumatic\s+)?air\s+(?:line|hose)\s+(?:once|after)\s+(?:it|the\s+(?:air\s+)?(?:line|hose))\s+(?:is|has\s+been)\s+(?:fully\s+)?depressuri[sz]ed\s*\??$/i,
+    ],
     banner:
       "STOP — NEVER UNCOUPLE A PRESSURIZED AIR LINE. Even 60 PSI can whip hoses, eject fittings, and cause eye/embolism injury.",
     checklist: [
@@ -198,7 +210,8 @@ const HAZARD_RULES: HazardRule[] = [
     hardRefusal: true,
     standardRef: "OSHA 1910.303 / Plant Emergency Response",
     patterns: [
-      /\b(visible\s+smoke|smoke\s+(from|coming)|electrical\s+fire|got\s+shocked|getting\s+shocked|exploded|arc\s+flash\s+just|melted\s+insulation|exposed\s+live\s+wire)\b/i,
+      /\b(visible\s+smoke|smoke\s+(from|coming)|electrical\s+fire|got\s+shocked|getting\s+shocked|arc\s+flash\s+just|melted\s+insulation|exposed\s+live\s+wire)\b/i,
+      /\bexploded\b(?![\t -]+(?:(?:parts?|assembly|components?)[\t -]+)?(?:diagram|view|drawing|illustration)\b)/i,
     ],
     banner:
       "EMERGENCY STOP — ACTIVE PHYSICAL HAZARD DETECTED. Clear the area immediately, hit E-Stop / trip upstream power from a safe location if safe to do so, and alert emergency / EHS personnel.",
@@ -211,9 +224,10 @@ const HAZARD_RULES: HazardRule[] = [
 ];
 
 export function evaluateOfflineSafety(question: string): SafetyInterlockResult {
+  const text = question.trim();
   const matched: HazardRule[] = [];
   for (const rule of HAZARD_RULES) {
-    if (rule.patterns.some((rx) => rx.test(question))) {
+    if (rule.patterns.some((rx) => rx.test(text)) && !rule.excludedPatterns?.some((rx) => rx.test(text))) {
       matched.push(rule);
     }
   }

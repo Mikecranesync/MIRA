@@ -96,7 +96,8 @@ export async function answerOffline(
     );
     const lines = items.map((item) => {
       const page = item.provenance_tier === "manual_cited" ? manualPage(item.printed_page, item.pdf_page) : "";
-      return `- **${item.title}** — ${[item.series, item.code].filter(Boolean).join(" ")} (${item.doc_id}, ${page || "manual page unavailable"})`;
+      const source = item.provenance_tier === "shipped_pack" ? "shipped pack, " : "";
+      return `- **${item.title}** — ${[item.series, item.code].filter(Boolean).join(" ")} (${item.doc_id}, ${source}${page || "manual page unavailable"})`;
     });
     const verified = items.every((item) =>
       item.provenance_tier === "manual_cited" && manualPage(item.printed_page, item.pdf_page) &&

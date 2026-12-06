@@ -31,7 +31,7 @@ describe("bundled offline drive packs", () => {
   it("finds PowerFlex 40 F2 and marks the missing OEM page as unavailable", async () => {
     const result = await answerOffline("PowerFlex 40 fault F2", search);
     expect(result.answer).toContain("Auxiliary Input");
-    expect(result.answer).toContain("manual page unavailable");
+    expect(result.answer).toContain("powerflex_40, shipped pack, manual page unavailable");
     expect(result.answer).not.toMatch(/PowerFlex 400/i);
     expect(result.evidenceLabel).toBe("OFFLINE — Pack Reference");
     expect(result.citations).toEqual([]);
