@@ -20,6 +20,7 @@
  */
 
 import { test, expect } from "@playwright/test";
+import { assertMiraPricing } from "./mira-pricing-check";
 
 const WEB = (process.env.WEB_URL ?? "https://factorylm.com").replace(/\/$/, "");
 const HUB = (process.env.HUB_URL ?? "https://app.factorylm.com").replace(/\/$/, "");
@@ -35,48 +36,13 @@ const RUN_CHECKOUT_CHECK = process.env.SMOKE_CHECKOUT_CHECK === "1";
 // Pricing page — trial CTA + Stripe checkout gate
 // ---------------------------------------------------------------------------
 
-test.describe("factorylm.com/pricing — Option B checkout or contact CTA", () => {
-  test("pricing serves Option B (four MIRA plans) when checkout is enabled, or routes to Mike on /demo", async ({
-    page,
-  }) => {
-    const res = await page.goto(WEB + "/pricing", {
-      waitUntil: "domcontentloaded",
-    });
-    expect(res?.status()).toBe(200);
-
+test.describe("factorylm.com/pricing — checkout or contact CTA", () => {
+  test("pricing shows the current plans or routes to Mike on /demo", async ({ page }) => {
+    await assertMiraPricing(page, WEB);
     await expect(page.locator(".pricing-card.featured")).toHaveCount(0);
     await expect(page.locator('[data-cta="pricing-assessment"]')).toHaveCount(0);
     await expect(page.locator('a[href$="/buy"], a[href*="/buy?"]')).toHaveCount(0);
-
-    const pathname = new URL(page.url()).pathname;
-    if (pathname === "/pricing") {
-      // Option B self-serve pricing when PLG_CHECKOUT_ENABLED is on.
-      await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
-        "href",
-        "https://factorylm.com/pricing",
-      );
-      for (const plan of ["free", "solo-tech", "plant-team", "connected-pilot"]) {
-        await expect(page.locator('[data-plan="' + plan + '"]')).toBeVisible();
-      }
-      await expect(page.locator('a[href="/api/checkout/session?product=solo-tech"]')).toBeVisible();
-      await expect(page.locator('a[href="/api/checkout/session?product=plant-team"]')).toBeVisible();
-      const body = await page.locator("body").innerText();
-      expect(body).toContain("$0");
-      for (const price of ["$29", "$499", "$2,500+"]) expect(body).toContain(price);
-      expect(body).not.toMatch(/book assessment/i);
-      return;
-    }
-
-    // PLG_CHECKOUT_ENABLED off (#4570/#5747): /pricing 302s to /demo.
-    expect(pathname).toBe("/demo");
-    await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
-      "href",
-      "https://factorylm.com/demo",
-    );
-    expect(await page.locator("body").innerText()).not.toMatch(/\$\s?\d|book assessment/i);
-
-    const cta = page.locator('a[href^="mailto:mike@factorylm.com"]', { hasText: /Email Mike/i }).first();
-    await expect(cta).toBeVisible();
+    await expect(page.locator("body")).not.toContainText(/book assessment/i);
   });
 
   test("checkout session API: 303 redirects to checkout.stripe.com", async ({
