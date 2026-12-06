@@ -125,15 +125,15 @@ describe("marketing aliases through the full server", () => {
     expect(new Set(locs).size).toBe(locs.length);
   });
 
-  test("PLG_CHECKOUT_ENABLED=1 serves Option A /pricing on staging web and normalizes /buy → /pricing", async () => {
+  test("PLG_CHECKOUT_ENABLED=1 serves Option B /pricing on staging web and normalizes /buy → /pricing", async () => {
     process.env.FACTORYLM_MARKETING_NEXT = "true";
     process.env.MIRA_FREE_TECHNICIANS = "true";
     process.env.PLG_CHECKOUT_ENABLED = "1";
     const pricing = await app.request(`${STAGING}/pricing`, { headers: { host: "staging-web.factorylm.test" } });
     expect(pricing.status).toBe(200);
     const body = await pricing.text();
-    expect(body).toContain("$97");
-    expect(body).toContain('href="/api/checkout/session"');
+    expect(body).toContain("$499");
+    expect(body).toContain('href="/api/checkout/session?product=plant-team"');
 
     const buy = await app.request(`${STAGING}/buy/?from=qr`, { headers: { host: "staging-web.factorylm.test" } });
     expectSameOriginAlias(buy, "/pricing?from=qr");
@@ -141,4 +141,29 @@ describe("marketing aliases through the full server", () => {
     const appHost = await app.request("https://app.factorylm.com/pricing", { headers: { host: "app.factorylm.com" } });
     expect(appHost.status).not.toBe(302);
   });
+});
+
+test("real MIRA checkout route is disabled by default even for a direct plan URL", async () => {
+  delete process.env.PLG_CHECKOUT_ENABLED;
+  const response = await app.request(STAGING + "/api/checkout/session?product=plant-team");
+  expect(response.status).toBe(410);
+});
+
+test("unknown paid plan fails before any Stripe calls when checkout is enabled", async () => {
+  process.env.PLG_CHECKOUT_ENABLED = "1";
+  const response = await app.request(STAGING + "/api/checkout/session?product=unrecognised");
+  expect(response.status).toBe(400);
+});
+
+test("real Terms keep the service agreement and include the MIRA advisory boundary", async () => {
+  const response = await app.request(STAGING + "/terms");
+  const html = await response.text();
+  expect(response.status).toBe(200);
+  expect(html).toContain("Terms of Service");
+  expect(html).toContain("6. Termination");
+  expect(html).toContain('id="mira-advisory-only"');
+  expect(html).toContain("read-only connections");
+  expect(html).toContain("qualified, licensed technician");
+  expect(html).toContain("OSHA 1910.147");
+  expect(html).toContain("NFPA 70E");
 });
