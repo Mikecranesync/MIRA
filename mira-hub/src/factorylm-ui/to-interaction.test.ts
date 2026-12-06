@@ -731,6 +731,15 @@ describe("evidence basis chip — a caption, never the server key (#4025)", () =
     machine_history: "Grounded in recorded machine history — not live.",
     live_machine_evidence: "Grounded in live machine evidence.",
   } as const;
+  it("#6328: an unbound notebook names its own sources in live and saved general guidance", () => {
+    const result = stream({ basis: "general_reasoning", citations: [] });
+    const live = partsFromStream(result, { ...LIVE, hasMachine: false });
+    const [, replayed] = turnsFromPersisted(row({ basis: "general_reasoning" }), { ...meta, asset: null });
+    for (const part of [basisPart(live), basisPart(replayed.parts)]) {
+      expect(part?.basis.label).toBe("General guidance — not grounded in this notebook's sources.");
+    }
+  });
+
   const NOTEBOOK_SOURCES = "Grounded in this notebook's sources.";
   const CITED_DOCUMENTATION = "Grounded in the cited documentation.";
   const basisPart = (parts: readonly { type: string }[]) => parts.find((p) => p.type === "evidence_basis") as

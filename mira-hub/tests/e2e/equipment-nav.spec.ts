@@ -1768,7 +1768,7 @@ test("off: the panel is not rendered", async ({ page, context, baseURL }) => {
   const probe = page.waitForResponse((r) => r.url().includes("/api/equipment-browser/children"));
   await page.goto(`/v3/?notebook=${NB}&thread=${THREAD}`);
   expect((await probe).status()).toBe(404);
-  await expect(page.getByTestId("notebook-actions")).toBeVisible();
+  await expect(page.getByText(/Answers cite \d+ selected sources? for /)).toBeVisible();
   await expect(panel(page)).toHaveCount(0);
 });
 
