@@ -8,6 +8,8 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { getFixture, type InteractionTurn } from "@factorylm/interaction";
 import {
+  attachCitationPunctuation,
+  copyableAnswerText,
   answerText,
   createFixRequestIds,
   createReadAloud,
@@ -347,5 +349,20 @@ describe("serverTurnIdFor (Codex #4058 post-cap F1)", () => {
     expect(serverTurnIdFor("pending-a")).toBeNull();
     expect(serverTurnIdFor(`x${ROW}-a`)).toBeNull();
     expect(serverTurnIdFor(`${ROW}-a-a`)).toBeNull();
+  });
+});
+
+describe("technician-facing citation and clipboard text", () => {
+  const citations = new Set(["1", "2"]);
+  it("moves terminal punctuation before the citation chips (#6327)", () => {
+    expect(attachCitationPunctuation("Caution [1][2]\n.", citations)).toBe("Caution. [1][2]");
+    expect(attachCitationPunctuation("Caution. [1][2]\n.", citations)).toBe("Caution. [1][2]");
+    expect(attachCitationPunctuation("Word [99]\n.", citations)).toBe("Word [99]\n.");
+    expect(attachCitationPunctuation("Code: `T [1].`", citations)).toBe("Code: `T [1].`");
+  });
+
+  it("removes Markdown while preserving citations, layout and code (#6344)", () => {
+    expect(copyableAnswerText("## Warranty\n\n- **5 years** [1][2]\n- `2*base` and VFD_01", citations))
+      .toBe("Warranty\n\n• 5 years [1][2]\n• 2*base and VFD_01");
   });
 });

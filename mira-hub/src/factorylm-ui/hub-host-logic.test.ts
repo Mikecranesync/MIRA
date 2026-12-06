@@ -26,6 +26,7 @@ import {
   latestRequestGate,
   metaFor,
   newThreadId,
+  newChatUnderRoute,
   notebookSourceDocIds,
   openNotebookSelection,
   retainedStreamInterruption,
@@ -781,4 +782,13 @@ describe("identityConfirmBody (#6085)", () => {
     expect(identityConfirmBody({ manufacturer: "SMC", model: "SS5Y3", catalogNumber: "DUW01302" }))
       .toEqual({ manufacturer: "SMC", model: "SS5Y3", catalogNumber: "DUW01302" });
   });
+});
+
+it("#6319: creates a fresh chat for the route's notebook before that notebook hydrates", () => {
+  const notebooks = [{ id: "project-a" }, { id: "project-b" }] as HubNotebook[];
+  const mint = () => "new-thread";
+  expect(newChatUnderRoute("?notebook=project-b&thread=old", notebooks, mint))
+    .toEqual({ notebookId: "project-b", threadId: "new-thread" });
+  expect(newChatUnderRoute("?notebook=unknown", notebooks, mint)).toBeNull();
+  expect(newChatUnderRoute("", notebooks, mint)).toBeNull();
 });

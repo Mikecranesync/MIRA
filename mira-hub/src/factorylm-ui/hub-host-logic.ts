@@ -267,6 +267,18 @@ export function selectionFromSearch(
   return { notebookId, threadId };
 }
 
+/** New chat belongs to the addressable notebook even before React hydrates it. */
+export function newChatUnderRoute(
+  search: string,
+  notebooks: readonly HubNotebook[],
+  mint: () => string = newThreadId,
+): HubSelection | null {
+  const notebookId = new URLSearchParams(search).get(NOTEBOOK_PARAM)?.trim();
+  return notebookId && notebooks.some((notebook) => notebook.id === notebookId)
+    ? { notebookId, threadId: mint() }
+    : null;
+}
+
 /** The query string for a selection; HOME is the bare route. */
 export function searchForSelection(sel: HubSelection | null): string {
   if (!sel) return "";

@@ -91,11 +91,17 @@ describe("the tools register with the menu instead of drawing their own pills", 
     expect(src.slice(0, at)).not.toMatch(/\n  if \((!available|!proc|!enabled|avail === null|enabled !== true)\) return null;/);
   });
 
-  it("the host puts the More button first in the actions column, inside the provider", () => {
+  it("#6295: the shell header owns More, with the menu provider also wrapping its tool registrations", () => {
     const src = read("hub-host.tsx");
-    expect(src).toMatch(/<style>\{NOTEBOOK_ACTIONS_CSS\}<\/style>\n\s*<NotebookActionsMenu covered=\{actionsCovered\} \/>/);
     const provider = src.indexOf("<NotebookActionsMenuProvider>");
+    const header = src.indexOf("headerActions={");
+    const footer = src.indexOf("navigationFooter={");
+    const more = src.indexOf("<NotebookActionsMenu covered={actionsCovered} />");
     expect(provider).toBeGreaterThan(-1);
+    expect(header).toBeGreaterThan(provider);
+    expect(more).toBeGreaterThan(header);
+    expect(more).toBeLessThan(footer);
+    expect(src.match(/<NotebookActionsMenu covered=/g)).toHaveLength(1);
     expect(src.indexOf("<GuidedProcedure", provider)).toBeGreaterThan(provider);
     expect(src.indexOf("</NotebookActionsMenuProvider>")).toBeGreaterThan(src.indexOf('data-testid="notebook-actions"'));
   });

@@ -41,6 +41,8 @@ import {
 } from "@factorylm/interaction";
 import {
   FactoryLMShell,
+  attachCitationPunctuation,
+  copyableAnswerText,
   createFixRequestIds,
   createReadAloud,
   fixRefusalMessage,
@@ -117,6 +119,7 @@ import {
   loadingThread,
   metaFor,
   newThreadId,
+  newChatUnderRoute,
   openOffer,
   pickRouteFor,
   type EquipmentFocus,
@@ -645,7 +648,7 @@ export function HubShellHost() {
     if (live.result) {
       parts = partsFromStream(live.result, {
         stopped: live.stopped, turnId: aId, requestId: live.clientRequestId, notebookDocIds: meta?.notebookDocIds,
-        componentLabel: live.componentLabel, confirmedIdentity: meta?.confirmedIdentity,
+        componentLabel: live.componentLabel, confirmedIdentity: meta?.confirmedIdentity, hasMachine: Boolean(meta?.asset),
       });
       lifecycle = lifecycleFromStream(live.result, { stopped: live.stopped });
       if (!inlineRecoveries.has(aId)) {
@@ -1499,8 +1502,9 @@ export function HubShellHost() {
 
   /** New chat: a fresh thread in the open notebook; from HOME, HOME is already the blank chat. */
   const onNewChat = useCallback(() => {
-    if (selection) select({ notebookId: selection.notebookId, threadId: newThreadId() });
-  }, [selection, select]);
+    const target = newChatUnderRoute(readSearch(), notebooks ?? []);
+    if (target) select(target);
+  }, [notebooks, select]);
 
   /** New project (#4632): opens the setup sheet. Nothing is written until the sheet's Create project. */
   const onCreateProject = useCallback(() => setNewProjectOpen(true), []);
@@ -1572,7 +1576,8 @@ export function HubShellHost() {
     }
     // The marker the reader clicks is this turn's "[n]"; it opens the source part that carries it
     // (a source id names the answer's request, so a saved answer keeps its live id).
-    const markdown = (content: string) => <AnswerMarkdown content={content} citations={[...own.values()].map(entry => entry.citation)} onCite={(citation) => {
+    const citationIds = new Set(own.keys());
+    const markdown = (content: string) => <AnswerMarkdown content={attachCitationPunctuation(content, citationIds)} citations={[...own.values()].map(entry => entry.citation)} onCite={(citation) => {
       const entry = own.get(citation.citationId);
       if (entry) openSource(entry.sourceId);
     }} />;
@@ -1584,9 +1589,16 @@ export function HubShellHost() {
   const onCopy = useCallback((turnId: string) => {
     const turn = view.thread.turns.find((t) => t.id === turnId);
     if (!turn) return;
-    const body = turn.parts.filter((p): p is Extract<InteractionPart, { type: "text" }> => p.type === "text").map((p) => p.text).join("\n\n").trim();
+    const citationIds = new Set<string>();
     const sources = turn.parts.filter((p): p is Extract<InteractionPart, { type: "source" }> => p.type === "source")
-      .map((p) => `[${citations.get(p.source.id)?.citationId ?? p.source.id}] ${p.source.title}${p.source.locator ? ` ${p.source.locator}` : ""}`);
+      .map((p) => {
+        const citation = citations.get(p.source.id);
+        if (citation) citationIds.add(citation.citationId);
+        const label = [p.source.title, p.source.locator].filter(Boolean).join(" ");
+        return citation ? "[" + citation.citationId + "] " + label : label;
+      });
+    const body = copyableAnswerText(turn.parts.filter((p): p is Extract<InteractionPart, { type: "text" }> => p.type === "text")
+      .map((p) => p.text).join("\n\n"), citationIds);
     const text = sources.length ? `${body}\n\nSources:\n${sources.join("\n")}` : body;
     if (text && typeof navigator !== "undefined" && navigator.clipboard) void navigator.clipboard.writeText(text);
   }, [view.thread.turns, citations]);
@@ -1843,6 +1855,7 @@ export function HubShellHost() {
 
   return (
     <div className="hub-shell-host" data-testid="hub-shell" data-fl-surface="light">
+      <NotebookActionsMenuProvider>
       <FactoryLMShell
         state={view}
         dispatch={dispatch}
@@ -1897,7 +1910,7 @@ export function HubShellHost() {
         </> } : {})}
         onOpenItem={onOpenItem}
         onSelectProject={onSelectProject}
-        headerActions={
+        headerActions={<>
           <button
             type="button"
             className="fl-theme-toggle"
@@ -1908,7 +1921,8 @@ export function HubShellHost() {
           >
             {view.theme === "dark" ? "Daylight" : "Dark"}
           </button>
-        }
+          <NotebookActionsMenu covered={actionsCovered} />
+        </>}
         navigationFooter={
           <HubAccountFooter
             email={authSession?.user?.email}
@@ -1935,7 +1949,6 @@ export function HubShellHost() {
       {/* The notebook's tools sit behind one More button (Mike, 2026-11-20); each still decides when it
           is available and owns what it opens. Descendant data-theme inherits the technician's choice. */}
       <div data-theme={view.theme}>
-      <NotebookActionsMenuProvider>
       {/* WP-1: shown only when the route is enabled and a manufacturer procedure applies. */}
       {selection && detail && (
         <GuidedProcedure
@@ -1958,7 +1971,6 @@ export function HubShellHost() {
           own row, so Machine state and Work Packet never cover each other (#5102). */}
       <div data-testid="notebook-actions" data-covered={actionsCovered ? "true" : undefined} aria-hidden={actionsCovered || undefined} style={notebookActionsStyle(actionsCovered)}>
       <style>{NOTEBOOK_ACTIONS_CSS}</style>
-      <NotebookActionsMenu covered={actionsCovered} />
       {/* Equipment-first navigation (MIRA_EQUIPMENT_NAV): renders nothing while the flag is off. */}
       <EquipmentNav
         origin={equipmentOrigin}
@@ -2102,8 +2114,7 @@ export function HubShellHost() {
         />
       )}
       </div>
-      </NotebookActionsMenuProvider>
-      {/* #4632: New project setup; a sibling of the notebook actions, never inside them. */}
+      {/* #4632: New project setup remains outside the notebook action column. */}
       <NewProjectSetup
         open={newProjectOpen}
         onClose={() => setNewProjectOpen(false)}
@@ -2118,6 +2129,7 @@ export function HubShellHost() {
         onWritten={() => void loadNotebooks().catch((error) => console.warn("[hub-host] project list refresh failed", error))}
       />
       </div>
+      </NotebookActionsMenuProvider>
     </div>
   );
 }
