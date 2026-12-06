@@ -747,7 +747,7 @@ export function sanitizeHistory(raw: unknown, maxTurns = 12, maxChars = 2000): C
 // when a pronoun is used AS a pronoun: right before a verb ("what should THAT be
 // set to?"), at the end of the sentence ("why is it doing THAT?"), or when the
 // message is very short / opens with a follow-up connective.
-const FOLLOWUP_LEAD = /^(and|so|but|no|ok|okay|then|what about|how about|why|what if|now)\b/i;
+const FOLLOWUP_LEAD = /^(and|so|but|no|ok|okay|alright|yeah|yep|huh|well|gotcha|then|what about|how about|why|what if|now)\b/i;
 const PRONOUN = "(?:it|that|this|those|these|one|mine|them)";
 // Pronoun as SUBJECT before a verb/aux: "what should THAT be set to?", "does IT fault?".
 const PRONOUN_VERB = new RegExp(
@@ -764,10 +764,11 @@ const PRONOUN_VERB_OBJECT = new RegExp(
 const PRONOUN_PREP = new RegExp(`\\b${PRONOUN}\\s+(?:to|too|for|up|down)\\b`, "i");
 const PRONOUN_END = new RegExp(`\\b${PRONOUN}\\b[\\s?.!,'’]*$`, "i");
 const REFERENTIAL_PHRASE = /\b(the other|the same|another|that one|this one|the previous|like that)\b/i;
-// Ordinal / sequence continuation with no explicit pronoun: "what do I set
-// FIRST?", "what's NEXT?", "AFTER THAT?" — only meaningful mid-conversation
+// Ordinal / sequence continuation or bare next-step follow-up with no explicit
+// pronoun: "what do I set FIRST?", "what's NEXT?", "ok so what do i do first",
+// "huh so wat do i do then" — only meaningful mid-conversation
 // (buildRetrievalQuery no-ops when there's no history), so safe to include.
-const SEQUENCE_CONT = /\b(first|next|after that|before that)\b/i;
+const SEQUENCE_CONT = /\b(first|next|after that|before that)\b|\b(?:what|wat)\s+(?:do|should|can)\s+i\s+(?:do|check|try)\b/i;
 
 /** A short or genuinely referential message ("the other one", "what about
  *  Ethernet?", "what should that be set to?", "what's the max I can set that
@@ -813,6 +814,59 @@ function salientTokens(text: string): string[] {
   };
   for (const re of EXACT_PATTERNS) for (const m of text.matchAll(re)) push(m[0]);
   for (const re of DOMAIN_TERMS) for (const m of text.matchAll(re)) push(m[0]);
+  return out;
+}
+
+/** History-turn token extraction: `salientTokens` plus explicit fault codes
+ *  (ovA, E.OV1, Alarm 7, 3210). Kept separate from `topicTerms` so terse
+ *  follow-up codes ("oC", "F4") preserve their #4360 augmentation contract. */
+function salientHistoryTokens(text: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const push = (tok: string) => {
+    const k = tok.toLowerCase();
+    if (!seen.has(k)) {
+      seen.add(k);
+      out.push(tok);
+    }
+  };
+  for (const tok of salientTokens(text)) push(tok);
+  for (const tok of extractCodeTokens(text)) push(tok);
+  return out;
+}
+
+const FALLBACK_STOPWORDS = new Set([
+  "the", "and", "for", "with", "that", "this", "from", "have", "has", "had", "was", "were",
+  "are", "been", "being", "will", "would", "could", "should", "can", "cant", "cannot", "may",
+  "might", "must", "shall", "not", "yes", "but", "what", "wat", "when", "where", "why", "how",
+  "who", "which", "whose", "into", "onto", "about", "above", "below", "under", "over", "after",
+  "before", "between", "through", "during", "without", "within", "there", "their", "they", "them",
+  "then", "than", "these", "those", "here", "your", "you", "our", "its", "his", "her", "she",
+  "him", "does", "did", "done", "doing", "just", "only", "also", "very", "more", "most", "some",
+  "any", "all", "each", "other", "same", "such", "well", "okay", "alright", "yeah", "huh",
+  "please", "thanks", "thank", "still", "even", "now", "first", "next", "back", "thing", "need",
+  "needs", "want", "try", "check", "use", "using", "used", "make", "get", "got", "see", "look",
+  "tell", "know", "mean", "means", "page", "pages", "manual", "manuals", "notebook", "source",
+  "sources", "supports", "support", "based", "shown", "shows",
+]);
+
+/** Last-resort content tokens from a history turn when `salientTokens` finds no
+ *  exact ID, fault code, or curated domain term (e.g. #6106: "can the output
+ *  card drive a 800 ohm valve positioner on 4-20"). Only called for bare
+ *  referential follow-ups so curated topic-switching stays unchanged. */
+function fallbackContentTokens(text: string): string[] {
+  const cleaned = text.replace(/\[\d+\]/g, " ");
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const m of cleaned.matchAll(/\b[A-Za-z0-9]+(?:[-/.][A-Za-z0-9]+)*\b/g)) {
+    const tok = m[0];
+    const k = tok.toLowerCase();
+    if (seen.has(k) || FALLBACK_STOPWORDS.has(k)) continue;
+    if (/^\d+$/.test(tok) ? tok.length < 3 : tok.length < 3) continue;
+    seen.add(k);
+    out.push(tok);
+    if (out.length >= 8) break;
+  }
   return out;
 }
 
@@ -874,6 +928,16 @@ const GENERIC_TOPIC_TERMS = new Set(["parameter"]);
  *  generic terms that appear in nearly every drive question. */
 function topicTerms(text: string): string[] {
   return salientTokens(text).filter((t) => !GENERIC_TOPIC_TERMS.has(t.toLowerCase()));
+}
+
+/** True when the technician's message is a referential follow-up carrying no
+ *  topic-defining terms of its own ("ok so what do i do first", "huh so wat do
+ *  i do then", "what's the max?"). Retrieval must search with the augmented
+ *  query (carrying the thread's fault code / subject) rather than bare filler
+ *  words alone. */
+export function isBareReferentialFollowup(message: string): boolean {
+  const msg = message.trim();
+  return Boolean(msg) && isReferentialFollowup(msg) && topicTerms(msg).length === 0 && extractCodeTokens(msg).length === 0;
 }
 
 /** The history turns a referential follow-up should draw context from.
@@ -1086,17 +1150,24 @@ export function buildRetrievalQuery(message: string, history: ChatHistoryTurn[],
   }
   if (history.length === 0) return msg;
   const lower = msg.toLowerCase();
+  const pool = topicPool(msg, history);
   const added: string[] = [];
   const seen = new Set<string>();
-  for (const t of topicPool(msg, history)) {
-    for (const tok of salientTokens(t.content)) {
-      const k = tok.toLowerCase();
-      if (lower.includes(k) || seen.has(k)) continue;
-      seen.add(k);
-      added.push(tok);
+  const collect = (extract: (text: string) => string[]) => {
+    for (const t of pool) {
+      for (const tok of extract(t.content)) {
+        const k = tok.toLowerCase();
+        if (lower.includes(k) || seen.has(k)) continue;
+        seen.add(k);
+        added.push(tok);
+        if (added.length >= 6) break;
+      }
       if (added.length >= 6) break;
     }
-    if (added.length >= 6) break;
+  };
+  collect(salientHistoryTokens);
+  if (added.length === 0 && topicTerms(msg).length === 0) {
+    collect(fallbackContentTokens);
   }
   return added.length ? `${msg} ${added.join(" ")}` : msg;
 }
@@ -1115,17 +1186,24 @@ export function buildTopicHint(message: string, history: ChatHistoryTurn[], curr
   if (currentObservation && (buildRetrievalQuery(msg, [], currentObservation) !== msg
     || buildRetrievalQuery(msg, history, currentObservation) === msg)) return "";
   if (history.length === 0 || !isReferentialFollowup(msg)) return "";
+  const pool = topicPool(msg, history);
   const tokens: string[] = [];
   const seen = new Set<string>();
-  for (const t of topicPool(msg, history)) {
-    for (const tok of salientTokens(t.content)) {
-      const k = tok.toLowerCase();
-      if (seen.has(k)) continue;
-      seen.add(k);
-      tokens.push(tok);
+  const collect = (extract: (text: string) => string[]) => {
+    for (const t of pool) {
+      for (const tok of extract(t.content)) {
+        const k = tok.toLowerCase();
+        if (seen.has(k)) continue;
+        seen.add(k);
+        tokens.push(tok);
+        if (tokens.length >= 6) break;
+      }
       if (tokens.length >= 6) break;
     }
-    if (tokens.length >= 6) break;
+  };
+  collect(salientHistoryTokens);
+  if (tokens.length === 0 && topicTerms(msg).length === 0) {
+    collect(fallbackContentTokens);
   }
   if (!tokens.length) return "";
   return (
