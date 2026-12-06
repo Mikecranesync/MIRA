@@ -23,6 +23,7 @@ import {
   sendFailureMessage,
   groundingLineFor,
   historyRows,
+  needsSavedTurnRefresh,
   latestRequestGate,
   metaFor,
   newThreadId,
@@ -35,6 +36,36 @@ import {
   stoppedStreamResult,
   type HubSelection,
 } from "./hub-host-logic";
+
+describe("settled stream while the saved history read is pending (#6107)", () => {
+  const answer = { ...stoppedStreamResult({}), status: "answered" as const, sawStatus: true, content: "Previous answer." };
+  const retained = { clientRequestId: "request-1", question: "Previous question?", result: answer };
+
+  it("supplies the confirmed answer in history before its saved row and avoids a duplicate after hydration", () => {
+    const saved = { id: "turn-1", clientRequestId: retained.clientRequestId, question: retained.question, answerStatus: "answered", answerText: answer.content, evidence: [] };
+    expect(historyRows([], [retained])).toEqual([
+      { role: "user", content: retained.question },
+      { role: "assistant", content: answer.content, status: "answered" },
+    ]);
+    expect(historyRows([saved], [retained])).toEqual(historyRows([saved]));
+    expect(historyRows([{ ...saved, answerStatus: "error", answerText: "Stale partial" }], [retained])).toEqual(historyRows([saved]));
+  });
+
+  it("keeps interrupted and terminal safety-stop text out of outgoing history", () => {
+    const interrupted = { ...retained, result: { ...answer, sawStatus: false } };
+    const safetyStop = { ...retained, result: { ...answer, safetyNotice: { kind: "safety_notice" as const, trigger: "safeguard_bypass" } } };
+    expect(historyRows([], [interrupted])).toEqual([]);
+    expect(historyRows([], [safetyStop])).toEqual([{ role: "user", content: retained.question }]);
+  });
+
+  it("offers a saved-turn read only when the terminal stream has no visible answer", () => {
+    expect(needsSavedTurnRefresh(answer)).toBe(false);
+    expect(needsSavedTurnRefresh({ ...answer, content: "", status: "insufficient_evidence" })).toBe(false);
+    expect(needsSavedTurnRefresh({ ...answer, content: " " })).toBe(true);
+    expect(needsSavedTurnRefresh({ ...answer, content: "", status: "error" })).toBe(true);
+    expect(needsSavedTurnRefresh({ ...answer, sawStatus: false })).toBe(false);
+  });
+});
 
 describe("sendFailureMessage — #4311 the browser's network wording never reaches the banner", () => {
   it.each(["Failed to fetch", "Load failed", "NetworkError when attempting to fetch resource."])(

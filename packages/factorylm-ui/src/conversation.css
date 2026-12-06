@@ -291,6 +291,20 @@
 .fl-source-viewer__open { display: inline-flex; align-items: center; font-size: var(--fl-workspace-fs-sm); color: var(--fl-workspace-accent-ink); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; white-space: nowrap; }
 .fl-source-viewer__open:focus-visible, .fl-photo:focus-visible { outline: 2px solid var(--fl-workspace-accent); outline-offset: 2px; }
 .fl-source-viewer__frame { flex: 1 1 auto; inline-size: 100%; min-block-size: 60vh; border: 1px solid var(--fl-workspace-line); border-radius: var(--fl-workspace-radius-card); background: var(--fl-workspace-surface); }
+/* The document scrolls inside its frame. Keep the frame and Close within the sheet. */
+.fl-source-viewer--framed {
+  --fl-source-viewer-height: 100dvh;
+  box-sizing: border-box;
+  block-size: var(--fl-source-viewer-height);
+  overflow: clip;
+}
+.fl-source-viewer--framed .fl-source-viewer__head { flex: none; }
+.fl-source-viewer--framed .fl-source-viewer__meta { min-block-size: 0; overflow: auto; }
+.fl-source-viewer--framed .fl-source-viewer__frame {
+  box-sizing: border-box;
+  flex: 1 0 auto;
+  min-block-size: calc(var(--fl-source-viewer-height) * 0.6);
+}
 .fl-source-viewer__image { display: block; inline-size: 100%; block-size: auto; max-block-size: 75vh; object-fit: contain; border: 1px solid var(--fl-workspace-line); border-radius: var(--fl-workspace-radius-card); background: var(--fl-workspace-surface); }
 .fl-photo { display: block; inline-size: fit-content; margin-block-start: var(--fl-workspace-space-2); border-radius: var(--fl-workspace-radius-card); }
 .fl-photo img { display: block; inline-size: 12rem; max-inline-size: 100%; block-size: 9rem; object-fit: cover; border: 1px solid var(--fl-workspace-line); border-radius: var(--fl-workspace-radius-card); background: var(--fl-workspace-surface); }
@@ -333,6 +347,15 @@
   .fl-composer__row textarea { font-size: var(--fl-workspace-fs-body); }
   .fl-composer__machine { max-inline-size: 6.5rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .fl-source-viewer { inset-inline: 0; inset-block-start: auto; inline-size: auto; max-block-size: 80dvh; border-inline-start: 0; border-block-start: 1px solid var(--fl-workspace-line); animation-name: flViewerSlideUp; }
+  .fl-source-viewer--framed { --fl-source-viewer-height: 80dvh; }
+}
+
+@media (orientation: landscape) and (max-height: 30rem) {
+  .fl-source-viewer--framed {
+    --fl-source-viewer-height: 100dvh;
+    inset-block-start: 0;
+    max-block-size: none;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -412,3 +435,14 @@
 .fl-photo-viewer__open { color: var(--fl-workspace-accent-ink); text-decoration: underline; }
 .fl-photo-viewer__close { min-block-size: 44px; min-inline-size: 44px; padding: 0 var(--fl-workspace-space-3); border: 1px solid var(--fl-workspace-line); border-radius: var(--fl-workspace-radius-sm); background: var(--fl-workspace-surface); color: inherit; font: inherit; cursor: pointer; }
 .fl-photo-viewer__img { display: block; max-inline-size: 100%; max-block-size: calc(100dvh - 6rem); margin-inline: auto; object-fit: contain; }
+
+@media (min-width: 40rem) and (max-width: 60rem) and (max-height: 28rem) {
+  .fl-composer { padding-block: var(--fl-workspace-space-2) calc(var(--fl-workspace-space-2) + env(safe-area-inset-bottom, 0px)); }
+  .fl-composer__row textarea { font-size: var(--fl-workspace-fs-body); }
+  .fl-turn__parts:has(> .fl-source),
+  .fl-turn--aui:has(> .fl-source) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .fl-turn__parts:has(> .fl-source) > :not(.fl-source),
+  .fl-turn--aui:has(> .fl-source) > :not(.fl-source) { grid-column: 1 / -1; }
+  .fl-source { box-sizing: border-box; inline-size: 100%; min-inline-size: 0; }
+  .fl-source__title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}

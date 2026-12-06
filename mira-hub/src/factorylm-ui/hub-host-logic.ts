@@ -733,8 +733,38 @@ export function notebookSourceDocIds(sources: readonly Pick<NotebookSource, "doc
  *  steer retrieval or the model on the next turn. A directive-framed answer
  *  (energized-electrical) is a real answer and stays. The question is kept in
  *  both cases so the thread's shape is preserved. */
-export function historyRows(rows: readonly PersistedTurn[]): HistoryRow[] {
-  return historyFromSavedTurns(rows);
+export function historyRows(
+  rows: readonly PersistedTurn[],
+  retained: readonly { clientRequestId: string; question: string; result: CompatibleStreamResult }[] = [],
+): HistoryRow[] {
+  if (!retained.length) return historyFromSavedTurns(rows);
+
+  // A follow-up can be sent while the confirmed stream is still being read
+  // back from storage. Use the same history rule for both copies.
+  const confirmed = new Map(retained.filter(({ result }) => result.sawStatus)
+    .map(({ clientRequestId, question, result }) => [clientRequestId, {
+      question,
+      answerStatus: result.status,
+      answerText: result.content,
+      evidence: result.safetyNotice ? [result.safetyNotice] : [],
+    }]));
+  const saved = rows.map((row) => {
+    if (!row.clientRequestId) return row;
+    const exchange = confirmed.get(row.clientRequestId);
+    confirmed.delete(row.clientRequestId);
+    // A replay may already have replaced this saved error on screen.
+    return exchange && row.answerStatus === "error" && exchange.answerStatus !== "error" ? exchange : row;
+  });
+  return historyFromSavedTurns([...saved, ...confirmed.values()]);
+}
+
+/** A confirmed stream with a visible answer needs no prompt to load it. */
+export function needsSavedTurnRefresh(result: CompatibleStreamResult): boolean {
+  if (!result.sawStatus) return false;
+  if (result.status === "error") return true;
+  return result.status === "answered" && !(
+    result.content.trim() || result.safetyNotice || result.identityProposal || result.machineEvidence || result.visualEvidence
+  );
 }
 
 /** The first-run line under the greeting: claims only what this notebook can do. */
