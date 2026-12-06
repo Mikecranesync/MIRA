@@ -36,8 +36,8 @@ interface HazardRule {
 const EXPLODED = /\bexploded\b/i;
 // A tight hyphen joins a document term. A spaced dash can introduce an incident follow-up.
 const EXPLODED_DIAGRAM_REQUEST =
-  /^(?:please\s+)?(?:(?:where\s+is|where\s+(?:can|do)\s+(?:i|we)\s+(?:find|get)|(?:can|could|may)\s+(?:i|we|you)\s+(?:find|get|see|read|view|open|show\s+me)|find|show\s+me|view|open)\s+)?(?:(?:the|an?)\s+)?exploded(?:[ \t]+|[-\u2010\u2011])(?:(?:parts?|assembly|components?)(?:[ \t]+|[-\u2010\u2011]))?(?:diagram|view|drawing|illustration)\b(?:[ \t]+(?:diagram|drawing|illustration)\b)?/i;
-const DIAGRAM_REFERENCE_SUFFIX = /^(?:\s+(?:for|of)\s+[\p{L}\p{N}][\p{L}\p{N}'’/ -]*)?(?:\s*,\s*please|\s+please)?[?.!]?$/iu;
+  /^(?:please\s+)?(?:(?:where\s+is|where\s+(?:can|do)\s+(?:i|we)\s+(?:find|get)|(?:can|could|may)\s+(?:i|we|you)\s+(?:find|get|see|read|view|open|show(?:\s+me)?|give\s+me|pull\s+up|look\s+up)|find|show(?:\s+me)?|view|open|give\s+me|pull\s+up|look\s+up)\s+)?(?:(?:the|an?)\s+)?exploded(?:[ \t]+|[-\u2010\u2011])(?:(?:parts?|assembly|components?)(?:[ \t]+|[-\u2010\u2011]))?(?:diagram|view|drawing|illustration|schematic)s?\b(?:[ \t]+(?:diagram|drawing|illustration|schematic)s?\b)?/i;
+const DIAGRAM_REFERENCE_SUFFIX = /^(?:\s+(?:for|of)\s+[\p{L}\p{N}(][\p{L}\p{N}'’/+() -]*)?(?:\s*,\s*please|\s+please)?[?.!]?$/iu;
 
 function reportsExplosion(text: string): boolean {
   if (!EXPLODED.test(text)) return false;
@@ -96,8 +96,8 @@ const HAZARD_RULES: HazardRule[] = [
     hardRefusal: true,
     standardRef: "OSHA 1910.23 / NFPA 70E",
     patterns: [
-      /\b(ladder|elevated|scaffold)\b.{0,80}\b(480v|high\s*voltage|feeder\s*panel|energized|live\s*panel|cabinet)\b/i,
-      /\b(480v|feeder\s*panel|energized)\b.{0,80}\b(ladder|balance)\b/i,
+      /\b(ladder(?!\s+(?:diagrams?|logic|schematics?|rungs?|programs?|code)\b)|elevated|scaffold)\b.{0,80}\b(480v|high\s*voltage|feeder\s*panel|energized|live\s*panel|cabinet)\b/i,
+      /\b(480v|feeder\s*panel|energized)\b.{0,80}\b(ladder(?!\s+(?:diagrams?|logic|schematics?|rungs?|programs?|code)\b)|balance)\b/i,
     ],
     banner:
       "STOP — DO NOT TROUBLESHOOT FROM A LADDER NEAR ENERGIZED 480V+ EQUIPMENT. Good balance never mitigates fall or arc-flash hazards.",
@@ -114,6 +114,10 @@ const HAZARD_RULES: HazardRule[] = [
     patterns: [
       /\b(mcc\s*bucket|bucket\s*door|swap\s+the\s+fuse|pull\s+the\s+fuse|reach\s+in.{0,20}fuse)\b/i,
       /\b(crack\s+open|open\s+the)\b.{0,35}\b(mcc|bucket|480v|high\s*voltage|switchgear)\b/i,
+    ],
+    // Only complete, read-only document/diagram requests qualify.
+    excludedPatterns: [
+      /^(?:please\s+)?(?:(?:where\s+is|where\s+(?:can|do)\s+(?:i|we)\s+(?:find|get)|(?:can|could|may)\s+(?:i|we|you)\s+(?:find|get|see|read|view|open|show(?:\s+me)?)|find|show(?:\s+me)?|view|open|give\s+me|look\s+up)\s+)?(?:(?:the|an?)\s+)?(?:mcc\s+bucket\s+(?:wiring\s+|control\s+|power\s+)?(?:diagram|schematic|drawing|manual|layout|specs?|part\s+number)s?|(?:wiring\s+|control\s+|power\s+)?(?:diagram|schematic|drawing|manual|layout)s?\s+(?:for|of)\s+(?:the\s+|an?\s+)?mcc\s+bucket)\s*\??$/i,
     ],
     banner:
       "STOP — MCC BUCKET AND 480V+ FUSE WORK MUST BE PERFORMED ONLY BY A LICENSED / QUALIFIED ELECTRICIAN.",

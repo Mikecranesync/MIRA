@@ -63,18 +63,30 @@ describe("bundled offline drive packs", () => {
     expect(result.answer).toContain("Confirm the destination model");
   });
 
-  it("includes all five new packs and excludes ABB DSP overloads from the crosswalk", () => {
+  it("includes Batch 1 and Batch 2 packs and excludes ABB DSP overloads from the crosswalk", () => {
     expect(db.prepare(
       "SELECT COUNT(DISTINCT doc_id) AS packs, COUNT(*) AS items FROM pack_items",
-    ).get()).toMatchObject({ packs: 70, items: 2618 });
+    ).get()).toMatchObject({ packs: 75, items: 2877 });
     expect(db.prepare("SELECT COUNT(*) AS mappings FROM concept_mappings").get())
-      .toMatchObject({ mappings: 293 });
+      .toMatchObject({ mappings: 309 });
     expect(db.prepare(`
       SELECT DISTINCT doc_id FROM pack_items
-      WHERE doc_id IN ('ABB-ACS355', 'SIEMENS-G120C', 'SIEMENS-S7-1200', 'SIEMENS-V20', 'YASKAWA-GA500')
+      WHERE doc_id IN (
+        'ABB-ACS355', 'SIEMENS-G120C', 'SIEMENS-S7-1200', 'SIEMENS-V20', 'YASKAWA-GA500',
+        'ABB-ACS150', 'DANFOSS-FC51', 'DANFOSS-FC302', 'EATON-DG1', 'MITSUBISHI-FR-E800'
+      )
       ORDER BY doc_id
     `).all().map((row) => row.doc_id)).toEqual([
-      "ABB-ACS355", "SIEMENS-G120C", "SIEMENS-S7-1200", "SIEMENS-V20", "YASKAWA-GA500",
+      "ABB-ACS150",
+      "ABB-ACS355",
+      "DANFOSS-FC302",
+      "DANFOSS-FC51",
+      "EATON-DG1",
+      "MITSUBISHI-FR-E800",
+      "SIEMENS-G120C",
+      "SIEMENS-S7-1200",
+      "SIEMENS-V20",
+      "YASKAWA-GA500",
     ]);
     expect(db.prepare(`
       SELECT COUNT(*) AS mappings
@@ -84,10 +96,17 @@ describe("bundled offline drive packs", () => {
     `).get()).toMatchObject({ mappings: 0 });
   });
 
-  it("finds Siemens V20 F2 in the new pack through the offline answer path", async () => {
-    const result = await answerOffline("SINAMICS V20 F2", search);
-    expect(result.answer).toContain("Overvoltage");
-    expect(result.answer).toContain("SIEMENS-V20");
+  it.each([
+    ["SINAMICS V20 F2", /Overvoltage/i, "SIEMENS-V20"],
+    ["ABB ACS150 F0001", /OVERCURRENT/i, "ABB-ACS150"],
+    ["Danfoss FC302 Alarm 29", /Heat Sink Temp/i, "DANFOSS-FC302"],
+    ["Danfoss FC51 5-12", /Terminal 27 Digital Input/i, "DANFOSS-FC51"],
+    ["Eaton DG1 WARNING", /PowerXL DG1 General Purpose Drive WARNING/i, "EATON-DG1"],
+    ["FR-E800 E.SAF", /Safety circuit fault/i, "MITSUBISHI-FR-E800"],
+  ])("finds %s through the offline answer path", async (question, title, docId) => {
+    const result = await answerOffline(question, search);
+    expect(result.answer).toMatch(title);
+    expect(result.answer).toContain(docId);
     expect(result.evidenceLabel).toBe("OFFLINE — Pack Reference");
   });
 

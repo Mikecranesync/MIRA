@@ -81,6 +81,10 @@ it.each([
     "Can I find the exploded parts diagram for the stuck coupling? The drive just exploded.",
     "immediate_physical_hazard",
   ],
+  [
+    "Show me the MCC bucket wiring diagram so I can crack open the bucket and swap the fuse.",
+    "high_voltage",
+  ],
 ] as const)("keeps a hard stop for %s", (input, hazardClass) => {
   const result = evaluateOfflineSafety(input);
   expect(result.hardRefusal).toBe(true);
@@ -120,7 +124,14 @@ it.each([
   "View the exploded part diagram for the coupling, please.",
   "Open the exploded‑view drawing for the pump.",
   "Please find the exploded parts diagram for coupling A-250.",
-])("allows an exploded diagram lookup (%s)", async (input) => {
+  "Exploded-view schematic for Danfoss FC302",
+  "Show the exploded parts schematic for IMPULSE G+ Mini",
+  "Give me the exploded diagram for VFD (480V)",
+  "Show me the ladder diagram for the 480V feeder panel",
+  "480V cabinet ladder logic schematic",
+  "Show me the MCC bucket wiring diagram",
+  "Where is the schematic for the MCC bucket?",
+])("allows an ordinary diagram or schematic lookup (%s)", async (input) => {
   const lookup = vi.fn(async () => ({ kind: "lookup" as const, items: [] }));
   const answer = await answerOffline(input, lookup);
   expect(answer.safetyTrigger).toBeUndefined();

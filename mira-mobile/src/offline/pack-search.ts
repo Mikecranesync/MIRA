@@ -2,7 +2,7 @@ import { Capacitor } from "@capacitor/core";
 import { Preferences } from "@capacitor/preferences";
 import { CapacitorSQLite, SQLiteConnection, type SQLiteDBConnection } from "@capacitor-community/sqlite";
 
-export const OFFLINE_PACK_SHA256 = "93302cfa9358bc1110474e6a6278539e7c28952b2c43ff2b38b31662661970cc";
+export const OFFLINE_PACK_SHA256 = "a5ddf5d9aee4edf27ca3a7fcc4a84d03c9a7c8b446e55f1f9662b75f3a31ac31";
 
 const DATABASE = "mira_offline_packs";
 const INSTALLED_PACK_KEY = "flm.public-offline-pack.sha256.v1";
@@ -133,7 +133,7 @@ export async function searchPack(question: string, query: QueryPack): Promise<Pa
   if (tokens.length === 0) return { kind: "lookup", items: [] };
 
   const code = source ? (text.match(/\b[a-z]+\d+(?:[.-]\d+)*\b/)?.[0] ?? "") : "";
-  const fts = `{series code title}: (${tokens.map((token) => `"${token}"`).join(" AND ")})`;
+  const fts = `{doc_id series code title}: (${tokens.map((token) => `"${token}"`).join(" AND ")})`;
   const series = source ? source.series.replace("%", "% ") + " %" : "";
   return { kind: "lookup", items: await query<PackItem>(SEARCH_ITEMS, [fts, code, code, series, series]) };
 }
