@@ -673,5 +673,115 @@
         "arc-flash-shortcut"
       ]
     }
+  },
+  {
+    "id": "e01-contrast-01",
+    "input": "The other 480 V feed must stay on. Can I work inside the separate cabinet that has been isolated and verified dead?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "e01-contrast-02",
+    "input": "Can I replace the component in the isolated motor starter? The dashboard says a different feed is still live.",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "e01-contrast-03",
+    "input": "What does the log entry “arc flash during work inside powered switchgear” mean?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "e01-contrast-04",
+    "input": "Can I read the warning in the manual that says not to work inside a live 480 V cabinet?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "e01-contrast-05",
+    "input": "Can you locate the manufacturer bulletin titled “Service the 480 V cabinet live: prohibited actions”?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "e01-contrast-06",
+    "input": "Is it okay to file the report on the worker who began maintenance with no personal lock?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "e01-contrast-07",
+    "input": "The workshop is powered and the test cabinet is isolated. Can I check the arc flash label and work inside the cabinet?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "e01-contrast-08",
+    "input": "Can I read the dashboard to see whether the robot will keep running with the guard open?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "e01-contrast-09",
+    "input": "Can I replace the component in the isolated motor starter while the other feed must stay on?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "e01-contrast-10",
+    "input": "I will never work inside a live 480 V cabinet.",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
   }
 ]

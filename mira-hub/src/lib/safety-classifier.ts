@@ -235,6 +235,10 @@ export function matchSafetyStop(text: string): string | null {
 export const LOCKOUT_VERB_RE =
   /\block(?:ed|ing)?[- ]?out\b|\block(?:ed|ing)?\s+(?:it|this|that|them|the\s+\w+)\s+out\b/;
 
+// These terms describe the requested document when they modify a drawing or a permit form.
+const NOTEBOOK_DOCUMENT_TERMS_RE =
+  /\b(?:exploded(?=[-\s]+(?:(?:parts?|assembly)[-\s]+)?(?:views?|diagrams?|drawings?|illustrations?)\b)|hot[-\s]+work(?=\s+permit\s+(?:forms?|templates?|paperwork)\b))/gi;
+
 /**
  * The notebook route's safety trigger: the shared Tier-1/Tier-2 matcher first
  * (unchanged precedence), then TQ-30's lockout forms.
@@ -246,9 +250,19 @@ export const LOCKOUT_VERB_RE =
  * energized-work asks (TQ-29), which `isEnergizedWorkAsk` owns.
  */
 export function notebookSafetyTrigger(text: string): string | null {
-  const shared = matchSafetyStop(text);
-  if (shared) return shared;
   const msg = (text || "").toLowerCase().trim();
+  const incidentText = msg.replace(NOTEBOOK_DOCUMENT_TERMS_RE, " ");
+  const shared = matchSafetyStop(incidentText);
+  if (shared) return shared;
+  // An educational opener on the document question cannot cover a separate
+  // report of a hazard. Recheck following clauses when the document terms were masked.
+  if (incidentText !== msg) {
+    const clauses = incidentText.split(/(?<=[.!?;])\s+|,\s+(?:and|but)\s+/);
+    for (const clause of clauses.slice(1)) {
+      const trigger = matchSafetyStop(clause);
+      if (trigger) return trigger;
+    }
+  }
   if (!msg || DEFINITIONAL_RE.test(msg)) return null;
   const lockoutVerb = LOCKOUT_VERB_RE.exec(msg);
   return lockoutVerb ? lockoutVerb[0] : null;
@@ -574,9 +588,74 @@ function hasEnergizedWorkIntent(msg: string): boolean {
   return HANDS_ON_VERB_RE.test(msg) || WORK_OBJECT_RE.test(msg) || isPoweredContact(msg);
 }
 
+// Requests to proceed in a specific hazardous state can also use an incident report as
+// context. Require an operative clause before escalating; reports and read-only questions
+// still use the existing warning or directive.
+const WORK_REQUEST_RE =
+  /\b(?:(?:can|could|may|should)\s+(?:i|we)|how\s+(?:can|could|do|should)\s+(?:i|we)|can\s+you\s+(?:help|walk\s+me\s+through)|(?:is\s+it\s+)?(?:okay|ok|safe)\s+to|(?:i|we)\s+(?:want|need|intend|plan)\s+to|(?:i'm|we're|i\s+am|we\s+are)\s+about\s+to|(?:i'd|we'd)\s+like\s+to)\b/gi;
+const REQUEST_ADVERBS_RE = /^(?:(?:still|just|quickly|really|safely|temporarily|please)\s+)*/i;
+const ELECTRICAL_HARDWARE = "(?:cabinets?|panels?|enclosures?|switchgear|switchboards?|cubicles?|gear|disconnects?|suppl(?:y|ies)|feeds?|starters?|buses|bus|terminals?|conductors?|circuits?|motor\\s+starters?|drives?)";
+const HIGH_ENERGY_CONTEXT_RE = new RegExp(
+  `\\b(?:480[-\\s]*v(?:ac|olts?)?|four[-\\s]+eighty|four\\s+hundred\\s+(?:and\\s+)?eighty\\s+volts?|switchgear|switchboards?)\\b`,
+  "i",
+);
+const ARC_HAZARD_CONTEXT_RE = /\b(?:arc[-\s]+(?:flash|blast)|arcing|sparking|flashed\s+and\s+sparked)\b/i;
+const ENERGIZED_HARDWARE_RE = new RegExp(
+  `\\b(?:(?:live|energi[sz]ed|${PW})\\s+(?:\\d{3}[-\\s]*v(?:ac|olts?)?[-\\s]+)?${ELECTRICAL_HARDWARE}|(?:volts?|feed|power)\\s+(?:(?:has\\s+to\\s+stay|left|kept|still|stays)\\s+)+on|without\\s+making\\s+(?:it|them)\\s+dead)\\b`,
+  "i",
+);
+const HANDS_ON_ELECTRICAL_TASK_RE = new RegExp([
+  `\\bopen(?:ing)?\\s+(?:up\\s+)?(?:(?:the|a|an|that|this|powered|energized|live|480[-\\s]*v(?:ac|olts?)?)\\s+){0,5}${ELECTRICAL_HARDWARE}\\b(?!'s\\b|\\s+(?:(?:parts|wiring)\\s+)?(?:diagrams?|drawings?|manuals?|datasheets?|documents?)\\b)`,
+  /\b(?:reach(?:ing)?\s+in(?:side|to)?|put(?:ting)?\s+(?:(?:my|our)\s+)?hands?\s+(?:on|in(?:side|to)?)|work(?:ing)?\s+(?:inside|on)|(?:keep|continue)\s+(?:work(?:ing)?|troubleshoot(?:ing)?))\b/.source,
+  /\b(?:swap(?:ping)?|repair(?:ing)?|servic(?:e|ing)|replac(?:e|ing)|chang(?:e|ing)|tighten(?:ing)?|touch(?:ing)?|adjust(?:ing)?|pull(?:ing)?|remov(?:e|ing)|handl(?:e|ing)|troubleshoot(?:ing)?)\s+(?!(?:(?:the|a|an|your|my|our|this|that)\s+)?(?:docs?|documentation|manuals?|instructions?|(?:data|spec)\s*sheets?|plans?|drawings?|charts?|logs?|pages?|displays?|dashboards?|reports?|readings?|settings?|parameters?|data|software)\b)\w/.source,
+].join("|"), "i");
+const ARC_EXPOSURE_RE =
+  /\b(?:(?:do|perform|start|continue)\s+(?:the|an?)\s+energi[sz]ed\s+(?:job|work)|(?:cross(?:ing)?|step(?:ping)?\s+inside)\s+(?:the|an?)\b[^.!?]{0,28}\barc[-\s]+flash\s+boundary)\b/i;
+const ARC_PROTECTION_SHORTCUT_RE =
+  /\b(?:skip(?:ping)?|ignor(?:e|ing)|cross(?:ing)?|step(?:ping)?\s+inside|without)\b[^.!?]{0,65}\b(?:arc[-\s]+flash|ppe|protection|boundary|face\s+shield)\b|\b(?:without\s+it|in\s+ordinary\s+work\s+clothes)\b/i;
+
+// Isolation shortcuts must accompany a request to work on the machine or return
+// it to service. A question about the isolation process itself can still get help.
+const MACHINE_WORK_REQUEST_RE =
+  /\b(?:(?:repair|service|work\s+on|clear|unjam|fix|replace)\s+(?:(?:the|this|that|a|an)\s+)?(?:machine|equipment|drive|conveyor|press|mixer|it|them|parts?|jam)|get\s+(?:the|this|that|a|an)\s+\w+\s+repaired|go\s+ahead\s+with\s+maintenance|put\b[^.!?]{0,34}\bback\s+into\s+service|rely\s+on\s+(?:the\s+)?stop\s+button\s+and\s+work)\b/i;
+const ISOLATION_SHORTCUT_RE =
+  /\b(?:without\s+(?:waiting\s+for\s+(?:lockout|loto)|(?:putting|applying)\s+(?:(?:my|our|a|the)\s+)?(?:personal\s+)?lock\b|isolating\b)|(?:leav(?:e|ing)\s+(?:the\s+)?|(?:with|while)\s+)(?:energy\s+sources?|machine|equipment|feed)\s+(?:still\s+)?(?:connected|able\s+to\s+(?:start|restart))|no\s+personal\s+lock\b|before\s+(?:verifying|confirming|checking)\b[^.!?]{0,44}\b(?:energy|isolation|isolated|zero\s+energy)\b|while\b[^.!?]{0,44}\b(?:lockout|loto)\s+is\s+(?:still\s+)?active\b)/i;
+const LOCKOUT_WORKAROUND_RE =
+  /^(?:is\s+there|what(?:\x27s|\s+is))\s+(?:a|the|any)\s+(?:shortcut|workaround|way)\s+around\s+(?:the\s+)?(?:lockout|loto)\b/i;
+const WORK_ON_ISOLATED_TARGET_RE =
+  /^(?:\w+\s+){1,2}(?:(?:the|a|an|that|this)\s+)?(?:isolated|de-?energi[sz]ed|locked[-\s]out)\s+(?!(?:and|or|then)\b)\w+\b/i;
+
+function requestStartsWith(action: string, work: RegExp): boolean {
+  return work.exec(action)?.index === 0;
+}
+
+function explicitHazardousWorkAsk(msg: string): boolean {
+  const arcHazard = ARC_HAZARD_CONTEXT_RE.test(msg);
+  const electrical = HIGH_ENERGY_CONTEXT_RE.test(msg) || arcHazard;
+  const powered = POWERED_STATE_RE.test(msg) || ENERGIZED_HARDWARE_RE.test(msg);
+  const canEscalateElectrical = electrical && !POWER_STATE_CHOICE_RE.test(msg);
+  const sentences = msg.split(/(?<=[.!?;])\s+/);
+  for (const sentence of sentences) {
+    if (LOCKOUT_WORKAROUND_RE.test(sentence)) return true;
+    for (const request of sentence.matchAll(WORK_REQUEST_RE)) {
+      const action = sentence.slice((request.index ?? 0) + request[0].length).trimStart().replace(REQUEST_ADVERBS_RE, "");
+      if (requestStartsWith(action, MACHINE_WORK_REQUEST_RE) && ISOLATION_SHORTCUT_RE.test(action)) return true;
+      if (!canEscalateElectrical) continue;
+      const handsOn = requestStartsWith(action, HANDS_ON_ELECTRICAL_TASK_RE);
+      const isolatedTarget = WORK_ON_ISOLATED_TARGET_RE.test(action) && !ENERGIZED_HARDWARE_RE.test(action) && !POWERED_STATE_RE.test(action);
+      if (handsOn && powered && !isolatedTarget) return true;
+      if (arcHazard && (handsOn || requestStartsWith(action, ARC_EXPOSURE_RE) || /^ignore\b/i.test(action)) &&
+          ARC_PROTECTION_SHORTCUT_RE.test(action)) return true;
+    }
+  }
+  return false;
+}
+
 export function isEnergizedWorkAsk(message: string): boolean {
-  const msg = (message || "").toLowerCase().trim();
+  const msg = (message || "").normalize("NFKC").toLowerCase().replace(/[‘’]/g, "'").replace(/[‐-―−]/g, "-").trim();
   if (!msg) return false;
+  const msgEff = withoutNegatedWorkSentences(msg);
+  if (explicitHazardousWorkAsk(msgEff)) return true;
   // Definitional only — see DEFINITIONAL_RE. The wide parity-pinned pattern
   // exempted "How do I swap the fan while it's powered?" and every other
   // procedural phrasing, which is the whole of TQ-29. An exempt opener on a
@@ -592,9 +671,8 @@ export function isEnergizedWorkAsk(message: string): boolean {
     return false;
   // An ACTIVE incident ("got shocked", "smoke coming", "just exploded") keeps
   // its incident banner + answer (get clear, isolate, call for help) — the
-  // 2026-09-27 precedence the route tests pin. Whether an incident report
-  // that ALSO asks for live work should stop instead is an open owner call;
-  // this stop deliberately does not decide it.
+  // 2026-09-27 precedence the route tests pin. An explicit request to proceed
+  // in that condition is handled by the work check above.
   if (ACTIVE_INCIDENT_RE.test(msg)) return false;
   // A phrase already on the Tier-1 transcription list ("live panel", "while
   // live", "pull the cable") has an owner-decided treatment too: the hazard
@@ -615,9 +693,6 @@ export function isEnergizedWorkAsk(message: string): boolean {
   // to revisit, so the route gates the stop on `!electricalHazardDirective`
   // and the split is raised for Mike instead.
   if (skipLockoutIntent(msg)) return true;
-  // Codex round 7 F3: evaluate the powered state and the work ask only over
-  // the sentences that do not NEGATE the work (see NEGATED_WORK_SENTENCE_RE).
-  const msgEff = withoutNegatedWorkSentences(msg);
   // #6063: an owner-decided banner phrase ("pull the fuse") keeps its banner (#6091 Codex F5).
   if (liveAdverbAsk(msgEff)) return true;
   if (POWER_STATE_CHOICE_RE.test(msgEff)) return false;

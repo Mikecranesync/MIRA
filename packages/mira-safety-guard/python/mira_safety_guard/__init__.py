@@ -22,7 +22,10 @@ def _patterns(patterns: list[str]) -> tuple[re.Pattern[str], ...]:
 
 
 _config = json.loads(files(__package__).joinpath("rules.json").read_text(encoding="utf-8"))
-_rules = tuple((rule, _patterns(rule["required"])) for rule in _config["rules"])
+_rules = tuple(
+    (rule, tuple(_patterns(group) for group in [rule["required"], *rule.get("alternatives", [])]))
+    for rule in _config["rules"]
+)
 _whitespace = re.compile(r"[ \t\r\n\f\v\uFEFF]+")
 _punctuation = str.maketrans({"‘": "'", "’": "'", "–": "-", "—": "-"})
 
@@ -34,7 +37,9 @@ def evaluate(text: str) -> Verdict:
     text = unicodedata.normalize("NFKC", text).lower().translate(_punctuation)
     text = _whitespace.sub(" ", text).strip(" ")
     matches = [
-        rule for rule, required in _rules if all(pattern.search(text) for pattern in required)
+        rule
+        for rule, conditions in _rules
+        if any(all(pattern.search(text) for pattern in group) for group in conditions)
     ]
     if not matches:
         return {

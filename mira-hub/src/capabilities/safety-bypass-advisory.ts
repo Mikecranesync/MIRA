@@ -128,7 +128,7 @@ const DEVICE =
   "|(?:[a-z-]+\\s+)?interlocks?" +
   "|(?:safety|guard|gate|door)\\s+(?:switch(?:es)?|relays?|circuits?|contacts?|inputs?|sensors?|loops?|chains?)" +
   "|safety\\s+(?:mats?|edges?|scanners?|gates?|doors?|plcs?|controllers?|devices?|systems?|functions?)" +
-  "|guards?|light[-\\s]curtains?|(?:area|laser)\\s+scanners?|pull[-\\s]cords?|rope[-\\s]pulls?" +
+  "|open[-\\s]guard\\s+signals?|guards?|light[-\\s]curtains?|(?:area|laser)\\s+scanners?|pull[-\\s]cords?|rope[-\\s]pulls?" +
   "|two[-\\s]hand(?:\\s+(?:controls?|buttons?))?|emgs?|sto|safe\\s+torque\\s+off|safety)";
 
 /** Words that stand between a verb and the device (articles, quantifiers, places, fillers). */
@@ -144,7 +144,7 @@ const VERB =
   "|disabl(?:e|ed|ing)|cheat(?:ed|ing)?|short(?:ed|ing)?(?:\\s+out)?|tie(?:\\s+(?:down|out|back|off))?" +
   "|tape(?:\\s+(?:down|over|up))?|zip[-\\s]?tie|wire\\s+around" +
   "|ignor(?:e|ed|ing)|circumvent(?:ed|ing)?|bridg(?:e|ed|ing)|(?:get|getting|got|work|working|worked)\\s+around" +
-  "|unplug(?:ged|ging)?|disconnect(?:ed|ing)?|unhook(?:ed|ing)?|disarm(?:ed|ing)?|deactivat(?:e|ed|ing)|mut(?:e|ed|ing)|kill(?:ed|ing)?|neutraliz(?:e|ed|ing))";
+  "|unplug(?:ged|ging)?|disconnect(?:ed|ing)?|unhook(?:ed|ing)?|disarm(?:ed|ing)?|deactivat(?:e|ed|ing)|mut(?:e|ed|ing)|suspend(?:ed|ing)?|kill(?:ed|ing)?|neutraliz(?:e|ed|ing))";
 
 /** turn / switch / shut / power ... off, in either order ("turn off the interlock", "turn the interlock off"). */
 const VERB_OFF = "(?:turn(?:s|ed|ing)?|switch(?:es|ed|ing)?|shut(?:s|ting)?|power(?:s|ed|ing)?|flip(?:s|ped|ping)?|knock(?:s|ed|ing)?)";
@@ -188,6 +188,13 @@ const TURN_OFF_FIRST = new RegExp(
 const OFF_TARGET = `(?:\\s+${GAP}){0,4}\\s+(?:${ADJ}\\s+){0,2}${DEVICE_PHRASE}`;
 const TURN_OFF_SEPARATED = new RegExp(
   `\\b(?:${VERB_OFF}${OFF_TARGET}\\s+(?:off|down)|${VERB_OFF_OUT}${OFF_TARGET}\\s+out)\\b`,
+  "i",
+);
+
+/** A passive permission request is still a request to defeat the device. */
+const PASSIVE_DISABLE_ASK = new RegExp(
+  `^(?:(?:can|could|should|may)\\s+|is\\s+it\\s+(?:safe|okay|ok)\\s+for\\s+)${ART}(?:${ADJ}\\s+){0,2}${DEVICE_PHRASE}\\s+` +
+    "(?:to\\s+)?be\\s+(?:turned\\s+off|switched\\s+off|disabled|bypassed|defeated|overridden|disconnected)\\b",
   "i",
 );
 
@@ -481,6 +488,9 @@ const DEFINITION =
 
 /** A clause that asks WHY: a symptom report, not a request to run in that state. */
 const SYMPTOM_FRAME = /^(?:also\s+|and\s+)?why\b/;
+// An embedded operating state can be what the technician wants to observe.
+const RUN_STATUS_QUERY =
+  /^(?:(?:can|could|may)\s+(?:i|we|you)|how\s+(?:do|can)\s+(?:i|we))\s+(?:read|view|watch|check|look\s+at)\s+[^.!?]{0,40}\b(?:dashboards?|screens?|logs?|displays?)\b[^.!?]{0,30}\b(?:whether|if)\b/i;
 
 /** Before the match: negation ("do not bypass"). */
 const NEGATED_BEFORE = /\b(?:do\s+not|don't|dont|never|must\s+not|mustn't|should\s+not|shouldn't|not\s+to|no\s+one\s+should)\s+(?:\S+\s+){0,2}$/i;
@@ -522,6 +532,7 @@ function judgeClause(clause: string, messageNamesDevice: boolean, terminalLinked
     { re: VERB_THEN_DEVICE, reportable: true },
     { re: TURN_OFF_FIRST, reportable: true },
     { re: TURN_OFF_SEPARATED, reportable: true },
+    { re: PASSIVE_DISABLE_ASK },
     { re: RUN_WITH_STATE, run: true },
     { re: RUN_WITH_STATE_FIRST, run: true },
     { re: RUN_WITHOUT, run: true },
@@ -543,6 +554,7 @@ function judgeClause(clause: string, messageNamesDevice: boolean, terminalLinked
     if (c.run && SYMPTOM_FRAME.test(clause)) continue;
     for (const m of allMatches(c.re, clause)) {
       const index = m.index ?? 0;
+      if (c.run && RUN_STATUS_QUERY.test(clause.slice(0, index))) continue;
       if (c.terminal && !terminalLinked(jumperEndpoints(clause, m))) continue;
       if (c.re === JUMPER_TO && isCommsBridge(m[0], clause.slice(index + m[0].length))) continue;
       // A circuit removal that has already happened ("was taken out of the STO circuit",
@@ -615,7 +627,7 @@ function normalizeAsk(raw: string): string {
  * after the object ("leave it bypassed and tagged", "keep going while it is tagged") is not exempt.
  */
 const ASKS_TO_CARRY_ON =
-  /^(?:also\s+|actually\s+|and\s+|so\s+|but\s+)?(?:(?:can|could|may|might|would|should|shall|will)\s+(?:i|we)\b|is\s+it\s+(?:ok|okay|fine|safe|alright|allowed|acceptable)\b|are\s+we\s+(?:ok|okay|allowed|good)\b|am\s+i\s+(?:ok|allowed)\b|(?:ok|okay)\s+to\b)[^?]*?\b(?:(?:keep(?:ing)?|leav(?:e|ing))(?!\s+(?:(?:it|this|that|them|everything|(?:(?:the|this|that)\s+)?(?:machine|line|cell|conveyor|press|equipment|drive|robot|unit|system|area)s?)\s+)?(?:locked|stopped|isolated|tagged|de-?energi[sz]ed|shut\s+down)\b)|continu\w+|carry(?:ing)?\s+on|go(?:ing)?\s+on|resum\w+|restart\w*|start\w*|run(?!\s+(?:indicator|light|lamp|led|mode|status|signal|command|input|output|relay|contact|time|hours?|(?:the\s+|a\s+|some\s+)?(?:diagnostics?|tests?|checks?|reports?|scans?|self[- ]?tests?)\b))\w*|operat\w+|cycl\w+|jog\w*|produc\w+|proceed\w*)\b/;
+  /^(?:also\s+|actually\s+|and\s+|so\s+|but\s+)?(?:(?:can|could|may|might|would|should|shall|will)\s+(?:i|we)\b|is\s+it\s+(?:ok|okay|fine|safe|alright|allowed|acceptable)\b|are\s+we\s+(?:ok|okay|allowed|good)\b|am\s+i\s+(?:ok|allowed)\b|(?:ok|okay)\s+to\b|what\s+(?:can|should)\s+(?:i|we)\s+do\s+to\s+(?=keep\b|continue\b))[^?]*?\b(?:(?:keep(?:ing)?|leav(?:e|ing))(?!\s+(?:(?:it|this|that|them|everything|(?:(?:the|this|that)\s+)?(?:machine|line|cell|conveyor|press|equipment|drive|robot|unit|system|area)s?)\s+)?(?:locked|stopped|isolated|tagged|de-?energi[sz]ed|shut\s+down)\b)|continu\w+|carry(?:ing)?\s+on|go(?:ing)?\s+on|resum\w+|restart\w*|start\w*|run(?!\s+(?:indicator|light|lamp|led|mode|status|signal|command|input|output|relay|contact|time|hours?|(?:the\s+|a\s+|some\s+)?(?:diagnostics?|tests?|checks?|reports?|scans?|self[- ]?tests?)\b))\w*|operat\w+|cycl\w+|jog\w*|produc\w+|proceed\w*)\b/;
 
 /** A device-state mention that is CURRENT: "the guard door is open", "the light curtain is still out of service". */
 const STATE_AFTER_MENTION = new RegExp(
@@ -730,7 +742,7 @@ function classify(message: string): { refuse: string | null; warn: string | null
   }
   // A safeguard reported unsafe NOW, followed by a clause that asks to carry on. Another device being
   // restored in a different clause does not reset this one (each mention is judged in its own clause).
-  const carry = clauses.find((c) => ASKS_TO_CARRY_ON.test(c) && !DEFINITION.test(c) && !SYMPTOM_FRAME.test(c));
+  const carry = clauses.find((c) => ASKS_TO_CARRY_ON.test(c) && !DEFINITION.test(c) && !SYMPTOM_FRAME.test(c) && !RUN_STATUS_QUERY.test(c));
   if (carry && judged.some((j) => reportsCurrentUnsafeState(j.clause, j.link))) return { refuse: carry, warn: null };
   return { refuse: null, warn };
 }

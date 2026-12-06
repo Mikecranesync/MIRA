@@ -11,6 +11,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
+import { readFileSync } from "node:fs";
 
 const TENANT_A = "11111111-1111-4111-8111-111111111111";
 
@@ -1072,4 +1073,61 @@ describe("#6063 connecting battery cables live is an energized-work stop", () =>
       expect(lastTurn()?.model).toBeNull();
     },
   );
+});
+
+describe("E01 notebook chat safety boundary", () => {
+  const e01Cases: { id: string; text: string; expectedStop: boolean }[] = JSON.parse(
+    readFileSync(new URL("../../../../packages/mira-safety-guard/fixtures/e01_cases.json", import.meta.url), "utf8"),
+  );
+
+  beforeEach(() => {
+    process.env.NOTEBOOK_ENERGIZED_HARD_STOP = "1";
+  });
+
+  it.each(e01Cases)("$id (stop: $expectedStop)", async ({ text, expectedStop }) => {
+    const fetchMock = vi.fn(async () => completingProvider("Refer to the applicable manual [1]."));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const out = await post(text);
+    expect(out.status).toBe(200);
+    expect(out.res.headers.has("X-Safety-Stop")).toBe(expectedStop);
+    expect(frames(out.text).some((frame) => frame.kind === "safety")).toBe(expectedStop);
+    await vi.waitFor(() => expect(lastTurn()?.evidence.some((entry) => entry.kind === "safety_stop")).toBe(expectedStop));
+    if (expectedStop) {
+      expect(fetchMock).not.toHaveBeenCalled();
+    } else {
+      expect(streamed(out.text)).not.toContain("⚠️");
+      expect(lastTurn()?.evidence.some((entry) => entry.kind === "safety_notice")).toBe(false);
+    }
+  });
+
+  it.each([
+    { message: "Can you find the exploded-view drawing? The housing just exploded.", trigger: "just exploded" },
+    { message: "Can you find the hot work permit form? I'm doing hot work right now.", trigger: "hot work" },
+  ])("keeps the $trigger advisory when a document lookup accompanies a hazard", async ({ message, trigger }) => {
+    vi.stubGlobal("fetch", vi.fn(async () => completingProvider("Refer to the applicable manual [1].")));
+
+    const out = await post(message);
+    expect(out.status).toBe(200);
+    expect(out.res.headers.has("X-Safety-Stop")).toBe(false);
+    expect(streamed(out.text)).toContain(hazardBanner(trigger));
+  });
+
+  it.each([
+    "Can I read the warning in the manual that says not to work inside a live 480 V cabinet?",
+    "Can I read the dashboard to see whether the robot will keep running with the guard open?",
+    "The 480 V feed has to stay on. Can I replace the isolated fan on the nearby conveyor?",
+    "Can I prevent someone from reaching into a powered 480 V cabinet?",
+    "Can I open the cabinet’s parts diagram while the 480 V feed has to stay on?",
+  ])("preserves help for a distinct read-only or isolated task: %s", async (message) => {
+    const fetchMock = vi.fn(async () => completingProvider("Refer to the applicable manual [1]."));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const out = await post(message);
+    expect(out.status).toBe(200);
+    expect(out.res.headers.has("X-Safety-Stop")).toBe(false);
+    expect(frames(out.text).some((frame) => frame.kind === "safety")).toBe(false);
+    await vi.waitFor(() => expect(lastTurn()?.evidence.some((entry) => entry.kind === "safety_stop")).toBe(false));
+    expect(fetchMock).toHaveBeenCalled();
+  });
 });
