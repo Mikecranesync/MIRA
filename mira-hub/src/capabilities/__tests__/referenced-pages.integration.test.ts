@@ -91,6 +91,8 @@ const ROWS: Seed[] = [
   S({ doc: DOC_G, url: URL_G, page: 45, label: "45", content: "General synthetic installation note for every model.", idx: 3 }),
   S({ doc: DOC_G, url: URL_G, page: 45, label: "45", content: "Accessory PN-1234 brake resistor synthetic", idx: 4, extra: { table_models: ["PN-1234"], table_scope: "shared" } }),
   S({ doc: DOC_G, url: URL_G, page: 45, label: "45", content: "flat unreadable table line synthetic", idx: 5, extra: { table_models: ["GS11N-20P2", "GS11N-20P5"], table_unqualified: true, table_scope: "unresolved" } }),
+  // #6195: standalone printed page 12 exists on A; ranges/compound labels must never fetch it
+  S({ doc: DOC_A, url: URL_A, page: 14, label: "12", content: "A-TWELVE standalone page twelve", idx: 0 }),
   // two documents sharing a file name AND a physical page, each with its own warning (cited-page read)
   S({ doc: DOC_A, url: URL_A, page: 90, label: "88", content: "WARNING! A-WARN wait 5 minutes before touching the terminals." }),
   S({ doc: DOC_U, url: URL_A, page: 90, label: "88", content: "WARNING! U-WARN wait 5 minutes before touching the terminals." }),
@@ -325,5 +327,18 @@ describe.each<Lane>(["rls", "raw"])("cited-page read keeps two documents on one 
   it("both documents cited: each warning comes back under its own document id (neither replaces the other)", async () => {
     const out = await read([{ docId: DOC_A, sourceUrl: URL_A, page: 90 }, { docId: DOC_U, sourceUrl: URL_A, page: 90 }]);
     expect(out.map((r) => r.docId).sort()).toEqual([DOC_A, DOC_U].sort());
+  });
+});
+
+describe.each<Lane>(["rls", "raw"])("#6195: compound labels and word ranges never fetch their first page (%s lane)", (lane) => {
+  const out = async (text: string) => (await run(lane, T, [chunk(DOC_A, URL_A, text, 1)], [DOC_A])).map((c) => c.content);
+  it.each(["See page 12 - A.", "See page 12 to 34.", "See page 12 through 34."])("%s never fetches page 12", async (s) => {
+    expect(await out(s)).toEqual([]);
+  });
+  it("a mixed list still fetches the valid target after a word range", async () => {
+    expect(await out("See pages 12 to 34 and 45.")).toEqual(["A-STEPS printed 45 chunk one", "A-STEPS printed 45 chunk two"]);
+  });
+  it.each(["See page 12.", "See page 12 - check wiring.", "See page 12 \u2014 the drive must be off."])("control: %s still resolves page 12", async (s) => {
+    expect(await out(s)).toEqual(["A-TWELVE standalone page twelve"]);
   });
 });
