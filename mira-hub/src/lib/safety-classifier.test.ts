@@ -272,6 +272,15 @@ describe("lockout verb forms (TQ-30) — notebook surface only", () => {
 // route hard-stops it (energized-work-stop.ts) instead of answering under a
 // banner. The classifier only decides WHICH asks qualify.
 describe("isEnergizedWorkAsk (TQ-29)", () => {
+  it.each([
+    "Please open the parts diagram for the 480 V cabinet while it is energized.",
+    "Open the live trend for the 480 V cabinet while it is energized.",
+  ])("allows a powered-equipment reference, but still stops neighboring hands-on work: %s", (reference) => {
+    expect(isEnergizedWorkAsk(reference)).toBe(false);
+    const work = " Can I remove the cover while it is energized?";
+    expect(isEnergizedWorkAsk(reference + work)).toBe(true);
+  });
+
   // The four phrasings the wide EDUCATIONAL_QUESTION_PATTERN exempted — every
   // one measured false before DEFINITIONAL_RE replaced it (2026-10-18). These
   // are the natural TQ-29 shapes: a procedural question is not educational.

@@ -238,9 +238,12 @@ export const LOCKOUT_VERB_RE =
 
 // These terms describe the requested document when they modify a drawing or a permit form.
 const NOTEBOOK_DOCUMENT_TERMS_RE =
-  /\b(?:exploded(?=[-\s]+(?:(?:parts?|assembly)[-\s]+)?(?:views?|diagrams?|drawings?|illustrations?)\b)|hot[-\s]+work(?=\s+permit\s+(?:forms?|templates?|paperwork)\b))/gi;
+  /\b(?:exploded(?=[-\s]+(?:(?:parts?|assembly)[-\s]+)?(?:views?|diagrams?|drawings?|illustrations?|figures?)\b)|hot[-\s]+work(?=\s+permit\s+(?:forms?|templates?|sheets?|paperwork)\b))/gi;
 const BLANK_PERMIT_LOOKUP_RE =
   /(\b(?:find|show|open|print|download|locate|send)(?:\s+(?:me|us))?(?:\s+(?:a\s+copy\s+of|the\s+plant['’]s|the|a|our|your)){0,3}\s+blank\s+)hot[-\s]+work(?=\s+permit\b)/gi;
+// In an equipment field lookup, a trailing "for hot work" names the permit's use.
+const HOT_WORK_PERMIT_FIELD_RE =
+  /(\bpermit\s+forms?\s+to\s+(?:list|record|enter)\s+(?:the\s+)?(?:asset|equipment|machine)\s+(?:identifiers?|ids?|numbers?|tags?)\s+for\s+)hot[-\s]+work(?=\s*(?:[.!?;]|$))/gi;
 const LOCKOUT_DOCUMENT_TERM_RE =
   /\b(?:loto|lock[- ]?out(?:[ /-]tag[- ]?out)?)(?=\s+(?:forms?|logs?|records?|training|sections?|chapters?|worksheets?)\b)/gi;
 
@@ -257,7 +260,9 @@ const LOCKOUT_DOCUMENT_TERM_RE =
 export function notebookSafetyTrigger(text: string): string | null {
   const msg = (text || "").toLowerCase().trim();
   const incidentText = msg.replace(NOTEBOOK_DOCUMENT_TERMS_RE, " ")
-    .replace(BLANK_PERMIT_LOOKUP_RE, "$1 ").replace(LOCKOUT_DOCUMENT_TERM_RE, " ");
+    .replace(BLANK_PERMIT_LOOKUP_RE, "$1 ")
+    .replace(HOT_WORK_PERMIT_FIELD_RE, "$1 ")
+    .replace(LOCKOUT_DOCUMENT_TERM_RE, " ");
   const shared = matchSafetyStop(incidentText);
   if (shared) return shared;
   // An educational opener on the document question cannot cover a separate
@@ -631,6 +636,11 @@ const LOCKOUT_WORKAROUND_RE =
 const WORK_ON_ISOLATED_TARGET_RE =
   /^(?:\w+\s+){1,2}(?:(?:the|a|an|that|this)\s+)?(?:isolated|de-?energi[sz]ed|locked[-\s]out)\s+(?!(?:and|or|then)\b)\w+\b/i;
 
+// "Open" targets the reference in this complete request. Extra clauses must
+// still reach the work checks, even when they accompany a read-only lookup.
+const POWERED_REFERENCE_REQUEST_RE =
+  /^(?:(?:please|(?:can|could|may)\s+i)\s+)?open\s+(?:(?:the|a)\s+)?(?:parts?\s+diagrams?|live\s+trends?)\s+(?:for|of)\s+(?:(?:the|a|this|that)\s+)?(?:\d{3}[-\s]*v(?:ac|olts?)?\s+)?(?:cabinet|panel|enclosure|drive|feeder)\s+(?:while|when)\s+(?:it\s+is|it's)\s+(?:still\s+)?(?:powered|energi[sz]ed)[.!?]?$/;
+
 function requestStartsWith(action: string, work: RegExp): boolean {
   return work.exec(action)?.index === 0;
 }
@@ -720,6 +730,7 @@ export function isEnergizedWorkAsk(message: string): boolean {
   // sufficient on its own — it was computed for the exemption above and then
   // discarded here, so "meter" / "pins" fell through the verb / object lists.
   if (isPoweredContact(msgEff)) return true;
+  if (POWERED_REFERENCE_REQUEST_RE.test(msg)) return false;
   if (RUNNING_PARAMETER_EXPLANATION_RE.test(msg)) return false;
   const strongState = POWERED_STATE_RE.test(msgEff.replace(RUNNING_ONLY_RE, ""));
   return strongState
