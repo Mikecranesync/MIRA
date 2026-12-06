@@ -1,13 +1,14 @@
 /**
  * The retrieved passages the model is actually shown (#6030 F1).
  *
- * Pure (no imports) so the prompt builder (lib/manual-rag.ts) and the validators that must judge
- * the passages the model actually saw (capabilities/supporting-quote.ts, claim-verifier-shadow.ts)
- * share ONE function without an import cycle. Each passage's TEXT is bounded exactly as before
+ * Imports only the pure value parser (value-parser.ts), so the prompt builder (lib/manual-rag.ts) and the
+ * validators that must judge the passages the model actually saw (capabilities/supporting-quote.ts,
+ * claim-verifier-shadow.ts) share ONE function without an import cycle. Each passage's TEXT is bounded exactly as before
  * (manual-rag.ts MAX_CONTENT_CHARS, 1200 characters); this module decides WHICH passages, and holds the
  * forged-delimiter neutraliser the prompt applies (re-exported by manual-rag.ts), so the route's
  * output-hygiene evidence reads the same neutralised text without importing manual-rag.
  */
+import { CUT_MARK, findValues } from "./value-parser";
 
 const FORGED_HEADER_RE = /---\s*\[\s*\d+\s*\][^\n]*?---/gi;
 const SOURCE_TAG_RE = /\[Source:[^\]]+\]/gi;
@@ -30,8 +31,73 @@ export const lineBreaks = (text: string): number => (text.trim().match(/\n/g) ??
  */
 export const SHOWN_CHARS = 1200;
 
-/** How much of a passage one copy shows, whitespace collapsed: copies of one passage share a prefix. */
-const shownReach = (text: string): number => text.slice(0, SHOWN_CHARS).replace(/\s+/g, " ").trim().length;
+/**
+ * The text of one passage the model is shown: bounded to SHOWN_CHARS, then reference-scrubbed, line
+ * breaks kept. The prompt renders exactly this (lib/manual-rag.ts adds an ellipsis when the passage was
+ * cut) and the evidence readers judge exactly this (supporting-quote.ts pagesByCitation, the shadow claim
+ * verifier), so a value the scrubber removed from the prompt never counts as support (#6213 R1 F1).
+ */
+export const modelVisibleText = (content: string): string => neutralizeReferenceText(content.slice(0, SHOWN_CHARS));
+
+/**
+ * What the evidence readers judge (#6213 R5 redesign): exactly the text the model saw (modelVisibleText)
+ * and, where the bound cut the passage, CUT_MARK standing in for the first character the model was not
+ * shown (the whitespace before it is kept, so a cut after a line break stays after it). Nothing is
+ * trimmed and no reader cuts again (R3 F6). Each reader decides with its OWN grammar that what runs into
+ * the mark is unfinished: the value parser (value-parser.ts continues) for the citation gap check, the
+ * supporting quotes and coverage; the shadow claim verifier for its codes and wrapped lines
+ * (claim-verifier.ts); the redraft step check for its last statement (redraft-step-support.ts).
+ */
+export const modelVisibleEvidence = (content: string): string => withCut(modelVisibleText(content), content);
+
+/** `shown` (what the model saw of `content`), then, if the bound cut `content` before its last non-space
+ *  character, the whitespace the bound left and CUT_MARK. The raw-excerpt readers (supportingQuote, the
+ *  shadow verifier without `shown`) mark their own bounded prefix the same way. */
+export function withCut(shown: string, content: string): string {
+  // a private-use glyph the source itself holds (a symbol-font character from PDF extraction) is not a cut
+  const text = shown.replaceAll(CUT_MARK, "\uFFFD");
+  const omitted = content.slice(SHOWN_CHARS);
+  const lead = /^\s*/.exec(omitted)?.[0] ?? "";
+  return lead.length === omitted.length ? text : text + lead + CUT_MARK;
+}
+
+/**
+ * The values the citation readers can use from one copy (#6213 R2 F5, R3 F5): "24\npsi", "24 psi/s" and
+ * "24 psi rms" give none, "24 psi" gives 24 psi. A copy that collapses to the same words can still be the
+ * only one a reader can take a value from.
+ */
+const usableValues = (content: string): Set<string> =>
+  new Set(findValues(modelVisibleEvidence(content), "source").filter((v) => v.usable).map((v) => `${v.nums.join(" ")} ${v.unit}`));
+
+/**
+ * The model-visible text of one copy, whitespace collapsed for comparing copies. Coverage is judged on
+ * this, not on the raw text (#6213): where a copy's line breaks fall changes what the scrubber removes,
+ * so two copies of one passage can show different facts.
+ */
+const rendered = (text: string): string => modelVisibleText(text).replace(/\s+/g, " ").trim();
+
+const TOKEN_CHAR = /[\p{L}\p{N}]/u;
+const isTokenChar = (ch: string | undefined): boolean => ch !== undefined && TOKEN_CHAR.test(ch);
+
+/** The bound cuts this copy inside a word: its last rendered token is a fragment, not a whole value. */
+const cutInsideToken = (content: string): boolean =>
+  content.length > SHOWN_CHARS && isTokenChar(content[SHOWN_CHARS - 1]) && isTokenChar(content[SHOWN_CHARS]);
+
+/**
+ * `text` (one copy's rendered text) is already shown by `shown` (a kept copy's) only when it appears there
+ * on whole-token boundaries (#6213 R1 F2): "[REF_DELIMITER] 24 V" is not shown by "[REF_DELIMITER] 24 VDC".
+ * A copy the bound cut inside a word ends on a fragment of a longer word, so its last edge is not checked.
+ */
+function shows(shown: string, text: string, fragmentEnd: boolean): boolean {
+  if (text.length === 0) return true;
+  for (let at = shown.indexOf(text); at !== -1; at = shown.indexOf(text, at + 1)) {
+    const startOk = !(isTokenChar(text[0]) && isTokenChar(shown[at - 1]));
+    const end = at + text.length;
+    const endOk = fragmentEnd || !(isTokenChar(text[text.length - 1]) && isTokenChar(shown[end]));
+    if (startOk && endOk) return true;
+  }
+  return false;
+}
 
 /**
  * The retrieved passages the model is actually shown, in order (#6030 F1, native review 2).
@@ -41,10 +107,15 @@ const shownReach = (text: string): number => text.slice(0, SHOWN_CHARS).replace(
  * document, same page (null stays distinct from a number), case kept (4 mV vs 4 MV) — are copies of
  * one passage, placed at the first copy's position. The copy with the most line breaks is kept: a copy
  * flattened onto one line has lost the row and column structure the model reads a table by. Another
- * copy is dropped only when the kept copy's bounded text reaches at least as far into the passage
- * (#6201 Codex R1 F1): padding can push a line-broken copy's 1200-character bound short of what the
- * flattened copy showed on main, and then the copy that reaches furthest is shown too, under the same
- * citation, so no text main showed is lost.
+ * copy is dropped only when what the prompt renders for it is already contained in what it renders for
+ * a kept copy (#6201 Codex R1 F1, #6213): padding can push a line-broken copy's 1200-character bound
+ * short of what the flattened copy showed on main, and the reference scrubber can remove a span from one
+ * copy that a differently placed line break keeps in another. Such a copy is shown too, under the same
+ * citation, so no text main showed is lost. A copy is also kept when it lays out a value differently
+ * (#6213 R2/R3 F5): every value the citation parser can use from it must also be usable from the copy that
+ * covers it, or the copy may be the only one the evidence readers can read the value from. Without
+ * scrubbing this is the reach rule: rendered copies
+ * are then prefixes of one text, so only the copy reaching furthest can add anything.
  *
  * The prompt builder (lib/manual-rag.ts) and the validators (supporting-quote.ts pagesByCitation)
  * both read through this, so a validator never judges a copy the model did not see.
@@ -70,13 +141,23 @@ export function modelVisibleChunks<T extends DedupeChunk>(chunks: readonly T[]):
   const kept: T[] = [];
   for (const copies of groups) {
     let structured = copies[0];
-    let furthest = copies[0];
-    for (const c of copies) {
-      if (lineBreaks(c.content) > lineBreaks(structured.content)) structured = c;
-      if (shownReach(c.content) > shownReach(furthest.content)) furthest = c;
+    for (const c of copies) if (lineBreaks(c.content) > lineBreaks(structured.content)) structured = c;
+    const usable = new Map<T, Set<string>>();
+    const usableOf = (c: T): Set<string> => usable.get(c) ?? usable.set(c, usableValues(c.content)).get(c)!;
+    const shown = [{ c: structured, text: rendered(structured.content) }];
+    const keep = new Set<T>([structured]);
+    const extras = copies
+      .filter((c) => c !== structured)
+      .map((c) => ({ c, text: rendered(c.content), fragmentEnd: cutInsideToken(c.content) }))
+      .sort((a, b) => b.text.length - a.text.length);
+    for (const { c, text, fragmentEnd } of extras) {
+      const covered = (s: { c: T; text: string }) =>
+        shows(s.text, text, fragmentEnd) && [...usableOf(c)].every((v) => usableOf(s.c).has(v));
+      if (shown.some(covered)) continue;
+      shown.push({ c, text });
+      keep.add(c);
     }
-    const covered = shownReach(structured.content) >= shownReach(furthest.content);
-    for (const c of copies) if (c === structured || (!covered && c === furthest)) kept.push(c);
+    for (const c of copies) if (keep.has(c)) kept.push(c);
   }
   return kept;
 }
