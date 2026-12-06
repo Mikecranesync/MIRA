@@ -46,6 +46,7 @@ import {
   serverTurnIdFor,
   spokenAnswerText,
   topLayer,
+  useNarrowViewport,
   type HostHooks,
 } from "@factorylm/ui";
 import { AnswerMarkdown, copyText } from "./AnswerMarkdown";
@@ -840,7 +841,8 @@ function UnifiedChatForNotebook({
 
   // Open shell layers join the app's one BACK stack (lib/transient-layer.ts):
   // hardware BACK closes the top layer before any tab navigation happens.
-  const layer = topLayer(state);
+  const narrowViewport = useNarrowViewport();
+  const layer = topLayer(state, narrowViewport);
   const layerRef = useRef(layer);
   layerRef.current = layer;
   useEffect(() => {

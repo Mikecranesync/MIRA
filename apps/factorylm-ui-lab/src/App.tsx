@@ -236,11 +236,15 @@ export function App({ search = window.location.search, onSearch = replaceSearch 
       </>,
     } : {})}
     adapter={adapter}
-    hooks={{ onRetry: (turnId) => adapter.note(`onRetry:${turnId}`) }}
+    hooks={{
+      onRetry: (turnId) => adapter.note(`onRetry:${turnId}`),
+      ...(lab.surface === "mobile" ? { onCreateProject: () => adapter.note("createProject") } : {}),
+    }}
     conversationSurface={lab.thread}
     navigationFooter={<>
       <button type="button" onClick={() => adapter.note("openSettings")}>Settings</button>
       <button type="button" onClick={() => adapter.note("openAccount")}>Account · lab technician</button>
+      {lab.surface === "mobile" && <button type="button" onClick={() => adapter.note("signOut")}>Sign out</button>}
     </>}
   />;
   if (lab.embed) return shell;
