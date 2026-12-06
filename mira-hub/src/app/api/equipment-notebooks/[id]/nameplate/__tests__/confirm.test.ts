@@ -20,6 +20,7 @@ vi.mock("@/lib/session", () => ({ sessionOr401: vi.fn() }));
 vi.mock("@/lib/tenant-context", () => ({ withTenantContext: vi.fn() }));
 vi.mock("@/lib/equipment-notebooks", () => ({
   getNotebook: vi.fn(),
+  listSources: vi.fn(),
   attachSource: vi.fn(),
   setSourceState: vi.fn(),
   updateNotebook: vi.fn(),
@@ -30,6 +31,7 @@ vi.mock("@/lib/equipment-notebooks", () => ({
 }));
 vi.mock("@/lib/workspace-files", () => ({
   getFile: vi.fn(),
+  findIndexedWorkspaceFile: vi.fn(),
   parkOrReuseFile: vi.fn(),
   linkFileToUpload: vi.fn(),
   attachFileToTargets: vi.fn(),
@@ -61,7 +63,8 @@ vi.mock("@/lib/manual-discovery", async (importOriginal) => {
     allowedHostsForCandidate: vi.fn(() => ["rockwellautomation.com"]),
   };
 });
-vi.mock("@/lib/safe-download", () => ({
+vi.mock("@/lib/safe-download", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/safe-download")>()),
   safeDownloadPdf: vi.fn(),
   safePdfFilename: vi.fn(() => "520-um001.pdf"),
 }));
@@ -75,12 +78,14 @@ vi.mock("@/lib/visual-evidence-context", () => ({
 
 import { POST } from "../confirm/route";
 import { acquireManualForIdentity } from "@/capabilities/manual-acquisition";
+import { reviewedManualFor } from "@/capabilities/reviewed-manual-library";
 import { recordFromOutcome } from "@/capabilities/notebook-manual-acquisition";
 import { MANUAL_SEARCH_LIMIT_COPY, MANUAL_SEARCH_UNAVAILABLE_COPY } from "@/capabilities/manual-search-copy";
 import { sessionOr401 } from "@/lib/session";
 import { withTenantContext } from "@/lib/tenant-context";
 import {
   getNotebook,
+  listSources,
   attachSource,
   setSourceState,
   updateNotebook,
@@ -88,7 +93,7 @@ import {
   markNameplateDocVerified,
   supersedePriorOriginSources,
 } from "@/lib/equipment-notebooks";
-import { getFile, parkOrReuseFile, linkFileToUpload, attachFileToTargets, claimIngest, releaseIngestClaim } from "@/lib/workspace-files";
+import { getFile, findIndexedWorkspaceFile, parkOrReuseFile, linkFileToUpload, attachFileToTargets, claimIngest, releaseIngestClaim } from "@/lib/workspace-files";
 import { ingestTextToNode, ingestPdfToNode, deleteOrphanNodeIngest, NoExtractableTextError } from "@/lib/node-knowledge-ingest";
 import { discoverManual } from "@/lib/manual-discovery";
 import { safeDownloadPdf } from "@/lib/safe-download";
@@ -364,6 +369,45 @@ describe("the confirmed nameplate becomes a citable source", () => {
     vi.mocked(safeDownloadPdf).mockResolvedValue(pdfDownload());
     await POST(makeReq(baseBody), makeParams(NOTEBOOK_ID));
     expect(updateNotebook).not.toHaveBeenCalled();
+  });
+});
+
+describe("one-tap reviewed manual", () => {
+  const identity = { manufacturer: "AutomationDirect.com", model: "GS11N-20P2" };
+  const sha256 = reviewedManualFor(identity)!.sha256;
+
+  it.each([true, false])("reuses the indexed GS10 PDF and checks persisted searchability (%s)", async (searchable) => {
+    vi.mocked(findIndexedWorkspaceFile).mockResolvedValue({
+      fileId: MANUAL_FILE_ID, uploadId: MANUAL_DOC_ID, reused: true,
+    });
+    vi.mocked(listSources).mockResolvedValue([{ docId: MANUAL_DOC_ID, searchable } as never]);
+    stubManualChunks([
+      { content: "DURApulse GS10 Drive User Manual\nOriginal Instructions", page: 1 },
+      { content: "Warnings and Trademarks", page: 3 },
+      { content: "AutomationDirect GS10 Drives. Model Name: GS11N-20P2 GS11N-20P5.", page: 26 },
+    ]);
+
+    const res = await POST(makeReq({ ...baseBody, identity, reviewedManualSha256: sha256 }), makeParams(NOTEBOOK_ID));
+    const body = await res.json();
+    expect(body.status).toBe(searchable ? "complete" : "reviewed_manual_unavailable");
+    expect(body.manual?.docId ?? null).toBe(searchable ? MANUAL_DOC_ID : null);
+    expect(findIndexedWorkspaceFile).toHaveBeenCalledWith(session.tenantId, sha256);
+    expect(listSources).toHaveBeenCalledWith(session.tenantId, NOTEBOOK_ID);
+    expect(discoverManual).not.toHaveBeenCalled();
+    expect(safeDownloadPdf).not.toHaveBeenCalled();
+    expect(ingestPdfToNode).not.toHaveBeenCalled();
+  });
+
+  it("refuses the old match after a model correction", async () => {
+    const res = await POST(makeReq({
+      ...baseBody,
+      identity: { ...identity, model: "GS11N-20P25" },
+      reviewedManualSha256: sha256,
+    }), makeParams(NOTEBOOK_ID));
+    expect((await res.json()).status).toBe("reviewed_manual_unavailable");
+    expect(findIndexedWorkspaceFile).not.toHaveBeenCalled();
+    expect(discoverManual).not.toHaveBeenCalled();
+    expect(safeDownloadPdf).not.toHaveBeenCalled();
   });
 });
 

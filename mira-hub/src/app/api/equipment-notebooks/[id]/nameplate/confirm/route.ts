@@ -33,13 +33,14 @@ import {
   getNotebook,
   attachSource,
   findVisibleOriginSource,
+  listSources,
   markNameplateDocVerified,
   supersedePriorOriginSources,
 } from "@/lib/equipment-notebooks";
 import { getFile } from "@/lib/workspace-files";
 import { materializeDerivedTextDoc } from "@/capabilities/photo-source";
 import { NAMEPLATE_BODY_MARK, NAMEPLATE_OPENER } from "@/capabilities/photo-document-text";
-import { acquireManualForIdentity } from "@/capabilities/manual-acquisition";
+import { acquireManualForIdentity, type ManualAcquisitionOutcome } from "@/capabilities/manual-acquisition";
 import { acquisitionEnabled, acquisitionKey, runManualAcquisition } from "@/capabilities/notebook-manual-acquisition";
 import {
   adoptNameplateIdentity,
@@ -62,6 +63,7 @@ export type ConfirmStatus =
   | "no_extractable_text"
   | "manufacturer_model_required"
   | "nameplate_not_indexed"
+  | "reviewed_manual_unavailable"
   | "download_rejected"
   // A per-user/tenant/global provider-query cap is at capacity RIGHT NOW
   // (#4160 S4, PRD R5) — never the same as "no manual exists".
@@ -596,12 +598,23 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       discovery: { requested: false },
     });
   }
+  const reviewedManualSha256 = typeof body.reviewedManualSha256 === "string" ? body.reviewedManualSha256 : undefined;
+  const respondWithManual = async (acquired: ManualAcquisitionOutcome) => {
+    if (reviewedManualSha256 !== undefined) {
+      const docId = (acquired.payload.manual as { docId?: string | null } | undefined)?.docId;
+      const searchable = acquired.status === "complete" && docId &&
+        (await listSources(ctx.tenantId, notebookId)).some((source) => source.docId === docId && source.searchable);
+      if (!searchable) return respond("reviewed_manual_unavailable", { message: acquired.payload.message });
+    }
+    return respond(acquired.status, acquired.payload);
+  };
   const acquireInput = {
     tenantId: ctx.tenantId,
     userId: ctx.userId ?? null,
     notebookId,
     nodeId: notebook.nodeId,
     identity,
+    ...(reviewedManualSha256 !== undefined ? { reviewedManualSha256 } : {}),
   };
   // #4160 S7 — with the acquisition flag on, and ONLY when the confirmed
   // nameplate identity is this notebook's own confirmed identity, the search
@@ -638,8 +651,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   });
   if (acquisitionEnabled(ctx.tenantId) && ownKey !== null && ownKey === nameplateKey) {
     const run = await runManualAcquisition(acquireInput);
-    if (run.started && run.outcome) return respond(run.outcome.status, run.outcome.payload);
+    if (run.started && run.outcome) return respondWithManual(run.outcome);
   }
-  const acquired = await acquireManualForIdentity(acquireInput);
-  return respond(acquired.status, acquired.payload);
+  return respondWithManual(await acquireManualForIdentity(acquireInput));
 }
