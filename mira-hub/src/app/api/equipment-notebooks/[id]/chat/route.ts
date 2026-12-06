@@ -5189,6 +5189,15 @@ async function handleChatTurn(
       // content byte, so the reply is attributed even if the header moves while it
       // streams (#5504 Codex F1). No actions: nothing was refused.
       if (componentScope) controller.enqueue(enc.encode(sse(componentTurnFrame(componentScope, false))));
+      // #6240 R2 F4 (SAFETY): the energized-electrical directive is known before generation, so it
+      // goes out now, on the same basis-less evidence field every client already reads, instead of
+      // after the provider answers. A Stop during generation then still shows the warning without a
+      // history reload. Sent once: the later evidence frames leave it off when it was announced here.
+      let hazardAnnounced = false;
+      if (hazardEntries.length > 0) {
+        controller.enqueue(enc.encode(sse({ kind: "evidence", hazardEntries: [...hazardEntries] } satisfies NotebookEvidenceFrame)));
+        hazardAnnounced = true;
+      }
       // Citations are emitted AFTER generation, filtered to what the answer
       // actually cited — so a refusal ships no pages and a grounded answer ships
       // only its supporting evidence (no retrieved-but-unused pages as proof).
@@ -6812,7 +6821,7 @@ async function handleChatTurn(
               };
       if (machineEntry) evidenceFrame.machineEvidence = machineEntry;
       if (visualEntry) evidenceFrame.visualEvidence = visualEntry;
-      if (hazardEntries.length > 0) evidenceFrame.hazardEntries = hazardEntries;
+      if (hazardEntries.length > 0 && !hazardAnnounced) evidenceFrame.hazardEntries = hazardEntries;
       if (identityDisputed) evidenceFrame.identityDisputed = true;
       // Mission 001: the observed-state key rides the same frame (the frame
       // type lives in a guarded lib file, so it is attached without widening it).
@@ -7046,7 +7055,7 @@ async function handleChatTurn(
         if (visualEntry) controller.enqueue(enc.encode(sse(visualEvidenceMarker(visualEntry))));
       } else if (outputRejected?.kind !== "output_hygiene") {
         controller.enqueue(enc.encode(sse(evidenceFrame)));
-      } else if (hazardEntries.length > 0) {
+      } else if (hazardEntries.length > 0 && !hazardAnnounced) {
         // #6169 R1 F1 (SAFETY): a rejected reply claims no basis, but the energized-electrical
         // directive the question earned still reaches the technician live — on the same field
         // the saved row and its replay carry, never as a terminal stop.
