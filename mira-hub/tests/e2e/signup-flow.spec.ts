@@ -35,8 +35,8 @@ const RUN_CHECKOUT_CHECK = process.env.SMOKE_CHECKOUT_CHECK === "1";
 // Pricing page — trial CTA + Stripe checkout gate
 // ---------------------------------------------------------------------------
 
-test.describe("factorylm.com/pricing — Option A checkout or contact CTA", () => {
-  test("pricing serves Option A ($0 Solo + $97/mo Plant Team) when checkout is enabled, or routes to Mike on /demo", async ({
+test.describe("factorylm.com/pricing — Option B checkout or contact CTA", () => {
+  test("pricing serves Option B (four MIRA plans) when checkout is enabled, or routes to Mike on /demo", async ({
     page,
   }) => {
     const res = await page.goto(WEB + "/pricing", {
@@ -50,17 +50,19 @@ test.describe("factorylm.com/pricing — Option A checkout or contact CTA", () =
 
     const pathname = new URL(page.url()).pathname;
     if (pathname === "/pricing") {
-      // Option A self-serve pricing (PLG_CHECKOUT_ENABLED=1, PR #6341).
+      // Option B self-serve pricing when PLG_CHECKOUT_ENABLED is on.
       await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
         "href",
         "https://factorylm.com/pricing",
       );
-      await expect(page.locator('[data-plan="solo-technician"]')).toBeVisible();
-      await expect(page.locator('[data-plan="plant-team"]')).toBeVisible();
-      await expect(page.locator('a[href="/api/checkout/session"]').first()).toBeVisible();
+      for (const plan of ["free", "solo-tech", "plant-team", "connected-pilot"]) {
+        await expect(page.locator('[data-plan="' + plan + '"]')).toBeVisible();
+      }
+      await expect(page.locator('a[href="/api/checkout/session?product=solo-tech"]')).toBeVisible();
+      await expect(page.locator('a[href="/api/checkout/session?product=plant-team"]')).toBeVisible();
       const body = await page.locator("body").innerText();
       expect(body).toContain("$0");
-      expect(body).toContain("$97");
+      for (const price of ["$29", "$499", "$2,500+"]) expect(body).toContain(price);
       expect(body).not.toMatch(/book assessment/i);
       return;
     }
@@ -84,7 +86,7 @@ test.describe("factorylm.com/pricing — Option A checkout or contact CTA", () =
     test.skip(!RUN_CHECKOUT_CHECK, "checkout→Stripe gate is off until a sellable product ships (set SMOKE_CHECKOUT_CHECK=1)");
     // GET /api/checkout/session creates a Stripe Checkout session and 303s
     // to checkout.stripe.com — no tenant ID required (anonymous trial entry).
-    const res = await request.get(WEB + "/api/checkout/session", {
+    const res = await request.get(WEB + "/api/checkout/session?product=plant-team", {
       maxRedirects: 0,
     });
     expect(res.status()).toBe(303);

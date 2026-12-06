@@ -41,24 +41,26 @@ test.describe("factorylm.com — marketing site", () => {
     await expect(page).toHaveTitle(/FactoryLM/i);
   });
 
-  test("pricing: serves Option A ($0 Solo + $97/mo Plant Team) when enabled, or redirects to /demo", async ({ page }) => {
+  test("pricing: serves Option B (four MIRA plans) when enabled, or redirects to /demo", async ({ page }) => {
     const res = await page.goto(WEB + "/pricing", { waitUntil: "domcontentloaded" });
     expect(res?.status()).toBe(200);
     await expect(page).toHaveTitle(/FactoryLM/i);
 
     const pathname = new URL(page.url()).pathname;
     if (pathname === "/pricing") {
-      // Option A self-serve pricing (PLG_CHECKOUT_ENABLED=1, PR #6341).
+      // Option B self-serve pricing when PLG_CHECKOUT_ENABLED is on.
       await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
         "href",
         "https://factorylm.com/pricing",
       );
-      await expect(page.locator('[data-plan="solo-technician"]')).toBeVisible();
-      await expect(page.locator('[data-plan="plant-team"]')).toBeVisible();
-      await expect(page.locator('a[href="/api/checkout/session"]').first()).toBeVisible();
+      for (const plan of ["free", "solo-tech", "plant-team", "connected-pilot"]) {
+        await expect(page.locator('[data-plan="' + plan + '"]')).toBeVisible();
+      }
+      await expect(page.locator('a[href="/api/checkout/session?product=solo-tech"]')).toBeVisible();
+      await expect(page.locator('a[href="/api/checkout/session?product=plant-team"]')).toBeVisible();
       const body = await page.locator("body").innerText();
       expect(body).toContain("$0");
-      expect(body).toContain("$97");
+      for (const price of ["$29", "$499", "$2,500+"]) expect(body).toContain(price);
       return;
     }
 

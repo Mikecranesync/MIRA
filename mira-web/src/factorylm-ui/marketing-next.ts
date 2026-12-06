@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { hubOrigin, hubUrl, PRODUCTION_HUB_ORIGIN } from "../capabilities/hub-origin.js";
 import { isCheckoutEnabled } from "../capabilities/checkout-gate.js";
-import { renderOptionAPricingHtml } from "./pricing-plg.js";
+import { renderOptionBPricingHtml } from "./pricing-plg.js";
 import { escapeHtml, renderEquipmentGuideHtml, renderKnowledgeHubHtml } from "./content-system.js";
 import {
   CONTENT_LAST_UPDATED,
@@ -43,6 +43,31 @@ function inScope(pathname: string): boolean {
   const policyAsset = pathname.startsWith("/factorylm-next-assets/");
   if (freePolicy || policyAsset) return true;
   return process.env.MIRA_FREE_TECHNICIANS === "true" && process.env.FACTORYLM_MARKETING_NEXT === "true";
+}
+
+function withProofVideoSlots(html: string): string {
+  const hero = html.indexOf('<section class="hero next-hero">');
+  const end = hero < 0 ? -1 : html.indexOf("</section>", hero);
+  if (end < 0) return html;
+  const boundary = end + "</section>".length;
+  const slots = `
+<section class="section tight" aria-label="Field demonstrations" data-proof-videos>
+  <div class="wrap" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:var(--fl-workspace-space-4)">
+    <figure class="card" data-proof-video="bare-hand-belt" style="margin:0">
+      <div aria-hidden="true" style="aspect-ratio:16/9;background:var(--fl-workspace-bg);border:1px solid var(--fl-workspace-line);border-radius:var(--fl-workspace-radius-card);margin-bottom:var(--fl-workspace-space-3)"></div>
+      <figcaption>Bare-Hand Belt Test</figcaption>
+    </figure>
+    <figure class="card" data-proof-video="airplane-mode" style="margin:0">
+      <div aria-hidden="true" style="aspect-ratio:16/9;background:var(--fl-workspace-bg);border:1px solid var(--fl-workspace-line);border-radius:var(--fl-workspace-radius-card);margin-bottom:var(--fl-workspace-space-3)"></div>
+      <figcaption>Airplane Mode Test</figcaption>
+    </figure>
+    <figure class="card" data-proof-video="shift-passdown" style="margin:0">
+      <div aria-hidden="true" style="aspect-ratio:16/9;background:var(--fl-workspace-bg);border:1px solid var(--fl-workspace-line);border-radius:var(--fl-workspace-radius-card);margin-bottom:var(--fl-workspace-space-3)"></div>
+      <figcaption>2 AM Shift Passdown</figcaption>
+    </figure>
+  </div>
+</section>`;
+  return html.slice(0, boundary) + slots + html.slice(boundary);
 }
 
 /** The marketing site never answers on the Hub's own host (Codex F38): nginx
@@ -231,7 +256,7 @@ export function createFactorylmMarketingRouter() {
       return new Response(c.req.method === "HEAD" ? null : body, { status: 200, headers });
     };
     if (url.pathname === "/pricing" && isCheckoutEnabled()) {
-      return renderDynamicHtml(renderOptionAPricingHtml({ checkoutStatus: url.searchParams.get("checkout") }));
+      return renderDynamicHtml(renderOptionBPricingHtml({ checkoutStatus: url.searchParams.get("checkout") }));
     }
     if (url.pathname === "/equipment") {
       return renderDynamicHtml(
@@ -260,7 +285,8 @@ export function createFactorylmMarketingRouter() {
     const bytes = await readFile(new URL("site/" + file, directory));
     const html = file.endsWith(".html");
     const staging = hubOrigin() !== PRODUCTION_HUB_ORIGIN;
-    const body = html ? instrumentMarketingHtml(bytes.toString("utf8"))
+    const source = html ? bytes.toString("utf8") : "";
+    const body = html ? instrumentMarketingHtml(url.pathname === "/" ? withProofVideoSlots(source) : source)
       .replaceAll(PRODUCTION_HUB_ORIGIN + "/signup/", hubUrl("/signup/"))
       .replaceAll(PRODUCTION_HUB_ORIGIN + "/login/", hubUrl("/login/")) : bytes;
     const headers = {
