@@ -55,7 +55,7 @@ beforeEach(() => {
 });
 
 describe("POST /api/work-orders — source_run_diff_id", () => {
-  it("includes the diff id as an INSERT param when provided", async () => {
+  it("inserts a diff reference only through the tenant and verified equipment guard", async () => {
     const { client, calls } = mockClient([
       [/FROM cmms_equipment/, { rows: [{ id: EQUIPMENT_ID, manufacturer: "Allen-Bradley", model_number: "525" }] }],
       [/INSERT INTO work_orders/, { rows: [{ id: "wo-1", work_order_number: "WO-ABC12345", source_run_diff_id: DIFF_ID }] }],
@@ -73,8 +73,10 @@ describe("POST /api/work-orders — source_run_diff_id", () => {
     expect(res.status).toBe(201);
     const insertCall = calls.find(({ sql }) => /INSERT INTO work_orders/.test(sql));
     expect(insertCall).toBeDefined();
-    // client_key (074) is now the final param; assert presence, not position.
-    expect(insertCall!.params).toContain(DIFF_ID);
+    expect(insertCall!.sql).toMatch(/WHERE EXISTS\s*\(/);
+    expect(insertCall!.sql).toMatch(/FROM run_diff/);
+    expect(insertCall!.sql).toMatch(/approval_state = 'verified'/);
+    expect(insertCall!.params).toEqual(expect.arrayContaining([TENANT, EQUIPMENT_ID, DIFF_ID]));
 
     const body = (await res.json()) as { work_order: { source_run_diff_id: string | null } };
     expect(body.work_order.source_run_diff_id).toBe(DIFF_ID);
@@ -97,27 +99,43 @@ describe("POST /api/work-orders — source_run_diff_id", () => {
     expect(res.status).toBe(201);
     const insertCall = calls.find(({ sql }) => /INSERT INTO work_orders/.test(sql));
     expect(insertCall).toBeDefined();
-    expect(insertCall!.params.at(-1)).toBeNull();
+    expect(insertCall!.params.at(-2)).toBeNull();
+    expect(insertCall!.sql).not.toContain("run_diff AS");
   });
 
-  it("rejects a malformed (non-UUID) source_run_diff_id as null rather than passing it through", async () => {
+  it.each(["not-a-uuid", "", 37])("rejects malformed source_run_diff_id %j before inserting", async (source) => {
     const { client, calls } = mockClient([
-      [/FROM cmms_equipment/, { rows: [{ id: EQUIPMENT_ID, manufacturer: "Allen-Bradley", model_number: "525" }] }],
-      [/INSERT INTO work_orders/, { rows: [{ id: "wo-3", work_order_number: "WO-GHI11111", source_run_diff_id: null }] }],
+      [/FROM cmms_equipment/, { rows: [{ id: EQUIPMENT_ID, manufacturer: "AB", model_number: "525" }] }],
+      [/INSERT INTO work_orders/, { rows: [{ id: "unexpected" }] }],
     ]);
     wireClient(client);
 
-    const res = await POST(
-      postReq({
-        equipment_id: EQUIPMENT_ID,
-        description: "Bad diff id",
-        source_run_diff_id: "not-a-uuid",
-      }),
-    );
+    const res = await POST(postReq({
+      equipment_id: EQUIPMENT_ID,
+      description: "Malformed source",
+      source_run_diff_id: source,
+    }));
 
-    expect(res.status).toBe(201);
-    const insertCall = calls.find(({ sql }) => /INSERT INTO work_orders/.test(sql));
-    expect(insertCall!.params.at(-1)).toBeNull();
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "Source run diff is invalid or unavailable" });
+    expect(calls.some(({ sql }) => /INSERT INTO work_orders/.test(sql))).toBe(false);
+  });
+
+  it("returns a generic error when the guarded insert finds no eligible source", async () => {
+    const { client } = mockClient([
+      [/FROM cmms_equipment/, { rows: [{ id: EQUIPMENT_ID, manufacturer: "AB", model_number: "525" }] }],
+      [/INSERT INTO work_orders/, { rows: [] }],
+    ]);
+    wireClient(client);
+
+    const res = await POST(postReq({
+      equipment_id: EQUIPMENT_ID,
+      description: "Unavailable source",
+      source_run_diff_id: DIFF_ID,
+    }));
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "Source run diff is invalid or unavailable" });
   });
 
   it("401 passthrough when unauthenticated", async () => {
@@ -221,6 +239,24 @@ describe("POST /api/work-orders — client_key idempotency", () => {
     expect(body.replayed).toBe(true);
     expect(body.work_order.work_order_number).toBe("WO-EXISTING1");
     expect(calls.some((c) => /INSERT INTO work_orders/.test(c.sql))).toBe(false);
+  });
+
+  it("replays the first result even if the retried source is invalid", async () => {
+    const { client, calls } = mockClient([
+      [/WHERE tenant_id = \$1 AND client_key = \$2/, { rows: [{ ...WO_ROW, source_run_diff_id: DIFF_ID }] }],
+    ]);
+    wireClient(client);
+
+    const res = await POST(postReq({
+      equipment_id: EQUIPMENT_ID,
+      description: "Retried Save",
+      source_run_diff_id: "not-a-uuid",
+      client_key: KEY,
+    }));
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ replayed: true, work_order: { source_run_diff_id: DIFF_ID } });
+    expect(calls).toHaveLength(1);
   });
 
   it("fresh key → 201, INSERT carries client_key as a param and ON CONFLICT clause", async () => {

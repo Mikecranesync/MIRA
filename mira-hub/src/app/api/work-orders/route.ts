@@ -175,11 +175,8 @@ export async function POST(req: NextRequest) {
   const priorityRaw =
     typeof body.priority === "string" ? body.priority.trim().toLowerCase() : "medium";
   const priority = PRIORITY_VALUES.has(priorityRaw) ? priorityRaw : "medium";
-  // Anomaly→work-order provenance link (master-plan T4). Nullable; only set
-  // when the WO was created from a MachineMemoryCard diff deep-link.
-  const sourceRunDiffIdRaw =
-    typeof body.source_run_diff_id === "string" ? body.source_run_diff_id.trim() : "";
-  const sourceRunDiffId = UUID_RE.test(sourceRunDiffIdRaw) ? sourceRunDiffIdRaw : null;
+  const sourceRunDiffId =
+    typeof body.source_run_diff_id === "string" ? body.source_run_diff_id.trim() : null;
   // Idempotency (migration 074, native-mobile Phase 3): an optional
   // client-generated UUID. Same (tenant, client_key) → the FIRST create wins
   // and a replay returns the existing row instead of a duplicate. Non-UUID
@@ -200,6 +197,7 @@ export async function POST(req: NextRequest) {
 
   try {
     let replayed = false;
+    const invalidSource = Symbol("invalid source run diff");
     const row = await withTenantContext(ctx.tenantId, async (c) => {
       // Idempotent replay: if this tenant already created a WO under this
       // client_key, return it as-is (whatever the retried payload says — the
@@ -223,6 +221,10 @@ export async function POST(req: NextRequest) {
         }
       }
 
+      if (body.source_run_diff_id != null && (!sourceRunDiffId || !UUID_RE.test(sourceRunDiffId))) {
+        return invalidSource;
+      }
+
       const eq = await c.query<{
         id: string;
         manufacturer: string | null;
@@ -241,6 +243,27 @@ export async function POST(req: NextRequest) {
         title ||
         `Issue: ${[equipment.manufacturer, equipment.model_number].filter(Boolean).join(" ") || "asset"}`;
 
+      // The historian records run_diff.uns_path at the equipment root, while
+      // tag_path is a source-side topic or a synthetic condition label. The
+      // exact LTREE match binds this source at the INSERT snapshot and prevents
+      // a sibling or descendant machine's diff from being linked by prefix.
+      const sourceGuard = sourceRunDiffId
+        ? `WHERE EXISTS (
+             SELECT 1
+               FROM run_diff AS diff
+              WHERE diff.diff_id = $11::uuid
+                AND diff.tenant_id = $9::text::uuid
+                AND (
+                  SELECT bool_and(asset.uns_path = diff.uns_path)
+                    FROM kg_entities AS asset
+                   WHERE asset.tenant_id = diff.tenant_id
+                     AND asset.entity_type = 'equipment'
+                     AND asset.entity_id = $4::uuid::text
+                     AND asset.approval_state = 'verified'
+                     AND asset.uns_path IS NOT NULL
+                )
+           )`
+        : "";
       const result = await c.query(
         `INSERT INTO work_orders (
             id, work_order_number, source, created_by_agent,
@@ -250,7 +273,7 @@ export async function POST(req: NextRequest) {
             status, priority, route_taken,
             tenant_id, user_id, created_at, updated_at,
             source_run_diff_id, client_key
-          ) VALUES (
+          ) SELECT
             gen_random_uuid(), $1, 'hub_ui', NULL,
             $2, $3, $4,
             $5, $6, $7,
@@ -258,7 +281,7 @@ export async function POST(req: NextRequest) {
             'open'::workorderstatus, $8::prioritylevel, NULL,
             $9, $10, NOW(), NOW(),
             $11, $12
-          )
+          ${sourceGuard}
           ON CONFLICT (tenant_id, client_key) WHERE client_key IS NOT NULL
           DO NOTHING
           RETURNING id, work_order_number, source, created_by_agent,
@@ -301,8 +324,12 @@ export async function POST(req: NextRequest) {
           return winner.rows[0];
         }
       }
-      return null;
+      return sourceRunDiffId ? invalidSource : null;
     });
+
+    if (row === invalidSource) {
+      return NextResponse.json({ error: "Source run diff is invalid or unavailable" }, { status: 400 });
+    }
 
     if (!row) {
       return NextResponse.json({ error: "Asset not found for this tenant" }, { status: 404 });
