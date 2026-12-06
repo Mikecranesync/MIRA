@@ -1,6 +1,170 @@
+# FactoryLM robots.txt
+# Separates search & AI-search discovery (allowed on public content)
+# from bulk model-training crawlers (disallowed).
+# Private application, auth, billing, and API routes remain blocked for all bots.
+
+# ── Traditional search engines ────────────────────────────────────────────────
+User-agent: Googlebot
+Allow: /
+Disallow: /api/
+Disallow: /hub/
+Disallow: /admin/
+Disallow: /dashboard/
+Disallow: /login
+Disallow: /signup
+Disallow: /m/
+Disallow: /activated
+Disallow: /billing
+
+User-agent: Bingbot
+Allow: /
+Disallow: /api/
+Disallow: /hub/
+Disallow: /admin/
+Disallow: /dashboard/
+Disallow: /login
+Disallow: /signup
+Disallow: /m/
+Disallow: /activated
+Disallow: /billing
+
+User-agent: Applebot
+Allow: /
+Disallow: /api/
+Disallow: /hub/
+Disallow: /admin/
+Disallow: /dashboard/
+Disallow: /login
+Disallow: /signup
+Disallow: /m/
+Disallow: /activated
+Disallow: /billing
+
+# ── AI search & live citation fetchers (allowed on public content) ────────────
+User-agent: OAI-SearchBot
+Allow: /
+Disallow: /api/
+Disallow: /hub/
+Disallow: /admin/
+Disallow: /dashboard/
+Disallow: /login
+Disallow: /signup
+Disallow: /m/
+Disallow: /activated
+Disallow: /billing
+
+User-agent: ChatGPT-User
+Allow: /
+Disallow: /api/
+Disallow: /hub/
+Disallow: /admin/
+Disallow: /dashboard/
+Disallow: /login
+Disallow: /signup
+Disallow: /m/
+Disallow: /activated
+Disallow: /billing
+
+User-agent: PerplexityBot
+Allow: /
+Disallow: /api/
+Disallow: /hub/
+Disallow: /admin/
+Disallow: /dashboard/
+Disallow: /login
+Disallow: /signup
+Disallow: /m/
+Disallow: /activated
+Disallow: /billing
+
+User-agent: Perplexity-User
+Allow: /
+Disallow: /api/
+Disallow: /hub/
+Disallow: /admin/
+Disallow: /dashboard/
+Disallow: /login
+Disallow: /signup
+Disallow: /m/
+Disallow: /activated
+Disallow: /billing
+
+User-agent: Claude-SearchBot
+Allow: /
+Disallow: /api/
+Disallow: /hub/
+Disallow: /admin/
+Disallow: /dashboard/
+Disallow: /login
+Disallow: /signup
+Disallow: /m/
+Disallow: /activated
+Disallow: /billing
+
+User-agent: Claude-User
+Allow: /
+Disallow: /api/
+Disallow: /hub/
+Disallow: /admin/
+Disallow: /dashboard/
+Disallow: /login
+Disallow: /signup
+Disallow: /m/
+Disallow: /activated
+Disallow: /billing
+
+User-agent: DuckAssistBot
+Allow: /
+Disallow: /api/
+Disallow: /hub/
+Disallow: /admin/
+Disallow: /dashboard/
+Disallow: /login
+Disallow: /signup
+Disallow: /m/
+Disallow: /activated
+Disallow: /billing
+
+# ── Bulk AI model-training crawlers (disallowed) ──────────────────────────────
+User-agent: GPTBot
+Disallow: /
+
+User-agent: Google-Extended
+Disallow: /
+
+User-agent: Applebot-Extended
+Disallow: /
+
+User-agent: ClaudeBot
+Disallow: /
+
+User-agent: anthropic-ai
+Disallow: /
+
+User-agent: CCBot
+Disallow: /
+
+User-agent: Bytespider
+Disallow: /
+
+User-agent: Meta-ExternalAgent
+Disallow: /
+
+User-agent: Amazonbot
+Disallow: /
+
+# ── Default policy ────────────────────────────────────────────────────────────
 User-agent: *
 Allow: /
 Disallow: /api/
 Disallow: /hub/
+Disallow: /admin/
+Disallow: /dashboard/
+Disallow: /login
+Disallow: /signup
+Disallow: /m/
+Disallow: /activated
+Disallow: /billing
+
 Sitemap: https://factorylm.com/sitemap.xml
 Sitemap: https://factorylm.com/sitemap-site.xml

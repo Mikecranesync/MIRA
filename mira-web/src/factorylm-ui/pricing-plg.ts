@@ -98,6 +98,7 @@ export function renderOptionAPricingHtml(options: OptionAPricingOptions = {}): s
     <a href="/pricing">Pricing</a>
     <a href="/#how-it-works">How it works</a>
     <a href="/about">About</a>
+    <a href="/equipment">Equipment guides</a>
     <a href="/blog">Blog</a>
     <a href="https://factorylm.com/security">Security</a>
     <div class="drawer-ctas">
@@ -182,7 +183,7 @@ export function renderOptionAPricingHtml(options: OptionAPricingOptions = {}): s
       <p>Maintenance intelligence for your digital transformation. Start with your equipment manuals and electrical prints.</p>
       <p class="safety">Check answers against the cited document. Disconnect power per the equipment manual and lock out per site procedure.</p>
     </div>
-    <div><h4>Product</h4><a href="/mira">MIRA</a><a href="/pricing">Pricing</a><a href="/#how-it-works">How it works</a><a href="https://app.factorylm.com/signup/">Start free</a><a href="/blog">Blog</a><a href="/blog/fault-codes">Fault code library</a></div>
+    <div><h4>Product</h4><a href="/mira">MIRA</a><a href="/equipment">Equipment guides</a><a href="/pricing">Pricing</a><a href="/#how-it-works">How it works</a><a href="https://app.factorylm.com/signup/">Start free</a><a href="/blog">Blog</a><a href="/blog/fault-codes">Fault code library</a></div>
     <div><h4>Company</h4><a href="/about">About</a><a href="/demo">Request a demo</a><a href="https://factorylm.com/status">Status</a></div>
     <div><h4>Trust</h4><a href="https://factorylm.com/security">Security</a><a href="https://factorylm.com/trust">Trust center</a><a href="/limitations">Limitations &amp; safety</a></div>
     <div><h4>Legal</h4><a href="https://factorylm.com/privacy">Privacy</a><a href="https://factorylm.com/terms">Terms</a></div>
