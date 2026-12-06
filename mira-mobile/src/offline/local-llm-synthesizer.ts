@@ -1,18 +1,46 @@
 import { Capacitor } from "@capacitor/core";
 import {
   assertModelFitsDevice,
+  OFFLINE_MODEL_MANIFESTS,
   PHI4_MINI_Q4_MANIFEST,
+  QWEN25_15B_Q4_MANIFEST,
+  selectDefaultModelForDevice,
+  type DeviceMemoryInfo,
   type LocalLLMPlugin,
+  type OfflineModelManifest,
 } from "../plugins/local-llm-contract";
 import { LocalLLM } from "../plugins/local-llm";
 import type { ConceptPair, PackItem, PackResult } from "./pack-search";
 
-const MAX_CONTEXT_CHARS = 3600;
-const MAX_ITEM_EXCERPT_CHARS = 700;
 const MAX_QUESTION_CHARS = 1000;
-const DEFAULT_MAX_TOKENS = 384;
 const DEFAULT_TEMPERATURE = 0.2;
-const GENERATION_TIMEOUT_MS = 90_000;
+
+export interface SynthesisBounds {
+  maxContextChars: number;
+  maxItemExcerptChars: number;
+  maxCrosswalkExcerptChars: number;
+  defaultMaxTokens: number;
+  generationTimeoutMs: number;
+}
+
+export function getSynthesisBounds(maxContextTokens: number): SynthesisBounds {
+  if (maxContextTokens <= 1024) {
+    return {
+      maxContextChars: 1800,
+      maxItemExcerptChars: 400,
+      maxCrosswalkExcerptChars: 200,
+      defaultMaxTokens: 220,
+      generationTimeoutMs: 60_000,
+    };
+  }
+  return {
+    maxContextChars: 3600,
+    maxItemExcerptChars: 700,
+    maxCrosswalkExcerptChars: 320,
+    defaultMaxTokens: 384,
+    generationTimeoutMs: 90_000,
+  };
+}
 
 const GROUNDED_SYSTEM_PROMPT =
   "You are MIRA, an industrial maintenance assistant running offline on a technician's tablet. " +
@@ -71,7 +99,7 @@ function dedupeItems(items: readonly PackItem[]): PackItem[] {
   );
 }
 
-function formatLookupEntry(item: PackItem): string {
+function formatLookupEntry(item: PackItem, maxExcerptChars: number): string {
   const pageText =
     item.provenance_tier === "manual_cited"
       ? formatPages(item.printed_page, item.pdf_page)
@@ -79,15 +107,15 @@ function formatLookupEntry(item: PackItem): string {
         ? `shipped pack, ${formatPages(item.printed_page, item.pdf_page)}`
         : "manual page unavailable";
   const header = `[${item.doc_id} | ${[item.series, item.code].filter(Boolean).join(" ")} | ${item.title} | ${pageText}]`;
-  const excerpt = truncateText(item.excerpt || item.body, MAX_ITEM_EXCERPT_CHARS);
+  const excerpt = truncateText(item.excerpt || item.body, maxExcerptChars);
   return excerpt ? `${header}\n${excerpt}` : header;
 }
 
-function formatCrosswalkEntry(pair: ConceptPair): string {
+function formatCrosswalkEntry(pair: ConceptPair, maxExcerptChars: number): string {
   const srcPage = pair.source_page || "page unavailable";
   const tgtPage = pair.target_page || "page unavailable";
-  const srcDetail = truncateText(pair.source_excerpt || pair.source_title, 320);
-  const tgtDetail = truncateText(pair.target_excerpt || pair.target_title, 320);
+  const srcDetail = truncateText(pair.source_excerpt || pair.source_title, maxExcerptChars);
+  const tgtDetail = truncateText(pair.target_excerpt || pair.target_title, maxExcerptChars);
   const lines = [
     `[${pair.label}: ${pair.source_series} ${pair.source_code} (${pair.source_doc_id}, ${srcPage}) -> ${pair.target_series} ${pair.target_code} (${pair.target_doc_id}, ${tgtPage})]`,
   ];
@@ -96,19 +124,21 @@ function formatCrosswalkEntry(pair: ConceptPair): string {
   return lines.join("\n");
 }
 
-function packEntries(packResult: PackResult): string[] {
+function packEntries(packResult: PackResult, bounds: SynthesisBounds): string[] {
   if (packResult.kind === "crosswalk") {
-    return packResult.pairs.map(formatCrosswalkEntry);
+    return packResult.pairs.map((pair) => formatCrosswalkEntry(pair, bounds.maxCrosswalkExcerptChars));
   }
-  return dedupeItems(packResult.items).map(formatLookupEntry);
+  return dedupeItems(packResult.items).map((item) => formatLookupEntry(item, bounds.maxItemExcerptChars));
 }
 
 export function buildLocalSynthesisPrompt(
   question: string,
   packResult: PackResult,
+  maxContextTokens = PHI4_MINI_Q4_MANIFEST.maxContextTokens,
 ): LocalSynthesisPrompt {
+  const bounds = getSynthesisBounds(maxContextTokens);
   const cleanQuestion = truncateText(question, MAX_QUESTION_CHARS);
-  const entries = packEntries(packResult);
+  const entries = packEntries(packResult, bounds);
 
   if (entries.length === 0) {
     return {
@@ -122,7 +152,7 @@ export function buildLocalSynthesisPrompt(
   let usedChars = 0;
   for (const entry of entries) {
     const separatorChars = bounded.length > 0 ? 2 : 0;
-    const remaining = MAX_CONTEXT_CHARS - usedChars - separatorChars;
+    const remaining = bounds.maxContextChars - usedChars - separatorChars;
     if (remaining < 80) break;
     const slice = entry.length <= remaining ? entry : truncateText(entry, remaining);
     bounded.push(slice);
@@ -134,6 +164,18 @@ export function buildLocalSynthesisPrompt(
     userPrompt: `Question: ${cleanQuestion}\n\nOffline Pack Excerpts:\n${bounded.join("\n\n")}`,
     hasPackHits: true,
   };
+}
+
+function resolveManifest(
+  requestedModelId: string | undefined,
+  device: DeviceMemoryInfo | null,
+): OfflineModelManifest {
+  if (requestedModelId) {
+    const known = OFFLINE_MODEL_MANIFESTS.find((m) => m.modelId === requestedModelId);
+    if (known) return known;
+  }
+  const selected = device ? selectDefaultModelForDevice(device) : QWEN25_15B_Q4_MANIFEST;
+  return requestedModelId ? { ...selected, modelId: requestedModelId } : selected;
 }
 
 function nextRequestId(): string {
@@ -152,36 +194,54 @@ export async function synthesizeWithLocalLLM(
   }
 
   const plugin = opts.plugin ?? LocalLLM;
-  const modelId = opts.modelId ?? PHI4_MINI_Q4_MANIFEST.modelId;
 
   let listener: { remove: () => Promise<void> } | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let abortListener: (() => void) | null = null;
 
   try {
-    const status = await plugin.getModelStatus({ modelId });
+    let device: DeviceMemoryInfo | null = null;
+    try {
+      device = await plugin.getDeviceMemory();
+    } catch {
+      device = null;
+    }
+    if (opts.signal?.aborted) {
+      return null;
+    }
+
+    const manifest = resolveManifest(opts.modelId, device);
+    const status = await plugin.getModelStatus({ modelId: manifest.modelId });
     if (!status.installed || !status.sha256Verified || !status.path) {
       return null;
     }
 
+    let effectiveContextTokens = manifest.maxContextTokens;
     if (!status.loaded) {
-      const device = await plugin.getDeviceMemory();
+      const mem = device ?? (await plugin.getDeviceMemory());
       assertModelFitsDevice(
         {
-          ...PHI4_MINI_Q4_MANIFEST,
-          modelId: status.modelId || PHI4_MINI_Q4_MANIFEST.modelId,
-          sizeBytes: status.sizeBytes > 0 ? status.sizeBytes : PHI4_MINI_Q4_MANIFEST.sizeBytes,
+          ...manifest,
+          modelId: status.modelId || manifest.modelId,
+          sizeBytes: status.sizeBytes > 0 ? status.sizeBytes : manifest.sizeBytes,
         },
-        device,
+        mem,
       );
       const loadResult = await plugin.loadModel({
         modelPath: status.path,
-        contextTokens: PHI4_MINI_Q4_MANIFEST.maxContextTokens,
+        contextTokens: manifest.maxContextTokens,
         threads: 4,
         gpuLayers: 0,
       });
       if (!loadResult.loaded) {
         return null;
+      }
+      if (
+        typeof loadResult.effectiveContextTokens === "number" &&
+        Number.isFinite(loadResult.effectiveContextTokens) &&
+        loadResult.effectiveContextTokens > 0
+      ) {
+        effectiveContextTokens = Math.min(manifest.maxContextTokens, loadResult.effectiveContextTokens);
       }
     }
 
@@ -189,7 +249,12 @@ export async function synthesizeWithLocalLLM(
       return null;
     }
 
-    const { systemPrompt, userPrompt } = buildLocalSynthesisPrompt(opts.question, opts.packResult);
+    const bounds = getSynthesisBounds(effectiveContextTokens);
+    const { systemPrompt, userPrompt } = buildLocalSynthesisPrompt(
+      opts.question,
+      opts.packResult,
+      effectiveContextTokens,
+    );
     const requestId = nextRequestId();
     let accumulated = "";
     let settled = false;
@@ -231,7 +296,7 @@ export async function synthesizeWithLocalLLM(
         opts.signal.addEventListener("abort", abortListener, { once: true });
       }
 
-      timer = setTimeout(() => cancelAndFinish(), GENERATION_TIMEOUT_MS);
+      timer = setTimeout(() => cancelAndFinish(), bounds.generationTimeoutMs);
 
       opts.onRequestStarted?.(requestId);
       void plugin
@@ -239,7 +304,7 @@ export async function synthesizeWithLocalLLM(
           requestId,
           systemPrompt,
           messages: [{ role: "user", content: userPrompt }],
-          maxTokens: opts.maxTokens ?? DEFAULT_MAX_TOKENS,
+          maxTokens: opts.maxTokens ?? bounds.defaultMaxTokens,
           temperature: opts.temperature ?? DEFAULT_TEMPERATURE,
         })
         .catch(() => finish(null));

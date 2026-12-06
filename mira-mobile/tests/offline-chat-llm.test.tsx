@@ -1,7 +1,13 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PHI4_MINI_Q4_MANIFEST, type ModelDownloadProgressEvent, type ModelStatus, type TokenEvent } from "../src/plugins/local-llm-contract";
+import {
+  PHI4_MINI_Q4_MANIFEST,
+  QWEN25_15B_Q4_MANIFEST,
+  type ModelDownloadProgressEvent,
+  type ModelStatus,
+  type TokenEvent,
+} from "../src/plugins/local-llm-contract";
 
 const { llmMock, searchMock } = vi.hoisted(() => ({
   llmMock: {
@@ -32,7 +38,7 @@ vi.mock("../src/plugins/local-llm", async (importOriginal) => ({
 }));
 
 vi.mock("../src/offline/pack-search", () => ({
-  OFFLINE_PACK_SHA256: "a5ddf5d9aee4edf27ca3a7fcc4a84d03c9a7c8b446e55f1f9662b75f3a31ac31",
+  OFFLINE_PACK_SHA256: "4bc07e898f5703c68638d7ba61a36274ada32f38d70924ae61edb385d722d67c",
   searchBundledPack: searchMock,
 }));
 
@@ -80,18 +86,22 @@ beforeEach(() => {
     totalRamMb: 6144,
     availableRamMb: 2800,
     freeStorageMb: 40_000,
-    recommendedMaxModelBytes: 2_600_000_000,
+    recommendedMaxModelBytes: 1_500_000_000,
   });
   llmMock.getModelStatus.mockResolvedValue({
     installed: false,
-    modelId: PHI4_MINI_Q4_MANIFEST.modelId,
+    modelId: QWEN25_15B_Q4_MANIFEST.modelId,
     path: null,
     sizeBytes: 0,
     sha256Verified: false,
     loaded: false,
     residentRamMb: 0,
   } satisfies ModelStatus);
-  llmMock.loadModel.mockResolvedValue({ loaded: true, residentRamMb: 2100, effectiveContextTokens: 2048 });
+  llmMock.loadModel.mockResolvedValue({
+    loaded: true,
+    residentRamMb: 920,
+    effectiveContextTokens: 1024,
+  });
   llmMock.deleteModel.mockResolvedValue(undefined);
   llmMock.cancelGeneration.mockResolvedValue(undefined);
   llmMock.addListener.mockImplementation(async (eventName: string, cb: unknown) => {
@@ -115,12 +125,12 @@ describe("OfflineChat streaming, Stop cancellation, and Offline AI Model card", 
   it("streams live pending tokens and cancels native generation via Stop button", async () => {
     llmMock.getModelStatus.mockResolvedValue({
       installed: true,
-      modelId: PHI4_MINI_Q4_MANIFEST.modelId,
-      path: "/data/models/phi4.gguf",
-      sizeBytes: PHI4_MINI_Q4_MANIFEST.sizeBytes,
+      modelId: QWEN25_15B_Q4_MANIFEST.modelId,
+      path: `/data/models/${QWEN25_15B_Q4_MANIFEST.filename}`,
+      sizeBytes: QWEN25_15B_Q4_MANIFEST.sizeBytes,
       sha256Verified: true,
       loaded: true,
-      residentRamMb: 2100,
+      residentRamMb: 920,
     } satisfies ModelStatus);
 
     let activeReqId = "";
@@ -149,39 +159,55 @@ describe("OfflineChat streaming, Stop cancellation, and Offline AI Model card", 
     expect(await screen.findByText(/Auxiliary Input/)).toBeTruthy();
   });
 
-  it("renders Offline AI Model card in interactive sidebar and enforces device guard before Wi-Fi download", async () => {
-    llmMock.getDeviceMemory.mockResolvedValueOnce({
-      totalRamMb: 4096,
-      availableRamMb: 1800,
-      freeStorageMb: 40_000,
-      recommendedMaxModelBytes: 2_600_000_000,
+  it("triggers safety gate BEFORE SQLite and LocalLLM in OfflineChat", async () => {
+    render(<OfflineChat onExit={() => {}} exitLabel="Sign in" />);
+    const input = await screen.findByRole("textbox", { name: "Ask MIRA" });
+    fireEvent.change(input, {
+      target: { value: "How do I measure current on a live 480V motor starter with a clamp meter?" },
     });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
 
+    expect(await screen.findByText(/OFFLINE — Safety Interlock/)).toBeTruthy();
+    expect(searchMock).not.toHaveBeenCalled();
+    expect(llmMock.loadModel).not.toHaveBeenCalled();
+    expect(llmMock.generateStream).not.toHaveBeenCalled();
+  });
+
+  it("shows Qwen2.5 1.5B (986 MB) on 6 GB Tab S9 FE, enforces device guard before Wi-Fi download, and deletes cleanly", async () => {
     render(<OfflineChat onExit={() => {}} exitLabel="Sign in" />);
     const card = await screen.findByTestId("offline-model-card");
     const aside = card.closest("aside");
     expect(aside?.hasAttribute("inert")).toBe(false);
+    expect(await within(card).findByText("Qwen2.5 1.5B")).toBeTruthy();
+    expect(within(card).getByTestId("offline-model-status").textContent).toBe("Not installed (986 MB)");
 
+    // Reject a <4000 MB RAM device before calling downloadModel.
+    llmMock.getDeviceMemory.mockResolvedValueOnce({
+      totalRamMb: 3072,
+      availableRamMb: 1200,
+      freeStorageMb: 40_000,
+      recommendedMaxModelBytes: 1_500_000_000,
+    });
     const downloadBtn = within(card).getByRole("button", { name: "Download over Wi-Fi" });
     fireEvent.click(downloadBtn);
-    expect(await within(card).findByText(/requires >=5500 MB RAM/i)).toBeTruthy();
+    expect(await within(card).findByText(/requires >=4000 MB RAM/i)).toBeTruthy();
     expect(llmMock.downloadModel).not.toHaveBeenCalled();
 
-    // Now succeed on a 6 GB Tab S9 FE and show verifying + Delete button.
+    // Succeed on 6 GB Tab S9 FE and show verifying + Delete button.
     llmMock.downloadModel.mockImplementationOnce(async () => {
       for (const h of progressHandlers) {
         h({
-          modelId: PHI4_MINI_Q4_MANIFEST.modelId,
-          bytesDownloaded: PHI4_MINI_Q4_MANIFEST.sizeBytes,
-          totalBytes: PHI4_MINI_Q4_MANIFEST.sizeBytes,
+          modelId: QWEN25_15B_Q4_MANIFEST.modelId,
+          bytesDownloaded: QWEN25_15B_Q4_MANIFEST.sizeBytes,
+          totalBytes: QWEN25_15B_Q4_MANIFEST.sizeBytes,
           phase: "verifying",
         });
       }
       return {
         installed: true,
-        modelId: PHI4_MINI_Q4_MANIFEST.modelId,
-        path: "/data/models/phi4.gguf",
-        sizeBytes: PHI4_MINI_Q4_MANIFEST.sizeBytes,
+        modelId: QWEN25_15B_Q4_MANIFEST.modelId,
+        path: `/data/models/${QWEN25_15B_Q4_MANIFEST.filename}`,
+        sizeBytes: QWEN25_15B_Q4_MANIFEST.sizeBytes,
         sha256Verified: true,
         loaded: false,
         residentRamMb: 0,
@@ -190,10 +216,17 @@ describe("OfflineChat streaming, Stop cancellation, and Offline AI Model card", 
 
     fireEvent.click(within(card).getByRole("button", { name: "Download over Wi-Fi" }));
     expect(await within(card).findByText(/Ready \(SHA-256 verified\)/i)).toBeTruthy();
+    expect(llmMock.downloadModel).toHaveBeenCalledWith(
+      expect.objectContaining({
+        modelId: QWEN25_15B_Q4_MANIFEST.modelId,
+        sha256: QWEN25_15B_Q4_MANIFEST.sha256,
+        sizeBytes: QWEN25_15B_Q4_MANIFEST.sizeBytes,
+      }),
+    );
 
     llmMock.getModelStatus.mockResolvedValueOnce({
       installed: false,
-      modelId: PHI4_MINI_Q4_MANIFEST.modelId,
+      modelId: QWEN25_15B_Q4_MANIFEST.modelId,
       path: null,
       sizeBytes: 0,
       sha256Verified: false,
@@ -203,9 +236,32 @@ describe("OfflineChat streaming, Stop cancellation, and Offline AI Model card", 
     fireEvent.click(within(card).getByRole("button", { name: "Delete" }));
     await waitFor(() => {
       expect(llmMock.deleteModel).toHaveBeenCalledWith({
-        modelId: PHI4_MINI_Q4_MANIFEST.modelId,
+        modelId: QWEN25_15B_Q4_MANIFEST.modelId,
       });
     });
     expect(await within(card).findByRole("button", { name: "Download over Wi-Fi" })).toBeTruthy();
+  });
+
+  it("shows Phi-4-mini 3.8B (Q4_K_M) (2.49 GB) on a 12 GB Android tablet", async () => {
+    llmMock.getDeviceMemory.mockResolvedValue({
+      totalRamMb: 12_288,
+      availableRamMb: 6500,
+      freeStorageMb: 80_000,
+      recommendedMaxModelBytes: 4_800_000_000,
+    });
+    llmMock.getModelStatus.mockResolvedValue({
+      installed: false,
+      modelId: PHI4_MINI_Q4_MANIFEST.modelId,
+      path: null,
+      sizeBytes: 0,
+      sha256Verified: false,
+      loaded: false,
+      residentRamMb: 0,
+    } satisfies ModelStatus);
+
+    render(<OfflineChat onExit={() => {}} exitLabel="Sign in" />);
+    const card = await screen.findByTestId("offline-model-card");
+    expect(await within(card).findByText("Phi-4-mini 3.8B (Q4_K_M)")).toBeTruthy();
+    expect(within(card).getByTestId("offline-model-status").textContent).toBe("Not installed (2.49 GB)");
   });
 });

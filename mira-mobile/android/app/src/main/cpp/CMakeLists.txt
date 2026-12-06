@@ -42,6 +42,9 @@ else()
     target_compile_options(mira_llama PRIVATE -O3 -std=c++17)
 endif()
 
+# Android 15 16 KB ELF page-size alignment
+target_link_options(mira_llama PRIVATE "-Wl,-z,max-page-size=16384" "-Wl,-z,common-page-size=16384")
+
 find_library(ANDROID_LIB android)
 find_library(LOG_LIB log)
 

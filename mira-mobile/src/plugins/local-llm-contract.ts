@@ -14,6 +14,21 @@ export interface OfflineModelManifest {
 }
 
 export const STORAGE_SAFETY_MARGIN_BYTES = 512_000_000;
+export const LOW_RAM_DEVICE_THRESHOLD_MB = 6500;
+
+export const QWEN25_15B_Q4_MANIFEST: OfflineModelManifest = {
+  modelId: "qwen2.5-1.5b-q4",
+  displayName: "Qwen2.5 1.5B",
+  backend: "llama_cpp_jni",
+  filename: "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf",
+  downloadUrl:
+    "https://huggingface.co/bartowski/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/Qwen2.5-1.5B-Instruct-Q4_K_M.gguf",
+  sha256: "1adf0b11065d8ad2e8123ea110d1ec956dab4ab038eab665614adba04b6c3370",
+  sizeBytes: 986_048_768,
+  minDeviceRamMb: 4000,
+  maxContextTokens: 1024,
+  quantization: "Q4_K_M",
+};
 
 export const PHI4_MINI_Q4_MANIFEST: OfflineModelManifest = {
   modelId: "phi4-mini-q4",
@@ -24,14 +39,29 @@ export const PHI4_MINI_Q4_MANIFEST: OfflineModelManifest = {
     "https://huggingface.co/bartowski/microsoft_Phi-4-mini-instruct-GGUF/resolve/main/microsoft_Phi-4-mini-instruct-Q4_K_M.gguf",
   sha256: "01999f17c39cc3074afae5e9c539bc82d45f2dd7faa3917c66cbef76fce8c0c2",
   sizeBytes: 2_491_874_688,
-  minDeviceRamMb: 5500,
+  minDeviceRamMb: 7500,
   maxContextTokens: 2048,
   quantization: "Q4_K_M",
 };
 
 export const TAB_S9_FE_SAFE_MODELS: readonly OfflineModelManifest[] = [
+  QWEN25_15B_Q4_MANIFEST,
+];
+
+export const OFFLINE_MODEL_MANIFESTS: readonly OfflineModelManifest[] = [
+  QWEN25_15B_Q4_MANIFEST,
   PHI4_MINI_Q4_MANIFEST,
 ];
+
+/** Select the default offline model matching device RAM headroom and native limits. */
+export function selectDefaultModelForDevice(
+  device: Pick<DeviceMemoryInfo, "totalRamMb">,
+): OfflineModelManifest {
+  if (!Number.isFinite(device.totalRamMb) || device.totalRamMb <= LOW_RAM_DEVICE_THRESHOLD_MB) {
+    return QWEN25_15B_Q4_MANIFEST;
+  }
+  return PHI4_MINI_Q4_MANIFEST;
+}
 
 export interface DeviceMemoryInfo {
   totalRamMb: number;

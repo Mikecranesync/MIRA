@@ -13,11 +13,11 @@ import java.util.Locale
  */
 object LocalLLMGuards {
     const val LOW_RAM_THRESHOLD_MB = 6500L
-    const val LOW_RAM_MAX_MODEL_BYTES = 2_600_000_000L
+    const val LOW_RAM_MAX_MODEL_BYTES = 1_500_000_000L
     const val HIGH_RAM_MAX_MODEL_BYTES = 4_800_000_000L
     const val MIN_AVAILABLE_RAM_BYTES = 1_200_000_000L
     const val STORAGE_SAFETY_MARGIN_BYTES = 512_000_000L
-    const val LOW_RAM_MAX_N_CTX = 2048
+    const val LOW_RAM_MAX_N_CTX = 1024
     const val HIGH_RAM_MAX_N_CTX = 8192
     const val MIN_N_CTX = 256
     const val DEFAULT_N_THREADS = 4

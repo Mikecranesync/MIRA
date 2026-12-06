@@ -3,6 +3,8 @@ import {
   assertModelFitsDevice,
   LocalLLM,
   PHI4_MINI_Q4_MANIFEST,
+  QWEN25_15B_Q4_MANIFEST,
+  selectDefaultModelForDevice,
   STORAGE_SAFETY_MARGIN_BYTES,
   TAB_S9_FE_SAFE_MODELS,
   type DeviceMemoryInfo,
@@ -13,11 +15,37 @@ const TAB_S9_FE_DEVICE: DeviceMemoryInfo = {
   totalRamMb: 6144,
   availableRamMb: 2800,
   freeStorageMb: 40_000,
-  recommendedMaxModelBytes: 2_600_000_000,
+  recommendedMaxModelBytes: 1_500_000_000,
 };
 
-describe("PHI4_MINI_Q4_MANIFEST and device memory guard", () => {
-  it("pins exact verified Phi-4-mini Q4_K_M HuggingFace artifact metadata", () => {
+const HIGH_RAM_12GB_DEVICE: DeviceMemoryInfo = {
+  totalRamMb: 12_288,
+  availableRamMb: 6500,
+  freeStorageMb: 80_000,
+  recommendedMaxModelBytes: 4_800_000_000,
+};
+
+describe("Local LLM manifests, device selection, and memory guard", () => {
+  it("pins exact verified Qwen2.5 1.5B Q4_K_M HuggingFace artifact metadata", () => {
+    expect(QWEN25_15B_Q4_MANIFEST).toEqual({
+      modelId: "qwen2.5-1.5b-q4",
+      displayName: "Qwen2.5 1.5B",
+      backend: "llama_cpp_jni",
+      filename: "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf",
+      downloadUrl:
+        "https://huggingface.co/bartowski/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/Qwen2.5-1.5B-Instruct-Q4_K_M.gguf",
+      sha256: "1adf0b11065d8ad2e8123ea110d1ec956dab4ab038eab665614adba04b6c3370",
+      sizeBytes: 986_048_768,
+      minDeviceRamMb: 4000,
+      maxContextTokens: 1024,
+      quantization: "Q4_K_M",
+    });
+    expect(QWEN25_15B_Q4_MANIFEST.sizeBytes).toBeLessThanOrEqual(1_500_000_000);
+    expect(QWEN25_15B_Q4_MANIFEST.sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(TAB_S9_FE_SAFE_MODELS).toEqual([QWEN25_15B_Q4_MANIFEST]);
+  });
+
+  it("pins Phi-4-mini Q4_K_M to high-RAM (>=7500 MB) devices with n_ctx=2048", () => {
     expect(PHI4_MINI_Q4_MANIFEST).toEqual({
       modelId: "phi4-mini-q4",
       displayName: "Phi-4-mini 3.8B (Q4_K_M)",
@@ -27,22 +55,37 @@ describe("PHI4_MINI_Q4_MANIFEST and device memory guard", () => {
         "https://huggingface.co/bartowski/microsoft_Phi-4-mini-instruct-GGUF/resolve/main/microsoft_Phi-4-mini-instruct-Q4_K_M.gguf",
       sha256: "01999f17c39cc3074afae5e9c539bc82d45f2dd7faa3917c66cbef76fce8c0c2",
       sizeBytes: 2_491_874_688,
-      minDeviceRamMb: 5500,
+      minDeviceRamMb: 7500,
       maxContextTokens: 2048,
       quantization: "Q4_K_M",
     });
-    expect(PHI4_MINI_Q4_MANIFEST.sizeBytes).toBeLessThanOrEqual(2_600_000_000);
-    expect(PHI4_MINI_Q4_MANIFEST.sha256).toMatch(/^[0-9a-f]{64}$/);
-    expect(TAB_S9_FE_SAFE_MODELS).toContain(PHI4_MINI_Q4_MANIFEST);
+    expect(TAB_S9_FE_SAFE_MODELS).not.toContain(PHI4_MINI_Q4_MANIFEST);
   });
 
-  it("accepts phi4-mini on Samsung Galaxy Tab S9 FE (6 GB RAM)", () => {
-    expect(() => assertModelFitsDevice(PHI4_MINI_Q4_MANIFEST, TAB_S9_FE_DEVICE)).not.toThrow();
+  it("selects Qwen2.5 1.5B (n_ctx=1024) on <=6500 MB devices and Phi-4-mini (n_ctx=2048) on 12 GB devices", () => {
+    const selected6Gb = selectDefaultModelForDevice(TAB_S9_FE_DEVICE);
+    expect(selected6Gb).toBe(QWEN25_15B_Q4_MANIFEST);
+    expect(selected6Gb.maxContextTokens).toBe(1024);
+    expect(() => assertModelFitsDevice(selected6Gb, TAB_S9_FE_DEVICE)).not.toThrow();
+
+    expect(selectDefaultModelForDevice({ totalRamMb: 6500 })).toBe(QWEN25_15B_Q4_MANIFEST);
+
+    const selected12Gb = selectDefaultModelForDevice(HIGH_RAM_12GB_DEVICE);
+    expect(selected12Gb).toBe(PHI4_MINI_Q4_MANIFEST);
+    expect(selected12Gb.maxContextTokens).toBe(2048);
+    expect(() => assertModelFitsDevice(selected12Gb, HIGH_RAM_12GB_DEVICE)).not.toThrow();
   });
 
-  it("rejects 7B+ weights exceeding the 2.6 GB ceiling on Tab S9 FE", () => {
+  it("rejects phi4-mini on Samsung Galaxy Tab S9 FE (6 GB RAM) and accepts it on 12 GB devices", () => {
+    expect(() => assertModelFitsDevice(PHI4_MINI_Q4_MANIFEST, TAB_S9_FE_DEVICE)).toThrow(
+      /requires >=7500 MB RAM/i,
+    );
+    expect(() => assertModelFitsDevice(PHI4_MINI_Q4_MANIFEST, HIGH_RAM_12GB_DEVICE)).not.toThrow();
+  });
+
+  it("rejects models exceeding recommendedMaxModelBytes on Tab S9 FE", () => {
     const tooLarge: OfflineModelManifest = {
-      ...PHI4_MINI_Q4_MANIFEST,
+      ...QWEN25_15B_Q4_MANIFEST,
       modelId: "qwen2.5-7b-q4",
       sizeBytes: 4_400_000_000,
     };
@@ -51,25 +94,25 @@ describe("PHI4_MINI_Q4_MANIFEST and device memory guard", () => {
 
   it("rejects devices below minDeviceRamMb", () => {
     expect(() =>
-      assertModelFitsDevice(PHI4_MINI_Q4_MANIFEST, {
+      assertModelFitsDevice(QWEN25_15B_Q4_MANIFEST, {
         ...TAB_S9_FE_DEVICE,
-        totalRamMb: 4096,
+        totalRamMb: 3072,
       }),
-    ).toThrow(/requires >=5500 MB RAM/i);
+    ).toThrow(/requires >=4000 MB RAM/i);
   });
 
   it("rejects devices without 512 MB free storage margin above model size", () => {
     const exactRequiredMb =
-      (PHI4_MINI_Q4_MANIFEST.sizeBytes + STORAGE_SAFETY_MARGIN_BYTES) / (1024 * 1024);
+      (QWEN25_15B_Q4_MANIFEST.sizeBytes + STORAGE_SAFETY_MARGIN_BYTES) / (1024 * 1024);
     expect(() =>
-      assertModelFitsDevice(PHI4_MINI_Q4_MANIFEST, {
+      assertModelFitsDevice(QWEN25_15B_Q4_MANIFEST, {
         ...TAB_S9_FE_DEVICE,
         freeStorageMb: Math.floor(exactRequiredMb) - 1,
       }),
     ).toThrow(/Insufficient free storage/i);
 
     expect(() =>
-      assertModelFitsDevice(PHI4_MINI_Q4_MANIFEST, {
+      assertModelFitsDevice(QWEN25_15B_Q4_MANIFEST, {
         ...TAB_S9_FE_DEVICE,
         freeStorageMb: Math.ceil(exactRequiredMb),
       }),
@@ -80,13 +123,13 @@ describe("PHI4_MINI_Q4_MANIFEST and device memory guard", () => {
 describe("LocalLLMWeb fallback bridge", () => {
   it("reports Android requirement for native methods and resolves safely on cleanup calls", async () => {
     await expect(LocalLLM.getDeviceMemory()).rejects.toThrow(/Android/i);
-    await expect(LocalLLM.getModelStatus({ modelId: "phi4-mini-q4" })).rejects.toThrow(/Android/i);
+    await expect(LocalLLM.getModelStatus({ modelId: QWEN25_15B_Q4_MANIFEST.modelId })).rejects.toThrow(/Android/i);
     await expect(
       LocalLLM.downloadModel({
-        modelId: "phi4-mini-q4",
-        url: PHI4_MINI_Q4_MANIFEST.downloadUrl,
-        sha256: PHI4_MINI_Q4_MANIFEST.sha256,
-        sizeBytes: PHI4_MINI_Q4_MANIFEST.sizeBytes,
+        modelId: QWEN25_15B_Q4_MANIFEST.modelId,
+        url: QWEN25_15B_Q4_MANIFEST.downloadUrl,
+        sha256: QWEN25_15B_Q4_MANIFEST.sha256,
+        sizeBytes: QWEN25_15B_Q4_MANIFEST.sizeBytes,
       }),
     ).rejects.toThrow(/Android/i);
     await expect(LocalLLM.loadModel({ modelPath: "/tmp/m.gguf" })).rejects.toThrow(/unavailable/i);
@@ -98,7 +141,7 @@ describe("LocalLLMWeb fallback bridge", () => {
       }),
     ).rejects.toThrow(/unavailable/i);
 
-    await expect(LocalLLM.deleteModel({ modelId: "phi4-mini-q4" })).resolves.toBeUndefined();
+    await expect(LocalLLM.deleteModel({ modelId: QWEN25_15B_Q4_MANIFEST.modelId })).resolves.toBeUndefined();
     await expect(LocalLLM.cancelGeneration({ requestId: "r1" })).resolves.toBeUndefined();
     await expect(LocalLLM.unloadModel()).resolves.toBeUndefined();
 

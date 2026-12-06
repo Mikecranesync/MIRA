@@ -2,6 +2,7 @@
 #include <android/log.h>
 
 #include "llama.h"
+#include "ggml.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -267,10 +268,12 @@ Java_com_factorylm_mira_LocalLLMPlugin_nativeLoadModel(
 
     llama_context_params cparams = llama_context_default_params();
     cparams.n_ctx = static_cast<uint32_t>(safe_ctx);
-    cparams.n_batch = 256;
-    cparams.n_ubatch = 256;
+    cparams.n_batch = 128;
+    cparams.n_ubatch = 128;
     cparams.n_threads = safe_threads;
     cparams.n_threads_batch = safe_threads;
+    cparams.type_k = GGML_TYPE_Q8_0;
+    cparams.type_v = GGML_TYPE_Q8_0;
     cparams.no_perf = true;
 
     llama_context * ctx = llama_init_from_model(model, cparams);

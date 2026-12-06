@@ -39,6 +39,8 @@ class LocalLLMPlugin : Plugin(), ComponentCallbacks2 {
         }
 
         private const val MODELS_DIR = "models"
+        private const val QWEN25_15B_ID = "qwen2.5-1.5b-q4"
+        private const val QWEN25_15B_FILENAME = "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf"
         private const val PHI4_MINI_ID = "phi4-mini-q4"
         private const val PHI4_MINI_FILENAME = "microsoft_Phi-4-mini-instruct-Q4_K_M.gguf"
         private const val PROGRESS_INTERVAL_MS = 250L
@@ -143,6 +145,8 @@ class LocalLLMPlugin : Plugin(), ComponentCallbacks2 {
         val targetFilename = if (!rawFilename.isNullOrBlank()) {
             LocalLLMGuards.sanitizeArtifactName(rawFilename)
                 ?: return call.reject("Invalid filename")
+        } else if (modelId == QWEN25_15B_ID) {
+            QWEN25_15B_FILENAME
         } else if (modelId == PHI4_MINI_ID) {
             PHI4_MINI_FILENAME
         } else {
@@ -479,6 +483,10 @@ class LocalLLMPlugin : Plugin(), ComponentCallbacks2 {
         }
         val byId = File(dir, "$modelId.gguf")
         if (byId.isFile) return byId
+        if (modelId == QWEN25_15B_ID) {
+            val qwen = File(dir, QWEN25_15B_FILENAME)
+            if (qwen.isFile) return qwen
+        }
         if (modelId == PHI4_MINI_ID) {
             val phi4 = File(dir, PHI4_MINI_FILENAME)
             if (phi4.isFile) return phi4

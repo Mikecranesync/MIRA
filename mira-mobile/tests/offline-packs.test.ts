@@ -38,9 +38,9 @@ describe("bundled offline drive packs", () => {
   });
 
   it("labels a shipped manual match and preserves the recorded page labels", async () => {
-    const result = await answerOffline("GS10 P01.12", search);
+    const result = await answerOffline("GS10 P01.22", search);
     expect(result.evidenceLabel).toBe("OFFLINE — Verified Pack");
-    expect(result.answer).toMatch(/printed p\. 4-69, PDF p\. 4-69/);
+    expect(result.answer).toMatch(/printed p\. 4-70, PDF p\. 4-70/);
   });
 
   it.each([
@@ -63,26 +63,32 @@ describe("bundled offline drive packs", () => {
     expect(result.answer).toContain("Confirm the destination model");
   });
 
-  it("includes Batch 1 and Batch 2 packs and excludes ABB DSP overloads from the crosswalk", () => {
+  it("includes Batch 1, Batch 2, and Batch 3 packs and excludes ABB DSP overloads from the crosswalk", () => {
     expect(db.prepare(
       "SELECT COUNT(DISTINCT doc_id) AS packs, COUNT(*) AS items FROM pack_items",
-    ).get()).toMatchObject({ packs: 75, items: 2877 });
+    ).get()).toMatchObject({ packs: 80, items: 3411 });
     expect(db.prepare("SELECT COUNT(*) AS mappings FROM concept_mappings").get())
-      .toMatchObject({ mappings: 309 });
+      .toMatchObject({ mappings: 351 });
     expect(db.prepare(`
       SELECT DISTINCT doc_id FROM pack_items
       WHERE doc_id IN (
         'ABB-ACS355', 'SIEMENS-G120C', 'SIEMENS-S7-1200', 'SIEMENS-V20', 'YASKAWA-GA500',
-        'ABB-ACS150', 'DANFOSS-FC51', 'DANFOSS-FC302', 'EATON-DG1', 'MITSUBISHI-FR-E800'
+        'ABB-ACS150', 'DANFOSS-FC51', 'DANFOSS-FC302', 'EATON-DG1', 'MITSUBISHI-FR-E800',
+        'AUTOMATIONDIRECT-GS10-FULL', 'OMRON-MX2', 'ROCKWELL-COMPACTLOGIX-1769', 'ROCKWELL-MICRO820', 'ROCKWELL-SMC-50'
       )
       ORDER BY doc_id
     `).all().map((row) => row.doc_id)).toEqual([
       "ABB-ACS150",
       "ABB-ACS355",
+      "AUTOMATIONDIRECT-GS10-FULL",
       "DANFOSS-FC302",
       "DANFOSS-FC51",
       "EATON-DG1",
       "MITSUBISHI-FR-E800",
+      "OMRON-MX2",
+      "ROCKWELL-COMPACTLOGIX-1769",
+      "ROCKWELL-MICRO820",
+      "ROCKWELL-SMC-50",
       "SIEMENS-G120C",
       "SIEMENS-S7-1200",
       "SIEMENS-V20",
@@ -103,6 +109,9 @@ describe("bundled offline drive packs", () => {
     ["Danfoss FC51 5-12", /Terminal 27 Digital Input/i, "DANFOSS-FC51"],
     ["Eaton DG1 WARNING", /PowerXL DG1 General Purpose Drive WARNING/i, "EATON-DG1"],
     ["FR-E800 E.SAF", /Safety circuit fault/i, "MITSUBISHI-FR-E800"],
+    ["Micro820 0x0001", /Connection failure/i, "ROCKWELL-MICRO820"],
+    ["SMC-50 Underload Fault", /Underload Fault/i, "ROCKWELL-SMC-50"],
+    ["GS10 ocA", /Over-current during acceleration/i, "AUTOMATIONDIRECT-GS10-FULL"],
   ])("finds %s through the offline answer path", async (question, title, docId) => {
     const result = await answerOffline(question, search);
     expect(result.answer).toMatch(title);
