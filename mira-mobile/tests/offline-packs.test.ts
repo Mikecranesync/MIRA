@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { answerOffline } from "../src/offline/offline-router";
-import { searchPack } from "../src/offline/pack-search";
+import { OFFLINE_PACK_SHA256, searchPack } from "../src/offline/pack-search";
 
 const pack = fileURLToPath(new URL("../public/assets/databases/mira_offline_packs.db", import.meta.url));
 const db = new DatabaseSync(pack, { readOnly: true });
@@ -16,8 +16,7 @@ afterAll(() => db.close());
 
 describe("bundled offline drive packs", () => {
   it("matches the authorized asset and opens with SQLite integrity intact", () => {
-    expect(createHash("sha256").update(readFileSync(pack)).digest("hex"))
-      .toBe("7288bb1d7a3da634d3f442f04a3667b2703289c3e276f0478c041db3e7ff9316");
+    expect(createHash("sha256").update(readFileSync(pack)).digest("hex")).toBe(OFFLINE_PACK_SHA256);
     expect(db.prepare("PRAGMA integrity_check").get()).toMatchObject({ integrity_check: "ok" });
   });
 
@@ -62,6 +61,34 @@ describe("bundled offline drive packs", () => {
     expect(result.answer).toMatch(model);
     expect(result.answer).toMatch(/p(?:df)?[. :]+\d/i);
     expect(result.answer).toContain("Confirm the destination model");
+  });
+
+  it("includes all five new packs and excludes ABB DSP overloads from the crosswalk", () => {
+    expect(db.prepare(
+      "SELECT COUNT(DISTINCT doc_id) AS packs, COUNT(*) AS items FROM pack_items",
+    ).get()).toMatchObject({ packs: 70, items: 2618 });
+    expect(db.prepare("SELECT COUNT(*) AS mappings FROM concept_mappings").get())
+      .toMatchObject({ mappings: 293 });
+    expect(db.prepare(`
+      SELECT DISTINCT doc_id FROM pack_items
+      WHERE doc_id IN ('ABB-ACS355', 'SIEMENS-G120C', 'SIEMENS-S7-1200', 'SIEMENS-V20', 'YASKAWA-GA500')
+      ORDER BY doc_id
+    `).all().map((row) => row.doc_id)).toEqual([
+      "ABB-ACS355", "SIEMENS-G120C", "SIEMENS-S7-1200", "SIEMENS-V20", "YASKAWA-GA500",
+    ]);
+    expect(db.prepare(`
+      SELECT COUNT(*) AS mappings
+      FROM concept_mappings AS m
+      JOIN pack_items AS i ON i.id = m.item_id
+      WHERE i.doc_id = 'ABB-ACS355' AND i.code LIKE 'DSP%OVERLOAD'
+    `).get()).toMatchObject({ mappings: 0 });
+  });
+
+  it("finds Siemens V20 F2 in the new pack through the offline answer path", async () => {
+    const result = await answerOffline("SINAMICS V20 F2", search);
+    expect(result.answer).toContain("Overvoltage");
+    expect(result.answer).toContain("SIEMENS-V20");
+    expect(result.evidenceLabel).toBe("OFFLINE — Pack Reference");
   });
 
   it("returns general guidance for an unknown model and code", async () => {

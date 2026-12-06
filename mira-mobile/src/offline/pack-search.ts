@@ -1,16 +1,27 @@
 import { Capacitor } from "@capacitor/core";
+import { Preferences } from "@capacitor/preferences";
 import { CapacitorSQLite, SQLiteConnection, type SQLiteDBConnection } from "@capacitor-community/sqlite";
 
+export const OFFLINE_PACK_SHA256 = "93302cfa9358bc1110474e6a6278539e7c28952b2c43ff2b38b31662661970cc";
+
 const DATABASE = "mira_offline_packs";
+const INSTALLED_PACK_KEY = "flm.public-offline-pack.sha256.v1";
 const connections = new SQLiteConnection(CapacitorSQLite);
 let opening: Promise<SQLiteDBConnection> | undefined;
 
 function openPack(): Promise<SQLiteDBConnection> {
   opening ??= (async () => {
-    await connections.copyFromAssets(false);
+    const installed = await Preferences.get({ key: INSTALLED_PACK_KEY }).catch(() => null);
+    // Android upgrades keep the previous database file. Refresh the public pack
+    // on a bundle change and record the revision only after it opens.
+    const refresh = installed?.value !== OFFLINE_PACK_SHA256;
+    await connections.copyFromAssets(refresh);
     const db = await connections.createConnection(DATABASE, false, "no-encryption", 1, true);
     try {
       await db.open();
+      if (refresh) {
+        await Preferences.set({ key: INSTALLED_PACK_KEY, value: OFFLINE_PACK_SHA256 }).catch(() => {});
+      }
       return db;
     } catch (error) {
       await connections.closeConnection(DATABASE, true).catch(() => {});
