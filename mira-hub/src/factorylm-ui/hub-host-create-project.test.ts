@@ -95,7 +95,7 @@ describe("project creation does not wait for sidebar refresh", () => {
     select(chosen);
     const dispatch = vi.fn();
     const load = callback("loadNotebooks", {notebookGate:latestRequestGate(), dispatch,
-      getJson:async()=>({status:200,data:{notebooks:[]}}),setSignedOut:noop,setNotebooks:noop,
+      getJson:async()=>({status:200,data:{notebooks:[]}}),setSignedOut:noop,setNotebooks:noop,setNotebookListUnavailable:noop,
       selectionRef,syncThread:noop,setSelection,readSearch:()=>"?notebook=old",
       selectionFromSearch:()=>({notebookId:"old",threadId:"old-thread"}),landingSelection:noop,
       writeSearch:noop,searchForSelection:()=>"",loadNotebookListWithRetry});

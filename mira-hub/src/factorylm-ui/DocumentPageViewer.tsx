@@ -39,14 +39,25 @@ const wrap: CSSProperties = {
 const bar: CSSProperties = { display: "flex", flexWrap: "wrap", alignItems: "center", gap: "var(--fl-workspace-space-2)", marginBlockEnd: "var(--fl-workspace-space-2)" };
 const button: CSSProperties = { minHeight: 44, minWidth: 44, padding: "0 var(--fl-workspace-space-3)", border: "1px solid var(--fl-workspace-line-strong)", borderRadius: "var(--fl-workspace-radius)", background: "var(--fl-workspace-surface)", color: "var(--fl-workspace-ink)", font: "inherit", fontWeight: 600, cursor: "pointer" };
 const linkStyle: CSSProperties = { marginInlineStart: "auto", color: "var(--fl-workspace-accent-ink)", fontWeight: 600, textDecoration: "underline", textUnderlineOffset: "3px" };
-const canvasStyle: CSSProperties = { display: "block", width: "100%", height: "auto", border: "1px solid var(--fl-workspace-line-strong)", borderRadius: "var(--fl-workspace-radius)", boxShadow: "var(--fl-workspace-shadow)" };
+const canvasStyle: CSSProperties = { display: "block", width: "100%", height: "auto", boxSizing: "border-box", border: "1px solid var(--fl-workspace-line-strong)", borderRadius: "var(--fl-workspace-radius)", boxShadow: "var(--fl-workspace-shadow)" };
 
 export function DocumentPageViewer() {
   const [request, setRequest] = useState<ViewerRequest | null | undefined>(undefined);
   const [state, setState] = useState<ViewState>({ kind: "loading" });
   const [doc, setDoc] = useState<PdfDoc | null>(null);
   const [theme, setTheme] = useState<"light" | "dark">("light");
+  const [pageWidth, setPageWidth] = useState(0);
+  const viewerRef = useRef<HTMLElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    const viewer = viewerRef.current;
+    if (!viewer) return;
+    // Measure the width inside the viewer padding, including after iframe resize or rotation.
+    const observer = new ResizeObserver(([entry]) => setPageWidth(Math.floor(entry.contentRect.width)));
+    observer.observe(viewer);
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     const readTheme = () => {
@@ -125,7 +136,7 @@ export function DocumentPageViewer() {
 
   const page = state.kind === "ready" ? state.page : 0;
   useEffect(() => {
-    if (!doc || page < 1) return;
+    if (!doc || page < 1 || pageWidth < 1) return;
     let cancelled = false;
     let renderTask: RenderTask | null = null;
     void (async () => {
@@ -134,8 +145,7 @@ export function DocumentPageViewer() {
       if (!canvas || !context) throw new Error("PDF canvas unavailable");
       const p = await doc.getPage(page);
       if (cancelled) return;
-      const cssWidth = Math.max(240, canvas.parentElement?.clientWidth ?? window.innerWidth);
-      const scale = (cssWidth / p.getViewport({ scale: 1 }).width) * Math.min(window.devicePixelRatio || 1, 3);
+      const scale = (pageWidth / p.getViewport({ scale: 1 }).width) * Math.min(window.devicePixelRatio || 1, 3);
       const viewport = p.getViewport({ scale });
       canvas.width = Math.floor(viewport.width);
       canvas.height = Math.floor(viewport.height);
@@ -155,7 +165,7 @@ export function DocumentPageViewer() {
       cancelled = true;
       renderTask?.cancel();
     };
-  }, [doc, page]);
+  }, [doc, page, pageWidth]);
 
   const go = (delta: number) => setState((current) => {
     if (current.kind !== "ready" || !current.rendered) return current;
@@ -169,7 +179,7 @@ export function DocumentPageViewer() {
   ) : null;
 
   return (
-    <main style={wrap} data-theme={theme} data-viewer-state={state.kind === "ready" && !rendered ? "loading" : state.kind}>
+    <main ref={viewerRef} style={wrap} data-theme={theme} data-viewer-state={state.kind === "ready" && !rendered ? "loading" : state.kind}>
       {state.kind === "loading" ? (
         <>
           <p role="status">Opening the cited page…</p>

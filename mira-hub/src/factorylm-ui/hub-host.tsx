@@ -115,6 +115,7 @@ import {
   loadNotebookListWithRetry,
   latestRequestGate,
   loadingThread,
+  needsSavedTurnRefresh,
   metaFor,
   newThreadId,
   openOffer,
@@ -255,6 +256,7 @@ export function HubShellHost() {
   const { data: authSession } = useSession();
   const [signingOut, setSigningOut] = useState(false);
   const [notebooks, setNotebooks] = useState<HubNotebook[] | null>(null);
+  const [notebookListUnavailable, setNotebookListUnavailable] = useState(false);
   // #4632: the New project setup sheet (replaces window.prompt).
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   // #5302: per project, the still-reading files the technician approved at Create project.
@@ -278,7 +280,9 @@ export function HubShellHost() {
       ?.filter((exchange) => !savedExchangeMatches(exchange, persistedByRequest.get(exchange.clientRequestId))),
     [persistedByRequest, retainedByThread, selection],
   );
-  const confirmedExchange = retainedExchanges?.findLast((exchange) => exchange.result.sawStatus);
+  const latestConfirmedExchange = retainedExchanges?.findLast((exchange) => exchange.result.sawStatus);
+  const missingSavedExchange = latestConfirmedExchange && needsSavedTurnRefresh(latestConfirmedExchange.result)
+    ? latestConfirmedExchange : null;
   const livePersisted = live ? persistedByRequest.get(live.clientRequestId) : undefined;
   const liveReplacesError = !!live && (live.result === null || live.stopped) && livePersisted?.answerStatus === "error";
   // #4454: the finished answer's follow-up suggestions, kept past the reload
@@ -390,8 +394,15 @@ export function HubShellHost() {
     );
     if (!notebookGate.isCurrent(token)) return;
     if (status === 401) { setSignedOut(true); return; }
-    if (!data) return;
-    setNotebooks(data.notebooks);
+    if (!data) { setNotebookListUnavailable(true); return; }
+    setNotebookListUnavailable(false);
+    setNotebooks((current) => {
+      if (!current?.length) return data.notebooks;
+      // Keep visible project rows in place when the server updates its recency order.
+      const positions = new Map(current.map(({ id }, index) => [id, index]));
+      return [...data.notebooks].sort((left, right) =>
+        (positions.get(left.id) ?? current.length) - (positions.get(right.id) ?? current.length));
+    });
     dispatch({ type: "reconcile-notebook-list", notebooks: data.notebooks });
     // A deep link / reload names its conversation (#3922); otherwise HOME (L0).
     // Opening from the URL goes through the same two steps as a click: the
@@ -777,6 +788,10 @@ export function HubShellHost() {
   const outgoingOwner = useMemo(() => createOutgoingOwner((id) => adapter.release?.(id), setOutgoing), [adapter]);
   useEffect(() => () => outgoingOwner.dispose(), [outgoingOwner]);
   const putOutgoing = outgoingOwner.put;
+  const historyFor = useCallback((sel: HubSelection, turns: Detail["turns"]) => {
+    const current = selectionRef.current === sel ? detailRef.current : null;
+    return historyRows(current?.turns ?? turns, retainedByThreadRef.current.get(shellThreadId(sel)));
+  }, []);
   /** The outgoing message is done: the server's row (or the restored draft) takes over. */
   const dropOutgoing = outgoingOwner.drop;
 
@@ -989,16 +1004,14 @@ export function HubShellHost() {
         setLive((cur) => (cur && cur.id === id ? null : cur));
         dropOutgoing(outgoingId);
         if (ownsVisibleSend()) {
-          // A confirmed POST is settled. Refresh failure only affects hydration.
-          await loadDetail(sel).catch(() => false);
-          if (ownsVisibleSend()) {
-            const finished = partsFromStream(result, { turnId: id + "-a" }).find((p) => p.type === "followups");
-            setSettledFollowups(
-              finished?.type === "followups"
-                ? { notebookId: sel.notebookId, threadId: sel.threadId, question: body.message, suggestions: finished.suggestions, answeredBefore, clientRequestId: outBody.clientRequestId }
-                : null,
-            );
-          }
+          const finished = partsFromStream(result, { turnId: id + "-a" }).find((p) => p.type === "followups");
+          setSettledFollowups(
+            finished?.type === "followups"
+              ? { notebookId: sel.notebookId, threadId: sel.threadId, question: body.message, suggestions: finished.suggestions, answeredBefore, clientRequestId: outBody.clientRequestId }
+              : null,
+          );
+          // Keep the confirmed answer and release the composer while saved history catches up.
+          void loadDetail(sel).catch(() => false);
         }
         if (ownsAttempt()) void loadNotebooks().catch(() => undefined);
       }
@@ -1226,7 +1239,7 @@ export function HubShellHost() {
           const presentScope = current ? enabledDocIds(current.sources) : [...fallbackScope];
           const addedDuringUpload = (composed.scope ?? []).filter(id => !fallbackScope.includes(id));
           const scope = [...new Set([...presentScope, ...addedDuringUpload])];
-          return send(chatBodyFor(composed.question, scope, current ? historyRows(current.turns) : history, sel, rider),
+          return send(chatBodyFor(composed.question, scope, current ? historyFor(sel, current.turns) : history, sel, rider),
             composed.question, sel, undefined, uploadTarget);
         },
       });
@@ -1254,7 +1267,7 @@ export function HubShellHost() {
       notice, restoreDraft: ownsAttempt,
       requiredAttachmentKinds: files.map(({ attachment }) => attachment.kind),
     });
-  }, [adapter, send, dropOutgoing, outgoingOwner]);
+  }, [adapter, send, dropOutgoing, outgoingOwner, historyFor]);
 
   /** Create a project through the same contract as the legacy "New notebook" button. */
   const createNotebook = useCallback(async (body: { displayName: string; identitySourceType?: "user" }): Promise<string | null> => {
@@ -1384,12 +1397,12 @@ export function HubShellHost() {
     }
     beginOutgoing(shellThreadId(selection));
     if (files.length > 0) {
-      void composeAndSend(q, files, selection, detail.notebook.nodeId, docIds, historyRows(detail.turns),
+      void composeAndSend(q, files, selection, detail.notebook.nodeId, docIds, historyFor(selection, detail.turns),
         undefined, attachmentDraftRecovery?.id);
       return;
     }
-    void send(chatBodyFor(q, docIds, historyRows(detail.turns), selection), q);
-  }, [adapter, busy, selection, notebooks, detail, docIds, send, sendFromHome, composeAndSend, putOutgoing, benchGate, draftRecovery, draftRetryCheck, attachmentDraftRecovery, state.draftRevision]);
+    void send(chatBodyFor(q, docIds, historyFor(selection, detail.turns), selection), q);
+  }, [adapter, busy, selection, notebooks, detail, docIds, send, sendFromHome, composeAndSend, putOutgoing, benchGate, draftRecovery, draftRetryCheck, attachmentDraftRecovery, state.draftRevision, historyFor]);
 
   // A send before this conversation's detail or component scope is read waits for them (15
   // seconds at most), so the question goes with the sources and scope the header shows. The
@@ -1453,8 +1466,8 @@ export function HubShellHost() {
     const q = question.trim();
     if (!q || busy || !selection || !detail) return;
     putOutgoing({ id: `out-${Date.now()}`, threadId: shellThreadId(selection), question: q, attachments: [], startedAt: new Date().toISOString() });
-    void send(guidedDeadEndBody(q, sessionId, historyRows(detail.turns), selection), q);
-  }, [busy, selection, detail, send, putOutgoing]);
+    void send(guidedDeadEndBody(q, sessionId, historyFor(selection, detail.turns), selection), q);
+  }, [busy, selection, detail, send, putOutgoing, historyFor]);
 
   const onStop = useCallback(() => {
     waitingSend.current?.signal.abort();
@@ -1821,9 +1834,11 @@ export function HubShellHost() {
     }) } : {}),
     onPendingAttachmentThreads,
     ...(reviewMessage ? { targetReview: reviewMessage } : {}),
-    groundingLine: () => selection && !detail
-      ? detailUnavailable ? "Couldn't load this project's details." : "Opening project…"
-      : groundingLineFor(detail?.notebook ?? null, docIds.length),
+    groundingLine: () => {
+      if (selection && !detail) return detailUnavailable ? "Couldn't load this project's details." : "Opening project…";
+      if (notebooks === null) return notebookListUnavailable ? "Couldn't load this workspace." : "Opening workspace…";
+      return groundingLineFor(detail?.notebook ?? null, docIds.length);
+    },
     busy: busy || waitingToSend,
     busyOperationId: busy && outgoing?.threadId === (selection ? shellThreadId(selection) : HOME_THREAD) ? outgoing.id : undefined,
   };
@@ -1849,9 +1864,21 @@ export function HubShellHost() {
         adapter={adapter}
         hooks={hooks}
         conversationSurface="assistant"
-        {...(heldNote || draftTargetMessage || attachmentRecoveries?.length || extraRecoveries?.length || confirmedExchange ? { composerAccessory: <>
-          {confirmedExchange && <div className="fl-qtarget__browsing">
-            <p role="status">{confirmedExchange.result.status === "error"
+        navigationContent={notebooks === null ? (
+          <div className="fl-shell__nav-section">
+            <p className="fl-shell__empty" role="status">
+              {notebookListUnavailable ? "Couldn't load projects." : "Loading projects…"}
+            </p>
+            {notebookListUnavailable && (
+              <button className="fl-shell__new-project" type="button" onClick={() => { setNotebookListUnavailable(false); void loadNotebooks(); }}>
+                Retry loading projects
+              </button>
+            )}
+          </div>
+        ) : undefined}
+        {...(heldNote || draftTargetMessage || attachmentRecoveries?.length || extraRecoveries?.length || (!busy && missingSavedExchange) ? { composerAccessory: <>
+          {!busy && missingSavedExchange && <div className="fl-qtarget__browsing">
+            <p role="status">{missingSavedExchange.result.status === "error"
               ? "Refresh the conversation to load the saved turn."
               : "The answer is ready. Refresh the conversation to load the saved answer."}</p>
             <button type="button" onClick={refreshConfirmed}>Refresh conversation</button>

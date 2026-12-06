@@ -23,7 +23,10 @@ export function SourceViewer({ state, dispatch }: SourceViewerProps) {
   // refuse to be framed. Without an address the locator is the reference.
   const href = openableUrl(source.href);
   const inline = href !== null && isSameSite(href);
-  return <aside className={`fl-source-viewer${inline ? " fl-source-viewer--document" : ""}`} role="dialog" aria-modal="true" aria-label="Source viewer" data-source-id={source.id}>
+  const framed = inline && source.media !== "image";
+  const className = ["fl-source-viewer", inline && "fl-source-viewer--document", framed && "fl-source-viewer--framed"]
+    .filter(Boolean).join(" ");
+  return <aside className={className} role="dialog" aria-modal="true" aria-label="Source viewer" data-source-id={source.id}>
     <div className="fl-source-viewer__head">
       <p className="fl-card__label">{KIND_LABEL[source.kind]}</p>
       <button type="button" aria-label="Close source viewer" onClick={() => dispatch({ type: "select-source", sourceId: null })}>Close</button>
@@ -39,7 +42,7 @@ export function SourceViewer({ state, dispatch }: SourceViewerProps) {
       // A framed image renders at its native size, so a 4000 px phone photo
       // showed one corner. Fit the whole photo instead.
       ? <img className="fl-source-viewer__image" src={href} alt={`Original photo for ${source.title}`} />
-      : inline ? <iframe className="fl-source-viewer__frame" title={source.title} src={href} /> : null}
+      : framed ? <iframe className="fl-source-viewer__frame" title={source.title} src={href} /> : null}
     {href ? null : <p className="fl-card__meta">The original document isn&apos;t available to open here; the citation locator above is the reference.</p>}
   </aside>;
 }

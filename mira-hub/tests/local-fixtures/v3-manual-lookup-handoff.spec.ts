@@ -362,6 +362,36 @@ for (const mode of ["preparing", "ready", "opening", "lookup-failed", "safety", 
       const data = element.getContext("2d")!.getImageData(0, 0, element.width, element.height).data;
       return data.some((value, index) => index % 4 === 0 && value < 128);
     })).toBe(true);
+    if (mode === "ready") {
+      const viewer = dialog.frameLocator("iframe");
+      await expect(viewer.getByRole("navigation", { name: "Pages" })).toBeVisible();
+      await expect(viewer.getByRole("navigation", { name: /thumbnail/i })).toHaveCount(0);
+      for (const viewport of [{ width: 844, height: 390 }, { width: 736, height: 390 }]) {
+        await page.setViewportSize(viewport);
+        const geometry = await dialog.evaluate((sheet) => {
+          const frame = sheet.querySelector("iframe")!.getBoundingClientRect();
+          const bounds = sheet.getBoundingClientRect();
+          return {
+            frameHeight: frame.height,
+            sheetHeight: bounds.height,
+            frameBelowSheet: frame.bottom - bounds.bottom,
+            sheetOverflow: sheet.scrollHeight - sheet.clientHeight,
+          };
+        });
+        expect(geometry.frameHeight).toBeGreaterThanOrEqual(geometry.sheetHeight * 0.6);
+        expect(geometry.frameBelowSheet).toBeLessThanOrEqual(1);
+        expect(geometry.sheetOverflow).toBeLessThanOrEqual(1);
+        await expect(dialog.getByRole("button", { name: "Close source viewer", exact: true })).toBeInViewport();
+        await expect.poll(() => canvas.evaluate((element: HTMLCanvasElement) => {
+          const rasterWidth = element.width / Math.min(window.devicePixelRatio || 1, 3);
+          return Math.abs(rasterWidth - element.getBoundingClientRect().width);
+        })).toBeLessThanOrEqual(2);
+        expect(await canvas.evaluate(() => {
+          const scroller = document.scrollingElement!;
+          return scroller.scrollHeight > scroller.clientHeight && scroller.scrollWidth <= scroller.clientWidth;
+        })).toBe(true);
+      }
+    }
     answerHistory.release();
     await expect.poll(() => savedAnswerReads).toBeGreaterThan(0);
     await expect(page.locator('[data-turn-id="saved-answer-a"]')).toHaveCount(1);

@@ -1027,11 +1027,45 @@ for (const interruption of [
     // The old stopped row can still be returned while the retry settles.
     await expect(answers.first()).toContainText("Completed replay.");
     saved = "answered";
-    await page.getByRole("button", { name: "Refresh conversation" }).click();
+    await projects.locator('[data-item-id="notebook-' + OTHER_NB + ':thread-legacy"]').click();
+    await origin.click();
     await expect(answers.first()).toHaveAttribute("data-turn-id", "saved-stopped-turn-a");
     await expect(answers).toHaveCount(1);
   });
 }
+
+test("#4682 shows loading until the workspace and selected conversation arrive", async ({ page, context, baseURL }) => {
+  await auth(context, baseURL!);
+  await routes(page, { enabled: false, resolve: "resolved" });
+  let releaseList!: () => void;
+  let releaseDetail!: () => void;
+  const list = new Promise<void>((resolve) => { releaseList = resolve; });
+  const detail = new Promise<void>((resolve) => { releaseDetail = resolve; });
+  await page.route(/\/api\/equipment-notebooks\/?$/, async (route) => {
+    await list;
+    return route.fallback();
+  });
+  await page.route(new RegExp("/api/equipment-notebooks/" + NB + "/?(\\?.*)?$"), async (route) => {
+    await detail;
+    return route.fallback();
+  });
+
+  try {
+    await page.goto("/v3/?notebook=" + NB + "&thread=" + THREAD);
+    await expect(page.getByText("Loading projects…", { exact: true })).toBeVisible();
+    await expect(page.getByText("No projects in this workspace.", { exact: true })).toHaveCount(0);
+    await expect(page.getByText("No conversations yet.", { exact: true })).toHaveCount(0);
+    await expect(page.getByText(/answered from general knowledge, nothing cited/)).toHaveCount(0);
+    releaseList();
+    await expect(page.getByText("Opening project…", { exact: true })).toBeVisible();
+    await expect(page.getByText(/answered from general knowledge, nothing cited/)).toHaveCount(0);
+    releaseDetail();
+    await expect(more(page)).toBeVisible();
+  } finally {
+    releaseList();
+    releaseDetail();
+  }
+});
 
 test("F32 terminal error offers saved-turn refresh without announcing an answer", async ({ page, context, baseURL }) => {
   await auth(context, baseURL!);
@@ -1162,17 +1196,18 @@ test("a target-refused photo question survives sending a newer draft (#5684)", a
   expect(requests[2].clientRequestId).not.toBe(requests[0].clientRequestId);
 });
 
-test("a confirmed retry stays answered when detail refresh fails (#5684)", async ({ page, context, baseURL }) => {
+test("a confirmed retry restores Send before the saved detail arrives (#5684, #6107)", async ({ page, context, baseURL }) => {
   await auth(context, baseURL!);
   await routes(page, { enabled: true, resolve: "resolved", initial: { [THREAD]: { componentId: VFD, version: 2 } } });
   let posts = 0;
   let retryRequestId: string | undefined;
-  let failDetail = true;
-  let refreshes = 0;
-  await page.route(new RegExp("/api/equipment-notebooks/" + NB + "/?(\\?.*)?$"), (route) => {
+  let nextHistory: unknown;
+  let releaseDetail!: () => void;
+  const detail = new Promise<void>((resolve) => { releaseDetail = resolve; });
+  await page.route(new RegExp("/api/equipment-notebooks/" + NB + "/?(\\?.*)?$"), async (route) => {
     if (posts < 2) return route.fallback();
-    refreshes++;
-    return failDetail ? route.fulfill(json({ error: "test_refresh_failed" }, 503)) : route.fulfill(json({
+    await detail;
+    return route.fulfill(json({
       ...oracle.detailEmpty,
       turns: [{ id: "persisted-answer", question: "Settle this question once.", answerStatus: "answered",
         answerText: "Confirmed answer text.", clientRequestId: retryRequestId, evidence: [] }],
@@ -1181,26 +1216,39 @@ test("a confirmed retry stays answered when detail refresh fails (#5684)", async
   await page.route(/\/api\/equipment-notebooks\/[^/]+\/chat\/?$/, (route) => {
     posts++;
     if (posts === 1) return route.fulfill(json({ error: "test_stop" }, 503));
+    if (posts === 3) {
+      nextHistory = route.request().postDataJSON().history;
+      return route.fulfill(json({ error: "test_followup_only" }, 503));
+    }
     retryRequestId = route.request().postDataJSON().clientRequestId;
     const frames = [{ kind: "content", content: "Confirmed answer text." }, { kind: "status", status: "answered" }];
     return route.fulfill({ status: 200, contentType: "text/event-stream",
       body: frames.map((frame) => "data: " + JSON.stringify(frame) + "\n\n").join("") });
   });
-  await page.goto("/v3/?notebook=" + NB + "&thread=" + THREAD);
-  await expect(page.getByTestId("bench-asking-about")).toBeVisible();
-  await composer(page).fill("Settle this question once.");
-  await page.getByRole("button", { name: "Send", exact: true }).click();
-  await page.getByRole("button", { name: "Try again", exact: true }).click();
-  const refresh = page.getByRole("button", { name: "Refresh conversation" });
-  await expect(refresh).toBeVisible();
-  await expect(page.getByText("Confirmed answer text.", { exact: true })).toBeVisible();
-  await expect(composer(page)).toHaveValue("");
-  await expect(page.getByRole("button", { name: "Try again", exact: true })).toHaveCount(0);
-  failDetail = false;
-  await refresh.click();
-  await expect.poll(() => refreshes).toBe(2);
-  await expect(refresh).toHaveCount(0);
-  expect(posts).toBe(2);
+  try {
+    await page.goto("/v3/?notebook=" + NB + "&thread=" + THREAD);
+    await expect(page.getByTestId("bench-asking-about")).toBeVisible();
+    const send = page.getByRole("button", { name: "Send", exact: true });
+    await composer(page).fill("Settle this question once.");
+    await send.click();
+    await page.getByRole("button", { name: "Try again", exact: true }).click();
+    await expect(page.getByText("Confirmed answer text.", { exact: true })).toBeVisible();
+    await expect(composer(page)).toHaveValue("");
+    await expect(page.getByRole("button", { name: "Try again", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Refresh conversation" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
+    await composer(page).fill("What about that answer?");
+    await send.click();
+    await expect.poll(() => nextHistory).toEqual([
+      { role: "user", content: "Settle this question once." },
+      { role: "assistant", content: "Confirmed answer text." },
+    ]);
+    releaseDetail();
+    await expect(page.locator('[data-turn-id="persisted-answer-a"]')).toContainText("Confirmed answer text.");
+    expect(posts).toBe(3);
+  } finally {
+    releaseDetail();
+  }
 });
 
 test("a newer attachment validation error cannot retry the previous question (#5684)", async ({ page, context, baseURL }) => {
