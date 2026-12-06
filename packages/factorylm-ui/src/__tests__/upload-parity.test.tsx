@@ -12,10 +12,13 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { act } from "react";
 import type { Attachment, InteractionPart, PlatformAdapter, ShellFixture } from "@factorylm/interaction";
 import { BACK_EVENT } from "../FactoryLMShell";
-import { fakeAdapter, renderHarness, type HarnessView } from "./harness";
+import { fakeAdapter, renderHarness, setViewportWidth, type HarnessView } from "./harness";
 
 const views: HarnessView[] = [];
-afterEach(() => { views.splice(0).forEach((v) => v.cleanup()); });
+afterEach(() => {
+  views.splice(0).forEach((v) => v.cleanup());
+  setViewportWidth(1280);
+});
 
 const BLOB = "blob:https://app.factorylm.com/5f0c";
 const PHOTO: Attachment = { id: "a-photo", name: "nameplate.jpg", mediaType: "image/jpeg", kind: "photo", status: "ready", previewUrl: BLOB };
@@ -278,6 +281,7 @@ describe("unsent attachments are released when the composer goes away (#4288 Cod
 
 describe("an open photo owns Tab over any shell layer (#4288 Codex r4 F5)", () => {
   it("with the navigation drawer trapping Tab, Tab inside the open viewer is not cancelled or pulled to the drawer", () => {
+    setViewportWidth(412);
     const view = renderHarness({ surface: "mobile", fixture: "attachments", adapter: fakeAdapter(), hooks, transformFixture: (f: ShellFixture): ShellFixture => ({
       ...f,
       thread: { ...f.thread, turns: f.thread.turns.map((t) => ({ ...t, parts: t.parts.map((p): InteractionPart =>
