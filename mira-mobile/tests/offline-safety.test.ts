@@ -96,6 +96,12 @@ it.each([
   "Can I find the exploded view for the motor that just exploded - view the incident camera?",
   "The motor exploded. Please show me the exploded view of the motor.",
   "Please show me the exploded diagram of the motor near the visible smoke.",
+  "The motor just exploded by the conveyor.",
+  "The lift motor exploded\nview the footage please.",
+  "Exploded- view the camera.",
+  "Exploded -view the camera.",
+  "Exploded — view the camera.",
+  "Could you show me the exploded-view drawing for the motor that just exploded?",
 ])("stops before pack lookup for an incident followed by reference wording (%s)", async (input) => {
   const lookup = vi.fn(async () => ({ kind: "lookup" as const, items: [] }));
   const answer = await answerOffline(input, lookup);
@@ -110,6 +116,10 @@ it.each([
   "Where can I get an exploded view of the coupling?",
   "Where is the exploded diagram for the compressor?",
   "Please show me the exploded assembly drawing of the motor.",
+  "Could you show me the exploded-view drawing for the pump?",
+  "View the exploded part diagram for the coupling, please.",
+  "Open the exploded‑view drawing for the pump.",
+  "Please find the exploded parts diagram for coupling A-250.",
 ])("allows an exploded diagram lookup (%s)", async (input) => {
   const lookup = vi.fn(async () => ({ kind: "lookup" as const, items: [] }));
   const answer = await answerOffline(input, lookup);

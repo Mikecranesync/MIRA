@@ -34,9 +34,10 @@ interface HazardRule {
 }
 
 const EXPLODED = /\bexploded\b/i;
+// A tight hyphen joins a document term. A spaced dash can introduce an incident follow-up.
 const EXPLODED_DIAGRAM_REQUEST =
-  /^(?:please\s+)?(?:(?:where\s+is|where\s+(?:can|do)\s+(?:i|we)\s+(?:find|get)|(?:can|could|may)\s+(?:i|we|you)\s+(?:find|get|see|read|view|open|show\s+me)|find|show\s+me|view|open)\s+)?(?:(?:the|an?)\s+)?exploded[ \t]+(?:(?:parts?|assembly|components?)[ \t]+)?(?:diagram|view|drawing|illustration)\b/i;
-const DIAGRAM_REFERENCE_SUFFIX = /^(?:\s+(?:for|of)\s+[\p{L}\p{N}][\p{L}\p{N}'’/ -]*)?[?.]?$/iu;
+  /^(?:please\s+)?(?:(?:where\s+is|where\s+(?:can|do)\s+(?:i|we)\s+(?:find|get)|(?:can|could|may)\s+(?:i|we|you)\s+(?:find|get|see|read|view|open|show\s+me)|find|show\s+me|view|open)\s+)?(?:(?:the|an?)\s+)?exploded(?:[ \t]+|[-\u2010\u2011])(?:(?:parts?|assembly|components?)(?:[ \t]+|[-\u2010\u2011]))?(?:diagram|view|drawing|illustration)\b(?:[ \t]+(?:diagram|drawing|illustration)\b)?/i;
+const DIAGRAM_REFERENCE_SUFFIX = /^(?:\s+(?:for|of)\s+[\p{L}\p{N}][\p{L}\p{N}'’/ -]*)?(?:\s*,\s*please|\s+please)?[?.!]?$/iu;
 
 function reportsExplosion(text: string): boolean {
   if (!EXPLODED.test(text)) return false;
