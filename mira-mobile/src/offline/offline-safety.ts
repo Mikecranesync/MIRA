@@ -34,21 +34,33 @@ interface HazardRule {
 }
 
 const EXPLODED = /\bexploded\b/i;
+const REQUEST_LEAD =
+  /^(?:please\s+)?(?:(?:where\s+is|where\s+(?:can|do)\s+(?:i|we)\s+(?:find|get)|(?:can|could|may)\s+(?:i|we|you)\s+(?:find|get|see|read|view|open|show(?:\s+me)?|give\s+me|pull\s+up|look\s+up)|find|show(?:\s+me)?|view|open|give\s+me|pull\s+up|look\s+up)\s+)?(?:(?:the|an?)\s+)?/i;
 // A tight hyphen joins a document term. A spaced dash can introduce an incident follow-up.
-const EXPLODED_DIAGRAM_REQUEST =
-  /^(?:please\s+)?(?:(?:where\s+is|where\s+(?:can|do)\s+(?:i|we)\s+(?:find|get)|(?:can|could|may)\s+(?:i|we|you)\s+(?:find|get|see|read|view|open|show(?:\s+me)?|give\s+me|pull\s+up|look\s+up)|find|show(?:\s+me)?|view|open|give\s+me|pull\s+up|look\s+up)\s+)?(?:(?:the|an?)\s+)?exploded(?:[ \t]+|[-\u2010\u2011])(?:(?:parts?|assembly|components?)(?:[ \t]+|[-\u2010\u2011]))?(?:diagram|view|drawing|illustration|schematic)s?\b(?:[ \t]+(?:diagram|drawing|illustration|schematic)s?\b)?/i;
+const EXPLODED_PHRASE_BODY =
+  /exploded(?:[ \t]+|[-\u2010\u2011])(?:(?:parts?|assembly|components?)(?:[ \t]+|[-\u2010\u2011]))?(?:diagram|view|drawing|illustration|schematic)s?\b(?:[ \t]+(?:diagram|drawing|illustration|schematic)s?\b)?/i;
+const EQUIPMENT_PREFIX = /^(?:[\p{L}\p{N}(][\p{L}\p{N}'’/+() \t-]*?[ \t]+)?$/iu;
+const INCIDENT_PREFIX_WORDS = /\b(?:exploded|just|suddenly|recently|smoking|burning|arcing|shocked|fire|smoke)\b/i;
 const DIAGRAM_REFERENCE_SUFFIX = /^(?:\s+(?:for|of)\s+[\p{L}\p{N}(][\p{L}\p{N}'’/+() -]*)?(?:\s*,\s*please|\s+please)?[?.!]?$/iu;
 
 function reportsExplosion(text: string): boolean {
   if (!EXPLODED.test(text)) return false;
 
-  // Only a standalone document lookup can qualify. A second mention can
-  // report an incident even when it follows an otherwise valid diagram request.
-  const request = EXPLODED_DIAGRAM_REQUEST.exec(text);
-  if (!request) return true;
+  // Only a standalone document lookup (optionally equipment-first) can qualify.
+  // Any incident wording before or after still triggers the emergency stop.
+  const lead = REQUEST_LEAD.exec(text);
+  const afterLead = text.slice(lead?.[0].length ?? 0);
+  const body = EXPLODED_PHRASE_BODY.exec(afterLead);
+  if (!body) return true;
 
-  const suffix = text.slice(request[0].length);
-  return EXPLODED.test(suffix) || !DIAGRAM_REFERENCE_SUFFIX.test(suffix);
+  const equipmentPrefix = afterLead.slice(0, body.index);
+  const suffix = afterLead.slice(body.index + body[0].length);
+  return (
+    !EQUIPMENT_PREFIX.test(equipmentPrefix) ||
+    INCIDENT_PREFIX_WORDS.test(equipmentPrefix) ||
+    EXPLODED.test(suffix) ||
+    !DIAGRAM_REFERENCE_SUFFIX.test(suffix)
+  );
 }
 
 const HAZARD_RULES: HazardRule[] = [

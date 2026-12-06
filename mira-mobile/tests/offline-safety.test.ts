@@ -106,6 +106,11 @@ it.each([
   "Exploded -view the camera.",
   "Exploded — view the camera.",
   "Could you show me the exploded-view drawing for the motor that just exploded?",
+  "PowerFlex 40 exploded",
+  "drive exploded and smoked",
+  "capacitor exploded; show diagram",
+  "show me exploded view — the drive just exploded",
+  "The motor just exploded, show me the exploded view.",
 ])("stops before pack lookup for an incident followed by reference wording (%s)", async (input) => {
   const lookup = vi.fn(async () => ({ kind: "lookup" as const, items: [] }));
   const answer = await answerOffline(input, lookup);
@@ -131,6 +136,11 @@ it.each([
   "480V cabinet ladder logic schematic",
   "Show me the MCC bucket wiring diagram",
   "Where is the schematic for the MCC bucket?",
+  "PowerFlex 40 exploded view diagram",
+  "ABB ACS150 exploded parts diagram",
+  "show me the PowerFlex 40 exploded view",
+  "Danfoss FC302 exploded-view schematic",
+  "where can I find the IMPULSE G+ Mini exploded parts drawing?",
 ])("allows an ordinary diagram or schematic lookup (%s)", async (input) => {
   const lookup = vi.fn(async () => ({ kind: "lookup" as const, items: [] }));
   const answer = await answerOffline(input, lookup);
