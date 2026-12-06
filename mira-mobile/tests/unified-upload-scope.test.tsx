@@ -26,7 +26,7 @@ vi.mock("../src/lib/native-pick", async (importOriginal) => {
   return { ...real, ...pick };
 });
 
-// jsdom ships no ResizeObserver or Element.scrollTo (same shim as unified-chat.test).
+// jsdom lacks the scrolling APIs used by the shared conversation viewport.
 class ResizeObserverStub {
   observe() {}
   unobserve() {}
@@ -35,6 +35,9 @@ class ResizeObserverStub {
 (globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= ResizeObserverStub;
 if (!("scrollTo" in Element.prototype)) {
   Object.defineProperty(Element.prototype, "scrollTo", { value: () => {}, writable: true });
+}
+if (!("scrollIntoView" in Element.prototype)) {
+  Object.defineProperty(Element.prototype, "scrollIntoView", { value: () => {}, writable: true });
 }
 vi.mock("@capacitor/share", () => ({ Share: { share: vi.fn(async () => ({})) } }));
 

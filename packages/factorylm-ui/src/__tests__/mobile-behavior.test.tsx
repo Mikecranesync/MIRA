@@ -3,15 +3,17 @@ import { readFileSync } from "node:fs";
 import { act } from "react";
 import { composerKeyAction } from "../Composer";
 import { BACK_EVENT } from "../FactoryLMShell";
-import { fakeAdapter, renderHarness, type HarnessView } from "./harness";
+import { fakeAdapter, renderHarness, setViewportWidth, type HarnessView } from "./harness";
 
 const views: HarnessView[] = [];
 
 afterEach(() => {
   views.splice(0).forEach((view) => view.cleanup());
+  setViewportWidth(1280);
 });
 
 function render(...args: Parameters<typeof renderHarness>): HarnessView {
+  if (args[0].surface === "mobile") setViewportWidth(412);
   const view = renderHarness(...args);
   views.push(view);
   return view;

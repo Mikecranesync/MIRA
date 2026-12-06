@@ -4,11 +4,15 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import { act } from "react";
-import { fakeAdapter, renderHarness, type HarnessView } from "./harness";
+import { fakeAdapter, renderHarness, setViewportWidth, type HarnessView } from "./harness";
 
 const views: HarnessView[] = [];
-afterEach(() => { views.splice(0).forEach((view) => view.cleanup()); });
+afterEach(() => {
+  views.splice(0).forEach((view) => view.cleanup());
+  setViewportWidth(1280);
+});
 function render(...args: Parameters<typeof renderHarness>): HarnessView {
+  if (args[0].surface === "mobile") setViewportWidth(412);
   const view = renderHarness(...args);
   views.push(view);
   return view;
@@ -156,12 +160,14 @@ describe("Tab trapping follows layer precedence", () => {
 describe("safe areas and drawer scroll ownership (stylesheet contract)", () => {
   const conversation = readFileSync(new URL("../conversation.css", import.meta.url), "utf8");
   const shell = readFileSync(new URL("../shell.css", import.meta.url), "utf8");
-  const mobileBlock = shell.slice(shell.indexOf("@media (max-width: 48rem)"));
+  const breakpoint = shell.indexOf("@media (max-width: 48rem)");
+  const baseBlock = shell.slice(0, breakpoint);
+  const mobileBlock = shell.slice(breakpoint);
 
-  it("pads the composer, the drawer and the sheet with zero-capable safe-area insets", () => {
+  it("pads the composer, the sidebar at all widths and the sheet with safe-area insets", () => {
     expect(conversation).toMatch(/\.fl-composer\s*\{[^}]*env\(safe-area-inset-bottom,\s*0px\)/s);
-    expect(mobileBlock).toMatch(/\.fl-shell__sidebar\s*\{[^}]*env\(safe-area-inset-top,\s*0px\)/s);
-    expect(mobileBlock).toMatch(/\.fl-shell__sidebar\s*\{[^}]*env\(safe-area-inset-bottom,\s*0px\)/s);
+    expect(baseBlock).toMatch(/\.fl-shell__sidebar\s*\{[^}]*env\(safe-area-inset-top,\s*0px\)/s);
+    expect(baseBlock).toMatch(/\.fl-shell__sidebar\s*\{[^}]*env\(safe-area-inset-bottom,\s*0px\)/s);
     expect(conversation).toMatch(/\.fl-attachment-menu\s*\{[^}]*env\(safe-area-inset-bottom,\s*0px\)/s);
     expect(conversation).not.toMatch(/env\(safe-area-inset-[a-z]+\)(?!,)/);
   });
