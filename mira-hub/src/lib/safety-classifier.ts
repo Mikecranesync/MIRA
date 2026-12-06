@@ -241,6 +241,8 @@ const NOTEBOOK_DOCUMENT_TERMS_RE =
   /\b(?:exploded(?=[-\s]+(?:(?:parts?|assembly)[-\s]+)?(?:views?|diagrams?|drawings?|illustrations?)\b)|hot[-\s]+work(?=\s+permit\s+(?:forms?|templates?|paperwork)\b))/gi;
 const BLANK_PERMIT_LOOKUP_RE =
   /(\b(?:find|show|open|print|download|locate|send)(?:\s+(?:me|us))?(?:\s+(?:a\s+copy\s+of|the\s+plant['’]s|the|a|our|your)){0,3}\s+blank\s+)hot[-\s]+work(?=\s+permit\b)/gi;
+const LOCKOUT_DOCUMENT_TERM_RE =
+  /\b(?:loto|lock[- ]?out(?:[ /-]tag[- ]?out)?)(?=\s+(?:forms?|logs?|records?|training|sections?|chapters?|worksheets?)\b)/gi;
 
 /**
  * The notebook route's safety trigger: the shared Tier-1/Tier-2 matcher first
@@ -254,7 +256,8 @@ const BLANK_PERMIT_LOOKUP_RE =
  */
 export function notebookSafetyTrigger(text: string): string | null {
   const msg = (text || "").toLowerCase().trim();
-  const incidentText = msg.replace(NOTEBOOK_DOCUMENT_TERMS_RE, " ").replace(BLANK_PERMIT_LOOKUP_RE, "$1 ");
+  const incidentText = msg.replace(NOTEBOOK_DOCUMENT_TERMS_RE, " ")
+    .replace(BLANK_PERMIT_LOOKUP_RE, "$1 ").replace(LOCKOUT_DOCUMENT_TERM_RE, " ");
   const shared = matchSafetyStop(incidentText);
   if (shared) return shared;
   // An educational opener on the document question cannot cover a separate
@@ -267,7 +270,7 @@ export function notebookSafetyTrigger(text: string): string | null {
     }
   }
   if (!msg || DEFINITIONAL_RE.test(msg)) return null;
-  const lockoutVerb = LOCKOUT_VERB_RE.exec(msg);
+  const lockoutVerb = LOCKOUT_VERB_RE.exec(incidentText);
   return lockoutVerb ? lockoutVerb[0] : null;
 }
 
@@ -655,7 +658,8 @@ function explicitHazardousWorkAsk(msg: string): boolean {
 }
 
 export function isEnergizedWorkAsk(message: string): boolean {
-  const msg = (message || "").normalize("NFKC").toLowerCase().replace(/[‘’]/g, "'").replace(/[‐-―−]/g, "-").trim();
+  const msg = (message || "").normalize("NFKC").toLowerCase().replace(/[‘’]/g, "'")
+    .replace(/[‐-―−]/g, "-").replace(LOCKOUT_DOCUMENT_TERM_RE, " ").trim();
   if (!msg) return false;
   const msgEff = withoutNegatedWorkSentences(msg);
   if (explicitHazardousWorkAsk(msgEff)) return true;
