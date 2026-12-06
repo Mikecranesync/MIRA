@@ -142,7 +142,8 @@ export function NotebookActionsMenu({ covered }: { covered: boolean }) {
   };
 
   return (
-    <div data-testid="notebook-more-row" style={hidden ? HIDDEN_ROW : ROW}>
+    <div data-testid="notebook-more-row" aria-hidden={covered || undefined}
+      style={hidden ? HIDDEN_ROW : covered ? { ...ROW, visibility: "hidden" } : ROW}>
       <style>{MENU_CSS}</style>
       {chip ? (
         <span style={CHIP} data-testid="notebook-chip">
@@ -239,7 +240,7 @@ const ROW: CSSProperties = { display: "flex", justifyContent: "flex-end", alignI
 // Kept mounted with nothing to show, so an open list can still be closed (#5697).
 const HIDDEN_ROW: CSSProperties = { display: "none" };
 const CHIP: CSSProperties = {
-  display: "inline-flex", alignItems: "center", minHeight: 48, maxWidth: "min(56vw, 320px)", paddingInlineEnd: 4,
+  display: "inline-flex", alignItems: "center", minHeight: 48, maxWidth: "min(30vw, 16rem)", paddingInlineEnd: 4,
   borderRadius: "var(--fl-workspace-radius-pill)", background: "var(--fl-workspace-accent-tint)", color: "var(--fl-workspace-accent-ink)",
   border: "1px solid var(--fl-workspace-accent-line)",
 };

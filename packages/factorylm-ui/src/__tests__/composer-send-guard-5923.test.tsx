@@ -77,11 +77,12 @@ function renderHost(options: {
     if (!found) throw new Error(`Expected a ${name} button.`);
     return found;
   };
-  const click = (name: string, detail = 1, activationTime = performance.now()) => act(() => {
+  const click = (name: string, detail = 1, activationTime = performance.now(), pointerType?: string) => act(() => {
     const event = new MouseEvent("click", { bubbles: true, cancelable: true, detail });
     // Keep physical activation time in the same clock as the host, including
     // when a queued-input test advances the handler clock independently.
     Object.defineProperty(event, "timeStamp", { value: activationTime });
+    if (pointerType) Object.defineProperty(event, "pointerType", { value: pointerType });
     button(name).dispatchEvent(event);
   });
   const type = (text: string) => {
@@ -177,6 +178,13 @@ describe("#5923 Send-to-Stop pointer guard", () => {
     host.click("Stop");
     expect(counts(host)).toEqual({ send: 1, check: 0, stop: 1 });
     expect(host.button("Send").disabled).toBe(true);
+  });
+
+  it("treats a detail-zero touch event as a pointer tap (#5923)", () => {
+    const host = renderHost();
+    host.begin();
+    host.click("Stop", 0, performance.now(), "touch");
+    expect(counts(host)).toEqual({ send: 1, check: 0, stop: 0 });
   });
 
   it("preserves immediate keyboard or assistive activation of Stop (click detail 0)", () => {

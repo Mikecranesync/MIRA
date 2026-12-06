@@ -421,9 +421,12 @@ export function Composer({ state, dispatch, adapter, hooks, attachmentTrapsTab =
             // A synchronous abort can render the Send control before the
             // browser finishes processing this click.
             event.preventDefault();
-            // detail 0 is keyboard or assistive activation, never the tail of a double-tap.
+            // Some touch clicks reach the handler with detail 0. A pointer
+            // type distinguishes those taps from keyboard/assistive activation.
+            const pointerClick = event.detail !== 0 ||
+              ("pointerType" in event.nativeEvent && Boolean(event.nativeEvent.pointerType));
             const guard = stopGuard.current;
-            if (event.detail !== 0 && guard && tapTime(event.nativeEvent.timeStamp, guard.from) < guard.until
+            if (pointerClick && guard && tapTime(event.nativeEvent.timeStamp, guard.from) < guard.until
               && (guard.operationId !== undefined || guard.threadId === state.thread.id)) return;
             stopGuard.current = null;
             hooks.onStop?.();

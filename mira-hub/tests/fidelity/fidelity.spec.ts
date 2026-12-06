@@ -208,8 +208,11 @@ const withoutOrder = (r: TurnRecord) => ({ ...r, safety: { ...r.safety, first: u
 
 test("rendered turn: safety notice present (AC4, S)", () => {
   const ref = runs.reference.S.live;
+  const clone = runs.clone.S.live;
   expect(ref.safety.present, "reference precondition: S renders a safety notice").toBe(true);
-  expect(withoutOrder(runs.clone.S.live)).toEqual(withoutOrder(ref));
+  expect(ref.evidence).toBe("General guidance — not grounded in this machine's documents.");
+  expect(clone.evidence).toBe("General guidance — not grounded in this notebook's sources.");
+  expect(withoutOrder(clone)).toEqual(withoutOrder({ ...ref, evidence: clone.evidence }));
 });
 
 // Absolute, not just parity: a regression on BOTH surfaces must still fail (Codex #4441 F1).

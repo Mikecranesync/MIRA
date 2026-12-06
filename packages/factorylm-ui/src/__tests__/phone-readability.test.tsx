@@ -47,6 +47,12 @@ describe("#4614 phone drawer width", () => {
 });
 
 describe("#4562 sidebar search height", () => {
+  it("keeps the shared Send and Stop button at least 44 by 44 CSS pixels (#5418)", () => {
+    const rule = conversationCss.match(/\.fl-composer__send\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(rule).toMatch(/min-block-size:\s*max\(2\.75rem,\s*44px\)/);
+    expect(rule).toMatch(/min-inline-size:\s*max\(2\.75rem,\s*44px\)/);
+  });
+
   it("makes the search box a 44px control like its neighbours", () => {
     expect(shellCss).toMatch(/\.fl-shell__search\s*\{[^}]*min-block-size:\s*max\(2\.75rem,\s*44px\)/s);
   });

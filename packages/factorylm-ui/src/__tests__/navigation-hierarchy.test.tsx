@@ -44,6 +44,16 @@ describe("navigation order and sections", () => {
     expect(reason.textContent).toMatch(/not available/i);
   });
 
+  it("shows No matches in Projects and Recent even with a previously selected project (#5591)", () => {
+    const view = render({ surface: "web", fixture: "project-tree" });
+    const input = must(view.container.querySelector<HTMLInputElement>('input[aria-label="Search navigation"]'), "search");
+    expect(view.container.querySelector('[aria-label="Projects"] .fl-tree__project')).not.toBeNull();
+    view.type(input, "zzzz-no-such-project");
+    const empty = [...view.container.querySelectorAll(".fl-shell__nav-section .fl-shell__empty")];
+    expect(empty.map((node) => node.textContent)).toEqual(["No matches.", "No matches."]);
+    expect(view.container.querySelector('[aria-label="Projects"] .fl-tree__project')).toBeNull();
+  });
+
   it("Search filters the tree and Recent by label and keeps a match's ancestors", () => {
     const view = render({ surface: "web", fixture: "project-tree" });
     const input = must(view.container.querySelector<HTMLInputElement>('input[aria-label="Search navigation"]'), "search");
