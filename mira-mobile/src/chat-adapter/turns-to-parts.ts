@@ -27,6 +27,10 @@ import { answerBody } from "../lib/chat-copy";
 import { isStoppedTurn, type NotebookServerTurn } from "../api/resources";
 import type { AdapterMessage, MessagePart } from "./contract";
 
+function isWeakEvidenceEntry(entry: Record<string, unknown>): boolean {
+  return entry.kind === "weak_evidence" && typeof entry.rule === "string" && typeof entry.jev_sufficient === "number";
+}
+
 /** Evidence-array entries that are neither citations nor known evidence
  *  kinds — preserved as inspectable unknown parts (PRD §9.2). */
 export function unknownEvidenceEntries(evidence: unknown[] | undefined): unknown[] {
@@ -40,7 +44,11 @@ export function unknownEvidenceEntries(evidence: unknown[] | undefined): unknown
       r.kind !== "visual_observation" &&
       r.kind !== "safety_notice" &&
       r.kind !== "safety_stop" &&
-      r.kind !== "identity_dispute"
+      r.kind !== "identity_dispute" &&
+      !isWeakEvidenceEntry(r) &&
+      // The live evidence frame carries this provenance for replay, too.
+      !(r.kind === "observed_state" && typeof r.stateVersion === "string" &&
+        Array.isArray(r.observationIds) && r.observationIds.every((id) => typeof id === "string"))
     );
   });
 }
@@ -268,6 +276,10 @@ export function hydrateMessages(rows: NotebookServerTurn[]): AdapterMessage[] {
           machine: machineEvidenceEntries(t.evidence ?? []),
           visual: visualEvidence,
           basis: t.basis,
+          basisLabel: t.basis === "oem_documentation" && t.evidence?.some((value) =>
+            typeof value === "object" && value !== null && isWeakEvidenceEntry(value as Record<string, unknown>))
+            ? "Documentation may not cover this — the cited pages may not answer the question."
+            : null,
           safetyTrigger: safetyNotice?.trigger,
           safetyDirective,
           identityDisputed: hasIdentityDispute(t.evidence),
