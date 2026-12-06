@@ -222,7 +222,7 @@ describe("next FactoryLM public adapter", () => {
     expect(await (await server.request("/")).json()).toMatchObject({ upstream: true });
   });
 
-  test("PLG_CHECKOUT_ENABLED=1 serves the Option A pricing page ($0 Solo + $97/mo Plant Team) and routes /buy to /pricing", async () => {
+  test("PLG_CHECKOUT_ENABLED=1 serves the Option B pricing page and routes /buy to /pricing", async () => {
     process.env.FACTORYLM_MARKETING_NEXT = "true";
     process.env.PLG_CHECKOUT_ENABLED = "1";
     process.env.PLG_HUB_URL = "https://app-staging.factorylm.com";
@@ -234,11 +234,17 @@ describe("next FactoryLM public adapter", () => {
     expect(response.headers.get("content-type")).toContain("text/html");
     expect(response.headers.get("x-robots-tag")).toBe("noindex, nofollow");
     expect(response.headers.get("content-length")).toBe(String(Buffer.byteLength(html)));
-    expect(html).toContain("Solo Technician");
+    expect(html).toContain("Solo Tech");
     expect(html).toContain("$0");
-    expect(html).toContain("Plant / Team");
-    expect(html).toContain("$97");
-    expect(html).toContain('href="/api/checkout/session"');
+    expect(html).toContain("Plant Team");
+    expect(html).toContain("$29");
+    expect(html).toContain("$499");
+    expect(html).toContain("$2,500+");
+    expect(html).toContain('data-plan="free"');
+    expect(html).toContain('href="/api/checkout/session?product=solo-tech"');
+    expect(html).toContain('href="/api/checkout/session?product=plant-team"');
+    expect(html).toContain('href="/demo?intent=connected-pilot"');
+    expect(html).not.toContain("$97");
     expect(html).toContain('href="/api/billing-portal"');
     expect(html).toContain('href="https://app-staging.factorylm.com/signup/"');
     expect(html).not.toContain('href="https://app.factorylm.com/signup/"');
@@ -263,4 +269,17 @@ describe("next FactoryLM public adapter", () => {
     expect(buy.headers.get("location")).toBe("/pricing?from=hub-upgrade");
     expect(buy.headers.get("cache-control")).toBe("no-store");
   });
+});
+
+test("marketing landing includes three responsive proof-video slots without playback", async () => {
+  process.env.FACTORYLM_MARKETING_NEXT = "true";
+  const html = await (await app().request("/")).text();
+  for (const [key, title] of [
+    ["bare-hand-belt", "Bare-Hand Belt Test"],
+    ["airplane-mode", "Airplane Mode Test"],
+    ["shift-passdown", "2 AM Shift Passdown"],
+  ]) {
+    expect(html).toContain('data-proof-video="' + key + '"');
+    expect(html).toContain("<figcaption>" + title + "</figcaption>");
+  }
 });

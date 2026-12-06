@@ -19,6 +19,7 @@
  */
 
 import { test, expect } from "@playwright/test";
+import { assertMiraPricing } from "./mira-pricing-check";
 
 const WEB = (process.env.WEB_URL ?? "https://factorylm.com").replace(/\/$/, "");
 const HUB = (process.env.HUB_URL ?? "https://app.factorylm.com").replace(/\/$/, "");
@@ -41,38 +42,8 @@ test.describe("factorylm.com — marketing site", () => {
     await expect(page).toHaveTitle(/FactoryLM/i);
   });
 
-  test("pricing: serves Option A ($0 Solo + $97/mo Plant Team) when enabled, or redirects to /demo", async ({ page }) => {
-    const res = await page.goto(WEB + "/pricing", { waitUntil: "domcontentloaded" });
-    expect(res?.status()).toBe(200);
-    await expect(page).toHaveTitle(/FactoryLM/i);
-
-    const pathname = new URL(page.url()).pathname;
-    if (pathname === "/pricing") {
-      // Option A self-serve pricing (PLG_CHECKOUT_ENABLED=1, PR #6341).
-      await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
-        "href",
-        "https://factorylm.com/pricing",
-      );
-      await expect(page.locator('[data-plan="solo-technician"]')).toBeVisible();
-      await expect(page.locator('[data-plan="plant-team"]')).toBeVisible();
-      await expect(page.locator('a[href="/api/checkout/session"]').first()).toBeVisible();
-      const body = await page.locator("body").innerText();
-      expect(body).toContain("$0");
-      expect(body).toContain("$97");
-      return;
-    }
-
-    // PLG_CHECKOUT_ENABLED off (#5747/#4570): /pricing 302s to /demo with Email Mike CTA.
-    expect(pathname).toBe("/demo");
-    await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
-      "href",
-      "https://factorylm.com/demo",
-    );
-    const body = await page.locator("body").innerText();
-    expect(body).not.toMatch(/\$\s?\d/);
-
-    const cta = page.locator('a[href^="mailto:mike@factorylm.com"]', { hasText: /Email Mike/i }).first();
-    await expect(cta).toBeVisible();
+  test("pricing: shows the MIRA plans or redirects to /demo while checkout is off", async ({ page }) => {
+    await assertMiraPricing(page, WEB);
   });
 
   test("cmms page: 200 OK + magic link email form present", async ({ page }) => {

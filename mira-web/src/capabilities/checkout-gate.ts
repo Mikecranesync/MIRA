@@ -20,3 +20,16 @@ export function isCheckoutEnabled(env: NodeJS.ProcessEnv = process.env): boolean
   const raw = env.PLG_CHECKOUT_ENABLED;
   return raw === "1" || raw === "true";
 }
+
+
+export type MiraCheckoutPlan = "solo-tech" | "plant-team";
+
+export function isMiraCheckoutPlan(value: string): value is MiraCheckoutPlan {
+  return value === "solo-tech" || value === "plant-team";
+}
+
+/** An unconfigured plan must never fall back to a differently priced SKU. */
+export function miraCheckoutPriceId(plan: MiraCheckoutPlan, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const key = plan === "solo-tech" ? "STRIPE_PRICE_SOLO_MONTHLY" : "STRIPE_PRICE_PLANT_MONTHLY";
+  return env[key]?.trim() || undefined;
+}
