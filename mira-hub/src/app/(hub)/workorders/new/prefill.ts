@@ -8,6 +8,7 @@ export interface WorkOrderPrefill {
   title: string;
   description: string;
   sourceRunDiffId: string;
+  equipmentId?: string;
 }
 
 /** Anything with a `.get(name)` lookup — a URLSearchParams or Next's
@@ -18,9 +19,12 @@ interface SearchParamsLike {
 }
 
 export function parseWorkOrderPrefill(searchParams: SearchParamsLike): WorkOrderPrefill {
+  const sourceRunDiffId = searchParams.get("source_run_diff_id") ?? "";
+  const equipmentId = sourceRunDiffId ? searchParams.get("prefill_equipment_id") : null;
   return {
     title: searchParams.get("prefill_title") ?? "",
     description: searchParams.get("prefill_description") ?? "",
-    sourceRunDiffId: searchParams.get("source_run_diff_id") ?? "",
+    sourceRunDiffId,
+    ...(equipmentId ? { equipmentId } : {}),
   };
 }

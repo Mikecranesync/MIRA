@@ -84,6 +84,20 @@ export async function fetchMachineMemory(
     windowsAvailable = false;
   }
 
+  return {
+    latest_run: latestRun,
+    latest_window: latestWindow,
+    windows_available: windowsAvailable,
+    latest_diffs: await fetchLatestMachineDiffs(client, tenantId, unsPath),
+  };
+}
+
+/** Newest bounded historian diffs for one tenant and exact machine UNS path. */
+export async function fetchLatestMachineDiffs(
+  client: MachineMemoryClient,
+  tenantId: string,
+  unsPath: string,
+): Promise<MachineMemoryDiff[]> {
   // run_diff 040 columns (window_id, from_event_id, to_event_id) may not
   // exist yet either. Fall back to the 038-only column set.
   let latestDiffs: Array<Record<string, unknown>> = [];
@@ -116,19 +130,12 @@ export async function fetchMachineMemory(
       .then((r) => r.rows);
   }
 
-  return {
-    latest_run: latestRun,
-    latest_window: latestWindow,
-    windows_available: windowsAvailable,
-    latest_diffs: latestDiffs.map((d) => ({
-      ...d,
-      next_check: (d.metadata as { next_check?: string } | null)?.next_check ?? null,
-      // The canonical anomaly title, when the historian persisted it
-      // (Workstream C; older rows carry none and fall back to the rule
-      // catalog in anomaly-titles.ts).
-      title: (d.metadata as { title?: string } | null)?.title ?? null,
-    })),
-  };
+  return latestDiffs.map((d) => ({
+    ...d,
+    next_check: (d.metadata as { next_check?: string } | null)?.next_check ?? null,
+    // Older rows carry no title and fall back to the rule catalog.
+    title: (d.metadata as { title?: string } | null)?.title ?? null,
+  }));
 }
 
 /** A live_signal_cache row for one asset subtree (migrations 020 + 036). */
@@ -137,12 +144,13 @@ export interface LiveSignalRow {
   last_value_text: string | null;
   last_value_numeric: number | string | null; // pg numeric arrives as string
   last_value_bool: boolean | null;
-  last_seen_at: string | null;
-  last_changed_at: string | null;
+  last_seen_at: string | Date | null;
+  last_changed_at: string | Date | null;
   simulated: boolean | null;
   latest_quality: string | null;
   expected_freshness_seconds: number | null;
   uns_path: string | null;
+  freshness_status?: string | null;
 }
 
 /**
@@ -151,26 +159,39 @@ export interface LiveSignalRow {
  * the context/chat callers of fetchMachineMemory don't pay for it.
  * live_signal_cache (020) / its uns_path column (036) may not be applied in
  * every env — degrade to [] like the machine_state_window block above.
+ * With approvedLimit, limit the snapshot to recently seen signals whose
+ * source and resolved path still match the enabled relay allowlist.
  */
 export async function fetchLiveSignals(
   client: MachineMemoryClient,
   tenantId: string,
   unsPath: string,
-  tagPaths?: readonly string[],
+  scope?: readonly string[] | { approvedLimit: number },
 ): Promise<LiveSignalRow[]> {
+  const approvedOnly = scope !== undefined && "approvedLimit" in scope;
+  const tagPaths = approvedOnly ? undefined : scope;
+
   try {
     const res = await client.query(
       `SELECT plc_tag, last_value_text, last_value_numeric, last_value_bool,
               last_seen_at, last_changed_at, simulated, latest_quality,
-              expected_freshness_seconds,
-              uns_path::text AS uns_path
-         FROM live_signal_cache
+              expected_freshness_seconds, uns_path::text AS uns_path${approvedOnly ? ", freshness_status" : ""}
+         FROM live_signal_cache cache
         WHERE tenant_id = $1::uuid
           AND uns_path IS NOT NULL
           AND uns_path <@ $2::ltree
           ${tagPaths ? "AND plc_tag = ANY($3::text[])" : ""}
-        ORDER BY plc_tag`,
-      tagPaths ? [tenantId, unsPath, tagPaths] : [tenantId, unsPath],
+          ${approvedOnly ? `AND EXISTS (
+            SELECT 1
+              FROM approved_tags at
+             WHERE at.tenant_id = cache.tenant_id
+               AND at.enabled = true
+               AND at.source_system = cache.source_system
+               AND at.uns_path = cache.uns_path
+               AND at.normalized_tag_path = trim(BOTH '_' FROM regexp_replace(lower(cache.plc_tag), '[^a-z0-9]+', '_', 'g'))
+          )` : ""}
+        ORDER BY ${approvedOnly ? "last_seen_at DESC, plc_tag LIMIT $3" : "plc_tag"}`,
+      approvedOnly ? [tenantId, unsPath, scope.approvedLimit] : tagPaths ? [tenantId, unsPath, tagPaths] : [tenantId, unsPath],
     );
     return res.rows as unknown as LiveSignalRow[];
   } catch (err) {
