@@ -34,26 +34,32 @@ function openPack(): Promise<SQLiteDBConnection> {
   return opening;
 }
 
-interface PackItem {
+export interface PackItem {
   doc_id: string;
   series: string;
   kind: string;
   code: string | null;
   title: string;
+  body?: string | null;
+  excerpt?: string | null;
   printed_page: string | null;
   pdf_page: string | null;
   provenance_tier: string;
   trust_tier: string;
 }
 
-interface ConceptPair {
+export interface ConceptPair {
   label: string;
   source_series: string;
   source_code: string;
+  source_title?: string | null;
+  source_excerpt?: string | null;
   source_page: string | null;
   source_doc_id: string;
   target_series: string;
   target_code: string;
+  target_title?: string | null;
+  target_excerpt?: string | null;
   target_page: string | null;
   target_doc_id: string;
 }
@@ -73,6 +79,7 @@ const CROSSWALK_MODELS = [
 
 const SEARCH_ITEMS = `
   SELECT i.doc_id, i.series, i.kind, i.code, i.title,
+    i.body, i.excerpt,
     i.printed_page, i.pdf_page, i.provenance_tier, m.trust_tier
   FROM pack_items_fts
   JOIN pack_items AS i ON i.id = pack_items_fts.rowid
@@ -91,8 +98,10 @@ const SEARCH_ITEMS = `
 const CROSSWALK = `
   WITH mappings AS (
     SELECT c.label, s.series AS source_series, s.code AS source_code,
+      s.title AS source_title, s.excerpt AS source_excerpt,
       s.page_ref AS source_page, s.doc_id AS source_doc_id,
       t.series AS target_series, t.code AS target_code,
+      t.title AS target_title, t.excerpt AS target_excerpt,
       t.page_ref AS target_page, t.doc_id AS target_doc_id,
       row_number() OVER (PARTITION BY c.concept_id ORDER BY
         CASE WHEN nullif(trim(s.page_ref), '') IS NOT NULL AND

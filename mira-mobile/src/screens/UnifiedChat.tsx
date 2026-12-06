@@ -346,6 +346,7 @@ export interface UnifiedShellHost {
   readonly machines: readonly Machine[];
   readonly onOpenItem: (item: ProjectItem) => void;
   readonly onSelectProject?: (projectId: string) => void;
+  readonly navigationContent?: ReactNode;
   readonly navigationFooter?: ReactNode;
 }
 
@@ -1284,6 +1285,7 @@ function UnifiedChatForNotebook({
       conversationSurface="assistant"
       onOpenItem={host?.onOpenItem}
       onSelectProject={host?.onSelectProject}
+      navigationContent={host?.navigationContent}
       navigationFooter={host?.navigationFooter}
     />
   </div>;

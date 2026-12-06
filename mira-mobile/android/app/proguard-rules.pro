@@ -19,3 +19,12 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# Keep JNI native methods and callback interfaces on LocalLLMPlugin
+-keepclassmembers class com.factorylm.mira.LocalLLMPlugin {
+    native <methods>;
+}
+-keep interface com.factorylm.mira.LocalLLMPlugin$TokenCallback { *; }
+-keepclassmembers class * implements com.factorylm.mira.LocalLLMPlugin$TokenCallback {
+    public boolean onToken(java.lang.String);
+}

@@ -79,3 +79,13 @@
 /* Empty workspace: the create affordance lives here now — the classic app is
    no longer a runtime destination. */
 .unified-root__create { align-self: center; inline-size: auto; width: auto; min-block-size: 2.75rem; margin-block-start: var(--fl-workspace-space-3); border: 1px solid var(--fl-workspace-accent); border-radius: var(--fl-workspace-radius-sm); padding: var(--fl-workspace-space-2) var(--fl-workspace-space-4); background: var(--fl-workspace-accent); color: var(--fl-workspace-surface); font: inherit; font-weight: 650; }
+
+/* Offline AI model manager card inside OfflineChat's scrollable sidebar body. */
+.offline-model-card { display: grid; gap: var(--fl-workspace-space-2); padding: var(--fl-workspace-space-3); border: 1px solid var(--fl-workspace-line); border-radius: var(--fl-workspace-radius-card); background: var(--fl-workspace-bg); color: var(--fl-workspace-ink); font-size: var(--fl-workspace-fs-sm); }
+.offline-model-card__title { margin: 0; font-size: var(--fl-workspace-fs-xs); font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--fl-workspace-muted); }
+.offline-model-card__name { margin: 0; font-weight: 650; color: var(--fl-workspace-ink); }
+.offline-model-card__status { margin: 0; font-size: var(--fl-workspace-fs-xs); color: var(--fl-workspace-muted); }
+.offline-model-card__progress { inline-size: 100%; block-size: 0.5rem; accent-color: var(--fl-workspace-accent); }
+.offline-model-card__error { margin: 0; font-size: var(--fl-workspace-fs-xs); color: var(--fl-workspace-fault); }
+.offline-model-card__action { inline-size: 100%; justify-content: center; padding: var(--fl-workspace-space-2) var(--fl-workspace-space-3); border: 1px solid var(--fl-workspace-line-strong) !important; border-radius: var(--fl-workspace-radius-sm); background: var(--fl-workspace-surface); color: var(--fl-workspace-ink); font-size: var(--fl-workspace-fs-sm); font-weight: 600; text-align: center !important; }
+.offline-model-card__action--primary { border-color: var(--fl-workspace-accent) !important; background: var(--fl-workspace-accent) !important; color: var(--fl-workspace-surface) !important; }
