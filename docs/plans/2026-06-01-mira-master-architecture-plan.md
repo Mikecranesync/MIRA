@@ -1,5 +1,7 @@
 # MIRA — Master Architecture & Phased Implementation Plan
 
+> **SUPERSEDED 2026-11-30.** Mike made the [Continuous Improvement Master Plan](2026-11-30-continuous-improvement-master-plan.md) the plan of record ([decision record](https://github.com/Mikecranesync/MIRA/issues/5232#issuecomment-7294140244), decision 2). This document is kept unchanged below as history; items still open from it are listed in the [Phase 1 document §9](2026-11-30-continuous-improvement-phase1.md#9-carried-forward-from-the-june-2026-plan).
+
 **Status:** DRAFT — planning only, no production code
 **Authored:** 2026-06-01
 **Owner:** Mike Harper
