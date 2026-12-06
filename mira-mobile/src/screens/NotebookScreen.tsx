@@ -43,7 +43,7 @@ import { AnswerMarkdown } from "./AnswerMarkdown";
 import { createSubmitGuard, deleteFailureMessage } from "../lib/notebook-delete";
 import { isTruncatedTurn, normalizeCitations, type ChatCitation, type ChatTurn } from "../lib/sse";
 import {
-  photoCapturedLabel,
+  photoTimingLabel,
   visualCardTitle,
   visualObservationEntries,
   type VisualObservationEntry,
@@ -72,6 +72,7 @@ import { canCancelChatTransport } from "../lib/chat-transport-presentation";
 import { Loading, Empty, ErrorState, load, type Loadable } from "./common";
 import { dropPersistedLiveTurns } from "../unified/live-turn-reconcile";
 import { useThreadSync } from "../unified/use-thread-sync";
+import { useShiftPassdown, type FixCitedPage } from "../factorylm-ui/passdown/ShiftPassdown";
 
 type Panel = "sources" | "chat" | "studio";
 
@@ -199,6 +200,12 @@ export function NotebookScreen({
   // Sensor (LOOK / READ / REPLAY) — a transient instrument in the same Sheet
   // chrome, never a panel. Opens from the header or the Add-sources sheet.
   const [sensorOpen, setSensorOpen] = useState(false);
+  const [studioOpen, setStudioOpen] = useState(false);
+  const [passdownSource, setPassdownSource] = useState<{
+    notebookId: string;
+    binding: string | null;
+    page: FixCitedPage;
+  } | null>(null);
   const [sensorStart, setSensorStart] = useState<"menu" | "read-scan">("menu");
   // This session's last LOOK. Held HERE, not in the sheet, so closing Sensor
   // (to read the manual, to check a source) doesn't discard the observation
@@ -246,6 +253,20 @@ export function NotebookScreen({
   const preferredChatSurface = useChatUiChoice(chatV2Available);
   const chatSurface = chromeless && unifiedShell ? "unified" : preferredChatSurface;
   const chatV2 = chatSurface === null ? null : chatSurface === "v2";
+  const readyNotebook = detail.state === "ready" ? detail.data.notebook : null;
+  const boundAsset = readyNotebook?.asset;
+  const passdownBinding = boundAsset ? JSON.stringify([boundAsset.entityId, boundAsset.confirmedAt]) : null;
+  const passdownPage = passdownSource?.notebookId === readyNotebook?.id && passdownSource?.binding === passdownBinding
+    ? passdownSource?.page
+    : null;
+  const shiftPassdown = useShiftPassdown(
+    chatSurface === "unified" ? readyNotebook?.id : null,
+    readyNotebook?.displayName,
+    (page) => {
+      if (readyNotebook) setPassdownSource({ notebookId: readyNotebook.id, binding: passdownBinding, page });
+    },
+    passdownBinding,
+  );
 
   const openSensor = (start: "menu" | "read-scan" = "menu") => {
     setSensorStart(start);
@@ -623,6 +644,27 @@ export function NotebookScreen({
       null)
     : null;
 
+  const openShiftPassdown = () => {
+    const saved = turns.filter((turn) => turn.answerStatus === "answered").at(-1);
+    const live = liveTurns.filter((turn) => turn.a.status === "answered").at(-1);
+    const pictured = new Set([
+      ...(live?.a.visualEvidence ?? visualObservationEntries(saved?.evidence)).map((photo) => photo.fileId),
+      lastLook?.result.fileId,
+    ]);
+    const attachedPhotoIds = photos.filter((photo) => pictured.has(photo.fileId)).map((photo) => photo.fileId);
+    shiftPassdown.openDraft({ symptom: live?.q ?? saved?.question, attachedPhotoIds });
+  };
+
+  const studioPanel = (
+    <StudioPanel
+      notebookId={id}
+      scope={scope}
+      // Generation uses the selected sources without injecting chat history.
+      ask={(prompt) => askNotebook(id, prompt, scope, { threadId })}
+      onCitation={setViewCitation}
+    />
+  );
+
   return (
     <>
       {/* ONE-ROW HEADER (chrome pass). This used to be four stacked rows —
@@ -982,6 +1024,19 @@ export function NotebookScreen({
           }
           suggestChips={() => QUICK_STARTS.map((text, index) => ({ id: `quick-${index}`, text }))}
           host={unifiedShell}
+          headerActions={
+            <>
+              <button type="button" className="unified-notebook-action" onClick={() => openSensor()}>
+                Sensor
+              </button>
+              <button type="button" className="unified-notebook-action" onClick={() => setStudioOpen(true)}>
+                Studio
+              </button>
+              <button type="button" className="unified-notebook-action" onClick={openShiftPassdown}>
+                Shift Passdown
+              </button>
+            </>
+          }
           meta={{
             notebookId: notebook.id,
             threadId: `notebook-${notebook.id}:thread-${threadId ?? "legacy"}`,
@@ -1308,15 +1363,25 @@ export function NotebookScreen({
         </>
       )}
 
-      {panel === "studio" && (
-        <StudioPanel
-          notebookId={id}
-          scope={scope}
-          // Studio generators are one-shot scoped prompts — chat history
-          // would contaminate them, so it is deliberately NOT sent here.
-          ask={(prompt) => askNotebook(id, prompt, scope, { threadId })}
-          onCitation={setViewCitation}
-        />
+      {panel === "studio" && studioPanel}
+      {studioOpen && (
+        <Sheet label="Studio" onClose={() => setStudioOpen(false)}>
+          <h3>Studio</h3>
+          {studioPanel}
+          <button type="button" onClick={() => setStudioOpen(false)}>Close</button>
+        </Sheet>
+      )}
+
+      {shiftPassdown.surface}
+      {passdownPage && (
+        <Sheet label="Passdown source" onClose={() => setPassdownSource(null)}>
+          <FilePreview
+            fileId={passdownPage.fileId}
+            filename={passdownPage.filename ?? "OEM manual"}
+            page={passdownPage.page}
+          />
+          <button type="button" onClick={() => setPassdownSource(null)}>Close</button>
+        </Sheet>
       )}
 
       {viewCitation && (
@@ -1472,7 +1537,7 @@ export function NotebookScreen({
         <Sheet label={openPhoto.filename ?? "Photo"} onClose={() => setOpenPhoto(null)}>
           <h3>{openPhoto.filename ?? "Photo"}</h3>
           <div className="meta" style={{ marginBottom: 10 }}>
-            {photoCapturedLabel(openPhoto.createdAt ?? openPhoto.linkedAt)}
+            {photoTimingLabel(openPhoto.createdAt)}
           </div>
           {/* The SAME viewer a source uses — bytes fetched with the session
               (requestBinary), rendered in-app. No second viewer. */}
@@ -1519,6 +1584,7 @@ export function NotebookScreen({
         <SensorSheet
           threadId={threadId}
           notebook={notebook}
+          photos={photos}
           onClose={() => setSensorOpen(false)}
           onChanged={refresh}
           onOpenNotebook={(nid) => {
@@ -1584,7 +1650,7 @@ function NotebookPhotos({
           <SourceThumb fileId={p.fileId} />
           <div className="grow">
             <div className="title">{p.filename ?? "Photo"}</div>
-            <div className="meta">{photoCapturedLabel(p.createdAt ?? p.linkedAt)}</div>
+            <div className="meta">{photoTimingLabel(p.createdAt)}</div>
           </div>
           <button
             className="detach row-action"
@@ -1600,10 +1666,9 @@ function NotebookPhotos({
 }
 
 /** Sensor LOOK in the conversation (§4.5, S5 D3): the persisted
- *  `{kind:"visual_observation"}` entries render as a "Visual observation ·
- *  Photo captured · HH:MM:SS" card with the parked photo's thumbnail
- *  (`SourceThumb`, never a markdown <img>). Not a citation, not a chip, and
- *  never part of the basis. No entry, no card. */
+ *  `{kind:"visual_observation"}` entries render the saved photo's timestamp
+ *  with its thumbnail via `SourceThumb`. The photo card provides context
+ *  separately from citations and basis. */
 function VisualEvidenceCards({ entries }: { entries: VisualObservationEntry[] }) {
   if (entries.length === 0) return null;
   return (
@@ -1763,17 +1828,15 @@ function StudioPanel({
           const runnable = Boolean(tile.prompt);
           const locked = scope.length === 0;
           return (
-            <div
+            <button
+              type="button"
               key={tile.t}
               className="studio-tile"
-              style={{
-                opacity: runnable && !locked ? 1 : 0.6,
-                cursor: runnable && !locked ? "pointer" : "default",
-              }}
+              disabled={!runnable || locked || generating !== null}
               onClick={() => void generate(tile)}
             >
-              <div className="t">{tile.t}</div>
-              <div className="d">
+              <span className="t" style={{ display: "block" }}>{tile.t}</span>
+              <span className="d" style={{ display: "block" }}>
                 {locked
                   ? "Add sources first."
                   : !runnable
@@ -1783,8 +1846,8 @@ function StudioPanel({
                       : outputs[tile.t]
                         ? "Tap to regenerate"
                         : tile.d}
-              </div>
-            </div>
+              </span>
+            </button>
           );
         })}
       </div>
@@ -1795,7 +1858,7 @@ function StudioPanel({
           <div key={o.tile} className="card" style={{ marginTop: 12 }}>
             <h3>{o.tile}</h3>
             <div className="meta" style={{ marginBottom: 6 }}>
-              Generated {new Date(o.generatedAt).toLocaleString()} · grounded in your sources
+              Generated {new Date(o.generatedAt).toLocaleString()}
             </div>
             {/* Same renderer as chat: the "Spec & parts table" prompt asks for
                 a markdown table, so it now renders as one (RNDR-1). */}

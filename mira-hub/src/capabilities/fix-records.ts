@@ -15,6 +15,9 @@
 import { createHash } from "node:crypto";
 import { withTenantContext } from "@/lib/tenant-context";
 import { enqueueFixRecordedEvent, type EnqueueResult } from "@/capabilities/cmms-dispatch";
+import type { FixCitedPage, FixDraftCorrection, FixEvidence, FixVerificationStatus } from "./fix-records/evidence";
+
+export type { FixCitedPage, FixDraftCorrection, FixEvidence, FixVerificationStatus } from "./fix-records/evidence";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -25,29 +28,6 @@ const VERIFICATION_NOTE_MAX = 1000;
 const MAX_CITED_PAGES = 12;
 const MAX_PHOTO_IDS = 8;
 const MAX_CORRECTIONS = 10;
-
-export type FixVerificationStatus = "unverified" | "pending_verification" | "verified";
-
-export type FixCitedPage = {
-  fileId: string;
-  page: number;
-  docId?: string | null;
-  filename?: string | null;
-  printedLabel?: string | null;
-  openedAt?: string | null;
-  provenance: "page_opened";
-};
-
-export type FixEvidence = {
-  citedPages: FixCitedPage[];
-  photoFileIds: string[];
-};
-
-export type FixDraftCorrection = {
-  field: string;
-  draftValue: string;
-  approvedValue: string;
-};
 
 export type FixRecord = {
   id: string;

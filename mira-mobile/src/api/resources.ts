@@ -537,7 +537,7 @@ export interface NotebookPhoto {
   filename: string | null;
   mimeType: string | null;
   sizeBytes: number | null;
-  /** When the file was parked — the capture time we can honestly show. */
+  /** When the server first saved the file. */
   createdAt: string | null;
   /** When it was linked to THIS notebook (a re-used file can predate it). */
   linkedAt: string | null;
@@ -1039,7 +1039,8 @@ export async function recognizeComponentNameplate(
 export interface LookObservation {
   /** What the vision pass SAW — observations only, never a diagnosis. */
   text: string;
-  capturedAt: string;
+  /** The server's observation receipt time, when supplied. */
+  capturedAt: string | null;
   provenance: string; // "phone_photo"
 }
 
@@ -1106,7 +1107,7 @@ export async function lookAtPhoto(
       obs && typeof obs.text === "string" && obs.text.trim()
         ? {
             text: obs.text,
-            capturedAt: String(obs.capturedAt ?? new Date().toISOString()),
+            capturedAt: typeof obs.capturedAt === "string" ? obs.capturedAt : null,
             provenance: String(obs.provenance ?? "phone_photo"),
           }
         : null,

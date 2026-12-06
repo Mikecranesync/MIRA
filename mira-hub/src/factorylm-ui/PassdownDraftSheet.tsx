@@ -13,9 +13,11 @@
  * Uses shared --fl-* tokens only (no hardcoded hex/rgb colors).
  */
 import { useState, type CSSProperties, type FormEvent } from "react";
-import type { FixDraftCorrection, FixVerificationStatus } from "@/capabilities/fix-records";
-import { computeCorrectionDeltas, formatCitedPageLabel, type PassdownDraft } from "./passdown-draft";
+import type { FixVerificationStatus } from "@/capabilities/fix-records";
+import { formatCitedPageLabel, preparePassdownApproval, type PassdownApprovalPayload, type PassdownDraft } from "./passdown-draft";
 import { useMenuItem } from "./notebook-actions-menu";
+
+export type { PassdownApprovalPayload };
 
 const PASSDOWN_MENU_ITEM = {
   id: "record-shift-passdown",
@@ -133,21 +135,6 @@ const CHIP_STYLE: CSSProperties = {
   marginBottom: 6,
 };
 
-export interface PassdownApprovalPayload {
-  symptom: string;
-  faultCode: string | null;
-  fix: string;
-  verificationStatus: FixVerificationStatus;
-  verificationNote: string | null;
-  draftCorrections: FixDraftCorrection[];
-  evidence: {
-    citedPages: PassdownDraft["citedPages"];
-    photoFileIds: string[];
-  };
-  sourceTurnId: string | null;
-  recordMode: PassdownDraft["recordMode"];
-}
-
 export interface PassdownDraftSheetProps {
   draft: PassdownDraft;
   machineName?: string | null;
@@ -167,30 +154,9 @@ export function PassdownDraftSheet(props: PassdownDraftSheetProps) {
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
-    const trimmedSymptom = symptom.trim();
-    const trimmedFix = fix.trim();
-    if (!trimmedSymptom || !trimmedFix || busy) return;
-    const corrections = computeCorrectionDeltas(draft, {
-      symptom: trimmedSymptom,
-      faultCode: faultCode.trim(),
-      fix: trimmedFix,
-      verificationStatus,
-      verificationNote: verificationNote.trim(),
-    });
-    void onApprove({
-      symptom: trimmedSymptom,
-      faultCode: faultCode.trim() || null,
-      fix: trimmedFix,
-      verificationStatus,
-      verificationNote: verificationNote.trim() || null,
-      draftCorrections: corrections,
-      evidence: {
-        citedPages: draft.citedPages,
-        photoFileIds: draft.photoFileIds,
-      },
-      sourceTurnId: draft.sourceTurnId,
-      recordMode: draft.recordMode,
-    });
+    if (busy) return;
+    const payload = preparePassdownApproval(draft, { symptom, faultCode, fix, verificationStatus, verificationNote });
+    if (payload) void onApprove(payload);
   };
 
   return (

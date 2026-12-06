@@ -155,6 +155,8 @@ export interface HostHooks {
   readonly onKeepPhoto?: (fileId: string, reviewed?: { observationId: string; text: string; confirmed: true }) => Promise<void | "refresh_pending">;
   /** Native hosts fetch original bytes through their authenticated file viewer. */
   readonly renderPhoto?: (fileId: string) => ReactNode;
+  /** Labels the supplied clock when the host knows its timestamp provenance. */
+  readonly photoTimingLabel?: (timestamp: string) => string;
   readonly onReviewPhoto?: (fileId: string) => Promise<{ observationId: string; text: string; reviewed: boolean }>;
   /** Re-read sources after a successful Keep; never writes the photo again. */
   readonly onRefreshPhotoScope?: () => Promise<boolean>;
@@ -589,15 +591,16 @@ function VisualObservationPart({
   // opens the full-size image in an in-app (native <dialog>) viewer. The raw file id
   // is only printed when there is no picture to show instead.
   const preview = openableUrl(observation.previewUrl);
+  const photoTiming = hooks?.photoTimingLabel?.(observation.capturedAt);
   const reviewLabel = savedReviewStatus === "reviewed" ? "Technician-reviewed reading."
     : savedReviewStatus === "unconfirmed" ? "What MIRA read from it is still unconfirmed."
     : savedReviewStatus === "loading" ? "Checking saved review status."
     : "Review status unavailable.";
   return <Card type="visual_observation" label="IMG · Photo observation" extra={{ "data-verified": String(observation.verified), "data-file-id": observation.fileId }}>
-    {preview ? <PhotoThumb className="fl-photo" src={preview} alt={`Photo captured ${observation.capturedAt}`} /> : review && hooks?.renderPhoto ? hooks.renderPhoto(observation.fileId) : null}
+    {preview ? <PhotoThumb className="fl-photo" src={preview} alt={photoTiming ? "Photo evidence" : `Photo captured ${observation.capturedAt}`} /> : review && hooks?.renderPhoto ? hooks.renderPhoto(observation.fileId) : null}
     <dl className="fl-card__facts">
       {preview ? null : <div><dt>File</dt><dd>{observation.fileId}</dd></div>}
-      <div><dt>Captured</dt><dd>{observation.capturedAt}</dd></div>
+      <div><dt>{photoTiming ? "Time" : "Captured"}</dt><dd>{photoTiming ?? observation.capturedAt}</dd></div>
       <div><dt>Provenance</dt><dd>{observation.provenance.replace("_", " ")}</dd></div>
       <div><dt>Verified</dt><dd>{observation.verified ? "yes" : "no"}</dd></div>
     </dl>

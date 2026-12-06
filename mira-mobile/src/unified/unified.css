@@ -96,3 +96,12 @@
 /* Empty workspace: the create affordance lives here now — the classic app is
    no longer a runtime destination. */
 .unified-root__create { align-self: center; inline-size: auto; width: auto; min-block-size: 2.75rem; margin-block-start: var(--fl-workspace-space-3); border: 1px solid var(--fl-workspace-accent); border-radius: var(--fl-workspace-radius-sm); padding: var(--fl-workspace-space-2) var(--fl-workspace-space-4); background: var(--fl-workspace-accent); color: var(--fl-workspace-surface); font: inherit; font-weight: 650; }
+
+.fl-shell button.unified-notebook-action {
+  padding-inline: var(--fl-workspace-space-2);
+  border-color: var(--fl-workspace-header-muted);
+  font-size: var(--fl-workspace-fs-xs);
+  font-weight: 600;
+  text-align: center;
+  white-space: nowrap;
+}

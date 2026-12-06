@@ -1819,8 +1819,13 @@ describe("retrieval routing is decided by evidence context, not by general mode 
     veMock.loadVisualEvidenceForPhoto.mockResolvedValueOnce({ observationId: "o1", sessionId: "s1", text: "Siemens TP700 Comfort, Supply 24 Vdc max 0.85 A", obsKind: "look", trust: "candidate", confidence: null, fileId: FILE_ID, photoHash: null, observedAt: null } as never);
     ragMock.retrieveManualChunks.mockResolvedValueOnce([] as never);
     vi.stubGlobal("fetch", vi.fn(async () => providerStream("From the earlier photo it is 24 Vdc.")));
-    await (await POST(chatReq({ message: "what voltage was it?", mode: "general", history: [{ role: "user", content: "what is this" }, { role: "assistant", content: "…" }] }), params)).text();
+    const text = await (await POST(chatReq({ message: "what voltage was it?", mode: "general", history: [{ role: "user", content: "what is this" }, { role: "assistant", content: "…" }] }), params)).text();
     await vi.waitFor(() => expect(persistMock.persistTurnUsage).toHaveBeenCalledTimes(1));
+    const label = "Grounded in a photo attached earlier in this conversation — an unconfirmed reading.";
+    expect(framesOf(text).find((f) => f.kind === "evidence" && "basis" in f))
+      .toMatchObject({ basis: "workspace_evidence", label });
+    const saved = (domainMock.recordTurn.mock.calls.at(-1) as unknown[])[2] as { evidence: unknown[] };
+    expect(saved.evidence).toContainEqual({ kind: "photo_reading_basis", label });
     const p = packetOf();
     expect(p.visual_evidence.prior_turn_observation_count).toBe(1);
     expect(p.visual_evidence.prior_file_ids).toEqual([FILE_ID]);
@@ -1968,7 +1973,13 @@ describe("retrieval routing is decided by evidence context, not by general mode 
     await vi.waitFor(() => expect(persistMock.persistTurnUsage).toHaveBeenCalledTimes(1));
     const ev = framesOf(text).find((f) => f.kind === "evidence") as { basis?: string; label?: string } | undefined;
     expect(ev?.basis).toBe("workspace_evidence");
-    expect(ev?.label).toContain("attached photo");
+    const label = "Grounded in the attached photo — an unconfirmed reading.";
+    expect(ev?.label).toBe(label);
+    const saved = (domainMock.recordTurn.mock.calls.at(-1) as unknown[])[2] as { evidence: unknown[] };
+    expect(saved.evidence).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: "visual_observation", fileId: FILE_ID }),
+      { kind: "photo_reading_basis", label },
+    ]));
     expect(framesOf(text).find((f) => f.kind === "sources")?.citations).toHaveLength(0);
     // OEM chunks still reached the model (evidence ids recorded) — the badge
     // just tells the truth about what the ANSWER rested on.

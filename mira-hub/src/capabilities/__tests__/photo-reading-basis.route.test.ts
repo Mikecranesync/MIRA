@@ -25,10 +25,12 @@ const sessionMock = vi.hoisted(() => ({
 vi.mock("@/lib/session", () => sessionMock);
 
 const domainMock = vi.hoisted(() => ({
+  claimNotebookTurnRequest: vi.fn(),
   validateChatSources: vi.fn(),
   recordTurn: vi.fn(async () => undefined),
   resolveBoundAsset: vi.fn(async () => ({ state: "unbound" })),
   getNotebook: vi.fn(async () => ({ id: "22222222-2222-4222-8222-222222222222", displayName: "Ride A", manufacturer: null, model: null })),
+  listTurns: vi.fn(async () => []),
   listSources: vi.fn(async () => [{ filename: "Unconfirmed photo reading 2026-10-23.txt", docId: "33333333-3333-4333-8333-333333333333" }]),
   originFileIdsByDoc: vi.fn(async () => new Map<string, string>()),
 }));
@@ -56,6 +58,7 @@ vi.mock("@/lib/inference/persist-usage", () => ({
 }));
 
 import { POST } from "@/app/api/equipment-notebooks/[id]/chat/route";
+import type { StoredNotebookTurn } from "@/lib/equipment-notebooks";
 
 const chatReq = (body: unknown) =>
   new NextRequest("http://test/api/equipment-notebooks/nb/chat", {
@@ -98,7 +101,7 @@ const photoChunk = (verified: boolean) => ({
 
 function lastTurn() {
   const calls = domainMock.recordTurn.mock.calls as unknown as unknown[][];
-  return calls[calls.length - 1]?.[2] as { basis: string | null };
+  return calls[calls.length - 1]?.[2] as Omit<StoredNotebookTurn, "id">;
 }
 
 const ENV = { ...process.env };
@@ -123,24 +126,64 @@ async function ask() {
   return parseFrames(await res.text());
 }
 
+async function replayBasisFrame(turn: Omit<StoredNotebookTurn, "id">) {
+  domainMock.claimNotebookTurnRequest.mockResolvedValueOnce({
+    status: "replay",
+    turn: { id: "saved-turn", ...turn },
+  });
+  const replay = await POST(chatReq({
+    message: turn.question, sourceDocIds: turn.enabledSourceDocIds, clientRequestId: PHOTO,
+  }), params);
+  return parseFrames(await replay.text()).find((f) => f.kind === "evidence" && "basis" in f);
+}
+
 describe("an answer resting only on a kept photo reading", () => {
-  it("is labelled an unconfirmed reading, live and persisted", async () => {
+  it("keeps the same unconfirmed reading caption on the saved row and replay", async () => {
     ragMock.retrieveNodeChunks.mockResolvedValue([photoChunk(false)] as never);
     const frames = await ask();
     expect(frames.find((f) => f.kind === "sources")).toMatchObject({
       citations: [expect.objectContaining({ docId: DOC_PHOTO, originFileId: PHOTO })],
     });
+    const label = "Grounded in a photo kept on this machine — an unconfirmed reading.";
     expect(frames.find((f) => f.kind === "evidence" && "basis" in f)).toMatchObject({
       basis: "workspace_evidence",
-      label: "Grounded in a photo kept on this machine — an unconfirmed reading.",
+      label,
     });
     await vi.waitFor(() => expect(domainMock.recordTurn).toHaveBeenCalled());
     expect(lastTurn().basis).toBe("workspace_evidence");
+    expect(lastTurn().evidence).toContainEqual({ kind: "photo_reading_basis", label });
+
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await replayBasisFrame(lastTurn()))
+      .toMatchObject({ basis: "workspace_evidence", label });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("control: a confirmed (verified) photo-derived source keeps the documentation label", async () => {
     ragMock.retrieveNodeChunks.mockResolvedValue([photoChunk(true)] as never);
     const frames = await ask();
     expect(frames.find((f) => f.kind === "evidence" && "basis" in f)).toMatchObject({ basis: "oem_documentation" });
+    expect(lastTurn().evidence).not.toContainEqual(expect.objectContaining({ kind: "photo_reading_basis" }));
+  });
+});
+
+describe("legacy evidence replay", () => {
+  const visual = { kind: "visual_observation", fileId: PHOTO, capturedAt: "2026-10-23T00:00:00.000Z", provenance: "phone_photo" };
+
+  it.each([
+    { basis: "workspace_evidence", evidence: [visual], label: "Grounded in a photo — an unconfirmed reading." },
+    { basis: "workspace_evidence", evidence: [], label: "Grounded in workspace evidence." },
+    { basis: "oem_documentation", evidence: [visual], label: "Grounded in this notebook's sources." },
+  ])("restores $label from the saved basis and evidence", async ({ basis, evidence, label }) => {
+    expect(await replayBasisFrame({
+      question: "What is this?",
+      answerStatus: "answered",
+      answerText: "A contactor.",
+      enabledSourceDocIds: [],
+      evidence,
+      model: null,
+      basis,
+    })).toMatchObject({ basis, label });
   });
 });

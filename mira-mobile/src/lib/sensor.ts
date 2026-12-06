@@ -53,10 +53,9 @@ export function hhmmss(at: Date | string): string {
 
 export const LOOK_DEFAULT_QUESTION = "What do you see and what should I check?";
 
-/** Evidence-card title shared by the live LOOK card and the persisted turn
- *  card (contract §4.5): "Visual observation · Photo captured · HH:MM:SS". */
-export function visualCardTitle(capturedAt: Date | string): string {
-  return `Visual observation · Photo captured · ${hhmmss(capturedAt)}`;
+/** Evidence-card title shared by the live LOOK card and the persisted turn. */
+export function visualCardTitle(savedAt: Date | string | null | undefined): string {
+  return `Visual observation · ${photoTimingLabel(savedAt)}`;
 }
 
 /** LOOK links the photo in `workspace_file_links` (role "photo"), NOT in
@@ -64,23 +63,20 @@ export function visualCardTitle(capturedAt: Date | string): string {
  *  "sources" (S5 D1). */
 export const LOOK_SAVED_COPY = "Phone photo — saved to this notebook's files.";
 
-/** Title for a LOOK card restored from earlier in the SESSION (the observation
- *  text lives in memory only — the photo is what is persisted). Named
- *  differently from `visualCardTitle` on purpose: "Visual observation · Photo
- *  captured" reads as something that just happened. */
-export function lastObservationTitle(capturedAt: Date | string): string {
-  return `Last observation · ${hhmmss(capturedAt)}`;
+/** Title for the most recent LOOK card restored within this session. */
+export function lastObservationTitle(savedAt: Date | string | null | undefined): string {
+  return `Last observation · ${photoTimingLabel(savedAt)}`;
 }
 
 export const PHOTO_CAPTURE_UNKNOWN = "Photo capture time unknown";
 
-/** "Photo captured · 02:14:21" for a linked-photo row. An absent or
- *  unparseable timestamp says so instead of rendering a placeholder clock —
- *  "--:--:--" would look like a real reading. */
-export function photoCapturedLabel(at: string | null | undefined): string {
-  if (!at) return PHOTO_CAPTURE_UNKNOWN;
-  const t = hhmmss(at);
-  return t === "--:--:--" ? PHOTO_CAPTURE_UNKNOWN : `Photo captured · ${t}`;
+/** File timestamps record when a photo was saved in MIRA. The camera's
+ *  original capture time is unavailable in the notebook file contract. */
+export function photoTimingLabel(savedAt: Date | string | null | undefined): string {
+  if (!savedAt) return PHOTO_CAPTURE_UNKNOWN;
+  const date = savedAt instanceof Date ? savedAt : new Date(savedAt);
+  if (Number.isNaN(date.getTime())) return PHOTO_CAPTURE_UNKNOWN;
+  return `Photo saved · ${date.toLocaleDateString()} ${hhmmss(date)} · ${PHOTO_CAPTURE_UNKNOWN}`;
 }
 
 // --- the Ask-MIRA hand-off (S5 cross-lane contract, D3) ----------------------
@@ -90,7 +86,8 @@ export function photoCapturedLabel(at: string | null | undefined): string {
  *  evidence entry itself; the client never sends evidence rows. */
 export interface VisualEvidence {
   fileId: string;
-  capturedAt: string;
+  /** Legacy rider field. The server validates the file id and uses its own timestamp. */
+  capturedAt?: string;
 }
 
 /** The persisted `{kind:"visual_observation"}` entry in a turn's evidence[]
@@ -98,6 +95,7 @@ export interface VisualEvidence {
 export interface VisualObservationEntry {
   kind: "visual_observation";
   fileId: string;
+  /** Legacy wire name for the server's canonical file save time. */
   capturedAt: string;
   provenance: string;
 }

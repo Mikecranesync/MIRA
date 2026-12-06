@@ -18,7 +18,10 @@ class ResizeObserverStub {
 if (!("scrollTo" in Element.prototype)) {
   Object.defineProperty(Element.prototype, "scrollTo", { value: () => {}, writable: true });
 }
-import { cleanup, fireEvent, render, screen, act } from "@testing-library/react";
+if (!("scrollIntoView" in Element.prototype)) {
+  Object.defineProperty(Element.prototype, "scrollIntoView", { value: () => {}, writable: true });
+}
+import { cleanup, fireEvent, render, screen, act, within } from "@testing-library/react";
 
 vi.mock("@capacitor/core", () => ({
   Capacitor: { isNativePlatform: () => false, convertFileSrc: (p: string) => p },
@@ -430,6 +433,53 @@ describe("NotebookScreen composer", () => {
     expect(newProject.disabled).toBe(false);
     fireEvent.click(newProject);
     expect(onCreateProject).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens Sensor, the cited Studio generator, and Shift Passdown from the native notebook bar", async () => {
+    getNotebookDetail.mockResolvedValue({
+      ...detail(),
+      sources: [{ docId: "oem-doc", status: "materialized", enabledByDefault: true, matchState: "verified" }],
+      turns: [{ id: "turn-1", question: "The drive trips on startup", answerStatus: "answered", answerText: "Check the fault history." }],
+    });
+    askNotebook.mockResolvedValue({
+      answer: "| Spec | Value |\n| --- | --- |\n| GS10 model | GS11N [1] |",
+      citations: [{ citationId: "1", sourceTitle: "GS10 manual", page: 139 }],
+      status: "answered",
+    });
+    render(
+      <NotebookScreen
+        id="nb1"
+        threadId="thread-one"
+        backRef={{ current: null }}
+        onExit={() => {}}
+        chromeless
+        unifiedShell={{ projects: [], machines: [], onOpenItem: () => {} }}
+      />,
+    );
+
+    const bar = within(await screen.findByRole("banner"));
+    fireEvent.click(bar.getByRole("button", { name: "Sensor" }));
+    const sensor = screen.getByRole("dialog", { name: "Sensor" });
+    expect(within(sensor).getByRole("button", { name: /^LOOK/ })).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    fireEvent.click(bar.getByRole("button", { name: "Studio" }));
+    const studio = screen.getByRole("dialog", { name: "Studio" });
+    fireEvent.click(within(studio).getByRole("button", { name: /Spec & parts table/ }));
+    const table = await within(studio).findByRole("table");
+    expect(within(table).getByRole("cell", { name: /GS11N/ })).toBeTruthy();
+    expect(within(studio).getByRole("button", { name: /1 · GS10 manual/ })).toBeTruthy();
+    expect(askNotebook).toHaveBeenCalledOnce();
+    expect(askNotebook).toHaveBeenCalledWith("nb1", expect.stringContaining("citing each row"), ["oem-doc"], { threadId: "thread-one" });
+    fireEvent.click(within(studio).getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog", { name: "Studio" })).toBeNull();
+
+    fireEvent.click(bar.getByRole("button", { name: "Shift Passdown" }));
+    const passdown = screen.getByRole("dialog", { name: "Approve shift passdown" });
+    expect(within(passdown).getByRole("textbox", { name: /Problem \/ symptom/ })).toHaveProperty("value", "The drive trips on startup");
+    expect(within(passdown).getByRole("button", { name: "Approve & save passdown" })).toHaveProperty("disabled", true);
+    fireEvent.click(within(passdown).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog", { name: "Approve shift passdown" })).toBeNull();
   });
 
   it("detail-error boundary keeps '← Notebooks' in the classic host", async () => {

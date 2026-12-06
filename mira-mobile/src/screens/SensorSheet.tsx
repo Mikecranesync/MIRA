@@ -24,6 +24,7 @@ import {
   openAssetNotebook,
   type LookResult,
   type Notebook,
+  type NotebookPhoto,
 } from "../api/resources";
 import { ReplayTimeline } from "./ReplayTimeline";
 import { LiveDriveTrend } from "../factorylm-ui/sensor/LiveDriveTrend";
@@ -68,13 +69,11 @@ export interface SensorAskEvidence {
  *  it does not turn the photo into an answered chat message. */
 export interface RememberedLook {
   result: LookResult;
-  /** Resolved once, when the look happened — so a restored card shows the
-   *  capture time, not the time it was re-rendered. */
-  capturedAt: string;
 }
 
 export function SensorSheet({
   notebook,
+  photos = [],
   threadId,
   onClose,
   onChanged,
@@ -87,6 +86,7 @@ export function SensorSheet({
   initialReadState,
 }: {
   notebook: Pick<Notebook, "id" | "displayName" | "asset">;
+  photos?: readonly NotebookPhoto[];
   threadId?: string | null;
   onClose: () => void;
   /** The notebook changed (a photo was parked and linked; a machine was
@@ -175,6 +175,7 @@ export function SensorSheet({
             <LookPanel
               threadId={threadId}
               notebookId={notebookId}
+              photos={photos}
               onChanged={onChanged}
               onAsk={onAsk}
               lastLook={lastLook ?? null}
@@ -211,20 +212,18 @@ export function SensorSheet({
 //
 // Photograph → POST look (the server parks the file BEFORE vision, and links
 // it to this notebook as role "photo") → evidence card → "Ask MIRA about this".
-// The observation is conversation context: it rides as the question prefix on
-// the existing chat route (§4.1). Nothing here writes a source or a citation.
+// The parked photo identifier lets the existing chat route load its observation
+// as conversation context. Nothing here writes a source or a citation.
 
 type LookState =
   | { name: "idle" }
-  | { name: "looking"; photo: File }
-  /** `photo` is null for a card restored from the session (there is no File to
-   *  retry with — the bytes are already parked on the server). `restored`
-   *  only changes the title, never the actions. */
-  | { name: "card"; photo: File | null; result: LookResult; capturedAt: string; restored: boolean }
-  | { name: "error"; photo: File; error: unknown };
+  | { name: "looking" }
+  | { name: "card"; result: LookResult; restored: boolean }
+  | { name: "error"; photo: File; clientKey: string; error: unknown };
 
 function LookPanel({
   notebookId,
+  photos,
   threadId,
   onChanged,
   onAsk,
@@ -232,6 +231,7 @@ function LookPanel({
   onLook,
 }: {
   notebookId: string;
+  photos: readonly NotebookPhoto[];
   threadId?: string | null;
   onChanged: () => void;
   onAsk: (question: string, evidence?: SensorAskEvidence) => void;
@@ -242,46 +242,61 @@ function LookPanel({
   // picker — closing the sheet to read a manual no longer costs the card.
   const [state, setState] = useState<LookState>(
     lastLook
-      ? { name: "card", photo: null, result: lastLook.result, capturedAt: lastLook.capturedAt, restored: true }
+      ? { name: "card", result: lastLook.result, restored: true }
       : { name: "idle" },
   );
   const [question, setQuestion] = useState("");
-  // Web build only — on device the phone's own picker is used (#3353).
+  const [picking, setPicking] = useState(false);
+  const native = canPickNatively();
+  // The post-LOOK refresh supplies the same file timestamp chat derives.
+  const savedAt = state.name === "card"
+    ? photos.find((photo) => photo.fileId === state.result.fileId)?.createdAt
+    : undefined;
+  // The file input is the browser fallback. Native uses the platform pickers.
   const cameraRef = useRef<HTMLInputElement | null>(null);
 
-  const look = async (photo: File) => {
-    // ONE key per photograph: a retry replays the same park+link, never a
-    // second file or a second link (§2.4 one evidence model).
-    const clientKey = crypto.randomUUID();
-    setState({ name: "looking", photo });
+  const look = async (photo: File, clientKey: string = crypto.randomUUID()) => {
+    setState({ name: "looking" });
     try {
       const result = await lookAtPhoto(notebookId, photo, clientKey, undefined, threadId);
       // The photo is a linked source now (role "photo") whatever vision said.
       onChanged();
-      const capturedAt = result.observation?.capturedAt ?? new Date().toISOString();
-      setState({ name: "card", photo, result, capturedAt, restored: false });
-      onLook?.({ result, capturedAt });
+      setState({ name: "card", result, restored: false });
+      onLook?.({ result });
     } catch (e) {
       // The server parks the photo before vision, so on a provider failure it
       // may already be a linked source — refresh so the Sources list is truthful.
       onChanged();
-      setState({ name: "error", photo, error: e });
+      setState({ name: "error", photo, clientKey, error: e });
     }
   };
 
-  const openPicker = async () => {
-    if (!canPickNatively()) return cameraRef.current?.click();
-    const f = await pickPhoto("look.jpg");
-    if (f) await look(f);
+  const openNativePicker = async (pick: typeof pickPhoto) => {
+    setPicking(true);
+    try {
+      const photo = await pick("look.jpg");
+      if (photo) void look(photo);
+    } finally {
+      setPicking(false);
+    }
   };
 
   return (
     <>
-      {state.name === "idle" && (
-        <button className="btn-primary" onClick={() => void openPicker()}>
+      {state.name === "idle" && (native ? (
+        <>
+          <button className="sheet-option" disabled={picking} onClick={() => void openNativePicker(capturePhoto)}>
+            Camera
+          </button>
+          <button className="sheet-option" disabled={picking} onClick={() => void openNativePicker(pickPhoto)}>
+            Photo library
+          </button>
+        </>
+      ) : (
+        <button className="btn-primary" onClick={() => cameraRef.current?.click()}>
           📷 Photograph or pick an image
         </button>
-      )}
+      ))}
       {state.name === "looking" && (
         <div className="empty" style={{ marginTop: 12 }}>
           Saving the photo and describing what&apos;s visible…
@@ -294,8 +309,8 @@ function LookPanel({
             <div className="grow">
               <div className="title">
                 {state.restored
-                  ? lastObservationTitle(state.capturedAt)
-                  : visualCardTitle(state.capturedAt)}
+                  ? lastObservationTitle(savedAt)
+                  : visualCardTitle(savedAt)}
               </div>
               <div className="meta">{LOOK_SAVED_COPY}</div>
             </div>
@@ -322,7 +337,6 @@ function LookPanel({
             className="btn-primary"
             style={{ marginTop: 10 }}
             onClick={() => {
-              const { capturedAt } = state;
               // Send the technician's question ALONE. The vision observation is
               // never prefixed onto it: the server classifies this string as
               // operator-authored input (matchSafetyStop), so a healthy-machine
@@ -332,10 +346,9 @@ function LookPanel({
               // context from it. Same shape as the unified path (#3845).
               onAsk(
                 question.trim() || LOOK_DEFAULT_QUESTION,
-                // S5 D3: the parked photo rides as {fileId, capturedAt} so the
-                // server can verify the link and persist the visual entry.
+                // The server verifies the link and supplies the file's own time.
                 state.result.fileId
-                  ? { visualEvidence: { fileId: state.result.fileId, capturedAt } }
+                  ? { visualEvidence: { fileId: state.result.fileId } }
                   : undefined,
               );
             }}
@@ -356,25 +369,27 @@ function LookPanel({
             If the upload reached the server, the photo is already saved in this
             notebook&apos;s files.
           </div>
-          <button onClick={() => void look(state.photo)}>Try again</button>
+          <button onClick={() => void look(state.photo, state.clientKey)}>Try again</button>
           <button style={{ marginTop: 8 }} onClick={() => setState({ name: "idle" })}>
             Pick a different photo
           </button>
         </>
       )}
-      <input
-        ref={cameraRef}
-        type="file"
-        accept="image/*"
-        capture="environment"
-        aria-label="LOOK photo"
-        style={{ display: "none" }}
-        onChange={(e) => {
-          const f = e.target.files?.[0] ?? null;
-          e.target.value = "";
-          if (f) void look(f);
-        }}
-      />
+      {!native && (
+        <input
+          ref={cameraRef}
+          type="file"
+          accept="image/*"
+          capture="environment"
+          aria-label="LOOK photo"
+          style={{ display: "none" }}
+          onChange={(e) => {
+            const f = e.target.files?.[0] ?? null;
+            e.target.value = "";
+            if (f) void look(f);
+          }}
+        />
+      )}
     </>
   );
 }

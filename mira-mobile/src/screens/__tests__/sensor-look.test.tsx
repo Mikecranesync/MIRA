@@ -13,6 +13,18 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
+const { canPickNatively, capturePhoto, pickPhoto } = vi.hoisted(() => ({
+  canPickNatively: vi.fn(),
+  capturePhoto: vi.fn(),
+  pickPhoto: vi.fn(),
+}));
+vi.mock("../../lib/native-pick", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../lib/native-pick")>(),
+  canPickNatively,
+  capturePhoto,
+  pickPhoto,
+}));
+
 vi.mock("@capacitor/core", () => ({
   Capacitor: { isNativePlatform: () => false, convertFileSrc: (p: string) => p },
   CapacitorHttp: { request: vi.fn() },
@@ -52,12 +64,15 @@ vi.mock("../FilePreview", () => ({
 
 import { NotebookScreen } from "../NotebookScreen";
 import { ApiError } from "../../api/client";
-import { LOOK_DEFAULT_QUESTION } from "../../lib/sensor";
+import { LOOK_DEFAULT_QUESTION, photoTimingLabel } from "../../lib/sensor";
+
+const SAVED_AT = "2026-08-28T02:14:21";
 
 const detail = () => ({
   notebook: { id: "nb1", displayName: "CV-101", manufacturer: null, model: null, asset: null },
   sources: [],
   turns: [],
+  photos: [],
 });
 
 function mount() {
@@ -65,9 +80,13 @@ function mount() {
   return render(<NotebookScreen id="nb1" backRef={backRef} onExit={() => {}} />);
 }
 
-async function openLook() {
+async function enterLook() {
   fireEvent.click(await screen.findByRole("button", { name: "Open Sensor" }));
   fireEvent.click(await screen.findByRole("button", { name: "LOOK" }));
+}
+
+async function openLook() {
+  await enterLook();
   const input = screen.getByLabelText("LOOK photo") as HTMLInputElement;
   const file = new File([new Uint8Array([0xff, 0xd8])], "panel.jpg", { type: "image/jpeg" });
   fireEvent.change(input, { target: { files: [file] } });
@@ -78,12 +97,62 @@ beforeEach(() => {
   askNotebook.mockReset();
   getNotebookDetail.mockReset();
   lookAtPhoto.mockReset();
+  canPickNatively.mockReset().mockReturnValue(false);
+  capturePhoto.mockReset();
+  pickPhoto.mockReset();
   getNotebookDetail.mockResolvedValue(detail());
   Element.prototype.scrollTo = vi.fn();
 });
 afterEach(cleanup);
 
 describe("Sensor LOOK (S2)", () => {
+  it("offers distinct native Camera and Photo library actions, and cancellation keeps both available", async () => {
+    canPickNatively.mockReturnValue(true);
+    capturePhoto.mockResolvedValueOnce(null);
+    const file = new File(["photo"], "panel.jpg", { type: "image/jpeg" });
+    pickPhoto.mockResolvedValueOnce(file);
+    lookAtPhoto.mockResolvedValue({ fileId: "f-library", observation: null });
+    mount();
+    await enterLook();
+
+    fireEvent.click(screen.getByRole("button", { name: "Camera" }));
+    await waitFor(() => expect(capturePhoto).toHaveBeenCalledWith("look.jpg"));
+    expect(pickPhoto).not.toHaveBeenCalled();
+    expect(lookAtPhoto).not.toHaveBeenCalled();
+
+    const library = await screen.findByRole("button", { name: "Photo library" });
+    await waitFor(() => expect((library as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(library);
+    await screen.findByTestId("look-card");
+    expect(pickPhoto).toHaveBeenCalledWith("look.jpg");
+    expect(lookAtPhoto).toHaveBeenCalledWith("nb1", file, expect.any(String), undefined, "legacy");
+
+    fireEvent.click(screen.getByRole("button", { name: "Another photo" }));
+    const cameraFile = new File(["capture"], "look.jpg", { type: "image/jpeg" });
+    capturePhoto.mockResolvedValueOnce(cameraFile);
+    fireEvent.click(screen.getByRole("button", { name: "Camera" }));
+    await waitFor(() => expect(lookAtPhoto).toHaveBeenCalledTimes(2));
+    expect(lookAtPhoto.mock.calls[1][1]).toBe(cameraFile);
+  });
+
+  it("uses the canonical file save time for a reused photo and marks its capture time unknown", async () => {
+    lookAtPhoto.mockResolvedValue({
+      fileId: "f-park",
+      observation: { text: "Drive panel.", capturedAt: "2026-12-06T16:52:31", provenance: "phone_photo" },
+    });
+    getNotebookDetail.mockResolvedValueOnce(detail()).mockResolvedValue({
+      ...detail(),
+      photos: [{ fileId: "f-park", filename: "panel.jpg", createdAt: SAVED_AT, linkedAt: "2026-12-06T16:52:30" }],
+    });
+    mount();
+    await openLook();
+
+    const card = await screen.findByTestId("look-card");
+    await waitFor(() => expect(card.textContent).toContain(photoTimingLabel(SAVED_AT)));
+    expect(card.textContent).toContain("Photo capture time unknown");
+    expect(card.textContent).not.toMatch(/16:52:3[01]/);
+  });
+
   it("renders the evidence card from the parked file + observation", async () => {
     lookAtPhoto.mockResolvedValue({
       fileId: "f-park",
@@ -101,7 +170,7 @@ describe("Sensor LOOK (S2)", () => {
     expect(typeof lookAtPhoto.mock.calls[0][2]).toBe("string");
     expect(screen.getByTestId("thumb").textContent).toBe("f-park");
     expect(screen.getByText("Amber LED on the drive, DC bus indicator lit.")).toBeTruthy();
-    expect(screen.getByText(/Visual observation · Photo captured · 02:14:21/)).toBeTruthy();
+    expect(screen.getByText("Visual observation · Photo capture time unknown")).toBeTruthy();
     // S5 D1: LOOK links the file (workspace_file_links, role photo) — it is
     // NOT an equipment_notebook_sources row, so the card must not say "sources".
     expect(screen.getByText("Phone photo — saved to this notebook's files.")).toBeTruthy();
@@ -145,13 +214,13 @@ describe("Sensor LOOK (S2)", () => {
     expect(question.startsWith("Visual observation (")).toBe(false);
     // S5 D3: the parked photo rides as identifiers only — the server verifies
     // the link and re-derives the evidence entry.
-    expect(opts.visualEvidence).toEqual({ fileId: "f-park", capturedAt: "2026-08-28T02:14:21" });
+    expect(opts.visualEvidence).toEqual({ fileId: "f-park" });
     expect(opts.machineEvidence).toBeUndefined();
     // The question posts in the conversation like any other turn.
     await screen.findByText("ok");
     // …and the live turn renders the Visual observation card with the thumb.
     const card = screen.getByTestId("visual-observation-card");
-    expect(card.querySelector(".title")?.textContent).toBe("Visual observation · Photo captured · 02:14:21");
+    expect(card.querySelector(".title")?.textContent).toBe(`Visual observation · ${photoTimingLabel(SAVED_AT)}`);
     expect(card.querySelector('[data-testid="thumb"]')?.textContent).toBe("f-park");
     expect(screen.queryByRole("button", { name: /f-park/ })).toBeNull();
   });
@@ -186,7 +255,7 @@ describe("Sensor LOOK (S2)", () => {
     expect(question).not.toContain("burn marks");
     expect(question).not.toContain("corrosion");
     // The rider still carries the photo — identifiers only.
-    expect(opts.visualEvidence).toEqual({ fileId: "f-park", capturedAt: "2026-08-28T02:14:21" });
+    expect(opts.visualEvidence).toEqual({ fileId: "f-park" });
     expect(opts.machineEvidence).toBeUndefined();
   });
 
@@ -231,7 +300,7 @@ describe("Sensor LOOK (S2)", () => {
     const [, q2, s2, o2] = askNotebook.mock.calls[1];
     expect(q2).toBe(q1);
     expect(s2).toEqual(s1);
-    expect(o2.visualEvidence).toEqual({ fileId: "f-park", capturedAt: "2026-08-28T02:14:21" });
+    expect(o2.visualEvidence).toEqual({ fileId: "f-park" });
     expect(o2.visualEvidence).toEqual(o1.visualEvidence);
     expect(o2.history).toEqual(o1.history);
   });
@@ -255,7 +324,7 @@ describe("Sensor LOOK (S2)", () => {
     });
     mount();
     const card = await screen.findByTestId("visual-observation-card");
-    expect(card.querySelector(".title")?.textContent).toBe("Visual observation · Photo captured · 02:14:21");
+    expect(card.querySelector(".title")?.textContent).toBe(`Visual observation · ${photoTimingLabel(SAVED_AT)}`);
     expect(card.querySelector('[data-testid="thumb"]')?.textContent).toBe("f-park");
     expect(card.textContent).toContain("saved to this notebook's files");
     // Exactly one citation chip — the document one; the photo is not a chip.
@@ -289,7 +358,7 @@ describe("Sensor LOOK (S2)", () => {
     // never reaches the classifier.
     expect(askNotebook.mock.calls[0][1]).toBe(LOOK_DEFAULT_QUESTION);
     expect(askNotebook.mock.calls[0][1]).not.toContain("(no description available)");
-    expect(askNotebook.mock.calls[0][3].visualEvidence).toEqual({ fileId: "f-park", capturedAt: expect.any(String) });
+    expect(askNotebook.mock.calls[0][3].visualEvidence).toEqual({ fileId: "f-park" });
   });
 
   it("an intake failure shows the server's reason (415), not an invented one", async () => {
@@ -298,7 +367,9 @@ describe("Sensor LOOK (S2)", () => {
     await openLook();
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toMatch(/format isn't supported/);
-    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(lookAtPhoto).toHaveBeenCalledTimes(2));
+    expect(lookAtPhoto.mock.calls[1]).toEqual(lookAtPhoto.mock.calls[0]);
   });
 
   // S5 D1 (mobile half): the Hub returns linked LOOK photographs in `photos[]`.
@@ -328,14 +399,15 @@ describe("Sensor LOOK (S2)", () => {
     const group = await screen.findByTestId("notebook-photos");
     expect(group.textContent).toContain("Photos (1)");
     expect(group.textContent).toContain("panel.jpg");
-    expect(group.textContent).toContain("Photo captured · 02:14:21");
+    expect(group.textContent).toContain(photoTimingLabel(SAVED_AT));
     // A linked photo is a FILE, not a source: it can never be chat scope, so
     // there is no include-in-chat checkbox to imply otherwise.
     expect(group.querySelector('input[type="checkbox"]')).toBeNull();
     expect(within(group).getByTestId("thumb").textContent).toBe("f-1");
     // Tap → the same FilePreview door a source uses. No second viewer.
     fireEvent.click(within(group).getByRole("button", { name: "Open" }));
-    expect(await screen.findByRole("dialog", { name: "panel.jpg" })).toBeTruthy();
+    const preview = await screen.findByRole("dialog", { name: "panel.jpg" });
+    expect(preview.textContent).toContain(photoTimingLabel(SAVED_AT));
   });
 
   it("no linked photos → no Photos group at all (never an empty 'Photos (0)')", async () => {
@@ -351,7 +423,11 @@ describe("Sensor LOOK (S2)", () => {
 
   // MAJOR-3 mitigation: the observation TEXT is session state (no Sensor store
   // in v0), but closing the sheet to check something must not destroy it.
-  it("reopening Sensor → LOOK restores this session's last observation, still askable", async () => {
+  it("reopening Sensor → LOOK restores the same saved timestamp and photo reference", async () => {
+    getNotebookDetail.mockResolvedValue({
+      ...detail(),
+      photos: [{ fileId: "f-park", filename: "panel.jpg", createdAt: SAVED_AT }],
+    });
     lookAtPhoto.mockResolvedValue({
       fileId: "f-park",
       attachment: null,
@@ -372,15 +448,12 @@ describe("Sensor LOOK (S2)", () => {
     const card = await screen.findByTestId("look-card");
     // Labelled as the one already taken, not as a fresh capture — and no
     // second upload happened.
-    expect(card.querySelector(".title")?.textContent).toBe("Last observation · 02:14:21");
+    expect(card.querySelector(".title")?.textContent).toBe(`Last observation · ${photoTimingLabel(SAVED_AT)}`);
     expect(card.textContent).toContain("Contactor K1 pulled in.");
     expect(lookAtPhoto).toHaveBeenCalledTimes(1);
     // The restored card is fully live: asking sends the SAME parked photo.
     fireEvent.click(screen.getByRole("button", { name: "Ask MIRA about this" }));
     await waitFor(() => expect(askNotebook).toHaveBeenCalledTimes(1));
-    expect(askNotebook.mock.calls[0][3].visualEvidence).toEqual({
-      fileId: "f-park",
-      capturedAt: "2026-08-28T02:14:21",
-    });
+    expect(askNotebook.mock.calls[0][3].visualEvidence).toEqual({ fileId: "f-park" });
   });
 });

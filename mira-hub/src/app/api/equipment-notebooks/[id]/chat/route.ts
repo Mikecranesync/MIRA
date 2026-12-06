@@ -1050,6 +1050,19 @@ const REPLAY_BASES = new Set<EvidenceBasis>([
   "live_machine_evidence",
 ]);
 
+const ATTACHED_PHOTO_READING_LABEL = "Grounded in the attached photo — an unconfirmed reading.";
+
+/** The server-issued caption for workspace grounding in an unconfirmed photo.
+ *  Saved independently of the attachment card, which can also accompany
+ *  answers grounded in documentation or machine evidence. */
+type PhotoReadingBasisEntry = { kind: "photo_reading_basis"; label: string };
+
+function isPhotoReadingBasisEntry(e: unknown): e is PhotoReadingBasisEntry {
+  if (!e || typeof e !== "object") return false;
+  const entry = e as Partial<PhotoReadingBasisEntry>;
+  return entry.kind === "photo_reading_basis" && typeof entry.label === "string" && entry.label.trim() !== "";
+}
+
 function replayBasisLabel(basis: EvidenceBasis): string {
   switch (basis) {
     case "general_reasoning":
@@ -1063,7 +1076,7 @@ function replayBasisLabel(basis: EvidenceBasis): string {
     case "identified_component":
       return "Grounded in the identified component.";
     case "workspace_evidence":
-      return "Grounded in an attached photo — an unconfirmed reading.";
+      return "Grounded in workspace evidence.";
   }
 }
 
@@ -1166,6 +1179,14 @@ function replayNotebookTurnResponse(turn: StoredNotebookTurn): Response {
   // Its buttons are not replayed (they belonged to the screen that asked).
   const storedComponent = turn.evidence.find(isComponentAttributionEntry) ?? null;
   const basis = REPLAY_BASES.has(turn.basis as EvidenceBasis) ? turn.basis as EvidenceBasis : null;
+  // An uncited legacy workspace turn with a visual observation can keep the
+  // photo caveat, but the row did not record which photo drove the answer.
+  const photoReadingLabel = basis === "workspace_evidence" && turn.answerStatus === "answered"
+    ? turn.evidence.find(isPhotoReadingBasisEntry)?.label
+      ?? (visualEvidence?.provenance === "phone_photo" && citations.length === 0
+        ? "Grounded in a photo — an unconfirmed reading."
+        : null)
+    : null;
   // The weak-evidence badge replays exactly as it was delivered: the persisted
   // marker (not a re-run of the rule) decides, and only on the basis it fired for.
   const weakEvidence = basis === "oem_documentation" && turn.evidence.some(isWeakEvidenceEntry);
@@ -1203,7 +1224,7 @@ function replayNotebookTurnResponse(turn: StoredNotebookTurn): Response {
           emit({
             kind: "evidence",
             basis,
-            label: weakEvidence ? WEAK_EVIDENCE_LABEL : replayBasisLabel(basis),
+            label: weakEvidence ? WEAK_EVIDENCE_LABEL : photoReadingLabel ?? replayBasisLabel(basis),
             ...(machineEvidence ? { machineEvidence } : {}),
             ...(visualEvidence ? { visualEvidence } : {}),
             ...(identityDisputed ? { identityDisputed: true } : {}),
@@ -6830,7 +6851,7 @@ async function handleChatTurn(
                 basis: "workspace_evidence",
                 label: priorLookRows.length > 0 && !lookRow
                   ? "Grounded in a photo attached earlier in this conversation — an unconfirmed reading."
-                  : "Grounded in the attached photo — an unconfirmed reading.",
+                  : ATTACHED_PHOTO_READING_LABEL,
               }
             : {
                 kind: "evidence",
@@ -6882,6 +6903,11 @@ async function handleChatTurn(
         );
       }
 
+      const photoReadingBasis: PhotoReadingBasisEntry[] =
+        answerStatus === "answered" && !outputRejected && evidenceFrame.basis === "workspace_evidence"
+          ? [{ kind: "photo_reading_basis", label: evidenceFrame.label }]
+          : [];
+
       // Complete the durable turn before touching the response controller.
       // Cancellation during the semantic judge closes that controller; a
       // later enqueue may throw, but terminal truth must already be replayable.
@@ -6922,7 +6948,7 @@ async function handleChatTurn(
                   ...(visualEntry ? [visualEntry] : []),
                   ...proposalEntries,
                 ]
-              : [...hazardEntries, ...(hygieneFailure !== null ? [{ kind: "output_hygiene_failure", code: hygieneFailure.endsWith("draft_marker") ? "draft_marker" : "unexpected_script" } satisfies OutputHygieneFailureEntry] : []), ...(manualSafetyEntry ? [manualSafetyEntry] : []), ...emittedCitations, ...(machineEntry ? [machineEntry] : []), ...(visualEntry ? [visualEntry] : []), ...disputeEntries, ...componentEntries, ...proposalEntries, ...(observedPersistEntry ? [observedPersistEntry] : []), ...(weakEntry ? [weakEntry] : [])]
+              : [...hazardEntries, ...(hygieneFailure !== null ? [{ kind: "output_hygiene_failure", code: hygieneFailure.endsWith("draft_marker") ? "draft_marker" : "unexpected_script" } satisfies OutputHygieneFailureEntry] : []), ...(manualSafetyEntry ? [manualSafetyEntry] : []), ...emittedCitations, ...(machineEntry ? [machineEntry] : []), ...(visualEntry ? [visualEntry] : []), ...photoReadingBasis, ...disputeEntries, ...componentEntries, ...proposalEntries, ...(observedPersistEntry ? [observedPersistEntry] : []), ...(weakEntry ? [weakEntry] : [])]
             // Not served: the technician's own photo still stays on their saved
             // question (#4289 F4); hydration shows no observation on a failed answer.
             : [...hazardEntries, ...emittedCitations, ...disputeEntries, ...componentEntries, ...proposalEntries, ...(visualEntry ? [visualEntry] : []), ...providerFailureEntries],
