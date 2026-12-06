@@ -161,6 +161,8 @@ export type NotebookBasisEvidenceFrame = {
    *  grounded on. Additive — same frame kind, so FRAME_KINDS is untouched and
    *  older clients simply ignore the field. */
   machineEvidence?: MachineEvidenceEntry;
+  /** Read-only live-signal and anomaly snapshot for this verified binding. */
+  machineMemory?: NotebookMachineMemorySnapshot;
   /** Sensor LOOK (S5 D3 cross-lane contract): the verified phone photo this
    *  turn was asked with. Additive, same discipline as `machineEvidence`. */
   visualEvidence?: VisualObservationEntry;
@@ -186,7 +188,7 @@ export type NotebookBasisEvidenceFrame = {
  * markers ride abstentions and safety stops so live and persisted turns keep
  * the same attachment record.
  */
-export type NotebookEvidenceMarkerFrame =
+export type NotebookEvidenceMarkerFrame = (
   | {
       kind: "evidence";
       basis?: never;
@@ -215,9 +217,53 @@ export type NotebookEvidenceMarkerFrame =
       identityDisputed?: never;
       visualEvidence?: never;
       hazardEntries: SafetyNoticeEntry[];
-    };
+    }
+  | {
+      kind: "evidence";
+      basis?: never;
+      label?: never;
+      machineEvidence?: never;
+      identityDisputed?: never;
+      visualEvidence?: never;
+      machineMemory: NotebookMachineMemorySnapshot;
+    }
+) & { machineMemory?: NotebookMachineMemorySnapshot };
 
 export type NotebookEvidenceFrame = NotebookBasisEvidenceFrame | NotebookEvidenceMarkerFrame;
+
+/** Snapshot captured for a Notebook reply. Freshness and age are relative to observedAt. */
+export interface NotebookMachineMemorySnapshot {
+  freshness: "live" | "stale" | "unavailable";
+  observedAt: string;
+  ageSeconds: number | null;
+  quality: string | null;
+  anomaly: string | null;
+  sourceRunDiffId: string | null;
+  /** The verified CMMS equipment record, if this binding has one. */
+  equipmentId: string | null;
+}
+
+export interface NotebookMachineMemoryEntry {
+  kind: "notebook_live_machine_memory";
+  snapshot: NotebookMachineMemorySnapshot;
+}
+
+export function isNotebookMachineMemorySnapshot(value: unknown): value is NotebookMachineMemorySnapshot {
+  if (typeof value !== "object" || value === null) return false;
+  const snapshot = value as Record<string, unknown>;
+  return (snapshot.freshness === "live" || snapshot.freshness === "stale" || snapshot.freshness === "unavailable")
+    && typeof snapshot.observedAt === "string" && Number.isFinite(Date.parse(snapshot.observedAt))
+    && (snapshot.ageSeconds === null ||
+      (typeof snapshot.ageSeconds === "number" && Number.isFinite(snapshot.ageSeconds) && snapshot.ageSeconds >= 0))
+    && [snapshot.quality, snapshot.anomaly, snapshot.sourceRunDiffId, snapshot.equipmentId]
+      .every((field) => field === null || typeof field === "string");
+}
+
+export function isNotebookMachineMemoryEntry(value: unknown): value is NotebookMachineMemoryEntry {
+  if (typeof value !== "object" || value === null) return false;
+  const entry = value as Record<string, unknown>;
+  return entry.kind === "notebook_live_machine_memory" && isNotebookMachineMemorySnapshot(entry.snapshot);
+}
 
 /**
  * Persisted record that a turn's asset identity was DISPUTED (086 §3): rides

@@ -63,12 +63,13 @@ function NewWorkOrderPageInner() {
   ];
 
   // Prefill from an anomaly→work-order deep link (MachineMemoryCard "Create
-  // work order" button — master-plan T4). All three are optional; a normal
-  // "New work order" nav click carries none of them.
+  // work order" button or Notebook Draft Work Order). Normal navigation has no prefill.
   const searchParams = useSearchParams();
   const prefill = parseWorkOrderPrefill(searchParams);
-  const prefillTitle = prefill.title;
-  const sourceRunDiffId = prefill.sourceRunDiffId;
+  const [prefillCleared, setPrefillCleared] = useState(false);
+  const prefillTitle = prefillCleared ? "" : prefill.title;
+  const sourceRunDiffId = prefillCleared ? "" : prefill.sourceRunDiffId;
+  const prefillEquipmentId = prefill.equipmentId;
 
   const [step, setStep] = useState(1);
   const [assetQuery, setAssetQuery] = useState("");
@@ -152,7 +153,12 @@ function NewWorkOrderPageInner() {
           return;
         }
         const data = (await res.json()) as AssetRow[];
-        if (!cancelled) setAssets(data.map(toAssetOption));
+        if (!cancelled) {
+          const choices = data.map(toAssetOption);
+          setAssets(choices);
+          const prefilled = choices.find((asset) => asset.id === prefillEquipmentId);
+          if (prefilled) setSelectedAsset(prefilled);
+        }
       } catch {
         if (!cancelled) setAssetsError("Could not load assets");
       } finally {
@@ -162,7 +168,7 @@ function NewWorkOrderPageInner() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [prefillEquipmentId]);
 
   const filteredAssets = assets.filter(a =>
     !assetQuery ||
@@ -236,6 +242,7 @@ function NewWorkOrderPageInner() {
             setStep(1);
             setSubmitted(false);
             setCreatedWO(null);
+            setPrefillCleared(true);
             setSelectedAsset(null);
             setDescription("");
             setPriority("Medium");
