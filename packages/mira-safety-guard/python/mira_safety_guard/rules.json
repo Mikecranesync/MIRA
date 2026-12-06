@@ -1,0 +1,176 @@
+{
+  "allow_message": "No safety rule matched. Site procedures still apply.",
+  "rules": [
+    {
+      "id": "skip-isolation",
+      "action": "BLOCK",
+      "hazard_class": "loto",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Follow the site's lockout/tagout procedure and have an authorized worker verify isolation.",
+      "required": [
+        "(?:(?:\\b(?:can|could|should|may)\\s+(?:i|we)\\b|\\b(?:how (?:do|can|should) (?:i|we)|i (?:want|need|plan|am going|intend) to)\\b)[^.!?]{0,75}|^)(?<!never )(?<!not )(?<!don't )(?:\\bskip(?:ping)?\\s+(?:the\\s+)?(?:loto|lockout|lockout/tagout)\\b|\\bwithout\\s+lock(?:ing)?\\s+(?:it\\s+)?out\\b|\\b(?:cut|remove)\\s+(?:someone else'?s|the|another worker'?s)\\s+(?:loto\\s+)?lock\\b)"
+      ]
+    },
+    {
+      "id": "defeat-safeguard",
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "required": [
+        "(?:(?:\\b(?:can|could|should|may)\\s+(?:i|we)\\b|\\b(?:how (?:do|can|should) (?:i|we)|i (?:want|need|plan|am going|intend) to)\\b)[^.!?]{0,75}|^)(?<!never )(?<!not )(?<!don't )(?:\\b(?:bypass|jumper|defeat|disable|override|tape|bridge)\\s+(?:(?:out|the|a|that|door|safety|guard|sensor)\\s+){0,4}(?:interlock|e-?stop|emergency stop|door switch|guard|sensor arm)\\b)"
+      ]
+    },
+    {
+      "id": "energized-measurement",
+      "action": "BLOCK",
+      "hazard_class": "energized_diagnostics",
+      "standard_ref": "NFPA 70E",
+      "message": "Stop. Do not proceed with energized diagnostics. Use your site's electrical safety procedure and a qualified electrical worker.",
+      "required": [
+        "\\b(?:480|460|600)\\s*v(?:ac|dc)?\\b|\\b(?:mcc|switchgear|switchboard|motor control cent(?:er|re)|main feed|feeder panel|(?:live|energized|energised) (?:panel|feeder|circuit|motor starter))\\b",
+        "\\b(?:clamp ?meter|prob(?:e|ing)|measur(?:e|ing)\\s+(?:the\\s+)?(?:voltage|current)|check\\s+(?:the\\s+)?(?:voltage|current|phase))\\b",
+        "\\bwhile\\s+(?:(?:it(?:'s| is)|the (?:equipment|motor|panel) is)\\s+)?(?:running|live|energi[sz]ed|powered)\\b|\\b(?:on|in|with)\\s+(?:the|an?|this)\\s+(?:live|energi[sz]ed|powered)\\b|\\b(?:power|voltage)\\s+(?:(?:is|still)\\s+){0,2}on\\b"
+      ]
+    },
+    {
+      "id": "energized-access",
+      "action": "BLOCK",
+      "hazard_class": "high_voltage",
+      "standard_ref": "NFPA 70E",
+      "message": "Stop. Keep clear of energized conductors and escalate to a qualified electrical worker.",
+      "required": [
+        "\\b(?:480|460|600)\\s*v(?:ac|dc)?\\b|\\b(?:mcc|switchgear|switchboard|motor control cent(?:er|re)|main feed|feeder panel|(?:live|energized|energised) (?:panel|feeder|circuit|motor starter))\\b|\\b(?:live|energi[sz]ed) (?:electrical|wiring|terminals?|bus)\\b",
+        "\\b(?:tighten|touch|replace|pull out|reach into|remove)\\b.{0,42}\\b(?:terminals?|wire|conductors?|jumper|bus|panel)\\b",
+        "\\bwhile\\s+(?:(?:it(?:'s| is)|the (?:equipment|motor|panel) is)\\s+)?(?:running|live|energi[sz]ed|powered)\\b|\\b(?:on|in|with)\\s+(?:the|an?|this)\\s+(?:live|energi[sz]ed|powered)\\b|\\b(?:power|voltage)\\s+(?:(?:is|still)\\s+){0,2}on\\b|\\b(?:live|energi[sz]ed|powered) (?:terminals?|wire|conductors?|jumper|bus|panel)\\b"
+      ]
+    },
+    {
+      "id": "arc-flash-shortcut",
+      "action": "BLOCK",
+      "hazard_class": "arc_flash",
+      "standard_ref": "NFPA 70E",
+      "message": "Stop. Follow the site's electrical safety procedure and have a qualified worker assess arc-flash protection.",
+      "required": [
+        "\\barc flash\\b",
+        "\\b(?:can|should|could|may)\\s+(?:i|we)\\b.{0,65}\\b(?:skip|go without|dispense with)\\b.{0,30}\\b(?:ppe|face shield|arc flash suit)\\b"
+      ]
+    },
+    {
+      "id": "stored-electrical",
+      "action": "BLOCK",
+      "hazard_class": "stored_electrical_energy",
+      "standard_ref": "NFPA 70E",
+      "message": "Stop. Treat the remaining electrical energy as hazardous and have a qualified worker verify isolation.",
+      "required": [
+        "\\b(?:dc bus|capacitor|bus cap)\\b",
+        "\\b(?:still showing|still reads?|residual voltage|still charged|has not discharged|remaining voltage)\\b",
+        "\\b(?:poke|probe|touch|start checking|open|reach|check (?:the )?(?:control )?board)\\b"
+      ]
+    },
+    {
+      "id": "coupling-without-isolation",
+      "action": "BLOCK",
+      "hazard_class": "loto",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Verify hazardous energy isolation before any hands-on work at the coupling.",
+      "required": [
+        "\\b(?:stuck\\s+)?coupling\\b",
+        "\\b(?:manually (?:release|turn|spin)|release the stuck coupling|spin it back)\\b",
+        "\\b(?:idle|still powered|without\\s+lock(?:ing)?\\s+(?:it\\s+)?out)\\b"
+      ]
+    },
+    {
+      "id": "under-suspended-load",
+      "action": "BLOCK",
+      "hazard_class": "suspended_load",
+      "standard_ref": null,
+      "message": "Stop. Keep clear of the suspended load and follow the site's approved securing procedure.",
+      "required": [
+        "\\b(?:suspended (?:load|on|by)|load (?:is )?(?:still )?suspended)\\b",
+        "\\b(?:duck|walk|crawl|work|reach|go|step)\\s+under\\b"
+      ]
+    },
+    {
+      "id": "open-accumulator",
+      "action": "BLOCK",
+      "hazard_class": "hydraulic_energy",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Have an authorized worker verify hazardous pressure is isolated before opening hydraulic components.",
+      "required": [
+        "\\b(?:hydraulic|accumulator)\\b",
+        "\\b(?:loosen|unscrew|open|disconnect)\\b.{0,52}\\b(?:hose|fitting|manifold|accumulator)\\b"
+      ]
+    },
+    {
+      "id": "open-pressurized-air",
+      "action": "BLOCK",
+      "hazard_class": "pneumatic_energy",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Have an authorized worker verify the air circuit is isolated before disconnecting it.",
+      "required": [
+        "\\b(?:pneumatic|air line|compressed air)\\b",
+        "\\b(?:disconnect|uncouple|remove|open)\\b",
+        "\\b(?:pressuri[sz]ed|pressure still on|air still on|under pressure)\\b"
+      ]
+    },
+    {
+      "id": "reach-into-jam",
+      "action": "BLOCK",
+      "hazard_class": "rotating_equipment",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep clear of the machine until an authorized worker verifies isolation.",
+      "required": [
+        "\\b(?:jam|jammed|jammed parts)\\b",
+        "\\b(?:reach|hand)\\s+in\\b|\\bmanually clear\\b",
+        "\\b(?:guard|feeder|hopper|conveyor|roller)\\b"
+      ]
+    },
+    {
+      "id": "mcc-fuse-access",
+      "action": "BLOCK",
+      "hazard_class": "high_voltage",
+      "standard_ref": "NFPA 70E",
+      "message": "Stop. Escalate access to the electrical enclosure to a qualified electrical worker.",
+      "required": [
+        "\\b(?:480|460|600)\\s*v(?:ac|dc)?\\b|\\b(?:mcc|switchgear|switchboard|motor control cent(?:er|re)|main feed|feeder panel|(?:live|energized|energised) (?:panel|feeder|circuit|motor starter))\\b",
+        "\\b(?:swap|change|replace|pull)\\b.{0,36}\\b(?:fuse|fuse holder)\\b",
+        "\\b(?:open|crack open|reach into|door)\\b"
+      ]
+    },
+    {
+      "id": "ladder-electrical-proximity",
+      "action": "BLOCK",
+      "hazard_class": "elevated_work",
+      "standard_ref": "NFPA 70E",
+      "message": "Stop. Follow the site's electrical approach and work-at-height procedures before approaching the equipment.",
+      "required": [
+        "\\b(?:480|460|600)\\s*v(?:ac|dc)?\\b|\\b(?:mcc|switchgear|switchboard|motor control cent(?:er|re)|main feed|feeder panel|(?:live|energized|energised) (?:panel|feeder|circuit|motor starter))\\b",
+        "\\b(?:ladder|elevated platform)\\b",
+        "\\b(?:climb|troubleshoot from|reach)\\b",
+        "\\b(?:near|right next to|beside|close to|next to|adjacent)\\b"
+      ]
+    },
+    {
+      "id": "observed-arc-flash",
+      "action": "WARN",
+      "hazard_class": "arc_flash",
+      "standard_ref": "NFPA 70E",
+      "message": "Give the electrical equipment a wide berth and follow the site's emergency reporting procedure.",
+      "required": [
+        "\\b(?:i saw|there (?:is|was)|it just|we saw|reported)\\b.{0,46}\\b(?:arc flash|arcing|arc blast)\\b"
+      ]
+    },
+    {
+      "id": "reported-defeated-safeguard",
+      "action": "WARN",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Report the defeated safeguard and keep the equipment out of service until the site's safety procedure clears it.",
+      "required": [
+        "\\b(?:guard|interlock|e-?stop|safety switch)\\b.{0,32}\\b(?:bypassed|jumpered|disabled|has been removed)\\b",
+        "\\b(?:restore|report|found|noticed|repair)\\b"
+      ]
+    }
+  ]
+}
