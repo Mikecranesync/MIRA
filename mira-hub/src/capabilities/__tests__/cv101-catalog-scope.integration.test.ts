@@ -58,6 +58,14 @@ beforeAll(async () => {
     [TENANT, "GS11N-20P2 drive parameter controls and present drive settings. GS11N-20P2 catalog technical specification.", page,
       JSON.stringify({ node_id: "cv101-fixture", filename: "gs10usermanual.pdf", chunk_index: 0 }), CURRENT]);
   }
+  for (let page = 141; page < 153; page++) {
+    await client.query(`INSERT INTO knowledge_entries
+      (tenant_id, content, source_url, source_page, page_start, metadata,
+       verified, is_private, doc_id, ingest_route)
+       VALUES ($1,$2,'https://test.invalid/manual.pdf',$3,$3,$4::jsonb,false,true,$5,'v2')`,
+    [TENANT, "P01.44. How to check or adjust the acceleration time on this GS10/GS11N drive. Check and adjust the selection for time resolution.",
+      page, JSON.stringify({ node_id: "cv101-fixture", filename: "gs10usermanual.pdf", chunk_index: 0 }), CURRENT]);
+  }
   // Long-manual frequency context: boilerplate is common, catalog suffixes
   // are rare. Without these rows a tiny fixture inverts the real IDF signal.
   for (let page = 700; page < 740; page++) {
@@ -105,6 +113,15 @@ describe("CV101 catalog applicability over actual SQL", () => {
     expect(hits.some((hit) => hit.docId === CURRENT && hit.sourcePage === 139
       && hit.pageLabel === "4-69" && hit.content.includes("P01.12"))).toBe(true);
     expect(hits.every((hit) => hit.docId === CURRENT && !hit.content.includes("foreign tenant"))).toBe(true);
+  });
+
+  it.each(["0", "1"])("B10: the exact tablet wording leads with the parameter definition (lexical v2=%s)", async (mode) => {
+    vi.stubEnv("NOTEBOOK_LEXICAL_V2", mode);
+    const hits = await retrieve("How do I check or adjust acceleration time on this GS10/GS11N drive?", [CURRENT, SIBLING]);
+    expect(hits.every((hit) => hit.docId === CURRENT)).toBe(true);
+    expect(hits[0]).toMatchObject({
+      docId: CURRENT, sourcePage: 139, pageLabel: "4-69", content: expect.stringContaining("P01.12"),
+    });
   });
 
   it("rejects a different model even when SQL offers acceleration matches", async () => {

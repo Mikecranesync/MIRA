@@ -266,6 +266,7 @@ import {
   sanitizeHistory,
   buildPriorReportContext,
   buildRetrievalQuery,
+  driveRampParameter,
   buildTopicHint,
   classifyBroad,
   classifyCoverage,
@@ -4975,7 +4976,10 @@ async function handleChatTurn(
       : manualNotFound
         ? `${GENERAL_SYSTEM_PROMPT}\n\n${MANUAL_NOT_FOUND_DIRECTIVE}`
         : GENERAL_SYSTEM_PROMPT;
-  const basePrompt = `${modePrompt}\n\n${FIELD_OBSERVATION_DIRECTIVE}`;
+  const rampParameterDirective = docGrounded && driveRampParameter(message)
+    ? "\n\nDRIVE RAMP PARAMETER — Start with the applicable OEM parameter ID and cited definition, including the printed page when the excerpt identifies it. Separate viewing or recording the existing value from changing it. Explain external keypad viewing only if supported by the excerpts. Any change requires the drive stopped, the site-approved safe machine state and authorization. Keep the OEM operating cautions. Never assume the current value, recommend a new value, or direct live electrical work."
+    : "";
+  const basePrompt = `${modePrompt}\n\n${FIELD_OBSERVATION_DIRECTIVE}${rampParameterDirective}`;
   // #3763: hazard-intent turns carry the NFPA 70E directive in BOTH modes; with
   // no hazard the string is byte-identical to before.
   const withHazard = electricalHazardDirective

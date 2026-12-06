@@ -1,4 +1,5 @@
 import type { PoolClient } from "pg";
+import gs10Pack from "@/lib/drive-packs/gs10-pack.json";
 import { citationPageLabel } from "@/lib/citation-page";
 import type { IdentityStatus } from "@/lib/equipment-notebooks";
 import { familySqlTerms, inferEquipmentType } from "@/lib/equipment-type";
@@ -44,6 +45,7 @@ import {
 import {
   asksAboutElectricalHazard,
   codeTokenMatcher,
+  driveRampParameter,
   expandIndustrialQuery,
   isBareReferentialFollowup,
   withRawCodeTokens,
@@ -2039,7 +2041,17 @@ export async function retrieveNodeChunks(
     return [];
   }
 
-  const requestedModel = resolveModelFromObservationText(modelQuestion);
+  const rampParameter = driveRampParameter(opts.rawQuery ?? q);
+  const resolvedModel = resolveModelFromObservationText(modelQuestion);
+  // A GS10 family name paired with one of its members (GS10/GS11N) can
+  // identify one drive. Keep the member's normal document-applicability check.
+  const namedModels = docScopeOnly && rampParameter && resolvedModel.ambiguous
+    ? modelIdentitiesInText(modelQuestion)
+    : new Set<string>();
+  const namedGs10Member = namedModels.size === 2 && namedModels.has("GS10")
+    ? [...namedModels].find((model) => familyCovers("GS10", model))
+    : undefined;
+  const requestedModel = namedGs10Member ? { model: namedGs10Member, ambiguous: false } : resolvedModel;
   // 2026-10-17 prod-test item 1 (stacked on #4469): the question is not the
   // only source of model identity. The notebook is bound to ONE confirmed
   // machine (`opts.identity.model`, from the notebook row), and most
@@ -2380,6 +2392,22 @@ export async function retrieveNodeChunks(
     withoutIdentityCodes(withRawCodeTokens(expandIndustrialQuery(q), opts.rawQuery), opts.identity),
     requestedModel.model && !requestedModel.ambiguous ? { model: requestedModel.model } : null,
   );
+  const scopeModel = requestedModel.model ?? (identityConfirmed ? notebookModel : null);
+  // Use the drive pack as search vocabulary. Every resulting passage still
+  // passes the selected-document, tenant, revision and model admission checks.
+  const gs10RampParameter = docScopeOnly && !requestedModel.ambiguous && scopeModel &&
+    (scopeModel === "GS10" || familyCovers("GS10", scopeModel)) && rampParameter &&
+    !/\b(?:jog|s[ -]curve|p\d{2}[.-]\d{2})\b/i.test(opts.rawQuery ?? q)
+    ? gs10Pack.parameters.find((parameter) =>
+      parameter.name.toLowerCase() === `${rampParameter.name} ${rampParameter.index ?? "1"}`)
+    : undefined;
+  if (gs10RampParameter) {
+    expanded = {
+      ...expanded,
+      exactTokens: [...expanded.exactTokens, gs10RampParameter.parameter_id],
+      phrases: [...expanded.phrases, gs10RampParameter.name],
+    };
+  }
   // Query rewrite (NOTEBOOK_QUERY_REWRITE, query-rewrite.ts): the technician's
   // post restated in the manual's own vocabulary. ONE extra OR variant — it
   // joins the synonym passes below and feeds the rerank's synonym terms, and
@@ -2540,9 +2568,9 @@ export async function retrieveNodeChunks(
   // (so "which model is this" and "which identities does that resolve to"
   // never disagree). Null when the query named no single model — the filter
   // below is then skipped entirely, same as before.
-  const requestedIdentities: Set<string> | null = questionScoped
-    ? modelIdentitiesInText(modelQuestion)
-    : null;
+  const requestedIdentities: Set<string> | null = namedGs10Member
+    ? new Set([namedGs10Member])
+    : questionScoped ? modelIdentitiesInText(modelQuestion) : null;
   const keyOf = (r: Record<string, unknown>) =>
     JSON.stringify([r.doc_id, r.source_url, String(r.content ?? "")]);
   // CV-101 S6: what the named-ask refusals below declared. The claim "this
@@ -2984,7 +3012,7 @@ export async function retrieveNodeChunks(
   // vocabulary so every proven facet lands in the pool; the answer still cites
   // and only lists a facet an excerpt proves.
   const broad = classifyBroad(q);
-  const intent = broad.broad ? "broad" : classifyIntent(q);
+  const intent = broad.broad ? "broad" : gs10RampParameter ? "param_lookup" : classifyIntent(q);
   if (broad.broad) {
     for (const facet of broad.facets) add(await runRetrieval(OR_TSQUERY, facet));
   } else if (intent === "comm") {
@@ -3368,7 +3396,12 @@ export async function retrieveNodeChunks(
     }
   }
   if (recordRowsSeated > 0) setSpanAttrs({ "mira.retrieval.record_rows_seated": recordRowsSeated });
-  const rerankedAll = prioritizeCurrentCodeEvidence(seated, expanded.currentCodeTokens);
+  // A direct parameter definition from the selected documents leads a page
+  // that merely mentions the ramp, even if the latter matches more question words.
+  const leadingTerms = gs10RampParameter
+    ? [`${gs10RampParameter.parameter_id} ${gs10RampParameter.name}`]
+    : expanded.currentCodeTokens;
+  const rerankedAll = prioritizeCurrentCodeEvidence(seated, leadingTerms);
   // Facet-guaranteed slots (answer completeness): rerank picks the BEST chunks
   // overall, so one family (e.g. overload) can fill every slot while a planned
   // facet (overcurrent) sits uncovered in the pool. Every facet with pool
