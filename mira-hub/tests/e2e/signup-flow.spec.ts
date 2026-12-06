@@ -35,8 +35,8 @@ const RUN_CHECKOUT_CHECK = process.env.SMOKE_CHECKOUT_CHECK === "1";
 // Pricing page — trial CTA + Stripe checkout gate
 // ---------------------------------------------------------------------------
 
-test.describe("factorylm.com/pricing — contact CTA (no self-serve offer)", () => {
-  test("pricing routes to Mike: no Assessment card, no /buy CTA, no published price", async ({
+test.describe("factorylm.com/pricing — Option A checkout or contact CTA", () => {
+  test("pricing serves Option A ($0 Solo + $97/mo Plant Team) when checkout is enabled, or routes to Mike on /demo", async ({
     page,
   }) => {
     const res = await page.goto(WEB + "/pricing", {
@@ -44,18 +44,33 @@ test.describe("factorylm.com/pricing — contact CTA (no self-serve offer)", () 
     });
     expect(res?.status()).toBe(200);
 
-    // #4570 retired the paid Assessment offer and every published price. #5747
-    // then retired the /pricing page itself: it 302s to /demo, whose job is the
-    // same — route the visitor to Mike.
-    expect(new URL(page.url()).pathname).toBe("/demo");
+    await expect(page.locator(".pricing-card.featured")).toHaveCount(0);
+    await expect(page.locator('[data-cta="pricing-assessment"]')).toHaveCount(0);
+    await expect(page.locator('a[href$="/buy"], a[href*="/buy?"]')).toHaveCount(0);
+
+    const pathname = new URL(page.url()).pathname;
+    if (pathname === "/pricing") {
+      // Option A self-serve pricing (PLG_CHECKOUT_ENABLED=1, PR #6341).
+      await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
+        "href",
+        "https://factorylm.com/pricing",
+      );
+      await expect(page.locator('[data-plan="solo-technician"]')).toBeVisible();
+      await expect(page.locator('[data-plan="plant-team"]')).toBeVisible();
+      await expect(page.locator('a[href="/api/checkout/session"]').first()).toBeVisible();
+      const body = await page.locator("body").innerText();
+      expect(body).toContain("$0");
+      expect(body).toContain("$97");
+      expect(body).not.toMatch(/book assessment/i);
+      return;
+    }
+
+    // PLG_CHECKOUT_ENABLED off (#4570/#5747): /pricing 302s to /demo.
+    expect(pathname).toBe("/demo");
     await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
       "href",
       "https://factorylm.com/demo",
     );
-
-    await expect(page.locator(".pricing-card.featured")).toHaveCount(0);
-    await expect(page.locator('[data-cta="pricing-assessment"]')).toHaveCount(0);
-    await expect(page.locator('a[href$="/buy"], a[href*="/buy?"]')).toHaveCount(0);
     expect(await page.locator("body").innerText()).not.toMatch(/\$\s?\d|book assessment/i);
 
     const cta = page.locator('a[href^="mailto:mike@factorylm.com"]', { hasText: /Email Mike/i }).first();
