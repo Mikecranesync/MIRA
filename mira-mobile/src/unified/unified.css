@@ -31,22 +31,17 @@
 .unified-root__empty { padding: var(--fl-workspace-space-6); color: var(--fl-workspace-muted); }
 
 /* Reserve the taskbar at the scroll boundary so controls stay clear even
-   when the scanner or a Sensor mode has more content than fits on screen. */
+   when the scanner, a Sensor mode, or a source preview needs to scroll. */
 .unified-root .sensor-overlay,
-.unified-root .sheet-backdrop:has(> [aria-label="Sensor"]) {
+.unified-root .sheet-backdrop {
   padding-block-end: env(safe-area-inset-bottom, 0px);
 }
 .unified-root .sensor-overlay > .bottompad,
-.unified-root .sheet[aria-label="Sensor"] {
+.unified-root .sheet-backdrop > .sheet {
   padding-block-end: var(--fl-workspace-space-4);
 }
 @media (orientation: landscape) {
   .unified-root .sensor-overlay .scanbox { inline-size: min(100%, 50dvh); margin-inline: auto; }
-}
-
-/* The file preview lightbox portals to the body outside the mobile host. */
-body:has(.unified-root) .yarl__container {
-  inset-block-end: env(safe-area-inset-bottom, 0px);
 }
 
 /* Canonical About & Updates route. It uses the shared workspace tokens and

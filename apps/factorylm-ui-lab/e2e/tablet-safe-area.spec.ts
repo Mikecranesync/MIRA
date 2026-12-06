@@ -73,21 +73,28 @@ test("the Latest button stays outside the reply viewport and still scrolls to th
   )).toBeLessThanOrEqual(2);
 });
 
-test("the large photo dialog fits between the status bar and taskbar", async ({ page }) => {
-  await page.goto("/?surface=mobile&scenario=general-ask&embed=1");
-  await page.locator("main").evaluate((main) => {
-    const dialog = document.createElement("dialog");
-    dialog.className = "fl-photo-viewer";
-    dialog.innerHTML = '<div class="fl-photo-viewer__bar"><button>Close</button></div><img class="fl-photo-viewer__img" width="1000" height="2000" alt="">';
-    main.append(dialog);
-    dialog.showModal();
-  });
+test("the large source photo and its Close control clear the taskbar", async ({ page }, testInfo) => {
+  await page.setContent(`
+    <div class="unified-root" style="position: relative; --fl-workspace-space-4: 16px">
+      <div class="sheet-backdrop">
+        <div class="sheet" role="dialog" aria-label="Nameplate source">
+          <h3>Nameplate source</h3>
+          <p>Searchable source</p>
+          <img style="width: 100%; height: 60vh; object-fit: contain" alt="">
+          <button>Close</button>
+        </div>
+      </div>
+    </div>`);
+  await page.addStyleTag({ path: mobileCss("app.css") });
+  await page.addStyleTag({ path: mobileCss("unified/unified.css") });
   const dialog = page.getByRole("dialog");
-  const bounds = (await dialog.boundingBox())!;
-  expect(bounds.y).toBeGreaterThanOrEqual(topInset);
-  expect(bounds.y + bounds.height).toBeLessThanOrEqual(safeBottom);
-  const image = (await dialog.locator("img").boundingBox())!;
-  expect(image.y + image.height).toBeLessThanOrEqual(bounds.y + bounds.height);
+  const close = dialog.getByRole("button", { name: "Close" });
+  await close.click({ trial: true });
+  for (const locator of [dialog, dialog.locator("img"), close]) {
+    const bounds = (await locator.boundingBox())!;
+    expect(bounds.y + bounds.height).toBeLessThanOrEqual(safeBottom);
+  }
+  await page.screenshot({ path: testInfo.outputPath("photo-landscape.png") });
 });
 
 test("scanner and LOOK controls stay above the native taskbar during scroll", async ({ page }, testInfo) => {

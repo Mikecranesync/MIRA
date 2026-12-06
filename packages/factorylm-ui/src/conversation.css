@@ -406,23 +406,9 @@
 .fl-thread__jump[disabled] { visibility: hidden; }
 
 /* In-app photo viewer: a native <dialog>; the browser owns focus and Escape. */
-.fl-photo-viewer {
-  --fl-photo-safe-height: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
-  inset-block: env(safe-area-inset-top, 0px) env(safe-area-inset-bottom, 0px);
-  box-sizing: border-box;
-  inline-size: min(100vw, 64rem);
-  max-inline-size: 100vw;
-  max-block-size: var(--fl-photo-safe-height);
-  margin: auto;
-  padding: var(--fl-workspace-space-2);
-  border: 0;
-  border-radius: var(--fl-workspace-radius-card);
-  background: var(--fl-workspace-surface);
-  color: var(--fl-workspace-ink);
-  box-shadow: var(--fl-workspace-shadow-pop);
-}
+.fl-photo-viewer { inline-size: min(100vw, 64rem); max-inline-size: 100vw; max-block-size: 100dvh; margin: auto; padding: var(--fl-workspace-space-2); border: 0; border-radius: var(--fl-workspace-radius-card); background: var(--fl-workspace-surface); color: var(--fl-workspace-ink); box-shadow: var(--fl-workspace-shadow-pop); }
 .fl-photo-viewer::backdrop { background: var(--fl-workspace-scrim); }
 .fl-photo-viewer__bar { display: flex; justify-content: space-between; align-items: center; gap: var(--fl-workspace-space-2); margin-block-end: var(--fl-workspace-space-2); }
 .fl-photo-viewer__open { color: var(--fl-workspace-accent-ink); text-decoration: underline; }
 .fl-photo-viewer__close { min-block-size: 44px; min-inline-size: 44px; padding: 0 var(--fl-workspace-space-3); border: 1px solid var(--fl-workspace-line); border-radius: var(--fl-workspace-radius-sm); background: var(--fl-workspace-surface); color: inherit; font: inherit; cursor: pointer; }
-.fl-photo-viewer__img { display: block; max-inline-size: 100%; max-block-size: calc(var(--fl-photo-safe-height) - 6rem); margin-inline: auto; object-fit: contain; }
+.fl-photo-viewer__img { display: block; max-inline-size: 100%; max-block-size: calc(100dvh - 6rem); margin-inline: auto; object-fit: contain; }
