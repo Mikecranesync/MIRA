@@ -27,7 +27,6 @@ export type ScanDeps = {
   openAssetNotebook: (assetId: string, via: AssetSelectionMethod) => Promise<Notebook>;
 };
 
-const FALLBACK_LOOKUP = "Could not resolve the tag — check connectivity.";
 const FALLBACK_NOTEBOOK = "Could not open a notebook for this machine.";
 
 /** A server message is preferred over ours: the server knows WHY. */
@@ -40,6 +39,15 @@ export function messageFrom(err: unknown, fallback: string): string {
     if (m && m.trim() && !/^[a-z0-9]+(_[a-z0-9]+)+$/.test(m.trim())) return m;
   }
   return fallback;
+}
+
+export function assetLookupFailureMessage(err: unknown): string {
+  // A real asset miss becomes null in getAssetByTag. Any other 404 is an
+  // unavailable lookup (for example an HTML 404 from a missing route).
+  if (err instanceof ApiError && err.kind === "not_found") {
+    return "Asset lookup is unavailable — try again shortly.";
+  }
+  return messageFrom(err, "Could not resolve the tag — check connectivity.");
 }
 
 /**
@@ -58,7 +66,7 @@ export async function resolveScan(
   try {
     asset = await deps.getAssetByTag(tag);
   } catch (err) {
-    return { kind: "failed", message: messageFrom(err, FALLBACK_LOOKUP) };
+    return { kind: "failed", message: assetLookupFailureMessage(err) };
   }
   if (!asset?.id) return { kind: "notfound" };
 

@@ -41,6 +41,12 @@ export class UnauthorizedError extends Error {
   }
 }
 
+class SessionWorkspaceMismatchError extends UnauthorizedError {}
+
+type SessionOptions = {
+  requireCurrentUser?: boolean | "report_workspace_mismatch";
+};
+
 /**
  * F8 (Mike-authorized post-cap Codex pass, #4882 @ 66f379a90): thrown by
  * `requireSession` when the DB-fresh `status` is `expired` — the pilot ended
@@ -109,7 +115,7 @@ export class SessionUnavailableError extends Error {
 // This approach: read the cookie directly from next/headers, detect the correct
 // name (and salt) by checking which cookie is actually present, then call
 // decode() with that salt explicitly. Works in dev (HTTP) and prod (HTTPS).
-export async function requireSession(options?: { requireCurrentUser?: boolean }): Promise<SessionContext> {
+export async function requireSession(options?: SessionOptions): Promise<SessionContext> {
   const cookieStore = await cookies();
 
   const SECURE_NAME = "__Secure-next-auth.session-token";
@@ -177,7 +183,9 @@ export async function requireSession(options?: { requireCurrentUser?: boolean })
     throw new SessionUnavailableError(err);
   }
 
-  if (options?.requireCurrentUser && (!user || user.tenantId !== tid)) throw new UnauthorizedError();
+  const currentUserPolicy = options?.requireCurrentUser;
+  if (currentUserPolicy && !user) throw new UnauthorizedError();
+  if (currentUserPolicy === true && user?.tenantId !== tid) throw new UnauthorizedError();
   if (user && !credentialsAreCurrent(token, user)) throw new UnauthorizedError();
 
   role = (user?.role ?? "").toLowerCase().trim();
@@ -196,6 +204,12 @@ export async function requireSession(options?: { requireCurrentUser?: boolean })
   // are unaffected.
   if (user && status === "expired") {
     throw new SessionUpgradeRequiredError();
+  }
+
+  // Only report a stale workspace for a verified session whose own active
+  // user record establishes the mismatch.
+  if (currentUserPolicy === "report_workspace_mismatch" && user?.tenantId !== tid) {
+    throw new SessionWorkspaceMismatchError();
   }
 
   return {
@@ -219,10 +233,16 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
  *   if (ctx instanceof NextResponse) return ctx;
  *   // ctx.tenantId, ctx.userId, ctx.email
  */
-export async function sessionOr401(options?: { requireCurrentUser?: boolean }): Promise<SessionContext | NextResponse> {
+export async function sessionOr401(options?: SessionOptions): Promise<SessionContext | NextResponse> {
   try {
     return await requireSession(options);
   } catch (err) {
+    if (err instanceof SessionWorkspaceMismatchError) {
+      return NextResponse.json(
+        { error: "Your workspace has changed. Sign in again to refresh it.", code: "workspace_mismatch" },
+        { status: 409 },
+      );
+    }
     // F8: the ~150 callers of this shared helper get the friendlier,
     // specific 403 for an ended pilot / lapsed trial without each one
     // needing to know about SessionUpgradeRequiredError. Every other
