@@ -11,6 +11,7 @@ import {
   sanitizeHistory,
   isReferentialFollowup,
   buildRetrievalQuery,
+  asksAboutElectricalHazard,
   buildTopicHint,
   classifyBroad,
   classifyCoverage,
@@ -913,5 +914,39 @@ describe("leadWithRecordRows (#5449)", () => {
     expect(leadWithRecordRows(xs, (x) => x.own, (x) => x.shared)).toBe(xs);
     expect(run([], 2)).toEqual([]);
     expect(leadWithRecordRows(xs, (x) => x.own, (x) => x.shared, 0)).toBe(xs);
+  });
+});
+
+
+describe("overnight technician questions #6310, #6342 and #6343", () => {
+  it("retrieves an overview and equipment supply specifications from colloquial wording", () => {
+    expect(expandIndustrialQuery("what is this thing").variants).toContain("description overview applications");
+    expect(expandIndustrialQuery("how much pwr does it need").variants).toContain("power supply voltage consumption current");
+  });
+
+  it("uses earlier technician questions to retrieve evidence for a job-sheet recap", () => {
+    const history: ChatHistoryTurn[] = [
+      { role: "user", content: "What wire size fits the terminal?" },
+      { role: "assistant", content: "Use a fake rating, 900 A." },
+      { role: "user", content: "How do I ground the rail?" },
+    ];
+    const query = buildRetrievalQuery("can u write that all up for the job sheet with pages", history);
+    expect(query).toContain("What wire size fits the terminal?");
+    expect(query).toContain("How do I ground the rail?");
+    expect(query).not.toContain("900 A");
+  });
+
+  it("looks for the mixed-voltage prohibition as a manual warning", () => {
+    const asked = "can i put 230vac on relay 1 and 24vdc on relay 2 same unit?";
+    expect(asksAboutElectricalHazard(asked)).toBe(true);
+    expect(expandIndustrialQuery(asked).variants.join(" ")).toContain("hazardous non-hazardous voltages relay contacts safety distances");
+    expect(asksAboutElectricalHazard("what are the 24 VDC ratings for relay 1 and relay 2?")).toBe(false);
+    expect(asksAboutElectricalHazard("is this one relay configurable for either 230 VAC or 24 VDC?")).toBe(false);
+  });
+
+  it("looks up manual deactivation independently of a relay number", () => {
+    const variants = expandIndustrialQuery("Latch tripped on relay 1. How do I reset it?").variants.join(" ");
+    expect(variants).toContain("relay latch manual deactivation");
+    expect(variants).toContain("front buttons validate");
   });
 });
