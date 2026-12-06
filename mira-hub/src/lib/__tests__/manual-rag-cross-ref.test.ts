@@ -14,6 +14,7 @@ import {
   retrieveReferencedPageChunks,
 } from "@/capabilities/referenced-pages";
 import { makeChunk } from "./test-fixtures";
+import { ratingColumnFinding } from "@/capabilities/rating-column";
 
 const A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
@@ -181,6 +182,115 @@ describe("retrieveReferencedPageChunks — the read", () => {
       const structuredHeld = doc(structured, 47, A, "a.pdf", "45");
       const { client } = clientFor([resolveRow("45", 47)], [row(flat)]);
       expect(await retrieveReferencedPageChunks(client, T, [referrer, structuredHeld], { docIds: [A] })).toEqual([]);
+    });
+  });
+
+  // #6214: the page budget is charged per PASSAGE, not per copy. Eight copies of one passage, each keeping
+  // more line breaks than the last, used to take all eight page slots and drop the distinct ninth row.
+  describe("#6214 copies of one passage share one page slot", () => {
+    const words = Array.from({ length: 10 }, (_, i) => `w${i}`);
+    // copy k: the first k word gaps are line breaks, so each copy keeps more structure than the one before
+    const copy = (k: number) => words.map((w, i) => (i === 0 ? w : `${i <= k ? "\n" : " "}${w}`)).join("");
+    const distinct = "DISTINCT-6214 the ninth row holds the answer";
+
+    it("the preferred copy and the distinct passage both reach the prompt under the page's one citation", async () => {
+      const copies = Array.from({ length: 8 }, (_, i) => row(copy(i + 1)));
+      const { client } = clientFor([resolveRow("45", 47)], [...copies, row(distinct)]);
+      const added = await retrieveReferencedPageChunks(client, T, [referrer], { docIds: [A] });
+      // every admitted copy is returned (#6236 F1); together they used ONE page slot, so the ninth row fits
+      expect(added.map((c) => c.content)).toEqual([...Array.from({ length: 8 }, (_, i) => copy(i + 1)), distinct]);
+      const ctx = buildGroundedContext([referrer, ...added]);
+      expect(ctx).toContain(copy(8)); // the prompt shows the most line-broken copy
+      expect(ctx).not.toContain(copy(1));
+      expect(ctx).toContain(distinct);
+      expect(ctx.match(/^\[2\] /gm)).toHaveLength(2); // two passages of page 47, both under citation [2]
+    });
+
+    it("the total cap counts passages: three pages of eight distinct passages add twenty", async () => {
+      const resolved = [45, 46, 47].map((n) => ({ doc_id: A, source_url: "a.pdf", printed: String(n), first_pg: n + 2, last_pg: n + 2 }));
+      const rows = [47, 48, 49].flatMap((pg) => Array.from({ length: 8 }, (_, i) => row(`p${pg} passage ${i}`, { pg })));
+      const many = doc("see pages 45, 46 and 47.", 44, A, "a.pdf", "44");
+      const { client } = clientFor(resolved, rows);
+      const added = await retrieveReferencedPageChunks(client, T, [many], { docIds: [A] });
+      expect(added).toHaveLength(20);
+      expect(added.map((c) => c.content)).toEqual(rows.slice(0, 20).map((r) => r.content));
+    });
+
+    it("control: eight DISTINCT passages still fill the page budget and a ninth is capped", async () => {
+      const rows = Array.from({ length: 9 }, (_, i) => row(`distinct passage ${i}`));
+      const { client } = clientFor([resolveRow("45", 47)], rows);
+      const added = await retrieveReferencedPageChunks(client, T, [referrer], { docIds: [A] });
+      expect(added.map((c) => c.content)).toEqual(rows.slice(0, 8).map((r) => r.content));
+    });
+  });
+
+  // #6219: admission uses the prompt's own coverage rule (modelVisibleChunks). Retrieval holds a padded,
+  // line-broken copy whose 1200-character bound stops short of the fact; the flattened copy from the page
+  // read shows it. That copy adds visible text, so it is admitted, under the original page citation.
+  describe("#6219 a flatter copy that shows more of a held passage", () => {
+    const pad = " ".repeat(50);
+    const filler = Array.from({ length: 20 }, (_, i) => `| GS10 | A${100 + i} | filler ${i} |${pad}`);
+    const fact = "| All variants | P06.53 | FACT-6219 complete synthetic definition |";
+    const padded = [...filler, fact].join("\n");
+    const flat = padded.replace(/\s+/g, " ");
+
+    it("precondition: the held copy's bound misses the fact and the flat copy's bound shows it", () => {
+      expect(padded.slice(0, 1200)).not.toContain("FACT-6219");
+      expect(flat.slice(0, 1200)).toContain("FACT-6219");
+    });
+
+    it("the flattened copy is admitted and the provider sees the fact under citation [2]", async () => {
+      const paddedHeld = doc(padded, 47, A, "a.pdf", "45");
+      const { client } = clientFor([resolveRow("45", 47)], [row(flat)]);
+      const added = await retrieveReferencedPageChunks(client, T, [referrer, paddedHeld], { docIds: [A] });
+      expect(added.map((c) => c.content)).toEqual([flat]);
+      expect(added[0]).toEqual(expect.objectContaining({ sourcePage: 47, docId: A, sourceUrl: "a.pdf" }));
+      const ctx = buildGroundedContext([referrer, paddedHeld, ...added]);
+      const cited = ctx.split(/^(?=\[\d+\] )/m).filter((b) => b.startsWith("[2] "));
+      expect(cited.some((b) => b.includes("FACT-6219"))).toBe(true);
+    });
+
+    it("one read holding the padded copy, the flat copy and a distinct row keeps both copies and the row", async () => {
+      const { client } = clientFor([resolveRow("45", 47)], [row(padded), row(flat), row("DISTINCT-6219 another passage")]);
+      const added = await retrieveReferencedPageChunks(client, T, [referrer], { docIds: [A] });
+      expect(added.map((c) => c.content)).toEqual([padded, flat, "DISTINCT-6219 another passage"]);
+    });
+
+    it("control: an equivalent-coverage flat copy is still not added", async () => {
+      const unpadded = [...filler.map((l) => l.trimEnd()), fact].join("\n");
+      const held = doc(unpadded, 47, A, "a.pdf", "45");
+      const { client } = clientFor([resolveRow("45", 47)], [row(unpadded.replace(/\s+/g, " "))]);
+      expect(await retrieveReferencedPageChunks(client, T, [referrer, held], { docIds: [A] })).toEqual([]);
+    });
+  });
+
+  // #6236 R1 F1: copy selection is the PROMPT's job (modelVisibleChunks at the boundary). The reader
+  // returns every copy it admits, because the deterministic checks read the returned chunks directly:
+  // the rating gate reads a contact-ratings table only in its flat form, so keeping only the
+  // line-broken copy silently turned the overload check off.
+  describe("#6236 F1 every admitted copy reaches the deterministic checks", () => {
+    // Page 19 of 2080-IN009B-EN-P as extracted (the rating-column.test.ts fixture).
+    const flat =
+      "Relay Contact Ratings\nMaximum\nVolts Amperes Amperes\nContinuous Volt-Amperes\nMake Break Make Break\n"
+      + "120 V AC 15 A 1.5 A 2 A 1800 180\n240 V AC 7.5 A 0.75 A\n24 V DC 1.0 A 1 A 28\n125 V DC 0.22 A";
+    const wrapped = flat.replace(/\s+/g, "\n"); // the same passage, one value per line
+    const LOAD_Q = "Can I switch a 5 A, 120 V AC motor contactor coil load directly from a Micro820 relay output?";
+    const APPROVAL = "Yes, the Micro820 relay output is rated for 15 A at 120 V AC [2].";
+    const cited = (cs: Array<{ content: string }>) => cs.map((c) => ({ content: c.content, title: "m.pdf", page: 47, cited: true }));
+
+    it("precondition: the flat copy trips the load rule and the wrapped copy alone does not", () => {
+      expect(ratingColumnFinding(LOAD_Q, APPROVAL, cited([{ content: flat }]))).not.toBeNull();
+      expect(ratingColumnFinding(LOAD_Q, APPROVAL, cited([{ content: wrapped }]))).toBeNull();
+    });
+
+    it("both copies are returned, so the rating gate still withholds the overload approval", async () => {
+      const { client } = clientFor([resolveRow("45", 47)], [row(flat), row(wrapped)]);
+      const added = await retrieveReferencedPageChunks(client, T, [referrer], { docIds: [A] });
+      expect(added.map((c) => c.content)).toEqual([flat, wrapped]);
+      expect(ratingColumnFinding(LOAD_Q, APPROVAL, cited(added))).not.toBeNull();
+      // and the prompt still shows the passage once under its page citation
+      const ctx = buildGroundedContext([referrer, ...added]);
+      expect(ctx.match(/^\[2\] /gm)).toHaveLength(1);
     });
   });
 
