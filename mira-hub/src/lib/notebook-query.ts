@@ -1,4 +1,5 @@
 import { canonicalModelKey } from "@/capabilities/model-token";
+import { isRelayLatchReset } from "@/capabilities/restart-advisory";
 
 /**
  * Industrial query normalization + multi-query expansion + deterministic rerank
@@ -34,14 +35,25 @@ const ELECTRICAL_HAZARD_ASK = new RegExp(
   "i",
 );
 
-/** True when the hazard-vocabulary rule fires for this text. */
+function asksAboutMixedRelayVoltages(text: string): boolean {
+  const relayNumbers = new Set([...text.matchAll(/\brelays?\s*#?\s*(\d+)\b/gi)].map((match) => match[1]));
+  const voltages = new Set([...text.matchAll(/\b(\d+(?:\.\d+)?)\s*v\s*(ac|dc)\b/gi)]
+    .map((match) => match[1] + match[2].toLowerCase()));
+  return relayNumbers.size > 1 && voltages.size > 1 &&
+    /\b(?:and|while|same (?:unit|device)|at the same time)\b/i.test(text) &&
+    !/\b(?:or|either|alternatively)\b/i.test(text);
+}
+
+/** True when a manual's electrical warning is relevant to this question. */
 export function asksAboutElectricalHazard(text: string): boolean {
-  return ELECTRICAL_HAZARD_ASK.test(text);
+  return ELECTRICAL_HAZARD_ASK.test(text) || asksAboutMixedRelayVoltages(text);
 }
 
 /** Domain synonym expansion: each trigger (matched as a whole phrase, case-
  *  insensitive) contributes manufacturer-vocabulary terms to the query set. */
 const SYNONYMS: ReadonlyArray<readonly [RegExp, readonly string[]]> = [
+  [/^(?:what is this(?: thing| device)?(?: for)?|what does this (?:thing|device) do)[?!.]*$/i, ["description overview applications"]],
+  [/\bhow much (?:pwr|power)\b|\b(?:pwr|power) (?:does (?:it|this) need|requirement)\b/i, ["power supply voltage consumption current"]],
   [/\bslow(?:\s|-)?down\b|\bramp\s*down\b|\bdecel\w*\b/i, ["deceleration", "decel time"]],
   [/\b(?:too )?long to stop\b|\bstop(?:ping)?\s*time\b|\btakes? (?:too )?long to stop\b|\bslow to stop\b/i, ["deceleration", "decel time"]],
   [/\bspeed(?:\s|-)?up\b|\bramp\s*up\b|\baccel\w*\b/i, ["acceleration", "accel time"]],
@@ -364,6 +376,8 @@ export function expandIndustrialQuery(query: string): ExpandedQuery {
   for (const [re, terms] of SYNONYMS) {
     if (re.test(q)) for (const t of terms) synTerms.add(t);
   }
+  if (asksAboutMixedRelayVoltages(q)) synTerms.add("hazardous non-hazardous voltages relay contacts safety distances");
+  if (isRelayLatchReset(q)) synTerms.add("relay latch manual deactivation front buttons validate");
 
   const exact = new Set<string>();
   for (const re of EXACT_PATTERNS) {
@@ -919,6 +933,12 @@ function topicPool(message: string, history: ChatHistoryTurn[]): ChatHistoryTurn
  *  the referent before history for unnamed questions. Deterministic + pure. */
 export function buildRetrievalQuery(message: string, history: ChatHistoryTurn[], currentObservation?: string | null): string {
   const msg = message.trim();
+  if (/\b(?:write|summari[sz]e|recap|put)\b.{0,65}\b(?:job (?:sheet|plan)|work order)\b/i.test(msg)) {
+    // Re-read evidence for earlier questions. Assistant text is not a source.
+    const questions = history.filter((turn) => turn.role === "user").slice(-4)
+      .map((turn) => turn.content.trim().slice(0, 160)).filter(Boolean);
+    if (questions.length > 0) return [msg, ...questions].join(" ");
+  }
   const unnamedReference = /^(?:does (?:this|that) help|what does (?:this|that|it) mean|what is (?:this|that|it)|what are (?:these|those)|what am i looking at(?:,? and what should i check)?)[?!.]*$/i.test(msg);
   if (!isReferentialFollowup(msg) && !(currentObservation && unnamedReference)) return msg;
   // A newly linked photo is the referent of "Does this help?", even when the
