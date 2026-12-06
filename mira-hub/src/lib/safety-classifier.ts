@@ -238,14 +238,16 @@ export const LOCKOUT_VERB_RE =
 
 // These terms describe the requested document when they modify a drawing or a permit form.
 const NOTEBOOK_DOCUMENT_TERMS_RE =
-  /\b(?:exploded(?=[-\s]+(?:(?:parts?|assembly)[-\s]+)?(?:views?|diagrams?|drawings?|illustrations?|figures?)\b)|hot[-\s]+work(?=\s+permit\s+(?:forms?|templates?|sheets?|paperwork)\b))/gi;
+  /\b(?:exploded(?=[-\s]+(?:(?:parts?|assembly)[-\s]+)?(?:views?|diagrams?|drawings?|illustrations?|figures?)\b)|hot[-\s]+work(?=\s+permit(?:\s+(?:(?:closeout\s+)?forms?|templates?|sheets?|paperwork|applications?)\b|\s+request["”]\s+(?:in|from)\s+(?:the\s+)?(?:site\s+)?forms\s+(?:index|library)\b)))/gi;
 const BLANK_PERMIT_LOOKUP_RE =
   /(\b(?:find|show|open|print|download|locate|send)(?:\s+(?:me|us))?(?:\s+(?:a\s+copy\s+of|the\s+plant['’]s|the|a|our|your)){0,3}\s+blank\s+)hot[-\s]+work(?=\s+permit\b)/gi;
 // In an equipment field lookup, a trailing "for hot work" names the permit's use.
 const HOT_WORK_PERMIT_FIELD_RE =
-  /(\bpermit\s+forms?\s+to\s+(?:list|record|enter)\s+(?:the\s+)?(?:asset|equipment|machine)\s+(?:identifiers?|ids?|numbers?|tags?)\s+for\s+)hot[-\s]+work(?=\s*(?:[.!?;]|$))/gi;
+  /(\b(?:permit\s+forms?\s+to\s+(?:list|record|enter)\s+(?:the\s+)?(?:asset|equipment|machine)\s+(?:identifiers?|ids?|numbers?|tags?)|(?:printable\s+)?permit\s+packets?)\s+for\s+(?:maintenance\s+)?)hot[-\s]+work(?=\s*(?:[.!?;]|$))/gi;
+const PERMIT_FIELD_LOCATION_RE =
+  /(\b(?:enter|write|record)\s+(?:the\s+)?(?:work[-\s]+order|job|asset)\s+(?:number|id|tag)\s+(?:in|on)\s+(?:the\s+)?blank\s+)hot[-\s]+work(?=\s+permit\b)/gi;
 const LOCKOUT_DOCUMENT_TERM_RE =
-  /\b(?:loto|lock[- ]?out(?:[ /-]tag[- ]?out)?)(?=\s+(?:forms?|logs?|records?|training|sections?|chapters?|worksheets?)\b)/gi;
+  /\b(?:loto|lock[- ]?out(?:[ /-]tag[- ]?out)?)(?=\s+(?:forms?|logs?|records?|paperwork|training|sections?|chapters?|worksheets?)\b)/gi;
 
 /**
  * The notebook route's safety trigger: the shared Tier-1/Tier-2 matcher first
@@ -262,6 +264,7 @@ export function notebookSafetyTrigger(text: string): string | null {
   const incidentText = msg.replace(NOTEBOOK_DOCUMENT_TERMS_RE, " ")
     .replace(BLANK_PERMIT_LOOKUP_RE, "$1 ")
     .replace(HOT_WORK_PERMIT_FIELD_RE, "$1 ")
+    .replace(PERMIT_FIELD_LOCATION_RE, "$1 ")
     .replace(LOCKOUT_DOCUMENT_TERM_RE, " ");
   const shared = matchSafetyStop(incidentText);
   if (shared) return shared;
