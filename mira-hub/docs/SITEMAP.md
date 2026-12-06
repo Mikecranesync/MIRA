@@ -195,6 +195,7 @@
 | `/api/equipment-notebooks/[id]/observations/preview` | dynamic | `api/equipment-notebooks/[id]/observations/preview/route.ts` |
 | `/api/equipment-notebooks/[id]/photos/[fileId]/source` | dynamic | `api/equipment-notebooks/[id]/photos/[fileId]/source/route.ts` |
 | `/api/equipment-notebooks/[id]/procedure` | dynamic | `api/equipment-notebooks/[id]/procedure/route.ts` |
+| `/api/equipment-notebooks/[id]/requests/[requestId]` | dynamic | `api/equipment-notebooks/[id]/requests/[requestId]/route.ts` |
 | `/api/equipment-notebooks/[id]/sheets` | dynamic | `api/equipment-notebooks/[id]/sheets/route.ts` |
 | `/api/equipment-notebooks/[id]/sheets/[jobId]` | dynamic | `api/equipment-notebooks/[id]/sheets/[jobId]/route.ts` |
 | `/api/equipment-notebooks/[id]/sheets/[jobId]/events` | dynamic | `api/equipment-notebooks/[id]/sheets/[jobId]/events/route.ts` |

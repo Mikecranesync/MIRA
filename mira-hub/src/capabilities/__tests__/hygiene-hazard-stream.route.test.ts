@@ -22,6 +22,8 @@ const domainMock = vi.hoisted(() => ({
   validateChatSources: vi.fn(),
   claimNotebookTurnRequest: vi.fn(async () => ({ status: "claimed" as const, claimToken: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" })),
   abandonNotebookTurnRequest: vi.fn(async () => undefined),
+  // The recovery capability stores what a turn was accepted with; an ordinary turn reaches it (#5669).
+  acceptNotebookTurnContext: vi.fn(async () => true),
   listTurns: vi.fn(async () => [] as unknown[]),
   normalizeNotebookThreadId: (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null),
   recordTurn: vi.fn(async () => undefined),

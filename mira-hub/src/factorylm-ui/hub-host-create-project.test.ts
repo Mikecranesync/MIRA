@@ -88,7 +88,7 @@ describe("project creation does not wait for sidebar refresh", () => {
     const select = callback("select", {selectionRef, abortRef:{current:null}, uploadAbortRef:{current:null},
       waitingSend:{current:null}, conversationKey,
       detailGate:latestRequestGate(), detailAbortRef:{current:null}, detailRef:{current:null},
-      setDetail:noop, setDetailUnavailable:noop, setLive:noop,
+      setDetail:noop, setDetailUnavailable:noop, setLive:noop, setRecoveries: vi.fn(), setPinnedTurns: vi.fn(),
       setSendPaused:noop, manualSearchDriverRef:{current:null}, setFollow:noop, setStatusOrigins:noop, syncThread:noop,
       setSelection, writeSearch:noop, searchForSelection:()=>""});
     const chosen={notebookId:"created-project",threadId:"new-thread"};

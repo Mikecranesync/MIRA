@@ -39,6 +39,9 @@ vi.mock("@/lib/session", () => ({
 }));
 
 const nbMock = vi.hoisted(() => ({
+  // #5669: the recovery repair accepts the claimed turn's context and stamps its component.
+  acceptNotebookTurnContext: vi.fn(async () => true),
+  stampClaimedTurnComponent: vi.fn(async () => true),
   LEGACY_THREAD_ID: "legacy",
   validateChatSources: vi.fn(async () => ({ ok: false, error: "no_sources_selected" })),
   claimNotebookTurnRequest: vi.fn(async () => ({ status: "claimed", claimToken: "claim-token" })),

@@ -128,8 +128,12 @@ describe("the host is wired to the hold (source shape, like hub-host-restore-ret
     expect(host).toContain('onRetrySendError: recoveryIsVisible && !failedBody?.unposted && retryCheck?.kind === "retry" ? onRetrySendError : null');
     expect(host).toContain('retryTargetCheck(recovery.refusedScope, reviewedBench).kind === "retry"');
     expect(host).toContain("inlineRecoveries.get(turnId)");
+    // Recovered (stored / stopped) failures add their own Retry; the machine-held review never does.
+    expect(host).toContain("(inlineRecoveries.size || persistedRetry || recoveryRetries.length > 0) && !sendPaused ? { onRetry }");
+    // #4846: the stored-failure Retry exists only while no live failure is held, so a held
+    // review (failedBody set, target moved) can never be retried through it.
+    expect(host).toMatch(/!failedBody && !state\.sendError\s*\? persistedRetryTarget\(visibleTurns, headerComponentId, detail\.notebook\.asset\?\.entityId\)/);
     // #5746 r6 F7: and not while a composer send is paused; Try again then belongs to that draft.
-    expect(host).toContain("inlineRecoveries.size && !sendPaused ? { onRetry }");
     expect(host).toContain("...(!sendPaused && (failedBody || attachmentRecoveries?.length) ? { onRetrySendError:");
   });
   it("a target refusal keeps the refused scope and the review message is shown", () => {

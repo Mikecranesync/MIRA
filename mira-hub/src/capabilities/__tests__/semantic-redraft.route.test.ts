@@ -21,6 +21,9 @@ const sessionMock = vi.hoisted(() => ({
 vi.mock("@/lib/session", () => sessionMock);
 
 const domainMock = vi.hoisted(() => ({
+  // #5669: the recovery repair accepts the claimed turn's context and stamps its component.
+  acceptNotebookTurnContext: vi.fn(async () => true),
+  stampClaimedTurnComponent: vi.fn(async () => true),
   validateChatSources: vi.fn(),
   claimNotebookTurnRequest: vi.fn(async () => ({
     status: "claimed" as const,

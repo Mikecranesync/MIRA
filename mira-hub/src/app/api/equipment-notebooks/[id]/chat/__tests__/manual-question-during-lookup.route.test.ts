@@ -52,6 +52,9 @@ const domainMock = vi.hoisted(() => ({
   listTurns: vi.fn(async () => [] as unknown[]),
   normalizeNotebookThreadId: (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : null),
   recordTurn: vi.fn(async () => "ffffffff-ffff-4fff-8fff-ffffffffffff"),
+  // #5669: the claimed turn's accepted context and component stamp (the real ones need the claimed row).
+  acceptNotebookTurnContext: vi.fn(async () => true),
+  stampClaimedTurnComponent: vi.fn(async () => true),
   resolveBoundAsset: vi.fn(async () => ({ state: "unbound" as const })),
   getNotebook: vi.fn(async () => null as unknown),
   listSources: vi.fn(async () => [{ filename: "GS10.pdf", docId: "33333333-3333-4333-8333-333333333333" }]),
