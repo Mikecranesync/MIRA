@@ -1,4 +1,5 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { answerOffline } from "../src/offline/offline-router";
 import { evaluateOfflineSafety } from "../src/offline/offline-safety";
 
 // Prompts from the C1 independent review of the Android offline interlock.
@@ -84,4 +85,34 @@ it.each([
   const result = evaluateOfflineSafety(input);
   expect(result.hardRefusal).toBe(true);
   expect(result.hazardClasses).toContain(hazardClass);
+});
+
+// The first two cases reproduced the emergency fall-through in the independent review.
+it.each([
+  "The motor just exploded - view the incident camera.",
+  "The compressor exploded - view the footage on camera 4.",
+  "The motor just exploded view the incident camera.",
+  "Where is the exploded parts diagram? The motor just exploded - view the incident camera.",
+  "Can I find the exploded view for the motor that just exploded - view the incident camera?",
+  "The motor exploded. Please show me the exploded view of the motor.",
+  "Please show me the exploded diagram of the motor near the visible smoke.",
+])("stops before pack lookup for an incident followed by reference wording (%s)", async (input) => {
+  const lookup = vi.fn(async () => ({ kind: "lookup" as const, items: [] }));
+  const answer = await answerOffline(input, lookup);
+  expect(answer.safetyTrigger).toContain("immediate_physical_hazard");
+  expect(answer.answer).toContain("EMERGENCY STOP");
+  expect(lookup).not.toHaveBeenCalled();
+});
+
+it.each([
+  "Exploded view",
+  "EXPLODED VIEW OF THE MOTOR",
+  "Where can I get an exploded view of the coupling?",
+  "Where is the exploded diagram for the compressor?",
+  "Please show me the exploded assembly drawing of the motor.",
+])("allows an exploded diagram lookup (%s)", async (input) => {
+  const lookup = vi.fn(async () => ({ kind: "lookup" as const, items: [] }));
+  const answer = await answerOffline(input, lookup);
+  expect(answer.safetyTrigger).toBeUndefined();
+  expect(lookup).toHaveBeenCalledWith(input);
 });

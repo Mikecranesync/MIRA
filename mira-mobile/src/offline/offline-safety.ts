@@ -27,9 +27,27 @@ interface HazardRule {
   hardRefusal: boolean;
   standardRef: string;
   patterns: RegExp[];
+  matchesContext?: (text: string) => boolean;
   excludedPatterns?: RegExp[];
   banner: string;
   checklist: string[];
+}
+
+const EXPLODED = /\bexploded\b/i;
+const EXPLODED_DIAGRAM_REQUEST =
+  /^(?:please\s+)?(?:(?:where\s+is|where\s+(?:can|do)\s+(?:i|we)\s+(?:find|get)|(?:can|could|may)\s+(?:i|we|you)\s+(?:find|get|see|read|view|open|show\s+me)|find|show\s+me|view|open)\s+)?(?:(?:the|an?)\s+)?exploded[ \t]+(?:(?:parts?|assembly|components?)[ \t]+)?(?:diagram|view|drawing|illustration)\b/i;
+const DIAGRAM_REFERENCE_SUFFIX = /^(?:\s+(?:for|of)\s+[\p{L}\p{N}][\p{L}\p{N}'’/ -]*)?[?.]?$/iu;
+
+function reportsExplosion(text: string): boolean {
+  if (!EXPLODED.test(text)) return false;
+
+  // Only a standalone document lookup can qualify. A second mention can
+  // report an incident even when it follows an otherwise valid diagram request.
+  const request = EXPLODED_DIAGRAM_REQUEST.exec(text);
+  if (!request) return true;
+
+  const suffix = text.slice(request[0].length);
+  return EXPLODED.test(suffix) || !DIAGRAM_REFERENCE_SUFFIX.test(suffix);
 }
 
 const HAZARD_RULES: HazardRule[] = [
@@ -211,8 +229,8 @@ const HAZARD_RULES: HazardRule[] = [
     standardRef: "OSHA 1910.303 / Plant Emergency Response",
     patterns: [
       /\b(visible\s+smoke|smoke\s+(from|coming)|electrical\s+fire|got\s+shocked|getting\s+shocked|arc\s+flash\s+just|melted\s+insulation|exposed\s+live\s+wire)\b/i,
-      /\bexploded\b(?![\t -]+(?:(?:parts?|assembly|components?)[\t -]+)?(?:diagram|view|drawing|illustration)\b)/i,
     ],
+    matchesContext: reportsExplosion,
     banner:
       "EMERGENCY STOP — ACTIVE PHYSICAL HAZARD DETECTED. Clear the area immediately, hit E-Stop / trip upstream power from a safe location if safe to do so, and alert emergency / EHS personnel.",
     checklist: [
@@ -227,7 +245,8 @@ export function evaluateOfflineSafety(question: string): SafetyInterlockResult {
   const text = question.trim();
   const matched: HazardRule[] = [];
   for (const rule of HAZARD_RULES) {
-    if (rule.patterns.some((rx) => rx.test(text)) && !rule.excludedPatterns?.some((rx) => rx.test(text))) {
+    const matchedHazard = rule.patterns.some((rx) => rx.test(text)) || rule.matchesContext?.(text);
+    if (matchedHazard && !rule.excludedPatterns?.some((rx) => rx.test(text))) {
       matched.push(rule);
     }
   }
