@@ -299,7 +299,22 @@ function rawString(raw: Record<string, unknown>, key: string): string | null {
 function unknownInteractionPart(raw: unknown): InteractionPart {
   if (typeof raw === "object" && raw !== null && !Array.isArray(raw)) {
     const r = raw as Record<string, unknown>;
-    if (r.kind === "identity_proposal") {
+    if (r.kind === "manual_safety_statement") {
+      const marker = rawString(r, "marker");
+      const statement = rawString(r, "statement");
+      if (marker && statement && typeof r.sourceDocId === "string") {
+        const page = typeof r.page === "number" && Number.isSafeInteger(r.page) && r.page > 0 ? `p. ${r.page}` : null;
+        const where = [rawString(r, "sourceTitle"), page].filter(Boolean).join(", ");
+        return {
+          type: "safety_notice",
+          notice: {
+            severity: "warning",
+            message: `${marker}: ${statement}${where ? ` (${where})` : ""}`,
+            trigger: "manual_safety_statement",
+          },
+        };
+      }
+    } else if (r.kind === "identity_proposal") {
       const manufacturer = rawString(r, "manufacturer");
       const model = rawString(r, "model");
       if (manufacturer && model) {
@@ -364,14 +379,17 @@ function settleIdentityProposal(part: InteractionPart, meta: UnifiedNotebookMeta
 export function toTurn(msg: AdapterMessage, meta: UnifiedNotebookMeta): InteractionTurn {
   const disputed = msg.parts.some((part) => part.type === "identity_dispute");
   const hygiene = msg.lifecycle === "failed" && msg.parts.some(isHygieneMarker);
+  // A cited warning leads the answer, alongside any existing safety notice.
+  const parts = (hygiene ? withHygieneReason(msg).map(toInteractionPart).map(hygieneErrorPart) : msg.parts.map(toInteractionPart))
+    .map((part) => settleIdentityProposal(part, meta));
+  const notices = parts.filter((part) => part.type === "safety_notice");
   return {
     id: msg.id,
     threadId: threadIdFor(meta),
     role: msg.role,
     // #6169 R1 F2: the hygiene branch only drops the fallback text and marker and rewords the
     // error; every retained part (an identity card included) settles exactly as on any turn.
-    parts: (hygiene ? withHygieneReason(msg).map(toInteractionPart).map(hygieneErrorPart) : msg.parts.map(toInteractionPart))
-      .map((part) => settleIdentityProposal(part, meta)),
+    parts: [...notices, ...parts.filter((part) => part.type !== "safety_notice")],
     lifecycle: lifecycleOf(msg),
     context: contextFor(meta, disputed),
     createdAt: meta.capturedAt,

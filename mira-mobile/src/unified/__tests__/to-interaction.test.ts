@@ -2,6 +2,8 @@
 // Run: cd mira-mobile && npx vitest run src/unified/__tests__/to-interaction
 import { describe, expect, it } from "vitest";
 import type { AdapterMessage, MessagePart } from "../../chat-adapter/contract";
+import { hydrateMessages, liveTurnMessages } from "../../chat-adapter/turns-to-parts";
+import { parseChatSse } from "../../lib/sse";
 import {
   basisKind,
   citationIndex,
@@ -41,6 +43,68 @@ const PARTS: MessagePart[] = [
   { type: "identity_dispute" },
   { type: "unknown", raw: { kind: "future" } },
 ];
+
+describe("cited replies across a notebook reopen", () => {
+  const citation = { citationId: "1", sourceTitle: "GS10 manual", page: 139, fileId: "original", docId: "source" };
+  const warning = {
+    kind: "manual_safety_statement",
+    marker: "CAUTION",
+    statement: "Read the safety instructions.",
+    sourceDocId: "source",
+    sourceCitationId: "1",
+    sourceTitle: citation.sourceTitle,
+    page: citation.page,
+  };
+  const question = "Which parameter is Acceleration Time 1?";
+  const answer = "P01.12 [1]";
+  const saved = {
+    id: "saved",
+    question,
+    answerStatus: "answered",
+    answerText: answer,
+    basis: "oem_documentation",
+  };
+
+  it("preserves the warning and the page 139 citation on the live and reopened reply", () => {
+    const wire = [
+      { kind: "content", content: answer },
+      { kind: "sources", citations: [citation] },
+      { kind: "evidence", basis: saved.basis, manualSafetyStatement: warning },
+      { kind: "status", status: "answered" },
+    ].map((frame) => `data: ${JSON.stringify(frame)}
+
+`).join("");
+    const live = liveTurnMessages(question, parseChatSse(wire), 0)[1];
+    const reopened = hydrateMessages([{ ...saved, evidence: [
+      citation, warning, { kind: "observed_state", stateVersion: "v1", observationIds: ["obs1"] },
+    ] }])[1];
+    expect(toTurn(reopened, META).parts).toEqual(toTurn(live, META).parts);
+    expect(toTurn(reopened, META).parts.map((part) => part.type)).toEqual([
+      "safety_notice", "text", "source", "evidence_basis",
+    ]);
+    expect(toTurn(reopened, META).parts[0]).toMatchObject({
+      notice: { severity: "warning", message: "CAUTION: Read the safety instructions. (GS10 manual, p. 139)" },
+    });
+    expect(citationIndex([reopened]).get("1")).toMatchObject(citation);
+  });
+
+  it("restores the weak documentation caption and keeps genuinely new evidence inspectable", () => {
+    const future = { kind: "future_evidence", detail: "unknown" };
+    const reopened = hydrateMessages([{ ...saved, evidence: [
+      citation, { kind: "weak_evidence", rule: "v1", jev_sufficient: 0.2 }, future,
+    ] }])[1];
+    const { parts } = toTurn(reopened, META);
+    expect(parts).toContainEqual({
+      type: "evidence_basis",
+      basis: {
+        kind: "oem_documentation",
+        label: "Documentation may not cover this — the cited pages may not answer the question.",
+        authorized: false,
+      },
+    });
+    expect(parts.filter((part) => part.type === "unknown")).toEqual([{ type: "unknown", raw: future }]);
+  });
+});
 
 describe("toInteractionPart", () => {
   it("maps every mobile part to exactly one shared part, in order, preserving unknowns", () => {
