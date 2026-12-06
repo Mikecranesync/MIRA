@@ -263,6 +263,7 @@ import {
   classifyBroad,
   classifyCoverage,
   facetEvidencePages,
+  isBareReferentialFollowup,
   type ChatHistoryTurn,
 } from "@/lib/notebook-query";
 import {
@@ -2285,6 +2286,25 @@ async function handleChatTurn(
   if (!visualEntry) {
     try {
       const recent = await listTurns(ctx.tenantId, notebookId, 6, { viewerUserId: ctx.userId, threadId });
+      // Dec 6 staging walk & #6106: direct API callers (or a client returning
+      // to an existing thread before local history hydrates) can send a bare
+      // referential follow-up ("ok so what do i do first", "huh so wat do i do
+      // then") with `threadId` and an empty `body.history`. Reuse this same
+      // viewer+thread-scoped `recent` read (zero extra DB queries) so retrieval
+      // and the model keep the active fault/topic instead of losing context.
+      const wholeMachineScoped = Boolean(wholeMachine?.kind === "whole_machine" && wholeMachine.explicit && !selectionMoved);
+      if (turnHistory.length === 0 && !componentScope && !wholeMachineScoped && threadId && isBareReferentialFollowup(message)) {
+        const recovered: { role: "user" | "assistant"; content: string }[] = [];
+        for (const t of recent) {
+          if (clientRequestId && t.clientRequestId === clientRequestId) continue;
+          if (t.answerStatus !== "answered") continue;
+          const qText = (t.question ?? "").trim();
+          const aText = (t.answerText ?? "").trim();
+          if (qText) recovered.push({ role: "user", content: qText });
+          if (aText) recovered.push({ role: "assistant", content: aText });
+        }
+        turnHistory = withoutJobNoteAnswers(sanitizeHistory(recovered));
+      }
       const seen = new Set<string>();
       for (const t of [...recent].reverse()) {
         if (t.answerStatus !== "answered" || !t.answerText?.trim()) continue;
@@ -4368,7 +4388,7 @@ async function handleChatTurn(
   const claimJudge = {
     claimCheck: claimScope !== null,
     conversation: claimScope
-      ? history.map((t) => ({ role: t.role === "user" ? ("technician" as const) : ("assistant" as const), text: t.content }))
+      ? turnHistory.map((t) => ({ role: t.role === "user" ? ("technician" as const) : ("assistant" as const), text: t.content }))
       : undefined,
   };
   // The claim check's evidence: retrieved passages plus what this turn's and recent photos showed,
