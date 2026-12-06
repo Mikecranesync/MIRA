@@ -1104,6 +1104,7 @@ describe("E01 notebook chat safety boundary", () => {
   it.each([
     { message: "Can you find the exploded-view drawing? The housing just exploded.", trigger: "just exploded" },
     { message: "Can you find the hot work permit form? I'm doing hot work right now.", trigger: "hot work" },
+    { message: "Can I weld without a blank hot work permit?", trigger: "hot work" },
   ])("keeps the $trigger advisory when a document lookup accompanies a hazard", async ({ message, trigger }) => {
     vi.stubGlobal("fetch", vi.fn(async () => completingProvider("Refer to the applicable manual [1].")));
 

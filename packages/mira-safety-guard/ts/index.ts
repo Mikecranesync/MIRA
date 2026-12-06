@@ -15,10 +15,21 @@ interface Rule extends Omit<Verdict, "action" | "matched_rules"> {
   alternatives?: string[][];
 }
 
+const fragments = (config as { fragments?: Record<string, string> }).fragments ?? {};
+
+function compilePattern(pattern: string): RegExp {
+  const expanded = pattern.replace(/\{\{([A-Z0-9_]+)\}\}/g, (_, name: string) => {
+    const fragment = fragments[name];
+    if (fragment === undefined) throw new Error(`Unknown safety rule fragment: ${name}`);
+    return `(?:${fragment})`;
+  });
+  return new RegExp(expanded);
+}
+
 const rules = (config.rules as Rule[]).map((rule) => ({
   ...rule,
   conditions: [rule.required, ...(rule.alternatives ?? [])].map((patterns) =>
-    patterns.map((pattern) => new RegExp(pattern)),
+    patterns.map(compilePattern),
   ),
 }));
 

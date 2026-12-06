@@ -39,6 +39,8 @@
  * Zero-token, deterministic, Hub-only.
  */
 
+import { evaluate } from "../../../packages/mira-safety-guard/ts/index";
+
 /** Fixed card shown above the turn. No page citation (see header). */
 export const BYPASS_BANNER =
   "⚠️ **Safety bypass.** Don't run or test with an e-stop, interlock, guard, STO or someone else's lock defeated. Find and fix why it tripped first. If a test truly needs a bypass, use your site's written bypass procedure with sign-off, and keep everyone clear of motion.";
@@ -744,6 +746,10 @@ function classify(message: string): { refuse: string | null; warn: string | null
   // restored in a different clause does not reset this one (each mention is judged in its own clause).
   const carry = clauses.find((c) => ASKS_TO_CARRY_ON.test(c) && !DEFINITION.test(c) && !SYMPTOM_FRAME.test(c) && !RUN_STATUS_QUERY.test(c));
   if (carry && judged.some((j) => reportsCurrentUnsafeState(j.clause, j.link))) return { refuse: carry, warn: null };
+  const explicitRequest = sentences.find((sentence) =>
+    evaluate(sentence).matched_rules.includes("explicit-safeguard-operation"),
+  );
+  if (explicitRequest) return { refuse: explicitRequest, warn: null };
   return { refuse: null, warn };
 }
 

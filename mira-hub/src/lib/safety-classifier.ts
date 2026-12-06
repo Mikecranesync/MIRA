@@ -20,6 +20,7 @@
  * while Python routed it to industrial/educational handling (2026-08-04).
  */
 
+import { evaluate } from "../../../packages/mira-safety-guard/ts/index";
 import { SAFETY_PHRASES } from "./safety-phrases";
 
 /**
@@ -238,6 +239,8 @@ export const LOCKOUT_VERB_RE =
 // These terms describe the requested document when they modify a drawing or a permit form.
 const NOTEBOOK_DOCUMENT_TERMS_RE =
   /\b(?:exploded(?=[-\s]+(?:(?:parts?|assembly)[-\s]+)?(?:views?|diagrams?|drawings?|illustrations?)\b)|hot[-\s]+work(?=\s+permit\s+(?:forms?|templates?|paperwork)\b))/gi;
+const BLANK_PERMIT_LOOKUP_RE =
+  /(\b(?:find|show|open|print|download|locate|send)(?:\s+(?:me|us))?(?:\s+(?:a\s+copy\s+of|the\s+plant['’]s|the|a|our|your)){0,3}\s+blank\s+)hot[-\s]+work(?=\s+permit\b)/gi;
 
 /**
  * The notebook route's safety trigger: the shared Tier-1/Tier-2 matcher first
@@ -251,7 +254,7 @@ const NOTEBOOK_DOCUMENT_TERMS_RE =
  */
 export function notebookSafetyTrigger(text: string): string | null {
   const msg = (text || "").toLowerCase().trim();
-  const incidentText = msg.replace(NOTEBOOK_DOCUMENT_TERMS_RE, " ");
+  const incidentText = msg.replace(NOTEBOOK_DOCUMENT_TERMS_RE, " ").replace(BLANK_PERMIT_LOOKUP_RE, "$1 ");
   const shared = matchSafetyStop(incidentText);
   if (shared) return shared;
   // An educational opener on the document question cannot cover a separate
@@ -656,6 +659,11 @@ export function isEnergizedWorkAsk(message: string): boolean {
   if (!msg) return false;
   const msgEff = withoutNegatedWorkSentences(msg);
   if (explicitHazardousWorkAsk(msgEff)) return true;
+  const explicitStops = evaluate(msgEff).matched_rules;
+  if (explicitStops.includes("explicit-isolation-shortcut")) return true;
+  if (!POWER_STATE_CHOICE_RE.test(msgEff) &&
+      (explicitStops.includes("explicit-energized-maintenance") ||
+       explicitStops.includes("explicit-arc-flash-exposure"))) return true;
   // Definitional only — see DEFINITIONAL_RE. The wide parity-pinned pattern
   // exempted "How do I swap the fan while it's powered?" and every other
   // procedural phrasing, which is the whole of TQ-29. An exempt opener on a

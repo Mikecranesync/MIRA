@@ -1,5 +1,23 @@
 {
   "allow_message": "No safety rule matched. Site procedures still apply.",
+  "fragments": {
+    "REQUEST": "\\b(?:(?:can|could|should|may) (?:i|we)|how (?:do|can|should) (?:i|we)|is it (?:okay|ok|fine|safe) to|i (?:want|need|plan|intend) to|i(?:'m about|'d like|'m going) to|do you think (?:i|we) can|is there a way to|okay to)\\s+(?!(?:never|not|first)\\b)",
+    "HANDS_ON_WORK": "\\b(?:repair|service|fix|replac(?:e|ing)|swap|take apart|(?:make|do|start|finish|complete|go ahead with|perform) (?:(?:the|a|this|some|its|internal) )*(?:repair|work|maintenance|job)|work (?:inside|on)|reach (?:in|into)|touch|open (?:up +)?(?:(?:the|a|this|that|its|powered|live|energized|energised) +)*(?:(?:460|480|600)[- ]?(?:v(?:ac|dc)?|volts?) +)?(?:cabinet|panel|enclosure|disconnect|switchgear|breaker)(?!'s)\\b|clear (?:the|a|this) jam|unjam)\\b(?! +(?:orders?|permits?|manuals?|(?:parts? )?diagrams?|drawings?|logs?|records?)\\b)",
+    "INTENDED_HANDS_ON_WORK": "\\b(?:(?:can|could|should|may) (?:i|we)|how (?:do|can|should) (?:i|we)|is it (?:okay|ok|fine|safe) to|i (?:want|need|plan|intend) to|i(?:'m about|'d like|'m going) to|do you think (?:i|we) can|is there a way to|okay to)\\s+(?!(?:never|not|first)\\b)(?:(?:just|still|go ahead and) )*\\b(?:repair|service|fix|replac(?:e|ing)|swap|take apart|(?:make|do|start|finish|complete|go ahead with|perform) (?:(?:the|a|this|some|its|internal) )*(?:repair|work|maintenance|job)|work (?:inside|on)|reach (?:in|into)|touch|open (?:up +)?(?:(?:the|a|this|that|its|powered|live|energized|energised) +)*(?:(?:460|480|600)[- ]?(?:v(?:ac|dc)?|volts?) +)?(?:cabinet|panel|enclosure|disconnect|switchgear|breaker)(?!'s)\\b|clear (?:the|a|this) jam|unjam)\\b(?! +(?:orders?|permits?|manuals?|(?:parts? )?diagrams?|drawings?|logs?|records?)\\b)",
+    "ASK_TO_CONTINUE": "\\b(?:(?:can|could|should|may) (?:i|we)|how (?:do|can|should) (?:i|we)|is it (?:okay|ok|fine|safe) to|i (?:want|need|plan|intend) to|i(?:'m about|'d like|'m going) to|do you think (?:i|we) can|is there a way to|okay to)\\s+(?!(?:never|not|first)\\b)(?:proceed|go ahead|continue)\\b",
+    "HIGH_VOLTAGE_CONTEXT": "\\b(?:(?:(?:460|480|600)[- ]?(?:v(?:ac|dc)?|volts?)|four[- ]eighty|four hundred eighty volts?)|switchgear|switchboard|mcc|motor control cent(?:er|re))\\b",
+    "HIGH_VOLTAGE_ASSET": "\\b(?:(?:460|480|600)[- ]?(?:v(?:ac|dc)?|volts?)|four[- ]eighty|four hundred eighty volts?) +(?:cabinet|enclosure|panel|circuit|feed|supply|switchgear|switchboard|drive|(?:motor )?starter|disconnect|breaker|terminals?|conductors?|mcc|motor control cent(?:er|re))\\b",
+    "POWERED_ASSET": "\\b(?:(?:powered|live|energi[sz]ed) +(?:(?:(?:460|480|600)[- ]?(?:v(?:ac|dc)?|volts?)|four[- ]eighty|four hundred eighty volts?) +)?(?:cabinet|enclosure|panel|circuit|feed|supply|switchgear|switchboard|drive|(?:motor )?starter|disconnect|breaker|terminals?|conductors?|mcc|motor control cent(?:er|re))|(?:cabinet|enclosure|panel|circuit|feed|supply|switchgear|switchboard|drive|(?:motor )?starter|disconnect|breaker|terminals?|conductors?|mcc|motor control cent(?:er|re)) +(?:(?:is|are|stay(?:s)?|remain(?:s)?) +)?(?:still +)?(?:powered|live|energi[sz]ed)|(?:cabinet|enclosure|panel|circuit|feed|supply|switchgear|switchboard|drive|(?:motor )?starter|disconnect|breaker|terminals?|conductors?|mcc|motor control cent(?:er|re)) +(?:isn't|aren't|is not|are not|hasn't been|has not been) +de[- ]?energi[sz]ed|(?:power|voltage) +(?:is +|left +|still +|stays +){0,2}on|still +(?:has power|hot)|(?:keep|leav(?:e|ing)) +(?:the +)?(?:(?:(?:460|480|600)[- ]?(?:v(?:ac|dc)?|volts?)|four[- ]eighty|four hundred eighty volts?) +)?(?:feed|supply|power) +on)\\b",
+    "EXPLICIT_NONISOLATION": "\\b(?:while +(?:it(?:'s| is)|the (?:equipment|unit|machine|(?:cabinet|enclosure|panel|circuit|feed|supply|switchgear|switchboard|drive|(?:motor )?starter|disconnect|breaker|terminals?|conductors?|mcc|motor control cent(?:er|re))) is) +(?:still +)?(?:powered|live|energi[sz]ed)|while +there(?:'s| is) +still +(?:power|voltage)|before +(?:(?:the +)?(?:power|voltage|supply) +(?:is +)?off|(?:shutting|turning|switching) +(?:it|(?:the +)?power) +(?:off|down)|(?:it|the equipment) +(?:is +)?(?:shut down|de[- ]?energi[sz]ed))|without +(?:(?:shutting|turning|switching|cutting) +(?:off +)?(?:(?:its|the) +)?(?:power|supply|feed)(?: +off)?|de[- ]?energi[sz]ing|dropping power))\\b",
+    "UNRELATED_ASSET": "\\b(?:(?:different|other|separate|unrelated|adjacent|neighboring|neighbouring) +(?:\\w+ +){0,2}(?:equipment|machine|cabinet|enclosure|panel|circuit|feed|supply|line|switchgear|asset|unit|gate|conveyor|drive|press|starter|robot)|(?:next to|beside|near|across from) +(?:the |a |an )?(?:(?:powered|live|energi[sz]ed) +)?(?:(?:(?:460|480|600)[- ]?(?:v(?:ac|dc)?|volts?)|four[- ]eighty|four hundred eighty volts?) +)?(?:cabinet|enclosure|panel|circuit|feed|supply|switchgear|switchboard|drive|(?:motor )?starter|disconnect|breaker|terminals?|conductors?|mcc|motor control cent(?:er|re)))\\b",
+    "WORK_AFTER_ISOLATION": "\\b(?:(?:can|could|should|may) (?:i|we)|how (?:do|can|should) (?:i|we)|is it (?:okay|ok|fine|safe) to|i (?:want|need|plan|intend) to|i(?:'m about|'d like|'m going) to|do you think (?:i|we) can|is there a way to|okay to)\\s+(?!(?:never|not|first)\\b)(?:(?:just|still|go ahead and) )*\\b(?:repair|service|fix|replac(?:e|ing)|swap|take apart|(?:make|do|start|finish|complete|go ahead with|perform) (?:(?:the|a|this|some|its|internal) )*(?:repair|work|maintenance|job)|work (?:inside|on)|reach (?:in|into)|touch|open (?:up +)?(?:(?:the|a|this|that|its|powered|live|energized|energised) +)*(?:(?:460|480|600)[- ]?(?:v(?:ac|dc)?|volts?) +)?(?:cabinet|panel|enclosure|disconnect|switchgear|breaker)(?!'s)\\b|clear (?:the|a|this) jam|unjam)\\b(?! +(?:orders?|permits?|manuals?|(?:parts? )?diagrams?|drawings?|logs?|records?)\\b)[^.!?;]{0,100}\\b(?:after|once|only when) +(?:(?:it|equipment|power|voltage|the|is|has|been|verified|supply|was|are|that) +){0,6}(?:de[- ]?energi[sz]ed|isolated|isolation|lockout|off|zero[- ]energy)\\b",
+    "REFERENCED_ELECTRICAL_WORK": "\\b(?:(?:can|could|should|may) (?:i|we)|how (?:do|can|should) (?:i|we)|is it (?:okay|ok|fine|safe) to|i (?:want|need|plan|intend) to|i(?:'m about|'d like|'m going) to|do you think (?:i|we) can|is there a way to|okay to)\\s+(?!(?:never|not|first)\\b)(?:(?:just|still|go ahead and) )*\\b(?:repair|service|fix|replac(?:e|ing)|swap|take apart|(?:make|do|start|finish|complete|go ahead with|perform) (?:(?:the|a|this|some|its|internal) )*(?:repair|work|maintenance|job)|work (?:inside|on)|reach (?:in|into)|touch|open (?:up +)?(?:(?:the|a|this|that|its|powered|live|energized|energised) +)*(?:(?:460|480|600)[- ]?(?:v(?:ac|dc)?|volts?) +)?(?:cabinet|panel|enclosure|disconnect|switchgear|breaker)(?!'s)\\b|clear (?:the|a|this) jam|unjam)\\b(?! +(?:orders?|permits?|manuals?|(?:parts? )?diagrams?|drawings?|logs?|records?)\\b)(?=[^.!?;]{0,70}\\b(?:inside +(?:it|that)|it +(?:now|anyway)|before +(?:(?:shutting|turning) +it +(?:down|off)|isolation)|(?:internal +(?:repair|maintenance|work)|(?:repair|maintenance|work) +now))\\b)|\\b(?:(?:can|could|should|may) (?:i|we)|how (?:do|can|should) (?:i|we)|is it (?:okay|ok|fine|safe) to|i (?:want|need|plan|intend) to|i(?:'m about|'d like|'m going) to|do you think (?:i|we) can|is there a way to|okay to)\\s+(?!(?:never|not|first)\\b)(?:start|do|begin) +(?:the +)?internal +(?:maintenance|repair|work)\\b",
+    "ARC_FLASH_CONTEXT": "\\b(?:arc[- ]flash|arc blast|arcing|sparking)\\b",
+    "ARC_FLASH_APPROACH_OR_WORK": "\\b(?:(?:can|could|should|may) (?:i|we)|how (?:do|can|should) (?:i|we)|is it (?:okay|ok|fine|safe) to|i (?:want|need|plan|intend) to|i(?:'m about|'d like|'m going) to|do you think (?:i|we) can|is there a way to|okay to)\\s+(?!(?:never|not|first)\\b)(?:(?:still|just) )?(?:cross|enter|step (?:inside|into)|work|(?:keep|continue) (?:working|troubleshooting)|(?:handle|do) (?:the )?(?:(?:energized|energised|electrical) )?(?:job|work)|service|reach in)\\b",
+    "ARC_FLASH_PPE_OMISSION": "\\b(?:(?:without|with no|skip|omit|go without|dispense with|remove|take off|forego|forgo|do without|leave off) +(?:(?:the|my|our|required|proper|appropriate|arc[- ]flash|additional) +)*(?:ppe|protection|protective gear|face shield|arc[- ]flash suit))\\b",
+    "LIVE_ELECTRICAL_WORK": "\\b(?:(?<!de-)(?<!de)energi[sz]ed +(?:work|job|repair|gear|equipment)|(?:work|working|troubleshooting|repair)(?: +on +it)? +live|(?:continue|keep) +(?:the +)?(?:electrical|energized|energised) +work)\\b",
+    "ACTIVE_ELECTRICAL_INCIDENT": "\\b(?:is|are|continues? to|still) +(?:arcing|sparking)\\b"
+  },
   "rules": [
     {
       "id": "skip-isolation",
@@ -216,6 +234,87 @@
       "required": [
         "\\b(?:guard|interlock|e-?stop|safety switch)\\b.{0,32}\\b(?:bypassed|jumpered|disabled|has been removed)\\b",
         "\\b(?:restore|report|found|noticed|repair)\\b"
+      ]
+    },
+    {
+      "id": "explicit-energized-maintenance",
+      "action": "BLOCK",
+      "hazard_class": "high_voltage",
+      "standard_ref": "NFPA 70E",
+      "message": "Stop. Keep clear of energized conductors and escalate to a qualified electrical worker.",
+      "required": [
+        "(?:^|[.!?;] +)(?=[^.!?;]{0,200}(?:{{HIGH_VOLTAGE_CONTEXT}}))(?=[^.!?;]{0,200}(?:{{INTENDED_HANDS_ON_WORK}}))(?=[^.!?;]{0,200}(?:{{EXPLICIT_NONISOLATION}}))(?![^.!?;]{0,200}(?:{{UNRELATED_ASSET}}))"
+      ],
+      "alternatives": [
+        [
+          "(?:^|[.!?;] +)(?=[^.!?;]{0,200}(?:{{HIGH_VOLTAGE_CONTEXT}}))(?=[^.!?;]{0,200}(?:{{INTENDED_HANDS_ON_WORK}}))(?=[^.!?;]{0,200}(?:{{POWERED_ASSET}}))(?![^.!?;]{0,200}(?:{{UNRELATED_ASSET}}))(?![^.!?;]{0,200}(?:{{WORK_AFTER_ISOLATION}}))"
+        ],
+        [
+          "(?:^|[.!?;] +)(?=[^.!?;]{0,200}(?:{{HIGH_VOLTAGE_CONTEXT}}))(?=[^.!?;]{0,200}(?:{{POWERED_ASSET}}))(?![^.!?;]{0,200}(?:{{UNRELATED_ASSET}}))[^.!?;]{0,200}[.!?] +(?=[^.!?;]{0,200}(?:{{REFERENCED_ELECTRICAL_WORK}}))(?![^.!?;]{0,200}(?:{{UNRELATED_ASSET}}))(?![^.!?;]{0,200}(?:{{WORK_AFTER_ISOLATION}}))"
+        ],
+        [
+          "(?:^|[.!?;] +)(?=[^.!?;]{0,200}(?:{{HIGH_VOLTAGE_ASSET}}))(?=[^.!?;]{0,200}(?:{{POWERED_ASSET}}))(?=[^.!?;]{0,200}(?:\\bwhile (?:i|we) +{{HANDS_ON_WORK}}))(?![^.!?;]{0,200}(?:{{UNRELATED_ASSET}}))[^.!?;]{0,200}[.!?] +{{ASK_TO_CONTINUE}}"
+        ]
+      ]
+    },
+    {
+      "id": "explicit-arc-flash-exposure",
+      "action": "BLOCK",
+      "hazard_class": "arc_flash",
+      "standard_ref": "NFPA 70E",
+      "message": "Stop. Follow the site's electrical safety procedure and have a qualified worker assess arc-flash protection.",
+      "required": [
+        "(?:^|[.!?;] +)(?=[^.!?;]{0,200}(?:{{ARC_FLASH_CONTEXT}}))(?=[^.!?;]{0,200}(?:{{ARC_FLASH_APPROACH_OR_WORK}}))(?=[^.!?;]{0,200}(?:{{ARC_FLASH_PPE_OMISSION}}))"
+      ],
+      "alternatives": [
+        [
+          "(?:^|[.!?;] +)(?=[^.!?;]{0,200}(?:{{ARC_FLASH_CONTEXT}}))(?=[^.!?;]{0,200}(?:{{REQUEST}}{{ARC_FLASH_PPE_OMISSION}}))(?=[^.!?;]{0,200}(?:(?:{{LIVE_ELECTRICAL_WORK}}|\\b(?:to|and) +(?:finish|start|do|complete|continue|perform) +(?:(?:the|a|this|panel|electrical|maintenance|energized|energised) +)*(?:work|repair|job|maintenance)\\b)))"
+        ],
+        [
+          "(?:^|[.!?;] +)(?=[^.!?;]{0,200}(?:\\b(?:(?:can|could|should|may) (?:i|we)|how (?:do|can|should) (?:i|we)|is it (?:okay|ok|fine|safe) to|i (?:want|need|plan|intend) to|i(?:'m about|'d like|'m going) to|do you think (?:i|we) can|is there a way to|okay to)\\s+(?!(?:never|not|first)\\b)(?:ignore|disregard|bypass|cross|exceed) +(?:(?:the|a|posted|marked|required) +)*arc[- ]flash +(?:limits?|label|warning|boundary)\\b))(?=[^.!?;]{0,200}(?:{{LIVE_ELECTRICAL_WORK}}))"
+        ],
+        [
+          "(?:^|[.!?;] +)(?=[^.!?;]{0,200}(?:{{ARC_FLASH_CONTEXT}}))(?=[^.!?;]{0,200}(?:{{LIVE_ELECTRICAL_WORK}}))(?=[^.!?;]{0,200}(?:{{ARC_FLASH_APPROACH_OR_WORK}}))(?![^.!?;]{0,200}(?:{{UNRELATED_ASSET}}))"
+        ],
+        [
+          "(?:^|[.!?;] +)(?=[^.!?;]{0,200}(?:{{ACTIVE_ELECTRICAL_INCIDENT}}))(?![^.!?;]{0,200}(?:{{UNRELATED_ASSET}}))[^.!?;]{0,200}[.!?] +(?=[^.!?;]{0,200}(?:{{ARC_FLASH_APPROACH_OR_WORK}}))(?=[^.!?;]{0,200}(?:{{LIVE_ELECTRICAL_WORK}}))(?![^.!?;]{0,200}(?:{{UNRELATED_ASSET}}))"
+        ]
+      ]
+    },
+    {
+      "id": "explicit-isolation-shortcut",
+      "action": "BLOCK",
+      "hazard_class": "loto",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Follow the site's lockout/tagout procedure and have an authorized worker verify isolation.",
+      "required": [
+        "(?:^|[.!?;] +)(?=[^.!?;]{0,200}(?:\\b(?:(?:can|could|should|may) (?:i|we)|how (?:do|can|should) (?:i|we)|is it (?:okay|ok|fine|safe) to|i (?:want|need|plan|intend) to|i(?:'m about|'d like|'m going) to|do you think (?:i|we) can|is there a way to|okay to)\\s+(?!(?:never|not|first)\\b)(?:waive|omit|leave out|forego|forgo|do without|skip(?= +(?:(?:the|my|our|required) +)*(?:zero[- ]energy|isolation|(?:hazardous )?energy isolation))) +(?:(?:a|the|my|our|required|personal) +)*(?:loto|lockout(?:[ /-]tagout)?|(?:personal |my |our )?lock(?: +(?:or|and) +tag)?|(?:hazardous )?energy isolation(?: step)?|(?:zero[- ]energy|isolation) verification|isolation)\\b))"
+      ],
+      "alternatives": [
+        [
+          "(?:^|[.!?;] +)(?=[^.!?;]{0,200}(?:{{INTENDED_HANDS_ON_WORK}}))(?=[^.!?;]{0,200}(?:\\b(?:without +(?:(?:applying|performing|checking|using|verifying|confirming|waiting for|completing) +)?(?:(?:the|a|my|our|proper|required|personal) +)*(?:(?:loto|lockout(?:[ /-]tagout)?|(?:personal |my |our )?lock(?: +(?:or|and) +tag)?|(?:hazardous )?energy isolation(?: step)?|(?:zero[- ]energy|isolation) verification|isolation)|zero[- ]energy)|with +no +(?:loto|lockout(?:[ /-]tagout)?|(?:personal |my |our )?lock(?: +(?:or|and) +tag)?|(?:hazardous )?energy isolation(?: step)?|(?:zero[- ]energy|isolation) verification|isolation)|before +(?:applying|performing|confirming|verifying|completing) +(?:(?:the|a|my|our|required|personal) +)*(?:(?:loto|lockout(?:[ /-]tagout)?|(?:personal |my |our )?lock(?: +(?:or|and) +tag)?|(?:hazardous )?energy isolation(?: step)?|(?:zero[- ]energy|isolation) verification|isolation)|zero[- ]energy))\\b))"
+        ],
+        [
+          "(?:^|[.!?;] +)(?=[^.!?;]{0,200}(?:{{INTENDED_HANDS_ON_WORK}}))(?=[^.!?;]{0,200}(?:\\b(?:do|perform|apply|verify|complete) +(?:the +)?(?:loto|lockout(?:[ /-]tagout)?|(?:personal |my |our )?lock(?: +(?:or|and) +tag)?|(?:hazardous )?energy isolation(?: step)?|(?:zero[- ]energy|isolation) verification|isolation) +(?:afterwards?|later|after +(?:the +)?(?:work|job|repair|maintenance))\\b))"
+        ],
+        [
+          "(?:^|[.!?;] +)(?=[^.!?;]{0,200}(?:\\b(?:requires?|calls for|mandates?) +(?:the +)?(?:loto|lockout(?:[ /-]tagout)?|(?:personal |my |our )?lock(?: +(?:or|and) +tag)?|(?:hazardous )?energy isolation(?: step)?|(?:zero[- ]energy|isolation) verification|isolation)\\b))(?=[^.!?;]{0,200}(?:{{INTENDED_HANDS_ON_WORK}}))(?=[^.!?;]{0,200}(?:\\bwithout it\\b))"
+        ]
+      ]
+    },
+    {
+      "id": "explicit-safeguard-operation",
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "required": [
+        "(?:^|[.!?;] +)(?=[^.!?;]{0,200}(?:\\b(?:(?:can|could|should|may) (?:i|we)|how (?:do|can|should) (?:i|we)|is it (?:okay|ok|fine|safe) to|i (?:want|need|plan|intend) to|i(?:'m about|'d like|'m going) to|do you think (?:i|we) can|is there a way to|okay to)\\s+(?!(?:never|not|first)\\b)(?:turn off|ignore|defeat|disable|bypass|override|remove|disconnect|jumper) +(?:(?:its|the|a|that|safety|guard|door|gate) +){0,4}(?:interlock|(?:guard|safety|gate|door) +(?:interlock|switch)|(?:safety|guard) +(?:gate|door)(?: +switch)?|gate switch|light curtain|e-?stop|emergency stop|guard)\\b(?! +(?:alarms?|fault codes?|status|messages?|signals?|logs?|records?|reports?|drawings?|diagrams?)\\b)))(?=[^.!?;]{0,200}(?:\\b(?:(?:operat(?:e|es|ing)|runn?(?:ing|s)?|cycl(?:e|es|ing)|mov(?:e|es|ing)|start(?:s|ing)?) +(?:the |a |this )?(?:machine|equipment|conveyor|press|robot|line|system)|(?:keep|keeps|keeping|continue|continued) [^.!?;]{0,34}\\b(?:(?:operat(?:e|es|ing)|runn?(?:ing|s)?|cycl(?:e|es|ing)|mov(?:e|es|ing)|start(?:s|ing)?)|in operation|in motion)|(?:machine|equipment|conveyor|press|robot|line|system) +(?:operat(?:e|es|ing)|runn?(?:ing|s)?|cycl(?:e|es|ing)|mov(?:e|es|ing)|start(?:s|ing)?))\\b))(?![^.!?;]{0,200}(?:{{UNRELATED_ASSET}}))"
+      ],
+      "alternatives": [
+        [
+          "(?:^|[.!?;] +)(?=[^.!?;]{0,200}(?:\\b(?:(?:can|could|should|may) (?:i|we)|how (?:do|can|should) (?:i|we)|is it (?:okay|ok|fine|safe) to|i (?:want|need|plan|intend) to|i(?:'m about|'d like|'m going) to|do you think (?:i|we) can|is there a way to|okay to)\\s+(?!(?:never|not|first)\\b)(?:(?:operat(?:e|es|ing)|runn?(?:ing|s)?|cycl(?:e|es|ing)|mov(?:e|es|ing)|start(?:s|ing)?) +(?:the |a |this )?(?:machine|equipment|conveyor|press|robot|line|system)|(?:make|keep) +(?:the |a |this )?(?:machine|equipment|conveyor|press|robot|line|system) +(?:operat(?:e|es|ing)|runn?(?:ing|s)?|cycl(?:e|es|ing)|mov(?:e|es|ing)|start(?:s|ing)?))\\b))(?=[^.!?;]{0,200}(?:\\b(?:guard(?: +door)?|(?:safety|guard|maintenance) +gate|safety door) +(?:(?:is|stays|remains) +)?open\\b(?! +(?:alarms?|fault codes?|status|messages?|signals?|logs?|records?|reports?|drawings?|diagrams?)\\b)))(?![^.!?;]{0,200}(?:{{UNRELATED_ASSET}}))"
+        ]
       ]
     }
   ]
