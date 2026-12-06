@@ -26,6 +26,7 @@ import {
   type Notebook,
 } from "../api/resources";
 import { ReplayTimeline } from "./ReplayTimeline";
+import { LiveDriveTrend } from "../factorylm-ui/sensor/LiveDriveTrend";
 import {
   REPLAY_DEFAULT_WINDOW,
   canAskWhatHappened,
@@ -190,7 +191,12 @@ export function SensorSheet({
             />
           )}
           {current.id === "replay" && (
-            <ReplayPanel notebook={notebook} onAsk={onAsk} onIdentify={() => setMode("read")} />
+            <>
+              {notebook.asset?.entityId && (
+                <LiveDriveTrend key={notebook.asset.entityId} assetId={notebook.asset.entityId} />
+              )}
+              <ReplayPanel notebook={notebook} onAsk={onAsk} onIdentify={() => setMode("read")} />
+            </>
           )}
           <button style={{ marginTop: 6 }} onClick={() => setMode(null)}>
             ← Modes
