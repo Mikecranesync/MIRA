@@ -3,6 +3,13 @@
    fills the notebook panel instead. Tokens only (.claude/rules/ui-style.md). */
 .unified-host { display: flex; flex: 1 1 auto; min-block-size: 0; flex-direction: column; overflow: hidden; }
 .unified-host .fl-shell { min-block-size: 0; block-size: 100%; flex: 1 1 auto; }
+/* Wide sidebar sits inside .unified-root (which already clears safe-area-inset-top);
+   using 100% instead of 100dvh prevents .unified-host { overflow: hidden } from
+   clipping the bottom safe-area clearance above the Android taskbar. */
+.unified-host .fl-shell__sidebar { block-size: 100%; max-block-size: 100%; padding-block-start: var(--fl-workspace-space-4); }
+@media (max-width: 48rem) {
+  .unified-host .fl-shell__sidebar { block-size: 100dvh; max-block-size: 100dvh; padding-block-start: calc(var(--fl-workspace-space-4) + env(safe-area-inset-top, 0px)); }
+}
 .unified-host .fl-shell__header h1 { font-size: var(--fl-workspace-fs-body); }
 .unified-host .fl-conversation { padding-block-end: var(--fl-workspace-space-4); }
 /* Inline [n] citation marks (AnswerMarkdown via HostHooks.renderText) must flow

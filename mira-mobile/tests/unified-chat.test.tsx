@@ -233,6 +233,31 @@ describe("UnifiedChat", () => {
     expect(closeTopTransientLayer()).toBe(false);
   });
 
+  it("clears inert and updates Back registration on window resize/orientationchange when matchMedia drops change", () => {
+    const media = Object.assign(new EventTarget(), { matches: true });
+    vi.stubGlobal("matchMedia", () => media);
+    const h = handlers();
+    const { container } = render(<UnifiedChat turns={[TURN]} liveTurns={[]} pending={null} busy={false} canStop={false} canRetry={false} chatError={null} handlers={h} meta={META} />);
+    const sidebar = container.querySelector(".fl-shell__sidebar")!;
+    fireEvent.click(screen.getByRole("button", { name: "Open navigation" }));
+    act(() => { expect(closeTopTransientLayer()).toBe(true); });
+    expect(sidebar.hasAttribute("inert")).toBe(true);
+
+    // Simulate rotation to wide where MediaQueryList omits "change".
+    act(() => {
+      media.matches = false;
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(sidebar.hasAttribute("inert")).toBe(false);
+    expect(closeTopTransientLayer()).toBe(false);
+
+    act(() => {
+      media.matches = true;
+      window.dispatchEvent(new Event("orientationchange"));
+    });
+    expect(sidebar.hasAttribute("inert")).toBe(true);
+  });
+
   it("shows and clears honest screen-owned failure copy", () => {
     const h = handlers();
     const { rerender } = render(

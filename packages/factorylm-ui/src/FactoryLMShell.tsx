@@ -76,14 +76,24 @@ export function topLayer(state: ShellState, narrowViewport = false): LayerName |
 
 function subscribeToViewport(onChange: () => void): () => void {
   const query = window.matchMedia?.(NAVIGATION_LAYER_QUERY);
-  if (!query) return () => {};
-  if (typeof query.addEventListener === "function") {
-    query.addEventListener("change", onChange);
-    return () => query.removeEventListener("change", onChange);
+  window.addEventListener("resize", onChange);
+  window.addEventListener("orientationchange", onChange);
+  let removeMediaListener: (() => void) | undefined;
+  if (query) {
+    if (typeof query.addEventListener === "function") {
+      query.addEventListener("change", onChange);
+      removeMediaListener = () => query.removeEventListener("change", onChange);
+    } else {
+      // Older WebViews and Safari only expose the legacy listener API.
+      query.addListener(onChange);
+      removeMediaListener = () => query.removeListener(onChange);
+    }
   }
-  // Older WebViews and Safari only expose the legacy listener API.
-  query.addListener(onChange);
-  return () => query.removeListener(onChange);
+  return () => {
+    window.removeEventListener("resize", onChange);
+    window.removeEventListener("orientationchange", onChange);
+    removeMediaListener?.();
+  };
 }
 
 /** Read the CSS breakpoint at mount and on resize for both the shell and Android Back. */

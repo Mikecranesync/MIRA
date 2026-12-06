@@ -231,6 +231,88 @@ describe("the drawer follows a window being resized, without a reload", () => {
       controllable.restore();
     }
   });
+
+  it("clears inert on mobile Sidebar when rotated from narrow to wide without remounting, even if matchMedia drops change", () => {
+    // Android WebViews can drop or delay MediaQueryList "change" events on
+    // portrait <-> landscape rotation. Window resize and orientationchange
+    // must still re-read matchMedia(NAVIGATION_LAYER_QUERY) and clear inert.
+    let matches = true;
+    const win = globalThis.window as unknown as Record<string, unknown>;
+    const originalMatchMedia = win.matchMedia;
+    win.matchMedia = ((media: string) => ({
+      media,
+      get matches() { return matches; },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    })) as unknown;
+
+    try {
+      let projectsCreated = 0;
+      const view = render({
+        surface: "mobile",
+        fixture: "grounded-answer",
+        hooks: { onCreateProject: () => { projectsCreated += 1; } },
+      });
+      const sidebar = view.container.querySelector("aside.fl-shell__sidebar")!;
+      pressEscape();
+      expect(sidebar.hasAttribute("inert")).toBe(true);
+      expect(shell(view)?.dataset.navigationVisible).toBe("false");
+
+      // Rotate to wide without emitting MediaQueryList "change" — only resize.
+      matches = false;
+      act(() => { window.dispatchEvent(new Event("resize")); });
+
+      expect(sidebar.hasAttribute("inert")).toBe(false);
+      expect(scrim(view)).toBeNull();
+      expect(shell(view)?.dataset.topLayer).toBe("");
+      view.click(view.buttonNamed("New project")!);
+      expect(projectsCreated).toBe(1);
+
+      // Rotate back to narrow via orientationchange (still no MediaQueryList "change").
+      matches = true;
+      act(() => { window.dispatchEvent(new Event("orientationchange")); });
+      expect(sidebar.hasAttribute("inert")).toBe(true);
+
+      // And back to wide via orientationchange.
+      matches = false;
+      act(() => { window.dispatchEvent(new Event("orientationchange")); });
+      expect(sidebar.hasAttribute("inert")).toBe(false);
+    } finally {
+      win.matchMedia = originalMatchMedia;
+    }
+  });
+
+  it("tears down window resize and orientationchange listeners on unmount", () => {
+    const added: Record<string, Set<EventListenerOrEventListenerObject>> = {
+      resize: new Set(),
+      orientationchange: new Set(),
+    };
+    const origAdd = window.addEventListener.bind(window);
+    const origRemove = window.removeEventListener.bind(window);
+    window.addEventListener = ((type: string, fn: EventListenerOrEventListenerObject, opts?: boolean | AddEventListenerOptions) => {
+      if (type in added) added[type].add(fn);
+      return origAdd(type, fn, opts);
+    }) as typeof window.addEventListener;
+    window.removeEventListener = ((type: string, fn: EventListenerOrEventListenerObject, opts?: boolean | EventListenerOptions) => {
+      if (type in added) added[type].delete(fn);
+      return origRemove(type, fn, opts);
+    }) as typeof window.removeEventListener;
+
+    try {
+      const view = render({ surface: "mobile", fixture: "grounded-answer" });
+      expect(added.resize.size).toBeGreaterThanOrEqual(1);
+      expect(added.orientationchange.size).toBeGreaterThanOrEqual(1);
+
+      view.cleanup();
+      views.splice(views.indexOf(view), 1);
+
+      expect(added.resize.size).toBe(0);
+      expect(added.orientationchange.size).toBe(0);
+    } finally {
+      window.addEventListener = origAdd;
+      window.removeEventListener = origRemove;
+    }
+  });
 });
 
 describe("an engine with only the deprecated MediaQueryList API still works", () => {
