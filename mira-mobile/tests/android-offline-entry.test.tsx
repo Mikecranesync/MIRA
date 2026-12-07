@@ -42,6 +42,9 @@ vi.mock("../src/api/resources", async (importOriginal) => ({
   ...await importOriginal<typeof import("../src/api/resources")>(),
   ...api,
 }));
+vi.mock("../src/api/manual-search-status", () => ({
+  fetchManualSearchStatus: vi.fn(async () => null),
+}));
 vi.mock("../src/offline/pack-search", () => ({
   searchBundledPack: vi.fn(async () => ({
     kind: "lookup",
@@ -61,6 +64,7 @@ vi.mock("../src/offline/pack-search", () => ({
 
 import App from "../src/App";
 import { ApiError } from "../src/api/client";
+import { fetchManualSearchStatus } from "../src/api/manual-search-status";
 import { Preferences } from "@capacitor/preferences";
 
 const account = {
@@ -139,11 +143,13 @@ it("answers a signed-in Home send locally even when the WebView still reports on
   api.getMe.mockResolvedValue(account);
   mount();
   const home = await screen.findByTestId("unified-home");
+  expect(fetchManualSearchStatus).not.toHaveBeenCalled();
   native.getStatus.mockResolvedValue({ connected: false });
   await ask(home);
   expect(api.createNotebook).not.toHaveBeenCalled();
   expect(api.getNotebookDetail).not.toHaveBeenCalled();
   expect(api.askNotebook).not.toHaveBeenCalled();
+  expect(fetchManualSearchStatus).not.toHaveBeenCalled();
 });
 
 it("answers on Home when General project creation fails with a transport error", async () => {
@@ -178,6 +184,7 @@ it("answers the queued Home question if the existing General notebook fails to l
   expect(await offline.findByText("Auxiliary Input")).toBeTruthy();
   expect(offline.getAllByText("Auxiliary Input")).toHaveLength(1);
   expect(api.askNotebook).not.toHaveBeenCalled();
+  expect(fetchManualSearchStatus).not.toHaveBeenCalledWith("home", expect.anything());
 });
 
 it("cold relaunches a previously authenticated install into public packs while offline", async () => {

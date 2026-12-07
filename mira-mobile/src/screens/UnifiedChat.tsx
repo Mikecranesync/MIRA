@@ -769,7 +769,8 @@ function UnifiedChatForNotebook({
   // wrapper's `key`), so there is never a live-across-notebooks instance to
   // reset in place.
   const manualSearchDriverRef = useRef<MobileManualSearchDriver | null>(null);
-  if (!manualSearchDriverRef.current && notebookId) {
+  // Home has a display ID but no backing notebook to query.
+  if (!manualSearchDriverRef.current && notebookId && attachmentNotebookId !== null) {
     manualSearchDriverRef.current = createMobileManualSearchDriver({
       notebookId,
       fetchStatus: () => fetchManualSearchStatus(notebookId, { threadId: attachmentThreadIdRef.current ?? undefined }),
