@@ -81,7 +81,8 @@ function onHubHost(url: URL, headers?: Headers): boolean {
 }
 
 /** The marketing origin paired with this environment's Hub, or null when the
- * pairing is unknown (then a redirect stays relative and never leaves the host). */
+ * pairing is unknown (then a Hub-host checkout return is refused with 410
+ * instead of redirecting to the frozen legacy /pricing page on that host). */
 function marketingOrigin(): string | null {
   const explicit = (process.env.MIRA_MARKETING_ORIGIN ?? "").trim().replace(/\/+$/, "");
   if (explicit) return explicit;
@@ -95,7 +96,8 @@ function marketingOrigin(): string | null {
  * proxies /api/checkout on the Hub's host, where a relative /pricing is the
  * frozen legacy contact page, so there the target is absolute on the marketing
  * origin of the SAME environment (#6370 review F1). Null when the canonical
- * pricing page is not being served, so the caller answers "unavailable". */
+ * pricing page is not being served or the Hub host has no paired marketing
+ * origin, so the caller answers "unavailable" (410). */
 export function pricingReturnLocation(requestUrl: string, headers?: Headers, search = ""): string | null {
   // Only the canonical adapter serves the plan page. With checkout or either
   // rollout flag off, /pricing is the frozen legacy page: there is no return.
@@ -103,7 +105,7 @@ export function pricingReturnLocation(requestUrl: string, headers?: Headers, sea
   const path = "/pricing" + search;
   if (!onHubHost(new URL(requestUrl), headers)) return path;
   const origin = marketingOrigin();
-  return origin ? origin + path : path;
+  return origin ? origin + path : null;
 }
 
 /** The adapter's own alias redirect (same-origin, 302, no-store), or null. The

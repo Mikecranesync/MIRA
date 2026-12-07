@@ -219,12 +219,16 @@ test("on the Hub's host a checkout link returns to the marketing pricing page of
     });
     expect(forged.headers.get("location")).toBe("/pricing");
   }
-  // An unknown Hub pairing keeps the redirect on the host it arrived on; an explicit origin wins.
+  // An unpaired Hub host refuses checkout returns with 410 instead of redirecting to its legacy /pricing page; an explicit origin wins.
   process.env.PLG_HUB_URL = "https://hub.preview.factorylm.test";
-  const unknown = await app.request("https://hub.preview.factorylm.test/api/checkout/session", { headers: { host: "hub.preview.factorylm.test" } });
-  expect(unknown.headers.get("location")).toBe("/pricing");
+  for (const path of ["/api/checkout/session", "/api/checkout/session?product=plant-team"]) {
+    const unknown = await app.request(`https://hub.preview.factorylm.test${path}`, { headers: { host: "hub.preview.factorylm.test" } });
+    expect(unknown.status).toBe(410);
+    expect(unknown.headers.get("location")).toBeNull();
+  }
   process.env.MIRA_MARKETING_ORIGIN = "https://web.preview.factorylm.test/";
   const explicit = await app.request("https://hub.preview.factorylm.test/api/checkout/session", { headers: { host: "hub.preview.factorylm.test" } });
+  expect(explicit.status).toBe(303);
   expect(explicit.headers.get("location")).toBe("https://web.preview.factorylm.test/pricing");
 });
 
