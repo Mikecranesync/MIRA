@@ -66,7 +66,7 @@ describe("bundled offline drive packs", () => {
   it("includes all bundled packs and excludes ABB DSP overloads from the crosswalk", () => {
     expect(db.prepare(
       "SELECT COUNT(DISTINCT doc_id) AS packs, COUNT(*) AS items FROM pack_items",
-    ).get()).toMatchObject({ packs: 100, items: 3509 });
+    ).get()).toMatchObject({ packs: 108, items: 3531 });
     expect(db.prepare("SELECT COUNT(*) AS mappings FROM concept_mappings").get())
       .toMatchObject({ mappings: 351 });
     expect(db.prepare(`
@@ -136,13 +136,21 @@ describe("bundled offline drive packs", () => {
     ["SINAMICS S120 CU310-2 PN X127", "LAN (Ethernet)", "SIEMENS_SINAMICS_S120_CU310_2_PN, PDF p. 274"],
     ["Interroll MultiControl fault 21", "Network communication error", "INTERROLL_MULTICONTROL_AI_BI, PDF p. 62"],
     ["Kinetix 300 E04", "Motor overtemperature.", "ROCKWELL_KINETIX_300, PDF p. 155"],
+    ["PowerFlex 4 d003", "Output Current", "ROCKWELL_POWERFLEX_4, PDF p. 41"],
+    ["PowerFlex 400 b003", "Output Current", "ROCKWELL_POWERFLEX_400, PDF p. 47"],
+    ["PowerFlex 523 series B t088", "Analog Out Sel", "ROCKWELL_POWERFLEX_523_SERIES_B_QUICK_START, PDF p. 13"],
+    ["PowerFlex 700 vector parameter 003", "Output Current", "ROCKWELL_POWERFLEX_700_VECTOR, PDF p. 21"],
+    ["PowerFlex 753 TB1", "I/O terminal block", "ROCKWELL_POWERFLEX_753_MAIN_BOARD, PDF p. 233"],
+    ["SMC Flex F44", "V24 Recovery", "ROCKWELL_SMC_FLEX_CONTROLLER, PDF p. 105"],
     ["Lexium 32A CANopen 0602 0000 hex", "Object does not exist in object dictionary", "SCHNEIDER_LEXIUM_32A_CANOPEN, PDF p. 62"],
     ["ABB ACS310 parameter 2202", "acceleration time 1", "ABB_ACS310, PDF p. 32"],
     ["FR-D700 parameter 7", "Acceleration time", "MITSUBISHI_FR_D700, PDF p. 33"],
     ["FR-E700 parameter 7", "Acceleration time", "MITSUBISHI_FR_E700, PDF p. 38"],
     ["ABB ACS580 parameter 23.12", "Acceleration time 1", "ABB_ACS580_FIRMWARE, PDF p. 83"],
+    ["ABB ACS880-01 ZCU-12 X205", "Memory unit connection", "ABB_ACS880_01_ZCU_12, PDF p. 126"],
     ["Delta VFD-E parameter 01.09", "Acceleration Time 1", "DELTA_VFD_E, PDF p. 103"],
     ["Yaskawa GA500 parameter C1-01", "Acceleration Time 1", "YASKAWA_GA500_PROGRAMMING, PDF p. 206"],
+    ["Yaskawa GA700 GA70C parameter U1-02", "Output frequency", "YASKAWA_GA700_GA70C_TECHNICAL, PDF p. 611"],
     ["ATV340 CN4", "PTO (Pulse Train Output)", "SCHNEIDER_ALTIVAR_ATV340_INSTALLATION, PDF p. 126"],
     ["WEG CFW-11W P0001", "Speed Reference", "WEG_CFW11W, PDF p. 55"],
   ])("cites the exact PDF page for %s", async (question, title, reference) => {
@@ -166,6 +174,17 @@ describe("bundled offline drive packs", () => {
   it("does not cite the CU310-2 PN connector table for a CU310-2 DP", async () => {
     const result = await answerOffline("SINAMICS S120 CU310-2 DP X100", search);
     expect(result.answer).not.toContain("SIEMENS_SINAMICS_S120_CU310_2_PN");
+  });
+
+  it.each([
+    ["PowerFlex 755 TB1", "ROCKWELL_POWERFLEX_753_MAIN_BOARD"],
+    ["SMC-50 F44", "ROCKWELL_SMC_FLEX_CONTROLLER"],
+    ["PowerFlex 525 t088", "ROCKWELL_POWERFLEX_523_SERIES_B_QUICK_START"],
+    ["ABB ACS880-04 ZCU-12 X205", "ABB_ACS880_01_ZCU_12"],
+    ["Yaskawa GA500 U1-02", "YASKAWA_GA700_GA70C_TECHNICAL"],
+  ])("keeps the cited reference scoped when asked about %s", async (question, otherModelDoc) => {
+    const result = await answerOffline(question, search);
+    expect(result.answer).not.toContain(otherModelDoc);
   });
 
   it("cites the CFW500 parameter label without inheriting an example setting", async () => {

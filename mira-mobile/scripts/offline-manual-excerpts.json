@@ -2,6 +2,19 @@
   "baseDbSha256": "4bc07e898f5703c68638d7ba61a36274ada32f38d70924ae61edb385d722d67c",
   "manuals": [
     {
+      "docId": "ABB_ACS880_01_ZCU_12",
+      "manufacturer": "ABB",
+      "series": "ACS880-01 ZCU-12",
+      "pdf": "ABB-ACS880-ALTERNATE.pdf",
+      "pdfSha256": "8972d21bbcb31dc308c57edd9328ff29fa8024290d7355f3612b0691e6a0a681",
+      "sourceUrl": "https://vfds.com/content/manuals/abb/abb-acs880-manual.pdf",
+      "guides": [
+        {"code": "XAI", "title": "Reference voltage and analog inputs", "pdfPage": 126},
+        {"code": "XAO", "title": "Analog outputs", "pdfPage": 126},
+        {"code": "X205", "title": "Memory unit connection", "pdfPage": 126}
+      ]
+    },
+    {
       "docId": "ABB_ACS580_FIRMWARE",
       "manufacturer": "ABB",
       "series": "ACS580 Standard Control Program",
@@ -138,6 +151,82 @@
         {"code": "01.10", "title": "Deceleration Time 1", "pdfPage": 103},
         {"code": "01.11", "title": "Acceleration Time 2", "pdfPage": 103},
         {"code": "01.12", "title": "Deceleration Time 2", "pdfPage": 103}
+      ]
+    },
+    {
+      "docId": "ROCKWELL_POWERFLEX_4",
+      "manufacturer": "Rockwell Automation",
+      "series": "PowerFlex 4",
+      "pdf": "22a-um001_-en-e.pdf",
+      "pdfSha256": "36191e1ab5684574225da22aa90a98ca8a6192750ddf7d3550611b5c7272f4f6",
+      "sourceUrl": "https://literature.rockwellautomation.com/idc/groups/literature/documents/um/22a-um001_-en-e.pdf",
+      "parameters": [
+        {"code": "d001", "title": "Output Freq", "pdfPage": 41},
+        {"code": "d002", "title": "Commanded Freq", "pdfPage": 41},
+        {"code": "d003", "title": "Output Current", "pdfPage": 41}
+      ]
+    },
+    {
+      "docId": "ROCKWELL_POWERFLEX_400",
+      "manufacturer": "Rockwell Automation",
+      "series": "PowerFlex 400",
+      "pdf": "22c-um001_-en-e.pdf",
+      "pdfSha256": "635e01cdc5cb2d50e56fba2785c8c00a97a544b6b3ea6d9f574e2286d552d1b6",
+      "sourceUrl": "https://literature.rockwellautomation.com/idc/groups/literature/documents/um/22c-um001_-en-e.pdf",
+      "parameters": [
+        {"code": "b001", "title": "Output Freq", "pdfPage": 47},
+        {"code": "b002", "title": "Commanded Freq", "pdfPage": 47},
+        {"code": "b003", "title": "Output Current", "pdfPage": 47}
+      ]
+    },
+    {
+      "docId": "ROCKWELL_POWERFLEX_523_SERIES_B_QUICK_START",
+      "manufacturer": "Rockwell Automation",
+      "series": "PowerFlex 523 Series B",
+      "pdf": "ROCKWELL-520-QS001B.pdf",
+      "pdfSha256": "15e69e83f7c6607300ac4ac33e6ceed805298c6837c99ec2c211628cc96dbe98",
+      "sourceUrl": "https://literature.rockwellautomation.com/idc/groups/literature/documents/qs/520-qs001_-en-e.pdf",
+      "parameters": [
+        {"code": "t088", "title": "Analog Out Sel", "pdfPage": 13},
+        {"code": "t089", "title": "Analog Out High", "pdfPage": 13}
+      ]
+    },
+    {
+      "docId": "ROCKWELL_POWERFLEX_700_VECTOR",
+      "manufacturer": "Rockwell Automation",
+      "series": "PowerFlex 700 Vector Control Firmware 4.001 and Up",
+      "pdf": "20b-um002_-en-p.pdf",
+      "pdfSha256": "07f44346b1cf75783fb39e898882e3a992be15edbfd882a15f3fbb0d518fce85",
+      "sourceUrl": "https://literature.rockwellautomation.com/idc/groups/literature/documents/um/20b-um002_-en-p.pdf",
+      "parameters": [
+        {"code": "001", "title": "Output Freq", "pdfPage": 21},
+        {"code": "003", "title": "Output Current", "pdfPage": 21},
+        {"code": "006", "title": "Output Voltage", "pdfPage": 21}
+      ]
+    },
+    {
+      "docId": "ROCKWELL_POWERFLEX_753_MAIN_BOARD",
+      "manufacturer": "Rockwell Automation",
+      "series": "PowerFlex 753 Main Control Board",
+      "pdf": "750-in001_-en-p.pdf",
+      "pdfSha256": "6d018b1c265c9d9a43bb78ed475cb75aa2f7c2f12a99956e419b8ece4b01aa8d",
+      "sourceUrl": "https://literature.rockwellautomation.com/idc/groups/literature/documents/in/750-in001_-en-p.pdf",
+      "guides": [
+        {"code": "TB1", "title": "I/O terminal block", "pdfPage": 233},
+        {"code": "DPI port 2", "title": "Cable connection for handheld and remote HIM options", "pdfPage": 233}
+      ]
+    },
+    {
+      "docId": "ROCKWELL_SMC_FLEX_CONTROLLER",
+      "manufacturer": "Rockwell Automation",
+      "series": "SMC Flex Smart Motor Controller",
+      "pdf": "150-um008_-en-p.pdf",
+      "pdfSha256": "a81650d0bd31773979ffb93b3cb601c5bca0422fd69a2206df52eea451912cbd",
+      "sourceUrl": "https://literature.rockwellautomation.com/idc/groups/literature/documents/um/150-um008_-en-p.pdf",
+      "faults": [
+        {"code": "F44", "title": "V24 Recovery", "pdfPage": 105},
+        {"code": "F45", "title": "V24 Loss", "pdfPage": 105},
+        {"code": "F46", "title": "V Control", "pdfPage": 105}
       ]
     },
     {
@@ -293,6 +382,19 @@
         {"code": "X23", "title": "HTL/TTL/SSI encoder interface", "pdfPage": 265},
         {"code": "X100", "title": "DRIVE-CLiQ interface", "pdfPage": 268},
         {"code": "X127", "title": "LAN (Ethernet)", "pdfPage": 274}
+      ]
+    },
+    {
+      "docId": "YASKAWA_GA700_GA70C_TECHNICAL",
+      "manufacturer": "Yaskawa",
+      "series": "GA700 GA70C",
+      "pdf": "YASKAWA-GA700-TECHNICAL.pdf",
+      "pdfSha256": "b1b872b4458c45dcec42b29da7960749976eb25087a0d1344d11cf40918ec8c4",
+      "sourceUrl": "https://www.yaskawa.eu.com/Global%20Assets/Downloads/Technical_Documentation/Inverter_Drives/GA700/SIEP_C710617_05I_GA700_TM_EN.pdf",
+      "parameters": [
+        {"code": "U1-01", "title": "Frequency Reference", "pdfPage": 611},
+        {"code": "U1-02", "title": "Output frequency", "pdfPage": 611},
+        {"code": "U1-03", "title": "Output current", "pdfPage": 611}
       ]
     },
     {
