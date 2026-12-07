@@ -159,9 +159,17 @@ def import_packs(base: Path, inputs: Path, manifest: Path, output: Path) -> None
                 ):
                     raise ValueError(f"Reused PDF must identify a distinct model: {item['docId']}")
 
+                scope_page = item.get("modelScopePage")
+                if scope_page is not None and (
+                    same_source or pattern is None or not pattern.search(item["series"])
+                    or type(scope_page) is not int or scope_page < 1
+                    or not any(pattern.search(line) for line in pdf_page(path, scope_page))
+                ):
+                    raise ValueError(f"Invalid model applicability page in {filename}: {scope_page}")
+
                 def read_page(page: int) -> list[str]:
                     lines = pdf_page(path, page)
-                    if pattern and not any(pattern.search(line) for line in lines):
+                    if pattern and scope_page is None and not any(pattern.search(line) for line in lines):
                         raise ValueError(f"Model {model} not found on PDF page {page} in {filename}")
                     return lines
 

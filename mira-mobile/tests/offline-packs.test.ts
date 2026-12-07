@@ -66,7 +66,7 @@ describe("bundled offline drive packs", () => {
   it("includes all bundled packs and excludes ABB DSP overloads from the crosswalk", () => {
     expect(db.prepare(
       "SELECT COUNT(DISTINCT doc_id) AS packs, COUNT(*) AS items FROM pack_items",
-    ).get()).toMatchObject({ packs: 120, items: 3559 });
+    ).get()).toMatchObject({ packs: 122, items: 3567 });
     expect(db.prepare("SELECT COUNT(*) AS mappings FROM concept_mappings").get())
       .toMatchObject({ mappings: 351 });
     expect(db.prepare(`
@@ -126,6 +126,14 @@ describe("bundled offline drive packs", () => {
     ["Schneider ATV320 OCF", "Overcurrent", "SCHNEIDER_ALTIVAR_ATV320_PROGRAMMING, PDF p. 71"],
     ["Schneider ATV320 ObF", "DC bus overvoltage", "SCHNEIDER_ALTIVAR_ATV320_PROGRAMMING, PDF p. 71"],
     ["Schneider ATV320 ACC", "[Acceleration]", "SCHNEIDER_ALTIVAR_ATV320_PROGRAMMING, PDF p. 100"],
+    ["Schneider ATV630 OCF", "[Overcurrent]", "SCHNEIDER_ALTIVAR_ATV630_PROGRAMMING, PDF p. 672"],
+    ["Schneider ATV630 ACC", "[Acceleration]", "SCHNEIDER_ALTIVAR_ATV630_PROGRAMMING, PDF p. 365"],
+    ["Schneider ATV630 DEC", "[Deceleration]", "SCHNEIDER_ALTIVAR_ATV630_PROGRAMMING, PDF p. 365"],
+    ["SEW MOVITRAC LTE-B O-I", "Overcurrent at inverter output", "SEW_MOVITRAC_LTE_B_OPERATING_INSTRUCTIONS, PDF p. 40"],
+    ["SEW MOVITRAC LTE-B P-01", "Max. speed", "SEW_MOVITRAC_LTE_B_OPERATING_INSTRUCTIONS, PDF p. 43"],
+    ["SEW MOVITRAC LTE-B P-02", "Minimum speed", "SEW_MOVITRAC_LTE_B_OPERATING_INSTRUCTIONS, PDF p. 43"],
+    ["SEW MOVITRAC LTE-B P-03", "Acceleration", "SEW_MOVITRAC_LTE_B_OPERATING_INSTRUCTIONS, PDF p. 43"],
+    ["SEW MOVITRAC LTE-B P-04", "Deceleration", "SEW_MOVITRAC_LTE_B_OPERATING_INSTRUCTIONS, PDF p. 43"],
     ["SINAMICS G120 CU240 F30027", "Precharging DC link time monitoring", "SIEMENS_SINAMICS_G120_CU240, PDF p. 910"],
     ["SINAMICS G120C F30011", "Line phase failure in main circuit", "SIEMENS_SINAMICS_G120C_LIST, PDF p. 728"],
     ["SINAMICS G120 CU240 p1120", "Ramp-function generator ramp-up time", "SIEMENS_SINAMICS_G120_CU240, PDF p. 587"],
@@ -189,6 +197,9 @@ describe("bundled offline drive packs", () => {
   });
 
   it.each([
+    ["Schneider ATV320 OCF", "SCHNEIDER_ALTIVAR_ATV630_PROGRAMMING"],
+    ["Schneider ATV650 OCF", "SCHNEIDER_ALTIVAR_ATV630_PROGRAMMING"],
+    ["SEW MOVITRAC LTP-B P-03", "SEW_MOVITRAC_LTE_B_OPERATING_INSTRUCTIONS"],
     ["SINAMICS G120 CU240B-2 DP r8854", "SIEMENS_SINAMICS_G120_CU240E_2_PN"],
     ["SINAMICS G120C PN r8610", "SIEMENS_SINAMICS_G120C_CAN"],
     ["Danfoss FC 302 programmable digital inputs", "DANFOSS_FC301_CONTROL_REFERENCE"],

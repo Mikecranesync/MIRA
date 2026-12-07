@@ -113,6 +113,23 @@
       ]
     },
     {
+      "docId": "SCHNEIDER_ALTIVAR_ATV630_PROGRAMMING",
+      "manufacturer": "Schneider Electric",
+      "series": "Altivar ATV630",
+      "model": "ATV630",
+      "modelScopePage": 11,
+      "pdf": "SCHNEIDER-ATV630-EAV64318-14.pdf",
+      "pdfSha256": "ebda77eb868ffbb7ec2ecff5255d15819149ffb01529bc1a02759b1f2aa51661",
+      "sourceUrl": "https://download.se.com/files?p_Doc_Ref=EAV64318&p_File_Name=ATV600-Programming-Manual-EN-EAV64318-14.pdf&p_enDocType=User+guide",
+      "faults": [
+        {"code": "OCF", "title": "[Overcurrent]", "pdfPage": 672}
+      ],
+      "parameters": [
+        {"code": "ACC", "title": "[Acceleration]", "pdfPage": 365},
+        {"code": "DEC", "title": "[Deceleration]", "pdfPage": 365}
+      ]
+    },
+    {
       "docId": "SCHNEIDER_ALTIVAR_ATV340_INSTALLATION",
       "manufacturer": "Schneider Electric",
       "series": "Altivar ATV340 Frame Sizes 1–3",
@@ -123,6 +140,25 @@
         {"code": "CN3", "title": "Embedded encoder", "pdfPage": 126},
         {"code": "CN4", "title": "PTO (Pulse Train Output)", "pdfPage": 126},
         {"code": "CN5", "title": "PTI (Pulse Train Input)", "pdfPage": 126}
+      ]
+    },
+    {
+      "docId": "SEW_MOVITRAC_LTE_B_OPERATING_INSTRUCTIONS",
+      "manufacturer": "SEW-Eurodrive",
+      "series": "MOVITRAC LTE-B",
+      "model": "LTE-B",
+      "modelScopePage": 1,
+      "pdf": "SEW-MOVITRAC-LTE-B-20045344.pdf",
+      "pdfSha256": "eebe3380139187d4d0572447d56c7fda68fdcfe91202cfdc71959a1a2cee0c31",
+      "sourceUrl": "https://download.sew-eurodrive.com/download/pdf_u/20045344.pdf",
+      "faults": [
+        {"code": "O-I", "title": "Overcurrent at inverter output", "pdfPage": 40}
+      ],
+      "parameters": [
+        {"code": "P-01", "title": "Max. speed", "pdfPage": 43},
+        {"code": "P-02", "title": "Minimum speed", "pdfPage": 43},
+        {"code": "P-03", "title": "Acceleration", "pdfPage": 43},
+        {"code": "P-04", "title": "Deceleration", "pdfPage": 43}
       ]
     },
     {
