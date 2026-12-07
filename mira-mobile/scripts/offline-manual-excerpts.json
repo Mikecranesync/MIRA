@@ -2,6 +2,19 @@
   "baseDbSha256": "4bc07e898f5703c68638d7ba61a36274ada32f38d70924ae61edb385d722d67c",
   "manuals": [
     {
+      "docId": "AUTOMATIONDIRECT_GS2",
+      "manufacturer": "AutomationDirect",
+      "series": "GS2 Series AC Drive",
+      "pdf": "AUTOMATIONDIRECT_GS2.pdf",
+      "pdfSha256": "c4b5626fc2d70e4421890e34bc00b4db9722444b28d87b464cf8db71e67bc59e",
+      "sourceUrl": "https://cdn.automationdirect.com/static/manuals/gs2m/gs2m.pdf",
+      "faults": [
+        {"code": "oL1", "title": "Internal electronic overload trip", "pdfPage": 144},
+        {"code": "cF2", "title": "Internal memory IC can not be read.", "pdfPage": 144},
+        {"code": "bb", "title": "AC drive output is turned off.", "pdfPage": 145}
+      ]
+    },
+    {
       "docId": "AUTOMATIONDIRECT_GS20",
       "manufacturer": "AutomationDirect",
       "series": "DURApulse GS20",
@@ -50,6 +63,49 @@
         {"code": "OSF", "title": "Supply mains overvoltage", "pdfPage": 71},
         {"code": "SCF1", "title": "Motor short circuit (hard detection)", "pdfPage": 71},
         {"code": "USF", "title": "Supply mains undervoltage", "pdfPage": 71}
+      ]
+    },
+    {
+      "docId": "INTERROLL_MULTICONTROL_AI_BI",
+      "manufacturer": "Interroll",
+      "series": "MultiControl AI / BI",
+      "pdf": "INTERROLL_MULTICONTROL.pdf",
+      "pdfSha256": "5cfddc95683b58ab47ee7b363f69f0a35bec30877dc0946135f06149bc0587c6",
+      "sourceUrl": "https://www.interroll.com/fileadmin/Downloads/User_Manuals/Controls/MultiControl/User_Manual_MultiControl_EN.pdf",
+      "faults": [
+        {"code": "13", "title": "Initialisation error in the module", "pdfPage": 62},
+        {"code": "14", "title": "Buffer overflow", "pdfPage": 62},
+        {"code": "20", "title": "Invalid network or bus configuration", "pdfPage": 62},
+        {"code": "21", "title": "Network communication error", "pdfPage": 62}
+      ]
+    },
+    {
+      "docId": "ROCKWELL_KINETIX_300",
+      "manufacturer": "Rockwell Automation",
+      "series": "Kinetix 300 Servo Drive",
+      "pdf": "ROCKWELL_KINETIX_300.pdf",
+      "pdfSha256": "5a3cafa304926b9c9aa365dc23aec9e3b691c5deca85f3fe8eab0ecb4ae98e87",
+      "sourceUrl": "https://literature.rockwellautomation.com/idc/groups/literature/documents/um/2097-um001_-en-p.pdf",
+      "faults": [
+        {"code": "E04", "title": "Motor overtemperature.", "pdfPage": 155},
+        {"code": "E09", "title": "Bus undervoltage.", "pdfPage": 155},
+        {"code": "E10", "title": "Bus overvoltage.", "pdfPage": 155},
+        {"code": "E18", "title": "Overspeed fault.", "pdfPage": 155},
+        {"code": "E30", "title": "Encoder communication fault.", "pdfPage": 156}
+      ]
+    },
+    {
+      "docId": "SCHNEIDER_LEXIUM_32A_CANOPEN",
+      "manufacturer": "Schneider Electric",
+      "series": "Lexium 32A CANopen",
+      "pdf": "SE-LXM32A-CANOPEN.pdf",
+      "pdfSha256": "184215ad40c6d9d8caaa49c067912c9d9ede16de03b6bfba2515996a5e353706",
+      "sourceUrl": "https://github.com/Mikecranesync/MIRA/blob/6196aa06ee8de0fb6a6fc22fe5f453920bd05c3c/tools/evidence-runoff/data/manifest.json",
+      "faults": [
+        {"code": "0504 0000 hex", "title": "Time-out during SDO transfer", "pdfPage": 62},
+        {"code": "0602 0000 hex", "title": "Object does not exist in object dictionary", "pdfPage": 62},
+        {"code": "0604 0041 hex", "title": "Object does not support PDO mapping", "pdfPage": 62},
+        {"code": "0607 0010 hex", "title": "Data type and parameter length do not match", "pdfPage": 62}
       ]
     },
     {

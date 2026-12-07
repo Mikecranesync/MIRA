@@ -27,7 +27,8 @@ def cited_rows(manual: dict, path: Path) -> list[tuple]:
     for fault in manual["faults"]:
         page, code, title = fault["pdfPage"], fault["code"], fault["title"]
         if (type(page) is not int or page < 1 or not isinstance(title, str) or not title
-                or not re.fullmatch(r"[A-Za-z0-9]+", code) or code.casefold() in codes):
+                or not isinstance(code, str) or not re.fullmatch(r"[A-Za-z0-9]+(?: [A-Za-z0-9]+)*", code)
+                or code.casefold() in codes):
             raise ValueError(f"Invalid or duplicate fault in {path.name}: {fault}")
         if page not in pages:
             data = subprocess.run(
@@ -35,15 +36,15 @@ def cited_rows(manual: dict, path: Path) -> list[tuple]:
                 capture_output=True, text=True, check=True,
             ).stdout
             pages[page] = [" ".join(line.split()) for line in data.splitlines()]
-        code_pattern = re.compile(rf"(?<!\w){re.escape(code)}(?!\w)")
-        excerpt = next(
-            (line for line in pages[page] if code_pattern.search(line) and title in line), None,
-        )
-        if not excerpt or len(excerpt) > 160:
+        code_pattern = rf"(?<!\w){re.escape(code)}(?!\w)"
+        title_pattern = re.escape(title)
+        pattern = re.compile(rf"{code_pattern}.*?{title_pattern}|{title_pattern}.*?{code_pattern}\)?")
+        match = next(filter(None, map(pattern.search, pages[page])), None)
+        if not match or len(match[0]) > 160:
             raise ValueError(f"No exact fault and title on {path.name} PDF page {page}: {code}")
         codes.add(code.casefold())
         rows.append((manual["docId"], manual["manufacturer"], manual["series"], code,
-                     title, title, str(page), excerpt))
+                     title, title, str(page), match[0]))
     if not rows:
         raise ValueError(f"Empty pack: {manual['docId']}")
     return rows

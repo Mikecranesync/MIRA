@@ -66,7 +66,7 @@ describe("bundled offline drive packs", () => {
   it("includes all bundled packs and excludes ABB DSP overloads from the crosswalk", () => {
     expect(db.prepare(
       "SELECT COUNT(DISTINCT doc_id) AS packs, COUNT(*) AS items FROM pack_items",
-    ).get()).toMatchObject({ packs: 85, items: 3446 });
+    ).get()).toMatchObject({ packs: 89, items: 3462 });
     expect(db.prepare("SELECT COUNT(*) AS mappings FROM concept_mappings").get())
       .toMatchObject({ mappings: 351 });
     expect(db.prepare(`
@@ -120,11 +120,15 @@ describe("bundled offline drive packs", () => {
   });
 
   it.each([
+    ["GS2 oL1", "Internal electronic overload trip", "AUTOMATIONDIRECT_GS2, PDF p. 144"],
     ["GS20 ocA", "Over-current during acceleration", "AUTOMATIONDIRECT_GS20, PDF p. 115"],
     ["GS30 oH2", "Heatsink overheating", "AUTOMATIONDIRECT_HVAC_DRIVES, PDF p. 118"],
     ["Schneider ATV320 OCF", "Overcurrent", "SCHNEIDER_ALTIVAR_ATV320_PROGRAMMING, PDF p. 71"],
     ["SINAMICS G120 CU240 F30027", "Precharging DC link time monitoring", "SIEMENS_SINAMICS_G120_CU240, PDF p. 910"],
     ["SINAMICS G120C F30011", "Line phase failure in main circuit", "SIEMENS_SINAMICS_G120C_LIST, PDF p. 728"],
+    ["Interroll MultiControl fault 21", "Network communication error", "INTERROLL_MULTICONTROL_AI_BI, PDF p. 62"],
+    ["Kinetix 300 E04", "Motor overtemperature.", "ROCKWELL_KINETIX_300, PDF p. 155"],
+    ["Lexium 32A CANopen 0602 0000 hex", "Object does not exist in object dictionary", "SCHNEIDER_LEXIUM_32A_CANOPEN, PDF p. 62"],
   ])("cites the exact PDF page for %s", async (question, title, reference) => {
     const result = await answerOffline(question, search);
     expect(result.answer).toContain(title);

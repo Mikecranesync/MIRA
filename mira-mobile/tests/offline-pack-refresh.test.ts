@@ -32,9 +32,12 @@ beforeEach(() => {
   sqlite.query.mockResolvedValue({ values: [] });
 });
 
-it("replaces an unversioned cached pack once, even for concurrent first lookups", async () => {
+it.each([
+  ["unversioned", null],
+  ["older", "711a338159ca26b3d3cd81f833b5ef29777f575914e172e95c305c892d379a90"],
+])("replaces an %s cached pack once, even for concurrent first lookups", async (_label, installedHash) => {
   const { searchBundledPack, OFFLINE_PACK_SHA256 } = await import("../src/offline/pack-search");
-  expect(OFFLINE_PACK_SHA256).toBe("711a338159ca26b3d3cd81f833b5ef29777f575914e172e95c305c892d379a90");
+  prefs.get.mockResolvedValue({ value: installedHash });
   await Promise.all([searchBundledPack("Micro820 0x0001"), searchBundledPack("PowerFlex 40 F2")]);
 
   expect(sqlite.copyFromAssets).toHaveBeenCalledExactlyOnceWith(true);
