@@ -1,6 +1,8 @@
 import { canonicalModelKey } from "@/capabilities/model-token";
 import { isRelayLatchReset } from "@/capabilities/restart-advisory";
 
+export { driveRampParameter } from "../../../packages/factorylm-interaction/src/drive-ramp-parameter";
+
 /**
  * Industrial query normalization + multi-query expansion + deterministic rerank
  * for Equipment Notebook retrieval. Pure functions (unit-tested) — no I/O.

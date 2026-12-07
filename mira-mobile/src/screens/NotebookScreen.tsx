@@ -7,6 +7,7 @@
 // composer counter. Studio = locked tile grid (generators land server-side
 // first — tiles never fake a generation).
 import { useEffect, useRef, useState, type MutableRefObject } from "react";
+import { driveRampParameter } from "@factorylm/interaction";
 import { canPickNatively, captureNameplatePhoto, capturePhoto, pickNameplatePhoto, pickPdf, pickPhoto } from "../lib/native-pick";
 import {
   getNotebookDetail,
@@ -361,7 +362,7 @@ export function NotebookScreen({
     scopeOverride?: readonly string[],
   ) => {
     const question = replay?.question ?? raw.trim();
-    if (!question || busy) return;
+    if (!question || busy || abortRef.current) return;
     // Confirmed sources ALWAYS ride the turn, bound machine or not (#3862): the
     // manual a project uploaded is the reason it exists, and the server grounds
     // on the scope, not on an asset binding. #3745 had gated this on
@@ -436,6 +437,9 @@ export function NotebookScreen({
       if (
         !replay &&
         !notebook.asset &&
+        // A named drive setting is an OEM lookup even on an unbound notebook.
+        // A second, ungrounded POST would persist another turn for this send.
+        !driveRampParameter(question) &&
         body.mode === undefined &&
         !isTruncatedTurn(a) &&
         a.status === "insufficient_evidence" &&
