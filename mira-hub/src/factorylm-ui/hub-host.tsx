@@ -140,6 +140,7 @@ import {
   recoveryOwnsDraft,
   recoverySendBody,
   keepPendingSend,
+  pendingSendKey,
   pendingSends,
   RELOAD_SEND_ERROR,
   identityConfirmBody,
@@ -208,6 +209,14 @@ function terminalRowsByRequest(turns: Detail["turns"]): Map<string, Detail["turn
 
 function isReplayableSavedError(row: Detail["turns"][number]): boolean {
   return row.answerStatus === "error" && !row.evidence.some((entry) => "kind" in entry && entry.kind === "safety_stop");
+}
+
+function forgetPendingSend(key: string): void {
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // Stop and Discard still apply to the live conversation if storage is blocked.
+  }
 }
 
 function savedExchangeMatches(exchange: RetainedExchange, row: Detail["turns"][number] | undefined): boolean {
@@ -343,6 +352,7 @@ export function HubShellHost() {
   // for its conversation may recover the original request.
   const sendAttempts = useRef(new Map<string, AbortController>());
   const explicitStops = useRef(new WeakSet<AbortController>());
+  const observedPendingSends = useRef(new Set<string>());
   // The upload half of an attached send (#4019 round 2 F2): Stop and thread
   // changes abort it too, so a slow upload can never post afterwards.
   const uploadAbortRef = useRef<AbortController | null>(null);
@@ -792,8 +802,8 @@ export function HubShellHost() {
   /** The outgoing message is done: the server's row (or the restored draft) takes over. */
   const dropOutgoing = outgoingOwner.drop;
 
-  // Compare against this thread's real history before showing a local draft.
-  // A response frame alone never removes a pending question from disk.
+  // Compare against real history before restoring a question from a prior page.
+  // Sends already handled by this page use its in-memory recovery state.
   useEffect(() => {
     if (!recoveryActor || !selection || !detail || detail.notebook.id !== selection.notebookId ||
         selectionRef.current !== selection || detailRef.current !== detail) return;
@@ -804,7 +814,9 @@ export function HubShellHost() {
         const saved = persistedByRequest.get(recovery.body.clientRequestId);
         if (saved && !isReplayableSavedError(saved)) {
           storage.removeItem(key);
-        } else if (!sendAttempts.current.has(threadId)) {
+          observedPendingSends.current.delete(key);
+        } else if (!observedPendingSends.current.has(key) && !sendAttempts.current.has(threadId)) {
+          observedPendingSends.current.add(key);
           dispatch({ type: "recover-send", threadId, restoreDraft: !saved,
             recovery: { ...recovery, fromReload: true, error: saved ? "Could not complete — Retry" : RELOAD_SEND_ERROR } });
         }
@@ -864,11 +876,13 @@ export function HubShellHost() {
     }
     // An unclassified failure can be replayed only with the original request payload.
     const outBody = replayOriginal ? body : prepared.body;
+    let pendingKey: string;
     try {
       if (!recoveryActor) throw new Error("Session unavailable");
-      keepPendingSend(window.localStorage, recoveryActor, threadId, {
+      pendingKey = keepPendingSend(window.localStorage, recoveryActor, threadId, {
         body: outBody, composition, question, recoveryId, error: RELOAD_SEND_ERROR,
       });
+      observedPendingSends.current.add(pendingKey);
     } catch {
       benchGate.endSend();
       dropOutgoing(outgoingOwner.current?.id ?? null);
@@ -886,6 +900,9 @@ export function HubShellHost() {
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     sendAttempts.current.set(threadId, ctrl);
+    ctrl.signal.addEventListener("abort", () => {
+      if (explicitStops.current.has(ctrl)) forgetPendingSend(pendingKey);
+    }, { once: true });
     const ownsAttempt = () => sendAttempts.current.get(threadId) === ctrl;
     const ownsVisibleSend = () => ownsAttempt() && selectionRef.current === sel && abortRef.current === ctrl;
     const id = "live-" + crypto.randomUUID();
@@ -1534,11 +1551,13 @@ export function HubShellHost() {
   const discardRecovery = (recovery: HubSendRecovery) => {
     if (abortRef.current || uploadAbortRef.current) return;
     const threadId = state.thread.id;
+    const recoveryId = sendRecoveryId(recovery);
+    if (recoveryActor) forgetPendingSend(pendingSendKey(recoveryActor, threadId, recoveryId));
     if (recovery.draftRevision !== undefined &&
         recoveryOwnsDraft(recovery, state.draftRevision, view.draft, attachmentDraftThreads.has(threadId))) {
       dispatch({ type: "sent-draft", threadId, question: recovery.question, revision: recovery.draftRevision });
     }
-    dispatch({ type: "clear-recovery", threadId, recoveryId: sendRecoveryId(recovery) });
+    dispatch({ type: "clear-recovery", threadId, recoveryId });
     if (recovery === failedBody && recoveryIsVisible) dispatch({ type: "set-send-error", error: null });
   };
   const extraRecoveries = sendRecoveries?.filter((recovery) => recovery !== failedBody || recovery.unposted ||

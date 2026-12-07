@@ -346,10 +346,16 @@ function pendingSendPrefix(actor: string, threadId: string): string {
   return `factorylm:pending-send:${encodeURIComponent(actor)}:${encodeURIComponent(threadId)}:`;
 }
 
+export function pendingSendKey(actor: string, threadId: string, recoveryId: string): string {
+  return pendingSendPrefix(actor, threadId) + recoveryId;
+}
+
 /** Persist the exact wire body before POST. Its request ID and payload are
  * both required by the server's idempotency check. */
-export function keepPendingSend(storage: Storage, actor: string, threadId: string, recovery: HubSendRecovery): void {
-  storage.setItem(pendingSendPrefix(actor, threadId) + sendRecoveryId(recovery), JSON.stringify(recovery));
+export function keepPendingSend(storage: Storage, actor: string, threadId: string, recovery: HubSendRecovery): string {
+  const key = pendingSendKey(actor, threadId, sendRecoveryId(recovery));
+  storage.setItem(key, JSON.stringify(recovery));
+  return key;
 }
 
 export function pendingSends(storage: Storage, actor: string, threadId: string): { key: string; recovery: HubSendRecovery }[] {
