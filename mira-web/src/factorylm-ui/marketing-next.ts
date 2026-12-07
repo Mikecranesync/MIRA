@@ -94,8 +94,12 @@ function marketingOrigin(): string | null {
 /** Where a checkout route sends a visitor back to the pricing page. nginx also
  * proxies /api/checkout on the Hub's host, where a relative /pricing is the
  * frozen legacy contact page, so there the target is absolute on the marketing
- * origin of the SAME environment (#6370 review F1). */
-export function pricingReturnLocation(requestUrl: string, headers?: Headers, search = ""): string {
+ * origin of the SAME environment (#6370 review F1). Null when the canonical
+ * pricing page is not being served, so the caller answers "unavailable". */
+export function pricingReturnLocation(requestUrl: string, headers?: Headers, search = ""): string | null {
+  // Only the canonical adapter serves the plan page. With checkout or either
+  // rollout flag off, /pricing is the frozen legacy page: there is no return.
+  if (!isCheckoutEnabled() || !inScope("/pricing")) return null;
   const path = "/pricing" + search;
   if (!onHubHost(new URL(requestUrl), headers)) return path;
   const origin = marketingOrigin();

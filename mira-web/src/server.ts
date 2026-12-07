@@ -1227,19 +1227,24 @@ app.get("/api/checkout/session", async (c) => {
   }
   // A direct link cannot bypass the marketing checkout gate.
   if (!isCheckoutEnabled()) return c.json({ error: "Online MIRA checkout is unavailable." }, 410);
+  // Every return to pricing goes to the canonical plan page, or is refused when that page is not served.
+  const backToPricing = (search = "") => {
+    const to = pricingReturnLocation(c.req.url, c.req.raw.headers, search);
+    return to ? c.redirect(to, 303) : c.json({ error: "Online MIRA checkout is unavailable." }, 410);
+  };
   // No plan named: the legacy single-price checkout is closed; send the visitor to choose a plan.
-  if (product === undefined) return c.redirect(pricingReturnLocation(c.req.url, c.req.raw.headers), 303);
+  if (product === undefined) return backToPricing();
   if (!isMiraCheckoutPlan(product)) {
     return c.json({ error: "Unknown MIRA checkout plan." }, 400);
   }
   const plan = product;
-  if (!miraCheckoutPriceId(plan)) return c.redirect(pricingReturnLocation(c.req.url, c.req.raw.headers, "?checkout=error"), 303);
+  if (!miraCheckoutPriceId(plan)) return backToPricing("?checkout=error");
   try {
     const url = await createDirectCheckoutSession(plan);
     return c.redirect(url, 303);
   } catch (err) {
     console.error("[checkout/session] Error:", err);
-    return c.redirect("/pricing?checkout=error", 303);
+    return backToPricing("?checkout=error");
   }
 });
 

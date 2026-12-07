@@ -172,6 +172,8 @@ test("unknown paid plan fails before any Stripe calls when checkout is enabled",
 });
 
 test("a checkout link that names no plan is sent to /pricing and never reaches the legacy price", async () => {
+  process.env.MIRA_FREE_TECHNICIANS = "true";
+  process.env.FACTORYLM_MARKETING_NEXT = "true";
   process.env.PLG_CHECKOUT_ENABLED = "1";
   // The legacy price is configured: before this guard a bare link opened a checkout on it.
   process.env.STRIPE_PRICE_ID = "price_test_legacy";
@@ -183,6 +185,8 @@ test("a checkout link that names no plan is sent to /pricing and never reaches t
 });
 
 test("a named plan with no configured price returns to pricing with the error notice", async () => {
+  process.env.MIRA_FREE_TECHNICIANS = "true";
+  process.env.FACTORYLM_MARKETING_NEXT = "true";
   process.env.PLG_CHECKOUT_ENABLED = "1";
   delete process.env.STRIPE_PRICE_PLANT_MONTHLY;
   process.env.STRIPE_PRICE_ID = "price_test_legacy";
@@ -192,6 +196,8 @@ test("a named plan with no configured price returns to pricing with the error no
 });
 
 test("on the Hub's host a checkout link returns to the marketing pricing page of the same environment, never the frozen legacy page", async () => {
+  process.env.MIRA_FREE_TECHNICIANS = "true";
+  process.env.FACTORYLM_MARKETING_NEXT = "true";
   process.env.PLG_CHECKOUT_ENABLED = "1";
   delete process.env.STRIPE_PRICE_PLANT_MONTHLY;
   delete process.env.MIRA_MARKETING_ORIGIN;
@@ -220,6 +226,45 @@ test("on the Hub's host a checkout link returns to the marketing pricing page of
   process.env.MIRA_MARKETING_ORIGIN = "https://web.preview.factorylm.test/";
   const explicit = await app.request("https://hub.preview.factorylm.test/api/checkout/session", { headers: { host: "hub.preview.factorylm.test" } });
   expect(explicit.headers.get("location")).toBe("https://web.preview.factorylm.test/pricing");
+});
+
+test("a bare checkout link followed to its end shows the four-plan page, on both production hosts", async () => {
+  process.env.PLG_CHECKOUT_ENABLED = "1";
+  process.env.MIRA_FREE_TECHNICIANS = "true";
+  process.env.FACTORYLM_MARKETING_NEXT = "true";
+  delete process.env.PLG_HUB_URL;
+  delete process.env.MIRA_MARKETING_ORIGIN;
+  for (const host of ["factorylm.com", "app.factorylm.com"]) {
+    const first = await app.request(`https://${host}/api/checkout/session`, { headers: { host } });
+    const target = new URL(first.headers.get("location") ?? "", `https://${host}`);
+    expect(target.host).toBe("factorylm.com");
+    const page = await app.request(target.href, { headers: { host: target.host } });
+    const html = await page.text();
+    expect(page.status).toBe(200);
+    for (const plan of ["free", "solo-tech", "plant-team", "connected-pilot"]) expect(html).toContain(`data-plan="${plan}"`);
+    expect(html).not.toContain("no published price menu");
+  }
+});
+
+test("with either marketing rollout flag off, no checkout request is sent to the frozen pricing page or to Stripe", async () => {
+  process.env.PLG_CHECKOUT_ENABLED = "1";
+  process.env.STRIPE_PRICE_ID = "price_test_legacy";
+  delete process.env.STRIPE_PRICE_PLANT_MONTHLY;
+  delete process.env.PLG_HUB_URL;
+  const flagStates: Array<[string | undefined, string | undefined]> = [["true", undefined], [undefined, "true"], ["true", "false"], [undefined, undefined]];
+  for (const [free, next] of flagStates) {
+    if (free === undefined) delete process.env.MIRA_FREE_TECHNICIANS;
+    else process.env.MIRA_FREE_TECHNICIANS = free;
+    if (next === undefined) delete process.env.FACTORYLM_MARKETING_NEXT;
+    else process.env.FACTORYLM_MARKETING_NEXT = next;
+    for (const host of ["factorylm.com", "app.factorylm.com"]) {
+      for (const path of ["/api/checkout/session", "/api/checkout/session?product=plant-team"]) {
+        const res = await app.request(`https://${host}${path}`, { headers: { host } });
+        expect(res.status).toBe(410);
+        expect(res.headers.get("location")).toBeNull();
+      }
+    }
+  }
 });
 
 test("real Terms keep the service agreement and include the MIRA advisory boundary", async () => {
