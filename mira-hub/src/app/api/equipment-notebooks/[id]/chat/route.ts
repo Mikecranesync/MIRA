@@ -135,15 +135,15 @@ import {
   type StoredNotebookTurn,
 } from "@/lib/equipment-notebooks";
 import {
-  ELECTRICAL_HAZARD_DIRECTIVE,
   ENERGIZED_ELECTRICAL_HAZARD,
-  fuelGasSafetyMessage,
+  activeSafetyIncidentBanner,
+  matchActiveSafetyIncidents,
   hazardBanner,
   isEnergizedWorkAsk,
   matchSafetyStop,
   notebookSafetyTrigger,
   SAFETY_STOP,
-  safetyFlagDirective,
+  flagDirectiveFor,
   safetyFlagHeaders,
   withSafetyFlag,
 } from "@/lib/safety-classifier";
@@ -343,6 +343,8 @@ import type {
 import {
   isMachineEvidenceEntry,
   isManualSafetyStatementEntry,
+  isIncidentNoticeEntry,
+  type IncidentNoticeEntry,
   isSafetyNoticeEntry,
   isSafetyStopEntry,
   isProviderFailureEntry,
@@ -885,7 +887,10 @@ export function isProviderCascadeError(err: unknown): boolean {
 }
 
 function sse(obj: unknown): string {
-  return `data: ${JSON.stringify(obj)}\n\n`;
+  const frame = `data: ${JSON.stringify(obj)}\n\n`;
+  // Older clients only render content. Keep the warning readable while newer clients also receive its safety identity.
+  if (isIncidentNoticeEntry(obj)) return frame + sse({ kind: "content", content: obj.message + "\n\n" });
+  return frame;
 }
 
 /**
@@ -1067,6 +1072,7 @@ function replayNotebookTurnResponse(turn: StoredNotebookTurn): Response {
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
       const emit = (frame: NotebookChatFrame) => controller.enqueue(enc.encode(sse(frame)));
+      for (const notice of turn.evidence.filter(isIncidentNoticeEntry)) emit(notice);
       if (identityDisputed) emit(IDENTITY_DISPUTE_FRAME);
       if (storedComponent) {
         const { componentId, revision, selectionVersion, label } = storedComponent;
@@ -1086,6 +1092,12 @@ function replayNotebookTurnResponse(turn: StoredNotebookTurn): Response {
           for (const piece of chunkForRelease(answerText)) emit({ kind: "content", content: piece });
         }
       } else if (turn.answerStatus === "insufficient_evidence") {
+        // A content-only client already has the incident prefix and would otherwise hide the refusal in status.message.
+        if (turn.evidence.some(isIncidentNoticeEntry)) {
+          emit({ kind: "content", content: answerText ?? (visualEvidence
+            ? "I saw your photo, but I couldn't find anything about it in the selected sources."
+            : "I couldn't find that in the selected sources.") });
+        }
         emit(sources);
         if (visualEvidence) emit(visualEvidenceMarker(visualEvidence));
       } else {
@@ -1721,7 +1733,10 @@ async function handleChatTurn(
   // in `notebookSafetyTrigger`, not in the shared `matchSafetyStop`, so
   // NodeChat and asset chat stay byte-identical to base and do not newly
   // banner "we locked out the MCC yesterday, what's Addr_CAN_OB?".
-  const questionSafetyTrigger = notebookSafetyTrigger(message);
+  const activeIncidents = matchActiveSafetyIncidents(message);
+  const incidentMessage = activeSafetyIncidentBanner(activeIncidents);
+  const incidentEntries: IncidentNoticeEntry[] = incidentMessage ? [{ kind: "incident_notice", message: incidentMessage }] : [];
+  const questionSafetyTrigger = notebookSafetyTrigger(message) ?? activeIncidents[0]?.id ?? null;
   // Codex F5 (round 3): the energized-work stop must pass BOTH zero-source
   // gates below. A technician at a machine with nothing attached asking the
   // real TQ-29 was getting `422 no_sources_selected` — a filing complaint
@@ -2413,8 +2428,9 @@ async function handleChatTurn(
   // beside visible smoke gets both warnings, each once: the hazard banner keeps its priority
   // (first, with its page citation); the advisory card follows it, never replaces it.
   const bypassWarnAsk = !bypassStopEarly ? safetyBypassWarning(message) : null;
-  const hazardBannerBase = safetyTrigger && !electricalHazardDirective ? hazardBanner(safetyTrigger) : null;
-  const hasSafetyBanner = Boolean(hazardBannerBase || bypassWarnAsk || restartAdvisory);
+  const legacyBannerTrigger = activeIncidents.some((incident) => incident.id === safetyTrigger) ? null : safetyTrigger;
+  const hazardBannerBase = legacyBannerTrigger && !electricalHazardDirective ? hazardBanner(legacyBannerTrigger) : null;
+  const hasSafetyBanner = Boolean(incidentMessage || hazardBannerBase || bypassWarnAsk || restartAdvisory);
 
   // Snapshot for every persisted turn, including abstains and safety stops: a
   // refusal about a specific machine is still a record about that machine —
@@ -2440,7 +2456,7 @@ async function handleChatTurn(
     // no search, no page, no citation), under the same feature switch. One terminal row.
     const energizedGuidance = energizedWorkAsk ? energizedWorkStop(null, { notSearched: true }) : null;
     const stopText = bypassStopText(
-      safetyTrigger && !electricalHazardDirective ? hazardBanner(safetyTrigger) : electricalHazardDirective ? hazardBanner(ENERGIZED_ELECTRICAL_HAZARD) : null,
+      hazardBannerBase ?? (electricalHazardDirective ? hazardBanner(ENERGIZED_ELECTRICAL_HAZARD) : null),
       energizedGuidance,
     );
     console.warn(`[notebook-chat] safety-device bypass STOP (${BYPASS_STOP_TRIGGER}) — fixed refusal, no retrieval, no provider`);
@@ -2480,6 +2496,7 @@ async function handleChatTurn(
       answerText: stopText,
       enabledSourceDocIds: docIds,
       evidence: [
+        ...incidentEntries,
         ...disputeEntries,
         ...(visualEntry ? [visualEntry] : []),
         // ONE terminal display notice for the response (#5670 native 3 F10): the energized-work
@@ -2514,6 +2531,7 @@ async function handleChatTurn(
           const traceFrame: NotebookTraceFrame = { kind: "trace", traceId: rootTraceId, turnId };
           controller.enqueue(stopEnc.encode(sse(traceFrame)));
         }
+        for (const notice of incidentEntries) controller.enqueue(stopEnc.encode(sse(notice)));
         if (identityDisputed) controller.enqueue(stopEnc.encode(sse(IDENTITY_DISPUTE_FRAME)));
         const sources: NotebookSourcesFrame = { kind: "sources", citations: [], sourceSnapshot: docIds };
         controller.enqueue(stopEnc.encode(sse(sources)));
@@ -2668,7 +2686,7 @@ async function handleChatTurn(
       endRoot();
       return NextResponse.json(
         {
-          error: withSafetyFlag("Machine Memory could not be read just now. Try again in a moment.", safetyTrigger),
+          error: withSafetyFlag("Machine Memory could not be read just now. Try again in a moment.", safetyTrigger, activeIncidents),
           code: "machine_history_read_failed",
         },
         { status: 503, headers: safetyFlagHeaders(safetyTrigger) },
@@ -2680,7 +2698,7 @@ async function handleChatTurn(
       endRoot();
       return NextResponse.json(
         {
-          error: withSafetyFlag("Nothing was recorded in this window. Widen the window or check the gateway.", safetyTrigger),
+          error: withSafetyFlag("Nothing was recorded in this window. Widen the window or check the gateway.", safetyTrigger, activeIncidents),
           code: "machine_window_empty",
           coverage: machineCoverage,
         },
@@ -2691,7 +2709,7 @@ async function handleChatTurn(
     endRoot();
     return NextResponse.json(
       {
-        error: withSafetyFlag("Machine Memory history is not available for this machine, so there is nothing to replay.", safetyTrigger),
+        error: withSafetyFlag("Machine Memory history is not available for this machine, so there is nothing to replay.", safetyTrigger, activeIncidents),
         code: "machine_history_unavailable",
         reason: machineUnavailableReason ?? "unavailable",
         coverage: machineCoverage,
@@ -4166,6 +4184,7 @@ async function handleChatTurn(
       answerText: stopText,
       enabledSourceDocIds: docIds,
       evidence: [
+        ...incidentEntries,
         ...disputeEntries,
         ...(visualEntry ? [visualEntry] : []),
         { kind: "safety_notice", trigger: stopTrigger } satisfies SafetyNoticeEntry,
@@ -4202,6 +4221,7 @@ async function handleChatTurn(
           const traceFrame: NotebookTraceFrame = { kind: "trace", traceId: rootTraceId, turnId };
           controller.enqueue(enc.encode(sse(traceFrame)));
         }
+        for (const notice of incidentEntries) controller.enqueue(enc.encode(sse(notice)));
         if (identityDisputed) controller.enqueue(enc.encode(sse(IDENTITY_DISPUTE_FRAME)));
         const sources: NotebookSourcesFrame = { kind: "sources", citations: stopCitations, sourceSnapshot: docIds };
         controller.enqueue(enc.encode(sse(sources)));
@@ -4316,7 +4336,7 @@ async function handleChatTurn(
     // does on an answered turn. Composed here, from the raw hold text, so no later step can
     // put the card above the banner.
     const abstainAnswerBase = componentHold
-      ? withSafetyFlag(bypassWarnAsk ? `${BYPASS_BANNER}\n\n${componentHold.text}` : componentHold.text, safetyTrigger)
+      ? withSafetyFlag(bypassWarnAsk ? `${BYPASS_BANNER}\n\n${componentHold.text}` : componentHold.text, legacyBannerTrigger)
       : componentScope && !notebookRetrieval
       ? noDocumentsForComponentText(componentScope.label)
       : oemRetrievalFailed && (missingModelManual || noEvidenceForMachine)
@@ -4434,6 +4454,7 @@ async function handleChatTurn(
       // #3788: the verified photo is part of the record of this refusal, so a
       // history read renders the same card the live turn showed.
       evidence: [
+        ...incidentEntries,
         ...disputeEntries,
         ...heldComponentEntries,
         // A held component turn can carry the energized-electrical notice; it is
@@ -4480,6 +4501,7 @@ async function handleChatTurn(
           const traceFrame: NotebookTraceFrame = { kind: "trace", traceId: rootTraceId, turnId };
           controller.enqueue(enc.encode(sse(traceFrame)));
         }
+        for (const notice of incidentEntries) controller.enqueue(enc.encode(sse(notice)));
         const sources: NotebookSourcesFrame = {
           kind: "sources",
           citations: [],
@@ -4490,6 +4512,7 @@ async function handleChatTurn(
           status: "insufficient_evidence",
           message: abstainAnswerText ?? "I couldn't find that in the selected sources.",
         };
+        if (incidentEntries.length) controller.enqueue(enc.encode(sse({ kind: "content", content: status.message })));
         if (identityDisputed) controller.enqueue(enc.encode(sse(IDENTITY_DISPUTE_FRAME)));
         controller.enqueue(enc.encode(sse(sources)));
         // #3788: the verified photo rides the abstain as a basis-less evidence
@@ -4568,7 +4591,7 @@ async function handleChatTurn(
       // discriminator.
       await abandonRequestClaim();
       endRoot();
-      const flaggedReason = withSafetyFlag(refusal.reason, safetyTrigger);
+      const flaggedReason = withSafetyFlag(refusal.reason, safetyTrigger, activeIncidents);
       return NextResponse.json(
         { error: flaggedReason, code: "approved_context", ...refusal, reason: flaggedReason },
         { status: 412, headers: safetyFlagHeaders(safetyTrigger) },
@@ -4876,13 +4899,12 @@ async function handleChatTurn(
   const basePrompt = `${modePrompt}\n\n${FIELD_OBSERVATION_DIRECTIVE}${rampParameterDirective}`;
   // #3763: hazard-intent turns carry the NFPA 70E directive in BOTH modes; with
   // no hazard the string is byte-identical to before.
-  const withHazard = electricalHazardDirective
-    ? `${basePrompt}\n\n${ELECTRICAL_HAZARD_DIRECTIVE}`
-    : safetyTrigger
-      ? `${basePrompt}\n\n${safetyFlagDirective(safetyTrigger)}`
-      : restartAdvisory
-        ? `${basePrompt}\n\n${instrumentRelay ? RELAY_RESET_DIRECTIVE : RESTART_DIRECTIVE}`
-        : basePrompt;
+  const hazardDirective = flagDirectiveFor(safetyTrigger, activeIncidents);
+  const withHazard = hazardDirective
+    ? `${basePrompt}\n\n${hazardDirective}`
+    : restartAdvisory
+      ? `${basePrompt}\n\n${instrumentRelay ? RELAY_RESET_DIRECTIVE : RESTART_DIRECTIVE}`
+      : basePrompt;
   const withMachine = machineSection ? `${withHazard}\n\n${machineSection}` : withHazard;
   // Visual (photographed nameplate) evidence rides after machine evidence; with
   // none the string is byte-identical to before.
@@ -5103,6 +5125,7 @@ async function handleChatTurn(
         const traceFrame: NotebookTraceFrame = { kind: "trace", traceId: rootTraceId, turnId };
         controller.enqueue(enc.encode(sse(traceFrame)));
       }
+      for (const notice of incidentEntries) controller.enqueue(enc.encode(sse(notice)));
       // 086 §3: the dispute marker goes out before the first content byte, so
       // a Stop mid-answer (persisted WITH the dispute) has already shown it.
       if (identityDisputed) controller.enqueue(enc.encode(sse(IDENTITY_DISPUTE_FRAME)));
@@ -5636,7 +5659,7 @@ async function handleChatTurn(
             // observation, citation or basis on a stopped answer, and prior-look
             // grounding reads answered turns only.
             evidence: [
-              ...hazardEntries, ...disputeEntries, ...componentEntries, ...(visualEntry ? [visualEntry] : []),
+              ...incidentEntries, ...hazardEntries, ...disputeEntries, ...componentEntries, ...(visualEntry ? [visualEntry] : []),
               ...(clientRequestId ? [{ kind: "stopped_attempt", attemptId: ingress.attemptId } satisfies StoppedAttemptEntry] : []),
             ],
             model: stoppedModel,
@@ -6797,11 +6820,6 @@ async function handleChatTurn(
       // from what the technician saw live. Seam-only, like the frame's reason.
       const exhaustion =
         seam && answerStatus === "error" && !internalError && hygieneFailure === null ? providerExhaustionStatus(providerFailures) : null;
-      // A provider outage must not take the deterministic fuel-gas warning with it.
-      const outageBanner = answerStatus === "error" && !internalError && hygieneFailure === null
-        && safetyTrigger && fuelGasSafetyMessage(safetyTrigger)
-        ? hazardBanner(safetyTrigger)
-        : null;
       const providerFailureEntries: ProviderFailureEntry[] = exhaustion
         ? [{ kind: "provider_failure", reason: exhaustion.reason }]
         : [];
@@ -6826,6 +6844,7 @@ async function handleChatTurn(
           evidence: served
             ? outputRejected?.kind === "unsafe_answer"
               ? [
+                  ...incidentEntries,
                   ...hazardEntries,
                   { kind: "safety_notice", trigger: outputRejected.violation } satisfies SafetyNoticeEntry,
                   { kind: "safety_stop", trigger: outputRejected.violation } satisfies SafetyStopEntry,
@@ -6834,10 +6853,10 @@ async function handleChatTurn(
                   ...(visualEntry ? [visualEntry] : []),
                   ...proposalEntries,
                 ]
-              : [...hazardEntries, ...(hygieneFailure !== null ? [{ kind: "output_hygiene_failure", code: hygieneFailure.endsWith("draft_marker") ? "draft_marker" : "unexpected_script" } satisfies OutputHygieneFailureEntry] : []), ...(manualSafetyEntry ? [manualSafetyEntry] : []), ...emittedCitations, ...(machineEntry ? [machineEntry] : []), ...(visualEntry ? [visualEntry] : []), ...disputeEntries, ...componentEntries, ...proposalEntries, ...(observedPersistEntry ? [observedPersistEntry] : []), ...(weakEntry ? [weakEntry] : [])]
+              : [...incidentEntries, ...hazardEntries, ...(hygieneFailure !== null ? [{ kind: "output_hygiene_failure", code: hygieneFailure.endsWith("draft_marker") ? "draft_marker" : "unexpected_script" } satisfies OutputHygieneFailureEntry] : []), ...(manualSafetyEntry ? [manualSafetyEntry] : []), ...emittedCitations, ...(machineEntry ? [machineEntry] : []), ...(visualEntry ? [visualEntry] : []), ...disputeEntries, ...componentEntries, ...proposalEntries, ...(observedPersistEntry ? [observedPersistEntry] : []), ...(weakEntry ? [weakEntry] : [])]
             // Not served: the technician's own photo still stays on their saved
             // question (#4289 F4); hydration shows no observation on a failed answer.
-            : [...hazardEntries, ...emittedCitations, ...disputeEntries, ...componentEntries, ...proposalEntries, ...(visualEntry ? [visualEntry] : []), ...providerFailureEntries],
+            : [...incidentEntries, ...hazardEntries, ...emittedCitations, ...disputeEntries, ...componentEntries, ...proposalEntries, ...(visualEntry ? [visualEntry] : []), ...providerFailureEntries],
           model: servedModel,
           basis: served ? (outputRejected?.kind === "unsafe_answer" || outputRejected?.kind === "output_hygiene" ? null : evidenceFrame.basis) : null,
           ...assetSnapshot,
@@ -6959,10 +6978,6 @@ async function handleChatTurn(
           `[notebook-chat] gate released ${answerText.length} chars at +${Date.now() - turnStartedAt}ms` +
             (outputRejected ? ` (replacement for ${outputRejected.violation})` : ""),
         );
-      }
-
-      if (outageBanner) {
-        controller.enqueue(enc.encode(sse({ kind: "content", content: outageBanner } satisfies NotebookContentFrame)));
       }
 
       if (deferredCitations && served && !outputRejected) {

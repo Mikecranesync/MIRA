@@ -37,6 +37,17 @@ export function matchFuelGasSafetyFlag(text: string): string | null {
   return matchingRules(text, fuelGasRules)[0]?.id ?? null;
 }
 
+export interface ActiveSafetyIncident {
+  id: string;
+  message: string;
+}
+
+const activeIncidentRules = rules.filter((rule) => rule.active_incident);
+
+export function matchActiveSafetyIncidents(text: string): ActiveSafetyIncident[] {
+  return matchingRules(text, activeIncidentRules).map(({ id, message }) => ({ id, message }));
+}
+
 export function fuelGasSafetyMessage(trigger: string): string | undefined {
   return fuelGasRules.find((rule) => rule.id === trigger)?.message;
 }

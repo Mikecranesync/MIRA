@@ -13,7 +13,9 @@ import {
   type ManualSource,
 } from "@/lib/manual-rag";
 import { stripConflictingVendors } from "@/lib/vendor-relevance";
-import { flagDirectiveFor, hazardBanner, matchSafetyStop, safetyFlagHeaders, withSafetyFlag } from "@/lib/safety-classifier";
+import {
+  flagDirectiveFor, matchActiveSafetyIncidents, matchSafetyStop, safetyFlagHeaders, withSafetyFlag,
+} from "@/lib/safety-classifier";
 import { englishSearchQuery } from "@/capabilities/answer-language";
 import { normalizeCitationMarkers, refusalVerdict, stripOrphanCitationMarkers, withStepSafety } from "@/capabilities/answer-shape";
 import { translateForSearch } from "@/capabilities/translate-for-search";
@@ -115,6 +117,7 @@ export const SYSTEM_PROMPT = [
  *
  * Body: { manufacturer?: string; question: string }
  * Returns: { answer, citations: [{ index, title, url, page }], provider }
+ * A provider outage also returns error with the displayable warning and outage message.
  */
 export async function POST(req: Request) {
   if (!process.env.NEON_DATABASE_URL) {
@@ -163,7 +166,8 @@ export async function POST(req: Request) {
   // OWNER DECISION 2026-09-27 (Mike): "no answer blocking, just safety flags".
   // A matched hazard adds a prompt directive and a banner above the answer;
   // it never replaces the answer.
-  const safetyTrigger = matchSafetyStop(question);
+  const activeIncidents = matchActiveSafetyIncidents(question);
+  const safetyTrigger = matchSafetyStop(question) ?? activeIncidents[0]?.id ?? null;
 
   // Non-English questions search the English corpus in English (answered in their own language).
   const searchQuery = await englishSearchQuery(question, translateForSearch);
@@ -198,7 +202,7 @@ export async function POST(req: Request) {
     {
       role: "system",
       content: withStepSafety(
-        safetyTrigger ? `${SYSTEM_PROMPT}\n\n${flagDirectiveFor(safetyTrigger)}` : SYSTEM_PROMPT,
+        safetyTrigger ? `${SYSTEM_PROMPT}\n\n${flagDirectiveFor(safetyTrigger, activeIncidents)}` : SYSTEM_PROMPT,
       ),
     },
     { role: "user", content: userMsg },
@@ -211,15 +215,15 @@ export async function POST(req: Request) {
   });
 
   if (!result) {
+    // The Quickstart client displays error on non-2xx responses. API consumers
+    // also receive the existing answer field with the same guidance.
+    const message = withSafetyFlag(
+      "Sorry — every model provider is unreachable right now. Try again in a minute.",
+      safetyTrigger,
+      activeIncidents,
+    );
     return NextResponse.json(
-      {
-        answer: withSafetyFlag(
-          "Sorry — every model provider is unreachable right now. Try again in a minute.",
-          safetyTrigger,
-        ),
-        citations: [],
-        provider: null,
-      } as AskResponse,
+      { error: message, answer: message, citations: [], provider: null },
       { status: 503, headers: safetyFlagHeaders(safetyTrigger) },
     );
   }
@@ -296,7 +300,7 @@ export async function POST(req: Request) {
 
   return NextResponse.json(
     {
-      answer: safetyTrigger ? `${hazardBanner(safetyTrigger)}\n\n${answerBody}` : answerBody,
+      answer: withSafetyFlag(answerBody, safetyTrigger, activeIncidents),
       citations,
       provider: result.provider,
     } as AskResponse,

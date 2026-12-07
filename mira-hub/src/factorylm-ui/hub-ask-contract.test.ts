@@ -246,6 +246,22 @@ describe("POST /api/hub/ask — L0 unbound generative Ask (ChatGPT-first lock)",
 });
 
 describe("POST /api/hub/ask — safety flag frames the general path, it never blocks it (security-boundaries.md, owner decision 2026-09-27)", () => {
+  it.each([
+    ["There is a gas leak by the heater.", ["leave the area immediately"]],
+    ["There was an arc flash and the CO alarm is sounding.", ["wide berth", "move to fresh air immediately"]],
+    ["I smell propane and the CO alarm is sounding.", ["leave the area immediately", "move to fresh air immediately"]],
+  ])("keeps every active incident warning for %s", async (question, warnings) => {
+    const res = await POST(req({ question }));
+    expect(res.status).toBe(200);
+    const { answer } = await res.json();
+    const [messages] = cascade.cascadeComplete.mock.calls[0] as [Array<{ role: string; content: string }>];
+    const system = messages.filter((message) => message.role === "system").map((message) => message.content).join("\n");
+    for (const warning of warnings) {
+      expect(answer).toContain(warning);
+      expect(system).toContain(warning);
+    }
+  });
+
   it("a hazard report is DETECTED (X-Safety-Flag header, flag directive in the system prompt) but still answers — the rate limiter, retrieval and the provider all still run", async () => {
     // OWNER DECISION 2026-09-27 (Mike): "no answer blocking, just safety flags".
     // Detection is unchanged (same trigger the classifier always matched on

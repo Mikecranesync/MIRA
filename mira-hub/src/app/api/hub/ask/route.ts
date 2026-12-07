@@ -12,7 +12,7 @@ import {
 } from "@/lib/manual-rag";
 import { clientIpHash, rateLimited } from "@/lib/ip-rate-limit";
 import { stripConflictingVendors } from "@/lib/vendor-relevance";
-import { flagDirectiveFor, hazardBanner, matchSafetyStop, safetyFlagHeaders, withSafetyFlag } from "@/lib/safety-classifier";
+import { flagDirectiveFor, hazardBanner, matchActiveSafetyIncidents, matchSafetyStop, safetyFlagHeaders, withSafetyFlag } from "@/lib/safety-classifier";
 import { englishSearchQuery, withAnswerLanguage } from "@/capabilities/answer-language";
 import { citationsUsedInAnswer, normalizeCitationMarkers, refusalVerdict, stripOrphanCitationMarkers, withStepSafety } from "@/capabilities/answer-shape";
 import { translateForSearch } from "@/capabilities/translate-for-search";
@@ -144,7 +144,8 @@ export async function POST(req: Request) {
   // OWNER DECISION 2026-09-27 (Mike): "no answer blocking, just safety flags".
   // A matched hazard adds a prompt directive and a banner above the answer;
   // it never replaces the answer.
-  const safetyTrigger = matchSafetyStop(question);
+  const activeIncidents = matchActiveSafetyIncidents(question);
+  const safetyTrigger = matchSafetyStop(question) ?? activeIncidents[0]?.id ?? null;
 
   // Cost control BEFORE retrieval or inference. This endpoint is authenticated,
   // but authentication is not an allowance: one trial or compromised account
@@ -158,7 +159,7 @@ export async function POST(req: Request) {
     rateLimited("hub-ask-ip", await clientIpHash(), HUB_ASK_MAX_PER_MIN, 60_000)
   ) {
     return NextResponse.json(
-      { error: withSafetyFlag("You are asking faster than MIRA can answer. Try again in a minute.", safetyTrigger) },
+      { error: withSafetyFlag("You are asking faster than MIRA can answer. Try again in a minute.", safetyTrigger, activeIncidents) },
       { status: 429, headers: safetyFlagHeaders(safetyTrigger) },
     );
   }
@@ -248,7 +249,7 @@ export async function POST(req: Request) {
     {
       role: "system",
       content: withStepSafety(withAnswerLanguage(
-        safetyTrigger ? `${SYSTEM_PROMPT}\n\n${flagDirectiveFor(safetyTrigger)}` : SYSTEM_PROMPT,
+        safetyTrigger ? `${SYSTEM_PROMPT}\n\n${flagDirectiveFor(safetyTrigger, activeIncidents)}` : SYSTEM_PROMPT,
       )),
     },
     {
@@ -270,7 +271,7 @@ export async function POST(req: Request) {
   if (!result) {
     return NextResponse.json(
       {
-        answer: withSafetyFlag("Sorry — every model provider is unreachable right now. Try again in a minute.", safetyTrigger),
+        answer: withSafetyFlag("Sorry — every model provider is unreachable right now. Try again in a minute.", safetyTrigger, activeIncidents),
         citations: [],
         provider: null,
         basis: null,
@@ -288,7 +289,7 @@ export async function POST(req: Request) {
   // was retrieved — chunks the model did not cite are a retrieval miss.
   return NextResponse.json(
     {
-      answer: safetyTrigger ? `${hazardBanner(safetyTrigger)}\n\n${answer}` : answer,
+      answer: safetyTrigger ? `${hazardBanner(safetyTrigger, activeIncidents)}\n\n${answer}` : answer,
       citations,
       provider: result.provider,
       basis: citations.length > 0 ? "oem_documentation" : "general_reasoning",

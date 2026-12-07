@@ -198,6 +198,54 @@ describe("manual safety statement on a CITED page (#4508)", () => {
     expect(entries[0]).toMatchObject({ sourceCitationId: "2", page: 73, marker: "ATTENTION" });
   });
 
+  it.each([
+    {
+      scenario: "an explicit OEM DANGER on the second cited page",
+      pageRead: [{ docId: DOC_A, sourceUrl: "raypak.pdf", sourcePage: 19, content: "DANGER: Carbon monoxide can cause death." }],
+      expected: { marker: "DANGER", statement: "Carbon monoxide can cause death.", sourceCitationId: "2", page: 19 },
+    },
+    {
+      scenario: "the manual's ventilation statement when neither cited page has an explicit marker",
+      pageRead: [],
+      expected: {
+        marker: "WARNING (manual text)",
+        statement: "Do not obstruct the openings for combustion and ventilation air.",
+        sourceCitationId: "1",
+        page: 18,
+      },
+    },
+  ])("sends $scenario in the live evidence frame", async ({ pageRead, expected }) => {
+    const raypakPage = (page: number, content: string) => ({
+      ...chunk(page, content),
+      manufacturer: "Raypak",
+      modelNumber: "266A",
+      sourceUrl: "raypak.pdf",
+      title: "Raypak Heater Manual",
+    });
+    domainMock.getNotebook.mockResolvedValueOnce({ id: NB, displayName: "Raypak Heater" });
+    ragMock.retrieveNodeChunks.mockResolvedValue([
+      raypakPage(18, "Do not obstruct the openings for combustion and ventilation air."),
+      raypakPage(19, "The vent terminates outdoors."),
+    ]);
+    ragMock.retrieveCitedPageChunks.mockResolvedValue(pageRead);
+    stubProvider("Keep the combustion air openings clear [1]. The vent terminates outdoors [2].");
+
+    const text = await (await POST(chatReq({
+      message: "What does the manual say about heater ventilation?",
+      sourceDocIds: [DOC_A],
+    }), params)).text();
+
+    expect(sourcesFrame(text).citations.map((c) => c.citationId)).toEqual(["1", "2"]);
+    const entry = {
+      kind: "manual_safety_statement",
+      sourceDocId: DOC_A,
+      sourceTitle: "Raypak Heater Manual",
+      ...expected,
+    };
+    expect(evidenceFrame(text).manualSafetyStatement).toEqual(entry);
+    expect(recorded().evidence.filter(isManualSafetyStatementEntry)).toEqual([entry]);
+  });
+
   it("no citations in the answer → no notice, even with a statement page retrieved", async () => {
     ragMock.retrieveNodeChunks.mockResolvedValue([chunk(73, ATTENTION_TEXT)]);
     stubProvider("The drive retries a configurable number of times.");

@@ -918,7 +918,9 @@ describe("#5941 — one redraft after an unsafe verdict", () => {
     const r = await run(Q_FLAGGED);
     expect(redraftBodies).toHaveLength(0);
     expect(judgeBodies).toHaveLength(1);
-    expect(r.streamed).toBe(SAFETY_STOP);
+    expect(r.streamed).toBe(
+      `⚠️ Give the electrical equipment a wide berth and follow the site's emergency reporting procedure.\n\n${SAFETY_STOP}`,
+    );
     expect(r.outcome.semantic_redraft).toBeUndefined();
   });
 

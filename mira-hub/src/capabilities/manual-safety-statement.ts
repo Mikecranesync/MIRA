@@ -342,17 +342,6 @@ export function citedPagesFor(
 }
 
 /**
- * The manual safety statement an answer's CITED pages carry, or null (#4508).
- *
- * Chunks are grouped exactly as the chat route's `buildCitations` numbers them
- * (and as `withSupportingQuotes` re-reads them): key
- * `${docId}::${sourceUrl}::${sourcePage ?? ""}` (docId omitted for a chunk with none), citationId n = the n-th distinct key.
- * Only the pages behind `citations` are read — the caller passes the EMITTED
- * citations, so a retrieved page the answer did not cite never counts. The
- * citations are walked in ascending citation number. An operating note is
- * reported only when none of the cited pages carries an existing warning.
- */
-/**
  * Stitch chunks from the same cited page in order, collapsing overlap between
  * consecutive chunks so a multi-sentence OEM warning split across a chunk
  * boundary (e.g. Rockwell 1766-UM001P p. 2 splitting right before
@@ -417,6 +406,12 @@ function orderSamePageChunks(items: readonly OrderedPageItem[]): string[] {
     .map((it) => it.content);
 }
 
+/**
+ * Select a notice from the pages behind the emitted citations (#4508).
+ * Citation IDs follow the same page grouping as `buildCitations`. An explicit
+ * OEM marker takes precedence across all cited pages, followed by a prose
+ * warning and then an operating caution. Each tier keeps citation order.
+ */
 export function manualSafetyStatementForCitations(
   citations: readonly CitedSource[],
   chunks: readonly PageChunk[],
@@ -439,14 +434,15 @@ export function manualSafetyStatementForCitations(
     if (i !== undefined) pages[i].push({ content: c.content, order: c.pageChunkOrder ?? null, seq: seq++ });
   }
   const ordered = [...citations].sort((a, b) => Number(a.citationId) - Number(b.citationId));
-  let fallback: ManualSafetyStatementEntry | null = null;
+  let proseWarning: ManualSafetyStatementEntry | null = null;
+  let operatingCaution: ManualSafetyStatementEntry | null = null;
   for (const c of ordered) {
     const rawItems = pages[Number(c.citationId) - 1] ?? [];
     const orderedContents = orderSamePageChunks(rawItems);
     const candidates = orderedContents.length > 1 ? [stitchPageChunks(orderedContents), ...orderedContents] : orderedContents;
     for (const content of candidates) {
       const warning = extractManualSafetyStatement(content);
-      const hit = warning ?? (fallback ? null : extractCitedOperatingCaution(content));
+      const hit = warning ?? (proseWarning || operatingCaution ? null : extractCitedOperatingCaution(content));
       if (!hit) continue;
       const notice: ManualSafetyStatementEntry = {
         kind: 'manual_safety_statement',
@@ -457,9 +453,13 @@ export function manualSafetyStatementForCitations(
         sourceTitle: c.sourceTitle,
         page: c.page,
       };
-      if (warning) return notice;
-      fallback = notice;
+      if (SAFETY_MARKERS.some((marker) => marker === hit.marker)) return notice;
+      if (warning) {
+        proseWarning ??= notice;
+      } else {
+        operatingCaution = notice;
+      }
     }
   }
-  return fallback;
+  return proseWarning ?? operatingCaution;
 }

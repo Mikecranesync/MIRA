@@ -8,7 +8,9 @@
  * classifier's educational carve-out keeps the questions this route exists
  * for answering.
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { Children, isValidElement, type FormEvent, type ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ManualChunk } from "@/lib/manual-rag";
 
 vi.mock("next/headers", () => ({ headers: vi.fn(async () => new Headers({ "x-forwarded-for": "203.0.113.9" })) }));
@@ -28,6 +30,25 @@ vi.mock("@/lib/manual-rag", async (importActual) => ({
 }));
 
 import { POST } from "@/app/api/quickstart/ask/route";
+import QuickstartPage from "@/app/quickstart/page";
+
+const usePageState = vi.hoisted(() => vi.fn<(initial: unknown) => [unknown, (value: unknown) => void]>());
+vi.mock("react", async (importActual) => ({
+  ...(await importActual<typeof import("react")>()),
+  useState: usePageState,
+  useEffect: vi.fn(),
+}));
+
+type Submit = (event: Pick<FormEvent, "preventDefault">) => Promise<void>;
+
+function quickstartSubmit(node: ReactNode): Submit | undefined {
+  if (!isValidElement<{ children?: ReactNode; "data-testid"?: string; onSubmit?: Submit }>(node)) return;
+  if (node.props["data-testid"] === "quickstart-form") return node.props.onSubmit;
+  for (const child of Children.toArray(node.props.children)) {
+    const submit = quickstartSubmit(child);
+    if (submit) return submit;
+  }
+}
 
 function req(body: unknown): Request {
   return new Request("http://test/api/quickstart/ask/", {
@@ -45,7 +66,12 @@ beforeEach(() => {
   cascade.cascadeComplete.mockResolvedValue({ content: "answer", provider: "groq" });
 });
 
-describe("POST /api/quickstart/ask — safety hard-stop (#3876)", () => {
+afterEach(() => {
+  usePageState.mockReset();
+  vi.unstubAllGlobals();
+});
+
+describe("POST /api/quickstart/ask — safety flags (#3876)", () => {
   it("a hazard report is flagged (X-Safety-Flag header, banner above the answer) but retrieval and the provider still run", async () => {
     cascade.cascadeComplete.mockResolvedValue({ content: "Isolate and verify zero energy first, then…", provider: "groq" });
     const res = await POST(req({ question: "Is it safe to work on this live panel with the cover off?" }));
@@ -90,5 +116,64 @@ describe("POST /api/quickstart/ask — safety hard-stop (#3876)", () => {
     expect(res.status).toBe(503);
     expect(res.headers.get("X-Safety-Flag")).toBeTruthy();
     expect((await res.json()).answer).toMatch(/^⚠️/);
+  });
+
+  it("renders the fuel-gas warning and outage after Quickstart submits an odor report", async () => {
+    cascade.cascadeComplete.mockResolvedValue(null);
+    const question = "I smell propane near the heater.";
+    // Supply the typed question and retain state across the two renders. The
+    // actual Quickstart submit handler and error markup run with the real POST.
+    const state: unknown[] = [[], "", question, false, null, null];
+    let stateIndex = 0;
+    usePageState.mockImplementation(() => {
+      const index = stateIndex++;
+      return [state[index], (value) => { state[index] = value; }];
+    });
+    const fetchAsk = vi.fn(async (_url: string, init: RequestInit) => POST(
+      new Request("http://test/api/quickstart/ask/", init),
+    ));
+    vi.stubGlobal("fetch", fetchAsk);
+
+    const submit = quickstartSubmit(QuickstartPage());
+    expect(submit).toBeTypeOf("function");
+    await submit!({ preventDefault: vi.fn() });
+
+    expect(fetchAsk).toHaveBeenCalledWith(
+      expect.stringMatching(/\/api\/quickstart\/ask\/$/),
+      expect.objectContaining({ method: "POST", body: JSON.stringify({ question }) }),
+    );
+    const response = await fetchAsk.mock.results[0].value;
+    expect(response.status).toBe(503);
+    expect(response.headers.get("X-Safety-Flag")).toBe("fuel-gas-leak");
+    stateIndex = 0;
+    const html = renderToStaticMarkup(QuickstartPage());
+    const error = html.match(/data-testid="quickstart-error">([^<]*)<\/div>/)?.[1];
+    expect(error).toContain("leave the area immediately");
+    expect(error).toContain("Call emergency services or the gas supplier from a safe location");
+    expect(error).toContain("every model provider is unreachable right now");
+  });
+
+  it.each([
+    {
+      question: "There is a gas leak by the heater.",
+      directives: ["leave the area immediately"],
+    },
+    {
+      question: "I smell propane and the CO alarm is sounding.",
+      directives: ["leave the area immediately", "move to fresh air immediately"],
+    },
+    {
+      question: "There was an arc flash and the CO alarm is sounding.",
+      directives: ["Give the electrical equipment a wide berth", "move to fresh air immediately"],
+    },
+  ])("keeps active incident guidance for $question", async ({ question, directives }) => {
+    const res = await POST(req({ question }));
+    expect(res.status).toBe(200);
+    const { answer } = await res.json();
+    const [messages] = cascade.cascadeComplete.mock.calls[0];
+    for (const directive of directives) {
+      expect(answer).toContain(directive);
+      expect(messages[0].content).toContain(directive);
+    }
   });
 });

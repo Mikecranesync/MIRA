@@ -3,6 +3,7 @@
 // component stays a thin view.
 
 import {
+  isIncidentNoticeEntry,
   isMachineEvidenceEntry,
   isManualSafetyStatementEntry,
   isSafetyNoticeEntry,
@@ -13,6 +14,7 @@ import {
   type EvidenceBasis,
   type EvidenceCitation,
   type MachineEvidenceEntry,
+  type IncidentNoticeEntry,
   type ManualSafetyStatementEntry,
   type NotebookChatFrame,
   type NotebookIdentityProposalEvent,
@@ -163,6 +165,7 @@ export type StreamResult = {
   /** #6013: the cited manual's own safety statement, carried on the evidence
    *  frame so the finished live answer shows it before the history reload.
    *  Optional so older stream fixtures and readers stay valid. */
+  incidentNotice?: IncidentNoticeEntry;
   manualSafetyStatement?: ManualSafetyStatementEntry | null;
   /** ADR-0038 rule 6: did a terminal `status` frame ACTUALLY arrive? `status`
    *  is the only terminal marker on the wire a client may trust — `[DONE]` is
@@ -327,6 +330,7 @@ export async function readNotebookStream(
             out.manualSafetyStatement = frame.manualSafetyStatement;
           }
         }
+        else if (frame.kind === "incident_notice") out.incidentNotice = frame;
         else if (frame.kind === "safety") {
           out.safetyNotice = { kind: "safety_notice", trigger: frame.trigger };
           onUpdate(out.content, out.citations, out.safetyNotice);
@@ -470,7 +474,7 @@ export type PersistedTurn = {
    *  pair (`safety_notice` display data + `safety_stop` terminal identity).
    *  Non-document entries are split out, never rendered as citations. */
   evidence: Array<
-    EvidenceCitation | MachineEvidenceEntry | VisualObservationEntry | SafetyNoticeEntry | SafetyStopEntry | StoppedAttemptEntry
+    EvidenceCitation | MachineEvidenceEntry | VisualObservationEntry | SafetyNoticeEntry | SafetyStopEntry | IncidentNoticeEntry | StoppedAttemptEntry
   >;
   basis?: string | null;
 };
@@ -538,16 +542,18 @@ export function persistedTurns(rows: PersistedTurn[]): HydratedTurn[] {
     // hydrate it into the same field the live reader fills, so the classic
     // page shows the same warning before and after a reload.
     const hazardNotice = safetyNotice && !terminalSafetyNotice ? safetyNotice : null;
+    const incident = t.evidence.find(isIncidentNoticeEntry);
+    const body = t.answerText ?? (t.answerStatus === "error" && incident
+      ? "No answer provider was available."
+      : t.answerStatus === "insufficient_evidence" && visualEvidence.length > 0
+        ? PHOTO_ABSTENTION_COPY
+        : "I couldn't find that in the selected sources.");
     return [
       { id: `${t.id}-q`, role: "user" as const, content: t.question },
       {
         id: `${t.id}-a`,
         role: "assistant" as const,
-        content:
-          t.answerText ??
-          (t.answerStatus === "insufficient_evidence" && visualEvidence.length > 0
-            ? PHOTO_ABSTENTION_COPY
-            : "I couldn't find that in the selected sources."),
+        content: incident ? `${incident.message}\n\n${body}` : body,
         status: t.answerStatus as HydratedTurn["status"],
         citations: stopped ? [] : citations,
         // 084 (#3387): the persisted basis — the badge survives reload.

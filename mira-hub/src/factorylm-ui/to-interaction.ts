@@ -41,6 +41,8 @@ import { isTerminalSafetyNotice, safetyNoticesOf } from "@/capabilities/conversa
 import {
   isMachineEvidenceEntry,
   isManualSafetyStatementEntry,
+  isIncidentNoticeEntry,
+  type IncidentNoticeEntry,
   isOutputHygieneFailureEntry,
   isProviderFailureEntry,
   isSafetyNoticeEntry,
@@ -311,6 +313,10 @@ function withComponentAttribution(parts: InteractionPart[], label: string | null
   return label ? [{ type: "text", text: componentAttributionText(label) }, ...parts] : parts;
 }
 
+function incidentNoticePart(entry: IncidentNoticeEntry): InteractionPart {
+  return { type: "safety_notice", notice: { severity: "warning", message: entry.message, trigger: entry.kind } };
+}
+
 export function safetyNoticePart(entry: SafetyNoticeEntry): InteractionPart {
   const terminal = isTerminalSafetyNotice(entry);
   return {
@@ -410,12 +416,15 @@ export function partsFromStream(
   const truncated = !result.sawStatus;
   const stopped = opts.stopped === true;
   const nonAnswer = truncated || stopped || result.status === "error";
+  const incidentPrefix = result.incidentNotice && result.incidentNotice.message + "\n\n";
+  const body = incidentPrefix && result.content.startsWith(incidentPrefix) ? result.content.slice(incidentPrefix.length) : result.content;
   const text =
-    result.content ||
+    body ||
     (!nonAnswer && result.status === "insufficient_evidence"
       ? result.statusMessage?.trim() || (result.visualEvidence ? PHOTO_ABSTENTION_COPY : GENERIC_ABSTENTION_COPY)
       : "");
 
+  if (result.incidentNotice) parts.push(incidentNoticePart(result.incidentNotice));
   if (text) parts.push({ type: "text", text });
   // A safety frame is an authoritative server determination even when the
   // stream loses its terminal status. Preserve that warning while continuing
@@ -538,7 +547,7 @@ export function turnsFromPersisted(row: PersistedTurn & { createdAt?: string }, 
   };
 
   const answerId = answerTurnId(row.id);
-  const parts: InteractionPart[] = [];
+  const parts: InteractionPart[] = row.evidence.filter(isIncidentNoticeEntry).map(incidentNoticePart);
   const text =
     row.answerText ??
     (row.answerStatus === "error"
