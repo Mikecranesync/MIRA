@@ -66,7 +66,7 @@ describe("bundled offline drive packs", () => {
   it("includes all bundled packs and excludes ABB DSP overloads from the crosswalk", () => {
     expect(db.prepare(
       "SELECT COUNT(DISTINCT doc_id) AS packs, COUNT(*) AS items FROM pack_items",
-    ).get()).toMatchObject({ packs: 114, items: 3543 });
+    ).get()).toMatchObject({ packs: 120, items: 3559 });
     expect(db.prepare("SELECT COUNT(*) AS mappings FROM concept_mappings").get())
       .toMatchObject({ mappings: 351 });
     expect(db.prepare(`
@@ -131,9 +131,15 @@ describe("bundled offline drive packs", () => {
     ["SINAMICS G120 CU240 p1120", "Ramp-function generator ramp-up time", "SIEMENS_SINAMICS_G120_CU240, PDF p. 587"],
     ["SINAMICS G120C p1120", "Ramp-function generator ramp-up time", "SIEMENS_SINAMICS_G120C_LIST, PDF p. 449"],
     ["SINAMICS G120X F30002", "DC link voltage overvoltage", "SIEMENS_SINAMICS_G120X, PDF p. 845"],
+    ["SINAMICS G120 CU240B-2 DP r2054", "PROFIBUS status", "SIEMENS_SINAMICS_G120_CU240B_2_DP, PDF p. 304"],
+    ["SINAMICS G120 CU240E-2 PN r8854", "PROFINET state", "SIEMENS_SINAMICS_G120_CU240E_2_PN, PDF p. 411"],
+    ["SINAMICS G120C CAN r8610", "CAN First Server SDO", "SIEMENS_SINAMICS_G120C_CAN, PDF p. 315"],
     ["SINAMICS S120 CU310-2 PN X23", "HTL/TTL/SSI encoder interface", "SIEMENS_SINAMICS_S120_CU310_2_PN, PDF p. 265"],
     ["SINAMICS S120 CU310-2 PN X100", "DRIVE-CLiQ interface", "SIEMENS_SINAMICS_S120_CU310_2_PN, PDF p. 268"],
     ["SINAMICS S120 CU310-2 PN X127", "LAN (Ethernet)", "SIEMENS_SINAMICS_S120_CU310_2_PN, PDF p. 274"],
+    ["SINAMICS S120 CU310-2 DP X21", "PROFIBUS interface", "SIEMENS_SINAMICS_S120_CU310_2_DP, PDF p. 290"],
+    ["Danfoss FC 202 5.1.1", "When to Consider Derating", "DANFOSS_FC202_DESIGN_GUIDE, PDF p. 117"],
+    ["Danfoss FC 301 programmable digital inputs", "Programmable digital inputs", "DANFOSS_FC301_CONTROL_REFERENCE, PDF p. 72"],
     ["Interroll MultiControl fault 21", "Network communication error", "INTERROLL_MULTICONTROL_AI_BI, PDF p. 62"],
     ["Kinetix 300 E04", "Motor overtemperature.", "ROCKWELL_KINETIX_300, PDF p. 155"],
     ["PowerFlex 4 d003", "Output Current", "ROCKWELL_POWERFLEX_4, PDF p. 41"],
@@ -183,6 +189,9 @@ describe("bundled offline drive packs", () => {
   });
 
   it.each([
+    ["SINAMICS G120 CU240B-2 DP r8854", "SIEMENS_SINAMICS_G120_CU240E_2_PN"],
+    ["SINAMICS G120C PN r8610", "SIEMENS_SINAMICS_G120C_CAN"],
+    ["Danfoss FC 302 programmable digital inputs", "DANFOSS_FC301_CONTROL_REFERENCE"],
     ["Eaton PowerXL DE1 CANopen", "EATON_POWERXL_DE11_CANOPEN"],
     ["Eaton PowerXL DM1 Basic integrated web server", "EATON_POWERXL_DM1"],
     ["Eaton Rapid Link 5 RAMO5 AS-Interface", "EATON_RAPID_LINK_RASP5"],

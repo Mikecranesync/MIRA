@@ -27,6 +27,11 @@ def pdf_page(path: Path, page: int) -> list[str]:
     return [" ".join(line.split()) for line in data.splitlines()]
 
 
+def model_token(model: str) -> re.Pattern[str]:
+    terms = [re.escape(term) for term in re.split(r"[\s_]+", model)]
+    return re.compile(rf"(?<!\w){'[ _]+'.join(terms)}(?!\w)", re.IGNORECASE)
+
+
 def cited_rows(
     pack: dict, source_name: str, read_page: Callable[[int], list[str]], *, labels_only: bool = False,
 ) -> list[tuple]:
@@ -104,7 +109,7 @@ def import_repository_sources(db: sqlite3.Connection, inputs: Path, sources: lis
             if not model or model.casefold() in models or pack["manufacturer"] != source["manufacturer"]:
                 raise ValueError(f"Invalid or duplicate model in {filename}: {model}")
             models.add(model.casefold())
-            model_pattern = re.compile(rf"(?<!\w){re.escape(model)}(?!\w)", re.IGNORECASE)
+            model_pattern = model_token(model)
 
             def read_page(page: int) -> list[str]:
                 records = [record for record in pages.get(page, []) if model_pattern.search(record)]
@@ -139,15 +144,28 @@ def import_packs(base: Path, inputs: Path, manifest: Path, output: Path) -> None
                 filename = item["pdf"]
                 if Path(filename).name != filename:
                     raise ValueError(f"Expected a manual filename: {filename}")
-                if db.execute(
-                    "SELECT 1 FROM pack_manifests WHERE doc_id = ? OR pdf_sha256 = ?",
-                    (item["docId"], item["pdfSha256"]),
-                ).fetchone():
-                    raise ValueError(f"Duplicate document or source hash: {item['docId']}")
                 path = inputs / filename
                 if sha256(path) != item["pdfSha256"]:
                     raise ValueError(f"Manual checksum changed: {filename}")
-                rows = cited_rows(item, filename, lambda page: pdf_page(path, page))
+                same_source = db.execute(
+                    "SELECT series FROM pack_manifests WHERE pdf_sha256 = ?",
+                    (item["pdfSha256"],),
+                ).fetchall()
+                model = item.get("model", "").strip()
+                pattern = model_token(model) if model else None
+                if same_source and (
+                    pattern is None or not pattern.search(item["series"])
+                    or any(pattern.search(series) for (series,) in same_source)
+                ):
+                    raise ValueError(f"Reused PDF must identify a distinct model: {item['docId']}")
+
+                def read_page(page: int) -> list[str]:
+                    lines = pdf_page(path, page)
+                    if pattern and not any(pattern.search(line) for line in lines):
+                        raise ValueError(f"Model {model} not found on PDF page {page} in {filename}")
+                    return lines
+
+                rows = cited_rows(item, filename, read_page, labels_only=bool(model))
                 db.execute(
                     """INSERT INTO pack_manifests
                        (doc_id, manufacturer, series, pdf_sha256, trust_tier, source_file)
