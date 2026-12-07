@@ -70,9 +70,9 @@ function clientFor(signals: LiveSignalRow[], diffs: Record<string, unknown>[] = 
 describe("notebook machine memory reader", () => {
   it("reads a bounded current torque sample and date-stamped run diff for the exact tenant and machine", async () => {
     const client = clientFor([signal()], [diff()]);
-    const { context, machineMemory, signalCount } = await loadNotebookMachineMemory(client, TENANT, BINDING, NOW);
+    const { context, machineMemory, observations } = await loadNotebookMachineMemory(client, TENANT, BINDING, NOW);
 
-    expect(signalCount).toBe(1);
+    expect(observations).toHaveLength(1);
     expect(machineMemory).toEqual({
       freshness: "live",
       observedAt: new Date(NOW).toISOString(),
@@ -104,7 +104,7 @@ describe("notebook machine memory reader", () => {
     expect(result.machineMemory).toMatchObject({ freshness: "stale", sourceRunDiffId: null, anomaly: null, equipmentId: null });
     expect(result.context).toContain("stale");
     expect(result.context).not.toMatch(/emergency_stop|79|run_diff/);
-    expect(result.signalCount).toBe(0);
+    expect(result.observations).toHaveLength(0);
     expect(client.query).toHaveBeenCalledTimes(1);
   });
 
@@ -133,7 +133,7 @@ describe("notebook machine memory reader", () => {
 
     expect(result.machineMemory).toMatchObject({ freshness: "unavailable", sourceRunDiffId: null, anomaly: null });
     expect(result.context).not.toContain("79");
-    expect(result.signalCount).toBe(0);
+    expect(result.observations).toHaveLength(0);
     expect(client.query).toHaveBeenCalledTimes(1);
   });
 

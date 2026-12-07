@@ -280,7 +280,12 @@ import {
   type MachineContextPacket,
 } from "@/lib/machine-context-packet";
 import { sanitizeMachineMemoryField } from "@/lib/machine-memory-sanitize";
-import { loadNotebookMachineMemory, unavailableNotebookMachineMemory } from "@/lib/notebook-machine-memory";
+import {
+  isLiveSafetyStateQuestion,
+  loadNotebookMachineMemory,
+  relevantLiveObservations,
+  unavailableNotebookMachineMemory,
+} from "@/lib/notebook-machine-memory";
 import { clampSpan, fetchMachineHistory, parseAnchor, type HistoryCoverage } from "@/lib/machine-history";
 import {
   blockingLookHazard,
@@ -4355,9 +4360,9 @@ async function handleChatTurn(
 
   // A live reading can support an operating symptom. It cannot fill a manual-value,
   // wrong-machine or component hold, or relax any of the output gates below.
+  const relevantReadings = liveMemory ? relevantLiveObservations(liveMemory, message) : [];
   const liveSymptomEvidence = Boolean(
-    machineMemory?.freshness === "live" && liveMemory && liveMemory.signalCount > 0 &&
-    /\b(?:dragging|stopped|running|tripped|torque spike|speed drop|live telemetry|current status)\b/i.test(message) &&
+    relevantReadings.length > 0 &&
     !asksForDocumentedValue(message, oemModel?.value) && !asksWhereOnThisEquipment(message, oemModel?.value) &&
     !libraryNotForAsk && !unidentifiedServiceText && !photoPartLookup && !photoPartCompatibilityText &&
     !unboundManualRequest && !retrievalDiagnostics.siblingOfRecordAsk && !retrievalDiagnostics.ambiguousModelAsk &&
@@ -4368,7 +4373,7 @@ async function handleChatTurn(
   // signals are fresh. Earlier replies and manual pages cannot establish it.
   const unverifiedLiveStatus =
     machineMemory && !safetyTrigger && !electricalHazardDirective &&
-    /^\s*(?:is|has)\s+(?:the\s+)?(?:e[ -]?stop|emergency stop|fault(?: alarm)?)\s+(?:active|on|tripped|engaged)(?:\s+(?:right now|now|currently))?\s*\??\s*$/i.test(message)
+    isLiveSafetyStateQuestion(message)
       ? (machineMemory.freshness === "live" ? "" : `Live telemetry is ${machineMemory.freshness}. `) +
         "I can’t verify the current safety or fault state from this snapshot. Check the machine’s local status display from a safe position."
       : null;
@@ -5028,7 +5033,7 @@ async function handleChatTurn(
         : basePrompt;
   const withMachine = machineSection ? `${withHazard}\n\n${machineSection}` : withHazard;
   const withLiveMemory = liveMemory
-    ? `${withMachine}\n\nLIVE TELEMETRY RULES: The live_telemetry reference block is a read-only snapshot for this notebook's confirmed machine. When using it, name Live telemetry, the reading age and quality, and what was observed. Cite manual claims separately using their page markers. Historical run differences and earlier chat messages establish only past observations. If the snapshot is stale or unavailable, say so when asked about current operation and leave current E-stop, fault and machine state unverified. A missing individual signal is always unknown, even if other readings are fresh. A reading never authorizes touching, restarting or working on equipment, and does not establish a rated value or a root cause.`
+    ? `${withMachine}\n\nLIVE TELEMETRY RULES: The live_telemetry reference block is a read-only snapshot for this notebook's confirmed machine. Use only readings relevant to the question. When citing a reading, copy its exact "Live telemetry: tag = value" text onto its own line and give its age and quality separately. Cite manual claims separately using their page markers. Historical run differences and earlier chat messages establish only past observations. Always leave current E-stop, fault and machine state unverified when asked to confirm safety state. If the snapshot is stale or unavailable, say so when asked about current operation. A missing individual signal is always unknown, even if other readings are fresh. A reading never authorizes touching, restarting or working on equipment, and does not establish a rated value or a root cause.`
     : withMachine;
   // Visual (photographed nameplate) evidence rides after machine evidence; with
   // none the string is byte-identical to before.
@@ -6822,7 +6827,8 @@ async function handleChatTurn(
         citations: emittedCitations,
         sourceSnapshot: docIds,
       };
-      const hasLiveBasis = served && !refused && !outputRejected && liveSymptomEvidence && /\blive telemetry\b/i.test(answerText);
+      const hasLiveBasis = served && !refused && !outputRejected && liveSymptomEvidence &&
+        answerText.split(/\r?\n/).some((line) => relevantReadings.includes(line.trim()));
       const evidenceFrame: NotebookBasisEvidenceFrame = hasLiveBasis
         ? {
             kind: "evidence",

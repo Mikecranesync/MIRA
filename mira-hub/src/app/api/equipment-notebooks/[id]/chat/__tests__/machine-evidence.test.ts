@@ -721,8 +721,8 @@ describe("notebook live machine memory (C6)", () => {
     expect(dbMock.calls.some(({ sql }) => /live_signal_cache|FROM run_diff/.test(sql))).toBe(false);
   });
 
-  function liveSignal(overrides: Record<string, unknown> = {}): Handler {
-    return [/FROM live_signal_cache/, { rows: [{
+  function signalRow(overrides: Record<string, unknown> = {}) {
+    return {
       plc_tag: "Conveyor/torque_pct",
       last_value_numeric: "73",
       last_value_text: null,
@@ -734,7 +734,11 @@ describe("notebook live machine memory (C6)", () => {
       latest_quality: "good",
       freshness_status: "live",
       ...overrides,
-    }] }];
+    };
+  }
+
+  function liveSignal(overrides: Record<string, unknown> = {}): Handler {
+    return [/FROM live_signal_cache/, { rows: [signalRow(overrides)] }];
   }
 
   it("sends fresh readings and the run diff to the provider alongside manual evidence, and records draft provenance", async () => {
@@ -755,7 +759,7 @@ describe("notebook live machine memory (C6)", () => {
       [/FROM cmms_equipment/, { rows: [{ id: ASSET }] }],
     ];
     vi.stubGlobal("fetch", vi.fn(async () => new Response(
-      providerStream("Live telemetry observed torque at 73%. See the drive manual [1]."),
+      providerStream("Live telemetry: Conveyor/torque_pct = 73\n\nSee the drive manual [1]."),
       { status: 200 },
     )));
     const result = await frames(await POST(req(ask), params));
@@ -777,29 +781,74 @@ describe("notebook live machine memory (C6)", () => {
       kind: "notebook_live_machine_memory",
       snapshot: evidence?.machineMemory,
     });
+    expect(persistedTurn<{ basis: string }>().basis).toBe("live_machine_evidence");
     expect(dbMock.calls.find(({ sql }) => /FROM live_signal_cache/.test(sql))?.values.slice(0, 2)).toEqual([TENANT, UNS]);
     expect(dbMock.calls.find(({ sql }) => /FROM run_diff/.test(sql))?.values).toEqual([TENANT, UNS]);
   });
 
-  it("reports a dead link as stale even when its cached E-stop reading was just received", async () => {
+  it.each([
+    ["live", "Can you tell me whether the E-stop is engaged?"],
+    ["mixed", "Please check if the emergency stop button is pressed."],
+    ["stale", "Is the E-stop active right now?"],
+    ["unavailable", "What's the current state of the safety interlock?"],
+    ["live", "Has the fault alarm cleared?"],
+  ])("requires local confirmation with %s telemetry for %s", async (freshness, message) => {
     vi.stubEnv("NOTEBOOK_LIVE_MACHINE_MEMORY_ENABLED", "true");
-    dbMock.handlers = [liveSignal({
+    const estop = {
       plc_tag: "Conveyor/estop_status",
       last_value_numeric: null,
       last_value_bool: true,
-      latest_quality: "bad",
-      freshness_status: "stale",
-    })];
-    const result = await frames(await POST(req({ ...ask, message: "Is the E-stop active right now?" }), params));
-    expect(result.find((frame) => frame.kind === "evidence")).toMatchObject({
-      machineMemory: { freshness: "stale", sourceRunDiffId: null },
-    });
+    };
+    const badEstop = signalRow({ ...estop, latest_quality: "bad", freshness_status: "stale" });
+    const signals = freshness === "live" ? [signalRow(estop)]
+      : freshness === "mixed" ? [signalRow(), badEstop]
+      : freshness === "stale" ? [badEstop]
+      : [];
+    dbMock.handlers = [[/FROM live_signal_cache/, { rows: signals }]];
+
+    const result = await frames(await POST(req({ ...ask, message }), params));
+    const expectedFreshness = freshness === "mixed" ? "live" : freshness;
+    const evidence = result.find((frame) => frame.kind === "evidence");
+    expect(evidence?.machineMemory).toMatchObject({ freshness: expectedFreshness, sourceRunDiffId: null });
+    expect(evidence?.basis).not.toBe("live_machine_evidence");
     expect(result.find((frame) => frame.kind === "status")).toMatchObject({
       status: "insufficient_evidence",
-      message: expect.stringContaining("Live telemetry is stale."),
+      message: expect.stringContaining("Check the machine’s local status display from a safe position."),
     });
     expect(vi.mocked(fetch)).not.toHaveBeenCalled();
-    expect(dbMock.calls.some(({ sql }) => /FROM run_diff/.test(sql))).toBe(false);
+    if (signals.length === 0 || freshness === "stale") {
+      expect(dbMock.calls.some(({ sql }) => /FROM run_diff/.test(sql))).toBe(false);
+    }
+  });
+
+  it("keeps educational E-stop questions on the normal documentation path", async () => {
+    vi.stubEnv("NOTEBOOK_LIVE_MACHINE_MEMORY_ENABLED", "true");
+    dbMock.handlers = [liveSignal()];
+    const result = await frames(await POST(req({ ...ask, message: "What is an E-stop used for?" }), params));
+    expect(result.find((frame) => frame.kind === "status")?.status).toBe("answered");
+    expect(vi.mocked(fetch)).toHaveBeenCalled();
+  });
+
+  it.each([
+    ["Conveyor/cabinet_temperature", "Live telemetry does not include conveyor speed. Look for possible causes."],
+    ["Conveyor/cabinet_temperature", "Live telemetry: Conveyor/cabinet_temperature = 73"],
+    ["Conveyor/speed", "Live telemetry does not show why the conveyor stopped."],
+    ["Conveyor/speed", "Live telemetry: Conveyor/speed = 730"],
+  ])("retains the fresh %s snapshot without awarding live basis for %s", async (plc_tag, answer) => {
+    vi.stubEnv("NOTEBOOK_LIVE_MACHINE_MEMORY_ENABLED", "true");
+    dbMock.handlers = [liveSignal({ plc_tag })];
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(providerStream(answer), { status: 200 })));
+
+    const result = await frames(await POST(req({ ...ask, message: "Why has this conveyor stopped?" }), params));
+    expect(result.find((frame) => frame.kind === "status")?.status).toBe("answered");
+    expect(result.find((frame) => frame.kind === "evidence")).toMatchObject({
+      basis: "general_reasoning",
+      machineMemory: { freshness: "live" },
+    });
+    expect(persistedTurn<{ basis: string; evidence: { kind?: string }[] }>()).toMatchObject({
+      basis: "general_reasoning",
+      evidence: expect.arrayContaining([expect.objectContaining({ kind: "notebook_live_machine_memory" })]),
+    });
   });
 
   it("keeps guidance and marks a failed telemetry read as unavailable", async () => {

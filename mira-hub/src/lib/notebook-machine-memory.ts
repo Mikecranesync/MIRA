@@ -15,7 +15,7 @@ type Binding = { entityId: string; unsPath: string };
 interface NotebookMachineMemoryRead {
   context: string;
   machineMemory: NotebookMachineMemorySnapshot;
-  signalCount: number;
+  observations: { tag: string; citation: string }[];
 }
 
 function emptyRead(
@@ -35,7 +35,7 @@ function emptyRead(
       anomaly: null,
       equipmentId: null,
     },
-    signalCount: 0,
+    observations: [],
   };
 }
 
@@ -63,6 +63,62 @@ function readSignal(signal: LiveSignalRow, nowMs: number) {
 
 function field(value: unknown): string {
   return sanitizeMachineMemoryField(typeof value === "string" ? value.replace(/\s+/g, " ").trim() : value);
+}
+
+const SAFETY_SUBJECT = String.raw`(?:(?:the|an?|any|this|that|my|our)\s+)?(?:e[\s-]?stop(?:\s+button)?|emergency[\s-]+stop(?:\s+button)?|fault(?:\s+alarm)?|safety\s+(?:interlock|relay)|guard\s+interlock)`;
+const SAFETY_STATE = String.raw`(?:active|on|off|tripp(?:ed|ing)|engaged|pressed|latched|released|set|triggered|reset|clear(?:ed)?|open|closed|healthy|asserted|deasserted)`;
+const STATE_CLAUSE = String.raw`${SAFETY_SUBJECT}\s+(?:(?:is|are|has|have)(?:n't)?\s+)?(?:(?:currently|still|now|already|not)\s+)*${SAFETY_STATE}\b`;
+const DIRECT_STATE_END = String.raw`(?:\s+(?:right now|at the moment|now|currently))?(?=\s*(?:[?!.]|$)|\s+(?:and|or)\b)`;
+const SAFETY_VERIFICATION_PREFIX = /^(?:(?:(?:can|could|would|will)\s+you\s+)?(?:(?:tell|show)\s+(?:me|us)|check|confirm|verify)|how\s+(?:can|do)\s+(?:i|we)\s+(?:tell|check|know|verify))\s+(?:(?:if|whether)\s+)?/i;
+const SAFETY_INVERTED_QUESTION = new RegExp(
+  String.raw`^(?:(?:is|are|has|have)(?:n't)?\s+${STATE_CLAUSE}|did(?:n't)?\s+${SAFETY_SUBJECT}\s+(?:trip|trigger|engage|release|clear|activate)\b)${DIRECT_STATE_END}`,
+  "i",
+);
+const SAFETY_STATUS_QUESTION = new RegExp(
+  String.raw`^(?:what(?:'s| is)\s+)?(?:(?:the\s+)?(?:current\s+)?(?:state|status)\s+of\s+${SAFETY_SUBJECT}|${SAFETY_SUBJECT}\s+(?:state|status))\b${DIRECT_STATE_END}`,
+  "i",
+);
+const SAFETY_STATE_CLAUSE = new RegExp(String.raw`^${STATE_CLAUSE}${DIRECT_STATE_END}`, "i");
+
+/** Distinguish a request to verify the machine right now from a definition or reported observation. */
+export function isLiveSafetyStateQuestion(message: string): boolean {
+  const text = message.trim().replace(/[‐‑‒–—]/g, "-").replace(/[‘’]/g, "'").replace(/^please\s+/i, "");
+  const query = text.replace(SAFETY_VERIFICATION_PREFIX, "");
+  return SAFETY_INVERTED_QUESTION.test(query) ||
+    SAFETY_STATUS_QUESTION.test(query) ||
+    ((query !== text || query.endsWith("?")) && SAFETY_STATE_CLAUSE.test(query));
+}
+
+// The tag leaf expresses the measurement. Sharing an asset path alone
+// does not make every reading relevant to the reported symptom.
+const GENERIC_TAG_WORDS = new Set([
+  "actual", "belt", "cabinet", "conveyor", "current", "drive", "feedback", "input", "machine", "motor",
+  "output", "signal", "state", "status", "value", "vfd",
+]);
+const SYMPTOM_SIGNALS = [
+  [/\b(?:drag(?:s|ging)?|slowing|load|stall(?:s|ed|ing)?)\b/, /\b(?:torque|current|amps|load|speed)\b/],
+  [/\b(?:stop(?:s|ped|ping)?|run(?:s|ning)?|mov(?:e|es|ing)|motion)\b/, /\b(?:run|running|speed|rpm|motion|stop|stopped|torque)\b/],
+  [/\b(?:trip(?:s|ped|ping)?|fault(?:s|ed|ing)?)\b/, /\b(?:trip|fault|alarm)\b/],
+  [/\b(?:overheat(?:s|ed|ing)?|temperature)\b/, /\b(?:temp|temperature)\b/],
+  [/\b(?:amps|amperage|(?:motor|drive|load) current|current draw)\b/, /\b(?:amps|current)\b/],
+] as const;
+
+export function relevantLiveObservations(read: NotebookMachineMemoryRead, message: string): string[] {
+  const question = normalizeTagPath(message).replace(/_/g, " ");
+  const words = new Set(question.split(" "));
+  const asksForSnapshot = /\b(?:show|list|summarize)\b.{0,32}\b(?:live telemetry|live readings|current readings)\s*$/.test(question);
+  if (!asksForSnapshot &&
+      !/\b(?:live|measured|observed|reading|readings|right now|currently|current status)\b/.test(question) &&
+      !SYMPTOM_SIGNALS.some(([ask]) => ask.test(question))) {
+    return [];
+  }
+  return read.observations.filter(({ tag }) => {
+    const leaf = tag.split(/[./]/).pop() ?? "";
+    const measurement = normalizeTagPath(leaf.replace(/([a-z0-9])([A-Z])/g, "$1 $2")).replace(/_/g, " ");
+    return asksForSnapshot ||
+      measurement.split(" ").some((word) => word.length >= 3 && !GENERIC_TAG_WORDS.has(word) && words.has(word)) ||
+      SYMPTOM_SIGNALS.some(([ask, signal]) => ask.test(question) && signal.test(measurement));
+  }).map(({ citation }) => citation);
 }
 
 function recentDiffSignal(diff: MachineMemoryDiff, readings: ReturnType<typeof readSignal>[], nowMs: number) {
@@ -114,9 +170,13 @@ export async function loadNotebookMachineMemory(
   const related = linked?.reading;
   const ordered = related ? [related, ...live.filter((reading) => reading !== related)] : live;
   const selected = ordered.slice(0, MAX_LIVE_TAGS_IN_PROMPT);
-  const lines = selected.map(({ signal, age, quality }) => {
-    return `- ${field(signal.plc_tag)} = ${field(cachedSignalValue(signal))} (age ${Math.floor((age ?? 0) / 1000)} s since receipt, quality ${quality})`;
+  const observations = selected.map(({ signal }) => {
+    const tag = field(signal.plc_tag);
+    return { tag, citation: `Live telemetry: ${tag} = ${field(cachedSignalValue(signal))}` };
   });
+  const lines = selected.map(({ age, quality }, index) =>
+    `- ${observations[index].citation} (age ${Math.floor((age ?? 0) / 1000)} s since receipt, quality ${quality})`,
+  );
   if (stale) lines.push("- Stale signal values were withheld. State for those signals is unconfirmed.");
   if (diff) {
     const timestamp = new Date(observedMs - (ageMs(diff.event_timestamp, observedMs) ?? 0)).toISOString();
@@ -146,6 +206,6 @@ export async function loadNotebookMachineMemory(
       anomaly,
       equipmentId: equipmentResult?.rows[0]?.id === binding.entityId ? binding.entityId : null,
     },
-    signalCount: selected.length,
+    observations,
   };
 }
