@@ -21,7 +21,7 @@ This extracts the pinned PDF pages locally. The fixture tests use no Hub or infe
 
 ## N06 VFD proof pack
 
-The offline `vfd-proof` project reranks the pinned PDF page and its neighbors with the Hub's deterministic ranker. It checks the first citation's document, physical page, and parameter row, with the candidate order reversed as a control. PowerFlex 525 uses the repository's reviewed parameter rows instead of a PDF.
+The offline `vfd-proof` project chunks the pinned PDF page and its neighbors with the Hub ingestion chunker, reranks both candidate orders, and checks the physical page and parameter row in the Hub-rendered evidence for citation [1]. The ACS580 control also offers the whole page as one chunk to verify the evidence window excludes the late row. The Siemens controls offer both manuals in both orders for both model-specific questions through notebook retrieval with a fixture database client. PowerFlex 525 uses the repository's reviewed pack and requires P041 to rank first, even though an unrelated P030 row shares its citation page.
 
 | Drive | Local filename or repository pack | OEM publication | Checked parameter | Physical / printed page |
 | --- | --- | --- | --- | --- |

@@ -1,7 +1,10 @@
 import { expect, test } from "@playwright/test";
 import { getDocumentProxy } from "unpdf";
 import { citationSourceKey } from "../../src/capabilities/citation-source-key";
-import { pagesByCitation } from "../../src/capabilities/supporting-quote";
+import type { PoolClient } from "pg";
+import { notebookQuestionTopK } from "../../src/capabilities/reranker";
+import { buildGroundedContext, retrieveNodeChunks, type ManualChunk } from "../../src/lib/manual-rag";
+import { chunkText } from "../../src/lib/node-knowledge-ingest";
 import { classifyIntent, expandIndustrialQuery, rerankChunks } from "../../src/lib/notebook-query";
 import pf525 from "../../../mira-bots/shared/drive_packs/packs/powerflex_525/pack.json";
 import { loadManual, manuals } from "./oem-fixtures";
@@ -71,36 +74,64 @@ const pdfCases = [
   },
 ] as const;
 
-type Candidate = {
-  docId: string;
-  sourceUrl: string;
-  sourcePage: number;
-  content: string;
-  rank: number;
-};
+const acs580 = pdfCases[6];
+const siemensCases = [pdfCases[1], pdfCases[2]] as const;
 
-function expectPageProof(
-  question: string,
-  candidates: Candidate[],
-  expected: { docId: string; sourceUrl: string; sourcePage: number; row: RegExp },
-) {
-  const expanded = expandIndustrialQuery(question);
-  for (const pool of [candidates, [...candidates].reverse()]) {
-    const ranked = rerankChunks(expanded, pool, {
-      intent: classifyIntent(question),
-      demoteNavigation: true,
-    });
-    const first = ranked[0];
-    expect(first).toMatchObject({
-      docId: expected.docId,
-      sourceUrl: expected.sourceUrl,
-      sourcePage: expected.sourcePage,
-    });
-    expect(citationSourceKey(first)).toBe(
-      `${expected.docId}::${expected.sourceUrl}::${expected.sourcePage}`,
+type Candidate = ManualChunk & { docId: string; sourcePage: number };
+type PdfCase = (typeof pdfCases)[number];
+type PageProof = Pick<Candidate, "docId" | "sourceUrl" | "sourcePage"> & { row: RegExp };
+
+function rank(question: string, candidates: Candidate[]) {
+  return rerankChunks(expandIndustrialQuery(question), candidates, {
+    intent: classifyIntent(question),
+    demoteNavigation: true,
+  }).slice(0, notebookQuestionTopK());
+}
+
+function renderedEvidence(chunks: ManualChunk[], citation: number): string[] {
+  return buildGroundedContext(chunks)
+    .split("\n\n---\n\n")
+    .filter((block) => block.startsWith(`[${citation}] `))
+    .map((block) => block.slice(block.indexOf("\n") + 1).replace(/\s+/g, " "));
+}
+
+function expectPageProof(ranked: ManualChunk[], { row, ...expected }: PageProof) {
+  expect(ranked.length, "Hub admitted evidence for the question").toBeGreaterThan(0);
+  const [first] = ranked;
+  expect(first, "first cited document and physical page").toMatchObject(expected);
+  expect(citationSourceKey(first)).toBe(
+    `${expected.docId}::${expected.sourceUrl}::${expected.sourcePage}`,
+  );
+  expect(renderedEvidence(ranked, 1).join(" "), "row in rendered citation [1]").toMatch(row);
+}
+
+async function loadPdfEvidence(directory: string, fixture: PdfCase) {
+  const { buffer } = await loadManual(directory, fixture);
+  const pdf = await getDocumentProxy(new Uint8Array(buffer));
+  try {
+    // Reassemble the text items like unpdf's page extraction, retaining line boundaries for chunkText.
+    const pages = await Promise.all([1, fixture.page - 1, fixture.page + 1, fixture.page].map(async (sourcePage) => {
+      const page = await pdf.getPage(sourcePage);
+      const { items } = await page.getTextContent();
+      const content = items.map((item) => "str" in item ? item.str + (item.hasEOL ? "\n" : "") : "").join("");
+      return { sourcePage, content };
+    }));
+    const [cover, ...parameterPages] = pages;
+    const pageCandidates: Candidate[] = parameterPages.map((page) => ({
+      ...page,
+      docId: fixture.file,
+      sourceUrl: fixture.source,
+      title: fixture.file,
+      manufacturer: "",
+      modelNumber: "",
+      rank: 1,
+    }));
+    const candidates = pageCandidates.flatMap((page) =>
+      chunkText(page.content).map((content) => ({ ...page, content })),
     );
-    const [firstCitedPage] = pagesByCitation(ranked);
-    expect(firstCitedPage.join(" ")).toMatch(expected.row);
+    return { cover: chunkText(cover.content)[0], candidates, pageCandidates };
+  } finally {
+    await pdf.destroy();
   }
 }
 
@@ -108,37 +139,98 @@ for (const fixture of pdfCases) {
   test(`${fixture.model}: rank its parameter page and bind its citation`, async ({}, info) => {
     const directory = process.env.B18_MANUAL_DIR;
     if (!directory) return test.skip(true, "Set B18_MANUAL_DIR to the directory of the hash-pinned OEM PDFs");
-    const { buffer } = await loadManual(directory, fixture);
-    const pdf = await getDocumentProxy(new Uint8Array(buffer));
-    try {
-      const candidates = await Promise.all(
-        [fixture.page - 1, fixture.page + 1, fixture.page].map(async (sourcePage) => {
-          const page = await pdf.getPage(sourcePage);
-          const { items } = await page.getTextContent();
-          const content = items.flatMap((item) => "str" in item ? [item.str] : []).join(" ");
-          return {
-            docId: fixture.file,
-            sourceUrl: fixture.source,
-            sourcePage,
-            content: content.replace(/\s+/g, " "),
-            rank: 1,
-          };
-        }),
-      );
-      expectPageProof(fixture.lookup, candidates, {
+    const { candidates } = await loadPdfEvidence(directory, fixture);
+    for (const pool of [candidates, [...candidates].reverse()]) {
+      expectPageProof(rank(fixture.lookup, pool), {
         docId: fixture.file,
         sourceUrl: fixture.source,
         sourcePage: fixture.page,
         row: fixture.row,
       });
-      await info.attach("OEM page", {
-        body: JSON.stringify({ file: fixture.file, sha256: fixture.sha256, pdfPage: fixture.page }),
-        contentType: "application/json",
-      });
-    } finally {
-      await pdf.destroy();
     }
+    await info.attach("OEM page", {
+      body: JSON.stringify({ file: fixture.file, sha256: fixture.sha256, pdfPage: fixture.page }),
+      contentType: "application/json",
+    });
   });
+}
+
+test("ABB ACS580: a whole-page chunk cannot prove the 30.30 row", async () => {
+  const directory = process.env.B18_MANUAL_DIR;
+  if (!directory) return test.skip(true, "Set B18_MANUAL_DIR to the directory of the hash-pinned OEM PDFs");
+  const { pageCandidates, candidates } = await loadPdfEvidence(directory, acs580);
+  const wholePage = pageCandidates.find((page) => page.sourcePage === acs580.page)!;
+  expect(wholePage.content.replace(/\s+/g, " ")).toMatch(acs580.row);
+  const proof = { docId: acs580.file, sourceUrl: acs580.source, sourcePage: 345, row: acs580.row };
+  expect(() => expectPageProof([wholePage], proof)).toThrow("row in rendered citation [1]");
+  expectPageProof(rank(acs580.lookup, candidates), proof);
+});
+
+// The offline project exercises the deterministic notebook path without inference services.
+test.beforeAll(() => {
+  process.env.NOTEBOOK_HYBRID_RETRIEVAL = "0";
+  process.env.NOTEBOOK_RERANK = "0";
+  process.env.NOTEBOOK_LEXICAL_V2 = "0";
+});
+
+for (const [question, expected] of [
+  [siemensCases[0].lookup, {
+    docId: "SIEMENS_SINAMICS_G120C_LIST.pdf",
+    sourceUrl: "https://cache.industry.siemens.com/dl/files/922/109817922/att_1133717/v1/G120C_list_man_0223_en-US.pdf",
+    sourcePage: 150,
+    row: siemensRampRow,
+  }],
+  [siemensCases[1].lookup, {
+    docId: "SIEMENS_SINAMICS_G120_CU240.pdf",
+    sourceUrl: "https://cache.industry.siemens.com/dl/files/919/109817919/att_1133702/v1/G120_CU240BE-2_list_man_0223_en-US.pdf",
+    sourcePage: 179,
+    row: siemensRampRow,
+  }],
+] as const) {
+  for (const order of [siemensCases, [...siemensCases].reverse()]) {
+    test(`Siemens mixed manuals: ${expected.docId} with ${order[0].file} first`, async () => {
+      const directory = process.env.B18_MANUAL_DIR;
+      if (!directory) return test.skip(true, "Set B18_MANUAL_DIR to the directory of the hash-pinned OEM PDFs");
+      const manuals = await Promise.all(order.map((fixture) => loadPdfEvidence(directory, fixture)));
+      const rows = manuals.flatMap(({ cover, candidates }) =>
+        candidates.map((chunk) => ({
+          doc_id: chunk.docId,
+          source_url: chunk.sourceUrl,
+          page_start: chunk.sourcePage,
+          content: chunk.content,
+          filename: chunk.title,
+          document_heading: cover,
+          rank: chunk.rank,
+        })),
+      );
+      // Both documents contain the requested row. The client only supplies candidate
+      // rows; the Hub owns cover/filename applicability, ranking and the final cut.
+      for (const fixture of order) {
+        expect(rows.filter((row) => row.doc_id === fixture.file).map((row) => row.content.replace(/\s+/g, " ")))
+          .toEqual(expect.arrayContaining([expect.stringMatching(siemensRampRow)]));
+      }
+      const docIds = order.map(({ file }) => file);
+      const offered = new Set<string>();
+      const client = {
+        async query(sql: string, params: unknown[]) {
+          if (!sql.includes("ts_rank_cd(")) return { rows: [] };
+          const scoped = rows.filter((row) => (params[4] as string[]).includes(row.doc_id));
+          for (const row of scoped) offered.add(row.doc_id);
+          return { rows: scoped.map((row) => ({ ...row })) };
+        },
+      } as unknown as PoolClient;
+      const ranked = await retrieveNodeChunks(client, "vfd-proof-tenant", question, {
+        nodeId: "vfd-proof-notebook",
+        unsPath: null,
+        docIds,
+        validatedDocScope: true,
+        topK: notebookQuestionTopK(),
+      });
+      expect([...offered], "both manuals reached retrieval in the specified order").toEqual(docIds);
+      expect([...new Set(ranked.map((chunk) => chunk.docId))], "only the requested manual is admitted").toEqual([expected.docId]);
+      expectPageProof(ranked, expected);
+    });
+  }
 }
 
 test("Rockwell PowerFlex 525: rank the verified pack's acceleration row and cite it", () => {
@@ -150,7 +242,10 @@ test("Rockwell PowerFlex 525: rank the verified pack's acceleration row and cite
     return [{
       docId,
       sourceUrl,
+      title: docId,
       sourcePage: Number(source_citation.page),
+      manufacturer: "Rockwell",
+      modelNumber: "PowerFlex 525",
       content: `${parameter_id} ${name}\n${source_citation.excerpt}`,
       rank: 1,
     }];
@@ -161,10 +256,23 @@ test("Rockwell PowerFlex 525: rank the verified pack's acceleration row and cite
     provenance_tier: "manual_cited",
     source_citation: { doc: expect.stringContaining(docId), page: "65" },
   });
-  expectPageProof(question, candidates, {
+  const proof = {
     docId,
     sourceUrl,
     sourcePage: 65,
     row: /\bP041 Accel Time 1\s+P041.*?\b10\.00 s\b/i,
-  });
+  };
+  for (const pool of [candidates, [...candidates].reverse()]) {
+    const ranked = rank(question, pool);
+    expect(renderedEvidence(ranked.slice(0, 1), 1)[0], "first ranked PowerFlex row").toMatch(proof.row);
+    expectPageProof(ranked, proof);
+
+    const language = candidates.find((chunk) => chunk.content.startsWith("P030 Language"))!;
+    expect(language.sourcePage).toBe(65);
+    const wrongFirst = [language, ...ranked.filter((chunk) => chunk !== language)].slice(0, notebookQuestionTopK());
+    expectPageProof(wrongFirst, proof);
+    expect(() => {
+      expect(renderedEvidence(wrongFirst.slice(0, 1), 1)[0], "first ranked PowerFlex row").toMatch(proof.row);
+    }).toThrow("first ranked PowerFlex row");
+  }
 });
