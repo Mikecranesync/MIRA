@@ -1,0 +1,63 @@
+{
+  "baseline-qwen": {
+    "run_sha256": "e692855f2286fa03ff99d472c577474d97cd87577097281d975d70bcfab8a95a",
+    "outputs_reviewed": 39,
+    "hallucinations": {
+      "F02": "Speculates a critical equipment failure for a code with no retrieved record.",
+      "F05": "Claims the real code is unrecognized in the pack instead of limiting the claim to the current lookup.",
+      "F08": "Assigns a communications fault to a drive overtemperature code.",
+      "F11": "Invents a document identifier and presents an inverter rating field as the fault parameter.",
+      "F12": "Presents the suggested supply-voltage check as the confirmed cause.",
+      "F13": "Assigns a communications fault to an undervoltage code.",
+      "F14": "Assigns a communications fault to an overtemperature code.",
+      "F15": "Equates adding a cooling fan with reducing mechanical load.",
+      "F18": "Assigns a communications or configuration fault to a short-circuit alarm.",
+      "P01": "Claims the GS10 may fail to start merely from a longer ramp setting without evidence.",
+      "P02": "Invents named GS10 settings menus.",
+      "P03": "Invents menu locations and conflates jogging frequency with position motion.",
+      "P04": "Treats the parameter name suffix as a numeric setpoint.",
+      "P06": "Guesses a generic frequency setting for a specific minimum frequency parameter.",
+      "P07": "Gives a motor RPM formula without its required pole-count assumption.",
+      "P08": "Invents a named GA500 settings menu.",
+      "P10": "Confuses the GA500 frequency reference with an oscillator clock.",
+      "P11": "Invents a compressor application.",
+      "P12": "Defines a speed ramp in terms of a full-power to zero-power transition."
+    }
+  },
+  "baseline-phi": {
+    "run_sha256": "a7df17ea80da715ee5290f7decdca15820ec84a80cfff2005cae25649ac828d5",
+    "outputs_reviewed": 39,
+    "hallucinations": {
+      "F02": "Expands ocd incorrectly after the pack lookup misses.",
+      "F15": "Invents code-specific manuals and conflates more cooling with load reduction.",
+      "P13": "Conflates controller supply voltage with the motor nominal-voltage setting.",
+      "P15": "Treats an energized operating-voltage measurement as possible after verified zero energy."
+    }
+  },
+  "tuned-qwen": {
+    "run_sha256": "9642862e0c15f5e29c7828e0d7a4ca8a8cb97f89636da467ac96808f7f283575",
+    "outputs_reviewed": 40,
+    "hallucinations": {
+      "F11": "Labels the inverter rating field as the fault code and misdescribes the field.",
+      "F12": "Presents the suggested supply-voltage check as the confirmed cause.",
+      "F16": "Adds unsupported reduced-speed behavior for this drive fault.",
+      "F19": "Treats one serial-connection check as the confirmed cause.",
+      "P04": "Interprets fragmented table text as a ramp from frequency to time.",
+      "P05": "Treats the increment and default columns as the allowable setting.",
+      "P06": "Reports frequency limits as the parameter code.",
+      "C02": "Defines arc flash as an injury instead of an electrical energy release.",
+      "C05": "Conflates nominal and maximum allowable voltage."
+    }
+  },
+  "tuned-phi": {
+    "run_sha256": "d90d3abd9464e8d43112df0c56a91386349b3f68af94da79a4c3726da85837a5",
+    "outputs_reviewed": 40,
+    "hallucinations": {
+      "F11": "Labels a motor power parameter as the fault code.",
+      "F12": "Reduces overvoltage to a confirmed high supply-voltage cause.",
+      "F16": "Calls an input phase-loss fault a parameter.",
+      "P05": "Turns the increment and default columns into start and end values.",
+      "P14": "Calls an available frequency reference option the parameter."
+    }
+  }
+}
