@@ -996,6 +996,7 @@ export interface RecognizeComponentResult {
    *  approved subset. */
   visualObservations: PersistedVisualObservation[];
   visualSessionId: string | null;
+  manualSuggestion?: { title: string; sha256: string };
 }
 
 /** Nameplate photo of a COMPONENT inside this notebook's machine. The photo is
@@ -1013,9 +1014,19 @@ export async function recognizeComponentNameplate(
   );
   const d = (r.data ?? {}) as Record<string, unknown>;
   const att = d.attachment as Record<string, unknown> | undefined;
+  const suggestion = d.manualSuggestion as Record<string, unknown> | null | undefined;
+  const rawCandidate = d.candidate as Record<string, unknown> | null | undefined;
+  const candidate = Object.fromEntries(
+    Object.keys(EMPTY_COMPONENT_IDENTITY)
+      .map((field) => [field, rawCandidate?.[field]])
+      .filter(([, value]) => typeof value === "string"),
+  ) as Partial<ComponentIdentity>;
   return {
     fileId: String(d.fileId ?? ""),
-    candidate: (d.candidate as Partial<ComponentIdentity>) ?? {},
+    candidate,
+    ...(typeof suggestion?.title === "string" && typeof suggestion.sha256 === "string"
+      ? { manualSuggestion: { title: suggestion.title, sha256: suggestion.sha256 } }
+      : {}),
     rawObservation: d.rawObservation ?? null,
     confidence: typeof d.confidence === "number" ? d.confidence : null,
     attachment: att
@@ -1124,7 +1135,8 @@ export type ConfirmComponentStatus =
   | "search_unavailable"
   | "no_extractable_text"
   | "manufacturer_model_required"
-  | "download_rejected";
+  | "download_rejected"
+  | "reviewed_manual_unavailable";
 
 /** What the server actually returns about the discovered manual. `docId` +
  *  `indexed` are the ONLY proof that a citable source row exists — a fileId
@@ -1197,6 +1209,7 @@ export interface ConfirmComponentBody {
   confidence?: number | null;
   /** Ask the server to go find the official manual for this component. */
   discover?: boolean;
+  reviewedManualSha256?: string;
   /** Slice 2: the EXACT persisted visual observation ids the technician is
    *  confirming (only the readings whose value is unchanged). The server
    *  promotes only these, scoped to the bound asset + this photo. */

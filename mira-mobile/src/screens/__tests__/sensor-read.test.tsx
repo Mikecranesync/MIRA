@@ -43,7 +43,7 @@ vi.mock("qr-scanner", () => ({
   },
 }));
 
-const { askNotebook, getNotebookDetail, getAssetByTag, bindNotebookAsset, openAssetNotebook, recognizeComponentNameplate } =
+const { askNotebook, getNotebookDetail, getAssetByTag, bindNotebookAsset, openAssetNotebook, recognizeComponentNameplate, confirmComponentNameplate } =
   vi.hoisted(() => ({
     askNotebook: vi.fn(),
     getNotebookDetail: vi.fn(),
@@ -51,11 +51,12 @@ const { askNotebook, getNotebookDetail, getAssetByTag, bindNotebookAsset, openAs
     bindNotebookAsset: vi.fn(),
     openAssetNotebook: vi.fn(),
     recognizeComponentNameplate: vi.fn(),
+    confirmComponentNameplate: vi.fn(),
   }));
 
 vi.mock("../../api/resources", async (importOriginal) => {
   const real = await importOriginal<typeof import("../../api/resources")>();
-  return { ...real, askNotebook, getNotebookDetail, getAssetByTag, bindNotebookAsset, openAssetNotebook, recognizeComponentNameplate };
+  return { ...real, askNotebook, getNotebookDetail, getAssetByTag, bindNotebookAsset, openAssetNotebook, recognizeComponentNameplate, confirmComponentNameplate };
 });
 
 import { NotebookScreen } from "../NotebookScreen";
@@ -103,7 +104,7 @@ async function openRead() {
 }
 
 beforeEach(() => {
-  for (const m of [askNotebook, getNotebookDetail, getAssetByTag, bindNotebookAsset, openAssetNotebook, recognizeComponentNameplate]) m.mockReset();
+  for (const m of [askNotebook, getNotebookDetail, getAssetByTag, bindNotebookAsset, openAssetNotebook, recognizeComponentNameplate, confirmComponentNameplate]) m.mockReset();
   getNotebookDetail.mockResolvedValue(unbound());
   Element.prototype.scrollTo = vi.fn();
   _resetTransientLayersForTest();
@@ -212,6 +213,40 @@ describe("Sensor READ (S3)", () => {
     await waitFor(() => expect(recognizeComponentNameplate).toHaveBeenCalledWith("nb1", file));
     // The flow's own identity form appears — nothing re-implemented here.
     await screen.findByRole("button", { name: "Find the manual for this component" });
+  });
+
+  it.each([true, false])("offers the GS10 manual after OCR and binds the tap to that reading (%s)", async (unchanged) => {
+    const sha256 = "a".repeat(64);
+    recognizeComponentNameplate.mockResolvedValue({
+      fileId: "f-np",
+      candidate: { manufacturer: "AutomationDirect", model: "GS11N-20P2" },
+      manualSuggestion: { title: "DURApulse GS10 Drive User Manual, Rev C", sha256 },
+      rawObservation: null,
+      visualObservations: [],
+    });
+    confirmComponentNameplate.mockResolvedValue({
+      status: "complete",
+      manual: { fileId: "gs10-file", docId: "gs10-doc", filename: "GS10.pdf", matchState: "verified", indexed: true },
+    });
+    mount();
+    await openRead();
+    const file = new File([new Uint8Array([0xff, 0xd8])], "plate.jpg", { type: "image/jpeg" });
+    fireEvent.change(screen.getByLabelText("Nameplate photo"), { target: { files: [file] } });
+
+    const attach = await screen.findByRole("button", { name: "Attach DURApulse GS10 Drive User Manual, Rev C" });
+    expect(confirmComponentNameplate).not.toHaveBeenCalled();
+    if (unchanged) {
+      fireEvent.click(attach);
+      expect(await screen.findByText(/GS10.pdf is now a searchable source/)).toBeTruthy();
+      expect(confirmComponentNameplate).toHaveBeenCalledExactlyOnceWith("nb1", expect.objectContaining({
+        fileId: "f-np", reviewedManualSha256: sha256,
+      }), expect.any(String));
+    } else {
+      fireEvent.change(screen.getByLabelText("Model"), { target: { value: "GS11N-20P25" } });
+      expect(screen.queryByRole("button", { name: /Attach DURApulse GS10/ })).toBeNull();
+      expect(screen.getByRole("button", { name: "Find the manual for this component" })).toBeTruthy();
+      expect(confirmComponentNameplate).not.toHaveBeenCalled();
+    }
   });
 
   it("can mount directly into the existing QR scanner for a shell Scan action", async () => {

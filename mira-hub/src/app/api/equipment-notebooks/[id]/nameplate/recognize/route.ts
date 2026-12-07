@@ -26,6 +26,7 @@ import { effectiveImageMime } from "@/lib/nameplate/image-mime";
 import { resolveRecognitionImage } from "@/lib/nameplate/detect";
 import { parseNameplateLines } from "@/lib/nameplate/passes";
 import { toFact, summarizeForReview, isComplianceMark, scrubReferenceDesignations } from "@/lib/nameplate/evidence";
+import { reviewedManualFor } from "@/capabilities/reviewed-manual-library";
 import { recordNameplateObservations } from "@/lib/visual-evidence-context";
 
 export const dynamic = "force-dynamic";
@@ -215,11 +216,17 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       }
     }
 
+    const identity = scrubReferenceDesignations({
+      ...candidate,
+      model: det.model?.value ?? candidate.model,
+      catalogNumber: det.catalogNumber?.value ?? candidate.catalogNumber,
+    });
+    const manual = reviewedManualFor(identity);
     return NextResponse.json({
       fileId: parked.fileId,
-      // A plant reference designation (=EQU+96 -A57) is never offered as a
-      // model/catalog/serial to pre-fill: clients confirm what they are given.
-      candidate: scrubReferenceDesignations(candidate),
+      candidate: identity,
+      // The reviewed catalog provides the option; nothing is attached by OCR.
+      manualSuggestion: manual ? { title: manual.title, sha256: manual.sha256 } : null,
       rawObservation: {
         provider: recognizer.name,
         filename,

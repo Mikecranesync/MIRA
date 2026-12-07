@@ -222,6 +222,32 @@ describe("the photo survives every recognition outcome", () => {
 });
 
 describe("success", () => {
+  it.each([
+    ["GS11N-20P2", true],
+    ["GS11N-20P25", false],
+  ])("offers a reviewed manual for the exact OCR model %s", async (model, matches) => {
+    vi.mocked(defaultRecognizer).mockReturnValue({
+      name: "together-vision",
+      recognize: vi.fn().mockResolvedValue({
+        manufacturer: "AutomationDirect.com",
+        model: "GS11N",
+        rawText: [`MODEL: ${model}`],
+      }),
+    } as never);
+
+    const result = await (await POST(makeReq(), makeParams(NOTEBOOK_ID))).json();
+    expect(result.candidate.model).toBe(model);
+    if (matches) {
+      expect(result.manualSuggestion).toEqual({
+        title: "DURApulse GS10 Drive User Manual, Rev C",
+        sha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+      });
+    } else {
+      expect(result.manualSuggestion).toBeNull();
+    }
+    expect(attachFileToTargets).toHaveBeenCalledTimes(1);
+  });
+
   it("returns the candidate, raw observation, and the notebook attachment", async () => {
     const candidate = {
       manufacturer: "Allen-Bradley",
