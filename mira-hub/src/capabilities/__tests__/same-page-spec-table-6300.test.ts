@@ -31,18 +31,17 @@ const SM1232_POWER_ISOLATION_ROW =
 const SM1232_RUN_TO_STOP_ROW =
   "Behavior on RUN to STOP: Last value or substitute value (default value 0)";
 
-function fakeClient(rows: Array<Record<string, unknown>>) {
-  return {
-    query: vi.fn(async (sql: string) => {
-      if (sql.includes("SET LOCAL")) return { rows: [] };
-      return { rows };
-    }),
-  };
+function fakeClient(readRows: (params?: unknown[]) => Record<string, unknown>[]) {
+  const query = vi.fn(async (sql: string, params?: unknown[]) => ({
+    rows: sql.includes("SET LOCAL") ? [] : readRows(params),
+  }));
+  // Only the promise-based SQL-string overload is used by sibling retrieval.
+  return { query: query as unknown as Parameters<typeof retrieveSamePageSiblingChunks>[0]["query"] };
 }
 
 describe("#6300 — retrieveSamePageSiblingChunks", () => {
   it("pulls missing spec-table sibling chunks from the same retrieved page and keeps a single citation number", async () => {
-    const client = fakeClient([
+    const client = fakeClient(() => [
       {
         id: "c1",
         content: sm1232TopChunk.content,
@@ -106,7 +105,7 @@ describe("#6300 — retrieveSamePageSiblingChunks", () => {
   });
 
   it("enforces model-table admission and drops unresolved/unqualified/other-model sibling rows when a catalog record is bound", async () => {
-    const client = fakeClient([
+    const client = fakeClient(() => [
       {
         id: "c-unresolved",
         content: "Unresolved column value 999 W",
@@ -172,7 +171,7 @@ describe("#6300 — retrieveSamePageSiblingChunks", () => {
   });
 
   it("fails closed on unqualified/model-tagged rows when recordNumber is omitted (undefined)", async () => {
-    const client = fakeClient([
+    const client = fakeClient(() => [
       {
         id: "c-unqual",
         content: "Current consumption (SM Bus) 80 mA",
@@ -319,7 +318,7 @@ describe("#6300 — retrieveSamePageSiblingChunks", () => {
       },
     ];
 
-    const client = fakeClient(rows);
+    const client = fakeClient(() => rows);
     const retrieved = [cm1241TopChunk, sm1232PowerRow];
     const siblings = await retrieveSamePageSiblingChunks(client, TENANT, retrieved, {
       docIds: [DOC_A],
@@ -339,7 +338,7 @@ describe("#6300 — retrieveSamePageSiblingChunks", () => {
   });
 
   it("returns empty without querying when docIds excludes the retrieved chunk", async () => {
-    const client = fakeClient([]);
+    const client = fakeClient(() => []);
     const out = await retrieveSamePageSiblingChunks(client, TENANT, [sm1232TopChunk], {
       docIds: ["44444444-4444-4444-8444-444444444444"],
       recordNumber: null,
@@ -463,13 +462,10 @@ describe("#6300 — retrieveSamePageSiblingChunks", () => {
       ],
     };
 
-    const client = {
-      query: vi.fn(async (sql: string, params?: unknown[]) => {
-        if (sql.includes("SET LOCAL")) return { rows: [] };
-        const requestedPages = (params?.[4] as number[] | undefined) ?? [];
-        return { rows: requestedPages.flatMap((pg) => allRowsByPage[pg] ?? []) };
-      }),
-    };
+    const client = fakeClient((params) => {
+      const requestedPages = (params?.[4] as number[] | undefined) ?? [];
+      return requestedPages.flatMap((pg) => allRowsByPage[pg] ?? []);
+    });
 
     // Put SM 1232 (p. 2) FIRST and CM 1241 (p. 4) SECOND to ensure merged triggers still match p. 3 via CM 1241.
     const retrieved = [sm1232P2, cm1241P4];
@@ -508,33 +504,26 @@ describe("#6300 — retrieveSamePageSiblingChunks", () => {
       verified: true,
       chunkIndex: null,
     };
-    const client = {
-      query: vi.fn(async (sql: string, params?: unknown[]) => {
-        if (sql.includes("SET LOCAL")) return { rows: [] };
-        const requestedPages = (params?.[4] as number[] | undefined) ?? [];
-        if (requestedPages.includes(3)) {
-          return {
-            rows: [
-              {
-                id: "p3-other",
-                content: "Technical data SM 1221 DI 8x24VDC\nIsolation 500 V AC",
-                doc_id: DOC_A,
-                source_url: URL_A,
-                pg: 3,
-                page_label: "1200",
-                page_chunk_order: 0,
-                verified: true,
-                table_models: null,
-                table_unqualified: false,
-                table_scope: null,
-                table_header: null,
-              },
-            ],
-          };
-        }
-        return { rows: [] };
-      }),
-    };
+    const client = fakeClient((params) => {
+      const requestedPages = (params?.[4] as number[] | undefined) ?? [];
+      if (!requestedPages.includes(3)) return [];
+      return [
+        {
+          id: "p3-other",
+          content: "Technical data SM 1221 DI 8x24VDC\nIsolation 500 V AC",
+          doc_id: DOC_A,
+          source_url: URL_A,
+          pg: 3,
+          page_label: "1200",
+          page_chunk_order: 0,
+          verified: true,
+          table_models: null,
+          table_unqualified: false,
+          table_scope: null,
+          table_header: null,
+        },
+      ];
+    });
 
     const expanded = await retrieveSamePageSiblingChunks(client, TENANT, [cm1241P4], {
       docIds: [DOC_A],

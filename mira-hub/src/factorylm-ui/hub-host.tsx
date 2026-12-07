@@ -387,37 +387,37 @@ export function HubShellHost() {
   // --- data: notebooks (projects/threads), then the selected notebook's detail ---
   const loadNotebooks = useCallback(async () => {
     const token = notebookGate.begin();
-    const { status, data } = await loadNotebookListWithRetry(
+    return loadNotebookListWithRetry(
       () => getJson<{ notebooks: HubNotebook[] }>("/api/equipment-notebooks/"),
       { isCurrent: () => notebookGate.isCurrent(token) },
-    );
-    if (!notebookGate.isCurrent(token)) return;
-    if (status === 401) { setSignedOut(true); return; }
-    if (!data) return;
-    setNotebooks(data.notebooks);
-    dispatch({ type: "reconcile-notebook-list", notebooks: data.notebooks });
-    // A deep link / reload names its conversation (#3922); otherwise HOME (L0).
-    // Opening from the URL goes through the same two steps as a click: the
-    // reducer is told the thread id FIRST (`syncThread`), or its hydrate case
-    // would reset the draft on every render and the composer could not be
-    // typed into (the e2e deep-link follow-up caught exactly that).
-    if (!selectionRef.current) {
-      const next = selectionFromSearch(readSearch(), data.notebooks) ?? landingSelection(data.notebooks);
-      if (next) {
-        // #4695: an automatic landing keeps what was typed while the list loaded.
-        selectionRef.current = next;
-        syncThread(next, "land");
-        setSelection(next);
-        // A link without a thread opened a freshly minted one (#4444); name it
-        // in the URL so a reload returns to this chat, not another blank one.
-        writeSearch(searchForSelection(next));
+    ).then(({ status, data }) => {
+      if (!notebookGate.isCurrent(token)) return;
+      if (status === 401) { setSignedOut(true); return; }
+      if (!data) return;
+      setNotebooks(data.notebooks);
+      dispatch({ type: "reconcile-notebook-list", notebooks: data.notebooks });
+      // A deep link / reload names its conversation (#3922); otherwise HOME (L0).
+      // Opening from the URL goes through the same two steps as a click: the
+      // reducer is told the thread id FIRST (`syncThread`), or its hydrate case
+      // would reset the draft on every render and the composer could not be
+      // typed into (the e2e deep-link follow-up caught exactly that).
+      if (!selectionRef.current) {
+        const next = selectionFromSearch(readSearch(), data.notebooks) ?? landingSelection(data.notebooks);
+        if (next) {
+          // #4695: an automatic landing keeps what was typed while the list loaded.
+          selectionRef.current = next;
+          syncThread(next, "land");
+          setSelection(next);
+          // A link without a thread opened a freshly minted one (#4444); name it
+          // in the URL so a reload returns to this chat, not another blank one.
+          writeSearch(searchForSelection(next));
+        }
       }
-    }
-    return data.notebooks;
+      return data.notebooks;
+    });
   }, [syncThread, notebookGate]);
   useEffect(() => () => notebookGate.invalidate(), [notebookGate]);
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- async data load (codebase precedent: (hub)/equipment/[id]/page.tsx)
     void loadNotebooks();
   }, [loadNotebooks]);
   useEffect(() => {
@@ -624,14 +624,14 @@ export function HubShellHost() {
     if (recoveryBlocked) return byTurn;
     const exchanges = [...(retainedExchanges ?? []), ...(live?.result ? [live] : [])];
     for (const exchange of exchanges) {
-      const recovery = sendRecoveries?.find((item) => sendRecoveryId(item) === exchange.recoveryId &&
+      const recovery = state.sendRecoveryByThread?.get(state.thread.id)?.find((item) => sendRecoveryId(item) === exchange.recoveryId &&
         item.body.clientRequestId === exchange.clientRequestId);
       if (recovery?.error && !recovery.unposted && retryTargetCheck(recovery.refusedScope, reviewedBench).kind === "retry") {
         byTurn.set(exchange.id + "-a", recovery);
       }
     }
     return byTurn;
-  }, [live, recoveryBlocked, retainedExchanges, reviewedBench, sendRecoveries]);
+  }, [live, recoveryBlocked, retainedExchanges, reviewedBench, state.sendRecoveryByThread, state.thread.id]);
 
   const exchangeTurns = useCallback((live: Live | null): InteractionTurn[] => {
     if (!live || !selection) return [];
@@ -1157,13 +1157,19 @@ export function HubShellHost() {
   const recoveryIsVisible = Boolean(failedBody?.error && !failedBody.bannerDismissed &&
     (view.sendError === failedBody.error || view.sendError === targetMessage));
   const reviewMessage = recoveryIsVisible ? targetMessage : null;
-  const attachmentRecoveries = state.attachmentRecoveries?.get(state.thread.id);
-  const attachmentDraftRecovery = state.draftRevision === undefined ? undefined
-    : attachmentRecoveries?.find((recovery) => recovery.draftRevision === state.draftRevision);
-  // A retry can reorder the saved questions without changing the composer's draft.
-  const draftRecovery = sendRecoveries?.find((recovery) =>
-    recoveryOwnsDraft(recovery, state.draftRevision, view.draft, attachmentDraftThreads.has(state.thread.id))) ?? null;
-  const draftRetryCheck = draftRecovery ? retryTargetCheck(draftRecovery.refusedScope, reviewedBench) : null;
+  const { attachmentRecoveries: attachmentRecoveriesByThread, sendRecoveryByThread, draftRevision } = state;
+  const threadId = state.thread.id;
+  const attachmentRecoveries = attachmentRecoveriesByThread?.get(threadId);
+  const currentDraftRecovery = useCallback(() => {
+    const attachmentDraftRecovery = draftRevision === undefined ? undefined
+      : attachmentRecoveriesByThread?.get(threadId)?.find((recovery) => recovery.draftRevision === draftRevision);
+    // A retry can reorder the saved questions without changing the composer's draft.
+    const draftRecovery = sendRecoveryByThread?.get(threadId)?.find((recovery) =>
+      recoveryOwnsDraft(recovery, draftRevision, view.draft, attachmentDraftThreads.has(threadId))) ?? null;
+    const draftRetryCheck = draftRecovery ? retryTargetCheck(draftRecovery.refusedScope, reviewedBench) : null;
+    return { attachmentDraftRecovery, draftRecovery, draftRetryCheck };
+  }, [attachmentRecoveriesByThread, sendRecoveryByThread, threadId, draftRevision, view.draft, attachmentDraftThreads, reviewedBench]);
+  const { attachmentDraftRecovery, draftRecovery, draftRetryCheck } = currentDraftRecovery();
   const heldNote = draftRecovery
     ? heldEvidenceNote(draftRecovery, draftRetryCheck, true)
     : heldEvidenceNote(failedBody, retryCheck, false);
@@ -1369,6 +1375,7 @@ export function HubShellHost() {
       return;
     }
     if (!detail) throw new Error(NO_PROJECT_ERROR);
+    const { attachmentDraftRecovery, draftRecovery, draftRetryCheck } = currentDraftRecovery();
     if (attachmentDraftRecovery) {
       if (files.length === 0) throw new Error("Attach the file again before sending.");
       const missing = missingAttachmentKinds(attachmentDraftRecovery.requiredAttachmentKinds ?? [], attachments);
@@ -1392,7 +1399,7 @@ export function HubShellHost() {
       return;
     }
     void send(chatBodyFor(q, docIds, historyRows(detail.turns), selection), q);
-  }, [adapter, busy, selection, notebooks, detail, docIds, send, sendFromHome, composeAndSend, putOutgoing, benchGate, draftRecovery, draftRetryCheck, attachmentDraftRecovery, state.draftRevision]);
+  }, [adapter, busy, selection, notebooks, detail, docIds, send, sendFromHome, composeAndSend, putOutgoing, benchGate, currentDraftRecovery, state.draftRevision]);
 
   // A send before this conversation's detail or component scope is read waits for them (15
   // seconds at most), so the question goes with the sources and scope the header shows. The

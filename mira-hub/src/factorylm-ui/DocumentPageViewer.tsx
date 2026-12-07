@@ -5,7 +5,7 @@
  * standalone tab.
  */
 import type { CSSProperties } from "react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   failureMessage,
   filenameFromDisposition,
@@ -15,7 +15,6 @@ import {
   pageToShow,
   parseViewerRequest,
   viewerMode,
-  type ViewerRequest,
 } from "./document-page-viewer-logic";
 
 type PdfDoc = Awaited<ReturnType<typeof import("unpdf").getDocumentProxy>>;
@@ -41,9 +40,19 @@ const button: CSSProperties = { minHeight: 44, minWidth: 44, padding: "0 var(--f
 const linkStyle: CSSProperties = { marginInlineStart: "auto", color: "var(--fl-workspace-accent-ink)", fontWeight: 600, textDecoration: "underline", textUnderlineOffset: "3px" };
 const canvasStyle: CSSProperties = { display: "block", width: "100%", height: "auto", border: "1px solid var(--fl-workspace-line-strong)", borderRadius: "var(--fl-workspace-radius)", boxShadow: "var(--fl-workspace-shadow)" };
 
+// This standalone document gets its query at navigation. The server has no
+// browser URL; expose it after hydration without rendering a different first frame.
+const subscribeToDocumentUrl = () => () => {};
+const browserSearch = () => window.location.search;
+const serverSearch = () => null;
+
 export function DocumentPageViewer() {
-  const [request, setRequest] = useState<ViewerRequest | null | undefined>(undefined);
-  const [state, setState] = useState<ViewState>({ kind: "loading" });
+  const search = useSyncExternalStore(subscribeToDocumentUrl, browserSearch, serverSearch);
+  const request = useMemo(() => search === null ? null : parseViewerRequest(search), [search]);
+  const [loadedState, setState] = useState<ViewState>({ kind: "loading" });
+  const state: ViewState = search !== null && !request
+    ? { kind: "failed", message: "No document was given to open." }
+    : loadedState;
   const [doc, setDoc] = useState<PdfDoc | null>(null);
   const [theme, setTheme] = useState<"light" | "dark">("light");
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -65,12 +74,8 @@ export function DocumentPageViewer() {
   }, []);
 
   useEffect(() => {
-    const req = parseViewerRequest(window.location.search);
-    setRequest(req);
-    if (!req) {
-      setState({ kind: "failed", message: "No document was given to open." });
-      return;
-    }
+    if (!request) return;
+    const req = request;
     const embedded = window.self !== window.top;
     if (viewerMode(navigator.pdfViewerEnabled, { embedded, page: req.page }) === "native") {
       window.location.replace(nativeFileHref(req.fileId, null));
@@ -121,7 +126,7 @@ export function DocumentPageViewer() {
       abort.abort();
       void loaded?.destroy().catch(() => {});
     };
-  }, []);
+  }, [request]);
 
   const page = state.kind === "ready" ? state.page : 0;
   useEffect(() => {

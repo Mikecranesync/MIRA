@@ -224,7 +224,7 @@ describe("matchSafetyStop with energized-electrical hazard-intent", () => {
 
 describe("withSafetyFlag / safetyFlagHeaders (every outcome of a flagged turn shows the banner)", () => {
   it("prefixes the hazard banner only when there is a trigger", () => {
-    expect(withSafetyFlag("Try again in a minute.", "smoke coming")).toMatch(/^⚠️ \*\*Possible active incident.*\n\nTry again in a minute\.$/s);
+    expect(withSafetyFlag("Try again in a minute.", "smoke coming")).toMatch(/^⚠️ \*\*Possible active incident[\s\S]*\n\nTry again in a minute\.$/);
     expect(withSafetyFlag("Try again in a minute.", null)).toBe("Try again in a minute.");
     expect(safetyFlagHeaders("smoke coming")).toEqual({ "X-Safety-Flag": "smoke coming" });
     expect(safetyFlagHeaders(null)).toBeUndefined();

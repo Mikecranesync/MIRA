@@ -24,7 +24,7 @@ describe("/api/cmms/sso", () => {
   });
 
   it("exchanges the Hub session for an Atlas token and redirects to the CMMS token handoff", async () => {
-    const fetchMock = vi.fn(async () =>
+    const fetchMock = vi.fn<typeof fetch>(async () =>
       new Response(JSON.stringify({ accessToken: "atlas.jwt" }), { status: 200 }),
     );
     vi.stubGlobal("fetch", fetchMock);
@@ -46,7 +46,9 @@ describe("/api/cmms/sso", () => {
         headers: { "Content-Type": "application/json" },
       }),
     );
-    const body = JSON.parse(fetchMock.mock.calls[0][1].body as string);
+    const requestBody = fetchMock.mock.calls[0]?.[1]?.body;
+    expect(typeof requestBody).toBe("string");
+    const body = JSON.parse(String(requestBody));
     expect(body.assertion).toEqual(expect.any(String));
     expect(body.assertion.split(".")).toHaveLength(3);
   });

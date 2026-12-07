@@ -444,7 +444,20 @@ export function LivingSheet({ notebookId, technicianName, onSheetOpenChange, rec
   const [notAccepted, setNotAccepted] = useState<Array<{ event: SheetEventPost; message: string }>>([]);
   // #5212: a dismiss whose storage write failed keeps its row and says so.
   const [rejectionError, setRejectionError] = useState<string | null>(null);
-  const [handledProposalIds, setHandledProposalIds] = useState<ReadonlySet<string>>(new Set());
+  const receiptKey = receipt ? `${receipt.jobId}:${receipt.baseSeq}` : null;
+  const [handledProposals, setHandledProposals] = useState<{
+    key: string | null;
+    ids: ReadonlySet<string>;
+  }>(() => ({ key: receiptKey, ids: new Set() }));
+  // A different job/sequence needs a fresh read of the current receipt.
+  if (handledProposals.key !== receiptKey) {
+    setHandledProposals({ key: receiptKey, ids: new Set() });
+  }
+  const markProposalHandled = useCallback((key: string | null, proposalId: string) => {
+    setHandledProposals((current) => current.key === key
+      ? { key, ids: new Set(current.ids).add(proposalId) }
+      : current);
+  }, []);
   // R2-34: ids claimed SYNCHRONOUSLY at the moment Accept is tapped — before
   // the async write even starts — so a second call for the same proposal
   // (double tap, or a duplicate re-render-bound handler call in the same
@@ -555,42 +568,32 @@ export function LivingSheet({ notebookId, technicianName, onSheetOpenChange, rec
     [],
   );
 
-  // A fresh receipt (different jobId/baseSeq) starts with nothing handled —
-  // only accept/skip within the CURRENT frame.
-  const receiptKey = receipt ? `${receipt.jobId}:${receipt.baseSeq}` : null;
+  // The synchronous claim guard belongs to the current receipt frame.
   useEffect(() => {
-    setHandledProposalIds(new Set());
     claimedProposalIdsRef.current = new Set();
   }, [receiptKey]);
 
   const scopeId = technicianName ?? notebookId;
 
-  const loadJobs = useCallback(async () => {
-    setJobsError(null);
-    try {
-      const res = await apiListJobs(notebookId);
-      if (!enabledFromListStatus(res.status)) {
-        if (mounted.current) setEnabled(false);
-        return;
-      }
-      if (!res.ok) {
-        if (mounted.current) {
-          setEnabled(true);
-          setJobsError("Jobs on this machine could not be loaded.");
-        }
-        return;
-      }
-      if (mounted.current) {
-        setEnabled(true);
-        setJobs(res.body.jobs ?? []);
-      }
-    } catch {
-      if (mounted.current) {
-        setEnabled(true);
-        setJobsError("No reply from the server. Try again.");
-      }
+  const loadJobs = useCallback(() => apiListJobs(notebookId).then((res) => {
+    if (!mounted.current) return;
+    if (!enabledFromListStatus(res.status)) {
+      setEnabled(false);
+      return;
     }
-  }, [notebookId]);
+    setEnabled(true);
+    if (!res.ok) {
+      setJobsError("Jobs on this machine could not be loaded.");
+      return;
+    }
+    setJobsError(null);
+    setJobs(res.body.jobs ?? []);
+  }).catch(() => {
+    if (mounted.current) {
+      setEnabled(true);
+      setJobsError("No reply from the server. Try again.");
+    }
+  }), [notebookId]);
 
   useEffect(() => {
     void loadJobs();
@@ -886,6 +889,7 @@ export function LivingSheet({ notebookId, technicianName, onSheetOpenChange, rec
       setNewTitle("");
       setChosenJobSheetId("");
       setPendingStartRequest(null); // attempt succeeded — a future Start is a new attempt
+      setJobsError(null);
       await loadJobs();
       openJob(res.body.jobId);
     } catch {
@@ -923,10 +927,10 @@ export function LivingSheet({ notebookId, technicianName, onSheetOpenChange, rec
       // the proposal's origin seq, and only mark the proposal handled once
       // the write actually lands.
       const ok = await postEvent("step_marked", { stepId: step.id, done: true, note: null }, origin?.baseSeq);
-      if (ok && origin) setHandledProposalIds((prev) => new Set([...prev, origin.proposalId]));
+      if (ok && origin) markProposalHandled(`${confirmStep.jobId}:${origin.baseSeq}`, origin.proposalId);
     })().finally(() => { confirmInFlightRef.current = false; });
     setConfirmStep(null);
-  }, [confirmStep, notebookId, postEvent]);
+  }, [confirmStep, notebookId, postEvent, markProposalHandled]);
 
   // F06: each "add" handler only clears its own form once postEvent reports
   // the write actually reached storage — a swallowed localStorage failure
@@ -1122,7 +1126,8 @@ export function LivingSheet({ notebookId, technicianName, onSheetOpenChange, rec
       // even starts — a second call for the same proposal (double tap, or
       // a duplicate re-render-bound call in the same tick) must see it as
       // already claimed and do nothing, rather than minting a second write.
-      if (!shouldAcceptProposal(proposalId, claimedProposalIdsRef.current)) return;
+      const claimed = claimedProposalIdsRef.current;
+      if (!shouldAcceptProposal(proposalId, claimed)) return;
       // F03: a step that still needs the torque/loctite/measurement confirm
       // opens the SAME dialog the checkbox path uses (value + source),
       // instead of posting "done" straight through. F07: the receipt's own
@@ -1140,22 +1145,22 @@ export function LivingSheet({ notebookId, technicianName, onSheetOpenChange, rec
         }
         return;
       }
-      claimedProposalIdsRef.current.add(proposalId);
+      claimed.add(proposalId);
       void (async () => {
         const ok = await postEvent(event.kind, event.payload, originSeq);
         if (ok) {
-          setHandledProposalIds((prev) => new Set([...prev, proposalId]));
+          markProposalHandled(receiptKey, proposalId);
         } else {
-          claimedProposalIdsRef.current.delete(proposalId); // failed — a retry tap must work
+          claimed.delete(proposalId); // failed — a retry tap must work
         }
       })();
     },
-    [notebookId, postEvent, view],
+    [notebookId, postEvent, view, receiptKey, markProposalHandled],
   );
 
   const onReceiptSkip = useCallback((proposalId: string) => {
-    setHandledProposalIds((prev) => new Set([...prev, proposalId]));
-  }, []);
+    markProposalHandled(receiptKey, proposalId);
+  }, [receiptKey, markProposalHandled]);
 
   const { inMenu } = useMenuItem(enabled === true ? JOB_SHEET_ITEM : null, () => setOpen(true));
 
@@ -1166,7 +1171,7 @@ export function LivingSheet({ notebookId, technicianName, onSheetOpenChange, rec
   // no dependency on the living-sheet capability) — it is really
   // `SheetProposal[]` (propose.ts), which is what hub-host's tee branch fed it.
   const allProposals = (thisReceipt?.proposals ?? []) as unknown as SheetProposal[];
-  const proposals = visibleProposals(allProposals, handledProposalIds);
+  const proposals = visibleProposals(allProposals, handledProposals.ids);
   const lowRiskIds = lowRiskProposalIds(proposals, view?.steps ?? []);
 
   return (

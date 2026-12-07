@@ -56,7 +56,6 @@ test.describe("basePath redirect behavior", () => {
     const response = await page.goto(STAGING_HUB + "/hub/", {
       waitUntil: "domcontentloaded",
       timeout: 20_000,
-      failOnStatusCode: false,
     });
 
     console.log(`staging /hub/ → status: ${response?.status()}`);

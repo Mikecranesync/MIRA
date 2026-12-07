@@ -3,7 +3,7 @@
 // Visual Focus Workspace (PR V2) — session list + create.
 // Styling: globals.css tokens only (muted-normal, accent-for-action).
 
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { API_BASE } from "@/lib/config";
 
@@ -22,24 +22,22 @@ export default function VisualSessionsPage() {
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await fetch(`${API_BASE}/api/visual/sessions/`, { cache: "no-store" });
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetch(`${API_BASE}/api/visual/sessions/`, {
+      cache: "no-store",
+      signal: controller.signal,
+    }).then(async (res) => {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const body = (await res.json()) as { sessions: VisualSessionSummary[] };
-      setSessions(body.sessions ?? []);
-    } catch {
-      setError("Could not load sessions.");
-    } finally {
-      setLoading(false);
-    }
+      if (!controller.signal.aborted) setSessions(body.sessions ?? []);
+    }).catch(() => {
+      if (!controller.signal.aborted) setError("Could not load sessions.");
+    }).finally(() => {
+      if (!controller.signal.aborted) setLoading(false);
+    });
+    return () => controller.abort();
   }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
 
   async function createSession() {
     setCreating(true);

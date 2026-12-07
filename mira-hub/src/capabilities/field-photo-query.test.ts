@@ -76,7 +76,15 @@ describe("bounded readout continuations", () => {
 
 it("keeps the readout page ahead of six quoted-control navigation passages", () => {
   const q = buildRetrievalQuery("Does this help?", [], 'LCD display shows PERI, RD and 1, and has buttons labeled "MODE" and "PRG" beneath it.');
-  const rows = [{ content: "PERI Read Peripheral Fault: value 1 indicates a peripheral fault", sourcePage: 18, rank: 1 }, ...Array.from({ length: 6 }, (_, i) => ({ content: "MODE and PRG buttons navigate menus", sourcePage: 30 + i, rank: 0.1 }))];
+  const rows = [
+    { content: "PERI Read Peripheral Fault: value 1 indicates a peripheral fault", docId: "manual-1", sourcePage: 18, rank: 1 },
+    ...Array.from({ length: 6 }, (_, i) => ({
+      content: "MODE and PRG buttons navigate menus",
+      docId: "manual-1",
+      sourcePage: 30 + i,
+      rank: 0.1,
+    })),
+  ];
   expect(rerankChunks(expandIndustrialQuery(q), rows).slice(0, 6).some(row => row.sourcePage === 18)).toBe(true);
 });
 

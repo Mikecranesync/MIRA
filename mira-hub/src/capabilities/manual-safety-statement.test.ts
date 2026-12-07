@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { extractManualSafetyStatement, ManualSafetyStatement } from './manual-safety-statement';
+import { extractManualSafetyStatement } from './manual-safety-statement';
 
 /**
  * Fixture: Real page text extracted from the 50 corpus pages.
@@ -216,12 +216,14 @@ describe('extractManualSafetyStatement', () => {
     });
 
     it('should return null for null input', () => {
-      const result = extractManualSafetyStatement(null as any);
+      // @ts-expect-error Validate the runtime guard for inputs from JavaScript callers.
+      const result = extractManualSafetyStatement(null);
       expect(result).toBeNull();
     });
 
     it('should return null for non-string input', () => {
-      const result = extractManualSafetyStatement(123 as any);
+      // @ts-expect-error Validate the runtime guard for inputs from JavaScript callers.
+      const result = extractManualSafetyStatement(123);
       expect(result).toBeNull();
     });
 

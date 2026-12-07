@@ -5,7 +5,7 @@
  * the session, so closing this panel (or the phone) and coming back resumes the same step.
  * Styling uses the shared --fl-* tokens only.
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { API_BASE } from "@/lib/config";
 import type { SessionView } from "@/capabilities/diagnostic-plan/guided";
 import { useMenuItem } from "./notebook-actions-menu";
@@ -133,6 +133,12 @@ export function GuidedProcedure({
   const dialogRef = useRef<HTMLDialogElement>(null);
   const openerRef = useRef<HTMLButtonElement>(null);
   const url = `${API_BASE}/api/equipment-notebooks/${encodeURIComponent(notebookId)}/procedure/`;
+  const [previousUrl, setPreviousUrl] = useState(url);
+  if (previousUrl !== url) {
+    setPreviousUrl(url);
+    setProcs(null);
+    setOpen(false);
+  }
 
   // A native modal <dialog> (Codex #4573 F5): the browser traps focus and closes it on Escape, and
   // the shell's Back handler closes an open dialog before anything underneath. Focus returns to
@@ -144,21 +150,20 @@ export function GuidedProcedure({
     if (!open && d.open) d.close();
   }, [open]);
 
-  const load = useCallback(async () => {
-    try {
-      const res = await fetch(url, { credentials: "include", headers: { accept: "application/json" } });
-      if (!res.ok) return setProcs([]);
-      const body = (await res.json()) as { procedures?: Procedure[] };
-      setProcs(body.procedures ?? []);
-    } catch {
-      setProcs([]);
-    }
-  }, [url]);
   useEffect(() => {
-    setProcs(null);
-    setOpen(false);
-    void load();
-  }, [load]);
+    const controller = new AbortController();
+    void fetch(url, {
+      credentials: "include",
+      headers: { accept: "application/json" },
+      signal: controller.signal,
+    }).then(async (res) => {
+      const body = res.ok ? (await res.json()) as { procedures?: Procedure[] } : null;
+      if (!controller.signal.aborted) setProcs(body?.procedures ?? []);
+    }).catch(() => {
+      if (!controller.signal.aborted) setProcs([]);
+    });
+    return () => controller.abort();
+  }, [url]);
 
   const [pillWidth, setPillWidth] = useState(0);
   // Re-measure whenever the procedure payload changes: the pill's label (and so its width) follows it.
@@ -232,7 +237,7 @@ export function GuidedProcedure({
 
             {proc.applicability.applies && !session && (
               <button type="button" data-testid="guided-start" disabled={busy} style={{ ...S.btn, ...S.primary }} onClick={() => call({ op: "start" })}>
-                Start the manufacturer's troubleshooting
+                Start the manufacturer&apos;s troubleshooting
               </button>
             )}
 
@@ -254,7 +259,7 @@ export function GuidedProcedure({
                 {step.kind === "safety" && (
                   <>
                     <button type="button" data-testid="guided-ack" disabled={busy} style={{ ...S.btn, ...S.primary }} onClick={() => answer({ kind: "acknowledge", acknowledged: true })}>I have read these and will follow them</button>
-                    <button type="button" data-testid="guided-decline" disabled={busy} style={S.btn} onClick={() => answer({ kind: "acknowledge", acknowledged: false })}>I can't do this safely</button>
+                    <button type="button" data-testid="guided-decline" disabled={busy} style={S.btn} onClick={() => answer({ kind: "acknowledge", acknowledged: false })}>I can&apos;t do this safely</button>
                   </>
                 )}
 
