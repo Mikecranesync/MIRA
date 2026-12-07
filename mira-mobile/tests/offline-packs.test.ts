@@ -66,7 +66,7 @@ describe("bundled offline drive packs", () => {
   it("includes all bundled packs and excludes ABB DSP overloads from the crosswalk", () => {
     expect(db.prepare(
       "SELECT COUNT(DISTINCT doc_id) AS packs, COUNT(*) AS items FROM pack_items",
-    ).get()).toMatchObject({ packs: 94, items: 3478 });
+    ).get()).toMatchObject({ packs: 95, items: 3489 });
     expect(db.prepare("SELECT COUNT(*) AS mappings FROM concept_mappings").get())
       .toMatchObject({ mappings: 351 });
     expect(db.prepare(`
@@ -124,8 +124,12 @@ describe("bundled offline drive packs", () => {
     ["GS20 ocA", "Over-current during acceleration", "AUTOMATIONDIRECT_GS20, PDF p. 115"],
     ["GS30 oH2", "Heatsink overheating", "AUTOMATIONDIRECT_HVAC_DRIVES, PDF p. 118"],
     ["Schneider ATV320 OCF", "Overcurrent", "SCHNEIDER_ALTIVAR_ATV320_PROGRAMMING, PDF p. 71"],
+    ["Schneider ATV320 ObF", "DC bus overvoltage", "SCHNEIDER_ALTIVAR_ATV320_PROGRAMMING, PDF p. 71"],
+    ["Schneider ATV320 ACC", "[Acceleration]", "SCHNEIDER_ALTIVAR_ATV320_PROGRAMMING, PDF p. 100"],
     ["SINAMICS G120 CU240 F30027", "Precharging DC link time monitoring", "SIEMENS_SINAMICS_G120_CU240, PDF p. 910"],
     ["SINAMICS G120C F30011", "Line phase failure in main circuit", "SIEMENS_SINAMICS_G120C_LIST, PDF p. 728"],
+    ["SINAMICS G120 CU240 p1120", "Ramp-function generator ramp-up time", "SIEMENS_SINAMICS_G120_CU240, PDF p. 587"],
+    ["SINAMICS G120C p1120", "Ramp-function generator ramp-up time", "SIEMENS_SINAMICS_G120C_LIST, PDF p. 449"],
     ["Interroll MultiControl fault 21", "Network communication error", "INTERROLL_MULTICONTROL_AI_BI, PDF p. 62"],
     ["Kinetix 300 E04", "Motor overtemperature.", "ROCKWELL_KINETIX_300, PDF p. 155"],
     ["Lexium 32A CANopen 0602 0000 hex", "Object does not exist in object dictionary", "SCHNEIDER_LEXIUM_32A_CANOPEN, PDF p. 62"],
@@ -150,6 +154,13 @@ describe("bundled offline drive packs", () => {
     const result = await answerOffline("WEG CFW500 P0001", search);
     expect(result.answer).not.toContain("WEG_CFW11W");
     expect(result.citations).toEqual([]);
+  });
+
+  it("cites the CFW500 parameter label without inheriting an example setting", async () => {
+    const result = await answerOffline("WEG CFW500 parameter P0100", search);
+    expect(result.answer).toContain("Acceleration time");
+    expect(result.answer).toContain("WEG_CFW500_POCKET_GUIDE, PDF p. 1");
+    expect(result.answer).not.toMatch(/\b10\s*s\b/i);
   });
 
   it("returns general guidance for an unknown model and code", async () => {

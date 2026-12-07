@@ -46,8 +46,10 @@ def cited_rows(manual: dict, path: Path) -> list[tuple]:
         if not match or len(match[0]) > 160:
             raise ValueError(f"No exact {kind} and title on {path.name} PDF page {page}: {code}")
         codes.add((kind, code.casefold()))
+        # A parameter table can put example values between the identifier and label.
+        excerpt = title if kind == "parameter" else match[0]
         rows.append((manual["docId"], manual["manufacturer"], manual["series"], kind, code,
-                     title, title, str(page), match[0]))
+                     title, title, str(page), excerpt))
     if not rows:
         raise ValueError(f"Empty pack: {manual['docId']}")
     return rows

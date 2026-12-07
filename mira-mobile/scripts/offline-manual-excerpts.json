@@ -74,8 +74,13 @@
         {"code": "OPF1", "title": "Single output phase loss", "pdfPage": 71},
         {"code": "OPF2", "title": "Output phase loss", "pdfPage": 71},
         {"code": "OSF", "title": "Supply mains overvoltage", "pdfPage": 71},
+        {"code": "OBF", "title": "DC bus overvoltage", "pdfPage": 71},
         {"code": "SCF1", "title": "Motor short circuit (hard detection)", "pdfPage": 71},
         {"code": "USF", "title": "Supply mains undervoltage", "pdfPage": 71}
+      ],
+      "parameters": [
+        {"code": "ACC", "title": "[Acceleration]", "pdfPage": 100},
+        {"code": "DEC", "title": "[Deceleration]", "pdfPage": 101}
       ]
     },
     {
@@ -175,6 +180,10 @@
         {"code": "F30021", "title": "Power unit: Ground fault", "pdfPage": 908},
         {"code": "F30027", "title": "Power unit: Precharging DC link time monitoring", "pdfPage": 910},
         {"code": "F30036", "title": "Power unit: Internal overtemperature", "pdfPage": 914}
+      ],
+      "parameters": [
+        {"code": "p1120", "title": "Ramp-function generator ramp-up time", "pdfPage": 587},
+        {"code": "p1121", "title": "Ramp-function generator ramp-down time", "pdfPage": 587}
       ]
     },
     {
@@ -192,6 +201,10 @@
         {"code": "F30021", "title": "Power unit: Ground fault", "pdfPage": 730},
         {"code": "F30027", "title": "Power unit: Precharging DC link time monitoring", "pdfPage": 732},
         {"code": "F30036", "title": "Power unit: Internal overtemperature", "pdfPage": 736}
+      ],
+      "parameters": [
+        {"code": "p1120", "title": "Ramp-function generator ramp-up time", "pdfPage": 449},
+        {"code": "p1121", "title": "Ramp-function generator ramp-down time", "pdfPage": 449}
       ]
     },
     {
@@ -206,6 +219,20 @@
         {"code": "P0002", "title": "Motor Speed", "pdfPage": 55},
         {"code": "P0006", "title": "VFD Status", "pdfPage": 55},
         {"code": "P0050", "title": "Last Fault", "pdfPage": 55}
+      ]
+    },
+    {
+      "docId": "WEG_CFW500_POCKET_GUIDE",
+      "manufacturer": "WEG",
+      "series": "CFW500 Machinery Drive",
+      "pdf": "WEG-CFW500-POCKET.pdf",
+      "pdfSha256": "6eafc2fde93b04647e6c493ada5901d006caec1defffeee15e29d97f87e2e7c6",
+      "sourceUrl": "https://static.weg.net/medias/downloadcenter/h6c/h96/WEG-cfw500-pocket-guide-wec-quick-guide-english.pdf",
+      "parameters": [
+        {"code": "P0100", "title": "Acceleration time", "pdfPage": 1},
+        {"code": "P0101", "title": "Deceleration time", "pdfPage": 1},
+        {"code": "P0133", "title": "Minimum speed", "pdfPage": 1},
+        {"code": "P0134", "title": "Maximum speed", "pdfPage": 1}
       ]
     }
   ]
