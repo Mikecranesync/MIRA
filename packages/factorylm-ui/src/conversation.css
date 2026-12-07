@@ -362,7 +362,7 @@
   display: grid;
   align-content: start;
   gap: var(--fl-workspace-space-6);
-  padding: var(--fl-workspace-space-4) max(var(--fl-workspace-space-4), calc((100% - 48rem) / 2)) calc(var(--fl-workspace-space-8) + max(2.75rem, 44px));
+  padding: var(--fl-workspace-space-4) max(var(--fl-workspace-space-4), calc((100% - 48rem) / 2));
   scroll-behavior: smooth;
 }
 @media (prefers-reduced-motion: reduce) { .fl-thread__viewport { scroll-behavior: auto; } }
@@ -387,12 +387,12 @@
      reading (~65-75ch at 15px base). No background, no border. */
   max-inline-size: 75ch;
 }
-/* Jump-to-latest: the primitive disables itself at the bottom, so it only
-   appears once the reader has scrolled away — it never fights the reader. */
-.fl-thread__jump {
-  position: sticky;
-  inset-block-end: var(--fl-workspace-space-2);
-  justify-self: center;
+/* Keep the control in its own row. Hiding it at the end keeps the viewport
+   height stable as the reader crosses the scroll threshold. */
+.fl-shell .fl-thread__jump {
+  flex: none;
+  align-self: center;
+  margin-block: var(--fl-workspace-space-2);
   inline-size: auto;
   min-block-size: max(2.75rem, 44px);
   padding: var(--fl-workspace-space-1) var(--fl-workspace-space-3);
@@ -403,7 +403,7 @@
   box-shadow: var(--fl-workspace-shadow);
   font-size: var(--fl-workspace-fs-sm);
 }
-.fl-thread__jump[disabled] { display: none; }
+.fl-thread__jump[disabled] { visibility: hidden; }
 
 /* In-app photo viewer: a native <dialog>; the browser owns focus and Escape. */
 .fl-photo-viewer { inline-size: min(100vw, 64rem); max-inline-size: 100vw; max-block-size: 100dvh; margin: auto; padding: var(--fl-workspace-space-2); border: 0; border-radius: var(--fl-workspace-radius-card); background: var(--fl-workspace-surface); color: var(--fl-workspace-ink); box-shadow: var(--fl-workspace-shadow-pop); }
