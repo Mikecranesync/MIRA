@@ -2,6 +2,19 @@
   "baseDbSha256": "4bc07e898f5703c68638d7ba61a36274ada32f38d70924ae61edb385d722d67c",
   "manuals": [
     {
+      "docId": "ABB_ACS310",
+      "manufacturer": "ABB",
+      "series": "ACS310 Drive",
+      "pdf": "ABB-ACS310.pdf",
+      "pdfSha256": "2ad5139f5670032537649c67cc97ac2d92bbc2ea2704a7da09978875f155d75c",
+      "sourceUrl": "https://library.e.abb.com/public/3ba7efdcc6f946469739964395a14a20/EN_ACS310_SFUM_D_A4_Screen.pdf",
+      "parameters": [
+        {"code": "2008", "title": "maximum limit for the drive output frequency", "pdfPage": 32},
+        {"code": "2202", "title": "acceleration time 1", "pdfPage": 32},
+        {"code": "2203", "title": "deceleration time 1", "pdfPage": 32}
+      ]
+    },
+    {
       "docId": "AUTOMATIONDIRECT_GS2",
       "manufacturer": "AutomationDirect",
       "series": "GS2 Series AC Drive",
@@ -92,6 +105,32 @@
         {"code": "E10", "title": "Bus overvoltage.", "pdfPage": 155},
         {"code": "E18", "title": "Overspeed fault.", "pdfPage": 155},
         {"code": "E30", "title": "Encoder communication fault.", "pdfPage": 156}
+      ]
+    },
+    {
+      "docId": "MITSUBISHI_FR_D700",
+      "manufacturer": "Mitsubishi Electric",
+      "series": "FR-D700 Inverter",
+      "pdf": "MITSUBISHI-FR-D700.pdf",
+      "pdfSha256": "ba7f7de54f6fcff44698b070079142d9fef3b788e139023eb5ee99ac56f9feaf",
+      "sourceUrl": "https://archive.org/download/manualsonline-id-162e28fe-2477-4c43-84e1-5f4f762c7dae/162e28fe-2477-4c43-84e1-5f4f762c7dae.pdf",
+      "parameters": [
+        {"code": "7", "title": "Acceleration time", "pdfPage": 33},
+        {"code": "8", "title": "Deceleration time", "pdfPage": 33},
+        {"code": "15", "title": "Jog frequency", "pdfPage": 34}
+      ]
+    },
+    {
+      "docId": "MITSUBISHI_FR_E700",
+      "manufacturer": "Mitsubishi Electric",
+      "series": "FR-E700 Inverter",
+      "pdf": "MITSUBISHI-FR-E700.pdf",
+      "pdfSha256": "da73107246145c7d6ddae961f96da28b462819f6bf0a24e8854ab85e6a0bd3c3",
+      "sourceUrl": "https://archive.org/download/manualsonline-id-1f1d8034-0acf-4f92-82ca-1c64500657a7/1f1d8034-0acf-4f92-82ca-1c64500657a7.pdf",
+      "parameters": [
+        {"code": "7", "title": "Acceleration time", "pdfPage": 38},
+        {"code": "8", "title": "Deceleration time", "pdfPage": 38},
+        {"code": "15", "title": "Jog frequency", "pdfPage": 39}
       ]
     },
     {

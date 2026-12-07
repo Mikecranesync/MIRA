@@ -66,7 +66,7 @@ describe("bundled offline drive packs", () => {
   it("includes all bundled packs and excludes ABB DSP overloads from the crosswalk", () => {
     expect(db.prepare(
       "SELECT COUNT(DISTINCT doc_id) AS packs, COUNT(*) AS items FROM pack_items",
-    ).get()).toMatchObject({ packs: 89, items: 3462 });
+    ).get()).toMatchObject({ packs: 92, items: 3471 });
     expect(db.prepare("SELECT COUNT(*) AS mappings FROM concept_mappings").get())
       .toMatchObject({ mappings: 351 });
     expect(db.prepare(`
@@ -129,6 +129,9 @@ describe("bundled offline drive packs", () => {
     ["Interroll MultiControl fault 21", "Network communication error", "INTERROLL_MULTICONTROL_AI_BI, PDF p. 62"],
     ["Kinetix 300 E04", "Motor overtemperature.", "ROCKWELL_KINETIX_300, PDF p. 155"],
     ["Lexium 32A CANopen 0602 0000 hex", "Object does not exist in object dictionary", "SCHNEIDER_LEXIUM_32A_CANOPEN, PDF p. 62"],
+    ["ABB ACS310 parameter 2202", "acceleration time 1", "ABB_ACS310, PDF p. 32"],
+    ["FR-D700 parameter 7", "Acceleration time", "MITSUBISHI_FR_D700, PDF p. 33"],
+    ["FR-E700 parameter 7", "Acceleration time", "MITSUBISHI_FR_E700, PDF p. 38"],
   ])("cites the exact PDF page for %s", async (question, title, reference) => {
     const result = await answerOffline(question, search);
     expect(result.answer).toContain(title);

@@ -2,7 +2,7 @@ import { Capacitor } from "@capacitor/core";
 import { Preferences } from "@capacitor/preferences";
 import { CapacitorSQLite, SQLiteConnection, type SQLiteDBConnection } from "@capacitor-community/sqlite";
 
-export const OFFLINE_PACK_SHA256 = "4b6ec4de9e2f220fd869fb622b52371794a43744d984eb9fd1fbe7c77cf918cd";
+export const OFFLINE_PACK_SHA256 = "6118073502fdf1cd5d66cbd445d6526b971de85db069f255182f7b0b1c5a4fbf";
 
 const DATABASE = "mira_offline_packs";
 const INSTALLED_PACK_KEY = "flm.public-offline-pack.sha256.v1";

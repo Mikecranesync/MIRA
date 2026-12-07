@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Append source-checked fault labels to an existing offline pack database."""
+"""Append source-checked fault and parameter labels to an offline pack database."""
 
 import argparse
 import hashlib
@@ -22,14 +22,16 @@ def cited_rows(manual: dict, path: Path) -> list[tuple]:
     if sha256(path) != manual["pdfSha256"]:
         raise ValueError(f"Manual checksum changed: {path.name}")
     pages: dict[int, list[str]] = {}
-    codes: set[str] = set()
+    codes: set[tuple[str, str]] = set()
     rows = []
-    for fault in manual["faults"]:
-        page, code, title = fault["pdfPage"], fault["code"], fault["title"]
+    entries = [("fault", entry) for entry in manual.get("faults", [])]
+    entries += [("parameter", entry) for entry in manual.get("parameters", [])]
+    for kind, entry in entries:
+        page, code, title = entry["pdfPage"], entry["code"], entry["title"]
         if (type(page) is not int or page < 1 or not isinstance(title, str) or not title
                 or not isinstance(code, str) or not re.fullmatch(r"[A-Za-z0-9]+(?: [A-Za-z0-9]+)*", code)
-                or code.casefold() in codes):
-            raise ValueError(f"Invalid or duplicate fault in {path.name}: {fault}")
+                or (kind, code.casefold()) in codes):
+            raise ValueError(f"Invalid or duplicate {kind} in {path.name}: {entry}")
         if page not in pages:
             data = subprocess.run(
                 ["pdftotext", "-f", str(page), "-l", str(page), "-layout", str(path), "-"],
@@ -41,9 +43,9 @@ def cited_rows(manual: dict, path: Path) -> list[tuple]:
         pattern = re.compile(rf"{code_pattern}.*?{title_pattern}|{title_pattern}.*?{code_pattern}\)?")
         match = next(filter(None, map(pattern.search, pages[page])), None)
         if not match or len(match[0]) > 160:
-            raise ValueError(f"No exact fault and title on {path.name} PDF page {page}: {code}")
-        codes.add(code.casefold())
-        rows.append((manual["docId"], manual["manufacturer"], manual["series"], code,
+            raise ValueError(f"No exact {kind} and title on {path.name} PDF page {page}: {code}")
+        codes.add((kind, code.casefold()))
+        rows.append((manual["docId"], manual["manufacturer"], manual["series"], kind, code,
                      title, title, str(page), match[0]))
     if not rows:
         raise ValueError(f"Empty pack: {manual['docId']}")
@@ -84,7 +86,7 @@ def import_packs(base: Path, inputs: Path, manifest: Path, output: Path) -> None
                     """INSERT INTO pack_items
                        (doc_id, manufacturer, series, kind, code, title, body, pdf_page,
                         excerpt, provenance_tier)
-                       VALUES (?, ?, ?, 'fault', ?, ?, ?, ?, ?, 'manual_cited')""",
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'manual_cited')""",
                     rows,
                 )
             if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
