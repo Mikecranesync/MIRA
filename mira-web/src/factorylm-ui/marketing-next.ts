@@ -104,8 +104,18 @@ export function pricingReturnLocation(requestUrl: string, headers?: Headers, sea
   if (!isCheckoutEnabled() || !inScope("/pricing")) return null;
   const path = "/pricing" + search;
   if (!onHubHost(new URL(requestUrl), headers)) return path;
+  // On the Hub's host only an absolute return to a DIFFERENT host reaches the plan page.
   const origin = marketingOrigin();
-  return origin ? origin + path : null;
+  if (!origin) return null;
+  let target: URL;
+  try {
+    target = new URL(origin);
+  } catch {
+    return null;
+  }
+  if (!/^https?:$/.test(target.protocol)) return null;
+  if (target.host.toLowerCase() === new URL(hubOrigin()).host.toLowerCase()) return null;
+  return target.origin + path;
 }
 
 /** The adapter's own alias redirect (same-origin, 302, no-store), or null. The

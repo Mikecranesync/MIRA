@@ -219,17 +219,28 @@ test("on the Hub's host a checkout link returns to the marketing pricing page of
     });
     expect(forged.headers.get("location")).toBe("/pricing");
   }
-  // An unpaired Hub host refuses checkout returns with 410 instead of redirecting to its legacy /pricing page; an explicit origin wins.
-  process.env.PLG_HUB_URL = "https://hub.preview.factorylm.test";
-  for (const path of ["/api/checkout/session", "/api/checkout/session?product=plant-team"]) {
-    const unknown = await app.request(`https://hub.preview.factorylm.test${path}`, { headers: { host: "hub.preview.factorylm.test" } });
-    expect(unknown.status).toBe(410);
-    expect(unknown.headers.get("location")).toBeNull();
+  // A Hub host with no usable paired marketing origin has no plan page to return to: refused with 410,
+  // never its own frozen /pricing. Unusable = unset, the Hub's own host, not a URL, or not http(s).
+  const preview = "hub.preview.factorylm.test";
+  process.env.PLG_HUB_URL = `https://${preview}`;
+  for (const origin of [undefined, `https://${preview}`, "not a url", "javascript:alert(1)"]) {
+    if (origin === undefined) delete process.env.MIRA_MARKETING_ORIGIN;
+    else process.env.MIRA_MARKETING_ORIGIN = origin;
+    for (const path of ["/api/checkout/session", "/api/checkout/session?product=plant-team"]) {
+      const res = await app.request(`https://${preview}${path}`, { headers: { host: preview } });
+      expect([origin, path, res.status]).toEqual([origin, path, 410]);
+      expect(res.headers.get("location")).toBeNull();
+    }
   }
+  // An explicit paired origin wins, and following it shows the four-plan page.
   process.env.MIRA_MARKETING_ORIGIN = "https://web.preview.factorylm.test/";
-  const explicit = await app.request("https://hub.preview.factorylm.test/api/checkout/session", { headers: { host: "hub.preview.factorylm.test" } });
+  const explicit = await app.request(`https://${preview}/api/checkout/session`, { headers: { host: preview } });
   expect(explicit.status).toBe(303);
   expect(explicit.headers.get("location")).toBe("https://web.preview.factorylm.test/pricing");
+  const landed = await app.request(explicit.headers.get("location") ?? "", { headers: { host: "web.preview.factorylm.test" } });
+  const landedHtml = await landed.text();
+  for (const plan of ["free", "solo-tech", "plant-team", "connected-pilot"]) expect(landedHtml).toContain(`data-plan="${plan}"`);
+  expect(landedHtml).not.toContain("no published price menu");
 });
 
 test("a bare checkout link followed to its end shows the four-plan page, on both production hosts", async () => {
