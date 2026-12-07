@@ -8,6 +8,7 @@ const priorFree = process.env.MIRA_FREE_TECHNICIANS;
 const priorCheckout = process.env.PLG_CHECKOUT_ENABLED;
 const priorSolo = process.env.STRIPE_PRICE_SOLO_MONTHLY;
 const priorPlant = process.env.STRIPE_PRICE_PLANT_MONTHLY;
+const priorLegacy = process.env.STRIPE_PRICE_ID;
 beforeEach(() => {
   process.env.MIRA_FREE_TECHNICIANS = "true";
   delete process.env.PLG_CHECKOUT_ENABLED;
@@ -15,6 +16,8 @@ beforeEach(() => {
   delete process.env.STRIPE_PRICE_PLANT_MONTHLY;
 });
 afterEach(() => {
+  if (priorLegacy === undefined) delete process.env.STRIPE_PRICE_ID;
+  else process.env.STRIPE_PRICE_ID = priorLegacy;
   if (priorSolo === undefined) delete process.env.STRIPE_PRICE_SOLO_MONTHLY;
   else process.env.STRIPE_PRICE_SOLO_MONTHLY = priorSolo;
   if (priorPlant === undefined) delete process.env.STRIPE_PRICE_PLANT_MONTHLY;
@@ -246,14 +249,10 @@ describe("next FactoryLM public adapter", () => {
     // Only one configured: that plan alone is purchasable. The legacy price is never a fallback.
     process.env.STRIPE_PRICE_PLANT_MONTHLY = "price_test_plant";
     process.env.STRIPE_PRICE_ID = "price_test_legacy";
-    try {
-      const one = await (await server.request("/pricing")).text();
-      expect(one).toContain('href="/api/checkout/session?product=plant-team" data-cta="checkout_plant_team">Choose Plant Team</a>');
-      expect(one).not.toContain("product=solo-tech");
-      expect(one).toContain('data-cta="talk_to_us_solo_tech">Talk to us</a>');
-    } finally {
-      delete process.env.STRIPE_PRICE_ID;
-    }
+    const one = await (await server.request("/pricing")).text();
+    expect(one).toContain('href="/api/checkout/session?product=plant-team" data-cta="checkout_plant_team">Choose Plant Team</a>');
+    expect(one).not.toContain("product=solo-tech");
+    expect(one).toContain('data-cta="talk_to_us_solo_tech">Talk to us</a>');
   });
 
   test("PLG_CHECKOUT_ENABLED=1 serves the Option B pricing page and routes /buy to /pricing", async () => {

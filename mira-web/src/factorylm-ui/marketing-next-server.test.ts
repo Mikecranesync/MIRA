@@ -14,8 +14,14 @@ const prior = {
   solo: process.env.STRIPE_PRICE_SOLO_MONTHLY,
   plant: process.env.STRIPE_PRICE_PLANT_MONTHLY,
   legacy: process.env.STRIPE_PRICE_ID,
+  hub: process.env.PLG_HUB_URL,
+  marketing: process.env.MIRA_MARKETING_ORIGIN,
 };
 afterEach(() => {
+  if (prior.hub === undefined) delete process.env.PLG_HUB_URL;
+  else process.env.PLG_HUB_URL = prior.hub;
+  if (prior.marketing === undefined) delete process.env.MIRA_MARKETING_ORIGIN;
+  else process.env.MIRA_MARKETING_ORIGIN = prior.marketing;
   if (prior.solo === undefined) delete process.env.STRIPE_PRICE_SOLO_MONTHLY;
   else process.env.STRIPE_PRICE_SOLO_MONTHLY = prior.solo;
   if (prior.plant === undefined) delete process.env.STRIPE_PRICE_PLANT_MONTHLY;
@@ -183,6 +189,37 @@ test("a named plan with no configured price returns to pricing with the error no
   const response = await app.request(STAGING + "/api/checkout/session?product=plant-team");
   expect(response.status).toBe(303);
   expect(response.headers.get("location")).toBe("/pricing?checkout=error");
+});
+
+test("on the Hub's host a checkout link returns to the marketing pricing page of the same environment, never the frozen legacy page", async () => {
+  process.env.PLG_CHECKOUT_ENABLED = "1";
+  delete process.env.STRIPE_PRICE_PLANT_MONTHLY;
+  delete process.env.MIRA_MARKETING_ORIGIN;
+  const cases: Array<[string | undefined, string, string]> = [
+    [undefined, "app.factorylm.com", "https://factorylm.com"],
+    ["https://app-staging.factorylm.com", "app-staging.factorylm.com", "https://staging.factorylm.com"],
+  ];
+  for (const [hub, host, marketing] of cases) {
+    if (hub === undefined) delete process.env.PLG_HUB_URL;
+    else process.env.PLG_HUB_URL = hub;
+    const bare = await app.request(`https://${host}/api/checkout/session`, { headers: { host } });
+    expect(bare.status).toBe(303);
+    expect(bare.headers.get("location")).toBe(marketing + "/pricing");
+    const unpriced = await app.request(`https://${host}/api/checkout/session?product=plant-team`, { headers: { host } });
+    expect(unpriced.headers.get("location")).toBe(marketing + "/pricing?checkout=error");
+    // A forged forwarded host on the marketing site cannot turn the relative redirect absolute.
+    const forged = await app.request(marketing + "/api/checkout/session", {
+      headers: { host: new URL(marketing).host, "x-forwarded-host": host },
+    });
+    expect(forged.headers.get("location")).toBe("/pricing");
+  }
+  // An unknown Hub pairing keeps the redirect on the host it arrived on; an explicit origin wins.
+  process.env.PLG_HUB_URL = "https://hub.preview.factorylm.test";
+  const unknown = await app.request("https://hub.preview.factorylm.test/api/checkout/session", { headers: { host: "hub.preview.factorylm.test" } });
+  expect(unknown.headers.get("location")).toBe("/pricing");
+  process.env.MIRA_MARKETING_ORIGIN = "https://web.preview.factorylm.test/";
+  const explicit = await app.request("https://hub.preview.factorylm.test/api/checkout/session", { headers: { host: "hub.preview.factorylm.test" } });
+  expect(explicit.headers.get("location")).toBe("https://web.preview.factorylm.test/pricing");
 });
 
 test("real Terms keep the service agreement and include the MIRA advisory boundary", async () => {

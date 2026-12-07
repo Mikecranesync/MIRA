@@ -37,7 +37,7 @@ import { deployIdentity } from "./capabilities/deploy-identity.js";
 import { hubUrl } from "./capabilities/hub-origin.js";
 import { isCheckoutEnabled, isMiraCheckoutPlan, miraCheckoutPriceId } from "./capabilities/checkout-gate.js";
 import { withAdvisoryTerms } from "./factorylm-ui/advisory-terms.js";
-import { createFactorylmMarketingRouter, marketingAliasRedirect } from "./factorylm-ui/marketing-next.js";
+import { createFactorylmMarketingRouter, marketingAliasRedirect, pricingReturnLocation } from "./factorylm-ui/marketing-next.js";
 import {
   submitPilotRequest,
   ensurePilotRequestSchema,
@@ -1228,12 +1228,12 @@ app.get("/api/checkout/session", async (c) => {
   // A direct link cannot bypass the marketing checkout gate.
   if (!isCheckoutEnabled()) return c.json({ error: "Online MIRA checkout is unavailable." }, 410);
   // No plan named: the legacy single-price checkout is closed; send the visitor to choose a plan.
-  if (product === undefined) return c.redirect("/pricing", 303);
+  if (product === undefined) return c.redirect(pricingReturnLocation(c.req.url, c.req.raw.headers), 303);
   if (!isMiraCheckoutPlan(product)) {
     return c.json({ error: "Unknown MIRA checkout plan." }, 400);
   }
   const plan = product;
-  if (!miraCheckoutPriceId(plan)) return c.redirect("/pricing?checkout=error", 303);
+  if (!miraCheckoutPriceId(plan)) return c.redirect(pricingReturnLocation(c.req.url, c.req.raw.headers, "?checkout=error"), 303);
   try {
     const url = await createDirectCheckoutSession(plan);
     return c.redirect(url, 303);

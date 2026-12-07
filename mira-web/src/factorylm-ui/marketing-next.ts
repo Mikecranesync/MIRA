@@ -80,6 +80,28 @@ function onHubHost(url: URL, headers?: Headers): boolean {
   return host === new URL(hubOrigin()).host.toLowerCase();
 }
 
+/** The marketing origin paired with this environment's Hub, or null when the
+ * pairing is unknown (then a redirect stays relative and never leaves the host). */
+function marketingOrigin(): string | null {
+  const explicit = (process.env.MIRA_MARKETING_ORIGIN ?? "").trim().replace(/\/+$/, "");
+  if (explicit) return explicit;
+  const hub = hubOrigin();
+  if (hub === PRODUCTION_HUB_ORIGIN) return "https://factorylm.com";
+  if (hub === "https://app-staging.factorylm.com") return "https://staging.factorylm.com";
+  return null;
+}
+
+/** Where a checkout route sends a visitor back to the pricing page. nginx also
+ * proxies /api/checkout on the Hub's host, where a relative /pricing is the
+ * frozen legacy contact page, so there the target is absolute on the marketing
+ * origin of the SAME environment (#6370 review F1). */
+export function pricingReturnLocation(requestUrl: string, headers?: Headers, search = ""): string {
+  const path = "/pricing" + search;
+  if (!onHubHost(new URL(requestUrl), headers)) return path;
+  const origin = marketingOrigin();
+  return origin ? origin + path : path;
+}
+
 /** The adapter's own alias redirect (same-origin, 302, no-store), or null. The
  * server calls this BEFORE generic trailing-slash normalization, which would
  * otherwise send a cacheable 301 to a trusted (production) host (Codex F33). */
