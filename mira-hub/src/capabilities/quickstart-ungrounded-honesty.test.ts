@@ -105,23 +105,23 @@ describe("POST /api/quickstart/ask — grounding-honesty floor (#4224 Defect B)"
 
   it("does NOT add the notice to a cited answer (control)", async () => {
     rag.retrieveManualChunks.mockResolvedValue([chunk(1), chunk(2)]);
-    cascade.cascadeComplete.mockResolvedValue({ content: "Fault F005 is overvoltage [1]. Check the DC bus.", provider: "groq" });
+    cascade.cascadeComplete.mockResolvedValue({ content: "Fault F005 is overvoltage [1] [8]. Check the DC bus.", provider: "groq" });
 
     const body = await (await POST(req({ question: "PowerFlex 525 fault F005" }))).json();
 
     expect(body.citations.map((c: { index: number }) => c.index)).toEqual([1]);
-    expect(body.answer).not.toContain(QUICKSTART_UNGROUNDED_NOTICE);
+    expect(body.answer).toBe("Fault F005 is overvoltage [1]. Check the DC bus.");
   });
 
   it("does NOT double-stamp an explicit refusal (control — it already admits it)", async () => {
     rag.retrieveManualChunks.mockResolvedValue([chunk(1)]);
-    cascade.cascadeComplete.mockResolvedValue({ content: `${QUICKSTART_REFUSAL_MARK}. Try rephrasing.`, provider: "groq" });
+    cascade.cascadeComplete.mockResolvedValue({ content: `${QUICKSTART_REFUSAL_MARK} [1]. Try rephrasing.`, provider: "groq" });
 
     const body = await (await POST(req({ question: "something with no coverage" }))).json();
 
     expect(body.citations).toEqual([]);
     expect(body.answer).not.toContain(QUICKSTART_UNGROUNDED_NOTICE);
-    expect(body.answer).toContain(QUICKSTART_REFUSAL_MARK);
+    expect(body.answer).toBe(`${QUICKSTART_REFUSAL_MARK}. Try rephrasing.`);
   });
 
   // Codex #4230 F1: empty citations prove only that THIS answer cited nothing,

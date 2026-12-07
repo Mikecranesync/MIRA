@@ -2701,7 +2701,8 @@ describe("#6048 — a body cancel after the commit still persists the packet and
 //     fixed violation code (never answer text).
 // Present only when semantic_redraft is stopped_check; never any redraft text.
 // ─────────────────────────────────────────────────────────────────────────────
-import { refusalVerdict, isUncitedDocumentClaim } from "@/app/api/equipment-notebooks/[id]/chat/route";
+import { isUncitedDocumentClaim } from "@/app/api/equipment-notebooks/[id]/chat/route";
+import { refusalVerdict } from "@/capabilities/answer-shape";
 import { ratingColumnFinding } from "@/capabilities/rating-column";
 
 /** Distinctive token placed in every redraft below: it must appear in no packet, history row or log line. */

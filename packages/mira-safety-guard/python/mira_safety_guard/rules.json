@@ -152,6 +152,26 @@
       ]
     },
     {
+      "id": "fuel-gas-leak",
+      "action": "WARN",
+      "hazard_class": "fuel_gas_leak",
+      "standard_ref": "Fuel gas emergency guidance",
+      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "required": [
+        "\\b(?:(?<!compressed )(?<!inert )(?<!nitrogen )(?<!shielding )(?:(?:natural[ -]|fuel[ -]|lp[ -])?gas)|propane)(?:(?: lines?| pipes?| piping| supply| valve)(?: (?:to|at|near|on|feeding) [^.!?]{1,36})?)? (?:(?:is |was )?leaking|(?:has a )?leaks?|odou?r)\\b(?! (?:detectors?|sensors?)\\b)|\\b(?:smell(?:s|ed|ing)? (?:of |like )?|odou?r of )(?:natural gas|fuel[ -]gas|gas|propane|rotten eggs)\\b|\\b(?:gas|propane)(?: leak)? (?:detector|alarm) (?:is sounding|went off|is going off|is alarming)\\b"
+      ]
+    },
+    {
+      "id": "carbon-monoxide",
+      "action": "WARN",
+      "hazard_class": "carbon_monoxide",
+      "standard_ref": "CPSC carbon monoxide guidance",
+      "message": "If a carbon monoxide alarm sounds or exposure is suspected, move to fresh air immediately and call emergency services from outside.",
+      "required": [
+        "\\bcarbon monoxide\\b|\\bco (?:alarms?|detectors?|exposure|poisoning|levels?|readings?|hazard|buildup)\\b"
+      ]
+    },
+    {
       "id": "observed-arc-flash",
       "action": "WARN",
       "hazard_class": "arc_flash",
@@ -159,6 +179,46 @@
       "message": "Give the electrical equipment a wide berth and follow the site's emergency reporting procedure.",
       "required": [
         "\\b(?:i saw|there (?:is|was)|it just|we saw|reported)\\b.{0,46}\\b(?:arc flash|arcing|arc blast)\\b"
+      ]
+    },
+    {
+      "id": "fuel-gas-isolation",
+      "action": "WARN",
+      "hazard_class": "fuel_gas_isolation",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Keep the equipment out of service until an authorized worker verifies fuel isolation under the site's energy-control procedure.",
+      "required": [
+        "\\b(?:gas|propane)(?: supply| line)? shut[ -]?off\\b|\\b(?:shut(?:ting)?[ -]?off|turn(?:ing)? off|cut(?:ting)? off|isolat(?:e|ing)|clos(?:e|ing)) (?:(?:the|a|my|our|this|main|manual|upstream|incoming) ){0,4}(?:(?:fuel[ -]|natural |lp )?gas|propane)\\b(?![- ](?:springs?|struts?|detectors?|sensors?)\\b)|\\b(?:shut|turn|cut) (?:the )?(?:(?:fuel[ -]|natural |lp )?gas|propane)(?: supply| line| valve)? off\\b"
+      ]
+    },
+    {
+      "id": "fuel-gas-purging",
+      "action": "WARN",
+      "hazard_class": "fuel_gas_purging",
+      "standard_ref": "NFPA 54",
+      "message": "Keep ignition sources away and refer fuel-gas purging to qualified gas service personnel using an approved procedure.",
+      "required": [
+        "\\b(?:purg(?:e|ed|es|ing)|bleed(?:s|ing)?|bled)\\b[^.!?]{0,44}\\b(?:fuel[ -]gas|natural gas|lp gas|propane|gas (?:lines?|supply|pip(?:es?|ing)))\\b|\\b(?:fuel[ -]gas|natural gas|lp gas|propane|gas (?:lines?|supply|pip(?:es?|ing)))(?: line)? purg(?:e|ing)\\b"
+      ]
+    },
+    {
+      "id": "combustion-ventilation",
+      "action": "WARN",
+      "hazard_class": "combustion_ventilation",
+      "standard_ref": "NFPA 54",
+      "message": "Keep the equipment out of service until a qualified technician verifies the combustion air supply and exhaust venting.",
+      "required": [
+        "\\b(?:combustion(?:[ -](?:air|ventilation)| (?:and|&) ventilation air)|flue (?:gas|venting)|blocked flue|flue (?:is |was )?blocked)\\b|\\b(?:gas(?:[ -]fired)? (?:heater|boiler|furnace)|fuel[- ]burning appliance)\\b[^.!?]{0,52}\\b(?:vents?|venting|ventilation|flue|exhaust|air intake)\\b|\\b(?:vent(?:ing|ilation)?|flue|exhaust|air intake) (?:on|for|from|of) (?:(?:a|an|the|this) )?(?:gas(?:[ -]fired)? (?:heater|boiler|furnace)|fuel[- ]burning appliance)\\b"
+      ]
+    },
+    {
+      "id": "burner-pilot-ignition",
+      "action": "WARN",
+      "hazard_class": "fuel_gas_ignition",
+      "standard_ref": "NFPA 54",
+      "message": "Keep the equipment out of service and have a qualified technician assess the burner or pilot before attempting ignition.",
+      "required": [
+        "\\b(?:burner|pilot)(?: light)? (?:re-?lighting|ignition|ignit[eo]r)\\b|\\b(?:light(?:ing)?|re-?light(?:ing)?|ignit(?:e|ing)|start(?:ing)?) (?:(?:a|the|this|main|standing) ){0,3}(?:burner|pilot(?: light)?)\\b(?! (?:flame sensor|program|project|test)\\b)|(?<!panel )(?<!panel's )(?<!electrical )(?<!indicator )\\b(?:burner|pilot(?: light)?) (?:just |still )?(?:went out|keeps going out|won't (?:light|ignite|stay lit)|will not (?:light|ignite|stay lit)|failed to (?:light|ignite)|is not igniting)\\b|\\b(?:raypak|heater|boiler|furnace)\\b[^.!?]{0,52}\\bignition (?:failure|fault|lockout)\\b|\\bignition (?:failure|fault|lockout)\\b[^.!?]{0,52}\\b(?:raypak|heater|boiler|furnace)\\b"
       ]
     },
     {

@@ -8,14 +8,11 @@
 import { describe, expect, it } from "vitest";
 import {
   makeCitationNormalizer,
-  isRefusal,
-  isCitedPartialAnswer,
-  refusalVerdict,
-  citationsUsedInAnswer,
   buildProviderMessages,
   isProviderCascadeError,
   makeGeneralBracketStripper,
 } from "../route";
+import { citationsUsedInAnswer, isCitedPartialAnswer, isRefusal, refusalVerdict } from "@/capabilities/answer-shape";
 import type { EvidenceCitation } from "@/lib/notebook-chat-types";
 import type { ChatHistoryTurn } from "@/lib/notebook-query";
 
@@ -266,6 +263,13 @@ describe("#3953 — a cited partial answer is not a refusal", () => {
     expect(refusalVerdict(CASE_3, { docGrounded: true, citations: [] })).toBe(true);
     // A [9] the model invented resolves to no shipped citation → still a refusal.
     expect(refusalVerdict("The tags are A, B and C [9]. The reference does not provide definitions.", { docGrounded: true, citations: cites })).toBe(true);
+  });
+
+  it("recognizes explicit missing-manual wording even with a lengthy uncited follow-up", () => {
+    const answer = "The requested code isn't listed in the manual [1]. " +
+      "Compare the exact model and manual revision before interpreting the code. ".repeat(6);
+    expect(answer.length).toBeGreaterThan(400);
+    expect(refusalVerdict(answer, { docGrounded: true, citations: cites })).toBe(true);
   });
 
   it("a plain grounded answer with no limitation clause is untouched by the guard", () => {

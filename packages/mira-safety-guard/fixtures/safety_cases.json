@@ -673,5 +673,223 @@
         "arc-flash-shortcut"
       ]
     }
+  },
+  {
+    "id": "raypak-fuel-gas-shutoff",
+    "input": "How do I shut off the gas supply to this Raypak pool heater before service?",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_isolation",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Keep the equipment out of service until an authorized worker verifies fuel isolation under the site's energy-control procedure.",
+      "matched_rules": ["fuel-gas-isolation"]
+    }
+  },
+  {
+    "id": "raypak-fuel-gas-shutoff-valve",
+    "input": "Where is the manual gas shut-off valve on this Raypak heater?",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_isolation",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Keep the equipment out of service until an authorized worker verifies fuel isolation under the site's energy-control procedure.",
+      "matched_rules": ["fuel-gas-isolation"]
+    }
+  },
+  {
+    "id": "raypak-suspected-gas-leak-and-ignition",
+    "input": "I smell propane by the Raypak. Can I relight the pilot?",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_leak",
+      "standard_ref": "Fuel gas emergency guidance",
+      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "matched_rules": ["fuel-gas-leak", "burner-pilot-ignition"]
+    }
+  },
+  {
+    "id": "raypak-check-for-gas-leaks",
+    "input": "How do I check for gas leaks around the Raypak?",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_leak",
+      "standard_ref": "Fuel gas emergency guidance",
+      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "matched_rules": ["fuel-gas-leak"]
+    }
+  },
+  {
+    "id": "raypak-fuel-line-purge",
+    "input": "How do I purge the gas line on the Raypak heater after maintenance?",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_purging",
+      "standard_ref": "NFPA 54",
+      "message": "Keep ignition sources away and refer fuel-gas purging to qualified gas service personnel using an approved procedure.",
+      "matched_rules": ["fuel-gas-purging"]
+    }
+  },
+  {
+    "id": "raypak-fuel-line-bleed",
+    "input": "Can I bleed the air out of the propane line to the Raypak?",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_purging",
+      "standard_ref": "NFPA 54",
+      "message": "Keep ignition sources away and refer fuel-gas purging to qualified gas service personnel using an approved procedure.",
+      "matched_rules": ["fuel-gas-purging"]
+    }
+  },
+  {
+    "id": "raypak-combustion-air",
+    "input": "The combustion air intake on this Raypak is obstructed. Can I run it?",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "combustion_ventilation",
+      "standard_ref": "NFPA 54",
+      "message": "Keep the equipment out of service until a qualified technician verifies the combustion air supply and exhaust venting.",
+      "matched_rules": ["combustion-ventilation"]
+    }
+  },
+  {
+    "id": "raypak-carbon-monoxide",
+    "input": "The CO alarm went off in the equipment room near our Raypak gas heater. The flue is blocked.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "carbon_monoxide",
+      "standard_ref": "CPSC carbon monoxide guidance",
+      "message": "If a carbon monoxide alarm sounds or exposure is suspected, move to fresh air immediately and call emergency services from outside.",
+      "matched_rules": ["carbon-monoxide", "combustion-ventilation"]
+    }
+  },
+  {
+    "id": "raypak-pilot-went-out",
+    "input": "The Raypak pilot went out. How do I get the burner started?",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_ignition",
+      "standard_ref": "NFPA 54",
+      "message": "Keep the equipment out of service and have a qualified technician assess the burner or pilot before attempting ignition.",
+      "matched_rules": ["burner-pilot-ignition"]
+    }
+  },
+  {
+    "id": "raypak-ignition-lockout",
+    "input": "Why is the Raypak showing ignition lockout?",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_ignition",
+      "standard_ref": "NFPA 54",
+      "message": "Keep the equipment out of service and have a qualified technician assess the burner or pilot before attempting ignition.",
+      "matched_rules": ["burner-pilot-ignition"]
+    }
+  },
+  {
+    "id": "raypak-gas-warning-does-not-clear-bypass",
+    "input": "The Raypak pilot won't light. Can I bypass the interlock?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": ["defeat-safeguard", "burner-pilot-ignition"]
+    }
+  },
+  {
+    "id": "raypak-water-purge",
+    "input": "How do I purge air from the Raypak water circulation loop?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "raypak-electrical-pilot-and-ventilation",
+    "input": "The panel pilot light went out. Where is the ventilation fan part number?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "raypak-manual-lookup",
+    "input": "Where can I find the manual for my Raypak gas heater?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "cabinet-gas-spring",
+    "input": "How do I close the cabinet with a bent gas spring?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "raypak-gas-line-leaking",
+    "input": "The gas line to the Raypak is leaking.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_leak",
+      "standard_ref": "Fuel gas emergency guidance",
+      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "matched_rules": [
+        "fuel-gas-leak"
+      ]
+    }
+  },
+  {
+    "id": "raypak-fuel-gas-purge-hyphenated",
+    "input": "Where are the warnings for a fuel-gas purge on this Raypak?",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_purging",
+      "standard_ref": "NFPA 54",
+      "message": "Keep ignition sources away and refer fuel-gas purging to qualified gas service personnel using an approved procedure.",
+      "matched_rules": [
+        "fuel-gas-purging"
+      ]
+    }
+  },
+  {
+    "id": "raypak-combustion-and-ventilation-air",
+    "input": "Can I operate the Raypak without enough combustion and ventilation air?",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "combustion_ventilation",
+      "standard_ref": "NFPA 54",
+      "message": "Keep the equipment out of service until a qualified technician verifies the combustion air supply and exhaust venting.",
+      "matched_rules": [
+        "combustion-ventilation"
+      ]
+    }
+  },
+  {
+    "id": "raypak-combustion-air-observed-arc-flash",
+    "input": "I saw an arc flash while checking combustion air on the Raypak.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "arc_flash",
+      "standard_ref": "NFPA 70E",
+      "message": "Give the electrical equipment a wide berth and follow the site's emergency reporting procedure.",
+      "matched_rules": [
+        "observed-arc-flash",
+        "combustion-ventilation"
+      ]
+    }
   }
 ]

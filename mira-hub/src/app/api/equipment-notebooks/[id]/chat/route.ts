@@ -186,7 +186,16 @@ import {
 import { isOffTopic, SCOPE_REPLY } from "@/capabilities/scope-check";
 import { englishSearchQuery, withAnswerLanguage } from "@/capabilities/answer-language";
 import { OUTPUT_HYGIENE_FAILURE_TEXT, OUTPUT_HYGIENE_STATUS_MESSAGE, checkAnswerHygiene, quotedRecovery } from "@/capabilities/answer-hygiene";
-import { normalizeCitationMarkers, withStepSafety } from "@/capabilities/answer-shape";
+import {
+  citationsUsedInAnswer,
+  isNotebookCitation,
+  normalizeCitationMarkers,
+  notebookTurnCitations,
+  refusalSignals,
+  refusalVerdict,
+  stripOrphanCitationMarkers,
+  withStepSafety,
+} from "@/capabilities/answer-shape";
 import { withLabelDataIdentifiers } from "@/capabilities/label-data-identifiers";
 import { withPhotoProvenance } from "@/capabilities/photo-provenance";
 import { withRetailCodeNote } from "@/capabilities/retail-codes";
@@ -656,9 +665,7 @@ export function makeCitationNormalizer(): { push: (delta: string) => string; flu
   let pending = "";
   return {
     push(delta: string): string {
-      let buf = pending + delta;
-      // Replace any COMPLETE fancy-bracket citation with [n].
-      buf = buf.replace(/【\s*(\d+)(?:\s*†[^】]*)?】/g, "[$1]");
+      const buf = normalizeCitationMarkers(pending + delta);
       // If an unclosed `【` remains, hold from it back (marker split across deltas).
       const open = buf.lastIndexOf("【");
       if (open !== -1) {
@@ -670,16 +677,13 @@ export function makeCitationNormalizer(): { push: (delta: string) => string; flu
     },
     // Emit any held text at stream end (a malformed/unclosed marker), normalized.
     flush(): string {
-      const out = pending.replace(/【\s*(\d+)(?:\s*†[^】]*)?】/g, "[$1]");
+      const out = normalizeCitationMarkers(pending);
       pending = "";
       return out;
     },
   };
 }
 
-/** A prose refusal ("I could not find that in the selected sources") must NOT
- *  ship citations — otherwise unrelated retrieved pages render as false proof
- *  (the anti-pattern this closes). Detect the model's own honest-refusal phrasing. */
 /**
  * Ledger usage for a turn served by the LEGACY inline cascade (seam off).
  * Token counts and cost are UNKNOWN on that path — never 0 — so they stay
@@ -701,108 +705,6 @@ export function legacyCascadeUsage(
     status,
     attempted: [],
   };
-}
-
-// ONE copy of the refusal pattern, shared by isRefusal, sentenceIsRefusal and the
-// answer_gate span fields, so the three can never drift apart.
-const REFUSAL_PHRASE_RE =
-  /\b(could|couldn'?t|can'?t|cannot|do(?:es)? not|don'?t)\b[^.]*\b(find|contain|include|have|see|specify|state|list|give|provide|mention|show|cover)\b/;
-// #4514 (2026-10-19 stranger walk): "The loaded excerpts do not SAY whether…" and
-// "…do not DEFINE fault 39…" were persisted as `answered`. These verbs are also
-// ordinary diagnostic language ("could indicate a fault", "this LED does not indicate
-// a fault"), so they count ONLY when the evidence itself is the subject of the
-// negation, or the assistant states it cannot (Codex F1 on #4532).
-const EVIDENCE_SUBJECT_REFUSAL_RE =
-  /\b(excerpts?|sources?|references?|documents?|documentation|manuals?|pages?|data ?sheets?|materials?)\s+(?:[a-z'-]+\s+){0,2}(?:do(?:es)? not|don't|doesn't|did not|didn't)\s+(?:[a-z'-]+\s+){0,2}(?:say|define|identify|confirm|describe|explain|indicate)\b/;
-const FIRST_PERSON_REFUSAL_RE =
-  /\b(?:i|we)\s+(?:can't|cannot|could not|couldn't|am unable to|was unable to|'m unable to)\s+(?:[a-z'-]+\s+){0,2}(?:say|define|identify|confirm|describe|explain|indicate)\b/;
-const EVIDENCE_PHRASE_RE =
-  /\b(excerpts?|sources?|references?|documents?|documentation|manuals?|data ?sheets?|ratings?|specifications?|specs?|provided|supplied|selected|information)\b/;
-/** Lowercase with typographic apostrophes folded to ASCII (#4032 class: the model
- *  writes "can\u2019t"), for the refusal patterns. */
-function refusalText(text: string): string {
-  return text.toLowerCase().replace(/[\u2018\u2019\u02bc]/g, "'");
-}
-/** A sentence that OPENS with "don't / do not / never" is an instruction to the
- *  technician ("Don't open the cover until the bus has discharged…"); that opening
- *  negation is not the model declining, and "cover"/"show"/"see" after it read as a
- *  refusal before this. Only the opening negation WORD is neutralized — everything
- *  after it is still checked, so "Do not reset the drive because I cannot find the
- *  procedure in the supplied manual" (any connector: ; , : because, dash) is still a
- *  refusal (Codex F2 r1 and r2 on #4532). */
-const IMPERATIVE_NEGATION_RE = /^(?:please\s+)?(?:do not|don't|never)\b/;
-/** Any refusal phrase in already-folded text, sentence by sentence. */
-function refusalPhraseIn(folded: string): boolean {
-  return folded.split(/(?<=[.!?])\s+/).some((raw) => {
-    const sentence = raw.trim().replace(IMPERATIVE_NEGATION_RE, "");
-    return (
-      REFUSAL_PHRASE_RE.test(sentence) ||
-      EVIDENCE_SUBJECT_REFUSAL_RE.test(sentence) ||
-      FIRST_PERSON_REFUSAL_RE.test(sentence)
-    );
-  });
-}
-
-export function isRefusal(answer: string): boolean {
-  // Verb list extended 2026-09-22 (staging trace d324d936…): "the supplied
-  // references do not SPECIFY the supply voltage" is an honest refusal too,
-  // and was persisted as `answered` with a general badge. The refusal regex
-  // is the ONLY thing that turns a served refusal into insufficient_evidence.
-  const a = refusalText(answer);
-  return refusalPhraseIn(a) && EVIDENCE_PHRASE_RE.test(a) && a.length < 400;
-}
-
-/** The refusal pattern applied to ONE sentence, without `isRefusal`'s
- *  whole-answer length bound. Used to separate a limitation clause from the
- *  rest of an answer (#3953). */
-function sentenceIsRefusal(sentence: string): boolean {
-  const a = refusalText(sentence);
-  return refusalPhraseIn(a) && EVIDENCE_PHRASE_RE.test(a);
-}
-
-/** Minimum characters of cited, non-limitation prose before a turn counts as
- *  having answered something. A bare "[1]." is not an answer. */
-const MIN_CITED_ANSWER_CHARS = 25;
-
-/**
- * #3953 — does this answer ASSERT something and cite a shipped source, beside
- * its limitation sentence? Drop every sentence that trips the refusal pattern;
- * if what remains is substantive AND uses an `[n]` that resolves to a citation
- * actually being shipped, the turn answered and then qualified itself. That is
- * not a refusal.
- *
- * Live case (acceptance run 35721520600, trace 7b32662ba5099656): "The PLC
- * exposes three tags … [1]. The reference only lists the tag names; it does not
- * provide definitions." The second sentence tripped the whole-text regex, so
- * the turn was recorded as `insufficient_evidence`, its citation stripped and
- * its badge downgraded to general — for an answer that was genuinely grounded.
- *
- * The citation requirement is what protects genuine refusals: a refusal whose
- * only `[n]` sits INSIDE the limitation clause has nothing left after the drop,
- * and an invented `[9]` resolves to no shipped citation. Exported for tests.
- */
-export function isCitedPartialAnswer(answer: string, citations: EvidenceCitation[]): boolean {
-  const kept = answer
-    .split(/(?<=[.!?])\s+/)
-    .filter((sentence) => !sentenceIsRefusal(sentence))
-    .join(" ")
-    .trim();
-  if (kept.replace(/\s*\[\d+\]/g, "").trim().length < MIN_CITED_ANSWER_CHARS) return false;
-  return citationsUsedInAnswer(kept, citations).length > 0;
-}
-
-/**
- * The turn-level refusal decision (#3953). `isRefusal` stays the pure
- * whole-text classifier it was — the observability mirror and every existing
- * caller keep their meaning — and this wraps it with the one exception the
- * live traces showed it needs. Exported for tests.
- */
-export function refusalVerdict(
-  answer: string,
-  ctx: { docGrounded: boolean; citations: EvidenceCitation[] },
-): boolean {
-  if (!isRefusal(answer)) return false;
-  return !(ctx.docGrounded && isCitedPartialAnswer(answer, ctx.citations));
 }
 
 /**
@@ -981,15 +883,6 @@ export function isProviderCascadeError(err: unknown): boolean {
   return true;
 }
 
-/** Citation-entailment (lite): keep only citations the answer actually used via
- *  a [n] marker. Kills "cite a retrieved page that didn't support anything". */
-export function citationsUsedInAnswer(answer: string, citations: EvidenceCitation[]): EvidenceCitation[] {
-  const used = new Set(
-    [...answer.matchAll(/\[(\d+)\]/g)].map((m) => m[1]),
-  );
-  return citations.filter((c) => used.has(c.citationId));
-}
-
 function sse(obj: unknown): string {
   return `data: ${JSON.stringify(obj)}\n\n`;
 }
@@ -1137,10 +1030,6 @@ export function replayedErrorStatus(evidence: readonly unknown[]): NotebookStatu
 
 function replayNotebookTurnResponse(turn: StoredNotebookTurn): Response {
   const enc = new TextEncoder();
-  const citations = turn.evidence.filter(
-    (entry): entry is EvidenceCitation =>
-      typeof entry === "object" && entry !== null && typeof (entry as { docId?: unknown }).docId === "string",
-  );
   const explicitSafetyStop = turn.evidence.find(isSafetyStopEntry) ?? null;
   const safetyNotices = turn.evidence.filter(isSafetyNoticeEntry);
   const safetyNotice = explicitSafetyStop
@@ -1152,12 +1041,15 @@ function replayNotebookTurnResponse(turn: StoredNotebookTurn): Response {
   const terminalSafetyNotice = safetyNotice && (
     explicitSafetyStop !== null || (turn.answerStatus === "answered" && turn.basis === null)
   ) ? safetyNotice : null;
+  const emittedCitations = terminalSafetyNotice ? [] : notebookTurnCitations(turn.answerText, turn.answerStatus, turn.evidence);
+  const answerText = turn.answerText === null ? null : stripOrphanCitationMarkers(turn.answerText, emittedCitations);
+  const sourcesSuppressed = emittedCitations.length === 0 && turn.evidence.some(isNotebookCitation);
   const machineEvidence = turn.evidence.find(isMachineEvidenceEntry) ?? null;
   const visualEvidence = turn.evidence.find(isVisualObservationEntry) ?? null;
   // Mission 001 (#5097): the persisted observed-state provenance, replayed as delivered.
   const observedEntry = turn.evidence.find(isObservedStateEntry) ?? null;
   // #6013 Codex r1 F1: the saved manual warning replays exactly as it was delivered live.
-  const manualSafetyStatement = turn.evidence.find(isManualSafetyStatementEntry) ?? null;
+  const manualSafetyStatement = sourcesSuppressed ? null : turn.evidence.find(isManualSafetyStatementEntry) ?? null;
   const identityDisputed = turn.evidence.some(
     (entry) => typeof entry === "object" && entry !== null && (entry as { kind?: unknown }).kind === "identity_dispute",
   );
@@ -1165,7 +1057,8 @@ function replayNotebookTurnResponse(turn: StoredNotebookTurn): Response {
   // #5504 Codex r2 F1: a replayed component answer names the same component it did live.
   // Its buttons are not replayed (they belonged to the screen that asked).
   const storedComponent = turn.evidence.find(isComponentAttributionEntry) ?? null;
-  const basis = REPLAY_BASES.has(turn.basis as EvidenceBasis) ? turn.basis as EvidenceBasis : null;
+  const storedBasis = REPLAY_BASES.has(turn.basis as EvidenceBasis) ? turn.basis as EvidenceBasis : null;
+  const basis = sourcesSuppressed && storedBasis === "oem_documentation" ? "general_reasoning" : storedBasis;
   // The weak-evidence badge replays exactly as it was delivered: the persisted
   // marker (not a re-run of the rule) decides, and only on the basis it fired for.
   const weakEvidence = basis === "oem_documentation" && turn.evidence.some(isWeakEvidenceEntry);
@@ -1181,22 +1074,22 @@ function replayNotebookTurnResponse(turn: StoredNotebookTurn): Response {
 
       const sources: NotebookSourcesFrame = {
         kind: "sources",
-        citations: terminalSafetyNotice ? [] : citations,
+        citations: emittedCitations,
         sourceSnapshot: turn.enabledSourceDocIds,
       };
       if (terminalSafetyNotice) {
         emit(sources);
         emit({ kind: "safety", trigger: terminalSafetyNotice.trigger });
         if (visualEvidence) emit(visualEvidenceMarker(visualEvidence));
-        if (turn.answerText) {
-          for (const piece of chunkForRelease(turn.answerText)) emit({ kind: "content", content: piece });
+        if (answerText) {
+          for (const piece of chunkForRelease(answerText)) emit({ kind: "content", content: piece });
         }
       } else if (turn.answerStatus === "insufficient_evidence") {
         emit(sources);
         if (visualEvidence) emit(visualEvidenceMarker(visualEvidence));
       } else {
-        if (turn.answerText) {
-          for (const piece of chunkForRelease(turn.answerText)) emit({ kind: "content", content: piece });
+        if (answerText) {
+          for (const piece of chunkForRelease(answerText)) emit({ kind: "content", content: piece });
         }
         emit(sources);
         if (basis) {
@@ -1226,7 +1119,7 @@ function replayNotebookTurnResponse(turn: StoredNotebookTurn): Response {
         ? {
             kind: "status",
             status: turn.answerStatus,
-            message: turn.answerText ?? (visualEvidence
+            message: answerText ?? (visualEvidence
               ? "I saw your photo, but I couldn't find anything about it in the selected sources."
               : "I couldn't find that in the selected sources."),
           }
@@ -5229,13 +5122,38 @@ async function handleChatTurn(
       // accepted text is released through the same frame grammar. The client
       // keeps its existing "working" state until the first content frame.
       const gate = answerGateEnabled();
-      // #4068: with the gate off, content streams live — the related-manual
-      // warning goes out as the first content, before any model text.
-      let relatedWarningStreamed = false;
-      // #4645 (Codex #4652 r1 F2): the restart banner reaches the live stream in
-      // the unbuffered (gate-off) mode too, once, ahead of the related-manual
-      // warning — the same order the persisted answerText uses.
-      let restartBannerStreamed = false;
+      // In rollback mode, stream prose up to the first numeric marker.
+      // The remainder waits for the refusal verdict and the actual source list.
+      let streamedAnswer = "";
+      let pendingBracket = "";
+      let deferredCitations = false;
+      const emitUnbufferedContent = (content: string) => {
+        if (!content) return;
+        if (!streamedAnswer) {
+          // #4645 / #4068: show the restart and related-manual warnings first.
+          for (const banner of [advisoryBannerBase, answerPreface]) {
+            if (banner) controller.enqueue(enc.encode(sse({ kind: "content", content: banner + "\n\n" } satisfies NotebookContentFrame)));
+          }
+        }
+        controller.enqueue(enc.encode(sse({ kind: "content", content } satisfies NotebookContentFrame)));
+        streamedAnswer += content;
+      };
+      const streamUnbuffered = (delta: string, final = false) => {
+        if (gate || deferredCitations) return;
+        let content = pendingBracket + delta;
+        pendingBracket = "";
+        if (docGrounded) {
+          const marker = content.search(/[ \t]*\[\d+\]/);
+          if (marker >= 0) {
+            deferredCitations = true;
+            content = content.slice(0, marker);
+          } else if (!final) {
+            pendingBracket = content.match(/[ \t]*\[\d*$|[ \t]+$/)?.[0] ?? "";
+            content = content.slice(0, content.length - pendingBracket.length);
+          }
+        }
+        emitUnbufferedContent(content);
+      };
       let served = false;
       let servedModel: string | null = null;
       let internalError: unknown = null;
@@ -5498,23 +5416,7 @@ async function handleChatTurn(
                   const norm = !docGrounded ? stripBrackets.push(normalize.push(delta)) : normalize.push(delta);
                   if (norm) {
                     responseBuffer.push(norm);
-                    // B2: under the gate the candidate is buffered, not shown.
-                    if (!gate) {
-                      if (advisoryBannerBase && !restartBannerStreamed) {
-                        restartBannerStreamed = true;
-                        controller.enqueue(
-                          enc.encode(sse({ kind: "content", content: `${advisoryBannerBase}\n\n` } as NotebookContentFrame)),
-                        );
-                      }
-                      if (answerPreface && !relatedWarningStreamed) {
-                        relatedWarningStreamed = true;
-                        controller.enqueue(
-                          enc.encode(sse({ kind: "content", content: `${answerPreface}\n\n` } as NotebookContentFrame)),
-                        );
-                      }
-                      const frame: NotebookContentFrame = { kind: "content", content: norm };
-                      controller.enqueue(enc.encode(sse(frame)));
-                    }
+                    streamUnbuffered(norm);
                   }
                   // Cost cap. Chars/4 is a deliberately cheap proxy: a real
                   // tokenizer here would cost more than the tokens it guards,
@@ -5542,12 +5444,8 @@ async function handleChatTurn(
             const tail = !docGrounded
               ? stripBrackets.push(normalize.flush()) + stripBrackets.flush()
               : normalize.flush();
-            if (tail) {
-              responseBuffer.push(tail);
-              if (!gate) {
-                controller.enqueue(enc.encode(sse({ kind: "content", content: tail } as NotebookContentFrame)));
-              }
-            }
+            if (tail) responseBuffer.push(tail);
+            streamUnbuffered(tail, !clientAbort.signal.aborted);
             served = true;
             servedModel = `${provider.name}:${provider.model}`;
             genOutcome = "served";
@@ -5681,7 +5579,7 @@ async function handleChatTurn(
       // no basis and no follow-ups, so nothing downstream can mistake it for
       // a grounded reply. Spend is still recorded when the seam is on: the
       // tokens were consumed whether or not the technician read them.
-      if (clientAbort.signal.aborted) {
+      const saveStoppedTurn = async () => {
         req.signal?.removeEventListener("abort", onClientGone);
         progressCancel?.removeEventListener("abort", onClientGone); // Codex #4765 F5
         activeReader?.cancel().catch(() => {});
@@ -5690,19 +5588,11 @@ async function handleChatTurn(
         } catch {
           // already cancelled by the consumer
         }
-        let partial = responseBuffer.join("");
-        // Same second bracket guard as the answered path: a general partial
-        // must not carry [n] markers that resolve to no document.
-        if (!docGrounded) partial = partial.replace(/\s*\[\d+\]/g, "");
-        // B2: under the gate no candidate byte was released to the client — an
-        // unvalidated, undisplayed buffer is not a partial answer and must not
-        // be stored (a Stop before validation never flushes unchecked text).
-        // Codex #4069 pass 18 F2: gate off, the related-manual warning already
-        // streamed ahead of this text — the saved turn carries what the tech saw.
-        if (relatedWarningStreamed && answerPreface && partial.length) {
-          partial = `${answerPreface}\n\n${partial}`;
-        }
-        const partialText = gate ? null : partial.length ? (flagBanner ? `${flagBanner}\n\n${partial}` : partial) : null;
+        // Persist only released prose. A stopped turn ships no sources and
+        // the held citation suffix never reached the technician.
+        let partial = streamedAnswer;
+        if (answerPreface && partial) partial = answerPreface + "\n\n" + partial;
+        const partialText = partial ? (flagBanner ? flagBanner + "\n\n" + partial : partial) : null;
         const stoppedModel = activeProvider ? `${activeProvider.name}:${activeProvider.model}` : null;
         const stoppedAnswerGateSpan = tracer.startSpan("answer_gate.evaluate", undefined, rootCtx);
         rec.stage("answer_gate", {
@@ -5802,11 +5692,19 @@ async function handleChatTurn(
         setSpanAttrs({ "mira.turn.row_id": stoppedTurnRowId }, stoppedPersistSpan);
         endTimed(stoppedPersistSpan, "persist");
         endRoot();
+      };
+      if (clientAbort.signal.aborted) {
+        await saveStoppedTurn();
         return;
       }
       // #4687: only a served answer held under the gate is checked before release.
       if (served && gate) reportProgress(req, "checking_answer");
-      let answerText = normalizeCitationMarkers(responseBuffer.join(""));
+      const providerText = normalizeCitationMarkers(responseBuffer.join(""));
+      const availableCitations = docGrounded ? citations : [];
+      // Validate the same draft the technician can see, since an orphan marker
+      // between words can hide a refusal or interrupt a safety phrase.
+      let answerText = stripOrphanCitationMarkers(providerText, availableCitations);
+      const emptyAfterCitationCleanup = providerText.trim().length > 0 && answerText.trim().length === 0;
 
       // #6030 F7/F8: ONE deterministic hygiene check (answer-hygiene.ts) for every candidate admitted to
       // buffered release. Expected scripts come from the technician's own turn(s); a Latin product code
@@ -5852,7 +5750,8 @@ async function handleChatTurn(
       // below still reports the raw phrase match).
       // ADR-0040: a manual-not-found fallback is general help by construction. A short answer that
       // reads like a decline is still recorded as answered, so the exact-setting floor below runs.
-      const refusedByText = served && hygieneFailure === null && !manualNotFound && refusalVerdict(answerText, { docGrounded, citations });
+      const refusedByText = served && hygieneFailure === null &&
+        (emptyAfterCitationCleanup || (!manualNotFound && refusalVerdict(answerText, { docGrounded, citations })));
       // #4426 deterministic floor: a manufacturer-library answer that cites none
       // of the retrieved passages is not left to the model's wording. Under the
       // gate nothing has been released yet, so the uncited draft is replaced
@@ -5908,11 +5807,9 @@ async function handleChatTurn(
         answerText = ratingColumnText(ratingColumn);
       }
       const refused = refusedByText || uncitedDocumentClaim || ratingColumn !== null;
-      // SECOND BRACKET GUARD (the prompt is the first). A general answer has no
-      // sources, so any [n] the model emitted anyway points at nothing and would
-      // render as a citation chip in mira-mobile. Strip the markers rather than
-      // ship a chip that resolves to no document.
-      if (!docGrounded) answerText = answerText.replace(/\s*\[\d+\]/g, "");
+      // A refused or general reply has no sources. Validate the text without
+      // markers, including after any quoted recovery from the model's draft.
+      if (!docGrounded || refused) answerText = stripOrphanCitationMarkers(answerText, []);
 
       // B2/B3 (#3790/#3787, PR #3791): pre-display validation on the COMPLETE
       // candidate. Under the gate nothing has been released yet, so a rejected
@@ -6249,7 +6146,7 @@ async function handleChatTurn(
                     redraftGenerated = true;
                     console.log(`[notebook-chat] semantic redraft generated by ${r.provider} in ${r.durationMs}ms finish=${r.finishReason ?? "none"}`);
                     // Only an explicitly finished completion: a cut one may have lost a restart condition (Codex r1 F1).
-                    return { text: normalizeCitationMarkers(r.content), complete: r.finishReason === "stop" };
+                    return { text: stripOrphanCitationMarkers(r.content, availableCitations), complete: r.finishReason === "stop" };
                   }
                   return null;
                 },
@@ -6453,6 +6350,13 @@ async function handleChatTurn(
         }
       }
 
+      // A rollback stream that is still holding its citation suffix has
+      // released only the prose prefix, including during the cited-page read.
+      if (deferredCitations && clientAbort.signal.aborted) {
+        await saveStoppedTurn();
+        return;
+      }
+
       // #6019: one exception to the rule below. An adopted #5941 redraft replaced a
       // SAFETY STOP and has never been released; a Stop that arrived after its judge,
       // during the awaits above (Jev, triage, the cited-page read), keeps the stop: the
@@ -6537,8 +6441,12 @@ async function handleChatTurn(
       // #4315: each emitted citation's proof quote is re-derived from the ANSWER — the
       // window, across every chunk of the cited page, holding the values that citation
       // claims (number + unit). A citation with no matched value keeps its quote as is.
+      const usedCitations = !docGrounded || !served || refused || outputRejected
+        ? []
+        : citationsUsedInAnswer(answerText, citations);
+      answerText = stripOrphanCitationMarkers(answerText, usedCitations);
       const quoted = withSupportingQuotes(
-        !docGrounded || !served || refused || outputRejected ? [] : citationsUsedInAnswer(answerText, citations),
+        usedCitations,
         chunks,
         answerText,
         message,
@@ -6564,12 +6472,10 @@ async function handleChatTurn(
       let ungroundedClaimForBadge = false;
       {
         const finalAnswerGateSpan = tracer.startSpan("answer_gate.evaluate", undefined, rootCtx);
-        const answerLower = refusalText(answerText);
         // isRefusal's two clauses, split so each is independently observable
         // without changing isRefusal's own result (design §3 answer_gate
         // fields `refusal_phrase_matched` / `evidence_phrase_matched`).
-        const refusalPhraseMatched = refusalPhraseIn(answerLower);
-        const evidencePhraseMatched = EVIDENCE_PHRASE_RE.test(answerLower);
+        const { refusalPhraseMatched, evidencePhraseMatched } = refusalSignals(answerText);
         const gateReason = outputRejected
           ? outputRejected.violation
           : !served
@@ -7049,6 +6955,15 @@ async function handleChatTurn(
         );
       }
 
+      if (deferredCitations && served && !outputRejected) {
+        // The rollback path has already streamed the prose prefix and may
+        // have shown server-written banners. Only append the final answer's
+        // remaining body when it still matches the same provider draft.
+        const body = stripOrphanCitationMarkers(providerText, emittedCitations);
+        if (body.startsWith(streamedAnswer) && answerText.endsWith(body)) {
+          emitUnbufferedContent(answerText.slice(answerText.length - body.length + streamedAnswer.length));
+        }
+      }
       controller.enqueue(enc.encode(sse(sourcesFrame)));
       sourcesFrameWritten = true;
 

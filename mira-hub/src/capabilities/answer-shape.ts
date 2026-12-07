@@ -1,8 +1,7 @@
 /**
- * Two answer-shape rules shared by every chat route (2026-09-27, from the
- * weekly scorecard: MIRA's weakest subject was Safety, 2.5/5 vs a plain LLM's
- * 4.2, and some cited answers shipped no source card).
+ * Answer-shape rules shared by chat routes and the Notebook history reader.
  */
+import type { EvidenceCitation } from "@/lib/notebook-chat-types";
 
 /** Isolation written into the step it belongs to, on every answer — not only
  *  when a hazard keyword fires. One clause at the step, never a lecture. */
@@ -32,5 +31,158 @@ export function withStepSafety(systemPrompt: string): string {
  *  every form to the [n] the UI and citation selection understand, so a cited
  *  fact always ships its source card (#4032). */
 export function normalizeCitationMarkers(text: string): string {
-  return text.replace(/【\s*(\d{1,2})\s*(?:†[^】]*)?】/g, "[$1]");
+  return text.replace(/【\s*(\d+)\s*(?:†[^】]*)?】/g, "[$1]");
+}
+
+/** Keep the answer's original numbering, and remove markers with no shipped source. */
+export function stripOrphanCitationMarkers(text: string, citations: readonly { citationId: string }[]): string {
+  const ids = new Set(citations.map((citation) => citation.citationId));
+  return normalizeCitationMarkers(text).replace(/[ \t]*\[(\d+)\]/g, (marker, id: string) =>
+    ids.has(id) ? marker : "",
+  );
+}
+
+/** Citation-entailment (lite): keep only citations the answer actually used via
+ *  a [n] marker. Kills "cite a retrieved page that didn't support anything". */
+export function citationsUsedInAnswer<C extends { citationId: string }>(answer: string, citations: readonly C[]): C[] {
+  const used = new Set(
+    [...answer.matchAll(/\[(\d+)\]/g)].map((m) => m[1]),
+  );
+  return citations.filter((c) => used.has(c.citationId));
+}
+
+// ONE copy of the refusal pattern, shared by isRefusal, sentenceIsRefusal and the
+// answer_gate span fields, so the three can never drift apart.
+const REFUSAL_PHRASE_RE =
+  /\b(could|couldn'?t|can'?t|cannot|do(?:es)? not|don'?t)\b[^.]*\b(find|contain|include|have|see|specify|state|list|give|provide|mention|show|cover)\b/;
+// #4514 (2026-10-19 stranger walk): "The loaded excerpts do not SAY whether…" and
+// "…do not DEFINE fault 39…" were persisted as `answered`. These verbs are also
+// ordinary diagnostic language ("could indicate a fault", "this LED does not indicate
+// a fault"), so they count ONLY when the evidence itself is the subject of the
+// negation, or the assistant states it cannot (Codex F1 on #4532).
+const EVIDENCE_SUBJECT_REFUSAL_RE =
+  /\b(excerpts?|sources?|references?|documents?|documentation|manuals?|pages?|data ?sheets?|materials?)\s+(?:[a-z'-]+\s+){0,2}(?:do(?:es)? not|don't|doesn't|did not|didn't)\s+(?:[a-z'-]+\s+){0,2}(?:say|define|identify|confirm|describe|explain|indicate)\b/;
+const NOT_IN_MANUAL_RE =
+  /\b(?:not|(?:is|are|was|were)n't)\s+(?:(?:listed|documented|covered|shown|specified|mentioned|included|found)\s+)?(?:in|by)\s+(?:(?:the|these|this|those|any|a|selected|provided|supplied|loaded|available)\s+){0,3}(?:manuals?|excerpts?|sources?|references?|documents?|documentation|data\s*sheets?)\b/;
+const FIRST_PERSON_REFUSAL_RE =
+  /\b(?:i|we)\s+(?:can't|cannot|could not|couldn't|am unable to|was unable to|'m unable to)\s+(?:[a-z'-]+\s+){0,2}(?:say|define|identify|confirm|describe|explain|indicate)\b/;
+const EVIDENCE_PHRASE_RE =
+  /\b(excerpts?|sources?|references?|documents?|documentation|manuals?|data ?sheets?|ratings?|specifications?|specs?|provided|supplied|selected|information)\b/;
+/** Lowercase with typographic apostrophes folded to ASCII (#4032 class: the model
+ *  writes "can\u2019t"), for the refusal patterns. */
+function refusalText(text: string): string {
+  return normalizeCitationMarkers(text)
+    .replace(/\[\d+\]/g, " ")
+    .replace(/[ \t]+/g, " ")
+    .trim()
+    .toLowerCase()
+    .replace(/[\u2018\u2019\u02bc]/g, "'");
+}
+/** A sentence that OPENS with "don't / do not / never" is an instruction to the
+ *  technician ("Don't open the cover until the bus has discharged…"); that opening
+ *  negation is not the model declining, and "cover"/"show"/"see" after it read as a
+ *  refusal before this. Only the opening negation WORD is neutralized — everything
+ *  after it is still checked, so "Do not reset the drive because I cannot find the
+ *  procedure in the supplied manual" (any connector: ; , : because, dash) is still a
+ *  refusal (Codex F2 r1 and r2 on #4532). */
+const IMPERATIVE_NEGATION_RE = /^(?:please\s+)?(?:do not|don't|never)\b/;
+/** Any refusal phrase in already-folded text, sentence by sentence. */
+function refusalPhraseIn(folded: string): boolean {
+  return folded.split(/(?<=[.!?])\s+/).some((raw) => {
+    const sentence = raw.trim().replace(IMPERATIVE_NEGATION_RE, "");
+    return (
+      REFUSAL_PHRASE_RE.test(sentence) ||
+      EVIDENCE_SUBJECT_REFUSAL_RE.test(sentence) ||
+      NOT_IN_MANUAL_RE.test(sentence) ||
+      FIRST_PERSON_REFUSAL_RE.test(sentence)
+    );
+  });
+}
+
+export function isRefusal(answer: string): boolean {
+  // Verb list extended 2026-09-22 (staging trace d324d936…): "the supplied
+  // references do not SPECIFY the supply voltage" is an honest refusal too,
+  // and was persisted as `answered` with a general badge. The refusal regex
+  // is the ONLY thing that turns a served refusal into insufficient_evidence.
+  const a = refusalText(answer);
+  // Explicit missing-manual wording still controls a lengthy reply. The cited
+  // partial-answer check below can preserve any separate, supported answer.
+  return NOT_IN_MANUAL_RE.test(a) || (refusalPhraseIn(a) && EVIDENCE_PHRASE_RE.test(a) && a.length < 400);
+}
+
+/** The refusal pattern applied to ONE sentence, without `isRefusal`'s
+ *  whole-answer length bound. Used to separate a limitation clause from the
+ *  rest of an answer (#3953). */
+function sentenceIsRefusal(sentence: string): boolean {
+  const a = refusalText(sentence);
+  return refusalPhraseIn(a) && EVIDENCE_PHRASE_RE.test(a);
+}
+
+/** Minimum characters of cited, non-limitation prose before a turn counts as
+ *  having answered something. A bare "[1]." is not an answer. */
+const MIN_CITED_ANSWER_CHARS = 25;
+
+/**
+ * #3953 — does this answer ASSERT something and cite a shipped source, beside
+ * its limitation sentence? Drop every sentence that trips the refusal pattern;
+ * if what remains is substantive AND uses an `[n]` that resolves to a citation
+ * actually being shipped, the turn answered and then qualified itself. That is
+ * not a refusal.
+ *
+ * Live case (acceptance run 35721520600, trace 7b32662ba5099656): "The PLC
+ * exposes three tags … [1]. The reference only lists the tag names; it does not
+ * provide definitions." The second sentence tripped the whole-text regex, so
+ * the turn was recorded as `insufficient_evidence`, its citation stripped and
+ * its badge downgraded to general — for an answer that was genuinely grounded.
+ *
+ * The citation requirement is what protects genuine refusals: a refusal whose
+ * only `[n]` sits INSIDE the limitation clause has nothing left after the drop,
+ * and an invented `[9]` resolves to no shipped citation. Exported for tests.
+ */
+export function isCitedPartialAnswer(answer: string, citations: readonly { citationId: string }[]): boolean {
+  const kept = answer
+    .split(/(?<=[.!?])\s+/)
+    .filter((sentence) => !sentenceIsRefusal(sentence))
+    .join(" ")
+    .trim();
+  if (kept.replace(/\s*\[\d+\]/g, "").trim().length < MIN_CITED_ANSWER_CHARS) return false;
+  return citationsUsedInAnswer(kept, citations).length > 0;
+}
+
+/**
+ * The turn-level refusal decision (#3953). `isRefusal` stays the pure
+ * whole-text classifier it was — the observability mirror and every existing
+ * caller keep their meaning — and this wraps it with the one exception the
+ * live traces showed it needs. Exported for tests.
+ */
+export function refusalVerdict(
+  answer: string,
+  ctx: { docGrounded: boolean; citations: readonly { citationId: string }[] },
+): boolean {
+  if (!isRefusal(answer)) return false;
+  return !(ctx.docGrounded && isCitedPartialAnswer(answer, ctx.citations));
+}
+
+/** Report the two refusal signals separately in the turn's diagnostics. */
+export function refusalSignals(answer: string): { refusalPhraseMatched: boolean; evidencePhraseMatched: boolean } {
+  const normalized = refusalText(answer);
+  return {
+    refusalPhraseMatched: refusalPhraseIn(normalized),
+    evidencePhraseMatched: EVIDENCE_PHRASE_RE.test(normalized),
+  };
+}
+
+/** Historical citation entries carry the source document and its answer-local number. */
+export function isNotebookCitation(entry: unknown): entry is EvidenceCitation {
+  return typeof entry === "object" && entry !== null &&
+    "citationId" in entry && typeof entry.citationId === "string" &&
+    "docId" in entry && typeof entry.docId === "string";
+}
+
+/** Older wording can have been saved as answered even when the manual gave no answer. */
+export function notebookTurnCitations(answer: string | null, status: string, evidence: readonly unknown[]) {
+  if (status !== "answered") return [];
+  const citations = evidence.filter(isNotebookCitation);
+  if (answer !== null && refusalVerdict(normalizeCitationMarkers(answer), { docGrounded: true, citations })) return [];
+  return citations;
 }

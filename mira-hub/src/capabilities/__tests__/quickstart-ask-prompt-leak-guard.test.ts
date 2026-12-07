@@ -130,7 +130,8 @@ describe("#3785 — quickstart ask prompt-leak guard", () => {
       const res = await POST(req({ question: "what should I check first?" }));
       const body = await res.json();
       expect(body.answer).not.toBe(PROMPT_LEAK_REFUSAL);
-      expect(body.answer).toContain(answer);
+      // This fixture has no retrieved sources. Preserve its prose and omit orphan markers.
+      expect(body.answer).toContain(answer.replace(/[ \t]*\[\d+\]/g, ""));
     });
   });
 });
@@ -142,7 +143,8 @@ describe("#4891 F5 — ISOLATION_STEP_RULE and the hazard directive are excluded
       const res = await POST(req({ question: "how do I check for stored energy here?" }));
       const body = await res.json();
       expect(body.answer).not.toBe(PROMPT_LEAK_REFUSAL);
-      expect(body.answer).toContain(answer);
+      // This fixture has no retrieved sources. Preserve its prose and omit orphan markers.
+      expect(body.answer).toContain(answer.replace(/[ \t]*\[\d+\]/g, ""));
     });
   });
 

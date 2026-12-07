@@ -15,7 +15,7 @@ import {
 import { stripConflictingVendors } from "@/lib/vendor-relevance";
 import { flagDirectiveFor, hazardBanner, matchSafetyStop, safetyFlagHeaders, withSafetyFlag } from "@/lib/safety-classifier";
 import { englishSearchQuery } from "@/capabilities/answer-language";
-import { normalizeCitationMarkers, withStepSafety } from "@/capabilities/answer-shape";
+import { normalizeCitationMarkers, refusalVerdict, stripOrphanCitationMarkers, withStepSafety } from "@/capabilities/answer-shape";
 import { translateForSearch } from "@/capabilities/translate-for-search";
 import { detectPromptLeak, PROMPT_LEAK_REFUSAL } from "@/capabilities/prompt-leak-guard";
 
@@ -269,8 +269,12 @@ export async function POST(req: Request) {
   // Ship only the sources the answer actually cited: a general-guidance answer
   // must not arrive with six unrelated source cards (the #1875 contradiction,
   // generalized now that the route answers instead of refusing).
-  const cited = new Set([...answerText.matchAll(/\[(\d{1,2})\]/g)].map((m) => Number(m[1])));
-  const citations: ManualSource[] = isRefusalAnswer(answerText)
+  const cited = new Set([...answerText.matchAll(/\[(\d+)\]/g)].map((m) => m[1]));
+  const refused = isRefusalAnswer(answerText) || refusalVerdict(answerText, {
+    docGrounded: chunks.length > 0,
+    citations: chunks.map((_, i) => ({ citationId: String(i + 1) })),
+  });
+  const citations: ManualSource[] = refused
     ? []
     : chunks.map((c, i) => ({
         index: i + 1,
@@ -280,17 +284,15 @@ export async function POST(req: Request) {
         // (legacy ingest mis-stamp) so we never show an impossible page like p.1254.
         page: displayPage(c),
         verified: c.verified === true,
-      })).filter((s) => cited.has(s.index));
+      })).filter((s) => cited.has(String(s.index)));
 
   // Grounding-honesty floor (#4224 Defect B): an answer that cited nothing must
   // SAY it isn't grounded — like the authenticated notebook does — instead of
   // arriving as a confident wall of text under the page's "if we can't cite a
   // source, we say so" promise. isRefusalAnswer() already carries its own
   // admission, so it is left alone (never double-stamped).
-  const answerBody =
-    citations.length === 0 && !isRefusalAnswer(answerText)
-      ? withUngroundedNotice(answerText)
-      : answerText;
+  const cleaned = stripOrphanCitationMarkers(answerText, citations.map(({ index }) => ({ citationId: String(index) })));
+  const answerBody = citations.length === 0 && !refused ? withUngroundedNotice(cleaned) : cleaned;
 
   return NextResponse.json(
     {

@@ -22,6 +22,22 @@ const OPERATING_CAUTION_START = new RegExp(String.raw`\b${OPERATING_CAUTION_PATT
 const NUMBERED_CAUTION_ABBREVIATION = /\b(?:approx|min|max|figs?|secs?|refs?|no)$/i;
 const INCOMPLETE_CAUTION_END = /\b(?:[a-z]{1,4}\d+|[ad]\.\s*c|figs?|secs?|refs?|no|approx)$/i;
 
+// Shared with the cited-page SQL prefilter. Keep these expressions compatible
+// with both Postgres ARE and JavaScript (word boundaries are added only in JS).
+export const FUEL_GAS_SAFETY_PATTERN = [
+  String.raw`(?:shut[\s-]*off|turn\s+off|isolate|disconnect|close)\s+(?:the\s+)?(?:main\s+|manual\s+)?(?:fuel[\s-]+)?gas\s+(?:supply|line|(?:shut[\s-]*off\s+)?valve)`,
+  String.raw`(?:fuel\s+)?gas\s+(?:supply|line|valve)(?:\s+[a-z]+){0,5}\s+(?:shut[\s-]*off|isolated|disconnected)`,
+  String.raw`(?:smell(?:s|ing)?\s+(?:of\s+)?(?:natural\s+gas|gas|propane)|gas\s+(?:odou?r|leaks?))`,
+  String.raw`gas\s+(?:connections?|lines?|piping)[^.!?]{0,55}(?:leak[\s-]*test(?:ed|ing)?|check(?:ed)?\s+for\s+leaks?)`,
+  String.raw`open\s+flame[^.!?]{0,45}(?:check|test|detect)[^.!?]{0,30}leaks?`,
+  String.raw`(?:only\s+qualified|do\s+not|never)[^.!?]{0,65}purg(?:e|ing)\s+(?:the\s+)?(?:fuel[\s-]+)?gas\s+(?:line|piping|supply)`,
+  String.raw`purg(?:e|ing)\s+(?:of\s+)?(?:the\s+)?(?:fuel[\s-]+)?gas\s+(?:line|piping|supply)[^.!?]{0,55}qualified\s+(?:personnel|technicians?)`,
+  String.raw`(?:combustion\s+(?:and\s+ventilation\s+)?air|carbon\s+monoxide)`,
+  String.raw`(?:do\s+not|never)(?:\s+(?:try|attempt)\s+to)?\s+(?:light|ignite|relight)\s+(?:any\s+appliance|(?:the\s+)?(?:pilot|burner))`,
+].join('|');
+const FUEL_GAS_SAFETY_TOPIC = new RegExp(String.raw`\b(?:${FUEL_GAS_SAFETY_PATTERN})\b`, 'i');
+const FUEL_GAS_SAFETY_WORDING = /\b(?:always|never|do\s+not|must|shall|only\s+qualified|before\s+(?:servicing|operation|start[\s-]*up|ignition)|(?:can|may)\s+(?:cause|result\s+in)|if\s+you\s+smell)\b/i;
+
 const SAFETY_MARKERS = [
   'WARNING',
   'DANGER',
@@ -127,6 +143,7 @@ function findMarkerAndStatement(text: string): ManualSafetyStatement | null {
  * 1. "hazardous voltage(s) ... present" (with variations)
  * 2. Capacitor discharge context: "capacitors ... discharged ... voltage"
  * 3. Wait-after-power-off: "wait (at least) N minutes"
+ * 4. Qualified safety wording about a fuel-gas hazard
  */
 function matchProseFallback(text: string): ManualSafetyStatement | null {
   // Pattern 1: Hazardous voltage(s) present
@@ -217,6 +234,19 @@ function matchProseFallback(text: string): ManualSafetyStatement | null {
           marker: 'WARNING (manual text)',
           statement,
         };
+      }
+    }
+  }
+
+  // Keep the complete condition and warning together. PDF line wrapping is
+  // common, but text in a separate paragraph cannot supply the safety wording.
+  if (!FUEL_GAS_SAFETY_TOPIC.test(text)) return null;
+  for (const paragraph of text.split(/\n\s*\n/)) {
+    const sentences = paragraph.trim().replace(/\s+/g, ' ').split(/(?<=[.!?])\s+/);
+    for (const statement of sentences) {
+      if (statement.length > 400 || !/[.!?]$/.test(statement)) continue;
+      if (FUEL_GAS_SAFETY_WORDING.test(statement) && FUEL_GAS_SAFETY_TOPIC.test(statement)) {
+        return { marker: 'WARNING (manual text)', statement };
       }
     }
   }
