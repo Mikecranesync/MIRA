@@ -49,6 +49,11 @@ describe("G01 diagnostic row boundaries", () => {
     ]);
   });
 
+  it("accepts supported F004 claims that use ordinary drive and input terminology", () => {
+    const answer = "F004 is an UnderVoltage fault on the drive [1]. Monitor incoming AC input voltage [1].";
+    expect(citationSupportGaps(answer, cite(PF525_FAULT_TABLE), f004Question)).toEqual([]);
+  });
+
   it("matches the flashing state in the ERR column, not the RUN or CH0 state", () => {
     const quote = relevantQuoteWindow(SCY_LED_TABLE, scyQuestion);
     expect(quote).toContain("Configuration fault");
@@ -57,8 +62,29 @@ describe("G01 diagnostic row boundaries", () => {
     expect(relevantQuoteWindow(SCY_LED_TABLE, "SCY ERR solid")).not.toContain("Configuration fault");
   });
 
-  it("requires the ERR cell to survive PDF extraction before citing a state", () => {
+  it("keeps the original page when PDF extraction leaves no usable ERR rows", () => {
     const text = "TSX SCY 21601\nRUN ERR CH0 Comments\n(1) Serious fault on built-in channel.\nConfiguration fault.\nKey:\nOff Flashing\nOn";
+    expect(relevantQuoteWindow(text, scyQuestion)).toBe(text);
+    expect(diagnosticEvidence(cite(text), scyQuestion)).toEqual(cite(text));
+  });
+
+  it.each([" | ", " "])("isolates colored and rate-qualified LED rows with %j separators", (separator) => {
+    const header = ["RUN", "ERR", "CH0", "Comments", "Action"].join(separator);
+    const flashing = ["Green On", "Red Fast flashing", "-", "Configuration fault.", "Check the channel configuration."].join(separator);
+    const text = [
+      header,
+      ["Green On", "Red On", "*", "Serious fault.", "Replace the module."].join(separator),
+      flashing,
+      ["Green On", "Off", "Red Flashing", "Line activity.", "Observe the channel."].join(separator),
+      ["Green On", "*", "Red Flashing", "Unspecified ERR state.", "Read the status register."].join(separator),
+    ].join("\n");
+    const selected = `${header}\n${flashing}`;
+    expect(relevantQuoteWindow(text, scyQuestion)).toBe(selected);
+    expect(diagnosticEvidence(cite(text), scyQuestion)).toEqual(cite(selected));
+  });
+
+  it("does not retain the page for an ERR state absent from a readable table", () => {
+    const text = "RUN | ERR | CH0 | Comments | Action\nGreen On | Red On | - | Serious fault. | Replace the module.";
     expect(relevantQuoteWindow(text, scyQuestion)).toBe("");
     expect(diagnosticEvidence(cite(text), scyQuestion)).toEqual([]);
   });

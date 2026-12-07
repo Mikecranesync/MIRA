@@ -101,14 +101,15 @@ function codeRows(text: string, key: string): DiagnosticRow[] {
 }
 
 const LED_COMMENT = /^(?:COMMENTS?|MEANING|DESCRIPTION)$/;
-const LED_CELL = /^(?:flashing|blinking|steady|solid|on|off)?[ \t]*(?:\(\d+\))?$/i;
-const LED_ROW_PREFIX = /^\s*((?:(?:(?:flashing|blinking|steady|solid|on|off)\b(?:[ \t]*\(\d+\))?|\(\d+\))[ \t]+)+)/i;
+const LED_CELL_TEXT = String.raw`(?:(?:(?:red|green|yellow|amber|orange|blue|white|fast|slow|rapid(?:ly)?)[ \t]+)*${LED_STATE.source}(?:[ \t]*\(\d+\))?|\(\d+\)|[-–—*])`;
+const LED_CELL = new RegExp(`^(?:${LED_CELL_TEXT})?$`, "i");
+const LED_ROW_PREFIX = new RegExp(String.raw`^\s*((?:${LED_CELL_TEXT}[ \t]+)+)`, "i");
+const LED_FLAT_CELL = new RegExp(LED_CELL_TEXT, "gi");
 const LED_LABELED_ROW = /^\s*\|?\s*(RUN|ERR|COM|CH\d+)\s*(?:LED\b)?[ \t|:–-]+(?:(?:red|green|yellow)\b[ \t|:–-]+)?(flashing|blinking|steady|solid|on|off)\b/i;
 
-function ledRows(lines: string[], lamp: string): { rows: DiagnosticRow[]; hasHeader: boolean } {
+function ledRows(lines: string[], lamp: string): DiagnosticRow[] {
   const rows: DiagnosticRow[] = [];
   let header: string | undefined;
-  let hasHeader = false;
   let column = -1;
   let lamps = 0;
   for (const line of lines) {
@@ -119,15 +120,15 @@ function ledRows(lines: string[], lamp: string): { rows: DiagnosticRow[]; hasHea
     const commentsIndex = headings.findIndex((word) => LED_COMMENT.test(word));
     if (lampIndex >= 0 && commentsIndex > lampIndex) {
       header = line.trim();
-      hasHeader = true;
       column = lampIndex;
       lamps = commentsIndex;
       continue;
     }
     if (column >= 0) {
       if (cells.every((cell) => /^:?-{2,}:?$/.test(cell))) continue;
-      const states = cells.length > 1 ? cells.slice(0, -1)
-        : (LED_ROW_PREFIX.exec(line)?.[1].match(/\b(?:flashing|blinking|steady|solid|on|off)\b(?:[ \t]*\(\d+\))?|\(\d+\)/gi) ?? []);
+      // Everything from the description column onward is prose, including any trailing action columns.
+      const states = cells.length > 1 ? cells.slice(0, Math.min(lamps, cells.length - 1))
+        : (LED_ROW_PREFIX.exec(line)?.[1].match(LED_FLAT_CELL) ?? []);
       if (states.length === lamps && states.every((state) => LED_CELL.test(state))) {
         const key = ledState(states[column]);
         if (key) rows.push({ key, text: line.trim(), header });
@@ -139,11 +140,11 @@ function ledRows(lines: string[], lamp: string): { rows: DiagnosticRow[]; hasHea
     const labeled = LED_LABELED_ROW.exec(line);
     if (labeled?.[1].toUpperCase() === lamp) rows.push({ key: ledState(labeled[2]), text: line.trim() });
   }
-  return { rows, hasHeader };
+  return rows;
 }
 
-function matchRows(rows: DiagnosticRow[], key: string, hasHeader = false): DiagnosticRowScope | null {
-  if (rows.length === 0 && !hasHeader) return null;
+function matchRows(rows: DiagnosticRow[], key: string): DiagnosticRowScope | null {
+  if (rows.length === 0) return null;
   const own = rows.filter((row) => row.key === key);
   return {
     own: own.map((row) => row.text),
@@ -163,8 +164,7 @@ export function diagnosticLampState(text: string): { lamp: string; state: string
 export function diagnosticRowScope(text: string, question: string): DiagnosticRowScope | null {
   const indicator = diagnosticLampState(question);
   if (indicator) {
-    const { rows, hasHeader } = ledRows(text.split(/\r?\n/), indicator.lamp);
-    return matchRows(rows, indicator.state, hasHeader);
+    return matchRows(ledRows(text.split(/\r?\n/), indicator.lamp), indicator.state);
   }
   const codes = [...new Set(question.toLowerCase().match(/\b(?:0x[0-9a-f]{3,4}|f\d{3}[a-z]?)\b/g) ?? [])];
   return codes.length === 1 ? matchRows(codeRows(text, codes[0]), codes[0]) : null;

@@ -709,6 +709,13 @@ export function diagnosticEvidence<T extends PageChunk>(chunks: T[], question: s
 
 export type CitationSupportGap = { citationId: string; reason: "no_page" | "value" | "terms" | "row" };
 
+// Generic equipment and fault terminology can describe the selected row even
+// when only a neighboring row uses those exact words. It is not evidence of a row switch.
+const DIAGNOSTIC_CONTEXT_TERMS = [
+  "bus", "cause", "current", "drive", "fault", "input", "line", "load", "loss", "model",
+  "motor", "output", "parameter", "signal", "supply", "time",
+];
+
 /** Catch adjacent-row text even if the same sentence also contains a correct term.
  * Compare against the original table; the answer and proof quote only see its selected rows.
  */
@@ -725,7 +732,7 @@ export function diagnosticRowSupportGaps(
   const own = scopes.flatMap((scope) => scope.own);
   const targetTerms = supportTerms(own.join(" "));
   const alternatives = supportTerms(scopes.flatMap((scope) => scope.adjacent).join(" "))
-    .filter((term) => !termOnPage(term, targetTerms));
+    .filter((term) => !termOnPage(term, targetTerms) && !termOnPage(term, DIAGNOSTIC_CONTEXT_TERMS));
   const pages = pagesByCitation(visible);
   const questionTerms = supportTerms(question);
   const askedLamp = diagnosticLampState(question);

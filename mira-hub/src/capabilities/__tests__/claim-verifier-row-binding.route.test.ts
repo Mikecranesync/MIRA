@@ -242,6 +242,22 @@ describe("garage pilot PR-4f: the shadow verdict is kept on the persisted turn r
 });
 
 describe("G01 diagnostic rows through the notebook POST", () => {
+  it("streams and persists a supported F004 answer using common drive terminology", async () => {
+    const content = [
+      "F003 Power Loss Monitor incoming AC line voltage. Check the input fuses.",
+      "F004(1) UnderVoltage Monitor the incoming AC line for low voltage or line power interruption.",
+      "F005 OverVoltage Extend deceleration time.",
+      "F006 Motor Stalled Reduce the load so drive output current does not exceed the limit.",
+    ].join("\n");
+    const answer = "F004 is an UnderVoltage fault on the drive [1]. Monitor incoming AC input voltage [1].";
+    retrievalReports(null, [{ ...OWN, content, sourcePage: 2, tableModels: null }]);
+    const attrs = await gateAttrs("PowerFlex 525 F004, what should I check?", answer, (stream) => {
+      expect(stream).toContain("Monitor incoming AC input voltage");
+    });
+    expect(attrs["mira.answer_gate.reason"]).not.toBe("unsupported-specificity:diagnostic-row");
+    expect(JSON.stringify(domainMock.recordTurn.mock.calls)).toContain("Monitor incoming AC input voltage");
+  });
+
   it.each([
     ["PowerFlex 525 F004, what should I check?", [
       "F003 Power Loss Check input fuses.",
