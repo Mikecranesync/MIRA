@@ -139,6 +139,9 @@ import {
   sendRecoveryId,
   recoveryOwnsDraft,
   recoverySendBody,
+  keepPendingSend,
+  pendingSends,
+  RELOAD_SEND_ERROR,
   identityConfirmBody,
 } from "./hub-host-logic";
 import { trackSafetyStop, type SafetyStopTracker } from "./safety-stop-marker";
@@ -203,6 +206,10 @@ function terminalRowsByRequest(turns: Detail["turns"]): Map<string, Detail["turn
   return rows;
 }
 
+function isReplayableSavedError(row: Detail["turns"][number]): boolean {
+  return row.answerStatus === "error" && !row.evidence.some((entry) => "kind" in entry && entry.kind === "safety_stop");
+}
+
 function savedExchangeMatches(exchange: RetainedExchange, row: Detail["turns"][number] | undefined): boolean {
   if (!row) return false;
   // An exact replay can reclaim an error without changing the request ID.
@@ -256,6 +263,8 @@ export function HubShellHost() {
   const [passdownError, setPassdownError] = useState<string | null>(null);
   const [passdownCitedViewer, setPassdownCitedViewer] = useState<FixCitedPage | null>(null);
   const { data: authSession } = useSession();
+  const accountId = authSession?.user?.id;
+  const recoveryActor = accountId ? `${authSession.user.tenantId ?? ""}:${accountId}` : null;
   const [signingOut, setSigningOut] = useState(false);
   const [notebooks, setNotebooks] = useState<HubNotebook[] | null>(null);
   // #4632: the New project setup sheet (replaces window.prompt).
@@ -471,7 +480,7 @@ export function HubShellHost() {
       // with its original payload unless evidence records a safety stop.
       const replayableErrorIds = new Set<string>();
       for (const [requestId, row] of savedByRequest) {
-        if (row.answerStatus === "error" && !row.evidence.some((entry) => "kind" in entry && entry.kind === "safety_stop")) {
+        if (isReplayableSavedError(row)) {
           replayableErrorIds.add(requestId);
         }
       }
@@ -783,6 +792,28 @@ export function HubShellHost() {
   /** The outgoing message is done: the server's row (or the restored draft) takes over. */
   const dropOutgoing = outgoingOwner.drop;
 
+  // Compare against this thread's real history before showing a local draft.
+  // A response frame alone never removes a pending question from disk.
+  useEffect(() => {
+    if (!recoveryActor || !selection || !detail || detail.notebook.id !== selection.notebookId ||
+        selectionRef.current !== selection || detailRef.current !== detail) return;
+    const threadId = shellThreadId(selection);
+    try {
+      const storage = window.localStorage;
+      for (const { key, recovery } of pendingSends(storage, recoveryActor, threadId)) {
+        const saved = persistedByRequest.get(recovery.body.clientRequestId);
+        if (saved && !isReplayableSavedError(saved)) {
+          storage.removeItem(key);
+        } else if (!sendAttempts.current.has(threadId)) {
+          dispatch({ type: "recover-send", threadId, restoreDraft: !saved,
+            recovery: { ...recovery, fromReload: true, error: saved ? "Could not complete — Retry" : RELOAD_SEND_ERROR } });
+        }
+      }
+    } catch {
+      // Browser storage can be blocked. The server's thread still renders.
+    }
+  }, [recoveryActor, selection, detail, persistedByRequest]);
+
   // --- the send path: the canonical notebook-chat route, streamed ---
   const send = useCallback(async (
     body: ReturnType<typeof chatBodyFor> & { componentSelection?: ScopeField },
@@ -831,6 +862,24 @@ export function HubShellHost() {
       }
       return "deferred" as const;
     }
+    // An unclassified failure can be replayed only with the original request payload.
+    const outBody = replayOriginal ? body : prepared.body;
+    try {
+      if (!recoveryActor) throw new Error("Session unavailable");
+      keepPendingSend(window.localStorage, recoveryActor, threadId, {
+        body: outBody, composition, question, recoveryId, error: RELOAD_SEND_ERROR,
+      });
+    } catch {
+      benchGate.endSend();
+      dropOutgoing(outgoingOwner.current?.id ?? null);
+      dispatch({ type: "recover-send", threadId, restoreDraft: true, recovery: {
+        ...(retry ?? { body: outBody, composition, question, recoveryId, unposted: true }),
+        error: recoveryActor
+          ? "Not sent. Allow this browser to save the question, then retry."
+          : "Not sent. Wait for your session to load, then retry.",
+      } });
+      return "deferred" as const;
+    }
     // A send that starts retires a paused composer send's Try again (#5746 r6 F7).
     setSendPaused(false);
     abortRef.current?.abort();
@@ -845,8 +894,6 @@ export function HubShellHost() {
     // #4454: which answers were already there, so the kept follow-ups land on the one this send produces.
     const answeredBefore = (detailRef.current?.turns ?? []).map((row) => answerTurnId(row.id));
     dispatch({ type: "set-send-error", error: null });
-    // An unclassified failure can be replayed only with the original request payload.
-    const outBody = replayOriginal ? body : prepared.body;
     const earlierExchanges = retainedByThreadRef.current.get(threadId) ?? [];
     const prior = earlierExchanges.find((item) => item.clientRequestId === outBody.clientRequestId);
     const startedAt = prior?.startedAt ?? new Date().toISOString();
@@ -1078,7 +1125,7 @@ export function HubShellHost() {
       // A turn can change the checklist (its tallies) or find the selection moved (409).
       setBenchRefresh((n) => n + 1);
     }
-  }, [selection, loadDetail, loadNotebooks, dropOutgoing, outgoingOwner, livingSheetJob, benchGate, gateConversation, recordStatusOrigin]);
+  }, [selection, loadDetail, loadNotebooks, dropOutgoing, outgoingOwner, livingSheetJob, benchGate, gateConversation, recordStatusOrigin, recoveryActor]);
 
   // Stable per conversation, so the panel's read does not re-run on every render.
   const benchNotebookId = selection?.notebookId ?? null;
@@ -1880,7 +1927,7 @@ export function HubShellHost() {
                 onClick={() => retryRecovery(recovery, check.kind === "review")}>
                 {check.kind === "review" ? "Send saved question to current target" : "Retry saved question"}
               </button>
-              <button type="button" disabled={busy} onClick={() => discardRecovery(recovery)}>Discard saved question</button>
+              {!recovery.fromReload && <button type="button" disabled={busy} onClick={() => discardRecovery(recovery)}>Discard saved question</button>}
             </div>;
           })}
           {draftTargetMessage && <p className="fl-qtarget__browsing" role="status">{draftTargetMessage}</p>}

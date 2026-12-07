@@ -80,6 +80,12 @@ jobs:
           sudo rm -f /etc/apt/sources.list.d/azure-cli.list /etc/apt/sources.list.d/azure-cli.sources
           npx playwright install chromium --with-deps
 
+      # The shared fixture launcher owns a separate egress-blocked build and server.
+      - name: E2E — phone reload during Send
+        if: steps.changes.outputs.hub == 'true'
+        working-directory: mira-hub
+        run: npx playwright test --config=playwright.v3-project-resume.config.ts --project=phone v3-pending-send-reload.spec.ts
+
       # Build once — all three configs reuse this artifact via reuseExistingServer.
       # The fixed AUTH_SECRET matches what each playwright config passes to next start,
       # so the minted JWE cookies the specs produce decrypt correctly.
