@@ -8,15 +8,6 @@
 // credentials and is scoped to this WebView), and render locally. No remote
 // application UI is ever loaded into the shell.
 //
-// ── PDF SEAM ───────────────────────────────────────────────────────────────
-// `PdfPreview` below is the ONE place a real page renderer would plug in.
-// The app currently has NO PDF rendering dependency and this lane did not add
-// one: a PDF.js viewer is a substantial new package (worker bundle, its own
-// asset-loading model) and adding it silently inside a UI task would be the
-// wrong call. So the PDF path is honest instead of fake — it names the page
-// the citation points at, offers the bytes to the device's own PDF viewer, and
-// says plainly that in-app page rendering isn't available. Swapping in a
-// renderer means replacing this one component; nothing else changes.
 import { useEffect, useState } from "react";
 import { useFileBytes } from "../api/use-file-bytes";
 import { Loading, ErrorState } from "./common";
@@ -31,7 +22,7 @@ export function isImage(mimeType: string): boolean {
 }
 
 export function isPdf(mimeType: string): boolean {
-  return mimeType === "application/pdf" || mimeType.endsWith("/pdf");
+  return mimeType.split(";")[0].trim().toLowerCase().endsWith("/pdf");
 }
 
 export function isText(mimeType: string): boolean {
@@ -116,31 +107,62 @@ function OpenWithButton({ url, filename, label }: { url: string; filename: strin
   );
 }
 
-/** See the PDF SEAM note at the top of this file. */
-function PdfPreview({
-  url,
-  filename,
-  page,
-}: {
-  url: string;
-  filename: string;
-  page?: number | null;
-}) {
+type PdfPage =
+  | { kind: "loading" }
+  | { kind: "failed"; message: string }
+  | { kind: "ready"; image: string; pageCount: number };
+
+function PdfPreview({ url, filename, page }: { url: string; filename: string; page?: number | null }) {
+  const [preview, setPreview] = useState<PdfPage>({ kind: "loading" });
+  const pageNumber = page ?? 1;
+
+  useEffect(() => {
+    const abort = new AbortController();
+    void (async () => {
+      try {
+        // Use the same bundled PDF.js runtime as the Hub. Rasterizing a page
+        // also lets the existing in-app lightbox provide pinch-to-zoom.
+        const { getResolvedPDFJS, renderPageAsImage } = await import("unpdf");
+        const data = new Uint8Array(await (await fetch(url, { signal: abort.signal })).arrayBuffer());
+        const { getDocument } = await getResolvedPDFJS();
+        if (abort.signal.aborted) return;
+        const task = getDocument({ data, isEvalSupported: false, useSystemFonts: true });
+        const destroy = () => { void task.destroy().catch(() => {}); };
+        abort.signal.addEventListener("abort", destroy, { once: true });
+        try {
+          const pdf = await task.promise;
+          if (abort.signal.aborted) return;
+          if (!Number.isSafeInteger(pageNumber) || pageNumber < 1 || pageNumber > pdf.numPages) {
+            setPreview({ kind: "failed", message: `Page ${pageNumber} is outside this PDF (${pdf.numPages} pages).` });
+            return;
+          }
+          const viewport = (await pdf.getPage(pageNumber)).getViewport({ scale: 1 });
+          if (abort.signal.aborted) return;
+          const width = Math.max(1, Math.min(1600, Math.floor(2200 * viewport.width / viewport.height)));
+          const image = await renderPageAsImage(pdf, pageNumber, { width, toDataURL: true });
+          if (!abort.signal.aborted) setPreview({ kind: "ready", image, pageCount: pdf.numPages });
+        } finally {
+          abort.signal.removeEventListener("abort", destroy);
+          if (!abort.signal.aborted) destroy();
+        }
+      } catch {
+        if (!abort.signal.aborted) setPreview({ kind: "failed", message: "This PDF page couldn't be shown." });
+      }
+    })();
+    return () => abort.abort();
+  }, [url, pageNumber]);
+
   return (
-    <div
-      className="card"
-      style={{ marginBottom: 0, textAlign: "center", padding: "20px 14px" }}
-    >
-      <div style={{ fontSize: 34, lineHeight: 1 }}>📄</div>
-      <div className="title" style={{ marginTop: 8 }}>
-        {filename}
-      </div>
-      <div className="meta" style={{ marginTop: 4 }}>
-        {page ? `Cited at page ${page}. ` : ""}
-        The original opened successfully, but this app can't render PDF pages
-        in-app yet — open it with your device's PDF viewer to see the page.
-      </div>
-      <OpenWithButton url={url} filename={filename} label="Open in your PDF viewer" />
+    <div className="card" style={{ marginBottom: 0 }}>
+      {preview.kind === "loading" && <p role="status">Opening page {pageNumber}…</p>}
+      {preview.kind === "failed" && <p role="alert">{preview.message}</p>}
+      {preview.kind === "ready" && (
+        <>
+          <p className="meta" style={{ marginTop: 0 }}>Page {pageNumber} of {preview.pageCount}</p>
+          <ImagePreview url={preview.image} filename={`Page ${pageNumber} of ${filename}`} />
+        </>
+      )}
+      {page == null && <OpenWithButton url={url} filename={filename} label="Open in your PDF viewer" />}
     </div>
   );
 }
@@ -217,8 +239,7 @@ function OpaquePreview({
   );
 }
 
-/** Fetch-and-render the original. `page` is display context only — it labels
- *  what the citation pointed at; it never fakes a scroll to that page. */
+/** Fetch and preview the original at its 1-based physical PDF page. */
 export function FilePreview({
   fileId,
   filename,
@@ -236,7 +257,9 @@ export function FilePreview({
   if (!bytes) return null;
   const type = mimeType || bytes.contentType;
   if (isImage(type)) return <ImagePreview url={bytes.url} filename={filename} />;
-  if (isPdf(type)) return <PdfPreview url={bytes.url} filename={filename} page={page} />;
+  if (isPdf(type) || isPdf(bytes.contentType)) {
+    return <PdfPreview key={`${bytes.url}:${page ?? 1}`} url={bytes.url} filename={filename} page={page} />;
+  }
   if (isText(type)) return <TextPreview url={bytes.url} filename={filename} />;
   return <OpaquePreview url={bytes.url} filename={filename} contentType={type} />;
 }

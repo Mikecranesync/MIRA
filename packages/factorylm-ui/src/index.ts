@@ -21,6 +21,8 @@ export {
 } from "./assistant";
 export {
   answerText,
+  attachCitationPunctuation,
+  copyableAnswerText,
   createFixRequestIds,
   createReadAloud,
   fixRefusalMessage,

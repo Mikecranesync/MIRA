@@ -262,7 +262,12 @@ export async function getAsset(id: string): Promise<Record<string, unknown> | nu
 }
 
 export async function getAssetByTag(tag: string): Promise<Asset | null> {
-  const r = await request(`/api/assets/by-tag/${encodeURIComponent(tag)}/`);
+  const r = await request(`/api/assets/by-tag/${encodeURIComponent(tag)}/`, { acceptStatuses: [404] });
+  if (r.status === 404) {
+    const body = r.data as { code?: string; error?: string } | null;
+    if (body?.code === "asset_not_found" || body?.error === "Asset not found") return null;
+    throw errorFromStatus(r.status, r.data);
+  }
   const d = r.data as { asset?: Asset } | Asset | null;
   return (d as { asset?: Asset })?.asset ?? (d as Asset) ?? null;
 }

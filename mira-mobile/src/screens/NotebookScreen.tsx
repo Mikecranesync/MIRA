@@ -7,6 +7,7 @@
 // composer counter. Studio = locked tile grid (generators land server-side
 // first — tiles never fake a generation).
 import { useEffect, useRef, useState, type MutableRefObject } from "react";
+import { driveRampParameter } from "@factorylm/interaction";
 import { canPickNatively, captureNameplatePhoto, capturePhoto, pickNameplatePhoto, pickPdf, pickPhoto } from "../lib/native-pick";
 import {
   getNotebookDetail,
@@ -462,6 +463,9 @@ export function NotebookScreen({
       if (
         !replay &&
         !notebook.asset &&
+        // A named drive setting is an OEM lookup even on an unbound notebook.
+        // A second, ungrounded POST would persist another turn for this send.
+        !driveRampParameter(question) &&
         body.mode === undefined &&
         !isTruncatedTurn(a) &&
         a.status === "insufficient_evidence" &&

@@ -285,7 +285,12 @@ describe("assistant glance grammar stays visible on the assistant surface", () =
     expect(CONVERSATION_CSS).toMatch(/\.fl-turn--aui\[data-role="assistant"\]\s+\.fl-part--text\s*\{[^}]*max-inline-size:\s*75ch/);
   });
 
-  it("reserves bottom space so Jump to latest does not cover the last answer/source row", () => {
-    expect(CONVERSATION_CSS).toMatch(/\.fl-thread__viewport\s*\{[^}]*padding:[^;]*calc\(var\(--fl-workspace-space-8\) \+ max\(2\.75rem,\s*44px\)\)/);
+  it("keeps Jump to latest outside the scrollable replies", () => {
+    const view = renderHarness({ surface: "mobile", fixture: "grounded-answer", conversationSurface: "assistant" });
+    views.push(view);
+    const viewport = view.container.querySelector(".fl-thread__viewport");
+    const jump = view.container.querySelector('button[aria-label="Jump to latest"]');
+    expect(viewport?.nextElementSibling).toBe(jump);
+    expect(jump).not.toBeNull();
   });
 });

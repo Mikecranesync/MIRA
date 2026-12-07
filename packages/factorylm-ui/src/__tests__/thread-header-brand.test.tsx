@@ -49,4 +49,23 @@ describe("ThreadHeader — the brand appears once", () => {
     expect(header.querySelector(".fl-shell__brand-mark")?.textContent).toBe("FactoryLM");
     expect(header.querySelector("h1")?.textContent).toBe("Sensor v0 overnight 2026-08-28");
   });
+
+  it("renders optional trailing header actions when supplied by the host", () => {
+    const base = createShellState(getFixture("machine-ask"), PROFILES.web);
+    const container = document.createElement("div");
+    document.body.append(container);
+    let root: Root;
+    act(() => {
+      root = createRoot(container);
+      root.render(
+        <ThreadHeader
+          state={base}
+          dispatch={() => {}}
+          actions={<button type="button" className="fl-theme-toggle">Dark</button>}
+        />,
+      );
+    });
+    roots.push({ root: root!, container });
+    expect(container.querySelector(".fl-shell__header-actions .fl-theme-toggle")?.textContent).toBe("Dark");
+  });
 });

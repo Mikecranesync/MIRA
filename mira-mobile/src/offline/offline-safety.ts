@@ -1,6 +1,6 @@
 // Deterministic safety interlock from the CHARLIE tablet handoff. Run before any pack lookup.
 
-import { evaluate as evaluateSharedSafety } from "../../../packages/mira-safety-guard/ts/index";
+import { evaluate as evaluateSharedSafety } from "../../../packages/mira-safety-guard/ts/round6";
 
 export type HazardClass =
   | "loto"
