@@ -411,5 +411,76 @@
         {"code": "C1-04", "title": "Deceleration Time 2", "pdfPage": 206}
       ]
     }
+  ],
+  "repositorySources": [
+    {
+      "json": "EATON-PU08703001Z-repo-atoms.json",
+      "sha256": "4f500f549ec2b6af6cc903c11759179da2261d05ec6a2d0b6387de0875e5b0ac",
+      "repositoryUrl": "https://github.com/Mikecranesync/factorylm/blob/84ba76abc8547a1c6f2cd7f929ab2dc7f8314013/eaton_atoms.json",
+      "documentId": "eaton-wiring-manual-pu08703001z",
+      "manufacturer": "Eaton",
+      "packs": [
+        {
+          "docId": "EATON_POWERXL_DA1_WIRING_MANUAL",
+          "manufacturer": "Eaton",
+          "series": "PowerXL DA1",
+          "model": "DA1",
+          "guides": [
+            {"code": "DA1", "title": "connection terminals", "pdfPage": 387},
+            {"code": "IP66", "title": "selector switch", "pdfPage": 383}
+          ]
+        },
+        {
+          "docId": "EATON_POWERXL_DC1_IP66",
+          "manufacturer": "Eaton",
+          "series": "PowerXL DC1 IP66",
+          "model": "DC1",
+          "guides": [
+            {"code": "DC1", "title": "IP66/NEMA 4x", "pdfPage": 383},
+            {"code": "IP66", "title": "setpoint potentiometer", "pdfPage": 383}
+          ]
+        },
+        {
+          "docId": "EATON_POWERXL_DE1",
+          "manufacturer": "Eaton",
+          "series": "PowerXL DE1",
+          "model": "DE1",
+          "guides": [
+            {"code": "DE1", "title": "variable speed starter", "pdfPage": 367},
+            {"code": "6", "title": "Configuration module", "pdfPage": 367}
+          ]
+        },
+        {
+          "docId": "EATON_POWERXL_DE11_CANOPEN",
+          "manufacturer": "Eaton",
+          "series": "PowerXL DE11",
+          "model": "DE11",
+          "guides": [
+            {"code": "DE11", "title": "CANopen on-board", "pdfPage": 369},
+            {"code": "CANopen", "title": "removable control terminal strip", "pdfPage": 369}
+          ]
+        },
+        {
+          "docId": "EATON_POWERXL_DM1",
+          "manufacturer": "Eaton",
+          "series": "PowerXL DM1",
+          "model": "DM1",
+          "guides": [
+            {"code": "DM1 Pro", "title": "Integrated web server", "pdfPage": 375},
+            {"code": "DM1", "title": "Bluetooth integrated", "pdfPage": 375}
+          ]
+        },
+        {
+          "docId": "EATON_RAPID_LINK_RASP5",
+          "manufacturer": "Eaton",
+          "series": "Rapid Link 5 RASP5",
+          "model": "RASP5",
+          "guides": [
+            {"code": "RASP5", "title": "Variable frequency drives", "pdfPage": 388},
+            {"code": "AS-Interface", "title": "Block diagram RASP5", "pdfPage": 392}
+          ]
+        }
+      ]
+    }
   ]
 }

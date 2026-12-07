@@ -34,7 +34,7 @@ beforeEach(() => {
 
 it.each([
   ["unversioned", null],
-  ["older", "979366ae68df76776d6f29a98cf61403a0d41dfa2e0ab580a102a2c7cf39c06c"],
+  ["older", "08c881556264ac2e398ad28abf1f21d4e72f141744016a78a5cd133321ef5f90"],
 ])("replaces an %s cached pack once, even for concurrent first lookups", async (_label, installedHash) => {
   const { searchBundledPack, OFFLINE_PACK_SHA256 } = await import("../src/offline/pack-search");
   prefs.get.mockResolvedValue({ value: installedHash });

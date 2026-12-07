@@ -66,7 +66,7 @@ describe("bundled offline drive packs", () => {
   it("includes all bundled packs and excludes ABB DSP overloads from the crosswalk", () => {
     expect(db.prepare(
       "SELECT COUNT(DISTINCT doc_id) AS packs, COUNT(*) AS items FROM pack_items",
-    ).get()).toMatchObject({ packs: 108, items: 3531 });
+    ).get()).toMatchObject({ packs: 114, items: 3543 });
     expect(db.prepare("SELECT COUNT(*) AS mappings FROM concept_mappings").get())
       .toMatchObject({ mappings: 351 });
     expect(db.prepare(`
@@ -151,6 +151,12 @@ describe("bundled offline drive packs", () => {
     ["Delta VFD-E parameter 01.09", "Acceleration Time 1", "DELTA_VFD_E, PDF p. 103"],
     ["Yaskawa GA500 parameter C1-01", "Acceleration Time 1", "YASKAWA_GA500_PROGRAMMING, PDF p. 206"],
     ["Yaskawa GA700 GA70C parameter U1-02", "Output frequency", "YASKAWA_GA700_GA70C_TECHNICAL, PDF p. 611"],
+    ["Eaton PowerXL DA1 connection terminals", "connection terminals", "EATON_POWERXL_DA1_WIRING_MANUAL, PDF p. 387"],
+    ["Eaton PowerXL DC1 IP66", "IP66/NEMA 4x", "EATON_POWERXL_DC1_IP66, PDF p. 383"],
+    ["Eaton PowerXL DE1 configuration module", "Configuration module", "EATON_POWERXL_DE1, PDF p. 367"],
+    ["Eaton PowerXL DE11 CANopen", "CANopen on-board", "EATON_POWERXL_DE11_CANOPEN, PDF p. 369"],
+    ["Eaton PowerXL DM1 Pro integrated web server", "Integrated web server", "EATON_POWERXL_DM1, PDF p. 375"],
+    ["Eaton Rapid Link 5 RASP5 AS-Interface", "Block diagram RASP5", "EATON_RAPID_LINK_RASP5, PDF p. 392"],
     ["ATV340 CN4", "PTO (Pulse Train Output)", "SCHNEIDER_ALTIVAR_ATV340_INSTALLATION, PDF p. 126"],
     ["WEG CFW-11W P0001", "Speed Reference", "WEG_CFW11W, PDF p. 55"],
   ])("cites the exact PDF page for %s", async (question, title, reference) => {
@@ -177,6 +183,9 @@ describe("bundled offline drive packs", () => {
   });
 
   it.each([
+    ["Eaton PowerXL DE1 CANopen", "EATON_POWERXL_DE11_CANOPEN"],
+    ["Eaton PowerXL DM1 Basic integrated web server", "EATON_POWERXL_DM1"],
+    ["Eaton Rapid Link 5 RAMO5 AS-Interface", "EATON_RAPID_LINK_RASP5"],
     ["PowerFlex 755 TB1", "ROCKWELL_POWERFLEX_753_MAIN_BOARD"],
     ["SMC-50 F44", "ROCKWELL_SMC_FLEX_CONTROLLER"],
     ["PowerFlex 525 t088", "ROCKWELL_POWERFLEX_523_SERIES_B_QUICK_START"],
@@ -185,6 +194,20 @@ describe("bundled offline drive packs", () => {
   ])("keeps the cited reference scoped when asked about %s", async (question, otherModelDoc) => {
     const result = await answerOffline(question, search);
     expect(result.answer).not.toContain(otherModelDoc);
+  });
+
+  it("records the checksum of the repository extract for the Eaton wiring references", () => {
+    expect(db.prepare(`
+      SELECT COUNT(*) AS packs, COUNT(DISTINCT source_sha256) AS sources,
+        COUNT(pdf_sha256) AS pdf_hashes, MIN(source_sha256) AS source_hash
+      FROM pack_manifests
+      WHERE source_sha256 IS NOT NULL
+    `).get()).toMatchObject({
+      packs: 6,
+      sources: 1,
+      pdf_hashes: 0,
+      source_hash: "4f500f549ec2b6af6cc903c11759179da2261d05ec6a2d0b6387de0875e5b0ac",
+    });
   });
 
   it("cites the CFW500 parameter label without inheriting an example setting", async () => {

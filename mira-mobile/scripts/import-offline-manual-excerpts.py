@@ -8,6 +8,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -18,41 +19,107 @@ def sha256(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def cited_rows(manual: dict, path: Path) -> list[tuple]:
-    if sha256(path) != manual["pdfSha256"]:
-        raise ValueError(f"Manual checksum changed: {path.name}")
+def pdf_page(path: Path, page: int) -> list[str]:
+    data = subprocess.run(
+        ["pdftotext", "-f", str(page), "-l", str(page), "-layout", str(path), "-"],
+        capture_output=True, text=True, check=True,
+    ).stdout
+    return [" ".join(line.split()) for line in data.splitlines()]
+
+
+def cited_rows(
+    pack: dict, source_name: str, read_page: Callable[[int], list[str]], *, labels_only: bool = False,
+) -> list[tuple]:
     pages: dict[int, list[str]] = {}
     codes: set[tuple[str, str]] = set()
     rows = []
-    entries = [("fault", entry) for entry in manual.get("faults", [])]
-    entries += [("parameter", entry) for entry in manual.get("parameters", [])]
-    entries += [("guide", entry) for entry in manual.get("guides", [])]
+    entries = [("fault", entry) for entry in pack.get("faults", [])]
+    entries += [("parameter", entry) for entry in pack.get("parameters", [])]
+    entries += [("guide", entry) for entry in pack.get("guides", [])]
     for kind, entry in entries:
         page, code, title = entry["pdfPage"], entry["code"], entry["title"]
         if (type(page) is not int or page < 1 or not isinstance(title, str) or not title
                 or not isinstance(code, str) or not re.fullmatch(r"[A-Za-z0-9]+(?:[ .-][A-Za-z0-9]+)*", code)
                 or (kind, code.casefold()) in codes):
-            raise ValueError(f"Invalid or duplicate {kind} in {path.name}: {entry}")
+            raise ValueError(f"Invalid or duplicate {kind} in {source_name}: {entry}")
         if page not in pages:
-            data = subprocess.run(
-                ["pdftotext", "-f", str(page), "-l", str(page), "-layout", str(path), "-"],
-                capture_output=True, text=True, check=True,
-            ).stdout
-            pages[page] = [" ".join(line.split()) for line in data.splitlines()]
+            pages[page] = read_page(page)
         code_pattern = rf"(?<!\w){re.escape(code)}(?!\w)"
         title_pattern = re.escape(title)
-        pattern = re.compile(rf"{code_pattern}.*?{title_pattern}|{title_pattern}.*?{code_pattern}\)?")
+        gap = max(0, 160 - len(code) - len(title))
+        pattern = re.compile(rf"{code_pattern}.{{0,{gap}}}?{title_pattern}|{title_pattern}.{{0,{gap}}}?{code_pattern}\)?")
         match = next(filter(None, map(pattern.search, pages[page])), None)
         if not match or len(match[0]) > 160:
-            raise ValueError(f"No exact {kind} and title on {path.name} PDF page {page}: {code}")
+            raise ValueError(f"No exact {kind} and title in {source_name} at PDF page {page}: {code}")
         codes.add((kind, code.casefold()))
         # A parameter table can put example values between the identifier and label.
-        excerpt = title if kind == "parameter" else match[0]
-        rows.append((manual["docId"], manual["manufacturer"], manual["series"], kind, code,
+        excerpt = title if labels_only or kind == "parameter" else match[0]
+        rows.append((pack["docId"], pack["manufacturer"], pack["series"], kind, code,
                      title, title, str(page), excerpt))
     if not rows:
-        raise ValueError(f"Empty pack: {manual['docId']}")
+        raise ValueError(f"Empty pack: {pack['docId']}")
     return rows
+
+
+def repository_pages(source: dict, path: Path) -> dict[int, list[str]]:
+    if sha256(path) != source["sha256"]:
+        raise ValueError(f"Repository source checksum changed: {path.name}")
+    page_records: dict[int, list[str]] = {}
+    for record in json.loads(path.read_text()):
+        if record.get("source_url") != source["documentId"] or record.get("vendor") != source["manufacturer"]:
+            continue
+        page = record.get("source_pages", "")
+        content = record.get("content")
+        if isinstance(page, str) and page.isdecimal() and isinstance(content, str) and content.strip():
+            page_records.setdefault(int(page), []).append(" ".join(content.split()))
+    if not page_records:
+        raise ValueError(f"No matching OEM page extracts in {path.name}")
+    return page_records
+
+
+def insert_items(db: sqlite3.Connection, rows: list[tuple]) -> None:
+    db.executemany(
+        """INSERT INTO pack_items
+           (doc_id, manufacturer, series, kind, code, title, body, pdf_page,
+            excerpt, provenance_tier)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'manual_cited')""",
+        rows,
+    )
+
+
+def import_repository_sources(db: sqlite3.Connection, inputs: Path, sources: list[dict]) -> None:
+    if not sources:
+        return
+    db.execute("ALTER TABLE pack_manifests ADD COLUMN source_sha256 TEXT")
+    seen_extracts = set()
+    for source in sources:
+        filename = source["json"]
+        if Path(filename).name != filename or source["sha256"] in seen_extracts:
+            raise ValueError(f"Invalid or duplicate repository extract: {filename}")
+        seen_extracts.add(source["sha256"])
+        pages = repository_pages(source, inputs / filename)
+        models = set()
+        for pack in source["packs"]:
+            model = pack["model"].strip()
+            if not model or model.casefold() in models or pack["manufacturer"] != source["manufacturer"]:
+                raise ValueError(f"Invalid or duplicate model in {filename}: {model}")
+            models.add(model.casefold())
+            model_pattern = re.compile(rf"(?<!\w){re.escape(model)}(?!\w)", re.IGNORECASE)
+
+            def read_page(page: int) -> list[str]:
+                records = [record for record in pages.get(page, []) if model_pattern.search(record)]
+                if not records:
+                    raise ValueError(f"Model {model} not found on PDF page {page} in {filename}")
+                return records
+
+            rows = cited_rows(pack, filename, read_page, labels_only=True)
+            db.execute(
+                """INSERT INTO pack_manifests
+                   (doc_id, manufacturer, series, trust_tier, source_file, source_sha256)
+                   VALUES (?, ?, ?, 'candidate_manual_cited', ?, ?)""",
+                (pack["docId"], pack["manufacturer"], pack["series"], source["repositoryUrl"], source["sha256"]),
+            )
+            insert_items(db, rows)
 
 
 def import_packs(base: Path, inputs: Path, manifest: Path, output: Path) -> None:
@@ -77,7 +144,10 @@ def import_packs(base: Path, inputs: Path, manifest: Path, output: Path) -> None
                     (item["docId"], item["pdfSha256"]),
                 ).fetchone():
                     raise ValueError(f"Duplicate document or source hash: {item['docId']}")
-                rows = cited_rows(item, inputs / filename)
+                path = inputs / filename
+                if sha256(path) != item["pdfSha256"]:
+                    raise ValueError(f"Manual checksum changed: {filename}")
+                rows = cited_rows(item, filename, lambda page: pdf_page(path, page))
                 db.execute(
                     """INSERT INTO pack_manifests
                        (doc_id, manufacturer, series, pdf_sha256, trust_tier, source_file)
@@ -85,13 +155,8 @@ def import_packs(base: Path, inputs: Path, manifest: Path, output: Path) -> None
                     (item["docId"], item["manufacturer"], item["series"],
                      item["pdfSha256"], item["sourceUrl"]),
                 )
-                db.executemany(
-                    """INSERT INTO pack_items
-                       (doc_id, manufacturer, series, kind, code, title, body, pdf_page,
-                        excerpt, provenance_tier)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'manual_cited')""",
-                    rows,
-                )
+                insert_items(db, rows)
+            import_repository_sources(db, inputs, config.get("repositorySources", []))
             if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
                 raise ValueError("SQLite integrity check failed")
             missing = db.execute(
