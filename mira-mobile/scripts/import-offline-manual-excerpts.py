@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Append source-checked fault and parameter labels to an offline pack database."""
+"""Append source-checked entries to an offline pack database."""
 
 import argparse
 import hashlib
@@ -26,6 +26,7 @@ def cited_rows(manual: dict, path: Path) -> list[tuple]:
     rows = []
     entries = [("fault", entry) for entry in manual.get("faults", [])]
     entries += [("parameter", entry) for entry in manual.get("parameters", [])]
+    entries += [("guide", entry) for entry in manual.get("guides", [])]
     for kind, entry in entries:
         page, code, title = entry["pdfPage"], entry["code"], entry["title"]
         if (type(page) is not int or page < 1 or not isinstance(title, str) or not title

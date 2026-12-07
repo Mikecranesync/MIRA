@@ -79,6 +79,19 @@
       ]
     },
     {
+      "docId": "SCHNEIDER_ALTIVAR_ATV340_INSTALLATION",
+      "manufacturer": "Schneider Electric",
+      "series": "Altivar ATV340 Frame Sizes 1–3",
+      "pdf": "SCHNEIDER-ATV340-INSTALLATION.pdf",
+      "pdfSha256": "8544403d91bcd55e05414e2099bbe8dbdb6efac53cba565a44edc9678ae48045",
+      "sourceUrl": "https://download.schneider-electric.com/files?p_Doc_Ref=NVE61069",
+      "guides": [
+        {"code": "CN3", "title": "Embedded encoder", "pdfPage": 126},
+        {"code": "CN4", "title": "PTO (Pulse Train Output)", "pdfPage": 126},
+        {"code": "CN5", "title": "PTI (Pulse Train Input)", "pdfPage": 126}
+      ]
+    },
+    {
       "docId": "INTERROLL_MULTICONTROL_AI_BI",
       "manufacturer": "Interroll",
       "series": "MultiControl AI / BI",
@@ -179,6 +192,20 @@
         {"code": "F30021", "title": "Power unit: Ground fault", "pdfPage": 730},
         {"code": "F30027", "title": "Power unit: Precharging DC link time monitoring", "pdfPage": 732},
         {"code": "F30036", "title": "Power unit: Internal overtemperature", "pdfPage": 736}
+      ]
+    },
+    {
+      "docId": "WEG_CFW11W",
+      "manufacturer": "WEG",
+      "series": "CFW-11W Modular Drive",
+      "pdf": "WEG-CFW11W.pdf",
+      "pdfSha256": "1b7607baf8e7fbc883958f9d597b20897601fa30af907864c8615cb336be9aac",
+      "sourceUrl": "https://static.weg.net/medias/downloadcenter/hae/h83/WEG-10004699316-13871637-r00-CFW11-W-users-manual-en.pdf",
+      "parameters": [
+        {"code": "P0001", "title": "Speed Reference", "pdfPage": 55},
+        {"code": "P0002", "title": "Motor Speed", "pdfPage": 55},
+        {"code": "P0006", "title": "VFD Status", "pdfPage": 55},
+        {"code": "P0050", "title": "Last Fault", "pdfPage": 55}
       ]
     }
   ]

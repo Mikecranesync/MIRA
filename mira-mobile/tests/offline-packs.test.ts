@@ -66,7 +66,7 @@ describe("bundled offline drive packs", () => {
   it("includes all bundled packs and excludes ABB DSP overloads from the crosswalk", () => {
     expect(db.prepare(
       "SELECT COUNT(DISTINCT doc_id) AS packs, COUNT(*) AS items FROM pack_items",
-    ).get()).toMatchObject({ packs: 92, items: 3471 });
+    ).get()).toMatchObject({ packs: 94, items: 3478 });
     expect(db.prepare("SELECT COUNT(*) AS mappings FROM concept_mappings").get())
       .toMatchObject({ mappings: 351 });
     expect(db.prepare(`
@@ -132,11 +132,24 @@ describe("bundled offline drive packs", () => {
     ["ABB ACS310 parameter 2202", "acceleration time 1", "ABB_ACS310, PDF p. 32"],
     ["FR-D700 parameter 7", "Acceleration time", "MITSUBISHI_FR_D700, PDF p. 33"],
     ["FR-E700 parameter 7", "Acceleration time", "MITSUBISHI_FR_E700, PDF p. 38"],
+    ["ATV340 CN4", "PTO (Pulse Train Output)", "SCHNEIDER_ALTIVAR_ATV340_INSTALLATION, PDF p. 126"],
+    ["WEG CFW-11W P0001", "Speed Reference", "WEG_CFW11W, PDF p. 55"],
   ])("cites the exact PDF page for %s", async (question, title, reference) => {
     const result = await answerOffline(question, search);
     expect(result.answer).toContain(title);
     expect(result.answer).toContain(reference);
     expect(result.evidenceLabel).toBe("OFFLINE — Pack Reference");
+  });
+
+  it("limits the ATV340 connector reference to the documented drive frames", async () => {
+    const result = await answerOffline("ATV340 CN4", search);
+    expect(result.answer).toContain("Frame Sizes 1–3");
+  });
+
+  it("does not apply a CFW-11W parameter reference to a CFW500 drive", async () => {
+    const result = await answerOffline("WEG CFW500 P0001", search);
+    expect(result.answer).not.toContain("WEG_CFW11W");
+    expect(result.citations).toEqual([]);
   });
 
   it("returns general guidance for an unknown model and code", async () => {
