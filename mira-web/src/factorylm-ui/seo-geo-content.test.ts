@@ -15,6 +15,20 @@ import {
   KNOWLEDGE_PILLARS,
 } from "./equipment-guides-data";
 import { createFactorylmMarketingRouter } from "./marketing-next";
+import { BLOG_POSTS } from "../data/blog-posts";
+import { FAULT_CODES } from "../data/fault-codes";
+import {
+  renderBlogIndex,
+  renderBlogPost,
+  renderFaultCodeIndex,
+  renderFaultCodePage,
+} from "../lib/blog-renderer";
+import {
+  renderDriveLandingPage,
+  renderFaultPage,
+  renderParameterPage,
+} from "../lib/drive-commander-renderer";
+import { getFault, getPack, getParameter } from "../lib/drive-pack-data";
 
 const priorEnv = {
   FACTORYLM_MARKETING_NEXT: process.env.FACTORYLM_MARKETING_NEXT,
@@ -429,6 +443,97 @@ describe("crawler policy, llms.txt, sitemaps, conversion tags, and staging safet
     for (const [rel, expectedSha] of Object.entries(manifest.files)) {
       const actualSha = createHash("sha256").update(readFileSync(join(baseDir, "site", rel))).digest("hex");
       expect({ file: rel, sha: actualSha }).toEqual({ file: rel, sha: expectedSha });
+    }
+  });
+});
+
+describe("Phase 1 SEO entity unification & cross-linking", () => {
+  test.each(["/", "/mira", "/equipment"])(
+    "%s declares SoftwareApplication name 'MIRA by FactoryLM' and Organization sameAs anchors",
+    async (path) => {
+      const server = createTestApp();
+      const html = await (await server.request(path)).text();
+      const graph = extractJsonLdGraph(html);
+      const sw = graph.find((n) => n["@type"] === "SoftwareApplication") as {
+        name?: string;
+        alternateName?: string[];
+      };
+      const org = graph.find((n) => n["@type"] === "Organization") as { sameAs?: string[] };
+      expect(sw?.name).toBe("MIRA by FactoryLM");
+      expect(sw?.alternateName).toEqual(expect.arrayContaining(["MIRA", "Maintenance Intelligence Resource Agent"]));
+      expect(org?.sameAs).toEqual(
+        expect.arrayContaining([
+          "https://www.linkedin.com/company/factorylm",
+          "https://github.com/Mikecranesync",
+        ]),
+      );
+    },
+  );
+
+  test("blog index, blog posts, fault-code index, and all 50 fault-code pages unify to MIRA by FactoryLM and link /equipment", () => {
+    const postSlugs = new Set(BLOG_POSTS.map((p) => p.slug));
+    const blogIndexHtml = renderBlogIndex(BLOG_POSTS, FAULT_CODES.length);
+    expect(blogIndexHtml).not.toContain("Ask Mira");
+    expect(blogIndexHtml).toContain("MIRA by FactoryLM");
+    expect(blogIndexHtml).toContain('href="/equipment"');
+    expect(blogIndexHtml).toContain('href="/drive-commander/powerflex-525"');
+    expect(blogIndexHtml).toContain('https://factorylm.com/#organization');
+
+    const fcIndexHtml = renderFaultCodeIndex(FAULT_CODES);
+    expect(fcIndexHtml).not.toContain("Ask Mira");
+    expect(fcIndexHtml).toContain('href="/equipment"');
+
+    for (const post of BLOG_POSTS) {
+      const html = renderBlogPost(post, BLOG_POSTS, FAULT_CODES);
+      expect(html).not.toContain("Ask Mira");
+      expect(html).toContain("MIRA by FactoryLM");
+      expect(html).toContain('href="/equipment"');
+      expect(html).toContain('https://factorylm.com/#organization');
+    }
+
+    for (const fc of FAULT_CODES) {
+      expect(fc.relatedPosts?.length ?? 0, `${fc.slug} missing relatedPosts`).toBeGreaterThan(0);
+      for (const slug of fc.relatedPosts ?? []) {
+        expect(postSlugs.has(slug), `${fc.slug} references unknown post ${slug}`).toBe(true);
+      }
+      const html = renderFaultCodePage(fc, FAULT_CODES);
+      expect(html).not.toContain("Ask Mira");
+      expect(html).toContain('href="/equipment"');
+      expect(html).toContain('https://factorylm.com/#organization');
+      if (!fc.body) {
+        expect(html).toContain("MIRA by FactoryLM");
+        expect(html).toContain("Related Articles");
+      }
+    }
+  });
+
+  test("Drive Commander landing, fault, and parameter pages unify entity naming, schema, contact email, and /equipment cross-links", () => {
+    const pack = getPack("powerflex-525")!;
+    const f004 = getFault(pack, "F004")!;
+    const c123 = getParameter(pack, "C123")!;
+    const pages = [
+      renderDriveLandingPage(pack),
+      renderFaultPage(pack, f004),
+      renderParameterPage(pack, c123),
+    ];
+    for (const html of pages) {
+      const title = html.match(/<title>(.*?)<\/title>/)?.[1] ?? "";
+      expect(title).toContain("MIRA by FactoryLM");
+      expect(html).toContain('href="/equipment"');
+      expect(html).toContain('href="/mira"');
+      expect(html).toContain('href="/powerflex-525-fault-codes"');
+      expect(html).toContain("mailto:mike@factorylm.com");
+      expect(html).not.toContain("hello@factorylm.com");
+      expect(html).not.toContain('href="/cmms"');
+
+      const graph = extractJsonLdGraph(html);
+      const article = graph.find((n) => n["@type"] === "TechArticle") as {
+        publisher?: { "@id"?: string };
+        isPartOf?: { "@id"?: string };
+      };
+      expect(article?.publisher?.["@id"]).toBe("https://factorylm.com/#organization");
+      expect(article?.isPartOf?.["@id"]).toBe("https://factorylm.com/mira#software");
+      expect(graph.some((n) => n["@type"] === "BreadcrumbList")).toBe(true);
     }
   });
 });
