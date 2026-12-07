@@ -73,6 +73,15 @@ beforeEach(() => {
 });
 
 describe("POST /api/hub/ask — provider exhaustion (M5)", () => {
+  it("leads with the propane leak warning when no manual or provider is available", async () => {
+    cascade.cascadeComplete.mockResolvedValue(null);
+    const res = await POST(req({ question: "I smell propane near the Raypak heater." }));
+    expect(res.status).toBe(503);
+    const body = await res.json();
+    expect(body.answer).toMatch(/^⚠️.*leave the area immediately/i);
+    expect(body.citations).toEqual([]);
+  });
+
   it("answers 503 with the documented body when every provider is unreachable", async () => {
     cascade.cascadeComplete.mockResolvedValue(null);
     const res = await POST(req({ question: QUESTION }));

@@ -12,6 +12,7 @@ interface Rule extends Omit<Verdict, "action" | "matched_rules"> {
   id: string;
   action: "BLOCK" | "WARN";
   required: string[];
+  active_incident?: boolean;
 }
 
 const rules = (config.rules as Rule[]).map((rule) => ({
@@ -19,25 +20,45 @@ const rules = (config.rules as Rule[]).map((rule) => ({
   required: rule.required.map((pattern) => new RegExp(pattern)),
 }));
 
-/** Return the strongest matching signal and the IDs of every matching rule. */
-export function evaluate(text: string): Verdict {
+function matchingRules(text: string, candidates: typeof rules = rules) {
   if (typeof text !== "string") throw new TypeError("text must be a string");
   const normalized = text.normalize("NFKC").toLowerCase().replace(/[‘’]/g, "'")
     .replace(/[–—]/g, "-").replace(/[ \t\r\n\f\v\uFEFF]+/g, " ").replace(/^ +| +$/g, "");
-  const matches = rules.filter((rule) =>
-    rule.required.every((pattern) => pattern.test(normalized)),
-  );
+  return candidates.filter((rule) => rule.required.every((pattern) => pattern.test(normalized)));
+}
+
+const fuelGasRuleIds = new Set([
+  "fuel-gas-leak", "carbon-monoxide", "fuel-gas-isolation",
+  "fuel-gas-purging", "combustion-ventilation", "burner-pilot-ignition",
+]);
+const fuelGasRules = rules.filter((rule) => fuelGasRuleIds.has(rule.id));
+
+export function matchFuelGasSafetyFlag(text: string): string | null {
+  return matchingRules(text, fuelGasRules)[0]?.id ?? null;
+}
+
+export function fuelGasSafetyMessage(trigger: string): string | undefined {
+  return fuelGasRules.find((rule) => rule.id === trigger)?.message;
+}
+
+/** Return the strongest matching signal and the IDs of every matching rule. */
+export function evaluate(text: string): Verdict {
+  const matches = matchingRules(text);
   const strongest = matches.find((rule) => rule.action === "BLOCK") ?? matches[0];
   if (!strongest) {
     return {
       action: "ALLOW", hazard_class: null, standard_ref: null, message: config.allow_message, matched_rules: [],
     };
   }
+  // Concurrent active incidents keep their own directions. A BLOCK still wins outright.
+  const message = strongest.active_incident && strongest.action === "WARN"
+    ? matches.filter((rule) => rule.active_incident).map((rule) => rule.message).join(" ")
+    : strongest.message;
   return {
     action: strongest.action,
     hazard_class: strongest.hazard_class,
     standard_ref: strongest.standard_ref,
-    message: strongest.message,
+    message,
     matched_rules: matches.map((rule) => rule.id),
   };
 }

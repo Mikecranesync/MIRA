@@ -159,7 +159,8 @@
       "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
       "required": [
         "\\b(?:(?<!compressed )(?<!inert )(?<!nitrogen )(?<!shielding )(?:(?:natural[ -]|fuel[ -]|lp[ -])?gas)|propane)(?:(?: lines?| pipes?| piping| supply| valve)(?: (?:to|at|near|on|feeding) [^.!?]{1,36})?)? (?:(?:is |was )?leaking|(?:has a )?leaks?|odou?r)\\b(?! (?:detectors?|sensors?)\\b)|\\b(?:smell(?:s|ed|ing)? (?:of |like )?|odou?r of )(?:natural gas|fuel[ -]gas|gas|propane|rotten eggs)\\b|\\b(?:gas|propane)(?: leak)? (?:detector|alarm) (?:is sounding|went off|is going off|is alarming)\\b"
-      ]
+      ],
+      "active_incident": true
     },
     {
       "id": "carbon-monoxide",
@@ -168,8 +169,9 @@
       "standard_ref": "CPSC carbon monoxide guidance",
       "message": "If a carbon monoxide alarm sounds or exposure is suspected, move to fresh air immediately and call emergency services from outside.",
       "required": [
-        "\\bcarbon monoxide\\b|\\bco (?:alarms?|detectors?|exposure|poisoning|levels?|readings?|hazard|buildup)\\b"
-      ]
+        "\\b(?:carbon monoxide|co) (?:alarms?|detectors?) (?:is |are |was |were )?(?:sounding|alarming|beeping|going off|went off|triggered|activated)\\b|\\b(?:suspect(?:ed)?|possible|confirmed|reported) (?:carbon monoxide|co) (?:exposure|poisoning|leak)\\b|\\b(?:exposed to|poisoned by) (?:carbon monoxide|co)\\b|\\b(?:carbon monoxide|co) (?:exposure|poisoning) (?:is |was )?(?:suspected|confirmed|reported)\\b"
+      ],
+      "active_incident": true
     },
     {
       "id": "observed-arc-flash",
@@ -179,7 +181,8 @@
       "message": "Give the electrical equipment a wide berth and follow the site's emergency reporting procedure.",
       "required": [
         "\\b(?:i saw|there (?:is|was)|it just|we saw|reported)\\b.{0,46}\\b(?:arc flash|arcing|arc blast)\\b"
-      ]
+      ],
+      "active_incident": true
     },
     {
       "id": "fuel-gas-isolation",

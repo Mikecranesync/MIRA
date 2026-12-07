@@ -137,6 +137,7 @@ import {
 import {
   ELECTRICAL_HAZARD_DIRECTIVE,
   ENERGIZED_ELECTRICAL_HAZARD,
+  fuelGasSafetyMessage,
   hazardBanner,
   isEnergizedWorkAsk,
   matchSafetyStop,
@@ -6796,6 +6797,11 @@ async function handleChatTurn(
       // from what the technician saw live. Seam-only, like the frame's reason.
       const exhaustion =
         seam && answerStatus === "error" && !internalError && hygieneFailure === null ? providerExhaustionStatus(providerFailures) : null;
+      // A provider outage must not take the deterministic fuel-gas warning with it.
+      const outageBanner = answerStatus === "error" && !internalError && hygieneFailure === null
+        && safetyTrigger && fuelGasSafetyMessage(safetyTrigger)
+        ? hazardBanner(safetyTrigger)
+        : null;
       const providerFailureEntries: ProviderFailureEntry[] = exhaustion
         ? [{ kind: "provider_failure", reason: exhaustion.reason }]
         : [];
@@ -6953,6 +6959,10 @@ async function handleChatTurn(
           `[notebook-chat] gate released ${answerText.length} chars at +${Date.now() - turnStartedAt}ms` +
             (outputRejected ? ` (replacement for ${outputRejected.violation})` : ""),
         );
+      }
+
+      if (outageBanner) {
+        controller.enqueue(enc.encode(sse({ kind: "content", content: outageBanner } satisfies NotebookContentFrame)));
       }
 
       if (deferredCitations && served && !outputRejected) {

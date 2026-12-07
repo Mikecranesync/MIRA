@@ -193,6 +193,17 @@ describe("notebook chat safety hard-stop", () => {
       expect(fetch).toHaveBeenCalled();
     });
 
+    it("shows the propane leak warning when retrieval and the provider return no answer", async () => {
+      ragMock.retrieveNodeChunks.mockResolvedValue([]);
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 503 })));
+      const res = await POST(
+        chatReq({ message: "I smell propane near the Raypak heater.", sourceDocIds: [DOC_A] }),
+        params,
+      );
+      expect(answerText(await readFrames(res))).toMatch(/leave the area immediately/i);
+      expect(fetch).toHaveBeenCalled();
+    });
+
     it("with no sources attached, a hazard report is still answered under the banner", async () => {
       domainMock.validateChatSources.mockResolvedValue({ ok: false, error: "no_sources_selected" });
       stubProvider("Get medical attention first.");

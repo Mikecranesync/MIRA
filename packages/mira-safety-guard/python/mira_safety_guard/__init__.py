@@ -45,10 +45,14 @@ def evaluate(text: str) -> Verdict:
             "matched_rules": [],
         }
     strongest = next((rule for rule in matches if rule["action"] == "BLOCK"), matches[0])
+    # Concurrent active incidents keep their own directions. A BLOCK still wins outright.
+    message = strongest["message"]
+    if strongest.get("active_incident") and strongest["action"] == "WARN":
+        message = " ".join(rule["message"] for rule in matches if rule.get("active_incident"))
     return {
         "action": strongest["action"],
         "hazard_class": strongest["hazard_class"],
         "standard_ref": strongest["standard_ref"],
-        "message": strongest["message"],
+        "message": message,
         "matched_rules": [rule["id"] for rule in matches],
     }

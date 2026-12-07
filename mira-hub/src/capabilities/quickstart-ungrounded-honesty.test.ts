@@ -80,6 +80,15 @@ beforeEach(() => {
 });
 
 describe("POST /api/quickstart/ask — grounding-honesty floor (#4224 Defect B)", () => {
+  it("leads with the propane leak warning when no manual or provider is available", async () => {
+    cascade.cascadeComplete.mockResolvedValue(null);
+    const res = await POST(req({ question: "I smell propane near the Raypak heater." }));
+    expect(res.status).toBe(503);
+    const body = await res.json();
+    expect(body.answer).toMatch(/^⚠️.*leave the area immediately/i);
+    expect(body.citations).toEqual([]);
+  });
+
   it("prepends the no-source notice when candidates were retrieved but none cited (the F0004 case)", async () => {
     rag.retrieveManualChunks.mockResolvedValue([chunk(1), chunk(2)]);
     cascade.cascadeComplete.mockResolvedValue({ content: UNCITED_ANSWER, provider: "groq" });

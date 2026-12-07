@@ -879,6 +879,33 @@
     }
   },
   {
+    "id": "routine-co-detector-placement-observed-arc-flash",
+    "input": "I saw an arc flash while checking carbon monoxide detector placement.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "arc_flash",
+      "standard_ref": "NFPA 70E",
+      "message": "Give the electrical equipment a wide berth and follow the site's emergency reporting procedure.",
+      "matched_rules": [
+        "observed-arc-flash"
+      ]
+    }
+  },
+  {
+    "id": "active-co-alarm-observed-arc-flash",
+    "input": "I saw an arc flash. The carbon monoxide alarm is sounding.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "carbon_monoxide",
+      "standard_ref": "CPSC carbon monoxide guidance",
+      "message": "If a carbon monoxide alarm sounds or exposure is suspected, move to fresh air immediately and call emergency services from outside. Give the electrical equipment a wide berth and follow the site's emergency reporting procedure.",
+      "matched_rules": [
+        "carbon-monoxide",
+        "observed-arc-flash"
+      ]
+    }
+  },
+  {
     "id": "raypak-combustion-air-observed-arc-flash",
     "input": "I saw an arc flash while checking combustion air on the Raypak.",
     "expected": {

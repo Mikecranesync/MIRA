@@ -166,6 +166,16 @@ describe("cited-page read: keyset batches, no total-row cap (#4509 Codex r4 F1)"
     expect(query.mock.calls.filter(([q]) => !/SET LOCAL/.test(q))).toHaveLength(2);
   });
 
+  it("prefers explicit DANGER over an inferred gas warning in a later batch of the same page", async () => {
+    const ventilation = "The combustion and ventilation air openings must remain unobstructed.";
+    const danger = "DANGER: Hazardous voltage. Isolate the power supply.";
+    const { client, query } = pagedClient(402, (i) =>
+      i === 0 ? ventilation : i === 205 ? danger : `Please wait (${i}).`);
+    const out = await retrieveCitedPageChunks(client, TENANT, [onePage]);
+    expect(out.map((row) => row.content)).toEqual([danger]);
+    expect(query.mock.calls.filter(([sql]) => !/SET LOCAL/.test(sql))).toHaveLength(2);
+  });
+
   it("stops as soon as every cited page has a statement", async () => {
     const { client, query } = pagedClient(5_000, (i) => (i === 10 ? "WARNING: Hot surface. Allow to cool." : `Please wait (${i}).`));
     const out = await retrieveCitedPageChunks(client, TENANT, [onePage]);

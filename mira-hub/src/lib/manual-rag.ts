@@ -3689,8 +3689,8 @@ export const CITED_PAGE_DEADLINE_MS = 4_000;
  * Bounded without a total-row cap (Codex r4 F1: a cap let 500 chunks that merely say "wait" hide
  * the page's only WARNING): only chunks matching CANDIDATE_PATTERN are read, in keyset batches of
  * CITED_PAGE_BATCH ordered by id, each under a transaction-local statement timeout. Keep one
- * chunk per cited page and let existing warnings replace operating notes. The scan stops when
- * all cited pages have an existing warning or at CITED_PAGE_DEADLINE_MS. The caller fails open
+ * chunk per cited page. Explicit warnings replace inferred warnings and operating notes.
+ * The scan stops when all cited pages have an explicit warning or at CITED_PAGE_DEADLINE_MS. The caller fails open
  * on any error.
  */
 export async function retrieveCitedPageChunks(
@@ -3715,6 +3715,7 @@ export async function retrieveCitedPageChunks(
   const keyOf = (doc: string, url: string, page: number) => `${doc}\u0000${url}\u0000${page}`;
   const wanted = new Set(pages.map((p) => keyOf(p.docId, p.sourceUrl, p.page)));
   const warned = new Set<string>();
+  const inferred = new Set<string>();
   const selected = new Map<string, { content: string; sourceUrl: string; sourcePage: number; docId?: string; pageChunkOrder?: number | null }>();
   // A row that carries no document id (older callers/mocks) resolves to the ONE wanted document of that file+page.
   const soleDoc = new Map<string, string | null>();
@@ -3760,9 +3761,13 @@ export async function retrieveCitedPageChunks(
       if (!owner) continue; // no document id and more than one candidate: never guessed
       const key = keyOf(owner, row.sourceUrl, row.sourcePage);
       if (warned.has(key)) continue;
-      if (extractManualSafetyStatement(row.content)) {
+      const warning = extractManualSafetyStatement(row.content);
+      if (warning && warning.marker !== "WARNING (manual text)") {
         selected.set(key, row);
         warned.add(key);
+      } else if (warning && !inferred.has(key)) {
+        selected.set(key, row);
+        inferred.add(key);
       } else if (!selected.has(key) && extractCitedOperatingCaution(row.content)) {
         selected.set(key, row);
       }

@@ -767,6 +767,7 @@ jobs:
               # undetected (the exact gap that shipped #3108). Enforced by
               # tests/test_hub_unit_filter_contract.py.
               - 'mira-bots/shared/guardrails.py'
+              - 'packages/mira-safety-guard/**'
               # TAG-001: the asset-tag grammar corpus is executed by the hub
               # suite (asset-tag-grammar-contract.test.ts). A corpus edit must
               # re-run it even when mira-hub/** is untouched — same drift
