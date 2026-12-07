@@ -287,7 +287,10 @@ export function parseInsulation(lines: string[]): string | null {
   return m ? `INS.Class ${m[1].toUpperCase()}` : null;
 }
 
-const ID_TOKEN = "([A-Z0-9][A-Z0-9\\-/.]{2,})";
+// Keep the entire printed token, including unrecognized separators. Cutting
+// it at a non-ASCII dash or other punctuation can turn a variant into an exact
+// match for a different model. Only a field delimiter may end the capture.
+const ID_TOKEN = "([A-Z0-9]\\S{2,}?)(?=[,;]?(?:\\s|$))";
 
 /**
  * Values that are actually the anchor's OWN trailing words, captured via regex

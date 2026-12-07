@@ -12,6 +12,7 @@
 // what happened, including the ones where the file was kept but the pipeline
 // couldn't use it.
 import { useEffect, useId, useReducer, useRef, useState } from "react";
+import { ApiError } from "../../api/client";
 import {
   attachFileToTargets,
   canBeChatSource,
@@ -33,7 +34,17 @@ import {
   reasonFromRecognizeError,
   type NameplateManual,
 } from "../../lib/nameplate-flow";
-import { ErrorState } from "../../screens/common";
+import { apiErrorCopy } from "../api-error-copy";
+
+function NameplateTransportError({ error }: { error: ApiError | null }) {
+  return (
+    <div className="empty" role="alert">
+      <div className={error?.kind === "forbidden" ? undefined : "error"}>
+        {error ? apiErrorCopy(error) : "Something went wrong."}
+      </div>
+    </div>
+  );
+}
 
 export function ComponentNameplateFlow({
   notebookId,
@@ -374,7 +385,9 @@ export function ComponentNameplateFlow({
           <div className="meta" style={{ marginBottom: 8 }}>
             The photo is saved in your workspace either way.
           </div>
-          {transportError != null && <ErrorState error={transportError} />}
+          {transportError != null && (
+            <NameplateTransportError error={transportError instanceof ApiError ? transportError : null} />
+          )}
           {state.oemRequestUrl ? (
             <a
               className="candidate-link"

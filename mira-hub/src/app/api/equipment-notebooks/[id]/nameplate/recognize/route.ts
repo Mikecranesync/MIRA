@@ -26,6 +26,7 @@ import { effectiveImageMime } from "@/lib/nameplate/image-mime";
 import { resolveRecognitionImage } from "@/lib/nameplate/detect";
 import { parseNameplateLines } from "@/lib/nameplate/passes";
 import { toFact, summarizeForReview, isComplianceMark, scrubReferenceDesignations } from "@/lib/nameplate/evidence";
+import { catalogIdentifierView } from "@/capabilities/catalog-identifier";
 import { reviewedManualFor } from "@/capabilities/reviewed-manual-library";
 import { recordNameplateObservations } from "@/lib/visual-evidence-context";
 
@@ -48,6 +49,16 @@ function safePhotoName(raw: string | undefined, mime: string): string {
     .slice(0, 120)
     .trim();
   return base || `nameplate.${ext}`;
+}
+
+function completeIdentifier(anchor: string | undefined, providerValue: string | null | undefined) {
+  if (!anchor || !providerValue) return anchor ?? providerValue;
+  const anchored = catalogIdentifierView(anchor).text.toUpperCase();
+  const provided = catalogIdentifierView(providerValue.trim()).text.toUpperCase();
+  // A labeled prefix cannot establish a shorter identity than the full reading.
+  return provided.length > anchored.length && provided.startsWith(anchored)
+    ? providerValue
+    : anchor;
 }
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -171,10 +182,12 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     // fills in only when the plate carries no anchor, and toFact's anchor gate
     // then holds it at `candidate` until a human confirms.
     const det = parseNameplateLines(rawText);
+    const model = completeIdentifier(det.model?.value, candidate.model);
+    const catalogNumber = completeIdentifier(det.catalogNumber?.value, candidate.catalogNumber);
     const evidence = [
       toFact({ field: "manufacturer", value: candidate.manufacturer ?? null, rawText, confidence: candidate.confidence ?? null }),
-      toFact({ field: "model", value: det.model?.value ?? candidate.model ?? null, rawText, confidence: candidate.confidence ?? null }),
-      toFact({ field: "catalogNumber", value: det.catalogNumber?.value ?? candidate.catalogNumber ?? null, rawText }),
+      toFact({ field: "model", value: model ?? null, rawText, confidence: candidate.confidence ?? null }),
+      toFact({ field: "catalogNumber", value: catalogNumber ?? null, rawText }),
       toFact({ field: "serialNumber", value: det.serialNumber?.value ?? candidate.serialNumber ?? null, rawText }),
       toFact({ field: "equipmentType", value: candidate.equipmentType ?? null, rawText }),
       // Certification marks the recognizer claims to have seen. Each is judged
@@ -218,8 +231,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
     const identity = scrubReferenceDesignations({
       ...candidate,
-      model: det.model?.value ?? candidate.model,
-      catalogNumber: det.catalogNumber?.value ?? candidate.catalogNumber,
+      model,
+      catalogNumber,
     });
     const manual = reviewedManualFor(identity);
     return NextResponse.json({

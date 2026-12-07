@@ -223,14 +223,17 @@ describe("the photo survives every recognition outcome", () => {
 
 describe("success", () => {
   it.each([
-    ["GS11N-20P2", true],
-    ["GS11N-20P25", false],
-  ])("offers a reviewed manual for the exact OCR model %s", async (model, matches) => {
+    ["GS11N-20P2", "GS11N", true],
+    ["GS11N-20P25", "GS11N", false],
+    ["GS11N‑20P2", "GS11N‑20P2", true],
+    ["GS11N-20P2‑5", "GS11N-20P2‑5", false],
+    ["GS11N-20P2—5", "GS11N-20P2", false],
+  ])("uses the complete model %s from the OCR line", async (model, providerModel, matches) => {
     vi.mocked(defaultRecognizer).mockReturnValue({
       name: "together-vision",
       recognize: vi.fn().mockResolvedValue({
         manufacturer: "AutomationDirect.com",
-        model: "GS11N",
+        model: providerModel,
         rawText: [`MODEL: ${model}`],
       }),
     } as never);
@@ -246,6 +249,42 @@ describe("success", () => {
       expect(result.manualSuggestion).toBeNull();
     }
     expect(attachFileToTargets).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { field: "model", label: "MODEL" },
+    { field: "catalogNumber", label: "CAT" },
+  ])("preserves a longer provider $field when the labeled line contains only its prefix", async ({ field, label }) => {
+    const longer = "GS11N-20P2‑5";
+    vi.mocked(defaultRecognizer).mockReturnValue({
+      name: "together-vision",
+      recognize: vi.fn().mockResolvedValue({
+        manufacturer: "AutomationDirect.com",
+        [field]: longer,
+        rawText: [`${label}: GS11N-20P2`],
+      }),
+    });
+
+    const result = await (await POST(makeReq(), makeParams(NOTEBOOK_ID))).json();
+    expect(result.candidate[field]).toBe(longer);
+    expect(result.manualSuggestion).toBeNull();
+  });
+
+  it("withholds the manual when a labeled catalog number extends the reviewed model", async () => {
+    const catalogNumber = "GS11N-20P2‑5";
+    vi.mocked(defaultRecognizer).mockReturnValue({
+      name: "together-vision",
+      recognize: vi.fn().mockResolvedValue({
+        manufacturer: "AutomationDirect.com",
+        model: "GS11N-20P2",
+        catalogNumber: "GS11N-20P2",
+        rawText: ["MODEL: GS11N-20P2", `P/N: ${catalogNumber}`],
+      }),
+    });
+
+    const result = await (await POST(makeReq(), makeParams(NOTEBOOK_ID))).json();
+    expect(result.candidate.catalogNumber).toBe(catalogNumber);
+    expect(result.manualSuggestion).toBeNull();
   });
 
   it("returns the candidate, raw observation, and the notebook attachment", async () => {
