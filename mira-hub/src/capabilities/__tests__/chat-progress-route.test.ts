@@ -52,6 +52,7 @@ const LOCKOUT_CHUNK = {
 
 const ragMock = vi.hoisted(() => ({
   retrieveNodeChunks: vi.fn<(...args: unknown[]) => Promise<unknown[]>>(async () => []),
+  retrieveManualChunks: vi.fn(async () => [] as unknown[]),
   appendManualContext: vi.fn((p: string) => p),
   buildManualUserContent: vi.fn((q: string) => q),
   neutralizeReferenceText: vi.fn((t: string) => t),
@@ -68,7 +69,10 @@ vi.mock("@/lib/tenant-context", () => ({
     fn({ query: vi.fn(async () => ({ rows: [] })) }),
   ),
 }));
-vi.mock("@/lib/db", () => ({ default: { query: vi.fn(async () => ({ rows: [] })) } }));
+vi.mock("@/lib/db", () => ({ default: {
+  query: vi.fn(async () => ({ rows: [] })),
+  connect: vi.fn(async () => ({ release: vi.fn() })),
+} }));
 // #6048: a committed turn is closed by the usage write even when delivery fails (no longer by
 // endRoot's bare closeTurn). The two writers are recorded apart (Codex round 2 on #6082, F7):
 // this mock used to return nothing, which the route reads as a failed write, so the turn was
@@ -335,6 +339,16 @@ describe("#4687 chat progress frames", () => {
     const out = await frames(await POST(req({ message: "drive trips on acceleration", mode: "general" }, { progress: true }), params));
     expect(ragMock.retrieveNodeChunks).not.toHaveBeenCalled();
     expect(stages(out)).not.toContain("searching_documentation");
+  });
+
+  it("reports OEM retrieval without announcing notebook cited-page expansion", async () => {
+    nbMock.validateChatSources.mockResolvedValue({ ok: true, docIds: [], nodeId: null });
+    ragMock.retrieveManualChunks.mockResolvedValueOnce([TORQUE_CHUNK]);
+    const out = await frames(await POST(req({ message: ORDINARY }, { progress: true }), params));
+    expect(ragMock.retrieveManualChunks).toHaveBeenCalledOnce();
+    expect(ragMock.retrieveNodeChunks).not.toHaveBeenCalled();
+    expect(stages(out)).toContain("searching_documentation");
+    expect(stages(out)).not.toContain("checking_cited_pages");
   });
 
   it("F2: cancelling only the response stream during retrieval stops the turn before any provider call", async () => {

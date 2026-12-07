@@ -3227,8 +3227,6 @@ async function handleChatTurn(
           }),
         ),
       );
-  if (retrievedChunks.length > 0) reportProgress(req, "checking_cited_pages");
-
   // #4508: when a retrieved notebook document points to its own Safety chapter ("chapter Safety
   // on page 17"), that chapter's warning chunks join the excerpts, after the retrieved ones so no
   // citation number moves. The answer then carries the manual's own wait and verification steps,
@@ -3236,6 +3234,7 @@ async function handleChatTurn(
   // fail-open: a failed read keeps exactly the retrieved chunks.
   let safetyChapterChunks: ManualChunk[] = [];
   if (notebookRetrieval && !oemRetrieval && retrievedChunks.length > 0) {
+    reportProgress(req, "checking_cited_pages");
     try {
       safetyChapterChunks = await withTenantContext(ctx.tenantId, (client) =>
         retrieveSafetyChapterChunks(client, ctx.tenantId, retrievedChunks, { approvedSourceDocIds: docIds }),
