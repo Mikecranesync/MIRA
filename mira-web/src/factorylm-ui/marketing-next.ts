@@ -3,7 +3,7 @@ import { Hono } from "hono";
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { hubOrigin, hubUrl, PRODUCTION_HUB_ORIGIN } from "../capabilities/hub-origin.js";
-import { isCheckoutEnabled } from "../capabilities/checkout-gate.js";
+import { isCheckoutEnabled, miraCheckoutPriceId } from "../capabilities/checkout-gate.js";
 import { renderOptionBPricingHtml } from "./pricing-plg.js";
 import { escapeHtml, renderEquipmentGuideHtml, renderKnowledgeHubHtml } from "./content-system.js";
 import {
@@ -256,7 +256,10 @@ export function createFactorylmMarketingRouter() {
       return new Response(c.req.method === "HEAD" ? null : body, { status: 200, headers });
     };
     if (url.pathname === "/pricing" && isCheckoutEnabled()) {
-      return renderDynamicHtml(renderOptionBPricingHtml({ checkoutStatus: url.searchParams.get("checkout") }));
+      return renderDynamicHtml(renderOptionBPricingHtml({
+        checkoutStatus: url.searchParams.get("checkout"),
+        purchasable: { soloTech: Boolean(miraCheckoutPriceId("solo-tech")), plantTeam: Boolean(miraCheckoutPriceId("plant-team")) },
+      }));
     }
     if (url.pathname === "/equipment") {
       return renderDynamicHtml(

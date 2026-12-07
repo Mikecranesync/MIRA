@@ -11,8 +11,17 @@ const prior = {
   next: process.env.FACTORYLM_MARKETING_NEXT,
   free: process.env.MIRA_FREE_TECHNICIANS,
   checkout: process.env.PLG_CHECKOUT_ENABLED,
+  solo: process.env.STRIPE_PRICE_SOLO_MONTHLY,
+  plant: process.env.STRIPE_PRICE_PLANT_MONTHLY,
+  legacy: process.env.STRIPE_PRICE_ID,
 };
 afterEach(() => {
+  if (prior.solo === undefined) delete process.env.STRIPE_PRICE_SOLO_MONTHLY;
+  else process.env.STRIPE_PRICE_SOLO_MONTHLY = prior.solo;
+  if (prior.plant === undefined) delete process.env.STRIPE_PRICE_PLANT_MONTHLY;
+  else process.env.STRIPE_PRICE_PLANT_MONTHLY = prior.plant;
+  if (prior.legacy === undefined) delete process.env.STRIPE_PRICE_ID;
+  else process.env.STRIPE_PRICE_ID = prior.legacy;
   if (prior.next === undefined) delete process.env.FACTORYLM_MARKETING_NEXT;
   else process.env.FACTORYLM_MARKETING_NEXT = prior.next;
   if (prior.free === undefined) delete process.env.MIRA_FREE_TECHNICIANS;
@@ -129,6 +138,7 @@ describe("marketing aliases through the full server", () => {
     process.env.FACTORYLM_MARKETING_NEXT = "true";
     process.env.MIRA_FREE_TECHNICIANS = "true";
     process.env.PLG_CHECKOUT_ENABLED = "1";
+    process.env.STRIPE_PRICE_PLANT_MONTHLY = "price_test_plant";
     const pricing = await app.request(`${STAGING}/pricing`, { headers: { host: "staging-web.factorylm.test" } });
     expect(pricing.status).toBe(200);
     const body = await pricing.text();
@@ -153,6 +163,26 @@ test("unknown paid plan fails before any Stripe calls when checkout is enabled",
   process.env.PLG_CHECKOUT_ENABLED = "1";
   const response = await app.request(STAGING + "/api/checkout/session?product=unrecognised");
   expect(response.status).toBe(400);
+});
+
+test("a checkout link that names no plan is sent to /pricing and never reaches the legacy price", async () => {
+  process.env.PLG_CHECKOUT_ENABLED = "1";
+  // The legacy price is configured: before this guard a bare link opened a checkout on it.
+  process.env.STRIPE_PRICE_ID = "price_test_legacy";
+  for (const path of ["/api/checkout/session", "/api/checkout/session?plan=solo"]) {
+    const response = await app.request(STAGING + path);
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toBe("/pricing");
+  }
+});
+
+test("a named plan with no configured price returns to pricing with the error notice", async () => {
+  process.env.PLG_CHECKOUT_ENABLED = "1";
+  delete process.env.STRIPE_PRICE_PLANT_MONTHLY;
+  process.env.STRIPE_PRICE_ID = "price_test_legacy";
+  const response = await app.request(STAGING + "/api/checkout/session?product=plant-team");
+  expect(response.status).toBe(303);
+  expect(response.headers.get("location")).toBe("/pricing?checkout=error");
 });
 
 test("real Terms keep the service agreement and include the MIRA advisory boundary", async () => {
