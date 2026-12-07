@@ -1,6 +1,6 @@
 {
   "name": "mira-hub",
-  "version": "2.75.5",
+  "version": "2.75.6",
   "private": true,
   "scripts": {
     "dev": "next dev",

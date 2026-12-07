@@ -750,6 +750,10 @@ function classify(message: string): { refuse: string | null; warn: string | null
     evaluate(sentence).matched_rules.includes("explicit-safeguard-operation"),
   );
   if (explicitRequest) return { refuse: explicitRequest, warn: null };
+  // The shared rule binds a request to an unavailable safeguard in nearby sentences.
+  if (sentences.length > 1 && evaluate(msg).matched_rules.includes("explicit-safeguard-operation")) {
+    return { refuse: msg, warn: null };
+  }
   return { refuse: null, warn };
 }
 

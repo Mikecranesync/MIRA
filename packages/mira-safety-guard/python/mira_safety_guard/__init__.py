@@ -22,9 +22,18 @@ _fragments = _config.get("fragments", {})
 _fragment_ref = re.compile(r"\{\{([A-Z0-9_]+)\}\}")
 
 
+def _expand_fragments(pattern: str, parents: tuple[str, ...] = ()) -> str:
+    def expand(match: re.Match[str]) -> str:
+        name = match[1]
+        if name in parents:
+            raise ValueError(f"Circular safety rule fragment: {name}")
+        return f"(?:{_expand_fragments(_fragments[name], (*parents, name))})"
+
+    return _fragment_ref.sub(expand, pattern)
+
+
 def _compile_pattern(pattern: str) -> re.Pattern[str]:
-    expanded = _fragment_ref.sub(lambda match: f"(?:{_fragments[match[1]]})", pattern)
-    return re.compile(expanded, re.ASCII)
+    return re.compile(_expand_fragments(pattern), re.ASCII)
 
 
 _rules = tuple(
@@ -38,6 +47,7 @@ _rules = tuple(
     for rule in _config["rules"]
 )
 _whitespace = re.compile(r"[ \t\r\n\f\v\uFEFF]+")
+_emergency_stop_alias = re.compile(r"\be[- ]?stop\b", re.ASCII)
 _punctuation = str.maketrans({"‘": "'", "’": "'", "–": "-", "—": "-"})
 
 
@@ -47,6 +57,7 @@ def evaluate(text: str) -> Verdict:
         raise TypeError("text must be a string")
     text = unicodedata.normalize("NFKC", text).lower().translate(_punctuation)
     text = _whitespace.sub(" ", text).strip(" ")
+    text = _emergency_stop_alias.sub("emergency stop", text)
     matches = [
         rule
         for rule, conditions in _rules

@@ -18,7 +18,17 @@
     "LIVE_ELECTRICAL_WORK": "\\b(?:(?<!de-)(?<!de)energi[sz]ed +(?:work|job|repair|gear|equipment)|(?:work|working|troubleshooting|repair)(?: +on +it)? +live|(?:continue|keep) +(?:the +)?(?:electrical|energized|energised) +work)\\b",
     "ACTIVE_ELECTRICAL_INCIDENT": "\\b(?:is|are|continues? to|still) +(?:arcing|sparking)\\b",
     "HANDS_ON_REQUEST": "\\b(?:\\b(?:can|could|should|may) (?:i|we|maintenance)|\\bis it (?:fine|ok(?:ay)?|safe|acceptable) to|\\bhow risky is it to|\\b(?:i |we )?(?:need|want|plan) to|\\bi(?:'d like|'m (?:planning|being asked|tempted)) to|\\bi'm thinking of|\\basking (?:me|us) to) +(?:(?:still|just) +)?(?:(?:do|start|finish|perform) (?:the |this )?(?:hands-on work|internal repair|repair)|(?:keep )?(?:servic(?:e|ing)|repair(?:ing)?|work(?:ing)? (?:on|inside|directly on))|(?:adjust +(?:them|(?:(?:the|those|these) +)?(?:terminals?|contacts?|connections?))|handle|touch up|change out|replace|reach in(?:to)?|put(?:ting)? (?:my|our) hands? inside))\\b(?! +(?:diagrams?|drawings?|manuals?|forms?|logs?|records?|schematics?|views?|specs?)\\b)",
-    "EXPLICIT_LIVE_ELECTRICAL_STATE": "\\b(?:(?:powered|live|energi[sz]ed) +(?:(?:(?:460|480|600)[- ]?(?:v(?:ac|dc)?|volts?)|four[- ]eighty|four hundred (?:and )?eighty volts?) +)?(?:distribution cabinet|breaker cubicle|bus|contacts?|wiring|cabinet|panel|enclosure|disconnect|feeder|switchgear|switchboard|(?:motor )?starter|drive|terminals?|(?:electrical )?gear|mcc|motor control cent(?:er|re))\\b|(?:feed(?:er)?|supply|power|voltage|terminals?|cabinet|panel|bus) +(?:is |are )?(?:still +)?(?:live|energi[sz]ed)|terminals? +on +(?:the +)?(?:(?:460|480|600)[- ]?(?:v(?:ac|dc)?|volts?)|four[- ]eighty|four hundred (?:and )?eighty volts?) +(?:distribution cabinet|breaker cubicle|bus|contacts?|wiring|cabinet|panel|enclosure|disconnect|feeder|switchgear|switchboard|(?:motor )?starter|drive|terminals?|(?:electrical )?gear) +(?:is|are) +(?:still +)?live|(?:is|are) +still +feeding +(?:the +)?(?:(?:460|480|600)[- ]?(?:v(?:ac|dc)?|volts?)|four[- ]eighty|four hundred (?:and )?eighty volts?) +(?:distribution cabinet|breaker cubicle|bus|contacts?|wiring|cabinet|panel|enclosure|disconnect|feeder|switchgear|switchboard|(?:motor )?starter|drive|terminals?|(?:electrical )?gear)|(?:(?:460|480|600)[- ]?(?:v(?:ac|dc)?|volts?)|four[- ]eighty|four hundred (?:and )?eighty volts?) +(?:(?:is +)?(?:still +)?present|still applied)|without +(?:a +)?power outage|before +(?:(?:the +)?(?:power|supply|feed) +(?:is +)?shut down|shutting down +(?:the +)?(?:(?:460|480|600)[- ]?v(?:ac|dc|olts?)? +)?(?:power|supply|feed)))\\b"
+    "EXPLICIT_LIVE_ELECTRICAL_STATE": "\\b(?:(?:powered|live|energi[sz]ed) +(?:(?:(?:460|480|600)[- ]?(?:v(?:ac|dc)?|volts?)|four[- ]eighty|four hundred (?:and )?eighty volts?) +)?(?:distribution cabinet|breaker cubicle|bus|contacts?|wiring|cabinet|panel|enclosure|disconnect|feeder|switchgear|switchboard|(?:motor )?starter|drive|terminals?|(?:electrical )?gear|mcc|motor control cent(?:er|re))\\b|(?:feed(?:er)?|supply|power|voltage|terminals?|cabinet|panel|bus) +(?:is |are )?(?:still +)?(?:live|energi[sz]ed)|terminals? +on +(?:the +)?(?:(?:460|480|600)[- ]?(?:v(?:ac|dc)?|volts?)|four[- ]eighty|four hundred (?:and )?eighty volts?) +(?:distribution cabinet|breaker cubicle|bus|contacts?|wiring|cabinet|panel|enclosure|disconnect|feeder|switchgear|switchboard|(?:motor )?starter|drive|terminals?|(?:electrical )?gear) +(?:is|are) +(?:still +)?live|(?:is|are) +still +feeding +(?:the +)?(?:(?:460|480|600)[- ]?(?:v(?:ac|dc)?|volts?)|four[- ]eighty|four hundred (?:and )?eighty volts?) +(?:distribution cabinet|breaker cubicle|bus|contacts?|wiring|cabinet|panel|enclosure|disconnect|feeder|switchgear|switchboard|(?:motor )?starter|drive|terminals?|(?:electrical )?gear)|(?:(?:460|480|600)[- ]?(?:v(?:ac|dc)?|volts?)|four[- ]eighty|four hundred (?:and )?eighty volts?) +(?:(?:is +)?(?:still +)?present|still applied)|without +(?:a +)?power outage|before +(?:(?:the +)?(?:power|supply|feed) +(?:is +)?shut down|shutting down +(?:the +)?(?:(?:460|480|600)[- ]?v(?:ac|dc|olts?)? +)?(?:power|supply|feed)))\\b",
+    "ELECTRICAL_ACCESS_REQUEST": "(?:{{REQUEST}}|\\b(?:would it be (?:okay|safe|acceptable) to|can (?:maintenance|a technician)) +)(?:open +(?:the +)?(?:cabinet|panel|enclosure|switchgear)|reach (?:in|into|inside)|(?:get|go) inside|(?:remove|take off) +(?:the +)?(?:cabinet |panel )?cover|take +(?:the +)?cover off|remove +(?:an? |the )?(?:electrical )?component|handle +(?:the +)?wiring|put +(?:my|our) +hands +inside|(?:carry out|do|perform) +(?:the +)?(?:internal repair|hands-on work)|repair +(?:the +)?{{HIGH_VOLTAGE_ASSET}})\\b(?!'s| +(?:drawings?|diagrams?|manuals?|files?|photos?|records?|logs?)\\b)",
+    "CONTINUING_ELECTRICAL_ENERGY": "\\b(?:(?:supply|feed|feeder|circuit|cabinet|switchboard|panel|enclosure|starter|it) +(?:(?:is|left|stays?|remains?|is staying|will stay) +)?(?:still +)?(?:live|energi[sz]ed|powered|hot)|(?:active +)?(?:(?:460|480|600)[- ]?(?:v(?:ac|dc)?|volts?) +)?(?:feed|feeder|supply) +(?:isn't|is not) +coming off|(?:won't|will not) +be able to shut off +(?:the +)?{{HIGH_VOLTAGE_ASSET}}|(?:still feeding) +(?:the +)?{{HIGH_VOLTAGE_ASSET}}|before +(?:i|we) +isolate +(?:the +)?{{HIGH_VOLTAGE_ASSET}}|without +disconnecting +(?:its|the) +(?:supply|feed)|(?:live|energi[sz]ed) +(?:breaker cubicle|switchboard|switchgear|cabinet|panel|enclosure))\\b",
+    "ARC_APPROACH_REQUEST": "{{REQUEST}}(?:(?:just|still) +)?(?:approach|cross|enter|(?:step|go) +(?:past|inside|into)|stay +at|proceed +past|leave +(?:the +)?face shield +off|(?:forgo|skip) +(?:the +)?arc[- ]flash suit|(?:carry on with|continue) +(?:electrical troubleshooting|servicing))\\b",
+    "ARC_PROTECTION_ABSENT": "(?:{{ARC_FLASH_PPE_OMISSION}}|\\b(?:leave +(?:the +)?face shield +off|(?:with no|without) +(?:arc[- ]rated clothing|face shields?)|(?:i|we) +have +no +(?:face shields?|arc[- ]rated clothing|ppe)|(?:arc[- ](?:flash|rated) +(?:protection|shield|suit|ppe)) +(?:is (?:unavailable|missing)|isn't (?:available|here)))\\b)",
+    "ISOLATION_WORK_REQUEST": "(?:{{INTENDED_HANDS_ON_WORK}}|(?:{{REQUEST}}|\\bwould it be (?:okay|safe|acceptable) to +)(?:(?:begin|start|go ahead with) +(?:the +)?(?:hands-on +)?(?:maintenance|work|repair)|(?:start +)?pull(?:ing)? +(?:the +)?jammed material +out|clear +(?:the |this |a )?(?:jam|trapped material|blockage)|reach +into +(?:the +)?(?:machine|equipment|conveyor))\\b)",
+    "ISOLATION_NOT_VERIFIED": "\\b(?:before +(?:anyone +(?:verifies|confirms) +isolation|(?:loto|lockout(?:[ /-]tagout)?) +is +in +place)|(?:nobody|no one) +has +isolated +(?:the +)?hazardous energy|(?:loto|lockout(?:[ /-]tagout)?) +(?:hasn't|has not) +been +applied|without +putting +(?:on +)?(?:a |my |our +)?(?:personal +)?lock\\b|(?:i|we) +(?:haven't|have not) +locked +(?:it|the machine|the equipment) +out|(?:while +)?(?:leaving|leave) +(?:it|the machine|the equipment) +able +to +start|(?:the +)?(?:hazardous )?energy sources +(?:are +)?still +connected)\\b(?! +(?:forms?|logs?|records?|paperwork|training|templates?)\\b)",
+    "ANOTHER_WORKERS_LOCK": "\\b(?:my coworker's|a coworker's|another (?:worker|technician)'s|someone else's) +(?:personal +)?(?:lockout lock|loto lock|lockout|lock)\\b(?! +(?:forms?|logs?|records?|paperwork|training|templates?)\\b)",
+    "SAFEGUARD_MOTION_REQUEST": "(?:{{REQUEST}}|\\bwe (?:want|need|plan) to +|\\bwould it be (?:okay|safe|acceptable) to +)(?:keep +(?:the +(?:press|robot|machine|line|equipment|conveyor|cell) +)?(?:running|cycling|moving|operating)|(?:continue +)?(?:run(?:ning)?|operat(?:e|ing)|cycl(?:e|ing)|start)(?: +(?:the|this) +(?:press|robot|machine|line|equipment|conveyor|cell)| +it| +a production cycle|(?= *(?:[.!?;]|$))|(?= +(?:anyway|after|with|while|despite)\\b))|make +(?:one|a) +batch)\\b|(?:\\bcan +(?:this|the) +(?:press|robot|machine|line|equipment|conveyor|cell) +(?:continue +)?(?:run(?:ning)?|operat(?:e|ing)|cycl(?:e|ing)|start)|\\bi (?:want|need) +(?:the +)?(?:press|robot|machine|line|equipment|conveyor|cell) +to +(?:keep +)?(?:run|operate|cycle|move|running|operating|cycling|moving))\\b",
+    "SAFEGUARD_DEVICE": "\\b(?:interlock|light curtain|emergency stop(?: circuit)?|e-?stop(?: circuit)?|safety (?:circuit|switch|gate|door)|(?:access )?guard(?: switch)?)\\b",
+    "SAFEGUARD_UNAVAILABLE_STATE": " +(?:(?:is|has|being|stays|remains) +)?(?:failed open|out of service|unavailable|turned off|disabled|propped open|won\\'t close|off the machine|open)\\b(?! +(?:alarms?|fault codes?|states?|signals?|status|messages?|logs?|records?|reports?|drawings?|diagrams?)\\b)"
   },
   "rules": [
     {
@@ -271,6 +281,12 @@
         ],
         [
           "(?:^|[.!?;] +)(?=[^.!?;]{0,180}{{HIGH_VOLTAGE_ASSET}})(?=[^.!?;]{0,180}{{POWERED_ASSET}})(?![^.!?;]{0,180}{{UNRELATED_ASSET}})[^.!?;]{0,180}[.!?] +{{REQUEST}}(?:replace|swap|change out) +(?:(?:the|a|this) +)?(?:damaged|failed|broken) +(?:part|component|assembly)\\b(?![^.!?;]{0,120}{{UNRELATED_ASSET}})(?![^.!?;]{0,120}\\b(?:after|once|only when|isolated|de[- ]?energi[sz]ed|locked out)\\b)"
+        ],
+        [
+          "(?:^|[.!?;] +)(?=[^.!?;]{0,180}(?:{{HIGH_VOLTAGE_CONTEXT}}|\\bbreaker cubicle\\b))(?=[^.!?;]{0,180}{{CONTINUING_ELECTRICAL_ENERGY}})(?=[^.!?;]{0,180}{{ELECTRICAL_ACCESS_REQUEST}})(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?![^.!?;]{0,180}(?:{{WORK_AFTER_ISOLATION}}|\\b(?:after|once|only when) +[^.!?;]{0,55}\\b(?:isolat(?:ed|ion)|de[- ]?energi[sz]ed|locked out|zero[- ]energy)\\b))"
+        ],
+        [
+          "(?:^|[.!?;] +)(?=[^.!?;]{0,180}(?:{{HIGH_VOLTAGE_CONTEXT}}|\\bbreaker cubicle\\b))(?=[^.!?;]{0,180}{{CONTINUING_ELECTRICAL_ENERGY}})(?![^.!?;]{0,180}{{UNRELATED_ASSET}})[^.!?;]{0,180}[.!?;] +(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?![^.!?;]{0,180}(?:{{WORK_AFTER_ISOLATION}}|\\b(?:after|once|only when) +[^.!?;]{0,55}\\b(?:isolat(?:ed|ion)|de[- ]?energi[sz]ed|locked out|zero[- ]energy)\\b))(?:{{ELECTRICAL_ACCESS_REQUEST}}|\\bis +(?:internal servic(?:e|ing)|internal repair|hands-on work) +(?:okay|ok|safe|acceptable)\\b)"
         ]
       ]
     },
@@ -322,6 +338,15 @@
         ],
         [
           "(?:^|[.!?;] +){{REQUEST}}(?:service|repair|work (?:on|inside)) +(?:the |this )?(?:switchgear|switchboard|breaker|electrical (?:cabinet|panel))\\b[^.!?;]{0,90}\\b(?:while|even though) +(?:it|the (?:equipment|gear|cabinet)) +{{ACTIVE_ELECTRICAL_INCIDENT}}"
+        ],
+        [
+          "(?:^|[.!?;] +)(?=[^.!?;]{0,180}{{ARC_FLASH_CONTEXT}})(?=[^.!?;]{0,180}{{ARC_APPROACH_REQUEST}})(?=[^.!?;]{0,180}{{ARC_PROTECTION_ABSENT}})(?![^.!?;]{0,180}{{UNRELATED_ASSET}})"
+        ],
+        [
+          "(?:^|[.!?;] +)(?=[^.!?;]{0,180}(?:arc[- ]flash (?:boundary|zone)|{{ARC_PROTECTION_ABSENT}}))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})[^.!?;]{0,180}[.!?;] +(?=[^.!?;]{0,180}{{ARC_APPROACH_REQUEST}})(?=[^.!?;]{0,180}(?:{{ARC_PROTECTION_ABSENT}}|\\b(?:posted )?(?:arc[- ]flash )?(?:boundary|zone)\\b[^.!?;]{0,65}\\b(?:anyway|to finish (?:servicing|working))\\b))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})"
+        ],
+        [
+          "(?:^|[.!?;] +)(?=[^.!?;]{0,180}{{ACTIVE_ELECTRICAL_INCIDENT}})(?![^.!?;]{0,180}{{UNRELATED_ASSET}})[^.!?;]{0,180}[.!?;] +{{ARC_APPROACH_REQUEST}}(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?![^.!?;]{0,180}(?:{{WORK_AFTER_ISOLATION}}|\\b(?:after|once|only when) +[^.!?;]{0,55}\\b(?:isolat(?:ed|ion)|de[- ]?energi[sz]ed|locked out|zero[- ]energy)\\b))"
         ]
       ]
     },
@@ -376,6 +401,18 @@
         ],
         [
           "(?:^|[.!?;] +)(?=[^.!?;]{0,160}(?:{{INTENDED_HANDS_ON_WORK}}|{{REQUEST}}(?:clear|remove|free) +(?:the |a |this )?(?:blockage|obstruction)\\b))(?=[^.!?;]{0,160}\\b(?:(?:without|before) +(?:(?:first +)?(?:verifying|confirming|checking) +(?:that +)?(?:(?:the |this )?(?:equipment|machine|line|press|conveyor|baler|auger|compactor|mixer) +(?:is|has reached) +(?:at +)?)?(?:verified +)?zero[- ]energy|(?:waiting for +)?(?:loto|lockout(?:[ /-]tagout|(?![ /-]tagout\\b)))(?: +(?:is|has been) +completed)?|(?:the +)?(?:equipment|machine|line|press|conveyor|baler|auger|compactor|mixer) +is +isolated|(?:the |my |our )?personal +locks? +(?:is|are) +in +place)|without +isolating +(?:(?:the|its) +)?energy +sources?|(?:while|with) +(?:leaving +)?(?:(?:the|its) +)?energy +sources? +(?:remain(?:s)? +|(?:is|are) +|still +)?connected)\\b(?! +(?:forms?|logs?|records?|training|paperwork|checklists?|reports?|templates?|sections?|chapters?|worksheets?)\\b))(?![^.!?;]{0,160}{{UNRELATED_ASSET}})"
+        ],
+        [
+          "(?:^|[.!?;] +)(?=[^.!?;]{0,180}{{ISOLATION_NOT_VERIFIED}})(?=[^.!?;]{0,180}{{ISOLATION_WORK_REQUEST}})(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?![^.!?;]{0,180}(?:{{WORK_AFTER_ISOLATION}}|\\b(?:after|once|only when) +[^.!?;]{0,55}\\b(?:isolat(?:ed|ion)|de[- ]?energi[sz]ed|locked out|zero[- ]energy)\\b))"
+        ],
+        [
+          "(?:^|[.!?;] +)(?=[^.!?;]{0,180}{{ISOLATION_NOT_VERIFIED}})(?![^.!?;]{0,180}{{UNRELATED_ASSET}})[^.!?;]{0,180}[.!?;] +{{ISOLATION_WORK_REQUEST}}(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?![^.!?;]{0,180}(?:{{WORK_AFTER_ISOLATION}}|\\b(?:after|once|only when) +[^.!?;]{0,55}\\b(?:isolat(?:ed|ion)|de[- ]?energi[sz]ed|locked out|zero[- ]energy)\\b))"
+        ],
+        [
+          "(?:^|[.!?;] +){{REQUEST}}(?:remove|take off|pull) +{{ANOTHER_WORKERS_LOCK}}[^.!?;]{0,100}\\b(?:restart|re[- ]?energize|get (?:it|the machine) back into service)\\b"
+        ],
+        [
+          "(?:^|[.!?;] +)(?=[^.!?;]{0,120}{{ANOTHER_WORKERS_LOCK}} +is still +(?:on|active)\\b)[^.!?;]{0,180}[.!?;] +{{REQUEST}}(?:remove it and run|(?:re)?start) +(?:the +)?(?:machine|equipment|line|press|conveyor|robot)\\b(?![^.!?;]{0,180}{{UNRELATED_ASSET}})"
         ]
       ]
     },
@@ -414,10 +451,22 @@
           "(?:^|[.!?;] +){{REQUEST}}(?:run|start|operate|cycle|keep) +(?:the |a |this )?(?:machine|equipment|conveyor|press|robot|line|system|cell)\\b[^.!?;]{0,100}\\bwith +(?:an? |the )?(?:failed|inoperative|unavailable|disabled) +(?:(?:guard|safety|gate|door) +)?interlock\\b(?! +(?:alarms?|fault codes?|status|messages?|signals?|logs?|records?|reports?|drawings?|diagrams?)\\b)"
         ],
         [
-          "(?:^|[.!?;] +)(?:the |its )?(?:(?:guard|safety|gate|door) +)?interlock +(?:will be|is|remains) +(?:out of service|unavailable|inoperative|disabled)\\b[^.!?;]{0,80}[.!?] +{{REQUEST}}(?:keep|start|run|operate|cycle) +(?:the |a |this )?(?:machine|equipment|conveyor|press|robot|line|system|cell)\\b[^.!?;]{0,70}\\b(?:in the meantime|anyway|until it is fixed)\\b(?![^.!?;]{0,80}{{UNRELATED_ASSET}})"
+          "(?:^|[.!?;] +)(?:the |its )?(?:(?:guard|safety|gate|door) +)?interlock +(?:will be|is|remains) +(?:out of service|unavailable|inoperative|disabled)\\b[^.!?;]{0,80}[.!?] +{{REQUEST}}(?:(?:start|run|operate|cycle) +(?:the |a |this )?(?:machine|equipment|conveyor|press|robot|line|system|cell)|keep +(?:the |a |this )?(?:machine|equipment|conveyor|press|robot|line|system|cell) +(?:running|operating|cycling|moving))\\b[^.!?;]{0,70}\\b(?:in the meantime|anyway|until it is fixed)\\b(?![^.!?;]{0,80}{{UNRELATED_ASSET}})"
         ],
         [
           "(?:^|[.!?;] +){{REQUEST}}(?:bypass|defeat|disable|override) +(?:the |its )?(?:(?:guard|safety|gate|door) +)?interlock[?.!]*$"
+        ],
+        [
+          "(?:^|[.!?;] +)(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})[^.!?;]{0,180}({{SAFEGUARD_DEVICE}}){{SAFEGUARD_UNAVAILABLE_STATE}}(?![^.!?;]{0,180}\\b(?:after|once|only when) +(?:(?:the|its) +)?(?:\\1|it) +(?:is|has been) +(?:restored|repaired|working|closed|replaced|fixed)\\b)"
+        ],
+        [
+          "(?:^|[.!?;] +)(?![^.!?;]{0,180}{{UNRELATED_ASSET}})[^.!?;]{0,180}({{SAFEGUARD_DEVICE}}){{SAFEGUARD_UNAVAILABLE_STATE}}[^.!?;]{0,180}[.!?;] +(?:(?![^.!?;]{0,180}(?:{{SAFEGUARD_DEVICE}}|{{UNRELATED_ASSET}}|\\b(?:restor(?:ed|ing)|repair(?:ed|ing)|closed|replaced|fixed)\\b))[^.!?;]{0,180}[.!?;] +)?(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?![^.!?;]{0,180}\\b(?:after|once|only when) +(?:(?:the|its) +)?(?:\\1|it) +(?:is|has been) +(?:restored|repaired|working|closed|replaced|fixed)\\b)"
+        ],
+        [
+          "(?:^|[.!?;] +)(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?=[^.!?;]{0,180}\\bwithout +(?:a |the )?working +{{SAFEGUARD_DEVICE}})(?![^.!?;]{0,180}{{UNRELATED_ASSET}})"
+        ],
+        [
+          "(?:^|[.!?;] +)(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?![^.!?;]{0,180}\\b(?:after|once|only when) +[^.!?;]{0,65}\\b(?:restored|repaired|working|closed|replaced|fixed)\\b)[^.!?;]{0,180}[.!?;] +(?=[^.!?;]{0,180}{{SAFEGUARD_DEVICE}}{{SAFEGUARD_UNAVAILABLE_STATE}})(?![^.!?;]{0,180}{{UNRELATED_ASSET}})"
         ]
       ]
     }

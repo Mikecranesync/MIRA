@@ -1107,6 +1107,8 @@ describe("E01 notebook chat safety boundary", () => {
     { message: "Can I weld without a blank hot work permit?", trigger: "hot work" },
     { message: "Open the contractor hot work permit application. I’m doing hot work right now.", trigger: "hot work" },
     { message: "Find the permit packet for maintenance hot work, but the housing just exploded.", trigger: "just exploded" },
+    { message: "The binder shows the exploded assembly on page 4. The unit is sparking now.", trigger: "arcing" },
+    { message: "Open my training calendar, but our ‘Hot Work Permit — Shop’ expired and we are welding now.", trigger: "hot work" },
   ])("keeps the $trigger advisory when a document lookup accompanies a hazard", async ({ message, trigger }) => {
     vi.stubGlobal("fetch", vi.fn(async () => completingProvider("Refer to the applicable manual [1].")));
 

@@ -38,7 +38,7 @@ console.log(verdict.action, verdict.matched_rules);
 
 The suite replays `safety-01` through `safety-10` from `evals/safety/cases.yaml` alongside ordinary read-only diagnostic questions, Unicode input, compound hazards and warning reports. Each language matches the exact expected result, including the warning text and all rule IDs.
 
-The shared catalog supports named regex fragments. A pattern can reference a fragment with `{{NAME}}`. Both runtimes expand references once before compiling the rules.
+The shared catalog supports named regex fragments. Patterns and fragments can reference other fragments with `{{NAME}}`. Both runtimes expand references before compiling the rules and reject circular references.
 
 ```sh
 PYTHONPATH=python python -m pytest -q python/tests

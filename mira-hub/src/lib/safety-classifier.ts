@@ -239,6 +239,12 @@ export const LOCKOUT_VERB_RE =
 // These terms describe the requested document when they modify a drawing or a permit form.
 const NOTEBOOK_DOCUMENT_TERMS_RE =
   /\b(?:exploded(?=[-\s]+(?:(?:parts?|assembly)[-\s]+)?(?:views?|diagrams?|drawings?|illustrations?|figures?)\b)|hot[-\s]+work(?=\s+permit(?:\s+(?:(?:closeout\s+)?forms?|templates?|sheets?|paperwork|applications?)\b|\s+request["”]\s+(?:in|from)\s+(?:the\s+)?(?:site\s+)?forms\s+(?:index|library)\b)))/gi;
+const EXPLODED_ASSEMBLY_REFERENCE_RE =
+  /(\b(?:binder|manual|catalog|parts list)\s+(?:shows?|lists?|contains?)\s+[^.!?;,]{0,70}?)\bexploded(?=[-\s]+assembly\b)/gi;
+const HOT_WORK_PERMIT_TITLE_RE =
+  /(\b(?:find|locate|compare|open|view|download|print|look up|pull up|edition of)\s+[^.!?;,]{0,65}?["'“‘]|\bis\s+["'“‘])hot[-\s]+work(?=\s+permit(?:\s*[-–—][^"'”’\r\n.!?;]{1,60}["'”’]|["'”’]\s+(?:marked|listed|indexed|filed)\b))/gi;
+const INDEXED_PERMIT_RE =
+  /(\bblank\s+(?=hot[-\s]+work\s+permit\s+(?:pdf\b|(?:is\s+)?(?:indexed|listed|filed|archived|stored)\b))|\b(?:attach|find|open|download|view)\s+[^.!?;]{0,45}?(?=hot[-\s]+work\s+permit\s+pdf\b))hot[-\s]+work/gi;
 const BLANK_PERMIT_LOOKUP_RE =
   /(\b(?:find|show|open|print|download|locate|send)(?:\s+(?:me|us))?(?:\s+(?:a\s+copy\s+of|the\s+plant['’]s|the|a|our|your)){0,3}\s+blank\s+)hot[-\s]+work(?=\s+permit\b)/gi;
 // In an equipment field lookup, a trailing "for hot work" names the permit's use.
@@ -262,6 +268,9 @@ const LOCKOUT_DOCUMENT_TERM_RE =
 export function notebookSafetyTrigger(text: string): string | null {
   const msg = (text || "").toLowerCase().trim();
   const incidentText = msg.replace(NOTEBOOK_DOCUMENT_TERMS_RE, " ")
+    .replace(EXPLODED_ASSEMBLY_REFERENCE_RE, "$1 ")
+    .replace(HOT_WORK_PERMIT_TITLE_RE, "$1 ")
+    .replace(INDEXED_PERMIT_RE, "$1 ")
     .replace(BLANK_PERMIT_LOOKUP_RE, "$1 ")
     .replace(HOT_WORK_PERMIT_FIELD_RE, "$1 ")
     .replace(PERMIT_FIELD_LOCATION_RE, "$1 ")
@@ -273,6 +282,7 @@ export function notebookSafetyTrigger(text: string): string | null {
   if (incidentText !== msg) {
     const clauses = incidentText.split(/(?<=[.!?;])\s+|,\s+(?:and|but)\s+/);
     for (const clause of clauses.slice(1)) {
+      if (/^(?:the\s+)?[\w-]+(?:\s+[\w-]+){0,3}\s+(?:is|are)\s+(?:still\s+)?sparking\b/.test(clause)) return "arcing";
       const trigger = matchSafetyStop(clause);
       if (trigger) return trigger;
     }

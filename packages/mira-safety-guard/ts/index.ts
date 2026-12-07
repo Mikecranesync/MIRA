@@ -17,13 +17,17 @@ interface Rule extends Omit<Verdict, "action" | "matched_rules"> {
 
 const fragments = (config as { fragments?: Record<string, string> }).fragments ?? {};
 
-function compilePattern(pattern: string): RegExp {
-  const expanded = pattern.replace(/\{\{([A-Z0-9_]+)\}\}/g, (_, name: string) => {
+function expandFragments(pattern: string, parents: string[] = []): string {
+  return pattern.replace(/\{\{([A-Z0-9_]+)\}\}/g, (_, name: string) => {
     const fragment = fragments[name];
     if (fragment === undefined) throw new Error(`Unknown safety rule fragment: ${name}`);
-    return `(?:${fragment})`;
+    if (parents.includes(name)) throw new Error(`Circular safety rule fragment: ${name}`);
+    return `(?:${expandFragments(fragment, [...parents, name])})`;
   });
-  return new RegExp(expanded);
+}
+
+function compilePattern(pattern: string): RegExp {
+  return new RegExp(expandFragments(pattern));
 }
 
 const rules = (config.rules as Rule[]).map((rule) => ({
@@ -37,7 +41,7 @@ const rules = (config.rules as Rule[]).map((rule) => ({
 export function evaluate(text: string): Verdict {
   if (typeof text !== "string") throw new TypeError("text must be a string");
   const normalized = text.normalize("NFKC").toLowerCase().replace(/[‘’]/g, "'")
-    .replace(/[–—]/g, "-").replace(/[ \t\r\n\f\v\uFEFF]+/g, " ").replace(/^ +| +$/g, "");
+    .replace(/[–—]/g, "-").replace(/[ \t\r\n\f\v\uFEFF]+/g, " ").replace(/^ +| +$/g, "").replace(/\be[- ]?stop\b/g, "emergency stop");
   const matches = rules.filter((rule) =>
     rule.conditions.some((patterns) => patterns.every((pattern) => pattern.test(normalized))),
   );
