@@ -115,7 +115,8 @@ _PARITY_EDGES = [
 def _node_is_refusal(texts: list[str]) -> list[bool]:
     """Run production's own isRefusal source (extracted from answer-shape.ts) under node."""
     src = (ROOT / refusal.ANSWER_SHAPE_TS).read_text()
-    parts = [re.search(rf"const {n} =\s*/.*/[a-z]*;\n", src).group(0) for n in refusal.PATTERNS]
+    regex_constants = (*refusal.PATTERNS, "PROVIDER_CITATION")
+    parts = [re.search(rf"const {n} =\s*/.*/[a-z]*;\n", src).group(0) for n in regex_constants]
     for head in (
         "export function normalizeCitationMarkers(",
         "function refusalText(",

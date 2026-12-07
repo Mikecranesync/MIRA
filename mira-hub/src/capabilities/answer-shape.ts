@@ -50,7 +50,7 @@ export function stripOrphanCitationMarkers(text: string, citations: readonly { c
  *  a [n] marker. Kills "cite a retrieved page that didn't support anything". */
 export function citationsUsedInAnswer<C extends { citationId: string }>(answer: string, citations: readonly C[]): C[] {
   const used = new Set(
-    [...answer.matchAll(/\[(\d+)\]/g)].map((m) => m[1]),
+    [...answer.matchAll(ANSWER_CITATION)].map((m) => m[2] ?? m[3]),
   );
   return citations.filter((c) => used.has(c.citationId));
 }
@@ -144,12 +144,15 @@ const MIN_CITED_ANSWER_CHARS = 25;
  * and an invented `[9]` resolves to no shipped citation. Exported for tests.
  */
 export function isCitedPartialAnswer(answer: string, citations: readonly { citationId: string }[]): boolean {
-  const kept = answer
+  // Some providers put citation markers after the period. Attach those markers
+  // to the preceding claim before removing the sentences that express a refusal.
+  const kept = normalizeCitationMarkers(answer)
+    .replace(/([.!?])((?:[ \t]*\[\d+\](?!\())+)(?=[\s.!?]|$)/g, "$2$1")
     .split(/(?<=[.!?])\s+/)
     .filter((sentence) => !sentenceIsRefusal(sentence))
     .join(" ")
     .trim();
-  if (kept.replace(/\s*\[\d+\]/g, "").trim().length < MIN_CITED_ANSWER_CHARS) return false;
+  if (stripOrphanCitationMarkers(kept, []).trim().length < MIN_CITED_ANSWER_CHARS) return false;
   return citationsUsedInAnswer(kept, citations).length > 0;
 }
 
