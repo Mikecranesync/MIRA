@@ -62,6 +62,7 @@ export default function App({ onBundleReady }: AppProps) {
   // after the boot deadline exposed Login, a technician can sign in before the
   // original request returns, and its late null must not undo that (#3799).
   const authGeneration = useRef(0);
+  const deferredBootAuth = useRef<number | null>(null);
   const bundleAcknowledged = useRef(false);
   const bundleReadyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -70,6 +71,21 @@ export default function App({ onBundleReady }: AppProps) {
     bundleAcknowledged.current = true;
     void onBundleReady();
   }, [onBundleReady]);
+
+  const checkBootSession = useCallback(async (generation: number) => {
+    // A slow connection must still let the app render the sign-in surface.
+    const deadline = setTimeout(() => {
+      if (authGeneration.current === generation) setBooted(true);
+    }, BOOT_AUTH_DEADLINE_MS);
+    try {
+      const account = await getMe();
+      if (authGeneration.current !== generation) return;
+      setMe(account);
+      setBooted(true);
+    } finally {
+      clearTimeout(deadline);
+    }
+  }, []);
 
   useEffect(() => {
     void (async () => {
@@ -94,30 +110,29 @@ export default function App({ onBundleReady }: AppProps) {
         return;
       }
       if (supportsOfflinePacks() && await isOfflineForPacks()) {
+        deferredBootAuth.current = authGeneration.current;
         setPublicOffline(true);
         setBooted(true);
         return;
       }
-      // #3799: never hold the whole UI on the auth round-trip. With the Hub
-      // unreachable this call takes ≥30 s (15 s connect timeout × the GET retry)
-      // and up to 3 min when a server accepts and never answers — measured on the
-      // Pixel 9a 2026-09-14: every cold launch sat on the "FactoryLM…" placeholder
-      // for 20–30 s, which the technician read as a dead app. Past the deadline
-      // the app boots signed-out (the same state a failed getMe() already yields),
-      // and a late successful answer still signs the session in.
-      let authAnswered = false;
-      const deadline = setTimeout(() => {
-        if (!authAnswered) setBooted(true);
-      }, BOOT_AUTH_DEADLINE_MS);
-      const bootGeneration = authGeneration.current;
-      const m = await getMe();
-      authAnswered = true;
-      clearTimeout(deadline);
-      if (authGeneration.current !== bootGeneration) return; // superseded by a sign-in/out
-      setMe(m);
-      setBooted(true);
+      await checkBootSession(authGeneration.current);
     })();
-  }, []);
+  }, [checkBootSession]);
+
+  useEffect(() => {
+    if (!booted || publicOffline || deferredBootAuth.current === null) return;
+    const retry = async () => {
+      const generation = deferredBootAuth.current;
+      if (generation === null || generation !== authGeneration.current || await isOfflineForPacks()) return;
+      if (deferredBootAuth.current !== generation || authGeneration.current !== generation) return;
+      deferredBootAuth.current = null;
+      await checkBootSession(generation);
+    };
+    const onOnline = () => void retry();
+    onOnline();
+    window.addEventListener("online", onOnline);
+    return () => window.removeEventListener("online", onOnline);
+  }, [booted, publicOffline, checkBootSession]);
 
   // Prefer proving the selected Login/classic/unified root, but never make a
   // valid bundle's survival depend on a remote getMe() round trip. If auth is

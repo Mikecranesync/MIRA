@@ -20,6 +20,7 @@ import java.net.URL
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -49,7 +50,7 @@ class LocalLLMPlugin : Plugin(), ComponentCallbacks2 {
 
     private val worker = Executors.newSingleThreadExecutor()
     private val downloadExecutor = Executors.newSingleThreadExecutor()
-    private val cancelFlag = AtomicBoolean(false)
+    private val generationRequests = LocalGenerationRequests()
     private val downloadCancelFlag = AtomicBoolean(false)
     private val downloadInFlight = AtomicBoolean(false)
 
@@ -75,7 +76,7 @@ class LocalLLMPlugin : Plugin(), ComponentCallbacks2 {
 
     override fun handleOnDestroy() {
         runCatching { context.applicationContext.unregisterComponentCallbacks(this) }
-        cancelFlag.set(true)
+        generationRequests.cancelAll()
         downloadCancelFlag.set(true)
         worker.execute { unloadInternal() }
         worker.shutdown()
@@ -85,7 +86,7 @@ class LocalLLMPlugin : Plugin(), ComponentCallbacks2 {
 
     override fun onTrimMemory(level: Int) {
         if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
-            cancelFlag.set(true)
+            generationRequests.cancelAll()
             worker.execute { unloadInternal() }
         }
     }
@@ -93,7 +94,7 @@ class LocalLLMPlugin : Plugin(), ComponentCallbacks2 {
     override fun onConfigurationChanged(newConfig: Configuration) = Unit
 
     override fun onLowMemory() {
-        cancelFlag.set(true)
+        generationRequests.cancelAll()
         worker.execute { unloadInternal() }
     }
 
@@ -262,7 +263,7 @@ class LocalLLMPlugin : Plugin(), ComponentCallbacks2 {
         val partFile = File(dir, "${modelFile.name}.part")
         val refFile = File(dir, "$modelId.ref")
 
-        cancelFlag.set(true)
+        generationRequests.cancelAll()
         worker.execute {
             try {
                 if (loadedModelPath == modelFile.absolutePath) {
@@ -384,15 +385,14 @@ class LocalLLMPlugin : Plugin(), ComponentCallbacks2 {
         val roles = rolesList.toTypedArray()
         val contents = contentsList.toTypedArray()
 
-        cancelFlag.set(false)
-        call.resolve(JSObject().apply { put("requestId", reqId) })
-
-        worker.execute {
+        val cancelled = generationRequests.register(reqId)
+            ?: return call.reject("Duplicate local generation requestId")
+        val generate = Runnable {
             val ptr = nativeCtxPtr
             val t0 = System.nanoTime()
             var count = 0
             try {
-                if (ptr != 0L && !cancelFlag.get()) {
+                if (ptr != 0L && !cancelled.get()) {
                     nativeGenerate(
                         ptr,
                         systemPrompt,
@@ -402,7 +402,7 @@ class LocalLLMPlugin : Plugin(), ComponentCallbacks2 {
                         temp,
                         object : TokenCallback {
                             override fun onToken(token: String): Boolean {
-                                if (cancelFlag.get()) return false
+                                if (cancelled.get()) return false
                                 count++
                                 val ev = JSObject().apply {
                                     put("requestId", reqId)
@@ -410,33 +410,46 @@ class LocalLLMPlugin : Plugin(), ComponentCallbacks2 {
                                     put("done", false)
                                 }
                                 notifyListeners("token", ev)
-                                return !cancelFlag.get()
+                                return !cancelled.get()
                             }
                         }
                     )
                 }
+            } catch (error: RuntimeException) {
+                cancelled.set(true)
             } finally {
+                val wasCancelled = generationRequests.finish(reqId)
                 val secs = (System.nanoTime() - t0) / 1e9
                 val doneEv = JSObject().apply {
                     put("requestId", reqId)
                     put("token", "")
                     put("done", true)
+                    put("cancelled", wasCancelled || ptr == 0L)
                     put("tokensPerSec", if (secs > 0.0) count / secs else 0.0)
                 }
                 notifyListeners("token", doneEv)
             }
         }
+        try {
+            worker.execute(generate)
+        } catch (error: RejectedExecutionException) {
+            generationRequests.finish(reqId)
+            return call.reject("Local generation worker unavailable")
+        }
+        call.resolve(JSObject().apply { put("requestId", reqId) })
     }
 
     @PluginMethod
     fun cancelGeneration(call: PluginCall) {
-        cancelFlag.set(true)
+        val reqId = call.getString("requestId")?.trim()
+        if (reqId.isNullOrEmpty()) return call.reject("requestId required")
+        generationRequests.cancel(reqId)
         call.resolve()
     }
 
     @PluginMethod
     fun unloadModel(call: PluginCall) {
-        cancelFlag.set(true)
+        generationRequests.cancelAll()
         worker.execute {
             unloadInternal()
             call.resolve()

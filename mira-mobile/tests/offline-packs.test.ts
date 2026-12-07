@@ -180,6 +180,63 @@ describe("bundled offline drive packs", () => {
     expect(result.evidenceLabel).toBe("OFFLINE — Pack Reference");
   });
 
+  describe.each([
+    {
+      terse: "Schneider ATV630 OCF",
+      docId: "SCHNEIDER_ALTIVAR_ATV630_PROGRAMMING",
+      code: "OCF",
+      page: "672",
+      questions: [
+        "Schneider ATV630 OCF keeps appearing",
+        "I keep seeing OCF on a Schneider Electric Altivar ATV630.",
+        "My ATV630 shows (OCF) every morning.",
+      ],
+    },
+    {
+      terse: "MOVITRAC LTE-B P-01",
+      docId: "SEW_MOVITRAC_LTE_B_OPERATING_INSTRUCTIONS",
+      code: "P-01",
+      page: "43",
+      questions: ["MOVITRAC LTE-B P-01 setting keeps changing"],
+    },
+    {
+      terse: "MOVITRAC LTE-B O-I",
+      docId: "SEW_MOVITRAC_LTE_B_OPERATING_INSTRUCTIONS",
+      code: "O-I",
+      page: "40",
+      questions: ["MOVITRAC LTE-B O-I keeps appearing", "I see (O-I) on my SEW MOVITRAC LTE-B."],
+    },
+  ])("ordinary wording for $terse", ({ terse, docId, code, page, questions }) => {
+    it.each(questions)("keeps the same cited pack entry for %s", async (question) => {
+      const expected = await search(terse);
+      expect(expected).toMatchObject({ kind: "lookup", items: [{ doc_id: docId, code, pdf_page: page }] });
+      expect(await search(question)).toEqual(expected);
+
+      const answer = await answerOffline(question, search);
+      expect(answer.evidenceLabel).toBe("OFFLINE — Pack Reference");
+      expect(answer.answer).toContain(`${docId}, PDF p. ${page}`);
+    });
+  });
+
+  it.each([
+    "Schneider ATV650 OCF keeps appearing",
+    "Schneider ATV6300 OCF keeps appearing",
+    "Schneider ATV650 OCF keeps appearing, unlike on an ATV630",
+    "Schneider ATV630 OCF1 keeps appearing",
+    "Schneider ATV630 OCF-1 keeps appearing",
+    "Schneider ATV630 OCF_1 keeps appearing",
+    "Schneider ATV630 OCF and ACC keep appearing",
+    "MOVITRAC LTP-B P-01 setting keeps changing",
+    "MOVITRAC LTE-B+ O-I keeps appearing",
+    "MOVITRAC LTE-B or LTP-B O-I keeps appearing",
+    "MOVITRAC LTE-B P-010 setting keeps changing",
+    "MOVITRAC LTE-B O-Ib keeps appearing",
+    "MOVITRAC LTE-B O-I and P-01 keep appearing",
+    "MOVITRAC LTE-B O-I and ATV630 OCF keep appearing",
+  ])("keeps an ambiguous or unsupported lookup empty for %s", async (question) => {
+    expect(await search(question)).toEqual({ kind: "lookup", items: [] });
+  });
+
   it("limits the ATV340 connector reference to the documented drive frames", async () => {
     const result = await answerOffline("ATV340 CN4", search);
     expect(result.answer).toContain("Frame Sizes 1–3");

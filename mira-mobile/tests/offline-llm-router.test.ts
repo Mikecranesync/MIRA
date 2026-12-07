@@ -69,8 +69,8 @@ function makeFakePlugin(overrides: Partial<LocalLLMPlugin> = {}): LocalLLMPlugin
     })),
     generateStream: vi.fn(async ({ requestId }) => {
       queueMicrotask(() => {
-        tokenListener?.({ requestId, token: "Check ", done: false });
-        tokenListener?.({ requestId, token: "the auxiliary input.", done: true });
+        tokenListener?.({ requestId, token: " ", done: false });
+        tokenListener?.({ requestId, token: "1", done: true });
       });
       return { requestId };
     }),
@@ -142,7 +142,7 @@ describe("buildLocalSynthesisPrompt", () => {
     });
 
     const prompt = buildLocalSynthesisPrompt("GS10 P01.22", samplePackResult, 1024);
-    expect(prompt.hasPackHits).toBe(true);
+    expect(prompt.optionCount).toBe(1);
     expect(prompt.userPrompt).toContain("durapulse_gs10");
     expect(prompt.userPrompt).toContain("P01.22");
     expect(prompt.userPrompt).toContain("printed p. 4-70, PDF p. 4-70");
@@ -160,8 +160,8 @@ describe("buildLocalSynthesisPrompt", () => {
     });
 
     const prompt = buildLocalSynthesisPrompt("GS10 P01.22", samplePackResult, 2048);
-    expect(prompt.hasPackHits).toBe(true);
-    expect(prompt.systemPrompt).toMatch(/ONLY the provided manual pack excerpts/i);
+    expect(prompt.optionCount).toBe(1);
+    expect(prompt.systemPrompt).toMatch(/numbered manual pack excerpts/i);
     expect(prompt.userPrompt).toContain("durapulse_gs10");
     expect(prompt.userPrompt).toContain("P01.22");
     expect(prompt.userPrompt).toContain("printed p. 4-70, PDF p. 4-70");
@@ -174,10 +174,7 @@ describe("buildLocalSynthesisPrompt", () => {
       kind: "lookup",
       items: [],
     });
-    expect(prompt.hasPackHits).toBe(false);
-    expect(prompt.systemPrompt).toMatch(/no matching manual was found/i);
-    expect(prompt.systemPrompt).toMatch(/NEVER invent/i);
-    expect(prompt.systemPrompt).toMatch(/LOTO/i);
+    expect(prompt.optionCount).toBe(0);
   });
 });
 
@@ -189,7 +186,7 @@ describe("Layer 3 safety ordering and LocalLLM integration", () => {
     "The motor just exploded - view the incident camera.",
   ])("blocks safety hazard (%s) with ZERO pack search and ZERO LLM calls", async (prompt) => {
     const lookup = vi.fn(search);
-    const synth = vi.fn(async () => "should never run");
+    const synth = vi.fn(async () => 0);
 
     const turn = await answerOffline(prompt, lookup, { synthesize: synth });
     expect(turn.evidenceLabel).toBe("OFFLINE — Safety Interlock");
@@ -224,21 +221,20 @@ describe("Layer 3 safety ordering and LocalLLM integration", () => {
     expect(fakePlugin.generateStream).not.toHaveBeenCalled();
   });
 
-  it("allows equipment-first exploded-view diagram query through safety to search + synthesis", async () => {
+  it("allows equipment-first exploded-view diagram query through safety to pack search", async () => {
     const lookup = vi.fn(search);
-    const synth = vi.fn(async () => "Exploded parts overview with LOTO reminder.");
+    const synth = vi.fn(async () => 0);
 
     const turn = await answerOffline("PowerFlex 40 exploded view diagram", lookup, {
       synthesize: synth,
     });
     expect(turn.safetyTrigger).toBeUndefined();
     expect(lookup).toHaveBeenCalledOnce();
-    expect(synth).toHaveBeenCalledOnce();
+    expect(synth).not.toHaveBeenCalled();
   });
 
   it("selects Qwen2.5 1.5B with n_ctx=1024 and maxTokens=220 on 6 GB Tab S9 FE", async () => {
     const fakePlugin = makeFakePlugin();
-    const tokens: string[] = [];
     const turn = await answerOffline("GS10 P01.22", search, {
       synthesize: (params) =>
         synthesizeWithLocalLLM({
@@ -246,7 +242,6 @@ describe("Layer 3 safety ordering and LocalLLM integration", () => {
           plugin: fakePlugin,
           platform: "android",
         }),
-      onToken: (partial) => tokens.push(partial),
     });
 
     expect(fakePlugin.getModelStatus).toHaveBeenCalledWith({
@@ -261,10 +256,8 @@ describe("Layer 3 safety ordering and LocalLLM integration", () => {
     expect(fakePlugin.generateStream).toHaveBeenCalledWith(
       expect.objectContaining({ maxTokens: 220 }),
     );
-    expect(tokens).toEqual(["Check ", "Check the auxiliary input."]);
     expect(turn.evidenceBasis).toBe("offline_manual");
     expect(turn.evidenceLabel).toBe("OFFLINE — Verified Pack (Local AI)");
-    expect(turn.answer).toContain("Check the auxiliary input.");
     expect(turn.answer).toMatch(/printed p\. 4-70, PDF p\. 4-70/);
   });
 
@@ -319,15 +312,41 @@ describe("Layer 3 safety ordering and LocalLLM integration", () => {
     expect(turn.answer).toContain("powerflex_40, shipped pack, manual page unavailable");
   });
 
-  it("returns Local Model (General Guidance) with LOTO reminder on zero pack hits", async () => {
-    const turn = await answerOffline("PowerFlex 400 F200001", search, {
-      synthesize: async () => "No matching manual entry was found. Inspect motor leads and phase balance.",
-    });
+  it("uses deterministic general guidance when the manual pack has no matching evidence", async () => {
+    const synthesize = vi.fn(async () => 0);
+    const turn = await answerOffline("PowerFlex 400 F200001", search, { synthesize });
 
     expect(turn.evidenceBasis).toBe("offline_general");
-    expect(turn.evidenceLabel).toBe("OFFLINE — Local Model (General Guidance)");
-    expect(turn.answer).toContain("No matching manual entry was found");
-    expect(turn.answer).toMatch(/Lockout\/Tagout \(LOTO\)/i);
+    expect(turn.evidenceLabel).toBe("OFFLINE — General Guidance");
+    expect(turn.answer).toContain("couldn’t find a matching entry");
+    expect(turn.answer).toContain("isolation");
+    expect(synthesize).not.toHaveBeenCalled();
+  });
+
+  it("discards an unsupported critical specification from the native model on an exact cited lookup", async () => {
+    let emit: ((event: { requestId: string; token: string; done: boolean }) => void) | undefined;
+    const plugin = makeFakePlugin({
+      addListener: vi.fn(async (_name, cb) => {
+        emit = cb as typeof emit;
+        return { remove: async () => undefined };
+      }) as LocalLLMPlugin["addListener"],
+      generateStream: vi.fn(async ({ requestId }) => {
+        queueMicrotask(() => {
+          emit?.({ requestId, token: "1", done: false });
+          emit?.({ requestId, token: "6800 V is required", done: true });
+        });
+        return { requestId };
+      }),
+    });
+    const question = "GS10 P01.22";
+    const expected = await answerOffline(question, search, { synthesize: async () => null });
+    const turn = await answerOffline(question, search, {
+      synthesize: (params) => synthesizeWithLocalLLM({ ...params, plugin, platform: "android" }),
+    });
+
+    expect(plugin.generateStream).toHaveBeenCalledOnce();
+    expect(turn).toEqual(expected);
+    expect(turn.answer).toMatch(/printed p\. 4-70, PDF p\. 4-70/);
   });
 
   it("falls back safely when getDeviceMemory is unavailable", async () => {
@@ -385,6 +404,7 @@ describe("Layer 3 safety ordering and LocalLLM integration", () => {
   it("calls cancelGeneration and falls back cleanly when generation is aborted", async () => {
     let emit: ((ev: { requestId: string; token: string; done: boolean }) => void) | null = null;
     const cancelSpy = vi.fn(async () => undefined);
+    const ctl = new AbortController();
     const plugin = makeFakePlugin({
       cancelGeneration: cancelSpy,
       addListener: vi.fn(async (eventName, cb) => {
@@ -393,16 +413,15 @@ describe("Layer 3 safety ordering and LocalLLM integration", () => {
       }) as LocalLLMPlugin["addListener"],
       generateStream: vi.fn(async ({ requestId }) => {
         queueMicrotask(() => {
-          emit?.({ requestId, token: "Partial ", done: false });
+          emit?.({ requestId, token: "1", done: false });
+          ctl.abort();
         });
         return { requestId };
       }),
     });
 
-    const ctl = new AbortController();
     const promise = answerOffline("PowerFlex 40 fault F2", search, {
       signal: ctl.signal,
-      onToken: () => ctl.abort(),
       synthesize: (params) =>
         synthesizeWithLocalLLM({ ...params, plugin, platform: "android" }),
     });

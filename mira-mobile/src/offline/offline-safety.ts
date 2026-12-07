@@ -327,12 +327,12 @@ export function evaluateOfflineSafety(question: string): SafetyInterlockResult {
     }
   }
   if (matched.length === 0) {
-    // Keep the tablet's local hazard messages and use the shared guard for additional stops.
+    // Preserve the shared guard's warning as well as its additional stops.
     const verdict = evaluateSharedSafety(text);
-    if (verdict.action === "BLOCK") {
+    if (verdict.action !== "ALLOW") {
       return {
         triggered: true,
-        hardRefusal: true,
+        hardRefusal: verdict.action === "BLOCK",
         hazardClasses: verdict.hazard_class ? [verdict.hazard_class] : verdict.matched_rules,
         standardRefs: verdict.standard_ref ? [verdict.standard_ref] : [],
         banner: verdict.message,

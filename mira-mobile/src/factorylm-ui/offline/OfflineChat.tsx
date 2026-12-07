@@ -2,9 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ChatTurn } from "../../lib/sse";
 import { answerOffline, supportsOfflinePacks } from "../../offline/offline-router";
 import {
-  assertModelFitsDevice,
   LocalLLM,
-  QWEN25_15B_Q4_MANIFEST,
   selectDefaultModelForDevice,
   type ModelDownloadProgressEvent,
   type ModelStatus,
@@ -42,13 +40,14 @@ export function OfflineChat({
   const [busy, setBusy] = useState(false);
   const [streaming, setStreaming] = useState(false);
 
-  const [selectedModel, setSelectedModel] = useState<OfflineModelManifest>(QWEN25_15B_Q4_MANIFEST);
+  const [selectedModel, setSelectedModel] = useState<OfflineModelManifest | null>(null);
+  const [checkingDevice, setCheckingDevice] = useState(true);
   const [modelStatus, setModelStatus] = useState<ModelStatus | null>(null);
   const [downloadProgress, setDownloadProgress] = useState<ModelDownloadProgressEvent | null>(null);
   const [modelBusy, setModelBusy] = useState(false);
   const [modelError, setModelError] = useState<string | null>(null);
 
-  const selectedModelRef = useRef<OfflineModelManifest>(QWEN25_15B_Q4_MANIFEST);
+  const selectedModelRef = useRef<OfflineModelManifest | null>(null);
   selectedModelRef.current = selectedModel;
   const inFlight = useRef(false);
   const abortCtlRef = useRef<AbortController | null>(null);
@@ -56,9 +55,10 @@ export function OfflineChat({
   const androidSupported = supportsOfflinePacks();
 
   const refreshModelStatus = useCallback(async () => {
-    if (!androidSupported) return;
+    const model = selectedModelRef.current;
+    if (!androidSupported || !model) return;
     try {
-      const status = await LocalLLM.getModelStatus({ modelId: selectedModelRef.current.modelId });
+      const status = await LocalLLM.getModelStatus({ modelId: model.modelId });
       setModelStatus(status);
     } catch {
       setModelStatus(null);
@@ -72,11 +72,13 @@ export function OfflineChat({
 
     void LocalLLM.getDeviceMemory()
       .then((device) => selectDefaultModelForDevice(device))
-      .catch(() => QWEN25_15B_Q4_MANIFEST)
+      .catch(() => null)
       .then((manifest) => {
         if (!alive) return;
         selectedModelRef.current = manifest;
         setSelectedModel(manifest);
+        setCheckingDevice(false);
+        if (!manifest) return;
         return LocalLLM.getModelStatus({ modelId: manifest.modelId })
           .then((status) => {
             if (alive) setModelStatus(status);
@@ -87,7 +89,7 @@ export function OfflineChat({
       });
 
     void LocalLLM.addListener("downloadProgress", (ev) => {
-      if (!alive || ev.modelId !== selectedModelRef.current.modelId) return;
+      if (!alive || ev.modelId !== selectedModelRef.current?.modelId) return;
       setDownloadProgress(ev);
       if (ev.phase === "error" && ev.error) {
         setModelError(ev.error);
@@ -124,11 +126,6 @@ export function OfflineChat({
         onRequestStarted: () => {
           if (!ctl.signal.aborted) setStreaming(true);
         },
-        onToken: (partial) => {
-          if (ctl.signal.aborted) return;
-          setStreaming(true);
-          setPending({ q, a: { answer: partial, citations: [], status: "" } });
-        },
       });
       setTurns((current) => [...current, { q, a }]);
     } finally {
@@ -152,9 +149,9 @@ export function OfflineChat({
     try {
       const device = await LocalLLM.getDeviceMemory();
       const manifest = selectDefaultModelForDevice(device);
+      if (!manifest) throw new Error("No offline model fits the available memory or storage.");
       selectedModelRef.current = manifest;
       setSelectedModel(manifest);
-      assertModelFitsDevice(manifest, device);
       setDownloadProgress({
         modelId: manifest.modelId,
         bytesDownloaded: 0,
@@ -181,11 +178,12 @@ export function OfflineChat({
   }, [modelBusy]);
 
   const deleteModel = useCallback(async () => {
-    if (modelBusy) return;
+    const model = selectedModelRef.current;
+    if (modelBusy || !model) return;
     setModelError(null);
     setModelBusy(true);
     try {
-      await LocalLLM.deleteModel({ modelId: selectedModelRef.current.modelId });
+      await LocalLLM.deleteModel({ modelId: model.modelId });
       setDownloadProgress(null);
       await refreshModelStatus();
     } catch (error) {
@@ -208,13 +206,15 @@ export function OfflineChat({
     const loaded = Boolean(modelStatus?.loaded);
     const activePhase = downloadProgress?.phase;
     const isWorking = modelBusy || activePhase === "downloading" || activePhase === "verifying";
-    const total = downloadProgress?.totalBytes || selectedModel.sizeBytes;
+    const total = downloadProgress?.totalBytes || selectedModel?.sizeBytes || 0;
     const downloaded = downloadProgress?.bytesDownloaded ?? 0;
     const pct = total > 0 ? Math.min(100, Math.round((downloaded / total) * 100)) : 0;
 
-    let statusLine = `Not installed (${formatModelSize(selectedModel.sizeBytes)})`;
+    let statusLine = selectedModel ? `Not installed (${formatModelSize(selectedModel.sizeBytes)})` : "No eligible offline model";
     if (!androidSupported) {
       statusLine = "Available on Android tablets";
+    } else if (checkingDevice) {
+      statusLine = "Checking device compatibility…";
     } else if (activePhase === "verifying") {
       statusLine = "Verifying SHA-256…";
     } else if (activePhase === "downloading") {
@@ -230,7 +230,7 @@ export function OfflineChat({
     return (
       <section className="offline-model-card" aria-label="Offline AI Model" data-testid="offline-model-card">
         <h2 className="offline-model-card__title">Offline AI Model</h2>
-        <p className="offline-model-card__name">{selectedModel.displayName}</p>
+        {selectedModel && <p className="offline-model-card__name">{selectedModel.displayName}</p>}
         <p className="offline-model-card__status" data-testid="offline-model-status">{statusLine}</p>
         {(activePhase === "downloading" || activePhase === "verifying") && (
           <progress
@@ -243,7 +243,7 @@ export function OfflineChat({
         {modelError && (
           <p className="offline-model-card__error" role="status">{modelError}</p>
         )}
-        {androidSupported && !installed && (
+        {androidSupported && selectedModel && !installed && (
           <button
             type="button"
             className="offline-model-card__action offline-model-card__action--primary"
@@ -253,7 +253,7 @@ export function OfflineChat({
             {isWorking ? "Downloading…" : "Download over Wi-Fi"}
           </button>
         )}
-        {androidSupported && installed && (
+        {androidSupported && selectedModel && installed && (
           <button
             type="button"
             className="offline-model-card__action"
@@ -265,7 +265,7 @@ export function OfflineChat({
         )}
       </section>
     );
-  }, [androidSupported, deleteModel, downloadModel, downloadProgress, modelBusy, modelError, modelStatus, selectedModel]);
+  }, [androidSupported, checkingDevice, deleteModel, downloadModel, downloadProgress, modelBusy, modelError, modelStatus, selectedModel]);
 
   return (
     <div className="unified-root offline-chat" data-testid="offline-chat">

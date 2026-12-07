@@ -139,6 +139,45 @@ it("offers offline manuals from sign-in when the native connection check is unav
   expect(api.listNotebooks).not.toHaveBeenCalled();
 });
 
+it("recovers the saved session when exiting the cold-start offline chat after reconnect", async () => {
+  native.getStatus.mockResolvedValue({ connected: false });
+  api.getMe.mockResolvedValue(account);
+  mount();
+  expect(await screen.findByTestId("offline-chat")).toBeTruthy();
+  expect(api.getMe).not.toHaveBeenCalled();
+
+  native.getStatus.mockResolvedValue({ connected: true });
+  fireEvent.click(screen.getByRole("button", { name: "Open navigation" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
+  expect(await screen.findByTestId("unified-home")).toBeTruthy();
+  expect(api.getMe).toHaveBeenCalledOnce();
+  expect(api.signIn).not.toHaveBeenCalled();
+});
+
+it("leaves a new password attempt in control if the deferred saved session arrives late", async () => {
+  native.getStatus.mockResolvedValue({ connected: false });
+  let restoreSavedSession!: (value: typeof account) => void;
+  let failPasswordAttempt!: (reason: Error) => void;
+  api.getMe.mockImplementationOnce(() => new Promise((resolve) => { restoreSavedSession = resolve; }));
+  api.signIn.mockImplementationOnce(() => new Promise((_resolve, reject) => { failPasswordAttempt = reject; }));
+  const app = mount();
+  await screen.findByTestId("offline-chat");
+
+  native.getStatus.mockResolvedValue({ connected: true });
+  fireEvent.click(screen.getByRole("button", { name: "Open navigation" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
+  await waitFor(() => expect(api.getMe).toHaveBeenCalledOnce());
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "next@example.com" } });
+  fireEvent.change(app.container.querySelector('input[type="password"]')!, { target: { value: "test-password" } });
+  fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+  await waitFor(() => expect(api.signIn).toHaveBeenCalledOnce());
+
+  await act(async () => restoreSavedSession(account));
+  expect(screen.queryByTestId("unified-home")).toBeNull();
+  expect(api.listNotebooks).not.toHaveBeenCalled();
+  await act(async () => failPasswordAttempt(new Error("sign-in failed")));
+});
+
 it("answers a signed-in Home send locally even when the WebView still reports online", async () => {
   api.getMe.mockResolvedValue(account);
   mount();

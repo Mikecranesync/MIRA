@@ -43,29 +43,18 @@ export function getSynthesisBounds(maxContextTokens: number): SynthesisBounds {
 }
 
 const GROUNDED_SYSTEM_PROMPT =
-  "You are MIRA, an industrial maintenance assistant running offline on a technician's tablet. " +
-  "Explain and synthesize ONLY the provided manual pack excerpts below. " +
-  "Keep every fault code, parameter number, doc_id, and printed p. / PDF p. page reference verbatim. " +
-  "Never invent specifications, parameters, voltage ratings, or page citations that are not present in the excerpts. " +
-  "Keep the answer concise and practical, and remind the technician to follow Lockout/Tagout (LOTO) and isolation procedures before hands-on work.";
-
-const UNGROUNDED_SYSTEM_PROMPT =
-  "You are MIRA, an industrial maintenance assistant running offline on a technician's tablet. " +
-  "No matching manual was found in the offline pack library for this question. " +
-  "Explicitly state that no matching manual was found in the offline pack library, then give practical general industrial troubleshooting guidance. " +
-  "NEVER invent model-specific fault code meanings, parameter numbers, voltage ratings, or manual page citations. " +
-  "Remind the technician to apply Lockout/Tagout (LOTO) and verify zero-energy isolation before any hands-on inspection.";
+  "Select the most relevant entry from ONLY the numbered manual pack excerpts. " +
+  "Respond with its entry number alone, or 0 if none applies. Do not write an answer.";
 
 export interface LocalSynthesisPrompt {
   systemPrompt: string;
   userPrompt: string;
-  hasPackHits: boolean;
+  optionCount: number;
 }
 
 export interface LocalSynthesisOptions {
   question: string;
   packResult: PackResult;
-  onToken?: (partialText: string) => void;
   onRequestStarted?: (requestId: string) => void;
   signal?: AbortSignal;
   modelId?: string;
@@ -85,18 +74,6 @@ function truncateText(value: string | null | undefined, maxChars: number): strin
   const compact = value.replace(/\s+/g, " ").trim();
   if (compact.length <= maxChars) return compact;
   return `${compact.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
-}
-
-function dedupeItems(items: readonly PackItem[]): PackItem[] {
-  return items.filter(
-    (item, index, all) =>
-      all.findIndex(
-        (other) =>
-          other.series === item.series &&
-          other.code === item.code &&
-          other.title === item.title,
-      ) === index,
-  );
 }
 
 function formatLookupEntry(item: PackItem, maxExcerptChars: number): string {
@@ -128,7 +105,7 @@ function packEntries(packResult: PackResult, bounds: SynthesisBounds): string[] 
   if (packResult.kind === "crosswalk") {
     return packResult.pairs.map((pair) => formatCrosswalkEntry(pair, bounds.maxCrosswalkExcerptChars));
   }
-  return dedupeItems(packResult.items).map((item) => formatLookupEntry(item, bounds.maxItemExcerptChars));
+  return packResult.items.map((item) => formatLookupEntry(item, bounds.maxItemExcerptChars));
 }
 
 export function buildLocalSynthesisPrompt(
@@ -140,21 +117,14 @@ export function buildLocalSynthesisPrompt(
   const cleanQuestion = truncateText(question, MAX_QUESTION_CHARS);
   const entries = packEntries(packResult, bounds);
 
-  if (entries.length === 0) {
-    return {
-      systemPrompt: UNGROUNDED_SYSTEM_PROMPT,
-      userPrompt: cleanQuestion,
-      hasPackHits: false,
-    };
-  }
-
   const bounded: string[] = [];
   let usedChars = 0;
   for (const entry of entries) {
+    const numbered = `${bounded.length + 1}. ${entry}`;
     const separatorChars = bounded.length > 0 ? 2 : 0;
     const remaining = bounds.maxContextChars - usedChars - separatorChars;
     if (remaining < 80) break;
-    const slice = entry.length <= remaining ? entry : truncateText(entry, remaining);
+    const slice = numbered.length <= remaining ? numbered : truncateText(numbered, remaining);
     bounded.push(slice);
     usedChars += separatorChars + slice.length;
   }
@@ -162,20 +132,20 @@ export function buildLocalSynthesisPrompt(
   return {
     systemPrompt: GROUNDED_SYSTEM_PROMPT,
     userPrompt: `Question: ${cleanQuestion}\n\nOffline Pack Excerpts:\n${bounded.join("\n\n")}`,
-    hasPackHits: true,
+    optionCount: bounded.length,
   };
 }
 
 function resolveManifest(
   requestedModelId: string | undefined,
   device: DeviceMemoryInfo | null,
-): OfflineModelManifest {
+): OfflineModelManifest | null {
   if (requestedModelId) {
     const known = OFFLINE_MODEL_MANIFESTS.find((m) => m.modelId === requestedModelId);
     if (known) return known;
   }
-  const selected = device ? selectDefaultModelForDevice(device) : QWEN25_15B_Q4_MANIFEST;
-  return requestedModelId ? { ...selected, modelId: requestedModelId } : selected;
+  const selected = device ? selectDefaultModelForDevice(device, false) : QWEN25_15B_Q4_MANIFEST;
+  return requestedModelId && selected ? { ...selected, modelId: requestedModelId } : selected;
 }
 
 function nextRequestId(): string {
@@ -187,9 +157,10 @@ function nextRequestId(): string {
 
 export async function synthesizeWithLocalLLM(
   opts: LocalSynthesisOptions,
-): Promise<string | null> {
+): Promise<number | null> {
   const platform = opts.platform ?? Capacitor.getPlatform?.();
-  if (platform !== "android" || opts.signal?.aborted) {
+  const referenceCount = opts.packResult.kind === "lookup" ? opts.packResult.items.length : opts.packResult.pairs.length;
+  if (platform !== "android" || opts.signal?.aborted || referenceCount === 0) {
     return null;
   }
 
@@ -211,6 +182,7 @@ export async function synthesizeWithLocalLLM(
     }
 
     const manifest = resolveManifest(opts.modelId, device);
+    if (!manifest) return null;
     const status = await plugin.getModelStatus({ modelId: manifest.modelId });
     if (!status.installed || !status.sha256Verified || !status.path) {
       return null;
@@ -226,6 +198,7 @@ export async function synthesizeWithLocalLLM(
           sizeBytes: status.sizeBytes > 0 ? status.sizeBytes : manifest.sizeBytes,
         },
         mem,
+        false,
       );
       const loadResult = await plugin.loadModel({
         modelPath: status.path,
@@ -250,11 +223,12 @@ export async function synthesizeWithLocalLLM(
     }
 
     const bounds = getSynthesisBounds(effectiveContextTokens);
-    const { systemPrompt, userPrompt } = buildLocalSynthesisPrompt(
+    const { systemPrompt, userPrompt, optionCount } = buildLocalSynthesisPrompt(
       opts.question,
       opts.packResult,
       effectiveContextTokens,
     );
+    if (!optionCount) return null;
     const requestId = nextRequestId();
     let accumulated = "";
     let settled = false;
@@ -264,11 +238,11 @@ export async function synthesizeWithLocalLLM(
     listener = await plugin.addListener("token", (ev) => {
       if (ev.requestId !== requestId || settled) return;
       if (ev.token) {
-        accumulated += ev.token;
-        opts.onToken?.(accumulated);
+        // A selector is tiny. Keep a bounded prefix and reject overflow.
+        accumulated = (accumulated + ev.token).slice(0, 17);
       }
       if (ev.done) {
-        finishFn?.(accumulated.trim() || null);
+        finishFn?.(ev.cancelled ? null : accumulated.trim() || null);
       }
     });
 
@@ -299,6 +273,10 @@ export async function synthesizeWithLocalLLM(
       timer = setTimeout(() => cancelAndFinish(), bounds.generationTimeoutMs);
 
       opts.onRequestStarted?.(requestId);
+      if (opts.signal?.aborted) {
+        finish(null);
+        return;
+      }
       void plugin
         .generateStream({
           requestId,
@@ -311,7 +289,9 @@ export async function synthesizeWithLocalLLM(
     });
 
     const output = await resultPromise;
-    return cancelled ? null : output;
+    if (cancelled || !output || accumulated.length > 16 || !/^[1-9]\d*$/.test(output)) return null;
+    const index = Number(output) - 1;
+    return index < optionCount ? index : null;
   } catch {
     return null;
   } finally {

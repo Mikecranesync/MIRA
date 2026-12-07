@@ -62,18 +62,24 @@ describe("Local LLM manifests, device selection, and memory guard", () => {
     expect(TAB_S9_FE_SAFE_MODELS).not.toContain(PHI4_MINI_Q4_MANIFEST);
   });
 
-  it("selects Qwen2.5 1.5B (n_ctx=1024) on <=6500 MB devices and Phi-4-mini (n_ctx=2048) on 12 GB devices", () => {
+  it("selects Qwen on 6 and 7 GB devices and Phi where it is eligible", () => {
     const selected6Gb = selectDefaultModelForDevice(TAB_S9_FE_DEVICE);
     expect(selected6Gb).toBe(QWEN25_15B_Q4_MANIFEST);
-    expect(selected6Gb.maxContextTokens).toBe(1024);
-    expect(() => assertModelFitsDevice(selected6Gb, TAB_S9_FE_DEVICE)).not.toThrow();
+    expect(selected6Gb?.maxContextTokens).toBe(1024);
 
-    expect(selectDefaultModelForDevice({ totalRamMb: 6500 })).toBe(QWEN25_15B_Q4_MANIFEST);
+    expect(selectDefaultModelForDevice({ ...HIGH_RAM_12GB_DEVICE, totalRamMb: 7000 })).toBe(QWEN25_15B_Q4_MANIFEST);
 
     const selected12Gb = selectDefaultModelForDevice(HIGH_RAM_12GB_DEVICE);
     expect(selected12Gb).toBe(PHI4_MINI_Q4_MANIFEST);
-    expect(selected12Gb.maxContextTokens).toBe(2048);
-    expect(() => assertModelFitsDevice(selected12Gb, HIGH_RAM_12GB_DEVICE)).not.toThrow();
+    expect(selected12Gb?.maxContextTokens).toBe(2048);
+  });
+
+  it("falls back for storage or native limits and returns no default if neither model fits", () => {
+    expect(selectDefaultModelForDevice({ ...HIGH_RAM_12GB_DEVICE, freeStorageMb: 2000 }))
+      .toBe(QWEN25_15B_Q4_MANIFEST);
+    expect(selectDefaultModelForDevice({ ...HIGH_RAM_12GB_DEVICE, recommendedMaxModelBytes: 1_500_000_000 }))
+      .toBe(QWEN25_15B_Q4_MANIFEST);
+    expect(selectDefaultModelForDevice({ ...TAB_S9_FE_DEVICE, totalRamMb: 3200 })).toBeNull();
   });
 
   it("rejects phi4-mini on Samsung Galaxy Tab S9 FE (6 GB RAM) and accepts it on 12 GB devices", () => {

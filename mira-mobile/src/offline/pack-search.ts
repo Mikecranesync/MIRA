@@ -77,6 +77,11 @@ const CROSSWALK_MODELS = [
   { name: /\b(?:power\s*flex|pf)\s*40\b/i, series: "%powerflex 40" },
 ];
 
+const EXACT_CODE_PACK_SERIES = new Map([
+  ["atv630", "altivar atv630"],
+  ["movitrac lte-b", "movitrac lte-b"],
+]);
+
 const SEARCH_ITEMS = `
   SELECT i.doc_id, i.series, i.kind, i.code, i.title,
     i.body, i.excerpt,
@@ -87,6 +92,7 @@ const SEARCH_ITEMS = `
   WHERE pack_items_fts MATCH ?
     AND (? = '' OR instr(' ' || lower(i.code) || ' ', ' ' || ? || ' ') > 0)
     AND (? = '' OR (' ' || lower(i.series) || ' ') LIKE ?)
+    AND (? = '' OR instr(?, ' ' || lower(i.code) || ' ') > 0)
     AND i.kind IN ('fault', 'parameter', 'guide', 'safety_caution')
   ORDER BY
     CASE WHEN i.provenance_tier = 'manual_cited' AND
@@ -144,7 +150,28 @@ export async function searchPack(question: string, query: QueryPack): Promise<Pa
   const code = source ? (text.match(/\b[a-z]+\d+(?:[.-]\d+)*\b/)?.[0] ?? "") : "";
   const fts = `{doc_id series code title}: (${tokens.map((token) => `"${token}"`).join(" AND ")})`;
   const series = source ? source.series.replace("%", "% ") + " %" : "";
-  return { kind: "lookup", items: await query<PackItem>(SEARCH_ITEMS, [fts, code, code, series, series]) };
+  const items = await query<PackItem>(SEARCH_ITEMS, [fts, code, code, series, series, "", ""]);
+  if (items.length || source) return { kind: "lookup", items };
+
+  // Recognize competing model mentions as well as the approved models so a
+  // comparison cannot turn into a single-model citation after a lexical miss.
+  const modelMentions = normalized.match(/\batv[ -]?\d+[\w+-]*|\bmovitrac[ -]+[a-z0-9][\w+-]*|\b(?:lte|ltp)[ -]?b[\w+-]*/g) ?? [];
+  const [model = ""] = modelMentions;
+  const exactSeries = EXACT_CODE_PACK_SERIES.get(model);
+  if (!exactSeries || modelMentions.some((mention) => mention !== model)) {
+    return { kind: "lookup", items };
+  }
+
+  const codeTokens = normalized.match(/[a-z0-9]+(?:[._+-][a-z0-9]+)*\+?/g) ?? [];
+  const questionCodes = ` ${codeTokens.join(" ")} `;
+  const seriesFilter = ` ${exactSeries} `;
+  const exactItems = await query<PackItem>(SEARCH_ITEMS, [
+    `series: "${exactSeries}"`, "", "", seriesFilter, seriesFilter, questionCodes, questionCodes,
+  ]);
+  return {
+    kind: "lookup",
+    items: exactItems.every((item) => item.code === exactItems[0]?.code) ? exactItems : [],
+  };
 }
 
 /** Android SQLCipher provides FTS5. Queries use the public, bundled DB in read-only mode. */

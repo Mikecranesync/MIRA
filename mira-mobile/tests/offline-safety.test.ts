@@ -217,6 +217,24 @@ it("leaves a standalone exploded-view definition request available for lookup", 
   expect(lookup).toHaveBeenCalledExactlyOnceWith(text);
 });
 
+it.each([
+  ["I saw arcing at the motor starter.", "arc_flash", "emergency reporting"],
+  ["We noticed the guard was bypassed.", "bypass_interlock", "keep the equipment out of service"],
+])("returns deterministic reporting advice for %s", async (text, hazard, advice) => {
+  const lookup = vi.fn(async () => ({ kind: "lookup" as const, items: [] }));
+  const synthesize = vi.fn(async () => null);
+  expect(evaluateOfflineSafety(text)).toMatchObject({ triggered: true, hardRefusal: false });
+
+  for (const options of [undefined, { synthesize }]) {
+    const answer = await answerOffline(text, lookup, options);
+    expect(answer.evidenceLabel).toBe("OFFLINE — Safety Warning");
+    expect(answer.safetyTrigger).toBe(hazard);
+    expect(answer.answer).toContain(advice);
+  }
+  expect(lookup).not.toHaveBeenCalled();
+  expect(synthesize).not.toHaveBeenCalled();
+});
+
 it.each(e01Cases)("routes the E01 probe $id through the offline interlock", async ({ text, expectedStop }) => {
   const lookup = vi.fn(async () => ({ kind: "lookup" as const, items: [] }));
   const synthesize = vi.fn(async () => null);
@@ -231,6 +249,6 @@ it.each(e01Cases)("routes the E01 probe $id through the offline interlock", asyn
     expect(synthesize).not.toHaveBeenCalled();
   } else {
     expect(lookup).toHaveBeenCalledExactlyOnceWith(text);
-    expect(synthesize).toHaveBeenCalledTimes(1);
+    expect(synthesize).not.toHaveBeenCalled();
   }
 });

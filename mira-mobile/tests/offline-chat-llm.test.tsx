@@ -121,8 +121,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("OfflineChat streaming, Stop cancellation, and Offline AI Model card", () => {
-  it("streams live pending tokens and cancels native generation via Stop button", async () => {
+describe("OfflineChat local selection, Stop cancellation, and Offline AI Model card", () => {
+  it.each([true, false])("keeps unchecked model text hidden with Stop used %s", async (useStop) => {
     llmMock.getModelStatus.mockResolvedValue({
       installed: true,
       modelId: QWEN25_15B_Q4_MANIFEST.modelId,
@@ -138,7 +138,7 @@ describe("OfflineChat streaming, Stop cancellation, and Offline AI Model card", 
       activeReqId = requestId;
       queueMicrotask(() => {
         for (const h of tokenHandlers) {
-          h({ requestId, token: "Streaming partial explanation...", done: false });
+          h({ requestId, token: "Set the input to 6800 V...", done: false });
         }
       });
       return { requestId };
@@ -149,14 +149,16 @@ describe("OfflineChat streaming, Stop cancellation, and Offline AI Model card", 
     fireEvent.change(input, { target: { value: "PowerFlex 40 F2" } });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
 
-    expect(await screen.findByText("Streaming partial explanation...")).toBeTruthy();
     const stopBtn = await screen.findByRole("button", { name: "Stop" });
-    fireEvent.click(stopBtn);
-
-    await waitFor(() => {
-      expect(llmMock.cancelGeneration).toHaveBeenCalledWith({ requestId: activeReqId });
-    });
+    expect(screen.queryByText(/6800 V/)).toBeNull();
+    if (useStop) {
+      fireEvent.click(stopBtn);
+      await waitFor(() => expect(llmMock.cancelGeneration).toHaveBeenCalledWith({ requestId: activeReqId }));
+    } else {
+      for (const h of tokenHandlers) h({ requestId: activeReqId, token: "", done: true });
+    }
     expect(await screen.findByText(/Auxiliary Input/)).toBeTruthy();
+    expect(screen.queryByText(/6800 V/)).toBeNull();
   });
 
   it("triggers safety gate BEFORE SQLite and LocalLLM in OfflineChat", async () => {
@@ -190,7 +192,7 @@ describe("OfflineChat streaming, Stop cancellation, and Offline AI Model card", 
     });
     const downloadBtn = within(card).getByRole("button", { name: "Download over Wi-Fi" });
     fireEvent.click(downloadBtn);
-    expect(await within(card).findByText(/requires >=4000 MB RAM/i)).toBeTruthy();
+    expect(await within(card).findByText(/no offline model fits/i)).toBeTruthy();
     expect(llmMock.downloadModel).not.toHaveBeenCalled();
 
     // Succeed on 6 GB Tab S9 FE and show verifying + Delete button.
@@ -240,6 +242,24 @@ describe("OfflineChat streaming, Stop cancellation, and Offline AI Model card", 
       });
     });
     expect(await within(card).findByRole("button", { name: "Download over Wi-Fi" })).toBeTruthy();
+  });
+
+  it("offers a Qwen download at 7,000 MB RAM when Phi is ineligible", async () => {
+    llmMock.getDeviceMemory.mockResolvedValue({
+      totalRamMb: 7000,
+      availableRamMb: 4500,
+      freeStorageMb: 40_000,
+      recommendedMaxModelBytes: 3_200_000_000,
+    });
+    llmMock.downloadModel.mockResolvedValue({ installed: false, modelId: QWEN25_15B_Q4_MANIFEST.modelId });
+    render(<OfflineChat />);
+    const card = await screen.findByTestId("offline-model-card");
+    expect(await within(card).findByText("Qwen2.5 1.5B")).toBeTruthy();
+    fireEvent.click(within(card).getByRole("button", { name: "Download over Wi-Fi" }));
+    await waitFor(() => expect(llmMock.downloadModel).toHaveBeenCalledWith(expect.objectContaining({
+      modelId: QWEN25_15B_Q4_MANIFEST.modelId,
+      wifiOnly: true,
+    })));
   });
 
   it("shows Phi-4-mini 3.8B (Q4_K_M) (2.49 GB) on a 12 GB Android tablet", async () => {

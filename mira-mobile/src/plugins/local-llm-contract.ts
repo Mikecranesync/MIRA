@@ -14,7 +14,6 @@ export interface OfflineModelManifest {
 }
 
 export const STORAGE_SAFETY_MARGIN_BYTES = 512_000_000;
-export const LOW_RAM_DEVICE_THRESHOLD_MB = 6500;
 
 export const QWEN25_15B_Q4_MANIFEST: OfflineModelManifest = {
   modelId: "qwen2.5-1.5b-q4",
@@ -55,12 +54,18 @@ export const OFFLINE_MODEL_MANIFESTS: readonly OfflineModelManifest[] = [
 
 /** Select the default offline model matching device RAM headroom and native limits. */
 export function selectDefaultModelForDevice(
-  device: Pick<DeviceMemoryInfo, "totalRamMb">,
-): OfflineModelManifest {
-  if (!Number.isFinite(device.totalRamMb) || device.totalRamMb <= LOW_RAM_DEVICE_THRESHOLD_MB) {
-    return QWEN25_15B_Q4_MANIFEST;
+  device: DeviceMemoryInfo,
+  reserveDownloadSpace = true,
+): OfflineModelManifest | null {
+  for (const model of [PHI4_MINI_Q4_MANIFEST, QWEN25_15B_Q4_MANIFEST]) {
+    try {
+      assertModelFitsDevice(model, device, reserveDownloadSpace);
+      return model;
+    } catch {
+      // Try the smaller manifest when the preferred model cannot fit.
+    }
   }
-  return PHI4_MINI_Q4_MANIFEST;
+  return null;
 }
 
 export interface DeviceMemoryInfo {
@@ -118,6 +123,7 @@ export interface TokenEvent {
   requestId: string;
   token: string;
   done: boolean;
+  cancelled?: boolean;
   tokensPerSec?: number;
 }
 
@@ -148,6 +154,7 @@ export interface LocalLLMPlugin {
 export function assertModelFitsDevice(
   model: OfflineModelManifest,
   device: DeviceMemoryInfo,
+  reserveDownloadSpace = true,
 ): void {
   if (!Number.isFinite(device.totalRamMb) || device.totalRamMb < model.minDeviceRamMb) {
     throw new Error(
@@ -163,6 +170,7 @@ export function assertModelFitsDevice(
         `(${Math.round(device.recommendedMaxModelBytes / 1e6)} MB).`,
     );
   }
+  if (!reserveDownloadSpace) return;
   const requiredStorageBytes = model.sizeBytes + STORAGE_SAFETY_MARGIN_BYTES;
   const freeStorageBytes = device.freeStorageMb * 1024 * 1024;
   if (!Number.isFinite(freeStorageBytes) || freeStorageBytes < requiredStorageBytes) {

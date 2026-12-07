@@ -16,7 +16,6 @@ export type {
 } from "./local-llm-contract";
 export {
   assertModelFitsDevice,
-  LOW_RAM_DEVICE_THRESHOLD_MB,
   OFFLINE_MODEL_MANIFESTS,
   PHI4_MINI_Q4_MANIFEST,
   QWEN25_15B_Q4_MANIFEST,
