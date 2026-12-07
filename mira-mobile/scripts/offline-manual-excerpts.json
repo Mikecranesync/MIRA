@@ -1,0 +1,90 @@
+{
+  "baseDbSha256": "4bc07e898f5703c68638d7ba61a36274ada32f38d70924ae61edb385d722d67c",
+  "manuals": [
+    {
+      "docId": "AUTOMATIONDIRECT_GS20",
+      "manufacturer": "AutomationDirect",
+      "series": "DURApulse GS20",
+      "pdf": "AUTOMATIONDIRECT_GS20.pdf",
+      "pdfSha256": "62a1a54205cf5780a62b165788f66d80dcee3038b44eb559f23c3bbac79107b1",
+      "sourceUrl": "https://cdn.automationdirect.com/static/manuals/gs20m/gs20m.pdf",
+      "faults": [
+        {"code": "ocA", "title": "Over-current during acceleration", "pdfPage": 115},
+        {"code": "ocd", "title": "Over-current during deceleration", "pdfPage": 115},
+        {"code": "ovA", "title": "Over-voltage during acceleration", "pdfPage": 115},
+        {"code": "ovd", "title": "Over-voltage during deceleration", "pdfPage": 115},
+        {"code": "oH1", "title": "IGBT overheating", "pdfPage": 115},
+        {"code": "oH3", "title": "Motor PTC overheating", "pdfPage": 115}
+      ]
+    },
+    {
+      "docId": "AUTOMATIONDIRECT_HVAC_DRIVES",
+      "manufacturer": "AutomationDirect",
+      "series": "DURApulse GS30",
+      "pdf": "AUTOMATIONDIRECT_HVAC_DRIVES.pdf",
+      "pdfSha256": "9ef6603a4b151ef935f54c16f7a708c43f8b8c35f0588ac7be611781779ca900",
+      "sourceUrl": "https://cdn.automationdirect.com/static/manuals/gs30m/gs30m.pdf",
+      "faults": [
+        {"code": "ocA", "title": "Over-current during acceleration", "pdfPage": 118},
+        {"code": "ocd", "title": "Over-current during deceleration", "pdfPage": 118},
+        {"code": "ovA", "title": "Over-voltage during acceleration", "pdfPage": 118},
+        {"code": "ovd", "title": "Over-voltage during deceleration", "pdfPage": 118},
+        {"code": "oH1", "title": "IGBT overheating", "pdfPage": 118},
+        {"code": "oH2", "title": "Heatsink overheating", "pdfPage": 118},
+        {"code": "oH3", "title": "Motor PTC overheating", "pdfPage": 118}
+      ]
+    },
+    {
+      "docId": "SCHNEIDER_ALTIVAR_ATV320_PROGRAMMING",
+      "manufacturer": "Schneider Electric",
+      "series": "Altivar ATV320",
+      "pdf": "SCHNEIDER_ALTIVAR_ATV320_PROGRAMMING.pdf",
+      "pdfSha256": "f5e9bb48167a2787e3186b37a3878e57777debd814ff280b781ecc9271d6d7d5",
+      "sourceUrl": "https://download.schneider-electric.com/files?p_Doc_Ref=NVE41295",
+      "faults": [
+        {"code": "OCF", "title": "Overcurrent", "pdfPage": 71},
+        {"code": "OHF", "title": "Device overheating", "pdfPage": 71},
+        {"code": "OLF", "title": "Motor overload", "pdfPage": 71},
+        {"code": "OPF1", "title": "Single output phase loss", "pdfPage": 71},
+        {"code": "OPF2", "title": "Output phase loss", "pdfPage": 71},
+        {"code": "OSF", "title": "Supply mains overvoltage", "pdfPage": 71},
+        {"code": "SCF1", "title": "Motor short circuit (hard detection)", "pdfPage": 71},
+        {"code": "USF", "title": "Supply mains undervoltage", "pdfPage": 71}
+      ]
+    },
+    {
+      "docId": "SIEMENS_SINAMICS_G120_CU240",
+      "manufacturer": "Siemens",
+      "series": "SINAMICS G120 CU240B/E-2",
+      "pdf": "SIEMENS_SINAMICS_G120_CU240.pdf",
+      "pdfSha256": "d6a1e4b9728de4d577b00dd5a81af761c7f57809afbe2557791d3870054912af",
+      "sourceUrl": "https://cache.industry.siemens.com/dl/files/919/109817919/att_1133702/v1/G120_CU240BE-2_list_man_0223_en-US.pdf",
+      "faults": [
+        {"code": "F30001", "title": "Power unit: Overcurrent", "pdfPage": 904},
+        {"code": "F30002", "title": "Power unit: DC link voltage overvoltage", "pdfPage": 904},
+        {"code": "F30003", "title": "Power unit: DC link voltage undervoltage", "pdfPage": 905},
+        {"code": "F30011", "title": "Power unit: Line phase failure in main circuit", "pdfPage": 906},
+        {"code": "F30021", "title": "Power unit: Ground fault", "pdfPage": 908},
+        {"code": "F30027", "title": "Power unit: Precharging DC link time monitoring", "pdfPage": 910},
+        {"code": "F30036", "title": "Power unit: Internal overtemperature", "pdfPage": 914}
+      ]
+    },
+    {
+      "docId": "SIEMENS_SINAMICS_G120C_LIST",
+      "manufacturer": "Siemens",
+      "series": "SINAMICS G120C",
+      "pdf": "SIEMENS_SINAMICS_G120C_LIST.pdf",
+      "pdfSha256": "4ac05f4b55471a32bc000010ab71ad9be6cf35ed0bfdfde07c761bebe796b4e4",
+      "sourceUrl": "https://cache.industry.siemens.com/dl/files/922/109817922/att_1133717/v1/G120C_list_man_0223_en-US.pdf",
+      "faults": [
+        {"code": "F30001", "title": "Power unit: Overcurrent", "pdfPage": 726},
+        {"code": "F30002", "title": "Power unit: DC link voltage overvoltage", "pdfPage": 726},
+        {"code": "F30003", "title": "Power unit: DC link voltage undervoltage", "pdfPage": 727},
+        {"code": "F30011", "title": "Power unit: Line phase failure in main circuit", "pdfPage": 728},
+        {"code": "F30021", "title": "Power unit: Ground fault", "pdfPage": 730},
+        {"code": "F30027", "title": "Power unit: Precharging DC link time monitoring", "pdfPage": 732},
+        {"code": "F30036", "title": "Power unit: Internal overtemperature", "pdfPage": 736}
+      ]
+    }
+  ]
+}

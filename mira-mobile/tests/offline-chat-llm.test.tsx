@@ -38,7 +38,7 @@ vi.mock("../src/plugins/local-llm", async (importOriginal) => ({
 }));
 
 vi.mock("../src/offline/pack-search", () => ({
-  OFFLINE_PACK_SHA256: "4bc07e898f5703c68638d7ba61a36274ada32f38d70924ae61edb385d722d67c",
+  OFFLINE_PACK_SHA256: "711a338159ca26b3d3cd81f833b5ef29777f575914e172e95c305c892d379a90",
   searchBundledPack: searchMock,
 }));
 

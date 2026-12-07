@@ -34,7 +34,7 @@ beforeEach(() => {
 
 it("replaces an unversioned cached pack once, even for concurrent first lookups", async () => {
   const { searchBundledPack, OFFLINE_PACK_SHA256 } = await import("../src/offline/pack-search");
-  expect(OFFLINE_PACK_SHA256).toBe("4bc07e898f5703c68638d7ba61a36274ada32f38d70924ae61edb385d722d67c");
+  expect(OFFLINE_PACK_SHA256).toBe("711a338159ca26b3d3cd81f833b5ef29777f575914e172e95c305c892d379a90");
   await Promise.all([searchBundledPack("Micro820 0x0001"), searchBundledPack("PowerFlex 40 F2")]);
 
   expect(sqlite.copyFromAssets).toHaveBeenCalledExactlyOnceWith(true);
