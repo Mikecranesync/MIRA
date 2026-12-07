@@ -213,12 +213,11 @@ const LIFECYCLE_LABEL: Record<Lifecycle, string> = {
 };
 
 const PROGRESS_LABEL: Record<ProgressStage, string> = {
-  // Every stage also runs on general turns (no machine, no uploaded manuals), and the search can be
-  // the manufacturer library, so no label claims ownership or a source (#4687 live staging check).
   finding_equipment: "Checking which machine this is about…",
-  searching_documentation: "Searching the manuals…",
+  searching_documentation: "Searching manuals…",
+  checking_cited_pages: "Checking cited pages…",
   generating_answer: "Writing the answer…",
-  checking_answer: "Checking the answer…",
+  checking_answer: "Verifying safety & citations…",
 };
 
 /** #4687 — plain words for a server stage; never the wire identifier. */

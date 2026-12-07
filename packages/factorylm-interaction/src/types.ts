@@ -444,13 +444,13 @@ export interface InteractionError {
 }
 
 /**
- * #4687 — the stage a server-side answer is in. The host reports a stage only
- * when the server says it started; the renderer turns it into plain words.
- * Order is the real order a turn moves through.
+ * Progress shown on a live turn. After local send feedback, the host follows
+ * the stages reported by the server.
  */
 export const PROGRESS_STAGES = [
   "finding_equipment",
   "searching_documentation",
+  "checking_cited_pages",
   "generating_answer",
   "checking_answer",
 ] as const;

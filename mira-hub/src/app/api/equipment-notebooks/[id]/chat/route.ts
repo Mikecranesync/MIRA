@@ -40,6 +40,7 @@
  */
 import { NOTEBOOK_ATTEMPT_HEADER } from "@/lib/notebook-chat-types";
 import { createHash } from "node:crypto";
+import { setImmediate as yieldToTransport } from "node:timers/promises";
 import { NextRequest, NextResponse } from "next/server";
 import { context, SpanStatusCode, trace, type Context, type Span } from "@opentelemetry/api";
 import { getTracer, setSpanAttrs, type SpanAttrs } from "@/capabilities/observability/tracing";
@@ -3226,6 +3227,8 @@ async function handleChatTurn(
           }),
         ),
       );
+  if (retrievedChunks.length > 0) reportProgress(req, "checking_cited_pages");
+
   // #4508: when a retrieved notebook document points to its own Safety chapter ("chapter Safety
   // on page 17"), that chapter's warning chunks join the excerpts, after the retrieved ones so no
   // citation number moves. The answer then carries the manual's own wait and verification steps,
@@ -7040,8 +7043,17 @@ async function handleChatTurn(
       // A hygiene failure streams no content either (#6030 F8): live, replay and reload all show
       // a failed turn whose reason is the status message, never answer text.
       if (gate && served && answerText && hygieneFailure === null) {
-        for (const piece of chunkForRelease(answerText)) {
-          controller.enqueue(enc.encode(sse({ kind: "content", content: piece } as NotebookContentFrame)));
+        const pieces = chunkForRelease(answerText);
+        const release = (content: string) => controller.enqueue(enc.encode(sse({ kind: "content", content } as NotebookContentFrame)));
+        if (pieces.length > 1 && wantsProgress(req) && !outputRejected) {
+          // Flush the first accepted text while the client still has a running turn.
+          // The saved answer and the safety verdict are final before this yield.
+          const [first, ...rest] = pieces;
+          release(first);
+          await yieldToTransport();
+          rest.forEach(release);
+        } else {
+          pieces.forEach(release);
         }
         console.log(
           `[notebook-chat] gate released ${answerText.length} chars at +${Date.now() - turnStartedAt}ms` +

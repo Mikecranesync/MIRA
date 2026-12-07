@@ -1,7 +1,7 @@
 /**
  * #4687 — truthful chat progress. With MIRA_CHAT_PROGRESS=1 AND a client that opts in with
  * `x-mira-progress: 1`, the route opens the SSE response immediately and emits a `progress`
- * frame at the moment each real stage starts (identity → retrieval → generation → answer check).
+ * frame at the moment each real stage starts (identity → retrieval → page check → generation → answer check).
  * Everyone else gets the exact stream they got before.
  *
  * Run: npx vitest run src/capabilities/__tests__/chat-progress-route.test.ts
@@ -195,7 +195,7 @@ describe("#4687 chat progress frames", () => {
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toContain("text/event-stream");
     const out = await frames(res);
-    expect(stages(out)).toEqual(["finding_equipment", "searching_documentation", "generating_answer", "checking_answer"]);
+    expect(stages(out)).toEqual(["finding_equipment", "searching_documentation", "checking_cited_pages", "generating_answer", "checking_answer"]);
     const firstContent = kinds(out).indexOf("content");
     const lastProgress = kinds(out).lastIndexOf("progress");
     expect(firstContent).toBeGreaterThan(lastProgress);
@@ -207,7 +207,7 @@ describe("#4687 chat progress frames", () => {
     const gate = new Promise<void>((r) => { releaseRetrieval = r; });
     ragMock.retrieveNodeChunks.mockImplementation(async () => { await gate; return [TORQUE_CHUNK]; });
     const pending = POST(req({ message: ORDINARY, sourceDocIds: [DOC_A] }, { progress: true }), params);
-    const res = await Promise.race([pending, new Promise<null>((r) => setTimeout(() => r(null), 500))]);
+    const res = await Promise.race([pending, new Promise<null>((r) => setTimeout(() => r(null), 300))]);
     expect(res).not.toBeNull(); // headers are out before retrieval finished
     const reader = (res as Response).body!.getReader();
     const dec = new TextDecoder();
@@ -221,6 +221,50 @@ describe("#4687 chat progress frames", () => {
     expect(buf).not.toContain('"kind":"content"');
     releaseRetrieval();
     while (!(await reader.read()).done) { /* drain */ }
+  });
+
+
+  it("releases approved answer deltas only after history commits and sends verified sources after the last delta", async () => {
+    const answer = "The GS10 User Manual gives the cover screw torque as 10 in-lb (1.1 N·m) [1]. On reassembly, the same cited specification applies to the four M4 cover screws [1].";
+    providerAnswers(answer);
+    const historyWrite = Promise.withResolvers<undefined>();
+    nbMock.recordTurn.mockReturnValueOnce(historyWrite.promise);
+    const response = await POST(req({ message: ORDINARY, sourceDocIds: [DOC_A] }, { progress: true }), params);
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    let wire = "";
+    while (!wire.includes('"stage":"checking_answer"')) {
+      const part = await reader.read();
+      expect(part.done).toBe(false);
+      wire += decoder.decode(part.value);
+    }
+
+    try {
+      await vi.waitFor(() => expect(nbMock.recordTurn).toHaveBeenCalledTimes(1));
+      const next = reader.read();
+      const stillHeld = Symbol("held");
+      expect(await Promise.race([next, new Promise((resolve) => setImmediate(() => resolve(stillHeld)))])).toBe(stillHeld);
+
+      historyWrite.resolve(undefined);
+      const first = decoder.decode((await next).value);
+      expect(first).toContain('"kind":"content"');
+      expect(first).not.toContain('"kind":"sources"');
+      wire += first;
+      for (let part = await reader.read(); !part.done; part = await reader.read()) wire += decoder.decode(part.value);
+
+      const out = wire.split("\n\n").filter((frame) => frame.startsWith("data: {")).map((frame) => JSON.parse(frame.slice(6)));
+      const content = out.filter((frame) => frame.kind === "content");
+      expect(content.length).toBeGreaterThan(1);
+      expect(content.map((frame) => frame.content).join("")).toBe(answer);
+      expect(kinds(out).indexOf("sources")).toBeGreaterThan(kinds(out).lastIndexOf("content"));
+      expect(out.find((frame) => frame.kind === "sources")?.citations).toEqual([
+        expect.objectContaining({ citationId: "1", docId: DOC_A, page: 43 }),
+      ]);
+      expect(out.find((frame) => frame.kind === "status")?.status).toBe("answered");
+    } finally {
+      historyWrite.resolve(undefined);
+      await reader.cancel();
+    }
   });
 
   it("energized-work stop never claims generation or checking", async () => {
