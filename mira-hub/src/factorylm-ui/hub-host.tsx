@@ -71,10 +71,10 @@ import { GuidedProcedure } from "./GuidedProcedure";
 import { MachineObservations } from "./MachineObservations";
 import { EquipmentNav } from "./EquipmentNav";
 import { SavedFixes } from "./SavedFixes";
+import { nativeFileHref, viewerHref } from "./document-page-viewer-logic";
 import { PassdownDraftSheet, PassdownMenuAction, type PassdownApprovalPayload } from "./PassdownDraftSheet";
 import {
   buildPassdownDraft,
-  citedPageViewerHref,
   formatCitedPageLabel,
   parseOpenedPdfHref,
   recordPageOpened,
@@ -94,7 +94,7 @@ import { NotebookActionsMenu, NotebookActionsMenuProvider } from "./notebook-act
 import { BenchComponents } from "./BenchComponents";
 import { benchSendRefusal, createBenchSendGate, expectsComponentFrame, isScopeRefusalCode, parseComponentFrames, prepareChatSend, conversationKey, heldEvidenceNote, heldQuestionForSend, recordBenchScope, retryTargetCheck, targetReviewMessage, type BenchScopes, type BenchState, type ComponentTurnFrame, type ScopeField } from "./bench-components-logic";
 import { LEGACY_THREAD_ID, notebookMachines, notebookProjects, threadRefFromItem, notebookIdFromProject, projectIdForNotebook, type HubNotebook, type HubThreadSummary } from "./notebook-tree";
-import { answerTurnId, citationIndex, contextFor, lifecycleFromStream, livePartsWhileRunning, partsFromStream, questionPhotoPart, manualStatusForThread, manualStatusKey, withHostManualStatus, withSettledFollowups, type SettledFollowups, type StatusOrigin } from "./to-interaction";
+import { answerTurnId, citationDisplayPage, citationIndex, contextFor, lifecycleFromStream, livePartsWhileRunning, partsFromStream, questionPhotoPart, manualStatusForThread, manualStatusKey, withHostManualStatus, withSettledFollowups, type SettledFollowups, type StatusOrigin } from "./to-interaction";
 import {
   EMPTY_FIXTURE,
   NO_PROJECT_ERROR,
@@ -1577,10 +1577,17 @@ export function HubShellHost() {
     // The marker the reader clicks is this turn's "[n]"; it opens the source part that carries it
     // (a source id names the answer's request, so a saved answer keeps its live id).
     const citationIds = new Set(own.keys());
-    const markdown = (content: string) => <AnswerMarkdown content={attachCitationPunctuation(content, citationIds)} citations={[...own.values()].map(entry => entry.citation)} onCite={(citation) => {
-      const entry = own.get(citation.citationId);
-      if (entry) openSource(entry.sourceId);
-    }} />;
+    const markdown = (content: string) => (
+      <AnswerMarkdown
+        content={attachCitationPunctuation(content, citationIds)}
+        citations={[...own.values()].map(entry => entry.citation)}
+        citationPageForAnnouncement={citationDisplayPage}
+        onCite={(citation) => {
+          const entry = own.get(citation.citationId);
+          if (entry) openSource(entry.sourceId);
+        }}
+      />
+    );
     // #4690: the server's ⚠️ lines above the answer get their own warning block,
     // the shell's safety styling, instead of reading as the answer's first paragraph.
     return <AnswerWithSafety text={text} markdown={markdown} />;
@@ -2096,12 +2103,24 @@ export function HubShellHost() {
               Close
             </button>
           </div>
-          <h2>{passdownCitedViewer.filename ?? "OEM manual"}</h2>
-          <p className="fl-source-viewer__locator">{formatCitedPageLabel(passdownCitedViewer.printedLabel, passdownCitedViewer.page)}</p>
+          <div className="fl-source-viewer__meta">
+            <div>
+              <h2>{passdownCitedViewer.filename ?? "OEM manual"}</h2>
+              <p className="fl-source-viewer__locator">{formatCitedPageLabel(passdownCitedViewer.printedLabel, passdownCitedViewer.page)}</p>
+            </div>
+            <a
+              className="fl-source-viewer__open"
+              href={nativeFileHref(passdownCitedViewer.fileId, passdownCitedViewer.page)}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Open document in a new tab
+            </a>
+          </div>
           <iframe
             className="fl-source-viewer__frame"
             title={`${passdownCitedViewer.filename ?? "OEM manual"} page ${passdownCitedViewer.page}`}
-            src={citedPageViewerHref(passdownCitedViewer.fileId, passdownCitedViewer.page)}
+            src={viewerHref(passdownCitedViewer.fileId, passdownCitedViewer.page)}
           />
         </aside>
       )}

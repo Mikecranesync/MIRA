@@ -42,13 +42,6 @@ describe("AnswerMarkdown (RNDR-1)", () => {
     expect(html).not.toContain('href="#mira-cite-');
   });
 
-  it("names the manual's printed page in the inline citation when known", () => {
-    const html = renderToStaticMarkup(
-      <AnswerMarkdown content={"See the manual [1]."} citations={[{ ...c1, pageLabel: "4-69" }]} />,
-    );
-    expect(html).toContain("Open citation 1: PF525 User Manual, page 4-69");
-  });
-
   it("does NOT fabricate a chip for an unmatched [n]", () => {
     const html = renderToStaticMarkup(<AnswerMarkdown content={FIXTURE} citations={[c1, c2]} />);
     expect(html).toContain("See [7] for nothing");
@@ -116,6 +109,17 @@ describe("CodeBlock (RNDR-2)", () => {
 });
 
 describe("Bubble through markdown — existing copy is unchanged", () => {
+  it("announces the physical page in the classic notebook when a printed label exists", () => {
+    const turn: ChatTurn = {
+      id: "a1",
+      role: "assistant",
+      content: "See the manual [1].",
+      citations: [{ ...c1, page: 139, pageLabel: "4-69" }],
+    };
+    const html = renderToStaticMarkup(<Bubble turn={turn} onCite={() => {}} />);
+    expect(html).toContain('aria-label="Open citation 1: PF525 User Manual, page 139"');
+  });
+
   it("refusal note and general-reasoning caption are byte-identical", () => {
     const refusal: ChatTurn = {
       id: "a1",

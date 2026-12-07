@@ -51,7 +51,6 @@ import { citationPageLabel } from "@/lib/citation-page";
 import { API_BASE } from "@/lib/config";
 import { hazardBanner } from "@/lib/safety-classifier";
 import { viewerHref } from "./document-page-viewer-logic";
-import { formatCitedPageLabel } from "./passdown-draft";
 import { PROVIDER_EXHAUSTION_COPY } from "@/capabilities/provider-health";
 import { OUTPUT_HYGIENE_STATUS_MESSAGE } from "@/capabilities/answer-hygiene";
 import { WEAK_EVIDENCE_LABEL } from "@/capabilities/observability/jev-weak-evidence";
@@ -232,10 +231,14 @@ export function citationSourceId(
   return JSON.stringify([requestId, citation.citationId, citation.docId, citation.page, citation.fileId, citation.originFileId]);
 }
 
+export function citationDisplayPage(citation: EvidenceCitation): string | number | null {
+  return citationPageLabel(citation.pageLabel) ?? citation.page ?? null;
+}
+
 export function sourceFor(citation: EvidenceCitation, turnId: string, requestId?: string | null): SourceReference {
-  const page = citation.page ?? null;
+  const page = citationDisplayPage(citation);
   const locator = page !== null
-    ? formatCitedPageLabel(citationPageLabel(citation.pageLabel), page)
+    ? `p. ${page}`
     : citation.quote ? citation.quote.slice(0, 80) : "cited passage";
   const href = citationHref(citation);
   return {

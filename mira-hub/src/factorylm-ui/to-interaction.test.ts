@@ -299,6 +299,25 @@ describe("turnsFromPersisted — hydration mirrors the classic web notebook", ()
     expect(partsFromStream(live, { turnId: reopened.id })).toEqual(reopened.parts);
   });
 
+  it("keeps a printed locator across streaming and reload without inventing a PDF index", async () => {
+    const sourceUrl = "https://manufacturer.example/manual.pdf";
+    const labelOnly: EvidenceCitation = { ...citation, page: null, pageLabel: "4–69", sourceUrl };
+    const frames = [
+      { kind: "content", content: "See the manual [1]." },
+      { kind: "sources", citations: [labelOnly] },
+      { kind: "status", status: "answered" },
+    ];
+    const wire = new Response(frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join(""));
+    const live = await readNotebookStream(wire.body!.getReader(), () => undefined);
+    const [, saved] = turnsFromPersisted(row({ evidence: [labelOnly] }), meta);
+    const expected = { type: "source", source: { locator: "p. 4-69", href: sourceUrl } };
+    expect(partsFromStream(live, { turnId: saved.id })).toContainEqual(expect.objectContaining({
+      ...expected,
+      source: expect.objectContaining(expected.source),
+    }));
+    expect(saved.parts.find((part) => part.type === "source")).toMatchObject(expected);
+  });
+
   it("non-citation evidence entries split out as typed parts, never as dead chips", () => {
     const [, a] = turnsFromPersisted(row({
       evidence: [
