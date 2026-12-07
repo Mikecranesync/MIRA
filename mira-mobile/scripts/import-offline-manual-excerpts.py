@@ -30,7 +30,7 @@ def cited_rows(manual: dict, path: Path) -> list[tuple]:
     for kind, entry in entries:
         page, code, title = entry["pdfPage"], entry["code"], entry["title"]
         if (type(page) is not int or page < 1 or not isinstance(title, str) or not title
-                or not isinstance(code, str) or not re.fullmatch(r"[A-Za-z0-9]+(?: [A-Za-z0-9]+)*", code)
+                or not isinstance(code, str) or not re.fullmatch(r"[A-Za-z0-9]+(?:[ .-][A-Za-z0-9]+)*", code)
                 or (kind, code.casefold()) in codes):
             raise ValueError(f"Invalid or duplicate {kind} in {path.name}: {entry}")
         if page not in pages:

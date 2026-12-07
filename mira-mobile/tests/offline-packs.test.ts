@@ -66,7 +66,7 @@ describe("bundled offline drive packs", () => {
   it("includes all bundled packs and excludes ABB DSP overloads from the crosswalk", () => {
     expect(db.prepare(
       "SELECT COUNT(DISTINCT doc_id) AS packs, COUNT(*) AS items FROM pack_items",
-    ).get()).toMatchObject({ packs: 95, items: 3489 });
+    ).get()).toMatchObject({ packs: 99, items: 3506 });
     expect(db.prepare("SELECT COUNT(*) AS mappings FROM concept_mappings").get())
       .toMatchObject({ mappings: 351 });
     expect(db.prepare(`
@@ -130,12 +130,16 @@ describe("bundled offline drive packs", () => {
     ["SINAMICS G120C F30011", "Line phase failure in main circuit", "SIEMENS_SINAMICS_G120C_LIST, PDF p. 728"],
     ["SINAMICS G120 CU240 p1120", "Ramp-function generator ramp-up time", "SIEMENS_SINAMICS_G120_CU240, PDF p. 587"],
     ["SINAMICS G120C p1120", "Ramp-function generator ramp-up time", "SIEMENS_SINAMICS_G120C_LIST, PDF p. 449"],
+    ["SINAMICS G120X F30002", "DC link voltage overvoltage", "SIEMENS_SINAMICS_G120X, PDF p. 845"],
     ["Interroll MultiControl fault 21", "Network communication error", "INTERROLL_MULTICONTROL_AI_BI, PDF p. 62"],
     ["Kinetix 300 E04", "Motor overtemperature.", "ROCKWELL_KINETIX_300, PDF p. 155"],
     ["Lexium 32A CANopen 0602 0000 hex", "Object does not exist in object dictionary", "SCHNEIDER_LEXIUM_32A_CANOPEN, PDF p. 62"],
     ["ABB ACS310 parameter 2202", "acceleration time 1", "ABB_ACS310, PDF p. 32"],
     ["FR-D700 parameter 7", "Acceleration time", "MITSUBISHI_FR_D700, PDF p. 33"],
     ["FR-E700 parameter 7", "Acceleration time", "MITSUBISHI_FR_E700, PDF p. 38"],
+    ["ABB ACS580 parameter 23.12", "Acceleration time 1", "ABB_ACS580_FIRMWARE, PDF p. 83"],
+    ["Delta VFD-E parameter 01.09", "Acceleration Time 1", "DELTA_VFD_E, PDF p. 103"],
+    ["Yaskawa GA500 parameter C1-01", "Acceleration Time 1", "YASKAWA_GA500_PROGRAMMING, PDF p. 206"],
     ["ATV340 CN4", "PTO (Pulse Train Output)", "SCHNEIDER_ALTIVAR_ATV340_INSTALLATION, PDF p. 126"],
     ["WEG CFW-11W P0001", "Speed Reference", "WEG_CFW11W, PDF p. 55"],
   ])("cites the exact PDF page for %s", async (question, title, reference) => {

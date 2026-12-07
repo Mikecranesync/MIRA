@@ -2,6 +2,22 @@
   "baseDbSha256": "4bc07e898f5703c68638d7ba61a36274ada32f38d70924ae61edb385d722d67c",
   "manuals": [
     {
+      "docId": "ABB_ACS580_FIRMWARE",
+      "manufacturer": "ABB",
+      "series": "ACS580 Standard Control Program",
+      "pdf": "ABB-ACS580-FIRMWARE.pdf",
+      "pdfSha256": "8d1b3a25cac85e7d03b181e1490c0533ee5312633781c1b52d728a76459487b6",
+      "sourceUrl": "https://github.com/Mikecranesync/MIRA/blob/436b3b9669f8cc68f0e4657d5adf59c0f64350fa/docs/eval/universal-vfd-compiler/benchmark_summary.json",
+      "faults": [
+        {"code": "3210", "title": "DC link overvoltage", "pdfPage": 554},
+        {"code": "3220", "title": "DC link undervoltage", "pdfPage": 554}
+      ],
+      "parameters": [
+        {"code": "23.12", "title": "Acceleration time 1", "pdfPage": 83},
+        {"code": "23.13", "title": "Deceleration time 1", "pdfPage": 83}
+      ]
+    },
+    {
       "docId": "ABB_ACS310",
       "manufacturer": "ABB",
       "series": "ACS310 Drive",
@@ -108,6 +124,20 @@
         {"code": "14", "title": "Buffer overflow", "pdfPage": 62},
         {"code": "20", "title": "Invalid network or bus configuration", "pdfPage": 62},
         {"code": "21", "title": "Network communication error", "pdfPage": 62}
+      ]
+    },
+    {
+      "docId": "DELTA_VFD_E",
+      "manufacturer": "Delta Electronics",
+      "series": "Delta VFD-E AC Drive",
+      "pdf": "DELTA-VFD-E.pdf",
+      "pdfSha256": "428a0c30be9a0a5a97c945f6f89b4aa18d8cb267a57bfb7f2b261a730473b0ca",
+      "sourceUrl": "https://github.com/Mikecranesync/MIRA/blob/436b3b9669f8cc68f0e4657d5adf59c0f64350fa/docs/eval/universal-vfd-compiler/benchmark_summary.json",
+      "parameters": [
+        {"code": "01.09", "title": "Acceleration Time 1", "pdfPage": 103},
+        {"code": "01.10", "title": "Deceleration Time 1", "pdfPage": 103},
+        {"code": "01.11", "title": "Acceleration Time 2", "pdfPage": 103},
+        {"code": "01.12", "title": "Deceleration Time 2", "pdfPage": 103}
       ]
     },
     {
@@ -222,6 +252,23 @@
       ]
     },
     {
+      "docId": "SIEMENS_SINAMICS_G120X",
+      "manufacturer": "Siemens",
+      "series": "SINAMICS G120X Converter",
+      "pdf": "SIEMENS-G120X.pdf",
+      "pdfSha256": "9245b0530133b523ae8e5770c70c1e5f957eaa870d4b097e255fc457a66c1abf",
+      "sourceUrl": "https://github.com/Mikecranesync/MIRA/blob/436b3b9669f8cc68f0e4657d5adf59c0f64350fa/docs/eval/universal-vfd-compiler/benchmark_summary.json",
+      "faults": [
+        {"code": "F30001", "title": "Power unit: Overcurrent", "pdfPage": 845},
+        {"code": "F30002", "title": "Power unit: DC link voltage overvoltage", "pdfPage": 845},
+        {"code": "F30003", "title": "Power unit: DC link voltage undervoltage", "pdfPage": 846}
+      ],
+      "parameters": [
+        {"code": "p1120", "title": "Ramp-function generator ramp-up time", "pdfPage": 215},
+        {"code": "p1121", "title": "Ramp-function generator ramp-down time", "pdfPage": 215}
+      ]
+    },
+    {
       "docId": "WEG_CFW500_POCKET_GUIDE",
       "manufacturer": "WEG",
       "series": "CFW500 Machinery Drive",
@@ -233,6 +280,20 @@
         {"code": "P0101", "title": "Deceleration time", "pdfPage": 1},
         {"code": "P0133", "title": "Minimum speed", "pdfPage": 1},
         {"code": "P0134", "title": "Maximum speed", "pdfPage": 1}
+      ]
+    },
+    {
+      "docId": "YASKAWA_GA500_PROGRAMMING",
+      "manufacturer": "Yaskawa",
+      "series": "GA500 Industrial AC Microdrive",
+      "pdf": "YASKAWA-GA500-PROGRAMMING.pdf",
+      "pdfSha256": "5f43120dcc975297b7393fd500cd034f7fafb0f22f983c3b8e1ce1ab984e20db",
+      "sourceUrl": "https://github.com/Mikecranesync/MIRA/blob/436b3b9669f8cc68f0e4657d5adf59c0f64350fa/docs/eval/universal-vfd-compiler/benchmark_summary.json",
+      "parameters": [
+        {"code": "C1-01", "title": "Acceleration Time 1", "pdfPage": 206},
+        {"code": "C1-02", "title": "Deceleration Time 1", "pdfPage": 206},
+        {"code": "C1-03", "title": "Acceleration Time 2", "pdfPage": 206},
+        {"code": "C1-04", "title": "Deceleration Time 2", "pdfPage": 206}
       ]
     }
   ]
