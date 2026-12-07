@@ -161,7 +161,7 @@ export function UnifiedAboutUpdates({
         <button type="button" className="unified-updates__back" onClick={onBack}>
           <span aria-hidden="true">←</span> Back
         </button>
-        <div>
+        <div className="unified-updates__title">
           <p className="fl-card__label">FactoryLM mobile</p>
           <h1>About &amp; updates</h1>
         </div>

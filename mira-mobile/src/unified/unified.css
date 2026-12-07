@@ -38,7 +38,8 @@
 .unified-updates button { min-block-size: 2.75rem; border: 1px solid var(--fl-workspace-line-strong); border-radius: var(--fl-workspace-radius-sm); padding: var(--fl-workspace-space-2) var(--fl-workspace-space-3); background: var(--fl-workspace-surface); color: var(--fl-workspace-ink); font: inherit; font-weight: 650; }
 .unified-updates button:disabled { cursor: not-allowed; opacity: 0.55; }
 .unified-updates button:focus-visible { outline: 3px solid var(--fl-workspace-accent); outline-offset: 2px; }
-.unified-updates__back { flex: 0 0 auto; min-block-size: 2.5rem; }
+.unified-updates__back { flex: 0 0 auto; inline-size: auto; min-block-size: 2.5rem; }
+.unified-updates__title { min-inline-size: 0; overflow-wrap: anywhere; }
 .unified-updates__actions { flex-wrap: wrap; }
 .unified-updates__primary { border-color: var(--fl-workspace-accent); background: var(--fl-workspace-accent); color: var(--fl-workspace-surface); }
 .unified-updates__result { margin: var(--fl-workspace-space-3) 0 0; color: var(--fl-workspace-muted); font-size: var(--fl-workspace-fs-sm); }
