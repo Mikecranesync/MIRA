@@ -16,7 +16,7 @@
 import { claimIdentifiers } from "@/lib/quote-window";
 import { citationSourceKey } from "./citation-source-key";
 import { modelVisibleChunks } from "./context-selection";
-import { diagnosticLampState, diagnosticRowScope } from "./table-rows";
+import { diagnosticLampConditions, diagnosticLampStates, diagnosticRowScope } from "./table-rows";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Root } from "mdast";
@@ -735,14 +735,15 @@ export function diagnosticRowSupportGaps(
     .filter((term) => !termOnPage(term, targetTerms) && !termOnPage(term, DIAGNOSTIC_CONTEXT_TERMS));
   const pages = pagesByCitation(visible);
   const questionTerms = supportTerms(question);
-  const askedLamp = diagnosticLampState(question);
+  const askedLamps = diagnosticLampConditions(question);
   const gaps = new Map<string, CitationSupportGap>();
   for (const [start, end] of regions(answer)) {
     const region = answer.slice(start, end);
     const terms = supportTerms(region);
     const ids = [...region.matchAll(MARKER_RE)].map((match) => match[1]);
-    const statedLamp = askedLamp ? diagnosticLampState(region) : null;
-    const wrongState = askedLamp && statedLamp?.lamp === askedLamp.lamp && statedLamp.state !== askedLamp.state;
+    const statedLamps = askedLamps.length ? diagnosticLampStates(region) : [];
+    const wrongState = statedLamps.some(({ lamp, state }) =>
+      askedLamps.some((asked) => asked.lamp === lamp && asked.state !== state));
     const wrongRow = wrongState || terms.some((term) => termOnPage(term, alternatives));
     const namesOwnRow = terms.some((term) => termOnPage(term, targetTerms) && !termOnPage(term, questionTerms));
     if (wrongRow || (namesOwnRow && ids.length > 0 && !ids.some((id) =>

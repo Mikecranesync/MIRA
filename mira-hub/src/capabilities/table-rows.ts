@@ -85,19 +85,23 @@ type DiagnosticRowScope = { own: string[]; adjacent: string[]; excerpt: string }
 type DiagnosticRow = { key: string; text: string; header?: string };
 
 function codeFamily(code: string): string {
-  return code.replace(/\d/g, "#");
+  return code.startsWith("0x")
+    ? "0x" + code.slice(2).replace(/[0-9a-f]/g, "#")
+    : code.replace(/\d/g, "#");
 }
 
 function codeRows(text: string, key: string): DiagnosticRow[] {
   const family = codeFamily(key);
-  const siblings = [...text.matchAll(CODE_ROW)].filter((hit) => codeFamily(hit[1].toLowerCase()) === family);
-  if (siblings.length < 2) return [];
-  return siblings.map((hit, index) => {
-    const next = siblings[index + 1];
-    // A blank line ends a wrapped table row. Footer or new-section text cannot extend it.
-    const body = text.slice(hit.index, next?.index).split(/\r?\n[ \t]*\r?\n/, 1)[0].trim();
-    return { key: hit[1].toLowerCase(), text: body };
+  const starts = [...text.matchAll(CODE_ROW)];
+  const siblings = starts.flatMap((hit, index) => {
+    const rowKey = hit[1].toLowerCase();
+    if (codeFamily(rowKey) !== family) return [];
+    // Every recognized code ends the previous row, even if it is from another family.
+    // A blank line also ends a wrapped row before unrelated prose.
+    const body = text.slice(hit.index, starts[index + 1]?.index).split(/\r?\n[ \t]*\r?\n/, 1)[0].trim();
+    return [{ key: rowKey, text: body }];
   });
+  return siblings.length >= 2 ? siblings : [];
 }
 
 const LED_COMMENT = /^(?:COMMENTS?|MEANING|DESCRIPTION)$/;
@@ -107,38 +111,45 @@ const LED_ROW_PREFIX = new RegExp(String.raw`^\s*((?:${LED_CELL_TEXT}[ \t]+)+)`,
 const LED_FLAT_CELL = new RegExp(LED_CELL_TEXT, "gi");
 const LED_LABELED_ROW = /^\s*\|?\s*(RUN|ERR|COM|CH\d+)\s*(?:LED\b)?[ \t|:–-]+(?:(?:red|green|yellow)\b[ \t|:–-]+)?(flashing|blinking|steady|solid|on|off)\b/i;
 
-function ledRows(lines: string[], lamp: string): DiagnosticRow[] {
+type LampState = { lamp: string; state: string };
+
+const LED_LAMP = /^(?:RUN|ERR|COM|CH\d+)$/;
+const LED_NAMED_STATE = /\b(RUN|ERR|COM|CH\d+)[ \t]*(?:LED\b[ \t]*)?(?:is[ \t]+)?[ \t:–-]*(flashing|flashes|flash|blinking|blinks|blink|solid|steady|on|off)\b/gi;
+
+function ledRows(lines: string[], indicators: readonly LampState[]): DiagnosticRow[] {
   const rows: DiagnosticRow[] = [];
   let header: string | undefined;
-  let column = -1;
+  let columns: number[] | undefined;
   let lamps = 0;
   for (const line of lines) {
     const cells = line.trim().replace(/^\|\s*|\s*\|$/g, "").split(/\s*\|\s*/);
     const words = cells.length > 1 ? cells : line.trim().split(/\s+/);
     const headings = words.map((word) => word.toUpperCase());
-    const lampIndex = headings.indexOf(lamp);
     const commentsIndex = headings.findIndex((word) => LED_COMMENT.test(word));
-    if (lampIndex >= 0 && commentsIndex > lampIndex) {
+    if (commentsIndex > 0 && headings.slice(0, commentsIndex).some((word) => LED_LAMP.test(word))) {
+      const positions = indicators.map(({ lamp }) => headings.indexOf(lamp));
+      columns = positions.every((index) => index >= 0 && index < commentsIndex) ? positions : undefined;
       header = line.trim();
-      column = lampIndex;
       lamps = commentsIndex;
       continue;
     }
-    if (column >= 0) {
+    if (columns) {
       if (cells.every((cell) => /^:?-{2,}:?$/.test(cell))) continue;
-      // Everything from the description column onward is prose, including any trailing action columns.
+      // Only the declared lamp columns are states. Description and action columns are prose.
       const states = cells.length > 1 ? cells.slice(0, Math.min(lamps, cells.length - 1))
-        : (LED_ROW_PREFIX.exec(line)?.[1].match(LED_FLAT_CELL) ?? []);
+        : (LED_ROW_PREFIX.exec(line)?.[1].match(LED_FLAT_CELL) ?? []).slice(0, lamps);
       if (states.length === lamps && states.every((state) => LED_CELL.test(state))) {
-        const key = ledState(states[column]);
-        if (key) rows.push({ key, text: line.trim(), header });
+        const keys = columns.map((column) => ledState(states[column]));
+        if (keys.every(Boolean)) rows.push({ key: keys.join("/"), text: line.trim(), header });
         continue;
       }
       // Wrapped prose without state cells can't establish a new lamp state.
-      if (!line.trim() || /^\s*(?:key|legend)\s*:/i.test(line)) column = -1;
+      if (!line.trim() || /^\s*(?:key|legend)\s*:/i.test(line)) columns = undefined;
     }
-    const labeled = LED_LABELED_ROW.exec(line);
-    if (labeled?.[1].toUpperCase() === lamp) rows.push({ key: ledState(labeled[2]), text: line.trim() });
+    const labeled = indicators.length === 1 ? LED_LABELED_ROW.exec(line) : null;
+    if (labeled?.[1].toUpperCase() === indicators[0].lamp) {
+      rows.push({ key: ledState(labeled[2]), text: line.trim() });
+    }
   }
   return rows;
 }
@@ -154,17 +165,34 @@ function matchRows(rows: DiagnosticRow[], key: string): DiagnosticRowScope | nul
   };
 }
 
-/** Explicit state of a labeled indicator, without guessing from another lamp's state. */
-export function diagnosticLampState(text: string): { lamp: string; state: string } | null {
-  const match = /\b(RUN|ERR|COM|CH\d+)[ \t]*(?:LED\b[ \t]*)?(?:is[ \t]+)?[ \t:–-]*(flashing|flashes|flash|blinking|blinks|blink|solid|steady|on|off)\b/i.exec(text);
-  return match ? { lamp: match[1].toUpperCase(), state: ledState(match[2]) } : null;
+/** Explicit states of labeled indicators, without guessing from neighboring lamps. */
+export function diagnosticLampStates(text: string): LampState[] {
+  return [...text.matchAll(LED_NAMED_STATE)].map((match) => ({
+    lamp: match[1].toUpperCase(),
+    state: ledState(match[2]),
+  }));
 }
 
-/** Bind an explicitly named diagnostic to one table key or one lamp/state column. */
+/** Comparisons and alternatives don't establish simultaneous lamp conditions. */
+export function diagnosticLampConditions(text: string): LampState[] {
+  const states = diagnosticLampStates(text);
+  if (states.length < 2) return states;
+  if (/\b(?:or|versus|vs|compare|comparing|difference|respectively)\b/i.test(text)) return [];
+  const byLamp = new Map<string, LampState>();
+  for (const condition of states) {
+    const prior = byLamp.get(condition.lamp);
+    if (prior && prior.state !== condition.state) return [];
+    byLamp.set(condition.lamp, condition);
+  }
+  return [...byLamp.values()];
+}
+
+/** Bind an explicitly named diagnostic to one code or all named lamp states on one row. */
 export function diagnosticRowScope(text: string, question: string): DiagnosticRowScope | null {
-  const indicator = diagnosticLampState(question);
-  if (indicator) {
-    return matchRows(ledRows(text.split(/\r?\n/), indicator.lamp), indicator.state);
+  const indicators = diagnosticLampConditions(question);
+  if (indicators.length > 0) {
+    const key = indicators.map(({ state }) => state).join("/");
+    return matchRows(ledRows(text.split(/\r?\n/), indicators), key);
   }
   const codes = [...new Set(question.toLowerCase().match(/\b(?:0x[0-9a-f]{3,4}|f\d{3}[a-z]?)\b/g) ?? [])];
   return codes.length === 1 ? matchRows(codeRows(text, codes[0]), codes[0]) : null;

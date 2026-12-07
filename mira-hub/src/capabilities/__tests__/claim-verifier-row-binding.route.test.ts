@@ -269,6 +269,17 @@ describe("G01 diagnostic rows through the notebook POST", () => {
       "On | On | (1) | Serious fault on built-in channel.",
       "On | Flashing | Off | Configuration fault.",
     ].join("\n"), "The ERR LED is solid and indicates a serious fault [1].", "Serious fault"],
+    ["SCY RUN on and ERR blinking, what does it mean?", [
+      "RUN | ERR | CH0 | Comments",
+      "On | On | (1) | Serious fault on built-in channel.",
+      "On | Flashing | Off | Configuration fault.",
+    ].join("\n"), "This indicates a serious fault [1].", "Serious fault"],
+    ["What does fault 0x1400 mean?", [
+      "0x1300 Converter alarm. Inspect converter.",
+      "0x1400 Motor timeout. Inspect motor temperature.",
+      "0x14A0 Network fault. Check fieldbus wiring.",
+      "0x1500 Sensor fault. Inspect encoder.",
+    ].join("\n"), "0x1400 means motor timeout. Check fieldbus wiring [1].", "fieldbus wiring"],
   ])("keeps the neighboring row out of the prompt and streamed answer for %s", async (question, content, answer, neighbor) => {
     retrievalReports(null, [{ ...OWN, content, sourcePage: 2, tableModels: null }]);
     const wrongRow = new RegExp(neighbor, "i");

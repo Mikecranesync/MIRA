@@ -62,6 +62,43 @@ describe("G01 diagnostic row boundaries", () => {
     expect(relevantQuoteWindow(SCY_LED_TABLE, "SCY ERR solid")).not.toContain("Configuration fault");
   });
 
+  it("requires both named lamp states on the same row", () => {
+    const question = "SCY RUN on and ERR blinking: what does it mean?";
+    const chunks = cite(SCY_LED_TABLE);
+    const [chunk] = diagnosticEvidence(chunks, question);
+    expect(relevantQuoteWindow(SCY_LED_TABLE, question)).toBe(chunk.content);
+    expect(chunk.content).toContain("Configuration fault");
+    expect(chunk.content).not.toMatch(/Serious fault|Line activity/);
+    expect(citationSupportGaps("This indicates a configuration fault [1].", chunks, question)).toEqual([]);
+    expect(citationSupportGaps("This indicates a serious fault [1].", chunks, question)).toEqual([
+      { citationId: "1", reason: "row" },
+    ]);
+  });
+
+  it("keeps ordinary evidence selection for alternative lamp states", () => {
+    const chunks = cite(SCY_LED_TABLE);
+    expect(diagnosticEvidence(chunks, "SCY RUN on versus ERR blinking: what is the difference?")).toEqual(chunks);
+    expect(diagnosticEvidence(chunks, "SCY ERR on or ERR blinking: what does each mean?")).toEqual(chunks);
+  });
+
+  it("ends a hex fault row at a neighboring code with a different shape", () => {
+    const content = [
+      "0x1300 Converter alarm. Inspect converter.",
+      "0x1400 Motor timeout. Inspect motor temperature.",
+      "0x14A0 Network fault. Check fieldbus wiring.",
+      "0x1500 Sensor fault. Inspect encoder.",
+    ].join("\n");
+    const question = "What does fault 0x1400 mean?";
+    const chunks = cite(content);
+    const [chunk] = diagnosticEvidence(chunks, question);
+    expect(chunk.content).toBe("0x1400 Motor timeout. Inspect motor temperature.");
+    expect(relevantQuoteWindow(content, question)).toBe(chunk.content);
+    expect(citationSupportGaps("0x1400 means motor timeout [1].", chunks, question)).toEqual([]);
+    expect(citationSupportGaps("0x1400 is a motor timeout. Check fieldbus wiring [1].", chunks, question)).toEqual([
+      { citationId: "1", reason: "row" },
+    ]);
+  });
+
   it("keeps the original page when PDF extraction leaves no usable ERR rows", () => {
     const text = "TSX SCY 21601\nRUN ERR CH0 Comments\n(1) Serious fault on built-in channel.\nConfiguration fault.\nKey:\nOff Flashing\nOn";
     expect(relevantQuoteWindow(text, scyQuestion)).toBe(text);

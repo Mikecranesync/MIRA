@@ -5,7 +5,7 @@ import type { IdentityStatus } from "@/lib/equipment-notebooks";
 import { familySqlTerms, inferEquipmentType } from "@/lib/equipment-type";
 import { manufacturerInGroup, manufacturerSearchNames, normalizeManufacturer } from "@/lib/manufacturerNormalize";
 import { FAMILY_ROOTS, MODEL_PATTERNS, ROCKWELL, type ModelMention, familyCovers, modelIdentitiesInText, modelMentionsInText, resolveModelFromObservationText } from "@/capabilities/model-token";
-import { serialInterfaceEvidence, siblingSerialInterfaceQuestion } from "@/capabilities/sibling-serial-interface";
+import { serialInterfaceEvidence, siblingSerialInterfaceQuestion, type ModelSerialInterfaceProof } from "@/capabilities/sibling-serial-interface";
 import { ambiguousSiblingModels } from "@/capabilities/named-model-mismatch";
 import { returnsToRecord } from "@/capabilities/conversation-subject";
 import {
@@ -126,6 +126,8 @@ export interface ManualChunk {
    * verifier binds a quantity by the record's own row with it.
    */
   tableModels?: string[];
+  /** Qualified serial comparisons keep model proofs independent when a physical page is shared. */
+  serialInterfaceProofs?: ModelSerialInterfaceProof[];
   title: string;
   rank: number;
   /**
@@ -2981,7 +2983,10 @@ export async function retrieveNodeChunks(
       opts.diagnostics.serialInterfaceComparison = true;
       opts.diagnostics.searchPath = "per_model_interface";
     }
-    const comparisonChunks = new Map<string, ManualChunk>();
+    const comparisonChunks = new Map<string, ManualChunk & {
+      tableModels: string[];
+      serialInterfaceProofs: ModelSerialInterfaceProof[];
+    }>();
     for (const model of serialComparison) {
       const rows = await runRetrieval(AND_TSQUERY, `${model.label} interface`);
       const candidates = rows.flatMap((r) => {
@@ -2999,11 +3004,15 @@ export async function retrieveNodeChunks(
       if (distinct.size !== 1) continue;
       const [{ chunk, proof }] = candidates;
       const key = citationSourceKey(chunk);
+      const acceptedProof = { ...proof, modelKey: model.key };
       const existing = comparisonChunks.get(key);
       if (!existing) {
-        comparisonChunks.set(key, { ...chunk, content: proof.quote, tableModels: [model.key] });
+        comparisonChunks.set(key, {
+          ...chunk, content: proof.quote, tableModels: [model.key], serialInterfaceProofs: [acceptedProof],
+        });
       } else {
-        existing.tableModels!.push(model.key);
+        existing.tableModels.push(model.key);
+        existing.serialInterfaceProofs.push(acceptedProof);
         if (existing.content !== proof.quote) existing.content += `\n${proof.quote}`;
       }
     }

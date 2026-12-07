@@ -22,6 +22,7 @@ export function siblingSerialInterfaceQuestion(question: string): [ModelNumber, 
 }
 
 export type SerialInterfaceEvidence = { quote: string; standards: string[] };
+export type ModelSerialInterfaceProof = SerialInterfaceEvidence & { modelKey: string };
 const standardsOf = (value: string): string[] =>
   [...value.toUpperCase().matchAll(/232C?|422|485/g)].map(([standard]) => `RS-${standard}`);
 
@@ -84,13 +85,18 @@ export function serialInterfaceEvidence(
     if (!cells.every((cell) => modelCell.test(cell))) return [];
     return cells.flatMap((cell) => {
       const match = namedCell.exec(cell);
-      return match ? [{ quote, standards: standardsOf(match[1]) }] : [];
+      // Keep the verbatim model cell so the citation cannot reintroduce a sibling's claim.
+      return match ? [{ quote: cell, standards: standardsOf(match[1]) }] : [];
     });
   });
   return tableModels.length ? explicit : [...explicit, ...oldTechnicalTableEvidence(lines, model)];
 }
 
-type SerialSource = Parameters<typeof citationSourceKey>[0] & { content: string; tableModels?: string[] };
+type SerialSource = Parameters<typeof citationSourceKey>[0] & {
+  content: string;
+  tableModels?: readonly string[];
+  serialInterfaceProofs?: readonly ModelSerialInterfaceProof[];
+};
 
 /** The lookup already narrowed these pages to exact model evidence. Reuse the
  * same document-and-page numbering as the prompt and source chips. */
@@ -101,7 +107,10 @@ export function siblingSerialInterfaceAnswer(question: string, chunks: readonly 
   const lines = models.map((model) => {
     for (const chunk of chunks) {
       if (!chunk.tableModels?.includes(model.key)) continue;
-      const [evidence] = serialInterfaceEvidence(chunk.content, model);
+      // Merged page text may name standards excluded by the per-model lookup.
+      const evidence = chunk.serialInterfaceProofs
+        ? chunk.serialInterfaceProofs.find(({ modelKey }) => modelKey === model.key)
+        : serialInterfaceEvidence(chunk.content, model, chunk.tableModels)[0];
       if (evidence) return `**${model.label}** uses ${evidence.standards.join(" / ")} [${pages.indexOf(citationSourceKey(chunk)) + 1}].`;
     }
     return `The selected pages don’t verify the interface for **${model.label}**.`;

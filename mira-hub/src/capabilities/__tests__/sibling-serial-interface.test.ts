@@ -1,6 +1,7 @@
 import type { PoolClient } from "pg";
 import { describe, expect, it, vi } from "vitest";
 import { buildGroundedContext, chunksToSources, retrieveNodeChunks } from "@/lib/manual-rag";
+import { relevantQuoteWindow } from "@/lib/quote-window";
 import { siblingSerialInterfaceAnswer } from "@/capabilities/sibling-serial-interface";
 import { pageWithTables, type LayoutItem } from "@/capabilities/table-rows";
 
@@ -72,6 +73,21 @@ describe("G01 sibling serial interface comparison", () => {
     expect(chunksToSources(chunks).map((s) => s.page)).toEqual([15]);
     expect(buildGroundedContext(chunks)).toContain("EL6001: Level interface RS232");
     expect(buildGroundedContext(chunks)).toContain("EL6021: Level interface RS485/422");
+  });
+
+  it("retains each verified interface when qualified evidence shares a physical page", async () => {
+    const { chunks } = await lookup([
+      row("family", 15, "Interface: RS232 (EL6001), RS232 (EL6021)", ["EL6001"]),
+      row("family", 15, "EL6021: Level interface RS485/422", ["EL6021"]),
+    ]);
+
+    expect(chunksToSources(chunks).map((source) => source.page)).toEqual([15]);
+    expect(siblingSerialInterfaceAnswer(QUESTION, chunks)).toBe(
+      "**EL6001** uses RS-232 [1].\n\n**EL6021** uses RS-485 / RS-422 [1].",
+    );
+    const quote = relevantQuoteWindow(chunks[0].content, QUESTION);
+    expect(quote).toContain("EL6021: Level interface RS485/422");
+    expect(quote).not.toContain("RS232 (EL6021)");
   });
 
   it("keeps the absent model unverified and never attributes an unresolved column", async () => {
