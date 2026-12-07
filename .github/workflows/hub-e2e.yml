@@ -84,7 +84,11 @@ jobs:
       - name: E2E — phone reload during Send
         if: steps.changes.outputs.hub == 'true'
         working-directory: mira-hub
-        run: npx playwright test --config=playwright.v3-project-resume.config.ts --project=phone v3-pending-send-reload.spec.ts
+        run: |
+          if ! npx playwright test --config=playwright.v3-project-resume.config.ts --project=phone v3-pending-send-reload.spec.ts; then
+            tail -n 60 "${TMPDIR:-/tmp}"/fixture-build-3941-try*.log || true
+            exit 1
+          fi
 
       # Build once — all three configs reuse this artifact via reuseExistingServer.
       # The fixed AUTH_SECRET matches what each playwright config passes to next start,
