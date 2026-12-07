@@ -4,7 +4,9 @@
  * Env vars (Doppler):
  *   STRIPE_SECRET_KEY                — Stripe API secret
  *   STRIPE_WEBHOOK_SECRET            — Webhook endpoint signing secret (whsec_...)
- *   STRIPE_PRICE_ID                  — Price ID for $97/mo beta subscription (CMMS/Hub)
+ *   STRIPE_PRICE_ID                  — Price ID for legacy $97/mo beta subscription (CMMS/Hub)
+ *   STRIPE_PRICE_SOLO_MONTHLY        — Price ID for new Solo Tech checkout
+ *   STRIPE_PRICE_PLANT_MONTHLY       — Price ID for new Plant Team checkout
  *   STRIPE_DRIVE_COMMANDER_PRICE_ID  — Price ID for Drive Commander Pro ($197/yr annual,
  *                                      Doppler key factorylm/prd:STRIPE_DRIVE_COMMANDER_PRICE_ID)
  *
@@ -15,6 +17,7 @@
  */
 
 import Stripe from "stripe";
+import { miraCheckoutPriceId, type MiraCheckoutPlan } from "../capabilities/checkout-gate.js";
 import { hubUrl } from "../capabilities/hub-origin.js";
 
 let _stripe: Stripe | null = null;
@@ -96,9 +99,9 @@ export async function createPortalSession(
  * Stripe collects email + card on its own hosted page.
  * Used for direct "Buy Now" buttons on the pricing page.
  */
-export async function createDirectCheckoutSession(): Promise<string> {
-  const priceId = process.env.STRIPE_PRICE_ID;
-  if (!priceId) throw new Error("STRIPE_PRICE_ID not set");
+export async function createDirectCheckoutSession(plan?: MiraCheckoutPlan): Promise<string> {
+  const priceId = plan ? miraCheckoutPriceId(plan) : process.env.STRIPE_PRICE_ID;
+  if (!priceId) throw new Error("No recurring Stripe price configured for this checkout");
 
   const stripe = getStripe();
   const base = BASE_URL();
@@ -106,7 +109,7 @@ export async function createDirectCheckoutSession(): Promise<string> {
   // Accounts V2 (new Stripe accounts) rejects customerless Checkout in test mode.
   // Pre-create an anonymous customer so Stripe collects email+card on its hosted page.
   const customer = await stripe.customers.create({
-    metadata: { source: "pricing_page_direct" },
+    metadata: { source: "pricing_page_direct", ...(plan ? { mira_plan: plan } : {}) },
   });
 
   const session = await stripe.checkout.sessions.create({
@@ -116,6 +119,10 @@ export async function createDirectCheckoutSession(): Promise<string> {
     success_url: hubUrl("/v3/?checkout=success"),
     cancel_url: `${base}/pricing?checkout=cancelled`,
     allow_promotion_codes: true,
+    ...(plan ? {
+      metadata: { mira_plan: plan },
+      subscription_data: { metadata: { mira_plan: plan } },
+    } : {}),
   });
 
   if (!session.url) throw new Error("Stripe session created without URL");
