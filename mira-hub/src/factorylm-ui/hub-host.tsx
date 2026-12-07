@@ -308,6 +308,7 @@ export function HubShellHost() {
   // The technician's message from the moment Send is tapped (outgoing-turn.ts).
   const [outgoing, setOutgoing] = useState<Outgoing | null>(null);
   const [busy, setBusy] = useState(false);
+  const [reloadRecoveryUnavailableThread, setReloadRecoveryUnavailableThread] = useState<string | null>(null);
   // The open project's detail could not be read after the retries below.
   const [detailUnavailable, setDetailUnavailable] = useState(false);
   const [waitingToSend, setWaitingToSend] = useState(false);
@@ -876,24 +877,18 @@ export function HubShellHost() {
     }
     // An unclassified failure can be replayed only with the original request payload.
     const outBody = replayOriginal ? body : prepared.body;
-    let pendingKey: string;
+    let pendingKey: string | undefined;
     try {
-      if (!recoveryActor) throw new Error("Session unavailable");
-      pendingKey = keepPendingSend(window.localStorage, recoveryActor, threadId, {
-        body: outBody, composition, question, recoveryId, error: RELOAD_SEND_ERROR,
-      });
-      observedPendingSends.current.add(pendingKey);
+      if (recoveryActor) {
+        pendingKey = keepPendingSend(window.localStorage, recoveryActor, threadId, {
+          body: outBody, composition, question, recoveryId, error: RELOAD_SEND_ERROR,
+        });
+        observedPendingSends.current.add(pendingKey);
+      }
     } catch {
-      benchGate.endSend();
-      dropOutgoing(outgoingOwner.current?.id ?? null);
-      dispatch({ type: "recover-send", threadId, restoreDraft: true, recovery: {
-        ...(retry ?? { body: outBody, composition, question, recoveryId, unposted: true }),
-        error: recoveryActor
-          ? "Not sent. Allow this browser to save the question, then retry."
-          : "Not sent. Wait for your session to load, then retry.",
-      } });
-      return "deferred" as const;
+      // Browser storage can be blocked or full. The live send and retry still work.
     }
+    setReloadRecoveryUnavailableThread(pendingKey ? null : threadId);
     // A send that starts retires a paused composer send's Try again (#5746 r6 F7).
     setSendPaused(false);
     abortRef.current?.abort();
@@ -901,7 +896,9 @@ export function HubShellHost() {
     abortRef.current = ctrl;
     sendAttempts.current.set(threadId, ctrl);
     ctrl.signal.addEventListener("abort", () => {
-      if (explicitStops.current.has(ctrl)) forgetPendingSend(pendingKey);
+      if (recoveryActor && explicitStops.current.has(ctrl)) {
+        forgetPendingSend(pendingSendKey(recoveryActor, threadId, recoveryId));
+      }
     }, { once: true });
     const ownsAttempt = () => sendAttempts.current.get(threadId) === ctrl;
     const ownsVisibleSend = () => ownsAttempt() && selectionRef.current === sel && abortRef.current === ctrl;
@@ -1928,7 +1925,10 @@ export function HubShellHost() {
         adapter={adapter}
         hooks={hooks}
         conversationSurface="assistant"
-        {...(heldNote || draftTargetMessage || attachmentRecoveries?.length || extraRecoveries?.length || confirmedExchange ? { composerAccessory: <>
+        {...(heldNote || draftTargetMessage || attachmentRecoveries?.length || extraRecoveries?.length || confirmedExchange || reloadRecoveryUnavailableThread === view.thread.id ? { composerAccessory: <>
+          {reloadRecoveryUnavailableThread === view.thread.id && <p className="fl-qtarget__browsing" role="status">
+            This browser can’t recover an unfinished send after reload.
+          </p>}
           {confirmedExchange && <div className="fl-qtarget__browsing">
             <p role="status">{confirmedExchange.result.status === "error"
               ? "Refresh the conversation to load the saved turn."

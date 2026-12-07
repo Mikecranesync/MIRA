@@ -34,18 +34,35 @@ function savedTurn(post: ChatPost, answerStatus: "answered" | "error" = "answere
 test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, serviceWorkers: "block" });
 
 const scenarios = [
-  { savedBeforeReload: null, name: "restores the question for explicit Retry" },
-  { savedBeforeReload: "answered", name: "shows the saved answer once" },
-  { savedBeforeReload: "error", name: "shows the saved question and offers explicit Retry for a failed answer" },
+  { savedBeforeReload: null, storageError: null, name: "phone reload restores the question for explicit Retry" },
+  { savedBeforeReload: "answered", storageError: null, name: "phone reload shows the saved answer once" },
+  { savedBeforeReload: "error", storageError: null, name: "phone reload shows the saved question and offers explicit Retry for a failed answer" },
+  { savedBeforeReload: null, storageError: "QuotaExceededError", name: "Send still works when browser storage is full" },
+  { savedBeforeReload: null, storageError: "SecurityError", name: "Send can retry in the current tab when browser storage is blocked" },
 ] as const;
 
-for (const { savedBeforeReload, name: scenario } of scenarios) {
-  test(`phone reload during Send ${scenario} (#6143)`, async ({ page, context, baseURL }) => {
+for (const { savedBeforeReload, storageError, name: scenario } of scenarios) {
+  test(`${scenario} (#6143)`, async ({ page, context, baseURL }) => {
     const origin = assertFixtureOrigin(baseURL, PORT);
     await installSessionCookie(context, baseURL, PORT, {
       uid: USER, tid: TENANT, status: "trial", trialExpiresAt: "2099-01-01T00:00:00.000Z",
     });
     await context.route((url) => url.origin !== origin, (route) => route.abort("blockedbyclient"));
+    if (storageError) {
+      await page.addInitScript(({ prefix, error }) => {
+        if (error === "SecurityError") {
+          Object.defineProperty(window, "localStorage", {
+            get() { throw new DOMException("Storage is blocked", error); },
+          });
+          return;
+        }
+        const write = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (key: string, value: string) {
+          if (key.startsWith(prefix)) throw new DOMException("Unable to save the pending send", error);
+          write.call(this, key, value);
+        };
+      }, { prefix: STORAGE_PREFIX, error: storageError });
+    }
 
     const notebook = {
       ...oracle.detailEmpty.notebook, displayName: "Phone reload fixture", sourceCount: 0,
@@ -88,7 +105,10 @@ for (const { savedBeforeReload, name: scenario } of scenarios) {
       if (method === "POST" && path === `${NOTEBOOK_PATH}/chat`) {
         const post: ChatPost = { body: request.postDataJSON(), wire: request.postData() };
         posts.push(post);
-        if (posts.length === 1) {
+        if (storageError === "SecurityError" && posts.length === 1) {
+          return route.fulfill({ status: 503, json: { error: "temporarily_unavailable" } });
+        }
+        if (!storageError && posts.length === 1) {
           if (savedBeforeReload) saved = savedTurn(post, savedBeforeReload);
           await firstPostHeld;
           // Reload canceled the in-flight browser POST. Release the handler after the test.
@@ -121,6 +141,20 @@ for (const { savedBeforeReload, name: scenario } of scenarios) {
       await expect.poll(() => posts.length).toBe(1);
       const original = posts[0]!;
       expect(original.body).toMatchObject({ message: QUESTION, threadId: THREAD, clientRequestId: expect.any(String) });
+      if (storageError) {
+        if (storageError === "SecurityError") {
+          await expect(retry).toBeEnabled();
+          await retry.tap();
+          await expect.poll(() => posts.length).toBe(2);
+          expect(posts[1]).toEqual(original);
+        }
+        await expect(answer).toBeVisible();
+        await expect(composer).toHaveValue("");
+        await expect(banner).toHaveCount(0);
+        await expect(page.getByText("This browser can’t recover an unfinished send after reload.")).toBeVisible();
+        expect(posts).toHaveLength(storageError === "SecurityError" ? 2 : 1);
+        return;
+      }
       const pendingBeforeReload = await pendingSend(original.body.clientRequestId);
 
       await page.reload({ waitUntil: "domcontentloaded" });
