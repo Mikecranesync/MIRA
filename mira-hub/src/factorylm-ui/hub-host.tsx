@@ -1946,7 +1946,7 @@ export function HubShellHost() {
                 onClick={() => retryRecovery(recovery, check.kind === "review")}>
                 {check.kind === "review" ? "Send saved question to current target" : "Retry saved question"}
               </button>
-              {!recovery.fromReload && <button type="button" disabled={busy} onClick={() => discardRecovery(recovery)}>Discard saved question</button>}
+              <button type="button" disabled={busy} onClick={() => discardRecovery(recovery)}>Discard saved question</button>
             </div>;
           })}
           {draftTargetMessage && <p className="fl-qtarget__browsing" role="status">{draftTargetMessage}</p>}

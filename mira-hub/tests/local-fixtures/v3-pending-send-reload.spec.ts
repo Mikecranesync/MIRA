@@ -33,15 +33,21 @@ function savedTurn(post: ChatPost, answerStatus: "answered" | "error" = "answere
 
 test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, serviceWorkers: "block" });
 
-const scenarios = [
+const scenarios: ReadonlyArray<{
+  savedBeforeReload: "answered" | "error" | null;
+  storageError: "QuotaExceededError" | "SecurityError" | null;
+  name: string;
+  discardAfterReload?: boolean;
+}> = [
   { savedBeforeReload: null, storageError: null, name: "phone reload restores the question for explicit Retry" },
+  { savedBeforeReload: null, storageError: null, discardAfterReload: true, name: "phone reload lets me discard an unretried saved question" },
   { savedBeforeReload: "answered", storageError: null, name: "phone reload shows the saved answer once" },
   { savedBeforeReload: "error", storageError: null, name: "phone reload shows the saved question and offers explicit Retry for a failed answer" },
   { savedBeforeReload: null, storageError: "QuotaExceededError", name: "Send still works when browser storage is full" },
   { savedBeforeReload: null, storageError: "SecurityError", name: "Send can retry in the current tab when browser storage is blocked" },
-] as const;
+];
 
-for (const { savedBeforeReload, storageError, name: scenario } of scenarios) {
+for (const { savedBeforeReload, storageError, discardAfterReload, name: scenario } of scenarios) {
   test(`${scenario} (#6143)`, async ({ page, context, baseURL }) => {
     const origin = assertFixtureOrigin(baseURL, PORT);
     await installSessionCookie(context, baseURL, PORT, {
@@ -176,6 +182,22 @@ for (const { savedBeforeReload, storageError, name: scenario } of scenarios) {
         expect(pendingBeforeReload).toMatchObject({ body: original.body });
         expect(await pendingSend(original.body.clientRequestId)).toMatchObject({ body: original.body });
         expect(posts).toHaveLength(1);
+
+        if (discardAfterReload) {
+          await banner.getByRole("button", { name: "Dismiss", exact: true }).tap();
+          const recovery = page.getByRole("group", { name: "Saved question" });
+          await expect(recovery.getByText(QUESTION, { exact: true })).toBeVisible();
+          await recovery.getByRole("button", { name: "Discard saved question" }).tap();
+          await expect(recovery).toHaveCount(0);
+          await expect.poll(() => pendingSend(original.body.clientRequestId)).toBeNull();
+          await page.reload({ waitUntil: "domcontentloaded" });
+          await expect(conversation).toBeVisible();
+          await expect(composer).toHaveValue("");
+          await expect(banner).toHaveCount(0);
+          await expect(recovery).toHaveCount(0);
+          expect(posts).toHaveLength(1);
+          return;
+        }
 
         await retry.tap();
         await expect.poll(() => posts.length).toBe(2);
