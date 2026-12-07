@@ -3,6 +3,18 @@ import { Hono } from "hono";
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { hubOrigin, hubUrl, PRODUCTION_HUB_ORIGIN } from "../capabilities/hub-origin.js";
+import { isCheckoutEnabled } from "../capabilities/checkout-gate.js";
+import { renderOptionBPricingHtml } from "./pricing-plg.js";
+import { escapeHtml, renderEquipmentGuideHtml, renderKnowledgeHubHtml } from "./content-system.js";
+import {
+  CONTENT_LAST_UPDATED,
+  EQUIPMENT_ALIAS_REDIRECTS,
+  EQUIPMENT_CATALOG_CARDS,
+  EQUIPMENT_GUIDES,
+  EQUIPMENT_GUIDE_BY_PATH,
+  KNOWLEDGE_HUB_FAQS,
+  KNOWLEDGE_PILLARS,
+} from "./equipment-guides-data.js";
 
 interface MarketingManifest {
   routes: Record<string, string>;
@@ -33,6 +45,31 @@ function inScope(pathname: string): boolean {
   return process.env.MIRA_FREE_TECHNICIANS === "true" && process.env.FACTORYLM_MARKETING_NEXT === "true";
 }
 
+function withProofVideoSlots(html: string): string {
+  const hero = html.indexOf('<section class="hero next-hero">');
+  const end = hero < 0 ? -1 : html.indexOf("</section>", hero);
+  if (end < 0) return html;
+  const boundary = end + "</section>".length;
+  const slots = `
+<section class="section tight" aria-label="Field demonstrations" data-proof-videos>
+  <div class="wrap" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:var(--fl-workspace-space-4)">
+    <figure class="card" data-proof-video="bare-hand-belt" style="margin:0">
+      <div aria-hidden="true" style="aspect-ratio:16/9;background:var(--fl-workspace-bg);border:1px solid var(--fl-workspace-line);border-radius:var(--fl-workspace-radius-card);margin-bottom:var(--fl-workspace-space-3)"></div>
+      <figcaption>Bare-Hand Belt Test</figcaption>
+    </figure>
+    <figure class="card" data-proof-video="airplane-mode" style="margin:0">
+      <div aria-hidden="true" style="aspect-ratio:16/9;background:var(--fl-workspace-bg);border:1px solid var(--fl-workspace-line);border-radius:var(--fl-workspace-radius-card);margin-bottom:var(--fl-workspace-space-3)"></div>
+      <figcaption>Airplane Mode Test</figcaption>
+    </figure>
+    <figure class="card" data-proof-video="shift-passdown" style="margin:0">
+      <div aria-hidden="true" style="aspect-ratio:16/9;background:var(--fl-workspace-bg);border:1px solid var(--fl-workspace-line);border-radius:var(--fl-workspace-radius-card);margin-bottom:var(--fl-workspace-space-3)"></div>
+      <figcaption>2 AM Shift Passdown</figcaption>
+    </figure>
+  </div>
+</section>`;
+  return html.slice(0, boundary) + slots + html.slice(boundary);
+}
+
 /** The marketing site never answers on the Hub's own host (Codex F38): nginx
  * proxies a few app-host paths such as /pricing to this service, and a relative
  * redirect there would land in the Hub. Classified by Host ONLY: every ingress
@@ -55,32 +92,66 @@ export async function marketingAliasRedirect(method: string, requestUrl: string,
   const bare = url.pathname.length > 1 ? url.pathname.replace(/\/+$/, "") : url.pathname;
   const slashVariant = bare !== url.pathname && bare !== "";
   if (!inScope(url.pathname) && !(slashVariant && inScope(bare))) return null;
+  if (isCheckoutEnabled()) {
+    if (url.pathname === "/pricing") return null;
+    if (bare === "/pricing" && slashVariant) {
+      return new Response(null, { status: 302, headers: { Location: "/pricing" + url.search, "Cache-Control": "no-store" } });
+    }
+    if (bare === "/buy") {
+      return new Response(null, { status: 302, headers: { Location: "/pricing" + url.search, "Cache-Control": "no-store" } });
+    }
+  }
   const { manifest: map } = await manifest();
-  const target = map.redirects[url.pathname]
-    ?? (slashVariant ? map.redirects[bare] ?? (Object.hasOwn(map.routes, bare) ? bare : undefined) : undefined);
+  const dynamicTarget = EQUIPMENT_ALIAS_REDIRECTS[url.pathname] ?? (slashVariant ? EQUIPMENT_ALIAS_REDIRECTS[bare] : undefined);
+  const dynamicCanonical = bare === "/equipment" || EQUIPMENT_GUIDE_BY_PATH.has(bare);
+  const target = dynamicTarget
+    ?? map.redirects[url.pathname]
+    ?? (slashVariant
+      ? map.redirects[bare] ?? (dynamicCanonical || Object.hasOwn(map.routes, bare) ? bare : undefined)
+      : undefined);
   return target ? new Response(null, { status: 302, headers: { Location: target + url.search, "Cache-Control": "no-store" } }) : null;
 }
 
 /** IndexNow ownership key (public by design: https://www.indexnow.org/documentation). */
 export const INDEXNOW_KEY = "5f78aeeffc5661a1811fb08975c2c8e4";
 const INDEXNOW_KEY_PATH = "/" + INDEXNOW_KEY + ".txt";
-/** Legacy pages the new site retired; dropped from the legacy /sitemap.xml while it is on. */
-const RETIRED_FROM_SITEMAP = new Set(["/pricing", "/cmms", "/assess", "/buy"]);
+/** Legacy/non-indexable pages dropped from the legacy /sitemap.xml while the new site is on. */
+const RETIRED_FROM_SITEMAP = new Set([
+  "/pricing",
+  "/cmms",
+  "/assess",
+  "/buy",
+  "/404",
+  "/login",
+  "/signup",
+  "/admin",
+  "/dashboard",
+  "/billing",
+  "/activated",
+]);
 
 /** The legacy sitemap, minus retired pages, plus every page this adapter serves.
  * The legacy generator (blog + fault-code pages) stays the source of the rest. */
-export function rewriteLegacySitemap(xml: string, routes: string[], origin: string, lastmods: Record<string, string>): string {
+export function rewriteLegacySitemap(
+  xml: string,
+  routes: string[],
+  origin: string,
+  lastmods: Record<string, string>,
+  opts: { readonly includePricing?: boolean } = {},
+): string {
   // Case- and trailing-slash-insensitive, so /CMMS or /cmms/ cannot slip past the retired set.
   const pathOf = (loc: string) => {
     let path: string;
     try { path = new URL(loc).pathname; } catch { path = loc; }
     return (path.length > 1 ? path.replace(/\/+$/, "") : path).toLowerCase();
   };
+  const retired = new Set(RETIRED_FROM_SITEMAP);
+  if (opts.includePricing) retired.delete("/pricing");
   const seen = new Set<string>();
   const kept = xml.replace(/\s*<url>[\s\S]*?<\/url>/g, (block) => {
     const loc = block.match(/<loc>([^<]*)<\/loc>/)?.[1] ?? "";
     const path = pathOf(loc);
-    if (RETIRED_FROM_SITEMAP.has(path) || seen.has(path)) return "";
+    if (retired.has(path) || seen.has(path)) return "";
     seen.add(path);
     return block;
   });
@@ -98,6 +169,9 @@ const CTA_RULES: ReadonlyArray<[pattern: RegExp, cta: string]> = [
   [new RegExp(`^${HUB}/signup/?(?:[?#].*)?$`), "start_free"],
   [new RegExp(`^${HUB}/login/?(?:[?#].*)?$`), "sign_in"],
   [/^\/demo\/?(?:[?#].*)?$/, "request_demo"],
+  [/^https:\/\/calendly\.com\//i, "book_demo_calendly"],
+  [/^\/api\/checkout\/session\/?(?:[?#].*)?$/, "start_team_checkout"],
+  [/^\/api\/billing-portal\/?(?:[?#].*)?$/, "manage_billing"],
   [/^mailto:[^?]*\?(?:.*&)?subject=[^&]*demo/i, "demo_email"],
   [/^\/start\/?(?:[?#].*)?$/, "start_guide"],
   // Every other email link still counts, as a general contact click.
@@ -105,15 +179,30 @@ const CTA_RULES: ReadonlyArray<[pattern: RegExp, cta: string]> = [
 ];
 const POSTHOG_TAG = '<script src="/posthog-init.js" defer></script>';
 
-/** Loads the shared analytics script and tags every conversion link. Runs on the
- * checked HTML before any staging origin rewrite, so Hub links use the production origin. */
+function verificationMetaTags(): string {
+  const tags: string[] = [];
+  const gsc = process.env.GOOGLE_SITE_VERIFICATION?.trim();
+  const bing = process.env.BING_SITE_VERIFICATION?.trim();
+  if (gsc && /^[A-Za-z0-9._-]{8,128}$/.test(gsc)) {
+    tags.push(`<meta name="google-site-verification" content="${escapeHtml(gsc)}">`);
+  }
+  if (bing && /^[A-Za-z0-9._-]{8,128}$/.test(bing)) {
+    tags.push(`<meta name="msvalidate.01" content="${escapeHtml(bing)}">`);
+  }
+  return tags.length ? tags.map((t) => `  ${t}`).join("\n") + "\n" : "";
+}
+
+/** Loads the shared analytics script, optional webmaster verification meta tags,
+ * and tags every conversion link. Runs on the checked HTML before any staging
+ * origin rewrite, so Hub links use the production origin. */
 export function instrumentMarketingHtml(html: string): string {
-  const out = html.replace(/<a\b([^>]*?)\bhref="([^"]*)"/g, (tag, before: string, href: string) => {
+  const out = html.replace(/<a\b([^>]*?)\bhref="([^"]*)"([^>]*)>/g, (tag, before: string, href: string, after: string) => {
     if (/\bdata-cta=/.test(tag)) return tag;
     const cta = CTA_RULES.find(([pattern]) => pattern.test(href))?.[1];
-    return cta ? `<a${before}data-cta="${cta}" href="${href}"` : tag;
+    return cta ? `<a${before}data-cta="${cta}" href="${href}"${after}>` : tag;
   });
-  return out.includes(POSTHOG_TAG) ? out : out.replace("</head>", `  ${POSTHOG_TAG}\n</head>`);
+  const headExtras = `${verificationMetaTags()}${out.includes(POSTHOG_TAG) ? "" : `  ${POSTHOG_TAG}\n`}`;
+  return headExtras ? out.replace("</head>", `${headExtras}</head>`) : out;
 }
 
 export function createFactorylmMarketingRouter() {
@@ -129,17 +218,59 @@ export function createFactorylmMarketingRouter() {
       await next();
       const legacy = c.res;
       if (legacy.status !== 200 || !(legacy.headers.get("content-type") ?? "").includes("xml")) return;
-      const routes = Object.keys(map.routes).filter((route) => route !== "/404");
-      // lastmod is the edit date recorded in the checked sitemap-site.xml, never the request date.
+      const includePricing = isCheckoutEnabled();
+      const dynamicRoutes = ["/equipment", ...EQUIPMENT_GUIDES.map((g) => g.path), ...(includePricing ? ["/pricing"] : [])];
+      const routes = [...new Set([...Object.keys(map.routes).filter((route) => route !== "/404"), ...dynamicRoutes])];
+      // lastmod is the edit date recorded in the checked sitemap-site.xml or guide metadata, never the request date.
       const own = (await readFile(new URL("site/sitemap-site.xml", directory), "utf8"))
         .matchAll(/<loc>https:\/\/factorylm\.com([^<]*)<\/loc><lastmod>([^<]*)<\/lastmod>/g);
-      const lastmods = Object.fromEntries([...own].map((m) => [m[1], m[2]]));
-      const xml = rewriteLegacySitemap(await legacy.text(), routes, "https://factorylm.com", lastmods);
+      const lastmods: Record<string, string> = {
+        "/equipment": CONTENT_LAST_UPDATED,
+        ...(includePricing ? { "/pricing": CONTENT_LAST_UPDATED } : {}),
+        ...Object.fromEntries(EQUIPMENT_GUIDES.map((g) => [g.path, g.updated])),
+        ...Object.fromEntries([...own].map((m) => [m[1], m[2]])),
+      };
+      const xml = rewriteLegacySitemap(await legacy.text(), routes, "https://factorylm.com", lastmods, { includePricing });
       c.res = new Response(c.req.method === "HEAD" ? null : xml, {
         status: 200,
-        headers: { "Content-Type": "application/xml; charset=utf-8", "X-FactoryLM-Site": "next-" + identity },
+        headers: {
+          "Content-Type": "application/xml; charset=utf-8",
+          "Content-Length": String(Buffer.byteLength(xml)),
+          "X-FactoryLM-Site": "next-" + identity,
+        },
       });
       return;
+    }
+    const renderDynamicHtml = (rawHtml: string): Response => {
+      const staging = hubOrigin() !== PRODUCTION_HUB_ORIGIN;
+      const body = instrumentMarketingHtml(rawHtml)
+        .replaceAll(PRODUCTION_HUB_ORIGIN + "/signup/", hubUrl("/signup/"))
+        .replaceAll(PRODUCTION_HUB_ORIGIN + "/login/", hubUrl("/login/"));
+      const headers: Record<string, string> = {
+        "Content-Type": "text/html; charset=utf-8",
+        "Content-Length": String(Buffer.byteLength(body)),
+        "Cache-Control": "no-cache",
+        "X-FactoryLM-Site": "next-" + identity,
+      };
+      if (staging) headers["X-Robots-Tag"] = "noindex, nofollow";
+      return new Response(c.req.method === "HEAD" ? null : body, { status: 200, headers });
+    };
+    if (url.pathname === "/pricing" && isCheckoutEnabled()) {
+      return renderDynamicHtml(renderOptionBPricingHtml({ checkoutStatus: url.searchParams.get("checkout") }));
+    }
+    if (url.pathname === "/equipment") {
+      return renderDynamicHtml(
+        renderKnowledgeHubHtml({
+          updated: CONTENT_LAST_UPDATED,
+          equipmentCards: EQUIPMENT_CATALOG_CARDS,
+          pillars: KNOWLEDGE_PILLARS,
+          faqs: KNOWLEDGE_HUB_FAQS,
+        }),
+      );
+    }
+    const equipmentGuide = EQUIPMENT_GUIDE_BY_PATH.get(url.pathname);
+    if (equipmentGuide) {
+      return renderDynamicHtml(renderEquipmentGuideHtml(equipmentGuide));
     }
     let file = map.routes[url.pathname];
     if (url.pathname.startsWith("/factorylm-next-assets/")) {
@@ -154,7 +285,8 @@ export function createFactorylmMarketingRouter() {
     const bytes = await readFile(new URL("site/" + file, directory));
     const html = file.endsWith(".html");
     const staging = hubOrigin() !== PRODUCTION_HUB_ORIGIN;
-    const body = html ? instrumentMarketingHtml(bytes.toString("utf8"))
+    const source = html ? bytes.toString("utf8") : "";
+    const body = html ? instrumentMarketingHtml(url.pathname === "/" ? withProofVideoSlots(source) : source)
       .replaceAll(PRODUCTION_HUB_ORIGIN + "/signup/", hubUrl("/signup/"))
       .replaceAll(PRODUCTION_HUB_ORIGIN + "/login/", hubUrl("/login/")) : bytes;
     const headers = {

@@ -5,7 +5,11 @@ import { createFactorylmMarketingRouter, INDEXNOW_KEY } from "./marketing-next";
 const priorFlag = process.env.FACTORYLM_MARKETING_NEXT;
 const priorHub = process.env.PLG_HUB_URL;
 const priorFree = process.env.MIRA_FREE_TECHNICIANS;
-beforeEach(() => { process.env.MIRA_FREE_TECHNICIANS = "true"; });
+const priorCheckout = process.env.PLG_CHECKOUT_ENABLED;
+beforeEach(() => {
+  process.env.MIRA_FREE_TECHNICIANS = "true";
+  delete process.env.PLG_CHECKOUT_ENABLED;
+});
 afterEach(() => {
   if (priorFlag === undefined) delete process.env.FACTORYLM_MARKETING_NEXT;
   else process.env.FACTORYLM_MARKETING_NEXT = priorFlag;
@@ -13,6 +17,8 @@ afterEach(() => {
   else process.env.PLG_HUB_URL = priorHub;
   if (priorFree === undefined) delete process.env.MIRA_FREE_TECHNICIANS;
   else process.env.MIRA_FREE_TECHNICIANS = priorFree;
+  if (priorCheckout === undefined) delete process.env.PLG_CHECKOUT_ENABLED;
+  else process.env.PLG_CHECKOUT_ENABLED = priorCheckout;
 });
 
 function app() {
@@ -215,4 +221,65 @@ describe("next FactoryLM public adapter", () => {
     process.env.FACTORYLM_MARKETING_NEXT = "false";
     expect(await (await server.request("/")).json()).toMatchObject({ upstream: true });
   });
+
+  test("PLG_CHECKOUT_ENABLED=1 serves the Option B pricing page and routes /buy to /pricing", async () => {
+    process.env.FACTORYLM_MARKETING_NEXT = "true";
+    process.env.PLG_CHECKOUT_ENABLED = "1";
+    process.env.PLG_HUB_URL = "https://app-staging.factorylm.com";
+    const server = app();
+
+    const response = await server.request("/pricing");
+    const html = await response.text();
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toContain("text/html");
+    expect(response.headers.get("x-robots-tag")).toBe("noindex, nofollow");
+    expect(response.headers.get("content-length")).toBe(String(Buffer.byteLength(html)));
+    expect(html).toContain("Solo Tech");
+    expect(html).toContain("$0");
+    expect(html).toContain("Plant Team");
+    expect(html).toContain("$29");
+    expect(html).toContain("$499");
+    expect(html).toContain("$2,500+");
+    expect(html).toContain('data-plan="free"');
+    expect(html).toContain('href="/api/checkout/session?product=solo-tech"');
+    expect(html).toContain('href="/api/checkout/session?product=plant-team"');
+    expect(html).toContain('href="/demo?intent=connected-pilot"');
+    expect(html).not.toContain("$97");
+    expect(html).toContain('href="/api/billing-portal"');
+    expect(html).toContain('href="https://app-staging.factorylm.com/signup/"');
+    expect(html).not.toContain('href="https://app.factorylm.com/signup/"');
+
+    const head = await server.request("/pricing", { method: "HEAD" });
+    expect(head.status).toBe(200);
+    expect(head.headers.get("content-length")).toBe(response.headers.get("content-length"));
+    expect(await head.text()).toBe("");
+
+    const cancelled = await (await server.request("/pricing?checkout=cancelled")).text();
+    expect(cancelled).toContain('data-checkout-status="cancelled"');
+    const errored = await (await server.request("/pricing?checkout=error")).text();
+    expect(errored).toContain('data-checkout-status="error"');
+
+    const slashPricing = await server.request("/pricing/?utm_source=tablet");
+    expect(slashPricing.status).toBe(302);
+    expect(slashPricing.headers.get("location")).toBe("/pricing?utm_source=tablet");
+    expect(slashPricing.headers.get("cache-control")).toBe("no-store");
+
+    const buy = await server.request("/buy?from=hub-upgrade");
+    expect(buy.status).toBe(302);
+    expect(buy.headers.get("location")).toBe("/pricing?from=hub-upgrade");
+    expect(buy.headers.get("cache-control")).toBe("no-store");
+  });
+});
+
+test("marketing landing includes three responsive proof-video slots without playback", async () => {
+  process.env.FACTORYLM_MARKETING_NEXT = "true";
+  const html = await (await app().request("/")).text();
+  for (const [key, title] of [
+    ["bare-hand-belt", "Bare-Hand Belt Test"],
+    ["airplane-mode", "Airplane Mode Test"],
+    ["shift-passdown", "2 AM Shift Passdown"],
+  ]) {
+    expect(html).toContain('data-proof-video="' + key + '"');
+    expect(html).toContain("<figcaption>" + title + "</figcaption>");
+  }
 });

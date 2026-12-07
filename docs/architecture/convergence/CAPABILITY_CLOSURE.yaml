@@ -241,7 +241,8 @@ capabilities:
     acknowledged_rules: []
     promotion_criteria:
       - "DONE 2026-09-06 - production smoke + cross-device proof passed (see evidence)."
-    review_by: "2026-12-05"
+      - "REVIEW DEFERRED 2026-12-05 -> 2027-03-06 (reason): owner-approved routine quarterly review bump (Mike, 2026-12-06) after the date lapsed at UTC midnight; private_notebook_turns remains production_enabled unchanged."
+    review_by: "2027-03-06"
 
   - id: approved_context_retrieval
     purpose: >-

@@ -7,12 +7,18 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { app } from "../server.js";
 
-const prior = { next: process.env.FACTORYLM_MARKETING_NEXT, free: process.env.MIRA_FREE_TECHNICIANS };
+const prior = {
+  next: process.env.FACTORYLM_MARKETING_NEXT,
+  free: process.env.MIRA_FREE_TECHNICIANS,
+  checkout: process.env.PLG_CHECKOUT_ENABLED,
+};
 afterEach(() => {
   if (prior.next === undefined) delete process.env.FACTORYLM_MARKETING_NEXT;
   else process.env.FACTORYLM_MARKETING_NEXT = prior.next;
   if (prior.free === undefined) delete process.env.MIRA_FREE_TECHNICIANS;
   else process.env.MIRA_FREE_TECHNICIANS = prior.free;
+  if (prior.checkout === undefined) delete process.env.PLG_CHECKOUT_ENABLED;
+  else process.env.PLG_CHECKOUT_ENABLED = prior.checkout;
 });
 
 const STAGING = "https://staging-web.factorylm.test";
@@ -118,4 +124,46 @@ describe("marketing aliases through the full server", () => {
     for (const added of ["/mira", "/free-technicians", "/start", "/demo", "/about"]) expect(locs).toContain(added);
     expect(new Set(locs).size).toBe(locs.length);
   });
+
+  test("PLG_CHECKOUT_ENABLED=1 serves Option B /pricing on staging web and normalizes /buy → /pricing", async () => {
+    process.env.FACTORYLM_MARKETING_NEXT = "true";
+    process.env.MIRA_FREE_TECHNICIANS = "true";
+    process.env.PLG_CHECKOUT_ENABLED = "1";
+    const pricing = await app.request(`${STAGING}/pricing`, { headers: { host: "staging-web.factorylm.test" } });
+    expect(pricing.status).toBe(200);
+    const body = await pricing.text();
+    expect(body).toContain("$499");
+    expect(body).toContain('href="/api/checkout/session?product=plant-team"');
+
+    const buy = await app.request(`${STAGING}/buy/?from=qr`, { headers: { host: "staging-web.factorylm.test" } });
+    expectSameOriginAlias(buy, "/pricing?from=qr");
+
+    const appHost = await app.request("https://app.factorylm.com/pricing", { headers: { host: "app.factorylm.com" } });
+    expect(appHost.status).not.toBe(302);
+  });
+});
+
+test("real MIRA checkout route is disabled by default even for a direct plan URL", async () => {
+  delete process.env.PLG_CHECKOUT_ENABLED;
+  const response = await app.request(STAGING + "/api/checkout/session?product=plant-team");
+  expect(response.status).toBe(410);
+});
+
+test("unknown paid plan fails before any Stripe calls when checkout is enabled", async () => {
+  process.env.PLG_CHECKOUT_ENABLED = "1";
+  const response = await app.request(STAGING + "/api/checkout/session?product=unrecognised");
+  expect(response.status).toBe(400);
+});
+
+test("real Terms keep the service agreement and include the MIRA advisory boundary", async () => {
+  const response = await app.request(STAGING + "/terms");
+  const html = await response.text();
+  expect(response.status).toBe(200);
+  expect(html).toContain("Terms of Service");
+  expect(html).toContain("6. Termination");
+  expect(html).toContain('id="mira-advisory-only"');
+  expect(html).toContain("read-only connections");
+  expect(html).toContain("qualified, licensed technician");
+  expect(html).toContain("OSHA 1910.147");
+  expect(html).toContain("NFPA 70E");
 });

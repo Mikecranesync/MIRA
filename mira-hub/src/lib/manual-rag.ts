@@ -1,4 +1,5 @@
 import type { PoolClient } from "pg";
+import gs10Pack from "@/lib/drive-packs/gs10-pack.json";
 import { citationPageLabel } from "@/lib/citation-page";
 import type { IdentityStatus } from "@/lib/equipment-notebooks";
 import { familySqlTerms, inferEquipmentType } from "@/lib/equipment-type";
@@ -44,7 +45,9 @@ import {
 import {
   asksAboutElectricalHazard,
   codeTokenMatcher,
+  driveRampParameter,
   expandIndustrialQuery,
+  isBareReferentialFollowup,
   withRawCodeTokens,
   withoutIdentityCodes,
   identityTokens,
@@ -2038,7 +2041,17 @@ export async function retrieveNodeChunks(
     return [];
   }
 
-  const requestedModel = resolveModelFromObservationText(modelQuestion);
+  const rampParameter = driveRampParameter(opts.rawQuery ?? q);
+  const resolvedModel = resolveModelFromObservationText(modelQuestion);
+  // A GS10 family name paired with one of its members (GS10/GS11N) can
+  // identify one drive. Keep the member's normal document-applicability check.
+  const namedModels = docScopeOnly && rampParameter && resolvedModel.ambiguous
+    ? modelIdentitiesInText(modelQuestion)
+    : new Set<string>();
+  const namedGs10Member = namedModels.size === 2 && namedModels.has("GS10")
+    ? [...namedModels].find((model) => familyCovers("GS10", model))
+    : undefined;
+  const requestedModel = namedGs10Member ? { model: namedGs10Member, ambiguous: false } : resolvedModel;
   // 2026-10-17 prod-test item 1 (stacked on #4469): the question is not the
   // only source of model identity. The notebook is bound to ONE confirmed
   // machine (`opts.identity.model`, from the notebook row), and most
@@ -2379,6 +2392,22 @@ export async function retrieveNodeChunks(
     withoutIdentityCodes(withRawCodeTokens(expandIndustrialQuery(q), opts.rawQuery), opts.identity),
     requestedModel.model && !requestedModel.ambiguous ? { model: requestedModel.model } : null,
   );
+  const scopeModel = requestedModel.model ?? (identityConfirmed ? notebookModel : null);
+  // Use the drive pack as search vocabulary. Every resulting passage still
+  // passes the selected-document, tenant, revision and model admission checks.
+  const gs10RampParameter = docScopeOnly && !requestedModel.ambiguous && scopeModel &&
+    (scopeModel === "GS10" || familyCovers("GS10", scopeModel)) && rampParameter &&
+    !/\b(?:jog|s[ -]curve|p\d{2}[.-]\d{2})\b/i.test(opts.rawQuery ?? q)
+    ? gs10Pack.parameters.find((parameter) =>
+      parameter.name.toLowerCase() === `${rampParameter.name} ${rampParameter.index ?? "1"}`)
+    : undefined;
+  if (gs10RampParameter) {
+    expanded = {
+      ...expanded,
+      exactTokens: [...expanded.exactTokens, gs10RampParameter.parameter_id],
+      phrases: [...expanded.phrases, gs10RampParameter.name],
+    };
+  }
   // Query rewrite (NOTEBOOK_QUERY_REWRITE, query-rewrite.ts): the technician's
   // post restated in the manual's own vocabulary. ONE extra OR variant — it
   // joins the synonym passes below and feeds the rerank's synonym terms, and
@@ -2529,7 +2558,7 @@ export async function retrieveNodeChunks(
   // lane. Exact copies in one source consume one context slot, not one per
   // repeated page. Full text keeps differing qualifiers/warnings distinct.
   const pool: Record<string, unknown>[] = [];
-  const seen = new Set<string>();
+  const seen = new Map<string, Record<string, unknown>>();
   // A notebook is a document boundary, not proof that every attached manual
   // covers the model in the current question. Reject an explicitly different
   // model before ranking; a sibling manual must never become citation evidence.
@@ -2539,9 +2568,9 @@ export async function retrieveNodeChunks(
   // (so "which model is this" and "which identities does that resolve to"
   // never disagree). Null when the query named no single model — the filter
   // below is then skipped entirely, same as before.
-  const requestedIdentities: Set<string> | null = questionScoped
-    ? modelIdentitiesInText(modelQuestion)
-    : null;
+  const requestedIdentities: Set<string> | null = namedGs10Member
+    ? new Set([namedGs10Member])
+    : questionScoped ? modelIdentitiesInText(modelQuestion) : null;
   const keyOf = (r: Record<string, unknown>) =>
     JSON.stringify([r.doc_id, r.source_url, String(r.content ?? "")]);
   // CV-101 S6: what the named-ask refusals below declared. The claim "this
@@ -2896,8 +2925,15 @@ export async function retrieveNodeChunks(
       if (!admit(r)) continue;
       admitted++;
       const key = keyOf(r);
-      if (seen.has(key)) continue;
-      seen.add(key);
+      const prev = seen.get(key);
+      if (prev) {
+        // Exact-token lanes insert candidates at rank 0 before the last-resort
+        // OR pass runs; keep the highest lexical rank seen for the chunk so its
+        // IDF coverage multiplier is not zeroed out by an earlier rank-0 insert.
+        if (Number(r.rank ?? 0) > Number(prev.rank ?? 0)) prev.rank = r.rank;
+        continue;
+      }
+      seen.set(key, r);
       pool.push(r);
     }
     return admitted;
@@ -2922,9 +2958,23 @@ export async function retrieveNodeChunks(
     if (rewritten !== undefined && v === rewritten) add(await runRetrieval(OR_TSQUERY, v));
     else await addLexical(OR_TSQUERY, v);
   }
+  // When the technician sent a bare referential follow-up ("ok so what do i do
+  // first") and buildRetrievalQuery augmented `q` with the thread's fault code
+  // or subject ("F004"), running rare-term / bare-OR / vector / question-IDF /
+  // cross-encoder on the bare filler words (`rawQ`) scores generic "OK"/"first"
+  // pages above the exact-matched fault page and suppresses the augmented OR
+  // recall pass. Keep `rawQ` for model-scope ownership (`ownQuestion`) and
+  // non-bare follow-ups; use the augmented `q` in those retrieval lanes.
+  const rawQ = opts.rawQuery?.trim();
+  // Photo-augmented queries carry quoted display literals and are controlled by
+  // `opts.includeQueryRecall`; conversation-augmented bare follow-ups carry
+  // unquoted thread tokens and switch the retrieval focus lanes onto `q`.
+  const photoAugmented = Boolean(rawQ && /"[^"]+"/.test(q) && !/"[^"]+"/.test(rawQ));
+  const bareFollowup = Boolean(rawQ && rawQ !== q && !photoAugmented && isBareReferentialFollowup(rawQ));
+  const retrievalFocusQuery = bareFollowup ? q : (rawQ || expanded.variants[0]);
   // Recall for the question's rare words. Not lexical coverage: the full OR pass
   // below must still run when the AND and synonym passes found nothing.
-  if (!lexicalV2) add(await runRetrieval(RARE_TSQUERY, opts.rawQuery?.trim() || expanded.variants[0]));
+  if (!lexicalV2) add(await runRetrieval(RARE_TSQUERY, retrievalFocusQuery));
   add(await runExactLane(expanded.exactTokens.map((t) => `%${t}%`)));
   // Garage pilot L3: the record's own catalog number is one more exact term, so
   // the row chunk holding its column ("GS11N-20P2: CT Rated Input Current …")
@@ -2947,9 +2997,11 @@ export async function retrieveNodeChunks(
   // Message-native pass: when the query was conversation-augmented, the raw
   // words get their own OR pass — otherwise the thread's exact IDs dominate
   // every variant and the chunk answering the message's OWN subject (keypad
-  // navigation) never enters the pool.
-  const rawQ = opts.rawQuery?.trim();
-  if (rawQ && rawQ !== q) await addLexical(OR_TSQUERY, rawQ);
+  // navigation) never enters the pool. Skip when `rawQ` is a bare referential
+  // follow-up with no topic words of its own ("ok so what do i do first"),
+  // whose filler words otherwise swamp the pool and suppress `expanded.variants[0]`
+  // OR recall below.
+  if (rawQ && rawQ !== q && !bareFollowup) await addLexical(OR_TSQUERY, rawQ);
   if (opts.includeQueryRecall === true) await addLexical(OR_TSQUERY, expanded.variants[0]);
 
   // Broad/enumeration questions ("what comm options?", "all the ways to command
@@ -2960,7 +3012,7 @@ export async function retrieveNodeChunks(
   // vocabulary so every proven facet lands in the pool; the answer still cites
   // and only lists a facet an excerpt proves.
   const broad = classifyBroad(q);
-  const intent = broad.broad ? "broad" : classifyIntent(q);
+  const intent = broad.broad ? "broad" : gs10RampParameter ? "param_lookup" : classifyIntent(q);
   if (broad.broad) {
     for (const facet of broad.facets) add(await runRetrieval(OR_TSQUERY, facet));
   } else if (intent === "comm") {
@@ -3022,7 +3074,7 @@ export async function retrieveNodeChunks(
   // embedder past its timeout, 2026-10-19 staging) looks identical to BM25.
   let vectorLane = "off";
   if (hybridRetrievalEnabled()) {
-    const embedded = await embedQueryDetailed(opts.rawQuery ?? q);
+    const embedded = await embedQueryDetailed(bareFollowup ? q : (opts.rawQuery ?? q));
     const queryVec = "vec" in embedded ? embedded.vec : null;
     if (!("vec" in embedded)) {
       vectorLane = `skipped_${embedded.reason}`;
@@ -3094,7 +3146,7 @@ export async function retrieveNodeChunks(
           const key = keyOf(r);
           if (!vectorKeys.includes(key)) vectorKeys.push(key);
           if (!seen.has(key)) {
-            seen.add(key);
+            seen.set(key, r);
             pool.push(r);
             vectorOnlyKeys.add(key);
           }
@@ -3147,7 +3199,7 @@ export async function retrieveNodeChunks(
     const catalogNames = identityTokens({ model: [...(requestedIdentities ?? [])]
       .filter((id) => isCatalogIdentity(id) && familyCovers("GS10", id.split("-")[0]))
       .join(" ") });
-    const rawQuestion = opts.rawQuery?.trim() || q;
+    const rawQuestion = bareFollowup ? q : (rawQ || q);
     const topicQuestion = rawQuestion.replace(/[a-z0-9]+/gi, (word) => catalogNames.has(word.toLowerCase()) ? " " : word);
     const idfQuestion = /[a-z0-9]/i.test(topicQuestion) ? topicQuestion : rawQuestion;
     const idfParams: unknown[] = [tenantId, boundBm25Query(idfQuestion), nodeIds, POOL, ...docParams, ...approvedParams];
@@ -3285,7 +3337,7 @@ export async function retrieveNodeChunks(
     const head = hybridRanked.slice(0, rerankPool());
     let fallbackReason: string | undefined;
     const rerankStart = Date.now();
-    const scores = await rerankScores(opts.rawQuery ?? q, head.map((c) => c.content), {
+    const scores = await rerankScores(bareFollowup ? q : (opts.rawQuery ?? q), head.map((c) => c.content), {
       log: (reason, detail) => {
         fallbackReason = reason;
         logRerankFallback(reason, detail);
@@ -3344,7 +3396,12 @@ export async function retrieveNodeChunks(
     }
   }
   if (recordRowsSeated > 0) setSpanAttrs({ "mira.retrieval.record_rows_seated": recordRowsSeated });
-  const rerankedAll = prioritizeCurrentCodeEvidence(seated, expanded.currentCodeTokens);
+  // A direct parameter definition from the selected documents leads a page
+  // that merely mentions the ramp, even if the latter matches more question words.
+  const leadingTerms = gs10RampParameter
+    ? [`${gs10RampParameter.parameter_id} ${gs10RampParameter.name}`]
+    : expanded.currentCodeTokens;
+  const rerankedAll = prioritizeCurrentCodeEvidence(seated, leadingTerms);
   // Facet-guaranteed slots (answer completeness): rerank picks the BEST chunks
   // overall, so one family (e.g. overload) can fill every slot while a planned
   // facet (overcurrent) sits uncovered in the pool. Every facet with pool

@@ -35,7 +35,8 @@ import { serveStatic } from "hono/bun";
 import { cors } from "hono/cors";
 import { deployIdentity } from "./capabilities/deploy-identity.js";
 import { hubUrl } from "./capabilities/hub-origin.js";
-import { isCheckoutEnabled } from "./capabilities/checkout-gate.js";
+import { isCheckoutEnabled, isMiraCheckoutPlan, miraCheckoutPriceId } from "./capabilities/checkout-gate.js";
+import { withAdvisoryTerms } from "./factorylm-ui/advisory-terms.js";
 import { createFactorylmMarketingRouter, marketingAliasRedirect } from "./factorylm-ui/marketing-next.js";
 import {
   submitPilotRequest,
@@ -529,7 +530,7 @@ app.get("/privacy", async (c) => {
 
 app.get("/terms", async (c) => {
   const file = Bun.file("./public/terms.html");
-  return new Response(await file.text(), {
+  return new Response(withAdvisoryTerms(await file.text()), {
     headers: { "Content-Type": "text/html; charset=utf-8" },
   });
 });
@@ -1224,8 +1225,15 @@ app.get("/api/checkout/session", async (c) => {
       return c.redirect("/pricing?product=drive-commander-pro&checkout=error", 303);
     }
   }
+  // A direct link cannot bypass the marketing checkout gate.
+  if (!isCheckoutEnabled()) return c.json({ error: "Online MIRA checkout is unavailable." }, 410);
+  if (product !== undefined && !isMiraCheckoutPlan(product)) {
+    return c.json({ error: "Unknown MIRA checkout plan." }, 400);
+  }
+  const plan = product;
+  if (plan && !miraCheckoutPriceId(plan)) return c.redirect("/pricing?checkout=error", 303);
   try {
-    const url = await createDirectCheckoutSession();
+    const url = await createDirectCheckoutSession(plan);
     return c.redirect(url, 303);
   } catch (err) {
     console.error("[checkout/session] Error:", err);

@@ -286,3 +286,54 @@ it("SQL assertions: tenant_id = $1::uuid and $2::ltree present in the run/window
     expect(call.sql).toMatch(/uns_path <@ \$2::ltree/);
   }
 });
+
+const trendRequest = () => new Request("http://t?view=live-trend");
+const trendTags = ["[default]MIRA_IOCheck/VFD/vfd_torque", "[default]MIRA_IOCheck/VFD/vfd_motor_rpm"];
+function trendRow(tag: string, numeric: string) {
+  return {
+    plc_tag: tag, last_value_numeric: numeric, last_seen_at: new Date().toISOString(),
+    latest_quality: "good", simulated: false, expected_freshness_seconds: null,
+  };
+}
+
+it("reads just the bound tenant's cached drive pair and converts torque to percent", async () => {
+  const torque = trendRow(trendTags[0], "55");
+  const client = mockClient([KG_HIT, [/FROM live_signal_cache/, { rows: [torque, trendRow(trendTags[1], "0")] }]]);
+  wire(client);
+
+  const res = await GET(trendRequest(), { params });
+  expect(res.headers.get("cache-control")).toBe("private, no-store");
+  expect(await res.json()).toEqual({ sample: { at: torque.last_seen_at, torquePct: 5.5, speedRpm: 0 } });
+  expect(client.calls).toHaveLength(2);
+  expect(client.calls[0].values).toEqual([ctx.tenantId, ID]);
+  expect(client.calls[1].values).toEqual([ctx.tenantId, UNS_PATH, trendTags]);
+  expect(client.calls[1].sql).toMatch(/tenant_id = \$1::uuid[\s\S]+uns_path <@ \$2::ltree[\s\S]+plc_tag = ANY/);
+});
+
+it.each([
+  { latest_quality: "bad" },
+  { simulated: true },
+  { last_seen_at: new Date(Date.now() - 30_000).toISOString() },
+  { last_value_numeric: null },
+])("does not offer a current pair when either reading is unusable (%j)", async (overrides) => {
+  wire(mockClient([
+    KG_HIT,
+    [/FROM live_signal_cache/, { rows: [trendRow(trendTags[0], "55"), { ...trendRow(trendTags[1], "1200"), ...overrides }] }],
+  ]));
+  expect(await (await GET(trendRequest(), { params })).json()).toEqual({ sample: null });
+});
+
+it("does not read telemetry without a tenant-owned asset binding", async () => {
+  const client = mockClient([KG_MISS]);
+  wire(client);
+  expect(await (await GET(trendRequest(), { params })).json()).toEqual({ sample: null });
+  expect(client.calls).toHaveLength(1);
+});
+
+it("decodes a reverse-speed GS10 register as signed RPM", async () => {
+  wire(mockClient([
+    KG_HIT,
+    [/FROM live_signal_cache/, { rows: [trendRow(trendTags[0], "55"), trendRow(trendTags[1], "65249")] }],
+  ]));
+  expect(await (await GET(trendRequest(), { params })).json()).toMatchObject({ sample: { speedRpm: -287 } });
+});

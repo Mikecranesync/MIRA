@@ -1,6 +1,6 @@
 import { describe, test, expect, mock } from "bun:test";
 import { Hono } from "hono";
-import { isCheckoutEnabled } from "./checkout-gate";
+import { isCheckoutEnabled, isMiraCheckoutPlan, miraCheckoutPriceId } from "./checkout-gate";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -97,7 +97,7 @@ describe("the real server.ts wiring — guards against the gate being removed fr
 
   test("checkout-gate is imported", () => {
     expect(serverSrc).toContain(
-      'import { isCheckoutEnabled } from "./capabilities/checkout-gate.js";'
+      'import { isCheckoutEnabled, isMiraCheckoutPlan, miraCheckoutPriceId } from "./capabilities/checkout-gate.js";'
     );
   });
 
@@ -130,5 +130,20 @@ describe("the real server.ts wiring — guards against the gate being removed fr
     const nextGateIdx = serverSrc.indexOf("isCheckoutEnabled()", webhookIdx);
     expect(sigHeaderIdx).toBeGreaterThan(webhookIdx);
     expect(nextGateIdx === -1 || nextGateIdx > sigHeaderIdx).toBe(true);
+  });
+});
+
+describe("Option B paid SKU selection", () => {
+  test("selects only the requested trusted plan price", () => {
+    const env = { STRIPE_PRICE_SOLO_MONTHLY: " price_test_solo ", STRIPE_PRICE_PLANT_MONTHLY: "price_test_plant" };
+    expect(miraCheckoutPriceId("solo-tech", env)).toBe("price_test_solo");
+    expect(miraCheckoutPriceId("plant-team", env)).toBe("price_test_plant");
+    expect(isMiraCheckoutPlan("connected-pilot")).toBe(false);
+    expect(isMiraCheckoutPlan("free")).toBe(false);
+  });
+
+  test("never falls back to the other plan or historical founder price", () => {
+    expect(miraCheckoutPriceId("plant-team", { STRIPE_PRICE_SOLO_MONTHLY: "price_test_solo", STRIPE_PRICE_ID: "price_test_legacy" })).toBeUndefined();
+    expect(miraCheckoutPriceId("solo-tech", { STRIPE_PRICE_PLANT_MONTHLY: "price_test_plant", STRIPE_PRICE_ID: "price_test_legacy" })).toBeUndefined();
   });
 });

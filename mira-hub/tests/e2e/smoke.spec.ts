@@ -19,6 +19,7 @@
  */
 
 import { test, expect } from "@playwright/test";
+import { assertMiraPricing } from "./mira-pricing-check";
 
 const WEB = (process.env.WEB_URL ?? "https://factorylm.com").replace(/\/$/, "");
 const HUB = (process.env.HUB_URL ?? "https://app.factorylm.com").replace(/\/$/, "");
@@ -41,24 +42,8 @@ test.describe("factorylm.com — marketing site", () => {
     await expect(page).toHaveTitle(/FactoryLM/i);
   });
 
-  test("pricing: redirects to the demo page, no published price, Email Mike CTA visible", async ({ page }) => {
-    // #5747: the new site retired /pricing; it 302s to /demo. #4570 still holds:
-    // no dollar prices, and the page routes a visitor to Mike.
-    const res = await page.goto(WEB + "/pricing", { waitUntil: "domcontentloaded" });
-    expect(res?.status()).toBe(200);
-    expect(new URL(page.url()).pathname).toBe("/demo");
-    // Route identity first, so a homepage served at /demo cannot pass.
-    await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
-      "href",
-      "https://factorylm.com/demo",
-    );
-    await expect(page).toHaveTitle(/FactoryLM/i);
-
-    const body = await page.locator("body").innerText();
-    expect(body).not.toMatch(/\$\s?\d/);
-
-    const cta = page.locator('a[href^="mailto:mike@factorylm.com"]', { hasText: /Email Mike/i }).first();
-    await expect(cta).toBeVisible();
+  test("pricing: shows the MIRA plans or redirects to /demo while checkout is off", async ({ page }) => {
+    await assertMiraPricing(page, WEB);
   });
 
   test("cmms page: 200 OK + magic link email form present", async ({ page }) => {

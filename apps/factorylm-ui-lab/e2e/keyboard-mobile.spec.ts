@@ -148,8 +148,7 @@ test.describe("mobile drawer, sheet, Back, and keyboard", () => {
       });
       names.push(name);
     }
-    expect(names).toContain("button:Ask");
-    expect(names).toContain("button:Work");
+    expect(names).toContain("button:Open navigation");
     expect(names.some((n) => n.startsWith("button:OEM"))).toBe(true);
     expect(names).toContain("textarea:Ask MIRA");
     expect(names).toContain("button:Add attachment");

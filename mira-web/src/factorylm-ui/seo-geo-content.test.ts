@@ -1,0 +1,430 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { Hono } from "hono";
+import {
+  renderEquipmentGuideHtml,
+  validateEquipmentGuide,
+  type EquipmentGuide,
+} from "./content-system";
+import {
+  EQUIPMENT_ALIAS_REDIRECTS,
+  EQUIPMENT_CATALOG_CARDS,
+  EQUIPMENT_GUIDES,
+  KNOWLEDGE_PILLARS,
+} from "./equipment-guides-data";
+import { createFactorylmMarketingRouter } from "./marketing-next";
+
+const priorEnv = {
+  FACTORYLM_MARKETING_NEXT: process.env.FACTORYLM_MARKETING_NEXT,
+  MIRA_FREE_TECHNICIANS: process.env.MIRA_FREE_TECHNICIANS,
+  PLG_HUB_URL: process.env.PLG_HUB_URL,
+  PLG_CHECKOUT_ENABLED: process.env.PLG_CHECKOUT_ENABLED,
+  GOOGLE_SITE_VERIFICATION: process.env.GOOGLE_SITE_VERIFICATION,
+  BING_SITE_VERIFICATION: process.env.BING_SITE_VERIFICATION,
+};
+
+beforeEach(() => {
+  process.env.FACTORYLM_MARKETING_NEXT = "true";
+  process.env.MIRA_FREE_TECHNICIANS = "true";
+  delete process.env.PLG_HUB_URL;
+  delete process.env.PLG_CHECKOUT_ENABLED;
+  delete process.env.GOOGLE_SITE_VERIFICATION;
+  delete process.env.BING_SITE_VERIFICATION;
+});
+
+afterEach(() => {
+  for (const [key, val] of Object.entries(priorEnv)) {
+    if (val === undefined) delete process.env[key];
+    else process.env[key] = val;
+  }
+});
+
+function createTestApp() {
+  const legacySitemap =
+    '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' +
+    ["/", "/blog", "/pricing", "/cmms", "/404"]
+      .map((p) => `  <url>\n    <loc>https://factorylm.com${p}</loc>\n  </url>`)
+      .join("\n") +
+    "\n</urlset>\n";
+
+  return new Hono()
+    .route("/", createFactorylmMarketingRouter())
+    .get("/sitemap.xml", () =>
+      new Response(legacySitemap, { headers: { "Content-Type": "application/xml; charset=utf-8" } }),
+    )
+    .all("*", (c) => c.json({ upstream: true, path: c.req.path, method: c.req.method }));
+}
+
+function decodeHtml(s: string): string {
+  return s
+    .replaceAll("&#x27;", "'")
+    .replaceAll("&#39;", "'")
+    .replaceAll("&quot;", '"')
+    .replaceAll("&lt;", "<")
+    .replaceAll("&gt;", ">")
+    .replaceAll("&amp;", "&");
+}
+
+function visibleText(html: string): string {
+  return decodeHtml(
+    html
+      .replace(/<script[^>]*>[\s\S]*?<\/script>/gi, "")
+      .replace(/<style[^>]*>[\s\S]*?<\/style>/gi, "")
+      .replace(/<[^>]+>/g, ""),
+  ).replace(/\s+/g, " ");
+}
+
+function extractJsonLdGraph(html: string): Record<string, unknown>[] {
+  const blocks = [...html.matchAll(/<script type="application\/ld\+json">(.*?)<\/script>/gs)];
+  expect(blocks).toHaveLength(1);
+  const parsed = JSON.parse(blocks[0][1]) as { "@context": string; "@graph": Record<string, unknown>[] };
+  expect(parsed["@context"]).toBe("https://schema.org");
+  expect(Array.isArray(parsed["@graph"])).toBe(true);
+  return parsed["@graph"];
+}
+
+describe("source-grounded content publishing system", () => {
+  test("validates every published OEM equipment guide with zero schema or citation errors", () => {
+    expect(EQUIPMENT_GUIDES.length).toBe(4);
+    expect(EQUIPMENT_CATALOG_CARDS.length).toBe(5);
+    expect(KNOWLEDGE_PILLARS.length).toBe(7);
+
+    for (const guide of EQUIPMENT_GUIDES) {
+      const errors = validateEquipmentGuide(guide);
+      expect(errors).toEqual([]);
+      expect(guide.title.length).toBeLessThanOrEqual(60);
+      expect(guide.metaDescription.length).toBeGreaterThanOrEqual(120);
+      expect(guide.metaDescription.length).toBeLessThanOrEqual(160);
+      expect(guide.faults.length).toBeGreaterThanOrEqual(20);
+      expect(guide.faqs.length).toBeGreaterThanOrEqual(3);
+    }
+  });
+
+  test("rejects ungrounded or malformed equipment guides", () => {
+    const base = EQUIPMENT_GUIDES[0];
+    const invalid: EquipmentGuide = {
+      ...base,
+      title: "A".repeat(75),
+      metaDescription: "Too short",
+      source: { ...base.source, publicationNumber: "", pages: "" },
+      faults: [base.faults[0], base.faults[0]],
+      faqs: [],
+    };
+    const errors = validateEquipmentGuide(invalid);
+    expect(errors.length).toBeGreaterThanOrEqual(5);
+    expect(errors.join(" ")).toContain("title");
+    expect(errors.join(" ")).toContain("metaDescription");
+    expect(errors.join(" ")).toContain("publicationNumber");
+    expect(errors.join(" ")).toContain("duplicate fault code");
+    expect(errors.join(" ")).toContain("FAQ");
+  });
+
+  test("escapes HTML attributes, visible markup, and JSON-LD </script> breakouts safely", () => {
+    const base = EQUIPMENT_GUIDES[0];
+    const malicious: EquipmentGuide = {
+      ...base,
+      path: '/bad"path"><script>alert(1)</script>',
+      title: 'Title <script>alert("xss")</script> & "quotes"',
+      lede: "Injected </script><img src=x onerror=alert(1)>",
+      faqs: [
+        {
+          question: 'Can </script><script>alert(2)</script> break JSON-LD?',
+          answer: 'No — <script> tags & "quotes" are escaped.',
+        },
+        ...base.faqs.slice(1),
+      ],
+    };
+    expect(validateEquipmentGuide(malicious).join(" ")).toContain("canonical path");
+    const html = renderEquipmentGuideHtml(malicious);
+    expect(html).not.toContain("<script>alert(");
+    expect(html).not.toContain("<img src=x onerror=alert(1)>");
+    expect(html).toContain("&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;");
+    expect(html).toContain("\\u003c/script>");
+    // JSON-LD script block still parses cleanly as a single valid JSON document
+    const graph = extractJsonLdGraph(html);
+    expect(graph.length).toBeGreaterThanOrEqual(4);
+  });
+});
+
+describe("SEO & GEO public routes, structured data, and FAQ parity", () => {
+  const equipmentRoutes = [
+    { path: "/powerflex-525-fault-codes", pub: "520-UM001O-EN-E" },
+    { path: "/powerflex-755-fault-codes", pub: "750-PM001Q-EN-P" },
+    { path: "/durapulse-gs10-fault-codes", pub: "GS10_UMW" },
+    { path: "/siemens-sinamics-g120-fault-codes", pub: "A5E34263257B AF" },
+    { path: "/abb-acs580-fault-codes", pub: "3AXD50000016097" },
+  ];
+
+  test.each(equipmentRoutes)(
+    "$path renders valid metadata, verified OEM citation ($pub), TechArticle + FAQPage JSON-LD, and HEAD parity",
+    async ({ path, pub }) => {
+      const server = createTestApp();
+      const res = await server.request(path);
+      const html = await res.text();
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toContain("text/html");
+      expect(res.headers.get("content-length")).toBe(String(Buffer.byteLength(html)));
+      expect(res.headers.get("x-factorylm-site")).toMatch(/^next-[a-f0-9]{16}$/);
+
+      const head = await server.request(path, { method: "HEAD" });
+      expect(head.status).toBe(200);
+      expect(head.headers.get("content-length")).toBe(res.headers.get("content-length"));
+      expect(await head.text()).toBe("");
+
+      const title = decodeHtml(html.match(/<title>(.*?)<\/title>/)![1]);
+      const desc = decodeHtml(html.match(/<meta name="description" content="([^"]*)">/)![1]);
+      expect(title.length).toBeLessThanOrEqual(60);
+      expect(desc.length).toBeGreaterThanOrEqual(120);
+      expect(desc.length).toBeLessThanOrEqual(160);
+      expect(html).toContain(`<link rel="canonical" href="https://factorylm.com${path}">`);
+      expect(html).toContain('<meta property="og:image" content="https://factorylm.com/factorylm-next-assets/assets/og-image.jpg">');
+      expect(html).toContain(pub);
+      expect(html).toContain("lockout");
+
+      const graph = extractJsonLdGraph(html);
+      const types = graph.map((n) => n["@type"]);
+      expect(types).toEqual(expect.arrayContaining(["Organization", "WebSite", "TechArticle", "FAQPage", "BreadcrumbList"]));
+
+      const techArticle = graph.find((n) => n["@type"] === "TechArticle") as { citation?: string | string[] };
+      const citationText = Array.isArray(techArticle.citation) ? techArticle.citation.join(" ") : String(techArticle.citation ?? "");
+      expect(citationText).toContain(pub);
+
+      const faqNode = graph.find((n) => n["@type"] === "FAQPage") as {
+        mainEntity: { name: string; acceptedAnswer: { text: string } }[];
+      };
+      expect(faqNode.mainEntity.length).toBeGreaterThanOrEqual(3);
+      const decodedVisible = visibleText(html);
+      for (const qa of faqNode.mainEntity) {
+        expect(decodedVisible).toContain(qa.name);
+        expect(decodedVisible).toContain(qa.acceptedAnswer.text);
+      }
+    },
+  );
+
+  test("/equipment hub lists all 5 OEM guides, all 7 maintenance pillars, and 1:1 visible FAQPage JSON-LD", async () => {
+    const server = createTestApp();
+    const res = await server.request("/equipment");
+    const html = await res.text();
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-length")).toBe(String(Buffer.byteLength(html)));
+    expect(html).toContain('<link rel="canonical" href="https://factorylm.com/equipment">');
+
+    for (const card of EQUIPMENT_CATALOG_CARDS) {
+      expect(html).toContain(`href="${card.path}"`);
+      expect(html).toContain(card.publicationNumber);
+    }
+    const decodedVisible = visibleText(html);
+    for (const pillar of KNOWLEDGE_PILLARS) {
+      expect(decodedVisible).toContain(pillar.title);
+    }
+    expect(decodedVisible).toContain("Demonstrated today");
+    expect(decodedVisible).toContain("Scoped / evolving");
+
+    const graph = extractJsonLdGraph(html);
+    expect(graph.map((n) => n["@type"])).toEqual(
+      expect.arrayContaining(["Organization", "WebSite", "SoftwareApplication", "CollectionPage", "FAQPage", "BreadcrumbList"]),
+    );
+
+    const faqNode = graph.find((n) => n["@type"] === "FAQPage") as {
+      mainEntity: { name: string; acceptedAnswer: { text: string } }[];
+    };
+    for (const qa of faqNode.mainEntity) {
+      expect(decodedVisible).toContain(qa.name);
+      expect(decodedVisible).toContain(qa.acceptedAnswer.text);
+    }
+  });
+
+  test.each(["/", "/mira"])("%s has FAQPage JSON-LD matching visible FAQ questions and answers verbatim", async (path) => {
+    const server = createTestApp();
+    const html = await (await server.request(path)).text();
+    const graph = extractJsonLdGraph(html);
+    const faqNode = graph.find((n) => n["@type"] === "FAQPage") as {
+      mainEntity: { name: string; acceptedAnswer: { text: string } }[];
+    };
+    expect(faqNode).toBeDefined();
+    expect(faqNode.mainEntity.length).toBeGreaterThanOrEqual(3);
+    const decodedVisible = visibleText(html);
+    for (const qa of faqNode.mainEntity) {
+      expect(decodedVisible).toContain(qa.name);
+      expect(decodedVisible).toContain(qa.acceptedAnswer.text);
+    }
+  });
+
+  test("equipment alias and multi-slash canonical routes 302-redirect cleanly while preserving campaign query strings", async () => {
+    const server = createTestApp();
+    for (const [alias, target] of Object.entries(EQUIPMENT_ALIAS_REDIRECTS)) {
+      const res = await server.request(`${alias}?utm_source=google&utm_medium=organic`);
+      expect(res.status).toBe(302);
+      expect(res.headers.get("cache-control")).toBe("no-store");
+      expect(res.headers.get("location")).toBe(`${target}?utm_source=google&utm_medium=organic`);
+    }
+    for (const [multiSlash, target] of [
+      ["/equipment//", "/equipment"],
+      ["/powerflex-755-fault-codes//", "/powerflex-755-fault-codes"],
+      ["/abb-acs580-fault-codes///", "/abb-acs580-fault-codes"],
+    ] as const) {
+      const res = await server.request(`${multiSlash}?check=1`);
+      expect(res.status).toBe(302);
+      expect(res.headers.get("cache-control")).toBe("no-store");
+      expect(res.headers.get("location")).toBe(`${target}?check=1`);
+    }
+  });
+});
+
+describe("crawler policy, llms.txt, sitemaps, conversion tags, and staging safety", () => {
+  test("robots.txt allows search & AI-search crawlers, blocks AI training crawlers, and protects private routes", async () => {
+    const server = createTestApp();
+    const res = await server.request("/robots.txt");
+    const txt = await res.text();
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toContain("text/plain");
+
+    // Search + AI-search retrieval crawlers explicitly allowed on public paths
+    for (const searchBot of [
+      "User-agent: Googlebot",
+      "User-agent: Bingbot",
+      "User-agent: OAI-SearchBot",
+      "User-agent: ChatGPT-User",
+      "User-agent: PerplexityBot",
+      "User-agent: Claude-SearchBot",
+      "User-agent: Claude-User",
+    ]) {
+      expect(txt).toContain(searchBot);
+    }
+
+    // Bulk AI model-training crawlers explicitly disallowed
+    for (const trainBot of [
+      "User-agent: GPTBot",
+      "User-agent: Google-Extended",
+      "User-agent: ClaudeBot",
+      "User-agent: anthropic-ai",
+      "User-agent: CCBot",
+      "User-agent: Bytespider",
+    ]) {
+      expect(txt).toContain(trainBot);
+    }
+
+    // Private/authenticated application paths blocked
+    for (const priv of [
+      "Disallow: /api/",
+      "Disallow: /hub/",
+      "Disallow: /admin/",
+      "Disallow: /dashboard/",
+      "Disallow: /login",
+      "Disallow: /signup",
+      "Disallow: /m/",
+      "Disallow: /activated",
+      "Disallow: /billing",
+    ]) {
+      expect(txt).toContain(priv);
+    }
+
+    expect(txt).toContain("Sitemap: https://factorylm.com/sitemap.xml");
+    expect(txt).toContain("Sitemap: https://factorylm.com/sitemap-site.xml");
+  });
+
+  test("llms.txt and llms-full.txt carry accurate positioning, capability boundaries, and all 5 OEM guides", async () => {
+    const server = createTestApp();
+    for (const path of ["/llms.txt", "/llms-full.txt"]) {
+      const text = await (await server.request(path)).text();
+      expect(text).toContain("general industrial maintenance AI assistant");
+      expect(text).toContain("https://factorylm.com/equipment");
+      expect(text).toContain("https://factorylm.com/powerflex-525-fault-codes");
+      expect(text).toContain("https://factorylm.com/powerflex-755-fault-codes");
+      expect(text).toContain("https://factorylm.com/durapulse-gs10-fault-codes");
+      expect(text).toContain("https://factorylm.com/siemens-sinamics-g120-fault-codes");
+      expect(text).toContain("https://factorylm.com/abb-acs580-fault-codes");
+      expect(text).toContain("https://app.factorylm.com/signup/");
+      expect(text).not.toContain("factorylm.com/cmms");
+    }
+  });
+
+  test("dynamic /sitemap.xml includes /equipment and all 5 guides, and toggles /pricing with PLG_CHECKOUT_ENABLED", async () => {
+    const server = createTestApp();
+    const xmlOff = await (await server.request("/sitemap.xml")).text();
+    for (const url of [
+      "https://factorylm.com/equipment",
+      "https://factorylm.com/powerflex-525-fault-codes",
+      "https://factorylm.com/powerflex-755-fault-codes",
+      "https://factorylm.com/durapulse-gs10-fault-codes",
+      "https://factorylm.com/siemens-sinamics-g120-fault-codes",
+      "https://factorylm.com/abb-acs580-fault-codes",
+    ]) {
+      expect(xmlOff).toContain(`<loc>${url}</loc>`);
+    }
+    expect(xmlOff).not.toContain("<loc>https://factorylm.com/pricing</loc>");
+    expect(xmlOff).not.toContain("<loc>https://factorylm.com/cmms</loc>");
+    expect(xmlOff).not.toContain("<loc>https://factorylm.com/404</loc>");
+
+    process.env.PLG_CHECKOUT_ENABLED = "1";
+    const xmlOn = await (await server.request("/sitemap.xml")).text();
+    expect(xmlOn).toContain("<loc>https://factorylm.com/pricing</loc>");
+  });
+
+  test("conversion CTA instrumentation tags demo booking, signup, and checkout links without duplicating PostHog or data-cta", async () => {
+    const server = createTestApp();
+    const demoHtml = await (await server.request("/demo")).text();
+    expect(demoHtml).toContain('data-cta="book_demo_calendly"');
+    expect(demoHtml).toContain('src="/posthog-init.js"');
+    expect(demoHtml.match(/posthog-init\.js/g)?.length).toBe(1);
+
+    const equipHtml = await (await server.request("/equipment")).text();
+    expect(equipHtml).toContain('data-cta="start_free"');
+    expect(equipHtml).toContain('data-cta="request_demo"');
+    expect(equipHtml.match(/posthog-init\.js/g)?.length).toBe(1);
+
+    // /pricing declares data-cta AFTER href on its buttons — instrumentation must not duplicate data-cta
+    process.env.PLG_CHECKOUT_ENABLED = "1";
+    const pricingHtml = await (await server.request("/pricing")).text();
+    expect(pricingHtml).toContain('href="/api/checkout/session?product=solo-tech" data-cta="checkout_solo_tech"');
+    expect(pricingHtml).toContain('href="/api/checkout/session?product=plant-team" data-cta="checkout_plant_team"');
+    expect(pricingHtml).not.toContain('data-cta="start_team_checkout"');
+    for (const anchor of pricingHtml.matchAll(/<a\b[^>]*>/g)) {
+      const ctaMatches = anchor[0].match(/\bdata-cta=/g) ?? [];
+      expect(ctaMatches.length).toBeLessThanOrEqual(1);
+    }
+  });
+
+  test("optional Google and Bing webmaster verification tags inject safely only when configured", async () => {
+    const server = createTestApp();
+    const withoutTags = await (await server.request("/")).text();
+    expect(withoutTags).not.toContain('name="google-site-verification"');
+    expect(withoutTags).not.toContain('name="msvalidate.01"');
+
+    process.env.GOOGLE_SITE_VERIFICATION = "abc123_XYZ-token";
+    process.env.BING_SITE_VERIFICATION = "5F78AEEFFC5661A1811FB08975C2C8E4";
+    const withTags = await (await server.request("/")).text();
+    expect(withTags).toContain('<meta name="google-site-verification" content="abc123_XYZ-token">');
+    expect(withTags).toContain('<meta name="msvalidate.01" content="5F78AEEFFC5661A1811FB08975C2C8E4">');
+
+    // Reject unsafe tokens that could break out of attribute context
+    process.env.GOOGLE_SITE_VERIFICATION = 'bad"><script>alert(1)</script>';
+    const unsafe = await (await server.request("/")).text();
+    expect(unsafe).not.toContain('name="google-site-verification"');
+  });
+
+  test("staging mode marks /equipment and drive guides noindex and rewrites signup links to staging hub", async () => {
+    process.env.PLG_HUB_URL = "https://app-staging.factorylm.com";
+    const server = createTestApp();
+    for (const path of ["/equipment", "/powerflex-755-fault-codes", "/abb-acs580-fault-codes"]) {
+      const res = await server.request(path);
+      const html = await res.text();
+      expect(res.headers.get("x-robots-tag")).toBe("noindex, nofollow");
+      expect(html).toContain("https://app-staging.factorylm.com/signup/");
+      expect(html).not.toContain("https://app.factorylm.com/signup/");
+    }
+  });
+
+  test("marketing-next manifest.json SHA-256 hashes match every static site file on disk", () => {
+    const baseDir = join(import.meta.dir, "marketing-next");
+    const manifest = JSON.parse(readFileSync(join(baseDir, "manifest.json"), "utf8")) as {
+      files: Record<string, string>;
+    };
+    for (const [rel, expectedSha] of Object.entries(manifest.files)) {
+      const actualSha = createHash("sha256").update(readFileSync(join(baseDir, "site", rel))).digest("hex");
+      expect({ file: rel, sha: actualSha }).toEqual({ file: rel, sha: expectedSha });
+    }
+  });
+});

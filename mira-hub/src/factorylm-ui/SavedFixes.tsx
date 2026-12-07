@@ -25,30 +25,51 @@ import {
 import { useMenuItem } from "./notebook-actions-menu";
 
 const PANEL_STYLE: CSSProperties = {
-  position: "fixed", inset: "auto 0 0 0", maxHeight: "80vh", overflowY: "auto", zIndex: 60,
-  background: "var(--fl-surface)", color: "var(--fl-ink)", borderTop: "1px solid var(--fl-line)",
-  boxShadow: "var(--fl-shadow)", padding: "var(--fl-space-4, 16px)", fontFamily: "var(--fl-font)",
+  position: "fixed", inset: "auto 0 0 0", maxHeight: "82dvh", overflowY: "auto", zIndex: 60,
+  background: "var(--fl-workspace-surface)", color: "var(--fl-workspace-ink)",
+  borderTop: "1px solid var(--fl-workspace-line-strong)",
+  borderTopLeftRadius: "var(--fl-workspace-radius-card)",
+  borderTopRightRadius: "var(--fl-workspace-radius-card)",
+  boxShadow: "var(--fl-workspace-shadow-pop)", padding: "var(--fl-workspace-space-4)",
+  fontFamily: "var(--fl-workspace-font)",
 };
 
 const BUTTON_STYLE: CSSProperties = {
-  minHeight: 44, padding: "8px 16px", borderRadius: "var(--fl-radius)", border: "1px solid var(--fl-line)",
-  background: "var(--fl-surface)", color: "var(--fl-ink)", cursor: "pointer",
+  minHeight: 44, padding: "8px 16px", borderRadius: "var(--fl-workspace-radius)",
+  border: "1px solid var(--fl-workspace-line-strong)",
+  background: "var(--fl-workspace-surface)", color: "var(--fl-workspace-ink)",
+  fontWeight: 600, cursor: "pointer",
 };
 
 const ITEM_STYLE: CSSProperties = {
-  listStyle: "none", padding: "12px 0", borderTop: "1px solid var(--fl-line)",
+  listStyle: "none", padding: "14px 0", borderTop: "1px solid var(--fl-workspace-line)",
 };
 
-const MUTED_STYLE: CSSProperties = { color: "var(--fl-muted)", fontSize: "var(--fl-fs-sm)" };
+const MUTED_STYLE: CSSProperties = { color: "var(--fl-workspace-muted)", fontSize: "var(--fl-workspace-fs-sm)" };
 
 const BADGE_STYLE: CSSProperties = {
-  display: "inline-block",
-  padding: "2px 8px",
-  borderRadius: "var(--fl-radius)",
-  border: "1px solid var(--fl-line)",
-  fontSize: "var(--fl-fs-sm)",
+  display: "inline-flex",
+  alignItems: "center",
+  padding: "3px 10px",
+  borderRadius: "var(--fl-workspace-radius-pill)",
+  border: "1px solid var(--fl-workspace-line)",
+  fontSize: "var(--fl-workspace-fs-xs)",
   fontWeight: 600,
-  marginBottom: 6,
+  marginBottom: 8,
+};
+
+const PENDING_BADGE_STYLE: CSSProperties = {
+  ...BADGE_STYLE,
+  borderColor: "var(--fl-workspace-warn-line)",
+  background: "var(--fl-workspace-warn-tint)",
+  color: "var(--fl-workspace-warn-ink)",
+};
+
+const VERIFIED_BADGE_STYLE: CSSProperties = {
+  ...BADGE_STYLE,
+  borderColor: "var(--fl-workspace-ok-line)",
+  background: "var(--fl-workspace-ok-tint)",
+  color: "var(--fl-workspace-ok-ink)",
 };
 
 const PAGE_CHIP_STYLE: CSSProperties = {
@@ -56,12 +77,12 @@ const PAGE_CHIP_STYLE: CSSProperties = {
   padding: "4px 10px",
   marginRight: 6,
   marginTop: 6,
-  borderRadius: "var(--fl-radius)",
-  border: "1px solid var(--fl-line)",
-  background: "var(--fl-surface)",
-  color: "var(--fl-ink)",
+  borderRadius: "var(--fl-workspace-radius)",
+  border: "1px solid var(--fl-workspace-line-strong)",
+  background: "var(--fl-workspace-bg)",
+  color: "var(--fl-workspace-ink)",
   cursor: "pointer",
-  fontSize: "var(--fl-fs-sm)",
+  fontSize: "var(--fl-workspace-fs-sm)",
 };
 
 export interface SavedFixesViewProps {
@@ -110,12 +131,12 @@ export function SavedFixesView(props: SavedFixesViewProps) {
               return (
                 <li key={f.id} style={ITEM_STYLE} data-testid="saved-fix">
                   {f.verificationStatus === "pending_verification" && (
-                    <div style={BADGE_STYLE} data-testid="saved-fix-pending-verification">
+                    <div style={PENDING_BADGE_STYLE} data-testid="saved-fix-pending-verification">
                       Verification pending
                     </div>
                   )}
                   {f.verificationStatus === "verified" && (
-                    <div style={BADGE_STYLE} data-testid="saved-fix-verified">
+                    <div style={VERIFIED_BADGE_STYLE} data-testid="saved-fix-verified">
                       Verified by technician
                     </div>
                   )}

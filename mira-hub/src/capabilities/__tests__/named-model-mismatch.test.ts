@@ -34,13 +34,19 @@ const row = (heading: string, filename = "2080-IN009B-EN-P.pdf", docId = "d-1") 
 
 type Diag = { namedModelMismatch?: { requested: string[]; declared: string[] } };
 
-async function ask(rows: Record<string, unknown>[], question: string, docIds = ["d-1"]) {
+async function ask(
+  rows: Record<string, unknown>[],
+  question: string,
+  docIds = ["d-1"],
+  subjectQueries: string[] = [],
+) {
   const client = { query: vi.fn(async () => ({ rows })) } as unknown as PoolClient;
   const diagnostics: Diag = {};
   const hits = await retrieveNodeChunks(client, "t-1", question, {
     nodeId: "n-1",
     unsPath: null,
     docIds,
+    subjectQueries,
     validatedDocScope: true,
     identity: { manufacturer: "Rockwell Automation", model: "2080-LC20-20QWB" },
     identityStatus: "user_confirmed" as never,
@@ -114,4 +120,23 @@ describe("namedModelMismatchText", () => {
     expect(text).toMatch(/name its model in the question or start a new chat/);
     expect(text).toContain("add the Micro850 manual");
   });
+});
+
+
+it("#6314: a family pair and later stand-alone questions use the admitted family manual", async () => {
+  const family = {
+    ...row("EL600x, EL602x — Serial Interface Terminals", "el6001-el6021.pdf"),
+    content: "EL6001, EL6021. Wiring: the stripped wire fits the spring terminal.",
+    source_page: 23,
+    page_start: 23,
+  };
+  const comparison = "Planning a swap of two serial cards (one EL6001, one EL6021). What wire size fits?";
+  const asked = await ask([family], comparison);
+  expect(asked.hits).toHaveLength(1);
+  expect(asked.diagnostics.namedModelMismatch).toBeUndefined();
+  const followup = await ask([family], "What tool do I need to get the wires out of the spring terminals?", ["d-1"], [comparison]);
+  expect(followup.hits).toHaveLength(1);
+  expect(followup.diagnostics.namedModelMismatch).toBeUndefined();
+  const wrong = await ask([family], "What is the wire size of EL6031?");
+  expect(wrong.hits).toEqual([]);
 });

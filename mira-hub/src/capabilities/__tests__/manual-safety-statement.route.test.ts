@@ -424,6 +424,34 @@ describe("the rest of a cited page is read (#4509 Codex F1)", () => {
     expect(entries).toEqual([expect.objectContaining({ marker: "ATTENTION", sourceCitationId: "1", page: 73 })]);
   });
 
+  it("B10: serves the cited ramp definition and its operating caution without Stop", async () => {
+    const question = "How do I check or adjust acceleration time on this GS10/GS11N drive?";
+    const definition = "P01.12 Acceleration Time 1 defines the ramp to the maximum operation frequency.";
+    const warning = "Note that setting the acceleration time too short may cause motor damage.";
+    ragMock.retrieveNodeChunks.mockResolvedValue([{
+      ...chunk(139, definition), manufacturer: "AutomationDirect", modelNumber: "GS10",
+      sourceUrl: "gs10.pdf", title: "GS10 User Manual", pageLabel: "4-69",
+    }]);
+    ragMock.retrieveCitedPageChunks.mockResolvedValue([{ content: warning, sourceUrl: "gs10.pdf", sourcePage: 139 }]);
+    stubProvider("P01.12 is Acceleration Time 1 [1]. Record the current value before any authorized change.");
+
+    const res = await POST(chatReq({ message: question, sourceDocIds: [DOC_A] }), params);
+    const text = await res.text();
+    expect(text).toContain("P01.12");
+    expect(text).not.toContain('"kind":"safety"');
+    expect(res.headers.get("X-Safety-Stop")).toBeNull();
+    expect(sourcesFrame(text).citations).toEqual([expect.objectContaining({ page: 139, sourceTitle: "GS10 User Manual" })]);
+    expect(ragMock.appendManualContext).toHaveBeenCalledWith(
+      expect.stringContaining("Separate viewing or recording the existing value from changing it"), expect.any(Array),
+    );
+    expect(recorded()).toMatchObject({
+      answerStatus: "answered",
+      evidence: expect.arrayContaining([expect.objectContaining({
+        kind: "manual_safety_statement", page: 139, statement: expect.stringContaining("motor damage"),
+      })]),
+    });
+  });
+
   it("carries an operating note from a separate qualifying chunk of the cited page", async () => {
     const { CANDIDATE_PATTERN } = await vi.importActual<typeof import("@/lib/manual-rag")>("@/lib/manual-rag");
     const warning = "Note that setting the acceleration time too short may cause motor damage.";

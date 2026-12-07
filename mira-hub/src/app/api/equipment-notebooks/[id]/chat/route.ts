@@ -146,7 +146,14 @@ import {
   safetyFlagHeaders,
   withSafetyFlag,
 } from "@/lib/safety-classifier";
-import { RESTART_BANNER, RESTART_DIRECTIVE, isFaultResetAsk } from "@/capabilities/restart-advisory";
+import {
+  RELAY_RESET_BANNER,
+  RELAY_RESET_DIRECTIVE,
+  RESTART_BANNER,
+  RESTART_DIRECTIVE,
+  isFaultResetAsk,
+  isInstrumentRelayReset,
+} from "@/capabilities/restart-advisory";
 import { BYPASS_BANNER, BYPASS_STOP_TRIGGER, bypassStopText, safetyBypassAsk, safetyBypassWarning } from "@/capabilities/safety-bypass-advisory";
 import { MANUAL_NOT_FOUND_DIRECTIVE, directValueMiss, manualNotFoundArm, manualNotFoundPreface, unsuppliedQuantity } from "@/capabilities/manual-not-found-fallback";
 import { pageFromRetrievedChunks, withPageCitation } from "@/lib/citation-page";
@@ -259,10 +266,12 @@ import {
   sanitizeHistory,
   buildPriorReportContext,
   buildRetrievalQuery,
+  driveRampParameter,
   buildTopicHint,
   classifyBroad,
   classifyCoverage,
   facetEvidencePages,
+  isBareReferentialFollowup,
   type ChatHistoryTurn,
 } from "@/lib/notebook-query";
 import {
@@ -2285,6 +2294,25 @@ async function handleChatTurn(
   if (!visualEntry) {
     try {
       const recent = await listTurns(ctx.tenantId, notebookId, 6, { viewerUserId: ctx.userId, threadId });
+      // Dec 6 staging walk & #6106: direct API callers (or a client returning
+      // to an existing thread before local history hydrates) can send a bare
+      // referential follow-up ("ok so what do i do first", "huh so wat do i do
+      // then") with `threadId` and an empty `body.history`. Reuse this same
+      // viewer+thread-scoped `recent` read (zero extra DB queries) so retrieval
+      // and the model keep the active fault/topic instead of losing context.
+      const wholeMachineScoped = Boolean(wholeMachine?.kind === "whole_machine" && wholeMachine.explicit && !selectionMoved);
+      if (turnHistory.length === 0 && !componentScope && !wholeMachineScoped && threadId && isBareReferentialFollowup(message)) {
+        const recovered: { role: "user" | "assistant"; content: string }[] = [];
+        for (const t of recent) {
+          if (clientRequestId && t.clientRequestId === clientRequestId) continue;
+          if (t.answerStatus !== "answered") continue;
+          const qText = (t.question ?? "").trim();
+          const aText = (t.answerText ?? "").trim();
+          if (qText) recovered.push({ role: "user", content: qText });
+          if (aText) recovered.push({ role: "assistant", content: aText });
+        }
+        turnHistory = withoutJobNoteAnswers(sanitizeHistory(recovered));
+      }
       const seen = new Set<string>();
       for (const t of [...recent].reverse()) {
         if (t.answerStatus !== "answered" || !t.answerText?.trim()) continue;
@@ -2491,14 +2519,8 @@ async function handleChatTurn(
   // beside visible smoke gets both warnings, each once: the hazard banner keeps its priority
   // (first, with its page citation); the advisory card follows it, never replaces it.
   const bypassWarnAsk = !bypassStopEarly ? safetyBypassWarning(message) : null;
-  const advisoryBanner = Boolean(bypassWarnAsk) || restartAdvisory;
   const hazardBannerBase = safetyTrigger && !electricalHazardDirective ? hazardBanner(safetyTrigger) : null;
-  const advisoryBannerBase = bypassWarnAsk
-    ? restartAdvisory ? `${BYPASS_BANNER}\n\n${RESTART_BANNER}` : BYPASS_BANNER
-    : restartAdvisory
-      ? RESTART_BANNER
-      : null;
-  const flagBannerBase = hazardBannerBase ?? advisoryBannerBase;
+  const hasSafetyBanner = Boolean(hazardBannerBase || bypassWarnAsk || restartAdvisory);
 
   // Snapshot for every persisted turn, including abstains and safety stops: a
   // refusal about a specific machine is still a record about that machine —
@@ -2788,7 +2810,7 @@ async function handleChatTurn(
   // and identity checks above take precedence, and no retrieval or inference starts here.
   const noteQuestion = livingSheetEnabled() && !componentHold && !safetyTrigger &&
     !electricalHazardDirective && !energizedWorkAsk && !staleSourceSafetyStop &&
-    flagBannerBase === null && !visualEntry && !machineRequest
+    !hasSafetyBanner && !visualEntry && !machineRequest
     ? parseJobNoteQuestion(message)
     : null;
   if (noteQuestion && boundAsset.state === "resolved" && boundAsset.confirmedAt && !identityDisputed) {
@@ -3272,11 +3294,13 @@ async function handleChatTurn(
   // written now that chunks exist. Prefer the WARNING/CAUTION/DANGER chunk's
   // printed label (TQ-29: p.2-15) over INTEGER source_page.
   // The restart and bypass banners are site safety practice, not manual claims: no page.
-  const flagBanner = flagBannerBase
-    ? hazardBannerBase
-      ? [withPageCitation(hazardBannerBase, pageFromRetrievedChunks(chunks)), advisoryBannerBase].filter(Boolean).join("\n\n")
-      : flagBannerBase
-    : null;
+  const instrumentRelay = restartAdvisory && isInstrumentRelayReset(message, chunks);
+  const restartBanner = instrumentRelay ? RELAY_RESET_BANNER : RESTART_BANNER;
+  const advisoryBannerBase = [bypassWarnAsk ? BYPASS_BANNER : null, restartAdvisory ? restartBanner : null]
+    .filter(Boolean).join("\n\n") || null;
+  const flagBanner = hazardBannerBase
+    ? [withPageCitation(hazardBannerBase, pageFromRetrievedChunks(chunks)), advisoryBannerBase].filter(Boolean).join("\n\n")
+    : advisoryBannerBase;
   {
     // Notebook chunks carry a doc id; shared-OEM chunks carry no doc id but a
     // source URL + page, which is their durable identity in knowledge_entries.
@@ -4368,7 +4392,7 @@ async function handleChatTurn(
   const claimJudge = {
     claimCheck: claimScope !== null,
     conversation: claimScope
-      ? history.map((t) => ({ role: t.role === "user" ? ("technician" as const) : ("assistant" as const), text: t.content }))
+      ? turnHistory.map((t) => ({ role: t.role === "user" ? ("technician" as const) : ("assistant" as const), text: t.content }))
       : undefined,
   };
   // The claim check's evidence: retrieved passages plus what this turn's and recent photos showed,
@@ -4952,7 +4976,10 @@ async function handleChatTurn(
       : manualNotFound
         ? `${GENERAL_SYSTEM_PROMPT}\n\n${MANUAL_NOT_FOUND_DIRECTIVE}`
         : GENERAL_SYSTEM_PROMPT;
-  const basePrompt = `${modePrompt}\n\n${FIELD_OBSERVATION_DIRECTIVE}`;
+  const rampParameterDirective = docGrounded && driveRampParameter(message)
+    ? "\n\nDRIVE RAMP PARAMETER — Start with the applicable OEM parameter ID and cited definition, including the printed page when the excerpt identifies it. Separate viewing or recording the existing value from changing it. Explain external keypad viewing only if supported by the excerpts. Any change requires the drive stopped, the site-approved safe machine state and authorization. Keep the OEM operating cautions. Never assume the current value, recommend a new value, or direct live electrical work."
+    : "";
+  const basePrompt = `${modePrompt}\n\n${FIELD_OBSERVATION_DIRECTIVE}${rampParameterDirective}`;
   // #3763: hazard-intent turns carry the NFPA 70E directive in BOTH modes; with
   // no hazard the string is byte-identical to before.
   const withHazard = electricalHazardDirective
@@ -4960,7 +4987,7 @@ async function handleChatTurn(
     : safetyTrigger
       ? `${basePrompt}\n\n${safetyFlagDirective(safetyTrigger)}`
       : restartAdvisory
-        ? `${basePrompt}\n\n${RESTART_DIRECTIVE}`
+        ? `${basePrompt}\n\n${instrumentRelay ? RELAY_RESET_DIRECTIVE : RESTART_DIRECTIVE}`
         : basePrompt;
   const withMachine = machineSection ? `${withHazard}\n\n${machineSection}` : withHazard;
   // Visual (photographed nameplate) evidence rides after machine evidence; with
