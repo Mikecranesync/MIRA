@@ -97,18 +97,22 @@ describe("#5069 Back closes the open layer", () => {
     expect(raised()).toBe(2);
   });
 
-  it("a reload on the placeholder (pull-to-refresh, drawer open) does not stack a second one", () => {
+  it("stays on the reloaded document when the old entry was a layer placeholder", () => {
     const { tab, ctl, raised } = setup(fakeTab(undefined, { host: 1, flLayerBack: true }));
-    ctl.sync(true); // the phone profile reopens the drawer at mount
-    expect(tab.entries).toHaveLength(1);
+    ctl.sync(false);
+    expect(tab.backs).toBe(0);
+    expect(tab.history.state).toEqual({ host: 1 });
+
+    // A new layer's Back must return to the reloaded document, even when the
+    // preceding entry belongs to the pre-reload document.
+    ctl.sync(true);
+    expect(tab.entries).toHaveLength(2);
+    expect(tab.history.state).toEqual({ host: 1, flLayerBack: true });
     tab.pop();
     expect(raised()).toBe(1);
-  });
-
-  it("a reload on the placeholder with nothing open consumes it", () => {
-    const { tab, ctl } = setup(fakeTab(undefined, { host: 1, flLayerBack: true }));
+    expect(tab.history.state).toEqual({ host: 1 });
     ctl.sync(false);
-    expect(tab.backs).toBe(1);
+    expect(tab.backs).toBe(0);
   });
 
   it("control: Back with no layer open is ordinary navigation", () => {

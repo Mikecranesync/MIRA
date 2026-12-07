@@ -27,10 +27,15 @@ export type LayerBack = {
 };
 
 export function createLayerBack(deps: BackDeps): LayerBack {
-  // Our placeholder is the current history entry. A reload keeps the entry (and its mark), so
-  // start armed rather than push a second one under it.
+  // Reload can leave a marked entry whose predecessor belongs to the old
+  // document. Keep the current entry as the base for this document's layers.
   const current = deps.history.state as Record<string, unknown> | null;
-  let armed = Boolean(current && typeof current === "object" && current[MARK]);
+  if (current && typeof current === "object" && current[MARK]) {
+    const state = { ...current };
+    delete state[MARK];
+    deps.history.replaceState(state, "");
+  }
+  let armed = false;
   // Pops we caused ourselves, each with the address to keep: the host rewrites the address in place
   // when a thread is picked (writeSearch -> replaceState), which can land on the placeholder just
   // before we pop it, so the pop would otherwise restore the previous thread's URL.

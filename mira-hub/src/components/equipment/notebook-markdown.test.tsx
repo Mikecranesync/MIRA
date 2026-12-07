@@ -42,6 +42,13 @@ describe("AnswerMarkdown (RNDR-1)", () => {
     expect(html).not.toContain('href="#mira-cite-');
   });
 
+  it("names the manual's printed page in the inline citation when known", () => {
+    const html = renderToStaticMarkup(
+      <AnswerMarkdown content={"See the manual [1]."} citations={[{ ...c1, pageLabel: "4-69" }]} />,
+    );
+    expect(html).toContain("Open citation 1: PF525 User Manual, page 4-69");
+  });
+
   it("does NOT fabricate a chip for an unmatched [n]", () => {
     const html = renderToStaticMarkup(<AnswerMarkdown content={FIXTURE} citations={[c1, c2]} />);
     expect(html).toContain("See [7] for nothing");

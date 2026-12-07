@@ -21,6 +21,7 @@ import remarkBreaks from "remark-breaks";
 import { findAndReplace } from "mdast-util-find-and-replace";
 import type { Root, Text } from "mdast";
 import { Check, Copy } from "lucide-react";
+import { citationPageLabel } from "@/lib/citation-page";
 import type { EvidenceCitation } from "@/lib/notebook-chat-types";
 import { JOB_NOTE_HEADER } from "@/capabilities/living-sheet/job-note-readback";
 
@@ -122,13 +123,14 @@ export function CodeBlock({ children }: { children?: ReactNode }) {
 
 /** Rounded numbered chip ≥24px — PRD §26 forbids tiny hit targets. */
 export function CitationChip({ c, onCite }: { c: EvidenceCitation; onCite?: (c: EvidenceCitation) => void }) {
+  const pageLabel = c.page == null ? null : citationPageLabel(c.pageLabel) ?? c.page;
   return (
     <button
       type="button"
       onClick={() => onCite?.(c)}
       className="mx-0.5 inline-flex min-h-[24px] min-w-[24px] items-center justify-center rounded-full px-1.5 text-xs font-semibold align-baseline"
       style={{ background: "var(--brand-blue)", color: "white" }}
-      aria-label={`Open citation ${c.citationId}: ${c.sourceTitle}${c.page != null ? `, page ${c.page}` : ""}`}
+      aria-label={`Open citation ${c.citationId}: ${c.sourceTitle}${pageLabel != null ? `, page ${pageLabel}` : ""}`}
     >
       {c.citationId}
     </button>

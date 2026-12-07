@@ -35,6 +35,8 @@ export type EvidenceCitation = {
   docId: string;
   sourceTitle: string;
   page: number | null;
+  /** Printed manual page label, when known. Navigation uses the physical page above. */
+  pageLabel?: string | null;
   /** namespace_direct_uploads id — byte-serving door for the viewer; null when
    *  the original file was not parked (chunks-only doc). */
   fileId: string | null;

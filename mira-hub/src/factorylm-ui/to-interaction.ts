@@ -45,12 +45,16 @@ import {
   isProviderFailureEntry,
   isSafetyNoticeEntry,
   isVisualObservationEntry,
+  isWeakEvidenceEntry,
 } from "@/lib/notebook-chat-types";
+import { citationPageLabel } from "@/lib/citation-page";
 import { API_BASE } from "@/lib/config";
 import { hazardBanner } from "@/lib/safety-classifier";
 import { viewerHref } from "./document-page-viewer-logic";
+import { formatCitedPageLabel } from "./passdown-draft";
 import { PROVIDER_EXHAUSTION_COPY } from "@/capabilities/provider-health";
 import { OUTPUT_HYGIENE_STATUS_MESSAGE } from "@/capabilities/answer-hygiene";
+import { WEAK_EVIDENCE_LABEL } from "@/capabilities/observability/jev-weak-evidence";
 import type { PersistedTurn, StreamResult } from "@/components/equipment/notebook-chat-utils";
 import { BASIS_LABEL, splitEvidence } from "@/components/equipment/notebook-chat-utils";
 
@@ -158,13 +162,16 @@ function basisPart(
   citations: readonly EvidenceCitation[],
   notebookDocIds: readonly string[] | undefined,
   hasMachine: boolean,
+  weakEvidence = false,
 ): InteractionPart {
   const kind = basisKind(basis);
-  const label = kind === "general_reasoning" && !hasMachine
-    ? "General guidance — not grounded in this notebook's sources."
-    : kind === "oem_documentation" && !citesOnlyNotebookSources(citations, notebookDocIds)
-      ? CITED_DOCUMENTATION_CAPTION
-      : BASIS_CAPTION[kind];
+  let label = BASIS_CAPTION[kind];
+  if (kind === "oem_documentation") {
+    if (weakEvidence) label = WEAK_EVIDENCE_LABEL;
+    else if (!citesOnlyNotebookSources(citations, notebookDocIds)) label = CITED_DOCUMENTATION_CAPTION;
+  } else if (kind === "general_reasoning" && !hasMachine) {
+    label = "General guidance — not grounded in this notebook's sources.";
+  }
   return { type: "evidence_basis", basis: { kind, label, authorized: false } };
 }
 
@@ -227,7 +234,9 @@ export function citationSourceId(
 
 export function sourceFor(citation: EvidenceCitation, turnId: string, requestId?: string | null): SourceReference {
   const page = citation.page ?? null;
-  const locator = page !== null ? `p. ${page}` : citation.quote ? citation.quote.slice(0, 80) : "cited passage";
+  const locator = page !== null
+    ? formatCitedPageLabel(citationPageLabel(citation.pageLabel), page)
+    : citation.quote ? citation.quote.slice(0, 80) : "cited passage";
   const href = citationHref(citation);
   return {
     id: citationSourceId(citation, turnId, requestId),
@@ -431,7 +440,9 @@ export function partsFromStream(
       parts.push({ type: "identity_proposal", ...result.identityProposal, ...(priorOutcome ? { priorOutcome } : {}), ...(opts.requestId ? { tickKey: opts.requestId } : {}) });
     }
     for (const c of result.citations) parts.push({ type: "source", source: sourceFor(c, opts.turnId, opts.requestId) });
-    if (result.basis) parts.push(basisPart(result.basis, result.citations, opts.notebookDocIds, opts.hasMachine !== false));
+    if (result.basis) {
+      parts.push(basisPart(result.basis, result.citations, opts.notebookDocIds, opts.hasMachine !== false, result.weakEvidence));
+    }
     if (result.machineEvidence) parts.push(machineEvidencePart(result.machineEvidence));
     if (result.visualEvidence) parts.push(visualObservationPart(result.visualEvidence));
     if (result.safetyNotice) parts.push(safetyNoticePart(result.safetyNotice));
@@ -564,7 +575,10 @@ export function turnsFromPersisted(row: PersistedTurn & { createdAt?: string }, 
   }
   if (!stopped && row.answerStatus !== "error") {
     for (const c of citations) parts.push({ type: "source", source: sourceFor(c, answerId, row.clientRequestId) });
-    if (row.basis) parts.push(basisPart(row.basis, citations, meta.notebookDocIds, Boolean(meta.asset)));
+    if (row.basis) {
+      const weakEvidence = row.answerStatus === "answered" && row.evidence.some(isWeakEvidenceEntry);
+      parts.push(basisPart(row.basis, citations, meta.notebookDocIds, Boolean(meta.asset), weakEvidence));
+    }
     for (const m of machineEvidence) parts.push(machineEvidencePart(m));
     for (const v of visualEvidence) parts.push(visualObservationPart(v));
     for (const n of notices) parts.push(safetyNoticePart(n));
