@@ -110,7 +110,12 @@ export async function answerOffline(
   if (safety.triggered && safety.hardRefusal) {
     return {
       ...localTurn(
-        `**${SAFETY}**\n\n${safety.banner}\n\n${safety.requiredChecklist.map((step) => `- ${step}`).join("\n")}\n\n${safety.standardRefs.join(" · ")}`,
+        [
+          `**${SAFETY}**`,
+          safety.banner,
+          safety.requiredChecklist.map((step) => `- ${step}`).join("\n"),
+          safety.standardRefs.join(" · "),
+        ].filter(Boolean).join("\n\n"),
         SAFETY,
         "offline_general",
       ),

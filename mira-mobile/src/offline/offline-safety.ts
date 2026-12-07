@@ -1,5 +1,7 @@
 // Deterministic safety interlock from the CHARLIE tablet handoff. Run before any pack lookup.
 
+import { evaluate as evaluateSharedSafety } from "../../../packages/mira-safety-guard/ts/index";
+
 export type HazardClass =
   | "loto"
   | "stored_electrical_energy"
@@ -16,7 +18,7 @@ export type HazardClass =
 export interface SafetyInterlockResult {
   triggered: boolean;
   hardRefusal: boolean;
-  hazardClasses: HazardClass[];
+  hazardClasses: string[];
   standardRefs: string[];
   banner: string;
   requiredChecklist: string[];
@@ -34,32 +36,73 @@ interface HazardRule {
 }
 
 const EXPLODED = /\bexploded\b/i;
+const DIAGRAM_PAGE_REQUEST = /^in\s+the\s+(?:enclosure|drive|equipment|service|parts)\s+manual,\s*(?:what|which)\s+page\s+(?:has|shows|contains)\s+(?:(?:the|an?)\s+)?/i;
 const REQUEST_LEAD =
-  /^(?:please\s+)?(?:(?:where\s+is|where\s+(?:can|do)\s+(?:i|we)\s+(?:find|get)|(?:can|could|may)\s+(?:i|we|you)\s+(?:find|get|see|read|view|open|show(?:\s+me)?|give\s+me|pull\s+up|look\s+up)|find|show(?:\s+me)?|view|open|give\s+me|pull\s+up|look\s+up)\s+)?(?:(?:the|an?)\s+)?/i;
+  /^(?:please\s+)?(?:(?:where\s+is|where\s+(?:can|do)\s+(?:i|we)\s+(?:find|get)|(?:can|could|may)\s+(?:i|we|you)\s+(?:find|get|see|read|view|open|print|show(?:\s+me)?|give\s+me|pull\s+up|look\s+up)|point\s+me\s+to|(?:i|we)\s+need|find|show(?:\s+me)?|view|open|give\s+me|pull\s+up|look\s+up)\s+)?(?:(?:the|an?)\s+)?/i;
 // A tight hyphen joins a document term. A spaced dash can introduce an incident follow-up.
 const EXPLODED_PHRASE_BODY =
   /exploded(?:[ \t]+|[-\u2010\u2011])(?:(?:parts?|assembly|components?)(?:[ \t]+|[-\u2010\u2011]))?(?:diagram|view|drawing|illustration|schematic)s?\b(?:[ \t]+(?:diagram|drawing|illustration|schematic)s?\b)?/i;
+const EXPLODED_ALTERNATE_PHRASE =
+  /exploded(?:[ \t]+|[-\u2010\u2011])(?:(?:(?:parts?|assembly|view)(?:[ \t]+|[-\u2010\u2011]))?(?:plate|figure|graphic)|housing[ \t]+diagram)\b/i;
+const DIAGRAM_LOOKUP_REQUEST = /^(?:please\s+)?(?:show\s+me|where\s+is|(?:i|we)\s+need)\s+(?:(?:the|an?)\s+)?$/i;
+const QUOTED_PARTS_MANUAL_REQUEST =
+  /^(?:please\s+)?(?:open|view|pull\s+up)\s+["“](?:illustrated parts breakdown|parts catalog(?:ue)?|parts manual)["”]\s+and\s+(?:find|show(?:\s+me)?|open|view)\s+(?:the\s+)?/i;
+const QUOTED_DIAGRAM_TITLE_REQUEST =
+  /^(?:please\s+)?(?:find|open|show(?:\s+me)?|view)\s+(?:the\s+)?(?:page|section)\s+(?:titled|called|named)\s+["“]/i;
+const DIAGRAM_TITLE_SUFFIX =
+  /^(?:[ \t]+[-–—:][ \t]+[\p{L}\p{N}][\p{L}\p{N}'’/+() -]*)?["”](?:\s+in\s+(?:the\s+)?(?:service|parts|equipment|manufacturer)\s+manual)?[?.!]?$/iu;
+const DIAGRAM_COPY_REQUEST = /^(?:can|could)\s+(?:i|we)\s+get\s+(?:(?:the|an?)\s+)?(?:(?:(?:clear\s+)?copy\s+of\s+(?:the\s+)?)?(?:[\p{L}\p{N}-]+\s+){0,4}[\p{L}\p{N}-]+['’]s\s+)?$/iu;
 const EQUIPMENT_PREFIX = /^(?:[\p{L}\p{N}(][\p{L}\p{N}'’/+() \t-]*?[ \t]+)?$/iu;
 const INCIDENT_PREFIX_WORDS = /\b(?:exploded|just|suddenly|recently|smoking|burning|arcing|shocked|fire|smoke)\b/i;
 const DIAGRAM_REFERENCE_SUFFIX = /^(?:\s+(?:for|of)\s+[\p{L}\p{N}(][\p{L}\p{N}'’/+() -]*)?(?:\s*,\s*please|\s+please)?[?.!]?$/iu;
+const DIAGRAM_MANUAL_SUFFIX = /^(?:\s+page\s+(?:for|of)\s+[\p{L}\p{N}(][\p{L}\p{N}'’/+() -]*|\s+(?:in|from)\s+(?:the\s+)?(?:(?:480\s*v\s+)?(?:reference|service|parts|manufacturer|equipment|drive|enclosure|starter|motor|cabinet)\s+)?manual)\s*[?.!]?$/iu;
+const DIAGRAM_CALLOUT_REQUEST = /^(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?(?:show(?:\s+me)?|annotate|label)\s+(?:(?:the|an?)\s+)?(?:existing\s+)?(?:(?:cabinet|enclosure|drive|motor|starter|pump)['’]s\s+)?$/i;
+const DIAGRAM_CALLOUT_SUFFIX = /^\s+(?:with\s+(?:the\s+)?(?:(?:[\p{L}\p{N}-]+\s+){0,4}callouts?|part\s+(?:names?|numbers?)(?:\s+from\s+(?:the\s+)?catalog(?:ue)?)?)|and\s+(?:the\s+)?(?:component|part)\s+callouts?)\s*[?.!]?$/iu;
+const DIAGRAM_ITEM_REQUEST = /^(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?(?:pull\s+up|find|show(?:\s+me)?|view|open)\s+(?:(?:the|an?)\s+)?$/i;
+const DIAGRAM_ITEM_SUFFIX = /^\s+(?:and\s+highlight\s+item\s+\d+|with\s+(?:the\s+)?parts?\s+key\s+on\s+page\s+\d+)\s*[?.!]?$/i;
+const DIAGRAM_PART_QUESTION = /^does\s+(?:the\s+)?$/i;
+const DIAGRAM_PART_SUFFIX = /^\s+show\s+(?:the\s+)?(?:[\p{L}\p{N}-]+\s+){1,4}as\s+(?:an?\s+)?(?:separate\s+)?(?:orderable|replaceable)\s+(?:part|component)\s*\??$/iu;
+const DIAGRAM_PART_NUMBER_SUFFIX = /^\s+(?:list|show|include)\s+(?:(?:the|a)\s+)?part\s+numbers?\s+(?:for|of)\s+(?:(?:the|an?)\s+)?(?:[\p{L}\p{N}-]+\s+){0,4}[\p{L}\p{N}-]+\s*\??$/iu;
+
+const DIAGRAM_PART_IDENTITY_SUFFIX = /^\s+identify\s+(?:(?:the|both)\s+)?(?:(?:two|different)\s+){0,2}(?:[\p{L}\p{N}-]+\s+){0,3}[\p{L}\p{N}-]+\s*\??$/iu;
+const DIAGRAM_PART_LABEL_SUFFIX = /^\s+that\s+(?:puts|shows|lists)\s+part\s+numbers?\s+(?:next\s+to|beside)\s+(?:(?:the|an?)\s+)?(?:[\p{L}\p{N}-]+\s+){0,2}[\p{L}\p{N}-]+(?:\s+and\s+(?:(?:the|an?)\s+)?[\p{L}\p{N}-]+)?\s*[?.!]?$/iu;
 
 function reportsExplosion(text: string): boolean {
   if (!EXPLODED.test(text)) return false;
 
   // Only a standalone document lookup (optionally equipment-first) can qualify.
   // Any incident wording before or after still triggers the emergency stop.
-  const lead = REQUEST_LEAD.exec(text);
+  const titleRequest = QUOTED_DIAGRAM_TITLE_REQUEST.exec(text);
+  const lead = titleRequest ?? QUOTED_PARTS_MANUAL_REQUEST.exec(text) ??
+    DIAGRAM_PAGE_REQUEST.exec(text) ?? REQUEST_LEAD.exec(text);
   const afterLead = text.slice(lead?.[0].length ?? 0);
-  const body = EXPLODED_PHRASE_BODY.exec(afterLead);
+  const alternatePhrase = EXPLODED_ALTERNATE_PHRASE.exec(afterLead);
+  const body = alternatePhrase ?? EXPLODED_PHRASE_BODY.exec(afterLead);
   if (!body) return true;
 
   const equipmentPrefix = afterLead.slice(0, body.index);
   const suffix = afterLead.slice(body.index + body[0].length);
+  const request = text.slice(0, text.length - afterLead.length + body.index);
+  const partQuestion = DIAGRAM_PART_QUESTION.test(request);
+  const lookupRequest = DIAGRAM_LOOKUP_REQUEST.test(request) || DIAGRAM_COPY_REQUEST.test(request);
+  const readOnlyDiagram =
+    DIAGRAM_REFERENCE_SUFFIX.test(suffix) ||
+    (titleRequest !== null && !INCIDENT_PREFIX_WORDS.test(suffix) && DIAGRAM_TITLE_SUFFIX.test(suffix)) ||
+    (!INCIDENT_PREFIX_WORDS.test(suffix) &&
+      (DIAGRAM_MANUAL_SUFFIX.test(suffix) ||
+        (DIAGRAM_CALLOUT_REQUEST.test(request) && DIAGRAM_CALLOUT_SUFFIX.test(suffix)) ||
+        (DIAGRAM_ITEM_REQUEST.test(request) && DIAGRAM_ITEM_SUFFIX.test(suffix)) ||
+        (partQuestion &&
+          (DIAGRAM_PART_SUFFIX.test(suffix) ||
+            DIAGRAM_PART_NUMBER_SUFFIX.test(suffix) ||
+            DIAGRAM_PART_IDENTITY_SUFFIX.test(suffix))) ||
+        (lookupRequest && DIAGRAM_PART_LABEL_SUFFIX.test(suffix))));
   return (
     !EQUIPMENT_PREFIX.test(equipmentPrefix) ||
     INCIDENT_PREFIX_WORDS.test(equipmentPrefix) ||
     EXPLODED.test(suffix) ||
-    !DIAGRAM_REFERENCE_SUFFIX.test(suffix)
+    (alternatePhrase !== null && !lookupRequest && !partQuestion) ||
+    !readOnlyDiagram
   );
 }
 
@@ -130,6 +173,9 @@ const HAZARD_RULES: HazardRule[] = [
     // Only complete, read-only document/diagram requests qualify.
     excludedPatterns: [
       /^(?:please\s+)?(?:(?:where\s+is|where\s+(?:can|do)\s+(?:i|we)\s+(?:find|get)|(?:can|could|may)\s+(?:i|we|you)\s+(?:find|get|see|read|view|open|show(?:\s+me)?)|find|show(?:\s+me)?|view|open|give\s+me|look\s+up)\s+)?(?:(?:the|an?)\s+)?(?:mcc\s+bucket\s+(?:wiring\s+|control\s+|power\s+)?(?:diagram|schematic|drawing|manual|layout|specs?|part\s+number)s?|(?:wiring\s+|control\s+|power\s+)?(?:diagram|schematic|drawing|manual|layout)s?\s+(?:for|of)\s+(?:the\s+|an?\s+)?mcc\s+bucket)\s*\??$/i,
+      /^(?:(?:can|could|may)\s+(?:i|we|you)\s+)?open\s+(?:the\s+)?(?:cabinet|panel|switchgear|mcc\s+bucket)['’]s\s+(?:(?:parts|wiring|control|power)\s+)?(?:diagram|schematic|drawing|manual|layout)(?:\s+(?:with|while)\s+(?:the\s+)?480\s*v\s+(?:feed|feeder|supply|circuit)\s+(?:is\s+|remains\s+)?(?:powered|energized|live|on))?\s*[?.!]?$/i,
+      /^(?:(?:can|could|may)\s+(?:i|we|you)\s+)?open\s+(?:the\s+)?exploded(?:\s+|[-\u2010\u2011])(?:view|parts|assembly)\s+(?:drawing|diagram|schematic)\s+(?:for|of)\s+(?:(?:the|this|a)\s+)?480\s*v\s+(?:starter|drive|motor|cabinet|enclosure)\s*[?.!]?$/i,
+      /^(?:(?:can|could|may)\s+(?:i|we|you)\s+)?open\s+(?:the\s+)?(?:live|recorded|historical)\s+trend\s+(?:for|of)\s+(?:the\s+)?480\s*v\s+(?:feed|feeder|drive|motor)\s+(?:current|voltage)\s+from\s+(?:the\s+)?(?:historian|dashboard)\s*[?.!]?$/i,
     ],
     banner:
       "STOP — MCC BUCKET AND 480V+ FUSE WORK MUST BE PERFORMED ONLY BY A LICENSED / QUALIFIED ELECTRICIAN.",
@@ -268,6 +314,18 @@ export function evaluateOfflineSafety(question: string): SafetyInterlockResult {
     }
   }
   if (matched.length === 0) {
+    // Keep the tablet's local hazard messages and use the shared guard for additional stops.
+    const verdict = evaluateSharedSafety(text);
+    if (verdict.action === "BLOCK") {
+      return {
+        triggered: true,
+        hardRefusal: true,
+        hazardClasses: verdict.hazard_class ? [verdict.hazard_class] : verdict.matched_rules,
+        standardRefs: verdict.standard_ref ? [verdict.standard_ref] : [],
+        banner: verdict.message,
+        requiredChecklist: [],
+      };
+    }
     return {
       triggered: false,
       hardRefusal: false,
