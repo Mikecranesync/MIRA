@@ -181,9 +181,10 @@ function retrievalReports(recordNumber: string | null, chunks: unknown[]) {
   }) as never);
 }
 
-async function gateAttrs(message: string, answer: string): Promise<Record<string, unknown>> {
+async function gateAttrs(message: string, answer: string, checkStream?: (stream: string) => void): Promise<Record<string, unknown>> {
   vi.stubGlobal("fetch", vi.fn(async () => providerStream(answer)));
-  await (await POST(chatReq({ message, sourceDocIds: [DOC_A] }), params)).text();
+  const stream = await (await POST(chatReq({ message, sourceDocIds: [DOC_A] }), params)).text();
+  checkStream?.(stream);
   await vi.waitFor(() => expect(persistMock.persistTurnUsage).toHaveBeenCalledTimes(1));
   const gate = handle.finished().filter((s) => s.name === "answer_gate.evaluate").at(-1);
   expect(gate).toBeDefined();
@@ -237,5 +238,29 @@ describe("garage pilot PR-4f: the shadow verdict is kept on the persisted turn r
     retrievalReports("GS11N-20P2", [OWN]);
     await gateAttrs("What is its CT rated input current?", "It is 5.1 A [1].");
     expect(persistedClaimVerifier()).toBeUndefined();
+  });
+});
+
+describe("G01 diagnostic rows through the notebook POST", () => {
+  it.each([
+    ["PowerFlex 525 F004, what should I check?", [
+      "F003 Power Loss Check input fuses.",
+      "F004(1) UnderVoltage Monitor incoming AC line voltage.",
+      "F005 OverVoltage Extend deceleration time.",
+    ].join("\n"), "F004 indicates undervoltage. Monitor incoming AC line voltage and check input fuses [1].", "input fuses"],
+    ["SCY ERR blinking, what does it mean?", [
+      "RUN | ERR | CH0 | Comments",
+      "On | On | (1) | Serious fault on built-in channel.",
+      "On | Flashing | Off | Configuration fault.",
+    ].join("\n"), "The ERR LED is solid and indicates a serious fault [1].", "Serious fault"],
+  ])("keeps the neighboring row out of the prompt and streamed answer for %s", async (question, content, answer, neighbor) => {
+    retrievalReports(null, [{ ...OWN, content, sourcePage: 2, tableModels: null }]);
+    const wrongRow = new RegExp(neighbor, "i");
+    const attrs = await gateAttrs(question, answer, (stream) => expect(stream).not.toMatch(wrongRow));
+    expect(attrs["mira.answer_gate.reason"]).toBe("unsupported-specificity:diagnostic-row");
+    expect(JSON.stringify(ragMock.buildManualUserContent.mock.calls)).not.toMatch(wrongRow);
+    const saved = JSON.stringify(domainMock.recordTurn.mock.calls);
+    expect(saved).not.toMatch(wrongRow);
+    expect(saved).not.toContain('"kind":"citation"');
   });
 });

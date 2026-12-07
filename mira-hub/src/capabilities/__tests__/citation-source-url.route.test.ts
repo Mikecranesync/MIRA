@@ -45,6 +45,7 @@ vi.mock("@/lib/equipment-notebooks", () => domainMock);
 const ragMock = vi.hoisted(() => ({
   retrieveNodeChunks: vi.fn(async () => [] as unknown[]),
   retrieveManualChunks: vi.fn(async () => [] as unknown[]),
+  retrieveCitedPageChunks: vi.fn(async () => [] as unknown[]),
   corpusManufacturers: vi.fn(async () => ["Siemens", "Allen-Bradley", "Automation Direct"]),
   manufacturerFromObservationText: vi.fn((text: string, names: readonly string[]) =>
     names.find((n) => text.toLowerCase().includes(n.toLowerCase())) ?? null,
@@ -199,4 +200,46 @@ describe("manufacturer-library citations carry an openable address", () => {
     const [c] = await citationsFor([chunk("hub-upload://tenant/gs10m.pdf", 47)]);
     expect(c).not.toHaveProperty("sourceUrl");
   });
+});
+
+it("G01 puts each comparison model's exact interface page in the reply and saved turn", async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  ragMock.retrieveNodeChunks.mockImplementationOnce(async (...args: unknown[]) => {
+    const opts = args[3] as { diagnostics: { serialInterfaceComparison?: true } };
+    opts.diagnostics.serialInterfaceComparison = true;
+    return [
+      {
+        docId: DOC_A, sourceUrl: "node-doc/beckhoff", sourcePage: 8, title: "Serial Terminals",
+        content: "EL6001: Level interface RS232", tableModels: ["EL6001"], manufacturer: "", modelNumber: "", rank: 1,
+      },
+      {
+        docId: DOC_A, sourceUrl: "node-doc/beckhoff", sourcePage: 15, title: "Serial Terminals",
+        content: "EL6021: Level interface RS485/422", tableModels: ["EL6021"], manufacturer: "", modelNumber: "", rank: 1,
+      },
+    ];
+  });
+  const response = await POST(chatReq({
+    message: "EL6001 vs EL6021, which is the 485 one?",
+    sourceDocIds: [DOC_A],
+  }), params);
+  const frames = (await response.text()).split("\n")
+    .filter((line) => line.startsWith("data: {")).map((line) => JSON.parse(line.slice(6)));
+  const answer = frames.filter((frame) => frame.kind === "content").map((frame) => frame.content).join("");
+  expect(answer).toContain("**EL6001** uses RS-232 [1].");
+  expect(answer).toContain("**EL6021** uses RS-485 / RS-422 [2].");
+  expect(frames.find((frame) => frame.kind === "sources")?.citations).toMatchObject([
+    { citationId: "1", page: 8, quote: "EL6001: Level interface RS232" },
+    { citationId: "2", page: 15, quote: "EL6021: Level interface RS485/422" },
+  ]);
+  expect(frames.find((frame) => frame.kind === "status")).toMatchObject({ status: "answered" });
+  expect(domainMock.recordTurn).toHaveBeenCalledWith(TENANT_A, NB, expect.objectContaining({
+    answerText: answer,
+    answerStatus: "answered",
+    evidence: expect.arrayContaining([
+      expect.objectContaining({ citationId: "1", page: 8 }),
+      expect.objectContaining({ citationId: "2", page: 15 }),
+    ]),
+  }));
+  expect(fetch).not.toHaveBeenCalled();
 });

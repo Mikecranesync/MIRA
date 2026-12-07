@@ -5,6 +5,7 @@
  * file implements literally. Pure, deterministic, zero tokens: no model call, no vendor-shape
  * regex (the only shape test is "an identifier cell": letters AND digits, >=5 chars, no spaces).
  */
+import { isSerialInterfaceCell } from "./sibling-serial-interface";
 import { findValues, tableUnit } from "./supporting-quote";
 import { hasNegation, modelNumbersIn } from "./manual-applicability";
 import { catalogIdentifierView } from "./catalog-identifier";
@@ -68,6 +69,105 @@ export function exactModelKey(cell: string): string {
   const upper = cell.toUpperCase();
   const noSuffix = upper.replace(/\([^()]*\)\s*$/, "");
   return noSuffix.replace(/[^A-Z0-9]/g, "");
+}
+
+// Flattened manual tables retain newlines even when their PDF column geometry is absent.
+const CODE_ROW = /^[ \t]*(?:\|[ \t]*)?((?:0x[0-9a-f]{3,4}|[a-z]{1,3}\d{2,4}[a-z]?))(?:\(\d+\))?(?:[ \t]*\|[ \t]*|[ \t]+)(?=[a-z])/gim;
+const LED_STATE = /\b(flashing|flashes|flash|blinking|blinks|blink|solid|steady|on|off)\b/i;
+
+function ledState(value: string): string {
+  const word = LED_STATE.exec(value)?.[1].toLowerCase();
+  if (word === "solid" || word === "steady") return "on";
+  return word?.startsWith("flash") || word?.startsWith("blink") ? "flashing" : word ?? "";
+}
+
+type DiagnosticRowScope = { own: string[]; adjacent: string[]; excerpt: string };
+type DiagnosticRow = { key: string; text: string; header?: string };
+
+function codeFamily(code: string): string {
+  return code.replace(/\d/g, "#");
+}
+
+function codeRows(text: string, key: string): DiagnosticRow[] {
+  const family = codeFamily(key);
+  const siblings = [...text.matchAll(CODE_ROW)].filter((hit) => codeFamily(hit[1].toLowerCase()) === family);
+  if (siblings.length < 2) return [];
+  return siblings.map((hit, index) => {
+    const next = siblings[index + 1];
+    // A blank line ends a wrapped table row. Footer or new-section text cannot extend it.
+    const body = text.slice(hit.index, next?.index).split(/\r?\n[ \t]*\r?\n/, 1)[0].trim();
+    return { key: hit[1].toLowerCase(), text: body };
+  });
+}
+
+const LED_COMMENT = /^(?:COMMENTS?|MEANING|DESCRIPTION)$/;
+const LED_CELL = /^(?:flashing|blinking|steady|solid|on|off)?[ \t]*(?:\(\d+\))?$/i;
+const LED_ROW_PREFIX = /^\s*((?:(?:(?:flashing|blinking|steady|solid|on|off)\b(?:[ \t]*\(\d+\))?|\(\d+\))[ \t]+)+)/i;
+const LED_LABELED_ROW = /^\s*\|?\s*(RUN|ERR|COM|CH\d+)\s*(?:LED\b)?[ \t|:–-]+(?:(?:red|green|yellow)\b[ \t|:–-]+)?(flashing|blinking|steady|solid|on|off)\b/i;
+
+function ledRows(lines: string[], lamp: string): { rows: DiagnosticRow[]; hasHeader: boolean } {
+  const rows: DiagnosticRow[] = [];
+  let header: string | undefined;
+  let hasHeader = false;
+  let column = -1;
+  let lamps = 0;
+  for (const line of lines) {
+    const cells = line.trim().replace(/^\|\s*|\s*\|$/g, "").split(/\s*\|\s*/);
+    const words = cells.length > 1 ? cells : line.trim().split(/\s+/);
+    const headings = words.map((word) => word.toUpperCase());
+    const lampIndex = headings.indexOf(lamp);
+    const commentsIndex = headings.findIndex((word) => LED_COMMENT.test(word));
+    if (lampIndex >= 0 && commentsIndex > lampIndex) {
+      header = line.trim();
+      hasHeader = true;
+      column = lampIndex;
+      lamps = commentsIndex;
+      continue;
+    }
+    if (column >= 0) {
+      if (cells.every((cell) => /^:?-{2,}:?$/.test(cell))) continue;
+      const states = cells.length > 1 ? cells.slice(0, -1)
+        : (LED_ROW_PREFIX.exec(line)?.[1].match(/\b(?:flashing|blinking|steady|solid|on|off)\b(?:[ \t]*\(\d+\))?|\(\d+\)/gi) ?? []);
+      if (states.length === lamps && states.every((state) => LED_CELL.test(state))) {
+        const key = ledState(states[column]);
+        if (key) rows.push({ key, text: line.trim(), header });
+        continue;
+      }
+      // Wrapped prose without state cells can't establish a new lamp state.
+      if (!line.trim() || /^\s*(?:key|legend)\s*:/i.test(line)) column = -1;
+    }
+    const labeled = LED_LABELED_ROW.exec(line);
+    if (labeled?.[1].toUpperCase() === lamp) rows.push({ key: ledState(labeled[2]), text: line.trim() });
+  }
+  return { rows, hasHeader };
+}
+
+function matchRows(rows: DiagnosticRow[], key: string, hasHeader = false): DiagnosticRowScope | null {
+  if (rows.length === 0 && !hasHeader) return null;
+  const own = rows.filter((row) => row.key === key);
+  return {
+    own: own.map((row) => row.text),
+    adjacent: rows.filter((row) => row.key !== key).map((row) => row.text),
+    excerpt: own.flatMap((row, index) => row.header && row.header !== own[index - 1]?.header
+      ? [row.header, row.text] : [row.text]).join("\n"),
+  };
+}
+
+/** Explicit state of a labeled indicator, without guessing from another lamp's state. */
+export function diagnosticLampState(text: string): { lamp: string; state: string } | null {
+  const match = /\b(RUN|ERR|COM|CH\d+)[ \t]*(?:LED\b[ \t]*)?(?:is[ \t]+)?[ \t:–-]*(flashing|flashes|flash|blinking|blinks|blink|solid|steady|on|off)\b/i.exec(text);
+  return match ? { lamp: match[1].toUpperCase(), state: ledState(match[2]) } : null;
+}
+
+/** Bind an explicitly named diagnostic to one table key or one lamp/state column. */
+export function diagnosticRowScope(text: string, question: string): DiagnosticRowScope | null {
+  const indicator = diagnosticLampState(question);
+  if (indicator) {
+    const { rows, hasHeader } = ledRows(text.split(/\r?\n/), indicator.lamp);
+    return matchRows(rows, indicator.state, hasHeader);
+  }
+  const codes = [...new Set(question.toLowerCase().match(/\b(?:0x[0-9a-f]{3,4}|f\d{3}[a-z]?)\b/g) ?? [])];
+  return codes.length === 1 ? matchRows(codeRows(text, codes[0]), codes[0]) : null;
 }
 
 /** letters AND digits, length >= 5, no internal spaces (the only shape test used anywhere here). */
@@ -144,7 +244,7 @@ export function ordinaryKeyedTableHeaders(items: readonly LayoutItem[]): number[
 
 /** A line's identifier-shaped cells (candidate header models), x-ordered. */
 function identifierCells(line: Line): LayoutItem[] {
-  return line.items.filter((i) => isIdentifierCell(i.str));
+  return line.items.filter((i) => isIdentifierCell(i.str) && !isSerialInterfaceCell(i.str));
 }
 
 /** A header line: >= 2 distinct identifier cells. */

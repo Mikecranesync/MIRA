@@ -5,6 +5,7 @@ import type { IdentityStatus } from "@/lib/equipment-notebooks";
 import { familySqlTerms, inferEquipmentType } from "@/lib/equipment-type";
 import { manufacturerInGroup, manufacturerSearchNames, normalizeManufacturer } from "@/lib/manufacturerNormalize";
 import { FAMILY_ROOTS, MODEL_PATTERNS, ROCKWELL, type ModelMention, familyCovers, modelIdentitiesInText, modelMentionsInText, resolveModelFromObservationText } from "@/capabilities/model-token";
+import { serialInterfaceEvidence, siblingSerialInterfaceQuestion } from "@/capabilities/sibling-serial-interface";
 import { ambiguousSiblingModels } from "@/capabilities/named-model-mismatch";
 import { returnsToRecord } from "@/capabilities/conversation-subject";
 import {
@@ -1740,6 +1741,8 @@ export async function retrieveNodeChunks(
      *  over a look-alike number; the stop itself calls the number out
      *  (admittedCovers.unlisted). */
     siblingAsk?: "refuse" | "serve";
+    /** Notebook chat only: a direct, read-only comparison of serial interface types. */
+    serialInterfaceComparison?: boolean;
     /** Earlier questions of this conversation whose subject is still open
      *  (conversation-subject.ts), NEWEST FIRST. Read only when this question
      *  names no model and no confirmed notebook identity scopes it: the model
@@ -1800,6 +1803,7 @@ export async function retrieveNodeChunks(
       /** #5370: warning passages plain search kept that the re-ordering dropped and this turn put back. */
       warningsKept?: number;
       searchPath?: string;
+      serialInterfaceComparison?: true;
       /** CV-101 S6: set only when a named ask refused pages and EVERY refused
        *  page declared its own model — the evidence that the notebook's manual
        *  is for a different model than the one asked about. */
@@ -1963,6 +1967,9 @@ export async function retrieveNodeChunks(
   // <another product>" followed by "what voltage does it need?" is about that
   // other product, whatever the notebook is set up for.
   const ownQuestion = opts.subjectQuestion ?? opts.rawQuery ?? q;
+  const serialComparison = docScopeOnly && !opts.subjectQuestion && opts.serialInterfaceComparison
+    ? siblingSerialInterfaceQuestion(ownQuestion)
+    : null;
   const namesKnownModel = (text: string) => {
     const named = resolveModelFromObservationText(text);
     return Boolean(named.model) || named.ambiguous || modelIdentitiesInText(text).size > 0;
@@ -2030,7 +2037,7 @@ export async function retrieveNodeChunks(
     recordFamilyNumbers.some((own) => own.key !== n.key && sameModelFamily(own, n)),
   );
   const asksSiblingOfRecord = Boolean(recordText) && siblingAsked.length > 0;
-  if (asksSiblingOfRecord && opts.siblingAsk !== "serve") {
+  if (asksSiblingOfRecord && !serialComparison && opts.siblingAsk !== "serve") {
     if (opts.diagnostics) {
       opts.diagnostics.recordNumber = null;
       opts.diagnostics.siblingOfRecordAsk = {
@@ -2771,7 +2778,7 @@ export async function retrieveNodeChunks(
   // number is the subject, the cover rule judges it, and the record's table is
   // not the measure of any passage. `recordText` / `recordFamilyNumbers` were
   // read above.
-  const recordNumber = recordText && !asksSiblingOfRecord ? recordText : null;
+  const recordNumber = recordText && !asksSiblingOfRecord && !serialComparison ? recordText : null;
   if (opts.diagnostics) opts.diagnostics.recordNumber = recordNumber;
   const recordKey = recordNumber ? exactModelKey(recordNumber) || null : null;
   const tableModelsOf = tableModelKeysOf;
@@ -2938,6 +2945,70 @@ export async function retrieveNodeChunks(
     }
     return admitted;
   };
+
+  const chunkOf = (r: Record<string, unknown>): ManualChunk => ({
+    content: String(r.content ?? ""),
+    docId: r.doc_id == null ? null : String(r.doc_id),
+    // Node attachments have no manufacturer/model — the filename is the citable title.
+    manufacturer: "",
+    modelNumber: "",
+    sourceUrl: String(r.source_url ?? ""),
+    sourcePage:
+      r.page_start != null
+        ? Number(r.page_start)
+        : r.source_page == null
+          ? null
+          : Number(r.source_page),
+    pageLabel: pageLabelFromRow(r),
+    // Node/v2 path sources a real page from page_start — never a chunk ordinal —
+    // so leave chunkIndex null and always render the page (the #2910 guard is a no-op here).
+    chunkIndex: null,
+    pageChunkOrder:
+      r.page_chunk_order != null && /^[0-9]+$/.test(String(r.page_chunk_order).trim())
+        ? Number(String(r.page_chunk_order).trim())
+        : null,
+    title: String(r.filename ?? r.section_path ?? "Attached document"),
+    rank: Number(r.rank ?? 0),
+    verified: r.verified === true,
+    tableModels: tableModelsOf(r),
+  });
+
+  // This comparison is two lookups. A document may prove its own model
+  // without covering the other terminal. Topic relevance alone cannot turn a
+  // family-level mention, ambiguous column, or variant into either answer.
+  if (serialComparison) {
+    if (opts.diagnostics) {
+      opts.diagnostics.serialInterfaceComparison = true;
+      opts.diagnostics.searchPath = "per_model_interface";
+    }
+    const comparisonChunks = new Map<string, ManualChunk>();
+    for (const model of serialComparison) {
+      const rows = await runRetrieval(AND_TSQUERY, `${model.label} interface`);
+      const candidates = rows.flatMap((r) => {
+        if (isUnresolvedTableLine(r)) return [];
+        const chunk = chunkOf(r);
+        if (!chunk.docId || chunk.sourcePage == null || !Number.isInteger(chunk.sourcePage) ||
+            chunk.sourcePage < 1 || !allowedDocIds.includes(chunk.docId)) return [];
+        const verdict = manualAnswersFor(
+          [model], String(r.document_heading ?? ""), String(r.filename ?? ""), writtenAsOf(r),
+        );
+        if (!verdict.admit) return [];
+        return serialInterfaceEvidence(chunk.content, model, chunk.tableModels).map((proof) => ({ chunk, proof }));
+      });
+      const distinct = new Set(candidates.map(({ proof }) => [...proof.standards].sort().join("/")));
+      if (distinct.size !== 1) continue;
+      const [{ chunk, proof }] = candidates;
+      const key = citationSourceKey(chunk);
+      const existing = comparisonChunks.get(key);
+      if (!existing) {
+        comparisonChunks.set(key, { ...chunk, content: proof.quote, tableModels: [model.key] });
+      } else {
+        existing.tableModels!.push(model.key);
+        if (existing.content !== proof.quote) existing.content += `\n${proof.quote}`;
+      }
+    }
+    return [...comparisonChunks.values()];
+  }
 
   // How many rows the LEXICAL passes (AND, synonym OR) produced — not the exact
   // lanes. The last-resort OR pass below keys on this, not on the pool size: a
@@ -3454,32 +3525,7 @@ export async function retrieveNodeChunks(
     );
   }
 
-  return reranked.map(({ _row: r }) => ({
-    content: String(r.content ?? ""),
-    docId: r.doc_id == null ? null : String(r.doc_id),
-    // Node attachments have no manufacturer/model — the filename is the citable title.
-    manufacturer: "",
-    modelNumber: "",
-    sourceUrl: String(r.source_url ?? ""),
-    sourcePage:
-      r.page_start != null
-        ? Number(r.page_start)
-        : r.source_page == null
-          ? null
-          : Number(r.source_page),
-    pageLabel: pageLabelFromRow(r),
-    // Node/v2 path sources a real page from page_start — never a chunk ordinal —
-    // so leave chunkIndex null and always render the page (the #2910 guard is a no-op here).
-    chunkIndex: null,
-    pageChunkOrder:
-      r.page_chunk_order != null && /^[0-9]+$/.test(String(r.page_chunk_order).trim())
-        ? Number(String(r.page_chunk_order).trim())
-        : null,
-    title: String(r.filename ?? r.section_path ?? "Attached document"),
-    rank: Number(r.rank ?? 0),
-    verified: r.verified === true,
-    tableModels: tableModelsOf(r),
-  }));
+  return reranked.map(({ _row }) => chunkOf(_row));
 }
 
 /**

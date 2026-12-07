@@ -66,7 +66,8 @@ import {
   loadPhotoDataUrl,
   withDirectPhotoForProvider,
 } from "@/capabilities/photo-vision-messages";
-import { MODEL_VISIBLE_CHARS, citationSupportGaps, pagesByCitation, withSupportingQuotes } from "@/capabilities/supporting-quote";
+import { MODEL_VISIBLE_CHARS, citationSupportGaps, diagnosticEvidence, diagnosticRowSupportGaps, pagesByCitation, withSupportingQuotes } from "@/capabilities/supporting-quote";
+import { siblingSerialInterfaceAnswer, siblingSerialInterfaceQuestion } from "@/capabilities/sibling-serial-interface";
 import { citedPagesFor, manualSafetyStatementForCitations } from "@/capabilities/manual-safety-statement";
 import { retrieveSafetyChapterChunks, SAFETY_CHAPTER_DIRECTIVE } from "@/capabilities/manual-safety-chapter";
 import { shadowVerifyCitedTurnResult } from "@/capabilities/claim-verifier-shadow";
@@ -2915,8 +2916,10 @@ async function handleChatTurn(
   // Only a notebook-source turn consumes it — a general turn or an OEM-corpus
   // turn (both `general || nodeId === null`, see notebookRetrieval below) must
   // not pay for or wait on a rewrite nothing reads (Codex F3 on #5003).
+  const serialComparisonEligible = !safetyTrigger && !energizedAskEarly && !restartAdvisory && !bypassWarnAsk &&
+    !visualEntry && !machineRequest && !componentScope && siblingSerialInterfaceQuestion(message) !== null;
   const queryRewritePromise: Promise<QueryRewrite> =
-    general || nodeId === null || componentHold
+    general || nodeId === null || componentHold || serialComparisonEligible
       ? Promise.resolve({ rewritten: null, status: "off", provider: null, durationMs: 0 })
       : rewriteForManualSearch(message);
   // A failed source read is UNKNOWN state, never "no sources" (#5268: the
@@ -3126,6 +3129,7 @@ async function handleChatTurn(
     rerank?: string;
     rerankMs?: number | null;
     searchPath?: string;
+    serialInterfaceComparison?: true;
     queryRewrite?: string;
     namedModelMismatch?: NamedModelMismatch;
     ambiguousModelAsk?: { named: string[] };
@@ -3196,6 +3200,7 @@ async function handleChatTurn(
             topK: notebookQuestionTopK(),
             docIds,
             rawQuery: message,
+            serialInterfaceComparison: serialComparisonEligible,
             // The notebook's own machine name is never a fault code in the
             // whole-token lane ("GS10 oC" binds oC, not GS10 — Codex r6 on #4360).
             // Which machine the manuals have to be for: the notebook's own
@@ -3232,7 +3237,7 @@ async function handleChatTurn(
   // and citing the chapter page shows its statement as the notice (#4509). Notebook path only;
   // fail-open: a failed read keeps exactly the retrieved chunks.
   let safetyChapterChunks: ManualChunk[] = [];
-  if (notebookRetrieval && !oemRetrieval && retrievedChunks.length > 0) {
+  if (notebookRetrieval && !oemRetrieval && retrievedChunks.length > 0 && !retrievalDiagnostics.serialInterfaceComparison) {
     try {
       safetyChapterChunks = await withTenantContext(ctx.tenantId, (client) =>
         retrieveSafetyChapterChunks(client, ctx.tenantId, retrievedChunks, { approvedSourceDocIds: docIds }),
@@ -3246,7 +3251,7 @@ async function handleChatTurn(
   // hop, same document and file only, appended last so no citation number moves. Notebook lane
   // only; fail-open: a failed read keeps exactly the chunks already in hand.
   let referencedPageChunks: ManualChunk[] = [];
-  if (notebookRetrieval && !oemRetrieval && retrievedChunks.length > 0) {
+  if (notebookRetrieval && !oemRetrieval && retrievedChunks.length > 0 && !retrievalDiagnostics.serialInterfaceComparison) {
     try {
       referencedPageChunks = await withTenantContext(ctx.tenantId, (client) =>
         retrieveReferencedPageChunks(client, ctx.tenantId, retrievedChunks, {
@@ -3265,7 +3270,7 @@ async function handleChatTurn(
   // sibling chunks on the same physical page (same doc/approval/model-table scope, appended last
   // so no citation number moves; same-page chunks share the page's single `[n]`). Fail-open.
   let samePageSiblingChunks: ManualChunk[] = [];
-  if (notebookRetrieval && !oemRetrieval && retrievedChunks.length > 0) {
+  if (notebookRetrieval && !oemRetrieval && retrievedChunks.length > 0 && !retrievalDiagnostics.serialInterfaceComparison) {
     try {
       samePageSiblingChunks = await withTenantContext(ctx.tenantId, (client) =>
         retrieveSamePageSiblingChunks(client, ctx.tenantId, retrievedChunks, {
@@ -3280,10 +3285,11 @@ async function handleChatTurn(
       console.warn("[notebook-chat] same-page sibling read failed (retrieved chunks only):", err instanceof Error ? err.message : err);
     }
   }
-  const chunks: ManualChunk[] =
+  const rawChunks: ManualChunk[] =
     safetyChapterChunks.length > 0 || referencedPageChunks.length > 0 || samePageSiblingChunks.length > 0
       ? [...retrievedChunks, ...safetyChapterChunks, ...referencedPageChunks, ...samePageSiblingChunks]
       : retrievedChunks;
+  const chunks = diagnosticEvidence(rawChunks, message);
   // No document selected and the library's pages were for the bound model, not
   // the model this message names: the turn has no passages (so nothing below
   // can answer, cite or print a page from them) and this says why. It is NOT
@@ -3299,7 +3305,7 @@ async function handleChatTurn(
   const advisoryBannerBase = [bypassWarnAsk ? BYPASS_BANNER : null, restartAdvisory ? restartBanner : null]
     .filter(Boolean).join("\n\n") || null;
   const flagBanner = hazardBannerBase
-    ? [withPageCitation(hazardBannerBase, pageFromRetrievedChunks(chunks)), advisoryBannerBase].filter(Boolean).join("\n\n")
+    ? [withPageCitation(hazardBannerBase, pageFromRetrievedChunks(rawChunks)), advisoryBannerBase].filter(Boolean).join("\n\n")
     : advisoryBannerBase;
   {
     // Notebook chunks carry a doc id; shared-OEM chunks carry no doc id but a
@@ -4346,7 +4352,7 @@ async function handleChatTurn(
   // critical-value floors (exact setting, exact rating, fault-code meaning). Under the
   // NOTEBOOK_ANSWER_GATE=0 rollback lever those floors only log, so the old refusal stands. The
   // semantic safety judge is the second line for procedures, so it must be on as well.
-  const fallbackOn = gateG && answerGateEnabled() && semanticCheckEnabled();
+  const fallbackOn = gateG && !retrievalDiagnostics.serialInterfaceComparison && answerGateEnabled() && semanticCheckEnabled();
   const gateGArmInputs = {
         componentHold: Boolean(componentHold),
         componentScopeWithoutNotebook: Boolean(componentScope && !notebookRetrieval),
@@ -5135,7 +5141,15 @@ async function handleChatTurn(
   // (Gate 7 substitute review of #4380). A photo turn is answered from these
   // readings, and judging the chunks alone scored every photo turn low whatever
   // the answer did (97 of the first 131 judged turns) — sufficiency-v2.
-  const jevShadow: Promise<JevShadowResult> = judgeEvidenceSufficiencyShadow(
+  // This read-only comparison is rendered from the two verified model rows.
+  // It still passes the same buffered output, citation, safety and turn-write path.
+  const serialComparisonAnswer = retrievalDiagnostics.serialInterfaceComparison
+    ? siblingSerialInterfaceAnswer(message, chunks)
+    : null;
+  const jevShadow: Promise<JevShadowResult> = serialComparisonAnswer ? Promise.resolve({
+    noul: null, observation_count: null, skipped_reason: "deterministic",
+    latency_ms: null, model: null, input_tokens: null, instructions_version: "not_run",
+  }) : judgeEvidenceSufficiencyShadow(
     message,
     chunks.map((c) => ({ content: c.content, title: c.title })),
     { observations: [lookRow?.text, ...priorLookRows.map((r) => r.text)] },
@@ -5219,7 +5233,7 @@ async function handleChatTurn(
       // Citations are emitted AFTER generation, filtered to what the answer
       // actually cited — so a refusal ships no pages and a grounded answer ships
       // only its supporting evidence (no retrieved-but-unused pages as proof).
-      const responseBuffer: string[] = [];
+      const responseBuffer: string[] = serialComparisonAnswer ? [serialComparisonAnswer] : [];
       const normalize = makeCitationNormalizer();
       // Only used in general mode; constructing it unconditionally keeps the
       // grounded delta path byte-identical to before.
@@ -5228,7 +5242,7 @@ async function handleChatTurn(
       // and are NOT enqueued — the full answer is validated first, then the
       // accepted text is released through the same frame grammar. The client
       // keeps its existing "working" state until the first content frame.
-      const gate = answerGateEnabled();
+      const gate = answerGateEnabled() || Boolean(serialComparisonAnswer) || chunks !== rawChunks;
       // #4068: with the gate off, content streams live — the related-manual
       // warning goes out as the first content, before any model text.
       let relatedWarningStreamed = false;
@@ -5236,7 +5250,7 @@ async function handleChatTurn(
       // the unbuffered (gate-off) mode too, once, ahead of the related-manual
       // warning — the same order the persisted answerText uses.
       let restartBannerStreamed = false;
-      let served = false;
+      let served = serialComparisonAnswer !== null;
       let servedModel: string | null = null;
       let internalError: unknown = null;
 
@@ -5249,7 +5263,11 @@ async function handleChatTurn(
       // was one. Feeds the honest exhaustion frame + log; never answer text.
       const providerFailures: ProviderAttemptFailure[] = [];
       const health = providerHealth();
-      let turnUsage: TurnUsage | null = null;
+      let turnUsage: TurnUsage | null = serialComparisonAnswer ? {
+        provider: null, model: null, routeReason: "deterministic_serial_interface",
+        inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, costUsdEstimate: 0,
+        status: "ok", attempted: [],
+      } : null;
       // Held so persistence runs AFTER the stream is closed — the ledger
       // write must never delay a byte of the technician's answer.
       let pendingUsage: TurnUsage | null = null;
@@ -5305,10 +5323,11 @@ async function handleChatTurn(
       const requestCap = seam ? Math.min(answerCap, outputCap) : answerCap;
       // The semantic judge runs on every served answer while the gate is on, and
       // it calls OpenAI first. Its room is sized now, before the answer exists.
-      const judgeWillRun = gate && semanticCheckEnabled();
+      const judgeWillRun = gate && !serialComparisonAnswer && semanticCheckEnabled();
       // #4372: the judge also reads this turn's retrieved sources, so they size the room too.
       const judgeInputBound = judgeWillRun ? judgeHoldInputBound(message, requestCap, judgeSources, claimJudge) : 0;
       cascade: for (const provider of cascadeProviders) {
+        if (serialComparisonAnswer) break cascade;
         if (!provider.key) continue;
         // STRM-2: a stopped turn must never open a second provider stream.
         // The catch block below breaks on abort, but the two NON-throwing
@@ -6150,7 +6169,7 @@ async function handleChatTurn(
       // behavior. Unsafe/unverified gating comes solely from the semantic verdict.
       // Prior tip IR PASS on 3674c65a was intent-stale (accepted real skip).
       let triagePromise: Promise<HazardTriageResult | null> | null = null;
-      if (gate && !outputRejected && served && !refused && answerText && semanticCheckEnabled()) {
+      if (gate && !outputRejected && served && !refused && answerText && (!serialComparisonAnswer || flaggedTurn) && semanticCheckEnabled()) {
         const candidateForTriage = answerText;
         // The existing Jev request started before generation. Classify its
         // result asynchronously; never await triage before the semantic judge.
@@ -6402,11 +6421,17 @@ async function handleChatTurn(
         }
       }
 
+      if (docGrounded && served && !refused && !outputRejected &&
+        diagnosticRowSupportGaps(answerText, rawChunks, chunks, message).length > 0) {
+        outputRejected = { kind: "unsupported_specificity", violation: "unsupported-specificity:diagnostic-row" };
+        answerText = specificityFallback(null, { manualSearchRunning: fallbackSearchRunning });
+      }
+
       // #5466: the ratings floor replaces the draft but the turn's hazard still stands, so its banner stays.
       // ADR-0040: the same holds when the specificity floor withholds an unsupported value — the
       // replacement is a "can't verify that detail" line, not a safety text, so the hazard banner
       // stays above it. Safety replacements (unsafe_answer) keep their own text and no banner.
-      const bannerSurvivesReplacement = !outputRejected || (Boolean(manualNotFound) && outputRejected.kind === "unsupported_specificity");
+      const bannerSurvivesReplacement = !outputRejected || (outputRejected.kind === "unsupported_specificity" && (Boolean(manualNotFound) || outputRejected.violation === "unsupported-specificity:diagnostic-row"));
       if (flagBanner && served && (!refused || ratingColumn !== null || Boolean(bypassWarnAsk)) && bannerSurvivesReplacement && answerText) answerText = `${flagBanner}\n\n${answerText}`;
 
       // #4068 — owner decision 2026-09-27 ("allow with a warning"): an answer
@@ -6549,7 +6574,7 @@ async function handleChatTurn(
       // citations only — empty on refused/rejected/unsafe turns, so the stop
       // paths are untouched — and persisted as its own evidence kind, never a
       // `safety_notice` (which every client reads as a stop or the 70E directive).
-      const manualSafetyEntry = manualSafetyStatementForCitations(emittedCitations, chunks, citedPageChunks);
+      const manualSafetyEntry = manualSafetyStatementForCitations(emittedCitations, rawChunks, citedPageChunks);
       // A reply that failed output hygiene is an ERROR of the reply, not "insufficient evidence": nothing is
       // claimed about the manuals, and the live and replayed status say so (#6030 F7/F8).
       const answerStatus: "answered" | "insufficient_evidence" | "error" = !served || hygieneFailure !== null
@@ -6991,7 +7016,8 @@ async function handleChatTurn(
           // would have carried. The generations were billed either way.
           const owedUsage: TurnUsage =
             pendingUsage ??
-            (seam ? (turnUsage ?? exhaustedUsage(attempted)) : legacyCascadeUsage(activeProvider, served ? "ok" : "error"));
+            (serialComparisonAnswer && turnUsage ? turnUsage :
+              seam ? (turnUsage ?? exhaustedUsage(attempted)) : legacyCascadeUsage(activeProvider, served ? "ok" : "error"));
           // Canonical seam only, like the frames; `exhaustion` is the status frame's own condition.
           if (seam) {
             if (exhaustion) logProvidersExhaustedOnce();

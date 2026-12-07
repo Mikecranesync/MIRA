@@ -16,6 +16,7 @@
 import { claimIdentifiers } from "@/lib/quote-window";
 import { citationSourceKey } from "./citation-source-key";
 import { modelVisibleChunks } from "./context-selection";
+import { diagnosticLampState, diagnosticRowScope } from "./table-rows";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Root } from "mdast";
@@ -693,7 +694,57 @@ function termOnPage(term: string, pageTokens: readonly string[]): boolean {
   return pageTokens.some((p) => p === term || (Math.min(p.length, term.length) >= 4 && (p.startsWith(term) || term.startsWith(p))));
 }
 
-export type CitationSupportGap = { citationId: string; reason: "no_page" | "value" | "terms" };
+/** Supply the same row text to the prompt and every citation reader. Keep physical page identity. */
+export function diagnosticEvidence<T extends PageChunk>(chunks: T[], question: string): T[] {
+  const scopes = new Map(modelVisibleChunks(chunks).map((chunk) =>
+    [chunk, diagnosticRowScope(chunk.content.slice(0, MODEL_VISIBLE_CHARS), question)] as const));
+  const scopedPages = new Set([...scopes].flatMap(([chunk, scope]) => scope ? [citationSourceKey(chunk)] : []));
+  if (scopedPages.size === 0) return chunks;
+  return chunks.flatMap((chunk) => {
+    if (!scopedPages.has(citationSourceKey(chunk))) return [chunk];
+    const scope = scopes.get(chunk);
+    return scope?.excerpt ? [{ ...chunk, content: scope.excerpt }] : [];
+  });
+}
+
+export type CitationSupportGap = { citationId: string; reason: "no_page" | "value" | "terms" | "row" };
+
+/** Catch adjacent-row text even if the same sentence also contains a correct term.
+ * Compare against the original table; the answer and proof quote only see its selected rows.
+ */
+export function diagnosticRowSupportGaps(
+  answer: string,
+  original: readonly PageChunk[],
+  visible: readonly PageChunk[],
+  question: string,
+): CitationSupportGap[] {
+  const scopes = modelVisibleChunks(original)
+    .map((chunk) => diagnosticRowScope(chunk.content.slice(0, MODEL_VISIBLE_CHARS), question))
+    .filter((scope) => scope !== null);
+  if (scopes.length === 0) return [];
+  const own = scopes.flatMap((scope) => scope.own);
+  const targetTerms = supportTerms(own.join(" "));
+  const alternatives = supportTerms(scopes.flatMap((scope) => scope.adjacent).join(" "))
+    .filter((term) => !termOnPage(term, targetTerms));
+  const pages = pagesByCitation(visible);
+  const questionTerms = supportTerms(question);
+  const askedLamp = diagnosticLampState(question);
+  const gaps = new Map<string, CitationSupportGap>();
+  for (const [start, end] of regions(answer)) {
+    const region = answer.slice(start, end);
+    const terms = supportTerms(region);
+    const ids = [...region.matchAll(MARKER_RE)].map((match) => match[1]);
+    const statedLamp = askedLamp ? diagnosticLampState(region) : null;
+    const wrongState = askedLamp && statedLamp?.lamp === askedLamp.lamp && statedLamp.state !== askedLamp.state;
+    const wrongRow = wrongState || terms.some((term) => termOnPage(term, alternatives));
+    const namesOwnRow = terms.some((term) => termOnPage(term, targetTerms) && !termOnPage(term, questionTerms));
+    if (wrongRow || (namesOwnRow && ids.length > 0 && !ids.some((id) =>
+      pages[Number(id) - 1]?.some((text) => own.some((row) => text.includes(row)))))) {
+      for (const id of ids.length > 0 ? ids : [""]) gaps.set(id, { citationId: id, reason: "row" });
+    }
+  }
+  return [...gaps.values()];
+}
 
 /**
  * #6020: where an answer's cited steps are not supported by the pages they cite. Deterministic
@@ -722,6 +773,8 @@ export function citationSupportGaps(
   question: string,
   identity = "",
 ): CitationSupportGap[] {
+  const rowGaps = diagnosticRowSupportGaps(answer, chunks, chunks, question);
+  if (rowGaps.length > 0) return rowGaps;
   const pages = pagesByCitation(chunks).map((p) => p.map((t) => t.slice(0, MODEL_VISIBLE_CHARS)));
   const gaps: CitationSupportGap[] = [];
   const used = [...new Set([...answer.matchAll(MARKER_RE)].map((m) => m[1]))];

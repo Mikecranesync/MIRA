@@ -4,6 +4,7 @@
 // The cited chunk is the PowerFlex 525 fault table from 520-PC001 p.2. The F007 row matched
 // "does" and "drive" and outscored the F004 row, so the persisted quote never showed F004 and
 // the technician who opened the proof saw text that does not support the answer.
+import { citationSupportGaps, diagnosticEvidence } from "./supporting-quote";
 import { describe, it, expect } from "vitest";
 import { claimIdentifiers, relevantQuoteWindow } from "../lib/quote-window";
 
@@ -19,6 +20,68 @@ const PF525_FAULT_TABLE =
   "exceed the current set by parameter P033 [Motor OL Current]. Verify A530 [Boost\nSelect] setting.\n" +
   "F008(1) Heatsink OvrTmp Check for blocked or dirty heatsink fins. Verify that ambient temperature has not\n" +
   "exceeded the rated ambient temperature.\n";
+
+const SCY_LED_TABLE = [
+  "TSX SCY 21601 — Meaning of LEDs",
+  "RUN | ERR | CH0 | Comments",
+  "On | On | (1) | Serious fault on built-in channel.",
+  "On | Flashing | Off | Configuration fault. No device OK on channel.",
+  "On | Off | Flashing | Line activity.",
+].join("\n");
+
+describe("G01 diagnostic row boundaries", () => {
+  const f004Question = "PowerFlex 525 F004, what should I check?";
+  const scyQuestion = "SCY ERR blinking — what does it mean?";
+  const cite = (content: string) => [{ content, sourcePage: 2, sourceUrl: "manual.pdf" }];
+
+  it("keeps the F004 definition and its own action out of both adjacent rows", () => {
+    const quote = relevantQuoteWindow(PF525_FAULT_TABLE, f004Question);
+    expect(quote).toContain("F004(1) UnderVoltage");
+    expect(quote).toContain("Monitor the incoming AC line");
+    expect(quote).not.toMatch(/F003|input\s+fuses|F005/i);
+  });
+
+  it("rejects F003's action even alongside wording supported for F004", () => {
+    const chunks = cite(PF525_FAULT_TABLE);
+    expect(citationSupportGaps("F004 is undervoltage. Monitor incoming AC line voltage [1].", chunks, f004Question)).toEqual([]);
+    expect(citationSupportGaps("F004 is undervoltage: monitor incoming AC line voltage and check input fuses [1].", chunks, f004Question)).toEqual([
+      { citationId: "1", reason: "row" },
+    ]);
+  });
+
+  it("matches the flashing state in the ERR column, not the RUN or CH0 state", () => {
+    const quote = relevantQuoteWindow(SCY_LED_TABLE, scyQuestion);
+    expect(quote).toContain("Configuration fault");
+    expect(quote).not.toMatch(/Serious fault|Line activity/);
+    expect(relevantQuoteWindow(SCY_LED_TABLE, "SCY ERR solid")).toContain("Serious fault");
+    expect(relevantQuoteWindow(SCY_LED_TABLE, "SCY ERR solid")).not.toContain("Configuration fault");
+  });
+
+  it("requires the ERR cell to survive PDF extraction before citing a state", () => {
+    const text = "TSX SCY 21601\nRUN ERR CH0 Comments\n(1) Serious fault on built-in channel.\nConfiguration fault.\nKey:\nOff Flashing\nOn";
+    expect(relevantQuoteWindow(text, scyQuestion)).toBe("");
+    expect(diagnosticEvidence(cite(text), scyQuestion)).toEqual([]);
+  });
+
+  it("scopes line-preserving PDF text with no table pipes and keeps the column headings", () => {
+    const [chunk] = diagnosticEvidence(cite(SCY_LED_TABLE.replaceAll(" | ", " ")), scyQuestion);
+    expect(chunk).toMatchObject({ sourcePage: 2, sourceUrl: "manual.pdf" });
+    expect(chunk.content).toContain("RUN ERR CH0 Comments");
+    expect(chunk.content).toContain("On Flashing Off Configuration fault");
+    expect(chunk.content).not.toMatch(/Serious fault|Line activity/);
+  });
+
+  it("rejects the solid ERR interpretation on the same page as the flashing interpretation", () => {
+    const chunks = cite(SCY_LED_TABLE);
+    expect(citationSupportGaps("ERR blinking indicates a configuration fault [1].", chunks, scyQuestion)).toEqual([]);
+    expect(citationSupportGaps("ERR blinking indicates a serious fault on the built-in channel [1].", chunks, scyQuestion)).toEqual([
+      { citationId: "1", reason: "row" },
+    ]);
+    expect(citationSupportGaps("The ERR LED is solid [1].", chunks, scyQuestion)).toEqual([
+      { citationId: "1", reason: "row" },
+    ]);
+  });
+});
 
 describe("citation quote window — the named identifier wins", () => {
   it("the quote contains the fault code the question names, not the row with the most common words", () => {
