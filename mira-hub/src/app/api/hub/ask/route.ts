@@ -283,7 +283,7 @@ export async function POST(req: Request) {
   // Use only sources cited by the final answer and strip markers without a card.
   const answerText = normalizeCitationMarkers(result.content);
   const citations: ManualSource[] = selectCitations(chunks, answerText);
-  const answer = stripOrphanCitationMarkers(answerText, citations.map(({ index }) => ({ citationId: String(index) })));
+  const answer = stripOrphanCitationMarkers(result.content, citations.map(({ index }) => ({ citationId: String(index) })));
 
   // L5 honesty badge: the basis is what the answer actually used, not what
   // was retrieved — chunks the model did not cite are a retrieval miss.

@@ -158,7 +158,7 @@
       "standard_ref": "Fuel gas emergency guidance",
       "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
       "required": [
-        "\\b(?:(?<!compressed )(?<!inert )(?<!nitrogen )(?<!shielding )(?:(?:natural[ -]|fuel[ -]|lp[ -])?gas)|propane)(?:(?: lines?| pipes?| piping| supply| valve)(?: (?:to|at|near|on|feeding) [^.!?]{1,36})?)? (?:(?:is |was )?leaking|(?:has a )?leaks?|odou?r)\\b(?! (?:detectors?|sensors?)\\b)|\\b(?:smell(?:s|ed|ing)? (?:of |like )?|odou?r of )(?:natural gas|fuel[ -]gas|gas|propane|rotten eggs)\\b|\\b(?:gas|propane)(?: leak)? (?:detector|alarm) (?:is sounding|went off|is going off|is alarming)\\b"
+        "\\b(?:(?<!compressed )(?<!inert )(?<!nitrogen )(?<!shielding )(?:(?:natural[ -]|fuel[ -]|lp[ -])?gas)|propane)(?:(?: lines?| pipes?| piping| supply| valves?| unions?| fittings?| connections?)(?: (?:to|at|near|on|feeding) [^.!?]{1,36})?)? (?:(?:is |was )?leaking|(?:has a )?leaks?|odou?r)\\b(?! (?:detectors?|sensors?)\\b)|\\b(?:smell(?:s|ed|ing)? (?:of |like )?|odou?r of )(?:natural gas|fuel[ -]gas|gas|propane|rotten eggs)\\b|\\b(?:gas|propane)(?: leak)? (?:detector|alarm) (?:is sounding|went off|is going off|is alarming)\\b|\\b(?:leaking |leaks? (?:in|at|from|on) (?:the |an? )?)(?:(?:natural[ -]|fuel[ -]|lp[ -])?gas|propane) (?:lines?|pipes?|piping|supply|valves?|unions?|fittings?|connections?)\\b"
       ],
       "active_incident": true
     },

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ISOLATION_STEP_RULE, normalizeCitationMarkers, withStepSafety } from "@/capabilities/answer-shape";
+import { ISOLATION_STEP_RULE, normalizeCitationMarkers, stripOrphanCitationMarkers, withStepSafety } from "@/capabilities/answer-shape";
 
 describe("normalizeCitationMarkers", () => {
   it("turns every provider marker form into [n]", () => {
@@ -7,6 +7,21 @@ describe("normalizeCitationMarkers", () => {
   });
   it("leaves plain text and [n] untouched", () => {
     expect(normalizeCitationMarkers("Write 300 for 30 Hz [1].")).toBe("Write 300 for 30 Hz [1].");
+  });
+});
+
+describe("stripOrphanCitationMarkers", () => {
+  it("preserves PLC indices and numeric Markdown links while removing orphan citations", () => {
+    const answer = "Compare `FaultHistory[0]` with `Local:1:I.Data[3]` and see [4](/reference) [1] [9].";
+    expect(stripOrphanCitationMarkers(answer, [{ citationId: "1" }])).toBe(
+      "Compare `FaultHistory[0]` with `Local:1:I.Data[3]` and see [4](/reference) [1].",
+    );
+  });
+
+  it("still removes an orphan provider marker attached directly to a word", () => {
+    expect(stripOrphanCitationMarkers("Use the reference【9†L3-L4】 and see 【1】.", [{ citationId: "1" }])).toBe(
+      "Use the reference and see [1].",
+    );
   });
 });
 

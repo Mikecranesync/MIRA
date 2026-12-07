@@ -210,6 +210,14 @@ describe("makeGeneralBracketStripper", () => {
     const s = makeGeneralBracketStripper();
     expect(s.push("terminal [A] and [B1]") + s.flush()).toBe("terminal [A] and [B1]");
   });
+
+  it("preserves split PLC indices and Markdown links while removing orphan citations", () => {
+    const s = makeGeneralBracketStripper();
+    const deltas = ["`FaultHistory", "[0", "]` and `Local:1:I.Data", "[3]`", " See [4]", "(/reference) [9]", " and the note【8", "】."];
+    expect(deltas.map(s.push).join("") + s.flush()).toBe(
+      "`FaultHistory[0]` and `Local:1:I.Data[3]` See [4](/reference) and the note.",
+    );
+  });
 });
 
 /**

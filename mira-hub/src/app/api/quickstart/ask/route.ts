@@ -295,7 +295,7 @@ export async function POST(req: Request) {
   // arriving as a confident wall of text under the page's "if we can't cite a
   // source, we say so" promise. isRefusalAnswer() already carries its own
   // admission, so it is left alone (never double-stamped).
-  const cleaned = stripOrphanCitationMarkers(answerText, citations.map(({ index }) => ({ citationId: String(index) })));
+  const cleaned = stripOrphanCitationMarkers(result.content, citations.map(({ index }) => ({ citationId: String(index) })));
   const answerBody = citations.length === 0 && !refused ? withUngroundedNotice(cleaned) : cleaned;
 
   return NextResponse.json(

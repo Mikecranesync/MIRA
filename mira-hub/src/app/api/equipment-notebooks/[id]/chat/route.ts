@@ -637,27 +637,24 @@ async function buildCitations(
  */
 export function makeGeneralBracketStripper(): { push: (delta: string) => string; flush: () => string } {
   let pending = "";
+  let followsIdentifier = false;
+  function clean(text: string): string {
+    if (!text) return "";
+    // The prior delta may have ended immediately before a PLC index.
+    const boundary = followsIdentifier ? "x" : "";
+    followsIdentifier = /[A-Za-z0-9_]/.test(text.at(-1) ?? "");
+    return stripOrphanCitationMarkers(boundary + text, []).slice(boundary.length);
+  }
   return {
     push(delta: string): string {
       const buf = pending + delta;
-      // Drop any COMPLETE marker, along with whitespace immediately before it.
-      let out = buf.replace(/[ 	]*\[\d+\]/g, "");
-      // Hold back a trailing partial marker ("[", "[1", "[12") — it may complete
-      // on the next delta. Trailing whitespace is held for the same reason: the
-      // space before a marker usually arrives in an EARLIER delta, and once
-      // emitted it cannot be taken back, leaving "P042  on this drive".
-      const partial = out.match(/[ 	]*\[\d*$|[ 	]+$/);
-      if (partial) {
-        pending = partial[0];
-        out = out.slice(0, out.length - partial[0].length);
-      } else {
-        pending = "";
-      }
-      return out;
+      // Retain a trailing [n] until we know whether the next delta starts a link.
+      // Hold its leading whitespace and any partial citation for the same reason.
+      pending = buf.match(/[ 	]*(?:\[\d*\]?|【[^】]*)$|[ 	]+$/)?.[0] ?? "";
+      return clean(buf.slice(0, buf.length - pending.length));
     },
     flush(): string {
-      // Whatever is still held back never completed, so it was not a marker.
-      const rest = pending;
+      const rest = clean(pending);
       pending = "";
       return rest;
     },
@@ -5437,11 +5434,11 @@ async function handleChatTurn(
                 if (parsed.id && !genResponseId) genResponseId = parsed.id;
                 const delta = parsed.choices?.[0]?.delta?.content;
                 if (delta) {
-                  const norm = !docGrounded ? stripBrackets.push(normalize.push(delta)) : normalize.push(delta);
-                  if (norm) {
-                    responseBuffer.push(norm);
-                    streamUnbuffered(norm);
-                  }
+                  const norm = docGrounded ? normalize.push(delta) : stripBrackets.push(delta);
+                  // Retain raw grounded markers until final source selection, so an attached provider
+                  // marker is still distinguishable from a literal bracket index.
+                  if (docGrounded || norm) responseBuffer.push(docGrounded ? delta : norm);
+                  if (norm) streamUnbuffered(norm);
                   // Cost cap. Chars/4 is a deliberately cheap proxy: a real
                   // tokenizer here would cost more than the tokens it guards,
                   // and the cap exists to stop a RUNAWAY turn, not to bill.
@@ -5465,10 +5462,8 @@ async function handleChatTurn(
             }
           }
           if (responseBuffer.length > 0) {
-            const tail = !docGrounded
-              ? stripBrackets.push(normalize.flush()) + stripBrackets.flush()
-              : normalize.flush();
-            if (tail) responseBuffer.push(tail);
+            const tail = docGrounded ? normalize.flush() : stripBrackets.flush();
+            if (tail && !docGrounded) responseBuffer.push(tail);
             streamUnbuffered(tail, !clientAbort.signal.aborted);
             served = true;
             servedModel = `${provider.name}:${provider.model}`;
@@ -5723,7 +5718,7 @@ async function handleChatTurn(
       }
       // #4687: only a served answer held under the gate is checked before release.
       if (served && gate) reportProgress(req, "checking_answer");
-      const providerText = normalizeCitationMarkers(responseBuffer.join(""));
+      const providerText = responseBuffer.join("");
       const availableCitations = docGrounded ? citations : [];
       // Validate the same draft the technician can see, since an orphan marker
       // between words can hide a refusal or interrupt a safety phrase.

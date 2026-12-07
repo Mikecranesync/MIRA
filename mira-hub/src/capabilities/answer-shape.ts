@@ -27,19 +27,23 @@ export function withStepSafety(systemPrompt: string): string {
   return `${systemPrompt}\n\n${ISOLATION_STEP_RULE}`;
 }
 
+const PROVIDER_CITATION = /【\s*(\d+)\s*(?:†[^】]*)?】/g;
+const ANSWER_CITATION = new RegExp(String.raw`([ \t]*)(?:(?<![A-Za-z0-9_])\[(\d+)\](?!\()|${PROVIDER_CITATION.source})`, "g");
+
 /** Providers emit their own citation markers ("【2†L3-L4】", "【2】"). Normalize
  *  every form to the [n] the UI and citation selection understand, so a cited
  *  fact always ships its source card (#4032). */
 export function normalizeCitationMarkers(text: string): string {
-  return text.replace(/【\s*(\d+)\s*(?:†[^】]*)?】/g, "[$1]");
+  return text.replace(PROVIDER_CITATION, "[$1]");
 }
 
 /** Keep the answer's original numbering, and remove markers with no shipped source. */
 export function stripOrphanCitationMarkers(text: string, citations: readonly { citationId: string }[]): string {
   const ids = new Set(citations.map((citation) => citation.citationId));
-  return normalizeCitationMarkers(text).replace(/[ \t]*\[(\d+)\]/g, (marker, id: string) =>
-    ids.has(id) ? marker : "",
-  );
+  return text.replace(ANSWER_CITATION, (_marker, spacing: string, plainId?: string, providerId?: string) => {
+    const id = plainId ?? providerId;
+    return id !== undefined && ids.has(id) ? `${spacing}[${id}]` : "";
+  });
 }
 
 /** Citation-entailment (lite): keep only citations the answer actually used via
