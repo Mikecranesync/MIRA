@@ -40,7 +40,10 @@ import {
 
 describe("settled stream while the saved history read is pending (#6107)", () => {
   const answer = { ...stoppedStreamResult({}), status: "answered" as const, sawStatus: true, content: "Previous answer." };
-  const retained = { clientRequestId: "request-1", question: "Previous question?", result: answer };
+  const retained = {
+    clientRequestId: "request-1", question: "Previous question?", result: answer,
+    precedingAnswerIds: new Set<string>(), precedingRequestIds: new Set<string>(),
+  };
 
   it("supplies the confirmed answer in history before its saved row and avoids a duplicate after hydration", () => {
     const saved = { id: "turn-1", clientRequestId: retained.clientRequestId, question: retained.question, answerStatus: "answered", answerText: answer.content, evidence: [] };
@@ -50,6 +53,16 @@ describe("settled stream while the saved history read is pending (#6107)", () =>
     ]);
     expect(historyRows([saved], [retained])).toEqual(historyRows([saved]));
     expect(historyRows([{ ...saved, answerStatus: "error", answerText: "Stale partial" }], [retained])).toEqual(historyRows([saved]));
+  });
+
+  it("keeps an older retained exchange before a newer saved exchange, even after hydration", () => {
+    const anchor = { id: "anchor", clientRequestId: "anchor-request", question: "Anchor", answerStatus: "answered", answerText: "Anchor answer", evidence: [] };
+    const older = { id: "older", clientRequestId: retained.clientRequestId, question: retained.question, answerStatus: "answered", answerText: answer.content, evidence: [] };
+    const newer = { id: "newer", clientRequestId: "other-tab", question: "Other tab", answerStatus: "answered", answerText: "Newer answer", evidence: [] };
+    const anchored = { ...retained, precedingRequestIds: new Set([anchor.clientRequestId]) };
+    const expected = historyRows([anchor, older, newer]);
+    expect(historyRows([anchor, newer], [anchored])).toEqual(expected);
+    expect(historyRows([anchor, older, newer], [anchored])).toEqual(expected);
   });
 
   it("keeps interrupted and terminal safety-stop text out of outgoing history", () => {

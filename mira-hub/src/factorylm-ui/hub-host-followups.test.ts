@@ -35,7 +35,7 @@ describe("hub-host keeps a finished answer's follow-ups after the reload (#4454)
     const send = sendBody();
     const keep = send.indexOf("setSettledFollowups(\n");
     const result = send.lastIndexOf("partsFromStream(result,", keep);
-    const reload = send.indexOf("void loadDetail(sel)", keep);
+    const reload = send.indexOf("void refreshSavedTurns(sel)", keep);
     expect(result).toBeGreaterThan(-1);
     expect(keep).toBeGreaterThan(result);
     expect(reload).toBeGreaterThan(keep);

@@ -85,14 +85,19 @@ describe("project creation does not wait for sidebar refresh", () => {
     const selectionRef = {current:null};
     const noop = vi.fn();
     const setSelection = vi.fn();
+    const pendingAttachmentSources = { current: [["old-conversation-doc"]] };
+    const setSavedTurnRefreshFailed = vi.fn();
     const select = callback("select", {selectionRef, abortRef:{current:null}, uploadAbortRef:{current:null},
       waitingSend:{current:null}, conversationKey,
       detailGate:latestRequestGate(), detailAbortRef:{current:null}, detailRef:{current:null},
+      pendingAttachmentSources, setSavedTurnRefreshFailed,
       setDetail:noop, setDetailUnavailable:noop, setLive:noop,
       setSendPaused:noop, manualSearchDriverRef:{current:null}, setFollow:noop, setStatusOrigins:noop, syncThread:noop,
       setSelection, writeSearch:noop, searchForSelection:()=>""});
     const chosen={notebookId:"created-project",threadId:"new-thread"};
     select(chosen);
+    expect(pendingAttachmentSources.current).toEqual([]);
+    expect(setSavedTurnRefreshFailed).toHaveBeenCalledWith(null);
     const dispatch = vi.fn();
     const load = callback("loadNotebooks", {notebookGate:latestRequestGate(), dispatch,
       getJson:async()=>({status:200,data:{notebooks:[]}}),setSignedOut:noop,setNotebooks:noop,setNotebookListUnavailable:noop,

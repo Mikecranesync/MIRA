@@ -118,6 +118,7 @@ import {
   latestRequestGate,
   loadingThread,
   needsSavedTurnRefresh,
+  orderConversationExchanges,
   metaFor,
   newThreadId,
   newChatUnderRoute,
@@ -273,6 +274,10 @@ export function HubShellHost() {
   useEffect(() => { selectionRef.current = selection; }, [selection]);
   const [detail, setDetail] = useState<Detail | null>(null);
   const detailRef = useRef(detail);
+  // Only the selected conversation may carry successful attachments ahead of detail.
+  const pendingAttachmentSources = useRef<readonly (readonly string[])[]>([]);
+  const [savedTurnRefreshGate] = useState(() => latestRequestGate());
+  const [savedTurnRefreshFailed, setSavedTurnRefreshFailed] = useState<HubSelection | null>(null);
   useEffect(() => { detailRef.current = detail; }, [detail]);
   const [live, setLive] = useState<Live | null>(null);
   const [retainedByThread, setRetainedByThread] = useState<ReadonlyMap<string, readonly RetainedExchange[]>>(() => new Map());
@@ -284,7 +289,8 @@ export function HubShellHost() {
     [persistedByRequest, retainedByThread, selection],
   );
   const latestConfirmedExchange = retainedExchanges?.findLast((exchange) => exchange.result.sawStatus);
-  const missingSavedExchange = latestConfirmedExchange && needsSavedTurnRefresh(latestConfirmedExchange.result)
+  const missingSavedExchange = latestConfirmedExchange &&
+    (savedTurnRefreshFailed === selection || needsSavedTurnRefresh(latestConfirmedExchange.result))
     ? latestConfirmedExchange : null;
   const livePersisted = live ? persistedByRequest.get(live.clientRequestId) : undefined;
   const liveReplacesError = !!live && (live.result === null || live.stopped) && livePersisted?.answerStatus === "error";
@@ -460,6 +466,7 @@ export function HubShellHost() {
       detailAbortRef.current?.abort();
       const ctrl = new AbortController();
       detailAbortRef.current = ctrl;
+      const attachmentsAtRead = pendingAttachmentSources.current;
       let res: { status: number; data: Detail | null };
       try {
         // Always names the thread (legacy included) — an omitted threadId returns EVERY thread's turns.
@@ -500,6 +507,11 @@ export function HubShellHost() {
         retainedByThreadRef.current = next;
         setRetainedByThread(next);
       }
+      // This read supersedes attachments already confirmed when it started.
+      // Keep any later upload that this response could not have seen.
+      if (attachmentsAtRead.length) {
+        pendingAttachmentSources.current = pendingAttachmentSources.current.filter((batch) => !attachmentsAtRead.includes(batch));
+      }
       // Read straight after this await by the poll, the identity confirm and a send with attachments.
       detailRef.current = res.data;
       setDetail(res.data);
@@ -513,6 +525,30 @@ export function HubShellHost() {
       return true;
     });
   }, [detailGate, detailLoads, seedManualSearch, recordStatusOrigin]);
+  const refreshSavedTurns = useCallback(async (sel: HubSelection) => {
+    const token = savedTurnRefreshGate.begin();
+    const isCurrent = () => hostMountedRef.current && selectionRef.current === sel && savedTurnRefreshGate.isCurrent(token);
+    if (!isCurrent()) return;
+    setSavedTurnRefreshFailed(null);
+    const hasUnhydratedTurn = () => retainedByThreadRef.current.get(shellThreadId(sel))?.some((exchange) => exchange.result.sawStatus);
+    const offerRefresh = () => {
+      if (isCurrent() && hasUnhydratedTurn()) setSavedTurnRefreshFailed(sel);
+    };
+    // A stalled read can be replaced by the manual refresh without blocking Send.
+    const gracePeriod = setTimeout(offerRefresh, 10_000);
+    try {
+      await loadDetail(sel).catch(() => false);
+      if (!isCurrent() || !hasUnhydratedTurn()) return;
+
+      // Storage can briefly lag a settled stream. Give it one quiet retry.
+      await new Promise<void>((resolve) => setTimeout(resolve, 500));
+      if (!isCurrent() || !hasUnhydratedTurn()) return;
+      await loadDetail(sel).catch(() => false);
+      offerRefresh();
+    } finally {
+      clearTimeout(gracePeriod);
+    }
+  }, [loadDetail, savedTurnRefreshGate]);
   useEffect(() => {
     if (!selection) return;
     // Opening a project retries a failed first read twice before it says so.
@@ -539,6 +575,8 @@ export function HubShellHost() {
     detailGate.invalidate();
     detailAbortRef.current?.abort();
     detailRef.current = null;
+    pendingAttachmentSources.current = [];
+    setSavedTurnRefreshFailed(null);
     setDetail(null);
     setDetailUnavailable(false);
     setLive(null);
@@ -741,32 +779,13 @@ export function HubShellHost() {
       if (row) settled = { ...settledFollowups, answerId: answerTurnId(row.id) };
       else if (detail.turns.every((turn) => !("clientRequestId" in turn))) settled = settledFollowups;
     }
-    // Use the history visible when each local question was asked. Browser
-    // time cannot order these exchanges against the database clock.
-    const retainedAfter = new Map<string | undefined, InteractionTurn[]>();
-    const replacedRows = new Map<string, InteractionTurn[]>();
-    if (liveReplacesError && livePersisted) replacedRows.set(livePersisted.id, []);
-    for (const exchange of visibleRetained) {
-      const saved = persistedByRequest.get(exchange.clientRequestId);
-      const exchangePair = exchangeTurns(exchange);
-      if (saved) {
-        replacedRows.set(saved.id, exchangePair);
-        continue;
-      }
-      const precedingRow = detail.turns.findLast((row) => exchange.precedingAnswerIds.has(answerTurnId(row.id)) ||
-        (row.clientRequestId != null && exchange.precedingRequestIds.has(row.clientRequestId)));
-      const anchor = precedingRow?.id;
-      const turns = retainedAfter.get(anchor) ?? [];
-      turns.push(...exchangePair);
-      retainedAfter.set(anchor, turns);
-    }
-    const chronologicalTurns = visibleRetained.length || replacedRows.size ? [
-      ...(retainedAfter.get(undefined) ?? []),
-      ...detail.turns.flatMap((row, index) => [
-        ...(replacedRows.get(row.id) ?? base.thread.turns.slice(index * 2, index * 2 + 2)),
-        ...(retainedAfter.get(row.id) ?? []),
-      ]),
-    ] : base.thread.turns;
+    const chronologicalTurns = visibleRetained.length || liveReplacesError
+      ? orderConversationExchanges(detail.turns, visibleRetained).flatMap(({ savedIndex, retained }) => {
+        if (retained) return exchangeTurns(retained);
+        if (savedIndex === null || (liveReplacesError && detail.turns[savedIndex].id === livePersisted?.id)) return [];
+        return base.thread.turns.slice(savedIndex * 2, savedIndex * 2 + 2);
+      })
+      : base.thread.turns;
     const threadId = shellThreadId(selection);
     // A manual poll can deliver the saved turn before the stream finishes.
     // Once history owns this request, its outgoing placeholder is redundant.
@@ -784,7 +803,7 @@ export function HubShellHost() {
     );
     const thread = { ...base.thread, turns };
     return shellReducer(state, { type: "hydrate", data: { thread, projects, machines, activeContext: base.activeContext } });
-  }, [state, detail, meta, selection, projects, machines, liveTurns, visibleRetained, exchangeTurns, live, livePersisted, liveReplacesError, persistedByRequest, notebooks, outgoing, settledFollowups, displayedManualStatus, displayedStatusOrigin]);
+  }, [state, detail, meta, selection, projects, machines, liveTurns, visibleRetained, exchangeTurns, live, livePersisted, liveReplacesError, notebooks, outgoing, settledFollowups, displayedManualStatus, displayedStatusOrigin]);
 
   // The outgoing message owns its photo previews until it is dropped; leaving
   // the hub releases whatever it still holds (Codex #4289 F2).
@@ -794,6 +813,12 @@ export function HubShellHost() {
   const historyFor = useCallback((sel: HubSelection, turns: Detail["turns"]) => {
     const current = selectionRef.current === sel ? detailRef.current : null;
     return historyRows(current?.turns ?? turns, retainedByThreadRef.current.get(shellThreadId(sel)));
+  }, []);
+  const sourceScopeFor = useCallback((sel: HubSelection, fallback: readonly string[]) => {
+    if (selectionRef.current !== sel) return fallback;
+    const current = detailRef.current;
+    const enabled = current ? enabledDocIds(current.sources) : fallback;
+    return [...new Set([...enabled, ...pendingAttachmentSources.current.flat()])];
   }, []);
   /** The outgoing message is done: the server's row (or the restored draft) takes over. */
   const dropOutgoing = outgoingOwner.drop;
@@ -805,6 +830,7 @@ export function HubShellHost() {
     sel: HubSelection | null = selection,
     retry?: HubSendRecovery,
     uploadTarget?: ScopeField,
+    attachedDocIds?: readonly string[],
   ) => {
     if (!sel) return;
     // Never while a component change is saving (this send would carry the version the
@@ -1007,6 +1033,11 @@ export function HubShellHost() {
         setLive((cur) => (cur && cur.id === id ? null : cur));
         dropOutgoing(outgoingId);
         if (ownsVisibleSend()) {
+          // Upload deduplication can return a disabled source. Only carry IDs
+          // from a request that the chat server accepted in this conversation.
+          if (result.status !== "error" && attachedDocIds?.length) {
+            pendingAttachmentSources.current = [...pendingAttachmentSources.current, attachedDocIds];
+          }
           const finished = partsFromStream(result, { turnId: id + "-a" }).find((p) => p.type === "followups");
           setSettledFollowups(
             finished?.type === "followups"
@@ -1014,7 +1045,7 @@ export function HubShellHost() {
               : null,
           );
           // Keep the confirmed answer and release the composer while saved history catches up.
-          void loadDetail(sel).catch(() => false);
+          void refreshSavedTurns(sel);
         }
         if (ownsAttempt()) void loadNotebooks().catch(() => undefined);
       }
@@ -1075,6 +1106,10 @@ export function HubShellHost() {
         return;
       }
       const message = sendFailureMessage(err);
+      if (rejectionCode === "source_not_in_notebook" && pendingAttachmentSources.current.length) {
+        pendingAttachmentSources.current = [];
+        void loadDetail(sel).catch(() => false);
+      }
       setLive((cur) => (cur && cur.id === id ? null : cur));
       dropOutgoing(outgoingId);
       // A target refusal keeps the target it was asked about; the retry is held for review
@@ -1091,7 +1126,7 @@ export function HubShellHost() {
       // A turn can change the checklist (its tallies) or find the selection moved (409).
       setBenchRefresh((n) => n + 1);
     }
-  }, [selection, loadDetail, loadNotebooks, dropOutgoing, outgoingOwner, livingSheetJob, benchGate, gateConversation, recordStatusOrigin]);
+  }, [selection, loadDetail, refreshSavedTurns, loadNotebooks, dropOutgoing, outgoingOwner, livingSheetJob, benchGate, gateConversation, recordStatusOrigin]);
 
   // Stable per conversation, so the panel's read does not re-run on every render.
   const benchNotebookId = selection?.notebookId ?? null;
@@ -1239,11 +1274,11 @@ export function HubShellHost() {
           const rider = composed.visualEvidence ? { visualEvidence: composed.visualEvidence } : undefined;
           // The project's sources as they are when the question goes, plus what this upload added.
           const current = selectionRef.current === sel ? detailRef.current : null;
-          const presentScope = current ? enabledDocIds(current.sources) : [...fallbackScope];
+          const presentScope = sourceScopeFor(sel, fallbackScope);
           const addedDuringUpload = (composed.scope ?? []).filter(id => !fallbackScope.includes(id));
-          const scope = [...new Set([...presentScope, ...addedDuringUpload])];
+          const scope = [...new Set([...presentScope, ...addedDuringUpload, ...(composed.attachedDocIds ?? [])])];
           return send(chatBodyFor(composed.question, scope, current ? historyFor(sel, current.turns) : history, sel, rider),
-            composed.question, sel, undefined, uploadTarget);
+            composed.question, sel, undefined, uploadTarget, composed.attachedDocIds);
         },
       });
     } catch {
@@ -1270,7 +1305,7 @@ export function HubShellHost() {
       notice, restoreDraft: ownsAttempt,
       requiredAttachmentKinds: files.map(({ attachment }) => attachment.kind),
     });
-  }, [adapter, send, dropOutgoing, outgoingOwner, historyFor]);
+  }, [adapter, send, dropOutgoing, outgoingOwner, historyFor, sourceScopeFor]);
 
   /** Create a project through the same contract as the legacy "New notebook" button. */
   const createNotebook = useCallback(async (body: { displayName: string; identitySourceType?: "user" }): Promise<string | null> => {
@@ -1399,13 +1434,14 @@ export function HubShellHost() {
       }
     }
     beginOutgoing(shellThreadId(selection));
+    const scope = sourceScopeFor(selection, docIds);
     if (files.length > 0) {
-      void composeAndSend(q, files, selection, detail.notebook.nodeId, docIds, historyFor(selection, detail.turns),
+      void composeAndSend(q, files, selection, detail.notebook.nodeId, scope, historyFor(selection, detail.turns),
         undefined, attachmentDraftRecovery?.id);
       return;
     }
-    void send(chatBodyFor(q, docIds, historyFor(selection, detail.turns), selection), q);
-  }, [adapter, busy, selection, notebooks, detail, docIds, send, sendFromHome, composeAndSend, putOutgoing, benchGate, draftRecovery, draftRetryCheck, attachmentDraftRecovery, state.draftRevision, historyFor]);
+    void send(chatBodyFor(q, scope, historyFor(selection, detail.turns), selection), q);
+  }, [adapter, busy, selection, notebooks, detail, docIds, send, sendFromHome, composeAndSend, putOutgoing, benchGate, draftRecovery, draftRetryCheck, attachmentDraftRecovery, state.draftRevision, historyFor, sourceScopeFor]);
 
   // A send before this conversation's detail or component scope is read waits for them (15
   // seconds at most), so the question goes with the sources and scope the header shows. The
@@ -1510,7 +1546,7 @@ export function HubShellHost() {
   const extraRecoveries = sendRecoveries?.filter((recovery) => recovery !== failedBody || recovery.unposted ||
     !recoveryIsVisible || (retryCheck?.kind === "review" && draftRecovery !== failedBody));
   const refreshConfirmed = () => {
-    if (selection) void loadDetail(selection).catch(() => false);
+    if (selection) void refreshSavedTurns(selection);
   };
 
   /** New chat: a fresh thread in the open notebook; from HOME, HOME is already the blank chat. */
@@ -1893,7 +1929,9 @@ export function HubShellHost() {
           {!busy && missingSavedExchange && <div className="fl-qtarget__browsing">
             <p role="status">{missingSavedExchange.result.status === "error"
               ? "Refresh the conversation to load the saved turn."
-              : "The answer is ready. Refresh the conversation to load the saved answer."}</p>
+              : savedTurnRefreshFailed === selection
+                ? "Couldn't load the saved turn. Refresh the conversation to try again."
+                : "The answer is ready. Refresh the conversation to load the saved answer."}</p>
             <button type="button" onClick={refreshConfirmed}>Refresh conversation</button>
           </div>}
           {extraRecoveries?.map((recovery) => {

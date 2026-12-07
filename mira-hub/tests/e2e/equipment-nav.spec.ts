@@ -35,7 +35,8 @@
  */
 import { test, expect, type BrowserContext, type Page, type Request } from "@playwright/test";
 import { encode } from "next-auth/jwt";
-import { installRoutes, NB, oracle } from "../fidelity/harness";
+import path from "node:path";
+import { installRoutes, DOC, NB, oracle } from "../fidelity/harness";
 
 const AUTH_SECRET = "cc-e2e-fixed-secret-do-not-use-in-prod";
 const TENANT_ID = "11111111-1111-4111-8111-111111111111";
@@ -203,6 +204,15 @@ async function attachDraftPhoto(page: Page, name: string) {
     mimeType: "image/png",
     buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aN1sAAAAASUVORK5CYII=", "base64"),
   });
+}
+async function attachDraftPdf(page: Page) {
+  await page.getByRole("button", { name: "Add attachment" }).click();
+  const [chooser] = await Promise.all([
+    page.waitForEvent("filechooser"),
+    page.getByRole("button", { name: "File", exact: true }).click(),
+  ]);
+  await chooser.setFiles(path.join(__dirname, "fixtures/sample.pdf"));
+  await expect(page.getByRole("button", { name: "Remove sample.pdf" })).toBeVisible();
 }
 const showFound = (page: Page) => offer(page).getByRole("button", { name: "Show in checklist" }).click();
 const selectInChecklist = (page: Page, id: string) => checklistRow(page, id).getByRole("button", { name: "Ask about this" }).click();
@@ -1272,6 +1282,164 @@ test("a confirmed retry restores Send before the saved detail arrives (#5684, #6
     releaseDetail();
     await expect(page.locator('[data-turn-id="persisted-answer-a"]')).toContainText("Confirmed answer text.");
     expect(posts).toBe(3);
+  } finally {
+    releaseDetail();
+  }
+});
+
+test("#6371 F1 carries the first indexed manual into a follow-up before detail arrives", async ({ page, context, baseURL }) => {
+  await auth(context, baseURL!);
+  await routes(page, { enabled: true, resolve: "resolved" });
+  const saved = oracle.G.detailAfter.turns[0];
+  const empty = { ...oracle.detailEmpty, sources: [], notebook: { ...oracle.detailEmpty.notebook, sourceCount: 0 } };
+  const indexed = { ...oracle.detailEmpty, sources: [{ ...oracle.detailEmpty.sources[0], filename: "sample.pdf" }] };
+  const posts: Record<string, unknown>[] = [];
+  const attached: unknown[] = [];
+  let postAnswerReads = 0;
+  let releaseDetail!: () => void;
+  const detail = new Promise<void>((resolve) => { releaseDetail = resolve; });
+  await page.route(/\/api\/namespace\/node\/[^/]+\/files\/?$/, (route) =>
+    route.request().method() === "POST" ? route.fulfill(json({ indexed: true, uploadId: DOC })) : route.fallback());
+  await page.route(/\/api\/equipment-notebooks\/[^/]+\/sources\/?$/, (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    attached.push(route.request().postDataJSON());
+    return route.fulfill(json({ ok: true }));
+  });
+  await page.route(new RegExp("/api/equipment-notebooks/" + NB + "/?(\\?.*)?$"), async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    if (posts.length === 0) return route.fulfill(json(attached.length ? indexed : empty));
+    postAnswerReads++;
+    await detail;
+    return route.fulfill(json({ ...indexed, turns: [{
+      ...saved, threadId: THREAD, clientRequestId: posts[0].clientRequestId,
+    }] })).catch(() => undefined);
+  });
+  await page.route(/\/api\/equipment-notebooks\/[^/]+\/chat\/?$/, (route) => {
+    posts.push(route.request().postDataJSON());
+    const body = posts.length === 1 ? oracle.G.sse
+      : 'data: {"kind":"content","content":"Here is another passage."}\n\ndata: {"kind":"status","status":"answered"}\n\n';
+    return route.fulfill({ status: 200, contentType: "text/event-stream", body });
+  });
+
+  try {
+    await page.goto(`/v3/?notebook=${NB}&thread=${THREAD}`);
+    await expect(more(page)).toBeVisible();
+    await attachDraftPdf(page);
+    await composer(page).fill(saved.question);
+    const send = page.getByRole("button", { name: "Send", exact: true });
+    await send.click();
+    await expect(page.getByRole("button", { name: /^Open citation / }).first()).toBeVisible();
+    await expect.poll(() => postAnswerReads).toBeGreaterThan(0);
+    expect(attached).toEqual([{ docId: DOC, sourceRole: "manual" }]);
+    expect(posts[0]).toMatchObject({ message: saved.question, sourceDocIds: [DOC], threadId: THREAD });
+    expect(posts[0]).not.toHaveProperty("mode");
+
+    const followUp = "What does that manual say about clearing F004?";
+    await composer(page).fill(followUp);
+    await send.click();
+    await expect.poll(() => posts.length).toBe(2);
+    expect(posts[1]).toMatchObject({ message: followUp, sourceDocIds: [DOC], threadId: THREAD });
+    expect(posts[1]).not.toHaveProperty("mode");
+  } finally {
+    releaseDetail();
+  }
+});
+
+test("#6371 F1 leaves a refused duplicate manual out of a new question", async ({ page, context, baseURL }) => {
+  await auth(context, baseURL!);
+  await routes(page, { enabled: true, resolve: "resolved" });
+  const disabled = {
+    ...oracle.detailEmpty,
+    sources: [{ ...oracle.detailEmpty.sources[0], filename: "sample.pdf", enabledByDefault: false }],
+  };
+  const posts: Record<string, unknown>[] = [];
+  let releaseDetail!: () => void;
+  const detail = new Promise<void>((resolve) => { releaseDetail = resolve; });
+  await page.route(new RegExp("/api/equipment-notebooks/" + NB + "/?(\\?.*)?$"), async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    if (posts.length > 0) await detail;
+    return route.fulfill(json(disabled)).catch(() => undefined);
+  });
+  await page.route(/\/api\/namespace\/node\/[^/]+\/files\/?$/, (route) =>
+    route.request().method() === "POST"
+      ? route.fulfill(json({ ok: true, indexed: true, duplicate: true, uploadId: DOC })) : route.fallback());
+  await page.route(/\/api\/equipment-notebooks\/[^/]+\/sources\/?$/, (route) =>
+    route.request().method() === "POST" ? route.fulfill(json({ ok: true })) : route.fallback());
+  await page.route(/\/api\/equipment-notebooks\/[^/]+\/chat\/?$/, (route) => {
+    posts.push(route.request().postDataJSON());
+    if (posts.length === 1) return route.fulfill(json({ error: "source_not_in_notebook" }, 403));
+    return route.fulfill({ status: 200, contentType: "text/event-stream",
+      body: 'data: {"kind":"content","content":"General answer."}\n\ndata: {"kind":"status","status":"answered"}\n\n' });
+  });
+
+  try {
+    await page.goto(`/v3/?notebook=${NB}&thread=${THREAD}`);
+    await expect(more(page)).toBeVisible();
+    await attachDraftPdf(page);
+    const send = page.getByRole("button", { name: "Send", exact: true });
+    const attachedQuestion = "What does the manual say about F004?";
+    await composer(page).fill(attachedQuestion);
+    await send.click();
+    await expect(page.getByRole("alert", { name: "Send error" })).toBeVisible();
+    expect(posts).toHaveLength(1);
+    expect(posts[0]).toMatchObject({ message: attachedQuestion, sourceDocIds: [DOC], threadId: THREAD });
+
+    const freshQuestion = "What should I record before reporting a drive fault?";
+    await composer(page).fill(freshQuestion);
+    await send.click();
+    await expect.poll(() => posts.length).toBe(2);
+    expect(posts[1]).toMatchObject({ message: freshQuestion, sourceDocIds: [], mode: "general", threadId: THREAD });
+    expect(posts[1].clientRequestId).not.toBe(posts[0].clientRequestId);
+  } finally {
+    releaseDetail();
+  }
+});
+
+test("#6371 F2 restores the saved-answer action after a transient detail failure", async ({ page, context, baseURL }) => {
+  await auth(context, baseURL!);
+  await routes(page, { enabled: true, resolve: "resolved" });
+  const saved = oracle.G.detailAfter.turns[0];
+  const turnId = "a7ea2cf4-9ae2-41e7-9fbc-cafecbb639cb";
+  const posts: Record<string, unknown>[] = [];
+  let postAnswerReads = 0;
+  let releaseDetail!: () => void;
+  const detail = new Promise<void>((resolve) => { releaseDetail = resolve; });
+  await page.route(new RegExp("/api/equipment-notebooks/" + NB + "/?(\\?.*)?$"), async (route) => {
+    if (route.request().method() !== "GET" || posts.length === 0) return route.fallback();
+    if (++postAnswerReads === 1) return route.fulfill(json({ error: "fixture_detail_failure" }, 503));
+    await detail;
+    return route.fulfill(json({ ...oracle.detailEmpty, turns: [{
+      ...saved, id: turnId, threadId: THREAD, clientRequestId: posts[0].clientRequestId,
+    }] })).catch(() => undefined);
+  });
+  await page.route(/\/api\/equipment-notebooks\/[^/]+\/chat\/?$/, (route) => {
+    posts.push(route.request().postDataJSON());
+    return route.fulfill({ status: 200, contentType: "text/event-stream", body: oracle.G.sse });
+  });
+
+  try {
+    await page.goto(`/v3/?notebook=${NB}&thread=${THREAD}`);
+    await expect(more(page)).toBeVisible();
+    const origin = page.url();
+    const send = page.getByRole("button", { name: "Send", exact: true });
+    const answer = page.locator('.fl-turn--aui[data-role="assistant"]');
+    const recordFix = answer.getByRole("button", { name: "Record what fixed it" });
+    await composer(page).fill(saved.question);
+    await send.click();
+    await expect(answer).toHaveAttribute("data-lifecycle", "completed");
+    await expect.poll(() => postAnswerReads).toBe(2);
+    await expect(recordFix).toHaveCount(0);
+
+    const draft = "What do I check next?";
+    await composer(page).fill(draft);
+    await expect(send).toBeEnabled();
+    releaseDetail();
+    await expect(answer).toHaveAttribute("data-turn-id", `${turnId}-a`);
+    await expect(recordFix).toBeVisible();
+    await expect(composer(page)).toHaveValue(draft);
+    await expect(send).toBeEnabled();
+    await expect(page).toHaveURL(origin);
+    expect(posts).toHaveLength(1);
   } finally {
     releaseDetail();
   }

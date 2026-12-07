@@ -11,7 +11,7 @@ import { isSafetyNoticeEntry } from "@/lib/notebook-chat-types";
 import { LEGACY_THREAD_ID, machineNameFor, notebookLabel, threadItemId, threadRefFromItem, type HubNotebook } from "./notebook-tree";
 import { historyFromSavedTurns, type HistoryRow } from "@/capabilities/conversation-history";
 import type { ScopeField } from "./bench-components-logic";
-import { contextFor, threadFromPersisted, type HubNotebookMeta } from "./to-interaction";
+import { answerTurnId, contextFor, threadFromPersisted, type HubNotebookMeta } from "./to-interaction";
 
 /** The shell's fixture before any notebook loads: an empty, untitled thread. */
 export const EMPTY_FIXTURE = {
@@ -737,37 +737,61 @@ export function notebookSourceDocIds(sources: readonly Pick<NotebookSource, "doc
   return sources.filter((s) => s.docId !== "" && s.matchState !== "rejected").map((s) => s.docId);
 }
 
-/** Multi-turn memory for the route: persisted rows first, then any completed
- *  live exchange. Stopped/errored answers never enter history (STRM-2), and
- *  neither does a TERMINAL safety refusal's text (Codex #3839 round 2 F2): the
- *  server persists a hard stop as answerStatus "answered" with the refusal
- *  sentence as its text, but that sentence was never an answer and must not
- *  steer retrieval or the model on the next turn. A directive-framed answer
- *  (energized-electrical) is a real answer and stays. The question is kept in
- *  both cases so the thread's shape is preserved. */
+type RetainedTurnAnchor = {
+  clientRequestId: string;
+  precedingAnswerIds: ReadonlySet<string>;
+  precedingRequestIds: ReadonlySet<string>;
+};
+
+/** Place local exchanges after the saved predecessors visible when they were
+ * sent. Browser timestamps cannot be compared with the database clock. */
+export function orderConversationExchanges<T extends RetainedTurnAnchor>(
+  rows: readonly PersistedTurn[],
+  retained: readonly T[],
+): ({ savedIndex: number; retained?: T } | { savedIndex: null; retained: T })[] {
+  const savedRequestIds = new Set(rows.map((row) => row.clientRequestId));
+  const retainedByRequest = new Map(retained.map((exchange) => [exchange.clientRequestId, exchange]));
+  const retainedAfter = new Map<string | undefined, T[]>();
+  for (const exchange of retainedByRequest.values()) {
+    if (savedRequestIds.has(exchange.clientRequestId)) continue;
+    const predecessor = rows.findLast((row) => exchange.precedingAnswerIds.has(answerTurnId(row.id)) ||
+      (row.clientRequestId != null && exchange.precedingRequestIds.has(row.clientRequestId)));
+    const anchored = retainedAfter.get(predecessor?.id) ?? [];
+    anchored.push(exchange);
+    retainedAfter.set(predecessor?.id, anchored);
+  }
+  return [
+    ...(retainedAfter.get(undefined) ?? []).map((exchange) => ({ savedIndex: null, retained: exchange })),
+    ...rows.flatMap((row, index) => [
+      { savedIndex: index, retained: row.clientRequestId ? retainedByRequest.get(row.clientRequestId) : undefined },
+      ...(retainedAfter.get(row.id) ?? []).map((exchange) => ({ savedIndex: null, retained: exchange })),
+    ]),
+  ];
+}
+
+/** Multi-turn memory for the route. Keep the transcript order, then apply the
+ * same safety and stopped/error filtering as the server's saved-turn history. */
 export function historyRows(
   rows: readonly PersistedTurn[],
-  retained: readonly { clientRequestId: string; question: string; result: CompatibleStreamResult }[] = [],
+  retained: readonly (RetainedTurnAnchor & { question: string; result: CompatibleStreamResult })[] = [],
 ): HistoryRow[] {
   if (!retained.length) return historyFromSavedTurns(rows);
 
-  // A follow-up can be sent while the confirmed stream is still being read
-  // back from storage. Use the same history rule for both copies.
-  const confirmed = new Map(retained.filter(({ result }) => result.sawStatus)
-    .map(({ clientRequestId, question, result }) => [clientRequestId, {
-      question,
-      answerStatus: result.status,
-      answerText: result.content,
-      evidence: result.safetyNotice ? [result.safetyNotice] : [],
-    }]));
-  const saved = rows.map((row) => {
-    if (!row.clientRequestId) return row;
-    const exchange = confirmed.get(row.clientRequestId);
-    confirmed.delete(row.clientRequestId);
-    // A replay may already have replaced this saved error on screen.
-    return exchange && row.answerStatus === "error" && exchange.answerStatus !== "error" ? exchange : row;
+  const ordered = orderConversationExchanges(rows, retained.filter(({ result }) => result.sawStatus));
+  const turnFromStream = ({ question, result }: (typeof retained)[number]) => ({
+    question,
+    answerStatus: result.status,
+    answerText: result.content,
+    evidence: result.safetyNotice ? [result.safetyNotice] : [],
   });
-  return historyFromSavedTurns([...saved, ...confirmed.values()]);
+  return historyFromSavedTurns(ordered.map(({ savedIndex, retained: exchange }) => {
+    if (savedIndex === null) return turnFromStream(exchange);
+    const saved = rows[savedIndex];
+    // A confirmed replay can replace the previous error for this request.
+    return exchange && saved.answerStatus === "error" && exchange.result.status !== "error"
+      ? turnFromStream(exchange)
+      : saved;
+  }));
 }
 
 /** A confirmed stream with a visible answer needs no prompt to load it. */
