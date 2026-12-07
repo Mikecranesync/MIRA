@@ -283,6 +283,19 @@
       ]
     },
     {
+      "docId": "SIEMENS_SINAMICS_S120_CU310_2_PN",
+      "manufacturer": "Siemens",
+      "series": "SINAMICS S120 CU310-2 PN",
+      "pdf": "SIEMENS-S120-CU310-2.pdf",
+      "pdfSha256": "b31857d1473c7e0575b82ba14a445572d8be00b98a827c95bd57427c3c7f7849",
+      "sourceUrl": "https://cache.industry.siemens.com/dl/files/000/99673000/att_51983/v1/GH6_0414_eng_en-US.pdf",
+      "guides": [
+        {"code": "X23", "title": "HTL/TTL/SSI encoder interface", "pdfPage": 265},
+        {"code": "X100", "title": "DRIVE-CLiQ interface", "pdfPage": 268},
+        {"code": "X127", "title": "LAN (Ethernet)", "pdfPage": 274}
+      ]
+    },
+    {
       "docId": "YASKAWA_GA500_PROGRAMMING",
       "manufacturer": "Yaskawa",
       "series": "GA500 Industrial AC Microdrive",

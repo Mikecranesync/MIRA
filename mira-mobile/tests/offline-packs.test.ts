@@ -66,7 +66,7 @@ describe("bundled offline drive packs", () => {
   it("includes all bundled packs and excludes ABB DSP overloads from the crosswalk", () => {
     expect(db.prepare(
       "SELECT COUNT(DISTINCT doc_id) AS packs, COUNT(*) AS items FROM pack_items",
-    ).get()).toMatchObject({ packs: 99, items: 3506 });
+    ).get()).toMatchObject({ packs: 100, items: 3509 });
     expect(db.prepare("SELECT COUNT(*) AS mappings FROM concept_mappings").get())
       .toMatchObject({ mappings: 351 });
     expect(db.prepare(`
@@ -131,6 +131,9 @@ describe("bundled offline drive packs", () => {
     ["SINAMICS G120 CU240 p1120", "Ramp-function generator ramp-up time", "SIEMENS_SINAMICS_G120_CU240, PDF p. 587"],
     ["SINAMICS G120C p1120", "Ramp-function generator ramp-up time", "SIEMENS_SINAMICS_G120C_LIST, PDF p. 449"],
     ["SINAMICS G120X F30002", "DC link voltage overvoltage", "SIEMENS_SINAMICS_G120X, PDF p. 845"],
+    ["SINAMICS S120 CU310-2 PN X23", "HTL/TTL/SSI encoder interface", "SIEMENS_SINAMICS_S120_CU310_2_PN, PDF p. 265"],
+    ["SINAMICS S120 CU310-2 PN X100", "DRIVE-CLiQ interface", "SIEMENS_SINAMICS_S120_CU310_2_PN, PDF p. 268"],
+    ["SINAMICS S120 CU310-2 PN X127", "LAN (Ethernet)", "SIEMENS_SINAMICS_S120_CU310_2_PN, PDF p. 274"],
     ["Interroll MultiControl fault 21", "Network communication error", "INTERROLL_MULTICONTROL_AI_BI, PDF p. 62"],
     ["Kinetix 300 E04", "Motor overtemperature.", "ROCKWELL_KINETIX_300, PDF p. 155"],
     ["Lexium 32A CANopen 0602 0000 hex", "Object does not exist in object dictionary", "SCHNEIDER_LEXIUM_32A_CANOPEN, PDF p. 62"],
@@ -158,6 +161,11 @@ describe("bundled offline drive packs", () => {
     const result = await answerOffline("WEG CFW500 P0001", search);
     expect(result.answer).not.toContain("WEG_CFW11W");
     expect(result.citations).toEqual([]);
+  });
+
+  it("does not cite the CU310-2 PN connector table for a CU310-2 DP", async () => {
+    const result = await answerOffline("SINAMICS S120 CU310-2 DP X100", search);
+    expect(result.answer).not.toContain("SIEMENS_SINAMICS_S120_CU310_2_PN");
   });
 
   it("cites the CFW500 parameter label without inheriting an example setting", async () => {
