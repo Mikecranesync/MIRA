@@ -4,13 +4,14 @@ import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { hubOrigin, hubUrl, PRODUCTION_HUB_ORIGIN } from "../capabilities/hub-origin.js";
 import { isCheckoutEnabled } from "../capabilities/checkout-gate.js";
+import { FAULT_GUIDES, FAULT_GUIDES_UPDATED } from "./fault-guides-data.js";
 import { renderOptionBPricingHtml } from "./pricing-plg.js";
-import { escapeHtml, renderEquipmentGuideHtml, renderKnowledgeHubHtml } from "./content-system.js";
+import { SITE_ORIGIN, escapeHtml, renderEquipmentGuideHtml, renderKnowledgeHubHtml } from "./content-system.js";
 import {
   CONTENT_LAST_UPDATED,
   EQUIPMENT_ALIAS_REDIRECTS,
   EQUIPMENT_CATALOG_CARDS,
-  EQUIPMENT_GUIDES,
+  PUBLISHED_EQUIPMENT_GUIDES,
   EQUIPMENT_GUIDE_BY_PATH,
   KNOWLEDGE_HUB_FAQS,
   KNOWLEDGE_PILLARS,
@@ -219,18 +220,18 @@ export function createFactorylmMarketingRouter() {
       const legacy = c.res;
       if (legacy.status !== 200 || !(legacy.headers.get("content-type") ?? "").includes("xml")) return;
       const includePricing = isCheckoutEnabled();
-      const dynamicRoutes = ["/equipment", ...EQUIPMENT_GUIDES.map((g) => g.path), ...(includePricing ? ["/pricing"] : [])];
+      const dynamicRoutes = ["/equipment", ...PUBLISHED_EQUIPMENT_GUIDES.map((g) => g.path), ...(includePricing ? ["/pricing"] : [])];
       const routes = [...new Set([...Object.keys(map.routes).filter((route) => route !== "/404"), ...dynamicRoutes])];
       // lastmod is the edit date recorded in the checked sitemap-site.xml or guide metadata, never the request date.
       const own = (await readFile(new URL("site/sitemap-site.xml", directory), "utf8"))
         .matchAll(/<loc>https:\/\/factorylm\.com([^<]*)<\/loc><lastmod>([^<]*)<\/lastmod>/g);
       const lastmods: Record<string, string> = {
-        "/equipment": CONTENT_LAST_UPDATED,
-        ...(includePricing ? { "/pricing": CONTENT_LAST_UPDATED } : {}),
-        ...Object.fromEntries(EQUIPMENT_GUIDES.map((g) => [g.path, g.updated])),
         ...Object.fromEntries([...own].map((m) => [m[1], m[2]])),
+        "/equipment": FAULT_GUIDES_UPDATED,
+        ...(includePricing ? { "/pricing": CONTENT_LAST_UPDATED } : {}),
+        ...Object.fromEntries(PUBLISHED_EQUIPMENT_GUIDES.map((g) => [g.path, g.updated])),
       };
-      const xml = rewriteLegacySitemap(await legacy.text(), routes, "https://factorylm.com", lastmods, { includePricing });
+      const xml = rewriteLegacySitemap(await legacy.text(), routes, SITE_ORIGIN, lastmods, { includePricing });
       c.res = new Response(c.req.method === "HEAD" ? null : xml, {
         status: 200,
         headers: {
@@ -261,7 +262,7 @@ export function createFactorylmMarketingRouter() {
     if (url.pathname === "/equipment") {
       return renderDynamicHtml(
         renderKnowledgeHubHtml({
-          updated: CONTENT_LAST_UPDATED,
+          updated: FAULT_GUIDES_UPDATED,
           equipmentCards: EQUIPMENT_CATALOG_CARDS,
           pillars: KNOWLEDGE_PILLARS,
           faqs: KNOWLEDGE_HUB_FAQS,
@@ -270,7 +271,7 @@ export function createFactorylmMarketingRouter() {
     }
     const equipmentGuide = EQUIPMENT_GUIDE_BY_PATH.get(url.pathname);
     if (equipmentGuide) {
-      return renderDynamicHtml(renderEquipmentGuideHtml(equipmentGuide));
+      return renderDynamicHtml(renderEquipmentGuideHtml(equipmentGuide, { includePricing: isCheckoutEnabled() }));
     }
     let file = map.routes[url.pathname];
     if (url.pathname.startsWith("/factorylm-next-assets/")) {
@@ -285,10 +286,19 @@ export function createFactorylmMarketingRouter() {
     const bytes = await readFile(new URL("site/" + file, directory));
     const html = file.endsWith(".html");
     const staging = hubOrigin() !== PRODUCTION_HUB_ORIGIN;
-    const source = html ? bytes.toString("utf8") : "";
-    const body = html ? instrumentMarketingHtml(url.pathname === "/" ? withProofVideoSlots(source) : source)
-      .replaceAll(PRODUCTION_HUB_ORIGIN + "/signup/", hubUrl("/signup/"))
-      .replaceAll(PRODUCTION_HUB_ORIGIN + "/login/", hubUrl("/login/")) : bytes;
+    let body: string | typeof bytes = bytes;
+    if (file === "llms.txt" || file === "llms-full.txt") {
+      const topics = FAULT_GUIDES.map((guide) => `- [${guide.h1}](${SITE_ORIGIN}${guide.path}): ${guide.lede}`);
+      body = `${bytes.toString("utf8").trimEnd()}\n\n## Fault troubleshooting by code\n\n${topics.join("\n")}\n`;
+    } else if (file === "sitemap-site.xml") {
+      body = rewriteLegacySitemap(bytes.toString("utf8"), FAULT_GUIDES.map((g) => g.path), SITE_ORIGIN,
+        Object.fromEntries(FAULT_GUIDES.map((g) => [g.path, g.updated])));
+    } else if (html) {
+      const source = bytes.toString("utf8");
+      body = instrumentMarketingHtml(url.pathname === "/" ? withProofVideoSlots(source) : source)
+        .replaceAll(PRODUCTION_HUB_ORIGIN + "/signup/", hubUrl("/signup/"))
+        .replaceAll(PRODUCTION_HUB_ORIGIN + "/login/", hubUrl("/login/"));
+    }
     const headers = {
       "Content-Type": MIME[file.split(".").at(-1)!] ?? "application/octet-stream",
       "Content-Length": String(Buffer.byteLength(body)),
