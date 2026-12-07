@@ -111,13 +111,14 @@ export function UnifiedRoot({ me, backRef, onSignOut, deepLink, onDeepLinkConsum
       try {
         const [list, last] = await Promise.all([listNotebooks(), preferencesStore.get(LAST_NOTEBOOK_KEY)]);
         if (!live) return;
-        setNotebooks(list);
         const preferred = last && list.some((nb) => nb.id === last) ? last : (list[0]?.id ?? null);
-        setSelected(preferred);
         const notebook = list.find((nb) => nb.id === preferred);
         const lastThread = preferred ? await preferencesStore.get(LAST_THREAD_KEY(preferred)) : null;
+        if (!live) return;
+        // Finish restoring the selection before Home can accept a send.
+        setSelected(preferred);
         setSelectedThreadId(lastThread && notebook?.threads?.some((thread) => thread.id === lastThread) ? lastThread : latestThreadId(notebook));
-        setHomeVisible(true);
+        setNotebooks(list);
       } catch (e) {
         if (!live) return;
         if (supportsOfflinePacks() && isTransportFailure(e)) setNotebooks([]);

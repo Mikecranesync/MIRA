@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const { api, native, preferenceStore } = vi.hoisted(() => ({
@@ -61,6 +61,7 @@ vi.mock("../src/offline/pack-search", () => ({
 
 import App from "../src/App";
 import { ApiError } from "../src/api/client";
+import { Preferences } from "@capacitor/preferences";
 
 const account = {
   id: "user-1", tenantId: "tenant-1", email: "tech@example.com",
@@ -158,7 +159,18 @@ it("answers on Home when General project creation fails with a transport error",
 it("answers the queued Home question if the existing General notebook fails to load", async () => {
   api.getMe.mockResolvedValue(account);
   api.getNotebookDetail.mockRejectedValue(new ApiError("network", null, "host unreachable"));
+  const getPreference = vi.mocked(Preferences.get);
+  const readPreference = getPreference.getMockImplementation()!;
+  const lastThreadKey = "flm.unified.thread.v1.general";
+  let finishRestore!: (value: { value: string | null }) => void;
+  const lastThread = new Promise<{ value: string | null }>((resolve) => { finishRestore = resolve; });
+  getPreference.mockImplementation((options) =>
+    options.key === lastThreadKey ? lastThread : readPreference(options),
+  );
   mount();
+  await waitFor(() => expect(getPreference).toHaveBeenCalledWith({ key: lastThreadKey }));
+  expect(screen.queryByTestId("unified-home")).toBeNull();
+  await act(async () => { finishRestore({ value: null }); });
   const home = within(await screen.findByTestId("unified-home"));
   fireEvent.change(home.getByRole("textbox", { name: "Ask MIRA" }), { target: { value: "PowerFlex 40 F2" } });
   fireEvent.click(home.getByRole("button", { name: "Send" }));
