@@ -671,7 +671,7 @@ export function metaFor(
   sel: HubSelection,
   tenantId: string | null,
   capturedAt: string,
-  sources?: readonly Pick<NotebookSource, "docId" | "matchState">[],
+  sources?: readonly (Pick<NotebookSource, "docId" | "matchState"> & Partial<Pick<NotebookSource, "sourceRole">>)[],
 ): HubNotebookMeta {
   const asset = nb.asset
     ? { id: nb.asset.entityId, name: machineNameFor(nb), unsPath: null }
@@ -691,7 +691,10 @@ export function metaFor(
     // identityStatus directly and never creates an asset binding, so that
     // common case needs this field even when `identityConfirmed` is false.
     confirmedIdentity: identitySettled && nb.manufacturer && nb.model ? { manufacturer: nb.manufacturer, model: nb.model } : null,
-    ...(sources ? { notebookDocIds: notebookSourceDocIds(sources) } : {}),
+    ...(sources ? {
+      notebookDocIds: notebookSourceDocIds(sources),
+      notebookManualDocIds: notebookSourceDocIds(sources.filter((source) => source.sourceRole === "manual")),
+    } : {}),
     capturedAt,
   };
 }
