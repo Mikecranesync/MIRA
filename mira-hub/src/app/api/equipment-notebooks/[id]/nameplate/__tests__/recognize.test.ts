@@ -362,8 +362,28 @@ describe("success", () => {
     { label: "adjacent U+FF0D", rawText: ["MODEL", "GS11N-20P2 \uFF0D5"], expected: "GS11N-20P2 \uFF0D5" },
     { label: "adjacent U+FE63", rawText: ["MODEL", "GS11N-20P2 \uFE635"], expected: "GS11N-20P2 \uFE635" },
     { label: "adjacent U+2043", rawText: ["MODEL", "GS11N-20P2 \u2043 5"], expected: "GS11N-20P2 \u2043 5" },
+    {
+      label: "F11 wrapped fullwidth suffix on next line",
+      rawText: ["MODEL: GS11N-20P2", "\uFF0D5", "S/N: 998877"],
+      expected: "GS11N-20P2 \uFF0D5",
+    },
+    {
+      label: "F11 wrapped ASCII suffix on next line",
+      rawText: ["MODEL: GS11N-20P2", "-5", "S/N: 998877"],
+      expected: "GS11N-20P2 -5",
+    },
+    {
+      label: "F11 wrapped after trailing dash",
+      rawText: ["MODEL: GS11N-20P2-", "5", "S/N: 998877"],
+      expected: "GS11N-20P2- 5",
+    },
+    {
+      label: "F11 two-line anchor plus wrapped suffix",
+      rawText: ["MODEL NO:", "GS11N-20P2", "\uFF0D5", "S/N: 998877"],
+      expected: "GS11N-20P2 \uFF0D5",
+    },
   ])(
-    "F5 adjacent anchor: preserves spaced Unicode dash suffix ($label) and withholds the reviewed manual",
+    "F5/F11: preserves spaced or wrapped Unicode dash suffix ($label) and withholds the reviewed manual",
     async ({ rawText, expected }) => {
       vi.mocked(defaultRecognizer).mockReturnValue({
         name: "together-vision",
@@ -379,6 +399,32 @@ describe("success", () => {
       expect(result.manualSuggestion).toBeNull();
     },
   );
+
+  it.each([
+    { label: "F11 control: exact model followed only by serial label", rawText: ["MODEL: GS11N-20P2", "S/N: 998877"] },
+    { label: "F12: MODEL NO: qualifier", rawText: ["MODEL NO: GS11N-20P2", "S/N: 998877"] },
+    { label: "F12: MODEL NO. qualifier", rawText: ["MODEL NO. GS11N-20P2", "S/N: 998877"] },
+    { label: "F12: MODEL NUMBER: qualifier", rawText: ["MODEL NUMBER: GS11N-20P2", "S/N: 998877"] },
+    { label: "F12: two-line MODEL NO: label", rawText: ["MODEL NO:", "GS11N-20P2", "S/N: 998877"] },
+    { label: "F12: two-line MODEL NUMBER: label", rawText: ["MODEL NUMBER:", "GS11N-20P2", "S/N: 998877"] },
+  ])("$label offers the reviewed manual with no false conflict", async ({ rawText }) => {
+    vi.mocked(defaultRecognizer).mockReturnValue({
+      name: "together-vision",
+      recognize: vi.fn().mockResolvedValue({
+        manufacturer: "AutomationDirect.com",
+        model: "GS11N-20P2",
+        rawText,
+      }),
+    });
+
+    const result = await (await POST(makeReq(), makeParams(NOTEBOOK_ID))).json();
+    expect(result.candidate.model).toBe("GS11N-20P2");
+    expect(result.conflictingReadings).toBeUndefined();
+    expect(result.manualSuggestion).toEqual({
+      title: "DURApulse GS10 Drive User Manual, Rev C",
+      sha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+    });
+  });
 
   it("F2 control: still offers the reviewed manual for equivalent hyphen spellings of the exact model", async () => {
     vi.mocked(defaultRecognizer).mockReturnValue({

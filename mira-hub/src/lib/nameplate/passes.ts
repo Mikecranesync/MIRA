@@ -309,7 +309,67 @@ const ADJACENT_ID_VALUE = new RegExp(
  * "NUMBER", web-134 "SERIES"). A captured value that IS one of these is not a
  * value at all.
  */
-const KEYWORD_NOISE = /^(?:NO\.?|NUMBER|SERIAL|MODEL|TYPE|CAT\.?|CATALOG|PART|SERIES|SPEC\.?|DATE|CODE|REF\.?)$/i;
+const KEYWORD_NOISE = /^(?:NO|NUMBER|SERIAL|MODEL|TYPE|CAT|CATALOG|PART|SERIES|SPEC|DATE|CODE|REF)[:.#]*$/i;
+
+const WRAPPED_SEP_CONTINUATION = new RegExp(`^(${ID_SEP}\\s*[A-Z0-9][^\\s,;:]*(?![:]))$`, "iu");
+const WRAPPED_SEP_LEADING_TOKEN = new RegExp(
+  `^(${ID_SEP}\\s*[A-Z0-9][^\\s,;:]*(?![:]))(?=\\s+(?:S\\s*/\\s*N|SN|SER|SERIAL|LOT|CAT|P\\s*/\\s*N|PART|MODEL|TYPE|VOLT|AMP|HP|HZ|RPM|PHASE|REV|DATE|CODE)[:.#\\s])`,
+  "iu",
+);
+const WRAPPED_TRAILING_SEP_RE = new RegExp(`${ID_SEP}$`, "u");
+const WRAPPED_AFTER_TRAILING_SEP = /^([A-Z0-9][^\s,;:]*)$/iu;
+const LEADING_ID_SEP_RE = new RegExp(`^${ID_SEP}\\s*`, "u");
+
+function firstMatchWithIndex(lines: string[], re: RegExp): { match: RegExpMatchArray; index: number } | null {
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(re);
+    if (m) return { match: m, index: i };
+  }
+  return null;
+}
+
+function extendWithWrappedSuffix(
+  hit: { value: string; raw: string },
+  lineIndex: number,
+  lines: string[],
+  uppercase = false,
+): { value: string; raw: string } {
+  const sourceLine = lines[lineIndex] ?? "";
+  // Only inspect following lines when the captured value reached the end of its
+  // line (ignoring trailing comma/semicolon). If another field like S/N already
+  // followed on the same line, the next line belongs to that field.
+  if (!sourceLine.replace(/[,;\s]+$/, "").endsWith(hit.value)) {
+    return { ...hit, value: uppercase ? hit.value.toUpperCase() : hit.value };
+  }
+  let value = hit.value;
+  let raw = hit.raw;
+  for (let next = lineIndex + 1; next < lines.length && next <= lineIndex + 2; next++) {
+    const candidate = lines[next]?.trim();
+    if (!candidate) break;
+    let suffix: string | null = null;
+    const whole = candidate.match(WRAPPED_SEP_CONTINUATION);
+    if (whole) {
+      suffix = whole[1].trim();
+    } else {
+      const leading = candidate.match(WRAPPED_SEP_LEADING_TOKEN);
+      if (leading) {
+        suffix = leading[1].trim();
+      } else if (WRAPPED_TRAILING_SEP_RE.test(value)) {
+        const afterDash = candidate.match(WRAPPED_AFTER_TRAILING_SEP);
+        if (afterDash && !KEYWORD_NOISE.test(afterDash[1])) {
+          suffix = afterDash[1].trim();
+        }
+      }
+    }
+    if (!suffix) break;
+    const bare = suffix.replace(LEADING_ID_SEP_RE, "");
+    if (KEYWORD_NOISE.test(bare)) break;
+    value = `${value} ${suffix}`;
+    raw = `${raw} ${suffix}`;
+    if (!whole && !WRAPPED_TRAILING_SEP_RE.test(suffix)) break;
+  }
+  return { value: uppercase ? value.toUpperCase() : value, raw };
+}
 
 function idCapture(m: RegExpMatchArray | null): { value: string; raw: string } | null {
   if (!m) return null;
@@ -331,29 +391,32 @@ export function parseCatalogNumber(lines: string[]): { value: string; raw: strin
     new RegExp(`^1P[:.\\s]+${ID_TOKEN}`, "iu"),
   ];
   for (const re of patterns) {
-    const hit = idCapture(firstMatch(lines, re));
-    if (hit) return { ...hit, value: hit.value.toUpperCase() };
+    const found = firstMatchWithIndex(lines, re);
+    const hit = idCapture(found?.match ?? null);
+    if (hit && found) return extendWithWrappedSuffix(hit, found.index, lines, true);
   }
   return null;
 }
 
-/** Labelled model: `MODEL DGM200R-AZAC`, `Model: Micro820`, `M/N EA7-T8C`,
- * `TYPE 5K444AK456`. TYPE is last AND requires a token of >=4 chars: on real
- * plates TYPE also labels short classifier codes ("TYPE PTC", ABB "T53"
- * fragments) where the model's own fuller assignment was right — measured on
- * the internet-100 replay (web-049, web-109). */
+/** Labelled model: `MODEL DGM200R-AZAC`, `Model: Micro820`, `MODEL NO: GS11N-20P2`,
+ * `MODEL NUMBER: GS11N-20P2`, `M/N EA7-T8C`, `TYPE 5K444AK456`. TYPE is last AND
+ * requires a token of >=4 chars: on real plates TYPE also labels short classifier
+ * codes ("TYPE PTC", ABB "T53" fragments) where the model's own fuller assignment
+ * was right — measured on the internet-100 replay (web-049, web-109). */
 export function parseModel(lines: string[]): { value: string; raw: string } | null {
   const patterns = [
-    new RegExp(`\\bMODEL[:.#\\s]*${ID_TOKEN}`, "iu"),
-    new RegExp(`\\bMOD\\.\\s*${ID_TOKEN}`, "iu"),
+    new RegExp(`\\bMODEL(?:\\s*(?:NO\\.?|NUMBER))?[:.#\\s]+${ID_TOKEN}`, "iu"),
+    new RegExp(`\\bMOD\\.(?:\\s*(?:NO\\.?|NUMBER))?[:.#\\s]*${ID_TOKEN}`, "iu"),
     new RegExp(`\\bM\\s*/\\s*N[:.#\\s]*${ID_TOKEN}`, "iu"),
   ];
   for (const re of patterns) {
-    const hit = idCapture(firstMatch(lines, re));
-    if (hit) return hit;
+    const found = firstMatchWithIndex(lines, re);
+    const hit = idCapture(found?.match ?? null);
+    if (hit && found) return extendWithWrappedSuffix(hit, found.index, lines);
   }
-  const type = idCapture(firstMatch(lines, new RegExp(`\\bTYPE[:.#\\s]+${ID_TOKEN}`, "iu")));
-  if (type && type.value.length >= 4) return type;
+  const foundType = firstMatchWithIndex(lines, new RegExp(`\\bTYPE(?:\\s*(?:NO\\.?|NUMBER))?[:.#\\s]+${ID_TOKEN}`, "iu"));
+  const type = idCapture(foundType?.match ?? null);
+  if (type && foundType && type.value.length >= 4) return extendWithWrappedSuffix(type, foundType.index, lines);
   return null;
 }
 
@@ -384,7 +447,7 @@ export function parseSerial(lines: string[]): { value: string; raw: string } | n
  * frame sizes as models, bearing numbers as serials).
  */
 const KEYWORD_ONLY: Record<"model" | "catalogNumber" | "serialNumber", RegExp> = {
-  model: /^(?:MODEL|M\s*\/\s*N)[:.#\s]*$/i,
+  model: /^(?:MODEL(?:\s*(?:NO\.?|NUMBER))?|MOD\.(?:\s*(?:NO\.?|NUMBER))?|M\s*\/\s*N)[:.#\s]*$/i,
   catalogNumber: /^(?:P\s*\/\s*N|PART\s*(?:NO\.?|NUMBER)?|CAT(?:ALOG|\.)?\s*(?:NO\.?|NUMBER)?#?|1P)[:.#\s]*$/i,
   serialNumber: /^(?:S\s*\/\s*N|SN|SER\.?\s*NO\.?|SERIAL(?:\s*NO\.?|\s*NUMBER)?|LOT(?:\s*NO\.?)?)[:.#\s]*$/i,
 };
@@ -433,7 +496,9 @@ export function anchoredValueFor(
     for (const j of [i + 1, i - 1]) {
       const neighbor = clean[j];
       if (neighbor && looksLikeIdValue(field, neighbor)) {
-        return { value: neighbor.trim(), raw: `${clean[i]} ${neighbor.trim()}` };
+        const hit = { value: neighbor.trim(), raw: `${clean[i]} ${neighbor.trim()}` };
+        if (field === "serialNumber") return hit;
+        return extendWithWrappedSuffix(hit, j, clean, field === "catalogNumber");
       }
     }
   }
