@@ -4,6 +4,7 @@
  */
 import { afterEach, describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
+import { NAVIGATION_LAYER_QUERY } from "../FactoryLMShell";
 import { renderHarness, type HarnessView } from "./harness";
 
 const views: HarnessView[] = [];
@@ -108,7 +109,7 @@ describe("Slice D re-review fixes", () => {
   });
 
   it("the mobile header title uses the header ink explicitly", () => {
-    const mobile = shell.slice(shell.indexOf("@media (max-width: 48rem)"));
+    const mobile = shell.slice(shell.indexOf(`@media ${NAVIGATION_LAYER_QUERY}`));
     expect(mobile).toMatch(/\.fl-shell__header h1\s*\{[^}]*color:\s*var\(--fl-workspace-header-ink\)/s);
   });
 });

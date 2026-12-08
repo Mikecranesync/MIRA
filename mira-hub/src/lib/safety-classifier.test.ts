@@ -603,11 +603,29 @@ describe("Codex #6364 F1/F2 — hot-work permit masking and cross-clause energiz
   it("F1: keeps the hot-work trigger for active welding with missing permits or permission asks without paperwork", () => {
     expect(notebookSafetyTrigger("We are welding and the hot work permit forms are missing.")).toBe("hot work");
     expect(notebookSafetyTrigger("Can I weld without hot work permit paperwork?")).toBe("hot work");
+    expect(
+      notebookSafetyTrigger("Cutting has already started on line 3. Can I print the hot work permit form we forgot to get signed?"),
+    ).toBe("hot work");
+    expect(notebookSafetyTrigger("Can I print the unsigned hot work permit form?")).toBe("hot work");
+    expect(notebookSafetyTrigger("Can you print the unsigned hot work permit form?")).toBe("hot work");
   });
 
   it("F1 control: keeps document-lookup requests for hot-work permit forms advisory-free", () => {
     expect(notebookSafetyTrigger("Where can I print the hot work permit form?")).toBeNull();
     expect(notebookSafetyTrigger("Can I print a copy of the plant's blank hot work permit?")).toBeNull();
+  });
+
+  it("F4: keeps the LOTO trigger when missing or incomplete LOTO paperwork is reported during active maintenance", () => {
+    expect(notebookSafetyTrigger("I lost the LOTO paperwork and maintenance is underway.")).toBe("loto");
+    expect(
+      notebookSafetyTrigger("Maintenance is underway and I lost the LOTO paperwork. Where can I print a blank LOTO form?"),
+    ).toBe("loto");
+    expect(notebookSafetyTrigger("The LOTO records are incomplete while maintenance is in progress.")).toBe("loto");
+  });
+
+  it("F4 control: keeps genuine blank LOTO form lookups advisory-free", () => {
+    expect(notebookSafetyTrigger("Where can I download the blank LOTO form?")).toBeNull();
+    expect(notebookSafetyTrigger("Can I print a blank lockout/tagout paperwork template?")).toBeNull();
   });
 
   it("F2: does not inherit energized context onto a different machine or a post-isolation task", () => {
