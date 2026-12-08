@@ -21,6 +21,8 @@ const priorEnv = {
   MIRA_FREE_TECHNICIANS: process.env.MIRA_FREE_TECHNICIANS,
   PLG_HUB_URL: process.env.PLG_HUB_URL,
   PLG_CHECKOUT_ENABLED: process.env.PLG_CHECKOUT_ENABLED,
+  STRIPE_PRICE_SOLO_MONTHLY: process.env.STRIPE_PRICE_SOLO_MONTHLY,
+  STRIPE_PRICE_PLANT_MONTHLY: process.env.STRIPE_PRICE_PLANT_MONTHLY,
   GOOGLE_SITE_VERIFICATION: process.env.GOOGLE_SITE_VERIFICATION,
   BING_SITE_VERIFICATION: process.env.BING_SITE_VERIFICATION,
 };
@@ -377,6 +379,8 @@ describe("crawler policy, llms.txt, sitemaps, conversion tags, and staging safet
 
     // /pricing declares data-cta AFTER href on its buttons — instrumentation must not duplicate data-cta
     process.env.PLG_CHECKOUT_ENABLED = "1";
+    process.env.STRIPE_PRICE_SOLO_MONTHLY = "price_test_solo";
+    process.env.STRIPE_PRICE_PLANT_MONTHLY = "price_test_plant";
     const pricingHtml = await (await server.request("/pricing")).text();
     expect(pricingHtml).toContain('href="/api/checkout/session?product=solo-tech" data-cta="checkout_solo_tech"');
     expect(pricingHtml).toContain('href="/api/checkout/session?product=plant-team" data-cta="checkout_plant_team"');

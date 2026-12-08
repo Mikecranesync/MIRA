@@ -1,4 +1,4 @@
-import { canonicalModelKey } from "@/capabilities/model-token";
+import { canonicalModelKey, modelMentionsInText } from "@/capabilities/model-token";
 import { isRelayLatchReset } from "@/capabilities/restart-advisory";
 
 export { driveRampParameter } from "../../../packages/factorylm-interaction/src/drive-ramp-parameter";
@@ -51,6 +51,15 @@ export function asksAboutElectricalHazard(text: string): boolean {
   return ELECTRICAL_HAZARD_ASK.test(text) || asksAboutMixedRelayVoltages(text);
 }
 
+const RS485_MENTION = /\b(?:rs[-\s]?485|485(?=\s+(?:cables?|bus|networks?|serial|links?)\b))\b/i;
+const CABLE_DISTANCE_ASK =
+  /\bhow far\b|\b(?:how long|max(?:imum)?|limit)\b[^.?!]{0,45}\b(?:cables?|run|distance|length)\b|\b(?:cables?|run)\s+(?:length|distance|limit)\b/i;
+const SHORT_DROP_COUNT =
+  /^(?:(?:and|so|ok(?:ay)?)\s+)*(?:(?:how many|(?:max(?:imum)?\s+)?number of|max(?:imum)?)\s+)?(?:short\s+)?drops(?:\s+can\s+i\s+have)?(?:\s+(?:on|for)\s+(?:it|this|that))?[?.!]*$/i;
+const DROP_COUNT_ASK =
+  /\b(?:how many|number of|max(?:imum)?)\s+(?:short\s+)?drops\b(?!\s+of\b)|\bdrop (?:count|limit)\b/i;
+const STATION_COUNT_TERMS = "maximum number of stations nodes devices";
+
 /** Domain synonym expansion: each trigger (matched as a whole phrase, case-
  *  insensitive) contributes manufacturer-vocabulary terms to the query set. */
 const SYNONYMS: ReadonlyArray<readonly [RegExp, readonly string[]]> = [
@@ -77,6 +86,8 @@ const SYNONYMS: ReadonlyArray<readonly [RegExp, readonly string[]]> = [
   [/\btorque\b/i, ["torque"]],
   [/\bmax(?:imum)?\s+freq\w*\b/i, ["maximum freq"]],
   [/\bmin(?:imum)?\s+freq\w*\b/i, ["minimum freq"]],
+  [/\bmax(?:imum)?\s+(?:ambient\s+)?temp(?:erature)?\b/i, ["ambient operating temperature °C"]],
+  [/\b5\s*v(?:dc)?\s+(?:current\s+)?draw\b/i, ["5V current consumption mA"]],
   // #5356: a technician asks whether something is still "live", "energized" or
   // "hot", or whether it can shock them; manuals put that answer in a hazard
   // statement worded "hazardous/dangerous voltage" or "shock hazard" (SMC Flex
@@ -377,6 +388,15 @@ export function expandIndustrialQuery(query: string): ExpandedQuery {
   const synTerms = new Set<string>();
   for (const [re, terms] of SYNONYMS) {
     if (re.test(q)) for (const t of terms) synTerms.add(t);
+  }
+  const rs485 = RS485_MENTION.exec(q);
+  if (rs485 && (CABLE_DISTANCE_ASK.test(q) || /^(?:rs[-\s]?)?485\s+cables?[?.!]*$/i.test(q))) {
+    synTerms.add("maximum cable length m ft RS-485");
+  }
+  if (rs485 && (DROP_COUNT_ASK.test(q) || SHORT_DROP_COUNT.test(q.slice(0, rs485.index).trim()))) {
+    synTerms.add(`${STATION_COUNT_TERMS} RS-485`);
+  } else if (DROP_COUNT_ASK.test(q) && queryProtocolFamily(q)) {
+    synTerms.add(STATION_COUNT_TERMS);
   }
   if (asksAboutMixedRelayVoltages(q)) synTerms.add("hazardous non-hazardous voltages relay contacts safety distances");
   if (isRelayLatchReset(q)) synTerms.add("relay latch manual deactivation front buttons validate");
@@ -780,7 +800,7 @@ const SEQUENCE_CONT = /\b(first|next|after that|before that)\b|\b(?:what|wat)\s+
 export function isReferentialFollowup(message: string): boolean {
   const m = message.trim();
   const words = m.split(/\s+/).filter(Boolean);
-  if (words.length <= 5) return true;
+  if (words.length <= 5 || SHORT_DROP_COUNT.test(m)) return true;
   return (
     FOLLOWUP_LEAD.test(m) ||
     PRONOUN_VERB.test(m) ||
@@ -816,6 +836,7 @@ function salientTokens(text: string): string[] {
   };
   for (const re of EXACT_PATTERNS) for (const m of text.matchAll(re)) push(m[0]);
   for (const re of DOMAIN_TERMS) for (const m of text.matchAll(re)) push(m[0]);
+  if (RS485_MENTION.exec(text)?.[0] === "485") push("RS-485");
   return out;
 }
 
@@ -932,6 +953,26 @@ function topicTerms(text: string): string[] {
   return salientTokens(text).filter((t) => !GENERIC_TOPIC_TERMS.has(t.toLowerCase()));
 }
 
+/** Resolve an elliptical drops question from the immediately preceding exchange. */
+function dropCountTopic(message: string, history: ChatHistoryTurn[]): string[] | null {
+  if (!SHORT_DROP_COUNT.test(message)) return null;
+  const userIndex = history.findLastIndex(turn => turn.role === "user");
+  if (userIndex < 0) return [];
+  const question = history[userIndex].content;
+  const busIn = (text: string) => {
+    const protocols = PROTOCOL_FAMILIES.flatMap(({ re }) => text.match(re) ?? []);
+    return RS485_MENTION.test(text)
+      ? ["RS-485", ...protocols.filter(protocol => !RS485_MENTION.test(protocol))]
+      : protocols;
+  };
+  const namedBus = busIn(question);
+  const bus = namedBus.length > 0
+    ? namedBus
+    : history.slice(userIndex + 1).flatMap(turn => busIn(turn.content));
+  const models = modelMentionsInText(question).map(({ start, end }) => question.slice(start, end));
+  return [...new Set([...bus, ...models])].slice(0, 6);
+}
+
 /** True when the technician's message is a referential follow-up carrying no
  *  topic-defining terms of its own ("ok so what do i do first", "huh so wat do
  *  i do then", "what's the max?"). Retrieval must search with the augmented
@@ -987,7 +1028,7 @@ function topicPool(message: string, history: ChatHistoryTurn[]): ChatHistoryTurn
   }
   return history.filter((t) => {
     const turnLower = t.content.toLowerCase();
-    return named.some((k) => turnLower.includes(k));
+    return named.some((k) => k === "rs-485" ? RS485_MENTION.test(t.content) : turnLower.includes(k));
   });
 }
 
@@ -1151,6 +1192,8 @@ export function buildRetrievalQuery(message: string, history: ChatHistoryTurn[],
     return msg;
   }
   if (history.length === 0) return msg;
+  const dropTopic = dropCountTopic(msg, history);
+  if (dropTopic) return [msg, ...dropTopic].join(" ");
   const lower = msg.toLowerCase();
   const pool = topicPool(msg, history);
   const added: string[] = [];
@@ -1188,6 +1231,7 @@ export function buildTopicHint(message: string, history: ChatHistoryTurn[], curr
   if (currentObservation && (buildRetrievalQuery(msg, [], currentObservation) !== msg
     || buildRetrievalQuery(msg, history, currentObservation) === msg)) return "";
   if (history.length === 0 || !isReferentialFollowup(msg)) return "";
+  const dropTopic = dropCountTopic(msg, history);
   const pool = topicPool(msg, history);
   const tokens: string[] = [];
   const seen = new Set<string>();
@@ -1203,9 +1247,13 @@ export function buildTopicHint(message: string, history: ChatHistoryTurn[], curr
       if (tokens.length >= 6) break;
     }
   };
-  collect(salientHistoryTokens);
-  if (tokens.length === 0 && topicTerms(msg).length === 0) {
-    collect(fallbackContentTokens);
+  if (dropTopic) {
+    tokens.push(...dropTopic);
+  } else {
+    collect(salientHistoryTokens);
+    if (tokens.length === 0 && topicTerms(msg).length === 0) {
+      collect(fallbackContentTokens);
+    }
   }
   if (!tokens.length) return "";
   return (
