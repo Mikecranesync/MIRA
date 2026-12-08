@@ -799,17 +799,22 @@ function faithfulClause(claim: string, source: string): boolean {
 }
 
 /** A separately cited procedure must affirm the same clause under the exact fault identifier. */
-function citedFaultProcedureSupports(region: string, passages: readonly string[], faultCode: string): boolean {
+function citedFaultProcedureSupports(region: string, passages: readonly string[], faultCode: string, ownRows: readonly string[]): boolean {
   if (hasNegation(region)) return false;
   const claim = faultClause(region);
   if (!claim) return false;
   // diagnosticEvidence keeps a recovered procedure as its own paragraph under the row's citation.
   // Read each paragraph as a passage too, so the selected row's wording can't veto it (R6 F14);
-  // a statement anywhere on the page that negates the step still blocks it.
+  // a statement anywhere on the page that negates the step, or the fault outside the selected
+  // row's own text, still blocks it.
   return passages.some((passage) => {
     const page = passage.slice(0, MODEL_VISIBLE_CHARS);
-    if (regions(page).some(([start, end]) => hasNegation(page.slice(start, end)) &&
-      (" " + faultClause(page.slice(start, end)) + " ").includes(" " + claim + " "))) return false;
+    if (regions(page).some(([start, end]) => {
+      const statement = page.slice(start, end);
+      if (!hasNegation(statement)) return false;
+      if ((" " + faultClause(statement) + " ").includes(" " + claim + " ")) return true;
+      return diagnosticFaultCodes(statement).includes(faultCode) && !ownRows.some((row) => row.includes(statement.trim()));
+    })) return false;
     const paragraphs = page.split(/\r?\n[ \t]*\r?\n/);
     return [page, ...(paragraphs.length > 1 ? paragraphs : [])].some((text) => procedureSupports(text));
   });
@@ -867,7 +872,7 @@ export function diagnosticRowSupportGaps(
     const citesOwnRow = ids.some((id) => pages[Number(id) - 1]?.some((text) => own.some((row) => text.includes(row))));
     const wrongRow = namesAdjacentRow || (namesOwnRow && ids.length > 0 && !citesOwnRow);
     const separatelySupported = wrongRow && faultCode !== null && ids.length > 0 && ids.every((id) =>
-      citedFaultProcedureSupports(region, pages[Number(id) - 1] ?? [], faultCode));
+      citedFaultProcedureSupports(region, pages[Number(id) - 1] ?? [], faultCode, own));
     if (wrongState || (wrongRow && !separatelySupported)) {
       for (const id of ids.length > 0 ? ids : [""]) gaps.set(id, { citationId: id, reason: "row" });
     }

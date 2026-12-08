@@ -277,6 +277,9 @@ describe("G01 diagnostic row boundaries", () => {
       // paragraph that negates the step still never supports it.
       expect(diagnosticRowSupportGaps("Check the input fuses [1].", cite(table.join("\n")), cite(table.join("\n")), f004Question))
         .toContainEqual({ citationId: "1", reason: "row" });
+      // A separate page that withdraws F004 in another paragraph never supports the step.
+      const withdrawn = [chunks[0], { ...chunks[0], sourcePage: 3, content: "F004 troubleshooting\nCheck the input fuses.\n\nThis section does not apply to F004." }];
+      expect(citationSupportGaps("Check the input fuses [2].", withdrawn, f004Question)).toContainEqual({ citationId: "2", reason: "row" });
       for (const tail of [["Do not check the input fuses while powered."], ["", "Do not check the input fuses while powered."]]) {
         const negated = [{ ...chunks[0], content: [...table, "", "F004: Troubleshooting", "Check the input fuses.", ...tail].join("\n") }];
         expect(diagnosticRowSupportGaps("Check the input fuses [1].", negated, negated, f004Question))
