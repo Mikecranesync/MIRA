@@ -783,9 +783,27 @@ const MIN_CITED_ANSWER_CHARS = 25;
  * only `[n]` sits INSIDE the limitation clause has nothing left after the drop,
  * and an invented `[9]` resolves to no shipped citation. Exported for tests.
  */
+/**
+ * Strip orphaned `[n]` citation markers from prose while leaving fenced and
+ * inline code spans untouched (#6405). Used when a turn ships zero citations
+ * (refusal, general-reasoning, or rejected replacement) so raw `[1][3]` never
+ * appears beside a "not grounded" caption with no clickable page chips.
+ */
+export function stripOrphanCitationMarkers(text: string): string {
+  const code: string[] = [];
+  const stash = (raw: string) => `\u0000${code.push(raw) - 1}\u0000`;
+  const prose = text
+    .replace(/```[^\n`]*\n?[\s\S]*?```/g, stash)
+    .replace(/`[^`]*`/g, stash);
+  return prose
+    .replace(/[ \t]*\[\d+\]/g, "")
+    .replace(/([ \t]+)([.,;:!?])/g, "$2")
+    .replace(/\u0000(\d+)\u0000/g, (_m, i: string) => code[Number(i)] ?? "");
+}
+
 export function isCitedPartialAnswer(answer: string, citations: EvidenceCitation[]): boolean {
   const kept = answer
-    .split(/(?<=[.!?])\s+/)
+    .split(/(?<=[.!?])\s+|;\s+/)
     .filter((sentence) => !sentenceIsRefusal(sentence))
     .join(" ")
     .trim();
@@ -5923,7 +5941,7 @@ async function handleChatTurn(
       // sources, so any [n] the model emitted anyway points at nothing and would
       // render as a citation chip in mira-mobile. Strip the markers rather than
       // ship a chip that resolves to no document.
-      if (!docGrounded) answerText = answerText.replace(/\s*\[\d+\]/g, "");
+      if (!docGrounded) answerText = stripOrphanCitationMarkers(answerText);
 
       // B2/B3 (#3790/#3787, PR #3791): pre-display validation on the COMPLETE
       // candidate. Under the gate nothing has been released yet, so a rejected
@@ -6555,6 +6573,12 @@ async function handleChatTurn(
         message,
       );
       const emittedCitations = quoted.citations;
+      // #6405: when a gated turn ships zero citations (e.g. a refusal or
+      // replacement), never leak raw `[1][3]` markers into the displayed or
+      // persisted answer text without matching page chips.
+      if (gate && served && emittedCitations.length === 0 && hygieneFailure === null) {
+        answerText = stripOrphanCitationMarkers(answerText);
+      }
       // #4508: the manual's own safety statement (WARNING/CAUTION/… or narrow
       // hazard prose) on a page the answer CITES. Read from the emitted
       // citations only — empty on refused/rejected/unsafe turns, so the stop

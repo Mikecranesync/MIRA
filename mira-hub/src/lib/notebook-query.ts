@@ -59,6 +59,46 @@ const SHORT_DROP_COUNT =
 const DROP_COUNT_ASK =
   /\b(?:how many|number of|max(?:imum)?)\s+(?:short\s+)?drops\b(?!\s+of\b)|\bdrop (?:count|limit)\b/i;
 const STATION_COUNT_TERMS = "maximum number of stations nodes devices";
+// #6403: shop-floor fuse / branch-circuit sizing queries often carry typos
+// ("wat size fues for 240v 1hp", "fan fuse rateing") and glued voltage/HP
+// units ("240v", "1hp"). Expand to the manual's fuse/breaker table vocabulary
+// and standard kW/voltage-class ratings so lexical + rerank surface the table.
+const FUSE_SIZING_ASK = /\b(?:fuses?|fues|fuze|branch\s+circuit|circuit\s+breaker|breakers?|brkr)\b/i;
+const HP_TO_KW: Readonly<Record<string, string>> = {
+  "0.25": "0.2 kW",
+  "0.5": "0.4 kW",
+  "0.75": "0.55 kW",
+  "1": "0.75 kW",
+  "1.5": "1.1 kW",
+  "2": "1.5 kW",
+  "3": "2.2 kW",
+  "5": "3.7 kW 4.0 kW",
+  "7.5": "5.5 kW",
+  "10": "7.5 kW",
+  "15": "11 kW",
+  "20": "15 kW",
+};
+
+function fuseRatingExpansion(query: string): string | null {
+  if (!FUSE_SIZING_ASK.test(query)) return null;
+  const parts = ["fuse circuit breaker branch circuit ratings amps"];
+  const voltMatch = /\b(\d{3})\s*v(?:ac|dc)?\b/i.exec(query);
+  if (voltMatch) {
+    const v = Number(voltMatch[1]);
+    parts.push(`${v}V`);
+    if (v >= 200 && v <= 240) parts.push("200-240V");
+    else if (v >= 380 && v <= 480) parts.push("380-480V");
+    else if (v >= 100 && v <= 120) parts.push("100-120V");
+  }
+  const hpMatch = /\b(\d+(?:\.\d+)?)\s*hp\b/i.exec(query);
+  if (hpMatch) {
+    const rawHp = String(Number(hpMatch[1]));
+    parts.push(`${rawHp} HP`);
+    const kw = HP_TO_KW[rawHp];
+    if (kw) parts.push(kw);
+  }
+  return parts.join(" ");
+}
 
 /** Domain synonym expansion: each trigger (matched as a whole phrase, case-
  *  insensitive) contributes manufacturer-vocabulary terms to the query set. */
@@ -398,6 +438,8 @@ export function expandIndustrialQuery(query: string): ExpandedQuery {
   } else if (DROP_COUNT_ASK.test(q) && queryProtocolFamily(q)) {
     synTerms.add(STATION_COUNT_TERMS);
   }
+  const fuseTerms = fuseRatingExpansion(q);
+  if (fuseTerms) synTerms.add(fuseTerms);
   if (asksAboutMixedRelayVoltages(q)) synTerms.add("hazardous non-hazardous voltages relay contacts safety distances");
   if (isRelayLatchReset(q)) synTerms.add("relay latch manual deactivation front buttons validate");
 
@@ -584,7 +626,7 @@ const PROCEDURE_LEAD =
 const COMM_TOPIC =
   /\b(communicat\w*|comms?|network\w*|fieldbus|protocol|ethernet|modbus|rs-?485|profibus|profinet|devicenet|adapter|node addr|ip addr|gateway|subnet)\b/i;
 const SPEC_TOPIC =
-  /\b(max|maximum|min|minimum|range|limit|default|how high|how low|highest|lowest|what value|valid value)\b/i;
+  /\b(max|maximum|min|minimum|range|limit|default|how high|how low|highest|lowest|what value|valid value|fuses?|fues|fuze|branch\s+circuit|circuit\s+breaker|breakers?|brkr)\b/i;
 
 /** Classify the query's ranking intent. Composes with classifyBroad (a comm
  *  question can be both comm + broad); this returns the SINGLE ranking lever. */

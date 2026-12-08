@@ -60,6 +60,36 @@ describe("shop-floor specification shorthand", () => {
     expect(expanded.variants.join(" ")).toMatch(/\b5\s*v\s+current consumption\b/i);
     expect(rankFor(question, output, consumption)[0]).toBe(consumption);
   });
+
+  it("expands misspelled fuse-sizing queries and ranks the PowerFlex 4M fuse table (#6403)", () => {
+    const question = "wat size fues for 240v 1hp";
+    const fuseTable = {
+      ...m172Chunk(
+        18,
+        0.75,
+        "Fuse and Circuit Breaker Ratings — 200-240V AC Input: 22F-A4P2N103 0.75 kW (1.0 HP) — Max Fuse 15 A, Circuit Breaker 15 A, Branch Circuit Protection.",
+      ),
+      docId: "pf4m-22f-um001e",
+    };
+    const genericInstall = {
+      ...m172Chunk(
+        12,
+        1.0,
+        "PowerFlex 4M installation overview: mount drive vertically with clearance for 240V AC supply wiring.",
+      ),
+      docId: "pf4m-22f-um001e",
+    };
+
+    const expanded = expandIndustrialQuery(question);
+    const terms = expanded.variants.join(" ");
+    expect(classifyIntent(question)).toBe("spec");
+    expect(expanded.variants[0]).toBe(question);
+    expect(terms).toMatch(/\bfuse\b/i);
+    expect(terms).toMatch(/\bcircuit breaker\b/i);
+    expect(terms).toMatch(/\b200-240V\b/i);
+    expect(terms).toMatch(/\b0\.75 kW\b/i);
+    expect(rankFor(question, genericInstall, fuseTable)[0]).toBe(fuseTable);
+  });
 });
 
 describe("shop-floor follow-up retrieval", () => {

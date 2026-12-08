@@ -11,6 +11,7 @@ import {
   isRefusal,
   isCitedPartialAnswer,
   refusalVerdict,
+  stripOrphanCitationMarkers,
   citationsUsedInAnswer,
   buildProviderMessages,
   isProviderCascadeError,
@@ -276,5 +277,19 @@ describe("#3953 — a cited partial answer is not a refusal", () => {
 
   it("the guard needs substantive cited content, not a bare marker", () => {
     expect(refusalVerdict("[1]. The reference does not provide definitions.", { docGrounded: true, citations: cites })).toBe(true);
+  });
+
+  it("4. semicolon-qualified cited guidance stays grounded (#6405)", () => {
+    const rs485Answer = "The manual does not specify a fixed maximum RS-485 cable length; use repeaters for longer runs [1][2].";
+    expect(isRefusal(rs485Answer)).toBe(true);
+    expect(isCitedPartialAnswer(rs485Answer, cites)).toBe(true);
+    expect(refusalVerdict(rs485Answer, { docGrounded: true, citations: cites })).toBe(false);
+  });
+
+  it("stripOrphanCitationMarkers removes raw [1][3] in prose without touching code spans (#6405)", () => {
+    expect(stripOrphanCitationMarkers("The manual does not specify a fixed length [1][3]."))
+      .toBe("The manual does not specify a fixed length.");
+    expect(stripOrphanCitationMarkers("Check `arr[1]` and ```\nx[2]\n``` without citation [3]."))
+      .toBe("Check `arr[1]` and ```\nx[2]\n``` without citation.");
   });
 });
