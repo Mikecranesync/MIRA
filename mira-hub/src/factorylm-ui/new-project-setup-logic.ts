@@ -651,8 +651,9 @@ export function createNewProjectSetup(deps: ControllerDeps): SetupController {
     // (Continue, Cancel and Open work) while slow documents keep updating. A
     // document another upload is still reading (202) is attached when it
     // resolves, unless the sheet has closed: then nothing more is read or written.
+    let slowPhase = false; // true once the first watch ended capped: keep the "you can start" notice up
     const hooks = {
-      onUpdate: (sources: SourceView[]) => { if (!retired()) set({ committing: false, done: true, rows: resultRows(results, sources, false) }); },
+      onUpdate: (sources: SourceView[]) => { if (!retired()) set({ committing: false, done: true, rows: resultRows(results, sources, slowPhase), ...(slowPhase ? { stillProcessing: true } : {}) }); },
       stop: retired,
       resolve: () => resolveIndexing(notebookId, results, deps, retired),
     };
@@ -663,6 +664,10 @@ export function createNewProjectSetup(deps: ControllerDeps): SetupController {
     // Same retire check as the first watch: closing the sheet or a retry ends it.
     const stillEnhancing = (sources: SourceView[]) =>
       watched.some((id) => (sources.find((s) => s.docId === id)?.readiness as { state?: string } | null)?.state === "enhancing");
+    if (!retired() && w.capped && !w.unauthorized) {
+      slowPhase = true;
+      set({ committing: false, done: true, rows: resultRows(results, w.sources, true), stillProcessing: true });
+    }
     for (let slow = 0; slow < SLOW_POLL_MAX && !retired() && w.capped && !w.unauthorized && stillEnhancing(w.sources); slow++) {
       await deps.sleep(SLOW_POLL_INTERVAL_MS);
       if (retired()) return;

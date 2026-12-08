@@ -1325,6 +1325,28 @@ describe("#6407 — a manual that takes longer than the first watch to embed sti
     expect(c.getState().rows[0]!.readiness.label).toBe(STILL);
   });
 
+  it("(d) during the slow re-check the 'still processing, you can start' notice is shown; once enhanced it clears to the plain ready label", async () => {
+    const seen: Array<{ stillProcessing: boolean; label: string }> = [];
+    const { c } = setup(30, (ms, ctl) => {
+      if (ms === 15_000) seen.push({ stillProcessing: ctl.getState().stillProcessing, label: ctl.getState().rows[0]!.readiness.label });
+    });
+    await run(c);
+    expect(seen.length).toBeGreaterThan(3);
+    expect(seen.every((s) => s.stillProcessing === true && s.label === STILL)).toBe(true);
+    expect(c.getState().stillProcessing).toBe(false);
+    expect(c.getState().rows[0]!.readiness).toEqual({ tone: "ready", label: "Ready to search" });
+  });
+
+  it("(e) control: a manual that is ready inside the first watch never shows the notice", async () => {
+    const seen: boolean[] = [];
+    const { c } = setup(2);
+    const unsub = c.subscribe(() => seen.push(c.getState().stillProcessing));
+    await run(c);
+    unsub();
+    expect(seen.some((v) => v === true)).toBe(false);
+    expect(c.getState().stillProcessing).toBe(false);
+  });
+
   it("control: a manual that is ready inside the first watch never starts slow polling", async () => {
     const { c, reads, sleeps } = setup(2);
     await run(c);
