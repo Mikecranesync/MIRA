@@ -1263,3 +1263,115 @@ describe("garage pilot M8 — a document says it is still indexing until its emb
     expect(row.note).toBeNull();
   });
 });
+
+describe("#6407 — a manual that takes longer than the first watch to embed still settles on the plain ready label", () => {
+  // The first watch ends after POLL_MAX polls (about 60 s). A large manual can take
+  // longer to embed; the row used to stay on "still indexing" for the rest of the session.
+  const pdf = new File(["%PDF"], "manual.pdf", { type: "application/pdf" });
+  const STILL = "Ready to search · still indexing";
+  const setup = (readyAfter: number, onSleep?: (ms: number, c: ReturnType<typeof createNewProjectSetup>) => void) => {
+    let notebookReads = 0;
+    const sleeps: number[] = [];
+    const h = harness({
+      "GET /api/namespace/tree/": { status: 200, body: { nodes: [] } },
+      "GET /api/files/": { status: 200, body: { files: [] } },
+      "POST /api/namespace/node/node-g/files/": { status: 201, body: { ok: true, indexed: true, uploadId: "doc-1", fileId: "f-1" } },
+      "GET /api/equipment-notebooks/nb-general/": () => {
+        notebookReads += 1;
+        const state = notebookReads > readyAfter ? "chat_ready_enhanced" : "enhancing";
+        return { status: 200, body: { notebook: { nodeId: "node-g" }, sources: [{ docId: "doc-1", filename: "manual.pdf", readiness: { state }, matchState: "user_confirmed", enabledByDefault: true }] } };
+      },
+      "POST /api/equipment-notebooks/nb-general/sources/": { status: 201, body: { ok: true } },
+    });
+    const box: { c?: ReturnType<typeof createNewProjectSetup> } = {};
+    const c = createNewProjectSetup({ ...deps(h.fetch, { sleep: async (ms: number) => { sleeps.push(ms); onSleep?.(ms, box.c!); } }), getNotebooks: () => [] });
+    box.c = c;
+    return { c, h, reads: () => notebookReads, sleeps };
+  };
+  const run = async (c: ReturnType<typeof createNewProjectSetup>) => {
+    await c.start();
+    await c.choose({ kind: "general" });
+    c.setName("Slow embed test");
+    await c.next();
+    c.addPdfs([pdf]);
+    await c.next();
+    await c.commit();
+  };
+
+  it("(a) still enhancing through the first watch, then chat_ready_enhanced: the row ends on the plain ready label", async () => {
+    const { c, reads } = setup(25);
+    await run(c);
+    expect(reads()).toBeGreaterThan(25);
+    expect(c.getState().rows[0]!.readiness).toEqual({ tone: "ready", label: "Ready to search" });
+  });
+
+  it("(b) control: closing the sheet stops the slow polling (no further reads)", async () => {
+    let atClose = -1;
+    let reads: () => number = () => 0;
+    const s = setup(10_000, (_ms, ctl) => {
+      if (atClose < 0 && reads() >= 22) { atClose = reads(); ctl.cancel(); }
+    });
+    reads = s.reads;
+    await run(s.c);
+    expect(atClose).toBeGreaterThan(20);
+    expect(s.reads()).toBe(atClose);
+  });
+
+  it("(c) control: the slow polling stops at the bound, and the row keeps the indexing label", async () => {
+    const { c, reads, sleeps } = setup(10_000);
+    await run(c);
+    expect(reads()).toBe(21 + 80); // 21 = the commit's verify read + 20 first-watch polls
+    expect(sleeps.filter((ms) => ms === 15_000)).toHaveLength(80);
+    expect(c.getState().rows[0]!.readiness.label).toBe(STILL);
+  });
+
+  it("(d) during the slow re-check the 'still processing, you can start' notice is shown; once enhanced it clears to the plain ready label", async () => {
+    const seen: Array<{ stillProcessing: boolean; label: string }> = [];
+    const { c } = setup(30, (ms, ctl) => {
+      if (ms === 15_000) seen.push({ stillProcessing: ctl.getState().stillProcessing, label: ctl.getState().rows[0]!.readiness.label });
+    });
+    await run(c);
+    expect(seen.length).toBeGreaterThan(3);
+    expect(seen.every((s) => s.stillProcessing === true && s.label === STILL)).toBe(true);
+    expect(c.getState().stillProcessing).toBe(false);
+    expect(c.getState().rows[0]!.readiness).toEqual({ tone: "ready", label: "Ready to search" });
+  });
+
+  it("(e) control: a manual that is ready inside the first watch never shows the notice", async () => {
+    const seen: boolean[] = [];
+    const { c } = setup(2);
+    const unsub = c.subscribe(() => seen.push(c.getState().stillProcessing));
+    await run(c);
+    unsub();
+    expect(seen.some((v) => v === true)).toBe(false);
+    expect(c.getState().stillProcessing).toBe(false);
+  });
+
+  it("(f) a slow re-check that needs sign-in shows the sign-in error and clears the 'still processing' notice", async () => {
+    let notebookReads = 0;
+    const h = harness({
+      "GET /api/namespace/tree/": { status: 200, body: { nodes: [] } },
+      "GET /api/files/": { status: 200, body: { files: [] } },
+      "POST /api/namespace/node/node-g/files/": { status: 201, body: { ok: true, indexed: true, uploadId: "doc-1", fileId: "f-1" } },
+      "GET /api/equipment-notebooks/nb-general/": () => {
+        notebookReads += 1;
+        if (notebookReads > 22) return { status: 401, body: {} };
+        return { status: 200, body: { notebook: { nodeId: "node-g" }, sources: [{ docId: "doc-1", filename: "manual.pdf", readiness: { state: "enhancing" }, matchState: "user_confirmed", enabledByDefault: true }] } };
+      },
+      "POST /api/equipment-notebooks/nb-general/sources/": { status: 201, body: { ok: true } },
+    });
+    const c = createNewProjectSetup({ ...deps(h.fetch, { sleep: async () => {} }), getNotebooks: () => [] });
+    await run(c);
+    expect(notebookReads).toBeGreaterThan(22); // the first watch capped, then a slow re-check got the 401
+    expect(c.getState().error).toBe("Sign in again to see document status.");
+    expect(c.getState().stillProcessing).toBe(false);
+  });
+
+  it("control: a manual that is ready inside the first watch never starts slow polling", async () => {
+    const { c, reads, sleeps } = setup(2);
+    await run(c);
+    expect(reads()).toBe(3);
+    expect(sleeps.some((ms) => ms === 15_000)).toBe(false);
+    expect(c.getState().rows[0]!.readiness.label).toBe("Ready to search");
+  });
+});
