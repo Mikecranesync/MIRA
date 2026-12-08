@@ -15,13 +15,9 @@
  *   { kind: "headers", headers }          — the inner SSE response's headers (sent after it resolves)
  *   { kind: "http_error", status, body }  — the inner handler returned a non-SSE response
  */
-import { NOTEBOOK_ATTEMPT_HEADER } from "@/lib/notebook-chat-types";
+import { NOTEBOOK_ATTEMPT_HEADER, type NotebookProgressFrame } from "@/lib/notebook-chat-types";
 
-export type ChatProgressStage =
-  | "finding_equipment"
-  | "searching_documentation"
-  | "generating_answer"
-  | "checking_answer";
+export type ChatProgressStage = NotebookProgressFrame["stage"];
 
 const sinks = new WeakMap<Request, (stage: ChatProgressStage) => void>();
 const cancels = new WeakMap<Request, AbortSignal>();

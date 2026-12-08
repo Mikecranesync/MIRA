@@ -35,7 +35,7 @@
  */
 import { test, expect, type BrowserContext, type Page, type Request } from "@playwright/test";
 import { encode } from "next-auth/jwt";
-import { installRoutes, NB, oracle } from "../fidelity/harness";
+import { DOC, installRoutes, NB, oracle } from "../fidelity/harness";
 
 const AUTH_SECRET = "cc-e2e-fixed-secret-do-not-use-in-prod";
 const TENANT_ID = "11111111-1111-4111-8111-111111111111";
@@ -590,6 +590,98 @@ test("a progress-stream rejection survives switching while the stream closes (#5
   await expect(page.getByRole("button", { name: "Try again", exact: true })).toHaveCount(0);
 });
 
+test("manual chat shows work immediately and streams the released answer before citations", async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await auth(context, baseURL!);
+  await installRoutes(page, "G");
+  // Playwright route.fulfill delivers the whole body at once. Hold the headers
+  // and send each group of SSE frames separately through a browser ReadableStream.
+  await page.addInitScript((notebookId) => {
+    const fetchNormally = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      const path = new URL(String(input), window.location.href).pathname.replace(/\/$/, "");
+      if (init?.method !== "POST" || path !== `/api/equipment-notebooks/${notebookId}/chat`) return fetchNormally(input, init);
+      document.documentElement.dataset.fixtureChatRequest = String(init.body);
+      return new Promise<Response>((resolve) => {
+        window.addEventListener("fixture-chat-response", () => {
+          const body = new ReadableStream<Uint8Array>({
+            start(controller) {
+              const encoder = new TextEncoder();
+              const onFrames = (event: Event) => controller.enqueue(encoder.encode((event as CustomEvent<string>).detail));
+              window.addEventListener("fixture-chat-frames", onFrames);
+              window.addEventListener("fixture-chat-close", () => {
+                window.removeEventListener("fixture-chat-frames", onFrames);
+                controller.close();
+              }, { once: true });
+            },
+          });
+          resolve(new Response(body, { headers: { "Content-Type": "text/event-stream" } }));
+        }, { once: true });
+      });
+    };
+  }, NB);
+
+  await page.goto(`/v3/?notebook=${NB}&thread=legacy`);
+  await expect(page.getByText(/Answers cite 1 selected source/)).toBeVisible();
+  await composer(page).fill(oracle.G.message);
+  const send = page.getByRole("button", { name: "Send", exact: true });
+  const stop = page.getByRole("button", { name: "Stop", exact: true });
+  const conversation = page.getByLabel("Conversation", { exact: true });
+  const progress = conversation.getByRole("status").and(page.locator('[data-part-type="progress"]'));
+  const citation = conversation.getByRole("button", { name: /^Open citation / });
+  await expect(send).toBeEnabled();
+
+  // Advance the browser clock by only 299 ms after Send. The chat response
+  // remains blocked, so the first stage must come from the accepted send.
+  const now = new Date();
+  await page.clock.install({ time: now });
+  await page.clock.pauseAt(new Date(now.getTime() + 1000));
+  await send.dispatchEvent("click");
+  await page.clock.runFor(299);
+  await expect(progress).toHaveText("Searching manuals…");
+  await expect(progress).toBeVisible();
+  await page.clock.resume();
+
+  const request = await page.locator("html").getAttribute("data-fixture-chat-request");
+  expect(JSON.parse(request ?? "null")).toMatchObject({ message: oracle.G.message, sourceDocIds: [DOC] });
+  await page.evaluate(() => window.dispatchEvent(new Event("fixture-chat-response")));
+  const sendFrames = (sse: string) => page.evaluate((detail) => {
+    window.dispatchEvent(new CustomEvent("fixture-chat-frames", { detail }));
+  }, sse);
+
+  for (const [stage, label] of [
+    ["searching_documentation", "Searching manuals…"],
+    ["checking_cited_pages", "Checking cited pages…"],
+    ["generating_answer", "Writing the answer…"],
+    ["checking_answer", "Verifying safety & citations…"],
+  ]) {
+    await sendFrames(`data: ${JSON.stringify({ kind: "progress", stage })}\n\n`);
+    await expect(progress).toHaveText(label);
+  }
+
+  const firstFrameEnd = oracle.G.sse.indexOf("\n\n") + 2;
+  await sendFrames(oracle.G.sse.slice(0, firstFrameEnd));
+  await expect(conversation.getByText(/F004 is a DC bus undervoltage fault/)).toBeVisible();
+  await expect(conversation.getByText(/lost phase/)).toHaveCount(0);
+  await expect(progress).toHaveCount(0);
+  await expect(stop).toBeVisible();
+  await expect(citation).toHaveCount(0);
+
+  const terminalFrameStart = oracle.G.sse.indexOf('data: {"kind":"status"');
+  expect(terminalFrameStart).toBeGreaterThan(firstFrameEnd);
+  await sendFrames(oracle.G.sse.slice(firstFrameEnd, terminalFrameStart));
+  await expect(conversation.getByText(/lost phase/)).toBeVisible();
+  await expect(stop).toBeVisible();
+  await expect(citation).toHaveCount(0);
+
+  await sendFrames(oracle.G.sse.slice(terminalFrameStart));
+  await page.evaluate(() => window.dispatchEvent(new Event("fixture-chat-close")));
+  await expect(stop).toHaveCount(0);
+  await expect(conversation.getByText(/lost phase/)).toBeVisible();
+  await expect(citation.first()).toHaveAccessibleName("Open citation 1: AutomationDirect GS10 manual, page 87");
+  await expect(citation.first()).toBeVisible();
+});
+
 test("switching before a photo upload finishes parks the unsent question (#5684)", async ({ page, context, baseURL }) => {
   await auth(context, baseURL!);
   await routes(page, { enabled: true, resolve: "resolved", initial: { [THREAD]: { componentId: VFD, version: 2 } } });
@@ -943,7 +1035,7 @@ for (const interruption of [
       expect(uploads).toBe(1);
       return;
     }
-    if (emptyStop) await expect(page.getByText("Checking the answer…", { exact: true })).toBeVisible();
+    if (emptyStop) await expect(page.getByText("Verifying safety & citations…", { exact: true })).toBeVisible();
     else await expect(page.getByText("Live partial answer.", { exact: true })).toBeVisible();
     if (explicitStop) {
       // This is a deliberate pointer Stop, beyond the Send double-tap window (#5923).

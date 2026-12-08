@@ -125,7 +125,7 @@ for (const mode of ["preparing", "ready", "opening", "lookup-failed", "safety", 
       const url = new URL(request.url());
       const p = url.pathname.replace(/(.)\/$/, "$1");
       const method = request.method();
-      if (p === "/api/auth/session") return route.fulfill(json({ user: { name: "Technician" }, expires: "2099-01-01T00:00:00Z" }));
+      if (p === "/api/auth/session") return route.fulfill(json({ user: { name: "Technician", id: "e2e-manual-handoff", tenantId: TENANT }, expires: "2099-01-01T00:00:00Z" }));
       if (p === "/api/auth/_log") return route.fulfill(json({}));
       if (p === "/api/equipment-notebooks") return route.fulfill(json({ notebooks: [notebook] }));
       if (p === `${nbPath}/components`) {
@@ -420,7 +420,7 @@ for (const mode of Object.keys(TITLES) as (keyof typeof TITLES)[]) {
       const url = new URL(request.url());
       const p = url.pathname.replace(/(.)\/$/, "$1");
       const method = request.method();
-      if (p === "/api/auth/session") return route.fulfill(json({ user: { name: "Technician" }, expires: "2099-01-01T00:00:00Z" }));
+      if (p === "/api/auth/session") return route.fulfill(json({ user: { name: "Technician", id: "e2e-manual-handoff", tenantId: TENANT }, expires: "2099-01-01T00:00:00Z" }));
       if (p === "/api/auth/_log") return route.fulfill(json({}));
       if (p === "/api/equipment-notebooks") return route.fulfill(json({ notebooks: [notebook] }));
       if (p === `${nbPath}/components`) {

@@ -29,6 +29,7 @@ describe("readNotebookStream — progress frames", () => {
       streamOf([
         frame({ kind: "progress", stage: "finding_equipment" }),
         frame({ kind: "progress", stage: "searching_documentation" }),
+        frame({ kind: "progress", stage: "checking_cited_pages" }),
         frame({ kind: "progress", stage: "generating_answer" }),
         frame({ kind: "headers", headers: { "x-mira-trace-id": "t" } }),
         frame({ kind: "content", content: "Check the overload." }),
@@ -39,7 +40,7 @@ describe("readNotebookStream — progress frames", () => {
       null,
       { onProgress: (s) => stages.push(s) },
     );
-    expect(stages).toEqual(["finding_equipment", "searching_documentation", "generating_answer"]);
+    expect(stages).toEqual(["finding_equipment", "searching_documentation", "checking_cited_pages", "generating_answer"]);
     expect(out.content).toBe("Check the overload.");
     expect(out.status).toBe("answered");
   });

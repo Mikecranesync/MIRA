@@ -8,6 +8,7 @@ import {
   isSafetyNoticeEntry,
   isSafetyStopEntry,
   NOTEBOOK_ATTEMPT_HEADER,
+  NOTEBOOK_PROGRESS_STAGES,
   isVisualObservationEntry,
   parseFrame,
   type EvidenceBasis,
@@ -147,6 +148,8 @@ export type StreamResult = {
   statusMessage: string | null;
   identityProposal?: Omit<NotebookIdentityProposalEvent, "kind">;
   basis: string | null;
+  /** The terminal status marks a served documentation answer as weak. */
+  weakEvidence?: boolean;
   followups: string[];
   /** Sensor REPLAY (D5): the machine window the turn was grounded on, if any. */
   machineEvidence: MachineEvidenceEntry | null;
@@ -227,7 +230,7 @@ export class NotebookHttpError extends Error {
   }
 }
 
-const PROGRESS_STAGES = new Set(["finding_equipment", "searching_documentation", "generating_answer", "checking_answer"]);
+const PROGRESS_STAGES = new Set<string>(NOTEBOOK_PROGRESS_STAGES);
 
 export function safetyNoticeFromHeader(value: unknown): SafetyNoticeEntry | null {
   return typeof value === "string" && value.trim() ? { kind: "safety_notice", trigger: value } : null;
@@ -340,6 +343,7 @@ export async function readNotebookStream(
           onUpdate(out.content, out.citations, out.safetyNotice);
         } else if (frame.kind === "status") {
           out.status = frame.status;
+          if (frame.status === "answered" && frame.evidence === "weak") out.weakEvidence = true;
           out.statusMessage = frame.message?.trim() || null;
           out.sawStatus = true;
         }
