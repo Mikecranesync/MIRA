@@ -147,6 +147,8 @@ export type StreamResult = {
   statusMessage: string | null;
   identityProposal?: Omit<NotebookIdentityProposalEvent, "kind">;
   basis: string | null;
+  /** The terminal status marks a served documentation answer as weak. */
+  weakEvidence?: boolean;
   followups: string[];
   /** Sensor REPLAY (D5): the machine window the turn was grounded on, if any. */
   machineEvidence: MachineEvidenceEntry | null;
@@ -338,6 +340,7 @@ export async function readNotebookStream(
           onUpdate(out.content, out.citations, out.safetyNotice);
         } else if (frame.kind === "status") {
           out.status = frame.status;
+          if (frame.status === "answered" && frame.evidence === "weak") out.weakEvidence = true;
           out.statusMessage = frame.message?.trim() || null;
           out.sawStatus = true;
         }

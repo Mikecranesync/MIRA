@@ -577,6 +577,7 @@ async function buildCitations(
       docId: c.docId ?? "",
       sourceTitle: citationTitle(c),
       page: c.sourcePage,
+      ...(c.pageLabel ? { pageLabel: c.pageLabel } : {}),
       fileId: null,
       // A manufacturer manual's own address, so the reader can open it; only a
       // place a browser can actually go (http/https) is carried.
