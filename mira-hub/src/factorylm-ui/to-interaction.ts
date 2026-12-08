@@ -547,7 +547,9 @@ export function turnsFromPersisted(row: PersistedTurn & { createdAt?: string }, 
   };
 
   const answerId = answerTurnId(row.id);
-  const parts: InteractionPart[] = row.evidence.filter(isIncidentNoticeEntry).map(incidentNoticePart);
+  const parts: InteractionPart[] = (row.evidence as readonly unknown[])
+    .filter(isIncidentNoticeEntry)
+    .map(incidentNoticePart);
   const text =
     row.answerText ??
     (row.answerStatus === "error"

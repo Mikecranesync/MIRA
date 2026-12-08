@@ -17,7 +17,7 @@ import {
   flagDirectiveFor, matchActiveSafetyIncidents, matchSafetyStop, safetyFlagHeaders, withSafetyFlag,
 } from "@/lib/safety-classifier";
 import { englishSearchQuery } from "@/capabilities/answer-language";
-import { normalizeCitationMarkers, refusalVerdict, stripOrphanCitationMarkers, withStepSafety } from "@/capabilities/answer-shape";
+import { citationsUsedInAnswer, normalizeCitationMarkers, refusalVerdict, stripOrphanCitationMarkers, withStepSafety } from "@/capabilities/answer-shape";
 import { translateForSearch } from "@/capabilities/translate-for-search";
 import { detectPromptLeak, PROMPT_LEAK_REFUSAL } from "@/capabilities/prompt-leak-guard";
 
@@ -273,11 +273,14 @@ export async function POST(req: Request) {
   // Ship only the sources the answer actually cited: a general-guidance answer
   // must not arrive with six unrelated source cards (the #1875 contradiction,
   // generalized now that the route answers instead of refusing).
-  const cited = new Set([...answerText.matchAll(/\[(\d+)\]/g)].map((m) => m[1]));
+  const availableCitations = chunks.map((_, i) => ({ citationId: String(i + 1) }));
   const refused = isRefusalAnswer(answerText) || refusalVerdict(answerText, {
     docGrounded: chunks.length > 0,
-    citations: chunks.map((_, i) => ({ citationId: String(i + 1) })),
+    citations: availableCitations,
   });
+  const cited = new Set(
+    refused ? [] : citationsUsedInAnswer(answerText, availableCitations).map((c) => c.citationId),
+  );
   const citations: ManualSource[] = refused
     ? []
     : chunks.map((c, i) => ({

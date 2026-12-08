@@ -26,14 +26,14 @@ const cite = (id: string): EvidenceCitation => ({
 });
 
 describe("makeCitationNormalizer", () => {
-  it("converts a plain fancy-bracket citation to [n]", () => {
+  it("converts a plain fancy-bracket citation to [n] without colliding with adjacent identifiers", () => {
     const n = makeCitationNormalizer();
-    expect(n.push("P042 sets decel【3】.") + n.flush()).toBe("P042 sets decel[3].");
+    expect(n.push("P042 sets decel【3】.") + n.flush()).toBe("P042 sets decel [3].");
   });
 
-  it("converts the gpt-oss file-citation form 【4†L1-L7】 to [4]", () => {
+  it("converts the gpt-oss file-citation form 【4†L1-L7】 to [4] with identifier separation", () => {
     const n = makeCitationNormalizer();
-    expect(n.push("shown by b002【4†L1-L7】 only") + n.flush()).toBe("shown by b002[4] only");
+    expect(n.push("shown by b002【4†L1-L7】 only") + n.flush()).toBe("shown by b002 [4] only");
   });
 
   it("handles a marker split across streamed deltas", () => {
@@ -43,6 +43,15 @@ describe("makeCitationNormalizer", () => {
     out += n.push("†L2-L4】 done");
     out += n.flush();
     expect(out).toBe("the ramp is P042 [3] done");
+  });
+
+  it("separates an attached provider marker split right after an identifier across deltas", () => {
+    const n = makeCitationNormalizer();
+    let out = n.push("reset state");
+    out += n.push("【1");
+    out += n.push("†L3-L4】.");
+    out += n.flush();
+    expect(out).toBe("reset state [1].");
   });
 
   it("leaves normal [n] markers untouched", () => {

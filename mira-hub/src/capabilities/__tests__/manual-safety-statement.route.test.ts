@@ -580,4 +580,50 @@ describe("the rest of a cited page is read (#4509 Codex F1)", () => {
     const turn = recorded();
     expect(turn.evidence.filter(isManualSafetyStatementEntry)).toEqual([expect.objectContaining({ marker: "ATTENTION" })]);
   });
+
+  it("preserves an attached provider citation, source card, OEM warning, and PLC index in live output and history", async () => {
+    ragMock.retrieveNodeChunks.mockResolvedValue([chunk(73, ATTENTION_TEXT)]);
+    stubProvider("Read FaultHistory[1] and check reset state【1†L3-L4】 without orphan【9†L2】.");
+
+    const raw = await (await POST(chatReq({ message: QUESTION, sourceDocIds: [DOC_A] }), params)).text();
+    const reader = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(new TextEncoder().encode(raw));
+        c.close();
+      },
+    }).getReader();
+    const live = await readNotebookStream(reader, () => undefined);
+    expect(live.content).toContain("Read FaultHistory[1] and check reset state [1] without orphan.");
+    expect(live.content).not.toContain("【");
+    expect(live.citations).toEqual([expect.objectContaining({ citationId: "1", docId: DOC_A, page: 73 })]);
+    expect(live.manualSafetyStatement).toMatchObject({ marker: "ATTENTION", sourceCitationId: "1", page: 73 });
+
+    const turn = recorded();
+    expect(turn.answerText).toContain("Read FaultHistory[1] and check reset state [1] without orphan.");
+    expect(turn.answerText).not.toContain("【");
+    expect(turn.evidence.filter(isManualSafetyStatementEntry)).toEqual([
+      expect.objectContaining({ marker: "ATTENTION", sourceCitationId: "1", page: 73 }),
+    ]);
+
+    const [, assistant] = turnsFromPersisted(
+      {
+        id: "turn-attached-provider",
+        question: QUESTION,
+        answerStatus: turn.answerStatus,
+        answerText: turn.answerText,
+        evidence: turn.evidence as never,
+        basis: turn.basis,
+      },
+      { notebookId: NB, title: "Drive", identityConfirmed: false, capturedAt: "2026-12-07T12:00:00Z" },
+    );
+    expect(assistant.parts).toContainEqual(
+      expect.objectContaining({ type: "safety_notice", notice: expect.objectContaining({ trigger: "manual_safety_statement" }) }),
+    );
+    expect(assistant.parts).toContainEqual(
+      expect.objectContaining({ type: "source", source: expect.objectContaining({ title: "PowerFlex 40 User Manual", locator: "p. 73" }) }),
+    );
+    expect(assistant.parts).toContainEqual(
+      expect.objectContaining({ type: "text", text: expect.stringContaining("Read FaultHistory[1] and check reset state [1] without orphan.") }),
+    );
+  });
 });

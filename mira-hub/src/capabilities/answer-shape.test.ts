@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { citationsUsedInAnswer, ISOLATION_STEP_RULE, normalizeCitationMarkers, refusalVerdict, stripOrphanCitationMarkers, withStepSafety } from "@/capabilities/answer-shape";
 
 describe("normalizeCitationMarkers", () => {
-  it("turns every provider marker form into [n]", () => {
-    expect(normalizeCitationMarkers("0x2001【1】 and 9600【2†L3-L4】 and 【 3 】")).toBe("0x2001[1] and 9600[2] and [3]");
+  it("turns every provider marker form into canonical standalone [n]", () => {
+    expect(normalizeCitationMarkers("0x2001【1】 and 9600【2†L3-L4】 and 【 3 】")).toBe("0x2001 [1] and 9600 [2] and [3]");
   });
   it("leaves plain text and [n] untouched", () => {
     expect(normalizeCitationMarkers("Write 300 for 30 Hz [1].")).toBe("Write 300 for 30 Hz [1].");
@@ -23,18 +23,31 @@ describe("stripOrphanCitationMarkers", () => {
       "Use the reference and see [1].",
     );
   });
+
+  it("keeps an attached valid provider marker selectable on subsequent passes while preserving PLC indices", () => {
+    const cleaned = stripOrphanCitationMarkers(
+      "Check FaultHistory[1] after reset state【1†L3-L4】 and drop orphan【9†L5】.",
+      [{ citationId: "1" }],
+    );
+    expect(cleaned).toBe("Check FaultHistory[1] after reset state [1] and drop orphan.");
+    expect(citationsUsedInAnswer(cleaned, [{ citationId: "1" }, { citationId: "9" }])).toEqual([{ citationId: "1" }]);
+  });
 });
 
 describe("citation support in a partial refusal", () => {
   const citations = [{ citationId: "1" }, { citationId: "2" }, { citationId: "3" }];
 
-  it("attaches a citation after a period to the refusal it follows", () => {
+  it("attaches a citation after a period to the refusal it follows (inline, LF, and CRLF)", () => {
     const ctx = { docGrounded: true, citations };
     const advice = "Check the equipment model and contact the manufacturer.";
     expect(refusalVerdict(`The requested code is not listed in the manual [1]. ${advice}`, ctx)).toBe(true);
     expect(refusalVerdict(`The requested code is not listed in the manual. [1] ${advice}`, ctx)).toBe(true);
+    expect(refusalVerdict(`The requested code is not listed in the manual.\n[1] ${advice}`, ctx)).toBe(true);
+    expect(refusalVerdict(`The requested code is not listed in the manual.\r\n[1] ${advice}`, ctx)).toBe(true);
+    expect(refusalVerdict(`The requested code is not listed in the manual. See [1]. ${advice}`, ctx)).toBe(true);
     expect(refusalVerdict("The requested code is not listed in the manual. [1] The event log lists three distinct faults [2].", ctx)).toBe(false);
     expect(refusalVerdict("The event log lists three distinct faults. [2] The requested code is not listed in the manual.", ctx)).toBe(false);
+    expect(refusalVerdict("The event log lists three distinct faults.\n[2] The requested code is not listed in the manual.", ctx)).toBe(false);
   });
 
   it("does not use PLC indices or numeric links to claim support from a manual", () => {

@@ -122,6 +122,33 @@ describe("POST /api/quickstart/ask — grounding-honesty floor (#4224 Defect B)"
     expect(body.answer).toBe("Fault F005 is overvoltage [1]. Check the DC bus.");
   });
 
+  it("ignores PLC indices and numeric Markdown links as manual citations while preserving literal notation", async () => {
+    rag.retrieveManualChunks.mockResolvedValue([chunk(1), chunk(2)]);
+    cascade.cascadeComplete.mockResolvedValue({
+      content: "Read FaultHistory[1] and open [2](/event-log).",
+      provider: "groq",
+    });
+
+    const body = await (await POST(req({ question: "Where do I inspect the fault log?" }))).json();
+
+    expect(body.citations).toEqual([]);
+    expect(body.answer.startsWith(QUICKSTART_UNGROUNDED_NOTICE)).toBe(true);
+    expect(body.answer).toContain("Read FaultHistory[1] and open [2](/event-log).");
+  });
+
+  it("control: ships only genuine standalone source markers alongside PLC indices and Markdown links", async () => {
+    rag.retrieveManualChunks.mockResolvedValue([chunk(1), chunk(2)]);
+    cascade.cascadeComplete.mockResolvedValue({
+      content: "Read FaultHistory[1] and open [2](/event-log). Confirm DC bus level [2].",
+      provider: "groq",
+    });
+
+    const body = await (await POST(req({ question: "Where do I inspect the fault log?" }))).json();
+
+    expect(body.citations.map((c: { index: number }) => c.index)).toEqual([2]);
+    expect(body.answer).toBe("Read FaultHistory[1] and open [2](/event-log). Confirm DC bus level [2].");
+  });
+
   it("does NOT double-stamp an explicit refusal (control — it already admits it)", async () => {
     rag.retrieveManualChunks.mockResolvedValue([chunk(1)]);
     cascade.cascadeComplete.mockResolvedValue({ content: `${QUICKSTART_REFUSAL_MARK} [1]. Try rephrasing.`, provider: "groq" });

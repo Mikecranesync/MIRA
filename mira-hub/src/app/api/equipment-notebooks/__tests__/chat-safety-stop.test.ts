@@ -208,8 +208,17 @@ describe("notebook chat safety hard-stop", () => {
       expect(partsFromStream(stream, { turnId: "turn-1" })).toContainEqual(warning);
       const saved = { ...recordedTurn(), id: "turn-1" } as StoredNotebookTurn & PersistedTurn;
       expect(saved.answerStatus).toBe(status);
-      expect(persistedTurns([saved])[1].content).toMatch(/leave the area immediately/i);
-      if (status === "error") expect(saved.answerText).toBeNull();
+      // Classic persistedTurns stays frozen (no new incident presentation or failure copy);
+      // non-document incident_notice entries never leak as citations.
+      const classicAssistant = persistedTurns([saved])[1];
+      expect(classicAssistant.citations).toEqual([]);
+      expect(classicAssistant.content).not.toMatch(/leave the area immediately/i);
+      if (status === "error") {
+        expect(saved.answerText).toBeNull();
+        expect(classicAssistant.content).toBe("I couldn't find that in the selected sources.");
+      } else {
+        expect(classicAssistant.content).toBe(saved.answerText);
+      }
       domainMock.claimNotebookTurnRequest.mockResolvedValueOnce({ status: "replay", turn: saved });
       const replay = await POST(chatReq(body), params);
       expect(replay.headers.get("X-Idempotent-Replay")).toBe("true");

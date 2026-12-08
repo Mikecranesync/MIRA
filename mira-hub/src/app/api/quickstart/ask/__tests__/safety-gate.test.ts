@@ -153,6 +153,34 @@ describe("POST /api/quickstart/ask — safety flags (#3876)", () => {
     expect(error).toContain("every model provider is unreachable right now");
   });
 
+  it("renders the carbon monoxide warning and outage on HTTP 503 when the CO alarm just went off", async () => {
+    cascade.cascadeComplete.mockResolvedValue(null);
+    const question = "The carbon monoxide alarm just went off.";
+    const state: unknown[] = [[], "", question, false, null, null];
+    let stateIndex = 0;
+    usePageState.mockImplementation(() => {
+      const index = stateIndex++;
+      return [state[index], (value) => { state[index] = value; }];
+    });
+    const fetchAsk = vi.fn(async (_url: string, init: RequestInit) => POST(
+      new Request("http://test/api/quickstart/ask/", init),
+    ));
+    vi.stubGlobal("fetch", fetchAsk);
+
+    const submit = quickstartSubmit(QuickstartPage());
+    expect(submit).toBeTypeOf("function");
+    await submit!({ preventDefault: vi.fn() });
+
+    const response = await fetchAsk.mock.results[0].value;
+    expect(response.status).toBe(503);
+    expect(response.headers.get("X-Safety-Flag")).toBe("carbon-monoxide");
+    stateIndex = 0;
+    const html = renderToStaticMarkup(QuickstartPage());
+    const error = html.match(/data-testid="quickstart-error">([^<]*)<\/div>/)?.[1];
+    expect(error).toContain("move to fresh air immediately");
+    expect(error).toContain("every model provider is unreachable right now");
+  });
+
   it.each([
     {
       question: "There is a gas leak by the heater.",

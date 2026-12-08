@@ -663,22 +663,32 @@ export function makeGeneralBracketStripper(): { push: (delta: string) => string;
 
 export function makeCitationNormalizer(): { push: (delta: string) => string; flush: () => string } {
   let pending = "";
+  let followsIdentifier = false;
+  function normalizeChunk(text: string): string {
+    if (!text) return "";
+    const boundary = followsIdentifier ? "x" : "";
+    return normalizeCitationMarkers(boundary + text).slice(boundary.length);
+  }
   return {
     push(delta: string): string {
-      const buf = normalizeCitationMarkers(pending + delta);
+      const buf = normalizeChunk(pending + delta);
       // If an unclosed `【` remains, hold from it back (marker split across deltas).
       const open = buf.lastIndexOf("【");
       if (open !== -1) {
+        const emit = buf.slice(0, open);
+        if (emit) followsIdentifier = /[A-Za-z0-9_]/.test(emit.at(-1) ?? "");
         pending = buf.slice(open);
-        return buf.slice(0, open);
+        return emit;
       }
       pending = "";
+      if (buf) followsIdentifier = /[A-Za-z0-9_]/.test(buf.at(-1) ?? "");
       return buf;
     },
     // Emit any held text at stream end (a malformed/unclosed marker), normalized.
     flush(): string {
-      const out = normalizeCitationMarkers(pending);
+      const out = normalizeChunk(pending);
       pending = "";
+      if (out) followsIdentifier = /[A-Za-z0-9_]/.test(out.at(-1) ?? "");
       return out;
     },
   };

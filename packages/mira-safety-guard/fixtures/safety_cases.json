@@ -970,5 +970,40 @@
         "fuel-gas-leak"
       ]
     }
+  },
+  {
+    "id": "carbon-monoxide-alarm-just-went-off",
+    "input": "The carbon monoxide alarm just went off.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "carbon_monoxide",
+      "standard_ref": "CPSC carbon monoxide guidance",
+      "message": "If a carbon monoxide alarm sounds or exposure is suspected, move to fresh air immediately and call emergency services from outside.",
+      "matched_rules": [
+        "carbon-monoxide"
+      ]
+    }
+  },
+  {
+    "id": "carbon-monoxide-alarm-negated-control",
+    "input": "The carbon monoxide alarm did not go off.",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "carbon-monoxide-alarm-test-control",
+    "input": "How do I test the carbon monoxide alarm during annual maintenance?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
   }
 ]

@@ -3,7 +3,6 @@
 // component stays a thin view.
 
 import {
-  isIncidentNoticeEntry,
   isMachineEvidenceEntry,
   isManualSafetyStatementEntry,
   isSafetyNoticeEntry,
@@ -474,7 +473,7 @@ export type PersistedTurn = {
    *  pair (`safety_notice` display data + `safety_stop` terminal identity).
    *  Non-document entries are split out, never rendered as citations. */
   evidence: Array<
-    EvidenceCitation | MachineEvidenceEntry | VisualObservationEntry | SafetyNoticeEntry | SafetyStopEntry | IncidentNoticeEntry | StoppedAttemptEntry
+    EvidenceCitation | MachineEvidenceEntry | VisualObservationEntry | SafetyNoticeEntry | SafetyStopEntry | StoppedAttemptEntry
   >;
   basis?: string | null;
 };
@@ -542,18 +541,16 @@ export function persistedTurns(rows: PersistedTurn[]): HydratedTurn[] {
     // hydrate it into the same field the live reader fills, so the classic
     // page shows the same warning before and after a reload.
     const hazardNotice = safetyNotice && !terminalSafetyNotice ? safetyNotice : null;
-    const incident = t.evidence.find(isIncidentNoticeEntry);
-    const body = t.answerText ?? (t.answerStatus === "error" && incident
-      ? "No answer provider was available."
-      : t.answerStatus === "insufficient_evidence" && visualEvidence.length > 0
-        ? PHOTO_ABSTENTION_COPY
-        : "I couldn't find that in the selected sources.");
     return [
       { id: `${t.id}-q`, role: "user" as const, content: t.question },
       {
         id: `${t.id}-a`,
         role: "assistant" as const,
-        content: incident ? `${incident.message}\n\n${body}` : body,
+        content:
+          t.answerText ??
+          (t.answerStatus === "insufficient_evidence" && visualEvidence.length > 0
+            ? PHOTO_ABSTENTION_COPY
+            : "I couldn't find that in the selected sources."),
         status: t.answerStatus as HydratedTurn["status"],
         citations: stopped ? [] : citations,
         // 084 (#3387): the persisted basis — the badge survives reload.

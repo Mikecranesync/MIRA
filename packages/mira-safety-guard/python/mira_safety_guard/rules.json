@@ -169,7 +169,7 @@
       "standard_ref": "CPSC carbon monoxide guidance",
       "message": "If a carbon monoxide alarm sounds or exposure is suspected, move to fresh air immediately and call emergency services from outside.",
       "required": [
-        "\\b(?:carbon monoxide|co) (?:alarms?|detectors?) (?:is |are |was |were )?(?:sounding|alarming|beeping|going off|went off|triggered|activated)\\b|\\b(?:suspect(?:ed)?|possible|confirmed|reported) (?:carbon monoxide|co) (?:exposure|poisoning|leak)\\b|\\b(?:exposed to|poisoned by) (?:carbon monoxide|co)\\b|\\b(?:carbon monoxide|co) (?:exposure|poisoning) (?:is |was )?(?:suspected|confirmed|reported)\\b"
+        "\\b(?:carbon monoxide|co) (?:alarms?|detectors?) (?:(?:is |are |was |were |has |have )?(?:(?:just|now|still|currently|suddenly|recently|already|constantly|continuously) )?|keeps? )?(?:(?:started |beg(?:an|un) )?(?:sounding|alarming|beeping|going off)|went off|gone off|triggered|activated|tripped)\\b|\\b(?:suspect(?:ed)?|possible|confirmed|reported) (?:carbon monoxide|co) (?:exposure|poisoning|leak)\\b|\\b(?:exposed to|poisoned by) (?:carbon monoxide|co)\\b|\\b(?:carbon monoxide|co) (?:exposure|poisoning) (?:is |was )?(?:suspected|confirmed|reported)\\b"
       ],
       "active_incident": true
     },

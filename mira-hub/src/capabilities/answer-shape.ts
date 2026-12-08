@@ -31,19 +31,30 @@ const PROVIDER_CITATION = /【\s*(\d+)\s*(?:†[^】]*)?】/g;
 const ANSWER_CITATION = new RegExp(String.raw`([ \t]*)(?:(?<![A-Za-z0-9_])\[(\d+)\](?!\()|${PROVIDER_CITATION.source})`, "g");
 
 /** Providers emit their own citation markers ("【2†L3-L4】", "【2】"). Normalize
- *  every form to the [n] the UI and citation selection understand, so a cited
- *  fact always ships its source card (#4032). */
+ *  every form to the [n] the UI and citation selection understand, separating
+ *  markers attached to an identifier so subsequent passes never mistake them
+ *  for PLC array indices (#4032). */
 export function normalizeCitationMarkers(text: string): string {
-  return text.replace(PROVIDER_CITATION, "[$1]");
+  return text
+    .replace(new RegExp(`(?<=[A-Za-z0-9_])${PROVIDER_CITATION.source}`, "g"), " [$1]")
+    .replace(PROVIDER_CITATION, "[$1]");
 }
 
 /** Keep the answer's original numbering, and remove markers with no shipped source. */
 export function stripOrphanCitationMarkers(text: string, citations: readonly { citationId: string }[]): string {
   const ids = new Set(citations.map((citation) => citation.citationId));
-  return text.replace(ANSWER_CITATION, (_marker, spacing: string, plainId?: string, providerId?: string) => {
-    const id = plainId ?? providerId;
-    return id !== undefined && ids.has(id) ? `${spacing}[${id}]` : "";
-  });
+  return text.replace(
+    ANSWER_CITATION,
+    (_marker, spacing: string, plainId: string | undefined, providerId: string | undefined, offset: number, source: string) => {
+      const id = plainId ?? providerId;
+      if (id === undefined || !ids.has(id)) return "";
+      const prefix =
+        !spacing && providerId !== undefined && offset > 0 && /[A-Za-z0-9_]/.test(source[offset - 1])
+          ? " "
+          : spacing;
+      return `${prefix}[${id}]`;
+    },
+  );
 }
 
 /** Citation-entailment (lite): keep only citations the answer actually used via
@@ -144,16 +155,18 @@ const MIN_CITED_ANSWER_CHARS = 25;
  * and an invented `[9]` resolves to no shipped citation. Exported for tests.
  */
 export function isCitedPartialAnswer(answer: string, citations: readonly { citationId: string }[]): boolean {
-  // Some providers put citation markers after the period. Attach those markers
-  // to the preceding claim before removing the sentences that express a refusal.
-  const kept = normalizeCitationMarkers(answer)
-    .replace(/([.!?])((?:[ \t]*\[\d+\](?!\())+)(?=[\s.!?]|$)/g, "$2$1")
+  // Some providers put citation markers after the period (inline or on a
+  // wrapped line). Attach those markers to the preceding claim before removing
+  // the sentences that express a refusal, and require the surviving cited span
+  // itself to contain a substantive claim.
+  const citedSentences = normalizeCitationMarkers(answer)
+    .replace(
+      /([.!?])((?:\s*\[\d+\](?!\())+)(?=[\s.!?]|$)/g,
+      (_match, punct: string, markers: string) => ` ${markers.trim().replace(/\s+/g, " ")}${punct}`,
+    )
     .split(/(?<=[.!?])\s+/)
-    .filter((sentence) => !sentenceIsRefusal(sentence))
-    .join(" ")
-    .trim();
-  if (stripOrphanCitationMarkers(kept, []).trim().length < MIN_CITED_ANSWER_CHARS) return false;
-  return citationsUsedInAnswer(kept, citations).length > 0;
+    .filter((sentence) => !sentenceIsRefusal(sentence) && citationsUsedInAnswer(sentence, citations).length > 0);
+  return stripOrphanCitationMarkers(citedSentences.join(" "), []).trim().length >= MIN_CITED_ANSWER_CHARS;
 }
 
 /**
