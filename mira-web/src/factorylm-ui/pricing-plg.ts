@@ -13,6 +13,21 @@
 export interface OptionBPricingOptions {
   /** Optional `?checkout=` query param value (`cancelled`, `error`, etc.). */
   readonly checkoutStatus?: string | null;
+  /**
+   * Which paid plans have a Stripe price configured. A plan without one gets a
+   * "Talk to us" link instead of a checkout button that could only fail.
+   * Omitted = no plan is purchasable (fail safe).
+   */
+  readonly purchasable?: { readonly soloTech?: boolean; readonly plantTeam?: boolean };
+}
+
+function planAction(purchasable: boolean | undefined, plan: "solo-tech" | "plant-team", label: string, buttonClass: string): string {
+  const slug = plan.replace("-", "_");
+  if (purchasable) {
+    return `<a class="btn ${buttonClass} btn-block" href="/api/checkout/session?product=${plan}" data-cta="checkout_${slug}">Choose ${label}</a>`;
+  }
+  const subject = encodeURIComponent(`FactoryLM ${label}`);
+  return `<a class="btn ${buttonClass} btn-block" href="mailto:mike@factorylm.com?subject=${subject}" data-cta="talk_to_us_${slug}">Talk to us</a>`;
 }
 
 function statusBanner(status: string | null | undefined): string {
@@ -101,7 +116,7 @@ export function renderOptionBPricingHtml(options: OptionBPricingOptions = {}): s
     <a href="/about">About</a>
     <a href="/equipment">Equipment guides</a>
     <a href="/blog">Blog</a>
-    <a href="https://factorylm.com/security">Security</a>
+    <a href="/security">Security</a>
     <div class="drawer-ctas">
       <a class="btn btn-primary" href="https://app.factorylm.com/signup/">Start free</a>
       <a class="btn btn-ghost" href="/demo">Request a demo</a>
@@ -134,7 +149,7 @@ export function renderOptionBPricingHtml(options: OptionBPricingOptions = {}): s
           <li>Limited OEM lookups</li>
           <li>Safety interlock for 480V live-work requests</li>
         </ul>
-        <p class="fine">Verified work email required. <a href="https://factorylm.com/terms">Read the terms</a>.</p>
+        <p class="fine">Verified work email required. <a href="/terms">Read the terms</a>.</p>
         <div class="plg-actions">
           <a class="btn btn-ghost btn-block" href="https://app.factorylm.com/signup/" data-cta="start_free">Start free</a>
         </div>
@@ -154,7 +169,7 @@ export function renderOptionBPricingHtml(options: OptionBPricingOptions = {}): s
           <li>Personal shift notes</li>
         </ul>
         <div class="plg-actions">
-          <a class="btn btn-ghost btn-block" href="/api/checkout/session?product=solo-tech" data-cta="checkout_solo_tech">Choose Solo Tech</a>
+          ${planAction(options.purchasable?.soloTech, "solo-tech", "Solo Tech", "btn-ghost")}
         </div>
       </article>
 
@@ -174,7 +189,7 @@ export function renderOptionBPricingHtml(options: OptionBPricingOptions = {}): s
           <li>Plant manual library</li>
         </ul>
         <div class="plg-actions">
-          <a class="btn btn-primary btn-block" href="/api/checkout/session?product=plant-team" data-cta="checkout_plant_team">Choose Plant Team</a>
+          ${planAction(options.purchasable?.plantTeam, "plant-team", "Plant Team", "btn-primary")}
         </div>
       </article>
 
@@ -217,9 +232,9 @@ export function renderOptionBPricingHtml(options: OptionBPricingOptions = {}): s
       <p class="safety">Check answers against the cited document. Disconnect power per the equipment manual and lock out per site procedure.</p>
     </div>
     <div><h4>Product</h4><a href="/mira">MIRA</a><a href="/equipment">Equipment guides</a><a href="/pricing">Pricing</a><a href="/#how-it-works">How it works</a><a href="https://app.factorylm.com/signup/">Start free</a><a href="/blog">Blog</a><a href="/blog/fault-codes">Fault code library</a></div>
-    <div><h4>Company</h4><a href="/about">About</a><a href="/demo">Request a demo</a><a href="https://factorylm.com/status">Status</a></div>
-    <div><h4>Trust</h4><a href="https://factorylm.com/security">Security</a><a href="https://factorylm.com/trust">Trust center</a><a href="/limitations">Limitations &amp; safety</a></div>
-    <div><h4>Legal</h4><a href="https://factorylm.com/privacy">Privacy</a><a href="https://factorylm.com/terms">Terms</a></div>
+    <div><h4>Company</h4><a href="/about">About</a><a href="/demo">Request a demo</a><a href="/status">Status</a></div>
+    <div><h4>Trust</h4><a href="/security">Security</a><a href="/trust">Trust center</a><a href="/limitations">Limitations &amp; safety</a></div>
+    <div><h4>Legal</h4><a href="/privacy">Privacy</a><a href="/terms">Terms</a></div>
   </div>
   <div class="wrap foot-bottom"><span>© 2026 FactoryLM · Florida, USA</span></div>
 </footer>

@@ -3,7 +3,7 @@ import { Hono } from "hono";
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { hubOrigin, hubUrl, PRODUCTION_HUB_ORIGIN } from "../capabilities/hub-origin.js";
-import { isCheckoutEnabled } from "../capabilities/checkout-gate.js";
+import { isCheckoutEnabled, miraCheckoutPriceId } from "../capabilities/checkout-gate.js";
 import { FAULT_GUIDES, FAULT_GUIDES_UPDATED } from "./fault-guides-data.js";
 import { renderOptionBPricingHtml } from "./pricing-plg.js";
 import { SITE_ORIGIN, escapeHtml, renderEquipmentGuideHtml, renderKnowledgeHubHtml } from "./content-system.js";
@@ -79,6 +79,44 @@ function withProofVideoSlots(html: string): string {
 function onHubHost(url: URL, headers?: Headers): boolean {
   const host = (headers?.get("host") || url.host).toLowerCase();
   return host === new URL(hubOrigin()).host.toLowerCase();
+}
+
+/** The marketing origin paired with this environment's Hub, or null when the
+ * pairing is unknown (then a Hub-host checkout return is refused with 410
+ * instead of redirecting to the frozen legacy /pricing page on that host). */
+function marketingOrigin(): string | null {
+  const explicit = (process.env.MIRA_MARKETING_ORIGIN ?? "").trim().replace(/\/+$/, "");
+  if (explicit) return explicit;
+  const hub = hubOrigin();
+  if (hub === PRODUCTION_HUB_ORIGIN) return "https://factorylm.com";
+  if (hub === "https://app-staging.factorylm.com") return "https://staging.factorylm.com";
+  return null;
+}
+
+/** Where a checkout route sends a visitor back to the pricing page. nginx also
+ * proxies /api/checkout on the Hub's host, where a relative /pricing is the
+ * frozen legacy contact page, so there the target is absolute on the marketing
+ * origin of the SAME environment (#6370 review F1). Null when the canonical
+ * pricing page is not being served or the Hub host has no paired marketing
+ * origin, so the caller answers "unavailable" (410). */
+export function pricingReturnLocation(requestUrl: string, headers?: Headers, search = ""): string | null {
+  // Only the canonical adapter serves the plan page. With checkout or either
+  // rollout flag off, /pricing is the frozen legacy page: there is no return.
+  if (!isCheckoutEnabled() || !inScope("/pricing")) return null;
+  const path = "/pricing" + search;
+  if (!onHubHost(new URL(requestUrl), headers)) return path;
+  // On the Hub's host only an absolute return to a DIFFERENT host reaches the plan page.
+  const origin = marketingOrigin();
+  if (!origin) return null;
+  let target: URL;
+  try {
+    target = new URL(origin);
+  } catch {
+    return null;
+  }
+  if (!/^https?:$/.test(target.protocol)) return null;
+  if (target.host.toLowerCase() === new URL(hubOrigin()).host.toLowerCase()) return null;
+  return target.origin + path;
 }
 
 /** The adapter's own alias redirect (same-origin, 302, no-store), or null. The
@@ -257,7 +295,10 @@ export function createFactorylmMarketingRouter() {
       return new Response(c.req.method === "HEAD" ? null : body, { status: 200, headers });
     };
     if (url.pathname === "/pricing" && isCheckoutEnabled()) {
-      return renderDynamicHtml(renderOptionBPricingHtml({ checkoutStatus: url.searchParams.get("checkout") }));
+      return renderDynamicHtml(renderOptionBPricingHtml({
+        checkoutStatus: url.searchParams.get("checkout"),
+        purchasable: { soloTech: Boolean(miraCheckoutPriceId("solo-tech")), plantTeam: Boolean(miraCheckoutPriceId("plant-team")) },
+      }));
     }
     if (url.pathname === "/equipment") {
       return renderDynamicHtml(

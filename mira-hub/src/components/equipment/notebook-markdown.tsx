@@ -121,14 +121,22 @@ export function CodeBlock({ children }: { children?: ReactNode }) {
 }
 
 /** Rounded numbered chip ≥24px — PRD §26 forbids tiny hit targets. */
-export function CitationChip({ c, onCite }: { c: EvidenceCitation; onCite?: (c: EvidenceCitation) => void }) {
+export function CitationChip({
+  c,
+  onCite,
+  announcedPage = c.page,
+}: {
+  c: EvidenceCitation;
+  onCite?: (c: EvidenceCitation) => void;
+  announcedPage?: string | number | null;
+}) {
   return (
     <button
       type="button"
       onClick={() => onCite?.(c)}
       className="mx-0.5 inline-flex min-h-[24px] min-w-[24px] items-center justify-center rounded-full px-1.5 text-xs font-semibold align-baseline"
       style={{ background: "var(--brand-blue)", color: "white" }}
-      aria-label={`Open citation ${c.citationId}: ${c.sourceTitle}${c.page != null ? `, page ${c.page}` : ""}`}
+      aria-label={`Open citation ${c.citationId}: ${c.sourceTitle}${announcedPage != null ? `, page ${announcedPage}` : ""}`}
     >
       {c.citationId}
     </button>
@@ -140,10 +148,12 @@ export function AnswerMarkdown({
   content,
   citations,
   onCite,
+  citationPageForAnnouncement,
 }: {
   content: string;
   citations: EvidenceCitation[];
   onCite?: (c: EvidenceCitation) => void;
+  citationPageForAnnouncement?: (c: EvidenceCitation) => string | number | null;
 }) {
   const citationIds = new Set(citations.map((c) => c.citationId));
   const savedJobNote = content.startsWith(`${JOB_NOTE_HEADER}\n\n`);
@@ -152,7 +162,7 @@ export function AnswerMarkdown({
       if (href?.startsWith(CITE_HREF_PREFIX)) {
         const id = href.slice(CITE_HREF_PREFIX.length);
         const c = citations.find((x) => x.citationId === id);
-        if (c) return <CitationChip c={c} onCite={onCite} />;
+        if (c) return <CitationChip c={c} onCite={onCite} announcedPage={citationPageForAnnouncement?.(c)} />;
         return <>{children}</>;
       }
       // Ordinary links: open in a new tab; never a same-window navigation away

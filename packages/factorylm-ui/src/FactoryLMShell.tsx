@@ -52,8 +52,8 @@ function inspectorOpen(state: ShellState): boolean {
  * The viewport at which `shell.css` turns the sidebar into a fixed overlay.
  *
  * Duplicated in two languages, which is the defect class this constant exists
- * to close: the stylesheet made the sidebar an overlay below 48rem for EVERY
- * surface, while the TypeScript asked `profile.kind === "mobile"`. A narrow
+ * to close: the stylesheet made the sidebar an overlay for every narrow
+ * viewport, while the TypeScript asked `profile.kind === "mobile"`. A narrow
  * `public`/`web`/`hub` window therefore got a drawer covering the page with no
  * scrim, no tap-outside-to-close and no Escape - open by default, with only the
  * in-drawer close button to escape it.
@@ -61,7 +61,7 @@ function inspectorOpen(state: ShellState): boolean {
  * `navigation-drawer.test.tsx` asserts the stylesheet still contains exactly
  * this query, so the two cannot drift apart again in silence.
  */
-export const NAVIGATION_LAYER_QUERY = "(max-width: 48rem)";
+export const NAVIGATION_LAYER_QUERY = "(max-width: 56rem)";
 
 /**
  * The navigation drawer is a closable layer wherever it overlays the page.

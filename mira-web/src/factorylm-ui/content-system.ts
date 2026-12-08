@@ -117,7 +117,10 @@ export const ORGANIZATION_SCHEMA = {
     name: "Mike Harper",
     jobTitle: "Founder & CEO",
   },
-  sameAs: ["https://www.linkedin.com/company/factorylm"],
+  sameAs: [
+    "https://www.linkedin.com/company/factorylm",
+    "https://github.com/Mikecranesync",
+  ],
 } as const;
 
 export const WEBSITE_SCHEMA = {
@@ -131,8 +134,8 @@ export const WEBSITE_SCHEMA = {
 export const SOFTWARE_APPLICATION_SCHEMA = {
   "@type": "SoftwareApplication",
   "@id": `${SITE_ORIGIN}/mira#software`,
-  name: "MIRA",
-  alternateName: "Maintenance Intelligence Resource Agent",
+  name: "MIRA by FactoryLM",
+  alternateName: ["MIRA", "Maintenance Intelligence Resource Agent"],
   applicationCategory: "BusinessApplication",
   operatingSystem: "Web",
   url: `${SITE_ORIGIN}/mira`,

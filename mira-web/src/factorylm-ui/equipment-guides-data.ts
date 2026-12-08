@@ -92,6 +92,8 @@ export const KNOWLEDGE_PILLARS: readonly KnowledgePillar[] = [
       { label: "DuraPulse GS10", href: "/durapulse-gs10-fault-codes" },
       { label: "SINAMICS G120", href: "/siemens-sinamics-g120-fault-codes" },
       { label: "ABB ACS580", href: "/abb-acs580-fault-codes" },
+      { label: "PowerFlex 525 parameters (Drive Commander)", href: "/drive-commander/powerflex-525" },
+      { label: "SINAMICS G120 parameters (Drive Commander)", href: "/drive-commander/siemens-g120" },
     ],
   },
   {
@@ -986,6 +988,7 @@ export const EQUIPMENT_GUIDES: readonly EquipmentGuide[] = [
     ],
     relatedLinks: [
       { href: "/blog/siemens-g120c-f30011-line-phase-failure", title: "Deep dive: G120C F30011 vs F30004", subtitle: "Full source-verified correction article" },
+      { href: "/drive-commander/siemens-g120", title: "SINAMICS G120 parameter & fault lookup", subtitle: "Drive Commander — MIRA by FactoryLM" },
       { href: "/equipment", title: "OEM equipment guides", subtitle: "PowerFlex, GS10, SINAMICS G120, ACS580" },
       { href: "/start", title: "Ask MIRA with your Siemens manual", subtitle: "Free workspace for technicians" },
     ],

@@ -27,7 +27,10 @@ type ViewState =
   | { kind: "ready"; name: string; numPages: number; page: number; outOfRange: boolean; rendered: boolean };
 
 const wrap: CSSProperties = {
-  minHeight: "100dvh",
+  height: "100dvh",
+  display: "flex",
+  flexDirection: "column",
+  overflow: "hidden",
   margin: 0,
   padding: "var(--fl-workspace-space-2)",
   background: "var(--fl-workspace-bg)",
@@ -39,14 +42,31 @@ const wrap: CSSProperties = {
 const bar: CSSProperties = { display: "flex", flexWrap: "wrap", alignItems: "center", gap: "var(--fl-workspace-space-2)", marginBlockEnd: "var(--fl-workspace-space-2)" };
 const button: CSSProperties = { minHeight: 44, minWidth: 44, padding: "0 var(--fl-workspace-space-3)", border: "1px solid var(--fl-workspace-line-strong)", borderRadius: "var(--fl-workspace-radius)", background: "var(--fl-workspace-surface)", color: "var(--fl-workspace-ink)", font: "inherit", fontWeight: 600, cursor: "pointer" };
 const linkStyle: CSSProperties = { marginInlineStart: "auto", color: "var(--fl-workspace-accent-ink)", fontWeight: 600, textDecoration: "underline", textUnderlineOffset: "3px" };
-const canvasStyle: CSSProperties = { display: "block", width: "100%", height: "auto", border: "1px solid var(--fl-workspace-line-strong)", borderRadius: "var(--fl-workspace-radius)", boxShadow: "var(--fl-workspace-shadow)" };
+const pageScroll: CSSProperties = { flex: 1, minHeight: 0, overflow: "auto" };
+const canvasStyle: CSSProperties = { display: "block", height: "auto", boxSizing: "border-box", border: "1px solid var(--fl-workspace-line-strong)", borderRadius: "var(--fl-workspace-radius)", boxShadow: "var(--fl-workspace-shadow)" };
+
+const PAGE_ZOOM = 1.5;
+const MAX_CANVAS_SIDE = 4096;
 
 export function DocumentPageViewer() {
-  const [request, setRequest] = useState<ViewerRequest | null | undefined>(undefined);
+  const [viewer, setViewer] = useState<{ request: ViewerRequest; embedded: boolean } | null>(null);
   const [state, setState] = useState<ViewState>({ kind: "loading" });
   const [doc, setDoc] = useState<PdfDoc | null>(null);
   const [theme, setTheme] = useState<"light" | "dark">("light");
+  const [zoom, setZoom] = useState(1);
+  const [availableWidth, setAvailableWidth] = useState(0);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const pageScrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const container = pageScrollRef.current;
+    if (!container) return;
+    const observer = new ResizeObserver(([entry]) => {
+      setAvailableWidth(Math.floor(entry.contentRect.width));
+    });
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     const readTheme = () => {
@@ -66,12 +86,12 @@ export function DocumentPageViewer() {
 
   useEffect(() => {
     const req = parseViewerRequest(window.location.search);
-    setRequest(req);
     if (!req) {
       setState({ kind: "failed", message: "No document was given to open." });
       return;
     }
     const embedded = window.self !== window.top;
+    setViewer({ request: req, embedded });
     if (viewerMode(navigator.pdfViewerEnabled, { embedded, page: req.page }) === "native") {
       window.location.replace(nativeFileHref(req.fileId, null));
       return;
@@ -125,7 +145,7 @@ export function DocumentPageViewer() {
 
   const page = state.kind === "ready" ? state.page : 0;
   useEffect(() => {
-    if (!doc || page < 1) return;
+    if (!doc || page < 1 || availableWidth <= 0) return;
     let cancelled = false;
     let renderTask: RenderTask | null = null;
     void (async () => {
@@ -134,8 +154,12 @@ export function DocumentPageViewer() {
       if (!canvas || !context) throw new Error("PDF canvas unavailable");
       const p = await doc.getPage(page);
       if (cancelled) return;
-      const cssWidth = Math.max(240, canvas.parentElement?.clientWidth ?? window.innerWidth);
-      const scale = (cssWidth / p.getViewport({ scale: 1 }).width) * Math.min(window.devicePixelRatio || 1, 3);
+      const intrinsic = p.getViewport({ scale: 1 });
+      const cssWidth = availableWidth * zoom;
+      const scale = Math.min(
+        (cssWidth / intrinsic.width) * Math.min(window.devicePixelRatio || 1, 3),
+        MAX_CANVAS_SIDE / Math.max(intrinsic.width, intrinsic.height),
+      );
       const viewport = p.getViewport({ scale });
       canvas.width = Math.floor(viewport.width);
       canvas.height = Math.floor(viewport.height);
@@ -155,7 +179,7 @@ export function DocumentPageViewer() {
       cancelled = true;
       renderTask?.cancel();
     };
-  }, [doc, page]);
+  }, [doc, page, availableWidth, zoom]);
 
   const go = (delta: number) => setState((current) => {
     if (current.kind !== "ready" || !current.rendered) return current;
@@ -163,6 +187,7 @@ export function DocumentPageViewer() {
     if (nextPage === current.page) return current;
     return { ...current, page: nextPage, outOfRange: false, rendered: false };
   });
+  const request = viewer?.request;
   const rendered = state.kind === "ready" && state.rendered;
   const openDocument = request ? (
     <a href={nativeFileHref(request.fileId, request.page)} style={linkStyle} target="_blank" rel="noopener noreferrer">Open document</a>
@@ -197,16 +222,21 @@ export function DocumentPageViewer() {
           <nav style={bar} aria-label="Pages">
             <button type="button" style={button} onClick={() => go(-1)} disabled={!rendered || state.page <= 1}>Previous page</button>
             <button type="button" style={button} onClick={() => go(1)} disabled={!rendered || state.page >= state.numPages}>Next page</button>
-            {openDocument}
+            <button type="button" style={button} disabled={!rendered} onClick={() => setZoom(zoom === 1 ? PAGE_ZOOM : 1)}>
+              {zoom === 1 ? "Zoom in" : "Fit width"}
+            </button>
+            {viewer?.embedded ? null : openDocument}
           </nav>
         </>
       ) : null}
-      <canvas
-        ref={canvasRef}
-        style={rendered ? canvasStyle : { display: "none" }}
-        aria-label={rendered ? `Page ${state.page} of ${state.name}` : undefined}
-        data-rendered-page={rendered ? state.page : undefined}
-      />
+      <div ref={pageScrollRef} style={pageScroll} role="region" aria-label="PDF page" tabIndex={rendered ? 0 : -1}>
+        <canvas
+          ref={canvasRef}
+          style={rendered ? { ...canvasStyle, width: `${zoom * 100}%` } : { display: "none" }}
+          aria-label={rendered ? `Page ${state.page} of ${state.name}` : undefined}
+          data-rendered-page={rendered ? state.page : undefined}
+        />
+      </div>
     </main>
   );
 }

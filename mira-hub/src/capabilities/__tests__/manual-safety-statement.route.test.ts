@@ -440,15 +440,16 @@ describe("the rest of a cited page is read (#4509 Codex F1)", () => {
     expect(text).toContain("P01.12");
     expect(text).not.toContain('"kind":"safety"');
     expect(res.headers.get("X-Safety-Stop")).toBeNull();
-    expect(sourcesFrame(text).citations).toEqual([expect.objectContaining({ page: 139, sourceTitle: "GS10 User Manual" })]);
+    expect(sourcesFrame(text).citations).toEqual([expect.objectContaining({ page: 139, pageLabel: "4-69", sourceTitle: "GS10 User Manual" })]);
     expect(ragMock.appendManualContext).toHaveBeenCalledWith(
       expect.stringContaining("Separate viewing or recording the existing value from changing it"), expect.any(Array),
     );
     expect(recorded()).toMatchObject({
       answerStatus: "answered",
-      evidence: expect.arrayContaining([expect.objectContaining({
-        kind: "manual_safety_statement", page: 139, statement: expect.stringContaining("motor damage"),
-      })]),
+      evidence: expect.arrayContaining([
+        expect.objectContaining({ citationId: "1", page: 139, pageLabel: "4-69" }),
+        expect.objectContaining({ kind: "manual_safety_statement", page: 139, statement: expect.stringContaining("motor damage") }),
+      ]),
     });
   });
 

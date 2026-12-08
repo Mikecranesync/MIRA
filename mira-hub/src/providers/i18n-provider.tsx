@@ -25,15 +25,23 @@ const ActiveLocaleContext = createContext<Locale>("en");
 export function I18nProvider({ children }: { children: React.ReactNode }) {
   const [locale, setLocaleState] = useState<Locale>(() => {
     if (typeof window === "undefined") return "en";
-    const stored = localStorage.getItem("hub_locale") as Locale | null;
-    if (stored && LOCALES.includes(stored)) return stored;
+    try {
+      const stored = localStorage.getItem("hub_locale") as Locale | null;
+      if (stored && LOCALES.includes(stored)) return stored;
+    } catch {
+      // Use the browser language when storage is blocked.
+    }
     const sys = navigator.language.split("-")[0] as Locale;
     return LOCALES.includes(sys) ? sys : "en";
   });
 
   function setLocale(l: Locale) {
     setLocaleState(l);
-    localStorage.setItem("hub_locale", l);
+    try {
+      localStorage.setItem("hub_locale", l);
+    } catch {
+      // The locale still applies for this page.
+    }
   }
 
   return (
