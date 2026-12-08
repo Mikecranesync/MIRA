@@ -106,33 +106,21 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("Sensor LOOK (S2)", () => {
-  it("offers distinct native Camera and Photo library actions, and cancellation keeps both available", async () => {
+  it("B13 F2: frozen classic Sensor LOOK keeps its single picker action and gains no new native Camera/Photo library buttons", async () => {
     canPickNatively.mockReturnValue(true);
-    capturePhoto.mockResolvedValueOnce(null);
     const file = new File(["photo"], "panel.jpg", { type: "image/jpeg" });
     pickPhoto.mockResolvedValueOnce(file);
     lookAtPhoto.mockResolvedValue({ fileId: "f-library", observation: null });
     mount();
     await enterLook();
 
-    fireEvent.click(screen.getByRole("button", { name: "Camera" }));
-    await waitFor(() => expect(capturePhoto).toHaveBeenCalledWith("look.jpg"));
-    expect(pickPhoto).not.toHaveBeenCalled();
-    expect(lookAtPhoto).not.toHaveBeenCalled();
-
-    const library = await screen.findByRole("button", { name: "Photo library" });
-    await waitFor(() => expect((library as HTMLButtonElement).disabled).toBe(false));
-    fireEvent.click(library);
+    expect(screen.queryByRole("button", { name: "Camera" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Photo library" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Photograph or pick an image/ }));
     await screen.findByTestId("look-card");
     expect(pickPhoto).toHaveBeenCalledWith("look.jpg");
+    expect(capturePhoto).not.toHaveBeenCalled();
     expect(lookAtPhoto).toHaveBeenCalledWith("nb1", file, expect.any(String), undefined, "legacy");
-
-    fireEvent.click(screen.getByRole("button", { name: "Another photo" }));
-    const cameraFile = new File(["capture"], "look.jpg", { type: "image/jpeg" });
-    capturePhoto.mockResolvedValueOnce(cameraFile);
-    fireEvent.click(screen.getByRole("button", { name: "Camera" }));
-    await waitFor(() => expect(lookAtPhoto).toHaveBeenCalledTimes(2));
-    expect(lookAtPhoto.mock.calls[1][1]).toBe(cameraFile);
   });
 
   it("uses the canonical file save time for a reused photo and marks its capture time unknown", async () => {

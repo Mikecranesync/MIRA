@@ -152,10 +152,21 @@ describe("photo grounding captions after reopening a conversation", () => {
     },
   );
 
-  it("leaves other legacy workspace evidence generic and never adds a badge to a hard stop", () => {
-    const [, noPhoto] = hydrateMessages([{ ...saved, evidence: [] }]);
-    expect(toTurn(noPhoto, META).parts.find((part) => part.type === "evidence_basis"))
-      .toEqual(toInteractionPart({ type: "basis", basis: "workspace_evidence", label: null }));
+  it("B13 F5: retains unconfirmed-reading caveat for legacy cited kept-photo and earlier-photo turns, never adding a badge to a hard stop", () => {
+    const [, earlierPhoto] = hydrateMessages([{ ...saved, evidence: [] }]);
+    expect(toTurn(earlierPhoto, META).parts.find((part) => part.type === "evidence_basis")).toEqual({
+      type: "evidence_basis",
+      basis: { kind: "workspace_evidence", label: "Grounded in a photo — an unconfirmed reading.", authorized: false },
+    });
+
+    const [, citedKeptPhoto] = hydrateMessages([{
+      ...saved,
+      evidence: [{ citationId: "1", docId: "doc-photo", sourceTitle: "Unconfirmed photo reading.txt", page: 1 }],
+    }]);
+    expect(toTurn(citedKeptPhoto, META).parts.find((part) => part.type === "evidence_basis")).toEqual({
+      type: "evidence_basis",
+      basis: { kind: "workspace_evidence", label: "Grounded in a photo — an unconfirmed reading.", authorized: false },
+    });
 
     const [, stop] = hydrateMessages([{
       ...saved, basis: null,

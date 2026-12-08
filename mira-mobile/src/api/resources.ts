@@ -1404,7 +1404,8 @@ export async function askNotebook(
      * fallback, because silently downgrading a grounded question to general
      * reasoning is precisely the evidence-contract change 1.4 forbids.
      */
-    mode?: "general";
+    /** "general" = no-sources fallback; "studio" = isolated selected-source artifact generation (B13 F4). */
+    mode?: "general" | "studio";
     /** Recent thread for multi-turn memory (CONV-3) — server-sanitized. */
     history?: ChatHistoryTurn[];
     /** Stable across Retry; scopes server-side turn-write idempotency. */

@@ -398,12 +398,7 @@ function withPhotoReadingLabel(msg: AdapterMessage, parts: readonly MessagePart[
   if (msg.lifecycle !== "completed" || msg.status !== "answered") return displayParts;
   return displayParts.map((part) => {
     if (part.type !== "basis" || basisKind(part.basis) !== "workspace_evidence" || part.label?.trim()) return part;
-    if (savedLabel !== null) return { ...part, label: savedLabel };
-    const hasPhoto = parts.some((p) => p.type === "observation" && p.entry.provenance === "phone_photo");
-    if (hasPhoto && !parts.some((p) => p.type === "source")) {
-      return { ...part, label: "Grounded in a photo — an unconfirmed reading." };
-    }
-    return part;
+    return { ...part, label: savedLabel ?? "Grounded in a photo — an unconfirmed reading." };
   });
 }
 

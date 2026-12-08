@@ -39,11 +39,22 @@ function response(data: unknown, status = 200): ApiResponse {
   return { status, data, text: JSON.stringify(data) };
 }
 
-function Notebook({ binding = "cv-101", onOpenPage = () => {} }: {
+function Notebook({
+  binding = "cv-101",
+  expectedAssetEntityId = "asset-a",
+  onOpenPage = () => {},
+}: {
   binding?: string;
+  expectedAssetEntityId?: string | null;
   onOpenPage?: (page: FixCitedPage) => void;
 }) {
-  const { openDraft, surface } = useShiftPassdown(notebookId, "CV-101", onOpenPage, binding);
+  const { openDraft, surface } = useShiftPassdown(
+    notebookId,
+    "CV-101",
+    onOpenPage,
+    binding,
+    expectedAssetEntityId,
+  );
   return (
     <>
       <button type="button" onClick={() => openDraft({ symptom, attachedPhotoIds: ["photo-a", "photo-a"] })}>
@@ -78,7 +89,11 @@ describe("native shift passdown", () => {
     beginDraft();
     expect(screen.getAllByRole("dialog")).toHaveLength(1);
     expect((within(dialog).getByLabelText("Problem / symptom") as HTMLInputElement).value).toBe(symptom);
-    expect((within(dialog).getByLabelText("What fixed it / shift handoff summary") as HTMLTextAreaElement).value).toBe("Attached 1 job photo.");
+    // B13 F6: attachment count stays in the evidence display, never pre-filling the repair summary.
+    expect((within(dialog).getByLabelText("What fixed it / shift handoff summary") as HTMLTextAreaElement).value).toBe("");
+    expect(within(dialog).getByText("Job photos attached (1)")).toBeTruthy();
+    expect((within(dialog).getByRole("button", { name: "Approve & save passdown" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.submit(dialog.querySelector("form")!);
     expect((within(dialog).getByLabelText("Verification status") as HTMLSelectElement).value).toBe("unverified");
     expect(mockRequest).not.toHaveBeenCalled();
 
@@ -97,12 +112,13 @@ describe("native shift passdown", () => {
         clientRequestId: expect.any(String),
         sourceTurnId: null,
         recordMode: "direct_passdown",
+        expectedAssetEntityId: "asset-a",
         symptom,
         fix,
         evidence: { citedPages: [], photoFileIds: ["photo-a"] },
         verificationStatus: "pending_verification",
         draftCorrections: [
-          { field: "fix", draftValue: "Attached 1 job photo.", approvedValue: fix },
+          { field: "fix", draftValue: "", approvedValue: fix },
           { field: "verificationStatus", draftValue: "unverified", approvedValue: "pending_verification" },
         ],
       }),
@@ -174,5 +190,23 @@ describe("native shift passdown", () => {
     fireEvent.click(await screen.findByRole("button", { name: "CV-101 manual · p. 3" }));
     expect(openPage).toHaveBeenCalledWith(expect.objectContaining({ fileId: citedPage.fileId, page: 9 }));
     await waitFor(() => expect(mockRequest).toHaveBeenCalledTimes(1));
+  });
+
+  it("B13 F3: sends the draft-open expectedAssetEntityId and surfaces a server asset_binding_changed refusal", async () => {
+    mockRequest.mockRejectedValueOnce(new ApiError("client", 409, "asset_binding_changed"));
+
+    render(<Notebook expectedAssetEntityId="asset-a" />);
+    beginDraft();
+    editSummary();
+    approve();
+
+    expect((await screen.findByRole("alert")).textContent).toMatch(/machine changed/i);
+    expect(screen.queryByText("Shift passdown saved.")).toBeNull();
+    expect(mockRequest).toHaveBeenCalledWith(
+      fixesPath,
+      expect.objectContaining({
+        json: expect.objectContaining({ expectedAssetEntityId: "asset-a" }),
+      }),
+    );
   });
 });

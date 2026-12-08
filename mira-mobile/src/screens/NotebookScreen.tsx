@@ -72,7 +72,8 @@ import { canCancelChatTransport } from "../lib/chat-transport-presentation";
 import { Loading, Empty, ErrorState, load, type Loadable } from "./common";
 import { dropPersistedLiveTurns } from "../unified/live-turn-reconcile";
 import { useThreadSync } from "../unified/use-thread-sync";
-import { useShiftPassdown, type FixCitedPage } from "../factorylm-ui/passdown/ShiftPassdown";
+import { NativeLookPicker } from "../factorylm-ui/sensor/NativeLookPicker";
+import { useUnifiedNotebookTools } from "../factorylm-ui/studio/UnifiedNotebookTools";
 
 type Panel = "sources" | "chat" | "studio";
 
@@ -200,12 +201,6 @@ export function NotebookScreen({
   // Sensor (LOOK / READ / REPLAY) — a transient instrument in the same Sheet
   // chrome, never a panel. Opens from the header or the Add-sources sheet.
   const [sensorOpen, setSensorOpen] = useState(false);
-  const [studioOpen, setStudioOpen] = useState(false);
-  const [passdownSource, setPassdownSource] = useState<{
-    notebookId: string;
-    binding: string | null;
-    page: FixCitedPage;
-  } | null>(null);
   const [sensorStart, setSensorStart] = useState<"menu" | "read-scan">("menu");
   // This session's last LOOK. Held HERE, not in the sheet, so closing Sensor
   // (to read the manual, to check a source) doesn't discard the observation
@@ -254,24 +249,59 @@ export function NotebookScreen({
   const chatSurface = chromeless && unifiedShell ? "unified" : preferredChatSurface;
   const chatV2 = chatSurface === null ? null : chatSurface === "v2";
   const readyNotebook = detail.state === "ready" ? detail.data.notebook : null;
+  const readySources = detail.state === "ready" ? detail.data.sources : [];
+  const readyPhotos = detail.state === "ready" ? (detail.data.photos ?? []) : [];
+  const readyScope = enabledDocIds(readySources.filter(canBeChatSource));
   const boundAsset = readyNotebook?.asset;
   const passdownBinding = boundAsset ? JSON.stringify([boundAsset.entityId, boundAsset.confirmedAt]) : null;
-  const passdownPage = passdownSource?.notebookId === readyNotebook?.id && passdownSource?.binding === passdownBinding
-    ? passdownSource?.page
-    : null;
-  const shiftPassdown = useShiftPassdown(
-    chatSurface === "unified" ? readyNotebook?.id : null,
-    readyNotebook?.displayName,
-    (page) => {
-      if (readyNotebook) setPassdownSource({ notebookId: readyNotebook.id, binding: passdownBinding, page });
-    },
-    passdownBinding,
-  );
+  const expectedAssetEntityId = boundAsset?.entityId ?? null;
 
   const openSensor = (start: "menu" | "read-scan" = "menu") => {
     setSensorStart(start);
     setSensorOpen(true);
   };
+
+  const unifiedTools = useUnifiedNotebookTools({
+    enabled: chatSurface === "unified",
+    notebookId: readyNotebook?.id,
+    machineName: readyNotebook?.displayName,
+    assetBinding: passdownBinding,
+    expectedAssetEntityId,
+    onOpenSensor: () => openSensor(),
+    getPassdownInput: () => {
+      const saved = turns.filter((turn) => turn.answerStatus === "answered").at(-1);
+      const live = liveTurns.filter((turn) => turn.a.status === "answered").at(-1);
+      const pictured = new Set([
+        ...(live?.a.visualEvidence ?? visualObservationEntries(saved?.evidence)).map((photo) => photo.fileId),
+        lastLook?.result.fileId,
+      ]);
+      const attachedPhotoIds = readyPhotos
+        .filter((photo) => pictured.has(photo.fileId))
+        .map((photo) => photo.fileId);
+      return {
+        symptom: live?.q ?? saved?.question,
+        attachedPhotoIds,
+        sourceTurnId: !live && saved?.id ? saved.id : null,
+      };
+    },
+    renderStudio: () => (
+      <StudioPanel
+        notebookId={id}
+        scope={readyScope}
+        // Isolated Studio artifact mode (B13 F4): enforces selected-source scope,
+        // ignores thread history and earlier LOOK observations, never persists into chat.
+        ask={(prompt) => askNotebook(id, prompt, readyScope, { mode: "studio" })}
+        onCitation={setViewCitation}
+      />
+    ),
+    renderSourcePreview: (page) => (
+      <FilePreview
+        fileId={page.fileId}
+        filename={page.filename ?? "OEM manual"}
+        page={page.page}
+      />
+    ),
+  });
 
   // Sheets/dialogs no longer appear here: every open transient surface
   // registers in lib/transient-layer.ts, and the app-level backButton listener
@@ -644,23 +674,13 @@ export function NotebookScreen({
       null)
     : null;
 
-  const openShiftPassdown = () => {
-    const saved = turns.filter((turn) => turn.answerStatus === "answered").at(-1);
-    const live = liveTurns.filter((turn) => turn.a.status === "answered").at(-1);
-    const pictured = new Set([
-      ...(live?.a.visualEvidence ?? visualObservationEntries(saved?.evidence)).map((photo) => photo.fileId),
-      lastLook?.result.fileId,
-    ]);
-    const attachedPhotoIds = photos.filter((photo) => pictured.has(photo.fileId)).map((photo) => photo.fileId);
-    shiftPassdown.openDraft({ symptom: live?.q ?? saved?.question, attachedPhotoIds });
-  };
-
   const studioPanel = (
     <StudioPanel
       notebookId={id}
       scope={scope}
-      // Generation uses the selected sources without injecting chat history.
-      ask={(prompt) => askNotebook(id, prompt, scope, { threadId })}
+      // Isolated Studio artifact mode (B13 F4): enforces selected-source scope,
+      // ignores thread history and earlier LOOK observations, never persists into chat.
+      ask={(prompt) => askNotebook(id, prompt, scope, { mode: "studio" })}
       onCitation={setViewCitation}
     />
   );
@@ -1024,19 +1044,7 @@ export function NotebookScreen({
           }
           suggestChips={() => QUICK_STARTS.map((text, index) => ({ id: `quick-${index}`, text }))}
           host={unifiedShell}
-          headerActions={
-            <>
-              <button type="button" className="unified-notebook-action" onClick={() => openSensor()}>
-                Sensor
-              </button>
-              <button type="button" className="unified-notebook-action" onClick={() => setStudioOpen(true)}>
-                Studio
-              </button>
-              <button type="button" className="unified-notebook-action" onClick={openShiftPassdown}>
-                Shift Passdown
-              </button>
-            </>
-          }
+          headerActions={unifiedTools.headerActions}
           meta={{
             notebookId: notebook.id,
             threadId: `notebook-${notebook.id}:thread-${threadId ?? "legacy"}`,
@@ -1364,25 +1372,7 @@ export function NotebookScreen({
       )}
 
       {panel === "studio" && studioPanel}
-      {studioOpen && (
-        <Sheet label="Studio" onClose={() => setStudioOpen(false)}>
-          <h3>Studio</h3>
-          {studioPanel}
-          <button type="button" onClick={() => setStudioOpen(false)}>Close</button>
-        </Sheet>
-      )}
-
-      {shiftPassdown.surface}
-      {passdownPage && (
-        <Sheet label="Passdown source" onClose={() => setPassdownSource(null)}>
-          <FilePreview
-            fileId={passdownPage.fileId}
-            filename={passdownPage.filename ?? "OEM manual"}
-            page={passdownPage.page}
-          />
-          <button type="button" onClick={() => setPassdownSource(null)}>Close</button>
-        </Sheet>
-      )}
+      {unifiedTools.surfaces}
 
       {viewCitation && (
         <Sheet
@@ -1601,6 +1591,11 @@ export function NotebookScreen({
           onLook={setLastLook}
           initialMode={sensorStart === "read-scan" ? "read" : undefined}
           initialReadState={sensorStart === "read-scan" ? "scan" : undefined}
+          renderNativeLookPicker={
+            chatSurface === "unified" && canPickNatively()
+              ? (onPhoto) => <NativeLookPicker onPhoto={onPhoto} />
+              : undefined
+          }
           onAsk={(question, evidence) => {
             // One conversation (§2.3): the observation goes through the same
             // send path as the composer — same scope, same history, same route.

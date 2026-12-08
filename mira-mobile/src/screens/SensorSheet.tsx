@@ -10,7 +10,7 @@
 //
 // One conversation (§2.3): every "Ask MIRA" here closes the sheet and sends
 // through the notebook's existing `sendQuestion` — no Sensor chat store.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { BackDismiss, Sheet } from "./Sheet";
 import { SourceThumb } from "./FilePreview";
 import { ScanView, type ScanVia } from "./ScanView";
@@ -84,6 +84,7 @@ export function SensorSheet({
   onLook,
   initialMode,
   initialReadState,
+  renderNativeLookPicker,
 }: {
   notebook: Pick<Notebook, "id" | "displayName" | "asset">;
   photos?: readonly NotebookPhoto[];
@@ -111,6 +112,9 @@ export function SensorSheet({
   initialMode?: SensorMode;
   /** Optional direct READ sub-state, used by the shared shell Scan action. */
   initialReadState?: "scan";
+  /** Canonical unified-only native LOOK picker adapter (B13 F2). Omitted on
+   *  classic screens so the frozen Sensor path gains no new picker actions. */
+  renderNativeLookPicker?: (onPhoto: (photo: File) => void) => ReactNode;
 }) {
   const notebookId = notebook.id;
   // Hardware BACK registers through the Sheet below (viewer → mode → Sensor
@@ -180,6 +184,7 @@ export function SensorSheet({
               onAsk={onAsk}
               lastLook={lastLook ?? null}
               onLook={onLook}
+              renderNativeLookPicker={renderNativeLookPicker}
             />
           )}
           {current.id === "read" && (
@@ -229,6 +234,7 @@ function LookPanel({
   onAsk,
   lastLook,
   onLook,
+  renderNativeLookPicker,
 }: {
   notebookId: string;
   photos: readonly NotebookPhoto[];
@@ -237,6 +243,7 @@ function LookPanel({
   onAsk: (question: string, evidence?: SensorAskEvidence) => void;
   lastLook: RememberedLook | null;
   onLook?: (look: RememberedLook) => void;
+  renderNativeLookPicker?: (onPhoto: (photo: File) => void) => ReactNode;
 }) {
   // Reopening LOOK shows this session's last observation instead of an empty
   // picker — closing the sheet to read a manual no longer costs the card.
@@ -246,13 +253,11 @@ function LookPanel({
       : { name: "idle" },
   );
   const [question, setQuestion] = useState("");
-  const [picking, setPicking] = useState(false);
-  const native = canPickNatively();
   // The post-LOOK refresh supplies the same file timestamp chat derives.
   const savedAt = state.name === "card"
     ? photos.find((photo) => photo.fileId === state.result.fileId)?.createdAt
     : undefined;
-  // The file input is the browser fallback. Native uses the platform pickers.
+  // The file input is the browser fallback; native uses the platform picker.
   const cameraRef = useRef<HTMLInputElement | null>(null);
 
   const look = async (photo: File, clientKey: string = crypto.randomUUID()) => {
@@ -271,29 +276,18 @@ function LookPanel({
     }
   };
 
-  const openNativePicker = async (pick: typeof pickPhoto) => {
-    setPicking(true);
-    try {
-      const photo = await pick("look.jpg");
-      if (photo) void look(photo);
-    } finally {
-      setPicking(false);
-    }
+  const openPicker = async () => {
+    if (!canPickNatively()) return cameraRef.current?.click();
+    const f = await pickPhoto("look.jpg");
+    if (f) await look(f);
   };
 
   return (
     <>
-      {state.name === "idle" && (native ? (
-        <>
-          <button className="sheet-option" disabled={picking} onClick={() => void openNativePicker(capturePhoto)}>
-            Camera
-          </button>
-          <button className="sheet-option" disabled={picking} onClick={() => void openNativePicker(pickPhoto)}>
-            Photo library
-          </button>
-        </>
+      {state.name === "idle" && (renderNativeLookPicker ? (
+        renderNativeLookPicker((photo) => void look(photo))
       ) : (
-        <button className="btn-primary" onClick={() => cameraRef.current?.click()}>
+        <button className="btn-primary" onClick={() => void openPicker()}>
           📷 Photograph or pick an image
         </button>
       ))}
@@ -375,21 +369,19 @@ function LookPanel({
           </button>
         </>
       )}
-      {!native && (
-        <input
-          ref={cameraRef}
-          type="file"
-          accept="image/*"
-          capture="environment"
-          aria-label="LOOK photo"
-          style={{ display: "none" }}
-          onChange={(e) => {
-            const f = e.target.files?.[0] ?? null;
-            e.target.value = "";
-            if (f) void look(f);
-          }}
-        />
-      )}
+      <input
+        ref={cameraRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        aria-label="LOOK photo"
+        style={{ display: "none" }}
+        onChange={(e) => {
+          const f = e.target.files?.[0] ?? null;
+          e.target.value = "";
+          if (f) void look(f);
+        }}
+      />
     </>
   );
 }

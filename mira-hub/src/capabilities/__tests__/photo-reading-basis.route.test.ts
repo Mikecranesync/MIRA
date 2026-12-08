@@ -170,12 +170,20 @@ describe("an answer resting only on a kept photo reading", () => {
 
 describe("legacy evidence replay", () => {
   const visual = { kind: "visual_observation", fileId: PHOTO, capturedAt: "2026-10-23T00:00:00.000Z", provenance: "phone_photo" };
+  const citedPhoto = {
+    citationId: "1",
+    docId: DOC_PHOTO,
+    sourceTitle: "Unconfirmed photo reading 2026-10-23.txt",
+    page: 1,
+    originFileId: PHOTO,
+  };
 
   it.each([
-    { basis: "workspace_evidence", evidence: [visual], label: "Grounded in a photo — an unconfirmed reading." },
-    { basis: "workspace_evidence", evidence: [], label: "Grounded in workspace evidence." },
-    { basis: "oem_documentation", evidence: [visual], label: "Grounded in this notebook's sources." },
-  ])("restores $label from the saved basis and evidence", async ({ basis, evidence, label }) => {
+    { labelName: "legacy current photo", basis: "workspace_evidence", evidence: [visual], label: "Grounded in a photo — an unconfirmed reading." },
+    { labelName: "F5 legacy cited kept photo", basis: "workspace_evidence", evidence: [citedPhoto], label: "Grounded in a photo — an unconfirmed reading." },
+    { labelName: "F5 legacy earlier-photo follow-up (no current visual entry)", basis: "workspace_evidence", evidence: [], label: "Grounded in a photo — an unconfirmed reading." },
+    { labelName: "documentation control", basis: "oem_documentation", evidence: [visual], label: "Grounded in this notebook's sources." },
+  ])("restores $labelName -> $label from the saved basis and evidence", async ({ basis, evidence, label }) => {
     expect(await replayBasisFrame({
       question: "What is this?",
       answerStatus: "answered",
@@ -185,5 +193,62 @@ describe("legacy evidence replay", () => {
       model: null,
       basis,
     })).toMatchObject({ basis, label });
+  });
+});
+
+describe("B13 F4: isolated Studio artifact generation mode", () => {
+  it("enforces selected sources, ignores earlier LOOK/thread history, and never persists a chat turn", async () => {
+    const manualDocId = "55555555-5555-4555-8555-555555555555";
+    domainMock.validateChatSources.mockResolvedValue({ ok: true, docIds: [manualDocId], nodeId: "n1" } as never);
+    domainMock.listSources.mockResolvedValue([{ filename: "GS10 Manual.pdf", docId: manualDocId }] as never);
+    domainMock.originFileIdsByDoc.mockResolvedValue(new Map());
+    domainMock.listTurns.mockResolvedValue([
+      {
+        id: "prior-turn-1",
+        question: "What fault is on the display?",
+        answerStatus: "answered",
+        answerText: "The photo shows PRIOR_LOOK_SENTINEL_7741.",
+        enabledSourceDocIds: [manualDocId],
+        evidence: [{ kind: "visual_observation", fileId: PHOTO, capturedAt: "2026-10-23T00:00:00.000Z", provenance: "phone_photo" }],
+        model: "groq",
+        basis: "workspace_evidence",
+      },
+    ] as never);
+    ragMock.retrieveNodeChunks.mockResolvedValue([
+      {
+        docId: manualDocId,
+        filename: "GS10 Manual.pdf",
+        title: "GS10 Manual.pdf",
+        page: 12,
+        content: "Input voltage: 230 V AC, rated current: 1.6 A.",
+        verified: true,
+      },
+    ] as never);
+    const fetchMock = vi.fn(async () => completingProvider("| Spec | Value |\n| --- | --- |\n| Input | 230 V AC [1] |"));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await POST(
+      chatReq({
+        message: "Build a Spec & parts table from the selected manuals.",
+        sourceDocIds: [manualDocId],
+        mode: "studio",
+        threadId: "thread-with-look",
+        history: [{ role: "user", content: "Prior LOOK question" }],
+        visualEvidence: { fileId: PHOTO },
+      }),
+      params,
+    );
+    expect(res.status).toBe(200);
+    const frames = parseFrames(await res.text());
+    expect(frames.find((f) => f.kind === "sources")).toMatchObject({
+      citations: [expect.objectContaining({ docId: manualDocId })],
+    });
+    expect(domainMock.listTurns).not.toHaveBeenCalled();
+    expect(domainMock.recordTurn).not.toHaveBeenCalled();
+    expect(filesMock.photoLinkedToTarget).not.toHaveBeenCalled();
+    const sentBody = JSON.parse(String((fetchMock.mock.calls[0]?.[1] as { body?: string } | undefined)?.body ?? "{}"));
+    const serializedMessages = JSON.stringify(sentBody.messages ?? []);
+    expect(serializedMessages).not.toContain("Prior LOOK question");
+    expect(serializedMessages).not.toContain("PRIOR_LOOK_SENTINEL_7741");
   });
 });

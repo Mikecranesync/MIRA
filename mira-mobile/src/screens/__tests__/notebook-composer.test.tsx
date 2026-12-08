@@ -470,7 +470,7 @@ describe("NotebookScreen composer", () => {
     expect(within(table).getByRole("cell", { name: /GS11N/ })).toBeTruthy();
     expect(within(studio).getByRole("button", { name: /1 · GS10 manual/ })).toBeTruthy();
     expect(askNotebook).toHaveBeenCalledOnce();
-    expect(askNotebook).toHaveBeenCalledWith("nb1", expect.stringContaining("citing each row"), ["oem-doc"], { threadId: "thread-one" });
+    expect(askNotebook).toHaveBeenCalledWith("nb1", expect.stringContaining("citing each row"), ["oem-doc"], { mode: "studio" });
     fireEvent.click(within(studio).getByRole("button", { name: "Close" }));
     expect(screen.queryByRole("dialog", { name: "Studio" })).toBeNull();
 

@@ -141,9 +141,6 @@ export function buildPassdownDraft(input: PassdownDraftInput): PassdownDraft {
     const refs = citedPages.map((p) => `${p.filename ?? "OEM manual"} ${formatCitedPageLabel(p.printedLabel, p.page)}`).join(", ");
     draftLines.push(`Referenced manual page(s): ${refs}.`);
   }
-  if (photoFileIds.length > 0) {
-    draftLines.push(`Attached ${photoFileIds.length} job photo${photoFileIds.length === 1 ? "" : "s"}.`);
-  }
   const verificationNote = input.verificationNote?.trim() ?? "";
   const verificationStatus: FixVerificationStatus =
     input.verificationStatus ?? (verificationNote ? "pending_verification" : "unverified");

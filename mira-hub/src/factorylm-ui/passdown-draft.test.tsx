@@ -71,7 +71,8 @@ describe("Automatic Shift Passdown — deterministic draft & provenance", () => 
     expect(draft.sourceTurnId).toBeNull();
     expect(draft.symptom).toContain("CV-101");
     expect(draft.fix).toContain("4-69");
-    expect(draft.fix).toContain("1 job photo");
+    expect(draft.fix).not.toContain("job photo");
+    expect(draft.photoFileIds).toEqual(["photo-1"]);
     expect(draft.citedPages[0]!.provenance).toBe("page_opened");
     // Explicit verification note defaults to pending_verification, never auto-verified from page-open.
     expect(draft.verificationStatus).toBe("pending_verification");

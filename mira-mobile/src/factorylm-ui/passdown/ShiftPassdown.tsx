@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { createFixRequestIds, fixRefusalMessage, type FixRequestIds } from "@factorylm/ui";
 import {
   buildPassdownDraft,
@@ -21,9 +21,13 @@ import "./shift-passdown.css";
 
 export type { FixCitedPage };
 
-type DraftInput = Pick<PassdownDraftInput, "symptom" | "faultCode" | "attachedPhotoIds">;
+export type ShiftPassdownDraftInput = Pick<
+  PassdownDraftInput,
+  "symptom" | "faultCode" | "attachedPhotoIds" | "sourceTurnId"
+>;
 type NotebookScope = { notebookId?: string | null; assetBinding?: string | null };
-type Panel = { scope: NotebookScope; draft: PassdownDraft };
+type Panel = { scope: NotebookScope; draft: PassdownDraft; expectedAssetEntityId: string | null };
+type SourcePreviewState = { scope: NotebookScope; page: FixCitedPage };
 
 const SYMPTOM_LIMIT = 500;
 
@@ -45,8 +49,10 @@ function isAccessRefused(error: unknown): boolean {
 export function useShiftPassdown(
   notebookId: string | null | undefined,
   machineName: string | null | undefined,
-  onOpenCitedPage: (page: FixCitedPage) => void,
+  onOpenCitedPage?: (page: FixCitedPage) => void,
   assetBinding?: string | null,
+  expectedAssetEntityId: string | null = null,
+  renderSourcePreview?: (page: FixCitedPage) => ReactNode,
 ) {
   const scope = useMemo(() => ({ notebookId, assetBinding }), [notebookId, assetBinding]);
   const currentScope = useRef<NotebookScope | null>(null);
@@ -56,37 +62,71 @@ export function useShiftPassdown(
   }, [scope]);
   const requestIds = useMemo(() => createFixRequestIds(), []);
   const [panel, setPanel] = useState<Panel | null>(null);
+  const [sourcePreview, setSourcePreview] = useState<SourcePreviewState | null>(null);
 
-  const openDraft = useCallback(({ symptom, faultCode, attachedPhotoIds = [] }: Partial<DraftInput> = {}) => {
-    if (!notebookId || currentScope.current !== scope) return;
-    const draft = buildPassdownDraft({
-      symptom: symptom?.trim().slice(0, SYMPTOM_LIMIT),
-      faultCode,
-      machineName,
-      // The native viewer cannot confirm what page the technician opened.
-      openedPages: [],
-      attachedPhotoIds,
-    });
-    setPanel((current) => current?.scope === scope ? current : { scope, draft });
-  }, [machineName, notebookId, scope]);
+  const openDraft = useCallback(
+    ({ symptom, faultCode, attachedPhotoIds = [], sourceTurnId = null }: Partial<ShiftPassdownDraftInput> = {}) => {
+      if (!notebookId || currentScope.current !== scope) return;
+      const draft = buildPassdownDraft({
+        symptom: symptom?.trim().slice(0, SYMPTOM_LIMIT),
+        faultCode,
+        machineName,
+        // The native viewer cannot confirm what page the technician opened.
+        openedPages: [],
+        attachedPhotoIds,
+        sourceTurnId,
+      });
+      setPanel((current) => (current?.scope === scope ? current : { scope, draft, expectedAssetEntityId }));
+    },
+    [expectedAssetEntityId, machineName, notebookId, scope],
+  );
 
-  const surface = notebookId && panel?.scope === scope ? (
-    <DraftSheet
-      draft={panel.draft}
-      machineName={machineName}
-      path={fixesPath(notebookId)}
-      requestIds={requestIds}
-      close={() => setPanel((current) => current === panel ? null : current)}
-      isCurrent={() => currentScope.current === scope}
-      onOpenCitedPage={onOpenCitedPage}
-    />
+  const handleOpenCitedPage = useCallback(
+    (page: FixCitedPage) => {
+      if (renderSourcePreview) {
+        if (currentScope.current === scope) {
+          setSourcePreview({ scope, page });
+        }
+        return;
+      }
+      onOpenCitedPage?.(page);
+    },
+    [onOpenCitedPage, renderSourcePreview, scope],
+  );
+
+  const activeSourcePage = sourcePreview?.scope === scope ? sourcePreview.page : null;
+
+  const surface = notebookId ? (
+    <>
+      {panel?.scope === scope && (
+        <DraftSheet
+          draft={panel.draft}
+          expectedAssetEntityId={panel.expectedAssetEntityId}
+          machineName={machineName}
+          path={fixesPath(notebookId)}
+          requestIds={requestIds}
+          close={() => setPanel((current) => (current === panel ? null : current))}
+          isCurrent={() => currentScope.current === scope}
+          onOpenCitedPage={handleOpenCitedPage}
+        />
+      )}
+      {activeSourcePage && renderSourcePreview && (
+        <Sheet label="Passdown source" onClose={() => setSourcePreview(null)}>
+          {renderSourcePreview(activeSourcePage)}
+          <button type="button" onClick={() => setSourcePreview(null)}>
+            Close
+          </button>
+        </Sheet>
+      )}
+    </>
   ) : null;
 
   return { openDraft, surface };
 }
 
-function DraftSheet({ draft, machineName, path, requestIds, close, isCurrent, onOpenCitedPage }: {
+function DraftSheet({ draft, expectedAssetEntityId, machineName, path, requestIds, close, isCurrent, onOpenCitedPage }: {
   draft: PassdownDraft;
+  expectedAssetEntityId: string | null;
   machineName?: string | null;
   path: string;
   requestIds: FixRequestIds;
@@ -105,7 +145,19 @@ function DraftSheet({ draft, machineName, path, requestIds, close, isCurrent, on
     if (saving.current || !isCurrent()) return;
     const approved = preparePassdownApproval(draft, edits);
     if (!approved) return;
-    const fingerprint = JSON.stringify(approved);
+    const payload = {
+      symptom: approved.symptom,
+      faultCode: approved.faultCode,
+      fix: approved.fix,
+      verificationStatus: approved.verificationStatus,
+      verificationNote: approved.verificationNote,
+      draftCorrections: approved.draftCorrections,
+      evidence: approved.evidence,
+      sourceTurnId: approved.sourceTurnId,
+      ...(approved.recordMode === "direct_passdown" ? { recordMode: "direct_passdown" as const } : {}),
+      expectedAssetEntityId,
+    };
+    const fingerprint = JSON.stringify(payload);
     const clientRequestId = requestIds.idFor(path, fingerprint);
 
     saving.current = true;
@@ -115,7 +167,7 @@ function DraftSheet({ draft, machineName, path, requestIds, close, isCurrent, on
       const response = await request(path, {
         method: "POST",
         idempotencyKey: clientRequestId,
-        json: { ...approved, clientRequestId },
+        json: { ...payload, clientRequestId },
       });
       const body = response.data as { fix?: unknown } | null;
       if (!parseFix(body?.fix)) throw new Error("missing_fix_receipt");

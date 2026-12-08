@@ -106,11 +106,26 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     return NextResponse.json({ error: validated.error }, { status: 400 });
   }
 
+  const currentEntityId = notebook.asset?.entityId ?? null;
+  const expectedEntityId =
+    validated.value.expectedAssetEntityId !== undefined
+      ? validated.value.expectedAssetEntityId
+      : currentEntityId;
+  if (expectedEntityId !== currentEntityId) {
+    return NextResponse.json(
+      {
+        error: "asset_binding_changed",
+        message: "This notebook's machine changed while saving. Check the machine and record the fix again.",
+      },
+      { status: 409 },
+    );
+  }
+
   // Atomic against the CURRENT binding (F1) and idempotent on clientRequestId (F2).
   const result = await insertFixRecord(
     ctx.tenantId,
     notebook.id,
-    notebook.asset?.entityId ?? null,
+    expectedEntityId,
     validated.value,
     ctx.userId ?? null,
   );

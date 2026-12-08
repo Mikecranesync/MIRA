@@ -293,4 +293,50 @@ describe("POST /api/equipment-notebooks/[id]/fixes", () => {
     expect(res.status).toBe(404);
     expect(getNotebook).not.toHaveBeenCalled();
   });
+
+  it("B13 F3: 409s when a passdown drafted for machine A arrives after rebind to confirmed machine B", async () => {
+    vi.mocked(getNotebook).mockResolvedValue({
+      id: NB,
+      asset: { entityId: "asset-B", confirmedAt: "2026-12-08T00:00:00Z" },
+    } as never);
+    vi.mocked(validateFixInput).mockReturnValue({
+      ok: true,
+      value: {
+        ...VALUE,
+        sourceTurnId: null,
+        recordMode: "direct_passdown",
+        expectedAssetEntityId: "asset-A",
+      },
+    });
+    const res = await POST(
+      req({ symptom: "s", fix: "f", recordMode: "direct_passdown", expectedAssetEntityId: "asset-A" }),
+      params,
+    );
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toBe("asset_binding_changed");
+    expect(insertFixRecord).not.toHaveBeenCalled();
+  });
+
+  it("B13 F3: 409s when a passdown drafted unbound (null) arrives after notebook is bound to confirmed B", async () => {
+    vi.mocked(getNotebook).mockResolvedValue({
+      id: NB,
+      asset: { entityId: "asset-B", confirmedAt: "2026-12-08T00:00:00Z" },
+    } as never);
+    vi.mocked(validateFixInput).mockReturnValue({
+      ok: true,
+      value: {
+        ...VALUE,
+        sourceTurnId: null,
+        recordMode: "direct_passdown",
+        expectedAssetEntityId: null,
+      },
+    });
+    const res = await POST(
+      req({ symptom: "s", fix: "f", recordMode: "direct_passdown", expectedAssetEntityId: null }),
+      params,
+    );
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toBe("asset_binding_changed");
+    expect(insertFixRecord).not.toHaveBeenCalled();
+  });
 });
