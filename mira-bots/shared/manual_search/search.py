@@ -529,6 +529,19 @@ def _score(url: str, title: str, make: str, model: str) -> int:
             # Full token worth more than a family-prefix.
             score += 25 if tok == _norm(model) else 10
             break
+
+    # Demote quick-starts, single-chapter PDFs, supplements, wiring diagrams,
+    # and safety declarations below complete manuals (2026-12-08 benchmark).
+    if re.search(
+        r"(/qs/|-\s*qs\d|\bquick\s*start\b|\bgetting\s*started\b|/ch\d+\.pdf|\bchapter\s+\d+\b)",
+        haystack,
+    ):
+        score -= 25
+    if re.search(
+        r"(\bsupplement\b|\bwiring\s+diagram\b|\bmanufacturers?\s+declaration\b|documentname=wd\.|sup\d+\.pdf)",
+        haystack,
+    ):
+        score -= 35
     return score
 
 
@@ -1074,6 +1087,18 @@ class _PinnedNetworkBackend(httpcore.AsyncNetworkBackend):
         await self._inner.sleep(seconds)
 
 
+def _probe_ssl_context() -> ssl.SSLContext:
+    """Default verified TLS context plus any bundled OEM intermediate CAs
+    (e.g. DigiCert G5 intermediate missing from Siemens' TLS handshake)."""
+    ctx = ssl.create_default_context()
+    certs_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "certs")
+    if os.path.isdir(certs_dir):
+        for name in sorted(os.listdir(certs_dir)):
+            if name.endswith(".pem"):
+                ctx.load_verify_locations(cafile=os.path.join(certs_dir, name))
+    return ctx
+
+
 def _probe_transport() -> httpx.AsyncBaseTransport:
     """Transport for every probe/fetch of an untrusted URL: the pinned backend
     with TLS verification on. The test seam, when set, wins."""
@@ -1085,7 +1110,7 @@ def _probe_transport() -> httpx.AsyncBaseTransport:
     # wiring so an httpx upgrade that moves `_pool` fails loudly instead of
     # silently resolving through the default backend again.
     transport._pool = httpcore.AsyncConnectionPool(
-        ssl_context=ssl.create_default_context(),
+        ssl_context=_probe_ssl_context(),
         network_backend=_PinnedNetworkBackend(),
     )
     return transport

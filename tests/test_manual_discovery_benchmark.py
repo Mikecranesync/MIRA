@@ -156,3 +156,27 @@ def test_summary_and_markdown_rendering() -> None:
     md = bench.render_markdown(summary, [r1, r2])
     assert "100-Model Manual Discovery Benchmark Scorecard" in md
     assert "1/1 (100.0%)" in md
+
+
+def test_classify_flags_quickstart_and_single_chapter_pdfs() -> None:
+    entry = {
+        "id": "vfd-06",
+        "category": "vfd",
+        "expected_outcome": "exact_match",
+        "expected_oem_domains": ["cdn.automationdirect.com"],
+        "expected_doc_tokens": ["GS10"],
+        "forbidden_sibling_tokens": ["GS20"],
+    }
+    ch_resp = {
+        "found": True,
+        "validated": True,
+        "oem_host": True,
+        "reason": "judged_manual_match",
+        "candidate": {
+            "url": "https://cdn.automationdirect.com/static/manuals/gs10m/ch2.pdf",
+            "title": "Installation and Wiring Chapter",
+            "host": "cdn.automationdirect.com",
+        },
+        "search_stats": {"provider_queries": 1},
+    }
+    assert bench.classify_response(entry, ch_resp, 100.0).classification == "partial_or_quickstart"
