@@ -9,7 +9,11 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { OpenInCMMSButton } from "@/components/cmms/open-in-cmms-button";
 import { useTranslations } from "next-intl";
-import { parseWorkOrderPrefill } from "./prefill";
+import {
+  buildWorkOrderSubmitPayload,
+  isSourceRunDiffRejection,
+  parseWorkOrderPrefill,
+} from "./prefill";
 
 type AssetOption = { id: string; name: string; tag: string; location: string };
 
@@ -67,8 +71,10 @@ function NewWorkOrderPageInner() {
   const searchParams = useSearchParams();
   const prefill = parseWorkOrderPrefill(searchParams);
   const [prefillCleared, setPrefillCleared] = useState(false);
+  const [sourceLinkCleared, setSourceLinkCleared] = useState(false);
+  const [sourceLinkRejected, setSourceLinkRejected] = useState(false);
   const prefillTitle = prefillCleared ? "" : prefill.title;
-  const sourceRunDiffId = prefillCleared ? "" : prefill.sourceRunDiffId;
+  const sourceRunDiffId = prefillCleared || sourceLinkCleared ? "" : prefill.sourceRunDiffId;
   const prefillEquipmentId = prefill.equipmentId;
 
   const [step, setStep] = useState(1);
@@ -184,21 +190,25 @@ function NewWorkOrderPageInner() {
       const res = await fetch(`${API_BASE}/api/work-orders/`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          equipment_id: selectedAsset.id,
-          title: prefillTitle || `Issue: ${selectedAsset.name}`,
-          description: description.trim(),
-          fault_description: description.trim(),
-          priority: priority.toLowerCase(),
-          ...(sourceRunDiffId ? { source_run_diff_id: sourceRunDiffId } : {}),
-        }),
+        body: JSON.stringify(
+          buildWorkOrderSubmitPayload({
+            equipmentId: selectedAsset.id,
+            assetName: selectedAsset.name,
+            prefillTitle,
+            description,
+            priority,
+            sourceRunDiffId,
+          }),
+        ),
       });
       if (!res.ok) {
-        const err = (await res.json().catch(() => ({}))) as { error?: string };
+        const err = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
         setSubmitError(err.error ?? `Failed (${res.status})`);
+        setSourceLinkRejected(Boolean(sourceRunDiffId) && isSourceRunDiffRejection(res.status, err));
         setSubmitting(false);
         return;
       }
+      setSourceLinkRejected(false);
       const data = (await res.json()) as { work_order: { id: string; work_order_number: string } };
       setCreatedWO({ id: data.work_order.id, work_order_number: data.work_order.work_order_number });
       setSubmitted(true);
@@ -243,6 +253,8 @@ function NewWorkOrderPageInner() {
             setSubmitted(false);
             setCreatedWO(null);
             setPrefillCleared(true);
+            setSourceLinkCleared(false);
+            setSourceLinkRejected(false);
             setSelectedAsset(null);
             setDescription("");
             setPriority("Medium");
@@ -569,9 +581,28 @@ function NewWorkOrderPageInner() {
             </div>
 
             {submitError && (
-              <div className="p-3 rounded-lg border text-xs"
+              <div className="p-3 rounded-lg border text-xs space-y-2"
                 style={{ borderColor: "#FECACA", backgroundColor: "#FEF2F2", color: "#991B1B" }}>
-                {submitError}
+                <p>{submitError}</p>
+                {sourceLinkRejected && sourceRunDiffId && (
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSourceLinkCleared(true);
+                        setSourceLinkRejected(false);
+                        setSubmitError(null);
+                      }}
+                      className="inline-flex items-center rounded border px-2.5 py-1 text-xs font-medium bg-white hover:bg-red-50"
+                      style={{ borderColor: "#FCA5A5", color: "#991B1B" }}
+                    >
+                      Remove telemetry link
+                    </button>
+                    <p className="mt-1 text-[11px]">
+                      Keeps your selected asset and edits. Click Save Work Order again to save without the unavailable link.
+                    </p>
+                  </div>
+                )}
               </div>
             )}
 

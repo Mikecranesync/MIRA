@@ -11,8 +11,23 @@ const prior = {
   next: process.env.FACTORYLM_MARKETING_NEXT,
   free: process.env.MIRA_FREE_TECHNICIANS,
   checkout: process.env.PLG_CHECKOUT_ENABLED,
+  solo: process.env.STRIPE_PRICE_SOLO_MONTHLY,
+  plant: process.env.STRIPE_PRICE_PLANT_MONTHLY,
+  legacy: process.env.STRIPE_PRICE_ID,
+  hub: process.env.PLG_HUB_URL,
+  marketing: process.env.MIRA_MARKETING_ORIGIN,
 };
 afterEach(() => {
+  if (prior.hub === undefined) delete process.env.PLG_HUB_URL;
+  else process.env.PLG_HUB_URL = prior.hub;
+  if (prior.marketing === undefined) delete process.env.MIRA_MARKETING_ORIGIN;
+  else process.env.MIRA_MARKETING_ORIGIN = prior.marketing;
+  if (prior.solo === undefined) delete process.env.STRIPE_PRICE_SOLO_MONTHLY;
+  else process.env.STRIPE_PRICE_SOLO_MONTHLY = prior.solo;
+  if (prior.plant === undefined) delete process.env.STRIPE_PRICE_PLANT_MONTHLY;
+  else process.env.STRIPE_PRICE_PLANT_MONTHLY = prior.plant;
+  if (prior.legacy === undefined) delete process.env.STRIPE_PRICE_ID;
+  else process.env.STRIPE_PRICE_ID = prior.legacy;
   if (prior.next === undefined) delete process.env.FACTORYLM_MARKETING_NEXT;
   else process.env.FACTORYLM_MARKETING_NEXT = prior.next;
   if (prior.free === undefined) delete process.env.MIRA_FREE_TECHNICIANS;
@@ -129,6 +144,7 @@ describe("marketing aliases through the full server", () => {
     process.env.FACTORYLM_MARKETING_NEXT = "true";
     process.env.MIRA_FREE_TECHNICIANS = "true";
     process.env.PLG_CHECKOUT_ENABLED = "1";
+    process.env.STRIPE_PRICE_PLANT_MONTHLY = "price_test_plant";
     const pricing = await app.request(`${STAGING}/pricing`, { headers: { host: "staging-web.factorylm.test" } });
     expect(pricing.status).toBe(200);
     const body = await pricing.text();
@@ -153,6 +169,117 @@ test("unknown paid plan fails before any Stripe calls when checkout is enabled",
   process.env.PLG_CHECKOUT_ENABLED = "1";
   const response = await app.request(STAGING + "/api/checkout/session?product=unrecognised");
   expect(response.status).toBe(400);
+});
+
+test("a checkout link that names no plan is sent to /pricing and never reaches the legacy price", async () => {
+  process.env.MIRA_FREE_TECHNICIANS = "true";
+  process.env.FACTORYLM_MARKETING_NEXT = "true";
+  process.env.PLG_CHECKOUT_ENABLED = "1";
+  // The legacy price is configured: before this guard a bare link opened a checkout on it.
+  process.env.STRIPE_PRICE_ID = "price_test_legacy";
+  for (const path of ["/api/checkout/session", "/api/checkout/session?plan=solo"]) {
+    const response = await app.request(STAGING + path);
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toBe("/pricing");
+  }
+});
+
+test("a named plan with no configured price returns to pricing with the error notice", async () => {
+  process.env.MIRA_FREE_TECHNICIANS = "true";
+  process.env.FACTORYLM_MARKETING_NEXT = "true";
+  process.env.PLG_CHECKOUT_ENABLED = "1";
+  delete process.env.STRIPE_PRICE_PLANT_MONTHLY;
+  process.env.STRIPE_PRICE_ID = "price_test_legacy";
+  const response = await app.request(STAGING + "/api/checkout/session?product=plant-team");
+  expect(response.status).toBe(303);
+  expect(response.headers.get("location")).toBe("/pricing?checkout=error");
+});
+
+test("on the Hub's host a checkout link returns to the marketing pricing page of the same environment, never the frozen legacy page", async () => {
+  process.env.MIRA_FREE_TECHNICIANS = "true";
+  process.env.FACTORYLM_MARKETING_NEXT = "true";
+  process.env.PLG_CHECKOUT_ENABLED = "1";
+  delete process.env.STRIPE_PRICE_PLANT_MONTHLY;
+  delete process.env.MIRA_MARKETING_ORIGIN;
+  const cases: Array<[string | undefined, string, string]> = [
+    [undefined, "app.factorylm.com", "https://factorylm.com"],
+    ["https://app-staging.factorylm.com", "app-staging.factorylm.com", "https://staging.factorylm.com"],
+  ];
+  for (const [hub, host, marketing] of cases) {
+    if (hub === undefined) delete process.env.PLG_HUB_URL;
+    else process.env.PLG_HUB_URL = hub;
+    const bare = await app.request(`https://${host}/api/checkout/session`, { headers: { host } });
+    expect(bare.status).toBe(303);
+    expect(bare.headers.get("location")).toBe(marketing + "/pricing");
+    const unpriced = await app.request(`https://${host}/api/checkout/session?product=plant-team`, { headers: { host } });
+    expect(unpriced.headers.get("location")).toBe(marketing + "/pricing?checkout=error");
+    // A forged forwarded host on the marketing site cannot turn the relative redirect absolute.
+    const forged = await app.request(marketing + "/api/checkout/session", {
+      headers: { host: new URL(marketing).host, "x-forwarded-host": host },
+    });
+    expect(forged.headers.get("location")).toBe("/pricing");
+  }
+  // A Hub host with no usable paired marketing origin has no plan page to return to: refused with 410,
+  // never its own frozen /pricing. Unusable = unset, the Hub's own host, not a URL, or not http(s).
+  const preview = "hub.preview.factorylm.test";
+  process.env.PLG_HUB_URL = `https://${preview}`;
+  for (const origin of [undefined, `https://${preview}`, "not a url", "javascript:alert(1)"]) {
+    if (origin === undefined) delete process.env.MIRA_MARKETING_ORIGIN;
+    else process.env.MIRA_MARKETING_ORIGIN = origin;
+    for (const path of ["/api/checkout/session", "/api/checkout/session?product=plant-team"]) {
+      const res = await app.request(`https://${preview}${path}`, { headers: { host: preview } });
+      expect([origin, path, res.status]).toEqual([origin, path, 410]);
+      expect(res.headers.get("location")).toBeNull();
+    }
+  }
+  // An explicit paired origin wins, and following it shows the four-plan page.
+  process.env.MIRA_MARKETING_ORIGIN = "https://web.preview.factorylm.test/";
+  const explicit = await app.request(`https://${preview}/api/checkout/session`, { headers: { host: preview } });
+  expect(explicit.status).toBe(303);
+  expect(explicit.headers.get("location")).toBe("https://web.preview.factorylm.test/pricing");
+  const landed = await app.request(explicit.headers.get("location") ?? "", { headers: { host: "web.preview.factorylm.test" } });
+  const landedHtml = await landed.text();
+  for (const plan of ["free", "solo-tech", "plant-team", "connected-pilot"]) expect(landedHtml).toContain(`data-plan="${plan}"`);
+  expect(landedHtml).not.toContain("no published price menu");
+});
+
+test("a bare checkout link followed to its end shows the four-plan page, on both production hosts", async () => {
+  process.env.PLG_CHECKOUT_ENABLED = "1";
+  process.env.MIRA_FREE_TECHNICIANS = "true";
+  process.env.FACTORYLM_MARKETING_NEXT = "true";
+  delete process.env.PLG_HUB_URL;
+  delete process.env.MIRA_MARKETING_ORIGIN;
+  for (const host of ["factorylm.com", "app.factorylm.com"]) {
+    const first = await app.request(`https://${host}/api/checkout/session`, { headers: { host } });
+    const target = new URL(first.headers.get("location") ?? "", `https://${host}`);
+    expect(target.host).toBe("factorylm.com");
+    const page = await app.request(target.href, { headers: { host: target.host } });
+    const html = await page.text();
+    expect(page.status).toBe(200);
+    for (const plan of ["free", "solo-tech", "plant-team", "connected-pilot"]) expect(html).toContain(`data-plan="${plan}"`);
+    expect(html).not.toContain("no published price menu");
+  }
+});
+
+test("with either marketing rollout flag off, no checkout request is sent to the frozen pricing page or to Stripe", async () => {
+  process.env.PLG_CHECKOUT_ENABLED = "1";
+  process.env.STRIPE_PRICE_ID = "price_test_legacy";
+  delete process.env.STRIPE_PRICE_PLANT_MONTHLY;
+  delete process.env.PLG_HUB_URL;
+  const flagStates: Array<[string | undefined, string | undefined]> = [["true", undefined], [undefined, "true"], ["true", "false"], [undefined, undefined]];
+  for (const [free, next] of flagStates) {
+    if (free === undefined) delete process.env.MIRA_FREE_TECHNICIANS;
+    else process.env.MIRA_FREE_TECHNICIANS = free;
+    if (next === undefined) delete process.env.FACTORYLM_MARKETING_NEXT;
+    else process.env.FACTORYLM_MARKETING_NEXT = next;
+    for (const host of ["factorylm.com", "app.factorylm.com"]) {
+      for (const path of ["/api/checkout/session", "/api/checkout/session?product=plant-team"]) {
+        const res = await app.request(`https://${host}${path}`, { headers: { host } });
+        expect(res.status).toBe(410);
+        expect(res.headers.get("location")).toBeNull();
+      }
+    }
+  }
 });
 
 test("real Terms keep the service agreement and include the MIRA advisory boundary", async () => {

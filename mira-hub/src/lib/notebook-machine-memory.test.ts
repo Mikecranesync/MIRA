@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { loadNotebookMachineMemory, unavailableNotebookMachineMemory } from "./notebook-machine-memory";
+import {
+  evaluateLiveAnswerGrounding,
+  isLiveSafetyStateQuestion,
+  loadNotebookMachineMemory,
+  unavailableNotebookMachineMemory,
+} from "./notebook-machine-memory";
 import type { LiveSignalRow, MachineMemoryClient } from "./machine-memory";
 
 const TENANT = "11111111-1111-1111-1111-111111111111";
@@ -81,6 +86,13 @@ describe("notebook machine memory reader", () => {
       sourceRunDiffId: DIFF,
       anomaly: "Torque above its usual run baseline [ref]",
       equipmentId: BINDING.entityId,
+      observations: [{
+        tag: "conveyor/vfd_torque_pct",
+        value: "79",
+        receivedAt: atAge(3).toISOString(),
+        ageSeconds: 3,
+        quality: "good",
+      }],
     });
     expect(context).toContain("live_telemetry");
     expect(context).toContain("vfd_torque_pct");
@@ -165,5 +177,64 @@ describe("notebook machine memory reader", () => {
   it("handles an empty mapped cache explicitly", async () => {
     expect(await loadNotebookMachineMemory(clientFor([]), TENANT, BINDING, NOW))
       .toEqual(unavailableNotebookMachineMemory(NOW));
+  });
+
+  it("recognizes machine-qualified live safety-state checks while preserving educational questions (#6353 R2 F2)", () => {
+    for (const direct of [
+      "Is the E-stop pressed on this conveyor?",
+      "Is the E-stop on this conveyor pressed?",
+      "Is the E-stop pressed on this conveyor right now?",
+      "On this conveyor, is the E-stop pressed?",
+      "Is this conveyor's E-stop engaged?",
+      "Did the emergency stop trip on VFD-1?",
+      "Has the fault alarm cleared on line 3 yet?",
+      "What's the current state of the safety interlock on this machine?",
+      "Can you check whether the E-stop is pressed on this conveyor?",
+    ]) {
+      expect(isLiveSafetyStateQuestion(direct), direct).toBe(true);
+    }
+    for (const nonDirect of [
+      "What is an E-stop used for?",
+      "How does an E-stop work on this conveyor?",
+      "Where is the E-stop button located on this conveyor?",
+      "The E-stop is pressed on this conveyor, how do I reset it?",
+      "Why did the E-stop trip when the belt jammed?",
+    ]) {
+      expect(isLiveSafetyStateQuestion(nonDirect), nonDirect).toBe(false);
+    }
+  });
+
+  it("separates validated live observations from unsupported diagnostic claims (#6353 R2 F3)", async () => {
+    const read = await loadNotebookMachineMemory(clientFor([signal()]), TENANT, BINDING, NOW);
+    const relevant = read.observations.map((o) => o.citation);
+
+    const pureAndCited = evaluateLiveAnswerGrounding(
+      read,
+      relevant,
+      "Live telemetry: conveyor/vfd_torque_pct = 79\n\nSee the drive manual [1].",
+      new Set(["1"]),
+    );
+    expect(pureAndCited.supportsAnswerLiveBasis).toBe(true);
+    expect(pureAndCited.matchedObservations).toHaveLength(1);
+
+    const overclaimed = evaluateLiveAnswerGrounding(
+      read,
+      relevant,
+      "Live telemetry: conveyor/vfd_torque_pct = 79\n\nTelemetry confirms a seized bearing on this conveyor.",
+      new Set(["1"]),
+    );
+    expect(overclaimed.matchedObservations).toEqual([
+      expect.objectContaining({ tag: "conveyor/vfd_torque_pct", value: "79", ageSeconds: 3, quality: "good" }),
+    ]);
+    expect(overclaimed.supportsAnswerLiveBasis).toBe(false);
+
+    const overclaimedWithCitation = evaluateLiveAnswerGrounding(
+      read,
+      relevant,
+      "Live telemetry: conveyor/vfd_torque_pct = 79\n\nTelemetry confirms a seized bearing [1].",
+      new Set(["1"]),
+    );
+    expect(overclaimedWithCitation.matchedObservations).toHaveLength(1);
+    expect(overclaimedWithCitation.supportsAnswerLiveBasis).toBe(false);
   });
 });

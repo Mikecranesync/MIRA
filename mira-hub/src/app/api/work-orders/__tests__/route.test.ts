@@ -4,6 +4,11 @@
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { NextResponse } from "next/server";
+import {
+  buildWorkOrderSubmitPayload,
+  isSourceRunDiffRejection,
+  parseWorkOrderPrefill,
+} from "@/app/(hub)/workorders/new/prefill";
 
 vi.mock("@/lib/session", () => ({ sessionOr401: vi.fn() }));
 vi.mock("@/lib/capabilities", () => ({ requireCapability: vi.fn() }));
@@ -319,5 +324,56 @@ describe("POST /api/work-orders — client_key idempotency", () => {
     expect(calls.some((c) => /WHERE tenant_id = \$1 AND client_key = \$2/.test(c.sql))).toBe(false);
     const insert = calls.find((c) => /INSERT INTO work_orders/.test(c.sql))!;
     expect(insert.params[insert.params.length - 1]).toBeNull();
+  });
+
+  it("rejects an unavailable draft source_run_diff_id with 400 and succeeds once cleared with edits preserved (#6353 R2 F5)", async () => {
+    const prefill = parseWorkOrderPrefill(new URLSearchParams({
+      prefill_title: "Torque deviation",
+      prefill_description: "Original telemetry draft",
+      source_run_diff_id: DIFF_ID,
+      prefill_equipment_id: EQUIPMENT_ID,
+    }));
+    const edited = "Bearing noise checked manually; needs replacement.";
+
+    // First attempt: unavailable source_run_diff_id fails INSERT guard -> 400 with code.
+    const firstClient = mockClient([
+      [/FROM cmms_equipment/, { rows: [{ id: EQUIPMENT_ID, manufacturer: "AB", model_number: "525" }] }],
+      [/INSERT INTO work_orders/, { rows: [] }],
+    ]);
+    wireClient(firstClient.client);
+    const firstPayload = buildWorkOrderSubmitPayload({
+      equipmentId: prefill.equipmentId!,
+      assetName: "AB 525",
+      prefillTitle: prefill.title,
+      description: edited,
+      priority: "High",
+      sourceRunDiffId: prefill.sourceRunDiffId,
+    });
+    const firstRes = (await POST(postReq(firstPayload))) as NextResponse;
+    expect(firstRes.status).toBe(400);
+    const firstBody = (await firstRes.json()) as { error?: string; code?: string };
+    expect(firstBody).toEqual({ error: "Source run diff is invalid or unavailable" });
+    expect(isSourceRunDiffRejection(firstRes.status, firstBody)).toBe(true);
+
+    // Technician removes the rejected link and deliberately saves again with edits intact.
+    const secondClient = mockClient([
+      [/FROM cmms_equipment/, { rows: [{ id: EQUIPMENT_ID, manufacturer: "AB", model_number: "525" }] }],
+      [/INSERT INTO work_orders/, { rows: [{ ...WO_ROW, description: edited, source_run_diff_id: null }] }],
+    ]);
+    wireClient(secondClient.client);
+    const secondPayload = buildWorkOrderSubmitPayload({
+      equipmentId: prefill.equipmentId!,
+      assetName: "AB 525",
+      prefillTitle: prefill.title,
+      description: edited,
+      priority: "High",
+      sourceRunDiffId: "",
+    });
+    expect(secondPayload).not.toHaveProperty("source_run_diff_id");
+    const secondRes = (await POST(postReq(secondPayload))) as NextResponse;
+    expect(secondRes.status).toBe(201);
+    expect(await secondRes.json()).toMatchObject({
+      work_order: { description: edited, source_run_diff_id: null },
+    });
   });
 });

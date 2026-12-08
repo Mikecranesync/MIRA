@@ -59,7 +59,17 @@ export function NotebookMachineMemory({ snapshot, canDraft }: {
         {captureTime.format(new Date(snapshot.observedAt))}
       </time>
     </div>
-    {(snapshot.ageSeconds !== null || snapshot.quality) && <p className="fl-card__meta">
+    {live && snapshot.observations && snapshot.observations.length > 0 ? (
+      <ul style={{ margin: "var(--fl-workspace-space-2) 0 0", paddingLeft: "1.1rem" }}>
+        {snapshot.observations.map((obs) => (
+          <li key={obs.tag} className="fl-card__meta">
+            <strong>{obs.tag}</strong> = {obs.value} · Reading {Math.round(obs.ageSeconds)} s old ·{" "}
+            {`${obs.quality.charAt(0).toUpperCase()}${obs.quality.slice(1)} quality`} ·{" "}
+            <time dateTime={obs.receivedAt}>{captureTime.format(new Date(obs.receivedAt))}</time>
+          </li>
+        ))}
+      </ul>
+    ) : (snapshot.ageSeconds !== null || snapshot.quality) && <p className="fl-card__meta">
       {[
         snapshot.ageSeconds !== null ? `Reading ${Math.round(snapshot.ageSeconds)} s old` : null,
         snapshot.quality

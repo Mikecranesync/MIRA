@@ -97,4 +97,21 @@ describe("Notebook machine memory", () => {
       expect(html).not.toContain("Draft Work Order");
     }
   });
+
+  it("renders saved observation readings with their own value, age, quality and receipt time while accepting older snapshots (#6353 R2 F4)", async () => {
+    const receivedAt = "2026-12-06T16:04:18.000Z";
+    const withObs: NotebookMachineMemorySnapshot = {
+      ...snapshot,
+      ageSeconds: 42,
+      observations: [{ tag: "Conveyor/torque_pct", value: "73", receivedAt, ageSeconds: 42, quality: "good" }],
+    };
+    expect(machineMemoryForStream(await readStream(withObs))).toEqual(withObs);
+    expect(machineMemoryForStream(await readStream({ ...withObs, observations: [{ tag: "", value: "73" }] }))).toBeUndefined();
+    const html = renderToStaticMarkup(<NotebookMachineMemory snapshot={withObs} canDraft />);
+    expect(html).toContain("Conveyor/torque_pct");
+    expect(html).toContain("= 73");
+    expect(html).toContain("42 s old");
+    expect(html).toContain(`dateTime="${receivedAt}"`);
+    expect(html).toContain("Good quality");
+  });
 });

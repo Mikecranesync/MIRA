@@ -75,7 +75,7 @@ export async function installRoutes(page: Page, scenario: Scenario) {
     }
     // next-auth client (SessionProvider): session read + its client logger.
     if (m === "GET" && p === "/api/auth/session") {
-      return route.fulfill(json({ user: { name: "Fidelity Harness", email: "fidelity@example.invalid" }, expires: "2099-01-01T00:00:00.000Z" }));
+      return route.fulfill(json({ user: { id: USER, tenantId: TENANT, name: "Fidelity Harness", email: "fidelity@example.invalid" }, expires: "2099-01-01T00:00:00.000Z" }));
     }
     if (m === "POST" && p === "/api/auth/_log") {
       return route.fulfill(json({}));

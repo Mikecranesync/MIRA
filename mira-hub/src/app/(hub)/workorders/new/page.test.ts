@@ -31,4 +31,18 @@ describe("workorders/new wizard forward buttons (#2427)", () => {
       expect(messages(locale).common.next, `common.next missing in ${locale}.json`).toBeTruthy();
     }
   });
+
+  it("offers an explicit Remove telemetry link action on rejected source_run_diff_id without discarding edits or auto-submitting (#6353 R2 F5)", () => {
+    expect(pageSource).toContain("isSourceRunDiffRejection");
+    expect(pageSource).toContain("buildWorkOrderSubmitPayload");
+    expect(pageSource).toContain("Remove telemetry link");
+    const buttonBlock = pageSource.slice(
+      pageSource.indexOf("sourceLinkRejected && sourceRunDiffId"),
+      pageSource.indexOf("Remove telemetry link") + 120,
+    );
+    expect(buttonBlock).toContain("setSourceLinkCleared(true)");
+    expect(buttonBlock).not.toContain("submit(");
+    expect(buttonBlock).not.toContain("setDescription(");
+    expect(buttonBlock).not.toContain("setSelectedAsset(");
+  });
 });

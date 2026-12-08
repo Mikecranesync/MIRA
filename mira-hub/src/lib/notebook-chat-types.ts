@@ -35,6 +35,8 @@ export type EvidenceCitation = {
   docId: string;
   sourceTitle: string;
   page: number | null;
+  /** Printed manual page label, when known. Navigation uses the physical page above. */
+  pageLabel?: string | null;
   /** namespace_direct_uploads id — byte-serving door for the viewer; null when
    *  the original file was not parked (chunks-only doc). */
   fileId: string | null;
@@ -231,6 +233,15 @@ export type NotebookEvidenceMarkerFrame = (
 
 export type NotebookEvidenceFrame = NotebookBasisEvidenceFrame | NotebookEvidenceMarkerFrame;
 
+/** One bounded live-telemetry reading preserved on a saved Notebook snapshot. */
+export interface NotebookMachineMemoryObservation {
+  tag: string;
+  value: string;
+  receivedAt: string;
+  ageSeconds: number;
+  quality: string;
+}
+
 /** Snapshot captured for a Notebook reply. Freshness and age are relative to observedAt. */
 export interface NotebookMachineMemorySnapshot {
   freshness: "live" | "stale" | "unavailable";
@@ -241,11 +252,23 @@ export interface NotebookMachineMemorySnapshot {
   sourceRunDiffId: string | null;
   /** The verified CMMS equipment record, if this binding has one. */
   equipmentId: string | null;
+  /** Bounded readings captured for attribution; optional so older saved snapshots remain valid. */
+  observations?: NotebookMachineMemoryObservation[];
 }
 
 export interface NotebookMachineMemoryEntry {
   kind: "notebook_live_machine_memory";
   snapshot: NotebookMachineMemorySnapshot;
+}
+
+export function isNotebookMachineMemoryObservation(value: unknown): value is NotebookMachineMemoryObservation {
+  if (typeof value !== "object" || value === null) return false;
+  const obs = value as Record<string, unknown>;
+  return typeof obs.tag === "string" && obs.tag.length > 0
+    && typeof obs.value === "string"
+    && typeof obs.receivedAt === "string" && Number.isFinite(Date.parse(obs.receivedAt))
+    && typeof obs.ageSeconds === "number" && Number.isFinite(obs.ageSeconds) && obs.ageSeconds >= 0
+    && typeof obs.quality === "string" && obs.quality.length > 0;
 }
 
 export function isNotebookMachineMemorySnapshot(value: unknown): value is NotebookMachineMemorySnapshot {
@@ -256,7 +279,9 @@ export function isNotebookMachineMemorySnapshot(value: unknown): value is Notebo
     && (snapshot.ageSeconds === null ||
       (typeof snapshot.ageSeconds === "number" && Number.isFinite(snapshot.ageSeconds) && snapshot.ageSeconds >= 0))
     && [snapshot.quality, snapshot.anomaly, snapshot.sourceRunDiffId, snapshot.equipmentId]
-      .every((field) => field === null || typeof field === "string");
+      .every((field) => field === null || typeof field === "string")
+    && (snapshot.observations === undefined ||
+      (Array.isArray(snapshot.observations) && snapshot.observations.every(isNotebookMachineMemoryObservation)));
 }
 
 export function isNotebookMachineMemoryEntry(value: unknown): value is NotebookMachineMemoryEntry {
@@ -518,9 +543,17 @@ export function isManualSafetyStatementEntry(
 }
 /** #4687 — opted-in clients only (`x-mira-progress: 1`, server flag MIRA_CHAT_PROGRESS):
  *  a server stage really started. See mira-hub/src/capabilities/chat-progress.ts. */
+export const NOTEBOOK_PROGRESS_STAGES = [
+  "finding_equipment",
+  "searching_documentation",
+  "checking_cited_pages",
+  "generating_answer",
+  "checking_answer",
+] as const;
+
 export type NotebookProgressFrame = {
   kind: "progress";
-  stage: "finding_equipment" | "searching_documentation" | "generating_answer" | "checking_answer";
+  stage: (typeof NOTEBOOK_PROGRESS_STAGES)[number];
 };
 /** #4687 — opted-in clients only: the handler returned a non-stream (error) response after the
  *  progress stream had already opened. Carries the status and JSON body it would have sent. */

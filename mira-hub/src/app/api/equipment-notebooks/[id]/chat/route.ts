@@ -40,6 +40,7 @@
  */
 import { NOTEBOOK_ATTEMPT_HEADER } from "@/lib/notebook-chat-types";
 import { createHash } from "node:crypto";
+import { setImmediate as yieldToTransport } from "node:timers/promises";
 import { NextRequest, NextResponse } from "next/server";
 import { context, SpanStatusCode, trace, type Context, type Span } from "@opentelemetry/api";
 import { getTracer, setSpanAttrs, type SpanAttrs } from "@/capabilities/observability/tracing";
@@ -281,9 +282,11 @@ import {
 } from "@/lib/machine-context-packet";
 import { sanitizeMachineMemoryField } from "@/lib/machine-memory-sanitize";
 import {
+  evaluateLiveAnswerGrounding,
   isLiveSafetyStateQuestion,
   loadNotebookMachineMemory,
   relevantLiveObservations,
+  snapshotWithAttributedObservations,
   unavailableNotebookMachineMemory,
 } from "@/lib/notebook-machine-memory";
 import { clampSpan, fetchMachineHistory, parseAnchor, type HistoryCoverage } from "@/lib/machine-history";
@@ -583,6 +586,7 @@ async function buildCitations(
       docId: c.docId ?? "",
       sourceTitle: citationTitle(c),
       page: c.sourcePage,
+      ...(c.pageLabel ? { pageLabel: c.pageLabel } : {}),
       fileId: null,
       // A manufacturer manual's own address, so the reader can open it; only a
       // place a browser can actually go (http/https) is carried.
@@ -3242,6 +3246,7 @@ async function handleChatTurn(
   // fail-open: a failed read keeps exactly the retrieved chunks.
   let safetyChapterChunks: ManualChunk[] = [];
   if (notebookRetrieval && !oemRetrieval && retrievedChunks.length > 0) {
+    reportProgress(req, "checking_cited_pages");
     try {
       safetyChapterChunks = await withTenantContext(ctx.tenantId, (client) =>
         retrieveSafetyChapterChunks(client, ctx.tenantId, retrievedChunks, { approvedSourceDocIds: docIds }),
@@ -6827,8 +6832,18 @@ async function handleChatTurn(
         citations: emittedCitations,
         sourceSnapshot: docIds,
       };
-      const hasLiveBasis = served && !refused && !outputRejected && liveSymptomEvidence &&
-        answerText.split(/\r?\n/).some((line) => relevantReadings.includes(line.trim()));
+      const emittedCitationIds = new Set(emittedCitations.map((c) => c.citationId));
+      const liveGrounding = served && !refused && !outputRejected && liveMemory && liveSymptomEvidence
+        ? evaluateLiveAnswerGrounding(liveMemory, relevantReadings, answerText, emittedCitationIds)
+        : null;
+      const finalMachineMemory = machineMemory && liveGrounding?.matchedObservations.length
+        ? snapshotWithAttributedObservations(machineMemory, liveGrounding.matchedObservations)
+        : machineMemory;
+      const persistedLiveMemoryEntry = finalMachineMemory
+        ? { kind: "notebook_live_machine_memory", snapshot: finalMachineMemory } as const
+        : null;
+      const hasLiveBasis = Boolean(liveGrounding?.supportsAnswerLiveBasis);
+      const hasSeparateLiveAttribution = Boolean(!hasLiveBasis && liveGrounding && liveGrounding.matchedObservations.length > 0);
       const evidenceFrame: NotebookBasisEvidenceFrame = hasLiveBasis
         ? {
             kind: "evidence",
@@ -6836,6 +6851,14 @@ async function handleChatTurn(
             label: emittedCitations.length
               ? "Based on live machine evidence and cited documents."
               : "Based on a snapshot of live machine evidence.",
+          }
+        : hasSeparateLiveAttribution
+        ? {
+            kind: "evidence",
+            basis: "general_reasoning",
+            label: emittedCitations.length
+              ? "Live reading and cited documents shown separately; uncited diagnostic inference is general reasoning."
+              : "Live reading shown separately; diagnostic inference is general reasoning — not grounded in live machine evidence.",
           }
         : groundedMachineEntry
         ? groundedMachineEntry.freshness === "live"
@@ -6893,7 +6916,7 @@ async function handleChatTurn(
                 label: "General guidance — not grounded in this machine's documents.",
               };
       if (machineEntry) evidenceFrame.machineEvidence = machineEntry;
-      if (served && machineMemory) evidenceFrame.machineMemory = machineMemory;
+      if (served && finalMachineMemory) evidenceFrame.machineMemory = finalMachineMemory;
       if (visualEntry) evidenceFrame.visualEvidence = visualEntry;
       if (hazardEntries.length > 0) evidenceFrame.hazardEntries = hazardEntries;
       if (identityDisputed) evidenceFrame.identityDisputed = true;
@@ -6978,7 +7001,7 @@ async function handleChatTurn(
                   ...(visualEntry ? [visualEntry] : []),
                   ...proposalEntries,
                 ]
-              : [...hazardEntries, ...(hygieneFailure !== null ? [{ kind: "output_hygiene_failure", code: hygieneFailure.endsWith("draft_marker") ? "draft_marker" : "unexpected_script" } satisfies OutputHygieneFailureEntry] : []), ...(manualSafetyEntry ? [manualSafetyEntry] : []), ...emittedCitations, ...(machineEntry ? [machineEntry] : []), ...(liveMemoryEntry && hygieneFailure === null ? [liveMemoryEntry] : []), ...(visualEntry ? [visualEntry] : []), ...disputeEntries, ...componentEntries, ...proposalEntries, ...(observedPersistEntry ? [observedPersistEntry] : []), ...(weakEntry ? [weakEntry] : [])]
+              : [...hazardEntries, ...(hygieneFailure !== null ? [{ kind: "output_hygiene_failure", code: hygieneFailure.endsWith("draft_marker") ? "draft_marker" : "unexpected_script" } satisfies OutputHygieneFailureEntry] : []), ...(manualSafetyEntry ? [manualSafetyEntry] : []), ...emittedCitations, ...(machineEntry ? [machineEntry] : []), ...(persistedLiveMemoryEntry && hygieneFailure === null ? [persistedLiveMemoryEntry] : []), ...(visualEntry ? [visualEntry] : []), ...disputeEntries, ...componentEntries, ...proposalEntries, ...(observedPersistEntry ? [observedPersistEntry] : []), ...(weakEntry ? [weakEntry] : [])]
             // Not served: the technician's own photo still stays on their saved
             // question (#4289 F4); hydration shows no observation on a failed answer.
             : [...hazardEntries, ...emittedCitations, ...disputeEntries, ...componentEntries, ...proposalEntries, ...(visualEntry ? [visualEntry] : []), ...providerFailureEntries],
@@ -7096,8 +7119,17 @@ async function handleChatTurn(
       // A hygiene failure streams no content either (#6030 F8): live, replay and reload all show
       // a failed turn whose reason is the status message, never answer text.
       if (gate && served && answerText && hygieneFailure === null) {
-        for (const piece of chunkForRelease(answerText)) {
-          controller.enqueue(enc.encode(sse({ kind: "content", content: piece } as NotebookContentFrame)));
+        const pieces = chunkForRelease(answerText);
+        const release = (content: string) => controller.enqueue(enc.encode(sse({ kind: "content", content } as NotebookContentFrame)));
+        if (pieces.length > 1 && wantsProgress(req) && !outputRejected) {
+          // Flush the first accepted text while the client still has a running turn.
+          // The saved answer and the safety verdict are final before this yield.
+          const [first, ...rest] = pieces;
+          release(first);
+          await yieldToTransport();
+          rest.forEach(release);
+        } else {
+          pieces.forEach(release);
         }
         console.log(
           `[notebook-chat] gate released ${answerText.length} chars at +${Date.now() - turnStartedAt}ms` +

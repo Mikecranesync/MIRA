@@ -4,7 +4,7 @@ import { MAX_LIVE_TAGS_IN_PROMPT } from "./machine-context-packet";
 import { fetchLatestMachineDiffs, fetchLiveSignals, type LiveSignalRow, type MachineMemoryClient, type MachineMemoryDiff } from "./machine-memory";
 import { cachedSignalValue } from "./machine-memory-response";
 import { sanitizeMachineMemoryField } from "./machine-memory-sanitize";
-import type { NotebookMachineMemorySnapshot } from "./notebook-chat-types";
+import type { NotebookMachineMemoryObservation, NotebookMachineMemorySnapshot } from "./notebook-chat-types";
 import { normalizeTagPath } from "./normalize-tag-path";
 
 const SIGNAL_LIMIT = 32;
@@ -12,10 +12,14 @@ const QUALITY = new Set(["good", "uncertain", "bad", "stale"]);
 
 type Binding = { entityId: string; unsPath: string };
 
-interface NotebookMachineMemoryRead {
+export interface NotebookMachineMemoryObservationRecord extends NotebookMachineMemoryObservation {
+  citation: string;
+}
+
+export interface NotebookMachineMemoryRead {
   context: string;
   machineMemory: NotebookMachineMemorySnapshot;
-  observations: { tag: string; citation: string }[];
+  observations: NotebookMachineMemoryObservationRecord[];
 }
 
 function emptyRead(
@@ -65,24 +69,36 @@ function field(value: unknown): string {
   return sanitizeMachineMemoryField(typeof value === "string" ? value.replace(/\s+/g, " ").trim() : value);
 }
 
-const SAFETY_SUBJECT = String.raw`(?:(?:the|an?|any|this|that|my|our)\s+)?(?:e[\s-]?stop(?:\s+button)?|emergency[\s-]+stop(?:\s+button)?|fault(?:\s+alarm)?|safety\s+(?:interlock|relay)|guard\s+interlock)`;
+const MACHINE_PREPOSITION = String.raw`(?:on|for|at|in|of)`;
+const MACHINE_QUALIFIER = String.raw`(?:\s+${MACHINE_PREPOSITION}\s+(?:(?:the|this|that|my|our)\s+)?[a-z0-9][a-z0-9/_-]*(?:\s+[a-z0-9][a-z0-9/_-]*){0,3})`;
+const LEADING_MACHINE_QUALIFIER = new RegExp(
+  String.raw`^(?:on|for|at|in)\s+(?:(?:the|this|that|my|our)\s+)?[a-z0-9][a-z0-9/_-]*(?:\s+[a-z0-9][a-z0-9/_-]*){0,3}\s*,\s*`,
+  "i",
+);
+const SAFETY_SUBJECT = String.raw`(?:(?:the|an?|any|this|that|my|our)\s+)?(?:[a-z0-9][a-z0-9/_-]*'s\s+|(?:conveyor|machine|drive|line|pump|motor|press|cell|station|unit|panel)\s+)?(?:e[\s-]?stop(?:\s+button)?|emergency[\s-]+stop(?:\s+button)?|fault(?:\s+alarm)?|safety\s+(?:interlock|relay)|guard\s+interlock)`;
 const SAFETY_STATE = String.raw`(?:active|on|off|tripp(?:ed|ing)|engaged|pressed|latched|released|set|triggered|reset|clear(?:ed)?|open|closed|healthy|asserted|deasserted)`;
-const STATE_CLAUSE = String.raw`${SAFETY_SUBJECT}\s+(?:(?:is|are|has|have)(?:n't)?\s+)?(?:(?:currently|still|now|already|not)\s+)*${SAFETY_STATE}\b`;
-const DIRECT_STATE_END = String.raw`(?:\s+(?:right now|at the moment|now|currently))?(?=\s*(?:[?!.]|$)|\s+(?:and|or)\b)`;
+const STATE_CLAUSE = String.raw`${SAFETY_SUBJECT}${MACHINE_QUALIFIER}?\s+(?:(?:is|are|has|have)(?:n't)?\s+)?(?:(?:currently|still|now|already|not)\s+)*${SAFETY_STATE}\b`;
+const TIME_QUALIFIER = String.raw`(?:\s+(?:right now|at the moment|now|currently|yet))`;
+const DIRECT_STATE_END = String.raw`(?:${MACHINE_QUALIFIER}|${TIME_QUALIFIER}){0,2}(?=\s*(?:[?!.]|$)|\s+(?:and|or)\b)`;
 const SAFETY_VERIFICATION_PREFIX = /^(?:(?:(?:can|could|would|will)\s+you\s+)?(?:(?:tell|show)\s+(?:me|us)|check|confirm|verify)|how\s+(?:can|do)\s+(?:i|we)\s+(?:tell|check|know|verify))\s+(?:(?:if|whether)\s+)?/i;
 const SAFETY_INVERTED_QUESTION = new RegExp(
-  String.raw`^(?:(?:is|are|has|have)(?:n't)?\s+${STATE_CLAUSE}|did(?:n't)?\s+${SAFETY_SUBJECT}\s+(?:trip|trigger|engage|release|clear|activate)\b)${DIRECT_STATE_END}`,
+  String.raw`^(?:(?:is|are|has|have)(?:n't)?\s+${STATE_CLAUSE}|did(?:n't)?\s+${SAFETY_SUBJECT}${MACHINE_QUALIFIER}?\s+(?:trip|trigger|engage|release|clear|activate)\b)${DIRECT_STATE_END}`,
   "i",
 );
 const SAFETY_STATUS_QUESTION = new RegExp(
-  String.raw`^(?:what(?:'s| is)\s+)?(?:(?:the\s+)?(?:current\s+)?(?:state|status)\s+of\s+${SAFETY_SUBJECT}|${SAFETY_SUBJECT}\s+(?:state|status))\b${DIRECT_STATE_END}`,
+  String.raw`^(?:what(?:'s| is)\s+)?(?:(?:the\s+)?(?:current\s+)?(?:state|status)\s+of\s+${SAFETY_SUBJECT}|${SAFETY_SUBJECT}${MACHINE_QUALIFIER}?\s+(?:state|status))\b${DIRECT_STATE_END}`,
   "i",
 );
 const SAFETY_STATE_CLAUSE = new RegExp(String.raw`^${STATE_CLAUSE}${DIRECT_STATE_END}`, "i");
 
 /** Distinguish a request to verify the machine right now from a definition or reported observation. */
 export function isLiveSafetyStateQuestion(message: string): boolean {
-  const text = message.trim().replace(/[‐‑‒–—]/g, "-").replace(/[‘’]/g, "'").replace(/^please\s+/i, "");
+  const text = message
+    .trim()
+    .replace(/[‐‑‒–—]/g, "-")
+    .replace(/[‘’]/g, "'")
+    .replace(/^please\s+/i, "")
+    .replace(LEADING_MACHINE_QUALIFIER, "");
   const query = text.replace(SAFETY_VERIFICATION_PREFIX, "");
   return SAFETY_INVERTED_QUESTION.test(query) ||
     SAFETY_STATUS_QUESTION.test(query) ||
@@ -119,6 +135,101 @@ export function relevantLiveObservations(read: NotebookMachineMemoryRead, messag
       measurement.split(" ").some((word) => word.length >= 3 && !GENERIC_TAG_WORDS.has(word) && words.has(word)) ||
       SYMPTOM_SIGNALS.some(([ask, signal]) => ask.test(question) && signal.test(measurement));
   }).map(({ citation }) => citation);
+}
+
+const TELEMETRY_DIAGNOSIS_OVERCLAIM_RE =
+  /\b(?:telemetry|snapshot|reading|readings|signal|signals|torque|current|amps|speed|temperature|run_diff|live\s+(?:data|memory|evidence))\b[^.!?\n]{0,80}\b(?:confirms?|proves?|establishes?|diagnos(?:es?|ed)|pinpoints?|shows?\s+(?:a|the|that)\s+(?:seized|failed|bad|worn|broken|damaged|faulty|root\s+cause)|indicates?\s+(?:a\s+)?(?:confirmed|definite|certain)\b)/i;
+const LIVE_METADATA_LINE_RE =
+  /^(?:[-*•]\s*)?(?:age|quality|received|captured|freshness|timestamp)\b[^.!?\n]*$/i;
+const CITATION_MARKER_RE = /\[(\d+)\]/g;
+
+export interface LiveAnswerGrounding {
+  /** Validated live observations echoed verbatim in the answer. */
+  matchedObservations: NotebookMachineMemoryObservation[];
+  /** True only when every substantive non-observation sentence is backed by a verified manual
+   *  citation (or snapshot metadata) and makes no unsupported telemetry-confirmed diagnosis claim. */
+  supportsAnswerLiveBasis: boolean;
+}
+
+function sentenceHasValidCitation(sentence: string, emittedCitationIds: ReadonlySet<string>): boolean {
+  if (emittedCitationIds.size === 0) return false;
+  for (const match of sentence.matchAll(CITATION_MARKER_RE)) {
+    if (emittedCitationIds.has(match[1])) return true;
+  }
+  return false;
+}
+
+/** Separate validated live observations from surrounding diagnostic prose so an echoed
+ *  reading never certifies an unsupported root-cause diagnosis (#6353 R2 F3). */
+export function evaluateLiveAnswerGrounding(
+  read: NotebookMachineMemoryRead,
+  relevantReadings: readonly string[],
+  answerText: string,
+  emittedCitationIds: ReadonlySet<string>,
+): LiveAnswerGrounding {
+  const relevantSet = new Set(relevantReadings);
+  const byCitation = new Map<string, NotebookMachineMemoryObservation>();
+  for (const obs of read.observations) {
+    if (relevantSet.has(obs.citation)) {
+      byCitation.set(obs.citation, {
+        tag: obs.tag,
+        value: obs.value,
+        receivedAt: obs.receivedAt,
+        ageSeconds: obs.ageSeconds,
+        quality: obs.quality,
+      });
+    }
+  }
+  const matchedByTag = new Map<string, NotebookMachineMemoryObservation>();
+  const remainingLines: string[] = [];
+  for (const rawLine of answerText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const obs = byCitation.get(line);
+    if (obs) {
+      if (!matchedByTag.has(obs.tag)) matchedByTag.set(obs.tag, obs);
+      continue;
+    }
+    remainingLines.push(line);
+  }
+  const matchedObservations = [...matchedByTag.values()];
+  if (matchedObservations.length === 0) {
+    return { matchedObservations: [], supportsAnswerLiveBasis: false };
+  }
+
+  const anomalyLower = read.machineMemory.anomaly?.toLowerCase() ?? null;
+  let supportsAnswerLiveBasis = true;
+  for (const line of remainingLines) {
+    if (line.startsWith("⚠️") || /^---+$/.test(line) || /^#{1,6}\s+/.test(line)) continue;
+    if (TELEMETRY_DIAGNOSIS_OVERCLAIM_RE.test(line)) {
+      supportsAnswerLiveBasis = false;
+      break;
+    }
+    if (LIVE_METADATA_LINE_RE.test(line)) continue;
+    if (anomalyLower && /\brun_diff\b/i.test(line) && line.toLowerCase().includes(anomalyLower)) continue;
+    const sentences = line.split(/(?<=[.!?])\s+/).map((s) => s.trim()).filter(Boolean);
+    if (sentences.length === 0 || sentences.some((s) => !sentenceHasValidCitation(s, emittedCitationIds))) {
+      supportsAnswerLiveBasis = false;
+      break;
+    }
+  }
+  return { matchedObservations, supportsAnswerLiveBasis };
+}
+
+/** Narrow a live snapshot to the validated observations attributed to the answer so saved
+ *  turns retain exact value, receipt time, age and quality independently of later cache updates. */
+export function snapshotWithAttributedObservations(
+  snapshot: NotebookMachineMemorySnapshot,
+  matchedObservations: readonly NotebookMachineMemoryObservation[],
+): NotebookMachineMemorySnapshot {
+  if (snapshot.freshness !== "live" || matchedObservations.length === 0) return snapshot;
+  const oldestAge = Math.max(...matchedObservations.map((obs) => obs.ageSeconds));
+  return {
+    ...snapshot,
+    ageSeconds: oldestAge,
+    quality: matchedObservations[0].quality,
+    observations: [...matchedObservations],
+  };
 }
 
 function recentDiffSignal(diff: MachineMemoryDiff, readings: ReturnType<typeof readSignal>[], nowMs: number) {
@@ -170,12 +281,22 @@ export async function loadNotebookMachineMemory(
   const related = linked?.reading;
   const ordered = related ? [related, ...live.filter((reading) => reading !== related)] : live;
   const selected = ordered.slice(0, MAX_LIVE_TAGS_IN_PROMPT);
-  const observations = selected.map(({ signal }) => {
+  const observations: NotebookMachineMemoryObservationRecord[] = selected.map(({ signal, age, quality }) => {
     const tag = field(signal.plc_tag);
-    return { tag, citation: `Live telemetry: ${tag} = ${field(cachedSignalValue(signal))}` };
+    const value = field(cachedSignalValue(signal));
+    const ageSeconds = Math.floor((age ?? 0) / 1000);
+    const receivedAt = new Date(observedMs - (age ?? 0)).toISOString();
+    return {
+      tag,
+      value,
+      receivedAt,
+      ageSeconds,
+      quality: quality ?? "good",
+      citation: `Live telemetry: ${tag} = ${value}`,
+    };
   });
-  const lines = selected.map(({ age, quality }, index) =>
-    `- ${observations[index].citation} (age ${Math.floor((age ?? 0) / 1000)} s since receipt, quality ${quality})`,
+  const lines = observations.map(({ citation, ageSeconds, quality }) =>
+    `- ${citation} (age ${ageSeconds} s since receipt, quality ${quality})`,
   );
   if (stale) lines.push("- Stale signal values were withheld. State for those signals is unconfirmed.");
   if (diff) {
@@ -191,6 +312,9 @@ export async function loadNotebookMachineMemory(
     [tenantId, binding.entityId],
   ) : null;
 
+  const persistedObservations: NotebookMachineMemoryObservation[] = observations.map(
+    ({ tag, value, receivedAt, ageSeconds, quality }) => ({ tag, value, receivedAt, ageSeconds, quality }),
+  );
   return {
     context: [
       "## live_telemetry",
@@ -200,11 +324,12 @@ export async function loadNotebookMachineMemory(
     machineMemory: {
       freshness: "live",
       observedAt: new Date(observedMs).toISOString(),
-      ageSeconds: Math.floor((live[0].age ?? 0) / 1000),
-      quality: live[0].quality,
+      ageSeconds: observations[0]?.ageSeconds ?? Math.floor((live[0].age ?? 0) / 1000),
+      quality: observations[0]?.quality ?? live[0].quality,
       sourceRunDiffId: typeof diff?.diff_id === "string" ? diff.diff_id : null,
       anomaly,
       equipmentId: equipmentResult?.rows[0]?.id === binding.entityId ? binding.entityId : null,
+      observations: persistedObservations,
     },
     observations,
   };

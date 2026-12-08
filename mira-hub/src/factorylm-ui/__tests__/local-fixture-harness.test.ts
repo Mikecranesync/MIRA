@@ -158,7 +158,10 @@ describe("F1 — credential-clean child environment", () => {
     expect(buildChildEnv(parent, { port: 39901, secret: SECRET }).HOME).toBe("/home/real-user");
   });
   it("only the build phase gets the loopback ephemeral range", () => {
-    expect(buildChildEnv(parent, { port: 39901, secret: SECRET, phase: "build" }).FIXTURE_EGRESS_LOOPBACK_RANGE).toBe("49152-65535");
+    const expectedRange = process.platform === "linux"
+      ? readFileSync("/proc/sys/net/ipv4/ip_local_port_range", "utf8").trim().replace(/\s+/, "-")
+      : "49152-65535";
+    expect(buildChildEnv(parent, { port: 39901, secret: SECRET, phase: "build" }).FIXTURE_EGRESS_LOOPBACK_RANGE).toBe(expectedRange);
     expect(buildChildEnv(parent, { port: 39901, secret: SECRET, phase: "serve" })).not.toHaveProperty("FIXTURE_EGRESS_LOOPBACK_RANGE");
   });
 });

@@ -28,3 +28,34 @@ export function parseWorkOrderPrefill(searchParams: SearchParamsLike): WorkOrder
     ...(equipmentId ? { equipmentId } : {}),
   };
 }
+
+export const INVALID_SOURCE_RUN_DIFF_CODE = "invalid_source_run_diff";
+
+export function isSourceRunDiffRejection(
+  status: number,
+  body: { code?: unknown; error?: unknown } | null | undefined,
+): boolean {
+  if (status !== 400 || !body) return false;
+  return body.code === INVALID_SOURCE_RUN_DIFF_CODE ||
+    (typeof body.error === "string" && /source run diff/i.test(body.error));
+}
+
+export function buildWorkOrderSubmitPayload(input: {
+  equipmentId: string;
+  assetName: string;
+  prefillTitle: string;
+  description: string;
+  priority: string;
+  sourceRunDiffId?: string | null;
+}): Record<string, string> {
+  const trimmed = input.description.trim();
+  const source = input.sourceRunDiffId?.trim() ?? "";
+  return {
+    equipment_id: input.equipmentId,
+    title: input.prefillTitle || `Issue: ${input.assetName}`,
+    description: trimmed,
+    fault_description: trimmed,
+    priority: input.priority.toLowerCase(),
+    ...(source ? { source_run_diff_id: source } : {}),
+  };
+}
