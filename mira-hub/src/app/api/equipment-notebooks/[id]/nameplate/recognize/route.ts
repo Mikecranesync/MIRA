@@ -51,14 +51,29 @@ function safePhotoName(raw: string | undefined, mime: string): string {
   return base || `nameplate.${ext}`;
 }
 
-function completeIdentifier(anchor: string | undefined, providerValue: string | null | undefined) {
-  if (!anchor || !providerValue) return anchor ?? providerValue;
-  const anchored = catalogIdentifierView(anchor).text.toUpperCase();
-  const provided = catalogIdentifierView(providerValue.trim()).text.toUpperCase();
+type ResolvedIdentifier = {
+  value: string | null | undefined;
+  conflict: boolean;
+};
+
+function resolveIdentifier(anchor: string | undefined, providerValue: string | null | undefined): ResolvedIdentifier {
+  const cleanAnchor = anchor?.trim();
+  const cleanProvider = providerValue?.trim();
+  if (!cleanAnchor || !cleanProvider) return { value: anchor ?? providerValue, conflict: false };
+  const anchored = catalogIdentifierView(cleanAnchor).text.toUpperCase();
+  const provided = catalogIdentifierView(cleanProvider).text.toUpperCase();
+  if (anchored === provided) return { value: anchor, conflict: false };
   // A labeled prefix cannot establish a shorter identity than the full reading.
-  return provided.length > anchored.length && provided.startsWith(anchored)
-    ? providerValue
-    : anchor;
+  if (provided.length > anchored.length && provided.startsWith(anchored)) {
+    return { value: providerValue, conflict: false };
+  }
+  if (anchored.length > provided.length && anchored.startsWith(provided)) {
+    return { value: anchor, conflict: false };
+  }
+  // Material disagreement (e.g. O vs 0, or conflicting suffix): keep the anchored
+  // value for the editable form, preserve both readings for technician review,
+  // and withhold any reviewed manual offer until the technician resolves it.
+  return { value: anchor, conflict: true };
 }
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -182,8 +197,18 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     // fills in only when the plate carries no anchor, and toFact's anchor gate
     // then holds it at `candidate` until a human confirms.
     const det = parseNameplateLines(rawText);
-    const model = completeIdentifier(det.model?.value, candidate.model);
-    const catalogNumber = completeIdentifier(det.catalogNumber?.value, candidate.catalogNumber);
+    const resolvedModel = resolveIdentifier(det.model?.value, candidate.model);
+    const resolvedCatalog = resolveIdentifier(det.catalogNumber?.value, candidate.catalogNumber);
+    const model = resolvedModel.value;
+    const catalogNumber = resolvedCatalog.value;
+    const conflictingReadings = [
+      ...(resolvedModel.conflict && det.model?.value && candidate.model
+        ? [{ field: "model" as const, anchored: det.model.value, provider: candidate.model }]
+        : []),
+      ...(resolvedCatalog.conflict && det.catalogNumber?.value && candidate.catalogNumber
+        ? [{ field: "catalogNumber" as const, anchored: det.catalogNumber.value, provider: candidate.catalogNumber }]
+        : []),
+    ];
     const evidence = [
       toFact({ field: "manufacturer", value: candidate.manufacturer ?? null, rawText, confidence: candidate.confidence ?? null }),
       toFact({ field: "model", value: model ?? null, rawText, confidence: candidate.confidence ?? null }),
@@ -234,12 +259,13 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       model,
       catalogNumber,
     });
-    const manual = reviewedManualFor(identity);
+    const manual = conflictingReadings.length > 0 ? null : reviewedManualFor(identity);
     return NextResponse.json({
       fileId: parked.fileId,
       candidate: identity,
       // The reviewed catalog provides the option; nothing is attached by OCR.
       manualSuggestion: manual ? { title: manual.title, sha256: manual.sha256 } : null,
+      ...(conflictingReadings.length > 0 ? { conflictingReadings } : {}),
       rawObservation: {
         provider: recognizer.name,
         filename,

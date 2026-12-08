@@ -41,6 +41,7 @@ import { getFile } from "@/lib/workspace-files";
 import { materializeDerivedTextDoc } from "@/capabilities/photo-source";
 import { NAMEPLATE_BODY_MARK, NAMEPLATE_OPENER } from "@/capabilities/photo-document-text";
 import { acquireManualForIdentity, type ManualAcquisitionOutcome } from "@/capabilities/manual-acquisition";
+import { reviewedManualFor } from "@/capabilities/reviewed-manual-library";
 import { acquisitionEnabled, acquisitionKey, runManualAcquisition } from "@/capabilities/notebook-manual-acquisition";
 import {
   adoptNameplateIdentity,
@@ -599,12 +600,33 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     });
   }
   const reviewedManualSha256 = typeof body.reviewedManualSha256 === "string" ? body.reviewedManualSha256 : undefined;
+  // Validate a pinned suggestion BEFORE claiming any notebook acquisition record:
+  // a stale digest must not overwrite the lifecycle with a terminal miss.
+  if (reviewedManualSha256 !== undefined) {
+    const currentReviewed = reviewedManualFor(identity);
+    if (reviewedManualSha256 !== currentReviewed?.sha256) {
+      return respond("reviewed_manual_unavailable", {
+        staleSuggestion: true,
+        message: currentReviewed
+          ? "A newer reviewed manual is available for this nameplate. Refresh to attach the current manual."
+          : "The suggested manual no longer matches this nameplate. Check the details or search again.",
+        ...(currentReviewed
+          ? { manualSuggestion: { title: currentReviewed.title, sha256: currentReviewed.sha256 } }
+          : {}),
+      });
+    }
+  }
   const respondWithManual = async (acquired: ManualAcquisitionOutcome) => {
     if (reviewedManualSha256 !== undefined) {
       const docId = (acquired.payload.manual as { docId?: string | null } | undefined)?.docId;
       const searchable = acquired.status === "complete" && docId &&
         (await listSources(ctx.tenantId, notebookId)).some((source) => source.docId === docId && source.searchable);
-      if (!searchable) return respond("reviewed_manual_unavailable", { message: acquired.payload.message });
+      if (!searchable) {
+        return respond("reviewed_manual_unavailable", {
+          ...acquired.payload,
+          message: acquired.payload.message,
+        });
+      }
     }
     return respond(acquired.status, acquired.payload);
   };

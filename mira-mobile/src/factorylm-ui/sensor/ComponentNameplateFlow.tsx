@@ -20,6 +20,7 @@ import {
   getNotebookDetail,
   recognizeComponentNameplate,
   type ComponentIdentity,
+  type ConfirmComponentResult,
   type RecognizeComponentResult,
 } from "../../api/resources";
 import {
@@ -65,7 +66,7 @@ export function ComponentNameplateFlow({
 }) {
   const [state, dispatch] = useReducer(nameplateReducer, INITIAL_NAMEPLATE_STATE);
   const fieldId = useId();
-  const [attachError, setAttachError] = useState(false);
+  const [attachFailure, setAttachFailure] = useState<ConfirmComponentResult | null>(null);
   const [transportError, setTransportError] = useState<unknown>(null);
   // ONE key for this photo's confirm — a retry replays, never duplicates.
   const [confirmKey] = useState(() => crypto.randomUUID());
@@ -114,7 +115,7 @@ export function ComponentNameplateFlow({
   const submitIdentity = async (fileId: string, identity: ComponentIdentity, reviewedManualSha256?: string) => {
     if (submitting.current) return;
     submitting.current = true;
-    setAttachError(false);
+    setAttachFailure(null);
     dispatch({ type: "confirm_submitted" });
     setTransportError(null);
     try {
@@ -140,7 +141,7 @@ export function ComponentNameplateFlow({
       // correction — the misread would otherwise stay active while the screen
       // said done (Codex round 2 F1).
       dispatch({ type: "confirm_result", result, correctionsRequested: corrections.length });
-      setAttachError(result.status === "reviewed_manual_unavailable");
+      setAttachFailure(result.status === "reviewed_manual_unavailable" ? result : null);
       if (reviewedManualSha256 || result.manual?.fileId) onDone();
     } catch (e) {
       setTransportError(e);
@@ -378,10 +379,29 @@ export function ComponentNameplateFlow({
       {state.name === "error" && (
         <>
           <div className="warnbox">
-            {attachError && state.reason === "confirm_failed"
-              ? "Couldn’t attach the matching manual as a searchable source. Try again or add the PDF from Sources."
+            {attachFailure && state.reason === "confirm_failed"
+              ? (attachFailure.message ??
+                "Couldn’t attach the matching manual as a searchable source. Try again or add the PDF from Sources.")
               : headline}
           </div>
+          {attachFailure?.manual?.fileId && (
+            <div className="meta" style={{ marginBottom: 8 }}>
+              Saved in Sources (disabled): {attachFailure.manual.filename ?? "manual.pdf"}
+            </div>
+          )}
+          {(attachFailure?.candidate?.url || attachFailure?.manual?.finalUrl) && (
+            <a
+              className="candidate-link"
+              href={attachFailure.candidate?.url ?? attachFailure.manual?.finalUrl ?? undefined}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Open the retained manual link ↗
+              <span className="candidate-link-url">
+                {attachFailure.candidate?.url ?? attachFailure.manual?.finalUrl}
+              </span>
+            </a>
+          )}
           <div className="meta" style={{ marginBottom: 8 }}>
             The photo is saved in your workspace either way.
           </div>
@@ -399,6 +419,22 @@ export function ComponentNameplateFlow({
               <span className="candidate-link-url">{state.oemRequestUrl}</span>
             </a>
           ) : null}
+          {attachFailure?.staleSuggestion && attachFailure.manualSuggestion && state.fileId && state.identity && (
+            <button
+              type="button"
+              className="btn-primary"
+              onClick={() =>
+                void submitIdentity(state.fileId!, state.identity!, attachFailure.manualSuggestion!.sha256)
+              }
+            >
+              Attach {attachFailure.manualSuggestion.title}
+            </button>
+          )}
+          {attachFailure && state.reason === "confirm_failed" && (
+            <button type="button" className="btn-primary" style={{ marginTop: 8 }} onClick={onUploadInstead}>
+              Upload a PDF instead
+            </button>
+          )}
           {state.fileId && (
             <button onClick={() => dispatch({ type: "edit_again" })}>
               Edit the details and try again

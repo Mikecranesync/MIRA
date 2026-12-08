@@ -35,6 +35,7 @@ vi.mock("@/lib/workspace-files", () => ({
   parkOrReuseFile: vi.fn(),
   linkFileToUpload: vi.fn(),
   attachFileToTargets: vi.fn(),
+  attachFileToTargetsTx: vi.fn(async () => ({ ok: true, links: [] })),
   claimIngest: vi.fn(),
   releaseIngestClaim: vi.fn(),
 }));
@@ -390,7 +391,7 @@ describe("one-tap reviewed manual", () => {
     const res = await POST(makeReq({ ...baseBody, identity, reviewedManualSha256: sha256 }), makeParams(NOTEBOOK_ID));
     const body = await res.json();
     expect(body.status).toBe(searchable ? "complete" : "reviewed_manual_unavailable");
-    expect(body.manual?.docId ?? null).toBe(searchable ? MANUAL_DOC_ID : null);
+    expect(body.manual?.docId ?? null).toBe(MANUAL_DOC_ID);
     expect(findIndexedWorkspaceFile).toHaveBeenCalledWith(session.tenantId, sha256);
     expect(listSources).toHaveBeenCalledWith(session.tenantId, NOTEBOOK_ID);
     expect(discoverManual).not.toHaveBeenCalled();
@@ -408,6 +409,30 @@ describe("one-tap reviewed manual", () => {
     expect(findIndexedWorkspaceFile).not.toHaveBeenCalled();
     expect(discoverManual).not.toHaveBeenCalled();
     expect(safeDownloadPdf).not.toHaveBeenCalled();
+  });
+
+  it("F3: preserves retained manual reference, candidate, and completeness reason when indexed text is incomplete", async () => {
+    vi.mocked(findIndexedWorkspaceFile).mockResolvedValue({
+      fileId: MANUAL_FILE_ID, uploadId: MANUAL_DOC_ID, reused: true,
+    });
+    vi.mocked(listSources).mockResolvedValue([{ docId: MANUAL_DOC_ID, searchable: false } as never]);
+    // Incomplete manual: chapter-only first page with unmapped decimal glyphs (51 A) fails completeness.
+    stubManualChunks([
+      { content: "Chapter 1: Getting Started\nRated current 5\uFFFD1 A.", page: 1 },
+      { content: "AutomationDirect GS10 Drives. Model Name: GS11N-20P2 GS11N-20P5.", page: 26 },
+    ]);
+
+    const res = await POST(makeReq({ ...baseBody, identity, reviewedManualSha256: sha256 }), makeParams(NOTEBOOK_ID));
+    const body = await res.json();
+    expect(body.status).toBe("reviewed_manual_unavailable");
+    expect(body.manual).toMatchObject({
+      fileId: MANUAL_FILE_ID,
+      docId: MANUAL_DOC_ID,
+      enabledByDefault: false,
+      completeness: expect.objectContaining({ complete: false }),
+    });
+    expect(body.candidate).toMatchObject({ url: expect.any(String), title: expect.any(String) });
+    expect(String(body.message)).toMatch(/Manual saved but left off/i);
   });
 });
 
@@ -2138,6 +2163,80 @@ describe("#4160 S7 — confirm-time acquisition is recorded for server-side reco
       expect((await res.json()).status).toBe("search_limit_reached");
       expect(claimed(queries)).toBe(false);
       expect(finishedState(queries)).toBeNull();
+    });
+  });
+
+  it("F4: stale reviewedManualSha256 does not claim acquisition or block a subsequent automatic acquisition", async () => {
+    const gs10Identity = { manufacturer: "AutomationDirect.com", model: "GS11N-20P2" };
+    const currentReviewed = reviewedManualFor(gs10Identity)!;
+    const olderDigest = "0".repeat(64);
+    await withFlag(true, async () => {
+      vi.mocked(getNotebook).mockResolvedValue({
+        ...(notebook as object),
+        manufacturer: gs10Identity.manufacturer,
+        model: gs10Identity.model,
+        catalogNumber: null,
+        identityStatus: "user_confirmed",
+      } as never);
+      const queries = lifecycleDb("wins");
+
+      const staleRes = await POST(
+        makeReq({ ...baseBody, identity: gs10Identity, reviewedManualSha256: olderDigest }),
+        makeParams(NOTEBOOK_ID),
+      );
+      const staleBody = await staleRes.json();
+      expect(staleBody.status).toBe("reviewed_manual_unavailable");
+      expect(staleBody.staleSuggestion).toBe(true);
+      expect(staleBody.manualSuggestion).toEqual({
+        title: currentReviewed.title,
+        sha256: currentReviewed.sha256,
+      });
+      expect(claimed(queries)).toBe(false);
+      expect(finishedState(queries)).toBeNull();
+
+      // Subsequent acquisition using the refreshed suggestion claims and completes normally.
+      vi.mocked(findIndexedWorkspaceFile).mockResolvedValue({
+        fileId: MANUAL_FILE_ID, uploadId: MANUAL_DOC_ID, reused: true,
+      });
+      vi.mocked(listSources).mockResolvedValue([{ docId: MANUAL_DOC_ID, searchable: true } as never]);
+      const baseImpl = vi.mocked(withTenantContext).getMockImplementation()!;
+      const manualChunks = [
+        { content: "DURApulse GS10 Drive User Manual\nOriginal Instructions", page: 1 },
+        { content: "Warnings and Trademarks", page: 3 },
+        { content: "AutomationDirect GS10 Drives. Model Name: GS11N-20P2 GS11N-20P5.", page: 26 },
+      ];
+      vi.mocked(withTenantContext).mockImplementation((async (t: string, fn: (c: unknown) => unknown) =>
+        baseImpl(t, (async (c: unknown) => {
+          const client = c as { query: (sql: string, params: unknown[]) => Promise<unknown> };
+          const orig = client.query;
+          client.query = vi.fn(async (sql: string, params: unknown[]) => {
+            if (/^\s*SELECT\b[\s\S]*prior_doc_id/.test(sql)) {
+              return { rows: [{ prior_doc: null, prior_file: null }] };
+            }
+            if (sql.includes("UPDATE equipment_notebook_sources")) {
+              const [tenant, nb, doc, matchState, enabledByDefault, evidence] =
+                params as [string, string, string, "candidate" | "verified", boolean, string];
+              const updated = await setSourceState(tenant, nb, doc, {
+                matchState, enabledByDefault, matchEvidence: JSON.parse(evidence),
+              });
+              return { rows: updated ? [{ match_state: matchState, enabled_by_default: enabledByDefault }] : [] };
+            }
+            if (sql.includes("SELECT content, source_page")) {
+              return { rows: manualChunks.map(({ content, page }) => ({ content, source_page: page })) };
+            }
+            return orig(sql, params);
+          });
+          return fn(client);
+        }) as never)) as never);
+      const nextRes = await POST(
+        makeReq({ ...baseBody, identity: gs10Identity, reviewedManualSha256: staleBody.manualSuggestion.sha256 }),
+        makeParams(NOTEBOOK_ID),
+      );
+      const nextBody = await nextRes.json();
+      expect(nextBody.status).toBe("complete");
+      expect(nextBody.manual?.docId).toBe(MANUAL_DOC_ID);
+      expect(claimed(queries)).toBe(true);
+      expect(finishedState(queries)).toBe("complete");
     });
   });
 });

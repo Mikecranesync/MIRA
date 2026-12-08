@@ -287,6 +287,42 @@ describe("success", () => {
     expect(result.manualSuggestion).toBeNull();
   });
 
+  it("F2: withholds the reviewed manual when provider and anchored OCR readings materially disagree (O vs 0)", async () => {
+    vi.mocked(defaultRecognizer).mockReturnValue({
+      name: "together-vision",
+      recognize: vi.fn().mockResolvedValue({
+        manufacturer: "AutomationDirect.com",
+        model: "GS11N-2OP2\u20115",
+        rawText: ["MODEL: GS11N\u201120P2 \u20115"],
+      }),
+    });
+
+    const result = await (await POST(makeReq(), makeParams(NOTEBOOK_ID))).json();
+    expect(result.manualSuggestion).toBeNull();
+    expect(result.candidate.model).toBe("GS11N\u201120P2");
+    expect(result.conflictingReadings).toEqual([
+      { field: "model", anchored: "GS11N\u201120P2", provider: "GS11N-2OP2\u20115" },
+    ]);
+  });
+
+  it("F2 control: still offers the reviewed manual for equivalent hyphen spellings of the exact model", async () => {
+    vi.mocked(defaultRecognizer).mockReturnValue({
+      name: "together-vision",
+      recognize: vi.fn().mockResolvedValue({
+        manufacturer: "AutomationDirect.com",
+        model: "GS11N-20P2",
+        rawText: ["MODEL: GS11N\u201120P2"],
+      }),
+    });
+
+    const result = await (await POST(makeReq(), makeParams(NOTEBOOK_ID))).json();
+    expect(result.conflictingReadings).toBeUndefined();
+    expect(result.manualSuggestion).toEqual({
+      title: "DURApulse GS10 Drive User Manual, Rev C",
+      sha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+    });
+  });
+
   it("returns the candidate, raw observation, and the notebook attachment", async () => {
     const candidate = {
       manufacturer: "Allen-Bradley",

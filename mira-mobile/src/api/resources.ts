@@ -1175,6 +1175,9 @@ export interface ConfirmComponentResult {
   discoveryReason?: string | null;
   /** The manufacturer's own manual-request page (validated by the server). */
   oemRequestUrl?: string | null;
+  /** Set when a pinned reviewed suggestion was superseded before tap; carries the refresh target if one exists. */
+  staleSuggestion?: boolean;
+  manualSuggestion?: { title: string; sha256: string };
   /** Slice 2: how many persisted visual observations this confirm promoted to
    *  technician-confirmed (0 unless the client sent unchanged observation ids
    *  for a bound-asset capture). */
@@ -1268,6 +1271,13 @@ export async function confirmComponentNameplate(
     applicability: d.applicability ?? null,
     message: d.message != null ? String(d.message) : null,
     warning: d.warning != null ? String(d.warning) : null,
+    ...(d.staleSuggestion === true ? { staleSuggestion: true } : {}),
+    ...(() => {
+      const suggestion = d.manualSuggestion as Record<string, unknown> | null | undefined;
+      return suggestion && typeof suggestion.title === "string" && typeof suggestion.sha256 === "string"
+        ? { manualSuggestion: { title: suggestion.title, sha256: suggestion.sha256 } }
+        : {};
+    })(),
     visualPromotedCount: typeof d.visualPromotedCount === "number" ? d.visualPromotedCount : 0,
     visualCorrectedCount: typeof d.visualCorrectedCount === "number" ? d.visualCorrectedCount : 0,
     visualCorrectionMismatches: Array.isArray(d.visualCorrectionMismatches)
