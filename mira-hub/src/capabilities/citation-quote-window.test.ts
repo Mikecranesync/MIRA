@@ -225,6 +225,30 @@ describe("G01 diagnostic row boundaries", () => {
       .toContainEqual({ citationId: "1", reason: "row" });
   });
 
+  it("keeps fast and slow flashing as different lamp states (R6 F15)", () => {
+    const chunks = cite([
+      "RUN | ERR | Comments",
+      "On | Fast flashing | Communication lost. Check the network cable.",
+      "On | Slow flashing | Firmware update in progress. Wait for it to finish.",
+      "On | Off | Normal operation.",
+    ].join("\n"));
+    for (const slow of ["SCY ERR is flashing slowly, what does that mean?", "SCY ERR slow flashing, what does that mean?"]) {
+      const text = diagnosticEvidence(chunks, slow).map((c) => c.content).join("\n");
+      expect(text).toContain("Firmware update in progress");
+      expect(text).not.toMatch(/Communication lost|network cable/);
+      expect(citationSupportGaps("A slow ERR flash means a firmware update is in progress [1].", chunks, slow)).toEqual([]);
+      expect(citationSupportGaps("It means communication was lost; check the network cable [1].", chunks, slow))
+        .toContainEqual({ citationId: "1", reason: "row" });
+    }
+    const fast = "SCY ERR flashing fast, what does that mean?";
+    expect(diagnosticEvidence(chunks, fast).map((c) => c.content).join("\n")).not.toContain("Firmware update");
+    // An unspecified rate keeps both alternatives rather than resolving to one meaning.
+    const either = diagnosticEvidence(chunks, "SCY ERR flashing, what does that mean?").map((c) => c.content).join("\n");
+    expect(either).toContain("Communication lost");
+    expect(either).toContain("Firmware update in progress");
+    expect(either).not.toContain("Normal operation");
+  });
+
   it("keeps an F004 procedure that shares the table's chunk (R5 F13)", () => {
     const chunks = cite([
       "F003 Power Loss Check input fuses.",

@@ -18,7 +18,7 @@ import { citationSourceKey } from "./citation-source-key";
 import { modelVisibleChunks } from "./context-selection";
 import { hasNegation } from "./manual-applicability";
 import { extractManualSafetyStatement } from "./manual-safety-statement";
-import { diagnosticFaultCodes, diagnosticLampConditions, diagnosticLampStates, diagnosticProsePassages, diagnosticRowScope } from "./table-rows";
+import { diagnosticFaultCodes, diagnosticLampConditions, diagnosticLampStates, diagnosticProsePassages, diagnosticRowScope, sameLedState } from "./table-rows";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Root } from "mdast";
@@ -851,7 +851,7 @@ export function diagnosticRowSupportGaps(
     const ids = [...region.matchAll(MARKER_RE)].map((match) => match[1]);
     const statedLamps = askedLamps.length ? diagnosticLampStates(region) : [];
     const wrongState = statedLamps.some(({ lamp, state, negated }) => askedLamps.some((asked) =>
-      asked.lamp === lamp && (negated ? asked.state === state : asked.state !== state)));
+      asked.lamp === lamp && (negated ? sameLedState(asked.state, state) : !sameLedState(asked.state, state))));
     const namesAdjacentRow = terms.some((term) => termOnPage(term, alternatives));
     const namesOwnRow = terms.some((term) => termOnPage(term, targetTerms) && !termOnPage(term, questionTerms));
     const citesOwnRow = ids.some((id) => pages[Number(id) - 1]?.some((text) => own.some((row) => text.includes(row))));

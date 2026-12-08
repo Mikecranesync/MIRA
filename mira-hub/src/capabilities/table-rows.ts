@@ -77,10 +77,23 @@ const CODE_ROW = /^[ \t]*(?:\|[ \t]*)?((?:0x[0-9a-f]{3,4}|[a-z]{1,3}\d{2,4}[a-z]
 const CODE_ROW_START = new RegExp(CODE_ROW.source, "i");
 const LED_STATE = /\b(flashing|flashes|flash|blinking|blinks|blink|solid|steady|on|off)\b/i;
 
+const FLASH_RATE = String.raw`fast|rapid(?:ly)?|quick(?:ly)?|slow(?:ly)?`;
+
+/** A printed flash rate is part of the state: fast and slow flashing mean different things (R6 F15). */
 function ledState(value: string): string {
   const word = LED_STATE.exec(value)?.[1].toLowerCase();
   if (word === "solid" || word === "steady") return "on";
-  return word?.startsWith("flash") || word?.startsWith("blink") ? "flashing" : word ?? "";
+  if (!(word?.startsWith("flash") || word?.startsWith("blink"))) return word ?? "";
+  const rate = new RegExp(String.raw`\b(${FLASH_RATE})\b`, "i").exec(value)?.[1].toLowerCase();
+  return rate ? (rate.startsWith("slow") ? "flashing-slow" : "flashing-fast") : "flashing";
+}
+
+/** A state with no printed rate matches either rate; an explicit rate never matches the other. */
+export function sameLedState(question: string, row: string): boolean {
+  const asked = question.split("/");
+  const printed = row.split("/");
+  return asked.length === printed.length && asked.every((state, index) => state === printed[index] ||
+    (state === "flashing" && printed[index].startsWith("flashing-")) || (printed[index] === "flashing" && state.startsWith("flashing-")));
 }
 
 type DiagnosticRowScope = { own: string[]; adjacent: string[]; excerpt: string };
@@ -130,7 +143,7 @@ const LED_LABELED_ROW = /^\s*\|?\s*(RUN|ERR|COM|CH\d+)\s*(?:LED\b)?[ \t|:–-]+(
 type LampState = { lamp: string; state: string; negated: boolean };
 
 const LED_LAMP = /^(?:RUN|ERR|COM|CH\d+)$/;
-const LED_NAMED_STATE = /\b(RUN|ERR|COM|CH\d+)[ \t]*(?:LED\b[ \t]*)?(?:is[ \t]+)?[ \t:–-]*(?:(not|isn['’]t)[ \t]+)?(flashing|flashes|flash|blinking|blinks|blink|solid|steady|on|off)\b/gi;
+const LED_NAMED_STATE = new RegExp(String.raw`\b(RUN|ERR|COM|CH\d+)[ \t]*(?:LED\b[ \t]*)?(?:is[ \t]+)?[ \t:–-]*(?:(not|isn['’]t)[ \t]+)?((?:(?:${FLASH_RATE})[ \t]+)?(?:flashing|flashes|flash|blinking|blinks|blink|solid|steady|on|off)(?:[ \t]+(?:${FLASH_RATE})\b)?)\b`, "gi");
 /** A second state joined to a named lamp's state without its own lamp name. */
 const COORDINATED_STATE = /^(?:[ \t]*[,/][ \t]*|[ \t]+(?:or|and|nor|vs\.?|versus)[ \t]+)(?:(?:is|it['’]?s)[ \t]+)?(?:(?:not|isn['’]t)[ \t]+)?(?:flashing|flashes|flash|blinking|blinks|blink|solid|steady|on|off)\b/i;
 
@@ -211,10 +224,10 @@ function ledRows(lines: string[], indicators: readonly LampState[]): DiagnosticR
 
 function matchRows(rows: DiagnosticRow[], key: string): DiagnosticRowScope | null {
   if (rows.length === 0) return null;
-  const own = rows.filter((row) => row.key === key);
+  const own = rows.filter((row) => sameLedState(key, row.key));
   return {
     own: own.map((row) => row.text),
-    adjacent: rows.filter((row) => row.key !== key).map((row) => row.text),
+    adjacent: rows.filter((row) => !own.includes(row)).map((row) => row.text),
     excerpt: own.flatMap((row, index) => row.header && row.header !== own[index - 1]?.header
       ? [row.header, row.text] : [row.text]).join("\n"),
   };
