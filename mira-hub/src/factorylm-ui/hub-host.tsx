@@ -918,7 +918,11 @@ export function HubShellHost() {
       ? contextFor(metaFor(originDetail.notebook, sel, null, startedAt, originDetail.sources))
       : { ...EMPTY_FIXTURE.activeContext, projectId: projectIdForNotebook(sel.notebookId), capturedAt: startedAt };
     const exchange = { id, clientRequestId: outBody.clientRequestId, recoveryId, question, context, startedAt, outgoingId };
-    setLive({ ...exchange, content: "", citations: [], result: null, stopped: false });
+    // Show the accepted send immediately, even while the POST is waiting for headers.
+    setLive({
+      ...exchange, content: "", citations: [], result: null, stopped: false,
+      progress: outBody.sourceDocIds.length > 0 ? "searching_documentation" : "finding_equipment",
+    });
 
     let componentLabel: string | null = null;
     let attemptId: string | null = null;
@@ -1016,7 +1020,13 @@ export function HubShellHost() {
         setLive((cur) => (cur && cur.id === id ? { ...cur, content, citations: cits } : cur));
       }, stop.current(), {
         onAttempt: (id) => { attemptId = id; },
-        onProgress: (stage) => setLive((cur) => (cur && cur.id === id ? { ...cur, progress: stage } : cur)),
+        onProgress: (stage) => setLive((cur) => {
+          if (!cur || cur.id !== id || cur.progress === stage) return cur;
+          // The server resolves identity before it searches the selected manuals.
+          // Keep the send acknowledgement visible until the server has a new beat.
+          if (stage === "finding_equipment" && cur.progress === "searching_documentation") return cur;
+          return { ...cur, progress: stage };
+        }),
         onManualSearchStatus: (status) => {
           const active = selectionRef.current;
           if (!hostMountedRef.current || abortRef.current !== ctrl || ctrl.signal.aborted ||
