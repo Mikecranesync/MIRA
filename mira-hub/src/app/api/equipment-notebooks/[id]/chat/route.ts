@@ -784,31 +784,135 @@ const MIN_CITED_ANSWER_CHARS = 25;
  * and an invented `[9]` resolves to no shipped citation. Exported for tests.
  */
 /**
- * Strip orphaned `[n]` citation markers from prose while leaving fenced and
- * inline code spans untouched (#6405). Used when a turn ships zero citations
- * (refusal, general-reasoning, or rejected replacement) so raw `[1][3]` never
- * appears beside a "not grounded" caption with no clickable page chips.
+ * Strip orphaned `[n]` citation markers from prose while leaving fenced
+ * (backtick and tilde) and matching-run inline code spans untouched (#6405).
+ * Used when a turn ships zero citations (refusal, general-reasoning, or
+ * rejected replacement) so raw `[1][3]` never appears beside a "not grounded"
+ * caption with no clickable page chips.
  */
-export function stripOrphanCitationMarkers(text: string): string {
-  const code: string[] = [];
-  const stash = (raw: string) => `\u0000${code.push(raw) - 1}\u0000`;
-  const prose = text
-    .replace(/```[^\n`]*\n?[\s\S]*?```/g, stash)
-    .replace(/`[^`]*`/g, stash);
+function stripProseCitations(prose: string): string {
   return prose
     .replace(/[ \t]*\[\d+\]/g, "")
-    .replace(/([ \t]+)([.,;:!?])/g, "$2")
-    .replace(/\u0000(\d+)\u0000/g, (_m, i: string) => code[Number(i)] ?? "");
+    .replace(/([ \t]+)([.,;:!?])/g, "$2");
+}
+
+export function stripOrphanCitationMarkers(text: string): string {
+  const out: string[] = [];
+  let proseStart = 0;
+  let i = 0;
+  const n = text.length;
+
+  while (i < n) {
+    // Fenced code blocks at line start: 0-3 leading spaces + 3+ backticks or tildes.
+    if (i === 0 || text[i - 1] === "\n") {
+      let p = i;
+      let spaces = 0;
+      while (p < n && text[p] === " " && spaces < 3) {
+        p++;
+        spaces++;
+      }
+      const ch = text[p];
+      if (ch === "`" || ch === "~") {
+        let runEnd = p;
+        while (runEnd < n && text[runEnd] === ch) runEnd++;
+        const fenceLen = runEnd - p;
+        if (fenceLen >= 3) {
+          const lineEnd = text.indexOf("\n", runEnd);
+          const info = lineEnd === -1 ? text.slice(runEnd) : text.slice(runEnd, lineEnd);
+          // CommonMark: backtick fence info strings cannot contain backticks.
+          if (ch === "~" || !info.includes("`")) {
+            if (i > proseStart) out.push(stripProseCitations(text.slice(proseStart, i)));
+            let scan = lineEnd === -1 ? n : lineEnd + 1;
+            let blockEnd = n;
+            while (scan < n) {
+              const nextNl = text.indexOf("\n", scan);
+              const rawLine = nextNl === -1 ? text.slice(scan) : text.slice(scan, nextNl);
+              const trimmed = rawLine.replace(/^ {0,3}/, "").replace(/[ \t\r]+$/, "");
+              if (trimmed.length >= fenceLen && [...trimmed].every((c) => c === ch)) {
+                blockEnd = nextNl === -1 ? n : nextNl + 1;
+                break;
+              }
+              if (nextNl === -1) break;
+              scan = nextNl + 1;
+            }
+            out.push(text.slice(i, blockEnd));
+            i = blockEnd;
+            proseStart = i;
+            continue;
+          }
+        }
+      }
+    }
+
+    // Inline code spans: opening run of N backticks closed by exact run of N backticks.
+    if (text[i] === "`") {
+      let runEnd = i;
+      while (runEnd < n && text[runEnd] === "`") runEnd++;
+      const ticks = runEnd - i;
+      let search = runEnd;
+      let closeEnd = -1;
+      while (search < n) {
+        const nextTick = text.indexOf("`", search);
+        if (nextTick === -1) break;
+        let closeRunEnd = nextTick;
+        while (closeRunEnd < n && text[closeRunEnd] === "`") closeRunEnd++;
+        if (closeRunEnd - nextTick === ticks) {
+          closeEnd = closeRunEnd;
+          break;
+        }
+        search = closeRunEnd;
+      }
+      if (closeEnd !== -1) {
+        if (i > proseStart) out.push(stripProseCitations(text.slice(proseStart, i)));
+        out.push(text.slice(i, closeEnd));
+        i = closeEnd;
+        proseStart = i;
+        continue;
+      }
+      i = runEnd;
+      continue;
+    }
+
+    i++;
+  }
+
+  if (proseStart < n) out.push(stripProseCitations(text.slice(proseStart)));
+  return out.join("");
 }
 
 export function isCitedPartialAnswer(answer: string, citations: EvidenceCitation[]): boolean {
-  const kept = answer
-    .split(/(?<=[.!?])\s+|;\s+/)
-    .filter((sentence) => !sentenceIsRefusal(sentence))
-    .join(" ")
-    .trim();
-  if (kept.replace(/\s*\[\d+\]/g, "").trim().length < MIN_CITED_ANSWER_CHARS) return false;
-  return citationsUsedInAnswer(kept, citations).length > 0;
+  const kept: string[] = [];
+  for (const sentence of answer.split(/(?<=[.!?])\s+/)) {
+    const trimmed = sentence.trim();
+    if (!trimmed) continue;
+    if (!trimmed.includes(";")) {
+      if (!sentenceIsRefusal(trimmed)) kept.push(trimmed);
+      continue;
+    }
+    const clauses = trimmed.split(/;\s+/).map((c) => c.trim()).filter(Boolean);
+    const sentenceHasEvidence = EVIDENCE_PHRASE_RE.test(refusalText(trimmed));
+    // If any clause is a pronoun-led / dependent refusal (refusal phrasing
+    // without its own evidence noun, inheriting the evidence subject across
+    // the semicolon), drop the whole sentence so a refusal like "The supplied
+    // manual is the only reference available; it does not specify X [1]"
+    // cannot survive via its setup or citation clause.
+    if (
+      sentenceHasEvidence &&
+      clauses.some((clause) => {
+        const folded = refusalText(clause);
+        return refusalPhraseIn(folded) && !EVIDENCE_PHRASE_RE.test(folded);
+      })
+    ) {
+      continue;
+    }
+    for (const clause of clauses) {
+      if (!sentenceIsRefusal(clause)) kept.push(clause);
+    }
+  }
+  const citedFragments = kept.filter((frag) => citationsUsedInAnswer(frag, citations).length > 0);
+  if (citedFragments.length === 0) return false;
+  const citedText = citedFragments.join(" ").replace(/\s*\[\d+\]/g, "").trim();
+  return citedText.length >= MIN_CITED_ANSWER_CHARS;
 }
 
 /**

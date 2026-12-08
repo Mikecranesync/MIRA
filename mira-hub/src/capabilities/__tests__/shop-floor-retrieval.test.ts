@@ -90,6 +90,35 @@ describe("shop-floor specification shorthand", () => {
     expect(terms).toMatch(/\b0\.75 kW\b/i);
     expect(rankFor(question, genericInstall, fuseTable)[0]).toBe(fuseTable);
   });
+
+  it("parses leading-dot horsepower (.5hp) identically to 0.5hp and avoids 5 HP leakage (#6422 F2)", () => {
+    const dotHalf = expandIndustrialQuery("fues size for 240v .5hp");
+    const zeroHalf = expandIndustrialQuery("fues size for 240v 0.5hp");
+
+    expect(dotHalf.variants.at(-1)).toEqual(zeroHalf.variants.at(-1));
+    const terms = dotHalf.variants.join(" ");
+    expect(terms).toContain("0.5 HP");
+    expect(terms).toContain("0.4 kW");
+    expect(terms).not.toMatch(/\b3\.7 kW\b|\b4\.0 kW\b|(?<![\d.])5 HP\b/);
+
+    const halfHpRow = {
+      ...m172Chunk(
+        18,
+        0.75,
+        "Fuse and Circuit Breaker Ratings — 200-240V AC Input: 22F-A2P5N103 0.4 kW (0.5 HP) — Max Fuse 10 A, Circuit Breaker 10 A.",
+      ),
+      docId: "pf4m-22f-um001e",
+    };
+    const fiveHpRow = {
+      ...m172Chunk(
+        18,
+        0.85,
+        "Fuse and Circuit Breaker Ratings — 200-240V AC Input: 22F-A017N103 3.7 kW / 4.0 kW (5 HP) — Max Fuse 40 A, Circuit Breaker 40 A.",
+      ),
+      docId: "pf4m-22f-um001e",
+    };
+    expect(rankFor("fues size for 240v .5hp", fiveHpRow, halfHpRow)[0]).toBe(halfHpRow);
+  });
 });
 
 describe("shop-floor follow-up retrieval", () => {

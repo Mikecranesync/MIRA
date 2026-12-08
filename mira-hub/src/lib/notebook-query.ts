@@ -79,10 +79,11 @@ const HP_TO_KW: Readonly<Record<string, string>> = {
   "20": "15 kW",
 };
 
-function fuseRatingExpansion(query: string): string | null {
+function fuseRatingExpansion(query: string): { terms: string; phrases: string[] } | null {
   if (!FUSE_SIZING_ASK.test(query)) return null;
   const parts = ["fuse circuit breaker branch circuit ratings amps"];
-  const voltMatch = /\b(\d{3})\s*v(?:ac|dc)?\b/i.exec(query);
+  const phrases: string[] = [];
+  const voltMatch = /(?<![\w.])(\d{3})\s*v(?:ac|dc)?\b/i.exec(query);
   if (voltMatch) {
     const v = Number(voltMatch[1]);
     parts.push(`${v}V`);
@@ -90,14 +91,20 @@ function fuseRatingExpansion(query: string): string | null {
     else if (v >= 380 && v <= 480) parts.push("380-480V");
     else if (v >= 100 && v <= 120) parts.push("100-120V");
   }
-  const hpMatch = /\b(\d+(?:\.\d+)?)\s*hp\b/i.exec(query);
+  const hpMatch = /(?<![\w.])(\d+(?:\.\d+)?|\.\d+)\s*hp\b/i.exec(query);
   if (hpMatch) {
     const rawHp = String(Number(hpMatch[1]));
     parts.push(`${rawHp} HP`);
+    phrases.push(`${rawHp} HP`);
     const kw = HP_TO_KW[rawHp];
-    if (kw) parts.push(kw);
+    if (kw) {
+      parts.push(kw);
+      for (const kwRating of kw.match(/\d+(?:\.\d+)?\s*kW/gi) ?? []) {
+        phrases.push(kwRating);
+      }
+    }
   }
-  return parts.join(" ");
+  return { terms: parts.join(" "), phrases };
 }
 
 /** Domain synonym expansion: each trigger (matched as a whole phrase, case-
@@ -438,8 +445,8 @@ export function expandIndustrialQuery(query: string): ExpandedQuery {
   } else if (DROP_COUNT_ASK.test(q) && queryProtocolFamily(q)) {
     synTerms.add(STATION_COUNT_TERMS);
   }
-  const fuseTerms = fuseRatingExpansion(q);
-  if (fuseTerms) synTerms.add(fuseTerms);
+  const fuseExpansion = fuseRatingExpansion(q);
+  if (fuseExpansion) synTerms.add(fuseExpansion.terms);
   if (asksAboutMixedRelayVoltages(q)) synTerms.add("hazardous non-hazardous voltages relay contacts safety distances");
   if (isRelayLatchReset(q)) synTerms.add("relay latch manual deactivation front buttons validate");
 
@@ -479,7 +486,10 @@ export function expandIndustrialQuery(query: string): ExpandedQuery {
   const quotedCodes = quoted.filter(token => /^[A-Za-z0-9_.-]+$/.test(token)
     && (codeLike(token) || /^[A-Z]{2,}$/.test(token)));
   const codeTokens = [...new Set([...extractCodeTokens(q), ...quotedCodes])].slice(0, 8);
-  const phrases = quoted.filter(phrase => !codeTokens.includes(phrase));
+  const phrases = [
+    ...quoted.filter(phrase => !codeTokens.includes(phrase)),
+    ...(fuseExpansion?.phrases ?? []),
+  ];
 
   // Build variants: original first (precision), then original + each synonym
   // group folded in (recall in manufacturer vocabulary). Cap to keep round-trips
@@ -724,7 +734,15 @@ export function rerankChunks<T extends Rerankable>(
         exactHit = true;
       }
     }
-    for (const p of phrases) if (p && text.includes(p)) score += 2.0;
+    for (const p of phrases) {
+      if (!p) continue;
+      if (/^\d/.test(p)) {
+        const escaped = p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        if (new RegExp(`(?<![\\d.])${escaped}\\b`, "i").test(text)) score += 2.0;
+      } else if (text.includes(p)) {
+        score += 2.0;
+      }
+    }
     let synHits = 0;
     for (const s of synTerms) if (text.includes(s)) synHits++;
     score += Math.min(synHits, 4) * 0.4;

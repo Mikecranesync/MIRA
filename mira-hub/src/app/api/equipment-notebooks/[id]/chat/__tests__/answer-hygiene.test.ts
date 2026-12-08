@@ -286,10 +286,26 @@ describe("#3953 — a cited partial answer is not a refusal", () => {
     expect(refusalVerdict(rs485Answer, { docGrounded: true, citations: cites })).toBe(false);
   });
 
-  it("stripOrphanCitationMarkers removes raw [1][3] in prose without touching code spans (#6405)", () => {
+  it("5. pronoun-led refusal across a semicolon stays a refusal even when cited (#6422 F1)", () => {
+    const pronounRefusal =
+      "The supplied manual is the only reference available; it does not specify the requested current draw [1].";
+    expect(isRefusal(pronounRefusal)).toBe(true);
+    expect(isCitedPartialAnswer(pronounRefusal, cites)).toBe(false);
+    expect(refusalVerdict(pronounRefusal, { docGrounded: true, citations: cites })).toBe(true);
+
+    const setupCitedRefusal =
+      "The supplied manual [1] is the only reference available; it does not specify the requested current draw.";
+    expect(isRefusal(setupCitedRefusal)).toBe(true);
+    expect(isCitedPartialAnswer(setupCitedRefusal, cites)).toBe(false);
+    expect(refusalVerdict(setupCitedRefusal, { docGrounded: true, citations: cites })).toBe(true);
+  });
+
+  it("stripOrphanCitationMarkers removes raw [1][3] in prose without touching backtick or tilde code (#6405, #6422 F3)", () => {
     expect(stripOrphanCitationMarkers("The manual does not specify a fixed length [1][3]."))
       .toBe("The manual does not specify a fixed length.");
     expect(stripOrphanCitationMarkers("Check `arr[1]` and ```\nx[2]\n``` without citation [3]."))
       .toBe("Check `arr[1]` and ```\nx[2]\n``` without citation.");
+    expect(stripOrphanCitationMarkers("See:\n~~~\nx[2]\n~~~\nand ``inner `tick` y[4]`` with prose [1]."))
+      .toBe("See:\n~~~\nx[2]\n~~~\nand ``inner `tick` y[4]`` with prose.");
   });
 });
