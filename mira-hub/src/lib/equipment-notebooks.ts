@@ -1449,15 +1449,23 @@ export type StoredNotebookTurn = {
   evidence: unknown[];
   model: string | null;
   basis: string | null;
+  createdAt?: string;
 };
 
 export type NotebookTurnRequestClaim =
-  | { status: "claimed"; claimToken: string }
+  | { status: "claimed"; claimToken: string; createdAt?: string }
   | { status: "in_progress" }
   | { status: "mismatch" }
   | { status: "replay"; turn: StoredNotebookTurn };
 
+function isoTimestamp(value: unknown): string | undefined {
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? undefined : value.toISOString();
+  if (typeof value === "string" && value.trim()) return value.trim();
+  return undefined;
+}
+
 function storedNotebookTurn(row: Record<string, unknown>): StoredNotebookTurn {
+  const createdAt = isoTimestamp(row.created_at_iso ?? row.created_at);
   return {
     id: String(row.id),
     question: String(row.question),
@@ -1469,6 +1477,7 @@ function storedNotebookTurn(row: Record<string, unknown>): StoredNotebookTurn {
     evidence: Array.isArray(row.evidence) ? row.evidence : [],
     model: row.model == null ? null : String(row.model),
     basis: row.basis == null ? null : String(row.basis),
+    ...(createdAt ? { createdAt } : {}),
   };
 }
 
@@ -1580,7 +1589,9 @@ export async function claimNotebookTurnRequest(
          RETURNING t.client_request_claim_token::text AS claim_token,
                    t.client_request_state, t.client_request_payload,
                    t.id::text, t.question, t.answer_status, t.answer_text,
-                   t.enabled_source_doc_ids, t.evidence, t.model, t.basis
+                   t.enabled_source_doc_ids, t.evidence, t.model, t.basis,
+                   t.created_at,
+                   to_char(t.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at_iso
        )
        SELECT CASE
                 WHEN claimed.question <> $5
@@ -1594,7 +1605,8 @@ export async function claimNotebookTurnRequest(
               claimed.claim_token, claimed.id, claimed.question,
               claimed.answer_status, claimed.answer_text,
               claimed.enabled_source_doc_ids, claimed.evidence,
-              claimed.model, claimed.basis
+              claimed.model, claimed.basis,
+              claimed.created_at, claimed.created_at_iso
          FROM claimed CROSS JOIN candidate`,
       [
         notebookId,
@@ -1609,8 +1621,9 @@ export async function claimNotebookTurnRequest(
     const row = res.rows[0] as Record<string, unknown> | undefined;
     if (!row) throw new NotebookNotFoundError(notebookId);
     const status = String(row.claim_status);
+    const createdAt = isoTimestamp(row.created_at_iso ?? row.created_at);
     if (status === "replay") return { status, turn: storedNotebookTurn(row) };
-    if (status === "claimed") return { status, claimToken: String(row.claim_token) };
+    if (status === "claimed") return { status, claimToken: String(row.claim_token), ...(createdAt ? { createdAt } : {}) };
     if (status === "in_progress" || status === "mismatch") return { status };
     throw new Error(`unexpected notebook request claim status: ${status}`);
   });
@@ -1938,10 +1951,11 @@ export async function listTurns(
           AND n.equipment_entity_id IS NOT DISTINCT FROM $${equipmentParam}::text
           AND (n.equipment_entity_id IS NULL OR n.asset_confirmed_at IS NOT NULL))`;
     const res = await c.query(
-      `SELECT id, thread_id, question, answer_status, answer_text, evidence, basis, created_at, owner_user_id, client_request_id, equipment_entity_id
+      `SELECT id, thread_id, question, answer_status, answer_text, evidence, basis, created_at, created_at_iso, owner_user_id, client_request_id, equipment_entity_id
          FROM (
-           SELECT id::text AS id, thread_id, question, answer_status, answer_text, evidence, basis, created_at, owner_user_id,
-                  client_request_id::text AS client_request_id, equipment_entity_id
+           SELECT id::text AS id, thread_id, question, answer_status, answer_text, evidence, basis, created_at,
+                  to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at_iso,
+                  owner_user_id, client_request_id::text AS client_request_id, equipment_entity_id
             FROM equipment_notebook_turns
             WHERE tenant_id = $1::uuid AND notebook_id = $2::uuid
               AND client_request_state = 'complete'
@@ -1963,7 +1977,7 @@ export async function listTurns(
       answerText: (r.answer_text as string) ?? null,
       evidence: Array.isArray(r.evidence) ? (r.evidence as unknown[]) : [],
       basis: (r.basis as string) ?? null,
-      createdAt: String(r.created_at),
+      createdAt: isoTimestamp(r.created_at_iso ?? r.created_at) ?? String(r.created_at),
       ownerUserId: r.owner_user_id == null ? null : String(r.owner_user_id),
       sharedLegacy: r.owner_user_id == null,
       clientRequestId: r.client_request_id == null ? null : String(r.client_request_id),
