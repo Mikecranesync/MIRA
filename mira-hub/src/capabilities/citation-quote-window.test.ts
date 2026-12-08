@@ -201,6 +201,30 @@ describe("G01 diagnostic row boundaries", () => {
     expect(citationSupportGaps("F004 is undervoltage. Monitor incoming AC line voltage [1].", chunks, f004Question)).toEqual([]);
   });
 
+  it("treats every row of a run of other-family codes in the same table as adjacent (R6 F12)", () => {
+    const rows = [
+      "F003 Power Loss Check input fuses.",
+      "F004 UnderVoltage Monitor incoming AC line voltage.",
+      "0x14A0 Network Timeout Reset the network adapter.",
+      "0x14B0 Wiring Fault Check fieldbus wiring.",
+      "0x14C0 Encoder Loss Inspect the encoder cable.",
+    ];
+    // Runs of one, two and three foreign-family rows after F004, and a run before the table's own rows.
+    for (const content of [rows.slice(0, 4), rows, [rows[2], rows[3], rows[0], rows[1]]].map((r) => r.join("\n"))) {
+      const chunks = cite(content);
+      expect(diagnosticEvidence(chunks, f004Question).map((c) => c.content)).toEqual(["F004 UnderVoltage Monitor incoming AC line voltage."]);
+      for (const borrowed of ["check fieldbus wiring", "reset the network adapter"]) {
+        expect(citationSupportGaps(`F004 means undervoltage and you should ${borrowed} [1].`, chunks, f004Question))
+          .toContainEqual({ citationId: "1", reason: "row" });
+      }
+      // Control: the supported F004 answer still passes.
+      expect(citationSupportGaps("F004 is undervoltage. Monitor incoming AC line voltage [1].", chunks, f004Question)).toEqual([]);
+    }
+    const three = cite(rows.join("\n"));
+    expect(citationSupportGaps("F004 means undervoltage; inspect the encoder cable [1].", three, f004Question))
+      .toContainEqual({ citationId: "1", reason: "row" });
+  });
+
   it("keeps an F004 procedure that shares the table's chunk (R5 F13)", () => {
     const chunks = cite([
       "F003 Power Loss Check input fuses.",

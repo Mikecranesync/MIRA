@@ -96,11 +96,19 @@ function codeRows(text: string, key: string): DiagnosticRow[] {
   const family = codeFamily(key);
   const starts = [...text.matchAll(CODE_ROW)];
   const inFamily = starts.map((hit) => codeFamily(hit[1].toLowerCase()) === family);
+  // Table boundaries come from layout, never from code family: consecutive code rows belong to
+  // one table unless prose follows a blank line between them (R6 F12).
+  const table: number[] = [];
+  starts.forEach((hit, index) => {
+    const before = index === 0 ? "" : text.slice(starts[index - 1].index, hit.index);
+    table.push(index === 0 ? 0 : table[index - 1] + (/\r?\n[ \t]*\r?\n[\s\S]*\S/.test(before) ? 1 : 0));
+  });
+  const familyTables = new Set(table.filter((_, index) => inFamily[index]));
   const rows = starts.flatMap((hit, index) => {
     const rowKey = hit[1].toLowerCase();
-    // A row from another code family directly next to this family's rows is a neighbor in the
-    // same table: never selected, but kept as adjacent-row evidence for the verifier (R5 F12).
-    if (!inFamily[index] && !inFamily[index - 1] && !inFamily[index + 1]) return [];
+    // Every row of another code family in the same table as this family's rows is a neighbor:
+    // never selected, but kept as adjacent-row evidence for the verifier (R5/R6 F12).
+    if (!inFamily[index] && !familyTables.has(table[index]) && !inFamily[index - 1] && !inFamily[index + 1]) return [];
     // Every recognized code ends the previous row, even if it is from another family.
     // A blank line also ends a wrapped row before unrelated prose, and so does a line that
     // opens with a printed safety marker: that notice is page prose, not this row's text.
