@@ -321,3 +321,156 @@ it.each([
   expect(screen.queryByText(/Saved in Sources \(disabled\)/)).toBeNull();
   expect(screen.queryByText(/is now a searchable source in this notebook\./)).toBeNull();
 });
+
+it("F9: retains replacement manual digest across transport retry exhaustion and never reoffers the obsolete digest", async () => {
+  const oldSha = "a".repeat(64);
+  const newSha = "b".repeat(64);
+  const sentDigests: Array<string | undefined> = [];
+  let confirmAttempts = 0;
+
+  const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.includes("/nameplate/recognize/")) {
+      return new Response(
+        JSON.stringify({
+          fileId: "f-f9",
+          candidate: { manufacturer: "AutomationDirect", model: "GS11N-20P2" },
+          manualSuggestion: { title: "DURApulse GS10 Drive User Manual, Rev C", sha256: oldSha },
+          rawObservation: null,
+          visualObservations: [],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (url.includes("/nameplate/confirm/")) {
+      confirmAttempts += 1;
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      sentDigests.push(body.reviewedManualSha256);
+      if (confirmAttempts === 1) {
+        return new Response(
+          JSON.stringify({
+            status: "reviewed_manual_unavailable",
+            staleSuggestion: true,
+            message: "A newer reviewed manual is available for this nameplate.",
+            manualSuggestion: { title: "DURApulse GS10 Drive User Manual, Rev D", sha256: newSha },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      // Request 2 (attempts 2 and 3 — initial try + keyed mutation retry): exhaust transport retries.
+      if (confirmAttempts <= 3) {
+        throw new TypeError("network down");
+      }
+      return new Response(
+        JSON.stringify({
+          status: "complete",
+          manual: {
+            fileId: "gs10-v2-file",
+            docId: "gs10-v2-doc",
+            filename: "GS10_v2.pdf",
+            matchState: "verified",
+            indexed: true,
+            chunkCount: 120,
+          },
+          candidate: null,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    throw new Error(`unexpected fetch: ${url}`);
+  });
+  vi.stubGlobal("fetch", fetch);
+  const { ComponentNameplateFlow } = await import("../ComponentNameplateFlow");
+
+  render(
+    <ComponentNameplateFlow
+      notebookId="nb1"
+      photo={new File(["photo"], "plate.jpg", { type: "image/jpeg" })}
+      onDone={() => {}}
+      onCancel={() => {}}
+      onUploadInstead={() => {}}
+    />,
+  );
+
+  // 1. Submit initial stale offer A -> server returns replacement B.
+  fireEvent.click(await screen.findByRole("button", { name: "Attach DURApulse GS10 Drive User Manual, Rev C" }));
+  const replacementBtn = await screen.findByRole("button", { name: "Attach DURApulse GS10 Drive User Manual, Rev D" });
+
+  // 2. Tap B -> exhausts transport retries.
+  fireEvent.click(replacementBtn);
+  expect(await screen.findByText("Network problem — check connectivity and retry.")).toBeTruthy();
+
+  // Error screen must still offer B directly and NEVER reoffer A.
+  expect(screen.getByRole("button", { name: "Attach DURApulse GS10 Drive User Manual, Rev D" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Attach DURApulse GS10 Drive User Manual, Rev C" })).toBeNull();
+
+  // 3. Edit details and return to the same identity -> still offers B, NEVER A.
+  fireEvent.click(screen.getByRole("button", { name: "Edit the details and try again" }));
+  expect(await screen.findByRole("button", { name: "Attach DURApulse GS10 Drive User Manual, Rev D" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Attach DURApulse GS10 Drive User Manual, Rev C" })).toBeNull();
+
+  // Changing identity invalidates the suggestion until returning to the bound identity.
+  const modelInput = screen.getByLabelText("Model") as HTMLInputElement;
+  fireEvent.change(modelInput, { target: { value: "GS11N-20P5" } });
+  expect(screen.queryByRole("button", { name: /Attach DURApulse/ })).toBeNull();
+  expect(screen.getByRole("button", { name: "Find the manual for this component" })).toBeTruthy();
+
+  // Returning to the original identity still never reoffers obsolete A.
+  fireEvent.change(modelInput, { target: { value: "GS11N-20P2" } });
+  expect(screen.queryByRole("button", { name: "Attach DURApulse GS10 Drive User Manual, Rev C" })).toBeNull();
+  const retryFromForm = screen.getByRole("button", { name: "Attach DURApulse GS10 Drive User Manual, Rev D" });
+
+  // 4. Retry sends B directly and completes.
+  fireEvent.click(retryFromForm);
+  expect(await screen.findByText(/GS10_v2\.pdf is now a searchable source in this notebook\./)).toBeTruthy();
+  expect(sentDigests).toEqual([oldSha, newSha, newSha, newSha]);
+});
+
+it("F9 withdrawn: never reoffers obsolete manual when the server withdraws the stale suggestion", async () => {
+  const oldSha = "a".repeat(64);
+  const fetch = vi.fn(async (url: string) => {
+    if (url.includes("/nameplate/recognize/")) {
+      return new Response(
+        JSON.stringify({
+          fileId: "f-f9-withdraw",
+          candidate: { manufacturer: "AutomationDirect", model: "GS11N-20P2" },
+          manualSuggestion: { title: "DURApulse GS10 Drive User Manual, Rev C", sha256: oldSha },
+          rawObservation: null,
+          visualObservations: [],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (url.includes("/nameplate/confirm/")) {
+      return new Response(
+        JSON.stringify({
+          status: "reviewed_manual_unavailable",
+          staleSuggestion: true,
+          message: "This reviewed manual is no longer available for this nameplate.",
+          manualSuggestion: null,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    throw new Error(`unexpected fetch: ${url}`);
+  });
+  vi.stubGlobal("fetch", fetch);
+  const { ComponentNameplateFlow } = await import("../ComponentNameplateFlow");
+
+  render(
+    <ComponentNameplateFlow
+      notebookId="nb1"
+      photo={new File(["photo"], "plate.jpg", { type: "image/jpeg" })}
+      onDone={() => {}}
+      onCancel={() => {}}
+      onUploadInstead={() => {}}
+    />,
+  );
+
+  fireEvent.click(await screen.findByRole("button", { name: "Attach DURApulse GS10 Drive User Manual, Rev C" }));
+  expect(await screen.findByText(/no longer available/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Attach DURApulse/ })).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "Edit the details and try again" }));
+  expect(await screen.findByRole("button", { name: "Find the manual for this component" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Attach DURApulse GS10 Drive User Manual, Rev C" })).toBeNull();
+});

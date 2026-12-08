@@ -59,6 +59,24 @@ function NameplateTransportError({ error }: { error: ApiError | null }) {
   );
 }
 
+type SuggestionIdentity = Pick<ComponentIdentity, "manufacturer" | "model" | "catalogNumber">;
+type SuggestionOffer = {
+  identity: SuggestionIdentity;
+  manual: NonNullable<RecognizeComponentResult["manualSuggestion"]> | null;
+};
+
+function toSuggestionIdentity(identity: Partial<ComponentIdentity>): SuggestionIdentity {
+  return {
+    manufacturer: identity.manufacturer ?? "",
+    model: identity.model ?? "",
+    catalogNumber: identity.catalogNumber ?? "",
+  };
+}
+
+function sameSuggestionIdentity(a: SuggestionIdentity, b: SuggestionIdentity): boolean {
+  return (["manufacturer", "model", "catalogNumber"] as const).every((field) => a[field] === b[field]);
+}
+
 export function ComponentNameplateFlow({
   notebookId,
   photo,
@@ -85,17 +103,25 @@ export function ComponentNameplateFlow({
   const started = useRef(false);
   const submitting = useRef(false);
   const [recognized, setRecognized] = useState<RecognizeComponentResult | null>(null);
+  const [latestSuggestion, setLatestSuggestion] = useState<SuggestionOffer | null>(null);
   const [resolvedConflicts, setResolvedConflicts] = useState<ReadonlySet<string>>(() => new Set());
   const unresolvedConflicts = (recognized?.conflictingReadings ?? []).filter(
     (conflict) => !resolvedConflicts.has(conflict.field),
   );
-  const suggestedManual = state.name === "confirm_identity" && recognized &&
-    unresolvedConflicts.length === 0 &&
-    (["manufacturer", "model", "catalogNumber"] as const).every(
-      (field) => state.identity[field] === (recognized.candidate[field] ?? ""),
-    )
-    ? recognized.manualSuggestion
-    : undefined;
+  const boundSuggestion = (identity: ComponentIdentity | null | undefined) =>
+    identity &&
+    latestSuggestion?.manual &&
+    sameSuggestionIdentity(toSuggestionIdentity(identity), latestSuggestion.identity)
+      ? latestSuggestion.manual
+      : undefined;
+  const suggestedManual =
+    state.name === "confirm_identity" && unresolvedConflicts.length === 0
+      ? boundSuggestion(state.identity)
+      : undefined;
+  const retryableErrorSuggestion =
+    state.name === "error" && (attachFailure?.staleSuggestion || transportError != null)
+      ? boundSuggestion(state.identity)
+      : undefined;
 
   // Photo → file + candidate reading. The server retains the photo as a
   // workspace file and links it to the notebook; we never fake either.
@@ -111,6 +137,11 @@ export function ComponentNameplateFlow({
         onDone();
         if (!r.fileId) return dispatch({ type: "recognize_failed" });
         setRecognized(r);
+        setLatestSuggestion(
+          r.manualSuggestion
+            ? { identity: toSuggestionIdentity(r.candidate), manual: r.manualSuggestion }
+            : null,
+        );
         setResolvedConflicts(new Set());
         dispatch({
           type: "recognized",
@@ -159,6 +190,12 @@ export function ComponentNameplateFlow({
       // correction — the misread would otherwise stay active while the screen
       // said done (Codex round 2 F1).
       dispatch({ type: "confirm_result", result, correctionsRequested: corrections.length });
+      if (result.staleSuggestion || result.manualSuggestion !== undefined) {
+        setLatestSuggestion({
+          identity: toSuggestionIdentity(identity),
+          manual: result.manualSuggestion ?? null,
+        });
+      }
       setAttachFailure(result.status === "reviewed_manual_unavailable" ? result : null);
       if (reviewedManualSha256 || result.manual?.fileId) onDone();
     } catch (e) {
@@ -477,15 +514,15 @@ export function ComponentNameplateFlow({
               <span className="candidate-link-url">{state.oemRequestUrl}</span>
             </a>
           ) : null}
-          {attachFailure?.staleSuggestion && attachFailure.manualSuggestion && state.fileId && state.identity && (
+          {retryableErrorSuggestion && state.fileId && state.identity && (
             <button
               type="button"
               className="btn-primary"
               onClick={() =>
-                void submitIdentity(state.fileId!, state.identity!, attachFailure.manualSuggestion!.sha256)
+                void submitIdentity(state.fileId!, state.identity!, retryableErrorSuggestion.sha256)
               }
             >
-              Attach {attachFailure.manualSuggestion.title}
+              Attach {retryableErrorSuggestion.title}
             </button>
           )}
           {attachFailure && state.reason === "confirm_failed" && (

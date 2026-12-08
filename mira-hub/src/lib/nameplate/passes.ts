@@ -287,13 +287,19 @@ export function parseInsulation(lines: string[]): string | null {
   return m ? `INS.Class ${m[1].toUpperCase()}` : null;
 }
 
-// Keep the entire printed token, including unrecognized separators and
-// separator-led continuations split by OCR whitespace (e.g. `GS11N‑20P2 ‑5`
-// or `GS11N-20P2- 5`). Cutting a spaced suffix turns an unresolved variant
-// into an exact match for a different model. Only a field delimiter may end
-// the capture.
-const ID_SEP = "[-\\u2010-\\u2015\\u2212]";
+// Keep the entire printed token, including every Unicode dash/hyphen separator
+// (\p{Pd}: ASCII `-`, U+2010..2015, U+FE58, U+FE63, U+FF0D, etc. plus non-Pd
+// dash/minus symbols U+2212 MINUS SIGN and U+2043 HYPHEN BULLET) and
+// separator-led continuations split by OCR whitespace (e.g. `GS11N‑20P2 ‑5`,
+// `GS11N-20P2 －5`, `GS11N-20P2- 5`). Cutting a spaced suffix turns an unresolved
+// variant into an exact match for a different model. Only a field delimiter may
+// end the capture.
+const ID_SEP = "[\\p{Pd}\\u2212\\u2043]";
 const ID_TOKEN = `([A-Z0-9]\\S{2,}?(?:\\s+${ID_SEP}\\s*[A-Z0-9][^\\s,;:]*(?![:])|${ID_SEP}\\s+[A-Z0-9][^\\s,;:]*(?![:]))*)(?=[,;]?(?:\\s|$))`;
+const ADJACENT_ID_VALUE = new RegExp(
+  `^[A-Z0-9][A-Z0-9/.\\p{Pd}\\u2212\\u2043]{2,}(?:(?:\\s+${ID_SEP}\\s*|${ID_SEP}\\s+)[A-Z0-9][A-Z0-9/.\\p{Pd}\\u2212\\u2043]*)*$`,
+  "iu",
+);
 
 /**
  * Values that are actually the anchor's OWN trailing words, captured via regex
@@ -316,13 +322,13 @@ function idCapture(m: RegExpMatchArray | null): { value: string; raw: string } |
  * `CAT# 301217`, Siemens article `1P 6SL3040-1MA01-0AA0`. */
 export function parseCatalogNumber(lines: string[]): { value: string; raw: string } | null {
   const patterns = [
-    new RegExp(`P\\s*/\\s*N[:.#\\s]*${ID_TOKEN}`, "i"),
-    new RegExp(`\\bPART\\s*(?:NO\\.?|NUMBER)?[:.#\\s]*${ID_TOKEN}`, "i"),
-    new RegExp(`\\bCAT(?:ALOG|\\.)?\\s*(?:NO\\.?|NUMBER)?[:.#\\s]*${ID_TOKEN}`, "i"),
+    new RegExp(`P\\s*/\\s*N[:.#\\s]*${ID_TOKEN}`, "iu"),
+    new RegExp(`\\bPART\\s*(?:NO\\.?|NUMBER)?[:.#\\s]*${ID_TOKEN}`, "iu"),
+    new RegExp(`\\bCAT(?:ALOG|\\.)?\\s*(?:NO\\.?|NUMBER)?[:.#\\s]*${ID_TOKEN}`, "iu"),
     // Siemens data-matrix labels prefix the orderable article number with `1P`
     // (ISO/IEC 15434 data identifier). Line-anchored so a `1P` inside some
     // other token can't fire.
-    new RegExp(`^1P[:.\\s]+${ID_TOKEN}`, "i"),
+    new RegExp(`^1P[:.\\s]+${ID_TOKEN}`, "iu"),
   ];
   for (const re of patterns) {
     const hit = idCapture(firstMatch(lines, re));
@@ -338,15 +344,15 @@ export function parseCatalogNumber(lines: string[]): { value: string; raw: strin
  * the internet-100 replay (web-049, web-109). */
 export function parseModel(lines: string[]): { value: string; raw: string } | null {
   const patterns = [
-    new RegExp(`\\bMODEL[:.#\\s]*${ID_TOKEN}`, "i"),
-    new RegExp(`\\bMOD\\.\\s*${ID_TOKEN}`, "i"),
-    new RegExp(`\\bM\\s*/\\s*N[:.#\\s]*${ID_TOKEN}`, "i"),
+    new RegExp(`\\bMODEL[:.#\\s]*${ID_TOKEN}`, "iu"),
+    new RegExp(`\\bMOD\\.\\s*${ID_TOKEN}`, "iu"),
+    new RegExp(`\\bM\\s*/\\s*N[:.#\\s]*${ID_TOKEN}`, "iu"),
   ];
   for (const re of patterns) {
     const hit = idCapture(firstMatch(lines, re));
     if (hit) return hit;
   }
-  const type = idCapture(firstMatch(lines, new RegExp(`\\bTYPE[:.#\\s]+${ID_TOKEN}`, "i")));
+  const type = idCapture(firstMatch(lines, new RegExp(`\\bTYPE[:.#\\s]+${ID_TOKEN}`, "iu")));
   if (type && type.value.length >= 4) return type;
   return null;
 }
@@ -393,8 +399,9 @@ function looksLikeIdValue(field: "model" | "catalogNumber" | "serialNumber", lin
     // which keeps prose neighbors like "MADE IN JAPAN" out.
     return /^[A-Z0-9][A-Z0-9\-/. ]{3,}$/i.test(line) && /\d/.test(line);
   }
-  // Models/catalogs are single tokens — a spaced line is a description.
-  return /^[A-Z0-9][A-Z0-9\-/.]{2,}$/i.test(line);
+  // Models/catalogs are single tokens (including OCR-spaced dash continuations)
+  // — a plain space-separated phrase is a description.
+  return ADJACENT_ID_VALUE.test(line);
 }
 
 /**
@@ -533,8 +540,8 @@ export function parseNameplateLines(lines: string[]): DeterministicFields {
   const clean = lines.map((l) => String(l ?? "").trim()).filter(Boolean);
   return {
     manufacturer: parseManufacturer(clean),
-    model: parseModel(clean),
-    catalogNumber: parseCatalogNumber(clean),
+    model: anchoredValueFor("model", clean),
+    catalogNumber: anchoredValueFor("catalogNumber", clean),
     serialNumber: parseSerial(clean),
     voltage: parseVoltage(clean),
     current: parseCurrent(clean),
