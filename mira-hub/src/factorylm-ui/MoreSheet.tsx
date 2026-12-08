@@ -110,9 +110,26 @@ export function moreDestinations(me: Me, labs: boolean) {
   }));
 }
 
+/**
+ * "v3.478.2 · 27d4cd2" from the /api/version payload (#6408), so a tester can say
+ * which build they are on. Null when the version is missing or "unknown" (a build
+ * with no identity), or the payload is not an object. A missing or "unknown"
+ * commit leaves just the version.
+ */
+export function versionLabel(payload: unknown): string | null {
+  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return null;
+  const { version, gitSha } = payload as { version?: unknown; gitSha?: unknown };
+  const v = typeof version === "string" ? version.trim() : "";
+  if (!v || v.toLowerCase() === "unknown") return null;
+  const label = /^v/i.test(v) ? v : `v${v}`;
+  const sha = typeof gitSha === "string" ? gitSha.trim() : "";
+  return sha && sha.toLowerCase() !== "unknown" ? `${label} · ${sha.slice(0, 7)}` : label;
+}
+
 export default function MoreSheet({ onClose }: { onClose: () => void }) {
   const [me, setMe] = useState<Me | null>(null);
   const [failed, setFailed] = useState(false);
+  const [build, setBuild] = useState<string | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -120,6 +137,18 @@ export default function MoreSheet({ onClose }: { onClose: () => void }) {
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
       .then((d) => live && setMe(d as Me))
       .catch(() => live && setFailed(true));
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  // Which build is this? Public, unauthenticated probe; a failure shows nothing.
+  useEffect(() => {
+    let live = true;
+    fetch(`${API_BASE}/api/version`, { headers: { accept: "application/json" } })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => live && setBuild(versionLabel(d)))
+      .catch(() => {});
     return () => {
       live = false;
     };
@@ -146,6 +175,7 @@ export default function MoreSheet({ onClose }: { onClose: () => void }) {
           <a key={i.key} className="v3-item" href={`${API_BASE}${i.href}`}>{i.label}</a>
         ))}
       </nav>
+      {build && <p className="v3-sheet__note">{build}</p>}
     </div>
   );
 }
