@@ -6946,7 +6946,9 @@ async function handleChatTurn(
       // nothing for a decision that never reached history).
       let historyRecorded = false;
       try {
-        finalTurnRowId = await persistTurn({
+        finalTurnRowId = studioArtifact
+          ? null
+          : await recordTurn(ctx.tenantId, notebookId, {
           ownerUserId: ctx.userId,
           threadId,
           clientRequestId,
@@ -6977,7 +6979,7 @@ async function handleChatTurn(
           basis: served ? (outputRejected?.kind === "unsafe_answer" || outputRejected?.kind === "output_hygiene" ? null : evidenceFrame.basis) : null,
           ...assetSnapshot,
         });
-        historyRecorded = true;
+        historyRecorded = !studioArtifact;
       } catch (err) {
         console.error("[notebook-chat] recordTurn failed:", err instanceof Error ? err.message : err);
         setSpanAttrs({ "mira.persist.outcome": "failed", "mira.persist.error_code": "record_turn_failed" }, finalPersistSpan);
