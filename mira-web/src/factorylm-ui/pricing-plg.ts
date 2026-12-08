@@ -13,6 +13,21 @@
 export interface OptionBPricingOptions {
   /** Optional `?checkout=` query param value (`cancelled`, `error`, etc.). */
   readonly checkoutStatus?: string | null;
+  /**
+   * Which paid plans have a Stripe price configured. A plan without one gets a
+   * "Talk to us" link instead of a checkout button that could only fail.
+   * Omitted = no plan is purchasable (fail safe).
+   */
+  readonly purchasable?: { readonly soloTech?: boolean; readonly plantTeam?: boolean };
+}
+
+function planAction(purchasable: boolean | undefined, plan: "solo-tech" | "plant-team", label: string, buttonClass: string): string {
+  const slug = plan.replace("-", "_");
+  if (purchasable) {
+    return `<a class="btn ${buttonClass} btn-block" href="/api/checkout/session?product=${plan}" data-cta="checkout_${slug}">Choose ${label}</a>`;
+  }
+  const subject = encodeURIComponent(`FactoryLM ${label}`);
+  return `<a class="btn ${buttonClass} btn-block" href="mailto:mike@factorylm.com?subject=${subject}" data-cta="talk_to_us_${slug}">Talk to us</a>`;
 }
 
 function statusBanner(status: string | null | undefined): string {
@@ -154,7 +169,7 @@ export function renderOptionBPricingHtml(options: OptionBPricingOptions = {}): s
           <li>Personal shift notes</li>
         </ul>
         <div class="plg-actions">
-          <a class="btn btn-ghost btn-block" href="/api/checkout/session?product=solo-tech" data-cta="checkout_solo_tech">Choose Solo Tech</a>
+          ${planAction(options.purchasable?.soloTech, "solo-tech", "Solo Tech", "btn-ghost")}
         </div>
       </article>
 
@@ -174,7 +189,7 @@ export function renderOptionBPricingHtml(options: OptionBPricingOptions = {}): s
           <li>Plant manual library</li>
         </ul>
         <div class="plg-actions">
-          <a class="btn btn-primary btn-block" href="/api/checkout/session?product=plant-team" data-cta="checkout_plant_team">Choose Plant Team</a>
+          ${planAction(options.purchasable?.plantTeam, "plant-team", "Plant Team", "btn-primary")}
         </div>
       </article>
 
