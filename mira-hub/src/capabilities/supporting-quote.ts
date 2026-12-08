@@ -16,7 +16,9 @@
 import { claimIdentifiers } from "@/lib/quote-window";
 import { citationSourceKey } from "./citation-source-key";
 import { modelVisibleChunks } from "./context-selection";
-import { diagnosticLampConditions, diagnosticLampStates, diagnosticRowScope } from "./table-rows";
+import { hasNegation } from "./manual-applicability";
+import { extractManualSafetyStatement } from "./manual-safety-statement";
+import { diagnosticFaultCodes, diagnosticLampConditions, diagnosticLampStates, diagnosticProsePassages, diagnosticRowScope } from "./table-rows";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Root } from "mdast";
@@ -707,6 +709,21 @@ export function diagnosticEvidence<T extends PageChunk>(chunks: T[], question: s
   });
 }
 
+/** Retain bounded OEM warning statements on the exact selected diagnostic pages for generation and validation. */
+export function withDiagnosticWarnings<T extends PageChunk>(scoped: T[], original: T[], question: string): T[] {
+  if (scoped === original) return scoped;
+  const retained = new Set(scoped);
+  const selectedPages = new Set(scoped.map(citationSourceKey));
+  const warnings = modelVisibleChunks(original).flatMap((chunk) => {
+    if (retained.has(chunk) || chunk.sourcePage == null || !selectedPages.has(citationSourceKey(chunk))) return [];
+    const text = chunk.content.slice(0, MODEL_VISIBLE_CHARS);
+    if (diagnosticRowScope(text, question)) return [];
+    const notice = diagnosticProsePassages(text).map(extractManualSafetyStatement).find(Boolean);
+    return notice ? [{ ...chunk, content: notice.marker + ": " + notice.statement }] : [];
+  });
+  return warnings.length ? [...scoped, ...warnings] : scoped;
+}
+
 export type CitationSupportGap = { citationId: string; reason: "no_page" | "value" | "terms" | "row" };
 
 // Generic equipment and fault terminology can describe the selected row even
@@ -715,6 +732,42 @@ const DIAGNOSTIC_CONTEXT_TERMS = [
   "bus", "cause", "current", "drive", "fault", "input", "line", "load", "loss", "model",
   "motor", "output", "parameter", "signal", "supply", "time",
 ];
+
+const faultClause = (text: string): string =>
+  normalize(text.replace(MARKER_RE, " "))
+    .replace(/[^\p{L}\p{N}-]+/gu, " ")
+    .replace(/\b(?:a|an|the)\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+/** A separately cited procedure must affirm the same clause under the exact fault identifier. */
+function citedFaultProcedureSupports(region: string, passages: readonly string[], faultCode: string): boolean {
+  if (hasNegation(region)) return false;
+  const claim = faultClause(region);
+  if (!claim) return false;
+  return passages.some((passage) => {
+    const text = passage.slice(0, MODEL_VISIBLE_CHARS);
+    const codes = diagnosticFaultCodes(text);
+    if (codes.length !== 1 || codes[0] !== faultCode) return false;
+    const heading = text.trimStart().split(/[:\r\n]/, 1)[0];
+    const declaredFault = faultClause(heading)
+      .replace(/^(?:(?:fault|alarm)(?: code)?|troubleshooting(?: for)?) /, "")
+      .split(" ", 1)[0];
+    if (declaredFault !== faultCode || hasNegation(heading)) return false;
+    const statements = regions(text).map(([start, end]) => text.slice(start, end));
+    if (statements.some((statement) => hasNegation(statement) &&
+      (diagnosticFaultCodes(statement).includes(faultCode) || (" " + faultClause(statement) + " ").includes(" " + claim + " ")))) {
+      return false;
+    }
+    return statements.some((statement) => {
+      if (faultClause(statement) === claim) return true;
+      const colon = statement.indexOf(":");
+      return colon >= 0 && !hasNegation(statement) &&
+        diagnosticFaultCodes(statement.slice(0, colon))[0] === faultCode &&
+        faultClause(statement.slice(colon + 1)) === claim;
+    });
+  });
+}
 
 /** Catch adjacent-row text even if the same sentence also contains a correct term.
  * Compare against the original table; the answer and proof quote only see its selected rows.
@@ -736,18 +789,23 @@ export function diagnosticRowSupportGaps(
   const pages = pagesByCitation(visible);
   const questionTerms = supportTerms(question);
   const askedLamps = diagnosticLampConditions(question);
+  const faultCodes = diagnosticFaultCodes(question);
+  const faultCode = askedLamps.length === 0 && faultCodes.length === 1 ? faultCodes[0] : null;
   const gaps = new Map<string, CitationSupportGap>();
   for (const [start, end] of regions(answer)) {
     const region = answer.slice(start, end);
     const terms = supportTerms(region);
     const ids = [...region.matchAll(MARKER_RE)].map((match) => match[1]);
     const statedLamps = askedLamps.length ? diagnosticLampStates(region) : [];
-    const wrongState = statedLamps.some(({ lamp, state }) =>
-      askedLamps.some((asked) => asked.lamp === lamp && asked.state !== state));
-    const wrongRow = wrongState || terms.some((term) => termOnPage(term, alternatives));
+    const wrongState = statedLamps.some(({ lamp, state, negated }) => askedLamps.some((asked) =>
+      asked.lamp === lamp && (negated ? asked.state === state : asked.state !== state)));
+    const namesAdjacentRow = terms.some((term) => termOnPage(term, alternatives));
     const namesOwnRow = terms.some((term) => termOnPage(term, targetTerms) && !termOnPage(term, questionTerms));
-    if (wrongRow || (namesOwnRow && ids.length > 0 && !ids.some((id) =>
-      pages[Number(id) - 1]?.some((text) => own.some((row) => text.includes(row)))))) {
+    const citesOwnRow = ids.some((id) => pages[Number(id) - 1]?.some((text) => own.some((row) => text.includes(row))));
+    const wrongRow = namesAdjacentRow || (namesOwnRow && ids.length > 0 && !citesOwnRow);
+    const separatelySupported = wrongRow && faultCode !== null && ids.length > 0 && ids.every((id) =>
+      citedFaultProcedureSupports(region, pages[Number(id) - 1] ?? [], faultCode));
+    if (wrongState || (wrongRow && !separatelySupported)) {
       for (const id of ids.length > 0 ? ids : [""]) gaps.set(id, { citationId: id, reason: "row" });
     }
   }

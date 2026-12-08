@@ -1,3 +1,4 @@
+import { catalogIdentifierView } from "./catalog-identifier";
 import { citationSourceKey } from "./citation-source-key";
 import { sameModelFamily, unlistedModelNumbers, type ModelNumber } from "./manual-applicability";
 
@@ -9,16 +10,28 @@ export function isSerialInterfaceCell(text: string): boolean {
   return INTERFACE_CELL.test(text.trim());
 }
 
-/** A bounded lookup for an explicit comparison of serial interface standards. */
+const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** A whole-turn comparison can be answered from the two model rows alone. */
 export function siblingSerialInterfaceQuestion(question: string): [ModelNumber, ModelNumber] | null {
-  // Stay on the attribute question. A compound turn or request about
-  // wiring, setup, ratings, or compatibility keeps the ordinary routing.
-  if (!/\bwhich(?:\s+(?:one|model|terminal))?\s+(?:is|uses?|supports?|has)\s+(?:the\s+)?(?:RS[ -]?)?(?:232C?|422|485)(?:\s+(?:one|model|terminal|serial interface|interface|port))?\s*[?!.]*$/i.test(question) ||
-      /[?!]\s*\S/.test(question) ||
-      /\b(?:wire|rewire|connect|jumper|bypass|energize|install|replace|pinout)\b/i.test(question)) return null;
   const models = unlistedModelNumbers(question);
   if (models.length !== 2 || !sameModelFamily(models[0], models[1])) return null;
-  return [models[0], models[1]];
+
+  const modelPhrase = (model: ModelNumber) => {
+    const identifier = escapeRegex(catalogIdentifierView(model.label).text);
+    const qualifier = String.raw`(?:\s+(?:(?:serial\s+interface\s+)?terminals?|models?|modules?))?`;
+    return String.raw`(?:the\s+)?(?:Beckhoff\s+)?${identifier}${qualifier}`;
+  };
+  const pair = String.raw`${modelPhrase(models[0])}(?:\s+(?:vs\.?|versus|and|or)\s+|\s*[/&,]\s*)${modelPhrase(models[1])}`;
+  const polite = String.raw`(?:please\s+)?(?:(?:can\s+you\s+)?tell\s+me\s+)?`;
+  const which = String.raw`which(?:\s+(?:one|model|terminal))?`;
+  const standard = String.raw`(?:is|uses?|supports?|has)\s+(?:(?:the|an?)\s+)?(?:RS[ -]?)?(?:232C?|422|485)(?:\s+(?:one|model|terminal|serial interface|interface|port))?`;
+  const pairFirst = String.raw`(?:(?:between|comparing|compare|for|of)\s+)?${pair}(?:\s*[,;:–—-]\s*|\s+)${which}`;
+  const questionFirst = String.raw`${which}\s+(?:of|between)\s+${pair}`;
+  // Only known standalone syntax takes the deterministic path. An extra
+  // clause about baud rates, wiring, or ratings needs ordinary generation.
+  const standalone = new RegExp(String.raw`^\s*${polite}(?:${pairFirst}|${questionFirst})\s+${standard}\s*[?!.]*\s*$`, "i");
+  return standalone.test(catalogIdentifierView(question).text) ? [models[0], models[1]] : null;
 }
 
 export type SerialInterfaceEvidence = { quote: string; standards: string[] };
@@ -68,7 +81,7 @@ export function serialInterfaceEvidence(
   model: ModelNumber,
   tableModels: readonly string[] = [],
 ): SerialInterfaceEvidence[] {
-  const modelLabel = model.label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const modelLabel = escapeRegex(model.label);
   const modelRow = new RegExp(`^${modelLabel}\\s*:\\s*${INTERFACE_LABEL}\\s*:?\\s+(${RS})$`, "i");
   const namedCell = new RegExp(`^(${RS})\\s*\\(${modelLabel}\\)$`, "i");
   const explicitList = new RegExp(`^${INTERFACE_LABEL}\\s*:\\s*(.+)$`, "i");

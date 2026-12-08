@@ -106,6 +106,12 @@ vi.mock("@/capabilities/notebook-manual-acquisition", async () => {
   return { ...actual, ...acqMock };
 });
 
+vi.mock("@/capabilities/answer-validation", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/capabilities/answer-validation")>();
+  return { ...actual, validateAnswer: vi.fn(actual.validateAnswer) };
+});
+import { validateAnswer } from "@/capabilities/answer-validation";
+
 import { POST } from "@/app/api/equipment-notebooks/[id]/chat/route";
 
 const chatReq = (body: unknown) =>
@@ -256,6 +262,53 @@ describe("G01 diagnostic rows through the notebook POST", () => {
     });
     expect(attrs["mira.answer_gate.reason"]).not.toBe("unsupported-specificity:diagnostic-row");
     expect(JSON.stringify(domainMock.recordTurn.mock.calls)).toContain("Monitor incoming AC input voltage");
+  });
+
+  it("streams and saves a step actually affirmed by a separate F004 passage", async () => {
+    retrievalReports(null, [
+      { ...OWN, sourcePage: 2, tableModels: null, content: [
+        "F003 Power Loss Check input fuses.",
+        "F004 UnderVoltage Monitor incoming AC line voltage.",
+        "F005 OverVoltage Extend deceleration time.",
+      ].join("\n") },
+      { ...OWN, sourcePage: 3, tableModels: null, content: "F004 troubleshooting\nCheck the input fuses." },
+    ]);
+    const attrs = await gateAttrs("PowerFlex 525 F004, what should I check?", "Check the input fuses [2].", (stream) => {
+      expect(stream).toContain("Check the input fuses");
+    });
+    expect(attrs["mira.answer_gate.reason"]).not.toBe("unsupported-specificity:diagnostic-row");
+    expect(domainMock.recordTurn).toHaveBeenCalledWith(TENANT_A, NB, expect.objectContaining({
+      answerStatus: "answered",
+      answerText: expect.stringContaining("Check the input fuses"),
+      evidence: expect.arrayContaining([
+        expect.objectContaining({ citationId: "2", docId: DOC_A, page: 3, quote: expect.stringContaining("Check the input fuses") }),
+      ]),
+    }));
+  });
+
+  it("sends a selected diagnostic page's separate warning to generation and validation", async () => {
+    const table = { ...OWN, sourcePage: 2, tableModels: null, content: [
+      "F003 Power Loss Check input fuses.",
+      "F004 UnderVoltage Monitor incoming AC line voltage.",
+      "F005 OverVoltage Extend deceleration time.",
+    ].join("\n") };
+    const warning = "Wait for the stored charge to dissipate before servicing.";
+    retrievalReports(null, [
+      table,
+      { ...table, content: [
+        "WARNING: Wait for the stored charge to dissipate",
+        "before servicing.",
+        "F003 Power Loss Check input fuses.",
+        "Other unscoped topic.",
+      ].join("\n") },
+    ]);
+    await gateAttrs("PowerFlex 525 F004, what should I check?", "Monitor incoming AC line voltage [1].");
+    const prompt = JSON.stringify(ragMock.buildManualUserContent.mock.calls);
+    expect(prompt).toContain(warning);
+    expect(prompt).not.toMatch(/input fuses|Other unscoped topic/);
+    const checks = vi.mocked(validateAnswer).mock.calls.flatMap(([input]) => input.groundedSources ?? []);
+    expect(checks.some((text) => text.includes(warning))).toBe(true);
+    expect(checks.join("\n")).not.toMatch(/input fuses|Other unscoped topic/);
   });
 
   it.each([

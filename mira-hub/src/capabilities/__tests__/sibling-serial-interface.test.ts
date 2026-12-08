@@ -2,7 +2,7 @@ import type { PoolClient } from "pg";
 import { describe, expect, it, vi } from "vitest";
 import { buildGroundedContext, chunksToSources, retrieveNodeChunks } from "@/lib/manual-rag";
 import { relevantQuoteWindow } from "@/lib/quote-window";
-import { siblingSerialInterfaceAnswer } from "@/capabilities/sibling-serial-interface";
+import { siblingSerialInterfaceAnswer, siblingSerialInterfaceQuestion } from "@/capabilities/sibling-serial-interface";
 import { pageWithTables, type LayoutItem } from "@/capabilities/table-rows";
 
 vi.mock("@/capabilities/observability/tracing", () => ({ setSpanAttrs: vi.fn() }));
@@ -41,6 +41,23 @@ async function lookup(rows: ReturnType<typeof row>[]) {
 }
 
 describe("G01 sibling serial interface comparison", () => {
+  it.each([
+    QUESTION,
+    "Between the Beckhoff EL6001 and EL6021 terminals, which model supports RS-485?",
+    "For EL6001 versus EL6021, which terminal uses RS 485?",
+    "Please tell me which of the EL6001 and EL6021 terminals supports RS-485?",
+  ])("keeps a standalone comparison deterministic for %s", (question) => {
+    expect(siblingSerialInterfaceQuestion(question)?.map(({ key }) => key)).toEqual(["EL6001", "EL6021"]);
+  });
+
+  it.each([
+    "Explain both baud rates for EL6001 and EL6021 and then tell me which one supports RS-485?",
+    "For EL6001 and EL6021, compare their baud rates, which one supports RS-485?",
+    "EL6001 vs EL6021, list their baud rates and which terminal uses RS485?",
+  ])("leaves a compound comparison to the ordinary answer path for %s", (question) => {
+    expect(siblingSerialInterfaceQuestion(question)).toBeNull();
+  });
+
   it("looks up each exact model and retains its own source page", async () => {
     const { chunks, query } = await lookup([
       row("terminal-rs422-485", 13, "EL6021: Level interface RS485/422", ["EL6021"], "EL6021 Serial Interface Terminal"),

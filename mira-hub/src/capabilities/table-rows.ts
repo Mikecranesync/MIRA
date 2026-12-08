@@ -87,7 +87,7 @@ type DiagnosticRow = { key: string; text: string; header?: string };
 function codeFamily(code: string): string {
   return code.startsWith("0x")
     ? "0x" + code.slice(2).replace(/[0-9a-f]/g, "#")
-    : code.replace(/\d/g, "#");
+    : code.replace(/^(f\d{3})[a-z]$/, "$1").replace(/\d/g, "#");
 }
 
 function codeRows(text: string, key: string): DiagnosticRow[] {
@@ -111,10 +111,28 @@ const LED_ROW_PREFIX = new RegExp(String.raw`^\s*((?:${LED_CELL_TEXT}[ \t]+)+)`,
 const LED_FLAT_CELL = new RegExp(LED_CELL_TEXT, "gi");
 const LED_LABELED_ROW = /^\s*\|?\s*(RUN|ERR|COM|CH\d+)\s*(?:LED\b)?[ \t|:–-]+(?:(?:red|green|yellow)\b[ \t|:–-]+)?(flashing|blinking|steady|solid|on|off)\b/i;
 
-type LampState = { lamp: string; state: string };
+type LampState = { lamp: string; state: string; negated: boolean };
 
 const LED_LAMP = /^(?:RUN|ERR|COM|CH\d+)$/;
-const LED_NAMED_STATE = /\b(RUN|ERR|COM|CH\d+)[ \t]*(?:LED\b[ \t]*)?(?:is[ \t]+)?[ \t:–-]*(flashing|flashes|flash|blinking|blinks|blink|solid|steady|on|off)\b/gi;
+const LED_NAMED_STATE = /\b(RUN|ERR|COM|CH\d+)[ \t]*(?:LED\b[ \t]*)?(?:is[ \t]+)?[ \t:–-]*(?:(not|isn['’]t)[ \t]+)?(flashing|flashes|flash|blinking|blinks|blink|solid|steady|on|off)\b/gi;
+
+/** Read wrapped manual prose without crossing a diagnostic table boundary. */
+export function diagnosticProsePassages(text: string): string[] {
+  const lines = text.split(/\r?\n/);
+  const passages: string[] = [];
+  let start = 0;
+  for (const [index, line] of lines.entries()) {
+    const cells = line.trim().split(/\s*\|\s*/);
+    const flat = LED_ROW_PREFIX.exec(line)?.[1].match(LED_FLAT_CELL);
+    const tableRow = (cells.length > 1 && (!cells[0] || LED_LAMP.test(cells[0].toUpperCase()) || LED_CELL.test(cells[0])))
+      || (flat?.length ?? 0) >= 2 || LED_LABELED_ROW.test(line) || line.match(CODE_ROW);
+    if (!tableRow) continue;
+    if (index > start) passages.push(lines.slice(start, index).join("\n"));
+    start = index + 1;
+  }
+  if (start < lines.length) passages.push(lines.slice(start).join("\n"));
+  return passages;
+}
 
 function ledRows(lines: string[], indicators: readonly LampState[]): DiagnosticRow[] {
   const rows: DiagnosticRow[] = [];
@@ -169,13 +187,15 @@ function matchRows(rows: DiagnosticRow[], key: string): DiagnosticRowScope | nul
 export function diagnosticLampStates(text: string): LampState[] {
   return [...text.matchAll(LED_NAMED_STATE)].map((match) => ({
     lamp: match[1].toUpperCase(),
-    state: ledState(match[2]),
+    state: ledState(match[3]),
+    negated: Boolean(match[2]),
   }));
 }
 
 /** Comparisons and alternatives don't establish simultaneous lamp conditions. */
 export function diagnosticLampConditions(text: string): LampState[] {
   const states = diagnosticLampStates(text);
+  if (states.some(({ negated }) => negated)) return [];
   if (states.length < 2) return states;
   if (/\b(?:or|versus|vs|compare|comparing|difference|respectively)\b/i.test(text)) return [];
   const byLamp = new Map<string, LampState>();
@@ -187,6 +207,11 @@ export function diagnosticLampConditions(text: string): LampState[] {
   return [...byLamp.values()];
 }
 
+/** Exact diagnostic identifiers in a question or manual passage. */
+export function diagnosticFaultCodes(text: string): string[] {
+  return [...new Set(text.toLowerCase().match(/\b(?:0x[0-9a-f]{3,4}|f\d{3}[a-z]?)\b/g) ?? [])];
+}
+
 /** Bind an explicitly named diagnostic to one code or all named lamp states on one row. */
 export function diagnosticRowScope(text: string, question: string): DiagnosticRowScope | null {
   const indicators = diagnosticLampConditions(question);
@@ -194,7 +219,7 @@ export function diagnosticRowScope(text: string, question: string): DiagnosticRo
     const key = indicators.map(({ state }) => state).join("/");
     return matchRows(ledRows(text.split(/\r?\n/), indicators), key);
   }
-  const codes = [...new Set(question.toLowerCase().match(/\b(?:0x[0-9a-f]{3,4}|f\d{3}[a-z]?)\b/g) ?? [])];
+  const codes = diagnosticFaultCodes(question);
   return codes.length === 1 ? matchRows(codeRows(text, codes[0]), codes[0]) : null;
 }
 

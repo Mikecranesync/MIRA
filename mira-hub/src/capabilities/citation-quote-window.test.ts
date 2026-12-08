@@ -49,6 +49,31 @@ describe("G01 diagnostic row boundaries", () => {
     ]);
   });
 
+  it("accepts a diagnostic step affirmed by the separately cited fault passage", () => {
+    const table = cite(PF525_FAULT_TABLE)[0];
+    const procedure = { ...table, sourcePage: 3, content: "F004 troubleshooting\nCheck the input fuses. Inspect the supply." };
+    const chunks = [table, procedure];
+    expect(citationSupportGaps("Check the input fuses [2].", chunks, f004Question)).toEqual([]);
+    expect(citationSupportGaps("Check the input fuses [1].", chunks, f004Question)).toContainEqual({
+      citationId: "1", reason: "row",
+    });
+    expect(citationSupportGaps("Replace the input fuses [2].", chunks, f004Question)).toContainEqual({
+      citationId: "2", reason: "row",
+    });
+    for (const content of [
+      "F004 troubleshooting\nDo not check the input fuses.",
+      "This section does not apply to F004.\nCheck the input fuses.",
+      "F004 troubleshooting\nThe following section is not for F004.\nCheck the input fuses.",
+      "F004 troubleshooting\nDo not check the input fuses.\nCheck the input fuses.",
+      "F003 troubleshooting\nCheck the input fuses.",
+      "F004 troubleshooting\nF003: Check the input fuses.",
+    ]) {
+      expect(citationSupportGaps("Check the input fuses [2].", [table, { ...procedure, content }], f004Question)).toContainEqual({
+        citationId: "2", reason: "row",
+      });
+    }
+  });
+
   it("accepts supported F004 claims that use ordinary drive and input terminology", () => {
     const answer = "F004 is an UnderVoltage fault on the drive [1]. Monitor incoming AC input voltage [1].";
     expect(citationSupportGaps(answer, cite(PF525_FAULT_TABLE), f004Question)).toEqual([]);
@@ -79,6 +104,34 @@ describe("G01 diagnostic row boundaries", () => {
     const chunks = cite(SCY_LED_TABLE);
     expect(diagnosticEvidence(chunks, "SCY RUN on versus ERR blinking: what is the difference?")).toEqual(chunks);
     expect(diagnosticEvidence(chunks, "SCY ERR on or ERR blinking: what does each mean?")).toEqual(chunks);
+  });
+
+  it("holds explicitly negated evidence about the required lamp state", () => {
+    const question = "SCY RUN on and ERR blinking: what does it mean?";
+    const chunks = cite(SCY_LED_TABLE);
+    expect(citationSupportGaps("RUN is on and ERR is not blinking, indicating a configuration fault [1].", chunks, question)).toEqual([
+      { citationId: "1", reason: "row" },
+    ]);
+    expect(citationSupportGaps("RUN is on and ERR isn't blinking, indicating a configuration fault [1].", chunks, question)).toEqual([
+      { citationId: "1", reason: "row" },
+    ]);
+    expect(diagnosticEvidence(chunks, "SCY RUN on and ERR not blinking: what does it mean?")).toEqual(chunks);
+  });
+
+  it("treats the letter-suffixed fault code as a neighboring row with its own action", () => {
+    const text = [
+      "F003 Power Loss Inspect the supply.",
+      "F004 UnderVoltage Monitor incoming AC line voltage.",
+      "F004A Network fault. Inspect fieldbus wiring.",
+      "F005 OverVoltage Extend deceleration time.",
+    ].join("\n");
+    const chunks = cite(text);
+    const question = "What does F004 mean on the drive?";
+    expect(relevantQuoteWindow(text, question)).not.toContain("fieldbus wiring");
+    expect(citationSupportGaps("F004 means undervoltage and inspect fieldbus wiring [1].", chunks, question)).toEqual([
+      { citationId: "1", reason: "row" },
+    ]);
+    expect(relevantQuoteWindow(text, "What does F004A mean on the drive?")).toBe("F004A Network fault. Inspect fieldbus wiring.");
   });
 
   it("ends a hex fault row at a neighboring code with a different shape", () => {

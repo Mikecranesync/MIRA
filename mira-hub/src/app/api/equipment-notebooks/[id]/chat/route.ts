@@ -66,7 +66,7 @@ import {
   loadPhotoDataUrl,
   withDirectPhotoForProvider,
 } from "@/capabilities/photo-vision-messages";
-import { MODEL_VISIBLE_CHARS, citationSupportGaps, diagnosticEvidence, diagnosticRowSupportGaps, pagesByCitation, withSupportingQuotes } from "@/capabilities/supporting-quote";
+import { MODEL_VISIBLE_CHARS, citationSupportGaps, diagnosticEvidence, diagnosticRowSupportGaps, pagesByCitation, withDiagnosticWarnings, withSupportingQuotes } from "@/capabilities/supporting-quote";
 import { siblingSerialInterfaceAnswer, siblingSerialInterfaceQuestion } from "@/capabilities/sibling-serial-interface";
 import { citedPagesFor, manualSafetyStatementForCitations } from "@/capabilities/manual-safety-statement";
 import { retrieveSafetyChapterChunks, SAFETY_CHAPTER_DIRECTIVE } from "@/capabilities/manual-safety-chapter";
@@ -3290,6 +3290,8 @@ async function handleChatTurn(
       ? [...retrievedChunks, ...safetyChapterChunks, ...referencedPageChunks, ...samePageSiblingChunks]
       : retrievedChunks;
   const chunks = diagnosticEvidence(rawChunks, message);
+  // OEM precautions inform generation and validation. Diagnostic quotes still use the selected rows.
+  const generationChunks = withDiagnosticWarnings(chunks, rawChunks, message);
   // No document selected and the library's pages were for the bound model, not
   // the model this message names: the turn has no passages (so nothing below
   // can answer, cite or print a page from them) and this says why. It is NOT
@@ -4405,7 +4407,7 @@ async function handleChatTurn(
   // so a value read off the technician's own nameplate is supported, not "unsupported" (#6286).
   // Turns without the claim check keep the judge's evidence exactly as before.
   const judgeSources = [
-    ...chunks.map((c) => c.content),
+    ...generationChunks.map((c) => c.content),
     ...(claimJudge.claimCheck
       ? [lookRow, ...priorLookRows].flatMap((r) => (r?.text?.trim() ? [`Photo observation (technician's photo): ${r.text.trim()}`] : []))
       : []),
@@ -5078,11 +5080,10 @@ async function handleChatTurn(
   // widens what reaches the model's DATA message. Empty sheetSection ⇒
   // byte-identical to before (filter(Boolean) drops it).
   const sheetAndLookContext = [lookContext, sheetSection].filter(Boolean).join("\n\n");
-  // `chunks` is the one evidence set: referenced pages were already read into it above.
   const messages = buildProviderMessages(
     systemPrompt,
     turnHistory,
-    buildManualUserContent(topicHint ? `${message}\n\n${topicHint}` : message, chunks, sheetAndLookContext),
+    buildManualUserContent(topicHint ? `${message}\n\n${topicHint}` : message, generationChunks, sheetAndLookContext),
     priorReportContext.content,
   );
   {

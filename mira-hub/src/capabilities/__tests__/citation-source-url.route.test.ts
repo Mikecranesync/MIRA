@@ -243,3 +243,32 @@ it("G01 puts each comparison model's exact interface page in the reply and saved
   }));
   expect(fetch).not.toHaveBeenCalled();
 });
+
+it("G01 keeps both baud rates and interface comparison in a compound grounded reply", async () => {
+  const question = "Explain both baud rates for EL6001 and EL6021 and then tell me which one supports RS-485?";
+  const fetch = vi.fn(async () => providerStream(
+    "Both terminals support 9600 baud [1]. The EL6021 uses RS-485 [1].",
+  ));
+  vi.stubGlobal("fetch", fetch);
+  ragMock.retrieveNodeChunks.mockImplementationOnce(async (...args: unknown[]) => {
+    const opts = args[3] as { serialInterfaceComparison?: boolean; diagnostics: { serialInterfaceComparison?: true } };
+    if (opts.serialInterfaceComparison) opts.diagnostics.serialInterfaceComparison = true;
+    return [{
+      docId: DOC_A, sourceUrl: "node-doc/beckhoff", sourcePage: 15, title: "Serial Terminals",
+      content: "EL6021: Level interface RS485/422\nBoth terminals support 9600 baud.",
+      tableModels: ["EL6021"], manufacturer: "", modelNumber: "", rank: 1,
+    }];
+  });
+
+  const response = await POST(chatReq({ message: question, sourceDocIds: [DOC_A] }), params);
+  const frames = (await response.text()).split("\n")
+    .filter((line) => line.startsWith("data: {")).map((line) => JSON.parse(line.slice(6)));
+  const answer = frames.filter((frame) => frame.kind === "content").map((frame) => frame.content).join("");
+
+  expect(ragMock.retrieveNodeChunks).toHaveBeenCalledWith(
+    expect.anything(), TENANT_A, expect.any(String), expect.objectContaining({ serialInterfaceComparison: false }),
+  );
+  expect(fetch).toHaveBeenCalled();
+  expect(answer).toContain("9600 baud");
+  expect(answer).toContain("EL6021 uses RS-485");
+});
