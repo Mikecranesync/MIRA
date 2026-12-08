@@ -290,36 +290,45 @@ describe("SEO & GEO public routes, structured data, and FAQ parity", () => {
 });
 
 describe("crawler policy, llms.txt, sitemaps, conversion tags, and staging safety", () => {
-  test("robots.txt allows search & AI-search crawlers, blocks AI training crawlers, and protects private routes", async () => {
+  test("robots.txt allows search, AI-search, and frontier LLM crawlers on public content, blocks bulk scrapers, and protects private routes", async () => {
     const server = createTestApp();
     const res = await server.request("/robots.txt");
     const txt = await res.text();
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toContain("text/plain");
 
-    // Search + AI-search retrieval crawlers explicitly allowed on public paths
-    for (const searchBot of [
-      "User-agent: Googlebot",
-      "User-agent: Bingbot",
-      "User-agent: OAI-SearchBot",
-      "User-agent: ChatGPT-User",
-      "User-agent: PerplexityBot",
-      "User-agent: Claude-SearchBot",
-      "User-agent: Claude-User",
+    // Helper to extract the rule block for a given User-agent
+    const blockFor = (agent: string) => {
+      const m = txt.match(new RegExp(`User-agent: ${agent}\\n([\\s\\S]*?)(?:\\n\\n|\\n#|$)`));
+      return m?.[1] ?? "";
+    };
+
+    // Search + AI-search + primary frontier LLM crawlers explicitly allowed on public paths
+    for (const allowedBot of [
+      "Googlebot",
+      "Bingbot",
+      "OAI-SearchBot",
+      "ChatGPT-User",
+      "PerplexityBot",
+      "Claude-SearchBot",
+      "Claude-User",
+      "GPTBot",
+      "Google-Extended",
+      "ClaudeBot",
+      "anthropic-ai",
     ]) {
-      expect(txt).toContain(searchBot);
+      const block = blockFor(allowedBot);
+      expect(block, `${allowedBot} should allow public content`).toContain("Allow: /");
+      expect(block, `${allowedBot} must not disallow root`).not.toMatch(/^Disallow: \/$/m);
+      expect(block, `${allowedBot} must block /api/`).toContain("Disallow: /api/");
+      expect(block, `${allowedBot} must block /hub/`).toContain("Disallow: /hub/");
+      expect(block, `${allowedBot} must block /admin/`).toContain("Disallow: /admin/");
     }
 
-    // Bulk AI model-training crawlers explicitly disallowed
-    for (const trainBot of [
-      "User-agent: GPTBot",
-      "User-agent: Google-Extended",
-      "User-agent: ClaudeBot",
-      "User-agent: anthropic-ai",
-      "User-agent: CCBot",
-      "User-agent: Bytespider",
-    ]) {
-      expect(txt).toContain(trainBot);
+    // Generic bulk scrapers remain disallowed
+    for (const scraperBot of ["CCBot", "Bytespider", "Meta-ExternalAgent", "Amazonbot"]) {
+      const block = blockFor(scraperBot);
+      expect(block, `${scraperBot} should stay disallowed`).toMatch(/^Disallow: \/$/m);
     }
 
     // Private/authenticated application paths blocked
