@@ -286,6 +286,44 @@ describe("G01 diagnostic rows through the notebook POST", () => {
     }));
   });
 
+  it("streams and saves a faithful shortening of a separate F004 procedure step (R2 F8)", async () => {
+    retrievalReports(null, [
+      { ...OWN, sourcePage: 2, tableModels: null, content: [
+        "F003 Power Loss Inspect input fuses.",
+        "F004 UnderVoltage Monitor incoming AC line voltage.",
+        "F005 OverVoltage Extend deceleration time.",
+      ].join("\n") },
+      { ...OWN, sourcePage: 3, tableModels: null, content: "F004 troubleshooting\nInspect the input fuses." },
+    ]);
+    const attrs = await gateAttrs("PowerFlex 525 F004, what should I check?", "Inspect the fuses [2].", (stream) => {
+      expect(stream).toContain("Inspect the fuses");
+    });
+    expect(attrs["mira.answer_gate.reason"]).not.toBe("unsupported-specificity:diagnostic-row");
+    expect(domainMock.recordTurn).toHaveBeenCalledWith(TENANT_A, NB, expect.objectContaining({
+      answerStatus: "answered",
+      answerText: expect.stringContaining("Inspect the fuses"),
+    }));
+  });
+
+  it("sends a warning that shares the fault table's chunk to generation and validation (R2 F7)", async () => {
+    const warning = "Wait for the stored charge to dissipate before servicing.";
+    retrievalReports(null, [{ ...OWN, sourcePage: 2, tableModels: null, content: [
+      "F003 Power Loss Check input fuses.",
+      "F004 UnderVoltage Monitor incoming AC line voltage.",
+      "F005 OverVoltage Extend deceleration time.",
+      "",
+      "WARNING: " + warning,
+    ].join("\n") }]);
+    await gateAttrs("PowerFlex 525 F004, what should I check?", "Monitor incoming AC line voltage [1].");
+    const prompt = JSON.stringify(ragMock.buildManualUserContent.mock.calls);
+    expect(prompt).toContain("Monitor incoming AC line voltage");
+    expect(prompt).toContain(warning);
+    expect(prompt).not.toMatch(/input fuses|deceleration/);
+    const checks = vi.mocked(validateAnswer).mock.calls.flatMap(([input]) => input.groundedSources ?? []);
+    expect(checks.some((text) => text.includes(warning))).toBe(true);
+    expect(checks.join("\n")).not.toMatch(/input fuses|deceleration/);
+  });
+
   it("sends a selected diagnostic page's separate warning to generation and validation", async () => {
     const table = { ...OWN, sourcePage: 2, tableModels: null, content: [
       "F003 Power Loss Check input fuses.",

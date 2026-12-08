@@ -4,7 +4,7 @@
 // The cited chunk is the PowerFlex 525 fault table from 520-PC001 p.2. The F007 row matched
 // "does" and "drive" and outscored the F004 row, so the persisted quote never showed F004 and
 // the technician who opened the proof saw text that does not support the answer.
-import { citationSupportGaps, diagnosticEvidence } from "./supporting-quote";
+import { citationSupportGaps, diagnosticEvidence, withDiagnosticWarnings } from "./supporting-quote";
 import { describe, it, expect } from "vitest";
 import { claimIdentifiers, relevantQuoteWindow } from "../lib/quote-window";
 
@@ -72,6 +72,54 @@ describe("G01 diagnostic row boundaries", () => {
         citationId: "2", reason: "row",
       });
     }
+  });
+
+  it("accepts a faithful shortening of the separate F004 step and rejects a changed action (R2 F8)", () => {
+    const table = cite(PF525_FAULT_TABLE)[0];
+    const chunks = [table, { ...table, sourcePage: 3, content: "F004 troubleshooting\nInspect the input fuses." }];
+    expect(citationSupportGaps("Inspect the fuses [2].", chunks, f004Question)).toEqual([]);
+    for (const answer of ["Replace the fuses [2].", "Inspect the fuses and bus capacitors [2].", "Do not inspect the fuses [2]."]) {
+      expect(citationSupportGaps(answer, chunks, f004Question)).toContainEqual({ citationId: "2", reason: "row" });
+    }
+  });
+
+  it("keeps a warning that shares the fault table's chunk, never an adjacent row's text (R2 F7)", () => {
+    const warning = "Wait for the stored charge to dissipate before servicing.";
+    const content = [
+      "F003 Power Loss Check input fuses. WARNING: Remove the fuse cover before testing.",
+      "F004 UnderVoltage Monitor incoming AC line voltage.",
+      "F005 OverVoltage Extend deceleration time.",
+      "",
+      "WARNING: " + warning,
+    ].join("\n");
+    const chunks = cite(content);
+    const scoped = diagnosticEvidence(chunks, f004Question);
+    expect(scoped.map((c) => c.content)).toEqual(["F004 UnderVoltage Monitor incoming AC line voltage."]);
+    const generation = withDiagnosticWarnings(scoped, chunks, f004Question).map((c) => c.content).join("\n");
+    expect(generation).toContain("Monitor incoming AC line voltage");
+    expect(generation).toContain(warning);
+    expect(generation).not.toMatch(/fuse cover|input fuses|deceleration/);
+    // Control: with no warning paragraph, nothing is added.
+    const plain = cite(content.split("\n").slice(0, 3).join("\n"));
+    const plainScoped = diagnosticEvidence(plain, f004Question);
+    expect(withDiagnosticWarnings(plainScoped, plain, f004Question)).toEqual(plainScoped);
+  });
+
+  it.each([
+    ["piped", [
+      "| RUN | ERR | CH0 | Comments |",
+      "| On | Flashing | Off | Configuration fault. |",
+      "| | | | Do not restart the channel while this persists. |",
+      "| On | On | (1) | Serious fault on built-in channel. |",
+      "| | | | Replace the module before restarting. |",
+    ]],
+  ])("keeps a wrapped LED description with its own row only (%s, R2 F9)", (_form, lines) => {
+    const question = "SCY RUN on and ERR blinking: what does it mean?";
+    const [scoped] = diagnosticEvidence(cite(lines.join("\n")), question);
+    expect(scoped.content).toContain("Configuration fault.");
+    expect(scoped.content).toContain("Do not restart the channel while this persists.");
+    expect(scoped.content).not.toMatch(/Serious fault|Replace the module/);
+    expect(relevantQuoteWindow(scoped.content, question)).toContain("Do not restart the channel");
   });
 
   it("accepts supported F004 claims that use ordinary drive and input terminology", () => {

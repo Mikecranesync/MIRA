@@ -717,8 +717,17 @@ export function withDiagnosticWarnings<T extends PageChunk>(scoped: T[], origina
   const warnings = modelVisibleChunks(original).flatMap((chunk) => {
     if (retained.has(chunk) || chunk.sourcePage == null || !selectedPages.has(citationSourceKey(chunk))) return [];
     const text = chunk.content.slice(0, MODEL_VISIBLE_CHARS);
-    if (diagnosticRowScope(text, question)) return [];
-    const notice = diagnosticProsePassages(text).map(extractManualSafetyStatement).find(Boolean);
+    // A table chunk can also carry a separate warning paragraph. Read only the prose left
+    // after every recognized row is removed, so no row's own advice becomes a warning.
+    const scope = diagnosticRowScope(text, question);
+    const rowLines = new Set((scope ? [...scope.own, ...scope.adjacent] : []).flatMap((row) => row.split(/\r?\n/).map((line) => line.trim())));
+    const segments = text.split(/\r?\n/).reduce<string[][]>((acc, line) => {
+      if (rowLines.has(line.trim())) acc.push([]);
+      else acc[acc.length - 1].push(line);
+      return acc;
+    }, [[]]);
+    const notice = segments.flatMap((segment) => diagnosticProsePassages(segment.join("\n")))
+      .map(extractManualSafetyStatement).find(Boolean);
     return notice ? [{ ...chunk, content: notice.marker + ": " + notice.statement }] : [];
   });
   return warnings.length ? [...scoped, ...warnings] : scoped;
@@ -740,6 +749,16 @@ const faultClause = (text: string): string =>
     .replace(/\s+/g, " ")
     .trim();
 
+/** A faithful shortening keeps the source's action word first and adds no word the source lacks
+ *  ("inspect fuses" for "inspect input fuses"). A changed action or an added object fails. */
+function faithfulClause(claim: string, source: string): boolean {
+  if (claim === source) return true;
+  const said = claim.split(" ");
+  const printed = source.split(" ");
+  if (said.length < 2 || said[0] !== printed[0]) return false;
+  return said.every((word) => termOnPage(word, printed));
+}
+
 /** A separately cited procedure must affirm the same clause under the exact fault identifier. */
 function citedFaultProcedureSupports(region: string, passages: readonly string[], faultCode: string): boolean {
   if (hasNegation(region)) return false;
@@ -760,11 +779,12 @@ function citedFaultProcedureSupports(region: string, passages: readonly string[]
       return false;
     }
     return statements.some((statement) => {
-      if (faultClause(statement) === claim) return true;
+      if (!hasNegation(statement) && diagnosticFaultCodes(statement).every((code) => code === faultCode) &&
+        faithfulClause(claim, faultClause(statement))) return true;
       const colon = statement.indexOf(":");
       return colon >= 0 && !hasNegation(statement) &&
         diagnosticFaultCodes(statement.slice(0, colon))[0] === faultCode &&
-        faultClause(statement.slice(colon + 1)) === claim;
+        faithfulClause(claim, faultClause(statement.slice(colon + 1)));
     });
   });
 }

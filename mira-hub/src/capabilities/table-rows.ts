@@ -73,6 +73,7 @@ export function exactModelKey(cell: string): string {
 
 // Flattened manual tables retain newlines even when their PDF column geometry is absent.
 const CODE_ROW = /^[ \t]*(?:\|[ \t]*)?((?:0x[0-9a-f]{3,4}|[a-z]{1,3}\d{2,4}[a-z]?))(?:\(\d+\))?(?:[ \t]*\|[ \t]*|[ \t]+)(?=[a-z])/gim;
+const CODE_ROW_START = new RegExp(CODE_ROW.source, "i");
 const LED_STATE = /\b(flashing|flashes|flash|blinking|blinks|blink|solid|steady|on|off)\b/i;
 
 function ledState(value: string): string {
@@ -139,6 +140,8 @@ function ledRows(lines: string[], indicators: readonly LampState[]): DiagnosticR
   let header: string | undefined;
   let columns: number[] | undefined;
   let lamps = 0;
+  // The row a wrapped description line continues; cleared at any boundary.
+  let open: DiagnosticRow | undefined;
   for (const line of lines) {
     const cells = line.trim().replace(/^\|\s*|\s*\|$/g, "").split(/\s*\|\s*/);
     const words = cells.length > 1 ? cells : line.trim().split(/\s+/);
@@ -149,6 +152,7 @@ function ledRows(lines: string[], indicators: readonly LampState[]): DiagnosticR
       columns = positions.every((index) => index >= 0 && index < commentsIndex) ? positions : undefined;
       header = line.trim();
       lamps = commentsIndex;
+      open = undefined;
       continue;
     }
     if (columns) {
@@ -156,13 +160,28 @@ function ledRows(lines: string[], indicators: readonly LampState[]): DiagnosticR
       // Only the declared lamp columns are states. Description and action columns are prose.
       const states = cells.length > 1 ? cells.slice(0, Math.min(lamps, cells.length - 1))
         : (LED_ROW_PREFIX.exec(line)?.[1].match(LED_FLAT_CELL) ?? []).slice(0, lamps);
-      if (states.length === lamps && states.every((state) => LED_CELL.test(state))) {
+      const blankStates = cells.length > 1 && states.length === lamps && states.every((state) => !state);
+      if (!blankStates && states.length === lamps && states.every((state) => LED_CELL.test(state))) {
         const keys = columns.map((column) => ledState(states[column]));
-        if (keys.every(Boolean)) rows.push({ key: keys.join("/"), text: line.trim(), header });
+        open = undefined;
+        if (keys.every(Boolean)) {
+          open = { key: keys.join("/"), text: line.trim(), header };
+          rows.push(open);
+        }
         continue;
       }
       // Wrapped prose without state cells can't establish a new lamp state.
-      if (!line.trim() || /^\s*(?:key|legend)\s*:/i.test(line)) columns = undefined;
+      if (!line.trim() || /^\s*(?:key|legend)\s*:/i.test(line)) {
+        columns = undefined;
+        open = undefined;
+      } else if (open && (blankStates || cells.length === 1) && !CODE_ROW_START.test(line) &&
+        !/:\s*$/.test(line) && !/^[^a-z]*[A-Z]{3}[^a-z]*$/.test(line.trim())) {
+        // A description wrapped onto its own line belongs to the row above it.
+        open.text += "\n" + line.trim();
+        continue;
+      } else {
+        open = undefined;
+      }
     }
     const labeled = indicators.length === 1 ? LED_LABELED_ROW.exec(line) : null;
     if (labeled?.[1].toUpperCase() === indicators[0].lamp) {
