@@ -122,6 +122,63 @@ describe("G01 diagnostic row boundaries", () => {
     expect(relevantQuoteWindow(scoped.content, question)).toContain("Do not restart the channel");
   });
 
+  it("keeps a warning printed directly under the last fault row, with no blank line (R3 F7)", () => {
+    const warning = "Wait for the stored charge to dissipate before servicing.";
+    for (const marker of ["WARNING: ", "DANGER "]) {
+      const chunks = cite([
+        "F003 Power Loss Check input fuses.",
+        "F004 UnderVoltage Monitor incoming AC line voltage.",
+        "F005 OverVoltage Extend deceleration time.",
+        marker + warning,
+      ].join("\n"));
+      const scoped = diagnosticEvidence(chunks, f004Question);
+      expect(scoped.map((c) => c.content)).toEqual(["F004 UnderVoltage Monitor incoming AC line voltage."]);
+      const generation = withDiagnosticWarnings(scoped, chunks, f004Question).map((c) => c.content).join("\n");
+      expect(generation).toContain(warning);
+      expect(generation).not.toMatch(/input fuses|deceleration/);
+    }
+    // Control: a warning inside an adjacent row's own cell stays that row's text.
+    const embedded = cite([
+      "| F003 | Power Loss | Check input fuses. |",
+      "| F004 | UnderVoltage | Monitor incoming AC line voltage. |",
+      "| F005 | OverVoltage | WARNING: Remove the fuse cover before testing. |",
+    ].join("\n"));
+    const embeddedScoped = diagnosticEvidence(embedded, f004Question);
+    expect(withDiagnosticWarnings(embeddedScoped, embedded, f004Question).map((c) => c.content).join("\n"))
+      .not.toMatch(/fuse cover/);
+  });
+
+  it("never attaches a following unpiped section to the last LED row (R3 F9)", () => {
+    const lines = [
+      "| RUN | ERR | CH0 | Comments |",
+      "| On | On | (1) | Serious fault on built-in channel. |",
+      "| On | Flashing | Off | Configuration fault. |",
+      "Module replacement",
+      "Replace the module.",
+    ];
+    const [scoped] = diagnosticEvidence(cite(lines.join("\n")), "SCY RUN on and ERR blinking: what does it mean?");
+    expect(scoped.content).toContain("Configuration fault.");
+    expect(scoped.content).not.toMatch(/Module replacement|Replace the module/);
+  });
+
+  it("requires a shortened procedure step to keep its conditions (R3 F8)", () => {
+    const table = cite(PF525_FAULT_TABLE)[0];
+    const conditional = [table, { ...table, sourcePage: 3, content: "F004 troubleshooting\nInspect the input fuses only after isolating power." }];
+    expect(citationSupportGaps("Inspect the fuses [2].", conditional, f004Question)).toContainEqual({ citationId: "2", reason: "row" });
+    expect(citationSupportGaps("Inspect the fuses only after isolating power [2].", conditional, f004Question)).toEqual([]);
+  });
+
+  it("keeps both rows when one lamp name carries alternative states (R3 F10)", () => {
+    const question = "SCY ERR on or blinking, what does each mean?";
+    const chunks = cite(SCY_LED_TABLE);
+    expect(diagnosticEvidence(chunks, question).map((c) => c.content).join("\n"))
+      .toMatch(/Serious fault[\s\S]*Configuration fault/);
+    const answer = "ERR on means a serious fault on the built-in channel [1]. ERR flashing means a configuration fault [1].";
+    expect(citationSupportGaps(answer, chunks, question)).toEqual([]);
+    // Control: one lamp state still binds to its own row.
+    expect(diagnosticEvidence(chunks, scyQuestion).map((c) => c.content).join("\n")).not.toMatch(/Serious fault/);
+  });
+
   it("accepts supported F004 claims that use ordinary drive and input terminology", () => {
     const answer = "F004 is an UnderVoltage fault on the drive [1]. Monitor incoming AC input voltage [1].";
     expect(citationSupportGaps(answer, cite(PF525_FAULT_TABLE), f004Question)).toEqual([]);

@@ -749,14 +749,26 @@ const faultClause = (text: string): string =>
     .replace(/\s+/g, " ")
     .trim();
 
-/** A faithful shortening keeps the source's action word first and adds no word the source lacks
- *  ("inspect fuses" for "inspect input fuses"). A changed action or an added object fails. */
+// Words that make an instruction conditional, ordered or restricted. Dropping one changes the step.
+const CLAUSE_QUALIFIERS = new Set(
+  "after before until unless when whenever while if once only first then except without never not no".split(" "),
+);
+
+/** A faithful shortening keeps the source's action word first, follows its word order, and only
+ *  drops plain modifiers inside the clause ("inspect fuses" for "inspect input fuses"). A changed
+ *  action, an added word, a dropped condition ("only after isolating power") or a dropped tail fails. */
 function faithfulClause(claim: string, source: string): boolean {
   if (claim === source) return true;
   const said = claim.split(" ");
   const printed = source.split(" ");
   if (said.length < 2 || said[0] !== printed[0]) return false;
-  return said.every((word) => termOnPage(word, printed));
+  let at = 0;
+  for (const word of said) {
+    const next = printed.findIndex((p, i) => i >= at && termOnPage(word, [p]));
+    if (next < 0 || printed.slice(at, next).some((skipped) => CLAUSE_QUALIFIERS.has(skipped))) return false;
+    at = next + 1;
+  }
+  return at === printed.length;
 }
 
 /** A separately cited procedure must affirm the same clause under the exact fault identifier. */

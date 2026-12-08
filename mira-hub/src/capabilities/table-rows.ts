@@ -9,6 +9,7 @@ import { isSerialInterfaceCell } from "./sibling-serial-interface";
 import { findValues, tableUnit } from "./supporting-quote";
 import { hasNegation, modelNumbersIn } from "./manual-applicability";
 import { catalogIdentifierView } from "./catalog-identifier";
+import { startsWithSafetyMarker } from "./manual-safety-statement";
 
 /** `vr`: indices of the page's painted vertical rules crossing this item's baseline (absent = no rule evidence); `vrx`: those rules' x positions, index-aligned. */
 /** `vertical`: the PDF sets this text rotated 90 degrees counter-clockwise; it then reads upward from (x, y) and `w` is its length along y. */
@@ -98,8 +99,11 @@ function codeRows(text: string, key: string): DiagnosticRow[] {
     const rowKey = hit[1].toLowerCase();
     if (codeFamily(rowKey) !== family) return [];
     // Every recognized code ends the previous row, even if it is from another family.
-    // A blank line also ends a wrapped row before unrelated prose.
-    const body = text.slice(hit.index, starts[index + 1]?.index).split(/\r?\n[ \t]*\r?\n/, 1)[0].trim();
+    // A blank line also ends a wrapped row before unrelated prose, and so does a line that
+    // opens with a printed safety marker: that notice is page prose, not this row's text.
+    const lines = text.slice(hit.index, starts[index + 1]?.index).split(/\r?\n[ \t]*\r?\n/, 1)[0].split(/\r?\n/);
+    const end = lines.findIndex((line, i) => i > 0 && startsWithSafetyMarker(line));
+    const body = (end < 0 ? lines : lines.slice(0, end)).join("\n").trim();
     return [{ key: rowKey, text: body }];
   });
   return siblings.length >= 2 ? siblings : [];
@@ -116,6 +120,8 @@ type LampState = { lamp: string; state: string; negated: boolean };
 
 const LED_LAMP = /^(?:RUN|ERR|COM|CH\d+)$/;
 const LED_NAMED_STATE = /\b(RUN|ERR|COM|CH\d+)[ \t]*(?:LED\b[ \t]*)?(?:is[ \t]+)?[ \t:–-]*(?:(not|isn['’]t)[ \t]+)?(flashing|flashes|flash|blinking|blinks|blink|solid|steady|on|off)\b/gi;
+/** A second state joined to a named lamp's state without its own lamp name. */
+const COORDINATED_STATE = /^(?:[ \t]*[,/][ \t]*|[ \t]+(?:or|and|nor|vs\.?|versus)[ \t]+)(?:(?:is|it['’]?s)[ \t]+)?(?:(?:not|isn['’]t)[ \t]+)?(?:flashing|flashes|flash|blinking|blinks|blink|solid|steady|on|off)\b/i;
 
 /** Read wrapped manual prose without crossing a diagnostic table boundary. */
 export function diagnosticProsePassages(text: string): string[] {
@@ -174,9 +180,10 @@ function ledRows(lines: string[], indicators: readonly LampState[]): DiagnosticR
       if (!line.trim() || /^\s*(?:key|legend)\s*:/i.test(line)) {
         columns = undefined;
         open = undefined;
-      } else if (open && (blankStates || cells.length === 1) && !CODE_ROW_START.test(line) &&
+      } else if (open && blankStates && !CODE_ROW_START.test(line) &&
         !/:\s*$/.test(line) && !/^[^a-z]*[A-Z]{3}[^a-z]*$/.test(line.trim())) {
-        // A description wrapped onto its own line belongs to the row above it.
+        // A description wrapped into the row's own empty lamp cells belongs to the row above it.
+        // Flattened text can't tell a wrapped description from a new section, so it never continues a row.
         open.text += "\n" + line.trim();
         continue;
       } else {
@@ -215,6 +222,9 @@ export function diagnosticLampStates(text: string): LampState[] {
 export function diagnosticLampConditions(text: string): LampState[] {
   const states = diagnosticLampStates(text);
   if (states.some(({ negated }) => negated)) return [];
+  // "ERR on or blinking" names one lamp but two states; it is a comparison, not one row.
+  if ([...text.matchAll(LED_NAMED_STATE)].some((match) =>
+    COORDINATED_STATE.test(text.slice(match.index + match[0].length)))) return [];
   if (states.length < 2) return states;
   if (/\b(?:or|versus|vs|compare|comparing|difference|respectively)\b/i.test(text)) return [];
   const byLamp = new Map<string, LampState>();

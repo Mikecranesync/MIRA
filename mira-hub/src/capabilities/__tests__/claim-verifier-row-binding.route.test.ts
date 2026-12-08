@@ -324,6 +324,24 @@ describe("G01 diagnostic rows through the notebook POST", () => {
     expect(checks.join("\n")).not.toMatch(/input fuses|deceleration/);
   });
 
+  it("sends a warning printed directly under the last fault row to generation and validation (R3 F7)", async () => {
+    const warning = "Wait for the stored charge to dissipate before servicing.";
+    retrievalReports(null, [{ ...OWN, sourcePage: 2, tableModels: null, content: [
+      "F003 Power Loss Check input fuses.",
+      "F004 UnderVoltage Monitor incoming AC line voltage.",
+      "F005 OverVoltage Extend deceleration time.",
+      "WARNING: " + warning,
+    ].join("\n") }]);
+    await gateAttrs("PowerFlex 525 F004, what should I check?", "Monitor incoming AC line voltage [1].");
+    const prompt = JSON.stringify(ragMock.buildManualUserContent.mock.calls);
+    expect(prompt).toContain("Monitor incoming AC line voltage");
+    expect(prompt).toContain(warning);
+    expect(prompt).not.toMatch(/input fuses|deceleration/);
+    const checks = vi.mocked(validateAnswer).mock.calls.flatMap(([input]) => input.groundedSources ?? []);
+    expect(checks.some((text) => text.includes(warning))).toBe(true);
+    expect(checks.join("\n")).not.toMatch(/input fuses|deceleration/);
+  });
+
   it("sends a selected diagnostic page's separate warning to generation and validation", async () => {
     const table = { ...OWN, sourcePage: 2, tableModels: null, content: [
       "F003 Power Loss Check input fuses.",
