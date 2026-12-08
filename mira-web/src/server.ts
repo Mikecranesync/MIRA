@@ -582,7 +582,7 @@ app.get("/blog/:slug", (c) => {
 
   // Then fault codes
   const fc = allFaultCodes.find((f) => f.slug === slug);
-  if (fc) return c.html(renderFaultCodePage(fc, allFaultCodes));
+  if (fc) return c.html(renderFaultCodePage(fc, allFaultCodes, undefined, allBlogPosts));
 
   return c.notFound();
 });
