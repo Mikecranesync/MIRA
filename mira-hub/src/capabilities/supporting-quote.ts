@@ -702,10 +702,15 @@ export function diagnosticEvidence<T extends PageChunk>(chunks: T[], question: s
     [chunk, diagnosticRowScope(chunk.content.slice(0, MODEL_VISIBLE_CHARS), question)] as const));
   const scopedPages = new Set([...scopes].flatMap(([chunk, scope]) => scope ? [citationSourceKey(chunk)] : []));
   if (scopedPages.size === 0) return chunks;
+  const codes = diagnosticLampConditions(question).length === 0 ? diagnosticFaultCodes(question) : [];
   return chunks.flatMap((chunk) => {
     if (!scopedPages.has(citationSourceKey(chunk))) return [chunk];
     const scope = scopes.get(chunk);
-    return scope?.excerpt ? [{ ...chunk, content: scope.excerpt }] : [];
+    if (scope?.excerpt) return [{ ...chunk, content: scope.excerpt }];
+    // A separate passage headed by the requested fault alone is that fault's own procedure,
+    // not a table row: keep it under the same physical page (R4 F11).
+    return scopes.has(chunk) && codes.length === 1 &&
+      declaresFaultProcedure(chunk.content.slice(0, MODEL_VISIBLE_CHARS), codes[0]) ? [chunk] : [];
   });
 }
 
@@ -744,15 +749,30 @@ const DIAGNOSTIC_CONTEXT_TERMS = [
 
 const faultClause = (text: string): string =>
   normalize(text.replace(MARKER_RE, " "))
+    // A list separator joins targets like "and" does: "input, output" and "input/output" both name two.
+    .replace(/\s*[,;&/]\s*(?=[\p{L}\p{N}])/gu, " and ")
     .replace(/[^\p{L}\p{N}-]+/gu, " ")
     .replace(/\b(?:a|an|the)\b/g, " ")
     .replace(/\s+/g, " ")
     .trim();
 
-// Words that make an instruction conditional, ordered or restricted. Dropping one changes the step.
+// Words that make an instruction conditional, ordered, restricted or coordinated. Dropping one
+// changes the step: skipping "and" drops one of two required targets (R4 F8).
 const CLAUSE_QUALIFIERS = new Set(
-  "after before until unless when whenever while if once only first then except without never not no".split(" "),
+  ("after before until unless when whenever while if once only first then except without never not no " +
+    "and or nor plus").split(" "),
 );
+
+/** A passage whose heading declares exactly the requested fault and which names no other code. */
+function declaresFaultProcedure(text: string, faultCode: string): boolean {
+  const codes = diagnosticFaultCodes(text);
+  if (codes.length !== 1 || codes[0] !== faultCode) return false;
+  const heading = text.trimStart().split(/[:\r\n]/, 1)[0];
+  const declaredFault = faultClause(heading)
+    .replace(/^(?:(?:fault|alarm)(?: code)?|troubleshooting(?: for)?) /, "")
+    .split(" ", 1)[0];
+  return declaredFault === faultCode && !hasNegation(heading);
+}
 
 /** A faithful shortening keeps the source's action word first, follows its word order, and only
  *  drops plain modifiers inside the clause ("inspect fuses" for "inspect input fuses"). A changed
@@ -778,13 +798,7 @@ function citedFaultProcedureSupports(region: string, passages: readonly string[]
   if (!claim) return false;
   return passages.some((passage) => {
     const text = passage.slice(0, MODEL_VISIBLE_CHARS);
-    const codes = diagnosticFaultCodes(text);
-    if (codes.length !== 1 || codes[0] !== faultCode) return false;
-    const heading = text.trimStart().split(/[:\r\n]/, 1)[0];
-    const declaredFault = faultClause(heading)
-      .replace(/^(?:(?:fault|alarm)(?: code)?|troubleshooting(?: for)?) /, "")
-      .split(" ", 1)[0];
-    if (declaredFault !== faultCode || hasNegation(heading)) return false;
+    if (!declaresFaultProcedure(text, faultCode)) return false;
     const statements = regions(text).map(([start, end]) => text.slice(start, end));
     if (statements.some((statement) => hasNegation(statement) &&
       (diagnosticFaultCodes(statement).includes(faultCode) || (" " + faultClause(statement) + " ").includes(" " + claim + " ")))) {

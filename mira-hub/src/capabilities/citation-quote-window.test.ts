@@ -168,6 +168,43 @@ describe("G01 diagnostic row boundaries", () => {
     expect(citationSupportGaps("Inspect the fuses only after isolating power [2].", conditional, f004Question)).toEqual([]);
   });
 
+  it("keeps a distinct same-page F004 procedure next to the selected row (R4 F11)", () => {
+    const table = cite(PF525_FAULT_TABLE)[0];
+    const procedure = { ...table, content: "F004 troubleshooting\nMeasure the DC bus voltage at the terminals." };
+    const scoped = diagnosticEvidence([table, procedure], f004Question);
+    const text = scoped.map((c) => c.content).join("\n");
+    expect(text).toContain("Monitor the incoming AC line");
+    expect(text).toContain("Measure the DC bus voltage");
+    expect(text).not.toMatch(/F003|input\s+fuses|F005/i);
+    expect(new Set(scoped.map((c) => `${c.sourceUrl}#${c.sourcePage}`))).toEqual(new Set(["manual.pdf#2"]));
+    expect(citationSupportGaps("Measure the DC bus voltage at the terminals [1].", scoped, f004Question)).toEqual([]);
+    // Controls: a same-page passage for another fault, or for several, stays out.
+    for (const content of [
+      "F003 troubleshooting\nMeasure the DC bus voltage at the terminals.",
+      "F004 and F005 troubleshooting\nMeasure the DC bus voltage at the terminals.",
+      "Measure the DC bus voltage at the terminals.",
+    ]) {
+      expect(diagnosticEvidence([table, { ...procedure, content }], f004Question).map((c) => c.content).join("\n"))
+        .not.toContain("Measure the DC bus voltage");
+    }
+  });
+
+  it("rejects a shortened step that drops one of two coordinated targets (R4 F8)", () => {
+    const table = cite([
+      "F003 Power Loss Inspect output fuses.",
+      "F004 UnderVoltage Monitor incoming AC line voltage.",
+      "F005 OverVoltage Extend deceleration time.",
+    ].join("\n"))[0];
+    for (const step of ["Inspect the input and output fuses.", "Inspect the input, output fuses.", "Inspect the input/output fuses."]) {
+      const chunks = [table, { ...table, sourcePage: 3, content: "F004 troubleshooting\n" + step }];
+      expect(citationSupportGaps("Inspect the output fuses [2].", chunks, f004Question)).toContainEqual({ citationId: "2", reason: "row" });
+      expect(citationSupportGaps(step.replace(/\.$/, " [2]."), chunks, f004Question)).toEqual([]);
+    }
+    // Control: the plain modifier shortening still passes.
+    const simple = [table, { ...table, sourcePage: 3, content: "F004 troubleshooting\nInspect the output fuses." }];
+    expect(citationSupportGaps("Inspect the fuses [2].", simple, f004Question)).toEqual([]);
+  });
+
   it("keeps both rows when one lamp name carries alternative states (R3 F10)", () => {
     const question = "SCY ERR on or blinking, what does each mean?";
     const chunks = cite(SCY_LED_TABLE);
