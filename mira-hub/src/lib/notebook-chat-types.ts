@@ -409,6 +409,8 @@ export type SafetyNoticeEntry = {
 };
 
 export const NOTEBOOK_ATTEMPT_HEADER = "x-mira-turn-attempt";
+/** Server-issued creation timestamp of the claimed turn row (UTC ISO-8601). */
+export const NOTEBOOK_TURN_CREATED_AT_HEADER = "x-mira-turn-created-at";
 
 /** Server-owned metadata that identifies the execution which saved a stopped reply. */
 export type StoppedAttemptEntry = { kind: "stopped_attempt"; attemptId: string };

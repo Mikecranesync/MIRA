@@ -3,6 +3,7 @@
 // and sheet respect the device safe areas with zero-capable fallbacks.
 import { afterEach, describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
+import { NAVIGATION_LAYER_QUERY } from "../FactoryLMShell";
 import { act } from "react";
 import { fakeAdapter, renderHarness, type HarnessView } from "./harness";
 
@@ -156,7 +157,7 @@ describe("Tab trapping follows layer precedence", () => {
 describe("safe areas and drawer scroll ownership (stylesheet contract)", () => {
   const conversation = readFileSync(new URL("../conversation.css", import.meta.url), "utf8");
   const shell = readFileSync(new URL("../shell.css", import.meta.url), "utf8");
-  const mobileBlock = shell.slice(shell.indexOf("@media (max-width: 48rem)"));
+  const mobileBlock = shell.slice(shell.indexOf(`@media ${NAVIGATION_LAYER_QUERY}`));
 
   it("pads the composer, the drawer and the sheet with zero-capable safe-area insets", () => {
     expect(conversation).toMatch(/\.fl-composer\s*\{[^}]*env\(safe-area-inset-bottom,\s*0px\)/s);

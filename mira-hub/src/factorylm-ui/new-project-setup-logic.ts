@@ -370,6 +370,9 @@ export async function runCommit(input: CommitInput, deps: SetupDeps): Promise<Co
 export type SourceView = { docId: string; filename: string | null; readiness: unknown; matchState: unknown; enabledByDefault?: unknown; unreadablePages?: unknown };
 export const POLL_INTERVAL_MS = 3000;
 export const POLL_MAX = 20;
+/** #6407: once the first watch ends, a manual still embedding is re-checked this often, for at most 20 minutes. */
+export const SLOW_POLL_INTERVAL_MS = 15000;
+export const SLOW_POLL_MAX = (20 * 60 * 1000) / SLOW_POLL_INTERVAL_MS;
 export const STILL_PROCESSING = "Still processing, you can start; it becomes searchable when ready.";
 export const INDEXING_CAPPED = "Saved, and still being read. It is not a source yet: the project keeps checking it and adds it once it is readable.";
 /** #5302: shown while a 202 file is still being read, so Open never reads as "done". */
@@ -648,15 +651,32 @@ export function createNewProjectSetup(deps: ControllerDeps): SetupController {
     // (Continue, Cancel and Open work) while slow documents keep updating. A
     // document another upload is still reading (202) is attached when it
     // resolves, unless the sheet has closed: then nothing more is read or written.
-    const w = await watchReadiness(notebookId, watched, deps, {}, {
-      onUpdate: (sources) => { if (!retired()) set({ committing: false, done: true, rows: resultRows(results, sources, false) }); },
+    let slowPhase = false; // true once the first watch ended capped: keep the "you can start" notice up
+    const hooks = {
+      onUpdate: (sources: SourceView[]) => { if (!retired()) set({ committing: false, done: true, rows: resultRows(results, sources, slowPhase), ...(slowPhase ? { stillProcessing: true } : {}) }); },
       stop: retired,
       resolve: () => resolveIndexing(notebookId, results, deps, retired),
-    });
+    };
+    let w = await watchReadiness(notebookId, watched, deps, {}, hooks);
+    // #6407: a large manual can take longer to embed than the first watch lasts.
+    // While a watched row is still `enhancing`, keep checking slowly (bounded) so
+    // the row settles on the plain ready label instead of "still indexing" for good.
+    // Same retire check as the first watch: closing the sheet or a retry ends it.
+    const stillEnhancing = (sources: SourceView[]) =>
+      watched.some((id) => (sources.find((s) => s.docId === id)?.readiness as { state?: string } | null)?.state === "enhancing");
+    if (!retired() && w.capped && !w.unauthorized) {
+      slowPhase = true;
+      set({ committing: false, done: true, rows: resultRows(results, w.sources, true), stillProcessing: true });
+    }
+    for (let slow = 0; slow < SLOW_POLL_MAX && !retired() && w.capped && !w.unauthorized && stillEnhancing(w.sources); slow++) {
+      await deps.sleep(SLOW_POLL_INTERVAL_MS);
+      if (retired()) return;
+      w = await watchReadiness(notebookId, watched, deps, { max: 1 }, hooks);
+    }
     if (retired()) return;
     if (w.unauthorized) {
       const unread = results.map((d) => (d.indexing ? { ...d, indexing: false, notIndexed: true, message: "Sign in again to check this file." } : d));
-      set({ committing: false, done: true, error: "Sign in again to see document status.", rows: resultRows(unread, [], false) });
+      set({ committing: false, done: true, error: "Sign in again to see document status.", stillProcessing: false, rows: resultRows(unread, [], false) });
       return;
     }
     set({

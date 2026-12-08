@@ -432,3 +432,14 @@
 .fl-photo-viewer__open { color: var(--fl-workspace-accent-ink); text-decoration: underline; }
 .fl-photo-viewer__close { min-block-size: 44px; min-inline-size: 44px; padding: 0 var(--fl-workspace-space-3); border: 1px solid var(--fl-workspace-line); border-radius: var(--fl-workspace-radius-sm); background: var(--fl-workspace-surface); color: inherit; font: inherit; cursor: pointer; }
 .fl-photo-viewer__img { display: block; max-inline-size: 100%; max-block-size: calc(100dvh - 6rem); margin-inline: auto; object-fit: contain; }
+
+@media (min-width: 40rem) and (max-width: 60rem) and (max-height: 28rem) {
+  .fl-composer { padding-block: var(--fl-workspace-space-2) calc(var(--fl-workspace-space-2) + env(safe-area-inset-bottom, 0px)); }
+  .fl-composer__row textarea { font-size: var(--fl-workspace-fs-body); }
+  .fl-turn__parts:has(> .fl-source),
+  .fl-turn--aui:has(> .fl-source) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .fl-turn__parts:has(> .fl-source) > :not(.fl-source),
+  .fl-turn--aui:has(> .fl-source) > :not(.fl-source) { grid-column: 1 / -1; }
+  .fl-source { box-sizing: border-box; inline-size: 100%; min-inline-size: 0; }
+  .fl-source__title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
