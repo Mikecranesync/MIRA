@@ -1347,6 +1347,26 @@ describe("#6407 — a manual that takes longer than the first watch to embed sti
     expect(c.getState().stillProcessing).toBe(false);
   });
 
+  it("(f) a slow re-check that needs sign-in shows the sign-in error and clears the 'still processing' notice", async () => {
+    let notebookReads = 0;
+    const h = harness({
+      "GET /api/namespace/tree/": { status: 200, body: { nodes: [] } },
+      "GET /api/files/": { status: 200, body: { files: [] } },
+      "POST /api/namespace/node/node-g/files/": { status: 201, body: { ok: true, indexed: true, uploadId: "doc-1", fileId: "f-1" } },
+      "GET /api/equipment-notebooks/nb-general/": () => {
+        notebookReads += 1;
+        if (notebookReads > 22) return { status: 401, body: {} };
+        return { status: 200, body: { notebook: { nodeId: "node-g" }, sources: [{ docId: "doc-1", filename: "manual.pdf", readiness: { state: "enhancing" }, matchState: "user_confirmed", enabledByDefault: true }] } };
+      },
+      "POST /api/equipment-notebooks/nb-general/sources/": { status: 201, body: { ok: true } },
+    });
+    const c = createNewProjectSetup({ ...deps(h.fetch, { sleep: async () => {} }), getNotebooks: () => [] });
+    await run(c);
+    expect(notebookReads).toBeGreaterThan(22); // the first watch capped, then a slow re-check got the 401
+    expect(c.getState().error).toBe("Sign in again to see document status.");
+    expect(c.getState().stillProcessing).toBe(false);
+  });
+
   it("control: a manual that is ready inside the first watch never starts slow polling", async () => {
     const { c, reads, sleeps } = setup(2);
     await run(c);

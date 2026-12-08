@@ -676,7 +676,7 @@ export function createNewProjectSetup(deps: ControllerDeps): SetupController {
     if (retired()) return;
     if (w.unauthorized) {
       const unread = results.map((d) => (d.indexing ? { ...d, indexing: false, notIndexed: true, message: "Sign in again to check this file." } : d));
-      set({ committing: false, done: true, error: "Sign in again to see document status.", rows: resultRows(unread, [], false) });
+      set({ committing: false, done: true, error: "Sign in again to see document status.", stillProcessing: false, rows: resultRows(unread, [], false) });
       return;
     }
     set({
