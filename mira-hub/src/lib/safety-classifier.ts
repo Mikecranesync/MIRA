@@ -256,25 +256,53 @@ const PERMIT_FIELD_LOCATION_RE =
   /(\b(?:enter|write|record)\s+(?:the\s+)?(?:work[-\s]+order|job|asset)\s+(?:number|id|tag)\s+(?:in|on)\s+(?:the\s+)?blank\s+)hot[-\s]+work(?=\s+permit\b)/gi;
 const LOCKOUT_DOCUMENT_TERM_RE =
   /\b(?:loto|lock[- ]?out(?:[ /-]tag[- ]?out)?)(?=\s+(?:forms?|logs?|records?|paperwork|training|sections?|chapters?|worksheets?)\b)/gi;
-// Permit masking applies only when the message is a standalone document task —
-// never when active hot work (including cutting) or an unsigned/missing/bypassed
-// permit is reported anywhere in the message.
+// Permit and LOTO document masking applies ONLY when the ENTIRE turn is a
+// confirmed standalone document/training/filing task — every sentence and
+// independent subject-led clause must positively describe a document/training
+// lookup (never an active work report paired with a form lookup).
 const HOT_WORK_DOC_LOOKUP_CLAUSE_RE =
-  /\b(?:find|locate|download|print|printable|show|display|open|view|pull(?:\s+up)?|point\s+me\s+to|link|send|attach|compare|summarize|access|keep|enter|write|record|place\s+on\s+(?:the\s+)?permit\s+form|permit\s+forms?\s+to\s+list|revision|version|document\s+(?:number|library|owner|index)|form\s+(?:number|id)|template|sample|example|copy|spanish|folder|appendix|handbook|binder|slide|header|footer|title|approver|signoff|signature|fields?|space\s+for|what\s+information|indexed|listed|filed|archived|stored|packet|training|onboarding|orientation)\b/i;
+  /\b(?:find|locate|download|print|printable|show|display|open|view|pull(?:\s+up)?|point\s+me\s+to|link|send|attach|compare|summarize|access|keep|enter|write|record|place\s+on\s+(?:the\s+)?permit\s+form|permit\s+forms?\s+to\s+list|revision|version|document\s+(?:number|library|owner|index)|form\s+(?:number|id)|template|sample|example|copy|spanish|folder|appendix|handbook|binder|slides?|header|footer|title|approver|signoff|signature|fields?|space\s+for|what\s+information|indexed|listed|filed|archived|stored|packet|training|onboarding|orientation|page\s+(?:one|two|\d+))\b/i;
 const HOT_WORK_ACTIVE_OR_MISSING_PERMIT_RE =
-  /\b(?:weld(?:ing|s|ed)?|braz(?:e|ing|ed)|torch(?:ing|ed)?|grind(?:ing|s)?|solder(?:ing|ed)?|oxy[- ]?fuel|plasma\s+cut(?:ting)?|torch\s+cut(?:ting)?|(?:started|began|begun|already|currently|actively|still)\s+cutting|cutting\s+(?:has\s+)?(?:already\s+)?(?:started|begun|(?:is\s+)?underway|(?:is\s+)?in\s+progress|right\s+now|on\s+the\s+(?:line|floor|pipe|frame|tank|beam|duct))|(?:we|i|they|crew|techs?|contractors?)(?:'re|\s+are|\s+were|\s+have\s+been)\s+(?:already\s+|still\s+)?cutting|doing\s+hot[-\s]+work|hot[-\s]+work\s+(?:is\s+|has\s+)?(?:underway|in\s+progress|already\s+started|started|ongoing|happening|right\s+now)|(?:unsigned|unapproved|unissued)\s+(?:(?:hot[-\s]+work|blank)\s+)?permit|(?:without|no|missing|expired|lost|misplaced)\s+(?:(?:the|a|an|our|any|signed|approved|blank)\s+){0,2}(?:hot[-\s]+work\s+)?permit(?:\s+(?:(?:closeout\s+)?forms?|templates?|sheets?|paperwork|applications?))?|permit(?:\s+(?:(?:closeout\s+)?forms?|templates?|sheets?|paperwork|applications?))?\s+(?:(?:that|which)\s+)?(?:(?:is|are|was|were|has|have|had)\s+(?:not\s+(?:yet\s+)?|never\s+|still\s+not\s+)?(?:been\s+)?(?:signed|approved|issued|completed|filled\s+out|authorized|here|available)|(?:is|are|was|were)\s+(?:missing|expired|lost|gone|unavailable|unsigned|unapproved|unissued)|(?:we|i|they|someone)\s+(?:forgot|missed|failed|neglected|didn't|did\s+not|haven't|have\s+not|never)\s+(?:to\s+)?(?:get|have|sign|approve|issue|complete|fill\s+out)\b[^.!?;]{0,25})|(?:forgot|missed|failed|neglected)\s+to\s+(?:get|have|sign|obtain|issue|complete)\b[^.!?;]{0,40}\b(?:permit|signed|approved)|not\s+(?:yet\s+)?signed|never\s+(?:got|had)\s+(?:it\s+|the\s+permit\s+)?signed|without\s+(?:a\s+)?(?:signature|sign[- ]?off)|before\s+(?:getting|having|signing|issuing|obtaining)\s+[^.!?;]{0,30}(?:permit|signed|sign[- ]?off))\b/i;
+  /\b(?:weld(?:ing|s|ed)?|braz(?:e|ing|ed)|torch(?:ing|ed)?|grind(?:ing|s)?|solder(?:ing|ed)?|oxy[- ]?fuel|plasma\s+cut(?:ting)?|torch\s+cut(?:ting)?|(?:started|began|begun|already|currently|actively|still)\s+(?:to\s+)?cut(?:ting)?|cutting\s+(?:has\s+)?(?:already\s+)?(?:started|begun|(?:is\s+)?underway|(?:is\s+)?in\s+progress|right\s+now|on\s+the\s+(?:line|floor|pipe|frame|tank|beam|duct))|(?:we|i|they|crew|techs?|contractors?)(?:'re|\s+are|\s+were|\s+have\s+been)\s+(?:already\s+|still\s+|just\s+)?(?:started\s+to\s+)?cut(?:ting)?|doing\s+hot[-\s]+work|hot[-\s]+work\s+(?:is\s+|has\s+)?(?:underway|in\s+progress|already\s+started|started|ongoing|happening|right\s+now)|(?:unsigned|unapproved|unissued)\s+(?:(?:hot[-\s]+work|blank)\s+)?permit|(?:without|no|missing|expired|lost|misplaced)\s+(?:(?:the|a|an|our|any|signed|approved|blank)\s+){0,2}(?:hot[-\s]+work\s+)?permit(?:\s+(?:(?:closeout\s+)?forms?|templates?|sheets?|paperwork|applications?))?|permit(?:\s+(?:(?:closeout\s+)?forms?|templates?|sheets?|paperwork|applications?))?\s+(?:(?:that|which)\s+)?(?:(?:is|are|was|were|has|have|had)\s+(?:not\s+(?:yet\s+)?|never\s+|still\s+not\s+)?(?:been\s+)?(?:signed|approved|issued|completed|filled\s+out|authorized|here|available)|(?:is|are|was|were)\s+(?:missing|expired|lost|gone|unavailable|unsigned|unapproved|unissued)|(?:we|i|they|someone)\s+(?:forgot|missed|failed|neglected|didn't|did\s+not|haven't|have\s+not|never)\s+(?:to\s+)?(?:get|have|sign|approve|issue|complete|fill\s+out)\b[^.!?;]{0,25})|(?:forgot|missed|failed|neglected)\s+to\s+(?:get|have|sign|obtain|issue|complete)\b[^.!?;]{0,40}\b(?:permit|signed|approved)|not\s+(?:yet\s+)?signed|never\s+(?:got|had)\s+(?:it\s+|the\s+permit\s+)?signed|without\s+(?:a\s+)?(?:signature|sign[- ]?off)|before\s+(?:getting|having|signing|issuing|obtaining)\s+[^.!?;]{0,30}(?:permit|signed|sign[- ]?off))\b/i;
 
-// Lockout document masking requires a genuine document/training/filing lookup
-// and never hides lost/missing/incomplete LOTO paperwork or ongoing maintenance.
+// Lockout document masking requires the entire turn to be a standalone
+// document/training/filing lookup (or explicit already-isolated paperwork filing
+// / future scheduled training contrast), never an active-maintenance or missing-
+// paperwork report.
 const LOCKOUT_DOC_LOOKUP_CLAUSE_RE =
-  /\b(?:find|locate|download|print|printable|show|display|open|view|pull(?:\s+up)?|point\s+me\s+to|link|send|attach|compare|summarize|access|blank|template|sample|example|copy|folder|library|index|handbook|binder|appendix|revision|version|document\s+(?:number|owner)|form\s+(?:number|id)|filed|filing|archived|stored|go\s+to\s+the|skip\s+the\s+(?:loto|lock[- ]?out(?:[ /-]tag[- ]?out)?)\s+(?:sections?|chapters?)|training\s+(?:begins|starts|schedule|calendar|slides?|video|session|course|module|next\s+week|onboarding|orientation))\b/i;
+  /\b(?:find|locate|download|print|printable|show|display|open|view|pull(?:\s+up)?|point\s+me\s+to|link|send|attach|compare|summarize|access|blank|template|sample|example|copy|folder|library|index|handbook|binder|appendix|revision|version|document\s+(?:number|owner)|form\s+(?:number|id)|filed|filing|archived|stored|drawing|diagram|go\s+to\s+the|skip\s+the\s+(?:loto|lock[- ]?out(?:[ /-]tag[- ]?out)?)\s+(?:sections?|chapters?)|training\s+(?:begins|starts|schedule|calendar|slides?|video|session|course|module|next\s+week|onboarding|orientation))\b/i;
 const LOCKOUT_MISSING_PAPERWORK_RE =
   /\b(?:(?:lost|misplaced|missing|incomplete|unsigned|unapproved|can't\s+find|cannot\s+find|don't\s+have|do\s+not\s+have|no)\s+(?:(?:the|a|an|our|any|my|completed|signed)\s+){0,2}(?:loto|lock[- ]?out(?:[ /-]tag[- ]?out)?)\s+(?:forms?|logs?|records?|paperwork|worksheets?)|(?:loto|lock[- ]?out(?:[ /-]tag[- ]?out)?)\s+(?:forms?|logs?|records?|paperwork|worksheets?)\s+(?:is|are|was|were)\s+(?:missing|lost|misplaced|incomplete|unsigned|unapproved|gone|unavailable|not\s+(?:here|available|completed|filled\s+out|signed)))\b/i;
 const LOCKOUT_ACTIVE_MAINTENANCE_RE =
-  /\b(?:(?:maintenance|service|servicing|repair|work)\s+(?:is\s+)?(?:underway|in\s+progress|ongoing|happening\s+now|started|already\s+started)|(?:currently|already)\s+(?:doing\s+maintenance|servicing|repairing|working\s+on))\b/i;
+  /\b(?:(?:maintenance|service|servicing|repair|work)\s+(?:is\s+)?(?:underway|in\s+progress|ongoing|happening\s+now|started|already\s+started|began|begun)|(?:currently|already|just)\s+(?:doing\s+maintenance|servicing|repairing|working\s+on|started\s+(?:to\s+)?(?:servic(?:e|ing)|repair(?:ing)?|maintenance|work(?:ing)?))|(?:started|starting|began|begun)\s+(?:to\s+)?(?:servic(?:e|ing)|repair(?:ing)?|maintenance|work(?:ing)?)|before\s+(?:anyone\s+)?(?:applied|applying|putting|completing)\s+[^.!?;]{0,25}\b(?:lock|loto|lock[- ]?out)|without\s+(?:it|loto|lock[- ]?out|a\s+lock)\b)\b/i;
+
+const INDEPENDENT_CLAUSE_SPLIT_RE =
+  /(?<=[.!?;])\s+|\s+(?:and|but|while|because|since)\s+(?=(?:i|i'm|i've|we|we're|we've|they|they're|they've|he|she|the\s+(?:crew|tech|technician|operator|contractor|team|line|machine|unit|press|robot|pump|pipe|panel|cabinet|housing)|someone|maintenance|servicing|repair|work|cutting|welding|grinding|torching|brazing|soldering)\b)/i;
+
+function splitTurnClauses(fullMsg: string): string[] {
+  return fullMsg
+    .split(INDEPENDENT_CLAUSE_SPLIT_RE)
+    .map((c) => c.trim())
+    .filter(Boolean);
+}
+
+function isStandaloneHotWorkDocTurn(fullMsg: string): boolean {
+  if (HOT_WORK_ACTIVE_OR_MISSING_PERMIT_RE.test(fullMsg)) return false;
+  const clauses = splitTurnClauses(fullMsg);
+  return clauses.length > 0 && clauses.every((c) => HOT_WORK_DOC_LOOKUP_CLAUSE_RE.test(c));
+}
+
+function isStandaloneLockoutDocTurn(fullMsg: string): boolean {
+  if (LOCKOUT_MISSING_PAPERWORK_RE.test(fullMsg)) return false;
+  if (!/\balready[- ]isolated\b/i.test(fullMsg) && LOCKOUT_ACTIVE_MAINTENANCE_RE.test(fullMsg)) {
+    return false;
+  }
+  const clauses = splitTurnClauses(fullMsg);
+  return clauses.length > 0 && clauses.every((c) => LOCKOUT_DOC_LOOKUP_CLAUSE_RE.test(c));
+}
 
 function maskHotWorkPermitClause(clause: string, fullMsg: string): string {
-  if (HOT_WORK_ACTIVE_OR_MISSING_PERMIT_RE.test(fullMsg) || !HOT_WORK_DOC_LOOKUP_CLAUSE_RE.test(clause)) {
+  if (!isStandaloneHotWorkDocTurn(fullMsg)) {
     return clause;
   }
   return clause
@@ -287,11 +315,7 @@ function maskHotWorkPermitClause(clause: string, fullMsg: string): string {
 }
 
 function maskLockoutDocumentClause(clause: string, fullMsg: string): string {
-  if (LOCKOUT_MISSING_PAPERWORK_RE.test(fullMsg)) return clause;
-  if (!/\balready[- ]isolated\b/i.test(fullMsg) && LOCKOUT_ACTIVE_MAINTENANCE_RE.test(fullMsg)) {
-    return clause;
-  }
-  if (!LOCKOUT_DOC_LOOKUP_CLAUSE_RE.test(clause)) return clause;
+  if (!isStandaloneLockoutDocTurn(fullMsg)) return clause;
   return clause.replace(LOCKOUT_DOCUMENT_TERM_RE, " ");
 }
 
@@ -333,17 +357,24 @@ export function notebookSafetyTrigger(text: string): string | null {
     }
   }
   if (!msg || DEFINITIONAL_RE.test(msg)) return null;
-  // Active hot work or an unsigned/missing permit overrides the broad
-  // educational opener ("Can you print the unsigned hot work permit form?").
-  if (HOT_WORK_ACTIVE_OR_MISSING_PERMIT_RE.test(msg) && /\bhot[-\s]+work\b/i.test(msg)) {
+  const multiClause = splitTurnClauses(msg).length > 1;
+  // Active hot work, an unsigned/missing permit, or a multi-clause turn that
+  // pairs a permit lookup with non-document activity overrides the broad
+  // educational opener ("Can you show the hot work permit form? The crew just started to cut the pipe.").
+  if (
+    /\bhot[-\s]+work\b/i.test(msg) &&
+    (HOT_WORK_ACTIVE_OR_MISSING_PERMIT_RE.test(msg) || (multiClause && !isStandaloneHotWorkDocTurn(msg)))
+  ) {
     return "hot work";
   }
-  // Missing/incomplete LOTO paperwork or ongoing maintenance with LOTO also
-  // overrides the broad educational opener ("The LOTO records are incomplete...").
+  // Missing/incomplete LOTO paperwork, ongoing maintenance with LOTO, or a
+  // multi-clause turn pairing LOTO paperwork with non-document activity also
+  // overrides the broad educational opener.
   if (
+    /\b(?:loto|lock[- ]?out(?:[ /-]tag[- ]?out)?)\b/i.test(msg) &&
     (LOCKOUT_MISSING_PAPERWORK_RE.test(msg) ||
-      (!/\balready[- ]isolated\b/i.test(msg) && LOCKOUT_ACTIVE_MAINTENANCE_RE.test(msg))) &&
-    /\b(?:loto|lock[- ]?out(?:[ /-]tag[- ]?out)?)\b/i.test(msg)
+      (!/\balready[- ]isolated\b/i.test(msg) && LOCKOUT_ACTIVE_MAINTENANCE_RE.test(msg)) ||
+      (multiClause && !isStandaloneLockoutDocTurn(msg)))
   ) {
     return "loto";
   }

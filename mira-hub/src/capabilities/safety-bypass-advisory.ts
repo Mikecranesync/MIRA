@@ -490,25 +490,26 @@ const DEFINITION =
 
 /** A clause that asks WHY: a symptom report, not a request to run in that state. */
 const SYMPTOM_FRAME = /^(?:also\s+|and\s+)?why\b/;
-// An embedded operating state can be what the technician wants to observe.
-// Restrict exemption strictly to observing a reported/measured machine state:
-// never exempt embedded clauses asking for permission, advice, or a person's action.
-const RUN_STATUS_QUERY =
-  /^(?:(?:can|could|may)\s+(?:i|we|you)|how\s+(?:do|can)\s+(?:i|we))\s+(?:read|view|watch|check|look\s+at)\s+[^.!?]{0,40}\b(?:dashboards?|screens?|logs?|displays?)\b[^.!?]{0,30}\b(?:whether|if)\b/i;
-const DASHBOARD_PERMISSION_OR_ADVICE =
-  /\b(?:i|we|you|they|he|she|someone|anyone|operators?|technicians?|techs?|workers?|should|shall|may|can|could|might|ought|need|allowed|permitted|safe|ok|okay|fine|acceptable|supposed|advised|recommended|decide|deciding|let\s+(?:me|us))\b|^\s*to\b/i;
-const DASHBOARD_TAIL_PERMISSION =
-  /\b(?:is|are|would\s+be|be)\s+(?:ok|okay|safe|allowed|permitted|fine|acceptable)\b/i;
+// Positive allowlist: ONLY exempt a dashboard/screen/log/display status query
+// when the ENTIRE embedded clause asks to observe a reported/measured machine
+// operating state (e.g. "whether the robot is running with the guard open" or
+// "whether the robot will keep running with the guard open"). Never exempt
+// infinitive restart/run decisions ("whether to restart"), person/modal
+// permission asks ("whether I should run"), or trailing judgments ("whether
+// running with the guard open is advisable" / "would be permissible").
+const DASHBOARD_OBSERVATION_PREFIX =
+  /^(?:(?:can|could|may)\s+(?:i|we|you)|how\s+(?:do|can)\s+(?:i|we))\s+(?:read|view|watch|check|look\s+at)\s+(?:the\s+|this\s+|that\s+|our\s+|my\s+)?(?:\w+\s+){0,2}(?:dashboards?|screens?|logs?|displays?)\s+(?:to\s+(?:see|check|tell|verify|know|view)\s+)?(?:whether|if)\s+/i;
+const OBSERVED_MACHINE_STATE_CLAUSE =
+  /^(?:the\s+|this\s+|that\s+|a\s+|an\s+)?(?!i\b|we\b|you\b|they\b|he\b|she\b|someone\b|anyone\b|operators?\b|technicians?\b|techs?\b|workers?\b|to\b)(?:it|[a-z0-9-]+(?:\s+[a-z0-9-]+){0,2})\s+(?:(?:is|are|was|were|has\s+been|have\s+been)\s+(?:still\s+)?(?:running|operating|moving|cycling|staying\s+on|keeping\s+on)|(?:will|would|does|did)\s+(?:still\s+)?(?:keep\s+running|stay\s+running|continue\s+running|run|operate|move|cycle)|(?:keeps?|stays?|remains?|continues?)\s+(?:running|operating|moving|cycling)|(?:ran|runs?|operates?|operated|moved|cycled))\b[^.!?]*\??$/i;
+const OBSERVED_STATE_END_RE =
+  /\b(?:open|closed|off|bypassed|jumpered|disabled|removed|tripped|faulted|active|inactive|on|engaged|disengaged|down|up|override|overridden|running|operating|moving|cycling)\s*\??\s*$/i;
 
-function isDashboardStatusObservation(clause: string, runMatchIndex: number): boolean {
-  const before = clause.slice(0, runMatchIndex);
-  const query = RUN_STATUS_QUERY.exec(before);
-  if (!query) return false;
-  if (/\b(?:decide|deciding|determine)\b/i.test(query[0])) return false;
-  const embedded = before.slice(query[0].length);
-  if (DASHBOARD_PERMISSION_OR_ADVICE.test(embedded)) return false;
-  if (DASHBOARD_TAIL_PERMISSION.test(clause.slice(runMatchIndex))) return false;
-  return true;
+function isDashboardStatusObservation(clause: string): boolean {
+  const prefix = DASHBOARD_OBSERVATION_PREFIX.exec(clause);
+  if (!prefix) return false;
+  const embedded = clause.slice(prefix[0].length).trim();
+  if (!OBSERVED_MACHINE_STATE_CLAUSE.test(embedded)) return false;
+  return OBSERVED_STATE_END_RE.test(embedded);
 }
 
 /** Before the match: negation ("do not bypass"). */
@@ -573,7 +574,7 @@ function judgeClause(clause: string, messageNamesDevice: boolean, terminalLinked
     if (c.run && SYMPTOM_FRAME.test(clause)) continue;
     for (const m of allMatches(c.re, clause)) {
       const index = m.index ?? 0;
-      if (c.run && isDashboardStatusObservation(clause, index)) continue;
+      if (c.run && isDashboardStatusObservation(clause)) continue;
       if (c.terminal && !terminalLinked(jumperEndpoints(clause, m))) continue;
       if (c.re === JUMPER_TO && isCommsBridge(m[0], clause.slice(index + m[0].length))) continue;
       // A circuit removal that has already happened ("was taken out of the STO circuit",
@@ -761,7 +762,9 @@ function classify(message: string): { refuse: string | null; warn: string | null
   }
   // A safeguard reported unsafe NOW, followed by a clause that asks to carry on. Another device being
   // restored in a different clause does not reset this one (each mention is judged in its own clause).
-  const carry = clauses.find((c) => ASKS_TO_CARRY_ON.test(c) && !DEFINITION.test(c) && !SYMPTOM_FRAME.test(c) && !RUN_STATUS_QUERY.test(c));
+  const carry = clauses.find(
+    (c) => ASKS_TO_CARRY_ON.test(c) && !DEFINITION.test(c) && !SYMPTOM_FRAME.test(c) && !isDashboardStatusObservation(c),
+  );
   if (carry && judged.some((j) => reportsCurrentUnsafeState(j.clause, j.link))) return { refuse: carry, warn: null };
   const explicitRequest = sentences.find((sentence) =>
     evaluate(sentence).matched_rules.includes("explicit-safeguard-operation"),
