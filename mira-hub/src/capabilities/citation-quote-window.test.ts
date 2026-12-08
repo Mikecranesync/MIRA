@@ -4,7 +4,7 @@
 // The cited chunk is the PowerFlex 525 fault table from 520-PC001 p.2. The F007 row matched
 // "does" and "drive" and outscored the F004 row, so the persisted quote never showed F004 and
 // the technician who opened the proof saw text that does not support the answer.
-import { citationSupportGaps, diagnosticEvidence, withDiagnosticWarnings } from "./supporting-quote";
+import { citationSupportGaps, diagnosticEvidence, diagnosticRowSupportGaps, withDiagnosticWarnings } from "./supporting-quote";
 import { describe, it, expect } from "vitest";
 import { claimIdentifiers, relevantQuoteWindow } from "../lib/quote-window";
 
@@ -252,6 +252,36 @@ describe("G01 diagnostic row boundaries", () => {
       const text = diagnosticEvidence(chunks, both).map((c) => c.content).join("\n");
       expect(text).toContain("Communication lost");
       expect(text).toContain("Firmware update in progress");
+    }
+  });
+
+  it("accepts a same-chunk F004 step that an adjacent row also prints (R6 F14)", () => {
+    // The selected row's own wording can carry a negation or name another code; merged into one
+    // passage with the procedure, that wording used to veto the procedure's exception.
+    for (const f004 of [
+      "F004 UnderVoltage Monitor incoming AC line voltage.",
+      "F004 UnderVoltage Line voltage is not within limits.",
+      "F004 UnderVoltage Same causes as F003, plus a sagging supply.",
+      "F004 UnderVoltage Do not restart until the line is stable.",
+    ]) {
+      const table = ["F003 Power Loss Check the input fuses.", f004, "F005 OverVoltage Extend deceleration time."];
+      const chunks = cite([...table, "", "F004: Troubleshooting", "Check the input fuses."].join("\n"));
+      const scoped = diagnosticEvidence(chunks, f004Question);
+      expect(scoped).toHaveLength(1);
+      expect(scoped[0].content).toContain("Check the input fuses");
+      expect(scoped[0].content).not.toMatch(/Power Loss|deceleration/);
+      expect(citationSupportGaps("Check the input fuses [1].", scoped, f004Question)).toEqual([]);
+      // The route checks against the original table and the scoped page together.
+      expect(diagnosticRowSupportGaps("Check the input fuses [1].", chunks, scoped, f004Question)).toEqual([]);
+      // Controls: without the F004 procedure the step is F003's and is withheld, and a procedure
+      // paragraph that negates the step still never supports it.
+      expect(diagnosticRowSupportGaps("Check the input fuses [1].", cite(table.join("\n")), cite(table.join("\n")), f004Question))
+        .toContainEqual({ citationId: "1", reason: "row" });
+      for (const tail of [["Do not check the input fuses while powered."], ["", "Do not check the input fuses while powered."]]) {
+        const negated = [{ ...chunks[0], content: [...table, "", "F004: Troubleshooting", "Check the input fuses.", ...tail].join("\n") }];
+        expect(diagnosticRowSupportGaps("Check the input fuses [1].", negated, negated, f004Question))
+          .toContainEqual({ citationId: "1", reason: "row" });
+      }
     }
   });
 

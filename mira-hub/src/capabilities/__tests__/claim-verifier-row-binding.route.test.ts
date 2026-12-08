@@ -387,6 +387,36 @@ describe("G01 diagnostic rows through the notebook POST", () => {
     expect(checks.join("\n")).not.toMatch(/input fuses|deceleration/);
   });
 
+  it("streams and saves a same-chunk F004 step that the F003 row also prints (R6 F14)", async () => {
+    const table = [
+      "F003 Power Loss Check the input fuses.",
+      "F004 UnderVoltage Line voltage is not within limits.",
+      "F005 OverVoltage Extend deceleration time.",
+    ];
+    retrievalReports(null, [{ ...OWN, sourcePage: 2, tableModels: null, content: [...table, "", "F004: Troubleshooting", "Check the input fuses."].join("\n") }]);
+    const attrs = await gateAttrs("PowerFlex 525 F004, what should I check?", "Check the input fuses [1].", (stream) => {
+      expect(stream).toContain("Check the input fuses");
+    });
+    expect(attrs["mira.answer_gate.reason"]).not.toBe("unsupported-specificity:diagnostic-row");
+    expect(domainMock.recordTurn).toHaveBeenCalledWith(TENANT_A, NB, expect.objectContaining({
+      answerStatus: "answered",
+      answerText: expect.stringContaining("Check the input fuses"),
+      evidence: expect.arrayContaining([expect.objectContaining({ citationId: "1", docId: DOC_A, page: 2 })]),
+    }));
+  });
+
+  it("withholds the F003 step when no F004 procedure prints it (R6 F14 control)", async () => {
+    retrievalReports(null, [{ ...OWN, sourcePage: 2, tableModels: null, content: [
+      "F003 Power Loss Check the input fuses.",
+      "F004 UnderVoltage Monitor incoming AC line voltage.",
+      "F005 OverVoltage Extend deceleration time.",
+    ].join("\n") }]);
+    const attrs = await gateAttrs("PowerFlex 525 F004, what should I check?", "Check the input fuses [1].", (stream) => {
+      expect(stream).not.toContain("Check the input fuses");
+    });
+    expect(attrs["mira.answer_gate.reason"]).toBe("unsupported-specificity:diagnostic-row");
+  });
+
   it("sends a selected diagnostic page's separate warning to generation and validation", async () => {
     const table = { ...OWN, sourcePage: 2, tableModels: null, content: [
       "F003 Power Loss Check input fuses.",

@@ -803,8 +803,18 @@ function citedFaultProcedureSupports(region: string, passages: readonly string[]
   if (hasNegation(region)) return false;
   const claim = faultClause(region);
   if (!claim) return false;
+  // diagnosticEvidence keeps a recovered procedure as its own paragraph under the row's citation.
+  // Read each paragraph as a passage too, so the selected row's wording can't veto it (R6 F14);
+  // a statement anywhere on the page that negates the step still blocks it.
   return passages.some((passage) => {
-    const text = passage.slice(0, MODEL_VISIBLE_CHARS);
+    const page = passage.slice(0, MODEL_VISIBLE_CHARS);
+    if (regions(page).some(([start, end]) => hasNegation(page.slice(start, end)) &&
+      (" " + faultClause(page.slice(start, end)) + " ").includes(" " + claim + " "))) return false;
+    const paragraphs = page.split(/\r?\n[ \t]*\r?\n/);
+    return [page, ...(paragraphs.length > 1 ? paragraphs : [])].some((text) => procedureSupports(text));
+  });
+
+  function procedureSupports(text: string): boolean {
     if (!declaresFaultProcedure(text, faultCode)) return false;
     const statements = regions(text).map(([start, end]) => text.slice(start, end));
     if (statements.some((statement) => hasNegation(statement) &&
@@ -819,7 +829,7 @@ function citedFaultProcedureSupports(region: string, passages: readonly string[]
         diagnosticFaultCodes(statement.slice(0, colon))[0] === faultCode &&
         faithfulClause(claim, faultClause(statement.slice(colon + 1)));
     });
-  });
+  }
 }
 
 /** Catch adjacent-row text even if the same sentence also contains a correct term.
