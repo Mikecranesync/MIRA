@@ -105,6 +105,7 @@ function Row({ kind, current, onPath, disclosure, icon, label, meta, ...rest }: 
   readonly label: string;
   readonly meta?: string;
   readonly className: string;
+  readonly title?: string;
   readonly onClick?: () => void;
   readonly [data: `data-${string}`]: string | undefined;
 }) {
@@ -148,6 +149,7 @@ export function ProjectTree({ projects, state, dispatch, onOpenItem, onSelectPro
           disclosure
           icon={<FolderIcon />}
           label={project.name}
+          title={project.name}
           onClick={() => { onSelectProject?.(project.id); selectAndCloseNavigation(dispatch, { type: "select-project", projectId: project.id }); }}
         />
         <Nodes nodes={project.children} state={state} dispatch={dispatch} onOpenItem={onOpenItem} filter={filter} current={current} path={path} keep={keep} />

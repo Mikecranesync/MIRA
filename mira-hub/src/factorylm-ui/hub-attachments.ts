@@ -49,6 +49,8 @@ export interface ComposedHubSend {
   readonly visualEvidence?: { fileId: string; capturedAt: string };
   /** The scope to send with; always contains any document this send attached. */
   readonly scope?: readonly string[];
+  /** Indexed documents attached by this upload, excluding those only seen in the detail read. */
+  readonly attachedDocIds?: readonly string[];
   /** The attachment did not make it; the caller must NOT send. */
   readonly failure?: string;
   /** false when re-attaching the same file cannot help (it was saved but is unreadable). */
@@ -171,8 +173,8 @@ export async function composeHubSend(
   if (tooBig) return { question, failure: `${tooBig.attachment.name} is over the ${deps.maxUploadMb} MB limit.` };
 
   let scope: readonly string[] = opts.baseScope;
+  const attached: string[] = [];
   if (documents.length > 0) {
-    const attached: string[] = [];
     for (const doc of documents) {
       const fd = new FormData();
       fd.append("file", doc.file);
@@ -259,5 +261,9 @@ export async function composeHubSend(
     };
   }
 
-  return { question, scope, ...(visualEvidence ? { visualEvidence } : {}) };
+  return {
+    question, scope,
+    ...(attached.length ? { attachedDocIds: attached } : {}),
+    ...(visualEvidence ? { visualEvidence } : {}),
+  };
 }

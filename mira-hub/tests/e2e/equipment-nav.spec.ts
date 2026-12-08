@@ -35,6 +35,7 @@
  */
 import { test, expect, type BrowserContext, type Page, type Request } from "@playwright/test";
 import { encode } from "next-auth/jwt";
+import path from "node:path";
 import { DOC, installRoutes, NB, oracle } from "../fidelity/harness";
 
 const AUTH_SECRET = "cc-e2e-fixed-secret-do-not-use-in-prod";
@@ -203,6 +204,15 @@ async function attachDraftPhoto(page: Page, name: string) {
     mimeType: "image/png",
     buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aN1sAAAAASUVORK5CYII=", "base64"),
   });
+}
+async function attachDraftPdf(page: Page) {
+  await page.getByRole("button", { name: "Add attachment" }).click();
+  const [chooser] = await Promise.all([
+    page.waitForEvent("filechooser"),
+    page.getByRole("button", { name: "File", exact: true }).click(),
+  ]);
+  await chooser.setFiles(path.join(__dirname, "fixtures/sample.pdf"));
+  await expect(page.getByRole("button", { name: "Remove sample.pdf" })).toBeVisible();
 }
 const showFound = (page: Page) => offer(page).getByRole("button", { name: "Show in checklist" }).click();
 const selectInChecklist = (page: Page, id: string) => checklistRow(page, id).getByRole("button", { name: "Ask about this" }).click();
@@ -1119,11 +1129,71 @@ for (const interruption of [
     // The old stopped row can still be returned while the retry settles.
     await expect(answers.first()).toContainText("Completed replay.");
     saved = "answered";
-    await page.getByRole("button", { name: "Refresh conversation" }).click();
+    await projects.locator('[data-item-id="notebook-' + OTHER_NB + ':thread-legacy"]').click();
+    await origin.click();
     await expect(answers.first()).toHaveAttribute("data-turn-id", "saved-stopped-turn-a");
     await expect(answers).toHaveCount(1);
   });
 }
+
+test("#4682 shows loading until the workspace and selected conversation arrive", async ({ page, context, baseURL }) => {
+  await auth(context, baseURL!);
+  await routes(page, { enabled: false, resolve: "resolved" });
+  let releaseList!: () => void;
+  let releaseDetail!: () => void;
+  const list = new Promise<void>((resolve) => { releaseList = resolve; });
+  const detail = new Promise<void>((resolve) => { releaseDetail = resolve; });
+  await page.route(/\/api\/equipment-notebooks\/?$/, async (route) => {
+    await list;
+    return route.fallback();
+  });
+  await page.route(new RegExp("/api/equipment-notebooks/" + NB + "/?(\\?.*)?$"), async (route) => {
+    await detail;
+    return route.fallback();
+  });
+
+  try {
+    await page.goto("/v3/?notebook=" + NB + "&thread=" + THREAD);
+    await expect(page.getByText("Loading projects…", { exact: true })).toBeVisible();
+    await expect(page.getByText("No projects in this workspace.", { exact: true })).toHaveCount(0);
+    await expect(page.getByText("No conversations yet.", { exact: true })).toHaveCount(0);
+    await expect(page.getByText(/answered from general knowledge, nothing cited/)).toHaveCount(0);
+    releaseList();
+    await expect(page.getByText("Opening project…", { exact: true })).toBeVisible();
+    await expect(page.getByText(/answered from general knowledge, nothing cited/)).toHaveCount(0);
+    releaseDetail();
+    await expect(more(page)).toBeVisible();
+  } finally {
+    releaseList();
+    releaseDetail();
+  }
+});
+
+test("#6207 keeps painted project order after a newer recency refresh", async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await auth(context, baseURL!);
+  await routes(page, { enabled: false, resolve: "resolved" });
+  const original = oracle.list.notebooks[0];
+  const first = { ...original, displayName: "Overnight QA 2026-11-18 Micro820 conveyor" };
+  const second = { ...original, id: OTHER_NB, displayName: "Overnight QA 2026-11-28 DRT1-COM GT1", threads: [] };
+  const refreshed = { ...second, displayName: second.displayName + " (reviewed)" };
+  let sent = false;
+  await page.route(/\/api\/equipment-notebooks\/?$/, (route) =>
+    route.fulfill(json({ notebooks: sent ? [refreshed, first] : [first, second] })));
+  await page.route(/\/api\/equipment-notebooks\/[^/]+\/chat\/?$/, (route) => {
+    sent = true;
+    return route.fulfill({ status: 200, contentType: "text/event-stream",
+      body: 'data: {"kind":"content","content":"Fixture answer."}\n\ndata: {"kind":"status","status":"answered"}\n\n' });
+  });
+
+  await page.goto("/v3/?notebook=" + NB + "&thread=" + THREAD);
+  const projectRows = page.getByRole("list", { name: "Projects", exact: true }).locator(".fl-tree__project");
+  await expect(projectRows).toHaveText([first.displayName, second.displayName]);
+  await composer(page).fill("Confirm this drive.");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await expect(projectRows).toHaveText([first.displayName, refreshed.displayName]);
+  await expect(projectRows.nth(1)).toHaveAttribute("title", refreshed.displayName);
+});
 
 test("F32 terminal error offers saved-turn refresh without announcing an answer", async ({ page, context, baseURL }) => {
   await auth(context, baseURL!);
@@ -1254,17 +1324,18 @@ test("a target-refused photo question survives sending a newer draft (#5684)", a
   expect(requests[2].clientRequestId).not.toBe(requests[0].clientRequestId);
 });
 
-test("a confirmed retry stays answered when detail refresh fails (#5684)", async ({ page, context, baseURL }) => {
+test("a confirmed retry restores Send before the saved detail arrives (#5684, #6107)", async ({ page, context, baseURL }) => {
   await auth(context, baseURL!);
   await routes(page, { enabled: true, resolve: "resolved", initial: { [THREAD]: { componentId: VFD, version: 2 } } });
   let posts = 0;
   let retryRequestId: string | undefined;
-  let failDetail = true;
-  let refreshes = 0;
-  await page.route(new RegExp("/api/equipment-notebooks/" + NB + "/?(\\?.*)?$"), (route) => {
+  let nextHistory: unknown;
+  let releaseDetail!: () => void;
+  const detail = new Promise<void>((resolve) => { releaseDetail = resolve; });
+  await page.route(new RegExp("/api/equipment-notebooks/" + NB + "/?(\\?.*)?$"), async (route) => {
     if (posts < 2) return route.fallback();
-    refreshes++;
-    return failDetail ? route.fulfill(json({ error: "test_refresh_failed" }, 503)) : route.fulfill(json({
+    await detail;
+    return route.fulfill(json({
       ...oracle.detailEmpty,
       turns: [{ id: "persisted-answer", question: "Settle this question once.", answerStatus: "answered",
         answerText: "Confirmed answer text.", clientRequestId: retryRequestId, evidence: [] }],
@@ -1273,26 +1344,429 @@ test("a confirmed retry stays answered when detail refresh fails (#5684)", async
   await page.route(/\/api\/equipment-notebooks\/[^/]+\/chat\/?$/, (route) => {
     posts++;
     if (posts === 1) return route.fulfill(json({ error: "test_stop" }, 503));
+    if (posts === 3) {
+      nextHistory = route.request().postDataJSON().history;
+      return route.fulfill(json({ error: "test_followup_only" }, 503));
+    }
     retryRequestId = route.request().postDataJSON().clientRequestId;
     const frames = [{ kind: "content", content: "Confirmed answer text." }, { kind: "status", status: "answered" }];
     return route.fulfill({ status: 200, contentType: "text/event-stream",
       body: frames.map((frame) => "data: " + JSON.stringify(frame) + "\n\n").join("") });
   });
-  await page.goto("/v3/?notebook=" + NB + "&thread=" + THREAD);
-  await expect(page.getByTestId("bench-asking-about")).toBeVisible();
-  await composer(page).fill("Settle this question once.");
-  await page.getByRole("button", { name: "Send", exact: true }).click();
-  await page.getByRole("button", { name: "Try again", exact: true }).click();
-  const refresh = page.getByRole("button", { name: "Refresh conversation" });
-  await expect(refresh).toBeVisible();
-  await expect(page.getByText("Confirmed answer text.", { exact: true })).toBeVisible();
-  await expect(composer(page)).toHaveValue("");
-  await expect(page.getByRole("button", { name: "Try again", exact: true })).toHaveCount(0);
-  failDetail = false;
-  await refresh.click();
-  await expect.poll(() => refreshes).toBe(2);
-  await expect(refresh).toHaveCount(0);
-  expect(posts).toBe(2);
+  try {
+    await page.goto("/v3/?notebook=" + NB + "&thread=" + THREAD);
+    await expect(page.getByTestId("bench-asking-about")).toBeVisible();
+    const send = page.getByRole("button", { name: "Send", exact: true });
+    await composer(page).fill("Settle this question once.");
+    await send.click();
+    await page.getByRole("button", { name: "Try again", exact: true }).click();
+    await expect(page.getByText("Confirmed answer text.", { exact: true })).toBeVisible();
+    await expect(composer(page)).toHaveValue("");
+    await expect(page.getByRole("button", { name: "Try again", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Refresh conversation" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
+    await composer(page).fill("What about that answer?");
+    await send.click();
+    await expect.poll(() => nextHistory).toEqual([
+      { role: "user", content: "Settle this question once." },
+      { role: "assistant", content: "Confirmed answer text." },
+    ]);
+    releaseDetail();
+    await expect(page.locator('[data-turn-id="persisted-answer-a"]')).toContainText("Confirmed answer text.");
+    expect(posts).toBe(3);
+  } finally {
+    releaseDetail();
+  }
+});
+
+test("#6371 F1 carries the first indexed manual into a follow-up before detail arrives", async ({ page, context, baseURL }) => {
+  await auth(context, baseURL!);
+  await routes(page, { enabled: true, resolve: "resolved" });
+  const saved = oracle.G.detailAfter.turns[0];
+  const empty = { ...oracle.detailEmpty, sources: [], notebook: { ...oracle.detailEmpty.notebook, sourceCount: 0 } };
+  const indexed = { ...oracle.detailEmpty, sources: [{ ...oracle.detailEmpty.sources[0], filename: "sample.pdf" }] };
+  const posts: Record<string, unknown>[] = [];
+  const attached: unknown[] = [];
+  let postAnswerReads = 0;
+  let releaseDetail!: () => void;
+  const detail = new Promise<void>((resolve) => { releaseDetail = resolve; });
+  await page.route(/\/api\/namespace\/node\/[^/]+\/files\/?$/, (route) =>
+    route.request().method() === "POST" ? route.fulfill(json({ indexed: true, uploadId: DOC })) : route.fallback());
+  await page.route(/\/api\/equipment-notebooks\/[^/]+\/sources\/?$/, (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    attached.push(route.request().postDataJSON());
+    return route.fulfill(json({ ok: true }));
+  });
+  await page.route(new RegExp("/api/equipment-notebooks/" + NB + "/?(\\?.*)?$"), async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    if (posts.length === 0) return route.fulfill(json(attached.length ? indexed : empty));
+    postAnswerReads++;
+    await detail;
+    return route.fulfill(json({ ...indexed, turns: [{
+      ...saved, threadId: THREAD, clientRequestId: posts[0].clientRequestId,
+    }] })).catch(() => undefined);
+  });
+  await page.route(/\/api\/equipment-notebooks\/[^/]+\/chat\/?$/, (route) => {
+    posts.push(route.request().postDataJSON());
+    const body = posts.length === 1 ? oracle.G.sse
+      : 'data: {"kind":"content","content":"Here is another passage."}\n\ndata: {"kind":"status","status":"answered"}\n\n';
+    return route.fulfill({ status: 200, contentType: "text/event-stream", body });
+  });
+
+  try {
+    await page.goto(`/v3/?notebook=${NB}&thread=${THREAD}`);
+    await expect(more(page)).toBeVisible();
+    await attachDraftPdf(page);
+    await composer(page).fill(saved.question);
+    const send = page.getByRole("button", { name: "Send", exact: true });
+    await send.click();
+    await expect(page.getByRole("button", { name: /^Open citation / }).first()).toBeVisible();
+    await expect.poll(() => postAnswerReads).toBeGreaterThan(0);
+    expect(attached).toEqual([{ docId: DOC, sourceRole: "manual" }]);
+    expect(posts[0]).toMatchObject({ message: saved.question, sourceDocIds: [DOC], threadId: THREAD });
+    expect(posts[0]).not.toHaveProperty("mode");
+
+    const followUp = "What does that manual say about clearing F004?";
+    await composer(page).fill(followUp);
+    await send.click();
+    await expect.poll(() => posts.length).toBe(2);
+    expect(posts[1]).toMatchObject({ message: followUp, sourceDocIds: [DOC], threadId: THREAD });
+    expect(posts[1]).not.toHaveProperty("mode");
+  } finally {
+    releaseDetail();
+  }
+});
+
+test("#6371 F1 leaves a refused duplicate manual out of a new question", async ({ page, context, baseURL }) => {
+  await auth(context, baseURL!);
+  await routes(page, { enabled: true, resolve: "resolved" });
+  const disabled = {
+    ...oracle.detailEmpty,
+    sources: [{ ...oracle.detailEmpty.sources[0], filename: "sample.pdf", enabledByDefault: false }],
+  };
+  const posts: Record<string, unknown>[] = [];
+  let releaseDetail!: () => void;
+  const detail = new Promise<void>((resolve) => { releaseDetail = resolve; });
+  await page.route(new RegExp("/api/equipment-notebooks/" + NB + "/?(\\?.*)?$"), async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    if (posts.length > 0) await detail;
+    return route.fulfill(json(disabled)).catch(() => undefined);
+  });
+  await page.route(/\/api\/namespace\/node\/[^/]+\/files\/?$/, (route) =>
+    route.request().method() === "POST"
+      ? route.fulfill(json({ ok: true, indexed: true, duplicate: true, uploadId: DOC })) : route.fallback());
+  await page.route(/\/api\/equipment-notebooks\/[^/]+\/sources\/?$/, (route) =>
+    route.request().method() === "POST" ? route.fulfill(json({ ok: true })) : route.fallback());
+  await page.route(/\/api\/equipment-notebooks\/[^/]+\/chat\/?$/, (route) => {
+    posts.push(route.request().postDataJSON());
+    if (posts.length === 1) return route.fulfill(json({ error: "source_not_in_notebook" }, 403));
+    return route.fulfill({ status: 200, contentType: "text/event-stream",
+      body: 'data: {"kind":"content","content":"General answer."}\n\ndata: {"kind":"status","status":"answered"}\n\n' });
+  });
+
+  try {
+    await page.goto(`/v3/?notebook=${NB}&thread=${THREAD}`);
+    await expect(more(page)).toBeVisible();
+    await attachDraftPdf(page);
+    const send = page.getByRole("button", { name: "Send", exact: true });
+    const attachedQuestion = "What does the manual say about F004?";
+    await composer(page).fill(attachedQuestion);
+    await send.click();
+    await expect(page.getByRole("alert", { name: "Send error" })).toBeVisible();
+    expect(posts).toHaveLength(1);
+    expect(posts[0]).toMatchObject({ message: attachedQuestion, sourceDocIds: [DOC], threadId: THREAD });
+
+    const freshQuestion = "What should I record before reporting a drive fault?";
+    await composer(page).fill(freshQuestion);
+    await send.click();
+    await expect.poll(() => posts.length).toBe(2);
+    expect(posts[1]).toMatchObject({ message: freshQuestion, sourceDocIds: [], mode: "general", threadId: THREAD });
+    expect(posts[1].clientRequestId).not.toBe(posts[0].clientRequestId);
+  } finally {
+    releaseDetail();
+  }
+});
+
+test("#6371 F2 restores the saved-answer action after a transient detail failure", async ({ page, context, baseURL }) => {
+  await auth(context, baseURL!);
+  await routes(page, { enabled: true, resolve: "resolved" });
+  const saved = oracle.G.detailAfter.turns[0];
+  const turnId = "a7ea2cf4-9ae2-41e7-9fbc-cafecbb639cb";
+  const posts: Record<string, unknown>[] = [];
+  let postAnswerReads = 0;
+  let releaseDetail!: () => void;
+  const detail = new Promise<void>((resolve) => { releaseDetail = resolve; });
+  await page.route(new RegExp("/api/equipment-notebooks/" + NB + "/?(\\?.*)?$"), async (route) => {
+    if (route.request().method() !== "GET" || posts.length === 0) return route.fallback();
+    if (++postAnswerReads === 1) return route.fulfill(json({ error: "fixture_detail_failure" }, 503));
+    await detail;
+    return route.fulfill(json({ ...oracle.detailEmpty, turns: [{
+      ...saved, id: turnId, threadId: THREAD, clientRequestId: posts[0].clientRequestId,
+    }] })).catch(() => undefined);
+  });
+  await page.route(/\/api\/equipment-notebooks\/[^/]+\/chat\/?$/, (route) => {
+    posts.push(route.request().postDataJSON());
+    return route.fulfill({ status: 200, contentType: "text/event-stream", body: oracle.G.sse });
+  });
+
+  try {
+    await page.goto(`/v3/?notebook=${NB}&thread=${THREAD}`);
+    await expect(more(page)).toBeVisible();
+    const origin = page.url();
+    const send = page.getByRole("button", { name: "Send", exact: true });
+    const answer = page.locator('.fl-turn--aui[data-role="assistant"]');
+    const recordFix = answer.getByRole("button", { name: "Record what fixed it" });
+    await composer(page).fill(saved.question);
+    await send.click();
+    await expect(answer).toHaveAttribute("data-lifecycle", "completed");
+    await expect.poll(() => postAnswerReads).toBe(2);
+    await expect(recordFix).toHaveCount(0);
+
+    const draft = "What do I check next?";
+    await composer(page).fill(draft);
+    await expect(send).toBeEnabled();
+    releaseDetail();
+    await expect(answer).toHaveAttribute("data-turn-id", `${turnId}-a`);
+    await expect(recordFix).toBeVisible();
+    await expect(composer(page)).toHaveValue(draft);
+    await expect(send).toBeEnabled();
+    await expect(page).toHaveURL(origin);
+    expect(posts).toHaveLength(1);
+  } finally {
+    releaseDetail();
+  }
+});
+
+test("#6371 R2 F1 carries an attached manual into a follow-up after a 503 retry", async ({ page, context, baseURL }) => {
+  await auth(context, baseURL!);
+  await routes(page, { enabled: true, resolve: "resolved" });
+  const saved = oracle.G.detailAfter.turns[0];
+  const empty = { ...oracle.detailEmpty, sources: [], notebook: { ...oracle.detailEmpty.notebook, sourceCount: 0 } };
+  const indexed = { ...oracle.detailEmpty, sources: [{ ...oracle.detailEmpty.sources[0], filename: "sample.pdf" }] };
+  const posts: Record<string, unknown>[] = [];
+  let uploads = 0;
+  let postAnswerReads = 0;
+  let releaseDetail!: () => void;
+  const detail = new Promise<void>((resolve) => { releaseDetail = resolve; });
+  await page.route(/\/api\/namespace\/node\/[^/]+\/files\/?$/, (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    uploads++;
+    return route.fulfill(json({ indexed: true, uploadId: DOC }));
+  });
+  await page.route(/\/api\/equipment-notebooks\/[^/]+\/sources\/?$/, (route) =>
+    route.request().method() === "POST" ? route.fulfill(json({ ok: true })) : route.fallback());
+  await page.route(new RegExp("/api/equipment-notebooks/" + NB + "/?(\\?.*)?$"), async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    if (posts.length < 2) return route.fulfill(json(empty));
+    postAnswerReads++;
+    await detail;
+    return route.fulfill(json({ ...indexed, turns: [{
+      ...saved, threadId: THREAD, clientRequestId: posts[1].clientRequestId,
+    }] })).catch(() => undefined);
+  });
+  await page.route(/\/api\/equipment-notebooks\/[^/]+\/chat\/?$/, (route) => {
+    posts.push(route.request().postDataJSON());
+    if (posts.length === 1) return route.fulfill(json({ error: "test_transient_503" }, 503));
+    const body = posts.length === 2 ? oracle.G.sse
+      : 'data: {"kind":"content","content":"Here is another passage."}\n\ndata: {"kind":"status","status":"answered"}\n\n';
+    return route.fulfill({ status: 200, contentType: "text/event-stream", body });
+  });
+
+  try {
+    await page.goto(`/v3/?notebook=${NB}&thread=${THREAD}`);
+    await expect(more(page)).toBeVisible();
+    await attachDraftPdf(page);
+    await composer(page).fill(saved.question);
+    const send = page.getByRole("button", { name: "Send", exact: true });
+    await send.click();
+    const retry = page.getByRole("button", { name: "Try again", exact: true });
+    await expect(retry).toBeVisible();
+    await retry.click();
+    await expect(page.getByRole("button", { name: /^Open citation / }).first()).toBeVisible();
+    await expect.poll(() => postAnswerReads).toBeGreaterThan(0);
+    expect(uploads).toBe(1);
+    expect(posts[1].clientRequestId).toBe(posts[0].clientRequestId);
+    expect(posts[1]).toMatchObject({ message: saved.question, sourceDocIds: [DOC], threadId: THREAD });
+
+    const followUp = "What does that manual say about clearing F004?";
+    await composer(page).fill(followUp);
+    await send.click();
+    await expect.poll(() => posts.length).toBe(3);
+    expect(posts[2]).toMatchObject({ message: followUp, sourceDocIds: [DOC], threadId: THREAD });
+    expect(posts[2]).not.toHaveProperty("mode");
+    expect(uploads).toBe(1);
+  } finally {
+    releaseDetail();
+  }
+});
+
+test("#6371 R2 F2 exposes Refresh conversation on re-entry when opening reads fail", async ({ page, context, baseURL }) => {
+  await auth(context, baseURL!);
+  await routes(page, { enabled: true, resolve: "resolved" });
+  const saved = oracle.G.detailAfter.turns[0];
+  const turnId = "b8fb3df5-8bf3-42f8-9acd-dbfedcc740dc";
+  const threadTitle = "Reentry retained answer";
+  const posts: Record<string, unknown>[] = [];
+  let mode: "initial" | "hold" | "fail" | "recover" = "initial";
+  let failedOpeningReads = 0;
+  let releaseHeld!: () => void;
+  const held = new Promise<void>((resolve) => { releaseHeld = resolve; });
+  await page.route(/\/api\/equipment-notebooks\/?$/, (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    return route.fulfill(json({
+      notebooks: [{
+        ...oracle.detailEmpty.notebook,
+        threads: [{ id: THREAD, notebookId: NB, title: threadTitle, updatedAt: "2026-12-08T02:00:00.000Z" }],
+      }],
+    }));
+  });
+  await page.route(new RegExp("/api/equipment-notebooks/" + NB + "/?(\\?.*)?$"), async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    const thread = new URL(route.request().url()).searchParams.get("threadId");
+    if (thread !== THREAD) return route.fallback();
+    if (mode === "initial") return route.fallback();
+    if (mode === "hold") {
+      await held;
+      return route.fulfill(json({ error: "aborted" }, 503)).catch(() => undefined);
+    }
+    if (mode === "fail") {
+      failedOpeningReads++;
+      return route.fulfill(json({ error: "fixture_reentry_failure" }, 503));
+    }
+    return route.fulfill(json({
+      ...oracle.detailEmpty,
+      turns: [{ ...saved, id: turnId, threadId: THREAD, clientRequestId: posts[0].clientRequestId }],
+    }));
+  });
+  await page.route(/\/api\/equipment-notebooks\/[^/]+\/chat\/?$/, (route) => {
+    posts.push(route.request().postDataJSON());
+    mode = "hold";
+    return route.fulfill({ status: 200, contentType: "text/event-stream", body: oracle.G.sse });
+  });
+
+  try {
+    await page.goto(`/v3/?notebook=${NB}&thread=${THREAD}`);
+    await expect(more(page)).toBeVisible();
+    const origin = page.url();
+    const answer = page.locator('.fl-turn--aui[data-role="assistant"]');
+    const recordFix = answer.getByRole("button", { name: "Record what fixed it" });
+    await composer(page).fill(saved.question);
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await expect(answer).toHaveAttribute("data-lifecycle", "completed");
+    await expect(recordFix).toHaveCount(0);
+
+    // Leave while the post-answer detail read is pending, then return via sidebar while opening reads fail.
+    await page.getByRole("button", { name: "New chat", exact: true }).click();
+    await expect(page).not.toHaveURL(origin);
+    mode = "fail";
+    await page.getByRole("region", { name: "Projects" }).getByRole("button", { name: threadTitle }).click();
+    await expect(page).toHaveURL(origin);
+    await expect.poll(() => failedOpeningReads).toBeGreaterThanOrEqual(3);
+    const refresh = page.getByRole("button", { name: "Refresh conversation" });
+    await expect(refresh).toBeVisible();
+    await expect(answer).toHaveAttribute("data-lifecycle", "completed");
+
+    // Restore the endpoint, click Refresh conversation, and confirm saved UUID + Record what fixed it appear without another chat POST.
+    mode = "recover";
+    await refresh.click();
+    await expect(answer).toHaveAttribute("data-turn-id", `${turnId}-a`);
+    await expect(recordFix).toBeVisible();
+    await expect(refresh).toHaveCount(0);
+    expect(posts).toHaveLength(1);
+  } finally {
+    releaseHeld();
+  }
+});
+
+test("#6371 R2 F3 keeps an unseen older turn before a newer retained turn in transcript and follow-up history", async ({ page, context, baseURL }) => {
+  await auth(context, baseURL!);
+  await routes(page, { enabled: true, resolve: "resolved" });
+  const turnA = {
+    id: "11111111-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    threadId: THREAD,
+    question: "Tab A question about overload trip.",
+    answerStatus: "answered",
+    answerText: "Tab A answer about overload relay.",
+    evidence: [],
+    createdAt: "2026-12-08T02:00:00.100000Z",
+    clientRequestId: "aaaa1111-1111-4111-8111-111111111111",
+  };
+  const turnBCreatedAt = "2026-12-08T02:00:00.200000Z";
+  const turnBId = "22222222-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const posts: { message: string; clientRequestId: string; history?: { role: string; content: string }[] }[] = [];
+  let postAnswerReads = 0;
+  let releaseHydration!: () => void;
+  const holdHydration = new Promise<void>((resolve) => { releaseHydration = resolve; });
+  await page.route(new RegExp("/api/equipment-notebooks/" + NB + "/?(\\?.*)?$"), async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    if (posts.length === 0) return route.fulfill(json({ ...oracle.detailEmpty, turns: [] }));
+    postAnswerReads++;
+    // First post-answer read picks up completed Tab A while Tab B's row is not hydrated yet.
+    if (postAnswerReads === 1) return route.fulfill(json({ ...oracle.detailEmpty, turns: [turnA] }));
+    await holdHydration;
+    return route.fulfill(json({
+      ...oracle.detailEmpty,
+      turns: [
+        turnA,
+        {
+          id: turnBId,
+          threadId: THREAD,
+          question: posts[0].message,
+          answerStatus: "answered",
+          answerText: "Tab B answer about bus voltage.",
+          evidence: [],
+          createdAt: turnBCreatedAt,
+          clientRequestId: posts[0].clientRequestId,
+        },
+      ],
+    })).catch(() => undefined);
+  });
+  await page.route(/\/api\/equipment-notebooks\/[^/]+\/chat\/?$/, (route) => {
+    const body = route.request().postDataJSON();
+    posts.push(body);
+    if (posts.length === 1) {
+      return route.fulfill({
+        status: 200,
+        contentType: "text/event-stream",
+        headers: { "x-mira-turn-created-at": turnBCreatedAt },
+        body: 'data: {"kind":"content","content":"Tab B answer about bus voltage."}\n\ndata: {"kind":"status","status":"answered"}\n\n',
+      });
+    }
+    return route.fulfill(json({ error: "test_followup_capture" }, 503));
+  });
+
+  try {
+    await page.goto(`/v3/?notebook=${NB}&thread=${THREAD}`);
+    await expect(more(page)).toBeVisible();
+    const send = page.getByRole("button", { name: "Send", exact: true });
+    await composer(page).fill("Tab B question about DC bus.");
+    await send.click();
+    await expect(page.getByText("Tab A answer about overload relay.")).toBeVisible();
+    await expect(page.getByText("Tab B answer about bus voltage.")).toBeVisible();
+    await expect.poll(() => postAnswerReads).toBeGreaterThanOrEqual(2);
+
+    const assistantTexts = async () =>
+      page.locator('.fl-turn--aui[data-role="assistant"]').allInnerTexts();
+    const beforeHydration = await assistantTexts();
+    expect(beforeHydration.map((t) => t.includes("Tab A answer") ? "A" : t.includes("Tab B answer") ? "B" : "?")).toEqual(["A", "B"]);
+
+    await composer(page).fill("Follow-up after B.");
+    await send.click();
+    await expect.poll(() => posts.length).toBe(2);
+    expect(posts[1].history).toEqual([
+      { role: "user", content: turnA.question },
+      { role: "assistant", content: turnA.answerText },
+      { role: "user", content: "Tab B question about DC bus." },
+      { role: "assistant", content: "Tab B answer about bus voltage." },
+    ]);
+
+    releaseHydration();
+    await expect(page.locator(`[data-turn-id="${turnBId}-a"]`)).toBeVisible();
+    const afterHydration = await assistantTexts();
+    expect(afterHydration.map((t) => t.includes("Tab A answer") ? "A" : t.includes("Tab B answer") ? "B" : "?")).toEqual(["A", "B"]);
+  } finally {
+    releaseHydration();
+  }
 });
 
 test("a newer attachment validation error cannot retry the previous question (#5684)", async ({ page, context, baseURL }) => {

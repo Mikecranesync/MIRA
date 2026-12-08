@@ -34,16 +34,15 @@ describe("hub-host keeps a finished answer's follow-ups after the reload (#4454)
   it("keeps suggestions from the streamed result until the matching durable answer is available", () => {
     const send = sendBody();
     const keep = send.indexOf("setSettledFollowups(\n");
-    const reload = send.lastIndexOf("await loadDetail(sel)", keep);
-    const drop = send.indexOf("setLive((cur) => (cur && cur.id === id ? null : cur))", reload);
-    expect(reload).toBeGreaterThan(-1);
-    expect(keep).toBeGreaterThan(reload);
-    expect(drop).toBeGreaterThan(keep);
-    expect(send.slice(reload, keep)).toMatch(/partsFromStream\(result,/);
+    const result = send.lastIndexOf("partsFromStream(result,", keep);
+    const reload = send.indexOf("void refreshSavedTurns(sel)", keep);
+    expect(result).toBeGreaterThan(-1);
+    expect(keep).toBeGreaterThan(result);
+    expect(reload).toBeGreaterThan(keep);
     // Kept exactly when the live render showed follow-ups, for the question sent.
-    expect(send.slice(keep, drop)).toMatch(/finished\?\.type === "followups"\s*\?\s*\{/);
-    expect(send.slice(keep, drop)).toMatch(/suggestions: finished\.suggestions/);
-    expect(send.slice(keep, drop)).toMatch(/question: body\.message/);
+    expect(send.slice(keep, reload)).toMatch(/finished\?\.type === "followups"\s*\?\s*\{/);
+    expect(send.slice(keep, reload)).toMatch(/suggestions: finished\.suggestions/);
+    expect(send.slice(keep, reload)).toMatch(/question: body\.message/);
   });
 
   // Cheap-lane finding on #4456: the overlay must know which answers were
