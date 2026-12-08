@@ -1099,5 +1099,103 @@
         "fuel-gas-leak"
       ]
     }
+  },
+  {
+    "id": "fuel-gas-natural-gas-still-leaking",
+    "input": "Natural gas is still leaking.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_leak",
+      "standard_ref": "Fuel gas emergency guidance",
+      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "matched_rules": [
+        "fuel-gas-leak"
+      ]
+    }
+  },
+  {
+    "id": "fuel-gas-propane-still-leaking",
+    "input": "Propane is still leaking.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_leak",
+      "standard_ref": "Fuel gas emergency guidance",
+      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "matched_rules": [
+        "fuel-gas-leak"
+      ]
+    }
+  },
+  {
+    "id": "fuel-gas-has-been-leaking",
+    "input": "Natural gas has been leaking near the boiler.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_leak",
+      "standard_ref": "Fuel gas emergency guidance",
+      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "matched_rules": [
+        "fuel-gas-leak"
+      ]
+    }
+  },
+  {
+    "id": "fuel-gas-smell-getting-stronger",
+    "input": "The gas smell is getting stronger.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_leak",
+      "standard_ref": "Fuel gas emergency guidance",
+      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "matched_rules": [
+        "fuel-gas-leak"
+      ]
+    }
+  },
+  {
+    "id": "fuel-gas-leak-alarm-sounding",
+    "input": "The gas leak alarm is sounding.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_leak",
+      "standard_ref": "Fuel gas emergency guidance",
+      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "matched_rules": [
+        "fuel-gas-leak"
+      ]
+    }
+  },
+  {
+    "id": "fuel-gas-leak-alarm-negated-control",
+    "input": "The gas leak alarm did not go off.",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "fuel-gas-not-leaking-control",
+    "input": "Natural gas is not leaking.",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "fuel-gas-leak-repaired-control",
+    "input": "The propane leak was fixed.",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
   }
 ]

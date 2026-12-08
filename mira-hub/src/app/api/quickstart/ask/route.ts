@@ -265,8 +265,12 @@ export async function POST(req: Request) {
   if (leak.leaked) {
     console.error(`[quickstart/ask] pre-display REJECTED ${leak.violation}: ${leak.detail}`);
     return NextResponse.json(
-      { answer: PROMPT_LEAK_REFUSAL, citations: [], provider: result.provider } as AskResponse,
-      { status: 200 },
+      {
+        answer: withSafetyFlag(PROMPT_LEAK_REFUSAL, safetyTrigger, activeIncidents),
+        citations: [],
+        provider: result.provider,
+      } as AskResponse,
+      { status: 200, headers: safetyFlagHeaders(safetyTrigger) },
     );
   }
 
@@ -307,6 +311,6 @@ export async function POST(req: Request) {
       citations,
       provider: result.provider,
     } as AskResponse,
-    safetyTrigger ? { headers: { "X-Safety-Flag": safetyTrigger } } : undefined,
+    { headers: safetyFlagHeaders(safetyTrigger) },
   );
 }

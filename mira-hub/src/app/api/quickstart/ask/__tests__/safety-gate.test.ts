@@ -13,7 +13,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ManualChunk } from "@/lib/manual-rag";
 
-vi.mock("next/headers", () => ({ headers: vi.fn(async () => new Headers({ "x-forwarded-for": "203.0.113.9" })) }));
+let ipCounter = 0;
+vi.mock("next/headers", () => ({
+  headers: vi.fn(async () => new Headers({ "x-forwarded-for": `203.0.113.${(ipCounter++ % 250) + 1}` })),
+}));
 
 const tenant = vi.hoisted(() => ({
   withTenantContext: vi.fn(async (_t: string, fn: (c: unknown) => Promise<unknown>) => fn({})),
@@ -184,7 +187,11 @@ describe("POST /api/quickstart/ask — safety flags (#3876)", () => {
   it.each([
     "The propane alarm just went off.",
     "The gas detector is beeping.",
-  ])("F10: renders the fuel-gas warning and outage on HTTP 503 for %s", async (question) => {
+    "Natural gas is still leaking.",
+    "Propane has been leaking.",
+    "The propane smell is getting stronger.",
+    "The gas leak alarm is sounding.",
+  ])("F10/F12: renders the fuel-gas warning and outage on HTTP 503 for %s", async (question) => {
     cascade.cascadeComplete.mockResolvedValue(null);
     const state: unknown[] = [[], "", question, false, null, null];
     let stateIndex = 0;
@@ -215,7 +222,11 @@ describe("POST /api/quickstart/ask — safety flags (#3876)", () => {
   it.each([
     "We do not smell gas.",
     "There is no gas leak.",
-  ])("F11: omits the active fuel-gas evacuation banner for negated report %s", async (question) => {
+    "The gas leak alarm did not go off.",
+    "Natural gas is no longer leaking.",
+    "The propane leak was fixed.",
+    "The gas smell is gone.",
+  ])("F11/F13: omits the active fuel-gas evacuation banner for negated/resolved report %s", async (question) => {
     const res = await POST(req({ question }));
     expect(res.status).toBe(200);
     const { answer } = await res.json();
