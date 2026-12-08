@@ -983,6 +983,12 @@ export interface PersistedVisualObservation {
   value: string;
 }
 
+export interface ConflictingNameplateReading {
+  field: "model" | "catalogNumber";
+  anchored: string;
+  provider: string;
+}
+
 export interface RecognizeComponentResult {
   fileId: string;
   candidate: Partial<ComponentIdentity>;
@@ -997,6 +1003,7 @@ export interface RecognizeComponentResult {
   visualObservations: PersistedVisualObservation[];
   visualSessionId: string | null;
   manualSuggestion?: { title: string; sha256: string };
+  conflictingReadings?: ConflictingNameplateReading[];
 }
 
 /** Nameplate photo of a COMPONENT inside this notebook's machine. The photo is
@@ -1021,12 +1028,30 @@ export async function recognizeComponentNameplate(
       .map((field) => [field, rawCandidate?.[field]])
       .filter(([, value]) => typeof value === "string"),
   ) as Partial<ComponentIdentity>;
+  const rawConflicts = Array.isArray(d.conflictingReadings)
+    ? (d.conflictingReadings as Record<string, unknown>[])
+        .filter(
+          (c) =>
+            c &&
+            (c.field === "model" || c.field === "catalogNumber") &&
+            typeof c.anchored === "string" &&
+            c.anchored.trim() !== "" &&
+            typeof c.provider === "string" &&
+            c.provider.trim() !== "",
+        )
+        .map((c) => ({
+          field: c.field as "model" | "catalogNumber",
+          anchored: String(c.anchored),
+          provider: String(c.provider),
+        }))
+    : [];
   return {
     fileId: String(d.fileId ?? ""),
     candidate,
     ...(typeof suggestion?.title === "string" && typeof suggestion.sha256 === "string"
       ? { manualSuggestion: { title: suggestion.title, sha256: suggestion.sha256 } }
       : {}),
+    ...(rawConflicts.length > 0 ? { conflictingReadings: rawConflicts } : {}),
     rawObservation: d.rawObservation ?? null,
     confidence: typeof d.confidence === "number" ? d.confidence : null,
     attachment: att
@@ -1178,6 +1203,8 @@ export interface ConfirmComponentResult {
   /** Set when a pinned reviewed suggestion was superseded before tap; carries the refresh target if one exists. */
   staleSuggestion?: boolean;
   manualSuggestion?: { title: string; sha256: string };
+  /** Notebook source-projection truth when confirm checked searchability. */
+  sourceProjection?: { present: boolean; searchable: boolean; disabled: boolean };
   /** Slice 2: how many persisted visual observations this confirm promoted to
    *  technician-confirmed (0 unless the client sent unchanged observation ids
    *  for a bound-asset capture). */
@@ -1276,6 +1303,15 @@ export async function confirmComponentNameplate(
       const suggestion = d.manualSuggestion as Record<string, unknown> | null | undefined;
       return suggestion && typeof suggestion.title === "string" && typeof suggestion.sha256 === "string"
         ? { manualSuggestion: { title: suggestion.title, sha256: suggestion.sha256 } }
+        : {};
+    })(),
+    ...(() => {
+      const proj = d.sourceProjection as Record<string, unknown> | null | undefined;
+      return proj &&
+        typeof proj.present === "boolean" &&
+        typeof proj.searchable === "boolean" &&
+        typeof proj.disabled === "boolean"
+        ? { sourceProjection: { present: proj.present, searchable: proj.searchable, disabled: proj.disabled } }
         : {};
     })(),
     visualPromotedCount: typeof d.visualPromotedCount === "number" ? d.visualPromotedCount : 0,

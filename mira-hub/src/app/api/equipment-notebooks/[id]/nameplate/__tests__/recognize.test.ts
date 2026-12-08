@@ -299,11 +299,33 @@ describe("success", () => {
 
     const result = await (await POST(makeReq(), makeParams(NOTEBOOK_ID))).json();
     expect(result.manualSuggestion).toBeNull();
-    expect(result.candidate.model).toBe("GS11N\u201120P2");
+    expect(result.candidate.model).toBe("GS11N\u201120P2 \u20115");
     expect(result.conflictingReadings).toEqual([
-      { field: "model", anchored: "GS11N\u201120P2", provider: "GS11N-2OP2\u20115" },
+      { field: "model", anchored: "GS11N\u201120P2 \u20115", provider: "GS11N-2OP2\u20115" },
     ]);
   });
+
+  it.each([
+    { raw: "MODEL: GS11N\u201120P2 \u20115 S/N: 998877", expected: "GS11N\u201120P2 \u20115" },
+    { raw: "MODEL: GS11N-20P2- 5 S/N: 998877", expected: "GS11N-20P2- 5" },
+  ])(
+    "F5: preserves spaced separator-led variant suffix in anchored OCR ($raw) so the reviewed manual is withheld",
+    async ({ raw, expected }) => {
+      vi.mocked(defaultRecognizer).mockReturnValue({
+        name: "together-vision",
+        recognize: vi.fn().mockResolvedValue({
+          manufacturer: "AutomationDirect.com",
+          model: "GS11N-20P2",
+          rawText: [raw],
+        }),
+      });
+
+      const result = await (await POST(makeReq(), makeParams(NOTEBOOK_ID))).json();
+      expect(result.candidate.model).toBe(expected);
+      expect(result.manualSuggestion).toBeNull();
+      expect(result.conflictingReadings).toBeUndefined();
+    },
+  );
 
   it("F2 control: still offers the reviewed manual for equivalent hyphen spellings of the exact model", async () => {
     vi.mocked(defaultRecognizer).mockReturnValue({

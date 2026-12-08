@@ -33,9 +33,21 @@ import {
   nameplateStatusCopy,
   partitionVisualObservations,
   reasonFromRecognizeError,
+  type NameplateEvent,
   type NameplateManual,
+  type NameplateState,
 } from "../../lib/nameplate-flow";
 import { apiErrorCopy } from "../api-error-copy";
+
+/** Canonical adapter wrapper over nameplateReducer: allows resubmitting a
+ *  refreshed suggestion from a recoverable error state while keeping fileId
+ *  and identity intact and routing the response through existing completion gates. */
+export function sensorNameplateReducer(state: NameplateState, event: NameplateEvent): NameplateState {
+  if (state.name === "error" && event.type === "confirm_submitted" && state.fileId && state.identity) {
+    return { name: "searching", fileId: state.fileId, identity: state.identity };
+  }
+  return nameplateReducer(state, event);
+}
 
 function NameplateTransportError({ error }: { error: ApiError | null }) {
   return (
@@ -64,7 +76,7 @@ export function ComponentNameplateFlow({
    *  document themselves. */
   onUploadInstead: () => void;
 }) {
-  const [state, dispatch] = useReducer(nameplateReducer, INITIAL_NAMEPLATE_STATE);
+  const [state, dispatch] = useReducer(sensorNameplateReducer, INITIAL_NAMEPLATE_STATE);
   const fieldId = useId();
   const [attachFailure, setAttachFailure] = useState<ConfirmComponentResult | null>(null);
   const [transportError, setTransportError] = useState<unknown>(null);
@@ -73,7 +85,12 @@ export function ComponentNameplateFlow({
   const started = useRef(false);
   const submitting = useRef(false);
   const [recognized, setRecognized] = useState<RecognizeComponentResult | null>(null);
+  const [resolvedConflicts, setResolvedConflicts] = useState<ReadonlySet<string>>(() => new Set());
+  const unresolvedConflicts = (recognized?.conflictingReadings ?? []).filter(
+    (conflict) => !resolvedConflicts.has(conflict.field),
+  );
   const suggestedManual = state.name === "confirm_identity" && recognized &&
+    unresolvedConflicts.length === 0 &&
     (["manufacturer", "model", "catalogNumber"] as const).every(
       (field) => state.identity[field] === (recognized.candidate[field] ?? ""),
     )
@@ -94,6 +111,7 @@ export function ComponentNameplateFlow({
         onDone();
         if (!r.fileId) return dispatch({ type: "recognize_failed" });
         setRecognized(r);
+        setResolvedConflicts(new Set());
         dispatch({
           type: "recognized",
           fileId: r.fileId,
@@ -113,7 +131,7 @@ export function ComponentNameplateFlow({
   }, [notebookId, photo]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const submitIdentity = async (fileId: string, identity: ComponentIdentity, reviewedManualSha256?: string) => {
-    if (submitting.current) return;
+    if (submitting.current || unresolvedConflicts.length > 0) return;
     submitting.current = true;
     setAttachFailure(null);
     dispatch({ type: "confirm_submitted" });
@@ -238,18 +256,51 @@ export function ComponentNameplateFlow({
               Attach {suggestedManual.title}
             </button>
           )}
+          {unresolvedConflicts.length > 0 && (
+            <div className="warnbox" role="alert" style={{ marginBottom: 10 }}>
+              <div>
+                Conflicting readings were found on the nameplate. Choose or edit each value before confirming:
+              </div>
+              {unresolvedConflicts.map((conflict) => {
+                const label = conflict.field === "model" ? "Model" : "Catalog number";
+                const resolveWith = (value: string) => {
+                  dispatch({
+                    type: "identity_edited",
+                    identity: { ...state.identity, [conflict.field]: value },
+                  });
+                  setResolvedConflicts((prev) => new Set(prev).add(conflict.field));
+                };
+                return (
+                  <div key={conflict.field} style={{ marginTop: 8 }}>
+                    <div className="meta" style={{ fontWeight: 600 }}>{label}</div>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 4 }}>
+                      <button type="button" onClick={() => resolveWith(conflict.anchored)}>
+                        Use OCR reading: {conflict.anchored}
+                      </button>
+                      <button type="button" onClick={() => resolveWith(conflict.provider)}>
+                        Use vision reading: {conflict.provider}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
           {NAMEPLATE_FIELDS.map((f) => (
             <div key={f.key}>
               <label htmlFor={`${fieldId}-${f.key}`}>{f.label}</label>
               <input
                 id={`${fieldId}-${f.key}`}
                 value={state.identity[f.key]}
-                onChange={(e) =>
+                onChange={(e) => {
                   dispatch({
                     type: "identity_edited",
                     identity: { ...state.identity, [f.key]: e.target.value },
-                  })
-                }
+                  });
+                  if (recognized?.conflictingReadings?.some((c) => c.field === f.key)) {
+                    setResolvedConflicts((prev) => new Set(prev).add(f.key));
+                  }
+                }}
               />
             </div>
           ))}
@@ -258,11 +309,16 @@ export function ComponentNameplateFlow({
               type="button"
               className="btn-primary"
               style={{ marginTop: 14 }}
-              disabled={!canSubmitIdentity(state.identity)}
+              disabled={!canSubmitIdentity(state.identity) || unresolvedConflicts.length > 0}
               onClick={() => void submitIdentity(state.fileId, state.identity)}
             >
               Find the manual for this component
             </button>
+          )}
+          {unresolvedConflicts.length > 0 && (
+            <div className="meta" style={{ marginTop: 6 }}>
+              Resolve the conflicting reading above before confirming.
+            </div>
           )}
           {!canSubmitIdentity(state.identity) && (
             <div className="meta" style={{ marginTop: 6 }}>
@@ -384,9 +440,11 @@ export function ComponentNameplateFlow({
                 "Couldn’t attach the matching manual as a searchable source. Try again or add the PDF from Sources.")
               : headline}
           </div>
-          {attachFailure?.manual?.fileId && (
+          {(attachFailure?.sourceProjection
+            ? attachFailure.sourceProjection.present && attachFailure.sourceProjection.disabled
+            : Boolean(attachFailure?.manual?.fileId && attachFailure.manual.enabledByDefault === false)) && (
             <div className="meta" style={{ marginBottom: 8 }}>
-              Saved in Sources (disabled): {attachFailure.manual.filename ?? "manual.pdf"}
+              Saved in Sources (disabled): {attachFailure?.manual?.filename ?? "manual.pdf"}
             </div>
           )}
           {(attachFailure?.candidate?.url || attachFailure?.manual?.finalUrl) && (

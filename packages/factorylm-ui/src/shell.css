@@ -1,7 +1,7 @@
 .fl-shell {
   min-block-size: 100dvh;
   display: grid;
-  grid-template-columns: minmax(14rem, 18rem) minmax(0, 1fr) auto;
+  grid-template-columns: minmax(15rem, 18rem) minmax(0, 1fr) auto;
   background: var(--fl-workspace-bg);
   color: var(--fl-workspace-ink);
   font-family: var(--fl-workspace-font);
@@ -120,6 +120,14 @@
    a selected row truncates identically in light and dark (Codex D review). */
 .fl-tree__meta { flex: 0 0 3.75rem; inline-size: 3.75rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: end; color: var(--fl-workspace-muted); font-size: var(--fl-workspace-fs-xs); }
 .fl-tree__project { font-weight: 700; }
+.fl-tree__project .fl-tree__label {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+}
 .fl-tree__row[data-path="true"],
 .fl-tree__row[data-context="true"],
 .fl-tree__row[data-active="true"] { font-weight: 600; }
@@ -167,7 +175,7 @@
 .fl-shell__inspector dt { color: var(--fl-workspace-muted); font-size: var(--fl-workspace-fs-sm); }
 .fl-shell__inspector dd { margin: var(--fl-workspace-space-1) 0 0; font-family: var(--fl-workspace-mono); font-size: var(--fl-workspace-fs-sm); }
 
-@media (max-width: 48rem) {
+@media (max-width: 56rem) {
   /* Phone type scale (issues 4613 and 4614): 16px body, 14px secondary, 13px labels
      and chips. Scoped to the shell so desktop keeps the base scale. Absolute px,
      never rem: hosts set different root sizes (the Hub's is 14px). */
@@ -211,6 +219,11 @@
     border-block-start: 1px solid var(--fl-workspace-line);
     box-shadow: var(--fl-workspace-shadow-pop);
   }
+}
+
+@media (max-width: 60rem) and (max-height: 28rem) {
+  .fl-shell__header { padding-block: var(--fl-workspace-space-1); }
+  .fl-shell__brand-mark { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {

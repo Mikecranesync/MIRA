@@ -38,7 +38,7 @@
  * Together). The legacy list still contains Gemini; that divergence is exactly
  * what the seam removes (P0004 map §10 Q4).
  */
-import { NOTEBOOK_ATTEMPT_HEADER } from "@/lib/notebook-chat-types";
+import { NOTEBOOK_ATTEMPT_HEADER, NOTEBOOK_TURN_CREATED_AT_HEADER } from "@/lib/notebook-chat-types";
 import { createHash } from "node:crypto";
 import { setImmediate as yieldToTransport } from "node:timers/promises";
 import { NextRequest, NextResponse } from "next/server";
@@ -1257,6 +1257,7 @@ function replayNotebookTurnResponse(turn: StoredNotebookTurn): Response {
       "Cache-Control": "no-cache, no-transform",
       "X-Accel-Buffering": "no",
       "X-Idempotent-Replay": "true",
+      ...(turn.createdAt ? { [NOTEBOOK_TURN_CREATED_AT_HEADER]: turn.createdAt } : {}),
       ...(terminalSafetyNotice ? { "X-Safety-Stop": terminalSafetyNotice.trigger } : {}),
     },
   });
@@ -1866,6 +1867,7 @@ async function handleChatTurn(
   // a completed turn remains replayable even if a source is later detached;
   // a changed payload fails closed instead of inheriting that terminal truth.
   let requestClaimToken: string | null = null;
+  let claimedTurnCreatedAt: string | null = null;
   if (clientRequestId) {
     try {
       const claim = await claimNotebookTurnRequest(ctx.tenantId, notebookId, {
@@ -1904,6 +1906,7 @@ async function handleChatTurn(
         );
       }
       requestClaimToken = claim.claimToken;
+      claimedTurnCreatedAt = claim.createdAt ?? null;
     } catch (err) {
       if (err instanceof NotebookNotFoundError) {
         endRoot();
@@ -2251,6 +2254,7 @@ async function handleChatTurn(
       headers: {
         "Content-Type": "text/event-stream",
         "Cache-Control": "no-cache, no-transform",
+        ...(claimedTurnCreatedAt ? { [NOTEBOOK_TURN_CREATED_AT_HEADER]: claimedTurnCreatedAt } : {}),
         ...(rootTraceId ? { "x-mira-trace-id": rootTraceId } : {}),
       },
     });
@@ -2645,6 +2649,7 @@ async function handleChatTurn(
         // #5670 review 4 F14: the terminal stop's authoritative header, as its replay sends it,
         // so a stream that breaks after the headers still shows the refusal, not Retry.
         "X-Safety-Stop": BYPASS_STOP_TRIGGER,
+        ...(claimedTurnCreatedAt ? { [NOTEBOOK_TURN_CREATED_AT_HEADER]: claimedTurnCreatedAt } : {}),
         ...(rootTraceId ? { "x-mira-trace-id": rootTraceId } : {}),
       },
     });
@@ -2901,6 +2906,7 @@ async function handleChatTurn(
         "Content-Type": "text/event-stream",
         "Cache-Control": "no-cache, no-transform",
         "X-Accel-Buffering": "no",
+        ...(claimedTurnCreatedAt ? { [NOTEBOOK_TURN_CREATED_AT_HEADER]: claimedTurnCreatedAt } : {}),
         ...(rootTraceId ? { "x-mira-trace-id": rootTraceId } : {}),
       },
     });
@@ -4332,6 +4338,7 @@ async function handleChatTurn(
         "X-Accel-Buffering": "no",
         ...safetyFlagHeaders(stopTrigger),
         "X-Safety-Stop": stopTrigger,
+        ...(claimedTurnCreatedAt ? { [NOTEBOOK_TURN_CREATED_AT_HEADER]: claimedTurnCreatedAt } : {}),
         ...(rootTraceId ? { "x-mira-trace-id": rootTraceId } : {}),
       },
     });
@@ -4638,6 +4645,7 @@ async function handleChatTurn(
         "Content-Type": "text/event-stream",
         "Cache-Control": "no-cache, no-transform",
         "X-Accel-Buffering": "no",
+        ...(claimedTurnCreatedAt ? { [NOTEBOOK_TURN_CREATED_AT_HEADER]: claimedTurnCreatedAt } : {}),
         ...(rootTraceId ? { "x-mira-trace-id": rootTraceId } : {}),
       },
     });
@@ -7251,6 +7259,7 @@ async function handleChatTurn(
       "Cache-Control": "no-cache, no-transform",
       "X-Accel-Buffering": "no",
       ...(clientRequestId ? { [NOTEBOOK_ATTEMPT_HEADER]: ingress.attemptId } : {}),
+      ...(claimedTurnCreatedAt ? { [NOTEBOOK_TURN_CREATED_AT_HEADER]: claimedTurnCreatedAt } : {}),
       ...(rootTraceId ? { "x-mira-trace-id": rootTraceId } : {}),
     },
   });

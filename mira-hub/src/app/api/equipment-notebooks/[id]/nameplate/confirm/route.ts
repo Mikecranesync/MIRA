@@ -618,13 +618,38 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   }
   const respondWithManual = async (acquired: ManualAcquisitionOutcome) => {
     if (reviewedManualSha256 !== undefined) {
-      const docId = (acquired.payload.manual as { docId?: string | null } | undefined)?.docId;
-      const searchable = acquired.status === "complete" && docId &&
-        (await listSources(ctx.tenantId, notebookId)).some((source) => source.docId === docId && source.searchable);
+      const manual = acquired.payload.manual as
+        | ({ docId?: string | null; enabledByDefault?: boolean; indexed?: boolean } & Record<string, unknown>)
+        | null
+        | undefined;
+      const docId = manual?.docId ?? null;
+      const projected = docId
+        ? (await listSources(ctx.tenantId, notebookId)).find((source) => source.docId === docId)
+        : undefined;
+      const searchable = acquired.status === "complete" && Boolean(projected?.searchable);
       if (!searchable) {
+        const present = Boolean(projected);
+        const disabled = present && projected?.enabledByDefault === false;
+        const overturnedMessage = acquired.status === "complete"
+          ? present
+            ? disabled
+              ? "The manual was saved in Sources as disabled and is not searchable yet. Enable it in Sources or upload a PDF instead."
+              : "The manual is listed in Sources, but it is not searchable yet. Retry in a moment or upload a PDF instead."
+            : "The manual could not be verified as a searchable source in this notebook. Try again or upload a PDF instead."
+          : acquired.payload.message;
         return respond("reviewed_manual_unavailable", {
           ...acquired.payload,
-          message: acquired.payload.message,
+          ...(acquired.status === "complete" && manual
+            ? {
+                manual: {
+                  ...manual,
+                  indexed: false,
+                  enabledByDefault: Boolean(projected?.enabledByDefault),
+                },
+              }
+            : {}),
+          sourceProjection: { present, searchable: false, disabled },
+          message: overturnedMessage,
         });
       }
     }

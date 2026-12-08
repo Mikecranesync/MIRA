@@ -19,6 +19,12 @@ vi.mock("@/lib/session", () => ({
 }));
 
 const nbMock = vi.hoisted(() => ({
+  claimNotebookTurnRequest: vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => ({
+    status: "claimed" as const,
+    claimToken: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    createdAt: "2026-12-08T02:00:00.123456Z",
+  })),
+  abandonNotebookTurnRequest: vi.fn(async () => undefined),
   validateChatSources: vi.fn(),
   getNotebook: vi.fn(),
   resolveBoundAsset: vi.fn(async () => ({ state: "unbound" as const })),
@@ -426,5 +432,13 @@ describe("#4687 chat progress frames", () => {
     await new Promise((r) => setTimeout(r, 50));
     expect(lifecycleSpy.usageWrites).toEqual(["answered"]);
     expect(lifecycleSpy.fallbackCloses).toEqual([]);
+  });
+
+  it("forwards x-mira-turn-created-at in the progress headers frame for claimed turns (#6371 R2 F3)", async () => {
+    const clientRequestId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const res = await POST(req({ message: ORDINARY, sourceDocIds: [DOC_A], clientRequestId }, { progress: true }), params);
+    const all = await frames(res);
+    const headersFrame = all.find((f) => f.kind === "headers") as { headers?: Record<string, string> } | undefined;
+    expect(headersFrame?.headers?.["x-mira-turn-created-at"]).toBe("2026-12-08T02:00:00.123456Z");
   });
 });

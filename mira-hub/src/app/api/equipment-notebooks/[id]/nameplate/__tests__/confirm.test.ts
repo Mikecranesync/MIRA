@@ -434,6 +434,54 @@ describe("one-tap reviewed manual", () => {
     expect(body.candidate).toMatchObject({ url: expect.any(String), title: expect.any(String) });
     expect(String(body.message)).toMatch(/Manual saved but left off/i);
   });
+
+  it("F8: replaces acquisition success copy and reports missing sourceProjection when listSources omits the attached doc", async () => {
+    vi.mocked(findIndexedWorkspaceFile).mockResolvedValue({
+      fileId: MANUAL_FILE_ID, uploadId: MANUAL_DOC_ID, reused: true,
+    });
+    vi.mocked(listSources).mockResolvedValue([]);
+    stubManualChunks([
+      { content: "DURApulse GS10 Drive User Manual\nOriginal Instructions", page: 1 },
+      { content: "Warnings and Trademarks", page: 3 },
+      { content: "AutomationDirect GS10 Drives. Model Name: GS11N-20P2 GS11N-20P5.", page: 26 },
+    ]);
+
+    const res = await POST(makeReq({ ...baseBody, identity, reviewedManualSha256: sha256 }), makeParams(NOTEBOOK_ID));
+    const body = await res.json();
+    expect(body.status).toBe("reviewed_manual_unavailable");
+    expect(body.sourceProjection).toEqual({ present: false, searchable: false, disabled: false });
+    expect(body.manual).toMatchObject({ docId: MANUAL_DOC_ID, indexed: false, enabledByDefault: false });
+    expect(String(body.message)).toMatch(/could not be verified as a searchable source/i);
+    expect(String(body.message)).not.toMatch(/found and attached|searchable source in this notebook\.$/i);
+  });
+
+  it.each([
+    { enabledByDefault: true, disabled: false, expectedCopy: /listed in Sources, but it is not searchable yet/i },
+    { enabledByDefault: false, disabled: true, expectedCopy: /saved in Sources as disabled and is not searchable yet/i },
+  ])(
+    "F8: reports projection-derived copy when source row is present but unsearchable (enabledByDefault=$enabledByDefault)",
+    async ({ enabledByDefault, disabled, expectedCopy }) => {
+      vi.mocked(findIndexedWorkspaceFile).mockResolvedValue({
+        fileId: MANUAL_FILE_ID, uploadId: MANUAL_DOC_ID, reused: true,
+      });
+      vi.mocked(listSources).mockResolvedValue([
+        { docId: MANUAL_DOC_ID, searchable: false, enabledByDefault } as never,
+      ]);
+      stubManualChunks([
+        { content: "DURApulse GS10 Drive User Manual\nOriginal Instructions", page: 1 },
+        { content: "Warnings and Trademarks", page: 3 },
+        { content: "AutomationDirect GS10 Drives. Model Name: GS11N-20P2 GS11N-20P5.", page: 26 },
+      ]);
+
+      const res = await POST(makeReq({ ...baseBody, identity, reviewedManualSha256: sha256 }), makeParams(NOTEBOOK_ID));
+      const body = await res.json();
+      expect(body.status).toBe("reviewed_manual_unavailable");
+      expect(body.sourceProjection).toEqual({ present: true, searchable: false, disabled });
+      expect(body.manual).toMatchObject({ docId: MANUAL_DOC_ID, indexed: false, enabledByDefault });
+      expect(String(body.message)).toMatch(expectedCopy);
+      expect(String(body.message)).not.toMatch(/found and attached/i);
+    },
+  );
 });
 
 describe("discovery terminal states", () => {

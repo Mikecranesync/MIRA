@@ -287,10 +287,13 @@ export function parseInsulation(lines: string[]): string | null {
   return m ? `INS.Class ${m[1].toUpperCase()}` : null;
 }
 
-// Keep the entire printed token, including unrecognized separators. Cutting
-// it at a non-ASCII dash or other punctuation can turn a variant into an exact
-// match for a different model. Only a field delimiter may end the capture.
-const ID_TOKEN = "([A-Z0-9]\\S{2,}?)(?=[,;]?(?:\\s|$))";
+// Keep the entire printed token, including unrecognized separators and
+// separator-led continuations split by OCR whitespace (e.g. `GS11N‑20P2 ‑5`
+// or `GS11N-20P2- 5`). Cutting a spaced suffix turns an unresolved variant
+// into an exact match for a different model. Only a field delimiter may end
+// the capture.
+const ID_SEP = "[-\\u2010-\\u2015\\u2212]";
+const ID_TOKEN = `([A-Z0-9]\\S{2,}?(?:\\s+${ID_SEP}\\s*[A-Z0-9][^\\s,;:]*(?![:])|${ID_SEP}\\s+[A-Z0-9][^\\s,;:]*(?![:]))*)(?=[,;]?(?:\\s|$))`;
 
 /**
  * Values that are actually the anchor's OWN trailing words, captured via regex
