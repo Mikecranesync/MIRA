@@ -3,6 +3,7 @@ import {
   evaluateLiveAnswerGrounding,
   isLiveSafetyStateQuestion,
   loadNotebookMachineMemory,
+  snapshotWithoutSafetyStateReadings,
   unavailableNotebookMachineMemory,
 } from "./notebook-machine-memory";
 import type { LiveSignalRow, MachineMemoryClient } from "./machine-memory";
@@ -190,6 +191,11 @@ describe("notebook machine memory reader", () => {
       "Has the fault alarm cleared on line 3 yet?",
       "What's the current state of the safety interlock on this machine?",
       "Can you check whether the E-stop is pressed on this conveyor?",
+      "Has the E-stop been pressed?",
+      "Is the E-stop button down?",
+      "Is the E-stop pushed in?",
+      "Can you check if the E-stop has been pressed?",
+      "Has the safety relay dropped out?",
     ]) {
       expect(isLiveSafetyStateQuestion(direct), direct).toBe(true);
     }
@@ -199,6 +205,7 @@ describe("notebook machine memory reader", () => {
       "Where is the E-stop button located on this conveyor?",
       "The E-stop is pressed on this conveyor, how do I reset it?",
       "Why did the E-stop trip when the belt jammed?",
+      "Is the E-stop supposed to be wired normally closed?",
     ]) {
       expect(isLiveSafetyStateQuestion(nonDirect), nonDirect).toBe(false);
     }
@@ -236,5 +243,68 @@ describe("notebook machine memory reader", () => {
     );
     expect(overclaimedWithCitation.matchedObservations).toHaveLength(1);
     expect(overclaimedWithCitation.supportsAnswerLiveBasis).toBe(false);
+
+    const headingDiagnosis = evaluateLiveAnswerGrounding(
+      read,
+      relevant,
+      "Live telemetry: conveyor/vfd_torque_pct = 79\n\n## Confirmed cause: seized bearing",
+      new Set(),
+    );
+    expect(headingDiagnosis.matchedObservations).toHaveLength(1);
+    expect(headingDiagnosis.supportsAnswerLiveBasis).toBe(false);
+
+    const calloutDiagnosis = evaluateLiveAnswerGrounding(
+      read,
+      relevant,
+      "Live telemetry: conveyor/vfd_torque_pct = 79\n\n> Confirmed cause: seized bearing",
+      new Set(),
+    );
+    expect(calloutDiagnosis.matchedObservations).toHaveLength(1);
+    expect(calloutDiagnosis.supportsAnswerLiveBasis).toBe(false);
+
+    const citedHeadingAndBody = evaluateLiveAnswerGrounding(
+      read,
+      relevant,
+      "Live telemetry: conveyor/vfd_torque_pct = 79\n\n## Torque inspection [1]\n\nSee the drive manual [1].",
+      new Set(["1"]),
+    );
+    expect(citedHeadingAndBody.matchedObservations).toHaveLength(1);
+    expect(citedHeadingAndBody.supportsAnswerLiveBasis).toBe(true);
+  });
+
+  it("strips safety-state readings from local-verification snapshots while keeping safe metadata (#6353 R3 F7)", async () => {
+    const read = await loadNotebookMachineMemory(
+      clientFor([
+        signal({ plc_tag: "conveyor/estop_status", last_value_numeric: null, last_value_bool: true }),
+        signal({ plc_tag: "conveyor/vfd_torque_pct", last_value_numeric: 79 }),
+      ]),
+      TENANT,
+      BINDING,
+      NOW,
+    );
+    const mixed = snapshotWithoutSafetyStateReadings(read.machineMemory);
+    expect(mixed.freshness).toBe("live");
+    expect(mixed.observedAt).toBe(read.machineMemory.observedAt);
+    expect(mixed.observations?.map((o) => o.tag)).toEqual(["conveyor/vfd_torque_pct"]);
+
+    const estopOnlyRead = await loadNotebookMachineMemory(
+      clientFor([
+        signal({ plc_tag: "conveyor/estop_status", last_value_numeric: null, last_value_bool: true }),
+      ]),
+      TENANT,
+      BINDING,
+      NOW,
+    );
+    const stripped = snapshotWithoutSafetyStateReadings(estopOnlyRead.machineMemory);
+    expect(stripped).toMatchObject({
+      freshness: "live",
+      observedAt: estopOnlyRead.machineMemory.observedAt,
+      ageSeconds: 3,
+      quality: "good",
+      sourceRunDiffId: null,
+      anomaly: null,
+      equipmentId: null,
+    });
+    expect(stripped.observations).toBeUndefined();
   });
 });

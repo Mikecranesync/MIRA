@@ -287,6 +287,7 @@ import {
   loadNotebookMachineMemory,
   relevantLiveObservations,
   snapshotWithAttributedObservations,
+  snapshotWithoutSafetyStateReadings,
   unavailableNotebookMachineMemory,
 } from "@/lib/notebook-machine-memory";
 import { clampSpan, fetchMachineHistory, parseAnchor, type HistoryCoverage } from "@/lib/machine-history";
@@ -4368,7 +4369,6 @@ async function handleChatTurn(
       ).catch(() => unavailableNotebookMachineMemory())
     : null;
   const machineMemory = liveMemory?.machineMemory;
-  const liveMemoryEntry = machineMemory ? { kind: "notebook_live_machine_memory", snapshot: machineMemory } as const : null;
 
   // A live reading can support an operating symptom. It cannot fill a manual-value,
   // wrong-machine or component hold, or relax any of the output gates below.
@@ -4578,6 +4578,16 @@ async function handleChatTurn(
       gateAnswerGateSpan,
     );
     gateAnswerGateSpan.end();
+    // On local-verification turns (#6353 R3 F7), withhold safety-state readings from
+    // both the persisted snapshot and the streamed evidence frame while preserving
+    // safe capture metadata and the local-verification guidance.
+    const gateMachineMemory =
+      machineMemory && unverifiedLiveStatus
+        ? snapshotWithoutSafetyStateReadings(machineMemory)
+        : machineMemory;
+    const gateLiveMemoryEntry = gateMachineMemory
+      ? ({ kind: "notebook_live_machine_memory", snapshot: gateMachineMemory } as const)
+      : null;
     const gatePersistSpan = startStage("turn.persist");
     const gateTurnRowId = await releaseClaimOnFailure(() => recordTurn(ctx.tenantId, notebookId, {
       // 086: the owner is the authenticated technician (session), never the body.
@@ -4594,7 +4604,7 @@ async function handleChatTurn(
       evidence: [
         ...disputeEntries,
         ...heldComponentEntries,
-        ...(liveMemoryEntry ? [liveMemoryEntry] : []),
+        ...(gateLiveMemoryEntry ? [gateLiveMemoryEntry] : []),
         // A held component turn can carry the energized-electrical notice; it is
         // persisted so a reload shows the same flag (empty on every other abstain).
         ...hazardEntries,
@@ -4659,7 +4669,7 @@ async function handleChatTurn(
         if (visualEntry) {
           controller.enqueue(enc.encode(sse(visualEvidenceMarker(visualEntry))));
         }
-        if (machineMemory) controller.enqueue(enc.encode(sse({ kind: "evidence", machineMemory } satisfies NotebookEvidenceFrame)));
+        if (gateMachineMemory) controller.enqueue(enc.encode(sse({ kind: "evidence", machineMemory: gateMachineMemory } satisfies NotebookEvidenceFrame)));
         controller.enqueue(enc.encode(sse(status)));
         // Codex r1 F1 (#4172, HIGH) — emitted whatever the answer status
         // (mirrors the answered path below): the client offers "Use its

@@ -76,13 +76,13 @@ const LEADING_MACHINE_QUALIFIER = new RegExp(
   "i",
 );
 const SAFETY_SUBJECT = String.raw`(?:(?:the|an?|any|this|that|my|our)\s+)?(?:[a-z0-9][a-z0-9/_-]*'s\s+|(?:conveyor|machine|drive|line|pump|motor|press|cell|station|unit|panel)\s+)?(?:e[\s-]?stop(?:\s+button)?|emergency[\s-]+stop(?:\s+button)?|fault(?:\s+alarm)?|safety\s+(?:interlock|relay)|guard\s+interlock)`;
-const SAFETY_STATE = String.raw`(?:active|on|off|tripp(?:ed|ing)|engaged|pressed|latched|released|set|triggered|reset|clear(?:ed)?|open|closed|healthy|asserted|deasserted)`;
-const STATE_CLAUSE = String.raw`${SAFETY_SUBJECT}${MACHINE_QUALIFIER}?\s+(?:(?:is|are|has|have)(?:n't)?\s+)?(?:(?:currently|still|now|already|not)\s+)*${SAFETY_STATE}\b`;
+const SAFETY_STATE = String.raw`(?:active|on|off|down|up|in|out|pushed(?:\s+in)?|pulled(?:\s+out)?|depressed|hit|actuated|activated|deactivated|dropped(?:\s+out)?|tripp(?:ed|ing)|engaged|pressed|latched|released|set|triggered|reset|clear(?:ed)?|open|closed|healthy|faulted|ok|okay|safe|unsafe|asserted|deasserted)`;
+const STATE_CLAUSE = String.raw`${SAFETY_SUBJECT}${MACHINE_QUALIFIER}?\s+(?:(?:is|are|has|have)(?:n't)?\s+)?(?:(?:currently|still|now|already|not|ever|just)\s+)*(?:(?:been|being)\s+)?(?:(?:currently|still|now|already|not)\s+)*${SAFETY_STATE}\b`;
 const TIME_QUALIFIER = String.raw`(?:\s+(?:right now|at the moment|now|currently|yet))`;
 const DIRECT_STATE_END = String.raw`(?:${MACHINE_QUALIFIER}|${TIME_QUALIFIER}){0,2}(?=\s*(?:[?!.]|$)|\s+(?:and|or)\b)`;
 const SAFETY_VERIFICATION_PREFIX = /^(?:(?:(?:can|could|would|will)\s+you\s+)?(?:(?:tell|show)\s+(?:me|us)|check|confirm|verify)|how\s+(?:can|do)\s+(?:i|we)\s+(?:tell|check|know|verify))\s+(?:(?:if|whether)\s+)?/i;
 const SAFETY_INVERTED_QUESTION = new RegExp(
-  String.raw`^(?:(?:is|are|has|have)(?:n't)?\s+${STATE_CLAUSE}|did(?:n't)?\s+${SAFETY_SUBJECT}${MACHINE_QUALIFIER}?\s+(?:trip|trigger|engage|release|clear|activate)\b)${DIRECT_STATE_END}`,
+  String.raw`^(?:(?:is|are|has|have)(?:n't)?\s+${STATE_CLAUSE}|did(?:n't)?\s+${SAFETY_SUBJECT}${MACHINE_QUALIFIER}?\s+(?:get\s+)?(?:trip|tripped|trigger|triggered|engage|engaged|press|pressed|push(?:\s+in)?|pushed(?:\s+in)?|hit|depress|depressed|release|released|clear|cleared|activate|activated|drop(?:\s+out)?|reset)\b)${DIRECT_STATE_END}`,
   "i",
 );
 const SAFETY_STATUS_QUESTION = new RegExp(
@@ -200,20 +200,58 @@ export function evaluateLiveAnswerGrounding(
   const anomalyLower = read.machineMemory.anomaly?.toLowerCase() ?? null;
   let supportsAnswerLiveBasis = true;
   for (const line of remainingLines) {
-    if (line.startsWith("⚠️") || /^---+$/.test(line) || /^#{1,6}\s+/.test(line)) continue;
-    if (TELEMETRY_DIAGNOSIS_OVERCLAIM_RE.test(line)) {
+    // Strip Markdown blockquote/callout, heading, and list prefixes so unsupported
+    // diagnoses placed in headings or callouts are checked identically to body prose (#6353 R3 F3).
+    const content = line
+      .replace(/^(?:>\s*)+/, "")
+      .replace(/^#{1,6}\s+/, "")
+      .replace(/^[-*•]\s+/, "")
+      .trim();
+    if (!content || /^---+$/.test(content)) continue;
+    if (TELEMETRY_DIAGNOSIS_OVERCLAIM_RE.test(content)) {
       supportsAnswerLiveBasis = false;
       break;
     }
-    if (LIVE_METADATA_LINE_RE.test(line)) continue;
-    if (anomalyLower && /\brun_diff\b/i.test(line) && line.toLowerCase().includes(anomalyLower)) continue;
-    const sentences = line.split(/(?<=[.!?])\s+/).map((s) => s.trim()).filter(Boolean);
+    if (LIVE_METADATA_LINE_RE.test(content)) continue;
+    if (anomalyLower && /\brun_diff\b/i.test(content) && content.toLowerCase().includes(anomalyLower)) continue;
+    const sentences = content.split(/(?<=[.!?])\s+/).map((s) => s.trim()).filter(Boolean);
     if (sentences.length === 0 || sentences.some((s) => !sentenceHasValidCitation(s, emittedCitationIds))) {
       supportsAnswerLiveBasis = false;
       break;
     }
   }
   return { matchedObservations, supportsAnswerLiveBasis };
+}
+
+const SAFETY_STATE_TAG_RE =
+  /(?:^|[_./\s-])(?:e[_-]?stop|estop|emergency[_-]?stop|safety[_-]?(?:interlock|relay|stop|circuit|ok|status|state|fault)|guard[_-]?(?:interlock|door|switch|status|state)|fault(?:[_-]?(?:alarm|active|status|state|code|tripped|latch))?|alarm(?:[_-]?(?:active|status|state))?|interlock(?:[_-]?(?:status|state|ok|tripped))?|trip(?:ped)?)(?:$|[_./\s-])/i;
+
+export function isSafetyStateTag(tag: string): boolean {
+  const normalized = normalizeTagPath(tag);
+  return SAFETY_STATE_TAG_RE.test(tag) || SAFETY_STATE_TAG_RE.test(normalized);
+}
+
+/** On local-verification turns, withhold safety-state readings (and any safety-state
+ *  anomaly) from the snapshot before streaming or persistence while keeping safe
+ *  capture metadata intact (#6353 R3 F7). */
+export function snapshotWithoutSafetyStateReadings(
+  snapshot: NotebookMachineMemorySnapshot,
+): NotebookMachineMemorySnapshot {
+  const safeObservations = snapshot.observations?.filter((obs) => !isSafetyStateTag(obs.tag));
+  const hadSafetyAnomaly = Boolean(snapshot.anomaly && SAFETY_STATE_TAG_RE.test(snapshot.anomaly));
+  const allRemoved = Boolean(snapshot.observations && snapshot.observations.length > 0 && (!safeObservations || safeObservations.length === 0));
+  const next: NotebookMachineMemorySnapshot = {
+    ...snapshot,
+    ...(hadSafetyAnomaly || allRemoved
+      ? { sourceRunDiffId: null, anomaly: null, equipmentId: null }
+      : {}),
+  };
+  if (safeObservations && safeObservations.length > 0) {
+    next.observations = safeObservations;
+  } else {
+    delete next.observations;
+  }
+  return next;
 }
 
 /** Narrow a live snapshot to the validated observations attributed to the answer so saved
