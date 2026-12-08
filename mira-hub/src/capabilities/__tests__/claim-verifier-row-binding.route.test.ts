@@ -366,6 +366,27 @@ describe("G01 diagnostic rows through the notebook POST", () => {
     }));
   });
 
+  it("sends an F004 procedure in the table's own chunk to generation and validation (R5 F13)", async () => {
+    retrievalReports(null, [{ ...OWN, sourcePage: 2, tableModels: null, content: [
+      "F003 Power Loss Check input fuses.",
+      "F004 UnderVoltage Monitor incoming AC line voltage.",
+      "F005 OverVoltage Extend deceleration time.",
+      "",
+      "F004: Troubleshooting",
+      "Measure the DC bus voltage at the terminals.",
+    ].join("\n") }]);
+    const attrs = await gateAttrs("PowerFlex 525 F004, what should I check?", "Measure the DC bus voltage at the terminals [1].", (stream) => {
+      expect(stream).toContain("Measure the DC bus voltage");
+    });
+    expect(attrs["mira.answer_gate.reason"]).not.toBe("unsupported-specificity:diagnostic-row");
+    const prompt = JSON.stringify(ragMock.buildManualUserContent.mock.calls);
+    expect(prompt).toContain("Measure the DC bus voltage");
+    expect(prompt).not.toMatch(/input fuses|deceleration/);
+    const checks = vi.mocked(validateAnswer).mock.calls.flatMap(([input]) => input.groundedSources ?? []);
+    expect(checks.some((text) => text.includes("Measure the DC bus voltage"))).toBe(true);
+    expect(checks.join("\n")).not.toMatch(/input fuses|deceleration/);
+  });
+
   it("sends a selected diagnostic page's separate warning to generation and validation", async () => {
     const table = { ...OWN, sourcePage: 2, tableModels: null, content: [
       "F003 Power Loss Check input fuses.",

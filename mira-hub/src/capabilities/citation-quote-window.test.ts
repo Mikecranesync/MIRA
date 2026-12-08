@@ -189,6 +189,39 @@ describe("G01 diagnostic row boundaries", () => {
     }
   });
 
+  it("treats a neighboring row from another code family as an adjacent row (R5 F12)", () => {
+    const chunks = cite([
+      "F003 Power Loss Check input fuses.",
+      "F004 UnderVoltage Monitor incoming AC line voltage.",
+      "0x14A0 Network Fault Check fieldbus wiring.",
+    ].join("\n"));
+    expect(diagnosticEvidence(chunks, f004Question).map((c) => c.content)).toEqual(["F004 UnderVoltage Monitor incoming AC line voltage."]);
+    expect(citationSupportGaps("F004 means undervoltage and you should check fieldbus wiring [1].", chunks, f004Question))
+      .toContainEqual({ citationId: "1", reason: "row" });
+    expect(citationSupportGaps("F004 is undervoltage. Monitor incoming AC line voltage [1].", chunks, f004Question)).toEqual([]);
+  });
+
+  it("keeps an F004 procedure that shares the table's chunk (R5 F13)", () => {
+    const chunks = cite([
+      "F003 Power Loss Check input fuses.",
+      "F004 UnderVoltage Monitor incoming AC line voltage.",
+      "F005 OverVoltage Extend deceleration time.",
+      "",
+      "F004: Troubleshooting",
+      "Measure the DC bus voltage at the terminals.",
+    ].join("\n"));
+    const scoped = diagnosticEvidence(chunks, f004Question);
+    const text = scoped.map((c) => c.content).join("\n");
+    expect(text).toContain("Monitor incoming AC line voltage");
+    expect(text).toContain("Measure the DC bus voltage");
+    expect(text).not.toMatch(/input fuses|deceleration/);
+    expect(scoped).toHaveLength(1);
+    expect(citationSupportGaps("Measure the DC bus voltage at the terminals [1].", scoped, f004Question)).toEqual([]);
+    // Control: a same-chunk procedure for another fault stays out.
+    const other = cite(chunks[0].content.replace("F004: Troubleshooting", "F005: Troubleshooting"));
+    expect(diagnosticEvidence(other, f004Question).map((c) => c.content).join("\n")).not.toContain("Measure the DC bus voltage");
+  });
+
   it("rejects a shortened step that drops one of two coordinated targets (R4 F8)", () => {
     const table = cite([
       "F003 Power Loss Inspect output fuses.",

@@ -95,9 +95,12 @@ function codeFamily(code: string): string {
 function codeRows(text: string, key: string): DiagnosticRow[] {
   const family = codeFamily(key);
   const starts = [...text.matchAll(CODE_ROW)];
-  const siblings = starts.flatMap((hit, index) => {
+  const inFamily = starts.map((hit) => codeFamily(hit[1].toLowerCase()) === family);
+  const rows = starts.flatMap((hit, index) => {
     const rowKey = hit[1].toLowerCase();
-    if (codeFamily(rowKey) !== family) return [];
+    // A row from another code family directly next to this family's rows is a neighbor in the
+    // same table: never selected, but kept as adjacent-row evidence for the verifier (R5 F12).
+    if (!inFamily[index] && !inFamily[index - 1] && !inFamily[index + 1]) return [];
     // Every recognized code ends the previous row, even if it is from another family.
     // A blank line also ends a wrapped row before unrelated prose, and so does a line that
     // opens with a printed safety marker: that notice is page prose, not this row's text.
@@ -106,7 +109,7 @@ function codeRows(text: string, key: string): DiagnosticRow[] {
     const body = (end < 0 ? lines : lines.slice(0, end)).join("\n").trim();
     return [{ key: rowKey, text: body }];
   });
-  return siblings.length >= 2 ? siblings : [];
+  return inFamily.filter(Boolean).length >= 2 ? rows : [];
 }
 
 const LED_COMMENT = /^(?:COMMENTS?|MEANING|DESCRIPTION)$/;

@@ -706,7 +706,14 @@ export function diagnosticEvidence<T extends PageChunk>(chunks: T[], question: s
   return chunks.flatMap((chunk) => {
     if (!scopedPages.has(citationSourceKey(chunk))) return [chunk];
     const scope = scopes.get(chunk);
-    if (scope?.excerpt) return [{ ...chunk, content: scope.excerpt }];
+    if (scope?.excerpt) {
+      // A paragraph in the table's own chunk headed by the requested fault alone is that
+      // fault's procedure: keep it with the selected row under the same citation (R5 F13).
+      const procedures = codes.length === 1 ? chunk.content.slice(0, MODEL_VISIBLE_CHARS).split(/\r?\n[ \t]*\r?\n/)
+        .map((paragraph) => paragraph.trim())
+        .filter((paragraph) => !scope.excerpt.includes(paragraph) && declaresFaultProcedure(paragraph, codes[0])) : [];
+      return [{ ...chunk, content: [scope.excerpt, ...procedures].join("\n\n") }];
+    }
     // A separate passage headed by the requested fault alone is that fault's own procedure,
     // not a table row: keep it under the same physical page (R4 F11).
     return scopes.has(chunk) && codes.length === 1 &&
