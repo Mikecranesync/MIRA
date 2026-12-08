@@ -474,9 +474,17 @@ export function isManualSafetyStatementEntry(
 }
 /** #4687 — opted-in clients only (`x-mira-progress: 1`, server flag MIRA_CHAT_PROGRESS):
  *  a server stage really started. See mira-hub/src/capabilities/chat-progress.ts. */
+export const NOTEBOOK_PROGRESS_STAGES = [
+  "finding_equipment",
+  "searching_documentation",
+  "checking_cited_pages",
+  "generating_answer",
+  "checking_answer",
+] as const;
+
 export type NotebookProgressFrame = {
   kind: "progress";
-  stage: "finding_equipment" | "searching_documentation" | "generating_answer" | "checking_answer";
+  stage: (typeof NOTEBOOK_PROGRESS_STAGES)[number];
 };
 /** #4687 — opted-in clients only: the handler returned a non-stream (error) response after the
  *  progress stream had already opened. Carries the status and JSON body it would have sent. */

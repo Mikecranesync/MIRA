@@ -139,6 +139,10 @@ import {
   sendRecoveryId,
   recoveryOwnsDraft,
   recoverySendBody,
+  keepPendingSend,
+  pendingSendKey,
+  pendingSends,
+  RELOAD_SEND_ERROR,
   identityConfirmBody,
 } from "./hub-host-logic";
 import { trackSafetyStop, type SafetyStopTracker } from "./safety-stop-marker";
@@ -203,6 +207,18 @@ function terminalRowsByRequest(turns: Detail["turns"]): Map<string, Detail["turn
   return rows;
 }
 
+function isReplayableSavedError(row: Detail["turns"][number]): boolean {
+  return row.answerStatus === "error" && !row.evidence.some((entry) => "kind" in entry && entry.kind === "safety_stop");
+}
+
+function forgetPendingSend(key: string): void {
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // Stop and Discard still apply to the live conversation if storage is blocked.
+  }
+}
+
 function savedExchangeMatches(exchange: RetainedExchange, row: Detail["turns"][number] | undefined): boolean {
   if (!row) return false;
   // An exact replay can reclaim an error without changing the request ID.
@@ -256,6 +272,8 @@ export function HubShellHost() {
   const [passdownError, setPassdownError] = useState<string | null>(null);
   const [passdownCitedViewer, setPassdownCitedViewer] = useState<FixCitedPage | null>(null);
   const { data: authSession } = useSession();
+  const accountId = authSession?.user?.id;
+  const recoveryActor = accountId ? `${authSession.user.tenantId ?? ""}:${accountId}` : null;
   const [signingOut, setSigningOut] = useState(false);
   const [notebooks, setNotebooks] = useState<HubNotebook[] | null>(null);
   // #4632: the New project setup sheet (replaces window.prompt).
@@ -290,6 +308,7 @@ export function HubShellHost() {
   // The technician's message from the moment Send is tapped (outgoing-turn.ts).
   const [outgoing, setOutgoing] = useState<Outgoing | null>(null);
   const [busy, setBusy] = useState(false);
+  const [reloadRecoveryUnavailableThread, setReloadRecoveryUnavailableThread] = useState<string | null>(null);
   // The open project's detail could not be read after the retries below.
   const [detailUnavailable, setDetailUnavailable] = useState(false);
   const [waitingToSend, setWaitingToSend] = useState(false);
@@ -334,6 +353,7 @@ export function HubShellHost() {
   // for its conversation may recover the original request.
   const sendAttempts = useRef(new Map<string, AbortController>());
   const explicitStops = useRef(new WeakSet<AbortController>());
+  const observedPendingSends = useRef(new Set<string>());
   // The upload half of an attached send (#4019 round 2 F2): Stop and thread
   // changes abort it too, so a slow upload can never post afterwards.
   const uploadAbortRef = useRef<AbortController | null>(null);
@@ -471,7 +491,7 @@ export function HubShellHost() {
       // with its original payload unless evidence records a safety stop.
       const replayableErrorIds = new Set<string>();
       for (const [requestId, row] of savedByRequest) {
-        if (row.answerStatus === "error" && !row.evidence.some((entry) => "kind" in entry && entry.kind === "safety_stop")) {
+        if (isReplayableSavedError(row)) {
           replayableErrorIds.add(requestId);
         }
       }
@@ -783,6 +803,30 @@ export function HubShellHost() {
   /** The outgoing message is done: the server's row (or the restored draft) takes over. */
   const dropOutgoing = outgoingOwner.drop;
 
+  // Compare against real history before restoring a question from a prior page.
+  // Sends already handled by this page use its in-memory recovery state.
+  useEffect(() => {
+    if (!recoveryActor || !selection || !detail || detail.notebook.id !== selection.notebookId ||
+        selectionRef.current !== selection || detailRef.current !== detail) return;
+    const threadId = shellThreadId(selection);
+    try {
+      const storage = window.localStorage;
+      for (const { key, recovery } of pendingSends(storage, recoveryActor, threadId)) {
+        const saved = persistedByRequest.get(recovery.body.clientRequestId);
+        if (saved && !isReplayableSavedError(saved)) {
+          storage.removeItem(key);
+          observedPendingSends.current.delete(key);
+        } else if (!observedPendingSends.current.has(key) && !sendAttempts.current.has(threadId)) {
+          observedPendingSends.current.add(key);
+          dispatch({ type: "recover-send", threadId, restoreDraft: !saved,
+            recovery: { ...recovery, fromReload: true, error: saved ? "Could not complete — Retry" : RELOAD_SEND_ERROR } });
+        }
+      }
+    } catch {
+      // Browser storage can be blocked. The server's thread still renders.
+    }
+  }, [recoveryActor, selection, detail, persistedByRequest]);
+
   // --- the send path: the canonical notebook-chat route, streamed ---
   const send = useCallback(async (
     body: ReturnType<typeof chatBodyFor> & { componentSelection?: ScopeField },
@@ -831,12 +875,31 @@ export function HubShellHost() {
       }
       return "deferred" as const;
     }
+    // An unclassified failure can be replayed only with the original request payload.
+    const outBody = replayOriginal ? body : prepared.body;
+    let pendingKey: string | undefined;
+    try {
+      if (recoveryActor) {
+        pendingKey = keepPendingSend(window.localStorage, recoveryActor, threadId, {
+          body: outBody, composition, question, recoveryId, error: RELOAD_SEND_ERROR,
+        });
+        observedPendingSends.current.add(pendingKey);
+      }
+    } catch {
+      // Browser storage can be blocked or full. The live send and retry still work.
+    }
+    setReloadRecoveryUnavailableThread(pendingKey ? null : threadId);
     // A send that starts retires a paused composer send's Try again (#5746 r6 F7).
     setSendPaused(false);
     abortRef.current?.abort();
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     sendAttempts.current.set(threadId, ctrl);
+    ctrl.signal.addEventListener("abort", () => {
+      if (recoveryActor && explicitStops.current.has(ctrl)) {
+        forgetPendingSend(pendingSendKey(recoveryActor, threadId, recoveryId));
+      }
+    }, { once: true });
     const ownsAttempt = () => sendAttempts.current.get(threadId) === ctrl;
     const ownsVisibleSend = () => ownsAttempt() && selectionRef.current === sel && abortRef.current === ctrl;
     const id = "live-" + crypto.randomUUID();
@@ -845,8 +908,6 @@ export function HubShellHost() {
     // #4454: which answers were already there, so the kept follow-ups land on the one this send produces.
     const answeredBefore = (detailRef.current?.turns ?? []).map((row) => answerTurnId(row.id));
     dispatch({ type: "set-send-error", error: null });
-    // An unclassified failure can be replayed only with the original request payload.
-    const outBody = replayOriginal ? body : prepared.body;
     const earlierExchanges = retainedByThreadRef.current.get(threadId) ?? [];
     const prior = earlierExchanges.find((item) => item.clientRequestId === outBody.clientRequestId);
     const startedAt = prior?.startedAt ?? new Date().toISOString();
@@ -857,7 +918,11 @@ export function HubShellHost() {
       ? contextFor(metaFor(originDetail.notebook, sel, null, startedAt, originDetail.sources))
       : { ...EMPTY_FIXTURE.activeContext, projectId: projectIdForNotebook(sel.notebookId), capturedAt: startedAt };
     const exchange = { id, clientRequestId: outBody.clientRequestId, recoveryId, question, context, startedAt, outgoingId };
-    setLive({ ...exchange, content: "", citations: [], result: null, stopped: false });
+    // Show the accepted send immediately, even while the POST is waiting for headers.
+    setLive({
+      ...exchange, content: "", citations: [], result: null, stopped: false,
+      progress: outBody.sourceDocIds.length > 0 ? "searching_documentation" : "finding_equipment",
+    });
 
     let componentLabel: string | null = null;
     let attemptId: string | null = null;
@@ -955,7 +1020,13 @@ export function HubShellHost() {
         setLive((cur) => (cur && cur.id === id ? { ...cur, content, citations: cits } : cur));
       }, stop.current(), {
         onAttempt: (id) => { attemptId = id; },
-        onProgress: (stage) => setLive((cur) => (cur && cur.id === id ? { ...cur, progress: stage } : cur)),
+        onProgress: (stage) => setLive((cur) => {
+          if (!cur || cur.id !== id || cur.progress === stage) return cur;
+          // The server resolves identity before it searches the selected manuals.
+          // Keep the send acknowledgement visible until the server has a new beat.
+          if (stage === "finding_equipment" && cur.progress === "searching_documentation") return cur;
+          return { ...cur, progress: stage };
+        }),
         onManualSearchStatus: (status) => {
           const active = selectionRef.current;
           if (!hostMountedRef.current || abortRef.current !== ctrl || ctrl.signal.aborted ||
@@ -1078,7 +1149,7 @@ export function HubShellHost() {
       // A turn can change the checklist (its tallies) or find the selection moved (409).
       setBenchRefresh((n) => n + 1);
     }
-  }, [selection, loadDetail, loadNotebooks, dropOutgoing, outgoingOwner, livingSheetJob, benchGate, gateConversation, recordStatusOrigin]);
+  }, [selection, loadDetail, loadNotebooks, dropOutgoing, outgoingOwner, livingSheetJob, benchGate, gateConversation, recordStatusOrigin, recoveryActor]);
 
   // Stable per conversation, so the panel's read does not re-run on every render.
   const benchNotebookId = selection?.notebookId ?? null;
@@ -1487,11 +1558,13 @@ export function HubShellHost() {
   const discardRecovery = (recovery: HubSendRecovery) => {
     if (abortRef.current || uploadAbortRef.current) return;
     const threadId = state.thread.id;
+    const recoveryId = sendRecoveryId(recovery);
+    if (recoveryActor) forgetPendingSend(pendingSendKey(recoveryActor, threadId, recoveryId));
     if (recovery.draftRevision !== undefined &&
         recoveryOwnsDraft(recovery, state.draftRevision, view.draft, attachmentDraftThreads.has(threadId))) {
       dispatch({ type: "sent-draft", threadId, question: recovery.question, revision: recovery.draftRevision });
     }
-    dispatch({ type: "clear-recovery", threadId, recoveryId: sendRecoveryId(recovery) });
+    dispatch({ type: "clear-recovery", threadId, recoveryId });
     if (recovery === failedBody && recoveryIsVisible) dispatch({ type: "set-send-error", error: null });
   };
   const extraRecoveries = sendRecoveries?.filter((recovery) => recovery !== failedBody || recovery.unposted ||
@@ -1869,7 +1942,10 @@ export function HubShellHost() {
         adapter={adapter}
         hooks={hooks}
         conversationSurface="assistant"
-        {...(heldNote || draftTargetMessage || attachmentRecoveries?.length || extraRecoveries?.length || confirmedExchange ? { composerAccessory: <>
+        {...(heldNote || draftTargetMessage || attachmentRecoveries?.length || extraRecoveries?.length || confirmedExchange || reloadRecoveryUnavailableThread === view.thread.id ? { composerAccessory: <>
+          {reloadRecoveryUnavailableThread === view.thread.id && <p className="fl-qtarget__browsing" role="status">
+            This browser can’t recover an unfinished send after reload.
+          </p>}
           {confirmedExchange && <div className="fl-qtarget__browsing">
             <p role="status">{confirmedExchange.result.status === "error"
               ? "Refresh the conversation to load the saved turn."
