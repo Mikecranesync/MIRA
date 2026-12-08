@@ -18,6 +18,7 @@ export default defineConfig({
   },
   projects: [
     { name: "fixtures", testMatch: "oem-fixtures.spec.ts" },
+    { name: "vfd-proof", testMatch: "vfd-proof.spec.ts" },
     {
       name: "desktop", testMatch: "hub-journey.spec.ts",
       use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } },

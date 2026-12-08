@@ -332,12 +332,49 @@ export type HubSendRecovery = {
   readonly composition?: ReturnType<typeof chatBodyFor>;
   readonly unposted?: boolean;
   readonly bannerDismissed?: boolean;
+  readonly fromReload?: boolean;
   readonly question: string;
   readonly refusedScope?: ScopeField;
   readonly recoveryId?: string;
   readonly error: string | null;
   readonly draftRevision?: number;
 };
+
+export const RELOAD_SEND_ERROR = "Not sent — Retry";
+
+function pendingSendPrefix(actor: string, threadId: string): string {
+  return `factorylm:pending-send:${encodeURIComponent(actor)}:${encodeURIComponent(threadId)}:`;
+}
+
+export function pendingSendKey(actor: string, threadId: string, recoveryId: string): string {
+  return pendingSendPrefix(actor, threadId) + recoveryId;
+}
+
+/** Persist the exact wire body before POST. Its request ID and payload are
+ * both required by the server's idempotency check. */
+export function keepPendingSend(storage: Storage, actor: string, threadId: string, recovery: HubSendRecovery): string {
+  const key = pendingSendKey(actor, threadId, sendRecoveryId(recovery));
+  storage.setItem(key, JSON.stringify(recovery));
+  return key;
+}
+
+export function pendingSends(storage: Storage, actor: string, threadId: string): { key: string; recovery: HubSendRecovery }[] {
+  const prefix = pendingSendPrefix(actor, threadId);
+  const found: { key: string; recovery: HubSendRecovery }[] = [];
+  for (let index = 0; index < storage.length; index++) {
+    const key = storage.key(index);
+    if (!key?.startsWith(prefix)) continue;
+    try {
+      const recovery = JSON.parse(storage.getItem(key) ?? "null") as HubSendRecovery | null;
+      if (typeof recovery?.question !== "string" || typeof recovery.body?.clientRequestId !== "string" ||
+          typeof recovery.body.message !== "string" || key !== prefix + sendRecoveryId(recovery)) continue;
+      found.push({ key, recovery });
+    } catch {
+      // One damaged entry must not hide the other pending questions.
+    }
+  }
+  return found;
+}
 
 export type HubHostAction =
   | ShellAction
@@ -564,6 +601,7 @@ export function hubHostReducer(state: HubShellState, action: HubHostAction): Hub
       const sendRecoveryByThread = new Map(state.sendRecoveryByThread);
       const existing = sendRecoveryByThread.get(action.threadId) ?? [];
       const recoveryId = sendRecoveryId(action.recovery);
+      if (action.recovery.fromReload && existing.some((item) => sendRecoveryId(item) === recoveryId)) return state;
       const recovery = {
         ...action.recovery,
         draftRevision: restore ? revision : action.recovery.draftRevision,
