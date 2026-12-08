@@ -36,7 +36,7 @@
 import { test, expect, type BrowserContext, type Page, type Request } from "@playwright/test";
 import { encode } from "next-auth/jwt";
 import path from "node:path";
-import { installRoutes, DOC, NB, oracle } from "../fidelity/harness";
+import { DOC, installRoutes, NB, oracle } from "../fidelity/harness";
 
 const AUTH_SECRET = "cc-e2e-fixed-secret-do-not-use-in-prod";
 const TENANT_ID = "11111111-1111-4111-8111-111111111111";
@@ -600,6 +600,98 @@ test("a progress-stream rejection survives switching while the stream closes (#5
   await expect(page.getByRole("button", { name: "Try again", exact: true })).toHaveCount(0);
 });
 
+test("manual chat shows work immediately and streams the released answer before citations", async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await auth(context, baseURL!);
+  await installRoutes(page, "G");
+  // Playwright route.fulfill delivers the whole body at once. Hold the headers
+  // and send each group of SSE frames separately through a browser ReadableStream.
+  await page.addInitScript((notebookId) => {
+    const fetchNormally = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      const path = new URL(String(input), window.location.href).pathname.replace(/\/$/, "");
+      if (init?.method !== "POST" || path !== `/api/equipment-notebooks/${notebookId}/chat`) return fetchNormally(input, init);
+      document.documentElement.dataset.fixtureChatRequest = String(init.body);
+      return new Promise<Response>((resolve) => {
+        window.addEventListener("fixture-chat-response", () => {
+          const body = new ReadableStream<Uint8Array>({
+            start(controller) {
+              const encoder = new TextEncoder();
+              const onFrames = (event: Event) => controller.enqueue(encoder.encode((event as CustomEvent<string>).detail));
+              window.addEventListener("fixture-chat-frames", onFrames);
+              window.addEventListener("fixture-chat-close", () => {
+                window.removeEventListener("fixture-chat-frames", onFrames);
+                controller.close();
+              }, { once: true });
+            },
+          });
+          resolve(new Response(body, { headers: { "Content-Type": "text/event-stream" } }));
+        }, { once: true });
+      });
+    };
+  }, NB);
+
+  await page.goto(`/v3/?notebook=${NB}&thread=legacy`);
+  await expect(page.getByText(/Answers cite 1 selected source/)).toBeVisible();
+  await composer(page).fill(oracle.G.message);
+  const send = page.getByRole("button", { name: "Send", exact: true });
+  const stop = page.getByRole("button", { name: "Stop", exact: true });
+  const conversation = page.getByLabel("Conversation", { exact: true });
+  const progress = conversation.getByRole("status").and(page.locator('[data-part-type="progress"]'));
+  const citation = conversation.getByRole("button", { name: /^Open citation / });
+  await expect(send).toBeEnabled();
+
+  // Advance the browser clock by only 299 ms after Send. The chat response
+  // remains blocked, so the first stage must come from the accepted send.
+  const now = new Date();
+  await page.clock.install({ time: now });
+  await page.clock.pauseAt(new Date(now.getTime() + 1000));
+  await send.dispatchEvent("click");
+  await page.clock.runFor(299);
+  await expect(progress).toHaveText("Searching manuals…");
+  await expect(progress).toBeVisible();
+  await page.clock.resume();
+
+  const request = await page.locator("html").getAttribute("data-fixture-chat-request");
+  expect(JSON.parse(request ?? "null")).toMatchObject({ message: oracle.G.message, sourceDocIds: [DOC] });
+  await page.evaluate(() => window.dispatchEvent(new Event("fixture-chat-response")));
+  const sendFrames = (sse: string) => page.evaluate((detail) => {
+    window.dispatchEvent(new CustomEvent("fixture-chat-frames", { detail }));
+  }, sse);
+
+  for (const [stage, label] of [
+    ["searching_documentation", "Searching manuals…"],
+    ["checking_cited_pages", "Checking cited pages…"],
+    ["generating_answer", "Writing the answer…"],
+    ["checking_answer", "Verifying safety & citations…"],
+  ]) {
+    await sendFrames(`data: ${JSON.stringify({ kind: "progress", stage })}\n\n`);
+    await expect(progress).toHaveText(label);
+  }
+
+  const firstFrameEnd = oracle.G.sse.indexOf("\n\n") + 2;
+  await sendFrames(oracle.G.sse.slice(0, firstFrameEnd));
+  await expect(conversation.getByText(/F004 is a DC bus undervoltage fault/)).toBeVisible();
+  await expect(conversation.getByText(/lost phase/)).toHaveCount(0);
+  await expect(progress).toHaveCount(0);
+  await expect(stop).toBeVisible();
+  await expect(citation).toHaveCount(0);
+
+  const terminalFrameStart = oracle.G.sse.indexOf('data: {"kind":"status"');
+  expect(terminalFrameStart).toBeGreaterThan(firstFrameEnd);
+  await sendFrames(oracle.G.sse.slice(firstFrameEnd, terminalFrameStart));
+  await expect(conversation.getByText(/lost phase/)).toBeVisible();
+  await expect(stop).toBeVisible();
+  await expect(citation).toHaveCount(0);
+
+  await sendFrames(oracle.G.sse.slice(terminalFrameStart));
+  await page.evaluate(() => window.dispatchEvent(new Event("fixture-chat-close")));
+  await expect(stop).toHaveCount(0);
+  await expect(conversation.getByText(/lost phase/)).toBeVisible();
+  await expect(citation.first()).toHaveAccessibleName("Open citation 1: AutomationDirect GS10 manual, page 87");
+  await expect(citation.first()).toBeVisible();
+});
+
 test("switching before a photo upload finishes parks the unsent question (#5684)", async ({ page, context, baseURL }) => {
   await auth(context, baseURL!);
   await routes(page, { enabled: true, resolve: "resolved", initial: { [THREAD]: { componentId: VFD, version: 2 } } });
@@ -953,7 +1045,7 @@ for (const interruption of [
       expect(uploads).toBe(1);
       return;
     }
-    if (emptyStop) await expect(page.getByText("Checking the answer…", { exact: true })).toBeVisible();
+    if (emptyStop) await expect(page.getByText("Verifying safety & citations…", { exact: true })).toBeVisible();
     else await expect(page.getByText("Live partial answer.", { exact: true })).toBeVisible();
     if (explicitStop) {
       // This is a deliberate pointer Stop, beyond the Send double-tap window (#5923).
@@ -1442,6 +1534,238 @@ test("#6371 F2 restores the saved-answer action after a transient detail failure
     expect(posts).toHaveLength(1);
   } finally {
     releaseDetail();
+  }
+});
+
+test("#6371 R2 F1 carries an attached manual into a follow-up after a 503 retry", async ({ page, context, baseURL }) => {
+  await auth(context, baseURL!);
+  await routes(page, { enabled: true, resolve: "resolved" });
+  const saved = oracle.G.detailAfter.turns[0];
+  const empty = { ...oracle.detailEmpty, sources: [], notebook: { ...oracle.detailEmpty.notebook, sourceCount: 0 } };
+  const indexed = { ...oracle.detailEmpty, sources: [{ ...oracle.detailEmpty.sources[0], filename: "sample.pdf" }] };
+  const posts: Record<string, unknown>[] = [];
+  let uploads = 0;
+  let postAnswerReads = 0;
+  let releaseDetail!: () => void;
+  const detail = new Promise<void>((resolve) => { releaseDetail = resolve; });
+  await page.route(/\/api\/namespace\/node\/[^/]+\/files\/?$/, (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    uploads++;
+    return route.fulfill(json({ indexed: true, uploadId: DOC }));
+  });
+  await page.route(/\/api\/equipment-notebooks\/[^/]+\/sources\/?$/, (route) =>
+    route.request().method() === "POST" ? route.fulfill(json({ ok: true })) : route.fallback());
+  await page.route(new RegExp("/api/equipment-notebooks/" + NB + "/?(\\?.*)?$"), async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    if (posts.length < 2) return route.fulfill(json(empty));
+    postAnswerReads++;
+    await detail;
+    return route.fulfill(json({ ...indexed, turns: [{
+      ...saved, threadId: THREAD, clientRequestId: posts[1].clientRequestId,
+    }] })).catch(() => undefined);
+  });
+  await page.route(/\/api\/equipment-notebooks\/[^/]+\/chat\/?$/, (route) => {
+    posts.push(route.request().postDataJSON());
+    if (posts.length === 1) return route.fulfill(json({ error: "test_transient_503" }, 503));
+    const body = posts.length === 2 ? oracle.G.sse
+      : 'data: {"kind":"content","content":"Here is another passage."}\n\ndata: {"kind":"status","status":"answered"}\n\n';
+    return route.fulfill({ status: 200, contentType: "text/event-stream", body });
+  });
+
+  try {
+    await page.goto(`/v3/?notebook=${NB}&thread=${THREAD}`);
+    await expect(more(page)).toBeVisible();
+    await attachDraftPdf(page);
+    await composer(page).fill(saved.question);
+    const send = page.getByRole("button", { name: "Send", exact: true });
+    await send.click();
+    const retry = page.getByRole("button", { name: "Try again", exact: true });
+    await expect(retry).toBeVisible();
+    await retry.click();
+    await expect(page.getByRole("button", { name: /^Open citation / }).first()).toBeVisible();
+    await expect.poll(() => postAnswerReads).toBeGreaterThan(0);
+    expect(uploads).toBe(1);
+    expect(posts[1].clientRequestId).toBe(posts[0].clientRequestId);
+    expect(posts[1]).toMatchObject({ message: saved.question, sourceDocIds: [DOC], threadId: THREAD });
+
+    const followUp = "What does that manual say about clearing F004?";
+    await composer(page).fill(followUp);
+    await send.click();
+    await expect.poll(() => posts.length).toBe(3);
+    expect(posts[2]).toMatchObject({ message: followUp, sourceDocIds: [DOC], threadId: THREAD });
+    expect(posts[2]).not.toHaveProperty("mode");
+    expect(uploads).toBe(1);
+  } finally {
+    releaseDetail();
+  }
+});
+
+test("#6371 R2 F2 exposes Refresh conversation on re-entry when opening reads fail", async ({ page, context, baseURL }) => {
+  await auth(context, baseURL!);
+  await routes(page, { enabled: true, resolve: "resolved" });
+  const saved = oracle.G.detailAfter.turns[0];
+  const turnId = "b8fb3df5-8bf3-42f8-9acd-dbfedcc740dc";
+  const threadTitle = "Reentry retained answer";
+  const posts: Record<string, unknown>[] = [];
+  let mode: "initial" | "hold" | "fail" | "recover" = "initial";
+  let failedOpeningReads = 0;
+  let releaseHeld!: () => void;
+  const held = new Promise<void>((resolve) => { releaseHeld = resolve; });
+  await page.route(/\/api\/equipment-notebooks\/?$/, (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    return route.fulfill(json({
+      notebooks: [{
+        ...oracle.detailEmpty.notebook,
+        threads: [{ id: THREAD, notebookId: NB, title: threadTitle, updatedAt: "2026-12-08T02:00:00.000Z" }],
+      }],
+    }));
+  });
+  await page.route(new RegExp("/api/equipment-notebooks/" + NB + "/?(\\?.*)?$"), async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    const thread = new URL(route.request().url()).searchParams.get("threadId");
+    if (thread !== THREAD) return route.fallback();
+    if (mode === "initial") return route.fallback();
+    if (mode === "hold") {
+      await held;
+      return route.fulfill(json({ error: "aborted" }, 503)).catch(() => undefined);
+    }
+    if (mode === "fail") {
+      failedOpeningReads++;
+      return route.fulfill(json({ error: "fixture_reentry_failure" }, 503));
+    }
+    return route.fulfill(json({
+      ...oracle.detailEmpty,
+      turns: [{ ...saved, id: turnId, threadId: THREAD, clientRequestId: posts[0].clientRequestId }],
+    }));
+  });
+  await page.route(/\/api\/equipment-notebooks\/[^/]+\/chat\/?$/, (route) => {
+    posts.push(route.request().postDataJSON());
+    mode = "hold";
+    return route.fulfill({ status: 200, contentType: "text/event-stream", body: oracle.G.sse });
+  });
+
+  try {
+    await page.goto(`/v3/?notebook=${NB}&thread=${THREAD}`);
+    await expect(more(page)).toBeVisible();
+    const origin = page.url();
+    const answer = page.locator('.fl-turn--aui[data-role="assistant"]');
+    const recordFix = answer.getByRole("button", { name: "Record what fixed it" });
+    await composer(page).fill(saved.question);
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await expect(answer).toHaveAttribute("data-lifecycle", "completed");
+    await expect(recordFix).toHaveCount(0);
+
+    // Leave while the post-answer detail read is pending, then return via sidebar while opening reads fail.
+    await page.getByRole("button", { name: "New chat", exact: true }).click();
+    await expect(page).not.toHaveURL(origin);
+    mode = "fail";
+    await page.getByRole("region", { name: "Projects" }).getByRole("button", { name: threadTitle }).click();
+    await expect(page).toHaveURL(origin);
+    await expect.poll(() => failedOpeningReads).toBeGreaterThanOrEqual(3);
+    const refresh = page.getByRole("button", { name: "Refresh conversation" });
+    await expect(refresh).toBeVisible();
+    await expect(answer).toHaveAttribute("data-lifecycle", "completed");
+
+    // Restore the endpoint, click Refresh conversation, and confirm saved UUID + Record what fixed it appear without another chat POST.
+    mode = "recover";
+    await refresh.click();
+    await expect(answer).toHaveAttribute("data-turn-id", `${turnId}-a`);
+    await expect(recordFix).toBeVisible();
+    await expect(refresh).toHaveCount(0);
+    expect(posts).toHaveLength(1);
+  } finally {
+    releaseHeld();
+  }
+});
+
+test("#6371 R2 F3 keeps an unseen older turn before a newer retained turn in transcript and follow-up history", async ({ page, context, baseURL }) => {
+  await auth(context, baseURL!);
+  await routes(page, { enabled: true, resolve: "resolved" });
+  const turnA = {
+    id: "11111111-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    threadId: THREAD,
+    question: "Tab A question about overload trip.",
+    answerStatus: "answered",
+    answerText: "Tab A answer about overload relay.",
+    evidence: [],
+    createdAt: "2026-12-08T02:00:00.100000Z",
+    clientRequestId: "aaaa1111-1111-4111-8111-111111111111",
+  };
+  const turnBCreatedAt = "2026-12-08T02:00:00.200000Z";
+  const turnBId = "22222222-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const posts: { message: string; clientRequestId: string; history?: { role: string; content: string }[] }[] = [];
+  let postAnswerReads = 0;
+  let releaseHydration!: () => void;
+  const holdHydration = new Promise<void>((resolve) => { releaseHydration = resolve; });
+  await page.route(new RegExp("/api/equipment-notebooks/" + NB + "/?(\\?.*)?$"), async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    if (posts.length === 0) return route.fulfill(json({ ...oracle.detailEmpty, turns: [] }));
+    postAnswerReads++;
+    // First post-answer read picks up completed Tab A while Tab B's row is not hydrated yet.
+    if (postAnswerReads === 1) return route.fulfill(json({ ...oracle.detailEmpty, turns: [turnA] }));
+    await holdHydration;
+    return route.fulfill(json({
+      ...oracle.detailEmpty,
+      turns: [
+        turnA,
+        {
+          id: turnBId,
+          threadId: THREAD,
+          question: posts[0].message,
+          answerStatus: "answered",
+          answerText: "Tab B answer about bus voltage.",
+          evidence: [],
+          createdAt: turnBCreatedAt,
+          clientRequestId: posts[0].clientRequestId,
+        },
+      ],
+    })).catch(() => undefined);
+  });
+  await page.route(/\/api\/equipment-notebooks\/[^/]+\/chat\/?$/, (route) => {
+    const body = route.request().postDataJSON();
+    posts.push(body);
+    if (posts.length === 1) {
+      return route.fulfill({
+        status: 200,
+        contentType: "text/event-stream",
+        headers: { "x-mira-turn-created-at": turnBCreatedAt },
+        body: 'data: {"kind":"content","content":"Tab B answer about bus voltage."}\n\ndata: {"kind":"status","status":"answered"}\n\n',
+      });
+    }
+    return route.fulfill(json({ error: "test_followup_capture" }, 503));
+  });
+
+  try {
+    await page.goto(`/v3/?notebook=${NB}&thread=${THREAD}`);
+    await expect(more(page)).toBeVisible();
+    const send = page.getByRole("button", { name: "Send", exact: true });
+    await composer(page).fill("Tab B question about DC bus.");
+    await send.click();
+    await expect(page.getByText("Tab A answer about overload relay.")).toBeVisible();
+    await expect(page.getByText("Tab B answer about bus voltage.")).toBeVisible();
+    await expect.poll(() => postAnswerReads).toBeGreaterThanOrEqual(2);
+
+    const assistantTexts = async () =>
+      page.locator('.fl-turn--aui[data-role="assistant"]').allInnerTexts();
+    const beforeHydration = await assistantTexts();
+    expect(beforeHydration.map((t) => t.includes("Tab A answer") ? "A" : t.includes("Tab B answer") ? "B" : "?")).toEqual(["A", "B"]);
+
+    await composer(page).fill("Follow-up after B.");
+    await send.click();
+    await expect.poll(() => posts.length).toBe(2);
+    expect(posts[1].history).toEqual([
+      { role: "user", content: turnA.question },
+      { role: "assistant", content: turnA.answerText },
+      { role: "user", content: "Tab B question about DC bus." },
+      { role: "assistant", content: "Tab B answer about bus voltage." },
+    ]);
+
+    releaseHydration();
+    await expect(page.locator(`[data-turn-id="${turnBId}-a"]`)).toBeVisible();
+    const afterHydration = await assistantTexts();
+    expect(afterHydration.map((t) => t.includes("Tab A answer") ? "A" : t.includes("Tab B answer") ? "B" : "?")).toEqual(["A", "B"]);
+  } finally {
+    releaseHydration();
   }
 });
 

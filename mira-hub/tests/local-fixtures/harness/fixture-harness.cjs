@@ -15,7 +15,7 @@
 "use strict";
 /* eslint-disable @typescript-eslint/no-require-imports -- must be CommonJS: loaded via NODE_OPTIONS --require / Playwright's CJS config loader */
 const { randomBytes } = require("node:crypto");
-const { existsSync } = require("node:fs");
+const { existsSync, readFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const path = require("node:path");
 
@@ -80,6 +80,15 @@ function findDotenv(dir) {
 /** The only variables copied from the caller; everything else (DB, provider, cloud keys) is dropped. */
 const ENV_ALLOWLIST = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE"];
 
+/** Turbopack's build workers connect on a port assigned by the local kernel. */
+function buildLoopbackRange() {
+  if (process.platform === "linux") {
+    const range = readFileSync("/proc/sys/net/ipv4/ip_local_port_range", "utf8").trim().split(/\s+/);
+    return range.join("-");
+  }
+  return "49152-65535";
+}
+
 /** What a variable NAME looks like when it may carry a credential (names only are ever reported). */
 const CREDENTIAL_NAME = /(KEY|TOKEN|SECRET|PASSWORD|PASSWD|DATABASE|DSN|CREDENTIAL|_URL$|^PG[A-Z]+$)/i;
 
@@ -107,7 +116,7 @@ function buildChildEnv(parent, { port, secret, auditPath = auditFile(port), phas
     FIXTURE_EGRESS_ALLOW_PORT: String(port),
     FIXTURE_AUDIT_FILE: auditPath,
     // Build workers talk to their parent over loopback ephemeral ports; the server never needs that.
-    ...(phase === "build" ? { FIXTURE_EGRESS_LOOPBACK_RANGE: "49152-65535" } : {}),
+    ...(phase === "build" ? { FIXTURE_EGRESS_LOOPBACK_RANGE: buildLoopbackRange() } : {}),
   };
 }
 

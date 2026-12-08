@@ -65,6 +65,64 @@ describe("settled stream while the saved history read is pending (#6107)", () =>
     expect(historyRows([anchor, older, newer], [anchored])).toEqual(expected);
   });
 
+  it("keeps an unseen older turn before a newer retained exchange across tabs (#6371 R2 F3)", () => {
+    const first = {
+      id: "turn-a", clientRequestId: "req-a", question: "First tab question",
+      answerStatus: "answered", answerText: "First tab answer", evidence: [],
+      createdAt: "2026-12-08T02:00:00.000100Z",
+    };
+    const secondSaved = {
+      id: "turn-b", clientRequestId: "req-b", question: "Second tab question",
+      answerStatus: "answered", answerText: "Second tab answer", evidence: [],
+      createdAt: "2026-12-08T02:00:00.000200Z",
+    };
+    const secondRetained = {
+      clientRequestId: "req-b", question: secondSaved.question,
+      result: { ...answer, content: secondSaved.answerText },
+      precedingAnswerIds: new Set<string>(), precedingRequestIds: new Set<string>(),
+      serverCreatedAt: secondSaved.createdAt,
+    };
+    const expected = historyRows([first, secondSaved]);
+    // With microsecond server timestamps: A (100us) stays before B (200us) before and after hydration.
+    expect(historyRows([first], [secondRetained])).toEqual(expected);
+    expect(historyRows([first, secondSaved], [secondRetained])).toEqual(expected);
+    // Even with a shared anchor that B saw while A was pending: [anchor, A, B] before and after hydration.
+    const anchor = {
+      id: "turn-0", clientRequestId: "req-0", question: "Anchor",
+      answerStatus: "answered", answerText: "Anchor answer", evidence: [],
+      createdAt: "2026-12-08T01:59:59.000000Z",
+    };
+    const anchoredSecond = { ...secondRetained, precedingRequestIds: new Set([anchor.clientRequestId]) };
+    const expectedWithAnchor = historyRows([anchor, first, secondSaved]);
+    expect(historyRows([anchor, first], [anchoredSecond])).toEqual(expectedWithAnchor);
+    expect(historyRows([anchor, first, secondSaved], [anchoredSecond])).toEqual(expectedWithAnchor);
+    // Without timestamps (older server), an exchange with no known predecessor stays after saved history.
+    const untimedSecond = { ...secondRetained, serverCreatedAt: null };
+    expect(historyRows([{ ...first, createdAt: undefined }], [untimedSecond])).toEqual(expected);
+  });
+
+  it("places an older retained exchange ahead of a newer saved turn when server timestamps prove it came first", () => {
+    const olderSaved = {
+      id: "turn-older", clientRequestId: "req-older", question: "Older question",
+      answerStatus: "answered", answerText: "Older answer", evidence: [],
+      createdAt: "2026-12-08T02:00:00.100000Z",
+    };
+    const newerSaved = {
+      id: "turn-newer", clientRequestId: "req-newer", question: "Newer question",
+      answerStatus: "answered", answerText: "Newer answer", evidence: [],
+      createdAt: "2026-12-08T02:00:00.200000Z",
+    };
+    const olderRetained = {
+      clientRequestId: "req-older", question: olderSaved.question,
+      result: { ...answer, content: olderSaved.answerText },
+      precedingAnswerIds: new Set<string>(), precedingRequestIds: new Set<string>(),
+      serverCreatedAt: olderSaved.createdAt,
+    };
+    const expected = historyRows([olderSaved, newerSaved]);
+    expect(historyRows([newerSaved], [olderRetained])).toEqual(expected);
+    expect(historyRows([olderSaved, newerSaved], [olderRetained])).toEqual(expected);
+  });
+
   it("keeps interrupted and terminal safety-stop text out of outgoing history", () => {
     const interrupted = { ...retained, result: { ...answer, sawStatus: false } };
     const safetyStop = { ...retained, result: { ...answer, safetyNotice: { kind: "safety_notice" as const, trigger: "safeguard_bypass" } } };

@@ -291,6 +291,15 @@
 .fl-source-viewer__open { display: inline-flex; align-items: center; font-size: var(--fl-workspace-fs-sm); color: var(--fl-workspace-accent-ink); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; white-space: nowrap; }
 .fl-source-viewer__open:focus-visible, .fl-photo:focus-visible { outline: 2px solid var(--fl-workspace-accent); outline-offset: 2px; }
 .fl-source-viewer__frame { flex: 1 1 auto; inline-size: 100%; min-block-size: 60vh; border: 1px solid var(--fl-workspace-line); border-radius: var(--fl-workspace-radius-card); background: var(--fl-workspace-surface); }
+.fl-source-viewer--document:has(> .fl-source-viewer__frame) {
+  box-sizing: border-box;
+  overflow: hidden;
+}
+.fl-source-viewer--document > .fl-source-viewer__frame {
+  box-sizing: border-box;
+  flex: 1 1 0;
+  min-block-size: 0;
+}
 .fl-source-viewer__image { display: block; inline-size: 100%; block-size: auto; max-block-size: 75vh; object-fit: contain; border: 1px solid var(--fl-workspace-line); border-radius: var(--fl-workspace-radius-card); background: var(--fl-workspace-surface); }
 .fl-photo { display: block; inline-size: fit-content; margin-block-start: var(--fl-workspace-space-2); border-radius: var(--fl-workspace-radius-card); }
 .fl-photo img { display: block; inline-size: 12rem; max-inline-size: 100%; block-size: 9rem; object-fit: cover; border: 1px solid var(--fl-workspace-line); border-radius: var(--fl-workspace-radius-card); background: var(--fl-workspace-surface); }
@@ -333,6 +342,17 @@
   .fl-composer__row textarea { font-size: var(--fl-workspace-fs-body); }
   .fl-composer__machine { max-inline-size: 6.5rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .fl-source-viewer { inset-inline: 0; inset-block-start: auto; inline-size: auto; max-block-size: 80dvh; border-inline-start: 0; border-block-start: 1px solid var(--fl-workspace-line); animation-name: flViewerSlideUp; }
+  .fl-source-viewer--document:has(> .fl-source-viewer__frame) {
+    inset-block-start: 0;
+    max-block-size: none;
+  }
+}
+
+/* Above the phone breakpoint, short landscape viewports still need room for the page. */
+@media (max-height: 32rem) {
+  .fl-source-viewer--document:has(> .fl-source-viewer__frame) {
+    padding-block: var(--fl-workspace-space-2);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

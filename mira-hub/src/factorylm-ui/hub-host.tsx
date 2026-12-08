@@ -53,7 +53,7 @@ import {
 } from "@factorylm/ui";
 import { API_BASE, MAX_UPLOAD_MB } from "@/lib/config";
 import type { EquipmentNotebook, NotebookSource } from "@/lib/equipment-notebooks";
-import { NOTEBOOK_ATTEMPT_HEADER, type EvidenceCitation, type NotebookSheetReceiptFrame } from "@/lib/notebook-chat-types";
+import { NOTEBOOK_ATTEMPT_HEADER, NOTEBOOK_TURN_CREATED_AT_HEADER, type EvidenceCitation, type NotebookSheetReceiptFrame } from "@/lib/notebook-chat-types";
 import {
   isAbortError,
   NotebookHttpError,
@@ -71,10 +71,10 @@ import { GuidedProcedure } from "./GuidedProcedure";
 import { MachineObservations } from "./MachineObservations";
 import { EquipmentNav } from "./EquipmentNav";
 import { SavedFixes } from "./SavedFixes";
+import { nativeFileHref, viewerHref } from "./document-page-viewer-logic";
 import { PassdownDraftSheet, PassdownMenuAction, type PassdownApprovalPayload } from "./PassdownDraftSheet";
 import {
   buildPassdownDraft,
-  citedPageViewerHref,
   formatCitedPageLabel,
   parseOpenedPdfHref,
   recordPageOpened,
@@ -94,7 +94,7 @@ import { NotebookActionsMenu, NotebookActionsMenuProvider } from "./notebook-act
 import { BenchComponents } from "./BenchComponents";
 import { benchSendRefusal, createBenchSendGate, expectsComponentFrame, isScopeRefusalCode, parseComponentFrames, prepareChatSend, conversationKey, heldEvidenceNote, heldQuestionForSend, recordBenchScope, retryTargetCheck, targetReviewMessage, type BenchScopes, type BenchState, type ComponentTurnFrame, type ScopeField } from "./bench-components-logic";
 import { LEGACY_THREAD_ID, notebookMachines, notebookProjects, threadRefFromItem, notebookIdFromProject, projectIdForNotebook, type HubNotebook, type HubThreadSummary } from "./notebook-tree";
-import { answerTurnId, citationIndex, contextFor, lifecycleFromStream, livePartsWhileRunning, partsFromStream, questionPhotoPart, manualStatusForThread, manualStatusKey, withHostManualStatus, withSettledFollowups, type SettledFollowups, type StatusOrigin } from "./to-interaction";
+import { answerTurnId, citationDisplayPage, citationIndex, contextFor, lifecycleFromStream, livePartsWhileRunning, partsFromStream, questionPhotoPart, manualStatusForThread, manualStatusKey, withHostManualStatus, withSettledFollowups, type SettledFollowups, type StatusOrigin } from "./to-interaction";
 import {
   EMPTY_FIXTURE,
   NO_PROJECT_ERROR,
@@ -141,6 +141,10 @@ import {
   sendRecoveryId,
   recoveryOwnsDraft,
   recoverySendBody,
+  keepPendingSend,
+  pendingSendKey,
+  pendingSends,
+  RELOAD_SEND_ERROR,
   identityConfirmBody,
 } from "./hub-host-logic";
 import { trackSafetyStop, type SafetyStopTracker } from "./safety-stop-marker";
@@ -193,6 +197,7 @@ type RetainedExchange = Live & {
   readonly precedingRequestIds: ReadonlySet<string>;
   readonly replayedRequest: boolean;
   readonly attemptId: string | null;
+  readonly serverCreatedAt: string | null;
 };
 
 function terminalRowsByRequest(turns: Detail["turns"]): Map<string, Detail["turns"][number]> {
@@ -203,6 +208,18 @@ function terminalRowsByRequest(turns: Detail["turns"]): Map<string, Detail["turn
     }
   }
   return rows;
+}
+
+function isReplayableSavedError(row: Detail["turns"][number]): boolean {
+  return row.answerStatus === "error" && !row.evidence.some((entry) => "kind" in entry && entry.kind === "safety_stop");
+}
+
+function forgetPendingSend(key: string): void {
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // Stop and Discard still apply to the live conversation if storage is blocked.
+  }
 }
 
 function savedExchangeMatches(exchange: RetainedExchange, row: Detail["turns"][number] | undefined): boolean {
@@ -258,6 +275,8 @@ export function HubShellHost() {
   const [passdownError, setPassdownError] = useState<string | null>(null);
   const [passdownCitedViewer, setPassdownCitedViewer] = useState<FixCitedPage | null>(null);
   const { data: authSession } = useSession();
+  const accountId = authSession?.user?.id;
+  const recoveryActor = accountId ? `${authSession.user.tenantId ?? ""}:${accountId}` : null;
   const [signingOut, setSigningOut] = useState(false);
   const [notebooks, setNotebooks] = useState<HubNotebook[] | null>(null);
   const [notebookListUnavailable, setNotebookListUnavailable] = useState(false);
@@ -300,6 +319,7 @@ export function HubShellHost() {
   // The technician's message from the moment Send is tapped (outgoing-turn.ts).
   const [outgoing, setOutgoing] = useState<Outgoing | null>(null);
   const [busy, setBusy] = useState(false);
+  const [reloadRecoveryUnavailableThread, setReloadRecoveryUnavailableThread] = useState<string | null>(null);
   // The open project's detail could not be read after the retries below.
   const [detailUnavailable, setDetailUnavailable] = useState(false);
   const [waitingToSend, setWaitingToSend] = useState(false);
@@ -344,6 +364,7 @@ export function HubShellHost() {
   // for its conversation may recover the original request.
   const sendAttempts = useRef(new Map<string, AbortController>());
   const explicitStops = useRef(new WeakSet<AbortController>());
+  const observedPendingSends = useRef(new Set<string>());
   // The upload half of an attached send (#4019 round 2 F2): Stop and thread
   // changes abort it too, so a slow upload can never post afterwards.
   const uploadAbortRef = useRef<AbortController | null>(null);
@@ -489,7 +510,7 @@ export function HubShellHost() {
       // with its original payload unless evidence records a safety stop.
       const replayableErrorIds = new Set<string>();
       for (const [requestId, row] of savedByRequest) {
-        if (row.answerStatus === "error" && !row.evidence.some((entry) => "kind" in entry && entry.kind === "safety_stop")) {
+        if (isReplayableSavedError(row)) {
           replayableErrorIds.add(requestId);
         }
       }
@@ -551,18 +572,43 @@ export function HubShellHost() {
   }, [loadDetail, savedTurnRefreshGate]);
   useEffect(() => {
     if (!selection) return;
+    const hasUnhydratedTurn = () =>
+      retainedByThreadRef.current.get(shellThreadId(selection))?.some((exchange) => exchange.result.sawStatus);
+    const offerRefreshOnStall = () => {
+      if (selectionRef.current === selection && hostMountedRef.current && hasUnhydratedTurn()) {
+        setSavedTurnRefreshFailed(selection);
+      }
+    };
+    const gracePeriod = hasUnhydratedTurn() ? setTimeout(offerRefreshOnStall, 10_000) : null;
     // Opening a project retries a failed first read twice before it says so.
     const openProject = async () => {
-      for (const delay of [0, 500, 1500]) {
-        if (delay) await new Promise(resolve => setTimeout(resolve, delay));
-        if (selectionRef.current !== selection || !hostMountedRef.current) return;
-        if (detailRef.current || await loadDetail(selection)) return;
+      try {
+        for (const delay of [0, 500, 1500]) {
+          if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+          if (selectionRef.current !== selection || !hostMountedRef.current) return;
+          if (detailRef.current || await loadDetail(selection)) {
+            if (selectionRef.current === selection && hostMountedRef.current && hasUnhydratedTurn()) {
+              void refreshSavedTurns(selection);
+            }
+            return;
+          }
+        }
+        if (selectionRef.current === selection && hostMountedRef.current && !detailRef.current) {
+          setDetailUnavailable(true);
+          if (hasUnhydratedTurn()) setSavedTurnRefreshFailed(selection);
+        }
+      } finally {
+        if (gracePeriod !== null) clearTimeout(gracePeriod);
       }
-      if (selectionRef.current === selection && hostMountedRef.current && !detailRef.current) setDetailUnavailable(true);
     };
     void openProject();
-  }, [selection, loadDetail]);
-  useEffect(() => () => { detailGate.invalidate(); detailAbortRef.current?.abort(); }, [detailGate]);
+    return () => { if (gracePeriod !== null) clearTimeout(gracePeriod); };
+  }, [selection, loadDetail, refreshSavedTurns]);
+  useEffect(() => () => {
+    detailGate.invalidate();
+    savedTurnRefreshGate.invalidate();
+    detailAbortRef.current?.abort();
+  }, [detailGate, savedTurnRefreshGate]);
 
   /** Change what is open: abort any stream and any in-flight detail load, drop the previous notebook's data. */
   const select = useCallback((sel: HubSelection) => {
@@ -573,6 +619,7 @@ export function HubShellHost() {
     abortRef.current?.abort();
     uploadAbortRef.current?.abort();
     detailGate.invalidate();
+    savedTurnRefreshGate.invalidate();
     detailAbortRef.current?.abort();
     detailRef.current = null;
     pendingAttachmentSources.current = [];
@@ -587,7 +634,7 @@ export function HubShellHost() {
     syncThread(sel);
     setSelection(sel);
     writeSearch(searchForSelection(sel));
-  }, [syncThread, detailGate]);
+  }, [syncThread, detailGate, savedTurnRefreshGate]);
 
   // Codex #4195 round 2 (F4/F6/F8/F9): the Hub side of the ONE shared,
   // framework-free follower (`manual-search-follow.ts`, packages/factorylm-interaction).
@@ -823,6 +870,30 @@ export function HubShellHost() {
   /** The outgoing message is done: the server's row (or the restored draft) takes over. */
   const dropOutgoing = outgoingOwner.drop;
 
+  // Compare against real history before restoring a question from a prior page.
+  // Sends already handled by this page use its in-memory recovery state.
+  useEffect(() => {
+    if (!recoveryActor || !selection || !detail || detail.notebook.id !== selection.notebookId ||
+        selectionRef.current !== selection || detailRef.current !== detail) return;
+    const threadId = shellThreadId(selection);
+    try {
+      const storage = window.localStorage;
+      for (const { key, recovery } of pendingSends(storage, recoveryActor, threadId)) {
+        const saved = persistedByRequest.get(recovery.body.clientRequestId);
+        if (saved && !isReplayableSavedError(saved)) {
+          storage.removeItem(key);
+          observedPendingSends.current.delete(key);
+        } else if (!observedPendingSends.current.has(key) && !sendAttempts.current.has(threadId)) {
+          observedPendingSends.current.add(key);
+          dispatch({ type: "recover-send", threadId, restoreDraft: !saved,
+            recovery: { ...recovery, fromReload: true, error: saved ? "Could not complete — Retry" : RELOAD_SEND_ERROR } });
+        }
+      }
+    } catch {
+      // Browser storage can be blocked. The server's thread still renders.
+    }
+  }, [recoveryActor, selection, detail, persistedByRequest]);
+
   // --- the send path: the canonical notebook-chat route, streamed ---
   const send = useCallback(async (
     body: ReturnType<typeof chatBodyFor> & { componentSelection?: ScopeField },
@@ -855,6 +926,10 @@ export function HubShellHost() {
     });
     const threadId = shellThreadId(sel);
     const recoveryId = retry ? sendRecoveryId(retry) : body.clientRequestId;
+    const newlyAttachedDocIds = attachedDocIds?.length
+      ? attachedDocIds
+      : retry?.attachedDocIds?.length ? retry.attachedDocIds : undefined;
+    const attachedMeta = newlyAttachedDocIds ? { attachedDocIds: newlyAttachedDocIds } : {};
     const scopeMoved = uploadTarget && prepared.ok &&
       uploadTarget.componentId !== (prepared.body.componentSelection?.componentId ?? null);
     if (scopeMoved || !prepared.ok || !benchGate.tryBeginSend()) {
@@ -864,7 +939,7 @@ export function HubShellHost() {
         dispatch({
           type: "recover-send", threadId, restoreDraft: true,
           recovery: {
-            body: composition, composition, unposted: true, question, recoveryId,
+            body: composition, composition, ...attachedMeta, unposted: true, question, recoveryId,
             refusedScope: uploadTarget,
             error: scopeMoved ? "The question target changed before Send." : "The question is saved. Retry when the checklist is ready.",
           },
@@ -872,12 +947,31 @@ export function HubShellHost() {
       }
       return "deferred" as const;
     }
+    // An unclassified failure can be replayed only with the original request payload.
+    const outBody = replayOriginal ? body : prepared.body;
+    let pendingKey: string | undefined;
+    try {
+      if (recoveryActor) {
+        pendingKey = keepPendingSend(window.localStorage, recoveryActor, threadId, {
+          body: outBody, composition, ...attachedMeta, question, recoveryId, error: RELOAD_SEND_ERROR,
+        });
+        observedPendingSends.current.add(pendingKey);
+      }
+    } catch {
+      // Browser storage can be blocked or full. The live send and retry still work.
+    }
+    setReloadRecoveryUnavailableThread(pendingKey ? null : threadId);
     // A send that starts retires a paused composer send's Try again (#5746 r6 F7).
     setSendPaused(false);
     abortRef.current?.abort();
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     sendAttempts.current.set(threadId, ctrl);
+    ctrl.signal.addEventListener("abort", () => {
+      if (recoveryActor && explicitStops.current.has(ctrl)) {
+        forgetPendingSend(pendingSendKey(recoveryActor, threadId, recoveryId));
+      }
+    }, { once: true });
     const ownsAttempt = () => sendAttempts.current.get(threadId) === ctrl;
     const ownsVisibleSend = () => ownsAttempt() && selectionRef.current === sel && abortRef.current === ctrl;
     const id = "live-" + crypto.randomUUID();
@@ -886,8 +980,6 @@ export function HubShellHost() {
     // #4454: which answers were already there, so the kept follow-ups land on the one this send produces.
     const answeredBefore = (detailRef.current?.turns ?? []).map((row) => answerTurnId(row.id));
     dispatch({ type: "set-send-error", error: null });
-    // An unclassified failure can be replayed only with the original request payload.
-    const outBody = replayOriginal ? body : prepared.body;
     const earlierExchanges = retainedByThreadRef.current.get(threadId) ?? [];
     const prior = earlierExchanges.find((item) => item.clientRequestId === outBody.clientRequestId);
     const startedAt = prior?.startedAt ?? new Date().toISOString();
@@ -898,15 +990,21 @@ export function HubShellHost() {
       ? contextFor(metaFor(originDetail.notebook, sel, null, startedAt, originDetail.sources))
       : { ...EMPTY_FIXTURE.activeContext, projectId: projectIdForNotebook(sel.notebookId), capturedAt: startedAt };
     const exchange = { id, clientRequestId: outBody.clientRequestId, recoveryId, question, context, startedAt, outgoingId };
-    setLive({ ...exchange, content: "", citations: [], result: null, stopped: false });
+    // Show the accepted send immediately, even while the POST is waiting for headers.
+    setLive({
+      ...exchange, content: "", citations: [], result: null, stopped: false,
+      progress: outBody.sourceDocIds.length > 0 ? "searching_documentation" : "finding_equipment",
+    });
 
     let componentLabel: string | null = null;
     let attemptId: string | null = null;
+    let serverCreatedAt: string | null = null;
     let responseStarted = false;
     const retainExchange = (result: CompatibleStreamResult, stopped: boolean) => {
       const retained: RetainedExchange = {
         ...exchange, result, content: result.content, citations: result.citations, stopped, componentLabel,
         precedingAnswerIds, precedingRequestIds, replayedRequest: Boolean(replayOriginal), attemptId,
+        serverCreatedAt: serverCreatedAt ?? prior?.serverCreatedAt ?? null,
       };
       const current = retainedByThreadRef.current;
       const peers = current.get(threadId) ?? [];
@@ -952,6 +1050,7 @@ export function HubShellHost() {
       if (res.status === 401) { setSignedOut(true); return; }
       stop = trackSafetyStop(res.headers);
       attemptId = res.headers.get(NOTEBOOK_ATTEMPT_HEADER);
+      serverCreatedAt = res.headers.get(NOTEBOOK_TURN_CREATED_AT_HEADER);
       if (res.ok && !res.body && stop.current()) throw stop.carry(new Error("no_stream"));
       if (!res.ok || !res.body) {
         if (!res.ok) rejectionStatus = res.status;
@@ -996,7 +1095,14 @@ export function HubShellHost() {
         setLive((cur) => (cur && cur.id === id ? { ...cur, content, citations: cits } : cur));
       }, stop.current(), {
         onAttempt: (id) => { attemptId = id; },
-        onProgress: (stage) => setLive((cur) => (cur && cur.id === id ? { ...cur, progress: stage } : cur)),
+        onCreatedAt: (at) => { serverCreatedAt = at; },
+        onProgress: (stage) => setLive((cur) => {
+          if (!cur || cur.id !== id || cur.progress === stage) return cur;
+          // The server resolves identity before it searches the selected manuals.
+          // Keep the send acknowledgement visible until the server has a new beat.
+          if (stage === "finding_equipment" && cur.progress === "searching_documentation") return cur;
+          return { ...cur, progress: stage };
+        }),
         onManualSearchStatus: (status) => {
           const active = selectionRef.current;
           if (!hostMountedRef.current || abortRef.current !== ctrl || ctrl.signal.aborted ||
@@ -1022,7 +1128,7 @@ export function HubShellHost() {
           dispatch({
             type: "recover-send", threadId, restoreDraft: true,
             recovery: {
-              body: outBody, composition, question, recoveryId, draftRevision: retry?.draftRevision,
+              body: outBody, composition, ...attachedMeta, question, recoveryId, draftRevision: retry?.draftRevision,
               error: "MIRA didn't confirm the send. Try again to check the original request.",
             },
           });
@@ -1035,8 +1141,8 @@ export function HubShellHost() {
         if (ownsVisibleSend()) {
           // Upload deduplication can return a disabled source. Only carry IDs
           // from a request that the chat server accepted in this conversation.
-          if (result.status !== "error" && attachedDocIds?.length) {
-            pendingAttachmentSources.current = [...pendingAttachmentSources.current, attachedDocIds];
+          if (result.status !== "error" && newlyAttachedDocIds?.length) {
+            pendingAttachmentSources.current = [...pendingAttachmentSources.current, newlyAttachedDocIds];
           }
           const finished = partsFromStream(result, { turnId: id + "-a" }).find((p) => p.type === "followups");
           setSettledFollowups(
@@ -1081,7 +1187,7 @@ export function HubShellHost() {
         dispatch({
           type: "recover-send", threadId, restoreDraft: true,
           recovery: {
-            body: outBody, composition, question, recoveryId, ...(refusedScope ? { refusedScope } : {}),
+            body: outBody, composition, ...attachedMeta, question, recoveryId, ...(refusedScope ? { refusedScope } : {}),
             error: rejectionStatus === undefined ? sendFailureMessage(caught) : errorMessageFor(rejectionCode, rejectionStatus),
             draftRevision: retry?.draftRevision,
           },
@@ -1101,7 +1207,7 @@ export function HubShellHost() {
         );
         if (!retained.stopped) {
           const message = sendFailureMessage(err);
-          dispatch({ type: "recover-send", threadId, recovery: { body: outBody, composition, question, recoveryId, error: message, draftRevision: retry?.draftRevision }, restoreDraft: false });
+          dispatch({ type: "recover-send", threadId, recovery: { body: outBody, composition, ...attachedMeta, question, recoveryId, error: message, draftRevision: retry?.draftRevision }, restoreDraft: false });
         }
         return;
       }
@@ -1117,7 +1223,7 @@ export function HubShellHost() {
       if (scopeRefused) setBenchView((cur) => (cur && cur.key === `${sel.notebookId}|${sel.threadId}` ? null : cur));
       dispatch({
         type: "recover-send", threadId, restoreDraft: true,
-        recovery: { body: outBody, composition, question, recoveryId, ...(refusedScope ? { refusedScope } : {}), error: message, draftRevision: retry?.draftRevision },
+        recovery: { body: outBody, composition, ...attachedMeta, question, recoveryId, ...(refusedScope ? { refusedScope } : {}), error: message, draftRevision: retry?.draftRevision },
       });
     } finally {
       if (sendAttempts.current.get(threadId) === ctrl) sendAttempts.current.delete(threadId);
@@ -1126,7 +1232,7 @@ export function HubShellHost() {
       // A turn can change the checklist (its tallies) or find the selection moved (409).
       setBenchRefresh((n) => n + 1);
     }
-  }, [selection, loadDetail, refreshSavedTurns, loadNotebooks, dropOutgoing, outgoingOwner, livingSheetJob, benchGate, gateConversation, recordStatusOrigin]);
+  }, [selection, loadDetail, refreshSavedTurns, loadNotebooks, dropOutgoing, outgoingOwner, livingSheetJob, benchGate, gateConversation, recordStatusOrigin, recoveryActor]);
 
   // Stable per conversation, so the panel's read does not re-run on every render.
   const benchNotebookId = selection?.notebookId ?? null;
@@ -1536,11 +1642,13 @@ export function HubShellHost() {
   const discardRecovery = (recovery: HubSendRecovery) => {
     if (abortRef.current || uploadAbortRef.current) return;
     const threadId = state.thread.id;
+    const recoveryId = sendRecoveryId(recovery);
+    if (recoveryActor) forgetPendingSend(pendingSendKey(recoveryActor, threadId, recoveryId));
     if (recovery.draftRevision !== undefined &&
         recoveryOwnsDraft(recovery, state.draftRevision, view.draft, attachmentDraftThreads.has(threadId))) {
       dispatch({ type: "sent-draft", threadId, question: recovery.question, revision: recovery.draftRevision });
     }
-    dispatch({ type: "clear-recovery", threadId, recoveryId: sendRecoveryId(recovery) });
+    dispatch({ type: "clear-recovery", threadId, recoveryId });
     if (recovery === failedBody && recoveryIsVisible) dispatch({ type: "set-send-error", error: null });
   };
   const extraRecoveries = sendRecoveries?.filter((recovery) => recovery !== failedBody || recovery.unposted ||
@@ -1626,10 +1734,17 @@ export function HubShellHost() {
     // The marker the reader clicks is this turn's "[n]"; it opens the source part that carries it
     // (a source id names the answer's request, so a saved answer keeps its live id).
     const citationIds = new Set(own.keys());
-    const markdown = (content: string) => <AnswerMarkdown content={attachCitationPunctuation(content, citationIds)} citations={[...own.values()].map(entry => entry.citation)} onCite={(citation) => {
-      const entry = own.get(citation.citationId);
-      if (entry) openSource(entry.sourceId);
-    }} />;
+    const markdown = (content: string) => (
+      <AnswerMarkdown
+        content={attachCitationPunctuation(content, citationIds)}
+        citations={[...own.values()].map(entry => entry.citation)}
+        citationPageForAnnouncement={citationDisplayPage}
+        onCite={(citation) => {
+          const entry = own.get(citation.citationId);
+          if (entry) openSource(entry.sourceId);
+        }}
+      />
+    );
     // #4690: the server's ⚠️ lines above the answer get their own warning block,
     // the shell's safety styling, instead of reading as the answer's first paragraph.
     return <AnswerWithSafety text={text} markdown={markdown} />;
@@ -1925,7 +2040,10 @@ export function HubShellHost() {
             )}
           </div>
         ) : undefined}
-        {...(heldNote || draftTargetMessage || attachmentRecoveries?.length || extraRecoveries?.length || (!busy && missingSavedExchange) ? { composerAccessory: <>
+        {...(heldNote || draftTargetMessage || attachmentRecoveries?.length || extraRecoveries?.length || (!busy && missingSavedExchange) || reloadRecoveryUnavailableThread === view.thread.id ? { composerAccessory: <>
+          {reloadRecoveryUnavailableThread === view.thread.id && <p className="fl-qtarget__browsing" role="status">
+            This browser can’t recover an unfinished send after reload.
+          </p>}
           {!busy && missingSavedExchange && <div className="fl-qtarget__browsing">
             <p role="status">{missingSavedExchange.result.status === "error"
               ? "Refresh the conversation to load the saved turn."
@@ -2161,12 +2279,24 @@ export function HubShellHost() {
               Close
             </button>
           </div>
-          <h2>{passdownCitedViewer.filename ?? "OEM manual"}</h2>
-          <p className="fl-source-viewer__locator">{formatCitedPageLabel(passdownCitedViewer.printedLabel, passdownCitedViewer.page)}</p>
+          <div className="fl-source-viewer__meta">
+            <div>
+              <h2>{passdownCitedViewer.filename ?? "OEM manual"}</h2>
+              <p className="fl-source-viewer__locator">{formatCitedPageLabel(passdownCitedViewer.printedLabel, passdownCitedViewer.page)}</p>
+            </div>
+            <a
+              className="fl-source-viewer__open"
+              href={nativeFileHref(passdownCitedViewer.fileId, passdownCitedViewer.page)}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Open document in a new tab
+            </a>
+          </div>
           <iframe
             className="fl-source-viewer__frame"
             title={`${passdownCitedViewer.filename ?? "OEM manual"} page ${passdownCitedViewer.page}`}
-            src={citedPageViewerHref(passdownCitedViewer.fileId, passdownCitedViewer.page)}
+            src={viewerHref(passdownCitedViewer.fileId, passdownCitedViewer.page)}
           />
         </aside>
       )}

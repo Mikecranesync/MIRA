@@ -132,6 +132,43 @@ describe("claimNotebookTurnRequest — atomic execution ownership and replay", (
     });
   });
 
+  it("surfaces the server creation timestamp on both claimed and replayed requests", async () => {
+    const createdAt = "2026-12-08T02:00:00.123456Z";
+    wireClaim([{ claim_status: "claimed", claim_token: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", created_at_iso: createdAt }]);
+    await expect(
+      claimNotebookTurnRequest(TENANT, NB, {
+        ownerUserId: USER_A,
+        clientRequestId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        question: "q",
+        threadId: "thrd_a",
+      }),
+    ).resolves.toEqual({ status: "claimed", claimToken: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", createdAt });
+
+    wireClaim([{
+      claim_status: "replay",
+      id: "turn-1",
+      question: "q",
+      answer_status: "answered",
+      answer_text: "ok",
+      enabled_source_doc_ids: [],
+      evidence: [],
+      model: null,
+      basis: null,
+      created_at_iso: createdAt,
+    }]);
+    await expect(
+      claimNotebookTurnRequest(TENANT, NB, {
+        ownerUserId: USER_A,
+        clientRequestId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        question: "q",
+        threadId: "thrd_a",
+      }),
+    ).resolves.toEqual({
+      status: "replay",
+      turn: expect.objectContaining({ id: "turn-1", createdAt }),
+    });
+  });
+
   it("does not let a concurrent caller or a changed payload own the same key", async () => {
     wireClaim([{ claim_status: "in_progress" }]);
     await expect(

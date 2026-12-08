@@ -35,7 +35,7 @@ export const photo = {
 
 export type Manual = (typeof manuals)[number];
 
-export async function loadManual(directory: string, manual: Manual) {
+export async function loadManual(directory: string, manual: { file: string; sha256: string }) {
   const buffer = await readFile(path.join(directory, manual.file));
   const hash = createHash("sha256").update(buffer).digest("hex");
   if (hash !== manual.sha256) throw new Error(`OEM revision mismatch for ${manual.file}: SHA-256 ${hash}`);

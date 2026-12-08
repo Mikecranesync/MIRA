@@ -38,8 +38,9 @@
  * Together). The legacy list still contains Gemini; that divergence is exactly
  * what the seam removes (P0004 map §10 Q4).
  */
-import { NOTEBOOK_ATTEMPT_HEADER } from "@/lib/notebook-chat-types";
+import { NOTEBOOK_ATTEMPT_HEADER, NOTEBOOK_TURN_CREATED_AT_HEADER } from "@/lib/notebook-chat-types";
 import { createHash } from "node:crypto";
+import { setImmediate as yieldToTransport } from "node:timers/promises";
 import { NextRequest, NextResponse } from "next/server";
 import { context, SpanStatusCode, trace, type Context, type Span } from "@opentelemetry/api";
 import { getTracer, setSpanAttrs, type SpanAttrs } from "@/capabilities/observability/tracing";
@@ -576,6 +577,7 @@ async function buildCitations(
       docId: c.docId ?? "",
       sourceTitle: citationTitle(c),
       page: c.sourcePage,
+      ...(c.pageLabel ? { pageLabel: c.pageLabel } : {}),
       fileId: null,
       // A manufacturer manual's own address, so the reader can open it; only a
       // place a browser can actually go (http/https) is carried.
@@ -1255,6 +1257,7 @@ function replayNotebookTurnResponse(turn: StoredNotebookTurn): Response {
       "Cache-Control": "no-cache, no-transform",
       "X-Accel-Buffering": "no",
       "X-Idempotent-Replay": "true",
+      ...(turn.createdAt ? { [NOTEBOOK_TURN_CREATED_AT_HEADER]: turn.createdAt } : {}),
       ...(terminalSafetyNotice ? { "X-Safety-Stop": terminalSafetyNotice.trigger } : {}),
     },
   });
@@ -1864,6 +1867,7 @@ async function handleChatTurn(
   // a completed turn remains replayable even if a source is later detached;
   // a changed payload fails closed instead of inheriting that terminal truth.
   let requestClaimToken: string | null = null;
+  let claimedTurnCreatedAt: string | null = null;
   if (clientRequestId) {
     try {
       const claim = await claimNotebookTurnRequest(ctx.tenantId, notebookId, {
@@ -1902,6 +1906,7 @@ async function handleChatTurn(
         );
       }
       requestClaimToken = claim.claimToken;
+      claimedTurnCreatedAt = claim.createdAt ?? null;
     } catch (err) {
       if (err instanceof NotebookNotFoundError) {
         endRoot();
@@ -2249,6 +2254,7 @@ async function handleChatTurn(
       headers: {
         "Content-Type": "text/event-stream",
         "Cache-Control": "no-cache, no-transform",
+        ...(claimedTurnCreatedAt ? { [NOTEBOOK_TURN_CREATED_AT_HEADER]: claimedTurnCreatedAt } : {}),
         ...(rootTraceId ? { "x-mira-trace-id": rootTraceId } : {}),
       },
     });
@@ -2643,6 +2649,7 @@ async function handleChatTurn(
         // #5670 review 4 F14: the terminal stop's authoritative header, as its replay sends it,
         // so a stream that breaks after the headers still shows the refusal, not Retry.
         "X-Safety-Stop": BYPASS_STOP_TRIGGER,
+        ...(claimedTurnCreatedAt ? { [NOTEBOOK_TURN_CREATED_AT_HEADER]: claimedTurnCreatedAt } : {}),
         ...(rootTraceId ? { "x-mira-trace-id": rootTraceId } : {}),
       },
     });
@@ -2899,6 +2906,7 @@ async function handleChatTurn(
         "Content-Type": "text/event-stream",
         "Cache-Control": "no-cache, no-transform",
         "X-Accel-Buffering": "no",
+        ...(claimedTurnCreatedAt ? { [NOTEBOOK_TURN_CREATED_AT_HEADER]: claimedTurnCreatedAt } : {}),
         ...(rootTraceId ? { "x-mira-trace-id": rootTraceId } : {}),
       },
     });
@@ -3233,6 +3241,7 @@ async function handleChatTurn(
   // fail-open: a failed read keeps exactly the retrieved chunks.
   let safetyChapterChunks: ManualChunk[] = [];
   if (notebookRetrieval && !oemRetrieval && retrievedChunks.length > 0) {
+    reportProgress(req, "checking_cited_pages");
     try {
       safetyChapterChunks = await withTenantContext(ctx.tenantId, (client) =>
         retrieveSafetyChapterChunks(client, ctx.tenantId, retrievedChunks, { approvedSourceDocIds: docIds }),
@@ -4329,6 +4338,7 @@ async function handleChatTurn(
         "X-Accel-Buffering": "no",
         ...safetyFlagHeaders(stopTrigger),
         "X-Safety-Stop": stopTrigger,
+        ...(claimedTurnCreatedAt ? { [NOTEBOOK_TURN_CREATED_AT_HEADER]: claimedTurnCreatedAt } : {}),
         ...(rootTraceId ? { "x-mira-trace-id": rootTraceId } : {}),
       },
     });
@@ -4635,6 +4645,7 @@ async function handleChatTurn(
         "Content-Type": "text/event-stream",
         "Cache-Control": "no-cache, no-transform",
         "X-Accel-Buffering": "no",
+        ...(claimedTurnCreatedAt ? { [NOTEBOOK_TURN_CREATED_AT_HEADER]: claimedTurnCreatedAt } : {}),
         ...(rootTraceId ? { "x-mira-trace-id": rootTraceId } : {}),
       },
     });
@@ -7040,8 +7051,17 @@ async function handleChatTurn(
       // A hygiene failure streams no content either (#6030 F8): live, replay and reload all show
       // a failed turn whose reason is the status message, never answer text.
       if (gate && served && answerText && hygieneFailure === null) {
-        for (const piece of chunkForRelease(answerText)) {
-          controller.enqueue(enc.encode(sse({ kind: "content", content: piece } as NotebookContentFrame)));
+        const pieces = chunkForRelease(answerText);
+        const release = (content: string) => controller.enqueue(enc.encode(sse({ kind: "content", content } as NotebookContentFrame)));
+        if (pieces.length > 1 && wantsProgress(req) && !outputRejected) {
+          // Flush the first accepted text while the client still has a running turn.
+          // The saved answer and the safety verdict are final before this yield.
+          const [first, ...rest] = pieces;
+          release(first);
+          await yieldToTransport();
+          rest.forEach(release);
+        } else {
+          pieces.forEach(release);
         }
         console.log(
           `[notebook-chat] gate released ${answerText.length} chars at +${Date.now() - turnStartedAt}ms` +
@@ -7239,6 +7259,7 @@ async function handleChatTurn(
       "Cache-Control": "no-cache, no-transform",
       "X-Accel-Buffering": "no",
       ...(clientRequestId ? { [NOTEBOOK_ATTEMPT_HEADER]: ingress.attemptId } : {}),
+      ...(claimedTurnCreatedAt ? { [NOTEBOOK_TURN_CREATED_AT_HEADER]: claimedTurnCreatedAt } : {}),
       ...(rootTraceId ? { "x-mira-trace-id": rootTraceId } : {}),
     },
   });
