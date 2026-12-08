@@ -34,7 +34,7 @@ const { nativePlatform, askNotebook, getNotebookDetail, lookAtPhoto, pickPhoto }
 }));
 
 vi.mock("@capacitor/core", () => ({
-  Capacitor: { isNativePlatform: () => nativePlatform.value, convertFileSrc: (p: string) => p },
+  Capacitor: { getPlatform: () => nativePlatform.value ? "android" : "web", isNativePlatform: () => nativePlatform.value, convertFileSrc: (p: string) => p },
   CapacitorHttp: { request: vi.fn() },
   registerPlugin: () => ({}),
 }));
@@ -331,6 +331,23 @@ describe("ChatV2 (default surface)", () => {
     });
     fireEvent.click(await screen.findByRole("button", { name: "Copy answer" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith("Inspect the overload relay."));
+  });
+
+  it.each(["airplane mode", "transport failure"])("uses the Android safety fallback in %s", async (scenario) => {
+    nativePlatform.value = true;
+    vi.spyOn(navigator, "onLine", "get").mockReturnValue(scenario === "transport failure");
+    askNotebook.mockRejectedValue(new ApiError("network", null, "connection lost"));
+    try {
+      mount();
+      const el = await type("How do I measure current on a live 480V motor starter with a clamp meter?");
+      await act(async () => {
+        fireEvent.keyDown(el, { key: "Enter" });
+      });
+      expect(await screen.findByText("OFFLINE — Safety Interlock")).toBeTruthy();
+      expect(askNotebook).toHaveBeenCalledTimes(scenario === "airplane mode" ? 0 : 1);
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   it("a failed send surfaces Retry and keeps the question", async () => {

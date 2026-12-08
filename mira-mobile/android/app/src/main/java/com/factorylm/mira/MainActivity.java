@@ -66,6 +66,8 @@ public class MainActivity extends BridgeActivity {
         // this line BuildConfig.getApiBase() rejects on device and the JS side
         // fails closed (no backend) — it must never guess an environment.
         registerPlugin(BuildConfigPlugin.class);
+        registerPlugin(LocalLLMPlugin.class);
+        registerPlugin(OfflineConnectivityPlugin.class);
         super.onCreate(savedInstanceState);
         if (getBridge() == null) return; // no-webview fallback layout
         getBridge()

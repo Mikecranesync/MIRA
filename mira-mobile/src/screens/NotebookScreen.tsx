@@ -71,6 +71,8 @@ import { UnifiedChat, type UnifiedShellHost } from "./UnifiedChat";
 import { canCancelChatTransport } from "../lib/chat-transport-presentation";
 import { Loading, Empty, ErrorState, load, type Loadable } from "./common";
 import { dropPersistedLiveTurns } from "../unified/live-turn-reconcile";
+import { answerOffline, isOffline, isTransportFailure, supportsOfflinePacks } from "../offline/offline-router";
+import { OfflineChat } from "../factorylm-ui/offline/OfflineChat";
 import { useThreadSync } from "../unified/use-thread-sync";
 
 type Panel = "sources" | "chat" | "studio";
@@ -155,6 +157,7 @@ export function NotebookScreen({
   chromeless = false,
   unifiedShell,
   initialQuestion,
+  allowOfflineInitialQuestion,
   onInitialQuestionSent,
   initialSensorStart,
   onInitialSensorStartConsumed,
@@ -174,6 +177,8 @@ export function NotebookScreen({
   unifiedShell?: UnifiedShellHost;
   /** A composer-home send queued by UnifiedRoot before this notebook mounted. */
   initialQuestion?: string | null;
+  /** Home established that this question has no queued attachments. */
+  allowOfflineInitialQuestion?: boolean;
   onInitialQuestionSent?: () => void;
   /** Root-owned Add Photo/File entry consumed by this mount's initial sheet state. */
   onInitialAddSourcesConsumed?: () => void;
@@ -329,6 +334,16 @@ export function NotebookScreen({
   }, [detail, liveTurns, busy, panel, pending]);
 
   if (detail.state === "loading") return <Loading what="notebook" />;
+  if (
+    detail.state === "error" &&
+    (initialQuestion == null || allowOfflineInitialQuestion) &&
+    supportsOfflinePacks() && isTransportFailure(detail.error)
+  ) {
+    return <OfflineChat initialQuestion={initialQuestion} onExit={() => {
+      onInitialQuestionSent?.();
+      onExit();
+    }} />;
+  }
   if (detail.state === "error")
     return (
       <div className="content">
@@ -382,7 +397,7 @@ export function NotebookScreen({
       // A stopped turn is not an answer: it never enters the thread memory.
       history: buildChatHistory(
         turns,
-        liveTurns.filter((t) => t.a.status !== "stopped"),
+        liveTurns.filter((t) => t.a.status !== "stopped" && !t.a.evidenceBasis?.startsWith("offline_")),
       ),
       clientRequestId: crypto.randomUUID(),
       // Sensor REPLAY (§4.4) / LOOK (S5 D3): the selected window and the
@@ -413,7 +428,18 @@ export function NotebookScreen({
     setBusy(true);
     setChatError(null);
     setPending({ q: question, a: EMPTY_TURN });
+    const canAnswerOffline = supportsOfflinePacks() && !body.machineEvidence && !body.visualEvidence && !scopeOverride;
+    const useOffline = async (localRequestId?: string) => {
+      const a = await answerOffline(question);
+      if (!ctl.signal.aborted) {
+        setLiveTurns((current) => [...current, { q: question, a, requestId: localRequestId }]);
+      }
+    };
     try {
+      if (canAnswerOffline && isOffline()) {
+        await useOffline();
+        return;
+      }
       const ask = (send: PendingSend) =>
         askNotebook(id, send.question, send.scope, {
           threadId,
@@ -450,7 +476,10 @@ export function NotebookScreen({
         requestId = general.clientRequestId;
         a = await ask(general);
       }
-      if (isTruncatedTurn(a)) {
+      if (isTruncatedTurn(a) && canAnswerOffline && isOffline() && !ctl.signal.aborted &&
+        a.safetyTrigger === undefined && a.safetyDirective === undefined && !a.identityDisputed) {
+        await useOffline(requestId);
+      } else if (isTruncatedTurn(a)) {
         const interrupted: ChatTurn = interruptedTurn(a);
         setLiveTurns((t) => [...t, { q: question, a: interrupted, requestId }]);
         if (a.safetyTrigger === undefined) {
@@ -493,6 +522,8 @@ export function NotebookScreen({
         setLiveTurns((t) => [...t, { q: question, a: interruptedTurn(partial), requestId }]);
         setFailedSend(active);
         setChatError("The answer was interrupted — retry the same request.");
+      } else if (canAnswerOffline && !partial.identityDisputed && isTransportFailure(e)) {
+        await useOffline(requestId);
       } else {
         setQ(question);
         setFailedSend(active);

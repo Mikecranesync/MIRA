@@ -18,6 +18,11 @@ import type { Dispatch, MutableRefObject, ReactNode } from "react";
 import { FactoryLMShell, type ConversationSurface } from "../FactoryLMShell";
 import type { HostHooks } from "../parts";
 
+export function setViewportWidth(width: number): void {
+  (window as unknown as { happyDOM: { setViewport(viewport: { width: number }): void } })
+    .happyDOM.setViewport({ width });
+}
+
 export interface HarnessProps {
   readonly surface: SurfaceKind;
   readonly fixture: FixtureId;

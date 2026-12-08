@@ -1,5 +1,5 @@
 import type { PlatformAdapter, ProjectItem, ShellAction, ShellState } from "@factorylm/interaction";
-import { useCallback, useEffect, useRef, useState, type Dispatch, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type Dispatch, type ReactNode } from "react";
 import { AssistantThread } from "./assistant/AssistantThread";
 import { Composer } from "./Composer";
 import { Conversation } from "./Conversation";
@@ -64,25 +64,6 @@ function inspectorOpen(state: ShellState): boolean {
 export const NAVIGATION_LAYER_QUERY = "(max-width: 48rem)";
 
 /**
- * The navigation drawer is a closable layer wherever it overlays the page.
- *
- * `narrowViewport` is what the stylesheet actually keys on. The phone profile
- * stays a layer unconditionally: that is existing shipped behaviour (the phone
- * host drives hardware Back through `topLayer`), and narrowing it here would be
- * a behaviour change smuggled into a bug fix. So this is a superset of the CSS
- * condition - a phone profile on a wide screen keeps its scrim-and-Escape
- * semantics for a sidebar the stylesheet renders statically. Pre-existing,
- * unchanged, and noted rather than quietly altered.
- *
- * The parameter defaults to `false` so `topLayer(state)` keeps its meaning for
- * existing callers (`mira-mobile/src/screens/UnifiedChat.tsx`), which pass a
- * phone profile and are unaffected either way.
- */
-function navigationIsLayer(state: ShellState, narrowViewport = false): boolean {
-  return state.profile.kind === "mobile" || narrowViewport;
-}
-
-/**
  * Deterministic closing precedence: source viewer, attachment menu, inspector
  * sheet, navigation drawer. `null` means nothing is open and Back belongs to
  * the host.
@@ -91,35 +72,39 @@ export function topLayer(state: ShellState, narrowViewport = false): LayerName |
   if (state.selectedSource) return "source";
   if (state.attachmentMenuVisible) return "attachment-menu";
   if (inspectorOpen(state)) return "inspector";
-  if (navigationIsLayer(state, narrowViewport) && state.navigationVisible) return "navigation";
+  if (narrowViewport && state.navigationVisible) return "navigation";
   return null;
 }
 
-/**
- * Track the same media query the stylesheet uses, live.
- *
- * Subscribes rather than sampling once: a desktop window dragged narrow must
- * gain the scrim and Escape, and dragged wide must lose them, without a reload.
- * Returns `false` where there is no `matchMedia` (SSR, a stripped test DOM), so
- * the shell degrades to exactly its previous behaviour rather than throwing.
- */
-function useNarrowViewport(): boolean {
-  const [narrow, setNarrow] = useState(false);
-  useEffect(() => {
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
-    const query = window.matchMedia(NAVIGATION_LAYER_QUERY);
-    setNarrow(query.matches);
-    const onChange = (event: MediaQueryListEvent) => setNarrow(event.matches);
-    // `addListener` is the deprecated form, and the only one on Safari < 14 -
-    // the phone host runs a WebView old enough for that to matter.
+function subscribeToViewport(onChange: () => void): () => void {
+  const query = window.matchMedia?.(NAVIGATION_LAYER_QUERY);
+  window.addEventListener("resize", onChange);
+  window.addEventListener("orientationchange", onChange);
+  let removeMediaListener: (() => void) | undefined;
+  if (query) {
     if (typeof query.addEventListener === "function") {
       query.addEventListener("change", onChange);
-      return () => query.removeEventListener("change", onChange);
+      removeMediaListener = () => query.removeEventListener("change", onChange);
+    } else {
+      // Older WebViews and Safari only expose the legacy listener API.
+      query.addListener(onChange);
+      removeMediaListener = () => query.removeListener(onChange);
     }
-    query.addListener(onChange);
-    return () => query.removeListener(onChange);
-  }, []);
-  return narrow;
+  }
+  return () => {
+    window.removeEventListener("resize", onChange);
+    window.removeEventListener("orientationchange", onChange);
+    removeMediaListener?.();
+  };
+}
+
+/** Read the CSS breakpoint at mount and on resize for both the shell and Android Back. */
+export function useNarrowViewport(): boolean {
+  return useSyncExternalStore(
+    subscribeToViewport,
+    () => window.matchMedia?.(NAVIGATION_LAYER_QUERY).matches ?? false,
+    () => false,
+  );
 }
 
 export function closeLayerAction(layer: LayerName): ShellAction {
@@ -157,22 +142,10 @@ export function FactoryLMShell({ state, dispatch, adapter, hooks, onOpenItem, on
     if (action.type === "mock-send" && state.draft.trim()) setSendRevision((revision) => revision + 1);
   };
   const narrowViewport = useNarrowViewport();
-  // `layered` rather than the old `mobile`: the drawer overlays the page on any
-  // narrow viewport, which is what the stylesheet has always done.
-  const layered = navigationIsLayer(state, narrowViewport);
   const sourceOpen = state.selectedSource !== null;
-  // One scrim, for the top-most page-covering layer, in closing-precedence order.
-  const scrimLayer: LayerName | null = sourceOpen
-    ? "source"
-    : state.attachmentMenuVisible
-      ? "attachment-menu"
-      : layered && inspectorOpen(state)
-        ? "inspector"
-        : layered && state.navigationVisible
-          ? "navigation"
-          : null;
-
   const top = topLayer(state, narrowViewport);
+  // The wide inspector is inline, but Escape can still close it.
+  const scrimLayer = top === "inspector" && !narrowViewport ? null : top;
   const closeTop = () => {
     const layer = top;
     if (layer) dispatch(closeLayerAction(layer));
@@ -220,8 +193,8 @@ export function FactoryLMShell({ state, dispatch, adapter, hooks, onOpenItem, on
     data-conversation-surface={conversationSurface}
   >
     {scrimLayer ? <div className="fl-scrim" data-layer={scrimLayer} aria-hidden="true" onClick={closeTop} /> : null}
-    <Overlay layer="navigation" active={state.navigationVisible} modal={layered} trapsTab={top === "navigation"}>
-      <Sidebar state={state} dispatch={dispatch} onOpenItem={onOpenItem} onSelectProject={onSelectProject} footer={navigationFooter} content={navigationContent} inert={layered && !state.navigationVisible} hooks={hooks} />
+    <Overlay layer="navigation" active={narrowViewport && state.navigationVisible} modal={narrowViewport} trapsTab={top === "navigation"}>
+      <Sidebar state={state} dispatch={dispatch} onOpenItem={onOpenItem} onSelectProject={onSelectProject} footer={navigationFooter} content={navigationContent} inert={narrowViewport && !state.navigationVisible} hooks={hooks} />
     </Overlay>
     <main className="fl-shell__main">
       <ThreadHeader state={state} dispatch={dispatch} actions={headerActions} />
@@ -239,7 +212,7 @@ export function FactoryLMShell({ state, dispatch, adapter, hooks, onOpenItem, on
         <Composer state={state} dispatch={composerDispatch} adapter={adapter} hooks={composerHooks} attachmentTrapsTab={top === "attachment-menu"} accessory={composerAccessory} submitRef={composerSubmit} />
       </div>
     </main>
-    <Overlay layer="inspector" active={inspectorOpen(state)} modal={layered} trapsTab={top === "inspector"}>
+    <Overlay layer="inspector" active={inspectorOpen(state)} modal={narrowViewport} trapsTab={top === "inspector"}>
       <Inspector state={state} />
     </Overlay>
     <Overlay layer="source" active={sourceOpen} modal>

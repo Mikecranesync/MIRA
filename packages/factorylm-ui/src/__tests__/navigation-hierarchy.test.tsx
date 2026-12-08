@@ -368,17 +368,12 @@ describe("context lines only when context differs", () => {
   });
 });
 
-describe("closed drawer is inert", () => {
-  it("on mobile the closed drawer carries inert and drops it when opened; on web it never does", () => {
-    const view = render({ surface: "mobile", fixture: "machine-ask" });
+describe("wide sidebar availability", () => {
+  it("keeps the web sidebar interactive even when the drawer is closed", () => {
+    const view = render({ surface: "web", fixture: "machine-ask" });
     const nav = must(view.container.querySelector<HTMLElement>('[aria-label="FactoryLM navigation"]'), "navigation");
-    expect(nav.hasAttribute("inert")).toBe(false); // opens at mount on mobile
-    view.click(must(view.buttonNamed("Close navigation"), "Close navigation"));
-    expect(nav.hasAttribute("inert")).toBe(true);
-    view.click(must(view.buttonNamed("Open navigation"), "Open navigation"));
+    view.dispatch({ type: "set-navigation-visible", visible: false });
     expect(nav.hasAttribute("inert")).toBe(false);
-    const web = render({ surface: "web", fixture: "machine-ask" });
-    expect(web.container.querySelector('[aria-label="FactoryLM navigation"]')?.hasAttribute("inert")).toBe(false);
   });
 });
 

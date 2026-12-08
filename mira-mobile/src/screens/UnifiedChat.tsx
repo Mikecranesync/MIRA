@@ -46,6 +46,7 @@ import {
   serverTurnIdFor,
   spokenAnswerText,
   topLayer,
+  useNarrowViewport,
   type HostHooks,
 } from "@factorylm/ui";
 import { AnswerMarkdown, copyText } from "./AnswerMarkdown";
@@ -345,6 +346,7 @@ export interface UnifiedShellHost {
   readonly machines: readonly Machine[];
   readonly onOpenItem: (item: ProjectItem) => void;
   readonly onSelectProject?: (projectId: string) => void;
+  readonly navigationContent?: ReactNode;
   readonly navigationFooter?: ReactNode;
 }
 
@@ -767,7 +769,8 @@ function UnifiedChatForNotebook({
   // wrapper's `key`), so there is never a live-across-notebooks instance to
   // reset in place.
   const manualSearchDriverRef = useRef<MobileManualSearchDriver | null>(null);
-  if (!manualSearchDriverRef.current && notebookId) {
+  // Home has a display ID but no backing notebook to query.
+  if (!manualSearchDriverRef.current && notebookId && attachmentNotebookId !== null) {
     manualSearchDriverRef.current = createMobileManualSearchDriver({
       notebookId,
       fetchStatus: () => fetchManualSearchStatus(notebookId, { threadId: attachmentThreadIdRef.current ?? undefined }),
@@ -840,7 +843,8 @@ function UnifiedChatForNotebook({
 
   // Open shell layers join the app's one BACK stack (lib/transient-layer.ts):
   // hardware BACK closes the top layer before any tab navigation happens.
-  const layer = topLayer(state);
+  const narrowViewport = useNarrowViewport();
+  const layer = topLayer(state, narrowViewport);
   const layerRef = useRef(layer);
   layerRef.current = layer;
   useEffect(() => {
@@ -1282,6 +1286,7 @@ function UnifiedChatForNotebook({
       conversationSurface="assistant"
       onOpenItem={host?.onOpenItem}
       onSelectProject={host?.onSelectProject}
+      navigationContent={host?.navigationContent}
       navigationFooter={host?.navigationFooter}
     />
   </div>;

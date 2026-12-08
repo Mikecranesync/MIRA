@@ -20,16 +20,10 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import { act } from "react";
-import { NAVIGATION_LAYER_QUERY } from "../FactoryLMShell";
-import { renderHarness, type HarnessView } from "./harness";
+import { BACK_EVENT, NAVIGATION_LAYER_QUERY } from "../FactoryLMShell";
+import { fakeAdapter, renderHarness, setViewportWidth as setViewport, type HarnessView } from "./harness";
 
 const views: HarnessView[] = [];
-
-/** happy-dom drives matchMedia off a real viewport, so this is the true query. */
-function setViewport(width: number) {
-  (globalThis.window as unknown as { happyDOM: { setViewport(v: { width: number }): void } })
-    .happyDOM.setViewport({ width });
-}
 
 const WIDE = 1280;
 const NARROW = 412;
@@ -150,21 +144,49 @@ describe("a wide viewport leaves the static sidebar exactly as it was", () => {
   }
 });
 
-describe("the phone surface is unchanged", () => {
-  it("stays a layer on a wide viewport, as it has always been", () => {
-    // Deliberately a superset of the stylesheet's condition. The phone host
-    // drives hardware Back through `topLayer`; narrowing that here would be a
-    // behaviour change smuggled into a bug fix.
-    const view = render({ surface: "mobile", fixture: "grounded-answer" });
-    expect(shell(view)?.dataset.topLayer).toBe("navigation");
-    expect(scrim(view)).not.toBeNull();
+describe("the mobile surface follows the same breakpoint", () => {
+  it("keeps the tablet sidebar interactive with the drawer closed", () => {
+    let projectsCreated = 0;
+    const view = render({
+      surface: "mobile",
+      fixture: "grounded-answer",
+      hooks: { onCreateProject: () => { projectsCreated += 1; } },
+    });
+    const sidebar = view.container.querySelector("aside.fl-shell__sidebar")!;
+
+    view.dispatch({ type: "set-navigation-visible", visible: false });
+    expect(sidebar.hasAttribute("inert")).toBe(false);
+    view.click(view.buttonNamed("New project")!);
+    expect(projectsCreated).toBe(1);
   });
 
-  it("stays a layer on a narrow viewport", () => {
+  it("leaves tablet Escape and Back alone even if the drawer state is open", () => {
+    const adapter = fakeAdapter();
+    const view = render({ surface: "mobile", fixture: "grounded-answer", adapter });
+
+    expect(shell(view)?.dataset.topLayer).toBe("");
+    expect(scrim(view)).toBeNull();
+    pressEscape();
+    expect(shell(view)?.dataset.navigationVisible).toBe("true");
+    act(() => { document.dispatchEvent(new Event(BACK_EVENT, { cancelable: true })); });
+    expect(adapter.calls).toEqual(["onBack"]);
+  });
+
+  it("makes the closed phone drawer inert and closes the opened drawer on Back", () => {
     setViewport(NARROW);
     const view = render({ surface: "mobile", fixture: "grounded-answer" });
+    const sidebar = view.container.querySelector("aside.fl-shell__sidebar")!;
+    pressEscape();
+    expect(sidebar.hasAttribute("inert")).toBe(true);
+
+    view.click(view.buttonNamed("Open navigation")!);
     expect(shell(view)?.dataset.topLayer).toBe("navigation");
     expect(scrim(view)).not.toBeNull();
+    expect(sidebar.hasAttribute("inert")).toBe(false);
+
+    act(() => { document.dispatchEvent(new Event(BACK_EVENT, { cancelable: true })); });
+    expect(sidebar.hasAttribute("inert")).toBe(true);
+    expect(scrim(view)).toBeNull();
   });
 });
 
@@ -207,6 +229,88 @@ describe("the drawer follows a window being resized, without a reload", () => {
       expect(shell(view)?.dataset.topLayer).toBe("");
     } finally {
       controllable.restore();
+    }
+  });
+
+  it("clears inert on mobile Sidebar when rotated from narrow to wide without remounting, even if matchMedia drops change", () => {
+    // Android WebViews can drop or delay MediaQueryList "change" events on
+    // portrait <-> landscape rotation. Window resize and orientationchange
+    // must still re-read matchMedia(NAVIGATION_LAYER_QUERY) and clear inert.
+    let matches = true;
+    const win = globalThis.window as unknown as Record<string, unknown>;
+    const originalMatchMedia = win.matchMedia;
+    win.matchMedia = ((media: string) => ({
+      media,
+      get matches() { return matches; },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    })) as unknown;
+
+    try {
+      let projectsCreated = 0;
+      const view = render({
+        surface: "mobile",
+        fixture: "grounded-answer",
+        hooks: { onCreateProject: () => { projectsCreated += 1; } },
+      });
+      const sidebar = view.container.querySelector("aside.fl-shell__sidebar")!;
+      pressEscape();
+      expect(sidebar.hasAttribute("inert")).toBe(true);
+      expect(shell(view)?.dataset.navigationVisible).toBe("false");
+
+      // Rotate to wide without emitting MediaQueryList "change" — only resize.
+      matches = false;
+      act(() => { window.dispatchEvent(new Event("resize")); });
+
+      expect(sidebar.hasAttribute("inert")).toBe(false);
+      expect(scrim(view)).toBeNull();
+      expect(shell(view)?.dataset.topLayer).toBe("");
+      view.click(view.buttonNamed("New project")!);
+      expect(projectsCreated).toBe(1);
+
+      // Rotate back to narrow via orientationchange (still no MediaQueryList "change").
+      matches = true;
+      act(() => { window.dispatchEvent(new Event("orientationchange")); });
+      expect(sidebar.hasAttribute("inert")).toBe(true);
+
+      // And back to wide via orientationchange.
+      matches = false;
+      act(() => { window.dispatchEvent(new Event("orientationchange")); });
+      expect(sidebar.hasAttribute("inert")).toBe(false);
+    } finally {
+      win.matchMedia = originalMatchMedia;
+    }
+  });
+
+  it("tears down window resize and orientationchange listeners on unmount", () => {
+    const added: Record<string, Set<EventListenerOrEventListenerObject>> = {
+      resize: new Set(),
+      orientationchange: new Set(),
+    };
+    const origAdd = window.addEventListener.bind(window);
+    const origRemove = window.removeEventListener.bind(window);
+    window.addEventListener = ((type: string, fn: EventListenerOrEventListenerObject, opts?: boolean | AddEventListenerOptions) => {
+      if (type in added) added[type].add(fn);
+      return origAdd(type, fn, opts);
+    }) as typeof window.addEventListener;
+    window.removeEventListener = ((type: string, fn: EventListenerOrEventListenerObject, opts?: boolean | EventListenerOptions) => {
+      if (type in added) added[type].delete(fn);
+      return origRemove(type, fn, opts);
+    }) as typeof window.removeEventListener;
+
+    try {
+      const view = render({ surface: "mobile", fixture: "grounded-answer" });
+      expect(added.resize.size).toBeGreaterThanOrEqual(1);
+      expect(added.orientationchange.size).toBeGreaterThanOrEqual(1);
+
+      view.cleanup();
+      views.splice(views.indexOf(view), 1);
+
+      expect(added.resize.size).toBe(0);
+      expect(added.orientationchange.size).toBe(0);
+    } finally {
+      window.addEventListener = origAdd;
+      window.removeEventListener = origRemove;
     }
   });
 });

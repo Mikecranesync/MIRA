@@ -13,7 +13,11 @@
   background: var(--fl-workspace-surface);
 }
 
-.fl-shell__sidebar { border-inline-end: 1px solid var(--fl-workspace-line); }
+.fl-shell__sidebar {
+  border-inline-end: 1px solid var(--fl-workspace-line);
+  padding-block-start: calc(var(--fl-workspace-space-4) + env(safe-area-inset-top, 0px));
+  padding-block-end: calc(var(--fl-workspace-space-4) + env(safe-area-inset-bottom, 0px));
+}
 /* Rows are inline-size: 100% plus padding; without border-box they overflow the drawer by their padding (304px in a 288px drawer). */
 .fl-shell__sidebar,
 .fl-shell__sidebar * { box-sizing: border-box; }
@@ -128,7 +132,7 @@
 .fl-tree__status { inline-size: 0.5rem; block-size: 0.5rem; flex: 0 0 auto; border-radius: 50%; background: var(--fl-workspace-off-line); }
 .fl-tree__status[data-status="normal"] { background: var(--fl-workspace-ok-line); }
 .fl-tree__status[data-status="attention"] { background: var(--fl-workspace-warn-line); }
-.fl-shell__nav-footer { margin-block-start: auto; padding-block-start: var(--fl-workspace-space-4); border-block-start: 1px solid var(--fl-workspace-line); display: grid; gap: var(--fl-workspace-space-2); }
+.fl-shell__nav-footer { flex: 0 0 auto; margin-block-start: auto; padding-block-start: var(--fl-workspace-space-4); border-block-start: 1px solid var(--fl-workspace-line); display: grid; gap: var(--fl-workspace-space-2); }
 .fl-shell__nav-footer button { border-color: var(--fl-workspace-line); padding-inline: var(--fl-workspace-space-3); }
 /* A viewport-height column on every profile: the section stack scrolls, the identity row and
    the host footer (settings / account) stay in view — at 1440×900 the footer sat below the fold. */
@@ -181,8 +185,6 @@
     z-index: 1;
     inline-size: min(352px, 85vw);
     block-size: 100dvh;
-    padding-block-start: calc(var(--fl-workspace-space-4) + env(safe-area-inset-top, 0px));
-    padding-block-end: calc(var(--fl-workspace-space-4) + env(safe-area-inset-bottom, 0px));
     display: flex;
     flex-direction: column;
     box-shadow: var(--fl-workspace-shadow-pop);

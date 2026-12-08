@@ -94,6 +94,7 @@ afterEach(() => {
   // must not leak into the next one.
   clearAttachments();
   vi.clearAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe("UnifiedChat", () => {
@@ -202,18 +203,59 @@ describe("UnifiedChat", () => {
     expect(document.querySelectorAll("[data-turn-id]").length).toBe(4);
   });
 
-  it("registers an open shell layer with the app's BACK stack and closes it on BACK", () => {
+  it("registers the open drawer with Android Back only while the viewport is narrow", () => {
+    const media = Object.assign(new EventTarget(), { matches: false });
+    vi.stubGlobal("matchMedia", () => media);
+    function resize(matches: boolean) {
+      act(() => {
+        media.matches = matches;
+        media.dispatchEvent(Object.assign(new Event("change"), { matches }));
+      });
+    }
     const h = handlers();
-    render(<UnifiedChat turns={[TURN]} liveTurns={[]} pending={null} busy={false} canStop={false} canRetry={false} chatError={null} handlers={h} meta={META} />);
+    const { container } = render(<UnifiedChat turns={[TURN]} liveTurns={[]} pending={null} busy={false} canStop={false} canRetry={false} chatError={null} handlers={h} meta={META} />);
+    const sidebar = container.querySelector(".fl-shell__sidebar")!;
+    expect(sidebar.hasAttribute("inert")).toBe(false);
     expect(closeTopTransientLayer()).toBe(false);
 
+    resize(true);
+    expect(sidebar.hasAttribute("inert")).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Open navigation" }));
-    expect(document.querySelector(".fl-shell")?.getAttribute("data-navigation-visible")).toBe("true");
     act(() => {
       expect(closeTopTransientLayer()).toBe(true);
     });
-    expect(document.querySelector(".fl-shell")?.getAttribute("data-navigation-visible")).toBe("false");
+    expect(sidebar.hasAttribute("inert")).toBe(true);
     expect(closeTopTransientLayer()).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "Open navigation" }));
+    resize(false);
+    expect(sidebar.hasAttribute("inert")).toBe(false);
+    expect(closeTopTransientLayer()).toBe(false);
+  });
+
+  it("clears inert and updates Back registration on window resize/orientationchange when matchMedia drops change", () => {
+    const media = Object.assign(new EventTarget(), { matches: true });
+    vi.stubGlobal("matchMedia", () => media);
+    const h = handlers();
+    const { container } = render(<UnifiedChat turns={[TURN]} liveTurns={[]} pending={null} busy={false} canStop={false} canRetry={false} chatError={null} handlers={h} meta={META} />);
+    const sidebar = container.querySelector(".fl-shell__sidebar")!;
+    fireEvent.click(screen.getByRole("button", { name: "Open navigation" }));
+    act(() => { expect(closeTopTransientLayer()).toBe(true); });
+    expect(sidebar.hasAttribute("inert")).toBe(true);
+
+    // Simulate rotation to wide where MediaQueryList omits "change".
+    act(() => {
+      media.matches = false;
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(sidebar.hasAttribute("inert")).toBe(false);
+    expect(closeTopTransientLayer()).toBe(false);
+
+    act(() => {
+      media.matches = true;
+      window.dispatchEvent(new Event("orientationchange"));
+    });
+    expect(sidebar.hasAttribute("inert")).toBe(true);
   });
 
   it("shows and clears honest screen-owned failure copy", () => {

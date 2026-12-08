@@ -19,6 +19,8 @@ import {
 } from "./lib/offline-queue";
 import { extractAssetTag } from "./lib/tags";
 import { Login } from "./screens/Login";
+import { OfflineChat } from "./factorylm-ui/offline/OfflineChat";
+import { isOfflineForPacks, supportsOfflinePacks } from "./offline/offline-router";
 import { UnifiedRoot, type UnifiedDeepLink } from "./screens/UnifiedRoot";
 import { closeTopTransientLayer } from "./lib/transient-layer";
 import { signOutSyncInProgressCopy, signOutWarningCopy } from "./lib/sign-out-copy";
@@ -46,6 +48,7 @@ type AppProps = {
 export default function App({ onBundleReady }: AppProps) {
   const [me, setMe] = useState<Me | null>(null);
   const [booted, setBooted] = useState(false);
+  const [publicOffline, setPublicOffline] = useState(false);
   // A deep link (QR sticker, app link) resolves inside the unified shell: the
   // tag opens the machine's notebook in the drawer, not a retired tab route.
   const [deepLink, setDeepLink] = useState<UnifiedDeepLink | null>(null);
@@ -59,6 +62,7 @@ export default function App({ onBundleReady }: AppProps) {
   // after the boot deadline exposed Login, a technician can sign in before the
   // original request returns, and its late null must not undo that (#3799).
   const authGeneration = useRef(0);
+  const deferredBootAuth = useRef<number | null>(null);
   const bundleAcknowledged = useRef(false);
   const bundleReadyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -67,6 +71,21 @@ export default function App({ onBundleReady }: AppProps) {
     bundleAcknowledged.current = true;
     void onBundleReady();
   }, [onBundleReady]);
+
+  const checkBootSession = useCallback(async (generation: number) => {
+    // A slow connection must still let the app render the sign-in surface.
+    const deadline = setTimeout(() => {
+      if (authGeneration.current === generation) setBooted(true);
+    }, BOOT_AUTH_DEADLINE_MS);
+    try {
+      const account = await getMe();
+      if (authGeneration.current !== generation) return;
+      setMe(account);
+      setBooted(true);
+    } finally {
+      clearTimeout(deadline);
+    }
+  }, []);
 
   useEffect(() => {
     void (async () => {
@@ -90,26 +109,30 @@ export default function App({ onBundleReady }: AppProps) {
         setBooted(true);
         return;
       }
-      // #3799: never hold the whole UI on the auth round-trip. With the Hub
-      // unreachable this call takes ≥30 s (15 s connect timeout × the GET retry)
-      // and up to 3 min when a server accepts and never answers — measured on the
-      // Pixel 9a 2026-09-14: every cold launch sat on the "FactoryLM…" placeholder
-      // for 20–30 s, which the technician read as a dead app. Past the deadline
-      // the app boots signed-out (the same state a failed getMe() already yields),
-      // and a late successful answer still signs the session in.
-      let authAnswered = false;
-      const deadline = setTimeout(() => {
-        if (!authAnswered) setBooted(true);
-      }, BOOT_AUTH_DEADLINE_MS);
-      const bootGeneration = authGeneration.current;
-      const m = await getMe();
-      authAnswered = true;
-      clearTimeout(deadline);
-      if (authGeneration.current !== bootGeneration) return; // superseded by a sign-in/out
-      setMe(m);
-      setBooted(true);
+      if (supportsOfflinePacks() && await isOfflineForPacks()) {
+        deferredBootAuth.current = authGeneration.current;
+        setPublicOffline(true);
+        setBooted(true);
+        return;
+      }
+      await checkBootSession(authGeneration.current);
     })();
-  }, []);
+  }, [checkBootSession]);
+
+  useEffect(() => {
+    if (!booted || publicOffline || deferredBootAuth.current === null) return;
+    const retry = async () => {
+      const generation = deferredBootAuth.current;
+      if (generation === null || generation !== authGeneration.current || await isOfflineForPacks()) return;
+      if (deferredBootAuth.current !== generation || authGeneration.current !== generation) return;
+      deferredBootAuth.current = null;
+      await checkBootSession(generation);
+    };
+    const onOnline = () => void retry();
+    onOnline();
+    window.addEventListener("online", onOnline);
+    return () => window.removeEventListener("online", onOnline);
+  }, [booted, publicOffline, checkBootSession]);
 
   // Prefer proving the selected Login/classic/unified root, but never make a
   // valid bundle's survival depend on a remote getMe() round trip. If auth is
@@ -246,9 +269,17 @@ export default function App({ onBundleReady }: AppProps) {
     );
   }
 
+  if (publicOffline) {
+    return <OfflineChat onExit={() => setPublicOffline(false)} exitLabel="Sign in" />;
+  }
+
   if (!me)
     return (
       <Login
+        onUseOffline={supportsOfflinePacks() ? () => {
+          authGeneration.current += 1;
+          setPublicOffline(true);
+        } : undefined}
         onSignInStarted={() => {
           // The instant a sign-in is committed, retire the boot-time getMe():
           // advancing the generation NOW (not on success) means a late success

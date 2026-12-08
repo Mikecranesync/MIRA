@@ -1,4 +1,9 @@
 apply plugin: 'com.android.application'
+apply plugin: 'org.jetbrains.kotlin.android'
+
+kotlin {
+    jvmToolchain(21)
+}
 
 // Release signing (Google Play upload key). Secrets live in android/keystore.properties
 // (gitignored) + a keystore file OUTSIDE the repo — see docs/release/android/signing.md.
@@ -28,6 +33,11 @@ def hasSigning = hasEnvSigning || keystorePropertiesFile.exists()
 android {
     namespace = "com.factorylm.mira"
     compileSdk = rootProject.ext.compileSdkVersion
+    ndkVersion = "27.2.12479018"
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_21
+        targetCompatibility JavaVersion.VERSION_21
+    }
     buildFeatures {
         buildConfig = true
     }
@@ -40,10 +50,25 @@ android {
         versionCode 16
         versionName "1.2.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        ndk {
+            abiFilters "arm64-v8a"
+        }
+        externalNativeBuild {
+            cmake {
+                arguments "-DANDROID_STL=c++_shared", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON"
+                cppFlags "-O3 -std=c++17 -march=armv8.2-a+dotprod"
+            }
+        }
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
              // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+    externalNativeBuild {
+        cmake {
+            path file("src/main/cpp/CMakeLists.txt")
+            version "3.22.1"
         }
     }
     flavorDimensions += "environment"

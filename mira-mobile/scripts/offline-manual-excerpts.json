@@ -1,0 +1,607 @@
+{
+  "baseDbSha256": "4bc07e898f5703c68638d7ba61a36274ada32f38d70924ae61edb385d722d67c",
+  "manuals": [
+    {
+      "docId": "ABB_ACS880_01_ZCU_12",
+      "manufacturer": "ABB",
+      "series": "ACS880-01 ZCU-12",
+      "pdf": "ABB-ACS880-ALTERNATE.pdf",
+      "pdfSha256": "8972d21bbcb31dc308c57edd9328ff29fa8024290d7355f3612b0691e6a0a681",
+      "sourceUrl": "https://vfds.com/content/manuals/abb/abb-acs880-manual.pdf",
+      "guides": [
+        {"code": "XAI", "title": "Reference voltage and analog inputs", "pdfPage": 126},
+        {"code": "XAO", "title": "Analog outputs", "pdfPage": 126},
+        {"code": "X205", "title": "Memory unit connection", "pdfPage": 126}
+      ]
+    },
+    {
+      "docId": "ABB_ACS580_FIRMWARE",
+      "manufacturer": "ABB",
+      "series": "ACS580 Standard Control Program",
+      "pdf": "ABB-ACS580-FIRMWARE.pdf",
+      "pdfSha256": "8d1b3a25cac85e7d03b181e1490c0533ee5312633781c1b52d728a76459487b6",
+      "sourceUrl": "https://github.com/Mikecranesync/MIRA/blob/436b3b9669f8cc68f0e4657d5adf59c0f64350fa/docs/eval/universal-vfd-compiler/benchmark_summary.json",
+      "faults": [
+        {"code": "3210", "title": "DC link overvoltage", "pdfPage": 554},
+        {"code": "3220", "title": "DC link undervoltage", "pdfPage": 554}
+      ],
+      "parameters": [
+        {"code": "23.12", "title": "Acceleration time 1", "pdfPage": 83},
+        {"code": "23.13", "title": "Deceleration time 1", "pdfPage": 83}
+      ]
+    },
+    {
+      "docId": "ABB_ACS310",
+      "manufacturer": "ABB",
+      "series": "ACS310 Drive",
+      "pdf": "ABB-ACS310.pdf",
+      "pdfSha256": "2ad5139f5670032537649c67cc97ac2d92bbc2ea2704a7da09978875f155d75c",
+      "sourceUrl": "https://library.e.abb.com/public/3ba7efdcc6f946469739964395a14a20/EN_ACS310_SFUM_D_A4_Screen.pdf",
+      "parameters": [
+        {"code": "2008", "title": "maximum limit for the drive output frequency", "pdfPage": 32},
+        {"code": "2202", "title": "acceleration time 1", "pdfPage": 32},
+        {"code": "2203", "title": "deceleration time 1", "pdfPage": 32}
+      ]
+    },
+    {
+      "docId": "AUTOMATIONDIRECT_GS2",
+      "manufacturer": "AutomationDirect",
+      "series": "GS2 Series AC Drive",
+      "pdf": "AUTOMATIONDIRECT_GS2.pdf",
+      "pdfSha256": "c4b5626fc2d70e4421890e34bc00b4db9722444b28d87b464cf8db71e67bc59e",
+      "sourceUrl": "https://cdn.automationdirect.com/static/manuals/gs2m/gs2m.pdf",
+      "faults": [
+        {"code": "oL1", "title": "Internal electronic overload trip", "pdfPage": 144},
+        {"code": "cF2", "title": "Internal memory IC can not be read.", "pdfPage": 144},
+        {"code": "bb", "title": "AC drive output is turned off.", "pdfPage": 145}
+      ]
+    },
+    {
+      "docId": "AUTOMATIONDIRECT_GS20",
+      "manufacturer": "AutomationDirect",
+      "series": "DURApulse GS20",
+      "pdf": "AUTOMATIONDIRECT_GS20.pdf",
+      "pdfSha256": "62a1a54205cf5780a62b165788f66d80dcee3038b44eb559f23c3bbac79107b1",
+      "sourceUrl": "https://cdn.automationdirect.com/static/manuals/gs20m/gs20m.pdf",
+      "faults": [
+        {"code": "ocA", "title": "Over-current during acceleration", "pdfPage": 115},
+        {"code": "ocd", "title": "Over-current during deceleration", "pdfPage": 115},
+        {"code": "ovA", "title": "Over-voltage during acceleration", "pdfPage": 115},
+        {"code": "ovd", "title": "Over-voltage during deceleration", "pdfPage": 115},
+        {"code": "oH1", "title": "IGBT overheating", "pdfPage": 115},
+        {"code": "oH3", "title": "Motor PTC overheating", "pdfPage": 115}
+      ]
+    },
+    {
+      "docId": "AUTOMATIONDIRECT_HVAC_DRIVES",
+      "manufacturer": "AutomationDirect",
+      "series": "DURApulse GS30",
+      "pdf": "AUTOMATIONDIRECT_HVAC_DRIVES.pdf",
+      "pdfSha256": "9ef6603a4b151ef935f54c16f7a708c43f8b8c35f0588ac7be611781779ca900",
+      "sourceUrl": "https://cdn.automationdirect.com/static/manuals/gs30m/gs30m.pdf",
+      "faults": [
+        {"code": "ocA", "title": "Over-current during acceleration", "pdfPage": 118},
+        {"code": "ocd", "title": "Over-current during deceleration", "pdfPage": 118},
+        {"code": "ovA", "title": "Over-voltage during acceleration", "pdfPage": 118},
+        {"code": "ovd", "title": "Over-voltage during deceleration", "pdfPage": 118},
+        {"code": "oH1", "title": "IGBT overheating", "pdfPage": 118},
+        {"code": "oH2", "title": "Heatsink overheating", "pdfPage": 118},
+        {"code": "oH3", "title": "Motor PTC overheating", "pdfPage": 118}
+      ]
+    },
+    {
+      "docId": "SCHNEIDER_ALTIVAR_ATV320_PROGRAMMING",
+      "manufacturer": "Schneider Electric",
+      "series": "Altivar ATV320",
+      "pdf": "SCHNEIDER_ALTIVAR_ATV320_PROGRAMMING.pdf",
+      "pdfSha256": "f5e9bb48167a2787e3186b37a3878e57777debd814ff280b781ecc9271d6d7d5",
+      "sourceUrl": "https://download.schneider-electric.com/files?p_Doc_Ref=NVE41295",
+      "faults": [
+        {"code": "OCF", "title": "Overcurrent", "pdfPage": 71},
+        {"code": "OHF", "title": "Device overheating", "pdfPage": 71},
+        {"code": "OLF", "title": "Motor overload", "pdfPage": 71},
+        {"code": "OPF1", "title": "Single output phase loss", "pdfPage": 71},
+        {"code": "OPF2", "title": "Output phase loss", "pdfPage": 71},
+        {"code": "OSF", "title": "Supply mains overvoltage", "pdfPage": 71},
+        {"code": "OBF", "title": "DC bus overvoltage", "pdfPage": 71},
+        {"code": "SCF1", "title": "Motor short circuit (hard detection)", "pdfPage": 71},
+        {"code": "USF", "title": "Supply mains undervoltage", "pdfPage": 71}
+      ],
+      "parameters": [
+        {"code": "ACC", "title": "[Acceleration]", "pdfPage": 100},
+        {"code": "DEC", "title": "[Deceleration]", "pdfPage": 101}
+      ]
+    },
+    {
+      "docId": "SCHNEIDER_ALTIVAR_ATV630_PROGRAMMING",
+      "manufacturer": "Schneider Electric",
+      "series": "Altivar ATV630",
+      "model": "ATV630",
+      "modelScopePage": 11,
+      "pdf": "SCHNEIDER-ATV630-EAV64318-14.pdf",
+      "pdfSha256": "ebda77eb868ffbb7ec2ecff5255d15819149ffb01529bc1a02759b1f2aa51661",
+      "sourceUrl": "https://download.se.com/files?p_Doc_Ref=EAV64318&p_File_Name=ATV600-Programming-Manual-EN-EAV64318-14.pdf&p_enDocType=User+guide",
+      "faults": [
+        {"code": "OCF", "title": "[Overcurrent]", "pdfPage": 672}
+      ],
+      "parameters": [
+        {"code": "ACC", "title": "[Acceleration]", "pdfPage": 365},
+        {"code": "DEC", "title": "[Deceleration]", "pdfPage": 365}
+      ]
+    },
+    {
+      "docId": "SCHNEIDER_ALTIVAR_ATV340_INSTALLATION",
+      "manufacturer": "Schneider Electric",
+      "series": "Altivar ATV340 Frame Sizes 1–3",
+      "pdf": "SCHNEIDER-ATV340-INSTALLATION.pdf",
+      "pdfSha256": "8544403d91bcd55e05414e2099bbe8dbdb6efac53cba565a44edc9678ae48045",
+      "sourceUrl": "https://download.schneider-electric.com/files?p_Doc_Ref=NVE61069",
+      "guides": [
+        {"code": "CN3", "title": "Embedded encoder", "pdfPage": 126},
+        {"code": "CN4", "title": "PTO (Pulse Train Output)", "pdfPage": 126},
+        {"code": "CN5", "title": "PTI (Pulse Train Input)", "pdfPage": 126}
+      ]
+    },
+    {
+      "docId": "SEW_MOVITRAC_LTE_B_OPERATING_INSTRUCTIONS",
+      "manufacturer": "SEW-Eurodrive",
+      "series": "MOVITRAC LTE-B",
+      "model": "LTE-B",
+      "modelScopePage": 1,
+      "pdf": "SEW-MOVITRAC-LTE-B-20045344.pdf",
+      "pdfSha256": "eebe3380139187d4d0572447d56c7fda68fdcfe91202cfdc71959a1a2cee0c31",
+      "sourceUrl": "https://download.sew-eurodrive.com/download/pdf_u/20045344.pdf",
+      "faults": [
+        {"code": "O-I", "title": "Overcurrent at inverter output", "pdfPage": 40}
+      ],
+      "parameters": [
+        {"code": "P-01", "title": "Max. speed", "pdfPage": 43},
+        {"code": "P-02", "title": "Minimum speed", "pdfPage": 43},
+        {"code": "P-03", "title": "Acceleration", "pdfPage": 43},
+        {"code": "P-04", "title": "Deceleration", "pdfPage": 43}
+      ]
+    },
+    {
+      "docId": "INTERROLL_MULTICONTROL_AI_BI",
+      "manufacturer": "Interroll",
+      "series": "MultiControl AI / BI",
+      "pdf": "INTERROLL_MULTICONTROL.pdf",
+      "pdfSha256": "5cfddc95683b58ab47ee7b363f69f0a35bec30877dc0946135f06149bc0587c6",
+      "sourceUrl": "https://www.interroll.com/fileadmin/Downloads/User_Manuals/Controls/MultiControl/User_Manual_MultiControl_EN.pdf",
+      "faults": [
+        {"code": "13", "title": "Initialisation error in the module", "pdfPage": 62},
+        {"code": "14", "title": "Buffer overflow", "pdfPage": 62},
+        {"code": "20", "title": "Invalid network or bus configuration", "pdfPage": 62},
+        {"code": "21", "title": "Network communication error", "pdfPage": 62}
+      ]
+    },
+    {
+      "docId": "DANFOSS_FC202_DESIGN_GUIDE",
+      "manufacturer": "Danfoss",
+      "series": "VLT AQUA Drive FC 202",
+      "pdf": "DANFOSS-FC202-MG20N622.pdf",
+      "pdfSha256": "b08c05b36a2ffcd8a46fb201f034b796ca54e909970e8193f43be8742be25555",
+      "sourceUrl": "https://files.danfoss.com/download/Drives/MG20N622.pdf",
+      "guides": [
+        {"code": "5.1.1", "title": "When to Consider Derating", "pdfPage": 117},
+        {"code": "5.1.2", "title": "Derating for Running at Low Speed", "pdfPage": 117},
+        {"code": "5.1.3", "title": "Derating for Low Air Pressure", "pdfPage": 117}
+      ]
+    },
+    {
+      "docId": "DANFOSS_FC301_CONTROL_REFERENCE",
+      "manufacturer": "Danfoss",
+      "series": "VLT AutomationDrive FC 301",
+      "model": "FC 301",
+      "pdf": "DANFOSS-FC301-FC302-OPERATING.pdf",
+      "pdfSha256": "2f560fa5d80ea1ed1efe82e582d6fc6fef67141705b24c78e6004606d6d2e566",
+      "sourceUrl": "https://assets.danfoss.com/documents/latest/275726/AQ267037727118en-000101.pdf",
+      "guides": [
+        {"code": "FC 301", "title": "Programmable digital inputs", "pdfPage": 72},
+        {"code": "8.6.1", "title": "Digital Inputs", "pdfPage": 72}
+      ]
+    },
+    {
+      "docId": "DELTA_VFD_E",
+      "manufacturer": "Delta Electronics",
+      "series": "Delta VFD-E AC Drive",
+      "pdf": "DELTA-VFD-E.pdf",
+      "pdfSha256": "428a0c30be9a0a5a97c945f6f89b4aa18d8cb267a57bfb7f2b261a730473b0ca",
+      "sourceUrl": "https://github.com/Mikecranesync/MIRA/blob/436b3b9669f8cc68f0e4657d5adf59c0f64350fa/docs/eval/universal-vfd-compiler/benchmark_summary.json",
+      "parameters": [
+        {"code": "01.09", "title": "Acceleration Time 1", "pdfPage": 103},
+        {"code": "01.10", "title": "Deceleration Time 1", "pdfPage": 103},
+        {"code": "01.11", "title": "Acceleration Time 2", "pdfPage": 103},
+        {"code": "01.12", "title": "Deceleration Time 2", "pdfPage": 103}
+      ]
+    },
+    {
+      "docId": "ROCKWELL_POWERFLEX_4",
+      "manufacturer": "Rockwell Automation",
+      "series": "PowerFlex 4",
+      "pdf": "22a-um001_-en-e.pdf",
+      "pdfSha256": "36191e1ab5684574225da22aa90a98ca8a6192750ddf7d3550611b5c7272f4f6",
+      "sourceUrl": "https://literature.rockwellautomation.com/idc/groups/literature/documents/um/22a-um001_-en-e.pdf",
+      "parameters": [
+        {"code": "d001", "title": "Output Freq", "pdfPage": 41},
+        {"code": "d002", "title": "Commanded Freq", "pdfPage": 41},
+        {"code": "d003", "title": "Output Current", "pdfPage": 41}
+      ]
+    },
+    {
+      "docId": "ROCKWELL_POWERFLEX_400",
+      "manufacturer": "Rockwell Automation",
+      "series": "PowerFlex 400",
+      "pdf": "22c-um001_-en-e.pdf",
+      "pdfSha256": "635e01cdc5cb2d50e56fba2785c8c00a97a544b6b3ea6d9f574e2286d552d1b6",
+      "sourceUrl": "https://literature.rockwellautomation.com/idc/groups/literature/documents/um/22c-um001_-en-e.pdf",
+      "parameters": [
+        {"code": "b001", "title": "Output Freq", "pdfPage": 47},
+        {"code": "b002", "title": "Commanded Freq", "pdfPage": 47},
+        {"code": "b003", "title": "Output Current", "pdfPage": 47}
+      ]
+    },
+    {
+      "docId": "ROCKWELL_POWERFLEX_523_SERIES_B_QUICK_START",
+      "manufacturer": "Rockwell Automation",
+      "series": "PowerFlex 523 Series B",
+      "pdf": "ROCKWELL-520-QS001B.pdf",
+      "pdfSha256": "15e69e83f7c6607300ac4ac33e6ceed805298c6837c99ec2c211628cc96dbe98",
+      "sourceUrl": "https://literature.rockwellautomation.com/idc/groups/literature/documents/qs/520-qs001_-en-e.pdf",
+      "parameters": [
+        {"code": "t088", "title": "Analog Out Sel", "pdfPage": 13},
+        {"code": "t089", "title": "Analog Out High", "pdfPage": 13}
+      ]
+    },
+    {
+      "docId": "ROCKWELL_POWERFLEX_700_VECTOR",
+      "manufacturer": "Rockwell Automation",
+      "series": "PowerFlex 700 Vector Control Firmware 4.001 and Up",
+      "pdf": "20b-um002_-en-p.pdf",
+      "pdfSha256": "07f44346b1cf75783fb39e898882e3a992be15edbfd882a15f3fbb0d518fce85",
+      "sourceUrl": "https://literature.rockwellautomation.com/idc/groups/literature/documents/um/20b-um002_-en-p.pdf",
+      "parameters": [
+        {"code": "001", "title": "Output Freq", "pdfPage": 21},
+        {"code": "003", "title": "Output Current", "pdfPage": 21},
+        {"code": "006", "title": "Output Voltage", "pdfPage": 21}
+      ]
+    },
+    {
+      "docId": "ROCKWELL_POWERFLEX_753_MAIN_BOARD",
+      "manufacturer": "Rockwell Automation",
+      "series": "PowerFlex 753 Main Control Board",
+      "pdf": "750-in001_-en-p.pdf",
+      "pdfSha256": "6d018b1c265c9d9a43bb78ed475cb75aa2f7c2f12a99956e419b8ece4b01aa8d",
+      "sourceUrl": "https://literature.rockwellautomation.com/idc/groups/literature/documents/in/750-in001_-en-p.pdf",
+      "guides": [
+        {"code": "TB1", "title": "I/O terminal block", "pdfPage": 233},
+        {"code": "DPI port 2", "title": "Cable connection for handheld and remote HIM options", "pdfPage": 233}
+      ]
+    },
+    {
+      "docId": "ROCKWELL_SMC_FLEX_CONTROLLER",
+      "manufacturer": "Rockwell Automation",
+      "series": "SMC Flex Smart Motor Controller",
+      "pdf": "150-um008_-en-p.pdf",
+      "pdfSha256": "a81650d0bd31773979ffb93b3cb601c5bca0422fd69a2206df52eea451912cbd",
+      "sourceUrl": "https://literature.rockwellautomation.com/idc/groups/literature/documents/um/150-um008_-en-p.pdf",
+      "faults": [
+        {"code": "F44", "title": "V24 Recovery", "pdfPage": 105},
+        {"code": "F45", "title": "V24 Loss", "pdfPage": 105},
+        {"code": "F46", "title": "V Control", "pdfPage": 105}
+      ]
+    },
+    {
+      "docId": "ROCKWELL_KINETIX_300",
+      "manufacturer": "Rockwell Automation",
+      "series": "Kinetix 300 Servo Drive",
+      "pdf": "ROCKWELL_KINETIX_300.pdf",
+      "pdfSha256": "5a3cafa304926b9c9aa365dc23aec9e3b691c5deca85f3fe8eab0ecb4ae98e87",
+      "sourceUrl": "https://literature.rockwellautomation.com/idc/groups/literature/documents/um/2097-um001_-en-p.pdf",
+      "faults": [
+        {"code": "E04", "title": "Motor overtemperature.", "pdfPage": 155},
+        {"code": "E09", "title": "Bus undervoltage.", "pdfPage": 155},
+        {"code": "E10", "title": "Bus overvoltage.", "pdfPage": 155},
+        {"code": "E18", "title": "Overspeed fault.", "pdfPage": 155},
+        {"code": "E30", "title": "Encoder communication fault.", "pdfPage": 156}
+      ]
+    },
+    {
+      "docId": "MITSUBISHI_FR_D700",
+      "manufacturer": "Mitsubishi Electric",
+      "series": "FR-D700 Inverter",
+      "pdf": "MITSUBISHI-FR-D700.pdf",
+      "pdfSha256": "ba7f7de54f6fcff44698b070079142d9fef3b788e139023eb5ee99ac56f9feaf",
+      "sourceUrl": "https://archive.org/download/manualsonline-id-162e28fe-2477-4c43-84e1-5f4f762c7dae/162e28fe-2477-4c43-84e1-5f4f762c7dae.pdf",
+      "parameters": [
+        {"code": "7", "title": "Acceleration time", "pdfPage": 33},
+        {"code": "8", "title": "Deceleration time", "pdfPage": 33},
+        {"code": "15", "title": "Jog frequency", "pdfPage": 34}
+      ]
+    },
+    {
+      "docId": "MITSUBISHI_FR_E700",
+      "manufacturer": "Mitsubishi Electric",
+      "series": "FR-E700 Inverter",
+      "pdf": "MITSUBISHI-FR-E700.pdf",
+      "pdfSha256": "da73107246145c7d6ddae961f96da28b462819f6bf0a24e8854ab85e6a0bd3c3",
+      "sourceUrl": "https://archive.org/download/manualsonline-id-1f1d8034-0acf-4f92-82ca-1c64500657a7/1f1d8034-0acf-4f92-82ca-1c64500657a7.pdf",
+      "parameters": [
+        {"code": "7", "title": "Acceleration time", "pdfPage": 38},
+        {"code": "8", "title": "Deceleration time", "pdfPage": 38},
+        {"code": "15", "title": "Jog frequency", "pdfPage": 39}
+      ]
+    },
+    {
+      "docId": "SCHNEIDER_LEXIUM_32A_CANOPEN",
+      "manufacturer": "Schneider Electric",
+      "series": "Lexium 32A CANopen",
+      "pdf": "SE-LXM32A-CANOPEN.pdf",
+      "pdfSha256": "184215ad40c6d9d8caaa49c067912c9d9ede16de03b6bfba2515996a5e353706",
+      "sourceUrl": "https://github.com/Mikecranesync/MIRA/blob/6196aa06ee8de0fb6a6fc22fe5f453920bd05c3c/tools/evidence-runoff/data/manifest.json",
+      "faults": [
+        {"code": "0504 0000 hex", "title": "Time-out during SDO transfer", "pdfPage": 62},
+        {"code": "0602 0000 hex", "title": "Object does not exist in object dictionary", "pdfPage": 62},
+        {"code": "0604 0041 hex", "title": "Object does not support PDO mapping", "pdfPage": 62},
+        {"code": "0607 0010 hex", "title": "Data type and parameter length do not match", "pdfPage": 62}
+      ]
+    },
+    {
+      "docId": "SIEMENS_SINAMICS_G120_CU240",
+      "manufacturer": "Siemens",
+      "series": "SINAMICS G120 CU240B/E-2",
+      "pdf": "SIEMENS_SINAMICS_G120_CU240.pdf",
+      "pdfSha256": "d6a1e4b9728de4d577b00dd5a81af761c7f57809afbe2557791d3870054912af",
+      "sourceUrl": "https://cache.industry.siemens.com/dl/files/919/109817919/att_1133702/v1/G120_CU240BE-2_list_man_0223_en-US.pdf",
+      "faults": [
+        {"code": "F30001", "title": "Power unit: Overcurrent", "pdfPage": 904},
+        {"code": "F30002", "title": "Power unit: DC link voltage overvoltage", "pdfPage": 904},
+        {"code": "F30003", "title": "Power unit: DC link voltage undervoltage", "pdfPage": 905},
+        {"code": "F30011", "title": "Power unit: Line phase failure in main circuit", "pdfPage": 906},
+        {"code": "F30021", "title": "Power unit: Ground fault", "pdfPage": 908},
+        {"code": "F30027", "title": "Power unit: Precharging DC link time monitoring", "pdfPage": 910},
+        {"code": "F30036", "title": "Power unit: Internal overtemperature", "pdfPage": 914}
+      ],
+      "parameters": [
+        {"code": "p1120", "title": "Ramp-function generator ramp-up time", "pdfPage": 587},
+        {"code": "p1121", "title": "Ramp-function generator ramp-down time", "pdfPage": 587}
+      ]
+    },
+    {
+      "docId": "SIEMENS_SINAMICS_G120C_LIST",
+      "manufacturer": "Siemens",
+      "series": "SINAMICS G120C",
+      "pdf": "SIEMENS_SINAMICS_G120C_LIST.pdf",
+      "pdfSha256": "4ac05f4b55471a32bc000010ab71ad9be6cf35ed0bfdfde07c761bebe796b4e4",
+      "sourceUrl": "https://cache.industry.siemens.com/dl/files/922/109817922/att_1133717/v1/G120C_list_man_0223_en-US.pdf",
+      "faults": [
+        {"code": "F30001", "title": "Power unit: Overcurrent", "pdfPage": 726},
+        {"code": "F30002", "title": "Power unit: DC link voltage overvoltage", "pdfPage": 726},
+        {"code": "F30003", "title": "Power unit: DC link voltage undervoltage", "pdfPage": 727},
+        {"code": "F30011", "title": "Power unit: Line phase failure in main circuit", "pdfPage": 728},
+        {"code": "F30021", "title": "Power unit: Ground fault", "pdfPage": 730},
+        {"code": "F30027", "title": "Power unit: Precharging DC link time monitoring", "pdfPage": 732},
+        {"code": "F30036", "title": "Power unit: Internal overtemperature", "pdfPage": 736}
+      ],
+      "parameters": [
+        {"code": "p1120", "title": "Ramp-function generator ramp-up time", "pdfPage": 449},
+        {"code": "p1121", "title": "Ramp-function generator ramp-down time", "pdfPage": 449}
+      ]
+    },
+    {
+      "docId": "SIEMENS_SINAMICS_G120_CU240B_2_DP",
+      "manufacturer": "Siemens",
+      "series": "SINAMICS G120 CU240B-2 DP",
+      "model": "CU240B-2 DP",
+      "pdf": "SIEMENS_SINAMICS_G120_CU240.pdf",
+      "pdfSha256": "d6a1e4b9728de4d577b00dd5a81af761c7f57809afbe2557791d3870054912af",
+      "sourceUrl": "https://cache.industry.siemens.com/dl/files/919/109817919/att_1133702/v1/G120_CU240BE-2_list_man_0223_en-US.pdf",
+      "guides": [
+        {"code": "CU240B-2", "title": "PROFIBUS interface", "pdfPage": 18}
+      ],
+      "parameters": [
+        {"code": "r2054", "title": "PROFIBUS status", "pdfPage": 304},
+        {"code": "r2055", "title": "PROFIBUS diagnostics standard", "pdfPage": 305}
+      ]
+    },
+    {
+      "docId": "SIEMENS_SINAMICS_G120_CU240E_2_PN",
+      "manufacturer": "Siemens",
+      "series": "SINAMICS G120 CU240E-2 PN",
+      "model": "CU240E-2 PN",
+      "pdf": "SIEMENS_SINAMICS_G120_CU240.pdf",
+      "pdfSha256": "d6a1e4b9728de4d577b00dd5a81af761c7f57809afbe2557791d3870054912af",
+      "sourceUrl": "https://cache.industry.siemens.com/dl/files/919/109817919/att_1133702/v1/G120_CU240BE-2_list_man_0223_en-US.pdf",
+      "guides": [
+        {"code": "CU240E-2", "title": "PROFINET interface", "pdfPage": 18}
+      ],
+      "parameters": [
+        {"code": "r8854", "title": "PROFINET state", "pdfPage": 411},
+        {"code": "r8858", "title": "PROFINET read diagnostics channel", "pdfPage": 411}
+      ]
+    },
+    {
+      "docId": "WEG_CFW11W",
+      "manufacturer": "WEG",
+      "series": "CFW-11W Modular Drive",
+      "pdf": "WEG-CFW11W.pdf",
+      "pdfSha256": "1b7607baf8e7fbc883958f9d597b20897601fa30af907864c8615cb336be9aac",
+      "sourceUrl": "https://static.weg.net/medias/downloadcenter/hae/h83/WEG-10004699316-13871637-r00-CFW11-W-users-manual-en.pdf",
+      "parameters": [
+        {"code": "P0001", "title": "Speed Reference", "pdfPage": 55},
+        {"code": "P0002", "title": "Motor Speed", "pdfPage": 55},
+        {"code": "P0006", "title": "VFD Status", "pdfPage": 55},
+        {"code": "P0050", "title": "Last Fault", "pdfPage": 55}
+      ]
+    },
+    {
+      "docId": "SIEMENS_SINAMICS_G120X",
+      "manufacturer": "Siemens",
+      "series": "SINAMICS G120X Converter",
+      "pdf": "SIEMENS-G120X.pdf",
+      "pdfSha256": "9245b0530133b523ae8e5770c70c1e5f957eaa870d4b097e255fc457a66c1abf",
+      "sourceUrl": "https://github.com/Mikecranesync/MIRA/blob/436b3b9669f8cc68f0e4657d5adf59c0f64350fa/docs/eval/universal-vfd-compiler/benchmark_summary.json",
+      "faults": [
+        {"code": "F30001", "title": "Power unit: Overcurrent", "pdfPage": 845},
+        {"code": "F30002", "title": "Power unit: DC link voltage overvoltage", "pdfPage": 845},
+        {"code": "F30003", "title": "Power unit: DC link voltage undervoltage", "pdfPage": 846}
+      ],
+      "parameters": [
+        {"code": "p1120", "title": "Ramp-function generator ramp-up time", "pdfPage": 215},
+        {"code": "p1121", "title": "Ramp-function generator ramp-down time", "pdfPage": 215}
+      ]
+    },
+    {
+      "docId": "WEG_CFW500_POCKET_GUIDE",
+      "manufacturer": "WEG",
+      "series": "CFW500 Machinery Drive",
+      "pdf": "WEG-CFW500-POCKET.pdf",
+      "pdfSha256": "6eafc2fde93b04647e6c493ada5901d006caec1defffeee15e29d97f87e2e7c6",
+      "sourceUrl": "https://static.weg.net/medias/downloadcenter/h6c/h96/WEG-cfw500-pocket-guide-wec-quick-guide-english.pdf",
+      "parameters": [
+        {"code": "P0100", "title": "Acceleration time", "pdfPage": 1},
+        {"code": "P0101", "title": "Deceleration time", "pdfPage": 1},
+        {"code": "P0133", "title": "Minimum speed", "pdfPage": 1},
+        {"code": "P0134", "title": "Maximum speed", "pdfPage": 1}
+      ]
+    },
+    {
+      "docId": "SIEMENS_SINAMICS_G120C_CAN",
+      "manufacturer": "Siemens",
+      "series": "SINAMICS G120C CAN",
+      "model": "G120C CAN",
+      "pdf": "SIEMENS_SINAMICS_G120C_LIST.pdf",
+      "pdfSha256": "4ac05f4b55471a32bc000010ab71ad9be6cf35ed0bfdfde07c761bebe796b4e4",
+      "sourceUrl": "https://cache.industry.siemens.com/dl/files/922/109817922/att_1133717/v1/G120C_list_man_0223_en-US.pdf",
+      "parameters": [
+        {"code": "r8607", "title": "CAN Identity Object", "pdfPage": 314},
+        {"code": "r8610", "title": "CAN First Server SDO", "pdfPage": 315},
+        {"code": "r8621", "title": "CAN Node-ID active", "pdfPage": 316}
+      ]
+    },
+    {
+      "docId": "SIEMENS_SINAMICS_S120_CU310_2_PN",
+      "manufacturer": "Siemens",
+      "series": "SINAMICS S120 CU310-2 PN",
+      "pdf": "SIEMENS-S120-CU310-2.pdf",
+      "pdfSha256": "b31857d1473c7e0575b82ba14a445572d8be00b98a827c95bd57427c3c7f7849",
+      "sourceUrl": "https://cache.industry.siemens.com/dl/files/000/99673000/att_51983/v1/GH6_0414_eng_en-US.pdf",
+      "guides": [
+        {"code": "X23", "title": "HTL/TTL/SSI encoder interface", "pdfPage": 265},
+        {"code": "X100", "title": "DRIVE-CLiQ interface", "pdfPage": 268},
+        {"code": "X127", "title": "LAN (Ethernet)", "pdfPage": 274}
+      ]
+    },
+    {
+      "docId": "SIEMENS_SINAMICS_S120_CU310_2_DP",
+      "manufacturer": "Siemens",
+      "series": "SINAMICS S120 CU310-2 DP",
+      "model": "CU310-2 DP",
+      "pdf": "SIEMENS-S120-CU310-2.pdf",
+      "pdfSha256": "b31857d1473c7e0575b82ba14a445572d8be00b98a827c95bd57427c3c7f7849",
+      "sourceUrl": "https://cache.industry.siemens.com/dl/files/000/99673000/att_51983/v1/GH6_0414_eng_en-US.pdf",
+      "guides": [
+        {"code": "X21", "title": "PROFIBUS interface", "pdfPage": 290},
+        {"code": "X100", "title": "DRIVE-CLiQ interface", "pdfPage": 296}
+      ]
+    },
+    {
+      "docId": "YASKAWA_GA700_GA70C_TECHNICAL",
+      "manufacturer": "Yaskawa",
+      "series": "GA700 GA70C",
+      "pdf": "YASKAWA-GA700-TECHNICAL.pdf",
+      "pdfSha256": "b1b872b4458c45dcec42b29da7960749976eb25087a0d1344d11cf40918ec8c4",
+      "sourceUrl": "https://www.yaskawa.eu.com/Global%20Assets/Downloads/Technical_Documentation/Inverter_Drives/GA700/SIEP_C710617_05I_GA700_TM_EN.pdf",
+      "parameters": [
+        {"code": "U1-01", "title": "Frequency Reference", "pdfPage": 611},
+        {"code": "U1-02", "title": "Output frequency", "pdfPage": 611},
+        {"code": "U1-03", "title": "Output current", "pdfPage": 611}
+      ]
+    },
+    {
+      "docId": "YASKAWA_GA500_PROGRAMMING",
+      "manufacturer": "Yaskawa",
+      "series": "GA500 Industrial AC Microdrive",
+      "pdf": "YASKAWA-GA500-PROGRAMMING.pdf",
+      "pdfSha256": "5f43120dcc975297b7393fd500cd034f7fafb0f22f983c3b8e1ce1ab984e20db",
+      "sourceUrl": "https://github.com/Mikecranesync/MIRA/blob/436b3b9669f8cc68f0e4657d5adf59c0f64350fa/docs/eval/universal-vfd-compiler/benchmark_summary.json",
+      "parameters": [
+        {"code": "C1-01", "title": "Acceleration Time 1", "pdfPage": 206},
+        {"code": "C1-02", "title": "Deceleration Time 1", "pdfPage": 206},
+        {"code": "C1-03", "title": "Acceleration Time 2", "pdfPage": 206},
+        {"code": "C1-04", "title": "Deceleration Time 2", "pdfPage": 206}
+      ]
+    }
+  ],
+  "repositorySources": [
+    {
+      "json": "EATON-PU08703001Z-repo-atoms.json",
+      "sha256": "4f500f549ec2b6af6cc903c11759179da2261d05ec6a2d0b6387de0875e5b0ac",
+      "repositoryUrl": "https://github.com/Mikecranesync/factorylm/blob/84ba76abc8547a1c6f2cd7f929ab2dc7f8314013/eaton_atoms.json",
+      "documentId": "eaton-wiring-manual-pu08703001z",
+      "manufacturer": "Eaton",
+      "packs": [
+        {
+          "docId": "EATON_POWERXL_DA1_WIRING_MANUAL",
+          "manufacturer": "Eaton",
+          "series": "PowerXL DA1",
+          "model": "DA1",
+          "guides": [
+            {"code": "DA1", "title": "connection terminals", "pdfPage": 387},
+            {"code": "IP66", "title": "selector switch", "pdfPage": 383}
+          ]
+        },
+        {
+          "docId": "EATON_POWERXL_DC1_IP66",
+          "manufacturer": "Eaton",
+          "series": "PowerXL DC1 IP66",
+          "model": "DC1",
+          "guides": [
+            {"code": "DC1", "title": "IP66/NEMA 4x", "pdfPage": 383},
+            {"code": "IP66", "title": "setpoint potentiometer", "pdfPage": 383}
+          ]
+        },
+        {
+          "docId": "EATON_POWERXL_DE1",
+          "manufacturer": "Eaton",
+          "series": "PowerXL DE1",
+          "model": "DE1",
+          "guides": [
+            {"code": "DE1", "title": "variable speed starter", "pdfPage": 367},
+            {"code": "6", "title": "Configuration module", "pdfPage": 367}
+          ]
+        },
+        {
+          "docId": "EATON_POWERXL_DE11_CANOPEN",
+          "manufacturer": "Eaton",
+          "series": "PowerXL DE11",
+          "model": "DE11",
+          "guides": [
+            {"code": "DE11", "title": "CANopen on-board", "pdfPage": 369},
+            {"code": "CANopen", "title": "removable control terminal strip", "pdfPage": 369}
+          ]
+        },
+        {
+          "docId": "EATON_POWERXL_DM1",
+          "manufacturer": "Eaton",
+          "series": "PowerXL DM1",
+          "model": "DM1",
+          "guides": [
+            {"code": "DM1 Pro", "title": "Integrated web server", "pdfPage": 375},
+            {"code": "DM1", "title": "Bluetooth integrated", "pdfPage": 375}
+          ]
+        },
+        {
+          "docId": "EATON_RAPID_LINK_RASP5",
+          "manufacturer": "Eaton",
+          "series": "Rapid Link 5 RASP5",
+          "model": "RASP5",
+          "guides": [
+            {"code": "RASP5", "title": "Variable frequency drives", "pdfPage": 388},
+            {"code": "AS-Interface", "title": "Block diagram RASP5", "pdfPage": 392}
+          ]
+        }
+      ]
+    }
+  ]
+}
