@@ -53,7 +53,7 @@ import {
 } from "@factorylm/ui";
 import { API_BASE, MAX_UPLOAD_MB } from "@/lib/config";
 import type { EquipmentNotebook, NotebookSource } from "@/lib/equipment-notebooks";
-import { NOTEBOOK_ATTEMPT_HEADER, NOTEBOOK_TURN_CREATED_AT_HEADER, type EvidenceCitation, type NotebookSheetReceiptFrame } from "@/lib/notebook-chat-types";
+import { NOTEBOOK_ATTEMPT_HEADER, type EvidenceCitation, type NotebookSheetReceiptFrame } from "@/lib/notebook-chat-types";
 import {
   isAbortError,
   NotebookHttpError,
@@ -998,13 +998,14 @@ export function HubShellHost() {
 
     let componentLabel: string | null = null;
     let attemptId: string | null = null;
-    let serverCreatedAt: string | null = null;
     let responseStarted = false;
+    // Keep a named safety stop and turn creation timestamp from response/progress headers (#5670, #6371).
+    let stop: SafetyStopTracker | null = null;
     const retainExchange = (result: CompatibleStreamResult, stopped: boolean) => {
       const retained: RetainedExchange = {
         ...exchange, result, content: result.content, citations: result.citations, stopped, componentLabel,
         precedingAnswerIds, precedingRequestIds, replayedRequest: Boolean(replayOriginal), attemptId,
-        serverCreatedAt: serverCreatedAt ?? prior?.serverCreatedAt ?? null,
+        serverCreatedAt: stop?.turnCreatedAt() ?? prior?.serverCreatedAt ?? null,
       };
       const current = retainedByThreadRef.current;
       const peers = current.get(threadId) ?? [];
@@ -1039,8 +1040,6 @@ export function HubShellHost() {
     let scopeRefused = false;
     let rejectionStatus: number | undefined;
     let rejectionCode = "";
-    // Keep a named safety stop if the stream breaks before the safety frame (#5670).
-    let stop: SafetyStopTracker | null = null;
     try {
       setComponentFrame(null);
       const res = await fetch(`${API_BASE}/api/equipment-notebooks/${encodeURIComponent(sel.notebookId)}/chat/`, {
@@ -1050,7 +1049,6 @@ export function HubShellHost() {
       if (res.status === 401) { setSignedOut(true); return; }
       stop = trackSafetyStop(res.headers);
       attemptId = res.headers.get(NOTEBOOK_ATTEMPT_HEADER);
-      serverCreatedAt = res.headers.get(NOTEBOOK_TURN_CREATED_AT_HEADER);
       if (res.ok && !res.body && stop.current()) throw stop.carry(new Error("no_stream"));
       if (!res.ok || !res.body) {
         if (!res.ok) rejectionStatus = res.status;
@@ -1095,7 +1093,6 @@ export function HubShellHost() {
         setLive((cur) => (cur && cur.id === id ? { ...cur, content, citations: cits } : cur));
       }, stop.current(), {
         onAttempt: (id) => { attemptId = id; },
-        onCreatedAt: (at) => { serverCreatedAt = at; },
         onProgress: (stage) => setLive((cur) => {
           if (!cur || cur.id !== id || cur.progress === stage) return cur;
           // The server resolves identity before it searches the selected manuals.

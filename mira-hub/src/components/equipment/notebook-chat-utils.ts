@@ -8,7 +8,6 @@ import {
   isSafetyNoticeEntry,
   isSafetyStopEntry,
   NOTEBOOK_ATTEMPT_HEADER,
-  NOTEBOOK_TURN_CREATED_AT_HEADER,
   NOTEBOOK_PROGRESS_STAGES,
   isVisualObservationEntry,
   parseFrame,
@@ -242,7 +241,6 @@ export async function readNotebookStream(
   opts: {
     onProgress?: (stage: NotebookProgressFrame["stage"]) => void;
     onAttempt?: (attemptId: string) => void;
-    onCreatedAt?: (createdAt: string) => void;
     onManualSearchStatus?: (status: Omit<NotebookManualSearchStatusFrame, "kind">) => void;
   } = {},
 ): Promise<StreamResult> {
@@ -289,8 +287,6 @@ export async function readNotebookStream(
           const header = (key: string) => headers.find(([name]) => name.toLowerCase() === key)?.[1];
           const attemptId = header(NOTEBOOK_ATTEMPT_HEADER);
           if (typeof attemptId === "string" && attemptId) opts.onAttempt?.(attemptId);
-          const createdAt = header(NOTEBOOK_TURN_CREATED_AT_HEADER);
-          if (typeof createdAt === "string" && createdAt) opts.onCreatedAt?.(createdAt);
           const notice = safetyNoticeFromHeader(header("x-safety-stop"));
           if (notice) {
             out.safetyNotice = notice;
