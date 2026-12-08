@@ -255,6 +255,20 @@ describe("next FactoryLM public adapter", () => {
     expect(one).toContain('data-cta="talk_to_us_solo_tech">Talk to us</a>');
   });
 
+  test("pricing page footer and nav links to site pages stay on the current host (#6406)", async () => {
+    process.env.FACTORYLM_MARKETING_NEXT = "true";
+    process.env.PLG_CHECKOUT_ENABLED = "1";
+    const html = await (await app().request("/pricing")).text();
+    expect(html).toContain("plg-");
+    expect(html).not.toMatch(/href="https:\/\/factorylm\.com\/(security|trust|privacy|terms|status)/);
+    for (const path of ["security", "trust", "privacy", "terms", "status"]) {
+      expect(html).toContain(`href="/${path}"`);
+    }
+    // Control: canonical and JSON-LD stay absolute on purpose.
+    expect(html).toContain('<link rel="canonical" href="https://factorylm.com/pricing">');
+    expect(html).toContain('"url":"https://factorylm.com/pricing"');
+  });
+
   test("PLG_CHECKOUT_ENABLED=1 serves the Option B pricing page and routes /buy to /pricing", async () => {
     process.env.FACTORYLM_MARKETING_NEXT = "true";
     process.env.PLG_CHECKOUT_ENABLED = "1";
