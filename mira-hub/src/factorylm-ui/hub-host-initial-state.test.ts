@@ -25,12 +25,12 @@ describe("initialHubShellState (#4290)", () => {
     expect(initialHubShellState().thread.id).toBe(EMPTY_FIXTURE.thread.id);
   });
 
-  it("leaves desktop unchanged: the only rule the flag drives is inside the phone-width media query", () => {
+  it("leaves desktop unchanged: the drawer flag is scoped to compact viewports", () => {
     // Read from source rather than importing the shell component, whose React
     // tree this suite does not install.
     const shell = read("../../../packages/factorylm-ui/src/FactoryLMShell.tsx");
     const query = /NAVIGATION_LAYER_QUERY = "([^"]+)"/.exec(shell)?.[1];
-    expect(query).toBe("(max-width: 48rem)");
+    expect(query).toBe("(max-width: 56rem)");
 
     const css = read("../../../packages/factorylm-ui/src/shell.css");
     const rules = [...css.matchAll(/\[data-navigation-visible="true"\]/g)].map((m) => m.index ?? -1);

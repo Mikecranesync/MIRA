@@ -117,6 +117,8 @@ import {
   loadNotebookListWithRetry,
   latestRequestGate,
   loadingThread,
+  needsSavedTurnRefresh,
+  orderConversationExchanges,
   metaFor,
   newThreadId,
   newChatUnderRoute,
@@ -195,6 +197,7 @@ type RetainedExchange = Live & {
   readonly precedingRequestIds: ReadonlySet<string>;
   readonly replayedRequest: boolean;
   readonly attemptId: string | null;
+  readonly serverCreatedAt: string | null;
 };
 
 function terminalRowsByRequest(turns: Detail["turns"]): Map<string, Detail["turns"][number]> {
@@ -276,6 +279,7 @@ export function HubShellHost() {
   const recoveryActor = accountId ? `${authSession.user.tenantId ?? ""}:${accountId}` : null;
   const [signingOut, setSigningOut] = useState(false);
   const [notebooks, setNotebooks] = useState<HubNotebook[] | null>(null);
+  const [notebookListUnavailable, setNotebookListUnavailable] = useState(false);
   // #4632: the New project setup sheet (replaces window.prompt).
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   // #5302: per project, the still-reading files the technician approved at Create project.
@@ -289,6 +293,10 @@ export function HubShellHost() {
   useEffect(() => { selectionRef.current = selection; }, [selection]);
   const [detail, setDetail] = useState<Detail | null>(null);
   const detailRef = useRef(detail);
+  // Only the selected conversation may carry successful attachments ahead of detail.
+  const pendingAttachmentSources = useRef<readonly (readonly string[])[]>([]);
+  const [savedTurnRefreshGate] = useState(() => latestRequestGate());
+  const [savedTurnRefreshFailed, setSavedTurnRefreshFailed] = useState<HubSelection | null>(null);
   useEffect(() => { detailRef.current = detail; }, [detail]);
   const [live, setLive] = useState<Live | null>(null);
   const [retainedByThread, setRetainedByThread] = useState<ReadonlyMap<string, readonly RetainedExchange[]>>(() => new Map());
@@ -299,7 +307,10 @@ export function HubShellHost() {
       ?.filter((exchange) => !savedExchangeMatches(exchange, persistedByRequest.get(exchange.clientRequestId))),
     [persistedByRequest, retainedByThread, selection],
   );
-  const confirmedExchange = retainedExchanges?.findLast((exchange) => exchange.result.sawStatus);
+  const latestConfirmedExchange = retainedExchanges?.findLast((exchange) => exchange.result.sawStatus);
+  const missingSavedExchange = latestConfirmedExchange &&
+    (savedTurnRefreshFailed === selection || needsSavedTurnRefresh(latestConfirmedExchange.result))
+    ? latestConfirmedExchange : null;
   const livePersisted = live ? persistedByRequest.get(live.clientRequestId) : undefined;
   const liveReplacesError = !!live && (live.result === null || live.stopped) && livePersisted?.answerStatus === "error";
   // #4454: the finished answer's follow-up suggestions, kept past the reload
@@ -413,8 +424,15 @@ export function HubShellHost() {
     );
     if (!notebookGate.isCurrent(token)) return;
     if (status === 401) { setSignedOut(true); return; }
-    if (!data) return;
-    setNotebooks(data.notebooks);
+    if (!data) { setNotebookListUnavailable(true); return; }
+    setNotebookListUnavailable(false);
+    setNotebooks((current) => {
+      if (!current?.length) return data.notebooks;
+      // Keep visible project rows in place when the server updates its recency order.
+      const positions = new Map(current.map(({ id }, index) => [id, index]));
+      return [...data.notebooks].sort((left, right) =>
+        (positions.get(left.id) ?? current.length) - (positions.get(right.id) ?? current.length));
+    });
     dispatch({ type: "reconcile-notebook-list", notebooks: data.notebooks });
     // A deep link / reload names its conversation (#3922); otherwise HOME (L0).
     // Opening from the URL goes through the same two steps as a click: the
@@ -469,6 +487,7 @@ export function HubShellHost() {
       detailAbortRef.current?.abort();
       const ctrl = new AbortController();
       detailAbortRef.current = ctrl;
+      const attachmentsAtRead = pendingAttachmentSources.current;
       let res: { status: number; data: Detail | null };
       try {
         // Always names the thread (legacy included) — an omitted threadId returns EVERY thread's turns.
@@ -509,6 +528,11 @@ export function HubShellHost() {
         retainedByThreadRef.current = next;
         setRetainedByThread(next);
       }
+      // This read supersedes attachments already confirmed when it started.
+      // Keep any later upload that this response could not have seen.
+      if (attachmentsAtRead.length) {
+        pendingAttachmentSources.current = pendingAttachmentSources.current.filter((batch) => !attachmentsAtRead.includes(batch));
+      }
       // Read straight after this await by the poll, the identity confirm and a send with attachments.
       detailRef.current = res.data;
       setDetail(res.data);
@@ -522,20 +546,69 @@ export function HubShellHost() {
       return true;
     });
   }, [detailGate, detailLoads, seedManualSearch, recordStatusOrigin]);
+  const refreshSavedTurns = useCallback(async (sel: HubSelection) => {
+    const token = savedTurnRefreshGate.begin();
+    const isCurrent = () => hostMountedRef.current && selectionRef.current === sel && savedTurnRefreshGate.isCurrent(token);
+    if (!isCurrent()) return;
+    setSavedTurnRefreshFailed(null);
+    const hasUnhydratedTurn = () => retainedByThreadRef.current.get(shellThreadId(sel))?.some((exchange) => exchange.result.sawStatus);
+    const offerRefresh = () => {
+      if (isCurrent() && hasUnhydratedTurn()) setSavedTurnRefreshFailed(sel);
+    };
+    // A stalled read can be replaced by the manual refresh without blocking Send.
+    const gracePeriod = setTimeout(offerRefresh, 10_000);
+    try {
+      await loadDetail(sel).catch(() => false);
+      if (!isCurrent() || !hasUnhydratedTurn()) return;
+
+      // Storage can briefly lag a settled stream. Give it one quiet retry.
+      await new Promise<void>((resolve) => setTimeout(resolve, 500));
+      if (!isCurrent() || !hasUnhydratedTurn()) return;
+      await loadDetail(sel).catch(() => false);
+      offerRefresh();
+    } finally {
+      clearTimeout(gracePeriod);
+    }
+  }, [loadDetail, savedTurnRefreshGate]);
   useEffect(() => {
     if (!selection) return;
+    const hasUnhydratedTurn = () =>
+      retainedByThreadRef.current.get(shellThreadId(selection))?.some((exchange) => exchange.result.sawStatus);
+    const offerRefreshOnStall = () => {
+      if (selectionRef.current === selection && hostMountedRef.current && hasUnhydratedTurn()) {
+        setSavedTurnRefreshFailed(selection);
+      }
+    };
+    const gracePeriod = hasUnhydratedTurn() ? setTimeout(offerRefreshOnStall, 10_000) : null;
     // Opening a project retries a failed first read twice before it says so.
     const openProject = async () => {
-      for (const delay of [0, 500, 1500]) {
-        if (delay) await new Promise(resolve => setTimeout(resolve, delay));
-        if (selectionRef.current !== selection || !hostMountedRef.current) return;
-        if (detailRef.current || await loadDetail(selection)) return;
+      try {
+        for (const delay of [0, 500, 1500]) {
+          if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+          if (selectionRef.current !== selection || !hostMountedRef.current) return;
+          if (detailRef.current || await loadDetail(selection)) {
+            if (selectionRef.current === selection && hostMountedRef.current && hasUnhydratedTurn()) {
+              void refreshSavedTurns(selection);
+            }
+            return;
+          }
+        }
+        if (selectionRef.current === selection && hostMountedRef.current && !detailRef.current) {
+          setDetailUnavailable(true);
+          if (hasUnhydratedTurn()) setSavedTurnRefreshFailed(selection);
+        }
+      } finally {
+        if (gracePeriod !== null) clearTimeout(gracePeriod);
       }
-      if (selectionRef.current === selection && hostMountedRef.current && !detailRef.current) setDetailUnavailable(true);
     };
     void openProject();
-  }, [selection, loadDetail]);
-  useEffect(() => () => { detailGate.invalidate(); detailAbortRef.current?.abort(); }, [detailGate]);
+    return () => { if (gracePeriod !== null) clearTimeout(gracePeriod); };
+  }, [selection, loadDetail, refreshSavedTurns]);
+  useEffect(() => () => {
+    detailGate.invalidate();
+    savedTurnRefreshGate.invalidate();
+    detailAbortRef.current?.abort();
+  }, [detailGate, savedTurnRefreshGate]);
 
   /** Change what is open: abort any stream and any in-flight detail load, drop the previous notebook's data. */
   const select = useCallback((sel: HubSelection) => {
@@ -546,8 +619,11 @@ export function HubShellHost() {
     abortRef.current?.abort();
     uploadAbortRef.current?.abort();
     detailGate.invalidate();
+    savedTurnRefreshGate.invalidate();
     detailAbortRef.current?.abort();
     detailRef.current = null;
+    pendingAttachmentSources.current = [];
+    setSavedTurnRefreshFailed(null);
     setDetail(null);
     setDetailUnavailable(false);
     setLive(null);
@@ -558,7 +634,7 @@ export function HubShellHost() {
     syncThread(sel);
     setSelection(sel);
     writeSearch(searchForSelection(sel));
-  }, [syncThread, detailGate]);
+  }, [syncThread, detailGate, savedTurnRefreshGate]);
 
   // Codex #4195 round 2 (F4/F6/F8/F9): the Hub side of the ONE shared,
   // framework-free follower (`manual-search-follow.ts`, packages/factorylm-interaction).
@@ -750,32 +826,13 @@ export function HubShellHost() {
       if (row) settled = { ...settledFollowups, answerId: answerTurnId(row.id) };
       else if (detail.turns.every((turn) => !("clientRequestId" in turn))) settled = settledFollowups;
     }
-    // Use the history visible when each local question was asked. Browser
-    // time cannot order these exchanges against the database clock.
-    const retainedAfter = new Map<string | undefined, InteractionTurn[]>();
-    const replacedRows = new Map<string, InteractionTurn[]>();
-    if (liveReplacesError && livePersisted) replacedRows.set(livePersisted.id, []);
-    for (const exchange of visibleRetained) {
-      const saved = persistedByRequest.get(exchange.clientRequestId);
-      const exchangePair = exchangeTurns(exchange);
-      if (saved) {
-        replacedRows.set(saved.id, exchangePair);
-        continue;
-      }
-      const precedingRow = detail.turns.findLast((row) => exchange.precedingAnswerIds.has(answerTurnId(row.id)) ||
-        (row.clientRequestId != null && exchange.precedingRequestIds.has(row.clientRequestId)));
-      const anchor = precedingRow?.id;
-      const turns = retainedAfter.get(anchor) ?? [];
-      turns.push(...exchangePair);
-      retainedAfter.set(anchor, turns);
-    }
-    const chronologicalTurns = visibleRetained.length || replacedRows.size ? [
-      ...(retainedAfter.get(undefined) ?? []),
-      ...detail.turns.flatMap((row, index) => [
-        ...(replacedRows.get(row.id) ?? base.thread.turns.slice(index * 2, index * 2 + 2)),
-        ...(retainedAfter.get(row.id) ?? []),
-      ]),
-    ] : base.thread.turns;
+    const chronologicalTurns = visibleRetained.length || liveReplacesError
+      ? orderConversationExchanges(detail.turns, visibleRetained).flatMap(({ savedIndex, retained }) => {
+        if (retained) return exchangeTurns(retained);
+        if (savedIndex === null || (liveReplacesError && detail.turns[savedIndex].id === livePersisted?.id)) return [];
+        return base.thread.turns.slice(savedIndex * 2, savedIndex * 2 + 2);
+      })
+      : base.thread.turns;
     const threadId = shellThreadId(selection);
     // A manual poll can deliver the saved turn before the stream finishes.
     // Once history owns this request, its outgoing placeholder is redundant.
@@ -793,13 +850,23 @@ export function HubShellHost() {
     );
     const thread = { ...base.thread, turns };
     return shellReducer(state, { type: "hydrate", data: { thread, projects, machines, activeContext: base.activeContext } });
-  }, [state, detail, meta, selection, projects, machines, liveTurns, visibleRetained, exchangeTurns, live, livePersisted, liveReplacesError, persistedByRequest, notebooks, outgoing, settledFollowups, displayedManualStatus, displayedStatusOrigin]);
+  }, [state, detail, meta, selection, projects, machines, liveTurns, visibleRetained, exchangeTurns, live, livePersisted, liveReplacesError, notebooks, outgoing, settledFollowups, displayedManualStatus, displayedStatusOrigin]);
 
   // The outgoing message owns its photo previews until it is dropped; leaving
   // the hub releases whatever it still holds (Codex #4289 F2).
   const outgoingOwner = useMemo(() => createOutgoingOwner((id) => adapter.release?.(id), setOutgoing), [adapter]);
   useEffect(() => () => outgoingOwner.dispose(), [outgoingOwner]);
   const putOutgoing = outgoingOwner.put;
+  const historyFor = useCallback((sel: HubSelection, turns: Detail["turns"]) => {
+    const current = selectionRef.current === sel ? detailRef.current : null;
+    return historyRows(current?.turns ?? turns, retainedByThreadRef.current.get(shellThreadId(sel)));
+  }, []);
+  const sourceScopeFor = useCallback((sel: HubSelection, fallback: readonly string[]) => {
+    if (selectionRef.current !== sel) return fallback;
+    const current = detailRef.current;
+    const enabled = current ? enabledDocIds(current.sources) : fallback;
+    return [...new Set([...enabled, ...pendingAttachmentSources.current.flat()])];
+  }, []);
   /** The outgoing message is done: the server's row (or the restored draft) takes over. */
   const dropOutgoing = outgoingOwner.drop;
 
@@ -834,6 +901,7 @@ export function HubShellHost() {
     sel: HubSelection | null = selection,
     retry?: HubSendRecovery,
     uploadTarget?: ScopeField,
+    attachedDocIds?: readonly string[],
   ) => {
     if (!sel) return;
     // Never while a component change is saving (this send would carry the version the
@@ -858,6 +926,10 @@ export function HubShellHost() {
     });
     const threadId = shellThreadId(sel);
     const recoveryId = retry ? sendRecoveryId(retry) : body.clientRequestId;
+    const newlyAttachedDocIds = attachedDocIds?.length
+      ? attachedDocIds
+      : retry?.attachedDocIds?.length ? retry.attachedDocIds : undefined;
+    const attachedMeta = newlyAttachedDocIds ? { attachedDocIds: newlyAttachedDocIds } : {};
     const scopeMoved = uploadTarget && prepared.ok &&
       uploadTarget.componentId !== (prepared.body.componentSelection?.componentId ?? null);
     if (scopeMoved || !prepared.ok || !benchGate.tryBeginSend()) {
@@ -867,7 +939,7 @@ export function HubShellHost() {
         dispatch({
           type: "recover-send", threadId, restoreDraft: true,
           recovery: {
-            body: composition, composition, unposted: true, question, recoveryId,
+            body: composition, composition, ...attachedMeta, unposted: true, question, recoveryId,
             refusedScope: uploadTarget,
             error: scopeMoved ? "The question target changed before Send." : "The question is saved. Retry when the checklist is ready.",
           },
@@ -881,7 +953,7 @@ export function HubShellHost() {
     try {
       if (recoveryActor) {
         pendingKey = keepPendingSend(window.localStorage, recoveryActor, threadId, {
-          body: outBody, composition, question, recoveryId, error: RELOAD_SEND_ERROR,
+          body: outBody, composition, ...attachedMeta, question, recoveryId, error: RELOAD_SEND_ERROR,
         });
         observedPendingSends.current.add(pendingKey);
       }
@@ -927,10 +999,13 @@ export function HubShellHost() {
     let componentLabel: string | null = null;
     let attemptId: string | null = null;
     let responseStarted = false;
+    // Keep a named safety stop and turn creation timestamp from response/progress headers (#5670, #6371).
+    let stop: SafetyStopTracker | null = null;
     const retainExchange = (result: CompatibleStreamResult, stopped: boolean) => {
       const retained: RetainedExchange = {
         ...exchange, result, content: result.content, citations: result.citations, stopped, componentLabel,
         precedingAnswerIds, precedingRequestIds, replayedRequest: Boolean(replayOriginal), attemptId,
+        serverCreatedAt: stop?.turnCreatedAt() ?? prior?.serverCreatedAt ?? null,
       };
       const current = retainedByThreadRef.current;
       const peers = current.get(threadId) ?? [];
@@ -965,8 +1040,6 @@ export function HubShellHost() {
     let scopeRefused = false;
     let rejectionStatus: number | undefined;
     let rejectionCode = "";
-    // Keep a named safety stop if the stream breaks before the safety frame (#5670).
-    let stop: SafetyStopTracker | null = null;
     try {
       setComponentFrame(null);
       const res = await fetch(`${API_BASE}/api/equipment-notebooks/${encodeURIComponent(sel.notebookId)}/chat/`, {
@@ -1052,7 +1125,7 @@ export function HubShellHost() {
           dispatch({
             type: "recover-send", threadId, restoreDraft: true,
             recovery: {
-              body: outBody, composition, question, recoveryId, draftRevision: retry?.draftRevision,
+              body: outBody, composition, ...attachedMeta, question, recoveryId, draftRevision: retry?.draftRevision,
               error: "MIRA didn't confirm the send. Try again to check the original request.",
             },
           });
@@ -1063,16 +1136,19 @@ export function HubShellHost() {
         setLive((cur) => (cur && cur.id === id ? null : cur));
         dropOutgoing(outgoingId);
         if (ownsVisibleSend()) {
-          // A confirmed POST is settled. Refresh failure only affects hydration.
-          await loadDetail(sel).catch(() => false);
-          if (ownsVisibleSend()) {
-            const finished = partsFromStream(result, { turnId: id + "-a" }).find((p) => p.type === "followups");
-            setSettledFollowups(
-              finished?.type === "followups"
-                ? { notebookId: sel.notebookId, threadId: sel.threadId, question: body.message, suggestions: finished.suggestions, answeredBefore, clientRequestId: outBody.clientRequestId }
-                : null,
-            );
+          // Upload deduplication can return a disabled source. Only carry IDs
+          // from a request that the chat server accepted in this conversation.
+          if (result.status !== "error" && newlyAttachedDocIds?.length) {
+            pendingAttachmentSources.current = [...pendingAttachmentSources.current, newlyAttachedDocIds];
           }
+          const finished = partsFromStream(result, { turnId: id + "-a" }).find((p) => p.type === "followups");
+          setSettledFollowups(
+            finished?.type === "followups"
+              ? { notebookId: sel.notebookId, threadId: sel.threadId, question: body.message, suggestions: finished.suggestions, answeredBefore, clientRequestId: outBody.clientRequestId }
+              : null,
+          );
+          // Keep the confirmed answer and release the composer while saved history catches up.
+          void refreshSavedTurns(sel);
         }
         if (ownsAttempt()) void loadNotebooks().catch(() => undefined);
       }
@@ -1108,7 +1184,7 @@ export function HubShellHost() {
         dispatch({
           type: "recover-send", threadId, restoreDraft: true,
           recovery: {
-            body: outBody, composition, question, recoveryId, ...(refusedScope ? { refusedScope } : {}),
+            body: outBody, composition, ...attachedMeta, question, recoveryId, ...(refusedScope ? { refusedScope } : {}),
             error: rejectionStatus === undefined ? sendFailureMessage(caught) : errorMessageFor(rejectionCode, rejectionStatus),
             draftRevision: retry?.draftRevision,
           },
@@ -1128,11 +1204,15 @@ export function HubShellHost() {
         );
         if (!retained.stopped) {
           const message = sendFailureMessage(err);
-          dispatch({ type: "recover-send", threadId, recovery: { body: outBody, composition, question, recoveryId, error: message, draftRevision: retry?.draftRevision }, restoreDraft: false });
+          dispatch({ type: "recover-send", threadId, recovery: { body: outBody, composition, ...attachedMeta, question, recoveryId, error: message, draftRevision: retry?.draftRevision }, restoreDraft: false });
         }
         return;
       }
       const message = sendFailureMessage(err);
+      if (rejectionCode === "source_not_in_notebook" && pendingAttachmentSources.current.length) {
+        pendingAttachmentSources.current = [];
+        void loadDetail(sel).catch(() => false);
+      }
       setLive((cur) => (cur && cur.id === id ? null : cur));
       dropOutgoing(outgoingId);
       // A target refusal keeps the target it was asked about; the retry is held for review
@@ -1140,7 +1220,7 @@ export function HubShellHost() {
       if (scopeRefused) setBenchView((cur) => (cur && cur.key === `${sel.notebookId}|${sel.threadId}` ? null : cur));
       dispatch({
         type: "recover-send", threadId, restoreDraft: true,
-        recovery: { body: outBody, composition, question, recoveryId, ...(refusedScope ? { refusedScope } : {}), error: message, draftRevision: retry?.draftRevision },
+        recovery: { body: outBody, composition, ...attachedMeta, question, recoveryId, ...(refusedScope ? { refusedScope } : {}), error: message, draftRevision: retry?.draftRevision },
       });
     } finally {
       if (sendAttempts.current.get(threadId) === ctrl) sendAttempts.current.delete(threadId);
@@ -1149,7 +1229,7 @@ export function HubShellHost() {
       // A turn can change the checklist (its tallies) or find the selection moved (409).
       setBenchRefresh((n) => n + 1);
     }
-  }, [selection, loadDetail, loadNotebooks, dropOutgoing, outgoingOwner, livingSheetJob, benchGate, gateConversation, recordStatusOrigin, recoveryActor]);
+  }, [selection, loadDetail, refreshSavedTurns, loadNotebooks, dropOutgoing, outgoingOwner, livingSheetJob, benchGate, gateConversation, recordStatusOrigin, recoveryActor]);
 
   // Stable per conversation, so the panel's read does not re-run on every render.
   const benchNotebookId = selection?.notebookId ?? null;
@@ -1297,11 +1377,11 @@ export function HubShellHost() {
           const rider = composed.visualEvidence ? { visualEvidence: composed.visualEvidence } : undefined;
           // The project's sources as they are when the question goes, plus what this upload added.
           const current = selectionRef.current === sel ? detailRef.current : null;
-          const presentScope = current ? enabledDocIds(current.sources) : [...fallbackScope];
+          const presentScope = sourceScopeFor(sel, fallbackScope);
           const addedDuringUpload = (composed.scope ?? []).filter(id => !fallbackScope.includes(id));
-          const scope = [...new Set([...presentScope, ...addedDuringUpload])];
-          return send(chatBodyFor(composed.question, scope, current ? historyRows(current.turns) : history, sel, rider),
-            composed.question, sel, undefined, uploadTarget);
+          const scope = [...new Set([...presentScope, ...addedDuringUpload, ...(composed.attachedDocIds ?? [])])];
+          return send(chatBodyFor(composed.question, scope, current ? historyFor(sel, current.turns) : history, sel, rider),
+            composed.question, sel, undefined, uploadTarget, composed.attachedDocIds);
         },
       });
     } catch {
@@ -1328,7 +1408,7 @@ export function HubShellHost() {
       notice, restoreDraft: ownsAttempt,
       requiredAttachmentKinds: files.map(({ attachment }) => attachment.kind),
     });
-  }, [adapter, send, dropOutgoing, outgoingOwner]);
+  }, [adapter, send, dropOutgoing, outgoingOwner, historyFor, sourceScopeFor]);
 
   /** Create a project through the same contract as the legacy "New notebook" button. */
   const createNotebook = useCallback(async (body: { displayName: string; identitySourceType?: "user" }): Promise<string | null> => {
@@ -1457,13 +1537,14 @@ export function HubShellHost() {
       }
     }
     beginOutgoing(shellThreadId(selection));
+    const scope = sourceScopeFor(selection, docIds);
     if (files.length > 0) {
-      void composeAndSend(q, files, selection, detail.notebook.nodeId, docIds, historyRows(detail.turns),
+      void composeAndSend(q, files, selection, detail.notebook.nodeId, scope, historyFor(selection, detail.turns),
         undefined, attachmentDraftRecovery?.id);
       return;
     }
-    void send(chatBodyFor(q, docIds, historyRows(detail.turns), selection), q);
-  }, [adapter, busy, selection, notebooks, detail, docIds, send, sendFromHome, composeAndSend, putOutgoing, benchGate, draftRecovery, draftRetryCheck, attachmentDraftRecovery, state.draftRevision]);
+    void send(chatBodyFor(q, scope, historyFor(selection, detail.turns), selection), q);
+  }, [adapter, busy, selection, notebooks, detail, docIds, send, sendFromHome, composeAndSend, putOutgoing, benchGate, draftRecovery, draftRetryCheck, attachmentDraftRecovery, state.draftRevision, historyFor, sourceScopeFor]);
 
   // A send before this conversation's detail or component scope is read waits for them (15
   // seconds at most), so the question goes with the sources and scope the header shows. The
@@ -1527,8 +1608,8 @@ export function HubShellHost() {
     const q = question.trim();
     if (!q || busy || !selection || !detail) return;
     putOutgoing({ id: `out-${Date.now()}`, threadId: shellThreadId(selection), question: q, attachments: [], startedAt: new Date().toISOString() });
-    void send(guidedDeadEndBody(q, sessionId, historyRows(detail.turns), selection), q);
-  }, [busy, selection, detail, send, putOutgoing]);
+    void send(guidedDeadEndBody(q, sessionId, historyFor(selection, detail.turns), selection), q);
+  }, [busy, selection, detail, send, putOutgoing, historyFor]);
 
   const onStop = useCallback(() => {
     waitingSend.current?.signal.abort();
@@ -1570,7 +1651,7 @@ export function HubShellHost() {
   const extraRecoveries = sendRecoveries?.filter((recovery) => recovery !== failedBody || recovery.unposted ||
     !recoveryIsVisible || (retryCheck?.kind === "review" && draftRecovery !== failedBody));
   const refreshConfirmed = () => {
-    if (selection) void loadDetail(selection).catch(() => false);
+    if (selection) void refreshSavedTurns(selection);
   };
 
   /** New chat: a fresh thread in the open notebook; from HOME, HOME is already the blank chat. */
@@ -1913,9 +1994,11 @@ export function HubShellHost() {
     }) } : {}),
     onPendingAttachmentThreads,
     ...(reviewMessage ? { targetReview: reviewMessage } : {}),
-    groundingLine: () => selection && !detail
-      ? detailUnavailable ? "Couldn't load this project's details." : "Opening project…"
-      : groundingLineFor(detail?.notebook ?? null, docIds.length),
+    groundingLine: () => {
+      if (selection && !detail) return detailUnavailable ? "Couldn't load this project's details." : "Opening project…";
+      if (notebooks === null) return notebookListUnavailable ? "Couldn't load this workspace." : "Opening workspace…";
+      return groundingLineFor(detail?.notebook ?? null, docIds.length);
+    },
     busy: busy || waitingToSend,
     busyOperationId: busy && outgoing?.threadId === (selection ? shellThreadId(selection) : HOME_THREAD) ? outgoing.id : undefined,
   };
@@ -1942,14 +2025,28 @@ export function HubShellHost() {
         adapter={adapter}
         hooks={hooks}
         conversationSurface="assistant"
-        {...(heldNote || draftTargetMessage || attachmentRecoveries?.length || extraRecoveries?.length || confirmedExchange || reloadRecoveryUnavailableThread === view.thread.id ? { composerAccessory: <>
+        navigationContent={notebooks === null ? (
+          <div className="fl-shell__nav-section">
+            <p className="fl-shell__empty" role="status">
+              {notebookListUnavailable ? "Couldn't load projects." : "Loading projects…"}
+            </p>
+            {notebookListUnavailable && (
+              <button className="fl-shell__new-project" type="button" onClick={() => { setNotebookListUnavailable(false); void loadNotebooks(); }}>
+                Retry loading projects
+              </button>
+            )}
+          </div>
+        ) : undefined}
+        {...(heldNote || draftTargetMessage || attachmentRecoveries?.length || extraRecoveries?.length || (!busy && missingSavedExchange) || reloadRecoveryUnavailableThread === view.thread.id ? { composerAccessory: <>
           {reloadRecoveryUnavailableThread === view.thread.id && <p className="fl-qtarget__browsing" role="status">
             This browser can’t recover an unfinished send after reload.
           </p>}
-          {confirmedExchange && <div className="fl-qtarget__browsing">
-            <p role="status">{confirmedExchange.result.status === "error"
+          {!busy && missingSavedExchange && <div className="fl-qtarget__browsing">
+            <p role="status">{missingSavedExchange.result.status === "error"
               ? "Refresh the conversation to load the saved turn."
-              : "The answer is ready. Refresh the conversation to load the saved answer."}</p>
+              : savedTurnRefreshFailed === selection
+                ? "Couldn't load the saved turn. Refresh the conversation to try again."
+                : "The answer is ready. Refresh the conversation to load the saved answer."}</p>
             <button type="button" onClick={refreshConfirmed}>Refresh conversation</button>
           </div>}
           {extraRecoveries?.map((recovery) => {
