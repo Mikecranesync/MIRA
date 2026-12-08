@@ -89,10 +89,18 @@ Not verified: <list, or none>
   Keep the log, command exit status, counts and exact revision together.
 - **The tree must be the commit.** Immediately before the run,
   `git status --porcelain --untracked-files=all` must print nothing; record
-  `Tree: clean`. Write the log to a path that check ignores, for example an
-  `evidence/` directory listed in `$(git rev-parse --git-path info/exclude)`. A test
-  that reads an ignored fixture or local data file (not installed dependencies) names
-  it under `Not verified`. A run with any tracked change or untracked input records
+  `Tree: clean` and keep that (empty) output with the receipt. Write the log to a
+  uniquely named path inside this worktree (for example `evidence/<ticket>-<UTC time>.log`).
+  Do **not** add a directory exclusion for it: `.git/info/exclude` is shared by every
+  linked worktree of the checkout, so an `evidence/` entry would hide a sibling
+  worktree's untracked files from its own clean-tree check. After the run, repeat the
+  status check; the only permitted difference is that one log path.
+- **Inputs must be the commit too.** A test that reads an ignored fixture or local
+  data file (not installed dependencies) can pass here and fail on any other checkout
+  of the same SHA. Such a run is provisional: `REPORTED — UNVERIFIED: local input`,
+  and the file is named under `Not verified`. An exact-SHA PASS needs a clean rerun
+  whose inputs are committed, or pinned (name and sha256) and retained where the
+  reviewer can read them. A run with any tracked change or untracked input records
   `Tree: DIRTY — <files>` and is provisional: `REPORTED — UNVERIFIED: dirty tree`,
   never an exact-SHA PASS. Commit, then rerun from a clean checkout of that commit
   before handoff or gate use.
@@ -100,7 +108,10 @@ Not verified: <list, or none>
   teardown. Before removing the worktree, and before a receipt is used at a handoff
   or gate, preserve a copy the reviewer can read: a `<details>` block in a comment on
   the implementation PR or issue (the report parser never reads `<details>`), or a CI
-  artifact of the same SHA. Redact secrets and tenant data, and say so if you did; a
+  artifact of the same SHA. The copy must stay readable through the whole review and
+  gate window, not just until capture. A CI artifact whose retention is shorter than
+  that window (smoke-test failure evidence expires after three days) is not enough on
+  its own: also keep a durable copy such as the PR comment. Redact secrets and tenant data, and say so if you did; a
   long log may keep the summary and every failure, marked as trimmed. Put the URL and
   the sha256 of the retained copy on `Retained:`, next to the original Host,
   Worktree, SHA and Time, so any reader can recompute the match. A receipt whose only
@@ -108,7 +119,9 @@ Not verified: <list, or none>
 - Start the block with `Goal / slice:` and the candidate SHA: the existing parser
   selects the **first 40-character SHA** in the block, even inside a link, and treats
   **every `#n`** as a release candidate. Write `#n` only for the candidate; cite other
-  PRs and issues by URL or inside `<details>` (DELIVERY's two parser constraints).
+  PRs and issues by URL or inside `<details>` (DELIVERY's parser constraints). Place
+  every `<details>` block on its own line **after** all report and receipt fields:
+  the parser drops everything after the first one.
   Baseline receipts identify their own worktree and base SHA later. Do not copy a
   prior receipt onto a new head. Avoid pipelines that replace the command's exit code with `tail`'s.
 - Fill the existing DELIVERY report, choosing one lane marker and strict enum
@@ -169,7 +182,9 @@ independent approval and grants no paid-round, merge or deploy authority.
 
 1. Close the claim as COMPLETE for the **proven slice only**; preserve unverified
    product, runtime and acceptance scope.
-2. Retain each receipt's log as in §C, then remove the worktree under the
+2. Retain each receipt's log as in §C. Before removing the worktree or closing the
+   claim, open the retained URL from outside the worktree and recompute its sha256
+   against `Retained:`. Only then remove the worktree under the
    [teardown rule](../../.claude/rules/subagent-worktree-isolation.md); never the reverse.
 3. Update the lane's existing owner-managed `[DELIVERY-UPDATE]` and #5232's existing
    combined summary, then post SESSION CLOSEOUT using

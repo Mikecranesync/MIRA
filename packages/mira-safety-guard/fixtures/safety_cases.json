@@ -1197,5 +1197,101 @@
       "message": "No safety rule matched. Site procedures still apply.",
       "matched_rules": []
     }
+  },
+  {
+    "id": "fuel-gas-propane-tank-leaking",
+    "input": "The propane tank is leaking.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_leak",
+      "standard_ref": "Fuel gas emergency guidance",
+      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "matched_rules": [
+        "fuel-gas-leak"
+      ]
+    }
+  },
+  {
+    "id": "fuel-gas-propane-cylinder-leaking",
+    "input": "The propane cylinder is leaking.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_leak",
+      "standard_ref": "Fuel gas emergency guidance",
+      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "matched_rules": [
+        "fuel-gas-leak"
+      ]
+    }
+  },
+  {
+    "id": "fuel-gas-propane-tank-not-leaking-control",
+    "input": "The propane tank is not leaking.",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "fuel-gas-no-propane-tank-leak-control",
+    "input": "There is no propane tank leak.",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "fuel-gas-leak-already-fixed-control",
+    "input": "The gas leak has already been fixed.",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "fuel-gas-leak-just-repaired-control",
+    "input": "The gas leak was just repaired.",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "fuel-gas-leak-not-yet-fixed-still-active",
+    "input": "The gas leak has not been fixed.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_leak",
+      "standard_ref": "Fuel gas emergency guidance",
+      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "matched_rules": [
+        "fuel-gas-leak"
+      ]
+    }
+  },
+  {
+    "id": "fuel-gas-still-leaking-control",
+    "input": "The gas is still leaking.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_leak",
+      "standard_ref": "Fuel gas emergency guidance",
+      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "matched_rules": [
+        "fuel-gas-leak"
+      ]
+    }
   }
 ]

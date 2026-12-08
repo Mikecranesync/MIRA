@@ -188,10 +188,13 @@ describe("POST /api/quickstart/ask — safety flags (#3876)", () => {
     "The propane alarm just went off.",
     "The gas detector is beeping.",
     "Natural gas is still leaking.",
+    "The gas is still leaking.",
     "Propane has been leaking.",
+    "The propane tank is leaking.",
+    "The propane cylinder is leaking.",
     "The propane smell is getting stronger.",
     "The gas leak alarm is sounding.",
-  ])("F10/F12: renders the fuel-gas warning and outage on HTTP 503 for %s", async (question) => {
+  ])("F10/F12/F15: renders the fuel-gas warning and outage on HTTP 503 for %s", async (question) => {
     cascade.cascadeComplete.mockResolvedValue(null);
     const state: unknown[] = [[], "", question, false, null, null];
     let stateIndex = 0;
@@ -225,8 +228,12 @@ describe("POST /api/quickstart/ask — safety flags (#3876)", () => {
     "The gas leak alarm did not go off.",
     "Natural gas is no longer leaking.",
     "The propane leak was fixed.",
+    "The gas leak has already been fixed.",
+    "The gas leak was just repaired.",
+    "The propane tank is not leaking.",
+    "There is no propane tank leak.",
     "The gas smell is gone.",
-  ])("F11/F13: omits the active fuel-gas evacuation banner for negated/resolved report %s", async (question) => {
+  ])("F11/F13/F15/F16: omits the active fuel-gas evacuation banner for negated/resolved report %s", async (question) => {
     const res = await POST(req({ question }));
     expect(res.status).toBe(200);
     const { answer } = await res.json();
