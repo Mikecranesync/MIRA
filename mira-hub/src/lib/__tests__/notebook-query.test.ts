@@ -13,6 +13,7 @@ import {
   buildRetrievalQuery,
   asksAboutElectricalHazard,
   buildTopicHint,
+  isBareReferentialFollowup,
   classifyBroad,
   classifyCoverage,
   ensureFacetRepresentation,
@@ -948,5 +949,74 @@ describe("overnight technician questions #6310, #6342 and #6343", () => {
     const variants = expandIndustrialQuery("Latch tripped on relay 1. How do I reset it?").variants.join(" ");
     expect(variants).toContain("relay latch manual deactivation");
     expect(variants).toContain("front buttons validate");
+  });
+});
+
+// #6401: a short NEW question that states its own subject must not inherit the
+// previous thread's search words (misspelled subject words are why topicTerms is empty).
+describe("short self-contained questions do not inherit the thread (#6401)", () => {
+  const h = (...t: Array<["user" | "assistant", string]>): ChatHistoryTurn[] =>
+    t.map(([role, content]) => ({ role, content }));
+  const startupThread = h(
+    ["user", "drv wont strt aftr power cyc wat do"],
+    ["assistant", "Check the start source and that the drive is not faulted [1]."],
+    ["user", "wat size fues for 240v 1hp"],
+    ["assistant", "The excerpts do not give the fuse size."],
+  );
+  const rs485Thread = h(
+    ["user", "how do I wire RS-485 to the drive"],
+    ["assistant", "Use shielded 2-conductor cable on the RS-485 (DSI) port, terminal 16 to PE [1]."],
+    ["user", "what about shielding"],
+    ["assistant", "Ground the shield at one end [1]."],
+    ["user", "and max length"],
+    ["assistant", "The manual gives no fixed RS-485 maximum length [1]."],
+  );
+  const faultThread = h(
+    ["user", "what does F0004 mean on this drive"],
+    ["assistant", "F0004 is UnderVoltage [1]."],
+  );
+
+  it("does not carry start-up words into 'motr hums but dont turn'", () => {
+    const m = "motr hums but dont turn";
+    const q = buildRetrievalQuery(m, startupThread);
+    expect(q).toBe(m);
+    expect(q).not.toMatch(/\b(drv|strt|power|cyc)\b/i);
+    expect(isBareReferentialFollowup(m)).toBe(false);
+    expect(classifyIntent(q)).toBe(classifyIntent(m));
+    expect(buildTopicHint(m, startupThread)).toBe("");
+  });
+
+  it("does not carry RS-485 into 'whats the fan fuse rateing'", () => {
+    const m = "whats the fan fuse rateing";
+    const q = buildRetrievalQuery(m, rs485Thread);
+    expect(q).toBe(m);
+    expect(q).not.toMatch(/RS-485/i);
+    expect(isBareReferentialFollowup(m)).toBe(false);
+    expect(classifyIntent(q)).toBe(classifyIntent(m));
+    expect(classifyIntent(q)).not.toBe("comm");
+    expect(buildTopicHint(m, rs485Thread)).toBe("");
+  });
+
+  it.each(["motor hums", "fan wont spin"])("leaves '%s' unchanged after an RS-485 thread", (m) => {
+    expect(buildRetrievalQuery(m, rs485Thread)).toBe(m);
+    expect(isBareReferentialFollowup(m)).toBe(false);
+    expect(classifyIntent(buildRetrievalQuery(m, rs485Thread))).toBe(classifyIntent(m));
+    expect(buildTopicHint(m, rs485Thread)).toBe("");
+  });
+
+  // Controls: genuine follow-ups still carry the thread.
+  it.each(["what about shielding", "and max length", "max length"])(
+    "still carries RS-485 for the follow-up '%s'",
+    (m) => {
+      expect(buildRetrievalQuery(m, rs485Thread)).toMatch(/RS-485/);
+    },
+  );
+
+  it.each(["how do i reset", "why?"])("still carries the fault code for '%s'", (m) => {
+    expect(buildRetrievalQuery(m, faultThread)).toMatch(/F0004/);
+  });
+
+  it("leaves the short drop-count follow-up exactly as before", () => {
+    expect(buildRetrievalQuery("how many drops", rs485Thread)).toBe("how many drops RS-485");
   });
 });

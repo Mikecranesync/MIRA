@@ -812,6 +812,39 @@ export function isReferentialFollowup(message: string): boolean {
   );
 }
 
+const CONTINUATION_START = /^(and|or|but|so|also|then|ok|okay)\b/i;
+// Words that never name a subject: function words, question/ask verbs, and
+// attribute words that need a subject ("max", "length", "size", "rating"...).
+const NON_SUBJECT_WORDS = new Set((
+  "the and for but not you are was were has have had can could should would will wont dont cant isnt " +
+  "doesnt didnt does did how what whats wat why when where which who whom whose this that these those " +
+  "with from into onto about over under than then them they their its our your any all too very just " +
+  "get got set use used using need want tell show mean means work works working reset change check find " +
+  "fix make let please help try give take look see know say ask " +
+  "max maximum min minimum limit limits length long far distance many much size range default value " +
+  "values setting settings rating ratings number time times amount count"
+).split(/\s+/));
+
+/** A short message that states its OWN subject (>= 2 subject words, no
+ *  referential marker, no continuation opener). It must not inherit the
+ *  previous topic's tokens ("motr hums but dont turn" after a start-up thread).
+ *  "max length" / "how do i reset" name an attribute or action but no subject,
+ *  so they still need the thread. Pure, deterministic (#6401). */
+export function isSelfContainedShortQuestion(message: string): boolean {
+  const m = message.trim();
+  if (!m || CONTINUATION_START.test(m) || SHORT_DROP_COUNT.test(m)) return false;
+  if (
+    FOLLOWUP_LEAD.test(m) || PRONOUN_VERB.test(m) || PRONOUN_VERB_OBJECT.test(m) ||
+    PRONOUN_PREP.test(m) || PRONOUN_END.test(m) || REFERENTIAL_PHRASE.test(m) || SEQUENCE_CONT.test(m)
+  ) return false;
+  // Any bare pronoun/demonstrative ("does THAT require an adapter?") points back
+  // into the thread; stay conservative and keep the old behaviour.
+  if (/\b(?:it|its|that|this|those|these|them|they|one)\b/i.test(m)) return false;
+  const subjectWords = (m.toLowerCase().replace(/['’]/g, "").match(/[a-z]{3,}/g) ?? [])
+    .filter((w) => !NON_SUBJECT_WORDS.has(w));
+  return subjectWords.length >= 2;
+}
+
 // Generic maintenance / comms / control vocabulary. Reused ONLY when present in
 // the transcript — this list is a filter over words the technician already said,
 // never a source of new equipment facts.
@@ -980,7 +1013,7 @@ function dropCountTopic(message: string, history: ChatHistoryTurn[]): string[] |
  *  words alone. */
 export function isBareReferentialFollowup(message: string): boolean {
   const msg = message.trim();
-  return Boolean(msg) && isReferentialFollowup(msg) && topicTerms(msg).length === 0 && extractCodeTokens(msg).length === 0;
+  return Boolean(msg) && isReferentialFollowup(msg) && !isSelfContainedShortQuestion(msg) && topicTerms(msg).length === 0 && extractCodeTokens(msg).length === 0;
 }
 
 /** The history turns a referential follow-up should draw context from.
@@ -1048,6 +1081,7 @@ export function buildRetrievalQuery(message: string, history: ChatHistoryTurn[],
   }
   const unnamedReference = /^(?:does (?:this|that) help|what does (?:this|that|it) mean|what is (?:this|that|it)|what are (?:these|those)|what am i looking at(?:,? and what should i check)?)[?!.]*$/i.test(msg);
   if (!isReferentialFollowup(msg) && !(currentObservation && unnamedReference)) return msg;
+  if (isSelfContainedShortQuestion(msg)) return msg; // #6401: states its own subject
   // A newly linked photo is the referent of "Does this help?", even when the
   // previous turn discussed a different display. This is query vocabulary only:
   // LOOK remains an unconfirmed candidate, never an equipment identity or fact.
@@ -1230,7 +1264,7 @@ export function buildTopicHint(message: string, history: ChatHistoryTurn[], curr
   // already reaches the data channel; do not inject an old subject as a directive.
   if (currentObservation && (buildRetrievalQuery(msg, [], currentObservation) !== msg
     || buildRetrievalQuery(msg, history, currentObservation) === msg)) return "";
-  if (history.length === 0 || !isReferentialFollowup(msg)) return "";
+  if (history.length === 0 || !isReferentialFollowup(msg) || isSelfContainedShortQuestion(msg)) return "";
   const dropTopic = dropCountTopic(msg, history);
   const pool = topicPool(msg, history);
   const tokens: string[] = [];
