@@ -23,6 +23,7 @@ import {
   sendFailureMessage,
   groundingLineFor,
   historyRows,
+  needsSavedTurnRefresh,
   latestRequestGate,
   metaFor,
   newThreadId,
@@ -36,6 +37,107 @@ import {
   stoppedStreamResult,
   type HubSelection,
 } from "./hub-host-logic";
+
+describe("settled stream while the saved history read is pending (#6107)", () => {
+  const answer = { ...stoppedStreamResult({}), status: "answered" as const, sawStatus: true, content: "Previous answer." };
+  const retained = {
+    clientRequestId: "request-1", question: "Previous question?", result: answer,
+    precedingAnswerIds: new Set<string>(), precedingRequestIds: new Set<string>(),
+  };
+
+  it("supplies the confirmed answer in history before its saved row and avoids a duplicate after hydration", () => {
+    const saved = { id: "turn-1", clientRequestId: retained.clientRequestId, question: retained.question, answerStatus: "answered", answerText: answer.content, evidence: [] };
+    expect(historyRows([], [retained])).toEqual([
+      { role: "user", content: retained.question },
+      { role: "assistant", content: answer.content, status: "answered" },
+    ]);
+    expect(historyRows([saved], [retained])).toEqual(historyRows([saved]));
+    expect(historyRows([{ ...saved, answerStatus: "error", answerText: "Stale partial" }], [retained])).toEqual(historyRows([saved]));
+  });
+
+  it("keeps an older retained exchange before a newer saved exchange, even after hydration", () => {
+    const anchor = { id: "anchor", clientRequestId: "anchor-request", question: "Anchor", answerStatus: "answered", answerText: "Anchor answer", evidence: [] };
+    const older = { id: "older", clientRequestId: retained.clientRequestId, question: retained.question, answerStatus: "answered", answerText: answer.content, evidence: [] };
+    const newer = { id: "newer", clientRequestId: "other-tab", question: "Other tab", answerStatus: "answered", answerText: "Newer answer", evidence: [] };
+    const anchored = { ...retained, precedingRequestIds: new Set([anchor.clientRequestId]) };
+    const expected = historyRows([anchor, older, newer]);
+    expect(historyRows([anchor, newer], [anchored])).toEqual(expected);
+    expect(historyRows([anchor, older, newer], [anchored])).toEqual(expected);
+  });
+
+  it("keeps an unseen older turn before a newer retained exchange across tabs (#6371 R2 F3)", () => {
+    const first = {
+      id: "turn-a", clientRequestId: "req-a", question: "First tab question",
+      answerStatus: "answered", answerText: "First tab answer", evidence: [],
+      createdAt: "2026-12-08T02:00:00.000100Z",
+    };
+    const secondSaved = {
+      id: "turn-b", clientRequestId: "req-b", question: "Second tab question",
+      answerStatus: "answered", answerText: "Second tab answer", evidence: [],
+      createdAt: "2026-12-08T02:00:00.000200Z",
+    };
+    const secondRetained = {
+      clientRequestId: "req-b", question: secondSaved.question,
+      result: { ...answer, content: secondSaved.answerText },
+      precedingAnswerIds: new Set<string>(), precedingRequestIds: new Set<string>(),
+      serverCreatedAt: secondSaved.createdAt,
+    };
+    const expected = historyRows([first, secondSaved]);
+    // With microsecond server timestamps: A (100us) stays before B (200us) before and after hydration.
+    expect(historyRows([first], [secondRetained])).toEqual(expected);
+    expect(historyRows([first, secondSaved], [secondRetained])).toEqual(expected);
+    // Even with a shared anchor that B saw while A was pending: [anchor, A, B] before and after hydration.
+    const anchor = {
+      id: "turn-0", clientRequestId: "req-0", question: "Anchor",
+      answerStatus: "answered", answerText: "Anchor answer", evidence: [],
+      createdAt: "2026-12-08T01:59:59.000000Z",
+    };
+    const anchoredSecond = { ...secondRetained, precedingRequestIds: new Set([anchor.clientRequestId]) };
+    const expectedWithAnchor = historyRows([anchor, first, secondSaved]);
+    expect(historyRows([anchor, first], [anchoredSecond])).toEqual(expectedWithAnchor);
+    expect(historyRows([anchor, first, secondSaved], [anchoredSecond])).toEqual(expectedWithAnchor);
+    // Without timestamps (older server), an exchange with no known predecessor stays after saved history.
+    const untimedSecond = { ...secondRetained, serverCreatedAt: null };
+    expect(historyRows([{ ...first, createdAt: undefined }], [untimedSecond])).toEqual(expected);
+  });
+
+  it("places an older retained exchange ahead of a newer saved turn when server timestamps prove it came first", () => {
+    const olderSaved = {
+      id: "turn-older", clientRequestId: "req-older", question: "Older question",
+      answerStatus: "answered", answerText: "Older answer", evidence: [],
+      createdAt: "2026-12-08T02:00:00.100000Z",
+    };
+    const newerSaved = {
+      id: "turn-newer", clientRequestId: "req-newer", question: "Newer question",
+      answerStatus: "answered", answerText: "Newer answer", evidence: [],
+      createdAt: "2026-12-08T02:00:00.200000Z",
+    };
+    const olderRetained = {
+      clientRequestId: "req-older", question: olderSaved.question,
+      result: { ...answer, content: olderSaved.answerText },
+      precedingAnswerIds: new Set<string>(), precedingRequestIds: new Set<string>(),
+      serverCreatedAt: olderSaved.createdAt,
+    };
+    const expected = historyRows([olderSaved, newerSaved]);
+    expect(historyRows([newerSaved], [olderRetained])).toEqual(expected);
+    expect(historyRows([olderSaved, newerSaved], [olderRetained])).toEqual(expected);
+  });
+
+  it("keeps interrupted and terminal safety-stop text out of outgoing history", () => {
+    const interrupted = { ...retained, result: { ...answer, sawStatus: false } };
+    const safetyStop = { ...retained, result: { ...answer, safetyNotice: { kind: "safety_notice" as const, trigger: "safeguard_bypass" } } };
+    expect(historyRows([], [interrupted])).toEqual([]);
+    expect(historyRows([], [safetyStop])).toEqual([{ role: "user", content: retained.question }]);
+  });
+
+  it("offers a saved-turn read only when the terminal stream has no visible answer", () => {
+    expect(needsSavedTurnRefresh(answer)).toBe(false);
+    expect(needsSavedTurnRefresh({ ...answer, content: "", status: "insufficient_evidence" })).toBe(false);
+    expect(needsSavedTurnRefresh({ ...answer, content: " " })).toBe(true);
+    expect(needsSavedTurnRefresh({ ...answer, content: "", status: "error" })).toBe(true);
+    expect(needsSavedTurnRefresh({ ...answer, sawStatus: false })).toBe(false);
+  });
+});
 
 describe("sendFailureMessage — #4311 the browser's network wording never reaches the banner", () => {
   it.each(["Failed to fetch", "Load failed", "NetworkError when attempting to fetch resource."])(
