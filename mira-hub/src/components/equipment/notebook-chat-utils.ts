@@ -8,6 +8,7 @@ import {
   isSafetyNoticeEntry,
   isSafetyStopEntry,
   NOTEBOOK_ATTEMPT_HEADER,
+  NOTEBOOK_PROGRESS_STAGES,
   isVisualObservationEntry,
   parseFrame,
   type EvidenceBasis,
@@ -225,7 +226,7 @@ export class NotebookHttpError extends Error {
   }
 }
 
-const PROGRESS_STAGES = new Set(["finding_equipment", "searching_documentation", "generating_answer", "checking_answer"]);
+const PROGRESS_STAGES = new Set<string>(NOTEBOOK_PROGRESS_STAGES);
 
 export function safetyNoticeFromHeader(value: unknown): SafetyNoticeEntry | null {
   return typeof value === "string" && value.trim() ? { kind: "safety_notice", trigger: value } : null;

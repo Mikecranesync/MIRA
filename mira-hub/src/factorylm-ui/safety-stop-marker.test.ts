@@ -117,7 +117,8 @@ describe("the tracker fills only an absent notice", () => {
 
 describe("the canonical host reads every chat response through the tracker (hub-host.tsx send)", () => {
   const src = readFileSync(new URL("./hub-host.tsx", import.meta.url), "utf8");
-  const send = src.slice(src.indexOf("x-mira-progress"), src.indexOf("benchGate.endSend()"));
+  const post = src.indexOf("x-mira-progress");
+  const send = src.slice(post, src.indexOf("benchGate.endSend()", post));
 
   it("tracks the response, reads through it, seeds and settles the parser, and carries the stop on a throw", () => {
     expect(send).toContain("stop = trackSafetyStop(res.headers);");

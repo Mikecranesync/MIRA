@@ -6,11 +6,22 @@ const priorFlag = process.env.FACTORYLM_MARKETING_NEXT;
 const priorHub = process.env.PLG_HUB_URL;
 const priorFree = process.env.MIRA_FREE_TECHNICIANS;
 const priorCheckout = process.env.PLG_CHECKOUT_ENABLED;
+const priorSolo = process.env.STRIPE_PRICE_SOLO_MONTHLY;
+const priorPlant = process.env.STRIPE_PRICE_PLANT_MONTHLY;
+const priorLegacy = process.env.STRIPE_PRICE_ID;
 beforeEach(() => {
   process.env.MIRA_FREE_TECHNICIANS = "true";
   delete process.env.PLG_CHECKOUT_ENABLED;
+  delete process.env.STRIPE_PRICE_SOLO_MONTHLY;
+  delete process.env.STRIPE_PRICE_PLANT_MONTHLY;
 });
 afterEach(() => {
+  if (priorLegacy === undefined) delete process.env.STRIPE_PRICE_ID;
+  else process.env.STRIPE_PRICE_ID = priorLegacy;
+  if (priorSolo === undefined) delete process.env.STRIPE_PRICE_SOLO_MONTHLY;
+  else process.env.STRIPE_PRICE_SOLO_MONTHLY = priorSolo;
+  if (priorPlant === undefined) delete process.env.STRIPE_PRICE_PLANT_MONTHLY;
+  else process.env.STRIPE_PRICE_PLANT_MONTHLY = priorPlant;
   if (priorFlag === undefined) delete process.env.FACTORYLM_MARKETING_NEXT;
   else process.env.FACTORYLM_MARKETING_NEXT = priorFlag;
   if (priorHub === undefined) delete process.env.PLG_HUB_URL;
@@ -222,9 +233,33 @@ describe("next FactoryLM public adapter", () => {
     expect(await (await server.request("/")).json()).toMatchObject({ upstream: true });
   });
 
+  test("a paid plan with no Stripe price offers Talk to us, never a checkout link that can only fail", async () => {
+    process.env.FACTORYLM_MARKETING_NEXT = "true";
+    process.env.PLG_CHECKOUT_ENABLED = "1";
+    const server = app();
+
+    // Neither price configured: the four tiers stay, both paid buttons become Talk to us.
+    const none = await (await server.request("/pricing")).text();
+    for (const price of ["$0", "$29", "$499", "$2,500+"]) expect(none).toContain(price);
+    expect(none).not.toContain("/api/checkout/session");
+    expect(none).toContain('data-cta="talk_to_us_solo_tech">Talk to us</a>');
+    expect(none).toContain('data-cta="talk_to_us_plant_team">Talk to us</a>');
+    expect(none).toContain('href="mailto:mike@factorylm.com?subject=FactoryLM%20Plant%20Team"');
+
+    // Only one configured: that plan alone is purchasable. The legacy price is never a fallback.
+    process.env.STRIPE_PRICE_PLANT_MONTHLY = "price_test_plant";
+    process.env.STRIPE_PRICE_ID = "price_test_legacy";
+    const one = await (await server.request("/pricing")).text();
+    expect(one).toContain('href="/api/checkout/session?product=plant-team" data-cta="checkout_plant_team">Choose Plant Team</a>');
+    expect(one).not.toContain("product=solo-tech");
+    expect(one).toContain('data-cta="talk_to_us_solo_tech">Talk to us</a>');
+  });
+
   test("PLG_CHECKOUT_ENABLED=1 serves the Option B pricing page and routes /buy to /pricing", async () => {
     process.env.FACTORYLM_MARKETING_NEXT = "true";
     process.env.PLG_CHECKOUT_ENABLED = "1";
+    process.env.STRIPE_PRICE_SOLO_MONTHLY = "price_test_solo";
+    process.env.STRIPE_PRICE_PLANT_MONTHLY = "price_test_plant";
     process.env.PLG_HUB_URL = "https://app-staging.factorylm.com";
     const server = app();
 
