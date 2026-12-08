@@ -69,7 +69,7 @@
 .fl-shell button:focus-visible { outline: 2px solid var(--fl-workspace-accent); outline-offset: 2px; }
 /* Inline citation pills inside answer prose must NOT inherit the 44x44px block button floor
    (which inflated [1] into a giant blue square breaking line height); keep a crisp 20px pill
-   visually separated from adjacent pills (#6404) and extend vertical touch target via ::after
+   visually separated from adjacent pills (issue 6404) and extend vertical touch target via ::after
    without overlapping neighboring citation buttons horizontally. */
 .fl-shell button[aria-label^="Open citation "] {
   position: relative;
