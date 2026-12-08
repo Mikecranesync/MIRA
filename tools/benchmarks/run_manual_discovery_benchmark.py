@@ -19,8 +19,10 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import os
+import re
 import statistics
 import sys
 import time
@@ -131,6 +133,17 @@ def _contains_any(haystack: str, tokens: list[str]) -> bool:
     return any(t.lower() in h for t in tokens if t)
 
 
+_PARTIAL_OR_QS_RE = re.compile(
+    r"(/qs/|-\s*qs\d|quick\s*start|quickstart|/ch\d+\.pdf|\bchapter\s+\d+\b)",
+    re.IGNORECASE,
+)
+
+
+def _is_partial_or_quickstart(url: str | None, title: str | None) -> bool:
+    haystack = f"{url or ''} {title or ''}"
+    return bool(_PARTIAL_OR_QS_RE.search(haystack))
+
+
 def classify_response(
     entry: dict[str, Any],
     response: dict[str, Any],
@@ -173,7 +186,9 @@ def classify_response(
         has_forbidden = _contains_any(haystack, forbidden)
         has_expected_token = (not expected_tokens) or _contains_any(haystack, expected_tokens)
         domain_ok = (not expected_domains) or _host_matches(cand_host, expected_domains)
-        if has_forbidden or not has_expected_token or not domain_ok:
+        if _is_partial_or_quickstart(cand_url, cand_title) and domain_ok and not has_forbidden:
+            classification = "partial_or_quickstart"
+        elif has_forbidden or not has_expected_token or not domain_ok:
             classification = "wrong_model_auto_verified"
         elif expected_outcome == "review_only":
             classification = "overconfident_ambiguous"
@@ -332,6 +347,55 @@ def run_live_case(
     return classify_response(entry, body, latency_ms)
 
 
+def run_direct_cases(
+    entries: list[dict[str, Any]],
+    api_key: str,
+    tenant_id: str,
+    user_id: str,
+) -> list[CaseResult]:
+    """Invoke `ask_api.manual_discovery.manual_discovery_search` directly in-process."""
+    repo_root = Path(__file__).resolve().parent.parent.parent
+    mira_bots_dir = str(repo_root / "mira-bots")
+    if mira_bots_dir not in sys.path:
+        sys.path.insert(0, mira_bots_dir)
+
+    from ask_api.manual_discovery import (  # type: ignore[import-not-found]
+        ManualSearchRequest,
+        manual_discovery_search,
+    )
+
+    async def _run_all() -> list[CaseResult]:
+        out: list[CaseResult] = []
+        for idx, entry in enumerate(entries, 1):
+            req = ManualSearchRequest(
+                manufacturer=entry.get("manufacturer"),
+                model=entry.get("model"),
+                catalog_number=entry.get("catalog_number"),
+            )
+            t0 = time.perf_counter()
+            try:
+                body = await manual_discovery_search(
+                    req,
+                    x_mira_key=api_key,
+                    x_mira_tenant=tenant_id,
+                    x_mira_user=user_id,
+                )
+            except Exception as exc:  # noqa: BLE001
+                body = {"found": False, "reason": "search_unavailable", "detail": str(exc)}
+            latency_ms = (time.perf_counter() - t0) * 1000.0
+            res = classify_response(entry, body, latency_ms)
+            out.append(res)
+            print(
+                f"[{idx}/{len(entries)}] {res.id} -> {res.classification} "
+                f"({res.latency_ms:.0f}ms, queries={res.provider_queries}, host={res.candidate_host or '-'})",
+                file=sys.stderr,
+                flush=True,
+            )
+        return out
+
+    return asyncio.run(_run_all())
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="100-Model Manual Discovery Benchmark")
     parser.add_argument("--dataset", type=Path, default=DEFAULT_DATASET)
@@ -341,10 +405,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--live", action="store_true", help="Run live HTTP queries against /manual-discovery/search"
     )
+    parser.add_argument(
+        "--direct",
+        action="store_true",
+        help="Invoke ask_api.manual_discovery.manual_discovery_search directly in-process",
+    )
     parser.add_argument("--base-url", default=os.environ.get("MIRA_ASK_URL", ""))
     parser.add_argument("--tenant-id", default=os.environ.get("BENCH_TENANT_ID", "bench-discovery"))
     parser.add_argument("--user-id", default=os.environ.get("BENCH_USER_ID", "bench-runner"))
-    parser.add_argument("--limit", type=int, default=100, help="Max cases to run in --live mode")
+    parser.add_argument(
+        "--limit", type=int, default=100, help="Max cases to run in --live/--direct mode"
+    )
     parser.add_argument("--timeout", type=float, default=25.0)
     parser.add_argument("--out-json", type=Path, default=None)
     parser.add_argument("--out-md", type=Path, default=None)
@@ -358,25 +429,28 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  - {err}", file=sys.stderr)
         return 1
 
-    if not args.live or args.dry_run:
+    if (not args.live and not args.direct) or args.dry_run:
         print(
             f"DRY-RUN OK: {len(entries)} entries validated across {len(EXPECTED_CATEGORY_COUNTS)} categories ($0 spent)."
         )
         return 0
 
     api_key = os.environ.get("MANUAL_DISCOVERY_API_KEY", "").strip()
-    if not args.base_url or not api_key:
-        print(
-            "ERROR: --live requires --base-url (or MIRA_ASK_URL) and MANUAL_DISCOVERY_API_KEY env var.",
-            file=sys.stderr,
-        )
+    if not api_key:
+        print("ERROR: --live/--direct requires MANUAL_DISCOVERY_API_KEY env var.", file=sys.stderr)
         return 2
 
     subset = entries[: max(1, min(args.limit, len(entries)))]
-    results = [
-        run_live_case(args.base_url, api_key, args.tenant_id, args.user_id, entry, args.timeout)
-        for entry in subset
-    ]
+    if args.direct:
+        results = run_direct_cases(subset, api_key, args.tenant_id, args.user_id)
+    else:
+        if not args.base_url:
+            print("ERROR: --live requires --base-url (or MIRA_ASK_URL).", file=sys.stderr)
+            return 2
+        results = [
+            run_live_case(args.base_url, api_key, args.tenant_id, args.user_id, entry, args.timeout)
+            for entry in subset
+        ]
     summary = summarize_results(results)
     md = render_markdown(summary, results)
     print(md)
