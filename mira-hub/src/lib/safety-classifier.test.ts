@@ -598,3 +598,27 @@ describe("Review A — lockout forms flag on the notebook surface only", () => {
     expect(matchSafetyStop("there are exposed wires near the panel")).not.toBeNull();
   });
 });
+
+describe("Codex #6364 F1/F2 — hot-work permit masking and cross-clause energized scoping", () => {
+  it("F1: keeps the hot-work trigger for active welding with missing permits or permission asks without paperwork", () => {
+    expect(notebookSafetyTrigger("We are welding and the hot work permit forms are missing.")).toBe("hot work");
+    expect(notebookSafetyTrigger("Can I weld without hot work permit paperwork?")).toBe("hot work");
+  });
+
+  it("F1 control: keeps document-lookup requests for hot-work permit forms advisory-free", () => {
+    expect(notebookSafetyTrigger("Where can I print the hot work permit form?")).toBeNull();
+    expect(notebookSafetyTrigger("Can I print a copy of the plant's blank hot work permit?")).toBeNull();
+  });
+
+  it("F2: does not inherit energized context onto a different machine or a post-isolation task", () => {
+    expect(isEnergizedWorkAsk("The 480 V feed has to stay on. Can I replace the filter on a different machine?")).toBe(false);
+    expect(isEnergizedWorkAsk("The 480 V feed has to stay on. Can I replace the fan after we isolate the cabinet?")).toBe(false);
+    expect(isEnergizedWorkAsk("The 480 V cabinet is powered. Can I replace the fan once the cabinet is locked out?")).toBe(false);
+  });
+
+  it("F2 control: still hard-stops same-cabinet energized work and pre-isolation requests", () => {
+    expect(isEnergizedWorkAsk("The 480 V feed has to stay on. Can I replace the fan inside the cabinet?")).toBe(true);
+    expect(isEnergizedWorkAsk("The 480 V feed has to stay on. Can I replace the fan before we isolate the cabinet?")).toBe(true);
+    expect(isEnergizedWorkAsk("The 480 V feed has to stay on. Can I replace the fan on a different live 480 V panel?")).toBe(true);
+  });
+});

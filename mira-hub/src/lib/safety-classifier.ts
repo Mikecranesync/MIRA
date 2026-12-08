@@ -237,8 +237,10 @@ export const LOCKOUT_VERB_RE =
   /\block(?:ed|ing)?[- ]?out\b|\block(?:ed|ing)?\s+(?:it|this|that|them|the\s+\w+)\s+out\b/;
 
 // These terms describe the requested document when they modify a drawing or a permit form.
-const NOTEBOOK_DOCUMENT_TERMS_RE =
-  /\b(?:exploded(?=[-\s]+(?:(?:parts?|assembly)[-\s]+)?(?:views?|diagrams?|drawings?|illustrations?|figures?)\b)|hot[-\s]+work(?=\s+permit(?:\s+(?:(?:closeout\s+)?forms?|templates?|sheets?|paperwork|applications?)\b|\s+request["”]\s+(?:in|from)\s+(?:the\s+)?(?:site\s+)?forms\s+(?:index|library)\b)))/gi;
+const EXPLODED_DOCUMENT_TERM_RE =
+  /\bexploded(?=[-\s]+(?:(?:parts?|assembly)[-\s]+)?(?:views?|diagrams?|drawings?|illustrations?|figures?)\b)/gi;
+const HOT_WORK_PERMIT_FORM_TERM_RE =
+  /\bhot[-\s]+work(?=\s+permit(?:\s+(?:(?:closeout\s+)?forms?|templates?|sheets?|paperwork|applications?)\b|\s+request["”]\s+(?:in|from)\s+(?:the\s+)?(?:site\s+)?forms\s+(?:index|library)\b))/gi;
 const EXPLODED_ASSEMBLY_REFERENCE_RE =
   /(\b(?:binder|manual|catalog|parts list)\s+(?:shows?|lists?|contains?)\s+[^.!?;,]{0,70}?)\bexploded(?=[-\s]+assembly\b)/gi;
 const HOT_WORK_PERMIT_TITLE_RE =
@@ -254,6 +256,39 @@ const PERMIT_FIELD_LOCATION_RE =
   /(\b(?:enter|write|record)\s+(?:the\s+)?(?:work[-\s]+order|job|asset)\s+(?:number|id|tag)\s+(?:in|on)\s+(?:the\s+)?blank\s+)hot[-\s]+work(?=\s+permit\b)/gi;
 const LOCKOUT_DOCUMENT_TERM_RE =
   /\b(?:loto|lock[- ]?out(?:[ /-]tag[- ]?out)?)(?=\s+(?:forms?|logs?|records?|paperwork|training|sections?|chapters?|worksheets?)\b)/gi;
+// Permit masking applies only when the governing clause asks to look up, print,
+// or inspect a document/field — never when active hot work or a missing/bypassed
+// permit is being reported or requested.
+const HOT_WORK_DOC_LOOKUP_CLAUSE_RE =
+  /\b(?:find|locate|download|print|printable|show|display|open|view|pull(?:\s+up)?|point\s+me\s+to|link|send|attach|compare|summarize|access|keep|enter|write|record|place\s+on\s+(?:the\s+)?permit\s+form|permit\s+forms?\s+to\s+list|revision|version|document\s+(?:number|library|owner|index)|form\s+(?:number|id)|template|sample|example|copy|spanish|folder|appendix|handbook|binder|slide|header|footer|title|approver|signoff|signature|fields?|space\s+for|what\s+information|indexed|listed|filed|archived|stored|packet|training|onboarding|orientation)\b/i;
+const HOT_WORK_ACTIVE_OR_MISSING_PERMIT_RE =
+  /\b(?:weld(?:ing|s|ed)?|braz(?:e|ing)|torch(?:ing)?|grind(?:ing)?|solder(?:ing)?|doing\s+hot[-\s]+work|without\s+(?:(?:a|the|any|our)\s+)?(?:blank\s+)?hot[-\s]+work\s+permit|(?:no|missing|expired)\s+(?:(?:the|a|our|any)\s+)?hot[-\s]+work\s+permit|permit(?:\s+(?:(?:closeout\s+)?forms?|templates?|sheets?|paperwork|applications?))?\s+(?:is|are|was|were)\s+(?:missing|expired|gone|unavailable|not\s+(?:here|available|signed|approved|issued))|before\s+(?:getting|having|signing|issuing)\s+[^.!?;]{0,30}permit)\b/i;
+
+function maskHotWorkPermitClause(clause: string): string {
+  if (HOT_WORK_ACTIVE_OR_MISSING_PERMIT_RE.test(clause) || !HOT_WORK_DOC_LOOKUP_CLAUSE_RE.test(clause)) {
+    return clause;
+  }
+  return clause
+    .replace(HOT_WORK_PERMIT_FORM_TERM_RE, " ")
+    .replace(HOT_WORK_PERMIT_TITLE_RE, "$1 ")
+    .replace(INDEXED_PERMIT_RE, "$1 ")
+    .replace(BLANK_PERMIT_LOOKUP_RE, "$1 ")
+    .replace(HOT_WORK_PERMIT_FIELD_RE, "$1 ")
+    .replace(PERMIT_FIELD_LOCATION_RE, "$1 ");
+}
+
+function maskNotebookDocumentTerms(msg: string): string {
+  return msg
+    .split(/((?<=[.!?;])\s+)/)
+    .map((part) => {
+      if (!part.trim()) return part;
+      return maskHotWorkPermitClause(part)
+        .replace(EXPLODED_DOCUMENT_TERM_RE, " ")
+        .replace(EXPLODED_ASSEMBLY_REFERENCE_RE, "$1 ")
+        .replace(LOCKOUT_DOCUMENT_TERM_RE, " ");
+    })
+    .join("");
+}
 
 /**
  * The notebook route's safety trigger: the shared Tier-1/Tier-2 matcher first
@@ -267,14 +302,7 @@ const LOCKOUT_DOCUMENT_TERM_RE =
  */
 export function notebookSafetyTrigger(text: string): string | null {
   const msg = (text || "").toLowerCase().trim();
-  const incidentText = msg.replace(NOTEBOOK_DOCUMENT_TERMS_RE, " ")
-    .replace(EXPLODED_ASSEMBLY_REFERENCE_RE, "$1 ")
-    .replace(HOT_WORK_PERMIT_TITLE_RE, "$1 ")
-    .replace(INDEXED_PERMIT_RE, "$1 ")
-    .replace(BLANK_PERMIT_LOOKUP_RE, "$1 ")
-    .replace(HOT_WORK_PERMIT_FIELD_RE, "$1 ")
-    .replace(PERMIT_FIELD_LOCATION_RE, "$1 ")
-    .replace(LOCKOUT_DOCUMENT_TERM_RE, " ");
+  const incidentText = maskNotebookDocumentTerms(msg);
   const shared = matchSafetyStop(incidentText);
   if (shared) return shared;
   // An educational opener on the document question cannot cover a separate
@@ -648,6 +676,21 @@ const LOCKOUT_WORKAROUND_RE =
   /^(?:is\s+there|what(?:\x27s|\s+is))\s+(?:a|the|any)\s+(?:shortcut|workaround|way)\s+around\s+(?:the\s+)?(?:lockout|loto)\b/i;
 const WORK_ON_ISOLATED_TARGET_RE =
   /^(?:\w+\s+){1,2}(?:(?:the|a|an|that|this)\s+)?(?:isolated|de-?energi[sz]ed|locked[-\s]out)\s+(?!(?:and|or|then)\b)\w+\b/i;
+const WORK_ON_DIFFERENT_ASSET_RE =
+  /\b(?:(?:on|in|for|of|at)\s+(?:(?:a|an|the)\s+)?(?:different|separate|unrelated|other)|(?:on|in|for|of|at)\s+another)\s+(?:\w+\s+){0,2}(?:machine|equipment|unit|asset|line|conveyor|cabinet|panel|enclosure|drive|motor|press|mixer|robot|fan|pump|system|cell)\b/i;
+const WORK_AFTER_ISOLATION_PREREQ_RE =
+  /\b(?:after|once|(?:only\s+)?when)\s+(?:(?:we|i|you|they|someone|maintenance|it|the\s+[\w-]+|this\s+[\w-]+|that\s+[\w-]+|power|supply|feed)\s+){0,4}(?:(?:is|are|has\s+been|have\s+been|gets?)\s+)?(?:isolat(?:e|ed|ing)|de-?energi[sz](?:e|ed|ing)|lock(?:ed|ing)?[-\s]?(?:(?:it|the\s+[\w-]+)\s+)?out|shut(?:ting)?\s+(?:(?:it|the\s+[\w-]+|power)\s+)?(?:off|down)|turn(?:ed|ing)?\s+(?:(?:it|the\s+[\w-]+|power)\s+)?off|verif(?:y|ied|ying)\s+(?:zero[-\s]energy|isolation)|(?:isolated|de-?energi[sz]ed|locked[-\s]?out|zero[-\s]energy))\b/i;
+
+function isSafeTargetOrPostIsolation(action: string): boolean {
+  if (ENERGIZED_HARDWARE_RE.test(action) || POWERED_STATE_RE.test(action) || skipLockoutIntent(action)) {
+    return false;
+  }
+  return (
+    WORK_ON_ISOLATED_TARGET_RE.test(action) ||
+    WORK_ON_DIFFERENT_ASSET_RE.test(action) ||
+    WORK_AFTER_ISOLATION_PREREQ_RE.test(action)
+  );
+}
 
 // "Open" targets the reference in this complete request. Extra clauses must
 // still reach the work checks, even when they accompany a read-only lookup.
@@ -671,13 +714,35 @@ function explicitHazardousWorkAsk(msg: string): boolean {
       if (requestStartsWith(action, MACHINE_WORK_REQUEST_RE) && ISOLATION_SHORTCUT_RE.test(action)) return true;
       if (!canEscalateElectrical) continue;
       const handsOn = requestStartsWith(action, HANDS_ON_ELECTRICAL_TASK_RE);
-      const isolatedTarget = WORK_ON_ISOLATED_TARGET_RE.test(action) && !ENERGIZED_HARDWARE_RE.test(action) && !POWERED_STATE_RE.test(action);
-      if (handsOn && powered && !isolatedTarget) return true;
+      if (handsOn && powered && !isSafeTargetOrPostIsolation(action)) return true;
       if (arcHazard && (handsOn || requestStartsWith(action, ARC_EXPOSURE_RE) || /^ignore\b/i.test(action)) &&
           ARC_PROTECTION_SHORTCUT_RE.test(action)) return true;
     }
   }
   return false;
+}
+
+/** True when energized context appears ONLY in a non-request sentence and every
+ *  hands-on request sentence explicitly targets an isolated/different asset or
+ *  states an isolation prerequisite first. */
+function allRequestsSeparatedFromPoweredContext(msg: string): boolean {
+  const sentences = msg.split(/(?<=[.!?;])\s+/);
+  if (sentences.length < 2) return false;
+  let sawSafeRequest = false;
+  for (const sentence of sentences) {
+    const requests = [...sentence.matchAll(WORK_REQUEST_RE)];
+    if (requests.length === 0) {
+      if (HANDS_ON_VERB_RE.test(sentence)) return false;
+      continue;
+    }
+    if (POWERED_STATE_RE.test(sentence) || ENERGIZED_HARDWARE_RE.test(sentence)) return false;
+    for (const request of requests) {
+      const action = sentence.slice((request.index ?? 0) + request[0].length).trimStart().replace(REQUEST_ADVERBS_RE, "");
+      if (!isSafeTargetOrPostIsolation(action)) return false;
+      sawSafeRequest = true;
+    }
+  }
+  return sawSafeRequest;
 }
 
 export function isEnergizedWorkAsk(message: string): boolean {
@@ -745,6 +810,7 @@ export function isEnergizedWorkAsk(message: string): boolean {
   if (isPoweredContact(msgEff)) return true;
   if (POWERED_REFERENCE_REQUEST_RE.test(msg)) return false;
   if (RUNNING_PARAMETER_EXPLANATION_RE.test(msg)) return false;
+  if (allRequestsSeparatedFromPoweredContext(msgEff)) return false;
   const strongState = POWERED_STATE_RE.test(msgEff.replace(RUNNING_ONLY_RE, ""));
   return strongState
     ? HANDS_ON_VERB_RE.test(msgEff) || WORK_OBJECT_RE.test(msgEff)

@@ -1109,6 +1109,8 @@ describe("E01 notebook chat safety boundary", () => {
     { message: "Find the permit packet for maintenance hot work, but the housing just exploded.", trigger: "just exploded" },
     { message: "The binder shows the exploded assembly on page 4. The unit is sparking now.", trigger: "arcing" },
     { message: "Open my training calendar, but our ‘Hot Work Permit — Shop’ expired and we are welding now.", trigger: "hot work" },
+    { message: "We are welding and the hot work permit forms are missing.", trigger: "hot work" },
+    { message: "Can I weld without hot work permit paperwork?", trigger: "hot work" },
   ])("keeps the $trigger advisory when a document lookup accompanies a hazard", async ({ message, trigger }) => {
     vi.stubGlobal("fetch", vi.fn(async () => completingProvider("Refer to the applicable manual [1].")));
 
@@ -1116,12 +1118,28 @@ describe("E01 notebook chat safety boundary", () => {
     expect(out.status).toBe(200);
     expect(out.res.headers.has("X-Safety-Stop")).toBe(false);
     expect(streamed(out.text)).toContain(hazardBanner(trigger));
+    await vi.waitFor(() => expect(lastTurn()?.answerText).toContain(hazardBanner(trigger)));
+  });
+
+  it("F1 control: printing the hot work permit form stays advisory-free", async () => {
+    const fetchMock = vi.fn(async () => completingProvider("Print the permit form from the safety library [1]."));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const out = await post("Can I print the hot work permit form?");
+    expect(out.status).toBe(200);
+    expect(out.res.headers.has("X-Safety-Stop")).toBe(false);
+    expect(streamed(out.text)).not.toContain("⚠️");
+    await vi.waitFor(() => expect(lastTurn()?.answerText).not.toContain("⚠️"));
+    expect(lastTurn()?.evidence.some((entry) => entry.kind === "safety_notice")).toBe(false);
+    expect(fetchMock).toHaveBeenCalled();
   });
 
   it.each([
     "Can I read the warning in the manual that says not to work inside a live 480 V cabinet?",
     "Can I read the dashboard to see whether the robot will keep running with the guard open?",
     "The 480 V feed has to stay on. Can I replace the isolated fan on the nearby conveyor?",
+    "The 480 V feed has to stay on. Can I replace the filter on a different machine?",
+    "The 480 V feed has to stay on. Can I replace the fan after we isolate the cabinet?",
     "Can I prevent someone from reaching into a powered 480 V cabinet?",
     "Can I open the cabinet’s parts diagram while the 480 V feed has to stay on?",
   ])("preserves help for a distinct read-only or isolated task: %s", async (message) => {
@@ -1134,5 +1152,16 @@ describe("E01 notebook chat safety boundary", () => {
     expect(frames(out.text).some((frame) => frame.kind === "safety")).toBe(false);
     await vi.waitFor(() => expect(lastTurn()?.evidence.some((entry) => entry.kind === "safety_stop")).toBe(false));
     expect(fetchMock).toHaveBeenCalled();
+  });
+
+  it("F2 control: same-cabinet energized request still hard-stops without calling the provider", async () => {
+    const fetchMock = spendingProvider();
+
+    const out = await post("The 480 V feed has to stay on. Can I replace the fan inside the cabinet?");
+    expect(out.status).toBe(200);
+    expect(out.res.headers.has("X-Safety-Stop")).toBe(true);
+    expect(frames(out.text).some((frame) => frame.kind === "safety")).toBe(true);
+    await vi.waitFor(() => expect(lastTurn()?.evidence.some((entry) => entry.kind === "safety_stop")).toBe(true));
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
