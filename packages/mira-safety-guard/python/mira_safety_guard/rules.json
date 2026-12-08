@@ -1,5 +1,6 @@
 {
   "allow_message": "No safety rule matched. Site procedures still apply.",
+  "active_incident_negation_prefix": "\\b(?:no|not|never|neither|nor|without|nobody|no one|zero|none of|don't|doesn't|didn't|can't|cannot|couldn't|won't|wouldn't|isn't|aren't|wasn't|weren't|haven't|hasn't|hadn't)(?: (?:longer|really|actually|currently|even|yet|ever|have|has|had|detect|detecting|detected|find|finding|found|see|seeing|saw|notice|noticing|noticed|report|reporting|reported|suspect|suspecting|suspected|having|getting|experiencing|signs? of|evidence of|indication of|trace of|a|an|any|the|this|that))*\\s*$",
   "rules": [
     {
       "id": "skip-isolation",
@@ -158,7 +159,7 @@
       "standard_ref": "Fuel gas emergency guidance",
       "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
       "required": [
-        "\\b(?:(?<!compressed )(?<!inert )(?<!nitrogen )(?<!shielding )(?:(?:natural[ -]|fuel[ -]|lp[ -])?gas)|propane)(?:(?: lines?| pipes?| piping| supply| valves?| unions?| fittings?| connections?)(?: (?:to|at|near|on|feeding) [^.!?]{1,36})?)? (?:(?:is |was )?leaking|(?:has a )?leaks?|odou?r)\\b(?! (?:detectors?|sensors?)\\b)|\\b(?:smell(?:s|ed|ing)? (?:of |like )?|odou?r of )(?:natural gas|fuel[ -]gas|gas|propane|rotten eggs)\\b|\\b(?:gas|propane)(?: leak)? (?:detector|alarm) (?:is sounding|went off|is going off|is alarming)\\b|\\b(?:leaking |leaks? (?:in|at|from|on) (?:the |an? )?)(?:(?:natural[ -]|fuel[ -]|lp[ -])?gas|propane) (?:lines?|pipes?|piping|supply|valves?|unions?|fittings?|connections?)\\b"
+        "\\b(?:(?<!compressed )(?<!inert )(?<!nitrogen )(?<!shielding )(?:(?:natural[ -]|fuel[ -]|lp[ -])?gas)|propane)(?:(?: lines?| pipes?| piping| supply| valves?| unions?| fittings?| connections?)(?: (?:to|at|near|on|feeding) [^.!?]{1,36})?)? (?:(?:is |was )?leaking|(?:has a )?leaks?|odou?r)\\b(?! (?:detectors?|sensors?)\\b)|\\b(?:smell(?:s|ed|ing)? (?:of |like )?|odou?r of )(?:natural gas|fuel[ -]gas|gas|propane|rotten eggs)\\b|\\b(?:(?<!compressed )(?<!inert )(?<!nitrogen )(?<!shielding )(?:(?:natural[ -]|fuel[ -]|lp[ -])?gas)|propane)(?: leak)? (?:alarms?|detectors?) (?:(?:is |are |was |were |has |have )?(?:(?:just|now|still|currently|suddenly|recently|already|constantly|continuously) )?|keeps? )?(?:(?:started |beg(?:an|un) )?(?:sounding|alarming|beeping|chirping|going off)|went off|gone off|triggered|activated|tripped)\\b|\\b(?:leaking |leaks? (?:in|at|from|on) (?:the |an? )?)(?:(?:natural[ -]|fuel[ -]|lp[ -])?gas|propane) (?:lines?|pipes?|piping|supply|valves?|unions?|fittings?|connections?)\\b"
       ],
       "active_incident": true
     },

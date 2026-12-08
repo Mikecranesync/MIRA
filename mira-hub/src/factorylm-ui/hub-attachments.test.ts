@@ -59,6 +59,7 @@ describe("composeHubSend — documents", () => {
     expect(out.failure).toBeUndefined();
     expect(out.question).toBe("what is the carrier frequency");
     expect(out.scope).toEqual(["doc-old", "doc-new"]);
+    expect(out.attachedDocIds).toEqual(["doc-new"]);
     expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
       "POST /api/namespace/node/node-1/files/",
       "POST /api/equipment-notebooks/nb-1/sources/",

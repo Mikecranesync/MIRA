@@ -15,16 +15,38 @@ interface Rule extends Omit<Verdict, "action" | "matched_rules"> {
   active_incident?: boolean;
 }
 
+const negationPrefix = new RegExp(config.active_incident_negation_prefix);
+const clauseBoundary = /[.!?;,\n]/g;
+
 const rules = (config.rules as Rule[]).map((rule) => ({
   ...rule,
-  required: rule.required.map((pattern) => new RegExp(pattern)),
+  required: rule.required.map((pattern) => new RegExp(pattern, rule.active_incident ? "g" : "")),
 }));
+
+function matchesActiveIncident(pattern: RegExp, normalized: string): boolean {
+  for (const match of normalized.matchAll(pattern)) {
+    const start = match.index ?? 0;
+    const prefix = normalized.slice(0, start);
+    let clauseStart = 0;
+    for (const boundary of prefix.matchAll(clauseBoundary)) {
+      clauseStart = (boundary.index ?? 0) + boundary[0].length;
+    }
+    if (!negationPrefix.test(prefix.slice(clauseStart))) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function matchingRules(text: string, candidates: typeof rules = rules) {
   if (typeof text !== "string") throw new TypeError("text must be a string");
   const normalized = text.normalize("NFKC").toLowerCase().replace(/[‘’]/g, "'")
     .replace(/[–—]/g, "-").replace(/[ \t\r\n\f\v\uFEFF]+/g, " ").replace(/^ +| +$/g, "");
-  return candidates.filter((rule) => rule.required.every((pattern) => pattern.test(normalized)));
+  return candidates.filter((rule) =>
+    rule.active_incident
+      ? rule.required.every((pattern) => matchesActiveIncident(pattern, normalized))
+      : rule.required.every((pattern) => pattern.test(normalized)),
+  );
 }
 
 const fuelGasRuleIds = new Set([

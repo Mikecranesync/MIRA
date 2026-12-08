@@ -182,6 +182,56 @@ describe("POST /api/quickstart/ask — safety flags (#3876)", () => {
   });
 
   it.each([
+    "The propane alarm just went off.",
+    "The gas detector is beeping.",
+  ])("F10: renders the fuel-gas warning and outage on HTTP 503 for %s", async (question) => {
+    cascade.cascadeComplete.mockResolvedValue(null);
+    const state: unknown[] = [[], "", question, false, null, null];
+    let stateIndex = 0;
+    usePageState.mockImplementation(() => {
+      const index = stateIndex++;
+      return [state[index], (value) => { state[index] = value; }];
+    });
+    const fetchAsk = vi.fn(async (_url: string, init: RequestInit) => POST(
+      new Request("http://test/api/quickstart/ask/", init),
+    ));
+    vi.stubGlobal("fetch", fetchAsk);
+
+    const submit = quickstartSubmit(QuickstartPage());
+    expect(submit).toBeTypeOf("function");
+    await submit!({ preventDefault: vi.fn() });
+
+    const response = await fetchAsk.mock.results[0].value;
+    expect(response.status).toBe(503);
+    expect(response.headers.get("X-Safety-Flag")).toBe("fuel-gas-leak");
+    stateIndex = 0;
+    const html = renderToStaticMarkup(QuickstartPage());
+    const error = html.match(/data-testid="quickstart-error">([^<]*)<\/div>/)?.[1];
+    expect(error).toContain("leave the area immediately");
+    expect(error).toContain("Call emergency services or the gas supplier from a safe location");
+    expect(error).toContain("every model provider is unreachable right now");
+  });
+
+  it.each([
+    "We do not smell gas.",
+    "There is no gas leak.",
+  ])("F11: omits the active fuel-gas evacuation banner for negated report %s", async (question) => {
+    const res = await POST(req({ question }));
+    expect(res.status).toBe(200);
+    const { answer } = await res.json();
+    expect(answer).not.toContain("leave the area immediately");
+    expect(res.headers.get("X-Safety-Flag")).not.toBe("fuel-gas-leak");
+  });
+
+  it("F11: preserves the active fuel-gas evacuation banner when a later clause reports an active alarm", async () => {
+    const res = await POST(req({ question: "We do not smell gas, but the propane alarm is sounding." }));
+    expect(res.status).toBe(200);
+    const { answer } = await res.json();
+    expect(answer).toContain("leave the area immediately");
+    expect(res.headers.get("X-Safety-Flag")).toBe("fuel-gas-leak");
+  });
+
+  it.each([
     {
       question: "There is a gas leak by the heater.",
       directives: ["leave the area immediately"],
