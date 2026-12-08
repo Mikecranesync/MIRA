@@ -145,7 +145,8 @@ type LampState = { lamp: string; state: string; negated: boolean };
 const LED_LAMP = /^(?:RUN|ERR|COM|CH\d+)$/;
 const LED_NAMED_STATE = new RegExp(String.raw`\b(RUN|ERR|COM|CH\d+)[ \t]*(?:LED\b[ \t]*)?(?:is[ \t]+)?[ \t:–-]*(?:(not|isn['’]t)[ \t]+)?((?:(?:${FLASH_RATE})[ \t]+)?(?:flashing|flashes|flash|blinking|blinks|blink|solid|steady|on|off)(?:[ \t]+(?:${FLASH_RATE})\b)?)\b`, "gi");
 /** A second state joined to a named lamp's state without its own lamp name. */
-const COORDINATED_STATE = /^(?:[ \t]*[,/][ \t]*|[ \t]+(?:or|and|nor|vs\.?|versus)[ \t]+)(?:(?:is|it['’]?s)[ \t]+)?(?:(?:not|isn['’]t)[ \t]+)?(?:flashing|flashes|flash|blinking|blinks|blink|solid|steady|on|off)\b/i;
+/** A second rate ("flashing fast or slow") is an alternative too, not one row (R6 F15). */
+const COORDINATED_STATE = new RegExp(String.raw`^(?:[ \t]*[,/][ \t]*|[ \t]+(?:or|and|nor|vs\.?|versus)[ \t]+)(?:(?:is|it['’]?s)[ \t]+)?(?:(?:not|isn['’]t)[ \t]+)?(?:flashing|flashes|flash|blinking|blinks|blink|solid|steady|on|off|${FLASH_RATE})\b`, "i");
 
 /** Read wrapped manual prose without crossing a diagnostic table boundary. */
 export function diagnosticProsePassages(text: string): string[] {

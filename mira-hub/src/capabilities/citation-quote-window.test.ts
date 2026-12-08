@@ -247,6 +247,12 @@ describe("G01 diagnostic row boundaries", () => {
     expect(either).toContain("Communication lost");
     expect(either).toContain("Firmware update in progress");
     expect(either).not.toContain("Normal operation");
+    // Comparing the two rates keeps both rows, as it did before rates were kept.
+    for (const both of ["SCY ERR flashing fast or slow, what does each mean?", "SCY ERR flashing slowly/fast, which is which?"]) {
+      const text = diagnosticEvidence(chunks, both).map((c) => c.content).join("\n");
+      expect(text).toContain("Communication lost");
+      expect(text).toContain("Firmware update in progress");
+    }
   });
 
   it("keeps an F004 procedure that shares the table's chunk (R5 F13)", () => {
