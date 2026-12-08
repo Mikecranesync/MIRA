@@ -840,6 +840,10 @@ export function isSelfContainedShortQuestion(message: string): boolean {
   // Any bare pronoun/demonstrative ("does THAT require an adapter?") points back
   // into the thread; stay conservative and keep the old behaviour.
   if (/\b(?:it|its|that|this|those|these|them|they|one)\b/i.test(m)) return false;
+  // A message that already names a recognised topic or a code keeps the existing
+  // named-topic / code-follow-up paths ("overcurrent oC fault" after F0004).
+  // This rule is only for subjects the domain vocabulary does not recognise.
+  if (topicTerms(m).length > 0 || extractCodeTokens(m).length > 0) return false;
   const subjectWords = (m.toLowerCase().replace(/['’]/g, "").match(/[a-z]{3,}/g) ?? [])
     .filter((w) => !NON_SUBJECT_WORDS.has(w));
   return subjectWords.length >= 2;

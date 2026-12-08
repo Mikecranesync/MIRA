@@ -1020,3 +1020,15 @@ describe("short self-contained questions do not inherit the thread (#6401)", () 
     expect(buildRetrievalQuery("how many drops", rs485Thread)).toBe("how many drops RS-485");
   });
 });
+
+describe("#6401 control: a terse fault-code follow-up still carries the thread's code", () => {
+  // Hosted Hub Unit Tests caught this at 34f5ecc90: "overcurrent oC fault" names
+  // recognised topic words and a code, so it must keep the code-follow-up path.
+  it("overcurrent oC fault after an F0004 turn still contains F0004", () => {
+    const thread: ChatHistoryTurn[] = [
+      { role: "user", content: "PowerFlex 525 fault F0004 on startup" },
+      { role: "assistant", content: "F0004 on the PowerFlex 525 is an undervoltage fault; check the DC bus." },
+    ];
+    expect(buildRetrievalQuery("overcurrent oC fault", thread)).toContain("F0004");
+  });
+});
