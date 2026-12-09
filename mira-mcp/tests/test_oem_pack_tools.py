@@ -323,8 +323,67 @@ def test_swap_wildcard_input_is_escaped(tmp_path):
 
 def test_dockerfile_packages_oem_pack_store_and_safety_guard():
     dockerfile = (Path(__file__).resolve().parent.parent / "Dockerfile").read_text(encoding="utf-8")
+    assert "COPY mira-mcp/mcp_profile.py ." in dockerfile
     assert "COPY mira-mcp/oem_pack_store.py ." in dockerfile
     assert (
         "COPY packages/mira-safety-guard/python/mira_safety_guard/ ./mira_safety_guard/"
         in dockerfile
     )
+
+
+def test_external_readonly_profile_hides_ops_and_write_tools():
+    import ast
+
+    import mcp_profile
+
+    assert mcp_profile.active_profile("") == "internal"
+    assert mcp_profile.active_profile("external_readonly") == "external_readonly"
+    with pytest.raises(ValueError, match="Unsupported MIRA_MCP_PROFILE"):
+        mcp_profile.active_profile("unknown_mode")
+
+    # ALLDATA read-only tools are enabled in external_readonly
+    for name in ("lookup_oem_fault", "lookup_oem_spec", "swap_equipment_crosswalk"):
+        assert mcp_profile.is_tool_enabled(name, "external_readonly") is True
+
+    # Internal ops agents and write/mutation tools are strictly hidden
+    for forbidden in (
+        "run_kb_builder",
+        "run_prompt_optimizer",
+        "run_infra_guardian",
+        "get_agent_status",
+        "diagnostic_record_case",
+        "cmms_write_work_order",
+        "cmms_create_work_order",
+        "cmms_complete_work_order",
+        "create_asset_from_nameplate",
+    ):
+        assert mcp_profile.is_tool_enabled(forbidden, "external_readonly") is False
+        assert mcp_profile.is_tool_enabled(forbidden, "internal") is True
+
+    # Verify registrar only registers allowed tools on a stub FastMCP object
+    registered: list[str] = []
+
+    class _StubMCP:
+        def tool(self, fn):
+            registered.append(fn.__name__)
+            return fn
+
+    reg = mcp_profile.make_tool_registrar(_StubMCP(), profile="external_readonly")
+
+    @reg
+    def lookup_oem_fault(): ...
+
+    @reg
+    def run_infra_guardian(): ...
+
+    assert registered == ["lookup_oem_fault"]
+
+    # Guard against any stray bare @mcp.tool in server.py bypassing MIRA_MCP_PROFILE
+    server_src = (Path(__file__).resolve().parent.parent / "server.py").read_text(encoding="utf-8")
+    tree = ast.parse(server_src)
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for dec in node.decorator_list:
+                assert not (isinstance(dec, ast.Attribute) and dec.attr == "tool"), (
+                    f"Bare @mcp.tool on {node.name} bypasses MIRA_MCP_PROFILE"
+                )
