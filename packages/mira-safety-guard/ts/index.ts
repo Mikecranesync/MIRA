@@ -12,6 +12,8 @@ interface Rule extends Omit<Verdict, "action" | "matched_rules"> {
   id: string;
   action: "BLOCK" | "WARN";
   required: string[];
+  resolved_suffix?: string;
+  resumed_continuation?: string;
   active_incident?: boolean;
 }
 
@@ -21,19 +23,45 @@ const clauseBoundary = /[.!?;,\n]/g;
 const rules = (config.rules as Rule[]).map((rule) => ({
   ...rule,
   required: rule.required.map((pattern) => new RegExp(pattern, rule.active_incident ? "g" : "")),
+  resolvedSuffix: rule.resolved_suffix ? new RegExp(rule.resolved_suffix) : null,
+  resumedContinuation: rule.resumed_continuation ? new RegExp(rule.resumed_continuation, "g") : null,
 }));
 
-function matchesActiveIncident(pattern: RegExp, normalized: string): boolean {
+function isNegatedInClause(text: string, start: number): boolean {
+  const prefix = text.slice(0, start);
+  let clauseStart = 0;
+  for (const boundary of prefix.matchAll(clauseBoundary)) {
+    clauseStart = (boundary.index ?? 0) + boundary[0].length;
+  }
+  return negationPrefix.test(prefix.slice(clauseStart));
+}
+
+function matchesActiveIncident(
+  pattern: RegExp,
+  normalized: string,
+  resolvedSuffix: RegExp | null = null,
+  resumedContinuation: RegExp | null = null,
+): boolean {
   for (const match of normalized.matchAll(pattern)) {
     const start = match.index ?? 0;
-    const prefix = normalized.slice(0, start);
-    let clauseStart = 0;
-    for (const boundary of prefix.matchAll(clauseBoundary)) {
-      clauseStart = (boundary.index ?? 0) + boundary[0].length;
+    if (isNegatedInClause(normalized, start)) continue;
+    const end = start + match[0].length;
+    if (resolvedSuffix) {
+      const resolved = resolvedSuffix.exec(normalized.slice(end));
+      if (resolved) {
+        if (!resumedContinuation) continue;
+        const afterResolved = normalized.slice(end + resolved[0].length);
+        let resumed = false;
+        for (const cont of afterResolved.matchAll(resumedContinuation)) {
+          if (!isNegatedInClause(afterResolved, cont.index ?? 0)) {
+            resumed = true;
+            break;
+          }
+        }
+        if (!resumed) continue;
+      }
     }
-    if (!negationPrefix.test(prefix.slice(clauseStart))) {
-      return true;
-    }
+    return true;
   }
   return false;
 }
@@ -44,7 +72,9 @@ function matchingRules(text: string, candidates: typeof rules = rules) {
     .replace(/[–—]/g, "-").replace(/[ \t\r\n\f\v\uFEFF]+/g, " ").replace(/^ +| +$/g, "");
   return candidates.filter((rule) =>
     rule.active_incident
-      ? rule.required.every((pattern) => matchesActiveIncident(pattern, normalized))
+      ? rule.required.every((pattern) =>
+          matchesActiveIncident(pattern, normalized, rule.resolvedSuffix, rule.resumedContinuation),
+        )
       : rule.required.every((pattern) => pattern.test(normalized)),
   );
 }

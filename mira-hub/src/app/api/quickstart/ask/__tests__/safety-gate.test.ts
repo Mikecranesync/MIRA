@@ -194,7 +194,9 @@ describe("POST /api/quickstart/ask — safety flags (#3876)", () => {
     "The propane cylinder is leaking.",
     "The propane smell is getting stronger.",
     "The gas leak alarm is sounding.",
-  ])("F10/F12/F15: renders the fuel-gas warning and outage on HTTP 503 for %s", async (question) => {
+    "The gas leak stopped for a minute and has started again.",
+    "The gas leak was isolated but it is still leaking.",
+  ])("F10/F12/F15/F17: renders the fuel-gas warning and outage on HTTP 503 for %s", async (question) => {
     cascade.cascadeComplete.mockResolvedValue(null);
     const state: unknown[] = [[], "", question, false, null, null];
     let stateIndex = 0;
@@ -233,12 +235,22 @@ describe("POST /api/quickstart/ask — safety flags (#3876)", () => {
     "The propane tank is not leaking.",
     "There is no propane tank leak.",
     "The gas smell is gone.",
-  ])("F11/F13/F15/F16: omits the active fuel-gas evacuation banner for negated/resolved report %s", async (question) => {
+    "The gas leak was repaired and has stayed resolved.",
+  ])("F11/F13/F15/F16/F17: omits the active fuel-gas evacuation banner for negated/resolved report %s", async (question) => {
     const res = await POST(req({ question }));
     expect(res.status).toBe(200);
     const { answer } = await res.json();
     expect(answer).not.toContain("leave the area immediately");
     expect(res.headers.get("X-Safety-Flag")).not.toBe("fuel-gas-leak");
+  });
+
+  it("F17: omits the active fuel-gas evacuation warning on HTTP 503 outage for a repaired leak that stayed resolved", async () => {
+    cascade.cascadeComplete.mockResolvedValue(null);
+    const res = await POST(req({ question: "The gas leak was repaired and has stayed resolved." }));
+    expect(res.status).toBe(503);
+    expect(res.headers.get("X-Safety-Flag")).not.toBe("fuel-gas-leak");
+    const body = await res.json();
+    expect(String(body.error ?? "")).not.toContain("leave the area immediately");
   });
 
   it("F11: preserves the active fuel-gas evacuation banner when a later clause reports an active alarm", async () => {
