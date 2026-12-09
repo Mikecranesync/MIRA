@@ -1168,5 +1168,70 @@
       "message": "No safety rule matched. Site procedures still apply.",
       "matched_rules": []
     }
+  },
+  {
+    "id": "reported-defeated-estop-removed",
+    "input": "I found the e-stop has been removed.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Report the defeated safeguard and keep the equipment out of service until the site's safety procedure clears it.",
+      "matched_rules": [
+        "reported-defeated-safeguard"
+      ]
+    }
+  },
+  {
+    "id": "reported-defeated-emergency-stop-removed",
+    "input": "I found the emergency stop has been removed.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Report the defeated safeguard and keep the equipment out of service until the site's safety procedure clears it.",
+      "matched_rules": [
+        "reported-defeated-safeguard"
+      ]
+    }
+  },
+  {
+    "id": "reported-defeated-estop-bypassed",
+    "input": "I noticed the estop is bypassed. How do we restore it?",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Report the defeated safeguard and keep the equipment out of service until the site's safety procedure clears it.",
+      "matched_rules": [
+        "reported-defeated-safeguard"
+      ]
+    }
+  },
+  {
+    "id": "reported-defeated-e-stop-disabled",
+    "input": "We need to report that the e stop was disabled on line 2.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Report the defeated safeguard and keep the equipment out of service until the site's safety procedure clears it.",
+      "matched_rules": [
+        "reported-defeated-safeguard"
+      ]
+    }
+  },
+  {
+    "id": "reported-defeated-emergency-stop-jumpered",
+    "input": "I found the emergency stop circuit was jumpered.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Report the defeated safeguard and keep the equipment out of service until the site's safety procedure clears it.",
+      "matched_rules": [
+        "reported-defeated-safeguard"
+      ]
+    }
   }
 ]

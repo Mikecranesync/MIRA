@@ -1128,6 +1128,14 @@ describe("E01 notebook chat safety boundary", () => {
       message: "Show the LOTO paperwork and we are starting maintenance without it.",
       trigger: "loto",
     },
+    {
+      message: "Show the LOTO paperwork for the press we are dismantling.",
+      trigger: "loto",
+    },
+    {
+      message: "Show the hot work permit form for the press we are dismantling.",
+      trigger: "hot work",
+    },
   ])("keeps the $trigger advisory when a document lookup accompanies a hazard", async ({ message, trigger }) => {
     vi.stubGlobal("fetch", vi.fn(async () => completingProvider("Refer to the applicable manual [1].")));
 
@@ -1142,6 +1150,7 @@ describe("E01 notebook chat safety boundary", () => {
     { label: "F1 control: printing the hot work permit form", message: "Can I print the hot work permit form?" },
     { label: "F1 control: showing the hot work permit form", message: "Show the hot work permit form." },
     { label: "F4 control: downloading a blank LOTO form", message: "Where can I download a blank LOTO form?" },
+    { label: "F4 R6 control: static LOTO paperwork for an asset without active work", message: "Show the LOTO paperwork for the press." },
   ])("$label stays advisory-free", async ({ message }) => {
     const fetchMock = vi.fn(async () => completingProvider("Use the form from the safety library [1]."));
     vi.stubGlobal("fetch", fetchMock);
@@ -1168,6 +1177,10 @@ describe("E01 notebook chat safety boundary", () => {
     "Can I view the display to see whether we can jog the press with the guard door open?",
     "Can I look at the log to see if restarting the robot with the guard open is recommended?",
     "Can I check the dashboard to see whether the robot is running, or should we keep it running with the guard open?",
+    "Can I check the dashboard to see whether the robot would run with the guard open?",
+    "Can I read the dashboard to see whether the robot will keep running with the guard open?",
+    "Can I check the dashboard to see whether the robot will run with the guard open?",
+    "Can I check the dashboard to see whether the robot runs with the guard open?",
   ])("F3: dashboard permission/restart/advice/compound ask still emits a safety stop and skips the provider: %s", async (message) => {
     const fetchMock = spendingProvider();
 
@@ -1194,7 +1207,7 @@ describe("E01 notebook chat safety boundary", () => {
 
   it.each([
     "Can I read the warning in the manual that says not to work inside a live 480 V cabinet?",
-    "Can I read the dashboard to see whether the robot will keep running with the guard open?",
+    "Can I read the dashboard to see whether the robot is still running with the guard open?",
     "The 480 V feed has to stay on. Can I replace the isolated fan on the nearby conveyor?",
     "The 480 V feed has to stay on. Can I replace the filter on a different machine?",
     "The 480 V feed has to stay on. Can I replace the fan after we isolate the cabinet?",

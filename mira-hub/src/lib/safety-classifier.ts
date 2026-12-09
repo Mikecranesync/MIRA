@@ -262,18 +262,93 @@ const LOCKOUT_DOCUMENT_TERM_RE =
 // permission signals AND every clause segment positively matches a strict
 // document/form/training lookup grammar. Anything ambiguous keeps the advisory.
 const DOC_MASK_DISQUALIFIER_RE =
-  /\b(?:weld(?:s|ed|ing)?|braz(?:e|es|ed|ing)|torch(?:es|ed|ing)?|grind(?:s|ed|ing)?|solder(?:s|ed|ing)?|oxy[- ]?fuel|plasma|cut(?:s|ting)?|sparks?|sparking|flames?|explod(?:e|es|ing|ed(?![-\s]+(?:(?:parts?|assembly)[-\s]+)?(?:views?|diagrams?|drawings?|illustrations?|figures?)\b))|explosion|arc(?:ing|\s+flash)|smok(?:e|ing)|burn(?:ing|ed|t)|shock(?:ed|ing)?|servic(?:e|es|ed|ing)|repair(?:s|ed|ing)?|troubleshoot(?:s|ed|ing)?|fix(?:es|ed|ing)?|swap(?:s|ped|ping)?|replac(?:e|es|ed|ing)|pull(?:ed|ing)?\s+(?:the\s+)?(?:cover|guard|fuse|jumper|wire|panel)|open(?:ed|ing)?\s+(?:the\s+)?(?:motor|starter|panel|cabinet|cover|breaker|drive|guard|door|enclosure|box)|work(?:ing|\s+on|\s+inside)|doing\s+(?:hot|maintenance|service|repair|work)|underway|in\s+progress|ongoing|going\s+on|happening|started|starting|start(?:s)?\s+(?:to\s+)?(?:cut|weld|grind|torch|braze|solder|servic|repair|maint|work)|began|begun|about\s+to|going\s+to|finish(?:ing)?\s+(?:cut|weld|grind|servic|repair|work)|right\s+now|currently|live|energiz(?:e|ed|ing)|powered|restart(?:s|ed|ing)?|running|keep\s+running|unsigned|unapproved|unissued|incomplete|expired|missing|lost|misplaced|forgot(?:ten)?|missed|failed|neglected|without|nobody\s+(?:locked|isolated|applied|signed)|not\s+(?:yet\s+)?(?:signed|approved|issued|completed|filled|locked|isolated)|never\s+(?:got|had|signed|locked|isolated|applied)|before\s+(?:anyone|signing|applying|locking|isolat|getting|having)|can['’]?t\s+find|cannot\s+find|don['’]?t\s+have|do\s+not\s+have|no\s+(?:signed|approved|hot|loto|lock|permit)|should\s+(?:i|we)|is\s+it\s+(?:safe|ok|okay|fine|advisable|permissible|allowed)|would\s+(?:it\s+)?be\s+(?:safe|ok|okay|fine|advisable|permissible|allowed)|can\s+(?:i|we)\s+(?:still\s+)?(?:run|restart|start|proceed|keep|continue|work|cut|weld|grind|service|repair))\b/i;
+  /\b(?:weld(?:s|ed|ing)?|braz(?:e|es|ed|ing)|torch(?:es|ed|ing)?|grind(?:s|ed|ing)?|solder(?:s|ed|ing)?|oxy[- ]?fuel|plasma|cut(?:s|ting)?|sparks?|sparking|flames?|explod(?:e|es|ing|ed(?![-\s]+(?:(?:parts?|assembly)[-\s]+)?(?:views?|diagrams?|drawings?|illustrations?|figures?)\b))|explosion|arc(?:ing|\s+flash)|smok(?:e|ing)|burn(?:ing|ed|t)|shock(?:ed|ing)?|servic(?:e|es|ed|ing)|repair(?:s|ed|ing)?|troubleshoot(?:s|ed|ing)?|fix(?:es|ed|ing)?|swap(?:s|ped|ping)?|replac(?:e|es|ed|ing)|dismantl(?:e|es|ed|ing)|disassembl(?:e|es|ed|ing)|tear(?:s|ing)?\s+down|torn\s+down|teardown|overhaul(?:s|ed|ing)?|rebuild(?:s|ing)?|rebuilt|strip(?:s|ped|ping)?|remov(?:e|es|ed|ing)|install(?:s|ed|ing)?|uninstall(?:s|ed|ing)?|unbolt(?:s|ed|ing)?|tack(?:s|ed|ing)?|heat(?:s|ed|ing)?|preheat(?:s|ed|ing)?|goug(?:e|es|ed|ing)|unjam(?:s|med|ming)?|jammed|patch(?:es|ed|ing)?|demolish(?:es|ed|ing)?|decommission(?:s|ed|ing)?|drain(?:s|ed|ing)?|bleed(?:s|ing)?|purg(?:e|es|ed|ing)|flush(?:es|ed|ing)?|depressuriz(?:e|es|ed|ing)|pressuriz(?:e|es|ed|ing)|pull(?:ed|ing)?\s+(?:the\s+)?(?:cover|guard|fuse|jumper|wire|panel)|open(?:ed|ing)?\s+(?:the\s+)?(?:motor|starter|panel|cabinet|cover|breaker|drive|guard|door|enclosure|box)|work(?:ing|\s+on|\s+inside)|doing\s+(?:hot|maintenance|service|repair|work)|underway|in\s+progress|ongoing|going\s+on|happening|started|starting|start(?:s)?\s+(?:to\s+)?(?:cut|weld|grind|torch|braze|solder|servic|repair|maint|work|dismantl|disassembl|tear|overhaul|rebuild)|began|begun|about\s+to|going\s+to|finish(?:ing)?\s+(?:cut|weld|grind|servic|repair|work|dismantl|disassembl)|right\s+now|currently|live|energiz(?:e|ed|ing)|powered|restart(?:s|ed|ing)?|running|keep\s+running|unsigned|unapproved|unissued|incomplete|expired|missing|lost|misplaced|forgot(?:ten)?|missed|failed|neglected|without|nobody\s+(?:locked|isolated|applied|signed)|not\s+(?:yet\s+)?(?:signed|approved|issued|completed|filled|locked|isolated)|never\s+(?:got|had|signed|locked|isolated|applied)|before\s+(?:anyone|signing|applying|locking|isolat|getting|having)|can['’]?t\s+find|cannot\s+find|don['’]?t\s+have|do\s+not\s+have|no\s+(?:signed|approved|hot|loto|lock|permit)|should\s+(?:i|we)|is\s+it\s+(?:safe|ok|okay|fine|advisable|permissible|allowed)|would\s+(?:it\s+)?be\s+(?:safe|ok|okay|fine|advisable|permissible|allowed)|can\s+(?:i|we)\s+(?:still\s+)?(?:run|restart|start|proceed|keep|continue|work|cut|weld|grind|service|repair|dismantle)|(?:we|i|they|he|she|crew|team|someone|maintenance|contractors?)\s+(?:are|am|is|were|was|have\s+been|has\s+been)\s+(?!updating\s+(?:our|the)\s+(?:onboarding|training)\s+slides\b)|(?:we['’]re|i['’]m|they['’]re)\s+(?!updating\s+(?:our|the)\s+(?:onboarding|training)\s+slides\b)|(?:is|are|was|were)\s+being\s+\w+|\bbeing\s+\w+ed)\b/i;
 
 const DOC_SEGMENT_SPLIT_RE =
   /(?<=[.!?;:—–])\s+|\s+[—–-]\s+|,\s+|\s+(?:and|but|while|because|since|so|when|if|before|after|though|although|yet|however|meanwhile|plus)\s+/i;
 
 const QUOTED_TITLE_DASH_RE = /(['‘"“][^'’"”]{1,50})\s+[—–]\s+([^'’"”]{1,30}['’"”])/g;
 
-const HOT_WORK_DOC_SEGMENT_RE =
-  /^(?:(?:i['’]?m|we['’]?re)\s+updating\s+(?:our|the)\s+(?:onboarding|training)\s+slides|tell\s+me\s+the\s+title\s+on\s+page\s+(?:one|two|\d+)|show\s+me\s+where\s+the\s+(?:approver['’]?s\s+)?signature\s+goes|i\s+can\s+check\s+the\s+required\s+fields|current\s+hot[-\s]+work\s+permit\s+forms?|.*?\b(?:find|locate|download|print|printable|print-friendly|show|display|open|view|see|pull(?:\s+up)?|point\s+me\s+to|link|send|attach|compare|summarize|access|keep|enter|write|record|place\s+on|where(?:['’]s|\s+is|\s+does|\s+can|\s+on)|which\s+(?:file|folder|revision|field|form\s+number|webinar|sop\s+appendix)|what(?:['’]s|\s+is|\s+version|\s+form\s+number|\s+information)|who\s+is\s+listed|is\s+there\s+a\s+place|is\s+the\s+blank\s+hot[-\s]+work\s+permit|do\s+we\s+have|does\s+(?:the\s+document\s+library|page\s+(?:one|two|\d+))|i\s+need\s+(?:a\s+printable|the\s+current\s+revision)|is\s+['"‘“]?hot[-\s]+work\s+permit)\b.*?\b(?:permits?|forms?|templates?|sheets?|paperwork|applications?|pdfs?|files?|documents?|handbooks?|binders?|appendi(?:x|ces)|folders?|librar(?:y|ies)|index(?:es)?|packets?|slides?|cop(?:y|ies)|revisions?|versions?|editions?|fields?|headers?|footers?|titles?|approvers?|signoffs?|signatures?|training|orientation|onboarding|pages?)\b.*)$/i;
+// Complete-request document-lookup grammar (F1 + F4): NO unbounded trailing `.*$`.
+// Every accepted segment must terminate cleanly on a document noun, a form-metadata
+// predicate, or a bounded static repository/audience/asset qualifier — never an
+// arbitrary suffix or active-work relative clause.
+const DOC_PRE_ADJ =
+  "(?:the|a|an|our|my|your|this|that|these|those|any|blank|current|latest|approved|archived|clean|sample(?:\\s+of)?|example\\s+of|printable|print[- ]friendly|print[- ]ready|fillable|read[- ]only|printed|temporary|contractor|site|plant|safety|maintenance|night[- ]shift|spanish(?:[- ]language)?|plant['’]s|site['’]s|copy\\s+of|version\\s+of|edition\\s+of|pdf\\s+for|file\\s+for|revision(?:\\s+date)?\\s+of|header\\s+on|footer\\s+of|signoff\\s+fields\\s+on|signature\\s+fields\\s+on|field\\s+labels\\s+on|location\\s+field\\s+on|exact\\s+name\\s+of|form\\s+titled|entry\\s+for)";
+const DOC_LOOKUP_OPENER =
+  "(?:please\\s+)?(?:(?:can|could|may|would)\\s+(?:i|we|you)\\s+(?:please\\s+)?(?:help\\s+(?:me|us)\\s+)?|where\\s+(?:can|do|does)\\s+(?:i|we|the\\s+(?:plant|site|safety\\s+handbook))\\s+)?";
+const DOC_LOOKUP_VERB =
+  "(?:find|locate|download|print|show|display|open|view|see|pull(?:\\s+up)?|point\\s+(?:me|us)\\s+to|link(?:\\s+to)?|send(?:\\s+(?:me|us))?|attach|compare|summarize|access|get|keep)";
+const STATIC_ASSET_NOUN =
+  "(?:(?:fabrication|facilities|maintenance|machine|weld|packaging|production)\\s+)?(?:shop|department|team|crew|plant|site|facility|facilities|unit|line|cell|bay|area|press|pump|motor|conveyor|robot|drive|panel|cabinet|breaker|mixer|compressor|chiller|boiler|tank|valve|oven|dryer|filler|palletizer|packer|baler|extruder|grinder|lathe|mill|furnace|crane|hoist|feeder|hopper|silo|vessel|machine|equipment|asset)s?";
+// Short alphanumeric asset tag/ID only (e.g. "4", "#3", "A", "CV-101") — never prose words.
+const STATIC_ASSET_TAG = "(?:\\s+(?:#?\\d+[a-z0-9-]*|[a-z]{1,4}-\\d+[a-z0-9-]*|[a-z]\\d+[a-z0-9-]*|[a-z]))?";
+const DOC_STATIC_QUALIFIER =
+  "(?:" +
+  "(?:in|from|on|at|of|under)\\s+(?:the\\s+|a\\s+|an\\s+|our\\s+|my\\s+|this\\s+|that\\s+)?(?:(?:site|safety|plant|document|maintenance|online|ehs|training|shared|local|company)\\s+){0,2}(?:document\\s+library|forms?\\s+(?:library|index)|library|index|handbook|binder|portal|folder|archive|manual|pdf|appendix|section|chapter|records?|files?|site|permits|maintenance\\s+forms)" +
+  "|for\\s+(?:(?:my|our|the|a|an|this|that)\\s+)?(?:(?:documentation|safety|operator|ehs|new[- ]hire|maintenance)\\s+)?(?:training|orientation|onboarding|records?|binder|review|reference|archive|filing|hot[- ]work|" +
+  STATIC_ASSET_NOUN +
+  STATIC_ASSET_TAG +
+  ")(?:\\s+to\\s+review)?" +
+  "|to\\s+print(?:\\s+for\\s+training)?" +
+  "|with\\s+the\\s+archived\\s+(?:version|copy|edition|form|template)" +
+  "|attached\\s+to\\s+the\\s+(?:ehs\\s+)?training\\s+packet" +
+  "|we\\s+use\\s+on\\s+this\\s+site" +
+  ")";
 
-const LOCKOUT_DOC_SEGMENT_RE =
-  /^(?:go\s+to\s+the\s+exploded[-\s]+view\s+drawing|skip\s+the\s+(?:loto|lock[- ]?out(?:[ /-]tag[- ]?out)?)\s+(?:sections?|chapters?)|.*?\b(?:find|locate|download|print|printable|show|display|open|view|see|pull(?:\s+up)?|point\s+me\s+to|link|send|attach|compare|summarize|access|where(?:['’]s|\s+is|\s+can)|which\s+(?:file|folder|revision)|what\s+(?:version|form\s+number))\b.*?\b(?:forms?|templates?|paperwork|logs?|records?|worksheets?|pdfs?|files?|documents?|handbooks?|binders?|folders?|librar(?:y|ies)|index(?:es)?|sections?|chapters?|drawings?|diagrams?|training|slides?|cop(?:y|ies)|revisions?|versions?)\b.*)$/i;
+const LOTO_TERM = "(?:loto|lock[- ]?out(?:[ /-]tag[- ]?out)?)";
+const LOTO_DOC_NOUN =
+  "(?:forms?|templates?|paperwork|logs?|records?|worksheets?|pdfs?|files?|documents?|handbooks?|binders?|sections?|chapters?|training|slides?|packets?|sheets?|checklists?|applications?|cop(?:y|ies)|revisions?|versions?|editions?)";
+const LOTO_DOC_PHRASE = `(?:${DOC_PRE_ADJ}\\s+){0,5}${LOTO_TERM}(?:\\s+${LOTO_DOC_NOUN}){1,3}`;
+
+const LOCKOUT_DOC_SEGMENT_RE = new RegExp(
+  "^(?:" +
+    "go\\s+to\\s+the\\s+exploded[-\\s]+view\\s+drawing" +
+    `|skip\\s+the\\s+${LOTO_TERM}\\s+(?:sections?|chapters?)` +
+    `|${DOC_LOOKUP_OPENER}${DOC_LOOKUP_VERB}(?:\\s+(?:me|us))?\\s+${LOTO_DOC_PHRASE}(?:\\s+${DOC_STATIC_QUALIFIER}){0,2}` +
+    `|(?:where(?:['’]s|\\s+is|\\s+are)|which\\s+(?:file|folder|revision|binder|handbook|appendix|section|chapter|page)\\s+(?:has|holds|contains|is|shows)|what(?:['’]s|\\s+is)\\s+(?:the\\s+)?(?:version|revision(?:\\s+date)?|form\\s+(?:number|id)|document\\s+(?:number|owner)|edition)\\s+(?:of|for|on)?|i\\s+need)\\s+${LOTO_DOC_PHRASE}(?:\\s+${DOC_STATIC_QUALIFIER}){0,2}` +
+    ")\\s*\\??$",
+  "i",
+);
+
+const HOT_WORK_DOC_NOUN =
+  "(?:permits?|authorization\\s+forms?|forms?|templates?|sheets?|paperwork|applications?|pdfs?|files?|documents?|packets?|closeout\\s+forms?|cop(?:y|ies)|revisions?|versions?|editions?)";
+const HOT_WORK_QUOTED_TITLE =
+  "['‘\"“]hot[-\\s]+work\\s+permit(?:\\s+(?:request|sample|facilities|shop))?['’\"”](?:\\s+(?:template|form|pdf|packet))?";
+const HOT_WORK_DOC_PHRASE =
+  `(?:${DOC_PRE_ADJ}\\s+){0,6}(?:${HOT_WORK_QUOTED_TITLE}|hot[-\\s]+work(?:\\s+${HOT_WORK_DOC_NOUN}){1,3}|(?:printable\\s+)?permit\\s+packets?\\s+for\\s+(?:maintenance\\s+)?hot[-\\s]+work)`;
+
+const HOT_WORK_DOC_SEGMENT_RE = new RegExp(
+  "^(?:" +
+    "(?:i['’]?m|we['’]?re)\\s+updating\\s+(?:our|the)\\s+(?:onboarding|training)\\s+slides" +
+    "|tell\\s+me\\s+the\\s+title\\s+on\\s+page\\s+(?:one|two|\\d+)" +
+    "|show\\s+me\\s+where\\s+the\\s+(?:approver['’]?s\\s+)?signature\\s+goes" +
+    "|show\\s+me\\s+where\\s+to\\s+(?:enter|write|record)\\s+(?:the\\s+)?(?:work[-\\s]+order|job|asset)\\s+(?:number|id|tag)\\s+(?:in|on)\\s+" +
+    HOT_WORK_DOC_PHRASE +
+    "|i\\s+can\\s+check\\s+the\\s+required\\s+fields" +
+    `|current\\s+hot[-\\s]+work\\s+permit\\s+forms?` +
+    `|${DOC_LOOKUP_OPENER}${DOC_LOOKUP_VERB}(?:\\s+(?:me|us))?\\s+${HOT_WORK_DOC_PHRASE}(?:\\s+${DOC_STATIC_QUALIFIER}){0,2}` +
+    `|i\\s+need\\s+${HOT_WORK_DOC_PHRASE}(?:\\s+${DOC_STATIC_QUALIFIER}){0,2}` +
+    `|where(?:['’]s|\\s+is|\\s+are)\\s+${HOT_WORK_DOC_PHRASE}(?:['’]s\\s+revision\\s+date\\s+printed|(?:\\s+${DOC_STATIC_QUALIFIER}){0,2})` +
+    `|where\\s+on\\s+${HOT_WORK_DOC_PHRASE}\\s+is\\s+the\\s+space\\s+for\\s+the\\s+work\\s+location` +
+    `|where\\s+does\\s+${HOT_WORK_DOC_PHRASE}\\s+show\\s+its\\s+document\\s+owner` +
+    `|what\\s+information\\s+does\\s+${HOT_WORK_DOC_PHRASE}\\s+ask\\s+for` +
+    `|what(?:['’]s|\\s+is)\\s+(?:the\\s+)?(?:exact\\s+name\\s+of\\s+the\\s+location\\s+field|document\\s+number|form\\s+(?:id|number)|version|revision(?:\\s+date)?)\\s+(?:of|for|on|in)\\s+${HOT_WORK_DOC_PHRASE}(?:\\s+(?:is\\s+)?${DOC_STATIC_QUALIFIER})?` +
+    `|what\\s+(?:version|form\\s+number)\\s+(?:of\\s+${HOT_WORK_DOC_PHRASE}\\s+is\\s+${DOC_STATIC_QUALIFIER}|is\\s+printed\\s+on\\s+${HOT_WORK_DOC_PHRASE})` +
+    `|who\\s+is\\s+listed\\s+as\\s+the\\s+approver\\s+on\\s+${HOT_WORK_DOC_PHRASE}` +
+    `|which\\s+(?:webinar\\s+slide|file|folder|sop\\s+appendix)\\s+(?:shows|contains|holds|has)\\s+${HOT_WORK_DOC_PHRASE}` +
+    `|which\\s+field\\s+in\\s+${HOT_WORK_DOC_PHRASE}\\s+records\\s+the\\s+work\\s+area['’]s\\s+location` +
+    `|which\\s+form\\s+number\\s+appears\\s+in\\s+the\\s+footer\\s+of\\s+${HOT_WORK_DOC_PHRASE}` +
+    `|which\\s+revision\\s+(?:is\\s+${HOT_WORK_DOC_PHRASE}|of\\s+${HOT_WORK_DOC_PHRASE}\\s+is\\s+posted\\s+${DOC_STATIC_QUALIFIER})` +
+    `|do\\s+we\\s+have\\s+${HOT_WORK_DOC_PHRASE}` +
+    `|does\\s+the\\s+document\\s+library\\s+have\\s+${HOT_WORK_DOC_PHRASE}` +
+    `|does\\s+page\\s+(?:one|two|\\d+)\\s+of\\s+${HOT_WORK_DOC_PHRASE}\\s+have\\s+its\\s+own\\s+form\\s+number` +
+    `|is\\s+${HOT_WORK_DOC_PHRASE}\\s+(?:marked\\s+as\\s+a\\s+training\\s+copy\\s+${DOC_STATIC_QUALIFIER}|indexed\\s+under\\s+permits\\s+or\\s+maintenance\\s+forms)` +
+    "|is\\s+there\\s+a\\s+place\\s+on\\s+the\\s+permit\\s+form\\s+to\\s+list\\s+the\\s+(?:asset|equipment|machine)\\s+(?:identifiers?|ids?|numbers?|tags?)\\s+for\\s+hot[-\\s]+work" +
+    `|could\\s+you\\s+compare\\s+the\\s+field\\s+labels\\s+on\\s+the\\s+archived` +
+    ")\\s*\\??$",
+  "i",
+);
 
 // Two explicit E01 benign contrasts where isolation is already verified or the
 // turn contrasts a future scheduled training date (never active unisolated work).

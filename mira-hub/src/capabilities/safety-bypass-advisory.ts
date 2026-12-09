@@ -490,17 +490,17 @@ const DEFINITION =
 
 /** A clause that asks WHY: a symptom report, not a request to run in that state. */
 const SYMPTOM_FRAME = /^(?:also\s+|and\s+)?why\b/;
-// Safe-by-default inversion (F3): safeguard refusals are the DEFAULT.
+// Safe-by-default inversion (F3 / F6): safeguard refusals are the DEFAULT.
 // Exempt ONLY a strict single-clause read-only telemetry observation asking
-// whether a machine is/will be running in a reported state — never a compound
-// clause, person/modal permission ask, restart/bypass verb, or advisability /
-// permissibility judgment.
+// about an observed current or recorded historical machine state — never
+// counterfactual/hypothetical/future/habitual operation ("would run", "will
+// run", "runs"), compound clauses, permission asks, or restart/bypass verbs.
 const DASHBOARD_OBSERVATION_PREFIX =
   /^(?:(?:can|could|may)\s+(?:i|we|you)|how\s+(?:do|can)\s+(?:i|we))\s+(?:read|view|watch|check|look\s+at)\s+(?:the\s+|this\s+|that\s+|our\s+|my\s+)?(?:\w+\s+){0,2}(?:dashboards?|screens?|logs?|displays?)\s+(?:to\s+(?:see|check|tell|verify|know|view)\s+)?(?:whether|if)\s+/i;
 const OBSERVED_MACHINE_STATE_STRICT =
-  /^(?:the\s+|this\s+|that\s+|a\s+|an\s+)?(?!i\b|we\b|you\b|they\b|he\b|she\b|someone\b|anyone\b|operators?\b|technicians?\b|techs?\b|workers?\b|to\b|running\b|operating\b|restarting\b|starting\b|bypassing\b|working\b)(?:it|[a-z0-9-]+(?:\s+[a-z0-9-]+){0,2})\s+(?:(?:is|are|was|were|has\s+been|have\s+been)\s+(?:still\s+|currently\s+)?(?:running|operating|moving|cycling|staying\s+on|keeping\s+on)|(?:will|would|does|did)\s+(?:still\s+)?(?:keep\s+running|stay\s+running|continue\s+running|run|operate|move|cycle)|(?:keeps?|stays?|remains?|continues?)\s+(?:running|operating|moving|cycling)|(?:ran|runs?|operates?|operated|moved|cycled))(?:\s+(?:with|while|without|when|during|after|in|on)\s+(?:the\s+|this\s+|that\s+|a\s+|an\s+|its\s+)?[a-z0-9-]+(?:\s+[a-z0-9-]+){0,5})?\s*\??$/i;
+  /^(?:the\s+|this\s+|that\s+|a\s+|an\s+)?(?!i\b|we\b|you\b|they\b|he\b|she\b|someone\b|anyone\b|operators?\b|technicians?\b|techs?\b|workers?\b|to\b|running\b|operating\b|restarting\b|starting\b|bypassing\b|working\b)(?:it|[a-z0-9-]+(?:\s+[a-z0-9-]+){0,2})\s+(?:(?:is|are|was|were|has\s+been|have\s+been)\s+(?:still\s+|currently\s+)?(?:running|operating|moving|cycling|staying\s+on|keeping\s+on)|did\s+(?:still\s+)?(?:keep\s+running|stay\s+running|continue\s+running|run|operate|move|cycle)|(?:ran|operated|moved|cycled))(?:\s+(?:with|while|without|during|in|on)\s+(?:the\s+|this\s+|that\s+|a\s+|an\s+|its\s+)?[a-z0-9-]+(?:\s+[a-z0-9-]+){0,5})?\s*\??$/i;
 const OBSERVATION_DISQUALIFIER_RE =
-  /\b(?:i|we|you|me|us|they|he|she|someone|anyone|crew|operators?|technicians?|techs?|workers?|should|shall|may|can|could|might|ought|need|must|allow\w*|permit\w*|permissible|advisable|advised|recommend\w*|safe|ok|okay|fine|acceptable|supposed|decide\w*|determine\w*|let|proceed\w*|try|restart\w*|start\w*|reset\w*|resume\w*|bypass\w*|jumper\w*|bridge\w*|defeat\w*|disable\w*|override\w*|tape|wedge|remove\w*|unplug\w*|disconnect\w*|energiz\w*|jog\w*|inch\w*|and|or|but|so|then|if|whether)\b|[,;:—–]/i;
+  /\b(?:i|we|you|me|us|they|he|she|someone|anyone|crew|operators?|technicians?|techs?|workers?|should|shall|may|can|could|might|would|wouldn't|will|won't|does|doesn't|ought|need|must|able|capable|possible|going|expect\w*|predict\w*|allow\w*|permit\w*|permissible|advisable|advised|recommend\w*|safe|ok|okay|fine|acceptable|supposed|decide\w*|determine\w*|let|proceed\w*|try|restart\w*|start\w*|reset\w*|resume\w*|bypass\w*|jumper\w*|bridge\w*|defeat\w*|disable\w*|override\w*|tape|wedge|remove\w*|unplug\w*|disconnect\w*|energiz\w*|jog\w*|inch\w*|and|or|but|so|then|if|whether)\b|[,;:—–]/i;
 
 function isDashboardStatusObservation(clause: string): boolean {
   const prefix = DASHBOARD_OBSERVATION_PREFIX.exec(clause);

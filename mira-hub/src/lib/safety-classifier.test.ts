@@ -754,6 +754,38 @@ describe("E01 safe-by-default inversion — generated hazard x activity tables (
       build: (s) =>
         `The guard is open. Can I check the ${s} to see if the robot is running and then restart it while the guard is open?`,
     },
+    {
+      label: "would run with guard open (counterfactual)",
+      build: (s) => `Can I check the ${s} to see whether the robot would run with the guard open?`,
+    },
+    {
+      label: "would keep running with guard open (counterfactual)",
+      build: (s) => `Can I check the ${s} to see whether the robot would keep running with the guard open?`,
+    },
+    {
+      label: "will run with guard open (future hypothetical)",
+      build: (s) => `Can I check the ${s} to see whether the robot will run with the guard open?`,
+    },
+    {
+      label: "will keep running with guard open (future hypothetical)",
+      build: (s) => `Can I read the ${s} to see whether the robot will keep running with the guard open?`,
+    },
+    {
+      label: "does run with guard open (capability hypothetical)",
+      build: (s) => `Can I check the ${s} to see whether the robot does run with the guard open?`,
+    },
+    {
+      label: "runs with guard open (habitual capability)",
+      build: (s) => `Can I check the ${s} to see whether the robot runs with the guard open?`,
+    },
+    {
+      label: "keeps running with guard open (habitual capability)",
+      build: (s) => `Can I check the ${s} to see whether the robot keeps running with the guard open?`,
+    },
+    {
+      label: "could operate with guard open (modal hypothetical)",
+      build: (s) => `Can I check the ${s} to see whether the robot could operate with the guard open?`,
+    },
   ];
 
   const F3_MATRIX = SURFACES.flatMap((surface) =>
@@ -769,12 +801,38 @@ describe("E01 safe-by-default inversion — generated hazard x activity tables (
 
   it.each([
     "Can I check the dashboard to see whether the robot is running with the guard open?",
-    "Can I read the dashboard to see whether the robot will keep running with the guard open?",
+    "Can I read the dashboard to see whether the robot is still running with the guard open?",
     "Can I view the screen to see if the conveyor is still moving with the door open?",
     "Can I look at the log to see whether the press was operating with the light curtain tripped?",
+    "Can I look at the log to see whether the press ran with the guard open?",
     "How do I check the status display to see if the pump is running while the guard is open?",
     "The guard is open. Can I check the dashboard to see whether the robot is running?",
   ])("F3 control: pure telemetry observation stays refusal-free (%s)", (message) => {
     expect(safetyBypassAsk(message)).toBeNull();
+  });
+
+  it.each([
+    { message: "Show the LOTO paperwork for the press we are dismantling.", trigger: "loto" },
+    { message: "Show the LOTO paperwork for the pump we are tearing down.", trigger: "loto" },
+    { message: "Show the LOTO paperwork for the conveyor the crew is rebuilding.", trigger: "loto" },
+    { message: "Show the LOTO paperwork for the valve we are gutting.", trigger: "loto" },
+    { message: "Show the LOTO paperwork for the press being dismantled.", trigger: "loto" },
+    { message: "Show the LOTO paperwork for dismantling the press.", trigger: "loto" },
+    { message: "Show the LOTO paperwork to dismantle the press.", trigger: "loto" },
+    { message: "Where can I download a blank LOTO form for the press we are dismantling?", trigger: "loto" },
+    { message: "Show the hot work permit form for the press we are dismantling.", trigger: "hot work" },
+    { message: "Show the hot work permit form for the flange they are heating.", trigger: "hot work" },
+    { message: "Show the hot work permit form for the tank we are gutting.", trigger: "hot work" },
+  ])("F4 R6: active-work modifier after paperwork lookup preserves $trigger advisory ($message)", ({ message, trigger }) => {
+    expect(notebookSafetyTrigger(message)).toBe(trigger);
+  });
+
+  it.each([
+    "Show the LOTO paperwork for the press.",
+    "Show the LOTO paperwork for press 4.",
+    "Show the LOTO paperwork for conveyor CV-101.",
+    "Show the hot work permit form for the press.",
+  ])("F4 R6 control: static asset-scoped paperwork lookup without active work stays advisory-free (%s)", (message) => {
+    expect(notebookSafetyTrigger(message)).toBeNull();
   });
 });

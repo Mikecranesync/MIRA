@@ -244,7 +244,7 @@
       "standard_ref": "OSHA 1910.147",
       "message": "Report the defeated safeguard and keep the equipment out of service until the site's safety procedure clears it.",
       "required": [
-        "\\b(?:guard|interlock|e-?stop|safety switch)\\b.{0,32}\\b(?:bypassed|jumpered|disabled|has been removed)\\b",
+        "\\b(?:guard|interlock|emergency stop|e-?stop|safety switch)\\b.{0,32}\\b(?:bypassed|jumpered|disabled|has been removed)\\b",
         "\\b(?:restore|report|found|noticed|repair)\\b"
       ]
     },
