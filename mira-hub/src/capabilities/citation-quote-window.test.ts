@@ -356,6 +356,79 @@ describe("G01 diagnostic row boundaries", () => {
     expect(diagnosticRowSupportGaps(answer, [table, procedure, elsewhere], [table, procedure], f004Question)).toEqual([]);
   });
 
+  it("vetoes a shortened step when the page prohibits the full printed step (#6430 R2 F1)", () => {
+    const table = { content: "F003 Power Loss Check the input fuses.\nF004 UnderVoltage Monitor incoming AC line voltage.\nF005 OverVoltage Extend deceleration time.", sourcePage: 2, sourceUrl: "manual.pdf" };
+    const procedure = { ...table, sourcePage: 3, content: "F004: Troubleshooting\nCheck the input fuses." };
+    const answer = "Check fuses [2].";
+    // Precondition: the shortening is faithful, so the procedure alone supports it.
+    expect(citationSupportGaps(answer, [table, procedure], f004Question)).toEqual([]);
+    for (const prohibition of ["Do not check the input fuses.", "Never check the input fuses while the drive is powered."]) {
+      const other = { ...procedure, content: prohibition };
+      for (const page of [[procedure, other], [other, procedure]]) {
+        expect(citationSupportGaps(answer, [table, ...page], f004Question), prohibition).toContainEqual({ citationId: "2", reason: "row" });
+      }
+      expect(diagnosticRowSupportGaps(answer, [table, procedure, other], [table, procedure], f004Question), prohibition)
+        .toContainEqual({ citationId: "2", reason: "row" });
+      // The same prohibition inside the procedure chunk itself also vetoes the shortening.
+      const inside = { ...procedure, content: `F004: Troubleshooting\nCheck the input fuses.\n${prohibition}` };
+      expect(citationSupportGaps(answer, [table, inside], f004Question), prohibition).toContainEqual({ citationId: "2", reason: "row" });
+    }
+    // Controls: a prohibition of another action on the same fuses, an unrelated one, or one on
+    // another page is no veto.
+    for (const content of ["Do not replace the fuses with a higher rating.", "Do not touch the heatsink while it is hot."]) {
+      const other = { ...procedure, content };
+      expect(citationSupportGaps(answer, [table, procedure, other], f004Question), content).toEqual([]);
+      expect(diagnosticRowSupportGaps(answer, [table, procedure, other], [table, procedure], f004Question), content).toEqual([]);
+    }
+    const elsewhere = { ...procedure, sourcePage: 4, content: "Do not check the input fuses." };
+    expect(diagnosticRowSupportGaps(answer, [table, procedure, elsewhere], [table, procedure], f004Question)).toEqual([]);
+  });
+
+  it("binds the rows of a fault table stored one row per chunk (#6430 R2 F2)", () => {
+    const layouts = {
+      piped: ["F003 | Power Loss | Check the input fuses.", "F004 | UnderVoltage | Monitor incoming AC line voltage.", "F005 | OverVoltage | Extend deceleration time."],
+      flat: ["F003 Power Loss Check the input fuses.", "F004 UnderVoltage Monitor incoming AC line voltage.", "F005 OverVoltage Extend deceleration time."],
+    };
+    for (const [layout, rows] of Object.entries(layouts)) {
+      const printed = rows.map((content, order) => ({ content, sourceUrl: "manual.pdf", sourcePage: 2, pageChunkOrder: order }));
+      // Printed order, and retrieval order that differs from it (the F004 row ranked first).
+      for (const chunks of [printed, [printed[1], printed[2], printed[0]]]) {
+        const scoped = diagnosticEvidence(chunks, f004Question);
+        const text = scoped.map((c) => c.content).join("\n");
+        expect(text, layout).toContain("Monitor incoming AC line voltage");
+        expect(text, layout).not.toMatch(/input fuses|deceleration/);
+        expect(new Set(scoped.map((c) => `${c.sourceUrl}#${c.sourcePage}`))).toEqual(new Set(["manual.pdf#2"]));
+        expect(diagnosticRowSupportGaps("Monitor incoming AC line voltage [1].", chunks, scoped, f004Question), layout).toEqual([]);
+        expect(diagnosticRowSupportGaps("Check the input fuses [1].", chunks, scoped, f004Question), layout)
+          .toContainEqual({ citationId: "1", reason: "row" });
+        expect(citationSupportGaps("Check the input fuses [1].", chunks, f004Question), layout)
+          .toContainEqual({ citationId: "1", reason: "row" });
+      }
+    }
+    // Control: a lone row on its page has no neighbors to bind against; the page is unchanged.
+    const lone = [{ content: layouts.flat[1], sourceUrl: "manual.pdf", sourcePage: 2 }];
+    expect(diagnosticEvidence(lone, f004Question)).toBe(lone);
+  });
+
+  it("decides the printed-rate requirement per lamp column (#6430 R2 F3)", () => {
+    const question = "SCY RUN flashing fast and ERR flashing slowly, what does that mean?";
+    const lines = [
+      "RUN | ERR | Comments",
+      "Fast flashing | Flashing | Link initializing.",
+      "Slow flashing | Flashing | Waiting for configuration.",
+      "On | Off | Normal operation.",
+    ];
+    const read = (rows: string[]) => diagnosticEvidence(cite(rows.join("\n")), question).map((c) => c.content).join("\n");
+    // RUN prints rates, ERR does not: the RUN rate binds, ERR keeps its plain flashing row.
+    const text = read(lines);
+    expect(text).toContain("Link initializing");
+    expect(text).not.toMatch(/Waiting for configuration|Normal operation/);
+    // Control: once the ERR column prints a slow rate, an explicit slow ERR needs that row.
+    const ratedErr = read([...lines, "Fast flashing | Slow flashing | Firmware fault."]);
+    expect(ratedErr).toContain("Firmware fault");
+    expect(ratedErr).not.toContain("Link initializing");
+  });
+
   it("keeps an F004 procedure that shares the table's chunk (R5 F13)", () => {
     const chunks = cite([
       "F003 Power Loss Check input fuses.",

@@ -94,13 +94,14 @@ function ledState(value: string): string {
 }
 
 /** A state with no printed rate matches either rate; an explicit rate never matches the other.
- *  With `rated`, a rate the question names needs a row that prints that rate (#6430 F2). */
-export function sameLedState(question: string, row: string, rated = false): boolean {
+ *  `rated[i]` marks a lamp whose column prints rates: there a rate the question names needs a row
+ *  that prints that rate (#6430 F2). Another lamp's printed rate never sets it (#6430 R2 F3). */
+export function sameLedState(question: string, row: string, rated: readonly boolean[] = []): boolean {
   const asked = question.split("/");
   const printed = row.split("/");
   return asked.length === printed.length && asked.every((state, index) => state === printed[index] ||
     (state === "flashing" && printed[index].startsWith("flashing-")) ||
-    (!rated && printed[index] === "flashing" && state.startsWith("flashing-")));
+    (!rated[index] && printed[index] === "flashing" && state.startsWith("flashing-")));
 }
 
 type DiagnosticRowScope = { own: string[]; adjacent: string[]; excerpt: string };
@@ -233,9 +234,10 @@ function ledRows(lines: string[], indicators: readonly LampState[]): DiagnosticR
 function matchRows(rows: DiagnosticRow[], key: string): DiagnosticRowScope | null {
   if (rows.length === 0) return null;
   // A rate the question names needs a row printing that rate whenever the table prints rates for
-  // that lamp; a table that prints no rate keeps its plain flashing row (#6430 F2).
-  const askedRates = key.split("/").map((state) => state.startsWith("flashing-"));
-  const rated = rows.some((row) => row.key.split("/").some((state, index) => askedRates[index] && state.startsWith("flashing-")));
+  // that lamp; a lamp column that prints no rate keeps its plain flashing row (#6430 F2). Decided
+  // per lamp column: one lamp's printed rate says nothing about another's (#6430 R2 F3).
+  const rated = key.split("/").map((state, index) => state.startsWith("flashing-") &&
+    rows.some((row) => row.key.split("/")[index]?.startsWith("flashing-")));
   const own = rows.filter((row) => sameLedState(key, row.key, rated));
   return {
     own: own.map((row) => row.text),
@@ -270,6 +272,15 @@ export function diagnosticLampConditions(text: string): LampState[] {
     byLamp.set(condition.lamp, condition);
   }
   return [...byLamp.values()];
+}
+
+/** A passage that opens with a complete fault-code table row, so it continues a table split
+ *  across chunks. Layout evidence: the first line is cell-separated or ends as a sentence, and
+ *  names one code. A heading ("F004 troubleshooting", "F004 and F005:") is prose, not a row. */
+export function startsWithCodeRow(text: string): boolean {
+  const first = text.trimStart().split(/\r?\n/, 1)[0];
+  return CODE_ROW_START.test(first) && (first.includes("|") || /[.!?]\s*$/.test(first)) &&
+    diagnosticFaultCodes(first).length <= 1;
 }
 
 /** Exact diagnostic identifiers in a question or manual passage. */

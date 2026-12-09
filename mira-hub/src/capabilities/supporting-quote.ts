@@ -18,7 +18,7 @@ import { citationSourceKey } from "./citation-source-key";
 import { modelVisibleChunks } from "./context-selection";
 import { hasNegation } from "./manual-applicability";
 import { extractManualSafetyStatement } from "./manual-safety-statement";
-import { diagnosticFaultCodes, diagnosticLampConditions, diagnosticLampStates, diagnosticProsePassages, diagnosticRowScope, sameLedState } from "./table-rows";
+import { diagnosticFaultCodes, diagnosticLampConditions, diagnosticLampStates, diagnosticProsePassages, diagnosticRowScope, sameLedState, startsWithCodeRow } from "./table-rows";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Root } from "mdast";
@@ -650,7 +650,7 @@ export function supportingQuote(
 }
 
 type QuotableCitation = { citationId: string; quote: string | null };
-type PageChunk = { content: string; sourceUrl: string; sourcePage: number | null; docId?: string | null };
+type PageChunk = { content: string; sourceUrl: string; sourcePage: number | null; docId?: string | null; pageChunkOrder?: number | null };
 
 /** Chunk texts grouped by page exactly as buildCitations numbers them — key
  *  `${sourceUrl}::${sourcePage ?? ""}`, citationId = first-appearance order — so
@@ -696,16 +696,57 @@ function termOnPage(term: string, pageTokens: readonly string[]): boolean {
   return pageTokens.some((p) => p === term || (Math.min(p.length, term.length) >= 4 && (p.startsWith(term) || term.startsWith(p))));
 }
 
+type RowScope = NonNullable<ReturnType<typeof diagnosticRowScope>>;
+
+/** Diagnostic rows of each physical page, read across every model-visible chunk of that page in
+ *  printed chunk order (#6430 R2 F2): a fault table stored one row per chunk is still one table.
+ *  A chunk that opens with a complete fault-code row continues the previous chunk's table; any
+ *  other chunk is read on its own, so prose and headings never join a row. */
+function pageRowScopes(chunks: readonly PageChunk[], question: string): Map<string, RowScope> {
+  const byPage = new Map<string, PageChunk[]>();
+  for (const chunk of modelVisibleChunks(chunks)) {
+    const key = citationSourceKey(chunk);
+    byPage.set(key, [...(byPage.get(key) ?? []), chunk]);
+  }
+  const scopes = new Map<string, RowScope>();
+  for (const [key, page] of byPage) {
+    const ordered = page.every((chunk) => chunk.pageChunkOrder != null)
+      ? [...page].sort((a, b) => (a.pageChunkOrder ?? 0) - (b.pageChunkOrder ?? 0))
+      : page;
+    // Consecutive chunks that continue a table form one segment; every other chunk is read alone.
+    const segments = ordered.map((chunk) => chunk.content.slice(0, MODEL_VISIBLE_CHARS))
+      .reduce<string[]>((acc, part, index) => {
+        if (index > 0 && startsWithCodeRow(part)) acc[acc.length - 1] += "\n" + part;
+        else acc.push(part);
+        return acc;
+      }, []);
+    const found = segments.map((segment) => diagnosticRowScope(segment, question)).filter((scope) => scope !== null);
+    if (found.length > 0) {
+      scopes.set(key, {
+        own: found.flatMap((scope) => scope.own),
+        adjacent: found.flatMap((scope) => scope.adjacent),
+        excerpt: found.map((scope) => scope.excerpt).filter(Boolean).join("\n"),
+      });
+    }
+  }
+  return scopes;
+}
+
 /** Supply the same row text to the prompt and every citation reader. Keep physical page identity. */
 export function diagnosticEvidence<T extends PageChunk>(chunks: T[], question: string): T[] {
-  const scopes = new Map(modelVisibleChunks(chunks).map((chunk) =>
-    [chunk, diagnosticRowScope(chunk.content.slice(0, MODEL_VISIBLE_CHARS), question)] as const));
-  const scopedPages = new Set([...scopes].flatMap(([chunk, scope]) => scope ? [citationSourceKey(chunk)] : []));
-  if (scopedPages.size === 0) return chunks;
+  const pageScopes = pageRowScopes(chunks, question);
+  if (pageScopes.size === 0) return chunks;
+  const visible = new Set<PageChunk>(modelVisibleChunks(chunks));
   const codes = diagnosticLampConditions(question).length === 0 ? diagnosticFaultCodes(question) : [];
   return chunks.flatMap((chunk) => {
-    if (!scopedPages.has(citationSourceKey(chunk))) return [chunk];
-    const scope = scopes.get(chunk);
+    const pageScope = pageScopes.get(citationSourceKey(chunk));
+    if (!pageScope) return [chunk];
+    if (!visible.has(chunk)) return [];
+    const text = chunk.content.slice(0, MODEL_VISIBLE_CHARS);
+    const own = diagnosticRowScope(text, question);
+    // A chunk holding only part of a split table keeps just the selected rows it prints (#6430 R2 F2).
+    const scope = own ?? (codes.length === 1 && declaresFaultProcedure(text, codes[0]) ? null
+      : { excerpt: pageScope.own.filter((row) => text.includes(row)).join("\n") });
     if (scope?.excerpt) {
       // A paragraph in the table's own chunk headed by the requested fault alone is that
       // fault's procedure: keep it with the selected row under the same citation (R5 F13).
@@ -716,8 +757,7 @@ export function diagnosticEvidence<T extends PageChunk>(chunks: T[], question: s
     }
     // A separate passage headed by the requested fault alone is that fault's own procedure,
     // not a table row: keep it under the same physical page (R4 F11).
-    return scopes.has(chunk) && codes.length === 1 &&
-      declaresFaultProcedure(chunk.content.slice(0, MODEL_VISIBLE_CHARS), codes[0]) ? [chunk] : [];
+    return codes.length === 1 && declaresFaultProcedure(text, codes[0]) ? [chunk] : [];
   });
 }
 
@@ -726,13 +766,16 @@ export function withDiagnosticWarnings<T extends PageChunk>(scoped: T[], origina
   if (scoped === original) return scoped;
   const retained = new Set(scoped);
   const selectedPages = new Set(scoped.map(citationSourceKey));
+  const pageScopes = pageRowScopes(original, question);
   const warnings = modelVisibleChunks(original).flatMap((chunk) => {
     if (retained.has(chunk) || chunk.sourcePage == null || !selectedPages.has(citationSourceKey(chunk))) return [];
     const text = chunk.content.slice(0, MODEL_VISIBLE_CHARS);
     // A table chunk can also carry a separate warning paragraph. Read only the prose left
     // after every recognized row is removed, so no row's own advice becomes a warning.
-    const scope = diagnosticRowScope(text, question);
-    const rowLines = new Set((scope ? [...scope.own, ...scope.adjacent] : []).flatMap((row) => row.split(/\r?\n/).map((line) => line.trim())));
+    // Rows of a table split across chunks are rows too, not prose (#6430 R2 F2).
+    const scopes = [diagnosticRowScope(text, question), pageScopes.get(citationSourceKey(chunk))];
+    const rowLines = new Set(scopes.flatMap((scope) => scope ? [...scope.own, ...scope.adjacent] : [])
+      .flatMap((row) => row.split(/\r?\n/).map((line) => line.trim())));
     const segments = text.split(/\r?\n/).reduce<string[][]>((acc, line) => {
       if (rowLines.has(line.trim())) acc.push([]);
       else acc[acc.length - 1].push(line);
@@ -798,6 +841,19 @@ function faithfulClause(claim: string, source: string): boolean {
   return at === printed.length;
 }
 
+/** Every word of the claim appears, in order, in the clause. A prohibition of the full printed step
+ *  ("do not check the input fuses") also prohibits a shortening of it ("check fuses") (#6430 R2 F1). */
+function saysInOrder(claim: string, clause: string): boolean {
+  const printed = clause.split(" ");
+  let at = 0;
+  for (const word of claim.split(" ")) {
+    const next = printed.findIndex((p, i) => i >= at && termOnPage(word, [p]));
+    if (next < 0) return false;
+    at = next + 1;
+  }
+  return true;
+}
+
 /** A separately cited procedure must affirm the same clause under the exact fault identifier. */
 function citedFaultProcedureSupports(
   region: string,
@@ -817,7 +873,7 @@ function citedFaultProcedureSupports(
     return regions(page).some(([start, end]) => {
       const statement = page.slice(start, end);
       if (!hasNegation(statement)) return false;
-      if ((" " + faultClause(statement) + " ").includes(" " + claim + " ")) return true;
+      if (saysInOrder(claim, faultClause(statement))) return true;
       return diagnosticFaultCodes(statement).includes(faultCode) && !ownRows.some((row) => row.includes(statement.trim()));
     });
   });
@@ -834,7 +890,7 @@ function citedFaultProcedureSupports(
     if (!declaresFaultProcedure(text, faultCode)) return false;
     const statements = regions(text).map(([start, end]) => text.slice(start, end));
     if (statements.some((statement) => hasNegation(statement) &&
-      (diagnosticFaultCodes(statement).includes(faultCode) || (" " + faultClause(statement) + " ").includes(" " + claim + " ")))) {
+      (diagnosticFaultCodes(statement).includes(faultCode) || saysInOrder(claim, faultClause(statement))))) {
       return false;
     }
     return statements.some((statement) => {
@@ -857,9 +913,9 @@ export function diagnosticRowSupportGaps(
   visible: readonly PageChunk[],
   question: string,
 ): CitationSupportGap[] {
-  const scopes = modelVisibleChunks(original)
-    .map((chunk) => diagnosticRowScope(chunk.content.slice(0, MODEL_VISIBLE_CHARS), question))
-    .filter((scope) => scope !== null);
+  // Rows are bound per physical page, across chunks, so a table split one row per chunk
+  // still has neighbors to catch (#6430 R2 F2).
+  const scopes = [...pageRowScopes(original, question).values()];
   if (scopes.length === 0) return [];
   const own = scopes.flatMap((scope) => scope.own);
   const targetTerms = supportTerms(own.join(" "));
