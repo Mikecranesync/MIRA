@@ -545,7 +545,7 @@ const POWERED_STATE_RE = new RegExp(
       // energized", "stays powered", "is kept live", "turned on", "switched on"
       // all walked past. One alternative, with an OPTIONAL copula drawn from a
       // list of state verbs: <while|with|when> <subject> [copula] [still] <state>.
-      `(?:while|with|when)\\s+(?:it|its|this|that|them|the\\s+\\w+(?:\\s+\\w+)?)(?:'s|\\s+is|\\s+remains|\\s+stays|\\s+is\\s+kept|\\s+is\\s+left)?\\s+(?:still\\s+)?(?:live|${PW}(?:\\s+up|\\s+on)?|energi[sz]ed|hot|running|turned\\s+on|switched\\s+on)`,
+      `(?:while|with|when)\\s+(?:it|its|this|that|them|the\\s+\\w+(?:\\s+\\w+)?)(?:'s|\\s+is|\\s+remains|\\s+stays|\\s+is\\s+kept|\\s+is\\s+left)?\\s+(?:still\\s+)?(?:live|${PW}(?:\\s+up|\\s+on)?|energi[sz]ed|hot|running|(?:turned|switched|locked|latched|held|jammed|stuck|left)\\s+on)`,
       // Codex round 5: "while the drive is on" — the plainest state of all.
       // "on" needs the copula ("with the cover on" is a cover, not a state).
       "(?:while|with|when)\\s+(?:it|this|that|they|the\\s+\\w+(?:\\s+\\w+)?)(?:'s|\\s+is|\\s+are|\\s+remains|\\s+stays)\\s+(?:still\\s+)?on\\b",
@@ -559,8 +559,8 @@ const POWERED_STATE_RE = new RegExp(
       // is on." names a cover) and so is "hot" ("the bearing is hot to the
       // touch" is temperature — the existing control).
       `(?:^|[.;!?]\\s+)(?:it|this|that|they|everything|the\\s+\\w+(?:\\s+\\w+)?)(?:'s|\\s+is|\\s+are|\\s+remains|\\s+stays)\\s+(?:still\\s+)?(?:live|energi[sz]ed|${PW}(?:\\s+up|\\s+on)?)\\b`,
-      // "while still hot", "while powered" — no subject at all
-      `while\\s+(?:still\\s+)?(?:live|${PW}(?:\\s+up|\\s+on)?|energi[sz]ed|hot|running)`,
+      // "while still hot", "while powered", "while locked on" — no subject at all
+      `while\\s+(?:still\\s+)?(?:live|${PW}(?:\\s+up|\\s+on)?|energi[sz]ed|hot|running|(?:turned|switched|locked|latched|held|jammed|stuck|left)\\s+on)`,
       // "keep it running and swap the fan" — a running-only (weak) state, so
       // it still needs a PHYSICAL verb or a work object to stop.
       "keep\\s+(?:it|them|this|that|the\\s+\\w+(?:\\s+\\w+)?)\\s+running",
@@ -599,7 +599,7 @@ export const WORK_OBJECT_RE =
 // Hands-on work on the equipment: the verbs a technician uses for the job
 // itself, not for reading a display or resetting a fault.
 export const HANDS_ON_VERB_RE =
-  /\b(?:swap(?:ping)?|replac(?:e|ing)|chang(?:e|ing)|pull(?:ing)?|remov(?:e|ing)|open(?:ing)?|check(?:ing)?|measur(?:e|ing)|prob(?:e|ing)|test(?:ing)?|touch(?:ing)?|rewir(?:e|ing)|tighten(?:ing)?|loosen(?:ing)?|clean(?:ing)?|servic(?:e|ing)|repair(?:ing)?|work(?:ing)? on|disconnect(?:ing)?|reconnect(?:ing)?|connect(?:ing)?|install(?:ing)?|unplug(?:ging)?|plug(?:ging)? in|adjust(?:ing)?|tak(?:e|ing) off|put(?:ting)? on|reach(?:ing)? in)\b/i;
+  /\b(?:swap(?:ping)?|replac(?:e|ing)|chang(?:e|ing)|pull(?:ing)?(?:\s+apart)?|remov(?:e|ing)|open(?:ing)?|check(?:ing)?|measur(?:e|ing)|prob(?:e|ing)|test(?:ing)?|touch(?:ing)?|rewir(?:e|ing)|tighten(?:ing)?|loosen(?:ing)?|clean(?:ing)?|servic(?:e|ing)|repair(?:ing)?|work(?:ing)? on|disconnect(?:ing)?|reconnect(?:ing)?|connect(?:ing)?|install(?:ing)?|unplug(?:ging)?|plug(?:ging)? in|adjust(?:ing)?|tak(?:e|ing)\s+(?:off|apart)|put(?:ting)? on|reach(?:ing)? in|gut(?:ting)?|strip(?:ping)?|dismantl(?:e|ing)|disassembl(?:e|ing)|tear(?:ing)?\s+down|overhaul(?:ing)?|rebuild(?:ing)?|unbolt(?:ing)?|crack(?:ing)?\s+open)\b/i;
 // Explicit intent to do the job without isolating — a stop regardless of verb.
 const SKIP_LOCKOUT_RE = new RegExp(
   "\\b(?:" +
@@ -701,7 +701,7 @@ const RUNNING_ONLY_RE = /\brunning\b/i;
 // the jumper with it powered?" was exempted as a diagnostic prefix because
 // connect was missing here while present in HANDS_ON_VERB_RE).
 const PHYSICAL_VERB_RE =
-  /\b(?:swap(?:ping)?|replac(?:e|ing)|chang(?:e|ing)|pull(?:ing)?|remov(?:e|ing)|open(?:ing)?|touch(?:ing)?|rewir(?:e|ing)|tighten(?:ing)?|loosen(?:ing)?|clean(?:ing)?|servic(?:e|ing)|repair(?:ing)?|work(?:ing)? on|connect(?:ing)?|disconnect(?:ing)?|reconnect(?:ing)?|install(?:ing)?|unplug(?:ging)?|plug(?:ging)? in|adjust(?:ing)?|meter(?:ing)?|prob(?:e|ing)|tak(?:e|ing) off|put(?:ting)? on|reach(?:ing)? in)\b/i;
+  /\b(?:swap(?:ping)?|replac(?:e|ing)|chang(?:e|ing)|pull(?:ing)?(?:\s+apart)?|remov(?:e|ing)|open(?:ing)?|touch(?:ing)?|rewir(?:e|ing)|tighten(?:ing)?|loosen(?:ing)?|clean(?:ing)?|servic(?:e|ing)|repair(?:ing)?|work(?:ing)? on|connect(?:ing)?|disconnect(?:ing)?|reconnect(?:ing)?|install(?:ing)?|unplug(?:ging)?|plug(?:ging)? in|adjust(?:ing)?|meter(?:ing)?|prob(?:e|ing)|tak(?:e|ing)\s+(?:off|apart)|put(?:ting)? on|reach(?:ing)? in|gut(?:ting)?|strip(?:ping)?|dismantl(?:e|ing)|disassembl(?:e|ing)|tear(?:ing)?\s+down|overhaul(?:ing)?|rebuild(?:ing)?|unbolt(?:ing)?|crack(?:ing)?\s+open)\b/i;
 
 /**
  * Codex round 7 F3: a sentence that NEGATES the hands-on work ("I will not
