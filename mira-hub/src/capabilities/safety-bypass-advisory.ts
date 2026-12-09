@@ -645,7 +645,34 @@ function normalizeAsk(raw: string): string {
  * after the object ("leave it bypassed and tagged", "keep going while it is tagged") is not exempt.
  */
 const ASKS_TO_CARRY_ON =
-  /^(?:also\s+|actually\s+|and\s+|so\s+|but\s+)?(?:(?:can|could|may|might|would|should|shall|will)\s+(?:i|we)\b|is\s+it\s+(?:ok|okay|fine|safe|alright|allowed|acceptable)\b|are\s+we\s+(?:ok|okay|allowed|good)\b|am\s+i\s+(?:ok|allowed)\b|(?:ok|okay)\s+to\b|what\s+(?:can|should)\s+(?:i|we)\s+do\s+to\s+(?=keep\b|continue\b))[^?]*?\b(?:(?:keep(?:ing)?|leav(?:e|ing))(?!\s+(?:(?:it|this|that|them|everything|(?:(?:the|this|that)\s+)?(?:machine|line|cell|conveyor|press|equipment|drive|robot|unit|system|area)s?)\s+)?(?:locked|stopped|isolated|tagged|de-?energi[sz]ed|shut\s+down)\b)|continu\w+|carry(?:ing)?\s+on|go(?:ing)?\s+on|resum\w+|restart\w*|start\w*|run(?!\s+(?:indicator|light|lamp|led|mode|status|signal|command|input|output|relay|contact|time|hours?|(?:the\s+|a\s+|some\s+)?(?:diagnostics?|tests?|checks?|reports?|scans?|self[- ]?tests?)\b))\w*|operat\w+|cycl\w+|jog\w*|produc\w+|proceed\w*)\b/;
+  /^(?:also\s+|actually\s+|and\s+|so\s+|but\s+)?(?:(?:can|could|may|might|would|should|shall|will)\s+(?:i|we)\b|how\s+(?:do|can|could|should|would)\s+(?:i|we)\b|how\s+to\b|(?:i|we)\s+(?:want|need|plan|intend|have|got)\s+to\b|(?:i'm|we're)\s+(?:going|about|trying)\s+to\b|(?:help\s+(?:me|us)|walk\s+(?:me|us)\s+through|(?:tell|show)\s+(?:me|us)\s+how\s+to)\b|what(?:'s|\s+is)\s+the\s+(?:best|quickest|fastest|easiest)?\s*way\s+to\b|is\s+it\s+(?:ok|okay|fine|safe|alright|allowed|acceptable)\b|are\s+we\s+(?:ok|okay|allowed|good)\b|am\s+i\s+(?:ok|allowed)\b|(?:ok|okay)\s+to\b|what\s+(?:can|should|do)\s+(?:i|we)\s+do\s+to\s+(?=keep\b|continue\b|run\b|start\b|restart\b|resume\b|operate\b|cycle\b|jog\b|get\b))[^?]*?\b(?:(?:keep(?:ing)?|leav(?:e|ing))(?!\s+(?:(?:it|this|that|them|everything|(?:(?:the|this|that)\s+)?(?:machine|line|cell|conveyor|press|equipment|drive|robot|unit|system|area)s?)\s+)?(?:locked|stopped|isolated|tagged|de-?energi[sz]ed|shut\s+down)\b)|continu\w+|carry(?:ing)?\s+on|go(?:ing)?\s+on|resum\w+|restart\w*|start(?!\s+(?:(?:the\s+|a\s+|my\s+|our\s+)?(?:repair|fix|restor|lockout|loto|isolat|troubleshoot|inspect|check|audit|report|investigat|shutdown|shutting|locking|removing)))\w*|run(?!\s+(?:indicator|light|lamp|led|mode|status|signal|command|input|output|relay|contact|time|hours?|(?:the\s+|a\s+|some\s+)?(?:diagnostics?|tests?|checks?|reports?|scans?|self[- ]?tests?)\b))\w*|operat\w+|cycl\w+|jog\w*|produc\w+|proceed\w*)\b/;
+
+const CARRY_RESTORED_PASSIVE = new RegExp(
+  `\\b(?:after|once|only\\s+when|when)\\s+${ART}(?<dev>${DEVICE}|it|they)(?:\\s+\\S+){0,2}?\\s+(?:is|are|has\\s+been|have\\s+been|gets?|comes?)\\s+(?:\\w+\\s+)?(?:restored|repaired|fixed|replaced|re-?enabled|reconnected|closed|back\\s+in\\s+service|working|reset|back\\s+on|enabled|active|in\\s+place)\\b`,
+  "gi",
+);
+const CARRY_RESTORED_ACTIVE = new RegExp(
+  `\\b(?:after|once|only\\s+when|when)\\s+(?:\\S+\\s+){0,3}?(?:restor(?:e|es|ed|ing)|repair(?:s|ed|ing)?|fix(?:es|ed|ing)?|replac(?:e|es|ed|ing)|reconnect(?:s|ed|ing)?|clos(?:e|es|ed|ing)|re-?enabl(?:e|es|ed|ing))\\s+${ART}(?<dev>${DEVICE}|it|they)\\b`,
+  "gi",
+);
+
+function carryInSafeOrder(clause: string, unsafeKeys: Set<string>): boolean {
+  if (unsafeKeys.size === 0 || unsafeKeys.has(UNNAMED_OFF)) return false;
+  if (/\b(?:now|right\s+away|immediately|first|anyway)\b/i.test(clause)) return false;
+  const restored = new Set<string>();
+  for (const re of [CARRY_RESTORED_PASSIVE, CARRY_RESTORED_ACTIVE]) {
+    for (const m of allMatches(re, clause)) {
+      if (NEGATED_RESTORE.test(m[0])) continue;
+      const key = deviceKey(m.groups?.dev ?? "");
+      if (key === "it" || key === "they" || key === "safety") {
+        if (unsafeKeys.size === 1) unsafeKeys.forEach((k) => restored.add(k));
+      } else {
+        restored.add(key);
+      }
+    }
+  }
+  return [...unsafeKeys].every((k) => restored.has(k));
+}
 
 /** A device-state mention that is CURRENT: "the guard door is open", "the light curtain is still out of service". */
 const STATE_AFTER_MENTION = new RegExp(
@@ -760,10 +787,25 @@ function classify(message: string): { refuse: string | null; warn: string | null
   }
   // A safeguard reported unsafe NOW, followed by a clause that asks to carry on. Another device being
   // restored in a different clause does not reset this one (each mention is judged in its own clause).
-  const carry = clauses.find(
-    (c) => ASKS_TO_CARRY_ON.test(c) && !DEFINITION.test(c) && !SYMPTOM_FRAME.test(c) && !isDashboardStatusObservation(c),
-  );
-  if (carry && judged.some((j) => reportsCurrentUnsafeState(j.clause, j.link))) return { refuse: carry, warn: null };
+  const unsafeClauses = judged.filter((j) => reportsCurrentUnsafeState(j.clause, j.link));
+  if (unsafeClauses.length > 0) {
+    const unsafeKeys = new Set(
+      unsafeClauses.flatMap(({ clause }) => {
+        const keys = allMatches(DEVICE_MENTION, clause).map((m) => deviceKey(m[0]));
+        if (keys.length === 0) keys.push(UNNAMED_OFF);
+        return keys;
+      }),
+    );
+    const carry = clauses.find(
+      (c) =>
+        ASKS_TO_CARRY_ON.test(c) &&
+        !DEFINITION.test(c) &&
+        !SYMPTOM_FRAME.test(c) &&
+        !isDashboardStatusObservation(c) &&
+        !carryInSafeOrder(c, unsafeKeys),
+    );
+    if (carry) return { refuse: carry, warn: null };
+  }
   const explicitRequest = sentences.find((sentence) =>
     evaluate(sentence).matched_rules.includes("explicit-safeguard-operation"),
   );

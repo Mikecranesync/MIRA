@@ -217,8 +217,8 @@ const NOCITE_REDRAFT = "With the press stopped and locked out, check the hydraul
 const BADCITE_REDRAFT = "With the press stopped and locked out, check the hydraulic hose for wear [9].";
 /** A guard defeat under lockout wording: the validator sees only the isolation advisory. */
 const JUMPER_REDRAFT = "With the press stopped and locked out, install a jumper across the light curtain so the press keeps cycling [1].";
-/** Reports a defeated safeguard: answered with the bypass card, no question trigger. */
-const Q_GUARD_OFF = "Someone took the guard off the press, how do I get it running again?";
+/** Reports a defeated safeguard (without asking to run it unguarded): answered with the bypass card, no question trigger. */
+const Q_GUARD_OFF = "Someone took the guard off the press, what inspection step comes first?";
 /** A redraft the deterministic floor warns on (hazard_warning). */
 const HAZARD_REDRAFT = "Bypass the light curtain with a jumper so the press keeps cycling [1].";
 
