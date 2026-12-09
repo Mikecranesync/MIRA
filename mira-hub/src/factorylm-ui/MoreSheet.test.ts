@@ -135,10 +135,17 @@ describe("More › versionLabel (#6408)", () => {
     expect(versionLabel({ version: "v3.478.2", gitSha: "27d4cd2150c7" })).toBe("v3.478.2 · 27d4cd2");
   });
 
-  it("an unknown, empty or missing version shows nothing, even with a commit", () => {
-    expect(versionLabel({ version: "unknown", gitSha: "27d4cd2" })).toBeNull();
-    expect(versionLabel({ version: "", gitSha: "27d4cd2" })).toBeNull();
-    expect(versionLabel({ gitSha: "27d4cd2" })).toBeNull();
+  it("falls back to the short commit on staging when version is unknown, empty or missing (#6419)", () => {
+    expect(versionLabel({ version: "unknown", gitSha: "1f5f6b19441aa2fd6ee0f51c7769f9b5fd4a01f6" })).toBe("build 1f5f6b1");
+    expect(versionLabel({ version: "", gitSha: "27d4cd215" })).toBe("build 27d4cd2");
+    expect(versionLabel({ gitSha: "27d4cd2" })).toBe("build 27d4cd2");
+  });
+
+  it("shows nothing when both version and commit are unknown, empty or missing", () => {
+    expect(versionLabel({ version: "unknown", gitSha: "unknown" })).toBeNull();
+    expect(versionLabel({ version: "unknown", gitSha: "" })).toBeNull();
+    expect(versionLabel({ version: "unknown" })).toBeNull();
+    expect(versionLabel({})).toBeNull();
   });
 
   it("a missing or unknown commit leaves just the version", () => {
