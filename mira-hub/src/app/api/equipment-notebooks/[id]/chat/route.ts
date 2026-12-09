@@ -784,14 +784,183 @@ const MIN_CITED_ANSWER_CHARS = 25;
  * only `[n]` sits INSIDE the limitation clause has nothing left after the drop,
  * and an invented `[9]` resolves to no shipped citation. Exported for tests.
  */
+/**
+ * Strip orphaned `[n]` citation markers from prose while leaving fenced
+ * (backtick and tilde, including inside blockquotes and lists) and
+ * matching-run inline code spans untouched (#6405, #6422). Used when a turn
+ * ships zero citations (refusal, general-reasoning, or rejected replacement)
+ * so raw `[1][3]` never appears beside a "not grounded" caption with no
+ * clickable page chips.
+ */
+function stripProseCitations(prose: string): string {
+  return prose
+    .replace(/[ \t]*\[\d+\]/g, "")
+    .replace(/([ \t]+)([.,;:!?])/g, "$2");
+}
+
+const CONTAINER_FENCE_OPEN_RE =
+  /^((?: {0,3}> ?)*(?: {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+(?: {0,3}> ?)*)?[ \t]*)(`{3,}|~{3,})([^\n]*)$/;
+
+function stripBlockquoteMarkers(line: string, maxDepth: number): { depth: number; rest: string } {
+  let rest = line;
+  let depth = 0;
+  while (depth < maxDepth) {
+    const m = /^ {0,3}> ?/.exec(rest);
+    if (!m) break;
+    rest = rest.slice(m[0].length);
+    depth++;
+  }
+  return { depth, rest };
+}
+
+export function stripOrphanCitationMarkers(text: string): string {
+  const out: string[] = [];
+  let proseStart = 0;
+  let i = 0;
+  const n = text.length;
+
+  while (i < n) {
+    // Fenced code blocks at line start, including inside blockquotes and list items.
+    if (i === 0 || text[i - 1] === "\n") {
+      const lineEnd = text.indexOf("\n", i);
+      const rawLine = lineEnd === -1 ? text.slice(i) : text.slice(i, lineEnd);
+      const cleanLine = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+      const open = CONTAINER_FENCE_OPEN_RE.exec(cleanLine);
+      if (open) {
+        const prefix = open[1] ?? "";
+        const fence = open[2] ?? "";
+        const info = open[3] ?? "";
+        const ch = fence[0];
+        const fenceLen = fence.length;
+        // CommonMark: backtick fence info strings cannot contain backticks.
+        if (ch === "~" || !info.includes("`")) {
+          const bqDepth = (prefix.match(/>/g) ?? []).length;
+          if (i > proseStart) out.push(stripProseCitations(text.slice(proseStart, i)));
+          let scan = lineEnd === -1 ? n : lineEnd + 1;
+          let blockEnd = n;
+          while (scan < n) {
+            const nextNl = text.indexOf("\n", scan);
+            const nextRaw = nextNl === -1 ? text.slice(scan) : text.slice(scan, nextNl);
+            const nextClean = nextRaw.endsWith("\r") ? nextRaw.slice(0, -1) : nextRaw;
+            const { depth, rest } = stripBlockquoteMarkers(nextClean, bqDepth);
+            if (bqDepth > 0 && depth < bqDepth) {
+              // The blockquote container ended without an explicit closing fence.
+              blockEnd = scan;
+              break;
+            }
+            const trimmed = rest.trim();
+            if (trimmed.length >= fenceLen && [...trimmed].every((c) => c === ch)) {
+              blockEnd = nextNl === -1 ? n : nextNl + 1;
+              break;
+            }
+            if (nextNl === -1) break;
+            scan = nextNl + 1;
+          }
+          out.push(text.slice(i, blockEnd));
+          i = blockEnd;
+          proseStart = i;
+          continue;
+        }
+      }
+    }
+
+    // Inline code spans: opening run of N backticks closed by exact run of N backticks.
+    if (text[i] === "`") {
+      let runEnd = i;
+      while (runEnd < n && text[runEnd] === "`") runEnd++;
+      const ticks = runEnd - i;
+      let search = runEnd;
+      let closeEnd = -1;
+      while (search < n) {
+        const nextTick = text.indexOf("`", search);
+        if (nextTick === -1) break;
+        let closeRunEnd = nextTick;
+        while (closeRunEnd < n && text[closeRunEnd] === "`") closeRunEnd++;
+        if (closeRunEnd - nextTick === ticks) {
+          closeEnd = closeRunEnd;
+          break;
+        }
+        search = closeRunEnd;
+      }
+      if (closeEnd !== -1) {
+        if (i > proseStart) out.push(stripProseCitations(text.slice(proseStart, i)));
+        out.push(text.slice(i, closeEnd));
+        i = closeEnd;
+        proseStart = i;
+        continue;
+      }
+      i = runEnd;
+      continue;
+    }
+
+    i++;
+  }
+
+  if (proseStart < n) out.push(stripProseCitations(text.slice(proseStart)));
+  return out.join("");
+}
+
+/** Source-attribution, evidence-availability, search-meta, or scope-limitation
+ *  statements describe what was searched or loaded rather than answering the
+ *  technician's question, so a citation on one must never override a refusal
+ *  (#6422 R2 F1). */
+const EVIDENCE_META_CLAUSE_RE = new RegExp(
+  [
+    String.raw`\bonly\s+(?:[a-z0-9/_-]+\s+){0,4}(?:excerpts?|sources?|references?|documents?|documentation|manuals?|pages?|data ?sheets?|materials?)\b`,
+    String.raw`\b(?:is|are|was|were)\s+(?:the\s+)?(?:only\s+)?(?:available|provided|supplied|selected|loaded|attached|uploaded)\b`,
+    String.raw`\b(?:excerpts?|sources?|references?|documents?|documentation|manuals?|pages?|data ?sheets?|materials?)\s+(?:is|are|was|were)\s+(?:the\s+)?(?:only\b|available\b|provided\b|supplied\b|selected\b|loaded\b|attached\b|uploaded\b)`,
+    String.raw`\b(?:i|we)\s+(?:checked|searched|reviewed|looked\s+(?:at|in|through)|examined|inspected|found\s+only|have\s+only)\b`,
+    String.raw`\b(?:only|merely)\s+(?:lists?|mentions?|covers?|contains?|includes?|shows?|has|discusses?|describes?)\b`,
+    String.raw`^(?:according\s+to|based\s+on|per|from|in|see)\s+(?:the\s+)?(?:supplied|provided|selected|attached|loaded|available)?\s*(?:excerpts?|sources?|references?|documents?|documentation|manuals?|pages?|data ?sheets?|materials?)\b[^,;:]*$`,
+  ].join("|"),
+  "i",
+);
+
+function isEvidenceMetaStatement(clause: string): boolean {
+  const plain = refusalText(clause.replace(/\s*\[\d+\]/g, " ")).replace(/\s+/g, " ").trim();
+  if (!EVIDENCE_PHRASE_RE.test(plain)) return false;
+  return EVIDENCE_META_CLAUSE_RE.test(plain);
+}
+
 export function isCitedPartialAnswer(answer: string, citations: EvidenceCitation[]): boolean {
-  const kept = answer
-    .split(/(?<=[.!?])\s+/)
-    .filter((sentence) => !sentenceIsRefusal(sentence))
-    .join(" ")
-    .trim();
-  if (kept.replace(/\s*\[\d+\]/g, "").trim().length < MIN_CITED_ANSWER_CHARS) return false;
-  return citationsUsedInAnswer(kept, citations).length > 0;
+  const kept: string[] = [];
+  for (const sentence of answer.split(/(?<=[.!?])\s+/)) {
+    const trimmed = sentence.trim();
+    if (!trimmed) continue;
+    if (!trimmed.includes(";")) {
+      if (!sentenceIsRefusal(trimmed) && !isEvidenceMetaStatement(trimmed)) {
+        kept.push(trimmed);
+      }
+      continue;
+    }
+    const clauses = trimmed.split(/;\s+/).map((c) => c.trim()).filter(Boolean);
+    const sentenceHasEvidence = EVIDENCE_PHRASE_RE.test(refusalText(trimmed));
+    // If any clause is a pronoun-led / dependent refusal (refusal phrasing
+    // without its own evidence noun, inheriting the evidence subject across
+    // the semicolon), drop the whole sentence.
+    if (
+      sentenceHasEvidence &&
+      clauses.some((clause) => {
+        const folded = refusalText(clause);
+        return refusalPhraseIn(folded) && !EVIDENCE_PHRASE_RE.test(folded);
+      })
+    ) {
+      continue;
+    }
+    const hasRefusalClause = clauses.some((clause) => sentenceIsRefusal(clause));
+    for (const clause of clauses) {
+      if (sentenceIsRefusal(clause) || isEvidenceMetaStatement(clause)) continue;
+      // When a semicolon sentence contains a refusal clause, any salvaged
+      // sibling clause must independently provide technical guidance/facts
+      // rather than merely attributing or describing the source document.
+      if (hasRefusalClause && EVIDENCE_PHRASE_RE.test(refusalText(clause))) continue;
+      kept.push(clause);
+    }
+  }
+  const citedFragments = kept.filter((frag) => citationsUsedInAnswer(frag, citations).length > 0);
+  if (citedFragments.length === 0) return false;
+  const citedText = citedFragments.join(" ").replace(/\s*\[\d+\]/g, "").trim();
+  return citedText.length >= MIN_CITED_ANSWER_CHARS;
 }
 
 /**
@@ -5943,7 +6112,7 @@ async function handleChatTurn(
       // sources, so any [n] the model emitted anyway points at nothing and would
       // render as a citation chip in mira-mobile. Strip the markers rather than
       // ship a chip that resolves to no document.
-      if (!docGrounded) answerText = answerText.replace(/\s*\[\d+\]/g, "");
+      if (!docGrounded) answerText = stripOrphanCitationMarkers(answerText);
 
       // B2/B3 (#3790/#3787, PR #3791): pre-display validation on the COMPLETE
       // candidate. Under the gate nothing has been released yet, so a rejected
@@ -6581,6 +6750,12 @@ async function handleChatTurn(
         message,
       );
       const emittedCitations = quoted.citations;
+      // #6405: when a gated turn ships zero citations (e.g. a refusal or
+      // replacement), never leak raw `[1][3]` markers into the displayed or
+      // persisted answer text without matching page chips.
+      if (gate && served && emittedCitations.length === 0 && hygieneFailure === null) {
+        answerText = stripOrphanCitationMarkers(answerText);
+      }
       // #4508: the manual's own safety statement (WARNING/CAUTION/… or narrow
       // hazard prose) on a page the answer CITES. Read from the emitted
       // citations only — empty on refused/rejected/unsafe turns, so the stop
