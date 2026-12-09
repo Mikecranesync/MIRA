@@ -66,9 +66,9 @@ describe("bundled offline drive packs", () => {
   it("includes all bundled packs and excludes ABB DSP overloads from the crosswalk", () => {
     expect(db.prepare(
       "SELECT COUNT(DISTINCT doc_id) AS packs, COUNT(*) AS items FROM pack_items",
-    ).get()).toMatchObject({ packs: 122, items: 3567 });
+    ).get()).toMatchObject({ packs: 129, items: 3752 });
     expect(db.prepare("SELECT COUNT(*) AS mappings FROM concept_mappings").get())
-      .toMatchObject({ mappings: 351 });
+      .toMatchObject({ mappings: 484 });
     expect(db.prepare(`
       SELECT DISTINCT doc_id FROM pack_items
       WHERE doc_id IN (
@@ -298,5 +298,21 @@ describe("bundled offline drive packs", () => {
     const result = await answerOffline("PowerFlex 400 F200001", search);
     expect(result.evidenceLabel).toBe("OFFLINE — General Guidance");
     expect(result.citations).toEqual([]);
+  });
+
+  it("matches Magnetek overcurrent via Rosetta Stone concepts and manufacturer FTS5", async () => {
+    const result = await answerOffline("Magnetek overcurrent", search);
+    expect(result.answer).toContain("Over Current");
+    expect(result.answer).toContain("MAGNETEK_IMPULSE_G_MINI");
+    expect(result.evidenceLabel).toBe("OFFLINE — Pack Reference");
+  });
+
+  it("surfaces verbatim-cited technical specs including ambient temperature and RX3i interfaces", async () => {
+    const temp = await answerOffline("Magnetek Ambient Operating Temperature", search);
+    expect(temp.answer).toContain("Ambient Operating Temperature");
+    expect(temp.answer).toContain("MAGNETEK_IMPULSE_G_MINI");
+    const rx3i = await answerOffline("RX3i Network Interfaces", search);
+    expect(rx3i.answer).toContain("Network Interfaces");
+    expect(rx3i.answer).toContain("EMERSON_PACSYSTEMS_RX3I_IO_DATASHEET, printed p. 2, PDF p. 2");
   });
 });

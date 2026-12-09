@@ -2,7 +2,7 @@ import { Capacitor } from "@capacitor/core";
 import { Preferences } from "@capacitor/preferences";
 import { CapacitorSQLite, SQLiteConnection, type SQLiteDBConnection } from "@capacitor-community/sqlite";
 
-export const OFFLINE_PACK_SHA256 = "ce47239584e1cc9695ccc10caa354ca053356ae4de0a1e7708842910cb690431";
+export const OFFLINE_PACK_SHA256 = "57f0ab38eda6055e6b4ee1f94ede2684331cb2fb0a0153919de8815272de7581";
 
 const DATABASE = "mira_offline_packs";
 const INSTALLED_PACK_KEY = "flm.public-offline-pack.sha256.v1";
@@ -93,12 +93,12 @@ const SEARCH_ITEMS = `
     AND (? = '' OR instr(' ' || lower(i.code) || ' ', ' ' || ? || ' ') > 0)
     AND (? = '' OR (' ' || lower(i.series) || ' ') LIKE ?)
     AND (? = '' OR instr(?, ' ' || lower(i.code) || ' ') > 0)
-    AND i.kind IN ('fault', 'parameter', 'guide', 'safety_caution')
+    AND i.kind IN ('fault', 'parameter', 'guide', 'safety_caution', 'spec')
   ORDER BY
     CASE WHEN i.provenance_tier = 'manual_cited' AND
       (nullif(trim(i.printed_page), '') IS NOT NULL OR nullif(trim(i.pdf_page), '') IS NOT NULL)
       THEN 0 ELSE 1 END,
-    bm25(pack_items_fts, 0, 4, 7, 5, 0, 0), i.id
+    bm25(pack_items_fts, 0, 4, 4, 7, 5, 0, 0, 3), i.id
   LIMIT 5`;
 
 const CROSSWALK = `
@@ -148,7 +148,7 @@ export async function searchPack(question: string, query: QueryPack): Promise<Pa
   if (tokens.length === 0) return { kind: "lookup", items: [] };
 
   const code = source ? (text.match(/\b[a-z]+\d+(?:[.-]\d+)*\b/)?.[0] ?? "") : "";
-  const fts = `{doc_id series code title}: (${tokens.map((token) => `"${token}"`).join(" AND ")})`;
+  const fts = `{doc_id manufacturer series code title concepts}: (${tokens.map((token) => `"${token}"`).join(" AND ")})`;
   const series = source ? source.series.replace("%", "% ") + " %" : "";
   const items = await query<PackItem>(SEARCH_ITEMS, [fts, code, code, series, series, "", ""]);
   if (items.length || source) return { kind: "lookup", items };
