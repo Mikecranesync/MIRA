@@ -427,13 +427,29 @@ app.get("/posthog-init.js", (c) => {
       "window.posthog={capture:function(){},identify:function(){},init:function(){},reset:function(){}};\n",
     );
   }
-  // Stock PostHog snippet, plus a tiny convenience: track clicks on any
-  // [data-cta] element so marketing CTAs show up in funnels without the
-  // HTML having to call posthog.capture() manually.
+  // Stock PostHog snippet, guarded against automated browsers (Playwright/SAT/
+  // Grokbot/headless scrapers via navigator.webdriver), explicit synthetic runs
+  // (?synthetic=1), and opted-out internal devices (?flm_internal=1 sets
+  // localStorage.flm_internal='1'; ?flm_internal=0 clears it). Also tracks
+  // clicks on any [data-cta] element for human visitors.
   return c.body(
+    "(function(){\n" +
+    "var noop={capture:function(){},identify:function(){},init:function(){},reset:function(){}};\n" +
+    "var skip=false;\n" +
+    "try{\n" +
+    "  var q=(typeof location!=='undefined'&&location&&location.search)?String(location.search):'';\n" +
+    "  if(/[?&]flm_internal=1(?:&|$)/.test(q)&&typeof localStorage!=='undefined'&&localStorage){localStorage.setItem('flm_internal','1');}\n" +
+    "  if(/[?&]flm_internal=0(?:&|$)/.test(q)&&typeof localStorage!=='undefined'&&localStorage){localStorage.removeItem('flm_internal');}\n" +
+    "  var isWebdriver=typeof navigator!=='undefined'&&navigator&&navigator.webdriver===true;\n" +
+    "  var isSynthetic=/[?&]synthetic=(?:1|true)(?:&|$)/i.test(q);\n" +
+    "  var isInternal=typeof localStorage!=='undefined'&&localStorage&&localStorage.getItem('flm_internal')==='1';\n" +
+    "  if(isWebdriver||isSynthetic||isInternal){skip=true;}\n" +
+    "}catch(_e){}\n" +
+    "if(skip){window.posthog=noop;return;}\n" +
     "!function(t,e){var o,n,p,r;e.__SV||(window.posthog=e,e._i=[],e.init=function(i,s,a){function g(t,e){var o=e.split(\".\");2==o.length&&(t=t[o[0]],e=o[1]),t[e]=function(){t.push([e].concat(Array.prototype.slice.call(arguments,0)))}}(p=t.createElement(\"script\")).type=\"text/javascript\",p.crossOrigin=\"anonymous\",p.async=!0,p.src=s.api_host.replace(\".i.posthog.com\",\"-assets.i.posthog.com\")+\"/static/array.js\",(r=t.getElementsByTagName(\"script\")[0]).parentNode.insertBefore(p,r);var u=e;for(void 0!==a?u=e[a]=[]:a=\"posthog\",u.people=u.people||[],u.toString=function(t){var e=\"posthog\";return\"posthog\"!==a&&(e+=\".\"+a),t||(e+=\" (stub)\"),e},u.people.toString=function(){return u.toString(1)+\".people (stub)\"},o=\"init capture register register_once register_for_session unregister unregister_for_session getFeatureFlag getFeatureFlagPayload isFeatureEnabled reloadFeatureFlags updateEarlyAccessFeatureEnrollment getEarlyAccessFeatures on onFeatureFlags onSurveysLoaded onSessionId getSurveys getActiveMatchingSurveys renderSurvey canRenderSurvey canRenderSurveyAsync identify setPersonProperties group resetGroups setPersonPropertiesForFlags resetPersonPropertiesForFlags setGroupPropertiesForFlags resetGroupPropertiesForFlags reset get_distinct_id getGroups get_session_id get_session_replay_url alias set_config startSessionRecording stopSessionRecording sessionRecordingStarted captureException loadToolbar get_property getSessionProperty createPersonProfile opt_in_capturing opt_out_capturing has_opted_in_capturing has_opted_out_capturing clear_opt_in_out_capturing\".split(\" \"),n=0;n<o.length;n++)g(u,o[n]);e._i.push([i,s,a])},e.__SV=1)}(document,window.posthog||[]);\n" +
     `posthog.init(${JSON.stringify(key)}, { api_host: ${JSON.stringify(POSTHOG_HOST)}, person_profiles: "identified_only", capture_pageview: true, disable_session_recording: true });\n` +
-    "document.addEventListener('click', function(e){var el=e.target.closest('[data-cta]');if(el){posthog.capture('cta_click',{cta:el.getAttribute('data-cta'),href:el.getAttribute('href')||null,page:location.pathname});}}, {capture:true});\n",
+    "document.addEventListener('click', function(e){var el=e.target.closest('[data-cta]');if(el){posthog.capture('cta_click',{cta:el.getAttribute('data-cta'),href:el.getAttribute('href')||null,page:location.pathname});}}, {capture:true});\n" +
+    "})();\n",
   );
 });
 

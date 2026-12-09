@@ -68,7 +68,7 @@ async function withWebServer(key: string | undefined, check: (url: string) => Pr
   }
 }
 
-function executeSnippet(script: string) {
+function executeSnippet(script: string, extraGlobals: Record<string, unknown> = {}) {
   const assets: string[] = [];
   const listeners: string[] = [];
   const browser: Record<string, unknown> = {
@@ -79,6 +79,7 @@ function executeSnippet(script: string) {
       }],
       addEventListener: (event: string) => listeners.push(event),
     },
+    ...extraGlobals,
   };
   browser.window = browser;
   runInNewContext(script, browser, { timeout: 1000 });
@@ -116,6 +117,39 @@ describe("/posthog-init.js executable HTTP contract", () => {
       expect(options.person_profiles).toBe("identified_only");
       expect(assets).toEqual(["https://analytics.invalid/static/array.js"]);
       expect(listeners).toEqual(["click"]);
+    });
+  }, 15000);
+
+  test("suppresses analytics for automated webdriver browsers, synthetic queries, and internal opt-out", async () => {
+    await withWebServer("phc_live_key_test", async (url) => {
+      const response = await fetch(new URL("/posthog-init.js", url));
+      const script = await response.text();
+
+      const wd = executeSnippet(script, { navigator: { webdriver: true } });
+      expect(wd.analytics._i).toBeUndefined();
+      expect(wd.assets).toEqual([]);
+      expect(wd.listeners).toEqual([]);
+
+      const syn = executeSnippet(script, { location: { search: "?synthetic=1" } });
+      expect(syn.analytics._i).toBeUndefined();
+      expect(syn.assets).toEqual([]);
+
+      const store = new Map<string, string>();
+      const localStorage = {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => { store.set(k, v); },
+        removeItem: (k: string) => { store.delete(k); },
+      };
+      const optOut = executeSnippet(script, { location: { search: "?flm_internal=1" }, localStorage });
+      expect(optOut.analytics._i).toBeUndefined();
+      expect(store.get("flm_internal")).toBe("1");
+
+      const repeatVisit = executeSnippet(script, { location: { search: "" }, localStorage });
+      expect(repeatVisit.analytics._i).toBeUndefined();
+
+      const optBackIn = executeSnippet(script, { location: { search: "?flm_internal=0" }, localStorage });
+      expect(optBackIn.analytics._i).toHaveLength(1);
+      expect(store.has("flm_internal")).toBe(false);
     });
   }, 15000);
 
