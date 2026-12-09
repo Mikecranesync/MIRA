@@ -1,0 +1,287 @@
+"""Unit tests for read-only ALLDATA OEM pack MCP tools."""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+import oem_pack_store as store
+
+
+def _build_fixture_db(db_path: Path) -> Path:
+    conn = sqlite3.connect(str(db_path))
+    conn.executescript(
+        """
+        CREATE TABLE pack_manifests (
+            doc_id TEXT PRIMARY KEY,
+            manufacturer TEXT,
+            series TEXT,
+            pdf_sha256 TEXT,
+            trust_tier TEXT,
+            source_file TEXT
+        );
+        CREATE TABLE pack_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            doc_id TEXT NOT NULL,
+            manufacturer TEXT,
+            series TEXT,
+            kind TEXT NOT NULL,
+            code TEXT,
+            title TEXT,
+            body TEXT,
+            pdf_page TEXT,
+            printed_page TEXT,
+            excerpt TEXT,
+            provenance_tier TEXT,
+            concepts TEXT DEFAULT ''
+        );
+        CREATE VIRTUAL TABLE pack_items_fts USING fts5(
+            doc_id, manufacturer, series, code, title, body, excerpt, concepts,
+            content='pack_items',
+            content_rowid='id'
+        );
+        CREATE TRIGGER pack_items_ai AFTER INSERT ON pack_items BEGIN
+            INSERT INTO pack_items_fts(rowid, doc_id, manufacturer, series, code, title, body, excerpt, concepts)
+            VALUES (new.id, new.doc_id, new.manufacturer, new.series, new.code, new.title, new.body, new.excerpt, new.concepts);
+        END;
+        CREATE TABLE canonical_concepts (
+            concept_id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL,
+            label TEXT NOT NULL
+        );
+        CREATE TABLE concept_mappings (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            concept_id TEXT NOT NULL,
+            doc_id TEXT NOT NULL,
+            series TEXT NOT NULL,
+            item_id INTEGER NOT NULL,
+            code TEXT NOT NULL,
+            title TEXT NOT NULL,
+            page_ref TEXT,
+            excerpt TEXT,
+            provenance_tier TEXT
+        );
+        """
+    )
+    conn.executemany(
+        "INSERT INTO pack_manifests VALUES (?, ?, ?, ?, ?, ?)",
+        [
+            (
+                "MAGNETEK_IMPULSE_G_MINI",
+                "Magnetek",
+                "Impulse G+ Mini",
+                "sha-mag",
+                "candidate_manual_cited",
+                "mag.json",
+            ),
+            (
+                "EMERSON_PACSYSTEMS_RX3I_IO_DATASHEET",
+                "Emerson",
+                "RX3i",
+                "sha-rx3i",
+                "candidate_manual_cited",
+                "rx3i.json",
+            ),
+            (
+                "powerflex_525",
+                "Allen-Bradley",
+                "PowerFlex 525",
+                "sha-pf525",
+                "shipped_mira_pack",
+                "pf525.json",
+            ),
+            (
+                "AUTOMATIONDIRECT-GS10-FULL",
+                "AutomationDirect",
+                "GS10",
+                "sha-gs10",
+                "candidate_manual_cited",
+                "gs10.json",
+            ),
+        ],
+    )
+    conn.executemany(
+        "INSERT INTO pack_items (doc_id, manufacturer, series, kind, code, title, body, pdf_page, printed_page, excerpt, provenance_tier, concepts) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+            (
+                "MAGNETEK_IMPULSE_G_MINI",
+                "Magnetek",
+                "Magnetek Impulse G+ Mini",
+                "fault",
+                "oC",
+                "Over Current",
+                "Causes: Short circuit or motor overload | Action: Check motor insulation",
+                "138",
+                "138",
+                "Drive output current exceeded overcurrent detection level.",
+                "manual_cited",
+                "Overcurrent / Hardware Overcurrent",
+            ),
+            (
+                "EMERSON_PACSYSTEMS_RX3I_IO_DATASHEET",
+                "Emerson",
+                "Emerson RX3i",
+                "spec",
+                "Network Interfaces",
+                "Network Interfaces",
+                "Value: PROFINET, Modbus/TCP, PROFIBUS DP",
+                "2",
+                "2",
+                "PROFINET, Modbus/TCP, Ethernet Global Data (EGD)",
+                "manual_cited",
+                "",
+            ),
+            (
+                "powerflex_525",
+                "Allen-Bradley",
+                "PowerFlex 525",
+                "parameter",
+                "P042",
+                "Decel Time 1",
+                "Range: 0.00/600.00 | Default: 10.00",
+                "66",
+                "66",
+                "Sets the time for the drive to decelerate from maximum frequency.",
+                "manual_cited",
+                "Deceleration Ramp Time 1",
+            ),
+            (
+                "AUTOMATIONDIRECT-GS10-FULL",
+                "AutomationDirect",
+                "GS10",
+                "parameter",
+                "P01.13",
+                "Decel Time 1",
+                "Range: 0.00-600.00 s | Default: 10.00 s",
+                "4-20",
+                "4-20",
+                "Sets the first deceleration ramp time.",
+                "manual_cited",
+                "Deceleration Ramp Time 1",
+            ),
+        ],
+    )
+    conn.execute(
+        "INSERT INTO canonical_concepts VALUES ('param:decel_time_1', 'parameter', 'Deceleration Ramp Time 1')"
+    )
+    conn.executemany(
+        "INSERT INTO concept_mappings (concept_id, doc_id, series, item_id, code, title, page_ref, excerpt, provenance_tier) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+            (
+                "param:decel_time_1",
+                "powerflex_525",
+                "PowerFlex 525",
+                3,
+                "P042",
+                "Decel Time 1",
+                "p.66",
+                "Sets the time",
+                "manual_cited",
+            ),
+            (
+                "param:decel_time_1",
+                "AUTOMATIONDIRECT-GS10-FULL",
+                "GS10",
+                4,
+                "P01.13",
+                "Decel Time 1",
+                "p.4-20",
+                "Sets the first decel",
+                "manual_cited",
+            ),
+        ],
+    )
+    conn.commit()
+    conn.close()
+    return db_path
+
+
+def test_safety_stop_blocks_before_opening_db(monkeypatch):
+    def _boom(*_args, **_kwargs):
+        raise AssertionError("DB must never be opened on a safety BLOCK")
+
+    monkeypatch.setattr(store, "_open_readonly", _boom)
+    res = store.lookup_oem_fault(
+        "How do I measure current on a live 480V motor starter with a clamp meter?",
+        db_path="/nonexistent/path.db",
+    )
+    assert res["status"] == "safety_stop"
+    assert res["safety"]["action"] == "BLOCK"
+    assert res["hits"] == []
+
+
+def test_fuel_gas_warn_attaches_safety_notice(tmp_path):
+    db = _build_fixture_db(tmp_path / "packs.db")
+    res = store.lookup_oem_fault("smell of gas near boiler burner", db_path=db)
+    assert res["safety_notice"] is not None
+    assert res["safety_notice"]["action"] == "WARN"
+
+
+def test_lookup_oem_fault_rosetta_stone_and_manufacturer(tmp_path):
+    db = _build_fixture_db(tmp_path / "packs.db")
+    res = store.lookup_oem_fault("Magnetek overcurrent", db_path=db)
+    assert res["status"] == "ok"
+    assert len(res["pack_sha256"]) == 64
+    hit = res["hits"][0]
+    assert hit["doc_id"] == "MAGNETEK_IMPULSE_G_MINI"
+    assert hit["code"] == "oC"
+    assert hit["title"] == "Over Current"
+    assert hit["pdf_page"] == "138"
+    assert "overcurrent detection level" in hit["verbatim_excerpt"]
+
+
+def test_lookup_oem_spec_returns_verbatim_spec(tmp_path):
+    db = _build_fixture_db(tmp_path / "packs.db")
+    res = store.lookup_oem_spec("RX3i Network Interfaces", db_path=db)
+    assert res["status"] == "ok"
+    hit = res["hits"][0]
+    assert hit["doc_id"] == "EMERSON_PACSYSTEMS_RX3I_IO_DATASHEET"
+    assert hit["kind"] == "spec"
+    assert hit["pdf_page"] == "2"
+    assert "PROFINET" in hit["body"]
+
+
+def test_swap_equipment_crosswalk_returns_cited_pairs(tmp_path):
+    db = _build_fixture_db(tmp_path / "packs.db")
+    res = store.swap_equipment_crosswalk("PowerFlex 525", "GS10", db_path=db)
+    assert res["status"] == "ok"
+    assert len(res["pairs"]) == 1
+    pair = res["pairs"][0]
+    assert pair["source_code"] == "P042"
+    assert pair["target_code"] == "P01.13"
+    assert pair["source_page"] == "p.66"
+    assert pair["target_page"] == "p.4-20"
+
+
+def test_unknown_code_returns_not_found_without_hallucination(tmp_path):
+    db = _build_fixture_db(tmp_path / "packs.db")
+    res = store.lookup_oem_fault("PowerFlex 400 F99999", db_path=db)
+    assert res["status"] == "not_found"
+    assert res["hits"] == []
+
+
+def test_fts_punctuation_and_injection_safe(tmp_path):
+    db = _build_fixture_db(tmp_path / "packs.db")
+    res = store.lookup_oem_spec('750-8202 "RS-485" * () : OR NOT', db_path=db)
+    assert res["status"] in ("ok", "not_found")
+
+
+def test_missing_db_returns_unavailable(monkeypatch):
+    monkeypatch.setenv("MIRA_OEM_PACK_DB", "/nonexistent/does_not_exist.db")
+    res = store.lookup_oem_fault("PowerFlex 525 F004")
+    assert res["status"] == "unavailable"
+    assert res["hits"] == []
+
+
+def test_db_is_opened_strictly_readonly(tmp_path):
+    db = _build_fixture_db(tmp_path / "packs.db")
+    conn = store._open_readonly(db)
+    try:
+        with pytest.raises(sqlite3.OperationalError):
+            conn.execute("DELETE FROM pack_items")
+    finally:
+        conn.close()

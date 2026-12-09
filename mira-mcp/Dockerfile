@@ -11,6 +11,7 @@ COPY atlas_client.py .
 COPY tenant_resolver.py .
 COPY exports.py .
 COPY kg_client.py .
+COPY oem_pack_store.py .
 COPY schematic_intelligence.py .
 COPY cmms/ ./cmms/
 COPY context/ ./context/

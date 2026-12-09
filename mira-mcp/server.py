@@ -900,6 +900,73 @@ def kg_extract_schematic(
     return {"ok": True, "result": payload}
 
 
+@mcp.tool
+def lookup_oem_fault(
+    query: str,
+    manufacturer: str = "",
+    model: str = "",
+    code: str = "",
+    limit: int = 5,
+) -> dict:
+    """Look up cite-verified OEM fault codes and corrective actions (read-only).
+
+    Runs OSHA 1910.147 / NFPA 70E / fuel-gas safety screening before reading the
+    canonical OEM pack database. Returns verbatim manual excerpts and exact PDF
+    page references, or ``status="not_found"`` when no grounded entry exists.
+    """
+    from oem_pack_store import lookup_oem_fault as _lookup_oem_fault
+
+    return _lookup_oem_fault(
+        query=query,
+        manufacturer=manufacturer,
+        model=model,
+        code=code,
+        limit=limit,
+    )
+
+
+@mcp.tool
+def lookup_oem_spec(
+    query: str,
+    manufacturer: str = "",
+    model: str = "",
+    limit: int = 5,
+) -> dict:
+    """Look up cite-verified OEM technical specs, ratings, and commissioning parameters (read-only).
+
+    Screens safety hazards first, then searches the canonical OEM pack database
+    for environmental specs, bus limits, and parameters with exact PDF page citations.
+    """
+    from oem_pack_store import lookup_oem_spec as _lookup_oem_spec
+
+    return _lookup_oem_spec(
+        query=query,
+        manufacturer=manufacturer,
+        model=model,
+        limit=limit,
+    )
+
+
+@mcp.tool
+def swap_equipment_crosswalk(
+    source_model: str,
+    target_model: str,
+    code: str = "",
+) -> dict:
+    """Translate equivalent fault codes and commissioning parameters between two OEM models (read-only).
+
+    Uses MIRA's canonical Rosetta Stone concept graph to map parameters and faults
+    across vendors (e.g. PowerFlex 525 -> GS10) with cited page references on both sides.
+    """
+    from oem_pack_store import swap_equipment_crosswalk as _swap_equipment_crosswalk
+
+    return _swap_equipment_crosswalk(
+        source_model=source_model,
+        target_model=target_model,
+        code=code,
+    )
+
+
 if __name__ == "__main__":
     import uvicorn
     from exports import export_assets, export_work_orders

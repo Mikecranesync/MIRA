@@ -1,0 +1,410 @@
+"""Read-only ALLDATA OEM pack lookup and cross-vendor Rosetta Stone engine for mira-mcp.
+
+Strictly read-only (SQLite ``?mode=ro``), deterministic (zero LLM tokens), and
+gated by ``mira_safety_guard.evaluate`` before any database access.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import sqlite3
+import sys
+from pathlib import Path
+from typing import Any
+
+ADVISORY = (
+    "Confirm the exact equipment model and manual revision before acting. "
+    "Follow your site lockout/tagout (LOTO) and zero-energy verification procedure."
+)
+
+_COMMON_WORDS = frozenset(
+    {
+        "a",
+        "an",
+        "and",
+        "at",
+        "can",
+        "code",
+        "does",
+        "drive",
+        "fault",
+        "for",
+        "get",
+        "how",
+        "i",
+        "in",
+        "is",
+        "it",
+        "lookup",
+        "mean",
+        "meaning",
+        "my",
+        "of",
+        "on",
+        "parameter",
+        "please",
+        "show",
+        "spec",
+        "the",
+        "to",
+        "what",
+        "with",
+    }
+)
+
+_TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
+_SHA_CACHE: dict[tuple[str, int, int], str] = {}
+
+
+def _load_safety_evaluator():
+    """Import shared ``mira_safety_guard.evaluate`` from installed package or monorepo path."""
+    try:
+        from mira_safety_guard import evaluate
+
+        return evaluate
+    except ImportError:
+        repo_pkg = (
+            Path(__file__).resolve().parent.parent / "packages" / "mira-safety-guard" / "python"
+        )
+        if repo_pkg.is_dir() and str(repo_pkg) not in sys.path:
+            sys.path.insert(0, str(repo_pkg))
+        from mira_safety_guard import evaluate
+
+        return evaluate
+
+
+def screen_safety(text: str) -> dict[str, Any]:
+    """Run deterministic OSHA 1910.147 / NFPA 70E / fuel-gas safety screening."""
+    evaluate = _load_safety_evaluator()
+    return dict(evaluate(text))
+
+
+def resolve_pack_db_path(db_path: str | Path | None = None) -> Path | None:
+    """Return the configured read-only OEM pack SQLite path if it exists."""
+    raw = str(db_path) if db_path is not None else os.environ.get("MIRA_OEM_PACK_DB", "").strip()
+    if raw:
+        p = Path(raw)
+        return p if p.is_file() else None
+    repo_default = (
+        Path(__file__).resolve().parent.parent
+        / "mira-mobile"
+        / "public"
+        / "assets"
+        / "databases"
+        / "mira_offline_packs.db"
+    )
+    return repo_default if repo_default.is_file() else None
+
+
+def _pack_sha256(path: Path) -> str:
+    st = path.stat()
+    key = (str(path.resolve()), st.st_size, st.st_mtime_ns)
+    cached = _SHA_CACHE.get(key)
+    if cached:
+        return cached
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    digest = h.hexdigest()
+    _SHA_CACHE[key] = digest
+    return digest
+
+
+def _open_readonly(path: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(f"file:{path.resolve()}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def _fts_columns(conn: sqlite3.Connection) -> list[str]:
+    rows = conn.execute("PRAGMA table_info(pack_items_fts)").fetchall()
+    return [str(r["name"]) for r in rows]
+
+
+def _tokenize(text: str) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for tok in _TOKEN_RE.findall((text or "").lower()):
+        if tok in _COMMON_WORDS or tok in seen:
+            continue
+        seen.add(tok)
+        out.append(tok)
+        if len(out) >= 12:
+            break
+    return out
+
+
+def _build_fts_expr(tokens: list[str], cols: list[str]) -> str:
+    wanted = [
+        c for c in ("doc_id", "manufacturer", "series", "code", "title", "concepts") if c in cols
+    ]
+    prefix = f"{{{' '.join(wanted)}}}: " if wanted else ""
+    terms = " AND ".join(f'"{t}"' for t in tokens)
+    return f"{prefix}({terms})"
+
+
+def _bm25_expr(cols: list[str]) -> str:
+    weight_map = {
+        "doc_id": "0",
+        "manufacturer": "4",
+        "series": "4",
+        "code": "7",
+        "title": "5",
+        "body": "0",
+        "excerpt": "0",
+        "concepts": "3",
+    }
+    weights = [weight_map.get(c, "0") for c in cols]
+    return f"bm25(pack_items_fts, {', '.join(weights)})" if weights else "bm25(pack_items_fts)"
+
+
+def _format_hit(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "doc_id": row["doc_id"],
+        "manufacturer": row["manufacturer"] or "",
+        "series": row["series"] or "",
+        "kind": row["kind"],
+        "code": row["code"] or "",
+        "title": row["title"] or "",
+        "body": row["body"] or "",
+        "pdf_page": row["pdf_page"] or None,
+        "printed_page": row["printed_page"] or None,
+        "verbatim_excerpt": row["excerpt"] or "",
+        "provenance_tier": row["provenance_tier"] or "",
+        "trust_tier": row["trust_tier"] or "",
+    }
+
+
+def _search_kinds(
+    *,
+    query: str,
+    kinds: tuple[str, ...],
+    manufacturer: str = "",
+    model: str = "",
+    code: str = "",
+    limit: int = 5,
+    db_path: str | Path | None = None,
+) -> dict[str, Any]:
+    combined = " ".join(part for part in (manufacturer, model, code, query) if part).strip()
+    if not combined:
+        return {"status": "not_found", "hits": [], "advisory": ADVISORY}
+
+    verdict = screen_safety(combined)
+    if verdict["action"] == "BLOCK":
+        return {
+            "status": "safety_stop",
+            "safety": verdict,
+            "hits": [],
+            "advisory": ADVISORY,
+        }
+
+    safety_notice = verdict if verdict["action"] == "WARN" else None
+
+    path = resolve_pack_db_path(db_path)
+    if path is None:
+        return {
+            "status": "unavailable",
+            "error": "OEM pack database not configured (set MIRA_OEM_PACK_DB)",
+            "safety_notice": safety_notice,
+            "hits": [],
+            "advisory": ADVISORY,
+        }
+
+    tokens = _tokenize(combined)
+    if not tokens:
+        return {
+            "status": "not_found",
+            "pack_sha256": _pack_sha256(path),
+            "safety_notice": safety_notice,
+            "hits": [],
+            "advisory": ADVISORY,
+        }
+
+    bounded_limit = max(1, min(int(limit), 20))
+    code_norm = code.strip().lower()
+    mfg_norm = manufacturer.strip().lower()
+    model_norm = model.strip().lower()
+
+    conn = _open_readonly(path)
+    try:
+        cols = _fts_columns(conn)
+        fts_expr = _build_fts_expr(tokens, cols)
+        bm25_sql = _bm25_expr(cols)
+        kind_placeholders = ", ".join("?" for _ in kinds)
+        sql = f"""
+            SELECT i.doc_id, i.manufacturer, i.series, i.kind, i.code, i.title,
+                   i.body, i.pdf_page, i.printed_page, i.excerpt,
+                   i.provenance_tier, m.trust_tier
+            FROM pack_items_fts
+            JOIN pack_items AS i ON i.id = pack_items_fts.rowid
+            JOIN pack_manifests AS m ON m.doc_id = i.doc_id
+            WHERE pack_items_fts MATCH ?
+              AND i.kind IN ({kind_placeholders})
+              AND (? = '' OR instr(' ' || lower(i.code) || ' ', ' ' || ? || ' ') > 0)
+              AND (? = '' OR lower(i.manufacturer) LIKE ? OR lower(i.series) LIKE ?)
+              AND (? = '' OR lower(i.series) LIKE ? OR lower(i.doc_id) LIKE ?)
+            ORDER BY
+              CASE WHEN i.provenance_tier = 'manual_cited' AND
+                (nullif(trim(i.printed_page), '') IS NOT NULL
+                 OR nullif(trim(i.pdf_page), '') IS NOT NULL)
+                THEN 0 ELSE 1 END,
+              {bm25_sql}, i.id
+            LIMIT ?
+        """
+        params: list[Any] = [
+            fts_expr,
+            *kinds,
+            code_norm,
+            code_norm,
+            mfg_norm,
+            f"%{mfg_norm}%",
+            f"%{mfg_norm}%",
+            model_norm,
+            f"%{model_norm}%",
+            f"%{model_norm}%",
+            bounded_limit,
+        ]
+        rows = conn.execute(sql, params).fetchall()
+    finally:
+        conn.close()
+
+    hits = [_format_hit(r) for r in rows]
+    return {
+        "status": "ok" if hits else "not_found",
+        "pack_sha256": _pack_sha256(path),
+        "safety_notice": safety_notice,
+        "hits": hits,
+        "advisory": ADVISORY,
+    }
+
+
+def lookup_oem_fault(
+    query: str,
+    manufacturer: str = "",
+    model: str = "",
+    code: str = "",
+    limit: int = 5,
+    db_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Look up cite-verified OEM fault codes and troubleshooting steps (read-only)."""
+    return _search_kinds(
+        query=query,
+        kinds=("fault", "safety_caution", "guide"),
+        manufacturer=manufacturer,
+        model=model,
+        code=code,
+        limit=limit,
+        db_path=db_path,
+    )
+
+
+def lookup_oem_spec(
+    query: str,
+    manufacturer: str = "",
+    model: str = "",
+    limit: int = 5,
+    db_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Look up cite-verified OEM technical specs, parameters, and safety cautions (read-only)."""
+    return _search_kinds(
+        query=query,
+        kinds=("spec", "parameter", "safety_caution"),
+        manufacturer=manufacturer,
+        model=model,
+        code="",
+        limit=limit,
+        db_path=db_path,
+    )
+
+
+def swap_equipment_crosswalk(
+    source_model: str,
+    target_model: str,
+    code: str = "",
+    db_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Map equivalent fault codes and commissioning parameters between two OEM models."""
+    src = source_model.strip()
+    tgt = target_model.strip()
+    if not src or not tgt:
+        return {"status": "not_found", "pairs": [], "advisory": ADVISORY}
+
+    verdict = screen_safety(f"Swap {src} to {tgt} {code}".strip())
+    if verdict["action"] == "BLOCK":
+        return {
+            "status": "safety_stop",
+            "safety": verdict,
+            "pairs": [],
+            "advisory": ADVISORY,
+        }
+    safety_notice = verdict if verdict["action"] == "WARN" else None
+
+    path = resolve_pack_db_path(db_path)
+    if path is None:
+        return {
+            "status": "unavailable",
+            "error": "OEM pack database not configured (set MIRA_OEM_PACK_DB)",
+            "safety_notice": safety_notice,
+            "pairs": [],
+            "advisory": ADVISORY,
+        }
+
+    code_norm = code.strip().lower()
+    conn = _open_readonly(path)
+    try:
+        rows = conn.execute(
+            """
+            WITH mappings AS (
+              SELECT c.concept_id, c.kind, c.label,
+                     s.doc_id AS source_doc_id, s.series AS source_series,
+                     s.code AS source_code, s.title AS source_title,
+                     s.page_ref AS source_page, s.excerpt AS source_excerpt,
+                     t.doc_id AS target_doc_id, t.series AS target_series,
+                     t.code AS target_code, t.title AS target_title,
+                     t.page_ref AS target_page, t.excerpt AS target_excerpt,
+                     row_number() OVER (
+                       PARTITION BY c.concept_id
+                       ORDER BY
+                         CASE WHEN nullif(trim(s.page_ref), '') IS NOT NULL
+                               AND nullif(trim(t.page_ref), '') IS NOT NULL
+                              THEN 0 ELSE 1 END,
+                         s.id, t.id
+                     ) AS rk
+              FROM concept_mappings AS s
+              JOIN concept_mappings AS t ON t.concept_id = s.concept_id
+              JOIN canonical_concepts AS c ON c.concept_id = s.concept_id
+              WHERE (lower(s.series) LIKE ? OR lower(s.doc_id) LIKE ?)
+                AND (lower(t.series) LIKE ? OR lower(t.doc_id) LIKE ?)
+                AND s.doc_id != t.doc_id
+                AND (? = '' OR instr(' ' || lower(s.code) || ' ', ' ' || ? || ' ') > 0)
+            )
+            SELECT concept_id, kind, label,
+                   source_doc_id, source_series, source_code, source_title, source_page, source_excerpt,
+                   target_doc_id, target_series, target_code, target_title, target_page, target_excerpt
+            FROM mappings
+            WHERE rk = 1
+            ORDER BY kind, label
+            """,
+            (
+                f"%{src.lower()}%",
+                f"%{src.lower()}%",
+                f"%{tgt.lower()}%",
+                f"%{tgt.lower()}%",
+                code_norm,
+                code_norm,
+            ),
+        ).fetchall()
+    finally:
+        conn.close()
+
+    pairs = [dict(r) for r in rows]
+    return {
+        "status": "ok" if pairs else "not_found",
+        "pack_sha256": _pack_sha256(path),
+        "safety_notice": safety_notice,
+        "pairs": pairs,
+        "advisory": ADVISORY,
+    }
