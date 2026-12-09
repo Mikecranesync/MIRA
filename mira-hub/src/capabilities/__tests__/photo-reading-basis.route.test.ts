@@ -240,4 +240,32 @@ describe("#6405 — never emit raw [1][3] without page chips on follow-ups or re
     expect(lastTurn().answerText).not.toMatch(/\[\d+\]/);
     expect(lastTurn().answerStatus).toBe("insufficient_evidence");
   });
+
+  it("keeps an explicit-subject semicolon refusal with cited source attribution as insufficient_evidence with zero citations (#6422 R2 F1)", async () => {
+    domainMock.validateChatSources.mockResolvedValue({ ok: true, docIds: [manualDocId], nodeId: "n1" } as never);
+    domainMock.originFileIdsByDoc.mockResolvedValue(new Map());
+    ragMock.retrieveNodeChunks.mockResolvedValue(rs485Chunks as never);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        completingProvider(
+          "The supplied manual [1] is the only reference available; the manual does not specify the requested current draw.",
+        ),
+      ),
+    );
+
+    const res = await POST(chatReq({ message: "5v draw", sourceDocIds: [manualDocId] }), params);
+    expect(res.status).toBe(200);
+    const frames = parseFrames(await res.text());
+    const streamedText = frames
+      .filter((f) => f.kind === "content")
+      .map((f) => String(f.content ?? ""))
+      .join("");
+    const sources = frames.find((f) => f.kind === "sources") as { citations?: unknown[] } | undefined;
+    expect(sources?.citations).toEqual([]);
+    expect(streamedText).not.toMatch(/\[\d+\]/);
+    await vi.waitFor(() => expect(domainMock.recordTurn).toHaveBeenCalled());
+    expect(lastTurn().answerText).not.toMatch(/\[\d+\]/);
+    expect(lastTurn().answerStatus).toBe("insufficient_evidence");
+  });
 });

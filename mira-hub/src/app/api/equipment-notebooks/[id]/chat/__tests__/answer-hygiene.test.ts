@@ -300,12 +300,44 @@ describe("#3953 — a cited partial answer is not a refusal", () => {
     expect(refusalVerdict(setupCitedRefusal, { docGrounded: true, citations: cites })).toBe(true);
   });
 
-  it("stripOrphanCitationMarkers removes raw [1][3] in prose without touching backtick or tilde code (#6405, #6422 F3)", () => {
+  it("6. cited source attribution or evidence-availability clauses never override a refusal across semicolons or sentences (#6422 R2 F1)", () => {
+    const metaRefusals = [
+      "The supplied manual [1] is the only reference available; the manual does not specify the requested current draw.",
+      "The supplied manual [1] is the only reference available. The manual does not specify the requested current draw.",
+      "I checked the supplied manual [1]; the manual does not specify the 5 V current draw.",
+      "The selected reference [1] only lists the tag names; the reference does not provide definitions.",
+      "Only the PowerFlex 4M manual [1] is loaded for this machine; the manual does not specify the ambient rating.",
+      "The provided excerpts [1] are available in this notebook; the manual does not include the voltage rating.",
+    ];
+    for (const text of metaRefusals) {
+      expect(isRefusal(text), text).toBe(true);
+      expect(isCitedPartialAnswer(text, cites), text).toBe(false);
+      expect(refusalVerdict(text, { docGrounded: true, citations: cites }), text).toBe(true);
+    }
+
+    // Substantive technical guidance alongside a refusal still stays grounded.
+    const citedGuidanceWithRefusal =
+      "The drive supports 240 V AC single-phase input [1]; the manual does not specify the 5 V control draw.";
+    expect(isCitedPartialAnswer(citedGuidanceWithRefusal, cites)).toBe(true);
+    expect(refusalVerdict(citedGuidanceWithRefusal, { docGrounded: true, citations: cites })).toBe(false);
+  });
+
+  it("stripOrphanCitationMarkers removes raw [1][3] in prose without touching backtick, tilde, or container-nested code (#6405, #6422 R1/R2 F3)", () => {
     expect(stripOrphanCitationMarkers("The manual does not specify a fixed length [1][3]."))
       .toBe("The manual does not specify a fixed length.");
     expect(stripOrphanCitationMarkers("Check `arr[1]` and ```\nx[2]\n``` without citation [3]."))
       .toBe("Check `arr[1]` and ```\nx[2]\n``` without citation.");
     expect(stripOrphanCitationMarkers("See:\n~~~\nx[2]\n~~~\nand ``inner `tick` y[4]`` with prose [1]."))
       .toBe("See:\n~~~\nx[2]\n~~~\nand ``inner `tick` y[4]`` with prose.");
+    expect(stripOrphanCitationMarkers("> ~~~\n> x[2]\n> ~~~\nOutside prose [1]."))
+      .toBe("> ~~~\n> x[2]\n> ~~~\nOutside prose.");
+    expect(stripOrphanCitationMarkers("> > ~~~\n> > arr[3]\n> > ~~~\n> Quoted prose [2]."))
+      .toBe("> > ~~~\n> > arr[3]\n> > ~~~\n> Quoted prose.");
+    expect(stripOrphanCitationMarkers("- Example:\n  ~~~\n  z[4]\n  ~~~\n- Next bullet [5]."))
+      .toBe("- Example:\n  ~~~\n  z[4]\n  ~~~\n- Next bullet.");
+    expect(stripOrphanCitationMarkers("1. ```ts\n   val[6]\n   ```\nAfter list [7]."))
+      .toBe("1. ```ts\n   val[6]\n   ```\nAfter list.");
+    expect(stripOrphanCitationMarkers("> ~~~\n> unclosed[8]\n\nAfter blockquote [9]."))
+      .toBe("> ~~~\n> unclosed[8]\n\nAfter blockquote.");
   });
 });

@@ -79,6 +79,48 @@ const HP_TO_KW: Readonly<Record<string, string>> = {
   "20": "15 kW",
 };
 
+const UNICODE_HP_FRACTIONS: Readonly<Record<string, string>> = {
+  "¼": "1/4",
+  "½": "1/2",
+  "¾": "3/4",
+  "⅓": "1/3",
+  "⅔": "2/3",
+  "⅛": "1/8",
+};
+
+const HP_QUANTITY_RE =
+  /(?<![\w./])(?:(\d+)\s*[-\s]\s*(\d+)\s*\/\s*(\d+)|(\d+)\s*\/\s*(\d+)|(\d+(?:\.\d+)?|\.\d+))\s*hp\b/i;
+
+function parseHorsepowerRating(query: string): string | null {
+  const normalized = query.replace(/(\d)?\s*([¼½¾⅓⅔⅛])/g, (_m, whole: string | undefined, frac: string) => {
+    const ascii = UNICODE_HP_FRACTIONS[frac] ?? frac;
+    return whole ? `${whole} ${ascii}` : ` ${ascii}`;
+  });
+  const m = HP_QUANTITY_RE.exec(normalized);
+  if (!m) return null;
+  let value: number;
+  if (m[1] !== undefined && m[2] !== undefined && m[3] !== undefined) {
+    const den = Number(m[3]);
+    if (!den) return null;
+    value = Number(m[1]) + Number(m[2]) / den;
+  } else if (m[4] !== undefined && m[5] !== undefined) {
+    const den = Number(m[5]);
+    if (!den) return null;
+    value = Number(m[4]) / den;
+  } else if (m[6] !== undefined) {
+    value = Number(m[6]);
+  } else {
+    return null;
+  }
+  if (!Number.isFinite(value) || value <= 0) return null;
+  // Exact terminating decimal up to 3 places (e.g. 0.25, 0.5, 0.75, 1.5, 7.5, 0.125).
+  const scaled = value * 1000;
+  if (Math.abs(scaled - Math.round(scaled)) < 1e-6) {
+    return String(Math.round(scaled) / 1000);
+  }
+  return null;
+}
+
 function fuseRatingExpansion(query: string): { terms: string; phrases: string[] } | null {
   if (!FUSE_SIZING_ASK.test(query)) return null;
   const parts = ["fuse circuit breaker branch circuit ratings amps"];
@@ -91,9 +133,8 @@ function fuseRatingExpansion(query: string): { terms: string; phrases: string[] 
     else if (v >= 380 && v <= 480) parts.push("380-480V");
     else if (v >= 100 && v <= 120) parts.push("100-120V");
   }
-  const hpMatch = /(?<![\w.])(\d+(?:\.\d+)?|\.\d+)\s*hp\b/i.exec(query);
-  if (hpMatch) {
-    const rawHp = String(Number(hpMatch[1]));
+  const rawHp = parseHorsepowerRating(query);
+  if (rawHp) {
     parts.push(`${rawHp} HP`);
     phrases.push(`${rawHp} HP`);
     const kw = HP_TO_KW[rawHp];
