@@ -274,13 +274,20 @@ export function diagnosticLampConditions(text: string): LampState[] {
   return [...byLamp.values()];
 }
 
-/** A passage that opens with a complete fault-code table row, so it continues a table split
- *  across chunks. Layout evidence: the first line is cell-separated or ends as a sentence, and
- *  names one code. A heading ("F004 troubleshooting", "F004 and F005:") is prose, not a row. */
-export function startsWithCodeRow(text: string): boolean {
-  const first = text.trimStart().split(/\r?\n/, 1)[0];
-  return CODE_ROW_START.test(first) && (first.includes("|") || /[.!?]\s*$/.test(first)) &&
-    diagnosticFaultCodes(first).length <= 1;
+/** The part of a chunk that continues a fault-code table split across chunks, or null. A chunk
+ *  continues a table when its first line opens with one same-family code row. Unsure layouts fail
+ *  closed (#6430 R3 F3): an unpunctuated first line still counts as a row, so a run of flat rows
+ *  stays one table. A multi-line chunk opening with the ASKED code without cell or sentence
+ *  punctuation may be a heading over that fault's procedure: only its first line joins, so the
+ *  selected row never absorbs a procedure body. Another code's chunk joins whole, as a neighbor. */
+export function tableContinuation(text: string, question: string): string | null {
+  const body = text.trimStart();
+  const first = body.split(/\r?\n/, 1)[0];
+  const code = CODE_ROW_START.exec(first)?.[1].toLowerCase();
+  if (!code || diagnosticFaultCodes(first).length > 1) return null;
+  if (first.includes("|") || /[.!?]\s*$/.test(first)) return body;
+  const asked = diagnosticFaultCodes(question);
+  return asked.length === 1 && asked[0] === code ? first : body;
 }
 
 /** Exact diagnostic identifiers in a question or manual passage. */

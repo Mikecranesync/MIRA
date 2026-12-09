@@ -18,7 +18,8 @@ import { citationSourceKey } from "./citation-source-key";
 import { modelVisibleChunks } from "./context-selection";
 import { hasNegation } from "./manual-applicability";
 import { extractManualSafetyStatement } from "./manual-safety-statement";
-import { diagnosticFaultCodes, diagnosticLampConditions, diagnosticLampStates, diagnosticProsePassages, diagnosticRowScope, sameLedState, startsWithCodeRow } from "./table-rows";
+import { diagnosticFaultCodes, diagnosticLampConditions, diagnosticLampStates, diagnosticProsePassages, diagnosticRowScope, sameLedState, tableContinuation } from "./table-rows";
+import { startsWithSafetyMarker } from "./manual-safety-statement";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Root } from "mdast";
@@ -700,8 +701,8 @@ type RowScope = NonNullable<ReturnType<typeof diagnosticRowScope>>;
 
 /** Diagnostic rows of each physical page, read across every model-visible chunk of that page in
  *  printed chunk order (#6430 R2 F2): a fault table stored one row per chunk is still one table.
- *  A chunk that opens with a complete fault-code row continues the previous chunk's table; any
- *  other chunk is read on its own, so prose and headings never join a row. */
+ *  A chunk that opens with a fault-code row continues the previous chunk's table (see
+ *  tableContinuation for how unsure layouts fail closed); any other chunk is read on its own. */
 function pageRowScopes(chunks: readonly PageChunk[], question: string): Map<string, RowScope> {
   const byPage = new Map<string, PageChunk[]>();
   for (const chunk of modelVisibleChunks(chunks)) {
@@ -716,8 +717,15 @@ function pageRowScopes(chunks: readonly PageChunk[], question: string): Map<stri
     // Consecutive chunks that continue a table form one segment; every other chunk is read alone.
     const segments = ordered.map((chunk) => chunk.content.slice(0, MODEL_VISIBLE_CHARS))
       .reduce<string[]>((acc, part, index) => {
-        if (index > 0 && startsWithCodeRow(part)) acc[acc.length - 1] += "\n" + part;
-        else acc.push(part);
+        const row = index > 0 ? tableContinuation(part, question) : null;
+        if (row === null) {
+          acc.push(part);
+          return acc;
+        }
+        acc[acc.length - 1] += "\n" + row;
+        // Only the first line of a possible heading joins the table; its body is read alone.
+        const rest = part.trimStart().slice(row.length);
+        if (rest.trim()) acc.push(rest);
         return acc;
       }, []);
     const found = segments.map((segment) => diagnosticRowScope(segment, question)).filter((scope) => scope !== null);
@@ -781,9 +789,17 @@ export function withDiagnosticWarnings<T extends PageChunk>(scoped: T[], origina
       else acc[acc.length - 1].push(line);
       return acc;
     }, [[]]);
-    const notice = segments.flatMap((segment) => diagnosticProsePassages(segment.join("\n")))
-      .map(extractManualSafetyStatement).find(Boolean);
-    return notice ? [{ ...chunk, content: notice.marker + ": " + notice.statement }] : [];
+    const prose = segments.flatMap((segment) => diagnosticProsePassages(segment.join("\n")));
+    const notice = prose.map(extractManualSafetyStatement).find(Boolean);
+    // A plain restriction on the kept text ("Do not check the input fuses while powered") reaches
+    // generation too, so the model can give the qualified step the verifier accepts (#6430 R3 F1).
+    const kept = supportTerms(scoped.filter((c) => citationSourceKey(c) === citationSourceKey(chunk))
+      .map((c) => c.content).join(" ")).filter((term) => !termOnPage(term, DIAGNOSTIC_CONTEXT_TERMS));
+    const restrictions = prose.flatMap(logicalStatements).map((statement) => statement.trim())
+      .filter((statement) => hasNegation(statement) && supportTerms(statement).some((term) => termOnPage(term, kept)) &&
+        !(notice && notice.statement.includes(statement)));
+    const lines = [...(notice ? [notice.marker + ": " + notice.statement] : []), ...restrictions];
+    return lines.length ? [{ ...chunk, content: lines.join("\n") }] : [];
   });
   return warnings.length ? [...scoped, ...warnings] : scoped;
 }
@@ -841,6 +857,37 @@ function faithfulClause(claim: string, source: string): boolean {
   return at === printed.length;
 }
 
+/** Statements of a page read as logical clauses (#6430 R3 F2): a PDF line break inside a sentence
+ *  does not end it. A blank line, a table row, a list item, a safety marker, or a line after one
+ *  that ended a sentence or label still starts a new clause, so one row's negation never reads
+ *  into its neighbor. */
+function logicalStatements(page: string): string[] {
+  const out: string[] = [];
+  for (const paragraph of page.split(/\r?\n[ \t]*\r?\n/)) {
+    const lines: string[] = [];
+    for (const line of paragraph.split(/\r?\n/)) {
+      const starts = /^\s*(?:\||[-*\u2022\u25aa]\s|\d{1,2}[.)]\s|[a-z][.)]\s)/i.test(line) ||
+        tableContinuation(line, "") !== null || startsWithSafetyMarker(line);
+      if (lines.length > 0 && !starts && !/[.!?:|]\s*$/.test(lines[lines.length - 1])) {
+        lines[lines.length - 1] += " " + line.trim();
+      } else {
+        lines.push(line);
+      }
+    }
+    const joined = lines.join("\n");
+    out.push(...regions(joined).map(([start, end]) => joined.slice(start, end)));
+  }
+  return out.filter((statement) => statement.trim());
+}
+
+/** A statement on the page that prohibits the claimed step: a negated clause holding every word of
+ *  the step, in order (#6430 R3 F1). Unsure means blocked: this applies to every cited step on a
+ *  diagnostic page, not only to steps already suspected of borrowing another row. */
+function pageProhibits(claim: string, passages: readonly string[]): boolean {
+  return passages.some((passage) => logicalStatements(passage.slice(0, MODEL_VISIBLE_CHARS))
+    .some((statement) => hasNegation(statement) && saysInOrder(claim, faultClause(statement))));
+}
+
 /** Every word of the claim appears, in order, in the clause. A prohibition of the full printed step
  *  ("do not check the input fuses") also prohibits a shortening of it ("check fuses") (#6430 R2 F1). */
 function saysInOrder(claim: string, clause: string): boolean {
@@ -868,15 +915,12 @@ function citedFaultProcedureSupports(
   // A statement anywhere on the cited physical page that negates the step, or the fault outside
   // the selected row's own text, blocks it. The veto reads every chunk of the page, including
   // chunks the scoped view dropped, before any passage may support the step (#6430 F1).
-  const vetoed = [...pagePassages, ...passages].some((passage) => {
-    const page = passage.slice(0, MODEL_VISIBLE_CHARS);
-    return regions(page).some(([start, end]) => {
-      const statement = page.slice(start, end);
+  const vetoed = [...pagePassages, ...passages].some((passage) =>
+    logicalStatements(passage.slice(0, MODEL_VISIBLE_CHARS)).some((statement) => {
       if (!hasNegation(statement)) return false;
       if (saysInOrder(claim, faultClause(statement))) return true;
       return diagnosticFaultCodes(statement).includes(faultCode) && !ownRows.some((row) => row.includes(statement.trim()));
-    });
-  });
+    }));
   if (vetoed) return false;
   // diagnosticEvidence keeps a recovered procedure as its own paragraph under the row's citation.
   // Read each paragraph as a passage too, so the selected row's wording can't veto it (R6 F14).
@@ -889,7 +933,7 @@ function citedFaultProcedureSupports(
   function procedureSupports(text: string): boolean {
     if (!declaresFaultProcedure(text, faultCode)) return false;
     const statements = regions(text).map(([start, end]) => text.slice(start, end));
-    if (statements.some((statement) => hasNegation(statement) &&
+    if (logicalStatements(text).some((statement) => hasNegation(statement) &&
       (diagnosticFaultCodes(statement).includes(faultCode) || saysInOrder(claim, faultClause(statement))))) {
       return false;
     }
@@ -948,7 +992,10 @@ export function diagnosticRowSupportGaps(
     const separatelySupported = wrongRow && faultCode !== null && ids.length > 0 && ids.every((id) =>
       citedFaultProcedureSupports(region, pages[Number(id) - 1] ?? [], faultCode, own,
         originalPages.get(pageKeys[Number(id) - 1] ?? "") ?? []));
-    if (wrongState || (wrongRow && !separatelySupported)) {
+    const claim = hasNegation(region) ? "" : faultClause(region);
+    const prohibited = claim !== "" && ids.some((id) =>
+      pageProhibits(claim, originalPages.get(pageKeys[Number(id) - 1] ?? "") ?? []));
+    if (wrongState || prohibited || (wrongRow && !separatelySupported)) {
       for (const id of ids.length > 0 ? ids : [""]) gaps.set(id, { citationId: id, reason: "row" });
     }
   }

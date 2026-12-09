@@ -410,6 +410,92 @@ describe("G01 diagnostic row boundaries", () => {
     expect(diagnosticEvidence(lone, f004Question)).toBe(lone);
   });
 
+  it("blocks the selected row's own step when the same page restricts it (#6430 R3 F1)", () => {
+    const table = { content: "F003 Power Loss Replace the line reactor.\nF004 UnderVoltage Check the input fuses.\nF005 OverVoltage Extend deceleration time.", sourcePage: 2, sourceUrl: "manual.pdf" };
+    const restriction = { ...table, content: "Do not check the input fuses while the drive is powered." };
+    const answer = "Check the input fuses [1].";
+    // Precondition: without the restriction the selected row's own step stands.
+    expect(citationSupportGaps(answer, [table], f004Question)).toEqual([]);
+    for (const chunks of [[table, restriction], [restriction, table]]) {
+      expect(citationSupportGaps(answer, chunks, f004Question)).toContainEqual({ citationId: "1", reason: "row" });
+      expect(diagnosticRowSupportGaps(answer, chunks, [table], f004Question)).toContainEqual({ citationId: "1", reason: "row" });
+      // The restriction reaches generation evidence under the same page.
+      const scoped = diagnosticEvidence(chunks, f004Question);
+      const text = withDiagnosticWarnings(scoped, chunks, f004Question).map((c) => c.content).join("\n");
+      expect(text).toContain("Do not check the input fuses while the drive is powered.");
+      expect(text).not.toMatch(/line reactor|deceleration/);
+    }
+    // Controls: the step carrying the page's qualification stands; an unrelated restriction, one on
+    // another page, and a negation in a neighboring list item are no veto.
+    const qualified = "Check the input fuses only after removing power [1].";
+    expect(citationSupportGaps(qualified, [table, restriction], f004Question)).toEqual([]);
+    for (const other of [
+      { ...restriction, content: "Do not touch the heatsink while it is hot." },
+      { ...restriction, sourcePage: 4, content: "Do not check the input fuses." },
+      { ...restriction, content: "- Do not reset the drive.\n- Check the input fuses." },
+    ]) {
+      expect(diagnosticRowSupportGaps(answer, [table, other], [table], f004Question), other.content).toEqual([]);
+    }
+    expect(withDiagnosticWarnings(diagnosticEvidence([table, { ...restriction, content: "Do not touch the heatsink while it is hot." }], f004Question),
+      [table, { ...restriction, content: "Do not touch the heatsink while it is hot." }], f004Question).map((c) => c.content).join("\n"))
+      .not.toContain("heatsink");
+  });
+
+  it("reads a prohibition wrapped across PDF lines as one clause (#6430 R3 F2)", () => {
+    const table = { content: "F003 Power Loss Check the input fuses.\nF004 UnderVoltage Monitor incoming AC line voltage.\nF005 OverVoltage Extend deceleration time.", sourcePage: 2, sourceUrl: "manual.pdf" };
+    const procedure = { ...table, sourcePage: 3, content: "F004: Troubleshooting\nCheck the input fuses." };
+    const answer = "Check fuses [2].";
+    expect(citationSupportGaps(answer, [table, procedure], f004Question)).toEqual([]);
+    for (const prohibition of ["Do not check the input\nfuses.", "Never check the\ninput fuses while the drive\nis powered."]) {
+      const other = { ...procedure, content: prohibition };
+      for (const page of [[procedure, other], [other, procedure]]) {
+        expect(citationSupportGaps(answer, [table, ...page], f004Question), prohibition).toContainEqual({ citationId: "2", reason: "row" });
+        expect(diagnosticRowSupportGaps(answer, [table, ...page], [table, procedure], f004Question), prohibition)
+          .toContainEqual({ citationId: "2", reason: "row" });
+      }
+      const inside = { ...procedure, content: `F004: Troubleshooting\nCheck the input fuses.\n${prohibition}` };
+      expect(citationSupportGaps(answer, [table, inside], f004Question), prohibition).toContainEqual({ citationId: "2", reason: "row" });
+    }
+    // Controls: a line break after a finished sentence, or a new list item, still ends the
+    // clause, so a neighbor's negation never reads into the step.
+    for (const content of ["Do not reset the drive.\nCheck the input fuses.", "1. Do not reset the drive\n2. Check the input fuses",
+      "- Do not reset the drive\n- Check the input fuses"]) {
+      expect(citationSupportGaps(answer, [table, procedure, { ...procedure, content }], f004Question), content).toEqual([]);
+    }
+  });
+
+  it("binds unpunctuated flat fault rows stored one row per chunk (#6430 R3 F3)", () => {
+    const rows = ["F003 Power Loss Check the input fuses", "F004 UnderVoltage Monitor incoming AC line voltage", "F005 OverVoltage Extend deceleration time"];
+    const printed = rows.map((content, order) => ({ content, sourceUrl: "manual.pdf", sourcePage: 2, pageChunkOrder: order }));
+    for (const chunks of [printed, [printed[1], printed[2], printed[0]], [printed[2], printed[0], printed[1]]]) {
+      const scoped = diagnosticEvidence(chunks, f004Question);
+      const text = scoped.map((c) => c.content).join("\n");
+      expect(text).toContain("Monitor incoming AC line voltage");
+      expect(text).not.toMatch(/input fuses|deceleration/);
+      expect(diagnosticRowSupportGaps("Monitor incoming AC line voltage [1].", chunks, scoped, f004Question)).toEqual([]);
+      expect(citationSupportGaps("Monitor incoming AC line voltage [1].", chunks, f004Question)).toEqual([]);
+      expect(diagnosticRowSupportGaps("Check the input fuses [1].", chunks, scoped, f004Question)).toContainEqual({ citationId: "1", reason: "row" });
+      expect(citationSupportGaps("Check the input fuses [1].", chunks, f004Question)).toContainEqual({ citationId: "1", reason: "row" });
+    }
+    // Control: an unpunctuated heading over the asked fault's procedure after the rows is still that
+    // fault's procedure; its body is not folded into the selected row, so a neighbor's step stays out.
+    const heading = { content: "F004 troubleshooting\nMeasure the DC bus voltage at the terminals.", sourceUrl: "manual.pdf", sourcePage: 2, pageChunkOrder: 3 };
+    const withHeading = [...printed, heading];
+    const scoped = diagnosticEvidence(withHeading, f004Question);
+    const text = scoped.map((c) => c.content).join("\n");
+    expect(text).toContain("Measure the DC bus voltage");
+    expect(text).not.toMatch(/input fuses|deceleration/);
+    expect(citationSupportGaps("Measure the DC bus voltage at the terminals [1].", withHeading, f004Question)).toEqual([]);
+    expect(citationSupportGaps("Check the input fuses [1].", withHeading, f004Question)).toContainEqual({ citationId: "1", reason: "row" });
+    // The heading's body never becomes part of the selected row: a procedure that only mentions the
+    // fuses must not let F003's fuse step pass as the F004 row.
+    const mentions = [...printed, { ...heading, content: "F004 troubleshooting\nIf the fuses are intact, measure the DC bus voltage." }];
+    expect(citationSupportGaps("Check the input fuses [1].", mentions, f004Question)).toContainEqual({ citationId: "1", reason: "row" });
+    // Another fault's heading on the page stays out of the evidence.
+    const other = { ...heading, content: "F005 troubleshooting\nMeasure the DC bus voltage at the terminals." };
+    expect(diagnosticEvidence([...printed, other], f004Question).map((c) => c.content).join("\n")).not.toContain("Measure the DC bus");
+  });
+
   it("decides the printed-rate requirement per lamp column (#6430 R2 F3)", () => {
     const question = "SCY RUN flashing fast and ERR flashing slowly, what does that mean?";
     const lines = [

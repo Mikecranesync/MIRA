@@ -510,6 +510,107 @@ describe("G01 diagnostic rows through the notebook POST", () => {
     }));
   });
 
+  it("withholds the selected row's own F004 step that a same-page chunk restricts (#6430 R3 F1)", async () => {
+    const table = { ...OWN, sourcePage: 2, tableModels: null, content: [
+      "F003 Power Loss Replace the line reactor.",
+      "F004 UnderVoltage Check the input fuses.",
+      "F005 OverVoltage Extend deceleration time.",
+    ].join("\n") };
+    const restriction = { ...table, content: "Do not check the input fuses while the drive is powered." };
+    for (const chunks of [[table, restriction], [restriction, table]]) {
+      vi.clearAllMocks();
+      retrievalReports(null, chunks);
+      const attrs = await gateAttrs("PowerFlex 525 F004, what should I check?", "Check the input fuses [1].", (stream) => {
+        expect(stream).not.toContain("Check the input fuses");
+      });
+      expect(attrs["mira.answer_gate.reason"]).toBe("unsupported-specificity:diagnostic-row");
+      expect(domainMock.recordTurn).not.toHaveBeenCalledWith(TENANT_A, NB, expect.objectContaining({
+        answerText: expect.stringContaining("Check the input fuses"),
+      }));
+      // The restriction reached generation, so the model could qualify the step.
+      expect(JSON.stringify(ragMock.buildManualUserContent.mock.calls)).toContain("Do not check the input fuses while the drive is powered");
+    }
+    // Control: the step carrying the page's qualification streams and saves with its citation.
+    vi.clearAllMocks();
+    retrievalReports(null, [table, restriction]);
+    const answer = "Check the input fuses only after removing power [1].";
+    const attrs = await gateAttrs("PowerFlex 525 F004, what should I check?", answer, (stream) => {
+      expect(stream).toContain("Check the input fuses only after removing power");
+    });
+    expect(attrs["mira.answer_gate.reason"]).not.toBe("unsupported-specificity:diagnostic-row");
+    expect(domainMock.recordTurn).toHaveBeenCalledWith(TENANT_A, NB, expect.objectContaining({
+      answerStatus: "answered",
+      answerText: expect.stringContaining("Check the input fuses only after removing power"),
+      evidence: expect.arrayContaining([expect.objectContaining({ citationId: "1", docId: DOC_A, page: 2 })]),
+    }));
+  });
+
+  it("withholds a shortened F004 step whose prohibition wraps across PDF lines (#6430 R3 F2)", async () => {
+    const table = { ...OWN, sourcePage: 2, tableModels: null, content: [
+      "F003 Power Loss Check the input fuses.",
+      "F004 UnderVoltage Monitor incoming AC line voltage.",
+      "F005 OverVoltage Extend deceleration time.",
+    ].join("\n") };
+    const procedure = { ...table, content: "F004 troubleshooting\nCheck the input fuses." };
+    const prohibition = { ...table, content: "Do not check the input\nfuses." };
+    for (const page of [[procedure, prohibition], [prohibition, procedure]]) {
+      vi.clearAllMocks();
+      retrievalReports(null, [table, ...page]);
+      const attrs = await gateAttrs("PowerFlex 525 F004, what should I check?", "Check fuses [1].", (stream) => {
+        expect(stream).not.toContain("Check fuses");
+      });
+      expect(attrs["mira.answer_gate.reason"]).toBe("unsupported-specificity:diagnostic-row");
+      expect(domainMock.recordTurn).not.toHaveBeenCalledWith(TENANT_A, NB, expect.objectContaining({
+        answerText: expect.stringContaining("Check fuses"),
+      }));
+    }
+    // Control: a finished sentence before the line break keeps its negation to itself.
+    vi.clearAllMocks();
+    retrievalReports(null, [table, procedure, { ...table, content: "Do not reset the drive.\nCheck the input fuses." }]);
+    const attrs = await gateAttrs("PowerFlex 525 F004, what should I check?", "Check fuses [1].", (stream) => {
+      expect(stream).toContain("Check fuses");
+    });
+    expect(attrs["mira.answer_gate.reason"]).not.toBe("unsupported-specificity:diagnostic-row");
+    expect(domainMock.recordTurn).toHaveBeenCalledWith(TENANT_A, NB, expect.objectContaining({
+      answerStatus: "answered",
+      answerText: expect.stringContaining("Check fuses"),
+    }));
+  });
+
+  it("binds unpunctuated flat fault rows stored one row per chunk through the notebook POST (#6430 R3 F3)", async () => {
+    const rows = [
+      "F003 Power Loss Check the input fuses",
+      "F004 UnderVoltage Monitor incoming AC line voltage",
+      "F005 OverVoltage Extend deceleration time",
+    ].map((content, order) => ({ ...OWN, sourcePage: 2, tableModels: null, content, pageChunkOrder: order }));
+    for (const chunks of [rows, [rows[1], rows[2], rows[0]]]) {
+      vi.clearAllMocks();
+      retrievalReports(null, chunks);
+      const attrs = await gateAttrs("PowerFlex 525 F004, what should I check?", "Check the input fuses [1].", (stream) => {
+        expect(stream).not.toContain("Check the input fuses");
+      });
+      expect(attrs["mira.answer_gate.reason"]).toBe("unsupported-specificity:diagnostic-row");
+      expect(domainMock.recordTurn).not.toHaveBeenCalledWith(TENANT_A, NB, expect.objectContaining({
+        answerText: expect.stringContaining("Check the input fuses"),
+      }));
+      const prompt = JSON.stringify(ragMock.buildManualUserContent.mock.calls);
+      expect(prompt).toContain("Monitor incoming AC line voltage");
+      expect(prompt).not.toMatch(/input fuses|deceleration/);
+    }
+    // Control: the F004 row's own step streams, saves and keeps its page citation.
+    vi.clearAllMocks();
+    retrievalReports(null, [rows[1], rows[2], rows[0]]);
+    const attrs = await gateAttrs("PowerFlex 525 F004, what should I check?", "Monitor incoming AC line voltage [1].", (stream) => {
+      expect(stream).toContain("Monitor incoming AC line voltage");
+    });
+    expect(attrs["mira.answer_gate.reason"]).not.toBe("unsupported-specificity:diagnostic-row");
+    expect(domainMock.recordTurn).toHaveBeenCalledWith(TENANT_A, NB, expect.objectContaining({
+      answerStatus: "answered",
+      answerText: expect.stringContaining("Monitor incoming AC line voltage"),
+      evidence: expect.arrayContaining([expect.objectContaining({ citationId: "1", docId: DOC_A, page: 2 })]),
+    }));
+  });
+
   it("withholds the F003 step when no F004 procedure prints it (R6 F14 control)", async () => {
     retrievalReports(null, [{ ...OWN, sourcePage: 2, tableModels: null, content: [
       "F003 Power Loss Check the input fuses.",
