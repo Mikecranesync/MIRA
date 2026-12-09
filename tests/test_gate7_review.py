@@ -1425,6 +1425,87 @@ def test_paid_adjudication_stable_raw_diff_redacts_identically_at_post_time(tmp_
     assert envelope["head"] == state["head"] == "c" * 40
 
 
+def test_f1_intervening_block_after_final_read_beats_posted_adjudication_pass(
+    tmp_path, monkeypatch
+):
+    """#5257 R3 F1: a same-head owner BLOCK lands after the adjudicator's final comment
+    read and before GitHub assigns the adjudication's comment ID. The real consumer must
+    keep the head failed from that newer BLOCK, never certified PASS."""
+    from cheap_review_check import decide, head_state, parse_envelope
+
+    state = _paid_adjudication_case(tmp_path, monkeypatch)
+    orig = state["comments"][0]
+    assert g7.main(state["args"]) == 0
+    assert len(state["posted"]) == 1
+    adj_body = state["posted"][0]
+    adj_env = parse_envelope(adj_body)
+    assert adj_env is not None and adj_env["verdict"] == "PASS"
+    assert adj_env["adjudicates_comment_id"] == str(orig["id"])
+    assert adj_env["adjudicates_run_id"] == parse_envelope(orig["body"])["run_id"]
+
+    # Intervening same-head owner BLOCK gets id = orig.id + 1, adjudication gets orig.id + 2
+    newer_run = "9" * 32
+    newer_block_body = orig["body"].replace(parse_envelope(orig["body"])["run_id"], newer_run)
+    intervening = {**orig, "id": orig["id"] + 1, "body": newer_block_body}
+    posted_adj = {**orig, "id": orig["id"] + 2, "body": adj_body}
+    live = [orig, intervening, posted_adj]
+
+    reconciled = head_state(live, "Mikecranesync", state["head"])
+    assert reconciled is not None and reconciled[0] == "failure"
+    assert reconciled[1]["run_id"] == newer_run
+    decision = decide(
+        body=adj_body,
+        author_login="Mikecranesync",
+        author_type="User",
+        owner="Mikecranesync",
+        current_head=state["head"],
+        comments=live,
+        existing_checks=[],
+        trigger_id=posted_adj["id"],
+        trigger_url="https://github.com/Mikecranesync/MIRA/pull/5257#issuecomment-3",
+    )
+    assert decision.post is True and decision.payload["conclusion"] == "failure"
+    assert decision.payload["external_id"] == newer_run
+
+
+def test_f2_transient_post_read_failure_leaves_unchanged_source_eligible_for_retry(
+    tmp_path, monkeypatch
+):
+    """#5257 R3 F2: a transient GitHub read error during post-time revalidation must keep
+    any failed publication receipt outside the canonical [CHEAP-REVIEW] window so a retry
+    against the unchanged original review succeeds once reads recover."""
+    from cheap_review_check import head_state, parse_envelope
+
+    state = _paid_adjudication_case(tmp_path, monkeypatch)
+    orig = state["comments"][0]
+
+    # Run 1: post-time comments read fails transiently while comment creation still works
+    state["after_paid"] = lambda: state.update(read_error=True)
+    assert g7.main(state["args"]) == 0
+    assert len(state["paid"]) == 1
+    # Any comment posted during the failure must be non-certifying (outside [CHEAP-REVIEW])
+    next_id = orig["id"] + 1
+    for body in state["posted"]:
+        assert parse_envelope(body) is None
+        state["comments"].append({**orig, "id": next_id, "body": body})
+        next_id += 1
+    assert head_state(state["comments"], "Mikecranesync", state["head"])[0] == "failure"
+
+    # Run 2: GitHub recovers with head and original review unchanged -> retry succeeds!
+    state["read_error"] = False
+    state["after_paid"] = lambda: None
+    posted_before = len(state["posted"])
+    assert g7.main(state["args"]) == 0
+    assert len(state["paid"]) == 2
+    assert len(state["posted"]) == posted_before + 1
+    retry_body = state["posted"][-1]
+    retry_env = parse_envelope(retry_body)
+    assert retry_env is not None and retry_env["verdict"] == "PASS"
+    assert retry_env["adjudicates_comment_id"] == str(orig["id"])
+    live = [*state["comments"], {**orig, "id": next_id, "body": retry_body}]
+    assert head_state(live, "Mikecranesync", state["head"])[0] == "success"
+
+
 def test_free_local_adjudication_remains_free_without_provenance_or_post(tmp_path, monkeypatch):
     state = _paid_adjudication_case(tmp_path, monkeypatch)
     args = state["args"][: state["args"].index("--paid")] + ["-o", str(tmp_path / "free.md")]

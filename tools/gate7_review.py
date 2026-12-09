@@ -873,6 +873,9 @@ def _paid_adjudication_source(number: int, prior_report: str, head_sha: str, dif
         "repo": slug,
         "comment_id": comment_id,
         "run_id": envelope["run_id"],
+        "body_sha256": hashlib.sha256(
+            comment["body"].replace("\r\n", "\n").encode("utf-8")
+        ).hexdigest(),
         "payload_sha256": hashlib.sha256(supplied.encode("utf-8")).hexdigest(),
         # The canonical active window begins at this newest full-scope source.
         "reviews": tuple(
@@ -1578,9 +1581,14 @@ def main(argv: Optional[list[str]] = None) -> int:
                 f"verdict: STALE\nreviewed_verdict: {review.verdict}\n"
                 f"current_head: {live_head or 'unknown (re-read failed)'}\n"
             )
+            audit_label = (
+                "posting non-certifying [CHEAP-REVIEW-AUDIT] (STALE)"
+                if prior_source is not None
+                else "posting verdict: STALE"
+            )
             print(
                 f"Gate 7: head moved or prior review changed during review ({head_sha[:12]} -> "
-                f"{(live_head or 'unknown')[:12]}); posting verdict: STALE",
+                f"{(live_head or 'unknown')[:12]}); {audit_label}",
                 file=sys.stderr,
             )
         # Scope is part of the envelope (SDLC v1 step 6, Codex F2 on #4221): a --paths run
@@ -1591,11 +1599,31 @@ def main(argv: Optional[list[str]] = None) -> int:
             if not excluded
             else f"scope: partial\nexcluded_files: {len(excluded)}\n"
         )
-        body = (
-            "[CHEAP-REVIEW]\n\n```\n"
-            f"head: {head_sha}\n{verdict_line}model: {model}\n"
-            f"cost_usd: {cost:.4f}\nrun_id: {run_id}\n{scope_line}```\n\n" + report
-        )
+        if prior_source is not None and not (live_head == head_sha and prior_still_current):
+            # Keep failed/stale adjudication receipts outside the canonical [CHEAP-REVIEW]
+            # window (#5257 R3 F2) so an unchanged original review remains eligible for
+            # retry after a transient GitHub read error.
+            body = (
+                "[CHEAP-REVIEW-AUDIT]\n\n```\n"
+                f"head: {head_sha}\nstatus: STALE\nreviewed_verdict: {review.verdict}\n"
+                f"current_head: {live_head or 'unknown (re-read failed)'}\n"
+                f"model: {model}\ncost_usd: {cost:.4f}\nrun_id: {run_id}\n"
+                f"adjudicates_comment_id: {prior_source['comment_id']}\n"
+                f"adjudicates_run_id: {prior_source['run_id']}\n"
+                f"adjudicates_body_digest: {prior_source['body_sha256']}\n```\n\n" + report
+            )
+        else:
+            if prior_source is not None:
+                scope_line += (
+                    f"adjudicates_comment_id: {prior_source['comment_id']}\n"
+                    f"adjudicates_run_id: {prior_source['run_id']}\n"
+                    f"adjudicates_body_digest: {prior_source['body_sha256']}\n"
+                )
+            body = (
+                "[CHEAP-REVIEW]\n\n```\n"
+                f"head: {head_sha}\n{verdict_line}model: {model}\n"
+                f"cost_usd: {cost:.4f}\nrun_id: {run_id}\n{scope_line}```\n\n" + report
+            )
         try:
             url = _gh_text(["pr", "comment", str(a.pr), "--body-file", "-"], stdin=body)
             print(f"Gate 7: posted {url}", file=sys.stderr)

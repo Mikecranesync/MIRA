@@ -47,6 +47,7 @@ this repository", not this workflow specifically.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import sys
@@ -56,12 +57,14 @@ from typing import Iterable, Optional
 MARKER = "[CHEAP-REVIEW]"
 CHECK_NAME = "Cheap Review"
 REQUIRED_FIELDS = ("head", "verdict", "model", "cost_usd", "run_id", "scope")
+ADJUDICATION_FIELDS = ("adjudicates_comment_id", "adjudicates_run_id", "adjudicates_body_digest")
 
 _ENVELOPE = re.compile(
     r"\A\[CHEAP-REVIEW\]\r?\n\r?\n```\r?\n(?P<block>.*?)\r?\n```(?:\r?\n|\Z)", re.DOTALL
 )
 _FIELD = re.compile(r"\A(?P<key>[a-z_]+): (?P<value>\S(?:.*\S)?)\Z")
 _SHA40 = re.compile(r"\A[0-9a-f]{40}\Z")
+_SHA64 = re.compile(r"\A[0-9a-f]{64}\Z")
 _RUN_ID = re.compile(r"\A[0-9a-f]{32}\Z")
 _VERDICT = re.compile(r"\A[A-Z]+\Z")
 _COST = re.compile(r"\A[0-9]+(?:\.[0-9]+)?\Z")
@@ -103,6 +106,18 @@ def parse_envelope(body: object) -> Optional[dict[str, str]]:
             return None
     else:
         return None
+    adj_present = [k for k in ADJUDICATION_FIELDS if k in fields]
+    if adj_present:
+        if len(adj_present) != len(ADJUDICATION_FIELDS):
+            return None
+        if fields["scope"] != "full":
+            return None
+        if not _COUNT.match(fields["adjudicates_comment_id"]):
+            return None
+        if not _RUN_ID.match(fields["adjudicates_run_id"]):
+            return None
+        if not _SHA64.match(fields["adjudicates_body_digest"]):
+            return None
     return fields
 
 
@@ -117,15 +132,52 @@ class Decision:
     payload: dict = field(default_factory=dict)
 
 
+def _is_valid_adjudication(
+    adj_id: int,
+    adj_env: dict[str, str],
+    reviews: list[tuple[int, dict[str, str], dict]],
+) -> bool:
+    """An adjudication may supersede its source ONLY when that exact source review
+    is still live, unchanged (body SHA-256 + run_id match), full-scope, original,
+    and NO other trusted same-head review arrived between source and adjudication."""
+    src_id = int(adj_env["adjudicates_comment_id"])
+    if src_id >= adj_id:
+        return False
+    src = next((r for r in reviews if r[0] == src_id), None)
+    if src is None:
+        return False
+    _, src_env, src_comment = src
+    if (
+        src_env["scope"] != "full"
+        or "adjudicates_comment_id" in src_env
+        or src_env["verdict"] not in {"PASS", "BLOCK"}
+        or src_env["run_id"] != adj_env["adjudicates_run_id"]
+    ):
+        return False
+    src_body = src_comment.get("body")
+    if not isinstance(src_body, str):
+        return False
+    if (
+        hashlib.sha256(src_body.replace("\r\n", "\n").encode("utf-8")).hexdigest()
+        != adj_env["adjudicates_body_digest"]
+    ):
+        return False
+    if any(src_id < other_id < adj_id for other_id, _, _ in reviews):
+        return False
+    return True
+
+
 def head_state(comments: Iterable[dict], owner: str, head: str) -> Optional[tuple[str, dict, dict]]:
     """Reconcile the check this head should show from ALL live owner reviews of it.
 
     Returns ``(conclusion, envelope, comment)`` or None when nothing certifies the head.
     Reviews are ordered by comment id (creation order). The window starts at the newest
-    FULL-scope review; any non-PASS verdict inside that window (the full review itself or
-    a later scoped one) makes the head ``failure``, sourced from the newest such review —
-    a scoped PASS never outranks failure evidence (Codex F4, #4221). With no failure in
-    the window, a full PASS makes it ``success``. Scoped PASSes alone certify nothing.
+    FULL-scope review (an adjudication only qualifies when its exact source snapshot is
+    still live and no intervening same-head review arrived before it); any non-PASS
+    verdict inside that window (the full review itself or a later scoped one) makes the
+    head ``failure``, sourced from the newest such review — a scoped PASS never outranks
+    failure evidence (Codex F4, #4221). With no failure in the window, a full PASS makes
+    it ``success``. Scoped PASSes alone certify nothing.
     """
     reviews: list[tuple[int, dict, dict]] = []
     for c in comments:
@@ -139,7 +191,12 @@ def head_state(comments: Iterable[dict], owner: str, head: str) -> Optional[tupl
         ):
             reviews.append((c["id"], env, c))
     reviews.sort(key=lambda r: r[0])
-    full = [r for r in reviews if r[1]["scope"] == "full"]
+    full = [
+        r
+        for r in reviews
+        if r[1]["scope"] == "full"
+        and ("adjudicates_comment_id" not in r[1] or _is_valid_adjudication(r[0], r[1], reviews))
+    ]
     window = [r for r in reviews if not full or r[0] >= full[-1][0]]
     failures = [r for r in window if r[1]["verdict"] != "PASS"]
     if failures:
@@ -253,6 +310,9 @@ def decide(
         lines.append(f"excluded_files: {source['excluded_files']}")
     if "reviewed_verdict" in source:
         lines.append(f"reviewed_verdict: {source['reviewed_verdict']}")
+    if "adjudicates_comment_id" in source:
+        lines.append(f"adjudicates_comment_id: {source['adjudicates_comment_id']}")
+        lines.append(f"adjudicates_run_id: {source['adjudicates_run_id']}")
     summary = (
         "Reconciled from all of the repository owner's live `[CHEAP-REVIEW]` comments on this "
         "head by `.github/workflows/cheap-review-check.yml` (SDLC v1 §4.2): the newest full-scope "

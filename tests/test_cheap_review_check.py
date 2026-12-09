@@ -575,3 +575,89 @@ def test_workflow_steps_fail_closed_on_a_non_numeric_pr(tmp_path):
         ["bash", "-c", job["steps"][1]["run"]], cwd=REPO, env=env, capture_output=True, text=True
     )
     assert r.returncode != 0 and "pwned" not in r.stdout
+
+
+# ── #5257 F1: adjudication snapshot binding & intervening-review protection ──
+
+
+def _adj_envelope(
+    verdict: str,
+    *,
+    src_id: int,
+    src_run_id: str,
+    src_body: str,
+    run_id: str = RUN_3,
+    scope: str = "full",
+) -> str:
+    import hashlib
+
+    digest = hashlib.sha256(src_body.encode("utf-8")).hexdigest()
+    scope_block = "scope: full" if scope == "full" else SCOPE_PARTIAL
+    return (
+        f"[CHEAP-REVIEW]\n\n```\n"
+        f"head: {HEAD}\nverdict: {verdict}\nmodel: openai/gpt-5.4\n"
+        f"cost_usd: 0.1200\nrun_id: {run_id}\n{scope_block}\n"
+        f"adjudicates_comment_id: {src_id}\n"
+        f"adjudicates_run_id: {src_run_id}\n"
+        f"adjudicates_body_digest: {digest}\n```\n\n# Gate 7 adjudication\n"
+    )
+
+
+def test_adjudication_envelope_requires_all_three_snapshot_fields_and_full_scope():
+    good = _adj_envelope("PASS", src_id=10, src_run_id=RUN_ID, src_body=BLOCK_2)
+    env = crc.parse_envelope(good)
+    assert env is not None
+    assert env["adjudicates_comment_id"] == "10"
+    assert env["adjudicates_run_id"] == RUN_ID
+    # Partial scope adjudication is rejected
+    bad_scope = _adj_envelope(
+        "PASS", src_id=10, src_run_id=RUN_ID, src_body=BLOCK_2, scope="partial"
+    )
+    assert crc.parse_envelope(bad_scope) is None
+    # Missing any one of the three binding fields is rejected
+    for field in ("adjudicates_comment_id", "adjudicates_run_id", "adjudicates_body_digest"):
+        dropped = "\n".join(line for line in good.splitlines() if not line.startswith(f"{field}:"))
+        assert crc.parse_envelope(dropped) is None
+
+
+@pytest.mark.parametrize("intervening_scope", [SCOPE_FULL, SCOPE_PARTIAL])
+def test_f1_adjudication_pass_cannot_supersede_intervening_review(intervening_scope):
+    orig = comment(10, envelope("BLOCK", run_id=RUN_ID))
+    intervening = comment(11, envelope("BLOCK", scope=intervening_scope, run_id=RUN_2))
+    adj = comment(12, _adj_envelope("PASS", src_id=10, src_run_id=RUN_ID, src_body=orig["body"]))
+    live = [orig, intervening, adj]
+    state = crc.head_state(live, OWNER, HEAD)
+    assert state is not None and state[0] == "failure" and state[1]["run_id"] == RUN_2
+    d = decide(adj["body"], cid=12, comments=live)
+    assert d.post is True and d.payload["conclusion"] == "failure"
+    assert d.payload["external_id"] == RUN_2
+
+
+def test_f1_adjudication_pass_cannot_supersede_edited_or_deleted_source():
+    orig_body = envelope("BLOCK", run_id=RUN_ID)
+    adj = comment(11, _adj_envelope("PASS", src_id=10, src_run_id=RUN_ID, src_body=orig_body))
+    edited_orig = comment(10, orig_body + "\nEdited finding after snapshot\n")
+    state_edited = crc.head_state([edited_orig, adj], OWNER, HEAD)
+    assert state_edited is not None and state_edited[0] == "failure"
+    assert state_edited[1]["run_id"] == RUN_ID
+    # Deleted source -> uncertified (None), and withdraws stale success
+    assert crc.head_state([adj], OWNER, HEAD) is None
+    withdrawn = decide(
+        adj["body"], cid=11, comments=[adj], existing=(check(101, RUN_3, "success"),)
+    )
+    assert withdrawn.post is True and withdrawn.payload["conclusion"] == "failure"
+    assert withdrawn.payload["external_id"] == "uncertified"
+
+
+def test_f1_valid_adjudication_pass_clears_source_when_no_intervening_review():
+    orig = comment(10, envelope("BLOCK", run_id=RUN_ID))
+    adj = comment(11, _adj_envelope("PASS", src_id=10, src_run_id=RUN_ID, src_body=orig["body"]))
+    d = decide(adj["body"], cid=11, comments=[orig, adj], existing=(check(101, RUN_ID, "failure"),))
+    assert d.post is True and d.payload["conclusion"] == "success"
+    assert d.payload["external_id"] == RUN_3
+    assert "adjudicates_comment_id: 10" in d.payload["output"]["summary"]
+    # A later BLOCK after the valid adjudication still fails the head
+    later = comment(12, envelope("BLOCK", scope=SCOPE_PARTIAL, run_id=RUN_4))
+    d2 = decide(later["body"], cid=12, comments=[orig, adj, later])
+    assert d2.post is True and d2.payload["conclusion"] == "failure"
+    assert d2.payload["external_id"] == RUN_4
