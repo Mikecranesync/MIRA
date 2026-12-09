@@ -1,7 +1,9 @@
 # FactoryLM robots.txt
-# Separates search & AI-search discovery (allowed on public content)
-# from bulk model-training crawlers (disallowed).
-# Private application, auth, billing, and API routes remain blocked for all bots.
+# Allows search engines, AI-search retrieval bots, and primary frontier LLM
+# crawlers (OpenAI, Anthropic, Google, Apple) on public marketing and guide
+# pages so MIRA by FactoryLM is accurately represented in AI answers.
+# Disallows generic bulk scrapers. Private application, auth, billing, and API
+# routes remain blocked for all bots.
 
 # ── Traditional search engines ────────────────────────────────────────────────
 User-agent: Googlebot
@@ -125,22 +127,68 @@ Disallow: /m/
 Disallow: /activated
 Disallow: /billing
 
-# ── Bulk AI model-training crawlers (disallowed) ──────────────────────────────
+# ── Primary AI model & discovery crawlers (allowed on public content) ─────────
 User-agent: GPTBot
-Disallow: /
+Allow: /
+Disallow: /api/
+Disallow: /hub/
+Disallow: /admin/
+Disallow: /dashboard/
+Disallow: /login
+Disallow: /signup
+Disallow: /m/
+Disallow: /activated
+Disallow: /billing
 
 User-agent: Google-Extended
-Disallow: /
+Allow: /
+Disallow: /api/
+Disallow: /hub/
+Disallow: /admin/
+Disallow: /dashboard/
+Disallow: /login
+Disallow: /signup
+Disallow: /m/
+Disallow: /activated
+Disallow: /billing
 
 User-agent: Applebot-Extended
-Disallow: /
+Allow: /
+Disallow: /api/
+Disallow: /hub/
+Disallow: /admin/
+Disallow: /dashboard/
+Disallow: /login
+Disallow: /signup
+Disallow: /m/
+Disallow: /activated
+Disallow: /billing
 
 User-agent: ClaudeBot
-Disallow: /
+Allow: /
+Disallow: /api/
+Disallow: /hub/
+Disallow: /admin/
+Disallow: /dashboard/
+Disallow: /login
+Disallow: /signup
+Disallow: /m/
+Disallow: /activated
+Disallow: /billing
 
 User-agent: anthropic-ai
-Disallow: /
+Allow: /
+Disallow: /api/
+Disallow: /hub/
+Disallow: /admin/
+Disallow: /dashboard/
+Disallow: /login
+Disallow: /signup
+Disallow: /m/
+Disallow: /activated
+Disallow: /billing
 
+# ── Generic bulk scrapers (disallowed) ────────────────────────────────────────
 User-agent: CCBot
 Disallow: /
 

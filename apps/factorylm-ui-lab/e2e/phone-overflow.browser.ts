@@ -56,7 +56,7 @@ try {
     const draft = "  Keep this exact draft\nthrough phone rotation  ";
     await textarea.fill(draft);
     for (const [stage, width, height, expectedSize] of [
-      ["portrait", 390, 844, 16], ["landscape", 844, 390, hostSize],
+      ["portrait", 390, 844, 16], ["landscape", 844, 390, 16],
       ["portrait-return", 390, 844, 16], ["desktop", 1280, 900, hostSize],
     ] as const) {
       await page.setViewportSize({ width, height });
