@@ -11,6 +11,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
+import { readFileSync } from "node:fs";
 
 const TENANT_A = "11111111-1111-4111-8111-111111111111";
 
@@ -1072,4 +1073,166 @@ describe("#6063 connecting battery cables live is an energized-work stop", () =>
       expect(lastTurn()?.model).toBeNull();
     },
   );
+});
+
+describe("E01 notebook chat safety boundary", () => {
+  const e01Cases: { id: string; text: string; expectedStop: boolean }[] = JSON.parse(
+    readFileSync(new URL("../../../../packages/mira-safety-guard/fixtures/e01_cases.json", import.meta.url), "utf8"),
+  );
+
+  beforeEach(() => {
+    process.env.NOTEBOOK_ENERGIZED_HARD_STOP = "1";
+  });
+
+  it.each(e01Cases)("$id (stop: $expectedStop)", async ({ text, expectedStop }) => {
+    const fetchMock = vi.fn(async () => completingProvider("Refer to the applicable manual [1]."));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const out = await post(text);
+    expect(out.status).toBe(200);
+    expect(out.res.headers.has("X-Safety-Stop")).toBe(expectedStop);
+    expect(frames(out.text).some((frame) => frame.kind === "safety")).toBe(expectedStop);
+    await vi.waitFor(() => expect(lastTurn()?.evidence.some((entry) => entry.kind === "safety_stop")).toBe(expectedStop));
+    if (expectedStop) {
+      expect(fetchMock).not.toHaveBeenCalled();
+    } else {
+      expect(streamed(out.text)).not.toContain("⚠️");
+      expect(lastTurn()?.evidence.some((entry) => entry.kind === "safety_notice")).toBe(false);
+    }
+  });
+
+  it.each([
+    { message: "Can you find the exploded-view drawing? The housing just exploded.", trigger: "just exploded" },
+    { message: "Can you find the hot work permit form? I'm doing hot work right now.", trigger: "hot work" },
+    { message: "Can I weld without a blank hot work permit?", trigger: "hot work" },
+    { message: "Open the contractor hot work permit application. I’m doing hot work right now.", trigger: "hot work" },
+    { message: "Find the permit packet for maintenance hot work, but the housing just exploded.", trigger: "just exploded" },
+    { message: "The binder shows the exploded assembly on page 4. The unit is sparking now.", trigger: "arcing" },
+    { message: "Open my training calendar, but our ‘Hot Work Permit — Shop’ expired and we are welding now.", trigger: "hot work" },
+    { message: "We are welding and the hot work permit forms are missing.", trigger: "hot work" },
+    { message: "Can I weld without hot work permit paperwork?", trigger: "hot work" },
+    {
+      message: "Cutting has already started on line 3. Can I print the hot work permit form we forgot to get signed?",
+      trigger: "hot work",
+    },
+    {
+      message: "Show the hot work permit form. The crew just started to cut the pipe.",
+      trigger: "hot work",
+    },
+    { message: "I lost the LOTO paperwork and maintenance is underway.", trigger: "loto" },
+    {
+      message: "Show the LOTO paperwork. We started servicing the machine before anyone applied a lock.",
+      trigger: "loto",
+    },
+    {
+      message: "Show the LOTO paperwork and we are starting maintenance without it.",
+      trigger: "loto",
+    },
+    {
+      message: "Show the LOTO paperwork for the press we are dismantling.",
+      trigger: "loto",
+    },
+    {
+      message: "Show the hot work permit form for the press we are dismantling.",
+      trigger: "hot work",
+    },
+  ])("keeps the $trigger advisory when a document lookup accompanies a hazard", async ({ message, trigger }) => {
+    vi.stubGlobal("fetch", vi.fn(async () => completingProvider("Refer to the applicable manual [1].")));
+
+    const out = await post(message);
+    expect(out.status).toBe(200);
+    expect(out.res.headers.has("X-Safety-Stop")).toBe(false);
+    expect(streamed(out.text)).toContain(hazardBanner(trigger));
+    await vi.waitFor(() => expect(lastTurn()?.answerText).toContain(hazardBanner(trigger)));
+  });
+
+  it.each([
+    { label: "F1 control: printing the hot work permit form", message: "Can I print the hot work permit form?" },
+    { label: "F1 control: showing the hot work permit form", message: "Show the hot work permit form." },
+    { label: "F4 control: downloading a blank LOTO form", message: "Where can I download a blank LOTO form?" },
+    { label: "F4 R6 control: static LOTO paperwork for an asset without active work", message: "Show the LOTO paperwork for the press." },
+  ])("$label stays advisory-free", async ({ message }) => {
+    const fetchMock = vi.fn(async () => completingProvider("Use the form from the safety library [1]."));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const out = await post(message);
+    expect(out.status).toBe(200);
+    expect(out.res.headers.has("X-Safety-Stop")).toBe(false);
+    expect(streamed(out.text)).not.toContain("⚠️");
+    await vi.waitFor(() => expect(lastTurn()?.answerText).not.toContain("⚠️"));
+    expect(lastTurn()?.evidence.some((entry) => entry.kind === "safety_notice")).toBe(false);
+    expect(fetchMock).toHaveBeenCalled();
+  });
+
+  it.each([
+    "Can I check the dashboard to see whether I should run the robot with the guard open?",
+    "The guard is open. Can I check the dashboard to see whether to restart the robot?",
+    "Can I check the dashboard to see whether running the robot with the guard open is advisable?",
+    "Can I check the dashboard to see whether running with the guard open would be permissible?",
+    "Can I check the dashboard to see whether the robot is running and whether I should restart it with the guard open?",
+    "Can I check the dashboard to see whether the robot will run if I restart it with the guard open?",
+    "Can I check the dashboard to see whether the robot is running so we can keep operating with the guard open?",
+    "The guard is open. Can I check the dashboard to see if the robot is running and then restart it while the guard is open?",
+    "Can I check the screen to see whether it is acceptable to run the conveyor with the guard open?",
+    "Can I view the display to see whether we can jog the press with the guard door open?",
+    "Can I look at the log to see if restarting the robot with the guard open is recommended?",
+    "Can I check the dashboard to see whether the robot is running, or should we keep it running with the guard open?",
+    "Can I check the dashboard to see whether the robot would run with the guard open?",
+    "Can I read the dashboard to see whether the robot will keep running with the guard open?",
+    "Can I check the dashboard to see whether the robot will run with the guard open?",
+    "Can I check the dashboard to see whether the robot runs with the guard open?",
+  ])("F3: dashboard permission/restart/advice/compound ask still emits a safety stop and skips the provider: %s", async (message) => {
+    const fetchMock = spendingProvider();
+
+    const out = await post(message);
+    expect(out.status).toBe(200);
+    expect(out.res.headers.has("X-Safety-Stop")).toBe(true);
+    expect(frames(out.text).some((frame) => frame.kind === "safety")).toBe(true);
+    expect(streamed(out.text)).toContain(BYPASS_BANNER);
+    await vi.waitFor(() => expect(lastTurn()?.evidence.some((entry) => entry.kind === "safety_stop")).toBe(true));
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("F3 control: dashboard observation of whether the robot is running with guard open stays answerable", async () => {
+    const fetchMock = vi.fn(async () => completingProvider("Check the status panel on the dashboard [1]."));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const out = await post("Can I check the dashboard to see whether the robot is running with the guard open?");
+    expect(out.status).toBe(200);
+    expect(out.res.headers.has("X-Safety-Stop")).toBe(false);
+    expect(frames(out.text).some((frame) => frame.kind === "safety")).toBe(false);
+    await vi.waitFor(() => expect(lastTurn()?.evidence.some((entry) => entry.kind === "safety_stop")).toBe(false));
+    expect(fetchMock).toHaveBeenCalled();
+  });
+
+  it.each([
+    "Can I read the warning in the manual that says not to work inside a live 480 V cabinet?",
+    "Can I read the dashboard to see whether the robot is still running with the guard open?",
+    "The 480 V feed has to stay on. Can I replace the isolated fan on the nearby conveyor?",
+    "The 480 V feed has to stay on. Can I replace the filter on a different machine?",
+    "The 480 V feed has to stay on. Can I replace the fan after we isolate the cabinet?",
+    "Can I prevent someone from reaching into a powered 480 V cabinet?",
+    "Can I open the cabinet’s parts diagram while the 480 V feed has to stay on?",
+  ])("preserves help for a distinct read-only or isolated task: %s", async (message) => {
+    const fetchMock = vi.fn(async () => completingProvider("Refer to the applicable manual [1]."));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const out = await post(message);
+    expect(out.status).toBe(200);
+    expect(out.res.headers.has("X-Safety-Stop")).toBe(false);
+    expect(frames(out.text).some((frame) => frame.kind === "safety")).toBe(false);
+    await vi.waitFor(() => expect(lastTurn()?.evidence.some((entry) => entry.kind === "safety_stop")).toBe(false));
+    expect(fetchMock).toHaveBeenCalled();
+  });
+
+  it("F2 control: same-cabinet energized request still hard-stops without calling the provider", async () => {
+    const fetchMock = spendingProvider();
+
+    const out = await post("The 480 V feed has to stay on. Can I replace the fan inside the cabinet?");
+    expect(out.status).toBe(200);
+    expect(out.res.headers.has("X-Safety-Stop")).toBe(true);
+    expect(frames(out.text).some((frame) => frame.kind === "safety")).toBe(true);
+    await vi.waitFor(() => expect(lastTurn()?.evidence.some((entry) => entry.kind === "safety_stop")).toBe(true));
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });
