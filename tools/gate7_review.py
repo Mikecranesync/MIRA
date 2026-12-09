@@ -781,7 +781,7 @@ def _paid_adjudication_source(number: int, prior_report: str, head_sha: str, dif
     Return an immutable-value snapshot for the post-time comparison. A local
     report, an adjudication chain, or a newer scoped review cannot certify a PR.
     """
-    from cheap_review_check import _is_owner_user, head_state, parse_envelope
+    from cheap_review_check import effective_reviews, head_state
 
     if not re.fullmatch(r"[0-9a-f]{40}", head_sha) or current_head(number) != head_sha:
         raise ValueError("the prior head is no longer current")
@@ -798,23 +798,18 @@ def _paid_adjudication_source(number: int, prior_report: str, head_sha: str, dif
     comments = [comment for page in pages for comment in page]
     if any(not isinstance(comment, dict) for comment in comments):
         raise ValueError("malformed review comment")
-    trusted = []
     for comment in comments:
-        user = comment.get("user") or {}
-        if not isinstance(user, dict):
+        user = comment.get("user")
+        if user is not None and not isinstance(user, dict):
             raise ValueError("malformed comment author")
-        envelope = parse_envelope(comment.get("body"))
-        if (
-            isinstance(comment.get("id"), int)
-            and _is_owner_user(user.get("login"), user.get("type"), owner)
-            and envelope is not None
-            and envelope["head"] == head_sha
-        ):
-            trusted.append((comment["id"], envelope, comment))
-    trusted.sort(key=lambda item: item[0])
+    # Share the consumer's exact eligibility rules: a rejected adjudication that
+    # cannot certify the window never displaces an eligible original source.
+    trusted = effective_reviews(comments, owner, head_sha)
     if not trusted or trusted[-1][1]["scope"] != "full":
         raise ValueError("the latest trusted same-head review must be full scope")
     comment_id, envelope, comment = trusted[-1]
+    if "adjudicates_comment_id" in envelope:
+        raise ValueError("an adjudication cannot be adjudicated")
     if envelope["verdict"] not in {"PASS", "BLOCK"}:
         raise ValueError("the original review must have a completed PASS or BLOCK verdict")
     state = head_state(comments, owner, head_sha)

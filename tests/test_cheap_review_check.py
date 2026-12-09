@@ -401,11 +401,17 @@ def _wf() -> dict:
     return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
 
 
-def test_trigger_is_issue_comment_created_only():
+def test_trigger_is_issue_comment_created_edited_and_deleted():
     on = _wf()[True]  # YAML 1.1 reads the bare key `on` as True
-    assert on == {"issue_comment": {"types": ["created"]}}
+    assert on == {"issue_comment": {"types": ["created", "edited", "deleted"]}}
     text = WORKFLOW.read_text(encoding="utf-8")
     assert "pull_request_target" not in text and "workflow_run" not in text
+
+
+def test_job_filters_allow_edited_comments_that_removed_the_marker():
+    cond = _wf()["jobs"]["post"]["if"]
+    assert "github.event.action == 'edited'" in cond
+    assert "startsWith(github.event.changes.body.from, '[CHEAP-REVIEW]')" in cond
 
 
 def test_permissions_are_minimal():
@@ -473,10 +479,19 @@ sys.exit(1)
 needs_jq = pytest.mark.skipif(shutil.which("jq") is None, reason="jq is required")
 
 
-def _run_steps(tmp_path: Path, trigger: dict, *, head: str, live: list, existing: tuple = ()):
+def _run_steps(
+    tmp_path: Path,
+    trigger: dict,
+    *,
+    head: str,
+    live: list,
+    existing: tuple = (),
+    action: str = "created",
+    previous_body: str | None = None,
+):
     job = _wf()["jobs"]["post"]
     bindir = tmp_path / "bin"
-    bindir.mkdir()
+    bindir.mkdir(parents=True, exist_ok=True)
     gh = bindir / "gh"
     gh.write_text(FAKE_GH, encoding="utf-8")
     gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
@@ -484,11 +499,17 @@ def _run_steps(tmp_path: Path, trigger: dict, *, head: str, live: list, existing
     fx.write_text(json.dumps({"comments": live, "existing": list(existing), "head": head}))
     event = tmp_path / "event.json"
     url = "https://github.com/Mikecranesync/MIRA/pull/9#issuecomment-1"
-    event.write_text(json.dumps({"comment": {**trigger, "html_url": url}}), encoding="utf-8")
+    payload_event: dict = {"action": action, "comment": {**trigger, "html_url": url}}
+    if previous_body is not None:
+        payload_event["changes"] = {"body": {"from": previous_body}}
+    event.write_text(json.dumps(payload_event), encoding="utf-8")
     out = tmp_path / "gh_output"
     out.write_text("", encoding="utf-8")
     runner_temp = tmp_path / "rt"
-    runner_temp.mkdir()
+    runner_temp.mkdir(exist_ok=True)
+    check_run = runner_temp / "check-run.json"
+    if check_run.exists():
+        check_run.unlink()
     env = {
         **os.environ,
         "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}",
@@ -508,7 +529,7 @@ def _run_steps(tmp_path: Path, trigger: dict, *, head: str, live: list, existing
     if "post=true" in outputs:
         subprocess.run(["bash", "-c", job["steps"][2]["run"]], cwd=REPO, env=env, check=True)
     calls = [json.loads(x) for x in (tmp_path / "gh.log").read_text().splitlines()]
-    return outputs, runner_temp / "check-run.json", calls
+    return outputs, check_run, calls
 
 
 @needs_jq
@@ -661,3 +682,137 @@ def test_f1_valid_adjudication_pass_clears_source_when_no_intervening_review():
     d2 = decide(later["body"], cid=12, comments=[orig, adj, later])
     assert d2.post is True and d2.payload["conclusion"] == "failure"
     assert d2.payload["external_id"] == RUN_4
+
+
+# ── #5257 R4 F1: edit/delete source review invalidates adjudication check ────
+
+
+@needs_jq
+def test_r4_f1_editing_source_block_replaces_adjudication_success_with_failure(tmp_path):
+    orig = comment(10, envelope("BLOCK", run_id=RUN_ID))
+    adj = comment(11, _adj_envelope("PASS", src_id=10, src_run_id=RUN_ID, src_body=orig["body"]))
+    # Step 1: adjudication publishes success
+    out1, payload1, _ = _run_steps(tmp_path / "s1", adj, head=HEAD, live=[orig, adj])
+    assert "post=true" in out1
+    p1 = json.loads(payload1.read_text(encoding="utf-8"))
+    assert p1["conclusion"] == "success" and p1["external_id"] == RUN_3
+
+    # Step 2: owner edits source BLOCK without creating any new comment
+    edited_orig = comment(10, orig["body"] + "\nCorrected finding severity\n")
+    out2, payload2, _ = _run_steps(
+        tmp_path / "s2",
+        edited_orig,
+        head=HEAD,
+        live=[edited_orig, adj],
+        existing=(check(201, RUN_3, "success"),),
+        action="edited",
+        previous_body=orig["body"],
+    )
+    assert "post=true" in out2
+    p2 = json.loads(payload2.read_text(encoding="utf-8"))
+    assert p2["conclusion"] == "failure" and p2["external_id"] == RUN_ID
+
+
+@needs_jq
+def test_r4_f1_deleting_source_block_replaces_adjudication_success_with_failure(tmp_path):
+    orig = comment(10, envelope("BLOCK", run_id=RUN_ID))
+    adj = comment(11, _adj_envelope("PASS", src_id=10, src_run_id=RUN_ID, src_body=orig["body"]))
+    # Even if GitHub's live comments read lags and still includes deleted id=10,
+    # a deleted comment must never be treated as live evidence.
+    for case_name, live in (("gone", [adj]), ("lagged", [orig, adj])):
+        out, payload_path, _ = _run_steps(
+            tmp_path / case_name,
+            orig,
+            head=HEAD,
+            live=live,
+            existing=(check(201, RUN_3, "success"),),
+            action="deleted",
+        )
+        assert "post=true" in out
+        p = json.loads(payload_path.read_text(encoding="utf-8"))
+        assert p["conclusion"] == "failure" and p["external_id"] == "uncertified"
+
+
+@needs_jq
+def test_r4_f1_editing_source_to_remove_envelope_replaces_adjudication_success_with_failure(
+    tmp_path,
+):
+    orig = comment(10, envelope("BLOCK", run_id=RUN_ID))
+    adj = comment(11, _adj_envelope("PASS", src_id=10, src_run_id=RUN_ID, src_body=orig["body"]))
+    stripped = comment(10, "Review withdrawn by owner.")
+    for case_name, live in (("fresh", [stripped, adj]), ("lagged", [orig, adj])):
+        out, payload_path, _ = _run_steps(
+            tmp_path / case_name,
+            stripped,
+            head=HEAD,
+            live=live,
+            existing=(check(201, RUN_3, "success"),),
+            action="edited",
+            previous_body=orig["body"],
+        )
+        assert "post=true" in out
+        p = json.loads(payload_path.read_text(encoding="utf-8"))
+        assert p["conclusion"] == "failure" and p["external_id"] == "uncertified"
+
+
+def test_r4_f1_deleted_comment_is_never_resurrected_and_old_head_edit_is_ignored():
+    orig = comment(10, envelope("BLOCK", run_id=RUN_ID))
+    # Deleting the only BLOCK comment must not resurrect it via created-lag fallback
+    d_del = crc.decide(
+        body=orig["body"],
+        author_login=OWNER,
+        author_type="User",
+        owner=OWNER,
+        current_head=HEAD,
+        comments=[],
+        existing_checks=[check(101, RUN_ID, "failure")],
+        trigger_id=10,
+        event_action="deleted",
+    )
+    assert d_del.post is False
+    # Editing a review of a superseded head does not churn current head
+    old_orig = comment(10, envelope("BLOCK", head=OTHER, run_id=RUN_ID))
+    d_old = crc.decide(
+        body="removed",
+        author_login=OWNER,
+        author_type="User",
+        owner=OWNER,
+        current_head=HEAD,
+        comments=[comment(10, "removed")],
+        existing_checks=[check(101, RUN_3, "success")],
+        trigger_id=10,
+        event_action="edited",
+        previous_body=old_orig["body"],
+    )
+    assert d_old.post is False
+
+
+# ── #5257 R4 F2: rejected adjudication does not block newer adjudication ─────
+
+
+def test_r4_f2_rejected_adjudication_does_not_block_next_adjudication_or_hide_intervening():
+    orig_a = comment(10, envelope("BLOCK", run_id=RUN_ID))
+    block_b = comment(11, envelope("BLOCK", run_id=RUN_2))
+    rejected_c = comment(
+        12,
+        _adj_envelope("PASS", src_id=10, src_run_id=RUN_ID, src_body=orig_a["body"], run_id=RUN_3),
+    )
+    valid_d = comment(
+        13,
+        _adj_envelope("PASS", src_id=11, src_run_id=RUN_2, src_body=block_b["body"], run_id=RUN_4),
+    )
+    # With A, B, rejected C, and D bound to B all live, D validly certifies B!
+    state = crc.head_state([orig_a, block_b, rejected_c, valid_d], OWNER, HEAD)
+    assert state is not None and state[0] == "success" and state[1]["run_id"] == RUN_4
+
+    # Genuine intervening partial review P between B and D STILL blocks D!
+    intervening_p = comment(13, envelope("PASS", scope=SCOPE_PARTIAL, run_id="b" * 32))
+    blocked_d = comment(
+        14,
+        _adj_envelope("PASS", src_id=11, src_run_id=RUN_2, src_body=block_b["body"], run_id=RUN_4),
+    )
+    state_blocked = crc.head_state(
+        [orig_a, block_b, rejected_c, intervening_p, blocked_d], OWNER, HEAD
+    )
+    assert state_blocked is not None and state_blocked[0] == "failure"
+    assert state_blocked[1]["run_id"] == RUN_2

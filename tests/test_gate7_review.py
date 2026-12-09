@@ -1467,6 +1467,43 @@ def test_f1_intervening_block_after_final_read_beats_posted_adjudication_pass(
     assert decision.post is True and decision.payload["conclusion"] == "failure"
     assert decision.payload["external_id"] == newer_run
 
+    # #5257 R4 F2: retry adjudication against B while A, B, and rejected C are all live!
+    # B must authenticate, ONE bounded paid call runs, and D bound to B consumes to success.
+    state["comments"] = live
+    b_payload = newer_block_body.split("\n```\n", 2)[2][1:]
+    b_path = tmp_path / "prior_b.md"
+    b_path.write_text(b_payload, encoding="utf-8")
+    retry_args = list(state["args"])
+    retry_args[retry_args.index("--adjudicate") + 1] = str(b_path)
+    paid_before = len(state["paid"])
+    posted_before = len(state["posted"])
+    assert g7.main(retry_args) == 0
+    assert len(state["paid"]) == paid_before + 1
+    assert len(state["posted"]) == posted_before + 1
+    adj_b_body = state["posted"][-1]
+    adj_b_env = parse_envelope(adj_b_body)
+    assert adj_b_env is not None and adj_b_env["verdict"] == "PASS"
+    assert adj_b_env["adjudicates_comment_id"] == str(intervening["id"])
+    assert adj_b_env["adjudicates_run_id"] == newer_run
+    posted_d = {**orig, "id": orig["id"] + 3, "body": adj_b_body}
+    live_after = [*live, posted_d]
+    reconciled_after = head_state(live_after, "Mikecranesync", state["head"])
+    assert reconciled_after is not None and reconciled_after[0] == "success"
+    assert reconciled_after[1]["run_id"] == adj_b_env["run_id"]
+    d_decision = decide(
+        body=adj_b_body,
+        author_login="Mikecranesync",
+        author_type="User",
+        owner="Mikecranesync",
+        current_head=state["head"],
+        comments=live_after,
+        existing_checks=[{"id": 501, "external_id": newer_run, "conclusion": "failure"}],
+        trigger_id=posted_d["id"],
+        trigger_url="https://github.com/Mikecranesync/MIRA/pull/5257#issuecomment-4",
+    )
+    assert d_decision.post is True and d_decision.payload["conclusion"] == "success"
+    assert d_decision.payload["external_id"] == adj_b_env["run_id"]
+
 
 def test_f2_transient_post_read_failure_leaves_unchanged_source_eligible_for_retry(
     tmp_path, monkeypatch
