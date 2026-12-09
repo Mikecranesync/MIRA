@@ -109,6 +109,17 @@ describe("CodeBlock (RNDR-2)", () => {
 });
 
 describe("Bubble through markdown — existing copy is unchanged", () => {
+  it("announces the physical page in the classic notebook when a printed label exists", () => {
+    const turn: ChatTurn = {
+      id: "a1",
+      role: "assistant",
+      content: "See the manual [1].",
+      citations: [{ ...c1, page: 139, pageLabel: "4-69" }],
+    };
+    const html = renderToStaticMarkup(<Bubble turn={turn} onCite={() => {}} />);
+    expect(html).toContain('aria-label="Open citation 1: PF525 User Manual, page 139"');
+  });
+
   it("refusal note and general-reasoning caption are byte-identical", () => {
     const refusal: ChatTurn = {
       id: "a1",

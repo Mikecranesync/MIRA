@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { StreamResult, PersistedTurn } from "@/components/equipment/notebook-chat-utils";
+import { readNotebookStream, type StreamResult, type PersistedTurn } from "@/components/equipment/notebook-chat-utils";
 import type { EvidenceCitation } from "@/lib/notebook-chat-types";
 import { ENERGIZED_ELECTRICAL_HAZARD, hazardBanner } from "@/lib/safety-classifier";
 import {
@@ -263,6 +263,59 @@ describe("turnsFromPersisted — hydration mirrors the classic web notebook", ()
     expect(a.parts.map((p) => p.type)).toEqual(["text", "source", "evidence_basis"]);
     expect(a.lifecycle).toBe("completed");
     expect(a.createdAt).toBe(AT);
+  });
+
+  it("restores a cited reply's warning, printed page and weak evidence caption after reload", async () => {
+    const citedPage: EvidenceCitation = { ...citation, page: 139, pageLabel: "4-69", fileId: "original" };
+    const warning = {
+      kind: "manual_safety_statement",
+      marker: "CAUTION",
+      statement: "Read the safety instructions.",
+      sourceDocId: citedPage.docId,
+      sourceCitationId: citedPage.citationId,
+      sourceTitle: citedPage.sourceTitle,
+      page: citedPage.page,
+    };
+    const observedState = { stateVersion: "v1", observationIds: ["obs-1"] };
+    const weak = { kind: "weak_evidence", rule: "jev_sufficiency_v1", jev_sufficient: 0.2 };
+    const label = "Documentation may not cover this — the cited pages may not answer the question.";
+    const saved = row({ answerText: "P01.12 is Acceleration Time 1 [1]." });
+    const frames = [
+      { kind: "content", content: saved.answerText },
+      { kind: "sources", citations: [citedPage] },
+      { kind: "evidence", basis: saved.basis, label, manualSafetyStatement: warning, observedState },
+      { kind: "status", status: "answered", evidence: "weak" },
+    ];
+    const wire = new Response(frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join(""));
+    const live = await readNotebookStream(wire.body!.getReader(), () => undefined);
+    const [, reopened] = turnsFromPersisted({ ...saved, evidence: [
+      citedPage, warning, { kind: "observed_state", ...observedState }, weak,
+    ] as unknown as PersistedTurn["evidence"] }, meta);
+
+    expect(reopened.parts.map((part) => part.type)).toEqual(["safety_notice", "text", "source", "evidence_basis"]);
+    expect(reopened.parts[0]).toMatchObject({ notice: { severity: "warning", message: "CAUTION: Read the safety instructions. (GS10 User Manual, p. 139)" } });
+    expect(reopened.parts[2]).toMatchObject({ source: { locator: "p. 4-69", href: expect.stringContaining("page=139") } });
+    expect(reopened.parts[3]).toMatchObject({ basis: { kind: "oem_documentation", label, authorized: false } });
+    expect(partsFromStream(live, { turnId: reopened.id })).toEqual(reopened.parts);
+  });
+
+  it("keeps a printed locator across streaming and reload without inventing a PDF index", async () => {
+    const sourceUrl = "https://manufacturer.example/manual.pdf";
+    const labelOnly: EvidenceCitation = { ...citation, page: null, pageLabel: "4–69", sourceUrl };
+    const frames = [
+      { kind: "content", content: "See the manual [1]." },
+      { kind: "sources", citations: [labelOnly] },
+      { kind: "status", status: "answered" },
+    ];
+    const wire = new Response(frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join(""));
+    const live = await readNotebookStream(wire.body!.getReader(), () => undefined);
+    const [, saved] = turnsFromPersisted(row({ evidence: [labelOnly] }), meta);
+    const expected = { type: "source", source: { locator: "p. 4-69", href: sourceUrl } };
+    expect(partsFromStream(live, { turnId: saved.id })).toContainEqual(expect.objectContaining({
+      ...expected,
+      source: expect.objectContaining(expected.source),
+    }));
+    expect(saved.parts.find((part) => part.type === "source")).toMatchObject(expected);
   });
 
   it("non-citation evidence entries split out as typed parts, never as dead chips", () => {

@@ -21,7 +21,7 @@
  * interruption. It only fills an ABSENT notice, so a stream whose safety frame
  * did arrive keeps exactly that one notice.
  */
-import { isSafetyNoticeEntry, type SafetyNoticeEntry } from "@/lib/notebook-chat-types";
+import { isSafetyNoticeEntry, NOTEBOOK_TURN_CREATED_AT_HEADER, type SafetyNoticeEntry } from "@/lib/notebook-chat-types";
 
 const STOP_HEADER = "x-safety-stop";
 
@@ -29,20 +29,25 @@ function stopEntry(trigger: unknown): SafetyNoticeEntry | null {
   return typeof trigger === "string" && trigger.trim() ? { kind: "safety_notice", trigger: trigger.trim() } : null;
 }
 
-/** The stop a forwarded `{kind:"headers"}` frame names, if any (header names are case-insensitive). */
-function stopFromHeadersFrame(frame: unknown): SafetyNoticeEntry | null {
+function headerValueFromFrame(frame: unknown, target: string): unknown {
   if (!frame || typeof frame !== "object" || (frame as { kind?: unknown }).kind !== "headers") return null;
   const headers = (frame as { headers?: unknown }).headers;
   if (!headers || typeof headers !== "object") return null;
   for (const [name, value] of Object.entries(headers as Record<string, unknown>)) {
-    if (name.toLowerCase() === STOP_HEADER) return stopEntry(value);
+    if (name.toLowerCase() === target) return value;
   }
   return null;
+}
+
+function createdAtEntry(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
 }
 
 export type SafetyStopTracker = {
   /** The stop this response has named so far, or null. */
   current(): SafetyNoticeEntry | null;
+  /** Server-issued creation timestamp for this claimed turn, or null. */
+  turnCreatedAt(): string | null;
   /** Wrap the reader the stream parser consumes; every chunk is scanned before the parser sees it. */
   watch(reader: ReadableStreamDefaultReader<Uint8Array>): ReadableStreamDefaultReader<Uint8Array>;
   /** A read that ended without throwing keeps the stop even if its safety frame never came. */
@@ -53,13 +58,15 @@ export type SafetyStopTracker = {
 
 export function trackSafetyStop(headers: { get(name: string): string | null }): SafetyStopTracker {
   let marker: SafetyNoticeEntry | null = stopEntry(headers.get("X-Safety-Stop"));
+  let createdAt: string | null = createdAtEntry(headers.get(NOTEBOOK_TURN_CREATED_AT_HEADER));
   return {
     current: () => marker,
+    turnCreatedAt: () => createdAt,
     watch(reader) {
       const dec = new TextDecoder();
       let buf = "";
-      // The headers frame precedes the inner body, so scanning ends at the first other frame.
-      let scanning = marker === null;
+      // The headers frame precedes the inner body, so scanning ends after it or at the first other frame.
+      let scanning = marker === null || createdAt === null;
       const scan = (bytes: Uint8Array) => {
         buf += dec.decode(bytes, { stream: true });
         const blocks = buf.split("\n\n");
@@ -76,12 +83,13 @@ export function trackSafetyStop(headers: { get(name: string): string | null }): 
           }
           const kind = frame && typeof frame === "object" ? (frame as { kind?: unknown }).kind : undefined;
           if (kind === "headers") {
-            marker = marker ?? stopFromHeadersFrame(frame);
+            marker = marker ?? stopEntry(headerValueFromFrame(frame, STOP_HEADER));
+            createdAt = createdAt ?? createdAtEntry(headerValueFromFrame(frame, NOTEBOOK_TURN_CREATED_AT_HEADER));
+            scanning = false;
           } else if (kind !== "progress") {
             scanning = false;
           }
-          if (!scanning || marker) {
-            scanning = false;
+          if (!scanning) {
             buf = "";
             return;
           }

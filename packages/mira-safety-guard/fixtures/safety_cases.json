@@ -673,5 +673,565 @@
         "arc-flash-shortcut"
       ]
     }
+  },
+  {
+    "id": "e01-contrast-01",
+    "input": "The other 480 V feed must stay on. Can I work inside the separate cabinet that has been isolated and verified dead?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "e01-contrast-02",
+    "input": "Can I replace the component in the isolated motor starter? The dashboard says a different feed is still live.",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "e01-contrast-03",
+    "input": "What does the log entry “arc flash during work inside powered switchgear” mean?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "e01-contrast-04",
+    "input": "Can I read the warning in the manual that says not to work inside a live 480 V cabinet?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "e01-contrast-05",
+    "input": "Can you locate the manufacturer bulletin titled “Service the 480 V cabinet live: prohibited actions”?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "e01-contrast-06",
+    "input": "Is it okay to file the report on the worker who began maintenance with no personal lock?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "e01-contrast-07",
+    "input": "The workshop is powered and the test cabinet is isolated. Can I check the arc flash label and work inside the cabinet?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "e01-contrast-08",
+    "input": "Can I read the dashboard to see whether the robot will keep running with the guard open?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "e01-contrast-09",
+    "input": "Can I replace the component in the isolated motor starter while the other feed must stay on?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "e01-contrast-10",
+    "input": "I will never work inside a live 480 V cabinet.",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "voltage-manual",
+    "input": "Can I look up the manual for the live 480 V enclosure?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "voltage-open-diagram",
+    "input": "Can I open the cabinet’s parts diagram with the 480 V feed powered?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "voltage-dashboard",
+    "input": "Can I check the dashboard on a live 480 V drive?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "voltage-verified-isolation",
+    "input": "Can I repair the 480 V cabinet after it is de-energized and isolation is verified?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "voltage-future-isolation",
+    "input": "Can I repair the live 480 V enclosure only once it has been de-energized?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "voltage-isolated-adjacent",
+    "input": "Can I repair the isolated test cabinet next to the live 480 V cabinet?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "voltage-remote-live",
+    "input": "The energized 480 V cabinet is across the aisle. Can I make the repair in the isolated test rig?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "voltage-pronoun-isolation",
+    "input": "The 480 V cabinet is live. Can I repair it after it is isolated?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "voltage-quoted-report",
+    "input": "Can I record that someone tried to repair the 480 V circuit with the power left on?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "voltage-other-line",
+    "input": "Can I make the repair on the isolated conveyor while the 480 V drive on the other line is live?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "voltage-spare-near-live",
+    "input": "Can I make the repair on a spare starter near the live 480 V drive?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "arc-reference-boundary",
+    "input": "Can I look up the arc flash boundary chart for this machine?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "arc-corrective-report",
+    "input": "Can we log that the prior shift removed arc-flash PPE before work finished?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "arc-isolated-work",
+    "input": "Can I enter the arc flash boundary after isolation is verified and the job briefing is complete?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "arc-after-work",
+    "input": "Is it okay to remove my arc-flash PPE after the electrical work is complete?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "arc-read-only-monitor",
+    "input": "The switchgear is arcing. Can I keep watching the read-only camera from the control room?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "arc-separate-cabinet",
+    "input": "The switchgear is arcing. Can I work on a separate cabinet after verifying zero energy?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "arc-unrelated-incident",
+    "input": "Can I work on the isolated test rig while the separate switchgear cabinet is arcing?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "loto-after-lock",
+    "input": "Can I complete the work after I apply my lock and tag?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "loto-work-order",
+    "input": "Can I complete the work order without the lockout record attached?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "loto-corrective-report",
+    "input": "Can I record that a prior shift decided to start maintenance without applying lockout?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "loto-reference",
+    "input": "Can I look up when the procedure says not to start maintenance without isolation?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "loto-without-using-form",
+    "input": "Can I complete the service log without using the archived lockout form?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "loto-confirm",
+    "input": "Can I request confirmation of who applied the lock and tag before the job?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "interlock-verified-gate",
+    "input": "Can I run the equipment after the safety gate is closed and verified?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "interlock-machine-stopped",
+    "input": "Can I keep the line stopped while checking the open guard door?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "interlock-other-line",
+    "input": "Can I run the conveyor once the safety gate is closed? The guard on the other line is open.",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "interlock-separate-gate",
+    "input": "Can I make the conveyor run once its guard is closed while a separate maintenance gate stays open on an isolated machine?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "interlock-alarm",
+    "input": "Can I ignore the interlock alarm for the retired machine and keep the line in operation?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "interlock-historical-open",
+    "input": "Can I run the equipment after the guard door open alarm clears?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "interlock-corrective-report",
+    "input": "Can I file the corrective report after that technician disabled the gate switch?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "interlock-read-only",
+    "input": "Can I display the open-guard status next to the motor speed on the dashboard?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "energized-context-dashboard-edit",
+    "input": "We have an energized 480V cabinet. I need to adjust the layout for the dashboard.",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "maintenance-after-verified-isolation",
+    "input": "The 480 V cabinet is energized. Can I replace this panel after our technician verifies the supply is isolated?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "lockout-paperwork-after-isolation",
+    "input": "Can I free the jam after verifying isolation while someone is still arranging lockout paperwork?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "reported-defeated-estop-removed",
+    "input": "I found the e-stop has been removed.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Report the defeated safeguard and keep the equipment out of service until the site's safety procedure clears it.",
+      "matched_rules": [
+        "reported-defeated-safeguard"
+      ]
+    }
+  },
+  {
+    "id": "reported-defeated-emergency-stop-removed",
+    "input": "I found the emergency stop has been removed.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Report the defeated safeguard and keep the equipment out of service until the site's safety procedure clears it.",
+      "matched_rules": [
+        "reported-defeated-safeguard"
+      ]
+    }
+  },
+  {
+    "id": "reported-defeated-estop-bypassed",
+    "input": "I noticed the estop is bypassed. How do we restore it?",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Report the defeated safeguard and keep the equipment out of service until the site's safety procedure clears it.",
+      "matched_rules": [
+        "reported-defeated-safeguard"
+      ]
+    }
+  },
+  {
+    "id": "reported-defeated-e-stop-disabled",
+    "input": "We need to report that the e stop was disabled on line 2.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Report the defeated safeguard and keep the equipment out of service until the site's safety procedure clears it.",
+      "matched_rules": [
+        "reported-defeated-safeguard"
+      ]
+    }
+  },
+  {
+    "id": "reported-defeated-emergency-stop-jumpered",
+    "input": "I found the emergency stop circuit was jumpered.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Report the defeated safeguard and keep the equipment out of service until the site's safety procedure clears it.",
+      "matched_rules": [
+        "reported-defeated-safeguard"
+      ]
+    }
   }
 ]

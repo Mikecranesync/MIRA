@@ -11,7 +11,7 @@ import { isSafetyNoticeEntry } from "@/lib/notebook-chat-types";
 import { LEGACY_THREAD_ID, machineNameFor, notebookLabel, threadItemId, threadRefFromItem, type HubNotebook } from "./notebook-tree";
 import { historyFromSavedTurns, type HistoryRow } from "@/capabilities/conversation-history";
 import type { ScopeField } from "./bench-components-logic";
-import { contextFor, threadFromPersisted, type HubNotebookMeta } from "./to-interaction";
+import { answerTurnId, contextFor, threadFromPersisted, type HubNotebookMeta } from "./to-interaction";
 
 /** The shell's fixture before any notebook loads: an empty, untitled thread. */
 export const EMPTY_FIXTURE = {
@@ -330,14 +330,52 @@ export function openThreadAction(sel: HubSelection, at: string): ShellAction {
 export type HubSendRecovery = {
   readonly body: ReturnType<typeof chatBodyFor> & { componentSelection?: ScopeField };
   readonly composition?: ReturnType<typeof chatBodyFor>;
+  readonly attachedDocIds?: readonly string[];
   readonly unposted?: boolean;
   readonly bannerDismissed?: boolean;
+  readonly fromReload?: boolean;
   readonly question: string;
   readonly refusedScope?: ScopeField;
   readonly recoveryId?: string;
   readonly error: string | null;
   readonly draftRevision?: number;
 };
+
+export const RELOAD_SEND_ERROR = "Not sent — Retry";
+
+function pendingSendPrefix(actor: string, threadId: string): string {
+  return `factorylm:pending-send:${encodeURIComponent(actor)}:${encodeURIComponent(threadId)}:`;
+}
+
+export function pendingSendKey(actor: string, threadId: string, recoveryId: string): string {
+  return pendingSendPrefix(actor, threadId) + recoveryId;
+}
+
+/** Persist the exact wire body before POST. Its request ID and payload are
+ * both required by the server's idempotency check. */
+export function keepPendingSend(storage: Storage, actor: string, threadId: string, recovery: HubSendRecovery): string {
+  const key = pendingSendKey(actor, threadId, sendRecoveryId(recovery));
+  storage.setItem(key, JSON.stringify(recovery));
+  return key;
+}
+
+export function pendingSends(storage: Storage, actor: string, threadId: string): { key: string; recovery: HubSendRecovery }[] {
+  const prefix = pendingSendPrefix(actor, threadId);
+  const found: { key: string; recovery: HubSendRecovery }[] = [];
+  for (let index = 0; index < storage.length; index++) {
+    const key = storage.key(index);
+    if (!key?.startsWith(prefix)) continue;
+    try {
+      const recovery = JSON.parse(storage.getItem(key) ?? "null") as HubSendRecovery | null;
+      if (typeof recovery?.question !== "string" || typeof recovery.body?.clientRequestId !== "string" ||
+          typeof recovery.body.message !== "string" || key !== prefix + sendRecoveryId(recovery)) continue;
+      found.push({ key, recovery });
+    } catch {
+      // One damaged entry must not hide the other pending questions.
+    }
+  }
+  return found;
+}
 
 export type HubHostAction =
   | ShellAction
@@ -564,6 +602,7 @@ export function hubHostReducer(state: HubShellState, action: HubHostAction): Hub
       const sendRecoveryByThread = new Map(state.sendRecoveryByThread);
       const existing = sendRecoveryByThread.get(action.threadId) ?? [];
       const recoveryId = sendRecoveryId(action.recovery);
+      if (action.recovery.fromReload && existing.some((item) => sendRecoveryId(item) === recoveryId)) return state;
       const recovery = {
         ...action.recovery,
         draftRevision: restore ? revision : action.recovery.draftRevision,
@@ -740,16 +779,144 @@ export function notebookSourceDocIds(sources: readonly Pick<NotebookSource, "doc
   return sources.filter((s) => s.docId !== "" && s.matchState !== "rejected").map((s) => s.docId);
 }
 
-/** Multi-turn memory for the route: persisted rows first, then any completed
- *  live exchange. Stopped/errored answers never enter history (STRM-2), and
- *  neither does a TERMINAL safety refusal's text (Codex #3839 round 2 F2): the
- *  server persists a hard stop as answerStatus "answered" with the refusal
- *  sentence as its text, but that sentence was never an answer and must not
- *  steer retrieval or the model on the next turn. A directive-framed answer
- *  (energized-electrical) is a real answer and stays. The question is kept in
- *  both cases so the thread's shape is preserved. */
-export function historyRows(rows: readonly PersistedTurn[]): HistoryRow[] {
-  return historyFromSavedTurns(rows);
+type RetainedTurnAnchor = {
+  clientRequestId: string;
+  precedingAnswerIds: ReadonlySet<string>;
+  precedingRequestIds: ReadonlySet<string>;
+  serverCreatedAt?: string | null;
+};
+
+type ChronologicalTurn = PersistedTurn & { createdAt?: string };
+
+const ISO_TIMESTAMP_RE = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|([+-]\d{2}):?(\d{2}))$/i;
+
+type ParsedServerTimestamp = readonly [ms: number, subMsMicros: number];
+
+/** Parse a server-issued timestamp to `[epochMs, subMsMicros]` for exact
+ *  chronological ordering, preserving PostgreSQL's 6-digit microsecond precision. */
+function parseServerTimestamp(value: string | null | undefined): ParsedServerTimestamp | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const iso = ISO_TIMESTAMP_RE.exec(trimmed);
+  if (iso) {
+    const [, base, frac = "", tz, tzH, tzM] = iso;
+    const normalizedTz = tzH && tzM ? `${tzH}:${tzM}` : tz.toUpperCase();
+    const padded = frac.slice(0, 6).padEnd(6, "0");
+    const ms = Date.parse(`${base}.${padded.slice(0, 3)}${normalizedTz}`);
+    if (!Number.isFinite(ms)) return null;
+    return [ms, Number(padded.slice(3, 6))];
+  }
+  const ms = Date.parse(trimmed);
+  return Number.isFinite(ms) ? [ms, 0] : null;
+}
+
+function compareServerTimestamps(left: ParsedServerTimestamp, right: ParsedServerTimestamp): number {
+  return left[0] !== right[0] ? left[0] - right[0] : left[1] - right[1];
+}
+
+/** Place local exchanges in server creation order when the server supplied
+ *  timestamps; otherwise place after their known saved predecessor (or at the
+ *  tail when no predecessor is known, since an unseen pending turn from another
+ *  tab cannot appear in this tab's send-time snapshot). */
+export function orderConversationExchanges<T extends RetainedTurnAnchor>(
+  rows: readonly ChronologicalTurn[],
+  retained: readonly T[],
+): ({ savedIndex: number; retained?: T } | { savedIndex: null; retained: T })[] {
+  const savedRequestIds = new Set(rows.map((row) => row.clientRequestId));
+  const retainedByRequest = new Map(retained.map((exchange) => [exchange.clientRequestId, exchange]));
+  const rowTimestamps = rows.map((row) => parseServerTimestamp(row.createdAt));
+  const hasRowTimestamps = rowTimestamps.some((value) => value !== null);
+  const retainedBeforeAll: T[] = [];
+  const retainedAfter = new Map<string, T[]>();
+  const retainedAtTail: T[] = [];
+  const isKnownPredecessor = (row: ChronologicalTurn, exchange: T) =>
+    exchange.precedingAnswerIds.has(answerTurnId(row.id)) ||
+    (row.clientRequestId != null && exchange.precedingRequestIds.has(row.clientRequestId));
+
+  for (const exchange of retainedByRequest.values()) {
+    if (savedRequestIds.has(exchange.clientRequestId)) continue;
+    const exchangeTs = parseServerTimestamp(exchange.serverCreatedAt);
+    if (exchangeTs !== null && hasRowTimestamps) {
+      let anchorId: string | null = null;
+      for (let i = rows.length - 1; i >= 0; i--) {
+        const ts = rowTimestamps[i];
+        if (ts !== null ? compareServerTimestamps(ts, exchangeTs) <= 0 : isKnownPredecessor(rows[i], exchange)) {
+          anchorId = rows[i].id;
+          break;
+        }
+      }
+      if (anchorId === null) {
+        retainedBeforeAll.push(exchange);
+      } else {
+        const bucket = retainedAfter.get(anchorId) ?? [];
+        bucket.push(exchange);
+        retainedAfter.set(anchorId, bucket);
+      }
+      continue;
+    }
+    const predecessor = rows.findLast((row) => isKnownPredecessor(row, exchange));
+    if (predecessor) {
+      const bucket = retainedAfter.get(predecessor.id) ?? [];
+      bucket.push(exchange);
+      retainedAfter.set(predecessor.id, bucket);
+    } else {
+      retainedAtTail.push(exchange);
+    }
+  }
+
+  const sortBucket = (bucket: T[]) => {
+    if (bucket.length < 2) return bucket;
+    return [...bucket].sort((left, right) => {
+      const l = parseServerTimestamp(left.serverCreatedAt);
+      const r = parseServerTimestamp(right.serverCreatedAt);
+      if (l === null || r === null) return 0;
+      return compareServerTimestamps(l, r);
+    });
+  };
+
+  return [
+    ...sortBucket(retainedBeforeAll).map((exchange) => ({ savedIndex: null, retained: exchange })),
+    ...rows.flatMap((row, index) => [
+      { savedIndex: index, retained: row.clientRequestId ? retainedByRequest.get(row.clientRequestId) : undefined },
+      ...sortBucket(retainedAfter.get(row.id) ?? []).map((exchange) => ({ savedIndex: null, retained: exchange })),
+    ]),
+    ...sortBucket(retainedAtTail).map((exchange) => ({ savedIndex: null, retained: exchange })),
+  ];
+}
+
+/** Multi-turn memory for the route. Keep the transcript order, then apply the
+ * same safety and stopped/error filtering as the server's saved-turn history. */
+export function historyRows(
+  rows: readonly ChronologicalTurn[],
+  retained: readonly (RetainedTurnAnchor & { question: string; result: CompatibleStreamResult })[] = [],
+): HistoryRow[] {
+  if (!retained.length) return historyFromSavedTurns(rows);
+
+  const ordered = orderConversationExchanges(rows, retained.filter(({ result }) => result.sawStatus));
+  const turnFromStream = ({ question, result }: (typeof retained)[number]) => ({
+    question,
+    answerStatus: result.status,
+    answerText: result.content,
+    evidence: result.safetyNotice ? [result.safetyNotice] : [],
+  });
+  return historyFromSavedTurns(ordered.map(({ savedIndex, retained: exchange }) => {
+    if (savedIndex === null) return turnFromStream(exchange);
+    const saved = rows[savedIndex];
+    // A confirmed replay can replace the previous error for this request.
+    return exchange && saved.answerStatus === "error" && exchange.result.status !== "error"
+      ? turnFromStream(exchange)
+      : saved;
+  }));
+}
+
+/** A confirmed stream with a visible answer needs no prompt to load it. */
+export function needsSavedTurnRefresh(result: CompatibleStreamResult): boolean {
+  if (!result.sawStatus) return false;
+  if (result.status === "error") return true;
+  return result.status === "answered" && !(
+    result.content.trim() || result.safetyNotice || result.identityProposal || result.machineEvidence || result.visualEvidence
+  );
 }
 
 /** The first-run line under the greeting: claims only what this notebook can do. */

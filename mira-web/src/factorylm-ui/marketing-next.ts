@@ -3,14 +3,15 @@ import { Hono } from "hono";
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { hubOrigin, hubUrl, PRODUCTION_HUB_ORIGIN } from "../capabilities/hub-origin.js";
-import { isCheckoutEnabled } from "../capabilities/checkout-gate.js";
+import { isCheckoutEnabled, miraCheckoutPriceId } from "../capabilities/checkout-gate.js";
+import { FAULT_GUIDES, FAULT_GUIDES_UPDATED } from "./fault-guides-data.js";
 import { renderOptionBPricingHtml } from "./pricing-plg.js";
-import { escapeHtml, renderEquipmentGuideHtml, renderKnowledgeHubHtml } from "./content-system.js";
+import { SITE_ORIGIN, escapeHtml, renderEquipmentGuideHtml, renderKnowledgeHubHtml } from "./content-system.js";
 import {
   CONTENT_LAST_UPDATED,
   EQUIPMENT_ALIAS_REDIRECTS,
   EQUIPMENT_CATALOG_CARDS,
-  EQUIPMENT_GUIDES,
+  PUBLISHED_EQUIPMENT_GUIDES,
   EQUIPMENT_GUIDE_BY_PATH,
   KNOWLEDGE_HUB_FAQS,
   KNOWLEDGE_PILLARS,
@@ -78,6 +79,44 @@ function withProofVideoSlots(html: string): string {
 function onHubHost(url: URL, headers?: Headers): boolean {
   const host = (headers?.get("host") || url.host).toLowerCase();
   return host === new URL(hubOrigin()).host.toLowerCase();
+}
+
+/** The marketing origin paired with this environment's Hub, or null when the
+ * pairing is unknown (then a Hub-host checkout return is refused with 410
+ * instead of redirecting to the frozen legacy /pricing page on that host). */
+function marketingOrigin(): string | null {
+  const explicit = (process.env.MIRA_MARKETING_ORIGIN ?? "").trim().replace(/\/+$/, "");
+  if (explicit) return explicit;
+  const hub = hubOrigin();
+  if (hub === PRODUCTION_HUB_ORIGIN) return "https://factorylm.com";
+  if (hub === "https://app-staging.factorylm.com") return "https://staging.factorylm.com";
+  return null;
+}
+
+/** Where a checkout route sends a visitor back to the pricing page. nginx also
+ * proxies /api/checkout on the Hub's host, where a relative /pricing is the
+ * frozen legacy contact page, so there the target is absolute on the marketing
+ * origin of the SAME environment (#6370 review F1). Null when the canonical
+ * pricing page is not being served or the Hub host has no paired marketing
+ * origin, so the caller answers "unavailable" (410). */
+export function pricingReturnLocation(requestUrl: string, headers?: Headers, search = ""): string | null {
+  // Only the canonical adapter serves the plan page. With checkout or either
+  // rollout flag off, /pricing is the frozen legacy page: there is no return.
+  if (!isCheckoutEnabled() || !inScope("/pricing")) return null;
+  const path = "/pricing" + search;
+  if (!onHubHost(new URL(requestUrl), headers)) return path;
+  // On the Hub's host only an absolute return to a DIFFERENT host reaches the plan page.
+  const origin = marketingOrigin();
+  if (!origin) return null;
+  let target: URL;
+  try {
+    target = new URL(origin);
+  } catch {
+    return null;
+  }
+  if (!/^https?:$/.test(target.protocol)) return null;
+  if (target.host.toLowerCase() === new URL(hubOrigin()).host.toLowerCase()) return null;
+  return target.origin + path;
 }
 
 /** The adapter's own alias redirect (same-origin, 302, no-store), or null. The
@@ -219,18 +258,18 @@ export function createFactorylmMarketingRouter() {
       const legacy = c.res;
       if (legacy.status !== 200 || !(legacy.headers.get("content-type") ?? "").includes("xml")) return;
       const includePricing = isCheckoutEnabled();
-      const dynamicRoutes = ["/equipment", ...EQUIPMENT_GUIDES.map((g) => g.path), ...(includePricing ? ["/pricing"] : [])];
+      const dynamicRoutes = ["/equipment", ...PUBLISHED_EQUIPMENT_GUIDES.map((g) => g.path), ...(includePricing ? ["/pricing"] : [])];
       const routes = [...new Set([...Object.keys(map.routes).filter((route) => route !== "/404"), ...dynamicRoutes])];
       // lastmod is the edit date recorded in the checked sitemap-site.xml or guide metadata, never the request date.
       const own = (await readFile(new URL("site/sitemap-site.xml", directory), "utf8"))
         .matchAll(/<loc>https:\/\/factorylm\.com([^<]*)<\/loc><lastmod>([^<]*)<\/lastmod>/g);
       const lastmods: Record<string, string> = {
-        "/equipment": CONTENT_LAST_UPDATED,
-        ...(includePricing ? { "/pricing": CONTENT_LAST_UPDATED } : {}),
-        ...Object.fromEntries(EQUIPMENT_GUIDES.map((g) => [g.path, g.updated])),
         ...Object.fromEntries([...own].map((m) => [m[1], m[2]])),
+        "/equipment": FAULT_GUIDES_UPDATED,
+        ...(includePricing ? { "/pricing": CONTENT_LAST_UPDATED } : {}),
+        ...Object.fromEntries(PUBLISHED_EQUIPMENT_GUIDES.map((g) => [g.path, g.updated])),
       };
-      const xml = rewriteLegacySitemap(await legacy.text(), routes, "https://factorylm.com", lastmods, { includePricing });
+      const xml = rewriteLegacySitemap(await legacy.text(), routes, SITE_ORIGIN, lastmods, { includePricing });
       c.res = new Response(c.req.method === "HEAD" ? null : xml, {
         status: 200,
         headers: {
@@ -256,12 +295,15 @@ export function createFactorylmMarketingRouter() {
       return new Response(c.req.method === "HEAD" ? null : body, { status: 200, headers });
     };
     if (url.pathname === "/pricing" && isCheckoutEnabled()) {
-      return renderDynamicHtml(renderOptionBPricingHtml({ checkoutStatus: url.searchParams.get("checkout") }));
+      return renderDynamicHtml(renderOptionBPricingHtml({
+        checkoutStatus: url.searchParams.get("checkout"),
+        purchasable: { soloTech: Boolean(miraCheckoutPriceId("solo-tech")), plantTeam: Boolean(miraCheckoutPriceId("plant-team")) },
+      }));
     }
     if (url.pathname === "/equipment") {
       return renderDynamicHtml(
         renderKnowledgeHubHtml({
-          updated: CONTENT_LAST_UPDATED,
+          updated: FAULT_GUIDES_UPDATED,
           equipmentCards: EQUIPMENT_CATALOG_CARDS,
           pillars: KNOWLEDGE_PILLARS,
           faqs: KNOWLEDGE_HUB_FAQS,
@@ -270,7 +312,7 @@ export function createFactorylmMarketingRouter() {
     }
     const equipmentGuide = EQUIPMENT_GUIDE_BY_PATH.get(url.pathname);
     if (equipmentGuide) {
-      return renderDynamicHtml(renderEquipmentGuideHtml(equipmentGuide));
+      return renderDynamicHtml(renderEquipmentGuideHtml(equipmentGuide, { includePricing: isCheckoutEnabled() }));
     }
     let file = map.routes[url.pathname];
     if (url.pathname.startsWith("/factorylm-next-assets/")) {
@@ -285,10 +327,19 @@ export function createFactorylmMarketingRouter() {
     const bytes = await readFile(new URL("site/" + file, directory));
     const html = file.endsWith(".html");
     const staging = hubOrigin() !== PRODUCTION_HUB_ORIGIN;
-    const source = html ? bytes.toString("utf8") : "";
-    const body = html ? instrumentMarketingHtml(url.pathname === "/" ? withProofVideoSlots(source) : source)
-      .replaceAll(PRODUCTION_HUB_ORIGIN + "/signup/", hubUrl("/signup/"))
-      .replaceAll(PRODUCTION_HUB_ORIGIN + "/login/", hubUrl("/login/")) : bytes;
+    let body: string | typeof bytes = bytes;
+    if (file === "llms.txt" || file === "llms-full.txt") {
+      const topics = FAULT_GUIDES.map((guide) => `- [${guide.h1}](${SITE_ORIGIN}${guide.path}): ${guide.lede}`);
+      body = `${bytes.toString("utf8").trimEnd()}\n\n## Fault troubleshooting by code\n\n${topics.join("\n")}\n`;
+    } else if (file === "sitemap-site.xml") {
+      body = rewriteLegacySitemap(bytes.toString("utf8"), FAULT_GUIDES.map((g) => g.path), SITE_ORIGIN,
+        Object.fromEntries(FAULT_GUIDES.map((g) => [g.path, g.updated])));
+    } else if (html) {
+      const source = bytes.toString("utf8");
+      body = instrumentMarketingHtml(url.pathname === "/" ? withProofVideoSlots(source) : source)
+        .replaceAll(PRODUCTION_HUB_ORIGIN + "/signup/", hubUrl("/signup/"))
+        .replaceAll(PRODUCTION_HUB_ORIGIN + "/login/", hubUrl("/login/"));
+    }
     const headers = {
       "Content-Type": MIME[file.split(".").at(-1)!] ?? "application/octet-stream",
       "Content-Length": String(Buffer.byteLength(body)),
