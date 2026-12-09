@@ -42,7 +42,7 @@ export interface FaultEntry {
 
 export interface ClearingProcedure {
   readonly heading: string;
-  readonly pageRef: string;
+  readonly pageRef?: string;
   readonly safetyNote: string;
   readonly steps: readonly string[];
 }
@@ -208,8 +208,16 @@ export function validateEquipmentGuide(guide: EquipmentGuide): string[] {
       errors.push(`${guide.slug}: fault ${f.code} must list at least one verified OEM check`);
     }
   }
-  if (!guide.clearing.pageRef.trim() || guide.clearing.steps.length === 0) {
-    errors.push(`${guide.slug}: clearing procedure must cite pageRef and include steps`);
+  if (guide.clearing.steps.length === 0) {
+    errors.push(`${guide.slug}: clearing procedure must include steps`);
+  }
+  const clearingPageRef = guide.clearing.pageRef?.trim() ?? "";
+  if (guide.kind === "fault") {
+    if (clearingPageRef) {
+      errors.push(`${guide.slug}: fault guide hand-off steps must not attach an OEM pageRef`);
+    }
+  } else if (!clearingPageRef) {
+    errors.push(`${guide.slug}: clearing procedure must cite pageRef`);
   }
   if (guide.faqs.length < 3) {
     errors.push(`${guide.slug}: must include at least 3 structured FAQs`);
@@ -387,6 +395,10 @@ const GUIDE_EXTRA_CSS = `
 export function renderEquipmentGuideHtml(guide: EquipmentGuide, opts: { readonly includePricing?: boolean } = {}): string {
   const isFaultGuide = guide.kind === "fault";
   const clearLabel = isFaultGuide ? "Before a reset" : "Clearing a fault";
+  const clearingRef = isFaultGuide ? "" : (guide.clearing.pageRef?.trim() ?? "");
+  const clearingHeading = clearingRef
+    ? `${escapeHtml(guide.clearing.heading)} (${escapeHtml(clearingRef)})`
+    : escapeHtml(guide.clearing.heading);
   const jsonLd = buildEquipmentGuideJsonLd(guide);
   const rows = guide.faults
     .map((f) => {
@@ -446,8 +458,8 @@ ${isFaultGuide ? `<div class="safety-card"><p>${escapeHtml(guide.clearing.safety
 ${rows}
 </tbody></table></div>
 ${guide.cautionNote ? `<div class="safety-card"><p>${escapeHtml(guide.cautionNote)}</p></div>` : ""}
-<h2 id="clear">${escapeHtml(guide.clearing.heading)} (${escapeHtml(guide.clearing.pageRef)})</h2>
-${isFaultGuide ? "" : `<div class="safety-card"><p>${escapeHtml(guide.clearing.safetyNote)}</p></div>`}
+<h2 id="clear">${clearingHeading}</h2>
+${isFaultGuide ? '<p class="fine">FactoryLM hand-off checklist — follow site procedures and the OEM manual cited above before resetting.</p>' : `<div class="safety-card"><p>${escapeHtml(guide.clearing.safetyNote)}</p></div>`}
 <ol>
 ${clearingItems}
 </ol>
