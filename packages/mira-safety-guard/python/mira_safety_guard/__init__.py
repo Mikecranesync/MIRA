@@ -17,17 +17,34 @@ class Verdict(TypedDict):
     matched_rules: list[str]
 
 
-def _patterns(patterns: list[str]) -> tuple[re.Pattern[str], ...]:
-    return tuple(re.compile(pattern, re.ASCII) for pattern in patterns)
-
-
 _config = json.loads(files(__package__).joinpath("rules.json").read_text(encoding="utf-8"))
+_fragments = _config.get("fragments", {})
+_fragment_ref = re.compile(r"\{\{([A-Z0-9_]+)\}\}")
+
+
+def _expand_fragments(pattern: str, parents: tuple[str, ...] = ()) -> str:
+    def expand(match: re.Match[str]) -> str:
+        name = match[1]
+        if name in parents:
+            raise ValueError(f"Circular safety rule fragment: {name}")
+        return f"(?:{_expand_fragments(_fragments[name], (*parents, name))})"
+
+    return _fragment_ref.sub(expand, pattern)
+
+
+def _compile_pattern(pattern: str) -> re.Pattern[str]:
+    return re.compile(_expand_fragments(pattern), re.ASCII)
+
+
 _rules = tuple(
     (
         rule,
-        _patterns(rule["required"]),
-        re.compile(rule["resolved_suffix"], re.ASCII) if rule.get("resolved_suffix") else None,
-        re.compile(rule["resumed_continuation"], re.ASCII)
+        tuple(
+            tuple(map(_compile_pattern, group))
+            for group in [rule["required"], *rule.get("alternatives", [])]
+        ),
+        _compile_pattern(rule["resolved_suffix"]) if rule.get("resolved_suffix") else None,
+        _compile_pattern(rule["resumed_continuation"])
         if rule.get("resumed_continuation")
         else None,
     )
@@ -36,6 +53,7 @@ _rules = tuple(
 _negation_prefix = re.compile(_config["active_incident_negation_prefix"], re.ASCII)
 _clause_boundary = re.compile(r"[.!?;,\n]")
 _whitespace = re.compile(r"[ \t\r\n\f\v\uFEFF]+")
+_emergency_stop_alias = re.compile(r"\be[- ]?stop\b", re.ASCII)
 _punctuation = str.maketrans({"‘": "'", "’": "'", "–": "-", "—": "-"})
 
 
@@ -73,17 +91,20 @@ def _matches_active_incident(
 
 def _rule_matches(
     rule: dict[str, object],
-    required: tuple[re.Pattern[str], ...],
+    conditions: tuple[tuple[re.Pattern[str], ...], ...],
     resolved_suffix: re.Pattern[str] | None,
     resumed_continuation: re.Pattern[str] | None,
     text: str,
 ) -> bool:
     if rule.get("active_incident"):
-        return all(
-            _matches_active_incident(pattern, text, resolved_suffix, resumed_continuation)
-            for pattern in required
+        return any(
+            all(
+                _matches_active_incident(pattern, text, resolved_suffix, resumed_continuation)
+                for pattern in group
+            )
+            for group in conditions
         )
-    return all(pattern.search(text) for pattern in required)
+    return any(all(pattern.search(text) for pattern in group) for group in conditions)
 
 
 def evaluate(text: str) -> Verdict:
@@ -92,10 +113,11 @@ def evaluate(text: str) -> Verdict:
         raise TypeError("text must be a string")
     text = unicodedata.normalize("NFKC", text).lower().translate(_punctuation)
     text = _whitespace.sub(" ", text).strip(" ")
+    text = _emergency_stop_alias.sub("emergency stop", text)
     matches = [
         rule
-        for rule, required, resolved_suffix, resumed_continuation in _rules
-        if _rule_matches(rule, required, resolved_suffix, resumed_continuation, text)
+        for rule, conditions, resolved_suffix, resumed_continuation in _rules
+        if _rule_matches(rule, conditions, resolved_suffix, resumed_continuation, text)
     ]
     if not matches:
         return {

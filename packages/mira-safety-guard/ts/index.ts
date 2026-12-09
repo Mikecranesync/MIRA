@@ -12,9 +12,25 @@ interface Rule extends Omit<Verdict, "action" | "matched_rules"> {
   id: string;
   action: "BLOCK" | "WARN";
   required: string[];
+  alternatives?: string[][];
   resolved_suffix?: string;
   resumed_continuation?: string;
   active_incident?: boolean;
+}
+
+const fragments = (config as { fragments?: Record<string, string> }).fragments ?? {};
+
+function expandFragments(pattern: string, parents: string[] = []): string {
+  return pattern.replace(/\{\{([A-Z0-9_]+)\}\}/g, (_, name: string) => {
+    const fragment = fragments[name];
+    if (fragment === undefined) throw new Error(`Unknown safety rule fragment: ${name}`);
+    if (parents.includes(name)) throw new Error(`Circular safety rule fragment: ${name}`);
+    return `(?:${expandFragments(fragment, [...parents, name])})`;
+  });
+}
+
+function compilePattern(pattern: string, flags = ""): RegExp {
+  return new RegExp(expandFragments(pattern), flags);
 }
 
 const negationPrefix = new RegExp(config.active_incident_negation_prefix);
@@ -22,9 +38,11 @@ const clauseBoundary = /[.!?;,\n]/g;
 
 const rules = (config.rules as Rule[]).map((rule) => ({
   ...rule,
-  required: rule.required.map((pattern) => new RegExp(pattern, rule.active_incident ? "g" : "")),
-  resolvedSuffix: rule.resolved_suffix ? new RegExp(rule.resolved_suffix) : null,
-  resumedContinuation: rule.resumed_continuation ? new RegExp(rule.resumed_continuation, "g") : null,
+  conditions: [rule.required, ...(rule.alternatives ?? [])].map((patterns) =>
+    patterns.map((pattern) => compilePattern(pattern, rule.active_incident ? "g" : "")),
+  ),
+  resolvedSuffix: rule.resolved_suffix ? compilePattern(rule.resolved_suffix) : null,
+  resumedContinuation: rule.resumed_continuation ? compilePattern(rule.resumed_continuation, "g") : null,
 }));
 
 function isNegatedInClause(text: string, start: number): boolean {
@@ -69,13 +87,16 @@ function matchesActiveIncident(
 function matchingRules(text: string, candidates: typeof rules = rules) {
   if (typeof text !== "string") throw new TypeError("text must be a string");
   const normalized = text.normalize("NFKC").toLowerCase().replace(/[‘’]/g, "'")
-    .replace(/[–—]/g, "-").replace(/[ \t\r\n\f\v\uFEFF]+/g, " ").replace(/^ +| +$/g, "");
+    .replace(/[–—]/g, "-").replace(/[ \t\r\n\f\v\uFEFF]+/g, " ").replace(/^ +| +$/g, "")
+    .replace(/\be[- ]?stop\b/g, "emergency stop");
   return candidates.filter((rule) =>
     rule.active_incident
-      ? rule.required.every((pattern) =>
-          matchesActiveIncident(pattern, normalized, rule.resolvedSuffix, rule.resumedContinuation),
+      ? rule.conditions.some((patterns) =>
+          patterns.every((pattern) =>
+            matchesActiveIncident(pattern, normalized, rule.resolvedSuffix, rule.resumedContinuation),
+          ),
         )
-      : rule.required.every((pattern) => pattern.test(normalized)),
+      : rule.conditions.some((patterns) => patterns.every((pattern) => pattern.test(normalized))),
   );
 }
 

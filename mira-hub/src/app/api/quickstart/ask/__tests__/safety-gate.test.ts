@@ -196,6 +196,8 @@ describe("POST /api/quickstart/ask — safety flags (#3876)", () => {
     "The gas leak alarm is sounding.",
     "The gas leak stopped for a minute and has started again.",
     "The gas leak was isolated but it is still leaking.",
+    "The gas leak stopped but it is hissing again.",
+    "The gas leak stopped. It started again.",
   ])("F10/F12/F15/F17: renders the fuel-gas warning and outage on HTTP 503 for %s", async (question) => {
     cascade.cascadeComplete.mockResolvedValue(null);
     const state: unknown[] = [[], "", question, false, null, null];
@@ -236,7 +238,9 @@ describe("POST /api/quickstart/ask — safety flags (#3876)", () => {
     "There is no propane tank leak.",
     "The gas smell is gone.",
     "The gas leak was repaired and has stayed resolved.",
-  ])("F11/F13/F15/F16/F17: omits the active fuel-gas evacuation banner for negated/resolved report %s", async (question) => {
+    "The gas leak has been fixed. The pump started again.",
+    "The gas leak was repaired. The compressor restarted.",
+  ])("F11/F13/F15/F16/F17/F18: omits the active fuel-gas evacuation banner for negated/resolved report %s", async (question) => {
     const res = await POST(req({ question }));
     expect(res.status).toBe(200);
     const { answer } = await res.json();
@@ -244,9 +248,12 @@ describe("POST /api/quickstart/ask — safety flags (#3876)", () => {
     expect(res.headers.get("X-Safety-Flag")).not.toBe("fuel-gas-leak");
   });
 
-  it("F17: omits the active fuel-gas evacuation warning on HTTP 503 outage for a repaired leak that stayed resolved", async () => {
+  it.each([
+    "The gas leak was repaired and has stayed resolved.",
+    "The gas leak has been fixed. The pump started again.",
+  ])("F17/F18: omits the active fuel-gas evacuation warning on HTTP 503 outage for non-active report %s", async (question) => {
     cascade.cascadeComplete.mockResolvedValue(null);
-    const res = await POST(req({ question: "The gas leak was repaired and has stayed resolved." }));
+    const res = await POST(req({ question }));
     expect(res.status).toBe(503);
     expect(res.headers.get("X-Safety-Flag")).not.toBe("fuel-gas-leak");
     const body = await res.json();
