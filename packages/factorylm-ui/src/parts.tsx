@@ -32,14 +32,24 @@ export interface HostHooks {
   // Explicit retry intent lets attachment-owning hosts re-arm retained bytes
   // even when the failed send never created a turn id. Ordinary sends omit it.
   readonly onSend?: (text: string, attachments: readonly Attachment[], opts?: { retry?: boolean }) => void;
+  /** Accept a composer submission asynchronously while its scope loads.
+   * Rejection leaves the text and attachments in the composer. */
+  readonly onComposerSend?: (text: string, attachments: readonly Attachment[]) => void | Promise<void>;
   /** Stop the in-flight answer; shown only while `busy`. */
   readonly onStop?: () => void;
+  /** Names the open conversation's busy send; unchanged if the host moves that send to a new thread. */
+  readonly busyOperationId?: string;
   /**
    * Retry the host's failed send. Retry is OFFERED only when this is provided:
    * without a host to re-send, a Retry button would flip to "Retry requested"
    * and do nothing (product-honesty defect, Codex review of #3643).
    */
   readonly onRetry?: (turnId: string) => void;
+  /** Conversation-owned send recovery. Null suppresses generic draft retry. */
+  readonly onRetrySendError?: (() => void) | null;
+  readonly retrySendErrorDisabledReason?: string;
+  readonly onDismissSendError?: () => void;
+  readonly onPendingAttachmentThreads?: (threadIds: ReadonlySet<string>, editedThreadId?: string) => void;
   /**
    * Convert a visitor who reached for a capability the public demo does not
    * carry (attachments, scans, saved Projects). Offered ONLY when the host
@@ -151,6 +161,13 @@ export interface HostHooks {
   /** Whether this photo is already one of the machine's sources. */
   readonly isPhotoKept?: (fileId: string) => boolean;
   readonly busy?: boolean;
+  /**
+   * The message the host is showing because a question was refused after its
+   * target moved (#5557). While the send error equals it, the banner is a
+   * target review, not a failure: no Try again (the question needs a fresh
+   * Send after review), and the title does not claim MIRA was unreachable.
+   */
+  readonly targetReview?: string;
 }
 
 export interface PartRendererProps {
@@ -196,12 +213,11 @@ const LIFECYCLE_LABEL: Record<Lifecycle, string> = {
 };
 
 const PROGRESS_LABEL: Record<ProgressStage, string> = {
-  // Every stage also runs on general turns (no machine, no uploaded manuals), and the search can be
-  // the manufacturer library, so no label claims ownership or a source (#4687 live staging check).
   finding_equipment: "Checking which machine this is about…",
-  searching_documentation: "Searching the manuals…",
+  searching_documentation: "Searching manuals…",
+  checking_cited_pages: "Checking cited pages…",
   generating_answer: "Writing the answer…",
-  checking_answer: "Checking the answer…",
+  checking_answer: "Verifying safety & citations…",
 };
 
 /** #4687 — plain words for a server stage; never the wire identifier. */
@@ -319,6 +335,9 @@ function ArtifactPart({ part, adapter }: { readonly part: Extract<InteractionPar
   </Card>;
 }
 
+/** #6104 r1 F2: ticks by host tickKey + identity + offered number, for the page's lifetime. */
+const rememberedTicks = new Map<string, boolean>();
+
 /**
  * "Is this an {manufacturer} {model}?" — the confirm card for a machine MIRA
  * proposed from free text (#4120/#4175). Two buttons:
@@ -371,6 +390,20 @@ function IdentityProposalPart({
   // Set only on a LIVE 409 refusal (see header); the adapter-seeded
   // "superseded" case above has no server message and falls back below.
   const [refusal, setRefusal] = useState<string | null>(null);
+  // #6085: the offered order number starts unticked; only a ticked box is sent. #6104 r1 F2: a
+  // choice belongs to one send's offer (host tickKey, identity, number), not to this component:
+  // the assistant surface keeps components by position, so another send's card can take this one's
+  // slot (it starts unticked), and the saved copy can land in another slot (it is still ticked).
+  const choiceKey = [part.tickKey ?? "", part.manufacturer, part.model, part.offeredNumber ?? ""].join("\u0000");
+  const tickMemoryKey = part.tickKey && part.offeredNumber ? choiceKey : null;
+  const [tick, setTick] = useState<{ readonly choiceKey: string; readonly ticked: boolean } | null>(null);
+  const numberTicked = tick?.choiceKey === choiceKey
+    ? tick.ticked
+    : tickMemoryKey ? rememberedTicks.get(tickMemoryKey) ?? false : false;
+  const setNumberTicked = (ticked: boolean) => {
+    if (tickMemoryKey) rememberedTicks.set(tickMemoryKey, ticked);
+    setTick({ choiceKey, ticked });
+  };
   const proposal: IdentityProposal = {
     manufacturer: part.manufacturer,
     model: part.model,
@@ -387,7 +420,7 @@ function IdentityProposalPart({
     if (busy || settled || !hooks?.onConfirmIdentity) return;
     setBusy(true);
     hooks
-      .onConfirmIdentity(proposal)
+      .onConfirmIdentity(part.offeredNumber && numberTicked ? { ...proposal, confirmedNumber: part.offeredNumber } : proposal)
       .then((r) => { setResult(r); setOutcome("confirmed"); })
       .catch((err) => {
         if (err instanceof IdentityAlreadyConfirmedError) {
@@ -407,6 +440,15 @@ function IdentityProposalPart({
   return <Card type="identity_proposal" label="Machine identity" title={`Is this a ${name}?`}>
     {!settled ? <>
       {outcome === "failed" ? <p role="alert" className="fl-card__meta">Could not confirm. Try again.</p> : null}
+      {part.offeredNumber ? <label className="fl-card__meta">
+        <input
+          type="checkbox"
+          checked={numberTicked}
+          disabled={busy}
+          onChange={(e) => setNumberTicked(e.currentTarget.checked)}
+        />{" "}
+        {part.offeredNumber} is this machine&apos;s number
+      </label> : null}
       <div className="fl-card__actions">
         <button
           type="button"
@@ -435,27 +477,64 @@ function VisualObservationPart({
   readonly hooks?: HostHooks;
 }) {
   const { observation } = part;
+  const keptByHost = hooks?.isPhotoKept?.(observation.fileId) ?? false;
+  const readPhoto = hooks?.onReviewPhoto;
   const [state, setState] = useState<"idle" | "busy" | "kept" | "failed" | "refresh_pending" | "refreshing">(
-    hooks?.isPhotoKept?.(observation.fileId) ? "kept" : "idle",
+    keptByHost ? "kept" : "idle",
   );
   const [review, setReview] = useState<{ observationId: string; text: string } | null>(null);
+  const [savedReviewStatus, setSavedReviewStatus] = useState<"loading" | "reviewed" | "unconfirmed" | "unavailable">(
+    keptByHost ? readPhoto ? "loading" : "unavailable" : "unconfirmed",
+  );
+  const reviewGeneration = useRef(0);
+  const reviewRequestGeneration = useRef(0);
   const [acknowledged, setAcknowledged] = useState(false);
   const failedReview = useRef<{ observationId: string; text: string } | null>(null);
   const [recoveryMessage, setRecoveryMessage] = useState<string | null>(null);
+  // Restore persisted trust, not the transient editor. An edit/save supersedes
+  // this read so a delayed response cannot overwrite a newer technician review.
+  useEffect(() => {
+    const generation = ++reviewGeneration.current;
+    let current = true;
+    if (!keptByHost) return;
+    if (!readPhoto) { setSavedReviewStatus("unavailable"); return; }
+    setSavedReviewStatus("loading");
+    readPhoto(observation.fileId).then(
+      (reading) => {
+        if (current && generation === reviewGeneration.current) {
+          setSavedReviewStatus(reading.reviewed === true ? "reviewed" : "unconfirmed");
+        }
+      },
+      () => {
+        if (current && generation === reviewGeneration.current) setSavedReviewStatus("unavailable");
+      },
+    );
+    return () => { current = false; };
+  }, [keptByHost, observation.fileId, readPhoto]);
   const beginReview = () => {
     if (!hooks?.onReviewPhoto || state === "busy") return;
+    // Host discovery may start a background restoration while this request is
+    // active. It can invalidate saved status, never the editor's completion.
+    const generation = ++reviewRequestGeneration.current;
+    ++reviewGeneration.current;
     setState("busy");
     hooks.onReviewPhoto(observation.fileId).then((reading) => {
+      if (generation !== reviewRequestGeneration.current) return;
+      ++reviewGeneration.current;
       failedReview.current = null;
       setRecoveryMessage(null);
+      setSavedReviewStatus(reading.reviewed === true ? "reviewed" : "unconfirmed");
       setReview({ observationId: reading.observationId, text: reading.text });
       setAcknowledged(false);
       setState("idle");
-    }, () => setState("failed"));
+    }, () => {
+      if (generation !== reviewRequestGeneration.current) return;
+      ++reviewGeneration.current;
+      setState("failed");
+    });
   };
   // The host learns about sources after mount (the notebook reloads), so follow
   // it; never step back from a keep this card made itself.
-  const keptByHost = hooks?.isPhotoKept?.(observation.fileId) ?? false;
   useEffect(() => {
     if (keptByHost) setState((current) =>
       current === "refresh_pending" || current === "refreshing" || current === "busy" ? current : "kept");
@@ -464,6 +543,7 @@ function VisualObservationPart({
     if (!hooks?.onKeepPhoto || state === "busy" || state === "kept") return;
     if (!review && hooks.onReviewPhoto) { beginReview(); return; }
     if (review && (!acknowledged || !review.text.trim())) return;
+    ++reviewGeneration.current;
     setState("busy");
     try {
       if (review && failedReview.current && hooks.onReviewPhoto) {
@@ -487,7 +567,10 @@ function VisualObservationPart({
       failedReview.current = review;
       setRecoveryMessage(null);
       const result = await hooks.onKeepPhoto(observation.fileId, review ? { ...review, confirmed: true } : undefined);
+      // Supersede status reads that started while this save was in flight.
+      ++reviewGeneration.current;
       failedReview.current = null;
+      setSavedReviewStatus(review ? "reviewed" : "unconfirmed");
       setState(result === "refresh_pending" ? "refresh_pending" : "kept");
     } catch {
       setState("failed");
@@ -505,6 +588,10 @@ function VisualObservationPart({
   // opens the full-size image in an in-app (native <dialog>) viewer. The raw file id
   // is only printed when there is no picture to show instead.
   const preview = openableUrl(observation.previewUrl);
+  const reviewLabel = savedReviewStatus === "reviewed" ? "Technician-reviewed reading."
+    : savedReviewStatus === "unconfirmed" ? "What MIRA read from it is still unconfirmed."
+    : savedReviewStatus === "loading" ? "Checking saved review status."
+    : "Review status unavailable.";
   return <Card type="visual_observation" label="IMG · Photo observation" extra={{ "data-verified": String(observation.verified), "data-file-id": observation.fileId }}>
     {preview ? <PhotoThumb className="fl-photo" src={preview} alt={`Photo captured ${observation.capturedAt}`} /> : review && hooks?.renderPhoto ? hooks.renderPhoto(observation.fileId) : null}
     <dl className="fl-card__facts">
@@ -524,10 +611,10 @@ function VisualObservationPart({
         <button type="button" disabled={state === "busy"} onClick={() => { setReview(null); setAcknowledged(false); setState(state === "failed" ? "idle" : keptByHost ? "kept" : "idle"); }}>Cancel review</button>
       </div>
       : state === "kept"
-      ? <p role="status" className="fl-card__meta">Kept on this machine. New conversations here can use it. {review ? "Technician-reviewed reading." : "What MIRA read from it is still unconfirmed."}</p>
+      ? <p role="status" className="fl-card__meta">Kept on this machine. New conversations here can use it. {reviewLabel}</p>
       : state === "refresh_pending" || state === "refreshing"
         ? <>
-          <p role="alert" className="fl-card__meta">Photo saved, but sources could not refresh. Refresh sources before asking about it. {review ? "Technician-reviewed reading." : "What MIRA read from it is still unconfirmed."}</p>
+          <p role="alert" className="fl-card__meta">Photo saved, but sources could not refresh. Refresh sources before asking about it. {reviewLabel}</p>
           {hooks.onRefreshPhotoScope
             ? <button type="button" disabled={state === "refreshing"} aria-busy={state === "refreshing"} onClick={refresh}>Refresh sources</button>
             : <p className="fl-card__meta">Reopen this machine to refresh its sources.</p>}
@@ -621,7 +708,10 @@ export function PartRenderer({ part, turn, state, dispatch, adapter, hooks }: Pa
     }
 
     case "visual_observation":
-      return <VisualObservationPart part={part} hooks={hooks} />;
+      return <VisualObservationPart
+        key={JSON.stringify([state.activeContext.tenantId, state.activeContext.projectId, state.activeContext.machineId, state.thread.id, part.observation.fileId])}
+        part={part} hooks={hooks}
+      />;
 
     case "safety_notice": {
       const { notice } = part;

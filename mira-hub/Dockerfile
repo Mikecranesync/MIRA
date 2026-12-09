@@ -18,6 +18,8 @@ COPY mira-hub ./mira-hub
 COPY packages/factorylm-interaction ./packages/factorylm-interaction
 COPY packages/factorylm-ui ./packages/factorylm-ui
 COPY packages/factorylm-theme ./packages/factorylm-theme
+COPY packages/mira-safety-guard/ts/index.ts ./packages/mira-safety-guard/ts/index.ts
+COPY packages/mira-safety-guard/python/mira_safety_guard/rules.json ./packages/mira-safety-guard/python/mira_safety_guard/rules.json
 RUN ln -s ../mira-hub/node_modules packages/node_modules
 WORKDIR /app/mira-hub
 ENV NEXT_TELEMETRY_DISABLED=1
@@ -44,6 +46,10 @@ ARG MIRA_BUILD_TIME=unknown
 ENV MIRA_GIT_SHA=$MIRA_GIT_SHA
 ENV MIRA_APP_VERSION=$MIRA_APP_VERSION
 ENV MIRA_BUILD_TIME=$MIRA_BUILD_TIME
+
+# Upgrade Alpine base OS packages (busybox, libcrypto3/libssl3, etc.) so Trivy
+# HIGH/CRITICAL image scans stay clean when node:22-alpine lags Alpine security fixes.
+RUN apk upgrade --no-cache
 
 RUN addgroup --system --gid 1001 nodejs && \
     adduser --system --uid 1001 nextjs

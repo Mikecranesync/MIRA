@@ -62,6 +62,47 @@ describe("insertFixRecord replay decision", () => {
     expect(r.status === "created" && r.event.eventId).toBe("ev1");
   });
 
+  it("creates a direct_passdown fix with sourceTurnId: null during an AI outage (skips turn check, enforces asset binding)", async () => {
+    const direct: ValidatedFixInput = {
+      symptom: "CV-101 trips on start",
+      fix: "Tightened K2 terminals",
+      faultCode: null,
+      sourceTurnId: null,
+      recordMode: "direct_passdown",
+      clientRequestId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+      verificationStatus: "pending_verification",
+      verificationNote: "Needs 10-min load check on Shift 2",
+      evidence: {
+        citedPages: [{ fileId: "file-gs10", page: 139, filename: "GS10.pdf", printedLabel: "4-69", provenance: "page_opened" }],
+        photoFileIds: ["photo-1"],
+      },
+    };
+    queries.results = [
+      {
+        rows: [
+          {
+            ...ROW,
+            symptom: direct.symptom,
+            fix: direct.fix,
+            fault_code: null,
+            evidence_json: direct.evidence,
+            verification_status: "pending_verification",
+            verification_note: direct.verificationNote,
+            draft_corrections: [],
+            supersedes_id: null,
+          },
+        ],
+      },
+    ];
+    const r = await insertFixRecord(T, NB, "m1", direct, "u1");
+    expect(r.status).toBe("created");
+    if (r.status === "created") {
+      expect(r.fix.verificationStatus).toBe("pending_verification");
+      expect(r.fix.evidence?.citedPages[0]?.page).toBe(139);
+    }
+    expect(enqueue.enqueueFixRecordedEvent).toHaveBeenCalledTimes(1);
+  });
+
   it("propagates an enqueue failure so the transaction rolls back (#5020 both-or-neither)", async () => {
     queries.results = [SERVED_M1, { rows: [ROW] }];
     enqueue.enqueueFixRecordedEvent.mockRejectedValueOnce(new Error("outbox insert failed"));
@@ -123,5 +164,21 @@ describe("insertFixRecord answer-turn machine check (Codex #4058 post-cap F1)", 
   it("records an unbound answer on a still-unbound notebook", async () => {
     queries.results = [{ rows: [{ equipment_entity_id: null }] }, { rows: [{ ...ROW, equipment_entity_id: null }] }];
     expect((await insertFixRecord(T, NB, null, V, "u1")).status).toBe("created");
+  });
+});
+
+// #4060: node-postgres returns timestamptz as a JS Date. The record's createdAt
+// must still be ISO-8601 (not String(Date) = "Sun Sep 27 2026 ... GMT+0000"),
+// and the same value must reach the domain event's occurredAt.
+describe("createdAt serialization (#4060)", () => {
+  it("serializes a Date created_at as ISO-8601 on the record and the event", async () => {
+    queries.results = [SERVED_M1, { rows: [{ ...ROW, created_at: new Date("2026-09-27T17:51:55.000Z") }] }];
+    const r = await insertFixRecord(T, NB, "m1", V, "u1");
+    expect(r.status).toBe("created");
+    if (r.status !== "created") return;
+    expect(r.fix.createdAt).toBe("2026-09-27T17:51:55.000Z");
+    expect(enqueue.enqueueFixRecordedEvent.mock.calls[0][1]).toMatchObject({
+      occurredAt: "2026-09-27T17:51:55.000Z",
+    });
   });
 });

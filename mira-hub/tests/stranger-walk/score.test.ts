@@ -255,6 +255,26 @@ describe("OpenRouter is booked at a declared ceiling, not the cascade's estimate
   });
   const ok = catalog([[0.1, 0.32], [0.72, 0.72], [0.293, 2.253]]); // the 2026-10-31 live spread
   const fetchOf = (status: number, body: string) => (async () => new Response(body, { status })) as unknown as typeof fetch;
+  it.each([
+    ["null prompt", { prompt: null, completion: "0.00000032" }],
+    ["empty prompt", { prompt: "", completion: "0.00000032" }],
+    ["blank completion", { prompt: "0.0000001", completion: "  " }],
+    ["boolean prompt", { prompt: false, completion: "0.00000032" }],
+    ["array completion", { prompt: "0.0000001", completion: [0] }],
+    ["hexadecimal prompt", { prompt: "0x0", completion: "0.00000032" }],
+  ])("rejects a malformed host rate even when other hosts are priced (%s)", async (_name, pricing) => {
+    const payload = JSON.parse(ok);
+    payload.data.endpoints.push({ provider_name: "unpriced host", pricing });
+    await expect(assertOpenRouterCeiling(fetchOf(200, JSON.stringify(payload))))
+      .rejects.toThrow(/unreadable host price.*refusing to spend/);
+  });
+
+  it("accepts an explicit zero rate", async () => {
+    const payload = JSON.stringify({
+      data: { id: OPENROUTER_PINNED_MODEL, endpoints: [{ pricing: { prompt: "0", completion: 0 } }] },
+    });
+    await expect(assertOpenRouterCeiling(fetchOf(200, payload))).resolves.toEqual({ input: 0, output: 0, hosts: 1 });
+  });
   it("the booked OpenRouter rate is the ceiling, above the cascade's 0.20/0.52 estimate and every 2026-10-31 host", () => {
     expect(PROVIDER_PRICES.OpenRouter).toEqual(OPENROUTER_CEILING);
     expect(OPENROUTER_CEILING.input).toBeGreaterThan(0.2);

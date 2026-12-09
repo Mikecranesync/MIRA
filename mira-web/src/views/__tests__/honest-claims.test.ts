@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { renderHome } from "../home.js";
 import { renderCmms, renderSamplePlaceholder } from "../cmms.js";
 import { renderLimitations } from "../limitations.js";
 import { renderSecurity } from "../security.js";
+import { renderOffline } from "../offline.js";
 import { navbar, footer } from "../_topbar.js";
 import {
   FEATURES,
@@ -135,6 +135,7 @@ const RENDERER_SOURCES = [
   "views/cmms.ts",
   "views/limitations.ts",
   "views/security.ts",
+  "views/offline.ts",
 ] as const;
 
 const rendererSources = RENDERER_SOURCES.map((rel) => ({
@@ -147,6 +148,7 @@ const pages: Array<{ name: string; html: string }> = [
   { name: "/cmms", html: renderCmms("https://factorylm.com/cmms") },
   { name: "/limitations", html: renderLimitations("https://factorylm.com/limitations") },
   { name: "/security", html: renderSecurity("https://factorylm.com/security") },
+  { name: "/offline", html: renderOffline("https://factorylm.com/offline") },
   { name: "/sample", html: renderSamplePlaceholder() },
   { name: "/printsense (route)", html: renderPrintsenseLanding() },
   { name: "/blog (renderer)", html: renderBlogIndex(BLOG_POSTS, FAULT_CODES.length) },
@@ -236,6 +238,9 @@ const DONT_SAY: ClaimRule[] = [
   { category: "price", label: "locked $3,990", re: /\$3,990|\$3990/ },
   { category: "overclaim", label: "dedicated Atlas container per customer", re: /own Atlas container|Physical isolation|no shared tables/i },
   { category: "overclaim", label: "CI cross-tenant build-fail claim", re: /fails the build if any row leaks|queries as Tenant B/i },
+  { category: "overclaim", label: "no third-party tracking", re: /\b(?:no\s+third[- ]party\s+tracking|(?:do not|does not|don't|doesn't|never)\s+use\s+(?:Google\s+Analytics\s+or\s+)?(?:any\s+)?third[- ]party\s+tracking)/i },
+  { category: "overclaim", label: "no tracking cookies", re: /no tracking cookies|not use tracking cookies/i },
+  { category: "overclaim", label: "do not use cookies for tracking", re: /do not use cookies for tracking/i },
 ];
 
 /**
@@ -251,33 +256,37 @@ const OFFER_RULE: ClaimRule = {
 
 const ALL_BANS: ClaimRule[] = [...CLAIM_CATEGORIES, ...DONT_SAY, OFFER_RULE];
 
-/**
- * /terms is byte-identical to main (Codex iteration 3 F3: Terms changes need a dated
- * amendment, not an edit in this PR). Its pre-amendment claims are pinned exactly, so any
- * NEW claim or price on /terms still fails.
- */
-const TERMS_MAIN_SHA256 = "265519dc9e77574bcfa7b46e5c4f03f96687d08f4b8431437808f8c859002bfd";
-const TERMS_KNOWN_HITS = [
-  "price: any dollar amount",
-  "overclaim: CMMS write-back",
-  "adapter: Telegram as answer surface",
-  "adapter: Slack as answer surface",
-  "overclaim: Digital Transformation title",
-  "overclaim: Operating Layer",
-];
-const TERMS_KNOWN_DOLLARS = ["$500", "$2,000", "$5,000", "$499"];
 
 function dollarAmounts(html: string): string[] {
   return html.match(/\$[\d,]+/g) ?? [];
+}
+
+/** Visible copy only — HTML comments must not satisfy disclosure locks. */
+function withoutComments(html: string): string {
+  return html.replace(/<!--[\s\S]*?-->/g, "");
 }
 
 function schemaPriceValues(html: string): string[] {
   return [...html.matchAll(/"price"\s*:\s*"?([^",}\s]+)"?/g)].map((m) => m[1]);
 }
 
+const APPROVED_F30011_SIGNUP = [
+  "https://app.factorylm.com/signup?utm_source=blog&utm_medium=organic&utm_campaign=from-the-manual&utm_content=siemens-g120c-f30011-line-phase-failure",
+  "https://app.factorylm.com/signup?utm_source=blog&amp;utm_medium=organic&amp;utm_campaign=from-the-manual&amp;utm_content=siemens-g120c-f30011-line-phase-failure",
+];
+
 function marketingSurface(name: string, html: string): string {
-  if (name !== "/llms-full.txt") return html;
-  return html.replace(
+  let surface = html;
+  if (name === "/blog/siemens-g120c-f30011-line-phase-failure") {
+    // Mike approved this exact correction (26 Nov 2026), including the
+    // from-the-manual signup CTA. It is not the free-pilot / lifetime-credit offer.
+    // The rendered href escapes query-string ampersands.
+    for (const href of APPROVED_F30011_SIGNUP) {
+      surface = surface.replaceAll(href, "https://factorylm.com/approved-manual-cta");
+    }
+  }
+  if (name !== "/llms-full.txt") return surface;
+  return surface.replace(
     /## Not yet claimed[\s\S]*?(?=\n## Full limitations\b)/,
     ""
   );
@@ -292,18 +301,16 @@ function claimHits(name: string, html: string): string[] {
 }
 
 describe("public marketing copy — don't-say list and no published prices", () => {
-  test("/terms is byte-identical to main and carries only its known pre-amendment claims", () => {
+  test("/terms (Nov 25, 2026 amendment) publishes no prices and names the real operator", () => {
     const terms = pages.find((p) => p.name === "/terms")!.html;
-    expect(createHash("sha256").update(readPublic("terms.html")).digest("hex")).toBe(
-      TERMS_MAIN_SHA256,
-    );
-    expect(claimHits("/terms", terms)).toEqual(TERMS_KNOWN_HITS);
-    expect(dollarAmounts(terms)).toEqual(TERMS_KNOWN_DOLLARS);
+    expect(dollarAmounts(terms)).toEqual([]);
     expect(schemaPriceValues(terms)).toEqual([]);
+    expect(terms).toContain("Michael J. Harper, an individual doing business as FactoryLM");
+    expect(terms).toContain("laws of the State of Florida");
+    expect(terms).not.toContain("Delaware");
   });
 
   for (const page of pages) {
-    if (page.name === "/terms") continue;
     test(`${page.name}: drops the don't-say list and removed claims`, () => {
       const hits = claimHits(page.name, page.html);
       expect(hits, `${page.name} still contains: ${hits.join("; ")}`).toEqual([]);
@@ -359,6 +366,36 @@ describe("public marketing copy — don't-say list and no published prices", () 
     expect(trust).not.toContain("We don't name providers");
     expect(privacy).toContain("Tenant isolation");
     expect(privacy).toContain("never shared with other tenants");
+  });
+
+  test("/privacy and /trust name PostHog, drop the no-tracking claim, and do not enable session replay", () => {
+    const privacy = withoutComments(pages.find((p) => p.name === "/privacy")!.html);
+    const trust = withoutComments(pages.find((p) => p.name === "/trust")!.html);
+    for (const [name, html] of [
+      ["/privacy", privacy],
+      ["/trust", trust],
+    ] as const) {
+      expect(html, `${name} must name PostHog in visible copy`).toContain("PostHog");
+      expect(
+        html,
+        `${name} must state the snippet does not enable session replay`,
+      ).toContain("The factorylm.com snippet does not enable session replay");
+      expect(claimHits(name, html), `${name} still claims no third-party tracking`).not.toContain(
+        "overclaim: no third-party tracking",
+      );
+      expect(html, `${name} still claims no tracking cookies`).not.toMatch(
+        /no tracking cookies|do not use cookies for tracking/i,
+      );
+    }
+    expect(privacy).toContain(
+      "We use <strong>PostHog</strong> for product and marketing analytics.",
+    );
+    expect(privacy).toContain("We do not use Google Analytics.");
+    expect(privacy).toContain("We do not use advertising pixels.");
+    expect(privacy).toContain("autocapture");
+    expect(trust).toContain("autocapture");
+    expect(privacy).toContain("server-side product-funnel events");
+    expect(trust).toContain("server-side product-funnel events");
   });
 
   test("public pages show no Open CMMS text", () => {
@@ -660,6 +697,63 @@ function trustCascadeViolations(html: string): string[] {
   return out;
 }
 
+describe("/privacy and /trust disclose PostHog (analytics honesty)", () => {
+  const OLD_PRIVACY_TRACKING =
+    "We do not use cookies for tracking. We do not use Google Analytics or any third-party tracking scripts. Session state is managed via JWT tokens stored in browser sessionStorage (cleared when you close the tab).";
+  const OLD_TECHNICAL =
+    "IP address, browser type, device type (server logs only, no tracking cookies)";
+
+  test("/privacy distinguishes configured provider controls from an unverified live inventory", () => {
+    const privacy = withoutComments(readPublic("privacy.html"));
+    expect(privacy).toContain("when their keys are configured");
+    expect(privacy).toContain("OpenAI API data is not used for model training by default");
+    expect(privacy).toContain("OpenRouter requests deny data collection and require zero-data-retention endpoints");
+    expect(privacy).not.toContain("Customer queries are not used to train those providers");
+    expect(privacy).not.toContain("the live diagnostic cascade (OpenAI, then OpenRouter");
+  });
+
+  test("planted: the pre-disclosure /privacy tracking paragraph is rejected", () => {
+    const hits = claimHits("/privacy", OLD_PRIVACY_TRACKING + " " + OLD_TECHNICAL);
+    expect(hits).toContain("overclaim: do not use cookies for tracking");
+    expect(hits).toContain("overclaim: no third-party tracking");
+    expect(hits).toContain("overclaim: no tracking cookies");
+  });
+
+  test("planted: shortened no-tracking claims and comment-only PostHog are rejected", () => {
+    expect(claimHits("/privacy", "We do not use any third-party tracking.")).toContain(
+      "overclaim: no third-party tracking",
+    );
+    expect(claimHits("/privacy", "We do not use third-party tracking.")).toContain(
+      "overclaim: no third-party tracking",
+    );
+    const commentOnly = "<!-- PostHog analytics --><p>We do not use cookies for tracking.</p>";
+    expect(withoutComments(commentOnly)).not.toContain("PostHog");
+    expect(claimHits("/privacy", commentOnly)).toContain(
+      "overclaim: do not use cookies for tracking",
+    );
+  });
+
+  test("control: truthful third-party tracking disclosure stays allowed", () => {
+    expect(claimHits("/privacy", "We use PostHog and third-party tracking scripts for analytics. We do not use Google Analytics.")).toEqual([]);
+    expect(claimHits("/privacy", "We do not use Google Analytics; we do use PostHog third-party tracking scripts.")).toEqual([]);
+  });
+
+  test("control: the shipped /privacy and /trust pages pass the PostHog disclosure contract", () => {
+    const privacy = withoutComments(readPublic("privacy.html"));
+    const trust = withoutComments(readPublic("trust.html"));
+    expect(claimHits("/privacy", privacy)).toEqual([]);
+    expect(claimHits("/trust", trust)).toEqual([]);
+    expect(privacy).toContain("PostHog");
+    expect(trust).toContain("PostHog");
+    expect(privacy).toContain("The factorylm.com snippet does not enable session replay");
+    expect(trust).toContain("The factorylm.com snippet does not enable session replay");
+    expect(privacy).toContain("autocapture");
+    expect(trust).toContain("autocapture");
+    expect(privacy).toContain("server-side product-funnel events");
+    expect(trust).toContain("server-side product-funnel events");
+  });
+});
+
 describe("/trust names only the live OpenAI→OpenRouter cascade (#5005)", () => {
   const OLD_SENTENCE =
     "<li>The live diagnostic cascade is OpenAI, then OpenRouter, Groq, and Together (each key-gated). Anthropic is not in that cascade.</li>";
@@ -787,6 +881,7 @@ describe("unproven registry claims are suppressed, not replaced with fallback co
     for (const control of [
       '<div class="ps-cites"><span class="ps-cite">duplicate-identifier check</span></div>',
       "<p>Ask Mira a question.</p>",
+      "<p>An earlier article did not cite a manual page.</p>",
     ]) {
       expect(citationClaims(control), control).toEqual([]);
     }
@@ -801,7 +896,116 @@ function citationClaims(html: string): string[] {
     .replace(/<[^>]+>/g, " ")
     .replace(/&[a-z]+;|&#\d+;/gi, " ")
     .replace(/\s+/g, " ");
-  return (
-    text.match(/\bcit(?:e|es|ed|ing)\b[^.!?]{0,40}\b(?:pages?|manuals?)\b/gi) ?? []
-  );
+  const out: string[] = [];
+  const re = /\bcit(?:e|es|ed|ing)\b[^.!?]{0,40}\b(?:pages?|manuals?)\b/gi;
+  for (const match of text.matchAll(re)) {
+    const start = match.index ?? 0;
+    const prefix = text.slice(Math.max(0, start - 20), start);
+    // A negated historical sentence ("did not cite a manual page") is not a
+    // product citation claim.
+    if (/\b(?:did not|does not|do not|didn't|doesn't|don't)\s+$/i.test(prefix)) continue;
+    out.push(match[0]);
+  }
+  return out;
 }
+
+// Google Search Console (2026-11-05) flagged a critical Product-snippet issue:
+// a Product needs offers, review or aggregateRating. Fault-code pages describe
+// equipment we do not sell, so they must declare no Product. The guide must be
+// a recognized schema.org CreativeWork type so `mentions` is valid on it.
+describe("fault-code page structured data", () => {
+  function jsonLdBlocks(html: string): unknown[] {
+    const re = /<script type="application\/ld\+json">([\s\S]*?)<\/script>/g;
+    return [...html.matchAll(re)].map((m) => JSON.parse(m[1]));
+  }
+  function collectTypes(node: unknown, out: string[]): string[] {
+    if (Array.isArray(node)) node.forEach((n) => collectTypes(n, out));
+    else if (node && typeof node === "object") {
+      for (const [k, v] of Object.entries(node)) {
+        if (k === "@type") out.push(...(Array.isArray(v) ? v : [v]).map(String));
+        else collectTypes(v, out);
+      }
+    }
+    return out;
+  }
+  function guideOf(fc: FaultCode): Record<string, any> | undefined {
+    const blocks = jsonLdBlocks(renderFaultCodePage(fc, FAULT_CODES));
+    const graph = (blocks[0] as { "@graph": Array<Record<string, any>> })["@graph"];
+    return graph.find((n) => String(n["@id"]).endsWith("#guide"));
+  }
+
+  test("no fault-code page declares a Product", () => {
+    expect(FAULT_CODES.length).toBeGreaterThan(0);
+    for (const fc of FAULT_CODES) {
+      const blocks = jsonLdBlocks(renderFaultCodePage(fc, FAULT_CODES));
+      expect(blocks.length).toBeGreaterThan(0);
+      expect(collectTypes(blocks, [])).not.toContain("Product");
+    }
+  });
+
+  test("the guide is a schema.org HowTo about the equipment, mentioning the manufacturer", () => {
+    for (const fc of FAULT_CODES) {
+      const guide = guideOf(fc);
+      expect(guide?.["@type"]).toBe("HowTo");
+      expect(guide?.about).toEqual({
+        "@type": "Thing",
+        name: fc.equipment,
+        description: `Equipment by ${fc.manufacturer}`,
+      });
+      expect(guide?.mentions).toEqual({ "@type": "Organization", name: fc.manufacturer });
+      expect(Array.isArray(guide?.step) && guide.step.length > 0).toBe(true);
+    }
+  });
+});
+
+// RFI readiness (#5570): trust, security and offline pages.
+const rfiTrust = readFileSync(join(process.cwd(), "public", "trust.html"), "utf-8");
+const rfiSecurity = renderSecurity("https://factorylm.com/security");
+const rfiOffline = renderOffline("https://factorylm.com/offline");
+const rfiDpa = readFileSync(join(process.cwd(), "public", "legal", "dpa.html"), "utf-8");
+
+describe("RFI readiness: trust, security and offline pages", () => {
+  test("/trust no longer names an internal PR number or the secrets vendor in prose", () => {
+    expect(rfiTrust).not.toMatch(/PR #\d+/);
+    expect(rfiTrust).not.toContain("credentials live in Doppler");
+    expect(rfiTrust).not.toContain("compliance roadmap");
+    expect(rfiTrust).toContain('id="compliance"');
+  });
+
+  test("/trust lists the current host, not the retired DigitalOcean droplet", () => {
+    expect(rfiTrust).not.toContain("DigitalOcean");
+    expect(rfiTrust).toContain("OVHcloud");
+  });
+
+  test("legal pages don't claim a corporation that doesn't exist", () => {
+    for (const f of ["terms.html", "trust.html", "privacy.html", "legal/dpa.html"]) {
+      const html = readFileSync(join(process.cwd(), "public", f), "utf-8");
+      expect(html, f).not.toContain("FactoryLM, Inc.");
+      expect(html, f).not.toContain("Delaware");
+    }
+    expect(rfiDpa).not.toContain("SOC 2 Type II attestation in progress");
+  });
+
+  test("/security names the live providers like /trust does", () => {
+    expect(rfiSecurity).toContain("OpenAI, then OpenRouter");
+    expect(rfiSecurity).not.toContain("We don't name providers");
+    expect(rfiSecurity).toContain('href="/trust"');
+  });
+
+  test("/offline says MIRA works offline and keeps unconfirmed specifics under What's next", () => {
+    expect(rfiOffline).toContain("MIRA works offline");
+    expect(rfiOffline).toContain("What's next");
+    expect(rfiOffline).toContain("Independent network verification.");
+    expect(rfiOffline).toContain("Long disconnected deployments.");
+    expect(rfiOffline).not.toMatch(/180[- ]day|air[- ]gapped|FedRAMP authorized|deterministic/i);
+  });
+
+  // Owner gate: these pages carry [MIKE TO CONFIRM] markers for facts only the owner
+  // can supply (the operator's legal name in the DPA). This test stays red until
+  // every marker is replaced, so the branch cannot merge with a placeholder on a live page.
+  test("no owner placeholder is left on a public page", () => {
+    for (const [name, html] of [["/trust", rfiTrust], ["/security", rfiSecurity], ["/offline", rfiOffline], ["/legal/dpa", rfiDpa]] as const) {
+      expect(html, `${name} still has an owner placeholder`).not.toContain("MIKE TO CONFIRM");
+    }
+  });
+});

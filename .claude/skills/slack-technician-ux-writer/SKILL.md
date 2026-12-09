@@ -13,10 +13,10 @@ Technicians read MIRA on a phone in a noisy plant with greasy hands. Optimize fo
 - **Short paragraphs.** Two to three lines maximum per block.
 - **Lead with suspected context.** Site → asset → component → fault, in that order. Then evidence. Then ask.
 - **Show evidence.** Three bullets, not more.
-- **Ask for confirmation before troubleshooting** (the UNS gate).
+- **Help first; confirm before asset-specific claims** (the UNS gate, amended 2026-12-01 by ADR-0040). Give useful, labelled general help immediately; ask to confirm the machine before stating this machine's values, documents or history. This confirmation is for chat surfaces only; direct-connection turns (Ignition, Perspective, QR, MQTT, PLC bridge) skip it.
 - **Avoid corporate language.** "Please consider", "as appropriate", "respectively", "leverage" — cut.
 - **Avoid long explanations unless requested.** A technician wants the fix, not a textbook chapter.
-- **Action-oriented steps only after context is confirmed.** Until confirmed: identify + ask. After confirmed: give numbered steps.
+- **Action-oriented steps are fine before confirmation when they are general** and labelled as general — the safety STOP/escalation rules (`mira-industrial-safety`) still run first and are never bypassed by a label; machine-specific steps (this drive's parameters, this panel's terminals) wait for confirmation.
 - **Never pretend to know plant context without evidence.** If unknown, say "I don't see this asset in the namespace — can you confirm the line and section?"
 - **No emojis as decoration.** Reactions yes, decoration no.
 
@@ -35,7 +35,10 @@ Evidence:
 • PLC fault code matches 1.SOC_B16_2
 • Work-order history shows 14 repeats in 6 months
 
-Confirm this is the asset before I troubleshoot.
+General guidance while you confirm: an "occupied too long" fault usually means
+the sensor is blocked, dirty or misaligned. Look for product or debris in the beam.
+
+Confirm this is the asset and I'll give you the steps for it.
 ```
 
 ## Sample style — troubleshooting steps (after confirmation)
@@ -63,7 +66,8 @@ I'm not sure which asset you mean. The "conveyor" string matches:
 • Line 5 / Conveyor Section B16
 • Line 3 / Conveyor Section B22
 
-Which one?
+Which one? (General guidance meanwhile: check the e-stops and the drive display
+before resetting anything.)
 ```
 
 ## Sample style — out-of-scope
@@ -87,11 +91,11 @@ Can you confirm the manufacturer + model? I'll ingest the manual and remember it
 
 ## What to do when invoked
 
-1. Locate the response formatter — `mira-bots/slack/bot.py` or the engine's `format_response` function in `mira-bots/shared/`
+1. Locate the response formatter — `format_response` in `mira-bots/shared/adapters/base.py`, and the Slack block renderer in `mira-bots/shared/chat/renderers/slack_blocks.py`
 2. Identify the message type — confirmation, troubleshooting, low-confidence, out-of-scope, KB-gap
 3. Apply the structure rules + match a sample style above
 4. Render via Slack block-kit where useful (buttons for confirm, emoji reactions for thumbs-up flow)
-5. Verify the response cites at least one evidence source (UNS path / doc / WO / KG / technician)
+5. Verify every equipment-specific claim cites at least one evidence source (UNS path / doc / WO / KG / technician), and that general help carries the general label and no citations (ADR-0040 I3)
 6. Add a golden case in `tests/golden_factorylm.csv` for the new message shape
 
 ## Anti-patterns (these annoy technicians)
@@ -108,6 +112,7 @@ Can you confirm the manufacturer + model? I'll ingest the manual and remember it
 
 - `mira-bots/slack/bot.py` — Slack adapter
 - `mira-bots/shared/engine.py` — response generation entry
+- `mira-bots/shared/chat/renderers/slack_blocks.py` — Slack block-kit rendering
 - `.claude/skills/uns-location-gate-designer/SKILL.md` — the gate that comes before the message
 - `.claude/CLAUDE.md` — product rules
 - `mira-bots/shared/citation_compliance.py` — evidence enforcement

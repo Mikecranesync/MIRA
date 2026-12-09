@@ -12,13 +12,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { API_BASE } from "@/lib/config";
 import {
+  conflictCountLine,
   createObservationRequestIds,
   factLine,
   observationSaveMessage,
+  type FactEntry,
   type FactState,
   type ObservationPreview,
   type ObservedStateView,
 } from "./machine-observations-logic";
+import { useMenuItem } from "./notebook-actions-menu";
 
 type Phase =
   | { kind: "idle" }
@@ -30,21 +33,21 @@ type Phase =
 
 // Placed by the host's notebook-actions stack (hub-host.tsx), so it never sits on another button.
 export const OBS_PILL_STYLE: CSSProperties = {
-  background: "var(--fl-surface)", color: "var(--fl-text)", border: "1px solid var(--fl-line)",
+  background: "var(--fl-surface)", color: "var(--fl-ink)", border: "1px solid var(--fl-line)",
   borderRadius: "var(--fl-radius-pill, 999px)", padding: "8px 14px", fontSize: "var(--fl-fs-sm)",
   minHeight: 44, cursor: "pointer",
 };
 
 const PANEL_STYLE: CSSProperties = {
   position: "fixed", inset: "auto 0 0 0", maxHeight: "80vh", overflowY: "auto", zIndex: 60,
-  background: "var(--fl-surface)", color: "var(--fl-text)", borderTop: "1px solid var(--fl-line)",
+  background: "var(--fl-surface)", color: "var(--fl-ink)", borderTop: "1px solid var(--fl-line)",
   boxShadow: "var(--fl-shadow)", padding: "var(--fl-space-4, 16px)", fontFamily: "var(--fl-font)",
 };
 
 const FIELD_STYLE: CSSProperties = {
   display: "block", width: "100%", minHeight: 44, marginTop: 4, padding: "8px",
   border: "1px solid var(--fl-line)", borderRadius: "var(--fl-radius)", background: "var(--fl-surface)",
-  color: "var(--fl-text)", fontSize: "var(--fl-fs-md, 16px)", boxSizing: "border-box",
+  color: "var(--fl-ink)", fontSize: "var(--fl-fs-md, 16px)", boxSizing: "border-box",
 };
 
 const BUTTON_STYLE: CSSProperties = {
@@ -69,8 +72,13 @@ function fromLocalInput(value: string): string | null {
   return Number.isNaN(d.getTime()) ? null : d.toISOString();
 }
 
-function FactLine({ fact }: { fact: FactState }) {
-  const entries = fact.contested ? fact.conflicting : [fact.current];
+/** More opposing reports for one contested fact, loaded on request (#5106). */
+type MoreConflicts = { entries: FactEntry[]; cursor: string | null; loading: boolean; error: string | null };
+
+function FactLine({ fact, more, onMore }: { fact: FactState; more?: MoreConflicts; onMore: () => void }) {
+  const entries = fact.contested ? [...fact.conflicting, ...(more?.entries ?? [])] : [fact.current];
+  const cursor = more ? more.cursor : fact.conflictsNextCursor;
+  const count = fact.contested ? conflictCountLine(entries.length, fact.conflictTotal) : null;
   return (
     <li data-testid={`observed-fact-${fact.factKey}`} data-state={fact.state} style={{ marginBottom: 8 }}>
       <strong>{factLine(fact)}</strong>
@@ -81,6 +89,18 @@ function FactLine({ fact }: { fact: FactState }) {
           {e.verificationMethod === "self_reported" ? "self-reported, not verified" : e.verificationMethod}
         </div>
       ))}
+      {count && (
+        <div data-testid={`observed-fact-${fact.factKey}-count`} style={{ fontSize: "var(--fl-fs-sm)", marginTop: 4 }}>
+          {count}
+          {cursor && (
+            <button type="button" onClick={onMore} disabled={more?.loading} style={{ ...BUTTON_STYLE, marginInlineStart: 8 }}
+              data-testid={`observed-fact-${fact.factKey}-more`}>
+              {more?.loading ? "Loading…" : "Show more"}
+            </button>
+          )}
+          {more?.error && <span role="alert" style={{ marginInlineStart: 8 }}>{more.error}</span>}
+        </div>
+      )}
     </li>
   );
 }
@@ -93,6 +113,8 @@ function deviceTimeZone(): string | null {
   }
 }
 
+const MACHINE_STATE_ITEM = { id: "machine-state", label: "Machine state", description: "Record what the machine is doing" } as const;
+
 export function MachineObservations({ notebookId }: { notebookId: string }) {
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [open, setOpen] = useState(false);
@@ -100,6 +122,7 @@ export function MachineObservations({ notebookId }: { notebookId: string }) {
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const [state, setState] = useState<ObservedStateView | null>(null);
   const [readError, setReadError] = useState<string | null>(null);
+  const [more, setMore] = useState<Record<string, MoreConflicts>>({});
   const requestIds = useMemo(() => createObservationRequestIds(), []);
   // StrictMode replays effects (setup, cleanup, setup): set the flag in setup, not only at
   // init, or the replayed cleanup leaves it false and the panel never shows (#5091 Codex r2 F3).
@@ -120,9 +143,40 @@ export function MachineObservations({ notebookId }: { notebookId: string }) {
     if (res.status === 409) { if (mounted.current) setEnabled(false); return null; }
     if (!res.ok) throw new Error(`readback ${res.status}`);
     const view = (await res.json()) as ObservedStateView;
-    if (mounted.current) { setEnabled(true); setState(view); setReadError(null); }
+    if (mounted.current) { setEnabled(true); setState(view); setReadError(null); setMore({}); }
     return view;
   }, [notebookId]);
+
+  // The next page of one contested fact's opposing reports, after the last one shown. The
+  // request names the contest it continues (the fact's contributorDigest) and the server
+  // pages only that contest; a refusal means the state moved: reread it rather than mixing
+  // two states (Codex #5104 r2 F4).
+  const loadMore = useCallback(async (fact: FactState) => {
+    const prior = more[fact.factKey];
+    const cursor = prior ? prior.cursor : fact.conflictsNextCursor;
+    if (!cursor) return;
+    setMore((m) => ({ ...m, [fact.factKey]: { entries: prior?.entries ?? [], cursor, loading: true, error: null } }));
+    try {
+      const qs = `?conflicts=${encodeURIComponent(fact.factKey)}&conflictCursor=${encodeURIComponent(cursor)}` +
+        `&conflictDigest=${encodeURIComponent(fact.contributorDigest)}&limit=50`;
+      const res = await fetch(`${base(notebookId)}${qs}`, { credentials: "include", headers: { accept: "application/json" } });
+      if (res.status === 400 || res.status === 409) { await readBack(); return; }
+      if (!res.ok) throw new Error(`conflicts ${res.status}`);
+      const view = (await res.json()) as ObservedStateView;
+      if (!mounted.current || !view.conflicts) return;
+      if (view.conflicts.contributorDigest !== fact.contributorDigest) { await readBack(); return; }
+      if (view.state.stateVersion !== state?.state.stateVersion) { setState(view); setMore({}); return; }
+      const page = view.conflicts;
+      setMore((m) => ({
+        ...m,
+        [fact.factKey]: { entries: [...(prior?.entries ?? []), ...page.rows], cursor: page.nextCursor, loading: false, error: null },
+      }));
+    } catch {
+      if (mounted.current) {
+        setMore((m) => ({ ...m, [fact.factKey]: { entries: prior?.entries ?? [], cursor, loading: false, error: "More reports could not be loaded." } }));
+      }
+    }
+  }, [more, notebookId, readBack, state]);
 
   useEffect(() => {
     readBack().catch(() => { if (mounted.current) { setEnabled(true); setReadError("Machine state could not be loaded."); } });
@@ -187,6 +241,8 @@ export function MachineObservations({ notebookId }: { notebookId: string }) {
     }
   }, [notebookId, readBack, requestIds]);
 
+  const { inMenu } = useMenuItem(enabled ? MACHINE_STATE_ITEM : null, () => setOpen(true));
+
   if (!enabled) return null;
 
   const editing = phase.kind === "review" || phase.kind === "failed" || phase.kind === "pending" ? phase.preview : null;
@@ -196,21 +252,25 @@ export function MachineObservations({ notebookId }: { notebookId: string }) {
 
   return (
     <>
-      <button type="button" style={OBS_PILL_STYLE} data-testid="machine-state-pill" onClick={() => setOpen((v) => !v)}>
-        Machine state
-      </button>
+      {inMenu ? null : (
+        <button type="button" style={OBS_PILL_STYLE} data-testid="machine-state-pill" onClick={() => setOpen((v) => !v)}>
+          Machine state
+        </button>
+      )}
       {open && (
         <section role="dialog" aria-label="Machine state" style={PANEL_STYLE} data-testid="machine-state-panel">
           <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
             <h2 style={{ fontSize: "var(--fl-fs-lg, 18px)", margin: 0 }}>Machine state</h2>
-            <button type="button" style={{ ...BUTTON_STYLE, background: "var(--fl-surface)", color: "var(--fl-text)" }} onClick={() => setOpen(false)}>Close</button>
+            <button type="button" style={{ ...BUTTON_STYLE, background: "var(--fl-surface)", color: "var(--fl-ink)" }} onClick={() => setOpen(false)}>Close</button>
           </header>
 
           {readError && <p role="alert">{readError}</p>}
           {state && state.state.facts.length === 0 && <p data-testid="machine-state-empty">No technician reports for this machine yet.</p>}
           {state && state.state.facts.length > 0 && (
             <ul style={{ paddingInlineStart: 16 }} data-testid="machine-state-facts" data-state-version={state.state.stateVersion}>
-              {state.state.facts.map((f) => <FactLine key={f.factKey} fact={f} />)}
+              {state.state.facts.map((f) => (
+                <FactLine key={f.factKey} fact={f} more={more[f.factKey]} onMore={() => void loadMore(f)} />
+              ))}
             </ul>
           )}
           {state && (

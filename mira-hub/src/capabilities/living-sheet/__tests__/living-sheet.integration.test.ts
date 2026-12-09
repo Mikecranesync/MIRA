@@ -33,7 +33,7 @@ const { testPool } = vi.hoisted(() => {
 });
 vi.mock("@/lib/db", () => ({ default: testPool }));
 
-import { appendEvent, listJobs, loadJob, startJob, type AppendEventResult, type StartJobResult } from "../store";
+import { appendEvent, listJobs, listOpenJobIdsForMachine, loadJob, readJobNotes, startJob, type AppendEventResult, type StartJobResult } from "../store";
 import type { JobSheetBody } from "../types";
 import { withTenantContext } from "@/lib/tenant-context";
 
@@ -513,5 +513,41 @@ describe("living sheet — migration 114 applies twice cleanly; documented rollb
 
     const still = await testPool.query<{ r: string | null }>(`SELECT to_regclass('public.work_sheet_events')::text AS r`);
     expect(still.rows[0]!.r).toBe("work_sheet_events");
+  });
+});
+
+describe("living sheet — exact job-note readback", () => {
+  it("reopens persisted notes with the same author id, scopes the job, and rejects look-alike machines", async () => {
+    const tenant = uuid();
+    const machine = { entityId: "cv-101", name: "CV-101 conveyor PLC" };
+    const nb = await makeNotebook(tenant, machine.entityId, true);
+    const otherNb = await makeNotebook(tenant, "cv-1010", true);
+    const sharedLabel = "same@example.invalid";
+    const job = created(await startJob(tenant, nb, machine, startInput(), ACTOR));
+    const details = [
+      { text: "The original technician's saved note", author: { userId: ACTOR.userId, label: sharedLabel } },
+      { text: "A different technician with the same label", author: { userId: "tech-2", label: sharedLabel } },
+      { text: "A legacy note with a label and no user id", author: { userId: null, label: sharedLabel } },
+    ];
+    for (const [index, entry] of details.entries()) {
+      appendCreated(await appendEvent(tenant, nb, job.jobId, {
+        clientEventId: uuid(), baseSeq: index + 1, kind: "note_added",
+        payload: { noteId: uuid(), text: entry.text, noteKind: "note" },
+        occurredAt: new Date().toISOString(), workOrderId: null,
+      }, entry.author));
+    }
+    expect(await listOpenJobIdsForMachine(tenant, nb, machine.entityId)).toEqual([job.jobId]);
+    expect(await listOpenJobIdsForMachine(tenant, nb, "cv-1010")).toEqual([]);
+    expect(await listOpenJobIdsForMachine(uuid(), nb, machine.entityId)).toEqual([]);
+
+    const mine = await readJobNotes(tenant, nb, job.jobId, machine.entityId, ACTOR.userId!, true);
+    expect(mine).toMatchObject({ status: "ok", earlier: 0, notes: [{ text: details[0]!.text, author: sharedLabel, mine: true }] });
+    const shared = await readJobNotes(tenant, nb, job.jobId, machine.entityId, ACTOR.userId!, false);
+    expect(shared).toMatchObject({ status: "ok", notes: details.map((entry, index) => ({
+      text: entry.text, author: sharedLabel, mine: index === 0,
+    })) });
+    expect(await readJobNotes(tenant, nb, job.jobId, "cv-1010", ACTOR.userId!, true)).toEqual({ status: "job_not_found" });
+    expect(await readJobNotes(tenant, otherNb, job.jobId, machine.entityId, ACTOR.userId!, true)).toEqual({ status: "job_not_found" });
+    expect(await readJobNotes(uuid(), nb, job.jobId, machine.entityId, ACTOR.userId!, true)).toEqual({ status: "job_not_found" });
   });
 });

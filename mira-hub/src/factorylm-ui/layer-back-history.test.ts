@@ -10,7 +10,7 @@ function fakeTab(url = "https://app.test/v3?thread=a", state: unknown = { host: 
   let backs = 0;
   const history = {
     get state() { return entries[index].state; },
-    pushState(state: unknown, title?: string) { void title; entries.splice(index + 1); entries.push({ state, url: entries[index].url }); index += 1; },
+    pushState(state: unknown, _t: string, next?: string | URL | null) { entries.splice(index + 1); entries.push({ state, url: next ? String(next) : entries[index].url }); index += 1; },
     replaceState(state: unknown, _t: string, next?: string | URL | null) { entries[index] = { state, url: next ? String(next) : entries[index].url }; },
     back() { backs += 1; },
   };
@@ -22,6 +22,7 @@ function fakeTab(url = "https://app.test/v3?thread=a", state: unknown = { host: 
     url: () => entries[index].url,
     /** The browser finishing a back navigation (user Back, or a queued history.back()). */
     pop() { index -= 1; listeners.forEach((l) => l()); },
+    forward() { index += 1; listeners.forEach((l) => l()); },
     onPopState(l: () => void) { listeners.push(l); return () => listeners.splice(listeners.indexOf(l), 1); },
   };
 }
@@ -38,7 +39,7 @@ describe("#5069 Back closes the open layer", () => {
     ctl.sync(true);
     ctl.sync(true);
     expect(tab.entries).toHaveLength(2);
-    expect(tab.entries[1].state).toEqual({ host: 1, flLayerBack: true });
+    expect(tab.entries[1].state).toMatchObject({ host: 1, flLayerBack: true });
   });
 
   it("user Back while a layer is open raises the shell's Back event instead of leaving", () => {
@@ -62,6 +63,30 @@ describe("#5069 Back closes the open layer", () => {
     expect(tab.url()).toBe("https://app.test/v3?thread=b");
   });
 
+  it("lets the setup layer finish its browser Back before opening the next project", () => {
+    const { tab, ctl, raised } = setup();
+    ctl.sync(true);
+    let opened = false;
+    ctl.closeThen(() => {
+      opened = true;
+      tab.history.replaceState(tab.history.state, "", "https://app.test/v3?thread=new-project");
+    });
+    expect(opened).toBe(false);
+    expect(tab.backs).toBe(1);
+    tab.pop();
+    expect(opened).toBe(true);
+    expect(raised()).toBe(0);
+    expect(tab.url()).toBe("https://app.test/v3?thread=new-project");
+  });
+
+  it("can open the project immediately when no placeholder was armed", () => {
+    const { tab, ctl } = setup();
+    let opened = false;
+    ctl.closeThen(() => { opened = true; });
+    expect(opened).toBe(true);
+    expect(tab.backs).toBe(0);
+  });
+
   it("Back that closes a sheet over the drawer re-arms for the drawer", () => {
     const { tab, ctl, raised } = setup();
     ctl.sync(true); // drawer
@@ -73,18 +98,67 @@ describe("#5069 Back closes the open layer", () => {
     expect(raised()).toBe(2);
   });
 
-  it("a reload on the placeholder (pull-to-refresh, drawer open) does not stack a second one", () => {
-    const { tab, ctl, raised } = setup(fakeTab(undefined, { host: 1, flLayerBack: true }));
-    ctl.sync(true); // the phone profile reopens the drawer at mount
-    expect(tab.entries).toHaveLength(1);
+  it("reuses a placeholder across reloads and lets one Back from a closed reader reach the prior page", () => {
+    const previous = "https://app.test/previous";
+    const notebook = "https://app.test/v3?thread=a";
+    const tab = fakeTab(previous);
+    tab.history.pushState({ host: 1 }, "", notebook);
+    let layer = setup(tab);
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      layer.ctl.sync(true);
+      layer.ctl.dispose();
+      layer = setup(tab);
+      layer.ctl.sync(false);
+      expect(tab.url()).toBe(notebook);
+      expect(tab.backs).toBe(0);
+    }
+
+    expect(tab.entries).toHaveLength(3);
+    tab.pop(); // user Back lands on the redundant notebook entry
+    expect(tab.backs).toBe(1);
+    tab.pop(); // the controller reconciles the redundant entry
+    expect(tab.url()).toBe(previous);
+    expect(layer.raised()).toBe(0);
+
+    tab.forward();
+    tab.forward(); // return to the marked entry with browser Forward
     tab.pop();
-    expect(raised()).toBe(1);
+    expect(tab.backs).toBe(2);
+    tab.pop();
+    expect(tab.url()).toBe(previous);
   });
 
-  it("a reload on the placeholder with nothing open consumes it", () => {
-    const { tab, ctl } = setup(fakeTab(undefined, { host: 1, flLayerBack: true }));
-    ctl.sync(false);
-    expect(tab.backs).toBe(1);
+  it("Back closes a new layer after reload without a second controller skipping its base", () => {
+    const { tab, ctl } = setup();
+    ctl.sync(true);
+    ctl.dispose();
+    const passive = setup(tab);
+    const reloaded = setup(tab);
+    passive.ctl.sync(false);
+    reloaded.ctl.sync(false);
+    expect(tab.backs).toBe(0);
+
+    reloaded.ctl.sync(true);
+    expect(tab.entries).toHaveLength(2);
+    tab.pop();
+    expect(reloaded.raised()).toBe(1);
+    expect(passive.raised()).toBe(0);
+    expect(tab.url()).toBe("https://app.test/v3?thread=a");
+    reloaded.ctl.sync(false);
+    expect(tab.backs).toBe(0);
+  });
+
+  it("keeps the reloaded notebook's address if it changed while a layer was open", () => {
+    const { tab, ctl } = setup();
+    const updatedUrl = "https://app.test/v3?thread=b";
+    ctl.sync(true);
+    tab.history.replaceState(tab.history.state, "", updatedUrl);
+    ctl.dispose();
+    const reloaded = setup(tab);
+    reloaded.ctl.sync(true);
+    tab.pop();
+    expect(reloaded.raised()).toBe(1);
+    expect(tab.url()).toBe(updatedUrl);
   });
 
   it("control: Back with no layer open is ordinary navigation", () => {

@@ -21,7 +21,7 @@
  *    instead of joining the queue/drain/badge system the other nine event
  *    kinds use.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { JobSheetBody, JobSheetItem, JobSheetTorque } from "@/capabilities/living-sheet/types";
 import type { SheetProposal } from "@/capabilities/living-sheet/propose";
 import type { SheetReadingView, SheetStepView, SheetView } from "@/capabilities/living-sheet/reduce";
@@ -30,6 +30,8 @@ import { fileUrl } from "./to-interaction";
 import { LivingSheetPrint } from "./LivingSheetPrint";
 import { LivingSheetShiftReport } from "./LivingSheetShiftReport";
 import { JobSheetsLibrary } from "./JobSheetsLibrary";
+import { NotebookMachineBinding } from "./NotebookMachineBinding";
+import { useMenuItem } from "./notebook-actions-menu";
 import {
   apiGetJob,
   apiGetWorkOrderRequest,
@@ -43,11 +45,16 @@ import {
   chosenRevisionOf,
   clearedFieldValue,
   COMMON_READING_UNITS,
+  dismissRejectedSheetEvent,
   dropHeadOfSheetQueue,
   drainSheetQueue,
   enqueueSheetEvent,
   isDefinitiveRejection,
+  loadRejectedSheetEvents,
   loadSheetQueue,
+  mergeRejectedSheetEvents,
+  recoveredFieldValue,
+  rejectedNoteText,
   localStorageStore,
   lowRiskProposalIds,
   photoAttemptBelongsTo,
@@ -239,14 +246,14 @@ export function conflictValues(event: SheetWriteEvent, serverView: SheetView | n
 }
 
 export const SHEET_PILL_STYLE: CSSProperties = {
-  background: "var(--fl-surface)", color: "var(--fl-text)", border: "1px solid var(--fl-line)",
+  background: "var(--fl-surface)", color: "var(--fl-ink)", border: "1px solid var(--fl-line)",
   borderRadius: "var(--fl-radius-pill, 999px)", padding: "10px 16px", fontSize: "var(--fl-fs-md, 17px)",
   minHeight: 48, cursor: "pointer",
 };
 
 const LAYER_STYLE: CSSProperties = {
   position: "fixed", inset: 0, zIndex: 70, overflowY: "auto",
-  background: "var(--fl-surface)", color: "var(--fl-text)", fontFamily: "var(--fl-font)",
+  background: "var(--fl-surface)", color: "var(--fl-ink)", fontFamily: "var(--fl-font)",
   padding: "var(--fl-space-4, 16px)", fontSize: "17px", boxSizing: "border-box",
 };
 
@@ -258,7 +265,7 @@ const SECTION_STYLE: CSSProperties = {
 const FIELD_STYLE: CSSProperties = {
   display: "block", width: "100%", minHeight: 48, marginTop: 6, padding: "10px",
   border: "1px solid var(--fl-line)", borderRadius: "var(--fl-radius)", background: "var(--fl-surface)",
-  color: "var(--fl-text)", fontSize: "17px", boxSizing: "border-box",
+  color: "var(--fl-ink)", fontSize: "17px", boxSizing: "border-box",
 };
 
 const BUTTON_STYLE: CSSProperties = {
@@ -267,7 +274,7 @@ const BUTTON_STYLE: CSSProperties = {
   cursor: "pointer", fontSize: "17px",
 };
 
-const GHOST_BUTTON_STYLE: CSSProperties = { ...BUTTON_STYLE, background: "var(--fl-surface)", color: "var(--fl-text)" };
+const GHOST_BUTTON_STYLE: CSSProperties = { ...BUTTON_STYLE, background: "var(--fl-surface)", color: "var(--fl-ink)" };
 
 const BADGE_STYLE: CSSProperties = {
   position: "sticky", top: 0, zIndex: 1, padding: "6px 10px", borderRadius: "var(--fl-radius)",
@@ -382,6 +389,45 @@ export function TemplateNotesSection({ text }: { text: string | null }) {
 
 type ConflictInfo = { event: SheetEventPost; serverView: SheetView | null };
 
+/** #5212: rejected writes kept until the technician dismisses them. Text
+ *  notes and questions can be recovered into their field; other kinds are
+ *  dismiss-only. */
+function NotAcceptedSection({
+  rows,
+  error,
+  onDismiss,
+  onRecover,
+}: {
+  rows: Array<{ event: SheetEventPost; message: string }>;
+  error: string | null;
+  onDismiss: (clientEventId: string) => void;
+  onRecover: (event: SheetEventPost) => void;
+}) {
+  if (rows.length === 0 && !error) return null;
+  return (
+    <section style={SECTION_STYLE} data-testid="living-sheet-not-accepted">
+      <h3 style={{ marginTop: 0 }}>Not accepted</h3>
+      <p style={{ fontSize: "15px", color: "var(--fl-muted)" }}>Kept on this phone until you dismiss it or sign out.</p>
+      {error && <p role="alert">{error}</p>}
+      {rows.map((r) => (
+        <p key={r.event.clientEventId} role="alert">
+          {conflictValues(r.event as SheetWriteEvent, null).mine} — {r.message}{" "}
+          {rejectedNoteText(r.event) !== null && (
+            <button type="button" style={GHOST_BUTTON_STYLE} onClick={() => onRecover(r.event)}>
+              Recover
+            </button>
+          )}{" "}
+          <button type="button" style={GHOST_BUTTON_STYLE} onClick={() => onDismiss(r.event.clientEventId)}>
+            Dismiss
+          </button>
+        </p>
+      ))}
+    </section>
+  );
+}
+
+const JOB_SHEET_ITEM = { id: "job-sheet", label: "Job sheet", description: "Steps, readings and photos for this job" } as const;
+
 export function LivingSheet({ notebookId, technicianName, onSheetOpenChange, receipt }: LivingSheetProps) {
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [open, setOpen] = useState(false);
@@ -396,6 +442,8 @@ export function LivingSheet({ notebookId, technicianName, onSheetOpenChange, rec
   // R2-04: every definitively-rejected write this session, with its payload
   // and reason — a rejection must never just vanish behind "Saved".
   const [notAccepted, setNotAccepted] = useState<Array<{ event: SheetEventPost; message: string }>>([]);
+  // #5212: a dismiss whose storage write failed keeps its row and says so.
+  const [rejectionError, setRejectionError] = useState<string | null>(null);
   const [handledProposalIds, setHandledProposalIds] = useState<ReadonlySet<string>>(new Set());
   // R2-34: ids claimed SYNCHRONOUSLY at the moment Accept is tapped — before
   // the async write even starts — so a second call for the same proposal
@@ -412,6 +460,9 @@ export function LivingSheet({ notebookId, technicianName, onSheetOpenChange, rec
   const [chosenJobSheetId, setChosenJobSheetId] = useState("");
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
+  const [machineRequiredFor, setMachineRequiredFor] = useState<string | null>(null);
+  const currentNotebookId = useRef(notebookId);
+  useLayoutEffect(() => { currentNotebookId.current = notebookId; }, [notebookId]);
   // R2-06: the WHOLE frozen Start request (id, occurredAt, title, template)
   // for the current attempt — reused byte-for-byte on retry until it
   // succeeds (cleared) or the technician edits the title (a new attempt).
@@ -479,6 +530,8 @@ export function LivingSheet({ notebookId, technicianName, onSheetOpenChange, rec
   // late response for a job the technician has since navigated away from
   // can never land on the wrong job's screen.
   const openJobIdRef = useRef<string | null>(null);
+  // The job whose queue replay is in flight (one drain at a time, device-wide).
+  const drainingJobRef = useRef<string | null>(null);
 
   // "sent only while a sheet is open" (TASK-S3) must also hold when this
   // notebook's sheet layer goes away entirely (a notebook switch remounts
@@ -490,6 +543,11 @@ export function LivingSheet({ notebookId, technicianName, onSheetOpenChange, rec
   useEffect(() => {
     onSheetOpenChangeRef.current = onSheetOpenChange;
   }, [onSheetOpenChange]);
+  // A hidden sheet may retain its selected job for reopening, but it cannot
+  // set chat's job rider, even if starting or loading a job finishes offscreen.
+  useEffect(() => {
+    onSheetOpenChangeRef.current(open && openJobId ? { notebookId, jobId: openJobId } : null);
+  }, [open, openJobId, notebookId]);
   useEffect(
     () => () => {
       onSheetOpenChangeRef.current(null);
@@ -575,28 +633,47 @@ export function LivingSheet({ notebookId, technicianName, onSheetOpenChange, rec
     async (jobId: string) => {
       const stillSelected = () => responseStillTargetsSelectedJob(jobId, openJobIdRef.current);
       if (mounted.current && stillSelected()) setBadge((b) => ({ ...b, saving: true }));
-      const result = await drainSheetQueue(localStorageStore, scopeId, jobId, async (ev) => {
-        // The submit itself always proceeds, even for a job the technician
-        // has since navigated away from — switching screens must never lose
-        // a queued write. Only the SCREEN-facing state below is job-gated.
-        const res = await apiPostEvent(notebookId, jobId, ev);
-        if (res.ok) return { status: "ok" as const };
-        if (res.status === 409 && res.body.error === "conflict") {
-          if (mounted.current && stillSelected()) setConflict({ event: ev, serverView: res.body.view ?? null });
-          return { status: "conflict" as const };
-        }
-        if (res.status >= 500 || res.status === 401) throw new Error(res.body.error ?? "server_error");
-        const message = startJobErrorMessage(res.body.error, res.body.message);
-        return { status: "rejected" as const, message };
-      });
-      if (!result) return;
+      // Codex #5276 F2: remember whose replay is running, so a job opened
+      // mid-replay shows "Saving…" only when the replay is its own.
+      const priorDrainJob = drainingJobRef.current;
+      drainingJobRef.current = jobId;
+      let result: Awaited<ReturnType<typeof drainSheetQueue>> | undefined;
+      try {
+        result = await drainSheetQueue(localStorageStore, scopeId, jobId, async (ev) => {
+          // The submit itself always proceeds, even for a job the technician
+          // has since navigated away from — switching screens must never lose
+          // a queued write. Only the SCREEN-facing state below is job-gated.
+          const res = await apiPostEvent(notebookId, jobId, ev);
+          if (res.ok) return { status: "ok" as const };
+          if (res.status === 409 && res.body.error === "conflict") {
+            if (mounted.current && stillSelected()) setConflict({ event: ev, serverView: res.body.view ?? null });
+            return { status: "conflict" as const };
+          }
+          if (res.status >= 500 || res.status === 401) throw new Error(res.body.error ?? "server_error");
+          const message = startJobErrorMessage(res.body.error, res.body.message);
+          return { status: "rejected" as const, message };
+        }, notebookId);
+      } finally {
+        // null = another replay was already running and this one never
+        // started; anything else (a result or a throw) means this one ended.
+        if (drainingJobRef.current === jobId) drainingJobRef.current = result === null ? priorDrainJob : null;
+      }
+      if (!result) {
+        if (mounted.current && stillSelected()) setBadge((b) => ({ ...b, saving: drainingJobRef.current === jobId }));
+        return;
+      }
       if (mounted.current && stillSelected()) {
         setBadge({ saving: false, queued: result.remaining, conflict: result.conflict, drainStuck: result.drainStuck });
         // R2-04: a non-409 rejection is surfaced with its payload and
         // reason, never silently discarded behind a generic toast.
         if (result.rejected.length > 0) {
           setLastRejection(result.rejected[result.rejected.length - 1]!.message);
-          setNotAccepted((prev) => [...prev, ...result.rejected]);
+          // #5212: the stored list is the source of truth; the fresh results
+          // are merged in so a storage failure still shows what was refused.
+          const stored = await loadRejectedSheetEvents(localStorageStore, scopeId, notebookId, jobId);
+          if (mounted.current && stillSelected()) {
+            setNotAccepted((prev) => mergeRejectedSheetEvents(stored, [...result.rejected, ...prev]));
+          }
         }
       }
       if (result.sent > 0 && stillSelected()) await loadSheet(jobId);
@@ -650,12 +727,23 @@ export function LivingSheet({ notebookId, technicianName, onSheetOpenChange, rec
       setPendingPhotoAttempt((a) => (photoAttemptBelongsTo(a, notebookId, jobId) ? a : null));
       setPhotoError(null);
       setConfirmStep(null);
-      onSheetOpenChange({ notebookId, jobId });
+      // Codex #5276 F2: the badge belongs to the job on screen. Another job's
+      // replay finishing off screen must never leave this one on "Saving…".
+      setBadge({ saving: drainingJobRef.current === jobId, queued: 0, conflict: false });
       void loadSheet(jobId);
       void refreshBadge(jobId);
       void refreshWorkOrder(jobId);
+      // #5212: rejections persist per job until dismissed; show this job's only.
+      setNotAccepted([]);
+      setLastRejection(null);
+      setRejectionError(null);
+      void loadRejectedSheetEvents(localStorageStore, scopeId, notebookId, jobId).then((list) => {
+        if (mounted.current && responseStillTargetsSelectedJob(jobId, openJobIdRef.current)) {
+          setNotAccepted((prev) => mergeRejectedSheetEvents(list, prev));
+        }
+      });
     },
-    [notebookId, onSheetOpenChange, loadSheet, refreshBadge, refreshWorkOrder],
+    [notebookId, scopeId, loadSheet, refreshBadge, refreshWorkOrder],
   );
 
   const closeJob = useCallback(() => {
@@ -664,8 +752,37 @@ export function LivingSheet({ notebookId, technicianName, onSheetOpenChange, rec
     setView(null);
     setConflict(null);
     setConfirmStep(null);
-    onSheetOpenChange(null);
-  }, [onSheetOpenChange]);
+    // Navigation gates the screen only: the stored rejections stay put.
+    setNotAccepted([]);
+    setLastRejection(null);
+    setRejectionError(null);
+  }, []);
+
+  // #5212: dismiss removes the stored record; the row goes only once storage agrees.
+  const onDismissRejected = useCallback(
+    async (clientEventId: string) => {
+      const jobId = openJobIdRef.current;
+      if (!jobId) return;
+      const ok = await dismissRejectedSheetEvent(localStorageStore, scopeId, notebookId, jobId, clientEventId);
+      if (!mounted.current || !responseStillTargetsSelectedJob(jobId, openJobIdRef.current)) return;
+      if (!ok) {
+        setRejectionError("Could not clear this from the phone. Try again.");
+        return;
+      }
+      setRejectionError(null);
+      setNotAccepted((prev) => prev.filter((r) => r.event.clientEventId !== clientEventId));
+    },
+    [scopeId, notebookId],
+  );
+
+  // #5212: recover puts the text back into the matching field. The record is
+  // kept until Dismiss, so an unposted note is never lost by tapping Recover.
+  const onRecoverRejected = useCallback((event: SheetEventPost) => {
+    const recovered = rejectedNoteText(event);
+    if (!recovered) return;
+    if (recovered.kind === "question") setQuestionText((cur) => recoveredFieldValue(cur, recovered.text));
+    else setNoteText((cur) => recoveredFieldValue(cur, recovered.text));
+  }, []);
 
   const postEvent = useCallback(
     async (kind: SheetWriteEvent["kind"], payload: SheetWriteEvent["payload"], baseSeqOverride?: number): Promise<boolean> => {
@@ -753,11 +870,13 @@ export function LivingSheet({ notebookId, technicianName, onSheetOpenChange, rec
     if (!request.title) return;
     setStarting(true);
     setStartError(null);
+    setMachineRequiredFor(null);
     if (!pendingStartRequest) setPendingStartRequest(request);
     try {
       const res = await apiStartJob(notebookId, request);
       if (!res.ok || !res.body.jobId) {
         setStartError(startJobErrorMessage(res.body.error, res.body.message));
+        if (res.body.error === "asset_not_bound" || res.body.error === "asset_not_confirmed") setMachineRequiredFor(notebookId);
         // A definitive refusal created nothing: the next tap starts a fresh
         // attempt from the current inputs. Anything else keeps this SAME
         // attempt so a retry cannot create a duplicate.
@@ -1038,6 +1157,8 @@ export function LivingSheet({ notebookId, technicianName, onSheetOpenChange, rec
     setHandledProposalIds((prev) => new Set([...prev, proposalId]));
   }, []);
 
+  const { inMenu } = useMenuItem(enabled === true ? JOB_SHEET_ITEM : null, () => setOpen(true));
+
   if (enabled !== true) return null;
 
   const thisReceipt = receipt && openJobId && receipt.jobId === openJobId ? receipt : null;
@@ -1050,9 +1171,11 @@ export function LivingSheet({ notebookId, technicianName, onSheetOpenChange, rec
 
   return (
     <>
-      <button type="button" style={SHEET_PILL_STYLE} data-testid="living-sheet-pill" onClick={() => setOpen((v) => !v)}>
-        Job sheet
-      </button>
+      {inMenu ? null : (
+        <button type="button" style={SHEET_PILL_STYLE} data-testid="living-sheet-pill" onClick={() => setOpen((v) => !v)}>
+          Job sheet
+        </button>
+      )}
 
       {!open && proposals.length > 0 && (
         <button type="button" style={BANNER_STYLE} data-testid="living-sheet-receipt-banner" onClick={() => setOpen(true)}>
@@ -1135,11 +1258,25 @@ export function LivingSheet({ notebookId, technicianName, onSheetOpenChange, rec
                   </label>
                 ) : null}
                 {startError && <p role="alert">{startError}</p>}
-                <button type="button" style={BUTTON_STYLE} disabled={!newTitle.trim() || starting} onClick={startJob} data-testid="living-sheet-start">
+                {machineRequiredFor === notebookId && <NotebookMachineBinding key={notebookId} notebookId={notebookId} buttonStyle={GHOST_BUTTON_STYLE} fieldStyle={FIELD_STYLE} onConfirmed={(confirmedId) => {
+                  if (currentNotebookId.current !== confirmedId) return;
+                  setMachineRequiredFor(null);
+                  setStartError(null);
+                }} />}
+                <button type="button" style={BUTTON_STYLE} disabled={!newTitle.trim() || starting || machineRequiredFor === notebookId} onClick={startJob} data-testid="living-sheet-start">
                   {starting ? "Starting…" : "Start a job"}
                 </button>
               </section>
             </div>
+          )}
+
+          {openJobId && !view && (
+            <NotAcceptedSection
+              rows={notAccepted}
+              error={rejectionError}
+              onDismiss={onDismissRejected}
+              onRecover={onRecoverRejected}
+            />
           )}
 
           {openJobId && view && (
@@ -1161,22 +1298,12 @@ export function LivingSheet({ notebookId, technicianName, onSheetOpenChange, rec
                 </p>
               )}
 
-              {notAccepted.length > 0 && (
-                <section style={SECTION_STYLE} data-testid="living-sheet-not-accepted">
-                  <h3 style={{ marginTop: 0 }}>Not accepted</h3>
-                  {notAccepted.map((r, i) => (
-                    <p key={`${r.event.clientEventId}-${i}`} role="alert">
-                      {conflictValues(r.event as SheetWriteEvent, null).mine} — {r.message}{" "}
-                      <button
-                        type="button" style={GHOST_BUTTON_STYLE}
-                        onClick={() => setNotAccepted((prev) => prev.filter((_, idx) => idx !== i))}
-                      >
-                        Dismiss
-                      </button>
-                    </p>
-                  ))}
-                </section>
-              )}
+              <NotAcceptedSection
+                rows={notAccepted}
+                error={rejectionError}
+                onDismiss={onDismissRejected}
+                onRecover={onRecoverRejected}
+              />
 
               {conflict && (() => {
                 // F22: show BOTH competing values, not just sequence numbers,

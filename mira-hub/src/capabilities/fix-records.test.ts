@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isUuid, requestFingerprint, validateFixInput } from "@/capabilities/fix-records";
+import { isUuid, requestFingerprint, toIsoTimestamp, validateFixInput } from "@/capabilities/fix-records";
 
 const RID = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
 const TURN = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
@@ -124,6 +124,31 @@ describe("validateFixInput", () => {
       error: "invalid_source_turn_id",
     });
   });
+
+  it("accepts a direct_passdown fix with sourceTurnId: null (AI outage) plus evidence, verification, and corrections", () => {
+    const res = validateFixInput({
+      symptom: "CV-101 conveyor trips on startup",
+      fix: "Tightened K2 terminal screws; relay not replaced",
+      clientRequestId: RID,
+      sourceTurnId: null,
+      recordMode: "direct_passdown",
+      verificationStatus: "pending_verification",
+      verificationNote: "Needs 10-min full-load check on Shift 2",
+      evidence: {
+        citedPages: [{ fileId: "file-gs10", page: 139, filename: "GS10.pdf", printedLabel: "4-69" }],
+        photoFileIds: ["photo-1"],
+      },
+      draftCorrections: [{ field: "fix", draftValue: "Replaced relay K2", approvedValue: "Tightened K2 terminal screws; relay not replaced" }],
+    });
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.value.sourceTurnId).toBeNull();
+      expect(res.value.recordMode).toBe("direct_passdown");
+      expect(res.value.verificationStatus).toBe("pending_verification");
+      expect(res.value.evidence?.citedPages[0]?.provenance).toBe("page_opened");
+      expect(res.value.draftCorrections).toHaveLength(1);
+    }
+  });
 });
 
 describe("clientRequestId / isUuid", () => {
@@ -155,5 +180,19 @@ describe("request id is required and fingerprinted (post-hardening F2/F3)", () =
     expect(requestFingerprint(v, "m1")).not.toBe(requestFingerprint({ ...v, fix: "g" }, "m1"));
     expect(requestFingerprint(v, "m1")).not.toBe(requestFingerprint(v, "m2"));
     expect(requestFingerprint(v, "m1")).not.toBe(requestFingerprint(v, null));
+  });
+});
+
+describe("toIsoTimestamp (#4060)", () => {
+  it("renders a Date as ISO-8601 with millisecond precision", () => {
+    expect(toIsoTimestamp(new Date("2026-09-27T17:51:55.123Z"))).toBe("2026-09-27T17:51:55.123Z");
+  });
+
+  it("normalises an ISO-like string to ISO-8601", () => {
+    expect(toIsoTimestamp("2026-09-27T00:00:00Z")).toBe("2026-09-27T00:00:00.000Z");
+  });
+
+  it("passes an unparseable value through unchanged instead of throwing", () => {
+    expect(toIsoTimestamp("not a date")).toBe("not a date");
   });
 });

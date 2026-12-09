@@ -192,6 +192,30 @@ jobs:
           path: /tmp/capture-acceptance.json
           retention-days: 30
 
+      # Live dogfood regression checks (#6300, #6307, #6309, #6326) run on the same
+      # provisioned staging stranger and pinned SHA so real-device tablet defects
+      # cannot silently pass staging acceptance. Skips loudly on older SHAs that
+      # predate the script.
+      - name: Dogfood regression acceptance (#6300, #6307, #6309, #6326)
+        id: dogfood
+        run: |
+          if [ ! -f tools/qa/dogfood_regression_acceptance.py ]; then
+            echo "::notice::deployed SHA ${{ steps.deployed.outputs.sha }} predates dogfood regression acceptance — skipping (not a pass)"
+            echo "skipped=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python3 tools/qa/dogfood_regression_acceptance.py \
+            --photo docs/proofs/2026-09-22-pixel9a-staging-session/turn2-photo-siemens-tp700-nameplate.jpg \
+            --out /tmp/dogfood-regression-acceptance.json --verbose
+
+      - name: Upload the dogfood-regression-acceptance artifact
+        if: always() && steps.dogfood.outputs.skipped != 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: dogfood-regression-acceptance-${{ github.run_id }}
+          path: /tmp/dogfood-regression-acceptance.json
+          retention-days: 30
+
       # A SHA is a contract: re-confirm it at VERDICT time, not only at start.
       # A deploy that lands mid-run means this verdict describes a tree that is
       # no longer serving, which is worse than no verdict at all.

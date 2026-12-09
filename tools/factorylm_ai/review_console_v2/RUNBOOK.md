@@ -17,10 +17,10 @@ PLC laptop instead of a single browser tab, which means:
 On any browser (phone or desktop):
 
 ```
-https://laptop-0ka3c70h.tail136e43.ts.net:8443/?k=54e83da769bd350429c97655
+https://laptop-0ka3c70h.tail136e43.ts.net:8443/?k=<ACCESS_KEY>
 ```
 
-Bookmark that exact link — the `?k=` part is your access key. Without it the
+Replace `<ACCESS_KEY>` with the `token` value from `config.json` in the server's work directory on the PLC laptop (never commit it), then bookmark the link — the `?k=` part is your access key. Without it the
 page refuses to load. Don't share the link outside the tailnet.
 
 ## What's already in there

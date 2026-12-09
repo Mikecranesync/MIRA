@@ -41,20 +41,24 @@ PATH="/opt/homebrew/bin:$PATH" python3 -m pytest \
   tests/test_quality_gate_stream_aware.py \
   -v
 
-# Layer 4: LLM-judged benchmark including the GS11 case (needs GROQ_API_KEY)
-GROQ_API_KEY=$(doppler secrets get GROQ_API_KEY -p factorylm -c prd --plain) \
+# Layer 4 (optional, paid): LLM-judged benchmark including the GS11 case.
+# Run it only after the user approves a dollar budget, and only with staging config.
+# Never load prd secrets and never run `doppler secrets get`.
+OUT="$(mktemp -d)"
+doppler run -p factorylm -c stg -- env DEEPEVAL_JUDGE_BUDGET_USD=<approved> \
   python3 mira-bots/benchmarks/deepeval_suite.py \
     --mode offline \
-    --output /tmp/deepeval_results
+    --output "$OUT"
 
 # Inspect the GS11 case specifically
-jq '.cases[]|select(.case_id=="de-in-06-gs11-modbus")' \
-  /tmp/deepeval_results/results_*.json
+jq '.case_results[]|select(.case_id=="de-in-06-gs11-modbus")' \
+  "$OUT"/deepeval_offline_*.json
 ```
 
 ## Interpretation
 
-- **All four green** — bot grounding is intact. Safe to push.
+- **Layers 1–3 green** — the hermetic grounding checks pass. Safe to push.
+- **Layer 4** — offline mode judges fixed reference answers. A pass validates the references, not the current bot's answers; report it separately.
 - **Layer 1 red** — recall layer regressed. Look for an `if not embedding: return []` somewhere in `neon_recall.py`. Cross-reference [`memory/project_recall_embedding_gate.md`](../../.claude/projects/-Users-charlienode-MIRA/memory/project_recall_embedding_gate.md).
 - **Layer 2 red** — quality gate started suppressing non-vector streams. Look for cosine threshold being applied to ts_rank_cd or ILIKE similarities. The exact fix is in `rag_worker.py` ~line 442; do not re-flatten that branch.
 - **Layer 3 red** — chunks reached recall but never landed in the prompt. Most likely the quality gate at `rag_worker.py:451` or the cross-vendor filter at `rag_worker.py:480` dropped them; check `worker._last_neon_chunks` between recall and prompt-build.

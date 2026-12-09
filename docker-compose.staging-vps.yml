@@ -352,6 +352,15 @@ services:
       # #4550 typed claim verifier, shadow only: writes mira.claim_verifier.* onto the
       # answer-gate span and never changes the answer. OFF unless set to "shadow".
       - NOTEBOOK_CLAIM_VERIFIER=${NOTEBOOK_CLAIM_VERIFIER:-off}
+      # #6047 redraft step-support rule (r3), record only: writes its verdict and counts to
+      # the turn packet and never changes or blocks an answer. ON in staging by
+      # default ("shadow"). To turn it off, set it to "off": an empty value falls back
+      # to "shadow". Production compose forwards "off". It runs in the request before
+      # the answer is sent, only on a turn that had a redraft, bounded by the adapter's
+      # size limits (redraft 3,000 characters, identity 600, question 4,000). Measured
+      # 2026-11-28: about 0.3 ms on a real redraft, 98 ms on the worst constructed
+      # input at the limits.
+      - NOTEBOOK_REDRAFT_STEP_SUPPORT=${NOTEBOOK_REDRAFT_STEP_SUPPORT:-shadow}
       # CU-RR1 cross-encoder rerank lane. OFF unless the environment sets
       # NOTEBOOK_RERANK=1. The service is the colocated mira-reranker below
       # (internal network only); any failure or >1.5 s keeps today's order.
@@ -401,6 +410,10 @@ services:
       - SLACK_CLIENT_ID=${SLACK_CLIENT_ID:-}
       # Visual Focus Workspace (PR V2): optional HMAC secret for signed evidence-view tokens (fail-closed when unset).
       - VISUAL_EVIDENCE_SIGNING_SECRET=${VISUAL_EVIDENCE_SIGNING_SECRET:-}
+      # Mission 001 (#5088) technician observation state. OFF unless
+      # MIRA_OBSERVATION_STATE=1 (the routes 404 and the chat section is absent
+      # otherwise). Staging only; docker-compose.saas.yml does not forward it.
+      - MIRA_OBSERVATION_STATE=${MIRA_OBSERVATION_STATE:-0}
       - SLACK_CLIENT_SECRET=${SLACK_CLIENT_SECRET:-}
       # SLACK_BOT_TOKEN is intentionally omitted — the prod bot polls with the
       # same token and a second connection would dual-poll. The hub status
@@ -443,8 +456,15 @@ services:
       # Same default-off ChatV2 rollout gate as production. Staging must prove
       # the capability before a production Doppler value is enabled.
       - MIRA_CHAT_V2_ENABLED=${MIRA_CHAT_V2_ENABLED:-0}
+      # Equipment-first navigation (#5625/#5642): the Hub's /api/equipment-browser/* routes and the
+      # Find equipment panel. Default off; staging only — the production compose does not list it,
+      # so a Doppler factorylm/prd value cannot reach production.
+      - MIRA_EQUIPMENT_NAV=${MIRA_EQUIPMENT_NAV:-0}
       # Per-turn output ceiling under the seam (cost guard).
       - MIRA_TURN_MAX_OUTPUT_TOKENS=${MIRA_TURN_MAX_OUTPUT_TOKENS:-4000}
+      # One owner-approved CV-101 qualification run. Empty leaves the meter off.
+      - MIRA_CV101_SPEND_GRANT=${MIRA_CV101_SPEND_GRANT:-}
+      - MIRA_CV101_SPEND_PROOF_KEY=${MIRA_CV101_SPEND_PROOF_KEY:-}
       - HUB_CMMS_API_URL=http://stg-atlas-api:8080
       - ATLAS_API_USER=${ATLAS_API_USER:-}
       - ATLAS_API_PASSWORD=${ATLAS_API_PASSWORD:-}
@@ -474,12 +494,18 @@ services:
       - MIRA_TRACE_VIEWER_URL_TEMPLATE=${MIRA_TRACE_VIEWER_URL_TEMPLATE:-}
       # Shadow-mode Jev evidence-sufficiency judgment (recorded, never consulted). Off unless set in Doppler stg.
       - MIRA_JEV_SHADOW=${MIRA_JEV_SHADOW:-0}
-      # #4075: a technician-confirmed identity starts a background search for the
-      # official manual (discover -> download -> ingest -> applicability). Off
-      # unless set in Doppler stg; needs migration 100. Staging only for now.
-      - MIRA_NOTEBOOK_MANUAL_ACQUISITION=${MIRA_NOTEBOOK_MANUAL_ACQUISITION:-0}
-      # #4160 S6 candidate takeover (#4175): off until a client can confirm a candidate identity.
-      - MIRA_NOTEBOOK_CANDIDATE_ACQUISITION=${MIRA_NOTEBOOK_CANDIDATE_ACQUISITION:-0}
+      # #4075: the automatic official-manual search (discover -> download ->
+      # ingest -> applicability) for a confirmed identity OR a nameplate photo.
+      # The ONE kill switch, ON by default (owner decision 2026-11-07); set
+      # exactly 0 in Doppler stg to stop it. Needs migration 100.
+      - MIRA_NOTEBOOK_MANUAL_ACQUISITION=${MIRA_NOTEBOOK_MANUAL_ACQUISITION:-1}
+      # Emergency rollback levers for the notebook chat's safety layers (ON by
+      # default in code; forwarded so a Doppler 0 reaches the container).
+      - NOTEBOOK_ANSWER_GATE=${NOTEBOOK_ANSWER_GATE:-1}
+      - NOTEBOOK_ENERGIZED_HARD_STOP=${NOTEBOOK_ENERGIZED_HARD_STOP:-1}
+      - NOTEBOOK_SEMANTIC_CHECK=${NOTEBOOK_SEMANTIC_CHECK:-1}
+      - NODE_DOC_PROPOSALS=${NODE_DOC_PROPOSALS:-1}
+      - NODE_EMBED_ON_WRITE=${NODE_EMBED_ON_WRITE:-1}
       # The 12-question decision fabric. A SEPARATE flag from the shadow above
       # on purpose: this payload also carries the delivered answer and the photo
       # observations, so enabling the smaller export must not turn on the larger
@@ -507,6 +533,8 @@ services:
       - PLG_POSTHOG_HOST=${PLG_POSTHOG_HOST:-}
       - PILOT_OWNER_EMAIL=${PILOT_OWNER_EMAIL:-}
       - MIRA_PILOT_APPROVAL_REQUIRED=${MIRA_PILOT_APPROVAL_REQUIRED:-}
+      - MIRA_FREE_TECHNICIANS=${MIRA_FREE_TECHNICIANS:-false}
+      - MIRA_MARKETING_ORIGIN=${MIRA_MARKETING_ORIGIN:-https://staging.factorylm.com}
       - RESEND_API_KEY=${RESEND_API_KEY:-}  # owner notification (pilot-funnel.ts); same key mira-web uses
     networks:
       - staging-net
@@ -536,6 +564,9 @@ services:
     ports:
       - "127.0.0.1:4200:3000"
     environment:
+      - FACTORYLM_MARKETING_NEXT=${FACTORYLM_MARKETING_NEXT:-false}
+      - MIRA_FREE_TECHNICIANS=${MIRA_FREE_TECHNICIANS:-false}
+      - MIRA_PILOT_APPROVAL_REQUIRED=${MIRA_PILOT_APPROVAL_REQUIRED:-}
       - PORT=3000
       - PLG_JWT_SECRET=${PLG_JWT_SECRET}
       # Staging web must hand off to STAGING hub only (#3930); Doppler stg may override.

@@ -7,6 +7,7 @@
  */
 import { afterEach, describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
+import { NAVIGATION_LAYER_QUERY } from "../FactoryLMShell";
 import { getFixture } from "@factorylm/interaction";
 import { act } from "react";
 import { renderHarness, type HarnessView } from "./harness";
@@ -42,6 +43,16 @@ describe("navigation order and sections", () => {
     expect(button.disabled).toBe(true);
     const reason = must(view.container.querySelector<HTMLElement>(`#${button.getAttribute("aria-describedby")}`), "reason");
     expect(reason.textContent).toMatch(/not available/i);
+  });
+
+  it("shows No matches in Projects and Recent even with a previously selected project (#5591)", () => {
+    const view = render({ surface: "web", fixture: "project-tree" });
+    const input = must(view.container.querySelector<HTMLInputElement>('input[aria-label="Search navigation"]'), "search");
+    expect(view.container.querySelector('[aria-label="Projects"] .fl-tree__project')).not.toBeNull();
+    view.type(input, "zzzz-no-such-project");
+    const empty = [...view.container.querySelectorAll(".fl-shell__nav-section .fl-shell__empty")];
+    expect(empty.map((node) => node.textContent)).toEqual(["No matches.", "No matches."]);
+    expect(view.container.querySelector('[aria-label="Projects"] .fl-tree__project')).toBeNull();
   });
 
   it("Search filters the tree and Recent by label and keeps a match's ancestors", () => {
@@ -378,7 +389,7 @@ describe("stylesheet contract", () => {
     // The rule must bind to a rendered element, not just exist in the stylesheet.
     const view = render({ surface: "mobile", fixture: "project-tree" });
     expect(view.container.querySelector('[aria-label="FactoryLM navigation"] .fl-shell__nav-scroll')).not.toBeNull();
-    const mobile = shell.slice(shell.indexOf("@media (max-width: 48rem)"));
+    const mobile = shell.slice(shell.indexOf(`@media ${NAVIGATION_LAYER_QUERY}`));
     expect(shell).toMatch(/\n\.fl-shell__nav-scroll\s*\{[^}]*overflow-y:\s*auto/s);
     expect(shell).toMatch(/\n\.fl-shell__sidebar\s*\{[^}]*position:\s*sticky;[^}]*block-size:\s*100dvh/s);
     expect(mobile).toMatch(/\.fl-shell__brand-mark\s*\{[^}]*display:\s*block/s);
@@ -387,7 +398,7 @@ describe("stylesheet contract", () => {
 
   it("a closed mobile drawer is out of the tab order (visibility hidden), visible again when open", () => {
     // Keyboard users were tabbing through an invisible drawer (e2e "whole core flow" caught it).
-    const mobile = shell.slice(shell.indexOf("@media (max-width: 48rem)"));
+    const mobile = shell.slice(shell.indexOf(`@media ${NAVIGATION_LAYER_QUERY}`));
     expect(mobile).toMatch(/\.fl-shell__sidebar\s*\{[^}]*visibility:\s*hidden/s);
     expect(mobile).toMatch(/\[data-navigation-visible="true"\] \.fl-shell__sidebar\s*\{[^}]*visibility:\s*visible/s);
   });

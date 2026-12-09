@@ -1,7 +1,18 @@
 # FactoryLM / MIRA — North Star
 
+> **AUTHORITATIVE PRODUCT VISION (owner decision 2026-12-01) — `docs/adr/0040-mira-ai-assistant-universal-technician.md`.** MIRA is the AI assistant for
+> industrial maintenance, the maintenance equivalent of ChatGPT or Claude. FactoryLM provides the
+> industrial contextualization, knowledge and digital-transformation layer underneath it. A technician
+> who has configured nothing gets useful help immediately; evidence changes the label on an answer,
+> never whether help is given; labels never replace safety checks or justify unsupported critical
+> specifications. Drive packs, Drive Commander, print interpretation, guided troubleshooting and
+> notebooks are tools the assistant uses (and may be free lead generators), not the product boundary.
+> **Where anything below conflicts with this block, this block and ADR-0040 win.** The context-layer
+> substance below stands as FactoryLM's role; the positioning lines marked *superseded* do not.
+
 > **Canonical strategy. Updated 2026-07-18.** This document states the infrastructure wedge — the
-> context layer and grounded agent. The **first product wedge** (Phase 1) is **Drive Commander**, a
+> context layer and grounded agent. *(Superseded 2026-12-01 by ADR-0040 decision 3: Drive Commander is a
+> tool the assistant uses and a lead generator, not the product boundary.)* The **first product wedge** (Phase 1) is **Drive Commander**, a
 > read-only VFD troubleshooting tool, per issue #2577, PR #2504, and ADR-0025. This NORTH_STAR is
 > the foundation that Drive Commander (and future services) are built on; read NORTH_STAR first to
 > understand the product philosophy, then see **`docs/adr/0025-drive-intelligence-packs-and-drive-commander.md`**
@@ -22,6 +33,10 @@
 
 ---
 
+## Current delivery coordination
+
+[DELIVERY.md](DELIVERY.md) restates the current end goals, dated commitments and required cross-agent updates. Live acceptance remains in [#5232](https://github.com/Mikecranesync/MIRA/issues/5232); this strategy remains the long-term north star. Historical status below is not a current deployment or customer claim.
+
 ## The wedge — stated once
 
 **FactoryLM is the maintenance-context layer that makes a factory's messy reality — PLC tags,
@@ -32,7 +47,7 @@ that *proves the context is real* by diagnosing with cited sources.**
 The product is **the context**. The agent is the **proof**. We own the part everyone else assumes is
 already done: turning mess into trusted, asset-bound, AI-ready context.
 
-**Lead with the context platform, never with the copilot.** "AI maintenance copilot" is a crowded
+*Superseded 2026-12-01 (ADR-0040, decision 3): MIRA now leads as the AI assistant for industrial maintenance, with FactoryLM as the layer that makes it trustworthy. Kept for history:* **Lead with the context platform, never with the copilot.** "AI maintenance copilot" is a crowded
 category we lose on distribution. "The layer that makes any maintenance AI trustworthy on *your*
 messy factory" is the empty chair. Infrastructure first, AI second — *never* lead with "AI CMMS."
 
@@ -40,7 +55,8 @@ messy factory" is the empty chair. Infrastructure first, AI second — *never* l
 > Once context is trusted, MIRA the agent should reach techs wherever they already are — **Slack,
 > Telegram, the Ignition "Ask MIRA" panel, QR-scan, web.** Adapters are valued consumption/distribution
 > surfaces; the only rule is that **every adapter renders the same approved-context answer** (same
-> citations, same score, same read-only guarantee). Context is the product; the surfaces are how the
+> citations, same score, same read-only guarantee). *(Amended 2026-12-01, ADR-0040: the same answer
+> under the same evidence labels — approved context where it exists, labelled general guidance where it doesn't.)* Context is the product; the surfaces are how the
 > proof reaches people. Both are real.
 
 > **One evidence shape per producer — "same answer" starts before the answer.** "Every adapter renders

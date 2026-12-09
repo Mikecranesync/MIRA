@@ -7,12 +7,20 @@
  *
  * Reference: Task #4508, Stranger Walk safety-notice integration.
  */
+import { citationSourceKey } from './citation-source-key';
 import type { ManualSafetyStatementEntry } from '@/lib/notebook-chat-types';
 
 export interface ManualSafetyStatement {
   marker: string;
   statement: string;
 }
+
+// Shared with the cited-page SQL prefilter. Keep the condition and damage
+// consequence together and allow line breaks in text extracted from a PDF.
+export const OPERATING_CAUTION_PATTERN = String.raw`Note(?:\s+that|:)\s+((?:setting\s+(?:the\s+)?(?:acceleration|deceleration)\s+time\s+too\s+short|disabling\s+earth\s+fault\s+\(ground\s+fault\))\s+may\s+(?:cause\s+(?:motor|drive)\s+damage|damage\s+(?:the\s+)?drive))`;
+const OPERATING_CAUTION_START = new RegExp(String.raw`\b${OPERATING_CAUTION_PATTERN}\b`, 'gi');
+const NUMBERED_CAUTION_ABBREVIATION = /\b(?:approx|min|max|figs?|secs?|refs?|no)$/i;
+const INCOMPLETE_CAUTION_END = /\b(?:[a-z]{1,4}\d+|[ad]\.\s*c|figs?|secs?|refs?|no|approx)$/i;
 
 const SAFETY_MARKERS = [
   'WARNING',
@@ -56,7 +64,10 @@ function findMarkerAndStatement(text: string): ManualSafetyStatement | null {
 
         // Continue collecting lines until a sentence boundary or meaningful gap. A standalone
         // marker may be separated from its text by up to two blank layout lines (#4509 Codex r2 F2).
-        let sentenceCount = afterMarker ? 1 : 0;
+        // Count actual completed sentences (up to 3) so standard 3-sentence OEM warnings
+        // (e.g. Rockwell hazard + consequence + "Be sure that the area is nonhazardous before
+        // proceeding.", #6307 / #4831) stay intact instead of dropping the actionable caveat.
+        let sentenceCount = afterMarker ? (afterMarker.match(/[.!?](?:\s|$)/g) ?? []).length : 0;
         let start = i + 1;
         if (!afterMarker) {
           for (let gap = 0; gap < 2 && start < lines.length && !lines[start].trim(); gap++) start++;
@@ -64,11 +75,18 @@ function findMarkerAndStatement(text: string): ManualSafetyStatement | null {
         for (let j = start; j < lines.length && statementLines.join(' ').length < 500; j++) {
           const nextLine = lines[j].trim();
           if (!nextLine) break; // Stop at blank lines
+          if (
+            statementLines.length > 0 &&
+            (SAFETY_MARKERS.some((m) => new RegExp(`^[\\s\\-•*▪●■◆►▶⚠!]*(${m})(?:[:!\\s]|$)`).test(nextLine)) ||
+              /^[•▪●■◆►▶]/.test(nextLine))
+          ) {
+            break;
+          }
           statementLines.push(nextLine);
-          // Count sentences (rough heuristic: ends with . ! or ?)
-          if (/[.!?]$/.test(nextLine)) {
-            sentenceCount++;
-            if (sentenceCount >= 2) break; // Collect up to ~2 sentences
+          const endsOnLine = (nextLine.match(/[.!?](?:\s|$)/g) ?? []).length;
+          if (endsOnLine > 0) {
+            sentenceCount += endsOnLine;
+            if (sentenceCount >= 3) break;
           }
         }
 
@@ -224,12 +242,49 @@ export function extractManualSafetyStatement(text: string): ManualSafetyStatemen
   }
 }
 
+/**
+ * Only cited-page notices use this fallback. It must not compete with existing
+ * warnings in retrieval ranking, Safety chapter selection, or reported notices.
+ */
+export function extractCitedOperatingCaution(text: string): ManualSafetyStatement | null {
+  const normalized = text.replace(/\s+/g, ' ');
+  const openers = [...normalized.matchAll(OPERATING_CAUTION_START)];
+  for (const [index, start] of openers.entries()) {
+    // A later caution cannot provide the sentence ending for an earlier note.
+    const suffix = normalized.slice(start.index + start[0].length, openers[index + 1]?.index);
+    for (const punctuation of suffix.slice(0, 161).matchAll(/[.!?]/g)) {
+      const offset = punctuation.index;
+      if (punctuation[0] === '.') {
+        const before = suffix.slice(0, offset);
+        const after = suffix.slice(offset + 1);
+        // A dot in a parameter or a decimal, and a reference followed by its number.
+        if (/^\d/.test(after) || (NUMBERED_CAUTION_ABBREVIATION.test(before) && /^\s*[+-]?\d/.test(after))) continue;
+        // The first dot of a.c. or d.c. and its final dot before a continuation.
+        if (/\b[ad]$/i.test(before) && /^\s*[cC]\./.test(after)) continue;
+        if (/\b[ad]\.\s*c$/i.test(before) && /^\s+[a-z0-9]/.test(after)) continue;
+        // An apparent end inside an identifier or abbreviation is ambiguous.
+        if (INCOMPLETE_CAUTION_END.test(before) || /\b[ad]$/.test(before)) break;
+      }
+      return { marker: 'CAUTION (manual text)', statement: start[1] + suffix.slice(0, offset + 1) };
+    }
+  }
+  return null;
+}
+
 /** The cited-source fields the helper reads (a subset of `EvidenceCitation`). */
 type CitedSource = { citationId: string; docId: string; sourceTitle: string; page: number | null };
 /** The retrieved-chunk fields the helper reads (a subset of `ManualChunk`). */
-type PageChunk = { content: string; sourceUrl: string; sourcePage: number | null; docId?: string | null };
+type PageChunk = {
+  content: string;
+  sourceUrl: string;
+  sourcePage: number | null;
+  docId?: string | null;
+  pageChunkOrder?: number | null;
+};
 
-const pageKey = (c: { sourceUrl: string; sourcePage: number | null }) => `${c.sourceUrl}::${c.sourcePage ?? ''}`;
+const pageKey = (c: { docId?: string | null; sourceUrl: string; sourcePage: number | null }) => citationSourceKey(c);
+/** The legacy (file, page) key: how a page chunk that carries no document id is matched. */
+const plainKey = (c: { sourceUrl: string; sourcePage: number | null }) => `${c.sourceUrl}::${c.sourcePage ?? ''}`;
 
 /** Retrieved chunks grouped by page, in `buildCitations` order: citationId n is group n. */
 function pageGroups(chunks: readonly PageChunk[]): PageChunk[][] {
@@ -261,11 +316,77 @@ export function citedPagesFor(
  *
  * Chunks are grouped exactly as the chat route's `buildCitations` numbers them
  * (and as `withSupportingQuotes` re-reads them): key
- * `${sourceUrl}::${sourcePage ?? ""}`, citationId n = the n-th distinct key.
+ * `${docId}::${sourceUrl}::${sourcePage ?? ""}` (docId omitted for a chunk with none), citationId n = the n-th distinct key.
  * Only the pages behind `citations` are read — the caller passes the EMITTED
  * citations, so a retrieved page the answer did not cite never counts. The
- * citations are walked in ascending citation number; the first hit wins.
+ * citations are walked in ascending citation number. An operating note is
+ * reported only when none of the cited pages carries an existing warning.
  */
+/**
+ * Stitch chunks from the same cited page in order, collapsing overlap between
+ * consecutive chunks so a multi-sentence OEM warning split across a chunk
+ * boundary (e.g. Rockwell 1766-UM001P p. 2 splitting right before
+ * "Be sure that the area is nonhazardous before proceeding.", #6307 / #4831)
+ * is extracted intact.
+ */
+export function stitchPageChunks(chunks: readonly string[]): string {
+  const unique: string[] = [];
+  for (const raw of chunks) {
+    const c = raw.trim();
+    if (!c) continue;
+    if (unique.some((prev) => prev === c || prev.includes(c))) continue;
+    unique.push(c);
+  }
+  if (unique.length <= 1) return unique[0] ?? '';
+  let merged = unique[0];
+  for (let i = 1; i < unique.length; i++) {
+    const next = unique[i];
+    const maxOverlap = Math.min(merged.length, next.length, 400);
+    let forwardOverlap = 0;
+    for (let len = maxOverlap; len >= 20; len--) {
+      if (merged.endsWith(next.slice(0, len))) {
+        forwardOverlap = len;
+        break;
+      }
+    }
+    if (forwardOverlap > 0) {
+      merged = merged + next.slice(forwardOverlap);
+      continue;
+    }
+    let reverseOverlap = 0;
+    for (let len = maxOverlap; len >= 20; len--) {
+      if (next.endsWith(merged.slice(0, len))) {
+        reverseOverlap = len;
+        break;
+      }
+    }
+    merged = reverseOverlap > 0 ? next + merged.slice(reverseOverlap) : `${merged}\n${next}`;
+  }
+  return merged;
+}
+
+type OrderedPageItem = { content: string; order: number | null; seq: number };
+
+/**
+ * Order chunks belonging to a single cited page in true document reading order
+ * (`pageChunkOrder` ascending) when available, so retrieval-relevance ordering
+ * (e.g. middle chunk `[cidx=1]` returned ahead of top-of-page `[cidx=0]` and
+ * trailing `[cidx=2]`, Round 4 4b) never stitches an earlier page header/footer
+ * into the middle of a multi-sentence OEM warning.
+ */
+function orderSamePageChunks(items: readonly OrderedPageItem[]): string[] {
+  const hasOrder = items.some((it) => it.order != null);
+  if (!hasOrder) return items.map((it) => it.content);
+  return [...items]
+    .sort((a, b) => {
+      if (a.order != null && b.order != null && a.order !== b.order) return a.order - b.order;
+      if (a.order != null && b.order == null) return -1;
+      if (a.order == null && b.order != null) return 1;
+      return a.seq - b.seq;
+    })
+    .map((it) => it.content);
+}
+
 export function manualSafetyStatementForCitations(
   citations: readonly CitedSource[],
   chunks: readonly PageChunk[],
@@ -275,27 +396,40 @@ export function manualSafetyStatementForCitations(
   // The rest of each cited page (#4509 Codex F1) joins ONLY a page retrieval already returned, so
   // it can add text to a cited page but never a new page or a shifted citation number.
   const index = new Map(groups.map((g, i) => [pageKey(g[0]), i] as const));
-  const pages = groups.map((g) => g.map((c) => c.content)); // citationId n ⇔ pages[n - 1]
+  // A page chunk with no document id (a caller that predates doc-bound reads) matches by file+page, but
+  // only when exactly ONE retrieved document owns that page: it is never guessed between two.
+  const plain = new Map<string, number[]>();
+  groups.forEach((g, i) => plain.set(plainKey(g[0]), [...(plain.get(plainKey(g[0])) ?? []), i]));
+  let seq = 0;
+  const pages: OrderedPageItem[][] = groups.map((g) =>
+    g.map((c) => ({ content: c.content, order: c.pageChunkOrder ?? null, seq: seq++ })),
+  ); // citationId n ⇔ pages[n - 1]
   for (const c of pageChunks) {
-    const i = index.get(pageKey(c));
-    if (i !== undefined) pages[i].push(c.content);
+    const i = c.docId ? index.get(pageKey(c)) : plain.get(plainKey(c))?.length === 1 ? plain.get(plainKey(c))![0] : undefined;
+    if (i !== undefined) pages[i].push({ content: c.content, order: c.pageChunkOrder ?? null, seq: seq++ });
   }
   const ordered = [...citations].sort((a, b) => Number(a.citationId) - Number(b.citationId));
+  let fallback: ManualSafetyStatementEntry | null = null;
   for (const c of ordered) {
-    for (const content of pages[Number(c.citationId) - 1] ?? []) {
-      const hit = extractManualSafetyStatement(content);
-      if (hit) {
-        return {
-          kind: 'manual_safety_statement',
-          marker: hit.marker,
-          statement: hit.statement,
-          sourceDocId: c.docId,
-          sourceCitationId: c.citationId,
-          sourceTitle: c.sourceTitle,
-          page: c.page,
-        };
-      }
+    const rawItems = pages[Number(c.citationId) - 1] ?? [];
+    const orderedContents = orderSamePageChunks(rawItems);
+    const candidates = orderedContents.length > 1 ? [stitchPageChunks(orderedContents), ...orderedContents] : orderedContents;
+    for (const content of candidates) {
+      const warning = extractManualSafetyStatement(content);
+      const hit = warning ?? (fallback ? null : extractCitedOperatingCaution(content));
+      if (!hit) continue;
+      const notice: ManualSafetyStatementEntry = {
+        kind: 'manual_safety_statement',
+        marker: hit.marker,
+        statement: hit.statement,
+        sourceDocId: c.docId,
+        sourceCitationId: c.citationId,
+        sourceTitle: c.sourceTitle,
+        page: c.page,
+      };
+      if (warning) return notice;
+      fallback = notice;
     }
   }
-  return null;
+  return fallback;
 }

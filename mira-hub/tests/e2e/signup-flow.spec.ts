@@ -2,7 +2,7 @@
  * E2E signup-flow test — trial CTA + magic link + login gate (#108)
  *
  * Walks the critical acquisition path:
- *   factorylm.com/pricing  → Talk to Mike (no self-serve offer, #4570)
+ *   factorylm.com/pricing  → /demo → Email Mike (no self-serve offer, #4570, #5747)
  *   factorylm.com/cmms     → magic link form → success / rate-limited
  *   app.factorylm.com/login → all 3 auth options visible
  *
@@ -20,6 +20,7 @@
  */
 
 import { test, expect } from "@playwright/test";
+import { assertMiraPricing } from "./mira-pricing-check";
 
 const WEB = (process.env.WEB_URL ?? "https://factorylm.com").replace(/\/$/, "");
 const HUB = (process.env.HUB_URL ?? "https://app.factorylm.com").replace(/\/$/, "");
@@ -35,30 +36,13 @@ const RUN_CHECKOUT_CHECK = process.env.SMOKE_CHECKOUT_CHECK === "1";
 // Pricing page — trial CTA + Stripe checkout gate
 // ---------------------------------------------------------------------------
 
-test.describe("factorylm.com/pricing — contact CTA (no self-serve offer)", () => {
-  test("pricing routes to Mike: no Assessment card, no /buy CTA, no published price", async ({
-    page,
-  }) => {
-    const res = await page.goto(WEB + "/pricing", {
-      waitUntil: "domcontentloaded",
-    });
-    expect(res?.status()).toBe(200);
-
-    // #4570 retired the paid Assessment offer and every published price. The
-    // acquisition path from /pricing is now an email to Mike.
-    await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
-      "href",
-      "https://factorylm.com/pricing",
-    );
-    await expect(page.getByText(/No published price menu/i).first()).toBeVisible({ timeout: 10_000 });
-
+test.describe("factorylm.com/pricing — checkout or contact CTA", () => {
+  test("pricing shows the current plans or routes to Mike on /demo", async ({ page }) => {
+    await assertMiraPricing(page, WEB);
     await expect(page.locator(".pricing-card.featured")).toHaveCount(0);
     await expect(page.locator('[data-cta="pricing-assessment"]')).toHaveCount(0);
     await expect(page.locator('a[href$="/buy"], a[href*="/buy?"]')).toHaveCount(0);
-    expect(await page.locator("body").innerText()).not.toMatch(/\$\s?\d|book assessment/i);
-
-    const cta = page.locator('a[href="mailto:mike@factorylm.com"]', { hasText: /Talk to Mike/i }).first();
-    await expect(cta).toBeVisible();
+    await expect(page.locator("body")).not.toContainText(/book assessment/i);
   });
 
   test("checkout session API: 303 redirects to checkout.stripe.com", async ({
@@ -68,7 +52,7 @@ test.describe("factorylm.com/pricing — contact CTA (no self-serve offer)", () 
     test.skip(!RUN_CHECKOUT_CHECK, "checkout→Stripe gate is off until a sellable product ships (set SMOKE_CHECKOUT_CHECK=1)");
     // GET /api/checkout/session creates a Stripe Checkout session and 303s
     // to checkout.stripe.com — no tenant ID required (anonymous trial entry).
-    const res = await request.get(WEB + "/api/checkout/session", {
+    const res = await request.get(WEB + "/api/checkout/session?product=plant-team", {
       maxRedirects: 0,
     });
     expect(res.status()).toBe(303);

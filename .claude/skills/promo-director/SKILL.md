@@ -1,6 +1,8 @@
 ---
 name: promo-director
 description: Use this skill when the user asks to create, draft, render, or iterate a promo or product-demo video for MIRA / FactoryLM — landing-page hero, YouTube demo, ProductHunt launch reel, sales-enablement walkthrough, internal feature recap. Codifies the gold-standard director playbook (6-step Hook → Pain → Reveal → Demo → Proof → CTA, with industrial-buyer + direct-response overrides) into a runnable pipeline that emits manifest YAMLs and renders MP4s in parallel via the existing comic-pipeline. Mirrors Tyler Germain's 6-step Claude Code skill pattern, adapted for video. Trigger on phrases like "make a promo video", "render a demo", "draft a homepage hero", "produce a video for X feature", "stitch screenshots into a video", "iterate the demo", "generate a launch reel", "re-render with a real/Orpheus voice", "swap the voiceover", "the demo voice sounds wrong".
+# Manual-only: paid TTS, image and search calls, and long background renders.
+disable-model-invocation: true
 ---
 
 # promo-director
@@ -18,13 +20,13 @@ If the user already has a manifest YAML and just wants it rendered, run `build_s
 
 ## Pre-flight
 
-- **Voice:** `GROQ_API_KEY` in Doppler `factorylm/prd` → Groq Orpheus is the
-  production voice. **OpenAI TTS is dead on this org (429 insufficient_quota) —
-  do not depend on it.** macOS `say` (`local_tts_say.py`) is the offline rough-cut
-  fallback only. Full voice mechanics: `references/SCREENSHOT_DEMO_PIPELINE.md` §2.
-- `ffmpeg` + `ffprobe` on PATH (`/opt/homebrew/bin` on CHARLIE — prefix the PATH)
-- Python venv at `.venv/bin/python` (CHARLIE/mac) with `openai` + `pyyaml`
-  installed. (`.venv/Scripts/python.exe` is the stale Windows path — ignore it.)
+- **Voice provider status is unresolved.** Groq is owner-deprecated and billing-dead
+  (root `CLAUDE.md`): do not spend on it or restore it. The Groq Orpheus sections below
+  are legacy until the owner approves a provider. Use `marketing/comic-pipeline/local_tts_say.py`
+  (macOS `say`) for rough cuts that are never published, or ask the user which TTS provider
+  is approved before any paid render. Voice mechanics: `references/SCREENSHOT_DEMO_PIPELINE.md` §2.
+- `ffmpeg` + `ffprobe` on PATH (on macOS with Homebrew, add `/opt/homebrew/bin` to PATH)
+- Python venv at `.venv/bin/python` with `openai` + `pyyaml` installed.
 - Playbook present at `marketing/comic-pipeline/PROMO_DIRECTOR_PLAYBOOK.md`
 
 If any of these fail, abort and surface the missing piece — never silently degrade.
@@ -77,18 +79,15 @@ Save: `workspace/<gen-id>/02-product-brief.md` (often just a one-line patch on t
 
 ### Step 3 — Competitor analysis (Tyler step 3, adapted)
 
-We do **not** scrape the Facebook Ads Library — industrial buyers don't see CMMS ads there. Instead, we cache YouTube competitor analysis at `references/COMPETITOR_ANALYSIS.md` and refresh it weekly via `superpowers:research` or the `compound-engineering:research:ce-web-researcher` agent.
+We do **not** scrape the Facebook Ads Library — industrial buyers don't see CMMS ads there. Instead, we cache YouTube competitor analysis at `references/COMPETITOR_ANALYSIS.md` and refresh it when the user asks, with a web-research pass.
 
 Per run: read the cached file. Look up gaps relevant to the current brief's feature focus. Don't re-run the full scan unless `--refresh-competitors` is passed.
 
 Refresh trigger:
-```bash
-# Weekly cron candidate; manual until then
-/researcher "Refresh COMPETITOR_ANALYSIS.md — UpKeep, MaintainX, Fiix,
-Tractian, Augury, Inductive Automation, Fluke. Top promo videos uploaded
-since <last refresh date>. Pull title, hook, length, claims. Diff against
-the prior cache."
-```
+Research brief to use when the user asks for a refresh: "Refresh COMPETITOR_ANALYSIS.md —
+UpKeep, MaintainX, Fiix, Tractian, Augury, Inductive Automation, Fluke. Top promo videos
+uploaded since <last refresh date>. Pull title, hook, length, claims. Diff against the
+prior cache."
 
 Save: `workspace/<gen-id>/03-competitor-analysis.md` (delta only, not the full cache)
 
@@ -120,8 +119,8 @@ Save: `workspace/<gen-id>/04-creative-briefs.md` (one block per variant)
 
 ### Step 5 — Reference images (Tyler step 5, mostly skipped)
 
-For most MIRA demos, screenshots are already in hand at `tools/audit/app-screenshots/`. Skip Tavily / gpt-image-1 unless:
-- A brief explicitly calls for a hero/title card with branded copy → use gpt-image-1 (`marketing/comic-pipeline/pipeline/v2/panels.py` already wires this; PR #608 path)
+For most MIRA demos, screenshots are already in hand at `tools/audit/app-screenshots/`. Check each screenshot for tenant or customer data before using it in a video. Skip Tavily / gpt-image-1 unless:
+- A brief explicitly calls for a hero/title card with branded copy → use gpt-image-1 (see `marketing/comic-pipeline/pipeline/generate_panels.py`)
 - A brief calls for industrial b-roll we don't have (e.g., a real plant control panel as the opening shot) → Tavily search; only enable if `TAVILY_API_KEY` is in Doppler
 
 If used, validate: image is 1920×1080 or larger, license is acceptable, content matches the brief's angle.
@@ -129,6 +128,10 @@ If used, validate: image is 1920×1080 or larger, license is acceptable, content
 Save: `workspace/<gen-id>/05-reference-images/<variant-id>/` (only if any were generated/fetched)
 
 ### Step 6 — Manifests + render in parallel (Tyler step 6)
+
+**Spend gate (before any paid call).** Before any TTS, gpt-image-1 or Tavily call, state the
+provider, the variant count and the estimated characters and cost, and get an explicit yes.
+Re-renders with `--skip-tts` need no approval.
 
 For each variant, produce a manifest YAML at `workspace/<gen-id>/06-manifests/variant-<a|b|c>.yaml`. The manifest schema is the same `build_screenshot_demo.py` reads today (see `marketing/comic-pipeline/scripts/ux_demo_full.yaml` for a working example).
 
@@ -141,7 +144,7 @@ height: 1080
 zoom_amount: 0.012   # playbook default — about 1.4% over 5s
 transition_duration: 0.4
 fit_mode: letterbox
-tts_provider: groq                          # OpenAI TTS is dead — use groq
+tts_provider: groq                          # LEGACY: Groq is deprecated; use the provider the owner approved
 tts_voice: austin                           # autumn|diana|hannah|austin|daniel|troy
 tts_model: canopylabs/orpheus-v1-english
 tts_format: wav                             # Orpheus emits wav, not mp3
@@ -154,10 +157,9 @@ frames:
   ...
 ```
 
-Render in parallel — kick off N background `doppler run` jobs, one per variant, watch via `BashOutput` until each finishes:
+Render in parallel (after the spend gate above) — kick off N background `doppler run` jobs, one per variant, watch via `BashOutput` until each finishes:
 
 ```bash
-PATH="/opt/homebrew/bin:$PATH" \
 doppler run --project factorylm --config prd -- \
   .venv/bin/python marketing/comic-pipeline/build_screenshot_demo.py \
   --manifest <path>
@@ -180,7 +182,7 @@ Run summary (`README.md` per gen-id):
 - Brief recap (1 paragraph)
 - Variant table: angle, length, file path, key narration line, playbook violations (should be zero)
 - Render times + spend
-- "Next moves" section: how to share (Tailscale HTTP server URL pattern from prior runs), how to iterate (step 7), how to upload (`upload_youtube.py` if Google Cloud OAuth set up)
+- "Next moves" section: how to iterate (step 7). Publishing is a separate, human-approved step; no uploader exists on main.
 
 ### Step 6.5 — Verify, then deliver to phone (MANDATORY)
 
@@ -189,13 +191,13 @@ each MP4, before delivery (full commands in `references/SCREENSHOT_DEMO_PIPELINE
 
 1. **`ffprobe`** — confirm video `h264 1920x1080` + audio `aac`, duration ≈ audio.
 2. **Whisper transcript** — when a render is unexpectedly short, transcribe
-   `voiceover.wav` (Groq `whisper-large-v3`) and confirm the closing/CTA line is
+   `voiceover.wav` with an approved transcription provider (the legacy path used Groq `whisper-large-v3`, now deprecated) and confirm the closing/CTA line is
    present. Catches silent VO truncation. Listen for `factorylm.com` mispronunciation.
 3. **Frame extract** — after any crop/layout change, pull a frame (`ffmpeg -ss`)
    and Read it to confirm proof text is legible at phone size.
 
-Then **deliver via `SendUserFile`** (the MP4 path[s]) — the user reviews in-thread on
-mobile. Caption with voice + per-video length + anything to listen/look for.
+Then **deliver via `SendUserFile`** (the MP4 path[s]) to the requesting user only — the
+user reviews in-thread on mobile. Never serve, upload or post a render. Caption with voice + per-video length + anything to listen/look for.
 
 ### Step 7 — Iteration (Tyler's "make these more creative" loop)
 
@@ -218,11 +220,11 @@ The skill should answer in one of two ways:
 1. **Brief is complete.** Echo the parsed brief, run all 6 steps, deliver MP4 paths + run README path.
 2. **Brief is missing something critical.** Ask exactly one targeted question (don't enumerate everything missing — pick the most important gap).
 
-Default to action over questioning when the brief has all required fields. Tyler's tool runs in under a minute on autopilot — match that energy.
+Default to action over questioning when the brief has all required fields, except for the Step 6 spend gate, which always asks.
 
 ## What this skill does NOT do
 
-- ❌ Upload to YouTube (use `upload_youtube.py` separately, gated on Google Cloud OAuth setup)
+- ❌ Upload to YouTube or anywhere else (no uploader exists on main; publishing is a human step)
 - ❌ Post to social channels (no auto-posting; user reviews, then ships manually)
 - ❌ Touch the live marketing site (no factorylm.com mutations from this skill)
 - ❌ Generate Meta paid ads in the static-image variant-grid sense — fork a sibling skill for that
@@ -236,7 +238,7 @@ Default to action over questioning when the brief has all required fields. Tyler
 - Manifests that violate playbook rules without a `playbook_overrides` block
 - More than 3 variants (videos cost time, this isn't a static-ad variant grid)
 - Rendering before the brief validates against the playbook checklist
-- Reaching for OpenAI TTS — it's dead (429); Groq Orpheus is the voice
+- Spending on Groq (deprecated, billing-dead) or any paid provider without the Step 6 spend gate
 - Orpheus voice `leo`/`dan` — invalid; use `autumn|diana|hannah|austin|daniel|troy`
 - Orpheus manifest without `tts_format: wav` (it emits wav, not mp3)
 - Editing a manifest to point at a crop but not re-rendering (the MP4 stays stale)
@@ -252,13 +254,13 @@ Default to action over questioning when the brief has all required fields. Tyler
 
 **Writes:**
 - `.claude/skills/promo-director/workspace/<gen-id>/*` (per-run scratch)
-- `marketing/comic-pipeline/scripts/<slug>.yaml` (final manifests, per variant)
+- `marketing/comic-pipeline/scripts/<slug>.yaml` (final manifests, per variant; commit them only on a feature branch in its own worktree, via a PR, never in a shared checkout)
 - `marketing/videos/<YYYY-MM-DD>-<gen-id>/*` (renders + run README)
 
 **Calls:**
 - `marketing/comic-pipeline/build_screenshot_demo.py` (the renderer — already shipped)
-- Groq Orpheus TTS (`canopylabs/orpheus-v1-english`) via `GROQ_API_KEY` from Doppler
-- Groq Whisper (`whisper-large-v3`) for the audio-completeness verification check
+- A TTS provider the owner approved (legacy: Groq Orpheus `canopylabs/orpheus-v1-english`, now deprecated)
+- A transcription provider for the audio-completeness check (legacy: Groq Whisper, now deprecated)
 - `ffprobe` / `ffmpeg` for verification + hero crops
 - `SendUserFile` to deliver MP4s to the user's phone
 

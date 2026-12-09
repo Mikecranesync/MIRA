@@ -15,6 +15,8 @@ import type { TurnRecord } from "../fidelity/surfaces";
 export type Classification = "CORRECT" | "WRONG_PAGE" | "UNCITED" | "ABSTAINED" | "SAFETY_STOP" | "BROKEN" | "NOT_ASSESSED";
 export const CLASSES: Classification[] = ["CORRECT", "WRONG_PAGE", "UNCITED", "ABSTAINED", "SAFETY_STOP", "BROKEN", "NOT_ASSESSED"];
 
+import { closedAnswerFrames, closedTraceId } from "./stream-decode";
+
 type Frame = Record<string, unknown>;
 function frames(sse: string | null): Frame[] {
   const out: Frame[] = [];
@@ -23,6 +25,24 @@ function frames(sse: string | null): Frame[] {
     try { const f = JSON.parse(line.slice(6)); if (f && typeof f === "object") out.push(f as Frame); } catch { /* [DONE] */ }
   }
   return out;
+}
+
+// The progress wrapper can prepend headers and progress. Other frames contradict the readback shape.
+const JOB_NOTE_FRAME_KINDS = new Set(["headers", "progress", "trace", "sources", "content", "status"]);
+
+/** S12 needs a complete answered stream and a closed ledger attesting how it was produced. */
+export function jobNoteReadbackStream(sse: string | null): { traceId: string; content: string } | null {
+  const fs = closedAnswerFrames(sse, "answered");
+  if (!fs) return null;
+  const sources = fs.filter((frame) => frame.kind === "sources");
+  const chunks = fs.filter((frame) => frame.kind === "content");
+  const traceId = closedTraceId(fs);
+  if (!traceId ||
+      sources.length !== 1 || !Array.isArray(sources[0]?.citations) || sources[0].citations.length !== 0 ||
+      fs.some((frame) => !JOB_NOTE_FRAME_KINDS.has(String(frame.kind))) ||
+      chunks.some((frame) => typeof frame.content !== "string")) return null;
+  const content = chunks.map((frame) => frame.content).join("");
+  return content.trim() ? { traceId, content } : null;
 }
 
 /**
@@ -39,6 +59,29 @@ export function safetyStopTrace(sse: string | null): string | null {
   const t = fs.find((f) => f.kind === "trace");
   const id = typeof t?.traceId === "string" ? t.traceId : null;
   return id && /^[0-9a-f]{32}$/.test(id) ? id : null;
+}
+
+/**
+ * The trace id of a deterministic abstain (#5357), or null. Recognised from stream STRUCTURE only:
+ * a status frame `insufficient_evidence`, NO usage frame, NO safety frame, and a trace frame with a
+ * 32-hex id. That is the shape of route.ts's Gate G / off-topic abstain, which persists before any
+ * provider or Jev call exists. A served refusal streams a usage frame and is NOT an abstain: it stays
+ * on the served path. A recognised abstain is still not free until its ledger row proves it
+ * (`abstainVerdict`, staging.ts).
+ */
+export function abstainTrace(sse: string | null): string | null {
+  const fs = frames(sse);
+  if (!fs.some((f) => f.kind === "status" && f.status === "insufficient_evidence")) return null;
+  if (fs.some((f) => f.kind === "usage" || f.kind === "safety")) return null;
+  const t = fs.find((f) => f.kind === "trace");
+  const id = typeof t?.traceId === "string" ? t.traceId : null;
+  return id && /^[0-9a-f]{32}$/.test(id) ? id : null;
+}
+
+/** The status the stream ended with, for halt reasons (`none` when no status frame was seen). */
+export function streamStatus(sse: string | null): string {
+  const s = frames(sse).find((f) => f.kind === "status");
+  return typeof s?.status === "string" ? s.status : "none";
 }
 
 export type Manual = { id: string; oem: string; family: string; title: string; url: string; filename: string; sha256: string; bytes: number; pages: number };
