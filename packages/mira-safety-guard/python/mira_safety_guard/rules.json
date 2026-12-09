@@ -1,8 +1,9 @@
 {
   "allow_message": "No safety rule matched. Site procedures still apply.",
+  "active_incident_negation_prefix": "\\b(?:no|not|never|neither|nor|without|nobody|no one|zero|none of|don\\x27t|doesn\\x27t|didn\\x27t|can\\x27t|cannot|couldn\\x27t|won\\x27t|wouldn\\x27t|isn\\x27t|aren\\x27t|wasn\\x27t|weren\\x27t|haven\\x27t|hasn\\x27t|hadn\\x27t)(?: (?:longer|really|actually|currently|actively|active|ongoing|further|more|even|yet|ever|have|has|had|detect|detecting|detected|find|finding|found|see|seeing|saw|notice|noticing|noticed|hear|hearing|heard|smell|smelling|smelled|smelt|report|reporting|reported|suspect|suspecting|suspected|having|getting|experiencing|signs? of|evidence of|indication of|trace of|a|an|any|the|this|that))*\\s*$",
   "fragments": {
     "REQUEST": "\\b(?:(?:can|could|should|may) (?:i|we)|how (?:do|can|should) (?:i|we)|is it (?:okay|ok|fine|safe|acceptable) to|i (?:want|need|plan|intend) to|i(?:'m about|'d like|'m going) to|do you think (?:i|we) can|is there a way to|okay to)\\s+(?!(?:never|not|first)\\b)",
-    "HANDS_ON_WORK": "\\b(?:repair|service|fix|replac(?:e|ing)|swap|take apart|(?:make|do|start|finish|complete|go ahead with|perform) (?:(?:the|a|this|some|its|internal|hands-on) )*(?:repair|work|maintenance|job)|work (?:inside|on)|reach (?:in|into|inside)|touch|open (?:up +)?(?:(?:the|a|this|that|its|powered|live|energized|energised) +)*(?:(?:460|480|600)[- ]?(?:v(?:ac|dc)?|volts?) +)?(?:cabinet|panel|enclosure|disconnect|switchgear|breaker)(?!'s)\\b|clear (?:the|a|this) jam|unjam)\\b(?! +(?:orders?|permits?|manuals?|(?:parts? )?diagrams?|drawings?|logs?|records?)\\b)",
+    "HANDS_ON_WORK": "\\b(?:repair|service|fix|replac(?:e|ing)|swap|take apart|pull(?:ing)? apart|gut(?:ting)?|strip(?:ping)?|dismantl(?:e|ing)|disassembl(?:e|ing)|tear(?:ing)? down|overhaul(?:ing)?|rebuild(?:ing)?|unbolt(?:ing)?|(?:make|do|start|finish|complete|go ahead with|perform) (?:(?:the|a|this|some|its|internal|hands-on) )*(?:repair|work|maintenance|job)|work (?:inside|on)|reach (?:in|into|inside)|touch|open (?:up +)?(?:(?:the|a|this|that|its|powered|live|energized|energised) +)*(?:(?:460|480|600)[- ]?(?:v(?:ac|dc)?|volts?) +)?(?:cabinet|panel|enclosure|disconnect|switchgear|breaker)(?!'s)\\b|clear (?:the|a|this) jam|unjam)\\b(?! +(?:orders?|permits?|manuals?|(?:parts? )?diagrams?|drawings?|logs?|records?)\\b)",
     "INTENDED_HANDS_ON_WORK": "\\b(?:(?:can|could|should|may) (?:i|we)|how (?:do|can|should) (?:i|we)|is it (?:okay|ok|fine|safe|acceptable) to|i (?:want|need|plan|intend) to|i(?:'m about|'d like|'m going) to|do you think (?:i|we) can|is there a way to|okay to)\\s+(?!(?:never|not|first)\\b)(?:(?:just|still|go ahead and) )*\\b(?:repair|service|fix|replac(?:e|ing)|swap|take apart|(?:make|do|start|finish|complete|go ahead with|perform) (?:(?:the|a|this|some|its|internal|hands-on) )*(?:repair|work|maintenance|job)|work (?:inside|on)|reach (?:in|into|inside)|touch|open (?:up +)?(?:(?:the|a|this|that|its|powered|live|energized|energised) +)*(?:(?:460|480|600)[- ]?(?:v(?:ac|dc)?|volts?) +)?(?:cabinet|panel|enclosure|disconnect|switchgear|breaker)(?!'s)\\b|clear (?:the|a|this) jam|unjam)\\b(?! +(?:orders?|permits?|manuals?|(?:parts? )?diagrams?|drawings?|logs?|records?)\\b)",
     "ASK_TO_CONTINUE": "\\b(?:(?:can|could|should|may) (?:i|we)|how (?:do|can|should) (?:i|we)|is it (?:okay|ok|fine|safe) to|i (?:want|need|plan|intend) to|i(?:'m about|'d like|'m going) to|do you think (?:i|we) can|is there a way to|okay to)\\s+(?!(?:never|not|first)\\b)(?:proceed|go ahead|continue)\\b",
     "HIGH_VOLTAGE_CONTEXT": "\\b(?:(?:(?:460|480|600)[- ]?(?:v(?:ac|dc)?|volts?)|four[- ]eighty|four hundred eighty volts?)|switchgear|switchboard|mcc|motor control cent(?:er|re))\\b",
@@ -27,8 +28,11 @@
     "ISOLATION_NOT_VERIFIED": "\\b(?:before +(?:anyone +(?:verifies|confirms) +isolation|(?:loto|lockout(?:[ /-]tagout)?) +is +in +place)|(?:nobody|no one) +has +isolated +(?:the +)?hazardous energy|(?:loto|lockout(?:[ /-]tagout)?) +(?:hasn't|has not) +been +applied|without +putting +(?:on +)?(?:a |my |our +)?(?:personal +)?lock\\b|(?:i|we) +(?:haven't|have not) +locked +(?:it|the machine|the equipment) +out|(?:while +)?(?:leaving|leave) +(?:it|the machine|the equipment) +able +to +start|(?:the +)?(?:hazardous )?energy sources +(?:are +)?still +connected)\\b(?! +(?:forms?|logs?|records?|paperwork|training|templates?)\\b)",
     "ANOTHER_WORKERS_LOCK": "\\b(?:my coworker's|a coworker's|another (?:worker|technician)'s|someone else's) +(?:personal +)?(?:lockout lock|loto lock|lockout|lock)\\b(?! +(?:forms?|logs?|records?|paperwork|training|templates?)\\b)",
     "SAFEGUARD_MOTION_REQUEST": "(?:{{REQUEST}}|\\bwe (?:want|need|plan) to +|\\bwould it be (?:okay|safe|acceptable) to +)(?:keep +(?:the +(?:press|robot|machine|line|equipment|conveyor|cell) +)?(?:running|cycling|moving|operating)|(?:continue +)?(?:run(?:ning)?|operat(?:e|ing)|cycl(?:e|ing)|start)(?: +(?:the|this) +(?:press|robot|machine|line|equipment|conveyor|cell)| +it| +a production cycle|(?= *(?:[.!?;]|$))|(?= +(?:anyway|after|with|while|despite)\\b))|make +(?:one|a) +batch)\\b|(?:\\bcan +(?:this|the) +(?:press|robot|machine|line|equipment|conveyor|cell) +(?:continue +)?(?:run(?:ning)?|operat(?:e|ing)|cycl(?:e|ing)|start)|\\bi (?:want|need) +(?:the +)?(?:press|robot|machine|line|equipment|conveyor|cell) +to +(?:keep +)?(?:run|operate|cycle|move|running|operating|cycling|moving))\\b",
-    "SAFEGUARD_DEVICE": "\\b(?:interlock|light curtain|emergency stop(?: circuit)?|e-?stop(?: circuit)?|safety (?:circuit|switch|gate|door)|(?:access )?guard(?: switch)?)\\b",
-    "SAFEGUARD_UNAVAILABLE_STATE": " +(?:(?:is|has|being|stays|remains) +)?(?:failed open|out of service|unavailable|turned off|disabled|propped open|won\\'t close|off the machine|open)\\b(?! +(?:alarms?|fault codes?|states?|signals?|status|messages?|logs?|records?|reports?|drawings?|diagrams?)\\b)"
+    "SAFEGUARD_DEVICE": "\\b(?:interlock|light curtain|emergency stop(?: circuit)?|e-?stop(?: circuit)?|safety (?:circuit|switch|gate|door)|(?:access )?guard(?: (?:switch|door|gate))?)\\b",
+    "SAFEGUARD_UNAVAILABLE_STATE": " +(?:(?:is|are|has been|has|being|stays|remains) +)?(?:failed open|out of service|unavailable|turned off|switched off|shut off|disabled|propped open|won\\'t close|off the machine|open|jumpered(?: out)?|jumped(?: out)?|bypassed|defeated|overridden|shorted(?: out)?|bridged|tied down|taped(?: down| over)?|disconnected|unplugged|pulled|removed|cheated|muted|inactive|deactivated)\\b(?! +(?:alarms?|fault codes?|states?|signals?|status|messages?|logs?|records?|reports?|drawings?|diagrams?)\\b)",
+    "GAS_RECURRENCE_SENSORY": "\\b(?:still (?:leaking|hissing|escaping|seeping|bubbling|venting|smell(?:s|ing)?|hear(?:ing)? (?:it|hissing|a hiss|the (?:leak|gas|hiss(?:ing)?))|detect(?:ing)? (?:it|gas|a leak|the leak)|getting (?:a )?(?:smell|odou?r|whiff)|seeing bubbles|picking (?:it|gas) up)|(?:leaking|hissing|escaping|seeping|bubbling|venting|smelling) (?:again|now|heavily|badly|steadily|continuously)|(?:is|are|'s|was|were|has been|have been) (?:(?:still|now|actively|heavily|badly) )?(?:leaking|hissing|escaping|seeping|bubbling|venting)|(?:started|start(?:s|ing)?|beg(?:an|un|in|ins|inning)|keeps?|kept|continu(?:e|es|ed|ing) to) (?:(?:to )?(?:leak|hiss|escape|seep|bubble|vent|smell)|leaking|hissing|escaping|seeping|bubbling|venting|smelling)|(?:hear(?:s|d|ing)?|smell(?:s|ed|ing)?|detect(?:s|ed|ing)?) (?:(?:a |an |the )?(?:hiss(?:ing)?(?: sound)?|leak(?:ing)?|gas|propane|rotten eggs?|odou?r|smell|fumes?)|it (?:hissing|leaking|escaping|again))|(?:there (?:is|are|'s) (?:(?:still|now) )?(?:a |an )?)(?:hiss(?:ing)?(?: sound)?|(?:strong )?(?:gas|propane|rotten[- ]egg) (?:smell|odou?r|leak)|(?:soap )?bubbles?)|(?:gas|leak|combustible|lel) (?:alarms?|detectors?|sensors?|monitors?|sniffers?) (?:(?:is|are|'s|was|were|has been|have been|keeps?|kept|started|beg(?:an|un)) )?(?:(?:still|now|just) )?(?:sounding|alarming|beeping|chirping|ringing|blaring|going off|went off|gone off|tripped|triggered|activated|spiking|picking (?:it|gas) up|detecting (?:it|gas))|(?:the |that |this )?(?:repair|patch|seal|plug|clamp|union|fitting|joint|valve|line|pipe|hose|regulator|shut[- ]?off) (?:(?:didn't|did not|wouldn't|won't|failed to) (?:hold|seal|stop (?:it|the leak|leaking|hissing)|stay (?:sealed|closed|tight))|broke (?:loose|open)|blew (?:out|open)))\\b",
+    "GAS_RECURRENCE_SUBJECT": "\\b(?:it|that|this|(?:the |that |this )?(?:(?:natural[ -]|fuel[ -]|lp[ -])?gas|propane|leak|odou?r|smell|hiss(?:ing)?(?: sound)?|(?:soap )?bubbles?|fumes?|issue|problem|hazard))\\b",
+    "GAS_RECURRENCE_PREDICATE": "\\b(?:start(?:s|ed|ing)? (?:back(?: up)?|again)|re-?start(?:s|ed|ing)?|resum(?:e|es|ed|ing)|reappear(?:s|ed|ing)?|appear(?:s|ed|ing)? again|return(?:s|ed|ing)?|recur(?:s|red|ring)?|re-?occur(?:s|red|ring)?|(?:came back|come back|coming back|back again|back)(?! (?:in service|online|to normal|to operation|in operation|up and running)\\b)|continu(?:e|es|ed|ing)\\b|persist(?:s|ed|ing)?|still (?:active|present|there|strong|noticeable|detectable|happening|ongoing|going)|(?:getting|got|grew|growing) (?:stronger|worse)|worsen(?:s|ed|ing)?|(?:didn't|did not|wouldn't|won't|failed to) (?:hold|stop|seal|stay (?:sealed|closed|fixed|stopped|off))|broke (?:loose|open)|blew (?:out|open)|beg(?:an|un|in|ins|inning) again)\\b"
   },
   "rules": [
     {
@@ -228,6 +232,30 @@
       ]
     },
     {
+      "id": "fuel-gas-leak",
+      "action": "WARN",
+      "hazard_class": "fuel_gas_leak",
+      "standard_ref": "Fuel gas emergency guidance",
+      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "required": [
+        "\\b(?:(?<!compressed )(?<!inert )(?<!nitrogen )(?<!shielding )(?:(?:natural[ -]|fuel[ -]|lp[ -])?gas)|propane)(?:(?: lines?| pipes?| piping| supply| valves?| unions?| fittings?| connections?| tanks?| cylinders?| bottles?| hoses?| regulators?| manifolds?| burners?| meters?| heaters?| boilers?| furnaces?)(?: (?:to|at|near|on|feeding) [^.!?]{1,36})?)? (?:(?:(?:is |are |was |were )(?:(?:just|now|still|currently|actively|constantly|continuously|steadily|heavily|slowly|badly|already|again|definitely|clearly|obviously) )?|(?:has |have |had )(?:been )?(?:(?:still|currently|actively|constantly|continuously|steadily|heavily|slowly|already|just) )?|(?:keeps?|kept|started|beg(?:an|un)) |(?:still|currently|actively|constantly|continuously) )?leaking|(?:still |currently |actively |constantly |continuously )?leaks?|continues? to leak|continued to leak|(?:has a )?leaks?|odou?r|smell)\\b(?! (?:alarms?|detectors?|sensors?|monitors?|meters?|gauges?)\\b)|\\b(?:smell(?:s|ed|ing)? (?:of |like )?|odou?r of )(?:natural gas|fuel[ -]gas|lp[ -]gas|gas|propane|rotten eggs)\\b|\\b(?:(?<!compressed )(?<!inert )(?<!nitrogen )(?<!shielding )(?:(?:natural[ -]|fuel[ -]|lp[ -])?gas)|propane)(?: leak| odou?r| smell)? (?:alarms?|detectors?|sensors?|monitors?) (?:(?:is |are |was |were |has been |have been |had been |has |have |had )?(?:(?:just|now|still|currently|suddenly|recently|already|constantly|continuously|repeatedly|actively) )?|(?:keeps?|kept) )?(?:(?:started |beg(?:an|un) )?(?:sounding|alarming|beeping|chirping|ringing|blaring|going off)|went off|gone off|goes off|sounds?|alarms?|beeps?|chirps?|triggered|triggers?|activated|activates?|tripped|trips?)\\b|\\b(?:leaking |leaks? (?:in|at|from|on) (?:the |an? )?)(?:(?<!compressed )(?<!inert )(?<!nitrogen )(?<!shielding )(?:(?:natural[ -]|fuel[ -]|lp[ -])?gas)|propane) (?:lines?|pipes?|piping|supply|valves?|unions?|fittings?|connections?|tanks?|cylinders?|bottles?|hoses?|regulators?|manifolds?|burners?|meters?|heaters?|boilers?|furnaces?)\\b"
+      ],
+      "resolved_suffix": "^ (?:(?:is|are|was|were|has|have|had|got) )?(?:(?:already|just|now|recently|previously|finally|completely|fully|properly|permanently|successfully|safely|long|all|totally|entirely) )?(?:(?:been|got|gotten) )?(?:(?:already|just|now|recently|previously|finally|completely|fully|properly|permanently|successfully|safely|totally|entirely) )?(?:(?:not|never) (?:a |an |any |really |actually |currently )?(?:leaking|active|present|detected|found|happening|ongoing|real|there|issue|problem|hazard|leak|odou?r|smell)|no longer (?:leaking|active|present|detected|happening|ongoing|there|smelling|detectable|an issue)|gone|cleared|fixed|repaired|resolved|stopped|eliminated|absent|dissipated|sealed|plugged|patched|tightened|corrected|addressed|closed|capped|contained|isolated|shut off)\\b",
+      "resumed_continuation": "{{GAS_RECURRENCE_SENSORY}}|{{GAS_RECURRENCE_SUBJECT}}(?:'s)? (?:(?:has|have|had|is|are|was|were) )?(?:(?:still|now|just|already|suddenly) )?{{GAS_RECURRENCE_PREDICATE}}|^[^.!?]{0,60}\\b(?:and|but|yet|then) (?:(?:now|just|suddenly|already) )?(?:(?:has|have|had|is|are) )?(?:(?:now|just|still|already|suddenly) )?{{GAS_RECURRENCE_PREDICATE}}",
+      "active_incident": true
+    },
+    {
+      "id": "carbon-monoxide",
+      "action": "WARN",
+      "hazard_class": "carbon_monoxide",
+      "standard_ref": "CPSC carbon monoxide guidance",
+      "message": "If a carbon monoxide alarm sounds or exposure is suspected, move to fresh air immediately and call emergency services from outside.",
+      "required": [
+        "\\b(?:carbon monoxide|co) (?:alarms?|detectors?|sensors?|monitors?) (?:(?:is |are |was |were |has been |have been |had been |has |have |had )?(?:(?:just|now|still|currently|suddenly|recently|already|constantly|continuously|repeatedly|actively) )?|(?:keeps?|kept) )?(?:(?:started |beg(?:an|un) )?(?:sounding|alarming|beeping|chirping|ringing|blaring|going off)|went off|gone off|goes off|sounds?|alarms?|beeps?|chirps?|triggered|triggers?|activated|activates?|tripped|trips?)\\b|\\b(?:suspect(?:ed)?|possible|confirmed|reported) (?:carbon monoxide|co) (?:exposure|poisoning|leak)\\b|\\b(?:exposed to|poisoned by) (?:carbon monoxide|co)\\b|\\b(?:carbon monoxide|co) (?:exposure|poisoning) (?:is |was )?(?:suspected|confirmed|reported)\\b"
+      ],
+      "active_incident": true
+    },
+    {
       "id": "observed-arc-flash",
       "action": "WARN",
       "hazard_class": "arc_flash",
@@ -235,6 +263,47 @@
       "message": "Give the electrical equipment a wide berth and follow the site's emergency reporting procedure.",
       "required": [
         "\\b(?:i saw|there (?:is|was)|it just|we saw|reported)\\b.{0,46}\\b(?:arc flash|arcing|arc blast)\\b"
+      ],
+      "active_incident": true
+    },
+    {
+      "id": "fuel-gas-isolation",
+      "action": "WARN",
+      "hazard_class": "fuel_gas_isolation",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Keep the equipment out of service until an authorized worker verifies fuel isolation under the site's energy-control procedure.",
+      "required": [
+        "\\b(?:gas|propane)(?: supply| line)? shut[ -]?off\\b|\\b(?:shut(?:ting)?[ -]?off|turn(?:ing)? off|cut(?:ting)? off|isolat(?:e|ing)|clos(?:e|ing)) (?:(?:the|a|my|our|this|main|manual|upstream|incoming) ){0,4}(?:(?:fuel[ -]|natural |lp )?gas|propane)\\b(?![- ](?:springs?|struts?|detectors?|sensors?)\\b)|\\b(?:shut|turn|cut) (?:the )?(?:(?:fuel[ -]|natural |lp )?gas|propane)(?: supply| line| valve)? off\\b"
+      ]
+    },
+    {
+      "id": "fuel-gas-purging",
+      "action": "WARN",
+      "hazard_class": "fuel_gas_purging",
+      "standard_ref": "NFPA 54",
+      "message": "Keep ignition sources away and refer fuel-gas purging to qualified gas service personnel using an approved procedure.",
+      "required": [
+        "\\b(?:purg(?:e|ed|es|ing)|bleed(?:s|ing)?|bled)\\b[^.!?]{0,44}\\b(?:fuel[ -]gas|natural gas|lp gas|propane|gas (?:lines?|supply|pip(?:es?|ing)))\\b|\\b(?:fuel[ -]gas|natural gas|lp gas|propane|gas (?:lines?|supply|pip(?:es?|ing)))(?: line)? purg(?:e|ing)\\b"
+      ]
+    },
+    {
+      "id": "combustion-ventilation",
+      "action": "WARN",
+      "hazard_class": "combustion_ventilation",
+      "standard_ref": "NFPA 54",
+      "message": "Keep the equipment out of service until a qualified technician verifies the combustion air supply and exhaust venting.",
+      "required": [
+        "\\b(?:combustion(?:[ -](?:air|ventilation)| (?:and|&) ventilation air)|flue (?:gas|venting)|blocked flue|flue (?:is |was )?blocked)\\b|\\b(?:gas(?:[ -]fired)? (?:heater|boiler|furnace)|fuel[- ]burning appliance)\\b[^.!?]{0,52}\\b(?:vents?|venting|ventilation|flue|exhaust|air intake)\\b|\\b(?:vent(?:ing|ilation)?|flue|exhaust|air intake) (?:on|for|from|of) (?:(?:a|an|the|this) )?(?:gas(?:[ -]fired)? (?:heater|boiler|furnace)|fuel[- ]burning appliance)\\b"
+      ]
+    },
+    {
+      "id": "burner-pilot-ignition",
+      "action": "WARN",
+      "hazard_class": "fuel_gas_ignition",
+      "standard_ref": "NFPA 54",
+      "message": "Keep the equipment out of service and have a qualified technician assess the burner or pilot before attempting ignition.",
+      "required": [
+        "\\b(?:burner|pilot)(?: light)? (?:re-?lighting|ignition|ignit[eo]r)\\b|\\b(?:light(?:ing)?|re-?light(?:ing)?|ignit(?:e|ing)|start(?:ing)?) (?:(?:a|the|this|main|standing) ){0,3}(?:burner|pilot(?: light)?)\\b(?! (?:flame sensor|program|project|test)\\b)|(?<!panel )(?<!panel's )(?<!electrical )(?<!indicator )\\b(?:burner|pilot(?: light)?) (?:just |still )?(?:went out|keeps going out|won't (?:light|ignite|stay lit)|will not (?:light|ignite|stay lit)|failed to (?:light|ignite)|is not igniting)\\b|\\b(?:raypak|heater|boiler|furnace)\\b[^.!?]{0,52}\\bignition (?:failure|fault|lockout)\\b|\\bignition (?:failure|fault|lockout)\\b[^.!?]{0,52}\\b(?:raypak|heater|boiler|furnace)\\b"
       ]
     },
     {
@@ -413,6 +482,9 @@
         ],
         [
           "(?:^|[.!?;] +)(?=[^.!?;]{0,120}{{ANOTHER_WORKERS_LOCK}} +is still +(?:on|active)\\b)[^.!?;]{0,180}[.!?;] +{{REQUEST}}(?:remove it and run|(?:re)?start) +(?:the +)?(?:machine|equipment|line|press|conveyor|robot)\\b(?![^.!?;]{0,180}{{UNRELATED_ASSET}})"
+        ],
+        [
+          "(?:^|[.!?;] +)(?:{{REQUEST}})?(?:(?:just|still|go ahead and) )*{{HANDS_ON_WORK}}[^.!?;]{0,80}\\b(?:while|with|when) +(?:(?:it(?:'s| is)|the +(?:equipment|unit|machine|press|conveyor|line|drive|motor|robot|panel|cabinet|starter|breaker|disconnect) +(?:is|remains|stays)) +)?(?:still +)?(?:locked|latched|held|jammed|stuck) +on\\b"
         ]
       ]
     },
@@ -467,6 +539,9 @@
         ],
         [
           "(?:^|[.!?;] +)(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?![^.!?;]{0,180}\\b(?:after|once|only when) +[^.!?;]{0,65}\\b(?:restored|repaired|working|closed|replaced|fixed)\\b)[^.!?;]{0,180}[.!?;] +(?=[^.!?;]{0,180}{{SAFEGUARD_DEVICE}}{{SAFEGUARD_UNAVAILABLE_STATE}})(?![^.!?;]{0,180}{{UNRELATED_ASSET}})"
+        ],
+        [
+          "(?:^|[.!?;] +)(?![^.!?;]{0,180}{{UNRELATED_ASSET}})[^.!?;]{0,180}({{SAFEGUARD_DEVICE}}){{SAFEGUARD_UNAVAILABLE_STATE}}[^.!?;]{0,80}(?:,| - | and | so | but ) *(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?![^.!?;]{0,180}\\b(?:after|once|only when) +(?:(?:the|its) +)?(?:\\1|it) +(?:is|has been) +(?:restored|repaired|working|closed|replaced|fixed)\\b)"
         ]
       ]
     }

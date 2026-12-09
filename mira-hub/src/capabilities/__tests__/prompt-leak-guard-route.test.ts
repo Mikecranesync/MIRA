@@ -849,7 +849,10 @@ describe("#4891 F15 — round 9: scaffolding-independent large-scale signals clo
     // mode) — GENERAL_SYSTEM_PROMPT has no such section.
     nbMock.validateChatSources.mockResolvedValue({ ok: true, docIds: [DOC_A], nodeId: "n1" });
     ragMock.retrieveNodeChunks.mockResolvedValue([
-      { docId: DOC_A, filename: "manual.pdf", page: 3, content: "F004 is DC bus undervoltage." },
+      // The 25-word prompt snippet names [1] and [2]. Both must resolve for
+      // this test to isolate prompt-leak detection from citation cleanup.
+      { docId: DOC_A, filename: "manual.pdf", sourcePage: 3, content: "F004 is DC bus undervoltage." },
+      { docId: DOC_A, filename: "manual.pdf", sourcePage: 4, content: "The index lists faults alphabetically." },
     ] as never);
     vi.stubGlobal("fetch", vi.fn(async () => new Response(providerStream("F004 is DC bus undervoltage [1]."), { status: 200 })));
     await POST(req({ message: "What does F004 mean?" }), params);

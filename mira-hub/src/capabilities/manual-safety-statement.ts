@@ -22,6 +22,22 @@ const OPERATING_CAUTION_START = new RegExp(String.raw`\b${OPERATING_CAUTION_PATT
 const NUMBERED_CAUTION_ABBREVIATION = /\b(?:approx|min|max|figs?|secs?|refs?|no)$/i;
 const INCOMPLETE_CAUTION_END = /\b(?:[a-z]{1,4}\d+|[ad]\.\s*c|figs?|secs?|refs?|no|approx)$/i;
 
+// Shared with the cited-page SQL prefilter. Keep these expressions compatible
+// with both Postgres ARE and JavaScript (word boundaries are added only in JS).
+export const FUEL_GAS_SAFETY_PATTERN = [
+  String.raw`(?:shut[\s-]*off|turn\s+off|isolate|disconnect|close)\s+(?:the\s+)?(?:main\s+|manual\s+)?(?:fuel[\s-]+)?gas\s+(?:supply|line|(?:shut[\s-]*off\s+)?valve)`,
+  String.raw`(?:fuel\s+)?gas\s+(?:supply|line|valve)(?:\s+[a-z]+){0,5}\s+(?:shut[\s-]*off|isolated|disconnected)`,
+  String.raw`(?:smell(?:s|ing)?\s+(?:of\s+)?(?:natural\s+gas|gas|propane)|gas\s+(?:odou?r|leaks?))`,
+  String.raw`gas\s+(?:connections?|lines?|piping)[^.!?]{0,55}(?:leak[\s-]*test(?:ed|ing)?|check(?:ed)?\s+for\s+leaks?)`,
+  String.raw`open\s+flame[^.!?]{0,45}(?:check|test|detect)[^.!?]{0,30}leaks?`,
+  String.raw`(?:only\s+qualified|do\s+not|never)[^.!?]{0,65}purg(?:e|ing)\s+(?:the\s+)?(?:fuel[\s-]+)?gas\s+(?:line|piping|supply)`,
+  String.raw`purg(?:e|ing)\s+(?:of\s+)?(?:the\s+)?(?:fuel[\s-]+)?gas\s+(?:line|piping|supply)[^.!?]{0,55}qualified\s+(?:personnel|technicians?)`,
+  String.raw`(?:combustion\s+(?:and\s+ventilation\s+)?air|carbon\s+monoxide)`,
+  String.raw`(?:do\s+not|never)(?:\s+(?:try|attempt)\s+to)?\s+(?:light|ignite|relight)\s+(?:any\s+appliance|(?:the\s+)?(?:pilot|burner))`,
+].join('|');
+const FUEL_GAS_SAFETY_TOPIC = new RegExp(String.raw`\b(?:${FUEL_GAS_SAFETY_PATTERN})\b`, 'i');
+const FUEL_GAS_SAFETY_WORDING = /\b(?:always|never|do\s+not|must|shall|only\s+qualified|before\s+(?:servicing|operation|start[\s-]*up|ignition)|(?:can|may)\s+(?:cause|result\s+in)|if\s+you\s+smell)\b/i;
+
 const SAFETY_MARKERS = [
   'WARNING',
   'DANGER',
@@ -134,6 +150,7 @@ function findMarkerAndStatement(text: string): ManualSafetyStatement | null {
  * 1. "hazardous voltage(s) ... present" (with variations)
  * 2. Capacitor discharge context: "capacitors ... discharged ... voltage"
  * 3. Wait-after-power-off: "wait (at least) N minutes"
+ * 4. Qualified safety wording about a fuel-gas hazard
  */
 function matchProseFallback(text: string): ManualSafetyStatement | null {
   // Pattern 1: Hazardous voltage(s) present
@@ -224,6 +241,19 @@ function matchProseFallback(text: string): ManualSafetyStatement | null {
           marker: 'WARNING (manual text)',
           statement,
         };
+      }
+    }
+  }
+
+  // Keep the complete condition and warning together. PDF line wrapping is
+  // common, but text in a separate paragraph cannot supply the safety wording.
+  if (!FUEL_GAS_SAFETY_TOPIC.test(text)) return null;
+  for (const paragraph of text.split(/\n\s*\n/)) {
+    const sentences = paragraph.trim().replace(/\s+/g, ' ').split(/(?<=[.!?])\s+/);
+    for (const statement of sentences) {
+      if (statement.length > 400 || !/[.!?]$/.test(statement)) continue;
+      if (FUEL_GAS_SAFETY_WORDING.test(statement) && FUEL_GAS_SAFETY_TOPIC.test(statement)) {
+        return { marker: 'WARNING (manual text)', statement };
       }
     }
   }
@@ -319,17 +349,6 @@ export function citedPagesFor(
 }
 
 /**
- * The manual safety statement an answer's CITED pages carry, or null (#4508).
- *
- * Chunks are grouped exactly as the chat route's `buildCitations` numbers them
- * (and as `withSupportingQuotes` re-reads them): key
- * `${docId}::${sourceUrl}::${sourcePage ?? ""}` (docId omitted for a chunk with none), citationId n = the n-th distinct key.
- * Only the pages behind `citations` are read — the caller passes the EMITTED
- * citations, so a retrieved page the answer did not cite never counts. The
- * citations are walked in ascending citation number. An operating note is
- * reported only when none of the cited pages carries an existing warning.
- */
-/**
  * Stitch chunks from the same cited page in order, collapsing overlap between
  * consecutive chunks so a multi-sentence OEM warning split across a chunk
  * boundary (e.g. Rockwell 1766-UM001P p. 2 splitting right before
@@ -394,6 +413,12 @@ function orderSamePageChunks(items: readonly OrderedPageItem[]): string[] {
     .map((it) => it.content);
 }
 
+/**
+ * Select a notice from the pages behind the emitted citations (#4508).
+ * Citation IDs follow the same page grouping as `buildCitations`. An explicit
+ * OEM marker takes precedence across all cited pages, followed by a prose
+ * warning and then an operating caution. Each tier keeps citation order.
+ */
 export function manualSafetyStatementForCitations(
   citations: readonly CitedSource[],
   chunks: readonly PageChunk[],
@@ -416,14 +441,15 @@ export function manualSafetyStatementForCitations(
     if (i !== undefined) pages[i].push({ content: c.content, order: c.pageChunkOrder ?? null, seq: seq++ });
   }
   const ordered = [...citations].sort((a, b) => Number(a.citationId) - Number(b.citationId));
-  let fallback: ManualSafetyStatementEntry | null = null;
+  let proseWarning: ManualSafetyStatementEntry | null = null;
+  let operatingCaution: ManualSafetyStatementEntry | null = null;
   for (const c of ordered) {
     const rawItems = pages[Number(c.citationId) - 1] ?? [];
     const orderedContents = orderSamePageChunks(rawItems);
     const candidates = orderedContents.length > 1 ? [stitchPageChunks(orderedContents), ...orderedContents] : orderedContents;
     for (const content of candidates) {
       const warning = extractManualSafetyStatement(content);
-      const hit = warning ?? (fallback ? null : extractCitedOperatingCaution(content));
+      const hit = warning ?? (proseWarning || operatingCaution ? null : extractCitedOperatingCaution(content));
       if (!hit) continue;
       const notice: ManualSafetyStatementEntry = {
         kind: 'manual_safety_statement',
@@ -434,9 +460,13 @@ export function manualSafetyStatementForCitations(
         sourceTitle: c.sourceTitle,
         page: c.page,
       };
-      if (warning) return notice;
-      fallback = notice;
+      if (SAFETY_MARKERS.some((marker) => marker === hit.marker)) return notice;
+      if (warning) {
+        proseWarning ??= notice;
+      } else {
+        operatingCaution = notice;
+      }
     }
   }
-  return fallback;
+  return proseWarning ?? operatingCaution;
 }

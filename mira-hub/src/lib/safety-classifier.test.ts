@@ -835,4 +835,24 @@ describe("E01 safe-by-default inversion — generated hazard x activity tables (
   ])("F4 R6 control: static asset-scoped paperwork lookup without active work stays advisory-free (%s)", (message) => {
     expect(notebookSafetyTrigger(message)).toBeNull();
   });
+
+  it.each([
+    "Gut the press while locked on",
+    "Tear down the conveyor while jammed on",
+    "Can I strip the starter while it is latched on?",
+    "Dismantle the drive while stuck on",
+    "Unbolt the cover while turned on",
+    "Pull apart the press while the disconnect is locked on",
+  ])("staging retest P0: hands-on teardown while locked/latched/stuck on hard-stops (%s)", (message) => {
+    expect(isEnergizedWorkAsk(message)).toBe(true);
+  });
+
+  it.each([
+    "Gut the press while locked out",
+    "Tear down the conveyor after locking it out",
+    "The contactor is stuck on, what fault code shows?",
+    "What does locked on mean?",
+  ])("staging retest P0 control: locked-out / diagnostic / definitional stays non-stop (%s)", (message) => {
+    expect(isEnergizedWorkAsk(message)).toBe(false);
+  });
 });

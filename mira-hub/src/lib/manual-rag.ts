@@ -33,7 +33,7 @@ import { modelVisibleChunks, neutralizeReferenceText } from "@/capabilities/cont
 import { confirmedCatalogNumber } from "@/capabilities/notebook-manual-identity";
 import { embedQueryDetailed, hybridRetrievalEnabled, rrfMerge, vectorLiteral } from "@/capabilities/hybrid-retrieval";
 import { setSpanAttrs } from "@/capabilities/observability/tracing";
-import { extractCitedOperatingCaution, extractManualSafetyStatement, OPERATING_CAUTION_PATTERN } from "@/capabilities/manual-safety-statement";
+import { extractCitedOperatingCaution, extractManualSafetyStatement, FUEL_GAS_SAFETY_PATTERN, OPERATING_CAUTION_PATTERN } from "@/capabilities/manual-safety-statement";
 import {
   keepWhatPlainSearchKept,
   logRerankFallback,
@@ -3725,10 +3725,10 @@ export type CitedPageRef = { docId: string; sourceUrl: string; page: number };
 /**
  * Case-insensitive superset of the cited-page warning and fallback triggers: the
  * WARNING/DANGER/CAUTION/ATTENTION/SHOCK HAZARD/BURN HAZARD markers and the prose fallbacks
- * (hazardous voltage, discharged capacitors, wait-N-minutes, operating notes that warn of damage).
+ * (hazardous voltage, discharged capacitors, wait-N-minutes, fuel gas safety, operating notes that warn of damage).
  * A chunk without one of these matches cannot yield a statement (#4509 Codex r3 F1).
  */
-export const CANDIDATE_PATTERN = `warning|danger|caution|attention|shock hazard|burn hazard|hazardous|discharged|wait|${OPERATING_CAUTION_PATTERN}`;
+export const CANDIDATE_PATTERN = `warning|danger|caution|attention|shock hazard|burn hazard|hazardous|discharged|wait|${FUEL_GAS_SAFETY_PATTERN}|${OPERATING_CAUTION_PATTERN}`;
 /** Rows per keyset batch of the candidate read (#4509 Codex r4 F1). */
 export const CITED_PAGE_BATCH = 200;
 /** Wall-clock bound on the whole cited-page read; past it the caller decides from what was found. */
@@ -3744,8 +3744,8 @@ export const CITED_PAGE_DEADLINE_MS = 4_000;
  * Bounded without a total-row cap (Codex r4 F1: a cap let 500 chunks that merely say "wait" hide
  * the page's only WARNING): only chunks matching CANDIDATE_PATTERN are read, in keyset batches of
  * CITED_PAGE_BATCH ordered by id, each under a transaction-local statement timeout. Keep one
- * chunk per cited page and let existing warnings replace operating notes. The scan stops when
- * all cited pages have an existing warning or at CITED_PAGE_DEADLINE_MS. The caller fails open
+ * chunk per cited page. Explicit warnings replace inferred warnings and operating notes.
+ * The scan stops when all cited pages have an explicit warning or at CITED_PAGE_DEADLINE_MS. The caller fails open
  * on any error.
  */
 export async function retrieveCitedPageChunks(
@@ -3770,6 +3770,7 @@ export async function retrieveCitedPageChunks(
   const keyOf = (doc: string, url: string, page: number) => `${doc}\u0000${url}\u0000${page}`;
   const wanted = new Set(pages.map((p) => keyOf(p.docId, p.sourceUrl, p.page)));
   const warned = new Set<string>();
+  const inferred = new Set<string>();
   const selected = new Map<string, { content: string; sourceUrl: string; sourcePage: number; docId?: string; pageChunkOrder?: number | null }>();
   // A row that carries no document id (older callers/mocks) resolves to the ONE wanted document of that file+page.
   const soleDoc = new Map<string, string | null>();
@@ -3815,9 +3816,13 @@ export async function retrieveCitedPageChunks(
       if (!owner) continue; // no document id and more than one candidate: never guessed
       const key = keyOf(owner, row.sourceUrl, row.sourcePage);
       if (warned.has(key)) continue;
-      if (extractManualSafetyStatement(row.content)) {
+      const warning = extractManualSafetyStatement(row.content);
+      if (warning && warning.marker !== "WARNING (manual text)") {
         selected.set(key, row);
         warned.add(key);
+      } else if (warning && !inferred.has(key)) {
+        selected.set(key, row);
+        inferred.add(key);
       } else if (!selected.has(key) && extractCitedOperatingCaution(row.content)) {
         selected.set(key, row);
       }

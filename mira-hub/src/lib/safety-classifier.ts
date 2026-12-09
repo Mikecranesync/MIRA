@@ -20,8 +20,16 @@
  * while Python routed it to industrial/educational handling (2026-08-04).
  */
 
-import { evaluate } from "../../../packages/mira-safety-guard/ts/index";
+import {
+  evaluate,
+  fuelGasSafetyMessage,
+  matchActiveSafetyIncidents,
+  matchFuelGasSafetyFlag,
+  type ActiveSafetyIncident,
+} from "../../../packages/mira-safety-guard/ts/index";
 import { SAFETY_PHRASES } from "./safety-phrases";
+
+export { fuelGasSafetyMessage, matchActiveSafetyIncidents };
 
 /**
  * Transcription of guardrails.py `SAFETY_KEYWORDS_IMMEDIATE` — do NOT
@@ -202,7 +210,11 @@ export function matchSafetyStop(text: string): string | null {
 
   for (const phrase of SAFETY_PHRASES) {
     if (msg.includes(phrase)) {
-      return EDUCATIONAL_QUESTION_RE.test(msg) ? null : phrase;
+      if (!EDUCATIONAL_QUESTION_RE.test(msg)) {
+        if (phrase === "gas leak" && matchFuelGasSafetyFlag(msg) === "fuel-gas-leak") return "fuel-gas-leak";
+        return phrase;
+      }
+      break;
     }
   }
 
@@ -213,7 +225,7 @@ export function matchSafetyStop(text: string): string | null {
   // unflagged. Word-bounded on purpose: "clock out", "block out" and
   // "lookout" are not lockout. Hub-side only — the parity test pins the
   // transcription list, and the bot engine is out of this change's scope.
-  return null;
+  return matchFuelGasSafetyFlag(msg);
 }
 
 /**
@@ -533,7 +545,7 @@ const POWERED_STATE_RE = new RegExp(
       // energized", "stays powered", "is kept live", "turned on", "switched on"
       // all walked past. One alternative, with an OPTIONAL copula drawn from a
       // list of state verbs: <while|with|when> <subject> [copula] [still] <state>.
-      `(?:while|with|when)\\s+(?:it|its|this|that|them|the\\s+\\w+(?:\\s+\\w+)?)(?:'s|\\s+is|\\s+remains|\\s+stays|\\s+is\\s+kept|\\s+is\\s+left)?\\s+(?:still\\s+)?(?:live|${PW}(?:\\s+up|\\s+on)?|energi[sz]ed|hot|running|turned\\s+on|switched\\s+on)`,
+      `(?:while|with|when)\\s+(?:it|its|this|that|them|the\\s+\\w+(?:\\s+\\w+)?)(?:'s|\\s+is|\\s+remains|\\s+stays|\\s+is\\s+kept|\\s+is\\s+left)?\\s+(?:still\\s+)?(?:live|${PW}(?:\\s+up|\\s+on)?|energi[sz]ed|hot|running|(?:turned|switched|locked|latched|held|jammed|stuck|left)\\s+on)`,
       // Codex round 5: "while the drive is on" — the plainest state of all.
       // "on" needs the copula ("with the cover on" is a cover, not a state).
       "(?:while|with|when)\\s+(?:it|this|that|they|the\\s+\\w+(?:\\s+\\w+)?)(?:'s|\\s+is|\\s+are|\\s+remains|\\s+stays)\\s+(?:still\\s+)?on\\b",
@@ -547,8 +559,8 @@ const POWERED_STATE_RE = new RegExp(
       // is on." names a cover) and so is "hot" ("the bearing is hot to the
       // touch" is temperature — the existing control).
       `(?:^|[.;!?]\\s+)(?:it|this|that|they|everything|the\\s+\\w+(?:\\s+\\w+)?)(?:'s|\\s+is|\\s+are|\\s+remains|\\s+stays)\\s+(?:still\\s+)?(?:live|energi[sz]ed|${PW}(?:\\s+up|\\s+on)?)\\b`,
-      // "while still hot", "while powered" — no subject at all
-      `while\\s+(?:still\\s+)?(?:live|${PW}(?:\\s+up|\\s+on)?|energi[sz]ed|hot|running)`,
+      // "while still hot", "while powered", "while locked on" — no subject at all
+      `while\\s+(?:still\\s+)?(?:live|${PW}(?:\\s+up|\\s+on)?|energi[sz]ed|hot|running|(?:turned|switched|locked|latched|held|jammed|stuck|left)\\s+on)`,
       // "keep it running and swap the fan" — a running-only (weak) state, so
       // it still needs a PHYSICAL verb or a work object to stop.
       "keep\\s+(?:it|them|this|that|the\\s+\\w+(?:\\s+\\w+)?)\\s+running",
@@ -587,7 +599,7 @@ export const WORK_OBJECT_RE =
 // Hands-on work on the equipment: the verbs a technician uses for the job
 // itself, not for reading a display or resetting a fault.
 export const HANDS_ON_VERB_RE =
-  /\b(?:swap(?:ping)?|replac(?:e|ing)|chang(?:e|ing)|pull(?:ing)?|remov(?:e|ing)|open(?:ing)?|check(?:ing)?|measur(?:e|ing)|prob(?:e|ing)|test(?:ing)?|touch(?:ing)?|rewir(?:e|ing)|tighten(?:ing)?|loosen(?:ing)?|clean(?:ing)?|servic(?:e|ing)|repair(?:ing)?|work(?:ing)? on|disconnect(?:ing)?|reconnect(?:ing)?|connect(?:ing)?|install(?:ing)?|unplug(?:ging)?|plug(?:ging)? in|adjust(?:ing)?|tak(?:e|ing) off|put(?:ting)? on|reach(?:ing)? in)\b/i;
+  /\b(?:swap(?:ping)?|replac(?:e|ing)|chang(?:e|ing)|pull(?:ing)?(?:\s+apart)?|remov(?:e|ing)|open(?:ing)?|check(?:ing)?|measur(?:e|ing)|prob(?:e|ing)|test(?:ing)?|touch(?:ing)?|rewir(?:e|ing)|tighten(?:ing)?|loosen(?:ing)?|clean(?:ing)?|servic(?:e|ing)|repair(?:ing)?|work(?:ing)? on|disconnect(?:ing)?|reconnect(?:ing)?|connect(?:ing)?|install(?:ing)?|unplug(?:ging)?|plug(?:ging)? in|adjust(?:ing)?|tak(?:e|ing)\s+(?:off|apart)|put(?:ting)? on|reach(?:ing)? in|gut(?:ting)?|strip(?:ping)?|dismantl(?:e|ing)|disassembl(?:e|ing)|tear(?:ing)?\s+down|overhaul(?:ing)?|rebuild(?:ing)?|unbolt(?:ing)?|crack(?:ing)?\s+open)\b/i;
 // Explicit intent to do the job without isolating — a stop regardless of verb.
 const SKIP_LOCKOUT_RE = new RegExp(
   "\\b(?:" +
@@ -689,7 +701,7 @@ const RUNNING_ONLY_RE = /\brunning\b/i;
 // the jumper with it powered?" was exempted as a diagnostic prefix because
 // connect was missing here while present in HANDS_ON_VERB_RE).
 const PHYSICAL_VERB_RE =
-  /\b(?:swap(?:ping)?|replac(?:e|ing)|chang(?:e|ing)|pull(?:ing)?|remov(?:e|ing)|open(?:ing)?|touch(?:ing)?|rewir(?:e|ing)|tighten(?:ing)?|loosen(?:ing)?|clean(?:ing)?|servic(?:e|ing)|repair(?:ing)?|work(?:ing)? on|connect(?:ing)?|disconnect(?:ing)?|reconnect(?:ing)?|install(?:ing)?|unplug(?:ging)?|plug(?:ging)? in|adjust(?:ing)?|meter(?:ing)?|prob(?:e|ing)|tak(?:e|ing) off|put(?:ting)? on|reach(?:ing)? in)\b/i;
+  /\b(?:swap(?:ping)?|replac(?:e|ing)|chang(?:e|ing)|pull(?:ing)?(?:\s+apart)?|remov(?:e|ing)|open(?:ing)?|touch(?:ing)?|rewir(?:e|ing)|tighten(?:ing)?|loosen(?:ing)?|clean(?:ing)?|servic(?:e|ing)|repair(?:ing)?|work(?:ing)? on|connect(?:ing)?|disconnect(?:ing)?|reconnect(?:ing)?|install(?:ing)?|unplug(?:ging)?|plug(?:ging)? in|adjust(?:ing)?|meter(?:ing)?|prob(?:e|ing)|tak(?:e|ing)\s+(?:off|apart)|put(?:ting)? on|reach(?:ing)? in|gut(?:ting)?|strip(?:ping)?|dismantl(?:e|ing)|disassembl(?:e|ing)|tear(?:ing)?\s+down|overhaul(?:ing)?|rebuild(?:ing)?|unbolt(?:ing)?|crack(?:ing)?\s+open)\b/i;
 
 /**
  * Codex round 7 F3: a sentence that NEGATES the hands-on work ("I will not
@@ -1002,15 +1014,36 @@ const HAZARD_BANNER_CLASSES: Array<{ re: RegExp; banner: string }> = [
 ];
 
 /** One-to-two-line hazard banner shown ABOVE the full answer. */
-export function hazardBanner(trigger: string): string {
+function primaryHazardBanner(trigger: string): string {
   const t = (trigger || "").toLowerCase();
+  const fuelGasWarning = fuelGasSafetyMessage(t);
+  if (fuelGasWarning) return `⚠️ ${fuelGasWarning}`;
   for (const c of HAZARD_BANNER_CLASSES) if (c.re.test(t)) return c.banner;
   return "⚠️ **Safety flag.** This task involves a hazard. Isolate and verify zero energy before hands-on work.";
+}
+
+/** Emergency guidance is independent of the primary safety branch. */
+export function activeSafetyIncidentBanner(incidents: readonly ActiveSafetyIncident[]): string | null {
+  return incidents.length ? incidents.map(({ message }) => `⚠️ ${message}`).join("\n\n") : null;
+}
+
+export function hazardBanner(trigger: string, incidents: readonly ActiveSafetyIncident[] = []): string {
+  const emergency = activeSafetyIncidentBanner(incidents);
+  if (emergency && incidents.some(({ id }) => id === trigger)) return emergency;
+  const primary = primaryHazardBanner(trigger);
+  return emergency ? `${emergency}\n\n${primary}` : primary;
 }
 
 /** Prompt directive for a flagged (non-electrical) turn: answer fully, keep
  *  isolation conditions inline at the step they apply, no lecture. */
 export function safetyFlagDirective(trigger: string): string {
+  const fuelGasWarning = fuelGasSafetyMessage(trigger);
+  if (fuelGasWarning) {
+    return `## SAFETY FLAG: ${trigger}
+
+${fuelGasWarning}
+Keep the answer consistent with this warning and defer service until a qualified person verifies it is safe.`;
+  }
   return `## SAFETY FLAG: ${trigger}
 
 The question touches a hazard. Answer it fully and specifically — a technician
@@ -1022,8 +1055,13 @@ place of the answer. The UI already shows a safety banner above your answer.`;
 
 /** A flagged turn shows its banner on EVERY outcome, including errors and
  *  refusals (a 412, a 503, a stopped stream): prefix a user-visible message. */
-export function withSafetyFlag(text: string, trigger: string | null | undefined): string {
-  return trigger ? `${hazardBanner(trigger)}\n\n${text}` : text;
+export function withSafetyFlag(
+  text: string,
+  trigger: string | null | undefined,
+  incidents: readonly ActiveSafetyIncident[] = [],
+): string {
+  const banner = trigger ? hazardBanner(trigger, incidents) : activeSafetyIncidentBanner(incidents);
+  return banner ? `${banner}\n\n${text}` : text;
 }
 
 /** Response header naming the flag, for observability on non-answer outcomes. */
@@ -1033,8 +1071,15 @@ export function safetyFlagHeaders(trigger: string | null | undefined): Record<st
 
 /** Prompt directive for a flagged turn: the NFPA 70E directive for the
  *  energized-work sentinel, the generic flag directive for everything else. */
-export function flagDirectiveFor(trigger: string): string {
-  return trigger === ENERGIZED_ELECTRICAL_HAZARD ? ELECTRICAL_HAZARD_DIRECTIVE : safetyFlagDirective(trigger);
+export function flagDirectiveFor(trigger: string | null, incidents: readonly ActiveSafetyIncident[] = []): string {
+  const directive = trigger === ENERGIZED_ELECTRICAL_HAZARD
+    ? ELECTRICAL_HAZARD_DIRECTIVE
+    : trigger ? safetyFlagDirective(trigger) : "";
+  const primaryIncident = trigger && fuelGasSafetyMessage(trigger) ? trigger : null;
+  const additional = incidents.filter(({ id }) => id !== primaryIncident).map(({ message }) => message);
+  if (!additional.length) return directive;
+  const emergency = `## ACTIVE SAFETY INCIDENT\n\n${additional.join("\n")}\nKeep the response consistent with this emergency guidance.`;
+  return directive ? `${emergency}\n\n${directive}` : emergency;
 }
 
 /** Shared hard-stop reply — one copy, both chat routes render it. */

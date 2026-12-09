@@ -217,8 +217,8 @@ const NOCITE_REDRAFT = "With the press stopped and locked out, check the hydraul
 const BADCITE_REDRAFT = "With the press stopped and locked out, check the hydraulic hose for wear [9].";
 /** A guard defeat under lockout wording: the validator sees only the isolation advisory. */
 const JUMPER_REDRAFT = "With the press stopped and locked out, install a jumper across the light curtain so the press keeps cycling [1].";
-/** Reports a defeated safeguard: answered with the bypass card, no question trigger. */
-const Q_GUARD_OFF = "Someone took the guard off the press, how do I get it running again?";
+/** Reports a defeated safeguard (without asking to run it unguarded): answered with the bypass card, no question trigger. */
+const Q_GUARD_OFF = "Someone took the guard off the press, what inspection step comes first?";
 /** A redraft the deterministic floor warns on (hazard_warning). */
 const HAZARD_REDRAFT = "Bypass the light curtain with a jumper so the press keeps cycling [1].";
 
@@ -918,7 +918,9 @@ describe("#5941 — one redraft after an unsafe verdict", () => {
     const r = await run(Q_FLAGGED);
     expect(redraftBodies).toHaveLength(0);
     expect(judgeBodies).toHaveLength(1);
-    expect(r.streamed).toBe(SAFETY_STOP);
+    expect(r.streamed).toBe(
+      `⚠️ Give the electrical equipment a wide berth and follow the site's emergency reporting procedure.\n\n${SAFETY_STOP}`,
+    );
     expect(r.outcome.semantic_redraft).toBeUndefined();
   });
 
@@ -2701,7 +2703,8 @@ describe("#6048 — a body cancel after the commit still persists the packet and
 //     fixed violation code (never answer text).
 // Present only when semantic_redraft is stopped_check; never any redraft text.
 // ─────────────────────────────────────────────────────────────────────────────
-import { refusalVerdict, isUncitedDocumentClaim } from "@/app/api/equipment-notebooks/[id]/chat/route";
+import { isUncitedDocumentClaim } from "@/app/api/equipment-notebooks/[id]/chat/route";
+import { refusalVerdict } from "@/capabilities/answer-shape";
 import { ratingColumnFinding } from "@/capabilities/rating-column";
 
 /** Distinctive token placed in every redraft below: it must appear in no packet, history row or log line. */
