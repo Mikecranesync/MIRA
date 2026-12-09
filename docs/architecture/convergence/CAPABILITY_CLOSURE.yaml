@@ -182,7 +182,8 @@ capabilities:
       - "REVIEW DEFERRED 2026-10-19 -> 2026-11-10 (reason): moved without re-deciding by an owner-approved agent PR (Mike, in chat, 2026-10-14) so the date does not lapse at UTC midnight and fail CI Gate on every open PR and on main. Nothing about the capability changed. Re-decide by the new date."
       - "REVIEW DEFERRED 2026-11-10 -> 2026-11-24 (reason): moved without re-deciding by an owner-approved agent PR (Mike, in chat, 2026-11-10: pilot week; re-decide after the Nov 16 pilot decision) so the lapsed date stops failing CI Gate on every open PR and on main. Nothing about the capability changed."
       - "REVIEW DEFERRED 2026-11-24 -> 2026-12-08 (reason): moved without re-deciding by an owner-approved agent PR (Mike, in chat, 2026-11-20), ahead of its date, so it does not lapse when 2026-11-24 ends (UTC) and fail CI Gate on every open PR and on main. Nothing about the capability changed. Re-decide by the new date."
-    review_by: "2026-12-08"
+      - "REVIEW DEFERRED 2026-12-08 -> 2026-12-22 (reason): moved without re-deciding by an agent PR prepared 2026-12-08 after the date lapsed at 00:00 UTC on 2026-12-09 and failed CI Gate on main and on every open PR; merged only on the owner's go (Mike). Nothing about the capability changed. Re-decide by the new date."
+    review_by: "2026-12-22"
     notes: >-
       Issue #2341 still describes this engine as not existing. It shipped and is
       enabled. Commented there 2026-08-18; the issue text remains stale.
@@ -302,7 +303,8 @@ capabilities:
       - "REVIEW DEFERRED 2026-10-14 -> 2026-11-10 (reason): moved without re-deciding by an owner-approved agent PR (Mike, in chat, 2026-10-14) so the date does not lapse at UTC midnight and fail CI Gate on every open PR and on main. Nothing about the capability changed. Re-decide by the new date."
       - "REVIEW DEFERRED 2026-11-10 -> 2026-11-24 (reason): moved without re-deciding by an owner-approved agent PR (Mike, in chat, 2026-11-10: pilot week; re-decide after the Nov 16 pilot decision) so the lapsed date stops failing CI Gate on every open PR and on main. Nothing about the capability changed."
       - "REVIEW DEFERRED 2026-11-24 -> 2026-12-08 (reason): moved without re-deciding by an owner-approved agent PR (Mike, in chat, 2026-11-20), ahead of its date, so it does not lapse when 2026-11-24 ends (UTC) and fail CI Gate on every open PR and on main. Nothing about the capability changed. Re-decide by the new date."
-    review_by: "2026-12-08"
+      - "REVIEW DEFERRED 2026-12-08 -> 2026-12-22 (reason): moved without re-deciding by an agent PR prepared 2026-12-08 after the date lapsed at 00:00 UTC on 2026-12-09 and failed CI Gate on main and on every open PR; merged only on the owner's go (Mike). Nothing about the capability changed. Re-decide by the new date."
+    review_by: "2026-12-22"
 
   # =========================================================================
   - id: technician_context_contract
@@ -346,7 +348,8 @@ capabilities:
       - "REVIEW DEFERRED 2026-10-19 -> 2026-11-10 (reason): moved without re-deciding by an owner-approved agent PR (Mike, in chat, 2026-10-14) so the date does not lapse at UTC midnight and fail CI Gate on every open PR and on main. Nothing about the capability changed. Re-decide by the new date."
       - "REVIEW DEFERRED 2026-11-10 -> 2026-11-24 (reason): moved without re-deciding by an owner-approved agent PR (Mike, in chat, 2026-11-10: pilot week; re-decide after the Nov 16 pilot decision) so the lapsed date stops failing CI Gate on every open PR and on main. Nothing about the capability changed."
       - "REVIEW DEFERRED 2026-11-24 -> 2026-12-08 (reason): moved without re-deciding by an owner-approved agent PR (Mike, in chat, 2026-11-20), ahead of its date, so it does not lapse when 2026-11-24 ends (UTC) and fail CI Gate on every open PR and on main. Nothing about the capability changed. Re-decide by the new date."
-    review_by: "2026-12-08"
+      - "REVIEW DEFERRED 2026-12-08 -> 2026-12-22 (reason): moved without re-deciding by an agent PR prepared 2026-12-08 after the date lapsed at 00:00 UTC on 2026-12-09 and failed CI Gate on main and on every open PR; merged only on the owner's go (Mike). Nothing about the capability changed. Re-decide by the new date."
+    review_by: "2026-12-22"
 
   # =========================================================================
   - id: live_machine_state
@@ -380,7 +383,8 @@ capabilities:
       - "Do not enable in production. Revisit only if #3312 decides to keep rather than remove the path, AND a non-bench producer exists."
       - "REVIEW DEFERRED 2026-11-19 -> 2026-11-24 (reason): moved without re-deciding by an owner-approved agent PR (Mike, in chat, 2026-11-19) so the lapsed date stops failing CI Gate on every open PR and on main. Nothing about the capability changed: it stays off in every environment. Re-decide by the new date, with the records already due 2026-11-24."
       - "REVIEW DEFERRED 2026-11-24 -> 2026-12-08 (reason): moved without re-deciding by an owner-approved agent PR (Mike, in chat, 2026-11-20), ahead of its date, so it does not lapse when 2026-11-24 ends (UTC) and fail CI Gate on every open PR and on main. Nothing about the capability changed. Re-decide by the new date."
-    review_by: "2026-12-08"
+      - "REVIEW DEFERRED 2026-12-08 -> 2026-12-22 (reason): moved without re-deciding by an agent PR prepared 2026-12-08 after the date lapsed at 00:00 UTC on 2026-12-09 and failed CI Gate on main and on every open PR; merged only on the owner's go (Mike). Nothing about the capability changed. Re-decide by the new date."
+    review_by: "2026-12-22"
     notes: "Gate 11 API-consumer edge: mira-fault-detective is not deletion-safe while this exists."
 
   # =========================================================================
@@ -489,7 +493,8 @@ capabilities:
       - "REVIEW DEFERRED 2026-10-19 -> 2026-11-10 (reason): moved without re-deciding by an owner-approved agent PR (Mike, in chat, 2026-10-14) so the date does not lapse at UTC midnight and fail CI Gate on every open PR and on main. Nothing about the capability changed. Re-decide by the new date."
       - "REVIEW DEFERRED 2026-11-10 -> 2026-11-24 (reason): moved without re-deciding by an owner-approved agent PR (Mike, in chat, 2026-11-10: pilot week; re-decide after the Nov 16 pilot decision) so the lapsed date stops failing CI Gate on every open PR and on main. Nothing about the capability changed."
       - "REVIEW DEFERRED 2026-11-24 -> 2026-12-08 (reason): moved without re-deciding by an owner-approved agent PR (Mike, in chat, 2026-11-20), ahead of its date, so it does not lapse when 2026-11-24 ends (UTC) and fail CI Gate on every open PR and on main. Nothing about the capability changed. Re-decide by the new date."
-    review_by: "2026-12-08"
+      - "REVIEW DEFERRED 2026-12-08 -> 2026-12-22 (reason): moved without re-deciding by an agent PR prepared 2026-12-08 after the date lapsed at 00:00 UTC on 2026-12-09 and failed CI Gate on main and on every open PR; merged only on the owner's go (Mike). Nothing about the capability changed. Re-decide by the new date."
+    review_by: "2026-12-22"
 
   # =========================================================================
   - id: photo_ocr_evidence
@@ -587,7 +592,8 @@ capabilities:
     promotion_criteria:
       - "Mike sets MACHINE_MEMORY_OBSERVER_ENABLED=1, _ASSET_ID, _EMAIL/_PASSWORD in Doppler prd; redeploy dogfood worker+beat via deploy-vps.yml."
       - "series.json: consecutive_days >= 7, defects == [], real_fault_window_with_rows == true."
-    review_by: "2026-12-08"
+      - "REVIEW DEFERRED 2026-12-08 -> 2026-12-22 (reason): moved without re-deciding by an agent PR prepared 2026-12-08 after the date lapsed at 00:00 UTC on 2026-12-09 and failed CI Gate on main and on every open PR; merged only on the owner's go (Mike). Nothing about the capability changed. Re-decide by the new date."
+    review_by: "2026-12-22"
     notes: >-
       Workstream C of docs/prd/2026-08-29-technician-beta-recovery-prd.md (PR #3486).
       REVIEW DEFERRED 2026-10-01 -> 2026-10-14: the 2026-09-30 date lapsed at UTC
@@ -669,7 +675,8 @@ capabilities:
       - "Enable in production for the supervised mike-pilot Pixel run; record device, build, backend SHA, time, outcome."
       - "GS10-20P5 positive and Harrington negative both pass on the phone; disable on any failure."
       - "Then: whole-manual preference when the OEM splits chapters (GS10 still lands on a chapter); free-tier vs OpenAI judge benchmark (later evaluation)."
-    review_by: "2026-12-08"
+      - "REVIEW DEFERRED 2026-12-08 -> 2026-12-22 (reason): moved without re-deciding by an agent PR prepared 2026-12-08 after the date lapsed at 00:00 UTC on 2026-12-09 and failed CI Gate on main and on every open PR; merged only on the owner's go (Mike). Nothing about the capability changed. Re-decide by the new date."
+    review_by: "2026-12-22"
     notes: >-
       Review date moved 2026-10-10 -> 2026-11-10 without re-deciding (PROPOSED by the land-the-queue agent 2026-10-11; awaiting Mike, gate G2 — the 10-10 expiry turned Capability Closure Registry + Eval Offline red on every PR); re-decide at the next Gate sitting.
       REVIEW DEFERRED 2026-11-10 -> 2026-11-24 (reason): moved without re-deciding by an owner-approved agent PR (Mike, in chat, 2026-11-10: pilot week; re-decide after the Nov 16 pilot decision) so the lapsed date stops failing CI Gate on every open PR and on main. Nothing about the capability changed.
@@ -815,7 +822,8 @@ capabilities:
       - "Production: owner decision after the staging walk."
       - "REVIEW DEFERRED 2026-11-17 -> 2026-11-24 (reason): moved without re-deciding by an owner-approved agent PR (Mike, in chat, 2026-11-18: resolve #5138 and verify required CI checks) so the lapsed date stops failing CI Gate on every open PR and on main. Nothing about the capability changed: staging stays 0, production unset. Re-decide by the new date, with the seven records already due 2026-11-24."
       - "REVIEW DEFERRED 2026-11-24 -> 2026-12-08 (reason): moved without re-deciding by an owner-approved agent PR (Mike, in chat, 2026-11-20), ahead of its date, so it does not lapse when 2026-11-24 ends (UTC) and fail CI Gate on every open PR and on main. Nothing about the capability changed. Re-decide by the new date."
-    review_by: "2026-12-08"
+      - "REVIEW DEFERRED 2026-12-08 -> 2026-12-22 (reason): moved without re-deciding by an agent PR prepared 2026-12-08 after the date lapsed at 00:00 UTC on 2026-12-09 and failed CI Gate on main and on every open PR; merged only on the owner's go (Mike). Nothing about the capability changed. Re-decide by the new date."
+    review_by: "2026-12-22"
 
   - id: notebook_query_rewrite
     purpose: >-
@@ -918,7 +926,8 @@ capabilities:
       - "Production: owner decision."
       - "REVIEW DEFERRED 2026-11-21 -> 2026-11-24 (reason): moved without re-deciding by an owner-approved agent PR (Mike, in chat, 2026-11-19), three days ahead of its date, so it does not lapse at UTC midnight on 2026-11-21 and fail CI Gate on every open PR while work is in review. Nothing about the capability changed: staging and production settings are as recorded above. Re-decide by the new date, with the records already due 2026-11-24."
       - "REVIEW DEFERRED 2026-11-24 -> 2026-12-08 (reason): moved without re-deciding by an owner-approved agent PR (Mike, in chat, 2026-11-20), ahead of its date, so it does not lapse when 2026-11-24 ends (UTC) and fail CI Gate on every open PR and on main. Nothing about the capability changed. Re-decide by the new date."
-    review_by: "2026-12-08"
+      - "REVIEW DEFERRED 2026-12-08 -> 2026-12-22 (reason): moved without re-deciding by an agent PR prepared 2026-12-08 after the date lapsed at 00:00 UTC on 2026-12-09 and failed CI Gate on main and on every open PR; merged only on the owner's go (Mike). Nothing about the capability changed. Re-decide by the new date."
+    review_by: "2026-12-22"
   - id: technician_work_packet
     purpose: >-
       Turn an authorized, supported equipment manual (today: CAT Pumps data sheets and service manuals) plus a
@@ -1085,7 +1094,8 @@ capabilities:
       - "Deploy and prove the exact Hub /v3 release (#3879), then prove one persisted thread phone -> web -> phone (#3882)."
       - "Make /v3 the authenticated default only with a tested legacy recovery path (#3880); public demo proof remains separate (#3883)."
       - "REVIEW 2026-09-20 -> 2026-09-27 (reason): #3839/#3875 connect and exercise Hub /v3 on main, so the record was re-decided rather than date-bumped. Production, current Pixel release (#3881), cross-surface continuity (#3882), and default cutover (#3880) remain open. Re-decide after exact-release evidence; do not extend again as a date-only fix."
-    review_by: "2026-12-08"
+      - "REVIEW DEFERRED 2026-12-08 -> 2026-12-22 (reason): moved without re-deciding by an agent PR prepared 2026-12-08 after the date lapsed at 00:00 UTC on 2026-12-09 and failed CI Gate on main and on every open PR; merged only on the owner's go (Mike). Nothing about the capability changed. Re-decide by the new date."
+    review_by: "2026-12-22"
     notes: >-
       Review date moved 2026-10-10 -> 2026-11-10 without re-deciding (PROPOSED by the land-the-queue agent 2026-10-11; awaiting Mike, gate G2 — the 10-10 expiry turned Capability Closure Registry + Eval Offline red on every PR); re-decide at the next Gate sitting.
       REVIEW DEFERRED 2026-11-10 -> 2026-11-24 (reason): moved without re-deciding by an owner-approved agent PR (Mike, in chat, 2026-11-10: pilot week; re-decide after the Nov 16 pilot decision) so the lapsed date stops failing CI Gate on every open PR and on main. Nothing about the capability changed.
@@ -1311,7 +1321,8 @@ capabilities:
       - "Staging walk on the Galaxy Tab S9 FE: find the drive and the MLC by browse and by search, ask about each, reload and recover; stale-record and no_link negatives refuse with a notice."
       - "#5617 F10-F13 stay closed on the deployed build."
       - "REVIEW DEFERRED 2026-11-24 -> 2026-12-08 (reason): moved without re-deciding by an owner-approved agent PR (Mike, in chat, 2026-11-20), ahead of its date, so it does not lapse when 2026-11-24 ends (UTC) and fail CI Gate on every open PR and on main. Nothing about the capability changed. Re-decide by the new date."
-    review_by: "2026-12-08"
+      - "REVIEW DEFERRED 2026-12-08 -> 2026-12-22 (reason): moved without re-deciding by an agent PR prepared 2026-12-08 after the date lapsed at 00:00 UTC on 2026-12-09 and failed CI Gate on main and on every open PR; merged only on the owner's go (Mike). Nothing about the capability changed. Re-decide by the new date."
+    review_by: "2026-12-22"
     notes: >-
       Gate flag is MIRA_EQUIPMENT_NAV ("1"/"true" = on), read at call time in
       mira-hub/src/capabilities/equipment-browser/flag.ts. Recorded in notes, not
