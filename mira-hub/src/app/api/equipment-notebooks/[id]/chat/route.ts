@@ -6492,6 +6492,12 @@ async function handleChatTurn(
         message,
       );
       const emittedCitations = quoted.citations;
+      // #6405: when a gated turn ships zero citations (e.g. a refusal or
+      // replacement), never leak raw `[1][3]` markers into the displayed or
+      // persisted answer text without matching page chips.
+      if (gate && served && emittedCitations.length === 0 && hygieneFailure === null) {
+        answerText = stripOrphanCitationMarkers(answerText);
+      }
       // #4508: the manual's own safety statement (WARNING/CAUTION/… or narrow
       // hazard prose) on a page the answer CITES. Read from the emitted
       // citations only — empty on refused/rejected/unsafe turns, so the stop

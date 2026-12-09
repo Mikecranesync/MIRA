@@ -40,10 +40,23 @@ export function normalizeCitationMarkers(text: string): string {
     .replace(PROVIDER_CITATION, "[$1]");
 }
 
-/** Keep the answer's original numbering, and remove markers with no shipped source. */
-export function stripOrphanCitationMarkers(text: string, citations: readonly { citationId: string }[]): string {
-  const ids = new Set(citations.map((citation) => citation.citationId));
-  return text.replace(
+const CONTAINER_FENCE_OPEN_RE =
+  /^((?: {0,3}> ?)*(?: {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+(?: {0,3}> ?)*)?[ \t]*)(`{3,}|~{3,})([^\n]*)$/;
+
+function stripBlockquoteMarkers(line: string, maxDepth: number): { depth: number; rest: string } {
+  let rest = line;
+  let depth = 0;
+  while (depth < maxDepth) {
+    const m = /^ {0,3}> ?/.exec(rest);
+    if (!m) break;
+    rest = rest.slice(m[0].length);
+    depth++;
+  }
+  return { depth, rest };
+}
+
+function stripProseCitations(prose: string, ids: ReadonlySet<string>): string {
+  return prose.replace(
     ANSWER_CITATION,
     (_marker, spacing: string, plainId: string | undefined, providerId: string | undefined, offset: number, source: string) => {
       const id = plainId ?? providerId;
@@ -55,6 +68,100 @@ export function stripOrphanCitationMarkers(text: string, citations: readonly { c
       return `${prefix}[${id}]`;
     },
   );
+}
+
+/** Keep the answer's original numbering, and remove markers with no shipped source
+ *  while leaving fenced (backtick/tilde, including inside blockquotes and lists)
+ *  and matching-run inline code spans untouched (#6405, #6422). */
+export function stripOrphanCitationMarkers(
+  text: string,
+  citations: readonly { citationId: string }[] = [],
+): string {
+  const ids = new Set(citations.map((citation) => citation.citationId));
+  const out: string[] = [];
+  let proseStart = 0;
+  let i = 0;
+  const n = text.length;
+
+  while (i < n) {
+    // Fenced code blocks at line start, including inside blockquotes and list items.
+    if (i === 0 || text[i - 1] === "\n") {
+      const lineEnd = text.indexOf("\n", i);
+      const rawLine = lineEnd === -1 ? text.slice(i) : text.slice(i, lineEnd);
+      const cleanLine = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+      const open = CONTAINER_FENCE_OPEN_RE.exec(cleanLine);
+      if (open) {
+        const prefix = open[1] ?? "";
+        const fence = open[2] ?? "";
+        const info = open[3] ?? "";
+        const ch = fence[0];
+        const fenceLen = fence.length;
+        // CommonMark: backtick fence info strings cannot contain backticks.
+        if (ch === "~" || !info.includes("`")) {
+          const bqDepth = (prefix.match(/>/g) ?? []).length;
+          if (i > proseStart) out.push(stripProseCitations(text.slice(proseStart, i), ids));
+          let scan = lineEnd === -1 ? n : lineEnd + 1;
+          let blockEnd = n;
+          while (scan < n) {
+            const nextNl = text.indexOf("\n", scan);
+            const nextRaw = nextNl === -1 ? text.slice(scan) : text.slice(scan, nextNl);
+            const nextClean = nextRaw.endsWith("\r") ? nextRaw.slice(0, -1) : nextRaw;
+            const { depth, rest } = stripBlockquoteMarkers(nextClean, bqDepth);
+            if (bqDepth > 0 && depth < bqDepth) {
+              // The blockquote container ended without an explicit closing fence.
+              blockEnd = scan;
+              break;
+            }
+            const trimmed = rest.trim();
+            if (trimmed.length >= fenceLen && [...trimmed].every((c) => c === ch)) {
+              blockEnd = nextNl === -1 ? n : nextNl + 1;
+              break;
+            }
+            if (nextNl === -1) break;
+            scan = nextNl + 1;
+          }
+          out.push(text.slice(i, blockEnd));
+          i = blockEnd;
+          proseStart = i;
+          continue;
+        }
+      }
+    }
+
+    // Inline code spans: opening run of N backticks closed by exact run of N backticks.
+    if (text[i] === "`") {
+      let runEnd = i;
+      while (runEnd < n && text[runEnd] === "`") runEnd++;
+      const ticks = runEnd - i;
+      let search = runEnd;
+      let closeEnd = -1;
+      while (search < n) {
+        const nextTick = text.indexOf("`", search);
+        if (nextTick === -1) break;
+        let closeRunEnd = nextTick;
+        while (closeRunEnd < n && text[closeRunEnd] === "`") closeRunEnd++;
+        if (closeRunEnd - nextTick === ticks) {
+          closeEnd = closeRunEnd;
+          break;
+        }
+        search = closeRunEnd;
+      }
+      if (closeEnd !== -1) {
+        if (i > proseStart) out.push(stripProseCitations(text.slice(proseStart, i), ids));
+        out.push(text.slice(i, closeEnd));
+        i = closeEnd;
+        proseStart = i;
+        continue;
+      }
+      i = runEnd;
+      continue;
+    }
+
+    i++;
+  }
+
+  if (proseStart < n) out.push(stripProseCitations(text.slice(proseStart), ids));
+  return out.join("");
 }
 
 /** Citation-entailment (lite): keep only citations the answer actually used via
@@ -154,19 +261,74 @@ const MIN_CITED_ANSWER_CHARS = 25;
  * only `[n]` sits INSIDE the limitation clause has nothing left after the drop,
  * and an invented `[9]` resolves to no shipped citation. Exported for tests.
  */
+/** Source-attribution, evidence-availability, search-meta, or scope-limitation
+ *  statements describe what was searched or loaded rather than answering the
+ *  technician's question, so a citation on one must never override a refusal
+ *  (#6422 R2 F1). */
+const EVIDENCE_META_CLAUSE_RE = new RegExp(
+  [
+    String.raw`\bonly\s+(?:[a-z0-9/_-]+\s+){0,4}(?:excerpts?|sources?|references?|documents?|documentation|manuals?|pages?|data ?sheets?|materials?)\b`,
+    String.raw`\b(?:is|are|was|were)\s+(?:the\s+)?(?:only\s+)?(?:available|provided|supplied|selected|loaded|attached|uploaded)\b`,
+    String.raw`\b(?:excerpts?|sources?|references?|documents?|documentation|manuals?|pages?|data ?sheets?|materials?)\s+(?:is|are|was|were)\s+(?:the\s+)?(?:only\b|available\b|provided\b|supplied\b|selected\b|loaded\b|attached\b|uploaded\b)`,
+    String.raw`\b(?:i|we)\s+(?:checked|searched|reviewed|looked\s+(?:at|in|through)|examined|inspected|found\s+only|have\s+only)\b`,
+    String.raw`\b(?:only|merely)\s+(?:lists?|mentions?|covers?|contains?|includes?|shows?|has|discusses?|describes?)\b`,
+    String.raw`^(?:according\s+to|based\s+on|per|from|in|see)\s+(?:the\s+)?(?:supplied|provided|selected|attached|loaded|available)?\s*(?:excerpts?|sources?|references?|documents?|documentation|manuals?|pages?|data ?sheets?|materials?)\b[^,;:]*$`,
+  ].join("|"),
+  "i",
+);
+
+function isEvidenceMetaStatement(clause: string): boolean {
+  const plain = refusalText(clause);
+  if (!EVIDENCE_PHRASE_RE.test(plain)) return false;
+  return EVIDENCE_META_CLAUSE_RE.test(plain);
+}
+
 export function isCitedPartialAnswer(answer: string, citations: readonly { citationId: string }[]): boolean {
   // Some providers put citation markers after the period (inline or on a
   // wrapped line). Attach those markers to the preceding claim before removing
   // the sentences that express a refusal, and require the surviving cited span
   // itself to contain a substantive claim.
-  const citedSentences = normalizeCitationMarkers(answer)
-    .replace(
-      /([.!?])((?:\s*\[\d+\](?!\())+)(?=[\s.!?]|$)/g,
-      (_match, punct: string, markers: string) => ` ${markers.trim().replace(/\s+/g, " ")}${punct}`,
-    )
-    .split(/(?<=[.!?])\s+/)
-    .filter((sentence) => !sentenceIsRefusal(sentence) && citationsUsedInAnswer(sentence, citations).length > 0);
-  return stripOrphanCitationMarkers(citedSentences.join(" "), []).trim().length >= MIN_CITED_ANSWER_CHARS;
+  const normalized = normalizeCitationMarkers(answer).replace(
+    /([.!?])((?:\s*\[\d+\](?!\())+)(?=[\s.!?]|$)/g,
+    (_match, punct: string, markers: string) => ` ${markers.trim().replace(/\s+/g, " ")}${punct}`,
+  );
+  const kept: string[] = [];
+  for (const sentence of normalized.split(/(?<=[.!?])\s+/)) {
+    const trimmed = sentence.trim();
+    if (!trimmed) continue;
+    if (!trimmed.includes(";")) {
+      if (!sentenceIsRefusal(trimmed) && !isEvidenceMetaStatement(trimmed)) {
+        kept.push(trimmed);
+      }
+      continue;
+    }
+    const clauses = trimmed.split(/;\s+/).map((c) => c.trim()).filter(Boolean);
+    const sentenceHasEvidence = EVIDENCE_PHRASE_RE.test(refusalText(trimmed));
+    // If any clause is a pronoun-led / dependent refusal (refusal phrasing
+    // without its own evidence noun, inheriting the evidence subject across
+    // the semicolon), drop the whole sentence.
+    if (
+      sentenceHasEvidence &&
+      clauses.some((clause) => {
+        const folded = refusalText(clause);
+        return refusalPhraseIn(folded) && !EVIDENCE_PHRASE_RE.test(folded);
+      })
+    ) {
+      continue;
+    }
+    const hasRefusalClause = clauses.some((clause) => sentenceIsRefusal(clause));
+    for (const clause of clauses) {
+      if (sentenceIsRefusal(clause) || isEvidenceMetaStatement(clause)) continue;
+      // When a semicolon sentence contains a refusal clause, any salvaged
+      // sibling clause must independently provide technical guidance/facts
+      // rather than merely attributing or describing the source document.
+      if (hasRefusalClause && EVIDENCE_PHRASE_RE.test(refusalText(clause))) continue;
+      kept.push(clause);
+    }
+  }
+  const citedFragments = kept.filter((frag) => citationsUsedInAnswer(frag, citations).length > 0);
+  if (citedFragments.length === 0) return false;
+  return stripOrphanCitationMarkers(citedFragments.join(" "), []).trim().length >= MIN_CITED_ANSWER_CHARS;
 }
 
 /**

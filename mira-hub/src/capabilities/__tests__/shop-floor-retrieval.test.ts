@@ -60,6 +60,106 @@ describe("shop-floor specification shorthand", () => {
     expect(expanded.variants.join(" ")).toMatch(/\b5\s*v\s+current consumption\b/i);
     expect(rankFor(question, output, consumption)[0]).toBe(consumption);
   });
+
+  it("expands misspelled fuse-sizing queries and ranks the PowerFlex 4M fuse table (#6403)", () => {
+    const question = "wat size fues for 240v 1hp";
+    const fuseTable = {
+      ...m172Chunk(
+        18,
+        0.75,
+        "Fuse and Circuit Breaker Ratings — 200-240V AC Input: 22F-A4P2N103 0.75 kW (1.0 HP) — Max Fuse 15 A, Circuit Breaker 15 A, Branch Circuit Protection.",
+      ),
+      docId: "pf4m-22f-um001e",
+    };
+    const genericInstall = {
+      ...m172Chunk(
+        12,
+        1.0,
+        "PowerFlex 4M installation overview: mount drive vertically with clearance for 240V AC supply wiring.",
+      ),
+      docId: "pf4m-22f-um001e",
+    };
+
+    const expanded = expandIndustrialQuery(question);
+    const terms = expanded.variants.join(" ");
+    expect(classifyIntent(question)).toBe("spec");
+    expect(expanded.variants[0]).toBe(question);
+    expect(terms).toMatch(/\bfuse\b/i);
+    expect(terms).toMatch(/\bcircuit breaker\b/i);
+    expect(terms).toMatch(/\b200-240V\b/i);
+    expect(terms).toMatch(/\b0\.75 kW\b/i);
+    expect(rankFor(question, genericInstall, fuseTable)[0]).toBe(fuseTable);
+  });
+
+  it("parses leading-dot horsepower (.5hp) identically to 0.5hp and avoids 5 HP leakage (#6422 F2)", () => {
+    const dotHalf = expandIndustrialQuery("fues size for 240v .5hp");
+    const zeroHalf = expandIndustrialQuery("fues size for 240v 0.5hp");
+
+    expect(dotHalf.variants.at(-1)).toEqual(zeroHalf.variants.at(-1));
+    const terms = dotHalf.variants.join(" ");
+    expect(terms).toContain("0.5 HP");
+    expect(terms).toContain("0.4 kW");
+    expect(terms).not.toMatch(/\b3\.7 kW\b|\b4\.0 kW\b|(?<![\d.])5 HP\b/);
+
+    const halfHpRow = {
+      ...m172Chunk(
+        18,
+        0.75,
+        "Fuse and Circuit Breaker Ratings — 200-240V AC Input: 22F-A2P5N103 0.4 kW (0.5 HP) — Max Fuse 10 A, Circuit Breaker 10 A.",
+      ),
+      docId: "pf4m-22f-um001e",
+    };
+    const fiveHpRow = {
+      ...m172Chunk(
+        18,
+        0.85,
+        "Fuse and Circuit Breaker Ratings — 200-240V AC Input: 22F-A017N103 3.7 kW / 4.0 kW (5 HP) — Max Fuse 40 A, Circuit Breaker 40 A.",
+      ),
+      docId: "pf4m-22f-um001e",
+    };
+    expect(rankFor("fues size for 240v .5hp", fiveHpRow, halfHpRow)[0]).toBe(halfHpRow);
+  });
+
+  it("parses fractional and mixed horsepower (1/2 hp, 1-1/2 hp, 1/3 hp) without denominator leakage (#6422 R2 F2)", () => {
+    const fracHalf = expandIndustrialQuery("fues size for 240v 1/2 hp");
+    const unicodeHalf = expandIndustrialQuery("fues size for 240v ½ hp");
+    const zeroHalf = expandIndustrialQuery("fues size for 240v 0.5hp");
+
+    expect(fracHalf.variants.at(-1)).toEqual(zeroHalf.variants.at(-1));
+    expect(unicodeHalf.variants.at(-1)).toEqual(zeroHalf.variants.at(-1));
+    expect(fracHalf.phrases).toEqual(zeroHalf.phrases);
+    expect(fracHalf.variants.join(" ")).toContain("0.5 HP");
+    expect(fracHalf.variants.join(" ")).toContain("0.4 kW");
+    expect(fracHalf.variants.join(" ")).not.toMatch(/(?<![\d.])2 HP\b|\b1\.5 kW\b/);
+
+    const mixedOneHalf = expandIndustrialQuery("fues size for 240v 1-1/2 hp");
+    const decimalOneHalf = expandIndustrialQuery("fues size for 240v 1.5hp");
+    expect(mixedOneHalf.variants.at(-1)).toEqual(decimalOneHalf.variants.at(-1));
+    expect(mixedOneHalf.phrases).toEqual(decimalOneHalf.phrases);
+    expect(mixedOneHalf.variants.join(" ")).toContain("1.5 HP");
+    expect(mixedOneHalf.variants.join(" ")).toContain("1.1 kW");
+
+    const unsupportedFrac = expandIndustrialQuery("fues size for 240v 1/3 hp");
+    expect(unsupportedFrac.variants.join(" ")).not.toMatch(/(?<![\d.])3 HP\b|\b2\.2 kW\b/);
+
+    const halfHpRow = {
+      ...m172Chunk(
+        18,
+        0.75,
+        "Fuse and Circuit Breaker Ratings — 200-240V AC Input: 22F-A2P5N103 0.4 kW (0.5 HP) — Max Fuse 10 A, Circuit Breaker 10 A.",
+      ),
+      docId: "pf4m-22f-um001e",
+    };
+    const twoHpRow = {
+      ...m172Chunk(
+        18,
+        0.85,
+        "Fuse and Circuit Breaker Ratings — 200-240V AC Input: 22F-A8P0N103 1.5 kW (2 HP) — Max Fuse 20 A, Circuit Breaker 20 A.",
+      ),
+      docId: "pf4m-22f-um001e",
+    };
+    expect(rankFor("fues size for 240v 1/2 hp", twoHpRow, halfHpRow)[0]).toBe(halfHpRow);
+  });
 });
 
 describe("shop-floor follow-up retrieval", () => {
