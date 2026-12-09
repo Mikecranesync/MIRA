@@ -27,6 +27,7 @@ export {
   createReadAloud,
   fixRefusalMessage,
   fixSymptomFor,
+  separateAdjacentCitations,
   serverTurnIdFor,
   speakableText,
   spokenAnswerText,
