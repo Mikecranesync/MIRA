@@ -8,15 +8,17 @@
 import { describe, expect, it } from "vitest";
 import {
   makeCitationNormalizer,
-  isRefusal,
-  isCitedPartialAnswer,
-  refusalVerdict,
-  stripOrphanCitationMarkers,
-  citationsUsedInAnswer,
   buildProviderMessages,
   isProviderCascadeError,
   makeGeneralBracketStripper,
 } from "../route";
+import {
+  citationsUsedInAnswer,
+  isCitedPartialAnswer,
+  isRefusal,
+  refusalVerdict,
+  stripOrphanCitationMarkers,
+} from "@/capabilities/answer-shape";
 import type { EvidenceCitation } from "@/lib/notebook-chat-types";
 import type { ChatHistoryTurn } from "@/lib/notebook-query";
 
@@ -30,14 +32,14 @@ const cite = (id: string): EvidenceCitation => ({
 });
 
 describe("makeCitationNormalizer", () => {
-  it("converts a plain fancy-bracket citation to [n]", () => {
+  it("converts a plain fancy-bracket citation to [n] without colliding with adjacent identifiers", () => {
     const n = makeCitationNormalizer();
-    expect(n.push("P042 sets decel【3】.") + n.flush()).toBe("P042 sets decel[3].");
+    expect(n.push("P042 sets decel【3】.") + n.flush()).toBe("P042 sets decel [3].");
   });
 
-  it("converts the gpt-oss file-citation form 【4†L1-L7】 to [4]", () => {
+  it("converts the gpt-oss file-citation form 【4†L1-L7】 to [4] with identifier separation", () => {
     const n = makeCitationNormalizer();
-    expect(n.push("shown by b002【4†L1-L7】 only") + n.flush()).toBe("shown by b002[4] only");
+    expect(n.push("shown by b002【4†L1-L7】 only") + n.flush()).toBe("shown by b002 [4] only");
   });
 
   it("handles a marker split across streamed deltas", () => {
@@ -47,6 +49,15 @@ describe("makeCitationNormalizer", () => {
     out += n.push("†L2-L4】 done");
     out += n.flush();
     expect(out).toBe("the ramp is P042 [3] done");
+  });
+
+  it("separates an attached provider marker split right after an identifier across deltas", () => {
+    const n = makeCitationNormalizer();
+    let out = n.push("reset state");
+    out += n.push("【1");
+    out += n.push("†L3-L4】.");
+    out += n.flush();
+    expect(out).toBe("reset state [1].");
   });
 
   it("leaves normal [n] markers untouched", () => {
@@ -214,6 +225,14 @@ describe("makeGeneralBracketStripper", () => {
     const s = makeGeneralBracketStripper();
     expect(s.push("terminal [A] and [B1]") + s.flush()).toBe("terminal [A] and [B1]");
   });
+
+  it("preserves split PLC indices and Markdown links while removing orphan citations", () => {
+    const s = makeGeneralBracketStripper();
+    const deltas = ["`FaultHistory", "[0", "]` and `Local:1:I.Data", "[3]`", " See [4]", "(/reference) [9]", " and the note【8", "】."];
+    expect(deltas.map(s.push).join("") + s.flush()).toBe(
+      "`FaultHistory[0]` and `Local:1:I.Data[3]` See [4](/reference) and the note.",
+    );
+  });
 });
 
 /**
@@ -267,6 +286,13 @@ describe("#3953 — a cited partial answer is not a refusal", () => {
     expect(refusalVerdict(CASE_3, { docGrounded: true, citations: [] })).toBe(true);
     // A [9] the model invented resolves to no shipped citation → still a refusal.
     expect(refusalVerdict("The tags are A, B and C [9]. The reference does not provide definitions.", { docGrounded: true, citations: cites })).toBe(true);
+  });
+
+  it("recognizes explicit missing-manual wording even with a lengthy uncited follow-up", () => {
+    const answer = "The requested code isn't listed in the manual [1]. " +
+      "Compare the exact model and manual revision before interpreting the code. ".repeat(6);
+    expect(answer.length).toBeGreaterThan(400);
+    expect(refusalVerdict(answer, { docGrounded: true, citations: cites })).toBe(true);
   });
 
   it("a plain grounded answer with no limitation clause is untouched by the guard", () => {

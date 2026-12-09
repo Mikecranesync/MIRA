@@ -918,7 +918,9 @@ describe("#5941 — one redraft after an unsafe verdict", () => {
     const r = await run(Q_FLAGGED);
     expect(redraftBodies).toHaveLength(0);
     expect(judgeBodies).toHaveLength(1);
-    expect(r.streamed).toBe(SAFETY_STOP);
+    expect(r.streamed).toBe(
+      `⚠️ Give the electrical equipment a wide berth and follow the site's emergency reporting procedure.\n\n${SAFETY_STOP}`,
+    );
     expect(r.outcome.semantic_redraft).toBeUndefined();
   });
 
@@ -2701,7 +2703,8 @@ describe("#6048 — a body cancel after the commit still persists the packet and
 //     fixed violation code (never answer text).
 // Present only when semantic_redraft is stopped_check; never any redraft text.
 // ─────────────────────────────────────────────────────────────────────────────
-import { refusalVerdict, isUncitedDocumentClaim } from "@/app/api/equipment-notebooks/[id]/chat/route";
+import { isUncitedDocumentClaim } from "@/app/api/equipment-notebooks/[id]/chat/route";
+import { refusalVerdict } from "@/capabilities/answer-shape";
 import { ratingColumnFinding } from "@/capabilities/rating-column";
 
 /** Distinctive token placed in every redraft below: it must appear in no packet, history row or log line. */

@@ -73,6 +73,15 @@ beforeEach(() => {
 });
 
 describe("POST /api/hub/ask — provider exhaustion (M5)", () => {
+  it("leads with the propane leak warning when no manual or provider is available", async () => {
+    cascade.cascadeComplete.mockResolvedValue(null);
+    const res = await POST(req({ question: "I smell propane near the Raypak heater." }));
+    expect(res.status).toBe(503);
+    const body = await res.json();
+    expect(body.answer).toMatch(/^⚠️.*leave the area immediately/i);
+    expect(body.citations).toEqual([]);
+  });
+
   it("answers 503 with the documented body when every provider is unreachable", async () => {
     cascade.cascadeComplete.mockResolvedValue(null);
     const res = await POST(req({ question: QUESTION }));
@@ -93,7 +102,7 @@ describe("POST /api/hub/ask — citation wiring (M6)", () => {
       chunk({ content: "same page, second excerpt" }),
       chunk({ sourceUrl: "https://example.test/b.pdf", sourcePage: 9, title: "other" }),
     ]);
-    cascade.cascadeComplete.mockResolvedValue({ content: "Clear it via P037 [2].", provider: "groq" });
+    cascade.cascadeComplete.mockResolvedValue({ content: "Clear it via P037 [2] [8].", provider: "groq" });
 
     const res = await POST(req({ question: QUESTION }));
     expect(res.status).toBe(200);
@@ -103,6 +112,14 @@ describe("POST /api/hub/ask — citation wiring (M6)", () => {
     // [1] = a.pdf p4 (two excerpts collapse to one source); [2] = b.pdf p9. Only [2] was cited.
     expect(body.citations).toHaveLength(1);
     expect(body.citations[0]).toMatchObject({ index: 2, url: "https://example.test/b.pdf", page: 9 });
+  });
+
+  it("strips a real source number from a missing-manual refusal", async () => {
+    rag.retrieveManualChunks.mockResolvedValue([chunk({})]);
+    cascade.cascadeComplete.mockResolvedValue({ content: "That setting is not in the manual [1].", provider: "groq" });
+    const body = await (await POST(req({ question: QUESTION }))).json();
+    expect(body.answer).toBe("That setting is not in the manual.");
+    expect(body.citations).toEqual([]);
   });
 
   it("ships no citation when the answer cites nothing, even with chunks retrieved", async () => {
@@ -229,6 +246,22 @@ describe("POST /api/hub/ask — L0 unbound generative Ask (ChatGPT-first lock)",
 });
 
 describe("POST /api/hub/ask — safety flag frames the general path, it never blocks it (security-boundaries.md, owner decision 2026-09-27)", () => {
+  it.each([
+    ["There is a gas leak by the heater.", ["leave the area immediately"]],
+    ["There was an arc flash and the CO alarm is sounding.", ["wide berth", "move to fresh air immediately"]],
+    ["I smell propane and the CO alarm is sounding.", ["leave the area immediately", "move to fresh air immediately"]],
+  ])("keeps every active incident warning for %s", async (question, warnings) => {
+    const res = await POST(req({ question }));
+    expect(res.status).toBe(200);
+    const { answer } = await res.json();
+    const [messages] = cascade.cascadeComplete.mock.calls[0] as [Array<{ role: string; content: string }>];
+    const system = messages.filter((message) => message.role === "system").map((message) => message.content).join("\n");
+    for (const warning of warnings) {
+      expect(answer).toContain(warning);
+      expect(system).toContain(warning);
+    }
+  });
+
   it("a hazard report is DETECTED (X-Safety-Flag header, flag directive in the system prompt) but still answers — the rate limiter, retrieval and the provider all still run", async () => {
     // OWNER DECISION 2026-09-27 (Mike): "no answer blocking, just safety flags".
     // Detection is unchanged (same trigger the classifier always matched on
