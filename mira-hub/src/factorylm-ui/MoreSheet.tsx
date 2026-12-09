@@ -112,18 +112,21 @@ export function moreDestinations(me: Me, labs: boolean) {
 
 /**
  * "v3.478.2 · 27d4cd2" from the /api/version payload (#6408), so a tester can say
- * which build they are on. Null when the version is missing or "unknown" (a build
- * with no identity), or the payload is not an object. A missing or "unknown"
- * commit leaves just the version.
+ * which build they are on. On staging builds where `version` is missing or
+ * "unknown" but `gitSha` is present (#6419), falls back to "build 27d4cd2".
+ * Null only when neither version nor gitSha identifies a build, or the payload
+ * is not an object.
  */
 export function versionLabel(payload: unknown): string | null {
   if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return null;
   const { version, gitSha } = payload as { version?: unknown; gitSha?: unknown };
   const v = typeof version === "string" ? version.trim() : "";
-  if (!v || v.toLowerCase() === "unknown") return null;
-  const label = /^v/i.test(v) ? v : `v${v}`;
   const sha = typeof gitSha === "string" ? gitSha.trim() : "";
-  return sha && sha.toLowerCase() !== "unknown" ? `${label} · ${sha.slice(0, 7)}` : label;
+  const hasVersion = Boolean(v) && v.toLowerCase() !== "unknown";
+  const hasSha = Boolean(sha) && sha.toLowerCase() !== "unknown";
+  if (!hasVersion) return hasSha ? `build ${sha.slice(0, 7)}` : null;
+  const label = /^v/i.test(v) ? v : `v${v}`;
+  return hasSha ? `${label} · ${sha.slice(0, 7)}` : label;
 }
 
 export default function MoreSheet({ onClose }: { onClose: () => void }) {
