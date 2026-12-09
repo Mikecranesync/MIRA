@@ -13,6 +13,7 @@ import {
   buildRetrievalQuery,
   asksAboutElectricalHazard,
   buildTopicHint,
+  isBareReferentialFollowup,
   classifyBroad,
   classifyCoverage,
   ensureFacetRepresentation,
@@ -948,5 +949,152 @@ describe("overnight technician questions #6310, #6342 and #6343", () => {
     const variants = expandIndustrialQuery("Latch tripped on relay 1. How do I reset it?").variants.join(" ");
     expect(variants).toContain("relay latch manual deactivation");
     expect(variants).toContain("front buttons validate");
+  });
+});
+
+// #6401: a short NEW question that states its own subject must not inherit the
+// previous thread's search words (misspelled subject words are why topicTerms is empty).
+describe("short self-contained questions do not inherit the thread (#6401)", () => {
+  const h = (...t: Array<["user" | "assistant", string]>): ChatHistoryTurn[] =>
+    t.map(([role, content]) => ({ role, content }));
+  const startupThread = h(
+    ["user", "drv wont strt aftr power cyc wat do"],
+    ["assistant", "Check the start source and that the drive is not faulted [1]."],
+    ["user", "wat size fues for 240v 1hp"],
+    ["assistant", "The excerpts do not give the fuse size."],
+  );
+  const rs485Thread = h(
+    ["user", "how do I wire RS-485 to the drive"],
+    ["assistant", "Use shielded 2-conductor cable on the RS-485 (DSI) port, terminal 16 to PE [1]."],
+    ["user", "what about shielding"],
+    ["assistant", "Ground the shield at one end [1]."],
+    ["user", "and max length"],
+    ["assistant", "The manual gives no fixed RS-485 maximum length [1]."],
+  );
+  const faultThread = h(
+    ["user", "what does F0004 mean on this drive"],
+    ["assistant", "F0004 is UnderVoltage [1]."],
+  );
+
+  it("does not carry start-up words into 'motr hums but dont turn'", () => {
+    const m = "motr hums but dont turn";
+    const q = buildRetrievalQuery(m, startupThread);
+    expect(q).toBe(m);
+    expect(q).not.toMatch(/\b(drv|strt|power|cyc)\b/i);
+    expect(isBareReferentialFollowup(m)).toBe(false);
+    expect(classifyIntent(q)).toBe(classifyIntent(m));
+    expect(buildTopicHint(m, startupThread)).toBe("");
+  });
+
+  it("does not carry RS-485 into 'whats the fan fuse rateing'", () => {
+    const m = "whats the fan fuse rateing";
+    const q = buildRetrievalQuery(m, rs485Thread);
+    expect(q).toBe(m);
+    expect(q).not.toMatch(/RS-485/i);
+    expect(isBareReferentialFollowup(m)).toBe(false);
+    expect(classifyIntent(q)).toBe(classifyIntent(m));
+    expect(classifyIntent(q)).not.toBe("comm");
+    expect(buildTopicHint(m, rs485Thread)).toBe("");
+  });
+
+  it.each(["motor hums", "fan wont spin"])("leaves '%s' unchanged after an RS-485 thread", (m) => {
+    expect(buildRetrievalQuery(m, rs485Thread)).toBe(m);
+    expect(isBareReferentialFollowup(m)).toBe(false);
+    expect(classifyIntent(buildRetrievalQuery(m, rs485Thread))).toBe(classifyIntent(m));
+    expect(buildTopicHint(m, rs485Thread)).toBe("");
+  });
+
+  // #6409 R1 F2: causal "why" questions that name an independent subject stay
+  // self-contained instead of inheriting the prior thread's topic tokens.
+  it.each([
+    "why does motor hum?",
+    "why does the motor hum?",
+    "why is the fan loud?",
+    "why did the breaker trip?",
+    "why is the pump overheating?",
+    "why wont the fan spin?",
+    "why does the cooling fan hum loudly?",
+  ])("does not carry RS-485 into causal subject question '%s' (R1 F2)", (m) => {
+    const q = buildRetrievalQuery(m, rs485Thread);
+    expect(q).toBe(m);
+    expect(q).not.toMatch(/RS-485/i);
+    expect(isBareReferentialFollowup(m)).toBe(false);
+    expect(buildTopicHint(m, rs485Thread)).toBe("");
+  });
+
+  // Controls: genuine follow-ups still carry the thread.
+  it.each([
+    "what about shielding",
+    "and max length",
+    "max length",
+    // #6409 R1 F1: omitted-object modal/action asks & elliptical A-or-B choices
+    "can I daisy chain?",
+    "can we daisy chain?",
+    "two wire or four wire",
+    "2 wire or 4 wire?",
+    "2-wire or 4-wire",
+    "half or full duplex?",
+    "npn or pnp?",
+    "sinking or sourcing",
+    "star or daisy chain?",
+    "shielded or unshielded?",
+    "normally open or normally closed",
+    "should I terminate both ends?",
+    "do I need a terminator?",
+    "do I need a terminating resistor?",
+    "do I need bias resistors?",
+    "what baud rate?",
+    "what wire gauge?",
+    "why daisy chain?",
+    "why terminate both ends?",
+    "can I daisy chain the drives?",
+    "can I power cycle?",
+    "can I auto reset?",
+  ])(
+    "still carries RS-485 and topic hint for the follow-up '%s' (R1 F1)",
+    (m) => {
+      expect(buildRetrievalQuery(m, rs485Thread)).toMatch(/RS-485/);
+      expect(buildTopicHint(m, rs485Thread)).toMatch(/RS-485/);
+      expect(isBareReferentialFollowup(m)).toBe(true);
+    },
+  );
+
+  it.each([
+    "how do i reset",
+    "why?",
+    "why not?",
+    "why though?",
+    "why is that?",
+    "why does it happen?",
+    "why did it trip?",
+    "why so long?",
+  ])("still carries the fault code for '%s'", (m) => {
+    expect(buildRetrievalQuery(m, faultThread)).toMatch(/F0004/);
+    expect(buildTopicHint(m, faultThread)).toMatch(/F0004/);
+    expect(isBareReferentialFollowup(m)).toBe(true);
+  });
+
+  it("keeps genuinely self-contained symptom controls with action words", () => {
+    for (const m of ["motor wont run", "motor wont stop", "valve is open", "resistor burnt"]) {
+      expect(buildRetrievalQuery(m, rs485Thread)).toBe(m);
+      expect(buildTopicHint(m, rs485Thread)).toBe("");
+      expect(isBareReferentialFollowup(m)).toBe(false);
+    }
+  });
+
+  it("leaves the short drop-count follow-up exactly as before", () => {
+    expect(buildRetrievalQuery("how many drops", rs485Thread)).toBe("how many drops RS-485");
+  });
+});
+
+describe("#6401 control: a terse fault-code follow-up still carries the thread's code", () => {
+  // Hosted Hub Unit Tests caught this at 34f5ecc90: "overcurrent oC fault" names
+  // recognised topic words and a code, so it must keep the code-follow-up path.
+  it("overcurrent oC fault after an F0004 turn still contains F0004", () => {
+    const thread: ChatHistoryTurn[] = [
+      { role: "user", content: "PowerFlex 525 fault F0004 on startup" },
+      { role: "assistant", content: "F0004 on the PowerFlex 525 is an undervoltage fault; check the DC bus." },
+    ];
+    expect(buildRetrievalQuery("overcurrent oC fault", thread)).toContain("F0004");
   });
 });
