@@ -405,6 +405,45 @@ describe("G01 diagnostic rows through the notebook POST", () => {
     }));
   });
 
+  it("withholds an F004 procedure step that another chunk of the same page prohibits (#6430 F1)", async () => {
+    const table = { ...OWN, sourcePage: 2, tableModels: null, content: [
+      "F003 Power Loss Check the input fuses.",
+      "F004 UnderVoltage Monitor incoming AC line voltage.",
+      "F005 OverVoltage Extend deceleration time.",
+    ].join("\n") };
+    const procedure = { ...table, content: "F004 troubleshooting\nCheck the input fuses." };
+    const prohibition = { ...table, content: "Do not check the input fuses." };
+    for (const page of [[procedure, prohibition], [prohibition, procedure]]) {
+      vi.clearAllMocks();
+      retrievalReports(null, [table, ...page]);
+      const attrs = await gateAttrs("PowerFlex 525 F004, what should I check?", "Check the input fuses [1].", (stream) => {
+        expect(stream).not.toContain("Check the input fuses");
+      });
+      expect(attrs["mira.answer_gate.reason"]).toBe("unsupported-specificity:diagnostic-row");
+      expect(domainMock.recordTurn).not.toHaveBeenCalledWith(TENANT_A, NB, expect.objectContaining({
+        answerText: expect.stringContaining("Check the input fuses"),
+      }));
+    }
+  });
+
+  it("streams the F004 procedure step when the same page's other chunk negates something else (#6430 F1 control)", async () => {
+    const table = { ...OWN, sourcePage: 2, tableModels: null, content: [
+      "F003 Power Loss Check the input fuses.",
+      "F004 UnderVoltage Monitor incoming AC line voltage.",
+      "F005 OverVoltage Extend deceleration time.",
+    ].join("\n") };
+    retrievalReports(null, [table, { ...table, content: "F004 troubleshooting\nCheck the input fuses." },
+      { ...table, content: "Do not touch the heatsink while it is hot." }]);
+    const attrs = await gateAttrs("PowerFlex 525 F004, what should I check?", "Check the input fuses [1].", (stream) => {
+      expect(stream).toContain("Check the input fuses");
+    });
+    expect(attrs["mira.answer_gate.reason"]).not.toBe("unsupported-specificity:diagnostic-row");
+    expect(domainMock.recordTurn).toHaveBeenCalledWith(TENANT_A, NB, expect.objectContaining({
+      answerStatus: "answered",
+      answerText: expect.stringContaining("Check the input fuses"),
+    }));
+  });
+
   it("withholds the F003 step when no F004 procedure prints it (R6 F14 control)", async () => {
     retrievalReports(null, [{ ...OWN, sourcePage: 2, tableModels: null, content: [
       "F003 Power Loss Check the input fuses.",

@@ -78,6 +78,11 @@ const CODE_ROW_START = new RegExp(CODE_ROW.source, "i");
 const LED_STATE = /\b(flashing|flashes|flash|blinking|blinks|blink|solid|steady|on|off)\b/i;
 
 const FLASH_RATE = String.raw`fast|rapid(?:ly)?|quick(?:ly)?|slow(?:ly)?`;
+const LED_STATE_WORD = String.raw`flashing|flashes|flash|blinking|blinks|blink|solid|steady|on|off`;
+/** One state grammar for labeled rows, table cells and questions: a printed rate may come before
+ *  or after the state word ("slow flashing", "flashing slowly"). A trailing rate that a following
+ *  state word claims ("fast flashing slow flashing") stays with that next state (#6430 F2). */
+const LED_STATE_PHRASE = String.raw`(?:(?:${FLASH_RATE})[ \t]+)?(?:${LED_STATE_WORD})\b(?:[ \t]+(?:${FLASH_RATE})\b(?![ \t]+(?:(?:${FLASH_RATE})[ \t]+)*(?:${LED_STATE_WORD})\b))?`;
 
 /** A printed flash rate is part of the state: fast and slow flashing mean different things (R6 F15). */
 function ledState(value: string): string {
@@ -88,12 +93,14 @@ function ledState(value: string): string {
   return rate ? (rate.startsWith("slow") ? "flashing-slow" : "flashing-fast") : "flashing";
 }
 
-/** A state with no printed rate matches either rate; an explicit rate never matches the other. */
-export function sameLedState(question: string, row: string): boolean {
+/** A state with no printed rate matches either rate; an explicit rate never matches the other.
+ *  With `rated`, a rate the question names needs a row that prints that rate (#6430 F2). */
+export function sameLedState(question: string, row: string, rated = false): boolean {
   const asked = question.split("/");
   const printed = row.split("/");
   return asked.length === printed.length && asked.every((state, index) => state === printed[index] ||
-    (state === "flashing" && printed[index].startsWith("flashing-")) || (printed[index] === "flashing" && state.startsWith("flashing-")));
+    (state === "flashing" && printed[index].startsWith("flashing-")) ||
+    (!rated && printed[index] === "flashing" && state.startsWith("flashing-")));
 }
 
 type DiagnosticRowScope = { own: string[]; adjacent: string[]; excerpt: string };
@@ -134,16 +141,16 @@ function codeRows(text: string, key: string): DiagnosticRow[] {
 }
 
 const LED_COMMENT = /^(?:COMMENTS?|MEANING|DESCRIPTION)$/;
-const LED_CELL_TEXT = String.raw`(?:(?:(?:red|green|yellow|amber|orange|blue|white|fast|slow|rapid(?:ly)?)[ \t]+)*${LED_STATE.source}(?:[ \t]*\(\d+\))?|\(\d+\)|[-–—*])`;
+const LED_CELL_TEXT = String.raw`(?:(?:(?:red|green|yellow|amber|orange|blue|white)[ \t]+)*${LED_STATE_PHRASE}(?:[ \t]*\(\d+\))?|\(\d+\)|[-–—*])`;
 const LED_CELL = new RegExp(`^(?:${LED_CELL_TEXT})?$`, "i");
 const LED_ROW_PREFIX = new RegExp(String.raw`^\s*((?:${LED_CELL_TEXT}[ \t]+)+)`, "i");
 const LED_FLAT_CELL = new RegExp(LED_CELL_TEXT, "gi");
-const LED_LABELED_ROW = /^\s*\|?\s*(RUN|ERR|COM|CH\d+)\s*(?:LED\b)?[ \t|:–-]+(?:(?:red|green|yellow)\b[ \t|:–-]+)?(flashing|blinking|steady|solid|on|off)\b/i;
+const LED_LABELED_ROW = new RegExp(String.raw`^\s*\|?\s*(RUN|ERR|COM|CH\d+)\s*(?:LED\b)?[ \t|:–-]+(?:(?:red|green|yellow)\b[ \t|:–-]+)?(${LED_STATE_PHRASE})`, "i");
 
 type LampState = { lamp: string; state: string; negated: boolean };
 
 const LED_LAMP = /^(?:RUN|ERR|COM|CH\d+)$/;
-const LED_NAMED_STATE = new RegExp(String.raw`\b(RUN|ERR|COM|CH\d+)[ \t]*(?:LED\b[ \t]*)?(?:is[ \t]+)?[ \t:–-]*(?:(not|isn['’]t)[ \t]+)?((?:(?:${FLASH_RATE})[ \t]+)?(?:flashing|flashes|flash|blinking|blinks|blink|solid|steady|on|off)(?:[ \t]+(?:${FLASH_RATE})\b)?)\b`, "gi");
+const LED_NAMED_STATE = new RegExp(String.raw`\b(RUN|ERR|COM|CH\d+)[ \t]*(?:LED\b[ \t]*)?(?:is[ \t]+)?[ \t:–-]*(?:(not|isn['’]t)[ \t]+)?(${LED_STATE_PHRASE})`, "gi");
 /** A second state joined to a named lamp's state without its own lamp name. */
 /** A second rate ("flashing fast or slow") is an alternative too, not one row (R6 F15). */
 const COORDINATED_STATE = new RegExp(String.raw`^(?:[ \t]*[,/][ \t]*|[ \t]+(?:or|and|nor|vs\.?|versus)[ \t]+)(?:(?:is|it['’]?s)[ \t]+)?(?:(?:not|isn['’]t)[ \t]+)?(?:flashing|flashes|flash|blinking|blinks|blink|solid|steady|on|off|${FLASH_RATE})\b`, "i");
@@ -225,7 +232,11 @@ function ledRows(lines: string[], indicators: readonly LampState[]): DiagnosticR
 
 function matchRows(rows: DiagnosticRow[], key: string): DiagnosticRowScope | null {
   if (rows.length === 0) return null;
-  const own = rows.filter((row) => sameLedState(key, row.key));
+  // A rate the question names needs a row printing that rate whenever the table prints rates for
+  // that lamp; a table that prints no rate keeps its plain flashing row (#6430 F2).
+  const askedRates = key.split("/").map((state) => state.startsWith("flashing-"));
+  const rated = rows.some((row) => row.key.split("/").some((state, index) => askedRates[index] && state.startsWith("flashing-")));
+  const own = rows.filter((row) => sameLedState(key, row.key, rated));
   return {
     own: own.map((row) => row.text),
     adjacent: rows.filter((row) => !own.includes(row)).map((row) => row.text),

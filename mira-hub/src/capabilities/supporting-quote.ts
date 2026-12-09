@@ -799,22 +799,33 @@ function faithfulClause(claim: string, source: string): boolean {
 }
 
 /** A separately cited procedure must affirm the same clause under the exact fault identifier. */
-function citedFaultProcedureSupports(region: string, passages: readonly string[], faultCode: string, ownRows: readonly string[]): boolean {
+function citedFaultProcedureSupports(
+  region: string,
+  passages: readonly string[],
+  faultCode: string,
+  ownRows: readonly string[],
+  pagePassages: readonly string[] = passages,
+): boolean {
   if (hasNegation(region)) return false;
   const claim = faultClause(region);
   if (!claim) return false;
-  // diagnosticEvidence keeps a recovered procedure as its own paragraph under the row's citation.
-  // Read each paragraph as a passage too, so the selected row's wording can't veto it (R6 F14);
-  // a statement anywhere on the page that negates the step, or the fault outside the selected
-  // row's own text, still blocks it.
-  return passages.some((passage) => {
+  // A statement anywhere on the cited physical page that negates the step, or the fault outside
+  // the selected row's own text, blocks it. The veto reads every chunk of the page, including
+  // chunks the scoped view dropped, before any passage may support the step (#6430 F1).
+  const vetoed = [...pagePassages, ...passages].some((passage) => {
     const page = passage.slice(0, MODEL_VISIBLE_CHARS);
-    if (regions(page).some(([start, end]) => {
+    return regions(page).some(([start, end]) => {
       const statement = page.slice(start, end);
       if (!hasNegation(statement)) return false;
       if ((" " + faultClause(statement) + " ").includes(" " + claim + " ")) return true;
       return diagnosticFaultCodes(statement).includes(faultCode) && !ownRows.some((row) => row.includes(statement.trim()));
-    })) return false;
+    });
+  });
+  if (vetoed) return false;
+  // diagnosticEvidence keeps a recovered procedure as its own paragraph under the row's citation.
+  // Read each paragraph as a passage too, so the selected row's wording can't veto it (R6 F14).
+  return passages.some((passage) => {
+    const page = passage.slice(0, MODEL_VISIBLE_CHARS);
     const paragraphs = page.split(/\r?\n[ \t]*\r?\n/);
     return [page, ...(paragraphs.length > 1 ? paragraphs : [])].some((text) => procedureSupports(text));
   });
@@ -855,6 +866,13 @@ export function diagnosticRowSupportGaps(
   const alternatives = supportTerms(scopes.flatMap((scope) => scope.adjacent).join(" "))
     .filter((term) => !termOnPage(term, targetTerms) && !termOnPage(term, DIAGNOSTIC_CONTEXT_TERMS));
   const pages = pagesByCitation(visible);
+  // Every original chunk of each cited physical page, for the procedure veto (#6430 F1).
+  const originalPages = new Map<string, string[]>();
+  for (const chunk of modelVisibleChunks(original)) {
+    const key = citationSourceKey(chunk);
+    originalPages.set(key, [...(originalPages.get(key) ?? []), chunk.content]);
+  }
+  const pageKeys = [...new Set(modelVisibleChunks(visible).map((chunk) => citationSourceKey(chunk)))];
   const questionTerms = supportTerms(question);
   const askedLamps = diagnosticLampConditions(question);
   const faultCodes = diagnosticFaultCodes(question);
@@ -872,7 +890,8 @@ export function diagnosticRowSupportGaps(
     const citesOwnRow = ids.some((id) => pages[Number(id) - 1]?.some((text) => own.some((row) => text.includes(row))));
     const wrongRow = namesAdjacentRow || (namesOwnRow && ids.length > 0 && !citesOwnRow);
     const separatelySupported = wrongRow && faultCode !== null && ids.length > 0 && ids.every((id) =>
-      citedFaultProcedureSupports(region, pages[Number(id) - 1] ?? [], faultCode, own));
+      citedFaultProcedureSupports(region, pages[Number(id) - 1] ?? [], faultCode, own,
+        originalPages.get(pageKeys[Number(id) - 1] ?? "") ?? []));
     if (wrongState || (wrongRow && !separatelySupported)) {
       for (const id of ids.length > 0 ? ids : [""]) gaps.set(id, { citationId: id, reason: "row" });
     }

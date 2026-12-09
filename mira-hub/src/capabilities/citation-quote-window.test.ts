@@ -255,6 +255,46 @@ describe("G01 diagnostic row boundaries", () => {
     }
   });
 
+  it("keeps the printed flash rate in every LED row layout (#6430 F2)", () => {
+    const slowMeaning = "Firmware update in progress. Wait for it to finish.";
+    const fastMeaning = "Communication lost. Check the network cable.";
+    const layouts: Record<string, string[]> = {
+      "labeled, rate after": [`ERR flashing slowly: ${slowMeaning}`, `ERR flashing quickly: ${fastMeaning}`, "ERR off: Normal operation."],
+      "labeled, rate before": [`ERR slow flashing - ${slowMeaning}`, `ERR fast flashing - ${fastMeaning}`, "ERR off - Normal operation."],
+      "labeled, color and rate": [`ERR LED red blinking slowly: ${slowMeaning}`, `ERR LED red blinking rapidly: ${fastMeaning}`, "ERR LED off: Normal operation."],
+      "piped, rate after": ["RUN | ERR | Comments", `On | Flashing slowly | ${slowMeaning}`, `On | Flashing quickly | ${fastMeaning}`, "On | Off | Normal operation."],
+      "piped, quick before": ["RUN | ERR | Comments", `On | Slow flashing | ${slowMeaning}`, `On | Quick flashing | ${fastMeaning}`, "On | Off | Normal operation."],
+      "flat, rate after": ["RUN ERR COMMENTS", `On Flashing slowly ${slowMeaning}`, `On Flashing quickly ${fastMeaning}`, "On Off Normal operation."],
+    };
+    for (const [layout, lines] of Object.entries(layouts)) {
+      const chunks = cite(lines.join("\n"));
+      const read = (question: string) => diagnosticEvidence(chunks, question).map((c) => c.content).join("\n");
+      for (const slow of ["SCY ERR is flashing slowly, what does that mean?", "SCY ERR slow flashing, what does that mean?"]) {
+        expect(read(slow), `${layout}: ${slow}`).toContain("Firmware update in progress");
+        expect(read(slow), `${layout}: ${slow}`).not.toContain("Communication lost");
+        expect(citationSupportGaps("A slow ERR flash means a firmware update is in progress [1].", chunks, slow), layout).toEqual([]);
+        expect(citationSupportGaps("It means communication was lost; check the network cable [1].", chunks, slow), layout)
+          .toContainEqual({ citationId: "1", reason: "row" });
+      }
+      expect(read("SCY ERR flashing fast, what does that mean?"), layout).not.toContain("Firmware update");
+      // Control: an unspecified rate keeps both alternatives and drops the off row.
+      const either = read("SCY ERR flashing, what does that mean?");
+      expect(either, layout).toContain("Communication lost");
+      expect(either, layout).toContain("Firmware update in progress");
+      expect(either, layout).not.toContain("Normal operation");
+    }
+    // A rate the question names needs a row that prints it, when the table prints rates at all.
+    const mixed = cite([`ERR flashing slowly: ${slowMeaning}`, `ERR flashing: ${fastMeaning}`, "ERR off: Normal operation."].join("\n"));
+    const slowText = diagnosticEvidence(mixed, "SCY ERR is flashing slowly, what does that mean?").map((c) => c.content).join("\n");
+    expect(slowText).toContain("Firmware update in progress");
+    expect(slowText).not.toContain("Communication lost");
+    // Control: with no printed rate anywhere, a rated question still gets the flashing row.
+    const plain = cite([`ERR flashing: ${fastMeaning}`, "ERR off: Normal operation."].join("\n"));
+    const plainText = diagnosticEvidence(plain, "SCY ERR is flashing slowly, what does that mean?").map((c) => c.content).join("\n");
+    expect(plainText).toContain("Communication lost");
+    expect(plainText).not.toContain("Normal operation");
+  });
+
   it("accepts a same-chunk F004 step that an adjacent row also prints (R6 F14)", () => {
     // The selected row's own wording can carry a negation or name another code; merged into one
     // passage with the procedure, that wording used to veto the procedure's exception.
@@ -286,6 +326,34 @@ describe("G01 diagnostic row boundaries", () => {
           .toContainEqual({ citationId: "1", reason: "row" });
       }
     }
+  });
+
+  it("lets a prohibition in any chunk of the cited page veto the F004 procedure (#6430 F1)", () => {
+    const table = { content: "F003 Power Loss Check the input fuses.\nF004 UnderVoltage Monitor incoming AC line voltage.\nF005 OverVoltage Extend deceleration time.", sourcePage: 2, sourceUrl: "manual.pdf" };
+    const procedure = { ...table, sourcePage: 3, content: "F004: Troubleshooting\nCheck the input fuses." };
+    const answer = "Check the input fuses [2].";
+    // Precondition: the procedure alone supports the step under its own citation.
+    expect(citationSupportGaps(answer, [table, procedure], f004Question)).toEqual([]);
+    for (const prohibition of [
+      "Do not check the input fuses.",
+      "Never check the input fuses while the drive is powered.",
+      "This procedure does not apply to F004.",
+    ]) {
+      const other = { ...procedure, content: prohibition };
+      // Either chunk order on the same physical page.
+      for (const page of [[procedure, other], [other, procedure]]) {
+        expect(citationSupportGaps(answer, [table, ...page], f004Question)).toContainEqual({ citationId: "2", reason: "row" });
+      }
+      // The route's scoped view can drop the prohibiting chunk; the original page still vetoes.
+      expect(diagnosticRowSupportGaps(answer, [table, procedure, other], [table, procedure], f004Question))
+        .toContainEqual({ citationId: "2", reason: "row" });
+    }
+    // Controls: an unrelated negation on the page, or a prohibition on another page, is no veto.
+    const unrelated = { ...procedure, content: "Do not touch the heatsink while it is hot." };
+    expect(citationSupportGaps(answer, [table, procedure, unrelated], f004Question)).toEqual([]);
+    expect(diagnosticRowSupportGaps(answer, [table, procedure, unrelated], [table, procedure], f004Question)).toEqual([]);
+    const elsewhere = { ...procedure, sourcePage: 4, content: "Do not check the input fuses." };
+    expect(diagnosticRowSupportGaps(answer, [table, procedure, elsewhere], [table, procedure], f004Question)).toEqual([]);
   });
 
   it("keeps an F004 procedure that shares the table's chunk (R5 F13)", () => {
