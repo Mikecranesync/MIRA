@@ -51,13 +51,17 @@ function htmlHead(opts: {
   description: string;
   canonical: string;
   ogType?: string;
+  robots?: string;
   jsonLd?: string;
 }): string {
+  const robotsMeta = opts.robots
+    ? `\n  <meta name="robots" content="${escAttr(opts.robots)}">`
+    : "";
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">${robotsMeta}
   <title>${escHtml(opts.title)}</title>
   <meta name="description" content="${escAttr(opts.description)}">
   <link rel="canonical" href="${escAttr(opts.canonical)}">
@@ -135,7 +139,13 @@ function oemGuideCallout(fc: FaultCode): string {
   if (s.startsWith("gs20-")) {
     return `<div class="callout info">
       <div class="callout-label">OEM Reference</div>
-      <p>Also working with AutomationDirect DuraPulse drives? See the <a href="/durapulse-gs10-fault-codes">DuraPulse GS10 Fault Code Guide</a> or browse all <a href="/equipment">OEM equipment guides</a>.</p>
+      <p>Also working with AutomationDirect DuraPulse drives? See the <a href="/durapulse-gs10-fault-codes">DuraPulse GS10 Fault Code Guide</a>, <a href="/durapulse-gs10-oca-ovd">GS10 ocA / ovd troubleshooting</a>, or browse all <a href="/equipment">OEM equipment guides</a>.</p>
+    </div>`;
+  }
+  if (s.startsWith("yaskawa-")) {
+    return `<div class="callout info">
+      <div class="callout-label">OEM Reference</div>
+      <p>Working on a Yaskawa GA500 drive? See our verified OEM guides for <a href="/yaskawa-ga500-oc">GA500 oC Overcurrent</a>, <a href="/yaskawa-ga500-ov">GA500 ov Overvoltage</a>, and <a href="/yaskawa-ga500-oh">GA500 oH Heatsink Overheat</a>, or browse all <a href="/equipment">OEM equipment guides</a>.</p>
     </div>`;
   }
   return `<div class="callout info">
@@ -415,7 +425,7 @@ ${scripts()}
 </html>`;
   }
 
-  return `${htmlHead({ title: `${fc.title} | FactoryLM`, description: fc.metaDescription, canonical, jsonLd })}
+  return `${htmlHead({ title: `${fc.title} | FactoryLM`, description: fc.metaDescription, canonical, robots: "noindex, follow", jsonLd })}
 <body>
 ${nav({ currentPath: "/blog" })}
 

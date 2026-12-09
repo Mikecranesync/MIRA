@@ -17,6 +17,7 @@ import {
 } from "./equipment-guides-data";
 import { createFactorylmMarketingRouter } from "./marketing-next";
 import { BLOG_POSTS } from "../data/blog-posts";
+import { BLOG_PERMANENT_REDIRECTS, blogRedirectPath } from "../data/blog-redirects";
 import { FAULT_CODES } from "../data/fault-codes";
 import {
   renderBlogIndex,
@@ -604,5 +605,91 @@ describe("Phase 1 SEO entity unification & cross-linking", () => {
       expect(article?.isPartOf?.["@id"]).toBe("https://factorylm.com/mira#software");
       expect(graph.some((n) => n["@type"] === "BreadcrumbList")).toBe(true);
     }
+  });
+});
+
+describe("Phase 2 thin fault-code consolidation & sitemap hygiene", () => {
+  const retiredVfdRedirects: ReadonlyArray<[string, string]> = [
+    ["powerflex-f012-overcurrent", "/powerflex-525-f012"],
+    ["powerflex-f013-ground-fault", "/powerflex-525-fault-codes"],
+    ["powerflex-f002-auxiliary-input", "/powerflex-525-fault-codes"],
+    ["powerflex-f033-auto-manual", "/powerflex-525-fault-codes"],
+    ["powerflex-f041-heatsink-overtemp", "/powerflex-525-fault-codes"],
+    ["powerflex-f064-software-overcurrent", "/powerflex-525-fault-codes"],
+    ["powerflex-f070-power-loss", "/powerflex-525-fault-codes"],
+    ["siemens-f07011-motor-overtemp", "/siemens-sinamics-g120-fault-codes"],
+    ["siemens-f01001-overcurrent", "/siemens-sinamics-g120-fault-codes"],
+    ["siemens-f07900-motor-locked-rotor", "/siemens-sinamics-g120-fault-codes"],
+    ["abb-acs880-fault-2310-overcurrent", "/abb-acs580-2310"],
+    ["abb-acs880-fault-3220-earth-fault", "/abb-acs580-fault-codes"],
+    ["abb-acs880-fault-7121-ai-supervision", "/abb-acs580-fault-codes"],
+  ];
+
+  test("all 13 duplicate VFD stubs 301-redirect to verified OEM guides and are removed from FAULT_CODES", () => {
+    const activeSlugs = new Set(FAULT_CODES.map((fc) => fc.slug));
+    for (const [slug, expectedTarget] of retiredVfdRedirects) {
+      expect(BLOG_PERMANENT_REDIRECTS[slug]).toBe(expectedTarget);
+      expect(blogRedirectPath(slug)).toBe(expectedTarget);
+      expect(activeSlugs.has(slug), `${slug} should be retired from FAULT_CODES`).toBe(false);
+    }
+    // Existing /blog/ slug redirect still resolves under /blog/
+    expect(blogRedirectPath("siemens-f30011-heatsink-overtemp")).toBe("/blog/siemens-g120c-f30011-line-phase-failure");
+
+    // Zero broken or redirecting internal references in FAULT_CODES or BLOG_POSTS
+    for (const fc of FAULT_CODES) {
+      for (const rel of fc.relatedCodes) {
+        expect(activeSlugs.has(rel), `${fc.slug} references retired/missing code ${rel}`).toBe(true);
+      }
+    }
+    for (const post of BLOG_POSTS) {
+      for (const rel of post.relatedFaultCodes) {
+        expect(activeSlugs.has(rel), `post ${post.slug} references retired/missing code ${rel}`).toBe(true);
+      }
+    }
+  });
+
+  test("unverified thin fault stubs emit noindex, follow and are excluded from /sitemap.xml while verified body pages stay indexed", async () => {
+    const legacyUrls = [
+      "/",
+      "/blog",
+      "/blog/fault-codes",
+      ...BLOG_POSTS.map((p) => `/blog/${p.slug}`),
+      ...FAULT_CODES.map((fc) => `/blog/${fc.slug}`),
+    ];
+    const legacyXml =
+      '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' +
+      legacyUrls.map((p) => `  <url>\n    <loc>https://factorylm.com${p}</loc>\n  </url>`).join("\n") +
+      "\n</urlset>\n";
+
+    const server = new Hono()
+      .route("/", createFactorylmMarketingRouter())
+      .get("/sitemap.xml", () =>
+        new Response(legacyXml, { headers: { "Content-Type": "application/xml; charset=utf-8" } }),
+      );
+
+    const liveXml = await (await server.request("/sitemap.xml")).text();
+
+    // Verified full-body fault article stays indexable and in /sitemap.xml
+    const verified = FAULT_CODES.find((fc) => fc.slug === "siemens-g120c-f30011-line-phase-failure")!;
+    expect(verified.body).toBeTruthy();
+    expect(renderFaultCodePage(verified, FAULT_CODES)).not.toContain('content="noindex');
+    expect(liveXml).toContain("<loc>https://factorylm.com/blog/siemens-g120c-f30011-line-phase-failure</loc>");
+
+    // Thin un-cited stubs emit noindex, follow and are dropped from /sitemap.xml
+    const thinStubs = FAULT_CODES.filter((fc) => !fc.body);
+    expect(thinStubs.length).toBeGreaterThan(20);
+    for (const fc of thinStubs) {
+      const html = renderFaultCodePage(fc, FAULT_CODES);
+      expect(html, `${fc.slug} should emit noindex, follow`).toContain('<meta name="robots" content="noindex, follow">');
+      expect(liveXml, `noindex stub ${fc.slug} must not appear in /sitemap.xml`).not.toContain(
+        `<loc>https://factorylm.com/blog/${fc.slug}</loc>`,
+      );
+    }
+
+    // Yaskawa stubs cross-link to the new PR #6382 GA500 guides
+    const yaskawaOc = FAULT_CODES.find((fc) => fc.slug === "yaskawa-oc-overcurrent")!;
+    const yaskawaHtml = renderFaultCodePage(yaskawaOc, FAULT_CODES);
+    expect(yaskawaHtml).toContain('href="/yaskawa-ga500-oc"');
+    expect(yaskawaHtml).toContain('href="/yaskawa-ga500-ov"');
   });
 });

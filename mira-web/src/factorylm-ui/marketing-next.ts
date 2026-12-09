@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { hubOrigin, hubUrl, PRODUCTION_HUB_ORIGIN } from "../capabilities/hub-origin.js";
 import { isCheckoutEnabled, miraCheckoutPriceId } from "../capabilities/checkout-gate.js";
 import { FAULT_GUIDES, FAULT_GUIDES_UPDATED } from "./fault-guides-data.js";
+import { FAULT_CODES } from "../data/fault-codes.js";
 import { renderOptionBPricingHtml } from "./pricing-plg.js";
 import { SITE_ORIGIN, escapeHtml, renderEquipmentGuideHtml, renderKnowledgeHubHtml } from "./content-system.js";
 import {
@@ -167,6 +168,9 @@ const RETIRED_FROM_SITEMAP = new Set([
   "/dashboard",
   "/billing",
   "/activated",
+  // Exclude thin un-cited /blog/<fault> stubs that emit `noindex, follow`
+  // (entries with a verified markdown `body` remain indexable and stay in sitemap.xml).
+  ...FAULT_CODES.filter((fc) => !fc.body).map((fc) => `/blog/${fc.slug.toLowerCase()}`),
 ]);
 
 /** The legacy sitemap, minus retired pages, plus every page this adapter serves.
