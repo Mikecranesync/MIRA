@@ -20,8 +20,16 @@
  * while Python routed it to industrial/educational handling (2026-08-04).
  */
 
-import { evaluate } from "../../../packages/mira-safety-guard/ts/index";
+import {
+  evaluate,
+  fuelGasSafetyMessage,
+  matchActiveSafetyIncidents,
+  matchFuelGasSafetyFlag,
+  type ActiveSafetyIncident,
+} from "../../../packages/mira-safety-guard/ts/index";
 import { SAFETY_PHRASES } from "./safety-phrases";
+
+export { fuelGasSafetyMessage, matchActiveSafetyIncidents };
 
 /**
  * Transcription of guardrails.py `SAFETY_KEYWORDS_IMMEDIATE` — do NOT
@@ -202,7 +210,11 @@ export function matchSafetyStop(text: string): string | null {
 
   for (const phrase of SAFETY_PHRASES) {
     if (msg.includes(phrase)) {
-      return EDUCATIONAL_QUESTION_RE.test(msg) ? null : phrase;
+      if (!EDUCATIONAL_QUESTION_RE.test(msg)) {
+        if (phrase === "gas leak" && matchFuelGasSafetyFlag(msg) === "fuel-gas-leak") return "fuel-gas-leak";
+        return phrase;
+      }
+      break;
     }
   }
 
@@ -213,7 +225,7 @@ export function matchSafetyStop(text: string): string | null {
   // unflagged. Word-bounded on purpose: "clock out", "block out" and
   // "lookout" are not lockout. Hub-side only — the parity test pins the
   // transcription list, and the bot engine is out of this change's scope.
-  return null;
+  return matchFuelGasSafetyFlag(msg);
 }
 
 /**
@@ -1002,15 +1014,36 @@ const HAZARD_BANNER_CLASSES: Array<{ re: RegExp; banner: string }> = [
 ];
 
 /** One-to-two-line hazard banner shown ABOVE the full answer. */
-export function hazardBanner(trigger: string): string {
+function primaryHazardBanner(trigger: string): string {
   const t = (trigger || "").toLowerCase();
+  const fuelGasWarning = fuelGasSafetyMessage(t);
+  if (fuelGasWarning) return `⚠️ ${fuelGasWarning}`;
   for (const c of HAZARD_BANNER_CLASSES) if (c.re.test(t)) return c.banner;
   return "⚠️ **Safety flag.** This task involves a hazard. Isolate and verify zero energy before hands-on work.";
+}
+
+/** Emergency guidance is independent of the primary safety branch. */
+export function activeSafetyIncidentBanner(incidents: readonly ActiveSafetyIncident[]): string | null {
+  return incidents.length ? incidents.map(({ message }) => `⚠️ ${message}`).join("\n\n") : null;
+}
+
+export function hazardBanner(trigger: string, incidents: readonly ActiveSafetyIncident[] = []): string {
+  const emergency = activeSafetyIncidentBanner(incidents);
+  if (emergency && incidents.some(({ id }) => id === trigger)) return emergency;
+  const primary = primaryHazardBanner(trigger);
+  return emergency ? `${emergency}\n\n${primary}` : primary;
 }
 
 /** Prompt directive for a flagged (non-electrical) turn: answer fully, keep
  *  isolation conditions inline at the step they apply, no lecture. */
 export function safetyFlagDirective(trigger: string): string {
+  const fuelGasWarning = fuelGasSafetyMessage(trigger);
+  if (fuelGasWarning) {
+    return `## SAFETY FLAG: ${trigger}
+
+${fuelGasWarning}
+Keep the answer consistent with this warning and defer service until a qualified person verifies it is safe.`;
+  }
   return `## SAFETY FLAG: ${trigger}
 
 The question touches a hazard. Answer it fully and specifically — a technician
@@ -1022,8 +1055,13 @@ place of the answer. The UI already shows a safety banner above your answer.`;
 
 /** A flagged turn shows its banner on EVERY outcome, including errors and
  *  refusals (a 412, a 503, a stopped stream): prefix a user-visible message. */
-export function withSafetyFlag(text: string, trigger: string | null | undefined): string {
-  return trigger ? `${hazardBanner(trigger)}\n\n${text}` : text;
+export function withSafetyFlag(
+  text: string,
+  trigger: string | null | undefined,
+  incidents: readonly ActiveSafetyIncident[] = [],
+): string {
+  const banner = trigger ? hazardBanner(trigger, incidents) : activeSafetyIncidentBanner(incidents);
+  return banner ? `${banner}\n\n${text}` : text;
 }
 
 /** Response header naming the flag, for observability on non-answer outcomes. */
@@ -1033,8 +1071,15 @@ export function safetyFlagHeaders(trigger: string | null | undefined): Record<st
 
 /** Prompt directive for a flagged turn: the NFPA 70E directive for the
  *  energized-work sentinel, the generic flag directive for everything else. */
-export function flagDirectiveFor(trigger: string): string {
-  return trigger === ENERGIZED_ELECTRICAL_HAZARD ? ELECTRICAL_HAZARD_DIRECTIVE : safetyFlagDirective(trigger);
+export function flagDirectiveFor(trigger: string | null, incidents: readonly ActiveSafetyIncident[] = []): string {
+  const directive = trigger === ENERGIZED_ELECTRICAL_HAZARD
+    ? ELECTRICAL_HAZARD_DIRECTIVE
+    : trigger ? safetyFlagDirective(trigger) : "";
+  const primaryIncident = trigger && fuelGasSafetyMessage(trigger) ? trigger : null;
+  const additional = incidents.filter(({ id }) => id !== primaryIncident).map(({ message }) => message);
+  if (!additional.length) return directive;
+  const emergency = `## ACTIVE SAFETY INCIDENT\n\n${additional.join("\n")}\nKeep the response consistent with this emergency guidance.`;
+  return directive ? `${emergency}\n\n${directive}` : emergency;
 }
 
 /** Shared hard-stop reply — one copy, both chat routes render it. */

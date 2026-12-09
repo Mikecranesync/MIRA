@@ -88,6 +88,19 @@ describe("cited replies across a notebook reopen", () => {
     expect(citationIndex([reopened]).get("1")).toMatchObject(citation);
   });
 
+  it.each(["insufficient_evidence", "error"] as const)("renders the incident notice on a live and reopened %s turn", (status) => {
+    const incident = { kind: "incident_notice", message: "Leave the area immediately." };
+    const wire = [incident, { kind: "content", content: incident.message + "\n\n" }, { kind: "status", status }].map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join("");
+    const live = liveTurnMessages(question, parseChatSse(wire), 0)[1];
+    const reopened = hydrateMessages([{ ...saved, answerStatus: status, answerText: null, basis: null, evidence: [incident] }])[1];
+    for (const msg of [live, reopened]) {
+      const turn = toTurn(msg, META);
+      expect(turn.parts[0]).toMatchObject({ type: "safety_notice", notice: { severity: "warning", message: incident.message } });
+      expect(JSON.stringify(turn.parts).split(incident.message)).toHaveLength(2);
+      expect(turn.lifecycle).toBe(status === "error" ? "failed" : "completed");
+    }
+  });
+
   it("restores the weak documentation caption and keeps genuinely new evidence inspectable", () => {
     const future = { kind: "future_evidence", detail: "unknown" };
     const reopened = hydrateMessages([{ ...saved, evidence: [

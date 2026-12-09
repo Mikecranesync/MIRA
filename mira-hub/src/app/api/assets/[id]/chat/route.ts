@@ -20,7 +20,7 @@ import {
   approvedContextReady,
   buildApprovedContextRefusal,
 } from "@/lib/approved-context";
-import { flagDirectiveFor, hazardBanner, matchSafetyStop, safetyFlagHeaders, withSafetyFlag } from "@/lib/safety-classifier";
+import { flagDirectiveFor, hazardBanner, matchActiveSafetyIncidents, matchSafetyStop, safetyFlagHeaders, withSafetyFlag } from "@/lib/safety-classifier";
 import { withAnswerLanguage } from "@/capabilities/answer-language";
 import { withStepSafety } from "@/capabilities/answer-shape";
 import {
@@ -372,7 +372,8 @@ export async function POST(
   // OWNER DECISION 2026-09-27 (Mike): "no answer blocking, just safety flags".
   // A matched hazard frames the answer (prompt directive + banner as the first
   // content frame); it never replaces it.
-  const safetyFlag = matchSafetyStop(lastUser.content);
+  const activeIncidents = matchActiveSafetyIncidents(lastUser.content);
+  const safetyFlag = matchSafetyStop(lastUser.content) ?? activeIncidents[0]?.id ?? null;
 
   // Fetch asset context + manual chunks. Both are non-fatal: chat still works
   // without them.
@@ -586,7 +587,7 @@ export async function POST(
         const askEnc = new TextEncoder();
         const askStream = new ReadableStream<Uint8Array>({
           start(controller) {
-            const framed = safetyFlag ? `${hazardBanner(safetyFlag)}\n\n${replyText}` : replyText;
+            const framed = safetyFlag ? `${hazardBanner(safetyFlag, activeIncidents)}\n\n${replyText}` : replyText;
             controller.enqueue(askEnc.encode(`data: ${JSON.stringify({ content: framed })}\n\n`));
             controller.enqueue(askEnc.encode("data: [DONE]\n\n"));
             controller.close();
@@ -635,7 +636,7 @@ export async function POST(
 
   const systemPrompt = withStepSafety(withAnswerLanguage(
     appendManualContext(
-      safetyFlag ? `${withMachineMemory}\n\n${flagDirectiveFor(safetyFlag)}` : withMachineMemory,
+      safetyFlag ? `${withMachineMemory}\n\n${flagDirectiveFor(safetyFlag, activeIncidents)}` : withMachineMemory,
       manualChunks,
     ),
   ));
@@ -658,7 +659,7 @@ export async function POST(
   if (approvedAskEnforcementEnabled() && !approvedContextReady(approvedSummary)) {
     const refusal = buildApprovedContextRefusal(approvedSummary);
     return NextResponse.json(
-      { ...refusal, reason: withSafetyFlag(refusal.reason, safetyFlag) },
+      { ...refusal, reason: withSafetyFlag(refusal.reason, safetyFlag, activeIncidents) },
       { status: 412, headers: safetyFlagHeaders(safetyFlag) },
     );
   }
@@ -708,7 +709,7 @@ export async function POST(
       // open "Why MIRA Thinks This". The row itself is written at stream end.
       controller.enqueue(enc.encode(`data: ${JSON.stringify({ traceId })}\n\n`));
       if (safetyFlag) {
-        const banner = `${hazardBanner(safetyFlag)}\n\n`;
+        const banner = `${hazardBanner(safetyFlag, activeIncidents)}\n\n`;
         responseBuffer.push(banner);
         controller.enqueue(enc.encode(`data: ${JSON.stringify({ content: banner })}\n\n`));
       }
