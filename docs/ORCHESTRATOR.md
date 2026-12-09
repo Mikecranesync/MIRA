@@ -14,6 +14,8 @@ Current holder: the Claude session Mike designates (2026-11-27: a cloud Claude s
 through CHARLIE). The CHARLIE Codex integration lane in DELIVERY.md keeps its integration duties.
 It is the only session that selects the next owner and dispatches assignments; the Claude Desktop
 coordinator in DELIVERY.md proposes to it unless Mike records a delegation or handoff in #5232.
+A delegation names the one dispatcher for its scope, its start and its return; the incumbent
+stops dispatching in that scope while it is active (see DELIVERY.md, Orchestrator).
 
 Operating policy: recover, reuse, integrate, repair and verify before building anything new.
 

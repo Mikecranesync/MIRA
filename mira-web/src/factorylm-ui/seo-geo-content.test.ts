@@ -13,8 +13,23 @@ import {
   EQUIPMENT_CATALOG_CARDS,
   EQUIPMENT_GUIDES,
   KNOWLEDGE_PILLARS,
+  PUBLISHED_EQUIPMENT_GUIDES,
 } from "./equipment-guides-data";
 import { createFactorylmMarketingRouter } from "./marketing-next";
+import { BLOG_POSTS } from "../data/blog-posts";
+import { FAULT_CODES } from "../data/fault-codes";
+import {
+  renderBlogIndex,
+  renderBlogPost,
+  renderFaultCodeIndex,
+  renderFaultCodePage,
+} from "../lib/blog-renderer";
+import {
+  renderDriveLandingPage,
+  renderFaultPage,
+  renderParameterPage,
+} from "../lib/drive-commander-renderer";
+import { getFault, getPack, getParameter } from "../lib/drive-pack-data";
 
 const priorEnv = {
   FACTORYLM_MARKETING_NEXT: process.env.FACTORYLM_MARKETING_NEXT,
@@ -90,16 +105,17 @@ function extractJsonLdGraph(html: string): Record<string, unknown>[] {
 describe("source-grounded content publishing system", () => {
   test("validates every published OEM equipment guide with zero schema or citation errors", () => {
     expect(EQUIPMENT_GUIDES.length).toBe(4);
-    expect(EQUIPMENT_CATALOG_CARDS.length).toBe(5);
+    expect(EQUIPMENT_CATALOG_CARDS.length).toBe(15);
     expect(KNOWLEDGE_PILLARS.length).toBe(7);
 
-    for (const guide of EQUIPMENT_GUIDES) {
-      const errors = validateEquipmentGuide(guide);
-      expect(errors).toEqual([]);
+    expect(new Set(EQUIPMENT_CATALOG_CARDS.map(({ path }) => path)).size).toBe(15);
+    expect(PUBLISHED_EQUIPMENT_GUIDES).toHaveLength(14); // PowerFlex 525 overview is a static route.
+    for (const guide of PUBLISHED_EQUIPMENT_GUIDES) {
+      expect(validateEquipmentGuide(guide)).toEqual([]);
       expect(guide.title.length).toBeLessThanOrEqual(60);
       expect(guide.metaDescription.length).toBeGreaterThanOrEqual(120);
       expect(guide.metaDescription.length).toBeLessThanOrEqual(160);
-      expect(guide.faults.length).toBeGreaterThanOrEqual(20);
+      if (guide.kind !== "fault") expect(guide.faults.length).toBeGreaterThanOrEqual(20);
       expect(guide.faqs.length).toBeGreaterThanOrEqual(3);
     }
   });
@@ -147,6 +163,61 @@ describe("source-grounded content publishing system", () => {
     // JSON-LD script block still parses cleanly as a single valid JSON document
     const graph = extractJsonLdGraph(html);
     expect(graph.length).toBeGreaterThanOrEqual(4);
+  });
+});
+
+const faultRoutes = [
+  ["/powerflex-525-f004", ["F004"], "520-UM001O-EN-E", "literature.rockwellautomation.com", 161],
+  ["/powerflex-525-f005", ["F005"], "520-UM001O-EN-E", "literature.rockwellautomation.com", 161],
+  ["/powerflex-525-f007", ["F007"], "520-UM001O-EN-E", "literature.rockwellautomation.com", 161],
+  ["/powerflex-525-f012", ["F012"], "520-UM001O-EN-E", "literature.rockwellautomation.com", 161],
+  ["/yaskawa-ga500-oc", ["oC"], "TOEP C7106173TA", "www.yaskawa.com", 118],
+  ["/yaskawa-ga500-ov", ["ov"], "TOEP C7106173TA", "www.yaskawa.com", 127],
+  ["/yaskawa-ga500-oh", ["oH"], "TOEP C7106173TA", "www.yaskawa.com", 121],
+  ["/abb-acs580-2310", ["2310"], "3AXD50000016097", "library.e.abb.com", 552],
+  ["/abb-acs580-3210", ["3210"], "3AXD50000016097", "library.e.abb.com", 554],
+  ["/durapulse-gs10-oca-ovd", ["ocA", "ovd"], "GS10_UMW", "cdn.automationdirect.com", 339],
+] as const;
+
+describe("focused fault troubleshooting guides", () => {
+  test.each(faultRoutes)("%s serves a cited, indexable guide with visible FAQ parity", async (path, codes, publication, host, page) => {
+    const server = createTestApp();
+    const response = await server.request(path);
+    const html = await response.text();
+    expect(response.status).toBe(200);
+    expect(response.headers.get("x-robots-tag")).toBeNull();
+    expect(html).toContain(`<link rel="canonical" href="https://factorylm.com${path}">`);
+    expect(html).toContain(`https://${host}/`);
+    expect(html).toContain(`#page=${page}`);
+    expect(html).toContain(publication);
+    for (const code of codes) expect(html).toContain(`<strong>${code}</strong>`);
+    if (codes.length === 2) expect(html).toContain("#page=343");
+    expect(html).toContain('href="/demo?intent=connected-pilot" data-cta="request_connected_pilot"');
+    expect(html).not.toContain('href="/pricing"');
+    const graph = extractJsonLdGraph(html);
+    expect(graph.find((node) => node["@type"] === "TechArticle")?.citation).toContain(publication);
+    const faq = graph.find((node) => node["@type"] === "FAQPage") as {
+      mainEntity: { name: string; acceptedAnswer: { text: string } }[];
+    };
+    expect(faq.mainEntity.length).toBe(3);
+    for (const item of faq.mainEntity) {
+      expect(visibleText(html)).toContain(item.name);
+      expect(visibleText(html)).toContain(item.acceptedAnswer.text);
+    }
+    const head = await server.request(path, { method: "HEAD" });
+    expect(head.status).toBe(200);
+    expect(head.headers.get("content-length")).toBe(String(Buffer.byteLength(html)));
+    expect(await head.text()).toBe("");
+  });
+
+  test("discovers all ten fault guides via the equipment hub, both sitemaps and both llms indexes", async () => {
+    const server = createTestApp();
+    const hub = await (await server.request("/equipment")).text();
+    for (const [path] of faultRoutes) expect(hub).toContain(`href="${path}"`);
+    for (const index of ["/sitemap.xml", "/sitemap-site.xml", "/llms.txt", "/llms-full.txt"]) {
+      const content = await (await server.request(index)).text();
+      for (const [path] of faultRoutes) expect(content).toContain(`https://factorylm.com${path}`);
+    }
   });
 });
 
@@ -205,7 +276,7 @@ describe("SEO & GEO public routes, structured data, and FAQ parity", () => {
     },
   );
 
-  test("/equipment hub lists all 5 OEM guides, all 7 maintenance pillars, and 1:1 visible FAQPage JSON-LD", async () => {
+  test("/equipment hub lists all 15 OEM guides, all 7 maintenance pillars, and 1:1 visible FAQPage JSON-LD", async () => {
     const server = createTestApp();
     const res = await server.request("/equipment");
     const html = await res.text();
@@ -276,36 +347,45 @@ describe("SEO & GEO public routes, structured data, and FAQ parity", () => {
 });
 
 describe("crawler policy, llms.txt, sitemaps, conversion tags, and staging safety", () => {
-  test("robots.txt allows search & AI-search crawlers, blocks AI training crawlers, and protects private routes", async () => {
+  test("robots.txt allows search, AI-search, and frontier LLM crawlers on public content, blocks bulk scrapers, and protects private routes", async () => {
     const server = createTestApp();
     const res = await server.request("/robots.txt");
     const txt = await res.text();
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toContain("text/plain");
 
-    // Search + AI-search retrieval crawlers explicitly allowed on public paths
-    for (const searchBot of [
-      "User-agent: Googlebot",
-      "User-agent: Bingbot",
-      "User-agent: OAI-SearchBot",
-      "User-agent: ChatGPT-User",
-      "User-agent: PerplexityBot",
-      "User-agent: Claude-SearchBot",
-      "User-agent: Claude-User",
+    // Helper to extract the rule block for a given User-agent
+    const blockFor = (agent: string) => {
+      const m = txt.match(new RegExp(`User-agent: ${agent}\\n([\\s\\S]*?)(?:\\n\\n|\\n#|$)`));
+      return m?.[1] ?? "";
+    };
+
+    // Search + AI-search + primary frontier LLM crawlers explicitly allowed on public paths
+    for (const allowedBot of [
+      "Googlebot",
+      "Bingbot",
+      "OAI-SearchBot",
+      "ChatGPT-User",
+      "PerplexityBot",
+      "Claude-SearchBot",
+      "Claude-User",
+      "GPTBot",
+      "Google-Extended",
+      "ClaudeBot",
+      "anthropic-ai",
     ]) {
-      expect(txt).toContain(searchBot);
+      const block = blockFor(allowedBot);
+      expect(block, `${allowedBot} should allow public content`).toContain("Allow: /");
+      expect(block, `${allowedBot} must not disallow root`).not.toMatch(/^Disallow: \/$/m);
+      expect(block, `${allowedBot} must block /api/`).toContain("Disallow: /api/");
+      expect(block, `${allowedBot} must block /hub/`).toContain("Disallow: /hub/");
+      expect(block, `${allowedBot} must block /admin/`).toContain("Disallow: /admin/");
     }
 
-    // Bulk AI model-training crawlers explicitly disallowed
-    for (const trainBot of [
-      "User-agent: GPTBot",
-      "User-agent: Google-Extended",
-      "User-agent: ClaudeBot",
-      "User-agent: anthropic-ai",
-      "User-agent: CCBot",
-      "User-agent: Bytespider",
-    ]) {
-      expect(txt).toContain(trainBot);
+    // Generic bulk scrapers remain disallowed
+    for (const scraperBot of ["CCBot", "Bytespider", "Meta-ExternalAgent", "Amazonbot"]) {
+      const block = blockFor(scraperBot);
+      expect(block, `${scraperBot} should stay disallowed`).toMatch(/^Disallow: \/$/m);
     }
 
     // Private/authenticated application paths blocked
@@ -385,6 +465,9 @@ describe("crawler policy, llms.txt, sitemaps, conversion tags, and staging safet
     expect(pricingHtml).toContain('href="/api/checkout/session?product=solo-tech" data-cta="checkout_solo_tech"');
     expect(pricingHtml).toContain('href="/api/checkout/session?product=plant-team" data-cta="checkout_plant_team"');
     expect(pricingHtml).not.toContain('data-cta="start_team_checkout"');
+    const faultHtml = await (await server.request("/powerflex-525-f004")).text();
+    expect(faultHtml).toContain('href="/pricing" data-cta="view_pricing"');
+    expect(faultHtml).toContain('href="/demo?intent=connected-pilot" data-cta="request_connected_pilot"');
     for (const anchor of pricingHtml.matchAll(/<a\b[^>]*>/g)) {
       const ctaMatches = anchor[0].match(/\bdata-cta=/g) ?? [];
       expect(ctaMatches.length).toBeLessThanOrEqual(1);
@@ -412,7 +495,7 @@ describe("crawler policy, llms.txt, sitemaps, conversion tags, and staging safet
   test("staging mode marks /equipment and drive guides noindex and rewrites signup links to staging hub", async () => {
     process.env.PLG_HUB_URL = "https://app-staging.factorylm.com";
     const server = createTestApp();
-    for (const path of ["/equipment", "/powerflex-755-fault-codes", "/abb-acs580-fault-codes"]) {
+    for (const path of ["/equipment", "/powerflex-755-fault-codes", "/abb-acs580-fault-codes", "/powerflex-525-f004"]) {
       const res = await server.request(path);
       const html = await res.text();
       expect(res.headers.get("x-robots-tag")).toBe("noindex, nofollow");
@@ -429,6 +512,97 @@ describe("crawler policy, llms.txt, sitemaps, conversion tags, and staging safet
     for (const [rel, expectedSha] of Object.entries(manifest.files)) {
       const actualSha = createHash("sha256").update(readFileSync(join(baseDir, "site", rel))).digest("hex");
       expect({ file: rel, sha: actualSha }).toEqual({ file: rel, sha: expectedSha });
+    }
+  });
+});
+
+describe("Phase 1 SEO entity unification & cross-linking", () => {
+  test.each(["/", "/mira", "/equipment"])(
+    "%s declares SoftwareApplication name 'MIRA by FactoryLM' and Organization sameAs anchors",
+    async (path) => {
+      const server = createTestApp();
+      const html = await (await server.request(path)).text();
+      const graph = extractJsonLdGraph(html);
+      const sw = graph.find((n) => n["@type"] === "SoftwareApplication") as {
+        name?: string;
+        alternateName?: string[];
+      };
+      const org = graph.find((n) => n["@type"] === "Organization") as { sameAs?: string[] };
+      expect(sw?.name).toBe("MIRA by FactoryLM");
+      expect(sw?.alternateName).toEqual(expect.arrayContaining(["MIRA", "Maintenance Intelligence Resource Agent"]));
+      expect(org?.sameAs).toEqual(
+        expect.arrayContaining([
+          "https://www.linkedin.com/company/factorylm",
+          "https://github.com/Mikecranesync",
+        ]),
+      );
+    },
+  );
+
+  test("blog index, blog posts, fault-code index, and all 50 fault-code pages unify to MIRA by FactoryLM and link /equipment", () => {
+    const postSlugs = new Set(BLOG_POSTS.map((p) => p.slug));
+    const blogIndexHtml = renderBlogIndex(BLOG_POSTS, FAULT_CODES.length);
+    expect(blogIndexHtml).not.toContain("Ask Mira");
+    expect(blogIndexHtml).toContain("MIRA by FactoryLM");
+    expect(blogIndexHtml).toContain('href="/equipment"');
+    expect(blogIndexHtml).toContain('href="/drive-commander/powerflex-525"');
+    expect(blogIndexHtml).toContain('https://factorylm.com/#organization');
+
+    const fcIndexHtml = renderFaultCodeIndex(FAULT_CODES);
+    expect(fcIndexHtml).not.toContain("Ask Mira");
+    expect(fcIndexHtml).toContain('href="/equipment"');
+
+    for (const post of BLOG_POSTS) {
+      const html = renderBlogPost(post, BLOG_POSTS, FAULT_CODES);
+      expect(html).not.toContain("Ask Mira");
+      expect(html).toContain("MIRA by FactoryLM");
+      expect(html).toContain('href="/equipment"');
+      expect(html).toContain('https://factorylm.com/#organization');
+    }
+
+    for (const fc of FAULT_CODES) {
+      expect(fc.relatedPosts?.length ?? 0, `${fc.slug} missing relatedPosts`).toBeGreaterThan(0);
+      for (const slug of fc.relatedPosts ?? []) {
+        expect(postSlugs.has(slug), `${fc.slug} references unknown post ${slug}`).toBe(true);
+      }
+      const html = renderFaultCodePage(fc, FAULT_CODES);
+      expect(html).not.toContain("Ask Mira");
+      expect(html).toContain('href="/equipment"');
+      expect(html).toContain('https://factorylm.com/#organization');
+      if (!fc.body) {
+        expect(html).toContain("MIRA by FactoryLM");
+        expect(html).toContain("Related Articles");
+      }
+    }
+  });
+
+  test("Drive Commander landing, fault, and parameter pages unify entity naming, schema, contact email, and /equipment cross-links", () => {
+    const pack = getPack("powerflex-525")!;
+    const f004 = getFault(pack, "F004")!;
+    const c123 = getParameter(pack, "C123")!;
+    const pages = [
+      renderDriveLandingPage(pack),
+      renderFaultPage(pack, f004),
+      renderParameterPage(pack, c123),
+    ];
+    for (const html of pages) {
+      const title = html.match(/<title>(.*?)<\/title>/)?.[1] ?? "";
+      expect(title).toContain("MIRA by FactoryLM");
+      expect(html).toContain('href="/equipment"');
+      expect(html).toContain('href="/mira"');
+      expect(html).toContain('href="/powerflex-525-fault-codes"');
+      expect(html).toContain("mailto:mike@factorylm.com");
+      expect(html).not.toContain("hello@factorylm.com");
+      expect(html).not.toContain('href="/cmms"');
+
+      const graph = extractJsonLdGraph(html);
+      const article = graph.find((n) => n["@type"] === "TechArticle") as {
+        publisher?: { "@id"?: string };
+        isPartOf?: { "@id"?: string };
+      };
+      expect(article?.publisher?.["@id"]).toBe("https://factorylm.com/#organization");
+      expect(article?.isPartOf?.["@id"]).toBe("https://factorylm.com/mira#software");
+      expect(graph.some((n) => n["@type"] === "BreadcrumbList")).toBe(true);
     }
   });
 });
