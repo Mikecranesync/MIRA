@@ -319,3 +319,12 @@ def test_swap_wildcard_input_is_escaped(tmp_path):
     res = store.swap_equipment_crosswalk("%", "%", db_path=db)
     assert res["status"] == "not_found"
     assert res["pairs"] == []
+
+
+def test_dockerfile_packages_oem_pack_store_and_safety_guard():
+    dockerfile = (Path(__file__).resolve().parent.parent / "Dockerfile").read_text(encoding="utf-8")
+    assert "COPY mira-mcp/oem_pack_store.py ." in dockerfile
+    assert (
+        "COPY packages/mira-safety-guard/python/mira_safety_guard/ ./mira_safety_guard/"
+        in dockerfile
+    )

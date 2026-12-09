@@ -1566,7 +1566,7 @@ jobs:
       - name: Build mira-mcp
         run: |
           docker buildx build \
-            -f mira-mcp/Dockerfile mira-mcp/ \
+            -f mira-mcp/Dockerfile . \
             --cache-from type=gha,scope=mira-mcp \
             --cache-to type=gha,mode=max,scope=mira-mcp \
             -t mira-mcp:scan --load
