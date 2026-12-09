@@ -47,6 +47,7 @@ import {
   createReadAloud,
   fixRefusalMessage,
   fixSymptomFor,
+  separateAdjacentCitations,
   serverTurnIdFor,
   spokenAnswerText,
   type HostHooks,
@@ -1733,7 +1734,7 @@ export function HubShellHost() {
     const citationIds = new Set(own.keys());
     const markdown = (content: string) => (
       <AnswerMarkdown
-        content={attachCitationPunctuation(content, citationIds)}
+        content={separateAdjacentCitations(attachCitationPunctuation(content, citationIds), citationIds)}
         citations={[...own.values()].map(entry => entry.citation)}
         citationPageForAnnouncement={citationDisplayPage}
         onCite={(citation) => {

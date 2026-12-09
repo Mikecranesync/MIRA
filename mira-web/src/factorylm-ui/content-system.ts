@@ -35,6 +35,7 @@ export interface FaultEntry {
   readonly name: string;
   readonly faultType: string;
   readonly pageRef: string;
+  readonly manualUrl?: string;
   readonly summary: string;
   readonly oemChecks: readonly string[];
 }
@@ -52,6 +53,7 @@ export interface GuideFaq {
 }
 
 export interface EquipmentGuide {
+  readonly kind?: "fault";
   readonly slug: string;
   /** Canonical path starting with "/", e.g. "/powerflex-755-fault-codes". */
   readonly path: string;
@@ -80,6 +82,7 @@ export interface EquipmentGuide {
 }
 
 export interface EquipmentCatalogCard {
+  readonly title?: string;
   readonly path: string;
   readonly manufacturer: string;
   readonly exactModel: string;
@@ -189,6 +192,9 @@ export function validateEquipmentGuide(guide: EquipmentGuide): string[] {
   if (guide.faults.length === 0) {
     errors.push(`${guide.slug}: must include at least one verified fault entry`);
   }
+  if (guide.kind === "fault" && !guide.source.officialUrl?.startsWith("https://")) {
+    errors.push(`${guide.slug}: fault guide must link to an HTTPS OEM manual`);
+  }
   const seenCodes = new Set<string>();
   for (const f of guide.faults) {
     if (!f.code.trim() || !f.name.trim() || !f.pageRef.trim()) {
@@ -257,7 +263,7 @@ export function buildEquipmentGuideJsonLd(guide: EquipmentGuide): Record<string,
         itemListElement: [
           { "@type": "ListItem", position: 1, name: "FactoryLM", item: `${SITE_ORIGIN}/` },
           { "@type": "ListItem", position: 2, name: "Equipment guides", item: `${SITE_ORIGIN}/equipment` },
-          { "@type": "ListItem", position: 3, name: `${guide.exactModel} fault codes`, item: url },
+          { "@type": "ListItem", position: 3, name: guide.kind === "fault" ? guide.h1 : `${guide.exactModel} fault codes`, item: url },
         ],
       },
       ORGANIZATION_SCHEMA,
@@ -378,12 +384,17 @@ const GUIDE_EXTRA_CSS = `
 .pillar-links a{font-size:14px;font-weight:600;text-decoration:underline;text-underline-offset:3px}
 `;
 
-export function renderEquipmentGuideHtml(guide: EquipmentGuide): string {
+export function renderEquipmentGuideHtml(guide: EquipmentGuide, opts: { readonly includePricing?: boolean } = {}): string {
+  const isFaultGuide = guide.kind === "fault";
+  const clearLabel = isFaultGuide ? "Before a reset" : "Clearing a fault";
   const jsonLd = buildEquipmentGuideJsonLd(guide);
   const rows = guide.faults
     .map((f) => {
       const checks = f.oemChecks.map((c) => `<li>${escapeHtml(c)}</li>`).join("");
-      return `<tr><td><strong>${escapeHtml(f.code)}</strong></td><td>${escapeHtml(f.name)}</td><td>${escapeHtml(f.faultType)}</td><td>${escapeHtml(f.summary)}<ul class="oem-checks">${checks}</ul></td><td>${escapeHtml(f.pageRef)}</td></tr>`;
+      const page = f.manualUrl?.startsWith("https://")
+        ? `<a href="${escapeHtml(f.manualUrl)}">${escapeHtml(f.pageRef)}</a>`
+        : escapeHtml(f.pageRef);
+      return `<tr><td><strong>${escapeHtml(f.code)}</strong></td><td>${escapeHtml(f.name)}</td><td>${escapeHtml(f.faultType)}</td><td>${escapeHtml(f.summary)}<ul class="oem-checks">${checks}</ul></td><td>${page}</td></tr>`;
     })
     .join("\n");
 
@@ -391,6 +402,12 @@ export function renderEquipmentGuideHtml(guide: EquipmentGuide): string {
     ? `<p style="margin-top:10px;font-size:14px"><strong>Cross-referenced OEM source:</strong> ${escapeHtml(guide.secondarySource.title)}, publication ${escapeHtml(guide.secondarySource.publicationNumber)} (${escapeHtml(guide.secondarySource.revision)}, ${escapeHtml(guide.secondarySource.publishedDate)}), ${escapeHtml(guide.secondarySource.pages)}. ${escapeHtml(guide.secondarySource.scopeNote)}</p>`
     : "";
 
+  const sourceLink = isFaultGuide && guide.source.officialUrl?.startsWith("https://")
+    ? `<p><a href="${escapeHtml(guide.source.officialUrl)}">Open OEM manual</a></p>`
+    : "";
+  const guideCtas = isFaultGuide
+    ? `${opts.includePricing ? '<a class="btn btn-ghost" href="/pricing" data-cta="view_pricing">View MIRA pricing</a>' : ""}<a class="btn btn-ghost" href="/demo?intent=connected-pilot" data-cta="request_connected_pilot">Request a pilot</a>`
+    : '<a class="btn btn-ghost" href="/demo">Request a demo</a>';
   const clearingItems = guide.clearing.steps.map((step) => `<li>${escapeHtml(step)}</li>`).join("\n");
   const faqItems = guide.faqs
     .map((faq) => `<h3>${escapeHtml(faq.question)}</h3>\n<p>${escapeHtml(faq.answer)}</p>`)
@@ -410,7 +427,7 @@ export function renderEquipmentGuideHtml(guide: EquipmentGuide): string {
 ${renderSharedHeader()}
 <main id="main">
 <section class="page-hero"><div class="wrap"><p class="eyebrow">${escapeHtml(guide.eyebrow)}</p><h1>${escapeHtml(guide.h1)}</h1><p class="lede">${escapeHtml(guide.lede)}</p></div></section>
-<section class="doc"><div class="wrap doc-grid"><nav class="toc" aria-label="On this page"><a href="#source">OEM source</a><a href="#list">Fault code list</a><a href="#clear">Clearing a fault</a><a href="#faq">Questions</a><a href="#safety">Safety</a></nav><div>
+<section class="doc"><div class="wrap doc-grid"><nav class="toc" aria-label="On this page"><a href="#source">OEM source</a><a href="#list">Fault code list</a><a href="#clear">${clearLabel}</a><a href="#faq">Questions</a><a href="#safety">Safety</a></nav><div>
 <div class="oem-source-card" id="source">
   <strong>Verified OEM source reference</strong>
   <dl>
@@ -419,8 +436,9 @@ ${renderSharedHeader()}
     <div><dt>Publication / revision</dt><dd>${escapeHtml(guide.source.publicationNumber)} · ${escapeHtml(guide.source.revision)} (${escapeHtml(guide.source.publishedDate)})</dd></div>
     <div><dt>Verified pages</dt><dd>${escapeHtml(guide.source.section)} · ${escapeHtml(guide.source.pages)} (checked ${escapeHtml(guide.source.verifiedDate)})</dd></div>
   </dl>
-  <p style="margin-top:10px;font-size:14px">${escapeHtml(guide.source.scopeNote)}</p>${secondarySourceHtml}
+  <p style="margin-top:10px;font-size:14px">${escapeHtml(guide.source.scopeNote)}</p>${sourceLink}${secondarySourceHtml}
 </div>
+${isFaultGuide ? `<div class="safety-card"><p>${escapeHtml(guide.clearing.safetyNote)}</p></div>` : ""}
 <h2 id="list">Verified fault codes</h2>
 <div class="table-wrap"><table>
 <thead><tr><th>Code</th><th>Fault</th><th>Type / Class</th><th>OEM description &amp; checks</th><th>Manual page</th></tr></thead>
@@ -429,7 +447,7 @@ ${rows}
 </tbody></table></div>
 ${guide.cautionNote ? `<div class="safety-card"><p>${escapeHtml(guide.cautionNote)}</p></div>` : ""}
 <h2 id="clear">${escapeHtml(guide.clearing.heading)} (${escapeHtml(guide.clearing.pageRef)})</h2>
-<div class="safety-card"><p>${escapeHtml(guide.clearing.safetyNote)}</p></div>
+${isFaultGuide ? "" : `<div class="safety-card"><p>${escapeHtml(guide.clearing.safetyNote)}</p></div>`}
 <ol>
 ${clearingItems}
 </ol>
@@ -438,7 +456,7 @@ ${clearingItems}
     <strong>Troubleshoot your ${escapeHtml(guide.exactModel)} with MIRA</strong>
     <p>Start with general industrial maintenance help, then attach your exact ${escapeHtml(guide.exactModel)} manual, prints, and shift history so MIRA cites your manual's page.</p>
   </div>
-  <div class="cta-row"><a class="btn btn-primary" href="https://app.factorylm.com/signup/">Start free</a><a class="btn btn-ghost" href="/demo">Request a demo</a></div>
+  <div class="cta-row"><a class="btn btn-primary" href="https://app.factorylm.com/signup/">Start free</a>${guideCtas}</div>
 </div>
 <h2 id="faq">Questions</h2>
 ${faqItems}
@@ -462,7 +480,7 @@ export function renderKnowledgeHubHtml(opts: {
 }): string {
   const title = "Industrial Equipment Manuals & Fault Guides · FactoryLM";
   const description =
-    "Source-grounded VFD fault code guides for PowerFlex 525, PowerFlex 755, DuraPulse GS10, SINAMICS G120, and ABB ACS580, plus PLC and maintenance workflows.";
+    "Source-grounded VFD fault code guides for PowerFlex 525/755, DuraPulse GS10, SINAMICS G120, ABB ACS580 and Yaskawa GA500, plus PLC and maintenance workflows.";
   const url = `${SITE_ORIGIN}/equipment`;
   const jsonLd = {
     "@context": "https://schema.org",
@@ -480,7 +498,7 @@ export function renderKnowledgeHubHtml(opts: {
           itemListElement: opts.equipmentCards.map((c, idx) => ({
             "@type": "ListItem",
             position: idx + 1,
-            name: `${c.manufacturer} ${c.exactModel} Fault Codes`,
+            name: c.title ?? `${c.manufacturer} ${c.exactModel} Fault Codes`,
             url: `${SITE_ORIGIN}${c.path}`,
           })),
         },
@@ -511,10 +529,10 @@ export function renderKnowledgeHubHtml(opts: {
     .map(
       (c) => `<article class="pillar-card">
   <span class="pillar-badge">${escapeHtml(c.manufacturer)}</span>
-  <h3><a href="${escapeHtml(c.path)}">${escapeHtml(c.exactModel)} Fault Codes</a></h3>
+  <h3><a href="${escapeHtml(c.path)}">${escapeHtml(c.title ?? `${c.exactModel} Fault Codes`)}</a></h3>
   <p>${escapeHtml(c.summary)}</p>
   <p style="font-size:13px;color:var(--muted,#94A3B8)"><strong>OEM source:</strong> ${escapeHtml(c.publicationNumber)} (${escapeHtml(c.revision)}), ${escapeHtml(c.pages)} · ${escapeHtml(c.codeCountLabel)}</p>
-  <div class="pillar-links"><a href="${escapeHtml(c.path)}">Open verified fault table</a></div>
+  <div class="pillar-links"><a href="${escapeHtml(c.path)}">${c.title ? "Open troubleshooting guide" : "Open verified fault table"}</a></div>
 </article>`,
     )
     .join("\n");
@@ -552,7 +570,7 @@ ${renderSharedHeader()}
 <main id="main">
 <section class="page-hero"><div class="wrap"><p class="eyebrow">OEM-verified maintenance reference · Updated ${escapeHtml(opts.updated)}</p><h1>Industrial equipment &amp; fault code guides</h1><p class="lede">Every fault code table below cites the exact OEM publication, revision, and page number. MIRA starts as a general industrial maintenance AI assistant and becomes equipment-specific as you add verified manuals, equipment identity, and shift history.</p><div class="cta-row"><a class="btn btn-primary" href="https://app.factorylm.com/signup/">Start free in MIRA</a><a class="btn btn-ghost" href="/demo">Request a plant demo</a></div></div></section>
 <section class="doc"><div class="wrap">
-<h2 id="drives">Initial OEM VFD fault-code guides (5 verified drives)</h2>
+<h2 id="drives">OEM VFD fault-code guides</h2>
 <p>Each guide below was audited against primary manufacturer documentation with exact document revisions and page citations. No specifications or fault meanings are invented.</p>
 <div class="pillar-grid">
 ${equipmentCardsHtml}
