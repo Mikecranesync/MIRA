@@ -15,6 +15,7 @@ import {
   createReadAloud,
   fixRefusalMessage,
   fixSymptomFor,
+  separateAdjacentCitations,
   serverTurnIdFor,
   speakableText,
   spokenAnswerText,
@@ -364,5 +365,13 @@ describe("technician-facing citation and clipboard text", () => {
   it("removes Markdown while preserving citations, layout and code (#6344)", () => {
     expect(copyableAnswerText("## Warranty\n\n- **5 years** [1][2]\n- `2*base` and VFD_01", citations))
       .toBe("Warranty\n\n• 5 years [1][2]\n• 2*base and VFD_01");
+  });
+
+  it("separates adjacent matched citations so [2][3][8] never run together as '238' (#6404)", () => {
+    const ids = new Set(["2", "3", "8"]);
+    expect(separateAdjacentCitations("Check wiring [2][3][8].", ids)).toBe("Check wiring [2] [3] [8].");
+    expect(separateAdjacentCitations("Unmatched [2][99] stays intact.", ids)).toBe("Unmatched [2][99] stays intact.");
+    expect(separateAdjacentCitations("Code `arr[2][3]` stays literal.", ids)).toBe("Code `arr[2][3]` stays literal.");
+    expect(separateAdjacentCitations("Already spaced [2] [3] stays single-spaced.", ids)).toBe("Already spaced [2] [3] stays single-spaced.");
   });
 });
