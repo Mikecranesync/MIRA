@@ -219,3 +219,76 @@ it("retains the latest reaffirmed correction when stale client text matches the 
   expect(prior!.content.indexOf('"turnId":"latest"')).toBeGreaterThan(prior!.content.indexOf('"turnId":"intervening"'));
   expect(prior?.content).toContain("may be stale");
 });
+
+describe("server-side history recovery for terse follow-ups (#6409 R1 F1/F2)", () => {
+  const rs485Turn = {
+    id: "rs485-t1",
+    question: "how do I wire RS-485 to the drive",
+    answerText: "Use shielded 2-conductor cable on the RS-485 (DSI) port, terminal 16 to PE [1].",
+    answerStatus: "answered",
+    evidence: [],
+    ownerUserId: "u1",
+    createdAt: "2026-10-09T01:00:00Z",
+  };
+  const manualChunk = {
+    docId: "d1",
+    filename: "PF525.pdf",
+    sourcePage: 42,
+    pageStart: 42,
+    content: "RS-485 (DSI) supports daisy-chain two-wire half-duplex communication.",
+  };
+
+  it("recovers server-side RS-485 history when a terse omitted-object follow-up arrives with empty client history", async () => {
+    nbMock.validateChatSources.mockResolvedValue({ ok: true, docIds: ["d1"], nodeId: "n1" });
+    ragMock.retrieveNodeChunks.mockResolvedValue([manualChunk]);
+    nbMock.listTurns.mockResolvedValue([rs485Turn]);
+    const res = await POST(req({ message: "can I daisy chain?", threadId: "case-thread", history: [] }), params);
+    expect(res.status).toBe(200);
+    await frames(res);
+    expect(ragMock.retrieveNodeChunks).toHaveBeenCalled();
+    const retrievalQuery = String((ragMock.retrieveNodeChunks.mock.calls[0] as unknown[])[2] ?? "");
+    expect(retrievalQuery).toContain("can I daisy chain?");
+    expect(retrievalQuery).toMatch(/RS-485/i);
+    expect(seamMock.buildRequestBody).toHaveBeenCalled();
+    const messages = seamMock.buildRequestBody.mock.calls.at(-1)?.[1] as { role: string; content: string }[];
+    expect(messages.some(m => m.role === "user" && m.content === rs485Turn.question)).toBe(true);
+    expect(messages.some(m => m.role === "assistant" && m.content === rs485Turn.answerText)).toBe(true);
+    expect(messages.at(-1)?.content).toMatch(/SYSTEM NOTE.*RS-485/i);
+  });
+
+  it("recovers server-side RS-485 history for an elliptical A-or-B choice with empty client history", async () => {
+    nbMock.validateChatSources.mockResolvedValue({ ok: true, docIds: ["d1"], nodeId: "n1" });
+    ragMock.retrieveNodeChunks.mockResolvedValue([manualChunk]);
+    nbMock.listTurns.mockResolvedValue([rs485Turn]);
+    const res = await POST(req({ message: "two wire or four wire", threadId: "case-thread", history: [] }), params);
+    expect(res.status).toBe(200);
+    await frames(res);
+    expect(ragMock.retrieveNodeChunks).toHaveBeenCalled();
+    const retrievalQuery = String((ragMock.retrieveNodeChunks.mock.calls[0] as unknown[])[2] ?? "");
+    expect(retrievalQuery).toContain("two wire or four wire");
+    expect(retrievalQuery).toMatch(/RS-485/i);
+    expect(seamMock.buildRequestBody).toHaveBeenCalled();
+    const messages = seamMock.buildRequestBody.mock.calls.at(-1)?.[1] as { role: string; content: string }[];
+    expect(messages.some(m => m.role === "user" && m.content === rs485Turn.question)).toBe(true);
+    expect(messages.some(m => m.role === "assistant" && m.content === rs485Turn.answerText)).toBe(true);
+    expect(messages.at(-1)?.content).toMatch(/SYSTEM NOTE.*RS-485/i);
+  });
+
+  it("does NOT recover RS-485 history for a self-contained causal question ('why does motor hum?')", async () => {
+    nbMock.validateChatSources.mockResolvedValue({ ok: true, docIds: ["d1"], nodeId: "n1" });
+    ragMock.retrieveNodeChunks.mockResolvedValue([manualChunk]);
+    nbMock.listTurns.mockResolvedValue([rs485Turn]);
+    const res = await POST(req({ message: "why does motor hum?", threadId: "case-thread", history: [] }), params);
+    expect(res.status).toBe(200);
+    await frames(res);
+    expect(ragMock.retrieveNodeChunks).toHaveBeenCalled();
+    const retrievalQuery = String((ragMock.retrieveNodeChunks.mock.calls[0] as unknown[])[2] ?? "");
+    expect(retrievalQuery).toBe("why does motor hum?");
+    expect(retrievalQuery).not.toMatch(/RS-485/i);
+    expect(seamMock.buildRequestBody).toHaveBeenCalled();
+    const messages = seamMock.buildRequestBody.mock.calls.at(-1)?.[1] as { role: string; content: string }[];
+    expect(messages.some(m => m.role === "user" && m.content === rs485Turn.question)).toBe(false);
+    expect(messages.some(m => m.role === "assistant" && m.content === rs485Turn.answerText)).toBe(false);
+    expect(messages.at(-1)?.content).not.toMatch(/SYSTEM NOTE|RS-485/i);
+  });
+});
