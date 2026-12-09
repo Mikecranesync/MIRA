@@ -82,6 +82,20 @@ export function attachCitationPunctuation(text: string, citationIds: ReadonlySet
       }), (raw) => raw);
 }
 
+/**
+ * Put a space between directly adjacent citation markers (`[2][3][8]` → `[2] [3] [8]`)
+ * when both markers belong to this turn's citation set (#6404). Keeps each rendered
+ * pill visually distinct and prevents DOM / screen-reader text from concatenating
+ * consecutive chips into "238", while leaving code spans and unmatched `[n]` untouched.
+ */
+export function separateAdjacentCitations(text: string, citationIds: ReadonlySet<string>): string {
+  if (citationIds.size < 2) return text;
+  return withCodeProtected(text, (prose) =>
+    prose.replace(/\[(\d+)\](?=\[(\d+)\])/g, (mark, left: string, right: string) =>
+      citationIds.has(left) && citationIds.has(right) ? `${mark} ` : mark,
+    ), (raw) => raw);
+}
+
 function plainInlineText(text: string): string {
   return text
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
