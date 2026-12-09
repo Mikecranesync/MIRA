@@ -511,16 +511,18 @@ capabilities:
     environments:
       dev: unset
       staging: unset
-      production: unset
-    state: deployed_disabled
+      production: "1"                       # corrected 2026-12-09: PHOTO_OCR_ENABLED=1 in factorylm/prd, observed 2026-12-09 with `doppler secrets get` (value read from the secret store; the running container's environment was not read); forwarded by docker-compose.saas.yml to mira-ask and mira-hub. The record said unset. Staging is still unset, so this went to production without a staging step. The EVID-4 live proof is NOT recorded
+    state: production_enabled   # corrected 2026-12-09 from deployed_disabled to match the production switch; enabled is NOT proven (see promotion_criteria) and there is still no owner
     owner: null
     owner_missing: "No owner assigned. #3430 (the implementation) is merged; promotion still needs an owner to flip the flag and run the live proof below."
     ci_jobs: []
     required_checks: []
     evidence:
       - path: mira-bots/tests/test_ask_api_ocr_extract.py
+        recorded_at: "2026-08-27"  # Registry history (commit 36faa5aeb1), not a new observation. Offline tests only; not a live proof.
         note: "13 offline cases: every degradation path returns available:false, never 500; quality math."
       - path: mira-hub/src/app/api/files/__tests__/upload-photo-ocr.test.ts
+        recorded_at: "2026-08-27"  # Registry history (commit 36faa5aeb1), not a new observation. Offline tests only; not a live proof.
         note: "8 route cases: OCR text rides the ordinary ingestTextToNode writer against the photo's own file row; flag-off parity."
     rollback: "Set PHOTO_OCR_ENABLED=0 (both services) — photos revert to viewable-only; already-indexed OCR chunks stay citable."
     reason: >-
@@ -540,7 +542,7 @@ capabilities:
       - "PHOTO_OCR_ENABLED=1 in Doppler factorylm/prd for mira-ask AND mira-hub; deploy services=mira-ask,mira-hub."
       - "One real spec-table photo -> [1] citation whose file opens the photograph, on prod (server-side proof acceptable)."
       - "mira-ask RSS under the 1536m cap during OCR observed once (tesseract is light; confirm, don't assume)."
-    review_by: "2026-12-15"
+    review_by: "2026-12-23"   # moved 2026-12-09 from 2026-12-15, kept short: run the EVID-4 live proof and name an owner, or set PHOTO_OCR_ENABLED=0 in factorylm/prd
 
   # =========================================================================
   - id: machine_memory_observer_cv101
@@ -715,7 +717,7 @@ capabilities:
       dev: unset                            # code default ON since 2026-11-07 (only an exact 0 turns it off)
       staging: "1"                          # Doppler factorylm/stg, observed 2026-10-13; compose default now 1
       production: "1"                       # Doppler factorylm/prd set 2026-11-07 (run 42366020785); compose default now 1
-    state: staging_enabled
+    state: production_enabled   # corrected 2026-12-09 from staging_enabled: environments.production has read "1" since 2026-11-07 (run 42366020785) and both MIRA_NOTEBOOK_MANUAL_ACQUISITION and MIRA_NOTEBOOK_CANDIDATE_ACQUISITION still read 1 in factorylm/prd, observed 2026-12-09 with `doppler secrets get` (value read from the secret store; the running container's environment was not read)
     reason: >-
       New in #4075 slice 2. Enabled in staging (the record said unset until
       2026-10-13 — #4406). Production stays off: the flag is unset in
@@ -756,7 +758,7 @@ capabilities:
       - "Staging: set the flag after 100 is applied; scan SMC VQ1000-FPG and STEPPERONLINE MG17 notebooks; record the packet manual_acquisition states."
       - "Staging: #4400 and #4401 fixed and re-probed on staging (GE Fanuc and Emerson IC752DPA062A end in an honest result, not a junk candidate or 'unavailable')."
       - "Production: owner decision after the staging walk and the #4102 human-readiness run; compose passthrough added first (#4406)."
-    review_by: "2026-12-15"
+    review_by: "2026-12-23"   # moved 2026-12-09 from 2026-12-15, kept short: the promotion criteria below were written for staging and are not all evidenced for production
     notes: >-
       Pairs with manual_discovery_judge: without the judge, discovery can return
       an unrelated PDF (2026-09-29 probe: a bioRxiv paper for an MG17 gearbox);
@@ -875,7 +877,7 @@ capabilities:
     promotion_criteria:
       - "Staging: set the flag in factorylm/stg; one notebook walk with a forum-style question shows mira.retrieval.query_rewrite=ran and a cited answer; refusals on unanswerable questions no worse than flag off."
       - "Production: owner decision after the staging walk; spend visible in the OpenAI run-budget log."
-    review_by: "2026-12-15"
+    review_by: "2027-01-15"   # moved 2026-12-09 from 2026-12-15: NOTEBOOK_QUERY_REWRITE still unset in factorylm/stg and factorylm/prd (observed 2026-12-09 with `doppler secrets get` (value read from the secret store; the running container's environment was not read)); staging walk not run
     notes: >-
       Any change to QUERY_REWRITE_PROMPT, the model, or the token cap reopens
       the measurement above — the numbers belong to that exact prompt.
@@ -948,9 +950,9 @@ capabilities:
       - "mira-hub/src/factorylm-ui/WorkPacketPanel.tsx   # notebook panel, mounted by hub-host.tsx"
     environments:
       dev: unset
-      staging: unset                        # not forwarded by docker-compose.staging-vps.yml
+      staging: "1"                          # corrected 2026-12-09: NOTEBOOK_WORK_PACKET=1 in factorylm/stg, observed 2026-12-09 with `doppler secrets get` (value read from the secret store; the running container's environment was not read); forwarded by docker-compose.staging-vps.yml (the earlier "not forwarded" note was stale). Phone-size walks are NOT recorded
       production: unset                     # not forwarded by docker-compose.saas.yml
-    state: deployed_disabled
+    state: staging_enabled   # corrected 2026-12-09 from deployed_disabled to match the staging switch; the staging promotion criterion below is NOT yet evidenced
     reason: >-
       #4982. Draft-only; work orders are never persisted or sent to a CMMS. Staging enablement needs the
       compose forward plus phone-size walks; this record moves to staging_enabled with that evidence.
@@ -970,7 +972,7 @@ capabilities:
     promotion_criteria:
       - "Staging: supported, incomplete and unsupported walks at phone size with screenshots and a printed PDF."
       - "Production: owner decision after the five-technician trial."
-    review_by: "2026-12-15"
+    review_by: "2026-12-23"   # moved 2026-12-09 from 2026-12-15, kept short: record the staging walks, or turn the staging switch off
   - id: unified_ui_shell
     purpose: >-
       Shared FactoryLM presentation shell (design tokens, interaction
@@ -1183,7 +1185,7 @@ capabilities:
     acknowledged_rules: []
     promotion_criteria:
       - "Staging walk not yet done: approve a real tenant through /api/admin/pilots/[tenantId]/approve, invite a 5th crew member, confirm the 409 on a 6th (needs a platform-admin session)."
-    review_by: "2026-12-12"
+    review_by: "2027-01-15"   # moved 2026-12-09 from 2026-12-12: MIRA_PILOT_APPROVAL_REQUIRED still 1 in factorylm/stg and factorylm/prd (observed 2026-12-09 with `doppler secrets get` (value read from the secret store; the running container's environment was not read)); the staging walk in promotion_criteria is still not done
     notes: >-
       Session-refresh finding (spec item 5): the Hub's `jwt` NextAuth callback
       re-reads status/trialExpiresAt from the DB on every session read
@@ -1231,9 +1233,9 @@ capabilities:
       - "mira-hub/scripts/cmms-sync-worker.ts                            # second tick in the existing mira-cmms-sync worker"
     environments:
       dev: unset
-      staging: unset                        # forwarded by docker-compose.staging-vps.yml (default false / empty); not set in factorylm/stg
+      staging: "true"                        # corrected 2026-12-09: NOTEBOOK_EVENT_DISPATCH_ENABLED=true and NOTEBOOK_EVENT_DISPATCH_TENANTS non-empty in factorylm/stg, observed 2026-12-09 with `doppler secrets get` (value read from the secret store; the running container's environment was not read); forwarded by docker-compose.staging-vps.yml. The record said unset. No verified_by_readback proof is recorded
       production: unset                     # forwarded by docker-compose.saas.yml (default false / empty); not set in factorylm/prd
-    state: deployed_disabled
+    state: staging_enabled   # corrected 2026-12-09 from deployed_disabled to match the staging switch; the staging promotion criterion below is NOT yet evidenced
     reason: >-
       Owner directive 2026-10-31 (overnight mission #5020): ship the loop
       foundation, enable only for a positively identified internal test
@@ -1270,7 +1272,7 @@ capabilities:
     promotion_criteria:
       - "Staging: Atlas pin >= v1.6.0; set the flag + allowlist for one internal test tenant in factorylm/stg; a recorded fix on that tenant reaches verified_by_readback with exactly one Atlas comment carrying its marker; a second save of the same fix writes nothing."
       - "Production: owner decision after the staging walk; write policy configured per connection; no customer tenant allowlisted without their opt-in."
-    review_by: "2026-12-15"
+    review_by: "2026-12-23"   # moved 2026-12-09 from 2026-12-15, kept short: run or record the staging read-back proof, or turn the staging switch off
     notes: >-
       The dispatcher never creates work orders, never PATCHes description,
       feedback or tasks, and refuses a work order whose NeonDB row still has a
@@ -1394,7 +1396,7 @@ capabilities:
       - "Measurement: tools/qa/redraft_step_support_rate.py over saved staging packets reports, of N served redrafts with a conclusive record, how many the rule would stop; the owner decides on enforcement (#6047) from that rate."
       - "Before any enforcement: the rule-level follow-ups listed under notes are fixed or declared."
       - "Production: owner decision; record-only there too unless #6047 decides otherwise."
-    review_by: "2026-12-15"
+    review_by: "2027-01-15"   # moved 2026-12-09 from 2026-12-15: NOTEBOOK_REDRAFT_STEP_SUPPORT unset in factorylm/stg and factorylm/prd (observed 2026-12-09 with `doppler secrets get` (value read from the secret store; the running container's environment was not read)), so staging runs the compose default (shadow); the packet field has still not been observed on a deployed build
     notes: >-
       Any change to the rule's code, its work budget or length cap, or the
       supporting-quote helpers it imports reopens the offline measurement; the
