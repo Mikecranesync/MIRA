@@ -285,3 +285,37 @@ def test_db_is_opened_strictly_readonly(tmp_path):
             conn.execute("DELETE FROM pack_items")
     finally:
         conn.close()
+
+
+def test_path_with_hash_stays_readonly_and_does_not_create_file(tmp_path):
+    hash_dir = tmp_path / "pack#1"
+    hash_dir.mkdir()
+    db = _build_fixture_db(hash_dir / "packs.db")
+    res = store.lookup_oem_fault("Magnetek overcurrent", db_path=db)
+    assert res["status"] == "ok"
+    assert not (tmp_path / "pack").exists()
+
+
+def test_body_and_excerpt_fallback_matches_protocol_and_symptom(tmp_path):
+    db = _build_fixture_db(tmp_path / "packs.db")
+    spec = store.lookup_oem_spec("RX3i PROFINET", db_path=db)
+    assert spec["status"] == "ok"
+    assert spec["hits"][0]["doc_id"] == "EMERSON_PACSYSTEMS_RX3I_IO_DATASHEET"
+    fault = store.lookup_oem_fault("Magnetek short circuit", db_path=db)
+    assert fault["status"] == "ok"
+    assert fault["hits"][0]["code"] == "oC"
+
+
+def test_corrupt_db_returns_unavailable_envelope(tmp_path):
+    bad = tmp_path / "corrupt.db"
+    bad.write_text("not a sqlite file", encoding="utf-8")
+    res = store.lookup_oem_fault("Magnetek overcurrent", db_path=bad)
+    assert res["status"] == "unavailable"
+    assert res["hits"] == []
+
+
+def test_swap_wildcard_input_is_escaped(tmp_path):
+    db = _build_fixture_db(tmp_path / "packs.db")
+    res = store.swap_equipment_crosswalk("%", "%", db_path=db)
+    assert res["status"] == "not_found"
+    assert res["pairs"] == []

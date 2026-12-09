@@ -114,9 +114,15 @@ def _pack_sha256(path: Path) -> str:
 
 
 def _open_readonly(path: Path) -> sqlite3.Connection:
-    conn = sqlite3.connect(f"file:{path.resolve()}?mode=ro", uri=True)
+    # Use Path.as_uri() so special characters like '#', '?', and '%' are percent-encoded
+    # and cannot truncate the '?mode=ro' query string.
+    conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     return conn
+
+
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def _fts_columns(conn: sqlite3.Connection) -> list[str]:
@@ -137,10 +143,10 @@ def _tokenize(text: str) -> list[str]:
     return out
 
 
-def _build_fts_expr(tokens: list[str], cols: list[str]) -> str:
-    wanted = [
-        c for c in ("doc_id", "manufacturer", "series", "code", "title", "concepts") if c in cols
-    ]
+def _build_fts_expr(tokens: list[str], cols: list[str], *, include_body: bool = False) -> str:
+    base_cols = ("doc_id", "manufacturer", "series", "code", "title", "concepts")
+    wanted_cols = (*base_cols, "body", "excerpt") if include_body else base_cols
+    wanted = [c for c in wanted_cols if c in cols]
     prefix = f"{{{' '.join(wanted)}}}: " if wanted else ""
     terms = " AND ".join(f'"{t}"' for t in tokens)
     return f"{prefix}({terms})"
@@ -153,8 +159,8 @@ def _bm25_expr(cols: list[str]) -> str:
         "series": "4",
         "code": "7",
         "title": "5",
-        "body": "0",
-        "excerpt": "0",
+        "body": "1",
+        "excerpt": "1",
         "concepts": "3",
     }
     weights = [weight_map.get(c, "0") for c in cols]
@@ -225,13 +231,21 @@ def _search_kinds(
 
     bounded_limit = max(1, min(int(limit), 20))
     code_norm = code.strip().lower()
-    mfg_norm = manufacturer.strip().lower()
-    model_norm = model.strip().lower()
+    mfg_norm = _escape_like(manufacturer.strip().lower())
+    model_norm = _escape_like(model.strip().lower())
 
-    conn = _open_readonly(path)
+    try:
+        conn = _open_readonly(path)
+    except sqlite3.Error as exc:
+        return {
+            "status": "unavailable",
+            "error": f"OEM pack database unreadable: {exc}",
+            "safety_notice": safety_notice,
+            "hits": [],
+            "advisory": ADVISORY,
+        }
     try:
         cols = _fts_columns(conn)
-        fts_expr = _build_fts_expr(tokens, cols)
         bm25_sql = _bm25_expr(cols)
         kind_placeholders = ", ".join("?" for _ in kinds)
         sql = f"""
@@ -243,9 +257,9 @@ def _search_kinds(
             JOIN pack_manifests AS m ON m.doc_id = i.doc_id
             WHERE pack_items_fts MATCH ?
               AND i.kind IN ({kind_placeholders})
-              AND (? = '' OR instr(' ' || lower(i.code) || ' ', ' ' || ? || ' ') > 0)
-              AND (? = '' OR lower(i.manufacturer) LIKE ? OR lower(i.series) LIKE ?)
-              AND (? = '' OR lower(i.series) LIKE ? OR lower(i.doc_id) LIKE ?)
+              AND (? = '' OR instr(' ' || replace(replace(lower(i.code), ',', ' '), '/', ' ') || ' ', ' ' || ? || ' ') > 0)
+              AND (? = '' OR lower(i.manufacturer) LIKE ? ESCAPE '\\' OR lower(i.series) LIKE ? ESCAPE '\\')
+              AND (? = '' OR lower(i.series) LIKE ? ESCAPE '\\' OR lower(i.doc_id) LIKE ? ESCAPE '\\')
             ORDER BY
               CASE WHEN i.provenance_tier = 'manual_cited' AND
                 (nullif(trim(i.printed_page), '') IS NOT NULL
@@ -254,20 +268,37 @@ def _search_kinds(
               {bm25_sql}, i.id
             LIMIT ?
         """
-        params: list[Any] = [
-            fts_expr,
-            *kinds,
-            code_norm,
-            code_norm,
-            mfg_norm,
-            f"%{mfg_norm}%",
-            f"%{mfg_norm}%",
-            model_norm,
-            f"%{model_norm}%",
-            f"%{model_norm}%",
-            bounded_limit,
-        ]
-        rows = conn.execute(sql, params).fetchall()
+
+        def _run_fts(*, include_body: bool) -> list[sqlite3.Row]:
+            fts_expr = _build_fts_expr(tokens, cols, include_body=include_body)
+            params: list[Any] = [
+                fts_expr,
+                *kinds,
+                code_norm,
+                code_norm,
+                mfg_norm,
+                f"%{mfg_norm}%",
+                f"%{mfg_norm}%",
+                model_norm,
+                f"%{model_norm}%",
+                f"%{model_norm}%",
+                bounded_limit,
+            ]
+            return conn.execute(sql, params).fetchall()
+
+        # Precision first (metadata + code + title + Rosetta concepts), then fall back
+        # to full-row FTS5 (including body + excerpt) so protocol/symptom queries hit.
+        rows = _run_fts(include_body=False)
+        if not rows:
+            rows = _run_fts(include_body=True)
+    except sqlite3.Error as exc:
+        return {
+            "status": "unavailable",
+            "error": f"OEM pack database query failed: {exc}",
+            "safety_notice": safety_notice,
+            "hits": [],
+            "advisory": ADVISORY,
+        }
     finally:
         conn.close()
 
@@ -353,7 +384,18 @@ def swap_equipment_crosswalk(
         }
 
     code_norm = code.strip().lower()
-    conn = _open_readonly(path)
+    src_like = f"%{_escape_like(src.lower())}%"
+    tgt_like = f"%{_escape_like(tgt.lower())}%"
+    try:
+        conn = _open_readonly(path)
+    except sqlite3.Error as exc:
+        return {
+            "status": "unavailable",
+            "error": f"OEM pack database unreadable: {exc}",
+            "safety_notice": safety_notice,
+            "pairs": [],
+            "advisory": ADVISORY,
+        }
     try:
         rows = conn.execute(
             """
@@ -376,10 +418,10 @@ def swap_equipment_crosswalk(
               FROM concept_mappings AS s
               JOIN concept_mappings AS t ON t.concept_id = s.concept_id
               JOIN canonical_concepts AS c ON c.concept_id = s.concept_id
-              WHERE (lower(s.series) LIKE ? OR lower(s.doc_id) LIKE ?)
-                AND (lower(t.series) LIKE ? OR lower(t.doc_id) LIKE ?)
+              WHERE (lower(s.series) LIKE ? ESCAPE '\\' OR lower(s.doc_id) LIKE ? ESCAPE '\\')
+                AND (lower(t.series) LIKE ? ESCAPE '\\' OR lower(t.doc_id) LIKE ? ESCAPE '\\')
                 AND s.doc_id != t.doc_id
-                AND (? = '' OR instr(' ' || lower(s.code) || ' ', ' ' || ? || ' ') > 0)
+                AND (? = '' OR instr(' ' || replace(replace(lower(s.code), ',', ' '), '/', ' ') || ' ', ' ' || ? || ' ') > 0)
             )
             SELECT concept_id, kind, label,
                    source_doc_id, source_series, source_code, source_title, source_page, source_excerpt,
@@ -387,16 +429,25 @@ def swap_equipment_crosswalk(
             FROM mappings
             WHERE rk = 1
             ORDER BY kind, label
+            LIMIT 50
             """,
             (
-                f"%{src.lower()}%",
-                f"%{src.lower()}%",
-                f"%{tgt.lower()}%",
-                f"%{tgt.lower()}%",
+                src_like,
+                src_like,
+                tgt_like,
+                tgt_like,
                 code_norm,
                 code_norm,
             ),
         ).fetchall()
+    except sqlite3.Error as exc:
+        return {
+            "status": "unavailable",
+            "error": f"OEM pack database query failed: {exc}",
+            "safety_notice": safety_notice,
+            "pairs": [],
+            "advisory": ADVISORY,
+        }
     finally:
         conn.close()
 
