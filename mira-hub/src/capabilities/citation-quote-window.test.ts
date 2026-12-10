@@ -428,7 +428,7 @@ describe("G01 diagnostic row boundaries", () => {
     // Controls: the answer stating the page's prohibition stands; an unrelated restriction, one on
     // another page, and a negation in a neighboring list item are no veto.
     for (const qualified of ["Do not check the input fuses while the drive is powered [1].",
-      "Check the input fuses, but not while the drive is powered [1]."]) {
+      "F004: do not check the input fuses while the drive is powered; isolate it first [1]."]) {
       expect(citationSupportGaps(qualified, [table, restriction], f004Question), qualified).toEqual([]);
     }
     // A condition of the draft's own is not the page's prohibition: it can say the opposite (#6430 R6).
@@ -543,12 +543,32 @@ describe("G01 diagnostic row boundaries", () => {
       ["Check the input fuses only after isolating power.", "Check the input fuses, afterwards isolating power [1]."],
       ["Do not check the input fuses while the drive is powered.", "Check the input fuses while the drive is powered [1]."],
       ["Isolate power before checking the input fuses.", "Before checking the input fuses, reset the drive [1]."],
+      ["Do not check the input fuses while the drive is powered.", "Check the input fuses while the drive is powered; do not wait [1]."],
+      ["Do not check the input fuses while the drive is powered.", "Do not wait, check the input fuses while the drive is powered [1]."],
+      ["Check the input fuses only after isolating power.", "Check the input fuses now rather than only after isolating power [1]."],
     ]) {
       const chunks = [table, { ...table, content: restriction }];
       expect(citationSupportGaps(answer, [table], f004Question), answer).toEqual([]);
       expect(diagnosticRowSupportGaps(answer, chunks, [table], f004Question), `${restriction} / ${answer}`)
         .toContainEqual(expect.objectContaining({ reason: "row" }));
     }
+    // Controls: a sentence that describes rather than instructs holds nothing, though it negates or
+    // conditions something and shares a word with the row or the question.
+    for (const description of ["The drive does not log F004 while the bus is charging.", "UnderVoltage faults clear after the supply recovers.",
+      "Fuses are not included with the drive.", "Note: fault codes are not shown until the drive is powered.",
+      "Table 4 lists faults. Check this table before calling support."]) {
+      for (const answer of ["Check the input fuses [1].", "F004 is an undervoltage fault; check the input fuses [1]."]) {
+        expect(citationSupportGaps(answer, [table, { ...table, content: description }], f004Question), `${description} / ${answer}`).toEqual([]);
+      }
+    }
+    // Nor does a negative description inside the selected row itself.
+    const commLoss = { ...table, content: "F080 Other Replace the board.\nF081 Comm Loss Drive is not communicating. Check the cable.\nF082 Opt Loss Reseat the option." };
+    for (const answer of ["Check the cable [1].", "F081 means the drive is not communicating; check the cable [1]."]) {
+      expect(citationSupportGaps(answer, [commLoss], "PowerFlex 525 F081, what should I check?"), answer).toEqual([]);
+    }
+    // A rule naming one word of the step still applies.
+    expect(citationSupportGaps("Check the input fuses [1].", [table, { ...table, content: "Never touch the fuses with the drive powered." }], f004Question))
+      .toContainEqual({ citationId: "1", reason: "row" });
     // Controls: a restriction on another subject, on another page, or inside a neighboring row is no veto.
     for (const other of [
       { ...table, content: "Clean the heatsink fins only after the drive cools." },

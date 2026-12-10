@@ -534,14 +534,14 @@ describe("G01 diagnostic rows through the notebook POST", () => {
     // Control: the answer stating the page's prohibition streams and saves with its citation.
     vi.clearAllMocks();
     retrievalReports(null, [table, restriction]);
-    const answer = "Check the input fuses, but not while the drive is powered [1].";
+    const answer = "Do not check the input fuses while the drive is powered [1].";
     const attrs = await gateAttrs("PowerFlex 525 F004, what should I check?", answer, (stream) => {
-      expect(stream).toContain("Check the input fuses, but not while the drive is powered");
+      expect(stream).toContain("Do not check the input fuses while the drive is powered");
     });
     expect(attrs["mira.answer_gate.reason"]).not.toBe("unsupported-specificity:diagnostic-row");
     expect(domainMock.recordTurn).toHaveBeenCalledWith(TENANT_A, NB, expect.objectContaining({
       answerStatus: "answered",
-      answerText: expect.stringContaining("Check the input fuses, but not while the drive is powered"),
+      answerText: expect.stringContaining("Do not check the input fuses while the drive is powered"),
       evidence: expect.arrayContaining([expect.objectContaining({ citationId: "1", docId: DOC_A, page: 2 })]),
     }));
   });

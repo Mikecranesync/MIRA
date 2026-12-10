@@ -963,6 +963,11 @@ function dropsPrerequisite(claim: string, clause: string): boolean {
 // Words of a printed restriction that mark it as one rather than say what it requires.
 const RESTRICTION_FRAMING = new Set("warning caution danger notice note important attention must should shall always only".split(" "));
 
+// A statement worded as a rule rather than a description.
+const RULE_RE = /\b(?:do\s+not|don't|never|must\s+not|shall\s+not|should\s+not|may\s+not|only\s+(?:after|when|once|if|while|with))\b/i;
+// Words that turn a stated condition around ("now rather than only after isolating power").
+const CONTRARY_WORDS = new Set("rather instead without skip skipping except unless even regardless".split(" "));
+
 /** The sentence states a printed restriction (#6430 R6). Deliberately close to quoting it:
  *   - its condition ("after isolating power", "while drive is powered") appears word for word, in
  *     the printed order with nothing between, so "before isolating power", "isolate power
@@ -976,6 +981,16 @@ function keepsRestriction(sentence: string, statement: string, rowTerms: readonl
   if (hasNegation(sentence) !== hasNegation(statement)) return false;
   const clause = faultClause(statement);
   const said = faultClause(sentence).split(" ");
+  if (said.some((word) => CONTRARY_WORDS.has(word))) return false;
+  // A prohibition is kept only whole: its words in a row, so a negation elsewhere in the sentence
+  // ("check the fuses while powered; do not wait") is not taken for it.
+  if (hasNegation(statement)) {
+    const printed = clause.split(" ").filter((word) => !RESTRICTION_FRAMING.has(word));
+    return said.some((_, at) => printed.every((word, offset) => {
+      const heard = said[at + offset];
+      return heard !== undefined && (word.length < 4 || CLAUSE_QUALIFIERS.has(word) ? heard === word : termOnPage(heard, [word]));
+    }));
+  }
   const { action, condition } = splitStep(clause, statement);
   const phrase = condition.filter((word) => word !== "only");
   const printsPhrase = phrase.length === 0 || said.some((_, at) => phrase.every((word, offset) => {
@@ -1131,14 +1146,27 @@ export function diagnosticRowSupportGaps(
   const keptTerms = targetTerms.filter((term) => !termOnPage(term, DIAGNOSTIC_CONTEXT_TERMS));
   const otherRowLines = new Set(scopes.flatMap((scope) => scope.adjacent)
     .flatMap((row) => row.split(/\r?\n/).map((line) => line.trim())));
+  const stepTerms = keptTerms.filter((term) => !/\d/.test(term));
+  // Plain words of the selected rows: supportTerms drops "check" and isolation vocabulary, which a step is made of.
+  const stepWords = [...new Set(faultClause(own.join(" ")).split(" "))].filter((word) => word.length >= 4 &&
+    !/\d/.test(word) && !CLAUSE_QUALIFIERS.has(word) && !termOnPage(word, DIAGNOSTIC_CONTEXT_TERMS));
   const restrictionCache = new Map<string, string[]>();
   const restrictionsOn = (pageKey: string): string[] => {
     let found = restrictionCache.get(pageKey);
     if (!found) {
       found = (originalPages.get(pageKey) ?? []).flatMap((passage) => logicalStatements(
         passage.slice(0, MODEL_VISIBLE_CHARS).split(/\r?\n/).filter((line) => !otherRowLines.has(line.trim())).join("\n")))
-        .filter((statement) => (hasNegation(statement) || PREREQUISITE_RE.test(statement)) &&
-          supportTerms(statement).some((term) => termOnPage(term, keptTerms)));
+        .filter((statement) => {
+          const rule = RULE_RE.test(statement) || startsWithSafetyMarker(statement);
+          // A negation restricts only when worded as a rule: "Drive is not communicating" in the
+          // selected row and "Fuses are not included" describe, they forbid nothing.
+          if (hasNegation(statement) ? !rule : !PREREQUISITE_RE.test(statement)) return false;
+          // And it is about the row's step, not a sentence sharing one word with it: two of the
+          // row's words (its action and its target), or one in a rule. A fault code is no such word.
+          const printed = faultClause(statement).split(" ");
+          const shared = stepWords.filter((word) => termOnPage(word, printed));
+          return shared.length >= 2 || (shared.length === 1 && rule);
+        });
       restrictionCache.set(pageKey, found);
     }
     return found;
@@ -1146,7 +1174,7 @@ export function diagnosticRowSupportGaps(
   const dropsPageRestriction = (region: string, pageKey: string): boolean => {
     const said = supportTerms(region);
     return restrictionsOn(pageKey).some((statement) => {
-      const subject = supportTerms(statement).filter((term) => termOnPage(term, keptTerms));
+      const subject = supportTerms(statement).filter((term) => termOnPage(term, stepTerms));
       if (!said.some((term) => termOnPage(term, subject))) return false;
       return !answerRegions.some((other) => {
         const otherIds = [...other.matchAll(MARKER_RE)].map((match) => match[1]);
