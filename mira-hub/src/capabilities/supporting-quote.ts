@@ -742,11 +742,32 @@ function pageRowScopes(chunks: readonly PageChunk[], question: string): Map<stri
   return scopes;
 }
 
+/** The page's selected rows this chunk prints, each preceded by the table header the page scope
+ *  read it under when this chunk does not print that header itself (#6430 R5 F2): a lamp state row
+ *  without its RUN | ERR | CH0 labels cannot show which lamp is meant. Each header is sent once per page. */
+function splitRowsWithHeader(pageScope: RowScope, text: string, page: string, headersSent: Set<string>): string {
+  const lines: string[] = [];
+  let from = 0;
+  for (const row of pageScope.own) {
+    const at = pageScope.excerpt.indexOf(row, from);
+    const header = at < 0 ? "" : pageScope.excerpt.slice(from, at).trim();
+    if (at >= 0) from = at + row.length;
+    if (!text.includes(row)) continue;
+    if (header && !text.includes(header) && !headersSent.has(page + "\n" + header)) {
+      headersSent.add(page + "\n" + header);
+      lines.push(header);
+    }
+    lines.push(row);
+  }
+  return lines.join("\n");
+}
+
 /** Supply the same row text to the prompt and every citation reader. Keep physical page identity. */
 export function diagnosticEvidence<T extends PageChunk>(chunks: T[], question: string): T[] {
   const pageScopes = pageRowScopes(chunks, question);
   if (pageScopes.size === 0) return chunks;
   const visible = new Set<PageChunk>(modelVisibleChunks(chunks));
+  const headersSent = new Set<string>();
   const codes = diagnosticLampConditions(question).length === 0 ? diagnosticFaultCodes(question) : [];
   return chunks.flatMap((chunk) => {
     const pageScope = pageScopes.get(citationSourceKey(chunk));
@@ -756,7 +777,7 @@ export function diagnosticEvidence<T extends PageChunk>(chunks: T[], question: s
     const own = diagnosticRowScope(text, question);
     // A chunk holding only part of a split table keeps just the selected rows it prints (#6430 R2 F2).
     const scope = own ?? (codes.length === 1 && declaresFaultProcedure(text, codes[0]) ? null
-      : { excerpt: pageScope.own.filter((row) => text.includes(row)).join("\n") });
+      : { excerpt: splitRowsWithHeader(pageScope, text, citationSourceKey(chunk), headersSent) });
     if (scope?.excerpt) {
       // A paragraph in the table's own chunk headed by the requested fault alone is that
       // fault's procedure: keep it with the selected row under the same citation (R5 F13).
@@ -892,10 +913,18 @@ function pageProhibits(claim: string, passages: readonly string[]): boolean {
   return passages.some((passage) => logicalStatements(passage.slice(0, MODEL_VISIBLE_CHARS))
     .some((statement) => {
       const clause = faultClause(statement);
-      if (!saysInOrder(claim, clause)) return false;
+      if (!claimsRestrictedAction(claim, clause, statement)) return false;
+      if (hasNegation(statement)) {
+        if (saysInOrder(claim, clause)) return true;
+        // A step forbidden only under a condition ("while the drive is powered") stands when the claim
+        // states its own condition and does not repeat the forbidden one (#6430 R3 F1, R5 F1).
+        const { condition } = splitStep(clause, statement);
+        return condition.length === 0 || !claim.split(" ").some((word) => CONDITION_WORDS.has(word)) ||
+          saysInOrder(condition.join(" "), claim);
+      }
       // A positively phrased precondition on the same step restricts it too: the claim must keep
       // it (#6430 R4 F1).
-      return hasNegation(statement) || dropsPrerequisite(claim, clause);
+      return dropsPrerequisite(claim, clause);
     }));
 }
 
@@ -915,6 +944,47 @@ function dropsPrerequisite(claim: string, clause: string): boolean {
   if (start < 0) return false;
   const said = claim.split(" ");
   return printed.slice(start).some((word) => word !== "only" && word !== "to" && !said.some((s) => termOnPage(s, [word])));
+}
+
+// Words that negate a printed step rather than name its action or targets.
+const NEGATION_WORDS = new Set(["do", "don", "t", "not", "never", "no"]);
+// Words that open the condition of a printed step ("while the drive is powered", "only after ...").
+const CONDITION_WORDS = new Set(
+  "after before prior until unless when whenever while if once only except without".split(" "),
+);
+
+/** The restricted action of a printed statement (its action word and targets, without negation and
+ *  without its condition) and that condition ("check input fuses" for "Check the input fuses only after isolating
+ *  power", "After isolating power, check the input fuses" and "Do not check the input fuses"). */
+function splitStep(clause: string, statement: string): { action: string[]; condition: string[] } {
+  const printed = clause.split(" ");
+  const start = printed.findIndex((word) => CONDITION_WORDS.has(word));
+  let action = printed;
+  let condition: string[] = [];
+  if (start > 0) {
+    action = printed.slice(0, start);
+    condition = printed.slice(start);
+  } else if (start === 0) {
+    // A leading condition ends at its comma; without one the action cannot be separated.
+    const comma = statement.indexOf(",");
+    action = comma < 0 ? [] : faultClause(statement.slice(comma + 1)).split(" ");
+    condition = comma < 0 ? printed : faultClause(statement.slice(0, comma)).split(" ");
+  }
+  return { action: action.filter((word) => word && !NEGATION_WORDS.has(word) && !CLAUSE_QUALIFIERS.has(word)), condition };
+}
+
+/** The claim states the printed step whatever its framing (#6430 R5 F1): from the restricted
+ *  action word onward the claim is a shortening of the printed clause ("You should check fuses"),
+ *  or it carries the whole restricted action among other words ("Check the input fuses right
+ *  away"). Advisory or extra words never take a step out of a restriction's reach. */
+function claimsRestrictedAction(claim: string, clause: string, statement: string): boolean {
+  if (saysInOrder(claim, clause)) return true;
+  const { action } = splitStep(clause, statement);
+  if (action.length < 2) return false;
+  if (saysInOrder(action.join(" "), claim)) return true;
+  const said = claim.split(" ");
+  return said.some((word, index) => termOnPage(word, [action[0]]) && index + 1 < said.length &&
+    saysInOrder(said.slice(index).join(" "), clause));
 }
 
 /** Every word of the claim appears, in order, in the clause. A prohibition of the full printed step
