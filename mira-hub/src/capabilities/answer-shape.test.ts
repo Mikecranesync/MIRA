@@ -53,6 +53,24 @@ describe("citation support in a partial refusal", () => {
   it("does not use PLC indices or numeric links to claim support from a manual", () => {
     expect(citationsUsedInAnswer("Read FaultHistory[1] and open [2](/event-log). See table 3 [3].", citations)).toEqual([citations[2]]);
   });
+
+  it("does not select citations from literal [n] inside inline or fenced code (#6442)", () => {
+    expect(citationsUsedInAnswer("Enter `[1]` to select the first slot.", citations)).toEqual([]);
+    expect(citationsUsedInAnswer("Use ``code `inner` [1]`` and:\n```\n[2]\n```\nand:\n~~~\n[3]\n~~~", citations)).toEqual([]);
+    expect(citationsUsedInAnswer("> ~~~\n> [1]\n> ~~~\n- ```ts\n  const slot = [2];\n  ```", citations)).toEqual([]);
+    expect(citationsUsedInAnswer("Enter `[1]` to select the first slot [2].", citations)).toEqual([citations[1]]);
+    expect(citationsUsedInAnswer("```\n[1]\n```\nConfirmed on page 4 [3].", citations)).toEqual([citations[2]]);
+  });
+
+  it("does not override a refusal when the only [n] in another sentence is inside code (#6442)", () => {
+    const ctx = { docGrounded: true, citations };
+    expect(
+      refusalVerdict(
+        "The supplied manual does not list this slot mapping. Enter `[1]` in the keypad to select the first slot.",
+        ctx,
+      ),
+    ).toBe(true);
+  });
 });
 
 describe("withStepSafety", () => {
