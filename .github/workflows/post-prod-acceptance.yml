@@ -199,25 +199,33 @@ jobs:
             SAT_RESULT="failure"
           fi
           
-          # Build JSON payload
+          # Build JSON payload (jq ensures proper null handling for missing version)
           TIMESTAMP="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          PAYLOAD="$(cat <<EOF
-          {
-            "sha": "$DEPLOYED_SHA",
-            "version": ${DEPLOYED_VERSION:+\"$DEPLOYED_VERSION\"},
-            "sat_result": "$SAT_RESULT",
-            "run_url": "$RUN_URL",
-            "repo": "$REPO",
-            "timestamp": "$TIMESTAMP"
-          }
-          EOF
-          )"
+          PAYLOAD="$(jq -n \
+            --arg sha "$DEPLOYED_SHA" \
+            --arg version "$DEPLOYED_VERSION" \
+            --arg result "$SAT_RESULT" \
+            --arg url "$RUN_URL" \
+            --arg repo "$REPO" \
+            --arg ts "$TIMESTAMP" \
+            '{
+              sha: $sha,
+              version: (if $version == "" then null else $version end),
+              sat_result: $result,
+              run_url: $url,
+              repo: $repo,
+              timestamp: $ts
+            }')"
           
           # POST with retry (max 3 attempts, 15s timeout)
+          # Note: -s (silent) but NOT -f (which exits non-zero on 4xx/5xx and can
+          # cause HTTP_CODE to become e.g. "404000"). Without -f, curl only fails
+          # on connection errors (unreachable, timeout), giving us clean 3-digit
+          # status codes or "000" on failure.
           SUCCESS=false
           for attempt in 1 2 3; do
             echo "Webhook notification attempt $attempt..."
-            HTTP_CODE=$(curl -sf --max-time 15 \
+            HTTP_CODE=$(curl -s --max-time 15 \
               -X POST \
               -H "Authorization: Bearer $WEBHOOK_KEY" \
               -H "Content-Type: application/json" \
