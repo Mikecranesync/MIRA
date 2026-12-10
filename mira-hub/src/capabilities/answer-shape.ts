@@ -27,7 +27,9 @@ export function withStepSafety(systemPrompt: string): string {
   return `${systemPrompt}\n\n${ISOLATION_STEP_RULE}`;
 }
 
-const PROVIDER_CITATION = /【\s*(\d+)\s*(?:†[^】]*)?】/g;
+// A provider marker sits on one line: a "【" left open at a line end is ordinary text, so it can
+// never swallow the lines (or the code block) that follow it (#6471 r1 F4).
+const PROVIDER_CITATION = /【[ \t]*(\d+)[ \t]*(?:†[^】\n]*)?】/g;
 const ANSWER_CITATION = new RegExp(String.raw`([ \t]*)(?:(?<![A-Za-z0-9_])\[(\d+)\](?!\()|${PROVIDER_CITATION.source})`, "g");
 
 /** Providers emit their own citation markers ("【2†L3-L4】", "【2】"). Normalize
@@ -72,332 +74,304 @@ function stripProseCitations(prose: string, ids: ReadonlySet<string>): string {
 
 type TextSpan = { kind: "prose" | "code"; text: string };
 
-/** Split Markdown text into alternating prose and code spans (fenced
- *  backtick/tilde blocks including blockquote/list containers, plus
- *  matching-run inline backtick spans). Shared by citation stripping and
- *  source selection so literal `[n]` inside code never counts as a citation
- *  (#6405, #6422, #6442). */
-function splitProseAndCode(text: string): TextSpan[] {
-  const spans: TextSpan[] = [];
-  let proseStart = 0;
-  let i = 0;
-  const n = text.length;
-
-  while (i < n) {
-    // Fenced code blocks at line start, including inside blockquotes and list items.
-    if (i === 0 || text[i - 1] === "\n") {
-      const lineEnd = text.indexOf("\n", i);
-      const rawLine = lineEnd === -1 ? text.slice(i) : text.slice(i, lineEnd);
-      const cleanLine = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
-      const open = CONTAINER_FENCE_OPEN_RE.exec(cleanLine);
-      if (open) {
-        const prefix = open[1] ?? "";
-        const fence = open[2] ?? "";
-        const info = open[3] ?? "";
-        const ch = fence[0];
-        const fenceLen = fence.length;
-        // CommonMark: backtick fence info strings cannot contain backticks.
-        if (ch === "~" || !info.includes("`")) {
-          const bqDepth = (prefix.match(/>/g) ?? []).length;
-          if (i > proseStart) spans.push({ kind: "prose", text: text.slice(proseStart, i) });
-          let scan = lineEnd === -1 ? n : lineEnd + 1;
-          let blockEnd = n;
-          while (scan < n) {
-            const nextNl = text.indexOf("\n", scan);
-            const nextRaw = nextNl === -1 ? text.slice(scan) : text.slice(scan, nextNl);
-            const nextClean = nextRaw.endsWith("\r") ? nextRaw.slice(0, -1) : nextRaw;
-            const { depth, rest } = stripBlockquoteMarkers(nextClean, bqDepth);
-            if (bqDepth > 0 && depth < bqDepth) {
-              // The blockquote container ended without an explicit closing fence.
-              blockEnd = scan;
-              break;
-            }
-            const trimmed = rest.trim();
-            if (trimmed.length >= fenceLen && [...trimmed].every((c) => c === ch)) {
-              blockEnd = nextNl === -1 ? n : nextNl + 1;
-              break;
-            }
-            if (nextNl === -1) break;
-            scan = nextNl + 1;
-          }
-          spans.push({ kind: "code", text: text.slice(i, blockEnd) });
-          i = blockEnd;
-          proseStart = i;
-          continue;
-        }
-      }
-    }
-
-    // Inline code spans: opening run of N backticks closed by exact run of N backticks.
-    if (text[i] === "`") {
-      let runEnd = i;
-      while (runEnd < n && text[runEnd] === "`") runEnd++;
-      const ticks = runEnd - i;
-      let search = runEnd;
-      let closeEnd = -1;
-      while (search < n) {
-        const nextTick = text.indexOf("`", search);
-        if (nextTick === -1) break;
-        let closeRunEnd = nextTick;
-        while (closeRunEnd < n && text[closeRunEnd] === "`") closeRunEnd++;
-        if (closeRunEnd - nextTick === ticks) {
-          closeEnd = closeRunEnd;
-          break;
-        }
-        search = closeRunEnd;
-      }
-      if (closeEnd !== -1) {
-        if (i > proseStart) spans.push({ kind: "prose", text: text.slice(proseStart, i) });
-        spans.push({ kind: "code", text: text.slice(i, closeEnd) });
-        i = closeEnd;
-        proseStart = i;
-        continue;
-      }
-      i = runEnd;
-      continue;
-    }
-
-    i++;
-  }
-
-  if (proseStart < n) spans.push({ kind: "prose", text: text.slice(proseStart) });
-  return spans;
-}
-
-/** Keep the answer's original numbering, and remove markers with no shipped source
- *  while leaving fenced (backtick/tilde, including inside blockquotes and lists)
- *  and matching-run inline code spans untouched (#6405, #6422). */
-export function stripOrphanCitationMarkers(
-  text: string,
-  citations: readonly { citationId: string }[] = [],
-): string {
-  const ids = new Set(citations.map((citation) => citation.citationId));
-  return splitProseAndCode(text)
-    .map((span) => (span.kind === "code" ? span.text : stripProseCitations(span.text, ids)))
-    .join("");
-}
-
-const TRAILING_PROSE_HOLD_RE = /[ \t]*(?:\[\d*\]?|【[^】]*)$|[ \t]+$/;
+const TRAILING_PROSE_HOLD_RE = /[ \t]*(?:\[\d*\]?|【[^】\n]*)$|[ \t]+$/;
 const FENCE_PREFIX_RE =
   /^(?: {0,3}> ?)*(?: {0,3}(?:(?:[-*+]|\d{1,9}[.)])(?:[ \t]+(?: {0,3}> ?)*)?|\d{1,9}))?[ \t]*(?: {0,3}>?|`|``|~|~~)?$/;
+const LIST_ITEM_RE = /^([ \t]*)([-*+]|(\d{1,9})[.)])([ \t]+)\S/;
+const HEADING_RE = /^ {0,3}#{1,6}(?:[ \t]|$)/;
+const THEMATIC_BREAK_RE = /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/;
+const FENCE_START_RE = /^[ \t]*(?:`{3,}|~{3,})/;
 
+function fenceOpener(line: string): RegExpExecArray | null {
+  const clean = line.endsWith("\r") ? line.slice(0, -1) : line;
+  const open = CONTAINER_FENCE_OPEN_RE.exec(clean);
+  // CommonMark: a backtick fence's info string cannot contain a backtick.
+  return open && (open[2][0] === "~" || !open[3].includes("`")) ? open : null;
+}
+
+/** A provider marker opened on the last line of `text` and not yet closed. */
 function hasUnclosedProviderMarker(text: string): boolean {
   const open = text.lastIndexOf("【");
-  if (open === -1) return false;
-  return text.indexOf("】", open + 1) === -1;
+  return open !== -1 && !/[】\n]/.test(text.slice(open + 1));
 }
 
 function couldBeFenceOpenerPrefix(line: string): boolean {
-  const clean = line.endsWith("\r") ? line.slice(0, -1) : line;
-  const open = CONTAINER_FENCE_OPEN_RE.exec(clean);
-  if (open) {
-    const ch = open[2]?.[0];
-    const info = open[3] ?? "";
-    return ch === "~" || !info.includes("`");
-  }
+  if (fenceOpener(line)) return true;
   if (line.endsWith("\r")) return false;
   return FENCE_PREFIX_RE.test(line);
 }
 
-/** Streaming counterpart to `stripOrphanCitationMarkers`: carries fenced-code
- *  and inline-code-span state across provider deltas so literal `[n]` in code
- *  survives arbitrary chunk boundaries identically to whole-text cleanup (#6443). */
-export function createStreamingOrphanCitationStripper(
-  citations: readonly { citationId: string }[] = [],
-): { push: (delta: string) => string; flush: () => string } {
-  const ids = new Set(citations.map((citation) => citation.citationId));
+/** Columns of leading whitespace, a tab counting to the next multiple of four. */
+function indentColumns(line: string): number {
+  let cols = 0;
+  for (const c of line) {
+    if (c === " ") cols++;
+    else if (c === "\t") cols += 4 - (cols % 4);
+    else break;
+  }
+  return cols;
+}
+
+/** How many blockquote markers open the line. */
+function quoteDepthOf(line: string): number {
+  return stripBlockquoteMarkers(line, Number.MAX_SAFE_INTEGER).depth;
+}
+
+/** The line with every leading blockquote marker removed. */
+function withoutBlockquotes(line: string): string {
+  return stripBlockquoteMarkers(line, Number.MAX_SAFE_INTEGER).rest;
+}
+
+/** A list item that opens on this line: its marker's column and its content's column, or null.
+ *  `interrupting` applies the renderer's rule that only a bullet or "1." may open a list on a line
+ *  that directly follows other text. */
+function listItem(line: string, interrupting: boolean): { marker: number; content: number } | null {
+  const m = LIST_ITEM_RE.exec(line);
+  if (!m) return null;
+  if (interrupting && m[3] !== undefined && Number(m[3]) !== 1) return null;
+  const marker = indentColumns(m[1]);
+  return { marker, content: marker + m[2].length + (m[4].length > 4 ? 1 : m[4].length) };
+}
+
+/**
+ * The ONE scanner that splits Markdown into prose and code, fed in deltas. Whole-text callers push
+ * the text once and flush, so batch and streaming cannot disagree (#6471 r1 F2/F4). It follows
+ * the renderer's Markdown rules for the cases that decide whether a `[n]` is a citation:
+ *  - fenced blocks (backtick/tilde), including inside blockquotes and list items; an unclosed
+ *    fence ends where its blockquote or list item ends (F2);
+ *  - indented code: four columns past the enclosing list item's content, after a blank line (F3).
+ *    An indented paragraph continuation or list continuation is prose;
+ *  - inline spans: a backtick run closed by an equal run before the paragraph ends.
+ * Prose is released only at points that cannot split a `[n]` or a one-line provider marker.
+ */
+function createSpanScanner(): { push: (delta: string) => TextSpan[]; flush: () => TextSpan[] } {
   let pending = "";
+  /** `pending` starts at the start of a line. */
   let atLineStart = true;
-  let followsIdentifier = false;
-  let fence: { ch: string; len: number; bqDepth: number } | null = null;
+  /** Characters of `pending` already known to be prose but held for a marker that may still close. */
+  let scanFrom = 0;
+  let fence: { ch: string; len: number; bqDepth: number; minIndent: number } | null = null;
+  /** The rest of the current line is indented code. */
+  let inCodeLine = false;
+  /** The previous line was paragraph text, so an indented line after it continues the paragraph. */
+  let inParagraph = false;
+  /** Content columns of the open list items, outermost first. */
+  const lists: number[] = [];
+  /** The text line being read, for the bookkeeping done when it ends. */
+  let currentLine = "";
+  /** Blockquote depth of the block being read. A quote is its own container: entering or
+   *  leaving one ends the paragraph and any list around it. */
+  let quoteDepth = 0;
+  /** The previous line was indented code, or lazily continued a quoted paragraph: like paragraph
+   *  text, neither can be interrupted by a numbered item that does not start at 1. */
+  let afterIndented = false;
+  let afterLazy = false;
+  const listColumn = () => lists.at(-1) ?? 0;
+  const enterQuote = (depth: number) => {
+    if (depth === quoteDepth) return;
+    quoteDepth = depth;
+    inParagraph = false;
+    lists.length = 0;
+  };
 
-  function drain(final: boolean): string {
-    const out: string[] = [];
+  function endTextLine(raw: string): void {
+    const clean = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+    const body = withoutBlockquotes(clean);
+    const depth = quoteDepthOf(clean);
+    if (!/\S/.test(body)) {
+      enterQuote(depth);
+      inParagraph = false;
+      afterIndented = false;
+      afterLazy = false;
+      return;
+    }
+    const plain = !HEADING_RE.test(body) && !THEMATIC_BREAK_RE.test(body);
+    // Fewer markers on plain text right after quoted paragraph text is a lazy continuation of it.
+    const leftQuote = depth < quoteDepth;
+    const lazy = leftQuote && inParagraph && plain && listItem(body, afterLazy) === null;
+    if (!lazy) enterQuote(depth);
+    const indent = indentColumns(body);
+    const interrupting = (inParagraph || afterIndented) && lists.length === 0 && (!leftQuote || afterLazy);
+    afterIndented = false;
+    afterLazy = lazy;
+    const item = indent < listColumn() + 4 ? listItem(body, interrupting) : null;
+    if (item) {
+      while (lists.length > 0 && listColumn() > item.marker) lists.pop();
+      lists.push(item.content);
+      inParagraph = true;
+      return;
+    }
+    // A line left of the item's content ends the item, unless it lazily continues its paragraph.
+    if (!(inParagraph && plain)) while (lists.length > 0 && indent < listColumn()) lists.pop();
+    inParagraph = plain;
+  }
 
-    const emitRaw = (chunk: string) => {
-      if (!chunk) return;
-      out.push(chunk);
-      followsIdentifier = /[A-Za-z0-9_]/.test(chunk.at(-1) ?? "");
-      atLineStart = chunk.endsWith("\n");
-    };
+  /** Where the paragraph holding an inline run ends: the next blank line or line that opens a
+   *  block. -1 while more text is needed to tell. */
+  function paragraphLimit(from: number, final: boolean): number {
+    const runLineStart = pending.lastIndexOf("\n", from - 1) + 1;
+    const runLine = (runLineStart === 0 ? currentLine : "") + pending.slice(runLineStart, from);
+    const runDepth = Math.max(quoteDepthOf(runLine), runLineStart === 0 ? quoteDepth : 0);
+    let lineStart = pending.indexOf("\n", from);
+    while (lineStart !== -1) {
+      lineStart += 1;
+      const lineEnd = pending.indexOf("\n", lineStart);
+      const line = pending.slice(lineStart, lineEnd === -1 ? pending.length : lineEnd);
+      if (lineEnd === -1 && !final && (couldBeFenceOpenerPrefix(line) || !/\S/.test(line))) return -1;
+      const body = withoutBlockquotes(line.endsWith("\r") ? line.slice(0, -1) : line);
+      if (
+        !/\S/.test(body) ||
+        quoteDepthOf(line) > runDepth ||
+        HEADING_RE.test(body) ||
+        THEMATIC_BREAK_RE.test(body) ||
+        FENCE_START_RE.test(body) ||
+        (indentColumns(body) < listColumn() + 4 && listItem(body, lists.length === 0) !== null)
+      ) {
+        return lineStart;
+      }
+      lineStart = lineEnd;
+    }
+    return final ? pending.length : -1;
+  }
 
-    const emitProse = (chunk: string) => {
-      if (!chunk) return;
-      const boundary = followsIdentifier ? "x" : "";
-      const cleaned = stripProseCitations(boundary + chunk, ids).slice(boundary.length);
-      if (cleaned) out.push(cleaned);
-      followsIdentifier = /[A-Za-z0-9_]/.test(chunk.at(-1) ?? "");
-      atLineStart = chunk.endsWith("\n");
+  function drain(final: boolean): TextSpan[] {
+    const out: TextSpan[] = [];
+    const take = (kind: TextSpan["kind"], length: number, block = false) => {
+      if (length <= 0) return;
+      const text = pending.slice(0, length);
+      pending = pending.slice(length);
+      scanFrom = Math.max(0, scanFrom - length);
+      out.push({ kind, text });
+      atLineStart = text.endsWith("\n");
+      if (block) {
+        // A fence or indented-code line: never paragraph text.
+        inParagraph = false;
+        afterIndented = fence === null;
+        afterLazy = false;
+        currentLine = "";
+        return;
+      }
+      const lines = text.split("\n");
+      lines.forEach((part, index) => {
+        currentLine += part;
+        if (index < lines.length - 1) {
+          endTextLine(currentLine);
+          currentLine = "";
+        }
+      });
     };
 
     while (pending.length > 0) {
+      const nl = pending.indexOf("\n");
+
       if (fence !== null) {
-        const nl = pending.indexOf("\n");
-        if (nl === -1) {
-          if (!final) break;
-          const cleanLine = pending.endsWith("\r") ? pending.slice(0, -1) : pending;
-          const { depth } = stripBlockquoteMarkers(cleanLine, fence.bqDepth);
-          if (fence.bqDepth > 0 && depth < fence.bqDepth) {
-            fence = null;
-            atLineStart = true;
-            continue;
-          }
-          emitRaw(pending);
-          pending = "";
-          break;
-        }
-        const rawLine = pending.slice(0, nl);
+        if (nl === -1 && !final) break;
+        const rawLine = nl === -1 ? pending : pending.slice(0, nl);
         const cleanLine = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
         const { depth, rest } = stripBlockquoteMarkers(cleanLine, fence.bqDepth);
-        if (fence.bqDepth > 0 && depth < fence.bqDepth) {
+        const outdented = rest.trim() !== "" && indentColumns(rest) < fence.minIndent;
+        if ((fence.bqDepth > 0 && depth < fence.bqDepth) || outdented) {
+          // The blockquote or list item ended without a closing fence: this line is not code.
           fence = null;
-          atLineStart = true;
           continue;
         }
-        emitRaw(pending.slice(0, nl + 1));
-        pending = pending.slice(nl + 1);
         const trimmed = rest.trim();
-        if (trimmed.length >= fence.len && [...trimmed].every((c) => c === fence!.ch)) {
-          fence = null;
-          atLineStart = true;
-        }
+        const closes = trimmed.length >= fence.len && [...trimmed].every((c) => c === fence!.ch);
+        take("code", nl === -1 ? pending.length : nl + 1, true);
+        if (closes) fence = null;
         continue;
       }
 
-      if (atLineStart) {
-        const nl = pending.indexOf("\n");
-        if (nl === -1) {
-          if (!final && couldBeFenceOpenerPrefix(pending)) break;
-          if (final) {
-            const cleanLine = pending.endsWith("\r") ? pending.slice(0, -1) : pending;
-            const open = CONTAINER_FENCE_OPEN_RE.exec(cleanLine);
-            if (open && (open[2][0] === "~" || !open[3].includes("`"))) {
-              emitRaw(pending);
-              pending = "";
-              break;
-            }
+      if (inCodeLine) {
+        take("code", nl === -1 ? pending.length : nl + 1, true);
+        if (nl !== -1) inCodeLine = false;
+        continue;
+      }
+
+      if (atLineStart && scanFrom === 0) {
+        const line = nl === -1 ? pending : pending.slice(0, nl);
+        if (nl === -1 && !final && (couldBeFenceOpenerPrefix(line) || !/\S/.test(line))) break;
+        const body = withoutBlockquotes(line.endsWith("\r") ? line.slice(0, -1) : line);
+        if (/\S/.test(body)) {
+          const indent = indentColumns(body);
+          const depth = quoteDepthOf(line);
+          // Outside the quote with no paragraph to continue lazily: the quote has ended.
+          if (depth < quoteDepth && !inParagraph) enterQuote(depth);
+          // A deeper quote is a new container: no paragraph to continue, no list around it.
+          const fresh = depth > quoteDepth;
+          if ((fresh || !inParagraph) && indent >= (fresh ? 0 : listColumn()) + 4) {
+            enterQuote(depth);
+            inCodeLine = nl === -1;
+            take("code", nl === -1 ? pending.length : nl + 1, true);
+            continue;
           }
-        } else {
-          const rawLine = pending.slice(0, nl);
-          const cleanLine = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
-          const open = CONTAINER_FENCE_OPEN_RE.exec(cleanLine);
-          if (open && (open[2][0] === "~" || !open[3].includes("`"))) {
+          const open = nl !== -1 || final ? fenceOpener(line) : null;
+          if (open) {
+            enterQuote(depth);
             const prefix = open[1] ?? "";
-            const fenceStr = open[2] ?? "";
+            const ownItem = listItem(`${withoutBlockquotes(prefix)}x`, false);
+            if (ownItem) {
+              while (lists.length > 0 && listColumn() > ownItem.marker) lists.pop();
+              lists.push(ownItem.content);
+            } else {
+              while (lists.length > 0 && indent < listColumn()) lists.pop();
+            }
             fence = {
-              ch: fenceStr[0],
-              len: fenceStr.length,
+              ch: open[2][0],
+              len: open[2].length,
               bqDepth: (prefix.match(/>/g) ?? []).length,
+              minIndent: listColumn(),
             };
-            emitRaw(pending.slice(0, nl + 1));
-            pending = pending.slice(nl + 1);
+            take("code", nl === -1 ? pending.length : nl + 1, true);
             continue;
           }
         }
       }
 
-      const nlPos = pending.indexOf("\n");
-      const tickPos = pending.indexOf("`");
+      const nlPos = pending.indexOf("\n", scanFrom);
+      const tickPos = pending.indexOf("`", scanFrom);
 
       if (nlPos === -1 && tickPos === -1) {
         if (final) {
-          emitProse(pending);
-          pending = "";
+          take("prose", pending.length);
           break;
         }
         const hold = pending.match(TRAILING_PROSE_HOLD_RE)?.[0] ?? "";
-        const release = pending.slice(0, pending.length - hold.length);
-        if (!release) break;
-        emitProse(release);
-        pending = hold;
+        if (hold.length === pending.length) break;
+        take("prose", pending.length - hold.length);
         break;
       }
 
       if (nlPos !== -1 && (tickPos === -1 || nlPos < tickPos)) {
-        const lineWithNl = pending.slice(0, nlPos + 1);
-        if (hasUnclosedProviderMarker(lineWithNl)) {
-          const closeProv = pending.indexOf("】", lineWithNl.lastIndexOf("【") + 1);
-          if (closeProv === -1) {
-            if (!final) break;
-          } else {
-            const tickBeforeClose = pending.indexOf("`");
-            if (tickBeforeClose === -1 || tickBeforeClose > closeProv) {
-              emitProse(pending.slice(0, closeProv + 1));
-              pending = pending.slice(closeProv + 1);
-              continue;
-            }
-          }
-        }
-        emitProse(lineWithNl);
-        pending = pending.slice(nlPos + 1);
+        take("prose", nlPos + 1);
         continue;
       }
 
-      if (tickPos > 0) {
-        const before = pending.slice(0, tickPos);
-        if (!hasUnclosedProviderMarker(before)) {
-          emitProse(before);
-          pending = pending.slice(tickPos);
-          continue;
-        }
-        let runEnd = tickPos;
-        while (runEnd < pending.length && pending[runEnd] === "`") runEnd++;
-        if (runEnd === pending.length) {
-          if (!final) break;
-          emitProse(pending);
-          pending = "";
-          break;
-        }
-        const ticks = runEnd - tickPos;
-        let search = runEnd;
-        let closeEnd = -1;
-        while (search < pending.length) {
-          const nextTick = pending.indexOf("`", search);
-          if (nextTick === -1) break;
-          let closeRunEnd = nextTick;
-          while (closeRunEnd < pending.length && pending[closeRunEnd] === "`") closeRunEnd++;
-          const runLen = closeRunEnd - nextTick;
-          if (closeRunEnd === pending.length && !final && runLen <= ticks) break;
-          if (runLen === ticks) {
-            closeEnd = closeRunEnd;
-            break;
-          }
-          search = closeRunEnd;
-        }
-        if (closeEnd !== -1) {
-          emitProse(before);
-          emitRaw(pending.slice(tickPos, closeEnd));
-          pending = pending.slice(closeEnd);
-          continue;
-        }
-        if (!final) break;
-        const boundary = followsIdentifier ? "x" : "";
-        const cleaned = stripOrphanCitationMarkers(boundary + pending, citations).slice(boundary.length);
-        if (cleaned) out.push(cleaned);
-        followsIdentifier = /[A-Za-z0-9_]/.test(pending.at(-1) ?? "");
-        atLineStart = pending.endsWith("\n");
-        pending = "";
-        break;
+      // Prose before the backticks can go now, unless it holds a provider marker that may still close.
+      if (tickPos > 0 && !hasUnclosedProviderMarker(pending.slice(0, tickPos))) {
+        take("prose", tickPos);
+        continue;
       }
-
-      let runEnd = 0;
+      let runEnd = tickPos;
       while (runEnd < pending.length && pending[runEnd] === "`") runEnd++;
-      if (runEnd === pending.length) {
-        if (!final) break;
-        emitProse(pending);
-        pending = "";
-        break;
-      }
-      const ticks = runEnd;
+      if (runEnd === pending.length && !final) break;
+      const ticks = runEnd - tickPos;
+      // An inline span cannot run past the end of its paragraph.
+      const paragraphEnd = paragraphLimit(runEnd, final);
+      const limit = paragraphEnd === -1 ? pending.length : paragraphEnd;
       let search = runEnd;
       let closeEnd = -1;
-      while (search < pending.length) {
+      let undecided = false;
+      while (search < limit) {
         const nextTick = pending.indexOf("`", search);
-        if (nextTick === -1) break;
+        if (nextTick === -1 || nextTick >= limit) break;
         let closeRunEnd = nextTick;
         while (closeRunEnd < pending.length && pending[closeRunEnd] === "`") closeRunEnd++;
         const runLen = closeRunEnd - nextTick;
-        if (closeRunEnd === pending.length && !final && runLen <= ticks) break;
+        if (closeRunEnd === pending.length && !final && runLen <= ticks) {
+          undecided = true;
+          break;
+        }
         if (runLen === ticks) {
           closeEnd = closeRunEnd;
           break;
@@ -405,27 +379,77 @@ export function createStreamingOrphanCitationStripper(
         search = closeRunEnd;
       }
       if (closeEnd !== -1) {
-        emitRaw(pending.slice(0, closeEnd));
-        pending = pending.slice(closeEnd);
+        take("prose", tickPos);
+        take("code", closeEnd - tickPos);
         continue;
       }
-      if (!final) break;
-      emitProse(pending.slice(0, runEnd));
-      pending = pending.slice(runEnd);
+      if (!final && (undecided || paragraphEnd === -1)) break;
+      // No closing run in this paragraph: the backticks are ordinary text.
+      scanFrom = runEnd;
     }
 
-    return out.join("");
+    return out;
   }
 
   return {
-    push(delta: string): string {
-      if (!delta) return "";
+    push(delta: string): TextSpan[] {
+      if (!delta) return [];
       pending += delta;
       return drain(false);
     },
-    flush(): string {
+    flush(): TextSpan[] {
       return drain(true);
     },
+  };
+}
+
+/** Split Markdown text into alternating prose and code spans. Shared by citation stripping and
+ *  source selection so a literal `[n]` inside code never counts as a citation (#6405, #6422, #6442). */
+function splitProseAndCode(text: string): TextSpan[] {
+  const scanner = createSpanScanner();
+  const spans: TextSpan[] = [];
+  for (const span of [...scanner.push(text), ...scanner.flush()]) {
+    const last = spans.at(-1);
+    if (last && last.kind === span.kind) last.text += span.text;
+    else spans.push({ ...span });
+  }
+  return spans;
+}
+
+/** Keep the answer's original numbering, and remove markers with no shipped source while leaving
+ *  code untouched (#6405, #6422). It IS the streaming stripper fed one delta, so the two agree. */
+export function stripOrphanCitationMarkers(
+  text: string,
+  citations: readonly { citationId: string }[] = [],
+): string {
+  const stripper = createStreamingOrphanCitationStripper(citations);
+  return stripper.push(text) + stripper.flush();
+}
+
+/** Streaming cleanup of citation markers with no shipped source: code state is carried across
+ *  provider deltas, so a literal `[n]` in code survives any chunk boundary (#6443). */
+export function createStreamingOrphanCitationStripper(
+  citations: readonly { citationId: string }[] = [],
+): { push: (delta: string) => string; flush: () => string } {
+  const ids = new Set(citations.map((citation) => citation.citationId));
+  const scanner = createSpanScanner();
+  let followsIdentifier = false;
+  const clean = (spans: TextSpan[]): string => {
+    let out = "";
+    for (const span of spans) {
+      if (span.kind === "code") {
+        out += span.text;
+      } else {
+        const boundary = followsIdentifier ? "x" : "";
+        out += stripProseCitations(boundary + span.text, ids).slice(boundary.length);
+      }
+      followsIdentifier = /[A-Za-z0-9_]/.test(span.text.at(-1) ?? "");
+    }
+    return out;
+  };
+  return {
+    push: (delta: string) => clean(scanner.push(delta)),
+    flush: () => clean(scanner.flush()),
   };
 }
 
@@ -554,12 +578,21 @@ function isEvidenceMetaStatement(clause: string): boolean {
   return EVIDENCE_META_CLAUSE_RE.test(plain);
 }
 
+/** The answer with every code span's punctuation neutralized, length unchanged. Code is found on
+ *  the intact answer, so nothing that later splits it into sentences or clauses can cut a code
+ *  span open and read its literal `[n]`, `;` or `.` as prose (#6471 r1 F1). */
+function maskCodeSpans(answer: string): string {
+  return splitProseAndCode(answer)
+    .map((span) => (span.kind === "code" ? span.text.replace(/[^A-Za-z0-9\s]/g, "_") : span.text))
+    .join("");
+}
+
 export function isCitedPartialAnswer(answer: string, citations: readonly { citationId: string }[]): boolean {
   // Some providers put citation markers after the period (inline or on a
   // wrapped line). Attach those markers to the preceding claim before removing
   // the sentences that express a refusal, and require the surviving cited span
   // itself to contain a substantive claim.
-  const normalized = normalizeCitationMarkers(answer).replace(
+  const normalized = normalizeCitationMarkers(maskCodeSpans(answer)).replace(
     /([.!?])((?:\s*\[\d+\](?!\())+)(?=[\s.!?]|$)/g,
     (_match, punct: string, markers: string) => ` ${markers.trim().replace(/\s+/g, " ")}${punct}`,
   );

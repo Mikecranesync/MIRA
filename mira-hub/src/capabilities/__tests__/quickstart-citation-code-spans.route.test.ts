@@ -74,6 +74,29 @@ describe("POST /api/quickstart/ask — code-span literal [n] handling (#6442)", 
     expect(body.answer).toMatch(/General guidance/i);
   });
 
+  it("preserves literal indented-code `[1]`, returns no citations, and adds the grounding notice (#6471 r1 F3)", async () => {
+    cascade.cascadeComplete.mockResolvedValue({
+      content: "Send the slot selector:\n\n    [1]",
+      provider: "groq",
+    });
+
+    const body = await (await POST(req({ question: "What syntax selects slot one?" }))).json();
+    expect(body.citations).toEqual([]);
+    expect(body.answer).toContain("Send the slot selector:\n\n    [1]");
+    expect(body.answer).toMatch(/General guidance/i);
+  });
+
+  it("control: a real [1] in a list item's indented second paragraph still ships source 1 (#6471 r1 F3)", async () => {
+    cascade.cascadeComplete.mockResolvedValue({
+      content: "1. Open the keypad menu.\n\n    Slot one is selected from page two [1].",
+      provider: "groq",
+    });
+
+    const body = await (await POST(req({ question: "How do I select slot one on the GS10?" }))).json();
+    expect(body.citations.map((c: { index: number }) => c.index)).toEqual([1]);
+    expect(body.answer).not.toMatch(/General guidance/i);
+  });
+
   it("positive control: ships source 1 when a real prose [1] citation is present alongside inline `[1]`", async () => {
     cascade.cascadeComplete.mockResolvedValue({
       content: "Enter `[1]` to select the first slot [1].",
