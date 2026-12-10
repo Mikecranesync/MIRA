@@ -50,7 +50,8 @@ def _js_to_py(pattern: str) -> str:
 
 _RE = {k: re.compile(_js_to_py(v)) for k, v in PATTERNS.items()}
 _SENTENCE_SPLIT = re.compile(_js_to_py(r"(?<=[.!?])\s+"))
-_PROVIDER_CITATION = re.compile(_js_to_py(r"【\s*(\d+)\s*(?:†[^】]*)?】"))
+# Same pattern as PROVIDER_CITATION in answer-shape.ts: a provider marker sits on one line (#6471).
+_PROVIDER_CITATION = re.compile(_js_to_py(r"【[ \t]*(\d+)[ \t]*(?:†[^】\n]*)?】"))
 _NUMERIC_CITATION = re.compile(_js_to_py(r"\[\d+\]"))
 _HORIZONTAL_SPACE = re.compile(r"[ \t]+")
 _JS_TRIM = re.compile(rf"^{_JS_SPACE}+|{_JS_SPACE}+\Z")
