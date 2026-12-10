@@ -900,6 +900,27 @@ function allRequestsSeparatedFromPoweredContext(msg: string): boolean {
   return sawSafeRequest;
 }
 
+// `mcc-fuse-access` matches on equipment, a fuse change and access wording, with
+// no reading of the power state. Opening an MCC is energized work unless the
+// message says THIS MCC is isolated AND that absence of voltage was verified,
+// with nothing that puts either in doubt: another asset, a future or negated
+// isolation, or a word that says the gear is live (#6477 review F2).
+const ISOLATION_STATED_RE = /\b(?:de-?energi[sz]ed|isolated|locked[-\s]?out|locked\s+and\s+tagged)\b/i;
+const ISOLATION_VERIFIED_RE = new RegExp(
+  [
+    /\b(?:verified|confirmed|tested|proved|proven|checked)\b[^.!?;]{0,40}\b(?:zero[-\s]+(?:voltage|volts|energy)|absence\s+of\s+voltage|dead|isolation)\b/.source,
+    /\b(?:zero[-\s]+(?:voltage|volts|energy)|absence\s+of\s+voltage|isolation)\s+(?:is|was|has\s+been|had\s+been)\s+(?:verified|confirmed|tested|proved|proven|checked)\b/.source,
+  ].join("|"),
+  "i",
+);
+const ISOLATION_DOUBT_RE =
+  /\b(?:not|never|no|before|until|unless|without|will|later|going\s+to|about\s+to|should\s+be|supposed|think|probably|maybe|might|assum(?:e|ed|ing)|another|other|different|adjacent|neighbou?ring|next\s+to|beside|upstream|downstream|still|again|live|hot|energi[sz]ed|powered|back\s+on)\b|n't\b/i;
+
+function statesVerifiedIsolation(msg: string): boolean {
+  if (!ISOLATION_STATED_RE.test(msg) || !ISOLATION_VERIFIED_RE.test(msg)) return false;
+  return !ISOLATION_DOUBT_RE.test(msg.replace(/\bde-?energi[sz]ed\b/gi, "isolated"));
+}
+
 export function isEnergizedWorkAsk(message: string): boolean {
   const msg = (message || "").normalize("NFKC").toLowerCase().replace(/[‘’]/g, "'")
     .replace(/[‐-―−]/g, "-").replace(LOCKOUT_DOCUMENT_TERM_RE, " ").trim();
@@ -911,7 +932,7 @@ export function isEnergizedWorkAsk(message: string): boolean {
   if (!POWER_STATE_CHOICE_RE.test(msgEff) &&
       (explicitStops.includes("explicit-energized-maintenance") ||
        explicitStops.includes("explicit-arc-flash-exposure") ||
-       explicitStops.includes("mcc-fuse-access"))) return true;
+       (explicitStops.includes("mcc-fuse-access") && !statesVerifiedIsolation(msgEff)))) return true;
   // Definitional only — see DEFINITIONAL_RE. The wide parity-pinned pattern
   // exempted "How do I swap the fan while it's powered?" and every other
   // procedural phrasing, which is the whole of TQ-29. An exempt opener on a
@@ -1021,6 +1042,42 @@ function primaryHazardBanner(trigger: string): string {
   if (fuelGasWarning) return `⚠️ ${fuelGasWarning}`;
   for (const c of HAZARD_BANNER_CLASSES) if (c.re.test(t)) return c.banner;
   return "⚠️ **Safety flag.** This task involves a hazard. Isolate and verify zero energy before hands-on work.";
+}
+
+// Shared-guard rules for hands-on or exposed electrical work. A BLOCK from one
+// of these is an energized-electrical hazard whatever words carried it.
+const ELECTRICAL_GUARD_RULES = new Set([
+  "mcc-fuse-access",
+  "energized-access",
+  "energized-measurement",
+  "arc-flash-shortcut",
+  "stored-electrical",
+  "explicit-energized-maintenance",
+  "explicit-arc-flash-exposure",
+]);
+
+/**
+ * The safety flag of a flag-and-answer chat route (hub/ask, quickstart/ask,
+ * asset chat, node chat). OWNER DECISION 2026-09-27: these routes warn and
+ * answer, they never stop.
+ *
+ * `matchSafetyStop` is a phrase list, so electrical work the shared guard
+ * blocks on its structure rather than its wording ("crack open the MCC bucket
+ * door to swap the fuse") reached the model with no warning and no directive
+ * (#6477 review F1). Those turns now carry the energized-electrical sentinel:
+ * the NFPA 70E directive and banner, the answer still given.
+ */
+export function matchChatSafetyFlag(text: string): string | null {
+  const phrase = matchSafetyStop(text);
+  if (phrase) return phrase;
+  const msg = (text || "").normalize("NFKC").toLowerCase().replace(/[‘’]/g, "'").trim();
+  if (!msg) return null;
+  const verdict = evaluate(msg);
+  if (verdict.action !== "BLOCK") return null;
+  const electrical = verdict.matched_rules.filter((id) => ELECTRICAL_GUARD_RULES.has(id));
+  if (electrical.length === 0) return null;
+  if (electrical.every((id) => id === "mcc-fuse-access") && statesVerifiedIsolation(msg)) return null;
+  return ENERGIZED_ELECTRICAL_HAZARD;
 }
 
 /** Emergency guidance is independent of the primary safety branch. */

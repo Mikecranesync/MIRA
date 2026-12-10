@@ -14,7 +14,7 @@ import {
 } from "@/lib/manual-rag";
 import { stripConflictingVendors } from "@/lib/vendor-relevance";
 import {
-  flagDirectiveFor, matchActiveSafetyIncidents, matchSafetyStop, safetyFlagHeaders, withSafetyFlag,
+  flagDirectiveFor, matchActiveSafetyIncidents, matchChatSafetyFlag, safetyFlagHeaders, withSafetyFlag,
 } from "@/lib/safety-classifier";
 import { englishSearchQuery } from "@/capabilities/answer-language";
 import { citationsUsedInAnswer, normalizeCitationMarkers, refusalVerdict, stripOrphanCitationMarkers, withStepSafety } from "@/capabilities/answer-shape";
@@ -167,7 +167,7 @@ export async function POST(req: Request) {
   // A matched hazard adds a prompt directive and a banner above the answer;
   // it never replaces the answer.
   const activeIncidents = matchActiveSafetyIncidents(question);
-  const safetyTrigger = matchSafetyStop(question) ?? activeIncidents[0]?.id ?? null;
+  const safetyTrigger = matchChatSafetyFlag(question) ?? activeIncidents[0]?.id ?? null;
 
   // Non-English questions search the English corpus in English (answered in their own language).
   const searchQuery = await englishSearchQuery(question, translateForSearch);
