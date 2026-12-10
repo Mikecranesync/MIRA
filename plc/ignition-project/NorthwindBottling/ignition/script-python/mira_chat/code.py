@@ -49,7 +49,7 @@ def _cfg(key, default=""):
                 finally:
                     fis.close()
                 return props.getProperty(key, default)
-        except:
+        except Exception:
             pass
     return default
 
