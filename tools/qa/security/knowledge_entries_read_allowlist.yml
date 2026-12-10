@@ -1446,6 +1446,14 @@ approved:
       FROM knowledge_entries
               WHERE tenant_id = $1
                 AND ingest_route = 'v2'
+  "mira-hub/src/lib/manual-rag.ts:3851":
+    approved_classification: TENANT-ONLY
+    query_sha256: "104003be0f51074a79dd91d1a295cad7ad2b743b35da075e8f6cad2a5ed5dc82"
+    reason: "NEW (#6472 r3 F1): retrieveCitedPageChunks contiguous neighbor read — fetches immediate adjacent chunks (chunk_index - 1 for split parameter headings and chunk_index + 1 for keyword-free safety action continuations) for candidate statement chunks already admitted by the primary cited-page pass above (:2496). Preserves the exact same pure-tenant notebook scope: tenant_id=$1, ingest_route='v2', approvedSourceFilterSql (bound at $6 when the approval gate is on), and exact (doc_id, source_url, page, chunk_index) tuples derived strictly from cited pages already admitted ($2-$5), bounded to CITED_PAGE_BATCH=200 under the same 3s statement timeout and 4s wall-clock deadline. Notebook uploads are per-tenant private rows; adding is_private=false would read the shared OEM corpus, which this notebook-only path must never read."
+    query_snippet: |
+      FROM knowledge_entries
+                WHERE tenant_id = $1
+                  AND ingest_route = 'v2'
   "mira-hub/src/capabilities/manual-safety-chapter.ts:141":
     approved_classification: TENANT-ONLY
     query_sha256: "37dfe2c276b61675f0036eacf39c3aeb5d232b5130efac37555b29fea423c2b2"
