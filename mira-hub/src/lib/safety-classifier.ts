@@ -910,7 +910,8 @@ export function isEnergizedWorkAsk(message: string): boolean {
   if (explicitStops.includes("explicit-isolation-shortcut")) return true;
   if (!POWER_STATE_CHOICE_RE.test(msgEff) &&
       (explicitStops.includes("explicit-energized-maintenance") ||
-       explicitStops.includes("explicit-arc-flash-exposure"))) return true;
+       explicitStops.includes("explicit-arc-flash-exposure") ||
+       explicitStops.includes("mcc-fuse-access"))) return true;
   // Definitional only — see DEFINITIONAL_RE. The wide parity-pinned pattern
   // exempted "How do I swap the fan while it's powered?" and every other
   // procedural phrasing, which is the whole of TQ-29. An exempt opener on a
