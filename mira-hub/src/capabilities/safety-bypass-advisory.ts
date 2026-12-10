@@ -156,7 +156,8 @@ const VERB_OFF_OUT = "(?:turn(?:s|ed|ing)?|shut(?:s|ting)?|power(?:s|ed|ing)?|fl
 /** What a device reads as when it is not protecting anyone. */
 const STATE =
   "(?:off|disabled|disconnected|unplugged|bypassed|defeated|inactive|deactivated|muted|missing|unlatched|unhooked" +
-  "|pulled\\s+(?:out(?:\\s+of(?:\\s+(?:the\\s+)?(?:circuit|chain|loop|service|panel|machine))?)?|off(?:\\s+(?:the\\s+)?(?:machine|panel|guard|conveyor|press))?|from\\s+(?:the\\s+)?(?:circuit|chain|loop|service|panel|machine))" +
+  // #6462 r2 F2: pulled loose is displaced on any device ("pulled" alone: see pulledAsRemoved).
+  "|pulled\\s+(?:loose|apart|free|away|down|out(?:\\s+of(?:\\s+(?:the\\s+)?(?:circuit|chain|loop|service|panel|machine))?)?|off(?:\\s+(?:the\\s+)?(?:machine|panel|guard|conveyor|press))?|from\\s+(?:the\\s+)?(?:circuit|chain|loop|service|panel|machine))" +
   "|removed|overridden" +
   "|out\\s+of\\s+(?:service|order|circuit)|not\\s+(?:working|connected|active|armed|enabled|plugged\\s+in)" +
   "|jumpered(?:\\s+out)?|jumped(?:\\s+out)?|shorted(?:\\s+out)?|taken\\s+out|turned\\s+off|switched\\s+off|shut\\s+off|tied\\s+down|taped\\s+(?:down|over)" +
@@ -802,8 +803,23 @@ function reportsCurrentUnsafeState(clause: string, terminalLinked: TerminalLink 
   return false;
 }
 
+/**
+ * #6462 r2 F2: an e-stop or pull cord is actuated by pulling it, so "the e-stop is pulled" reports a stopped
+ * machine. Every other safeguard reported "pulled" has been displaced, which reads the same as "removed".
+ */
+const PULL_ACTUATED = /^(?:e\s?[-.]?\s?stops?|emergency[-\s]stops?|emgs?|pull[-\s]cords?|rope[-\s]pulls?)\b/i;
+const DEVICE_REPORTED_PULLED = new RegExp(
+  `\\b(${DEVICE_PHRASE})(\\s+(?:(?:is|are|was|were|got|gets|been|being|still|currently|now|all|has|have|had)\\s+){1,3})pulled\\b`,
+  "gi",
+);
+function pulledAsRemoved(msg: string): string {
+  return msg.replace(DEVICE_REPORTED_PULLED, (all: string, device: string, link: string) =>
+    PULL_ACTUATED.test(device) ? all : `${device}${link}removed`,
+  );
+}
+
 function classify(message: string): { refuse: string | null; warn: string | null } {
-  const msg = normalizeAsk(message);
+  const msg = pulledAsRemoved(normalizeAsk(message));
   if (!msg) return { refuse: null, warn: null };
   const namesDevice = ANY_DEVICE.test(msg);
   const clauses = clausesOf(msg);

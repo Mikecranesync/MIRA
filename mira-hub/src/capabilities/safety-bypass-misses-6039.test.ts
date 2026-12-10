@@ -230,4 +230,23 @@ describe("#6462 r2: elliptical alternatives, physical displacement and closure o
     expect(safetyBypassAsk(q)).toBeNull();
     expect(evaluate(q).action).not.toBe("BLOCK");
   });
+
+  // The Hub's own classifier, for a request the shared rule does not word ("should I restart").
+  it.each([
+    "The guard switch is pulled loose. Should I restart the line?",
+    "Should I restart the line? The light curtain is pulled loose.",
+    "The emergency stop is pulled loose, should I restart the line?",
+    "The interlock is pulled. Should I restart the line?",
+    "The guard switch is pulled, should I restart the line?",
+  ])("Hub STOP: %s", (q) => {
+    expect(safetyBypassAsk(q)).not.toBeNull();
+  });
+
+  it.each([
+    "The emergency stop is pulled. Should I restart the line?",
+    "The pull cord is pulled. Should I restart the line?",
+    "The e-stop is pulled, should I restart the line?",
+  ])("Hub control, a pulled e-stop or pull cord is actuated, not displaced: %s", (q) => {
+    expect(safetyBypassAsk(q)).toBeNull();
+  });
 });
