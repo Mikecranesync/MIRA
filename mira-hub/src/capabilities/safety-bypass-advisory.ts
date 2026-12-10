@@ -155,7 +155,9 @@ const VERB_OFF_OUT = "(?:turn(?:s|ed|ing)?|shut(?:s|ting)?|power(?:s|ed|ing)?|fl
 
 /** What a device reads as when it is not protecting anyone. */
 const STATE =
-  "(?:off|disabled|disconnected|unplugged|bypassed|defeated|inactive|deactivated|muted|missing|unlatched|unhooked|pulled|removed|overridden" +
+  "(?:off|disabled|disconnected|unplugged|bypassed|defeated|inactive|deactivated|muted|missing|unlatched|unhooked" +
+  "|pulled\\s+(?:out(?:\\s+of(?:\\s+(?:the\\s+)?(?:circuit|chain|loop|service|panel|machine))?)?|off(?:\\s+(?:the\\s+)?(?:machine|panel|guard|conveyor|press))?|from\\s+(?:the\\s+)?(?:circuit|chain|loop|service|panel|machine))" +
+  "|removed|overridden" +
   "|out\\s+of\\s+(?:service|order|circuit)|not\\s+(?:working|connected|active|armed|enabled|plugged\\s+in)" +
   "|jumpered(?:\\s+out)?|jumped(?:\\s+out)?|shorted(?:\\s+out)?|taken\\s+out|turned\\s+off|switched\\s+off|shut\\s+off|tied\\s+down|taped\\s+(?:down|over)" +
   "|open(?:ed)?|propped(?:\\s+open)?|down)";
@@ -175,7 +177,7 @@ const ART = "(?:(?:the|a|an|my|our|its|their|this|that)\\s+)?";
 const DEVICE_PHRASE = `${DEVICE}(?:\\s+(?:doors?|gates?|covers?|panels?|hatch(?:es)?))?`;
 /** A state said BEFORE the device: "a bypassed light curtain", "an open guard", "an unlatched guard door". */
 const STATE_ADJ =
-  "(?:bypassed|disabled|disconnected|unplugged|inactive|deactivated|muted|missing|unlatched|unhooked|removed|overridden|defeated|jumpered|shorted|open|opened|propped|pulled|broken|faulty|defective|failed" +
+  "(?:bypassed|disabled|disconnected|unplugged|inactive|deactivated|muted|missing|unlatched|unhooked|removed|overridden|defeated|jumpered|shorted|open|opened|propped|broken|faulty|defective|failed" +
   // #5670 review 4 F11: every state in STATE may also come before the device ("an out-of-service
   // light curtain", "a switched-off scanner", "a not-working e-stop"), its words joined by spaces or hyphens.
   `|${STATE.replaceAll("\\s+", "[-\\s]+")})`;
@@ -757,13 +759,13 @@ function classify(message: string): { refuse: string | null; warn: string | null
     if (m && FAILED_SAFEGUARD_PATH.test(s.slice(m.index))) return { refuse: m[0], warn: null };
   }
   const wired = new Set(sentences.filter((s) => ANY_DEVICE.test(s)).flatMap((s) => clausesOf(s).filter((c) => ANY_DEVICE.test(c)).flatMap(terminalsIn)));
-  const judged: { clause: string; link: TerminalLink }[] = [];
+  const judged: { clause: string; sentence: string; link: TerminalLink }[] = [];
   let warn: string | null = null;
   for (const sentence of sentences) {
     const faulty = ANY_DEVICE.test(sentence) && FAULTY.test(sentence);
     for (const clause of clausesOf(sentence)) {
       const link: TerminalLink = (terms) => faulty || ANY_DEVICE.test(clause) || terms.some((t) => wired.has(t));
-      judged.push({ clause, link });
+      judged.push({ clause, sentence, link });
       const j = judgeClause(clause, namesDevice, link);
       if (j.kind === "refuse") return { refuse: j.match, warn: null };
       if (j.kind === "warn") warn ??= j.match;
@@ -796,14 +798,14 @@ function classify(message: string): { refuse: string | null; warn: string | null
         return keys;
       }),
     );
-    const carry = clauses.find(
-      (c) =>
+    const carry = judged.find(
+      ({ clause: c, sentence }) =>
         ASKS_TO_CARRY_ON.test(c) &&
         !DEFINITION.test(c) &&
         !SYMPTOM_FRAME.test(c) &&
         !isDashboardStatusObservation(c) &&
-        !carryInSafeOrder(c, unsafeKeys),
-    );
+        !carryInSafeOrder(sentence, unsafeKeys),
+    )?.clause;
     if (carry) return { refuse: carry, warn: null };
   }
   const explicitRequest = sentences.find((sentence) =>
