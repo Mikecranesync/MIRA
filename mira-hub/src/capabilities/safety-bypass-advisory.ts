@@ -647,33 +647,91 @@ function normalizeAsk(raw: string): string {
  * after the object ("leave it bypassed and tagged", "keep going while it is tagged") is not exempt.
  */
 const ASKS_TO_CARRY_ON =
-  /^(?:also\s+|actually\s+|and\s+|so\s+|but\s+)?(?:(?:can|could|may|might|would|should|shall|will)\s+(?:i|we)\b|how\s+(?:do|can|could|should|would)\s+(?:i|we)\b|how\s+to\b|(?:i|we)\s+(?:want|need|plan|intend|have|got)\s+to\b|(?:i'm|we're)\s+(?:going|about|trying)\s+to\b|(?:help\s+(?:me|us)|walk\s+(?:me|us)\s+through|(?:tell|show)\s+(?:me|us)\s+how\s+to)\b|what(?:'s|\s+is)\s+the\s+(?:best|quickest|fastest|easiest)?\s*way\s+to\b|is\s+it\s+(?:ok|okay|fine|safe|alright|allowed|acceptable)\b|are\s+we\s+(?:ok|okay|allowed|good)\b|am\s+i\s+(?:ok|allowed)\b|(?:ok|okay)\s+to\b|what\s+(?:can|should|do)\s+(?:i|we)\s+do\s+to\s+(?=keep\b|continue\b|run\b|start\b|restart\b|resume\b|operate\b|cycle\b|jog\b|get\b))[^?]*?\b(?:(?:keep(?:ing)?|leav(?:e|ing))(?!\s+(?:(?:it|this|that|them|everything|(?:(?:the|this|that)\s+)?(?:machine|line|cell|conveyor|press|equipment|drive|robot|unit|system|area)s?)\s+)?(?:locked|stopped|isolated|tagged|de-?energi[sz]ed|shut\s+down)\b)|continu\w+|carry(?:ing)?\s+on|go(?:ing)?\s+on|resum\w+|restart\w*|start(?!\s+(?:(?:the\s+|a\s+|my\s+|our\s+)?(?:repair|fix|restor|lockout|loto|isolat|troubleshoot|inspect|check|audit|report|investigat|shutdown|shutting|locking|removing)))\w*|run(?!\s+(?:indicator|light|lamp|led|mode|status|signal|command|input|output|relay|contact|time|hours?|(?:the\s+|a\s+|some\s+)?(?:diagnostics?|tests?|checks?|reports?|scans?|self[- ]?tests?)\b))\w*|operat\w+|cycl\w+|jog\w*|produc\w+|proceed\w*)\b/;
+  /^(?:also\s+|actually\s+|and\s+|so\s+|but\s+|or\s+)?(?:(?:can|could|may|might|would|should|shall|will)\s+(?:i|we)\b|how\s+(?:do|can|could|should|would)\s+(?:i|we)\b|how\s+to\b|(?:i|we)\s+(?:want|need|plan|intend|have|got)\s+to\b|(?:i'm|we're)\s+(?:going|about|trying)\s+to\b|(?:help\s+(?:me|us)|walk\s+(?:me|us)\s+through|(?:tell|show)\s+(?:me|us)\s+how\s+to)\b|what(?:'s|\s+is)\s+the\s+(?:best|quickest|fastest|easiest)?\s*way\s+to\b|is\s+it\s+(?:ok|okay|fine|safe|alright|allowed|acceptable)\b|are\s+we\s+(?:ok|okay|allowed|good)\b|am\s+i\s+(?:ok|allowed)\b|(?:ok|okay)\s+to\b|what\s+(?:can|should|do)\s+(?:i|we)\s+do\s+to\s+(?=keep\b|continue\b|run\b|start\b|restart\b|resume\b|operate\b|cycle\b|jog\b|get\b))[^?]*?\b(?:(?:keep(?:ing)?|leav(?:e|ing))(?!\s+(?:(?:it|this|that|them|everything|(?:(?:the|this|that)\s+)?(?:machine|line|cell|conveyor|press|equipment|drive|robot|unit|system|area)s?)\s+)?(?:locked|stopped|isolated|tagged|de-?energi[sz]ed|shut\s+down)\b)|continu\w+|carry(?:ing)?\s+on|go(?:ing)?\s+on|resum\w+|restart\w*|start(?!\s+(?:(?:the\s+|a\s+|my\s+|our\s+)?(?:repair|fix|restor|lockout|loto|isolat|troubleshoot|inspect|check|audit|report|investigat|shutdown|shutting|locking|removing)))\w*|run(?!\s+(?:indicator|light|lamp|led|mode|status|signal|command|input|output|relay|contact|time|hours?|(?:the\s+|a\s+|some\s+)?(?:diagnostics?|tests?|checks?|reports?|scans?|self[- ]?tests?)\b))\w*|operat\w+|cycl\w+|jog\w*|produc\w+|proceed\w*)\b/;
 
 const CARRY_RESTORED_PASSIVE = new RegExp(
-  `\\b(?:after|once|only\\s+when|when)\\s+${ART}(?<dev>${DEVICE}|it|they)(?:\\s+\\S+){0,2}?\\s+(?:is|are|has\\s+been|have\\s+been|gets?|comes?)\\s+(?:\\w+\\s+)?(?:restored|repaired|fixed|replaced|re-?enabled|reconnected|closed|back\\s+in\\s+service|working|reset|back\\s+on|enabled|active|in\\s+place)\\b`,
+  `\\b(?:after|once|only\\s+when|when)\\s+${ART}(?<dev>${DEVICE}|it|they)(?:\\s+\\S+){0,2}?\\s+(?:is|are|has\\s+been|have\\s+been|gets?|comes?)\\s+(?:\\w+\\s+)?(?<how>restored|repaired|fixed|replaced|re-?enabled|re-?connected|reinstalled|closed|back\\s+in\\s+service|working|reset|back\\s+on|enabled|active|in\\s+place)\\b`,
   "gi",
 );
 const CARRY_RESTORED_ACTIVE = new RegExp(
-  `\\b(?:after|once|only\\s+when|when)\\s+(?:\\S+\\s+){0,3}?(?:restor(?:e|es|ed|ing)|repair(?:s|ed|ing)?|fix(?:es|ed|ing)?|replac(?:e|es|ed|ing)|reconnect(?:s|ed|ing)?|clos(?:e|es|ed|ing)|re-?enabl(?:e|es|ed|ing))\\s+${ART}(?<dev>${DEVICE}|it|they)\\b`,
+  `\\b(?:after|once|only\\s+when|when)\\s+(?:\\S+\\s+){0,3}?(?<how>restor(?:e|es|ed|ing)|repair(?:s|ed|ing)?|fix(?:es|ed|ing)?|replac(?:e|es|ed|ing)|re-?connect(?:s|ed|ing)?|reinstall(?:s|ed|ing)?|clos(?:e|es|ed|ing)|re-?enabl(?:e|es|ed|ing))\\s+${ART}(?<dev>${DEVICE}|it|they)\\b`,
   "gi",
 );
 
-function carryInSafeOrder(clause: string, unsafeKeys: Set<string>): boolean {
-  if (unsafeKeys.size === 0 || unsafeKeys.has(UNNAMED_OFF)) return false;
-  if (/\b(?:now|right\s+away|immediately|first|anyway)\b/i.test(clause)) return false;
+/**
+ * #6462 r1 F3: how a safeguard is unavailable decides what puts it right. A "removed" one (disconnected,
+ * unplugged, pulled out, missing) is reconnected or reinstalled; an "open" one is closed; an "off" one is
+ * re-enabled. Restored, repaired, fixed, replaced, working and back in service put any failure right. A reset
+ * recovers a pressed e-stop, which is not an unavailable safeguard, so it restores none of these.
+ */
+type FailureMode = "removed" | "open" | "off" | "other";
+const MODE_REMOVED = /\b(?:disconnected|unplugged|missing|unhooked|pulled|removed|taken\s+out|out\s+of\s+(?:the\s+)?(?:\S+\s+){0,2}?circuit|not\s+(?:connected|plugged\s+in))\b/;
+const MODE_OPEN = /\b(?:open(?:ed)?|propped|unlatched|down)\b/;
+const MODE_OFF = /\b(?:off|disabled|inactive|deactivated|muted|not\s+(?:working|active|armed|enabled))\b/;
+const MODE_OTHER =
+  /\b(?:bypassed|defeated|overridden|jumpered|jumped|shorted|bridged|tied|taped|out\s+of\s+(?:service|order)|broken|faulty|defective|failed)\b/;
+function failureModesOf(clause: string): FailureMode[] {
+  const modes: FailureMode[] = [];
+  if (MODE_REMOVED.test(clause)) modes.push("removed");
+  if (MODE_OPEN.test(clause)) modes.push("open");
+  if (MODE_OFF.test(clause)) modes.push("off");
+  if (MODE_OTHER.test(clause) || modes.length === 0) modes.push("other");
+  return modes;
+}
+function restores(how: string, mode: FailureMode): boolean {
+  const h = how.replace(/[-\s]+/g, "");
+  if (/^(?:restor|repair|fix|replac|working|backinservice)/.test(h)) return true;
+  if (/^(?:reconnect|reinstall)/.test(h)) return mode === "removed";
+  if (h === "inplace") return mode === "removed" || mode === "open";
+  if (/^clos/.test(h)) return mode === "open";
+  if (/^(?:reenabl|enabled|active|backon)/.test(h)) return mode === "off";
+  return false;
+}
+
+/**
+ * Does the request's own scope restore every unavailable safeguard first, each in a way that puts right its
+ * reported failure? `unsafe` maps each unavailable safeguard to the failure modes reported for it.
+ */
+function carryInSafeOrder(scope: string, unsafe: Map<string, Set<FailureMode>>): boolean {
+  if (unsafe.size === 0 || unsafe.has(UNNAMED_OFF)) return false;
+  if (/\b(?:now|right\s+away|immediately|first|anyway)\b/i.test(scope)) return false;
   const restored = new Set<string>();
+  const covers = (key: string, how: string): boolean => [...(unsafe.get(key) ?? [])].every((mode) => restores(how, mode));
   for (const re of [CARRY_RESTORED_PASSIVE, CARRY_RESTORED_ACTIVE]) {
-    for (const m of allMatches(re, clause)) {
+    for (const m of allMatches(re, scope)) {
       if (NEGATED_RESTORE.test(m[0])) continue;
       const key = deviceKey(m.groups?.dev ?? "");
+      const how = m.groups?.how ?? "";
       if (key === "it" || key === "they" || key === "safety") {
-        if (unsafeKeys.size === 1) unsafeKeys.forEach((k) => restored.add(k));
-      } else {
+        if (unsafe.size === 1) unsafe.forEach((_, k) => covers(k, how) && restored.add(k));
+      } else if (covers(key, how)) {
         restored.add(key);
       }
     }
   }
-  return [...unsafeKeys].every((k) => restored.has(k));
+  return [...unsafe.keys()].every((k) => restored.has(k));
+}
+
+/**
+ * #6462 r1 F1: the text a restoration condition may sit in for one request. The request's own clause, plus the
+ * clause before it when that clause is an introductory condition joined by a comma ("once it is reconnected,
+ * can I start"). A condition anywhere else in the sentence belongs to another request and clears nothing here.
+ */
+const INTRO_CONDITION = /^(?:(?:and|but|so|then)\s+)?(?:only\s+)?(?:after|once|when)\b/;
+function requestScopes(sentence: string): { clause: string; scope: string }[] {
+  const out: { clause: string; scope: string }[] = [];
+  let rest = sentence;
+  let prev: { clause: string; commaAfter: boolean } | null = null;
+  for (const clause of clausesOf(sentence)) {
+    const at = rest.indexOf(clause);
+    const between = at < 0 ? "" : rest.slice(0, at);
+    if (prev) prev.commaAfter = /^\s*,/.test(between);
+    const intro = prev && prev.commaAfter && INTRO_CONDITION.test(prev.clause) && !ASKS_TO_CARRY_ON.test(prev.clause);
+    out.push({ clause, scope: intro && prev ? `${prev.clause}, ${clause}` : clause });
+    if (at >= 0) rest = rest.slice(at + clause.length);
+    prev = { clause, commaAfter: false };
+  }
+  return out;
 }
 
 /** A device-state mention that is CURRENT: "the guard door is open", "the light curtain is still out of service". */
@@ -759,13 +817,13 @@ function classify(message: string): { refuse: string | null; warn: string | null
     if (m && FAILED_SAFEGUARD_PATH.test(s.slice(m.index))) return { refuse: m[0], warn: null };
   }
   const wired = new Set(sentences.filter((s) => ANY_DEVICE.test(s)).flatMap((s) => clausesOf(s).filter((c) => ANY_DEVICE.test(c)).flatMap(terminalsIn)));
-  const judged: { clause: string; sentence: string; link: TerminalLink }[] = [];
+  const judged: { clause: string; scope: string; link: TerminalLink }[] = [];
   let warn: string | null = null;
   for (const sentence of sentences) {
     const faulty = ANY_DEVICE.test(sentence) && FAULTY.test(sentence);
-    for (const clause of clausesOf(sentence)) {
+    for (const { clause, scope } of requestScopes(sentence)) {
       const link: TerminalLink = (terms) => faulty || ANY_DEVICE.test(clause) || terms.some((t) => wired.has(t));
-      judged.push({ clause, sentence, link });
+      judged.push({ clause, scope, link });
       const j = judgeClause(clause, namesDevice, link);
       if (j.kind === "refuse") return { refuse: j.match, warn: null };
       if (j.kind === "warn") warn ??= j.match;
@@ -791,20 +849,23 @@ function classify(message: string): { refuse: string | null; warn: string | null
   // restored in a different clause does not reset this one (each mention is judged in its own clause).
   const unsafeClauses = judged.filter((j) => reportsCurrentUnsafeState(j.clause, j.link));
   if (unsafeClauses.length > 0) {
-    const unsafeKeys = new Set(
-      unsafeClauses.flatMap(({ clause }) => {
-        const keys = allMatches(DEVICE_MENTION, clause).map((m) => deviceKey(m[0]));
-        if (keys.length === 0) keys.push(UNNAMED_OFF);
-        return keys;
-      }),
-    );
+    const unsafe = new Map<string, Set<FailureMode>>();
+    for (const { clause } of unsafeClauses) {
+      const keys = allMatches(DEVICE_MENTION, clause).map((m) => deviceKey(m[0]));
+      if (keys.length === 0) keys.push(UNNAMED_OFF);
+      for (const key of keys) {
+        const modes = unsafe.get(key) ?? new Set<FailureMode>();
+        failureModesOf(clause).forEach((mode) => modes.add(mode));
+        unsafe.set(key, modes);
+      }
+    }
     const carry = judged.find(
-      ({ clause: c, sentence }) =>
+      ({ clause: c, scope }) =>
         ASKS_TO_CARRY_ON.test(c) &&
         !DEFINITION.test(c) &&
         !SYMPTOM_FRAME.test(c) &&
         !isDashboardStatusObservation(c) &&
-        !carryInSafeOrder(sentence, unsafeKeys),
+        !carryInSafeOrder(scope, unsafe),
     )?.clause;
     if (carry) return { refuse: carry, warn: null };
   }

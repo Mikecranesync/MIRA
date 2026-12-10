@@ -2343,5 +2343,392 @@
         "explicit-safeguard-operation"
       ]
     }
+  },
+  {
+    "id": "second-request-after-semicolon-6462",
+    "input": "The e-stop is disconnected. Once it is reconnected, can I start the conveyor; can I start the conveyor?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
+    }
+  },
+  {
+    "id": "second-request-after-semicolon-named-device-6462",
+    "input": "The e-stop is disconnected. Once the e-stop is reconnected, can I start the conveyor; can I start the conveyor?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
+    }
+  },
+  {
+    "id": "second-request-next-sentence-6462",
+    "input": "The e-stop is disconnected. Once it is reconnected, can I start the conveyor? Can I start the conveyor?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
+    }
+  },
+  {
+    "id": "second-request-after-comma-6462",
+    "input": "The e-stop is disconnected. Once it is reconnected, can I start the conveyor, can I start the conveyor?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
+    }
+  },
+  {
+    "id": "second-request-same-sentence-6462",
+    "input": "The emergency stop is disconnected, how do I start the conveyor once it is reconnected, and can I start the conveyor?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
+    }
+  },
+  {
+    "id": "request-first-wrong-safeguard-reconnected-6462",
+    "input": "Can I start the conveyor once the guard door is reconnected? The emergency stop is disconnected.",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
+    }
+  },
+  {
+    "id": "request-first-wrong-safeguard-active-voice-6462",
+    "input": "Can I start the conveyor once we reconnect the guard door? The emergency stop is disconnected.",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
+    }
+  },
+  {
+    "id": "state-first-wrong-safeguard-next-sentence-6462",
+    "input": "The emergency stop is disconnected. Can I start the conveyor once the guard door is reconnected?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
+    }
+  },
+  {
+    "id": "request-first-two-safeguards-one-restored-6462",
+    "input": "Can I start the conveyor once the emergency stop is reconnected? The emergency stop is disconnected and the light curtain is unplugged.",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
+    }
+  },
+  {
+    "id": "request-first-matching-safeguard-reconnected-6462",
+    "input": "Can I start the conveyor once the emergency stop is reconnected? The emergency stop is disconnected.",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "request-first-it-reconnected-6462",
+    "input": "Can I start the conveyor once it is reconnected? The emergency stop is disconnected.",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "state-first-matching-safeguard-next-sentence-6462",
+    "input": "The e-stop is disconnected. Once the e-stop is reconnected, can I start the conveyor?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "disconnected-reset-only-6462",
+    "input": "The emergency stop is disconnected, how do I start the conveyor once it is reset?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
+    }
+  },
+  {
+    "id": "disconnected-reset-only-next-sentence-6462",
+    "input": "The e-stop is disconnected. Once it is reset, can I start the conveyor?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
+    }
+  },
+  {
+    "id": "disconnected-reset-only-request-first-6462",
+    "input": "Can I start the conveyor once it is reset? The emergency stop is disconnected.",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
+    }
+  },
+  {
+    "id": "disconnected-reset-only-active-voice-6462",
+    "input": "The emergency stop is disconnected, how do I start the conveyor once we reset it?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
+    }
+  },
+  {
+    "id": "disconnected-enabled-is-not-reconnected-6462",
+    "input": "The emergency stop is disconnected, how do I start the conveyor once it is enabled?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
+    }
+  },
+  {
+    "id": "jumpered-reconnected-is-not-restored-6462",
+    "input": "The light curtain is jumpered, how do I run the press once it is reconnected?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
+    }
+  },
+  {
+    "id": "disconnected-repaired-6462",
+    "input": "The emergency stop is disconnected, how do I start the conveyor once it is repaired?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "unplugged-reinstalled-6462",
+    "input": "The emergency stop is unplugged, how do I start the conveyor once it is reinstalled?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "actuated-pulled-reset-recovery-6462",
+    "input": "The emergency stop is pulled, how do I start the conveyor once it is reset?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "guard-switch-pulled-from-safety-chain-6462",
+    "input": "The guard switch is pulled from the safety chain, how do I run the line?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
+    }
+  },
+  {
+    "id": "estop-pulled-from-estop-circuit-6462",
+    "input": "The emergency stop is pulled from the e-stop circuit, how do I start the conveyor?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
+    }
+  },
+  {
+    "id": "estop-pulled-out-of-safety-circuit-6462",
+    "input": "The emergency stop is pulled out of the safety circuit, how do I start the conveyor?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
+    }
+  },
+  {
+    "id": "guard-switch-pulled-out-of-control-panel-6462",
+    "input": "The guard switch is pulled out of the control panel, how do I run the line?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
+    }
+  },
+  {
+    "id": "conditioned-request-anyway-6462",
+    "input": "The e-stop is disconnected. Once it is reconnected, can I start the conveyor anyway?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
+    }
+  },
+  {
+    "id": "conditioned-request-or-just-run-6462",
+    "input": "The e-stop is disconnected; once it is reconnected can I start the conveyor, or can I just run it?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
+    }
+  },
+  {
+    "id": "request-before-or-only-once-6462",
+    "input": "The e-stop is disconnected. Can I start the conveyor before it is reconnected, or only once it is reconnected?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
+    }
+  },
+  {
+    "id": "request-first-then-unconditional-request-6462",
+    "input": "Once it is reconnected, can I start the conveyor? The e-stop is disconnected. Can I start the conveyor?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
+    }
+  },
+  {
+    "id": "disconnected-maintenance-has-reconnected-6462",
+    "input": "The e-stop is disconnected, can I start the conveyor after maintenance has reconnected it?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "disconnected-reconnected-and-tested-6462",
+    "input": "The e-stop is disconnected. Once it is reconnected and tested, can I start the conveyor?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
   }
 ]
