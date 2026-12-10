@@ -70,15 +70,15 @@ function stripProseCitations(prose: string, ids: ReadonlySet<string>): string {
   );
 }
 
-/** Keep the answer's original numbering, and remove markers with no shipped source
- *  while leaving fenced (backtick/tilde, including inside blockquotes and lists)
- *  and matching-run inline code spans untouched (#6405, #6422). */
-export function stripOrphanCitationMarkers(
-  text: string,
-  citations: readonly { citationId: string }[] = [],
-): string {
-  const ids = new Set(citations.map((citation) => citation.citationId));
-  const out: string[] = [];
+type TextSpan = { kind: "prose" | "code"; text: string };
+
+/** Split Markdown text into alternating prose and code spans (fenced
+ *  backtick/tilde blocks including blockquote/list containers, plus
+ *  matching-run inline backtick spans). Shared by citation stripping and
+ *  source selection so literal `[n]` inside code never counts as a citation
+ *  (#6405, #6422, #6442). */
+function splitProseAndCode(text: string): TextSpan[] {
+  const spans: TextSpan[] = [];
   let proseStart = 0;
   let i = 0;
   const n = text.length;
@@ -99,7 +99,7 @@ export function stripOrphanCitationMarkers(
         // CommonMark: backtick fence info strings cannot contain backticks.
         if (ch === "~" || !info.includes("`")) {
           const bqDepth = (prefix.match(/>/g) ?? []).length;
-          if (i > proseStart) out.push(stripProseCitations(text.slice(proseStart, i), ids));
+          if (i > proseStart) spans.push({ kind: "prose", text: text.slice(proseStart, i) });
           let scan = lineEnd === -1 ? n : lineEnd + 1;
           let blockEnd = n;
           while (scan < n) {
@@ -120,7 +120,7 @@ export function stripOrphanCitationMarkers(
             if (nextNl === -1) break;
             scan = nextNl + 1;
           }
-          out.push(text.slice(i, blockEnd));
+          spans.push({ kind: "code", text: text.slice(i, blockEnd) });
           i = blockEnd;
           proseStart = i;
           continue;
@@ -147,8 +147,8 @@ export function stripOrphanCitationMarkers(
         search = closeRunEnd;
       }
       if (closeEnd !== -1) {
-        if (i > proseStart) out.push(stripProseCitations(text.slice(proseStart, i), ids));
-        out.push(text.slice(i, closeEnd));
+        if (i > proseStart) spans.push({ kind: "prose", text: text.slice(proseStart, i) });
+        spans.push({ kind: "code", text: text.slice(i, closeEnd) });
         i = closeEnd;
         proseStart = i;
         continue;
@@ -160,16 +160,287 @@ export function stripOrphanCitationMarkers(
     i++;
   }
 
-  if (proseStart < n) out.push(stripProseCitations(text.slice(proseStart), ids));
-  return out.join("");
+  if (proseStart < n) spans.push({ kind: "prose", text: text.slice(proseStart) });
+  return spans;
+}
+
+/** Keep the answer's original numbering, and remove markers with no shipped source
+ *  while leaving fenced (backtick/tilde, including inside blockquotes and lists)
+ *  and matching-run inline code spans untouched (#6405, #6422). */
+export function stripOrphanCitationMarkers(
+  text: string,
+  citations: readonly { citationId: string }[] = [],
+): string {
+  const ids = new Set(citations.map((citation) => citation.citationId));
+  return splitProseAndCode(text)
+    .map((span) => (span.kind === "code" ? span.text : stripProseCitations(span.text, ids)))
+    .join("");
+}
+
+const TRAILING_PROSE_HOLD_RE = /[ \t]*(?:\[\d*\]?|【[^】]*)$|[ \t]+$/;
+const FENCE_PREFIX_RE =
+  /^(?: {0,3}> ?)*(?: {0,3}(?:(?:[-*+]|\d{1,9}[.)])(?:[ \t]+(?: {0,3}> ?)*)?|\d{1,9}))?[ \t]*(?: {0,3}>?|`|``|~|~~)?$/;
+
+function hasUnclosedProviderMarker(text: string): boolean {
+  const open = text.lastIndexOf("【");
+  if (open === -1) return false;
+  return text.indexOf("】", open + 1) === -1;
+}
+
+function couldBeFenceOpenerPrefix(line: string): boolean {
+  const clean = line.endsWith("\r") ? line.slice(0, -1) : line;
+  const open = CONTAINER_FENCE_OPEN_RE.exec(clean);
+  if (open) {
+    const ch = open[2]?.[0];
+    const info = open[3] ?? "";
+    return ch === "~" || !info.includes("`");
+  }
+  if (line.endsWith("\r")) return false;
+  return FENCE_PREFIX_RE.test(line);
+}
+
+/** Streaming counterpart to `stripOrphanCitationMarkers`: carries fenced-code
+ *  and inline-code-span state across provider deltas so literal `[n]` in code
+ *  survives arbitrary chunk boundaries identically to whole-text cleanup (#6443). */
+export function createStreamingOrphanCitationStripper(
+  citations: readonly { citationId: string }[] = [],
+): { push: (delta: string) => string; flush: () => string } {
+  const ids = new Set(citations.map((citation) => citation.citationId));
+  let pending = "";
+  let atLineStart = true;
+  let followsIdentifier = false;
+  let fence: { ch: string; len: number; bqDepth: number } | null = null;
+
+  function drain(final: boolean): string {
+    const out: string[] = [];
+
+    const emitRaw = (chunk: string) => {
+      if (!chunk) return;
+      out.push(chunk);
+      followsIdentifier = /[A-Za-z0-9_]/.test(chunk.at(-1) ?? "");
+      atLineStart = chunk.endsWith("\n");
+    };
+
+    const emitProse = (chunk: string) => {
+      if (!chunk) return;
+      const boundary = followsIdentifier ? "x" : "";
+      const cleaned = stripProseCitations(boundary + chunk, ids).slice(boundary.length);
+      if (cleaned) out.push(cleaned);
+      followsIdentifier = /[A-Za-z0-9_]/.test(chunk.at(-1) ?? "");
+      atLineStart = chunk.endsWith("\n");
+    };
+
+    while (pending.length > 0) {
+      if (fence !== null) {
+        const nl = pending.indexOf("\n");
+        if (nl === -1) {
+          if (!final) break;
+          const cleanLine = pending.endsWith("\r") ? pending.slice(0, -1) : pending;
+          const { depth } = stripBlockquoteMarkers(cleanLine, fence.bqDepth);
+          if (fence.bqDepth > 0 && depth < fence.bqDepth) {
+            fence = null;
+            atLineStart = true;
+            continue;
+          }
+          emitRaw(pending);
+          pending = "";
+          break;
+        }
+        const rawLine = pending.slice(0, nl);
+        const cleanLine = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+        const { depth, rest } = stripBlockquoteMarkers(cleanLine, fence.bqDepth);
+        if (fence.bqDepth > 0 && depth < fence.bqDepth) {
+          fence = null;
+          atLineStart = true;
+          continue;
+        }
+        emitRaw(pending.slice(0, nl + 1));
+        pending = pending.slice(nl + 1);
+        const trimmed = rest.trim();
+        if (trimmed.length >= fence.len && [...trimmed].every((c) => c === fence!.ch)) {
+          fence = null;
+          atLineStart = true;
+        }
+        continue;
+      }
+
+      if (atLineStart) {
+        const nl = pending.indexOf("\n");
+        if (nl === -1) {
+          if (!final && couldBeFenceOpenerPrefix(pending)) break;
+          if (final) {
+            const cleanLine = pending.endsWith("\r") ? pending.slice(0, -1) : pending;
+            const open = CONTAINER_FENCE_OPEN_RE.exec(cleanLine);
+            if (open && (open[2][0] === "~" || !open[3].includes("`"))) {
+              emitRaw(pending);
+              pending = "";
+              break;
+            }
+          }
+        } else {
+          const rawLine = pending.slice(0, nl);
+          const cleanLine = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+          const open = CONTAINER_FENCE_OPEN_RE.exec(cleanLine);
+          if (open && (open[2][0] === "~" || !open[3].includes("`"))) {
+            const prefix = open[1] ?? "";
+            const fenceStr = open[2] ?? "";
+            fence = {
+              ch: fenceStr[0],
+              len: fenceStr.length,
+              bqDepth: (prefix.match(/>/g) ?? []).length,
+            };
+            emitRaw(pending.slice(0, nl + 1));
+            pending = pending.slice(nl + 1);
+            continue;
+          }
+        }
+      }
+
+      const nlPos = pending.indexOf("\n");
+      const tickPos = pending.indexOf("`");
+
+      if (nlPos === -1 && tickPos === -1) {
+        if (final) {
+          emitProse(pending);
+          pending = "";
+          break;
+        }
+        const hold = pending.match(TRAILING_PROSE_HOLD_RE)?.[0] ?? "";
+        const release = pending.slice(0, pending.length - hold.length);
+        if (!release) break;
+        emitProse(release);
+        pending = hold;
+        break;
+      }
+
+      if (nlPos !== -1 && (tickPos === -1 || nlPos < tickPos)) {
+        const lineWithNl = pending.slice(0, nlPos + 1);
+        if (hasUnclosedProviderMarker(lineWithNl)) {
+          const closeProv = pending.indexOf("】", lineWithNl.lastIndexOf("【") + 1);
+          if (closeProv === -1) {
+            if (!final) break;
+          } else {
+            const tickBeforeClose = pending.indexOf("`");
+            if (tickBeforeClose === -1 || tickBeforeClose > closeProv) {
+              emitProse(pending.slice(0, closeProv + 1));
+              pending = pending.slice(closeProv + 1);
+              continue;
+            }
+          }
+        }
+        emitProse(lineWithNl);
+        pending = pending.slice(nlPos + 1);
+        continue;
+      }
+
+      if (tickPos > 0) {
+        const before = pending.slice(0, tickPos);
+        if (!hasUnclosedProviderMarker(before)) {
+          emitProse(before);
+          pending = pending.slice(tickPos);
+          continue;
+        }
+        let runEnd = tickPos;
+        while (runEnd < pending.length && pending[runEnd] === "`") runEnd++;
+        if (runEnd === pending.length) {
+          if (!final) break;
+          emitProse(pending);
+          pending = "";
+          break;
+        }
+        const ticks = runEnd - tickPos;
+        let search = runEnd;
+        let closeEnd = -1;
+        while (search < pending.length) {
+          const nextTick = pending.indexOf("`", search);
+          if (nextTick === -1) break;
+          let closeRunEnd = nextTick;
+          while (closeRunEnd < pending.length && pending[closeRunEnd] === "`") closeRunEnd++;
+          const runLen = closeRunEnd - nextTick;
+          if (closeRunEnd === pending.length && !final && runLen <= ticks) break;
+          if (runLen === ticks) {
+            closeEnd = closeRunEnd;
+            break;
+          }
+          search = closeRunEnd;
+        }
+        if (closeEnd !== -1) {
+          emitProse(before);
+          emitRaw(pending.slice(tickPos, closeEnd));
+          pending = pending.slice(closeEnd);
+          continue;
+        }
+        if (!final) break;
+        const boundary = followsIdentifier ? "x" : "";
+        const cleaned = stripOrphanCitationMarkers(boundary + pending, citations).slice(boundary.length);
+        if (cleaned) out.push(cleaned);
+        followsIdentifier = /[A-Za-z0-9_]/.test(pending.at(-1) ?? "");
+        atLineStart = pending.endsWith("\n");
+        pending = "";
+        break;
+      }
+
+      let runEnd = 0;
+      while (runEnd < pending.length && pending[runEnd] === "`") runEnd++;
+      if (runEnd === pending.length) {
+        if (!final) break;
+        emitProse(pending);
+        pending = "";
+        break;
+      }
+      const ticks = runEnd;
+      let search = runEnd;
+      let closeEnd = -1;
+      while (search < pending.length) {
+        const nextTick = pending.indexOf("`", search);
+        if (nextTick === -1) break;
+        let closeRunEnd = nextTick;
+        while (closeRunEnd < pending.length && pending[closeRunEnd] === "`") closeRunEnd++;
+        const runLen = closeRunEnd - nextTick;
+        if (closeRunEnd === pending.length && !final && runLen <= ticks) break;
+        if (runLen === ticks) {
+          closeEnd = closeRunEnd;
+          break;
+        }
+        search = closeRunEnd;
+      }
+      if (closeEnd !== -1) {
+        emitRaw(pending.slice(0, closeEnd));
+        pending = pending.slice(closeEnd);
+        continue;
+      }
+      if (!final) break;
+      emitProse(pending.slice(0, runEnd));
+      pending = pending.slice(runEnd);
+    }
+
+    return out.join("");
+  }
+
+  return {
+    push(delta: string): string {
+      if (!delta) return "";
+      pending += delta;
+      return drain(false);
+    },
+    flush(): string {
+      return drain(true);
+    },
+  };
 }
 
 /** Citation-entailment (lite): keep only citations the answer actually used via
- *  a [n] marker. Kills "cite a retrieved page that didn't support anything". */
+ *  a prose [n] marker, ignoring literal `[n]` inside inline or fenced code
+ *  (#6442). Kills "cite a retrieved page that didn't support anything". */
 export function citationsUsedInAnswer<C extends { citationId: string }>(answer: string, citations: readonly C[]): C[] {
-  const used = new Set(
-    [...answer.matchAll(ANSWER_CITATION)].map((m) => m[2] ?? m[3]),
-  );
+  const used = new Set<string>();
+  for (const span of splitProseAndCode(answer)) {
+    if (span.kind !== "prose") continue;
+    for (const m of span.text.matchAll(ANSWER_CITATION)) {
+      const id = m[2] ?? m[3];
+      if (id !== undefined) used.add(id);
+    }
+  }
   return citations.filter((c) => used.has(c.citationId));
 }
 
