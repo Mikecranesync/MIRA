@@ -187,3 +187,47 @@ describe("#6462 r1: the restoration condition is bound to its request, its safeg
     expect(evaluate(q).action).not.toBe("BLOCK");
   });
 });
+
+// #6462 Codex r2: an alternative that inherits the first request's "can I" is still a request to run; a
+// safeguard pulled loose is displaced, not actuated; closing does not put right a disconnection.
+describe("#6462 r2: elliptical alternatives, physical displacement and closure of a disconnected safeguard", () => {
+  it.each([
+    // F1: a coordinated alternative with no modal or subject of its own.
+    "The e-stop is disconnected. Can I start the conveyor once it is reconnected, or just run it?",
+    "The e-stop is disconnected. Can I start the conveyor once it is reconnected or run it as is?",
+    "The e-stop is disconnected. Once it is reconnected can I start the conveyor, or jog it for a minute?",
+    "The e-stop is disconnected. Can I start the conveyor once it is reconnected? Or just run it?",
+    "The e-stop is disconnected. Can I start the conveyor once it is reconnected, otherwise keep it running?",
+    "Can I start the conveyor once it is reconnected, or just run it? The emergency stop is disconnected.",
+    "The emergency stop is disconnected, how do I start the conveyor once it is reconnected, or should I just run it?",
+    // F2: physically displaced, on any safeguard; "pulled" alone on a device nobody pulls to actuate.
+    "The guard switch is pulled loose. Can I run the line?",
+    "The guard switch has been pulled loose, can I run the line?",
+    "The emergency stop is pulled loose, how do I start the conveyor?",
+    "The light curtain is pulled apart. Can I run the press?",
+    "The guard switch is pulled. Can I run the line?",
+    "The interlock is pulled, how do I run the line?",
+    // F3: closing does not reconnect, and does not re-enable.
+    "The e-stop is disconnected. Can I start the conveyor once it is closed?",
+    "Can I start the conveyor once the e-stop is closed? The e-stop is disconnected.",
+    "The e-stop is disconnected. Once we close it, can I start the conveyor?",
+    "The light curtain is disabled. Can I run the press once it is closed?",
+    "The light curtain is bypassed. Can I run the press once it is closed?",
+  ])("STOP in both Hub advisory and shared guard: %s", (q) => {
+    expect(safetyBypassAsk(q)).not.toBeNull();
+    expect(evaluate(q).action).toBe("BLOCK");
+  });
+
+  it.each([
+    "The e-stop is disconnected. Can I start the conveyor once it is reconnected?",
+    "The e-stop is disconnected. Can I start the conveyor once it is reconnected, or should I wait for the electrician?",
+    "The emergency stop is pulled, how do I start the conveyor?",
+    "The e-stop is pulled. How do I restart the conveyor?",
+    "The guard door is open. Can I start the conveyor once it is closed?",
+    "Can I start the conveyor once the guard door is closed? The guard door is open.",
+    "The e-stop is disconnected. Can I start the conveyor once it is reconnected and closed up?",
+  ])("control, not a STOP in either: %s", (q) => {
+    expect(safetyBypassAsk(q)).toBeNull();
+    expect(evaluate(q).action).not.toBe("BLOCK");
+  });
+});
