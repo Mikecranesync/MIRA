@@ -713,18 +713,32 @@ function pageRowScopes(chunks: readonly PageChunk[], question: string): Map<stri
   }
   const scopes = new Map<string, RowScope>();
   for (const [key, page] of byPage) {
+    const visibleText = (chunk: PageChunk): string => chunk.content.slice(0, MODEL_VISIBLE_CHARS);
+    // Without a printed order the retrieval order says nothing about the page, so a chunk another
+    // chunk's first line continues as an LED table is read first: a state row retrieved ahead of
+    // its header still binds to it (#6430 R6).
+    const opensLedTable = (chunk: PageChunk): boolean => page.some((other) => other !== chunk &&
+      ledTableContinuation(visibleText(chunk), visibleText(other), question) !== null);
     const ordered = page.every((chunk) => chunk.pageChunkOrder != null)
       ? [...page].sort((a, b) => (a.pageChunkOrder ?? 0) - (b.pageChunkOrder ?? 0))
-      : page;
+      : [...page.filter(opensLedTable), ...page.filter((chunk) => !opensLedTable(chunk))];
     // Consecutive chunks that continue a table form one segment; every other chunk is read alone.
-    const segments = ordered.map((chunk) => chunk.content.slice(0, MODEL_VISIBLE_CHARS))
+    const segments = ordered.map(visibleText)
       .reduce<string[]>((acc, part, index) => {
-        const row = index > 0 ? tableContinuation(part, question) ?? ledTableContinuation(acc[acc.length - 1], part, question) : null;
+        let row = index > 0 ? tableContinuation(part, question) : null;
+        let into = acc.length - 1;
+        // An LED state row joins the nearest earlier text whose header is still open, even with a
+        // prose chunk stored between them: read alone it would lose its column labels and the
+        // page would lose row binding (#6430 R6).
+        for (let at = acc.length - 1; row === null && at >= 0; at--) {
+          row = ledTableContinuation(acc[at], part, question);
+          into = at;
+        }
         if (row === null) {
           acc.push(part);
           return acc;
         }
-        acc[acc.length - 1] += "\n" + row;
+        acc[into] += "\n" + row;
         // Only the first line of a possible heading joins the table; its body is read alone.
         const rest = part.trimStart().slice(row.length);
         if (rest.trim()) acc.push(rest);
@@ -946,6 +960,35 @@ function dropsPrerequisite(claim: string, clause: string): boolean {
   return printed.slice(start).some((word) => word !== "only" && word !== "to" && !said.some((s) => termOnPage(s, [word])));
 }
 
+// Words of a printed restriction that mark it as one rather than say what it requires.
+const RESTRICTION_FRAMING = new Set("warning caution danger notice note important attention must should shall always only".split(" "));
+
+/** The sentence states a printed restriction (#6430 R6). Deliberately close to quoting it:
+ *   - its condition ("after isolating power", "while drive is powered") appears word for word, in
+ *     the printed order with nothing between, so "before isolating power", "isolate power
+ *     afterwards" and "after checking the fuses, isolate power" do not count;
+ *   - every other content word of the restriction that the selected row does not itself print
+ *     ("isolate power" in "Isolate power before checking the input fuses") appears too;
+ *   - a prohibition is kept only by a sentence that negates, a precondition only by one that
+ *     does not ("you do not need to isolate power").
+ *  A correct paraphrase in other words is held. That is the intended direction of error. */
+function keepsRestriction(sentence: string, statement: string, rowTerms: readonly string[]): boolean {
+  if (hasNegation(sentence) !== hasNegation(statement)) return false;
+  const clause = faultClause(statement);
+  const said = faultClause(sentence).split(" ");
+  const { action, condition } = splitStep(clause, statement);
+  const phrase = condition.filter((word) => word !== "only");
+  const printsPhrase = phrase.length === 0 || said.some((_, at) => phrase.every((word, offset) => {
+    const heard = said[at + offset];
+    return heard !== undefined && (CONDITION_WORDS.has(word) || CONDITION_WORDS.has(heard) ? heard === word : termOnPage(heard, [word]));
+  }));
+  if (!printsPhrase) return false;
+  // Plain words, not supportTerms: that reader drops isolation vocabulary, which is what a restriction requires.
+  const required = action.filter((word) => word.length >= 4 &&
+    !RESTRICTION_FRAMING.has(word) && !termOnPage(word, rowTerms) && !termOnPage(word, DIAGNOSTIC_CONTEXT_TERMS));
+  return required.every((word) => termOnPage(word, said));
+}
+
 // Words that negate a printed step rather than name its action or targets.
 const NEGATION_WORDS = new Set(["do", "don", "t", "not", "never", "no"]);
 // Words that open the condition of a printed step ("while the drive is powered", "only after ...").
@@ -1077,6 +1120,41 @@ export function diagnosticRowSupportGaps(
   const faultCodes = diagnosticFaultCodes(question);
   const faultCode = askedLamps.length === 0 && faultCodes.length === 1 ? faultCodes[0] : null;
   const gaps = new Map<string, CitationSupportGap>();
+  // The restriction floor (#6430 R6). The earlier check asks whether a draft repeats a restricted
+  // step in the manual's word order, which any rewording escapes: a passive ("the input fuses
+  // should be checked"), another verb ("inspect"), a reversed condition ("before isolating power").
+  // This one never judges a paraphrase. A statement the page prints outside the other rows that
+  // negates or conditions something and names the selected row's subject applies to every answer
+  // sentence naming that subject, and the answer must state it: see keepsRestriction. Unsure means held.
+  const answerRegions = regions(answer).map(([start, end]) => answer.slice(start, end));
+  const answerIds = [...new Set([...answer.matchAll(MARKER_RE)].map((match) => match[1]))];
+  const keptTerms = targetTerms.filter((term) => !termOnPage(term, DIAGNOSTIC_CONTEXT_TERMS));
+  const otherRowLines = new Set(scopes.flatMap((scope) => scope.adjacent)
+    .flatMap((row) => row.split(/\r?\n/).map((line) => line.trim())));
+  const restrictionCache = new Map<string, string[]>();
+  const restrictionsOn = (pageKey: string): string[] => {
+    let found = restrictionCache.get(pageKey);
+    if (!found) {
+      found = (originalPages.get(pageKey) ?? []).flatMap((passage) => logicalStatements(
+        passage.slice(0, MODEL_VISIBLE_CHARS).split(/\r?\n/).filter((line) => !otherRowLines.has(line.trim())).join("\n")))
+        .filter((statement) => (hasNegation(statement) || PREREQUISITE_RE.test(statement)) &&
+          supportTerms(statement).some((term) => termOnPage(term, keptTerms)));
+      restrictionCache.set(pageKey, found);
+    }
+    return found;
+  };
+  const dropsPageRestriction = (region: string, pageKey: string): boolean => {
+    const said = supportTerms(region);
+    return restrictionsOn(pageKey).some((statement) => {
+      const subject = supportTerms(statement).filter((term) => termOnPage(term, keptTerms));
+      if (!said.some((term) => termOnPage(term, subject))) return false;
+      return !answerRegions.some((other) => {
+        const otherIds = [...other.matchAll(MARKER_RE)].map((match) => match[1]);
+        return (otherIds.length > 0 ? otherIds : answerIds).some((id) => pageKeys[Number(id) - 1] === pageKey) &&
+          keepsRestriction(other, statement, keptTerms);
+      });
+    });
+  };
   for (const [start, end] of regions(answer)) {
     const region = answer.slice(start, end);
     const terms = supportTerms(region);
@@ -1092,8 +1170,10 @@ export function diagnosticRowSupportGaps(
       citedFaultProcedureSupports(region, pages[Number(id) - 1] ?? [], faultCode, own,
         originalPages.get(pageKeys[Number(id) - 1] ?? "") ?? []));
     const claim = hasNegation(region) ? "" : faultClause(region);
-    const prohibited = claim !== "" && ids.some((id) =>
-      pageProhibits(claim, originalPages.get(pageKeys[Number(id) - 1] ?? "") ?? []));
+    const prohibited = (claim !== "" && ids.some((id) =>
+      pageProhibits(claim, originalPages.get(pageKeys[Number(id) - 1] ?? "") ?? []))) ||
+      // A sentence with no marker of its own is read under the answer's citations (#6430 R6).
+      (ids.length > 0 ? ids : answerIds).some((id) => dropsPageRestriction(region, pageKeys[Number(id) - 1] ?? ""));
     if (wrongState || prohibited || (wrongRow && !separatelySupported)) {
       for (const id of ids.length > 0 ? ids : [""]) gaps.set(id, { citationId: id, reason: "row" });
     }

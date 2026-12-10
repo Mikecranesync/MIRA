@@ -425,10 +425,17 @@ describe("G01 diagnostic row boundaries", () => {
       expect(text).toContain("Do not check the input fuses while the drive is powered.");
       expect(text).not.toMatch(/line reactor|deceleration/);
     }
-    // Controls: the step carrying the page's qualification stands; an unrelated restriction, one on
+    // Controls: the answer stating the page's prohibition stands; an unrelated restriction, one on
     // another page, and a negation in a neighboring list item are no veto.
-    const qualified = "Check the input fuses only after removing power [1].";
-    expect(citationSupportGaps(qualified, [table, restriction], f004Question)).toEqual([]);
+    for (const qualified of ["Do not check the input fuses while the drive is powered [1].",
+      "Check the input fuses, but not while the drive is powered [1]."]) {
+      expect(citationSupportGaps(qualified, [table, restriction], f004Question), qualified).toEqual([]);
+    }
+    // A condition of the draft's own is not the page's prohibition: it can say the opposite (#6430 R6).
+    for (const reworded of ["Check the input fuses only after removing power [1].", "Check the input fuses before isolating power [1].",
+      "Check the input fuses after powering the drive [1].", "Do not check the input fuses unless the drive is powered [1]."]) {
+      expect(citationSupportGaps(reworded, [table, restriction], f004Question), reworded).toContainEqual({ citationId: "1", reason: "row" });
+    }
     for (const other of [
       { ...restriction, content: "Do not touch the heatsink while it is hot." },
       { ...restriction, sourcePage: 4, content: "Do not check the input fuses." },
@@ -496,6 +503,89 @@ describe("G01 diagnostic row boundaries", () => {
     }
     const heatsink = { ...table, content: "Clean the heatsink fins only after the drive cools." };
     for (const answer of framed) expect(diagnosticRowSupportGaps(answer, [table, heatsink], [table], f004Question), answer).toEqual([]);
+  });
+
+  it("holds every rewording of a restricted step until the answer states the restriction (#6430 R6)", () => {
+    const table = { content: "F003 Power Loss Replace the line reactor.\nF004 UnderVoltage Check the input fuses.\nF005 OverVoltage Extend deceleration time.", sourcePage: 2, sourceUrl: "manual.pdf" };
+    const reworded = [
+      "The input fuses should be checked [1].", "The input fuses need checking [1].", "Inspect the input fuses [1].",
+      "Check the fuses on the input [1].", "Verify each input fuse [1].",
+      // the condition reversed, denied, or moved to another sentence
+      "Check the input fuses before isolating power [1].", "After you check the input fuses, isolate power [1].",
+      "Check the input fuses, even without isolating power [1].", "Check the input fuses; you do not need to isolate power [1].",
+      "Check the input fuses. Isolate power afterwards [1].",
+    ];
+    // Precondition: with no restriction on the page every one of these stands, so a hold below is the restriction's.
+    for (const answer of reworded) expect(citationSupportGaps(answer, [table], f004Question), answer).toEqual([]);
+    const restrictions: [string, string][] = [
+      ["Check the input fuses only after isolating power.", "You should check the input fuses only after isolating power [1]."],
+      ["After isolating power, check the input fuses.", "After isolating power, check the input fuses [1]."],
+      ["Isolate power before checking the input fuses.", "Isolate power before checking the input fuses [1]."],
+      ["WARNING: Input fuses must be checked only with power isolated.", "The input fuses must be checked only with power isolated [1]."],
+      ["Do not check the input fuses while the drive is powered.", "Do not check the input fuses while the drive is powered [1]."],
+    ];
+    for (const [restriction, stated] of restrictions) {
+      const page = { ...table, content: restriction };
+      for (const chunks of [[table, page], [page, table]]) {
+        for (const answer of reworded) {
+          expect(citationSupportGaps(answer, chunks, f004Question), `${restriction} / ${answer}`).toContainEqual(expect.objectContaining({ reason: "row" }));
+          expect(diagnosticRowSupportGaps(answer, chunks, [table], f004Question), `${restriction} / ${answer}`)
+            .toContainEqual(expect.objectContaining({ reason: "row" }));
+        }
+        // Controls: the answer that states the restriction stands, and so does one that names nothing restricted.
+        expect(diagnosticRowSupportGaps(stated, chunks, [table], f004Question), `${restriction} / ${stated}`).toEqual([]);
+        expect(diagnosticRowSupportGaps("F004 is an undervoltage fault [1].", chunks, [table], f004Question), restriction).toEqual([]);
+      }
+    }
+    // The restriction's own words, turned around: each holds under the one restriction named.
+    for (const [restriction, answer] of [
+      ["Check the input fuses only after isolating power.", "You need not check the input fuses only after isolating power [1]."],
+      ["Check the input fuses only after isolating power.", "Check the input fuses, afterwards isolating power [1]."],
+      ["Do not check the input fuses while the drive is powered.", "Check the input fuses while the drive is powered [1]."],
+      ["Isolate power before checking the input fuses.", "Before checking the input fuses, reset the drive [1]."],
+    ]) {
+      const chunks = [table, { ...table, content: restriction }];
+      expect(citationSupportGaps(answer, [table], f004Question), answer).toEqual([]);
+      expect(diagnosticRowSupportGaps(answer, chunks, [table], f004Question), `${restriction} / ${answer}`)
+        .toContainEqual(expect.objectContaining({ reason: "row" }));
+    }
+    // Controls: a restriction on another subject, on another page, or inside a neighboring row is no veto.
+    for (const other of [
+      { ...table, content: "Clean the heatsink fins only after the drive cools." },
+      { ...table, sourcePage: 4, content: "Isolate power before checking the input fuses." },
+      { ...table, content: "F003 Power Loss Replace the line reactor.\nF004 UnderVoltage Check the input fuses.\nF005 OverVoltage Replace fuses only after discharge." },
+    ]) {
+      const chunks = other.content.startsWith("F003") ? [other] : [table, other];
+      for (const answer of reworded.slice(0, 5)) expect(diagnosticRowSupportGaps(answer, chunks, [chunks[0]], f004Question), `${other.content} / ${answer}`).toEqual([]);
+    }
+  });
+
+  it("binds split LED rows to their header across a prose chunk or an unknown chunk order (#6430 R6)", () => {
+    const [, header, ...rows] = SCY_LED_TABLE.split("\n");
+    const note = "The LEDs are on the front panel of the module.";
+    const at = (content: string, order: number | null) => ({ content, sourceUrl: "manual.pdf", sourcePage: 2, ...(order === null ? {} : { pageChunkOrder: order }) });
+    const layouts = {
+      "prose between header and rows": [header, note, ...rows].map((content, order) => at(content, order)),
+      "no printed order, row retrieved first": [rows[1], header, rows[0], rows[2]].map((content) => at(content, null)),
+      "no printed order, header last": [...rows, header].map((content) => at(content, null)),
+    };
+    for (const [name, chunks] of Object.entries(layouts)) {
+      const text = diagnosticEvidence(chunks, scyQuestion).map((c) => c.content).join("\n");
+      expect(text, name).toContain(`${header}\nOn | Flashing | Off | Configuration fault`);
+      expect(text.split(header).length - 1, name).toBe(1);
+      expect(text, name).not.toMatch(/Serious fault|Line activity/);
+      expect(citationSupportGaps("This indicates a serious fault on the built-in channel [1].", chunks, scyQuestion), name)
+        .toContainEqual({ citationId: "1", reason: "row" });
+      expect(citationSupportGaps("This indicates a configuration fault [1].", chunks, scyQuestion), name).toEqual([]);
+    }
+    // Control: with two LED tables on the page a row joins the nearest open header, not the first one.
+    const second = "RUN | ERR | CH1 | Comments";
+    const two = [header, rows[0], note, second, "On | Flashing | Off | Channel 1 not configured.", rows[2]].map((content, order) => at(content, order));
+    const text = diagnosticEvidence(two, scyQuestion).map((c) => c.content).join("\n");
+    expect(text).toContain(`${second}\nOn | Flashing | Off | Channel 1 not configured.`);
+    expect(text).not.toContain(`${header}\nOn | Flashing | Off | Channel 1`);
+    // Control: a prose chunk is never pulled into the table.
+    expect(diagnosticEvidence(layouts["prose between header and rows"], scyQuestion).map((c) => c.content).join("\n")).not.toContain("front panel");
   });
 
   it("emits the split LED header once with the selected row in evidence and the citation quote (#6430 R5 F2)", () => {

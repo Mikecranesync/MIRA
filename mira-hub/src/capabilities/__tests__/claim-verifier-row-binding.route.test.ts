@@ -531,17 +531,17 @@ describe("G01 diagnostic rows through the notebook POST", () => {
       // The restriction reached generation, so the model could qualify the step.
       expect(JSON.stringify(ragMock.buildManualUserContent.mock.calls)).toContain("Do not check the input fuses while the drive is powered");
     }
-    // Control: the step carrying the page's qualification streams and saves with its citation.
+    // Control: the answer stating the page's prohibition streams and saves with its citation.
     vi.clearAllMocks();
     retrievalReports(null, [table, restriction]);
-    const answer = "Check the input fuses only after removing power [1].";
+    const answer = "Check the input fuses, but not while the drive is powered [1].";
     const attrs = await gateAttrs("PowerFlex 525 F004, what should I check?", answer, (stream) => {
-      expect(stream).toContain("Check the input fuses only after removing power");
+      expect(stream).toContain("Check the input fuses, but not while the drive is powered");
     });
     expect(attrs["mira.answer_gate.reason"]).not.toBe("unsupported-specificity:diagnostic-row");
     expect(domainMock.recordTurn).toHaveBeenCalledWith(TENANT_A, NB, expect.objectContaining({
       answerStatus: "answered",
-      answerText: expect.stringContaining("Check the input fuses only after removing power"),
+      answerText: expect.stringContaining("Check the input fuses, but not while the drive is powered"),
       evidence: expect.arrayContaining([expect.objectContaining({ citationId: "1", docId: DOC_A, page: 2 })]),
     }));
   });
@@ -613,6 +613,48 @@ describe("G01 diagnostic rows through the notebook POST", () => {
       expect(domainMock.recordTurn).toHaveBeenCalledWith(TENANT_A, NB, expect.objectContaining({
         answerStatus: "answered",
         answerText: expect.stringContaining("check the input fuses only after isolating power"),
+        evidence: expect.arrayContaining([expect.objectContaining({ citationId: "1", docId: DOC_A, page: 2 })]),
+      }));
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("withholds a reworded F004 step that leaves out or reverses its same-page restriction, semantic check off (#6430 R6)", async () => {
+    vi.stubEnv("NOTEBOOK_SEMANTIC_CHECK", "0");
+    try {
+      expect(semanticCheckEnabled()).toBe(false);
+      const table = { ...OWN, sourcePage: 2, tableModels: null, content: [
+        "F003 Power Loss Replace the line reactor.",
+        "F004 UnderVoltage Check the input fuses.",
+        "F005 OverVoltage Extend deceleration time.",
+      ].join("\n") };
+      const precondition = { ...table, content: "Check the input fuses only after isolating power." };
+      for (const draft of ["The input fuses should be checked [1].", "Inspect the input fuses [1].",
+        "Check the input fuses before isolating power [1].", "Check the input fuses; you do not need to isolate power [1]."]) {
+        for (const chunks of [[table, precondition], [precondition, table]]) {
+          vi.clearAllMocks();
+          retrievalReports(null, chunks);
+          const attrs = await gateAttrs("PowerFlex 525 F004, what should I check?", draft, (stream) => {
+            expect(stream, draft).not.toContain("input fuses");
+          });
+          expect(attrs["mira.answer_gate.reason"], draft).toBe("unsupported-specificity:diagnostic-row");
+          expect(domainMock.recordTurn).not.toHaveBeenCalledWith(TENANT_A, NB, expect.objectContaining({
+            answerText: expect.stringContaining("input fuses"),
+          }));
+        }
+      }
+      // Control: the passive wording that keeps the printed condition streams and saves with its citation.
+      vi.clearAllMocks();
+      retrievalReports(null, [precondition, table]);
+      const answer = "The input fuses should be checked only after isolating power [1].";
+      const attrs = await gateAttrs("PowerFlex 525 F004, what should I check?", answer, (stream) => {
+        expect(stream).toContain("input fuses should be checked only after isolating power");
+      });
+      expect(attrs["mira.answer_gate.reason"]).not.toBe("unsupported-specificity:diagnostic-row");
+      expect(domainMock.recordTurn).toHaveBeenCalledWith(TENANT_A, NB, expect.objectContaining({
+        answerStatus: "answered",
+        answerText: expect.stringContaining("input fuses should be checked only after isolating power"),
         evidence: expect.arrayContaining([expect.objectContaining({ citationId: "1", docId: DOC_A, page: 2 })]),
       }));
     } finally {
