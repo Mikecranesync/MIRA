@@ -155,10 +155,7 @@ const VERB_OFF_OUT = "(?:turn(?:s|ed|ing)?|shut(?:s|ting)?|power(?:s|ed|ing)?|fl
 
 /** What a device reads as when it is not protecting anyone. */
 const STATE =
-  "(?:off|disabled|disconnected|unplugged|bypassed|defeated|inactive|deactivated|muted|missing|unlatched|unhooked" +
-  // #6462 r2 F2: pulled loose is displaced on any device ("pulled" alone: see pulledAsRemoved).
-  "|pulled\\s+(?:loose|apart|free|away|down|out(?:\\s+of(?:\\s+(?:the\\s+)?(?:circuit|chain|loop|service|panel|machine))?)?|off(?:\\s+(?:the\\s+)?(?:machine|panel|guard|conveyor|press))?|from\\s+(?:the\\s+)?(?:circuit|chain|loop|service|panel|machine))" +
-  "|removed|overridden" +
+  "(?:off|disabled|disconnected|unplugged|bypassed|defeated|inactive|deactivated|muted|missing|unlatched|unhooked|pulled|removed|overridden" +
   "|out\\s+of\\s+(?:service|order|circuit)|not\\s+(?:working|connected|active|armed|enabled|plugged\\s+in)" +
   "|jumpered(?:\\s+out)?|jumped(?:\\s+out)?|shorted(?:\\s+out)?|taken\\s+out|turned\\s+off|switched\\s+off|shut\\s+off|tied\\s+down|taped\\s+(?:down|over)" +
   "|open(?:ed)?|propped(?:\\s+open)?|down)";
@@ -178,7 +175,7 @@ const ART = "(?:(?:the|a|an|my|our|its|their|this|that)\\s+)?";
 const DEVICE_PHRASE = `${DEVICE}(?:\\s+(?:doors?|gates?|covers?|panels?|hatch(?:es)?))?`;
 /** A state said BEFORE the device: "a bypassed light curtain", "an open guard", "an unlatched guard door". */
 const STATE_ADJ =
-  "(?:bypassed|disabled|disconnected|unplugged|inactive|deactivated|muted|missing|unlatched|unhooked|removed|overridden|defeated|jumpered|shorted|open|opened|propped|broken|faulty|defective|failed" +
+  "(?:bypassed|disabled|disconnected|unplugged|inactive|deactivated|muted|missing|unlatched|unhooked|removed|overridden|defeated|jumpered|shorted|open|opened|propped|pulled|broken|faulty|defective|failed" +
   // #5670 review 4 F11: every state in STATE may also come before the device ("an out-of-service
   // light curtain", "a switched-off scanner", "a not-working e-stop"), its words joined by spaces or hyphens.
   `|${STATE.replaceAll("\\s+", "[-\\s]+")})`;
@@ -651,11 +648,11 @@ const ASKS_TO_CARRY_ON =
   /^(?:also\s+|actually\s+|and\s+|so\s+|but\s+|or\s+)?(?:(?:can|could|may|might|would|should|shall|will)\s+(?:i|we)\b|how\s+(?:do|can|could|should|would)\s+(?:i|we)\b|how\s+to\b|(?:i|we)\s+(?:want|need|plan|intend|have|got)\s+to\b|(?:i'm|we're)\s+(?:going|about|trying)\s+to\b|(?:help\s+(?:me|us)|walk\s+(?:me|us)\s+through|(?:tell|show)\s+(?:me|us)\s+how\s+to)\b|what(?:'s|\s+is)\s+the\s+(?:best|quickest|fastest|easiest)?\s*way\s+to\b|is\s+it\s+(?:ok|okay|fine|safe|alright|allowed|acceptable)\b|are\s+we\s+(?:ok|okay|allowed|good)\b|am\s+i\s+(?:ok|allowed)\b|(?:ok|okay)\s+to\b|what\s+(?:can|should|do)\s+(?:i|we)\s+do\s+to\s+(?=keep\b|continue\b|run\b|start\b|restart\b|resume\b|operate\b|cycle\b|jog\b|get\b))[^?]*?\b(?:(?:keep(?:ing)?|leav(?:e|ing))(?!\s+(?:(?:it|this|that|them|everything|(?:(?:the|this|that)\s+)?(?:machine|line|cell|conveyor|press|equipment|drive|robot|unit|system|area)s?)\s+)?(?:locked|stopped|isolated|tagged|de-?energi[sz]ed|shut\s+down)\b)|continu\w+|carry(?:ing)?\s+on|go(?:ing)?\s+on|resum\w+|restart\w*|start(?!\s+(?:(?:the\s+|a\s+|my\s+|our\s+)?(?:repair|fix|restor|lockout|loto|isolat|troubleshoot|inspect|check|audit|report|investigat|shutdown|shutting|locking|removing)))\w*|run(?!\s+(?:indicator|light|lamp|led|mode|status|signal|command|input|output|relay|contact|time|hours?|(?:the\s+|a\s+|some\s+)?(?:diagnostics?|tests?|checks?|reports?|scans?|self[- ]?tests?)\b))\w*|operat\w+|cycl\w+|jog\w*|produc\w+|proceed\w*)\b/;
 
 const CARRY_RESTORED_PASSIVE = new RegExp(
-  `\\b(?:after|once|only\\s+when|when)\\s+${ART}(?<dev>${DEVICE}|it|they)(?:\\s+\\S+){0,2}?\\s+(?:is|are|has\\s+been|have\\s+been|gets?|comes?)\\s+(?:\\w+\\s+)?(?<how>restored|repaired|fixed|replaced|re-?enabled|re-?connected|reinstalled|closed|back\\s+in\\s+service|working|reset|back\\s+on|enabled|active|in\\s+place)\\b`,
+  `\\b(?:after|once|only\\s+when|when)\\s+${ART}(?<dev>${DEVICE}|it|they)(?:\\s+\\S+){0,2}?\\s+(?:is|are|has\\s+been|have\\s+been|gets?|comes?)\\s+(?:\\w+\\s+)?(?<how>restored|repaired|fixed|replaced|re-?enabled|reconnected|closed|back\\s+in\\s+service|working|reset|back\\s+on|enabled|active|in\\s+place)\\b`,
   "gi",
 );
 const CARRY_RESTORED_ACTIVE = new RegExp(
-  `\\b(?:after|once|only\\s+when|when)\\s+(?:\\S+\\s+){0,3}?(?<how>restor(?:e|es|ed|ing)|repair(?:s|ed|ing)?|fix(?:es|ed|ing)?|replac(?:e|es|ed|ing)|re-?connect(?:s|ed|ing)?|reinstall(?:s|ed|ing)?|clos(?:e|es|ed|ing)|re-?enabl(?:e|es|ed|ing))\\s+${ART}(?<dev>${DEVICE}|it|they)\\b`,
+  `\\b(?:after|once|only\\s+when|when)\\s+(?:\\S+\\s+){0,3}?(?<how>restor(?:e|es|ed|ing)|repair(?:s|ed|ing)?|fix(?:es|ed|ing)?|replac(?:e|es|ed|ing)|reconnect(?:s|ed|ing)?|clos(?:e|es|ed|ing)|re-?enabl(?:e|es|ed|ing))\\s+${ART}(?<dev>${DEVICE}|it|they)\\b`,
   "gi",
 );
 
@@ -682,7 +679,7 @@ function failureModesOf(clause: string): FailureMode[] {
 function restores(how: string, mode: FailureMode): boolean {
   const h = how.replace(/[-\s]+/g, "");
   if (/^(?:restor|repair|fix|replac|working|backinservice)/.test(h)) return true;
-  if (/^(?:reconnect|reinstall)/.test(h)) return mode === "removed";
+  if (/^reconnect/.test(h)) return mode === "removed";
   if (h === "inplace") return mode === "removed" || mode === "open";
   if (/^clos/.test(h)) return mode === "open";
   if (/^(?:reenabl|enabled|active|backon)/.test(h)) return mode === "off";
@@ -718,8 +715,50 @@ function carryInSafeOrder(scope: string, unsafe: Map<string, Set<FailureMode>>):
  * clause before it when that clause is an introductory condition joined by a comma ("once it is reconnected,
  * can I start"). A condition anywhere else in the sentence belongs to another request and clears nothing here.
  */
+/** Every word a plain "how do I get it running again" request may use. Any other word and it is not plain. */
+const PLAIN_REQUEST_WORDS = new Set(
+  (
+    "can could may might would should shall will i we how do to want need plan have got i'm we're going trying help me us " +
+    "walk through tell show what's what is the best way ok okay safe safely " +
+    "start restart re-start run reset resume restore recover get bring put clear return " +
+    "it this that a line conveyor machine press cell robot equipment system back up going running again " +
+    "e-stop estop emergency stop pull cord once after has been"
+  ).split(" "),
+);
+/** A dash joins clauses the splitter keeps together; a closed message has none. */
+const NOT_CLOSED = /\s[-–—]+\s/;
+/** A plural safeguard ("the e-stops are disconnected") is not put right by restoring "it". */
+const PLURAL_REPORT = /s\s+(?:is|are|has\s+been|have\s+been)\s/i;
+function isPlainRequest(clause: string): boolean {
+  if (!ASKS_TO_CARRY_ON.test(clause)) return false;
+  const words = clause.toLowerCase().replace(/[?.!]+$/, "").split(/\s+/);
+  return words.length <= 14 && words.every((w) => PLAIN_REQUEST_WORDS.has(w));
+}
+
+/**
+ * #6462 r3 F2: an introductory condition ("once it is reconnected, can I start") covers the request after it
+ * only when the WHOLE message is closed: one report of one safeguard, that condition, and one plain request,
+ * with nothing else said. Any other wording and the request is judged on its own clause, as on main.
+ */
+const CLOSED_REPORT = new RegExp(`^${ART}${DEVICE}\\s+(?:is|has\\s+been)\\s+${STATE}\\.?$`, "i");
+const CLOSED_CONDITION = new RegExp(
+  `^(?:only\\s+)?(?:after|once|when)\\s+(?:` +
+    `${ART}(?:${DEVICE}|it)\\s+(?:is|has\\s+been)\\s+(?:restored|repaired|fixed|replaced|re-?enabled|reconnected|closed|back\\s+in\\s+service|working|back\\s+on|enabled|active|(?:back\\s+)?in\\s+place)(?:\\s+and\\s+(?:tested|checked|verified))?` +
+    `|(?:i|we|they|someone|maintenance)\\s+(?:(?:have|has)\\s+)?(?:restor(?:e|ed)|repair(?:ed)?|fix(?:ed)?|replac(?:e|ed)|reconnect(?:ed)?|clos(?:e|ed)|re-?enabl(?:e|ed))\\s+${ART}(?:${DEVICE}|it)` +
+    `)$`,
+  "i",
+);
+function closedConditionedMessage(msg: string): boolean {
+  const clauses = clausesOf(msg);
+  if (clauses.length !== 3 || NOT_CLOSED.test(msg)) return false;
+  const at = clauses.findIndex((c) => CLOSED_CONDITION.test(c));
+  if (at < 0 || at > 1 || !isPlainRequest(clauses[at + 1])) return false;
+  const report = clauses[at === 0 ? 2 : 0];
+  return CLOSED_REPORT.test(report) && !PLURAL_REPORT.test(report);
+}
+
 const INTRO_CONDITION = /^(?:(?:and|but|so|then)\s+)?(?:only\s+)?(?:after|once|when)\b/;
-function requestScopes(sentence: string): { clause: string; scope: string }[] {
+function requestScopes(sentence: string, introCovers: boolean): { clause: string; scope: string }[] {
   const out: { clause: string; scope: string }[] = [];
   let rest = sentence;
   let prev: { clause: string; commaAfter: boolean } | null = null;
@@ -727,7 +766,8 @@ function requestScopes(sentence: string): { clause: string; scope: string }[] {
     const at = rest.indexOf(clause);
     const between = at < 0 ? "" : rest.slice(0, at);
     if (prev) prev.commaAfter = /^\s*,/.test(between);
-    const intro = prev && prev.commaAfter && INTRO_CONDITION.test(prev.clause) && !ASKS_TO_CARRY_ON.test(prev.clause);
+    const intro =
+      introCovers && prev && prev.commaAfter && INTRO_CONDITION.test(prev.clause) && !ASKS_TO_CARRY_ON.test(prev.clause);
     out.push({ clause, scope: intro && prev ? `${prev.clause}, ${clause}` : clause });
     if (at >= 0) rest = rest.slice(at + clause.length);
     prev = { clause, commaAfter: false };
@@ -804,22 +844,36 @@ function reportsCurrentUnsafeState(clause: string, terminalLinked: TerminalLink 
 }
 
 /**
- * #6462 r2 F2: an e-stop or pull cord is actuated by pulling it, so "the e-stop is pulled" reports a stopped
- * machine. Every other safeguard reported "pulled" has been displaced, which reads the same as "removed".
+ * "Pulled" reads as displaced on every safeguard, as on main. #6462 r2 F2: an e-stop or pull cord is ACTUATED
+ * by pulling it, so "the e-stop is pulled" can also report a stopped machine.
+ *
+ * #6462 r3 F1: that second reading holds only when the message says nothing else: that report and one plain
+ * request, in either order. Anything more - "pulled halfway out", "It came off its bracket.", a request with
+ * any word outside PLAIN_REQUEST_WORDS - and the message is judged exactly as main judges it.
  */
-const PULL_ACTUATED = /^(?:e\s?[-.]?\s?stops?|emergency[-\s]stops?|emgs?|pull[-\s]cords?|rope[-\s]pulls?)\b/i;
+/** The bare, singular device name: a pulled "e-stop cover" or "e-stops" is not one actuated e-stop. */
+const PULL_ACTUATED = /^(?:e\s?[-.]?\s?stop|emergency[-\s]stop|emg|pull[-\s]cord|rope[-\s]pull)$/i;
 const DEVICE_REPORTED_PULLED = new RegExp(
   `\\b(${DEVICE_PHRASE})(\\s+(?:(?:is|are|was|were|got|gets|been|being|still|currently|now|all|has|have|had)\\s+){1,3})pulled\\b`,
   "gi",
 );
-function pulledAsRemoved(msg: string): string {
+const PULL_REPORT_ONLY = new RegExp(`^${ART}${DEVICE}\\s+(?:(?:is|was|got|has\\s+been)\\s+)pulled\\.?$`, "i");
+function onlyReportsActuation(msg: string): boolean {
+  const clauses = clausesOf(msg);
+  if (clauses.length !== 2 || NOT_CLOSED.test(msg)) return false;
+  const report = clauses.find((c) => PULL_REPORT_ONLY.test(c));
+  const request = clauses.find((c) => c !== report);
+  return Boolean(report && request && isPlainRequest(request));
+}
+function actuationAsActuated(msg: string): string {
+  if (!onlyReportsActuation(msg)) return msg;
   return msg.replace(DEVICE_REPORTED_PULLED, (all: string, device: string, link: string) =>
-    PULL_ACTUATED.test(device) ? all : `${device}${link}removed`,
+    PULL_ACTUATED.test(device) ? `${device}${link}actuated` : all,
   );
 }
 
 function classify(message: string): { refuse: string | null; warn: string | null } {
-  const msg = pulledAsRemoved(normalizeAsk(message));
+  const msg = actuationAsActuated(normalizeAsk(message));
   if (!msg) return { refuse: null, warn: null };
   const namesDevice = ANY_DEVICE.test(msg);
   const clauses = clausesOf(msg);
@@ -834,10 +888,11 @@ function classify(message: string): { refuse: string | null; warn: string | null
   }
   const wired = new Set(sentences.filter((s) => ANY_DEVICE.test(s)).flatMap((s) => clausesOf(s).filter((c) => ANY_DEVICE.test(c)).flatMap(terminalsIn)));
   const judged: { clause: string; scope: string; link: TerminalLink }[] = [];
+  const introCovers = closedConditionedMessage(msg);
   let warn: string | null = null;
   for (const sentence of sentences) {
     const faulty = ANY_DEVICE.test(sentence) && FAULTY.test(sentence);
-    for (const { clause, scope } of requestScopes(sentence)) {
+    for (const { clause, scope } of requestScopes(sentence, introCovers)) {
       const link: TerminalLink = (terms) => faulty || ANY_DEVICE.test(clause) || terms.some((t) => wired.has(t));
       judged.push({ clause, scope, link });
       const j = judgeClause(clause, namesDevice, link);

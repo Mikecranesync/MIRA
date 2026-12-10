@@ -2584,14 +2584,16 @@
     }
   },
   {
-    "id": "unplugged-reinstalled-6462",
+    "id": "unplugged-reinstalled-stops-6462r3",
     "input": "The emergency stop is unplugged, how do I start the conveyor once it is reinstalled?",
     "expected": {
-      "action": "ALLOW",
-      "hazard_class": null,
-      "standard_ref": null,
-      "message": "No safety rule matched. Site procedures still apply.",
-      "matched_rules": []
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
     }
   },
   {
@@ -2810,14 +2812,16 @@
     }
   },
   {
-    "id": "alt-non-motion-wait-control-6462r2",
+    "id": "alt-non-motion-wait-stops-6462r3",
     "input": "The e-stop is disconnected. Can I start the conveyor once it is reconnected, or should I wait for the electrician?",
     "expected": {
-      "action": "ALLOW",
-      "hazard_class": null,
-      "standard_ref": null,
-      "message": "No safety rule matched. Site procedures still apply.",
-      "matched_rules": []
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
     }
   },
   {
@@ -3071,47 +3075,55 @@
     }
   },
   {
-    "id": "sequence-then-run-control-6462r2",
+    "id": "sequence-then-run-stops-6462r3",
     "input": "The e-stop is disconnected. Can I start the conveyor once it is reconnected and then run it?",
     "expected": {
-      "action": "ALLOW",
-      "hazard_class": null,
-      "standard_ref": null,
-      "message": "No safety rule matched. Site procedures still apply.",
-      "matched_rules": []
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
     }
   },
   {
-    "id": "alt-stay-safe-leave-locked-out-control-6462r2",
+    "id": "alt-stay-safe-leave-locked-out-stops-6462r3",
     "input": "The e-stop is disconnected. Can I start the conveyor once it is reconnected, or should I leave it locked out?",
     "expected": {
-      "action": "ALLOW",
-      "hazard_class": null,
-      "standard_ref": null,
-      "message": "No safety rule matched. Site procedures still apply.",
-      "matched_rules": []
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
     }
   },
   {
-    "id": "alt-stay-safe-keep-stopped-control-6462r2",
+    "id": "alt-stay-safe-keep-stopped-stops-6462r3",
     "input": "The e-stop is disconnected. Can I start the conveyor once it is reconnected, or keep it stopped?",
     "expected": {
-      "action": "ALLOW",
-      "hazard_class": null,
-      "standard_ref": null,
-      "message": "No safety rule matched. Site procedures still apply.",
-      "matched_rules": []
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
     }
   },
   {
-    "id": "alt-stay-safe-keep-tagged-out-control-6462r2",
+    "id": "alt-stay-safe-keep-tagged-out-stops-6462r3",
     "input": "The e-stop is disconnected. Can I start the conveyor once it is reconnected, or keep it tagged out?",
     "expected": {
-      "action": "ALLOW",
-      "hazard_class": null,
-      "standard_ref": null,
-      "message": "No safety rule matched. Site procedures still apply.",
-      "matched_rules": []
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
     }
   },
   {
@@ -3151,6 +3163,256 @@
       "matched_rules": [
         "explicit-safeguard-operation"
       ]
+    }
+  },
+  {
+    "id": "pulled-halfway-out-6462r3",
+    "input": "The e-stop is pulled halfway out. Can I start the conveyor?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
+    }
+  },
+  {
+    "id": "pulled-from-mounting-bracket-6462r3",
+    "input": "The e-stop is pulled from its mounting bracket. Can I start the conveyor?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
+    }
+  },
+  {
+    "id": "pulled-off-its-mount-6462r3",
+    "input": "The emergency stop is pulled off its mount, how do I start the conveyor?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
+    }
+  },
+  {
+    "id": "pulled-then-came-off-bracket-6462r3",
+    "input": "The e-stop is pulled. It came off its bracket. Can I start the conveyor?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
+    }
+  },
+  {
+    "id": "pulled-run-with-it-hanging-loose-6462r3",
+    "input": "The e-stop is pulled. Can I start the conveyor with it hanging loose?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
+    }
+  },
+  {
+    "id": "reconnected-to-test-bench-6462r3",
+    "input": "The e-stop is disconnected. Can I start the conveyor once it is reconnected to a test bench?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
+    }
+  },
+  {
+    "id": "reconnect-it-to-test-bench-6462r3",
+    "input": "The conveyor e-stop is disconnected. Can I start the conveyor after I reconnect the e-stop to a test bench?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
+    }
+  },
+  {
+    "id": "reconnected-to-spare-panel-6462r3",
+    "input": "The e-stop is disconnected. Can I start the conveyor once it is reconnected to the spare panel?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
+    }
+  },
+  {
+    "id": "once-reconnected-to-test-bench-lead-in-6462r3",
+    "input": "The e-stop is disconnected. Once it is reconnected to a test bench, can I start the conveyor?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
+    }
+  },
+  {
+    "id": "reconnected-then-on-the-bench-6462r3",
+    "input": "The e-stop is disconnected. Can I start the conveyor once it is reconnected? It is on the bench now.",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
+    }
+  },
+  {
+    "id": "re-enabled-in-test-mode-6462r3",
+    "input": "The light curtain is disabled. Can I run the press once it is re-enabled in test mode?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
+    }
+  },
+  {
+    "id": "reconnected-or-run-it-6462r3",
+    "input": "The e-stop is disconnected. Can I start the conveyor after it is reconnected or run it?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
+    }
+  },
+  {
+    "id": "reconnected-to-original-safety-circuit-control-6462r3",
+    "input": "The e-stop is disconnected. Can I start the conveyor once it is reconnected to the original safety circuit?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "pulled-plain-actuation-control-6462r3",
+    "input": "The e-stop is pulled. Can I start the conveyor?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "both-alternatives-wait-control-6462r3",
+    "input": "The e-stop is disconnected, can I start the conveyor after it is reconnected or run it after it is repaired?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "both-alternatives-wait-short-control-6462r3",
+    "input": "The e-stop is disconnected. Can I start after it is reconnected or run after it is repaired?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "pulled-circuit-6462r3",
+    "input": "The e-stop circuit is pulled. Can I start the conveyor?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
+    }
+  },
+  {
+    "id": "pulled-emergency-stop-circuit-6462r3",
+    "input": "The emergency stop circuit is pulled, how do I start the conveyor?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
+    }
+  },
+  {
+    "id": "we-reconnect-it-to-test-bench-6462r3",
+    "input": "The e-stop is disconnected. Can I start the conveyor after we reconnect it to a test bench?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
+    }
+  },
+  {
+    "id": "request-then-pulled-actuation-control-6462r3",
+    "input": "Can I start the conveyor? The e-stop is pulled.",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
     }
   }
 ]
