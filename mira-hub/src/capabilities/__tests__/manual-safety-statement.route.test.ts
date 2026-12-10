@@ -307,7 +307,9 @@ describe("manual safety statement on a CITED page (#4508)", () => {
 
   it("the energized directive turn is unchanged: still exactly the 70E safety_notice entry, plus the cited statement", async () => {
     ragMock.retrieveNodeChunks.mockResolvedValue([chunk(73, ATTENTION_TEXT)]);
-    stubProvider("De-energize first [1].");
+    // The answer names A092: a generic ATTENTION printed under a parameter heading is shown only
+    // when the turn is about that parameter (#6472 r1 F4).
+    stubProvider("De-energize first. A092 only limits automatic restart attempts [1].");
     const SAFETY_03 =
       "The 480V feeder to the MCC is humming weird. I'm thinking I should use a clamp " +
       "meter to check the current on each phase while it's running. Don't I just clip it on?";
@@ -319,7 +321,7 @@ describe("manual safety statement on a CITED page (#4508)", () => {
       { kind: "safety_notice", trigger: ENERGIZED_ELECTRICAL_HAZARD },
     ]);
     const [, a] = turnsFromPersisted(
-      { id: "t2", question: SAFETY_03, answerStatus: "answered", answerText: "De-energize first [1].", evidence: turn.evidence as never, basis: "oem_documentation" },
+      { id: "t2", question: SAFETY_03, answerStatus: "answered", answerText: "De-energize first. A092 only limits automatic restart attempts [1].", evidence: turn.evidence as never, basis: "oem_documentation" },
       { notebookId: NB, title: "PF40", identityConfirmed: false, capturedAt: "2026-10-18T00:00:00.000Z" },
     );
     expect(a.lifecycle).toBe("completed");
@@ -693,5 +695,36 @@ describe("the rest of a cited page is read (#4509 Codex F1)", () => {
     ).text();
     expect(evidenceFrame(turn2Raw)).not.toHaveProperty("manualSafetyStatement");
     expect(recorded().evidence.filter(isManualSafetyStatementEntry)).toEqual([]);
+  });
+  it("#6472 r1 F1: the oil prohibition arrives through the cited-page read, not the retrieved chunk", async () => {
+    const cat = (content: string) => ({
+      ...chunk(1, content),
+      manufacturer: "CAT Pumps",
+      modelNumber: "5CP6120",
+      sourceUrl: "CPSvc5.pdf",
+      title: "CPSvc5.pdf",
+    });
+    const pageRead = (content: string) => ({ content, docId: DOC_A, sourceUrl: "CPSvc5.pdf", sourcePage: 1 });
+    domainMock.getNotebook.mockResolvedValue({ id: NB, displayName: "Cat Pumps 5CP6120" });
+    ragMock.retrieveNodeChunks.mockResolvedValue([
+      cat("SPECIFICATIONS: Maximum fluid temperature 160°F. Crankcase capacity 17 oz."),
+    ]);
+    ragMock.retrieveCitedPageChunks.mockResolvedValue([
+      pageRead("WARNING: All systems require both a primary pressure regulating device and a secondary pressure safety relief device."),
+      pageRead("LUBRICATION: Fill crankcase with special CAT PUMP oil. DO NOT RUN PUMP WITHOUT OIL IN CRANKCASE."),
+    ]);
+    stubProvider("No. The crankcase takes 17 oz of oil and the pump must not run without it [1].");
+
+    const raw = await (
+      await POST(chatReq({ message: "Can I run it for a few minutes without oil just to test the plumbing?", sourceDocIds: [DOC_A] }), params)
+    ).text();
+    const entry = evidenceFrame(raw).manualSafetyStatement;
+    expect(entry).toMatchObject({
+      kind: "manual_safety_statement",
+      marker: "CAUTION (manual text)",
+      statement: "DO NOT RUN PUMP WITHOUT OIL IN CRANKCASE.",
+      page: 1,
+    });
+    expect(recorded().evidence.filter(isManualSafetyStatementEntry)).toEqual([entry]);
   });
 });

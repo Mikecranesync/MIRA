@@ -31,8 +31,17 @@ interface ExtractedMarkerStatement extends ManualSafetyStatement {
   contextText: string;
 }
 
-const SECTION_HEADING_BREAK_RE =
+// A document section heading ("SPECIFICATIONS: ", "Technical Data: ") ends a warning. A hazard
+// condition or action lead-in ("Before servicing: ", "To avoid injury: ") is part of the warning
+// and must stay in the card (#6472 r1 F3): a line that opens with a condition or instruction
+// word is never a heading, whatever its case.
+const SECTION_HEADING_SHAPE_RE =
   /^(?:[A-Z][A-Z0-9\s/&-]{2,30}|[A-Z][A-Za-z0-9]+(?:\s+[A-Za-z0-9/&-]+){1,4}):\s/;
+const WARNING_LEAD_IN_RE =
+  /^(?:before|after|when|whenever|while|if|during|prior|to|always|never|do|unless|once|then|also|for|in|ensure|make|be|only|failure|use|keep|remove|disconnect|turn|wait|verify|check|avoid|stop|lock)\b/i;
+const SECTION_HEADING_BREAK_RE = {
+  test: (line: string): boolean => SECTION_HEADING_SHAPE_RE.test(line) && !WARNING_LEAD_IN_RE.test(line),
+};
 
 // All-caps OEM operating prohibition printed as emphasis in manual prose,
 // e.g. "DO NOT RUN PUMP WITHOUT OIL IN CRANKCASE." (#6459).
@@ -588,6 +597,11 @@ function statementQuotedInAnswer(answerText: string, statement: string): boolean
   return false;
 }
 
+/** Parameter or code identifiers as a manual heading prints them: A092, P09.03, F0004, C1-07. */
+function parameterIds(text: string): string[] {
+  return (text.match(/\b[A-Za-z]{1,3}\d?[-.]?\d{2,4}(?:\.\d{1,3})?\b/g) ?? []).map((id) => id.toLowerCase());
+}
+
 function previouslyShownKey(entry: { sourceDocId?: string | null; page?: number | null; statement: string }): string {
   return `${entry.sourceDocId ?? ''}::${entry.page ?? ''}::${normalizeStatementKey(entry.statement)}`;
 }
@@ -710,6 +724,8 @@ export function manualSafetyStatementForCitations(
   const answerTokens = topicTokens(answerText);
   const previouslyShownKeys = new Set((options?.previouslyShown ?? []).map(previouslyShownKey));
 
+  const turnIds = new Set(parameterIds(`${questionText} ${answerText}`));
+
   interface ScoredCandidate {
     candidate: SafetyCandidate;
     priorityBucket: number;
@@ -736,18 +752,28 @@ export function manualSafetyStatementForCitations(
       candidate.tier === 'prose_warning' && LETHAL_STATEMENT_RE.test(candidate.notice.statement);
     const isGenericNotice = candidate.tier === 'explicit_marker' && stmtTokens.size === 0;
 
+    const headingIds = parameterIds(candidate.contextText);
+    const headingNamed = headingIds.some((id) => turnIds.has(id));
     const strongAnswerMatch =
       quoted ||
+      headingNamed ||
       (aStmtOverlap >= 2 && stmtTokens.size > 0 && aStmtOverlap / stmtTokens.size >= 0.4) ||
       (qCtxOverlap + aCtxOverlap > 0 && (aStmtOverlap > 0 || isGenericNotice));
     const directTopicMatch = qStmtOverlap > 0 || strongAnswerMatch;
 
+    // A life-safety statement on a page this turn cites is never dropped for having been shown
+    // before; anything else repeats only when this turn is about it, by its question, its answer
+    // or its heading (#6472 r1 F2).
     const alreadyShown = previouslyShownKeys.has(previouslyShownKey(candidate.notice));
-    if (alreadyShown && qStmtOverlap === 0 && qCtxOverlap === 0 && !quoted) {
+    if (alreadyShown && !isExplicitLethal && !isLethalProse && !directTopicMatch && qCtxOverlap === 0) {
       continue;
     }
 
-    if (!isExplicitLethal && !directTopicMatch && !isGenericNotice && !isLethalProse) {
+    // A generic notice printed under a parameter heading belongs to that parameter: it is
+    // relevant when the turn names the parameter and not otherwise. With no such heading there is
+    // nothing to judge it by, so it stays (#6472 r1 F4).
+    const genericFallback = isGenericNotice && headingIds.length === 0;
+    if (!isExplicitLethal && !directTopicMatch && !genericFallback && !isLethalProse) {
       continue;
     }
 

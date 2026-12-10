@@ -72,6 +72,8 @@ describe("retrieveCitedPageChunks (#4509 Codex F1)", () => {
       "Do not obstruct combustion and ventilation air openings.",
       "Inadequate venting can cause carbon monoxide poisoning.",
       "Do not attempt to light the pilot by hand.",
+      "LUBRICATION: Fill crankcase with oil. DO NOT RUN PUMP WITHOUT OIL IN CRANKCASE.",
+      "NEVER OPERATE THE PUMP WITH THE GUARD REMOVED",
     ]) {
       expect(extractManualSafetyStatement(hit) ?? extractCitedOperatingCaution(hit), hit).not.toBeNull();
       expect(re.test(hit), hit).toBe(true);
@@ -156,23 +158,23 @@ describe("cited-page read: keyset batches, no total-row cap (#4509 Codex r4 F1)"
     expect(peak()).toBeLessThanOrEqual(200);
   });
 
-  it("retains an operating note only until a warning in a later batch is found", async () => {
+  it("returns a later batch's warning ahead of an earlier operating note of the same page", async () => {
     const caution = "Note that setting acceleration time too short may cause motor damage.";
     const danger = "DANGER: Hazardous voltage. Isolate the power supply.";
     const { client, query } = pagedClient(402, (i) =>
       i === 0 ? caution : i === 205 ? danger : `Please wait (${i}).`);
     const out = await retrieveCitedPageChunks(client, TENANT, [onePage]);
-    expect(out.map((row) => row.content)).toEqual([danger]);
+    expect(out.map((row) => row.content)).toEqual([danger, caution]);
     expect(query.mock.calls.filter(([q]) => !/SET LOCAL/.test(q))).toHaveLength(2);
   });
 
-  it("prefers explicit DANGER over an inferred gas warning in a later batch of the same page", async () => {
+  it("returns explicit DANGER ahead of an inferred gas warning read earlier on the same page", async () => {
     const ventilation = "The combustion and ventilation air openings must remain unobstructed.";
     const danger = "DANGER: Hazardous voltage. Isolate the power supply.";
     const { client, query } = pagedClient(402, (i) =>
       i === 0 ? ventilation : i === 205 ? danger : `Please wait (${i}).`);
     const out = await retrieveCitedPageChunks(client, TENANT, [onePage]);
-    expect(out.map((row) => row.content)).toEqual([danger]);
+    expect(out.map((row) => row.content)).toEqual([danger, ventilation]);
     expect(query.mock.calls.filter(([sql]) => !/SET LOCAL/.test(sql))).toHaveLength(2);
   });
 
@@ -190,5 +192,30 @@ describe("cited-page read: keyset batches, no total-row cap (#4509 Codex r4 F1)"
     const out = await retrieveCitedPageChunks(client, TENANT, [onePage], { now: () => (t += 1_000) });
     expect(out).toEqual([]);
     expect(query.mock.calls.filter(([q]) => !/SET LOCAL/.test(q)).length).toBeLessThan(10);
+  });
+});
+
+describe("cited-page read: every statement chunk of a cited page reaches the selector (#6472 r1 F1)", () => {
+  const regulator = "WARNING: All systems require a primary pressure regulating device and a secondary relief device.";
+  const oil = "LUBRICATION: Fill crankcase with special CAT PUMP oil. DO NOT RUN PUMP WITHOUT OIL IN CRANKCASE.";
+  const backlight = "WARNING: Do not use a touch screen with a dark backlight.";
+
+  it("returns the oil prohibition chunk as well as the page's WARNING chunk", async () => {
+    const { client } = pagedClient(3, (i) => [oil, regulator, "Please wait (2)."][i]);
+    const out = await retrieveCitedPageChunks(client, TENANT, [onePage]);
+    expect(out.map((r) => r.content)).toEqual([regulator, oil]);
+  });
+
+  it("returns two explicit warnings of one page", async () => {
+    const { client } = pagedClient(2, (i) => [regulator, backlight][i]);
+    const out = await retrieveCitedPageChunks(client, TENANT, [onePage]);
+    expect(out.map((r) => r.content)).toEqual([regulator, backlight]);
+  });
+
+  it("is bounded per page: at most 8 chunks, explicit warnings kept first", async () => {
+    const { client } = pagedClient(30, (i) => (i === 29 ? regulator : `${oil} (${i})`));
+    const out = await retrieveCitedPageChunks(client, TENANT, [onePage]);
+    expect(out).toHaveLength(8);
+    expect(out[0].content).toBe(regulator);
   });
 });

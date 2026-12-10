@@ -3673,7 +3673,9 @@ export type CitedPageRef = { docId: string; sourceUrl: string; page: number };
  * (hazardous voltage, discharged capacitors, wait-N-minutes, fuel gas safety, operating notes that warn of damage).
  * A chunk without one of these matches cannot yield a statement (#4509 Codex r3 F1).
  */
-export const CANDIDATE_PATTERN = `warning|danger|caution|attention|shock hazard|burn hazard|hazardous|discharged|wait|${FUEL_GAS_SAFETY_PATTERN}|${OPERATING_CAUTION_PATTERN}`;
+export const CANDIDATE_PATTERN = `warning|danger|caution|attention|shock hazard|burn hazard|hazardous|discharged|wait|do\\s+not|never|${FUEL_GAS_SAFETY_PATTERN}|${OPERATING_CAUTION_PATTERN}`;
+/** Statement chunks kept per cited page, explicit warnings first (#6472 r1 F1). */
+export const CITED_PAGE_CHUNKS_PER_PAGE = 8;
 /** Rows per keyset batch of the candidate read (#4509 Codex r4 F1). */
 export const CITED_PAGE_BATCH = 200;
 /** Wall-clock bound on the whole cited-page read; past it the caller decides from what was found. */
@@ -3688,8 +3690,10 @@ export const CITED_PAGE_DEADLINE_MS = 4_000;
  *
  * Bounded without a total-row cap (Codex r4 F1: a cap let 500 chunks that merely say "wait" hide
  * the page's only WARNING): only chunks matching CANDIDATE_PATTERN are read, in keyset batches of
- * CITED_PAGE_BATCH ordered by id, each under a transaction-local statement timeout. Keep one
- * chunk per cited page. Explicit warnings replace inferred warnings and operating notes.
+ * CITED_PAGE_BATCH ordered by id, each under a transaction-local statement timeout. Every chunk
+ * that yields a statement is kept, up to CITED_PAGE_CHUNKS_PER_PAGE per cited page with explicit
+ * warnings ahead of inferred warnings and operating notes: a page can print several, in separate
+ * chunks, and the selector chooses the one the turn is about (#6472 r1 F1).
  * The scan stops when all cited pages have an explicit warning or at CITED_PAGE_DEADLINE_MS. The caller fails open
  * on any error.
  */
@@ -3715,8 +3719,13 @@ export async function retrieveCitedPageChunks(
   const keyOf = (doc: string, url: string, page: number) => `${doc}\u0000${url}\u0000${page}`;
   const wanted = new Set(pages.map((p) => keyOf(p.docId, p.sourceUrl, p.page)));
   const warned = new Set<string>();
-  const inferred = new Set<string>();
-  const selected = new Map<string, { content: string; sourceUrl: string; sourcePage: number; docId?: string; pageChunkOrder?: number | null }>();
+  type PageRow = { content: string; sourceUrl: string; sourcePage: number; docId?: string; pageChunkOrder?: number | null };
+  const explicit = new Map<string, PageRow[]>();
+  const other = new Map<string, PageRow[]>();
+  const keep = (into: Map<string, PageRow[]>, key: string, row: PageRow) => {
+    const list = into.get(key) ?? [];
+    if (list.length < CITED_PAGE_CHUNKS_PER_PAGE) into.set(key, [...list, row]);
+  };
   // A row that carries no document id (older callers/mocks) resolves to the ONE wanted document of that file+page.
   const soleDoc = new Map<string, string | null>();
   for (const p of pages) {
@@ -3760,16 +3769,12 @@ export async function retrieveCitedPageChunks(
       const owner = given ?? soleDoc.get(`${row.sourceUrl}\u0000${row.sourcePage}`);
       if (!owner) continue; // no document id and more than one candidate: never guessed
       const key = keyOf(owner, row.sourceUrl, row.sourcePage);
-      if (warned.has(key)) continue;
       const warning = extractManualSafetyStatement(row.content);
       if (warning && warning.marker !== "WARNING (manual text)") {
-        selected.set(key, row);
+        keep(explicit, key, row);
         warned.add(key);
-      } else if (warning && !inferred.has(key)) {
-        selected.set(key, row);
-        inferred.add(key);
-      } else if (!selected.has(key) && extractCitedOperatingCaution(row.content)) {
-        selected.set(key, row);
+      } else if (warning || extractCitedOperatingCaution(row.content)) {
+        keep(other, key, row);
       }
     }
     if (rows.length < CITED_PAGE_BATCH) break;
@@ -3782,5 +3787,9 @@ export async function retrieveCitedPageChunks(
     if (typeof last !== "string" || last === cursor) break;
     cursor = last;
   }
-  return [...selected.values()];
+  const out: PageRow[] = [];
+  for (const key of new Set([...explicit.keys(), ...other.keys()])) {
+    out.push(...[...(explicit.get(key) ?? []), ...(other.get(key) ?? [])].slice(0, CITED_PAGE_CHUNKS_PER_PAGE));
+  }
+  return out;
 }

@@ -367,3 +367,86 @@ describe("question-relevant manual safety card selection (#6459, #5650)", () => 
     expect(res).toBeNull();
   });
 });
+
+describe("#6472 r1: review findings on question-relevant card selection", () => {
+  const REGULATOR =
+    "WARNING: All systems require both a primary pressure regulating device (i.e., regulator, unloader) and a secondary pressure safety relief device (i.e., pop-off valve, safety valve).";
+  const SPECS = "SPECIFICATIONS: Maximum fluid temperature 160°F. Positive inlet pressure required above 130°F.";
+  const OIL =
+    "LUBRICATION: Fill crankcase with special CAT PUMP oil per pump specifications (5CP-17 oz.). DO NOT RUN PUMP WITHOUT OIL IN CRANKCASE.";
+
+  it("F1: an oil prohibition in a separate chunk of the cited page beats the page's unrelated WARNING chunk", () => {
+    const res = manualSafetyStatementForCitations([cite("1", 1)], [page(1, SPECS)], [page(1, REGULATOR), page(1, OIL)], {
+      question: "Can I run it for a few minutes without oil just to test the plumbing?",
+      answerText: "No. The pump holds 17 oz of oil and must not run without it [1].",
+    });
+    expect(res).toMatchObject({ marker: "CAUTION (manual text)", statement: "DO NOT RUN PUMP WITHOUT OIL IN CRANKCASE." });
+  });
+
+  const DANGER_PAGE =
+    "DANGER: Hazardous voltage remains on the DC bus capacitors after power is removed. Wait five minutes and verify zero volts before touching any terminal.\n\n" +
+    "Step 4. Remove the control terminal cover.\n" +
+    "Step 5. Loosen the two retaining screws.";
+
+  it("F2: a DANGER card already shown in the thread is shown again on a referential follow-up citing its page", () => {
+    const shown = extractManualSafetyStatement(DANGER_PAGE)!;
+    expect(shown.marker).toBe("DANGER");
+    const res = manualSafetyStatementForCitations([cite("1", 1)], [page(1, DANGER_PAGE)], [], {
+      question: "What do I do next?",
+      answerText: "Take off the control terminal cover, then loosen the two retaining screws [1].",
+      previouslyShown: [{ sourceDocId: "", page: 1, statement: shown.statement }],
+    });
+    expect(res).toMatchObject({ marker: "DANGER", statement: shown.statement, page: 1 });
+  });
+
+  it("F2: a repeated non-lethal caution stays when this turn's answer is about it", () => {
+    const hot = "CAUTION: Hot surfaces can cause burns. Allow the heatsink to cool before removing the fan.";
+    const statement = extractManualSafetyStatement(hot)!.statement;
+    const res = manualSafetyStatementForCitations([cite("1", 1)], [page(1, hot + "\nFan removal: release the two clips.")], [], {
+      question: "What do I do next?",
+      answerText: "Let the hot heatsink cool, then release the two clips and lift the fan out [1].",
+      previouslyShown: [{ sourceDocId: "", page: 1, statement }],
+    });
+    expect(res).toMatchObject({ marker: "CAUTION", statement });
+  });
+
+  it.each([
+    "Before servicing: disconnect all power and wait five minutes.",
+    "Before Servicing: disconnect all power and wait five minutes.",
+    "When replacing fuses: use only the rating printed on the label.",
+    "To avoid injury: lock out the disconnect first.",
+  ])("F3: an instruction lead-in after the first DANGER sentence stays in the card — %s", (lead) => {
+    const got = extractManualSafetyStatement(`DANGER: Hazardous voltage is present inside the enclosure.\n${lead}\n`);
+    expect(got?.statement).toBe(`Hazardous voltage is present inside the enclosure. ${lead}`);
+  });
+
+  it.each(["SPECIFICATIONS: Maximum fluid temperature 160°F.", "Technical Data: Maximum fluid temperature 160°F."])(
+    "F3 control: a section heading after the first sentence still ends the card — %s",
+    (heading) => {
+      const got = extractManualSafetyStatement(`WARNING: Relief valves are required on every system.\n${heading}\n`);
+      expect(got?.statement).toBe("Relief valves are required on every system.");
+    },
+  );
+
+  const A092_PAGE =
+    "A092 [Auto Rstrt Tries]\n" +
+    "ATTENTION: Equipment damage and/or personal injury may result if this parameter is used in an inappropriate application.\n\n" +
+    "Sets the maximum number of times the drive attempts to reset a fault and restart.\n" +
+    "Mounting clearance: leave 2 inches above and below the cabinet.";
+
+  it("F4: a caution under the parameter heading the turn is about is shown without consequence wording in the answer", () => {
+    const res = manualSafetyStatementForCitations([cite("1", 1)], [page(1, A092_PAGE)], [], {
+      question: "When should I enable A092?",
+      answerText: "A092 sets how many times the drive tries to clear a fault and start again; leave it at zero unless an automatic start is acceptable [1].",
+    });
+    expect(res).toMatchObject({ marker: "ATTENTION", page: 1 });
+  });
+
+  it("F4 control: the same caution is omitted for a clearance question on the same page", () => {
+    const res = manualSafetyStatementForCitations([cite("1", 1)], [page(1, A092_PAGE)], [], {
+      question: "What is the top mounting clearance?",
+      answerText: "Leave 2 inches above and below the cabinet [1].",
+    });
+    expect(res).toBeNull();
+  });
+});
