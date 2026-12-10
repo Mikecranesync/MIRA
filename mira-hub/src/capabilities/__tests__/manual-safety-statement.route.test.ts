@@ -742,4 +742,50 @@ describe("the rest of a cited page is read (#4509 Codex F1)", () => {
     const regulator = opts.rank({ content: "WARNING: All systems require both a primary pressure regulating device and a secondary pressure safety relief device." });
     expect(compareRanks(oil, regulator)).toBeLessThan(0);
   });
+
+  it("#6472 r3 F1: live and persisted evidence retain a DANGER action split into a keyword-free continuation chunk", async () => {
+    const actualRag = await vi.importActual<typeof import("@/lib/manual-rag")>("@/lib/manual-rag");
+    const specs = {
+      ...chunk(12, "SPECIFICATIONS: Rated 480V 3-phase input."),
+      sourceUrl: "drive.pdf",
+      title: "Drive Manual",
+      pageChunkOrder: 0,
+    };
+    const dbRows = [
+      { id: "00000000-0000-4000-8000-000000000001", doc_id: DOC_A, source_url: "drive.pdf", page: 12, page_chunk_order: "0", content: specs.content },
+      { id: "00000000-0000-4000-8000-000000000002", doc_id: DOC_A, source_url: "drive.pdf", page: 12, page_chunk_order: "4", content: "DANGER: Arc flash and shock hazard exist inside this enclosure." },
+      { id: "00000000-0000-4000-8000-000000000003", doc_id: DOC_A, source_url: "drive.pdf", page: 12, page_chunk_order: "5", content: "Isolate upstream power and confirm zero energy with a proven meter before opening the door." },
+    ];
+    const pattern = new RegExp(actualRag.CANDIDATE_PATTERN, "i");
+    expect(pattern.test(dbRows[2].content)).toBe(false);
+
+    const fakeDbClient = {
+      query: vi.fn(async (sql: string, qParams: unknown[] = []) => {
+        if (/SET LOCAL/.test(sql)) return { rows: [] };
+        if (/content ~\* /.test(sql)) return { rows: dbRows.filter((r) => pattern.test(r.content)) };
+        const orders = qParams[4] as number[];
+        return { rows: dbRows.filter((r) => orders.includes(Number(r.page_chunk_order))) };
+      }),
+    };
+
+    ragMock.retrieveNodeChunks.mockResolvedValue([specs]);
+    ragMock.retrieveCitedPageChunks.mockImplementationOnce(async (_c, tenant, wanted, opts) =>
+      actualRag.retrieveCitedPageChunks(fakeDbClient as never, tenant as string, wanted as never, opts as never),
+    );
+    stubProvider("The drive is rated for 480V 3-phase input [1].");
+
+    const raw = await (
+      await POST(chatReq({ message: "What is the input voltage rating?", sourceDocIds: [DOC_A] }), params)
+    ).text();
+    const expectedStatement =
+      "Arc flash and shock hazard exist inside this enclosure. Isolate upstream power and confirm zero energy with a proven meter before opening the door.";
+    const liveEntry = evidenceFrame(raw).manualSafetyStatement;
+    expect(liveEntry).toMatchObject({
+      kind: "manual_safety_statement",
+      marker: "DANGER",
+      statement: expectedStatement,
+      page: 12,
+    });
+    expect(recorded().evidence.filter(isManualSafetyStatementEntry)).toEqual([liveEntry]);
+  });
 });

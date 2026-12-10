@@ -317,4 +317,110 @@ describe("cited-page read: every statement chunk of a cited page reaches the sel
     }
     expect(pages).toBe(400);
   });
+
+  it("#6472 r3 F1: reconstructs a split DANGER + keyword-free action continuation and preserves tenant/approval scope", async () => {
+    vi.stubEnv("MIRA_ENFORCE_APPROVED_RETRIEVAL", "true");
+    const allRows = [
+      { id: "00000000-0000-4000-8000-000000000001", doc_id: DOC, source_url: "drive.pdf", page: 12, page_chunk_order: "0", content: "SPECIFICATIONS: Rated 480V 3-phase input." },
+      { id: "00000000-0000-4000-8000-000000000002", doc_id: DOC, source_url: "drive.pdf", page: 12, page_chunk_order: "4", content: "DANGER: Arc flash and shock hazard exist inside this enclosure." },
+      { id: "00000000-0000-4000-8000-000000000003", doc_id: DOC, source_url: "drive.pdf", page: 12, page_chunk_order: "5", content: "Isolate upstream power and confirm zero energy with a proven meter before opening the door." },
+    ];
+    const pattern = new RegExp(CANDIDATE_PATTERN, "i");
+    // Confirm the continuation chunk carries zero prefilter keywords.
+    expect(pattern.test(allRows[2].content)).toBe(false);
+
+    const query = vi.fn(async (sql: string, params: unknown[]) => {
+      if (/SET LOCAL/.test(sql)) return { rows: [] };
+      if (/content ~\* /.test(sql)) {
+        return { rows: allRows.filter((r) => pattern.test(r.content)) };
+      }
+      // Neighbor read by exact (doc_id, source_url, page, chunk_index).
+      const orders = params[4] as number[];
+      return { rows: allRows.filter((r) => orders.includes(Number(r.page_chunk_order))) };
+    });
+
+    const targetPage = { docId: DOC, sourceUrl: "drive.pdf", page: 12 };
+    const out = await retrieveCitedPageChunks({ query } as never, TENANT, [targetPage], {
+      approvedSourceDocIds: [DOC],
+      rank: citedPageChunkRank({ question: "What is the input rating?", answerText: "Rated 480V 3-phase [1]." }),
+    });
+
+    // Neighbor SQL keeps tenant_id, ingest_route='v2', and approval gate predicate.
+    const neighborCall = query.mock.calls.find(([sql]) => /chunk_index'::int|metadata->>'chunk_index'/.test(sql) && !/content ~\* /.test(sql));
+    expect(neighborCall).toBeDefined();
+    expect(neighborCall![0]).toMatch(/WHERE tenant_id = \$1/);
+    expect(neighborCall![0]).toMatch(/ingest_route = 'v2'/);
+    expect(neighborCall![0]).toMatch(/AND \(verified = true OR \(is_private = true AND doc_id = ANY\(\$6::uuid\[\]\)\)\)/);
+
+    const selected = manualSafetyStatementForCitations(
+      [{ citationId: "1", docId: DOC, sourceTitle: "Drive Manual", page: 12 }],
+      [{ content: allRows[0].content, docId: DOC, sourceUrl: "drive.pdf", sourcePage: 12, pageChunkOrder: 0 }],
+      out,
+      { question: "What is the input rating?", answerText: "Rated 480V 3-phase [1]." },
+    );
+    expect(selected).toMatchObject({
+      marker: "DANGER",
+      statement:
+        "Arc flash and shock hazard exist inside this enclosure. Isolate upstream power and confirm zero energy with a proven meter before opening the door.",
+      page: 12,
+    });
+  });
+
+  it("#6472 r3 F1: a split A092 heading + generic ATTENTION survives 8 competing unrelated warnings on the same page", async () => {
+    const competing = Array.from({ length: 8 }, (_, i) => ({
+      id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+      doc_id: DOC,
+      source_url: "pf40.pdf",
+      page: 73,
+      page_chunk_order: String(i * 2),
+      content: `WARNING: Keep hands clear of belt guard ${i + 1} during pulley inspection.`,
+    }));
+    const a092Heading = {
+      id: "00000000-0000-4000-8000-000000000090",
+      doc_id: DOC,
+      source_url: "pf40.pdf",
+      page: 73,
+      page_chunk_order: "20",
+      content: "A092 [Auto Rstrt Tries]",
+    };
+    const a092Caution = {
+      id: "00000000-0000-4000-8000-000000000091",
+      doc_id: DOC,
+      source_url: "pf40.pdf",
+      page: 73,
+      page_chunk_order: "21",
+      content:
+        "ATTENTION: Equipment damage and/or personal injury may result if this parameter is used in an inappropriate application.",
+    };
+    const allRows = [...competing, a092Heading, a092Caution];
+    const pattern = new RegExp(CANDIDATE_PATTERN, "i");
+    expect(pattern.test(a092Heading.content)).toBe(false);
+
+    const query = vi.fn(async (sql: string, params: unknown[]) => {
+      if (/SET LOCAL/.test(sql)) return { rows: [] };
+      if (/content ~\* /.test(sql)) return { rows: allRows.filter((r) => pattern.test(r.content)) };
+      const orders = params[4] as number[];
+      return { rows: allRows.filter((r) => orders.includes(Number(r.page_chunk_order))) };
+    });
+
+    const turn = {
+      question: "When should I enable A092?",
+      answerText: "A092 sets how many times the drive attempts an automatic restart [1].",
+    };
+    const out = await retrieveCitedPageChunks({ query } as never, TENANT, [page], {
+      rank: citedPageChunkRank(turn),
+    });
+
+    const selected = manualSafetyStatementForCitations(
+      [{ citationId: "1", docId: DOC, sourceTitle: "PF40", page: 73 }],
+      [{ content: "SPECIFICATIONS: Rated 480V.", docId: DOC, sourceUrl: "pf40.pdf", sourcePage: 73, pageChunkOrder: 99 }],
+      out,
+      turn,
+    );
+    expect(selected).toMatchObject({
+      marker: "ATTENTION",
+      statement: expect.stringContaining("Equipment damage and/or personal injury"),
+      page: 73,
+    });
+  });
 });

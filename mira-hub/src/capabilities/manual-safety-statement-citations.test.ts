@@ -473,4 +473,55 @@ describe("#6472 r1: review findings on question-relevant card selection", () => 
     });
     expect(res).toBeNull();
   });
+
+  it("F3 r3: preserves DANGER action under both WHAT TO DO and What to do, while SPECIFICATIONS still stops", () => {
+    const action = "Isolate the main disconnect and verify zero energy before opening the cover.";
+    for (const label of ["WHAT TO DO", "What to do"]) {
+      const got = extractManualSafetyStatement(
+        `DANGER: Hazardous voltage is present inside the enclosure.\n${label}: ${action}\n`,
+      );
+      expect(got?.statement, label).toBe(`Hazardous voltage is present inside the enclosure. ${label}: ${action}`);
+    }
+    const neutralAction = "Leave the area and call your supervisor.";
+    for (const label of ["WHAT TO DO", "What to do"]) {
+      const got = extractManualSafetyStatement(
+        `DANGER: Hazardous voltage is present inside the enclosure.\n${label}: ${neutralAction}\n`,
+      );
+      expect(got?.statement, label).toBe(`Hazardous voltage is present inside the enclosure. ${label}: ${neutralAction}`);
+    }
+    const stopped = extractManualSafetyStatement(
+      "DANGER: Hazardous voltage is present inside the enclosure.\nSPECIFICATIONS: Rated 480V 3-phase.\n",
+    );
+    expect(stopped?.statement).toBe("Hazardous voltage is present inside the enclosure.");
+  });
+
+  it("F4 r3: byte-identical ATTENTION blocks under A091 and A092 each match their own parameter in either order", () => {
+    const genericBody =
+      "ATTENTION: Equipment damage and/or personal injury may result if this parameter is used in an inappropriate application.";
+    const a091First = `A091 [Auto Rstrt Delay]\n${genericBody}\n\nA092 [Auto Rstrt Tries]\n${genericBody}`;
+    const a092First = `A092 [Auto Rstrt Tries]\n${genericBody}\n\nA091 [Auto Rstrt Delay]\n${genericBody}`;
+
+    for (const content of [a091First, a092First]) {
+      expect(
+        manualSafetyStatementForCitations([cite("1", 1)], [page(1, content)], [], {
+          question: "When should I enable A092?",
+          answerText: "A092 sets the number of automatic restart tries [1].",
+        }),
+      ).toMatchObject({ marker: "ATTENTION", page: 1 });
+
+      expect(
+        manualSafetyStatementForCitations([cite("1", 1)], [page(1, content)], [], {
+          question: "What does A091 set?",
+          answerText: "A091 sets the delay before an automatic restart [1].",
+        }),
+      ).toMatchObject({ marker: "ATTENTION", page: 1 });
+
+      expect(
+        manualSafetyStatementForCitations([cite("1", 1)], [page(1, content)], [], {
+          question: "What is the top mounting clearance?",
+          answerText: "Leave 2 inches above and below the cabinet [1].",
+        }),
+      ).toBeNull();
+    }
+  });
 });

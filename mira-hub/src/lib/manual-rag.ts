@@ -32,7 +32,7 @@ import { modelVisibleChunks, neutralizeReferenceText } from "@/capabilities/cont
 import { confirmedCatalogNumber } from "@/capabilities/notebook-manual-identity";
 import { embedQueryDetailed, hybridRetrievalEnabled, rrfMerge, vectorLiteral } from "@/capabilities/hybrid-retrieval";
 import { setSpanAttrs } from "@/capabilities/observability/tracing";
-import { compareRanks, extractCitedOperatingCaution, extractManualSafetyStatement, FUEL_GAS_SAFETY_PATTERN, OPERATING_CAUTION_PATTERN } from "@/capabilities/manual-safety-statement";
+import { compareRanks, extractCitedOperatingCaution, extractManualSafetyStatement, FUEL_GAS_SAFETY_PATTERN, OPERATING_CAUTION_PATTERN, stitchPageChunks } from "@/capabilities/manual-safety-statement";
 import {
   keepWhatPlainSearchKept,
   logRerankFallback,
@@ -3720,19 +3720,18 @@ export async function retrieveCitedPageChunks(
   const deadline = now() + CITED_PAGE_DEADLINE_MS;
   const keyOf = (doc: string, url: string, page: number) => `${doc}\u0000${url}\u0000${page}`;
   type PageRow = { content: string; sourceUrl: string; sourcePage: number; docId?: string; pageChunkOrder?: number | null };
-  // #6472 r2 F1: every statement chunk of a cited page is a candidate until the scan ends. Each page keeps
-  // its best CITED_PAGE_CHUNKS_PER_PAGE by `opts.rank` (the selector's own order for this turn), then read
-  // order, so neither an unrelated warning read first nor a run of them can push out the one the selector
-  // would choose. With no rank, explicit warnings come first, as before.
-  type Ranked = { row: PageRow; rank: readonly number[]; seq: number };
-  const best = new Map<string, Ranked[]>();
+  type RawCandidate = { row: PageRow; explicit: boolean; seq: number };
+  // #6472 r2 F1 / r3 F1: collect every statement chunk of each cited page during
+  // the bounded candidate scan, fetch contiguous adjacent neighbor chunks
+  // (`chunk_index - 1` for split headings, `chunk_index + 1` for split actions)
+  // within the exact same tenant/approval/doc/page scope, then reconstruct each
+  // candidate's contiguous window BEFORE ranking and applying the per-page cap.
+  const TRAILING_STANDALONE_MARKER_RE =
+    /^[\s\-•*▪●■◆►▶⚠!]*(?:WARNING|DANGER|CAUTION|ATTENTION|SHOCK HAZARD|BURN HAZARD)[\s:!\-–—]*$/;
+  const pageCandidates = new Map<string, RawCandidate[]>();
+  const pageMeta = new Map<string, { docId: string; sourceUrl: string; sourcePage: number }>();
+  const rowByPageOrder = new Map<string, Map<number, PageRow>>();
   let seq = 0;
-  const keep = (key: string, row: PageRow, explicit: boolean) => {
-    const rank = opts.rank ? opts.rank({ content: row.content, docId: row.docId, page: row.sourcePage }) : [explicit ? 0 : 1];
-    const list = [...(best.get(key) ?? []), { row, rank, seq: seq++ }];
-    list.sort((a, b) => compareRanks(a.rank, b.rank) || a.seq - b.seq);
-    best.set(key, list.slice(0, CITED_PAGE_CHUNKS_PER_PAGE));
-  };
   // A row that carries no document id (older callers/mocks) resolves to the ONE wanted document of that file+page.
   const soleDoc = new Map<string, string | null>();
   for (const p of pages) {
@@ -3766,7 +3765,7 @@ export async function retrieveCitedPageChunks(
         r.page_chunk_order != null && /^[0-9]+$/.test(String(r.page_chunk_order).trim())
           ? Number(String(r.page_chunk_order).trim())
           : null;
-      const row = {
+      const row: PageRow = {
         content: String(r.content ?? ""),
         sourceUrl: String(r.source_url ?? ""),
         sourcePage: Number(r.page),
@@ -3776,11 +3775,31 @@ export async function retrieveCitedPageChunks(
       const owner = given ?? soleDoc.get(`${row.sourceUrl}\u0000${row.sourcePage}`);
       if (!owner) continue; // no document id and more than one candidate: never guessed
       const key = keyOf(owner, row.sourceUrl, row.sourcePage);
+      if (pco !== null) {
+        let orderMap = rowByPageOrder.get(key);
+        if (!orderMap) {
+          orderMap = new Map<number, PageRow>();
+          rowByPageOrder.set(key, orderMap);
+        }
+        if (!orderMap.has(pco)) orderMap.set(pco, row);
+      }
       const warning = extractManualSafetyStatement(row.content);
-      if (warning && warning.marker !== "WARNING (manual text)") {
-        keep(key, row, true);
+      const lastNonEmpty = row.content
+        .split("\n")
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .at(-1);
+      const trailingBareMarker = pco !== null && Boolean(lastNonEmpty && TRAILING_STANDALONE_MARKER_RE.test(lastNonEmpty));
+      if ((warning && warning.marker !== "WARNING (manual text)") || trailingBareMarker) {
+        const list = pageCandidates.get(key) ?? [];
+        list.push({ row, explicit: true, seq: seq++ });
+        pageCandidates.set(key, list);
+        if (!pageMeta.has(key)) pageMeta.set(key, { docId: owner, sourceUrl: row.sourceUrl, sourcePage: row.sourcePage });
       } else if (warning || extractCitedOperatingCaution(row.content)) {
-        keep(key, row, false);
+        const list = pageCandidates.get(key) ?? [];
+        list.push({ row, explicit: false, seq: seq++ });
+        pageCandidates.set(key, list);
+        if (!pageMeta.has(key)) pageMeta.set(key, { docId: owner, sourceUrl: row.sourceUrl, sourcePage: row.sourcePage });
       }
     }
     if (rows.length < CITED_PAGE_BATCH) break;
@@ -3792,7 +3811,143 @@ export async function retrieveCitedPageChunks(
     if (typeof last !== "string" || last === cursor) break;
     cursor = last;
   }
+
+  // #6472 r3 F1: fetch immediate contiguous neighbors (`chunk_index - 1` and
+  // `chunk_index + 1`) for candidate chunks that carry a numeric chunk index,
+  // preserving the exact tenant, v2, approval, document, file, and page scope.
+  const wantedNeighbors: Array<{ key: string; docId: string; sourceUrl: string; sourcePage: number; order: number }> = [];
+  const seenNeighborReq = new Set<string>();
+  for (const [key, list] of pageCandidates) {
+    const meta = pageMeta.get(key);
+    if (!meta) continue;
+    const orderMap = rowByPageOrder.get(key);
+    for (const c of list) {
+      const pco = c.row.pageChunkOrder;
+      if (pco == null) continue;
+      for (const delta of [-1, 1] as const) {
+        const target = pco + delta;
+        if (target < 0 || orderMap?.has(target)) continue;
+        const reqKey = `${key}\u0000${target}`;
+        if (seenNeighborReq.has(reqKey)) continue;
+        seenNeighborReq.add(reqKey);
+        wantedNeighbors.push({ key, docId: meta.docId, sourceUrl: meta.sourceUrl, sourcePage: meta.sourcePage, order: target });
+      }
+    }
+  }
+  for (let offset = 0; offset < wantedNeighbors.length && now() < deadline; offset += CITED_PAGE_BATCH) {
+    const batch = wantedNeighbors.slice(offset, offset + CITED_PAGE_BATCH);
+    const neighborParams: unknown[] = [
+      tenantId,
+      batch.map((b) => b.docId),
+      batch.map((b) => b.sourceUrl),
+      batch.map((b) => b.sourcePage),
+      batch.map((b) => b.order),
+    ];
+    if (admitApproved) neighborParams.push(approved);
+    try {
+      const res = await client.query(
+        `SELECT id, content, doc_id::text AS doc_id, source_url, COALESCE(page_start, source_page) AS page,
+                metadata->>'chunk_index' AS page_chunk_order
+           FROM knowledge_entries
+          WHERE tenant_id = $1
+            AND ingest_route = 'v2'
+            ${approvedSourceFilterSql(admitApproved ? 6 : null)}
+            AND metadata->>'chunk_index' ~ '^[0-9]+$'
+            AND (doc_id::text, source_url, COALESCE(page_start, source_page), (metadata->>'chunk_index')::int) IN (
+              SELECT * FROM unnest($2::text[], $3::text[], $4::int[], $5::int[])
+            )
+          ORDER BY id
+          LIMIT ${CITED_PAGE_BATCH}`,
+        neighborParams,
+      );
+      const neighborRows = res.rows as Array<Record<string, unknown>>;
+      for (const r of neighborRows) {
+        const given = r.doc_id ? String(r.doc_id) : null;
+        const pco =
+          r.page_chunk_order != null && /^[0-9]+$/.test(String(r.page_chunk_order).trim())
+            ? Number(String(r.page_chunk_order).trim())
+            : null;
+        if (pco === null) continue;
+        const row: PageRow = {
+          content: String(r.content ?? ""),
+          sourceUrl: String(r.source_url ?? ""),
+          sourcePage: Number(r.page),
+          ...(given ? { docId: given } : {}),
+          pageChunkOrder: pco,
+        };
+        const owner = given ?? soleDoc.get(`${row.sourceUrl}\u0000${row.sourcePage}`);
+        if (!owner) continue;
+        const key = keyOf(owner, row.sourceUrl, row.sourcePage);
+        let orderMap = rowByPageOrder.get(key);
+        if (!orderMap) {
+          orderMap = new Map<number, PageRow>();
+          rowByPageOrder.set(key, orderMap);
+        }
+        if (!orderMap.has(pco)) orderMap.set(pco, row);
+      }
+    } catch (err) {
+      console.warn(
+        "[manual-rag] cited-page neighbor read failed (continuing with candidate chunks only):",
+        err instanceof Error ? err.message : err,
+      );
+      break;
+    }
+  }
+
+  // Reconstruct each candidate's contiguous window before ranking and capping.
   const out: PageRow[] = [];
-  for (const list of best.values()) out.push(...list.map((r) => r.row));
+  for (const [key, list] of pageCandidates) {
+    const orderMap = rowByPageOrder.get(key);
+    type Ranked = { candidate: RawCandidate; neighbors: PageRow[]; rank: readonly number[] };
+    const ranked: Ranked[] = [];
+    for (const candidate of list) {
+      const pco = candidate.row.pageChunkOrder;
+      const neighbors: PageRow[] = [];
+      let assembled = candidate.row.content;
+      if (pco != null && orderMap) {
+        const prev = orderMap.get(pco - 1);
+        const next = orderMap.get(pco + 1);
+        const windowRows: PageRow[] = [];
+        if (prev) {
+          windowRows.push(prev);
+          neighbors.push(prev);
+        }
+        windowRows.push(candidate.row);
+        if (next) {
+          windowRows.push(next);
+          neighbors.push(next);
+        }
+        if (windowRows.length > 1) {
+          assembled = stitchPageChunks(windowRows.map((w) => w.content));
+        }
+      }
+      const assembledWarning = extractManualSafetyStatement(assembled);
+      const hasStatement = Boolean(assembledWarning || extractCitedOperatingCaution(assembled));
+      if (!hasStatement) continue;
+      const explicit = Boolean(
+        (assembledWarning && assembledWarning.marker !== "WARNING (manual text)") || candidate.explicit,
+      );
+      const rank = opts.rank
+        ? opts.rank({ content: assembled, docId: candidate.row.docId, page: candidate.row.sourcePage })
+        : [explicit ? 0 : 1];
+      ranked.push({ candidate, neighbors, rank });
+    }
+    ranked.sort((a, b) => compareRanks(a.rank, b.rank) || a.candidate.seq - b.candidate.seq);
+    const winners = ranked.slice(0, CITED_PAGE_CHUNKS_PER_PAGE);
+    const emittedOrders = new Set<number>();
+    const emittedRows: PageRow[] = [];
+    const emitRow = (r: PageRow) => {
+      if (r.pageChunkOrder != null) {
+        if (emittedOrders.has(r.pageChunkOrder)) return;
+        emittedOrders.add(r.pageChunkOrder);
+      }
+      emittedRows.push(r);
+    };
+    for (const w of winners) {
+      emitRow(w.candidate.row);
+      for (const n of w.neighbors) emitRow(n);
+    }
+    out.push(...emittedRows);
+  }
   return out;
 }

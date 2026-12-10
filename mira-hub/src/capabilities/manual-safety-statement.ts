@@ -58,7 +58,7 @@ const WARNING_LEAD_IN_RE =
 const WARNING_PART_LABEL_RE =
   /\b(?:actions?|precautions?|avoid(?:ance)?|prevent(?:ion)?|consequences?|results?|effects?|hazards?|risks?|remed(?:y|ies)|responses?|instructions?|procedures?|steps?|measures?|practices?|required|requirements?|must|important|notes?|notice|safety|safe|danger|warning|caution|attention|lock[-\s]?out|tag[-\s]?out|loto|isolation|ppe|protection|emergency|first\s+aid|shock|burns?|crush|pinch|fire|explosion|arc\s+flash|entanglement|high\s+voltage|live\s+parts|hot\s+surfaces?|moving\s+parts)\b/i;
 const REFERENCE_SECTION_LABEL_RE =
-  /\b(?:specifications?|specs?|technical\s+data|ratings?|dimensions?|clearances?|capacit(?:y|ies)|weights?|features?|overview|introduction|description|contents|index|ordering|warranty|accessories|parts(?:\s+list)?|models?|applications?|general\s+information|tables?|figures?|appendix|chapter|torque|temperatures?|pressures?|voltages?|currents?|frequenc(?:y|ies))\b/i;
+  /\b(?:specifications?|specs?|technical\s+data|ratings?|dimensions?|clearances?|capacit(?:y|ies)|weights?|features?|overview|introduction|description|contents|index|ordering|warranty|accessories|parts(?:\s+list)?|models?|applications?|general\s+information|tables?|figures?|appendix|chapter|torque|temperatures?|pressures?|voltages?|currents?|frequenc(?:y|ies)|lubrication|installation|maintenance|troubleshooting|operation|mounting|wiring|storage|inspection|alignment|commissioning|start[-\s]?up|disassembly|reassembly|servicing)\b/i;
 const SAFETY_INSTRUCTION_TEXT_RE =
   /\b(?:disconnect|lock(?:ed)?[-\s]?out|tag(?:ged)?[-\s]?out|isolat(?:e|ed|ion)|de-?energi[sz]e|power\s+(?:off|down)|turn\s+off|shut\s+(?:off|down)|switch\s+off|unplug|discharged?|wait\s+(?:at\s+least\s+)?(?:\d+|one|two|three|four|five|ten)|do\s+not|never|must|shall|qualified|ppe|gloves|goggles|ventilat\w*|evacuate|keep\s+(?:clear|away|hands)|stay\s+clear|injur\w*|death|electrocut\w*)\b/i;
 function classifyLabelledLine(line: string): 'warning' | 'section' | 'aside' {
@@ -66,7 +66,7 @@ function classifyLabelledLine(line: string): 'warning' | 'section' | 'aside' {
   const colon = line.indexOf(':');
   const label = line.slice(0, colon);
   if (WARNING_PART_LABEL_RE.test(label)) return 'warning';
-  if (label === label.toUpperCase() || REFERENCE_SECTION_LABEL_RE.test(label)) return 'section';
+  if (REFERENCE_SECTION_LABEL_RE.test(label)) return 'section';
   return SAFETY_INSTRUCTION_TEXT_RE.test(line.slice(colon + 1)) ? 'warning' : 'aside';
 }
 
@@ -529,17 +529,47 @@ type OrderedPageItem = { content: string; order: number | null; seq: number };
  * trailing `[cidx=2]`, Round 4 4b) never stitches an earlier page header/footer
  * into the middle of a multi-sentence OEM warning.
  */
-function orderSamePageChunks(items: readonly OrderedPageItem[]): string[] {
+function orderSamePageItems(items: readonly OrderedPageItem[]): OrderedPageItem[] {
   const hasOrder = items.some((it) => it.order != null);
-  if (!hasOrder) return items.map((it) => it.content);
-  return [...items]
-    .sort((a, b) => {
-      if (a.order != null && b.order != null && a.order !== b.order) return a.order - b.order;
-      if (a.order != null && b.order == null) return -1;
-      if (a.order == null && b.order != null) return 1;
-      return a.seq - b.seq;
-    })
-    .map((it) => it.content);
+  if (!hasOrder) return [...items];
+  return [...items].sort((a, b) => {
+    if (a.order != null && b.order != null && a.order !== b.order) return a.order - b.order;
+    if (a.order != null && b.order == null) return -1;
+    if (a.order == null && b.order != null) return 1;
+    return a.seq - b.seq;
+  });
+}
+
+/**
+ * Stitch ordered chunks from a single cited page into contiguous runs,
+ * separating non-adjacent `pageChunkOrder` gaps with a blank line so a heading
+ * or sentence from an unrelated chunk cannot bleed into a distant warning
+ * (#6472 r3 F1).
+ */
+function stitchOrderedPageItems(items: readonly OrderedPageItem[]): string {
+  const ordered = orderSamePageItems(items);
+  if (ordered.length <= 1) return ordered[0]?.content.trim() ?? '';
+  const runs: string[][] = [];
+  let current: string[] = [];
+  let prevOrder: number | null = null;
+  for (const item of ordered) {
+    const trimmed = item.content.trim();
+    if (!trimmed) continue;
+    if (
+      current.length > 0 &&
+      prevOrder != null &&
+      item.order != null &&
+      item.order - prevOrder > 1
+    ) {
+      runs.push(current);
+      current = [trimmed];
+    } else {
+      current.push(trimmed);
+    }
+    prevOrder = item.order;
+  }
+  if (current.length > 0) runs.push(current);
+  return runs.map((run) => stitchPageChunks(run)).filter(Boolean).join('\n\n');
 }
 
 const GENERIC_SAFETY_TOKENS = new Set([
@@ -825,9 +855,17 @@ export function manualSafetyStatementForCitations(
   let candidateSeq = 0;
   for (const c of ordered) {
     const rawItems = pages[Number(c.citationId) - 1] ?? [];
-    const orderedContents = orderSamePageChunks(rawItems);
-    const contents = orderedContents.length > 1 ? [stitchPageChunks(orderedContents), ...orderedContents] : orderedContents;
-    const seenOnPage = new Set<string>();
+    const orderedItems = orderSamePageItems(rawItems);
+    const orderedContents = orderedItems.map((it) => it.content);
+    const contents =
+      orderedItems.length > 1
+        ? [stitchOrderedPageItems(orderedItems), ...orderedContents]
+        : orderedContents;
+    // #6472 r3 F4: keep distinct heading/marker contexts through scoring so
+    // byte-identical generic warnings under different parameter headings (e.g.
+    // A091 and A092 on one page) each compete on their own heading before a
+    // single displayed card is selected.
+    const seenOnPage: Array<{ marker: string; norm: string; normCtx: string }> = [];
     const addCandidate = (
       hit: ManualSafetyStatement,
       tier: SafetyCandidateTier,
@@ -836,10 +874,17 @@ export function manualSafetyStatementForCitations(
     ) => {
       const norm = normalizeStatementKey(hit.statement);
       if (!norm) return;
+      const normCtx = normalizeStatementKey(contextText);
       for (const prev of seenOnPage) {
-        if (prev === norm || prev.includes(norm)) return;
+        if (prev.norm === norm && prev.marker === hit.marker && prev.normCtx === normCtx) return;
+        if (
+          prev.norm.includes(norm) &&
+          (!normCtx || prev.normCtx === normCtx)
+        ) {
+          return;
+        }
       }
-      seenOnPage.add(norm);
+      seenOnPage.push({ marker: hit.marker, norm, normCtx });
       collected.push({
         notice: {
           kind: 'manual_safety_statement',
