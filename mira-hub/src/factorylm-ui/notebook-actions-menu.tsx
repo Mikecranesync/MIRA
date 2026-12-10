@@ -10,6 +10,7 @@
  * Not role=menu: the items open views, so it is a disclosure button over a plain list of buttons.
  */
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { useAppVersion } from "./app-version";
 import { groupItems, moreBadge, orderItems, type MenuItem, type MenuItemId } from "./notebook-actions-menu-logic";
 
 interface Entry { item: MenuItem; open: () => void }
@@ -97,7 +98,8 @@ export function useMenuChip(chip: MenuChip | null): boolean {
 }
 
 /** The More button and its list. Renders nothing while no tool is available. */
-export function NotebookActionsMenu({ covered }: { covered: boolean }) {
+export function NotebookActionsMenu({ covered, build }: { covered: boolean; build?: string | null }) {
+  const version = useAppVersion(build);
   const registry = useContext(RegistryContext);
   const entries = useContext(EntriesContext);
   const chip = useContext(ChipContext);
@@ -199,6 +201,11 @@ export function NotebookActionsMenu({ covered }: { covered: boolean }) {
             ))}
           </div>
         ))}
+        {version ? (
+          <p className="fl-more__version" data-testid="notebook-more-version" style={BUILD_VERSION}>
+            {version}
+          </p>
+        ) : null}
       </dialog>
     </div>
   );
@@ -234,6 +241,7 @@ const MENU_CSS = `
   .fl-more__group--find { grid-column: 1; grid-row: 1; }
   .fl-more__group--fix { grid-column: 2; grid-row: 1 / span 2; }
   .fl-more__group--job { grid-column: 1; grid-row: 2; }
+  .fl-more__version { grid-column: 1 / -1; }
 }`;
 
 const ROW: CSSProperties = { display: "flex", justifyContent: "flex-end", alignItems: "center", gap: 8 };
@@ -284,4 +292,8 @@ const DESCRIPTION: CSSProperties = { display: "block", fontSize: 13.5, color: "v
 const STATUS: CSSProperties = {
   display: "inline-block", marginInlineStart: 6, verticalAlign: 2, padding: "3px 9px", borderRadius: 999,
   fontSize: 11.5, fontWeight: 700, color: "var(--fl-workspace-warn-ink)", background: "var(--fl-workspace-warn-tint)", border: "1px solid var(--fl-workspace-warn-line)",
+};
+const BUILD_VERSION: CSSProperties = {
+  margin: "8px 0 0", padding: "8px 12px 2px", borderTop: "1px solid var(--fl-workspace-line)",
+  fontSize: 12, color: "var(--fl-workspace-muted)", fontVariantNumeric: "tabular-nums",
 };
