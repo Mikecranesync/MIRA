@@ -1,6 +1,12 @@
 /** ASI-001: selected-manual retrieval query through the real notebook route. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
+import {
+  buildRetrievalQuery,
+  buildTopicHint,
+  isBareReferentialFollowup,
+  type ChatHistoryTurn,
+} from "@/lib/notebook-query";
 
 const TENANT = "11111111-1111-4111-8111-111111111111";
 const NB = "22222222-2222-4222-8222-222222222222";
@@ -289,6 +295,69 @@ describe("server-side history recovery for terse follow-ups (#6409 R1 F1/F2)", (
     const messages = seamMock.buildRequestBody.mock.calls.at(-1)?.[1] as { role: string; content: string }[];
     expect(messages.some(m => m.role === "user" && m.content === rs485Turn.question)).toBe(false);
     expect(messages.some(m => m.role === "assistant" && m.content === rs485Turn.answerText)).toBe(false);
+    expect(messages.at(-1)?.content).not.toMatch(/SYSTEM NOTE|RS-485/i);
+  });
+
+  it("recovers server-side RS-485 history for unnamed-interface part/attribute follow-ups (#6451)", async () => {
+    const rs485History: ChatHistoryTurn[] = [
+      { role: "user", content: rs485Turn.question },
+      { role: "assistant", content: rs485Turn.answerText },
+    ];
+    for (const q of ["which connector pins?", "what is the pin spacing?", "what connector pinout?", "what wire colors?"]) {
+      expect(buildRetrievalQuery(q, rs485History)).toMatch(/RS-485/i);
+      expect(buildTopicHint(q, rs485History)).toMatch(/RS-485/i);
+      expect(isBareReferentialFollowup(q)).toBe(true);
+    }
+
+    nbMock.validateChatSources.mockResolvedValue({ ok: true, docIds: ["d1"], nodeId: "n1" });
+    ragMock.retrieveNodeChunks.mockResolvedValue([manualChunk]);
+    nbMock.listTurns.mockResolvedValue([rs485Turn]);
+    const res = await POST(req({ message: "which connector pins?", threadId: "case-thread", history: [] }), params);
+    expect(res.status).toBe(200);
+    await frames(res);
+    const retrievalQuery = String((ragMock.retrieveNodeChunks.mock.calls[0] as unknown[])[2] ?? "");
+    expect(retrievalQuery).toContain("which connector pins?");
+    expect(retrievalQuery).toMatch(/RS-485/i);
+    const messages = seamMock.buildRequestBody.mock.calls.at(-1)?.[1] as { role: string; content: string }[];
+    expect(messages.some(m => m.role === "user" && m.content === rs485Turn.question)).toBe(true);
+    expect(messages.at(-1)?.content).toMatch(/SYSTEM NOTE.*RS-485/i);
+  });
+
+  it("does NOT inherit RS-485 for explicit equipment comparisons like centrifugal vs diaphragm pumps (#6452)", async () => {
+    const rs485History: ChatHistoryTurn[] = [
+      { role: "user", content: rs485Turn.question },
+      { role: "assistant", content: rs485Turn.answerText },
+    ];
+    for (const q of [
+      "should I choose centrifugal or diaphragm pumps?",
+      "centrifugal or diaphragm pump?",
+      "should I use induction or servo motors?",
+    ]) {
+      expect(buildRetrievalQuery(q, rs485History)).toBe(q);
+      expect(buildTopicHint(q, rs485History)).toBe("");
+      expect(isBareReferentialFollowup(q)).toBe(false);
+    }
+    // Control: omitted-subject wiring choices still carry RS-485.
+    for (const q of ["two wire or four wire", "should I use 2-wire or 4-wire?", "star or daisy chain?"]) {
+      expect(buildRetrievalQuery(q, rs485History)).toMatch(/RS-485/i);
+      expect(buildTopicHint(q, rs485History)).toMatch(/RS-485/i);
+      expect(isBareReferentialFollowup(q)).toBe(true);
+    }
+
+    nbMock.validateChatSources.mockResolvedValue({ ok: true, docIds: ["d1"], nodeId: "n1" });
+    ragMock.retrieveNodeChunks.mockResolvedValue([manualChunk]);
+    nbMock.listTurns.mockResolvedValue([rs485Turn]);
+    const res = await POST(
+      req({ message: "should I choose centrifugal or diaphragm pumps?", threadId: "case-thread", history: [] }),
+      params,
+    );
+    expect(res.status).toBe(200);
+    await frames(res);
+    const retrievalQuery = String((ragMock.retrieveNodeChunks.mock.calls[0] as unknown[])[2] ?? "");
+    expect(retrievalQuery).toBe("should I choose centrifugal or diaphragm pumps?");
+    expect(retrievalQuery).not.toMatch(/RS-485/i);
+    const messages = seamMock.buildRequestBody.mock.calls.at(-1)?.[1] as { role: string; content: string }[];
+    expect(messages.some(m => m.role === "user" && m.content === rs485Turn.question)).toBe(false);
     expect(messages.at(-1)?.content).not.toMatch(/SYSTEM NOTE|RS-485/i);
   });
 });

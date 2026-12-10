@@ -1,15 +1,20 @@
 "use client";
 
-import { useAppVersion } from "./app-version";
+import { useEffect } from "react";
+import { retryAppVersion, useAppVersion } from "./app-version";
 
-/** #4693 / #6408: the drawer footer on web /v3 — signed-in account, Sign out, and live build version. Mirrors the mobile host's footer. */
-export function HubAccountFooter({ email, signingOut, onSignOut, build }: {
+/** #4693 / #6408 / #6461: the drawer footer on web /v3 — signed-in account, Sign out, and live build version. Mirrors the mobile host's footer. */
+export function HubAccountFooter({ email, signingOut, onSignOut, build, open }: {
   email: string | null | undefined;
   signingOut: boolean;
   onSignOut: () => void;
   build?: string | null;
+  open?: boolean;
 }) {
   const version = useAppVersion(build);
+  useEffect(() => {
+    if (open && build === undefined) void retryAppVersion();
+  }, [open, build]);
   return (
     <>
       {email ? <p className="fl-card__meta">{email}</p> : null}
