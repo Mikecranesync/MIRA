@@ -68,7 +68,7 @@ import {
   withDirectPhotoForProvider,
 } from "@/capabilities/photo-vision-messages";
 import { MODEL_VISIBLE_CHARS, citationSupportGaps, pagesByCitation, withSupportingQuotes } from "@/capabilities/supporting-quote";
-import { citedPagesFor, manualSafetyStatementForCitations } from "@/capabilities/manual-safety-statement";
+import { citedPagesFor, manualSafetyStatementForCitations, type PreviouslyShownSafetyStatement } from "@/capabilities/manual-safety-statement";
 import { retrieveSafetyChapterChunks, SAFETY_CHAPTER_DIRECTIVE } from "@/capabilities/manual-safety-chapter";
 import { shadowVerifyCitedTurnResult } from "@/capabilities/claim-verifier-shadow";
 import { shadowRedraftStepSupport } from "@/capabilities/redraft-step-support-shadow";
@@ -2213,9 +2213,23 @@ async function handleChatTurn(
   // A current explicit photo owns its turn, so prior recall is skipped then.
   let priorLookRows: VisualEvidenceRow[] = [];
   let priorLookFileIds: string[] = [];
+  const priorManualSafetyStatements: PreviouslyShownSafetyStatement[] = [];
   if (!visualEntry) {
     try {
       const recent = await listTurns(ctx.tenantId, notebookId, 6, { viewerUserId: ctx.userId, threadId });
+      for (const t of recent) {
+        if (clientRequestId && t.clientRequestId === clientRequestId) continue;
+        if (t.answerStatus !== "answered") continue;
+        for (const e of t.evidence ?? []) {
+          if (isManualSafetyStatementEntry(e)) {
+            priorManualSafetyStatements.push({
+              sourceDocId: e.sourceDocId,
+              page: e.page,
+              statement: e.statement,
+            });
+          }
+        }
+      }
       // Dec 6 staging walk & #6106: direct API callers (or a client returning
       // to an existing thread before local history hydrates) can send a bare
       // referential follow-up ("ok so what do i do first", "huh so wat do i do
@@ -6503,7 +6517,11 @@ async function handleChatTurn(
       // citations only — empty on refused/rejected/unsafe turns, so the stop
       // paths are untouched — and persisted as its own evidence kind, never a
       // `safety_notice` (which every client reads as a stop or the 70E directive).
-      const manualSafetyEntry = manualSafetyStatementForCitations(emittedCitations, chunks, citedPageChunks);
+      const manualSafetyEntry = manualSafetyStatementForCitations(emittedCitations, chunks, citedPageChunks, {
+        question: message,
+        answerText,
+        previouslyShown: priorManualSafetyStatements,
+      });
       // A reply that failed output hygiene is an ERROR of the reply, not "insufficient evidence": nothing is
       // claimed about the manuals, and the live and replayed status say so (#6030 F7/F8).
       const answerStatus: "answered" | "insufficient_evidence" | "error" = !served || hygieneFailure !== null

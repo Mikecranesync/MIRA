@@ -214,3 +214,156 @@ describe("operating cautions written as manual notes", () => {
     expect(res?.statement).not.toContain("memory module");
   });
 });
+
+describe("question-relevant manual safety card selection (#6459, #5650)", () => {
+  const CAT_PUMPS_P1 =
+    "5CP PLUNGER PUMP SERVICE MANUAL\n" +
+    "WARNING: All systems require both a primary pressure regulating device (i.e., regulator, unloader) and a secondary pressure safety relief device (i.e., pop-off valve, safety valve). Failure to install such relief devices could result in personal injury or damage to pump or property.\n" +
+    "SPECIFICATIONS: Maximum fluid temperature 160°F. Positive inlet pressure required above 130°F.\n" +
+    "LUBRICATION: Fill crankcase with special CAT PUMP oil per pump specifications (5CP-17 oz.). DO NOT RUN PUMP WITHOUT OIL IN CRANKCASE.\n";
+
+  const PANELVIEW_BACKLIGHT_PAGE =
+    "Troubleshooting\n" +
+    "WARNING: Do not use a touch screen with a dim or dark backlight. Touching a dark screen can cause unintended equipment operation.\n" +
+    "Ethernet Link LED: If the terminal shows a 169.254.x.x link-local address, check the DHCP server and Ethernet cable.\n";
+
+  it("picks the crankcase oil rule instead of the unrelated page-1 regulator WARNING (#6459 turn 1)", () => {
+    const res = manualSafetyStatementForCitations(
+      [cite("1", 1)],
+      [page(1, CAT_PUMPS_P1)],
+      [],
+      {
+        question: "Can I run it for a few minutes without oil just to test the plumbing?",
+        answerText:
+          "No—do not run the pump without oil in the crankcase. The manual states 'DO NOT RUN PUMP WITHOUT OIL IN CRANKCASE' [1].",
+      },
+    );
+    expect(res).toMatchObject({
+      marker: "CAUTION (manual text)",
+      statement: "DO NOT RUN PUMP WITHOUT OIL IN CRANKCASE.",
+      sourceCitationId: "1",
+      page: 1,
+    });
+  });
+
+  it("also picks the oil rule when the technician asks colloquially 'Can I run it dry?'", () => {
+    const res = manualSafetyStatementForCitations(
+      [cite("1", 1)],
+      [page(1, CAT_PUMPS_P1)],
+      [],
+      {
+        question: "Can I run it dry just to check the plumbing?",
+        answerText:
+          "No—do not run the pump without oil in the crankcase ('DO NOT RUN PUMP WITHOUT OIL IN CRANKCASE') [1].",
+      },
+    );
+    expect(res).toMatchObject({
+      statement: "DO NOT RUN PUMP WITHOUT OIL IN CRANKCASE.",
+      page: 1,
+    });
+  });
+
+  it("omits both the regulator WARNING and oil caution on a 150F water question (#6459 turn 2)", () => {
+    const res = manualSafetyStatementForCitations(
+      [cite("1", 1)],
+      [page(1, CAT_PUMPS_P1)],
+      [],
+      {
+        question: "we run 150F water. anything change?",
+        answerText:
+          "At 150°F water you are within the 160°F maximum rating, but positive inlet pressure is required above 130°F [1].",
+      },
+    );
+    expect(res).toBeNull();
+  });
+
+  it("positive control: still selects the pressure regulator WARNING when asked about relief valves", () => {
+    const res = manualSafetyStatementForCitations(
+      [cite("1", 1)],
+      [page(1, CAT_PUMPS_P1)],
+      [],
+      {
+        question: "Do I need a pop-off valve or pressure regulator on this pump?",
+        answerText: "Yes—install both a primary pressure regulator/unloader and a secondary pop-off relief valve [1].",
+      },
+    );
+    expect(res).toMatchObject({
+      marker: "WARNING",
+      statement: expect.stringContaining("primary pressure regulating device"),
+      page: 1,
+    });
+  });
+
+  it("picks the second explicit WARNING on a multi-warning page when it matches the question", () => {
+    const multiWarningPage =
+      "WARNING: All systems require both a primary pressure regulating device (regulator, unloader) and a secondary pop-off valve.\n\n" +
+      "CAUTION: Hot water above 130°F can cause seal damage and requires high-temperature seals and positive inlet pressure.\n";
+    const res = manualSafetyStatementForCitations(
+      [cite("1", 1)],
+      [page(1, multiWarningPage)],
+      [],
+      {
+        question: "we run 150F water. anything change?",
+        answerText: "Above 130°F water requires high-temperature seals [1].",
+      },
+    );
+    expect(res).toMatchObject({
+      marker: "CAUTION",
+      statement: expect.stringContaining("Hot water above 130°F"),
+      page: 1,
+    });
+  });
+
+  it("skips an unrelated display-backlight WARNING on an Ethernet 169.254 question (#5650)", () => {
+    const unrelated = manualSafetyStatementForCitations(
+      [cite("1", 1)],
+      [page(1, PANELVIEW_BACKLIGHT_PAGE)],
+      [],
+      {
+        question: "Ethernet LED is flashing and IP is 169.254",
+        answerText: "A 169.254 address indicates link-local fallback; check DHCP and the Ethernet cable [1].",
+      },
+    );
+    expect(unrelated).toBeNull();
+
+    const relevant = manualSafetyStatementForCitations(
+      [cite("1", 1)],
+      [page(1, PANELVIEW_BACKLIGHT_PAGE)],
+      [],
+      {
+        question: "screen real dim cant read it",
+        answerText: "Do not operate a dim touch screen; inspect the backlight first [1].",
+      },
+    );
+    expect(relevant).toMatchObject({
+      marker: "WARNING",
+      statement: expect.stringContaining("dim or dark backlight"),
+      page: 1,
+    });
+  });
+
+  it("does not repeat a page-1 warning already shown earlier in the thread on an unrelated follow-up", () => {
+    const previouslyShown = [
+      {
+        sourceDocId: "",
+        page: 1,
+        statement:
+          "Equipment damage and/or personal injury may result if this parameter is used in an inappropriate application.",
+      },
+    ];
+    const genericPage =
+      "ATTENTION: Equipment damage and/or personal injury may result if this parameter is used in an inappropriate application.\n" +
+      "Mounting clearance: leave 2 inches above and below the cabinet.";
+    const res = manualSafetyStatementForCitations(
+      [cite("1", 1)],
+      [page(1, genericPage)],
+      [],
+      {
+        question: "What is the top mounting clearance?",
+        answerText: "Leave 2 inches above and below the cabinet [1].",
+        previouslyShown,
+      },
+    );
+    expect(res).toBeNull();
+  });
+});

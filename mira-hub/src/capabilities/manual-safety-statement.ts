@@ -15,6 +15,32 @@ export interface ManualSafetyStatement {
   statement: string;
 }
 
+export interface PreviouslyShownSafetyStatement {
+  sourceDocId?: string | null;
+  page?: number | null;
+  statement: string;
+}
+
+export interface ManualSafetySelectionOptions {
+  question?: string;
+  answerText?: string;
+  previouslyShown?: readonly PreviouslyShownSafetyStatement[];
+}
+
+interface ExtractedMarkerStatement extends ManualSafetyStatement {
+  contextText: string;
+}
+
+const SECTION_HEADING_BREAK_RE =
+  /^(?:[A-Z][A-Z0-9\s/&-]{2,30}|[A-Z][A-Za-z0-9]+(?:\s+[A-Za-z0-9/&-]+){1,4}):\s/;
+
+// All-caps OEM operating prohibition printed as emphasis in manual prose,
+// e.g. "DO NOT RUN PUMP WITHOUT OIL IN CRANKCASE." (#6459).
+const ALL_CAPS_PROHIBITION_SENTENCE_RE =
+  /(?:^|[.!?\n]\s*)((?:DO\s+NOT|NEVER)\s+[A-Z0-9][A-Z0-9\s,/'°%()-]{10,220}[.!?])/g;
+const ALL_CAPS_PROHIBITION_LINE_RE =
+  /^\s*((?:DO\s+NOT|NEVER)\s+[A-Z0-9][A-Z0-9\s,/'°%()-]{10,220})\s*$/;
+
 // Shared with the cited-page SQL prefilter. Keep the condition and damage
 // consequence together and allow line breaks in text extracted from a PDF.
 export const OPERATING_CAUTION_PATTERN = String.raw`Note(?:\s+that|:)\s+((?:setting\s+(?:the\s+)?(?:acceleration|deceleration)\s+time\s+too\s+short|disabling\s+earth\s+fault\s+\(ground\s+fault\))\s+may\s+(?:cause\s+(?:motor|drive)\s+damage|damage\s+(?:the\s+)?drive))`;
@@ -48,11 +74,15 @@ const SAFETY_MARKERS = [
 ] as const;
 
 /**
- * Check if a line starts with a safety marker (case-sensitive uppercase as printed).
- * The marker must be followed by a colon or whitespace to disambiguate from mid-word matches.
+ * Extract ALL explicit line-opening safety marker statements from `text`,
+ * preserving each statement's immediate preceding heading/context lines so
+ * callers can match parameter-scoped cautions (e.g. `A092 [Auto Rstrt Tries]`
+ * above `ATTENTION: ...`) and choose the most relevant warning on a
+ * multi-warning page (#6459).
  */
-function findMarkerAndStatement(text: string): ManualSafetyStatement | null {
+function extractAllMarkerStatements(text: string): ExtractedMarkerStatement[] {
   const lines = text.split('\n');
+  const results: ExtractedMarkerStatement[] = [];
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -64,6 +94,17 @@ function findMarkerAndStatement(text: string): ManualSafetyStatement | null {
       // End of line is a boundary too: a standalone "WARNING" heading line (#4509 Codex r5 F4).
       const markerMatch = new RegExp(`^[\\s\\-•*▪●■◆►▶⚠!]*(${marker})(?:[:!\\s]|$)`).exec(line);
       if (markerMatch) {
+        // Capture up to 2 immediately preceding non-blank non-marker lines as local heading context.
+        const contextLines: string[] = [];
+        for (let prev = i - 1; prev >= 0 && contextLines.length < 2; prev--) {
+          const prevTrimmed = lines[prev].trim();
+          if (!prevTrimmed) break;
+          if (SAFETY_MARKERS.some((m) => new RegExp(`^[\\s\\-•*▪●■◆►▶⚠!]*(${m})(?:[:!\\s]|$)`).test(prevTrimmed))) {
+            break;
+          }
+          contextLines.unshift(prevTrimmed);
+        }
+
         // Extract the statement following the marker. The prefix holds no letters, so the marker's
         // offset is found directly — no delimiter is assumed consumed.
         const markerIndex = markerMatch.index + markerMatch[0].indexOf(markerMatch[1]);
@@ -88,17 +129,22 @@ function findMarkerAndStatement(text: string): ManualSafetyStatement | null {
         if (!afterMarker) {
           for (let gap = 0; gap < 2 && start < lines.length && !lines[start].trim(); gap++) start++;
         }
+        let lastConsumed = i;
         for (let j = start; j < lines.length && statementLines.join(' ').length < 500; j++) {
           const nextLine = lines[j].trim();
           if (!nextLine) break; // Stop at blank lines
           if (
             statementLines.length > 0 &&
             (SAFETY_MARKERS.some((m) => new RegExp(`^[\\s\\-•*▪●■◆►▶⚠!]*(${m})(?:[:!\\s]|$)`).test(nextLine)) ||
-              /^[•▪●■◆►▶]/.test(nextLine))
+              /^[•▪●■◆►▶]/.test(nextLine) ||
+              (sentenceCount >= 1 &&
+                /[.!?]["')\]]*$/.test(statementLines[statementLines.length - 1]) &&
+                SECTION_HEADING_BREAK_RE.test(nextLine)))
           ) {
             break;
           }
           statementLines.push(nextLine);
+          lastConsumed = j;
           const endsOnLine = (nextLine.match(/[.!?](?:\s|$)/g) ?? []).length;
           if (endsOnLine > 0) {
             sentenceCount += endsOnLine;
@@ -127,10 +173,25 @@ function findMarkerAndStatement(text: string): ManualSafetyStatement | null {
         }
 
         // A marker with no statement after it is not a safety statement; keep looking.
-        if (statement) return { marker, statement };
+        if (statement) {
+          results.push({ marker, statement, contextText: contextLines.join(' ') });
+          i = lastConsumed;
+        }
+        break;
       }
     }
   }
+
+  return results;
+}
+
+/**
+ * Check if a line starts with a safety marker (case-sensitive uppercase as printed).
+ * The marker must be followed by a colon or whitespace to disambiguate from mid-word matches.
+ */
+function findMarkerAndStatement(text: string): ManualSafetyStatement | null {
+  const first = extractAllMarkerStatements(text)[0];
+  if (first) return { marker: first.marker, statement: first.statement };
 
   // Prose fallback patterns (narrow, MANUAL TEXT ONLY)
   return matchProseFallback(text);
@@ -276,7 +337,17 @@ export function extractManualSafetyStatement(text: string): ManualSafetyStatemen
  * Only cited-page notices use this fallback. It must not compete with existing
  * warnings in retrieval ranking, Safety chapter selection, or reported notices.
  */
-export function extractCitedOperatingCaution(text: string): ManualSafetyStatement | null {
+function extractAllCitedOperatingCautions(text: string): ManualSafetyStatement[] {
+  const results: ManualSafetyStatement[] = [];
+  const seen = new Set<string>();
+  const pushUnique = (statement: string) => {
+    const clean = statement.replace(/\s+/g, ' ').trim();
+    const key = clean.toLowerCase();
+    if (!clean || seen.has(key)) return;
+    seen.add(key);
+    results.push({ marker: 'CAUTION (manual text)', statement: clean });
+  };
+
   const normalized = text.replace(/\s+/g, ' ');
   const openers = [...normalized.matchAll(OPERATING_CAUTION_START)];
   for (const [index, start] of openers.entries()) {
@@ -295,10 +366,32 @@ export function extractCitedOperatingCaution(text: string): ManualSafetyStatemen
         // An apparent end inside an identifier or abbreviation is ambiguous.
         if (INCOMPLETE_CAUTION_END.test(before) || /\b[ad]$/.test(before)) break;
       }
-      return { marker: 'CAUTION (manual text)', statement: start[1] + suffix.slice(0, offset + 1) };
+      pushUnique(start[1] + suffix.slice(0, offset + 1));
+      break;
     }
   }
-  return null;
+
+  // All-caps OEM operating prohibitions (e.g. "DO NOT RUN PUMP WITHOUT OIL IN CRANKCASE.", #6459).
+  for (const match of normalized.matchAll(ALL_CAPS_PROHIBITION_SENTENCE_RE)) {
+    const candidate = match[1]?.trim() ?? '';
+    if (!candidate || /[a-z]/.test(candidate)) continue;
+    const words = candidate.match(/[A-Z]{2,}/g) ?? [];
+    if (words.length >= 4) pushUnique(candidate);
+  }
+  for (const line of text.split('\n')) {
+    const lineMatch = ALL_CAPS_PROHIBITION_LINE_RE.exec(line);
+    if (!lineMatch) continue;
+    const candidate = lineMatch[1].replace(/\s+/g, ' ').trim();
+    if (/[a-z]/.test(candidate)) continue;
+    const words = candidate.match(/[A-Z]{2,}/g) ?? [];
+    if (words.length >= 4) pushUnique(candidate);
+  }
+
+  return results;
+}
+
+export function extractCitedOperatingCaution(text: string): ManualSafetyStatement | null {
+  return extractAllCitedOperatingCautions(text)[0] ?? null;
 }
 
 /** The cited-source fields the helper reads (a subset of `EvidenceCitation`). */
@@ -406,16 +499,125 @@ function orderSamePageChunks(items: readonly OrderedPageItem[]): string[] {
     .map((it) => it.content);
 }
 
+const GENERIC_SAFETY_TOKENS = new Set([
+  // Safety markers, stopwords & generic consequence boilerplate
+  'warning', 'danger', 'caution', 'attention', 'notice', 'note', 'important',
+  'safety', 'hazard', 'hazardous', 'risk', 'injury', 'injuries', 'personal',
+  'property', 'damage', 'damaged', 'damaging', 'serious', 'severe', 'minor',
+  'moderate', 'possible', 'potential', 'could', 'would', 'should', 'must',
+  'shall', 'may', 'might', 'can', 'will', 'never', 'always', 'not', 'only',
+  'before', 'after', 'during', 'while', 'when', 'where', 'until', 'unless',
+  'without', 'with', 'from', 'into', 'onto', 'over', 'under', 'through',
+  'between', 'about', 'against', 'above', 'below', 'that', 'this', 'these',
+  'those', 'they', 'them', 'their', 'there', 'here', 'such', 'both', 'each',
+  'every', 'other', 'some', 'any', 'all', 'more', 'most', 'less', 'also',
+  'very', 'just', 'than', 'then', 'have', 'has', 'had', 'does', 'did', 'are',
+  'was', 'were', 'been', 'being', 'your', 'our', 'you', 'its', 'for', 'and',
+  'the', 'but', 'nor', 'yet', 'per', 'off', 'out',
+  // Generic manual / compliance / procedure words
+  'manual', 'page', 'section', 'chapter', 'table', 'figure', 'spec', 'specification',
+  'instruction', 'guideline', 'code', 'standard', 'regulation', 'local', 'national',
+  'international', 'industry', 'applicable', 'qualified', 'personnel', 'technician',
+  'operator', 'authorized', 'service', 'servicing', 'maintenance', 'install',
+  'installing', 'installation', 'operate', 'operating', 'operation', 'procedure',
+  'proceed', 'proceeding', 'application', 'inappropriate', 'appropriate', 'proper',
+  'properly', 'correct', 'correctly', 'following', 'follow', 'ensure', 'verify',
+  'check', 'checking', 'inspect', 'read', 'refer', 'see', 'consider', 'considering',
+  'failure', 'fail', 'result', 'cause', 'causing', 'occur', 'prevent', 'avoid',
+  'allow', 'remain', 'exceed', 'require', 'requiring', 'required', 'need', 'make',
+  'keep', 'use', 'used', 'using', 'function', 'parameter', 'setting', 'value', 'status',
+  // Whole-equipment nouns (appear on nearly every page and answer for that machine)
+  'equipment', 'machine', 'machinery', 'system', 'device', 'unit', 'product',
+  'component', 'assembly', 'module', 'pump', 'drive', 'motor', 'controller',
+  'heater', 'appliance', 'panel',
+  // Broad generic verbs / time / qualifiers that cause cross-topic false matches
+  'run', 'running', 'start', 'starting', 'startup', 'stop', 'stopping', 'open',
+  'opening', 'close', 'closing', 'turn', 'turning', 'set', 'change', 'changing',
+  'test', 'testing', 'work', 'working', 'try', 'trying', 'attempt', 'remove',
+  'removing', 'replace', 'replacing', 'connect', 'connecting', 'disconnect',
+  'disconnecting', 'adjust', 'adjusting', 'minute', 'second', 'hour', 'time',
+  'few', 'short', 'long', 'high', 'low', 'maximum', 'minimum', 'normal',
+  'first', 'primary', 'secondary', 'anything', 'something', 'nothing', 'what',
+  'how', 'why',
+]);
+
+const LETHAL_STATEMENT_RE =
+  /\b(?:death|electrocution|arc\s+flash|explosion|hazardous\s+voltages?|carbon\s+monoxide|lethal|fatal|asphyxiation)\b/i;
+
+function stemToken(raw: string): string {
+  const lower = raw.toLowerCase();
+  if (lower.length >= 5 && lower.endsWith('ies')) return lower.slice(0, -3) + 'y';
+  if (lower.length >= 5 && /(?:ses|xes|zes|ches|shes)$/.test(lower)) return lower.slice(0, -2);
+  if (lower.length >= 4 && lower.endsWith('s') && !/(?:ss|us|is)$/.test(lower)) return lower.slice(0, -1);
+  return lower;
+}
+
+function topicTokens(text: string): Set<string> {
+  const out = new Set<string>();
+  for (const raw of text.toLowerCase().split(/[^a-z0-9]+/)) {
+    if (raw.length < 3) continue;
+    const stemmed = stemToken(raw);
+    if (stemmed.length < 3) continue;
+    if (GENERIC_SAFETY_TOKENS.has(raw) || GENERIC_SAFETY_TOKENS.has(stemmed)) continue;
+    out.add(stemmed);
+  }
+  return out;
+}
+
+function overlapCount(a: ReadonlySet<string>, b: ReadonlySet<string>): number {
+  let count = 0;
+  for (const tok of a) {
+    if (b.has(tok)) count++;
+  }
+  return count;
+}
+
+function normalizeStatementKey(statement: string): string {
+  return statement.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+function statementQuotedInAnswer(answerText: string, statement: string): boolean {
+  const normAnswer = normalizeStatementKey(answerText);
+  const words = normalizeStatementKey(statement).split(' ').filter(Boolean);
+  if (!normAnswer || words.length < 4) return false;
+  for (let i = 0; i <= words.length - 4; i++) {
+    const window = words.slice(i, i + 4);
+    if (!window.some((w) => w.length >= 3 && !GENERIC_SAFETY_TOKENS.has(stemToken(w)))) continue;
+    if (normAnswer.includes(window.join(' '))) return true;
+  }
+  return false;
+}
+
+function previouslyShownKey(entry: { sourceDocId?: string | null; page?: number | null; statement: string }): string {
+  return `${entry.sourceDocId ?? ''}::${entry.page ?? ''}::${normalizeStatementKey(entry.statement)}`;
+}
+
+type SafetyCandidateTier = 'explicit_marker' | 'prose_warning' | 'operating_caution';
+
+interface SafetyCandidate {
+  notice: ManualSafetyStatementEntry;
+  tier: SafetyCandidateTier;
+  contextText: string;
+  citationOrder: number;
+  seq: number;
+}
+
 /**
- * Select a notice from the pages behind the emitted citations (#4508).
- * Citation IDs follow the same page grouping as `buildCitations`. An explicit
- * OEM marker takes precedence across all cited pages, followed by a prose
- * warning and then an operating caution. Each tier keeps citation order.
+ * Select a notice from the pages behind the emitted citations (#4508, #6459).
+ * Citation IDs follow the same page grouping as `buildCitations`.
+ *
+ * When `options.question` or `options.answerText` is provided, candidates from
+ * every cited page (including multiple markers on one page and all-caps
+ * operating prohibitions) are scored for topical relevance so an unrelated
+ * page-1 warning is skipped rather than masking a relevant caution or repeating
+ * across unrelated turns in the same thread. When `options` is omitted, keeps
+ * strict citation-order tier precedence (explicit marker > prose > caution).
  */
 export function manualSafetyStatementForCitations(
   citations: readonly CitedSource[],
   chunks: readonly PageChunk[],
   pageChunks: readonly PageChunk[] = [],
+  options?: ManualSafetySelectionOptions,
 ): ManualSafetyStatementEntry | null {
   const groups = pageGroups(chunks);
   // The rest of each cited page (#4509 Codex F1) joins ONLY a page retrieval already returned, so
@@ -434,32 +636,137 @@ export function manualSafetyStatementForCitations(
     if (i !== undefined) pages[i].push({ content: c.content, order: c.pageChunkOrder ?? null, seq: seq++ });
   }
   const ordered = [...citations].sort((a, b) => Number(a.citationId) - Number(b.citationId));
-  let proseWarning: ManualSafetyStatementEntry | null = null;
-  let operatingCaution: ManualSafetyStatementEntry | null = null;
+
+  const collected: SafetyCandidate[] = [];
+  let candidateSeq = 0;
   for (const c of ordered) {
     const rawItems = pages[Number(c.citationId) - 1] ?? [];
     const orderedContents = orderSamePageChunks(rawItems);
-    const candidates = orderedContents.length > 1 ? [stitchPageChunks(orderedContents), ...orderedContents] : orderedContents;
-    for (const content of candidates) {
-      const warning = extractManualSafetyStatement(content);
-      const hit = warning ?? (proseWarning || operatingCaution ? null : extractCitedOperatingCaution(content));
-      if (!hit) continue;
-      const notice: ManualSafetyStatementEntry = {
-        kind: 'manual_safety_statement',
-        marker: hit.marker,
-        statement: hit.statement,
-        sourceDocId: c.docId,
-        sourceCitationId: c.citationId,
-        sourceTitle: c.sourceTitle,
-        page: c.page,
-      };
-      if (SAFETY_MARKERS.some((marker) => marker === hit.marker)) return notice;
-      if (warning) {
-        proseWarning ??= notice;
-      } else {
-        operatingCaution = notice;
+    const contents = orderedContents.length > 1 ? [stitchPageChunks(orderedContents), ...orderedContents] : orderedContents;
+    const seenOnPage = new Set<string>();
+    const addCandidate = (
+      hit: ManualSafetyStatement,
+      tier: SafetyCandidateTier,
+      contextText = '',
+    ) => {
+      const norm = normalizeStatementKey(hit.statement);
+      if (!norm) return;
+      for (const prev of seenOnPage) {
+        if (prev === norm || prev.includes(norm)) return;
+      }
+      seenOnPage.add(norm);
+      collected.push({
+        notice: {
+          kind: 'manual_safety_statement',
+          marker: hit.marker,
+          statement: hit.statement,
+          sourceDocId: c.docId,
+          sourceCitationId: c.citationId,
+          sourceTitle: c.sourceTitle,
+          page: c.page,
+        },
+        tier,
+        contextText,
+        citationOrder: Number(c.citationId),
+        seq: candidateSeq++,
+      });
+    };
+
+    for (const content of contents) {
+      for (const m of extractAllMarkerStatements(content)) {
+        addCandidate({ marker: m.marker, statement: m.statement }, 'explicit_marker', m.contextText);
+      }
+    }
+    for (const content of contents) {
+      const prose = matchProseFallback(content);
+      if (prose) addCandidate(prose, 'prose_warning');
+    }
+    for (const content of contents) {
+      for (const caution of extractAllCitedOperatingCautions(content)) {
+        addCandidate(caution, 'operating_caution');
       }
     }
   }
-  return proseWarning ?? operatingCaution;
+
+  if (collected.length === 0) return null;
+
+  const hasTurnContext = Boolean(options?.question?.trim() || options?.answerText?.trim());
+  const tierRank = (tier: SafetyCandidateTier): number =>
+    tier === 'explicit_marker' ? 0 : tier === 'prose_warning' ? 1 : 2;
+
+  if (!hasTurnContext) {
+    collected.sort(
+      (a, b) =>
+        tierRank(a.tier) - tierRank(b.tier) ||
+        a.citationOrder - b.citationOrder ||
+        a.seq - b.seq,
+    );
+    return collected[0].notice;
+  }
+
+  const questionText = options?.question ?? '';
+  const answerText = options?.answerText ?? '';
+  const questionTokens = topicTokens(questionText);
+  const answerTokens = topicTokens(answerText);
+  const previouslyShownKeys = new Set((options?.previouslyShown ?? []).map(previouslyShownKey));
+
+  interface ScoredCandidate {
+    candidate: SafetyCandidate;
+    priorityBucket: number;
+    relevanceScore: number;
+  }
+
+  const scored: ScoredCandidate[] = [];
+  for (const candidate of collected) {
+    const stmtTokens = topicTokens(candidate.notice.statement);
+    const ctxTokens = topicTokens(candidate.contextText);
+    const qStmtOverlap = overlapCount(stmtTokens, questionTokens);
+    const aStmtOverlap = overlapCount(stmtTokens, answerTokens);
+    const qCtxOverlap = overlapCount(ctxTokens, questionTokens);
+    const aCtxOverlap = overlapCount(ctxTokens, answerTokens);
+    const quoted = statementQuotedInAnswer(answerText, candidate.notice.statement);
+
+    const isExplicitLethal =
+      candidate.tier === 'explicit_marker' &&
+      (candidate.notice.marker === 'DANGER' ||
+        candidate.notice.marker === 'SHOCK HAZARD' ||
+        candidate.notice.marker === 'BURN HAZARD' ||
+        LETHAL_STATEMENT_RE.test(candidate.notice.statement));
+    const isLethalProse =
+      candidate.tier === 'prose_warning' && LETHAL_STATEMENT_RE.test(candidate.notice.statement);
+    const isGenericNotice = candidate.tier === 'explicit_marker' && stmtTokens.size === 0;
+
+    const strongAnswerMatch =
+      quoted ||
+      (aStmtOverlap >= 2 && stmtTokens.size > 0 && aStmtOverlap / stmtTokens.size >= 0.4) ||
+      (qCtxOverlap + aCtxOverlap > 0 && (aStmtOverlap > 0 || isGenericNotice));
+    const directTopicMatch = qStmtOverlap > 0 || strongAnswerMatch;
+
+    const alreadyShown = previouslyShownKeys.has(previouslyShownKey(candidate.notice));
+    if (alreadyShown && qStmtOverlap === 0 && qCtxOverlap === 0 && !quoted) {
+      continue;
+    }
+
+    if (!isExplicitLethal && !directTopicMatch && !isGenericNotice && !isLethalProse) {
+      continue;
+    }
+
+    const priorityBucket = isExplicitLethal ? 0 : directTopicMatch ? 1 : 2;
+    const relevanceScore =
+      (quoted ? 6 : 0) + qStmtOverlap * 4 + aStmtOverlap * 2 + qCtxOverlap * 2 + aCtxOverlap;
+
+    scored.push({ candidate, priorityBucket, relevanceScore });
+  }
+
+  if (scored.length === 0) return null;
+
+  scored.sort(
+    (a, b) =>
+      a.priorityBucket - b.priorityBucket ||
+      b.relevanceScore - a.relevanceScore ||
+      tierRank(a.candidate.tier) - tierRank(b.candidate.tier) ||
+      a.candidate.citationOrder - b.candidate.citationOrder ||
+      a.candidate.seq - b.candidate.seq,
+  );
+  return scored[0].candidate.notice;
 }

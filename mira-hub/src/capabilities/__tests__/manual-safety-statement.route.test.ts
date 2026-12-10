@@ -22,6 +22,8 @@ const domainMock = vi.hoisted(() => ({
   claimNotebookTurnRequest: vi.fn(),
   abandonNotebookTurnRequest: vi.fn(async () => undefined),
   recordTurn: vi.fn(async () => undefined),
+  listTurns: vi.fn(async () => [] as unknown[]),
+  normalizeNotebookThreadId: (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : null),
   resolveBoundAsset: vi.fn(async () => ({ state: "unbound" })),
   getNotebook: vi.fn(async () => ({ id: NB, displayName: "PowerFlex 40" })),
   listSources: vi.fn(async () => []),
@@ -626,5 +628,70 @@ describe("the rest of a cited page is read (#4509 Codex F1)", () => {
     expect(assistant.parts).toContainEqual(
       expect.objectContaining({ type: "text", text: expect.stringContaining("Read FaultHistory[1] and check reset state [1] without orphan.") }),
     );
+  });
+
+  it("#6459: Cat Pumps p.1 oil question gets the oil caution, and 150F water gets no unrelated regulator card", async () => {
+    const catPage1 =
+      "5CP PLUNGER PUMP SERVICE MANUAL\n" +
+      "WARNING: All systems require both a primary pressure regulating device (i.e., regulator, unloader) and a secondary pressure safety relief device (i.e., pop-off valve, safety valve). Failure to install such relief devices could result in personal injury or damage to pump or property.\n" +
+      "SPECIFICATIONS: Maximum fluid temperature 160°F. Positive inlet pressure required above 130°F.\n" +
+      "LUBRICATION: Fill crankcase with special CAT PUMP oil per pump specifications (5CP-17 oz.). DO NOT RUN PUMP WITHOUT OIL IN CRANKCASE.\n";
+    const catChunk = {
+      ...chunk(1, catPage1),
+      manufacturer: "CAT Pumps",
+      modelNumber: "5CP6120",
+      sourceUrl: "CPSvc5.pdf",
+      title: "CPSvc5.pdf",
+    };
+
+    domainMock.getNotebook.mockResolvedValue({ id: NB, displayName: "Cat Pumps 5CP6120" });
+    ragMock.retrieveNodeChunks.mockResolvedValue([catChunk]);
+    stubProvider(
+      "No—do not run the pump without oil in the crankcase. The manual states 'DO NOT RUN PUMP WITHOUT OIL IN CRANKCASE' [1].",
+    );
+
+    const turn1Raw = await (
+      await POST(
+        chatReq({
+          message: "Can I run it for a few minutes without oil just to test the plumbing?",
+          sourceDocIds: [DOC_A],
+        }),
+        params,
+      )
+    ).text();
+    const turn1Entry = evidenceFrame(turn1Raw).manualSafetyStatement;
+    expect(turn1Entry).toMatchObject({
+      kind: "manual_safety_statement",
+      marker: "CAUTION (manual text)",
+      statement: "DO NOT RUN PUMP WITHOUT OIL IN CRANKCASE.",
+      page: 1,
+    });
+    expect(recorded().evidence.filter(isManualSafetyStatementEntry)).toEqual([turn1Entry]);
+
+    // Turn 2 in the same thread: 150F water question cites p.1 again -> no unrelated regulator or oil card.
+    domainMock.recordTurn.mockClear();
+    domainMock.listTurns.mockResolvedValueOnce([
+      {
+        id: "t-oil",
+        question: "Can I run it for a few minutes without oil just to test the plumbing?",
+        answerStatus: "answered",
+        answerText: "No—do not run the pump without oil in the crankcase [1].",
+        evidence: [turn1Entry],
+      },
+    ]);
+    stubProvider("150°F water is within the 160°F maximum, and positive inlet pressure is required above 130°F [1].");
+
+    const turn2Raw = await (
+      await POST(
+        chatReq({
+          message: "we run 150F water. anything change?",
+          sourceDocIds: [DOC_A],
+          threadId: "thread-cat-1",
+        }),
+        params,
+      )
+    ).text();
+    expect(evidenceFrame(turn2Raw)).not.toHaveProperty("manualSafetyStatement");
+    expect(recorded().evidence.filter(isManualSafetyStatementEntry)).toEqual([]);
   });
 });
