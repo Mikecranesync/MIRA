@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  APPROVED_PACK_PROVENANCE_TIERS,
   extractCodeTokens,
+  itemMatchesNamedModels,
   lookupOemConceptCrosswalk,
   lookupOemPackItems,
   oemPackItemsToManualChunks,
@@ -60,7 +62,7 @@ describe("lookupOemPackItems", () => {
     const items = await lookupOemPackItems(
       { query } as OemPackQueryable,
       "Magnetek overcurrent",
-      { manufacturer: "Magnetek", kind: "fault", limit: 5 },
+      { manufacturer: "Magnetek", kind: "fault", approvedOnly: true, limit: 5 },
     );
 
     expect(items).toHaveLength(1);
@@ -73,9 +75,61 @@ describe("lookupOemPackItems", () => {
       rank: 2.5,
     });
     const [sql, params] = query.mock.calls[0];
-    expect(sql).toContain("lower(i.manufacturer) LIKE $3");
-    expect(sql).toContain("lower(i.kind) = $4");
-    expect(params).toEqual(["Magnetek overcurrent", [], "%magnetek%", "fault", 5]);
+    expect(sql).toContain("lower(i.provenance_tier) = ANY($3::text[])");
+    expect(sql).toContain("lower(i.manufacturer) LIKE $4");
+    expect(sql).toContain("lower(i.kind) = $5");
+    expect(sql).not.toContain("OR (cardinality($2::text[])");
+    expect(params).toEqual([
+      "Magnetek overcurrent",
+      [],
+      [...APPROVED_PACK_PROVENANCE_TIERS],
+      "%magnetek%",
+      "fault",
+      5,
+    ]);
+  });
+
+  it("rejects wrong-series same-vendor rows when the query names a specific model (F1)", async () => {
+    const query = vi.fn().mockResolvedValue({
+      rows: [
+        {
+          id: 101,
+          doc_id: "ROCKWELL_PF525",
+          manufacturer: "Rockwell Automation",
+          series: "PowerFlex 525",
+          kind: "fault",
+          code: "F004",
+          title: "UnderVoltage",
+          body: "DC bus voltage fell below minimum.",
+          pdf_page: "159",
+          printed_page: "159",
+          excerpt: "F004 UnderVoltage",
+          provenance_tier: "colab_verified",
+          concepts: "fault:undervoltage",
+          rank: 2.5,
+        },
+      ],
+    });
+
+    const items = await lookupOemPackItems(
+      { query } as OemPackQueryable,
+      "PowerFlex 755 F004 fault",
+      { manufacturer: "Rockwell Automation", approvedOnly: true, limit: 6 },
+    );
+
+    expect(items).toEqual([]);
+    expect(
+      itemMatchesNamedModels(
+        { docId: "ROCKWELL_PF525", manufacturer: "Rockwell Automation", series: "PowerFlex 525" },
+        ["POWERFLEX 755"],
+      ),
+    ).toBe(false);
+    expect(
+      itemMatchesNamedModels(
+        { docId: "ROCKWELL_PF755", manufacturer: "Rockwell Automation", series: "PowerFlex 755" },
+        ["POWERFLEX 755"],
+      ),
+    ).toBe(true);
   });
 
   it("fails open with [] when migration 121 tables do not exist yet (42P01)", async () => {

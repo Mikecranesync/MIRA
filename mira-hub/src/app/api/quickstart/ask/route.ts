@@ -12,7 +12,7 @@ import {
   type ManualChunk,
   type ManualSource,
 } from "@/lib/manual-rag";
-import { lookupOemPackItems, oemPackItemsToManualChunks } from "@/lib/oem-pack-lookup";
+import { lookupOemPackItems, oemPackItemsToManualChunks } from "@/capabilities/oem-pack-lookup";
 import { stripConflictingVendors } from "@/lib/vendor-relevance";
 import {
   flagDirectiveFor, matchActiveSafetyIncidents, matchSafetyStop, safetyFlagHeaders, withSafetyFlag,

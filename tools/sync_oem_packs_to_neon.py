@@ -115,8 +115,40 @@ def load_sqlite_snapshot(sqlite_path: Path) -> PackSnapshot:
     )
 
 
+def validate_snapshot(snapshot: PackSnapshot) -> None:
+    """Validate internal referential integrity before touching Postgres."""
+    manifest_ids = {m[0] for m in snapshot.manifests}
+    item_ids = {i[0] for i in snapshot.items}
+    concept_ids = {c[0] for c in snapshot.concepts}
+
+    for item in snapshot.items:
+        if item[1] not in manifest_ids:
+            raise ValueError(f"pack_item {item[0]} references missing doc_id {item[1]!r}")
+
+    for mapping in snapshot.mappings:
+        if mapping[1] not in concept_ids:
+            raise ValueError(
+                f"concept_mapping {mapping[0]} references missing concept_id {mapping[1]!r}"
+            )
+        if mapping[2] not in manifest_ids:
+            raise ValueError(
+                f"concept_mapping {mapping[0]} references missing doc_id {mapping[2]!r}"
+            )
+        if mapping[4] not in item_ids:
+            raise ValueError(
+                f"concept_mapping {mapping[0]} references missing item_id {mapping[4]!r}"
+            )
+
+
 def sync_snapshot_to_postgres(snapshot: PackSnapshot, dsn: str) -> dict[str, int]:
-    """Upsert the snapshot into Postgres in a single atomic transaction."""
+    """Atomically reconcile the authoritative snapshot into Postgres in one transaction.
+
+    Validates all references before opening a write transaction, then replaces the
+    catalog tables in FK-safe order inside a single transaction so withdrawn items
+    and stale reused-ID crosswalk links can never survive.
+    """
+    validate_snapshot(snapshot)
+
     import psycopg2
     from psycopg2.extras import execute_values
 
@@ -124,6 +156,11 @@ def sync_snapshot_to_postgres(snapshot: PackSnapshot, dsn: str) -> dict[str, int
     try:
         with conn:
             with conn.cursor() as cur:
+                cur.execute("DELETE FROM oem_concept_mappings")
+                cur.execute("DELETE FROM oem_canonical_concepts")
+                cur.execute("DELETE FROM oem_pack_items")
+                cur.execute("DELETE FROM oem_pack_manifests")
+
                 if snapshot.manifests:
                     execute_values(
                         cur,
@@ -131,13 +168,6 @@ def sync_snapshot_to_postgres(snapshot: PackSnapshot, dsn: str) -> dict[str, int
                         INSERT INTO oem_pack_manifests
                             (doc_id, manufacturer, series, pdf_sha256, trust_tier, source_file, synced_at)
                         VALUES %s
-                        ON CONFLICT (doc_id) DO UPDATE SET
-                            manufacturer = EXCLUDED.manufacturer,
-                            series = EXCLUDED.series,
-                            pdf_sha256 = EXCLUDED.pdf_sha256,
-                            trust_tier = EXCLUDED.trust_tier,
-                            source_file = EXCLUDED.source_file,
-                            synced_at = now()
                         """,
                         snapshot.manifests,
                         template="(%s, %s, %s, %s, %s, %s, now())",
@@ -152,19 +182,6 @@ def sync_snapshot_to_postgres(snapshot: PackSnapshot, dsn: str) -> dict[str, int
                             (id, doc_id, manufacturer, series, kind, code, title, body,
                              pdf_page, printed_page, excerpt, provenance_tier, concepts)
                         VALUES %s
-                        ON CONFLICT (id) DO UPDATE SET
-                            doc_id = EXCLUDED.doc_id,
-                            manufacturer = EXCLUDED.manufacturer,
-                            series = EXCLUDED.series,
-                            kind = EXCLUDED.kind,
-                            code = EXCLUDED.code,
-                            title = EXCLUDED.title,
-                            body = EXCLUDED.body,
-                            pdf_page = EXCLUDED.pdf_page,
-                            printed_page = EXCLUDED.printed_page,
-                            excerpt = EXCLUDED.excerpt,
-                            provenance_tier = EXCLUDED.provenance_tier,
-                            concepts = EXCLUDED.concepts
                         """,
                         snapshot.items,
                         page_size=500,
@@ -176,9 +193,6 @@ def sync_snapshot_to_postgres(snapshot: PackSnapshot, dsn: str) -> dict[str, int
                         """
                         INSERT INTO oem_canonical_concepts (concept_id, kind, label)
                         VALUES %s
-                        ON CONFLICT (concept_id) DO UPDATE SET
-                            kind = EXCLUDED.kind,
-                            label = EXCLUDED.label
                         """,
                         snapshot.concepts,
                         page_size=250,
@@ -192,16 +206,6 @@ def sync_snapshot_to_postgres(snapshot: PackSnapshot, dsn: str) -> dict[str, int
                             (id, concept_id, doc_id, series, item_id, code, title,
                              page_ref, excerpt, provenance_tier)
                         VALUES %s
-                        ON CONFLICT (id) DO UPDATE SET
-                            concept_id = EXCLUDED.concept_id,
-                            doc_id = EXCLUDED.doc_id,
-                            series = EXCLUDED.series,
-                            item_id = EXCLUDED.item_id,
-                            code = EXCLUDED.code,
-                            title = EXCLUDED.title,
-                            page_ref = EXCLUDED.page_ref,
-                            excerpt = EXCLUDED.excerpt,
-                            provenance_tier = EXCLUDED.provenance_tier
                         """,
                         snapshot.mappings,
                         page_size=500,

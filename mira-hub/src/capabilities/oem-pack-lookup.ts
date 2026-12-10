@@ -8,9 +8,17 @@
  */
 
 import type { Pool, PoolClient } from "pg";
-import type { ManualChunk } from "@/lib/manual-rag";
+import { approvalGateEnabled, type ManualChunk } from "@/lib/manual-rag";
+import { modelIdentitiesInText } from "@/capabilities/model-token";
 
 export type OemPackQueryable = Pick<Pool, "query"> | Pick<PoolClient, "query">;
+
+export const APPROVED_PACK_PROVENANCE_TIERS = [
+  "verified",
+  "colab_verified",
+  "approved",
+  "human_approved",
+] as const;
 
 export interface OemPackItem {
   id: number;
@@ -33,6 +41,10 @@ export interface OemPackLookupOptions {
   manufacturer?: string | null;
   series?: string | null;
   kind?: string | null;
+  /** Explicit model identities named in the question; when non-empty, rows from other models are rejected. */
+  modelIdentities?: string[] | null;
+  /** Enforce shared-source approval gate (defaults to `approvalGateEnabled()`). */
+  approvedOnly?: boolean;
   limit?: number;
 }
 
@@ -62,6 +74,28 @@ function clampLimit(limit: number | undefined): number {
   return Math.max(1, Math.min(MAX_LIMIT, Math.trunc(limit)));
 }
 
+function normToken(s: string): string {
+  return (s || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+}
+
+/**
+ * Check whether an OEM pack item is applicable to the model(s) named in the
+ * technician's question. When the question names a specific model (e.g.
+ * `PowerFlex 755`), rows belonging to another model (e.g. `PowerFlex 525`)
+ * must be excluded rather than cited via a shared fault code.
+ */
+export function itemMatchesNamedModels(item: Pick<OemPackItem, "docId" | "manufacturer" | "series">, namedModels: string[]): boolean {
+  if (!namedModels.length) return true;
+  const itemText = `${item.manufacturer} ${item.series} ${item.docId}`;
+  const itemIds = new Set(Array.from(modelIdentitiesInText(itemText), normToken));
+  const itemNorm = normToken(itemText);
+  return namedModels.some((m) => {
+    const nm = normToken(m);
+    if (!nm) return false;
+    return itemIds.has(nm) || itemNorm.includes(nm);
+  });
+}
+
 /**
  * Extract likely fault/parameter code tokens (e.g. `F004`, `P01.12`, `F30011`,
  * `2202`, `r2131`) from a technician's free-text query for exact-code boosting.
@@ -83,7 +117,8 @@ export function extractCodeTokens(query: string): string[] {
 
 /**
  * Search compiled OEM pack items by free text (covering manufacturer, series,
- * code, title, body, and concepts) with optional exact-code boost and filters.
+ * code, title, body, and concepts) with exact-code ranking boost, shared-source
+ * approval enforcement, and model-applicability filtering.
  */
 export async function lookupOemPackItems(
   db: OemPackQueryable,
@@ -95,10 +130,20 @@ export async function lookupOemPackItems(
   if (!trimmed) return [];
 
   const limit = clampLimit(options.limit);
+  const approvedOnly = options.approvedOnly ?? approvalGateEnabled();
+  const namedModels =
+    options.modelIdentities != null
+      ? options.modelIdentities.filter(Boolean)
+      : Array.from(modelIdentitiesInText(trimmed));
+
   const codeTokens = extractCodeTokens(trimmed);
   const params: unknown[] = [trimmed, codeTokens];
   const filters: string[] = [];
 
+  if (approvedOnly) {
+    params.push([...APPROVED_PACK_PROVENANCE_TIERS]);
+    filters.push(`lower(i.provenance_tier) = ANY($${params.length}::text[])`);
+  }
   if (options.manufacturer && options.manufacturer.trim()) {
     params.push(`%${options.manufacturer.trim().toLowerCase()}%`);
     filters.push(`lower(i.manufacturer) LIKE $${params.length}`);
@@ -112,7 +157,9 @@ export async function lookupOemPackItems(
     filters.push(`lower(i.kind) = $${params.length}`);
   }
 
-  params.push(limit);
+  // Fetch extra candidates when post-filtering by named models so we still fill `limit`.
+  const sqlLimit = namedModels.length > 0 ? Math.min(MAX_LIMIT, limit * 3) : limit;
+  params.push(sqlLimit);
   const limitParam = `$${params.length}`;
   const whereExtra = filters.length > 0 ? `AND ${filters.join(" AND ")}` : "";
 
@@ -139,10 +186,7 @@ export async function lookupOemPackItems(
         + CASE WHEN lower(i.code) = ANY($2::text[]) THEN 2.0 ELSE 0.0 END
       ) AS rank
     FROM oem_pack_items i, q
-    WHERE (
-      i.search_tsv @@ q.tsq
-      OR (cardinality($2::text[]) > 0 AND lower(i.code) = ANY($2::text[]))
-    )
+    WHERE i.search_tsv @@ q.tsq
     ${whereExtra}
     ORDER BY rank DESC, i.id ASC
     LIMIT ${limitParam}
@@ -150,7 +194,7 @@ export async function lookupOemPackItems(
 
   try {
     const res = await db.query(sql, params);
-    return (res.rows as Record<string, unknown>[]).map((r) => ({
+    const mapped = (res.rows as Record<string, unknown>[]).map((r) => ({
       id: Number(r.id),
       docId: String(r.doc_id ?? ""),
       manufacturer: String(r.manufacturer ?? ""),
@@ -166,6 +210,10 @@ export async function lookupOemPackItems(
       concepts: String(r.concepts ?? ""),
       rank: Number(r.rank ?? 0),
     }));
+    const filtered = namedModels.length > 0
+      ? mapped.filter((item) => itemMatchesNamedModels(item, namedModels))
+      : mapped;
+    return filtered.slice(0, limit);
   } catch (err) {
     if (isUndefinedTableError(err)) {
       return [];
@@ -181,20 +229,27 @@ export async function lookupOemPackItems(
 export async function lookupOemConceptCrosswalk(
   db: OemPackQueryable,
   conceptId: string,
-  options: { targetSeries?: string | null; limit?: number } = {},
+  options: { targetSeries?: string | null; approvedOnly?: boolean; limit?: number } = {},
 ): Promise<OemCrosswalkEntry[]> {
   if (!db || typeof db.query !== "function") return [];
   const trimmed = (conceptId || "").trim();
   if (!trimmed) return [];
 
   const limit = clampLimit(options.limit ?? 20);
+  const approvedOnly = options.approvedOnly ?? approvalGateEnabled();
   const params: unknown[] = [trimmed];
-  let seriesFilter = "";
+  const filters: string[] = [];
+
+  if (approvedOnly) {
+    params.push([...APPROVED_PACK_PROVENANCE_TIERS]);
+    filters.push(`lower(m.provenance_tier) = ANY($${params.length}::text[])`);
+  }
   if (options.targetSeries && options.targetSeries.trim()) {
     params.push(`%${options.targetSeries.trim().toLowerCase()}%`);
-    seriesFilter = `AND lower(m.series) LIKE $${params.length}`;
+    filters.push(`lower(m.series) LIKE $${params.length}`);
   }
   params.push(limit);
+  const whereExtra = filters.length > 0 ? `AND ${filters.join(" AND ")}` : "";
 
   const sql = `
     SELECT
@@ -211,7 +266,7 @@ export async function lookupOemConceptCrosswalk(
     JOIN oem_canonical_concepts c ON c.concept_id = m.concept_id
     LEFT JOIN oem_pack_manifests p ON p.doc_id = m.doc_id
     WHERE lower(m.concept_id) = lower($1)
-    ${seriesFilter}
+    ${whereExtra}
     ORDER BY m.series ASC, m.code ASC
     LIMIT $${params.length}
   `;
@@ -263,7 +318,9 @@ export function oemPackItemsToManualChunks(items: OemPackItem[]): ManualChunk[] 
       chunkIndex: null,
       title: `${item.manufacturer} ${item.series}`.trim() || item.docId,
       rank: item.rank,
-      verified: item.provenanceTier === "colab_verified" || item.provenanceTier === "verified",
+      verified: APPROVED_PACK_PROVENANCE_TIERS.includes(
+        item.provenanceTier.toLowerCase() as (typeof APPROVED_PACK_PROVENANCE_TIERS)[number],
+      ),
     };
   });
 }

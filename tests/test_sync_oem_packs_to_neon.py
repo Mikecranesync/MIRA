@@ -109,3 +109,43 @@ def test_main_errors_cleanly_without_neon_dsn(
     monkeypatch.delenv("NEON_DATABASE_URL", raising=False)
     rc = sync_mod.main(["--sqlite-path", str(db)])
     assert rc == 2
+
+
+def test_validate_snapshot_rejects_dangling_mapping_item_id() -> None:
+    bad = sync_mod.PackSnapshot(
+        manifests=[("DOC1", "Magnetek", "G+ Mini", "sha", "colab_verified", "g.pdf")],
+        items=[
+            (
+                1,
+                "DOC1",
+                "Magnetek",
+                "G+ Mini",
+                "fault",
+                "OC",
+                "Overcurrent",
+                "body",
+                "41",
+                "4-3",
+                "ex",
+                "colab_verified",
+                "",
+            )
+        ],
+        concepts=[("fault:overcurrent", "fault", "Overcurrent")],
+        mappings=[
+            (
+                10,
+                "fault:overcurrent",
+                "DOC1",
+                "G+ Mini",
+                999,
+                "OC",
+                "Overcurrent",
+                "p.41",
+                "ex",
+                "colab_verified",
+            )
+        ],
+    )
+    with pytest.raises(ValueError, match="missing item_id 999"):
+        sync_mod.validate_snapshot(bad)
