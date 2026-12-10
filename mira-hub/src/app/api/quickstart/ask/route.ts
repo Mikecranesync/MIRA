@@ -12,6 +12,7 @@ import {
   type ManualChunk,
   type ManualSource,
 } from "@/lib/manual-rag";
+import { lookupOemPackItems, oemPackItemsToManualChunks } from "@/lib/oem-pack-lookup";
 import { stripConflictingVendors } from "@/lib/vendor-relevance";
 import {
   flagDirectiveFor, matchActiveSafetyIncidents, matchSafetyStop, safetyFlagHeaders, withSafetyFlag,
@@ -183,6 +184,24 @@ export async function POST(req: Request) {
   } catch (err) {
     console.error("[quickstart/ask] retrieval failed:", err);
     // Continue — the model can still refuse with no context.
+  }
+
+  // Fallback to the compiled ALLDATA OEM pack catalog (migration 121) when
+  // `knowledge_entries` has no matching chunks yet. Fail-open if unmigrated.
+  if (chunks.length === 0) {
+    try {
+      const packItems = await withTenantContext(quickstartTenantId(), async (client) =>
+        lookupOemPackItems(client, searchQuery, {
+          manufacturer,
+          limit: 6,
+        }),
+      );
+      if (packItems.length > 0) {
+        chunks = oemPackItemsToManualChunks(packItems);
+      }
+    } catch (err) {
+      console.error("[quickstart/ask] oem pack lookup failed:", err);
+    }
   }
 
   // Cross-vendor conflict strip (mirrors rag_worker.CROSS_VENDOR_FILTER): the
