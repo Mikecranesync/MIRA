@@ -163,3 +163,81 @@ jobs:
           path: mira-hub/test-results/
           retention-days: 7
           if-no-files-found: ignore
+
+      - name: Notify external tester bot
+        if: always() && !cancelled() && steps.prod_health.outputs.sha != ''
+        env:
+          WEBHOOK_URL: ${{ secrets.PROD_DEPLOY_WEBHOOK_URL }}
+          WEBHOOK_KEY: ${{ secrets.PROD_DEPLOY_WEBHOOK_KEY }}
+          DEPLOYED_SHA: ${{ steps.prod_health.outputs.sha }}
+          DEPLOYED_VERSION: ${{ steps.prod_health.outputs.version }}
+          SURFACE_OUTCOME: ${{ steps.surface.outcome }}
+          SMOKE_OUTCOME: ${{ steps.smoke.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          REPO: ${{ github.repository }}
+        run: |
+          set +e  # Never fail this step
+          
+          # Mask secrets before any output
+          if [ -n "$WEBHOOK_URL" ]; then
+            echo "::add-mask::$WEBHOOK_URL"
+          fi
+          if [ -n "$WEBHOOK_KEY" ]; then
+            echo "::add-mask::$WEBHOOK_KEY"
+          fi
+          
+          # Exit gracefully if secrets are unset
+          if [ -z "$WEBHOOK_URL" ] || [ -z "$WEBHOOK_KEY" ]; then
+            echo "PROD_DEPLOY_WEBHOOK_URL or PROD_DEPLOY_WEBHOOK_KEY not configured — skipping notification"
+            exit 0
+          fi
+          
+          # Determine overall SAT result
+          if [ "$SURFACE_OUTCOME" = "success" ] && [ "$SMOKE_OUTCOME" = "success" ]; then
+            SAT_RESULT="success"
+          else
+            SAT_RESULT="failure"
+          fi
+          
+          # Build JSON payload
+          TIMESTAMP="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          PAYLOAD="$(cat <<EOF
+          {
+            "sha": "$DEPLOYED_SHA",
+            "version": ${DEPLOYED_VERSION:+\"$DEPLOYED_VERSION\"},
+            "sat_result": "$SAT_RESULT",
+            "run_url": "$RUN_URL",
+            "repo": "$REPO",
+            "timestamp": "$TIMESTAMP"
+          }
+          EOF
+          )"
+          
+          # POST with retry (max 3 attempts, 15s timeout)
+          SUCCESS=false
+          for attempt in 1 2 3; do
+            echo "Webhook notification attempt $attempt..."
+            HTTP_CODE=$(curl -sf --max-time 15 \
+              -X POST \
+              -H "Authorization: Bearer $WEBHOOK_KEY" \
+              -H "Content-Type: application/json" \
+              -d "$PAYLOAD" \
+              -o /dev/null \
+              -w "%{http_code}" \
+              "$WEBHOOK_URL" 2>/dev/null || echo "000")
+            
+            if [ "$HTTP_CODE" -ge 200 ] && [ "$HTTP_CODE" -lt 300 ]; then
+              echo "Webhook notification sent successfully (HTTP $HTTP_CODE)"
+              SUCCESS=true
+              break
+            else
+              echo "Warning: webhook returned HTTP $HTTP_CODE"
+              [ $attempt -lt 3 ] && sleep 2
+            fi
+          done
+          
+          if [ "$SUCCESS" = "false" ]; then
+            echo "Warning: webhook notification failed after 3 attempts (non-fatal)"
+          fi
+          
+          exit 0  # Always succeed
