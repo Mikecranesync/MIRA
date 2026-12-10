@@ -50,7 +50,7 @@ vi.mock("@/lib/db", () => ({ default: poolMock }));
 
 import { POST } from "@/app/api/equipment-notebooks/[id]/chat/route";
 import { ENERGIZED_ELECTRICAL_HAZARD } from "@/lib/safety-classifier";
-import { extractManualSafetyStatement, manualSafetyStatementForCitations } from "@/capabilities/manual-safety-statement";
+import { compareRanks, extractManualSafetyStatement, manualSafetyStatementForCitations } from "@/capabilities/manual-safety-statement";
 import { isManualSafetyStatementEntry } from "@/lib/notebook-chat-types";
 import { readNotebookStream, splitEvidence } from "@/components/equipment/notebook-chat-utils";
 import { lifecycleFromStream, partsFromStream, turnsFromPersisted } from "@/factorylm-ui/to-interaction";
@@ -470,7 +470,7 @@ describe("the rest of a cited page is read (#4509 Codex F1)", () => {
     expect(ragMock.retrieveCitedPageChunks.mock.calls[0].slice(1)).toEqual([
       expect.any(String),
       [{ docId: DOC_A, sourceUrl: "pf40.pdf", page: 73 }],
-      { approvedSourceDocIds: [DOC_A], relevance: expect.any(Function) },
+      { approvedSourceDocIds: [DOC_A], rank: expect.any(Function) },
     ]);
     const entries = recorded().evidence.filter(isManualSafetyStatementEntry);
     expect(entries).toEqual([expect.objectContaining({ marker: "ATTENTION", sourceCitationId: "1", page: 73 })]);
@@ -737,9 +737,9 @@ describe("the rest of a cited page is read (#4509 Codex F1)", () => {
     await (
       await POST(chatReq({ message: "Can I run it for a few minutes without oil just to test the plumbing?", sourceDocIds: [DOC_A] }), params)
     ).text();
-    const opts = ragMock.retrieveCitedPageChunks.mock.calls[0][3] as { relevance: (content: string) => number };
-    const oil = opts.relevance("LUBRICATION: Fill crankcase with special CAT PUMP oil. DO NOT RUN PUMP WITHOUT OIL IN CRANKCASE.");
-    const regulator = opts.relevance("WARNING: All systems require both a primary pressure regulating device and a secondary pressure safety relief device.");
-    expect(oil).toBeGreaterThan(regulator);
+    const opts = (ragMock.retrieveCitedPageChunks.mock.calls[0] as unknown[])[3] as { rank: (row: { content: string }) => number[] };
+    const oil = opts.rank({ content: "LUBRICATION: Fill crankcase with special CAT PUMP oil. DO NOT RUN PUMP WITHOUT OIL IN CRANKCASE." });
+    const regulator = opts.rank({ content: "WARNING: All systems require both a primary pressure regulating device and a secondary pressure safety relief device." });
+    expect(compareRanks(oil, regulator)).toBeLessThan(0);
   });
 });

@@ -32,7 +32,7 @@ import { modelVisibleChunks, neutralizeReferenceText } from "@/capabilities/cont
 import { confirmedCatalogNumber } from "@/capabilities/notebook-manual-identity";
 import { embedQueryDetailed, hybridRetrievalEnabled, rrfMerge, vectorLiteral } from "@/capabilities/hybrid-retrieval";
 import { setSpanAttrs } from "@/capabilities/observability/tracing";
-import { extractCitedOperatingCaution, extractManualSafetyStatement, FUEL_GAS_SAFETY_PATTERN, OPERATING_CAUTION_PATTERN } from "@/capabilities/manual-safety-statement";
+import { compareRanks, extractCitedOperatingCaution, extractManualSafetyStatement, FUEL_GAS_SAFETY_PATTERN, OPERATING_CAUTION_PATTERN } from "@/capabilities/manual-safety-statement";
 import {
   keepWhatPlainSearchKept,
   logRerankFallback,
@@ -3692,8 +3692,8 @@ export const CITED_PAGE_DEADLINE_MS = 4_000;
  * the page's only WARNING): only chunks matching CANDIDATE_PATTERN are read, in keyset batches of
  * CITED_PAGE_BATCH ordered by id, each under a transaction-local statement timeout. Every chunk
  * that yields a statement is a candidate; each cited page returns its best
- * CITED_PAGE_CHUNKS_PER_PAGE, ranked by `opts.relevance` (this turn), then explicit warnings ahead
- * of inferred warnings and operating notes, then read order. A page can print several, in separate
+ * CITED_PAGE_CHUNKS_PER_PAGE, ranked by `opts.rank` (the selector's own order for this turn; explicit warnings
+ * first when absent), then read order. A page can print several, in separate
  * chunks, and the selector chooses the one the turn is about (#6472 r1 F1, r2 F1).
  * The scan reads every candidate of the cited pages and stops only when they are exhausted or at
  * CITED_PAGE_DEADLINE_MS: stopping at the first warning dropped the relevant one in a later batch.
@@ -3703,7 +3703,7 @@ export async function retrieveCitedPageChunks(
   client: Pick<PoolClient, "query">,
   tenantId: string,
   pages: readonly CitedPageRef[],
-  opts: { approvedSourceDocIds?: string[]; now?: () => number; relevance?: (content: string) => number } = {},
+  opts: { approvedSourceDocIds?: string[]; now?: () => number; rank?: (row: { content: string; docId?: string | null; page?: number | null }) => readonly number[] } = {},
 ): Promise<Array<{ content: string; sourceUrl: string; sourcePage: number; docId?: string; pageChunkOrder?: number | null }>> {
   if (pages.length === 0) return [];
   const base: unknown[] = [
@@ -3721,15 +3721,16 @@ export async function retrieveCitedPageChunks(
   const keyOf = (doc: string, url: string, page: number) => `${doc}\u0000${url}\u0000${page}`;
   type PageRow = { content: string; sourceUrl: string; sourcePage: number; docId?: string; pageChunkOrder?: number | null };
   // #6472 r2 F1: every statement chunk of a cited page is a candidate until the scan ends. Each page keeps
-  // its best CITED_PAGE_CHUNKS_PER_PAGE by this turn's relevance, then explicit markers, then read order, so
-  // neither an unrelated warning read first nor a run of them can push out the one the turn is about.
-  type Ranked = { row: PageRow; relevance: number; explicit: boolean; seq: number };
-  const relevanceOf = opts.relevance ?? (() => 0);
+  // its best CITED_PAGE_CHUNKS_PER_PAGE by `opts.rank` (the selector's own order for this turn), then read
+  // order, so neither an unrelated warning read first nor a run of them can push out the one the selector
+  // would choose. With no rank, explicit warnings come first, as before.
+  type Ranked = { row: PageRow; rank: readonly number[]; seq: number };
   const best = new Map<string, Ranked[]>();
   let seq = 0;
   const keep = (key: string, row: PageRow, explicit: boolean) => {
-    const list = [...(best.get(key) ?? []), { row, relevance: relevanceOf(row.content), explicit, seq: seq++ }];
-    list.sort((a, b) => b.relevance - a.relevance || Number(b.explicit) - Number(a.explicit) || a.seq - b.seq);
+    const rank = opts.rank ? opts.rank({ content: row.content, docId: row.docId, page: row.sourcePage }) : [explicit ? 0 : 1];
+    const list = [...(best.get(key) ?? []), { row, rank, seq: seq++ }];
+    list.sort((a, b) => compareRanks(a.rank, b.rank) || a.seq - b.seq);
     best.set(key, list.slice(0, CITED_PAGE_CHUNKS_PER_PAGE));
   };
   // A row that carries no document id (older callers/mocks) resolves to the ONE wanted document of that file+page.

@@ -400,9 +400,9 @@ describe("#6472 r1: review findings on question-relevant card selection", () => 
   });
 
   it("F2: a repeated non-lethal caution stays when this turn's answer is about it", () => {
-    const hot = "CAUTION: Hot surfaces can cause burns. Allow the heatsink to cool before removing the fan.";
+    const hot = "CAUTION: Hot surfaces can cause burns. Allow the heatsink to cool before removing the fan.\nFan removal: release the two clips.";
     const statement = extractManualSafetyStatement(hot)!.statement;
-    const res = manualSafetyStatementForCitations([cite("1", 1)], [page(1, hot + "\nFan removal: release the two clips.")], [], {
+    const res = manualSafetyStatementForCitations([cite("1", 1)], [page(1, hot)], [], {
       question: "What do I do next?",
       answerText: "Let the hot heatsink cool, then release the two clips and lift the fan out [1].",
       previouslyShown: [{ sourceDocId: "", page: 1, statement }],
@@ -429,6 +429,10 @@ describe("#6472 r1: review findings on question-relevant card selection", () => 
     "Safe practice: Disconnect and lock out all power first.",
     "Operator response: Leave the area and isolate the supply.",
     "Fan removal: Disconnect power and wait five minutes before releasing the clips.",
+    "Result: Severe injury or death.",
+    "HIGH VOLTAGE: Disconnect and lock out all power.",
+    "What to do: Leave the area and call your supervisor.",
+    "Fan removal: release the two clips.",
   ])("F3 r2: a labelled instruction after the first DANGER sentence stays in the card — %s", (line) => {
     const got = extractManualSafetyStatement(`DANGER: Hazardous voltage is present inside the enclosure.\n${line}\n`);
     expect(got?.statement).toBe(`Hazardous voltage is present inside the enclosure. ${line}`);
@@ -439,9 +443,7 @@ describe("#6472 r1: review findings on question-relevant card selection", () => 
     "Technical Data: Maximum fluid temperature 160°F.",
     "LUBRICATION: Fill crankcase with special CAT PUMP oil.",
     "Mounting clearance: leave 2 inches above and below the cabinet.",
-    "Dimensions: 120 x 80 x 40 mm.",
-    "Ethernet Link LED: If the terminal shows a 169.254.x.x address, check the DHCP server.",
-    "Fan removal: release the two clips.",
+    "LUBRICATION: Fill crankcase with oil. DO NOT RUN PUMP WITHOUT OIL IN CRANKCASE.",
   ])(
     "F3 control: a section heading after the first sentence still ends the card — %s",
     (heading) => {

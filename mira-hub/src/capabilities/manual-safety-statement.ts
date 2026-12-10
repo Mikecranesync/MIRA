@@ -29,6 +29,8 @@ export interface ManualSafetySelectionOptions {
 
 interface ExtractedMarkerStatement extends ManualSafetyStatement {
   contextText: string;
+  /** The statement without any trailing 'aside' lines: what the card is matched to the turn by. */
+  scoreText: string;
 }
 
 // A document section heading ("SPECIFICATIONS: ", "Technical Data: ") ends a warning. A hazard
@@ -36,31 +38,37 @@ interface ExtractedMarkerStatement extends ManualSafetyStatement {
 // and must stay in the card (#6472 r1 F3): a line that opens with a condition or instruction
 // word is never a heading, whatever its case.
 //
-// #6472 r2 F3: a labelled line stays in the card when either its label or its text is part of
-// the warning. A label that names an instruction or a part of the warning ("Required Action:",
-// "Avoidance:", "Consequence:") always stays. A mixed-case topical label ("Fan removal:") stays
-// when its text carries a safety instruction (disconnect, lock out, do not, must, wait N minutes).
-// What is cut is a new subject: an ALL-CAPS section heading as manuals print them, or a topical
-// label whose text is not a safety instruction ("Ethernet Link LED: check the DHCP server").
-// Keeping those would pad the card and make an unrelated warning look relevant to the next
-// subject on the page (#5650).
+// #6472 r2 F3: a labelled line after the first warning sentence is one of three things.
+//  - 'warning': its label names a part of the warning or the hazard ("Required Action:",
+//    "Avoidance:", "HIGH VOLTAGE:"), or it is a mixed-case label whose text carries a safety
+//    instruction (disconnect, lock out, do not, must). Kept, and it counts when the card is
+//    matched to the turn.
+//  - 'section': positive evidence of a new document section, an ALL-CAPS heading ("LUBRICATION:",
+//    which may open with a prohibition of its own) or a label that names reference material
+//    ("Technical Data:", "Mounting clearance:"). It ends the card.
+//  - 'aside': any other mixed-case label ("What to do:", "Fan removal:"). There is no evidence
+//    either way, so the line stays in the card (dropping an instruction is the worse error), but
+//    it does not count when the card is matched to the turn, so a warning never looks relevant to
+//    the next subject on the page (#5650).
+// The shape below is the only gate to 'section', so this can only keep lines an earlier head cut.
 const SECTION_HEADING_SHAPE_RE =
-  /^(?:[A-Z][A-Z0-9\s/&-]{2,30}|[A-Z][A-Za-z0-9]+(?:\s+[A-Za-z0-9/&-]+){0,4}):\s/;
+  /^(?:[A-Z][A-Z0-9\s/&-]{2,30}|[A-Z][A-Za-z0-9]+(?:\s+[A-Za-z0-9/&-]+){1,4}):\s/;
 const WARNING_LEAD_IN_RE =
   /^(?:before|after|when|whenever|while|if|during|prior|to|always|never|do|unless|once|then|also|for|in|ensure|make|be|only|failure|use|keep|remove|disconnect|turn|wait|verify|check|avoid|stop|lock)\b/i;
 const WARNING_PART_LABEL_RE =
-  /\b(?:actions?|precautions?|avoid(?:ance)?|prevent(?:ion)?|consequences?|hazards?|risks?|remed(?:y|ies)|responses?|instructions?|procedures?|steps?|measures?|practices?|required|requirements?|must|important|notes?|notice|safety|safe|danger|warning|caution|attention|lock[-\s]?out|tag[-\s]?out|loto|isolation|ppe|protection|emergency|first\s+aid)\b/i;
+  /\b(?:actions?|precautions?|avoid(?:ance)?|prevent(?:ion)?|consequences?|results?|effects?|hazards?|risks?|remed(?:y|ies)|responses?|instructions?|procedures?|steps?|measures?|practices?|required|requirements?|must|important|notes?|notice|safety|safe|danger|warning|caution|attention|lock[-\s]?out|tag[-\s]?out|loto|isolation|ppe|protection|emergency|first\s+aid|shock|burns?|crush|pinch|fire|explosion|arc\s+flash|entanglement|high\s+voltage|live\s+parts|hot\s+surfaces?|moving\s+parts)\b/i;
+const REFERENCE_SECTION_LABEL_RE =
+  /\b(?:specifications?|specs?|technical\s+data|ratings?|dimensions?|clearances?|capacit(?:y|ies)|weights?|features?|overview|introduction|description|contents|index|ordering|warranty|accessories|parts(?:\s+list)?|models?|applications?|general\s+information|tables?|figures?|appendix|chapter|torque|temperatures?|pressures?|voltages?|currents?|frequenc(?:y|ies))\b/i;
 const SAFETY_INSTRUCTION_TEXT_RE =
-  /\b(?:disconnect|lock(?:ed)?[-\s]?out|tag(?:ged)?[-\s]?out|isolat(?:e|ed|ion)|de-?energi[sz]e|power\s+(?:off|down)|turn\s+off|shut\s+(?:off|down)|switch\s+off|unplug|discharged?|wait\s+(?:at\s+least\s+)?(?:\d+|one|two|three|four|five|ten)|do\s+not|never|must|shall|qualified|ppe|gloves|goggles|ventilat\w*|evacuate|keep\s+(?:clear|away|hands)|stay\s+clear)\b/i;
-const SECTION_HEADING_BREAK_RE = {
-  test: (line: string): boolean => {
-    if (!SECTION_HEADING_SHAPE_RE.test(line) || WARNING_LEAD_IN_RE.test(line)) return false;
-    const colon = line.indexOf(':');
-    const label = line.slice(0, colon);
-    if (WARNING_PART_LABEL_RE.test(label)) return false;
-    return label === label.toUpperCase() || !SAFETY_INSTRUCTION_TEXT_RE.test(line.slice(colon + 1));
-  },
-};
+  /\b(?:disconnect|lock(?:ed)?[-\s]?out|tag(?:ged)?[-\s]?out|isolat(?:e|ed|ion)|de-?energi[sz]e|power\s+(?:off|down)|turn\s+off|shut\s+(?:off|down)|switch\s+off|unplug|discharged?|wait\s+(?:at\s+least\s+)?(?:\d+|one|two|three|four|five|ten)|do\s+not|never|must|shall|qualified|ppe|gloves|goggles|ventilat\w*|evacuate|keep\s+(?:clear|away|hands)|stay\s+clear|injur\w*|death|electrocut\w*)\b/i;
+function classifyLabelledLine(line: string): 'warning' | 'section' | 'aside' {
+  if (!SECTION_HEADING_SHAPE_RE.test(line) || WARNING_LEAD_IN_RE.test(line)) return 'warning';
+  const colon = line.indexOf(':');
+  const label = line.slice(0, colon);
+  if (WARNING_PART_LABEL_RE.test(label)) return 'warning';
+  if (label === label.toUpperCase() || REFERENCE_SECTION_LABEL_RE.test(label)) return 'section';
+  return SAFETY_INSTRUCTION_TEXT_RE.test(line.slice(colon + 1)) ? 'warning' : 'aside';
+}
 
 // All-caps OEM operating prohibition printed as emphasis in manual prose,
 // e.g. "DO NOT RUN PUMP WITHOUT OIL IN CRANKCASE." (#6459).
@@ -158,19 +166,25 @@ function extractAllMarkerStatements(text: string): ExtractedMarkerStatement[] {
           for (let gap = 0; gap < 2 && start < lines.length && !lines[start].trim(); gap++) start++;
         }
         let lastConsumed = i;
+        let scoredLines: number | null = null;
         for (let j = start; j < lines.length && statementLines.join(' ').length < 500; j++) {
           const nextLine = lines[j].trim();
           if (!nextLine) break; // Stop at blank lines
+          const labelled =
+            statementLines.length > 0 &&
+            sentenceCount >= 1 &&
+            /[.!?]["')\]]*$/.test(statementLines[statementLines.length - 1])
+              ? classifyLabelledLine(nextLine)
+              : 'warning';
           if (
             statementLines.length > 0 &&
             (SAFETY_MARKERS.some((m) => new RegExp(`^[\\s\\-•*▪●■◆►▶⚠!]*(${m})(?:[:!\\s]|$)`).test(nextLine)) ||
               /^[•▪●■◆►▶]/.test(nextLine) ||
-              (sentenceCount >= 1 &&
-                /[.!?]["')\]]*$/.test(statementLines[statementLines.length - 1]) &&
-                SECTION_HEADING_BREAK_RE.test(nextLine)))
+              labelled === 'section')
           ) {
             break;
           }
+          if (labelled === 'aside' && scoredLines === null) scoredLines = statementLines.length;
           statementLines.push(nextLine);
           lastConsumed = j;
           const endsOnLine = (nextLine.match(/[.!?](?:\s|$)/g) ?? []).length;
@@ -202,7 +216,8 @@ function extractAllMarkerStatements(text: string): ExtractedMarkerStatement[] {
 
         // A marker with no statement after it is not a safety statement; keep looking.
         if (statement) {
-          results.push({ marker, statement, contextText: contextLines.join(' ') });
+          const scoreText = statementLines.slice(0, scoredLines ?? statementLines.length).join(' ');
+          results.push({ marker, statement, contextText: contextLines.join(' '), scoreText });
           i = lastConsumed;
         }
         break;
@@ -616,21 +631,6 @@ function statementQuotedInAnswer(answerText: string, statement: string): boolean
   return false;
 }
 
-/**
- * #6472 r2 F1: how much a cited-page chunk has to do with this turn, for the cited-page read to rank
- * by before its per-page budget applies. Topic words shared with the question count most, then
- * words shared with the answer, then lethal wording. Zero for every chunk when no turn is given.
- */
-export function citedPageChunkRelevance(turn: { question?: string; answerText?: string }): (content: string) => number {
-  const question = topicTokens(turn.question ?? '');
-  const answer = topicTokens(turn.answerText ?? '');
-  return (content: string): number => {
-    if (question.size === 0 && answer.size === 0) return 0;
-    const tokens = topicTokens(content);
-    return overlapCount(question, tokens) * 100 + overlapCount(answer, tokens) * 10 + (LETHAL_STATEMENT_RE.test(content) ? 1 : 0);
-  };
-}
-
 /** Parameter or code identifiers as a manual heading prints them: A092, P09.03, F0004, C1-07. */
 function parameterIds(text: string): string[] {
   return (text.match(/\b[A-Za-z]{1,3}\d?[-.]?\d{2,4}(?:\.\d{1,3})?\b/g) ?? []).map((id) => id.toLowerCase());
@@ -646,8 +646,144 @@ interface SafetyCandidate {
   notice: ManualSafetyStatementEntry;
   tier: SafetyCandidateTier;
   contextText: string;
+  /** What the statement is matched to the turn by; the statement itself when absent. */
+  scoreText?: string;
   citationOrder: number;
   seq: number;
+}
+
+const tierRank = (tier: SafetyCandidateTier): number =>
+  tier === 'explicit_marker' ? 0 : tier === 'prose_warning' ? 1 : 2;
+
+interface TurnScoring {
+  answerText: string;
+  questionTokens: Set<string>;
+  answerTokens: Set<string>;
+  turnIds: Set<string>;
+  previouslyShownKeys: Set<string>;
+}
+
+/** The turn a card is matched to, or null when the caller gave neither a question nor an answer. */
+function turnScoring(options?: ManualSafetySelectionOptions): TurnScoring | null {
+  if (!(options?.question?.trim() || options?.answerText?.trim())) return null;
+  const questionText = options?.question ?? '';
+  const answerText = options?.answerText ?? '';
+  return {
+    answerText,
+    questionTokens: topicTokens(questionText),
+    answerTokens: topicTokens(answerText),
+    turnIds: new Set(parameterIds(`${questionText} ${answerText}`)),
+    previouslyShownKeys: new Set((options?.previouslyShown ?? []).map(previouslyShownKey)),
+  };
+}
+
+/**
+ * One candidate against one turn: its priority bucket and relevance score, or null when the turn
+ * has nothing to do with it. The selector and the cited-page read rank by this same function, so
+ * the read cannot discard the candidate the selector would have chosen (#6472 r2 F1).
+ */
+function scoreCandidate(
+  candidate: SafetyCandidate,
+  turn: TurnScoring,
+): { priorityBucket: number; relevanceScore: number } | null {
+  const { answerText, questionTokens, answerTokens, turnIds, previouslyShownKeys } = turn;
+  const stmtTokens = topicTokens(candidate.scoreText ?? candidate.notice.statement);
+  const ctxTokens = topicTokens(candidate.contextText);
+  const qStmtOverlap = overlapCount(stmtTokens, questionTokens);
+  const aStmtOverlap = overlapCount(stmtTokens, answerTokens);
+  const qCtxOverlap = overlapCount(ctxTokens, questionTokens);
+  const aCtxOverlap = overlapCount(ctxTokens, answerTokens);
+  const quoted = statementQuotedInAnswer(answerText, candidate.notice.statement);
+
+  const isExplicitLethal =
+    candidate.tier === 'explicit_marker' &&
+    (candidate.notice.marker === 'DANGER' ||
+      candidate.notice.marker === 'SHOCK HAZARD' ||
+      candidate.notice.marker === 'BURN HAZARD' ||
+      LETHAL_STATEMENT_RE.test(candidate.notice.statement));
+  const isLethalProse =
+    candidate.tier === 'prose_warning' && LETHAL_STATEMENT_RE.test(candidate.notice.statement);
+  const isGenericNotice = candidate.tier === 'explicit_marker' && stmtTokens.size === 0;
+
+  const headingIds = parameterIds(candidate.contextText);
+  const headingNamed = headingIds.some((id) => turnIds.has(id));
+  const strongAnswerMatch =
+    quoted ||
+    headingNamed ||
+    (aStmtOverlap >= 2 && stmtTokens.size > 0 && aStmtOverlap / stmtTokens.size >= 0.4) ||
+    (qCtxOverlap + aCtxOverlap > 0 && (aStmtOverlap > 0 || isGenericNotice));
+  const directTopicMatch = qStmtOverlap > 0 || strongAnswerMatch;
+
+  // A life-safety statement on a page this turn cites is never dropped for having been shown
+  // before; anything else repeats only when this turn is about it, by its question, its answer
+  // or its heading (#6472 r1 F2).
+  const alreadyShown = previouslyShownKeys.has(previouslyShownKey(candidate.notice));
+  if (alreadyShown && !isExplicitLethal && !isLethalProse && !directTopicMatch && qCtxOverlap === 0) {
+    return null;
+  }
+
+  // A generic notice printed under a parameter heading belongs to that parameter: it is
+  // relevant when the turn names the parameter and not otherwise. With no such heading there is
+  // nothing to judge it by, so it stays (#6472 r1 F4).
+  const genericFallback = isGenericNotice && headingIds.length === 0;
+  if (!isExplicitLethal && !directTopicMatch && !genericFallback && !isLethalProse) {
+    return null;
+  }
+
+  return {
+    priorityBucket: isExplicitLethal ? 0 : directTopicMatch ? 1 : 2,
+    relevanceScore: (quoted ? 6 : 0) + qStmtOverlap * 4 + aStmtOverlap * 2 + qCtxOverlap * 2 + aCtxOverlap,
+  };
+}
+
+/**
+ * #6472 r2 F1: the rank of one cited-page chunk for this turn, lowest first, for the cited-page
+ * read to apply before its per-page budget. It is the selector's own order (priority bucket,
+ * relevance, tier) for the best statement in the chunk; a chunk whose statements the turn has
+ * nothing to do with ranks after every chunk it does. With no turn, explicit warnings come first.
+ */
+export function citedPageChunkRank(
+  options: ManualSafetySelectionOptions = {},
+): (row: { content: string; docId?: string | null; page?: number | null }) => number[] {
+  const turn = turnScoring(options);
+  return (row) => {
+    let best: number[] | null = null;
+    const consider = (hit: ManualSafetyStatement, tier: SafetyCandidateTier, contextText = '', scoreText?: string) => {
+      const candidate: SafetyCandidate = {
+        notice: {
+          kind: 'manual_safety_statement',
+          marker: hit.marker,
+          statement: hit.statement,
+          sourceDocId: row.docId ?? '',
+          sourceCitationId: '',
+          sourceTitle: '',
+          page: row.page ?? null,
+        } as ManualSafetyStatementEntry,
+        tier,
+        contextText,
+        scoreText,
+        citationOrder: 0,
+        seq: 0,
+      };
+      const score = turn ? scoreCandidate(candidate, turn) : { priorityBucket: 0, relevanceScore: 0 };
+      const rank = score ? [score.priorityBucket, -score.relevanceScore, tierRank(tier)] : [3, 0, tierRank(tier)];
+      if (!best || compareRanks(rank, best) < 0) best = rank;
+    };
+    for (const m of extractAllMarkerStatements(row.content)) consider(m, 'explicit_marker', m.contextText, m.scoreText);
+    const prose = matchProseFallback(row.content);
+    if (prose) consider(prose, 'prose_warning');
+    for (const caution of extractAllCitedOperatingCautions(row.content)) consider(caution, 'operating_caution');
+    return best ?? [4, 0, 0];
+  };
+}
+
+/** Lexicographic order of two ranks from `citedPageChunkRank`: negative when `a` comes first. */
+export function compareRanks(a: readonly number[], b: readonly number[]): number {
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const d = (a[i] ?? 0) - (b[i] ?? 0);
+    if (d !== 0) return d;
+  }
+  return 0;
 }
 
 /**
@@ -696,6 +832,7 @@ export function manualSafetyStatementForCitations(
       hit: ManualSafetyStatement,
       tier: SafetyCandidateTier,
       contextText = '',
+      scoreText?: string,
     ) => {
       const norm = normalizeStatementKey(hit.statement);
       if (!norm) return;
@@ -715,6 +852,7 @@ export function manualSafetyStatementForCitations(
         },
         tier,
         contextText,
+        scoreText,
         citationOrder: Number(c.citationId),
         seq: candidateSeq++,
       });
@@ -722,7 +860,7 @@ export function manualSafetyStatementForCitations(
 
     for (const content of contents) {
       for (const m of extractAllMarkerStatements(content)) {
-        addCandidate({ marker: m.marker, statement: m.statement }, 'explicit_marker', m.contextText);
+        addCandidate({ marker: m.marker, statement: m.statement }, 'explicit_marker', m.contextText, m.scoreText);
       }
     }
     for (const content of contents) {
@@ -738,11 +876,8 @@ export function manualSafetyStatementForCitations(
 
   if (collected.length === 0) return null;
 
-  const hasTurnContext = Boolean(options?.question?.trim() || options?.answerText?.trim());
-  const tierRank = (tier: SafetyCandidateTier): number =>
-    tier === 'explicit_marker' ? 0 : tier === 'prose_warning' ? 1 : 2;
-
-  if (!hasTurnContext) {
+  const turn = turnScoring(options);
+  if (!turn) {
     collected.sort(
       (a, b) =>
         tierRank(a.tier) - tierRank(b.tier) ||
@@ -752,70 +887,10 @@ export function manualSafetyStatementForCitations(
     return collected[0].notice;
   }
 
-  const questionText = options?.question ?? '';
-  const answerText = options?.answerText ?? '';
-  const questionTokens = topicTokens(questionText);
-  const answerTokens = topicTokens(answerText);
-  const previouslyShownKeys = new Set((options?.previouslyShown ?? []).map(previouslyShownKey));
-
-  const turnIds = new Set(parameterIds(`${questionText} ${answerText}`));
-
-  interface ScoredCandidate {
-    candidate: SafetyCandidate;
-    priorityBucket: number;
-    relevanceScore: number;
-  }
-
-  const scored: ScoredCandidate[] = [];
+  const scored: Array<{ candidate: SafetyCandidate; priorityBucket: number; relevanceScore: number }> = [];
   for (const candidate of collected) {
-    const stmtTokens = topicTokens(candidate.notice.statement);
-    const ctxTokens = topicTokens(candidate.contextText);
-    const qStmtOverlap = overlapCount(stmtTokens, questionTokens);
-    const aStmtOverlap = overlapCount(stmtTokens, answerTokens);
-    const qCtxOverlap = overlapCount(ctxTokens, questionTokens);
-    const aCtxOverlap = overlapCount(ctxTokens, answerTokens);
-    const quoted = statementQuotedInAnswer(answerText, candidate.notice.statement);
-
-    const isExplicitLethal =
-      candidate.tier === 'explicit_marker' &&
-      (candidate.notice.marker === 'DANGER' ||
-        candidate.notice.marker === 'SHOCK HAZARD' ||
-        candidate.notice.marker === 'BURN HAZARD' ||
-        LETHAL_STATEMENT_RE.test(candidate.notice.statement));
-    const isLethalProse =
-      candidate.tier === 'prose_warning' && LETHAL_STATEMENT_RE.test(candidate.notice.statement);
-    const isGenericNotice = candidate.tier === 'explicit_marker' && stmtTokens.size === 0;
-
-    const headingIds = parameterIds(candidate.contextText);
-    const headingNamed = headingIds.some((id) => turnIds.has(id));
-    const strongAnswerMatch =
-      quoted ||
-      headingNamed ||
-      (aStmtOverlap >= 2 && stmtTokens.size > 0 && aStmtOverlap / stmtTokens.size >= 0.4) ||
-      (qCtxOverlap + aCtxOverlap > 0 && (aStmtOverlap > 0 || isGenericNotice));
-    const directTopicMatch = qStmtOverlap > 0 || strongAnswerMatch;
-
-    // A life-safety statement on a page this turn cites is never dropped for having been shown
-    // before; anything else repeats only when this turn is about it, by its question, its answer
-    // or its heading (#6472 r1 F2).
-    const alreadyShown = previouslyShownKeys.has(previouslyShownKey(candidate.notice));
-    if (alreadyShown && !isExplicitLethal && !isLethalProse && !directTopicMatch && qCtxOverlap === 0) {
-      continue;
-    }
-
-    // A generic notice printed under a parameter heading belongs to that parameter: it is
-    // relevant when the turn names the parameter and not otherwise. With no such heading there is
-    // nothing to judge it by, so it stays (#6472 r1 F4).
-    const genericFallback = isGenericNotice && headingIds.length === 0;
-    if (!isExplicitLethal && !directTopicMatch && !genericFallback && !isLethalProse) {
-      continue;
-    }
-
-    const priorityBucket = isExplicitLethal ? 0 : directTopicMatch ? 1 : 2;
-    const relevanceScore =
-      (quoted ? 6 : 0) + qStmtOverlap * 4 + aStmtOverlap * 2 + qCtxOverlap * 2 + aCtxOverlap;
-
-    scored.push({ candidate, priorityBucket, relevanceScore });
+    const score = scoreCandidate(candidate, turn);
+    if (score) scored.push({ candidate, ...score });
   }
 
   if (scored.length === 0) return null;

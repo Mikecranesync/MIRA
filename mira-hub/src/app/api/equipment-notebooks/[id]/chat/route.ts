@@ -69,7 +69,7 @@ import {
 } from "@/capabilities/photo-vision-messages";
 import { MODEL_VISIBLE_CHARS, citationSupportGaps, pagesByCitation, withSupportingQuotes } from "@/capabilities/supporting-quote";
 import {
-  citedPageChunkRelevance,
+  citedPageChunkRank,
   citedPagesFor,
   manualSafetyStatementForCitations,
   type PreviouslyShownSafetyStatement,
@@ -6404,7 +6404,7 @@ async function handleChatTurn(
           citedPageChunks = await withTenantContext(ctx.tenantId, (c) =>
             retrieveCitedPageChunks(c, ctx.tenantId, citedPages, {
               approvedSourceDocIds: docIds,
-              relevance: citedPageChunkRelevance({ question: message, answerText }),
+              rank: citedPageChunkRank({ question: message, answerText, previouslyShown: priorManualSafetyStatements }),
             }),
           );
         } catch (err) {

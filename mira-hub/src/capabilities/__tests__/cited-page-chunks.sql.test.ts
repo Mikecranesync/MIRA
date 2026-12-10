@@ -6,7 +6,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CANDIDATE_PATTERN, retrieveCitedPageChunks } from "@/lib/manual-rag";
 import {
-  citedPageChunkRelevance,
+  citedPageChunkRank,
+  manualSafetyStatementForCitations,
   extractCitedOperatingCaution,
   extractManualSafetyStatement,
 } from "@/capabilities/manual-safety-statement";
@@ -195,7 +196,7 @@ describe("cited-page read: keyset batches, no total-row cap (#4509 Codex r4 F1)"
     const oil = "LUBRICATION: Fill crankcase with special CAT PUMP oil. DO NOT RUN PUMP WITHOUT OIL IN CRANKCASE.";
     const { client } = pagedClient(402, (i) => (i === 10 ? regulator : i === 205 ? oil : `Please wait (${i}).`));
     const out = await retrieveCitedPageChunks(client, TENANT, [onePage], {
-      relevance: citedPageChunkRelevance({ question: "Can I run it for a few minutes without oil just to test the plumbing?" }),
+      rank: citedPageChunkRank({ question: "Can I run it for a few minutes without oil just to test the plumbing?" }),
     });
     expect(out.map((r) => r.content)).toEqual([oil, regulator]);
   });
@@ -247,7 +248,7 @@ describe("cited-page read: every statement chunk of a cited page reaches the sel
     const unrelated = (i: number) => `WARNING: Keep hands clear of pulley guard number ${i} during belt alignment.`;
     const { client } = pagedClient(9, (i) => (i === 8 ? oil : unrelated(i)));
     const out = await retrieveCitedPageChunks(client, TENANT, [onePage], {
-      relevance: citedPageChunkRelevance({ question: "Can I run it for a few minutes without oil just to test the plumbing?" }),
+      rank: citedPageChunkRank({ question: "Can I run it for a few minutes without oil just to test the plumbing?" }),
     });
     expect(out).toHaveLength(8);
     expect(out[0].content).toBe(oil);
@@ -259,5 +260,61 @@ describe("cited-page read: every statement chunk of a cited page reaches the sel
     const out = await retrieveCitedPageChunks(client, TENANT, [onePage]);
     expect(out).toHaveLength(8);
     expect(out.map((r) => r.content)).not.toContain(oil);
+  });
+
+  it("#6472 r2 F1 control: eight on-topic operating notes do not push out the page's only DANGER", async () => {
+    const danger = "DANGER: Hazardous voltage. Isolate the power supply before opening the cover.";
+    const note = (i: number) => `Note that setting the acceleration time too short may cause motor damage (${i}).`;
+    const { client } = pagedClient(9, (i) => (i === 8 ? danger : note(i)));
+    const out = await retrieveCitedPageChunks(client, TENANT, [onePage], {
+      rank: citedPageChunkRank({ question: "Can I shorten the acceleration time?", answerText: "A short acceleration time can damage the motor [1]." }),
+    });
+    expect(out).toHaveLength(8);
+    expect(out[0].content).toBe(danger);
+  });
+
+  // The read's 8 must never lose the kind of card the selector would pick from the whole page. Every chunk
+  // here carries its own marker and its own heading. The read ranks one chunk at a time, so a heading or
+  // a sentence that sits in a different chunk from its warning counts only once the page is stitched.
+  it("#6472 r2 F1: over a generated corpus the selector picks the same card from the read's 8 as from every chunk", async () => {
+    const topics = ["oil crankcase", "belt pulley guard", "inlet pressure regulator", "backlight screen", "fuse rating", "heatsink fan", "coupling alignment", "seal leak"];
+    const shapes = [
+      (t: string, i: number) => `WARNING: Check the ${t} before each shift, item ${i}.`,
+      (t: string, i: number) => `CAUTION: A worn ${t} can stall the line, item ${i}.`,
+      (t: string, i: number) => `DANGER: Hazardous voltage near the ${t}, item ${i}.`,
+      (t: string, i: number) => `ATTENTION: Do not run the line without the ${t} fitted, item ${i}.`,
+      (t: string, i: number) => `PARAMETERS: ${t}\nATTENTION: Equipment damage may result, item ${i}.`,
+    ];
+    const cite = [{ citationId: "1", docId: DOC, sourceTitle: "manual.txt", page: 1 }] as never;
+    const retrieved = [{ content: "Plain page text.", docId: DOC, sourceUrl: "manual.txt", sourcePage: 1 }] as never;
+    let pages = 0;
+    let seed = 7;
+    // The high bits of the generator: its low bits repeat every few draws and would give every chunk one topic.
+    const next = (n: number) => Math.floor((seed = (seed * 48271) % 2147483647) / 65536) % n;
+    for (let p = 0; p < 400; p++) {
+      const n = 9 + next(16);
+      const chunks = Array.from({ length: n }, (_, i) => shapes[next(shapes.length)](topics[next(topics.length)], i));
+      const topic = topics[next(topics.length)];
+      const turn = [
+        { question: `What about the ${topic}?`, answerText: `Check the ${topic} first [1].` },
+        { question: `Is the ${topic} ok`, answerText: "" },
+        { question: "", answerText: `The ${topic} needs attention [1].` },
+        {},
+      ][p % 4];
+      const { client } = pagedClient(n, (i) => chunks[i]);
+      const read = await retrieveCitedPageChunks(client, TENANT, [onePage], { rank: citedPageChunkRank(turn) });
+      expect(read.length).toBeLessThanOrEqual(8);
+      const asPage = (content: string) => ({ content, docId: DOC, sourceUrl: "manual.txt", sourcePage: 1 });
+      const fromAll = manualSafetyStatementForCitations(cite, retrieved, chunks.map(asPage) as never, turn);
+      const fromRead = manualSafetyStatementForCitations(cite, retrieved, read as never, turn);
+      // The same card is its marker and first sentence, less the item number: chunks that differ only by
+      // that number tie, and the whole page breaks the tie by the lines above each one, which the read,
+      // ranking a chunk on its own, cannot see.
+      const card = (e: typeof fromAll) =>
+        e ? `${e.marker}|${e.statement.split(/(?<=[.!?])\s/)[0].replace(/\d+/g, "#")}` : null;
+      expect(card(fromRead), `page ${p}`).toBe(card(fromAll));
+      pages++;
+    }
+    expect(pages).toBe(400);
   });
 });
