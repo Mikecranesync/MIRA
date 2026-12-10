@@ -18,7 +18,7 @@ import { citationSourceKey } from "./citation-source-key";
 import { modelVisibleChunks } from "./context-selection";
 import { hasNegation } from "./manual-applicability";
 import { extractManualSafetyStatement } from "./manual-safety-statement";
-import { diagnosticFaultCodes, diagnosticLampConditions, diagnosticLampStates, diagnosticProsePassages, diagnosticRowScope, sameLedState, tableContinuation } from "./table-rows";
+import { diagnosticFaultCodes, diagnosticLampConditions, diagnosticLampStates, diagnosticProsePassages, diagnosticRowScope, ledTableContinuation, sameLedState, tableContinuation } from "./table-rows";
 import { startsWithSafetyMarker } from "./manual-safety-statement";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -702,7 +702,9 @@ type RowScope = NonNullable<ReturnType<typeof diagnosticRowScope>>;
 /** Diagnostic rows of each physical page, read across every model-visible chunk of that page in
  *  printed chunk order (#6430 R2 F2): a fault table stored one row per chunk is still one table.
  *  A chunk that opens with a fault-code row continues the previous chunk's table (see
- *  tableContinuation for how unsure layouts fail closed); any other chunk is read on its own. */
+ *  tableContinuation for how unsure layouts fail closed). A chunk that opens with a state row of an
+ *  LED table whose header the previous chunk left open continues it too (#6430 R4 F2). Any other
+ *  chunk is read on its own. */
 function pageRowScopes(chunks: readonly PageChunk[], question: string): Map<string, RowScope> {
   const byPage = new Map<string, PageChunk[]>();
   for (const chunk of modelVisibleChunks(chunks)) {
@@ -717,7 +719,7 @@ function pageRowScopes(chunks: readonly PageChunk[], question: string): Map<stri
     // Consecutive chunks that continue a table form one segment; every other chunk is read alone.
     const segments = ordered.map((chunk) => chunk.content.slice(0, MODEL_VISIBLE_CHARS))
       .reduce<string[]>((acc, part, index) => {
-        const row = index > 0 ? tableContinuation(part, question) : null;
+        const row = index > 0 ? tableContinuation(part, question) ?? ledTableContinuation(acc[acc.length - 1], part, question) : null;
         if (row === null) {
           acc.push(part);
           return acc;
@@ -795,8 +797,11 @@ export function withDiagnosticWarnings<T extends PageChunk>(scoped: T[], origina
     // generation too, so the model can give the qualified step the verifier accepts (#6430 R3 F1).
     const kept = supportTerms(scoped.filter((c) => citationSourceKey(c) === citationSourceKey(chunk))
       .map((c) => c.content).join(" ")).filter((term) => !termOnPage(term, DIAGNOSTIC_CONTEXT_TERMS));
+    // A positively phrased precondition ("Check the input fuses only after isolating power") restricts
+    // the step just as a negation does (#6430 R4 F1).
     const restrictions = prose.flatMap(logicalStatements).map((statement) => statement.trim())
-      .filter((statement) => hasNegation(statement) && supportTerms(statement).some((term) => termOnPage(term, kept)) &&
+      .filter((statement) => (hasNegation(statement) || PREREQUISITE_RE.test(statement)) &&
+        supportTerms(statement).some((term) => termOnPage(term, kept)) &&
         !(notice && notice.statement.includes(statement)));
     const lines = [...(notice ? [notice.marker + ": " + notice.statement] : []), ...restrictions];
     return lines.length ? [{ ...chunk, content: lines.join("\n") }] : [];
@@ -885,7 +890,31 @@ function logicalStatements(page: string): string[] {
  *  diagnostic page, not only to steps already suspected of borrowing another row. */
 function pageProhibits(claim: string, passages: readonly string[]): boolean {
   return passages.some((passage) => logicalStatements(passage.slice(0, MODEL_VISIBLE_CHARS))
-    .some((statement) => hasNegation(statement) && saysInOrder(claim, faultClause(statement))));
+    .some((statement) => {
+      const clause = faultClause(statement);
+      if (!saysInOrder(claim, clause)) return false;
+      // A positively phrased precondition on the same step restricts it too: the claim must keep
+      // it (#6430 R4 F1).
+      return hasNegation(statement) || dropsPrerequisite(claim, clause);
+    }));
+}
+
+// Words that open an explicit prerequisite on a step ("only after isolating power", "before servicing").
+const PREREQUISITE_RE = /\b(?:after|before|prior\s+to|until|unless|only\s+(?:when|once|if|while|with))\b/i;
+const PREREQUISITE_WORDS = new Set(["after", "before", "prior", "until", "unless", "only"]);
+
+/** The printed step carries a prerequisite and the claim leaves any of its words out. The
+ *  prerequisite runs from its opening word to the end of the clause, wherever it sits in the step
+ *  ("check the fuses only after isolating power", "after isolating power, check the fuses"); the
+ *  claim may keep it in either order. "only" alone is not required: the condition is. */
+function dropsPrerequisite(claim: string, clause: string): boolean {
+  if (!PREREQUISITE_RE.test(clause)) return false;
+  const printed = clause.split(" ");
+  const start = printed.findIndex((word, index) => PREREQUISITE_WORDS.has(word) &&
+    PREREQUISITE_RE.test(printed.slice(index, index + 2).join(" ")));
+  if (start < 0) return false;
+  const said = claim.split(" ");
+  return printed.slice(start).some((word) => word !== "only" && word !== "to" && !said.some((s) => termOnPage(s, [word])));
 }
 
 /** Every word of the claim appears, in order, in the clause. A prohibition of the full printed step

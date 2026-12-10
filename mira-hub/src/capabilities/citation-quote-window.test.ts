@@ -441,6 +441,58 @@ describe("G01 diagnostic row boundaries", () => {
       .not.toContain("heatsink");
   });
 
+  it("keeps a positively phrased precondition with the selected row's own step (#6430 R4 F1)", () => {
+    const table = { content: "F003 Power Loss Replace the line reactor.\nF004 UnderVoltage Check the input fuses.\nF005 OverVoltage Extend deceleration time.", sourcePage: 2, sourceUrl: "manual.pdf" };
+    const precondition = { ...table, content: "Check the input fuses only after isolating power." };
+    const answer = "Check the input fuses [1].";
+    // Precondition: without the same-page condition the selected row's own step stands.
+    expect(citationSupportGaps(answer, [table], f004Question)).toEqual([]);
+    for (const chunks of [[table, precondition], [precondition, table]]) {
+      expect(citationSupportGaps(answer, chunks, f004Question)).toContainEqual({ citationId: "1", reason: "row" });
+      expect(diagnosticRowSupportGaps(answer, chunks, [table], f004Question)).toContainEqual({ citationId: "1", reason: "row" });
+      // The condition reaches generation evidence under the same page.
+      const text = withDiagnosticWarnings(diagnosticEvidence(chunks, f004Question), chunks, f004Question).map((c) => c.content).join("\n");
+      expect(text).toContain("Check the input fuses only after isolating power.");
+      expect(text).not.toMatch(/line reactor|deceleration/);
+      // Controls: the step that keeps the condition stands, in either word order.
+      for (const qualified of ["Check the input fuses only after isolating power [1].", "After isolating power, check the input fuses [1]."]) {
+        expect(diagnosticRowSupportGaps(qualified, chunks, [table], f004Question), qualified).toEqual([]);
+      }
+    }
+    // Controls: a condition on another step, or on another page, is no veto and no warning.
+    for (const other of [
+      { ...precondition, content: "Clean the heatsink fins only after the drive cools." },
+      { ...precondition, sourcePage: 4, content: "Check the input fuses only after isolating power." },
+    ]) {
+      expect(diagnosticRowSupportGaps(answer, [table, other], [table], f004Question), other.content).toEqual([]);
+    }
+    const heatsink = [table, { ...precondition, content: "Clean the heatsink fins only after the drive cools." }];
+    expect(withDiagnosticWarnings(diagnosticEvidence(heatsink, f004Question), heatsink, f004Question)
+      .map((c) => c.content).join("\n")).not.toContain("heatsink");
+  });
+
+  it("binds LED rows when the header and each row are stored in separate chunks (#6430 R4 F2)", () => {
+    const [caption, header, ...rows] = SCY_LED_TABLE.split("\n");
+    const printed = [`${caption}\n${header}`, ...rows].map((content, order) => ({ content, sourceUrl: "manual.pdf", sourcePage: 2, pageChunkOrder: order }));
+    // Printed order, and retrieval order that differs from it (the blinking ERR row ranked first).
+    for (const chunks of [printed, [printed[2], printed[3], printed[0], printed[1]]]) {
+      const scoped = diagnosticEvidence(chunks, scyQuestion);
+      const text = scoped.map((c) => c.content).join("\n");
+      expect(text).toContain("On | Flashing | Off | Configuration fault");
+      expect(text).not.toMatch(/Serious fault|Line activity/);
+      expect(relevantQuoteWindow(text, scyQuestion)).toContain("Configuration fault");
+      expect(diagnosticRowSupportGaps("This indicates a serious fault [1].", chunks, scoped, scyQuestion))
+        .toContainEqual({ citationId: "1", reason: "row" });
+      expect(citationSupportGaps("This indicates a serious fault [1].", chunks, scyQuestion))
+        .toContainEqual({ citationId: "1", reason: "row" });
+      // Control: the blinking ERR row's own meaning stands.
+      expect(diagnosticRowSupportGaps("This indicates a configuration fault [1].", chunks, scoped, scyQuestion)).toEqual([]);
+    }
+    // Control: state-shaped chunks with no LED header on the page bind nothing; the page is unchanged.
+    const headerless = rows.map((content, order) => ({ content, sourceUrl: "manual.pdf", sourcePage: 2, pageChunkOrder: order }));
+    expect(diagnosticEvidence(headerless, scyQuestion)).toBe(headerless);
+  });
+
   it("reads a prohibition wrapped across PDF lines as one clause (#6430 R3 F2)", () => {
     const table = { content: "F003 Power Loss Check the input fuses.\nF004 UnderVoltage Monitor incoming AC line voltage.\nF005 OverVoltage Extend deceleration time.", sourcePage: 2, sourceUrl: "manual.pdf" };
     const procedure = { ...table, sourcePage: 3, content: "F004: Troubleshooting\nCheck the input fuses." };

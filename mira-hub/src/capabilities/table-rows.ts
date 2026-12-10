@@ -175,6 +175,11 @@ export function diagnosticProsePassages(text: string): string[] {
 }
 
 function ledRows(lines: string[], indicators: readonly LampState[]): DiagnosticRow[] {
+  return scanLedTable(lines, indicators).rows;
+}
+
+/** LED rows, and whether a recognized header's lamp columns are still open after the last line. */
+function scanLedTable(lines: string[], indicators: readonly LampState[]): { rows: DiagnosticRow[]; columnsOpen: boolean } {
   const rows: DiagnosticRow[] = [];
   let header: string | undefined;
   let columns: number[] | undefined;
@@ -228,7 +233,21 @@ function ledRows(lines: string[], indicators: readonly LampState[]): DiagnosticR
       rows.push({ key: ledState(labeled[2]), text: line.trim() });
     }
   }
-  return rows;
+  return { rows, columnsOpen: columns !== undefined };
+}
+
+/** The chunk that continues an LED table whose header ended the previous text, or null (#6430 R4 F2).
+ *  It continues only while that header's lamp columns are still open and the chunk's first line is
+ *  a state row of that table; anything else is read on its own. */
+export function ledTableContinuation(previous: string, text: string, question: string): string | null {
+  const indicators = diagnosticLampConditions(question);
+  if (indicators.length === 0) return null;
+  const before = previous.trimEnd().split(/\r?\n/);
+  const body = text.trimStart();
+  const scanned = scanLedTable(before, indicators);
+  if (!scanned.columnsOpen) return null;
+  const joined = scanLedTable([...before, body.split(/\r?\n/, 1)[0]], indicators);
+  return joined.rows.length > scanned.rows.length ? body : null;
 }
 
 function matchRows(rows: DiagnosticRow[], key: string): DiagnosticRowScope | null {
