@@ -905,8 +905,20 @@ const SELF_CONTAINED_EXCLUDED_LEAD =
 // full duplex", "star or daisy chain"). Always selects between options for the
 // current thread subject rather than introducing a new equipment topic.
 const ELLIPTICAL_CHOICE_CLAUSE_GUARD = /^(?:is|are|was|were|does|did|why|what|where|when|how)\b/i;
+const ELLIPTICAL_CHOICE_PREFIX =
+  /^(?:(?:should|can|could|do|would)\s+(?:i|we)\s+(?:use|run|wire|need|pick|choose|want)\s+|(?:use|run|wire|need)\s+)/i;
 const ELLIPTICAL_CHOICE =
   /^(?:(?:should|can|could|do|would)\s+(?:i|we)\s+(?:use|run|wire|need|pick|choose|want)\s+|(?:use|run|wire|need)\s+)?[a-z0-9]+(?:[-/][a-z0-9]+)*(?:\s+[a-z0-9]+(?:[-/][a-z0-9]+)*){0,2}\s+(?:or|vs\.?|versus)\s+[a-z0-9]+(?:[-/][a-z0-9]+)*(?:\s+[a-z0-9]+(?:[-/][a-z0-9]+)*){0,2}[?!.]*$/i;
+// Wiring, topology, electrical-signaling, and mode qualifiers that appear in
+// omitted-subject A-or-B choices ("half or full duplex", "npn or pnp",
+// "normally open or normally closed") without naming an independent piece of
+// equipment. Kept separate from NON_SUBJECT_WORDS so short status statements
+// like "valve is open" stay self-contained (#6452).
+const ELLIPTICAL_CHOICE_QUALIFIERS = new Set((
+  "or vs versus half full duplex simplex star bus ring npn pnp sink sinking source sourcing " +
+  "normal normally open closed active passive isolated nonisolated single dual differential ended " +
+  "auto manual local remote direct reverse forward ac dc vdc vac nc no rtu tcp ascii wired"
+).split(/\s+/));
 // Short first-person operator permission/action asks without a new explicit
 // noun phrase ("can I daisy chain?", "can I power cycle?", "can we terminate?",
 // "should I shield both ends?", "do I need bias resistors?"). The omitted
@@ -916,6 +928,7 @@ const OPERATOR_MODAL_ASK = /^(?:can|could|may|should|do|must|will|would)\s+(?:i|
 const EXPLICIT_NOUN_PHRASE = /\b(?:the|a|an|my|our)\s+[a-z]{3,}/i;
 // Words that never name an independent equipment subject: function words,
 // question/ask verbs, generic attributes ("max", "length", "rating", "gauge"),
+// unnamed-interface parts ("connector", "pins", "spacing", "pinout", "wire"),
 // and wiring/topology qualifiers that only apply to an existing thread subject
 // ("daisy chain", "terminate", "shield", "both ends", "two wire"...).
 const NON_SUBJECT_WORDS = new Set((
@@ -928,6 +941,9 @@ const NON_SUBJECT_WORDS = new Set((
   "max maximum min minimum limit limits length long far distance many much size range default value " +
   "values setting settings rating ratings rate gauge awg number time times amount count type types spec " +
   "specs kind option options mode modes method way ways step steps order " +
+  "pin pins pinout pinouts connector connectors plug plugs port ports jack jacks socket sockets " +
+  "spacing pitch polarity baud parity address addresses wire wires wiring cable cables color colors " +
+  "colour colours diagram layout assignment assignments " +
   "daisy chain chaining chained shield shields shielded shielding unshielded terminate terminated " +
   "terminating termination terminator terminators repeater repeaters end ends two three four five six " +
   "eight ten allowed possible required recommended safe fine good best better instead together apart " +
@@ -935,7 +951,16 @@ const NON_SUBJECT_WORDS = new Set((
 ).split(/\s+/));
 
 function isEllipticalChoice(message: string): boolean {
-  return !ELLIPTICAL_CHOICE_CLAUSE_GUARD.test(message) && ELLIPTICAL_CHOICE.test(message);
+  if (ELLIPTICAL_CHOICE_CLAUSE_GUARD.test(message) || !ELLIPTICAL_CHOICE.test(message)) return false;
+  // Limit the choice override to omitted-subject configuration/wiring choices;
+  // explicit equipment comparisons ("should I choose centrifugal or diaphragm
+  // pumps?") introduce >= 2 independent subject words and stay message-native (#6452).
+  const body = message.replace(ELLIPTICAL_CHOICE_PREFIX, "");
+  const words = body.toLowerCase().replace(/['’]/g, "").match(/[a-z]{2,}/g) ?? [];
+  const independent = new Set(
+    words.filter((w) => !NON_SUBJECT_WORDS.has(w) && !ELLIPTICAL_CHOICE_QUALIFIERS.has(w)),
+  );
+  return independent.size < 2;
 }
 
 function distinctSubjectWords(message: string): Set<string> {
