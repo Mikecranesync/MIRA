@@ -35,12 +35,31 @@ interface ExtractedMarkerStatement extends ManualSafetyStatement {
 // condition or action lead-in ("Before servicing: ", "To avoid injury: ") is part of the warning
 // and must stay in the card (#6472 r1 F3): a line that opens with a condition or instruction
 // word is never a heading, whatever its case.
+//
+// #6472 r2 F3: a labelled line stays in the card when either its label or its text is part of
+// the warning. A label that names an instruction or a part of the warning ("Required Action:",
+// "Avoidance:", "Consequence:") always stays. A mixed-case topical label ("Fan removal:") stays
+// when its text carries a safety instruction (disconnect, lock out, do not, must, wait N minutes).
+// What is cut is a new subject: an ALL-CAPS section heading as manuals print them, or a topical
+// label whose text is not a safety instruction ("Ethernet Link LED: check the DHCP server").
+// Keeping those would pad the card and make an unrelated warning look relevant to the next
+// subject on the page (#5650).
 const SECTION_HEADING_SHAPE_RE =
-  /^(?:[A-Z][A-Z0-9\s/&-]{2,30}|[A-Z][A-Za-z0-9]+(?:\s+[A-Za-z0-9/&-]+){1,4}):\s/;
+  /^(?:[A-Z][A-Z0-9\s/&-]{2,30}|[A-Z][A-Za-z0-9]+(?:\s+[A-Za-z0-9/&-]+){0,4}):\s/;
 const WARNING_LEAD_IN_RE =
   /^(?:before|after|when|whenever|while|if|during|prior|to|always|never|do|unless|once|then|also|for|in|ensure|make|be|only|failure|use|keep|remove|disconnect|turn|wait|verify|check|avoid|stop|lock)\b/i;
+const WARNING_PART_LABEL_RE =
+  /\b(?:actions?|precautions?|avoid(?:ance)?|prevent(?:ion)?|consequences?|hazards?|risks?|remed(?:y|ies)|responses?|instructions?|procedures?|steps?|measures?|practices?|required|requirements?|must|important|notes?|notice|safety|safe|danger|warning|caution|attention|lock[-\s]?out|tag[-\s]?out|loto|isolation|ppe|protection|emergency|first\s+aid)\b/i;
+const SAFETY_INSTRUCTION_TEXT_RE =
+  /\b(?:disconnect|lock(?:ed)?[-\s]?out|tag(?:ged)?[-\s]?out|isolat(?:e|ed|ion)|de-?energi[sz]e|power\s+(?:off|down)|turn\s+off|shut\s+(?:off|down)|switch\s+off|unplug|discharged?|wait\s+(?:at\s+least\s+)?(?:\d+|one|two|three|four|five|ten)|do\s+not|never|must|shall|qualified|ppe|gloves|goggles|ventilat\w*|evacuate|keep\s+(?:clear|away|hands)|stay\s+clear)\b/i;
 const SECTION_HEADING_BREAK_RE = {
-  test: (line: string): boolean => SECTION_HEADING_SHAPE_RE.test(line) && !WARNING_LEAD_IN_RE.test(line),
+  test: (line: string): boolean => {
+    if (!SECTION_HEADING_SHAPE_RE.test(line) || WARNING_LEAD_IN_RE.test(line)) return false;
+    const colon = line.indexOf(':');
+    const label = line.slice(0, colon);
+    if (WARNING_PART_LABEL_RE.test(label)) return false;
+    return label === label.toUpperCase() || !SAFETY_INSTRUCTION_TEXT_RE.test(line.slice(colon + 1));
+  },
 };
 
 // All-caps OEM operating prohibition printed as emphasis in manual prose,
@@ -595,6 +614,21 @@ function statementQuotedInAnswer(answerText: string, statement: string): boolean
     if (normAnswer.includes(window.join(' '))) return true;
   }
   return false;
+}
+
+/**
+ * #6472 r2 F1: how much a cited-page chunk has to do with this turn, for the cited-page read to rank
+ * by before its per-page budget applies. Topic words shared with the question count most, then
+ * words shared with the answer, then lethal wording. Zero for every chunk when no turn is given.
+ */
+export function citedPageChunkRelevance(turn: { question?: string; answerText?: string }): (content: string) => number {
+  const question = topicTokens(turn.question ?? '');
+  const answer = topicTokens(turn.answerText ?? '');
+  return (content: string): number => {
+    if (question.size === 0 && answer.size === 0) return 0;
+    const tokens = topicTokens(content);
+    return overlapCount(question, tokens) * 100 + overlapCount(answer, tokens) * 10 + (LETHAL_STATEMENT_RE.test(content) ? 1 : 0);
+  };
 }
 
 /** Parameter or code identifiers as a manual heading prints them: A092, P09.03, F0004, C1-07. */

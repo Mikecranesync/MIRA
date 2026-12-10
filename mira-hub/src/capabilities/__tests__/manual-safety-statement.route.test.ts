@@ -470,7 +470,7 @@ describe("the rest of a cited page is read (#4509 Codex F1)", () => {
     expect(ragMock.retrieveCitedPageChunks.mock.calls[0].slice(1)).toEqual([
       expect.any(String),
       [{ docId: DOC_A, sourceUrl: "pf40.pdf", page: 73 }],
-      { approvedSourceDocIds: [DOC_A] },
+      { approvedSourceDocIds: [DOC_A], relevance: expect.any(Function) },
     ]);
     const entries = recorded().evidence.filter(isManualSafetyStatementEntry);
     expect(entries).toEqual([expect.objectContaining({ marker: "ATTENTION", sourceCitationId: "1", page: 73 })]);
@@ -726,5 +726,20 @@ describe("the rest of a cited page is read (#4509 Codex F1)", () => {
       page: 1,
     });
     expect(recorded().evidence.filter(isManualSafetyStatementEntry)).toEqual([entry]);
+  });
+
+  it("#6472 r2 F1: the route ranks the cited-page read by this turn, so the oil prohibition outranks the regulator warning", async () => {
+    domainMock.getNotebook.mockResolvedValue({ id: NB, displayName: "Cat Pumps 5CP6120" });
+    ragMock.retrieveNodeChunks.mockResolvedValue([
+      { ...chunk(1, "SPECIFICATIONS: Maximum fluid temperature 160°F. Crankcase capacity 17 oz."), sourceUrl: "CPSvc5.pdf", title: "CPSvc5.pdf" },
+    ]);
+    stubProvider("No. The crankcase takes 17 oz of oil and the pump must not run without it [1].");
+    await (
+      await POST(chatReq({ message: "Can I run it for a few minutes without oil just to test the plumbing?", sourceDocIds: [DOC_A] }), params)
+    ).text();
+    const opts = ragMock.retrieveCitedPageChunks.mock.calls[0][3] as { relevance: (content: string) => number };
+    const oil = opts.relevance("LUBRICATION: Fill crankcase with special CAT PUMP oil. DO NOT RUN PUMP WITHOUT OIL IN CRANKCASE.");
+    const regulator = opts.relevance("WARNING: All systems require both a primary pressure regulating device and a secondary pressure safety relief device.");
+    expect(oil).toBeGreaterThan(regulator);
   });
 });

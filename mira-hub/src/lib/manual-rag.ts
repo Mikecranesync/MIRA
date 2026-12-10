@@ -3691,17 +3691,19 @@ export const CITED_PAGE_DEADLINE_MS = 4_000;
  * Bounded without a total-row cap (Codex r4 F1: a cap let 500 chunks that merely say "wait" hide
  * the page's only WARNING): only chunks matching CANDIDATE_PATTERN are read, in keyset batches of
  * CITED_PAGE_BATCH ordered by id, each under a transaction-local statement timeout. Every chunk
- * that yields a statement is kept, up to CITED_PAGE_CHUNKS_PER_PAGE per cited page with explicit
- * warnings ahead of inferred warnings and operating notes: a page can print several, in separate
- * chunks, and the selector chooses the one the turn is about (#6472 r1 F1).
- * The scan stops when all cited pages have an explicit warning or at CITED_PAGE_DEADLINE_MS. The caller fails open
- * on any error.
+ * that yields a statement is a candidate; each cited page returns its best
+ * CITED_PAGE_CHUNKS_PER_PAGE, ranked by `opts.relevance` (this turn), then explicit warnings ahead
+ * of inferred warnings and operating notes, then read order. A page can print several, in separate
+ * chunks, and the selector chooses the one the turn is about (#6472 r1 F1, r2 F1).
+ * The scan reads every candidate of the cited pages and stops only when they are exhausted or at
+ * CITED_PAGE_DEADLINE_MS: stopping at the first warning dropped the relevant one in a later batch.
+ * The caller fails open on any error.
  */
 export async function retrieveCitedPageChunks(
   client: Pick<PoolClient, "query">,
   tenantId: string,
   pages: readonly CitedPageRef[],
-  opts: { approvedSourceDocIds?: string[]; now?: () => number } = {},
+  opts: { approvedSourceDocIds?: string[]; now?: () => number; relevance?: (content: string) => number } = {},
 ): Promise<Array<{ content: string; sourceUrl: string; sourcePage: number; docId?: string; pageChunkOrder?: number | null }>> {
   if (pages.length === 0) return [];
   const base: unknown[] = [
@@ -3717,14 +3719,18 @@ export async function retrieveCitedPageChunks(
   const now = opts.now ?? Date.now;
   const deadline = now() + CITED_PAGE_DEADLINE_MS;
   const keyOf = (doc: string, url: string, page: number) => `${doc}\u0000${url}\u0000${page}`;
-  const wanted = new Set(pages.map((p) => keyOf(p.docId, p.sourceUrl, p.page)));
-  const warned = new Set<string>();
   type PageRow = { content: string; sourceUrl: string; sourcePage: number; docId?: string; pageChunkOrder?: number | null };
-  const explicit = new Map<string, PageRow[]>();
-  const other = new Map<string, PageRow[]>();
-  const keep = (into: Map<string, PageRow[]>, key: string, row: PageRow) => {
-    const list = into.get(key) ?? [];
-    if (list.length < CITED_PAGE_CHUNKS_PER_PAGE) into.set(key, [...list, row]);
+  // #6472 r2 F1: every statement chunk of a cited page is a candidate until the scan ends. Each page keeps
+  // its best CITED_PAGE_CHUNKS_PER_PAGE by this turn's relevance, then explicit markers, then read order, so
+  // neither an unrelated warning read first nor a run of them can push out the one the turn is about.
+  type Ranked = { row: PageRow; relevance: number; explicit: boolean; seq: number };
+  const relevanceOf = opts.relevance ?? (() => 0);
+  const best = new Map<string, Ranked[]>();
+  let seq = 0;
+  const keep = (key: string, row: PageRow, explicit: boolean) => {
+    const list = [...(best.get(key) ?? []), { row, relevance: relevanceOf(row.content), explicit, seq: seq++ }];
+    list.sort((a, b) => b.relevance - a.relevance || Number(b.explicit) - Number(a.explicit) || a.seq - b.seq);
+    best.set(key, list.slice(0, CITED_PAGE_CHUNKS_PER_PAGE));
   };
   // A row that carries no document id (older callers/mocks) resolves to the ONE wanted document of that file+page.
   const soleDoc = new Map<string, string | null>();
@@ -3771,14 +3777,12 @@ export async function retrieveCitedPageChunks(
       const key = keyOf(owner, row.sourceUrl, row.sourcePage);
       const warning = extractManualSafetyStatement(row.content);
       if (warning && warning.marker !== "WARNING (manual text)") {
-        keep(explicit, key, row);
-        warned.add(key);
+        keep(key, row, true);
       } else if (warning || extractCitedOperatingCaution(row.content)) {
-        keep(other, key, row);
+        keep(key, row, false);
       }
     }
     if (rows.length < CITED_PAGE_BATCH) break;
-    if ([...wanted].every((k) => warned.has(k))) break;
     if (now() >= deadline) {
       console.warn(`[manual-rag] cited-page read stopped at its ${CITED_PAGE_DEADLINE_MS}ms deadline (notice from what was found)`);
       break;
@@ -3788,8 +3792,6 @@ export async function retrieveCitedPageChunks(
     cursor = last;
   }
   const out: PageRow[] = [];
-  for (const key of new Set([...explicit.keys(), ...other.keys()])) {
-    out.push(...[...(explicit.get(key) ?? []), ...(other.get(key) ?? [])].slice(0, CITED_PAGE_CHUNKS_PER_PAGE));
-  }
+  for (const list of best.values()) out.push(...list.map((r) => r.row));
   return out;
 }

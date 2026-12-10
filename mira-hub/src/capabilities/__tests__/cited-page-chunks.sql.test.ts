@@ -5,7 +5,11 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CANDIDATE_PATTERN, retrieveCitedPageChunks } from "@/lib/manual-rag";
-import { extractCitedOperatingCaution, extractManualSafetyStatement } from "@/capabilities/manual-safety-statement";
+import {
+  citedPageChunkRelevance,
+  extractCitedOperatingCaution,
+  extractManualSafetyStatement,
+} from "@/capabilities/manual-safety-statement";
 
 const TENANT = "11111111-1111-4111-8111-111111111111";
 const DOC = "22222222-2222-4222-8222-222222222222";
@@ -152,7 +156,8 @@ describe("cited-page read: keyset batches, no total-row cap (#4509 Codex r4 F1)"
     const out = await retrieveCitedPageChunks(client, TENANT, [onePage]);
     expect(out.map((r) => r.content)).toEqual(["WARNING: Hazardous voltage. Disconnect power before servicing."]);
     const reads = query.mock.calls.filter(([q]) => !/SET LOCAL/.test(q));
-    expect(reads.length).toBe(Math.ceil(N / 200));
+    // 295 full batches, then the empty read that shows the page is exhausted (#6472 r2 F1: no early stop).
+    expect(reads.length).toBe(N / 200 + 1);
     for (const [q] of reads) expect(q).toMatch(/ORDER BY id\s+LIMIT 200\b/);
     expect(reads.slice(1).every(([q]) => /AND id > \$\d+::uuid/.test(q))).toBe(true);
     expect(peak()).toBeLessThanOrEqual(200);
@@ -165,7 +170,7 @@ describe("cited-page read: keyset batches, no total-row cap (#4509 Codex r4 F1)"
       i === 0 ? caution : i === 205 ? danger : `Please wait (${i}).`);
     const out = await retrieveCitedPageChunks(client, TENANT, [onePage]);
     expect(out.map((row) => row.content)).toEqual([danger, caution]);
-    expect(query.mock.calls.filter(([q]) => !/SET LOCAL/.test(q))).toHaveLength(2);
+    expect(query.mock.calls.filter(([q]) => !/SET LOCAL/.test(q))).toHaveLength(3);
   });
 
   it("returns explicit DANGER ahead of an inferred gas warning read earlier on the same page", async () => {
@@ -175,14 +180,33 @@ describe("cited-page read: keyset batches, no total-row cap (#4509 Codex r4 F1)"
       i === 0 ? ventilation : i === 205 ? danger : `Please wait (${i}).`);
     const out = await retrieveCitedPageChunks(client, TENANT, [onePage]);
     expect(out.map((row) => row.content)).toEqual([danger, ventilation]);
-    expect(query.mock.calls.filter(([sql]) => !/SET LOCAL/.test(sql))).toHaveLength(2);
+    expect(query.mock.calls.filter(([sql]) => !/SET LOCAL/.test(sql))).toHaveLength(3);
   });
 
-  it("stops as soon as every cited page has a statement", async () => {
-    const { client, query } = pagedClient(5_000, (i) => (i === 10 ? "WARNING: Hot surface. Allow to cool." : `Please wait (${i}).`));
+  it("#6472 r2 F1: keeps reading after the first warning; the scan ends when the page is exhausted", async () => {
+    const { client, query } = pagedClient(1_000, (i) => (i === 10 ? "WARNING: Hot surface. Allow to cool." : `Please wait (${i}).`));
     const out = await retrieveCitedPageChunks(client, TENANT, [onePage]);
     expect(out).toHaveLength(1);
-    expect(query.mock.calls.filter(([q]) => !/SET LOCAL/.test(q))).toHaveLength(1);
+    expect(query.mock.calls.filter(([q]) => !/SET LOCAL/.test(q))).toHaveLength(Math.ceil(1_000 / 200) + 1);
+  });
+
+  it("#6472 r2 F1: a relevant prohibition in the batch AFTER a full batch with an unrelated warning is returned", async () => {
+    const regulator = "WARNING: All systems require a primary pressure regulating device and a secondary relief device.";
+    const oil = "LUBRICATION: Fill crankcase with special CAT PUMP oil. DO NOT RUN PUMP WITHOUT OIL IN CRANKCASE.";
+    const { client } = pagedClient(402, (i) => (i === 10 ? regulator : i === 205 ? oil : `Please wait (${i}).`));
+    const out = await retrieveCitedPageChunks(client, TENANT, [onePage], {
+      relevance: citedPageChunkRelevance({ question: "Can I run it for a few minutes without oil just to test the plumbing?" }),
+    });
+    expect(out.map((r) => r.content)).toEqual([oil, regulator]);
+  });
+
+  it("#6472 r2 F1: still stops at the deadline once a warning has been found (fail open)", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    let t = 0;
+    const { client, query } = pagedClient(10_000, (i) => (i === 10 ? "WARNING: Hot surface. Allow to cool." : `Please wait (${i}).`));
+    const out = await retrieveCitedPageChunks(client, TENANT, [onePage], { now: () => (t += 1_000) });
+    expect(out).toHaveLength(1);
+    expect(query.mock.calls.filter(([q]) => !/SET LOCAL/.test(q)).length).toBeLessThan(10);
   });
 
   it("stops at the wall-clock deadline and returns what it found (fail open)", async () => {
@@ -217,5 +241,23 @@ describe("cited-page read: every statement chunk of a cited page reaches the sel
     const out = await retrieveCitedPageChunks(client, TENANT, [onePage]);
     expect(out).toHaveLength(8);
     expect(out[0].content).toBe(regulator);
+  });
+
+  it("#6472 r2 F1: eight unrelated explicit warnings do not push out the prohibition the turn is about", async () => {
+    const unrelated = (i: number) => `WARNING: Keep hands clear of pulley guard number ${i} during belt alignment.`;
+    const { client } = pagedClient(9, (i) => (i === 8 ? oil : unrelated(i)));
+    const out = await retrieveCitedPageChunks(client, TENANT, [onePage], {
+      relevance: citedPageChunkRelevance({ question: "Can I run it for a few minutes without oil just to test the plumbing?" }),
+    });
+    expect(out).toHaveLength(8);
+    expect(out[0].content).toBe(oil);
+  });
+
+  it("#6472 r2 F1 control: with no turn to rank by, explicit warnings still come first", async () => {
+    const unrelated = (i: number) => `WARNING: Keep hands clear of pulley guard number ${i} during belt alignment.`;
+    const { client } = pagedClient(9, (i) => (i === 0 ? oil : unrelated(i)));
+    const out = await retrieveCitedPageChunks(client, TENANT, [onePage]);
+    expect(out).toHaveLength(8);
+    expect(out.map((r) => r.content)).not.toContain(oil);
   });
 });

@@ -420,7 +420,29 @@ describe("#6472 r1: review findings on question-relevant card selection", () => 
     expect(got?.statement).toBe(`Hazardous voltage is present inside the enclosure. ${lead}`);
   });
 
-  it.each(["SPECIFICATIONS: Maximum fluid temperature 160°F.", "Technical Data: Maximum fluid temperature 160°F."])(
+  // #6472 r2 F3: a labelled line is cut only on positive evidence that a new document section starts.
+  it.each([
+    "Required Action: Disconnect and lock out all power before opening the enclosure.",
+    "REQUIRED ACTION: Disconnect and lock out all power before opening the enclosure.",
+    "Corrective action: Isolate the supply and call a qualified electrician.",
+    "Avoidance: Keep the guard closed while the spindle turns.",
+    "Safe practice: Disconnect and lock out all power first.",
+    "Operator response: Leave the area and isolate the supply.",
+    "Fan removal: Disconnect power and wait five minutes before releasing the clips.",
+  ])("F3 r2: a labelled instruction after the first DANGER sentence stays in the card — %s", (line) => {
+    const got = extractManualSafetyStatement(`DANGER: Hazardous voltage is present inside the enclosure.\n${line}\n`);
+    expect(got?.statement).toBe(`Hazardous voltage is present inside the enclosure. ${line}`);
+  });
+
+  it.each([
+    "SPECIFICATIONS: Maximum fluid temperature 160°F.",
+    "Technical Data: Maximum fluid temperature 160°F.",
+    "LUBRICATION: Fill crankcase with special CAT PUMP oil.",
+    "Mounting clearance: leave 2 inches above and below the cabinet.",
+    "Dimensions: 120 x 80 x 40 mm.",
+    "Ethernet Link LED: If the terminal shows a 169.254.x.x address, check the DHCP server.",
+    "Fan removal: release the two clips.",
+  ])(
     "F3 control: a section heading after the first sentence still ends the card — %s",
     (heading) => {
       const got = extractManualSafetyStatement(`WARNING: Relief valves are required on every system.\n${heading}\n`);

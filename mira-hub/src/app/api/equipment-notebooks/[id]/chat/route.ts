@@ -68,7 +68,12 @@ import {
   withDirectPhotoForProvider,
 } from "@/capabilities/photo-vision-messages";
 import { MODEL_VISIBLE_CHARS, citationSupportGaps, pagesByCitation, withSupportingQuotes } from "@/capabilities/supporting-quote";
-import { citedPagesFor, manualSafetyStatementForCitations, type PreviouslyShownSafetyStatement } from "@/capabilities/manual-safety-statement";
+import {
+  citedPageChunkRelevance,
+  citedPagesFor,
+  manualSafetyStatementForCitations,
+  type PreviouslyShownSafetyStatement,
+} from "@/capabilities/manual-safety-statement";
 import { retrieveSafetyChapterChunks, SAFETY_CHAPTER_DIRECTIVE } from "@/capabilities/manual-safety-chapter";
 import { shadowVerifyCitedTurnResult } from "@/capabilities/claim-verifier-shadow";
 import { shadowRedraftStepSupport } from "@/capabilities/redraft-step-support-shadow";
@@ -6397,7 +6402,10 @@ async function handleChatTurn(
       if (citedPages.length > 0) {
         try {
           citedPageChunks = await withTenantContext(ctx.tenantId, (c) =>
-            retrieveCitedPageChunks(c, ctx.tenantId, citedPages, { approvedSourceDocIds: docIds }),
+            retrieveCitedPageChunks(c, ctx.tenantId, citedPages, {
+              approvedSourceDocIds: docIds,
+              relevance: citedPageChunkRelevance({ question: message, answerText }),
+            }),
           );
         } catch (err) {
           console.warn("[notebook-chat] cited-page read failed (notice from retrieved chunks only):", err instanceof Error ? err.message : err);
