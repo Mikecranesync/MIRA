@@ -58,10 +58,12 @@ def _int_env(name: str, default: int) -> int:
 
 MAX_CANDIDATES = _int_env("MANUAL_JUDGE_MAX_CANDIDATES", 4)  # per batch
 MAX_TOTAL = _int_env("MANUAL_JUDGE_MAX_TOTAL", 8)  # across batches, until a match
-MAX_BYTES = _int_env("MANUAL_JUDGE_MAX_BYTES", 25 * 1024 * 1024)  # real OEM manuals are big
+MAX_BYTES = _int_env(
+    "MANUAL_JUDGE_MAX_BYTES", 60 * 1024 * 1024
+)  # real OEM manuals (ABB/Siemens) can reach 30-50 MB
 MAX_PAGES = _int_env("MANUAL_JUDGE_MAX_PAGES", 8)
 MAX_CHARS = _int_env("MANUAL_JUDGE_MAX_CHARS", 7000)
-FETCH_TIMEOUT = float(os.getenv("MANUAL_JUDGE_FETCH_TIMEOUT", "12"))
+FETCH_TIMEOUT = float(os.getenv("MANUAL_JUDGE_FETCH_TIMEOUT", "20"))
 EXTRACT_TIMEOUT = float(os.getenv("MANUAL_JUDGE_EXTRACT_TIMEOUT", "15"))
 LLM_TIMEOUT = float(os.getenv("MANUAL_JUDGE_LLM_TIMEOUT", "25"))
 
