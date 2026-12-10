@@ -387,3 +387,28 @@ def test_external_readonly_profile_hides_ops_and_write_tools():
                 assert not (isinstance(dec, ast.Attribute) and dec.attr == "tool"), (
                     f"Bare @mcp.tool on {node.name} bypasses MIRA_MCP_PROFILE"
                 )
+
+
+def test_external_readonly_strips_verbatim_excerpts_and_adds_fair_use_advisory(
+    tmp_path, monkeypatch
+):
+    db = _build_fixture_db(tmp_path / "packs.db")
+    monkeypatch.setenv("MIRA_MCP_PROFILE", "external_readonly")
+
+    fault = store.lookup_oem_fault("Magnetek overcurrent", db_path=db)
+    assert fault["status"] == "ok"
+    assert "verbatim_excerpt" not in fault["hits"][0]
+    assert fault["hits"][0]["pdf_page"] == "138"
+    assert "not affiliated with or endorsed by the OEM" in fault["advisory"]
+
+    spec = store.lookup_oem_spec("RX3i PROFINET", db_path=db)
+    assert spec["status"] == "ok"
+    assert "verbatim_excerpt" not in spec["hits"][0]
+    assert spec["hits"][0]["pdf_page"] == "2"
+
+    swap = store.swap_equipment_crosswalk("PowerFlex 525", "GS10", db_path=db)
+    assert swap["status"] == "ok"
+    assert "source_excerpt" not in swap["pairs"][0]
+    assert "target_excerpt" not in swap["pairs"][0]
+    assert swap["pairs"][0]["source_page"] == "p.66"
+    assert "not affiliated with or endorsed by the OEM" in swap["advisory"]

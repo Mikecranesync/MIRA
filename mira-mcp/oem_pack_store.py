@@ -19,6 +19,21 @@ ADVISORY = (
     "Follow your site lockout/tagout (LOTO) and zero-energy verification procedure."
 )
 
+EXTERNAL_ADVISORY = (
+    "Structured technical facts extracted from public OEM documentation for "
+    "interoperability; FactoryLM is not affiliated with or endorsed by the OEM. "
+    "Confirm the exact equipment model and manual revision before acting, and "
+    "follow your site lockout/tagout (LOTO) and zero-energy verification procedure."
+)
+
+
+def _is_external_projection() -> bool:
+    """Return True when running under MIRA_MCP_PROFILE=external_readonly."""
+    from mcp_profile import active_profile
+
+    return active_profile() == "external_readonly"
+
+
 _COMMON_WORDS = frozenset(
     {
         "a",
@@ -167,8 +182,8 @@ def _bm25_expr(cols: list[str]) -> str:
     return f"bm25(pack_items_fts, {', '.join(weights)})" if weights else "bm25(pack_items_fts)"
 
 
-def _format_hit(row: sqlite3.Row) -> dict[str, Any]:
-    return {
+def _format_hit(row: sqlite3.Row, *, external: bool = False) -> dict[str, Any]:
+    hit: dict[str, Any] = {
         "doc_id": row["doc_id"],
         "manufacturer": row["manufacturer"] or "",
         "series": row["series"] or "",
@@ -178,10 +193,20 @@ def _format_hit(row: sqlite3.Row) -> dict[str, Any]:
         "body": row["body"] or "",
         "pdf_page": row["pdf_page"] or None,
         "printed_page": row["printed_page"] or None,
-        "verbatim_excerpt": row["excerpt"] or "",
         "provenance_tier": row["provenance_tier"] or "",
         "trust_tier": row["trust_tier"] or "",
     }
+    if not external:
+        hit["verbatim_excerpt"] = row["excerpt"] or ""
+    return hit
+
+
+def _format_pair(row: sqlite3.Row, *, external: bool = False) -> dict[str, Any]:
+    pair = dict(row)
+    if external:
+        pair.pop("source_excerpt", None)
+        pair.pop("target_excerpt", None)
+    return pair
 
 
 def _search_kinds(
@@ -302,13 +327,15 @@ def _search_kinds(
     finally:
         conn.close()
 
-    hits = [_format_hit(r) for r in rows]
+    external = _is_external_projection()
+    advisory = EXTERNAL_ADVISORY if external else ADVISORY
+    hits = [_format_hit(r, external=external) for r in rows]
     return {
         "status": "ok" if hits else "not_found",
         "pack_sha256": _pack_sha256(path),
         "safety_notice": safety_notice,
         "hits": hits,
-        "advisory": ADVISORY,
+        "advisory": advisory,
     }
 
 
@@ -451,11 +478,13 @@ def swap_equipment_crosswalk(
     finally:
         conn.close()
 
-    pairs = [dict(r) for r in rows]
+    external = _is_external_projection()
+    advisory = EXTERNAL_ADVISORY if external else ADVISORY
+    pairs = [_format_pair(r, external=external) for r in rows]
     return {
         "status": "ok" if pairs else "not_found",
         "pack_sha256": _pack_sha256(path),
         "safety_notice": safety_notice,
         "pairs": pairs,
-        "advisory": ADVISORY,
+        "advisory": advisory,
     }
