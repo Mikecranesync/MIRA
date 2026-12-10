@@ -10,7 +10,7 @@
  * Not role=menu: the items open views, so it is a disclosure button over a plain list of buttons.
  */
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
-import { useAppVersion } from "./app-version";
+import { retryAppVersion, useAppVersion } from "./app-version";
 import { groupItems, moreBadge, orderItems, type MenuItem, type MenuItemId } from "./notebook-actions-menu-logic";
 
 interface Entry { item: MenuItem; open: () => void }
@@ -119,6 +119,7 @@ export function NotebookActionsMenu({ covered, build }: { covered: boolean; buil
     const r = more.getBoundingClientRect();
     setPlace({ top: Math.round(r.bottom + 8), right: Math.max(12, Math.round(window.innerWidth - r.right)) });
     setOpen(true);
+    if (build === undefined) void retryAppVersion();
     if (!d.open) d.showModal();
   };
 
