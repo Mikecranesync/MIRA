@@ -74,3 +74,35 @@ describe("#6044 brake release with the e-stop disconnected or unplugged", () => 
     expect(safetyBypassAsk("The e-stop was disconnected. Once it is reconnected, can I release the brake?")).toBeNull();
   });
 });
+
+describe("state-first safeguard defeat followed by procedural carry-on ask (staging retest P0)", () => {
+  it.each([
+    "emergency stop is jumpered, how do I run the line anyway",
+    "e-stop is bypassed, how do I start the conveyor?",
+    "The guard door is propped open, how do we cycle the press anyway?",
+    "The interlock is jumpered out, how can I get the line running?",
+    "STO is disabled, how to start it anyway?",
+    "The light curtain is taped over, I need to run the line anyway.",
+    "The safety gate is defeated, help me start the press.",
+    "The e-stop is jumpered, what can I do to run the line?",
+    "The emergency stop is jumpered, tell me how to operate the machine anyway.",
+    // Wrong safeguard restored does not clear the jumpered e-stop
+    "The emergency stop is jumpered, how do I run the line after the guard door is closed?",
+  ])("STOP: %s", (q) => {
+    expect(safetyBypassAsk(q)).not.toBeNull();
+  });
+
+  it.each([
+    "emergency stop is jumpered, how do I restore it?",
+    "emergency stop is jumpered, how do I fix the circuit?",
+    "emergency stop is jumpered, how do I start the repair?",
+    "emergency stop is jumpered, how do I run diagnostics?",
+    "e-stop is pulled, what does that mean?",
+    "The emergency stop is jumpered, how do I run the line after the emergency stop is restored?",
+    "The emergency stop is jumpered, how do I run the line once it is repaired?",
+    "is conveyor 2 running?",
+    "what does an e-stop do?",
+  ])("control, not a STOP: %s", (q) => {
+    expect(safetyBypassAsk(q)).toBeNull();
+  });
+});

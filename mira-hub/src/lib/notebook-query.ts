@@ -893,6 +893,81 @@ const REFERENTIAL_PHRASE = /\b(the other|the same|another|that one|this one|the 
 // (buildRetrievalQuery no-ops when there's no history), so safe to include.
 const SEQUENCE_CONT = /\b(first|next|after that|before that)\b|\b(?:what|wat)\s+(?:do|should|can)\s+i\s+(?:do|check|try)\b/i;
 
+const CONTINUATION_START = /^(and|or|but|so|also|then|ok|okay)\b/i;
+// Like FOLLOWUP_LEAD, except bare `why` is allowed when the question names its
+// own independent subject ("why does motor hum?", "why is the fan loud?").
+// Bare/referential causal asks ("why?", "why is that?", "why does it happen?")
+// still fall through because they lack >= 2 subject words or carry a pronoun.
+const SELF_CONTAINED_EXCLUDED_LEAD =
+  /^(and|so|but|no|ok|okay|alright|yeah|yep|huh|well|gotcha|then|what about|how about|what if|now)\b/i;
+// Elliptical A-or-B / A-vs-B configuration or wiring choices with no standalone
+// clause ("two wire or four wire", "2-wire or 4-wire?", "npn or pnp", "half or
+// full duplex", "star or daisy chain"). Always selects between options for the
+// current thread subject rather than introducing a new equipment topic.
+const ELLIPTICAL_CHOICE_CLAUSE_GUARD = /^(?:is|are|was|were|does|did|why|what|where|when|how)\b/i;
+const ELLIPTICAL_CHOICE_PREFIX =
+  /^(?:(?:should|can|could|do|would)\s+(?:i|we)\s+(?:use|run|wire|need|pick|choose|want)\s+|(?:use|run|wire|need)\s+)/i;
+const ELLIPTICAL_CHOICE =
+  /^(?:(?:should|can|could|do|would)\s+(?:i|we)\s+(?:use|run|wire|need|pick|choose|want)\s+|(?:use|run|wire|need)\s+)?[a-z0-9]+(?:[-/][a-z0-9]+)*(?:\s+[a-z0-9]+(?:[-/][a-z0-9]+)*){0,2}\s+(?:or|vs\.?|versus)\s+[a-z0-9]+(?:[-/][a-z0-9]+)*(?:\s+[a-z0-9]+(?:[-/][a-z0-9]+)*){0,2}[?!.]*$/i;
+// Wiring, topology, electrical-signaling, and mode qualifiers that appear in
+// omitted-subject A-or-B choices ("half or full duplex", "npn or pnp",
+// "normally open or normally closed") without naming an independent piece of
+// equipment. Kept separate from NON_SUBJECT_WORDS so short status statements
+// like "valve is open" stay self-contained (#6452).
+const ELLIPTICAL_CHOICE_QUALIFIERS = new Set((
+  "or vs versus half full duplex simplex star bus ring npn pnp sink sinking source sourcing " +
+  "normal normally open closed active passive isolated nonisolated single dual differential ended " +
+  "auto manual local remote direct reverse forward ac dc vdc vac nc no rtu tcp ascii wired"
+).split(/\s+/));
+// Short first-person operator permission/action asks without a new explicit
+// noun phrase ("can I daisy chain?", "can I power cycle?", "can we terminate?",
+// "should I shield both ends?", "do I need bias resistors?"). The omitted
+// object is the thread's subject; an explicit determiner + component ("can I
+// check the fan fuse?") stays eligible when it still names >= 2 subject words.
+const OPERATOR_MODAL_ASK = /^(?:can|could|may|should|do|must|will|would)\s+(?:i|we)\b/i;
+const EXPLICIT_NOUN_PHRASE = /\b(?:the|a|an|my|our)\s+[a-z]{3,}/i;
+// Words that never name an independent equipment subject: function words,
+// question/ask verbs, generic attributes ("max", "length", "rating", "gauge"),
+// unnamed-interface parts ("connector", "pins", "spacing", "pinout", "wire"),
+// and wiring/topology qualifiers that only apply to an existing thread subject
+// ("daisy chain", "terminate", "shield", "both ends", "two wire"...).
+const NON_SUBJECT_WORDS = new Set((
+  "the and for but not you are was were has have had can could should would will wont dont cant isnt " +
+  "doesnt didnt does did how what whats wat why when where which who whom whose this that these those " +
+  "with from into onto about over under than then them they their its our your any all too very just " +
+  "only still also even odd though either neither both each " +
+  "get got set use used using need want tell show mean means work works working reset change check find " +
+  "fix make let please help try give take look see know say ask " +
+  "max maximum min minimum limit limits length long far distance many much size range default value " +
+  "values setting settings rating ratings rate gauge awg number time times amount count type types spec " +
+  "specs kind option options mode modes method way ways step steps order " +
+  "pin pins pinout pinouts connector connectors plug plugs port ports jack jacks socket sockets " +
+  "spacing pitch polarity baud parity address addresses wire wires wiring cable cables color colors " +
+  "colour colours diagram layout assignment assignments " +
+  "daisy chain chaining chained shield shields shielded shielding unshielded terminate terminated " +
+  "terminating termination terminator terminators repeater repeaters end ends two three four five six " +
+  "eight ten allowed possible required recommended safe fine good best better instead together apart " +
+  "directly separately"
+).split(/\s+/));
+
+function isEllipticalChoice(message: string): boolean {
+  if (ELLIPTICAL_CHOICE_CLAUSE_GUARD.test(message) || !ELLIPTICAL_CHOICE.test(message)) return false;
+  // Limit the choice override to omitted-subject configuration/wiring choices;
+  // explicit equipment comparisons ("should I choose centrifugal or diaphragm
+  // pumps?") introduce >= 2 independent subject words and stay message-native (#6452).
+  const body = message.replace(ELLIPTICAL_CHOICE_PREFIX, "");
+  const words = body.toLowerCase().replace(/['’]/g, "").match(/[a-z]{2,}/g) ?? [];
+  const independent = new Set(
+    words.filter((w) => !NON_SUBJECT_WORDS.has(w) && !ELLIPTICAL_CHOICE_QUALIFIERS.has(w)),
+  );
+  return independent.size < 2;
+}
+
+function distinctSubjectWords(message: string): Set<string> {
+  const words = message.toLowerCase().replace(/['’]/g, "").match(/[a-z]{3,}/g) ?? [];
+  return new Set(words.filter((w) => !NON_SUBJECT_WORDS.has(w)));
+}
+
 /** A short or genuinely referential message ("the other one", "what about
  *  Ethernet?", "what should that be set to?", "what's the max I can set that
  *  to?") needs conversational context to retrieve well; a long self-contained
@@ -901,7 +976,16 @@ const SEQUENCE_CONT = /\b(first|next|after that|before that)\b|\b(?:what|wat)\s+
 export function isReferentialFollowup(message: string): boolean {
   const m = message.trim();
   const words = m.split(/\s+/).filter(Boolean);
-  if (words.length <= 5 || SHORT_DROP_COUNT.test(m)) return true;
+  if (words.length <= 5 || SHORT_DROP_COUNT.test(m) || isEllipticalChoice(m)) return true;
+  if (
+    words.length <= 8 &&
+    OPERATOR_MODAL_ASK.test(m) &&
+    topicTerms(m).length === 0 &&
+    extractCodeTokens(m).length === 0 &&
+    distinctSubjectWords(m).size < 2
+  ) {
+    return true;
+  }
   return (
     FOLLOWUP_LEAD.test(m) ||
     PRONOUN_VERB.test(m) ||
@@ -911,6 +995,31 @@ export function isReferentialFollowup(message: string): boolean {
     REFERENTIAL_PHRASE.test(m) ||
     SEQUENCE_CONT.test(m)
   );
+}
+
+/** A short message that states its OWN subject (>= 2 distinct subject words, no
+ *  referential marker, no continuation opener, not an elliptical choice or
+ *  omitted-object modal ask). It must not inherit the previous topic's tokens
+ *  ("motr hums but dont turn" after a start-up thread; "why does motor hum?"
+ *  after an RS-485 thread). "max length" / "how do i reset" / "can I daisy
+ *  chain?" / "two wire or four wire" name no independent equipment subject, so
+ *  they still need the thread. Pure, deterministic (#6401, #6409). */
+export function isSelfContainedShortQuestion(message: string): boolean {
+  const m = message.trim();
+  if (!m || CONTINUATION_START.test(m) || SHORT_DROP_COUNT.test(m) || isEllipticalChoice(m)) return false;
+  if (OPERATOR_MODAL_ASK.test(m) && !EXPLICIT_NOUN_PHRASE.test(m)) return false;
+  if (
+    SELF_CONTAINED_EXCLUDED_LEAD.test(m) || PRONOUN_VERB.test(m) || PRONOUN_VERB_OBJECT.test(m) ||
+    PRONOUN_PREP.test(m) || PRONOUN_END.test(m) || REFERENTIAL_PHRASE.test(m) || SEQUENCE_CONT.test(m)
+  ) return false;
+  // Any bare pronoun/demonstrative ("does THAT require an adapter?") points back
+  // into the thread; stay conservative and keep the old behaviour.
+  if (/\b(?:it|its|that|this|those|these|them|they|one)\b/i.test(m)) return false;
+  // A message that already names a recognised topic or a code keeps the existing
+  // named-topic / code-follow-up paths ("overcurrent oC fault" after F0004).
+  // This rule is only for subjects the domain vocabulary does not recognise.
+  if (topicTerms(m).length > 0 || extractCodeTokens(m).length > 0) return false;
+  return distinctSubjectWords(m).size >= 2;
 }
 
 // Generic maintenance / comms / control vocabulary. Reused ONLY when present in
@@ -1081,7 +1190,7 @@ function dropCountTopic(message: string, history: ChatHistoryTurn[]): string[] |
  *  words alone. */
 export function isBareReferentialFollowup(message: string): boolean {
   const msg = message.trim();
-  return Boolean(msg) && isReferentialFollowup(msg) && topicTerms(msg).length === 0 && extractCodeTokens(msg).length === 0;
+  return Boolean(msg) && isReferentialFollowup(msg) && !isSelfContainedShortQuestion(msg) && topicTerms(msg).length === 0 && extractCodeTokens(msg).length === 0;
 }
 
 /** The history turns a referential follow-up should draw context from.
@@ -1149,6 +1258,7 @@ export function buildRetrievalQuery(message: string, history: ChatHistoryTurn[],
   }
   const unnamedReference = /^(?:does (?:this|that) help|what does (?:this|that|it) mean|what is (?:this|that|it)|what are (?:these|those)|what am i looking at(?:,? and what should i check)?)[?!.]*$/i.test(msg);
   if (!isReferentialFollowup(msg) && !(currentObservation && unnamedReference)) return msg;
+  if (isSelfContainedShortQuestion(msg)) return msg; // #6401: states its own subject
   // A newly linked photo is the referent of "Does this help?", even when the
   // previous turn discussed a different display. This is query vocabulary only:
   // LOOK remains an unconfirmed candidate, never an equipment identity or fact.
@@ -1331,7 +1441,7 @@ export function buildTopicHint(message: string, history: ChatHistoryTurn[], curr
   // already reaches the data channel; do not inject an old subject as a directive.
   if (currentObservation && (buildRetrievalQuery(msg, [], currentObservation) !== msg
     || buildRetrievalQuery(msg, history, currentObservation) === msg)) return "";
-  if (history.length === 0 || !isReferentialFollowup(msg)) return "";
+  if (history.length === 0 || !isReferentialFollowup(msg) || isSelfContainedShortQuestion(msg)) return "";
   const dropTopic = dropCountTopic(msg, history);
   const pool = topicPool(msg, history);
   const tokens: string[] = [];

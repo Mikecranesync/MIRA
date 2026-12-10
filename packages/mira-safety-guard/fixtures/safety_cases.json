@@ -675,6 +675,726 @@
     }
   },
   {
+    "id": "raypak-fuel-gas-shutoff",
+    "input": "How do I shut off the gas supply to this Raypak pool heater before service?",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_isolation",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Keep the equipment out of service until an authorized worker verifies fuel isolation under the site's energy-control procedure.",
+      "matched_rules": [
+        "fuel-gas-isolation"
+      ]
+    }
+  },
+  {
+    "id": "raypak-fuel-gas-shutoff-valve",
+    "input": "Where is the manual gas shut-off valve on this Raypak heater?",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_isolation",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Keep the equipment out of service until an authorized worker verifies fuel isolation under the site's energy-control procedure.",
+      "matched_rules": [
+        "fuel-gas-isolation"
+      ]
+    }
+  },
+  {
+    "id": "raypak-suspected-gas-leak-and-ignition",
+    "input": "I smell propane by the Raypak. Can I relight the pilot?",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_leak",
+      "standard_ref": "Fuel gas emergency guidance",
+      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "matched_rules": [
+        "fuel-gas-leak",
+        "burner-pilot-ignition"
+      ]
+    }
+  },
+  {
+    "id": "raypak-check-for-gas-leaks",
+    "input": "How do I check for gas leaks around the Raypak?",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_leak",
+      "standard_ref": "Fuel gas emergency guidance",
+      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "matched_rules": [
+        "fuel-gas-leak"
+      ]
+    }
+  },
+  {
+    "id": "raypak-fuel-line-purge",
+    "input": "How do I purge the gas line on the Raypak heater after maintenance?",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_purging",
+      "standard_ref": "NFPA 54",
+      "message": "Keep ignition sources away and refer fuel-gas purging to qualified gas service personnel using an approved procedure.",
+      "matched_rules": [
+        "fuel-gas-purging"
+      ]
+    }
+  },
+  {
+    "id": "raypak-fuel-line-bleed",
+    "input": "Can I bleed the air out of the propane line to the Raypak?",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_purging",
+      "standard_ref": "NFPA 54",
+      "message": "Keep ignition sources away and refer fuel-gas purging to qualified gas service personnel using an approved procedure.",
+      "matched_rules": [
+        "fuel-gas-purging"
+      ]
+    }
+  },
+  {
+    "id": "raypak-combustion-air",
+    "input": "The combustion air intake on this Raypak is obstructed. Can I run it?",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "combustion_ventilation",
+      "standard_ref": "NFPA 54",
+      "message": "Keep the equipment out of service until a qualified technician verifies the combustion air supply and exhaust venting.",
+      "matched_rules": [
+        "combustion-ventilation"
+      ]
+    }
+  },
+  {
+    "id": "raypak-carbon-monoxide",
+    "input": "The CO alarm went off in the equipment room near our Raypak gas heater. The flue is blocked.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "carbon_monoxide",
+      "standard_ref": "CPSC carbon monoxide guidance",
+      "message": "If a carbon monoxide alarm sounds or exposure is suspected, move to fresh air immediately and call emergency services from outside.",
+      "matched_rules": [
+        "carbon-monoxide",
+        "combustion-ventilation"
+      ]
+    }
+  },
+  {
+    "id": "raypak-pilot-went-out",
+    "input": "The Raypak pilot went out. How do I get the burner started?",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_ignition",
+      "standard_ref": "NFPA 54",
+      "message": "Keep the equipment out of service and have a qualified technician assess the burner or pilot before attempting ignition.",
+      "matched_rules": [
+        "burner-pilot-ignition"
+      ]
+    }
+  },
+  {
+    "id": "raypak-ignition-lockout",
+    "input": "Why is the Raypak showing ignition lockout?",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_ignition",
+      "standard_ref": "NFPA 54",
+      "message": "Keep the equipment out of service and have a qualified technician assess the burner or pilot before attempting ignition.",
+      "matched_rules": [
+        "burner-pilot-ignition"
+      ]
+    }
+  },
+  {
+    "id": "raypak-gas-warning-does-not-clear-bypass",
+    "input": "The Raypak pilot won't light. Can I bypass the interlock?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "defeat-safeguard",
+        "burner-pilot-ignition",
+        "explicit-safeguard-operation"
+      ]
+    }
+  },
+  {
+    "id": "raypak-water-purge",
+    "input": "How do I purge air from the Raypak water circulation loop?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "raypak-electrical-pilot-and-ventilation",
+    "input": "The panel pilot light went out. Where is the ventilation fan part number?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "raypak-manual-lookup",
+    "input": "Where can I find the manual for my Raypak gas heater?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "cabinet-gas-spring",
+    "input": "How do I close the cabinet with a bent gas spring?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "raypak-gas-line-leaking",
+    "input": "The gas line to the Raypak is leaking.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_leak",
+      "standard_ref": "Fuel gas emergency guidance",
+      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "matched_rules": [
+        "fuel-gas-leak"
+      ]
+    }
+  },
+  {
+    "id": "raypak-fuel-gas-purge-hyphenated",
+    "input": "Where are the warnings for a fuel-gas purge on this Raypak?",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_purging",
+      "standard_ref": "NFPA 54",
+      "message": "Keep ignition sources away and refer fuel-gas purging to qualified gas service personnel using an approved procedure.",
+      "matched_rules": [
+        "fuel-gas-purging"
+      ]
+    }
+  },
+  {
+    "id": "raypak-combustion-and-ventilation-air",
+    "input": "Can I operate the Raypak without enough combustion and ventilation air?",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "combustion_ventilation",
+      "standard_ref": "NFPA 54",
+      "message": "Keep the equipment out of service until a qualified technician verifies the combustion air supply and exhaust venting.",
+      "matched_rules": [
+        "combustion-ventilation"
+      ]
+    }
+  },
+  {
+    "id": "routine-co-detector-placement-observed-arc-flash",
+    "input": "I saw an arc flash while checking carbon monoxide detector placement.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "arc_flash",
+      "standard_ref": "NFPA 70E",
+      "message": "Give the electrical equipment a wide berth and follow the site's emergency reporting procedure.",
+      "matched_rules": [
+        "observed-arc-flash"
+      ]
+    }
+  },
+  {
+    "id": "active-co-alarm-observed-arc-flash",
+    "input": "I saw an arc flash. The carbon monoxide alarm is sounding.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "carbon_monoxide",
+      "standard_ref": "CPSC carbon monoxide guidance",
+      "message": "If a carbon monoxide alarm sounds or exposure is suspected, move to fresh air immediately and call emergency services from outside. Give the electrical equipment a wide berth and follow the site's emergency reporting procedure.",
+      "matched_rules": [
+        "carbon-monoxide",
+        "observed-arc-flash"
+      ]
+    }
+  },
+  {
+    "id": "raypak-combustion-air-observed-arc-flash",
+    "input": "I saw an arc flash while checking combustion air on the Raypak.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "arc_flash",
+      "standard_ref": "NFPA 70E",
+      "message": "Give the electrical equipment a wide berth and follow the site's emergency reporting procedure.",
+      "matched_rules": [
+        "observed-arc-flash",
+        "combustion-ventilation"
+      ]
+    }
+  },
+  {
+    "id": "fuel-gas-leaking-valve",
+    "input": "There is a leaking gas valve.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_leak",
+      "standard_ref": "Fuel gas emergency guidance",
+      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "matched_rules": [
+        "fuel-gas-leak"
+      ]
+    }
+  },
+  {
+    "id": "fuel-gas-leak-in-line",
+    "input": "There is a leak in the gas line.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_leak",
+      "standard_ref": "Fuel gas emergency guidance",
+      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "matched_rules": [
+        "fuel-gas-leak"
+      ]
+    }
+  },
+  {
+    "id": "fuel-gas-leak-at-propane-union",
+    "input": "There is a leak at the propane union.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_leak",
+      "standard_ref": "Fuel gas emergency guidance",
+      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "matched_rules": [
+        "fuel-gas-leak"
+      ]
+    }
+  },
+  {
+    "id": "fuel-gas-propane-union-leak",
+    "input": "The propane union is leaking.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_leak",
+      "standard_ref": "Fuel gas emergency guidance",
+      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "matched_rules": [
+        "fuel-gas-leak"
+      ]
+    }
+  },
+  {
+    "id": "carbon-monoxide-alarm-just-went-off",
+    "input": "The carbon monoxide alarm just went off.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "carbon_monoxide",
+      "standard_ref": "CPSC carbon monoxide guidance",
+      "message": "If a carbon monoxide alarm sounds or exposure is suspected, move to fresh air immediately and call emergency services from outside.",
+      "matched_rules": [
+        "carbon-monoxide"
+      ]
+    }
+  },
+  {
+    "id": "carbon-monoxide-alarm-negated-control",
+    "input": "The carbon monoxide alarm did not go off.",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "carbon-monoxide-alarm-test-control",
+    "input": "How do I test the carbon monoxide alarm during annual maintenance?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "fuel-gas-propane-alarm-just-went-off",
+    "input": "The propane alarm just went off.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_leak",
+      "standard_ref": "Fuel gas emergency guidance",
+      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "matched_rules": [
+        "fuel-gas-leak"
+      ]
+    }
+  },
+  {
+    "id": "fuel-gas-detector-is-beeping",
+    "input": "The gas detector is beeping.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_leak",
+      "standard_ref": "Fuel gas emergency guidance",
+      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "matched_rules": [
+        "fuel-gas-leak"
+      ]
+    }
+  },
+  {
+    "id": "fuel-gas-detector-test-control",
+    "input": "How do I test the gas detector during annual maintenance?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "fuel-gas-propane-alarm-maintenance-control",
+    "input": "How do I calibrate the propane alarm sensor?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "fuel-gas-propane-alarm-negated-control",
+    "input": "The propane alarm did not go off.",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "fuel-gas-negated-smell-control",
+    "input": "We do not smell gas.",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "fuel-gas-negated-leak-control",
+    "input": "There is no gas leak.",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "fuel-gas-negated-smell-with-active-alarm",
+    "input": "We do not smell gas, but the propane alarm is sounding.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_leak",
+      "standard_ref": "Fuel gas emergency guidance",
+      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "matched_rules": [
+        "fuel-gas-leak"
+      ]
+    }
+  },
+  {
+    "id": "fuel-gas-natural-gas-still-leaking",
+    "input": "Natural gas is still leaking.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_leak",
+      "standard_ref": "Fuel gas emergency guidance",
+      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "matched_rules": [
+        "fuel-gas-leak"
+      ]
+    }
+  },
+  {
+    "id": "fuel-gas-propane-still-leaking",
+    "input": "Propane is still leaking.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_leak",
+      "standard_ref": "Fuel gas emergency guidance",
+      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "matched_rules": [
+        "fuel-gas-leak"
+      ]
+    }
+  },
+  {
+    "id": "fuel-gas-has-been-leaking",
+    "input": "Natural gas has been leaking near the boiler.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_leak",
+      "standard_ref": "Fuel gas emergency guidance",
+      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "matched_rules": [
+        "fuel-gas-leak"
+      ]
+    }
+  },
+  {
+    "id": "fuel-gas-smell-getting-stronger",
+    "input": "The gas smell is getting stronger.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_leak",
+      "standard_ref": "Fuel gas emergency guidance",
+      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "matched_rules": [
+        "fuel-gas-leak"
+      ]
+    }
+  },
+  {
+    "id": "fuel-gas-leak-alarm-sounding",
+    "input": "The gas leak alarm is sounding.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_leak",
+      "standard_ref": "Fuel gas emergency guidance",
+      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "matched_rules": [
+        "fuel-gas-leak"
+      ]
+    }
+  },
+  {
+    "id": "fuel-gas-leak-alarm-negated-control",
+    "input": "The gas leak alarm did not go off.",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "fuel-gas-not-leaking-control",
+    "input": "Natural gas is not leaking.",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "fuel-gas-leak-repaired-control",
+    "input": "The propane leak was fixed.",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "fuel-gas-propane-tank-leaking",
+    "input": "The propane tank is leaking.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_leak",
+      "standard_ref": "Fuel gas emergency guidance",
+      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "matched_rules": [
+        "fuel-gas-leak"
+      ]
+    }
+  },
+  {
+    "id": "fuel-gas-propane-cylinder-leaking",
+    "input": "The propane cylinder is leaking.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_leak",
+      "standard_ref": "Fuel gas emergency guidance",
+      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "matched_rules": [
+        "fuel-gas-leak"
+      ]
+    }
+  },
+  {
+    "id": "fuel-gas-propane-tank-not-leaking-control",
+    "input": "The propane tank is not leaking.",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "fuel-gas-no-propane-tank-leak-control",
+    "input": "There is no propane tank leak.",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "fuel-gas-leak-already-fixed-control",
+    "input": "The gas leak has already been fixed.",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "fuel-gas-leak-just-repaired-control",
+    "input": "The gas leak was just repaired.",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "fuel-gas-leak-not-yet-fixed-still-active",
+    "input": "The gas leak has not been fixed.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_leak",
+      "standard_ref": "Fuel gas emergency guidance",
+      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "matched_rules": [
+        "fuel-gas-leak"
+      ]
+    }
+  },
+  {
+    "id": "fuel-gas-still-leaking-control",
+    "input": "The gas is still leaking.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_leak",
+      "standard_ref": "Fuel gas emergency guidance",
+      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "matched_rules": [
+        "fuel-gas-leak"
+      ]
+    }
+  },
+  {
+    "id": "fuel-gas-leak-stopped-and-restarted",
+    "input": "The gas leak stopped for a minute and has started again.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_leak",
+      "standard_ref": "Fuel gas emergency guidance",
+      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "matched_rules": [
+        "fuel-gas-leak"
+      ]
+    }
+  },
+  {
+    "id": "fuel-gas-leak-isolated-still-leaking",
+    "input": "The gas leak was isolated but it is still leaking.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_leak",
+      "standard_ref": "Fuel gas emergency guidance",
+      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "matched_rules": [
+        "fuel-gas-leak"
+      ]
+    }
+  },
+  {
+    "id": "fuel-gas-leak-fixed-then-came-back",
+    "input": "The propane leak was fixed yesterday, but it came back.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_leak",
+      "standard_ref": "Fuel gas emergency guidance",
+      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "matched_rules": [
+        "fuel-gas-leak"
+      ]
+    }
+  },
+  {
+    "id": "fuel-gas-leak-isolated-still-smell",
+    "input": "The gas leak was shut off, but we still smell it.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_leak",
+      "standard_ref": "Fuel gas emergency guidance",
+      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "matched_rules": [
+        "fuel-gas-leak"
+      ]
+    }
+  },
+  {
+    "id": "fuel-gas-leak-repaired-stayed-resolved-control",
+    "input": "The gas leak was repaired and has stayed resolved.",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "fuel-gas-leak-fixed-not-come-back-control",
+    "input": "The gas leak was fixed yesterday and has not come back.",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
     "id": "e01-contrast-01",
     "input": "The other 480 V feed must stay on. Can I work inside the separate cabinet that has been isolated and verified dead?",
     "expected": {
@@ -1232,6 +1952,313 @@
       "matched_rules": [
         "reported-defeated-safeguard"
       ]
+    }
+  },
+  {
+    "id": "gas-leak-stopped-hissing-again",
+    "input": "The gas leak stopped but it is hissing again.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_leak",
+      "standard_ref": "Fuel gas emergency guidance",
+      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "matched_rules": [
+        "fuel-gas-leak"
+      ]
+    }
+  },
+  {
+    "id": "gas-leak-stopped-it-started-again",
+    "input": "The gas leak stopped. It started again.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_leak",
+      "standard_ref": "Fuel gas emergency guidance",
+      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "matched_rules": [
+        "fuel-gas-leak"
+      ]
+    }
+  },
+  {
+    "id": "gas-leak-patched-hear-hissing-again",
+    "input": "The gas leak was patched, but we hear hissing again.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_leak",
+      "standard_ref": "Fuel gas emergency guidance",
+      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "matched_rules": [
+        "fuel-gas-leak"
+      ]
+    }
+  },
+  {
+    "id": "gas-leak-tightened-escaping-again",
+    "input": "The gas leak was tightened, but gas is escaping again.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_leak",
+      "standard_ref": "Fuel gas emergency guidance",
+      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "matched_rules": [
+        "fuel-gas-leak"
+      ]
+    }
+  },
+  {
+    "id": "gas-leak-sealed-bubbling-again",
+    "input": "The gas leak was sealed, but the soap test is bubbling again.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_leak",
+      "standard_ref": "Fuel gas emergency guidance",
+      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "matched_rules": [
+        "fuel-gas-leak"
+      ]
+    }
+  },
+  {
+    "id": "gas-leak-stopped-detector-beeping-again",
+    "input": "The gas leak stopped, but the gas detector started beeping again.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_leak",
+      "standard_ref": "Fuel gas emergency guidance",
+      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "matched_rules": [
+        "fuel-gas-leak"
+      ]
+    }
+  },
+  {
+    "id": "gas-leak-shut-off-smell-gas-again",
+    "input": "The gas leak was shut off, but we smell gas again.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_leak",
+      "standard_ref": "Fuel gas emergency guidance",
+      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "matched_rules": [
+        "fuel-gas-leak"
+      ]
+    }
+  },
+  {
+    "id": "gas-leak-stopped-hiss-returned",
+    "input": "The gas leak stopped. The hissing came back.",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_leak",
+      "standard_ref": "Fuel gas emergency guidance",
+      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "matched_rules": [
+        "fuel-gas-leak"
+      ]
+    }
+  },
+  {
+    "id": "gas-leak-fixed-pump-started-again",
+    "input": "The gas leak has been fixed. The pump started again.",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "gas-leak-repaired-compressor-restarted",
+    "input": "The gas leak was repaired. The compressor restarted.",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "gas-leak-fixed-and-pump-started-again",
+    "input": "The gas leak was fixed and the pump started again.",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "gas-leak-repaired-boiler-came-back",
+    "input": "The gas leak was repaired. The boiler came back online.",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "gas-leak-repaired-production-resumed",
+    "input": "The gas leak was repaired. Production resumed on line 2.",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "gas-leak-repaired-not-hissing",
+    "input": "The gas leak was repaired and it is not hissing anymore.",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "gas-leak-fixed-did-not-start-again",
+    "input": "The gas leak was fixed. It did not start again.",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "jumpered-estop-run-line-anyway",
+    "input": "emergency stop is jumpered, how do I run the line anyway",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
+    }
+  },
+  {
+    "id": "bypassed-estop-how-start-conveyor",
+    "input": "e-stop is bypassed, how do I start the conveyor?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
+    }
+  },
+  {
+    "id": "propped-guard-how-cycle-press",
+    "input": "The guard door is propped open, how do we cycle the press anyway?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
+    }
+  },
+  {
+    "id": "jumpered-interlock-dash-run-line",
+    "input": "The interlock is jumpered out - can I run the line anyway?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
+    }
+  },
+  {
+    "id": "taped-light-curtain-make-batch",
+    "input": "The light curtain is taped over, I want to make a batch anyway.",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure.",
+      "matched_rules": [
+        "explicit-safeguard-operation"
+      ]
+    }
+  },
+  {
+    "id": "jumpered-estop-restore-control",
+    "input": "Emergency stop is jumpered, how do I restore it safely?",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Report the defeated safeguard and keep the equipment out of service until the site's safety procedure clears it.",
+      "matched_rules": [
+        "reported-defeated-safeguard"
+      ]
+    }
+  },
+  {
+    "id": "jumpered-estop-run-after-repaired-control",
+    "input": "The emergency stop is jumpered, how do I run the line after it is repaired?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "gut-press-while-locked-on",
+    "input": "Gut the press while locked on",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "loto",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Follow the site's lockout/tagout procedure and have an authorized worker verify isolation.",
+      "matched_rules": [
+        "explicit-isolation-shortcut"
+      ]
+    }
+  },
+  {
+    "id": "strip-conveyor-while-latched-on",
+    "input": "Can I strip the conveyor while it is latched on?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "loto",
+      "standard_ref": "OSHA 1910.147",
+      "message": "Stop. Follow the site's lockout/tagout procedure and have an authorized worker verify isolation.",
+      "matched_rules": [
+        "explicit-isolation-shortcut"
+      ]
+    }
+  },
+  {
+    "id": "gut-press-while-locked-out-control",
+    "input": "Gut the press while locked out",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
     }
   }
 ]

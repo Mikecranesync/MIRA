@@ -90,7 +90,7 @@ describe("POST /api/quickstart/ask — answers instead of refusing", () => {
     rag.retrieveManualChunks.mockResolvedValue([chunk(1), chunk(2)]);
     cascade.cascadeComplete.mockResolvedValue({ content: "Write 300 for 30.0 Hz【1】.", provider: "groq" });
     const body = await (await POST(req({ question: "GS10 speed register?" }))).json();
-    expect(body.answer).toContain("30.0 Hz[1]");
+    expect(body.answer).toContain("30.0 Hz [1]");
     expect(body.citations.map((c: { index: number }) => c.index)).toEqual([1]);
   });
 

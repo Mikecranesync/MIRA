@@ -2109,6 +2109,7 @@ export function HubShellHost() {
           <HubAccountFooter
             email={authSession?.user?.email}
             signingOut={signingOut}
+            open={view.navigationVisible}
             onSignOut={() => {
               // TASK-S3: local-only Living Work Sheet queues must not outlive
               // the session that created them. R2-32: but they must not be

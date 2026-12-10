@@ -39,6 +39,8 @@ def _cfg(key, default=""):
     import java.io.FileInputStream as FileInputStream
     import java.util.Properties as Properties
     import java.io.File as File
+    from java.lang import Exception as JavaException
+
     for p in _PROP_PATHS:
         try:
             if File(p).exists():
@@ -49,7 +51,7 @@ def _cfg(key, default=""):
                 finally:
                     fis.close()
                 return props.getProperty(key, default)
-        except:
+        except (Exception, JavaException):
             pass
     return default
 

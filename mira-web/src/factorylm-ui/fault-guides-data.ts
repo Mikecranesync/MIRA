@@ -126,7 +126,6 @@ function faultGuides(family: FaultGuideFamily, topics: readonly FaultGuideTopic[
       })),
       clearing: {
         heading: "Before a reset",
-        pageRef: topic.pages,
         safetyNote: isolatedWork,
         steps: [
           "Use available records to capture the complete display code, model, event time, and preceding machine state.",
