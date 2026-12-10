@@ -483,6 +483,17 @@ def _model_variants(model: str) -> list[str]:
     return out[:4]
 
 
+# A quick start or a single chapter: a real OEM document, but only part of the manual.
+_PARTIAL_DOC_RE = re.compile(
+    r"(/qs/|-\s*qs\d|\bquick\s*start\b|\bgetting\s*started\b|/ch\d+\.pdf|\bchapter\s+\d+\b)"
+)
+
+
+def _is_partial_doc(candidate: dict) -> bool:
+    haystack = f"{candidate.get('title') or ''} {candidate.get('url') or ''}".lower()
+    return bool(_PARTIAL_DOC_RE.search(haystack))
+
+
 def _score(url: str, title: str, make: str, model: str) -> int:
     """Heuristic relevance: deny-list, OEM domain, .pdf, model tokens, title."""
     if not url:
@@ -514,8 +525,6 @@ def _score(url: str, title: str, make: str, model: str) -> int:
         t in title_lc
         for t in (
             "manual",
-            "datasheet",
-            "data sheet",
             "user guide",
             "instruction",
             "operating",
@@ -529,6 +538,30 @@ def _score(url: str, title: str, make: str, model: str) -> int:
             # Full token worth more than a family-prefix.
             score += 25 if tok == _norm(model) else 10
             break
+
+    # Demote quick-starts, single-chapter PDFs, supplements, wiring diagrams,
+    # OEM datasheet endpoints, OEM catalog PDFs, and safety declarations below
+    # complete manuals without ever dropping positive-scored candidates to <= 0
+    # (2026-12-08 / 2026-12-10 discovery benchmark).
+    penalty = 0
+    if _PARTIAL_DOC_RE.search(haystack):
+        # More than the exact-token bonus (25): a quick start that names the catalog number must
+        # not draw level with the full manual, whose title and URL rarely carry it (#6475 r1 F3).
+        penalty += 30
+    if re.search(
+        r"(\bsupplement\b|\bwiring\s+diagram\b|\bmanufacturers?\s+declaration\b"
+        r"|documentname=wd\.|sup\d+\.pdf)",
+        haystack,
+    ):
+        penalty += 35
+    if re.search(
+        r"(teddatasheet|documentid=ds\.|documentname=ds\.|_catalog_|/catalog/"
+        r"|\bselection\s+guide\b|\bproduct\s+profile\b)",
+        haystack,
+    ):
+        penalty += 20
+    if penalty and score > 0:
+        score = max(1, score - penalty)
     return score
 
 
@@ -1074,6 +1107,18 @@ class _PinnedNetworkBackend(httpcore.AsyncNetworkBackend):
         await self._inner.sleep(seconds)
 
 
+def _probe_ssl_context() -> ssl.SSLContext:
+    """Default verified TLS context plus any bundled OEM intermediate CAs
+    (e.g. DigiCert G5 intermediate missing from Siemens' TLS handshake)."""
+    ctx = ssl.create_default_context()
+    certs_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "certs")
+    if os.path.isdir(certs_dir):
+        for name in sorted(os.listdir(certs_dir)):
+            if name.endswith(".pem"):
+                ctx.load_verify_locations(cafile=os.path.join(certs_dir, name))
+    return ctx
+
+
 def _probe_transport() -> httpx.AsyncBaseTransport:
     """Transport for every probe/fetch of an untrusted URL: the pinned backend
     with TLS verification on. The test seam, when set, wins."""
@@ -1085,7 +1130,7 @@ def _probe_transport() -> httpx.AsyncBaseTransport:
     # wiring so an httpx upgrade that moves `_pool` fails loudly instead of
     # silently resolving through the default backend again.
     transport._pool = httpcore.AsyncConnectionPool(
-        ssl_context=ssl.create_default_context(),
+        ssl_context=_probe_ssl_context(),
         network_backend=_PinnedNetworkBackend(),
     )
     return transport
@@ -1928,7 +1973,9 @@ async def search_manual(
             continue
         seen.add(c["url"])
         deduped.append(c)
-    deduped.sort(key=lambda c: c["score"], reverse=True)
+    # Equal scores used to keep provider order, so a quick start listed first stayed ahead of the
+    # full manual. A complete document wins the tie; the partial one remains as a fallback.
+    deduped.sort(key=lambda c: (c["score"], not _is_partial_doc(c)), reverse=True)
     if trail is not None:
         trail.candidates = deduped
 
