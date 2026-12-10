@@ -514,8 +514,6 @@ def _score(url: str, title: str, make: str, model: str) -> int:
         t in title_lc
         for t in (
             "manual",
-            "datasheet",
-            "data sheet",
             "user guide",
             "instruction",
             "operating",
@@ -531,17 +529,29 @@ def _score(url: str, title: str, make: str, model: str) -> int:
             break
 
     # Demote quick-starts, single-chapter PDFs, supplements, wiring diagrams,
-    # and safety declarations below complete manuals (2026-12-08 benchmark).
+    # OEM datasheet endpoints, OEM catalog PDFs, and safety declarations below
+    # complete manuals without ever dropping positive-scored candidates to <= 0
+    # (2026-12-08 / 2026-12-10 discovery benchmark).
+    penalty = 0
     if re.search(
         r"(/qs/|-\s*qs\d|\bquick\s*start\b|\bgetting\s*started\b|/ch\d+\.pdf|\bchapter\s+\d+\b)",
         haystack,
     ):
-        score -= 25
+        penalty += 25
     if re.search(
-        r"(\bsupplement\b|\bwiring\s+diagram\b|\bmanufacturers?\s+declaration\b|documentname=wd\.|sup\d+\.pdf)",
+        r"(\bsupplement\b|\bwiring\s+diagram\b|\bmanufacturers?\s+declaration\b"
+        r"|documentname=wd\.|sup\d+\.pdf)",
         haystack,
     ):
-        score -= 35
+        penalty += 35
+    if re.search(
+        r"(teddatasheet|documentid=ds\.|documentname=ds\.|_catalog_|/catalog/"
+        r"|\bselection\s+guide\b|\bproduct\s+profile\b)",
+        haystack,
+    ):
+        penalty += 20
+    if penalty and score > 0:
+        score = max(1, score - penalty)
     return score
 
 
