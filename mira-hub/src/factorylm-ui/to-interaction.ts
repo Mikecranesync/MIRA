@@ -41,16 +41,21 @@ import { isTerminalSafetyNotice, safetyNoticesOf } from "@/capabilities/conversa
 import {
   isMachineEvidenceEntry,
   isManualSafetyStatementEntry,
+  isIncidentNoticeEntry,
+  type IncidentNoticeEntry,
   isOutputHygieneFailureEntry,
   isProviderFailureEntry,
   isSafetyNoticeEntry,
   isVisualObservationEntry,
+  isWeakEvidenceEntry,
 } from "@/lib/notebook-chat-types";
+import { citationPageLabel } from "@/lib/citation-page";
 import { API_BASE } from "@/lib/config";
 import { hazardBanner } from "@/lib/safety-classifier";
 import { viewerHref } from "./document-page-viewer-logic";
 import { PROVIDER_EXHAUSTION_COPY } from "@/capabilities/provider-health";
 import { OUTPUT_HYGIENE_STATUS_MESSAGE } from "@/capabilities/answer-hygiene";
+import { WEAK_EVIDENCE_LABEL } from "@/capabilities/observability/jev-weak-evidence";
 import type { PersistedTurn, StreamResult } from "@/components/equipment/notebook-chat-utils";
 import { BASIS_LABEL, splitEvidence } from "@/components/equipment/notebook-chat-utils";
 
@@ -158,13 +163,16 @@ function basisPart(
   citations: readonly EvidenceCitation[],
   notebookDocIds: readonly string[] | undefined,
   hasMachine: boolean,
+  weakEvidence = false,
 ): InteractionPart {
   const kind = basisKind(basis);
-  const label = kind === "general_reasoning" && !hasMachine
-    ? "General guidance — not grounded in this notebook's sources."
-    : kind === "oem_documentation" && !citesOnlyNotebookSources(citations, notebookDocIds)
-      ? CITED_DOCUMENTATION_CAPTION
-      : BASIS_CAPTION[kind];
+  let label = BASIS_CAPTION[kind];
+  if (kind === "oem_documentation") {
+    if (weakEvidence) label = WEAK_EVIDENCE_LABEL;
+    else if (!citesOnlyNotebookSources(citations, notebookDocIds)) label = CITED_DOCUMENTATION_CAPTION;
+  } else if (kind === "general_reasoning" && !hasMachine) {
+    label = "General guidance — not grounded in this notebook's sources.";
+  }
   return { type: "evidence_basis", basis: { kind, label, authorized: false } };
 }
 
@@ -225,9 +233,15 @@ export function citationSourceId(
   return JSON.stringify([requestId, citation.citationId, citation.docId, citation.page, citation.fileId, citation.originFileId]);
 }
 
+export function citationDisplayPage(citation: EvidenceCitation): string | number | null {
+  return citationPageLabel(citation.pageLabel) ?? citation.page ?? null;
+}
+
 export function sourceFor(citation: EvidenceCitation, turnId: string, requestId?: string | null): SourceReference {
-  const page = citation.page ?? null;
-  const locator = page !== null ? `p. ${page}` : citation.quote ? citation.quote.slice(0, 80) : "cited passage";
+  const page = citationDisplayPage(citation);
+  const locator = page !== null
+    ? `p. ${page}`
+    : citation.quote ? citation.quote.slice(0, 80) : "cited passage";
   const href = citationHref(citation);
   return {
     id: citationSourceId(citation, turnId, requestId),
@@ -309,6 +323,10 @@ const ACTIVE_INCIDENT_BANNER = hazardBanner("smoke");
  */
 function withComponentAttribution(parts: InteractionPart[], label: string | null | undefined): InteractionPart[] {
   return label ? [{ type: "text", text: componentAttributionText(label) }, ...parts] : parts;
+}
+
+function incidentNoticePart(entry: IncidentNoticeEntry): InteractionPart {
+  return { type: "safety_notice", notice: { severity: "warning", message: entry.message, trigger: entry.kind } };
 }
 
 export function safetyNoticePart(entry: SafetyNoticeEntry): InteractionPart {
@@ -410,12 +428,15 @@ export function partsFromStream(
   const truncated = !result.sawStatus;
   const stopped = opts.stopped === true;
   const nonAnswer = truncated || stopped || result.status === "error";
+  const incidentPrefix = result.incidentNotice && result.incidentNotice.message + "\n\n";
+  const body = incidentPrefix && result.content.startsWith(incidentPrefix) ? result.content.slice(incidentPrefix.length) : result.content;
   const text =
-    result.content ||
+    body ||
     (!nonAnswer && result.status === "insufficient_evidence"
       ? result.statusMessage?.trim() || (result.visualEvidence ? PHOTO_ABSTENTION_COPY : GENERIC_ABSTENTION_COPY)
       : "");
 
+  if (result.incidentNotice) parts.push(incidentNoticePart(result.incidentNotice));
   if (text) parts.push({ type: "text", text });
   // A safety frame is an authoritative server determination even when the
   // stream loses its terminal status. Preserve that warning while continuing
@@ -431,7 +452,9 @@ export function partsFromStream(
       parts.push({ type: "identity_proposal", ...result.identityProposal, ...(priorOutcome ? { priorOutcome } : {}), ...(opts.requestId ? { tickKey: opts.requestId } : {}) });
     }
     for (const c of result.citations) parts.push({ type: "source", source: sourceFor(c, opts.turnId, opts.requestId) });
-    if (result.basis) parts.push(basisPart(result.basis, result.citations, opts.notebookDocIds, opts.hasMachine !== false));
+    if (result.basis) {
+      parts.push(basisPart(result.basis, result.citations, opts.notebookDocIds, opts.hasMachine !== false, result.weakEvidence));
+    }
     if (result.machineEvidence) parts.push(machineEvidencePart(result.machineEvidence));
     if (result.visualEvidence) parts.push(visualObservationPart(result.visualEvidence));
     if (result.safetyNotice) parts.push(safetyNoticePart(result.safetyNotice));
@@ -538,7 +561,9 @@ export function turnsFromPersisted(row: PersistedTurn & { createdAt?: string }, 
   };
 
   const answerId = answerTurnId(row.id);
-  const parts: InteractionPart[] = [];
+  const parts: InteractionPart[] = (row.evidence as readonly unknown[])
+    .filter(isIncidentNoticeEntry)
+    .map(incidentNoticePart);
   const text =
     row.answerText ??
     (row.answerStatus === "error"
@@ -564,7 +589,10 @@ export function turnsFromPersisted(row: PersistedTurn & { createdAt?: string }, 
   }
   if (!stopped && row.answerStatus !== "error") {
     for (const c of citations) parts.push({ type: "source", source: sourceFor(c, answerId, row.clientRequestId) });
-    if (row.basis) parts.push(basisPart(row.basis, citations, meta.notebookDocIds, Boolean(meta.asset)));
+    if (row.basis) {
+      const weakEvidence = row.answerStatus === "answered" && row.evidence.some(isWeakEvidenceEntry);
+      parts.push(basisPart(row.basis, citations, meta.notebookDocIds, Boolean(meta.asset), weakEvidence));
+    }
     for (const m of machineEvidence) parts.push(machineEvidencePart(m));
     for (const v of visualEvidence) parts.push(visualObservationPart(v));
     for (const n of notices) parts.push(safetyNoticePart(n));

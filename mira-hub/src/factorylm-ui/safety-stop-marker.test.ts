@@ -117,7 +117,8 @@ describe("the tracker fills only an absent notice", () => {
 
 describe("the canonical host reads every chat response through the tracker (hub-host.tsx send)", () => {
   const src = readFileSync(new URL("./hub-host.tsx", import.meta.url), "utf8");
-  const send = src.slice(src.indexOf("x-mira-progress"), src.indexOf("benchGate.endSend()"));
+  const post = src.indexOf("x-mira-progress");
+  const send = src.slice(post, src.indexOf("benchGate.endSend()", post));
 
   it("tracks the response, reads through it, seeds and settles the parser, and carries the stop on a throw", () => {
     expect(send).toContain("stop = trackSafetyStop(res.headers);");
@@ -128,5 +129,21 @@ describe("the canonical host reads every chat response through the tracker (hub-
     expect(send).toContain("retainedStreamInterruption(interruption)");
     // The parser is never handed a hard-coded null notice again.
     expect(send).not.toMatch(/readNotebookStream\([^)]*\}, null, \{/);
+  });
+
+  it("captures x-mira-turn-created-at from direct headers and from the progress headers frame (#6371 R2 F3)", async () => {
+    const direct = trackSafetyStop({
+      get: (name) => (name.toLowerCase() === "x-mira-turn-created-at" ? "2026-12-08T02:00:00.123456Z" : null),
+    });
+    expect(direct.turnCreatedAt()).toBe("2026-12-08T02:00:00.123456Z");
+
+    const fromProgress = trackSafetyStop(noHeaders);
+    const reader = fromProgress.watch(readerOf([
+      frame({ kind: "progress", stage: "finding_equipment" }),
+      frame({ kind: "headers", headers: { "X-Mira-Turn-Created-At": "2026-12-08T02:00:00.654321Z" } }),
+      frame({ kind: "content", content: "Answer." }),
+    ]));
+    while (!(await reader.read()).done) { /* drain */ }
+    expect(fromProgress.turnCreatedAt()).toBe("2026-12-08T02:00:00.654321Z");
   });
 });

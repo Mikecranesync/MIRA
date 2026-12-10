@@ -8,11 +8,13 @@ import {
   isSafetyNoticeEntry,
   isSafetyStopEntry,
   NOTEBOOK_ATTEMPT_HEADER,
+  NOTEBOOK_PROGRESS_STAGES,
   isVisualObservationEntry,
   parseFrame,
   type EvidenceBasis,
   type EvidenceCitation,
   type MachineEvidenceEntry,
+  type IncidentNoticeEntry,
   type ManualSafetyStatementEntry,
   type NotebookChatFrame,
   type NotebookIdentityProposalEvent,
@@ -146,6 +148,8 @@ export type StreamResult = {
   statusMessage: string | null;
   identityProposal?: Omit<NotebookIdentityProposalEvent, "kind">;
   basis: string | null;
+  /** The terminal status marks a served documentation answer as weak. */
+  weakEvidence?: boolean;
   followups: string[];
   /** Sensor REPLAY (D5): the machine window the turn was grounded on, if any. */
   machineEvidence: MachineEvidenceEntry | null;
@@ -163,6 +167,7 @@ export type StreamResult = {
   /** #6013: the cited manual's own safety statement, carried on the evidence
    *  frame so the finished live answer shows it before the history reload.
    *  Optional so older stream fixtures and readers stay valid. */
+  incidentNotice?: IncidentNoticeEntry;
   manualSafetyStatement?: ManualSafetyStatementEntry | null;
   /** ADR-0038 rule 6: did a terminal `status` frame ACTUALLY arrive? `status`
    *  is the only terminal marker on the wire a client may trust — `[DONE]` is
@@ -225,7 +230,7 @@ export class NotebookHttpError extends Error {
   }
 }
 
-const PROGRESS_STAGES = new Set(["finding_equipment", "searching_documentation", "generating_answer", "checking_answer"]);
+const PROGRESS_STAGES = new Set<string>(NOTEBOOK_PROGRESS_STAGES);
 
 export function safetyNoticeFromHeader(value: unknown): SafetyNoticeEntry | null {
   return typeof value === "string" && value.trim() ? { kind: "safety_notice", trigger: value } : null;
@@ -327,6 +332,7 @@ export async function readNotebookStream(
             out.manualSafetyStatement = frame.manualSafetyStatement;
           }
         }
+        else if (frame.kind === "incident_notice") out.incidentNotice = frame;
         else if (frame.kind === "safety") {
           out.safetyNotice = { kind: "safety_notice", trigger: frame.trigger };
           onUpdate(out.content, out.citations, out.safetyNotice);
@@ -337,6 +343,7 @@ export async function readNotebookStream(
           onUpdate(out.content, out.citations, out.safetyNotice);
         } else if (frame.kind === "status") {
           out.status = frame.status;
+          if (frame.status === "answered" && frame.evidence === "weak") out.weakEvidence = true;
           out.statusMessage = frame.message?.trim() || null;
           out.sawStatus = true;
         }

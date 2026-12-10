@@ -35,6 +35,8 @@ export type EvidenceCitation = {
   docId: string;
   sourceTitle: string;
   page: number | null;
+  /** Printed manual page label, when known. Navigation uses the physical page above. */
+  pageLabel?: string | null;
   /** namespace_direct_uploads id — byte-serving door for the viewer; null when
    *  the original file was not parked (chunks-only doc). */
   fileId: string | null;
@@ -337,7 +339,17 @@ export type SafetyNoticeEntry = {
   trigger: string;
 };
 
+/** A deterministic active-incident warning. It can accompany any answer status or a hard stop. */
+export type IncidentNoticeEntry = { kind: "incident_notice"; message: string };
+
+export function isIncidentNoticeEntry(value: unknown): value is IncidentNoticeEntry {
+  return typeof value === "object" && value !== null && "kind" in value && value.kind === "incident_notice"
+    && "message" in value && typeof value.message === "string" && value.message.trim().length > 0;
+}
+
 export const NOTEBOOK_ATTEMPT_HEADER = "x-mira-turn-attempt";
+/** Server-issued creation timestamp of the claimed turn row (UTC ISO-8601). */
+export const NOTEBOOK_TURN_CREATED_AT_HEADER = "x-mira-turn-created-at";
 
 /** Server-owned metadata that identifies the execution which saved a stopped reply. */
 export type StoppedAttemptEntry = { kind: "stopped_attempt"; attemptId: string };
@@ -472,9 +484,17 @@ export function isManualSafetyStatementEntry(
 }
 /** #4687 — opted-in clients only (`x-mira-progress: 1`, server flag MIRA_CHAT_PROGRESS):
  *  a server stage really started. See mira-hub/src/capabilities/chat-progress.ts. */
+export const NOTEBOOK_PROGRESS_STAGES = [
+  "finding_equipment",
+  "searching_documentation",
+  "checking_cited_pages",
+  "generating_answer",
+  "checking_answer",
+] as const;
+
 export type NotebookProgressFrame = {
   kind: "progress";
-  stage: "finding_equipment" | "searching_documentation" | "generating_answer" | "checking_answer";
+  stage: (typeof NOTEBOOK_PROGRESS_STAGES)[number];
 };
 /** #4687 — opted-in clients only: the handler returned a non-stream (error) response after the
  *  progress stream had already opened. Carries the status and JSON body it would have sent. */
@@ -509,6 +529,7 @@ export type NotebookChatFrame =
   | NotebookSourcesFrame
   | NotebookContentFrame
   | NotebookStatusFrame
+  | IncidentNoticeEntry
   | NotebookSafetyFrame
   | NotebookUsageFrame
   | NotebookEvidenceFrame
@@ -553,6 +574,7 @@ const FRAME_KINDS = new Set([
   "sources",
   "content",
   "status",
+  "incident_notice",
   "safety",
   "usage",
   "evidence",
@@ -584,6 +606,7 @@ export function parseFrame(data: string): NotebookChatFrame | null {
       (obj.catalogNumber !== undefined && typeof obj.catalogNumber !== "string") ||
       (obj.offeredNumber !== undefined && typeof obj.offeredNumber !== "string")
     )) return null;
+    if (obj?.kind === "incident_notice" && !isIncidentNoticeEntry(obj)) return null;
     if (obj && FRAME_KINDS.has(obj.kind)) {
       return obj as NotebookChatFrame;
     }

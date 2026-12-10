@@ -98,7 +98,7 @@ const photoChunk = (verified: boolean) => ({
 
 function lastTurn() {
   const calls = domainMock.recordTurn.mock.calls as unknown as unknown[][];
-  return calls[calls.length - 1]?.[2] as { basis: string | null };
+  return calls[calls.length - 1]?.[2] as { basis: string | null; answerText?: string; answerStatus?: string };
 }
 
 const ENV = { ...process.env };
@@ -142,5 +142,130 @@ describe("an answer resting only on a kept photo reading", () => {
     ragMock.retrieveNodeChunks.mockResolvedValue([photoChunk(true)] as never);
     const frames = await ask();
     expect(frames.find((f) => f.kind === "evidence" && "basis" in f)).toMatchObject({ basis: "oem_documentation" });
+  });
+});
+
+describe("#6405 — never emit raw [1][3] without page chips on follow-ups or refusals", () => {
+  const manualDocId = "55555555-5555-4555-8555-555555555555";
+  const rs485Chunks = [
+    {
+      docId: manualDocId,
+      filename: "PowerFlex 4M 22F-UM001E.pdf",
+      title: "PowerFlex 4M 22F-UM001E.pdf",
+      sourcePage: 100,
+      content: "RS-485 network supports up to 32 nodes. No fixed maximum cable length is specified; repeaters may be required.",
+      verified: true,
+    },
+    {
+      docId: manualDocId,
+      filename: "PowerFlex 4M 22F-UM001E.pdf",
+      title: "PowerFlex 4M 22F-UM001E.pdf",
+      sourcePage: 99,
+      content: "Use shielded 2-conductor RS-485 cable and ground shield at one end to PE.",
+      verified: true,
+    },
+  ];
+
+  it("keeps citations and grounded basis on a semicolon-qualified RS-485 follow-up", async () => {
+    domainMock.validateChatSources.mockResolvedValue({ ok: true, docIds: [manualDocId], nodeId: "n1" } as never);
+    domainMock.originFileIdsByDoc.mockResolvedValue(new Map());
+    ragMock.retrieveNodeChunks.mockResolvedValue(rs485Chunks as never);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        completingProvider(
+          "The manual does not specify a fixed maximum RS-485 cable length; use repeaters for longer runs [1][2].",
+        ),
+      ),
+    );
+
+    const res = await POST(chatReq({ message: "and max length", sourceDocIds: [manualDocId] }), params);
+    expect(res.status).toBe(200);
+    const frames = parseFrames(await res.text());
+    const sources = frames.find((f) => f.kind === "sources") as { citations?: unknown[] } | undefined;
+    expect(sources?.citations).toHaveLength(2);
+    expect(frames.find((f) => f.kind === "evidence" && "basis" in f)).toMatchObject({ basis: "oem_documentation" });
+  });
+
+  it("strips raw [1][2] from both live stream and saved turn when a refusal ships zero citations", async () => {
+    domainMock.validateChatSources.mockResolvedValue({ ok: true, docIds: [manualDocId], nodeId: "n1" } as never);
+    domainMock.originFileIdsByDoc.mockResolvedValue(new Map());
+    ragMock.retrieveNodeChunks.mockResolvedValue(rs485Chunks as never);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        completingProvider("The supplied manual excerpts do not specify a 5 V current draw [1][2]."),
+      ),
+    );
+
+    const res = await POST(chatReq({ message: "5v draw", sourceDocIds: [manualDocId] }), params);
+    expect(res.status).toBe(200);
+    const frames = parseFrames(await res.text());
+    const streamedText = frames
+      .filter((f) => f.kind === "content")
+      .map((f) => String(f.content ?? ""))
+      .join("");
+    const sources = frames.find((f) => f.kind === "sources") as { citations?: unknown[] } | undefined;
+    expect(sources?.citations).toEqual([]);
+    expect(streamedText).not.toMatch(/\[\d+\]/);
+    await vi.waitFor(() => expect(domainMock.recordTurn).toHaveBeenCalled());
+    expect(lastTurn().answerText).not.toMatch(/\[\d+\]/);
+    expect(lastTurn().answerStatus).toBe("insufficient_evidence");
+  });
+
+  it("keeps a semicolon pronoun-led refusal as insufficient_evidence with zero citations (#6422 F1)", async () => {
+    domainMock.validateChatSources.mockResolvedValue({ ok: true, docIds: [manualDocId], nodeId: "n1" } as never);
+    domainMock.originFileIdsByDoc.mockResolvedValue(new Map());
+    ragMock.retrieveNodeChunks.mockResolvedValue(rs485Chunks as never);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        completingProvider(
+          "The supplied manual is the only reference available; it does not specify the requested current draw [1].",
+        ),
+      ),
+    );
+
+    const res = await POST(chatReq({ message: "5v draw", sourceDocIds: [manualDocId] }), params);
+    expect(res.status).toBe(200);
+    const frames = parseFrames(await res.text());
+    const streamedText = frames
+      .filter((f) => f.kind === "content")
+      .map((f) => String(f.content ?? ""))
+      .join("");
+    const sources = frames.find((f) => f.kind === "sources") as { citations?: unknown[] } | undefined;
+    expect(sources?.citations).toEqual([]);
+    expect(streamedText).not.toMatch(/\[\d+\]/);
+    await vi.waitFor(() => expect(domainMock.recordTurn).toHaveBeenCalled());
+    expect(lastTurn().answerText).not.toMatch(/\[\d+\]/);
+    expect(lastTurn().answerStatus).toBe("insufficient_evidence");
+  });
+
+  it("keeps an explicit-subject semicolon refusal with cited source attribution as insufficient_evidence with zero citations (#6422 R2 F1)", async () => {
+    domainMock.validateChatSources.mockResolvedValue({ ok: true, docIds: [manualDocId], nodeId: "n1" } as never);
+    domainMock.originFileIdsByDoc.mockResolvedValue(new Map());
+    ragMock.retrieveNodeChunks.mockResolvedValue(rs485Chunks as never);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        completingProvider(
+          "The supplied manual [1] is the only reference available; the manual does not specify the requested current draw.",
+        ),
+      ),
+    );
+
+    const res = await POST(chatReq({ message: "5v draw", sourceDocIds: [manualDocId] }), params);
+    expect(res.status).toBe(200);
+    const frames = parseFrames(await res.text());
+    const streamedText = frames
+      .filter((f) => f.kind === "content")
+      .map((f) => String(f.content ?? ""))
+      .join("");
+    const sources = frames.find((f) => f.kind === "sources") as { citations?: unknown[] } | undefined;
+    expect(sources?.citations).toEqual([]);
+    expect(streamedText).not.toMatch(/\[\d+\]/);
+    await vi.waitFor(() => expect(domainMock.recordTurn).toHaveBeenCalled());
+    expect(lastTurn().answerText).not.toMatch(/\[\d+\]/);
+    expect(lastTurn().answerStatus).toBe("insufficient_evidence");
   });
 });

@@ -27,8 +27,15 @@ export async function assertMiraPricing(page: Page, web: string) {
     for (const plan of ["free", "solo-tech", "plant-team", "connected-pilot"]) {
       await expect(page.locator('[data-plan="' + plan + '"]')).toBeVisible();
     }
-    await expect(page.locator('a[href="/api/checkout/session?product=solo-tech"]')).toBeVisible();
-    await expect(page.locator('a[href="/api/checkout/session?product=plant-team"]')).toBeVisible();
+    // A plan is either purchasable (checkout link) or, with no Stripe price set, offers Talk to us.
+    for (const plan of ["solo-tech", "plant-team"]) {
+      const card = page.locator('[data-plan="' + plan + '"]');
+      const action = card.locator(
+        'a[href="/api/checkout/session?product=' + plan + '"], a[href^="mailto:mike@factorylm.com"]',
+      );
+      await expect(action).toHaveCount(1);
+      await expect(action).toBeVisible();
+    }
     for (const price of ["$29", "$499", "$2,500+"]) expect(body).toContain(price);
     return;
   }

@@ -6,11 +6,12 @@
  * revision, and page reference below was verified directly against the cited OEM
  * manual on 2026-12-06 (PowerFlex 525 verified 2026-11-25 on /powerflex-525-fault-codes).
  */
+import { FAULT_GUIDES } from "./fault-guides-data.js";
 import type { EquipmentCatalogCard, EquipmentGuide, GuideFaq, KnowledgePillar } from "./content-system.js";
 
 export const CONTENT_LAST_UPDATED = "2026-12-06";
 
-/** All 5 initial OEM drive cards displayed on the /equipment hub.
+/** OEM drive references and focused fault guides displayed on the /equipment hub.
  *  PowerFlex 525 links to its existing canonical 48-code page (/powerflex-525-fault-codes). */
 export const EQUIPMENT_CATALOG_CARDS: readonly EquipmentCatalogCard[] = [
   {
@@ -63,6 +64,17 @@ export const EQUIPMENT_CATALOG_CARDS: readonly EquipmentCatalogCard[] = [
     pages: "pp. 538, 553–565",
     codeCountLabel: "26 verified codes",
   },
+  ...FAULT_GUIDES.map((guide): EquipmentCatalogCard => ({
+    path: guide.path,
+    title: guide.h1,
+    manufacturer: guide.manufacturer,
+    exactModel: guide.exactModel,
+    summary: guide.lede,
+    publicationNumber: guide.source.publicationNumber,
+    revision: guide.source.revision,
+    pages: guide.source.pages,
+    codeCountLabel: guide.faults.map(({ code }) => code).join(" / "),
+  })),
 ];
 
 export const KNOWLEDGE_PILLARS: readonly KnowledgePillar[] = [
@@ -80,6 +92,8 @@ export const KNOWLEDGE_PILLARS: readonly KnowledgePillar[] = [
       { label: "DuraPulse GS10", href: "/durapulse-gs10-fault-codes" },
       { label: "SINAMICS G120", href: "/siemens-sinamics-g120-fault-codes" },
       { label: "ABB ACS580", href: "/abb-acs580-fault-codes" },
+      { label: "PowerFlex 525 parameters (Drive Commander)", href: "/drive-commander/powerflex-525" },
+      { label: "SINAMICS G120 parameters (Drive Commander)", href: "/drive-commander/siemens-g120" },
     ],
   },
   {
@@ -429,7 +443,7 @@ export const EQUIPMENT_GUIDES: readonly EquipmentGuide[] = [
     ],
     relatedLinks: [
       { href: "/powerflex-525-fault-codes", title: "PowerFlex 525 fault codes", subtitle: "48 verified codes from 520-UM001O-EN-E" },
-      { href: "/equipment", title: "All 5 OEM equipment guides", subtitle: "PowerFlex, GS10, SINAMICS G120, ACS580" },
+      { href: "/equipment", title: "OEM equipment guides", subtitle: "PowerFlex, GS10, SINAMICS G120, ACS580" },
       { href: "/start", title: "Ask MIRA with your 755 manual", subtitle: "Free workspace for technicians" },
     ],
   },
@@ -696,7 +710,7 @@ export const EQUIPMENT_GUIDES: readonly EquipmentGuide[] = [
     ],
     relatedLinks: [
       { href: "/powerflex-525-fault-codes", title: "PowerFlex 525 fault codes", subtitle: "48 verified codes from 520-UM001O-EN-E" },
-      { href: "/equipment", title: "All 5 OEM equipment guides", subtitle: "PowerFlex, GS10, SINAMICS G120, ACS580" },
+      { href: "/equipment", title: "OEM equipment guides", subtitle: "PowerFlex, GS10, SINAMICS G120, ACS580" },
       { href: "/start", title: "Ask MIRA with your GS10 manual", subtitle: "Free workspace for technicians" },
     ],
   },
@@ -974,7 +988,8 @@ export const EQUIPMENT_GUIDES: readonly EquipmentGuide[] = [
     ],
     relatedLinks: [
       { href: "/blog/siemens-g120c-f30011-line-phase-failure", title: "Deep dive: G120C F30011 vs F30004", subtitle: "Full source-verified correction article" },
-      { href: "/equipment", title: "All 5 OEM equipment guides", subtitle: "PowerFlex, GS10, SINAMICS G120, ACS580" },
+      { href: "/drive-commander/siemens-g120", title: "SINAMICS G120 parameter & fault lookup", subtitle: "Drive Commander — MIRA by FactoryLM" },
+      { href: "/equipment", title: "OEM equipment guides", subtitle: "PowerFlex, GS10, SINAMICS G120, ACS580" },
       { href: "/start", title: "Ask MIRA with your Siemens manual", subtitle: "Free workspace for technicians" },
     ],
   },
@@ -1259,14 +1274,16 @@ export const EQUIPMENT_GUIDES: readonly EquipmentGuide[] = [
     ],
     relatedLinks: [
       { href: "/powerflex-525-fault-codes", title: "PowerFlex 525 fault codes", subtitle: "48 verified codes from 520-UM001O-EN-E" },
-      { href: "/equipment", title: "All 5 OEM equipment guides", subtitle: "PowerFlex, GS10, SINAMICS G120, ACS580" },
+      { href: "/equipment", title: "OEM equipment guides", subtitle: "PowerFlex, GS10, SINAMICS G120, ACS580" },
       { href: "/start", title: "Ask MIRA with your ACS580 manual", subtitle: "Free workspace for technicians" },
     ],
   },
 ];
 
+export const PUBLISHED_EQUIPMENT_GUIDES = [...EQUIPMENT_GUIDES, ...FAULT_GUIDES];
+
 export const EQUIPMENT_GUIDE_BY_PATH = new Map<string, EquipmentGuide>(
-  EQUIPMENT_GUIDES.map((g) => [g.path, g]),
+  PUBLISHED_EQUIPMENT_GUIDES.map((g) => [g.path, g]),
 );
 
 export const EQUIPMENT_ALIAS_REDIRECTS: Readonly<Record<string, string>> = Object.freeze(
@@ -1276,6 +1293,6 @@ export const EQUIPMENT_ALIAS_REDIRECTS: Readonly<Record<string, string>> = Objec
     ["/equipment/", "/equipment"],
     ["/equipment/powerflex-525", "/powerflex-525-fault-codes"],
     ["/equipment/powerflex-525/", "/powerflex-525-fault-codes"],
-    ...EQUIPMENT_GUIDES.flatMap((g) => g.aliases.map((alias) => [alias, g.path] as const)),
+    ...PUBLISHED_EQUIPMENT_GUIDES.flatMap((g) => g.aliases.map((alias) => [alias, g.path] as const)),
   ]),
 );

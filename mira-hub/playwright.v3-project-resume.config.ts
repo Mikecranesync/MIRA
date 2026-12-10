@@ -16,7 +16,7 @@ process.env.FIXTURE_PORT = String(PORT);
 
 export default defineConfig({
   testDir: "./tests/local-fixtures",
-  testMatch: ["v3-project-resume.spec.ts", "v3-manual-lookup-handoff.spec.ts", "fixture-attestation.spec.ts"],
+  testMatch: ["v3-project-resume.spec.ts", "v3-manual-lookup-handoff.spec.ts", "v3-pending-send-reload.spec.ts", "fixture-attestation.spec.ts"],
   timeout: 120_000,
   expect: { timeout: 15_000 },
   fullyParallel: false,
@@ -25,7 +25,7 @@ export default defineConfig({
   reporter: [["list"]],
   use: { baseURL: fixtureOrigin(PORT), trace: "off", screenshot: "only-on-failure" },
   projects: [
-    { name: "desktop", use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } } },
+    { name: "desktop", testIgnore: "v3-pending-send-reload.spec.ts", use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } } },
     { name: "phone", use: { ...devices["Desktop Chrome"], viewport: { width: 412, height: 915 }, isMobile: true, hasTouch: true } },
   ],
   webServer: fixtureWebServer(PORT),
