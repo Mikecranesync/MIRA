@@ -33,13 +33,15 @@ import {
   getNotebook,
   attachSource,
   findVisibleOriginSource,
+  listSources,
   markNameplateDocVerified,
   supersedePriorOriginSources,
 } from "@/lib/equipment-notebooks";
 import { getFile } from "@/lib/workspace-files";
 import { materializeDerivedTextDoc } from "@/capabilities/photo-source";
 import { NAMEPLATE_BODY_MARK, NAMEPLATE_OPENER } from "@/capabilities/photo-document-text";
-import { acquireManualForIdentity } from "@/capabilities/manual-acquisition";
+import { acquireManualForIdentity, type ManualAcquisitionOutcome } from "@/capabilities/manual-acquisition";
+import { reviewedManualFor } from "@/capabilities/reviewed-manual-library";
 import { acquisitionEnabled, acquisitionKey, runManualAcquisition } from "@/capabilities/notebook-manual-acquisition";
 import {
   adoptNameplateIdentity,
@@ -62,6 +64,7 @@ export type ConfirmStatus =
   | "no_extractable_text"
   | "manufacturer_model_required"
   | "nameplate_not_indexed"
+  | "reviewed_manual_unavailable"
   | "download_rejected"
   // A per-user/tenant/global provider-query cap is at capacity RIGHT NOW
   // (#4160 S4, PRD R5) — never the same as "no manual exists".
@@ -596,12 +599,69 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       discovery: { requested: false },
     });
   }
+  const reviewedManualSha256 = typeof body.reviewedManualSha256 === "string" ? body.reviewedManualSha256 : undefined;
+  // Validate a pinned suggestion BEFORE claiming any notebook acquisition record:
+  // a stale digest must not overwrite the lifecycle with a terminal miss.
+  if (reviewedManualSha256 !== undefined) {
+    const currentReviewed = reviewedManualFor(identity);
+    if (reviewedManualSha256 !== currentReviewed?.sha256) {
+      return respond("reviewed_manual_unavailable", {
+        staleSuggestion: true,
+        message: currentReviewed
+          ? "A newer reviewed manual is available for this nameplate. Refresh to attach the current manual."
+          : "The suggested manual no longer matches this nameplate. Check the details or search again.",
+        ...(currentReviewed
+          ? { manualSuggestion: { title: currentReviewed.title, sha256: currentReviewed.sha256 } }
+          : {}),
+      });
+    }
+  }
+  const respondWithManual = async (acquired: ManualAcquisitionOutcome) => {
+    if (reviewedManualSha256 !== undefined) {
+      const manual = acquired.payload.manual as
+        | ({ docId?: string | null; enabledByDefault?: boolean; indexed?: boolean } & Record<string, unknown>)
+        | null
+        | undefined;
+      const docId = manual?.docId ?? null;
+      const projected = docId
+        ? (await listSources(ctx.tenantId, notebookId)).find((source) => source.docId === docId)
+        : undefined;
+      const searchable = acquired.status === "complete" && Boolean(projected?.searchable);
+      if (!searchable) {
+        const present = Boolean(projected);
+        const disabled = present && projected?.enabledByDefault === false;
+        const overturnedMessage = acquired.status === "complete"
+          ? present
+            ? disabled
+              ? "The manual was saved in Sources as disabled and is not searchable yet. Enable it in Sources or upload a PDF instead."
+              : "The manual is listed in Sources, but it is not searchable yet. Retry in a moment or upload a PDF instead."
+            : "The manual could not be verified as a searchable source in this notebook. Try again or upload a PDF instead."
+          : acquired.payload.message;
+        return respond("reviewed_manual_unavailable", {
+          ...acquired.payload,
+          ...(acquired.status === "complete" && manual
+            ? {
+                manual: {
+                  ...manual,
+                  indexed: false,
+                  enabledByDefault: Boolean(projected?.enabledByDefault),
+                },
+              }
+            : {}),
+          sourceProjection: { present, searchable: false, disabled },
+          message: overturnedMessage,
+        });
+      }
+    }
+    return respond(acquired.status, acquired.payload);
+  };
   const acquireInput = {
     tenantId: ctx.tenantId,
     userId: ctx.userId ?? null,
     notebookId,
     nodeId: notebook.nodeId,
     identity,
+    ...(reviewedManualSha256 !== undefined ? { reviewedManualSha256 } : {}),
   };
   // #4160 S7 — with the acquisition flag on, and ONLY when the confirmed
   // nameplate identity is this notebook's own confirmed identity, the search
@@ -638,8 +698,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   });
   if (acquisitionEnabled(ctx.tenantId) && ownKey !== null && ownKey === nameplateKey) {
     const run = await runManualAcquisition(acquireInput);
-    if (run.started && run.outcome) return respond(run.outcome.status, run.outcome.payload);
+    if (run.started && run.outcome) return respondWithManual(run.outcome);
   }
-  const acquired = await acquireManualForIdentity(acquireInput);
-  return respond(acquired.status, acquired.payload);
+  return respondWithManual(await acquireManualForIdentity(acquireInput));
 }
