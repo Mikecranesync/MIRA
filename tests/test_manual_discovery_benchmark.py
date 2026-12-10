@@ -180,3 +180,138 @@ def test_classify_flags_quickstart_and_single_chapter_pdfs() -> None:
         "search_stats": {"provider_queries": 1},
     }
     assert bench.classify_response(entry, ch_resp, 100.0).classification == "partial_or_quickstart"
+
+
+# ── #6475 round 1 review findings ────────────────────────────────────────────
+
+import io
+import json
+import socket
+
+
+def _row(case_id: str) -> dict:
+    return next(e for e in bench.load_dataset(bench.DEFAULT_DATASET) if e["id"] == case_id)
+
+
+def _found(url: str, title: str, host: str, *, oem_host: bool = True) -> dict:
+    return {
+        "found": True,
+        "validated": True,
+        "oem_host": oem_host,
+        "reason": "ok",
+        "candidate": {"url": url, "title": title, "host": host},
+        "search_stats": {"provider_queries": 1},
+    }
+
+
+_SIEMENS_DATASHEET = _found(
+    "https://support.industry.siemens.com/teddatasheet/?caller=SIOS&format=pdf&language=en&mlfbs=6SE6440-2UD22-2BA1",
+    "Data sheet for MICROMASTER 440 - Article No. : 6SE6440-2UD22-2BA1",
+    "support.industry.siemens.com",
+)
+_SIEMENS_MANUAL = _found(
+    "https://support.industry.siemens.com/cs/attachments/24294529/440_OPI_en_0106.pdf",
+    "MICROMASTER 440 Operating Instructions",
+    "support.industry.siemens.com",
+)
+_ABB_CATALOG = _found(
+    "https://library.e.abb.com/public/6a4d8bfaa4164304ac9f6a1bab84d7d9/ACS580_catalog_3AUA0000145061_RevN_EN_28-9-2022_lowres.pdf",
+    "ABB general purpose drives ACS580, 0.75 to 500 kW",
+    "library.e.abb.com",
+)
+_ABB_MANUAL = _found(
+    "https://library.e.abb.com/public/1234/EN_ACS580_01_HW_M.pdf",
+    "ACS580-01 Hardware Manual",
+    "library.e.abb.com",
+)
+
+
+def test_f2_datasheets_and_catalogs_are_not_exact_manual_matches() -> None:
+    cases = [("vfd-12", _SIEMENS_DATASHEET, _SIEMENS_MANUAL), ("vfd-13", _ABB_CATALOG, _ABB_MANUAL)]
+    results = []
+    for case_id, non_manual, manual in cases:
+        assert (
+            bench.classify_response(_row(case_id), non_manual, 1.0).classification
+            == "non_manual_document"
+        )
+        # control: the full manual for the same row still scores
+        assert bench.classify_response(_row(case_id), manual, 1.0).classification == "exact_match"
+        results.append(bench.classify_response(_row(case_id), non_manual, 1.0))
+    assert bench.summarize_results(results)["exact_match_numerator"] == 0
+
+
+def test_f2_a_manual_that_mentions_a_catalog_number_is_still_a_manual() -> None:
+    resp = _found(
+        "https://literature.rockwellautomation.com/idc/groups/literature/documents/um/520-um001_-en-e.pdf",
+        "PowerFlex 525 User Manual, Catalog Number 25B",
+        "literature.rockwellautomation.com",
+    )
+    assert bench.classify_response(_row("vfd-01"), resp, 1.0).classification == "exact_match"
+
+
+def test_f4_part_only_cases_score_the_document_without_oem_trust() -> None:
+    row = _row("amb-01")
+    assert row["manufacturer"] is None and row["expected_outcome"] == "exact_match"
+    right = _found(
+        "https://literature.rockwellautomation.com/idc/groups/literature/documents/um/520-um001_-en-e.pdf",
+        "PowerFlex 525 Adjustable Frequency AC Drive User Manual",
+        "literature.rockwellautomation.com",
+        oem_host=False,
+    )
+    wrong = _found(
+        "https://literature.rockwellautomation.com/idc/groups/literature/documents/um/750-um001_-en-p.pdf",
+        "PowerFlex 755 Drives User Manual",
+        "literature.rockwellautomation.com",
+        oem_host=False,
+    )
+    unvalidated = {**right, "validated": False}
+    good = bench.classify_response(row, right, 1.0)
+    assert good.classification == "correct_document_reviewable"
+    assert bench.classify_response(row, wrong, 1.0).classification == "wrong_document_reviewable"
+    assert bench.classify_response(row, unvalidated, 1.0).classification == "unvalidated_candidate"
+    summary = bench.summarize_results([good, bench.classify_response(row, wrong, 1.0)])
+    assert (summary["exact_match_numerator"], summary["exact_match_denominator"]) == (1, 2)
+    assert (
+        "`amb-01` | `edge_ambiguous` | `correct_document_reviewable`"
+        not in bench.render_markdown(summary, [good])
+    )
+
+
+def test_f4_control_a_named_make_still_needs_the_oem_host() -> None:
+    resp = {**_SIEMENS_MANUAL, "oem_host": False}
+    assert (
+        bench.classify_response(_row("vfd-12"), resp, 1.0).classification == "unvalidated_candidate"
+    )
+
+
+def test_f5_default_live_timeout_covers_the_endpoint_budget(monkeypatch, tmp_path) -> None:
+    body = json.dumps(_SIEMENS_MANUAL).encode("utf-8")
+    seen: list[float] = []
+
+    class _Resp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def fake_urlopen(req, timeout):
+        seen.append(timeout)
+        # The endpoint may take 10 s (request-link probe) + 50 s (search) to answer.
+        if timeout < 60:
+            raise socket.timeout("timed out")
+        return _Resp(body)
+
+    monkeypatch.setattr(bench.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setenv("MANUAL_DISCOVERY_API_KEY", "test-key")
+    out = tmp_path / "out.json"
+    assert (
+        bench.main(
+            ["--live", "--base-url", "http://bench.test", "--limit", "1", "--out-json", str(out)]
+        )
+        == 0
+    )
+    assert seen and seen[0] >= 60
+    result = json.loads(out.read_text())["results"][0]
+    assert result["classification"] != "infra_or_quota_miss"
+    assert result["found"] is True

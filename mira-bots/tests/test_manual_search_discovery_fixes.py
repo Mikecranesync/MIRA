@@ -119,3 +119,94 @@ def test_full_manual_outranks_yaskawa_datasheet() -> None:
         "GA500",
     )
     assert full > ds
+
+
+# ── #6475 round 1 review findings ────────────────────────────────────────────
+
+import re
+from pathlib import Path
+from unittest.mock import patch
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _compose_default(name: str) -> str:
+    text = (_REPO_ROOT / "docker-compose.saas.yml").read_text(encoding="utf-8")
+    found = re.findall(rf'{name}: "\$\{{{name}:-([^}}]*)\}}"', text)
+    assert len(found) == 1, (
+        f"{name}: expected one default in docker-compose.saas.yml, found {found}"
+    )
+    return found[0]
+
+
+def test_f1_saas_compose_defaults_do_not_undercut_the_judge_defaults(monkeypatch) -> None:
+    """Compose passes its own default, so the Python default never applies in production.
+
+    Resolve the judge the way the SaaS service does with the operator overrides unset.
+    """
+    import importlib
+
+    monkeypatch.setenv("MANUAL_JUDGE_MAX_BYTES", _compose_default("MANUAL_JUDGE_MAX_BYTES"))
+    monkeypatch.setenv("MANUAL_JUDGE_FETCH_TIMEOUT", _compose_default("MANUAL_JUDGE_FETCH_TIMEOUT"))
+    try:
+        resolved = importlib.reload(judge)
+        assert resolved.MAX_BYTES >= 40 * 1024 * 1024  # a 40 MiB ABB manual is not byte_cap
+        assert resolved.MAX_BYTES == 60 * 1024 * 1024
+        assert resolved.FETCH_TIMEOUT == 20.0
+    finally:
+        monkeypatch.undo()
+        importlib.reload(judge)
+
+
+def _organic(link: str, title: str) -> dict:
+    return {"link": link, "title": title, "snippet": ""}
+
+
+async def test_f3_full_manual_beats_a_catalog_number_quick_start_listed_first() -> None:
+    quick = _organic(
+        "https://literature.rockwellautomation.com/idc/groups/literature/documents/qs/25b-d2p3n104-qs.pdf",
+        "25B-D2P3N104 Quick Start Instructions",
+    )
+    manual = _organic(
+        "https://literature.rockwellautomation.com/idc/groups/literature/documents/um/520-um001_-en-e.pdf",
+        "PowerFlex 525 User Manual",
+    )
+
+    async def fake_serper(query: str, num: int = 10):
+        return [quick, manual] if "site:" in query else []
+
+    async def fake_validate(url: str) -> bool:
+        return True
+
+    with (
+        patch.object(search, "_serper_search", fake_serper),
+        patch.object(search, "validate_pdf", fake_validate),
+        patch.object(search._judge, "judge_enabled", lambda: False),
+    ):
+        result = await search.search_manual("Rockwell Automation", "25B-D2P3N104")
+
+    assert result is not None
+    assert result["url"].endswith("520-um001_-en-e.pdf")
+
+
+async def test_f3_control_a_quick_start_is_still_returned_when_it_is_the_only_document() -> None:
+    quick = _organic(
+        "https://literature.rockwellautomation.com/idc/groups/literature/documents/qs/25b-d2p3n104-qs.pdf",
+        "25B-D2P3N104 Quick Start Instructions",
+    )
+
+    async def fake_serper(query: str, num: int = 10):
+        return [quick] if "site:" in query else []
+
+    async def fake_validate(url: str) -> bool:
+        return True
+
+    with (
+        patch.object(search, "_serper_search", fake_serper),
+        patch.object(search, "validate_pdf", fake_validate),
+        patch.object(search._judge, "judge_enabled", lambda: False),
+    ):
+        result = await search.search_manual("Rockwell Automation", "25B-D2P3N104")
+
+    assert result is not None
+    assert result["url"].endswith("25b-d2p3n104-qs.pdf")

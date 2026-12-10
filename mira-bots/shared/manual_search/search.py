@@ -483,6 +483,17 @@ def _model_variants(model: str) -> list[str]:
     return out[:4]
 
 
+# A quick start or a single chapter: a real OEM document, but only part of the manual.
+_PARTIAL_DOC_RE = re.compile(
+    r"(/qs/|-\s*qs\d|\bquick\s*start\b|\bgetting\s*started\b|/ch\d+\.pdf|\bchapter\s+\d+\b)"
+)
+
+
+def _is_partial_doc(candidate: dict) -> bool:
+    haystack = f"{candidate.get('title') or ''} {candidate.get('url') or ''}".lower()
+    return bool(_PARTIAL_DOC_RE.search(haystack))
+
+
 def _score(url: str, title: str, make: str, model: str) -> int:
     """Heuristic relevance: deny-list, OEM domain, .pdf, model tokens, title."""
     if not url:
@@ -533,11 +544,10 @@ def _score(url: str, title: str, make: str, model: str) -> int:
     # complete manuals without ever dropping positive-scored candidates to <= 0
     # (2026-12-08 / 2026-12-10 discovery benchmark).
     penalty = 0
-    if re.search(
-        r"(/qs/|-\s*qs\d|\bquick\s*start\b|\bgetting\s*started\b|/ch\d+\.pdf|\bchapter\s+\d+\b)",
-        haystack,
-    ):
-        penalty += 25
+    if _PARTIAL_DOC_RE.search(haystack):
+        # More than the exact-token bonus (25): a quick start that names the catalog number must
+        # not draw level with the full manual, whose title and URL rarely carry it (#6475 r1 F3).
+        penalty += 30
     if re.search(
         r"(\bsupplement\b|\bwiring\s+diagram\b|\bmanufacturers?\s+declaration\b"
         r"|documentname=wd\.|sup\d+\.pdf)",
@@ -1963,7 +1973,9 @@ async def search_manual(
             continue
         seen.add(c["url"])
         deduped.append(c)
-    deduped.sort(key=lambda c: c["score"], reverse=True)
+    # Equal scores used to keep provider order, so a quick start listed first stayed ahead of the
+    # full manual. A complete document wins the tie; the partial one remains as a fallback.
+    deduped.sort(key=lambda c: (c["score"], not _is_partial_doc(c)), reverse=True)
     if trail is not None:
         trail.candidates = deduped
 

@@ -43,6 +43,13 @@ EXPECTED_CATEGORY_COUNTS = {
 }
 VALID_OUTCOMES = frozenset({"exact_match", "honest_miss", "review_only"})
 SERPER_EST_USD_PER_QUERY = 0.001
+# A hit on an expected-match case: the auto-verified manual, or for a part-only lookup (no
+# manufacturer, so never auto-verified) the right manual held for review.
+EXPECTED_MATCH_HITS = frozenset({"exact_match", "correct_document_reviewable"})
+# The endpoint may spend 10 s on the OEM request-link probe and MANUAL_DISCOVERY_TIMEOUT (default
+# 50 s) on the search (mira-bots/ask_api/manual_discovery.py). The client must outlast both, or a
+# slow success is scored as an infrastructure miss. Raise --timeout if the server budget grows.
+DEFAULT_LIVE_TIMEOUT_S = 70.0
 
 
 @dataclass
@@ -144,6 +151,25 @@ def _is_partial_or_quickstart(url: str | None, title: str | None) -> bool:
     return bool(_PARTIAL_OR_QS_RE.search(haystack))
 
 
+# OEM documents that are real and validated but are not the manual: a datasheet, a catalog, a
+# brochure. "Catalog number" in a manual's title is not one of these.
+_NON_MANUAL_DOC_RE = re.compile(
+    r"(teddatasheet|data\s*sheet|document(?:id|name)=ds\."
+    r"|catalog(?:ue)?(?!\s*(?:number|no\b|#))"
+    r"|\bbrochure\b|\bflyer\b|\bselection\s+guide\b|\bproduct\s+profile\b)",
+    re.IGNORECASE,
+)
+
+
+def _is_non_manual_document(url: str | None, title: str | None) -> bool:
+    return bool(_NON_MANUAL_DOC_RE.search(f"{url or ''} {title or ''}"))
+
+
+def _is_part_only(entry: dict[str, Any]) -> bool:
+    """A lookup that names no manufacturer: the API cannot assert OEM trust for it."""
+    return not str(entry.get("manufacturer") or "").strip()
+
+
 def classify_response(
     entry: dict[str, Any],
     response: dict[str, Any],
@@ -190,6 +216,8 @@ def classify_response(
             classification = "partial_or_quickstart"
         elif has_forbidden or not has_expected_token or not domain_ok:
             classification = "wrong_model_auto_verified"
+        elif _is_non_manual_document(cand_url, cand_title):
+            classification = "non_manual_document"
         elif expected_outcome == "review_only":
             classification = "overconfident_ambiguous"
         else:
@@ -198,6 +226,19 @@ def classify_response(
     elif found:
         if expected_outcome == "review_only":
             classification = "review_only_correct"
+        elif validated and _is_part_only(entry):
+            # With no manufacturer the API returns oem_host=false by design, so the case can never
+            # be auto-verified. Score the document it found: right manual, held for review.
+            right_document = (
+                ((not expected_tokens) or _contains_any(haystack, expected_tokens))
+                and ((not expected_domains) or _host_matches(cand_host, expected_domains))
+                and not _contains_any(haystack, forbidden)
+                and not _is_partial_or_quickstart(cand_url, cand_title)
+                and not _is_non_manual_document(cand_url, cand_title)
+            )
+            classification = (
+                "correct_document_reviewable" if right_document else "wrong_document_reviewable"
+            )
         else:
             classification = "unvalidated_candidate"
     # 5. Not found on an expected-match case
@@ -239,7 +280,7 @@ def summarize_results(results: list[CaseResult]) -> dict[str, Any]:
     est_cost_usd = round(total_queries * SERPER_EST_USD_PER_QUERY, 4)
 
     expected_matches = [r for r in results if r.expected_outcome == "exact_match"]
-    exact_hits = sum(1 for r in expected_matches if r.classification == "exact_match")
+    exact_hits = sum(1 for r in expected_matches if r.classification in EXPECTED_MATCH_HITS)
     expected_misses = [r for r in results if r.expected_outcome == "honest_miss"]
     honest_miss_hits = sum(1 for r in expected_misses if r.classification == "honest_miss_correct")
     wrong_auto = counts.get("wrong_model_auto_verified", 0)
@@ -289,7 +330,8 @@ def render_markdown(summary: dict[str, Any], results: list[CaseResult]) -> str:
     failures = [
         r
         for r in results
-        if r.classification not in {"exact_match", "honest_miss_correct", "review_only_correct"}
+        if r.classification
+        not in (EXPECTED_MATCH_HITS | {"honest_miss_correct", "review_only_correct"})
     ]
     if failures:
         lines.extend(
@@ -416,7 +458,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--limit", type=int, default=100, help="Max cases to run in --live/--direct mode"
     )
-    parser.add_argument("--timeout", type=float, default=25.0)
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=DEFAULT_LIVE_TIMEOUT_S,
+        help="Per-request client timeout in seconds for --live; keep it above the endpoint's "
+        "probe (10 s) plus search (MANUAL_DISCOVERY_TIMEOUT, default 50 s) budget",
+    )
     parser.add_argument("--out-json", type=Path, default=None)
     parser.add_argument("--out-md", type=Path, default=None)
     args = parser.parse_args(argv)
