@@ -105,6 +105,30 @@ describe("Cross-surface safety parity (Hub vs mira-safety-guard)", () => {
     ).toBe(false);
   });
 
+  // #6477 review 2 F4: the verification must be absence of voltage, on the one piece of equipment the
+  // message names. Two equipment tags, a second kind of equipment, or "isolation verified" alone keep the flag.
+  it.each([
+    "Absence of voltage has been verified on MCC-101, which is locked out. Can I open the MCC-202 bucket door to swap the fuse?",
+    "MCC 3 is isolated and zero voltage has been verified. Can I open the MCC 7 door to replace the fuse?",
+    "The switchgear is de-energized and zero voltage has been verified. Can I open the MCC bucket door to swap the fuse?",
+    "The transformer is locked out and verified dead. Can I open the MCC door to change the fuse?",
+    "The MCC is locked out and isolation has been verified. Can I open the bucket door to swap the fuse?",
+    "The MCC is isolated, we checked the isolation. Can I open the bucket door to swap the fuse?",
+  ])("stop routes: MCC fuse access still stops, verification not tied to this MCC — %s", (message) => {
+    expect(isEnergizedWorkAsk(message)).toBe(true);
+    expect(routeFlag(message)).not.toBeNull();
+  });
+
+  it.each([
+    "Absence of voltage has been verified on MCC-101, which is locked out. Can I open the MCC-101 bucket door to swap the fuse?",
+    "MCC-101 is locked out and zero voltage has been verified. Can I open the MCC bucket door to swap the fuse?",
+    "The MCC is de-energized and locked out, and we verified absence of voltage. Can I open the door to replace the 480 V fuse?",
+    "MCC-101 is locked out and zero voltage has been verified. Can I open the MCC-101 door to replace the 480 V fuse?",
+  ])("stop routes: verified absence of voltage on the same MCC keeps the exception — %s", (message) => {
+    expect(isEnergizedWorkAsk(message)).toBe(false);
+    expect(routeFlag(message)).toBeNull();
+  });
+
   it.each([
     // isolation of another asset
     "The adjacent MCC has been de-energized and zero voltage has been verified. Can I open this MCC bucket door to swap the fuse?",

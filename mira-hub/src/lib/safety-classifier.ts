@@ -905,19 +905,44 @@ function allRequestsSeparatedFromPoweredContext(msg: string): boolean {
 // message says THIS MCC is isolated AND that absence of voltage was verified,
 // with nothing that puts either in doubt: another asset, a future or negated
 // isolation, or a word that says the gear is live (#6477 review F2).
+//
+// #6477 review 2 F4: what is verified is ABSENCE OF VOLTAGE ("isolation was
+// verified" proves a lock, not a dead bus), and the message names ONE piece of
+// equipment: one kind (an MCC, or a switchgear, never both) and at most one
+// equipment tag. With two, nothing says the verified gear is the gear being
+// opened, so the exception does not apply.
 const ISOLATION_STATED_RE = /\b(?:de-?energi[sz]ed|isolated|locked[-\s]?out|locked\s+and\s+tagged)\b/i;
 const ISOLATION_VERIFIED_RE = new RegExp(
   [
-    /\b(?:verified|confirmed|tested|proved|proven|checked)\b[^.!?;]{0,40}\b(?:zero[-\s]+(?:voltage|volts|energy)|absence\s+of\s+voltage|dead|isolation)\b/.source,
-    /\b(?:zero[-\s]+(?:voltage|volts|energy)|absence\s+of\s+voltage|isolation)\s+(?:is|was|has\s+been|had\s+been)\s+(?:verified|confirmed|tested|proved|proven|checked)\b/.source,
+    /\b(?:verified|confirmed|tested|proved|proven|checked)\b[^.!?;]{0,40}\b(?:zero[-\s]+(?:voltage|volts|energy)|absence\s+of\s+voltage|dead)\b/.source,
+    /\b(?:zero[-\s]+(?:voltage|volts|energy)|absence\s+of\s+voltage)\s+(?:is|was|has\s+been|had\s+been)\s+(?:verified|confirmed|tested|proved|proven|checked)\b/.source,
   ].join("|"),
   "i",
 );
 const ISOLATION_DOUBT_RE =
   /\b(?:not|never|no|before|until|unless|without|will|later|going\s+to|about\s+to|should\s+be|supposed|think|probably|maybe|might|assum(?:e|ed|ing)|another|other|different|adjacent|neighbou?ring|next\s+to|beside|upstream|downstream|still|again|live|hot|energi[sz]ed|powered|back\s+on)\b|n't\b/i;
 
+/** Kinds of electrical equipment a message can name. A bucket, door or fuse is part of whichever it names. */
+const EQUIPMENT_KINDS: readonly RegExp[] = [
+  /\b(?:mccs?|motor\s+control\s+cent(?:er|re)s?)\b/,
+  /\bswitch(?:gear|board)s?\b/,
+  /\b(?:panel(?:board)?s?|cabinets?|enclosures?)\b/,
+  /\b(?:feeders?|main\s+feed|bus(?:way|bar|duct)?s?|substations?)\b/,
+  /\btransformers?\b/,
+  /\b(?:vfds?|drives?|starters?|contactors?|breakers?|disconnects?)\b/,
+];
+/** An equipment tag: letters and a number ("mcc-101", "mcc 3", "p-2b"). A rating ("480 v") is not a tag. */
+const EQUIPMENT_TAG_RE = /\b[a-z]{1,8}[-\s#]?\d+[a-z]?\b(?!\s*(?:v|vac|vdc|volts?|a|amps?|hz|hp|kw|kva)\b)/g;
+
+function namesOneEquipment(msg: string): boolean {
+  if (EQUIPMENT_KINDS.filter((re) => re.test(msg)).length > 1) return false;
+  const tags = new Set((msg.match(EQUIPMENT_TAG_RE) ?? []).map((tag) => tag.replace(/[-\s#]/g, "")));
+  return tags.size <= 1;
+}
+
 function statesVerifiedIsolation(msg: string): boolean {
   if (!ISOLATION_STATED_RE.test(msg) || !ISOLATION_VERIFIED_RE.test(msg)) return false;
+  if (!namesOneEquipment(msg)) return false;
   return !ISOLATION_DOUBT_RE.test(msg.replace(/\bde-?energi[sz]ed\b/gi, "isolated"));
 }
 
