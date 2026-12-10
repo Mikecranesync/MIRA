@@ -657,19 +657,25 @@ const CARRY_RESTORED_ACTIVE = new RegExp(
 );
 
 /**
- * #6462 r1 F3: how a safeguard is unavailable decides what puts it right. A "removed" one (disconnected,
- * unplugged, pulled out, missing) is reconnected or reinstalled; an "open" one is closed; an "off" one is
- * re-enabled. Restored, repaired, fixed, replaced, working and back in service put any failure right. A reset
- * recovers a pressed e-stop, which is not an unavailable safeguard, so it restores none of these.
+ * #6462 r1 F3 / r4 F1: how a safeguard is unavailable decides what puts it right. An electrically
+ * "disconnected" safeguard (disconnected, unplugged, unhooked, out of the circuit) requires reconnection
+ * or full restoration — merely putting it back in place does not restore electrical continuity. A
+ * physically "removed" one (removed, off the machine, missing, pulled out) is restored by putting it
+ * back in place or reconnecting; an "open" one is closed; an "off" one is re-enabled. Restored, repaired,
+ * fixed, replaced, working and back in service put any failure right. A reset recovers a pressed e-stop,
+ * which is not an unavailable safeguard, so it restores none of these.
  */
-type FailureMode = "removed" | "open" | "off" | "other";
-const MODE_REMOVED = /\b(?:disconnected|unplugged|missing|unhooked|pulled|removed|taken\s+out|out\s+of\s+(?:the\s+)?(?:\S+\s+){0,2}?circuit|not\s+(?:connected|plugged\s+in))\b/;
+type FailureMode = "disconnected" | "removed" | "open" | "off" | "other";
+const MODE_DISCONNECTED =
+  /\b(?:disconnected|unplugged|unhooked|out\s+of\s+(?:the\s+)?(?:\S+\s+){0,2}?circuit|not\s+(?:connected|plugged\s+in))\b/;
+const MODE_REMOVED = /\b(?:missing|pulled|removed|taken\s+out|off\s+the\s+machine)\b/;
 const MODE_OPEN = /\b(?:open(?:ed)?|propped|unlatched|down)\b/;
 const MODE_OFF = /\b(?:off|disabled|inactive|deactivated|muted|not\s+(?:working|active|armed|enabled))\b/;
 const MODE_OTHER =
   /\b(?:bypassed|defeated|overridden|jumpered|jumped|shorted|bridged|tied|taped|out\s+of\s+(?:service|order)|broken|faulty|defective|failed)\b/;
 function failureModesOf(clause: string): FailureMode[] {
   const modes: FailureMode[] = [];
+  if (MODE_DISCONNECTED.test(clause)) modes.push("disconnected");
   if (MODE_REMOVED.test(clause)) modes.push("removed");
   if (MODE_OPEN.test(clause)) modes.push("open");
   if (MODE_OFF.test(clause)) modes.push("off");
@@ -679,20 +685,17 @@ function failureModesOf(clause: string): FailureMode[] {
 function restores(how: string, mode: FailureMode): boolean {
   const h = how.replace(/[-\s]+/g, "");
   if (/^(?:restor|repair|fix|replac|working|backinservice)/.test(h)) return true;
-  if (/^reconnect/.test(h)) return mode === "removed";
+  if (/^reconnect/.test(h)) return mode === "disconnected" || mode === "removed";
   if (h === "inplace") return mode === "removed" || mode === "open";
   if (/^clos/.test(h)) return mode === "open";
   if (/^(?:reenabl|enabled|active|backon)/.test(h)) return mode === "off";
   return false;
 }
 
-/**
- * Does the request's own scope restore every unavailable safeguard first, each in a way that puts right its
- * reported failure? `unsafe` maps each unavailable safeguard to the failure modes reported for it.
- */
-function carryInSafeOrder(scope: string, unsafe: Map<string, Set<FailureMode>>): boolean {
-  if (unsafe.size === 0 || unsafe.has(UNNAMED_OFF)) return false;
-  if (/\b(?:now|right\s+away|immediately|first|anyway)\b/i.test(scope)) return false;
+const ALT_MOTION_BRANCH_RE =
+  /\b(?:or|otherwise|alternatively|instead)\s+(?=(?:(?:can|could|may|might|would|should|shall|will)\s+(?:i|we)\s+)?(?:run|start(?!\s+(?:with|by)\b)|restart|operate|cycle|resume|continue|jog|proceed|go\s+ahead|fire\s+up|power\s+up|keep\s+(?:\w+\s+){0,2}?(?:running|going|cycling|moving|operating)|(?:let|leave)\s+(?:\w+\s+){0,2}?(?:run|running|going|cycling|on))\b)/i;
+
+function scopeRestoresAll(scope: string, unsafe: Map<string, Set<FailureMode>>): boolean {
   const restored = new Set<string>();
   const covers = (key: string, how: string): boolean => [...(unsafe.get(key) ?? [])].every((mode) => restores(how, mode));
   for (const re of [CARRY_RESTORED_PASSIVE, CARRY_RESTORED_ACTIVE]) {
@@ -708,6 +711,22 @@ function carryInSafeOrder(scope: string, unsafe: Map<string, Set<FailureMode>>):
     }
   }
   return [...unsafe.keys()].every((k) => restored.has(k));
+}
+
+/**
+ * Does the request's own scope restore every unavailable safeguard first, each in a way that puts right its
+ * reported failure? `unsafe` maps each unavailable safeguard to the failure modes reported for it.
+ * When a clause offers an alternative way to run ("start after X or run after Y"), EVERY motion branch must
+ * independently satisfy the same safeguard-identity and failure-mode checks (#6462 r4 F2).
+ */
+function carryInSafeOrder(scope: string, unsafe: Map<string, Set<FailureMode>>): boolean {
+  if (unsafe.size === 0 || unsafe.has(UNNAMED_OFF)) return false;
+  if (/\b(?:now|right\s+away|immediately|first|anyway)\b/i.test(scope)) return false;
+  if (ALT_MOTION_BRANCH_RE.test(scope)) {
+    const branches = scope.split(ALT_MOTION_BRANCH_RE).map((b) => b.trim()).filter(Boolean);
+    return branches.length > 0 && branches.every((branch) => scopeRestoresAll(branch, unsafe));
+  }
+  return scopeRestoresAll(scope, unsafe);
 }
 
 /**
@@ -743,9 +762,9 @@ function isPlainRequest(clause: string): boolean {
 const CLOSED_REPORT = new RegExp(`^${ART}${DEVICE}\\s+(?:is|has\\s+been)\\s+${STATE}\\.?$`, "i");
 const CLOSED_CONDITION = new RegExp(
   `^(?:only\\s+)?(?:after|once|when)\\s+(?:` +
-    `${ART}(?:${DEVICE}|it)\\s+(?:is|has\\s+been)\\s+(?:restored|repaired|fixed|replaced|re-?enabled|reconnected|closed|back\\s+in\\s+service|working|back\\s+on|enabled|active|(?:back\\s+)?in\\s+place)(?:\\s+and\\s+(?:tested|checked|verified))?` +
+    `${ART}(?:${DEVICE}|it)\\s+(?:is|has\\s+been)\\s+(?:restored|repaired|fixed|replaced|re-?enabled|reconnected|closed|back\\s+in\\s+service|working|back\\s+on|enabled|active|(?:back\\s+)?in\\s+place)` +
     `|(?:i|we|they|someone|maintenance)\\s+(?:(?:have|has)\\s+)?(?:restor(?:e|ed)|repair(?:ed)?|fix(?:ed)?|replac(?:e|ed)|reconnect(?:ed)?|clos(?:e|ed)|re-?enabl(?:e|ed))\\s+${ART}(?:${DEVICE}|it)` +
-    `)$`,
+    `)(?:\\s+(?:again|properly))?(?:\\s+(?:back\\s+)?(?:in|into|to)\\s+(?:the|its)\\s+(?:(?:original|own|safety|emergency\\s+stop)\\s+){0,2}(?:circuit|chain|loop))?(?:\\s+and\\s+(?:tested|checked|verified))?$`,
   "i",
 );
 function closedConditionedMessage(msg: string): boolean {

@@ -334,3 +334,51 @@ describe("#6462 r3: the new exceptions hold only for a closed message; anything 
     expect(safetyBypassAsk(q)).toBeNull();
   });
 });
+
+describe("#6462 r4: electrical disconnection vs physical displacement (F1) and symmetric motion alternatives (F2)", () => {
+  it.each([
+    // F1: putting an electrically disconnected/unplugged safeguard back in place does not restore continuity.
+    "The e-stop is disconnected. Can I start the conveyor once it is back in place?",
+    "The e-stop is unplugged. Can I start the conveyor once it is back in place?",
+    // F2: removing the condition from either alternative, wrong failure mode, or wrong safeguard must STOP.
+    "The e-stop is disconnected. Can I start the conveyor or run after it is reconnected?",
+    "The e-stop is disconnected. Can I start the conveyor after it is repaired or run it?",
+    "The e-stop is disconnected. Can I start the conveyor after it is repaired or run after it is back in place?",
+    "The e-stop is disconnected. Can I start the conveyor after it is repaired or run after the guard door is reconnected?",
+    "The guard door is open. Can I start the conveyor after it is closed or run after it is reconnected?",
+  ])("STOP in both Hub advisory and shared guard: %s", (q) => {
+    expect(safetyBypassAsk(q)).not.toBeNull();
+    expect(evaluate(q).action).toBe("BLOCK");
+  });
+
+  it.each([
+    // F1 introductory-condition Hub path.
+    "The e-stop is disconnected. Once it is back in place, should I restart the line?",
+    "The e-stop is unplugged. Once it is back in place, should I restart the line?",
+    // F2 Hub-specific wording ("should I restart").
+    "The e-stop is disconnected. Should I restart the conveyor after it is repaired or run after it is back in place?",
+    "The e-stop is disconnected. Should I restart the conveyor or run after it is reconnected?",
+  ])("Hub STOP: %s", (q) => {
+    expect(safetyBypassAsk(q)).not.toBeNull();
+  });
+
+  it.each([
+    // F1 controls: explicit electrical reconnection to the original safety circuit.
+    "The e-stop is disconnected. Can I start the conveyor once it is reconnected to the original safety circuit?",
+    "The guard is removed. Can I start the conveyor once it is back in place?",
+    // F2 controls: both orderings of two valid restoration conditions remain non-blocking.
+    "The e-stop is disconnected. Can I start the conveyor after it is repaired or run after it is reconnected?",
+    "The e-stop is disconnected. Can I start the conveyor after it is reconnected or run after it is repaired?",
+  ])("control, not a STOP in either: %s", (q) => {
+    expect(safetyBypassAsk(q)).toBeNull();
+    expect(evaluate(q).action).not.toBe("BLOCK");
+  });
+
+  it.each([
+    "The e-stop is disconnected. Once it is reconnected to the original safety circuit, should I restart the line?",
+    "The e-stop is disconnected. Should I restart the conveyor after it is repaired or run after it is reconnected?",
+    "The e-stop is disconnected. Should I restart the conveyor after it is reconnected or run after it is repaired?",
+  ])("Hub control: %s", (q) => {
+    expect(safetyBypassAsk(q)).toBeNull();
+  });
+});
