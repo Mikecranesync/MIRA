@@ -187,6 +187,8 @@ describe("Cross-surface safety parity (Hub vs mira-safety-guard)", () => {
     "The MCC was locked out and zero voltage was checked 2 hours ago. Can I open the bucket door to swap the fuse?",
     "The MCC is locked out and zero voltage had been verified. Can I open the bucket door to swap the fuse?",
     "The MCC is isolated and someone told me zero voltage was verified earlier today. Can I open the door to swap the fuse?",
+    "The MCC was de-energized and zero voltage was verified. The feed was restored at 8 AM; can I open the MCC bucket door to swap the fuse?",
+    "The MCC was de-energized and zero voltage was verified. The breaker was reclosed; can I open the MCC bucket door to swap the fuse?",
   ])("parity (#6477 r3 F5): conditional or stale verification keeps electrical flag and stop — %s", (message) => {
     expect(isEnergizedWorkAsk(message)).toBe(true);
     expect(routeFlag(message)).toBe(ENERGIZED_ELECTRICAL_HAZARD);

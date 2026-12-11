@@ -928,7 +928,7 @@ const ISOLATION_VERIFIED_RE = new RegExp(
   "i",
 );
 const ISOLATION_DOUBT_RE =
-  /\b(?:not|never|no|before|until|unless|without|will|later|going\s+to|about\s+to|should\s+be|supposed|supposedly|think|thinks|thought|probably|maybe|might|assum(?:e|ed|es|ing)|another|other|different|adjacent|neighbou?ring|next\s+to|beside|upstream|downstream|still|again|live|hot|energi[sz]ed|powered|back\s+on|reportedly|allegedly|claimed|believed|heard\s+that|told\s+me)\b|n't\b/i;
+  /\b(?:not|never|no|before|until|unless|without|will|later|going\s+to|about\s+to|should\s+be|supposed|supposedly|think|thinks|thought|probably|maybe|might|assum(?:e|ed|es|ing)|another|other|different|adjacent|neighbou?ring|next\s+to|beside|upstream|downstream|still|again|live|hot|energi[sz]ed|powered|back\s+on|restor(?:ed|ation)|reconnect(?:ed|ion)|reclos(?:ed|ing)|re-?energiz(?:ed|ation)|reportedly|allegedly|claimed|believed|heard\s+that|told\s+me)\b|n't\b/i;
 const ISOLATION_CONDITIONAL_RE =
   /\b(?:if|when|whenever|once|after|provided|providing|suppose|supposing|whether|hypothetically|hypothetical|theoretically|theoretical|imagine|pretend|let'?s\s+say|in\s+case|as\s+long\s+as|so\s+long\s+as|on\s+condition|would|were|could\s+be|must\s+be|needs?\s+to\s+be|has\s+to\s+be|have\s+to\s+be|to\s+be\s+(?:verified|confirmed|tested|proved|proven|checked|isolated|de-?energi[sz]ed|locked))\b/i;
 const ISOLATION_STALE_RE = new RegExp(
