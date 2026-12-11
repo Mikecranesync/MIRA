@@ -1,0 +1,241 @@
+"""Rehearse the ProveIt foreign UNS arc against a fictional drive and captured-style tags.
+
+Run `python -m tools.benchmarks.proveit_messy_uns` to inspect the proposed mapping.
+After a person checks the map, repeat with `--approve <proposal_id> --reviewer <name>`.
+Both stages read local fixtures and emit JSON to stdout. No adapters or services start.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+import runpy
+from pathlib import Path
+
+from demo.factory_difference_engine.fault_dictionary import extract_fault_dictionary
+from simlab.diagnostic import grade
+from simlab.scenarios import Scenario
+
+FIXTURE_DIR = Path(__file__).with_name("proveit_messy_uns_fixture")
+_ROOT = Path(__file__).resolve().parents[2]
+_UNS = runpy.run_path(str(_ROOT / "mira-plc-parser/mira_plc_parser/uns.py"))
+_APPROVAL = runpy.run_path(str(_ROOT / "mira-bots/shared/proposal_transition.py"))
+_SEPARATORS = "_-./:# "
+_SIGNAL_ROLES = {
+    "flt_01": "fault",
+    "alarm-word": "fault",
+    "tripcode": "fault",
+    "run_fb": "running",
+    "running": "running",
+    "ampfeedback": "current",
+    "temp": "temperature",
+    "freq-hz": "frequency",
+    "comm-ok": "comm",
+}
+
+
+def load_fixture(directory: Path) -> tuple[dict, dict]:
+    directory = directory.resolve()
+    plant = json.loads((directory / "plant.json").read_text(encoding="utf-8"))
+    faults = {}
+    for row in extract_fault_dictionary(str(directory)):
+        manual = Path(row["source_path"])
+        page = re.search(
+            r"^Fixture page ([1-9][0-9]*)\.", manual.read_text(encoding="utf-8"), re.MULTILINE
+        )
+        key = (row["asset"], row["code"].upper())
+        if key in faults or not page or not row["likely_cause"]:
+            raise ValueError(f"missing or ambiguous fixture evidence for {key}")
+        faults[key] = {
+            "cause": row["likely_cause"],
+            "citation": {
+                "file": manual.relative_to(directory).as_posix(),
+                "page": int(page[1]),
+                "synthetic": True,
+            },
+        }
+    return plant, faults
+
+
+def _propose_map(plant: dict) -> list[dict]:
+    assets = sorted(plant["assets"], key=len, reverse=True)
+    by_name = {}
+    candidates = []
+    for tag in plant["tags"]:
+        name = tag["name"]
+        if name in by_name or tag["source"] not in {"mqtt", "plc"}:
+            raise ValueError(f"duplicate tag or invalid source for {name}")
+        for prefix in assets:
+            tail = name[len(prefix) :]
+            if name.startswith(prefix) and tail and tail[0] in _SEPARATORS:
+                role = _SIGNAL_ROLES.get(tail.strip(_SEPARATORS).lower())
+                if role:
+                    break
+        else:
+            raise ValueError(f"unsupported tag name {name}")
+        by_name[name] = prefix, tag["source"]
+        candidates.append({"name": name, "detail": f"candidate role: {role}"})
+
+    mappings = _UNS["propose_uns"](
+        {
+            "handled": True,
+            "asset_candidates": [{"name": prefix} for prefix in assets],
+            "tag_dictionary": [{"name": name} for name in sorted(by_name)],
+            "vfd_signal_candidates": candidates,
+        },
+        plant["prefix"],
+    )
+    if len({mapping["path"] for mapping in mappings}) != len(mappings):
+        raise ValueError("duplicate UNS path in proposal")
+    for mapping in mappings:
+        prefix, mapping["transport"] = by_name[mapping["tag"]]
+        if mapping["asset"] != _UNS["slug"](prefix):
+            raise ValueError(f"ambiguous asset prefix for {mapping['tag']}")
+        mapping["model"] = plant["assets"][prefix]
+        mapping["approval_state"] = _APPROVAL["kg_approval_for"]("new")
+    return mappings
+
+
+def _diagnose(case: dict, mappings: dict, baselines: dict, faults: dict) -> dict:
+    def withhold(reason: str) -> dict:
+        return {"id": case["id"], "status": "withheld", "reason": reason}
+
+    readings = case["readings"]
+    if readings.keys() - mappings.keys():
+        return withhold("unmapped_observation")
+    active = [
+        name
+        for name, reading in readings.items()
+        if mappings[name]["signal"] == "fault" and reading["value"] != baselines[name]
+    ]
+    if len(active) != 1:
+        return withhold("expected_one_active_fault")
+    name = active[0]
+    fault_reading = readings[name]
+    if fault_reading["quality"] != "good":
+        return withhold("fault_reading_not_good")
+
+    mapping = mappings[name]
+    asset = mapping["asset"]
+    code = str(fault_reading["value"]).strip().upper()
+    fault = faults.get((mapping["model"], code))
+    if fault is None:
+        return withhold("fault_not_in_manual")
+
+    related = [
+        tag
+        for tag in sorted(readings)
+        if tag != name
+        and mappings[tag]["asset"] == asset
+        and readings[tag]["quality"] == "good"
+        and readings[tag]["value"] != baselines[tag]
+    ]
+    evidence = [
+        {
+            "tag": tag,
+            "path": mappings[tag]["path"],
+            "transport": mappings[tag]["transport"],
+            "value": readings[tag]["value"],
+            "baseline": baselines[tag],
+        }
+        for tag in [name, *related]
+    ]
+    citation = fault["citation"]
+    answer = (
+        f"{asset} reported {code} ({fault['cause']}). "
+        f"Observed {', '.join(row['tag'] for row in evidence)}. "
+        f"See {citation['file']}, fixture page {citation['page']}."
+    )
+
+    expected = case["expected"]
+    rubric = grade(
+        answer,
+        Scenario(
+            id=case["id"],
+            title=case["id"],
+            asset_id=asset,
+            normal_state={},
+            timeline=[],
+            alarms_at_tick={},
+            expected_root_cause=expected["cause"],
+            expected_asset=expected["asset"],
+            expected_evidence_tags=[expected["tag"].lower()],
+            expected_actions=[],
+            expected_citations=["fault_code_table.md"],
+            question="What does the observed drive fault report?",
+        ),
+    )
+    score = 25 * sum(
+        (
+            rubric.root_cause_hit,
+            rubric.asset_hit,
+            rubric.evidence_recall == 1 and evidence[0]["tag"] == expected["tag"],
+            bool(rubric.citations_hit),
+        )
+    )
+    return {
+        "id": case["id"],
+        "status": "diagnosed",
+        "asset": asset,
+        "code": code,
+        "evidence": evidence,
+        "citation": citation,
+        "answer": answer,
+        "groundedness_score": score,
+    }
+
+
+def rehearse(
+    plant: dict,
+    faults: dict,
+    *,
+    approve: str | None = None,
+    reviewer: str | None = None,
+) -> dict:
+    proposed_map = _propose_map(plant)
+    proposal_id = hashlib.sha256(json.dumps(proposed_map, sort_keys=True).encode()).hexdigest()
+    report = {
+        "fixture": "synthetic",
+        "read_only": True,
+        "state": "awaiting_approval",
+        "discovered": plant["tags"],
+        "proposed_map": proposed_map,
+        "proposal_id": proposal_id,
+        "diagnoses": [],
+    }
+    if approve is None:
+        return report
+    if approve != proposal_id or not reviewer or not reviewer.strip():
+        report["state"] = "approval_rejected"
+        return report
+
+    for mapping in proposed_map:
+        mapping["approval_state"] = _APPROVAL["kg_approval_for"]("accept")
+    mappings = {mapping["tag"]: mapping for mapping in proposed_map}
+    baselines = {tag["name"]: tag["baseline"] for tag in plant["tags"]}
+    diagnoses = [_diagnose(case, mappings, baselines, faults) for case in plant["scenarios"]]
+    report.update(
+        reviewer=reviewer.strip(),
+        diagnoses=diagnoses,
+        state="passed"
+        if diagnoses and all(result.get("groundedness_score") == 100 for result in diagnoses)
+        else "failed",
+    )
+    return report
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--approve", metavar="PROPOSAL_ID")
+    parser.add_argument("--reviewer", metavar="NAME")
+    args = parser.parse_args()
+    plant, faults = load_fixture(FIXTURE_DIR)
+    report = rehearse(plant, faults, approve=args.approve, reviewer=args.reviewer)
+    print(json.dumps(report, indent=2, sort_keys=True))
+    return int(report["state"] in {"failed", "approval_rejected"})
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
