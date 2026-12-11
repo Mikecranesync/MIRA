@@ -643,6 +643,55 @@ describe("G01 diagnostic row boundaries", () => {
     expect(citationSupportGaps("The module runs a self-test on power-up [1].", prose, scyQuestion)).toEqual([]);
   });
 
+  it("withholds a headerless piped LED row with a blank leading lamp cell (#6430 R8 F1)", () => {
+    const at = (content: string, order: number | null) => ({ content, sourceUrl: "manual.pdf", sourcePage: 2, ...(order === null ? {} : { pageChunkOrder: order }) });
+    const errHeader = at("RUN | ERR | Description", 0);
+    const ch0Header = at("RUN | CH0 | Description", 1);
+    const blankLeadRow = at("| | Flashing | Network traffic. |", 2);
+    expect(headerlessLedRows(blankLeadRow.content, scyQuestion)).toEqual([blankLeadRow.content]);
+    // Purely blank state cells (wrapped continuation prose) do not count as a standalone LED row.
+    expect(headerlessLedRows("| | | Check the network cable. |", scyQuestion)).toEqual([]);
+    for (const chunks of [[errHeader, ch0Header, blankLeadRow], [blankLeadRow, errHeader, ch0Header], [ch0Header, blankLeadRow, errHeader]]) {
+      const text = diagnosticEvidence(chunks, scyQuestion).map((c) => c.content).join("\n");
+      expect(text).not.toMatch(/network traffic/i);
+      expect(citationSupportGaps("This indicates network traffic [1].", chunks, scyQuestion)).toContainEqual({ citationId: "1", reason: "row" });
+    }
+    // Control: the same blank-cell row under its own CH0 header in one chunk supports a flashing CH0 question.
+    const ownCh0 = [at("RUN | CH0 | Description\n| | Flashing | Network traffic. |", 0)];
+    const ch0Question = "SCY CH0 blinking, what does it mean?";
+    expect(diagnosticEvidence(ownCh0, ch0Question)[0].content).toBe("RUN | CH0 | Description\n| | Flashing | Network traffic. |");
+    expect(citationSupportGaps("This indicates network traffic [1].", ownCh0, ch0Question)).toEqual([]);
+  });
+
+  it("preserves internal qualifiers (must/only) when matching a quoted prohibition (#6430 R8 F2)", () => {
+    const table = { content: "F003 Power Loss Replace the line reactor.\nF004 UnderVoltage Check the input fuses.\nF005 OverVoltage Extend deceleration time.", sourcePage: 2, sourceUrl: "manual.pdf" };
+    const cases = [
+      {
+        printed: "Never check the input fuses unless the technician who must authorize the work is present.",
+        verbatim: "Never check the input fuses unless the technician who must authorize the work is present [1].",
+        mutated: [
+          "Never check the input fuses unless the technician who authorizes the work is present [1].",
+          "Never check the input fuses unless the technician who may authorize the work is present [1].",
+        ],
+      },
+      {
+        printed: "WARNING: Never check the input fuses unless only qualified personnel are present.",
+        verbatim: "Never check the input fuses unless only qualified personnel are present [1].",
+        mutated: [
+          "Never check the input fuses unless qualified personnel are present [1].",
+          "Never check the input fuses unless always qualified personnel are present [1].",
+        ],
+      },
+    ];
+    for (const { printed, verbatim, mutated } of cases) {
+      const chunks = [table, { ...table, content: printed }];
+      expect(citationSupportGaps(verbatim, chunks, f004Question), printed).toEqual([]);
+      for (const altered of mutated) {
+        expect(citationSupportGaps(altered, chunks, f004Question), altered).toContainEqual(expect.objectContaining({ reason: "row" }));
+      }
+    }
+  });
+
   it("holds a tail added to a quoted restriction, and asks for every restriction in play (#6430 R6 F1)", () => {
     const table = { content: "F003 Power Loss Replace the line reactor.\nF004 UnderVoltage Check the input fuses.\nF005 OverVoltage Extend deceleration time.", sourcePage: 2, sourceUrl: "manual.pdf" };
     const precondition = { ...table, content: "Check the input fuses only after isolating power." };

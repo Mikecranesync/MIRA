@@ -249,7 +249,10 @@ export function headerlessLedRows(text: string, question: string): string[] {
     const commentsIndex = headings.findIndex((word) => LED_COMMENT.test(word));
     // From its own header on, the chunk's rows are read under that header by diagnosticRowScope.
     if (commentsIndex > 0 && headings.slice(0, commentsIndex).some((word) => LED_LAMP.test(word))) break;
-    const states = cells.length > 1 ? cells.slice(0, -1).filter((cell, index, all) => all.slice(0, index + 1).every((c) => c !== "" && LED_CELL.test(c)))
+    if (cells.length > 1 && cells.every((cell) => /^:?-{2,}:?$/.test(cell))) continue;
+    // Allow blank leading/intermediate state cells in piped rows (matching scanLedTable) while
+    // still requiring at least one recognized state cell before the description (#6430 R8 F1).
+    const states = cells.length > 1 ? cells.slice(0, -1).filter((cell, index, all) => all.slice(0, index + 1).every((c) => LED_CELL.test(c)))
       : LED_ROW_PREFIX.exec(line)?.[1].match(LED_FLAT_CELL) ?? [];
     const named = states.filter((state) => LED_STATE.test(state)).length;
     // A flat line needs two cells, and more than a bullet before one state word ("- On startup ...").

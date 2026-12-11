@@ -753,6 +753,80 @@ describe("G01 diagnostic rows through the notebook POST", () => {
     }
   });
 
+  it("withholds a split CH0 row with a blank leading RUN cell from ERR evidence, while keeping CH0 control (#6430 R8 F1)", async () => {
+    const mk = (content: string, order: number) => ({ ...OWN, sourcePage: 2, tableModels: null, content, pageChunkOrder: order });
+    const chunks = [
+      mk("RUN | ERR | Description", 0),
+      mk("RUN | CH0 | Description", 1),
+      mk("| | Flashing | Network traffic. |", 2),
+    ];
+    for (const order of [chunks, [chunks[2], chunks[0], chunks[1]]]) {
+      vi.clearAllMocks();
+      retrievalReports(null, order);
+      const attrs = await gateAttrs("SCY ERR blinking, what does it mean?", "This indicates network traffic [1].", (stream) => {
+        expect(stream).not.toMatch(/network traffic/i);
+      });
+      expect(attrs["mira.answer_gate.reason"]).toBe("gate_g_no_evidence");
+      expect(JSON.stringify(domainMock.recordTurn.mock.calls)).not.toMatch(/network traffic/i);
+      expect(JSON.stringify(ragMock.buildManualUserContent.mock.calls)).not.toMatch(/network traffic/i);
+    }
+    // Control: the same blank-cell row printed under its own CH0 header in one chunk supports CH0 blinking.
+    vi.clearAllMocks();
+    retrievalReports(null, [mk("RUN | CH0 | Description\n| | Flashing | Network traffic. |", 0)]);
+    const attrs = await gateAttrs("SCY CH0 blinking, what does it mean?", "This indicates network traffic [1].", (stream) => {
+      expect(stream).toMatch(/network traffic/i);
+    });
+    expect(attrs["mira.answer_gate.reason"]).not.toBe("unsupported-specificity:diagnostic-row");
+    expect(attrs["mira.answer_gate.reason"]).not.toBe("gate_g_no_evidence");
+    expect(domainMock.recordTurn).toHaveBeenCalledWith(TENANT_A, NB, expect.objectContaining({
+      answerStatus: "answered",
+      answerText: expect.stringMatching(/network traffic/i),
+      evidence: expect.arrayContaining([expect.objectContaining({ citationId: "1", docId: DOC_A, page: 2 })]),
+    }));
+  });
+
+  it("streams and persists a verbatim prohibition with internal 'must'/'only', and withholds dropped qualifiers (#6430 R8 F2)", async () => {
+    vi.stubEnv("MIRA_EXACT_ANSWER_VERIFY", "1");
+    try {
+      const table = { ...OWN, sourcePage: 2, tableModels: null, content: [
+        "F003 Power Loss Replace the line reactor.",
+        "F004 UnderVoltage Check the input fuses.",
+        "F005 OverVoltage Extend deceleration time.",
+      ].join("\n") };
+      const prohibition = {
+        ...table,
+        content: "WARNING: Never check the input fuses unless the technician who must authorize the work is present.",
+      };
+      const verbatim = "Never check the input fuses unless the technician who must authorize the work is present [1].";
+      const dropped = "Never check the input fuses unless the technician who authorizes the work is present [1].";
+      const changed = "Never check the input fuses unless the technician who may authorize the work is present [1].";
+
+      vi.clearAllMocks();
+      retrievalReports(null, [table, prohibition]);
+      const okAttrs = await gateAttrs("PowerFlex 525 F004, what should I check?", verbatim, (stream) => {
+        expect(stream).toContain("technician who must authorize the work is present");
+      });
+      expect(okAttrs["mira.answer_gate.reason"]).not.toBe("unsupported-specificity:diagnostic-row");
+      expect(domainMock.recordTurn).toHaveBeenCalledWith(TENANT_A, NB, expect.objectContaining({
+        answerStatus: "answered",
+        answerText: expect.stringContaining("technician who must authorize the work is present"),
+        evidence: expect.arrayContaining([expect.objectContaining({ citationId: "1", docId: DOC_A, page: 2 })]),
+      }));
+
+      for (const altered of [dropped, changed]) {
+        vi.clearAllMocks();
+        retrievalReports(null, [table, prohibition]);
+        const heldAttrs = await gateAttrs("PowerFlex 525 F004, what should I check?", altered, (stream) => {
+          expect(stream).not.toContain("authorize");
+        });
+        expect(heldAttrs["mira.answer_gate.reason"]).toBe("unsupported-specificity:diagnostic-row");
+        expect(JSON.stringify(domainMock.recordTurn.mock.calls)).not.toContain("authorize");
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("withholds a shortened F004 step whose prohibition wraps across PDF lines (#6430 R3 F2)", async () => {
     const table = { ...OWN, sourcePage: 2, tableModels: null, content: [
       "F003 Power Loss Check the input fuses.",

@@ -951,6 +951,8 @@ function dropsPrerequisite(claim: string, clause: string): boolean {
   return printed.slice(start).some((word) => word !== "only" && word !== "to" && !said.some((s) => termOnPage(s, [word])));
 }
 
+// Optional leading safety labels on a printed restriction ("WARNING: Never check ...").
+const SAFETY_LABELS = new Set("warning caution danger notice note important attention".split(" "));
 // Words of a printed restriction that mark it as one rather than say what it requires.
 const RESTRICTION_FRAMING = new Set("warning caution danger notice note important attention must should shall always only".split(" "));
 
@@ -985,10 +987,17 @@ function keepsRestriction(sentence: string, statement: string, rowTerms: readonl
   // is isolated", quoted, is the rule itself (#6430 R7 F2). Words added around the quote are the
   // page allow-list's to judge (dropsPageRestriction).
   if (hasNegation(statement)) {
-    const printed = clause.split(" ").filter((word) => !RESTRICTION_FRAMING.has(word));
-    return said.some((_, at) => printed.every((word, offset) => {
+    // Strip only optional leading safety labels ("WARNING:", "CAUTION:") and keep every word of
+    // the operative prohibition and its exception — including internal qualifiers such as "must",
+    // "only", or "always" — so verbatim answers match and dropped/changed qualifiers fail (#6430 R8 F2).
+    const words = clause.split(" ").filter(Boolean);
+    let start = 0;
+    while (start < words.length && SAFETY_LABELS.has(words[start])) start++;
+    const printed = words.slice(start);
+    return printed.length > 0 && said.some((_, at) => printed.every((word, offset) => {
       const heard = said[at + offset];
-      return heard !== undefined && (word.length < 4 || CLAUSE_QUALIFIERS.has(word) || CONTRARY_WORDS.has(word) || CONTRARY_WORDS.has(heard)
+      return heard !== undefined && (word.length < 4 || CLAUSE_QUALIFIERS.has(word) || CONTRARY_WORDS.has(word) ||
+        CONTRARY_WORDS.has(heard) || RESTRICTION_FRAMING.has(word) || RESTRICTION_FRAMING.has(heard)
         ? heard === word : termOnPage(heard, [word]));
     }));
   }
