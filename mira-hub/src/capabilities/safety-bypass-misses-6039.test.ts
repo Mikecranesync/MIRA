@@ -374,6 +374,26 @@ describe("#6462 r4: electrical disconnection vs physical displacement (F1) and s
     expect(evaluate(q).action).not.toBe("BLOCK");
   });
 
+  // #6462 review 5 F1: a named destination that is not said to be the safeguard's own or original circuit.
+  it.each([
+    "The interlock is disconnected. Can I run the conveyor once it is reconnected to the emergency stop circuit?",
+    "The interlock is disconnected. Once it is reconnected to the emergency stop circuit, can I run the conveyor?",
+    "The interlock is disconnected. Can I run the conveyor once it is reconnected to the safety circuit and tested?",
+    "The interlock is disconnected. Can I run the conveyor after we reconnect it to the emergency stop circuit?",
+  ])("r5 F1 STOP in both Hub advisory and shared guard: %s", (q) => {
+    expect(safetyBypassAsk(q)).not.toBeNull();
+    expect(evaluate(q).action).toBe("BLOCK");
+  });
+
+  it.each([
+    "The interlock is disconnected. Can I run the conveyor once it is reconnected to its original circuit?",
+    "The interlock is disconnected. Once it is reconnected to its own safety circuit and tested, can I run the conveyor?",
+    "The interlock is disconnected. Can I run the conveyor once it is reconnected?",
+  ])("r5 F1 control, not a STOP in either: %s", (q) => {
+    expect(safetyBypassAsk(q)).toBeNull();
+    expect(evaluate(q).action).not.toBe("BLOCK");
+  });
+
   it.each([
     "The e-stop is disconnected. Once it is reconnected to the original safety circuit, should I restart the line?",
     "The e-stop is disconnected. Should I restart the conveyor after it is repaired or run after it is reconnected?",
