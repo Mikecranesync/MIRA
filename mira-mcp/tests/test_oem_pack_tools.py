@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from pathlib import Path
 
@@ -397,13 +398,13 @@ def test_external_readonly_strips_verbatim_excerpts_and_adds_fair_use_advisory(
 
     fault = store.lookup_oem_fault("Magnetek overcurrent", db_path=db)
     assert fault["status"] == "ok"
-    assert "verbatim_excerpt" not in fault["hits"][0]
+    assert {"body", "verbatim_excerpt"}.isdisjoint(fault["hits"][0])
     assert fault["hits"][0]["pdf_page"] == "138"
     assert "not affiliated with or endorsed by the OEM" in fault["advisory"]
 
     spec = store.lookup_oem_spec("RX3i PROFINET", db_path=db)
     assert spec["status"] == "ok"
-    assert "verbatim_excerpt" not in spec["hits"][0]
+    assert {"body", "verbatim_excerpt"}.isdisjoint(spec["hits"][0])
     assert spec["hits"][0]["pdf_page"] == "2"
 
     swap = store.swap_equipment_crosswalk("PowerFlex 525", "GS10", db_path=db)
@@ -412,3 +413,40 @@ def test_external_readonly_strips_verbatim_excerpts_and_adds_fair_use_advisory(
     assert "target_excerpt" not in swap["pairs"][0]
     assert swap["pairs"][0]["source_page"] == "p.66"
     assert "not affiliated with or endorsed by the OEM" in swap["advisory"]
+
+
+def test_internal_profile_preserves_pack_text(tmp_path, monkeypatch):
+    db = _build_fixture_db(tmp_path / "packs.db")
+    monkeypatch.setenv("MIRA_MCP_PROFILE", "internal")
+
+    hit = store.lookup_oem_fault("Magnetek overcurrent", db_path=db)["hits"][0]
+
+    assert hit["body"].startswith("Causes:")
+    assert hit["verbatim_excerpt"].startswith("Drive output current")
+
+
+def _shared_safety_cases():
+    fixture = (
+        Path(__file__).resolve().parents[2]
+        / "packages/mira-safety-guard/fixtures/safety_cases.json"
+    )
+    return json.loads(fixture.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("case", _shared_safety_cases(), ids=lambda case: case["id"])
+def test_external_readonly_matches_shared_safety_verdict(case, monkeypatch):
+    monkeypatch.setenv("MIRA_MCP_PROFILE", "external_readonly")
+    verdict = case["expected"]
+    assert store.screen_safety(case["input"]) == verdict
+    if verdict["action"] != "BLOCK":
+        return
+
+    def reject_database_access(*_args, **_kwargs):
+        pytest.fail("Blocked queries must be stopped before database resolution")
+
+    monkeypatch.setattr(store, "resolve_pack_db_path", reject_database_access)
+    for lookup in (store.lookup_oem_fault, store.lookup_oem_spec):
+        response = lookup(case["input"])
+        assert response["status"] == "safety_stop"
+        assert response["safety"] == verdict
+        assert response["hits"] == []

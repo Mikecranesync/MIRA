@@ -190,13 +190,14 @@ def _format_hit(row: sqlite3.Row, *, external: bool = False) -> dict[str, Any]:
         "kind": row["kind"],
         "code": row["code"] or "",
         "title": row["title"] or "",
-        "body": row["body"] or "",
         "pdf_page": row["pdf_page"] or None,
         "printed_page": row["printed_page"] or None,
         "provenance_tier": row["provenance_tier"] or "",
         "trust_tier": row["trust_tier"] or "",
     }
     if not external:
+        # Body and excerpt both can include source prose. Keep them internal.
+        hit["body"] = row["body"] or ""
         hit["verbatim_excerpt"] = row["excerpt"] or ""
     return hit
 
