@@ -260,3 +260,163 @@ def test_expected_inventory_rejects_incomplete_build_in_dry_run(tmp_path: Path) 
         sync_mod.main(["--sqlite-path", str(db), "--expected-inventory", str(inv), "--dry-run"])
         == 1
     )
+
+
+def test_extraction_digest_changes_when_body_or_page_changes(tmp_path: Path) -> None:
+    """F2: changing an extracted body or page invalidates the prior extraction_sha256."""
+    db = _make_sample_db(tmp_path / "base.db")
+    snap_a = sync_mod.load_sqlite_snapshot(db)
+    digest_a = sync_mod.compute_extraction_digests(snap_a)["MAGNETEK_G_MINI"]
+
+    conn = sqlite3.connect(db)
+    conn.execute("UPDATE pack_items SET pdf_page = '99' WHERE id = 1")
+    conn.commit()
+    conn.close()
+    snap_b = sync_mod.load_sqlite_snapshot(db)
+    digest_b = sync_mod.compute_extraction_digests(snap_b)["MAGNETEK_G_MINI"]
+    assert digest_a != digest_b
+
+
+def test_same_size_doc_swap_is_rejected_without_allow_remove_doc() -> None:
+    """F5: replacing DOC_B with DOC_C at the same aggregate row count must fail."""
+    snap = sync_mod.PackSnapshot(
+        manifests=[
+            ("DOC_A", "Mfr", "SeriesA", "a" * 64, "candidate_manual_cited", "a.pdf"),
+            ("DOC_C", "Mfr", "SeriesC", "c" * 64, "candidate_manual_cited", "c.pdf"),
+        ],
+        items=[
+            (
+                1,
+                "DOC_A",
+                "Mfr",
+                "SeriesA",
+                "fault",
+                "F1",
+                "T1",
+                "B1",
+                "10",
+                "10",
+                "E1",
+                "manual_cited",
+                "",
+            ),
+            (
+                2,
+                "DOC_C",
+                "Mfr",
+                "SeriesC",
+                "fault",
+                "F2",
+                "T2",
+                "B2",
+                "11",
+                "11",
+                "E2",
+                "manual_cited",
+                "",
+            ),
+        ],
+        concepts=[],
+        mappings=[],
+    )
+
+    class SwapCursor:
+        def __init__(self) -> None:
+            self.last_sql = ""
+            self.executed: list[str] = []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def execute(self, sql: str, _params=None) -> None:
+            self.last_sql = sql.strip()
+            self.executed.append(self.last_sql)
+
+        def fetchone(self):
+            if "SELECT COUNT(*)" in self.last_sql and "oem_pack_approvals" in self.last_sql:
+                return (0,)
+            return (2, 2, 0, 0)
+
+        def fetchall(self):
+            return [("DOC_A", 1), ("DOC_B", 1)]
+
+    cursor = SwapCursor()
+
+    class SwapConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def cursor(self):
+            return cursor
+
+        def close(self) -> None:
+            pass
+
+    with pytest.raises(ValueError, match="removed doc_id\\(s\\): DOC_B"):
+        sync_mod.sync_snapshot_to_postgres(
+            snap,
+            "postgres://unused",
+            connect_fn=lambda _dsn: SwapConn(),
+            execute_values_fn=lambda *_a, **_kw: None,
+        )
+    assert not any(sql.startswith("DELETE ") for sql in cursor.executed)
+
+    res = sync_mod.sync_snapshot_to_postgres(
+        snap,
+        "postgres://unused",
+        allow_remove_docs=frozenset({"DOC_B"}),
+        connect_fn=lambda _dsn: SwapConn(),
+        execute_values_fn=lambda *_a, **_kw: None,
+    )
+    assert res["manifests"] == 2
+    assert res["approval_eligible_items"] == 2
+    assert res["eligible_approved_items"] == 0
+
+
+def test_approve_oem_pack_revision_writes_extraction_bound_approval() -> None:
+    """F10: operator workflow records (doc_id, pdf_sha256, extraction_sha256) approval."""
+    written: list[tuple[str, tuple[str, ...]]] = []
+
+    class ApproveCursor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def execute(self, sql: str, params=None) -> None:
+            written.append((sql.strip(), params))
+
+        def fetchone(self):
+            return ("a" * 64, "b" * 64, "candidate_manual_cited")
+
+    class ApproveConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def cursor(self):
+            return ApproveCursor()
+
+        def close(self) -> None:
+            pass
+
+    receipt = sync_mod.approve_oem_pack_revision(
+        "postgres://unused",
+        doc_id="AUTOMATIONDIRECT-GS10-FULL",
+        approved_by="mike",
+        approval_source="human_review",
+        connect_fn=lambda _dsn: ApproveConn(),
+    )
+    assert receipt["mode"] == "approved"
+    assert receipt["doc_id"] == "AUTOMATIONDIRECT-GS10-FULL"
+    assert receipt["extraction_sha256"] == "b" * 64
+    assert any("INSERT INTO oem_pack_approvals" in sql for sql, _ in written)

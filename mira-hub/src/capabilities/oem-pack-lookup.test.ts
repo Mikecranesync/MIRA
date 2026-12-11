@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
+import { buildGroundedContext, chunksToSources } from "@/lib/manual-rag";
 import {
   APPROVED_PACK_PROVENANCE_TIERS,
   extractCodeTokens,
+  extractEquipmentModelHints,
   isApprovedOemPackItem,
   isBareCodeOnlyQuery,
   itemMatchesNamedModels,
@@ -13,6 +15,7 @@ import {
 
 const VALID_SHA = "a".repeat(64);
 const OTHER_VALID_SHA = "b".repeat(64);
+const VALID_EXTRACTION_SHA = "c".repeat(64);
 
 function sampleRow(overrides: Record<string, unknown> = {}) {
   return {
@@ -30,6 +33,7 @@ function sampleRow(overrides: Record<string, unknown> = {}) {
     provenance_tier: "colab_verified",
     manifest_trust_tier: "colab_verified",
     manifest_pdf_sha256: VALID_SHA,
+    manifest_extraction_sha256: VALID_EXTRACTION_SHA,
     approved_revision: true,
     concepts: "fault:overcurrent",
     rank: 2.5,
@@ -119,15 +123,50 @@ describe("itemMatchesNamedModels (F1)", () => {
       ),
     ).toBe(false);
   });
+
+  it("does not mistake internal -FULL filename suffixes for a conflicting GS10 model (F12)", () => {
+    expect(
+      itemMatchesNamedModels(
+        {
+          docId: "AUTOMATIONDIRECT-GS10-FULL",
+          manufacturer: "AutomationDirect",
+          series: "AutomationDirect DuraPulse GS10 AC Drive (Full Manual)",
+        },
+        ["GS10", "GS10-21P0"],
+      ),
+    ).toBe(true);
+    expect(
+      itemMatchesNamedModels(
+        {
+          docId: "AUTOMATIONDIRECT-GS10-42P0",
+          manufacturer: "AutomationDirect",
+          series: "GS10-42P0",
+        },
+        ["GS10", "GS10-21P0"],
+      ),
+    ).toBe(false);
+  });
 });
 
-describe("isApprovedOemPackItem (F2)", () => {
-  it("requires independent revision-bound approval, 64-hex SHA-256, approved tiers, and positive integer PDF page", () => {
+describe("isApprovedOemPackItem (F2, F10)", () => {
+  it("requires independent extraction-bound approval, 64-hex PDF + extraction digests, eligible tiers, and positive integer PDF page", () => {
     expect(
       isApprovedOemPackItem({
         provenanceTier: "colab_verified",
         manifestTrustTier: "colab_verified",
         manifestPdfSha256: VALID_SHA,
+        manifestExtractionSha256: VALID_EXTRACTION_SHA,
+        approvedRevision: true,
+        pdfPage: "14",
+      }),
+    ).toBe(true);
+    // F10: real compiler output (candidate_manual_cited / manual_cited) IS eligible once independently approved.
+    expect(
+      isApprovedOemPackItem({
+        provenanceTier: "manual_cited",
+        manifestTrustTier: "candidate_manual_cited",
+        manifestPdfSha256: VALID_SHA,
+        manifestExtractionSha256: VALID_EXTRACTION_SHA,
         approvedRevision: true,
         pdfPage: "14",
       }),
@@ -138,7 +177,19 @@ describe("isApprovedOemPackItem (F2)", () => {
         provenanceTier: "colab_verified",
         manifestTrustTier: "colab_verified",
         manifestPdfSha256: VALID_SHA,
+        manifestExtractionSha256: VALID_EXTRACTION_SHA,
         approvedRevision: false,
+        pdfPage: "14",
+      }),
+    ).toBe(false);
+    // F2: Rejects missing or non-64-hex extraction digest.
+    expect(
+      isApprovedOemPackItem({
+        provenanceTier: "colab_verified",
+        manifestTrustTier: "colab_verified",
+        manifestPdfSha256: VALID_SHA,
+        manifestExtractionSha256: "",
+        approvedRevision: true,
         pdfPage: "14",
       }),
     ).toBe(false);
@@ -148,6 +199,7 @@ describe("isApprovedOemPackItem (F2)", () => {
         provenanceTier: "colab_verified",
         manifestTrustTier: "colab_verified",
         manifestPdfSha256: "deadbeef",
+        manifestExtractionSha256: VALID_EXTRACTION_SHA,
         approvedRevision: true,
         pdfPage: "14",
       }),
@@ -158,6 +210,7 @@ describe("isApprovedOemPackItem (F2)", () => {
         provenanceTier: "colab_verified",
         manifestTrustTier: "colab_verified",
         manifestPdfSha256: VALID_SHA,
+        manifestExtractionSha256: VALID_EXTRACTION_SHA,
         approvedRevision: true,
         pdfPage: "p.14",
       }),
@@ -192,18 +245,96 @@ describe("lookupOemPackItems", () => {
     const [sql, params] = query.mock.calls[0];
     expect(sql).toContain("JOIN oem_pack_manifests p ON p.doc_id = i.doc_id");
     expect(sql).toContain("LEFT JOIN oem_pack_approvals a");
+    expect(sql).toContain("lower(a.extraction_sha256) = lower(p.extraction_sha256)");
     expect(sql).toContain("a.doc_id IS NOT NULL");
     expect(sql).toContain("p.pdf_sha256 ~* '^[0-9a-f]{64}$'");
-    expect(sql).toContain("lower(i.manufacturer) LIKE $4");
-    expect(sql).toContain("lower(i.kind) = $5");
+    expect(sql).toContain("lower(i.manufacturer) LIKE $3");
+    expect(sql).toContain("lower(i.kind) = $4");
     expect(params).toEqual([
       "Magnetek overcurrent",
-      [],
       [...APPROVED_PACK_PROVENANCE_TIERS],
       "%magnetek%",
       "fault",
       5,
     ]);
+  });
+
+  it("sends contiguous parameter slots with no unused $2 on unscoped text search (F9)", async () => {
+    const query = vi.fn().mockResolvedValue({ rows: [sampleRow({ id: 7 })] });
+    const items = await lookupOemPackItems(
+      { query } as OemPackQueryable,
+      "Magnetek overcurrent",
+      { approvedOnly: true, limit: 6 },
+    );
+    expect(items.map((i) => i.id)).toEqual([7]);
+    const [sql, params] = query.mock.calls[0];
+    const refs = new Set(Array.from(sql.matchAll(/\$(\d+)/g), (m) => Number(m[1])));
+    for (let i = 1; i <= params.length; i += 1) {
+      expect(refs.has(i)).toBe(true);
+    }
+  });
+
+  it("blocks wrong-model Siemens V20 F4 on a G120 question and returns [] when only Siemens is selected with no model (F1)", async () => {
+    expect(extractEquipmentModelHints("What does F4 mean on a SINAMICS G120?")).toContain("G120");
+    const query = vi.fn().mockResolvedValue({
+      rows: [
+        sampleRow({
+          id: 201,
+          doc_id: "SIEMENS_V20",
+          manufacturer: "Siemens",
+          series: "SINAMICS V20",
+          code: "F4",
+          title: "Inverter Overtemperature",
+        }),
+        sampleRow({
+          id: 202,
+          doc_id: "SIEMENS_G120",
+          manufacturer: "Siemens",
+          series: "SINAMICS G120",
+          code: "F4",
+          title: "G120 Fault 4",
+        }),
+      ],
+    });
+
+    const g120Items = await lookupOemPackItems(
+      { query } as OemPackQueryable,
+      "What does F4 mean on a SINAMICS G120?",
+      { manufacturer: "Siemens", approvedOnly: true, limit: 6 },
+    );
+    expect(g120Items.map((i) => i.id)).toEqual([202]);
+
+    query.mockClear();
+    const vendorOnlyItems = await lookupOemPackItems(
+      { query } as OemPackQueryable,
+      "What does F4 mean?",
+      { manufacturer: "Siemens", approvedOnly: true, limit: 6 },
+    );
+    expect(vendorOnlyItems).toEqual([]);
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  it("pushes model pre-filtering into SQL before LIMIT so 250+ sibling rows never hide the applicable row (F8)", async () => {
+    const query = vi.fn().mockResolvedValue({
+      rows: [
+        sampleRow({
+          id: 251,
+          doc_id: "SIEMENS_G120",
+          manufacturer: "Siemens",
+          series: "SINAMICS G120",
+          code: "F4",
+        }),
+      ],
+    });
+    const items = await lookupOemPackItems(
+      { query } as OemPackQueryable,
+      "SINAMICS G120 F4",
+      { manufacturer: "Siemens", approvedOnly: true, limit: 6 },
+    );
+    expect(items.map((i) => i.id)).toEqual([251]);
+    const [sql, params] = query.mock.calls[0];
+    expect(sql).toContain("LIKE ANY(");
+    expect(params).toContainEqual(expect.arrayContaining(["%g120%"]));
   });
 
   it("rejects bare fault-code queries with no equipment scope so unrelated devices never enter context (F6)", async () => {
@@ -300,7 +431,10 @@ describe("lookupOemPackItems", () => {
       code: "42P01",
     });
     const query = vi.fn().mockRejectedValue(err);
-    const items = await lookupOemPackItems({ query } as OemPackQueryable, "Allen-Bradley F004");
+    const items = await lookupOemPackItems(
+      { query } as OemPackQueryable,
+      "Allen-Bradley PowerFlex 525 F004",
+    );
     expect(items).toEqual([]);
   });
 
@@ -308,7 +442,7 @@ describe("lookupOemPackItems", () => {
     const err = Object.assign(new Error("connection reset"), { code: "08006" });
     const query = vi.fn().mockRejectedValue(err);
     await expect(
-      lookupOemPackItems({ query } as OemPackQueryable, "Allen-Bradley F004"),
+      lookupOemPackItems({ query } as OemPackQueryable, "Allen-Bradley PowerFlex 525 F004"),
     ).rejects.toThrow("connection reset");
   });
 });
@@ -379,6 +513,7 @@ describe("oemPackItemsToManualChunks", () => {
         provenanceTier: "colab_verified",
         manifestTrustTier: "colab_verified",
         manifestPdfSha256: VALID_SHA,
+        manifestExtractionSha256: VALID_EXTRACTION_SHA,
         approvedRevision: true,
         concepts: "safety:dc_bus_discharge",
         rank: 1.9,
@@ -398,6 +533,7 @@ describe("oemPackItemsToManualChunks", () => {
         provenanceTier: "colab_verified",
         manifestTrustTier: "colab_verified",
         manifestPdfSha256: OTHER_VALID_SHA,
+        manifestExtractionSha256: VALID_EXTRACTION_SHA,
         approvedRevision: false,
         concepts: "",
         rank: 1.0,
@@ -406,5 +542,11 @@ describe("oemPackItemsToManualChunks", () => {
 
     expect(chunks[0].verified).toBe(true);
     expect(chunks[1].verified).toBe(false);
+    // F11: two distinct manuals sharing PDF page 14 must receive distinct [1] and [2] markers.
+    const ctx = buildGroundedContext(chunks);
+    const sources = chunksToSources(chunks);
+    expect(ctx).toContain("[1] Magnetek IMPULSE G+ Mini, p.14");
+    expect(ctx).toContain("[2] Magnetek IMPULSE G+ Mini, p.14");
+    expect(sources.map((s) => s.index)).toEqual([1, 2]);
   });
 });

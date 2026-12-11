@@ -29,13 +29,14 @@ BEGIN;
 SET LOCAL lock_timeout = '5s';
 
 CREATE TABLE IF NOT EXISTS oem_pack_manifests (
-  doc_id       TEXT PRIMARY KEY,
-  manufacturer TEXT NOT NULL DEFAULT '',
-  series       TEXT NOT NULL DEFAULT '',
-  pdf_sha256   TEXT NOT NULL DEFAULT '',
-  trust_tier   TEXT NOT NULL DEFAULT '',
-  source_file  TEXT NOT NULL DEFAULT '',
-  synced_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+  doc_id            TEXT PRIMARY KEY,
+  manufacturer      TEXT NOT NULL DEFAULT '',
+  series            TEXT NOT NULL DEFAULT '',
+  pdf_sha256        TEXT NOT NULL DEFAULT '',
+  extraction_sha256 TEXT NOT NULL DEFAULT '',
+  trust_tier        TEXT NOT NULL DEFAULT '',
+  source_file       TEXT NOT NULL DEFAULT '',
+  synced_at         TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE TABLE IF NOT EXISTS oem_pack_items (
@@ -98,12 +99,13 @@ CREATE INDEX IF NOT EXISTS idx_oem_pack_items_manufacturer_lower
   ON oem_pack_items (lower(manufacturer));
 
 CREATE TABLE IF NOT EXISTS oem_pack_approvals (
-  doc_id          TEXT NOT NULL,
-  pdf_sha256      TEXT NOT NULL CHECK (pdf_sha256 ~* '^[0-9a-f]{64}$'),
-  approved_by     TEXT NOT NULL CHECK (btrim(approved_by) <> ''),
-  approval_source TEXT NOT NULL CHECK (btrim(approval_source) <> ''),
-  approved_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
-  PRIMARY KEY (doc_id, pdf_sha256)
+  doc_id            TEXT NOT NULL,
+  pdf_sha256        TEXT NOT NULL CHECK (pdf_sha256 ~* '^[0-9a-f]{64}$'),
+  extraction_sha256 TEXT NOT NULL CHECK (extraction_sha256 ~* '^[0-9a-f]{64}$'),
+  approved_by       TEXT NOT NULL CHECK (btrim(approved_by) <> ''),
+  approval_source   TEXT NOT NULL CHECK (btrim(approval_source) <> ''),
+  approved_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (doc_id, pdf_sha256, extraction_sha256)
 );
 
 CREATE INDEX IF NOT EXISTS idx_oem_concept_mappings_concept

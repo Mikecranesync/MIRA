@@ -6,7 +6,7 @@ import { cascadeComplete, type CascadeMessage } from "@/lib/llm/cascade";
 import {
   retrieveManualChunks,
   buildGroundedContext,
-  displayPage,
+  chunksToSources,
   isRefusalAnswer,
   withUngroundedNotice,
   type ManualChunk,
@@ -293,10 +293,12 @@ export async function POST(req: Request) {
     );
   }
 
-  // Ship only the sources the answer actually cited: a general-guidance answer
-  // must not arrive with six unrelated source cards (the #1875 contradiction,
-  // generalized now that the route answers instead of refusing).
-  const availableCitations = chunks.map((_, i) => ({ citationId: String(i + 1) }));
+  // Ship only the sources the answer actually cited using the same canonical
+  // source numbering as `buildGroundedContext` (F11): two manuals on the same
+  // page get distinct numbers, and two excerpts from the same manual+page share
+  // one number.
+  const allSources = chunksToSources(chunks);
+  const availableCitations = allSources.map((s) => ({ citationId: String(s.index) }));
   const refused = isRefusalAnswer(answerText) || refusalVerdict(answerText, {
     docGrounded: chunks.length > 0,
     citations: availableCitations,
@@ -306,15 +308,7 @@ export async function POST(req: Request) {
   );
   const citations: ManualSource[] = refused
     ? []
-    : chunks.map((c, i) => ({
-        index: i + 1,
-        title: [c.manufacturer, c.modelNumber].filter(Boolean).join(" ") || c.title,
-        url: c.sourceUrl || null,
-        // #2910: suppress a page label when it's actually the chunk ordinal
-        // (legacy ingest mis-stamp) so we never show an impossible page like p.1254.
-        page: displayPage(c),
-        verified: c.verified === true,
-      })).filter((s) => cited.has(String(s.index)));
+    : allSources.filter((s) => cited.has(String(s.index)));
 
   // Grounding-honesty floor (#4224 Defect B): an answer that cited nothing must
   // SAY it isn't grounded — like the authenticated notebook does — instead of
