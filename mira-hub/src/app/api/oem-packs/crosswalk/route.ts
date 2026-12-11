@@ -15,6 +15,7 @@ interface CrosswalkEntry {
   code: string;
   title: string;
   pageRef: string;
+  pdfSha256: string;
   provenanceTier: string;
   trustTier: string;
 }
@@ -38,7 +39,8 @@ export async function GET(request: Request) {
           `
             SELECT m.concept_id AS "conceptId", c.label AS "conceptLabel", c.kind,
                    m.doc_id AS "docId", p.manufacturer, m.series, m.code, m.title,
-                   m.page_ref AS "pageRef", m.provenance_tier AS "provenanceTier",
+                   m.page_ref AS "pageRef", p.pdf_sha256 AS "pdfSha256",
+                   m.provenance_tier AS "provenanceTier",
                    p.trust_tier AS "trustTier"
             FROM oem_concept_mappings m
             JOIN oem_canonical_concepts c ON c.concept_id = m.concept_id
@@ -49,6 +51,7 @@ export async function GET(request: Request) {
               AND ($2::text IS NULL OR lower(m.series) = lower($2))
               AND btrim(m.code) <> ''
               AND btrim(m.page_ref) <> ''
+              AND p.pdf_sha256 ~ '^[0-9A-Fa-f]{64}$'
               AND lower(m.provenance_tier) IN ('manual_cited', 'verified', 'colab_verified', 'approved', 'human_approved')
               AND lower(p.trust_tier) IN ('shipped_mira_pack', 'verified', 'colab_verified', 'approved', 'human_approved')
             ORDER BY p.manufacturer, m.series, m.code, m.id

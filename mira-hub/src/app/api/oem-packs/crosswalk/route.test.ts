@@ -25,6 +25,7 @@ const mapping = {
   code: "P01.12",
   title: "Acceleration time 1",
   pageRef: "p.4-69",
+  pdfSha256: "a".repeat(64),
   provenanceTier: "manual_cited",
   trustTier: "shipped_mira_pack",
 };
@@ -35,6 +36,7 @@ const alternateMapping = {
   series: "PowerFlex 525",
   code: "P041",
   pageRef: "p.65",
+  pdfSha256: "b".repeat(64),
 };
 
 function makeRequest(queryString: string): Request {
@@ -89,6 +91,8 @@ describe("GET OEM crosswalk", () => {
     const [sql, values] = query.mock.calls[0];
     expect(sql).toContain("oem_concept_mappings");
     expect(sql).toContain("btrim(m.page_ref) <> ''");
+    expect(sql).toContain('p.pdf_sha256 AS "pdfSha256"');
+    expect(sql).toContain("p.pdf_sha256 ~ '^[0-9A-Fa-f]{64}$'");
     expect(sql).toContain("shipped_mira_pack");
     expect(sql).not.toMatch(/\b(body|excerpt)\b/);
     expect(values).toEqual(["param:accel_time_1", null]);
