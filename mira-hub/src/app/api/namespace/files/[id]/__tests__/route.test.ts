@@ -64,7 +64,8 @@ describe("GET /api/namespace/files/[id] — inline pictures, attachment for the 
 
   it("serves PDF inline — the notebook source viewer iframes it at the cited page", async () => {
     vi.mocked(sessionOr401).mockResolvedValue(goodSession);
-    vi.mocked(withTenantContext).mockResolvedValue(contentRow("application/pdf"));
+    // Real PDF structure: a stored application/pdf type alone is not proof (#6519).
+    vi.mocked(withTenantContext).mockResolvedValue({ ...contentRow("application/pdf"), content: Buffer.from("%PDF-1.7\ntrailer\n%%EOF\n") });
     const res = await GET(makeReq("GET"), makeParams(VALID_UUID));
     expect(res.status).toBe(200);
     expect(res.headers.get("Content-Disposition")).toMatch(/^inline;/);
@@ -119,9 +120,61 @@ describe("GET /api/namespace/files/[id] — a PDF stored under another type open
     expect(params).toEqual([goodSession.tenantId, "u-2"]);
   });
 
-  it("control: an indexed file whose ingest record cannot be read is served as stored", async () => {
+  const serveFull = async (r: ReturnType<typeof row>) => {
+    vi.mocked(sessionOr401).mockResolvedValue(goodSession);
+    vi.mocked(withTenantContext).mockResolvedValue(r);
+    const res = await GET(makeReq("GET"), makeParams(VALID_UUID));
+    expect(res.status).toBe(200);
+    return {
+      type: res.headers.get("Content-Type"),
+      disposition: (res.headers.get("Content-Disposition") ?? "").split(";")[0],
+      cache: res.headers.get("Cache-Control"),
+    };
+  };
+  const textNote = Buffer.from("bench note: replaced the fan on the drive, re-torqued the terminals\n");
+
+  it("#6519: a note parked as application/pdf and indexed as text is a download, not an inline PDF", async () => {
+    ingestRecord("notes.txt", "text/plain");
+    expect(await serveFull(row("application/pdf", textNote, "notes.pdf", "u-6519"))).toEqual({
+      type: "application/octet-stream", disposition: "attachment", cache: "private, max-age=3600",
+    });
+  });
+
+  it("#6519 control: a PDF stored as application/pdf stays inline, indexed as a PDF or not yet indexed", async () => {
+    ingestRecord("manual.pdf", "application/pdf");
+    expect(await serveFull(row("application/pdf", pdfBytes, "manual.pdf", "u-pdf"))).toEqual({
+      type: "application/pdf", disposition: "inline", cache: "private, max-age=3600",
+    });
+    expect((await serveFull(row("application/pdf", pdfBytes, "manual.pdf"))).disposition).toBe("inline");
+  });
+
+  it("#6520: a failed ingest lookup keeps a real manual inline and the response out of every cache", async () => {
     vi.mocked(pool.query).mockRejectedValue(new Error("pool down"));
-    expect((await serve(row("text/plain", pdfBytes, "drive-manual.pdf", "u-3"))).type).toBe("text/plain");
+    expect(await serveFull(row("application/pdf", pdfBytes, "manual.pdf", "u-6520"))).toEqual({
+      type: "application/pdf", disposition: "inline", cache: "no-store",
+    });
+    expect(await serveFull(row("text/plain", pdfBytes, "drive-manual.pdf", "u-3"))).toEqual({
+      type: "application/pdf", disposition: "inline", cache: "no-store",
+    });
+  });
+
+  it("#6520 control: a failed ingest lookup on a text note serves a download, uncached", async () => {
+    vi.mocked(pool.query).mockRejectedValue(new Error("pool down"));
+    expect(await serveFull(row("application/pdf", textNote, "notes.pdf", "u-6519"))).toEqual({
+      type: "application/octet-stream", disposition: "attachment", cache: "no-store",
+    });
+  });
+
+  it("#6521: a retained PDF whose ingest record was deleted still opens inline as a PDF", async () => {
+    vi.mocked(pool.query).mockResolvedValue({ rows: [] } as never);
+    expect(await serveFull(row("application/octet-stream", pdfBytes, "manual.bin", "u-gone"))).toEqual({
+      type: "application/pdf", disposition: "inline", cache: "private, max-age=3600",
+    });
+  });
+
+  it("#6521 control: a deleted ingest record does not turn a quoting note into a PDF", async () => {
+    vi.mocked(pool.query).mockResolvedValue({ rows: [] } as never);
+    expect((await serveFull(row("application/octet-stream", noteQuoting, "bench-note.txt", "u-gone"))).type).toBe("application/octet-stream");
   });
 
   it("control: a text/plain note not named .pdf is served as stored, whatever its bytes", async () => {
