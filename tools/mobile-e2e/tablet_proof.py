@@ -18,6 +18,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import logging
 import os
 import re
 import shutil
@@ -32,6 +33,7 @@ from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[2]
 DEVICE_HELPER = ROOT / "tools/mobile-e2e/device.py"
+LOGGER = logging.getLogger(__name__)
 SETTING_TARGETS = (
     ("global", "stay_on_while_plugged_in", "3"),
     ("system", "screen_off_timeout", "600000"),
@@ -341,9 +343,9 @@ def main(argv: list[str] | None = None) -> int:
         device = load_device_helper()
         manifest = run_proof(device, args.health_url, args.evidence_dir)
     except (OSError, URLError, ValueError, RuntimeError) as exc:
-        print(f"tablet proof failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        LOGGER.error("tablet proof failed: %s: %s", type(exc).__name__, exc)
         return 1
-    print(
+    sys.stdout.write(
         json.dumps(
             {
                 "result": manifest["result"],
@@ -352,6 +354,7 @@ def main(argv: list[str] | None = None) -> int:
             },
             indent=2,
         )
+        + "\n"
     )
     return 0 if manifest["result"] == "captured" else 1
 
