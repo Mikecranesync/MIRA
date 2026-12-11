@@ -195,6 +195,11 @@ describe("focused fault troubleshooting guides", () => {
     if (codes.length === 2) expect(html).toContain("#page=343");
     expect(html).toContain('href="/demo?intent=connected-pilot" data-cta="request_connected_pilot"');
     expect(html).not.toContain('href="/pricing"');
+    // FactoryLM's own hand-off steps must never carry an OEM manual page number (#6382).
+    const clearHeading = html.match(/<h2 id="clear">([^<]*)<\/h2>/)?.[1] ?? "";
+    expect(clearHeading).toBe("Before a reset");
+    expect(clearHeading).not.toMatch(/\bpp?\.\s*\d+/i);
+    expect(html).toContain("FactoryLM hand-off checklist");
     const graph = extractJsonLdGraph(html);
     expect(graph.find((node) => node["@type"] === "TechArticle")?.citation).toContain(publication);
     const faq = graph.find((node) => node["@type"] === "FAQPage") as {
@@ -219,6 +224,26 @@ describe("focused fault troubleshooting guides", () => {
       const content = await (await server.request(index)).text();
       for (const [path] of faultRoutes) expect(content).toContain(`https://factorylm.com${path}`);
     }
+  });
+
+  test("rejects OEM pageRef on fault-guide hand-off steps while requiring it on drive-family clearing procedures", () => {
+    const faultGuide = PUBLISHED_EQUIPMENT_GUIDES.find((g) => g.kind === "fault")!;
+    const withPageRef: EquipmentGuide = {
+      ...faultGuide,
+      clearing: { ...faultGuide.clearing, pageRef: "p. 161" },
+    };
+    expect(validateEquipmentGuide(withPageRef).join(" ")).toContain("pageRef");
+
+    const driveGuide = EQUIPMENT_GUIDES[0];
+    const withoutPageRef: EquipmentGuide = {
+      ...driveGuide,
+      clearing: { ...driveGuide.clearing, pageRef: "" },
+    };
+    expect(validateEquipmentGuide(withoutPageRef).join(" ")).toContain("pageRef");
+    // Control: drive-family clearing heading still displays its verified OEM page reference.
+    const driveHtml = renderEquipmentGuideHtml(driveGuide);
+    const driveClearHeading = decodeHtml(driveHtml.match(/<h2 id="clear">([^<]*)<\/h2>/)?.[1] ?? "");
+    expect(driveClearHeading).toBe(`${driveGuide.clearing.heading} (${driveGuide.clearing.pageRef})`);
   });
 });
 

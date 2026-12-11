@@ -42,7 +42,7 @@ export interface FaultEntry {
 
 export interface ClearingProcedure {
   readonly heading: string;
-  readonly pageRef: string;
+  readonly pageRef?: string;
   readonly safetyNote: string;
   readonly steps: readonly string[];
 }
@@ -208,8 +208,16 @@ export function validateEquipmentGuide(guide: EquipmentGuide): string[] {
       errors.push(`${guide.slug}: fault ${f.code} must list at least one verified OEM check`);
     }
   }
-  if (!guide.clearing.pageRef.trim() || guide.clearing.steps.length === 0) {
-    errors.push(`${guide.slug}: clearing procedure must cite pageRef and include steps`);
+  if (guide.clearing.steps.length === 0) {
+    errors.push(`${guide.slug}: clearing procedure must include steps`);
+  }
+  const clearingPageRef = guide.clearing.pageRef?.trim() ?? "";
+  if (guide.kind === "fault") {
+    if (clearingPageRef) {
+      errors.push(`${guide.slug}: fault guide hand-off steps must not attach an OEM pageRef`);
+    }
+  } else if (!clearingPageRef) {
+    errors.push(`${guide.slug}: clearing procedure must cite pageRef`);
   }
   if (guide.faqs.length < 3) {
     errors.push(`${guide.slug}: must include at least 3 structured FAQs`);
@@ -297,7 +305,7 @@ export function renderSharedHeader(): string {
     <a href="/#for-teams">For teams</a>
     <a href="/about">About</a>
     <a href="/blog">Blog</a>
-    <a href="https://factorylm.com/security">Security</a>
+    <a href="/security">Security</a>
     <div class="drawer-ctas">
       <a class="btn btn-primary" href="https://app.factorylm.com/signup/">Start free</a>
       <a class="btn btn-ghost" href="/demo">Request a demo</a>
@@ -316,9 +324,9 @@ export function renderSharedFooter(): string {
       <p class="safety">Check answers against the cited document. Disconnect power per the equipment manual and lock out per site procedure.</p>
     </div>
     <div><h4>Product</h4><a href="/mira">MIRA</a><a href="/equipment">Equipment guides</a><a href="/#how-it-works">How it works</a><a href="https://app.factorylm.com/signup/">Start free</a><a href="/blog">Blog</a><a href="/blog/fault-codes">Fault code library</a></div>
-    <div><h4>Company</h4><a href="/about">About</a><a href="/demo">Request a demo</a><a href="https://factorylm.com/status">Status</a></div>
-    <div><h4>Trust</h4><a href="https://factorylm.com/security">Security</a><a href="https://factorylm.com/trust">Trust center</a><a href="/limitations">Limitations &amp; safety</a></div>
-    <div><h4>Legal</h4><a href="https://factorylm.com/privacy">Privacy</a><a href="/free-technicians">Terms</a></div>
+    <div><h4>Company</h4><a href="/about">About</a><a href="/demo">Request a demo</a><a href="/status">Status</a></div>
+    <div><h4>Trust</h4><a href="/security">Security</a><a href="/trust">Trust center</a><a href="/limitations">Limitations &amp; safety</a></div>
+    <div><h4>Legal</h4><a href="/privacy">Privacy</a><a href="/free-technicians">Terms</a></div>
   </div>
   <div class="wrap foot-bottom"><span>© 2026 FactoryLM · Florida, USA</span><span>Free for technicians.</span></div>
 </footer>`;
@@ -387,6 +395,10 @@ const GUIDE_EXTRA_CSS = `
 export function renderEquipmentGuideHtml(guide: EquipmentGuide, opts: { readonly includePricing?: boolean } = {}): string {
   const isFaultGuide = guide.kind === "fault";
   const clearLabel = isFaultGuide ? "Before a reset" : "Clearing a fault";
+  const clearingRef = isFaultGuide ? "" : (guide.clearing.pageRef?.trim() ?? "");
+  const clearingHeading = clearingRef
+    ? `${escapeHtml(guide.clearing.heading)} (${escapeHtml(clearingRef)})`
+    : escapeHtml(guide.clearing.heading);
   const jsonLd = buildEquipmentGuideJsonLd(guide);
   const rows = guide.faults
     .map((f) => {
@@ -446,8 +458,8 @@ ${isFaultGuide ? `<div class="safety-card"><p>${escapeHtml(guide.clearing.safety
 ${rows}
 </tbody></table></div>
 ${guide.cautionNote ? `<div class="safety-card"><p>${escapeHtml(guide.cautionNote)}</p></div>` : ""}
-<h2 id="clear">${escapeHtml(guide.clearing.heading)} (${escapeHtml(guide.clearing.pageRef)})</h2>
-${isFaultGuide ? "" : `<div class="safety-card"><p>${escapeHtml(guide.clearing.safetyNote)}</p></div>`}
+<h2 id="clear">${clearingHeading}</h2>
+${isFaultGuide ? '<p class="fine">FactoryLM hand-off checklist — follow site procedures and the OEM manual cited above before resetting.</p>' : `<div class="safety-card"><p>${escapeHtml(guide.clearing.safetyNote)}</p></div>`}
 <ol>
 ${clearingItems}
 </ol>

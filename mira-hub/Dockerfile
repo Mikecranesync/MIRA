@@ -18,6 +18,7 @@ COPY mira-hub ./mira-hub
 COPY packages/factorylm-interaction ./packages/factorylm-interaction
 COPY packages/factorylm-ui ./packages/factorylm-ui
 COPY packages/factorylm-theme ./packages/factorylm-theme
+COPY packages/mira-safety-guard ./packages/mira-safety-guard
 RUN ln -s ../mira-hub/node_modules packages/node_modules
 WORKDIR /app/mira-hub
 ENV NEXT_TELEMETRY_DISABLED=1

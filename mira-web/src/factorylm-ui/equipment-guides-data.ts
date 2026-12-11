@@ -157,7 +157,7 @@ export const KNOWLEDGE_PILLARS: readonly KnowledgePillar[] = [
     scopeNote: "MIRA never replaces qualified personnel, site LOTO procedures, or arc-flash/NFPA 70E requirements.",
     links: [
       { label: "Free for technicians", href: "/free-technicians" },
-      { label: "Security & trust", href: "https://factorylm.com/trust" },
+      { label: "Security & trust", href: "/trust" },
     ],
   },
   {

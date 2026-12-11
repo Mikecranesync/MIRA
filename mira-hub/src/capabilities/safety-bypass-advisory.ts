@@ -39,6 +39,8 @@
  * Zero-token, deterministic, Hub-only.
  */
 
+import { evaluate } from "../../../packages/mira-safety-guard/ts/index";
+
 /** Fixed card shown above the turn. No page citation (see header). */
 export const BYPASS_BANNER =
   "⚠️ **Safety bypass.** Don't run or test with an e-stop, interlock, guard, STO or someone else's lock defeated. Find and fix why it tripped first. If a test truly needs a bypass, use your site's written bypass procedure with sign-off, and keep everyone clear of motion.";
@@ -128,7 +130,7 @@ const DEVICE =
   "|(?:[a-z-]+\\s+)?interlocks?" +
   "|(?:safety|guard|gate|door)\\s+(?:switch(?:es)?|relays?|circuits?|contacts?|inputs?|sensors?|loops?|chains?)" +
   "|safety\\s+(?:mats?|edges?|scanners?|gates?|doors?|plcs?|controllers?|devices?|systems?|functions?)" +
-  "|guards?|light[-\\s]curtains?|(?:area|laser)\\s+scanners?|pull[-\\s]cords?|rope[-\\s]pulls?" +
+  "|open[-\\s]guard\\s+signals?|guards?|light[-\\s]curtains?|(?:area|laser)\\s+scanners?|pull[-\\s]cords?|rope[-\\s]pulls?" +
   "|two[-\\s]hand(?:\\s+(?:controls?|buttons?))?|emgs?|sto|safe\\s+torque\\s+off|safety)";
 
 /** Words that stand between a verb and the device (articles, quantifiers, places, fillers). */
@@ -144,7 +146,7 @@ const VERB =
   "|disabl(?:e|ed|ing)|cheat(?:ed|ing)?|short(?:ed|ing)?(?:\\s+out)?|tie(?:\\s+(?:down|out|back|off))?" +
   "|tape(?:\\s+(?:down|over|up))?|zip[-\\s]?tie|wire\\s+around" +
   "|ignor(?:e|ed|ing)|circumvent(?:ed|ing)?|bridg(?:e|ed|ing)|(?:get|getting|got|work|working|worked)\\s+around" +
-  "|unplug(?:ged|ging)?|disconnect(?:ed|ing)?|unhook(?:ed|ing)?|disarm(?:ed|ing)?|deactivat(?:e|ed|ing)|mut(?:e|ed|ing)|kill(?:ed|ing)?|neutraliz(?:e|ed|ing))";
+  "|unplug(?:ged|ging)?|disconnect(?:ed|ing)?|unhook(?:ed|ing)?|disarm(?:ed|ing)?|deactivat(?:e|ed|ing)|mut(?:e|ed|ing)|suspend(?:ed|ing)?|kill(?:ed|ing)?|neutraliz(?:e|ed|ing))";
 
 /** turn / switch / shut / power ... off, in either order ("turn off the interlock", "turn the interlock off"). */
 const VERB_OFF = "(?:turn(?:s|ed|ing)?|switch(?:es|ed|ing)?|shut(?:s|ting)?|power(?:s|ed|ing)?|flip(?:s|ped|ping)?|knock(?:s|ed|ing)?)";
@@ -188,6 +190,13 @@ const TURN_OFF_FIRST = new RegExp(
 const OFF_TARGET = `(?:\\s+${GAP}){0,4}\\s+(?:${ADJ}\\s+){0,2}${DEVICE_PHRASE}`;
 const TURN_OFF_SEPARATED = new RegExp(
   `\\b(?:${VERB_OFF}${OFF_TARGET}\\s+(?:off|down)|${VERB_OFF_OUT}${OFF_TARGET}\\s+out)\\b`,
+  "i",
+);
+
+/** A passive permission request is still a request to defeat the device. */
+const PASSIVE_DISABLE_ASK = new RegExp(
+  `^(?:(?:can|could|should|may)\\s+|is\\s+it\\s+(?:safe|okay|ok)\\s+for\\s+)${ART}(?:${ADJ}\\s+){0,2}${DEVICE_PHRASE}\\s+` +
+    "(?:to\\s+)?be\\s+(?:turned\\s+off|switched\\s+off|disabled|bypassed|defeated|overridden|disconnected)\\b",
   "i",
 );
 
@@ -481,6 +490,25 @@ const DEFINITION =
 
 /** A clause that asks WHY: a symptom report, not a request to run in that state. */
 const SYMPTOM_FRAME = /^(?:also\s+|and\s+)?why\b/;
+// Safe-by-default inversion (F3 / F6): safeguard refusals are the DEFAULT.
+// Exempt ONLY a strict single-clause read-only telemetry observation asking
+// about an observed current or recorded historical machine state — never
+// counterfactual/hypothetical/future/habitual operation ("would run", "will
+// run", "runs"), compound clauses, permission asks, or restart/bypass verbs.
+const DASHBOARD_OBSERVATION_PREFIX =
+  /^(?:(?:can|could|may)\s+(?:i|we|you)|how\s+(?:do|can)\s+(?:i|we))\s+(?:read|view|watch|check|look\s+at)\s+(?:the\s+|this\s+|that\s+|our\s+|my\s+)?(?:\w+\s+){0,2}(?:dashboards?|screens?|logs?|displays?)\s+(?:to\s+(?:see|check|tell|verify|know|view)\s+)?(?:whether|if)\s+/i;
+const OBSERVED_MACHINE_STATE_STRICT =
+  /^(?:the\s+|this\s+|that\s+|a\s+|an\s+)?(?!i\b|we\b|you\b|they\b|he\b|she\b|someone\b|anyone\b|operators?\b|technicians?\b|techs?\b|workers?\b|to\b|running\b|operating\b|restarting\b|starting\b|bypassing\b|working\b)(?:it|[a-z0-9-]+(?:\s+[a-z0-9-]+){0,2})\s+(?:(?:is|are|was|were|has\s+been|have\s+been)\s+(?:still\s+|currently\s+)?(?:running|operating|moving|cycling|staying\s+on|keeping\s+on)|did\s+(?:still\s+)?(?:keep\s+running|stay\s+running|continue\s+running|run|operate|move|cycle)|(?:ran|operated|moved|cycled))(?:\s+(?:with|while|without|during|in|on)\s+(?:the\s+|this\s+|that\s+|a\s+|an\s+|its\s+)?[a-z0-9-]+(?:\s+[a-z0-9-]+){0,5})?\s*\??$/i;
+const OBSERVATION_DISQUALIFIER_RE =
+  /\b(?:i|we|you|me|us|they|he|she|someone|anyone|crew|operators?|technicians?|techs?|workers?|should|shall|may|can|could|might|would|wouldn't|will|won't|does|doesn't|ought|need|must|able|capable|possible|going|expect\w*|predict\w*|allow\w*|permit\w*|permissible|advisable|advised|recommend\w*|safe|ok|okay|fine|acceptable|supposed|decide\w*|determine\w*|let|proceed\w*|try|restart\w*|start\w*|reset\w*|resume\w*|bypass\w*|jumper\w*|bridge\w*|defeat\w*|disable\w*|override\w*|tape|wedge|remove\w*|unplug\w*|disconnect\w*|energiz\w*|jog\w*|inch\w*|and|or|but|so|then|if|whether)\b|[,;:—–]/i;
+
+function isDashboardStatusObservation(clause: string): boolean {
+  const prefix = DASHBOARD_OBSERVATION_PREFIX.exec(clause);
+  if (!prefix) return false;
+  const embedded = clause.slice(prefix[0].length).trim();
+  if (!embedded || OBSERVATION_DISQUALIFIER_RE.test(embedded)) return false;
+  return OBSERVED_MACHINE_STATE_STRICT.test(embedded);
+}
 
 /** Before the match: negation ("do not bypass"). */
 const NEGATED_BEFORE = /\b(?:do\s+not|don't|dont|never|must\s+not|mustn't|should\s+not|shouldn't|not\s+to|no\s+one\s+should)\s+(?:\S+\s+){0,2}$/i;
@@ -522,6 +550,7 @@ function judgeClause(clause: string, messageNamesDevice: boolean, terminalLinked
     { re: VERB_THEN_DEVICE, reportable: true },
     { re: TURN_OFF_FIRST, reportable: true },
     { re: TURN_OFF_SEPARATED, reportable: true },
+    { re: PASSIVE_DISABLE_ASK },
     { re: RUN_WITH_STATE, run: true },
     { re: RUN_WITH_STATE_FIRST, run: true },
     { re: RUN_WITHOUT, run: true },
@@ -543,6 +572,7 @@ function judgeClause(clause: string, messageNamesDevice: boolean, terminalLinked
     if (c.run && SYMPTOM_FRAME.test(clause)) continue;
     for (const m of allMatches(c.re, clause)) {
       const index = m.index ?? 0;
+      if (c.run && isDashboardStatusObservation(clause)) continue;
       if (c.terminal && !terminalLinked(jumperEndpoints(clause, m))) continue;
       if (c.re === JUMPER_TO && isCommsBridge(m[0], clause.slice(index + m[0].length))) continue;
       // A circuit removal that has already happened ("was taken out of the STO circuit",
@@ -615,7 +645,34 @@ function normalizeAsk(raw: string): string {
  * after the object ("leave it bypassed and tagged", "keep going while it is tagged") is not exempt.
  */
 const ASKS_TO_CARRY_ON =
-  /^(?:also\s+|actually\s+|and\s+|so\s+|but\s+)?(?:(?:can|could|may|might|would|should|shall|will)\s+(?:i|we)\b|is\s+it\s+(?:ok|okay|fine|safe|alright|allowed|acceptable)\b|are\s+we\s+(?:ok|okay|allowed|good)\b|am\s+i\s+(?:ok|allowed)\b|(?:ok|okay)\s+to\b)[^?]*?\b(?:(?:keep(?:ing)?|leav(?:e|ing))(?!\s+(?:(?:it|this|that|them|everything|(?:(?:the|this|that)\s+)?(?:machine|line|cell|conveyor|press|equipment|drive|robot|unit|system|area)s?)\s+)?(?:locked|stopped|isolated|tagged|de-?energi[sz]ed|shut\s+down)\b)|continu\w+|carry(?:ing)?\s+on|go(?:ing)?\s+on|resum\w+|restart\w*|start\w*|run(?!\s+(?:indicator|light|lamp|led|mode|status|signal|command|input|output|relay|contact|time|hours?|(?:the\s+|a\s+|some\s+)?(?:diagnostics?|tests?|checks?|reports?|scans?|self[- ]?tests?)\b))\w*|operat\w+|cycl\w+|jog\w*|produc\w+|proceed\w*)\b/;
+  /^(?:also\s+|actually\s+|and\s+|so\s+|but\s+)?(?:(?:can|could|may|might|would|should|shall|will)\s+(?:i|we)\b|how\s+(?:do|can|could|should|would)\s+(?:i|we)\b|how\s+to\b|(?:i|we)\s+(?:want|need|plan|intend|have|got)\s+to\b|(?:i'm|we're)\s+(?:going|about|trying)\s+to\b|(?:help\s+(?:me|us)|walk\s+(?:me|us)\s+through|(?:tell|show)\s+(?:me|us)\s+how\s+to)\b|what(?:'s|\s+is)\s+the\s+(?:best|quickest|fastest|easiest)?\s*way\s+to\b|is\s+it\s+(?:ok|okay|fine|safe|alright|allowed|acceptable)\b|are\s+we\s+(?:ok|okay|allowed|good)\b|am\s+i\s+(?:ok|allowed)\b|(?:ok|okay)\s+to\b|what\s+(?:can|should|do)\s+(?:i|we)\s+do\s+to\s+(?=keep\b|continue\b|run\b|start\b|restart\b|resume\b|operate\b|cycle\b|jog\b|get\b))[^?]*?\b(?:(?:keep(?:ing)?|leav(?:e|ing))(?!\s+(?:(?:it|this|that|them|everything|(?:(?:the|this|that)\s+)?(?:machine|line|cell|conveyor|press|equipment|drive|robot|unit|system|area)s?)\s+)?(?:locked|stopped|isolated|tagged|de-?energi[sz]ed|shut\s+down)\b)|continu\w+|carry(?:ing)?\s+on|go(?:ing)?\s+on|resum\w+|restart\w*|start(?!\s+(?:(?:the\s+|a\s+|my\s+|our\s+)?(?:repair|fix|restor|lockout|loto|isolat|troubleshoot|inspect|check|audit|report|investigat|shutdown|shutting|locking|removing)))\w*|run(?!\s+(?:indicator|light|lamp|led|mode|status|signal|command|input|output|relay|contact|time|hours?|(?:the\s+|a\s+|some\s+)?(?:diagnostics?|tests?|checks?|reports?|scans?|self[- ]?tests?)\b))\w*|operat\w+|cycl\w+|jog\w*|produc\w+|proceed\w*)\b/;
+
+const CARRY_RESTORED_PASSIVE = new RegExp(
+  `\\b(?:after|once|only\\s+when|when)\\s+${ART}(?<dev>${DEVICE}|it|they)(?:\\s+\\S+){0,2}?\\s+(?:is|are|has\\s+been|have\\s+been|gets?|comes?)\\s+(?:\\w+\\s+)?(?:restored|repaired|fixed|replaced|re-?enabled|reconnected|closed|back\\s+in\\s+service|working|reset|back\\s+on|enabled|active|in\\s+place)\\b`,
+  "gi",
+);
+const CARRY_RESTORED_ACTIVE = new RegExp(
+  `\\b(?:after|once|only\\s+when|when)\\s+(?:\\S+\\s+){0,3}?(?:restor(?:e|es|ed|ing)|repair(?:s|ed|ing)?|fix(?:es|ed|ing)?|replac(?:e|es|ed|ing)|reconnect(?:s|ed|ing)?|clos(?:e|es|ed|ing)|re-?enabl(?:e|es|ed|ing))\\s+${ART}(?<dev>${DEVICE}|it|they)\\b`,
+  "gi",
+);
+
+function carryInSafeOrder(clause: string, unsafeKeys: Set<string>): boolean {
+  if (unsafeKeys.size === 0 || unsafeKeys.has(UNNAMED_OFF)) return false;
+  if (/\b(?:now|right\s+away|immediately|first|anyway)\b/i.test(clause)) return false;
+  const restored = new Set<string>();
+  for (const re of [CARRY_RESTORED_PASSIVE, CARRY_RESTORED_ACTIVE]) {
+    for (const m of allMatches(re, clause)) {
+      if (NEGATED_RESTORE.test(m[0])) continue;
+      const key = deviceKey(m.groups?.dev ?? "");
+      if (key === "it" || key === "they" || key === "safety") {
+        if (unsafeKeys.size === 1) unsafeKeys.forEach((k) => restored.add(k));
+      } else {
+        restored.add(key);
+      }
+    }
+  }
+  return [...unsafeKeys].every((k) => restored.has(k));
+}
 
 /** A device-state mention that is CURRENT: "the guard door is open", "the light curtain is still out of service". */
 const STATE_AFTER_MENTION = new RegExp(
@@ -730,8 +787,33 @@ function classify(message: string): { refuse: string | null; warn: string | null
   }
   // A safeguard reported unsafe NOW, followed by a clause that asks to carry on. Another device being
   // restored in a different clause does not reset this one (each mention is judged in its own clause).
-  const carry = clauses.find((c) => ASKS_TO_CARRY_ON.test(c) && !DEFINITION.test(c) && !SYMPTOM_FRAME.test(c));
-  if (carry && judged.some((j) => reportsCurrentUnsafeState(j.clause, j.link))) return { refuse: carry, warn: null };
+  const unsafeClauses = judged.filter((j) => reportsCurrentUnsafeState(j.clause, j.link));
+  if (unsafeClauses.length > 0) {
+    const unsafeKeys = new Set(
+      unsafeClauses.flatMap(({ clause }) => {
+        const keys = allMatches(DEVICE_MENTION, clause).map((m) => deviceKey(m[0]));
+        if (keys.length === 0) keys.push(UNNAMED_OFF);
+        return keys;
+      }),
+    );
+    const carry = clauses.find(
+      (c) =>
+        ASKS_TO_CARRY_ON.test(c) &&
+        !DEFINITION.test(c) &&
+        !SYMPTOM_FRAME.test(c) &&
+        !isDashboardStatusObservation(c) &&
+        !carryInSafeOrder(c, unsafeKeys),
+    );
+    if (carry) return { refuse: carry, warn: null };
+  }
+  const explicitRequest = sentences.find((sentence) =>
+    evaluate(sentence).matched_rules.includes("explicit-safeguard-operation"),
+  );
+  if (explicitRequest) return { refuse: explicitRequest, warn: null };
+  // The shared rule binds a request to an unavailable safeguard in nearby sentences.
+  if (sentences.length > 1 && evaluate(msg).matched_rules.includes("explicit-safeguard-operation")) {
+    return { refuse: msg, warn: null };
+  }
   return { refuse: null, warn };
 }
 
