@@ -115,8 +115,17 @@ def load_sqlite_snapshot(sqlite_path: Path) -> PackSnapshot:
     )
 
 
+# Dedicated 64-bit advisory lock key serializing concurrent OEM catalog syncs.
+OEM_PACK_SYNC_LOCK_KEY = 6476_121_20261210
+
+
 def validate_snapshot(snapshot: PackSnapshot) -> None:
-    """Validate internal referential integrity before touching Postgres."""
+    """Validate snapshot completeness and internal referential integrity."""
+    if not snapshot.manifests:
+        raise ValueError("Snapshot has no pack_manifests; refusing to erase live catalog")
+    if not snapshot.items:
+        raise ValueError("Snapshot has no pack_items; refusing to erase live catalog")
+
     manifest_ids = {m[0] for m in snapshot.manifests}
     item_ids = {i[0] for i in snapshot.items}
     concept_ids = {c[0] for c in snapshot.concepts}
@@ -143,9 +152,9 @@ def validate_snapshot(snapshot: PackSnapshot) -> None:
 def sync_snapshot_to_postgres(snapshot: PackSnapshot, dsn: str) -> dict[str, int]:
     """Atomically reconcile the authoritative snapshot into Postgres in one transaction.
 
-    Validates all references before opening a write transaction, then replaces the
-    catalog tables in FK-safe order inside a single transaction so withdrawn items
-    and stale reused-ID crosswalk links can never survive.
+    Validates all references before opening a write transaction, acquires a
+    transaction-scoped advisory lock so concurrent publishers never interleave,
+    then replaces the catalog tables in FK-safe order inside a single transaction.
     """
     validate_snapshot(snapshot)
 
@@ -156,6 +165,7 @@ def sync_snapshot_to_postgres(snapshot: PackSnapshot, dsn: str) -> dict[str, int
     try:
         with conn:
             with conn.cursor() as cur:
+                cur.execute("SELECT pg_advisory_xact_lock(%s)", (OEM_PACK_SYNC_LOCK_KEY,))
                 cur.execute("DELETE FROM oem_concept_mappings")
                 cur.execute("DELETE FROM oem_canonical_concepts")
                 cur.execute("DELETE FROM oem_pack_items")
@@ -242,6 +252,12 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     snapshot = load_sqlite_snapshot(args.sqlite_path)
+    try:
+        validate_snapshot(snapshot)
+    except ValueError as exc:
+        print(f"Snapshot validation failed: {exc}", file=sys.stderr)
+        return 1
+
     counts = {
         "manifests": len(snapshot.manifests),
         "items": len(snapshot.items),

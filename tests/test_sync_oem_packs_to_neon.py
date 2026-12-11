@@ -149,3 +149,42 @@ def test_validate_snapshot_rejects_dangling_mapping_item_id() -> None:
     )
     with pytest.raises(ValueError, match="missing item_id 999"):
         sync_mod.validate_snapshot(bad)
+
+
+def test_validate_snapshot_rejects_empty_build(tmp_path: Path) -> None:
+    """F5: an empty SQLite build must fail validation and never erase live rows."""
+    empty = sync_mod.PackSnapshot(manifests=[], items=[], concepts=[], mappings=[])
+    with pytest.raises(ValueError, match="no pack_manifests"):
+        sync_mod.validate_snapshot(empty)
+
+    db = tmp_path / "empty.db"
+    conn = sqlite3.connect(db)
+    conn.executescript(
+        """
+        CREATE TABLE pack_manifests (doc_id TEXT, manufacturer TEXT, series TEXT, pdf_sha256 TEXT, trust_tier TEXT, source_file TEXT);
+        CREATE TABLE pack_items (id INT, doc_id TEXT, manufacturer TEXT, series TEXT, kind TEXT, code TEXT, title TEXT, body TEXT, pdf_page TEXT, printed_page TEXT, excerpt TEXT, provenance_tier TEXT, concepts TEXT);
+        CREATE TABLE canonical_concepts (concept_id TEXT, kind TEXT, label TEXT);
+        CREATE TABLE concept_mappings (id INT, concept_id TEXT, doc_id TEXT, series TEXT, item_id INT, code TEXT, title TEXT, page_ref TEXT, excerpt TEXT, provenance_tier TEXT);
+        """
+    )
+    conn.commit()
+    conn.close()
+    assert sync_mod.main(["--sqlite-path", str(db), "--dry-run"]) == 1
+
+
+def test_dry_run_rejects_dangling_references(tmp_path: Path) -> None:
+    """F7: --dry-run must validate references and exit non-zero on dangling links."""
+    db = _make_sample_db(tmp_path / "dangling.db")
+    conn = sqlite3.connect(db)
+    conn.execute("UPDATE concept_mappings SET item_id = 999 WHERE id = 10")
+    conn.commit()
+    conn.close()
+    assert sync_mod.main(["--sqlite-path", str(db), "--dry-run"]) == 1
+
+
+def test_sync_acquires_advisory_lock_before_delete() -> None:
+    """F3: publication must acquire pg_advisory_xact_lock before the first DELETE."""
+    src = _MOD_PATH.read_text(encoding="utf-8")
+    lock_pos = src.index("pg_advisory_xact_lock")
+    delete_pos = src.index("DELETE FROM oem_concept_mappings")
+    assert lock_pos < delete_pos

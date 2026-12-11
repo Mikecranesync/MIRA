@@ -33,6 +33,8 @@ export interface OemPackItem {
   printedPage: string;
   excerpt: string;
   provenanceTier: string;
+  manifestTrustTier: string;
+  manifestPdfSha256: string;
   concepts: string;
   rank: number;
 }
@@ -78,21 +80,66 @@ function normToken(s: string): string {
   return (s || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
 }
 
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function isApprovedTier(tier: string): boolean {
+  return APPROVED_PACK_PROVENANCE_TIERS.includes(
+    (tier || "").trim().toLowerCase() as (typeof APPROVED_PACK_PROVENANCE_TIERS)[number],
+  );
+}
+
+/**
+ * Single source of truth for whether a catalog item satisfies revision-bound
+ * shared-source approval: requires an approved manifest trust tier, a non-empty
+ * PDF SHA-256 revision hash on the manifest, an approved item provenance tier,
+ * and a non-empty PDF page reference.
+ */
+export function isApprovedOemPackItem(
+  item: Pick<OemPackItem, "provenanceTier" | "manifestTrustTier" | "manifestPdfSha256" | "pdfPage">,
+): boolean {
+  return (
+    isApprovedTier(item.manifestTrustTier) &&
+    Boolean((item.manifestPdfSha256 || "").trim()) &&
+    isApprovedTier(item.provenanceTier) &&
+    Boolean((item.pdfPage || "").trim())
+  );
+}
+
 /**
  * Check whether an OEM pack item is applicable to the model(s) named in the
- * technician's question. When the question names a specific model (e.g.
- * `PowerFlex 755`), rows belonging to another model (e.g. `PowerFlex 525`)
- * must be excluded rather than cited via a shared fault code.
+ * technician's question. Uses exact canonical model identities from
+ * `modelIdentitiesInText` (never raw prefix substring matching) so sibling
+ * models like `PF4` vs `PF40` or `GS1` vs `GS10` never cross-match.
  */
-export function itemMatchesNamedModels(item: Pick<OemPackItem, "docId" | "manufacturer" | "series">, namedModels: string[]): boolean {
+export function itemMatchesNamedModels(
+  item: Pick<OemPackItem, "docId" | "manufacturer" | "series">,
+  namedModels: string[],
+): boolean {
   if (!namedModels.length) return true;
-  const itemText = `${item.manufacturer} ${item.series} ${item.docId}`;
+  // Normalize underscores in docId so `ROCKWELL_PF40` tokenizes as `ROCKWELL PF40`.
+  const itemText = `${item.manufacturer} ${item.series} ${(item.docId || "").replace(/_/g, " ")}`;
   const itemIds = new Set(Array.from(modelIdentitiesInText(itemText), normToken));
-  const itemNorm = normToken(itemText);
+
+  if (itemIds.size > 0) {
+    return namedModels.some((m) => {
+      const canonical = Array.from(modelIdentitiesInText(m), normToken);
+      if (canonical.length > 0) {
+        return canonical.some((id) => itemIds.has(id));
+      }
+      const nm = normToken(m);
+      return Boolean(nm) && itemIds.has(nm);
+    });
+  }
+
+  // Fallback ONLY when the item carries no canonical identity recognized by
+  // `modelIdentitiesInText`: require strict alphanumeric word boundaries.
   return namedModels.some((m) => {
-    const nm = normToken(m);
-    if (!nm) return false;
-    return itemIds.has(nm) || itemNorm.includes(nm);
+    const clean = (m || "").trim();
+    if (!clean) return false;
+    const bounded = new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(clean)}(?![A-Za-z0-9])`, "i");
+    return bounded.test(itemText);
   });
 }
 
@@ -117,8 +164,9 @@ export function extractCodeTokens(query: string): string[] {
 
 /**
  * Search compiled OEM pack items by free text (covering manufacturer, series,
- * code, title, body, and concepts) with exact-code ranking boost, shared-source
- * approval enforcement, and model-applicability filtering.
+ * code, title, body, and concepts) with exact-code matching under established
+ * equipment scope, revision-bound manifest approval, and exact model identity
+ * filtering.
  */
 export async function lookupOemPackItems(
   db: OemPackQueryable,
@@ -136,13 +184,22 @@ export async function lookupOemPackItems(
       ? options.modelIdentities.filter(Boolean)
       : Array.from(modelIdentitiesInText(trimmed));
 
+  const hasEquipmentScope = Boolean(
+    (options.manufacturer && options.manufacturer.trim()) ||
+      (options.series && options.series.trim()) ||
+      namedModels.length > 0,
+  );
+
   const codeTokens = extractCodeTokens(trimmed);
   const params: unknown[] = [trimmed, codeTokens];
   const filters: string[] = [];
 
   if (approvedOnly) {
     params.push([...APPROVED_PACK_PROVENANCE_TIERS]);
-    filters.push(`lower(i.provenance_tier) = ANY($${params.length}::text[])`);
+    const tierParam = `$${params.length}::text[]`;
+    filters.push(
+      `lower(p.trust_tier) = ANY(${tierParam}) AND p.pdf_sha256 <> '' AND lower(i.provenance_tier) = ANY(${tierParam}) AND i.pdf_page <> ''`,
+    );
   }
   if (options.manufacturer && options.manufacturer.trim()) {
     params.push(`%${options.manufacturer.trim().toLowerCase()}%`);
@@ -163,6 +220,13 @@ export async function lookupOemPackItems(
   const limitParam = `$${params.length}`;
   const whereExtra = filters.length > 0 ? `AND ${filters.join(" AND ")}` : "";
 
+  // Allow exact-code admission on natural-language questions ("What does F004
+  // mean on a PowerFlex 525?") ONLY when equipment scope is established; model
+  // applicability is enforced strictly via `itemMatchesNamedModels` below.
+  const matchClause = hasEquipmentScope
+    ? `(i.search_tsv @@ q.tsq OR (cardinality($2::text[]) > 0 AND lower(i.code) = ANY($2::text[])))`
+    : `i.search_tsv @@ q.tsq`;
+
   const sql = `
     WITH q AS (
       SELECT plainto_tsquery('english', $1) AS tsq
@@ -180,13 +244,17 @@ export async function lookupOemPackItems(
       i.printed_page,
       i.excerpt,
       i.provenance_tier,
+      COALESCE(p.trust_tier, '') AS manifest_trust_tier,
+      COALESCE(p.pdf_sha256, '') AS manifest_pdf_sha256,
       i.concepts,
       (
         COALESCE(ts_rank_cd(i.search_tsv, q.tsq), 0)
         + CASE WHEN lower(i.code) = ANY($2::text[]) THEN 2.0 ELSE 0.0 END
       ) AS rank
-    FROM oem_pack_items i, q
-    WHERE i.search_tsv @@ q.tsq
+    FROM oem_pack_items i
+    JOIN oem_pack_manifests p ON p.doc_id = i.doc_id
+    CROSS JOIN q
+    WHERE ${matchClause}
     ${whereExtra}
     ORDER BY rank DESC, i.id ASC
     LIMIT ${limitParam}
@@ -207,12 +275,15 @@ export async function lookupOemPackItems(
       printedPage: String(r.printed_page ?? ""),
       excerpt: String(r.excerpt ?? ""),
       provenanceTier: String(r.provenance_tier ?? ""),
+      manifestTrustTier: String(r.manifest_trust_tier ?? ""),
+      manifestPdfSha256: String(r.manifest_pdf_sha256 ?? ""),
       concepts: String(r.concepts ?? ""),
       rank: Number(r.rank ?? 0),
     }));
+    const approved = approvedOnly ? mapped.filter(isApprovedOemPackItem) : mapped;
     const filtered = namedModels.length > 0
-      ? mapped.filter((item) => itemMatchesNamedModels(item, namedModels))
-      : mapped;
+      ? approved.filter((item) => itemMatchesNamedModels(item, namedModels))
+      : approved;
     return filtered.slice(0, limit);
   } catch (err) {
     if (isUndefinedTableError(err)) {
@@ -242,7 +313,10 @@ export async function lookupOemConceptCrosswalk(
 
   if (approvedOnly) {
     params.push([...APPROVED_PACK_PROVENANCE_TIERS]);
-    filters.push(`lower(m.provenance_tier) = ANY($${params.length}::text[])`);
+    const tierParam = `$${params.length}::text[]`;
+    filters.push(
+      `lower(p.trust_tier) = ANY(${tierParam}) AND p.pdf_sha256 <> '' AND lower(m.provenance_tier) = ANY(${tierParam}) AND m.page_ref <> ''`,
+    );
   }
   if (options.targetSeries && options.targetSeries.trim()) {
     params.push(`%${options.targetSeries.trim().toLowerCase()}%`);
@@ -264,7 +338,7 @@ export async function lookupOemConceptCrosswalk(
       m.provenance_tier
     FROM oem_concept_mappings m
     JOIN oem_canonical_concepts c ON c.concept_id = m.concept_id
-    LEFT JOIN oem_pack_manifests p ON p.doc_id = m.doc_id
+    JOIN oem_pack_manifests p ON p.doc_id = m.doc_id
     WHERE lower(m.concept_id) = lower($1)
     ${whereExtra}
     ORDER BY m.series ASC, m.code ASC
@@ -318,9 +392,7 @@ export function oemPackItemsToManualChunks(items: OemPackItem[]): ManualChunk[] 
       chunkIndex: null,
       title: `${item.manufacturer} ${item.series}`.trim() || item.docId,
       rank: item.rank,
-      verified: APPROVED_PACK_PROVENANCE_TIERS.includes(
-        item.provenanceTier.toLowerCase() as (typeof APPROVED_PACK_PROVENANCE_TIERS)[number],
-      ),
+      verified: isApprovedOemPackItem(item),
     };
   });
 }

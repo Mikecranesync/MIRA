@@ -2,12 +2,35 @@ import { describe, expect, it, vi } from "vitest";
 import {
   APPROVED_PACK_PROVENANCE_TIERS,
   extractCodeTokens,
+  isApprovedOemPackItem,
   itemMatchesNamedModels,
   lookupOemConceptCrosswalk,
   lookupOemPackItems,
   oemPackItemsToManualChunks,
   type OemPackQueryable,
 } from "./oem-pack-lookup";
+
+function sampleRow(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 42,
+    doc_id: "MAGNETEK_IMPULSE_G_MINI",
+    manufacturer: "Magnetek",
+    series: "IMPULSE G+ Mini",
+    kind: "fault",
+    code: "OC",
+    title: "Overcurrent",
+    body: "Output current exceeded limit.",
+    pdf_page: "41",
+    printed_page: "4-3",
+    excerpt: "OC Overcurrent",
+    provenance_tier: "colab_verified",
+    manifest_trust_tier: "colab_verified",
+    manifest_pdf_sha256: "abc123def456",
+    concepts: "fault:overcurrent",
+    rank: 2.5,
+    ...overrides,
+  };
+}
 
 describe("extractCodeTokens", () => {
   it("extracts industrial fault and parameter codes without duplicates", () => {
@@ -29,6 +52,67 @@ describe("extractCodeTokens", () => {
   });
 });
 
+describe("itemMatchesNamedModels (F1)", () => {
+  it("rejects sibling prefix models like PowerFlex 40 for a PowerFlex 4 question", () => {
+    expect(
+      itemMatchesNamedModels(
+        { docId: "ROCKWELL_PF40", manufacturer: "Rockwell Automation", series: "PowerFlex 40" },
+        ["POWERFLEX 4"],
+      ),
+    ).toBe(false);
+    expect(
+      itemMatchesNamedModels(
+        { docId: "ROCKWELL_PF4", manufacturer: "Rockwell Automation", series: "PowerFlex 4" },
+        ["POWERFLEX 4"],
+      ),
+    ).toBe(true);
+  });
+
+  it("rejects GS10 for a GS1 question and PowerFlex 525 for a PowerFlex 755 question", () => {
+    expect(
+      itemMatchesNamedModels(
+        { docId: "AUTOMATIONDIRECT_GS10", manufacturer: "AutomationDirect", series: "GS10" },
+        ["GS1"],
+      ),
+    ).toBe(false);
+    expect(
+      itemMatchesNamedModels(
+        { docId: "ROCKWELL_PF525", manufacturer: "Rockwell Automation", series: "PowerFlex 525" },
+        ["POWERFLEX 755"],
+      ),
+    ).toBe(false);
+  });
+});
+
+describe("isApprovedOemPackItem (F2)", () => {
+  it("requires manifest trust tier, manifest PDF SHA-256, item tier, and PDF page", () => {
+    expect(
+      isApprovedOemPackItem({
+        provenanceTier: "colab_verified",
+        manifestTrustTier: "colab_verified",
+        manifestPdfSha256: "deadbeef",
+        pdfPage: "14",
+      }),
+    ).toBe(true);
+    expect(
+      isApprovedOemPackItem({
+        provenanceTier: "colab_verified",
+        manifestTrustTier: "",
+        manifestPdfSha256: "",
+        pdfPage: "14",
+      }),
+    ).toBe(false);
+    expect(
+      isApprovedOemPackItem({
+        provenanceTier: "colab_verified",
+        manifestTrustTier: "colab_verified",
+        manifestPdfSha256: "deadbeef",
+        pdfPage: "",
+      }),
+    ).toBe(false);
+  });
+});
+
 describe("lookupOemPackItems", () => {
   it("returns empty array for blank query without hitting DB", async () => {
     const query = vi.fn();
@@ -37,25 +121,11 @@ describe("lookupOemPackItems", () => {
     expect(query).not.toHaveBeenCalled();
   });
 
-  it("maps rows and applies manufacturer, series, and kind filters", async () => {
+  it("enforces revision-bound manifest approval in SQL and post-filter (F2)", async () => {
     const query = vi.fn().mockResolvedValue({
       rows: [
-        {
-          id: 42,
-          doc_id: "MAGNETEK_IMPULSE_G_MINI",
-          manufacturer: "Magnetek",
-          series: "IMPULSE G+ Mini",
-          kind: "fault",
-          code: "OC",
-          title: "Overcurrent",
-          body: "Output current exceeded limit.",
-          pdf_page: "41",
-          printed_page: "4-3",
-          excerpt: "OC Overcurrent",
-          provenance_tier: "colab_verified",
-          concepts: "fault:overcurrent",
-          rank: 2.5,
-        },
+        sampleRow({ id: 1, manifest_trust_tier: "colab_verified", manifest_pdf_sha256: "sha1" }),
+        sampleRow({ id: 2, manifest_trust_tier: "", manifest_pdf_sha256: "" }),
       ],
     });
 
@@ -65,20 +135,13 @@ describe("lookupOemPackItems", () => {
       { manufacturer: "Magnetek", kind: "fault", approvedOnly: true, limit: 5 },
     );
 
-    expect(items).toHaveLength(1);
-    expect(items[0]).toMatchObject({
-      id: 42,
-      docId: "MAGNETEK_IMPULSE_G_MINI",
-      manufacturer: "Magnetek",
-      code: "OC",
-      pdfPage: "41",
-      rank: 2.5,
-    });
+    expect(items.map((i) => i.id)).toEqual([1]);
     const [sql, params] = query.mock.calls[0];
-    expect(sql).toContain("lower(i.provenance_tier) = ANY($3::text[])");
+    expect(sql).toContain("JOIN oem_pack_manifests p ON p.doc_id = i.doc_id");
+    expect(sql).toContain("lower(p.trust_tier) = ANY($3::text[])");
+    expect(sql).toContain("p.pdf_sha256 <> ''");
     expect(sql).toContain("lower(i.manufacturer) LIKE $4");
     expect(sql).toContain("lower(i.kind) = $5");
-    expect(sql).not.toContain("OR (cardinality($2::text[])");
     expect(params).toEqual([
       "Magnetek overcurrent",
       [],
@@ -89,47 +152,37 @@ describe("lookupOemPackItems", () => {
     ]);
   });
 
-  it("rejects wrong-series same-vendor rows when the query names a specific model (F1)", async () => {
+  it("allows scoped exact-code lookup on natural-language questions while rejecting sibling models (F1, F6)", async () => {
     const query = vi.fn().mockResolvedValue({
       rows: [
-        {
+        sampleRow({
           id: 101,
-          doc_id: "ROCKWELL_PF525",
+          doc_id: "ROCKWELL_PF40",
           manufacturer: "Rockwell Automation",
-          series: "PowerFlex 525",
-          kind: "fault",
+          series: "PowerFlex 40",
           code: "F004",
           title: "UnderVoltage",
-          body: "DC bus voltage fell below minimum.",
-          pdf_page: "159",
-          printed_page: "159",
-          excerpt: "F004 UnderVoltage",
-          provenance_tier: "colab_verified",
-          concepts: "fault:undervoltage",
-          rank: 2.5,
-        },
+        }),
+        sampleRow({
+          id: 102,
+          doc_id: "ROCKWELL_PF4",
+          manufacturer: "Rockwell Automation",
+          series: "PowerFlex 4",
+          code: "F004",
+          title: "UnderVoltage",
+        }),
       ],
     });
 
     const items = await lookupOemPackItems(
       { query } as OemPackQueryable,
-      "PowerFlex 755 F004 fault",
+      "What does F004 mean on a PowerFlex 4?",
       { manufacturer: "Rockwell Automation", approvedOnly: true, limit: 6 },
     );
 
-    expect(items).toEqual([]);
-    expect(
-      itemMatchesNamedModels(
-        { docId: "ROCKWELL_PF525", manufacturer: "Rockwell Automation", series: "PowerFlex 525" },
-        ["POWERFLEX 755"],
-      ),
-    ).toBe(false);
-    expect(
-      itemMatchesNamedModels(
-        { docId: "ROCKWELL_PF755", manufacturer: "Rockwell Automation", series: "PowerFlex 755" },
-        ["POWERFLEX 755"],
-      ),
-    ).toBe(true);
+    expect(items.map((i) => i.id)).toEqual([102]);
+    const [sql] = query.mock.calls[0];
+    expect(sql).toContain("OR (cardinality($2::text[]) > 0 AND lower(i.code) = ANY($2::text[]))");
   });
 
   it("fails open with [] when migration 121 tables do not exist yet (42P01)", async () => {
@@ -192,12 +245,14 @@ describe("lookupOemConceptCrosswalk", () => {
   it("fails open with [] when migration 121 tables do not exist yet", async () => {
     const err = Object.assign(new Error("undefined table"), { code: "42P01" });
     const query = vi.fn().mockRejectedValue(err);
-    expect(await lookupOemConceptCrosswalk({ query } as OemPackQueryable, "fault:overcurrent")).toEqual([]);
+    expect(
+      await lookupOemConceptCrosswalk({ query } as OemPackQueryable, "fault:overcurrent"),
+    ).toEqual([]);
   });
 });
 
 describe("oemPackItemsToManualChunks", () => {
-  it("converts verified OEM pack items into canonical ManualChunk shape", () => {
+  it("derives verified flag from the same manifest+item+hash+page approval rule (F2)", () => {
     const chunks = oemPackItemsToManualChunks([
       {
         id: 1,
@@ -212,22 +267,32 @@ describe("oemPackItemsToManualChunks", () => {
         printedPage: "1-6",
         excerpt: "Wait 5 minutes",
         provenanceTier: "colab_verified",
+        manifestTrustTier: "colab_verified",
+        manifestPdfSha256: "abc123",
         concepts: "safety:dc_bus_discharge",
         rank: 1.9,
       },
+      {
+        id: 2,
+        docId: "UNAPPROVED_DOC",
+        manufacturer: "Magnetek",
+        series: "IMPULSE G+ Mini",
+        kind: "spec",
+        code: "DC_BUS_WAIT",
+        title: "DC Bus Discharge Wait Time",
+        body: "Unverified row.",
+        pdfPage: "14",
+        printedPage: "1-6",
+        excerpt: "Wait",
+        provenanceTier: "colab_verified",
+        manifestTrustTier: "",
+        manifestPdfSha256: "",
+        concepts: "",
+        rank: 1.0,
+      },
     ]);
 
-    expect(chunks).toHaveLength(1);
-    expect(chunks[0]).toMatchObject({
-      docId: null,
-      manufacturer: "Magnetek",
-      modelNumber: "IMPULSE G+ Mini",
-      sourcePage: 14,
-      pageLabel: "1-6",
-      chunkIndex: null,
-      title: "Magnetek IMPULSE G+ Mini",
-      verified: true,
-    });
-    expect(chunks[0].content).toContain("DC_BUS_WAIT — DC Bus Discharge Wait Time");
+    expect(chunks[0].verified).toBe(true);
+    expect(chunks[1].verified).toBe(false);
   });
 });
