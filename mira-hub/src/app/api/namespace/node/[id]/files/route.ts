@@ -45,6 +45,7 @@ interface FileRow {
   created_at: string;
   upload_id: string | null;
   verified: boolean;
+  pdf: boolean;
 }
 
 export async function GET(
@@ -98,7 +99,11 @@ export async function GET(
       // which is BYPASSRLS. Keep both.
       const directRes = await c.query<FileRow>(
         `SELECT u.id, u.filename, u.mime_type, u.size_bytes::text, 'direct' AS source,
-                u.created_at, u.upload_id::text AS upload_id, u.verified
+                u.created_at, u.upload_id::text AS upload_id, u.verified,
+                -- #6511/#6512: whether the stored bytes are a PDF (header in the
+                -- first 1024 bytes), read from the bytes, never the name or type.
+                -- Only the header slice is read, not the whole file.
+                (position('\\x255044462d'::bytea IN substring(u.content FROM 1 FOR 1024)) > 0) AS pdf
          FROM namespace_direct_uploads u
          WHERE u.tenant_id = $2
            AND (
@@ -126,6 +131,7 @@ export async function GET(
         verified: r.verified === true,
         indexed: r.upload_id !== null,
         upload_id: r.upload_id,
+        pdf: r.pdf === true,
       }));
     });
 
@@ -198,6 +204,7 @@ export async function GET(
       created_at: f.created_at,
       verified: f.verified,
       indexed: f.indexed,
+      pdf: f.pdf,
     }));
     return NextResponse.json({ files: [...indexed, ...direct] });
   } catch (err) {

@@ -24,6 +24,17 @@ const INLINE_MIME_SAFELIST = new Set([
   "application/pdf",
 ]);
 
+// #6513: a PDF sent with no browser type is stored as application/octet-stream
+// and was served as a download, so a citation could not open at its page. Only
+// that generic type is re-read, from the bytes: a PDF header within the first
+// 1024 bytes (where PDF readers look for it) serves it as a PDF. Every other
+// stored type is served exactly as stored.
+const PDF_HEADER = Buffer.from("%PDF-");
+function servedType(mimeType: string, content: Buffer): string {
+  if (mimeType !== "application/octet-stream") return mimeType;
+  return content.subarray(0, 1024).includes(PDF_HEADER) ? "application/pdf" : mimeType;
+}
+
 export async function GET(
   _req: Request,
   { params }: { params: Promise<{ id: string }> },
@@ -55,11 +66,12 @@ export async function GET(
     }
 
     const safeFilename = encodeURIComponent(row.filename).replace(/%20/g, " ");
-    const disposition = INLINE_MIME_SAFELIST.has(row.mime_type) ? "inline" : "attachment";
+    const contentType = servedType(row.mime_type, row.content);
+    const disposition = INLINE_MIME_SAFELIST.has(contentType) ? "inline" : "attachment";
     return new Response(new Uint8Array(row.content), {
       status: 200,
       headers: {
-        "Content-Type": row.mime_type,
+        "Content-Type": contentType,
         "Content-Disposition": `${disposition}; filename="${safeFilename}"`,
         "Cache-Control": "private, max-age=3600",
         "X-Content-Type-Options": "nosniff",
