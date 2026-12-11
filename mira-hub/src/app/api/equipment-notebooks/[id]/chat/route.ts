@@ -190,6 +190,7 @@ import { englishSearchQuery, withAnswerLanguage } from "@/capabilities/answer-la
 import { OUTPUT_HYGIENE_FAILURE_TEXT, OUTPUT_HYGIENE_STATUS_MESSAGE, checkAnswerHygiene, quotedRecovery } from "@/capabilities/answer-hygiene";
 import {
   citationsUsedInAnswer,
+  createStreamingOrphanCitationStripper,
   isNotebookCitation,
   normalizeCitationMarkers,
   notebookTurnCitations,
@@ -638,29 +639,7 @@ async function buildCitations(
  * back rather than emitted, so it can never escape as visible text.
  */
 export function makeGeneralBracketStripper(): { push: (delta: string) => string; flush: () => string } {
-  let pending = "";
-  let followsIdentifier = false;
-  function clean(text: string): string {
-    if (!text) return "";
-    // The prior delta may have ended immediately before a PLC index.
-    const boundary = followsIdentifier ? "x" : "";
-    followsIdentifier = /[A-Za-z0-9_]/.test(text.at(-1) ?? "");
-    return stripOrphanCitationMarkers(boundary + text, []).slice(boundary.length);
-  }
-  return {
-    push(delta: string): string {
-      const buf = pending + delta;
-      // Retain a trailing [n] until we know whether the next delta starts a link.
-      // Hold its leading whitespace and any partial citation for the same reason.
-      pending = buf.match(/[ 	]*(?:\[\d*\]?|【[^】]*)$|[ 	]+$/)?.[0] ?? "";
-      return clean(buf.slice(0, buf.length - pending.length));
-    },
-    flush(): string {
-      const rest = clean(pending);
-      pending = "";
-      return rest;
-    },
-  };
+  return createStreamingOrphanCitationStripper([]);
 }
 
 export function makeCitationNormalizer(): { push: (delta: string) => string; flush: () => string } {
@@ -5158,7 +5137,7 @@ async function handleChatTurn(
       const normalize = makeCitationNormalizer();
       // Only used in general mode; constructing it unconditionally keeps the
       // grounded delta path byte-identical to before.
-      const stripBrackets = makeGeneralBracketStripper();
+      let stripBrackets = makeGeneralBracketStripper();
       // B2: with the gate on, candidate deltas accumulate in responseBuffer
       // and are NOT enqueued — the full answer is validated first, then the
       // accepted text is released through the same frame grammar. The client
@@ -5482,9 +5461,9 @@ async function handleChatTurn(
               }
             }
           }
+          const tail = docGrounded ? normalize.flush() : stripBrackets.flush();
+          if (tail && !docGrounded) responseBuffer.push(tail);
           if (responseBuffer.length > 0) {
-            const tail = docGrounded ? normalize.flush() : stripBrackets.flush();
-            if (tail && !docGrounded) responseBuffer.push(tail);
             streamUnbuffered(tail, !clientAbort.signal.aborted);
             served = true;
             servedModel = `${provider.name}:${provider.model}`;
@@ -5550,6 +5529,9 @@ async function handleChatTurn(
             reason: err instanceof Error && err.name ? err.name : "exception",
           });
           genOutcome = "exception";
+          if (!docGrounded && responseBuffer.length === 0) {
+            stripBrackets = makeGeneralBracketStripper();
+          }
           continue; // cascade to next provider
         } finally {
           // Backstop for any exit after the reservation that no path above decided

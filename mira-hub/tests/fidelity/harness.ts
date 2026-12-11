@@ -73,6 +73,9 @@ export async function installRoutes(page: Page, scenario: Scenario) {
     if (m === "GET" && p === "/api/me") {
       return route.fulfill(json({ id: USER, tenantId: TENANT, status: "active", name: "Fidelity Harness", email: "fidelity@example.invalid" }));
     }
+    if (m === "GET" && p === "/api/version") {
+      return route.fulfill(json({ version: "0.0.0-fidelity", gitSha: "0000000" }));
+    }
     // next-auth client (SessionProvider): session read + its client logger.
     if (m === "GET" && p === "/api/auth/session") {
       return route.fulfill(json({ user: { id: USER, tenantId: TENANT, name: "Fidelity Harness", email: "fidelity@example.invalid" }, expires: "2099-01-01T00:00:00.000Z" }));
