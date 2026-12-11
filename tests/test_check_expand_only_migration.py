@@ -121,6 +121,38 @@ class TestExpandOnlyRules:
                 "ALTER TABLE assets DROP CONSTRAINT IF EXISTS assets_tenant_fk;",
                 "drop-constraint-unpaired",
             ),
+            ("DELETE FROM inventory.assets;", "change-existing-data"),
+            ("UPDATE assets SET code = 'demo';", "change-existing-data"),
+            ("UPDATE assets * SET code = 'demo';", "change-existing-data"),
+            (
+                "WITH sample AS (DELETE FROM assets RETURNING id) SELECT id FROM sample;",
+                "change-existing-data",
+            ),
+            ("INSERT INTO assets (code) VALUES ('demo');", "change-existing-data"),
+            ("COPY assets FROM STDIN;", "change-existing-data"),
+            (
+                "ALTER TABLE assets ENABLE ROW LEVEL SECURITY;",
+                "change-existing-access",
+            ),
+            (
+                "ALTER POLICY can_write ON assets WITH CHECK (false);",
+                "change-existing-access",
+            ),
+            ("DROP POLICY IF EXISTS can_write ON assets;", "change-existing-access"),
+            (
+                "CREATE TABLE IF NOT EXISTS assets (tag TEXT); "
+                "CREATE POLICY can_write ON assets WITH CHECK (false);",
+                "change-existing-access",
+            ),
+            (
+                "CREATE TABLE inventory.assets (id INT); INSERT INTO service.assets VALUES (1);",
+                "change-existing-data",
+            ),
+            (
+                "CREATE TABLE assets (id INT); SET search_path = service; "
+                "INSERT INTO assets VALUES (1);",
+                "change-existing-data",
+            ),
             ("ALTER TABLE assets ADD UNIQUE (tag);", "add-write-constraint"),
             (
                 "ALTER TABLE assets ADD CONSTRAINT condition_check CHECK (tag <> '') NOT VALID;",
@@ -148,6 +180,27 @@ class TestExpandOnlyRules:
     def test_blocks_destructive_contract_ddl(self, sql: str, expected_rule: str) -> None:
         assert expected_rule in _rules(sql)
 
+    @pytest.mark.parametrize(
+        ("action", "rule"),
+        [
+            ("SET NOT NULL", "alter-column-set-not-null"),
+            ("DROP DEFAULT", "alter-column-drop-default"),
+            ("TYPE INTEGER", "alter-column-type"),
+        ],
+    )
+    def test_unicode_identifier_with_explicit_escape(self, action: str, rule: str) -> None:
+        sql = f"""ALTER TABLE assets ALTER COLUMN U&"le!0067acy" UESCAPE '!' {action};"""
+        assert _rules(sql) == [rule]
+
+    def test_allows_seed_and_policy_on_proven_new_relation(self) -> None:
+        sql = """
+        CREATE TABLE "inventory"."New Assets" (tag TEXT);
+        INSERT INTO inventory."New Assets" VALUES ('demo');
+        ALTER TABLE inventory."New Assets" ENABLE ROW LEVEL SECURITY;
+        CREATE POLICY can_read ON inventory."New Assets" FOR SELECT USING (true);
+        """
+        assert _rules(sql) == []
+
     def test_allows_strictly_additive_expand_migration_including_migration_121_shape(self) -> None:
         sql = """
         -- ROLLBACK-BEGIN
@@ -173,8 +226,6 @@ class TestExpandOnlyRules:
           ADD COLUMN IF NOT EXISTS rev INTEGER NOT NULL DEFAULT 0;
 
         CREATE INDEX IF NOT EXISTS idx_oem_pack_items_doc ON oem_pack_items (doc_id);
-        DROP POLICY IF EXISTS p_read ON oem_pack_items;
-        CREATE POLICY p_read ON oem_pack_items FOR SELECT USING (true);
         DROP TRIGGER IF EXISTS trg_touch ON oem_pack_items;
         GRANT SELECT ON oem_pack_manifests TO factorylm_app;
         COMMIT;
@@ -221,6 +272,27 @@ class TestCompatLedgerIntegration:
         if ledger_text is not None:
             ledger.write_text(ledger_text, encoding="utf-8")
         assert main(["--repo-root", str(tmp_path), "--compat-file", str(ledger), str(sql)]) == 2
+
+    @pytest.mark.parametrize("label", [None, "unreviewed", "expand", "contract"])
+    def test_manual_replay_requires_reviewed_exact_migration(
+        self, tmp_path: Path, label: str | None
+    ) -> None:
+        sql = tmp_path / "migration.sql"
+        sql.write_text("CREATE TABLE recent (id INTEGER);", encoding="utf-8")
+        ledger = tmp_path / "compat.txt"
+        sha = hashlib.sha256(sql.read_bytes()).hexdigest()
+        ledger.write_text(f"{label} {sha} migration.sql\n" if label else "", encoding="utf-8")
+        rc = main(
+            [
+                "--repo-root",
+                str(tmp_path),
+                "--compat-file",
+                str(ledger),
+                "--require-reviewed",
+                str(sql),
+            ]
+        )
+        assert rc == (0 if label in {"expand", "contract"} else 1)
 
     def test_rejects_stale_expand_hash_even_for_additive_sql(self, tmp_path: Path) -> None:
         sql = tmp_path / "migration.sql"

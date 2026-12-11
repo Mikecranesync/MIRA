@@ -36,8 +36,12 @@ from rollback_candidates import parse_labels  # noqa: E402
 DEFAULT_COMPAT_PATH = Path("tools/migration_compat.txt")
 
 # These exact migrations were already reviewed as expand before this gate.
-# Keep the exception scoped to their write constraints, not other SQL rules.
-_HISTORICAL_CONSTRAINTS = {
+# Keep the exceptions scoped to their recorded operations, not other SQL rules.
+_HISTORICAL_RULES = {
+    "105_guided_procedure_sessions.sql": (
+        "dec6f6b5612c83c5652c935ba2793ee336b685a3e532b07c23436f09710b1100",
+        {"change-existing-access"},
+    ),
     "106_guided_procedure_sessions_one_running.sql": (
         "05c91799a624d73d7bf72c5730ae79b82e8af17f9ef783bfdaeab91f21e72460",
         {"drop-constraint-unpaired", "add-write-constraint", "create-unique-index"},
@@ -46,25 +50,29 @@ _HISTORICAL_CONSTRAINTS = {
         "bd2be38f413af32db8ce92b0ec7ad02e8bad12b542b63d52af402ebc0549ab26",
         {"add-write-constraint"},
     ),
+    "111_notebook_domain_events_outbox.sql": (
+        "a89e032d2b81d84700d1cd2399ea5a81ff9594ceb9baa779cb8cb36e2fec28ce",
+        {"change-existing-access"},
+    ),
     "112_notebook_domain_events_notebook_fk.sql": (
         "0b0d67ad8726b7fc85dc082bc16cefca09aabc978952e391eb9b5b66630333dd",
-        {"add-write-constraint"},
+        {"add-write-constraint", "change-existing-data"},
     ),
     "113_asset_observations.sql": (
         "70014dde587a875ad7028ea7ce16cff9865d14f798d4929ad08d7aede1e51fdb",
-        {"drop-constraint-unpaired", "add-write-constraint"},
+        {"drop-constraint-unpaired", "add-write-constraint", "change-existing-access"},
     ),
     "114_living_work_sheet.sql": (
         "4bb2bcf9b2be0eae299ccdeb6eb531ddbf2d502d552de17e1a869211c22a079a",
-        {"drop-constraint-unpaired", "add-write-constraint"},
+        {"drop-constraint-unpaired", "add-write-constraint", "change-existing-access"},
     ),
     "115_bench_components.sql": (
         "4b23ca7facb0a884fa09e753e0288d30168cb13a01205e467302d768577e9c25",
-        {"add-write-constraint"},
+        {"add-write-constraint", "change-existing-access"},
     ),
     "120_shift_passdown_evidence.sql": (
         "01fa16a0cd80484c2ccdb64cc7f4925107309a5c114a8da810e0c301297c229b",
-        {"add-write-constraint"},
+        {"add-write-constraint", "change-existing-access"},
     ),
 }
 
@@ -86,13 +94,18 @@ class Violation:
 
 
 _DOLLAR_TAG_RE = re.compile(r"\$([A-Za-z_][A-Za-z0-9_]*)?\$")
-_IDENT = r"(?:[^\W\d]|_)[\w$]*"
-_QUAL_IDENT = rf"(?:{_IDENT}\s*\.\s*)?{_IDENT}"
+_IDENT = r'(?:[^\W\d][\w$]*|"(?:[a-f0-9]*|!)")'
+_QUAL_IDENT = rf"{_IDENT}(?:\s*\.\s*{_IDENT})?(?![\w$])"
 _DO_HEAD_RE = re.compile(r"\s*DO(?:\s+LANGUAGE\s+plpgsql)?\s*", re.IGNORECASE)
 _DO_TAIL_RE = re.compile(r"\s*(?:LANGUAGE\s+plpgsql\s*)?", re.IGNORECASE)
 _PROCEDURE_CALL_RE = re.compile(r"\b(?:CALL|EXECUTE)\b", re.IGNORECASE)
 _UNINSPECTED_SQL_RE = re.compile(r"^\s*(?:DO|CALL|EXECUTE)\b", re.IGNORECASE)
 _QUOTED_PREFIX_RE = re.compile(r"(?:[eEnNbBxX]|[uU]&)\x27")
+_UNICODE_ESCAPE_RE = re.compile(r"\s+UESCAPE\s+'(?:[^']|'')*'", re.IGNORECASE)
+_DO_SCOPE_START = "__mira_do_start__"
+_DO_SCOPE_END = "__mira_do_end__"
+_UNBOUND_UNICODE_ESCAPE_RE = re.compile(r"\bUESCAPE\s+''", re.IGNORECASE)
+
 
 _DROP_TABLE_RE = re.compile(r"\bDROP\s+TABLE\b", re.IGNORECASE)
 _DROP_SCHEMA_RE = re.compile(r"\bDROP\s+SCHEMA\b", re.IGNORECASE)
@@ -101,7 +114,7 @@ _DROP_TYPE_RE = re.compile(r"\bDROP\s+TYPE\b", re.IGNORECASE)
 _TRUNCATE_RE = re.compile(r"\bTRUNCATE\b", re.IGNORECASE)
 
 _ALTER_TABLE_HEAD_RE = re.compile(
-    rf"\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?P<table>{_QUAL_IDENT})\b",
+    rf"\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?P<table>{_QUAL_IDENT})",
     re.IGNORECASE,
 )
 _RENAME_OBJECT_RE = re.compile(
@@ -111,11 +124,11 @@ _RENAME_OBJECT_RE = re.compile(
 _DROP_COLUMN_EXPLICIT_RE = re.compile(r"\bDROP\s+COLUMN\b", re.IGNORECASE)
 _DROP_COLUMN_SHORTHAND_RE = re.compile(
     r"\bDROP\s+(?:IF\s+EXISTS\s+)?(?!CONSTRAINT\b|DEFAULT\b|NOT\s+NULL\b|EXPRESSION\b|IDENTITY\b|STATISTICS\b)"
-    rf"{_IDENT}\b",
+    rf"{_IDENT}(?![\w$])",
     re.IGNORECASE,
 )
 _DROP_CONSTRAINT_RE = re.compile(
-    rf"\bDROP\s+CONSTRAINT\s+(?:IF\s+EXISTS\s+)?(?P<name>{_IDENT})\b",
+    rf"\bDROP\s+CONSTRAINT\s+(?:IF\s+EXISTS\s+)?(?P<name>{_IDENT})(?![\w$])",
     re.IGNORECASE,
 )
 _ALTER_COL_TYPE_RE = re.compile(
@@ -131,7 +144,7 @@ _ALTER_COL_DROP_DEFAULT_RE = re.compile(
     re.IGNORECASE,
 )
 _ADD_COLUMN_HEAD_RE = re.compile(
-    rf"\bADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?!CONSTRAINT\b|PRIMARY\b|UNIQUE\b|CHECK\b|FOREIGN\b|EXCLUDE\b){_IDENT}\b",
+    rf"\bADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?!CONSTRAINT\b|PRIMARY\b|UNIQUE\b|CHECK\b|FOREIGN\b|EXCLUDE\b){_IDENT}(?![\w$])",
     re.IGNORECASE,
 )
 _NOT_NULL_RE = re.compile(r"\bNOT\s+NULL\b", re.IGNORECASE)
@@ -142,7 +155,33 @@ _ADD_CONSTRAINT_RE = re.compile(
 _INLINE_CONSTRAINT_RE = re.compile(
     r"\b(?:CONSTRAINT|UNIQUE|PRIMARY\s+KEY|REFERENCES|CHECK|EXCLUDE)\b", re.IGNORECASE
 )
+_NEW_TABLE_RE = re.compile(
+    rf"^CREATE\s+TABLE\s+(?!IF\s+NOT\s+EXISTS\b)(?P<table>{_QUAL_IDENT})\s*\(",
+    re.IGNORECASE,
+)
+_QUALIFIED_CONTEXT_CHANGE_RE = re.compile(
+    r"\b(?:SET\s+(?:(?:LOCAL|SESSION)\s+)?(?:SEARCH_PATH|SCHEMA|ROLE|SESSION\s+AUTHORIZATION)"
+    r"|RESET\s+(?:SEARCH_PATH|ROLE|ALL)|SET_CONFIG\s*\()"
+    r"|^(?:DISCARD|COMMIT|ROLLBACK|ABORT|END|CREATE\s+(?:LOCAL\s+)?TEMP(?:ORARY)?\s+TABLE)\b",
+    re.IGNORECASE,
+)
+_INSERT_RE = re.compile(rf"\bINSERT\s+INTO\s+(?P<table>{_QUAL_IDENT})", re.IGNORECASE)
+_REWRITE_RE = re.compile(
+    rf"\b(?:DELETE\s+FROM|MERGE\s+INTO)\s+{_QUAL_IDENT}"
+    rf"|\bUPDATE\s+(?:ONLY\s+)?{_QUAL_IDENT}(?:\s*\*)?(?:\s+(?:AS\s+)?{_IDENT})?\s+SET\b"
+    r"|(?:^|\b(?:BEGIN|THEN|ELSE|LOOP)\s+)(?:COPY|REFRESH\s+MATERIALIZED\s+VIEW)\b",
+    re.IGNORECASE,
+)
+_POLICY_RE = re.compile(
+    rf"\b(?:CREATE|ALTER|DROP)\s+POLICY\s+(?:IF\s+EXISTS\s+)?{_IDENT}"
+    rf"\s+ON\s+(?P<table>{_QUAL_IDENT})",
+    re.IGNORECASE,
+)
+_RLS_RE = re.compile(
+    r"\b(?:ENABLE|DISABLE|FORCE|NO\s+FORCE)\s+ROW\s+LEVEL\s+SECURITY\b", re.IGNORECASE
+)
 _UNIQUE_INDEX_RE = re.compile(r"\bCREATE\s+UNIQUE\s+INDEX\b", re.IGNORECASE)
+
 _CONSTANT_DEFAULT_RE = re.compile(
     r"\bDEFAULT\s+(?:''|TRUE|FALSE|[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)"
     r"(?:\s*::\s*(?:pg_catalog\.)?(?:jsonb?|text|integer|bigint|numeric|boolean))?"
@@ -150,6 +189,17 @@ _CONSTANT_DEFAULT_RE = re.compile(
     re.IGNORECASE,
 )
 _IDENTITY_RE = re.compile(r"\bGENERATED\s+(?:ALWAYS|BY\s+DEFAULT)\s+AS\s+IDENTITY\b", re.IGNORECASE)
+
+
+def _relation_name(table: str) -> tuple[str, ...] | None:
+    """Resolve identifier spelling without assuming an implicit schema."""
+    name = []
+    for match in re.finditer(_IDENT, table):
+        token = match.group()
+        if token == '"!"':
+            return None
+        name.append(bytes.fromhex(token[1:-1]).decode() if token.startswith('"') else token.lower())
+    return tuple(name)
 
 
 def _preserve_newlines(text: str) -> str:
@@ -209,8 +259,15 @@ def strip_sql_non_code(sql: str, *, inspect_do: bool = True) -> str:
         identifier_quote = i + 2 if sql[i : i + 3].lower() == 'u&"' else i
         if sql[identifier_quote] == '"':
             end = _quote_end(sql, identifier_quote, '"')
-            masked = _preserve_newlines(sql[i:end])
-            out.append("_" + masked[1:])
+            if identifier_quote != i:
+                suffix = _UNICODE_ESCAPE_RE.match(sql, end)
+                if suffix:
+                    end = suffix.end()
+                encoded = "!"
+            else:
+                name = sql[identifier_quote + 1 : end - 1].replace('""', '"')
+                encoded = name.encode().hex()
+            out.append(f'"{encoded}"' + _preserve_newlines(sql[i:end]))
             i = end
             continue
 
@@ -250,7 +307,12 @@ def strip_sql_non_code(sql: str, *, inspect_do: bool = True) -> str:
                 cleaned = strip_sql_non_code(body, inspect_do=False)
                 if _PROCEDURE_CALL_RE.search(cleaned):
                     cleaned = "DO " + cleaned
-                out[statement_start:] = [_preserve_newlines(prior), " ", cleaned, " "]
+                out[statement_start:] = [
+                    _preserve_newlines(prior),
+                    f" {_DO_SCOPE_START}; ",
+                    cleaned,
+                    f"; {_DO_SCOPE_END} ",
+                ]
                 i = end
                 continue
         out.append(literal_mask)
@@ -315,7 +377,24 @@ def check_sql_expand_only(sql: str, path: str) -> list[Violation]:
     statements = _split_statements(stripped)
     violations: list[Violation] = []
 
+    new_tables: set[tuple[str, ...]] = set()
+    in_do = False
     for stmt_line, stmt in statements:
+        if stmt == _DO_SCOPE_START:
+            in_do = True
+            new_tables.clear()
+            continue
+        if stmt.startswith(_DO_SCOPE_END):
+            in_do = False
+            continue
+        if _QUALIFIED_CONTEXT_CHANGE_RE.search(stmt):
+            new_tables.clear()
+
+        created = _NEW_TABLE_RE.match(stmt) if not in_do else None
+        relation = _relation_name(created.group("table")) if created else None
+        if relation:
+            new_tables.add(relation)
+
         # 1. Whole-statement destructive DDL
         for rule, regex, detail in (
             ("drop-table", _DROP_TABLE_RE, "DROP TABLE breaks older application code on rollback"),
@@ -335,6 +414,16 @@ def check_sql_expand_only(sql: str, path: str) -> list[Violation]:
                 "opaque-procedural-sql",
                 _UNINSPECTED_SQL_RE,
                 "Opaque procedural SQL requires an exact contract label",
+            ),
+            (
+                "change-existing-data",
+                _REWRITE_RE,
+                "Data rewrites require an exact contract label",
+            ),
+            (
+                "unsupported-identifier",
+                _UNBOUND_UNICODE_ESCAPE_RE,
+                "An unclassified Unicode identifier escape requires an exact contract label",
             ),
             (
                 "create-unique-index",
@@ -359,6 +448,30 @@ def check_sql_expand_only(sql: str, path: str) -> list[Violation]:
                     )
                 )
 
+        for rule, operation, detail in (
+            (
+                "change-existing-data",
+                _INSERT_RE,
+                "An insert into an existing relation requires an exact contract label",
+            ),
+            (
+                "change-existing-access",
+                _POLICY_RE,
+                "Changing a policy on an existing relation requires an exact contract label",
+            ),
+        ):
+            for match in operation.finditer(stmt):
+                if _relation_name(match.group("table")) not in new_tables:
+                    violations.append(
+                        Violation(
+                            path=path,
+                            line=_line_offset(stmt_line, stmt, match.start()),
+                            rule=rule,
+                            detail=detail,
+                            snippet=_compact_snippet(stmt),
+                        )
+                    )
+
         # 2. ALTER TABLE sub-action checks (split cleanly across comma-separated actions)
         head = _ALTER_TABLE_HEAD_RE.search(stmt)
         if not head:
@@ -369,6 +482,18 @@ def check_sql_expand_only(sql: str, path: str) -> list[Violation]:
 
         for clause_rel_offset, clause in _split_top_level_commas(body):
             clause_base_pos = body_start + clause_rel_offset
+
+            m_rls = _RLS_RE.search(clause)
+            if m_rls and _relation_name(table) not in new_tables:
+                violations.append(
+                    Violation(
+                        path=path,
+                        line=_line_offset(stmt_line, stmt, clause_base_pos + m_rls.start()),
+                        rule="change-existing-access",
+                        detail=f"Changing row-level security on {table!r} can reject prior writes",
+                        snippet=_compact_snippet(clause),
+                    )
+                )
 
             # Naming a replacement does not prove it preserves the prior write contract.
             m_drop_con = _DROP_CONSTRAINT_RE.search(clause)
@@ -531,7 +656,7 @@ def check_migration_file(
 
     violations = check_sql_expand_only(sql_bytes.decode("utf-8"), rel)
     migration_dir, _, filename = rel.rpartition("/")
-    historical = _HISTORICAL_CONSTRAINTS.get(filename)
+    historical = _HISTORICAL_RULES.get(filename)
     if (
         entry
         and entry.label == "expand"
@@ -571,6 +696,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Check every file labelled 'expand' in --compat-file in addition to positional files.",
     )
+    parser.add_argument(
+        "--require-reviewed",
+        action="store_true",
+        help="Require an exact reviewed expand or contract entry for each positional migration.",
+    )
     args = parser.parse_args(argv)
 
     repo_root = args.repo_root.resolve()
@@ -595,9 +725,16 @@ def main(argv: list[str] | None = None) -> int:
                     targets.append(p)
 
     for raw in args.files:
-        p = Path(raw)
-        if not p.is_absolute():
-            p = (repo_root / p).resolve()
+        p = (repo_root / raw).resolve()
+        if args.require_reviewed:
+            rel = _repo_rel(p, repo_root)
+            entry = compat.get(rel)
+            if not entry or entry.label not in {"expand", "contract"}:
+                print(
+                    f"ERROR: {rel}: manual replay requires a reviewed expand or contract entry",
+                    file=sys.stderr,
+                )
+                return 1
         if p not in seen:
             seen.add(p)
             targets.append(p)
