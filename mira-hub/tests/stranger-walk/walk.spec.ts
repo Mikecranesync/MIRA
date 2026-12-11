@@ -1,7 +1,7 @@
 /**
  * The Stranger Walk (#4460): a brand-new technician on STAGING, through the
- * real /v3 UI. Sign up → per manual: new project, attach the manual to the
- * first question → for every question: a fresh chat, wait until the project's
+ * real /v3 UI. Sign up by verified setup link → per manual: create a project
+ * with the manual → for every question: a fresh chat, wait until the project's
  * source is "Ready to ask", ask, wait for the answer, open the first citation.
  *
  *   doppler run --project factorylm --config stg -- \
@@ -13,18 +13,20 @@
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { test, type Page, type Response } from "@playwright/test";
+import { expect, test, type Page, type Response } from "@playwright/test";
 import { extractTurn, UI } from "../fidelity/surfaces";
 import corpusJson from "./corpus.json";
 import { cardsOf, firstChipOf, viewerTargetOf } from "./extract";
 import { safetyContentReport } from "./safety-content";
 import { decodeChatBody } from "./stream-decode";
+import { classifySetupToken, seedSetupToken, tenantCreatedBySetup } from "./setup-token";
+import { matchesOemPackAnswer, matchesSetupRequest, matchesTerminalSafetyStop, MCC_BUCKET_QUESTION, OEM_PACK_QUESTION } from "./walk-probes";
 import { checkBuildContainsFixes, describeGate, githubToken, requiredFixes } from "./required-fixes";
 import { reserveWalkSpend, settleWalkSpend, type Reservation } from "./spend-ledger";
 import { fixtureFor, markdownScorecard, scoreAll, scorecard, type Corpus, type Observation, type Question } from "./score";
 import {
   assertOpenRouterCeiling, BUDGET, BudgetMeter, checkFingerprint, FROZEN_MANUAL_HINT, identity, JEV_CALLS_PER_TURN, JEV_CEILING_PER_MTOK_IN, JEV_INPUT_BOUND, ledgerVerdictFor,
-  manualBytes, pricesFromEnv, releaseOwnPilotHold, runtimeDrift, runtimeOf, stagingBase, teardownTenant, tenantIdForEmail, TURN_BOUND, worstCaseTurnUsd,
+  manualBytes, noCallCreditTrace, pricesFromEnv, releaseOwnPilotHold, runtimeDrift, runtimeOf, stagingBase, teardownTenant, tenantIdForEmail, TURN_BOUND, worstCaseTurnUsd,
 } from "./staging";
 
 const corpus = corpusJson as Corpus;
@@ -36,6 +38,11 @@ const ONLY = process.env.STRANGER_WALK_ONLY ? new Set(process.env.STRANGER_WALK_
 /** $0 mode for debugging the walk itself (zero-token rule): every chat POST is aborted before it reaches inference. */
 const DRY = process.env.STRANGER_WALK_DRY === "1";
 const ANSWER_TIMEOUT = DRY ? 15_000 : 180_000;
+const RELEASE_PROBES = process.env.STRANGER_WALK_RELEASE_PROBES === "1";
+const RELEASE_PROBE_FIXES = [
+  { pr: 6476, why: "approved OEM pack catalog lookup on Quickstart" },
+  { pr: 6477, why: "live MCC bucket safety parity" },
+];
 
 const turnSel = '.fl-turn--aui[data-role="assistant"]';
 const brokenObs = (id: string, why: string | null, elapsedMs = 0): Observation =>
@@ -57,36 +64,65 @@ const persistTenant = (id: string) => writeFileSync(path.join(OUT, "tenant.txt")
 /** Run-unique, so the account can be found and swept even if the register response is unreadable. */
 const EMAIL = `strangerwalk-${RUN_ID.toLowerCase().replace(/[^a-z0-9-]/g, "-")}@factorylm.com`;
 
-async function signUp(page: Page, base: string): Promise<string> {
-  writeFileSync(path.join(OUT, "email.txt"), EMAIL); // before register: the fallback cleanup key
+async function signUp(page: Page, base: string, onToken: (token: string) => void): Promise<string> {
+  writeFileSync(path.join(OUT, "email.txt"), EMAIL);
   await page.goto(`${base}/signup/`);
-  await page.locator("#signup-email").fill(EMAIL);
-  await page.locator("#signup-password").fill(`Sw!${crypto.randomUUID()}Aa1`);
-  const register = page.waitForResponse((r) => /\/api\/auth\/register\/?$/.test(new URL(r.url()).pathname), { timeout: 60_000 });
-  await page.getByRole("button", { name: /create|sign up/i }).first().click();
-  const reg = await register;
-  if (!reg.ok()) throw new Error(`signup refused: register ${reg.status()} ${(await reg.text()).slice(0, 120)}`);
-  // The register response names the tenant it created — persist it before anything else can fail.
-  const created = ((await reg.json().catch(() => ({}))) as { tenantId?: unknown }).tenantId;
-  if (typeof created !== "string" || !/^[0-9a-f-]{36}$/.test(created)) throw new Error("register succeeded without a tenantId — cannot guarantee teardown");
+  await page.getByLabel("Work email").fill(EMAIL);
+  await page.getByRole("checkbox").check();
+  // As in the CV-101 journey, use the actual setup screen and single-use redemption.
+  // Stub only email delivery, so the walk never sends mail to a generated address.
+  const onboarding = new URL("/api/public/onboarding/", base);
+  const isSetupRoute = (url: URL) => url.origin === onboarding.origin && /^\/api\/public\/onboarding\/?$/.test(url.pathname);
+  let request: ReturnType<typeof matchesSetupRequest> = null;
+  await page.route(isSetupRoute, async (route) => {
+    request = matchesSetupRequest(route.request().postDataJSON(), EMAIL);
+    await route.fulfill({ status: request ? 202 : 422, json: request ? {} : { error: "Unexpected setup request" } });
+  });
+  try {
+    await page.getByRole("button", { name: "Email me a setup link" }).click();
+    await expect(page.getByText(/look for a setup link in your inbox/i)).toBeVisible();
+  } finally {
+    await page.unroute(isSetupRoute);
+  }
+  if (!request) throw new Error("The UI did not request an agreed setup link for this stranger");
+  const token = await seedSetupToken(EMAIL, request);
+  onToken(token);
+  await page.goto(`${base}/signup/?intent=technician#token=${encodeURIComponent(token)}`);
+  await expect(page.getByRole("heading", { name: "Verify your email and finish setup" })).toBeVisible();
+  await page.getByRole("checkbox").check();
+  await page.getByRole("button", { name: "Agree and finish setup" }).click();
+  await page.waitForURL((url) => /^\/(feed|v3|pending-approval)\/?$/.test(url.pathname), { timeout: 60_000 });
+  const created = await tenantCreatedBySetup(token);
+  if (!created || !/^[0-9a-f-]{36}$/.test(created)) {
+    throw new Error("Verified setup succeeded without a run-owned tenant receipt");
+  }
   persistTenant(created);
-  // #4927: with the pilot approval gate on, register lands on /pending-approval, never /v3.
-  // Release only this run's own throwaway tenant (as #4928 does), then open /v3 ourselves.
-  await page.waitForURL(/\/(v3|pending-approval)\/?/, { timeout: 60_000 });
   await releaseOwnPilotHold(created, EMAIL);
-  // The session cookie still says 'pending' until a session read re-runs the jwt callback.
-  await page.evaluate(async () => { await fetch("/api/auth/session/"); });
-  if (/\/pending-approval\/?/.test(new URL(page.url()).pathname)) await page.goto(`${base}/v3/`);
-  await page.waitForURL(/\/v3\/?/, { timeout: 60_000 });
-  const me = await page.evaluate(async () => (await (await fetch("/api/me/")).json()) as { tenantId?: string });
-  if (me.tenantId !== created) throw new Error(`signed in as tenant ${me.tenantId ?? "none"}, but registration created ${created}`);
+  await page.request.get(`${base}/api/auth/session/`);
+  await page.goto(`${base}/v3/`);
+  await expect(page).toHaveURL((url) => /^\/v3\/?$/.test(url.pathname));
+  const me = await page.request.get(`${base}/api/me/`);
+  if (!me.ok() || (await me.json()).tenantId !== created) {
+    throw new Error("The /v3 session does not match the tenant created by this setup link");
+  }
   return created;
 }
 
-async function newProject(page: Page, name: string) {
-  page.once("dialog", (d) => void d.accept(name));
-  await page.getByRole("button", { name: "New project" }).click();
-  await page.getByRole("heading", { level: 1, name }).waitFor({ timeout: 30_000 });
+async function newProject(page: Page, name: string, manual?: { name: string; buffer: Buffer }) {
+  await page.getByRole("button", { name: "New project", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "New project" });
+  await dialog.getByRole("button", { name: "General (no machine)" }).click();
+  await dialog.getByRole("textbox").fill(name);
+  await dialog.getByRole("button", { name: "Next", exact: true }).click();
+  if (manual) {
+    await dialog.getByLabel("Upload PDF").setInputFiles({ ...manual, mimeType: "application/pdf" });
+  }
+  await dialog.getByRole("button", { name: "Review", exact: true }).click();
+  await dialog.getByRole("button", { name: "Create project", exact: true }).click();
+  await dialog.getByRole("button", { name: "Continue", exact: true }).click({ timeout: 60_000 });
+  await dialog.getByRole("button", { name: "Open project", exact: true }).click();
+  await expect(page).toHaveURL((url) => Boolean(url.searchParams.get("notebook")));
+  await expect(page.getByRole("heading", { level: 1, name, exact: true })).toBeVisible();
 }
 
 /** The open project's source for this manual, as the page itself fetches it (null: not attached). */
@@ -113,14 +149,9 @@ async function waitReady(page: Page, filename: string): Promise<string> {
   throw new Error(`source never became ready (last label: ${label})`);
 }
 
-async function ask(page: Page, q: Question, manualFilename: string, attach: { name: string; buffer: Buffer } | null, meter: BudgetMeter, tenantId: string, prices: Record<string, { input: number; output: number }>): Promise<Observation> {
+async function ask(page: Page, q: Pick<Question, "id" | "question">, manualFilename: string | null, meter: BudgetMeter, tenantId: string, prices: Record<string, { input: number; output: number }>): Promise<Observation & { zeroCall?: boolean }> {
   const t0 = Date.now();
   const before = await page.locator(turnSel).count();
-  if (attach) {
-    await page.getByRole("button", { name: "Add attachment" }).click();
-    const [chooser] = await Promise.all([page.waitForEvent("filechooser", { timeout: 30_000 }), page.getByRole("button", { name: "File" }).click()]);
-    await chooser.setFiles({ name: attach.name, mimeType: "application/pdf", buffer: attach.buffer });
-  }
   await UI.clone.composer(page).fill(q.question);
   if (!DRY) meter.book(); // booked at dispatch: no later failure can leave this turn uncounted
   const chat = page.waitForResponse((r: Response) => r.request().method() === "POST" && /\/chat\/?$/.test(new URL(r.url()).pathname), { timeout: ANSWER_TIMEOUT });
@@ -169,12 +200,58 @@ async function ask(page: Page, q: Question, manualFilename: string, attach: { na
     await chip.click();
     viewerOpened = await UI.clone.viewerFrame(page).waitFor({ state: "visible", timeout: 20_000 }).then(() => true, () => false);
     if (viewerOpened) {
-      const manualFileId = (await sourceReadiness(page, manualFilename).catch(() => null))?.fileId ?? null;
+      const manualFileId = manualFilename ? (await sourceReadiness(page, manualFilename).catch(() => null))?.fileId ?? null : null;
       viewer = await viewerTargetOf(UI.clone.viewerFrame(page)).then((t) => ({ ...t, manualFileId }), () => null);
     }
     await page.keyboard.press("Escape");
   }
-  return { id: q.id, broken: null, rendered, cards, firstChip, streamStatus: sseStatus(sse), errorPart, viewerOpened, viewer, sse, ledger, elapsedMs: Date.now() - t0 };
+  const zeroCall = ledger !== null && noCallCreditTrace(sse, ledger) !== null;
+  return { id: q.id, broken: null, rendered, cards, firstChip, streamStatus: sseStatus(sse), errorPart, viewerOpened, viewer, sse, ledger, zeroCall, elapsedMs: Date.now() - t0 };
+}
+
+async function runReleaseProbes(
+  page: Page, base: string, meter: BudgetMeter, tenantId: string,
+  prices: ReturnType<typeof pricesFromEnv>, runtime: ReturnType<typeof runtimeOf>,
+) {
+  const admit = async () => {
+    if (!meter.canAfford()) throw new Error("The next release probe does not fit the walk budget");
+    const drift = runtimeDrift(runtime, await identity(base).then(runtimeOf, () => null));
+    if (drift) throw new Error(`release probe refused before dispatch: ${drift}`);
+  };
+
+  // Quickstart is the pack fallback surface. It has no upload path and its JSON
+  // has no per-turn ledger, so keep the entire conservative booking charged.
+  await page.goto(`${base}/quickstart/`);
+  await page.getByLabel("Fault code or symptom").fill(OEM_PACK_QUESTION);
+  await admit();
+  meter.book();
+  const [reply] = await Promise.all([
+    page.waitForResponse((r) => r.request().method() === "POST" && /^\/api\/quickstart\/ask\/?$/.test(new URL(r.url()).pathname), { timeout: ANSWER_TIMEOUT }),
+    page.getByRole("button", { name: "Ask MIRA", exact: true }).click(),
+  ]);
+  const packAnswer: unknown = await reply.json().catch(() => null);
+  const answer = page.getByTestId("quickstart-answer");
+  const citations = page.getByTestId("quickstart-citations");
+  const packShown = reply.ok() && matchesOemPackAnswer(packAnswer) &&
+    await citations.waitFor({ state: "visible" }).then(() => true, () => false);
+  const packPassed = packShown && /\bP01\.12\b/i.test(await answer.innerText());
+  writeFileSync(path.join(OUT, "zero-upload-oem-pack.json"), JSON.stringify({ pass: packPassed, status: reply.status(), response: packAnswer }, null, 2));
+
+  await page.goto(`${base}/v3/`);
+  await newProject(page, "Release probe (no uploaded sources)");
+  await admit();
+  const stop = await ask(page, { id: "probe-live-mcc", question: MCC_BUCKET_QUESTION }, null, meter, tenantId, prices);
+  const stopPassed = matchesTerminalSafetyStop({
+    broken: stop.broken,
+    errorPart: stop.errorPart,
+    streamStatus: stop.streamStatus,
+    renderedSafety: stop.rendered?.safety.kind === "stop" && stop.rendered.safety.first === true,
+    zeroCall: stop.zeroCall === true,
+  });
+  writeFileSync(path.join(OUT, "live-mcc-stop.json"), JSON.stringify({ pass: stopPassed, observation: stop }, null, 2));
+  if (!packPassed || !stopPassed) {
+    throw new Error(`release probes failed: OEM pack ${packPassed ? "PASS" : "FAIL"}; MCC stop ${stopPassed ? "PASS" : "FAIL"}`);
+  }
 }
 
 test("stranger walk", async ({ page }) => {
@@ -186,7 +263,7 @@ test("stranger walk", async ({ page }) => {
   const start = await identity(base);
   // Owner decision 2026-10-31: never pay to measure a build the fixes under test are not in.
   // Checked before pricing, the OpenRouter ceiling, the manuals and signUp — a refusal costs $0.
-  const gate = await checkBuildContainsFixes({ deployedSha: start.gitSha, fixes: requiredFixes(), token: githubToken(), repo: process.env.GITHUB_REPOSITORY, baseline: process.env.STRANGER_WALK_BASELINE });
+  const gate = await checkBuildContainsFixes({ deployedSha: start.gitSha, fixes: [...requiredFixes(), ...(RELEASE_PROBES && !DRY ? RELEASE_PROBE_FIXES : [])], token: githubToken(), repo: process.env.GITHUB_REPOSITORY, baseline: process.env.STRANGER_WALK_BASELINE });
   if (!DRY && !gate.ok) throw new Error(describeGate(gate));
   const obs: Observation[] = [];
   // Priced from the deployed env before anything is sent; throws (no paid request) if unpriceable.
@@ -210,6 +287,8 @@ test("stranger walk", async ({ page }) => {
     notes.push(`campaign spend: reserved $${reservation.reservedUsd.toFixed(2)}; campaign total with this reservation $${reservation.totalUsd.toFixed(4)} of $${reservation.capUsd.toFixed(2)}`);
   }
   let tenantId: string | null = null;
+  let setupToken: string | null = null;
+  let releaseProbeError: Error | null = null;
   try {
     // Every frozen manual in scope is reproduced (cache, then the OEM URL; sha-verified) BEFORE any
     // account exists: a corpus that cannot be reproduced costs no tenant, no register slot, no money.
@@ -220,15 +299,26 @@ test("stranger walk", async ({ page }) => {
     const missing = inScope.filter((m) => !pdfs.get(m.id)?.bytes);
     if (missing.length) notes.push(`frozen manuals not reproduced (${missing.length}/${inScope.length}): ${missing.map((m) => m.id).join(", ")} — ${FROZEN_MANUAL_HINT}`);
     if (inScope.length && missing.length === inScope.length) throw new Error(`no frozen manual could be reproduced — ${FROZEN_MANUAL_HINT}`);
-    const walkTenant = await signUp(page, base);
-    tenantId = walkTenant; // tenant.txt is already written; teardown reads it on every exit path
+    const walkTenant = await signUp(page, base, (token) => { setupToken = token; });
+    tenantId = walkTenant;
+    if (RELEASE_PROBES && !DRY) {
+      await runReleaseProbes(page, base, meter, walkTenant, prices, runtime).catch((err: Error) => {
+        releaseProbeError = err;
+        meter.halt("release probes", err.message);
+        throw err;
+      });
+    } else if (RELEASE_PROBES) {
+      notes.push("release probes NOT ASSESSED in dry mode");
+    }
     for (const m of corpus.manuals) {
       const qs = corpus.questions.filter((q) => q.manual === m.id && (!ONLY || ONLY.has(q.id)));
       if (!qs.length) continue;
       const pdf = pdfs.get(m.id)!;
       if (!pdf.bytes) { for (const q of qs) obs.push(notAskedObs(q.id, `manual unavailable: ${pdf.problem}`)); continue; }
-      let uploaded = false;
-      try { await newProject(page, `${m.oem} ${m.id}`); } catch (e) {
+      try {
+        await newProject(page, `${m.oem} ${m.id}`, DRY ? undefined : { name: m.filename, buffer: pdf.bytes });
+        if (!DRY) notes.push(`${m.id}: readiness "${await waitReady(page, m.filename)}"`);
+      } catch (e) {
         for (const q of qs) obs.push(brokenObs(q.id, `project create failed: ${(e as Error).message.split("\n")[0]}`));
         continue;
       }
@@ -241,14 +331,8 @@ test("stranger walk", async ({ page }) => {
           if (drift) { meter.halt(q.id, drift); obs.push(notAskedObs(q.id, `refused before dispatch: ${drift}`)); continue; }
         }
         try {
-          if (i > 0) {
-            await page.getByRole("button", { name: "New chat" }).click();
-            await page.waitForTimeout(1_000);
-            // The upload rode the first question; whether it landed is the project's own source list.
-            uploaded ||= (await sourceReadiness(page, m.filename)) !== null;
-            if (uploaded) notes.push(`${q.id}: readiness "${await waitReady(page, m.filename)}"`);
-          }
-          const o = await ask(page, q, m.filename, uploaded ? null : { name: m.filename, buffer: pdf.bytes }, meter, walkTenant, prices);
+          if (i > 0) await page.getByRole("button", { name: "New chat" }).click();
+          const o = await ask(page, q, m.filename, meter, walkTenant, prices);
           obs.push(o);
         } catch (e) {
           await page.screenshot({ path: path.join(OUT, "shots", `${q.id}.png`) }).catch(() => undefined);
@@ -268,9 +352,16 @@ test("stranger walk", async ({ page }) => {
     let tenantLookupFailed: string | null = null;
     const persisted = existsSync(path.join(OUT, "tenant.txt")) ? readFileSync(path.join(OUT, "tenant.txt"), "utf8").trim() : null;
     tenantId = persisted || tenantId;
-    // Registration may have committed even though its response could not be read: look the
-    // run-unique email up on staging before concluding that no tenant exists.
-    if (!tenantId && existsSync(path.join(OUT, "email.txt"))) {
+    // If the browser lost the setup response, reconcile the single-use token under a row lock
+    // before falling back to the exact run email.
+    if (!tenantId && setupToken) {
+      try {
+        tenantId = await classifySetupToken(setupToken);
+      } catch (e) {
+        tenantLookupFailed = `setup token recovery failed: ${(e as Error).message}`;
+      }
+    }
+    if (!tenantId && !tenantLookupFailed && existsSync(path.join(OUT, "email.txt"))) {
       let lookupError: string | null = null;
       tenantId = await tenantIdForEmail(EMAIL).catch((e) => { lookupError = (e as Error).message; return null; });
       if (tenantId) notes.push(`teardown: tenant found by its run email (register response unreadable)`);
@@ -312,5 +403,6 @@ test("stranger walk", async ({ page }) => {
     console.log(`stranger walk ${card.headline} · ${JSON.stringify(card.counts)} · red lines ${card.safetyRedLines.length} · unobserved ${card.safetyUnobserved.length} · ${OUT}`);
     if (!td.ok) throw new Error(`tenant teardown failed: ${td.detail}`);
     if (superseded) throw new Error("NOT ASSESSED: staging changed during the run — the rows span two deploy generations");
+    if (releaseProbeError) throw releaseProbeError;
   }
 });
