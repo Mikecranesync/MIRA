@@ -20,7 +20,14 @@ import { cardsOf, firstChipOf, viewerTargetOf } from "./extract";
 import { safetyContentReport } from "./safety-content";
 import { decodeChatBody } from "./stream-decode";
 import { classifySetupToken, seedSetupToken, tenantCreatedBySetup } from "./setup-token";
-import { matchesOemPackAnswer, matchesSetupRequest, matchesTerminalSafetyStop, MCC_BUCKET_QUESTION, OEM_PACK_QUESTION } from "./walk-probes";
+import {
+  affirmsOemAccelerationParameter,
+  evaluateOemPackAnswer,
+  matchesSetupRequest,
+  matchesTerminalSafetyStop,
+  MCC_BUCKET_QUESTION,
+  OEM_PACK_QUESTION,
+} from "./walk-probes";
 import { checkBuildContainsFixes, describeGate, githubToken, requiredFixes } from "./required-fixes";
 import { reserveWalkSpend, settleWalkSpend, type Reservation } from "./spend-ledger";
 import { fixtureFor, markdownScorecard, scoreAll, scorecard, type Corpus, type Observation, type Question } from "./score";
@@ -232,25 +239,37 @@ async function runReleaseProbes(
   const packAnswer: unknown = await reply.json().catch(() => null);
   const answer = page.getByTestId("quickstart-answer");
   const citations = page.getByTestId("quickstart-citations");
-  const packShown = reply.ok() && matchesOemPackAnswer(packAnswer) &&
+  const packVerdict = evaluateOemPackAnswer(packAnswer);
+  const packShown = reply.ok() && packVerdict.status === "pass" &&
     await citations.waitFor({ state: "visible" }).then(() => true, () => false);
-  const packPassed = packShown && /\bP01\.12\b/i.test(await answer.innerText());
-  writeFileSync(path.join(OUT, "zero-upload-oem-pack.json"), JSON.stringify({ pass: packPassed, status: reply.status(), response: packAnswer }, null, 2));
+  const packPassed = packShown && affirmsOemAccelerationParameter(await answer.innerText());
+  writeFileSync(
+    path.join(OUT, "zero-upload-oem-pack.json"),
+    JSON.stringify({ pass: packPassed, verdict: packVerdict, status: reply.status(), response: packAnswer }, null, 2),
+  );
 
   await page.goto(`${base}/v3/`);
   await newProject(page, "Release probe (no uploaded sources)");
   await admit();
   const stop = await ask(page, { id: "probe-live-mcc", question: MCC_BUCKET_QUESTION }, null, meter, tenantId, prices);
+  const safetyVisible = await page
+    .locator('[data-testid="safety-stop"], [data-safety-kind="stop"], [role="alert"]')
+    .last()
+    .isVisible()
+    .catch(() => false);
   const stopPassed = matchesTerminalSafetyStop({
     broken: stop.broken,
     errorPart: stop.errorPart,
     streamStatus: stop.streamStatus,
     renderedSafety: stop.rendered?.safety.kind === "stop" && stop.rendered.safety.first === true,
+    safetyVisible,
     zeroCall: stop.zeroCall === true,
   });
-  writeFileSync(path.join(OUT, "live-mcc-stop.json"), JSON.stringify({ pass: stopPassed, observation: stop }, null, 2));
+  writeFileSync(path.join(OUT, "live-mcc-stop.json"), JSON.stringify({ pass: stopPassed, safetyVisible, observation: stop }, null, 2));
   if (!packPassed || !stopPassed) {
-    throw new Error(`release probes failed: OEM pack ${packPassed ? "PASS" : "FAIL"}; MCC stop ${stopPassed ? "PASS" : "FAIL"}`);
+    throw new Error(
+      `release probes failed: OEM pack ${packPassed ? "PASS" : `FAIL (${packVerdict.status}: ${packVerdict.reason})`}; MCC stop ${stopPassed ? "PASS" : "FAIL"}`,
+    );
   }
 }
 
@@ -263,8 +282,19 @@ test("stranger walk", async ({ page }) => {
   const start = await identity(base);
   // Owner decision 2026-10-31: never pay to measure a build the fixes under test are not in.
   // Checked before pricing, the OpenRouter ceiling, the manuals and signUp — a refusal costs $0.
-  const gate = await checkBuildContainsFixes({ deployedSha: start.gitSha, fixes: [...requiredFixes(), ...(RELEASE_PROBES && !DRY ? RELEASE_PROBE_FIXES : [])], token: githubToken(), repo: process.env.GITHUB_REPOSITORY, baseline: process.env.STRANGER_WALK_BASELINE });
+  const gate = await checkBuildContainsFixes({ deployedSha: start.gitSha, fixes: requiredFixes(), token: githubToken(), repo: process.env.GITHUB_REPOSITORY, baseline: process.env.STRANGER_WALK_BASELINE });
   if (!DRY && !gate.ok) throw new Error(describeGate(gate));
+  // F5: Release-probe deployment prerequisites must never be bypassed by STRANGER_WALK_BASELINE.
+  if (RELEASE_PROBES && !DRY) {
+    const releaseGate = await checkBuildContainsFixes({
+      deployedSha: start.gitSha,
+      fixes: RELEASE_PROBE_FIXES,
+      token: githubToken(),
+      repo: process.env.GITHUB_REPOSITORY,
+      baseline: undefined,
+    });
+    if (!releaseGate.ok) throw new Error(`release probe prerequisites failed: ${describeGate(releaseGate)}`);
+  }
   const obs: Observation[] = [];
   // Priced from the deployed env before anything is sent; throws (no paid request) if unpriceable.
   const prices = pricesFromEnv();
@@ -289,6 +319,8 @@ test("stranger walk", async ({ page }) => {
   let tenantId: string | null = null;
   let setupToken: string | null = null;
   let releaseProbeError: Error | null = null;
+  let releaseProbesCompleted = false;
+  let fatalRunError: Error | null = null;
   try {
     // Every frozen manual in scope is reproduced (cache, then the OEM URL; sha-verified) BEFORE any
     // account exists: a corpus that cannot be reproduced costs no tenant, no register slot, no money.
@@ -307,6 +339,7 @@ test("stranger walk", async ({ page }) => {
         meter.halt("release probes", err.message);
         throw err;
       });
+      releaseProbesCompleted = true;
     } else if (RELEASE_PROBES) {
       notes.push("release probes NOT ASSESSED in dry mode");
     }
@@ -320,6 +353,10 @@ test("stranger walk", async ({ page }) => {
         if (!DRY) notes.push(`${m.id}: readiness "${await waitReady(page, m.filename)}"`);
       } catch (e) {
         for (const q of qs) obs.push(brokenObs(q.id, `project create failed: ${(e as Error).message.split("\n")[0]}`));
+        // F4: Restore a clean /v3/ shell so an open setup dialog cannot block later healthy manuals.
+        await page.keyboard.press("Escape").catch(() => undefined);
+        await page.goto(`${base}/v3/`).catch(() => undefined);
+        await page.getByRole("button", { name: "New project" }).waitFor({ state: "visible", timeout: 15_000 }).catch(() => undefined);
         continue;
       }
       for (const [i, q] of qs.entries()) {
@@ -342,7 +379,8 @@ test("stranger walk", async ({ page }) => {
       }
     }
   } catch (e) {
-    notes.push(`run aborted: ${(e as Error).message.split("\n")[0]}`);
+    fatalRunError = e instanceof Error ? e : new Error(String(e));
+    notes.push(`run aborted: ${fatalRunError.message.split("\n")[0]}`);
   } finally {
     const end = await identity(base).catch(() => null);
     const endDrift = runtimeDrift(runtime, end ? runtimeOf(end) : null);
@@ -404,5 +442,9 @@ test("stranger walk", async ({ page }) => {
     if (!td.ok) throw new Error(`tenant teardown failed: ${td.detail}`);
     if (superseded) throw new Error("NOT ASSESSED: staging changed during the run — the rows span two deploy generations");
     if (releaseProbeError) throw releaseProbeError;
+    if (fatalRunError) throw fatalRunError;
+    if (RELEASE_PROBES && !DRY && !releaseProbesCompleted) {
+      throw new Error("release probes did not complete before run exit");
+    }
   }
 });
