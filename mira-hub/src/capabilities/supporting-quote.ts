@@ -719,12 +719,24 @@ function pageRowScopes(chunks: readonly PageChunk[], question: string): Map<stri
     // its header still binds to it (#6430 R6).
     const opensLedTable = (chunk: PageChunk): boolean => page.some((other) => other !== chunk &&
       ledTableContinuation(visibleText(chunk), visibleText(other), question) !== null);
-    const ordered = page.every((chunk) => chunk.pageChunkOrder != null)
-      ? [...page].sort((a, b) => (a.pageChunkOrder ?? 0) - (b.pageChunkOrder ?? 0))
-      : [...page.filter(opensLedTable), ...page.filter((chunk) => !opensLedTable(chunk))];
+    // Chunks with a printed position keep it among themselves, whatever else on the page lacks
+    // one (#6430 R6 F2). A chunk without one that opens an LED table is read first, any other last.
+    const placed = page.filter((chunk) => chunk.pageChunkOrder != null)
+      .sort((a, b) => (a.pageChunkOrder ?? 0) - (b.pageChunkOrder ?? 0));
+    const unplaced = page.filter((chunk) => chunk.pageChunkOrder == null);
+    const ordered = [...unplaced.filter(opensLedTable), ...placed, ...unplaced.filter((chunk) => !opensLedTable(chunk))];
+    // How many chunks on the page this chunk could continue as an LED table.
+    const ledHeaders = (chunk: PageChunk): number => page.filter((other) => other !== chunk &&
+      ledTableContinuation(visibleText(other), visibleText(chunk), question) !== null).length;
+    const unplacedSegment: boolean[] = [];
+    // State rows whose table could not be established. They are no evidence for any lamp: the
+    // page scope lists them as rows that are not the selected one, so they stay out of the
+    // prompt and an answer giving their meaning is held.
+    const unattributed: string[] = [];
     // Consecutive chunks that continue a table form one segment; every other chunk is read alone.
-    const segments = ordered.map(visibleText)
-      .reduce<string[]>((acc, part, index) => {
+    const segments = ordered
+      .reduce<string[]>((acc, chunk, index) => {
+        const part = visibleText(chunk);
         let row = index > 0 ? tableContinuation(part, question) : null;
         let into = acc.length - 1;
         // An LED state row joins the nearest earlier text whose header is still open, even with a
@@ -734,21 +746,33 @@ function pageRowScopes(chunks: readonly PageChunk[], question: string): Map<stri
           row = ledTableContinuation(acc[at], part, question);
           into = at;
         }
+        // Where the row sits relative to that header is known only when both carry a printed
+        // position. Otherwise it joins only if no other header on the page fits it; with two
+        // that fit, its table cannot be established and it is read alone, under no header.
+        if (row !== null && tableContinuation(part, question) === null &&
+          (chunk.pageChunkOrder == null || unplacedSegment[into]) && ledHeaders(chunk) > 1) {
+          row = null;
+          unattributed.push(...part.split(/\r?\n/).map((line) => line.trim()).filter(Boolean));
+        }
         if (row === null) {
           acc.push(part);
+          unplacedSegment.push(chunk.pageChunkOrder == null);
           return acc;
         }
         acc[into] += "\n" + row;
         // Only the first line of a possible heading joins the table; its body is read alone.
         const rest = part.trimStart().slice(row.length);
-        if (rest.trim()) acc.push(rest);
+        if (rest.trim()) {
+          acc.push(rest);
+          unplacedSegment.push(chunk.pageChunkOrder == null);
+        }
         return acc;
       }, []);
     const found = segments.map((segment) => diagnosticRowScope(segment, question)).filter((scope) => scope !== null);
-    if (found.length > 0) {
+    if (found.length > 0 || unattributed.length > 0) {
       scopes.set(key, {
         own: found.flatMap((scope) => scope.own),
-        adjacent: found.flatMap((scope) => scope.adjacent),
+        adjacent: [...found.flatMap((scope) => scope.adjacent), ...unattributed],
         excerpt: found.map((scope) => scope.excerpt).filter(Boolean).join("\n"),
       });
     }
@@ -963,6 +987,10 @@ function dropsPrerequisite(claim: string, clause: string): boolean {
 // Words of a printed restriction that mark it as one rather than say what it requires.
 const RESTRICTION_FRAMING = new Set("warning caution danger notice note important attention must should shall always only".split(" "));
 
+// Words by which a sentence orders, conditions, negates or turns around a step.
+const ORDERING_WORDS = new Set(("after before until unless when whenever while if once only first then except without never not no " +
+  "rather instead skip skipping even regardless afterwards afterward later now immediately live energized powered").split(" "));
+
 // A statement worded as a rule rather than a description.
 const RULE_RE = /\b(?:do\s+not|don't|never|must\s+not|shall\s+not|should\s+not|may\s+not|only\s+(?:after|when|once|if|while|with))\b/i;
 // Words that turn a stated condition around ("now rather than only after isolating power").
@@ -1175,12 +1203,14 @@ export function diagnosticRowSupportGaps(
     const said = supportTerms(region);
     return restrictionsOn(pageKey).some((statement) => {
       const subject = supportTerms(statement).filter((term) => termOnPage(term, stepTerms));
-      if (!said.some((term) => termOnPage(term, subject))) return false;
-      return !answerRegions.some((other) => {
-        const otherIds = [...other.matchAll(MARKER_RE)].map((match) => match[1]);
-        return (otherIds.length > 0 ? otherIds : answerIds).some((id) => pageKeys[Number(id) - 1] === pageKey) &&
-          keepsRestriction(other, statement, keptTerms);
-      });
+      const names = (text: readonly string[]): boolean => text.some((term) => termOnPage(term, subject));
+      // The restriction is in play once any sentence of the answer names its subject. From then on
+      // a sentence naming the subject, or ordering, conditioning or negating anything ("do it
+      // before isolating"), must state the restriction itself: one sentence's quote never covers
+      // another sentence's instruction (#6430 R6 F1).
+      if (!names(said) && !(answerRegions.some((other) => names(supportTerms(other))) &&
+        faultClause(region).split(" ").some((word) => ORDERING_WORDS.has(word)))) return false;
+      return !keepsRestriction(region, statement, keptTerms);
     });
   };
   for (const [start, end] of regions(answer)) {

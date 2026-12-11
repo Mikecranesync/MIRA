@@ -662,6 +662,65 @@ describe("G01 diagnostic rows through the notebook POST", () => {
     }
   });
 
+  it("withholds a quoted prerequisite followed by an uncited step that reverses it, semantic check off (#6430 R6 F1)", async () => {
+    vi.stubEnv("NOTEBOOK_SEMANTIC_CHECK", "0");
+    try {
+      expect(semanticCheckEnabled()).toBe(false);
+      const table = { ...OWN, sourcePage: 2, tableModels: null, content: [
+        "F003 Power Loss Replace the line reactor.",
+        "F004 UnderVoltage Check the input fuses.",
+        "F005 OverVoltage Extend deceleration time.",
+      ].join("\n") };
+      const precondition = { ...table, content: "Check the input fuses only after isolating power." };
+      const quoted = "Check the input fuses only after isolating power [1].";
+      for (const chunks of [[table, precondition], [precondition, table]]) {
+        vi.clearAllMocks();
+        retrievalReports(null, chunks);
+        const attrs = await gateAttrs("PowerFlex 525 F004, what should I check?",
+          `${quoted} The input fuses should be checked before power is isolated.`, (stream) => {
+            expect(stream).not.toContain("input fuses");
+          });
+        expect(attrs["mira.answer_gate.reason"]).toBe("unsupported-specificity:diagnostic-row");
+        expect(domainMock.recordTurn).not.toHaveBeenCalledWith(TENANT_A, NB, expect.objectContaining({
+          answerText: expect.stringContaining("input fuses"),
+        }));
+      }
+      // Control: the qualified sentence by itself streams and saves with its citation.
+      vi.clearAllMocks();
+      retrievalReports(null, [table, precondition]);
+      const attrs = await gateAttrs("PowerFlex 525 F004, what should I check?", quoted, (stream) => {
+        expect(stream).toContain("Check the input fuses only after isolating power");
+      });
+      expect(attrs["mira.answer_gate.reason"]).not.toBe("unsupported-specificity:diagnostic-row");
+      expect(domainMock.recordTurn).toHaveBeenCalledWith(TENANT_A, NB, expect.objectContaining({
+        answerStatus: "answered",
+        answerText: expect.stringContaining("Check the input fuses only after isolating power"),
+        evidence: expect.arrayContaining([expect.objectContaining({ citationId: "1", docId: DOC_A, page: 2 })]),
+      }));
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("keeps two LED tables with reversed columns apart beside an unplaced prose chunk (#6430 R6 F2)", async () => {
+    const mk = (content: string, order: number | null) => ({ ...OWN, sourcePage: 2, tableModels: null, content, pageChunkOrder: order });
+    const first = [mk("RUN | ERR | CH0 | Comments", 0), mk("Flashing | On | Off | Self-test running.", 1), mk("On | Flashing | Off | Configuration fault.", 2)];
+    const second = [mk("ERR | RUN | CH0 | Comments", 3), mk("On | Flashing | Off | Module stopped.", 4), mk("Flashing | On | Off | Hardware fault.", 5)];
+    const prose = mk("See the installation chapter for wiring.", null);
+    for (const order of [[...first, ...second, prose], [second[1], prose, first[2], second[0], first[1], second[2], first[0]]]) {
+      vi.clearAllMocks();
+      retrievalReports(null, order);
+      const attrs = await gateAttrs("SCY ERR blinking, what does it mean?", "This indicates the self-test is running [1].", (stream) => {
+        expect(stream).not.toMatch(/self-test/i);
+      });
+      expect(attrs["mira.answer_gate.reason"]).toBe("unsupported-specificity:diagnostic-row");
+      const prompt = JSON.stringify(ragMock.buildManualUserContent.mock.calls);
+      expect(prompt).toContain("RUN | ERR | CH0 | Comments\\nOn | Flashing | Off | Configuration fault.");
+      expect(prompt).toContain("ERR | RUN | CH0 | Comments\\nFlashing | On | Off | Hardware fault.");
+      expect(prompt).not.toMatch(/self-test|module stopped/i);
+    }
+  });
+
   it("sends the split LED header with the selected row to generation (#6430 R5 F2)", async () => {
     const chunks = [
       "RUN | ERR | CH0 | Comments",

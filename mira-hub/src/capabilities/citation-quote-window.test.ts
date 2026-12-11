@@ -580,6 +580,53 @@ describe("G01 diagnostic row boundaries", () => {
     }
   });
 
+  it("holds an instruction beside a quoted restriction unless it carries the restriction itself (#6430 R6 F1)", () => {
+    const table = { content: "F003 Power Loss Replace the line reactor.\nF004 UnderVoltage Check the input fuses.\nF005 OverVoltage Extend deceleration time.", sourcePage: 2, sourceUrl: "manual.pdf" };
+    const chunks = [table, { ...table, content: "Check the input fuses only after isolating power." }];
+    const quoted = "Check the input fuses only after isolating power [1].";
+    // Controls: the quoted restriction alone, and beside a sentence that instructs nothing.
+    for (const answer of [quoted, `${quoted} F004 is an undervoltage fault [1].`, `F004 is an undervoltage fault [1]. ${quoted}`]) {
+      expect(citationSupportGaps(answer, chunks, f004Question), answer).toEqual([]);
+    }
+    for (const extra of ["The input fuses should be checked before power is isolated.", "The input fuses should be checked before power is isolated [1].",
+      "Do it before isolating.", "Then do it live.", "Check them live [1].", "The fuses are in the lower cabinet [1]."]) {
+      // Precondition: without the restriction on the page the pair stands, so the hold below is the restriction's.
+      expect(diagnosticRowSupportGaps(`Check the input fuses [1]. ${extra}`, [table], [table], f004Question), extra).toEqual([]);
+      for (const answer of [`${quoted} ${extra}`, `${extra} ${quoted}`]) {
+        expect(citationSupportGaps(answer, chunks, f004Question), answer).toContainEqual(expect.objectContaining({ reason: "row" }));
+        expect(diagnosticRowSupportGaps(answer, chunks, [table], f004Question), answer).toContainEqual(expect.objectContaining({ reason: "row" }));
+      }
+    }
+  });
+
+  it("keeps two LED tables apart when a chunk has no printed position, and attributes nothing it cannot place (#6430 R6 F2)", () => {
+    const at = (content: string, order: number | null) => ({ content, sourceUrl: "manual.pdf", sourcePage: 2, ...(order === null ? {} : { pageChunkOrder: order }) });
+    const first = [at("RUN | ERR | CH0 | Comments", 0), at("Flashing | On | Off | Self-test running.", 1), at("On | Flashing | Off | Configuration fault.", 2)];
+    const second = [at("ERR | RUN | CH0 | Comments", 3), at("On | Flashing | Off | Module stopped.", 4), at("Flashing | On | Off | Hardware fault.", 5)];
+    const prose = at("See the installation chapter for wiring.", null);
+    for (const chunks of [[...first, ...second, prose], [second[1], prose, first[2], second[0], first[1], second[2], first[0]], [prose, ...second, ...first]]) {
+      const text = diagnosticEvidence(chunks, scyQuestion).map((c) => c.content).join("\n");
+      // Each table's ERR-flashing row under its own header; the RUN-flashing rows under neither.
+      expect(text).toContain("RUN | ERR | CH0 | Comments\nOn | Flashing | Off | Configuration fault.");
+      expect(text).toContain("ERR | RUN | CH0 | Comments\nFlashing | On | Off | Hardware fault.");
+      expect(text).not.toMatch(/Self-test|Module stopped|installation chapter/);
+      for (const borrowed of ["This indicates the self-test is running [1].", "The module is stopped [1]."]) {
+        expect(citationSupportGaps(borrowed, chunks, scyQuestion), borrowed).toContainEqual({ citationId: "1", reason: "row" });
+      }
+      for (const own of ["This indicates a configuration fault [1].", "This indicates a hardware fault [1]."]) {
+        expect(citationSupportGaps(own, chunks, scyQuestion), own).toEqual([]);
+      }
+    }
+    // No printed position anywhere and two headers that fit: no row is put under either header,
+    // none reaches the prompt, and an answer giving any of their meanings is held.
+    const unplaced = [first[1], second[0], first[0], second[2], first[2], second[1]].map((chunk) => at(chunk.content, null));
+    const text = diagnosticEvidence(unplaced, scyQuestion).map((c) => c.content).join("\n");
+    expect(text).not.toMatch(/Self-test|Module stopped|Configuration fault|Hardware fault/);
+    for (const answer of ["This indicates the self-test is running [1].", "This indicates a configuration fault [1].", "This indicates a hardware fault [1]."]) {
+      expect(citationSupportGaps(answer, unplaced, scyQuestion), answer).toContainEqual({ citationId: "1", reason: "row" });
+    }
+  });
+
   it("binds split LED rows to their header across a prose chunk or an unknown chunk order (#6430 R6)", () => {
     const [, header, ...rows] = SCY_LED_TABLE.split("\n");
     const note = "The LEDs are on the front panel of the module.";
