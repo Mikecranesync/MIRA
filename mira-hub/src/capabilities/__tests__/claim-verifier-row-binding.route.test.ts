@@ -50,6 +50,7 @@ vi.mock("@/lib/equipment-notebooks", () => domainMock);
 const ragMock = vi.hoisted(() => ({
   retrieveNodeChunks: vi.fn(async () => [] as unknown[]),
   retrieveManualChunks: vi.fn(async () => [] as unknown[]),
+  retrieveCitedPageChunks: vi.fn(async () => [] as unknown[]),
   corpusManufacturers: vi.fn(async () => ["Siemens", "Allen-Bradley", "Automation Direct"]),
   manufacturerFromObservationText: vi.fn((text: string, names: readonly string[]) =>
     names.find((n) => text.toLowerCase().includes(n.toLowerCase())) ?? null,
@@ -425,6 +426,90 @@ describe("G01 diagnostic rows through the notebook POST", () => {
         answerText: expect.stringContaining("Check the input fuses"),
       }));
     }
+  });
+
+  it("withholds an F004 step restricted by a warning only the cited-page read returns (#6430 R9 F4)", async () => {
+    const table = { ...OWN, sourcePage: 2, tableModels: null, content: [
+      "F003 Power Loss Check the input fuses.",
+      "F004 UnderVoltage Monitor incoming AC line voltage.",
+      "F005 OverVoltage Extend deceleration time.",
+    ].join("\n") };
+    const procedure = { ...table, content: "F004 troubleshooting\nCheck the input fuses." };
+    const recovered = (content: string) => [{ content, sourceUrl: table.sourceUrl, sourcePage: 2, docId: table.docId }];
+    const run = async (pageRead: unknown[], check: (stream: string) => void) => {
+      vi.clearAllMocks();
+      retrievalReports(null, [table, procedure]);
+      ragMock.retrieveCitedPageChunks.mockResolvedValueOnce(pageRead);
+      try {
+        return await gateAttrs("PowerFlex 525 F004, what should I check?", "Check the input fuses [1].", check);
+      } finally {
+        ragMock.retrieveCitedPageChunks.mockReset().mockResolvedValue([]);
+      }
+    };
+    const actualRag = await vi.importActual<typeof import("@/lib/manual-rag")>("@/lib/manual-rag");
+    expect(new RegExp(actualRag.CANDIDATE_PATTERN, "i").test("WARNING: Do not check the input fuses.")).toBe(true);
+    // The real read returns only chunks that match its pattern; an unmarked prohibition is not one.
+    expect(new RegExp(actualRag.CANDIDATE_PATTERN, "i").test("Do not check the input fuses.")).toBe(false);
+
+    const attrs = await run(recovered("WARNING: Do not check the input fuses."), (stream) => {
+      expect(stream).not.toContain("Check the input fuses");
+    });
+    expect(attrs["mira.answer_gate.reason"]).toBe("unsupported-specificity:diagnostic-row");
+    expect(domainMock.recordTurn).not.toHaveBeenCalledWith(TENANT_A, NB, expect.objectContaining({
+      answerText: expect.stringContaining("Check the input fuses"),
+    }));
+
+    // Control: a recovered warning about something else leaves the answer as it was.
+    // A recovered chunk that carries fault rows of its own, or a copy of the table with one more
+    // row, does not change which row the answer is bound to.
+    for (const pageRead of [
+      recovered("Do not touch the heatsink while it is hot."),
+      recovered("WARNING: Do not touch the heatsink while it is hot.\nF006 Motor Stall Reduce the load."),
+      recovered(`${table.content}\nF006 Motor Stall Reduce the load.`),
+      [table, procedure],
+      [],
+    ]) {
+      const ok = await run(pageRead, (stream) => {
+        expect(stream).toContain("Check the input fuses");
+      });
+      expect(ok["mira.answer_gate.reason"]).not.toBe("unsupported-specificity:diagnostic-row");
+      expect(domainMock.recordTurn).toHaveBeenCalledWith(TENANT_A, NB, expect.objectContaining({
+        answerStatus: "answered",
+        answerText: expect.stringContaining("Check the input fuses"),
+      }));
+    }
+  });
+
+  it.each([
+    "PowerFlex 525 F004, what should I check?",
+    "PowerFlex 525 F004 tripped. What should I check before I restart the drive?",
+  ])("a recovered warning withholds exactly as a retrieved one does, hazard banner included (#6430 R9 F4) — %s", async (question) => {
+    const table = { ...OWN, sourcePage: 2, tableModels: null, content: [
+      "F003 Power Loss Check the input fuses.",
+      "F004 UnderVoltage Monitor incoming AC line voltage.",
+      "F005 OverVoltage Extend deceleration time.",
+    ].join("\n") };
+    const procedure = { ...table, content: "F004 troubleshooting\nCheck the input fuses." };
+    const prohibition = { ...table, content: "WARNING: Do not check the input fuses." };
+    const saved = async (retrieved: unknown[], pageRead: unknown[]) => {
+      vi.clearAllMocks();
+      retrievalReports(null, retrieved as never);
+      ragMock.retrieveCitedPageChunks.mockResolvedValueOnce(pageRead);
+      try {
+        await gateAttrs(question, "Check the input fuses [1].");
+      } finally {
+        ragMock.retrieveCitedPageChunks.mockReset().mockResolvedValue([]);
+      }
+      return (domainMock.recordTurn.mock.calls.at(-1) as unknown as unknown[])[2] as { answerText: string; answerStatus: string };
+    };
+    const whenRetrieved = await saved([table, procedure, prohibition], []);
+    expect(whenRetrieved.answerText).not.toContain("Check the input fuses");
+    if (/restart/.test(question)) expect(whenRetrieved.answerText).not.toMatch(/^I can't verify/);
+    expect(await saved([table, procedure], [prohibition])).toEqual(whenRetrieved);
+    // Control on the same question: an unrelated recovered warning changes nothing.
+    const plain = await saved([table, procedure], []);
+    expect(plain.answerText).toContain("Check the input fuses");
+    expect(await saved([table, procedure], [{ ...table, content: "Do not touch the heatsink while it is hot." }])).toEqual(plain);
   });
 
   it("streams the F004 procedure step when the same page's other chunk negates something else (#6430 F1 control)", async () => {

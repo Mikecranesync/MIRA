@@ -6347,6 +6347,8 @@ async function handleChatTurn(
         answerText = specificityFallback(null, { manualSearchRunning: fallbackSearchRunning });
       }
 
+      const draftBeforeBanner = answerText;
+
       // #5466: the ratings floor replaces the draft but the turn's hazard still stands, so its banner stays.
       // ADR-0040: the same holds when the specificity floor withholds an unsupported value — the
       // replacement is a "can't verify that detail" line, not a safety text, so the hazard banner
@@ -6396,6 +6398,23 @@ async function handleChatTurn(
         } catch (err) {
           console.warn("[notebook-chat] cited-page read failed (notice from retrieved chunks only):", err instanceof Error ? err.message : err);
         }
+      }
+
+      // #6430 R9 F4: a warning the cited-page read recovered restricts the row's step exactly as a
+      // retrieved one does. The draft is judged again with the recovered chunks before anything is
+      // released or written; the cited evidence and its numbering are unchanged. The rejected
+      // answer takes the same path as the check above: the fallback line, under the hazard banner.
+      // Only a turn whose diagnostic rows were selected is judged again: its draft is held until
+      // validation (`gate` above), so nothing has been released. Any other turn may already have
+      // streamed its prose, and recovered chunks never start a row check it did not have.
+      const recoveredChunks = citedPageChunks.filter((c) =>
+        !rawChunks.some((r) => r.sourceUrl === c.sourceUrl && r.sourcePage === c.sourcePage && r.content.trim() === c.content.trim()));
+      if (recoveredChunks.length > 0 && !outputRejected && chunks !== rawChunks &&
+        diagnosticRowSupportGaps(draftBeforeBanner, [...rawChunks, ...recoveredChunks], chunks, message).length > 0) {
+        outputRejected = { kind: "unsupported_specificity", violation: "unsupported-specificity:diagnostic-row" };
+        answerText = specificityFallback(null, { manualSearchRunning: fallbackSearchRunning });
+        if (flagBanner) answerText = `${flagBanner}\n\n${answerText}`;
+        citedPageChunks = [];
       }
 
       // A rollback stream that is still holding its citation suffix has
