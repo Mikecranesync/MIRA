@@ -913,8 +913,9 @@ def lookup_oem_fault(
     """Look up cite-verified OEM fault codes and corrective actions (read-only).
 
     Runs OSHA 1910.147 / NFPA 70E / fuel-gas safety screening before reading the
-    canonical OEM pack database. Returns verbatim manual excerpts and exact PDF
-    page references, or ``status="not_found"`` when no grounded entry exists.
+    canonical OEM pack database. Returns structured equipment facts and exact PDF
+    page references (omitting verbatim OEM prose under ``external_readonly``), or
+    ``status="not_found"`` when no grounded entry exists.
     """
     from oem_pack_store import lookup_oem_fault as _lookup_oem_fault
 

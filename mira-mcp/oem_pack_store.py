@@ -7,12 +7,15 @@ gated by ``mira_safety_guard.evaluate`` before any database access.
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import re
 import sqlite3
 import sys
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 ADVISORY = (
     "Confirm the exact equipment model and manual revision before acting. "
@@ -220,9 +223,12 @@ def _search_kinds(
     limit: int = 5,
     db_path: str | Path | None = None,
 ) -> dict[str, Any]:
+    external = _is_external_projection()
+    advisory = EXTERNAL_ADVISORY if external else ADVISORY
+
     combined = " ".join(part for part in (manufacturer, model, code, query) if part).strip()
     if not combined:
-        return {"status": "not_found", "hits": [], "advisory": ADVISORY}
+        return {"status": "not_found", "hits": [], "advisory": advisory}
 
     verdict = screen_safety(combined)
     if verdict["action"] == "BLOCK":
@@ -230,7 +236,7 @@ def _search_kinds(
             "status": "safety_stop",
             "safety": verdict,
             "hits": [],
-            "advisory": ADVISORY,
+            "advisory": advisory,
         }
 
     safety_notice = verdict if verdict["action"] == "WARN" else None
@@ -239,10 +245,14 @@ def _search_kinds(
     if path is None:
         return {
             "status": "unavailable",
-            "error": "OEM pack database not configured (set MIRA_OEM_PACK_DB)",
+            "error": (
+                "OEM pack database unavailable"
+                if external
+                else "OEM pack database not configured (set MIRA_OEM_PACK_DB)"
+            ),
             "safety_notice": safety_notice,
             "hits": [],
-            "advisory": ADVISORY,
+            "advisory": advisory,
         }
 
     tokens = _tokenize(combined)
@@ -252,7 +262,7 @@ def _search_kinds(
             "pack_sha256": _pack_sha256(path),
             "safety_notice": safety_notice,
             "hits": [],
-            "advisory": ADVISORY,
+            "advisory": advisory,
         }
 
     bounded_limit = max(1, min(int(limit), 20))
@@ -263,12 +273,17 @@ def _search_kinds(
     try:
         conn = _open_readonly(path)
     except sqlite3.Error as exc:
+        logger.warning("OEM pack database unreadable: %s", exc)
         return {
             "status": "unavailable",
-            "error": f"OEM pack database unreadable: {exc}",
+            "error": (
+                "OEM pack database unreadable"
+                if external
+                else f"OEM pack database unreadable: {exc}"
+            ),
             "safety_notice": safety_notice,
             "hits": [],
-            "advisory": ADVISORY,
+            "advisory": advisory,
         }
     try:
         cols = _fts_columns(conn)
@@ -318,18 +333,21 @@ def _search_kinds(
         if not rows:
             rows = _run_fts(include_body=True)
     except sqlite3.Error as exc:
+        logger.warning("OEM pack database query failed: %s", exc)
         return {
             "status": "unavailable",
-            "error": f"OEM pack database query failed: {exc}",
+            "error": (
+                "OEM pack database query failed"
+                if external
+                else f"OEM pack database query failed: {exc}"
+            ),
             "safety_notice": safety_notice,
             "hits": [],
-            "advisory": ADVISORY,
+            "advisory": advisory,
         }
     finally:
         conn.close()
 
-    external = _is_external_projection()
-    advisory = EXTERNAL_ADVISORY if external else ADVISORY
     hits = [_format_hit(r, external=external) for r in rows]
     return {
         "status": "ok" if hits else "not_found",
@@ -386,10 +404,13 @@ def swap_equipment_crosswalk(
     db_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """Map equivalent fault codes and commissioning parameters between two OEM models."""
+    external = _is_external_projection()
+    advisory = EXTERNAL_ADVISORY if external else ADVISORY
+
     src = source_model.strip()
     tgt = target_model.strip()
     if not src or not tgt:
-        return {"status": "not_found", "pairs": [], "advisory": ADVISORY}
+        return {"status": "not_found", "pairs": [], "advisory": advisory}
 
     verdict = screen_safety(f"Swap {src} to {tgt} {code}".strip())
     if verdict["action"] == "BLOCK":
@@ -397,7 +418,7 @@ def swap_equipment_crosswalk(
             "status": "safety_stop",
             "safety": verdict,
             "pairs": [],
-            "advisory": ADVISORY,
+            "advisory": advisory,
         }
     safety_notice = verdict if verdict["action"] == "WARN" else None
 
@@ -405,10 +426,14 @@ def swap_equipment_crosswalk(
     if path is None:
         return {
             "status": "unavailable",
-            "error": "OEM pack database not configured (set MIRA_OEM_PACK_DB)",
+            "error": (
+                "OEM pack database unavailable"
+                if external
+                else "OEM pack database not configured (set MIRA_OEM_PACK_DB)"
+            ),
             "safety_notice": safety_notice,
             "pairs": [],
-            "advisory": ADVISORY,
+            "advisory": advisory,
         }
 
     code_norm = code.strip().lower()
@@ -417,12 +442,17 @@ def swap_equipment_crosswalk(
     try:
         conn = _open_readonly(path)
     except sqlite3.Error as exc:
+        logger.warning("OEM pack database unreadable: %s", exc)
         return {
             "status": "unavailable",
-            "error": f"OEM pack database unreadable: {exc}",
+            "error": (
+                "OEM pack database unreadable"
+                if external
+                else f"OEM pack database unreadable: {exc}"
+            ),
             "safety_notice": safety_notice,
             "pairs": [],
-            "advisory": ADVISORY,
+            "advisory": advisory,
         }
     try:
         rows = conn.execute(
@@ -469,18 +499,21 @@ def swap_equipment_crosswalk(
             ),
         ).fetchall()
     except sqlite3.Error as exc:
+        logger.warning("OEM pack database query failed: %s", exc)
         return {
             "status": "unavailable",
-            "error": f"OEM pack database query failed: {exc}",
+            "error": (
+                "OEM pack database query failed"
+                if external
+                else f"OEM pack database query failed: {exc}"
+            ),
             "safety_notice": safety_notice,
             "pairs": [],
-            "advisory": ADVISORY,
+            "advisory": advisory,
         }
     finally:
         conn.close()
 
-    external = _is_external_projection()
-    advisory = EXTERNAL_ADVISORY if external else ADVISORY
     pairs = [_format_pair(r, external=external) for r in rows]
     return {
         "status": "ok" if pairs else "not_found",

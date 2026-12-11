@@ -346,12 +346,13 @@ def test_external_readonly_profile_hides_ops_and_write_tools():
     for name in ("lookup_oem_fault", "lookup_oem_spec", "swap_equipment_crosswalk"):
         assert mcp_profile.is_tool_enabled(name, "external_readonly") is True
 
-    # Internal ops agents and write/mutation tools are strictly hidden
+    # Internal ops agents, local-filesystem vision tools, and write/mutation tools are strictly hidden
     for forbidden in (
         "run_kb_builder",
         "run_prompt_optimizer",
         "run_infra_guardian",
         "get_agent_status",
+        "kg_extract_schematic",
         "diagnostic_record_case",
         "cmms_write_work_order",
         "cmms_create_work_order",
@@ -450,3 +451,56 @@ def test_external_readonly_matches_shared_safety_verdict(case, monkeypatch):
         assert response["status"] == "safety_stop"
         assert response["safety"] == verdict
         assert response["hits"] == []
+        assert response["advisory"] == store.EXTERNAL_ADVISORY
+
+
+def test_external_readonly_advisory_and_error_sanitization_on_early_returns(tmp_path, monkeypatch):
+    monkeypatch.setenv("MIRA_MCP_PROFILE", " EXTERNAL_READONLY ")
+    monkeypatch.delenv("MIRA_OEM_PACK_DB", raising=False)
+
+    # Empty query -> not_found with EXTERNAL_ADVISORY
+    empty = store.lookup_oem_fault("   ")
+    assert empty["status"] == "not_found"
+    assert empty["advisory"] == store.EXTERNAL_ADVISORY
+
+    # Stop-words-only query -> not_found with EXTERNAL_ADVISORY
+    db = _build_fixture_db(tmp_path / "packs.db")
+    stopwords = store.lookup_oem_fault("what is the fault code", db_path=db)
+    assert stopwords["status"] == "not_found"
+    assert stopwords["advisory"] == store.EXTERNAL_ADVISORY
+
+    # Missing DB -> generic unavailable error with EXTERNAL_ADVISORY (no env var hint)
+    unavail = store.lookup_oem_fault("overcurrent", db_path=tmp_path / "missing.db")
+    assert unavail["status"] == "unavailable"
+    assert unavail["advisory"] == store.EXTERNAL_ADVISORY
+    assert "MIRA_OEM_PACK_DB" not in unavail["error"]
+
+    # Corrupt DB -> generic error without leaking raw sqlite exception or path
+    corrupt = tmp_path / "corrupt.db"
+    corrupt.write_text("not a sqlite file", encoding="utf-8")
+    broken = store.lookup_oem_fault("overcurrent", db_path=corrupt)
+    assert broken["status"] == "unavailable"
+    assert broken["advisory"] == store.EXTERNAL_ADVISORY
+    assert broken["error"] == "OEM pack database query failed"
+
+    # Crosswalk empty + safety_stop before DB open
+    empty_swap = store.swap_equipment_crosswalk("", "GS10")
+    assert empty_swap["status"] == "not_found"
+    assert empty_swap["advisory"] == store.EXTERNAL_ADVISORY
+
+    def reject_db(*_args, **_kwargs):
+        pytest.fail("Blocked crosswalk must stop before database resolution")
+
+    monkeypatch.setattr(store, "resolve_pack_db_path", reject_db)
+    block_input = next(
+        case["input"] for case in _shared_safety_cases() if case["expected"]["action"] == "BLOCK"
+    )
+    blocked_swap = store.swap_equipment_crosswalk("PowerFlex 525", "GS10", code=block_input)
+    assert blocked_swap["status"] == "safety_stop"
+    assert blocked_swap["pairs"] == []
+    assert blocked_swap["advisory"] == store.EXTERNAL_ADVISORY
+
+    # Invalid profile fails closed even on empty input
+    monkeypatch.setenv("MIRA_MCP_PROFILE", "bogus_profile")
+    with pytest.raises(ValueError, match="Unsupported MIRA_MCP_PROFILE"):
+        store.lookup_oem_fault("")

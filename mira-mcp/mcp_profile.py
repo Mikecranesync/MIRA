@@ -20,9 +20,10 @@ VALID_PROFILES = frozenset({"internal", "external_readonly"})
 
 # Explicit read-only allowlist for external customer / partner deployments.
 # Internal ops agents (run_kb_builder, run_prompt_optimizer, run_infra_guardian,
-# get_agent_status) and all write/mutation tools (diagnostic_record_case,
-# cmms_write_work_order, cmms_create_work_order, cmms_complete_work_order,
-# create_asset_from_nameplate) are intentionally excluded.
+# get_agent_status), local-filesystem/LLM-amplifying tools (kg_extract_schematic),
+# and all write/mutation tools (diagnostic_record_case, cmms_write_work_order,
+# cmms_create_work_order, cmms_complete_work_order, create_asset_from_nameplate)
+# are intentionally excluded.
 EXTERNAL_READONLY_TOOLS: frozenset[str] = frozenset(
     {
         # ALLDATA OEM knowledge & Rosetta Stone crosswalk
@@ -40,7 +41,7 @@ EXTERNAL_READONLY_TOOLS: frozenset[str] = frozenset(
         "cmms_get_asset",
         "cmms_list_pm_schedules",
         "cmms_health",
-        # Read-only UNS / Knowledge Graph / schematic analysis
+        # Read-only UNS / Knowledge Graph views
         "mira_browse_namespace",
         "mira_get_equipment",
         "kg_maintenance_context",
@@ -48,7 +49,6 @@ EXTERNAL_READONLY_TOOLS: frozenset[str] = frozenset(
         "kg_root_cause_chain",
         "kg_traverse_chain",
         "kg_flag_pm_mismatches",
-        "kg_extract_schematic",
     }
 )
 
