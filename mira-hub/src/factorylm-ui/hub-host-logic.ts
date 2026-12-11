@@ -700,6 +700,9 @@ export function detailQueryFor(sel: HubSelection): string {
   return `?threadId=${encodeURIComponent(sel.threadId)}`;
 }
 
+type NotebookSourceProvenance = Pick<NotebookSource, "docId" | "matchState">
+  & Partial<Pick<NotebookSource, "sourceRole" | "matchEvidence">>;
+
 /** Server-owned identity → shell meta. `identityConfirmed` is true only when the
  *  notebook's identity is user-confirmed/verified AND the binding is confirmed.
  *  `sources` (the notebook's loaded sources) become `notebookDocIds`, which the
@@ -710,7 +713,7 @@ export function metaFor(
   sel: HubSelection,
   tenantId: string | null,
   capturedAt: string,
-  sources?: readonly (Pick<NotebookSource, "docId" | "matchState"> & Partial<Pick<NotebookSource, "sourceRole">>)[],
+  sources?: readonly NotebookSourceProvenance[],
 ): HubNotebookMeta {
   const asset = nb.asset
     ? { id: nb.asset.entityId, name: machineNameFor(nb), unsPath: null }
@@ -732,7 +735,7 @@ export function metaFor(
     confirmedIdentity: identitySettled && nb.manufacturer && nb.model ? { manufacturer: nb.manufacturer, model: nb.model } : null,
     ...(sources ? {
       notebookDocIds: notebookSourceDocIds(sources),
-      notebookManualDocIds: notebookSourceDocIds(sources.filter((source) => source.sourceRole === "manual")),
+      notebookManualDocIds: notebookManualDocIds(sources),
     } : {}),
     capturedAt,
   };
@@ -777,6 +780,20 @@ export function reloadIfStillSelected(
  *  "this notebook's sources" (#4025). A rejected match was never one. */
 export function notebookSourceDocIds(sources: readonly Pick<NotebookSource, "docId" | "matchState">[]): string[] {
   return sources.filter((s) => s.docId !== "" && s.matchState !== "rejected").map((s) => s.docId);
+}
+
+/** Manual acquisition records its provenance on the server. The legacy
+ *  source role alone is ambiguous: composer uploads also use "manual". */
+export function notebookManualDocIds(sources: readonly NotebookSourceProvenance[]): string[] {
+  return notebookSourceDocIds(sources.filter(({ sourceRole, matchState, matchEvidence }) => {
+    if (sourceRole !== "manual" || (matchState !== "user_confirmed" && matchState !== "verified")) return false;
+    if (!matchEvidence || typeof matchEvidence !== "object") return false;
+    const { discoveryUrl, finalUrl, decisionMethod } = matchEvidence as Record<string, unknown>;
+    return typeof discoveryUrl === "string" && discoveryUrl.length > 0 &&
+      typeof finalUrl === "string" && finalUrl.length > 0 &&
+      typeof decisionMethod === "string" && decisionMethod.length > 0 &&
+      decisionMethod !== "pending_applicability_check";
+  }));
 }
 
 type RetainedTurnAnchor = {

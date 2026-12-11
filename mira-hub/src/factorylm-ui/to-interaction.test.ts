@@ -874,6 +874,17 @@ describe("Hub groundedness badge (N08)", () => {
     expect(labels([citation])).toEqual(Array(2).fill("Cited from your manual p.47"));
   });
 
+  it("uses the source card's printed locator without changing its PDF navigation", () => {
+    vi.stubEnv("NEXT_PUBLIC_GROUNDEDNESS_BADGE_ENABLED", "true");
+    const numbered = { ...citation, page: 139, pageLabel: "4-69", fileId: "original" };
+    const labelOnly = { ...citation, page: null, pageLabel: "4–69", sourceUrl: "https://manufacturer.example/manual.pdf" };
+    expect(labels([numbered])).toEqual(Array(2).fill("Cited from your manual p.4-69"));
+    expect(sourceFor(numbered, "turn-1-a")).toMatchObject({ locator: "p. 4-69", href: expect.stringContaining("page=139") });
+    expect(labels([labelOnly])).toEqual(Array(2).fill("Cited from your manual p.4-69"));
+    expect(sourceFor(labelOnly, "turn-1-a")).toMatchObject({ locator: "p. 4-69", href: labelOnly.sourceUrl });
+    expect(labels([numbered, { ...numbered, page: 136, pageLabel: "4-9" }])).toEqual(Array(2).fill("Cited from your manual pp.4-9, 4-69"));
+  });
+
   it("offers an upload on completed general guidance without cites", () => {
     vi.stubEnv("NEXT_PUBLIC_GROUNDEDNESS_BADGE_ENABLED", "true");
     expect(labels([], "general_reasoning")).toEqual(Array(2).fill("General guidance — upload manual for exact parameters"));

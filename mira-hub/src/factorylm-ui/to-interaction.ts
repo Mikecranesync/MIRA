@@ -164,13 +164,14 @@ function groundednessLabel(
   }
   const docId = citations[0]?.docId;
   if (kind !== "oem_documentation" || !docId || !manualDocIds?.includes(docId)) return;
-  const pages = new Set<number>();
+  const pages = new Set<string>();
   for (const citation of citations) {
-    const { page } = citation;
-    if (citation.docId !== docId || citation.originFileId || page === null || !Number.isSafeInteger(page) || page < 1) return;
-    pages.add(page);
+    const page = citationDisplayPage(citation);
+    if (citation.docId !== docId || citation.originFileId || page === null ||
+        (typeof page === "number" && (!Number.isSafeInteger(page) || page < 1))) return;
+    pages.add(String(page));
   }
-  const ordered = [...pages].sort((a, b) => a - b);
+  const ordered = [...pages].sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
   return `Cited from your manual ${ordered.length === 1 ? "p." : "pp."}${ordered.join(", ")}`;
 }
 
