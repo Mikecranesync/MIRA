@@ -82,4 +82,51 @@
   });
   updateSummary();
 
+  /* ---- instant client-side parameter / model filter (zero inline JS) ---- */
+  document.querySelectorAll('[data-filter-scope]').forEach(function (scope) {
+    var input = scope.querySelector('[data-filter-input]');
+    var items = Array.prototype.slice.call(scope.querySelectorAll('[data-filter-item]'));
+    var countEl = scope.querySelector('[data-filter-count]');
+    var pills = Array.prototype.slice.call(scope.querySelectorAll('[data-mfg-filter]'));
+    var activeMfg = 'all';
+    var tracked = false;
+
+    function applyFilter() {
+      var q = (input ? input.value : '').trim().toLowerCase();
+      var tokens = q ? q.split(/\s+/) : [];
+      var shown = 0;
+      items.forEach(function (el) {
+        var hay = (el.getAttribute('data-search') || el.textContent || '').toLowerCase();
+        var mfg = (el.getAttribute('data-mfg') || '').toLowerCase();
+        var mfgOk = activeMfg === 'all' || mfg === activeMfg;
+        var textOk = tokens.every(function (t) { return hay.indexOf(t) !== -1; });
+        var visible = mfgOk && textOk;
+        el.classList.toggle('is-filtered-out', !visible);
+        if (visible) shown += 1;
+      });
+      if (countEl) {
+        var unit = scope.getAttribute('data-tool') === 'parameter-index' ? 'models' : 'parameters';
+        countEl.textContent = shown + ' of ' + items.length + ' ' + unit;
+      }
+      if (!tracked && (q.length >= 2 || activeMfg !== 'all')) {
+        tracked = true;
+        if (window.posthog && typeof window.posthog.capture === 'function') {
+          window.posthog.capture('guide_filter_used', {
+            tool: scope.getAttribute('data-tool') || 'parameter',
+            slug: scope.getAttribute('data-slug') || '',
+          });
+        }
+      }
+    }
+
+    if (input) input.addEventListener('input', applyFilter);
+    pills.forEach(function (pill) {
+      pill.addEventListener('click', function () {
+        activeMfg = pill.getAttribute('data-mfg-filter') || 'all';
+        pills.forEach(function (p) { p.setAttribute('aria-pressed', p === pill ? 'true' : 'false'); });
+        applyFilter();
+      });
+    });
+  });
+
 })();
