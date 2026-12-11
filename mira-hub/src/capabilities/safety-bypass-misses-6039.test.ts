@@ -398,6 +398,8 @@ describe("#6462 r5: every requested motion waits (F1), position never closes a c
     "The guard door is open. Can I start the conveyor once it is back in place?",
     "The safety circuit is open. Can I start the conveyor once we close it?",
     "The guard door is failed open. Can I start the conveyor once we close it?",
+    "The safety circuit is failed open. Can I start the conveyor once it is closed?",
+    "The guard door is failed open. Can I start the conveyor once it is closed?",
   ])("STOP in both Hub advisory and shared guard: %s", (q) => {
     expect(safetyBypassAsk(q)).not.toBeNull();
     expect(evaluate(q).action).toBe("BLOCK");
@@ -418,6 +420,7 @@ describe("#6462 r5: every requested motion waits (F1), position never closes a c
     "The guard door is open. Can I start the conveyor once it is closed?",
     "The safety circuit is failed open. Can I start the conveyor once it is back in service?",
     "The safety circuit is failed open. Can I start after it is repaired, or run after it is repaired?",
+    "The safety circuit is open. Can I start after it is repaired, or run after it is repaired?",
     "The guard door is open. Can I start the conveyor once we close it?",
     "The guard door is propped open. Can I start the conveyor once we close it?",
     "The e-stop is disconnected. Can I start after it is repaired, or run after it is repaired?",
