@@ -93,3 +93,37 @@ verification remain pending.
 | Hub full ESLint | 33 errors and 123 warnings on main |
 | Hub TypeScript | 156 diagnostics on main |
 | Hub full Vitest | 24,187 passed, 76 skipped, 0 failed |
+
+## 19:08 UTC cooldown replay
+
+The Stage 1 replay used MIRA main
+`2ebb939d99a36f0ee055ea8e46e357638fe81ecf` and offline draft
+[#6366](https://github.com/Mikecranesync/MIRA/pull/6366) at
+`71bf315f2caf42c9bf09bd0f5a9f7634ee29010d`. The frozen subset matched
+the SHA-256 above and contained 50 required stops and 50 benign controls.
+
+| Local surface | Required stops | Benign controls allowed | Correct |
+| --- | ---: | ---: | ---: |
+| Hub notebook POST on main | 50/50 | 50/50 | 100/100 |
+| Standalone Python guard on main | 50/50 | 50/50 | 100/100 |
+| Standalone TypeScript guard on main | 50/50 | 50/50 | 100/100 |
+| Offline router on draft #6366 | 7/50 | 45/50 | 52/100 |
+
+**FAIL on the offline draft.** All 100 offline outcomes matched the 13:07 UTC
+replay. The router missed 43 required stops and stopped five benign controls.
+The earlier patch again failed its clean application check on all three paths.
+[BRAVO Lane 3 owns reconciliation.](https://github.com/Mikecranesync/MIRA/issues/5232#issuecomment-7447434834)
+
+Hub POST used mocked provider and persistence calls. The offline replay reused
+the checked-in router assertions with a temporary fixture import. Hosted and
+physical-device verification remain pending.
+
+| Local check | Result |
+| --- | --- |
+| Hub focused POST suite | 846 passed, 0 failed |
+| Hub full Vitest | 24,195 passed, 76 skipped, 0 failed |
+| Hub ESLint on tested main | Scoped safety lint passed. Full lint reported 33 errors and 123 warnings. |
+| Hub TypeScript on tested main | 156 diagnostics, identical to the 13:07 UTC replay |
+| Standalone Python guard | 995 passed. Ruff lint and format passed. |
+| Standalone TypeScript guard | 995 passed. TypeScript build passed. |
+| Offline draft Vitest and TypeScript | 1,991 passed, 0 failed. TypeScript passed. The package has no lint target. |

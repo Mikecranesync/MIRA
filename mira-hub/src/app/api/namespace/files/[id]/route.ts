@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { sessionOr401 } from "@/lib/session";
 import { withTenantContext } from "@/lib/tenant-context";
+import pool from "@/lib/db";
+import { PDF_PROBE_BYTES, storedFileIsPdf, type IngestRecord } from "@/capabilities/stored-pdf";
 
 export const dynamic = "force-dynamic";
 
@@ -9,6 +11,7 @@ interface FileContentRow {
   filename: string;
   mime_type: string;
   content: Buffer;
+  upload_id: string | null;
 }
 
 // Raster images render inline (thumbnails + click-to-view in the filing
@@ -24,15 +27,38 @@ const INLINE_MIME_SAFELIST = new Set([
   "application/pdf",
 ]);
 
-// #6513: a PDF sent with no browser type is stored as application/octet-stream
-// and was served as a download, so a citation could not open at its page. Only
-// that generic type is re-read, from the bytes: a PDF header within the first
-// 1024 bytes (where PDF readers look for it) serves it as a PDF. Every other
-// stored type is served exactly as stored.
-const PDF_HEADER = Buffer.from("%PDF-");
-function servedType(mimeType: string, content: Buffer): string {
-  if (mimeType !== "application/octet-stream") return mimeType;
-  return content.subarray(0, 1024).includes(PDF_HEADER) ? "application/pdf" : mimeType;
+// #6513/#6515/#6516: a PDF stored under another type (no browser type, or
+// text/plain) is served as a PDF so a citation opens at its page, using the
+// same decision as pending-manual recovery (stored-pdf.ts): an indexed file by
+// its document's ingest record, an unindexed one by its PDF structure. A text
+// note is served exactly as stored, whatever its bytes quote.
+function servedType(row: FileContentRow, ingest: IngestRecord | null): string {
+  if (row.mime_type === "application/pdf") return row.mime_type;
+  const pdf = storedFileIsPdf({
+    mimeType: row.mime_type,
+    filename: row.filename,
+    indexed: row.upload_id !== null,
+    ingest,
+    head: row.content.subarray(0, PDF_PROBE_BYTES),
+    tail: row.content.subarray(Math.max(0, row.content.length - PDF_PROBE_BYTES)),
+  });
+  return pdf ? "application/pdf" : row.mime_type;
+}
+
+/** The incoming name and type the file's document was ingested under (owner pool: no tenant-role grant on hub_uploads). */
+async function ingestRecordOf(tenantId: string, uploadId: string | null): Promise<IngestRecord | null> {
+  if (!uploadId) return null;
+  try {
+    const r = await pool.query<{ filename: string; mime_type: string | null }>(
+      `SELECT filename, mime_type FROM hub_uploads WHERE tenant_id = $1 AND id = $2::uuid`,
+      [tenantId, uploadId],
+    );
+    const row = r.rows[0];
+    return row ? { filename: row.filename, mimeType: row.mime_type } : null;
+  } catch (err) {
+    console.warn("[api/namespace/files/:id GET] ingest record lookup skipped", err);
+    return null;
+  }
 }
 
 export async function GET(
@@ -53,7 +79,7 @@ export async function GET(
   try {
     const row = await withTenantContext(ctx.tenantId, async (c) => {
       const res = await c.query<FileContentRow>(
-        `SELECT id, filename, mime_type, content
+        `SELECT id, filename, mime_type, content, upload_id::text AS upload_id
          FROM namespace_direct_uploads
          WHERE id = $1 AND tenant_id = $2`,
         [id, ctx.tenantId],
@@ -66,7 +92,8 @@ export async function GET(
     }
 
     const safeFilename = encodeURIComponent(row.filename).replace(/%20/g, " ");
-    const contentType = servedType(row.mime_type, row.content);
+    const ingest = row.mime_type === "application/pdf" ? null : await ingestRecordOf(ctx.tenantId, row.upload_id);
+    const contentType = servedType(row, ingest);
     const disposition = INLINE_MIME_SAFELIST.has(contentType) ? "inline" : "attachment";
     return new Response(new Uint8Array(row.content), {
       status: 200,
