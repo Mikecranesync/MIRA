@@ -1373,11 +1373,13 @@ _DEADLINE_READ_STAGE = {
 def _unread_candidate_detail(candidate: dict, *, other_candidates_rejected: bool = False) -> str:
     """Describe the recorded failure without exposing provider diagnostics as copy."""
     judgement = candidate.get("judge") or {}
-    status, reason = judgement.get("status"), judgement.get("reason")
+    status_value, reason_value = judgement.get("status"), judgement.get("reason")
+    status = status_value if isinstance(status_value, str) else ""
+    reason = reason_value if isinstance(reason_value, str) else ""
     detail = _UNREAD_REASON_DETAIL.get((status, reason)) or _UNREAD_STATUS_DETAIL.get(
         status, "Could not verify the candidate"
     )
-    if status == "interrupted" and isinstance(reason, str):
+    if status == "interrupted":
         cutoff, _, stage = reason.partition("_during_")
         if cutoff in ("search_deadline", "upgrade_deadline") and stage in _DEADLINE_READ_STAGE:
             detail = f"Manual search ran out of time while {_DEADLINE_READ_STAGE[stage]}"
