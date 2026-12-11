@@ -7,18 +7,10 @@ MIRA tracks migration rollback compatibility in ``tools/migration_compat.txt``
 ``tools/rollback_candidates.py``). Previously no CI step parsed SQL to verify
 that an ``expand`` (or unlabelled) migration is actually additive.
 
-This checker closes that gap using Python's standard library only:
-  - Strips SQL line comments (``-- ...``), nested PostgreSQL block comments
-    (``/* ... /* ... */ ... */``), single-quoted literals (``'...'``, ``E'...'``),
-    non-``DO`` dollar-quoted literals, and double-quoted identifiers while
-    preserving exact line numbers.
-  - Inspects executable SQL inside ``DO $$ ... $$`` blocks.
-  - Permits destructive DDL **only** when the file is explicitly labelled
-    ``contract`` in ``tools/migration_compat.txt`` with a matching SHA-256.
-  - Permits MIRA's idempotent CHECK-widening pattern
-    (``ALTER TABLE t DROP CONSTRAINT [IF EXISTS] c; ALTER TABLE t ADD CONSTRAINT c CHECK (...)``),
-    whose value-set monotonicity is guarded by ``tools/check_migration_check_drift.py``.
-
+The checker masks data literals and quoted identifiers before inspecting SQL
+and supported PL/pgSQL DO bodies. Unproved changes to existing write
+constraints and opaque procedure execution require an exact contract label.
+The release baseline preserves specific checks already reviewed on main.
 Usage:
   python3 tools/ci/check_expand_only_migration.py <file1.sql> [file2.sql ...]
   python3 tools/ci/check_expand_only_migration.py --verify-expand-ledger
@@ -38,7 +30,43 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from rollback_candidates import parse_labels  # noqa: E402
+
 DEFAULT_COMPAT_PATH = Path("tools/migration_compat.txt")
+
+# These exact migrations were already reviewed as expand before this gate.
+# Keep the exception scoped to their write constraints, not other SQL rules.
+_HISTORICAL_CONSTRAINTS = {
+    "106_guided_procedure_sessions_one_running.sql": (
+        "05c91799a624d73d7bf72c5730ae79b82e8af17f9ef783bfdaeab91f21e72460",
+        {"drop-constraint-unpaired", "add-write-constraint", "create-unique-index"},
+    ),
+    "107_pilot_access.sql": (
+        "bd2be38f413af32db8ce92b0ec7ad02e8bad12b542b63d52af402ebc0549ab26",
+        {"add-write-constraint"},
+    ),
+    "112_notebook_domain_events_notebook_fk.sql": (
+        "0b0d67ad8726b7fc85dc082bc16cefca09aabc978952e391eb9b5b66630333dd",
+        {"add-write-constraint"},
+    ),
+    "113_asset_observations.sql": (
+        "70014dde587a875ad7028ea7ce16cff9865d14f798d4929ad08d7aede1e51fdb",
+        {"drop-constraint-unpaired", "add-write-constraint"},
+    ),
+    "114_living_work_sheet.sql": (
+        "4bb2bcf9b2be0eae299ccdeb6eb531ddbf2d502d552de17e1a869211c22a079a",
+        {"drop-constraint-unpaired", "add-write-constraint"},
+    ),
+    "115_bench_components.sql": (
+        "4b23ca7facb0a884fa09e753e0288d30168cb13a01205e467302d768577e9c25",
+        {"add-write-constraint"},
+    ),
+    "120_shift_passdown_evidence.sql": (
+        "01fa16a0cd80484c2ccdb64cc7f4925107309a5c114a8da810e0c301297c229b",
+        {"add-write-constraint"},
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -58,9 +86,13 @@ class Violation:
 
 
 _DOLLAR_TAG_RE = re.compile(r"\$([A-Za-z_][A-Za-z0-9_]*)?\$")
-_PREV_WORD_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*$")
-_IDENT = r"(?:[A-Za-z_][A-Za-z0-9_$]*|\"[^\"]*\")"
+_IDENT = r"(?:[^\W\d]|_)[\w$]*"
 _QUAL_IDENT = rf"(?:{_IDENT}\s*\.\s*)?{_IDENT}"
+_DO_HEAD_RE = re.compile(r"\s*DO(?:\s+LANGUAGE\s+plpgsql)?\s*", re.IGNORECASE)
+_DO_TAIL_RE = re.compile(r"\s*(?:LANGUAGE\s+plpgsql\s*)?", re.IGNORECASE)
+_PROCEDURE_CALL_RE = re.compile(r"\b(?:CALL|EXECUTE)\b", re.IGNORECASE)
+_UNINSPECTED_SQL_RE = re.compile(r"^\s*(?:DO|CALL|EXECUTE)\b", re.IGNORECASE)
+_QUOTED_PREFIX_RE = re.compile(r"(?:[eEnNbBxX]|[uU]&)\x27")
 
 _DROP_TABLE_RE = re.compile(r"\bDROP\s+TABLE\b", re.IGNORECASE)
 _DROP_SCHEMA_RE = re.compile(r"\bDROP\s+SCHEMA\b", re.IGNORECASE)
@@ -86,10 +118,6 @@ _DROP_CONSTRAINT_RE = re.compile(
     rf"\bDROP\s+CONSTRAINT\s+(?:IF\s+EXISTS\s+)?(?P<name>{_IDENT})\b",
     re.IGNORECASE,
 )
-_ADD_CHECK_CONSTRAINT_RE = re.compile(
-    rf"\bADD\s+CONSTRAINT\s+(?P<name>{_IDENT})\s+CHECK\s*\(",
-    re.IGNORECASE,
-)
 _ALTER_COL_TYPE_RE = re.compile(
     rf"\bALTER\s+(?:COLUMN\s+)?{_IDENT}\s+(?:SET\s+DATA\s+)?TYPE\b",
     re.IGNORECASE,
@@ -107,156 +135,126 @@ _ADD_COLUMN_HEAD_RE = re.compile(
     re.IGNORECASE,
 )
 _NOT_NULL_RE = re.compile(r"\bNOT\s+NULL\b", re.IGNORECASE)
-_DEFAULT_OR_GENERATED_RE = re.compile(
-    r"\b(?:DEFAULT|GENERATED\s+(?:ALWAYS|BY\s+DEFAULT)\s+AS)\b", re.IGNORECASE
+_ADD_CONSTRAINT_RE = re.compile(
+    r"\bADD\s+(?:CONSTRAINT|UNIQUE|PRIMARY\s+KEY|FOREIGN\s+KEY|CHECK|EXCLUDE)\b",
+    re.IGNORECASE,
 )
+_INLINE_CONSTRAINT_RE = re.compile(
+    r"\b(?:CONSTRAINT|UNIQUE|PRIMARY\s+KEY|REFERENCES|CHECK|EXCLUDE)\b", re.IGNORECASE
+)
+_UNIQUE_INDEX_RE = re.compile(r"\bCREATE\s+UNIQUE\s+INDEX\b", re.IGNORECASE)
+_CONSTANT_DEFAULT_RE = re.compile(
+    r"\bDEFAULT\s+(?:''|TRUE|FALSE|[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)"
+    r"(?:\s*::\s*(?:pg_catalog\.)?(?:jsonb?|text|integer|bigint|numeric|boolean))?"
+    r"(?=\s*(?:NOT\s+NULL\s*)?$)",
+    re.IGNORECASE,
+)
+_IDENTITY_RE = re.compile(r"\bGENERATED\s+(?:ALWAYS|BY\s+DEFAULT)\s+AS\s+IDENTITY\b", re.IGNORECASE)
 
 
 def _preserve_newlines(text: str) -> str:
     return "".join("\n" if ch == "\n" else " " for ch in text)
 
 
-def _normalize_ident(ident: str) -> str:
-    cleaned = ident.strip()
-    if cleaned.startswith('"') and cleaned.endswith('"'):
-        cleaned = cleaned[1:-1].replace('""', '"')
-    return cleaned.lower()
+def _quote_end(sql: str, start: int, quote: str, *, escapes: bool = False) -> int:
+    position = start + 1
+    while position < len(sql):
+        if escapes and sql[position] == "\\":
+            position += 2
+        elif sql[position : position + 2] == quote * 2:
+            position += 2
+        elif sql[position] == quote:
+            return position + 1
+        else:
+            position += 1
+    return len(sql)
 
 
-def _normalize_table(raw: str) -> str:
-    parts = [_normalize_ident(p) for p in raw.split(".")]
-    return parts[-1]
+def strip_sql_non_code(sql: str, *, inspect_do: bool = True) -> str:
+    """Mask non-code tokens, retaining one-based SQL locations for findings.
 
-
-def strip_sql_non_code(sql: str) -> str:
-    """Strip SQL comments and non-DO string literals while preserving line numbers.
-
-    - ``-- ...`` line comments are replaced with spaces.
-    - Nested PostgreSQL ``/* ... */`` block comments are replaced with spaces/newlines.
-    - Single-quoted string literals (``'...'`` / ``E'...'``) are replaced with ``''``
-      plus internal newlines so line numbers never shift.
-    - Double-quoted identifiers are preserved verbatim (for table/constraint matching)
-      unless they contain whitespace, in which case they are still kept intact.
-    - Dollar-quoted blocks (``$$ ... $$`` / ``$tag$ ... $tag$``) immediately after
-      ``DO`` (or ``DO LANGUAGE plpgsql``) are unwrapped so DDL inside ``DO`` blocks
-      is inspected; all other dollar-quoted literals are masked.
+    A quoted identifier becomes a harmless identifier token so punctuation or
+    keywords inside it cannot affect the SQL checks. Plain PL/pgSQL DO bodies
+    are scanned recursively. Unsupported bodies and dynamic execution remain
+    visible as contract requirements.
     """
     out: list[str] = []
-    n = len(sql)
+    statement_start = 0
     i = 0
-    # Track active DO dollar tags so their closing delimiters are also replaced with space.
-    do_tags: list[str] = []
-
-    while i < n:
+    while i < len(sql):
         ch = sql[i]
-
-        # Line comment: -- ...\n
-        if ch == "-" and i + 1 < n and sql[i + 1] == "-":
-            j = sql.find("\n", i)
-            if j == -1:
-                out.append(" " * (n - i))
-                break
-            out.append(" " * (j - i) + "\n")
-            i = j + 1
+        if sql.startswith("--", i):
+            end = sql.find("\n", i)
+            end = len(sql) if end == -1 else end
+            out.append(_preserve_newlines(sql[i:end]))
+            i = end
             continue
 
-        # Nested block comment: /* ... */
-        if ch == "/" and i + 1 < n and sql[i + 1] == "*":
+        if sql.startswith("/*", i):
             depth = 1
-            j = i + 2
-            while j < n and depth > 0:
-                if sql[j] == "/" and j + 1 < n and sql[j + 1] == "*":
+            end = i + 2
+            while end < len(sql) and depth:
+                if sql.startswith("/*", end):
                     depth += 1
-                    j += 2
-                elif sql[j] == "*" and j + 1 < n and sql[j + 1] == "/":
+                    end += 2
+                elif sql.startswith("*/", end):
                     depth -= 1
-                    j += 2
+                    end += 2
                 else:
-                    j += 1
-            out.append(_preserve_newlines(sql[i:j]))
-            i = j
+                    end += 1
+            out.append(_preserve_newlines(sql[i:end]))
+            i = end
             continue
 
-        # Single-quoted string literal (including E'...' escapes)
-        if ch == "'" or (ch in ("E", "e") and i + 1 < n and sql[i + 1] == "'"):
-            is_escape = ch in ("E", "e")
-            j = i + (2 if is_escape else 1)
-            newlines = 0
-            while j < n:
-                c = sql[j]
-                if c == "\n":
-                    newlines += 1
-                    j += 1
-                elif is_escape and c == "\\" and j + 1 < n:
-                    if sql[j + 1] == "\n":
-                        newlines += 1
-                    j += 2
-                elif c == "'":
-                    if j + 1 < n and sql[j + 1] == "'":
-                        j += 2
-                    else:
-                        j += 1
-                        break
-                else:
-                    j += 1
-            out.append("''" + ("\n" * newlines))
-            i = j
+        identifier_quote = i + 2 if sql[i : i + 3].lower() == 'u&"' else i
+        if sql[identifier_quote] == '"':
+            end = _quote_end(sql, identifier_quote, '"')
+            masked = _preserve_newlines(sql[i:end])
+            out.append("_" + masked[1:])
+            i = end
             continue
 
-        # Double-quoted identifier
-        if ch == '"':
-            j = i + 1
-            while j < n:
-                if sql[j] == '"':
-                    if j + 1 < n and sql[j + 1] == '"':
-                        j += 2
-                    else:
-                        j += 1
-                        break
-                else:
-                    j += 1
-            out.append(sql[i:j])
-            i = j
+        word_boundary = i == 0 or not (sql[i - 1].isalnum() or sql[i - 1] in "_$")
+        prefix = _QUOTED_PREFIX_RE.match(sql, i) if word_boundary else None
+        tag = _DOLLAR_TAG_RE.match(sql, i) if ch == "$" and word_boundary else None
+        if not (ch == "'" or prefix or tag):
+            out.append(ch)
+            i += 1
+            if ch == ";":
+                statement_start = len(out)
             continue
 
-        # Dollar-quoted string / DO block delimiter
-        if ch == "$":
-            m = _DOLLAR_TAG_RE.match(sql, i)
-            if m:
-                tag = m.group(0)
-                if do_tags and do_tags[-1] == tag:
-                    do_tags.pop()
-                    out.append(" " * len(tag))
-                    i += len(tag)
-                    continue
-                prior_text = "".join(out[-64:])
-                # Check whether this dollar-quoted block belongs to a DO block
-                # (e.g. `DO $$`, `DO LANGUAGE plpgsql $$`, `DO $body$`).
-                is_do = bool(
-                    re.search(
-                        r"\bDO(?:\s+LANGUAGE\s+[A-Za-z_][A-Za-z0-9_]*)?\s*$",
-                        prior_text,
-                        re.IGNORECASE,
-                    )
-                )
-                if is_do:
-                    do_tags.append(tag)
-                    out.append(" " * len(tag))
-                    i += len(tag)
-                    continue
-                # Non-DO dollar-quoted literal: mask until matching closing tag.
-                end = sql.find(tag, i + len(tag))
-                if end == -1:
-                    out.append(_preserve_newlines(sql[i:]))
-                    break
-                end_pos = end + len(tag)
-                out.append(_preserve_newlines(sql[i:end_pos]))
-                i = end_pos
+        if tag:
+            delimiter = tag.group(0)
+            opening_end = tag.end()
+            closing = sql.find(delimiter, opening_end)
+            end = closing + len(delimiter) if closing != -1 else len(sql)
+            body = sql[opening_end:closing] if closing != -1 else None
+            literal_mask = "''" + _preserve_newlines(sql[i + 2 : end])
+        else:
+            opening = prefix.end() - 1 if prefix else i
+            end = _quote_end(sql, opening, "'", escapes=bool(prefix and ch.lower() == "e"))
+            raw_body = sql[opening + 1 : end - 1]
+            body = (
+                raw_body.replace("''", "'")
+                if not prefix or (ch.lower() == "e" and "\\" not in raw_body)
+                else None
+            )
+            literal_mask = "''" + _preserve_newlines(sql[i + 2 : end])
+
+        prior = "".join(out[statement_start:]) if inspect_do else ""
+        if inspect_do and _DO_HEAD_RE.fullmatch(prior) and body is not None:
+            tail_end = sql.find(";", end)
+            tail = sql[end : len(sql) if tail_end == -1 else tail_end]
+            if _DO_TAIL_RE.fullmatch(strip_sql_non_code(tail, inspect_do=False)):
+                cleaned = strip_sql_non_code(body, inspect_do=False)
+                if _PROCEDURE_CALL_RE.search(cleaned):
+                    cleaned = "DO " + cleaned
+                out[statement_start:] = [_preserve_newlines(prior), " ", cleaned, " "]
+                i = end
                 continue
-
-        out.append(ch)
-        i += 1
-
+        out.append(literal_mask)
+        i = end
     return "".join(out)
 
 
@@ -317,21 +315,6 @@ def check_sql_expand_only(sql: str, path: str) -> list[Violation]:
     statements = _split_statements(stripped)
     violations: list[Violation] = []
 
-    # Pre-scan paired CHECK constraint additions per (table, constraint_name) so
-    # MIRA's idempotent CHECK-widening pattern (DROP CONSTRAINT IF EXISTS c;
-    # ADD CONSTRAINT c CHECK (...)) is allowed while unpaired DROP CONSTRAINT fails.
-    readded_checks: set[tuple[str, str]] = set()
-    for _, stmt in statements:
-        head = _ALTER_TABLE_HEAD_RE.search(stmt)
-        if not head:
-            continue
-        table = _normalize_table(head.group("table"))
-        body = stmt[head.end() :]
-        for _, clause in _split_top_level_commas(body):
-            m_add = _ADD_CHECK_CONSTRAINT_RE.search(clause)
-            if m_add:
-                readded_checks.add((table, _normalize_ident(m_add.group("name"))))
-
     for stmt_line, stmt in statements:
         # 1. Whole-statement destructive DDL
         for rule, regex, detail in (
@@ -348,6 +331,16 @@ def check_sql_expand_only(sql: str, path: str) -> list[Violation]:
             ),
             ("drop-type", _DROP_TYPE_RE, "DROP TYPE breaks older application code using the type"),
             ("truncate-table", _TRUNCATE_RE, "TRUNCATE irreversibly wipes table rows"),
+            (
+                "opaque-procedural-sql",
+                _UNINSPECTED_SQL_RE,
+                "Opaque procedural SQL requires an exact contract label",
+            ),
+            (
+                "create-unique-index",
+                _UNIQUE_INDEX_RE,
+                "A unique index can reject writes accepted by the prior release",
+            ),
             (
                 "rename-object",
                 _RENAME_OBJECT_RE,
@@ -370,33 +363,43 @@ def check_sql_expand_only(sql: str, path: str) -> list[Violation]:
         head = _ALTER_TABLE_HEAD_RE.search(stmt)
         if not head:
             continue
-        table = _normalize_table(head.group("table"))
+        table = head.group("table")
         body_start = head.end()
         body = stmt[body_start:]
 
         for clause_rel_offset, clause in _split_top_level_commas(body):
             clause_base_pos = body_start + clause_rel_offset
 
-            # DROP CONSTRAINT: allowed only when re-added as a CHECK constraint in the same file.
+            # Naming a replacement does not prove it preserves the prior write contract.
             m_drop_con = _DROP_CONSTRAINT_RE.search(clause)
             if m_drop_con:
-                con_name = _normalize_ident(m_drop_con.group("name"))
-                if (table, con_name) not in readded_checks:
-                    violations.append(
-                        Violation(
-                            path=path,
-                            line=_line_offset(
-                                stmt_line, stmt, clause_base_pos + m_drop_con.start()
-                            ),
-                            rule="drop-constraint-unpaired",
-                            detail=(
-                                f"DROP CONSTRAINT {con_name!r} on {table!r} without a matching "
-                                "ADD CONSTRAINT ... CHECK (...) replacement in the same file"
-                            ),
-                            snippet=_compact_snippet(clause),
-                        )
+                violations.append(
+                    Violation(
+                        path=path,
+                        line=_line_offset(stmt_line, stmt, clause_base_pos + m_drop_con.start()),
+                        rule="drop-constraint-unpaired",
+                        detail=f"Changing a constraint on {table!r} requires a verified prior definition or a contract label",
+                        snippet=_compact_snippet(clause),
                     )
+                )
                 continue
+
+            m_add_col = _ADD_COLUMN_HEAD_RE.search(clause)
+            m_add_constraint = _ADD_CONSTRAINT_RE.search(clause)
+            if m_add_col and not m_add_constraint:
+                m_add_constraint = _INLINE_CONSTRAINT_RE.search(clause, m_add_col.end())
+            if m_add_constraint:
+                violations.append(
+                    Violation(
+                        path=path,
+                        line=_line_offset(
+                            stmt_line, stmt, clause_base_pos + m_add_constraint.start()
+                        ),
+                        rule="add-write-constraint",
+                        detail=f"A constraint on {table!r} can reject writes from the prior release",
+                        snippet=_compact_snippet(clause),
+                    )
+                )
 
             # DROP COLUMN (explicit or PostgreSQL shorthand `ALTER TABLE t DROP col`)
             m_drop_col = _DROP_COLUMN_EXPLICIT_RE.search(
@@ -453,17 +456,20 @@ def check_sql_expand_only(sql: str, path: str) -> list[Violation]:
                     )
                 )
 
-            # ADD COLUMN ... NOT NULL without DEFAULT or GENERATED ALWAYS AS
-            m_add_col = _ADD_COLUMN_HEAD_RE.search(clause)
+            # A required new column must support older INSERTs that omit it.
             if m_add_col:
-                if _NOT_NULL_RE.search(clause) and not _DEFAULT_OR_GENERATED_RE.search(clause):
+                if (
+                    _NOT_NULL_RE.search(clause)
+                    and not _CONSTANT_DEFAULT_RE.search(clause)
+                    and not _IDENTITY_RE.search(clause)
+                ):
                     violations.append(
                         Violation(
                             path=path,
                             line=_line_offset(stmt_line, stmt, clause_base_pos + m_add_col.start()),
                             rule="add-column-not-null-no-default",
                             detail=(
-                                f"ADD COLUMN ... NOT NULL without DEFAULT on {table!r} breaks "
+                                f"ADD COLUMN ... NOT NULL without a proved non-NULL default on {table!r} breaks "
                                 "older INSERTs that do not specify the new column"
                             ),
                             snippet=_compact_snippet(clause),
@@ -474,23 +480,11 @@ def check_sql_expand_only(sql: str, path: str) -> list[Violation]:
 
 
 def load_compat_ledger(compat_path: Path) -> dict[str, CompatEntry]:
-    entries: dict[str, CompatEntry] = {}
-    if not compat_path.exists():
-        return entries
-    for raw_line in compat_path.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
-            continue
-        parts = line.split(None, 2)
-        if len(parts) != 3:
-            continue
-        label, sha, rel_path = parts
-        entries[rel_path] = CompatEntry(label=label, sha256=sha, path=rel_path)
-    return entries
-
-
-def file_sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    labels = parse_labels(compat_path.read_text(encoding="utf-8"))
+    return {
+        path: CompatEntry(label=label, sha256=sha, path=path)
+        for path, (label, sha) in labels.items()
+    }
 
 
 def _repo_rel(path: Path, repo_root: Path) -> str:
@@ -511,31 +505,41 @@ def check_migration_file(
     ``"contract-allowed"``, ``"expand-ok"``, or ``"failed"``.
     """
     rel = _repo_rel(file_path, repo_root)
-    actual_sha = file_sha256(file_path)
+    sql_bytes = file_path.read_bytes()
+    actual_sha = hashlib.sha256(sql_bytes).hexdigest()
     entry = compat.get(rel)
 
+    if entry and entry.sha256 != actual_sha:
+        return (
+            "failed",
+            [
+                Violation(
+                    path=rel,
+                    line=1,
+                    rule=f"{entry.label}-sha-mismatch",
+                    detail=(
+                        f"Marked {entry.label!r} in {DEFAULT_COMPAT_PATH}, but SHA-256 "
+                        f"{actual_sha[:12]} != ledger {entry.sha256[:12]}. "
+                        "Renew the ledger entry after editing."
+                    ),
+                    snippet=rel,
+                )
+            ],
+        )
     if entry and entry.label == "contract":
-        if entry.sha256 != actual_sha:
-            return (
-                "failed",
-                [
-                    Violation(
-                        path=rel,
-                        line=1,
-                        rule="contract-sha-mismatch",
-                        detail=(
-                            f"Marked 'contract' in {DEFAULT_COMPAT_PATH}, but SHA-256 "
-                            f"{actual_sha[:12]} != ledger {entry.sha256[:12]}. "
-                            "Renew the ledger entry after editing."
-                        ),
-                        snippet=rel,
-                    )
-                ],
-            )
-        return ("contract-allowed", [])
+        return "contract-allowed", []
 
-    sql = file_path.read_text(encoding="utf-8")
-    violations = check_sql_expand_only(sql, rel)
+    violations = check_sql_expand_only(sql_bytes.decode("utf-8"), rel)
+    migration_dir, _, filename = rel.rpartition("/")
+    historical = _HISTORICAL_CONSTRAINTS.get(filename)
+    if (
+        entry
+        and entry.label == "expand"
+        and migration_dir == "mira-hub/db/migrations"
+        and historical
+        and historical[0] == actual_sha
+    ):
+        violations = [violation for violation in violations if violation.rule not in historical[1]]
     if violations:
         return ("failed", violations)
     return ("expand-ok", [])
@@ -573,7 +577,11 @@ def main(argv: list[str] | None = None) -> int:
     compat_path = (
         args.compat_file if args.compat_file.is_absolute() else repo_root / args.compat_file
     )
-    compat = load_compat_ledger(compat_path)
+    try:
+        compat = load_compat_ledger(compat_path)
+    except (OSError, ValueError) as error:
+        print(f"ERROR: {compat_path}: {error}", file=sys.stderr)
+        return 2
 
     targets: list[Path] = []
     seen: set[Path] = set()

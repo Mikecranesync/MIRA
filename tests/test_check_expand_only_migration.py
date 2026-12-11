@@ -102,6 +102,8 @@ class TestExpandOnlyRules:
             ("ALTER INDEX idx_old RENAME TO idx_new;", "rename-object"),
             ("ALTER TABLE assets DROP COLUMN legacy_code;", "drop-column"),
             ("ALTER TABLE assets DROP IF EXISTS legacy_code;", "drop-column"),
+            ('ALTER TABLE "inventory"."asset;s" DROP COLUMN "legacy,code";', "drop-column"),
+            ('ALTER TABLE "Assets" DROP CONSTRAINT "MixedCase";', "drop-constraint-unpaired"),
             ("ALTER TABLE assets ALTER COLUMN power_kw TYPE NUMERIC(10,2);", "alter-column-type"),
             ("ALTER TABLE assets ALTER COLUMN power_kw SET DATA TYPE BIGINT;", "alter-column-type"),
             ("ALTER TABLE assets ALTER COLUMN serial SET NOT NULL;", "alter-column-set-not-null"),
@@ -119,6 +121,28 @@ class TestExpandOnlyRules:
                 "ALTER TABLE assets DROP CONSTRAINT IF EXISTS assets_tenant_fk;",
                 "drop-constraint-unpaired",
             ),
+            ("ALTER TABLE assets ADD UNIQUE (tag);", "add-write-constraint"),
+            (
+                "ALTER TABLE assets ADD CONSTRAINT condition_check CHECK (tag <> '') NOT VALID;",
+                "add-write-constraint",
+            ),
+            ("ALTER TABLE assets ADD COLUMN code TEXT UNIQUE;", "add-write-constraint"),
+            ('CREATE UNIQUE INDEX "lookup" ON "inventory"."assets" (tag);', "create-unique-index"),
+            (
+                "ALTER TABLE assets ADD COLUMN required TEXT DEFAULT (NULL::TEXT) NOT NULL;",
+                "add-column-not-null-no-default",
+            ),
+            (
+                "ALTER TABLE assets ADD COLUMN required TEXT NOT NULL DEFAULT NULL;",
+                "add-column-not-null-no-default",
+            ),
+            (
+                "ALTER TABLE assets ADD COLUMN required TEXT NOT NULL DEFAULT nullif(tag, tag);",
+                "add-column-not-null-no-default",
+            ),
+            ("DO 'BEGIN ALTER TABLE assets DROP COLUMN tag; END';", "drop-column"),
+            ("DO $$BEGIN EXECUTE format('SELECT %L', 'test'); END$$;", "opaque-procedural-sql"),
+            ("DO $$BEGIN NULL; END$$ LANGUAGE plpython3u;", "opaque-procedural-sql"),
         ],
     )
     def test_blocks_destructive_contract_ddl(self, sql: str, expected_rule: str) -> None:
@@ -157,7 +181,7 @@ class TestExpandOnlyRules:
         """
         assert _rules(sql) == []
 
-    def test_allows_idempotent_paired_check_constraint_widening(self) -> None:
+    def test_requires_contract_for_check_replacement_without_prior_definition(self) -> None:
         sql = """
         BEGIN;
         ALTER TABLE notebook_domain_events DROP CONSTRAINT IF EXISTS notebook_domain_events_event_type_check;
@@ -165,17 +189,46 @@ class TestExpandOnlyRules:
           CHECK (event_type IN ('fix_recorded', 'observation_recorded', 'job_finished'));
         COMMIT;
         """
-        assert _rules(sql) == []
+        assert _rules(sql) == ["drop-constraint-unpaired", "add-write-constraint"]
 
     def test_rejects_drop_constraint_when_readded_on_different_table(self) -> None:
         sql = """
-        ALTER TABLE table_a DROP CONSTRAINT IF EXISTS status_check;
-        ALTER TABLE table_b ADD CONSTRAINT status_check CHECK (status IN ('a', 'b'));
+        ALTER TABLE alpha.assets DROP CONSTRAINT IF EXISTS status_check;
+        ALTER TABLE beta.assets ADD CONSTRAINT status_check CHECK (status IN ('a', 'b'));
         """
-        assert _rules(sql) == ["drop-constraint-unpaired"]
+        assert _rules(sql) == ["drop-constraint-unpaired", "add-write-constraint"]
+
+    def test_quoted_keywords_and_notice_text_are_data(self) -> None:
+        sql = """
+        CREATE TABLE "TRUNCATE; DROP TABLE assets" ("UNIQUE, CHECK" TEXT UNIQUE);
+        DO 'BEGIN RAISE NOTICE ''EXECUTE DROP TABLE''; END';
+        ALTER TABLE "DROP TABLE" ADD "UNIQUE" TEXT NOT NULL DEFAULT 'NULL';
+        """
+        assert _rules(sql) == []
 
 
 class TestCompatLedgerIntegration:
+    @pytest.mark.parametrize("ledger_text", [None, "bad entry\n", "duplicate"])
+    def test_rejects_invalid_ledger_before_checking_files(
+        self, tmp_path: Path, ledger_text: str | None
+    ) -> None:
+        sql = tmp_path / "migration.sql"
+        sql.write_text("CREATE TABLE recent (id INTEGER);", encoding="utf-8")
+        ledger = tmp_path / "compat.txt"
+        if ledger_text == "duplicate":
+            sha = hashlib.sha256(sql.read_bytes()).hexdigest()
+            ledger_text = f"expand {sha} migration.sql\ncontract {sha} migration.sql\n"
+        if ledger_text is not None:
+            ledger.write_text(ledger_text, encoding="utf-8")
+        assert main(["--repo-root", str(tmp_path), "--compat-file", str(ledger), str(sql)]) == 2
+
+    def test_rejects_stale_expand_hash_even_for_additive_sql(self, tmp_path: Path) -> None:
+        sql = tmp_path / "migration.sql"
+        sql.write_text("CREATE TABLE recent (id INTEGER);", encoding="utf-8")
+        ledger = tmp_path / "compat.txt"
+        ledger.write_text(f"expand {'0' * 64} migration.sql\n", encoding="utf-8")
+        assert main(["--repo-root", str(tmp_path), "--compat-file", str(ledger), str(sql)]) == 1
+
     def test_explicit_contract_label_with_matching_sha_allows_destructive_ddl(
         self, tmp_path: Path
     ) -> None:
@@ -245,6 +298,25 @@ class TestCompatLedgerIntegration:
             ]
         )
         assert rc == 1
+
+    @pytest.mark.parametrize("changed", ["bytes", "path"])
+    def test_historical_exception_cannot_be_reused_for_another_revision(
+        self, tmp_path: Path, changed: str
+    ) -> None:
+        old_path = Path("mira-hub/db/migrations/106_guided_procedure_sessions_one_running.sql")
+        data = (REPO_ROOT / old_path).read_bytes()
+        rel = old_path
+        if changed == "bytes":
+            data += b"-- changed migration\n"
+        else:
+            rel = old_path.with_name("206_guided_procedure_sessions_one_running.sql")
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True)
+        path.write_bytes(data)
+        ledger = tmp_path / "compat.txt"
+        sha = hashlib.sha256(data).hexdigest()
+        ledger.write_text(f"expand {sha} {rel}\n", encoding="utf-8")
+        assert main(["--repo-root", str(tmp_path), "--compat-file", str(ledger), str(path)]) == 1
 
     def test_all_existing_expand_migrations_in_repo_ledger_pass(self) -> None:
         rc = main(["--repo-root", str(REPO_ROOT), "--verify-expand-ledger"])

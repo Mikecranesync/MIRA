@@ -107,7 +107,8 @@ jobs:
             CHANGED=$(git diff --name-only --diff-filter=AM "$BASE_SHA"...HEAD -- "$MIG_DIR" | sort)
           fi
           if [ -z "$CHANGED" ]; then
-            echo "::notice::No migration files touched by this PR — nothing to apply."
+            : > .migration_plan
+            echo "::notice::No migration files in the resolved plan — nothing to apply."
             echo "files=" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -121,13 +122,9 @@ jobs:
       - name: Expand-only SQL migration gate (before touching staging Neon)
         run: |
           set -euo pipefail
+          mapfile -t MIG_FILES < .migration_plan
           rc=0
-          if [ "${{ github.event_name }}" = "pull_request" ] && [ -s .migration_plan ]; then
-            mapfile -t MIG_FILES < .migration_plan
-            python3 tools/ci/check_expand_only_migration.py --verify-expand-ledger "${MIG_FILES[@]}" 2>&1 | tee expand-check.out || rc=$?
-          else
-            python3 tools/ci/check_expand_only_migration.py --verify-expand-ledger 2>&1 | tee expand-check.out || rc=$?
-          fi
+          python3 tools/ci/check_expand_only_migration.py --verify-expand-ledger "${MIG_FILES[@]}" 2>&1 | tee expand-check.out || rc=$?
           {
             echo "### Expand-only SQL migration gate"
             echo ""
