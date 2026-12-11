@@ -1004,6 +1004,86 @@ describe("G01 diagnostic row boundaries", () => {
     ]);
   });
 
+  it("binds no row of another lamp's table or of a split dash-row table to the asked lamp (#6430 R9 F1)", () => {
+    const at = (content: string, order: number) => ({ content, sourceUrl: "manual.pdf", sourcePage: 2, pageChunkOrder: order });
+    const cases: [string, ReturnType<typeof at>[], string, RegExp][] = [
+      ["CH0-only table", [at("RUN | CH0 | Description\nOn | Flashing | Network traffic.\nOn | Off | Idle.", 0)], "This indicates network traffic [1].", /Network traffic/],
+      ["CH0-only table, flat", [at("RUN CH0 Description\nOn Flashing Network traffic.\nOn Off Idle.", 0)], "This indicates network traffic [1].", /Network traffic/],
+      ["split dash rows", [at("RUN ERR Description", 0), at("- Flashing Configuration fault.", 1), at("- On Serious fault.", 2)], "This indicates a serious fault [1].", /Serious fault/],
+      ["split dash rows, one chunk", [at("RUN ERR Description", 0), at("- Flashing Configuration fault.\n- On Serious fault.", 1)], "This indicates a serious fault [1].", /Serious fault/],
+    ];
+    for (const [name, chunks, answer, wrong] of cases) {
+      for (const order of [chunks, [...chunks].reverse()]) {
+        expect(diagnosticEvidence(order, scyQuestion).map((c) => c.content).join("\n"), name).not.toMatch(wrong);
+        expect(citationSupportGaps(answer, order, scyQuestion), name).toContainEqual({ citationId: "1", reason: "row" });
+      }
+    }
+    // Controls: the dash-row table whole, in one chunk, binds its flashing row and not its steady one;
+    // bullet prose on an ordinary question is left as retrieved.
+    const intact = [at("RUN ERR Description\n- Flashing Configuration fault.\n- On Serious fault.", 0)];
+    expect(diagnosticEvidence(intact, scyQuestion)[0].content).toBe("RUN ERR Description\n- Flashing Configuration fault.");
+    expect(citationSupportGaps("This indicates a configuration fault [1].", intact, scyQuestion)).toEqual([]);
+    expect(citationSupportGaps("This indicates a serious fault [1].", intact, scyQuestion)).toContainEqual({ citationId: "1", reason: "row" });
+    const prose = [at("On power-up the module runs a self-test.\n- On startup the fan runs briefly.", 0)];
+    expect(diagnosticEvidence(prose, "what does the module do on startup")).toBe(prose);
+  });
+
+  it("applies a same-page warning to a step made of generic words, however the step is reworded (#6430 R9 F2)", () => {
+    const table = { content: "F003 Power Loss Replace the line reactor.\nF004 UnderVoltage Check output voltage.\nF005 OverVoltage Extend deceleration time.", sourcePage: 2, sourceUrl: "manual.pdf" };
+    const drafts = ["Check output voltage [1].", "Measure the output voltage [1].", "The output voltage should be checked [1].", "Verify the output voltage [1].", "Take a reading at the drive terminals [1].",
+      // no word of the warning at all: the step in other words still brings the warning into play
+      "Take a reading at the terminals [1]."];
+    // Precondition: with no warning on the page, the row's own step stands.
+    expect(citationSupportGaps("Check output voltage [1].", [table], f004Question)).toEqual([]);
+    for (const warning of ["WARNING: Do not check output voltage while the drive is energized.", "Never measure the output voltage with the drive energized.",
+      "Do not check the output voltage unless the drive is isolated."]) {
+      for (const chunks of [[table, { ...table, content: warning }], [{ ...table, content: warning }, table]]) {
+        for (const draft of drafts) {
+          expect(citationSupportGaps(draft, chunks, f004Question), `${warning} / ${draft}`).toContainEqual(expect.objectContaining({ reason: "row" }));
+        }
+        // Controls: the warning quoted stands, and so does an answer that cannot be giving the step.
+        expect(citationSupportGaps(`${warning.replace(/^WARNING: /, "").replace(/\.$/, "")} [1].`, chunks, f004Question), warning).toEqual([]);
+        expect(citationSupportGaps("F004 is an undervoltage fault [1].", chunks, f004Question), warning).toEqual([]);
+      }
+    }
+    // Control: a warning about something else on the page restricts nothing here.
+    const unrelated = [table, { ...table, content: "WARNING: Do not touch the heatsink while the drive is energized." }];
+    expect(citationSupportGaps("Check output voltage [1].", unrelated, f004Question)).toEqual([]);
+    // A step and a warning that share only words common to every drive page are still about each other.
+    const current = { ...table, content: table.content.replace("Check output voltage.", "Read drive output current.") };
+    const generic = [current, { ...table, content: "Never measure output current with the supply connected." }];
+    expect(citationSupportGaps("Read drive output current [1].", [current], f004Question)).toEqual([]);
+    for (const draft of ["Read drive output current [1].", "Measure the output current [1]."]) {
+      expect(citationSupportGaps(draft, generic, f004Question), draft).toContainEqual(expect.objectContaining({ reason: "row" }));
+    }
+    expect(citationSupportGaps("Never measure output current with the supply connected [1].", generic, f004Question)).toEqual([]);
+  });
+
+  it("holds an exception extended with another restriction's words (#6430 R9 F3)", () => {
+    const table = { content: "F003 Power Loss Replace the line reactor.\nF004 UnderVoltage Check the input fuses.\nF005 OverVoltage Extend deceleration time.", sourcePage: 2, sourceUrl: "manual.pdf" };
+    const first = "Do not check the input fuses unless the drive is isolated or locked out";
+    const second = "Never check the input fuses while powered";
+    const chunks = [table, { ...table, content: `${first}.\n${second}.` }];
+    expect(citationSupportGaps(`${first} [1]. ${second} [1].`, chunks, f004Question)).toEqual([]);
+    expect(citationSupportGaps(`The manual warns: ${first} [1]. ${second} [1].`, chunks, f004Question)).toEqual([]);
+    for (const answer of [`${first} or powered [1]. ${second} [1].`, `${first.replace(" or locked out", ", locked out or powered")} [1]. ${second} [1].`,
+      `${first} [1]. ${second} or isolated [1].`, `If powered, ${first.toLowerCase()} [1]. ${second} [1].`]) {
+      expect(citationSupportGaps(answer, chunks, f004Question), answer).toContainEqual(expect.objectContaining({ reason: "row" }));
+    }
+    // Nor do the question's words vouch for a word added to a quoted prohibition.
+    const asked = "PowerFlex 525 F004, what should I check while powered?";
+    expect(citationSupportGaps(`${first} [1]. ${second} [1].`, chunks, asked)).toEqual([]);
+    expect(citationSupportGaps(`${first} or powered [1]. ${second} [1].`, chunks, asked)).toContainEqual(expect.objectContaining({ reason: "row" }));
+    // A condition reworded, as a positive precondition may be, takes no word from the other restriction either.
+    const condition = "Check the input fuses only after isolating power";
+    const prohibition = "Do not check the input fuses while the drive is energized";
+    const mixed = [table, { ...table, content: `${condition}.\n${prohibition}.` }];
+    expect(citationSupportGaps(`${condition} [1]. ${prohibition} [1].`, mixed, f004Question)).toEqual([]);
+    for (const answer of [`${condition} or while energized [1]. ${prohibition} [1].`, `Check the energized input fuses only after isolating power [1]. ${prohibition} [1].`]) {
+      expect(citationSupportGaps(answer, mixed, f004Question), answer).toContainEqual(expect.objectContaining({ reason: "row" }));
+    }
+  });
+
   it("gives generation nothing from a page whose PDF extraction leaves no usable ERR rows (#6430 R8 F1)", () => {
     const text = "TSX SCY 21601\nRUN ERR CH0 Comments\n(1) Serious fault on built-in channel.\nConfiguration fault.\nKey:\nOff Flashing\nOn";
     expect(relevantQuoteWindow(text, scyQuestion)).toBe(text);

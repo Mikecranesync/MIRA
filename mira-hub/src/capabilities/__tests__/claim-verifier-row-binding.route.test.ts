@@ -891,6 +891,72 @@ describe("G01 diagnostic rows through the notebook POST", () => {
     }
   });
 
+  it("gives generation no row of a CH0-only table or of a split dash-row table on an ERR question (#6430 R9 F1)", async () => {
+    const mk = (content: string, order: number) => ({ ...OWN, sourcePage: 2, tableModels: null, content, pageChunkOrder: order });
+    const cases: [ReturnType<typeof mk>[], string, RegExp][] = [
+      [[mk("RUN | CH0 | Description\nOn | Flashing | Network traffic.\nOn | Off | Idle.", 0)], "This indicates network traffic [1].", /network traffic/i],
+      [[mk("RUN ERR Description", 0), mk("- Flashing Configuration fault.", 1), mk("- On Serious fault.", 2)], "This indicates a serious fault [1].", /serious fault/i],
+    ];
+    for (const [chunks, draft, wrong] of cases) {
+      vi.clearAllMocks();
+      retrievalReports(null, chunks);
+      await gateAttrs("SCY ERR blinking, what does it mean?", draft, (stream) => {
+        expect(stream).not.toMatch(wrong);
+      });
+      expect(JSON.stringify(domainMock.recordTurn.mock.calls)).not.toMatch(wrong);
+      expect(JSON.stringify(ragMock.buildManualUserContent.mock.calls)).not.toMatch(wrong);
+    }
+    // Control: the dash-row table whole, in one chunk, answers the question.
+    vi.clearAllMocks();
+    retrievalReports(null, [mk("RUN ERR Description\n- Flashing Configuration fault.\n- On Serious fault.", 0)]);
+    await gateAttrs("SCY ERR blinking, what does it mean?", "This indicates a configuration fault [1].", (stream) => {
+      expect(stream).toContain("configuration fault");
+    });
+    expect(domainMock.recordTurn).toHaveBeenCalledWith(TENANT_A, NB, expect.objectContaining({
+      answerStatus: "answered", answerText: expect.stringContaining("configuration fault"),
+    }));
+  });
+
+  it("withholds a generic-word step under a same-page warning, and an exception extended from another warning (#6430 R9 F2, F3)", async () => {
+    vi.stubEnv("NOTEBOOK_SEMANTIC_CHECK", "0");
+    try {
+      const mk = (content: string) => ({ ...OWN, sourcePage: 2, tableModels: null, content });
+      const question = "PowerFlex 525 F004, what should I check?";
+      const run = async (chunks: ReturnType<typeof mk>[], draft: string, withheld: string | null, shown: string | null) => {
+        vi.clearAllMocks();
+        retrievalReports(null, chunks);
+        const attrs = await gateAttrs(question, draft, (stream) => {
+          if (withheld) expect(stream, draft).not.toContain(withheld);
+          if (shown) expect(stream, draft).toContain(shown);
+        });
+        if (withheld) {
+          expect(attrs["mira.answer_gate.reason"], draft).toBe("unsupported-specificity:diagnostic-row");
+          expect(JSON.stringify(domainMock.recordTurn.mock.calls), draft).not.toContain(withheld);
+        } else {
+          expect(attrs["mira.answer_gate.reason"], draft).not.toBe("unsupported-specificity:diagnostic-row");
+          expect(domainMock.recordTurn).toHaveBeenCalledWith(TENANT_A, NB, expect.objectContaining({
+            answerStatus: "answered", answerText: expect.stringContaining(shown ?? ""),
+          }));
+        }
+      };
+      const voltage = [mk("F003 Power Loss Replace the line reactor.\nF004 UnderVoltage Check output voltage.\nF005 OverVoltage Extend deceleration time."),
+        mk("WARNING: Do not check output voltage while the drive is energized.")];
+      for (const draft of ["Check output voltage [1].", "The output voltage should be checked [1].", "Measure the output voltage [1]."]) {
+        await run(voltage, draft, "output voltage", null);
+      }
+      await run(voltage, "Do not check output voltage while the drive is energized [1].", null, "Do not check output voltage while the drive is energized");
+      const first = "Do not check the input fuses unless the drive is isolated or locked out";
+      const second = "Never check the input fuses while powered";
+      const fuses = [mk("F003 Power Loss Replace the line reactor.\nF004 UnderVoltage Check the input fuses.\nF005 OverVoltage Extend deceleration time."),
+        mk(`${first}.\n${second}.`)];
+      await run(fuses, `${first} [1]. ${second} [1].`, null, second);
+      await run(fuses, `${first} or powered [1]. ${second} [1].`, "input fuses", null);
+      await run(fuses, `${first} [1]. ${second} or isolated [1].`, "input fuses", null);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("withholds a shortened F004 step whose prohibition wraps across PDF lines (#6430 R3 F2)", async () => {
     const table = { ...OWN, sourcePage: 2, tableModels: null, content: [
       "F003 Power Loss Check the input fuses.",

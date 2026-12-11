@@ -963,6 +963,10 @@ const LAMP_FRAMING = new Set(("indicates indicate indicating indicated means mea
 
 // A label printed ahead of a rule, not part of what the rule says.
 const SAFETY_LABELS = new Set("warning caution danger notice note important attention".split(" "));
+const FAULT_HEADING_RE = /^(?:(?:fault|alarm)(?: code)? |troubleshooting(?: for)? )?[a-z]{0,4}-?\d[a-z0-9-]*(?: (?:troubleshooting|procedure|corrective action))? /;
+// What may stand around a quoted prohibition in the sentence that quotes it.
+const QUOTE_FRAMING = new Set(("the manual page table says states warns notes reads according to note that warning caution danger " +
+  "notice important attention it this as printed").split(" "));
 
 // Words by which a sentence orders, conditions, negates or turns around a step.
 const ORDERING_WORDS = new Set(("after before until unless when whenever while if once only first then except without never not no " +
@@ -987,7 +991,9 @@ const CONTRARY_WORDS = new Set("rather instead without skip skipping except unle
  *  A correct paraphrase in other words is held. That is the intended direction of error. */
 function keepsRestriction(sentence: string, statement: string, rowTerms: readonly string[]): boolean {
   if (hasNegation(sentence) !== hasNegation(statement)) return false;
-  const clause = faultClause(statement);
+  // A heading joined to the rule ("F004 troubleshooting Inspect ... only after ...") says where the
+  // rule is printed; it is not part of what the rule requires.
+  const clause = faultClause(statement).replace(FAULT_HEADING_RE, "");
   const said = faultClause(sentence).split(" ");
   // A prohibition is kept only whole: its words in a row, so a negation elsewhere in the sentence
   // ("check the fuses while powered; do not wait") is not taken for it. A word that turns a
@@ -999,7 +1005,11 @@ function keepsRestriction(sentence: string, statement: string, rowTerms: readonl
     // ("WARNING: Do not ..."). A "must" or "only" inside the rule is part of it (#6430 R8 F2).
     const words = clause.split(" ");
     const printed = words.slice(words.findIndex((word) => !SAFETY_LABELS.has(word)));
-    return said.some((_, at) => printed.every((word, offset) => said[at + offset] === word));
+    // And the sentence is that rule and nothing else: outside the quote only framing stands
+    // ("The manual warns: ..."). A word added to the rule's exception is not vouched for by
+    // appearing in another restriction or in the question (#6430 R9 F3).
+    return said.some((_, at) => printed.every((word, offset) => said[at + offset] === word) &&
+      said.every((word, index) => (index >= at && index < at + printed.length) || word === "" || QUOTE_FRAMING.has(word) || /\d/.test(word)));
   }
   if (said.some((word) => CONTRARY_WORDS.has(word) && !clause.split(" ").includes(word))) return false;
   const { action, condition } = splitStep(clause, statement);
@@ -1158,10 +1168,14 @@ export function diagnosticRowSupportGaps(
   const keptTerms = targetTerms.filter((term) => !termOnPage(term, DIAGNOSTIC_CONTEXT_TERMS));
   const otherRowLines = new Set(scopes.flatMap((scope) => scope.adjacent)
     .flatMap((row) => row.split(/\r?\n/).map((line) => line.trim())));
-  const stepTerms = keptTerms.filter((term) => !/\d/.test(term));
   // Plain words of the selected rows: supportTerms drops "check" and isolation vocabulary, which a step is made of.
   const stepWords = [...new Set(faultClause(own.join(" ")).split(" "))].filter((word) => word.length >= 4 &&
     !/\d/.test(word) && !CLAUSE_QUALIFIERS.has(word) && !termOnPage(word, DIAGNOSTIC_CONTEXT_TERMS));
+  // Every plain word of the selected rows, generic ones included: "Check output voltage" is made
+  // of nothing else, and a warning about it must still be found (#6430 R9 F2).
+  const plainWords = (text: string): string[] => [...new Set(faultClause(text).split(" "))].filter((word) =>
+    word.length >= 4 && !/\d/.test(word) && !CLAUSE_QUALIFIERS.has(word) && !RESTRICTION_FRAMING.has(word));
+  const plainStep = plainWords(own.join(" "));
   const restrictionCache = new Map<string, string[]>();
   const restrictionsOn = (pageKey: string): string[] => {
     let found = restrictionCache.get(pageKey);
@@ -1177,7 +1191,8 @@ export function diagnosticRowSupportGaps(
           // row's words (its action and its target), or one in a rule. A fault code is no such word.
           const printed = faultClause(statement).split(" ");
           const shared = stepWords.filter((word) => termOnPage(word, printed));
-          return shared.length >= 2 || (shared.length === 1 && rule);
+          return shared.length >= 2 || (shared.length === 1 && rule) ||
+            plainStep.filter((word) => termOnPage(word, printed)).length >= 2;
         });
       restrictionCache.set(pageKey, found);
     }
@@ -1189,28 +1204,47 @@ export function diagnosticRowSupportGaps(
     return (own.length > 0 ? own : answerIds).some((id) => pageKeys[Number(id) - 1] === pageKey);
   };
   const heldPages = new Map<string, boolean>();
-  /** The answer breaks a restriction of this page (#6430 R6 F1). A restriction is in play once a
-   *  sentence names its subject. Then, on that page:
+  /** The answer breaks a restriction of this page (#6430 R6 F1). Every restriction the page
+   *  prints about the selected row's step is in play for any answer read under that page: whether
+   *  a sentence "names its subject" is not asked, because a reworded step names nothing
+   *  (#6430 R9 F2). Then, on that page:
    *   - every restriction in play is stated by some sentence;
-   *   - a sentence that names a subject, or orders, conditions or negates anything, states one itself:
-   *     a quote in one sentence never covers an instruction in another;
-   *   - no sentence adds a word that the selected row, the question and the restrictions do not
-   *     print ("with the supply on", "and restoring it"). What may be said is listed, not what may not. */
+   *   - a sentence that shares a plain word with a restriction, or orders, conditions or negates
+   *     anything, states one itself: a quote in one sentence never covers an instruction in another;
+   *   - no sentence adds a word that the selected row, the question and the restrictions that
+   *     sentence itself states do not print ("with the supply on", "and restoring it"). Another
+   *     restriction's words vouch for nothing (#6430 R9 F3). What may be said is listed. */
   const dropsPageRestriction = (pageKey: string): boolean => {
     const cached = heldPages.get(pageKey);
     if (cached !== undefined) return cached;
     const sentences = answerRegions.filter((region) => underPage(region, pageKey) && supportTerms(region).length + faultClause(region).length > 0);
-    const subjectOf = (statement: string): string[] => supportTerms(statement).filter((term) => termOnPage(term, stepTerms));
-    const names = (region: string, statement: string): boolean => supportTerms(region).some((term) => termOnPage(term, subjectOf(statement)));
-    const inPlay = restrictionsOn(pageKey).filter((statement) => sentences.some((region) => names(region, statement)));
+    const names = (region: string, statement: string): boolean => {
+      const printed = plainWords(statement);
+      return plainWords(region).some((word) => termOnPage(word, printed));
+    };
+    // The selected row's own wording ("F004 ... Do not restart until the line is stable") is in
+    // play for a sentence that shares a plain word with it; it is the row, not a rule about it.
+    // A restriction is out of play only for an answer that cannot be giving its step: no sentence
+    // shares a plain word with it, and every sentence is made of the selected row's words, the
+    // question's and framing ("F004 is an undervoltage fault"). A step given in other words
+    // brings a word from outside that list, and the restriction with it.
+    const ownText = faultClause(own.join(" "));
+    const listed = faultClause([...own, question].join(" ")).split(" ");
+    const inert = (region: string, statement: string): boolean => !names(region, statement) &&
+      faultClause(region).split(" ").filter(Boolean).every((word) => SENTENCE_FRAMING.has(word) || QUOTE_FRAMING.has(word) ||
+        /\d/.test(word) || listed.includes(word) || termOnPage(word, DIAGNOSTIC_CONTEXT_TERMS));
+    const inPlay = restrictionsOn(pageKey).filter((statement) => ownText.includes(faultClause(statement))
+      ? sentences.some((region) => names(region, statement))
+      : sentences.some((region) => !inert(region, statement)));
     let held = false;
     if (inPlay.length > 0) {
-      const keeps = (region: string): boolean => inPlay.some((statement) => keepsRestriction(region, statement, keptTerms));
-      const printed = new Set(faultClause([...own, question, ...inPlay].join(" ")).split(" "));
-      const allowed = (word: string): boolean => SENTENCE_FRAMING.has(word) || /^\d+$/.test(word) ||
-        [...printed].some((p) => p === word || termOnPage(word, [p])) || termOnPage(word, DIAGNOSTIC_CONTEXT_TERMS);
+      const kept = (region: string): string[] => inPlay.filter((statement) => keepsRestriction(region, statement, keptTerms));
+      const keeps = (region: string): boolean => kept(region).length > 0;
       held = !inPlay.every((statement) => sentences.some((region) => keepsRestriction(region, statement, keptTerms))) ||
         sentences.some((region) => {
+          const printed = faultClause([...own, question, ...kept(region)].join(" ")).split(" ");
+          const allowed = (word: string): boolean => SENTENCE_FRAMING.has(word) || QUOTE_FRAMING.has(word) || /^\d+$/.test(word) ||
+            printed.some((p) => p === word || termOnPage(word, [p])) || termOnPage(word, DIAGNOSTIC_CONTEXT_TERMS);
           const words = faultClause(region).split(" ").filter(Boolean);
           if (!words.every(allowed)) return true;
           const instructs = inPlay.some((statement) => names(region, statement)) || words.some((word) => ORDERING_WORDS.has(word));
