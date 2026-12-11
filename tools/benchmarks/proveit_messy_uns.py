@@ -23,6 +23,15 @@ _ROOT = Path(__file__).resolve().parents[2]
 _UNS = runpy.run_path(str(_ROOT / "mira-plc-parser/mira_plc_parser/uns.py"))
 _APPROVAL = runpy.run_path(str(_ROOT / "mira-bots/shared/proposal_transition.py"))
 _SEPARATORS = "_-./:# "
+REQUIRED_SCENARIO_IDS = frozenset(
+    {
+        "conveyor-overcurrent",
+        "infeed-temperature",
+        "lift-undervoltage",
+        "recirc-overload",
+        "wrapper-communications",
+    }
+)
 _SIGNAL_ROLES = {
     "flt_01": "fault",
     "alarm-word": "fault",
@@ -59,8 +68,21 @@ def load_fixture(directory: Path) -> tuple[dict, dict]:
     return plant, faults
 
 
+def _normalize_label(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+
+
 def _propose_map(plant: dict) -> list[dict]:
     assets = sorted(plant["assets"], key=len, reverse=True)
+    slug_to_source: dict[str, str] = {}
+    for prefix in assets:
+        slug = _UNS["slug"](prefix)
+        if slug in slug_to_source and slug_to_source[slug] != prefix:
+            raise ValueError(
+                f"conflicting asset identities normalize to {slug}: "
+                f"{slug_to_source[slug]!r}, {prefix!r}"
+            )
+        slug_to_source[slug] = prefix
     by_name = {}
     candidates = []
     for tag in plant["tags"]:
@@ -167,10 +189,15 @@ def _diagnose(case: dict, mappings: dict, baselines: dict, faults: dict) -> dict
             question="What does the observed drive fault report?",
         ),
     )
+    cause_hit = (
+        _normalize_label(fault["cause"]) == _normalize_label(expected["cause"])
+        and rubric.root_cause_hit
+    )
+    asset_hit = _normalize_label(asset) == _normalize_label(expected["asset"]) and rubric.asset_hit
     score = 25 * sum(
         (
-            rubric.root_cause_hit,
-            rubric.asset_hit,
+            cause_hit,
+            asset_hit,
             rubric.evidence_recall == 1 and evidence[0]["tag"] == expected["tag"],
             bool(rubric.citations_hit),
         )
@@ -215,12 +242,21 @@ def rehearse(
         mapping["approval_state"] = _APPROVAL["kg_approval_for"]("accept")
     mappings = {mapping["tag"]: mapping for mapping in proposed_map}
     baselines = {tag["name"]: tag["baseline"] for tag in plant["tags"]}
-    diagnoses = [_diagnose(case, mappings, baselines, faults) for case in plant["scenarios"]]
+    scenarios = plant["scenarios"]
+    scenario_ids = [case["id"] for case in scenarios]
+    duplicate_scenarios = sorted({sid for sid in scenario_ids if scenario_ids.count(sid) > 1})
+    missing_scenarios = sorted(REQUIRED_SCENARIO_IDS - set(scenario_ids))
+    diagnoses = [_diagnose(case, mappings, baselines, faults) for case in scenarios]
+    coverage_ok = not duplicate_scenarios and not missing_scenarios
     report.update(
         reviewer=reviewer.strip(),
         diagnoses=diagnoses,
+        missing_scenarios=missing_scenarios,
+        duplicate_scenarios=duplicate_scenarios,
         state="passed"
-        if diagnoses and all(result.get("groundedness_score") == 100 for result in diagnoses)
+        if coverage_ok
+        and diagnoses
+        and all(result.get("groundedness_score") == 100 for result in diagnoses)
         else "failed",
     )
     return report

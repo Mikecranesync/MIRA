@@ -148,3 +148,35 @@ def test_cli_requires_explicit_second_invocation_to_diagnose():
         check=True,
     )
     assert json.loads(second.stdout)["state"] == "passed"
+
+
+def test_colliding_asset_slugs_are_rejected_before_approval(exercise):
+    plant, faults = exercise
+    plant["assets"]["P2-LIFT"] = "fm_dx4"
+    plant["tags"].append({"name": "P2-LIFT/AmpFeedback", "source": "mqtt", "baseline": 1.1})
+    with pytest.raises(ValueError, match="conflicting asset identities normalize to p2_lift"):
+        rehearse(plant, faults)
+
+
+def test_negated_or_contradictory_cause_fails_deterministic_check(exercise):
+    plant, faults = exercise
+    faults[("fm_dx4", "DX-A1")]["cause"] = "No output overcurrent"
+    report = approve(plant, faults)
+    assert report["diagnoses"][0]["groundedness_score"] == 75
+    assert report["state"] == "failed"
+
+
+def test_missing_or_duplicated_scenarios_fail_rehearsal(exercise):
+    plant, faults = exercise
+    missing_plant = json.loads(json.dumps(plant))
+    missing_plant["scenarios"].pop()
+    missing_report = approve(missing_plant, faults)
+    assert missing_report["state"] == "failed"
+    assert missing_report["missing_scenarios"] == ["wrapper-communications"]
+
+    dup_plant = json.loads(json.dumps(plant))
+    dup_plant["scenarios"][-1] = json.loads(json.dumps(dup_plant["scenarios"][0]))
+    dup_report = approve(dup_plant, faults)
+    assert dup_report["state"] == "failed"
+    assert dup_report["duplicate_scenarios"] == ["conveyor-overcurrent"]
+    assert dup_report["missing_scenarios"] == ["wrapper-communications"]
