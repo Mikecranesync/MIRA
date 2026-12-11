@@ -453,6 +453,16 @@ jobs:
         # this file is named explicitly (like bot_regression.py above).
         run: pytest tests/test_harvest_golden_cases.py -v
 
+      - name: Clean-room OEM parameter catalog generator (PR 5B-1)
+        # Stdlib + sqlite3 only, hermetic (<1s). Named explicitly so root tests/
+        # regressions gate CI instead of running only in non-gating Eval Offline.
+        run: |
+          set -euo pipefail
+          pytest tests/test_generate_parameter_catalog.py -v
+          pytest "tests/test_generate_parameter_catalog.py::test_parameter_catalog_clean_room_equivalents_and_anti_thin" \
+            --collect-only -q > /dev/null \
+            || { echo "::error::parameter catalog generator test not collected"; exit 1; }
+
       - name: Materialized Evidence contract + document-receipt lane
         # `materialized_evidence/` and the batch-document receipt lane it feeds
         # (mira-crawler step 6) were covered by ~90 tests that NO workflow ran —
@@ -939,6 +949,7 @@ jobs:
           src/capabilities/marketing-claims/capabilities.test.ts
           src/views/__tests__/honest-claims.test.ts
           src/capabilities/posthog-init-route.test.ts
+          src/factorylm-ui/parameter-catalog.test.ts
 
   architecture-check:
     name: Architecture Check

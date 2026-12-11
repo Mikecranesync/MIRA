@@ -57,7 +57,11 @@ describe("Universal Parameter Lookup catalog & SEO gates (PR 5B-1)", () => {
     let equivCount = 0;
     for (const guide of PACK_PARAMETER_GUIDES) {
       expect(validateParameterGuide(guide)).toEqual([]);
+      expect(`${guide.manufacturer} ${guide.exactModel}`).not.toMatch(/^(ABB|Omron|WAGO|Yaskawa)\s+\1\b/i);
+      expect(guide.pages).not.toContain("2203");
       for (const param of guide.parameters) {
+        expect(param.pageRef).not.toContain("9902");
+        expect(param.pageRef).not.toContain("2203");
         if (param.equivalents?.length) {
           equivCount += 1;
           for (const eq of param.equivalents) {
