@@ -5,6 +5,7 @@ import { withTenantContext } from "@/lib/tenant-context";
 import { ingestPdfToNode, ingestTextToNode, deleteOrphanNodeIngest } from "@/lib/node-knowledge-ingest";
 import { findDuplicateUpload } from "@/lib/uploads";
 import pool from "@/lib/db";
+import { PDF_PROBE_BYTES, storedFileIsPdf, type IngestRecord } from "@/capabilities/stored-pdf";
 import { MAX_UPLOAD_BYTES, MAX_UPLOAD_MB } from "@/lib/config";
 import {
   parkOrReuseFile,
@@ -45,6 +46,8 @@ interface FileRow {
   created_at: string;
   upload_id: string | null;
   verified: boolean;
+  pdf_head: Buffer | null;
+  pdf_tail: Buffer | null;
 }
 
 export async function GET(
@@ -98,7 +101,14 @@ export async function GET(
       // which is BYPASSRLS. Keep both.
       const directRes = await c.query<FileRow>(
         `SELECT u.id, u.filename, u.mime_type, u.size_bytes::text, 'direct' AS source,
-                u.created_at, u.upload_id::text AS upload_id, u.verified
+                u.created_at, u.upload_id::text AS upload_id, u.verified,
+                -- #6515/#6516: the first and last bytes of a file that has no
+                -- document yet, for the structural PDF check (stored-pdf.ts). An
+                -- indexed file is decided by its document's ingest record, so its
+                -- bytes are not read at all.
+                CASE WHEN u.upload_id IS NULL THEN substring(u.content FROM 1 FOR $3) END AS pdf_head,
+                CASE WHEN u.upload_id IS NULL
+                     THEN substring(u.content FROM greatest(octet_length(u.content) - $3 + 1, 1)) END AS pdf_tail
          FROM namespace_direct_uploads u
          WHERE u.tenant_id = $2
            AND (
@@ -113,7 +123,7 @@ export async function GET(
              )
            )
          ORDER BY u.created_at DESC`,
-        [id, ctx.tenantId],
+        [id, ctx.tenantId, PDF_PROBE_BYTES],
       );
 
       return directRes.rows.map((r) => ({
@@ -126,6 +136,8 @@ export async function GET(
         verified: r.verified === true,
         indexed: r.upload_id !== null,
         upload_id: r.upload_id,
+        pdf_head: r.pdf_head,
+        pdf_tail: r.pdf_tail,
       }));
     });
 
@@ -188,7 +200,29 @@ export async function GET(
       console.warn("[api/namespace/node/:id/files] indexed list skipped", err);
     }
 
-    // Strip the internal join key before responding.
+    // #6515/#6516: the ingest record (incoming name and type) of each indexed
+    // file's document, which says whether it was read as a PDF. hub_uploads has
+    // no grant for the tenant role, so this runs on the owner pool with an
+    // explicit tenant predicate. A failed read marks no indexed file as a PDF
+    // (the panel checks again on its next poll) and never breaks the list.
+    const ingestRecords = new Map<string, IngestRecord>();
+    const uploadIds = [...parkedUploadIds] as string[];
+    if (uploadIds.length > 0) {
+      try {
+        const r = await pool.query<{ id: string; filename: string; mime_type: string | null }>(
+          `SELECT id::text AS id, filename, mime_type
+             FROM hub_uploads
+            WHERE tenant_id = $1
+              AND id = ANY($2::uuid[])`,
+          [ctx.tenantId, uploadIds],
+        );
+        for (const row of r.rows) ingestRecords.set(row.id, { filename: row.filename, mimeType: row.mime_type });
+      } catch (err) {
+        console.warn("[api/namespace/node/:id/files] ingest record lookup skipped", err);
+      }
+    }
+
+    // Strip the internal join key and byte slices before responding.
     const direct = files.map((f) => ({
       id: f.id,
       filename: f.filename,
@@ -198,6 +232,14 @@ export async function GET(
       created_at: f.created_at,
       verified: f.verified,
       indexed: f.indexed,
+      pdf: storedFileIsPdf({
+        mimeType: f.mime_type,
+        filename: f.filename,
+        indexed: f.upload_id !== null,
+        ingest: f.upload_id ? ingestRecords.get(f.upload_id) ?? null : null,
+        head: f.pdf_head,
+        tail: f.pdf_tail,
+      }),
     }));
     return NextResponse.json({ files: [...indexed, ...direct] });
   } catch (err) {
