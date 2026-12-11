@@ -634,31 +634,32 @@ describe("Phase 1 SEO entity unification & cross-linking", () => {
 });
 
 describe("Phase 2 thin fault-code consolidation & sitemap hygiene", () => {
-  const retiredVfdRedirects: ReadonlyArray<[string, string]> = [
-    ["powerflex-f012-overcurrent", "/powerflex-525-f012"],
-    ["powerflex-f013-ground-fault", "/powerflex-525-fault-codes"],
-    ["powerflex-f002-auxiliary-input", "/powerflex-525-fault-codes"],
-    ["powerflex-f033-auto-manual", "/powerflex-525-fault-codes"],
-    ["powerflex-f041-heatsink-overtemp", "/powerflex-525-fault-codes"],
-    ["powerflex-f064-software-overcurrent", "/powerflex-525-fault-codes"],
-    ["powerflex-f070-power-loss", "/powerflex-525-fault-codes"],
-    ["siemens-f07011-motor-overtemp", "/siemens-sinamics-g120-fault-codes"],
-    ["siemens-f01001-overcurrent", "/siemens-sinamics-g120-fault-codes"],
-    ["siemens-f07900-motor-locked-rotor", "/siemens-sinamics-g120-fault-codes"],
-    ["abb-acs880-fault-2310-overcurrent", "/abb-acs580-2310"],
-    ["abb-acs880-fault-3220-earth-fault", "/abb-acs580-fault-codes"],
-    ["abb-acs880-fault-7121-ai-supervision", "/abb-acs580-fault-codes"],
+  const retiredVfdSlugs = [
+    "powerflex-f012-overcurrent",
+    "powerflex-f013-ground-fault",
+    "powerflex-f002-auxiliary-input",
+    "powerflex-f033-auto-manual",
+    "powerflex-f041-heatsink-overtemp",
+    "powerflex-f064-software-overcurrent",
+    "powerflex-f070-power-loss",
+    "siemens-f07011-motor-overtemp",
+    "siemens-f01001-overcurrent",
+    "siemens-f07900-motor-locked-rotor",
+    "abb-acs880-fault-2310-overcurrent",
+    "abb-acs880-fault-3220-earth-fault",
+    "abb-acs880-fault-7121-ai-supervision",
   ];
 
-  test("all 13 duplicate VFD stubs 301-redirect to verified OEM guides and are removed from FAULT_CODES", () => {
+  test("retired multi-model stubs do not redirect to a different model or remain in FAULT_CODES", () => {
     const activeSlugs = new Set(FAULT_CODES.map((fc) => fc.slug));
-    for (const [slug, expectedTarget] of retiredVfdRedirects) {
-      expect(BLOG_PERMANENT_REDIRECTS[slug]).toBe(expectedTarget);
-      expect(blogRedirectPath(slug)).toBe(expectedTarget);
+    for (const slug of retiredVfdSlugs) {
+      expect(BLOG_PERMANENT_REDIRECTS[slug]).toBeUndefined();
+      expect(blogRedirectPath(slug)).toBeNull();
       expect(activeSlugs.has(slug), `${slug} should be retired from FAULT_CODES`).toBe(false);
     }
     // Existing /blog/ slug redirect still resolves under /blog/
     expect(blogRedirectPath("siemens-f30011-heatsink-overtemp")).toBe("/blog/siemens-g120c-f30011-line-phase-failure");
+    expect(blogRedirectPath("constructor")).toBeNull();
 
     // Zero broken or redirecting internal references in FAULT_CODES or BLOG_POSTS
     for (const fc of FAULT_CODES) {
@@ -678,6 +679,7 @@ describe("Phase 2 thin fault-code consolidation & sitemap hygiene", () => {
       "/",
       "/blog",
       "/blog/fault-codes",
+      ...retiredVfdSlugs.map((slug) => `/blog/${slug}`),
       ...BLOG_POSTS.map((p) => `/blog/${p.slug}`),
       ...FAULT_CODES.map((fc) => `/blog/${fc.slug}`),
     ];
@@ -693,6 +695,10 @@ describe("Phase 2 thin fault-code consolidation & sitemap hygiene", () => {
       );
 
     const liveXml = await (await server.request("/sitemap.xml")).text();
+
+    for (const slug of retiredVfdSlugs) {
+      expect(liveXml).not.toContain(`<loc>https://factorylm.com/blog/${slug}</loc>`);
+    }
 
     // Verified full-body fault article stays indexable and in /sitemap.xml
     const verified = FAULT_CODES.find((fc) => fc.slug === "siemens-g120c-f30011-line-phase-failure")!;

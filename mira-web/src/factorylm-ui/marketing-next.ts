@@ -6,6 +6,7 @@ import { hubOrigin, hubUrl, PRODUCTION_HUB_ORIGIN } from "../capabilities/hub-or
 import { isCheckoutEnabled, miraCheckoutPriceId } from "../capabilities/checkout-gate.js";
 import { FAULT_GUIDES, FAULT_GUIDES_UPDATED } from "./fault-guides-data.js";
 import { FAULT_CODES } from "../data/fault-codes.js";
+import { RETIRED_FAULT_CODE_SLUGS } from "../data/blog-redirects.js";
 import { renderOptionBPricingHtml } from "./pricing-plg.js";
 import { SITE_ORIGIN, escapeHtml, renderEquipmentGuideHtml, renderKnowledgeHubHtml } from "./content-system.js";
 import {
@@ -168,6 +169,7 @@ const RETIRED_FROM_SITEMAP = new Set([
   "/dashboard",
   "/billing",
   "/activated",
+  ...Array.from(RETIRED_FAULT_CODE_SLUGS, (slug) => `/blog/${slug}`),
   // Exclude thin un-cited /blog/<fault> stubs that emit `noindex, follow`
   // (entries with a verified markdown `body` remain indexable and stay in sitemap.xml).
   ...FAULT_CODES.filter((fc) => !fc.body).map((fc) => `/blog/${fc.slug.toLowerCase()}`),

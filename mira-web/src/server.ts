@@ -121,7 +121,7 @@ import {
 } from "./lib/hub-provisioning-queue.js";
 import { FAULT_CODES } from "./data/fault-codes.js";
 import { BLOG_POSTS } from "./data/blog-posts.js";
-import { blogRedirectPath } from "./data/blog-redirects.js";
+import { blogRedirectPath, RETIRED_FAULT_CODE_SLUGS } from "./data/blog-redirects.js";
 import { buildSitemapXml } from "./lib/sitemap.js";
 import {
   renderBlogPost,
@@ -175,11 +175,11 @@ async function refreshBlogContent() {
     const seedPostSlugs = new Set(BLOG_POSTS.map((p) => p.slug));
     allFaultCodes = [
       ...FAULT_CODES,
-      ...dbCodes.filter((c) => !seedSlugs.has(c.slug)),
+      ...dbCodes.filter((c) => !seedSlugs.has(c.slug) && !RETIRED_FAULT_CODE_SLUGS.has(c.slug.toLowerCase())),
     ];
     allBlogPosts = [
       ...BLOG_POSTS,
-      ...dbPosts.filter((p) => !seedPostSlugs.has(p.slug)),
+      ...dbPosts.filter((p) => !seedPostSlugs.has(p.slug) && !RETIRED_FAULT_CODE_SLUGS.has(p.slug.toLowerCase())),
     ];
     console.log(
       "[blog] Refreshed: %d fault codes (%d from DB), %d posts (%d from DB)",
@@ -573,6 +573,23 @@ app.get("/blog/fault-codes", (c) =>
 // Individual post or fault code article
 app.get("/blog/:slug", (c) => {
   const slug = c.req.param("slug");
+  if (RETIRED_FAULT_CODE_SLUGS.has(slug.toLowerCase())) {
+    return c.html(`<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, follow">
+  <title>Fault guide retired | FactoryLM</title>
+  <link rel="stylesheet" href="/_tokens.css">
+</head>
+<body><main>
+  <h1>Fault guide retired</h1>
+  <p>Check the nameplate and use the manufacturer’s fault table for the exact drive model.</p>
+  <p><a href="/blog/fault-codes">Browse the fault code library</a></p>
+</main></body>
+</html>`, 410);
+  }
   const redirectTo = blogRedirectPath(slug);
   if (redirectTo) return c.redirect(redirectTo, 301);
 
