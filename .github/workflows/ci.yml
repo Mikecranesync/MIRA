@@ -1064,6 +1064,10 @@ jobs:
         # rollback-candidate-refresh.yml steps, EXECUTED against a fake gh.
         run: pytest tests/test_rollback_candidates.py tests/test_rollback_candidate_refresh.py -q
 
+      - name: DORA release scorecard tests
+        # tools/release/scorecard.py — pure stdlib DORA + WIP scorecard generator.
+        run: pytest tests/test_release_scorecard.py -v
+
   simlab-gate:
     name: SimLab Grader Gate
     runs-on: ubuntu-latest
