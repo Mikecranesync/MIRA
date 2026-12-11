@@ -680,14 +680,35 @@ describe("G01 diagnostic row boundaries", () => {
     }
     // Ordinary English that parses as a lamp state ("run on") is not a lamp question: its page is left as retrieved.
     const drivePage = [at("The motor runs on 24 V DC.\n| P041 | Accel Time | 10 s |", 0)];
-    for (const question of ["what does it run on", "why won't the motor run on startup", "does it run off the battery"]) {
+    const ordinary = ["what does it run on", "why won't the motor run on startup", "does it run off the battery",
+      "Is CH1 on the analog module 4-20 mA?", "What baud rate is COM on this drive?", "what is ch0 on the SCY card"];
+    const specPage = [at("Channel 1 accepts 4-20 mA. COM port baud rate 9600.\n| CH0 | RS-485 | 19200 |", 0)];
+    for (const question of ordinary) {
       expect(lampStateQuestion(question), question).toBe(false);
       expect(diagnosticEvidence(drivePage, question), question).toBe(drivePage);
+      expect(diagnosticEvidence(specPage, question), question).toBe(specPage);
     }
-    for (const question of ["what does err on mean", "RUN on, what does it mean", "run led on what does it mean", "run blinking what does it mean", scyQuestion]) {
+    // The same wording on a page that prints a lamp header is held to bound rows: the page settles it.
+    for (const question of ["scy run on, what does it mean", "the run is on, what does that mean"]) {
+      expect(lampStateQuestion(question), question).toBe(false);
+      const stray = [at("RUN | ERR | Description", 0), at("ERR | CH0 | Description", 1), at("| On | | Network traffic. |", 2)];
+      expect(diagnosticEvidence(stray, question), question).toEqual([]);
+      expect(citationSupportGaps("This indicates network traffic [1].", stray, question), question).toContainEqual({ citationId: "1", reason: "row" });
+    }
+    for (const question of ["run led on what does it mean", "run blinking what does it mean", "ERR LED on, is that a fault", scyQuestion]) {
       expect(lampStateQuestion(question), question).toBe(true);
       expect(diagnosticEvidence(drivePage, question), question).toEqual([]);
     }
+    // Inside one chunk, a line that is not a row of the open table ends it: a header the reader
+    // does not recognize, a caption or a paragraph may open another table.
+    for (const between of ["RUN | CH0 | Status", "Channel 0 indicators", "The following applies to channel 0."]) {
+      for (const flatten of [false, true]) {
+        const lines = ["RUN | ERR | Description", "On | Off | Idle.", between, "Steady | Flashing | Network traffic."].map((line) => flatten ? line.replaceAll(" | ", " ") : line);
+        held([at(lines.join("\n"), 0)], lines.join(" / "));
+      }
+    }
+    // A labeled line that names a second lamp does not say whose meaning it gives.
+    held([at("ERR flashing CH0: Network traffic.", 0)], "labeled, two lamps");
   });
 
   it("withholds a headerless piped LED row with a blank leading lamp cell (#6430 R8 F1)", () => {

@@ -225,11 +225,21 @@ function scanLedTable(lines: string[], indicators: readonly LampState[]): { rows
         open.text += "\n" + line.trim();
         continue;
       } else {
+        // A line that is not a row of this table ends it: a caption, a paragraph or a header this
+        // reader does not recognize may open another table, and its rows must not be read under
+        // this header (#6430 R8 F1). Rows after it are bound by nothing. A line that still reads
+        // as a row of lamp states, though not one this reader can key, is skipped as before.
+        const rowLike = cells.length > 1 ? states.some((state) => state !== "" && LED_CELL.test(state))
+          : states.length >= Math.max(2, lamps - 1);
+        if (!rowLike) columns = undefined;
         open = undefined;
       }
     }
     const labeled = indicators.length === 1 ? LED_LABELED_ROW.exec(line) : null;
-    if (labeled?.[1].toUpperCase() === indicators[0].lamp) {
+    // A line that opens with the asked lamp but names another lamp too does not say whose meaning it gives.
+    const otherLamp = line.split(/[^A-Za-z0-9]+/).some((word) => word.toUpperCase() !== indicators[0]?.lamp &&
+      (word === "RUN" || (word.toUpperCase() !== "RUN" && LED_LAMP.test(word.toUpperCase()))));
+    if (labeled?.[1].toUpperCase() === indicators[0].lamp && !otherLamp) {
       rows.push({ key: ledState(labeled[2]), text: line.trim() });
     }
   }
@@ -261,15 +271,22 @@ export function diagnosticLampStates(text: string): LampState[] {
   }));
 }
 
-/** The question is about indicator lamps and not ordinary English that happens to read as one
- *  ("what does it run on", "why won't the motor run on startup" parse as RUN = on). Only the RUN
- *  lamp typed in lower case with a plain on/off state is ambiguous; a capitalized lamp, any other
- *  lamp, a flashing state or the word LED/lamp/light/indicator settles it (#6430 R8 F1). */
+/** The question says in so many words that it is about indicator lamps: a flashing state, or the
+ *  word LED/lamp/light/indicator. A plain on/off state does not settle it, in any case and for any
+ *  lamp: "what does it run on", "What baud rate is COM on this drive?" and "Is CH1 on the analog
+ *  module 4-20 mA?" all parse as a lamp that is on (#6430 R8 F1). */
 export function lampStateQuestion(question: string): boolean {
   const conditions = diagnosticLampConditions(question);
   if (conditions.length === 0) return false;
-  return /\b(?:leds?|lamps?|lights?|indicators?)\b/i.test(question) || /\bRUN\b/.test(question) ||
-    conditions.some(({ lamp, state }) => lamp !== "RUN" || (state !== "on" && state !== "off"));
+  return /\b(?:leds?|lamps?|lights?|indicators?)\b/i.test(question) ||
+    conditions.some(({ state }) => state !== "on" && state !== "off");
+}
+
+/** The text prints a lamp table header: two different lamp names on one line. For a question that
+ *  only parses as a lamp state, the page settles whether lamps are meant. */
+export function printsLampHeader(text: string): boolean {
+  return text.split(/\r?\n/).some((line) =>
+    new Set(line.split(/[^A-Za-z0-9]+/).filter((word) => LED_LAMP.test(word))).size >= 2);
 }
 
 /** Comparisons and alternatives don't establish simultaneous lamp conditions. */

@@ -18,7 +18,7 @@ import { citationSourceKey } from "./citation-source-key";
 import { modelVisibleChunks } from "./context-selection";
 import { hasNegation } from "./manual-applicability";
 import { extractManualSafetyStatement } from "./manual-safety-statement";
-import { diagnosticFaultCodes, diagnosticLampConditions, diagnosticLampStates, diagnosticProsePassages, diagnosticRowScope, lampStateQuestion, sameLedState, tableContinuation } from "./table-rows";
+import { diagnosticFaultCodes, diagnosticLampConditions, diagnosticLampStates, diagnosticProsePassages, diagnosticRowScope, lampStateQuestion, printsLampHeader, sameLedState, tableContinuation } from "./table-rows";
 import { startsWithSafetyMarker } from "./manual-safety-statement";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -711,7 +711,8 @@ function pageRowScopes(chunks: readonly PageChunk[], question: string): Map<stri
     byPage.set(key, [...(byPage.get(key) ?? []), chunk]);
   }
   const scopes = new Map<string, RowScope>();
-  const lampQuestion = lampStateQuestion(question);
+  const explicitLamp = lampStateQuestion(question);
+  const parsesAsLamp = diagnosticLampConditions(question).length > 0;
   for (const [key, page] of byPage) {
     const visibleText = (chunk: PageChunk): string => chunk.content.slice(0, MODEL_VISIBLE_CHARS);
     // Chunks with a printed position keep it among themselves; the rest follow (#6430 R6 F2).
@@ -735,7 +736,9 @@ function pageRowScopes(chunks: readonly PageChunk[], question: string): Map<stri
     // A lamp-state question is answered only from rows bound under a header in their own chunk
     // (#6430 R8 F1). Every page gets a scope, with or without such a row, so nothing else on it
     // reaches the prompt or a citation quote: no line is passed through because its shape was not
-    // recognized as a row.
+    // recognized as a row. A question that only parses as a lamp state ("what does it run on")
+    // is held to this on a page that prints a lamp header, and left alone elsewhere.
+    const lampQuestion = explicitLamp || (parsesAsLamp && page.some((chunk) => printsLampHeader(visibleText(chunk))));
     if (found.length > 0 || lampQuestion) {
       scopes.set(key, {
         own: found.flatMap((scope) => scope.own),
@@ -1124,7 +1127,8 @@ export function diagnosticRowSupportGaps(
 ): CitationSupportGap[] {
   // Rows are bound per physical page, across chunks, so a table split one row per chunk
   // still has neighbors to catch (#6430 R2 F2).
-  const scopes = [...pageRowScopes(original, question).values()];
+  const scoped = pageRowScopes(original, question);
+  const scopes = [...scoped.values()];
   if (scopes.length === 0) return [];
   const own = scopes.flatMap((scope) => scope.own);
   const targetTerms = supportTerms(own.join(" "));
@@ -1229,7 +1233,8 @@ export function diagnosticRowSupportGaps(
     // On a lamp-state question a sentence may say only what a bound row, the question or the
     // diagnostic context prints (#6430 R8 F1): the meaning of a row no header bound is held
     // because it is not a bound row's, whatever shape that row was stored in.
-    const unbound = lampStateQuestion(question) && terms.some((term) => !termOnPage(term, targetTerms) &&
+    const underScope = lampStateQuestion(question) || (ids.length > 0 ? ids : answerIds).some((id) => scoped.has(pageKeys[Number(id) - 1] ?? ""));
+    const unbound = askedLamps.length > 0 && underScope && terms.some((term) => !termOnPage(term, targetTerms) &&
       !termOnPage(term, questionTerms) && !termOnPage(term, DIAGNOSTIC_CONTEXT_TERMS) && !LAMP_FRAMING.has(term));
     const wrongRow = unbound || namesAdjacentRow || (namesOwnRow && ids.length > 0 && !citesOwnRow);
     const separatelySupported = wrongRow && faultCode !== null && ids.length > 0 && ids.every((id) =>
