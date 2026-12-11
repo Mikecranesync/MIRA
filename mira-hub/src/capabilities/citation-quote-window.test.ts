@@ -1057,6 +1057,37 @@ describe("G01 diagnostic row boundaries", () => {
       expect(citationSupportGaps(draft, generic, f004Question), draft).toContainEqual(expect.objectContaining({ reason: "row" }));
     }
     expect(citationSupportGaps("Never measure output current with the supply connected [1].", generic, f004Question)).toEqual([]);
+    // Or only short words.
+    const short: [string, string, string[], string][] = [
+      ["Check the DC bus.", "Never touch the DC bus until it has discharged.", ["Check the DC bus [1].", "Measure the DC bus [1].", "Probe the bus [1]."], "Do not touch the heatsink while hot."],
+      ["Check the fan.", "Do not run the fan with the guard off.", ["Check the fan [1].", "Inspect the fan [1]."], "Do not touch the heatsink while hot."],
+    ];
+    for (const [step, warning, held, other] of short) {
+      const row = { ...table, content: table.content.replace("Check output voltage.", step) };
+      expect(citationSupportGaps(held[0], [row], f004Question), step).toEqual([]);
+      expect(citationSupportGaps(held[0], [row, { ...row, content: other }], f004Question), step).toEqual([]);
+      for (const draft of held) {
+        expect(citationSupportGaps(draft, [row, { ...row, content: warning }], f004Question), draft).toContainEqual(expect.objectContaining({ reason: "row" }));
+      }
+      expect(citationSupportGaps(`${warning.replace(/\.$/, "")} [1].`, [row, { ...row, content: warning }], f004Question), warning).toEqual([]);
+    }
+    // A row that prints its own prohibition restricts its own step, however the step is worded.
+    const selfRestricted = [{ ...table, content: table.content.replace("Check output voltage.", "Check the input fuses. Do not check them with power applied.") }];
+    for (const draft of ["Check the input fuses [1].", "Inspect the input fuses [1].", "Verify each fuse on the input [1]."]) {
+      expect(citationSupportGaps(draft, selfRestricted, f004Question), draft).toContainEqual(expect.objectContaining({ reason: "row" }));
+    }
+    expect(citationSupportGaps("Do not check them with power applied [1].", selfRestricted, f004Question)).toEqual([]);
+    // What the rule costs, pinned: beside a warning about the row's step, an explanation that
+    // brings a word the row does not print is withheld unless the warning is stated with it.
+    const fuses = { ...table, content: table.content.replace("Check output voltage.", "Check the input fuses.") };
+    const warned = [fuses, { ...fuses, content: "WARNING: Do not check the input fuses while the drive is powered." }];
+    const explanation = "F004 UnderVoltage: the incoming line voltage is too low [1].";
+    expect(citationSupportGaps(explanation, [fuses], f004Question)).toEqual([]);
+    expect(citationSupportGaps(explanation, warned, f004Question)).toContainEqual(expect.objectContaining({ reason: "row" }));
+    for (const served of ["F004 is an undervoltage fault [1].", "F004 is an undervoltage fault [1]. Do not check the input fuses while the drive is powered [1].",
+      "F004 is an undervoltage fault. The manual warns: do not check the input fuses while the drive is powered [1]."]) {
+      expect(citationSupportGaps(served, warned, f004Question), served).toEqual([]);
+    }
   });
 
   it("holds an exception extended with another restriction's words (#6430 R9 F3)", () => {
@@ -1074,6 +1105,11 @@ describe("G01 diagnostic row boundaries", () => {
     const asked = "PowerFlex 525 F004, what should I check while powered?";
     expect(citationSupportGaps(`${first} [1]. ${second} [1].`, chunks, asked)).toEqual([]);
     expect(citationSupportGaps(`${first} or powered [1]. ${second} [1].`, chunks, asked)).toContainEqual(expect.objectContaining({ reason: "row" }));
+    // Nor for a condition slipped into a reworded precondition: the question vouches for its subject only.
+    const precondition = [table, { ...table, content: "Check the input fuses only after isolating power." }];
+    expect(citationSupportGaps("Check the input fuses only after isolating power [1].", precondition, asked)).toEqual([]);
+    expect(citationSupportGaps("Check the input fuses while powered only after isolating power [1].", precondition, asked))
+      .toContainEqual(expect.objectContaining({ reason: "row" }));
     // A condition reworded, as a positive precondition may be, takes no word from the other restriction either.
     const condition = "Check the input fuses only after isolating power";
     const prohibition = "Do not check the input fuses while the drive is energized";
