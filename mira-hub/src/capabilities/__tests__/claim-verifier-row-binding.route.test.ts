@@ -827,6 +827,70 @@ describe("G01 diagnostic rows through the notebook POST", () => {
     }
   });
 
+  it("withholds a stray LED row with a blank lamp cell from the prompt, the stream and the saved turn (#6430 R8 F1)", async () => {
+    const mk = (content: string, order: number) => ({ ...OWN, sourcePage: 2, tableModels: null, content, pageChunkOrder: order });
+    const chunks = [mk("RUN | ERR | Description", 0), mk("RUN | CH0 | Description", 1), mk("| | Flashing | Network traffic. |", 2)];
+    for (const order of [chunks, [chunks[2], chunks[0], chunks[1]]]) {
+      vi.clearAllMocks();
+      retrievalReports(null, order);
+      const attrs = await gateAttrs("SCY ERR blinking, what does it mean?", "This indicates network traffic [1].", (stream) => {
+        expect(stream).not.toMatch(/network traffic/i);
+      });
+      expect(attrs["mira.answer_gate.reason"]).toBe("gate_g_no_evidence");
+      expect(JSON.stringify(domainMock.recordTurn.mock.calls)).not.toMatch(/network traffic/i);
+      expect(JSON.stringify(ragMock.buildManualUserContent.mock.calls)).not.toMatch(/network traffic/i);
+    }
+    // Control: the same blank-cell row under its own CH0 header answers a flashing CH0 question.
+    vi.clearAllMocks();
+    retrievalReports(null, [mk("RUN | CH0 | Description\n| | Flashing | Network traffic. |\n| On | Off | Idle. |", 0)]);
+    const attrs = await gateAttrs("SCY CH0 flashing, what does it mean?", "This indicates network traffic [1].", (stream) => {
+      expect(stream).toContain("network traffic");
+    });
+    expect(attrs["mira.answer_gate.reason"]).not.toBe("unsupported-specificity:diagnostic-row");
+    expect(domainMock.recordTurn).toHaveBeenCalledWith(TENANT_A, NB, expect.objectContaining({
+      answerStatus: "answered",
+      answerText: expect.stringContaining("network traffic"),
+      evidence: expect.arrayContaining([expect.objectContaining({ citationId: "1", docId: DOC_A, page: 2 })]),
+    }));
+  });
+
+  it("streams and saves a prohibition quoted with its internal qualifier, and withholds it changed or dropped (#6430 R8 F2)", async () => {
+    vi.stubEnv("NOTEBOOK_SEMANTIC_CHECK", "0");
+    try {
+      const table = { ...OWN, sourcePage: 2, tableModels: null, content: [
+        "F003 Power Loss Replace the line reactor.",
+        "F004 UnderVoltage Check the input fuses.",
+        "F005 OverVoltage Extend deceleration time.",
+      ].join("\n") };
+      const rule = { ...table, content: "Never check the input fuses unless the technician who must authorize the work is present." };
+      vi.clearAllMocks();
+      retrievalReports(null, [table, rule]);
+      const quoted = "Never check the input fuses unless the technician who must authorize the work is present";
+      const attrs = await gateAttrs("PowerFlex 525 F004, what should I check?", `${quoted} [1].`, (stream) => {
+        expect(stream).toContain(quoted);
+      });
+      expect(attrs["mira.answer_gate.reason"]).not.toBe("unsupported-specificity:diagnostic-row");
+      expect(domainMock.recordTurn).toHaveBeenCalledWith(TENANT_A, NB, expect.objectContaining({
+        answerStatus: "answered",
+        answerText: expect.stringContaining(quoted),
+      }));
+      for (const changed of ["Never check the input fuses unless the technician who may authorize the work is present [1].",
+        "Never check the input fuses unless the technician who authorizes the work is present [1]."]) {
+        vi.clearAllMocks();
+        retrievalReports(null, [table, rule]);
+        const held = await gateAttrs("PowerFlex 525 F004, what should I check?", changed, (stream) => {
+          expect(stream).not.toContain("input fuses");
+        });
+        expect(held["mira.answer_gate.reason"]).toBe("unsupported-specificity:diagnostic-row");
+        expect(domainMock.recordTurn).not.toHaveBeenCalledWith(TENANT_A, NB, expect.objectContaining({
+          answerText: expect.stringContaining("input fuses"),
+        }));
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("withholds a shortened F004 step whose prohibition wraps across PDF lines (#6430 R3 F2)", async () => {
     const table = { ...OWN, sourcePage: 2, tableModels: null, content: [
       "F003 Power Loss Check the input fuses.",

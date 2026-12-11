@@ -5,7 +5,7 @@
 // "does" and "drive" and outscored the F004 row, so the persisted quote never showed F004 and
 // the technician who opened the proof saw text that does not support the answer.
 import { citationSupportGaps, diagnosticEvidence, diagnosticRowSupportGaps, withDiagnosticWarnings } from "./supporting-quote";
-import { headerlessLedRows } from "./table-rows";
+import { lampStateQuestion } from "./table-rows";
 import { describe, it, expect } from "vitest";
 import { claimIdentifiers, relevantQuoteWindow } from "../lib/quote-window";
 
@@ -630,17 +630,64 @@ describe("G01 diagnostic row boundaries", () => {
         }
       }
     }
-    // Controls: the same table in one chunk binds its row; prose that opens with a state word or
-    // a bullet is not a state row, so its page is left as retrieved.
-    expect(headerlessLedRows(SCY_LED_TABLE, scyQuestion)).toEqual([]);
-    expect(headerlessLedRows(`${rows[0]}\n${header}\n${rows[1]}`, scyQuestion)).toEqual([rows[0]]);
-    expect(headerlessLedRows(rows.join("\n"), "What does F004 mean?")).toEqual([]);
+    // Control: the same table in one chunk binds its row.
     const whole = [at(SCY_LED_TABLE, 0)];
     expect(diagnosticEvidence(whole, scyQuestion)[0].content).toBe(`${header}\n${rows[1]}`);
     expect(citationSupportGaps("This indicates a configuration fault [1].", whole, scyQuestion)).toEqual([]);
-    const prose = [at("On power-up the module runs a self-test.\n- On startup the ERR lamp is lit briefly.\nOff-line configuration is described in chapter 4.", 0)];
-    expect(diagnosticEvidence(prose, scyQuestion)).toBe(prose);
-    expect(citationSupportGaps("The module runs a self-test on power-up [1].", prose, scyQuestion)).toEqual([]);
+  });
+
+  it("answers a lamp-state question only from rows bound under a header in their own chunk (#6430 R8 F1)", () => {
+    const at = (content: string, order: number) => ({ content, sourceUrl: "manual.pdf", sourcePage: 2, pageChunkOrder: order });
+    const held = (chunks: ReturnType<typeof at>[], note: string) => {
+      expect(diagnosticEvidence(chunks, scyQuestion).map((c) => c.content).join("\n"), note).not.toMatch(/Network traffic/);
+      expect(citationSupportGaps("This indicates network traffic [1].", chunks, scyQuestion), note).toContainEqual({ citationId: "1", reason: "row" });
+    };
+    // The reviewer's page: an ERR header, a later CH0 header, and a row with a blank RUN cell.
+    const page = [at("RUN | ERR | Description", 0), at("RUN | CH0 | Description", 1), at("| | Flashing | Network traffic. |", 2)];
+    held(page, "printed");
+    held([page[2], page[0], page[1]], "shuffled");
+    // No row shape is recognized to do this: whatever a stray line looks like, it is not a bound row.
+    for (const row of [" | Flashing | Network traffic.", "| - | Flashing | Network traffic. |", "Flashing | Network traffic.", "| Flashing |  | Network traffic. |",
+      "Flashing Network traffic.", "- Flashing Network traffic.", "\tFlashing\tNetwork traffic.", "| Flashing slowly | Network traffic. |", "| Blinks twice | Network traffic. |",
+      "| Flashing 2 Hz | - | Network traffic. |", "Network traffic. | | Flashing |", "| \u25cf | Flashing | Network traffic. |", "| X | Flashing | Network traffic. |",
+      "| Lit | Flashing | Network traffic. |", "Steady Flashing Network traffic.", "| Network traffic. | Flashing |", "Network traffic occurs while the lamp flashes."]) {
+      held([page[0], page[1], at(row, 2)], row);
+      held([at(row, 0)], `alone: ${row}`);
+    }
+    // Nor does a row inside a chunk the reader cannot bind: another lamp's table, a row it cannot
+    // parse, rows after the table closed, a header it does not recognize, a garbled extraction.
+    for (const text of ["RUN | CH0 | Description\nSteady | Flashing | Network traffic.", "RUN | ERR | Description\nLit | Glowing | Network traffic.",
+      "RUN | ERR | Description\nOn | Off | Idle.\n\nOn | Flashing | Network traffic.", "RUN | ERR | Status\nOn | Flashing | Network traffic.", "RUN ERR CH0 Comments\nNetwork traffic.\nKey:\nOff Flashing\nOn"]) {
+      held([at(text, 0)], text);
+      held([page[0], at(text, 1)], `beside a header: ${text}`);
+    }
+    // Controls. The blank-cell row under its own CH0 header answers a CH0 question.
+    const ch0Question = "SCY CH0 flashing — what does it mean?";
+    const ch0 = [at("RUN | CH0 | Description\n| | Flashing | Network traffic. |\n| On | Off | Idle. |", 0)];
+    expect(diagnosticEvidence(ch0, ch0Question)[0].content).toBe("RUN | CH0 | Description\n| | Flashing | Network traffic. |");
+    expect(citationSupportGaps("This indicates network traffic [1].", ch0, ch0Question)).toEqual([]);
+    // A line that names its own lamp is bound by that name.
+    const labeled = [at("ERR flashing: Network traffic.", 0)];
+    expect(citationSupportGaps("This indicates network traffic [1].", labeled, scyQuestion)).toEqual([]);
+    // A bound row's answer may be framed, not extended.
+    const whole = [at(SCY_LED_TABLE, 0)];
+    for (const answer of ["This indicates a configuration fault [1].", "According to the manual, the ERR lamp flashing indicates a configuration fault [1].",
+      "ERR blinking means a configuration fault: no device is OK on the channel [1]."]) {
+      expect(citationSupportGaps(answer, whole, scyQuestion), answer).toEqual([]);
+    }
+    for (const answer of ["This indicates a configuration fault and network traffic [1].", "This indicates a configuration fault [1]. Replace the module."]) {
+      expect(citationSupportGaps(answer, whole, scyQuestion), answer).toContainEqual(expect.objectContaining({ reason: "row" }));
+    }
+    // Ordinary English that parses as a lamp state ("run on") is not a lamp question: its page is left as retrieved.
+    const drivePage = [at("The motor runs on 24 V DC.\n| P041 | Accel Time | 10 s |", 0)];
+    for (const question of ["what does it run on", "why won't the motor run on startup", "does it run off the battery"]) {
+      expect(lampStateQuestion(question), question).toBe(false);
+      expect(diagnosticEvidence(drivePage, question), question).toBe(drivePage);
+    }
+    for (const question of ["what does err on mean", "RUN on, what does it mean", "run led on what does it mean", "run blinking what does it mean", scyQuestion]) {
+      expect(lampStateQuestion(question), question).toBe(true);
+      expect(diagnosticEvidence(drivePage, question), question).toEqual([]);
+    }
   });
 
   it("withholds a headerless piped LED row with a blank leading lamp cell (#6430 R8 F1)", () => {
@@ -648,9 +695,6 @@ describe("G01 diagnostic row boundaries", () => {
     const errHeader = at("RUN | ERR | Description", 0);
     const ch0Header = at("RUN | CH0 | Description", 1);
     const blankLeadRow = at("| | Flashing | Network traffic. |", 2);
-    expect(headerlessLedRows(blankLeadRow.content, scyQuestion)).toEqual([blankLeadRow.content]);
-    // Purely blank state cells (wrapped continuation prose) do not count as a standalone LED row.
-    expect(headerlessLedRows("| | | Check the network cable. |", scyQuestion)).toEqual([]);
     for (const chunks of [[errHeader, ch0Header, blankLeadRow], [blankLeadRow, errHeader, ch0Header], [ch0Header, blankLeadRow, errHeader]]) {
       const text = diagnosticEvidence(chunks, scyQuestion).map((c) => c.content).join("\n");
       expect(text).not.toMatch(/network traffic/i);
@@ -702,6 +746,26 @@ describe("G01 diagnostic row boundaries", () => {
       .toContainEqual(expect.objectContaining({ reason: "row" }));
     // Control: advice framing around the quote stands.
     expect(citationSupportGaps("You should make sure that you check the input fuses only after isolating power [1].", [table, precondition], f004Question)).toEqual([]);
+    // Every printed word of a prohibition counts, in place: an internal "must" or "only" is part of
+    // the rule, and only a leading safety label is set aside (#6430 R8 F2).
+    for (const rule of ["Never check the input fuses unless the technician who must authorize the work is present.",
+      "Do not check the input fuses; only qualified personnel should open the enclosure.", "You must not check the input fuses while the drive is powered.",
+      "The input fuses must never be checked with power applied.", "WARNING: Do not check the input fuses while the drive is powered.",
+      "DO NOT CHECK THE INPUT FUSES WHILE THE DRIVE IS POWERED.", "Do not check the input fuses until the DC bus has discharged (wait 5 minutes).",
+      "Do not check the input fuses, e.g. with a meter, while the drive is powered.", "Do not check the input fuses while the drive\nis powered."]) {
+      const chunks = [table, { ...table, content: rule }];
+      expect(citationSupportGaps(`${rule.replace("\n", " ").replace(/\.$/, "")} [1].`, chunks, f004Question), rule).toEqual([]);
+      expect(citationSupportGaps("Check the input fuses [1].", chunks, f004Question), rule).toContainEqual(expect.objectContaining({ reason: "row" }));
+    }
+    // The label may be left off the quote; the rule's own words may not be inflected.
+    const labeled = [table, { ...table, content: "WARNING: Do not check the input fuses while the drive is powered." }];
+    expect(citationSupportGaps("Do not check the input fuses while the drive is powered [1].", labeled, f004Question)).toEqual([]);
+    expect(citationSupportGaps("Do not check the input fuse while the drive is powered [1].", labeled, f004Question)).toContainEqual(expect.objectContaining({ reason: "row" }));
+    const internal = [table, { ...table, content: "Never check the input fuses unless the technician who must authorize the work is present." }];
+    for (const answer of ["Never check the input fuses unless the technician who authorizes the work is present [1].",
+      "Never check the input fuses unless the technician who may authorize the work is present [1].", "Never check the input fuses unless the technician is present [1]."]) {
+      expect(citationSupportGaps(answer, internal, f004Question), answer).toContainEqual(expect.objectContaining({ reason: "row" }));
+    }
     // A prohibition that prints its own exception stands when quoted (#6430 R7 F2); the same
     // words turned around, or a turn-around word added outside the quote, are held.
     const unless = [table, { ...table, content: "Never check the input fuses unless power is isolated." }];
@@ -919,10 +983,12 @@ describe("G01 diagnostic row boundaries", () => {
     ]);
   });
 
-  it("keeps the original page when PDF extraction leaves no usable ERR rows", () => {
+  it("gives generation nothing from a page whose PDF extraction leaves no usable ERR rows (#6430 R8 F1)", () => {
     const text = "TSX SCY 21601\nRUN ERR CH0 Comments\n(1) Serious fault on built-in channel.\nConfiguration fault.\nKey:\nOff Flashing\nOn";
     expect(relevantQuoteWindow(text, scyQuestion)).toBe(text);
-    expect(diagnosticEvidence(cite(text), scyQuestion)).toEqual(cite(text));
+    // Until round 8 this page was passed through whole, with no row to check an answer against.
+    expect(diagnosticEvidence(cite(text), scyQuestion)).toEqual([]);
+    expect(citationSupportGaps("This indicates a configuration fault [1].", cite(text), scyQuestion)).toContainEqual({ citationId: "1", reason: "row" });
   });
 
   it.each([" | ", " "])("isolates colored and rate-qualified LED rows with %j separators", (separator) => {

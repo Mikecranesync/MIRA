@@ -18,7 +18,7 @@ import { citationSourceKey } from "./citation-source-key";
 import { modelVisibleChunks } from "./context-selection";
 import { hasNegation } from "./manual-applicability";
 import { extractManualSafetyStatement } from "./manual-safety-statement";
-import { diagnosticFaultCodes, diagnosticLampConditions, diagnosticLampStates, diagnosticProsePassages, diagnosticRowScope, headerlessLedRows, sameLedState, tableContinuation } from "./table-rows";
+import { diagnosticFaultCodes, diagnosticLampConditions, diagnosticLampStates, diagnosticProsePassages, diagnosticRowScope, lampStateQuestion, sameLedState, tableContinuation } from "./table-rows";
 import { startsWithSafetyMarker } from "./manual-safety-statement";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -703,7 +703,7 @@ type RowScope = NonNullable<ReturnType<typeof diagnosticRowScope>>;
  *  printed chunk order (#6430 R2 F2): a fault table stored one row per chunk is still one table.
  *  A chunk that opens with a fault-code row continues the previous chunk's table (see
  *  tableContinuation for how unsure layouts fail closed). Any other chunk is read on its own; an
- *  LED table is never joined across chunks (see headerlessLedRows). */
+ *  LED table is never joined across chunks. */
 function pageRowScopes(chunks: readonly PageChunk[], question: string): Map<string, RowScope> {
   const byPage = new Map<string, PageChunk[]>();
   for (const chunk of modelVisibleChunks(chunks)) {
@@ -711,16 +711,12 @@ function pageRowScopes(chunks: readonly PageChunk[], question: string): Map<stri
     byPage.set(key, [...(byPage.get(key) ?? []), chunk]);
   }
   const scopes = new Map<string, RowScope>();
+  const lampQuestion = lampStateQuestion(question);
   for (const [key, page] of byPage) {
     const visibleText = (chunk: PageChunk): string => chunk.content.slice(0, MODEL_VISIBLE_CHARS);
     // Chunks with a printed position keep it among themselves; the rest follow (#6430 R6 F2).
     const ordered = [...page.filter((chunk) => chunk.pageChunkOrder != null)
       .sort((a, b) => (a.pageChunkOrder ?? 0) - (b.pageChunkOrder ?? 0)), ...page.filter((chunk) => chunk.pageChunkOrder == null)];
-    // An LED table is read only inside the chunk that prints its header (#6430 R7 F1). A state
-    // row stored apart from its header is put under no header: the page scope lists it as a row
-    // that is not the selected one, so it stays out of the prompt and the citation quote, and an
-    // answer giving its meaning is held.
-    const unattributed = ordered.flatMap((chunk) => headerlessLedRows(visibleText(chunk), question));
     // Consecutive chunks that continue a fault table form one segment; every other chunk is read alone.
     const segments = ordered.map(visibleText)
       .reduce<string[]>((acc, part, index) => {
@@ -736,10 +732,14 @@ function pageRowScopes(chunks: readonly PageChunk[], question: string): Map<stri
         return acc;
       }, []);
     const found = segments.map((segment) => diagnosticRowScope(segment, question)).filter((scope) => scope !== null);
-    if (found.length > 0 || unattributed.length > 0) {
+    // A lamp-state question is answered only from rows bound under a header in their own chunk
+    // (#6430 R8 F1). Every page gets a scope, with or without such a row, so nothing else on it
+    // reaches the prompt or a citation quote: no line is passed through because its shape was not
+    // recognized as a row.
+    if (found.length > 0 || lampQuestion) {
       scopes.set(key, {
         own: found.flatMap((scope) => scope.own),
-        adjacent: [...found.flatMap((scope) => scope.adjacent), ...unattributed],
+        adjacent: found.flatMap((scope) => scope.adjacent),
         excerpt: found.map((scope) => scope.excerpt).filter(Boolean).join("\n"),
       });
     }
@@ -951,10 +951,15 @@ function dropsPrerequisite(claim: string, clause: string): boolean {
   return printed.slice(start).some((word) => word !== "only" && word !== "to" && !said.some((s) => termOnPage(s, [word])));
 }
 
-// Optional leading safety labels on a printed restriction ("WARNING: Never check ...").
-const SAFETY_LABELS = new Set("warning caution danger notice note important attention".split(" "));
 // Words of a printed restriction that mark it as one rather than say what it requires.
 const RESTRICTION_FRAMING = new Set("warning caution danger notice note important attention must should shall always only".split(" "));
+
+// Words an answer may put around a bound lamp row's own text.
+const LAMP_FRAMING = new Set(("indicates indicate indicating indicated means mean meaning shows show lamp lamps light lights " +
+  "indicator indicators state status module manual according").split(" "));
+
+// A label printed ahead of a rule, not part of what the rule says.
+const SAFETY_LABELS = new Set("warning caution danger notice note important attention".split(" "));
 
 // Words by which a sentence orders, conditions, negates or turns around a step.
 const ORDERING_WORDS = new Set(("after before until unless when whenever while if once only first then except without never not no " +
@@ -987,19 +992,11 @@ function keepsRestriction(sentence: string, statement: string, rowTerms: readonl
   // is isolated", quoted, is the rule itself (#6430 R7 F2). Words added around the quote are the
   // page allow-list's to judge (dropsPageRestriction).
   if (hasNegation(statement)) {
-    // Strip only optional leading safety labels ("WARNING:", "CAUTION:") and keep every word of
-    // the operative prohibition and its exception — including internal qualifiers such as "must",
-    // "only", or "always" — so verbatim answers match and dropped/changed qualifiers fail (#6430 R8 F2).
-    const words = clause.split(" ").filter(Boolean);
-    let start = 0;
-    while (start < words.length && SAFETY_LABELS.has(words[start])) start++;
-    const printed = words.slice(start);
-    return printed.length > 0 && said.some((_, at) => printed.every((word, offset) => {
-      const heard = said[at + offset];
-      return heard !== undefined && (word.length < 4 || CLAUSE_QUALIFIERS.has(word) || CONTRARY_WORDS.has(word) ||
-        CONTRARY_WORDS.has(heard) || RESTRICTION_FRAMING.has(word) || RESTRICTION_FRAMING.has(heard)
-        ? heard === word : termOnPage(heard, [word]));
-    }));
+    // Every printed word counts, in place and exactly: only a leading safety label is set aside
+    // ("WARNING: Do not ..."). A "must" or "only" inside the rule is part of it (#6430 R8 F2).
+    const words = clause.split(" ");
+    const printed = words.slice(words.findIndex((word) => !SAFETY_LABELS.has(word)));
+    return said.some((_, at) => printed.every((word, offset) => said[at + offset] === word));
   }
   if (said.some((word) => CONTRARY_WORDS.has(word) && !clause.split(" ").includes(word))) return false;
   const { action, condition } = splitStep(clause, statement);
@@ -1229,7 +1226,12 @@ export function diagnosticRowSupportGaps(
     const namesAdjacentRow = terms.some((term) => termOnPage(term, alternatives));
     const namesOwnRow = terms.some((term) => termOnPage(term, targetTerms) && !termOnPage(term, questionTerms));
     const citesOwnRow = ids.some((id) => pages[Number(id) - 1]?.some((text) => own.some((row) => text.includes(row))));
-    const wrongRow = namesAdjacentRow || (namesOwnRow && ids.length > 0 && !citesOwnRow);
+    // On a lamp-state question a sentence may say only what a bound row, the question or the
+    // diagnostic context prints (#6430 R8 F1): the meaning of a row no header bound is held
+    // because it is not a bound row's, whatever shape that row was stored in.
+    const unbound = lampStateQuestion(question) && terms.some((term) => !termOnPage(term, targetTerms) &&
+      !termOnPage(term, questionTerms) && !termOnPage(term, DIAGNOSTIC_CONTEXT_TERMS) && !LAMP_FRAMING.has(term));
+    const wrongRow = unbound || namesAdjacentRow || (namesOwnRow && ids.length > 0 && !citesOwnRow);
     const separatelySupported = wrongRow && faultCode !== null && ids.length > 0 && ids.every((id) =>
       citedFaultProcedureSupports(region, pages[Number(id) - 1] ?? [], faultCode, own,
         originalPages.get(pageKeys[Number(id) - 1] ?? "") ?? []));
