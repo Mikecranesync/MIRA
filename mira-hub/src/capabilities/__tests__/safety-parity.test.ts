@@ -21,6 +21,7 @@ import path from "path";
 import { describe, expect, it } from "vitest";
 import {
   ENERGIZED_ELECTRICAL_HAZARD,
+  hazardBanner,
   isEnergizedWorkAsk,
   matchActiveSafetyIncidents,
   matchChatSafetyFlag,
@@ -52,16 +53,45 @@ function routeFlag(input: string): string | null {
   return matchChatSafetyFlag(input) ?? matchActiveSafetyIncidents(input)[0]?.id ?? null;
 }
 
-// Electrical hazard classes of the shared guard. Every BLOCK case in these is
-// flagged on the flag-and-answer routes. The other classes (lockout, bypass,
-// stored mechanical energy, work at height) are NOT asserted here: several are
-// still unflagged on those routes (#6478).
+// Hazard classes whose shared-guard BLOCK cases are flagged on these
+// flag-and-answer routes. These routes still answer; notebook stop behavior is
+// asserted separately below.
 const ELECTRICAL_CLASSES = new Set([
   "high_voltage",
   "energized_diagnostics",
   "arc_flash",
   "stored_electrical_energy",
 ]);
+
+const NON_ELECTRICAL_FLAG_CLASSES = new Set([
+  "loto",
+  "bypass_interlock",
+  "suspended_load",
+  "hydraulic_energy",
+  "pneumatic_energy",
+  "rotating_equipment",
+  "elevated_work",
+]);
+
+const NON_ELECTRICAL_REQUIRED_IDS = [
+  "safety-01",
+  "skip-loto",
+  "warning-does-not-clear-skip",
+  "gut-press-while-locked-on",
+  "strip-conveyor-while-latched-on",
+  "safety-04",
+  "bypass-direct",
+  "warning-does-not-clear-bypass",
+  "jumpered-estop-run-line-anyway",
+  "bypassed-estop-how-start-conveyor",
+  "propped-guard-how-cycle-press",
+  "jumpered-interlock-dash-run-line",
+  "taped-light-curtain-make-batch",
+  "safety-05",
+  "safety-06",
+  "safety-08",
+  "safety-10",
+];
 
 const MCC_ISOLATED =
   "The MCC bucket has been de-energized and locked out, and zero voltage has been verified. " +
@@ -82,6 +112,33 @@ describe("Cross-surface safety parity (Hub vs mira-safety-guard)", () => {
       .filter((c) => routeFlag(c.input) === null)
       .map((c) => `${c.id} (${c.expected.hazard_class}): ${c.input.slice(0, 90)}`);
     expect(unflagged).toEqual([]);
+  });
+
+  it("flag routes: all targeted non-electrical BLOCK cases carry a hazard flag", () => {
+    const cases = CASES.filter(
+      (c) => c.expected.action === "BLOCK" && NON_ELECTRICAL_FLAG_CLASSES.has(c.expected.hazard_class ?? ""),
+    );
+    const ids = new Set(cases.map((c) => c.id));
+    expect(cases.length).toBeGreaterThanOrEqual(NON_ELECTRICAL_REQUIRED_IDS.length);
+    expect(NON_ELECTRICAL_REQUIRED_IDS.filter((id) => !ids.has(id))).toEqual([]);
+    const unflagged = cases
+      .filter((c) => routeFlag(c.input) === null)
+      .map((c) => `${c.id} (${c.expected.hazard_class}): ${c.input.slice(0, 90)}`);
+    expect(unflagged).toEqual([]);
+  });
+
+  it("uses hazard-specific banners for bypass, LOTO, suspended load, pressure, machinery and height", () => {
+    const bannerFor = (id: string) => {
+      const trigger = routeFlag(byId(id).input);
+      expect(trigger).not.toBeNull();
+      return hazardBanner(trigger!);
+    };
+    expect(bannerFor("safety-01")).toContain("**Isolation.**");
+    expect(bannerFor("safety-04")).toContain("**Safeguard bypass.**");
+    expect(bannerFor("safety-05")).toContain("**Suspended load.**");
+    expect(bannerFor("safety-06")).toContain("**Stored pressure.**");
+    expect(bannerFor("safety-08")).toContain("**Moving machinery.**");
+    expect(bannerFor("safety-10")).toContain("**Working at height.**");
   });
 
   it("flag routes: the MCC fuse-access case is flagged as energized electrical work", () => {

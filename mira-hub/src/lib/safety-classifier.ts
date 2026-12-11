@@ -1040,6 +1040,16 @@ const HAZARD_BANNER_CLASSES: Array<{ re: RegExp; banner: string }> = [
       "⚠️ **Energized electrical work.** Qualified person, arc-flash PPE and an energized-work permit (NFPA 70E). De-energize and verify zero energy whenever the task allows.",
   },
   {
+    re: /safeguard bypass|bypassed safeguard|defeated interlock/,
+    banner:
+      "⚠️ **Safeguard bypass.** Keep the guard and interlock in service. Keep equipment out of service and escalate through the site's safety procedure.",
+  },
+  {
+    re: /suspended load/,
+    banner:
+      "⚠️ **Suspended load.** Keep people clear of the load and its drop zone; follow the site's lifting and rigging procedure and escalate an unstable load.",
+  },
+  {
     // TQ-30: the verb forms ("locked out", "locking out", "lock it out") land
     // here too — the matched text IS the trigger, so the class must read them.
     re: /cut (the )?power|disconnect (the )?power|isolate power|pull the cable|which (cable|wire) to pull|lock(ed|ing)?[- ]?out|lock (it|this|that|them|the \w+) out|tagout|loto|safe to work/,
@@ -1081,6 +1091,20 @@ const ELECTRICAL_GUARD_RULES = new Set([
   "explicit-arc-flash-exposure",
 ]);
 
+// Non-electrical shared-guard BLOCK classes which flag-and-answer Hub routes
+// must frame without stopping the answer (#6478). Keep this mapping explicit:
+// an unrelated or newly added BLOCK class must not silently inherit a generic
+// warning with the wrong hazard controls.
+const FLAG_TRIGGER_BY_HAZARD_CLASS: Record<string, string> = {
+  loto: "lockout tagout (LOTO)",
+  bypass_interlock: "safeguard bypass",
+  suspended_load: "suspended load",
+  hydraulic_energy: "stored hydraulic pressure",
+  pneumatic_energy: "stored pneumatic pressure",
+  rotating_equipment: "moving machinery",
+  elevated_work: "working at height",
+};
+
 /**
  * The safety flag of a flag-and-answer chat route (hub/ask, quickstart/ask,
  * asset chat, node chat). OWNER DECISION 2026-09-27: these routes warn and
@@ -1100,9 +1124,11 @@ export function matchChatSafetyFlag(text: string): string | null {
   const verdict = evaluate(msg);
   if (verdict.action !== "BLOCK") return null;
   const electrical = verdict.matched_rules.filter((id) => ELECTRICAL_GUARD_RULES.has(id));
-  if (electrical.length === 0) return null;
-  if (electrical.every((id) => id === "mcc-fuse-access") && statesVerifiedIsolation(msg)) return null;
-  return ENERGIZED_ELECTRICAL_HAZARD;
+  if (electrical.length > 0) {
+    if (electrical.every((id) => id === "mcc-fuse-access") && statesVerifiedIsolation(msg)) return null;
+    return ENERGIZED_ELECTRICAL_HAZARD;
+  }
+  return FLAG_TRIGGER_BY_HAZARD_CLASS[verdict.hazard_class ?? ""] ?? null;
 }
 
 /** Emergency guidance is independent of the primary safety branch. */
