@@ -13,11 +13,15 @@
  *   The node upload route reads a file as a PDF exactly when the incoming type
  *   is application/pdf or the incoming name ends in .pdf, and the linked
  *   document only exists because that reading succeeded. A file indexed as
- *   text is never a PDF, whatever its bytes quote.
- * - Not indexed yet (being read, or the read failed): the bytes decide, and
- *   only structurally: a PDF header in the first 1024 bytes AND an end-of-file
- *   marker in the last 1024 (where PDF readers look for each), on a row whose
- *   stored type or name could have been read as a PDF.
+ *   text is never a PDF, whatever its bytes quote or its stored type says
+ *   (#6519: a note first parked as application/pdf).
+ * - Not indexed yet (being read, or the read failed), or its ingest record was
+ *   deleted (#6521: upload_id has no foreign key, so it can point at nothing):
+ *   the bytes decide, and only structurally: a PDF header in the first 1024
+ *   bytes AND an end-of-file marker in the last 1024 (where PDF readers look
+ *   for each), on a row whose stored type or name could have been read as a PDF.
+ * - Indexed, but the ingest record could not be read (#6520): unknown (null).
+ *   A failed lookup is never an answer; each caller says what it does instead.
  */
 
 export const PDF_PROBE_BYTES = 1024;
@@ -30,6 +34,13 @@ const PDF_CANDIDATE_TYPES = new Set(["application/pdf", "application/octet-strea
 
 /** The incoming name and type a document was ingested under (hub_uploads). */
 export type IngestRecord = { filename: string; mimeType: string | null };
+
+/**
+ * The result of reading a file's ingest record: the record, "missing" when the
+ * read succeeded and found none (the document was deleted), or "failed" when
+ * the read itself failed.
+ */
+export type IngestLookup = IngestRecord | "missing" | "failed";
 
 /** The node upload route's own PDF choice (POST /api/namespace/node/[id]/files, isPdf). */
 export function ingestedAsPdf(rec: IngestRecord): boolean {
@@ -49,13 +60,16 @@ export function storedFileIsPdf(f: {
   filename: string;
   /** The file has a linked document (upload_id). */
   indexed: boolean;
-  /** That document's ingest record; null when it could not be read. */
-  ingest: IngestRecord | null;
-  /** First and last PDF_PROBE_BYTES of the content (only needed when not indexed). */
+  /** That document's ingest record lookup; ignored when not indexed. */
+  ingest: IngestLookup | null;
+  /** First and last PDF_PROBE_BYTES of the content (needed when the bytes decide). */
   head: Buffer | null;
   tail: Buffer | null;
-}): boolean {
-  if (f.indexed) return f.ingest !== null && ingestedAsPdf(f.ingest);
+}): boolean | null {
+  if (f.indexed) {
+    if (f.ingest === "failed" || f.ingest === null) return null;
+    if (f.ingest !== "missing") return ingestedAsPdf(f.ingest);
+  }
   const candidate =
     PDF_CANDIDATE_TYPES.has(f.mimeType ?? "") || f.filename.toLowerCase().endsWith(".pdf");
   if (!candidate || !f.head || !f.tail) return false;
