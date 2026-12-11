@@ -1,0 +1,262 @@
+name: Build RC Images (GHCR Immutable Digests)
+
+# Slice 1B-1 of the Release Factory upgrade (docs/plans/2026-12-10-release-factory-immutable-promotion.md).
+#
+# Builds environment-agnostic MIRA service images ONCE from an exact merged commit
+# on `main` (`approved_rc_sha`), pushes them to GHCR (`ghcr.io/<owner>/mira/<svc>`),
+# and publishes a fail-closed digest manifest artifact (`rc-digests-<approved_rc_sha>`).
+#
+# Security & integrity invariants:
+#   - Only merged commits reachable from `main` may be built (exact 40-char SHA).
+#   - Zero untrusted branch/ref inputs; every build job checks out the exact authorized SHA
+#     and asserts `git rev-parse HEAD == approved_rc_sha`.
+#   - `mira-hub` is explicitly excluded until NEXT_PUBLIC_PIPELINE_API_URL is moved from
+#     Next.js build-time env to runtime config (prevents Staging/Prod cross-contamination).
+#   - Zero paid third-party tools: uses GitHub Actions + GHCR repo packages ($0).
+
+on:
+  workflow_dispatch:
+    inputs:
+      approved_rc_sha:
+        description: "Exact 40-character merged commit SHA on main to build"
+        required: true
+        type: string
+      services:
+        description: "Space-separated build-once services (blank = all shared Staging+Prod services)"
+        required: false
+        default: ""
+        type: string
+  push:
+    tags:
+      - "v*-rc.*"
+
+concurrency:
+  group: build-rc-images-${{ github.event.inputs.approved_rc_sha || github.sha }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  authorize-and-plan:
+    name: Authorize exact RC source and plan matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      approved_rc_sha: ${{ steps.resolve.outputs.approved_rc_sha }}
+      release_tag: ${{ steps.resolve.outputs.release_tag }}
+      registry: ${{ steps.resolve.outputs.registry }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate approved_rc_sha and main ancestry
+        id: resolve
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_SHA: ${{ github.event.inputs.approved_rc_sha }}
+          TAG_SHA: ${{ github.sha }}
+          REF_NAME: ${{ github.ref_name }}
+          REPO_OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            RC_SHA="$INPUT_SHA"
+            RELEASE_TAG=""
+          else
+            RC_SHA="$TAG_SHA"
+            RELEASE_TAG="$REF_NAME"
+          fi
+
+          if ! [[ "$RC_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::approved_rc_sha must be exactly 40 lowercase hex characters (got: '$RC_SHA')"
+            exit 1
+          fi
+
+          git fetch --no-tags origin "$RC_SHA"
+          if ! git merge-base --is-ancestor "$RC_SHA" HEAD; then
+            echo "::error::approved_rc_sha $RC_SHA is not reachable from main — build only merged commits (SDLC v1 §5.2)"
+            exit 1
+          fi
+
+          if [ -z "$RELEASE_TAG" ]; then
+            git fetch --tags --force --quiet origin || true
+            RELEASE_TAG="$(git tag --points-at "$RC_SHA" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$' | head -1 || true)"
+          fi
+
+          OWNER_LOWER="$(printf '%s' "$REPO_OWNER" | tr '[:upper:]' '[:lower:]')"
+          REGISTRY="ghcr.io/${OWNER_LOWER}/mira"
+
+          {
+            echo "approved_rc_sha=$RC_SHA"
+            echo "release_tag=$RELEASE_TAG"
+            echo "registry=$REGISTRY"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+
+      - name: Build deterministic service matrix
+        id: plan
+        env:
+          INPUT_SERVICES: ${{ github.event.inputs.services }}
+          REGISTRY: ${{ steps.resolve.outputs.registry }}
+        run: |
+          set -euo pipefail
+          MATRIX="$(python3 -I tools/release/rc_images.py plan --services "$INPUT_SERVICES" --registry "$REGISTRY")"
+          echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
+          echo "Build matrix: $MATRIX"
+
+  build-service:
+    name: Build & push ${{ matrix.service }}
+    needs: authorize-and-plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.authorize-and-plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.authorize-and-plan.outputs.approved_rc_sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Require HEAD == approved_rc_sha
+        env:
+          APPROVED_RC_SHA: ${{ needs.authorize-and-plan.outputs.approved_rc_sha }}
+        run: |
+          set -euo pipefail
+          ACTUAL="$(git rev-parse HEAD)"
+          if [ "$ACTUAL" != "$APPROVED_RC_SHA" ]; then
+            echo "::error::HEAD ($ACTUAL) != approved_rc_sha ($APPROVED_RC_SHA)"
+            exit 1
+          fi
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Log in to GHCR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Build and push immutable image
+        env:
+          APPROVED_RC_SHA: ${{ needs.authorize-and-plan.outputs.approved_rc_sha }}
+          RELEASE_TAG: ${{ needs.authorize-and-plan.outputs.release_tag }}
+          SERVICE: ${{ matrix.service }}
+          CONTEXT: ${{ matrix.context }}
+          DOCKERFILE: ${{ matrix.dockerfile }}
+          IMAGE_REPO: ${{ matrix.image_repo }}
+        run: |
+          set -euo pipefail
+          SHORT_SHA="${APPROVED_RC_SHA:0:12}"
+          APP_VERSION="${RELEASE_TAG:-sha-${SHORT_SHA}}"
+          BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          META_FILE="$RUNNER_TEMP/build-meta-${SERVICE}.json"
+
+          ARGS=(
+            --file "$DOCKERFILE"
+            --no-cache
+            --pull
+            --push
+            --metadata-file "$META_FILE"
+            --label "org.opencontainers.image.revision=${APPROVED_RC_SHA}"
+            --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}"
+            --tag "${IMAGE_REPO}:sha-${SHORT_SHA}"
+            --build-arg "MIRA_GIT_SHA=${APPROVED_RC_SHA}"
+            --build-arg "MIRA_APP_VERSION=${APP_VERSION}"
+            --build-arg "MIRA_BUILD_TIME=${BUILD_TIME}"
+          )
+          if [ -n "$RELEASE_TAG" ]; then
+            ARGS+=(--tag "${IMAGE_REPO}:${RELEASE_TAG}")
+          fi
+
+          env -u OTEL_EXPORTER_OTLP_ENDPOINT -u OTEL_EXPORTER_OTLP_TRACES_ENDPOINT \
+              -u OTEL_EXPORTER_OTLP_HEADERS -u OTEL_EXPORTER_OTLP_PROTOCOL \
+              docker buildx build "${ARGS[@]}" "$CONTEXT"
+
+          DIGEST="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["containerimage.digest"])' "$META_FILE")"
+          if ! [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Invalid digest extracted for ${SERVICE}: '${DIGEST}'"
+            exit 1
+          fi
+
+          mkdir -p "$RUNNER_TEMP/digests"
+          python3 -c 'import json,sys; json.dump({"service": sys.argv[1], "digest": sys.argv[2]}, open(sys.argv[3], "w"))' \
+            "$SERVICE" "$DIGEST" "$RUNNER_TEMP/digests/${SERVICE}.json"
+          echo "Published ${IMAGE_REPO}@${DIGEST}"
+
+      - name: Upload per-service digest
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: rc-digest-${{ needs.authorize-and-plan.outputs.approved_rc_sha }}-${{ matrix.service }}
+          path: ${{ runner.temp }}/digests/${{ matrix.service }}.json
+          retention-days: 7
+
+  publish-manifest:
+    name: Assemble & verify RC digest manifest
+    needs: [authorize-and-plan, build-service]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: main
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+
+      - name: Download per-service digests
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: rc-digest-${{ needs.authorize-and-plan.outputs.approved_rc_sha }}-*
+          path: ${{ runner.temp }}/digests
+          merge-multiple: true
+
+      - name: Assemble and verify rc-digests manifest
+        env:
+          APPROVED_RC_SHA: ${{ needs.authorize-and-plan.outputs.approved_rc_sha }}
+          RELEASE_TAG: ${{ needs.authorize-and-plan.outputs.release_tag }}
+          REGISTRY: ${{ needs.authorize-and-plan.outputs.registry }}
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/rc-digests-${APPROVED_RC_SHA}.json"
+          python3 -I tools/release/rc_images.py assemble \
+            --approved-rc-sha "$APPROVED_RC_SHA" \
+            --release-tag "$RELEASE_TAG" \
+            --registry "$REGISTRY" \
+            --output "$OUT" \
+            "$RUNNER_TEMP"/digests/*.json
+
+          python3 -I tools/release/rc_images.py verify-manifest \
+            --manifest "$OUT" \
+            --approved-rc-sha "$APPROVED_RC_SHA" \
+            --registry "$REGISTRY"
+
+          {
+            echo "## Immutable RC Image Manifest (\`${APPROVED_RC_SHA:0:12}\`)"
+            echo ""
+            echo '```json'
+            cat "$OUT"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload RC digest manifest artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: rc-digests-${{ needs.authorize-and-plan.outputs.approved_rc_sha }}
+          path: ${{ runner.temp }}/rc-digests-${{ needs.authorize-and-plan.outputs.approved_rc_sha }}.json
+          retention-days: 30
