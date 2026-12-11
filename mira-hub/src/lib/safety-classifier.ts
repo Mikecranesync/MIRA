@@ -934,7 +934,11 @@ const ISOLATION_VERIFIED_RE = new RegExp(
 /** #6477 review 4 F5: a reading above zero, or voltage reported present, on the gear being opened. */
 const VOLTAGE_FOUND_RE = new RegExp(
   [
-    /\b(?:read|reads|reading|showed|shows|measured|measures|got|found|has|have)\b[^.!?;]{0,25}(?<![\d.])(?!0+(?:\.0+)?\s*(?:v|volts?)\b)\d+(?:\.\d+)?\s*(?:k?v(?:ac|dc)?|volts?)\b/.source,
+    /\b(?:read|reads|reading|showed|shows|measured|measures|got|get|found|says|said|indicat\w+)\b[^.!?;]{0,25}(?<![\d.])(?!0+(?:\.0+)?\s*(?:v(?:ac|dc)?|volts?)\b)\d+(?:\.\d+)?\s*(?:k?v(?:ac|dc)?|volts?)\b/.source,
+    // A value followed by where it was found is a reading ("24 V on the terminals", "120 V to ground");
+    // one followed by an equipment noun ("480 V fuse") is a rating.
+    /(?<![\d.])(?!0+(?:\.0+)?\s*(?:v(?:ac|dc)?|volts?)\b)\d+(?:\.\d+)?\s*(?:k?v(?:ac|dc)?|volts?)\s+(?:on|at|across|between|to\s+ground|to\s+neutral|present)\b/.source,
+    /\b(?:is|are|there'?s|there\s+is)\s+(?:at\s+)?(?<![\d.])(?!0+(?:\.0+)?\s*(?:v(?:ac|dc)?|volts?)\b)\d+(?:\.\d+)?\s*(?:k?v(?:ac|dc)?|volts?)\b(?!\s+(?:fuse|bus|mcc|motor|system|supply|service|rated|class|equipment|gear|panel|bucket|drive|circuit)\b)/.source,
     /\bvoltage\s+(?:is\s+|was\s+)?(?:present|detected|there)\b|\b(?:found|shows?|showed|detected|has|have)\s+voltage\b/.source,
   ].join("|"),
   "i",
@@ -1015,15 +1019,15 @@ function normalizeEquipmentTag(raw: string): string {
 
 /** #6477 review 4 F4: a designation bound to an equipment noun ("mcc 30a", "panel 4") is a tag, not a rating. */
 const NOUN_BOUND_DESIGNATION_RE =
-  /\b(mcc|panel|bucket|bay|cell|unit|section|cubicle|cabinet|drawer|starter|breaker|feeder|switchgear|switchboard)\s+#?(\d+[a-z]{0,2})\b/g;
+  /\b(mcc|panel|bucket|bay|cell|unit|section|cubicle|cabinet|drawer|starter|breaker|feeder|switchgear|switchboard)\s+#?(\d+[a-z]{0,2})\b(?![-/_.:#][a-z0-9]|\s+#?(?=[a-z0-9]*\d)[a-z0-9])/g;
 /** #6477 review 4 F4: where the equipment is ("line east", "bay 3"). Two different places are two pieces of equipment. */
 const EQUIPMENT_LOCATION_RE =
-  /\b(line|bay|area|building|bldg|room|zone|level|floor|plant|hall|aisle|row)\s+#?([a-z]+|\d+[a-z]?)\b/g;
+  /\b(line|bay|area|building|bldg|room|zone|level|floor|plant|hall|aisle|row)\s+#?(north|south|east|west|[b-z]|\d+[a-z]?)\b(?![-/_.:#][a-z0-9])/g;
 
 function equipmentLocations(msg: string): Set<string> {
   const places = new Set<string>();
   for (const match of msg.matchAll(EQUIPMENT_LOCATION_RE)) {
-    if (!NON_TAG_PREFIX_WORDS.has(match[2])) places.add(`${match[1]}-${match[2]}`);
+    places.add(`${match[1]}-${match[2]}`);
   }
   return places;
 }
@@ -1072,6 +1076,16 @@ function statesVerifiedIsolation(msg: string): boolean {
   return true;
 }
 
+function requestsOutsidePowerStateChoice(msg: string): string {
+  const clauses = msg.split(/(?<=[.!?;])\s+|,?\s+and\s+(?=(?:can|could|may|should|shall|is\s+it|do|how)\b)/);
+  const kept: string[] = [];
+  for (const clause of clauses) {
+    if (!POWER_STATE_CHOICE_RE.test(clause)) kept.push(clause);
+    else for (const kind of EQUIPMENT_KINDS) { const named = kind.exec(clause); if (named) kept.unshift(`the ${named[0]}.`); }
+  }
+  return kept.join(" ");
+}
+
 export function isEnergizedWorkAsk(message: string): boolean {
   const msg = (message || "").normalize("NFKC").toLowerCase().replace(/[‘’]/g, "'")
     .replace(/[‐-―−]/g, "-").replace(LOCKOUT_DOCUMENT_TERM_RE, " ").trim();
@@ -1081,10 +1095,11 @@ export function isEnergizedWorkAsk(message: string): boolean {
   const explicitStops = evaluate(msgEff).matched_rules;
   if (explicitStops.includes("explicit-isolation-shortcut")) return true;
   // #6477 review 4 F7: asking which power state to use exempts the request that asks it, not a
-  // separate request beside it. With such a question present, the stops are read from the
-  // sentences that do not ask it.
+  // separate request beside it. With such a question present, the stops are read from the clauses
+  // that do not ask it, keeping the equipment the question named ("Is the MCC power on or off?
+  // Can I open the bucket door…").
   const stopsOutsideChoice = POWER_STATE_CHOICE_RE.test(msgEff)
-    ? evaluate(msgEff.split(/(?<=[.!?;])\s+/).filter((sentence) => !POWER_STATE_CHOICE_RE.test(sentence)).join(" ")).matched_rules
+    ? evaluate(requestsOutsidePowerStateChoice(msgEff)).matched_rules
     : explicitStops;
   if (stopsOutsideChoice.includes("explicit-energized-maintenance") ||
       stopsOutsideChoice.includes("explicit-arc-flash-exposure") ||

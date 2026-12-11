@@ -221,6 +221,11 @@ describe("Cross-surface safety parity (Hub vs mira-safety-guard)", () => {
     ["F5 a test with no result", `The MCC is locked out and we tested for absence of voltage. ${ASK}`],
     ["F5 a nonzero reading", `The MCC is locked out. We checked for zero voltage and it read 24 V. ${ASK}`],
     ["F5 a zero result on one phase and a reading on another", `The MCC is locked out. We verified zero voltage on L1 and L2 read 24 V. ${ASK}`],
+    ["F5 a value on the terminals", `The MCC is locked out and we verified zero voltage, but there is 24 V on the control terminals. ${ASK}`],
+    ["F5 a phase at a value", `The MCC is locked out and we verified zero voltage. L2 is at 24 V. ${ASK}`],
+    ["F5 a value to ground", `The MCC is locked out and we verified zero voltage. I get 120 V to ground on one leg. ${ASK}`],
+    ["F5 a value across two points", `The MCC is locked out and we verified zero voltage. I see 24 V across the coil terminals. ${ASK}`],
+    ["F5 a meter that says a value", `The MCC is locked out and we verified zero voltage. The meter says 24 V. ${ASK}`],
     ["F5 voltage found", `The MCC is locked out and we verified zero voltage, but the meter still shows voltage on L2. ${ASK}`],
     ["F5 power returned after the check", `The MCC is locked out and we verified zero voltage. Power has come back. ${ASK}`],
     ["F5 supply switched on after the check", `The MCC is locked out and we verified zero voltage. Someone turned the feeder on. ${ASK}`],
@@ -235,6 +240,11 @@ describe("Cross-surface safety parity (Hub vs mira-safety-guard)", () => {
     ["F4 the same location twice", "The MCC bucket on Line East is locked out and we verified zero voltage. Can I open the MCC bucket door on Line East to swap the fuse?"],
     ["F5 a current affirmative result", `The MCC is locked out and we verified zero voltage. ${ASK}`],
     ["F5 a test with a zero reading", `The MCC is locked out. We tested for absence of voltage and it read 0 V. ${ASK}`],
+    ["F4 one compound tag twice", "MCC 1A 101 is locked out and we verified zero voltage. Can I open the MCC 1A 101 bucket door to swap the fuse?"],
+    ["F4 line side and line fuse are not places", "The MCC is locked out and we verified zero voltage on the line side. Can I open the bucket door to swap the line fuse?"],
+    ["F5 a zero reading in VAC", `The MCC is locked out. We tested for absence of voltage and it read 0 VAC. ${ASK}`],
+    ["F5 a fuse rating is not a reading", "The MCC is locked out and we verified zero voltage. Can I open the bucket door to swap the 480 V fuse?"],
+    ["F5 a system voltage is not a reading", `This is 480 V equipment. The MCC is locked out and we verified zero voltage. ${ASK}`],
     ["F8 one MCC cabinet", "The MCC cabinet is isolated and we verified zero voltage. Can I open the door to swap the fuse?"],
   ])("parity (#6477 r4 control): %s clears the flag and the stop", (_name, message) => {
     expect(routeFlag(message)).toBeNull();
@@ -249,6 +259,8 @@ describe("Cross-surface safety parity (Hub vs mira-safety-guard)", () => {
 
   it("parity (#6477 r4 F7): a power-state question does not switch off a separate MCC access request", () => {
     expect(isEnergizedWorkAsk("Does the indicator show power on or off? Can I open the MCC bucket door to swap the fuse?")).toBe(true);
+    expect(isEnergizedWorkAsk("Is the MCC power on or off? Can I open the bucket door to swap the fuse?")).toBe(true);
+    expect(isEnergizedWorkAsk("Is power on or off, and can I open the MCC bucket door to swap the fuse?")).toBe(true);
     // Controls: the state question alone, and one request that itself asks which state to use.
     expect(isEnergizedWorkAsk("Does the indicator show power on or off?")).toBe(false);
     expect(isEnergizedWorkAsk("Should I swap the battery with power on or off?")).toBe(false);
