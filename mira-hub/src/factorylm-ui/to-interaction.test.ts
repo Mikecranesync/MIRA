@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { readNotebookStream, type StreamResult, type PersistedTurn } from "@/components/equipment/notebook-chat-utils";
 import type { EvidenceCitation } from "@/lib/notebook-chat-types";
 import { ENERGIZED_ELECTRICAL_HAZARD, hazardBanner } from "@/lib/safety-classifier";
@@ -845,6 +845,48 @@ describe("evidence basis chip — a caption, never the server key (#4025)", () =
     for (const part of both([citation], ["doc-1"], "verified_by_oem")) {
       expect(part?.basis).toEqual({ kind: "general_reasoning", label: CAPTIONS.general_reasoning, authorized: false });
     }
+  });
+});
+
+describe("Hub groundedness badge (N08)", () => {
+  const manuals = { notebookDocIds: ["doc-1"], notebookManualDocIds: ["doc-1"] };
+  const label = (parts: Readonly<ReturnType<typeof partsFromStream>>) =>
+    parts.find((part) => part.type === "evidence_basis")?.basis.label;
+
+  function labels(citations: EvidenceCitation[], basis = "oem_documentation", eligible = true) {
+    const status = eligible ? "answered" : "insufficient_evidence";
+    const live = partsFromStream(stream({ basis, citations, status }), { ...LIVE, ...manuals });
+    const saved = turnsFromPersisted(row({ basis, evidence: citations, answerStatus: status }), { ...meta, ...manuals });
+    return [label(live), label(saved[1].parts)];
+  }
+
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("keeps the existing chip with the flag absent or false", () => {
+    for (const flag of [undefined, "false"]) {
+      vi.stubEnv("NEXT_PUBLIC_GROUNDEDNESS_BADGE_ENABLED", flag);
+      expect(labels([citation])).toEqual(Array(2).fill("Grounded in this notebook's sources."));
+    }
+  });
+
+  it("names the actual cited manual page on the live and saved answer", () => {
+    vi.stubEnv("NEXT_PUBLIC_GROUNDEDNESS_BADGE_ENABLED", "true");
+    expect(labels([citation])).toEqual(Array(2).fill("Cited from your manual p.47"));
+  });
+
+  it("offers an upload on completed general guidance without cites", () => {
+    vi.stubEnv("NEXT_PUBLIC_GROUNDEDNESS_BADGE_ENABLED", "true");
+    expect(labels([], "general_reasoning")).toEqual(Array(2).fill("General guidance — upload manual for exact parameters"));
+    expect(labels([], "general_reasoning", false)).toEqual(Array(2).fill("General guidance — not grounded in this machine's documents."));
+  });
+
+  it("keeps existing provenance for library, pageless, photo, and workspace evidence", () => {
+    vi.stubEnv("NEXT_PUBLIC_GROUNDEDNESS_BADGE_ENABLED", "true");
+    expect(labels([{ ...citation, docId: "" }])).toEqual(Array(2).fill("Grounded in the cited documentation."));
+    for (const c of [{ ...citation, page: null }, { ...citation, originFileId: "photo-1" }]) {
+      expect(labels([c])).toEqual(Array(2).fill("Grounded in this notebook's sources."));
+    }
+    expect(labels([], "workspace_evidence")).toEqual(Array(2).fill("Grounded in workspace evidence."));
   });
 });
 

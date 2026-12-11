@@ -745,6 +745,7 @@ export function HubShellHost() {
     if (live.result) {
       parts = partsFromStream(live.result, {
         stopped: live.stopped, turnId: aId, requestId: live.clientRequestId, notebookDocIds: meta?.notebookDocIds,
+        notebookManualDocIds: meta?.notebookManualDocIds,
         componentLabel: live.componentLabel, confirmedIdentity: meta?.confirmedIdentity, hasMachine: Boolean(meta?.asset),
       });
       lifecycle = lifecycleFromStream(live.result, { stopped: live.stopped });
