@@ -911,16 +911,43 @@ function allRequestsSeparatedFromPoweredContext(msg: string): boolean {
 // equipment: one kind (an MCC, or a switchgear, never both) and at most one
 // equipment tag. With two, nothing says the verified gear is the gear being
 // opened, so the exception does not apply.
+// #6477 review 3 F4 & F5:
+//   - F4: match complete compound equipment tags ("MCC-1A-101" vs "MCC-1A-202",
+//     "MCC-A-101" vs "MCC-A-202", "MCC 1A 101" vs "MCC 1A 202", "MCC-A" vs "MCC-B")
+//     rather than stopping at the first prefix/number segment.
+//   - F5: require an affirmative report of CURRENT completed verification —
+//     conditional/hypothetical ("if", "once", "when", "would", "were"), interrogative
+//     ("is it verified?"), hearsay, or stale ("yesterday", "last shift", "2 hours ago",
+//     "earlier today", "had been") statements keep the conservative safety decision.
 const ISOLATION_STATED_RE = /\b(?:de-?energi[sz]ed|isolated|locked[-\s]?out|locked\s+and\s+tagged)\b/i;
 const ISOLATION_VERIFIED_RE = new RegExp(
   [
     /\b(?:verified|confirmed|tested|proved|proven|checked)\b[^.!?;]{0,40}\b(?:zero[-\s]+(?:voltage|volts|energy)|absence\s+of\s+voltage|dead)\b/.source,
-    /\b(?:zero[-\s]+(?:voltage|volts|energy)|absence\s+of\s+voltage)\s+(?:is|was|has\s+been|had\s+been)\s+(?:verified|confirmed|tested|proved|proven|checked)\b/.source,
+    /\b(?:zero[-\s]+(?:voltage|volts|energy)|absence\s+of\s+voltage)\s+(?:is|was|has\s+been)\s+(?:verified|confirmed|tested|proved|proven|checked)\b/.source,
   ].join("|"),
   "i",
 );
 const ISOLATION_DOUBT_RE =
-  /\b(?:not|never|no|before|until|unless|without|will|later|going\s+to|about\s+to|should\s+be|supposed|think|probably|maybe|might|assum(?:e|ed|ing)|another|other|different|adjacent|neighbou?ring|next\s+to|beside|upstream|downstream|still|again|live|hot|energi[sz]ed|powered|back\s+on)\b|n't\b/i;
+  /\b(?:not|never|no|before|until|unless|without|will|later|going\s+to|about\s+to|should\s+be|supposed|supposedly|think|thinks|thought|probably|maybe|might|assum(?:e|ed|es|ing)|another|other|different|adjacent|neighbou?ring|next\s+to|beside|upstream|downstream|still|again|live|hot|energi[sz]ed|powered|back\s+on|reportedly|allegedly|claimed|believed|heard\s+that|told\s+me)\b|n't\b/i;
+const ISOLATION_CONDITIONAL_RE =
+  /\b(?:if|when|whenever|once|after|provided|providing|suppose|supposing|whether|hypothetically|hypothetical|theoretically|theoretical|imagine|pretend|let'?s\s+say|in\s+case|as\s+long\s+as|so\s+long\s+as|on\s+condition|would|were|could\s+be|must\s+be|needs?\s+to\s+be|has\s+to\s+be|have\s+to\s+be|to\s+be\s+(?:verified|confirmed|tested|proved|proven|checked|isolated|de-?energi[sz]ed|locked))\b/i;
+const ISOLATION_STALE_RE = new RegExp(
+  [
+    /\byesterday\b/.source,
+    /\b(?:last|previous|prior|earlier)\s+(?:night|shift|week|month|year|time|evening|morning|afternoon|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/.source,
+    /\b(?:night|day|evening|swing|graveyard|first|second|third|1st|2nd|3rd)\s+shift\b/.source,
+    /\b(?:this|that)\s+(?:morning|afternoon|evening)\b/.source,
+    /\b(?:earlier|previously|beforehand|originally|initially|formerly|historically|overnight|the\s+other\s+day|over\s+the\s+weekend|shift\s+change)\b/.source,
+    /\b(?:\d+|a|an|one|two|three|four|five|six|several|few|couple(?:\s+of)?)\s+(?:hours?|hrs?|days?|weeks?|months?|years?|shifts?)\s+ago\b/.source,
+    /\b(?:hours?|days?|weeks?|months?|years?|shifts?)\s+ago\b/.source,
+    /\bhad\s+been\b/.source,
+    /\b(?:on|from|since)\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?|20\d{2}-\d{2}-\d{2})\b/.source,
+    /\b(?:at\s+the\s+start\s+of\s+the\s+shift|before\s+(?:lunch|break|the\s+break|we\s+left|leaving)|by\s+the\s+(?:previous|last|night|earlier)\s+(?:tech|technician|crew|shift|operator))\b/.source,
+  ].join("|"),
+  "i",
+);
+const ISOLATION_INTERROGATIVE_RE =
+  /(?:^|[.!?;]\s*)(?:is|was|were|are|has|have|did)\s+(?:the\s+|this\s+)?(?:[a-z]{1,8}[-\s#]?\d[a-z0-9-/_.:]*|mcc|bucket|panel|cabinet|enclosure|switch(?:gear|board)|zero[-\s]+(?:voltage|volts|energy)|absence\s+of\s+voltage|it)\b[^.!?;]*\?/i;
 
 /** Kinds of electrical equipment a message can name. A bucket, door or fuse is part of whichever it names. */
 const EQUIPMENT_KINDS: readonly RegExp[] = [
@@ -931,19 +958,79 @@ const EQUIPMENT_KINDS: readonly RegExp[] = [
   /\btransformers?\b/,
   /\b(?:vfds?|drives?|starters?|contactors?|breakers?|disconnects?)\b/,
 ];
-/** An equipment tag: letters and a number ("mcc-101", "mcc 3", "p-2b"). A rating ("480 v") is not a tag. */
-const EQUIPMENT_TAG_RE = /\b[a-z]{1,8}[-\s#]?\d+[a-z]?\b(?!\s*(?:v|vac|vdc|volts?|a|amps?|hz|hp|kw|kva)\b)/g;
+
+// Strip unambiguous electrical ratings ("480 V", "480V", "30A", "60 Hz", "24VDC")
+// without touching short unit-like equipment designations such as "MCC 1A" / "MCC 2A".
+const ELECTRICAL_RATING_RE = new RegExp(
+  [
+    /(?<![a-z0-9\-/_.:#])\b\d+(?:\.\d+)?\s+(?:k?v(?:ac|dc)?|volts?|m?a|amps?|hz|hp|k?w|kva|kvar|ohms?)\b(?![\-/_.:#][a-z0-9])/.source,
+    /(?<![a-z0-9\-/_.:#])\b(?:\d{2,}(?:\.\d+)?(?:k?v(?:ac|dc)?|m?a|hz|hp|k?w|kva|kvar)|\d+(?:\.\d+)?(?:vac|vdc|kv|ma|hz|hp|kw|kva|kvar))\b(?![\-/_.:#][a-z0-9])/.source,
+  ].join("|"),
+  "gi",
+);
+const NON_TAG_PREFIX_WORDS = new Set([
+  "the", "a", "an", "this", "that", "these", "those", "for", "of", "at", "on", "in",
+  "to", "by", "from", "with", "and", "or", "is", "was", "were", "are", "be", "been",
+  "has", "have", "had", "no", "not", "all", "per", "about", "over", "under", "after",
+  "before", "since", "last", "past", "ago", "only", "just", "into", "onto",
+  "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+  "open", "swap", "change", "replace", "pull", "check", "test", "verify", "access",
+  "work", "touch", "install", "remove", "inspect",
+]);
+/**
+ * Complete equipment tags, including multi-segment compound identifiers such as
+ * "mcc-1a-101", "mcc-a-202", "mcc-1a/202", "mcc 1a 101", "mcc-101", "mcc 3", "p-2b".
+ */
+const COMPOUND_EQUIPMENT_TAG_RE =
+  /\b[a-z]{1,12}(?:(?:[-/_.:#][a-z0-9]+)+|(?:\s+#?(?=[a-z0-9]*\d)[a-z0-9]+(?:[-/_.:#][a-z0-9]+)*)+|\d+[a-z0-9]*)\b/g;
+/** Letter-only tags bound to an equipment noun ("mcc-a", "mcc b", "panel b"), excluding prefixes of longer tags. */
+const LETTER_ONLY_EQUIPMENT_TAG_RE =
+  /\b(?:mcc|panel|bus|feeder|bucket|bay|cell|unit|section|cubicle|cabinet|drawer|starter|breaker|switchgear|switchboard)(?:[-/_.:#]\s*([a-z])|\s+#?([b-z]|a(?!\s+(?:little|bit|few|crack|moment|second)\b)))\b(?![-/_.:#][a-z0-9])/g;
+const MULTI_UNIT_CONJUNCTION_RE =
+  /\b(?:both|multiple|several|two|three|four|either|whichever)\s+(?:mccs?|buckets?|cabinets?|panels?|enclosures?|switch(?:gear|board)s?|breakers?|starters?|feeders?|units?|sections?|cells?|cubicles?)\b|\b(?:mccs|buckets|cabinets|panels|enclosures|switchboards|breakers|starters|feeders)\b/i;
+const SHARED_TAG_LIST_RE =
+  /\b[a-z]{1,12}[-/\s#]?\d[a-z0-9-/_.:]*\s*(?:,|and|or|&)\s*#?\d+[a-z0-9-/_.:]*\b/i;
+
+function normalizeEquipmentTag(raw: string): string {
+  return raw
+    .trim()
+    .replace(/[\s#/_.:-]+/g, "-")
+    .replace(/^([a-z]+)-(\d)/, "$1$2");
+}
+
+function extractEquipmentTags(msg: string): Set<string> {
+  const cleaned = msg.replace(/[‐-―−]/g, "-").replace(ELECTRICAL_RATING_RE, " ");
+  const tags = new Set<string>();
+  for (const match of cleaned.matchAll(COMPOUND_EQUIPMENT_TAG_RE)) {
+    const raw = match[0];
+    if (!/\d/.test(raw)) continue;
+    const prefix = raw.split(/[\s#/_.:-\d]/, 1)[0];
+    if (NON_TAG_PREFIX_WORDS.has(prefix)) continue;
+    tags.add(normalizeEquipmentTag(raw));
+  }
+  for (const match of cleaned.matchAll(LETTER_ONLY_EQUIPMENT_TAG_RE)) {
+    tags.add(normalizeEquipmentTag(match[0]));
+  }
+  return tags;
+}
 
 function namesOneEquipment(msg: string): boolean {
   if (EQUIPMENT_KINDS.filter((re) => re.test(msg)).length > 1) return false;
-  const tags = new Set((msg.match(EQUIPMENT_TAG_RE) ?? []).map((tag) => tag.replace(/[-\s#]/g, "")));
+  if (MULTI_UNIT_CONJUNCTION_RE.test(msg) || SHARED_TAG_LIST_RE.test(msg)) return false;
+  const tags = extractEquipmentTags(msg);
   return tags.size <= 1;
 }
 
 function statesVerifiedIsolation(msg: string): boolean {
-  if (!ISOLATION_STATED_RE.test(msg) || !ISOLATION_VERIFIED_RE.test(msg)) return false;
-  if (!namesOneEquipment(msg)) return false;
-  return !ISOLATION_DOUBT_RE.test(msg.replace(/\bde-?energi[sz]ed\b/gi, "isolated"));
+  const normalized = msg.replace(/[‐-―−]/g, "-");
+  if (!ISOLATION_STATED_RE.test(normalized) || !ISOLATION_VERIFIED_RE.test(normalized)) return false;
+  if (!namesOneEquipment(normalized)) return false;
+  const withoutDeenergized = normalized.replace(/\bde-?energi[sz]ed\b/gi, "isolated");
+  if (ISOLATION_DOUBT_RE.test(withoutDeenergized)) return false;
+  if (ISOLATION_CONDITIONAL_RE.test(withoutDeenergized)) return false;
+  if (ISOLATION_STALE_RE.test(withoutDeenergized)) return false;
+  if (ISOLATION_INTERROGATIVE_RE.test(withoutDeenergized)) return false;
+  return true;
 }
 
 export function isEnergizedWorkAsk(message: string): boolean {
