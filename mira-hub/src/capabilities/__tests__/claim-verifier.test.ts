@@ -78,25 +78,25 @@ const OWN_ROWS = {
   tableModels: ["GS11N20P2"],
   text:
     `${HEADER_1PH}GS11N-20P2\n` +
-    "GS11N-20P2: CT Rated Output Current 1.6 A\n" +
-    "GS11N-20P2: CT Rated Input Current 5.1 A\n" +
-    "GS11N-20P2: VT Rated Input Current 5.8 A\n" +
+    "GS11N-20P2: Output Rating / CT / Rated Output Current 1.6 A\n" +
+    "GS11N-20P2: Input Rating / CT / Rated Input Current 5.1 A\n" +
+    "GS11N-20P2: Input Rating / VT / Rated Input Current 5.8 A\n" +
     "GS11N-20P2: Rated Voltage/Frequency One-phase 200-240 VAC (-15% to +10%), 50/60 Hz",
 };
 const SIBLING_ROWS = {
   tableModels: ["GS11N20P5"],
   text:
     `${HEADER_1PH}GS11N-20P5\n` +
-    "GS11N-20P5: CT Rated Output Current 2.8 A\n" +
-    "GS11N-20P5: CT Rated Input Current 7.3 A\n" +
-    "GS11N-20P5: VT Rated Input Current 8.3 A",
+    "GS11N-20P5: Output Rating / CT / Rated Output Current 2.8 A\n" +
+    "GS11N-20P5: Input Rating / CT / Rated Input Current 7.3 A\n" +
+    "GS11N-20P5: Input Rating / VT / Rated Input Current 8.3 A",
 };
 const LOOKALIKE_ROWS = {
   tableModels: ["GS13N20P2"],
   text:
     "230V Class – 3-Phase Model-Specific Specifications / GS10 230V Class Specifications; Frame Size A, B — Model Name: GS13N-2xPx — GS13N-20P2\n" +
-    "GS13N-20P2: CT Rated Input Current 1.9 A\n" +
-    "GS13N-20P2: VT Rated Input Current 2.2 A",
+    "GS13N-20P2: Input Rating / CT / Rated Input Current 1.9 A\n" +
+    "GS13N-20P2: Input Rating / VT / Rated Input Current 2.2 A",
 };
 const UNQUALIFIED_ROWS = {
   tableModels: ["GS11N20P2", "GS11N20P5", "GS11N21P0", "GS11N22P0", "GS11N23P0"],
@@ -111,6 +111,17 @@ describe("claim-verifier: row-aware binding for a record with a catalog number (
     const v = verifyAnswer({ question: QI, answer: "The CT rated input current is 5.1 A [1].", evidence: [P26], recordCatalogNumber: RECORD });
     expect(v.verdict).toBe("supported");
     expect(v.claims).toEqual([expect.objectContaining({ key: "qty:5.1|A", status: "supported", page: 26, via: "row" })]);
+  });
+
+  it.each(["5.8", "1.6"])("rejects %s A from a different row of the same model", (value) => {
+    const v = verifyAnswer({
+      question: QI,
+      answer: `The CT rated input current is ${value} A [1].`,
+      evidence: [P26],
+      recordCatalogNumber: RECORD,
+    });
+    expect(v.verdict).toBe("unsupported");
+    expect(v.claims).toEqual([expect.objectContaining({ status: "unbound", page: 26 })]);
   });
 
   it("wrong column: 7.3 A is on the cited page (the GS11N-20P5 chunk) but never on the record's line → unbound", () => {

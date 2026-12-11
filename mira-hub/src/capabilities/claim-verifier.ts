@@ -231,12 +231,26 @@ export function verifyAnswer(
   // extractor keeps a value and its unit on one line, so a wrapped value never matches its page.
   const unwrap = (s: string) => (opts.joinWrappedLines ? s.replace(/(?<=\S)[ \t]*\n[ \t]*(?=\S)/g, " ") : s);
   const stated = (s: string, claim: TypedClaim) => valueOffsets(claim, flat(s), s).length > 0;
+  const question = flat(input.question);
   const results: ClaimResult[] = claims.map((c) => {
     let best: ClaimResult = { ...c, status: "absent", page: null };
     for (const ev of input.evidence) {
       const rows = ev.rows ?? [];
       const byRow = recordKey && c.kind === "quantity" && rows.length > 0 ? splitRows(rows, recordKey) : null;
       if (byRow && stated(unwrap(byRow.own), c)) {
+        // An explicitly named table label constrains support to that row of the model.
+        const namedRows = byRow.own.split("\n").filter((line) => {
+          const field = line.slice(line.indexOf(":") + 1);
+          const value = findValues(field, "source").find((v) => v.usable);
+          const label = value ? flat(field.slice(0, value.start)).trim() : "";
+          // Keep the adjacent qualifier and field (e.g. CT / Rated Input Current).
+          const rowName = label.split(/ +\/ +/).slice(-2).join(" ");
+          return rowName.length > 0 && subjectOffsets([rowName], question).length > 0;
+        });
+        if (namedRows.length > 0 && !namedRows.some((line) => stated(line, c))) {
+          best = { ...c, status: "unbound", page: ev.page };
+          continue;
+        }
         // The record's own line IS the binding — but a strong subject the question names must
         // still be on the page (as for any other hit); the row rule does not waive it.
         const page = flat(unwrap([ev.text, ...rows.map((r) => r.text)].filter(Boolean).join("\n")));
