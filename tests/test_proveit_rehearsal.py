@@ -205,3 +205,26 @@ def test_multi_page_fixture_manual_is_rejected(tmp_path):
     (target / "fm_dx4" / "fault_code_table.md").write_text(multi_page, encoding="utf-8")
     with pytest.raises(ValueError, match="exactly one page marker"):
         load_fixture(target)
+
+
+def test_dropped_discovered_tag_rejects_proposal(exercise, monkeypatch):
+    plant, faults = exercise
+    original_propose = harness._UNS["propose_uns"]
+
+    def drop_current(payload, prefix):
+        rows = original_propose(payload, prefix)
+        return [row for row in rows if row["tag"] != "L3_CONV_MTR/AmpFeedback"]
+
+    monkeypatch.setitem(harness._UNS, "propose_uns", drop_current)
+    with pytest.raises(ValueError, match="L3_CONV_MTR/AmpFeedback"):
+        rehearse(plant, faults)
+
+
+def test_unexpected_scenario_id_is_reported_in_failed_receipt(exercise):
+    plant, faults = exercise
+    extra = json.loads(json.dumps(plant["scenarios"][0]))
+    extra["id"] = "unexpected-extra-scenario"
+    plant["scenarios"].append(extra)
+    report = approve(plant, faults)
+    assert report["state"] == "failed"
+    assert report["unexpected_scenarios"] == ["unexpected-extra-scenario"]

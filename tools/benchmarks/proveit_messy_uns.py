@@ -111,6 +111,15 @@ def _propose_map(plant: dict) -> list[dict]:
     )
     if len({mapping["path"] for mapping in mappings}) != len(mappings):
         raise ValueError("duplicate UNS path in proposal")
+    mapped_tags = [mapping["tag"] for mapping in mappings]
+    duplicate_tags = sorted({tag for tag in mapped_tags if mapped_tags.count(tag) > 1})
+    missing_tags = sorted(set(by_name) - set(mapped_tags))
+    unexpected_tags = sorted(set(mapped_tags) - set(by_name))
+    if duplicate_tags or missing_tags or unexpected_tags:
+        raise ValueError(
+            "incomplete or mismatched UNS proposal: "
+            f"missing={missing_tags} duplicate={duplicate_tags} unexpected={unexpected_tags}"
+        )
     for mapping in mappings:
         prefix, mapping["transport"] = by_name[mapping["tag"]]
         if mapping["asset"] != _UNS["slug"](prefix):
@@ -274,6 +283,7 @@ def rehearse(
         diagnoses=diagnoses,
         missing_scenarios=missing_scenarios,
         duplicate_scenarios=duplicate_scenarios,
+        unexpected_scenarios=unexpected_scenarios,
         mismatched_scenarios=mismatched_scenarios,
         state="passed"
         if coverage_ok
