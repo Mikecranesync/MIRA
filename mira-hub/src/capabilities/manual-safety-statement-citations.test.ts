@@ -525,3 +525,167 @@ describe("#6472 r1: review findings on question-relevant card selection", () => 
     }
   });
 });
+
+describe("#6472 r4: review findings on card extraction and selection", () => {
+  const ordered = (order: number, content: string) => ({ content, sourceUrl: "m.pdf", sourcePage: 1, pageChunkOrder: order });
+  const RATING = { question: "What is the input voltage rating?", answerText: "The drive is rated 380-480 V three-phase [1]." };
+
+  it("F3: a DANGER keeps its isolation action under SERVICING as under WHAT TO DO, and SPECIFICATIONS stays out", () => {
+    const action = "Isolate and lock out all energy sources before removing the cover.";
+    for (const label of ["SERVICING", "Servicing procedure", "MAINTENANCE", "WHAT TO DO", "What to do"]) {
+      const got = extractManualSafetyStatement(
+        `DANGER: Stored energy in the DC bus capacitors can cause severe injury.\n${label}: ${action}\nSPECIFICATIONS: Rated 480V 3-phase.\n`,
+      );
+      expect(got?.statement, label).toBe(`Stored energy in the DC bus capacitors can cause severe injury. ${label}: ${action}`);
+    }
+  });
+
+  it("F3 control: a reference section with no instruction, or one the page read shows by itself, still ends the card", () => {
+    for (const heading of [
+      "SERVICING: See chapter 7 for the service intervals.",
+      "MAINTENANCE: Fill crankcase with oil. DO NOT RUN PUMP WITHOUT OIL IN CRANKCASE.",
+    ]) {
+      const got = extractManualSafetyStatement(`DANGER: Stored energy in the DC bus capacitors can cause severe injury.\n${heading}\n`);
+      expect(got?.statement, heading).toBe("Stored energy in the DC bus capacitors can cause severe injury.");
+    }
+  });
+
+  it("F3: a kept reference-labelled line does not make the card relevant to that section's subject (#5650)", () => {
+    const content =
+      "CAUTION: The heatsink surface can be hot.\nBearing lubrication: Never mix grease types in the bearing.\n";
+    expect(extractManualSafetyStatement(content)?.statement).toContain("Never mix grease types");
+    expect(
+      manualSafetyStatementForCitations([cite("1", 1)], [page(1, content)], [], {
+        question: "Which grease does the bearing take?",
+        answerText: "Use the lithium grease listed for the bearing [1].",
+      }),
+    ).toBeNull();
+  });
+
+  it("F5: the same statement under WARNING and DANGER is shown as the DANGER, in either order", () => {
+    const text = "Keep the cover closed while the drive is energized.";
+    for (const content of [`WARNING: ${text}\nDANGER: ${text}`, `DANGER: ${text}\nWARNING: ${text}`]) {
+      const got = manualSafetyStatementForCitations([cite("1", 1)], [page(1, content)], [], {
+        question: "What is the nameplate current rating?",
+        answerText: "The nameplate current is 12 A [1].",
+      });
+      expect(got, content).toMatchObject({ marker: "DANGER", statement: text, page: 1 });
+    }
+  });
+
+  it("F5: a copy that also prints the action keeps the action under the more severe marker, in either order", () => {
+    const hazard = "Keep the cover closed while the drive runs.";
+    const action = "Stop the drive before opening it.";
+    for (const content of [`CAUTION: ${hazard} ${action}\n\nDANGER: ${hazard}`, `DANGER: ${hazard}\n\nCAUTION: ${hazard} ${action}`]) {
+      expect(manualSafetyStatementForCitations([cite("1", 1)], [page(1, content)], [], RATING), content).toMatchObject({
+        marker: "DANGER",
+        statement: `${hazard} ${action}`,
+      });
+    }
+  });
+
+  it("F5 control: below DANGER level a shorter copy the turn is about is not replaced by a longer one", () => {
+    const hazard = "Equipment damage and/or personal injury may result if this parameter is used in an inappropriate application.";
+    const content = `WARNING: ${hazard}\nATTENTION: ${hazard}\nTB1-24 and TB2-30 remain live for 5 minutes after\npower is removed.\n\nRated input 380-480 V.`;
+    expect(manualSafetyStatementForCitations([cite("1", 1)], [page(1, content)], [], {
+      question: "What about the parameter?",
+      answerText: "Check the parameter first [1].",
+    })).toMatchObject({ marker: "WARNING", statement: hazard });
+  });
+
+  it("F5 control: two different statements are never merged", () => {
+    const content = "CAUTION: Keep the vents clear of dust.\n\nDANGER: Keep the cover closed while the drive runs.";
+    expect(manualSafetyStatementForCitations([cite("1", 1)], [page(1, content)], [], {
+      question: "How do I keep the vents clear?",
+      answerText: "Brush dust from the vents monthly [1].",
+    })).toMatchObject({ marker: "DANGER", statement: "Keep the cover closed while the drive runs." });
+    expect(manualSafetyStatementForCitations([cite("1", 1)], [page(1, "CAUTION: Keep the vents clear of dust.")], [], {
+      question: "How do I keep the vents clear?",
+      answerText: "Brush dust from the vents monthly [1].",
+    })).toMatchObject({ marker: "CAUTION" });
+  });
+
+  it.each([
+    ["WARNING", "Risk of electric shock. Disconnect supply before servicing."],
+    ["WARNING", "Electrical shock can occur. Disconnect supply before servicing."],
+    ["SHOCK HAZARD", "Disconnect supply before servicing."],
+    ["WARNING", "Shock hazard. Disconnect supply before servicing."],
+    ["WARNING", "Burn hazard. Allow the heatsink to cool before servicing."],
+    ["BURN HAZARD", "Allow the heatsink to cool before servicing."],
+    ["WARNING", "Live parts are exposed behind this cover. Isolate the supply first."],
+    ["WARNING", "High voltage is present on the DC bus. Isolate the supply first."],
+    ["CAUTION", "Crushing can occur between the platen and the frame. Lock out the press first."],
+    ["WARNING", "Entanglement in the rotating shaft can occur. Lock out the drive first."],
+    ["WARNING", "Toxic fumes are released when the coolant overheats. Ventilate the room."],
+  ])("F6: %s '%s' stays on an unrelated rating question", (marker, text) => {
+    const content = `${marker}: ${text}\n\nRated input 380-480 V three-phase.`;
+    expect(manualSafetyStatementForCitations([cite("1", 1)], [page(1, content)], [], RATING)).toMatchObject({
+      marker,
+      statement: text,
+      page: 1,
+    });
+  });
+
+  it("F6 control: an unrelated backlight warning and a generic parameter caution are still left out", () => {
+    for (const content of [
+      "WARNING: Do not use a touch screen with a dim or dark backlight. Touching a dark screen can cause unintended equipment operation.",
+      "A092 [Auto Rstrt Tries]\nATTENTION: Equipment damage and/or personal injury may result if this parameter is used in an inappropriate application.",
+    ]) {
+      expect(manualSafetyStatementForCitations([cite("1", 1)], [page(1, content)], [], RATING), content).toBeNull();
+    }
+  });
+
+  it("F4: identical cautions under A091 and A092, each heading and caution in its own chunk, match their own parameter in either document order", () => {
+    const body = "Equipment damage and/or personal injury may result if this parameter is used in an inappropriate application.";
+    const h091 = "A091 [Auto Rstrt Delay]";
+    const h092 = "A092 [Auto Rstrt Tries]";
+    for (const seq of [[h091, h092], [h092, h091]]) {
+      const chunks = [ordered(0, seq[0]), ordered(1, `ATTENTION: ${body}`), ordered(2, seq[1]), ordered(3, `ATTENTION: ${body}`)];
+      for (const [id, answer] of [["A092", "A092 sets the number of automatic restart tries [1]."], ["A091", "A091 sets the delay before an automatic restart [1]."]]) {
+        const got = manualSafetyStatementForCitations([cite("1", 1)], chunks, [], { question: `What does ${id} set?`, answerText: answer });
+        expect(got, `${seq.join(" / ")} ${id}`).toMatchObject({ marker: "ATTENTION", statement: body, page: 1 });
+      }
+      expect(
+        manualSafetyStatementForCitations([cite("1", 1)], chunks, [], {
+          question: "What is the top mounting clearance?",
+          answerText: "Leave 2 inches above and below the cabinet [1].",
+        }),
+      ).toBeNull();
+    }
+  });
+
+  it.each([
+    "TB1-24 and TB2-30 remain live for 5 minutes after\npower is removed.",
+    "F004 UnderVoltage faults do not mean the bus is discharged\nso measure before touching.",
+    "P09.03 must be set before the drive is energized\nor the comm loss will not stop the motor.",
+  ])("F4 control: a wrapped line that starts with an id is not a parameter heading and stays in the card — %s", (rest) => {
+    const content = `WARNING: Hazardous voltage is present.\n${rest}\n\nRated input 380-480 V.`;
+    expect(manualSafetyStatementForCitations([cite("1", 1)], [page(1, content)], [], RATING)).toMatchObject({
+      marker: "WARNING",
+      statement: `Hazardous voltage is present. ${rest.replace("\n", " ")}`,
+    });
+  });
+
+  it("F6 control: 'non-toxic' is not a life-threatening word", () => {
+    const content = "CAUTION: Use only non-toxic lubricant on the conveyor chain.\n\nRated input 380-480 V.";
+    expect(manualSafetyStatementForCitations([cite("1", 1)], [page(1, content)], [], RATING)).toBeNull();
+  });
+
+  it("F5 control: unmarked text containing a DANGER statement never takes or removes its marker", () => {
+    const danger = "Wait 5 minutes before touching the terminals.";
+    const prose = `After you turn off power to the drive, wait 5 minutes before touching the terminals. Then verify zero voltage with a meter.`;
+    for (const content of [`DANGER: ${danger}\n\nRated input 380-480 V.\n\n${prose}`, `${prose}\n\nRated input 380-480 V.\n\nDANGER: ${danger}`]) {
+      expect(manualSafetyStatementForCitations([cite("1", 1)], [page(1, content)], [], RATING), content).toMatchObject({
+        marker: "DANGER",
+        statement: danger,
+      });
+    }
+  });
+
+  it("F4 control: a chunk supplied twice (retrieved and re-read from the page, no position) is one chunk", () => {
+    const chunks = [page(1, "WARNING: Hazardous voltage."), page(1, "Disconnect power first."), page(1, "Torque the lugs evenly")];
+    const once = manualSafetyStatementForCitations([cite("1", 1)], chunks, []);
+    expect(once).toMatchObject({ marker: "WARNING", statement: "Hazardous voltage. Disconnect power first. Torque the lugs evenly" });
+    expect(manualSafetyStatementForCitations([cite("1", 1)], chunks, [page(1, "Disconnect power first.")])).toEqual(once);
+  });
+});

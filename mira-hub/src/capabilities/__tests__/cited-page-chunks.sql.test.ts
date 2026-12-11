@@ -4,7 +4,7 @@
  * file, page) tuples, and the same approval predicate retrieval uses.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CANDIDATE_PATTERN, retrieveCitedPageChunks } from "@/lib/manual-rag";
+import { CANDIDATE_PATTERN, CITED_PAGE_FORWARD_CHUNKS, retrieveCitedPageChunks } from "@/lib/manual-rag";
 import {
   citedPageChunkRank,
   manualSafetyStatementForCitations,
@@ -422,5 +422,92 @@ describe("cited-page read: every statement chunk of a cited page reaches the sel
       statement: expect.stringContaining("Equipment damage and/or personal injury"),
       page: 73,
     });
+  });
+});
+
+describe("#6472 r4 F1: a statement split over chunks that do not extract alone", () => {
+  const pattern = new RegExp(CANDIDATE_PATTERN, "i");
+  const targetPage = { docId: DOC, sourceUrl: "drive.pdf", page: 12 };
+  type Row = { id: string; doc_id: string; source_url: string; page: number; page_chunk_order: string; content: string };
+  const row = (n: number, order: number, content: string): Row => ({
+    id: `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`,
+    doc_id: DOC,
+    source_url: "drive.pdf",
+    page: 12,
+    page_chunk_order: String(order),
+    content,
+  });
+  const dbClient = (rows: Row[]) => {
+    const query = vi.fn(async (sql: string, params: unknown[]) => {
+      if (/SET LOCAL/.test(sql)) return { rows: [] };
+      if (/content ~\* /.test(sql)) {
+        const after = /AND id > /.test(sql) ? String(params[params.length - 1]) : "";
+        return { rows: rows.filter((r) => pattern.test(r.content) && r.id > after).slice(0, 200) };
+      }
+      const orders = params[4] as number[];
+      return { rows: rows.filter((r) => orders.includes(Number(r.page_chunk_order))) };
+    });
+    return { client: { query } as never, query };
+  };
+  const cited = [{ citationId: "1", docId: DOC, sourceTitle: "Drive Manual", page: 12 }];
+  const retrieved = [{ content: "SPECIFICATIONS: Rated 480V 3-phase input.", docId: DOC, sourceUrl: "drive.pdf", sourcePage: 12, pageChunkOrder: 0 }];
+  const unsplit = (text: string, turn: { question: string; answerText: string }) =>
+    manualSafetyStatementForCitations(cited, retrieved, [{ content: text, docId: DOC, sourceUrl: "drive.pdf", sourcePage: 12, pageChunkOrder: 7 }], turn);
+
+  it("a power-off lead-in and its wait time in two chunks give the card the unsplit text gives", async () => {
+    const lead = "Servicing the drive. After you turn off power to the drive,";
+    const wait = "wait 5 minutes for the bus capacitors before touching the terminals.";
+    // Preconditions: neither half yields a statement alone, and only the second matches the read's pattern.
+    expect(extractManualSafetyStatement(lead)).toBeNull();
+    expect(extractManualSafetyStatement(wait)).toBeNull();
+    expect(pattern.test(lead)).toBe(false);
+    expect(pattern.test(wait)).toBe(true);
+    const turn = { question: "How long do I wait before touching the bus terminals?", answerText: "Wait for the bus capacitors before touching the terminals [1]." };
+    const { client } = dbClient([row(1, 0, retrieved[0].content), row(2, 3, lead), row(3, 4, wait)]);
+    const out = await retrieveCitedPageChunks(client, TENANT, [targetPage], { rank: citedPageChunkRank(turn) });
+    const got = manualSafetyStatementForCitations(cited, retrieved, out, turn);
+    expect(got).toMatchObject({ statement: "After you turn off power to the drive, wait 5 minutes for the bus capacitors before touching the terminals." });
+    expect(got).toEqual(unsplit(`${lead}\n${wait}`, turn));
+  });
+
+  it("a DANGER whose marker, hazard and action are three chunks gives the card the unsplit text gives", async () => {
+    const hazard = "Stored energy remains on the DC bus after power is removed.";
+    const action = "Lock out the supply and prove zero energy with a meter before touching any terminal.";
+    expect(pattern.test(hazard)).toBe(false);
+    expect(pattern.test(action)).toBe(false);
+    expect(extractManualSafetyStatement("DANGER")).toBeNull();
+    const turn = { question: "What is the input rating?", answerText: "Rated 480V 3-phase [1]." };
+    const { client } = dbClient([row(1, 0, retrieved[0].content), row(2, 4, "Before you begin\nDANGER"), row(3, 5, hazard), row(4, 6, action)]);
+    const out = await retrieveCitedPageChunks(client, TENANT, [targetPage], { rank: citedPageChunkRank(turn) });
+    const got = manualSafetyStatementForCitations(cited, retrieved, out, turn);
+    expect(got).toMatchObject({ marker: "DANGER", statement: `${hazard} ${action}`, page: 12 });
+    expect(got).toEqual(unsplit(`Before you begin\nDANGER\n${hazard}\n${action}`, turn));
+  });
+
+  it("the forward read is bounded: a chunk past CITED_PAGE_FORWARD_CHUNKS is never requested", async () => {
+    const rows = [row(1, 4, "DANGER"), ...Array.from({ length: 8 }, (_, i) => row(i + 2, 5 + i, `Plain continuation line ${i} with no end`))];
+    const { client, query } = dbClient(rows);
+    await retrieveCitedPageChunks(client, TENANT, [targetPage]);
+    const asked = query.mock.calls.filter(([sql]) => !/SET LOCAL|content ~\* /.test(sql)).flatMap(([, params]) => params[4] as number[]);
+    expect(Math.max(...asked)).toBe(4 + CITED_PAGE_FORWARD_CHUNKS);
+    expect(Math.min(...asked)).toBe(3);
+  });
+
+  it("an explicit marker's neighbors are requested before those of chunks that merely match the pattern", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const hazard = "Stored energy remains on the DC bus after power is removed.";
+    const rows = [
+      ...Array.from({ length: 300 }, (_, i) => row(i + 1, 10 + i * 10, `Please wait (${i}).`)),
+      row(900, 5000, "DANGER"),
+      row(901, 5001, hazard),
+    ];
+    const { client, query } = dbClient(rows);
+    // The clock passes the deadline after the first neighbor batch.
+    let calls = 0;
+    const out = await retrieveCitedPageChunks(client, TENANT, [targetPage], { now: () => (calls++ < 3 ? 0 : 10_000) });
+    const neighborCalls = query.mock.calls.filter(([sql]) => !/SET LOCAL|content ~\* /.test(sql));
+    expect(neighborCalls).toHaveLength(1);
+    expect(neighborCalls[0][1][4]).toContain(5001);
+    expect(manualSafetyStatementForCitations(cited, retrieved, out)).toMatchObject({ marker: "DANGER", statement: hazard });
   });
 });

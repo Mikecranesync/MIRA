@@ -788,4 +788,63 @@ describe("the rest of a cited page is read (#4509 Codex F1)", () => {
     });
     expect(recorded().evidence.filter(isManualSafetyStatementEntry)).toEqual([liveEntry]);
   });
+
+  // #6472 r4 F1: neither chunk yields a statement alone; the card must equal the unsplit text's.
+  it.each([
+    {
+      name: "a power-off lead-in and its wait time in two chunks",
+      split: ["Servicing the drive. After you turn off power to the drive,", "wait 5 minutes for the bus capacitors before touching the terminals."],
+      message: "How long do I wait before touching the bus terminals?",
+      answer: "Wait for the bus capacitors before touching the terminals [1].",
+      marker: "WARNING (manual text)",
+      statement: "After you turn off power to the drive, wait 5 minutes for the bus capacitors before touching the terminals.",
+    },
+    {
+      name: "a DANGER whose marker, hazard and action are three chunks",
+      split: [
+        "Before you begin\nDANGER",
+        "Stored energy remains on the DC bus after power is removed.",
+        "Lock out the supply and prove zero energy with a meter before touching any terminal.",
+      ],
+      message: "What is the input voltage rating?",
+      answer: "The drive is rated for 480V 3-phase input [1].",
+      marker: "DANGER",
+      statement:
+        "Stored energy remains on the DC bus after power is removed. Lock out the supply and prove zero energy with a meter before touching any terminal.",
+    },
+  ])("#6472 r4 F1: $name gives the same live and persisted card as the unsplit text", async ({ split, message, answer, marker, statement }) => {
+    const actualRag = await vi.importActual<typeof import("@/lib/manual-rag")>("@/lib/manual-rag");
+    const pattern = new RegExp(actualRag.CANDIDATE_PATTERN, "i");
+    const specs = { ...chunk(12, "SPECIFICATIONS: Rated 480V 3-phase input."), sourceUrl: "drive.pdf", title: "Drive Manual", pageChunkOrder: 0 };
+    const run = async (parts: string[]) => {
+      vi.clearAllMocks();
+      const dbRows = [specs.content, ...parts].map((content, n) => ({
+        id: `00000000-0000-4000-8000-00000000000${n + 1}`,
+        doc_id: DOC_A,
+        source_url: "drive.pdf",
+        page: 12,
+        page_chunk_order: String(n === 0 ? 0 : n + 3),
+        content,
+      }));
+      const fakeDbClient = {
+        query: vi.fn(async (sql: string, qParams: unknown[] = []) => {
+          if (/SET LOCAL/.test(sql)) return { rows: [] };
+          if (/content ~\* /.test(sql)) return { rows: dbRows.filter((r) => pattern.test(r.content)) };
+          const orders = qParams[4] as number[];
+          return { rows: dbRows.filter((r) => orders.includes(Number(r.page_chunk_order))) };
+        }),
+      };
+      ragMock.retrieveNodeChunks.mockResolvedValue([specs]);
+      ragMock.retrieveCitedPageChunks.mockImplementationOnce((async (...args: unknown[]) =>
+        actualRag.retrieveCitedPageChunks(fakeDbClient as never, args[1] as string, args[2] as never, args[3] as never)) as never);
+      stubProvider(answer);
+      const raw = await (await POST(chatReq({ message, sourceDocIds: [DOC_A] }), params)).text();
+      const live = evidenceFrame(raw).manualSafetyStatement;
+      expect(recorded().evidence.filter(isManualSafetyStatementEntry)).toEqual([live]);
+      return live;
+    };
+    const fromSplit = await run(split);
+    expect(fromSplit).toMatchObject({ kind: "manual_safety_statement", marker, statement, page: 12 });
+    expect(await run([split.join("\n")])).toEqual(fromSplit);
+  });
 });

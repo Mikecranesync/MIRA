@@ -61,13 +61,28 @@ const REFERENCE_SECTION_LABEL_RE =
   /\b(?:specifications?|specs?|technical\s+data|ratings?|dimensions?|clearances?|capacit(?:y|ies)|weights?|features?|overview|introduction|description|contents|index|ordering|warranty|accessories|parts(?:\s+list)?|models?|applications?|general\s+information|tables?|figures?|appendix|chapter|torque|temperatures?|pressures?|voltages?|currents?|frequenc(?:y|ies)|lubrication|installation|maintenance|troubleshooting|operation|mounting|wiring|storage|inspection|alignment|commissioning|start[-\s]?up|disassembly|reassembly|servicing)\b/i;
 const SAFETY_INSTRUCTION_TEXT_RE =
   /\b(?:disconnect|lock(?:ed)?[-\s]?out|tag(?:ged)?[-\s]?out|isolat(?:e|ed|ion)|de-?energi[sz]e|power\s+(?:off|down)|turn\s+off|shut\s+(?:off|down)|switch\s+off|unplug|discharged?|wait\s+(?:at\s+least\s+)?(?:\d+|one|two|three|four|five|ten)|do\s+not|never|must|shall|qualified|ppe|gloves|goggles|ventilat\w*|evacuate|keep\s+(?:clear|away|hands)|stay\s+clear|injur\w*|death|electrocut\w*)\b/i;
+/**
+ * A parameter heading line: an id followed by its bracketed name and nothing else,
+ * "A092 [Auto Rstrt Tries]". A wrapped line that merely starts with an id ("TB1-24 and TB2-30
+ * remain live for 5 minutes after") is part of the statement and never matches.
+ */
+const PARAMETER_HEADING_LINE_RE = /^[A-Z]{1,3}\d?[-.]?\d{2,4}(?:\.\d{1,3})?\s*\[[^\]\n]{1,60}\]$/;
 function classifyLabelledLine(line: string): 'warning' | 'section' | 'aside' {
   if (!SECTION_HEADING_SHAPE_RE.test(line) || WARNING_LEAD_IN_RE.test(line)) return 'warning';
   const colon = line.indexOf(':');
   const label = line.slice(0, colon);
   if (WARNING_PART_LABEL_RE.test(label)) return 'warning';
-  if (REFERENCE_SECTION_LABEL_RE.test(label)) return 'section';
-  return SAFETY_INSTRUCTION_TEXT_RE.test(line.slice(colon + 1)) ? 'warning' : 'aside';
+  const text = line.slice(colon + 1);
+  const instructs = SAFETY_INSTRUCTION_TEXT_RE.test(text);
+  if (REFERENCE_SECTION_LABEL_RE.test(label)) {
+    // #6472 r4 F3: a reference word in the label is not enough to cut an instruction out of the
+    // warning ("SERVICING: Isolate and lock out all energy sources."). The line ends the card only
+    // when it carries no safety instruction, or when its instruction is one the cited-page
+    // extractor shows by itself (an all-caps prohibition, an operating note), so nothing is lost.
+    // A kept line is never matched to the turn, so it cannot make the card look relevant (#5650).
+    return instructs && extractAllCitedOperatingCautions(text).length === 0 ? 'aside' : 'section';
+  }
+  return instructs ? 'warning' : 'aside';
 }
 
 // All-caps OEM operating prohibition printed as emphasis in manual prose,
@@ -181,6 +196,15 @@ function extractAllMarkerStatements(text: string): ExtractedMarkerStatement[] {
             (SAFETY_MARKERS.some((m) => new RegExp(`^[\\s\\-•*▪●■◆►▶⚠!]*(${m})(?:[:!\\s]|$)`).test(nextLine)) ||
               /^[•▪●■◆►▶]/.test(nextLine) ||
               labelled === 'section')
+          ) {
+            break;
+          }
+          // #6472 r4 F4: a parameter heading printed after a finished sentence ("A092 [Auto Rstrt
+          // Tries]") opens the next parameter; it is never the end of this statement.
+          if (
+            sentenceCount >= 1 &&
+            /[.!?]["')\]]*$/.test(statementLines[statementLines.length - 1] ?? '') &&
+            PARAMETER_HEADING_LINE_RE.test(nextLine)
           ) {
             break;
           }
@@ -489,7 +513,11 @@ export function stitchPageChunks(chunks: readonly string[]): string {
   for (const raw of chunks) {
     const c = raw.trim();
     if (!c) continue;
-    if (unique.some((prev) => prev === c || prev.includes(c))) continue;
+    // #6472 r4 F4: only a chunk repeated at the same position is overlap. The same text at a
+    // later position is a second printing (the same caution under the next parameter heading)
+    // and stays; a chunk supplied twice is removed by identity before it gets here.
+    const prev = unique[unique.length - 1];
+    if (prev !== undefined && (prev === c || prev.includes(c))) continue;
     unique.push(c);
   }
   if (unique.length <= 1) return unique[0] ?? '';
@@ -614,8 +642,11 @@ const GENERIC_SAFETY_TOKENS = new Set([
   'how', 'why',
 ]);
 
+// #6472 r4 F6: wording that names a life-threatening mechanism keeps a marked warning on a page
+// the turn cites, whatever the turn asks, exactly as the DANGER / SHOCK HAZARD / BURN HAZARD
+// markers do. "Personal injury" and "equipment damage" alone are not in it (#6459, #5650).
 const LETHAL_STATEMENT_RE =
-  /\b(?:death|electrocution|arc\s+flash|explosion|hazardous\s+voltages?|carbon\s+monoxide|lethal|fatal|asphyxiation)\b/i;
+  /\b(?:death|electrocution|electrocuted|arc\s+flash|explosion|hazardous\s+voltages?|carbon\s+monoxide|lethal|fatal|asphyxiation|electric(?:al)?\s+shock|risk\s+of\s+shock|shock\s+hazard|burn\s+hazard|high\s+voltage|live\s+(?:parts|terminals|circuits?|conductors?)|crush(?:ed|ing)?|entangle(?:d|ment)?|amputat(?:e|ed|ion)|suffocation|(?<!non[- ])toxic|poisonous)\b/i;
 
 function stemToken(raw: string): string {
   const lower = raw.toLowerCase();
@@ -681,6 +712,10 @@ interface SafetyCandidate {
   citationOrder: number;
   seq: number;
 }
+
+/** How severe a printed marker is, for consolidating one statement printed under two of them. */
+const markerSeverity = (marker: string): number =>
+  marker === 'DANGER' ? 4 : marker === 'SHOCK HAZARD' || marker === 'BURN HAZARD' ? 3 : marker === 'WARNING' ? 2 : 1;
 
 const tierRank = (tier: SafetyCandidateTier): number =>
   tier === 'explicit_marker' ? 0 : tier === 'prose_warning' ? 1 : 2;
@@ -807,6 +842,18 @@ export function citedPageChunkRank(
   };
 }
 
+/**
+ * Every statement the cited-page extractors find in `text`, as one comparable string. The
+ * cited-page read grows a window of adjacent chunks while this keeps changing (#6472 r4 F1).
+ */
+export function safetyStatementSignature(text: string): string {
+  const parts = extractAllMarkerStatements(text).map((m) => `${m.marker}\u0000${m.contextText}\u0000${m.statement}`);
+  const prose = matchProseFallback(text);
+  if (prose) parts.push(`${prose.marker}\u0000${prose.statement}`);
+  for (const c of extractAllCitedOperatingCautions(text)) parts.push(`${c.marker}\u0000${c.statement}`);
+  return parts.join('\u0001');
+}
+
 /** Lexicographic order of two ranks from `citedPageChunkRank`: negative when `a` comes first. */
 export function compareRanks(a: readonly number[], b: readonly number[]): number {
   for (let i = 0; i < Math.max(a.length, b.length); i++) {
@@ -847,7 +894,13 @@ export function manualSafetyStatementForCitations(
   ); // citationId n ⇔ pages[n - 1]
   for (const c of pageChunks) {
     const i = c.docId ? index.get(pageKey(c)) : plain.get(plainKey(c))?.length === 1 ? plain.get(plainKey(c))![0] : undefined;
-    if (i !== undefined) pages[i].push({ content: c.content, order: c.pageChunkOrder ?? null, seq: seq++ });
+    if (i === undefined) continue;
+    // The page read returns chunks retrieval also returned. The same chunk (same text, and the
+    // same position when both carry one) is one chunk, not a repeat on the page.
+    const order = c.pageChunkOrder ?? null;
+    const text = c.content.trim();
+    if (pages[i].some((it) => it.content.trim() === text && (it.order === null || order === null || it.order === order))) continue;
+    pages[i].push({ content: c.content, order, seq: seq++ });
   }
   const ordered = [...citations].sort((a, b) => Number(a.citationId) - Number(b.citationId));
 
@@ -865,7 +918,7 @@ export function manualSafetyStatementForCitations(
     // byte-identical generic warnings under different parameter headings (e.g.
     // A091 and A092 on one page) each compete on their own heading before a
     // single displayed card is selected.
-    const seenOnPage: Array<{ marker: string; norm: string; normCtx: string }> = [];
+    const seenOnPage: Array<{ marker: string; norm: string; normCtx: string; severity: number; candidate: SafetyCandidate }> = [];
     const addCandidate = (
       hit: ManualSafetyStatement,
       tier: SafetyCandidateTier,
@@ -875,20 +928,43 @@ export function manualSafetyStatementForCitations(
       const norm = normalizeStatementKey(hit.statement);
       if (!norm) return;
       const normCtx = normalizeStatementKey(contextText);
+      // #6472 r4 F5: one statement printed under two markers is one card: the more severe marker
+      // with the more complete text, in either order. Nothing is dropped for a less severe copy.
+      // Only marked warnings merge: unmarked text (severity 0) never takes or loses a marker.
+      const severity = tier === 'explicit_marker' ? markerSeverity(hit.marker) : 0;
+      let marker = hit.marker;
       for (const prev of seenOnPage) {
         if (prev.norm === norm && prev.marker === hit.marker && prev.normCtx === normCtx) return;
-        if (
-          prev.norm.includes(norm) &&
-          (!normCtx || prev.normCtx === normCtx)
-        ) {
+        if (prev.norm.includes(norm) && (!normCtx || prev.normCtx === normCtx)) {
+          if (prev.severity > 0 && prev.severity < severity) {
+            prev.candidate.notice.marker = hit.marker;
+            prev.marker = hit.marker;
+            prev.severity = severity;
+          }
           return;
         }
       }
-      seenOnPage.push({ marker: hit.marker, norm, normCtx });
-      collected.push({
+      let kept = severity;
+      for (let k = seenOnPage.length - 1; k >= 0; k--) {
+        const prev = seenOnPage[k];
+        // A copy is replaced only when the merged card carries a marker that is shown whatever the
+        // turn asks (DANGER, SHOCK HAZARD, BURN HAZARD). Below that the shorter copy may be the one
+        // the turn is about, so both stay, as before.
+        if (Math.max(kept, prev.severity) < 3) continue;
+        if (severity === 0 || prev.severity === 0 || prev.severity === kept || !norm.includes(prev.norm) || !(!prev.normCtx || prev.normCtx === normCtx)) continue;
+        // The earlier, shorter copy carried a different marker: this longer one replaces it and
+        // takes whichever marker is more severe.
+        if (prev.severity > kept) {
+          kept = prev.severity;
+          marker = prev.marker;
+        }
+        collected.splice(collected.indexOf(prev.candidate), 1);
+        seenOnPage.splice(k, 1);
+      }
+      const candidate: SafetyCandidate = {
         notice: {
           kind: 'manual_safety_statement',
-          marker: hit.marker,
+          marker,
           statement: hit.statement,
           sourceDocId: c.docId,
           sourceCitationId: c.citationId,
@@ -900,7 +976,9 @@ export function manualSafetyStatementForCitations(
         scoreText,
         citationOrder: Number(c.citationId),
         seq: candidateSeq++,
-      });
+      };
+      seenOnPage.push({ marker, norm, normCtx, severity: kept, candidate });
+      collected.push(candidate);
     };
 
     for (const content of contents) {

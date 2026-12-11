@@ -32,7 +32,7 @@ import { modelVisibleChunks, neutralizeReferenceText } from "@/capabilities/cont
 import { confirmedCatalogNumber } from "@/capabilities/notebook-manual-identity";
 import { embedQueryDetailed, hybridRetrievalEnabled, rrfMerge, vectorLiteral } from "@/capabilities/hybrid-retrieval";
 import { setSpanAttrs } from "@/capabilities/observability/tracing";
-import { compareRanks, extractCitedOperatingCaution, extractManualSafetyStatement, FUEL_GAS_SAFETY_PATTERN, OPERATING_CAUTION_PATTERN, stitchPageChunks } from "@/capabilities/manual-safety-statement";
+import { compareRanks, extractCitedOperatingCaution, extractManualSafetyStatement, safetyStatementSignature, FUEL_GAS_SAFETY_PATTERN, OPERATING_CAUTION_PATTERN, stitchPageChunks } from "@/capabilities/manual-safety-statement";
 import {
   keepWhatPlainSearchKept,
   logRerankFallback,
@@ -3676,6 +3676,13 @@ export type CitedPageRef = { docId: string; sourceUrl: string; page: number };
 export const CANDIDATE_PATTERN = `warning|danger|caution|attention|shock hazard|burn hazard|hazardous|discharged|wait|do\\s+not|never|${FUEL_GAS_SAFETY_PATTERN}|${OPERATING_CAUTION_PATTERN}`;
 /** Statement chunks kept per cited page, explicit warnings first (#6472 r1 F1). */
 export const CITED_PAGE_CHUNKS_PER_PAGE = 8;
+/**
+ * How far the cited-page read follows a statement into the chunks after the one that matched
+ * (#6472 r4 F1). A marker, its hazard and its action can each sit in a chunk of their own, so the
+ * read takes the chunk before (a heading) and up to this many after, stopping sooner once another
+ * chunk no longer changes what is extracted.
+ */
+export const CITED_PAGE_FORWARD_CHUNKS = 3;
 /** Rows per keyset batch of the candidate read (#4509 Codex r4 F1). */
 export const CITED_PAGE_BATCH = 200;
 /** Wall-clock bound on the whole cited-page read; past it the caller decides from what was found. */
@@ -3720,7 +3727,10 @@ export async function retrieveCitedPageChunks(
   const deadline = now() + CITED_PAGE_DEADLINE_MS;
   const keyOf = (doc: string, url: string, page: number) => `${doc}\u0000${url}\u0000${page}`;
   type PageRow = { content: string; sourceUrl: string; sourcePage: number; docId?: string; pageChunkOrder?: number | null };
-  type RawCandidate = { row: PageRow; explicit: boolean; seq: number };
+  // `strength`: 0 an explicit marker (or a bare one ending the chunk), 1 another statement, 2 a
+  // chunk that matched the candidate pattern but yields no statement alone (#6472 r4 F1: half of a
+  // split instruction). Neighbors are requested strongest first.
+  type RawCandidate = { row: PageRow; explicit: boolean; seq: number; strength: 0 | 1 | 2 };
   // #6472 r2 F1 / r3 F1: collect every statement chunk of each cited page during
   // the bounded candidate scan, fetch contiguous adjacent neighbor chunks
   // (`chunk_index - 1` for split headings, `chunk_index + 1` for split actions)
@@ -3792,12 +3802,14 @@ export async function retrieveCitedPageChunks(
       const trailingBareMarker = pco !== null && Boolean(lastNonEmpty && TRAILING_STANDALONE_MARKER_RE.test(lastNonEmpty));
       if ((warning && warning.marker !== "WARNING (manual text)") || trailingBareMarker) {
         const list = pageCandidates.get(key) ?? [];
-        list.push({ row, explicit: true, seq: seq++ });
+        list.push({ row, explicit: true, seq: seq++, strength: 0 });
         pageCandidates.set(key, list);
         if (!pageMeta.has(key)) pageMeta.set(key, { docId: owner, sourceUrl: row.sourceUrl, sourcePage: row.sourcePage });
-      } else if (warning || extractCitedOperatingCaution(row.content)) {
+      } else if (warning || extractCitedOperatingCaution(row.content) || pco !== null) {
+        // #6472 r4 F1: a chunk that matched the pattern but yields nothing alone is still an
+        // anchor when it has a position: its neighbors may complete the instruction.
         const list = pageCandidates.get(key) ?? [];
-        list.push({ row, explicit: false, seq: seq++ });
+        list.push({ row, explicit: false, seq: seq++, strength: warning || extractCitedOperatingCaution(row.content) ? 1 : 2 });
         pageCandidates.set(key, list);
         if (!pageMeta.has(key)) pageMeta.set(key, { docId: owner, sourceUrl: row.sourceUrl, sourcePage: row.sourcePage });
       }
@@ -3812,25 +3824,30 @@ export async function retrieveCitedPageChunks(
     cursor = last;
   }
 
-  // #6472 r3 F1: fetch immediate contiguous neighbors (`chunk_index - 1` and
-  // `chunk_index + 1`) for candidate chunks that carry a numeric chunk index,
-  // preserving the exact tenant, v2, approval, document, file, and page scope.
+  // #6472 r3 F1 / r4 F1: fetch the contiguous neighbors (`chunk_index - 1` for a split heading,
+  // `chunk_index + 1 .. + CITED_PAGE_FORWARD_CHUNKS` for a split hazard and action) of every
+  // anchor that carries a numeric chunk index, preserving the exact tenant, v2, approval,
+  // document, file, and page scope. Explicit markers are requested first, so a page of chunks that
+  // merely say "wait" cannot use the deadline before a DANGER's continuation is read.
   const wantedNeighbors: Array<{ key: string; docId: string; sourceUrl: string; sourcePage: number; order: number }> = [];
   const seenNeighborReq = new Set<string>();
-  for (const [key, list] of pageCandidates) {
-    const meta = pageMeta.get(key);
-    if (!meta) continue;
-    const orderMap = rowByPageOrder.get(key);
-    for (const c of list) {
-      const pco = c.row.pageChunkOrder;
-      if (pco == null) continue;
-      for (const delta of [-1, 1] as const) {
-        const target = pco + delta;
-        if (target < 0 || orderMap?.has(target)) continue;
-        const reqKey = `${key}\u0000${target}`;
-        if (seenNeighborReq.has(reqKey)) continue;
-        seenNeighborReq.add(reqKey);
-        wantedNeighbors.push({ key, docId: meta.docId, sourceUrl: meta.sourceUrl, sourcePage: meta.sourcePage, order: target });
+  const neighborDeltas = [-1, ...Array.from({ length: CITED_PAGE_FORWARD_CHUNKS }, (_, i) => i + 1)];
+  for (const strength of [0, 1, 2] as const) {
+    for (const [key, list] of pageCandidates) {
+      const meta = pageMeta.get(key);
+      if (!meta) continue;
+      const orderMap = rowByPageOrder.get(key);
+      for (const c of list) {
+        const pco = c.row.pageChunkOrder;
+        if (pco == null || c.strength !== strength) continue;
+        for (const delta of neighborDeltas) {
+          const target = pco + delta;
+          if (target < 0 || orderMap?.has(target)) continue;
+          const reqKey = `${key}\u0000${target}`;
+          if (seenNeighborReq.has(reqKey)) continue;
+          seenNeighborReq.add(reqKey);
+          wantedNeighbors.push({ key, docId: meta.docId, sourceUrl: meta.sourceUrl, sourcePage: meta.sourcePage, order: target });
+        }
       }
     }
   }
@@ -3906,19 +3923,30 @@ export async function retrieveCitedPageChunks(
       let assembled = candidate.row.content;
       if (pco != null && orderMap) {
         const prev = orderMap.get(pco - 1);
-        const next = orderMap.get(pco + 1);
         const windowRows: PageRow[] = [];
         if (prev) {
           windowRows.push(prev);
           neighbors.push(prev);
         }
         windowRows.push(candidate.row);
-        if (next) {
+        const stitch = () => (windowRows.length > 1 ? stitchPageChunks(windowRows.map((w) => w.content)) : candidate.row.content);
+        assembled = stitch();
+        // Follow the statement forward while another contiguous chunk still changes what is
+        // extracted, to at most CITED_PAGE_FORWARD_CHUNKS (#6472 r4 F1).
+        let signature = safetyStatementSignature(assembled);
+        for (let step = 1; step <= CITED_PAGE_FORWARD_CHUNKS; step++) {
+          const next = orderMap.get(pco + step);
+          if (!next) break;
           windowRows.push(next);
+          const grown = stitch();
+          const grownSignature = safetyStatementSignature(grown);
+          if (grownSignature === signature && signature !== "") {
+            windowRows.pop();
+            break;
+          }
           neighbors.push(next);
-        }
-        if (windowRows.length > 1) {
-          assembled = stitchPageChunks(windowRows.map((w) => w.content));
+          assembled = grown;
+          signature = grownSignature;
         }
       }
       const assembledWarning = extractManualSafetyStatement(assembled);
