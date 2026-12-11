@@ -34,9 +34,10 @@ type SourceRef = { docId: string; fileId: string | null };
 export type FiledManual = { fileId: string; filename: string; indexed: boolean };
 
 /**
- * Whether the stored bytes are a PDF, as the node file list reads them (`pdf`:
- * a PDF header in the first 1024 bytes). Neither the stored type nor the name
- * is proof: a browser that sends no type stores a PDF as
+ * Whether the file is a PDF, as the node file list decides it (`pdf`, from
+ * capabilities/stored-pdf.ts: an indexed file by its document's ingest record,
+ * an unindexed one by its PDF structure; #6515/#6516). Neither the stored type
+ * nor the name is proof: a browser that sends no type stores a PDF as
  * application/octet-stream (#5315), identical bytes reuse the row first parked
  * under another name such as manual.bin (#6511), and a text note saved as
  * manual.pdf carries a PDF name and type over text bytes (#6512).
