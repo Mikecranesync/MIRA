@@ -26,9 +26,16 @@ on:
     paths:
       - 'mira-hub/db/migrations/**'
       - 'tools/verify_phase0_deploy.py'
+      - 'tools/ci/check_expand_only_migration.py'
+      - 'tools/migration_compat.txt'
       - 'tests/integration/**'
       - '.github/workflows/migration-verify.yml'
   workflow_dispatch:
+    inputs:
+      migration_path:
+        description: 'Optional tracked Hub migration path to replay (mira-hub/db/migrations/NNN_name.sql). Leave blank to verify only.'
+        required: false
+        type: string
 
 concurrency:
   group: migration-verify-${{ github.event.pull_request.number || github.ref }}
@@ -91,30 +98,59 @@ jobs:
 
       - name: Resolve migration plan
         id: plan
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          MIGRATION_PATH: ${{ inputs.migration_path }}
         run: |
           set -euo pipefail
           MIG_DIR="mira-hub/db/migrations"
-          # Apply every Phase 0 migration the PR touched. Use git diff
-          # against the merge-base so we don't miss files added on top of
-          # an older base.
-          BASE_SHA="${{ github.event.pull_request.base.sha }}"
-          if [ -z "$BASE_SHA" ]; then
-            # workflow_dispatch path — fall back to "all 025-up".
-            CHANGED=$(ls "$MIG_DIR"/02[5-9]_*.sql "$MIG_DIR"/0[3-9]?_*.sql 2>/dev/null | sort || true)
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            CHANGED="$MIGRATION_PATH"
+            if [ -n "$CHANGED" ] && {
+              [[ ! "$CHANGED" =~ ^mira-hub/db/migrations/[0-9]{3}_[A-Za-z0-9_-]+\.sql$ ]] ||
+              [ ! -f "$CHANGED" ] || [ -L "$CHANGED" ] ||
+              ! git cat-file -e "HEAD:$CHANGED" || ! git diff --quiet HEAD -- "$CHANGED"
+            }; then
+              echo "::error::Select one tracked Hub migration from the checked-out commit using its repository-relative SQL path."
+              exit 1
+            fi
           else
+            # Apply migrations the PR touched, including files added on an older base.
             CHANGED=$(git diff --name-only --diff-filter=AM "$BASE_SHA"...HEAD -- "$MIG_DIR" | sort)
           fi
           if [ -z "$CHANGED" ]; then
-            echo "::notice::No migration files touched by this PR — nothing to apply."
+            : > .migration_plan
+            echo "::notice::No migration files in the resolved plan — nothing to apply."
             echo "files=" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           printf '%s\n' "$CHANGED" > .migration_plan
           echo "Plan:"
           cat .migration_plan
-          echo "files<<EOF" >> "$GITHUB_OUTPUT"
-          cat .migration_plan >> "$GITHUB_OUTPUT"
-          echo "EOF" >> "$GITHUB_OUTPUT"
+          {
+            echo "files<<EOF"
+            cat .migration_plan
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Expand-only SQL migration gate (before touching staging Neon)
+        run: |
+          set -euo pipefail
+          mapfile -t MIG_FILES < .migration_plan
+          CHECK_ARGS=(--verify-expand-ledger)
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ -s .migration_plan ]; then
+            CHECK_ARGS+=(--require-reviewed)
+          fi
+          rc=0
+          python3 tools/ci/check_expand_only_migration.py "${CHECK_ARGS[@]}" "${MIG_FILES[@]}" 2>&1 | tee expand-check.out || rc=$?
+          {
+            echo "### Expand-only SQL migration gate"
+            echo ""
+            echo '```'
+            cat expand-check.out
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
 
       - name: Apply migrations to staging Neon
         if: steps.plan.outputs.files != ''
