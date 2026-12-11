@@ -661,7 +661,7 @@ const CARRY_RESTORED_ACTIVE = new RegExp(
  * "disconnected" safeguard (disconnected, unplugged, unhooked, out of the circuit) requires reconnection
  * or full restoration — merely putting it back in place does not restore electrical continuity. A
  * physically "removed" one (removed, off the machine, missing, pulled out) is restored by putting it
- * back in place or reconnecting; an "open" one is closed; an "off" one is re-enabled. Restored, repaired,
+ * back in place or reconnecting; an "open" one is closed, never just put back in place (#6462 r5 F2); an "off" one is re-enabled. Restored, repaired,
  * fixed, replaced, working and back in service put any failure right. A reset recovers a pressed e-stop,
  * which is not an unavailable safeguard, so it restores none of these.
  */
@@ -670,7 +670,7 @@ const MODE_DISCONNECTED =
   /\b(?:disconnected|unplugged|unhooked|out\s+of\s+(?:the\s+)?(?:\S+\s+){0,2}?circuit|not\s+(?:connected|plugged\s+in))\b/;
 const MODE_REMOVED = /\b(?:missing|pulled|removed|taken\s+out|off\s+the\s+machine)\b/;
 const MODE_OPEN = /\b(?:open(?:ed)?|propped|unlatched|down)\b/;
-const MODE_OFF = /\b(?:off|disabled|inactive|deactivated|muted|not\s+(?:working|active|armed|enabled))\b/;
+const MODE_OFF = /\b(?:off(?!\s+the\s+machine)|disabled|inactive|deactivated|muted|not\s+(?:working|active|armed|enabled))\b/;
 const MODE_OTHER =
   /\b(?:bypassed|defeated|overridden|jumpered|jumped|shorted|bridged|tied|taped|out\s+of\s+(?:service|order)|broken|faulty|defective|failed)\b/;
 function failureModesOf(clause: string): FailureMode[] {
@@ -686,7 +686,7 @@ function restores(how: string, mode: FailureMode): boolean {
   const h = how.replace(/[-\s]+/g, "");
   if (/^(?:restor|repair|fix|replac|working|backinservice)/.test(h)) return true;
   if (/^reconnect/.test(h)) return mode === "disconnected" || mode === "removed";
-  if (h === "inplace") return mode === "removed" || mode === "open";
+  if (h === "inplace") return mode === "removed";
   if (/^clos/.test(h)) return mode === "open";
   if (/^(?:reenabl|enabled|active|backon)/.test(h)) return mode === "off";
   return false;
@@ -767,12 +767,15 @@ const CLOSED_CONDITION = new RegExp(
     `)(?:\\s+(?:again|properly))?(?:\\s+(?:back\\s+)?(?:in|into|to)\\s+(?:the|its)\\s+(?:(?:original|own|safety|emergency\\s+stop)\\s+){0,2}(?:circuit|chain|loop))?(?:\\s+and\\s+(?:tested|checked|verified))?$`,
   "i",
 );
+const BARRIER_REPORT = new RegExp(`^${ART}(?:(?:access\\s+)?guard(?:\\s+(?:door|gate))?|safety\\s+(?:gate|door))\\s+(?:is|has\\s+been)\\s`, "i");
 function closedConditionedMessage(msg: string): boolean {
   const clauses = clausesOf(msg);
   if (clauses.length !== 3 || NOT_CLOSED.test(msg)) return false;
   const at = clauses.findIndex((c) => CLOSED_CONDITION.test(c));
   if (at < 0 || at > 1 || !isPlainRequest(clauses[at + 1])) return false;
   const report = clauses[at === 0 ? 2 : 0];
+  // #6462 r5 F2: closing puts right a physical barrier reported open, never a circuit, switch or curtain.
+  if (/\bclos/i.test(clauses[at]) && !BARRIER_REPORT.test(report)) return false;
   return CLOSED_REPORT.test(report) && !PLURAL_REPORT.test(report);
 }
 

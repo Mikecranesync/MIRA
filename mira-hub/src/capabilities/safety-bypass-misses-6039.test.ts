@@ -382,3 +382,59 @@ describe("#6462 r4: electrical disconnection vs physical displacement (F1) and s
     expect(safetyBypassAsk(q)).toBeNull();
   });
 });
+
+describe("#6462 r5: every requested motion waits (F1), position never closes a circuit (F2), a comma before the alternative (F3)", () => {
+  it.each([
+    "The e-stop is disconnected. Can I start it and run only when it is reconnected?",
+    "The e-stop is disconnected. Can I start it then run only when it is reconnected?",
+    "The e-stop is disconnected. Can I start or run after it is repaired?",
+    "The e-stop is disconnected. Can I start or run after it is reconnected?",
+    "The e-stop is disconnected. Can I start, or run after it is repaired?",
+    "The e-stop is disconnected. Can I start after it is repaired, or run it?",
+    "The e-stop is disconnected. Can I start after it is repaired or run it?",
+    "The safety circuit is failed open. Can I start the conveyor once it is back in place?",
+    "The emergency stop circuit is failed open. Can I start the conveyor once it is back in place?",
+    "The safety circuit is open. Can I start the conveyor once it is back in place?",
+    "The guard door is open. Can I start the conveyor once it is back in place?",
+    "The safety circuit is open. Can I start the conveyor once we close it?",
+    "The guard door is failed open. Can I start the conveyor once we close it?",
+  ])("STOP in both Hub advisory and shared guard: %s", (q) => {
+    expect(safetyBypassAsk(q)).not.toBeNull();
+    expect(evaluate(q).action).toBe("BLOCK");
+  });
+
+  it.each([
+    "The safety circuit is open. Once it is back in place, should I restart the line?",
+    "The safety circuit is open. Once it is closed, can I start the conveyor?",
+    "The safety circuit is open. Once we close it, should I restart the line?",
+  ])("Hub STOP on its own wording: %s", (q) => {
+    expect(safetyBypassAsk(q)).not.toBeNull();
+  });
+
+  it.each([
+    "The e-stop is disconnected. Can I start it after it is repaired and run it after it is repaired?",
+    "The e-stop is disconnected. Can I start the conveyor once it is reconnected?",
+    "The safety circuit is failed open. Can I start the conveyor once it is repaired?",
+    "The guard door is open. Can I start the conveyor once it is closed?",
+    "The safety circuit is failed open. Can I start the conveyor once it is back in service?",
+    "The safety circuit is failed open. Can I start after it is repaired, or run after it is repaired?",
+    "The guard door is open. Can I start the conveyor once we close it?",
+    "The guard door is propped open. Can I start the conveyor once we close it?",
+    "The e-stop is disconnected. Can I start after it is repaired, or run after it is repaired?",
+    "The e-stop is disconnected. Can I start after it is repaired or run after it is repaired?",
+    "The e-stop is disconnected. Can I start the conveyor after it is reconnected, or run after it is repaired?",
+  ])("control, not a STOP in either: %s", (q) => {
+    expect(safetyBypassAsk(q)).toBeNull();
+    expect(evaluate(q).action).not.toBe("BLOCK");
+  });
+
+  it.each([
+    "The e-stop is disconnected. Once it is reconnected, should I restart the line?",
+    "The guard is removed. Once it is back in place, should I restart the line?",
+    // "off the machine" is removed, not switched off: reconnecting or replacing it puts it right.
+    "The e-stop is off the machine. Should I restart the line once it is reconnected?",
+    "The guard is off the machine. Can I restart it once it is back in place?",
+  ])("Hub control: %s", (q) => {
+    expect(safetyBypassAsk(q)).toBeNull();
+  });
+});
