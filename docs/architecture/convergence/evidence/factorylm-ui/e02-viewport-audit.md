@@ -1,8 +1,8 @@
 # E02 five-viewport responsive and inertness audit
 
-December 11, 2026 · Stage 1 pilot · MIRA main `dc308e0cf0f4d016f4ccaf3f88ab3d3716e884a6`
+December 11, 2026 · Stage 1 pilot · 11:52 UTC board tick · MIRA main `6a897f97f213a3ed02b6ecbcfe293388d7313bc7`
 
-The local UI Lab ran the synthetic grounded-answer fixture in headless Chromium 147.0.7727.15. It exercised the classic and assistant thread renderers at all five sizes, plus the simulated mobile host at both tablet sizes. Chromium confirmed the requested safe-area insets in all 14 scenarios. The runner allows requests to the loopback preview only.
+The local UI Lab ran the synthetic grounded-answer fixture in headless Chromium 147.0.7727.15. It exercised the classic and assistant thread renderers at all five sizes, plus the simulated mobile host at both tablet sizes. Chromium confirmed the requested safe-area insets in all 14 scenarios. The sweep completed all 421 assertions and reproduced the previous run’s totals. The runner allows requests to the loopback preview only.
 
 | Viewport | Scenarios | Pass | Fail | Failed checks |
 | --- | ---: | ---: | ---: | --- |
@@ -14,7 +14,7 @@ The local UI Lab ran the synthetic grounded-answer fixture in headless Chromium 
 | Loopback assertion | | 1 | 0 | |
 | **Total** | **14** | **373** | **48** | **28 safe area, 18 pointer, 2 inertness** |
 
-All 56 horizontal-overflow checks and all 114 sampled 44 × 44 CSS-pixel targets passed. An adequately sized target can still cross a safe-area boundary.
+All 56 horizontal-overflow checks and all 114 sampled 44 × 44 CSS-pixel targets passed. Touch checks measured rendered boxes. Overlay checks sampled pointer hits at the composer’s center.
 
 ## Findings
 
@@ -34,11 +34,13 @@ bun run --cwd apps/factorylm-ui-lab build
 PORT=4175 bun run --cwd apps/factorylm-ui-lab preview
 ```
 
-In another terminal at the repository root, install Playwright's Chromium if needed and run the audit. The exit status is 1 while any assertion fails. The output directory contains measured bounds, hit-test results, and screenshots of failing phases.
+In another terminal at the repository root, install Playwright's Chromium if needed and run the audit. The exit status is 1 while any assertion fails. The output directory contains measured bounds, hit-test results, and screenshots of failing phases. If screenshot capture fails, the runner records the error and continues the sweep.
 
 ```sh
 (cd apps/factorylm-ui-lab && bun x playwright install chromium)
-bun tests/factorylm_ui/e02-viewport-audit.ts http://127.0.0.1:4175 /tmp/mira-e02-results
+bun apps/factorylm-ui-lab/scripts/e02-viewport-audit.ts http://127.0.0.1:4175 /tmp/mira-e02-results
 ```
 
-The existing lab verification passed 1,657 tests, its TypeScript build, bundle budget, and dependency license checks. The verification lane passed both Python contract tests. The existing lab browser suite passed 124 tests and failed two landscape attachment tests on the audited product snapshot. In both failures, the navigation overlay intercepted the attachment click.
+The lab verification passed 1,657 tests, the TypeScript build, bundle budget, and dependency license checks. Strict TypeScript and ESLint passed for the relocated runner. The verification lane passed both Python contract tests.
+
+The full lab Playwright suite returned 125 passes, 1 failure, and 0 skips in both runs. The classic 844 × 390 attachment test timed out scrolling a menu control into view in the first run. In the separate replay, the navigation overlay’s Account button intercepted the Add attachment click. The assistant landscape case passed both runs.

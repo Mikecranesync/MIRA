@@ -1,7 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
-import { chromium, type Locator, type Page } from "../../apps/factorylm-ui-lab/node_modules/playwright";
-import { expect } from "../../apps/factorylm-ui-lab/node_modules/playwright/test";
+import { chromium, type Locator, type Page } from "playwright";
+import { expect } from "playwright/test";
 
 const views = [
   { width: 390, height: 844, top: 24, right: 0, bottom: 24, left: 0 },
@@ -22,7 +22,7 @@ await mkdir(output, { recursive: true });
 
 const checks: Check[] = [];
 const externalRequests = new Set<string>();
-const mobileStyles = resolve(import.meta.dirname, "../../mira-mobile/src/unified/unified.css");
+const mobileStyles = resolve(import.meta.dirname, "../../../mira-mobile/src/unified/unified.css");
 
 async function wrapMobileHost(page: Page) {
   // Match the lab's tablet-safe-area spec using the actual native host CSS.
@@ -87,7 +87,11 @@ async function auditScenario(page: Page, view: View, surface: "hub" | "mobile", 
   let lastCapture = checks.length;
   async function captureFailures(phase: string) {
     if (checks.slice(lastCapture).some((check) => !check.pass)) {
-      await page.screenshot({ path: resolve(output, `${scenario}-${phase}.png`) });
+      try {
+        await page.screenshot({ path: resolve(output, `${scenario}-${phase}.png`), timeout: 15_000 });
+      } catch (error) {
+        record("setup", `capture ${phase} screenshot`, false, String(error));
+      }
     }
     lastCapture = checks.length;
   }
