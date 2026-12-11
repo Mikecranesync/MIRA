@@ -25,6 +25,18 @@ export type ShiftPassdownDraftInput = Pick<
   PassdownDraftInput,
   "symptom" | "faultCode" | "attachedPhotoIds" | "sourceTurnId"
 >;
+
+/** A persisted answer may only be auto-linked to a passdown draft when its
+ *  server-authoritative machine binding matches the notebook's current target
+ *  machine (B13 R2 F6). Unmatched turns must not block direct shift handoffs
+ *  or carry prior-machine symptom/photo context forward. */
+export function isTurnCompatibleWithMachine(
+  turn: { equipmentEntityId?: string | null } | undefined,
+  expectedAssetEntityId: string | null,
+): boolean {
+  if (!turn) return false;
+  return (turn.equipmentEntityId ?? null) === expectedAssetEntityId;
+}
 type NotebookScope = { notebookId?: string | null; assetBinding?: string | null };
 type Panel = { scope: NotebookScope; draft: PassdownDraft; expectedAssetEntityId: string | null };
 type SourcePreviewState = { scope: NotebookScope; page: FixCitedPage };
@@ -138,12 +150,25 @@ function DraftSheet({ draft, expectedAssetEntityId, machineName, path, requestId
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const saving = useRef(false);
+  const [activeDraft, setActiveDraft] = useState<PassdownDraft>(draft);
   const [edits, setEdits] = useState<EditablePassdown>(draft);
+
+  function switchToDirectPassdown() {
+    if (saving.current) return;
+    setActiveDraft((current) => ({
+      ...current,
+      sourceTurnId: null,
+      recordMode: "direct_passdown",
+      citedPages: [],
+      photoFileIds: [],
+    }));
+    setError(null);
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (saving.current || !isCurrent()) return;
-    const approved = preparePassdownApproval(draft, edits);
+    const approved = preparePassdownApproval(activeDraft, edits);
     if (!approved) return;
     const payload = {
       symptom: approved.symptom,
@@ -229,7 +254,15 @@ function DraftSheet({ draft, expectedAssetEntityId, machineName, path, requestId
             <textarea required rows={3} maxLength={2000} value={edits.fix}
               onChange={(event) => setEdits({ ...edits, fix: event.target.value })} />
           </label>
-          {draft.photoFileIds.length > 0 && <p>Job photos attached ({draft.photoFileIds.length})</p>}
+          {activeDraft.photoFileIds.length > 0 && <p>Job photos attached ({activeDraft.photoFileIds.length})</p>}
+          {activeDraft.sourceTurnId && (
+            <p className="fl-native-passdown__note">
+              Linked to latest answer.{" "}
+              <button type="button" className="btn-link" onClick={switchToDirectPassdown} disabled={busy}>
+                Save as direct passdown
+              </button>
+            </p>
+          )}
           <label>
             Verification status
             <select value={edits.verificationStatus}
@@ -269,29 +302,67 @@ function SavedSheet({ path, close, closeLabel, justSaved, onOpenCitedPage }: {
   const [error, setError] = useState<string | null>(null);
   const activeRead = useRef<symbol | null>(null);
 
-  const load = useCallback(async (before?: string) => {
+  const load = useCallback(async (
+    before?: string,
+    expectedAssetEntityId?: string | null,
+    allowBindingReload = true,
+  ) => {
     if (activeRead.current) return;
     const read = Symbol();
     activeRead.current = read;
     setBusy(true);
     setError(null);
+    let reloadFreshPage = false;
     try {
-      const response = await request(`${path}?scope=asset${before ? `&before=${encodeURIComponent(before)}` : ""}`);
+      const params = new URLSearchParams({ scope: "asset" });
+      if (before) {
+        params.set("before", before);
+        if (expectedAssetEntityId !== undefined) {
+          params.set("expectedAssetEntityId", expectedAssetEntityId ?? "");
+        }
+      }
+      const response = await request(`${path}?${params.toString()}`);
       if (activeRead.current !== read) return;
       const next = parseFixesPage(response.data);
       if (!next) throw new Error("missing_fixes_page");
-      setPage((shown) => before && shown && next.assetConfirmed !== false && shown.assetConfirmed === next.assetConfirmed
-        ? { ...next, fixes: mergeFixPages(shown.fixes, next.fixes) }
-        : next);
+      const bindingChanged = Boolean(
+        before &&
+        (expectedAssetEntityId !== undefined || next.assetEntityId !== undefined) &&
+        (expectedAssetEntityId ?? null) !== (next.assetEntityId ?? null),
+      );
+      if (bindingChanged && allowBindingReload) {
+        setPage(null);
+        reloadFreshPage = true;
+      } else {
+        setPage((shown) => {
+          if (!before || !shown) return next;
+          if (next.assetConfirmed === false || shown.assetConfirmed !== next.assetConfirmed) return next;
+          if (
+            (shown.assetEntityId !== undefined || next.assetEntityId !== undefined) &&
+            (shown.assetEntityId ?? null) !== (next.assetEntityId ?? null)
+          ) {
+            return next;
+          }
+          return { ...next, fixes: mergeFixPages(shown.fixes, next.fixes) };
+        });
+      }
     } catch (cause) {
       if (activeRead.current !== read) return;
-      if (isAccessRefused(cause)) setPage(null);
-      setError(isAccessRefused(cause) ? "Passdowns are unavailable for this notebook." : "Could not load saved passdowns.");
+      if (before && allowBindingReload && cause instanceof ApiError && cause.detail === "asset_binding_changed") {
+        setPage(null);
+        reloadFreshPage = true;
+      } else {
+        if (isAccessRefused(cause)) setPage(null);
+        setError(isAccessRefused(cause) ? "Passdowns are unavailable for this notebook." : "Could not load saved passdowns.");
+      }
     } finally {
       if (activeRead.current === read) {
         activeRead.current = null;
         setBusy(false);
       }
+    }
+    if (reloadFreshPage) {
+      void load(undefined, undefined, false);
     }
   }, [path]);
 
@@ -334,9 +405,9 @@ function SavedSheet({ path, close, closeLabel, justSaved, onOpenCitedPage }: {
           ))}
           {busy && <p role="status">Loading passdowns…</p>}
           {error && <p className="error" role="alert">{error}</p>}
-          {!busy && error && <button type="button" onClick={() => void load(page?.nextCursor ?? undefined)}>Retry</button>}
+          {!busy && error && <button type="button" onClick={() => void load(page?.nextCursor ?? undefined, page ? page.assetEntityId : undefined)}>Retry</button>}
           {!busy && !error && page?.assetConfirmed !== false && page?.nextCursor && (
-            <button type="button" onClick={() => void load(page.nextCursor ?? undefined)}>Show more</button>
+            <button type="button" onClick={() => void load(page.nextCursor ?? undefined, page.assetEntityId)}>Show more</button>
           )}
         </div>
         <footer className="fl-native-passdown__footer">

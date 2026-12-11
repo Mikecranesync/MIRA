@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { request, type ApiResponse } from "../../../api/client";
+import { askNotebook } from "../../../api/resources";
 import { useUnifiedNotebookTools } from "../UnifiedNotebookTools";
 
 vi.mock("../../../api/client", async (importOriginal) => ({
@@ -12,11 +13,18 @@ vi.mock("../../../api/client", async (importOriginal) => ({
   request: vi.fn(),
 }));
 
+vi.mock("../../../api/resources", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../../api/resources")>(),
+  askNotebook: vi.fn(),
+}));
+
 const mockRequest = vi.mocked(request);
+const mockAskNotebook = vi.mocked(askNotebook);
 
 afterEach(() => {
   cleanup();
   mockRequest.mockReset();
+  mockAskNotebook.mockReset();
 });
 
 function response(data: unknown, status = 200): ApiResponse {
@@ -25,10 +33,12 @@ function response(data: unknown, status = 200): ApiResponse {
 
 function Harness({
   onOpenSensor = () => {},
-  renderStudio = () => <div data-testid="studio-body">Studio capability</div>,
+  renderStudio,
+  studioScope = ["oem-doc"],
 }: {
   onOpenSensor?: () => void;
   renderStudio?: () => JSX.Element;
+  studioScope?: string[];
 }) {
   const { headerActions, surfaces } = useUnifiedNotebookTools({
     enabled: true,
@@ -36,6 +46,7 @@ function Harness({
     machineName: "CV-101",
     assetBinding: JSON.stringify(["asset-a", "2026-12-08T00:00:00Z"]),
     expectedAssetEntityId: "asset-a",
+    studioScope,
     onOpenSensor,
     getPassdownInput: () => ({ symptom: "Motor trips F004", attachedPhotoIds: ["photo-1"] }),
     renderStudio,
@@ -77,7 +88,7 @@ describe("B13 F1 — canonical UnifiedNotebookTools adapter", () => {
       }),
     );
 
-    render(<Harness onOpenSensor={onOpenSensor} />);
+    render(<Harness onOpenSensor={onOpenSensor} renderStudio={() => <div data-testid="studio-body">Studio capability</div>} />);
 
     fireEvent.click(screen.getByRole("button", { name: "Sensor" }));
     expect(onOpenSensor).toHaveBeenCalledTimes(1);
@@ -98,12 +109,38 @@ describe("B13 F1 — canonical UnifiedNotebookTools adapter", () => {
     expect(screen.queryByRole("dialog", { name: "Passdown source" })).toBeNull();
   });
 
-  it("keeps Studio and Passdown source modal state/dialogs out of frozen NotebookScreen.tsx", () => {
+  it("renders CanonicalStudioPanel with button tiles and isolated { mode: 'studio' } requests by default", async () => {
+    mockAskNotebook.mockResolvedValueOnce({
+      answer: "| Spec | Value |\n| --- | --- |\n| Voltage | 480V [1] |",
+      citations: [{ citationId: "1", sourceTitle: "GS10 manual", page: 12 }],
+      status: "answered",
+    });
+
+    render(<Harness studioScope={["oem-doc"]} />);
+    fireEvent.click(screen.getByRole("button", { name: "Studio" }));
+    const studioDialog = screen.getByRole("dialog", { name: "Studio" });
+    const specTile = within(studioDialog).getByRole("button", { name: /Spec & parts table/ }) as HTMLButtonElement;
+    const soonTile = within(studioDialog).getByRole("button", { name: /Shift briefing/ }) as HTMLButtonElement;
+    expect(specTile.disabled).toBe(false);
+    expect(soonTile.disabled).toBe(true);
+
+    fireEvent.click(specTile);
+    expect(await within(studioDialog).findByRole("table")).toBeTruthy();
+    expect(mockAskNotebook).toHaveBeenCalledWith(
+      "nb-1",
+      expect.stringContaining("citing each row"),
+      ["oem-doc"],
+      { mode: "studio" },
+    );
+  });
+
+  it("keeps Studio and Passdown source modal state/dialogs and studio mode wiring out of frozen NotebookScreen.tsx", () => {
     const here = dirname(fileURLToPath(import.meta.url));
     const source = readFileSync(resolve(here, "../../../screens/NotebookScreen.tsx"), "utf8");
     expect(source).not.toContain('label="Studio"');
     expect(source).not.toContain('label="Passdown source"');
     expect(source).not.toContain("setStudioOpen");
     expect(source).not.toContain("setPassdownSource");
+    expect(source).not.toContain('mode: "studio"');
   });
 });

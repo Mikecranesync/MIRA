@@ -42,10 +42,12 @@ function response(data: unknown, status = 200): ApiResponse {
 function Notebook({
   binding = "cv-101",
   expectedAssetEntityId = "asset-a",
+  sourceTurnId = null,
   onOpenPage = () => {},
 }: {
   binding?: string;
   expectedAssetEntityId?: string | null;
+  sourceTurnId?: string | null;
   onOpenPage?: (page: FixCitedPage) => void;
 }) {
   const { openDraft, surface } = useShiftPassdown(
@@ -57,7 +59,7 @@ function Notebook({
   );
   return (
     <>
-      <button type="button" onClick={() => openDraft({ symptom, attachedPhotoIds: ["photo-a", "photo-a"] })}>
+      <button type="button" onClick={() => openDraft({ symptom, attachedPhotoIds: ["photo-a", "photo-a"], sourceTurnId })}>
         Record shift passdown
       </button>
       {surface}
@@ -208,5 +210,89 @@ describe("native shift passdown", () => {
         json: expect.objectContaining({ expectedAssetEntityId: "asset-a" }),
       }),
     );
+  });
+
+  it("B13 R2 F6: lets a technician unlink a mismatched answer and save an explicit direct passdown", async () => {
+    mockRequest
+      .mockRejectedValueOnce(new ApiError("client", 409, "answer_machine_mismatch"))
+      .mockResolvedValueOnce(response({ fix: savedFix }, 201))
+      .mockResolvedValueOnce(response({ fixes: [savedFix], nextCursor: null, assetConfirmed: true, assetEntityId: "asset-b" }));
+
+    render(<Notebook expectedAssetEntityId="asset-b" sourceTurnId="turn-from-asset-a" />);
+    beginDraft();
+    editSummary();
+    approve();
+
+    expect((await screen.findByRole("alert")).textContent).toMatch(/different machine/i);
+    fireEvent.click(screen.getByRole("button", { name: "Save as direct passdown" }));
+    expect(screen.queryByText(/Job photos attached/)).toBeNull();
+    approve();
+
+    expect(await screen.findByText("Shift passdown saved.")).toBeTruthy();
+    expect(mockRequest.mock.calls[1]).toEqual([
+      fixesPath,
+      expect.objectContaining({
+        method: "POST",
+        json: expect.objectContaining({
+          sourceTurnId: null,
+          recordMode: "direct_passdown",
+          expectedAssetEntityId: "asset-b",
+          evidence: { citedPages: [], photoFileIds: [] },
+        }),
+      }),
+    ]);
+  });
+
+  it("B13 R2 F7: clears Machine A's rows and reloads Machine B when Show more hits asset_binding_changed", async () => {
+    const fixA = { id: "fix-a1", symptom: "Machine A conveyor slip", fix: "Replaced belt A." };
+    const fixB = { id: "fix-b1", symptom: "Machine B VFD overcurrent", fix: "Reset drive B." };
+    mockRequest
+      .mockResolvedValueOnce(
+        response({ fixes: [fixA], nextCursor: "fix-a1", assetConfirmed: true, assetEntityId: "asset-a" }),
+      )
+      .mockRejectedValueOnce(new ApiError("client", 409, "asset_binding_changed"))
+      .mockResolvedValueOnce(
+        response({ fixes: [fixB], nextCursor: null, assetConfirmed: true, assetEntityId: "asset-b" }),
+      );
+
+    render(<Notebook expectedAssetEntityId="asset-a" />);
+    beginDraft();
+    fireEvent.click(screen.getByRole("button", { name: "Saved passdowns" }));
+    expect(await screen.findByText("Machine A conveyor slip")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+
+    expect(await screen.findByText("Machine B VFD overcurrent")).toBeTruthy();
+    expect(screen.queryByText("Machine A conveyor slip")).toBeNull();
+    expect(mockRequest.mock.calls.map((c) => c[0])).toEqual([
+      `${fixesPath}?scope=asset`,
+      `${fixesPath}?scope=asset&before=fix-a1&expectedAssetEntityId=asset-a`,
+      `${fixesPath}?scope=asset`,
+    ]);
+  });
+
+  it("B13 R2 F7: clears Machine A's rows and reloads Machine B when Show more returns a different assetEntityId", async () => {
+    const fixA = { id: "fix-a1", symptom: "Machine A bearing noise", fix: "Greased bearing A." };
+    const fixB = { id: "fix-b1", symptom: "Machine B encoder fault", fix: "Replaced encoder B." };
+    mockRequest
+      .mockResolvedValueOnce(
+        response({ fixes: [fixA], nextCursor: "fix-a1", assetConfirmed: true, assetEntityId: "asset-a" }),
+      )
+      .mockResolvedValueOnce(
+        response({ fixes: [], nextCursor: null, assetConfirmed: true, assetEntityId: "asset-b" }),
+      )
+      .mockResolvedValueOnce(
+        response({ fixes: [fixB], nextCursor: null, assetConfirmed: true, assetEntityId: "asset-b" }),
+      );
+
+    render(<Notebook expectedAssetEntityId="asset-a" />);
+    beginDraft();
+    fireEvent.click(screen.getByRole("button", { name: "Saved passdowns" }));
+    expect(await screen.findByText("Machine A bearing noise")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+
+    expect(await screen.findByText("Machine B encoder fault")).toBeTruthy();
+    expect(screen.queryByText("Machine A bearing noise")).toBeNull();
   });
 });

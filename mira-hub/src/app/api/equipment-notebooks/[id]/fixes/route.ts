@@ -34,10 +34,26 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
   // confirmation — the sticker may be on the wrong machine — so a selected but
   // unconfirmed asset exposes no machine-specific repair history.
   if (notebook.asset && !notebook.asset.confirmedAt) {
-    return NextResponse.json({ fixes: [], assetConfirmed: false });
+    return NextResponse.json({ fixes: [], assetConfirmed: false, assetEntityId: null });
   }
+  const currentEntityId = notebook.asset?.entityId ?? null;
   // Cursor pagination (F3): `before` = the last id of the previous page.
   const url = new URL(req.url);
+  const expectedAssetParam = url.searchParams.get("expectedAssetEntityId");
+  if (expectedAssetParam !== null) {
+    const expectedEntityId = expectedAssetParam.trim() || null;
+    if (expectedEntityId !== currentEntityId) {
+      return NextResponse.json(
+        {
+          error: "asset_binding_changed",
+          message: "This notebook's machine changed. Reload saved passdowns for the current machine.",
+          assetEntityId: currentEntityId,
+          assetConfirmed: notebook.asset ? true : null,
+        },
+        { status: 409 },
+      );
+    }
+  }
   const before = url.searchParams.get("before");
   if (before !== null && !isUuid(before)) {
     return NextResponse.json({ error: "invalid_cursor" }, { status: 400 });
@@ -69,6 +85,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
     fixes: fixes.map((f) => ({ ...f, delivery: delivery.get(f.id) ?? null })),
     nextCursor,
     assetConfirmed: notebook.asset ? true : null,
+    assetEntityId: currentEntityId,
   });
 }
 

@@ -246,7 +246,8 @@ describe("B13 F4: isolated Studio artifact generation mode", () => {
     expect(domainMock.listTurns).not.toHaveBeenCalled();
     expect(domainMock.recordTurn).not.toHaveBeenCalled();
     expect(filesMock.photoLinkedToTarget).not.toHaveBeenCalled();
-    const sentBody = JSON.parse(String((fetchMock.mock.calls[0]?.[1] as { body?: string } | undefined)?.body ?? "{}"));
+    const firstCall = fetchMock.mock.calls[0] as unknown[] | undefined;
+    const sentBody = JSON.parse(String((firstCall?.[1] as { body?: string } | undefined)?.body ?? "{}"));
     const serializedMessages = JSON.stringify(sentBody.messages ?? []);
     expect(serializedMessages).not.toContain("Prior LOOK question");
     expect(serializedMessages).not.toContain("PRIOR_LOOK_SENTINEL_7741");

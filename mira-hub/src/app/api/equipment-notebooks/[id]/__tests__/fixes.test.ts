@@ -81,6 +81,7 @@ describe("GET /api/equipment-notebooks/[id]/fixes", () => {
       fixes: fixes.map((f: Record<string, unknown>) => ({ ...f, delivery: null })),
       nextCursor: "f1",
       assetConfirmed: null,
+      assetEntityId: null,
     });
     expect(listFixRecords).toHaveBeenCalledWith(TENANT, NB, { limit: undefined, before: null });
   });
@@ -91,7 +92,7 @@ describe("GET /api/equipment-notebooks/[id]/fixes", () => {
     vi.mocked(listFixRecords).mockResolvedValue({ fixes: [], nextCursor: null } as never);
     const before = "99999999-9999-4999-8999-999999999999";
     const res = await GET(req(undefined, `?before=${before}&limit=5`), params);
-    expect(await res.json()).toEqual({ fixes: [], nextCursor: null, assetConfirmed: true });
+    expect(await res.json()).toEqual({ fixes: [], nextCursor: null, assetConfirmed: true, assetEntityId: "e1" });
     expect(listFixRecords).toHaveBeenCalledWith(TENANT, NB, { limit: 5, before });
   });
 
@@ -114,7 +115,7 @@ describe("GET /api/equipment-notebooks/[id]/fixes", () => {
     const state = { eventId: "ev9", state: "verified_by_readback", externalRef: "4711", attempts: 1, updatedAt: "2026-10-31T06:00:00Z" };
     dispatchMock.deliveryStatusForFixRecords.mockResolvedValueOnce(new Map([["f9", state]]) as never);
     const res = await GET(req(), params);
-    expect(await res.json()).toEqual({ fixes: [{ ...fixes[0], delivery: state }], nextCursor: null, assetConfirmed: null });
+    expect(await res.json()).toEqual({ fixes: [{ ...fixes[0], delivery: state }], nextCursor: null, assetConfirmed: null, assetEntityId: null });
     expect(dispatchMock.deliveryStatusForFixRecords).toHaveBeenCalledWith(TENANT, ["f9"]);
   });
 
@@ -125,7 +126,7 @@ describe("GET /api/equipment-notebooks/[id]/fixes", () => {
     dispatchMock.deliveryStatusForFixRecords.mockRejectedValueOnce(new Error("outbox down"));
     const res = await GET(req(), params);
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ fixes: [{ ...fixes[0], delivery: null }], nextCursor: null, assetConfirmed: null });
+    expect(await res.json()).toEqual({ fixes: [{ ...fixes[0], delivery: null }], nextCursor: null, assetConfirmed: null, assetEntityId: null });
   });
 
   it("400s a malformed cursor instead of passing it to the database", async () => {
@@ -147,8 +148,45 @@ describe("GET /api/equipment-notebooks/[id]/fixes", () => {
     vi.mocked(getNotebook).mockResolvedValue({ id: NB, asset } as never);
     vi.mocked(listFixRecords).mockClear();
     const res = await GET(req(), params);
-    expect(await res.json()).toEqual({ fixes: [], assetConfirmed: false });
+    expect(await res.json()).toEqual({ fixes: [], assetConfirmed: false, assetEntityId: null });
     expect(listFixRecords).not.toHaveBeenCalled();
+  });
+
+  it("B13 R2 F7: 409s asset_binding_changed when a cursor read expects machine A after rebind to machine B", async () => {
+    const assetB = { entityId: "asset-B", selectedVia: "qr", confirmedBy: "u1", confirmedAt: "2026-12-10T00:00:00Z" };
+    vi.mocked(getNotebook).mockResolvedValue({ id: NB, asset: assetB } as never);
+    const before = "99999999-9999-4999-8999-999999999999";
+    const res = await GET(
+      req(undefined, `?scope=asset&before=${before}&expectedAssetEntityId=asset-A`),
+      params,
+    );
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({
+      error: "asset_binding_changed",
+      message: "This notebook's machine changed. Reload saved passdowns for the current machine.",
+      assetEntityId: "asset-B",
+      assetConfirmed: true,
+    });
+    expect(listFixRecords).not.toHaveBeenCalled();
+  });
+
+  it("B13 R2 F7: serves the next page when expectedAssetEntityId matches the current confirmed machine", async () => {
+    const assetA = { entityId: "asset-A", selectedVia: "qr", confirmedBy: "u1", confirmedAt: "2026-12-10T00:00:00Z" };
+    vi.mocked(getNotebook).mockResolvedValue({ id: NB, asset: assetA } as never);
+    vi.mocked(listFixRecords).mockResolvedValue({ fixes: [], nextCursor: null } as never);
+    const before = "99999999-9999-4999-8999-999999999999";
+    const res = await GET(
+      req(undefined, `?scope=asset&before=${before}&expectedAssetEntityId=asset-A`),
+      params,
+    );
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      fixes: [],
+      nextCursor: null,
+      assetConfirmed: true,
+      assetEntityId: "asset-A",
+    });
+    expect(listFixRecords).toHaveBeenCalledWith(TENANT, NB, { limit: undefined, before, scope: "asset" });
   });
 });
 

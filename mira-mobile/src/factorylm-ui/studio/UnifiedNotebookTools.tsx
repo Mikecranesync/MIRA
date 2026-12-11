@@ -1,10 +1,12 @@
 import { useState, type ReactNode } from "react";
+import type { ChatCitation } from "../../lib/sse";
 import { Sheet } from "../../screens/Sheet";
 import {
   useShiftPassdown,
   type FixCitedPage,
   type ShiftPassdownDraftInput,
 } from "../passdown/ShiftPassdown";
+import { CanonicalStudioPanel } from "./CanonicalStudioPanel";
 
 export interface UnifiedNotebookToolsOptions {
   enabled: boolean;
@@ -12,9 +14,11 @@ export interface UnifiedNotebookToolsOptions {
   machineName: string | null | undefined;
   assetBinding?: string | null;
   expectedAssetEntityId: string | null;
+  studioScope?: string[];
+  onCitation?: (c: ChatCitation) => void;
   onOpenSensor: () => void;
   getPassdownInput: () => Partial<ShiftPassdownDraftInput>;
-  renderStudio: () => ReactNode;
+  renderStudio?: () => ReactNode;
   renderSourcePreview: (page: FixCitedPage) => ReactNode;
 }
 
@@ -28,6 +32,8 @@ export function useUnifiedNotebookTools({
   machineName,
   assetBinding,
   expectedAssetEntityId,
+  studioScope = [],
+  onCitation = () => {},
   onOpenSensor,
   getPassdownInput,
   renderStudio,
@@ -69,10 +75,18 @@ export function useUnifiedNotebookTools({
 
   const surfaces = (
     <>
-      {studioOpen && (
+      {studioOpen && notebookId && (
         <Sheet label="Studio" onClose={() => setStudioOpenFor(null)}>
           <h3>Studio</h3>
-          {renderStudio()}
+          {renderStudio ? (
+            renderStudio()
+          ) : (
+            <CanonicalStudioPanel
+              notebookId={notebookId}
+              scope={studioScope}
+              onCitation={onCitation}
+            />
+          )}
           <button type="button" onClick={() => setStudioOpenFor(null)}>
             Close
           </button>

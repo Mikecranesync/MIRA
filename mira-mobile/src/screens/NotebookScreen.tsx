@@ -73,6 +73,7 @@ import { Loading, Empty, ErrorState, load, type Loadable } from "./common";
 import { dropPersistedLiveTurns } from "../unified/live-turn-reconcile";
 import { useThreadSync } from "../unified/use-thread-sync";
 import { NativeLookPicker } from "../factorylm-ui/sensor/NativeLookPicker";
+import { isTurnCompatibleWithMachine } from "../factorylm-ui/passdown/ShiftPassdown";
 import { useUnifiedNotebookTools } from "../factorylm-ui/studio/UnifiedNotebookTools";
 
 type Panel = "sources" | "chat" | "studio";
@@ -267,10 +268,13 @@ export function NotebookScreen({
     machineName: readyNotebook?.displayName,
     assetBinding: passdownBinding,
     expectedAssetEntityId,
+    studioScope: readyScope,
+    onCitation: setViewCitation,
     onOpenSensor: () => openSensor(),
     getPassdownInput: () => {
-      const saved = turns.filter((turn) => turn.answerStatus === "answered").at(-1);
-      const live = liveTurns.filter((turn) => turn.a.status === "answered").at(-1);
+      const latestSaved = turns.filter((turn) => turn.answerStatus === "answered").at(-1);
+      const saved = isTurnCompatibleWithMachine(latestSaved, expectedAssetEntityId) ? latestSaved : undefined;
+      const live = liveTurns.filter((turn) => turn.a.status === "answered" && !turn.a.identityDisputed).at(-1);
       const pictured = new Set([
         ...(live?.a.visualEvidence ?? visualObservationEntries(saved?.evidence)).map((photo) => photo.fileId),
         lastLook?.result.fileId,
@@ -284,16 +288,6 @@ export function NotebookScreen({
         sourceTurnId: !live && saved?.id ? saved.id : null,
       };
     },
-    renderStudio: () => (
-      <StudioPanel
-        notebookId={id}
-        scope={readyScope}
-        // Isolated Studio artifact mode (B13 F4): enforces selected-source scope,
-        // ignores thread history and earlier LOOK observations, never persists into chat.
-        ask={(prompt) => askNotebook(id, prompt, readyScope, { mode: "studio" })}
-        onCitation={setViewCitation}
-      />
-    ),
     renderSourcePreview: (page) => (
       <FilePreview
         fileId={page.fileId}
@@ -673,17 +667,6 @@ export function NotebookScreen({
       sources.find((s) => s.docId === viewCitation.docId)?.originFileId ??
       null)
     : null;
-
-  const studioPanel = (
-    <StudioPanel
-      notebookId={id}
-      scope={scope}
-      // Isolated Studio artifact mode (B13 F4): enforces selected-source scope,
-      // ignores thread history and earlier LOOK observations, never persists into chat.
-      ask={(prompt) => askNotebook(id, prompt, scope, { mode: "studio" })}
-      onCitation={setViewCitation}
-    />
-  );
 
   return (
     <>
@@ -1371,7 +1354,16 @@ export function NotebookScreen({
         </>
       )}
 
-      {panel === "studio" && studioPanel}
+      {panel === "studio" && (
+        <StudioPanel
+          notebookId={id}
+          scope={scope}
+          // Studio generators are one-shot scoped prompts — chat history
+          // would contaminate them, so it is deliberately NOT sent here.
+          ask={(prompt) => askNotebook(id, prompt, scope, { threadId })}
+          onCitation={setViewCitation}
+        />
+      )}
       {unifiedTools.surfaces}
 
       {viewCitation && (
@@ -1823,15 +1815,17 @@ function StudioPanel({
           const runnable = Boolean(tile.prompt);
           const locked = scope.length === 0;
           return (
-            <button
-              type="button"
+            <div
               key={tile.t}
               className="studio-tile"
-              disabled={!runnable || locked || generating !== null}
+              style={{
+                opacity: runnable && !locked ? 1 : 0.6,
+                cursor: runnable && !locked ? "pointer" : "default",
+              }}
               onClick={() => void generate(tile)}
             >
-              <span className="t" style={{ display: "block" }}>{tile.t}</span>
-              <span className="d" style={{ display: "block" }}>
+              <div className="t">{tile.t}</div>
+              <div className="d">
                 {locked
                   ? "Add sources first."
                   : !runnable
@@ -1841,8 +1835,8 @@ function StudioPanel({
                       : outputs[tile.t]
                         ? "Tap to regenerate"
                         : tile.d}
-              </span>
-            </button>
+              </div>
+            </div>
           );
         })}
       </div>
@@ -1853,7 +1847,7 @@ function StudioPanel({
           <div key={o.tile} className="card" style={{ marginTop: 12 }}>
             <h3>{o.tile}</h3>
             <div className="meta" style={{ marginBottom: 6 }}>
-              Generated {new Date(o.generatedAt).toLocaleString()}
+              Generated {new Date(o.generatedAt).toLocaleString()} · grounded in your sources
             </div>
             {/* Same renderer as chat: the "Spec & parts table" prompt asks for
                 a markdown table, so it now renders as one (RNDR-1). */}

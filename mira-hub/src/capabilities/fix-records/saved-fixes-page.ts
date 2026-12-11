@@ -20,6 +20,8 @@ export interface SavedFixesPage {
   nextCursor: string | null;
   /** true: bound to a confirmed machine. null: no machine picked. false: picked, not confirmed. */
   assetConfirmed: boolean | null;
+  /** Confirmed machine entity id this page belongs to (null when unbound/unconfirmed; omitted on older servers). */
+  assetEntityId?: string | null;
 }
 
 const text = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v : null);
@@ -86,7 +88,13 @@ export function parseFixesPage(body: unknown): SavedFixesPage | null {
   if (!Array.isArray(b.fixes)) return null;
   const fixes = b.fixes.map(parseFix).filter((f): f is SavedFix => f !== null);
   const assetConfirmed = b.assetConfirmed === true ? true : b.assetConfirmed === false ? false : null;
-  return { fixes, nextCursor: text(b.nextCursor), assetConfirmed };
+  const hasAssetEntityId = "assetEntityId" in b;
+  return {
+    fixes,
+    nextCursor: text(b.nextCursor),
+    assetConfirmed,
+    ...(hasAssetEntityId ? { assetEntityId: text(b.assetEntityId) } : {}),
+  };
 }
 
 /** The next page after what is shown; a record already shown is not added again. */

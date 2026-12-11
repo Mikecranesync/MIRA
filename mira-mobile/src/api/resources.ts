@@ -524,6 +524,8 @@ export interface NotebookServerTurn {
   /** 084 (#3387): the evidence-ladder basis the answer was SERVED under.
    *  Never inferred from "zero citations" — absent means no claim. */
   basis?: string | null;
+  /** Server-authoritative machine binding the turn was answered for (null = unbound or unconfirmed). */
+  equipmentEntityId?: string | null;
 }
 
 /** A photograph LINKED to this notebook (`workspace_file_links`, role
