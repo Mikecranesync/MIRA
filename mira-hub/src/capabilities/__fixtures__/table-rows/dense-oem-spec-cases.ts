@@ -4,7 +4,7 @@ export const MICRO = "2080-IN009B-EN-P.pdf";
 export const ML = "1763-UM001G-EN-P.pdf";
 export const SIEMENS = "s7-1200-excerpt.pdf";
 
-type Distractor = { name: string; answer: string; knownMiss?: true };
+type Distractor = { name: string; answer: string; evidence?: RegExp; knownMiss?: true };
 
 type SpecCase = {
   id: string;
@@ -91,6 +91,12 @@ export const specCases: readonly SpecCase[] = [
     distractors: [
       { name: "make column", answer: "Relay break current is 15 A", knownMiss: true },
       { name: "continuous column", answer: "Relay break current is 2 A", knownMiss: true },
+      {
+        name: "240 V AC break-current row",
+        answer: "Relay break current is 0.75 A",
+        evidence: /240 V AC row: make 7\.5 A, break 0\.75 A/,
+        knownMiss: true,
+      },
     ],
     forbid: /DC Output Specifications for 2080-LC20-20QBB/,
   },

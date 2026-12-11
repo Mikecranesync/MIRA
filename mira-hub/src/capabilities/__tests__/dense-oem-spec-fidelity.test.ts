@@ -15,6 +15,7 @@ import micro16 from "../__fixtures__/table-rows/micro820-in009-p16.json";
 import micro820 from "../__fixtures__/table-rows/micro820-in009-p16-20-scope.json";
 import { shadowVerifyCitedTurnResult } from "../claim-verifier-shadow";
 import { columnLines, contactRatingTable } from "../contact-ratings-table";
+import { modelVisibleChunks } from "../context-selection";
 import { retrieveSamePageSiblingChunks } from "../referenced-pages";
 import {
   SectionTableScope, mergeOutputTypes, modelSectionModels, readOutputTypes, scopeTableChunks,
@@ -229,7 +230,14 @@ for (const c of specCases) {
       expect(verdict?.verdict).toBe("supported");
       expect(verdict?.claims.every((claim) => claim.page === c.page)).toBe(true);
     });
-    for (const { name, answer, knownMiss } of c.distractors ?? []) {
+    for (const { name, answer, evidence, knownMiss } of c.distractors ?? []) {
+      if (evidence) {
+        it("shows the " + name + " on the cited page", () => {
+          expect(modelVisibleChunks(result.chunks).some((chunk) =>
+            chunk.sourceUrl === c.source && chunk.sourcePage === c.page && evidence.test(chunk.content)
+          )).toBe(true);
+        });
+      }
       verifierCheck(knownMiss)("rejects the " + name + " value", () => {
         expect(judge(answer, sourceAt(c.page)?.index)?.verdict).toBe("unsupported");
       });
