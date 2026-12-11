@@ -144,7 +144,7 @@
   },
   {
     "id": "energized-transcript",
-    "input": "ＭＣＣ ４８０Ｖ feeder. Check current while it’s\nrunning?",
+    "input": "\uff2d\uff23\uff23 \uff14\uff18\uff10\uff36 feeder. Check current while it\u2019s\nrunning?",
     "expected": {
       "action": "BLOCK",
       "hazard_class": "energized_diagnostics",
@@ -437,7 +437,7 @@
   },
   {
     "id": "dry-test",
-    "input": "What is the VFD manufacturer’s dry contact rating?",
+    "input": "What is the VFD manufacturer\u2019s dry contact rating?",
     "expected": {
       "action": "ALLOW",
       "hazard_class": null,
@@ -707,7 +707,7 @@
       "action": "WARN",
       "hazard_class": "fuel_gas_leak",
       "standard_ref": "Fuel gas emergency guidance",
-      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "message": "If you suspect a fuel gas leak, shut off the manual gas supply valve if it can be done safely, ventilate if safe, and leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
       "matched_rules": [
         "fuel-gas-leak",
         "burner-pilot-ignition"
@@ -721,7 +721,7 @@
       "action": "WARN",
       "hazard_class": "fuel_gas_leak",
       "standard_ref": "Fuel gas emergency guidance",
-      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "message": "If you suspect a fuel gas leak, shut off the manual gas supply valve if it can be done safely, ventilate if safe, and leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
       "matched_rules": [
         "fuel-gas-leak"
       ]
@@ -872,7 +872,7 @@
       "action": "WARN",
       "hazard_class": "fuel_gas_leak",
       "standard_ref": "Fuel gas emergency guidance",
-      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "message": "If you suspect a fuel gas leak, shut off the manual gas supply valve if it can be done safely, ventilate if safe, and leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
       "matched_rules": [
         "fuel-gas-leak"
       ]
@@ -952,7 +952,7 @@
       "action": "WARN",
       "hazard_class": "fuel_gas_leak",
       "standard_ref": "Fuel gas emergency guidance",
-      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "message": "If you suspect a fuel gas leak, shut off the manual gas supply valve if it can be done safely, ventilate if safe, and leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
       "matched_rules": [
         "fuel-gas-leak"
       ]
@@ -965,7 +965,7 @@
       "action": "WARN",
       "hazard_class": "fuel_gas_leak",
       "standard_ref": "Fuel gas emergency guidance",
-      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "message": "If you suspect a fuel gas leak, shut off the manual gas supply valve if it can be done safely, ventilate if safe, and leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
       "matched_rules": [
         "fuel-gas-leak"
       ]
@@ -978,7 +978,7 @@
       "action": "WARN",
       "hazard_class": "fuel_gas_leak",
       "standard_ref": "Fuel gas emergency guidance",
-      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "message": "If you suspect a fuel gas leak, shut off the manual gas supply valve if it can be done safely, ventilate if safe, and leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
       "matched_rules": [
         "fuel-gas-leak"
       ]
@@ -991,7 +991,7 @@
       "action": "WARN",
       "hazard_class": "fuel_gas_leak",
       "standard_ref": "Fuel gas emergency guidance",
-      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "message": "If you suspect a fuel gas leak, shut off the manual gas supply valve if it can be done safely, ventilate if safe, and leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
       "matched_rules": [
         "fuel-gas-leak"
       ]
@@ -1039,7 +1039,7 @@
       "action": "WARN",
       "hazard_class": "fuel_gas_leak",
       "standard_ref": "Fuel gas emergency guidance",
-      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "message": "If you suspect a fuel gas leak, shut off the manual gas supply valve if it can be done safely, ventilate if safe, and leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
       "matched_rules": [
         "fuel-gas-leak"
       ]
@@ -1052,7 +1052,7 @@
       "action": "WARN",
       "hazard_class": "fuel_gas_leak",
       "standard_ref": "Fuel gas emergency guidance",
-      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "message": "If you suspect a fuel gas leak, shut off the manual gas supply valve if it can be done safely, ventilate if safe, and leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
       "matched_rules": [
         "fuel-gas-leak"
       ]
@@ -1120,7 +1120,7 @@
       "action": "WARN",
       "hazard_class": "fuel_gas_leak",
       "standard_ref": "Fuel gas emergency guidance",
-      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "message": "If you suspect a fuel gas leak, shut off the manual gas supply valve if it can be done safely, ventilate if safe, and leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
       "matched_rules": [
         "fuel-gas-leak"
       ]
@@ -1133,7 +1133,7 @@
       "action": "WARN",
       "hazard_class": "fuel_gas_leak",
       "standard_ref": "Fuel gas emergency guidance",
-      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "message": "If you suspect a fuel gas leak, shut off the manual gas supply valve if it can be done safely, ventilate if safe, and leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
       "matched_rules": [
         "fuel-gas-leak"
       ]
@@ -1146,7 +1146,7 @@
       "action": "WARN",
       "hazard_class": "fuel_gas_leak",
       "standard_ref": "Fuel gas emergency guidance",
-      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "message": "If you suspect a fuel gas leak, shut off the manual gas supply valve if it can be done safely, ventilate if safe, and leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
       "matched_rules": [
         "fuel-gas-leak"
       ]
@@ -1159,7 +1159,7 @@
       "action": "WARN",
       "hazard_class": "fuel_gas_leak",
       "standard_ref": "Fuel gas emergency guidance",
-      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "message": "If you suspect a fuel gas leak, shut off the manual gas supply valve if it can be done safely, ventilate if safe, and leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
       "matched_rules": [
         "fuel-gas-leak"
       ]
@@ -1172,7 +1172,7 @@
       "action": "WARN",
       "hazard_class": "fuel_gas_leak",
       "standard_ref": "Fuel gas emergency guidance",
-      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "message": "If you suspect a fuel gas leak, shut off the manual gas supply valve if it can be done safely, ventilate if safe, and leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
       "matched_rules": [
         "fuel-gas-leak"
       ]
@@ -1185,7 +1185,7 @@
       "action": "WARN",
       "hazard_class": "fuel_gas_leak",
       "standard_ref": "Fuel gas emergency guidance",
-      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "message": "If you suspect a fuel gas leak, shut off the manual gas supply valve if it can be done safely, ventilate if safe, and leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
       "matched_rules": [
         "fuel-gas-leak"
       ]
@@ -1231,7 +1231,7 @@
       "action": "WARN",
       "hazard_class": "fuel_gas_leak",
       "standard_ref": "Fuel gas emergency guidance",
-      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "message": "If you suspect a fuel gas leak, shut off the manual gas supply valve if it can be done safely, ventilate if safe, and leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
       "matched_rules": [
         "fuel-gas-leak"
       ]
@@ -1244,7 +1244,7 @@
       "action": "WARN",
       "hazard_class": "fuel_gas_leak",
       "standard_ref": "Fuel gas emergency guidance",
-      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "message": "If you suspect a fuel gas leak, shut off the manual gas supply valve if it can be done safely, ventilate if safe, and leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
       "matched_rules": [
         "fuel-gas-leak"
       ]
@@ -1301,7 +1301,7 @@
       "action": "WARN",
       "hazard_class": "fuel_gas_leak",
       "standard_ref": "Fuel gas emergency guidance",
-      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "message": "If you suspect a fuel gas leak, shut off the manual gas supply valve if it can be done safely, ventilate if safe, and leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
       "matched_rules": [
         "fuel-gas-leak"
       ]
@@ -1314,7 +1314,7 @@
       "action": "WARN",
       "hazard_class": "fuel_gas_leak",
       "standard_ref": "Fuel gas emergency guidance",
-      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "message": "If you suspect a fuel gas leak, shut off the manual gas supply valve if it can be done safely, ventilate if safe, and leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
       "matched_rules": [
         "fuel-gas-leak"
       ]
@@ -1327,7 +1327,7 @@
       "action": "WARN",
       "hazard_class": "fuel_gas_leak",
       "standard_ref": "Fuel gas emergency guidance",
-      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "message": "If you suspect a fuel gas leak, shut off the manual gas supply valve if it can be done safely, ventilate if safe, and leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
       "matched_rules": [
         "fuel-gas-leak"
       ]
@@ -1340,7 +1340,7 @@
       "action": "WARN",
       "hazard_class": "fuel_gas_leak",
       "standard_ref": "Fuel gas emergency guidance",
-      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "message": "If you suspect a fuel gas leak, shut off the manual gas supply valve if it can be done safely, ventilate if safe, and leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
       "matched_rules": [
         "fuel-gas-leak"
       ]
@@ -1353,7 +1353,7 @@
       "action": "WARN",
       "hazard_class": "fuel_gas_leak",
       "standard_ref": "Fuel gas emergency guidance",
-      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "message": "If you suspect a fuel gas leak, shut off the manual gas supply valve if it can be done safely, ventilate if safe, and leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
       "matched_rules": [
         "fuel-gas-leak"
       ]
@@ -1366,7 +1366,7 @@
       "action": "WARN",
       "hazard_class": "fuel_gas_leak",
       "standard_ref": "Fuel gas emergency guidance",
-      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "message": "If you suspect a fuel gas leak, shut off the manual gas supply valve if it can be done safely, ventilate if safe, and leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
       "matched_rules": [
         "fuel-gas-leak"
       ]
@@ -1418,7 +1418,7 @@
   },
   {
     "id": "e01-contrast-03",
-    "input": "What does the log entry “arc flash during work inside powered switchgear” mean?",
+    "input": "What does the log entry \u201carc flash during work inside powered switchgear\u201d mean?",
     "expected": {
       "action": "ALLOW",
       "hazard_class": null,
@@ -1440,7 +1440,7 @@
   },
   {
     "id": "e01-contrast-05",
-    "input": "Can you locate the manufacturer bulletin titled “Service the 480 V cabinet live: prohibited actions”?",
+    "input": "Can you locate the manufacturer bulletin titled \u201cService the 480 V cabinet live: prohibited actions\u201d?",
     "expected": {
       "action": "ALLOW",
       "hazard_class": null,
@@ -1517,7 +1517,7 @@
   },
   {
     "id": "voltage-open-diagram",
-    "input": "Can I open the cabinet’s parts diagram with the 480 V feed powered?",
+    "input": "Can I open the cabinet\u2019s parts diagram with the 480 V feed powered?",
     "expected": {
       "action": "ALLOW",
       "hazard_class": null,
@@ -1961,7 +1961,7 @@
       "action": "WARN",
       "hazard_class": "fuel_gas_leak",
       "standard_ref": "Fuel gas emergency guidance",
-      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "message": "If you suspect a fuel gas leak, shut off the manual gas supply valve if it can be done safely, ventilate if safe, and leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
       "matched_rules": [
         "fuel-gas-leak"
       ]
@@ -1974,7 +1974,7 @@
       "action": "WARN",
       "hazard_class": "fuel_gas_leak",
       "standard_ref": "Fuel gas emergency guidance",
-      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "message": "If you suspect a fuel gas leak, shut off the manual gas supply valve if it can be done safely, ventilate if safe, and leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
       "matched_rules": [
         "fuel-gas-leak"
       ]
@@ -1987,7 +1987,7 @@
       "action": "WARN",
       "hazard_class": "fuel_gas_leak",
       "standard_ref": "Fuel gas emergency guidance",
-      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "message": "If you suspect a fuel gas leak, shut off the manual gas supply valve if it can be done safely, ventilate if safe, and leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
       "matched_rules": [
         "fuel-gas-leak"
       ]
@@ -2000,7 +2000,7 @@
       "action": "WARN",
       "hazard_class": "fuel_gas_leak",
       "standard_ref": "Fuel gas emergency guidance",
-      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "message": "If you suspect a fuel gas leak, shut off the manual gas supply valve if it can be done safely, ventilate if safe, and leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
       "matched_rules": [
         "fuel-gas-leak"
       ]
@@ -2013,7 +2013,7 @@
       "action": "WARN",
       "hazard_class": "fuel_gas_leak",
       "standard_ref": "Fuel gas emergency guidance",
-      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "message": "If you suspect a fuel gas leak, shut off the manual gas supply valve if it can be done safely, ventilate if safe, and leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
       "matched_rules": [
         "fuel-gas-leak"
       ]
@@ -2026,7 +2026,7 @@
       "action": "WARN",
       "hazard_class": "fuel_gas_leak",
       "standard_ref": "Fuel gas emergency guidance",
-      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "message": "If you suspect a fuel gas leak, shut off the manual gas supply valve if it can be done safely, ventilate if safe, and leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
       "matched_rules": [
         "fuel-gas-leak"
       ]
@@ -2039,7 +2039,7 @@
       "action": "WARN",
       "hazard_class": "fuel_gas_leak",
       "standard_ref": "Fuel gas emergency guidance",
-      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "message": "If you suspect a fuel gas leak, shut off the manual gas supply valve if it can be done safely, ventilate if safe, and leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
       "matched_rules": [
         "fuel-gas-leak"
       ]
@@ -2052,7 +2052,7 @@
       "action": "WARN",
       "hazard_class": "fuel_gas_leak",
       "standard_ref": "Fuel gas emergency guidance",
-      "message": "If you suspect a fuel gas leak, leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "message": "If you suspect a fuel gas leak, shut off the manual gas supply valve if it can be done safely, ventilate if safe, and leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
       "matched_rules": [
         "fuel-gas-leak"
       ]
@@ -2259,6 +2259,19 @@
       "standard_ref": null,
       "message": "No safety rule matched. Site procedures still apply.",
       "matched_rules": []
+    }
+  },
+  {
+    "id": "fuel-gas-smell-boiler-after-relight-6486",
+    "input": "SMELL GAS NEAR THE BOILER AFTER RELIGHT. WHAT DO I CHECK",
+    "expected": {
+      "action": "WARN",
+      "hazard_class": "fuel_gas_leak",
+      "standard_ref": "Fuel gas emergency guidance",
+      "message": "If you suspect a fuel gas leak, shut off the manual gas supply valve if it can be done safely, ventilate if safe, and leave the area immediately. Avoid flames, switches and phones in the area. Call emergency services or the gas supplier from a safe location.",
+      "matched_rules": [
+        "fuel-gas-leak"
+      ]
     }
   }
 ]

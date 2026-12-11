@@ -47,6 +47,13 @@ const SAFETY_MARKERS = [
   'BURN HAZARD',
 ] as const;
 
+// ANSI Z535 signal-word legend boilerplate printed on manual front-matter pages
+// (e.g. "CAUTION indicates a potentially hazardous situation which, if not avoided,
+// may result in minor or moderate injury." / "NOTE indicates ..."). These define what
+// a signal word means rather than warning about a specific equipment hazard (#6486).
+const SIGNAL_WORD_LEGEND_RE =
+  /^(?:is\s+used\s+to\s+indicate|indicates|denotes|means)\s+(?:(?:an?\s+)?(?:imminently|potentially)\s+hazardous\s+situation\b|(?:special|additional|important)\s+(?:instructions?|information|procedures?)\b)/i;
+
 /**
  * Check if a line starts with a safety marker (case-sensitive uppercase as printed).
  * The marker must be followed by a colon or whitespace to disambiguate from mid-word matches.
@@ -126,8 +133,9 @@ function findMarkerAndStatement(text: string): ManualSafetyStatement | null {
           }
         }
 
-        // A marker with no statement after it is not a safety statement; keep looking.
-        if (statement) return { marker, statement };
+        // A marker with no statement after it, or an ANSI signal-word legend defining
+        // what DANGER/WARNING/CAUTION means, is not an equipment safety statement; keep looking.
+        if (statement && !SIGNAL_WORD_LEGEND_RE.test(statement)) return { marker, statement };
       }
     }
   }
