@@ -1,0 +1,54 @@
+{
+  "prefix": {"enterprise": "Harbor Works", "site": "East", "area": "Assembly", "line": "Line 3"},
+  "assets": {
+    "L3_CONV_MTR": "fm_dx4",
+    "Oven-Infeed": "fm_dx4",
+    "P2.LIFT": "fm_dx4",
+    "Recirc_1": "fm_dx4",
+    "wrap#4": "fm_dx4"
+  },
+  "tags": [
+    {"name": "L3_CONV_MTR_FLT_01", "source": "plc", "baseline": "OK"},
+    {"name": "L3_CONV_MTR::run_fb", "source": "plc", "baseline": true},
+    {"name": "L3_CONV_MTR/AmpFeedback", "source": "mqtt", "baseline": 4.2},
+    {"name": "Oven-Infeed.alarm-word", "source": "mqtt", "baseline": "OK"},
+    {"name": "Oven-Infeed/Running", "source": "mqtt", "baseline": true},
+    {"name": "Oven-Infeed:TEMP", "source": "plc", "baseline": 36},
+    {"name": "P2.LIFT:TripCode", "source": "plc", "baseline": "OK"},
+    {"name": "P2.LIFT..run_fb", "source": "plc", "baseline": true},
+    {"name": "P2.LIFT/freq-hz", "source": "mqtt", "baseline": 27},
+    {"name": "Recirc_1-alarm-word", "source": "mqtt", "baseline": "OK"},
+    {"name": "Recirc_1_Running", "source": "plc", "baseline": true},
+    {"name": "Recirc_1::AmpFeedback", "source": "mqtt", "baseline": 2.7},
+    {"name": "wrap#4-FLT_01", "source": "plc", "baseline": "OK"},
+    {"name": "wrap#4/running", "source": "plc", "baseline": true},
+    {"name": "wrap#4.comm-ok", "source": "mqtt", "baseline": true}
+  ],
+  "scenarios": [
+    {
+      "id": "conveyor-overcurrent",
+      "readings": {"L3_CONV_MTR_FLT_01": {"value": "DX-A1", "quality": "good"}, "L3_CONV_MTR::run_fb": {"value": false, "quality": "good"}},
+      "expected": {"asset": "l3_conv_mtr", "cause": "output overcurrent", "tag": "L3_CONV_MTR_FLT_01"}
+    },
+    {
+      "id": "infeed-temperature",
+      "readings": {"Oven-Infeed.alarm-word": {"value": "DX-B2", "quality": "good"}, "Oven-Infeed/Running": {"value": false, "quality": "good"}},
+      "expected": {"asset": "oven_infeed", "cause": "drive overtemperature", "tag": "Oven-Infeed.alarm-word"}
+    },
+    {
+      "id": "lift-undervoltage",
+      "readings": {"P2.LIFT:TripCode": {"value": "DX-C3", "quality": "good"}, "P2.LIFT..run_fb": {"value": false, "quality": "good"}},
+      "expected": {"asset": "p2_lift", "cause": "DC bus undervoltage", "tag": "P2.LIFT:TripCode"}
+    },
+    {
+      "id": "recirc-overload",
+      "readings": {"Recirc_1-alarm-word": {"value": "DX-D4", "quality": "good"}, "Recirc_1_Running": {"value": false, "quality": "good"}},
+      "expected": {"asset": "recirc_1", "cause": "motor thermal overload", "tag": "Recirc_1-alarm-word"}
+    },
+    {
+      "id": "wrapper-communications",
+      "readings": {"wrap#4-FLT_01": {"value": "DX-E5", "quality": "good"}, "wrap#4.comm-ok": {"value": false, "quality": "good"}},
+      "expected": {"asset": "wrap_4", "cause": "fieldbus communication timeout", "tag": "wrap#4-FLT_01"}
+    }
+  ]
+}
