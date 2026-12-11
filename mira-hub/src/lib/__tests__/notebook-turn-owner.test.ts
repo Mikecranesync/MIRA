@@ -246,6 +246,26 @@ describe("listTurns — own turns + labeled legacy, never another user's", () =>
     ]);
   });
 
+  it("removes orphan markers from historical answers and every marker from old refusals", async () => {
+    const source = { citationId: "3", docId: "d1", sourceTitle: "Manual", page: 12 };
+    const manualSafetyStatement = {
+      kind: "manual_safety_statement", marker: "WARNING", statement: "Do not operate with the cover open.",
+      sourceDocId: "d1", sourceCitationId: "3", sourceTitle: "Manual", page: 12,
+    };
+    const unrelatedEvidence = { kind: "identity_dispute" };
+    wire([
+      { ...rows[0], answer_text: "See the fault table [9] [3].", evidence: [source, manualSafetyStatement], basis: "oem_documentation" },
+      { ...rows[1], answer_text: "That code is not in the manual [3] [7].", evidence: [source, unrelatedEvidence, manualSafetyStatement], basis: "oem_documentation" },
+      { ...rows[1], id: "t-refused", answer_status: "insufficient_evidence", answer_text: "No matching entry [3].", evidence: [source] },
+    ]);
+    const result = await listTurns(TENANT, NB, 50, { viewerUserId: USER_A });
+    expect(result.map((row) => ({ answer: row.answerText, evidence: row.evidence, basis: row.basis }))).toEqual([
+      { answer: "See the fault table [3].", evidence: [source, manualSafetyStatement], basis: "oem_documentation" },
+      { answer: "That code is not in the manual.", evidence: [unrelatedEvidence], basis: "general_reasoning" },
+      { answer: "No matching entry.", evidence: [], basis: null },
+    ]);
+  });
+
   it("can filter one non-legacy thread inside the viewer's notebook history", async () => {
     const calls = wire([rows[1]]);
     const out = await listTurns(TENANT, NB, 50, { viewerUserId: USER_A, threadId: "thrd_a" });

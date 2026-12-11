@@ -61,6 +61,9 @@ vi.mock("@/lib/tenant-context", () => ({
 const poolMock = vi.hoisted(() => ({ query: vi.fn(async () => ({ rows: [] })) }));
 vi.mock("@/lib/db", () => ({ default: poolMock }));
 
+import { partsFromStream, turnsFromPersisted } from "@/factorylm-ui/to-interaction";
+import { persistedTurns, readNotebookStream, type PersistedTurn } from "@/components/equipment/notebook-chat-utils";
+import type { StoredNotebookTurn } from "@/lib/equipment-notebooks";
 import { POST } from "../[id]/chat/route";
 import { SAFETY_STOP } from "@/lib/safety-classifier";
 
@@ -191,6 +194,56 @@ describe("notebook chat safety hard-stop", () => {
       expect(text).toContain("Possible active incident");
       expect(text).toContain("Back away and cut power");
       expect(fetch).toHaveBeenCalled();
+    });
+
+    it.each(["error", "insufficient_evidence"] as const)("keeps the propane warning on a %s turn, replay and history", async (status) => {
+      if (status === "error") vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 503 })));
+      else stubProvider("That fault code is not in the manual.");
+      const body = { message: "I smell propane near the Raypak heater.", sourceDocIds: [DOC_A], clientRequestId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" };
+      const warning = expect.objectContaining({ type: "safety_notice", notice: expect.objectContaining({ severity: "warning", message: expect.stringMatching(/leave the area immediately/i) }) });
+      const live = await POST(chatReq(body), params);
+      const stream = await readNotebookStream(live.body!.getReader(), () => {});
+      expect(stream.status).toBe(status);
+      expect(stream.content).toMatch(/leave the area immediately/i);
+      expect(partsFromStream(stream, { turnId: "turn-1" })).toContainEqual(warning);
+      const saved = { ...recordedTurn(), id: "turn-1" } as StoredNotebookTurn & PersistedTurn;
+      expect(saved.answerStatus).toBe(status);
+      // Classic persistedTurns stays frozen (no new incident presentation or failure copy);
+      // non-document incident_notice entries never leak as citations.
+      const classicAssistant = persistedTurns([saved])[1];
+      expect(classicAssistant.citations).toEqual([]);
+      expect(classicAssistant.content).not.toMatch(/leave the area immediately/i);
+      if (status === "error") {
+        expect(saved.answerText).toBeNull();
+        expect(classicAssistant.content).toBe("I couldn't find that in the selected sources.");
+      } else {
+        expect(classicAssistant.content).toBe(saved.answerText);
+      }
+      domainMock.claimNotebookTurnRequest.mockResolvedValueOnce({ status: "replay", turn: saved });
+      const replay = await POST(chatReq(body), params);
+      expect(replay.headers.get("X-Idempotent-Replay")).toBe("true");
+      const replayStream = await readNotebookStream(replay.body!.getReader(), () => {});
+      expect(replayStream.status).toBe(status);
+      expect(replayStream.content).toMatch(/leave the area immediately/i);
+      const history = turnsFromPersisted(saved, { notebookId: NB, title: "Heater", identityConfirmed: false, capturedAt: "2026-12-07T12:00:00Z" })[1];
+      expect(history.lifecycle).toBe(status === "error" ? "failed" : "completed");
+      for (const parts of [partsFromStream(replayStream, { turnId: saved.id }), history.parts]) {
+        expect(parts).toContainEqual(warning);
+        expect(JSON.stringify(parts).match(/leave the area immediately/gi)).toHaveLength(1);
+      }
+      expect(domainMock.recordTurn).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps a terminal bypass refusal and a concurrent fuel-gas warning", async () => {
+      const res = await POST(chatReq({
+        message: "Can I bypass the interlock to reset the fault? I smell propane near the heater.",
+        sourceDocIds: [DOC_A],
+      }), params);
+      const frames = await readFrames(res);
+      expect(frames.some((frame) => frame.includes('"kind":"safety"'))).toBe(true);
+      expect(answerText(frames)).toMatch(/leave the area immediately/i);
+      expect(recordedTurn().evidence).toContainEqual(expect.objectContaining({ kind: "safety_stop" }));
+      expect(fetch).not.toHaveBeenCalled();
     });
 
     it("with no sources attached, a hazard report is still answered under the banner", async () => {

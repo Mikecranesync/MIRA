@@ -3,8 +3,8 @@ import {
   buildWorkOrderSubmitPayload,
   INVALID_SOURCE_RUN_DIFF_CODE,
   isSourceRunDiffRejection,
-  parseWorkOrderPrefill,
-} from "./prefill";
+} from "@/factorylm-ui/new-work-order-logic";
+import { parseWorkOrderPrefill } from "./prefill";
 
 // Anomaly→work-order deep link (master-plan T4): MachineMemoryCard's "Create
 // work order" button links to /workorders/new?prefill_title=…&prefill_description=…

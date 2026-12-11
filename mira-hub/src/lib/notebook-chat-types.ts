@@ -408,6 +408,14 @@ export type SafetyNoticeEntry = {
   trigger: string;
 };
 
+/** A deterministic active-incident warning. It can accompany any answer status or a hard stop. */
+export type IncidentNoticeEntry = { kind: "incident_notice"; message: string };
+
+export function isIncidentNoticeEntry(value: unknown): value is IncidentNoticeEntry {
+  return typeof value === "object" && value !== null && "kind" in value && value.kind === "incident_notice"
+    && "message" in value && typeof value.message === "string" && value.message.trim().length > 0;
+}
+
 export const NOTEBOOK_ATTEMPT_HEADER = "x-mira-turn-attempt";
 /** Server-issued creation timestamp of the claimed turn row (UTC ISO-8601). */
 export const NOTEBOOK_TURN_CREATED_AT_HEADER = "x-mira-turn-created-at";
@@ -590,6 +598,7 @@ export type NotebookChatFrame =
   | NotebookSourcesFrame
   | NotebookContentFrame
   | NotebookStatusFrame
+  | IncidentNoticeEntry
   | NotebookSafetyFrame
   | NotebookUsageFrame
   | NotebookEvidenceFrame
@@ -634,6 +643,7 @@ const FRAME_KINDS = new Set([
   "sources",
   "content",
   "status",
+  "incident_notice",
   "safety",
   "usage",
   "evidence",
@@ -665,6 +675,7 @@ export function parseFrame(data: string): NotebookChatFrame | null {
       (obj.catalogNumber !== undefined && typeof obj.catalogNumber !== "string") ||
       (obj.offeredNumber !== undefined && typeof obj.offeredNumber !== "string")
     )) return null;
+    if (obj?.kind === "incident_notice" && !isIncidentNoticeEntry(obj)) return null;
     if (obj && FRAME_KINDS.has(obj.kind)) {
       return obj as NotebookChatFrame;
     }

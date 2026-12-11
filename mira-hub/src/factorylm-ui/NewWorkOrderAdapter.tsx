@@ -18,13 +18,13 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { OpenInCMMSButton } from "@/components/cmms/open-in-cmms-button";
 import { useTranslations } from "next-intl";
-import type { WorkOrderPrefill } from "@/app/(hub)/workorders/new/prefill";
 import {
   activeSourceRunDiffId,
   createInitialWorkOrderDraft,
   submitWorkOrderDraft,
   workOrderDraftReducer,
   type WorkOrderAssetOption,
+  type WorkOrderPrefill,
 } from "./new-work-order-logic";
 
 type PhotoState = {

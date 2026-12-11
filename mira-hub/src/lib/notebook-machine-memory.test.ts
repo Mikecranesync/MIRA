@@ -3,7 +3,7 @@ import {
   evaluateLiveAnswerGrounding,
   isLiveSafetyStateQuestion,
   loadNotebookMachineMemory,
-  snapshotWithoutSafetyStateReadings,
+  localVerificationSnapshot,
   unavailableNotebookMachineMemory,
 } from "./notebook-machine-memory";
 import type { LiveSignalRow, MachineMemoryClient } from "./machine-memory";
@@ -196,6 +196,8 @@ describe("notebook machine memory reader", () => {
       "Is the E-stop pushed in?",
       "Can you check if the E-stop has been pressed?",
       "Has the safety relay dropped out?",
+      "Are any E-stops pressed?",
+      "Is the guard door open?",
     ]) {
       expect(isLiveSafetyStateQuestion(direct), direct).toBe(true);
     }
@@ -272,20 +274,24 @@ describe("notebook machine memory reader", () => {
     expect(citedHeadingAndBody.supportsAnswerLiveBasis).toBe(true);
   });
 
-  it("strips safety-state readings from local-verification snapshots while keeping safe metadata (#6353 R3 F7)", async () => {
+  it("withholds E-stop and interlock values while retaining capture metadata", async () => {
     const read = await loadNotebookMachineMemory(
       clientFor([
-        signal({ plc_tag: "conveyor/estop_status", last_value_numeric: null, last_value_bool: true }),
+        signal({ plc_tag: "conveyor/EStopActive", last_value_numeric: null, last_value_bool: true }),
+        signal({ plc_tag: "conveyor/SafetyInterlockOK", last_value_numeric: null, last_value_bool: true }),
         signal({ plc_tag: "conveyor/vfd_torque_pct", last_value_numeric: 79 }),
-      ]),
+      ], [diff({ tag_path: "EStopActive" })]),
       TENANT,
       BINDING,
       NOW,
     );
-    const mixed = snapshotWithoutSafetyStateReadings(read.machineMemory);
+    const mixed = localVerificationSnapshot(read.machineMemory);
     expect(mixed.freshness).toBe("live");
     expect(mixed.observedAt).toBe(read.machineMemory.observedAt);
-    expect(mixed.observations?.map((o) => o.tag)).toEqual(["conveyor/vfd_torque_pct"]);
+    expect(read.observations.map((o) => o.tag)).toEqual(["conveyor/vfd_torque_pct"]);
+    expect(read.context).not.toMatch(/EStopActive|SafetyInterlockOK|run_diff recorded/);
+    expect(mixed.observations).toBeUndefined();
+    expect(mixed).toMatchObject({ sourceRunDiffId: null, anomaly: null, equipmentId: null });
 
     const estopOnlyRead = await loadNotebookMachineMemory(
       clientFor([
@@ -295,7 +301,7 @@ describe("notebook machine memory reader", () => {
       BINDING,
       NOW,
     );
-    const stripped = snapshotWithoutSafetyStateReadings(estopOnlyRead.machineMemory);
+    const stripped = localVerificationSnapshot(estopOnlyRead.machineMemory);
     expect(stripped).toMatchObject({
       freshness: "live",
       observedAt: estopOnlyRead.machineMemory.observedAt,

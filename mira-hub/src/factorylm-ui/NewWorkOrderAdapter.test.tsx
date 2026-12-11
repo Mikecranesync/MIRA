@@ -1,19 +1,22 @@
 import { isValidElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import {
-  INVALID_SOURCE_RUN_DIFF_CODE,
-  parseWorkOrderPrefill,
-} from "@/app/(hub)/workorders/new/prefill";
 import { NewWorkOrderReviewStep } from "./NewWorkOrderAdapter";
 import {
   activeSourceRunDiffId,
   createInitialWorkOrderDraft,
+  INVALID_SOURCE_RUN_DIFF_CODE,
+  parseWorkOrderPrefill,
   submitWorkOrderDraft,
   workOrderDraftReducer,
   type WorkOrderDraftAction,
   type WorkOrderDraftState,
 } from "./new-work-order-logic";
+
+// Exercise the adapter with the frozen route module unavailable at runtime.
+vi.mock("@/app/(hub)/workorders/new/prefill", () => {
+  throw new Error("The canonical work-order adapter must not import the legacy route parser");
+});
 
 const LABELS = {
   reviewSubmit: "Review & Submit",

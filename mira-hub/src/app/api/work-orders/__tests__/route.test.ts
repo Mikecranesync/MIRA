@@ -8,7 +8,7 @@ import {
   buildWorkOrderSubmitPayload,
   isSourceRunDiffRejection,
   parseWorkOrderPrefill,
-} from "@/app/(hub)/workorders/new/prefill";
+} from "@/factorylm-ui/new-work-order-logic";
 
 vi.mock("@/lib/session", () => ({ sessionOr401: vi.fn() }));
 vi.mock("@/lib/capabilities", () => ({ requireCapability: vi.fn() }));

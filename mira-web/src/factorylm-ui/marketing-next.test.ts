@@ -105,7 +105,9 @@ describe("next FactoryLM public adapter", () => {
     process.env.MIRA_FREE_TECHNICIANS = "false";
     const response = await app().request("/free-technicians");
     expect(response.status).toBe(200);
-    expect(await response.text()).toContain('href="https://factorylm.com/terms"');
+    const html = await response.text();
+    expect(html).toContain('href="/terms"');
+    expect(html).not.toContain('href="https://factorylm.com/terms"');
     expect((await app().request("/factorylm-next-assets/next.css")).status).toBe(200);
     expect(await (await app().request("/terms")).json()).toMatchObject({ upstream: true });
   });
@@ -267,6 +269,44 @@ describe("next FactoryLM public adapter", () => {
     // Control: canonical and JSON-LD stay absolute on purpose.
     expect(html).toContain('<link rel="canonical" href="https://factorylm.com/pricing">');
     expect(html).toContain('"url":"https://factorylm.com/pricing"');
+  });
+
+  test("all marketing-next static and dynamic pages keep anchor links on the current host (#6406)", async () => {
+    process.env.FACTORYLM_MARKETING_NEXT = "true";
+    process.env.PLG_CHECKOUT_ENABLED = "1";
+    process.env.PLG_HUB_URL = "https://app-staging.factorylm.com";
+    const server = app();
+    const routes = [
+      "/",
+      "/mira",
+      "/about",
+      "/start",
+      "/demo",
+      "/limitations",
+      "/free-technicians",
+      "/404",
+      "/powerflex-525-fault-codes",
+      "/equipment",
+      "/powerflex-525-f004",
+      "/powerflex-755-fault-codes",
+    ];
+
+    for (const route of routes) {
+      const response = await server.request(route);
+      expect(response.status).toBe(route === "/404" ? 404 : 200);
+      const html = await response.text();
+      // Anchor links must not hardcode the production marketing host.
+      expect(html).not.toMatch(/<a\b[^>]*\bhref="https:\/\/(?:www\.)?factorylm\.com(?:\/|")/);
+      for (const path of ["security", "trust", "privacy", "status"]) {
+        expect(html).toContain(`href="/${path}"`);
+      }
+      if (route === "/free-technicians") {
+        expect(html).toContain('href="/terms"');
+      }
+      // Control: canonical metadata stays absolute on purpose.
+      const canonical = route === "/" ? "https://factorylm.com/" : `https://factorylm.com${route}`;
+      expect(html).toContain(`<link rel="canonical" href="${canonical}">`);
+    }
   });
 
   test("PLG_CHECKOUT_ENABLED=1 serves the Option B pricing page and routes /buy to /pricing", async () => {

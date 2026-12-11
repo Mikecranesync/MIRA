@@ -75,7 +75,7 @@ const LEADING_MACHINE_QUALIFIER = new RegExp(
   String.raw`^(?:on|for|at|in)\s+(?:(?:the|this|that|my|our)\s+)?[a-z0-9][a-z0-9/_-]*(?:\s+[a-z0-9][a-z0-9/_-]*){0,3}\s*,\s*`,
   "i",
 );
-const SAFETY_SUBJECT = String.raw`(?:(?:the|an?|any|this|that|my|our)\s+)?(?:[a-z0-9][a-z0-9/_-]*'s\s+|(?:conveyor|machine|drive|line|pump|motor|press|cell|station|unit|panel)\s+)?(?:e[\s-]?stop(?:\s+button)?|emergency[\s-]+stop(?:\s+button)?|fault(?:\s+alarm)?|safety\s+(?:interlock|relay)|guard\s+interlock)`;
+const SAFETY_SUBJECT = String.raw`(?:(?:the|an?|any|this|that|my|our)\s+)?(?:[a-z0-9][a-z0-9/_-]*'s\s+|(?:conveyor|machine|drive|line|pump|motor|press|cell|station|unit|panel)\s+)?(?:e[\s-]?stops?(?:\s+buttons?)?|emergency[\s-]+stops?(?:\s+buttons?)?|fault(?:\s+alarms?)?|safety\s+(?:interlocks?|relays?)|guard\s+(?:interlocks?|doors?|switch(?:es)?))`;
 const SAFETY_STATE = String.raw`(?:active|on|off|down|up|in|out|pushed(?:\s+in)?|pulled(?:\s+out)?|depressed|hit|actuated|activated|deactivated|dropped(?:\s+out)?|tripp(?:ed|ing)|engaged|pressed|latched|released|set|triggered|reset|clear(?:ed)?|open|closed|healthy|faulted|ok|okay|safe|unsafe|asserted|deasserted)`;
 const STATE_CLAUSE = String.raw`${SAFETY_SUBJECT}${MACHINE_QUALIFIER}?\s+(?:(?:is|are|has|have)(?:n't)?\s+)?(?:(?:currently|still|now|already|not|ever|just)\s+)*(?:(?:been|being)\s+)?(?:(?:currently|still|now|already|not)\s+)*${SAFETY_STATE}\b`;
 const TIME_QUALIFIER = String.raw`(?:\s+(?:right now|at the moment|now|currently|yet))`;
@@ -139,8 +139,6 @@ export function relevantLiveObservations(read: NotebookMachineMemoryRead, messag
 
 const TELEMETRY_DIAGNOSIS_OVERCLAIM_RE =
   /\b(?:telemetry|snapshot|reading|readings|signal|signals|torque|current|amps|speed|temperature|run_diff|live\s+(?:data|memory|evidence))\b[^.!?\n]{0,80}\b(?:confirms?|proves?|establishes?|diagnos(?:es?|ed)|pinpoints?|shows?\s+(?:a|the|that)\s+(?:seized|failed|bad|worn|broken|damaged|faulty|root\s+cause)|indicates?\s+(?:a\s+)?(?:confirmed|definite|certain)\b)/i;
-const LIVE_METADATA_LINE_RE =
-  /^(?:[-*•]\s*)?(?:age|quality|received|captured|freshness|timestamp)\b[^.!?\n]*$/i;
 const CITATION_MARKER_RE = /\[(\d+)\]/g;
 
 export interface LiveAnswerGrounding {
@@ -197,7 +195,6 @@ export function evaluateLiveAnswerGrounding(
     return { matchedObservations: [], supportsAnswerLiveBasis: false };
   }
 
-  const anomalyLower = read.machineMemory.anomaly?.toLowerCase() ?? null;
   let supportsAnswerLiveBasis = true;
   for (const line of remainingLines) {
     // Strip Markdown blockquote/callout, heading, and list prefixes so unsupported
@@ -212,8 +209,6 @@ export function evaluateLiveAnswerGrounding(
       supportsAnswerLiveBasis = false;
       break;
     }
-    if (LIVE_METADATA_LINE_RE.test(content)) continue;
-    if (anomalyLower && /\brun_diff\b/i.test(content) && content.toLowerCase().includes(anomalyLower)) continue;
     const sentences = content.split(/(?<=[.!?])\s+/).map((s) => s.trim()).filter(Boolean);
     if (sentences.length === 0 || sentences.some((s) => !sentenceHasValidCitation(s, emittedCitationIds))) {
       supportsAnswerLiveBasis = false;
@@ -226,32 +221,23 @@ export function evaluateLiveAnswerGrounding(
 const SAFETY_STATE_TAG_RE =
   /(?:^|[_./\s-])(?:e[_-]?stop|estop|emergency[_-]?stop|safety[_-]?(?:interlock|relay|stop|circuit|ok|status|state|fault)|guard[_-]?(?:interlock|door|switch|status|state)|fault(?:[_-]?(?:alarm|active|status|state|code|tripped|latch))?|alarm(?:[_-]?(?:active|status|state))?|interlock(?:[_-]?(?:status|state|ok|tripped))?|trip(?:ped)?)(?:$|[_./\s-])/i;
 
-export function isSafetyStateTag(tag: string): boolean {
-  const normalized = normalizeTagPath(tag);
-  return SAFETY_STATE_TAG_RE.test(tag) || SAFETY_STATE_TAG_RE.test(normalized);
+function isSafetyStateTag(tag: string): boolean {
+  const separated = tag.replace(/([A-Z])([A-Z][a-z])/g, "$1 $2").replace(/([a-z0-9])([A-Z])/g, "$1 $2");
+  return SAFETY_STATE_TAG_RE.test(normalizeTagPath(tag)) || SAFETY_STATE_TAG_RE.test(normalizeTagPath(separated));
 }
 
-/** On local-verification turns, withhold safety-state readings (and any safety-state
- *  anomaly) from the snapshot before streaming or persistence while keeping safe
- *  capture metadata intact (#6353 R3 F7). */
-export function snapshotWithoutSafetyStateReadings(
-  snapshot: NotebookMachineMemorySnapshot,
-): NotebookMachineMemorySnapshot {
-  const safeObservations = snapshot.observations?.filter((obs) => !isSafetyStateTag(obs.tag));
-  const hadSafetyAnomaly = Boolean(snapshot.anomaly && SAFETY_STATE_TAG_RE.test(snapshot.anomaly));
-  const allRemoved = Boolean(snapshot.observations && snapshot.observations.length > 0 && (!safeObservations || safeObservations.length === 0));
-  const next: NotebookMachineMemorySnapshot = {
-    ...snapshot,
-    ...(hadSafetyAnomaly || allRemoved
-      ? { sourceRunDiffId: null, anomaly: null, equipmentId: null }
-      : {}),
+/** The relay cache has no safety-state certification. Direct verification replies
+ * carry only capture metadata and omit both observations and linked anomalies. */
+export function localVerificationSnapshot(snapshot: NotebookMachineMemorySnapshot): NotebookMachineMemorySnapshot {
+  return {
+    freshness: snapshot.freshness,
+    observedAt: snapshot.observedAt,
+    ageSeconds: snapshot.ageSeconds,
+    quality: snapshot.quality,
+    sourceRunDiffId: null,
+    anomaly: null,
+    equipmentId: null,
   };
-  if (safeObservations && safeObservations.length > 0) {
-    next.observations = safeObservations;
-  } else {
-    delete next.observations;
-  }
-  return next;
 }
 
 /** Narrow a live snapshot to the validated observations attributed to the answer so saved
@@ -299,17 +285,21 @@ export async function loadNotebookMachineMemory(
   const rows = await fetchLiveSignals(client, tenantId, binding.unsPath, { approvedLimit: SIGNAL_LIMIT });
   const observedMs = nowMs ?? Date.now();
   const readings = rows.map((row) => readSignal(row, observedMs));
-  const live = readings.filter((reading) => reading.live);
+  const current = readings.filter((reading) => reading.live);
   const stale = readings.find((reading) => reading.stale);
-  if (live.length === 0) {
+  if (current.length === 0) {
     const latestReal = stale ?? readings.find((reading) => reading.signal.simulated === false);
     const age = latestReal?.age;
     return emptyRead(stale ? "stale" : "unavailable", observedMs, age == null ? null : Math.floor(age / 1000), latestReal?.quality ?? null);
   }
 
-  const diffs = await fetchLatestMachineDiffs(client, tenantId, binding.unsPath);
+  // Safety readings stay out of provider context even when a question does not
+  // match the direct verification intent. Preserve the connection capture time.
+  const live = current.filter(({ signal }) => !isSafetyStateTag(signal.plc_tag));
+  const diffs = live.length > 0 ? await fetchLatestMachineDiffs(client, tenantId, binding.unsPath) : [];
   const linked = diffs.map((diff) => ({ diff, reading: recentDiffSignal(diff, readings, observedMs) }))
-    .find(({ reading }) => reading !== null);
+    .find(({ diff, reading }) => reading && typeof diff.tag_path === "string" &&
+      !isSafetyStateTag(diff.tag_path) && !isSafetyStateTag(reading.signal.plc_tag));
   const diff = linked?.diff;
   const anomaly = diff ? field(conditionDisplayTitle(
     typeof diff.diff_type === "string" ? diff.diff_type : null,
@@ -362,8 +352,8 @@ export async function loadNotebookMachineMemory(
     machineMemory: {
       freshness: "live",
       observedAt: new Date(observedMs).toISOString(),
-      ageSeconds: observations[0]?.ageSeconds ?? Math.floor((live[0].age ?? 0) / 1000),
-      quality: observations[0]?.quality ?? live[0].quality,
+      ageSeconds: observations[0]?.ageSeconds ?? Math.floor((current[0].age ?? 0) / 1000),
+      quality: observations[0]?.quality ?? current[0].quality,
       sourceRunDiffId: typeof diff?.diff_id === "string" ? diff.diff_id : null,
       anomaly,
       equipmentId: equipmentResult?.rows[0]?.id === binding.entityId ? binding.entityId : null,

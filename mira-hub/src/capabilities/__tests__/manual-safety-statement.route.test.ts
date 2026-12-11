@@ -198,6 +198,54 @@ describe("manual safety statement on a CITED page (#4508)", () => {
     expect(entries[0]).toMatchObject({ sourceCitationId: "2", page: 73, marker: "ATTENTION" });
   });
 
+  it.each([
+    {
+      scenario: "an explicit OEM DANGER on the second cited page",
+      pageRead: [{ docId: DOC_A, sourceUrl: "raypak.pdf", sourcePage: 19, content: "DANGER: Carbon monoxide can cause death." }],
+      expected: { marker: "DANGER", statement: "Carbon monoxide can cause death.", sourceCitationId: "2", page: 19 },
+    },
+    {
+      scenario: "the manual's ventilation statement when neither cited page has an explicit marker",
+      pageRead: [],
+      expected: {
+        marker: "WARNING (manual text)",
+        statement: "Do not obstruct the openings for combustion and ventilation air.",
+        sourceCitationId: "1",
+        page: 18,
+      },
+    },
+  ])("sends $scenario in the live evidence frame", async ({ pageRead, expected }) => {
+    const raypakPage = (page: number, content: string) => ({
+      ...chunk(page, content),
+      manufacturer: "Raypak",
+      modelNumber: "266A",
+      sourceUrl: "raypak.pdf",
+      title: "Raypak Heater Manual",
+    });
+    domainMock.getNotebook.mockResolvedValueOnce({ id: NB, displayName: "Raypak Heater" });
+    ragMock.retrieveNodeChunks.mockResolvedValue([
+      raypakPage(18, "Do not obstruct the openings for combustion and ventilation air."),
+      raypakPage(19, "The vent terminates outdoors."),
+    ]);
+    ragMock.retrieveCitedPageChunks.mockResolvedValue(pageRead);
+    stubProvider("Keep the combustion air openings clear [1]. The vent terminates outdoors [2].");
+
+    const text = await (await POST(chatReq({
+      message: "What does the manual say about heater ventilation?",
+      sourceDocIds: [DOC_A],
+    }), params)).text();
+
+    expect(sourcesFrame(text).citations.map((c) => c.citationId)).toEqual(["1", "2"]);
+    const entry = {
+      kind: "manual_safety_statement",
+      sourceDocId: DOC_A,
+      sourceTitle: "Raypak Heater Manual",
+      ...expected,
+    };
+    expect(evidenceFrame(text).manualSafetyStatement).toEqual(entry);
+    expect(recorded().evidence.filter(isManualSafetyStatementEntry)).toEqual([entry]);
+  });
+
   it("no citations in the answer → no notice, even with a statement page retrieved", async () => {
     ragMock.retrieveNodeChunks.mockResolvedValue([chunk(73, ATTENTION_TEXT)]);
     stubProvider("The drive retries a configurable number of times.");
@@ -532,5 +580,51 @@ describe("the rest of a cited page is read (#4509 Codex F1)", () => {
     await (await POST(chatReq({ message: QUESTION, sourceDocIds: [DOC_A] }), params)).text();
     const turn = recorded();
     expect(turn.evidence.filter(isManualSafetyStatementEntry)).toEqual([expect.objectContaining({ marker: "ATTENTION" })]);
+  });
+
+  it("preserves an attached provider citation, source card, OEM warning, and PLC index in live output and history", async () => {
+    ragMock.retrieveNodeChunks.mockResolvedValue([chunk(73, ATTENTION_TEXT)]);
+    stubProvider("Read FaultHistory[1] and check reset state【1†L3-L4】 without orphan【9†L2】.");
+
+    const raw = await (await POST(chatReq({ message: QUESTION, sourceDocIds: [DOC_A] }), params)).text();
+    const reader = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(new TextEncoder().encode(raw));
+        c.close();
+      },
+    }).getReader();
+    const live = await readNotebookStream(reader, () => undefined);
+    expect(live.content).toContain("Read FaultHistory[1] and check reset state [1] without orphan.");
+    expect(live.content).not.toContain("【");
+    expect(live.citations).toEqual([expect.objectContaining({ citationId: "1", docId: DOC_A, page: 73 })]);
+    expect(live.manualSafetyStatement).toMatchObject({ marker: "ATTENTION", sourceCitationId: "1", page: 73 });
+
+    const turn = recorded();
+    expect(turn.answerText).toContain("Read FaultHistory[1] and check reset state [1] without orphan.");
+    expect(turn.answerText).not.toContain("【");
+    expect(turn.evidence.filter(isManualSafetyStatementEntry)).toEqual([
+      expect.objectContaining({ marker: "ATTENTION", sourceCitationId: "1", page: 73 }),
+    ]);
+
+    const [, assistant] = turnsFromPersisted(
+      {
+        id: "turn-attached-provider",
+        question: QUESTION,
+        answerStatus: turn.answerStatus,
+        answerText: turn.answerText,
+        evidence: turn.evidence as never,
+        basis: turn.basis,
+      },
+      { notebookId: NB, title: "Drive", identityConfirmed: false, capturedAt: "2026-12-07T12:00:00Z" },
+    );
+    expect(assistant.parts).toContainEqual(
+      expect.objectContaining({ type: "safety_notice", notice: expect.objectContaining({ trigger: "manual_safety_statement" }) }),
+    );
+    expect(assistant.parts).toContainEqual(
+      expect.objectContaining({ type: "source", source: expect.objectContaining({ title: "PowerFlex 40 User Manual", locator: "p. 73" }) }),
+    );
+    expect(assistant.parts).toContainEqual(
+      expect.objectContaining({ type: "text", text: expect.stringContaining("Read FaultHistory[1] and check reset state [1] without orphan.") }),
+    );
   });
 });
