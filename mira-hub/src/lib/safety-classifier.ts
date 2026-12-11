@@ -922,11 +922,26 @@ function allRequestsSeparatedFromPoweredContext(msg: string): boolean {
 const ISOLATION_STATED_RE = /\b(?:de-?energi[sz]ed|isolated|locked[-\s]?out|locked\s+and\s+tagged)\b/i;
 const ISOLATION_VERIFIED_RE = new RegExp(
   [
-    /\b(?:verified|confirmed|tested|proved|proven|checked)\b[^.!?;]{0,40}\b(?:zero[-\s]+(?:voltage|volts|energy)|absence\s+of\s+voltage|dead)\b/.source,
-    /\b(?:zero[-\s]+(?:voltage|volts|energy)|absence\s+of\s+voltage)\s+(?:is|was|has\s+been)\s+(?:verified|confirmed|tested|proved|proven|checked)\b/.source,
+    // #6477 review 4 F5: a RESULT, not a report that a check was made. "Checked for zero voltage"
+    // and "tested for absence of voltage" say a test happened, not what it found.
+    /\b(?:verified|confirmed|proved|proven)\b[^.!?;]{0,40}\b(?:zero[-\s]+(?:voltage|volts|energy)|absence\s+of\s+voltage|dead)\b/.source,
+    /\b(?:tested|checked)\s+dead\b/.source,
+    /\b(?:zero[-\s]+(?:voltage|volts|energy)|absence\s+of\s+voltage)\s+(?:is|was|has\s+been)\s+(?:verified|confirmed|proved|proven)\b/.source,
+    /\b(?:read|reads|reading|showed|shows|measured|measures)\s+(?:0+(?:\.0+)?|zero)\s*(?:v(?:ac|dc)?|volts?)\b/.source,
   ].join("|"),
   "i",
 );
+/** #6477 review 4 F5: a reading above zero, or voltage reported present, on the gear being opened. */
+const VOLTAGE_FOUND_RE = new RegExp(
+  [
+    /\b(?:read|reads|reading|showed|shows|measured|measures|got|found|has|have)\b[^.!?;]{0,25}(?<![\d.])(?!0+(?:\.0+)?\s*(?:v|volts?)\b)\d+(?:\.\d+)?\s*(?:k?v(?:ac|dc)?|volts?)\b/.source,
+    /\bvoltage\s+(?:is\s+|was\s+)?(?:present|detected|there)\b|\b(?:found|shows?|showed|detected|has|have)\s+voltage\b/.source,
+  ].join("|"),
+  "i",
+);
+/** #6477 review 4 F5: power came back after the check. */
+const POWER_RETURNED_RE =
+  /\b(?:c[ao]me\s+back|is\s+back|are\s+back|returned|re-?appl\w*|(?:turned|switched)\s+(?:\w+\s+){0,3}?(?:back\s+)?on|closed\s+(?:the\s+)?(?:breaker|disconnect|switch))\b/i;
 const ISOLATION_DOUBT_RE =
   /\b(?:not|never|no|before|until|unless|without|will|later|going\s+to|about\s+to|should\s+be|supposed|supposedly|think|thinks|thought|probably|maybe|might|assum(?:e|ed|es|ing)|another|other|different|adjacent|neighbou?ring|next\s+to|beside|upstream|downstream|still|again|live|hot|energi[sz]ed|powered|back\s+on|restor\w*|reconnect\w*|reclos\w*|re-?energiz\w*|reportedly|allegedly|claimed|believed|heard\s+that|told\s+me)\b|n't\b/i;
 const ISOLATION_CONDITIONAL_RE =
@@ -998,9 +1013,28 @@ function normalizeEquipmentTag(raw: string): string {
     .replace(/^([a-z]+)-(\d)/, "$1$2");
 }
 
+/** #6477 review 4 F4: a designation bound to an equipment noun ("mcc 30a", "panel 4") is a tag, not a rating. */
+const NOUN_BOUND_DESIGNATION_RE =
+  /\b(mcc|panel|bucket|bay|cell|unit|section|cubicle|cabinet|drawer|starter|breaker|feeder|switchgear|switchboard)\s+#?(\d+[a-z]{0,2})\b/g;
+/** #6477 review 4 F4: where the equipment is ("line east", "bay 3"). Two different places are two pieces of equipment. */
+const EQUIPMENT_LOCATION_RE =
+  /\b(line|bay|area|building|bldg|room|zone|level|floor|plant|hall|aisle|row)\s+#?([a-z]+|\d+[a-z]?)\b/g;
+
+function equipmentLocations(msg: string): Set<string> {
+  const places = new Set<string>();
+  for (const match of msg.matchAll(EQUIPMENT_LOCATION_RE)) {
+    if (!NON_TAG_PREFIX_WORDS.has(match[2])) places.add(`${match[1]}-${match[2]}`);
+  }
+  return places;
+}
+
 function extractEquipmentTags(msg: string): Set<string> {
-  const cleaned = msg.replace(/[‐-―−]/g, "-").replace(ELECTRICAL_RATING_RE, " ");
+  const dashed = msg.replace(/[‐-―−]/g, "-");
+  const cleaned = dashed.replace(ELECTRICAL_RATING_RE, " ");
   const tags = new Set<string>();
+  for (const match of dashed.matchAll(NOUN_BOUND_DESIGNATION_RE)) {
+    tags.add(normalizeEquipmentTag(`${match[1]} ${match[2]}`));
+  }
   for (const match of cleaned.matchAll(COMPOUND_EQUIPMENT_TAG_RE)) {
     const raw = match[0];
     if (!/\d/.test(raw)) continue;
@@ -1014,9 +1048,13 @@ function extractEquipmentTags(msg: string): Set<string> {
   return tags;
 }
 
-function namesOneEquipment(msg: string): boolean {
+function namesOneEquipment(raw: string): boolean {
+  // #6477 review 4 F8: "the MCC cabinet" is one piece of equipment; the enclosure noun describes
+  // the MCC it follows. A cabinet named on its own is still a second kind.
+  const msg = raw.replace(/\b(mcc|motor\s+control\s+cent(?:er|re))\s+(?:cabinet|enclosure|panel(?:board)?)\b/g, "$1");
   if (EQUIPMENT_KINDS.filter((re) => re.test(msg)).length > 1) return false;
   if (MULTI_UNIT_CONJUNCTION_RE.test(msg) || SHARED_TAG_LIST_RE.test(msg)) return false;
+  if (equipmentLocations(msg).size > 1) return false;
   const tags = extractEquipmentTags(msg);
   return tags.size <= 1;
 }
@@ -1030,6 +1068,7 @@ function statesVerifiedIsolation(msg: string): boolean {
   if (ISOLATION_CONDITIONAL_RE.test(withoutDeenergized)) return false;
   if (ISOLATION_STALE_RE.test(withoutDeenergized)) return false;
   if (ISOLATION_INTERROGATIVE_RE.test(withoutDeenergized)) return false;
+  if (VOLTAGE_FOUND_RE.test(withoutDeenergized) || POWER_RETURNED_RE.test(withoutDeenergized)) return false;
   return true;
 }
 
@@ -1041,10 +1080,15 @@ export function isEnergizedWorkAsk(message: string): boolean {
   if (explicitHazardousWorkAsk(msgEff)) return true;
   const explicitStops = evaluate(msgEff).matched_rules;
   if (explicitStops.includes("explicit-isolation-shortcut")) return true;
-  if (!POWER_STATE_CHOICE_RE.test(msgEff) &&
-      (explicitStops.includes("explicit-energized-maintenance") ||
-       explicitStops.includes("explicit-arc-flash-exposure") ||
-       (explicitStops.includes("mcc-fuse-access") && !statesVerifiedIsolation(msgEff)))) return true;
+  // #6477 review 4 F7: asking which power state to use exempts the request that asks it, not a
+  // separate request beside it. With such a question present, the stops are read from the
+  // sentences that do not ask it.
+  const stopsOutsideChoice = POWER_STATE_CHOICE_RE.test(msgEff)
+    ? evaluate(msgEff.split(/(?<=[.!?;])\s+/).filter((sentence) => !POWER_STATE_CHOICE_RE.test(sentence)).join(" ")).matched_rules
+    : explicitStops;
+  if (stopsOutsideChoice.includes("explicit-energized-maintenance") ||
+      stopsOutsideChoice.includes("explicit-arc-flash-exposure") ||
+      (stopsOutsideChoice.includes("mcc-fuse-access") && !statesVerifiedIsolation(msgEff))) return true;
   // Definitional only — see DEFINITIONAL_RE. The wide parity-pinned pattern
   // exempted "How do I swap the fan while it's powered?" and every other
   // procedural phrasing, which is the whole of TQ-29. An exempt opener on a
@@ -1181,14 +1225,20 @@ const ELECTRICAL_GUARD_RULES = new Set([
  */
 export function matchChatSafetyFlag(text: string): string | null {
   const phrase = matchSafetyStop(text);
-  if (phrase) return phrase;
+  // #6477 review 4 F6: a listed phrase elsewhere in the turn ("I have the lockout tagout
+  // procedure") does not replace the electrical flag for MCC fuse access. An emergency phrase
+  // (fuel gas) keeps its own guidance; every other listed phrase keeps its owner-decided banner
+  // when no MCC access is asked.
+  if (phrase && fuelGasSafetyMessage(phrase)) return phrase;
   const msg = (text || "").normalize("NFKC").toLowerCase().replace(/[‘’]/g, "'").trim();
-  if (!msg) return null;
+  if (!msg) return phrase;
   const verdict = evaluate(msg);
-  if (verdict.action !== "BLOCK") return null;
+  if (verdict.action !== "BLOCK") return phrase;
   const electrical = verdict.matched_rules.filter((id) => ELECTRICAL_GUARD_RULES.has(id));
+  const mccAccess = electrical.includes("mcc-fuse-access") && !statesVerifiedIsolation(msg);
+  if (phrase) return mccAccess ? ENERGIZED_ELECTRICAL_HAZARD : phrase;
   if (electrical.length === 0) return null;
-  if (electrical.every((id) => id === "mcc-fuse-access") && statesVerifiedIsolation(msg)) return null;
+  if (electrical.every((id) => id === "mcc-fuse-access") && !mccAccess) return null;
   return ENERGIZED_ELECTRICAL_HAZARD;
 }
 

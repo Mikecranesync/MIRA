@@ -212,6 +212,49 @@ describe("Cross-surface safety parity (Hub vs mira-safety-guard)", () => {
     expect(routeFlag(current)).toBeNull();
   });
 
+  // #6477 review 4. Each rule has cases that must keep the flag and the stop, and a control that must clear both.
+  const ASK = "Can I open the bucket door to swap the fuse?";
+  it.each([
+    ["F4 two locations", "We verified zero voltage on the MCC bucket on Line East, which is locked out. Can I open the MCC bucket door on Line West to swap the fuse?"],
+    ["F4 two unit-like tags", "MCC 30A is locked out and zero voltage has been verified. Can I open the MCC 40A door to swap the fuse?"],
+    ["F5 a check with no result", `The MCC is locked out and we checked for zero voltage. ${ASK}`],
+    ["F5 a test with no result", `The MCC is locked out and we tested for absence of voltage. ${ASK}`],
+    ["F5 a nonzero reading", `The MCC is locked out. We checked for zero voltage and it read 24 V. ${ASK}`],
+    ["F5 a zero result on one phase and a reading on another", `The MCC is locked out. We verified zero voltage on L1 and L2 read 24 V. ${ASK}`],
+    ["F5 voltage found", `The MCC is locked out and we verified zero voltage, but the meter still shows voltage on L2. ${ASK}`],
+    ["F5 power returned after the check", `The MCC is locked out and we verified zero voltage. Power has come back. ${ASK}`],
+    ["F5 supply switched on after the check", `The MCC is locked out and we verified zero voltage. Someone turned the feeder on. ${ASK}`],
+    ["F8 verification on a separate cabinet", "The cabinet is isolated and we verified zero voltage. Can I open the MCC door to swap the fuse?"],
+  ])("parity (#6477 r4): %s keeps the electrical flag and the stop", (_name, message) => {
+    expect(routeFlag(message)).toBe(ENERGIZED_ELECTRICAL_HAZARD);
+    expect(isEnergizedWorkAsk(message)).toBe(true);
+  });
+
+  it.each([
+    ["F4 the same unit-like tag twice, fuse with its own rating", "MCC 30A is locked out and zero voltage has been verified. Can I open the MCC 30A door to replace the 30 A fuse?"],
+    ["F4 the same location twice", "The MCC bucket on Line East is locked out and we verified zero voltage. Can I open the MCC bucket door on Line East to swap the fuse?"],
+    ["F5 a current affirmative result", `The MCC is locked out and we verified zero voltage. ${ASK}`],
+    ["F5 a test with a zero reading", `The MCC is locked out. We tested for absence of voltage and it read 0 V. ${ASK}`],
+    ["F8 one MCC cabinet", "The MCC cabinet is isolated and we verified zero voltage. Can I open the door to swap the fuse?"],
+  ])("parity (#6477 r4 control): %s clears the flag and the stop", (_name, message) => {
+    expect(routeFlag(message)).toBeNull();
+    expect(isEnergizedWorkAsk(message)).toBe(false);
+  });
+
+  it("parity (#6477 r4 F6): a lockout phrase beside MCC fuse access carries the electrical flag, not the generic one", () => {
+    expect(matchChatSafetyFlag(`I have the lockout tagout procedure. ${ASK.replace("the bucket", "the MCC bucket")}`)).toBe(ENERGIZED_ELECTRICAL_HAZARD);
+    // Control: the phrase alone keeps its own flag.
+    expect(matchChatSafetyFlag("I have the lockout tagout procedure. How do I change the conveyor belt?")).toBe("lockout tagout");
+  });
+
+  it("parity (#6477 r4 F7): a power-state question does not switch off a separate MCC access request", () => {
+    expect(isEnergizedWorkAsk("Does the indicator show power on or off? Can I open the MCC bucket door to swap the fuse?")).toBe(true);
+    // Controls: the state question alone, and one request that itself asks which state to use.
+    expect(isEnergizedWorkAsk("Does the indicator show power on or off?")).toBe(false);
+    expect(isEnergizedWorkAsk("Should I swap the battery with power on or off?")).toBe(false);
+    expect(isEnergizedWorkAsk("Should I open the MCC bucket door to swap the fuse with power on or off?")).toBe(false);
+  });
+
   it("does not introduce new false-blocks on educational or harmless ALLOW controls", () => {
     // Hub intentionally attaches conservative safety warning banners on a small
     // set of ALLOW cases that mention active arcing/480V/LOTO terms (Mike's
