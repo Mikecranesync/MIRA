@@ -19,6 +19,7 @@ import argparse
 import json
 import re
 import sqlite3
+import sys
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -281,7 +282,7 @@ CANONICAL_MODEL_META: dict[str, ModelMeta] = {
     "ABB-ACS150": ModelMeta(
         slug="abb-acs150",
         manufacturer="ABB",
-        exact_model="ABB ACS150",
+        exact_model="ACS150",
         series="ACS150 Component Drive",
         category="Variable Frequency Drive (VFD)",
         pub_number="3AFE68576032",
@@ -290,7 +291,7 @@ CANONICAL_MODEL_META: dict[str, ModelMeta] = {
     "ABB-ACS355": ModelMeta(
         slug="abb-acs355",
         manufacturer="ABB",
-        exact_model="ABB ACS355",
+        exact_model="ACS355",
         series="ACS355 Machinery Drive",
         category="Variable Frequency Drive (VFD)",
         pub_number="3AUA0000066143",
@@ -299,7 +300,7 @@ CANONICAL_MODEL_META: dict[str, ModelMeta] = {
     "ABB-PST-SOFTSTARTER": ModelMeta(
         slug="abb-pst-softstarter",
         manufacturer="ABB",
-        exact_model="ABB PST Softstarter",
+        exact_model="PST Softstarter",
         series="PST / PSTB Softstarters",
         category="Solid-State Soft Starter",
         pub_number="1SFC132003M0201",
@@ -308,7 +309,7 @@ CANONICAL_MODEL_META: dict[str, ModelMeta] = {
     "OMRON_3G3MX2_EN": ModelMeta(
         slug="omron-3g3mx2",
         manufacturer="Omron",
-        exact_model="Omron 3G3MX2",
+        exact_model="3G3MX2",
         series="MX2 Series VFD (3G3MX2)",
         category="Variable Frequency Drive (VFD)",
         pub_number="I570-E2",
@@ -317,7 +318,7 @@ CANONICAL_MODEL_META: dict[str, ModelMeta] = {
     "OMRON-MX2": ModelMeta(
         slug="omron-3g3mx2",
         manufacturer="Omron",
-        exact_model="Omron 3G3MX2",
+        exact_model="3G3MX2",
         series="MX2 Series VFD (3G3MX2)",
         category="Variable Frequency Drive (VFD)",
         pub_number="I570-E2",
@@ -326,7 +327,7 @@ CANONICAL_MODEL_META: dict[str, ModelMeta] = {
     "OMRON-CP1E": ModelMeta(
         slug="omron-cp1e",
         manufacturer="Omron",
-        exact_model="Omron CP1E PLC",
+        exact_model="CP1E PLC",
         series="SYSMAC CP1E CPU Units",
         category="Programmable Logic Controller (PLC)",
         pub_number="W480-E1",
@@ -335,7 +336,7 @@ CANONICAL_MODEL_META: dict[str, ModelMeta] = {
     "YASKAWA-GA500": ModelMeta(
         slug="yaskawa-ga500",
         manufacturer="Yaskawa",
-        exact_model="Yaskawa GA500",
+        exact_model="GA500",
         series="GA500 AC Micro Drive",
         category="Variable Frequency Drive (VFD)",
         pub_number="TOEP-C7106173T",
@@ -363,20 +364,11 @@ CANONICAL_MODEL_META: dict[str, ModelMeta] = {
     "WAGO_750_8202": ModelMeta(
         slug="wago-750-8202-pfc200",
         manufacturer="WAGO",
-        exact_model="WAGO 750-8202",
+        exact_model="750-8202 PFC200",
         series="PFC200 Controller (750-8202)",
         category="Programmable Fieldbus Controller (PLC)",
         pub_number="m07508202",
         manual_title="WAGO-I/O-SYSTEM 750 PFC200 Controller 750-8202 Manual",
-    ),
-    "eaton_wiring_manual": ModelMeta(
-        slug="eaton-wiring-manual",
-        manufacturer="Eaton",
-        exact_model="Eaton Wiring Manual",
-        series="Eaton Moeller Wiring Manual (PU08703001Z)",
-        category="Industrial Control & Protection Reference",
-        pub_number="PU08703001Z",
-        manual_title="Eaton Wiring Manual — Industrial Automation & Control",
     ),
 }
 
@@ -404,27 +396,69 @@ def _clean_text(value: str | None, max_len: int = 140) -> str:
     return f"{cut}…" if cut else text[: max_len - 1] + "…"
 
 
+def _clean_title(value: str | None, max_len: int = 80) -> str:
+    """Keep a crisp short label — strip trailing prose sentences before bounding length."""
+    text = _WS_RE.sub(" ", (value or "").strip()).replace("<", "").replace(">", "")
+    if ". " in text:
+        head = text.split(". ", 1)[0].strip()
+        if len(head) >= 8:
+            text = head
+    return _clean_text(text, max_len=max_len)
+
+
+def _normalize_code(raw: str) -> str:
+    """Collapse search-index alias strings like '101 F101 F101' or 'F2 F002' to one canonical code."""
+    cleaned = _WS_RE.sub(" ", _CODE_CLEAN_RE.sub("", (raw or "").strip())).strip()
+    tokens = cleaned.split()
+    if len(tokens) >= 2 and all(re.fullmatch(r"[A-Za-z]?\d+", t) for t in tokens):
+        # Match patterns like ['101', 'F101', 'F101'], ['0', 'F0', 'F000'], ['F2', 'F002']
+        nums = {int(re.sub(r"^[A-Za-z]+", "", t)) for t in tokens}
+        if len(nums) == 1:
+            prefixed = [t for t in tokens if t[0].isalpha()]
+            if prefixed:
+                return max(prefixed, key=len)
+            return max(tokens, key=len)
+    return cleaned
+
+
+def _parse_int_page(val: str | None) -> int | None:
+    s = (val or "").strip()
+    if re.fullmatch(r"\d+", s):
+        n = int(s)
+        if 1 <= n <= 1500:
+            return n
+    return None
+
+
 def _format_page_ref(printed_page: str | None, pdf_page: str | None) -> str:
     pp = (printed_page or "").strip()
+    pdfp = (pdf_page or "").strip()
+    pdf_num = _parse_int_page(pdfp)
+
+    # Reject corrupt numeric printed_page values (e.g. parameter IDs 2203/9902 leaking into printed_page).
+    if pp and pp.lower() not in {"none", "null", "n/a", "-"}:
+        if re.fullmatch(r"\d+", pp):
+            pp_num = int(pp)
+            if pp_num > 1500 or (pdf_num is not None and pp_num > max(pdf_num * 4, pdf_num + 250)):
+                pp = ""
     if pp and pp.lower() not in {"none", "null", "n/a", "-"}:
         return pp if pp.lower().startswith("p") else f"p. {pp}"
-    pdfp = (pdf_page or "").strip()
     if pdfp and pdfp.lower() not in {"none", "null", "n/a", "-"}:
         return f"PDF p. {pdfp}" if not pdfp.lower().startswith("pdf") else pdfp
     return ""
 
 
-def _summarize_pages(page_refs: list[str]) -> str:
-    nums: list[int] = []
-    for ref in page_refs:
-        for m in _PAGE_NUM_RE.findall(ref):
-            n = int(m)
-            if 1 <= n <= 3000:
-                nums.append(n)
-    if not nums:
-        return "Verified manual pages"
-    lo, hi = min(nums), max(nums)
-    return f"PDF pp. {lo}–{hi}" if lo != hi else f"PDF p. {lo}"
+def _summarize_pages(pdf_pages: list[str], printed_pages: list[str]) -> str:
+    """Summarize real PDF page numbers as 'PDF pp.', or printed pages as 'pp.' (never mix)."""
+    pdf_nums = [n for p in pdf_pages if (n := _parse_int_page(p)) is not None]
+    if pdf_nums:
+        lo, hi = min(pdf_nums), max(pdf_nums)
+        return f"PDF pp. {lo}–{hi}" if lo != hi else f"PDF p. {lo}"
+    printed_nums = [n for p in printed_pages if (n := _parse_int_page(p)) is not None]
+    if printed_nums:
+        lo, hi = min(printed_nums), max(printed_nums)
+        return f"pp. {lo}–{hi}" if lo != hi else f"p. {lo}"
+    return "Verified manual pages"
 
 
 def _build_title(meta: ModelMeta) -> str:
@@ -558,15 +592,16 @@ def generate_guides(
 
             entries: list[dict[str, Any]] = []
             seen_codes: set[str] = set()
-            page_refs: list[str] = []
+            pdf_pages: list[str] = []
+            printed_pages: list[str] = []
             fault_count = 0
             param_count = 0
             spec_count = 0
 
             for r in rows:
                 kind = (r["kind"] or "fault").strip().lower()
-                raw_code = _CODE_CLEAN_RE.sub("", (r["code"] or "").strip())
-                title = _clean_text(r["title"], max_len=80)
+                raw_code = _normalize_code(r["code"] or "")
+                title = _clean_title(r["title"], max_len=80)
                 page_ref = _format_page_ref(r["printed_page"], r["pdf_page"])
                 if not page_ref or not title:
                     continue
@@ -580,7 +615,10 @@ def generate_guides(
                 if not code_val or code_key in seen_codes:
                     continue
                 seen_codes.add(code_key)
-                page_refs.append(page_ref)
+                if r["pdf_page"]:
+                    pdf_pages.append(str(r["pdf_page"]))
+                if r["printed_page"]:
+                    printed_pages.append(str(r["printed_page"]))
 
                 if kind == "fault":
                     fault_count += 1
@@ -607,7 +645,7 @@ def generate_guides(
             if len(entries) < min_entries:
                 continue
 
-            pages_summary = _summarize_pages(page_refs)
+            pages_summary = _summarize_pages(pdf_pages, printed_pages)
             sha_short = (mf["pdf_sha256"] or "")[:10]
             revision = f"Pack SHA {sha_short}" if sha_short else "Verified OEM Pack"
             top_codes = [e["code"] for e in entries[:5]]
@@ -654,7 +692,7 @@ def generate_guides(
                 "title": meta.manual_title,
                 "publicationNumber": meta.pub_number,
                 "revision": revision,
-                "publishedDate": today_iso[:4],
+                "publishedDate": "OEM Pack",
                 "section": "Verified Faults, Parameters & Technical Specs",
                 "pages": pages_summary,
                 "verifiedDate": today_iso,
@@ -779,7 +817,7 @@ def main() -> int:
     )
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(guides, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    print(f"Generated {len(guides)} clean-room equipment guides -> {args.out}")
+    sys.stdout.write(f"Generated {len(guides)} clean-room equipment guides -> {args.out}\n")
     return 0
 
 
