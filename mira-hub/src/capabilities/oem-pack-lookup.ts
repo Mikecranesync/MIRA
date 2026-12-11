@@ -35,6 +35,8 @@ export interface OemPackItem {
   provenanceTier: string;
   manifestTrustTier: string;
   manifestPdfSha256: string;
+  /** True only when an independent revision-bound record exists in `oem_pack_approvals`. */
+  approvedRevision: boolean;
   concepts: string;
   rank: number;
 }
@@ -64,6 +66,18 @@ export interface OemCrosswalkEntry {
 
 const MAX_LIMIT = 25;
 const DEFAULT_LIMIT = 8;
+const MODEL_FILTER_PAGE_SIZE = 50;
+const MODEL_FILTER_MAX_SCAN = 250;
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
+
+const CODE_ONLY_FILLER_WORDS = new Set([
+  "a", "an", "and", "alarm", "code", "codes", "controller", "display", "displayed",
+  "do", "does", "drive", "error", "fault", "faults", "fix", "for", "get", "getting",
+  "help", "how", "i", "in", "is", "it", "mean", "meaning", "means", "motor", "my",
+  "of", "on", "or", "plc", "reset", "clear", "show", "showing", "shows", "the",
+  "this", "to", "trip", "tripped", "tripping", "unit", "vfd", "what", "whats", "why",
+  "with",
+]);
 
 function isUndefinedTableError(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;
@@ -91,46 +105,112 @@ function isApprovedTier(tier: string): boolean {
 }
 
 /**
- * Single source of truth for whether a catalog item satisfies revision-bound
- * shared-source approval: requires an approved manifest trust tier, a non-empty
- * PDF SHA-256 revision hash on the manifest, an approved item provenance tier,
- * and a non-empty PDF page reference.
+ * Single source of truth for whether a catalog item satisfies independent,
+ * revision-bound shared-source approval (F2): requires an independent approval
+ * record in `oem_pack_approvals` bound to `(doc_id, pdf_sha256)`, a valid
+ * 64-hex SHA-256 digest, a positive-integer PDF page, and approved tiers on
+ * both manifest and item. Artifact-controlled labels alone can never certify.
  */
 export function isApprovedOemPackItem(
-  item: Pick<OemPackItem, "provenanceTier" | "manifestTrustTier" | "manifestPdfSha256" | "pdfPage">,
+  item: Pick<
+    OemPackItem,
+    "provenanceTier" | "manifestTrustTier" | "manifestPdfSha256" | "pdfPage" | "approvedRevision"
+  >,
 ): boolean {
   return (
+    item.approvedRevision === true &&
     isApprovedTier(item.manifestTrustTier) &&
-    Boolean((item.manifestPdfSha256 || "").trim()) &&
+    SHA256_HEX_RE.test((item.manifestPdfSha256 || "").trim()) &&
     isApprovedTier(item.provenanceTier) &&
-    Boolean((item.pdfPage || "").trim())
+    parsePositiveIntPage(item.pdfPage) !== null
   );
 }
 
 /**
+ * Specific catalog identifiers carry an explicit hyphenated sub-code
+ * (e.g. `GS10-21P0`, `6AV2124-0GC01-0AX0`) rather than only a family root (`GS10`).
+ */
+function partitionIdentities(rawIds: Iterable<string>): { specific: Set<string>; family: Set<string> } {
+  const specific = new Set<string>();
+  const family = new Set<string>();
+  for (const raw of rawIds) {
+    const clean = (raw || "").trim().toUpperCase();
+    if (!clean) continue;
+    if (clean.includes("-")) {
+      specific.add(normToken(clean));
+    } else {
+      family.add(normToken(clean));
+    }
+  }
+  return { specific, family };
+}
+
+/**
  * Check whether an OEM pack item is applicable to the model(s) named in the
- * technician's question. Uses exact canonical model identities from
- * `modelIdentitiesInText` (never raw prefix substring matching) so sibling
- * models like `PF4` vs `PF40` or `GS1` vs `GS10` never cross-match.
+ * technician's question. Uses the strongest identifier present:
+ * - Never matches via raw prefix substring (`PF4` vs `PF40`, `GS1` vs `GS10`).
+ * - When BOTH the query and candidate carry specific hyphenated catalog
+ *   identifiers (e.g. `GS10-21P0` vs `GS10-42P0`), requires an exact specific
+ *   identifier match rather than matching through the shared `GS10` family root (F1).
+ * - Admits a family-wide document (no specific catalog identifier on the candidate)
+ *   only when explicitly covering the query's family with no conflicting specific ID.
  */
 export function itemMatchesNamedModels(
   item: Pick<OemPackItem, "docId" | "manufacturer" | "series">,
   namedModels: string[],
+  options: { allowFamilyWideCoverage?: boolean } = {},
 ): boolean {
   if (!namedModels.length) return true;
-  // Normalize underscores in docId so `ROCKWELL_PF40` tokenizes as `ROCKWELL PF40`.
+  const allowFamilyWide = options.allowFamilyWideCoverage ?? true;
+  // Preserve catalog hyphens while turning underscores into word separators so
+  // `AUTOMATIONDIRECT_GS10-21P0` and `ROCKWELL_PF40` tokenize cleanly.
   const itemText = `${item.manufacturer} ${item.series} ${(item.docId || "").replace(/_/g, " ")}`;
-  const itemIds = new Set(Array.from(modelIdentitiesInText(itemText), normToken));
+  const itemPart = partitionIdentities(modelIdentitiesInText(itemText));
+  const hasAnyItemId = itemPart.specific.size > 0 || itemPart.family.size > 0;
 
-  if (itemIds.size > 0) {
-    return namedModels.some((m) => {
-      const canonical = Array.from(modelIdentitiesInText(m), normToken);
+  if (hasAnyItemId) {
+    // Partition the full namedModels list so paired tokens like ["GS10", "GS10-21P0"]
+    // emitted by modelIdentitiesInText(query) are evaluated together using the
+    // strongest identifier present (F1).
+    const queryRawIds = new Set<string>();
+    const fallbackNorms = new Set<string>();
+    for (const m of namedModels) {
+      const canonical = Array.from(modelIdentitiesInText(m));
       if (canonical.length > 0) {
-        return canonical.some((id) => itemIds.has(id));
+        for (const id of canonical) queryRawIds.add(id);
+      } else {
+        const nm = normToken(m);
+        if (nm) fallbackNorms.add(nm);
       }
-      const nm = normToken(m);
-      return Boolean(nm) && itemIds.has(nm);
-    });
+    }
+    const queryPart = partitionIdentities(queryRawIds);
+
+    if (queryPart.specific.size > 0) {
+      // Exact specific catalog identifier match always wins.
+      for (const sid of queryPart.specific) {
+        if (itemPart.specific.has(sid)) return true;
+      }
+      // If the candidate ALSO carries specific catalog identifiers, sibling
+      // disagreement is a hard reject — never fall back to the shared family root.
+      if (itemPart.specific.size > 0) {
+        return false;
+      }
+      // Candidate is a family-wide manual (no specific catalog IDs): admit only
+      // when family-wide coverage is explicitly permitted and the family matches.
+      if (!allowFamilyWide) return false;
+      for (const fid of queryPart.family) {
+        if (itemPart.family.has(fid)) return true;
+      }
+      return false;
+    }
+
+    for (const fid of queryPart.family) {
+      if (itemPart.family.has(fid)) return true;
+    }
+    for (const nm of fallbackNorms) {
+      if (itemPart.specific.has(nm) || itemPart.family.has(nm)) return true;
+    }
+    return false;
   }
 
   // Fallback ONLY when the item carries no canonical identity recognized by
@@ -141,6 +221,21 @@ export function itemMatchesNamedModels(
     const bounded = new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(clean)}(?![A-Za-z0-9])`, "i");
     return bounded.test(itemText);
   });
+}
+
+/**
+ * Detect bare fault/parameter code questions that provide no equipment identity
+ * (e.g. "F004" or "What does fault F004 mean?"). Without equipment scope, a
+ * bare code must not pull unrelated model-specific definitions into grounded
+ * context (F6).
+ */
+export function isBareCodeOnlyQuery(query: string, codeTokens: string[]): boolean {
+  if (codeTokens.length === 0) return false;
+  const codeSet = new Set(codeTokens.map((t) => t.toLowerCase()));
+  const words = (query.toLowerCase().match(/[a-z0-9]+(?:\.[a-z0-9]+)?/g) ?? []).filter(
+    (w) => !codeSet.has(w) && !CODE_ONLY_FILLER_WORDS.has(w),
+  );
+  return words.length === 0;
 }
 
 /**
@@ -191,41 +286,51 @@ export async function lookupOemPackItems(
   );
 
   const codeTokens = extractCodeTokens(trimmed);
-  const params: unknown[] = [trimmed, codeTokens];
+  // F6: A bare fault/parameter code with no equipment scope cannot establish
+  // model applicability; return [] so Quickstart gives general guidance or asks
+  // for manufacturer/model instead of citing unrelated devices.
+  if (!hasEquipmentScope && isBareCodeOnlyQuery(trimmed, codeTokens)) {
+    return [];
+  }
+
+  const baseParams: unknown[] = [trimmed, codeTokens];
   const filters: string[] = [];
 
   if (approvedOnly) {
-    params.push([...APPROVED_PACK_PROVENANCE_TIERS]);
-    const tierParam = `$${params.length}::text[]`;
+    baseParams.push([...APPROVED_PACK_PROVENANCE_TIERS]);
+    const tierParam = `$${baseParams.length}::text[]`;
     filters.push(
-      `lower(p.trust_tier) = ANY(${tierParam}) AND p.pdf_sha256 <> '' AND lower(i.provenance_tier) = ANY(${tierParam}) AND i.pdf_page <> ''`,
+      `a.doc_id IS NOT NULL AND lower(p.trust_tier) = ANY(${tierParam}) AND p.pdf_sha256 ~* '^[0-9a-f]{64}$' AND lower(i.provenance_tier) = ANY(${tierParam}) AND i.pdf_page ~ '^\\s*[1-9][0-9]*\\s*$'`,
     );
   }
   if (options.manufacturer && options.manufacturer.trim()) {
-    params.push(`%${options.manufacturer.trim().toLowerCase()}%`);
-    filters.push(`lower(i.manufacturer) LIKE $${params.length}`);
+    baseParams.push(`%${options.manufacturer.trim().toLowerCase()}%`);
+    filters.push(`lower(i.manufacturer) LIKE $${baseParams.length}`);
   }
   if (options.series && options.series.trim()) {
-    params.push(`%${options.series.trim().toLowerCase()}%`);
-    filters.push(`lower(i.series) LIKE $${params.length}`);
+    baseParams.push(`%${options.series.trim().toLowerCase()}%`);
+    filters.push(`lower(i.series) LIKE $${baseParams.length}`);
   }
   if (options.kind && options.kind.trim()) {
-    params.push(options.kind.trim().toLowerCase());
-    filters.push(`lower(i.kind) = $${params.length}`);
+    baseParams.push(options.kind.trim().toLowerCase());
+    filters.push(`lower(i.kind) = $${baseParams.length}`);
   }
 
-  // Fetch extra candidates when post-filtering by named models so we still fill `limit`.
-  const sqlLimit = namedModels.length > 0 ? Math.min(MAX_LIMIT, limit * 3) : limit;
-  params.push(sqlLimit);
-  const limitParam = `$${params.length}`;
   const whereExtra = filters.length > 0 ? `AND ${filters.join(" AND ")}` : "";
 
-  // Allow exact-code admission on natural-language questions ("What does F004
-  // mean on a PowerFlex 525?") ONLY when equipment scope is established; model
-  // applicability is enforced strictly via `itemMatchesNamedModels` below.
+  // Allow exact-code admission and exact-code rank boost ONLY when equipment
+  // scope is established (F6); model applicability is enforced strictly via
+  // `itemMatchesNamedModels` below.
   const matchClause = hasEquipmentScope
     ? `(i.search_tsv @@ q.tsq OR (cardinality($2::text[]) > 0 AND lower(i.code) = ANY($2::text[])))`
     : `i.search_tsv @@ q.tsq`;
+  const rankExpr = hasEquipmentScope
+    ? `(COALESCE(ts_rank_cd(i.search_tsv, q.tsq), 0) + CASE WHEN lower(i.code) = ANY($2::text[]) THEN 2.0 ELSE 0.0 END)`
+    : `COALESCE(ts_rank_cd(i.search_tsv, q.tsq), 0)`;
+
+  const limitParam = `$${baseParams.length + 1}`;
+  const usePaging = namedModels.length > 0;
+  const offsetClause = usePaging ? `OFFSET $${baseParams.length + 2}` : "";
 
   const sql = `
     WITH q AS (
@@ -246,45 +351,71 @@ export async function lookupOemPackItems(
       i.provenance_tier,
       COALESCE(p.trust_tier, '') AS manifest_trust_tier,
       COALESCE(p.pdf_sha256, '') AS manifest_pdf_sha256,
+      (a.doc_id IS NOT NULL) AS approved_revision,
       i.concepts,
-      (
-        COALESCE(ts_rank_cd(i.search_tsv, q.tsq), 0)
-        + CASE WHEN lower(i.code) = ANY($2::text[]) THEN 2.0 ELSE 0.0 END
-      ) AS rank
+      ${rankExpr} AS rank
     FROM oem_pack_items i
     JOIN oem_pack_manifests p ON p.doc_id = i.doc_id
+    LEFT JOIN oem_pack_approvals a
+      ON a.doc_id = p.doc_id
+      AND lower(a.pdf_sha256) = lower(p.pdf_sha256)
+      AND btrim(a.approved_by) <> ''
+      AND btrim(a.approval_source) <> ''
     CROSS JOIN q
     WHERE ${matchClause}
     ${whereExtra}
     ORDER BY rank DESC, i.id ASC
     LIMIT ${limitParam}
+    ${offsetClause}
   `;
 
+  const mapRow = (r: Record<string, unknown>): OemPackItem => ({
+    id: Number(r.id),
+    docId: String(r.doc_id ?? ""),
+    manufacturer: String(r.manufacturer ?? ""),
+    series: String(r.series ?? ""),
+    kind: String(r.kind ?? ""),
+    code: String(r.code ?? ""),
+    title: String(r.title ?? ""),
+    body: String(r.body ?? ""),
+    pdfPage: String(r.pdf_page ?? ""),
+    printedPage: String(r.printed_page ?? ""),
+    excerpt: String(r.excerpt ?? ""),
+    provenanceTier: String(r.provenance_tier ?? ""),
+    manifestTrustTier: String(r.manifest_trust_tier ?? ""),
+    manifestPdfSha256: String(r.manifest_pdf_sha256 ?? ""),
+    approvedRevision: Boolean(r.approved_revision),
+    concepts: String(r.concepts ?? ""),
+    rank: Number(r.rank ?? 0),
+  });
+
   try {
-    const res = await db.query(sql, params);
-    const mapped = (res.rows as Record<string, unknown>[]).map((r) => ({
-      id: Number(r.id),
-      docId: String(r.doc_id ?? ""),
-      manufacturer: String(r.manufacturer ?? ""),
-      series: String(r.series ?? ""),
-      kind: String(r.kind ?? ""),
-      code: String(r.code ?? ""),
-      title: String(r.title ?? ""),
-      body: String(r.body ?? ""),
-      pdfPage: String(r.pdf_page ?? ""),
-      printedPage: String(r.printed_page ?? ""),
-      excerpt: String(r.excerpt ?? ""),
-      provenanceTier: String(r.provenance_tier ?? ""),
-      manifestTrustTier: String(r.manifest_trust_tier ?? ""),
-      manifestPdfSha256: String(r.manifest_pdf_sha256 ?? ""),
-      concepts: String(r.concepts ?? ""),
-      rank: Number(r.rank ?? 0),
-    }));
-    const approved = approvedOnly ? mapped.filter(isApprovedOemPackItem) : mapped;
-    const filtered = namedModels.length > 0
-      ? approved.filter((item) => itemMatchesNamedModels(item, namedModels))
-      : approved;
-    return filtered.slice(0, limit);
+    if (!usePaging) {
+      const res = await db.query(sql, [...baseParams, limit]);
+      const mapped = (res.rows as Record<string, unknown>[]).map(mapRow);
+      const approved = approvedOnly ? mapped.filter(isApprovedOemPackItem) : mapped;
+      return approved.slice(0, limit);
+    }
+
+    // F8: deterministically page through candidates up to MODEL_FILTER_MAX_SCAN
+    // so earlier same-vendor sibling rows cannot truncate the only applicable row.
+    const pageSize = Math.max(limit, MODEL_FILTER_PAGE_SIZE);
+    const collected: OemPackItem[] = [];
+    for (let offset = 0; offset < MODEL_FILTER_MAX_SCAN && collected.length < limit; offset += pageSize) {
+      const res = await db.query(sql, [...baseParams, pageSize, offset]);
+      const rawRows = res.rows as Record<string, unknown>[];
+      if (rawRows.length === 0) break;
+      const mapped = rawRows.map(mapRow);
+      const approved = approvedOnly ? mapped.filter(isApprovedOemPackItem) : mapped;
+      for (const item of approved) {
+        if (itemMatchesNamedModels(item, namedModels)) {
+          collected.push(item);
+          if (collected.length >= limit) break;
+        }
+      }
+      if (rawRows.length < pageSize) break;
+    }
+    return collected.slice(0, limit);
   } catch (err) {
     if (isUndefinedTableError(err)) {
       return [];
@@ -315,7 +446,7 @@ export async function lookupOemConceptCrosswalk(
     params.push([...APPROVED_PACK_PROVENANCE_TIERS]);
     const tierParam = `$${params.length}::text[]`;
     filters.push(
-      `lower(p.trust_tier) = ANY(${tierParam}) AND p.pdf_sha256 <> '' AND lower(m.provenance_tier) = ANY(${tierParam}) AND m.page_ref <> ''`,
+      `a.doc_id IS NOT NULL AND lower(p.trust_tier) = ANY(${tierParam}) AND p.pdf_sha256 ~* '^[0-9a-f]{64}$' AND lower(m.provenance_tier) = ANY(${tierParam}) AND m.page_ref <> ''`,
     );
   }
   if (options.targetSeries && options.targetSeries.trim()) {
@@ -339,6 +470,11 @@ export async function lookupOemConceptCrosswalk(
     FROM oem_concept_mappings m
     JOIN oem_canonical_concepts c ON c.concept_id = m.concept_id
     JOIN oem_pack_manifests p ON p.doc_id = m.doc_id
+    LEFT JOIN oem_pack_approvals a
+      ON a.doc_id = p.doc_id
+      AND lower(a.pdf_sha256) = lower(p.pdf_sha256)
+      AND btrim(a.approved_by) <> ''
+      AND btrim(a.approval_source) <> ''
     WHERE lower(m.concept_id) = lower($1)
     ${whereExtra}
     ORDER BY m.series ASC, m.code ASC

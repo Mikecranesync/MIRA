@@ -188,3 +188,75 @@ def test_sync_acquires_advisory_lock_before_delete() -> None:
     lock_pos = src.index("pg_advisory_xact_lock")
     delete_pos = src.index("DELETE FROM oem_concept_mappings")
     assert lock_pos < delete_pos
+    assert "DELETE FROM oem_pack_approvals" not in src
+
+
+def test_partial_build_cannot_shrink_published_catalog_without_allow_shrink(tmp_path: Path) -> None:
+    """F5: a referentially valid 1-doc build must fail before DELETE when live DB has more rows."""
+    db = _make_sample_db(tmp_path / "partial.db")
+    snap = sync_mod.load_sqlite_snapshot(db)
+
+    executed: list[str] = []
+
+    class FakeCursor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def execute(self, sql: str, _params=None) -> None:
+            executed.append(sql.strip())
+
+        def fetchone(self):
+            # Seeded multi-document live catalog (5 manifests, 50 items, 10 concepts, 20 mappings)
+            return (5, 50, 10, 20)
+
+    class FakeConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def cursor(self):
+            return FakeCursor()
+
+        def close(self) -> None:
+            pass
+
+    with pytest.raises(ValueError, match="Refusing to replace live OEM catalog"):
+        sync_mod.sync_snapshot_to_postgres(
+            snap,
+            "postgres://unused",
+            connect_fn=lambda _dsn: FakeConn(),
+            execute_values_fn=lambda *_a, **_kw: None,
+        )
+    assert not any(sql.startswith("DELETE ") for sql in executed)
+
+    # Explicit --allow-shrink authorizes an intentional catalog reduction.
+    result = sync_mod.sync_snapshot_to_postgres(
+        snap,
+        "postgres://unused",
+        allow_shrink=True,
+        connect_fn=lambda _dsn: FakeConn(),
+        execute_values_fn=lambda *_a, **_kw: None,
+    )
+    assert result["manifests"] == 1
+    assert any(sql.startswith("DELETE FROM oem_pack_manifests") for sql in executed)
+
+
+def test_expected_inventory_rejects_incomplete_build_in_dry_run(tmp_path: Path) -> None:
+    """F5: --expected-inventory catches missing documents before any DB write."""
+    db = _make_sample_db(tmp_path / "partial.db")
+    inv = tmp_path / "inventory.json"
+    inv.write_text(
+        json.dumps(
+            {"doc_ids": ["MAGNETEK_G_MINI", "ROCKWELL_PF525"], "min_manifests": 2, "min_items": 10}
+        ),
+        encoding="utf-8",
+    )
+    assert (
+        sync_mod.main(["--sqlite-path", str(db), "--expected-inventory", str(inv), "--dry-run"])
+        == 1
+    )

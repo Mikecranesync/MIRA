@@ -17,6 +17,7 @@
 -- Rollback (old code ignores the new tables):
 -- ROLLBACK-BEGIN
 --   BEGIN;
+--   DROP TABLE IF EXISTS oem_pack_approvals;
 --   DROP TABLE IF EXISTS oem_concept_mappings;
 --   DROP TABLE IF EXISTS oem_canonical_concepts;
 --   DROP TABLE IF EXISTS oem_pack_items;
@@ -96,6 +97,15 @@ CREATE INDEX IF NOT EXISTS idx_oem_pack_items_code_lower
 CREATE INDEX IF NOT EXISTS idx_oem_pack_items_manufacturer_lower
   ON oem_pack_items (lower(manufacturer));
 
+CREATE TABLE IF NOT EXISTS oem_pack_approvals (
+  doc_id          TEXT NOT NULL,
+  pdf_sha256      TEXT NOT NULL CHECK (pdf_sha256 ~* '^[0-9a-f]{64}$'),
+  approved_by     TEXT NOT NULL CHECK (btrim(approved_by) <> ''),
+  approval_source TEXT NOT NULL CHECK (btrim(approval_source) <> ''),
+  approved_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (doc_id, pdf_sha256)
+);
+
 CREATE INDEX IF NOT EXISTS idx_oem_concept_mappings_concept
   ON oem_concept_mappings (concept_id, series);
 
@@ -106,6 +116,10 @@ GRANT SELECT ON oem_pack_manifests TO factorylm_app;
 GRANT SELECT ON oem_pack_items TO factorylm_app;
 GRANT SELECT ON oem_canonical_concepts TO factorylm_app;
 GRANT SELECT ON oem_concept_mappings TO factorylm_app;
+GRANT SELECT ON oem_pack_approvals TO factorylm_app;
+
+COMMENT ON TABLE oem_pack_approvals IS
+  'Independent revision-bound source approval records (never written by compiled SQLite artifact sync).';
 
 COMMENT ON TABLE oem_pack_manifests IS
   'Read-only catalog of compiled OEM equipment manuals synced from ALLDATA pack factory.';

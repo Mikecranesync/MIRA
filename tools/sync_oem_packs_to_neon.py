@@ -119,8 +119,37 @@ def load_sqlite_snapshot(sqlite_path: Path) -> PackSnapshot:
 OEM_PACK_SYNC_LOCK_KEY = 6476_121_20261210
 
 
-def validate_snapshot(snapshot: PackSnapshot) -> None:
-    """Validate snapshot completeness and internal referential integrity."""
+@dataclass(frozen=True)
+class ExpectedInventory:
+    """Expected catalog completeness bounds verified before publication (F5)."""
+
+    required_doc_ids: frozenset[str] = frozenset()
+    min_manifests: int = 1
+    min_items: int = 1
+    min_concepts: int = 0
+    min_mappings: int = 0
+
+
+def load_expected_inventory(inventory_path: Path) -> ExpectedInventory:
+    """Load an expected catalog inventory JSON file."""
+    raw = json.loads(inventory_path.expanduser().resolve().read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError("Expected inventory JSON must be an object")
+    doc_ids = frozenset(str(d) for d in (raw.get("doc_ids") or []) if str(d).strip())
+    return ExpectedInventory(
+        required_doc_ids=doc_ids,
+        min_manifests=max(1, int(raw.get("min_manifests", max(1, len(doc_ids))))),
+        min_items=max(1, int(raw.get("min_items", 1))),
+        min_concepts=max(0, int(raw.get("min_concepts", 0))),
+        min_mappings=max(0, int(raw.get("min_mappings", 0))),
+    )
+
+
+def validate_snapshot(
+    snapshot: PackSnapshot,
+    expected_inventory: ExpectedInventory | None = None,
+) -> None:
+    """Validate snapshot completeness, expected inventory, and referential integrity."""
     if not snapshot.manifests:
         raise ValueError("Snapshot has no pack_manifests; refusing to erase live catalog")
     if not snapshot.items:
@@ -129,6 +158,33 @@ def validate_snapshot(snapshot: PackSnapshot) -> None:
     manifest_ids = {m[0] for m in snapshot.manifests}
     item_ids = {i[0] for i in snapshot.items}
     concept_ids = {c[0] for c in snapshot.concepts}
+
+    if expected_inventory is not None:
+        if len(snapshot.manifests) < expected_inventory.min_manifests:
+            raise ValueError(
+                f"Snapshot has {len(snapshot.manifests)} manifests, below expected minimum "
+                f"{expected_inventory.min_manifests}"
+            )
+        if len(snapshot.items) < expected_inventory.min_items:
+            raise ValueError(
+                f"Snapshot has {len(snapshot.items)} items, below expected minimum "
+                f"{expected_inventory.min_items}"
+            )
+        if len(snapshot.concepts) < expected_inventory.min_concepts:
+            raise ValueError(
+                f"Snapshot has {len(snapshot.concepts)} concepts, below expected minimum "
+                f"{expected_inventory.min_concepts}"
+            )
+        if len(snapshot.mappings) < expected_inventory.min_mappings:
+            raise ValueError(
+                f"Snapshot has {len(snapshot.mappings)} mappings, below expected minimum "
+                f"{expected_inventory.min_mappings}"
+            )
+        missing_docs = sorted(expected_inventory.required_doc_ids - manifest_ids)
+        if missing_docs:
+            raise ValueError(
+                f"Snapshot is missing expected doc_id(s): {', '.join(missing_docs[:10])}"
+            )
 
     for item in snapshot.items:
         if item[1] not in manifest_ids:
@@ -149,30 +205,85 @@ def validate_snapshot(snapshot: PackSnapshot) -> None:
             )
 
 
-def sync_snapshot_to_postgres(snapshot: PackSnapshot, dsn: str) -> dict[str, int]:
+def _enforce_no_unintended_shrink(
+    cur: Any,
+    snapshot: PackSnapshot,
+    *,
+    allow_shrink: bool,
+) -> None:
+    """Refuse to let a partial/incomplete build shrink a live published catalog (F5)."""
+    if allow_shrink:
+        return
+    cur.execute(
+        """
+        SELECT
+            (SELECT COUNT(*) FROM oem_pack_manifests),
+            (SELECT COUNT(*) FROM oem_pack_items),
+            (SELECT COUNT(*) FROM oem_canonical_concepts),
+            (SELECT COUNT(*) FROM oem_concept_mappings)
+        """
+    )
+    row = cur.fetchone()
+    if not row:
+        return
+    live_manifests, live_items, live_concepts, live_mappings = (int(x or 0) for x in row)
+    if live_manifests == 0 and live_items == 0:
+        return
+    deficits: list[str] = []
+    if len(snapshot.manifests) < live_manifests:
+        deficits.append(f"manifests {len(snapshot.manifests)} < live {live_manifests}")
+    if len(snapshot.items) < live_items:
+        deficits.append(f"items {len(snapshot.items)} < live {live_items}")
+    if live_concepts > 0 and len(snapshot.concepts) < live_concepts:
+        deficits.append(f"concepts {len(snapshot.concepts)} < live {live_concepts}")
+    if live_mappings > 0 and len(snapshot.mappings) < live_mappings:
+        deficits.append(f"mappings {len(snapshot.mappings)} < live {live_mappings}")
+    if deficits:
+        raise ValueError(
+            "Refusing to replace live OEM catalog with a smaller/incomplete snapshot "
+            f"({'; '.join(deficits)}). Pass --allow-shrink to authorize an intentional reduction."
+        )
+
+
+def sync_snapshot_to_postgres(
+    snapshot: PackSnapshot,
+    dsn: str,
+    *,
+    allow_shrink: bool = False,
+    expected_inventory: ExpectedInventory | None = None,
+    connect_fn: Any | None = None,
+    execute_values_fn: Any | None = None,
+) -> dict[str, int]:
     """Atomically reconcile the authoritative snapshot into Postgres in one transaction.
 
-    Validates all references before opening a write transaction, acquires a
-    transaction-scoped advisory lock so concurrent publishers never interleave,
-    then replaces the catalog tables in FK-safe order inside a single transaction.
+    Validates all references and expected inventory before opening a write
+    transaction, acquires a transaction-scoped advisory lock so concurrent
+    publishers never interleave, verifies the snapshot does not shrink the live
+    catalog without explicit `--allow-shrink` authorization (F5), then replaces
+    only the four catalog tables (never `oem_pack_approvals`).
     """
-    validate_snapshot(snapshot)
+    validate_snapshot(snapshot, expected_inventory=expected_inventory)
 
-    import psycopg2
-    from psycopg2.extras import execute_values
+    if connect_fn is None or execute_values_fn is None:
+        import psycopg2
+        from psycopg2.extras import execute_values
 
-    conn = psycopg2.connect(dsn)
+        connect_fn = connect_fn or psycopg2.connect
+        execute_values_fn = execute_values_fn or execute_values
+
+    conn = connect_fn(dsn)
     try:
         with conn:
             with conn.cursor() as cur:
                 cur.execute("SELECT pg_advisory_xact_lock(%s)", (OEM_PACK_SYNC_LOCK_KEY,))
+                _enforce_no_unintended_shrink(cur, snapshot, allow_shrink=allow_shrink)
                 cur.execute("DELETE FROM oem_concept_mappings")
                 cur.execute("DELETE FROM oem_canonical_concepts")
                 cur.execute("DELETE FROM oem_pack_items")
                 cur.execute("DELETE FROM oem_pack_manifests")
 
                 if snapshot.manifests:
-                    execute_values(
+                    execute_values_fn(
                         cur,
                         """
                         INSERT INTO oem_pack_manifests
@@ -185,7 +296,7 @@ def sync_snapshot_to_postgres(snapshot: PackSnapshot, dsn: str) -> dict[str, int
                     )
 
                 if snapshot.items:
-                    execute_values(
+                    execute_values_fn(
                         cur,
                         """
                         INSERT INTO oem_pack_items
@@ -198,7 +309,7 @@ def sync_snapshot_to_postgres(snapshot: PackSnapshot, dsn: str) -> dict[str, int
                     )
 
                 if snapshot.concepts:
-                    execute_values(
+                    execute_values_fn(
                         cur,
                         """
                         INSERT INTO oem_canonical_concepts (concept_id, kind, label)
@@ -209,7 +320,7 @@ def sync_snapshot_to_postgres(snapshot: PackSnapshot, dsn: str) -> dict[str, int
                     )
 
                 if snapshot.mappings:
-                    execute_values(
+                    execute_values_fn(
                         cur,
                         """
                         INSERT INTO oem_concept_mappings
@@ -249,11 +360,25 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Read SQLite and print counts without connecting to Postgres.",
     )
+    parser.add_argument(
+        "--expected-inventory",
+        type=Path,
+        default=None,
+        help="Optional JSON inventory specifying required doc_ids and minimum table counts (F5).",
+    )
+    parser.add_argument(
+        "--allow-shrink",
+        action="store_true",
+        help="Explicitly authorize replacing the live catalog with fewer rows than currently published (F5).",
+    )
     args = parser.parse_args(argv)
 
     snapshot = load_sqlite_snapshot(args.sqlite_path)
+    expected_inventory = (
+        load_expected_inventory(args.expected_inventory) if args.expected_inventory else None
+    )
     try:
-        validate_snapshot(snapshot)
+        validate_snapshot(snapshot, expected_inventory=expected_inventory)
     except ValueError as exc:
         print(f"Snapshot validation failed: {exc}", file=sys.stderr)
         return 1
@@ -274,7 +399,16 @@ def main(argv: list[str] | None = None) -> int:
         print("NEON_DATABASE_URL is not set", file=sys.stderr)
         return 2
 
-    synced = sync_snapshot_to_postgres(snapshot, dsn)
+    try:
+        synced = sync_snapshot_to_postgres(
+            snapshot,
+            dsn,
+            allow_shrink=args.allow_shrink,
+            expected_inventory=expected_inventory,
+        )
+    except ValueError as exc:
+        print(f"Sync refused: {exc}", file=sys.stderr)
+        return 1
     print(json.dumps({"mode": "synced", **synced}))
     return 0
 

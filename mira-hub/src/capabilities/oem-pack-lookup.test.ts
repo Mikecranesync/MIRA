@@ -3,12 +3,16 @@ import {
   APPROVED_PACK_PROVENANCE_TIERS,
   extractCodeTokens,
   isApprovedOemPackItem,
+  isBareCodeOnlyQuery,
   itemMatchesNamedModels,
   lookupOemConceptCrosswalk,
   lookupOemPackItems,
   oemPackItemsToManualChunks,
   type OemPackQueryable,
 } from "./oem-pack-lookup";
+
+const VALID_SHA = "a".repeat(64);
+const OTHER_VALID_SHA = "b".repeat(64);
 
 function sampleRow(overrides: Record<string, unknown> = {}) {
   return {
@@ -25,7 +29,8 @@ function sampleRow(overrides: Record<string, unknown> = {}) {
     excerpt: "OC Overcurrent",
     provenance_tier: "colab_verified",
     manifest_trust_tier: "colab_verified",
-    manifest_pdf_sha256: "abc123def456",
+    manifest_pdf_sha256: VALID_SHA,
+    approved_revision: true,
     concepts: "fault:overcurrent",
     rank: 2.5,
     ...overrides,
@@ -82,32 +87,79 @@ describe("itemMatchesNamedModels (F1)", () => {
       ),
     ).toBe(false);
   });
+  it("rejects sibling specific catalog identifiers that share a family token like GS10-21P0 vs GS10-42P0 (F1)", () => {
+    // modelIdentitiesInText("GS10-21P0") yields BOTH "GS10" and "GS10-21P0".
+    // A sibling item carrying "GS10-42P0" must NOT match via the shared "GS10" root.
+    expect(
+      itemMatchesNamedModels(
+        { docId: "AUTOMATIONDIRECT_GS10-42P0", manufacturer: "AutomationDirect", series: "GS10-42P0" },
+        ["GS10", "GS10-21P0"],
+      ),
+    ).toBe(false);
+    expect(
+      itemMatchesNamedModels(
+        { docId: "AUTOMATIONDIRECT_GS10-21P0", manufacturer: "AutomationDirect", series: "GS10-21P0" },
+        ["GS10", "GS10-21P0"],
+      ),
+    ).toBe(true);
+    // A family-wide GS10 manual (no specific hyphenated catalog ID) is admitted
+    // only under explicit family-wide coverage, and rejected when disabled.
+    expect(
+      itemMatchesNamedModels(
+        { docId: "AUTOMATIONDIRECT_GS10", manufacturer: "AutomationDirect", series: "GS10" },
+        ["GS10", "GS10-21P0"],
+        { allowFamilyWideCoverage: true },
+      ),
+    ).toBe(true);
+    expect(
+      itemMatchesNamedModels(
+        { docId: "AUTOMATIONDIRECT_GS10", manufacturer: "AutomationDirect", series: "GS10" },
+        ["GS10", "GS10-21P0"],
+        { allowFamilyWideCoverage: false },
+      ),
+    ).toBe(false);
+  });
 });
 
 describe("isApprovedOemPackItem (F2)", () => {
-  it("requires manifest trust tier, manifest PDF SHA-256, item tier, and PDF page", () => {
+  it("requires independent revision-bound approval, 64-hex SHA-256, approved tiers, and positive integer PDF page", () => {
     expect(
       isApprovedOemPackItem({
         provenanceTier: "colab_verified",
         manifestTrustTier: "colab_verified",
-        manifestPdfSha256: "deadbeef",
+        manifestPdfSha256: VALID_SHA,
+        approvedRevision: true,
         pdfPage: "14",
       }),
     ).toBe(true);
+    // Rejects identically labeled artifact row that lacks independent oem_pack_approvals record.
     expect(
       isApprovedOemPackItem({
         provenanceTier: "colab_verified",
-        manifestTrustTier: "",
-        manifestPdfSha256: "",
+        manifestTrustTier: "colab_verified",
+        manifestPdfSha256: VALID_SHA,
+        approvedRevision: false,
         pdfPage: "14",
       }),
     ).toBe(false);
+    // Rejects placeholder non-64-hex hashes like "deadbeef".
     expect(
       isApprovedOemPackItem({
         provenanceTier: "colab_verified",
         manifestTrustTier: "colab_verified",
         manifestPdfSha256: "deadbeef",
-        pdfPage: "",
+        approvedRevision: true,
+        pdfPage: "14",
+      }),
+    ).toBe(false);
+    // Rejects non-integer or missing PDF page.
+    expect(
+      isApprovedOemPackItem({
+        provenanceTier: "colab_verified",
+        manifestTrustTier: "colab_verified",
+        manifestPdfSha256: VALID_SHA,
+        approvedRevision: true,
+        pdfPage: "p.14",
       }),
     ).toBe(false);
   });
@@ -121,11 +173,12 @@ describe("lookupOemPackItems", () => {
     expect(query).not.toHaveBeenCalled();
   });
 
-  it("enforces revision-bound manifest approval in SQL and post-filter (F2)", async () => {
+  it("enforces independent revision-bound approval in SQL and post-filter (F2)", async () => {
     const query = vi.fn().mockResolvedValue({
       rows: [
-        sampleRow({ id: 1, manifest_trust_tier: "colab_verified", manifest_pdf_sha256: "sha1" }),
-        sampleRow({ id: 2, manifest_trust_tier: "", manifest_pdf_sha256: "" }),
+        sampleRow({ id: 1, manifest_pdf_sha256: VALID_SHA, approved_revision: true }),
+        sampleRow({ id: 2, manifest_pdf_sha256: OTHER_VALID_SHA, approved_revision: false }),
+        sampleRow({ id: 3, manifest_pdf_sha256: "deadbeef", approved_revision: true }),
       ],
     });
 
@@ -138,8 +191,9 @@ describe("lookupOemPackItems", () => {
     expect(items.map((i) => i.id)).toEqual([1]);
     const [sql, params] = query.mock.calls[0];
     expect(sql).toContain("JOIN oem_pack_manifests p ON p.doc_id = i.doc_id");
-    expect(sql).toContain("lower(p.trust_tier) = ANY($3::text[])");
-    expect(sql).toContain("p.pdf_sha256 <> ''");
+    expect(sql).toContain("LEFT JOIN oem_pack_approvals a");
+    expect(sql).toContain("a.doc_id IS NOT NULL");
+    expect(sql).toContain("p.pdf_sha256 ~* '^[0-9a-f]{64}$'");
     expect(sql).toContain("lower(i.manufacturer) LIKE $4");
     expect(sql).toContain("lower(i.kind) = $5");
     expect(params).toEqual([
@@ -150,6 +204,62 @@ describe("lookupOemPackItems", () => {
       "fault",
       5,
     ]);
+  });
+
+  it("rejects bare fault-code queries with no equipment scope so unrelated devices never enter context (F6)", async () => {
+    expect(isBareCodeOnlyQuery("F004", ["f004"])).toBe(true);
+    expect(isBareCodeOnlyQuery("What does fault F004 mean on this drive?", ["f004"])).toBe(true);
+    expect(isBareCodeOnlyQuery("What does fault F004 mean on a PowerFlex 525?", ["f004", "525"])).toBe(false);
+
+    const query = vi.fn().mockResolvedValue({ rows: [sampleRow({ id: 99, code: "F004" })] });
+    const bare = await lookupOemPackItems({ query } as OemPackQueryable, "F004", { approvedOnly: true });
+    expect(bare).toEqual([]);
+    expect(query).not.toHaveBeenCalled();
+
+    const genericBare = await lookupOemPackItems(
+      { query } as OemPackQueryable,
+      "What does fault F004 mean?",
+      { approvedOnly: true },
+    );
+    expect(genericBare).toEqual([]);
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  it("pages deterministically past 18 earlier sibling rows to find the only applicable model row (F8)", async () => {
+    const siblingRows = Array.from({ length: 18 }, (_, idx) =>
+      sampleRow({
+        id: idx + 1,
+        doc_id: `AUTOMATIONDIRECT_GS10-4${idx + 1}P0`,
+        manufacturer: "AutomationDirect",
+        series: `GS10-4${idx + 1}P0`,
+        code: "ocA",
+        title: "Overcurrent during accel",
+        rank: 2.5,
+      }),
+    );
+    const targetRow = sampleRow({
+      id: 19,
+      doc_id: "AUTOMATIONDIRECT_GS10-21P0",
+      manufacturer: "AutomationDirect",
+      series: "GS10-21P0",
+      code: "ocA",
+      title: "Overcurrent during accel",
+      rank: 2.5,
+    });
+    const allRows = [...siblingRows, targetRow];
+    const query = vi.fn().mockImplementation((_sql: string, params: unknown[]) => {
+      const pageSize = Number(params[params.length - 2]);
+      const offset = Number(params[params.length - 1]);
+      return Promise.resolve({ rows: allRows.slice(offset, offset + pageSize) });
+    });
+
+    const items = await lookupOemPackItems(
+      { query } as OemPackQueryable,
+      "GS10-21P0 ocA fault",
+      { manufacturer: "AutomationDirect", approvedOnly: true, limit: 6 },
+    );
+
+    expect(items.map((i) => i.id)).toEqual([19]);
   });
 
   it("allows scoped exact-code lookup on natural-language questions while rejecting sibling models (F1, F6)", async () => {
@@ -268,7 +378,8 @@ describe("oemPackItemsToManualChunks", () => {
         excerpt: "Wait 5 minutes",
         provenanceTier: "colab_verified",
         manifestTrustTier: "colab_verified",
-        manifestPdfSha256: "abc123",
+        manifestPdfSha256: VALID_SHA,
+        approvedRevision: true,
         concepts: "safety:dc_bus_discharge",
         rank: 1.9,
       },
@@ -285,8 +396,9 @@ describe("oemPackItemsToManualChunks", () => {
         printedPage: "1-6",
         excerpt: "Wait",
         provenanceTier: "colab_verified",
-        manifestTrustTier: "",
-        manifestPdfSha256: "",
+        manifestTrustTier: "colab_verified",
+        manifestPdfSha256: OTHER_VALID_SHA,
+        approvedRevision: false,
         concepts: "",
         rank: 1.0,
       },
