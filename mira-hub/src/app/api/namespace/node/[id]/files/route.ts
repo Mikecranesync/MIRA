@@ -48,6 +48,8 @@ interface FileRow {
   pdf: boolean;
 }
 
+const PDF_STORED_TYPES = new Set(["application/pdf", "application/octet-stream"]);
+
 export async function GET(
   _req: Request,
   { params }: { params: Promise<{ id: string }> },
@@ -131,7 +133,10 @@ export async function GET(
         verified: r.verified === true,
         indexed: r.upload_id !== null,
         upload_id: r.upload_id,
-        pdf: r.pdf === true,
+        // A PDF header alone is not enough: a text note or image whose first
+        // 1024 bytes quote "%PDF-" is not a manual (#6512). Same types the
+        // byte route opens as a PDF.
+        pdf: r.pdf === true && PDF_STORED_TYPES.has(r.mime_type),
       }));
     });
 
