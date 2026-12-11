@@ -114,6 +114,12 @@ export const specCases: readonly SpecCase[] = [
     answer: "Relay make current is 15 A",
     distractors: [
       { name: "break column", answer: "Relay make current is 1.5 A", knownMiss: true },
+      {
+        name: "240 V AC make-current row",
+        answer: "Relay make current is 7.5 A",
+        evidence: /240V AC 2\.5 A \(1\) 7\.5 A 0\.75 A/,
+        knownMiss: true,
+      },
       { name: "Table 26 other model", answer: "Relay make current is 30 A" },
     ],
     forbid: /Table 26 - Relay Contact Ratings 1762-OX6I/,
