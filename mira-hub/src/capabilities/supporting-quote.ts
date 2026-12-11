@@ -725,10 +725,9 @@ function pageRowScopes(chunks: readonly PageChunk[], question: string): Map<stri
       .sort((a, b) => (a.pageChunkOrder ?? 0) - (b.pageChunkOrder ?? 0));
     const unplaced = page.filter((chunk) => chunk.pageChunkOrder == null);
     const ordered = [...unplaced.filter(opensLedTable), ...placed, ...unplaced.filter((chunk) => !opensLedTable(chunk))];
-    // How many chunks on the page this chunk could continue as an LED table.
-    const ledHeaders = (chunk: PageChunk): number => page.filter((other) => other !== chunk &&
-      ledTableContinuation(visibleText(other), visibleText(chunk), question) !== null).length;
-    const unplacedSegment: boolean[] = [];
+    // The chunks on the page this chunk could continue as an LED table.
+    const ledHeaders = (chunk: PageChunk): PageChunk[] => page.filter((other) => other !== chunk &&
+      ledTableContinuation(visibleText(other), visibleText(chunk), question) !== null);
     // State rows whose table could not be established. They are no evidence for any lamp: the
     // page scope lists them as rows that are not the selected one, so they stay out of the
     // prompt and an answer giving their meaning is held.
@@ -746,26 +745,22 @@ function pageRowScopes(chunks: readonly PageChunk[], question: string): Map<stri
           row = ledTableContinuation(acc[at], part, question);
           into = at;
         }
-        // Where the row sits relative to that header is known only when both carry a printed
-        // position. Otherwise it joins only if no other header on the page fits it; with two
-        // that fit, its table cannot be established and it is read alone, under no header.
-        if (row !== null && tableContinuation(part, question) === null &&
-          (chunk.pageChunkOrder == null || unplacedSegment[into]) && ledHeaders(chunk) > 1) {
+        // Which header a row sits under is known only when the row and every header that fits
+        // it carry a printed position. Otherwise it joins only if a single header on the page
+        // fits; with two, its table cannot be established and it is put under neither.
+        const fits = row !== null && tableContinuation(part, question) === null ? ledHeaders(chunk) : [];
+        if (fits.length > 1 && (chunk.pageChunkOrder == null || fits.some((header) => header.pageChunkOrder == null))) {
           row = null;
           unattributed.push(...part.split(/\r?\n/).map((line) => line.trim()).filter(Boolean));
         }
         if (row === null) {
           acc.push(part);
-          unplacedSegment.push(chunk.pageChunkOrder == null);
           return acc;
         }
         acc[into] += "\n" + row;
         // Only the first line of a possible heading joins the table; its body is read alone.
         const rest = part.trimStart().slice(row.length);
-        if (rest.trim()) {
-          acc.push(rest);
-          unplacedSegment.push(chunk.pageChunkOrder == null);
-        }
+        if (rest.trim()) acc.push(rest);
         return acc;
       }, []);
     const found = segments.map((segment) => diagnosticRowScope(segment, question)).filter((scope) => scope !== null);
@@ -991,6 +986,9 @@ const RESTRICTION_FRAMING = new Set("warning caution danger notice note importan
 const ORDERING_WORDS = new Set(("after before until unless when whenever while if once only first then except without never not no " +
   "rather instead skip skipping even regardless afterwards afterward later now immediately live energized powered").split(" "));
 
+// Words a sentence may add around what the page prints: advice framing and the verb "to be".
+const SENTENCE_FRAMING = new Set("you should must need to make sure that please always be is are it this do".split(" "));
+
 // A statement worded as a rule rather than a description.
 const RULE_RE = /\b(?:do\s+not|don't|never|must\s+not|shall\s+not|should\s+not|may\s+not|only\s+(?:after|when|once|if|while|with))\b/i;
 // Words that turn a stated condition around ("now rather than only after isolating power").
@@ -1199,19 +1197,42 @@ export function diagnosticRowSupportGaps(
     }
     return found;
   };
-  const dropsPageRestriction = (region: string, pageKey: string): boolean => {
-    const said = supportTerms(region);
-    return restrictionsOn(pageKey).some((statement) => {
-      const subject = supportTerms(statement).filter((term) => termOnPage(term, stepTerms));
-      const names = (text: readonly string[]): boolean => text.some((term) => termOnPage(term, subject));
-      // The restriction is in play once any sentence of the answer names its subject. From then on
-      // a sentence naming the subject, or ordering, conditioning or negating anything ("do it
-      // before isolating"), must state the restriction itself: one sentence's quote never covers
-      // another sentence's instruction (#6430 R6 F1).
-      if (!names(said) && !(answerRegions.some((other) => names(supportTerms(other))) &&
-        faultClause(region).split(" ").some((word) => ORDERING_WORDS.has(word)))) return false;
-      return !keepsRestriction(region, statement, keptTerms);
-    });
+  // Which sentences of the answer are read under a page: their own markers, or the answer's.
+  const underPage = (region: string, pageKey: string): boolean => {
+    const own = [...region.matchAll(MARKER_RE)].map((match) => match[1]);
+    return (own.length > 0 ? own : answerIds).some((id) => pageKeys[Number(id) - 1] === pageKey);
+  };
+  const heldPages = new Map<string, boolean>();
+  /** The answer breaks a restriction of this page (#6430 R6 F1). A restriction is in play once a
+   *  sentence names its subject. Then, on that page:
+   *   - every restriction in play is stated by some sentence;
+   *   - a sentence that names a subject, or orders, conditions or negates anything, states one itself:
+   *     a quote in one sentence never covers an instruction in another;
+   *   - no sentence adds a word that the selected row, the question and the restrictions do not
+   *     print ("with the supply on", "and restoring it"). What may be said is listed, not what may not. */
+  const dropsPageRestriction = (pageKey: string): boolean => {
+    const cached = heldPages.get(pageKey);
+    if (cached !== undefined) return cached;
+    const sentences = answerRegions.filter((region) => underPage(region, pageKey) && supportTerms(region).length + faultClause(region).length > 0);
+    const subjectOf = (statement: string): string[] => supportTerms(statement).filter((term) => termOnPage(term, stepTerms));
+    const names = (region: string, statement: string): boolean => supportTerms(region).some((term) => termOnPage(term, subjectOf(statement)));
+    const inPlay = restrictionsOn(pageKey).filter((statement) => sentences.some((region) => names(region, statement)));
+    let held = false;
+    if (inPlay.length > 0) {
+      const keeps = (region: string): boolean => inPlay.some((statement) => keepsRestriction(region, statement, keptTerms));
+      const printed = new Set(faultClause([...own, question, ...inPlay].join(" ")).split(" "));
+      const allowed = (word: string): boolean => SENTENCE_FRAMING.has(word) || /^\d+$/.test(word) ||
+        [...printed].some((p) => p === word || termOnPage(word, [p])) || termOnPage(word, DIAGNOSTIC_CONTEXT_TERMS);
+      held = !inPlay.every((statement) => sentences.some((region) => keepsRestriction(region, statement, keptTerms))) ||
+        sentences.some((region) => {
+          const words = faultClause(region).split(" ").filter(Boolean);
+          if (!words.every(allowed)) return true;
+          const instructs = inPlay.some((statement) => names(region, statement)) || words.some((word) => ORDERING_WORDS.has(word));
+          return instructs && !keeps(region);
+        });
+    }
+    heldPages.set(pageKey, held);
+    return held;
   };
   for (const [start, end] of regions(answer)) {
     const region = answer.slice(start, end);
@@ -1231,7 +1252,7 @@ export function diagnosticRowSupportGaps(
     const prohibited = (claim !== "" && ids.some((id) =>
       pageProhibits(claim, originalPages.get(pageKeys[Number(id) - 1] ?? "") ?? []))) ||
       // A sentence with no marker of its own is read under the answer's citations (#6430 R6).
-      (ids.length > 0 ? ids : answerIds).some((id) => dropsPageRestriction(region, pageKeys[Number(id) - 1] ?? ""));
+      (ids.length > 0 ? ids : answerIds).some((id) => dropsPageRestriction(pageKeys[Number(id) - 1] ?? ""));
     if (wrongState || prohibited || (wrongRow && !separatelySupported)) {
       for (const id of ids.length > 0 ? ids : [""]) gaps.set(id, { citationId: id, reason: "row" });
     }

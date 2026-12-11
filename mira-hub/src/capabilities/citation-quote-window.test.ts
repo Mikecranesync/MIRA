@@ -428,7 +428,7 @@ describe("G01 diagnostic row boundaries", () => {
     // Controls: the answer stating the page's prohibition stands; an unrelated restriction, one on
     // another page, and a negation in a neighboring list item are no veto.
     for (const qualified of ["Do not check the input fuses while the drive is powered [1].",
-      "F004: do not check the input fuses while the drive is powered; isolate it first [1]."]) {
+      "F004: do not check the input fuses while the drive is powered [1]."]) {
       expect(citationSupportGaps(qualified, [table, restriction], f004Question), qualified).toEqual([]);
     }
     // A condition of the draft's own is not the page's prohibition: it can say the opposite (#6430 R6).
@@ -589,13 +589,36 @@ describe("G01 diagnostic row boundaries", () => {
       expect(citationSupportGaps(answer, chunks, f004Question), answer).toEqual([]);
     }
     for (const extra of ["The input fuses should be checked before power is isolated.", "The input fuses should be checked before power is isolated [1].",
-      "Do it before isolating.", "Then do it live.", "Check them live [1].", "The fuses are in the lower cabinet [1]."]) {
+      "Do it before isolating.", "Then do it live.", "Check them live [1].", "The fuses are in the lower cabinet [1].",
+      // no listed ordering word and no subject: held for adding what the page does not print
+      "Check them with the supply on.", "Leave the power on for this [1].", "Do this with the drive running.",
+      // only words the page prints: the bare step again, and the printed words in another order
+      "Check the input fuses [1].", "Do this only after power [1].", "Isolating power only after this [1]."]) {
       // Precondition: without the restriction on the page the pair stands, so the hold below is the restriction's.
       expect(diagnosticRowSupportGaps(`Check the input fuses [1]. ${extra}`, [table], [table], f004Question), extra).toEqual([]);
       for (const answer of [`${quoted} ${extra}`, `${extra} ${quoted}`]) {
         expect(citationSupportGaps(answer, chunks, f004Question), answer).toContainEqual(expect.objectContaining({ reason: "row" }));
         expect(diagnosticRowSupportGaps(answer, chunks, [table], f004Question), answer).toContainEqual(expect.objectContaining({ reason: "row" }));
       }
+    }
+  });
+
+  it("holds a tail added to a quoted restriction, and asks for every restriction in play (#6430 R6 F1)", () => {
+    const table = { content: "F003 Power Loss Replace the line reactor.\nF004 UnderVoltage Check the input fuses.\nF005 OverVoltage Extend deceleration time.", sourcePage: 2, sourceUrl: "manual.pdf" };
+    const precondition = { ...table, content: "Check the input fuses only after isolating power." };
+    const prohibition = { ...table, content: "Do not check the input fuses while the drive is powered." };
+    const quoted = "Check the input fuses only after isolating power [1].";
+    const forbidden = "Do not check the input fuses while the drive is powered [1].";
+    expect(citationSupportGaps("Check the input fuses only after isolating power and restoring it [1].", [table, precondition], f004Question))
+      .toContainEqual(expect.objectContaining({ reason: "row" }));
+    // Control: advice framing around the quote stands.
+    expect(citationSupportGaps("You should make sure that you check the input fuses only after isolating power [1].", [table, precondition], f004Question)).toEqual([]);
+    // Two restrictions on one step: each stated in its own sentence stands; either alone is held.
+    const both = [table, precondition, prohibition];
+    expect(citationSupportGaps(`${quoted} ${forbidden}`, both, f004Question)).toEqual([]);
+    expect(citationSupportGaps(`${forbidden} ${quoted}`, both, f004Question)).toEqual([]);
+    for (const answer of [quoted, forbidden]) {
+      expect(citationSupportGaps(answer, both, f004Question), answer).toContainEqual(expect.objectContaining({ reason: "row" }));
     }
   });
 
@@ -615,6 +638,18 @@ describe("G01 diagnostic row boundaries", () => {
       }
       for (const own of ["This indicates a configuration fault [1].", "This indicates a hardware fault [1]."]) {
         expect(citationSupportGaps(own, chunks, scyQuestion), own).toEqual([]);
+      }
+    }
+    // One header without a printed position: where its rows start is unknown, so no row on the
+    // page that both headers fit is put under either, in either direction, printed or shuffled.
+    for (const drop of [0, 3]) {
+      const all = [...first, ...second].map((chunk, index) => index === drop ? at(chunk.content, null) : chunk);
+      for (const chunks of [all, [all[4], all[2], all[3], all[1], all[5], all[0]]]) {
+        const scoped = diagnosticEvidence(chunks, scyQuestion).map((c) => c.content).join("\n");
+        expect(scoped, `header ${drop}`).not.toMatch(/Self-test|Module stopped|Configuration fault|Hardware fault/);
+        for (const answer of ["This indicates the self-test is running [1].", "The module is stopped [1].", "This indicates a hardware fault [1]."]) {
+          expect(citationSupportGaps(answer, chunks, scyQuestion), `header ${drop} / ${answer}`).toContainEqual({ citationId: "1", reason: "row" });
+        }
       }
     }
     // No printed position anywhere and two headers that fit: no row is put under either header,
