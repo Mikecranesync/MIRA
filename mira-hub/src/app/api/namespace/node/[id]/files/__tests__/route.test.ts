@@ -203,6 +203,46 @@ describe("GET /api/namespace/node/[id]/files — merge + filing-cabinet dedupe",
   });
 });
 
+describe("GET /api/namespace/node/[id]/files — pdf flag (#6511/#6512)", () => {
+  it("flags only PDF or generic-type rows whose bytes carry a PDF header", async () => {
+    vi.mocked(sessionOr401).mockResolvedValue(goodSession);
+    const row = (id: string, mime_type: string, pdf: boolean) => ({
+      id, filename: `${id}.x`, mime_type, size_bytes: "10", source: "direct",
+      created_at: "2026-12-11T00:00:00Z", upload_id: null, verified: false, pdf,
+    });
+    const direct = [
+      row("typed-pdf", "application/pdf", true),
+      row("generic-pdf", "application/octet-stream", true),
+      row("text-quoting-header", "text/plain", true),
+      row("image-quoting-header", "image/png", true),
+      row("pdf-type-text-bytes", "application/pdf", false),
+    ];
+    const client = {
+      query: vi.fn()
+        .mockResolvedValueOnce({ rows: [{ id: VALID_UUID }] })
+        .mockResolvedValueOnce({ rows: direct }),
+    };
+    // Run the real callback so the row mapping under test executes.
+    vi.mocked(withTenantContext).mockImplementation(
+      async (_t: string, fn: (c: never) => Promise<unknown>) => fn(client as never),
+    );
+    vi.mocked(pool.query).mockResolvedValue({ rows: [] } as never);
+
+    const res = await GET(makeReq(), makeParams(VALID_UUID));
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { files: Array<{ id: string; pdf: boolean }> };
+    expect(client.query).toHaveBeenCalledTimes(2);
+    const flags = Object.fromEntries(body.files.map((f) => [f.id, f.pdf]));
+    expect(flags).toEqual({
+      "typed-pdf": true,
+      "generic-pdf": true,
+      "text-quoting-header": false,
+      "image-quoting-header": false,
+      "pdf-type-text-bytes": false,
+    });
+  });
+});
+
 describe("POST /api/namespace/node/[id]/files — originals are parked, never lost", () => {
   const makePostReq = (filename: string, type: string) => {
     const fd = new FormData();

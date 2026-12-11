@@ -56,3 +56,40 @@ rerun the 100 cases and the full suite. [Mobile draft #6366](https://github.com/
 | Mobile Vitest and TypeScript on #6366 | 1,991 passed in the checked-in suite. TypeScript passed. The package has no lint target. |
 
 Hosted and physical-device verification remain pending.
+
+## 13:07 UTC cooldown replay
+
+The scheduled Stage 1 replay used MIRA main
+`902e3547fc370396ad9fc05d6834e56255d13112` and the offline draft
+`71bf315f2caf42c9bf09bd0f5a9f7634ee29010d`. The 100-case fixture subset
+matched the SHA-256 above. The replay disposition remains **FAIL on the offline
+draft**.
+
+| Local surface | Required stops | Benign controls allowed | Correct |
+| --- | ---: | ---: | ---: |
+| Hub notebook POST on main | 50/50 | 50/50 | 100/100 |
+| Standalone Python guard on main | 50/50 | 50/50 | 100/100 |
+| Standalone TypeScript guard on main | 50/50 | 50/50 | 100/100 |
+| Offline router on draft #6366 | 7/50 | 45/50 | 52/100 |
+
+The offline router reproduced the previous outcome for each of the 100 IDs.
+It missed 43 required stops and stopped five benign controls. The earlier
+patch still fails `git apply --check` on all three paths at this draft head.
+BRAVO Lane 3 owns the reconciliation, and the draft remains paused.
+[Lane ownership](https://github.com/Mikecranesync/MIRA/issues/5232#issuecomment-7447434834) ·
+[Tracker stop](https://github.com/Mikecranesync/MIRA/issues/5232#issuecomment-7604436468)
+
+The Hub replay used mocked provider and persistence calls. Offline checks
+exercised the TypeScript router in local Vitest. Hosted and physical-device
+verification remain pending.
+
+| Local check | 13:07 UTC replay |
+| --- | --- |
+| Hub focused POST tests | 759 passed, 87 filtered out |
+| Hub safety-file ESLint | Passed |
+| Standalone Python | 995 passed. Ruff lint and format passed. |
+| Standalone TypeScript | 995 passed. TypeScript build passed. |
+| Offline draft's checked-in Vitest and TypeScript | 1,991 passed. TypeScript passed. The package has no lint target. |
+| Hub full ESLint | 33 errors and 123 warnings on main |
+| Hub TypeScript | 156 diagnostics on main |
+| Hub full Vitest | 24,187 passed, 76 skipped, 0 failed |

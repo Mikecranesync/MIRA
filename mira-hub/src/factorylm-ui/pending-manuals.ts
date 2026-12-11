@@ -34,6 +34,18 @@ type SourceRef = { docId: string; fileId: string | null };
 export type FiledManual = { fileId: string; filename: string; indexed: boolean };
 
 /**
+ * Whether the stored bytes are a PDF, as the node file list reads them (`pdf`:
+ * a PDF header in the first 1024 bytes). Neither the stored type nor the name
+ * is proof: a browser that sends no type stores a PDF as
+ * application/octet-stream (#5315), identical bytes reuse the row first parked
+ * under another name such as manual.bin (#6511), and a text note saved as
+ * manual.pdf carries a PDF name and type over text bytes (#6512).
+ */
+function storedAsPdf(row: Record<string, unknown>): boolean {
+  return row.pdf === true;
+}
+
+/**
  * PDFs filed on the project's node (the node file list is the durable filing
  * record: the node itself or a workspace_file_links row) that are not one of
  * its sources by file id. Eligibility is filing, never the stored file's age:
@@ -47,7 +59,7 @@ export function filedManuals(body: unknown, sources: readonly SourceRef[]): File
   const out: FiledManual[] = [];
   for (const raw of files) {
     const f = (raw ?? {}) as Record<string, unknown>;
-    if (typeof f.id !== "string" || !f.id || f.source !== "direct" || f.mime_type !== "application/pdf") continue;
+    if (typeof f.id !== "string" || !f.id || f.source !== "direct" || !storedAsPdf(f)) continue;
     if (sourceFiles.has(f.id)) continue;
     const filename = typeof f.filename === "string" && f.filename ? f.filename : "Document";
     out.push({ fileId: f.id, filename, indexed: f.indexed === true });
