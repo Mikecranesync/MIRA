@@ -16,11 +16,11 @@ describe("photo vocabulary reaches the real selected-manual recall lane", () => 
     const question = "Does this help?";
     const q = buildRetrievalQuery(question, [], "LCD display shows PERI, RD and 1.");
     const baselineChunks = await retrieveNodeChunks({ query } as unknown as PoolClient, "tenant-1", q, {
-      nodeId: "node-1", docIds: [docId], rawQuery: question, validatedDocScope: true,
+      nodeId: "node-1", unsPath: null, docIds: [docId], rawQuery: question, validatedDocScope: true,
     });
     expect(baselineChunks.some(c => c.sourcePage === 18)).toBe(false);
     const chunks = await retrieveNodeChunks({ query } as unknown as PoolClient, "tenant-1", q, {
-      nodeId: "node-1", docIds: [docId], rawQuery: question, validatedDocScope: true,
+      nodeId: "node-1", unsPath: null, docIds: [docId], rawQuery: question, validatedDocScope: true,
       includeQueryRecall: true,
     });
     expect(chunks.some(c => c.sourcePage === 18)).toBe(true);
@@ -40,7 +40,7 @@ it.each(["Does this help?", "What am I looking at, and what should I check?"].fl
   const query = vi.fn(async (sql: string) => ({ rows: sql.includes("replace(plainto_tsquery") ? [readout, ...competitors] : [] }));
   const q = buildRetrievalQuery(question, [], observation);
   const chunks = await retrieveNodeChunks({ query } as unknown as PoolClient, "tenant-1", q, {
-    nodeId: "node-1", docIds: [docId], rawQuery: question, validatedDocScope: true, includeQueryRecall: true,
+    nodeId: "node-1", unsPath: null, docIds: [docId], rawQuery: question, validatedDocScope: true, includeQueryRecall: true,
   });
   expect(chunks.some(c => c.sourcePage === 18)).toBe(true);
 });
@@ -58,7 +58,7 @@ it.each(["Does this help?", "What am I looking at, and what should I check?"].fl
   const query = vi.fn(async (sql: string, params?: unknown[]) => ({ rows: sql.includes("replace(plainto_tsquery") ? /ovA/.test(String(params?.[1] ?? "")) ? [readout, ...competitors] : competitors : [] }));
   const q = buildRetrievalQuery(question, [], observation);
   const chunks = await retrieveNodeChunks({ query } as unknown as PoolClient, "tenant-1", q, {
-    nodeId: "node-1", docIds: [docId], rawQuery: question, validatedDocScope: true, includeQueryRecall: true,
+    nodeId: "node-1", unsPath: null, docIds: [docId], rawQuery: question, validatedDocScope: true, includeQueryRecall: true,
   });
   expect(chunks.some(c => c.sourcePage === 18)).toBe(true);
 });
@@ -71,7 +71,7 @@ it.each([["Does this help?", "LCD display shows ovA. A sticker below the LCD dis
   const query = vi.fn(async (sql: string) => ({ rows: sql.includes("replace(plainto_tsquery") ? [readout, ...competitors] : [] }));
   const q = buildRetrievalQuery(question, [], observation);
   const chunks = await retrieveNodeChunks({ query } as unknown as PoolClient, "tenant-1", q, {
-    nodeId: "node-1", docIds: [docId], rawQuery: question, validatedDocScope: true, includeQueryRecall: true,
+    nodeId: "node-1", unsPath: null, docIds: [docId], rawQuery: question, validatedDocScope: true, includeQueryRecall: true,
   });
   expect(chunks.some(c => c.sourcePage === 18)).toBe(true);
 });
@@ -92,7 +92,7 @@ it.each(["Does this help?", "What am I looking at, and what should I check?"].fl
     });
     const q = buildRetrievalQuery(question, [], observation);
     const chunks = await retrieveNodeChunks({ query } as unknown as PoolClient, "tenant-1", q, {
-      nodeId: "node-1", docIds: [docId], rawQuery: question, validatedDocScope: true, includeQueryRecall: true,
+      nodeId: "node-1", unsPath: null, docIds: [docId], rawQuery: question, validatedDocScope: true, includeQueryRecall: true,
     });
     expect(chunks.some(c => c.sourcePage === 18)).toBe(true);
     const exact = query.mock.calls.find(([sql]) => sql.includes("content ~* ANY"));
@@ -116,7 +116,7 @@ it.each(["Does this help?", "What am I looking at, and what should I check?"].fl
   });
   const q = buildRetrievalQuery(question, [], observation);
   const chunks = await retrieveNodeChunks({ query } as unknown as PoolClient, "tenant-1", q, {
-    nodeId: "node-1", docIds: [docId], rawQuery: question, validatedDocScope: true, includeQueryRecall: true,
+    nodeId: "node-1", unsPath: null, docIds: [docId], rawQuery: question, validatedDocScope: true, includeQueryRecall: true,
   });
   expect(chunks.some(c => c.sourcePage === 18)).toBe(true);
 });
@@ -135,7 +135,7 @@ it.each(["Does this help?", "What am I looking at, and what should I check?"].fl
   });
   const q = buildRetrievalQuery(question, [], observation);
   const chunks = await retrieveNodeChunks({ query } as unknown as PoolClient, "tenant-1", q, {
-    nodeId: "node-1", docIds: [docId], rawQuery: question, validatedDocScope: true, includeQueryRecall: true,
+    nodeId: "node-1", unsPath: null, docIds: [docId], rawQuery: question, validatedDocScope: true, includeQueryRecall: true,
   });
   expect(chunks.some(c => c.sourcePage === 18)).toBe(true);
 });

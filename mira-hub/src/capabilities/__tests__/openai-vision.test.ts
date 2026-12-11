@@ -18,7 +18,7 @@
 // look-route provider pick is pinned next door in look-vision-provider.test.ts.
 // Run: cd mira-hub && npx vitest run src/capabilities/__tests__/openai-vision
 
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from "vitest";
 import {
   OpenAIVisionRecognizer,
   TogetherVisionRecognizer,
@@ -50,7 +50,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function bodyOf(fetchMock: ReturnType<typeof vi.spyOn>, call = 0): Record<string, unknown> {
+function bodyOf(fetchMock: MockInstance<typeof fetch>, call = 0): Record<string, unknown> {
   return JSON.parse(String(fetchMock.mock.calls[call]?.[1]?.body)) as Record<string, unknown>;
 }
 

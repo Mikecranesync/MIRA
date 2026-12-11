@@ -49,6 +49,7 @@ export function PendingManuals({ notebookId, nodeId, sources, approved, onAttach
   useEffect(() => { attachedDocs.current = outstandingAttached(attachedDocs.current, sources); }, [sources]);
   /** Files sent with Upload again in this project that the server is still reading (#5322). */
   const retried = useRef(new Set<string>());
+  const [retrySnapshot, setRetrySnapshot] = useState<{ notebookId: string; files: ReadonlySet<string> } | null>(null);
   useEffect(() => { retried.current = new Set(); attachedDocs.current = new Set(); }, [notebookId]);
   const names = useRef(new Map<string, string>());
   const [busy, setBusy] = useState<string | null>(null);
@@ -66,6 +67,7 @@ export function PendingManuals({ notebookId, nodeId, sources, approved, onAttach
         setFailed(Object.fromEntries(r.failed.map((f) => [f.fileId, f.message])));
         if (r.attached.length) {
           settleAttachments(r, attachedDocs.current, retried.current);
+          setRetrySnapshot({ notebookId, files: new Set(retried.current) });
           for (const id of r.attached) addNotice(id, names.current.get(id) ?? "Document");
           latest.current.onAttached(r.attached);
         }
@@ -106,12 +108,14 @@ export function PendingManuals({ notebookId, nodeId, sources, approved, onAttach
       // The tap approved this file for this project (#5322): follow the id the
       // server is reading, which differs from the row's when another copy was picked.
       retried.current.add(r.fileId ?? p.fileId);
+      setRetrySnapshot({ notebookId, files: new Set(retried.current) });
       setRun((n) => n + 1);
     }
     else setFailed((f) => ({ ...f, [p.fileId]: r.message }));
   }, [notebookId, nodeId, addNotice]);
 
   if (pending.length === 0 && added.length === 0 && status !== "error") return null;
+  const displayApprovals = approvedFiles(approved, retrySnapshot?.notebookId === notebookId ? retrySnapshot.files : []);
   const again = <button type="button" style={btn} onClick={() => setRun((n) => n + 1)}>Check again</button>;
   return (
     <section aria-label="Project documents not searchable yet" data-testid="pending-manuals" style={box}>
@@ -119,7 +123,7 @@ export function PendingManuals({ notebookId, nodeId, sources, approved, onAttach
       {pending.map((p) => (
         <p key={p.fileId} style={{ margin: "4px 0" }}>
           {p.state === "reading"
-            ? <>{p.filename} is saved here and still being read. It is not searchable yet.{approvedFiles(approved, retried.current).has(p.fileId) ? " It is added as a source when it is ready." : " Once readable, add it as a source here."}</>
+            ? <>{p.filename} is saved here and still being read. It is not searchable yet.{displayApprovals.has(p.fileId) ? " It is added as a source when it is ready." : " Once readable, add it as a source here."}</>
             : p.state === "unread"
               ? <>{p.filename} is saved here but wasn&apos;t read, so it is not searchable.{busy === p.fileId
                   ? " Uploading…"

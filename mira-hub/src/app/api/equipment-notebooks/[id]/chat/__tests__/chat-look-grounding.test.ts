@@ -20,6 +20,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
+import type { buildRequestBody } from "@/lib/inference/canonical-cascade";
 
 const TENANT = "11111111-1111-4111-8111-111111111111";
 const NB = "22222222-2222-4222-8222-222222222222";
@@ -92,7 +93,7 @@ vi.mock("@/lib/inference/persist-usage", () => ({ persistTurnUsage: vi.fn(async 
 const seamMock = vi.hoisted(() => ({
   canonicalSeamEnabled: vi.fn(() => true),
   canonicalProviders: vi.fn(() => [{ name: "groq", url: "https://x/y", key: "k", model: "m" }]),
-  buildRequestBody: vi.fn(() => ({})),
+  buildRequestBody: vi.fn<typeof buildRequestBody>(() => ({})),
   maxOutputTokens: vi.fn(() => 1000),
   routeReasonFor: vi.fn(() => "ok"),
   exhaustedUsage: vi.fn(() => ({ status: "error" })),
@@ -344,10 +345,13 @@ describe("#3788 — a verified photo's observation reaches the model's user cont
     // file mocks the canonical-seam `buildRequestBody` to `{}`, so the
     // actually-sent messages are read from its call args (2nd param), not
     // from the (stubbed-away) fetch request body.
-    const sentMessages = seamMock.buildRequestBody.mock.calls[0]?.[1] as
-      | Array<{ role: string; content: string }>
-      | undefined;
-    const system = (sentMessages ?? []).filter((m) => m.role === "system").map((m) => m.content).join("\n");
+    const sentMessages = seamMock.buildRequestBody.mock.calls[0]?.[1];
+    expect(sentMessages).toBeDefined();
+    const system = sentMessages
+      ?.filter((message) => typeof message === "object" && message !== null && "role" in message && "content" in message)
+      .filter((message) => message.role === "system")
+      .map((message) => message.content)
+      .join("\n");
     expect(system).not.toContain("ELECTRICAL SAFETY: High-Voltage Energized Work");
   });
 

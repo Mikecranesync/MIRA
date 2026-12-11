@@ -621,7 +621,11 @@ describe("LOOK conversation association without completed chat turns", () => {
     const notebook = { id: "a55e7a11-0000-4000-8000-000000000077", nodeId: ASSET_A1, displayName: "retry test" };
     const scope = { notebookId: notebook.id, ownerUserId: "retry-tech", threadId: "retry-thread" };
     const docId = "d4643000-0000-4000-8000-000000000077";
-    const original = await recordLookObservation({ tenantId: TENANT_A, fileId, text: "-F53.3 /150", createdBy: scope.ownerUserId, notebookId: notebook.id, threadId: scope.threadId });
+    const original = await recordLookObservation({
+      tenantId: TENANT_A, fileId, photoHash: "retry-photo", text: "-F53.3 /150",
+      model: "fixture", capturedAt: "2026-09-24T12:00:00Z",
+      createdBy: scope.ownerUserId, notebookId: notebook.id, threadId: scope.threadId,
+    });
     await q("INSERT INTO equipment_notebooks (id,tenant_id,display_name,node_id) VALUES ($1,$2,'retry test',$3)", [notebook.id,TENANT_A,notebook.nodeId]);
     await q("INSERT INTO namespace_direct_uploads (id,tenant_id,filename,mime_type) VALUES ($1,$2,'retry.jpg','image/jpeg')", [fileId,TENANT_A]);
     await q("INSERT INTO workspace_file_links (tenant_id,file_id,target_type,target_id,role) VALUES ($1,$2,'equipment_notebook',$3,'photo')", [TENANT_A,fileId,notebook.id]);
@@ -664,7 +668,15 @@ describe("LOOK conversation association without completed chat turns", () => {
     for (const doc of docs) await q("INSERT INTO hub_uploads (id,tenant_id,filename,status,provider) VALUES ($1,$2,'reading.txt','parsed','itest')", [doc,TENANT_A]);
     try {
       const observations = [];
-      for (const scope of [a,b]) observations.push(await recordLookObservation({ tenantId:TENANT_A,fileId,text:"-F53.3 /150",createdBy:scope.ownerUserId,notebookId:nb,threadId:scope.threadId }));
+      const photo = {
+        tenantId: TENANT_A, fileId, photoHash: "publication-photo", model: "fixture",
+        capturedAt: "2026-09-24T12:00:00Z", notebookId: nb,
+      };
+      for (const scope of [a, b]) {
+        observations.push(await recordLookObservation({
+          ...photo, text: "-F53.3 /150", createdBy: scope.ownerUserId, threadId: scope.threadId,
+        }));
+      }
       const correct = (scope: typeof a, observationId: string, value: string) => correctVisualObservations({ tenantId:TENANT_A,boundEntityId:null,fileId,correctedBy:scope.ownerUserId,conversation:scope,corrections:[{observationId,value}] });
       const ra = await correct(a, observations[0]!.observationId, "-F55.3 /150");
       const loadedA = await withTenantContext(TENANT_A,c=>loadVisualEvidenceForPhoto(c,TENANT_A,fileId,a));
@@ -674,7 +686,10 @@ describe("LOOK conversation association without completed chat turns", () => {
       const publish = (scope: typeof a, id: string, doc: string) => attachSource(TENANT_A,nb,doc,{originFileId:fileId,addedBy:scope.ownerUserId,reviewedPhoto:{observationId:id,threadId:scope.threadId}});
       // A later model LOOK must not replace a committed review while B's
       // source materialization is pending, even though its observation is new.
-      const late = await recordLookObservation({tenantId:TENANT_A,fileId,text:"model reread",createdBy:"tech-c",notebookId:nb,threadId:"conversation-c"});
+      const late = await recordLookObservation({
+        ...photo, text: "model reread", capturedAt: "2026-09-24T12:01:00Z",
+        createdBy: "tech-c", threadId: "conversation-c",
+      });
       expect(await attachSource(TENANT_A,nb,docs[0],{originFileId:fileId,addedBy:"tech-c",candidatePhoto:{observationId:late!.observationId,threadId:"conversation-c"},reuseVisibleOrigin:true})).toEqual({ok:false,error:"photo_review_conflict"});
       expect((await publish(b,rb.corrected[0].replacementId,docs[1])).ok).toBe(true);
       expect(await publish(a,loadedA!.observationId,docs[0])).toEqual({ok:false,error:"photo_review_conflict"});
@@ -695,7 +710,12 @@ describe("LOOK conversation association without completed chat turns", () => {
   it("print correction preserves original, rejects foreign scope, and recalls exact punctuation with hazards", async () => {
     const fileId = "f11e0000-0000-4000-8000-000000000088";
     const scope = { notebookId: ASSET_A1, ownerUserId: "print-tech", threadId: "print-thread" };
-    const reading = await recordLookObservation({ tenantId: TENANT_A, fileId, text: "-F53.3 /150", createdBy: scope.ownerUserId, notebookId: scope.notebookId, threadId: scope.threadId, hazards: [{ code: "arcing", confidence: 0.99 }] });
+    const reading = await recordLookObservation({
+      tenantId: TENANT_A, fileId, photoHash: "print-photo", text: "-F53.3 /150",
+      model: "fixture", capturedAt: "2026-09-24T12:00:00Z",
+      createdBy: scope.ownerUserId, notebookId: scope.notebookId, threadId: scope.threadId,
+      hazards: [{ code: "arcing", confidence: 0.99 }],
+    });
     expect(reading).not.toBeNull();
     await q("INSERT INTO namespace_direct_uploads (id, tenant_id, filename, mime_type) VALUES ($1, $2, 'print.jpg', 'image/jpeg') ON CONFLICT (id) DO NOTHING", [fileId, TENANT_A]);
     await q("INSERT INTO workspace_file_links (tenant_id, file_id, target_type, target_id, role) VALUES ($1, $2, 'equipment_notebook', $3, 'photo') ON CONFLICT DO NOTHING", [TENANT_A, fileId, scope.notebookId]);

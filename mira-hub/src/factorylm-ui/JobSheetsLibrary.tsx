@@ -104,15 +104,10 @@ export function JobSheetsLibrary({ onClose, initialMode = "browse" }: JobSheetsL
   // list row — this tracks which sheet's recipe is currently open for review.
   const [reviewingId, setReviewingId] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    setLoadError(null);
-    const list = await apiListJobSheetTemplates();
-    if (list === null) {
-      setLoadError("Job sheets could not be loaded.");
-      return;
-    }
-    setSheets(list);
-  }, []);
+  const load = useCallback(() => apiListJobSheetTemplates().then((list) => {
+    setLoadError(list === null ? "Job sheets could not be loaded." : null);
+    if (list !== null) setSheets(list);
+  }), []);
 
   useEffect(() => {
     void load();
@@ -178,6 +173,7 @@ export function JobSheetsLibrary({ onClose, initialMode = "browse" }: JobSheetsL
     setSaveResults(results);
     setSaveSuccess(successes);
     setSaving(false);
+    setLoadError(null);
     await load();
   }, [preview, saveRequestIds, saveResults, saveSuccess, load]);
 
@@ -196,6 +192,7 @@ export function JobSheetsLibrary({ onClose, initialMode = "browse" }: JobSheetsL
           return;
         }
         setReviewingId(null);
+        setLoadError(null);
         await load();
       } catch {
         setActionError("No reply from the server.");

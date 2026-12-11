@@ -13,8 +13,9 @@
  * technician-CONFIRMED asset binding that matches what the client asked about;
  * a client-supplied asset id is a request, not truth.
  */
-import { beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
+import { assert, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { NextRequest, NextResponse } from "next/server";
+import type { recordTurn } from "@/lib/equipment-notebooks";
 
 const TENANT = "11111111-1111-4111-8111-111111111111";
 const OTHER_TENANT = "99999999-9999-4999-8999-999999999999";
@@ -35,7 +36,7 @@ const nbMock = vi.hoisted(() => ({
   validateChatSources: vi.fn(),
   getNotebook: vi.fn(),
   resolveBoundAsset: vi.fn(async (): Promise<Record<string, unknown>> => ({ state: "unbound" })),
-  recordTurn: vi.fn(async (..._args: unknown[]) => undefined),
+  recordTurn: vi.fn<typeof recordTurn>(async () => null),
   listSources: vi.fn(async () => [] as { filename: string | null }[]),
   normalizeNotebookThreadId: vi.fn((value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : null)),
   originFileIdsByDoc: vi.fn(async () => new Map<string, string>()),
@@ -207,7 +208,7 @@ describe("every persisted turn is owned by the authenticated technician", () => 
     expect(res.status).toBe(200);
     await frames(res);
     expect(nbMock.recordTurn).toHaveBeenCalledTimes(1);
-    const [tenantId, notebookId, turn] = nbMock.recordTurn.mock.calls[0] as [string, string, { ownerUserId?: string }];
+    const [tenantId, notebookId, turn] = nbMock.recordTurn.mock.calls[0];
     expect(tenantId).toBe(TENANT);
     expect(notebookId).toBe(NB);
     expect(turn.ownerUserId).toBe(USER_A);
@@ -221,7 +222,7 @@ describe("every persisted turn is owned by the authenticated technician", () => 
     );
     expect(res.status).toBe(200);
     await frames(res);
-    const turn = (nbMock.recordTurn.mock.calls[0] as unknown[])[2] as { ownerUserId?: string; threadId?: string };
+    const [, , turn] = nbMock.recordTurn.mock.calls[0];
     expect(turn.ownerUserId).toBe(USER_A);
     expect(turn.threadId).toBe("thrd_a");
   });
@@ -232,7 +233,7 @@ describe("every persisted turn is owned by the authenticated technician", () => 
     await frames(res);
     expect(fetch).toHaveBeenCalled(); // 2026-09-27: flagged turns are answered, not stopped
     expect(nbMock.recordTurn).toHaveBeenCalledTimes(1);
-    const turn = (nbMock.recordTurn.mock.calls[0] as unknown[])[2] as { ownerUserId?: string };
+    const [, , turn] = nbMock.recordTurn.mock.calls[0];
     expect(turn.ownerUserId).toBe(USER_A);
   });
 
@@ -245,7 +246,7 @@ describe("every persisted turn is owned by the authenticated technician", () => 
     expect(res.status).toBe(200);
     await frames(res);
     expect(fetch).not.toHaveBeenCalled();
-    const turn = (nbMock.recordTurn.mock.calls[0] as unknown[])[2] as { ownerUserId?: string };
+    const [, , turn] = nbMock.recordTurn.mock.calls[0];
     expect(turn.ownerUserId).toBe(USER_A);
   });
 
@@ -257,7 +258,8 @@ describe("every persisted turn is owned by the authenticated technician", () => 
     expect(res.status).toBe(200);
     await frames(res);
     expect(fetch).toHaveBeenCalled();
-    const turn = (nbMock.recordTurn.mock.calls.at(-1) as unknown[])[2] as { ownerUserId?: string };
+    const turn = nbMock.recordTurn.mock.calls.at(-1)?.[2];
+    assert.isDefined(turn);
     expect(turn.ownerUserId).toBe(USER_A);
   });
 });
@@ -336,14 +338,14 @@ describe("machine-specific claims need a confirmed, matching asset binding", () 
     expect(system).toContain("DISPUTED");
     expect(system).not.toContain("Identity CONFIRMED");
     // And the turn is not persisted as a record about the bound machine …
-    const turn = (nbMock.recordTurn.mock.calls.at(-1) as unknown[])[2] as {
-      equipmentEntityId?: string | null;
-      evidence: Record<string, unknown>[];
-    };
+    const turn = nbMock.recordTurn.mock.calls.at(-1)?.[2];
+    assert.isDefined(turn);
     expect(turn.equipmentEntityId ?? null).toBeNull();
     // … but the dispute itself is durable: reload can say WHY attribution is
     // absent, and a client cannot erase attribution without leaving a trace.
-    const dispute = turn.evidence.find((e) => e.kind === "identity_dispute");
+    const dispute = turn.evidence.find(
+      (e) => typeof e === "object" && e !== null && "kind" in e && e.kind === "identity_dispute",
+    );
     expect(dispute).toMatchObject({ kind: "identity_dispute", requestedAssetId: OTHER_ASSET, boundAssetId: ASSET });
   });
 
@@ -389,11 +391,9 @@ describe("a zero-source SAFETY STOP is persisted like every other turn (asset sn
   };
   const SMOKE = "there is smoke coming from the drive panel";
   function lastTurn() {
-    return (nbMock.recordTurn.mock.calls.at(-1) as unknown[])[2] as {
-      equipmentEntityId?: string | null;
-      assetUnsPath?: string | null;
-      evidence: Record<string, unknown>[];
-    };
+    const turn = nbMock.recordTurn.mock.calls.at(-1)?.[2];
+    assert.isDefined(turn);
+    return turn;
   }
 
   it("carries the CONFIRMED asset snapshot — a flagged (not stopped) turn about a machine is still a record about that machine", async () => {
@@ -433,7 +433,9 @@ describe("a zero-source SAFETY STOP is persisted like every other turn (asset sn
     const turn = lastTurn();
     expect(turn.equipmentEntityId ?? null).toBeNull();
     expect(turn.answerText).toMatch(/^⚠️/);
-    expect(turn.evidence.find((e) => e.kind === "identity_dispute")).toMatchObject({
+    expect(turn.evidence.find(
+      (e) => typeof e === "object" && e !== null && "kind" in e && e.kind === "identity_dispute",
+    )).toMatchObject({
       kind: "identity_dispute", requestedAssetId: OTHER_ASSET, boundAssetId: ASSET,
     });
   });

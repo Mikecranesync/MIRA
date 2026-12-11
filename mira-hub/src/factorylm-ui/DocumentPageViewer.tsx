@@ -5,7 +5,7 @@
  * standalone tab.
  */
 import type { CSSProperties } from "react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   failureMessage,
   filenameFromDisposition,
@@ -15,7 +15,6 @@ import {
   pageToShow,
   parseViewerRequest,
   viewerMode,
-  type ViewerRequest,
 } from "./document-page-viewer-logic";
 
 type PdfDoc = Awaited<ReturnType<typeof import("unpdf").getDocumentProxy>>;
@@ -48,9 +47,22 @@ const canvasStyle: CSSProperties = { display: "block", height: "auto", boxSizing
 const PAGE_ZOOM = 1.5;
 const MAX_CANVAS_SIDE = 4096;
 
+// This standalone document gets its query at navigation. The server has no
+// browser URL; expose it after hydration without rendering a different first frame.
+const subscribeToDocumentUrl = () => () => {};
+const browserSearch = () => window.location.search;
+const serverSearch = () => null;
+const browserEmbedded = () => window.self !== window.top;
+const serverEmbedded = () => false;
+
 export function DocumentPageViewer() {
-  const [viewer, setViewer] = useState<{ request: ViewerRequest; embedded: boolean } | null>(null);
-  const [state, setState] = useState<ViewState>({ kind: "loading" });
+  const search = useSyncExternalStore(subscribeToDocumentUrl, browserSearch, serverSearch);
+  const embedded = useSyncExternalStore(subscribeToDocumentUrl, browserEmbedded, serverEmbedded);
+  const request = useMemo(() => (search === null ? null : parseViewerRequest(search)), [search]);
+  const [loadedState, setState] = useState<ViewState>({ kind: "loading" });
+  const state: ViewState = search !== null && !request
+    ? { kind: "failed", message: "No document was given to open." }
+    : loadedState;
   const [doc, setDoc] = useState<PdfDoc | null>(null);
   const [theme, setTheme] = useState<"light" | "dark">("light");
   const [zoom, setZoom] = useState(1);
@@ -85,13 +97,8 @@ export function DocumentPageViewer() {
   }, []);
 
   useEffect(() => {
-    const req = parseViewerRequest(window.location.search);
-    if (!req) {
-      setState({ kind: "failed", message: "No document was given to open." });
-      return;
-    }
-    const embedded = window.self !== window.top;
-    setViewer({ request: req, embedded });
+    if (!request) return;
+    const req = request;
     if (viewerMode(navigator.pdfViewerEnabled, { embedded, page: req.page }) === "native") {
       window.location.replace(nativeFileHref(req.fileId, null));
       return;
@@ -141,7 +148,7 @@ export function DocumentPageViewer() {
       abort.abort();
       void loaded?.destroy().catch(() => {});
     };
-  }, []);
+  }, [request, embedded]);
 
   const page = state.kind === "ready" ? state.page : 0;
   useEffect(() => {
@@ -187,7 +194,6 @@ export function DocumentPageViewer() {
     if (nextPage === current.page) return current;
     return { ...current, page: nextPage, outOfRange: false, rendered: false };
   });
-  const request = viewer?.request;
   const rendered = state.kind === "ready" && state.rendered;
   const openDocument = request ? (
     <a href={nativeFileHref(request.fileId, request.page)} style={linkStyle} target="_blank" rel="noopener noreferrer">Open document</a>
@@ -225,7 +231,7 @@ export function DocumentPageViewer() {
             <button type="button" style={button} disabled={!rendered} onClick={() => setZoom(zoom === 1 ? PAGE_ZOOM : 1)}>
               {zoom === 1 ? "Zoom in" : "Fit width"}
             </button>
-            {viewer?.embedded ? null : openDocument}
+            {embedded ? null : openDocument}
           </nav>
         </>
       ) : null}

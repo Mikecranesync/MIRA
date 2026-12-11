@@ -21,6 +21,7 @@ import {
 } from "./notebook-chat-utils";
 
 import { visualObservationCaption } from "./notebook-chat-utils";
+import type { VisualObservationEntry } from "@/lib/notebook-chat-types";
 import { ENERGIZED_ELECTRICAL_HAZARD } from "@/lib/safety-classifier";
 
 const enc = new TextEncoder();
@@ -397,7 +398,7 @@ describe("persistedTurns — reload applies the STOPPED-TURN CONTRACT", () => {
   });
 
   it("a failed or stopped answer whose row keeps the question's photo shows no Visual observation card (#4289 F4)", () => {
-    const photo = { kind: "visual_observation", fileId: "f9", capturedAt: "2026-10-05T20:00:00.000Z", provenance: "phone_photo" };
+    const photo: VisualObservationEntry = { kind: "visual_observation", fileId: "f9", capturedAt: "2026-10-05T20:00:00.000Z", provenance: "phone_photo" };
     const [, failed] = persistedTurns([{ id: "t3", question: "q", answerStatus: "error", answerText: null, evidence: [photo], basis: null }]);
     expect(failed).not.toHaveProperty("visualEvidence");
     const [, stopped] = persistedTurns([{ id: "t4", question: "q", answerStatus: "error", answerText: "The plate ", evidence: [photo], basis: null }]);

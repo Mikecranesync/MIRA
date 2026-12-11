@@ -3,12 +3,17 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import type { Pool } from "pg";
 const READY = Boolean(process.env.TEST_DATABASE_URL && process.env.TEST_DATABASE_ADMIN_URL && process.env.MIRA_TEST_DB_CONFIRM === "DISPOSABLE");
-const { testPool, adminPool, scope } = vi.hoisted(() => {
-    const { Pool: PgPool } = require("pg");
-    const scope = "auth_proof_" + require("node:crypto").randomUUID().replaceAll("-", "");
-    return { scope, testPool: new PgPool({ connectionString: process.env.TEST_DATABASE_URL, options: "-c search_path=" + scope }) as Pool, adminPool: new PgPool({ connectionString: process.env.TEST_DATABASE_ADMIN_URL, options: "-c search_path=" + scope }) as Pool };
+const { testPool, adminPool, scope } = await vi.hoisted(async () => {
+    const { Pool } = await import("pg");
+    const { randomUUID } = await import("node:crypto");
+    const scope = "auth_proof_" + randomUUID().replaceAll("-", "");
+    const options = "-c search_path=" + scope;
+    return {
+        scope,
+        testPool: new Pool({ connectionString: process.env.TEST_DATABASE_URL, options }),
+        adminPool: new Pool({ connectionString: process.env.TEST_DATABASE_ADMIN_URL, options }),
+    };
 });
 vi.mock("@/lib/db", () => ({ default: testPool }));
 import { ensureSchema, ensureUserAndTenant, findUserByEmail, createMagicToken, ensureInvitedUser } from "@/lib/users";
