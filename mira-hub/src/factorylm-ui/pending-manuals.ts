@@ -69,6 +69,22 @@ export function filedManuals(body: unknown, sources: readonly SourceRef[]): File
 }
 
 /**
+ * #6520: whether the list could not say if some filed file is a PDF (`pdf`
+ * null: its ingest record could not be read). Files that are already sources
+ * are skipped, so a lookup failure never shows an error on a project whose
+ * manuals are all attached.
+ */
+export function pdfUnknown(body: unknown, sources: readonly SourceRef[]): boolean {
+  const files = (body as { files?: unknown } | null)?.files;
+  if (!Array.isArray(files)) return false;
+  const sourceFiles = new Set(sources.map((s) => s.fileId).filter((id): id is string => !!id));
+  return files.some((raw) => {
+    const f = (raw ?? {}) as Record<string, unknown>;
+    return f.source === "direct" && typeof f.id === "string" && !sourceFiles.has(f.id) && f.pdf === null;
+  });
+}
+
+/**
  * The document behind a filed PDF, from the existing file lookup
  * (GET /api/files/{fileId} → file.uploadId, the same contract the setup sheet
  * follows), and whether the server holds a live ingest on it (file.ingesting,
@@ -142,6 +158,9 @@ export async function checkPendingManuals(
   const none: PendingCheck = { ok: false, pending: [], attached: [], attachedDocIds: [], failed: [], filenames: {} };
   const res = await call(deps, "GET", `/api/namespace/node/${encodeURIComponent(input.nodeId)}/files/`);
   if (!res.ok || stale()) return none;
+  // Unknown is not "not a PDF": report the check failed (the panel offers
+  // Check again) and keep showing what it already found, as for a failed lookup below.
+  if (pdfUnknown(res.body, input.sources)) return none;
   const filed = filedManuals(res.body, input.sources);
   const sourceDocs = new Set(input.sources.map((s) => s.docId));
   const pending: PendingManual[] = [];
