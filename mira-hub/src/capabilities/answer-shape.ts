@@ -276,7 +276,10 @@ function createSpanScanner(): { push: (delta: string) => TextSpan[]; flush: () =
           continue;
         }
         const trimmed = rest.trim();
-        const closes = trimmed.length >= fence.len && [...trimmed].every((c) => c === fence!.ch);
+        const closes =
+          indentColumns(rest) - fence.minIndent <= 3 &&
+          trimmed.length >= fence.len &&
+          [...trimmed].every((c) => c === fence!.ch);
         take("code", nl === -1 ? pending.length : nl + 1, true);
         if (closes) fence = null;
         continue;
