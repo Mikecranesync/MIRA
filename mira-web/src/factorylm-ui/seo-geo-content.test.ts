@@ -13,6 +13,7 @@ import {
   EQUIPMENT_CATALOG_CARDS,
   EQUIPMENT_GUIDES,
   KNOWLEDGE_PILLARS,
+  PACK_EQUIPMENT_GUIDES,
   PUBLISHED_EQUIPMENT_GUIDES,
 } from "./equipment-guides-data";
 import { createFactorylmMarketingRouter } from "./marketing-next";
@@ -105,11 +106,14 @@ function extractJsonLdGraph(html: string): Record<string, unknown>[] {
 describe("source-grounded content publishing system", () => {
   test("validates every published OEM equipment guide with zero schema or citation errors", () => {
     expect(EQUIPMENT_GUIDES.length).toBe(4);
-    expect(EQUIPMENT_CATALOG_CARDS.length).toBe(15);
+    expect(PACK_EQUIPMENT_GUIDES.length).toBeGreaterThanOrEqual(25);
+    expect(EQUIPMENT_CATALOG_CARDS.length).toBe(15 + PACK_EQUIPMENT_GUIDES.length);
     expect(KNOWLEDGE_PILLARS.length).toBe(7);
 
-    expect(new Set(EQUIPMENT_CATALOG_CARDS.map(({ path }) => path)).size).toBe(15);
-    expect(PUBLISHED_EQUIPMENT_GUIDES).toHaveLength(14); // PowerFlex 525 overview is a static route.
+    expect(new Set(EQUIPMENT_CATALOG_CARDS.map(({ path }) => path)).size).toBe(
+      EQUIPMENT_CATALOG_CARDS.length,
+    );
+    expect(PUBLISHED_EQUIPMENT_GUIDES).toHaveLength(14 + PACK_EQUIPMENT_GUIDES.length); // PowerFlex 525 overview is a static route.
     for (const guide of PUBLISHED_EQUIPMENT_GUIDES) {
       expect(validateEquipmentGuide(guide)).toEqual([]);
       expect(guide.title.length).toBeLessThanOrEqual(60);
@@ -117,6 +121,13 @@ describe("source-grounded content publishing system", () => {
       expect(guide.metaDescription.length).toBeLessThanOrEqual(160);
       if (guide.kind !== "fault") expect(guide.faults.length).toBeGreaterThanOrEqual(20);
       expect(guide.faqs.length).toBeGreaterThanOrEqual(3);
+    }
+    for (const guide of PACK_EQUIPMENT_GUIDES) {
+      expect(guide.source.scopeNote).toContain("not affiliated with or endorsed by");
+      for (const entry of guide.faults) {
+        expect("verbatim_excerpt" in entry).toBe(false);
+        expect("excerpt" in entry).toBe(false);
+      }
     }
   });
 
