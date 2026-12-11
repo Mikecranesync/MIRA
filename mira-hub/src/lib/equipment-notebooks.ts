@@ -17,7 +17,9 @@ import { withTenantContext } from "@/lib/tenant-context";
 import { deriveReadiness, deriveSearchable, type Readiness, type SearchableFix } from "@/lib/document-readiness";
 import { embedOnWriteEnabled } from "@/lib/node-knowledge-ingest";
 import { insertWithUniqueFallback } from "@/lib/pg-unique-retry";
+import { isManualSafetyStatementEntry, isWeakEvidenceEntry } from "@/lib/notebook-chat-types";
 import { clearConfirmedNumbers } from "@/capabilities/confirmed-numbers";
+import { isNotebookCitation, notebookTurnCitations, stripOrphanCitationMarkers } from "@/capabilities/answer-shape";
 
 /** Short disambiguator for an internal backing-node name. Never user-facing. */
 function randomSuffix(): string {
@@ -1968,20 +1970,31 @@ export async function listTurns(
         ORDER BY created_at ASC`,
       values,
     );
-    return res.rows.map((r: Record<string, unknown>) => ({
-      id: String(r.id),
-      threadId: publicThreadId(r.thread_id),
-      equipmentEntityId: r.equipment_entity_id == null ? null : String(r.equipment_entity_id),
-      question: String(r.question),
-      answerStatus: String(r.answer_status),
-      answerText: (r.answer_text as string) ?? null,
-      evidence: Array.isArray(r.evidence) ? (r.evidence as unknown[]) : [],
-      basis: (r.basis as string) ?? null,
-      createdAt: isoTimestamp(r.created_at_iso ?? r.created_at) ?? String(r.created_at),
-      ownerUserId: r.owner_user_id == null ? null : String(r.owner_user_id),
-      sharedLegacy: r.owner_user_id == null,
-      clientRequestId: r.client_request_id == null ? null : String(r.client_request_id),
-    }));
+    return res.rows.map((r: Record<string, unknown>) => {
+      const answerStatus = String(r.answer_status);
+      const evidence: unknown[] = Array.isArray(r.evidence) ? r.evidence : [];
+      const storedAnswer = r.answer_text == null ? null : String(r.answer_text);
+      const citations = notebookTurnCitations(storedAnswer, answerStatus, evidence);
+      const sourcesSuppressed = citations.length === 0 && evidence.some(isNotebookCitation);
+      const basis = (r.basis as string) ?? null;
+      return {
+        id: String(r.id),
+        threadId: publicThreadId(r.thread_id),
+        equipmentEntityId: r.equipment_entity_id == null ? null : String(r.equipment_entity_id),
+        question: String(r.question),
+        answerStatus,
+        // Older rows can carry [n] even when the saved evidence has no source n.
+        answerText: storedAnswer === null ? null : stripOrphanCitationMarkers(storedAnswer, citations),
+        evidence: sourcesSuppressed
+          ? evidence.filter((entry) => !isNotebookCitation(entry) && !isManualSafetyStatementEntry(entry) && !isWeakEvidenceEntry(entry))
+          : evidence,
+        basis: sourcesSuppressed && basis === "oem_documentation" ? "general_reasoning" : basis,
+        createdAt: isoTimestamp(r.created_at_iso ?? r.created_at) ?? String(r.created_at),
+        ownerUserId: r.owner_user_id == null ? null : String(r.owner_user_id),
+        sharedLegacy: r.owner_user_id == null,
+        clientRequestId: r.client_request_id == null ? null : String(r.client_request_id),
+      };
+    });
   });
 
   // Invariant 3 (085): persisted citations resolve their canonical origin

@@ -299,6 +299,9 @@ function rawString(raw: Record<string, unknown>, key: string): string | null {
 function unknownInteractionPart(raw: unknown): InteractionPart {
   if (typeof raw === "object" && raw !== null && !Array.isArray(raw)) {
     const r = raw as Record<string, unknown>;
+    if (r.kind === "incident_notice" && typeof r.message === "string" && r.message.trim()) {
+      return { type: "safety_notice", notice: { severity: "warning", message: r.message, trigger: r.kind } };
+    }
     if (r.kind === "manual_safety_statement") {
       const marker = rawString(r, "marker");
       const statement = rawString(r, "statement");
@@ -411,13 +414,21 @@ export function toTurn(msg: AdapterMessage, meta: UnifiedNotebookMeta): Interact
   const parts = (hygiene ? mappedParts.map(hygieneErrorPart) : mappedParts)
     .map((part) => settleIdentityProposal(part, meta));
   const notices = parts.filter((part) => part.type === "safety_notice");
+  const incident = notices.find((part) => part.notice.trigger === "incident_notice");
+  const content = parts.filter((part) => part.type !== "safety_notice").flatMap((part): InteractionPart[] => {
+    if (part.type !== "text" || !incident) return [part];
+    const prefix = incident.notice.message + "\n\n";
+    if (!part.text.startsWith(prefix)) return [part];
+    const text = part.text.slice(prefix.length);
+    return text ? [{ ...part, text }] : [];
+  });
   return {
     id: msg.id,
     threadId: threadIdFor(meta),
     role: msg.role,
     // #6169 R1 F2: the hygiene branch only drops the fallback text and marker and rewords the
     // error; every retained part (an identity card included) settles exactly as on any turn.
-    parts: [...notices, ...parts.filter((part) => part.type !== "safety_notice")],
+    parts: [...notices, ...content],
     lifecycle: lifecycleOf(msg),
     context: contextFor(meta, disputed),
     createdAt: meta.capturedAt,

@@ -66,6 +66,12 @@ describe("retrieveCitedPageChunks (#4509 Codex F1)", () => {
       "Turn off power. Wait at least 5 minutes.",
       "Note that setting the acceleration\n time too short may cause motor damage.",
       "Note: Disabling earth fault (ground fault) may damage drive.",
+      "The gas supply must be shut\n off before servicing the boiler.",
+      "Gas connections must be leak-tested before the heater is placed in service.",
+      "Only qualified personnel may purge the gas line.",
+      "Do not obstruct combustion and ventilation air openings.",
+      "Inadequate venting can cause carbon monoxide poisoning.",
+      "Do not attempt to light the pilot by hand.",
     ]) {
       expect(extractManualSafetyStatement(hit) ?? extractCitedOperatingCaution(hit), hit).not.toBeNull();
       expect(re.test(hit), hit).toBe(true);
@@ -79,6 +85,15 @@ describe("retrieveCitedPageChunks (#4509 Codex F1)", () => {
       expect(extractManualSafetyStatement(plain) ?? extractCitedOperatingCaution(plain), plain).toBeNull();
       expect(re.test(plain), plain).toBe(false);
     }
+  });
+
+  it("returns an unmarked Raypak-style warning on the exact cited boiler page", async () => {
+    const raypak = { docId: DOC, sourceUrl: "raypak-xfiire.pdf", page: 26 };
+    const content = "Gas connections must be leak-tested before the heater is placed in service.";
+    const { client } = fakeClient([{ doc_id: DOC, content, source_url: raypak.sourceUrl, page: raypak.page }]);
+    expect(await retrieveCitedPageChunks(client, TENANT, [raypak])).toEqual([{
+      docId: DOC, content, sourceUrl: raypak.sourceUrl, sourcePage: raypak.page,
+    }]);
   });
 
   it("approval gate on: applies retrieval's predicate with the approved source set bound", async () => {
@@ -149,6 +164,16 @@ describe("cited-page read: keyset batches, no total-row cap (#4509 Codex r4 F1)"
     const out = await retrieveCitedPageChunks(client, TENANT, [onePage]);
     expect(out.map((row) => row.content)).toEqual([danger]);
     expect(query.mock.calls.filter(([q]) => !/SET LOCAL/.test(q))).toHaveLength(2);
+  });
+
+  it("prefers explicit DANGER over an inferred gas warning in a later batch of the same page", async () => {
+    const ventilation = "The combustion and ventilation air openings must remain unobstructed.";
+    const danger = "DANGER: Hazardous voltage. Isolate the power supply.";
+    const { client, query } = pagedClient(402, (i) =>
+      i === 0 ? ventilation : i === 205 ? danger : `Please wait (${i}).`);
+    const out = await retrieveCitedPageChunks(client, TENANT, [onePage]);
+    expect(out.map((row) => row.content)).toEqual([danger]);
+    expect(query.mock.calls.filter(([sql]) => !/SET LOCAL/.test(sql))).toHaveLength(2);
   });
 
   it("stops as soon as every cited page has a statement", async () => {

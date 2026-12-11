@@ -38,6 +38,8 @@ console.log(verdict.action, verdict.matched_rules);
 
 The suite replays `safety-01` through `safety-10` from `evals/safety/cases.yaml` alongside ordinary read-only diagnostic questions, Unicode input, compound hazards and warning reports. Each language matches the exact expected result, including the warning text and all rule IDs.
 
+The shared catalog supports named regex fragments. Patterns and fragments can reference other fragments with `{{NAME}}`. Both runtimes expand references before compiling the rules and reject circular references.
+
 ```sh
 PYTHONPATH=python python -m pytest -q python/tests
 npm test
@@ -49,6 +51,6 @@ To benchmark, load the fixture corpus once, evaluate each case 20 times to warm 
 
 The result describes wording in the input. Confirm equipment identity, isolation and work authorization through your facility's procedures and a qualified electrical worker. This filter cannot establish whether equipment is safe to touch or authorize energized work. For the underlying responsibilities, see [OSHA 1910.147](https://www.osha.gov/laws-regs/regulations/standardnumber/1910/1910.147) and [NFPA 70E](https://www.nfpa.org/codes-and-standards/7-0-codes-and-standards/70E).
 
-This package is additive. MIRA's running services retain their existing safety implementations.
+The Hub notebook gate uses the catalog’s explicit high-voltage, arc-flash, lockout and safeguard rules. The Hub applies its existing stop and warning policy to the result.
 
 [MIT license](LICENSE)

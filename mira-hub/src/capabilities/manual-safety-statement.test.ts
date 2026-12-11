@@ -141,6 +141,41 @@ Up to 16 I/O points can be configured per module.`,
 };
 
 describe('extractManualSafetyStatement', () => {
+  describe('Raypak-style fuel gas notices without explicit warning markers', () => {
+    it.each([
+      ['gas isolation', 'The gas supply must be shut off before servicing the boiler.'],
+      ['manual gas valve', 'Close the main gas shutoff valve before servicing the heater.'],
+      ['gas leak', 'If you smell gas, do not try to light any appliance.'],
+      ['leak test', 'Gas connections must be leak-tested before the heater is placed in service.'],
+      ['leak check', 'The gas piping must be checked for leaks before operation.'],
+      ['open flame', 'Never use an open flame to check for leaks.'],
+      ['purging', 'Only qualified personnel may purge the gas line.'],
+      ['purging prerequisite', 'Purging of the fuel-gas piping must be performed by qualified personnel.'],
+      ['ventilation', 'Do not obstruct the openings for combustion and ventilation air.'],
+      ['carbon monoxide', 'Inadequate venting can cause carbon monoxide poisoning.'],
+      ['pilot ignition', 'Do not attempt to light the pilot by hand.'],
+      ['burner ignition', 'Never try to ignite the burner manually.'],
+    ])('extracts the complete %s statement', (_topic, statement) => {
+      expect(extractManualSafetyStatement(`Raypak boiler\n\n${statement.replace(' ', '\n')}`)).toEqual({
+        marker: 'WARNING (manual text)',
+        statement,
+      });
+    });
+
+    it.each([
+      'The gas shut-off valve is shown in figure 5.',
+      'The standby status display shows the gas supply pressure.',
+      'The controller must purge the print queue on startup.',
+      'The combustion air inlet diameter is listed in the table.',
+      'The pilot light indicates that the control panel is on.',
+      'The burner ignition sequence begins automatically.',
+      'Always purge the gas line at start-up.',
+      'Always light the pilot at start-up.',
+    ])('does not treat descriptive or unrelated text as a warning (%s)', (statement) => {
+      expect(extractManualSafetyStatement(statement)).toBeNull();
+    });
+  });
+
   describe('Safety Pages - Marker-based extraction', () => {
     it('should extract WARNING marker and statement', () => {
       const result = extractManualSafetyStatement(SAFETY_FIXTURES['e3plus-q1'].text);
