@@ -382,6 +382,11 @@ describe("success", () => {
       rawText: ["MODEL NO:", "GS11N-20P2", "\uFF0D5", "S/N: 998877"],
       expected: "GS11N-20P2 \uFF0D5",
     },
+    {
+      label: "F13 wrapped suffix followed by voltage rating",
+      rawText: ["MODEL: GS11N-20P2", "\uFF0D5 230V"],
+      expected: "GS11N-20P2 \uFF0D5",
+    },
   ])(
     "F5/F11: preserves spaced or wrapped Unicode dash suffix ($label) and withholds the reviewed manual",
     async ({ rawText, expected }) => {
@@ -401,6 +406,7 @@ describe("success", () => {
   );
 
   it.each([
+    { label: "F13 control: exact model followed by a voltage rating", rawText: ["MODEL: GS11N-20P2", "230V"] },
     { label: "F11 control: exact model followed only by serial label", rawText: ["MODEL: GS11N-20P2", "S/N: 998877"] },
     { label: "F12: MODEL NO: qualifier", rawText: ["MODEL NO: GS11N-20P2", "S/N: 998877"] },
     { label: "F12: MODEL NO. qualifier", rawText: ["MODEL NO. GS11N-20P2", "S/N: 998877"] },

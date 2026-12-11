@@ -312,8 +312,9 @@ const ADJACENT_ID_VALUE = new RegExp(
 const KEYWORD_NOISE = /^(?:NO|NUMBER|SERIAL|MODEL|TYPE|CAT|CATALOG|PART|SERIES|SPEC|DATE|CODE|REF)[:.#]*$/i;
 
 const WRAPPED_SEP_CONTINUATION = new RegExp(`^(${ID_SEP}\\s*[A-Z0-9][^\\s,;:]*(?![:]))$`, "iu");
+const ELECTRICAL_RATING_TOKEN = String.raw`\d+(?:\.\d+)?\s*(?:V(?:AC|DC)?|A|AMP(?:S)?|HZ|RPM|HP|W|KW)\b`;
 const WRAPPED_SEP_LEADING_TOKEN = new RegExp(
-  `^(${ID_SEP}\\s*[A-Z0-9][^\\s,;:]*(?![:]))(?=\\s+(?:S\\s*/\\s*N|SN|SER|SERIAL|LOT|CAT|P\\s*/\\s*N|PART|MODEL|TYPE|VOLT|AMP|HP|HZ|RPM|PHASE|REV|DATE|CODE)[:.#\\s])`,
+  `^(${ID_SEP}\\s*[A-Z0-9][^\\s,;:]*(?![:]))(?=\\s+(?:(?:S\\s*/\\s*N|SN|SER|SERIAL|LOT|CAT|P\\s*/\\s*N|PART|MODEL|TYPE|VOLT|AMP|HP|HZ|RPM|PHASE|REV|DATE|CODE)[:.#\\s]|${ELECTRICAL_RATING_TOKEN}))`,
   "iu",
 );
 const WRAPPED_TRAILING_SEP_RE = new RegExp(`${ID_SEP}$`, "u");
