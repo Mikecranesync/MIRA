@@ -26,6 +26,8 @@ on:
     paths:
       - 'mira-hub/db/migrations/**'
       - 'tools/verify_phase0_deploy.py'
+      - 'tools/ci/check_expand_only_migration.py'
+      - 'tools/migration_compat.txt'
       - 'tests/integration/**'
       - '.github/workflows/migration-verify.yml'
   workflow_dispatch:
@@ -115,6 +117,25 @@ jobs:
           echo "files<<EOF" >> "$GITHUB_OUTPUT"
           cat .migration_plan >> "$GITHUB_OUTPUT"
           echo "EOF" >> "$GITHUB_OUTPUT"
+
+      - name: Expand-only SQL migration gate (before touching staging Neon)
+        run: |
+          set -euo pipefail
+          rc=0
+          if [ "${{ github.event_name }}" = "pull_request" ] && [ -s .migration_plan ]; then
+            mapfile -t MIG_FILES < .migration_plan
+            python3 tools/ci/check_expand_only_migration.py --verify-expand-ledger "${MIG_FILES[@]}" 2>&1 | tee expand-check.out || rc=$?
+          else
+            python3 tools/ci/check_expand_only_migration.py --verify-expand-ledger 2>&1 | tee expand-check.out || rc=$?
+          fi
+          {
+            echo "### Expand-only SQL migration gate"
+            echo ""
+            echo '```'
+            cat expand-check.out
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
 
       - name: Apply migrations to staging Neon
         if: steps.plan.outputs.files != ''
