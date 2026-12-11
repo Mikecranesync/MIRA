@@ -113,6 +113,14 @@ describe("F7: a closing fence may be indented by at most three columns", () => {
     expect(stripOrphanCitationMarkers(answer, [])).toBe(want);
     for (const parts of everySplit(answer)) expect(streamed(parts, []), JSON.stringify(parts)).toBe(want);
   });
+
+  it("measures the three columns from the active list container's content", () => {
+    const answer = "- ~~~\n  [1]\n     ~~~\n  Outside [2].";
+    const want = "- ~~~\n  [1]\n     ~~~\n  Outside.";
+    expect(used(answer, 1, 2)).toEqual(["2"]);
+    expect(stripOrphanCitationMarkers(answer, [])).toBe(want);
+    for (const parts of everySplit(answer)) expect(streamed(parts, []), JSON.stringify(parts)).toBe(want);
+  });
 });
 
 describe("F4: a provider marker sits on one line and never swallows code", () => {
