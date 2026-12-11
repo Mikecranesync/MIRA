@@ -23,15 +23,14 @@ _ROOT = Path(__file__).resolve().parents[2]
 _UNS = runpy.run_path(str(_ROOT / "mira-plc-parser/mira_plc_parser/uns.py"))
 _APPROVAL = runpy.run_path(str(_ROOT / "mira-bots/shared/proposal_transition.py"))
 _SEPARATORS = "_-./:# "
-REQUIRED_SCENARIO_IDS = frozenset(
-    {
-        "conveyor-overcurrent",
-        "infeed-temperature",
-        "lift-undervoltage",
-        "recirc-overload",
-        "wrapper-communications",
-    }
-)
+REQUIRED_SCENARIO_MANIFEST: dict[str, tuple[str, str]] = {
+    "conveyor-overcurrent": ("DX-A1", "L3_CONV_MTR_FLT_01"),
+    "infeed-temperature": ("DX-B2", "Oven-Infeed.alarm-word"),
+    "lift-undervoltage": ("DX-C3", "P2.LIFT:TripCode"),
+    "recirc-overload": ("DX-D4", "Recirc_1-alarm-word"),
+    "wrapper-communications": ("DX-E5", "wrap#4-FLT_01"),
+}
+REQUIRED_SCENARIO_IDS = frozenset(REQUIRED_SCENARIO_MANIFEST)
 _SIGNAL_ROLES = {
     "flt_01": "fault",
     "alarm-word": "fault",
@@ -51,17 +50,18 @@ def load_fixture(directory: Path) -> tuple[dict, dict]:
     faults = {}
     for row in extract_fault_dictionary(str(directory)):
         manual = Path(row["source_path"])
-        page = re.search(
-            r"^Fixture page ([1-9][0-9]*)\.", manual.read_text(encoding="utf-8"), re.MULTILINE
-        )
+        manual_text = manual.read_text(encoding="utf-8")
+        pages = re.findall(r"^Fixture page ([1-9][0-9]*)\.", manual_text, re.MULTILINE)
+        if len(pages) != 1:
+            raise ValueError(f"fixture manual must declare exactly one page marker: {manual}")
         key = (row["asset"], row["code"].upper())
-        if key in faults or not page or not row["likely_cause"]:
+        if key in faults or not row["likely_cause"]:
             raise ValueError(f"missing or ambiguous fixture evidence for {key}")
         faults[key] = {
             "cause": row["likely_cause"],
             "citation": {
                 "file": manual.relative_to(directory).as_posix(),
-                "page": int(page[1]),
+                "page": int(pages[0]),
                 "synthetic": True,
             },
         }
@@ -246,13 +246,35 @@ def rehearse(
     scenario_ids = [case["id"] for case in scenarios]
     duplicate_scenarios = sorted({sid for sid in scenario_ids if scenario_ids.count(sid) > 1})
     missing_scenarios = sorted(REQUIRED_SCENARIO_IDS - set(scenario_ids))
+    unexpected_scenarios = sorted(set(scenario_ids) - REQUIRED_SCENARIO_IDS)
     diagnoses = [_diagnose(case, mappings, baselines, faults) for case in scenarios]
-    coverage_ok = not duplicate_scenarios and not missing_scenarios
+    mismatched_scenarios = sorted(
+        {
+            result["id"]
+            for result in diagnoses
+            if result["id"] in REQUIRED_SCENARIO_MANIFEST
+            and (
+                result.get("status") != "diagnosed"
+                or (
+                    result.get("code"),
+                    result["evidence"][0]["tag"] if result.get("evidence") else None,
+                )
+                != REQUIRED_SCENARIO_MANIFEST[result["id"]]
+            )
+        }
+    )
+    coverage_ok = (
+        not duplicate_scenarios
+        and not missing_scenarios
+        and not unexpected_scenarios
+        and not mismatched_scenarios
+    )
     report.update(
         reviewer=reviewer.strip(),
         diagnoses=diagnoses,
         missing_scenarios=missing_scenarios,
         duplicate_scenarios=duplicate_scenarios,
+        mismatched_scenarios=mismatched_scenarios,
         state="passed"
         if coverage_ok
         and diagnoses

@@ -180,3 +180,28 @@ def test_missing_or_duplicated_scenarios_fail_rehearsal(exercise):
     assert dup_report["state"] == "failed"
     assert dup_report["duplicate_scenarios"] == ["conveyor-overcurrent"]
     assert dup_report["missing_scenarios"] == ["wrapper-communications"]
+
+
+def test_relabeled_duplicate_scenario_fails_manifest_check(exercise):
+    plant, faults = exercise
+    relabeled = json.loads(json.dumps(plant))
+    relabeled["scenarios"][-1]["readings"] = json.loads(
+        json.dumps(relabeled["scenarios"][0]["readings"])
+    )
+    relabeled["scenarios"][-1]["expected"] = json.loads(
+        json.dumps(relabeled["scenarios"][0]["expected"])
+    )
+    report = approve(relabeled, faults)
+    assert report["state"] == "failed"
+    assert report["mismatched_scenarios"] == ["wrapper-communications"]
+
+
+def test_multi_page_fixture_manual_is_rejected(tmp_path):
+    target = tmp_path / "fixture"
+    (target / "fm_dx4").mkdir(parents=True)
+    (target / "plant.json").write_text((FIXTURE_DIR / "plant.json").read_text(encoding="utf-8"))
+    manual = (FIXTURE_DIR / "fm_dx4" / "fault_code_table.md").read_text(encoding="utf-8")
+    multi_page = manual.replace("| DX-E5 |", "\nFixture page 6.\n\n| DX-E5 |")
+    (target / "fm_dx4" / "fault_code_table.md").write_text(multi_page, encoding="utf-8")
+    with pytest.raises(ValueError, match="exactly one page marker"):
+        load_fixture(target)
