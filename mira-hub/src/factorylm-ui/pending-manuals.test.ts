@@ -24,7 +24,8 @@ function harness(routes: Record<string, Reply | ((call: Call) => Reply)>) {
 }
 const deps = (f: typeof fetch): SetupDeps => ({ fetch: f, apiBase: "", createNotebook: async () => "nb-g", sleep: async () => {} });
 // The real GET /api/namespace/node/{id}/files/ direct-row shape (route.ts strips upload_id).
-const pdf = (patch: Record<string, unknown>) => ({ id: "f-202", filename: "manual.pdf", mime_type: "application/pdf", size_bytes: 1024, source: "direct", created_at: "2026-11-08T10:00:05.000Z", verified: false, indexed: false, ...patch });
+// `pdf` is the server's read of the stored bytes (a PDF header), not of the name or type.
+const pdf = (patch: Record<string, unknown>) => ({ id: "f-202", filename: "manual.pdf", mime_type: "application/pdf", size_bytes: 1024, source: "direct", created_at: "2026-11-08T10:00:05.000Z", verified: false, indexed: false, pdf: true, ...patch });
 // The real GET /api/files/{fileId} shape: the document id is file.uploadId.
 // `ingesting` is true only while the server holds a fresh ingest claim on the file (#5316).
 const fileLookup = (id: string, uploadId: string | null, ingesting = false): Reply => ({ status: 200, body: { file: { id, uploadId, ingesting }, links: [] } });
@@ -86,7 +87,7 @@ describe("#5302 pending manuals derived from the project's own files", () => {
   });
 
   it("ignores non-PDFs, legacy upload rows and malformed rows", () => {
-    const body = { files: [pdf({ id: "img", filename: "label.jpg", mime_type: "image/jpeg" }), pdf({ id: "legacy", source: "upload" }), { id: 5 }, null] };
+    const body = { files: [pdf({ id: "img", filename: "label.jpg", mime_type: "image/jpeg", pdf: false }), pdf({ id: "legacy", source: "upload" }), { id: 5 }, null] };
     expect(filedManuals(body, [])).toEqual([]);
     expect(filedManuals({ nope: true }, [])).toEqual([]);
   });
@@ -114,8 +115,8 @@ describe("#5315 a PDF stored with a generic file type is still a pending manual"
     ]);
   });
 
-  it("control: a generic-type file that is not named .pdf, or has no name, is not listed", () => {
-    const body = { files: [generic({ id: "bin", filename: "backup.bin" }), generic({ id: "mid", filename: "manual.pdf.zip" }), generic({ id: "anon", filename: "" }), generic({ id: "num", filename: 7 })] };
+  it("control: a generic-type file whose bytes are not a PDF is not listed, whatever it is called", () => {
+    const body = { files: [generic({ id: "bin", filename: "backup.bin", pdf: false }), generic({ id: "mid", filename: "manual.pdf.zip", pdf: false }), generic({ id: "anon", filename: "", pdf: false }), generic({ id: "num", filename: 7, pdf: false }), generic({ id: "named", filename: "manual.pdf", pdf: false })] };
     expect(filedManuals(body, [])).toEqual([]);
   });
 
@@ -169,6 +170,51 @@ describe("#5315 a PDF stored with a generic file type is still a pending manual"
     expect(r.pending).toEqual([{ fileId: "f-202", filename: "manual.pdf", docId: "up-late", state: "readable" }]);
     expect(r.attached).toEqual([]);
     expect(attaches(h.calls)).toHaveLength(0);
+  });
+});
+
+describe("#6511/#6512 a pending manual is a filed file whose bytes are a PDF, not whatever it is called", () => {
+  const input = (approved: string[]) => ({ notebookId: "nb-g", nodeId: "node-g", sources: [], approved: new Set(approved) });
+  const NODE = "GET /api/namespace/node/node-g/files/";
+  const SRC = "POST /api/equipment-notebooks/nb-g/sources/";
+  // #6511: identical bytes reuse the row first parked as manual.bin with a generic type.
+  const reusedBin = (patch: Record<string, unknown> = {}) => pdf({ filename: "manual.bin", mime_type: "application/octet-stream", ...patch });
+  // #6512: text bytes first saved as manual.pdf, later indexed as text on the same row.
+  const textNamedPdf = (patch: Record<string, unknown> = {}) => pdf({ id: "f-txt", pdf: false, indexed: true, ...patch });
+
+  it("#6511 lists PDF bytes stored on a reused manual.bin row with a generic type", () => {
+    expect(filedManuals({ files: [reusedBin()] }, [])).toEqual([{ fileId: "f-202", filename: "manual.bin", indexed: false }]);
+  });
+
+  it("#6511 setup approval: 202 on the reused file, sheet closed, then attached exactly once when indexing finishes", async () => {
+    let reads = 0;
+    const h = harness({
+      [NODE]: () => { reads++; return { status: 200, body: { files: [reusedBin({ indexed: reads >= 2 })] } }; },
+      "GET /api/files/f-202": () => (reads >= 2 ? fileLookup("f-202", "up-late") : fileLookup("f-202", null, true)),
+      [SRC]: { status: 201, body: { ok: true } },
+    });
+    expect((await checkPendingManuals(input(["f-202"]), deps(h.fetch))).pending).toEqual([{ fileId: "f-202", filename: "manual.bin", docId: null, state: "reading" }]);
+    expect((await checkPendingManuals(input(["f-202"]), deps(h.fetch))).attached).toEqual(["f-202"]);
+    expect(attaches(h.calls)).toEqual([{ method: "POST", path: "/api/equipment-notebooks/nb-g/sources/", body: { docId: "up-late", sourceRole: "manual" } }]);
+  });
+
+  it("#6511 after a reload (no approval): the reused file is offered as readable and nothing is written", async () => {
+    const h = harness({ [NODE]: { status: 200, body: { files: [reusedBin({ indexed: true })] } }, "GET /api/files/f-202": fileLookup("f-202", "up-late") });
+    const r = await checkPendingManuals(input([]), deps(h.fetch));
+    expect(r.pending).toEqual([{ fileId: "f-202", filename: "manual.bin", docId: "up-late", state: "readable" }]);
+    expect(attaches(h.calls)).toHaveLength(0);
+  });
+
+  it("#6512 an indexed text note named manual.pdf, even stored as application/pdf, is not offered and never attached", async () => {
+    const h = harness({ [NODE]: { status: 200, body: { files: [textNamedPdf()] } }, "GET /api/files/f-txt": fileLookup("f-txt", "up-text") });
+    expect(filedManuals({ files: [textNamedPdf()] }, [])).toEqual([]);
+    const r = await checkPendingManuals(input(["f-txt"]), deps(h.fetch));
+    expect(r.pending).toEqual([]);
+    expect(attaches(h.calls)).toHaveLength(0);
+  });
+
+  it("control: a row with no byte reading from the server is not listed", () => {
+    expect(filedManuals({ files: [pdf({ pdf: undefined })] }, [])).toEqual([]);
   });
 });
 
