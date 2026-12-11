@@ -276,7 +276,13 @@ function createSpanScanner(): { push: (delta: string) => TextSpan[]; flush: () =
           continue;
         }
         const trimmed = rest.trim();
-        const closes = trimmed.length >= fence.len && [...trimmed].every((c) => c === fence!.ch);
+        // `minIndent` is the active list container's content column, not the
+        // opening fence's visual indentation. CommonMark allows up to three
+        // additional columns inside that container.
+        const closes =
+          indentColumns(rest) - fence.minIndent <= 3 &&
+          trimmed.length >= fence.len &&
+          [...trimmed].every((c) => c === fence!.ch);
         take("code", nl === -1 ? pending.length : nl + 1, true);
         if (closes) fence = null;
         continue;
