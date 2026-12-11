@@ -1340,6 +1340,51 @@ class ManualSearchUnavailable(RuntimeError):
     """
 
 
+_UNREAD_REASON_DETAIL = {
+    ("unfetched", "ssrf_blocked"): "The candidate link was blocked by the document download policy",
+    ("unfetched", "byte_cap"): "The candidate PDF exceeded the download size limit",
+    ("unfetched", "not_pdf"): "The candidate link did not serve a PDF",
+    ("unfetched", "fetch_timeout"): "The candidate PDF download timed out",
+    ("no_text", "extract_timeout"): "The candidate PDF text extraction timed out",
+    ("no_text", "extract_error"): "Could not extract text from the candidate PDF",
+    (
+        "unavailable",
+        "judge_provider_overloaded",
+    ): "The PDF was read but the verification service was overloaded",
+    ("unavailable", "judge_timeout"): "Verification timed out after reading the candidate PDF",
+    (
+        "unavailable",
+        "judge_unparseable",
+    ): "The PDF was read but verification gave an incomplete result",
+}
+_UNREAD_STATUS_DETAIL = {
+    "unfetched": "Could not download the candidate PDF",
+    "no_text": "Found no readable text in the candidate PDF",
+    "unavailable": "The PDF text was read and model verification was unavailable",
+    "interrupted": "Manual verification stopped before it finished",
+}
+_DEADLINE_READ_STAGE = {
+    "fetch": "downloading the candidate PDF",
+    "extract": "extracting text from the candidate PDF",
+    "judge": "verifying the candidate PDF",
+}
+
+
+def _unread_candidate_detail(candidate: dict, *, other_candidates_rejected: bool = False) -> str:
+    """Describe the recorded failure without exposing provider diagnostics as copy."""
+    judgement = candidate.get("judge") or {}
+    status, reason = judgement.get("status"), judgement.get("reason")
+    detail = _UNREAD_REASON_DETAIL.get((status, reason)) or _UNREAD_STATUS_DETAIL.get(
+        status, "Could not verify the candidate"
+    )
+    if status == "interrupted" and isinstance(reason, str):
+        cutoff, _, stage = reason.partition("_during_")
+        if cutoff in ("search_deadline", "upgrade_deadline") and stage in _DEADLINE_READ_STAGE:
+            detail = f"Manual search ran out of time while {_DEADLINE_READ_STAGE[stage]}"
+    prefix = "Other candidates were rejected. " if other_candidates_rejected else ""
+    return f"{prefix}{detail} — review before use."
+
+
 async def search_manual(
     make: str,
     model: str,
@@ -1561,9 +1606,7 @@ async def search_manual(
             c["validated"] = False
             if judged:
                 c.setdefault("reason", _judge.REASON_JUDGE_UNAVAILABLE)
-                c.setdefault(
-                    "reason_detail", "Could not read the candidate PDF — review before use."
-                )
+                c.setdefault("reason_detail", _unread_candidate_detail(c))
                 c["judged_rejected"] = rejected
             if trail is not None:
                 # A set-aside page is on no list the trail shows. It joins the trail's
@@ -2102,10 +2145,8 @@ async def search_manual(
                 # Owner rule: uncertain stays uncertain — a judged match is the
                 # ONLY thing that validates while the judge is on.
                 c.setdefault("reason", _judge.REASON_JUDGE_UNAVAILABLE)
-                c["reason_detail"] = (
-                    "Judged candidates were rejected; this one could not be read — review before use."
-                    if judged_any
-                    else "Could not read the candidate PDF — review before use."
+                c["reason_detail"] = _unread_candidate_detail(
+                    c, other_candidates_rejected=judged_any
                 )
                 c["validated"] = False
                 c["judged_rejected"] = rejected_out
@@ -2146,9 +2187,7 @@ async def search_manual(
     deduped[0]["validated"] = False
     if use_judge:
         deduped[0].setdefault("reason", _judge.REASON_JUDGE_UNAVAILABLE)
-        deduped[0].setdefault(
-            "reason_detail", "Could not read the candidate PDF — review before use."
-        )
+        deduped[0].setdefault("reason_detail", _unread_candidate_detail(deduped[0]))
         deduped[0]["judged_rejected"] = rejected_out
     return deduped[0]
 
