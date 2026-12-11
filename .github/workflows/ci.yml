@@ -1064,6 +1064,13 @@ jobs:
         # rollback-candidate-refresh.yml steps, EXECUTED against a fake gh.
         run: pytest tests/test_rollback_candidates.py tests/test_rollback_candidate_refresh.py -q
 
+      - name: Expand-only SQL migration gate & unit tests
+        # Static offline guard ensuring non-contract migrations (and every `expand` entry
+        # in tools/migration_compat.txt) stay strictly additive and rollback-safe.
+        run: |
+          pytest tests/test_check_expand_only_migration.py -v
+          python3 tools/ci/check_expand_only_migration.py --verify-expand-ledger
+
   simlab-gate:
     name: SimLab Grader Gate
     runs-on: ubuntu-latest
