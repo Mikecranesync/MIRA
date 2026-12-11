@@ -119,7 +119,10 @@ async function auditScenario(page: Page, view: View, surface: "hub" | "mobile", 
     await panel(sidebar, "initial navigation");
     await safeArea(sidebar.locator(".fl-shell__new-chat"), "New chat");
     await safeArea(sidebar.locator(".fl-shell__nav-footer"), "Navigation footer", false);
-    await overflow("initial navigation");
+    for (const name of ["Settings", "Account · lab technician"]) {
+      await safeArea(sidebar.getByRole("button", { name, exact: true }), name);
+    }
+    await overflow("initial navigation", sidebar);
     await captureFailures("navigation");
 
     const closeNavigation = sidebar.getByRole("button", { name: "Close navigation", exact: true });
@@ -153,13 +156,25 @@ async function auditScenario(page: Page, view: View, surface: "hub" | "mobile", 
     for (const name of ["Close attachment menu", "Photo", "File"]) {
       await safeArea(menu.getByRole("button", { name, exact: true }), name);
     }
+    if (surface === "mobile") {
+      for (const name of ["Camera", "Scan QR code"]) {
+        const action = menu.getByRole("button", { name, exact: true });
+        await expect(action).toBeEnabled();
+        await safeArea(action, name);
+      }
+    }
     await pointer(composer, "attachment menu blocks the background composer", false);
     await overflow("attachment menu", menu);
     await captureFailures("attachment");
     await page.keyboard.press("Escape");
     await expect(menu).toBeHidden();
+    await pointer(composer, "composer receives hits after attachment menu closes", true);
 
-    await page.locator(".fl-source").first().click();
+    const citation = page.locator(".fl-source").first();
+    await citation.scrollIntoViewIfNeeded();
+    await safeArea(citation, "Open cited source");
+    await captureFailures("citation");
+    await citation.click();
     const source = page.getByRole("dialog", { name: "Source viewer", exact: true });
     await panel(source, "source viewer");
     const closeSource = source.getByRole("button", { name: "Close source viewer", exact: true });
@@ -169,6 +184,9 @@ async function auditScenario(page: Page, view: View, surface: "hub" | "mobile", 
     await captureFailures("source");
     await closeSource.click();
     await expect(source).toBeHidden();
+    await pointer(composer, "composer receives hits after source viewer closes", true);
+    await captureFailures("dismissed");
+    record("setup", "journey completed", true, null);
   } catch (error) {
     record("setup", "journey completed", false, String(error));
     await captureFailures("error");

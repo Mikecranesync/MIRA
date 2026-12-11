@@ -1,28 +1,29 @@
 # E02 five-viewport responsive and inertness audit
 
-December 11, 2026 · Stage 1 pilot · 11:52 UTC board tick · MIRA main `6a897f97f213a3ed02b6ecbcfe293388d7313bc7`
+December 11, 2026 · Stage 1 pilot · 17:58 UTC board tick · MIRA main `2ebb939d99a36f0ee055ea8e46e357638fe81ecf`
 
-The local UI Lab ran the synthetic grounded-answer fixture in headless Chromium 147.0.7727.15. It exercised the classic and assistant thread renderers at all five sizes, plus the simulated mobile host at both tablet sizes. Chromium confirmed the requested safe-area insets in all 14 scenarios. The sweep completed all 421 assertions and reproduced the previous run’s totals. The runner allows requests to the loopback preview only.
+The local UI Lab ran the grounded-answer fixture in Chromium 147.0.7727.15. Both thread renderers ran at all five sizes, and the two tablet sizes also ran with the simulated mobile host CSS. All 14 scenarios completed with their requested synthetic safe-area insets. The runner allowed loopback requests only.
 
 | Viewport | Scenarios | Pass | Fail | Failed checks |
 | --- | ---: | ---: | ---: | --- |
-| 390 × 844 | 2 | 62 | 2 | 2 safe area |
-| 844 × 390 | 2 | 48 | 16 | 12 safe area, 4 pointer |
-| 800 × 1280 | 4 | 112 | 16 | 8 safe area, 8 pointer |
-| 1280 × 800 | 4 | 98 | 12 | 6 safe area, 4 pointer, 2 inertness |
-| 1440 × 900 | 2 | 52 | 2 | 2 pointer |
+| 390 × 844 | 2 | 80 | 2 | 2 safe area |
+| 844 × 390 | 2 | 60 | 22 | 18 safe area, 4 pointer |
+| 800 × 1280 | 4 | 156 | 16 | 8 safe area, 8 pointer |
+| 1280 × 800 | 4 | 138 | 16 | 10 safe area, 4 pointer, 2 inertness |
+| 1440 × 900 | 2 | 70 | 2 | 2 pointer |
 | Loopback assertion | | 1 | 0 | |
-| **Total** | **14** | **373** | **48** | **28 safe area, 18 pointer, 2 inertness** |
+| **Total** | **14** | **505** | **58** | **38 safe area, 18 pointer, 2 inertness** |
 
-All 56 horizontal-overflow checks and all 114 sampled 44 × 44 CSS-pixel targets passed. Touch checks measured rendered boxes. Overlay checks sampled pointer hits at the composer’s center.
+Zero checks were skipped. All 56 horizontal-overflow checks passed, including measurements of navigation, attachment, and source panels. All 164 sampled target boxes measured at least 44 × 44 CSS pixels. The previous runner reproduced 373 passes and 48 failures on the same UI tree. The added checks found 10 more safe-area violations and confirmed that the composer recovered pointer access after both the attachment menu and source viewer closed in all 14 scenarios.
 
 ## Findings
 
-- At 844 × 390, the source Close button extends into the synthetic 44 px right inset. After the navigation drawer closes, the Open navigation button starts at y = −18 px. The handset layout also intersects the synthetic inset at New chat, the navigation footer, and the Photo and File rows. At 800 × 1280 and 1280 × 800, the Close source viewer button begins at y = 12 px with a 24 px top inset. [Phone landscape source screenshot](e02-phone-landscape-source.png)
-- The composer received pointer hits through the attachment overlay in 12 scenarios and through the open navigation drawer in 6. The source viewer blocked the same hit in all 14 scenarios.
-- After Escape on the simulated 1280 × 800 mobile host, the sidebar remained visible and inert in both renderers. The [Slot 12 work claim](https://github.com/Mikecranesync/MIRA/issues/3626#issuecomment-7606950509) and [existing sidebar repair](https://github.com/Mikecranesync/MIRA/pull/6352) cover that path. [Tablet landscape navigation screenshot](e02-tablet-landscape-navigation.png)
+- At 844 × 390, the citation button begins at x = 38 px with a 44 px left inset. Settings and Account begin at x = 16 px. Account also extends to y = 393 px, past the safe bottom edge at y = 368 px. At 1280 × 800, the simulated Hub taskbar inset cuts across Settings and Account in both renderers.
+- At 844 × 390, Close source viewer extends into the synthetic right inset, Open navigation starts at y = −18 px after the drawer closes, and the inset intersects New chat, the navigation footer, and the Photo and File rows. At 800 × 1280 and 1280 × 800, Close source viewer starts at y = 12 px with a 24 px top inset. [Phone landscape source screenshot](e02-phone-landscape-source.png)
+- The composer received pointer hits through the attachment overlay in 12 scenarios and through the navigation drawer in six. The source viewer blocked the same hit in all 14 scenarios.
+- After Escape on the simulated 1280 × 800 mobile host, the sidebar remained visible and inert in both renderers. Slot 12 owns that repair. [Existing repair draft](https://github.com/Mikecranesync/MIRA/pull/6352) · [Tablet landscape navigation screenshot](e02-tablet-landscape-navigation.png)
 
-This draft supplies verification for the shared UI owner. The findings apply to the local fixture and synthetic insets. Physical-device behavior and deployed builds remain unverified.
+The draft records fixture evidence under synthetic insets. Deployed builds and physical devices remain unverified.
 
 ## Replay
 
@@ -34,13 +35,13 @@ bun run --cwd apps/factorylm-ui-lab build
 PORT=4175 bun run --cwd apps/factorylm-ui-lab preview
 ```
 
-In another terminal at the repository root, install Playwright's Chromium if needed and run the audit. The exit status is 1 while any assertion fails. The output directory contains measured bounds, hit-test results, and screenshots of failing phases. If screenshot capture fails, the runner records the error and continues the sweep.
+In another terminal, run the audit. The runner exits 1 on failed checks and writes measured bounds, pointer targets and screenshots to the output folder.
 
 ```sh
 (cd apps/factorylm-ui-lab && bun x playwright install chromium)
 bun apps/factorylm-ui-lab/scripts/e02-viewport-audit.ts http://127.0.0.1:4175 /tmp/mira-e02-results
 ```
 
-The lab verification passed 1,657 tests, the TypeScript build, bundle budget, and dependency license checks. Strict TypeScript and ESLint passed for the relocated runner. The verification lane passed both Python contract tests.
+Lab verification passed 1,657 tests. The TypeScript build, scoped ESLint, bundle budget, license audit, and both Python verification-lane contract tests passed.
 
-The full lab Playwright suite returned 125 passes, 1 failure, and 0 skips in both runs. The classic 844 × 390 attachment test timed out scrolling a menu control into view in the first run. In the separate replay, the navigation overlay’s Account button intercepted the Add attachment click. The assistant landscape case passed both runs.
+The 58 audit failures reproduced on a separate replay. The first full Lab Playwright run passed 125 tests and failed one classic portrait attachment case. The navigation overlay's Account button intercepted Add attachment. A separate full run passed all 126 tests. Both runs skipped zero tests.
