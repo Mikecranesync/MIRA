@@ -5,6 +5,7 @@
 // "does" and "drive" and outscored the F004 row, so the persisted quote never showed F004 and
 // the technician who opened the proof saw text that does not support the answer.
 import { citationSupportGaps, diagnosticEvidence, diagnosticRowSupportGaps, withDiagnosticWarnings } from "./supporting-quote";
+import { headerlessLedRows } from "./table-rows";
 import { describe, it, expect } from "vitest";
 import { claimIdentifiers, relevantQuoteWindow } from "../lib/quote-window";
 
@@ -603,6 +604,45 @@ describe("G01 diagnostic row boundaries", () => {
     }
   });
 
+  it("reads an LED table only inside the chunk that prints its header (#6430 R7 F1)", () => {
+    const at = (content: string, order: number | null) => ({ content, sourceUrl: "manual.pdf", sourcePage: 2, ...(order === null ? {} : { pageChunkOrder: order }) });
+    // The reviewer's page: an ERR table, then a header with no ERR column, then that table's row.
+    const errTable = at("RUN | ERR | Description\nOn | Flashing | Configuration fault.\nOn | Off | Normal operation.", 0);
+    const ch0Header = at("RUN | CH0 | Description", 1);
+    const ch0Row = at("Steady | Flashing | Network traffic.", 2);
+    for (const chunks of [[errTable, ch0Header, ch0Row], [ch0Row, errTable, ch0Header], [errTable, ch0Row].map((c) => at(c.content, null))]) {
+      const text = diagnosticEvidence(chunks, scyQuestion).map((c) => c.content).join("\n");
+      expect(text).toBe("RUN | ERR | Description\nOn | Flashing | Configuration fault.");
+      expect(citationSupportGaps("This indicates network traffic [1].", chunks, scyQuestion)).toContainEqual({ citationId: "1", reason: "row" });
+      expect(citationSupportGaps("This indicates a configuration fault [1].", chunks, scyQuestion)).toEqual([]);
+    }
+    // A table stored one row per chunk is not rebuilt: its rows are evidence for no lamp, in any
+    // layout, order or position, and an answer giving any row's meaning is held.
+    const [, header, ...rows] = SCY_LED_TABLE.split("\n");
+    const flat = (line: string) => line.replaceAll(" | ", " ");
+    for (const lines of [[header, ...rows], [rows[1], header, rows[0], rows[2]], [header, "See the installation chapter.", ...rows], [header, ...rows].map(flat)]) {
+      for (const placed of [true, false]) {
+        const chunks = lines.map((line, index) => at(line, placed ? index : null));
+        const text = diagnosticEvidence(chunks, scyQuestion).map((c) => c.content).join("\n");
+        expect(text, lines[0]).not.toMatch(/Serious fault|Configuration fault|Line activity/);
+        for (const answer of ["This indicates a serious fault [1].", "This indicates a configuration fault [1].", "This indicates line activity [1]."]) {
+          expect(citationSupportGaps(answer, chunks, scyQuestion), answer).toContainEqual({ citationId: "1", reason: "row" });
+        }
+      }
+    }
+    // Controls: the same table in one chunk binds its row; prose that opens with a state word or
+    // a bullet is not a state row, so its page is left as retrieved.
+    expect(headerlessLedRows(SCY_LED_TABLE, scyQuestion)).toEqual([]);
+    expect(headerlessLedRows(`${rows[0]}\n${header}\n${rows[1]}`, scyQuestion)).toEqual([rows[0]]);
+    expect(headerlessLedRows(rows.join("\n"), "What does F004 mean?")).toEqual([]);
+    const whole = [at(SCY_LED_TABLE, 0)];
+    expect(diagnosticEvidence(whole, scyQuestion)[0].content).toBe(`${header}\n${rows[1]}`);
+    expect(citationSupportGaps("This indicates a configuration fault [1].", whole, scyQuestion)).toEqual([]);
+    const prose = [at("On power-up the module runs a self-test.\n- On startup the ERR lamp is lit briefly.\nOff-line configuration is described in chapter 4.", 0)];
+    expect(diagnosticEvidence(prose, scyQuestion)).toBe(prose);
+    expect(citationSupportGaps("The module runs a self-test on power-up [1].", prose, scyQuestion)).toEqual([]);
+  });
+
   it("holds a tail added to a quoted restriction, and asks for every restriction in play (#6430 R6 F1)", () => {
     const table = { content: "F003 Power Loss Replace the line reactor.\nF004 UnderVoltage Check the input fuses.\nF005 OverVoltage Extend deceleration time.", sourcePage: 2, sourceUrl: "manual.pdf" };
     const precondition = { ...table, content: "Check the input fuses only after isolating power." };
@@ -613,6 +653,14 @@ describe("G01 diagnostic row boundaries", () => {
       .toContainEqual(expect.objectContaining({ reason: "row" }));
     // Control: advice framing around the quote stands.
     expect(citationSupportGaps("You should make sure that you check the input fuses only after isolating power [1].", [table, precondition], f004Question)).toEqual([]);
+    // A prohibition that prints its own exception stands when quoted (#6430 R7 F2); the same
+    // words turned around, or a turn-around word added outside the quote, are held.
+    const unless = [table, { ...table, content: "Never check the input fuses unless power is isolated." }];
+    expect(citationSupportGaps("Never check the input fuses unless power is isolated [1].", unless, f004Question)).toEqual([]);
+    for (const answer of ["Check the input fuses unless power is isolated [1].", "Never check the input fuses unless power is isolated, even regardless [1].",
+      "Unless power is isolated, check the input fuses, never [1]."]) {
+      expect(citationSupportGaps(answer, unless, f004Question), answer).toContainEqual(expect.objectContaining({ reason: "row" }));
+    }
     // Two restrictions on one step: each stated in its own sentence stands; either alone is held.
     const both = [table, precondition, prohibition];
     expect(citationSupportGaps(`${quoted} ${forbidden}`, both, f004Question)).toEqual([]);
@@ -620,112 +668,6 @@ describe("G01 diagnostic row boundaries", () => {
     for (const answer of [quoted, forbidden]) {
       expect(citationSupportGaps(answer, both, f004Question), answer).toContainEqual(expect.objectContaining({ reason: "row" }));
     }
-  });
-
-  it("keeps two LED tables apart when a chunk has no printed position, and attributes nothing it cannot place (#6430 R6 F2)", () => {
-    const at = (content: string, order: number | null) => ({ content, sourceUrl: "manual.pdf", sourcePage: 2, ...(order === null ? {} : { pageChunkOrder: order }) });
-    const first = [at("RUN | ERR | CH0 | Comments", 0), at("Flashing | On | Off | Self-test running.", 1), at("On | Flashing | Off | Configuration fault.", 2)];
-    const second = [at("ERR | RUN | CH0 | Comments", 3), at("On | Flashing | Off | Module stopped.", 4), at("Flashing | On | Off | Hardware fault.", 5)];
-    const prose = at("See the installation chapter for wiring.", null);
-    for (const chunks of [[...first, ...second, prose], [second[1], prose, first[2], second[0], first[1], second[2], first[0]], [prose, ...second, ...first]]) {
-      const text = diagnosticEvidence(chunks, scyQuestion).map((c) => c.content).join("\n");
-      // Each table's ERR-flashing row under its own header; the RUN-flashing rows under neither.
-      expect(text).toContain("RUN | ERR | CH0 | Comments\nOn | Flashing | Off | Configuration fault.");
-      expect(text).toContain("ERR | RUN | CH0 | Comments\nFlashing | On | Off | Hardware fault.");
-      expect(text).not.toMatch(/Self-test|Module stopped|installation chapter/);
-      for (const borrowed of ["This indicates the self-test is running [1].", "The module is stopped [1]."]) {
-        expect(citationSupportGaps(borrowed, chunks, scyQuestion), borrowed).toContainEqual({ citationId: "1", reason: "row" });
-      }
-      for (const own of ["This indicates a configuration fault [1].", "This indicates a hardware fault [1]."]) {
-        expect(citationSupportGaps(own, chunks, scyQuestion), own).toEqual([]);
-      }
-    }
-    // One header without a printed position: where its rows start is unknown, so no row on the
-    // page that both headers fit is put under either, in either direction, printed or shuffled.
-    for (const drop of [0, 3]) {
-      const all = [...first, ...second].map((chunk, index) => index === drop ? at(chunk.content, null) : chunk);
-      for (const chunks of [all, [all[4], all[2], all[3], all[1], all[5], all[0]]]) {
-        const scoped = diagnosticEvidence(chunks, scyQuestion).map((c) => c.content).join("\n");
-        expect(scoped, `header ${drop}`).not.toMatch(/Self-test|Module stopped|Configuration fault|Hardware fault/);
-        for (const answer of ["This indicates the self-test is running [1].", "The module is stopped [1].", "This indicates a hardware fault [1]."]) {
-          expect(citationSupportGaps(answer, chunks, scyQuestion), `header ${drop} / ${answer}`).toContainEqual({ citationId: "1", reason: "row" });
-        }
-      }
-    }
-    // No printed position anywhere and two headers that fit: no row is put under either header,
-    // none reaches the prompt, and an answer giving any of their meanings is held.
-    const unplaced = [first[1], second[0], first[0], second[2], first[2], second[1]].map((chunk) => at(chunk.content, null));
-    const text = diagnosticEvidence(unplaced, scyQuestion).map((c) => c.content).join("\n");
-    expect(text).not.toMatch(/Self-test|Module stopped|Configuration fault|Hardware fault/);
-    for (const answer of ["This indicates the self-test is running [1].", "This indicates a configuration fault [1].", "This indicates a hardware fault [1]."]) {
-      expect(citationSupportGaps(answer, unplaced, scyQuestion), answer).toContainEqual({ citationId: "1", reason: "row" });
-    }
-  });
-
-  it("binds split LED rows to their header across a prose chunk or an unknown chunk order (#6430 R6)", () => {
-    const [, header, ...rows] = SCY_LED_TABLE.split("\n");
-    const note = "The LEDs are on the front panel of the module.";
-    const at = (content: string, order: number | null) => ({ content, sourceUrl: "manual.pdf", sourcePage: 2, ...(order === null ? {} : { pageChunkOrder: order }) });
-    const layouts = {
-      "prose between header and rows": [header, note, ...rows].map((content, order) => at(content, order)),
-      "no printed order, row retrieved first": [rows[1], header, rows[0], rows[2]].map((content) => at(content, null)),
-      "no printed order, header last": [...rows, header].map((content) => at(content, null)),
-    };
-    for (const [name, chunks] of Object.entries(layouts)) {
-      const text = diagnosticEvidence(chunks, scyQuestion).map((c) => c.content).join("\n");
-      expect(text, name).toContain(`${header}\nOn | Flashing | Off | Configuration fault`);
-      expect(text.split(header).length - 1, name).toBe(1);
-      expect(text, name).not.toMatch(/Serious fault|Line activity/);
-      expect(citationSupportGaps("This indicates a serious fault on the built-in channel [1].", chunks, scyQuestion), name)
-        .toContainEqual({ citationId: "1", reason: "row" });
-      expect(citationSupportGaps("This indicates a configuration fault [1].", chunks, scyQuestion), name).toEqual([]);
-    }
-    // Control: with two LED tables on the page a row joins the nearest open header, not the first one.
-    const second = "RUN | ERR | CH1 | Comments";
-    const two = [header, rows[0], note, second, "On | Flashing | Off | Channel 1 not configured.", rows[2]].map((content, order) => at(content, order));
-    const text = diagnosticEvidence(two, scyQuestion).map((c) => c.content).join("\n");
-    expect(text).toContain(`${second}\nOn | Flashing | Off | Channel 1 not configured.`);
-    expect(text).not.toContain(`${header}\nOn | Flashing | Off | Channel 1`);
-    // Control: a prose chunk is never pulled into the table.
-    expect(diagnosticEvidence(layouts["prose between header and rows"], scyQuestion).map((c) => c.content).join("\n")).not.toContain("front panel");
-  });
-
-  it("emits the split LED header once with the selected row in evidence and the citation quote (#6430 R5 F2)", () => {
-    const [caption, header, ...rows] = SCY_LED_TABLE.split("\n");
-    const printed = [`${caption}\n${header}`, ...rows].map((content, order) => ({ content, sourceUrl: "manual.pdf", sourcePage: 2, pageChunkOrder: order }));
-    for (const chunks of [printed, [printed[2], printed[3], printed[0], printed[1]], [printed[3], printed[2], printed[1], printed[0]]]) {
-      const scoped = diagnosticEvidence(chunks, scyQuestion);
-      const text = scoped.map((c) => c.content).join("\n");
-      expect(text).toContain(`${header}\nOn | Flashing | Off | Configuration fault`);
-      expect(text.split(header).length - 1).toBe(1);
-      expect(scoped.every((c) => c.sourcePage === 2 && c.sourceUrl === "manual.pdf")).toBe(true);
-      expect(text).not.toMatch(/Serious fault|Line activity/);
-      const quote = relevantQuoteWindow(text, scyQuestion);
-      expect(quote).toContain("RUN | ERR | CH0");
-      expect(quote).toContain("Configuration fault");
-    }
-  });
-
-  it("binds LED rows when the header and each row are stored in separate chunks (#6430 R4 F2)", () => {
-    const [caption, header, ...rows] = SCY_LED_TABLE.split("\n");
-    const printed = [`${caption}\n${header}`, ...rows].map((content, order) => ({ content, sourceUrl: "manual.pdf", sourcePage: 2, pageChunkOrder: order }));
-    // Printed order, and retrieval order that differs from it (the blinking ERR row ranked first).
-    for (const chunks of [printed, [printed[2], printed[3], printed[0], printed[1]]]) {
-      const scoped = diagnosticEvidence(chunks, scyQuestion);
-      const text = scoped.map((c) => c.content).join("\n");
-      expect(text).toContain("On | Flashing | Off | Configuration fault");
-      expect(text).not.toMatch(/Serious fault|Line activity/);
-      expect(relevantQuoteWindow(text, scyQuestion)).toContain("Configuration fault");
-      expect(diagnosticRowSupportGaps("This indicates a serious fault [1].", chunks, scoped, scyQuestion))
-        .toContainEqual({ citationId: "1", reason: "row" });
-      expect(citationSupportGaps("This indicates a serious fault [1].", chunks, scyQuestion))
-        .toContainEqual({ citationId: "1", reason: "row" });
-      // Control: the blinking ERR row's own meaning stands.
-      expect(diagnosticRowSupportGaps("This indicates a configuration fault [1].", chunks, scoped, scyQuestion)).toEqual([]);
-    }
-    // Control: state-shaped chunks with no LED header on the page bind nothing; the page is unchanged.
-    const headerless = rows.map((content, order) => ({ content, sourceUrl: "manual.pdf", sourcePage: 2, pageChunkOrder: order }));
-    expect(diagnosticEvidence(headerless, scyQuestion)).toBe(headerless);
   });
 
   it("reads a prohibition wrapped across PDF lines as one clause (#6430 R3 F2)", () => {

@@ -236,18 +236,27 @@ function scanLedTable(lines: string[], indicators: readonly LampState[]): { rows
   return { rows, columnsOpen: columns !== undefined };
 }
 
-/** The chunk that continues an LED table whose header ended the previous text, or null (#6430 R4 F2).
- *  It continues only while that header's lamp columns are still open and the chunk's first line is
- *  a state row of that table; anything else is read on its own. */
-export function ledTableContinuation(previous: string, text: string, question: string): string | null {
-  const indicators = diagnosticLampConditions(question);
-  if (indicators.length === 0) return null;
-  const before = previous.trimEnd().split(/\r?\n/);
-  const body = text.trimStart();
-  const scanned = scanLedTable(before, indicators);
-  if (!scanned.columnsOpen) return null;
-  const joined = scanLedTable([...before, body.split(/\r?\n/, 1)[0]], indicators);
-  return joined.rows.length > scanned.rows.length ? body : null;
+/** Lamp-state rows this text prints before any LED table header of its own, when the question
+ *  names a lamp state (#6430 R7 F1). An LED table is read only inside the chunk that prints its
+ *  header: which table a row stored apart from its header belongs to cannot be established from
+ *  chunk order, so such a row is evidence for no lamp. */
+export function headerlessLedRows(text: string, question: string): string[] {
+  if (diagnosticLampConditions(question).length === 0) return [];
+  const rows: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const cells = line.trim().replace(/^\|\s*|\s*\|$/g, "").split(/\s*\|\s*/);
+    const headings = (cells.length > 1 ? cells : line.trim().split(/\s+/)).map((word) => word.toUpperCase());
+    const commentsIndex = headings.findIndex((word) => LED_COMMENT.test(word));
+    // From its own header on, the chunk's rows are read under that header by diagnosticRowScope.
+    if (commentsIndex > 0 && headings.slice(0, commentsIndex).some((word) => LED_LAMP.test(word))) break;
+    const states = cells.length > 1 ? cells.slice(0, -1).filter((cell, index, all) => all.slice(0, index + 1).every((c) => c !== "" && LED_CELL.test(c)))
+      : LED_ROW_PREFIX.exec(line)?.[1].match(LED_FLAT_CELL) ?? [];
+    const named = states.filter((state) => LED_STATE.test(state)).length;
+    // A flat line needs two cells, and more than a bullet before one state word ("- On startup ...").
+    const flat = states.length >= 2 && named >= 1 && (named >= 2 || states.length >= 3 || LED_STATE.test(states[0]));
+    if (cells.length > 1 ? named >= 1 : flat) rows.push(line.trim());
+  }
+  return rows;
 }
 
 function matchRows(rows: DiagnosticRow[], key: string): DiagnosticRowScope | null {

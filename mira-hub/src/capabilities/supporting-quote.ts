@@ -18,7 +18,7 @@ import { citationSourceKey } from "./citation-source-key";
 import { modelVisibleChunks } from "./context-selection";
 import { hasNegation } from "./manual-applicability";
 import { extractManualSafetyStatement } from "./manual-safety-statement";
-import { diagnosticFaultCodes, diagnosticLampConditions, diagnosticLampStates, diagnosticProsePassages, diagnosticRowScope, ledTableContinuation, sameLedState, tableContinuation } from "./table-rows";
+import { diagnosticFaultCodes, diagnosticLampConditions, diagnosticLampStates, diagnosticProsePassages, diagnosticRowScope, headerlessLedRows, sameLedState, tableContinuation } from "./table-rows";
 import { startsWithSafetyMarker } from "./manual-safety-statement";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -702,9 +702,8 @@ type RowScope = NonNullable<ReturnType<typeof diagnosticRowScope>>;
 /** Diagnostic rows of each physical page, read across every model-visible chunk of that page in
  *  printed chunk order (#6430 R2 F2): a fault table stored one row per chunk is still one table.
  *  A chunk that opens with a fault-code row continues the previous chunk's table (see
- *  tableContinuation for how unsure layouts fail closed). A chunk that opens with a state row of an
- *  LED table whose header the previous chunk left open continues it too (#6430 R4 F2). Any other
- *  chunk is read on its own. */
+ *  tableContinuation for how unsure layouts fail closed). Any other chunk is read on its own; an
+ *  LED table is never joined across chunks (see headerlessLedRows). */
 function pageRowScopes(chunks: readonly PageChunk[], question: string): Map<string, RowScope> {
   const byPage = new Map<string, PageChunk[]>();
   for (const chunk of modelVisibleChunks(chunks)) {
@@ -714,50 +713,23 @@ function pageRowScopes(chunks: readonly PageChunk[], question: string): Map<stri
   const scopes = new Map<string, RowScope>();
   for (const [key, page] of byPage) {
     const visibleText = (chunk: PageChunk): string => chunk.content.slice(0, MODEL_VISIBLE_CHARS);
-    // Without a printed order the retrieval order says nothing about the page, so a chunk another
-    // chunk's first line continues as an LED table is read first: a state row retrieved ahead of
-    // its header still binds to it (#6430 R6).
-    const opensLedTable = (chunk: PageChunk): boolean => page.some((other) => other !== chunk &&
-      ledTableContinuation(visibleText(chunk), visibleText(other), question) !== null);
-    // Chunks with a printed position keep it among themselves, whatever else on the page lacks
-    // one (#6430 R6 F2). A chunk without one that opens an LED table is read first, any other last.
-    const placed = page.filter((chunk) => chunk.pageChunkOrder != null)
-      .sort((a, b) => (a.pageChunkOrder ?? 0) - (b.pageChunkOrder ?? 0));
-    const unplaced = page.filter((chunk) => chunk.pageChunkOrder == null);
-    const ordered = [...unplaced.filter(opensLedTable), ...placed, ...unplaced.filter((chunk) => !opensLedTable(chunk))];
-    // The chunks on the page this chunk could continue as an LED table.
-    const ledHeaders = (chunk: PageChunk): PageChunk[] => page.filter((other) => other !== chunk &&
-      ledTableContinuation(visibleText(other), visibleText(chunk), question) !== null);
-    // State rows whose table could not be established. They are no evidence for any lamp: the
-    // page scope lists them as rows that are not the selected one, so they stay out of the
-    // prompt and an answer giving their meaning is held.
-    const unattributed: string[] = [];
-    // Consecutive chunks that continue a table form one segment; every other chunk is read alone.
-    const segments = ordered
-      .reduce<string[]>((acc, chunk, index) => {
-        const part = visibleText(chunk);
-        let row = index > 0 ? tableContinuation(part, question) : null;
-        let into = acc.length - 1;
-        // An LED state row joins the nearest earlier text whose header is still open, even with a
-        // prose chunk stored between them: read alone it would lose its column labels and the
-        // page would lose row binding (#6430 R6).
-        for (let at = acc.length - 1; row === null && at >= 0; at--) {
-          row = ledTableContinuation(acc[at], part, question);
-          into = at;
-        }
-        // Which header a row sits under is known only when the row and every header that fits
-        // it carry a printed position. Otherwise it joins only if a single header on the page
-        // fits; with two, its table cannot be established and it is put under neither.
-        const fits = row !== null && tableContinuation(part, question) === null ? ledHeaders(chunk) : [];
-        if (fits.length > 1 && (chunk.pageChunkOrder == null || fits.some((header) => header.pageChunkOrder == null))) {
-          row = null;
-          unattributed.push(...part.split(/\r?\n/).map((line) => line.trim()).filter(Boolean));
-        }
+    // Chunks with a printed position keep it among themselves; the rest follow (#6430 R6 F2).
+    const ordered = [...page.filter((chunk) => chunk.pageChunkOrder != null)
+      .sort((a, b) => (a.pageChunkOrder ?? 0) - (b.pageChunkOrder ?? 0)), ...page.filter((chunk) => chunk.pageChunkOrder == null)];
+    // An LED table is read only inside the chunk that prints its header (#6430 R7 F1). A state
+    // row stored apart from its header is put under no header: the page scope lists it as a row
+    // that is not the selected one, so it stays out of the prompt and the citation quote, and an
+    // answer giving its meaning is held.
+    const unattributed = ordered.flatMap((chunk) => headerlessLedRows(visibleText(chunk), question));
+    // Consecutive chunks that continue a fault table form one segment; every other chunk is read alone.
+    const segments = ordered.map(visibleText)
+      .reduce<string[]>((acc, part, index) => {
+        const row = index > 0 ? tableContinuation(part, question) : null;
         if (row === null) {
           acc.push(part);
           return acc;
         }
-        acc[into] += "\n" + row;
+        acc[acc.length - 1] += "\n" + row;
         // Only the first line of a possible heading joins the table; its body is read alone.
         const rest = part.trimStart().slice(row.length);
         if (rest.trim()) acc.push(rest);
@@ -1007,16 +979,20 @@ function keepsRestriction(sentence: string, statement: string, rowTerms: readonl
   if (hasNegation(sentence) !== hasNegation(statement)) return false;
   const clause = faultClause(statement);
   const said = faultClause(sentence).split(" ");
-  if (said.some((word) => CONTRARY_WORDS.has(word))) return false;
   // A prohibition is kept only whole: its words in a row, so a negation elsewhere in the sentence
-  // ("check the fuses while powered; do not wait") is not taken for it.
+  // ("check the fuses while powered; do not wait") is not taken for it. A word that turns a
+  // condition around must be the printed one in the printed place: "never check them unless power
+  // is isolated", quoted, is the rule itself (#6430 R7 F2). Words added around the quote are the
+  // page allow-list's to judge (dropsPageRestriction).
   if (hasNegation(statement)) {
     const printed = clause.split(" ").filter((word) => !RESTRICTION_FRAMING.has(word));
     return said.some((_, at) => printed.every((word, offset) => {
       const heard = said[at + offset];
-      return heard !== undefined && (word.length < 4 || CLAUSE_QUALIFIERS.has(word) ? heard === word : termOnPage(heard, [word]));
+      return heard !== undefined && (word.length < 4 || CLAUSE_QUALIFIERS.has(word) || CONTRARY_WORDS.has(word) || CONTRARY_WORDS.has(heard)
+        ? heard === word : termOnPage(heard, [word]));
     }));
   }
+  if (said.some((word) => CONTRARY_WORDS.has(word) && !clause.split(" ").includes(word))) return false;
   const { action, condition } = splitStep(clause, statement);
   const phrase = condition.filter((word) => word !== "only");
   const printsPhrase = phrase.length === 0 || said.some((_, at) => phrase.every((word, offset) => {

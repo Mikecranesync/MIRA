@@ -702,61 +702,23 @@ describe("G01 diagnostic rows through the notebook POST", () => {
     }
   });
 
-  it("keeps two LED tables with reversed columns apart beside an unplaced prose chunk (#6430 R6 F2)", async () => {
-    const mk = (content: string, order: number | null) => ({ ...OWN, sourcePage: 2, tableModels: null, content, pageChunkOrder: order });
-    const first = [mk("RUN | ERR | CH0 | Comments", 0), mk("Flashing | On | Off | Self-test running.", 1), mk("On | Flashing | Off | Configuration fault.", 2)];
-    const second = [mk("ERR | RUN | CH0 | Comments", 3), mk("On | Flashing | Off | Module stopped.", 4), mk("Flashing | On | Off | Hardware fault.", 5)];
-    const prose = mk("See the installation chapter for wiring.", null);
-    for (const order of [[...first, ...second, prose], [second[1], prose, first[2], second[0], first[1], second[2], first[0]]]) {
-      vi.clearAllMocks();
-      retrievalReports(null, order);
-      const attrs = await gateAttrs("SCY ERR blinking, what does it mean?", "This indicates the self-test is running [1].", (stream) => {
-        expect(stream).not.toMatch(/self-test/i);
-      });
-      expect(attrs["mira.answer_gate.reason"]).toBe("unsupported-specificity:diagnostic-row");
-      const prompt = JSON.stringify(ragMock.buildManualUserContent.mock.calls);
-      expect(prompt).toContain("RUN | ERR | CH0 | Comments\\nOn | Flashing | Off | Configuration fault.");
-      expect(prompt).toContain("ERR | RUN | CH0 | Comments\\nFlashing | On | Off | Hardware fault.");
-      expect(prompt).not.toMatch(/self-test|module stopped/i);
-    }
-  });
-
-  it("sends the split LED header with the selected row to generation (#6430 R5 F2)", async () => {
-    const chunks = [
-      "RUN | ERR | CH0 | Comments",
-      "On | On | (1) | Serious fault on built-in channel.",
-      "On | Flashing | Off | Configuration fault.",
-    ].map((content, order) => ({ ...OWN, sourcePage: 2, tableModels: null, content, pageChunkOrder: order }));
+  it("never puts a later LED table's row under an earlier table's header (#6430 R7 F1)", async () => {
+    const mk = (content: string, order: number) => ({ ...OWN, sourcePage: 2, tableModels: null, content, pageChunkOrder: order });
+    const chunks = [mk("RUN | ERR | Description\nOn | Flashing | Configuration fault.\nOn | Off | Normal operation.", 0),
+      mk("RUN | CH0 | Description", 1), mk("Steady | Flashing | Network traffic.", 2)];
     for (const order of [chunks, [chunks[2], chunks[0], chunks[1]]]) {
       vi.clearAllMocks();
       retrievalReports(null, order);
-      await gateAttrs("SCY ERR blinking, what does it mean?", "This indicates a configuration fault [1].");
-      const prompt = JSON.stringify(ragMock.buildManualUserContent.mock.calls);
-      expect(prompt).toContain("RUN | ERR | CH0 | Comments\\nOn | Flashing | Off | Configuration fault.");
-      expect(prompt).not.toMatch(/serious fault/i);
-    }
-  });
-
-  it("binds LED rows split from their header across chunks through the notebook POST (#6430 R4 F2)", async () => {
-    const chunks = [
-      "RUN | ERR | CH0 | Comments",
-      "On | On | (1) | Serious fault on built-in channel.",
-      "On | Flashing | Off | Configuration fault.",
-    ].map((content, order) => ({ ...OWN, sourcePage: 2, tableModels: null, content, pageChunkOrder: order }));
-    for (const order of [chunks, [chunks[2], chunks[0], chunks[1]]]) {
-      vi.clearAllMocks();
-      retrievalReports(null, order);
-      const attrs = await gateAttrs("SCY ERR blinking, what does it mean?", "This indicates a serious fault [1].", (stream) => {
-        expect(stream).not.toMatch(/serious fault/i);
+      const attrs = await gateAttrs("SCY ERR blinking, what does it mean?", "This indicates network traffic [1].", (stream) => {
+        expect(stream).not.toMatch(/network traffic/i);
       });
       expect(attrs["mira.answer_gate.reason"]).toBe("unsupported-specificity:diagnostic-row");
-      const saved = JSON.stringify(domainMock.recordTurn.mock.calls);
-      expect(saved).not.toMatch(/serious fault/i);
+      expect(JSON.stringify(domainMock.recordTurn.mock.calls)).not.toMatch(/network traffic/i);
       const prompt = JSON.stringify(ragMock.buildManualUserContent.mock.calls);
-      expect(prompt).toContain("Configuration fault");
-      expect(prompt).not.toMatch(/serious fault/i);
+      expect(prompt).toContain("RUN | ERR | Description\\nOn | Flashing | Configuration fault.");
+      expect(prompt).not.toMatch(/network traffic|normal operation/i);
     }
-    // Control: the blinking ERR row's own meaning streams and saves with its citation.
+    // Control: the ERR table's own row streams and saves with its citation.
     vi.clearAllMocks();
     retrievalReports(null, chunks);
     const attrs = await gateAttrs("SCY ERR blinking, what does it mean?", "This indicates a configuration fault [1].", (stream) => {
@@ -768,6 +730,27 @@ describe("G01 diagnostic rows through the notebook POST", () => {
       answerText: expect.stringContaining("configuration fault"),
       evidence: expect.arrayContaining([expect.objectContaining({ citationId: "1", docId: DOC_A, page: 2 })]),
     }));
+  });
+
+  it("gives no LED row stored apart from its header to generation, and withholds its meaning (#6430 R7 F1)", async () => {
+    const chunks = [
+      "RUN | ERR | CH0 | Comments",
+      "On | On | (1) | Serious fault on built-in channel.",
+      "On | Flashing | Off | Configuration fault.",
+    ].map((content, order) => ({ ...OWN, sourcePage: 2, tableModels: null, content, pageChunkOrder: order }));
+    for (const order of [chunks, [chunks[2], chunks[0], chunks[1]]]) {
+      for (const answer of ["This indicates a serious fault [1].", "This indicates a configuration fault [1]."]) {
+        vi.clearAllMocks();
+        retrievalReports(null, order);
+        const attrs = await gateAttrs("SCY ERR blinking, what does it mean?", answer, (stream) => {
+          expect(stream).not.toMatch(/serious fault|configuration fault/i);
+        });
+        // No row is left as evidence, so the turn ends as "no evidence" before any draft is judged.
+        expect(attrs["mira.answer_gate.reason"]).toBe("gate_g_no_evidence");
+        expect(JSON.stringify(domainMock.recordTurn.mock.calls)).not.toMatch(/serious fault|configuration fault/i);
+        expect(JSON.stringify(ragMock.buildManualUserContent.mock.calls)).not.toMatch(/serious fault|configuration fault/i);
+      }
+    }
   });
 
   it("withholds a shortened F004 step whose prohibition wraps across PDF lines (#6430 R3 F2)", async () => {
