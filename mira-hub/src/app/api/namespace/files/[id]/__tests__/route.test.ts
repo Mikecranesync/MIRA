@@ -10,10 +10,12 @@ import { NextResponse } from "next/server";
 
 vi.mock("@/lib/session", () => ({ sessionOr401: vi.fn() }));
 vi.mock("@/lib/tenant-context", () => ({ withTenantContext: vi.fn() }));
+vi.mock("@/lib/db", () => ({ default: { query: vi.fn() } }));
 
 import { GET, DELETE } from "../route";
 import { sessionOr401 } from "@/lib/session";
 import { withTenantContext } from "@/lib/tenant-context";
+import pool from "@/lib/db";
 
 const VALID_UUID = "11111111-2222-3333-4444-555555555555";
 
@@ -40,6 +42,7 @@ describe("GET /api/namespace/files/[id] — inline pictures, attachment for the 
     filename: "x.bin",
     mime_type: mime,
     content: Buffer.from([1, 2, 3]),
+    upload_id: null,
   });
 
   it("serves raster images inline (thumbnails / click-to-view)", async () => {
@@ -68,9 +71,21 @@ describe("GET /api/namespace/files/[id] — inline pictures, attachment for the 
   });
 });
 
-describe("GET /api/namespace/files/[id] — #6513 PDF bytes stored with a generic type open as a PDF", () => {
-  const row = (mime: string, content: Buffer, filename = "manual.pdf") => ({ id: VALID_UUID, filename, mime_type: mime, content });
-  const pdfBytes = Buffer.from("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n");
+describe("GET /api/namespace/files/[id] — a PDF stored under another type opens as a PDF (#6513/#6515/#6516)", () => {
+  const row = (mime: string, content: Buffer, filename = "manual.pdf", upload_id: string | null = null) =>
+    ({ id: VALID_UUID, filename, mime_type: mime, content, upload_id });
+  // Structurally complete: header in the first 1024 bytes, %%EOF in the last 1024.
+  const pdfBytes = Buffer.from("%PDF-1.7\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n");
+  const noteQuoting = Buffer.from("bench note: the drive manual starts with %PDF-1.4 per the vendor\n");
+  const serve = async (r: ReturnType<typeof row>) => {
+    vi.mocked(sessionOr401).mockResolvedValue(goodSession);
+    vi.mocked(withTenantContext).mockResolvedValue(r);
+    const res = await GET(makeReq("GET"), makeParams(VALID_UUID));
+    expect(res.status).toBe(200);
+    return { type: res.headers.get("Content-Type"), disposition: res.headers.get("Content-Disposition") ?? "" };
+  };
+  const ingestRecord = (filename: string, mime_type: string | null) =>
+    vi.mocked(pool.query).mockResolvedValue({ rows: [{ filename, mime_type }] } as never);
 
   it("serves generic-type PDF bytes as application/pdf, inline, so a citation opens at its page", async () => {
     vi.mocked(sessionOr401).mockResolvedValue(goodSession);
@@ -83,33 +98,47 @@ describe("GET /api/namespace/files/[id] — #6513 PDF bytes stored with a generi
   });
 
   it("finds the PDF header after leading bytes, as PDF readers do", async () => {
-    vi.mocked(sessionOr401).mockResolvedValue(goodSession);
-    vi.mocked(withTenantContext).mockResolvedValue(row("application/octet-stream", Buffer.concat([Buffer.from("\r\n\r\n"), pdfBytes]), "x.bin"));
-    const res = await GET(makeReq("GET"), makeParams(VALID_UUID));
-    expect(res.headers.get("Content-Type")).toBe("application/pdf");
+    expect((await serve(row("application/octet-stream", Buffer.concat([Buffer.from("\r\n\r\n"), pdfBytes]), "x.bin"))).type).toBe("application/pdf");
+  });
+
+  it("#6515: a PDF stored as text/plain under a .pdf name opens as a PDF, before and after indexing", async () => {
+    expect(await serve(row("text/plain", pdfBytes, "drive-manual.pdf"))).toEqual({ type: "application/pdf", disposition: expect.stringMatching(/^inline;/) });
+    ingestRecord("drive-manual.pdf", "text/plain");
+    expect(await serve(row("text/plain", pdfBytes, "drive-manual.pdf", "u-1"))).toEqual({ type: "application/pdf", disposition: expect.stringMatching(/^inline;/) });
+  });
+
+  it("#6516: a typeless note quoting the PDF marker stays a download", async () => {
+    expect(await serve(row("application/octet-stream", noteQuoting, "bench-note.txt"))).toEqual({ type: "application/octet-stream", disposition: expect.stringMatching(/^attachment;/) });
+  });
+
+  it("#6516: a file indexed as text stays a download even when its bytes are a complete PDF", async () => {
+    ingestRecord("bench-note.txt", "application/octet-stream");
+    expect(await serve(row("application/octet-stream", pdfBytes, "bench-note.txt", "u-2"))).toEqual({ type: "application/octet-stream", disposition: expect.stringMatching(/^attachment;/) });
+    const [sql, params] = vi.mocked(pool.query).mock.calls[0] as unknown as [string, unknown[]];
+    expect(sql).toContain("tenant_id = $1");
+    expect(params).toEqual([goodSession.tenantId, "u-2"]);
+  });
+
+  it("control: an indexed file whose ingest record cannot be read is served as stored", async () => {
+    vi.mocked(pool.query).mockRejectedValue(new Error("pool down"));
+    expect((await serve(row("text/plain", pdfBytes, "drive-manual.pdf", "u-3"))).type).toBe("text/plain");
+  });
+
+  it("control: a text/plain note not named .pdf is served as stored, whatever its bytes", async () => {
+    expect((await serve(row("text/plain", pdfBytes, "notes.txt"))).type).toBe("text/plain");
   });
 
   it("control: generic-type bytes that are not a PDF stay a download, even when named .pdf", async () => {
-    vi.mocked(sessionOr401).mockResolvedValue(goodSession);
-    vi.mocked(withTenantContext).mockResolvedValue(row("application/octet-stream", Buffer.from("plain notes, not a PDF")));
-    const res = await GET(makeReq("GET"), makeParams(VALID_UUID));
-    expect(res.headers.get("Content-Type")).toBe("application/octet-stream");
-    expect(res.headers.get("Content-Disposition")).toMatch(/^attachment;/);
+    expect(await serve(row("application/octet-stream", Buffer.from("plain notes, not a PDF")))).toEqual({ type: "application/octet-stream", disposition: expect.stringMatching(/^attachment;/) });
   });
 
   it("control: a PDF header past the first 1024 bytes is not read as a PDF", async () => {
-    vi.mocked(sessionOr401).mockResolvedValue(goodSession);
-    vi.mocked(withTenantContext).mockResolvedValue(row("application/octet-stream", Buffer.concat([Buffer.alloc(1024, 0x20), pdfBytes])));
-    const res = await GET(makeReq("GET"), makeParams(VALID_UUID));
-    expect(res.headers.get("Content-Type")).toBe("application/octet-stream");
+    expect((await serve(row("application/octet-stream", Buffer.concat([Buffer.alloc(1024, 0x20), pdfBytes])))).type).toBe("application/octet-stream");
   });
 
-  it("control: only the generic type is re-read; any other stored type is served as stored", async () => {
-    vi.mocked(sessionOr401).mockResolvedValue(goodSession);
-    vi.mocked(withTenantContext).mockResolvedValue(row("image/svg+xml", pdfBytes));
-    const res = await GET(makeReq("GET"), makeParams(VALID_UUID));
-    expect(res.headers.get("Content-Type")).toBe("image/svg+xml");
-    expect(res.headers.get("Content-Disposition")).toMatch(/^attachment;/);
+  it("control: a stored image or SVG type is served as stored", async () => {
+    expect(await serve(row("image/svg+xml", pdfBytes, "x.svg"))).toEqual({ type: "image/svg+xml", disposition: expect.stringMatching(/^attachment;/) });
+    expect((await serve(row("image/png", pdfBytes, "wiring.png"))).type).toBe("image/png");
   });
 });
 
