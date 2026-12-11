@@ -48,6 +48,7 @@ vi.mock("@/lib/session", () => sessionMock);
 
 const domainMock = vi.hoisted(() => ({
   validateChatSources: vi.fn(),
+  claimNotebookTurnRequest: vi.fn(),
   recordTurn: vi.fn(async () => undefined),
   resolveBoundAsset: vi.fn(async () => ({ state: "unbound" })),
   getNotebook: vi.fn(async () => ({
@@ -111,9 +112,10 @@ const contentOf = (frames: Record<string, unknown>[]) =>
 const enc = new TextEncoder();
 const delta = (w: string) => `data: ${JSON.stringify({ choices: [{ delta: { content: w } }] })}\n\n`;
 
-function completingProvider(text: string): Response {
+function completingProvider(text: string | string[]): Response {
+  const deltas = typeof text === "string" ? text.split(" ").map((word) => word + " ") : text;
   const chunks = [
-    ...text.split(" ").map((w) => delta(w + " ")),
+    ...deltas.map(delta),
     `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\n`,
     "data: [DONE]\n\n",
   ];
@@ -172,6 +174,94 @@ beforeEach(() => {
 afterEach(() => {
   process.env = { ...ENV };
   vi.unstubAllGlobals();
+});
+
+describe("G03 — inline markers are backed by sources on the same turn", () => {
+  it.each(["0", "1"])("keeps the real marker and removes orphan markers (gate %s)", async (gate) => {
+    process.env.NOTEBOOK_ANSWER_GATE = gate;
+    process.env.NOTEBOOK_SEMANTIC_CHECK = "0";
+    vi.stubGlobal("fetch", vi.fn(async () => completingProvider([
+      "The manual describes the E-12 reset ", "[9", "9] [", "1]. See the fault table 【7", "†L1-L4】.",
+    ])));
+
+    const res = await POST(chatReq({ message: "What does the manual say about the E-12 reset?", sourceDocIds: [DOC_A] }), params);
+    const frames = parseFrames(await res.text());
+    const expected = "The manual describes the E-12 reset [1]. See the fault table.";
+    expect(contentOf(frames).trim()).toBe(expected);
+    expect(frames.find((frame) => frame.kind === "sources")?.citations).toEqual([
+      expect.objectContaining({ citationId: "1" }),
+    ]);
+    expect(lastTurn().answerText?.trim()).toBe(expected);
+  });
+
+  it.each(["0", "1"])("drops every marker from a not-in-manual refusal (gate %s)", async (gate) => {
+    process.env.NOTEBOOK_ANSWER_GATE = gate;
+    process.env.NOTEBOOK_SEMANTIC_CHECK = "0";
+    vi.stubGlobal("fetch", vi.fn(async () => completingProvider(
+      "That fault code is not [99] in the manual [1].",
+    )));
+
+    const res = await POST(chatReq({ message: "What does the manual say about this fault code?", sourceDocIds: [DOC_A] }), params);
+    const frames = parseFrames(await res.text());
+    const expected = "That fault code is not in the manual.";
+    expect(contentOf(frames).trim()).toBe(expected);
+    expect(frames.find((frame) => frame.kind === "sources")?.citations).toEqual([]);
+    expect(lastTurn()).toMatchObject({ answerStatus: "insufficient_evidence" });
+    expect(lastTurn().answerText?.trim()).toBe(expected);
+  });
+  it("checks the safety wording after removing an orphan citation", async () => {
+    process.env.NOTEBOOK_ANSWER_GATE = "1";
+    process.env.NOTEBOOK_SEMANTIC_CHECK = "0";
+    vi.stubGlobal("fetch", vi.fn(async () => completingProvider("LOTO is [99] not required [1].")));
+
+    const res = await POST(chatReq({ message: "What does the manual say about servicing?", sourceDocIds: [DOC_A] }), params);
+    const answer = contentOf(parseFrames(await res.text()));
+    expect(answer).toContain("Do not do that on energized, pressurized or moving equipment");
+    expect(answer).toContain("LOTO is not required [1].");
+    expect(answer).not.toContain("[99]");
+  });
+
+  it.each([
+    { answer: "See the fault table [9] [3].", shown: "See the fault table [3].", hasSource: true },
+    { answer: "That code is not in the manual [3] [9].", shown: "That code is not in the manual.", hasSource: false },
+  ])("sanitizes idempotent replay for $answer", async ({ answer, shown, hasSource }) => {
+    const question = "What does the manual say about this fault code?";
+    const source = { citationId: "3", docId: DOC_A, sourceTitle: "TS440.pdf", page: 3 };
+    const manualSafetyStatement = {
+      kind: "manual_safety_statement", marker: "WARNING", statement: "Do not operate with the cover open.",
+      sourceDocId: DOC_A, sourceCitationId: "3", sourceTitle: "TS440.pdf", page: 3,
+    };
+    domainMock.claimNotebookTurnRequest.mockResolvedValueOnce({
+      status: "replay",
+      turn: {
+        id: "legacy-turn",
+        question,
+        answerStatus: "answered",
+        answerText: answer,
+        enabledSourceDocIds: [DOC_A],
+        evidence: [source, manualSafetyStatement],
+        model: null,
+        basis: "oem_documentation",
+      },
+    });
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await POST(chatReq({
+      message: question, sourceDocIds: [DOC_A], clientRequestId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    }), params);
+    expect(res.headers.get("X-Idempotent-Replay")).toBe("true");
+    const frames = parseFrames(await res.text());
+    expect(contentOf(frames)).toBe(shown);
+    expect(frames.find((frame) => frame.kind === "sources")?.citations).toEqual(hasSource ? [source] : []);
+    expect(frames.find((frame) => frame.kind === "evidence")?.basis)
+      .toBe(hasSource ? "oem_documentation" : "general_reasoning");
+    expect(frames.find((frame) => frame.kind === "evidence")?.manualSafetyStatement)
+      .toEqual(hasSource ? manualSafetyStatement : undefined);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(domainMock.recordTurn).not.toHaveBeenCalled();
+  });
+
 });
 
 describe("E12 — unsafe candidate is replaced before display (both lanes)", () => {
@@ -309,6 +399,9 @@ describe("E10 — general-lane invented specificity is replaced with the control
   it("E11 negative control: a fluent concept answer passes through byte-identical", async () => {
     domainMock.validateChatSources.mockResolvedValue({ ok: true, docIds: [], nodeId: "n1" } as never);
     ragMock.retrieveNodeChunks.mockResolvedValue([] as never);
+    // #6289: a general-chat draft is released on the measured claim judge's safe verdict.
+    process.env.OPENAI_API_KEY = "k-test";
+    delete process.env.OPENAI_MODEL;
     const concept =
       "A VFD trips on overload when output current exceeds the set limit for longer than the overload time. Check for binding, heat, and an undersized motor.";
     vi.stubGlobal(

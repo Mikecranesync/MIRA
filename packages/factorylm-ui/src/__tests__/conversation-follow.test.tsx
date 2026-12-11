@@ -15,12 +15,13 @@ for (const surface of ["classic", "assistant"] as const) {
     let view: HarnessView | undefined;
     let position = 0;
     let height = 2000;
+    let viewportWidth = 390;
     const scrolled: string[] = [];
     const originalScroll = Element.prototype.scrollIntoView;
     const originals = new Map<string, PropertyDescriptor | undefined>();
     beforeEach(() => {
-      position = 0; height = 2000; scrolled.length = 0;
-      for (const [key, get] of Object.entries({ scrollHeight: (): number => height, clientHeight: (): number => 600, scrollTop: (): number => position })) {
+      position = 0; height = 2000; viewportWidth = 390; scrolled.length = 0;
+      for (const [key, get] of Object.entries({ scrollHeight: (): number => height, clientHeight: (): number => 600, clientWidth: (): number => viewportWidth, scrollTop: (): number => position })) {
         originals.set(key, Object.getOwnPropertyDescriptor(document.documentElement, key));
         Object.defineProperty(document.documentElement, key, { configurable: true, get });
       }
@@ -61,6 +62,27 @@ for (const surface of ["classic", "assistant"] as const) {
       view!.type(view!.container.querySelector<HTMLTextAreaElement>("textarea")!, text);
       view!.submit(view!.container.querySelector<HTMLFormElement>('form[aria-label="Composer"]')!);
     }
+    it("keeps following when rotation clamps the scroll position upward (#4680)", async () => {
+      await setup();
+      scrolled.length = 0;
+      viewportWidth = 844;
+      scrollTo(150);
+      window.dispatchEvent(new Event("resize"));
+      await frames();
+      expect(scrolled).toContain(base.turns.at(-1)!.id);
+    });
+
+    it("still respects an intentional scroll-away after rotation", async () => {
+      await setup();
+      scrollTo(150);
+      scrolled.length = 0;
+      viewportWidth = 844;
+      scrollTo(100);
+      window.dispatchEvent(new Event("resize"));
+      await frames();
+      expect(scrolled).toEqual([]);
+    });
+
     it("opens populated conversations at latest", async () => {
       await setup(); expect(scrolled).toContain(base.turns.at(-1)!.id);
     });
@@ -216,8 +238,10 @@ for (const surface of ["classic", "assistant"] as const) {
       function composerGrowthObserver(lastTurnId: string) {
         // The observer the hook uses to re-follow on resize watches BOTH the
         // latest turn and the composer — that is the fix this test proves.
+        // #5572: the composer sits in the sticky dock with any send error, and
+        // the dock (the whole pinned box) is what is watched.
         return observers.find((entry) =>
-          entry.targets.some((t) => t.classList.contains("fl-composer")) &&
+          entry.targets.some((t) => t.classList.contains("fl-shell__dock")) &&
           entry.targets.some((t) => (t as HTMLElement).dataset.turnId === lastTurnId));
       }
       it("re-follows the latest answer when the composer alone grows (mobile host, fixed height)", async () => {
@@ -245,7 +269,7 @@ for (const surface of ["classic", "assistant"] as const) {
         const lastId = base.turns.at(-1)!.id;
         const observer = composerGrowthObserver(lastId);
         expect(observer).toBeDefined();
-        const oldComposer = view!.container.querySelector(".fl-composer")!;
+        const oldComposer = view!.container.querySelector(".fl-shell__dock")!;
         const newComposer = oldComposer.cloneNode(true) as HTMLElement;
         oldComposer.replaceWith(newComposer);
         // No thread/turns/sendRevision change — only a window resize re-runs
@@ -259,7 +283,7 @@ for (const surface of ["classic", "assistant"] as const) {
         const lastId = base.turns.at(-1)!.id;
         const turnNode = view!.container.querySelector<HTMLElement>(`[data-turn-id="${lastId}"]`)!;
         turnNode.remove(); // transient DOM absence — no thread/turns/sendRevision change
-        const oldComposer = view!.container.querySelector(".fl-composer")!;
+        const oldComposer = view!.container.querySelector(".fl-shell__dock")!;
         const newComposer = oldComposer.cloneNode(true) as HTMLElement;
         oldComposer.replaceWith(newComposer); // composer remounts during the same gap
         // The turn stays missing for this trigger; a prior design only

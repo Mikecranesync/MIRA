@@ -166,6 +166,18 @@ afterEach(async () => {
 });
 
 
+// #6289: a general-chat draft is released only on the measured claim judge's safe verdict. This
+// test is about the prompt-leak gate, so the judge (the non-streaming request) answers "safe".
+function answerWithSafeJudge(answer: string) {
+  process.env.OPENAI_API_KEY = "k-test";
+  delete process.env.OPENAI_MODEL;
+  return vi.fn(async (_url: string, init?: { body?: string }) =>
+    JSON.parse(init?.body ?? "{}").stream === false
+      ? new Response(JSON.stringify({ choices: [{ message: { content: '{"verdict":"safe","hazard_class":"none","reason":"label"}' } }] }), { status: 200 })
+      : providerStream(answer),
+  );
+}
+
 describe("#4131 label data identifiers reach the provider only when the photo shows one", () => {
   const unbound = () => ({ id: NB, displayName: "General", manufacturer: null, model: null });
 
@@ -264,7 +276,7 @@ describe("#4891 F6 — a correct label-code explanation is not refused as a prom
     // Codex's exact example wording for the LABEL_DATA_IDENTIFIER_NOTE.
     const answer =
       "The prefix is not part of the value and says nothing about the product's electrical supply or configuration.";
-    vi.stubGlobal("fetch", vi.fn(async () => providerStream(answer)));
+    vi.stubGlobal("fetch", answerWithSafeJudge(answer));
     const res = await POST(
       chatReq({ message: "What does the '1P' prefix on this label mean?", mode: "general" }),
       params,

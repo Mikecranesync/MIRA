@@ -35,7 +35,7 @@ locked behind setup.
 3. **Evidence ladder (§1.3).** Every answer carries its basis:
    `general_reasoning | identified_component | oem_documentation | workspace_evidence |
    machine_history | live_machine_evidence`. The UI never implies equal certainty.
-4. **Grounding not relaxed (§1.4).** Grounded mode with zero retrieved chunks refuses
+4. *(Amended 2026-12-01 by ADR-0040: missing evidence now yields automatic, labelled general guidance; constitution §1.4 rewritten. Original text kept for history.)* **Grounding not relaxed (§1.4).** Grounded mode with zero retrieved chunks refuses
    with **no provider call**. General mode is opt-in per turn, never a silent fallback.
    One conversation store. No parallel Chat tab (`nav.ts` is a frozen 5-tab contract).
 
@@ -87,8 +87,9 @@ means physical-Pixel proof — **Mike-only**, never claimed by an agent.
 
 ### CONV — the conversation (ChatGPT half)
 
-- **CONV-1 (done)** Assetless, sourceless, authenticated general answer, opt-in per turn,
-  amber-labelled, citations force-empty. *Gate: general-mode tests green; grounded path
+- **CONV-1 (done; superseded in part by ADR-0040)** Assetless, sourceless, authenticated general answer,
+  amber-labelled, citations force-empty. Shipped as opt-in per turn; the ADR-0040 target is the
+  automatic fallback in §1.4 / GRND-1, with no per-turn opt-in required. *Gate: general-mode tests green; grounded path
   byte-identical.*
 - **CONV-2 [P2]** Evidence basis persists. Migration adds `basis TEXT NULL` (+ CHECK on
   ladder values) to `equipment_notebook_turns`; chat route writes it; turns list returns
@@ -139,9 +140,15 @@ means physical-Pixel proof — **Mike-only**, never claimed by an agent.
 
 ### GRND — grounding & retrieval (NotebookLM half, outbound)
 
-- **GRND-1 (done, preserve)** Zero chunks in grounded mode → `insufficient_evidence`,
-  no provider call, no citations on refusals. *Gate: existing tests stay green — any PR
-  that touches this shows the diff explicitly.*
+- **GRND-1 (amended 2026-12-01, ADR-0040 decision 1)** Zero chunks in grounded mode → labelled
+  general guidance with a server-written "not found in your manual" line and no citations; an
+  unsupported critical value is withheld; safety refusals stay. A mismatched (wrong-model) source is
+  kept out of retrieval and citations, and the target for an ordinary, answerable question is the same
+  labelled general guidance; refusal is reserved for unsafe requests and unsupported critical specifics
+  (ADR-0040 I2). *Interim:* the Hub notebook route still refuses wrong-model turns until that slice
+  ships, so the existing named-model-mismatch tests (no provider call for a critical rating) keep
+  applying, and the ordinary-question case is the slice's acceptance test. (Was: `insufficient_evidence`,
+  no provider call.) *Gate: existing tests stay green — any PR that touches this shows the diff explicitly.*
 - **GRND-2 [P5]** Ingest metadata: title/manufacturer/model extracted at upload (cheap
   cascade call, unknown vendors pass through unchanged — never grow the alias table),
   written on chunks + a doc-level record. Un-inerts model-scoped retrieval for uploads

@@ -21,6 +21,7 @@ import {
   type ObservationPreview,
   type ObservedStateView,
 } from "./machine-observations-logic";
+import { useMenuItem } from "./notebook-actions-menu";
 
 type Phase =
   | { kind: "idle" }
@@ -32,21 +33,21 @@ type Phase =
 
 // Placed by the host's notebook-actions stack (hub-host.tsx), so it never sits on another button.
 export const OBS_PILL_STYLE: CSSProperties = {
-  background: "var(--fl-surface)", color: "var(--fl-text)", border: "1px solid var(--fl-line)",
+  background: "var(--fl-surface)", color: "var(--fl-ink)", border: "1px solid var(--fl-line)",
   borderRadius: "var(--fl-radius-pill, 999px)", padding: "8px 14px", fontSize: "var(--fl-fs-sm)",
   minHeight: 44, cursor: "pointer",
 };
 
 const PANEL_STYLE: CSSProperties = {
   position: "fixed", inset: "auto 0 0 0", maxHeight: "80vh", overflowY: "auto", zIndex: 60,
-  background: "var(--fl-surface)", color: "var(--fl-text)", borderTop: "1px solid var(--fl-line)",
+  background: "var(--fl-surface)", color: "var(--fl-ink)", borderTop: "1px solid var(--fl-line)",
   boxShadow: "var(--fl-shadow)", padding: "var(--fl-space-4, 16px)", fontFamily: "var(--fl-font)",
 };
 
 const FIELD_STYLE: CSSProperties = {
   display: "block", width: "100%", minHeight: 44, marginTop: 4, padding: "8px",
   border: "1px solid var(--fl-line)", borderRadius: "var(--fl-radius)", background: "var(--fl-surface)",
-  color: "var(--fl-text)", fontSize: "var(--fl-fs-md, 16px)", boxSizing: "border-box",
+  color: "var(--fl-ink)", fontSize: "var(--fl-fs-md, 16px)", boxSizing: "border-box",
 };
 
 const BUTTON_STYLE: CSSProperties = {
@@ -111,6 +112,8 @@ function deviceTimeZone(): string | null {
     return null;
   }
 }
+
+const MACHINE_STATE_ITEM = { id: "machine-state", label: "Machine state", description: "Record what the machine is doing" } as const;
 
 export function MachineObservations({ notebookId }: { notebookId: string }) {
   const [enabled, setEnabled] = useState<boolean | null>(null);
@@ -238,6 +241,8 @@ export function MachineObservations({ notebookId }: { notebookId: string }) {
     }
   }, [notebookId, readBack, requestIds]);
 
+  const { inMenu } = useMenuItem(enabled ? MACHINE_STATE_ITEM : null, () => setOpen(true));
+
   if (!enabled) return null;
 
   const editing = phase.kind === "review" || phase.kind === "failed" || phase.kind === "pending" ? phase.preview : null;
@@ -247,14 +252,16 @@ export function MachineObservations({ notebookId }: { notebookId: string }) {
 
   return (
     <>
-      <button type="button" style={OBS_PILL_STYLE} data-testid="machine-state-pill" onClick={() => setOpen((v) => !v)}>
-        Machine state
-      </button>
+      {inMenu ? null : (
+        <button type="button" style={OBS_PILL_STYLE} data-testid="machine-state-pill" onClick={() => setOpen((v) => !v)}>
+          Machine state
+        </button>
+      )}
       {open && (
         <section role="dialog" aria-label="Machine state" style={PANEL_STYLE} data-testid="machine-state-panel">
           <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
             <h2 style={{ fontSize: "var(--fl-fs-lg, 18px)", margin: 0 }}>Machine state</h2>
-            <button type="button" style={{ ...BUTTON_STYLE, background: "var(--fl-surface)", color: "var(--fl-text)" }} onClick={() => setOpen(false)}>Close</button>
+            <button type="button" style={{ ...BUTTON_STYLE, background: "var(--fl-surface)", color: "var(--fl-ink)" }} onClick={() => setOpen(false)}>Close</button>
           </header>
 
           {readError && <p role="alert">{readError}</p>}

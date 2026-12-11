@@ -25,6 +25,9 @@ export interface SendErrorProps {
    *  nothing to name and only the draft fallback applies. */
   readonly turnId?: string;
   readonly hooks?: HostHooks;
+  /** The composer's own send, on a host that checks a send before it goes (`onComposerSend`).
+   *  True when it started. Try again on a draft then goes through the same check (#5746 r6 F7). */
+  readonly submitDraft?: () => boolean;
 }
 
 /**
@@ -37,20 +40,36 @@ export interface SendErrorProps {
  * draft-only Retry is a dead button. Try again renders only when one of the two
  * paths exists; the same rule Stop follows.
  */
-export function SendError({ error, dispatch, draft, turnId, hooks }: SendErrorProps) {
+export function SendError({ error, dispatch, draft, turnId, hooks, submitDraft }: SendErrorProps) {
   if (!error) return null;
 
-  const hostRetry = turnId && hooks?.onRetry ? hooks.onRetry : undefined;
-  const draftRetry = Boolean(draft.trim() && hooks?.onSend);
+  // A target review (#5557) is answered by checking the target and pressing
+  // Send; a retry control here would re-ask about the new target in one tap.
+  const review = Boolean(hooks?.targetReview) && error === hooks?.targetReview;
+  const ownedRetry = hooks?.onRetrySendError;
+  const turnRetry = hooks?.onRetry;
+  const hostRetry = !review && (ownedRetry !== undefined
+    ? ownedRetry
+    : turnId && turnRetry ? () => turnRetry(turnId) : undefined);
+  const draftRetry = !review && ownedRetry === undefined && Boolean(draft.trim() && (submitDraft || hooks?.onSend));
   const canRetry = Boolean(hostRetry) || draftRetry;
 
   const retry = () => {
     if (hostRetry) {
-      dispatch({ type: "set-send-error", error: null });
-      hostRetry(turnId as string);
+      if (ownedRetry === undefined) dispatch({ type: "set-send-error", error: null });
+      hostRetry();
       return;
     }
     const text = draft.trim();
+    // #5746 r6 F7: a host that checks a send before it goes (the Hub waits for the conversation's
+    // detail and question target) gets the retry through that check, with the composer's
+    // attachments. The composer keeps the draft and chips until the check accepts the send, and
+    // shows the error again if it does not. A plain send here would skip the check.
+    if (text && submitDraft) {
+      dispatch({ type: "set-send-error", error: null });
+      if (!submitDraft()) dispatch({ type: "set-send-error", error });
+      return;
+    }
     if (text && hooks?.onSend) {
       try {
         // The composer released its chips; the host may still retain bytes.
@@ -67,18 +86,20 @@ export function SendError({ error, dispatch, draft, turnId, hooks }: SendErrorPr
   };
 
   const dismiss = () => {
-    dispatch({ type: "set-send-error", error: null });
+    if (hooks?.onDismissSendError) hooks.onDismissSendError();
+    else dispatch({ type: "set-send-error", error: null });
   };
 
   return (
-    <div className="fl-send-error" role="alert" aria-label="Send error">
-      <div className="fl-send-error__icon">✕</div>
+    <div className="fl-send-error" role="alert" aria-label="Send error" data-kind={review ? "review" : "failure"}>
+      <div className="fl-send-error__icon" aria-hidden="true">{review ? "!" : "✕"}</div>
       <div className="fl-send-error__content">
-        <p className="fl-send-error__message">Couldn't reach MIRA</p>
+        <p className="fl-send-error__message">{review ? "Check the question target" : "Couldn't reach MIRA"}</p>
         <p className="fl-send-error__detail">{error}{draft.trim() ? " Your message is saved below." : ""}</p>
+        {canRetry && hooks?.retrySendErrorDisabledReason && <p>{hooks.retrySendErrorDisabledReason}</p>}
         <div className="fl-send-error__actions">
           {canRetry ? (
-            <button className="fl-send-error__button" onClick={retry}>
+            <button className="fl-send-error__button" onClick={retry} disabled={Boolean(hooks?.retrySendErrorDisabledReason)}>
               Try again
             </button>
           ) : null}

@@ -68,6 +68,22 @@ export function asksForDocumentedValue(question: string, boundModel?: string | n
   return DOCUMENTED_VALUE.test(q) && ASKS_FOR_VALUE.test(q);
 }
 
+// ADR-0040 (#6286): "where is <part> on this machine?" asks for a LOCATION only this equipment's
+// documentation can establish. On a manual-miss turn it is withheld without a model call, exactly
+// like a documented value (`directValueMiss`): the miss line plus where to look. Bound only — a
+// question about where such parts usually sit ("where is the drain on a hydraulic power unit?")
+// is general and keeps the labelled fallback, which the claim-check judge still screens.
+const WHERE_ASK =
+  /\bwhere(?:'s|\s+is|\s+are|\s+(?:do|can|would|should)\s+i\s+(?:find|locate|look\s+for))\b/i;
+// "where is the manual / drawing" asks for a document, not a place on the machine.
+const DOCUMENT_NOUN = /\b(?:manuals?|drawings?|schematics?|datasheets?|data\s+sheets?|documents?|documentation|prints?)\b/i;
+
+export function asksWhereOnThisEquipment(question: string, boundModel?: string | null): boolean {
+  const q = question.trim();
+  if (!q || !WHERE_ASK.test(q) || DOCUMENT_NOUN.test(q)) return false;
+  return STRONG_BINDING.test(q) || namesModel(q, boundModel);
+}
+
 // #4068 — "how does <anything> work" is teaching, bound or not: declining it
 // with "upload the manual" is the over-block the #4010 review rejected.
 const HOW_IT_WORKS = /\bhow\s+(?:does|do)\b[^?.!]{0,60}?\bwork(?:s|ing)?\b/i;

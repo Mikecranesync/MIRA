@@ -1,6 +1,6 @@
 # /mira-trace-technician-flow
 
-Trace the full technician request flow from Slack event → MIRA's final response. Identify every code hop, confirm the UNS confirmation gate sits before troubleshooting, and flag any path where troubleshooting can start without confirmed context.
+Trace the full technician request flow from Slack event → MIRA's final response. Identify every code hop, confirm the UNS confirmation gate sits before asset-specific claims (and does not block labelled general help — ADR-0040), and flag any path where an asset-specific claim or identity-dependent action can be made without confirmed context — and any path that withholds answerable general help until confirmation.
 
 ## What this command does
 
@@ -13,14 +13,14 @@ Trace the full technician request flow from Slack event → MIRA's final respons
    - Builds the confirmation message (site/area/line/machine/asset/component/fault + evidence + confidence + confirmation question)
    - Sends it to Slack
    - Waits for technician confirm/correct
-   - Only then transitions FSM to a troubleshooting state
-7. **Find the troubleshooting entry** — the code that actually produces troubleshooting advice (grounded answer generation).
+   - Only then allows asset-specific claims and identity-dependent actions (labelled general help may already have been given — ADR-0040)
+7. **Find the troubleshooting entries** — the code that produces labelled general help (allowed before confirmation) and the code that produces asset-specific grounded advice (only after confirmation).
 8. **Walk the response path back to Slack** — final formatting, citation rendering, send.
 
 ## What to flag
 
-- **Any path that reaches troubleshooting without passing through the confirmation gate.** This is a bug, regardless of guardrails downstream.
-- **Any path that emits an answer without `evidence_packet` or `evidence_utilization` populated** — see `mira-bots/shared/benchmark_db.py` + `citation_compliance.py`.
+- **Any path that makes an asset-specific claim or identity-dependent action without passing through the confirmation gate.** This is a bug, regardless of guardrails downstream. Labelled general help before confirmation is REQUIRED behaviour (ADR-0040 I2/I5), not a bypass — flag the opposite too: a confirmation-only reply to an answerable maintenance question.
+- **Any path that emits an answer without `evidence_packet` or `evidence_utilization` populated** (a labelled general answer records an empty evidence set and a general label — that is populated, not missing) — see `mira-bots/shared/benchmark_db.py` + `citation_compliance.py`.
 - **Any place where asset context is inferred from message text alone, without calling the UNS resolver.**
 - **Any code that hardcodes a fake site/line/asset** (Stardust Racers strings outside of demo fixtures).
 - **Any place where the FSM can short-circuit the gate** (default routes, error-path bypasses, prompt-injection shortcuts).

@@ -12,9 +12,9 @@ import {
 } from "@/lib/manual-rag";
 import { clientIpHash, rateLimited } from "@/lib/ip-rate-limit";
 import { stripConflictingVendors } from "@/lib/vendor-relevance";
-import { flagDirectiveFor, hazardBanner, matchSafetyStop, safetyFlagHeaders, withSafetyFlag } from "@/lib/safety-classifier";
+import { flagDirectiveFor, hazardBanner, matchActiveSafetyIncidents, matchSafetyStop, safetyFlagHeaders, withSafetyFlag } from "@/lib/safety-classifier";
 import { englishSearchQuery, withAnswerLanguage } from "@/capabilities/answer-language";
-import { normalizeCitationMarkers, withStepSafety } from "@/capabilities/answer-shape";
+import { citationsUsedInAnswer, normalizeCitationMarkers, refusalVerdict, stripOrphanCitationMarkers, withStepSafety } from "@/capabilities/answer-shape";
 import { translateForSearch } from "@/capabilities/translate-for-search";
 import type { EvidenceBasis } from "@/lib/notebook-chat-types";
 import { askUserContent, confirmedSourceDocIds, preferOwnDocuments } from "@/capabilities/confirmed-sources";
@@ -24,30 +24,11 @@ import { askUserContent, confirmedSourceDocIds, preferOwnDocuments } from "@/cap
  *  a script would need to matter. */
 const HUB_ASK_MAX_PER_MIN = 20;
 
-/**
- * The citation cards an answer is allowed to ship, by two rules that must agree.
- *
- * 1. NUMBERING — `chunksToSources` is the documented conversion contract that
- *    pairs with `buildGroundedContext`, which numbers by UNIQUE source key: two
- *    excerpts from the same document page are both `[1]`. Rebuilding the cards
- *    locally with `i + 1` numbered the RAW chunks instead, so the model's `[2]`
- *    pointed at the wrong card and a phantom `[3]` appeared.
- *
- * 2. REFUSAL — a refusal cites nothing, so cards beside it are a lie the user
- *    can see (#1875). The previous check was `isRefusalAnswer`, which substring
- *    matches a QUICKSTART-specific sentence; this route has its own prompt and
- *    its own phrasing, so a refusal here went undetected and shipped every
- *    retrieved card. Keying on the MARKERS the answer actually used is
- *    phrasing-independent: no `[n]` resolving to a returned source means
- *    nothing was cited, in any wording.
- *
- * Exported and pure so both rules are asserted on data rather than inferred
- * from the shape of the source.
- */
+/** Use the same source numbering as buildGroundedContext. A refusal ships no sources. */
 export function selectCitations(chunks: ManualChunk[], answer: string): ManualSource[] {
-  const all = chunksToSources(chunks);
-  const cited = new Set([...answer.matchAll(/\[(\d{1,2})\]/g)].map((m) => Number(m[1])));
-  return all.filter((s) => cited.has(s.index));
+  const numbered = chunksToSources(chunks).map((source) => ({ source, citationId: String(source.index) }));
+  if (refusalVerdict(answer, { docGrounded: numbered.length > 0, citations: numbered })) return [];
+  return citationsUsedInAnswer(answer, numbered).map(({ source }) => source);
 }
 
 /**
@@ -163,7 +144,8 @@ export async function POST(req: Request) {
   // OWNER DECISION 2026-09-27 (Mike): "no answer blocking, just safety flags".
   // A matched hazard adds a prompt directive and a banner above the answer;
   // it never replaces the answer.
-  const safetyTrigger = matchSafetyStop(question);
+  const activeIncidents = matchActiveSafetyIncidents(question);
+  const safetyTrigger = matchSafetyStop(question) ?? activeIncidents[0]?.id ?? null;
 
   // Cost control BEFORE retrieval or inference. This endpoint is authenticated,
   // but authentication is not an allowance: one trial or compromised account
@@ -177,7 +159,7 @@ export async function POST(req: Request) {
     rateLimited("hub-ask-ip", await clientIpHash(), HUB_ASK_MAX_PER_MIN, 60_000)
   ) {
     return NextResponse.json(
-      { error: withSafetyFlag("You are asking faster than MIRA can answer. Try again in a minute.", safetyTrigger) },
+      { error: withSafetyFlag("You are asking faster than MIRA can answer. Try again in a minute.", safetyTrigger, activeIncidents) },
       { status: 429, headers: safetyFlagHeaders(safetyTrigger) },
     );
   }
@@ -267,7 +249,7 @@ export async function POST(req: Request) {
     {
       role: "system",
       content: withStepSafety(withAnswerLanguage(
-        safetyTrigger ? `${SYSTEM_PROMPT}\n\n${flagDirectiveFor(safetyTrigger)}` : SYSTEM_PROMPT,
+        safetyTrigger ? `${SYSTEM_PROMPT}\n\n${flagDirectiveFor(safetyTrigger, activeIncidents)}` : SYSTEM_PROMPT,
       )),
     },
     {
@@ -289,7 +271,7 @@ export async function POST(req: Request) {
   if (!result) {
     return NextResponse.json(
       {
-        answer: withSafetyFlag("Sorry — every model provider is unreachable right now. Try again in a minute.", safetyTrigger),
+        answer: withSafetyFlag("Sorry — every model provider is unreachable right now. Try again in a minute.", safetyTrigger, activeIncidents),
         citations: [],
         provider: null,
         basis: null,
@@ -298,31 +280,16 @@ export async function POST(req: Request) {
     );
   }
 
-  // Citations, by two rules that must agree with each other.
-  //
-  // 1. NUMBERING — `chunksToSources` is the documented conversion contract
-  //    (manual-rag.ts). `buildGroundedContext` numbers by UNIQUE source key, so
-  //    two excerpts from the same document page are both `[1]`. Rebuilding the
-  //    cards locally with `i + 1` numbered the RAW chunks instead, so the
-  //    model's `[2]` pointed at the wrong card and a phantom `[3]` appeared.
-  //    Use the helper the context builder is paired with, never a second
-  //    numbering.
-  //
-  // 2. REFUSAL — a refusal cites nothing, so cards beside it are a lie the
-  //    user can see (#1875). The previous check was `isRefusalAnswer`, which
-  //    substring-matches a QUICKSTART-specific sentence; this route has its own
-  //    prompt and its own phrasing, so a refusal here went undetected and
-  //    shipped every retrieved card. Keying on the MARKERS the answer actually
-  //    used is phrasing-independent: no `[n]` resolving to a returned source
-  //    means nothing was cited, whatever words were chosen.
+  // Use only sources cited by the final answer and strip markers without a card.
   const answerText = normalizeCitationMarkers(result.content);
   const citations: ManualSource[] = selectCitations(chunks, answerText);
+  const answer = stripOrphanCitationMarkers(result.content, citations.map(({ index }) => ({ citationId: String(index) })));
 
   // L5 honesty badge: the basis is what the answer actually used, not what
   // was retrieved — chunks the model did not cite are a retrieval miss.
   return NextResponse.json(
     {
-      answer: safetyTrigger ? `${hazardBanner(safetyTrigger)}\n\n${answerText}` : answerText,
+      answer: safetyTrigger ? `${hazardBanner(safetyTrigger, activeIncidents)}\n\n${answer}` : answer,
       citations,
       provider: result.provider,
       basis: citations.length > 0 ? "oem_documentation" : "general_reasoning",

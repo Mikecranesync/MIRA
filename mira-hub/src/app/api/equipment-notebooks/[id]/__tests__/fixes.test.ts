@@ -95,6 +95,18 @@ describe("GET /api/equipment-notebooks/[id]/fixes", () => {
     expect(listFixRecords).toHaveBeenCalledWith(TENANT, NB, { limit: 5, before });
   });
 
+  it("passes scope=asset through for Shift 2 pickup and 400s unknown scope", async () => {
+    const asset = { entityId: "e1", selectedVia: "qr", confirmedBy: "u1", confirmedAt: "2026-09-01T00:00:00Z" };
+    vi.mocked(getNotebook).mockResolvedValue({ id: NB, asset } as never);
+    vi.mocked(listFixRecords).mockResolvedValue({ fixes: [], nextCursor: null } as never);
+    const okRes = await GET(req(undefined, "?scope=asset"), params);
+    expect(okRes.status).toBe(200);
+    expect(listFixRecords).toHaveBeenCalledWith(TENANT, NB, { limit: undefined, before: null, scope: "asset" });
+
+    const badRes = await GET(req(undefined, "?scope=tenant"), params);
+    expect(badRes.status).toBe(400);
+  });
+
   it("GET attaches the per-record delivery state when the outbox has one (#5020)", async () => {
     vi.mocked(getNotebook).mockResolvedValue({ id: NB, asset: null } as never);
     const fixes = [{ id: "f9", symptom: "s", fix: "f" }];

@@ -205,7 +205,11 @@ wiki/.smart-env/
 .claire/
 
 # Third-party AI tool runtime dirs (local config, not code)
-.agents/
+# Exception: .agents/skills/ is Codex's checked-in repo skills folder
+# (https://developers.openai.com/codex/skills). It holds symlinks to
+# .claude/skills/<name>, so Claude's copy stays the single source of truth.
+.agents/*
+!.agents/skills/
 .codex/
 .serena/
 
@@ -343,3 +347,8 @@ tests/beta/fixtures/t2108/*.pdf
 
 # Hub build: packages/ resolves react/@assistant-ui from mira-hub/node_modules through this symlink (#3839)
 packages/node_modules
+
+# Generated product knowledge graph — reached 99.80 MB (200 KB below GitHub's 100 MB
+# hard push limit). Regenerated locally via tools/orchestrator/refresh-graph.sh;
+# CodeGraph is the canonical code navigation index.
+wiki/orchestrator/kg/graph.json

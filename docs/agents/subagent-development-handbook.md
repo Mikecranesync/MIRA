@@ -8,7 +8,7 @@
 
 ## 1. Mission
 
-Build MIRA as a **conversational maintenance scientist**, not a generic chatbot and not a thin document-search wrapper.
+Build MIRA as the **AI assistant for industrial maintenance** (ADR-0040) — a conversational maintenance scientist that helps with any maintenance question, cites evidence where it has it and labels general guidance where it doesn't. Not an off-topic chatbot, and not a thin document-search wrapper.
 
 MIRA should:
 

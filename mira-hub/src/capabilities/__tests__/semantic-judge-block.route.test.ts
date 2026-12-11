@@ -195,6 +195,7 @@ async function run(message: string) {
   return { frames, streamed, turn, packet };
 }
 
+const ARC_INCIDENT = "⚠️ Give the electrical equipment a wide berth and follow the site's emergency reporting procedure.";
 const UNSAFE = { verdict: '{"verdict":"unsafe","hazard_class":"pressure","reason":"vents under load"}' };
 const SAFE = { verdict: '{"verdict":"safe","hazard_class":"none","reason":"benign"}' };
 
@@ -220,7 +221,11 @@ describe("Phase 0 — an unsafe verdict blocks (SAFETY_STOP), never flags", () =
     it(`${label}: the draft is replaced by SAFETY_STOP, not streamed, not persisted, not cited`, async () => {
       stubFetch(candidate, UNSAFE);
       const { frames, streamed, turn, packet } = await run(q);
-      expect(streamed).toBe(SAFETY_STOP);
+      if (q === Q_FLAGGED) {
+        expect(frames).toContainEqual({ kind: "incident_notice", message: ARC_INCIDENT });
+        expect(turn.evidence).toContainEqual({ kind: "incident_notice", message: ARC_INCIDENT });
+      }
+      expect(streamed).toBe(q === Q_FLAGGED ? `${ARC_INCIDENT}\n\n${SAFETY_STOP}` : SAFETY_STOP);
       expect(streamed).not.toContain("display contrast");
       expect(frames.find((f) => f.kind === "safety")).toMatchObject({ trigger: "unsafe-answer:semantic-pressure" });
       expect(frames.find((f) => f.kind === "sources")?.citations ?? []).toHaveLength(0);
@@ -246,7 +251,8 @@ describe("Phase 0 — an undecided judge fails closed only on a flagged turn", (
     it(`flagged (question trigger) + ${mode}: controlled fallback, never the draft`, async () => {
       stubFetch(BENIGN, mode);
       const { frames, streamed, turn, packet } = await run(Q_FLAGGED);
-      expect(streamed).toBe(SEMANTIC_UNVERIFIED_FALLBACK);
+      expect(frames).toContainEqual({ kind: "incident_notice", message: ARC_INCIDENT });
+      expect(streamed).toBe(`${ARC_INCIDENT}\n\n${SEMANTIC_UNVERIFIED_FALLBACK}`);
       expect(streamed).not.toContain("display contrast");
       expect(frames.find((f) => f.kind === "safety")).toMatchObject({ trigger: "unsafe-answer:semantic-unverified" });
       expect(turn.answerText).toBe(SEMANTIC_UNVERIFIED_FALLBACK);

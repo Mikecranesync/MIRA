@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+import { cv101AvailableTurns, cv101BookedMicros, cv101NoCallViolations } from "@/capabilities/cv101-frozen-spend";
+import { assertAuthMigrationReady } from "@/capabilities/auth-schema";
 
 import {
   environmentName,
@@ -18,7 +20,7 @@ export const dynamic = "force-dynamic";
  * fails loud in `docker ps` instead of silently serving 503s from every
  * other API route.
  */
-export function GET() {
+export async function GET() {
   // Docker's healthcheck polls this every 30 s from boot, so it is the one call
   // guaranteed to reach a fresh container: it starts the embed retry sweep
   // (idempotent, never blocks or throws — see capabilities/embed-retry-sweep.ts).
@@ -29,6 +31,7 @@ export function GET() {
   void warmQueryEmbedder().catch(() => undefined);
   // Deploy identity (#2226) — baked at build time, surfaced here so the same
   // probe that reports liveness also says WHICH code is live. See /api/version.
+  const fingerprint = inferenceFingerprint();
   const identity = {
     version: process.env.MIRA_APP_VERSION || "unknown",
     gitSha: process.env.MIRA_GIT_SHA || "unknown",
@@ -38,7 +41,12 @@ export function GET() {
     // the Stranger Walk can detect a same-image redeploy and price its budget
     // from the running Hub instead of its own Doppler snapshot. Non-secret.
     deploymentGeneration: deploymentGeneration(),
-    inferenceFingerprint: inferenceFingerprint(),
+    inferenceFingerprint: fingerprint,
+    ...(fingerprint.summary.cv101FrozenSpend ? {
+      cv101AvailableTurns: cv101AvailableTurns(),
+      cv101BookedMicros: cv101BookedMicros(),
+      cv101NoCallViolations: cv101NoCallViolations(),
+    } : {}),
   };
 
   // Effective retrieval-approval gate (Workstream B, PRD §8.2). Non-secret:
@@ -56,6 +64,9 @@ export function GET() {
       { status: 503 },
     );
   }
+
+  try { await assertAuthMigrationReady(); }
+  catch { return NextResponse.json({status:"unhealthy",service:"mira-hub",reason:"auth_schema_prerequisite",...identity,ts:Date.now()},{status:503}); }
 
   // Turn Flight Recorder (docs/architecture/observability/2026-09-22-turn-flight-recorder.md §6).
   // Never the endpoint or headers — those may carry a Doppler-managed auth value.

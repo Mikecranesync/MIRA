@@ -47,7 +47,15 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
   if (limit !== undefined && !Number.isFinite(limit)) {
     return NextResponse.json({ error: "invalid_limit" }, { status: 400 });
   }
-  const { fixes, nextCursor } = await listFixRecords(ctx.tenantId, id, { limit, before });
+  const scopeParam = url.searchParams.get("scope");
+  if (scopeParam !== null && scopeParam !== "notebook" && scopeParam !== "asset") {
+    return NextResponse.json({ error: "invalid_scope" }, { status: 400 });
+  }
+  const { fixes, nextCursor } = await listFixRecords(
+    ctx.tenantId,
+    id,
+    scopeParam === "asset" ? { limit, before, scope: "asset" } : { limit, before },
+  );
   // #5020: additive per-record delivery state (saved | queued | … |
   // verified_by_readback). Status is read under RLS; a lookup failure degrades
   // to `null` so the list itself never fails because of the outbox.

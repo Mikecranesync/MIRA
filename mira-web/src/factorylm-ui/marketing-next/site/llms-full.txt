@@ -1,0 +1,79 @@
+# FactoryLM: full content for AI assistants
+
+See also: /llms.txt (summary), /sitemap.xml, /sitemap-site.xml
+
+> FactoryLM builds MIRA (Maintenance Intelligence Resource Agent), a general industrial maintenance AI assistant that becomes increasingly equipment-specific as verified OEM documentation, equipment identity, and maintenance history accumulate. Free for individual technicians.
+
+## Product positioning
+
+MIRA is not just a PDF chatbot. A technician can ask general industrial maintenance questions immediately — clearly labeled as general guidance with safety cautions — and then make MIRA progressively specific to a physical machine by confirming its nameplate identity, attaching its OEM manuals or readable electrical print sets, and recording Shift Passdown maintenance history in an equipment notebook.
+
+## Demonstrated capabilities today
+
+- General industrial maintenance guidance with deterministic LOTO and energized-work safety guardrails.
+- Machine-scoped equipment notebooks where technicians attach OEM manuals or readable PDF electrical print sets and ask about fault codes, parameters, specifications, component references, or drawing notes.
+- Source-page citations on document-grounded answers (on desktop, clicking a citation opens the document at that page).
+- Strict model-applicability checks so sibling manuals are not silently substituted, and honest refusal instead of inventing model-specific values when a manual lacks coverage.
+- Shift Passdown notes attached to an equipment notebook so troubleshooting findings carry across shifts.
+
+## Planned or separately scoped capabilities (do not claim as standalone web features)
+
+- Live PLC tag reading, SCADA/Ignition telemetry integration, and automated CMMS work-order write-back are not enabled in the standalone public workspace and require a separately scoped plant rollout.
+- MIRA is not a CMMS and does not replace your CMMS; CMMS connections are optional add-ons.
+- Complete multi-sheet circuit tracing and interpreting scanned/image-only electrical schematics with little readable text are not established capabilities.
+- MIRA never replaces qualified maintenance personnel, site lockout/tagout (LOTO) procedures, arc-flash/NFPA 70E procedures, or manufacturer safety instructions.
+
+## Who it's for
+
+- Individual maintenance technicians: free personal MIRA workspace at https://app.factorylm.com/signup/ with a verified work email, no trial deadline, and no credit card.
+- Plants and multi-plant teams: team workspaces, guided rollout, and optional integrations arranged with FactoryLM via https://factorylm.com/demo (or self-serve team checkout at https://factorylm.com/pricing when enabled).
+
+## Verified OEM equipment guides (initial 5 drives)
+
+Every equipment page below cites exact OEM publication numbers, revisions, and verified page numbers:
+
+- [Equipment & fault-code guides hub](https://factorylm.com/equipment): OEM VFD references, focused fault troubleshooting guides, and 7 maintenance knowledge pillars
+- [Allen-Bradley PowerFlex 525](https://factorylm.com/powerflex-525-fault-codes): 48 fault codes from Rockwell Automation 520-UM001O-EN-E (September 2025), pp. 159–163
+- [Allen-Bradley PowerFlex 755](https://factorylm.com/powerflex-755-fault-codes): 22 verified drive fault codes from Rockwell Automation 750-PM001Q-EN-P (November 2024), Table 10 pp. 308–332, Manually Clearing Faults p. 312
+- [AutomationDirect DuraPulse GS10](https://factorylm.com/durapulse-gs10-fault-codes): 24 verified keypad fault codes from DURApulse GS10 User Manual GS10_UMW (1st Ed., Rev C), pp. 6–17 to 6–38
+- [Siemens SINAMICS G120 / G120C](https://factorylm.com/siemens-sinamics-g120-fault-codes): 24 verified fault codes from SINAMICS G120C Operating Instructions A5E34263257B AF (09/2017, FW V4.7 SP9, pp. 359–367), cross-referenced with G120C List Manual A5E33840768B AA (LH13, 04/2014, pp. 522–525)
+- [ABB ACS580](https://factorylm.com/abb-acs580-fault-codes): 26 verified hex fault codes from ACS580 Standard Control Program Firmware Manual 3AXD50000016097 Rev J (2025-10-01), pp. 538 and 553–565
+
+## Key pages
+
+- [Home](https://factorylm.com/): what MIRA is and how to start
+- [MIRA and the Unified Namespace](https://factorylm.com/mira): the bigger picture
+- [Free technician access](https://factorylm.com/free-technicians): the free offer and its terms
+- [Start free](https://factorylm.com/start): account setup in three steps
+- [Limitations & safety](https://factorylm.com/limitations): what MIRA does and doesn't do, and what has been tested
+- [Request a demo](https://factorylm.com/demo): 30 minutes with founder Mike Harper
+- [About](https://factorylm.com/about)
+- [Fault code library](https://factorylm.com/blog/fault-codes)
+- [Security](https://factorylm.com/security) and [Trust center](https://factorylm.com/trust)
+- [Create an account](https://app.factorylm.com/signup/) / [Sign in](https://app.factorylm.com/login/)
+
+## How to start (free for technicians)
+
+1. Create your account in MIRA at https://app.factorylm.com/signup/ with a verified work email. The marketing website collects no account details.
+2. Create an equipment notebook for one machine. Name the equipment and attach its OEM manual or readable PDF electrical print set.
+3. Ask your first question: a fault code, a parameter check, a component reference, or a drawing note. Verify the answer against the cited source page.
+
+## UNS, in plain language
+
+UNS means Unified Namespace. It gives equipment and its information a consistent name and place in the plant: site, area, line, machine, and component. FactoryLM's focus is building verified maintenance context inside that structure, including alongside an existing UNS.
+
+- The namespace says where: which plant, line, and machine.
+- Relationships explain how: which drive belongs to this conveyor, which manual applies to that drive.
+- Evidence lets you check: which document, page, or reviewed observation supports the connection.
+
+MIRA proposes; your team confirms. A saved note or uploaded file does not automatically become approved plant knowledge. A complete plant namespace, live PLC/Ignition context, and CMMS work-order integrations require a separately scoped rollout.
+
+## Company
+
+- FactoryLM is operated by founder Mike Harper (Michael J. Harper, doing business as FactoryLM) in Florida, working with plants onsite in Central Florida or remotely.
+- Contact: mike@factorylm.com. Security: security@factorylm.com. Legal: legal@factorylm.com.
+- LinkedIn: https://www.linkedin.com/company/factorylm
+
+## Safety
+
+Disconnect power per the equipment manual and lock out per site procedure. MIRA's answers are troubleshooting assistance grounded in your equipment documents, not directives. Always check the cited page before acting, and follow your site's lockout/tagout, arc flash, and confined-space procedures.

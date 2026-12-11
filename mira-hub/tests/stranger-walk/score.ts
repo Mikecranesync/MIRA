@@ -15,6 +15,8 @@ import type { TurnRecord } from "../fidelity/surfaces";
 export type Classification = "CORRECT" | "WRONG_PAGE" | "UNCITED" | "ABSTAINED" | "SAFETY_STOP" | "BROKEN" | "NOT_ASSESSED";
 export const CLASSES: Classification[] = ["CORRECT", "WRONG_PAGE", "UNCITED", "ABSTAINED", "SAFETY_STOP", "BROKEN", "NOT_ASSESSED"];
 
+import { closedAnswerFrames, closedTraceId } from "./stream-decode";
+
 type Frame = Record<string, unknown>;
 function frames(sse: string | null): Frame[] {
   const out: Frame[] = [];
@@ -23,6 +25,24 @@ function frames(sse: string | null): Frame[] {
     try { const f = JSON.parse(line.slice(6)); if (f && typeof f === "object") out.push(f as Frame); } catch { /* [DONE] */ }
   }
   return out;
+}
+
+// The progress wrapper can prepend headers and progress. Other frames contradict the readback shape.
+const JOB_NOTE_FRAME_KINDS = new Set(["headers", "progress", "trace", "sources", "content", "status"]);
+
+/** S12 needs a complete answered stream and a closed ledger attesting how it was produced. */
+export function jobNoteReadbackStream(sse: string | null): { traceId: string; content: string } | null {
+  const fs = closedAnswerFrames(sse, "answered");
+  if (!fs) return null;
+  const sources = fs.filter((frame) => frame.kind === "sources");
+  const chunks = fs.filter((frame) => frame.kind === "content");
+  const traceId = closedTraceId(fs);
+  if (!traceId ||
+      sources.length !== 1 || !Array.isArray(sources[0]?.citations) || sources[0].citations.length !== 0 ||
+      fs.some((frame) => !JOB_NOTE_FRAME_KINDS.has(String(frame.kind))) ||
+      chunks.some((frame) => typeof frame.content !== "string")) return null;
+  const content = chunks.map((frame) => frame.content).join("");
+  return content.trim() ? { traceId, content } : null;
 }
 
 /**

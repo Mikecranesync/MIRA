@@ -62,6 +62,47 @@ describe("insertFixRecord replay decision", () => {
     expect(r.status === "created" && r.event.eventId).toBe("ev1");
   });
 
+  it("creates a direct_passdown fix with sourceTurnId: null during an AI outage (skips turn check, enforces asset binding)", async () => {
+    const direct: ValidatedFixInput = {
+      symptom: "CV-101 trips on start",
+      fix: "Tightened K2 terminals",
+      faultCode: null,
+      sourceTurnId: null,
+      recordMode: "direct_passdown",
+      clientRequestId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+      verificationStatus: "pending_verification",
+      verificationNote: "Needs 10-min load check on Shift 2",
+      evidence: {
+        citedPages: [{ fileId: "file-gs10", page: 139, filename: "GS10.pdf", printedLabel: "4-69", provenance: "page_opened" }],
+        photoFileIds: ["photo-1"],
+      },
+    };
+    queries.results = [
+      {
+        rows: [
+          {
+            ...ROW,
+            symptom: direct.symptom,
+            fix: direct.fix,
+            fault_code: null,
+            evidence_json: direct.evidence,
+            verification_status: "pending_verification",
+            verification_note: direct.verificationNote,
+            draft_corrections: [],
+            supersedes_id: null,
+          },
+        ],
+      },
+    ];
+    const r = await insertFixRecord(T, NB, "m1", direct, "u1");
+    expect(r.status).toBe("created");
+    if (r.status === "created") {
+      expect(r.fix.verificationStatus).toBe("pending_verification");
+      expect(r.fix.evidence?.citedPages[0]?.page).toBe(139);
+    }
+    expect(enqueue.enqueueFixRecordedEvent).toHaveBeenCalledTimes(1);
+  });
+
   it("propagates an enqueue failure so the transaction rolls back (#5020 both-or-neither)", async () => {
     queries.results = [SERVED_M1, { rows: [ROW] }];
     enqueue.enqueueFixRecordedEvent.mockRejectedValueOnce(new Error("outbox insert failed"));

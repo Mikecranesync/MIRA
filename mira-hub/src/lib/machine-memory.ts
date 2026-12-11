@@ -140,6 +140,7 @@ export interface LiveSignalRow {
   last_seen_at: string | null;
   last_changed_at: string | null;
   simulated: boolean | null;
+  latest_quality: string | null;
   expected_freshness_seconds: number | null;
   uns_path: string | null;
 }
@@ -155,18 +156,21 @@ export async function fetchLiveSignals(
   client: MachineMemoryClient,
   tenantId: string,
   unsPath: string,
+  tagPaths?: readonly string[],
 ): Promise<LiveSignalRow[]> {
   try {
     const res = await client.query(
       `SELECT plc_tag, last_value_text, last_value_numeric, last_value_bool,
-              last_seen_at, last_changed_at, simulated, expected_freshness_seconds,
+              last_seen_at, last_changed_at, simulated, latest_quality,
+              expected_freshness_seconds,
               uns_path::text AS uns_path
          FROM live_signal_cache
         WHERE tenant_id = $1::uuid
           AND uns_path IS NOT NULL
           AND uns_path <@ $2::ltree
+          ${tagPaths ? "AND plc_tag = ANY($3::text[])" : ""}
         ORDER BY plc_tag`,
-      [tenantId, unsPath],
+      tagPaths ? [tenantId, unsPath, tagPaths] : [tenantId, unsPath],
     );
     return res.rows as unknown as LiveSignalRow[];
   } catch (err) {

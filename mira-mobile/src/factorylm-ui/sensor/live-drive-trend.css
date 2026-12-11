@@ -1,0 +1,43 @@
+.live-drive-trend {
+  display: grid;
+  gap: var(--fl-space-2);
+  margin-block: var(--fl-space-3);
+  padding: var(--fl-space-3);
+  border: 1px solid var(--fl-line);
+  border-radius: var(--fl-radius);
+}
+
+.live-drive-trend header,
+.live-drive-series {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--fl-space-2);
+}
+
+.live-drive-series > strong {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.live-drive-series > svg {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+}
+
+.live-drive-freshness {
+  padding-inline: var(--fl-space-2);
+  border-radius: var(--fl-radius);
+  color: var(--fl-warn-ink);
+  background: var(--fl-warn-bg);
+}
+
+.live-drive-freshness[data-live="true"] {
+  color: var(--fl-ok-ink);
+  background: var(--fl-ok-bg);
+}
+
+.live-drive-trend small {
+  color: var(--fl-muted);
+}

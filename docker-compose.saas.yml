@@ -170,6 +170,9 @@ services:
     ports:
       - "127.0.0.1:3200:3000"
     environment:
+      - FACTORYLM_MARKETING_NEXT=${FACTORYLM_MARKETING_NEXT:-false}
+      - MIRA_FREE_TECHNICIANS=${MIRA_FREE_TECHNICIANS:-false}
+      - MIRA_PILOT_APPROVAL_REQUIRED=${MIRA_PILOT_APPROVAL_REQUIRED:-}
       - PORT=3000
       - PLG_JWT_SECRET=${PLG_JWT_SECRET}
       - PLG_API_ALLOWED_ORIGINS=${PLG_API_ALLOWED_ORIGINS:-}
@@ -188,6 +191,8 @@ services:
       - RESEND_FROM_EMAIL=${RESEND_FROM_EMAIL:-noreply@factorylm.com}
       - STRIPE_SECRET_KEY=${STRIPE_SECRET_KEY:-}
       - STRIPE_PRICE_ID=${STRIPE_PRICE_ID:-}
+      - STRIPE_PRICE_SOLO_MONTHLY=${STRIPE_PRICE_SOLO_MONTHLY:-}
+      - STRIPE_PRICE_PLANT_MONTHLY=${STRIPE_PRICE_PLANT_MONTHLY:-}
       - STRIPE_WEBHOOK_SECRET=${STRIPE_WEBHOOK_SECRET:-}
       - STRIPE_DRIVE_COMMANDER_PRICE_ID=${STRIPE_DRIVE_COMMANDER_PRICE_ID:-}
       - RESEND_FROM_EMAIL=${RESEND_FROM_EMAIL:-noreply@factorylm.com}
@@ -609,8 +614,8 @@ services:
       # any failure. See docs/architecture/convergence/CAPABILITY_CLOSURE.yaml.
       MANUAL_JUDGE_ENABLED: "${MANUAL_JUDGE_ENABLED:-0}"
       MANUAL_JUDGE_MAX_CANDIDATES: "${MANUAL_JUDGE_MAX_CANDIDATES:-4}"
-      MANUAL_JUDGE_MAX_BYTES: "${MANUAL_JUDGE_MAX_BYTES:-26214400}"
-      MANUAL_JUDGE_FETCH_TIMEOUT: "${MANUAL_JUDGE_FETCH_TIMEOUT:-12}"
+      MANUAL_JUDGE_MAX_BYTES: "${MANUAL_JUDGE_MAX_BYTES:-62914560}"
+      MANUAL_JUDGE_FETCH_TIMEOUT: "${MANUAL_JUDGE_FETCH_TIMEOUT:-20}"
       MANUAL_JUDGE_LLM_TIMEOUT: "${MANUAL_JUDGE_LLM_TIMEOUT:-25}"
       MANUAL_JUDGE_EXTRACT_TIMEOUT: "${MANUAL_JUDGE_EXTRACT_TIMEOUT:-15}"
       MIRA_MANUAL_SENSE_WEB_ENABLED: "${MIRA_MANUAL_SENSE_WEB_ENABLED:-0}"
@@ -913,6 +918,8 @@ services:
       - PLG_POSTHOG_HOST=${PLG_POSTHOG_HOST:-}
       - PILOT_OWNER_EMAIL=${PILOT_OWNER_EMAIL:-}
       - MIRA_PILOT_APPROVAL_REQUIRED=${MIRA_PILOT_APPROVAL_REQUIRED:-}  # empty = off (open signup)
+      - MIRA_FREE_TECHNICIANS=${MIRA_FREE_TECHNICIANS:-false}  # opt-in non-expiring public technician accounts
+      - MIRA_MARKETING_ORIGIN=${MIRA_MARKETING_ORIGIN:-https://factorylm.com}
       - NEXTAUTH_URL=${NEXTAUTH_URL:-https://app.factorylm.com/api/auth}
       - NEXTAUTH_URL_INTERNAL=${NEXTAUTH_URL_INTERNAL:-https://app.factorylm.com/api/auth}
       # Sign-in OAuth client. Named HUB_AUTH_GOOGLE_* to avoid collision with
@@ -970,6 +977,14 @@ services:
       - NOTEBOOK_SEMANTIC_CHECK=${NOTEBOOK_SEMANTIC_CHECK:-1}
       - NODE_DOC_PROPOSALS=${NODE_DOC_PROPOSALS:-1}
       - NODE_EMBED_ON_WRITE=${NODE_EMBED_ON_WRITE:-1}
+      # #6047 redraft step-support rule (r3), record only: with "shadow" it writes its
+      # verdict and counts to the turn packet and never changes an answer. OFF in
+      # production unless the owner sets exactly "shadow" in Doppler prd. When on, it
+      # runs in the request before the answer is sent, only on a turn that had a
+      # redraft, bounded by the adapter's size limits (redraft 3,000 characters,
+      # identity 600, question 4,000). Measured 2026-11-28: about 0.3 ms on a real
+      # redraft, 98 ms on the worst constructed input at the limits.
+      - NOTEBOOK_REDRAFT_STEP_SUPPORT=${NOTEBOOK_REDRAFT_STEP_SUPPORT:-off}
       # Nameplate crop-then-recognize (src/lib/nameplate/detect.ts): ONE shared
       # switch with the mira-ask endpoint above — the hub only calls
       # /nameplate/detect when this is "1", so a single Doppler flip turns the

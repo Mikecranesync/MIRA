@@ -35,6 +35,8 @@ export type EvidenceCitation = {
   docId: string;
   sourceTitle: string;
   page: number | null;
+  /** Printed manual page label, when known. Navigation uses the physical page above. */
+  pageLabel?: string | null;
   /** namespace_direct_uploads id — byte-serving door for the viewer; null when
    *  the original file was not parked (chunks-only doc). */
   fileId: string | null;
@@ -202,6 +204,19 @@ export type NotebookEvidenceMarkerFrame =
       machineEvidence?: never;
       identityDisputed?: never;
       visualEvidence: VisualObservationEntry;
+    }
+  | {
+      /** #6169 R1 F1: the energized-electrical directive on a turn that claims no basis (a reply
+       *  rejected for output hygiene, fresh or replayed). Carries the 70E warning and nothing
+       *  else: no grounding claim, and never a terminal `safety` frame. Same field every client
+       *  already reads off the basis-bearing frame. */
+      kind: "evidence";
+      basis?: never;
+      label?: never;
+      machineEvidence?: never;
+      identityDisputed?: never;
+      visualEvidence?: never;
+      hazardEntries: SafetyNoticeEntry[];
     };
 
 export type NotebookEvidenceFrame = NotebookBasisEvidenceFrame | NotebookEvidenceMarkerFrame;
@@ -324,6 +339,21 @@ export type SafetyNoticeEntry = {
   trigger: string;
 };
 
+/** A deterministic active-incident warning. It can accompany any answer status or a hard stop. */
+export type IncidentNoticeEntry = { kind: "incident_notice"; message: string };
+
+export function isIncidentNoticeEntry(value: unknown): value is IncidentNoticeEntry {
+  return typeof value === "object" && value !== null && "kind" in value && value.kind === "incident_notice"
+    && "message" in value && typeof value.message === "string" && value.message.trim().length > 0;
+}
+
+export const NOTEBOOK_ATTEMPT_HEADER = "x-mira-turn-attempt";
+/** Server-issued creation timestamp of the claimed turn row (UTC ISO-8601). */
+export const NOTEBOOK_TURN_CREATED_AT_HEADER = "x-mira-turn-created-at";
+
+/** Server-owned metadata that identifies the execution which saved a stopped reply. */
+export type StoppedAttemptEntry = { kind: "stopped_attempt"; attemptId: string };
+
 /** Durable discriminator for a terminal Safety STOP. `safety_notice` is also
  * used by non-terminal safety directives, so idempotent replay must not infer
  * a hard stop from that display marker alone. Persist both entries for a stop:
@@ -351,6 +381,19 @@ export type ProviderFailureEntry = {
   kind: "provider_failure";
   reason: "all_providers_failed" | "no_provider_configured" | "budget_exhausted";
 };
+
+/** Durable marker that a turn ended because the REPLY failed output hygiene (#6030 F7/F8), not because
+ * the sources lacked the answer or a provider failed. Persisted so a reload shows the same status. */
+export type OutputHygieneFailureEntry = {
+  kind: "output_hygiene_failure";
+  code: "unexpected_script" | "draft_marker";
+};
+
+export function isOutputHygieneFailureEntry(e: unknown): e is OutputHygieneFailureEntry {
+  if (typeof e !== "object" || e === null) return false;
+  const { kind, code } = e as { kind?: unknown; code?: unknown };
+  return kind === "output_hygiene_failure" && (code === "unexpected_script" || code === "draft_marker");
+}
 
 export function isProviderFailureEntry(e: unknown): e is ProviderFailureEntry {
   if (typeof e !== "object" || e === null) return false;
@@ -441,20 +484,52 @@ export function isManualSafetyStatementEntry(
 }
 /** #4687 — opted-in clients only (`x-mira-progress: 1`, server flag MIRA_CHAT_PROGRESS):
  *  a server stage really started. See mira-hub/src/capabilities/chat-progress.ts. */
+export const NOTEBOOK_PROGRESS_STAGES = [
+  "finding_equipment",
+  "searching_documentation",
+  "checking_cited_pages",
+  "generating_answer",
+  "checking_answer",
+] as const;
+
 export type NotebookProgressFrame = {
   kind: "progress";
-  stage: "finding_equipment" | "searching_documentation" | "generating_answer" | "checking_answer";
+  stage: (typeof NOTEBOOK_PROGRESS_STAGES)[number];
 };
 /** #4687 — opted-in clients only: the handler returned a non-stream (error) response after the
  *  progress stream had already opened. Carries the status and JSON body it would have sent. */
 export type NotebookHttpErrorFrame = { kind: "http_error"; status: number; body: unknown };
 
+/** Live acquisition progress, intentionally separate from the stored turn. */
+export type NotebookManualSearchStatusFrame = {
+  kind: "manual_search_status";
+  manufacturer: string;
+  model: string;
+  running: boolean;
+  message?: string;
+  startedAt?: string;
+  manualUrl?: string;
+};
+
+export type NotebookIdentityProposalEvent = {
+  kind: "identity_proposal";
+  manufacturer: string;
+  model: string;
+  catalogNumber?: string;
+  /** #6085: the typed number the card offers beside an unticked box. */
+  offeredNumber?: string;
+};
+
 export type NotebookChatFrame =
+  | { kind: "headers"; headers?: Record<string, unknown> }
   | NotebookProgressFrame
+  | NotebookManualSearchStatusFrame
+  | NotebookIdentityProposalEvent
   | NotebookHttpErrorFrame
   | NotebookSourcesFrame
   | NotebookContentFrame
   | NotebookStatusFrame
+  | IncidentNoticeEntry
   | NotebookSafetyFrame
   | NotebookUsageFrame
   | NotebookEvidenceFrame
@@ -499,6 +574,7 @@ const FRAME_KINDS = new Set([
   "sources",
   "content",
   "status",
+  "incident_notice",
   "safety",
   "usage",
   "evidence",
@@ -507,6 +583,9 @@ const FRAME_KINDS = new Set([
   "progress",
   "http_error",
   "sheet_receipt",
+  "manual_search_status",
+  "identity_proposal",
+  "headers",
 ]);
 
 export function parseFrame(data: string): NotebookChatFrame | null {
@@ -515,6 +594,19 @@ export function parseFrame(data: string): NotebookChatFrame | null {
     // Every kind in the union passes through. This list previously stopped at
     // the original three, which silently dropped `evidence` (the live basis
     // badge on web never fired) — keep it in lockstep with NotebookChatFrame.
+    if (obj?.kind === "manual_search_status" && (
+      typeof obj.manufacturer !== "string" || typeof obj.model !== "string" ||
+      typeof obj.running !== "boolean" || (obj.message !== undefined && typeof obj.message !== "string") ||
+      (obj.startedAt !== undefined && typeof obj.startedAt !== "string") ||
+      (obj.manualUrl !== undefined && typeof obj.manualUrl !== "string")
+    )) return null;
+    if (obj?.kind === "identity_proposal" && (
+      typeof obj.manufacturer !== "string" || !obj.manufacturer.trim() ||
+      typeof obj.model !== "string" || !obj.model.trim() ||
+      (obj.catalogNumber !== undefined && typeof obj.catalogNumber !== "string") ||
+      (obj.offeredNumber !== undefined && typeof obj.offeredNumber !== "string")
+    )) return null;
+    if (obj?.kind === "incident_notice" && !isIncidentNoticeEntry(obj)) return null;
     if (obj && FRAME_KINDS.has(obj.kind)) {
       return obj as NotebookChatFrame;
     }

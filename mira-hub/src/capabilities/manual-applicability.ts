@@ -1,4 +1,5 @@
 import { modelMentionsInText } from "./model-token";
+import { catalogIdentifierView } from "./catalog-identifier";
 import {
   NAMEPLATE_BODY_MARK,
   NAMEPLATE_OPENER,
@@ -172,28 +173,39 @@ const UNIT_RE =
   /^\d+(?:V|VAC|VDC|KV|MV|A|MA|KA|AH|MAH|W|KW|MW|VA|KVA|HP|HZ|KHZ|MHZ|RPM|MM|CM|M|IN|FT|NM|PSI|BAR|KPA|C|F|K|S|MS|MIN|H|HR|KG|G|LB|OZ|AWG|P|PH|NO|NC|X|D|ST|ND|RD|TH)$/;
 // Neither is a standard or an interface: IP20, RS485, NEMA4X, CAT5E, IEC61131.
 const STANDARD_RE = /^(?:IP|RS|UL|IEC|ISO|EN|NEMA|CAT|DIN|AWG|USB|SIL|ANSI|NFPA|CSA)\d+[A-Z]?$/;
+/** A rating or a count, as `modelNumbersIn` excludes one: "230VAC", "60HZ", "5HP". */
+export function isRatingToken(token: string): boolean {
+  return UNIT_RE.test(token.toUpperCase());
+}
 const CHAIN_RE = /[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*/g;
 const hasDigit = (s: string) => /\d/.test(s);
-const numberFrom = (run: string[]): ModelNumber | null => {
+const numberFrom = (run: string[], raw?: string): ModelNumber | null => {
   const key = run.join("").toUpperCase();
-  return /[A-Z]/.test(key) && key.length >= 4 && !UNIT_RE.test(key) && !STANDARD_RE.test(key)
-    ? { key, label: run.join("-").toUpperCase() }
-    : null;
+  // The key is the comparison form. The label stays what was written when the
+  // number was spelled with a non-ASCII hyphen; ASCII labels are as before.
+  const label = raw !== undefined && /[^\x00-\x7F]/.test(raw) ? raw : run.join("-").toUpperCase();
+  return /[A-Z]/.test(key) && key.length >= 4 && !UNIT_RE.test(key) && !STANDARD_RE.test(key) ? { key, label } : null;
 };
+type NumberRun = { segments: string[]; raw: string };
 
 /** The hyphen-joined runs of a text that could hold a model number: a run of
  *  groups that each carry a digit ("2080-LC20-20QBB"), or a short letter prefix
  *  hyphenated to its number ("RX-420"). */
-function numberRuns(text: string): string[][] {
-  const runs: string[][] = [];
-  for (const chain of text.matchAll(CHAIN_RE)) {
+function numberRuns(text: string, view = catalogIdentifierView(text).text): NumberRun[] {
+  const runs: NumberRun[] = [];
+  // Compared in the identifier view (same length as `text`): a supported
+  // Unicode hyphen written directly between the groups of one identifier reads
+  // as "-". Nothing else differs, and a spaced dash is never a separator here.
+  for (const chain of view.matchAll(CHAIN_RE)) {
     const segments = chain[0].split("-");
+    const starts: number[] = [];
+    for (let k = 0, at = chain.index; k < segments.length; at += segments[k].length + 1, k++) starts.push(at);
     for (let i = 0; i < segments.length; i++) {
       const prefixed = /^[A-Za-z]{1,3}$/.test(segments[i]) && /^\d/.test(segments[i + 1] ?? "");
       if (!hasDigit(segments[i]) && !prefixed) continue;
       let j = i;
       while (j + 1 < segments.length && hasDigit(segments[j + 1])) j++;
-      runs.push(segments.slice(i, j + 1));
+      runs.push({ segments: segments.slice(i, j + 1), raw: text.slice(starts[i], starts[j] + segments[j].length) });
       i = j;
     }
   }
@@ -204,7 +216,10 @@ function numberRuns(text: string): string[][] {
  *  together, hyphenated groups kept as one ("2080-LC20-20QBB"), and a short
  *  letter prefix hyphenated to its number ("RX-420" is "RX420"). */
 export function modelNumbersIn(text: string): ModelNumber[] {
-  return numberRuns(text).flatMap((run) => numberFrom(run) ?? []);
+  // Read as WRITTEN, exactly as before this change: this reader also decides
+  // which passages of an admitted manual are left out, and there a folded
+  // reading would replace the one that excludes a sibling's passage.
+  return numberRuns(text, text).flatMap((run) => numberFrom(run.segments) ?? []);
 }
 
 /** The same, as a COVER or a FILENAME is read: every group of a hyphenated run
@@ -213,10 +228,26 @@ export function modelNumbersIn(text: string): ModelNumber[] {
  *  ("RX410-UM001A-EN-P"); read only as one long number, the model in it would
  *  resemble nothing and the manual would look silent about its own family. */
 function coverNumbersIn(text: string): ModelNumber[] {
-  return numberRuns(text).flatMap((run) => [
-    ...(numberFrom(run) ? [numberFrom(run)!] : []),
-    ...(run.length > 1 ? run.flatMap((segment) => numberFrom([segment]) ?? []) : []),
+  const read = (runs: NumberRun[]) => runs.flatMap((run) => [
+    ...(numberFrom(run.segments, run.raw) ? [numberFrom(run.segments, run.raw)!] : []),
+    ...(run.segments.length > 1 ? run.segments.flatMap((segment) => numberFrom([segment]) ?? []) : []),
   ]);
+  return withWrittenReading(text, read);
+}
+
+/** Where a number decides admission (asked, declared, on record), the folded
+ *  reading of a Unicode-hyphen spelling is only ever ADDED to the reading the
+ *  text had as written. "ZX731\u201104A" is read as ZX731-04A and, as before,
+ *  as ZX731. Every asked number must be covered or unknown, so an added number
+ *  can refuse a manual and cannot admit one that the written reading refused.
+ *  Text without a supported Unicode hyphen takes the first return: one reading,
+ *  the one it always had. */
+function withWrittenReading(text: string, read: (runs: NumberRun[]) => ModelNumber[]): ModelNumber[] {
+  const view = catalogIdentifierView(text).text;
+  const folded = read(numberRuns(text, view));
+  if (view === text) return folded;
+  const keys = new Set(folded.map((n) => n.key));
+  return [...folded, ...read(numberRuns(text, text)).filter((n) => !keys.has(n.key))];
 }
 
 const layoutOf = (key: string) => key.replace(/[A-Z]+/g, "A").replace(/\d+/g, "D");
@@ -254,18 +285,20 @@ export function unlistedModelNumbers(text: string): ModelNumber[] {
   // count units, and an emoji is two. Only letters, digits and hyphens are ever
   // blanked, so a surrogate pair is never split.
   const chars = text.split("");
+  const view = catalogIdentifierView(text).text; // same length as `text`
   const blank = (start: number, end: number) => {
     let s = start;
     let e = end;
-    while (s > 0 && /[A-Za-z0-9-]/.test(text[s - 1])) s--;
-    while (e < text.length && /[A-Za-z0-9-]/.test(text[e])) e++;
+    while (s > 0 && /[A-Za-z0-9-]/.test(view[s - 1])) s--;
+    while (e < text.length && /[A-Za-z0-9-]/.test(view[e])) e++;
     for (let i = s; i < e; i++) chars[i] = " ";
   };
   for (const m of modelMentionsInText(text)) blank(m.start, m.end);
   // modelIdentitiesInText also reads a GS catalog number written with spaces round its hyphen.
-  for (const m of text.matchAll(/\bGS\d{1,2}[a-z]?\s*-\s*[a-z0-9]+\b/gi)) blank(m.index, m.index + m[0].length);
+  for (const m of view.matchAll(/\bGS\d{1,2}[a-z]?\s*-\s*[a-z0-9]+\b/gi)) blank(m.index, m.index + m[0].length);
   const seen = new Set<string>();
-  return modelNumbersIn(chars.join("")).filter((n) => !seen.has(n.key) && seen.add(n.key));
+  const read = (runs: NumberRun[]) => runs.flatMap((run) => numberFrom(run.segments, run.raw) ?? []);
+  return withWrittenReading(chars.join(""), read).filter((n) => !seen.has(n.key) && seen.add(n.key));
 }
 
 // How a title is told from a sentence. Three things, all needed:
@@ -353,6 +386,8 @@ const hasExclusionPhrase = (line: string) => EXCLUSION_PHRASE_RES.some((re) => r
 // trails off in "…", and those covers stopped declaring their own product.
 const plain = (line: string) =>
   line
+    // Manufacturer drawing fields can put a colon directly after the abbreviation.
+    .replace(/^([ \t]*part[ \t]+)no\.(?=:)/i, "$1number")
     .replace(/\b(?:no|nr)\.(?=\s|$)/gi, "number")
     .replace(/\b(rev|cat|corp|inc|ltd|co|vol|ver|ed|pub|doc|mfg|art|ref|fig|mod|dept|div)\.(?=\s|$)/gi, "$1");
 const strip = (word: string) => word.replace(/^[("'[{<]+|[)"'\]}>:;.!?]+$/g, "");
@@ -444,7 +479,7 @@ const hasSentenceWord = (line: string, strict = true) => {
   return hasExclusionPhrase(plain(line)) || words.some((_, i) => sentenceWordAt(words, i)) || joinedTokens(line).some((t) => joinedSentenceWord(t, countsAsSentence));
 };
 /** A negation or an exclusion anywhere on the line. */
-const hasNegation = (line: string) => {
+export const hasNegation = (line: string) => {
   const words = wordsOf(line);
   return (
     hasExclusionPhrase(plain(line)) ||
@@ -521,14 +556,19 @@ const POINTER_WORDS = new Set(["see", "refer", "consult", "use"]);
 function continuesSentence(below: string): boolean {
   const words = wordsOf(below);
   const first = (words[0] ?? "").toLowerCase();
-  // A wrapped sentence starts with an ordinary lower-case word ("is not …",
-  // "and accessories …"). A brand that starts small ("iC7 Series") is not one,
-  // nor is a web address ("http://…" sits under the catalog list on a real cover).
-  if (/^[a-z]+$/.test(words[0] ?? "") && !/^[a-z][a-z0-9+.-]*:\/\//i.test(below.trim())) return true;
-  // "CAN Interface Module" is a part, "Can be found in …" is a sentence.
+  // Predicate, exclusion and pointer semantics win before title recognition.
+  // "CAN Interface Module" is a part; "Can be found ..." is a sentence.
   const acronym = (words[0] ?? "") === "CAN" && /[a-z]/.test(below);
   if ((PREDICATE_WORDS.has(first) && !isMonthMay(words, 0) && !acronym && !isNotationNoun(words, 0)) || isExclusionWord(first)) return true;
-  return POINTER_WORDS.has(first) && modelNumbersIn(below).length === 0;
+  if (POINTER_WORDS.has(first) && modelNumbersIn(below).length === 0) return true;
+  if (/^(?:and|or)$/i.test(first)) return true;
+  // The same strict title-noun test used beside a catalog line applies regardless of
+  // case. Real covers put a lowercase product title below a bare catalog number.
+  // Do not turn that noun phrase into prose merely because its first letter is small.
+  if (isTitleLine(below, true) && hasTitleNoun(below)) return false;
+  // Other lowercase lines continue the sentence. A brand starting small (iC7 Series)
+  // and a web address are not ordinary lowercase words.
+  return /^[a-z]+$/.test(words[0] ?? "") && !/^[a-z][a-z0-9+.-]*:\/\//i.test(below.trim());
 }
 
 const HEADING_REACH = 6;
@@ -644,9 +684,35 @@ type OneVerdict =
 
 const stemOf = (filename: string) => filename.replace(/\.[a-z0-9]{1,6}$/i, "");
 
+/**
+ * #6309 / #6314 — Does a family wildcard on a cover ("EL600X", "EL602X", "EL60XX")
+ * cover a concrete member model ("EL6001", "EL6021")?
+ *
+ * Matches ONLY when:
+ *   - `patternKey` ends in 1 or 2 `X` characters immediately preceded by a digit
+ *     (e.g. `EL602X`, `EL60XX`, `PF52X`) with a prefix of >=3 chars containing
+ *     at least one letter; AND
+ *   - `memberKey` has the exact same length, starts with that prefix, and fills
+ *     the trailing `X` position(s) strictly with digits.
+ *
+ * Never treats letter-suffix variants (`RX420X` vs `RX420S`) or another family
+ * (`EL602X` vs `EL6001` or `EL6031`) as a match.
+ */
+export function wildcardCovers(patternKey: string, memberKey: string): boolean {
+  const m = /^([A-Z0-9]*\d)(X{1,2})$/.exec(patternKey);
+  if (!m) return false;
+  const [, prefix] = m;
+  if (prefix.length < 3 || !/[A-Z]/.test(prefix)) return false;
+  if (memberKey.length !== patternKey.length || !memberKey.startsWith(prefix)) return false;
+  return /^\d+$/.test(memberKey.slice(prefix.length));
+}
+
+const coverMatches = (declared: ModelNumber, target: ModelNumber): boolean =>
+  declared.key === target.key || wildcardCovers(declared.key, target.key);
+
 function coverageOf(asked: ModelNumber, heading: string, filename: string, writtenAs: PhotoDocumentKind | null): OneVerdict {
   const inFamily = (n: ModelNumber) => sameFamily(n, asked);
-  const isAsked = (n: ModelNumber) => n.key === asked.key;
+  const isAsked = (n: ModelNumber) => coverMatches(n, asked);
   const familyOn = (text: string) => coverNumbersIn(text).filter(inFamily);
   // A photo reading or a confirmed nameplate THE PRODUCT WROTE: what was read
   // off the photo is the evidence, sentence or not. Its filename is the
@@ -695,7 +761,7 @@ function coverageOf(asked: ModelNumber, heading: string, filename: string, writt
   }
   if (declared === null) return { kind: "coverage-not-shown" };
   const cover = declared;
-  if (onFile.length > 0 && !onFile.some((f) => cover.some((c) => c.key === f.key))) return { kind: "cover-and-file-disagree" };
+  if (onFile.length > 0 && !onFile.some((f) => cover.some((c) => coverMatches(c, f) || coverMatches(f, c)))) return { kind: "cover-and-file-disagree" };
   return cover.some(isAsked) ? { kind: "covers" } : { kind: "other-model", declared: [...new Set(cover.map((c) => c.label))] };
 }
 
@@ -835,12 +901,36 @@ export type ExcludedTable = {
    *  nobody's in particular, not because it is another model's. The models are
    *  the whole block's, the record's own key among them. */
   unqualified?: true;
+  /** Layout-bounded section, rather than a model column. */
+  section?: true;
 };
 
 /** Static text plus model keys and page numbers only; no value or wording from
  *  an excluded passage reaches it. The record's own unreadable lines are named
  *  by page only — never as "another model's" table. */
 export function excludedTablesRefusalText(recordNumber: string, excluded: ExcludedTable[]): string {
+  const sections = excluded.filter((e) => e.section && !e.unqualified);
+  const unreadableSections = excluded.filter((e) => e.section && e.unqualified);
+  if (sections.length > 0) {
+    const pages = [...new Set(sections.map((e) => e.page).filter((p): p is number => p !== null))].sort((a, b) => a - b);
+    const where = pages.length === 0 ? "" : ` on ${pages.length === 1 ? "page" : "pages"} ${pages.join(", ")}`;
+    const models = listed([...new Set(sections.flatMap((e) => e.models))]);
+    const otherTables = excluded.filter((e) => !e.section && !e.unqualified);
+    const unresolvedColumns = excluded.filter((e) => e.unqualified && !e.section);
+    const whereOf = (list: ExcludedTable[]) => {
+      const pages = [...new Set(list.map((e) => e.page).filter((p): p is number => p !== null))].sort((a, b) => a - b);
+      return pages.length === 0 ? "" : ` on ${pages.length === 1 ? "page" : "pages"} ${pages.join(", ")}`;
+    };
+    const unresolvedNote = unreadableSections.length > 0 ? ` I also could not read which models the excluded section${whereOf(unreadableSections)} applies to.` : "";
+    const columnNote = unresolvedColumns.length > 0 ? ` Other excluded table values${whereOf(unresolvedColumns)} could not be tied to one model.` : "";
+    const otherNote = otherTables.length > 0 ? ` Other excluded tables cover ${listed([...new Set(otherTables.flatMap((e) => e.models))])}.` : "";
+    return `This manual's section${where} is for other variants (${models}); it does not provide applicable specifications for the ${recordNumber}. I won't use those sections as the ${recordNumber}'s specifications.${otherNote}${unresolvedNote}${columnNote} Check the recorded model and the specification you need against its applicable documentation.`;
+  }
+  if (unreadableSections.length > 0) {
+    const pages = [...new Set(unreadableSections.map((e) => e.page).filter((p): p is number => p !== null))].sort((a, b) => a - b);
+    const where = pages.length === 0 ? "" : ` on ${pages.length === 1 ? "page" : "pages"} ${pages.join(", ")}`;
+    return `I could not read which models this manual's section${where} applies to, so I won't use it to answer for the ${recordNumber}. Add a clearer page that establishes applicability to the ${recordNumber} and the specification in question, then ask again.`;
+  }
   const siblings = excluded.filter((e) => !e.unqualified);
   const unresolved = excluded.filter((e) => e.unqualified);
   const pagesOf = (list: ExcludedTable[]) => [...new Set(list.map((e) => e.page).filter((p): p is number => p !== null))].sort((a, b) => a - b);
@@ -914,6 +1004,9 @@ export function unlistedModelRefusalText(r: UnlistedModelRefusal): string {
     case "cover-and-file-disagree":
       return `The manual in this notebook has a cover and a file name that point at different models, so I can't confirm it covers the ${asked} ${whose}, and I won't answer from it. Check that the right file is attached, or add the ${asked} manual, and ask again.`;
     case "several-look-alikes":
+      if (r.source === "conversation") {
+        return `Earlier in this conversation you named the ${r.asked.join(" and the ")}. They are different models, and no manual in this notebook is shown to cover all of them, so I won't answer from one model's manual for another. ${EARLIER_SUBJECT_WAY_OUT} Otherwise ask about one model at a time.`;
+      }
       return `You named the ${r.asked.join(" and the ")}. They are different models, and no manual in this notebook is shown to cover all of them, so I won't answer from one model's manual for another. Ask about one model at a time.`;
     default:
       return `I can't confirm that the manual in this notebook covers the ${asked} ${whose}. A similar model number appears on its cover or in its file name, but nothing there shows the manual is for the ${asked}, so I won't answer from it. ${add}`;

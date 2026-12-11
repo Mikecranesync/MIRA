@@ -1,4 +1,5 @@
 import type { PoolClient } from "pg";
+import gs10Pack from "@/lib/drive-packs/gs10-pack.json";
 import { citationPageLabel } from "@/lib/citation-page";
 import type { IdentityStatus } from "@/lib/equipment-notebooks";
 import { familySqlTerms, inferEquipmentType } from "@/lib/equipment-type";
@@ -24,11 +25,14 @@ import {
   type UnlistedModelRefusal,
 } from "@/capabilities/manual-applicability";
 import { type PhotoDocumentKind, photoDocumentShape, productWrittenBody } from "@/capabilities/photo-document-text";
+import { withoutSharedTableHeader } from "@/capabilities/section-table-scope";
 import { exactModelKey } from "@/capabilities/table-rows";
+import { citationSourceKey } from "@/capabilities/citation-source-key";
+import { modelVisibleChunks, neutralizeReferenceText } from "@/capabilities/context-selection";
 import { confirmedCatalogNumber } from "@/capabilities/notebook-manual-identity";
 import { embedQueryDetailed, hybridRetrievalEnabled, rrfMerge, vectorLiteral } from "@/capabilities/hybrid-retrieval";
 import { setSpanAttrs } from "@/capabilities/observability/tracing";
-import { extractManualSafetyStatement } from "@/capabilities/manual-safety-statement";
+import { extractCitedOperatingCaution, extractManualSafetyStatement, FUEL_GAS_SAFETY_PATTERN, OPERATING_CAUTION_PATTERN } from "@/capabilities/manual-safety-statement";
 import {
   keepWhatPlainSearchKept,
   logRerankFallback,
@@ -41,7 +45,9 @@ import {
 import {
   asksAboutElectricalHazard,
   codeTokenMatcher,
+  driveRampParameter,
   expandIndustrialQuery,
+  isBareReferentialFollowup,
   withRawCodeTokens,
   withoutIdentityCodes,
   identityTokens,
@@ -107,6 +113,13 @@ export interface ManualChunk {
    */
   chunkIndex?: number | null;
   /**
+   * True within-page reading order from ingest (`metadata->>'chunk_index'`),
+   * carried separately from `chunkIndex` so v2 node rows keep `chunkIndex: null`
+   * (preserving the #2910 legacy guard) while same-page stitching reconstructs
+   * physical reading order (e.g. multi-chunk OEM warnings, #6307 / Round 4 4b).
+   */
+  pageChunkOrder?: number | null;
+  /**
    * Garage pilot PR-1/PR-4: the exact keys (`exactModelKey`) of the models a stored table chunk is
    * about (`metadata.table_models`), empty for prose. Node path only; the answer path's shadow claim
    * verifier binds a quantity by the record's own row with it.
@@ -143,16 +156,105 @@ export interface ManualSource {
 }
 
 export const MAX_CONTENT_CHARS = 1200;
-const FORGED_HEADER_RE = /---\s*\[\s*\d+\s*\][^\n]*?---/gi;
-const SOURCE_TAG_RE = /\[Source:[^\]]+\]/gi;
 
-// Exported (not just module-local) so other prompt-interpolation call sites —
-// e.g. the chat route's machine-memory section (review Q1, PR #2414) — can
-// reuse this same forged-header/source-tag stripping instead of duplicating it.
-export function neutralizeReferenceText(text: string): string {
-  return text
-    .replace(FORGED_HEADER_RE, "[REF_DELIMITER]")
-    .replace(SOURCE_TAG_RE, "[ref]");
+// Exported (not just module-local) so other prompt-interpolation call sites — e.g. the chat route's
+// machine-memory section (review Q1, PR #2414) — reuse the same forged-header/source-tag stripping.
+// Defined in context-selection.ts (import-free) so the route's output-hygiene evidence reads it too.
+export { neutralizeReferenceText };
+
+function catalogNumbersIn(text: string): ModelNumber[] {
+  // Two reviewed readers. The identity reader's numbers (it joins a spaced "GS11N - 20P2" that
+  // the generic reader would split) plus unlistedModelNumbers, which blanks each identity
+  // OCCURRENCE out of the text before reading the rest generically — so the split halves of a
+  // spaced number cannot survive, while a catalog number the identity reader left beside a
+  // product name (Micro820 2080-LC20-20QWB) and a separately named prefix sibling (CA3KN22BD
+  // beside CA3KN22BD3, GS11N-20P2 beside GS11N-20P2A) are kept whole. The identity reader also
+  // reads the bare family root of a catalog number (GS11N from GS11N-20P2), and a root pairs
+  // with another root (GS11N with GS13N) though with no full number — so a root is set aside,
+  // but only by its OCCURRENCE: a span-reader mention whose every occurrence continues into a
+  // longer identity read from that same position. Nothing compares one number against another
+  // elsewhere in the text (Codex r3–r6 on #5451: every rule that did — text-wide prefix,
+  // text-wide substring, identity-only prefix — dropped some separately named sibling).
+  const identities = [...modelIdentitiesInText(text)];
+  const continuesIntoLonger = (m: ModelMention) =>
+    identities.some((id) => id !== m.id && id.startsWith(m.id) && text.slice(m.start).replace(/\s+/g, "").toUpperCase().startsWith(id));
+  const mentions = modelMentionsInText(text);
+  const rootsOfLonger = new Set(
+    mentions.filter((m) => mentions.filter((o) => o.id === m.id).every(continuesIntoLonger)).map((m) => m.id),
+  );
+  const seen = new Set<string>();
+  return [
+    ...identities.filter((id) => !rootsOfLonger.has(id)).flatMap((id) => modelNumbersIn(id)),
+    ...unlistedModelNumbers(text),
+  ].filter((n) => (seen.has(n.key) ? false : (seen.add(n.key), true)));
+}
+
+function tableModelKeysOf(r: Record<string, unknown>): string[] {
+  const raw = r.table_models;
+  let list: unknown = raw;
+  if (typeof raw === "string") {
+    try {
+      list = JSON.parse(raw);
+    } catch {
+      list = [];
+    }
+  }
+  return Array.isArray(list) ? list.map((m) => exactModelKey(String(m))).filter((k) => k.length > 0) : [];
+
+}
+
+// A table line the layout parser could not tie to one column is stored as flat
+// text tagged with EVERY model of its block and `table_unqualified` (table-rows.ts).
+// Its values are nobody's in particular, so for a record with a number it is
+// excluded even though the tag holds the record's key: an unreadable line of the
+// record's own table is not the record's value (Gate 7 on #5429: it was admitted,
+// and the GS10 p.26 "Cooling Method Convective Fan" line could answer for a drive
+// whose own cooling method the line does not say). Reported as unresolved, so the
+// refusal names the page and never calls the record's own table another model's.
+
+function isUnresolvedTableRow(r: Record<string, unknown>): boolean {
+  return r.table_scope === "unresolved" || r.table_unqualified === true || String(r.table_unqualified) === "true";
+}
+
+/**
+ * THE passage-admission rule for a confirmed record's tables, shared by retrieveNodeChunks and the
+ * referenced-page reader (#6030): the models a row's table excludes it for, or null when it is
+ * admissible. `recordNumber` is the record number retrieval itself used (diagnostics.recordNumber:
+ * confirmed AND on record, null otherwise); null admits everything.
+ */
+export function tableExclusionFor(r: Record<string, unknown>, recordNumber: string | null): string[] | null {
+  const recordKey = recordNumber ? exactModelKey(recordNumber) || null : null;
+  if (!recordKey) return null;
+  const recordFamilyNumbers = catalogNumbersIn(recordNumber as string);
+  const tagged = tableModelKeysOf(r);
+  if (r.table_scope === "unresolved" && isUnresolvedTableRow(r)) return tagged;
+  if (r.table_scope === "section" && tagged.length > 0) {
+    // A physical caption/header explicitly bound this section to these catalogs.
+    // It cannot become generic merely because an OCR-like substitution changes
+    // its identifier family. Ordinary parameter/accessory table tags below have
+    // no such section assertion and retain their existing family rule.
+    return isUnresolvedTableRow(r) || !tagged.includes(recordKey) ? tagged : null;
+  }
+  if (tagged.length > 0) {
+    // Codex r1 on #5451 (F1): a table keyed by numbers of ANOTHER family (parameter codes,
+    // accessory parts) is nobody's look-alike — for this record it is ordinary text. Only a
+    // table that carries a number of the record's own family is judged here. When the
+    // record's number cannot be read as a model (no family to compare), the old rule holds.
+    const ofRecordFamily =
+      recordFamilyNumbers.length === 0 ||
+      tagged.some((key) => modelNumbersIn(key).some((n) => recordFamilyNumbers.some((own) => sameModelFamily(own, n))));
+    if (!ofRecordFamily) return null;
+    return isUnresolvedTableRow(r) || !tagged.includes(recordKey) ? tagged : null;
+  }
+  if (recordFamilyNumbers.length === 0) return null;
+  const content = String(r.content ?? "");
+  const named = modelNumbersIn(r.table_scope === "shared" ? withoutSharedTableHeader(content, r.table_header) : content);
+  if (named.some((n) => recordFamilyNumbers.some((own) => own.key === n.key))) return null;
+  const siblings = new Set<string>();
+  for (const n of named) {
+    if (recordFamilyNumbers.some((own) => sameModelFamily(own, n))) siblings.add(exactModelKey(n.label));
+  }
+  return siblings.size > 0 ? [...siblings] : null;
 }
 
 export function approvalGateEnabled(): boolean {
@@ -936,6 +1038,59 @@ export async function corpusManufacturers(client: PoolClient): Promise<string[]>
 /** Test seam. */
 export function __resetCorpusManufacturersCache(): void {
   corpusManufacturersCache = null;
+}
+
+/** One model label the shared OEM corpus files under one manufacturer, with
+ *  how many chunks carry that pair. */
+export interface CorpusModelLabel {
+  manufacturer: string;
+  model: string;
+  rows: number;
+}
+
+/** Every (manufacturer, model_number) label pair in the SHARED OEM corpus
+ *  (`is_private = false`), manufacturer canonicalized, most chunks first.
+ *  Process-cached for 10 minutes like `corpusManufacturers`, on the raw pool
+ *  for the same reason. Feeds the #4095 no-maker proposal: a blank chat that
+ *  types "PowerFlex 525" but no maker can only be offered a machine whose
+ *  label the library actually holds, under the maker the library files it
+ *  under. */
+let corpusModelLabelsCache: { at: number; labels: CorpusModelLabel[] } | null = null;
+const CORPUS_MODEL_LABELS_LIMIT = 5000;
+
+export async function corpusModelLabels(client: PoolClient): Promise<CorpusModelLabel[]> {
+  const now = Date.now();
+  if (corpusModelLabelsCache && now - corpusModelLabelsCache.at < CORPUS_MANUFACTURERS_TTL_MS) {
+    return corpusModelLabelsCache.labels;
+  }
+  const { rows } = await client.query<{ manufacturer: string; model: string; n: number }>(
+    `SELECT manufacturer, model_number AS model, COUNT(*)::int AS n
+       FROM knowledge_entries
+      WHERE is_private = false
+        AND manufacturer IS NOT NULL AND manufacturer <> ''
+        AND model_number IS NOT NULL AND model_number <> ''
+      GROUP BY manufacturer, model_number
+      ORDER BY COUNT(*) DESC
+      LIMIT ${CORPUS_MODEL_LABELS_LIMIT}`,
+  );
+  // A cut-off list could drop a second maker's rows for a label and make the
+  // one-vendor-group check pass falsely. Staging held 272 pairs (2026-11-25).
+  if (rows.length >= CORPUS_MODEL_LABELS_LIMIT) {
+    console.warn(`[manual-rag] corpusModelLabels hit its ${CORPUS_MODEL_LABELS_LIMIT}-pair limit; maker-less proposals may be unsafe`);
+  }
+  const labels: CorpusModelLabel[] = [];
+  for (const r of rows) {
+    const manufacturer = normalizeManufacturer(String(r.manufacturer)).canonical.trim();
+    const model = String(r.model).trim();
+    if (manufacturer.length >= 3 && model) labels.push({ manufacturer, model, rows: Number(r.n) || 0 });
+  }
+  corpusModelLabelsCache = { at: now, labels };
+  return labels;
+}
+
+/** Test seam. */
+export function __resetCorpusModelLabelsCache(): void {
+  corpusModelLabelsCache = null;
 }
 
 /** The first corpus manufacturer whose name appears as a whole word in the
@@ -1870,32 +2025,6 @@ export async function retrieveNodeChunks(
   // identity. So: when the identity reader finds identities, their full numbers are the reading
   // (a bare family root read beside its full number — GS11N beside GS11N-20P2 — is not a number
   // of its own and is dropped); otherwise the generic reader (a relay part, a parameter code).
-  const catalogNumbersIn = (text: string): ModelNumber[] => {
-    // Two reviewed readers. The identity reader's numbers (it joins a spaced "GS11N - 20P2" that
-    // the generic reader would split) plus unlistedModelNumbers, which blanks each identity
-    // OCCURRENCE out of the text before reading the rest generically — so the split halves of a
-    // spaced number cannot survive, while a catalog number the identity reader left beside a
-    // product name (Micro820 2080-LC20-20QWB) and a separately named prefix sibling (CA3KN22BD
-    // beside CA3KN22BD3, GS11N-20P2 beside GS11N-20P2A) are kept whole. The identity reader also
-    // reads the bare family root of a catalog number (GS11N from GS11N-20P2), and a root pairs
-    // with another root (GS11N with GS13N) though with no full number — so a root is set aside,
-    // but only by its OCCURRENCE: a span-reader mention whose every occurrence continues into a
-    // longer identity read from that same position. Nothing compares one number against another
-    // elsewhere in the text (Codex r3–r6 on #5451: every rule that did — text-wide prefix,
-    // text-wide substring, identity-only prefix — dropped some separately named sibling).
-    const identities = [...modelIdentitiesInText(text)];
-    const continuesIntoLonger = (m: ModelMention) =>
-      identities.some((id) => id !== m.id && id.startsWith(m.id) && text.slice(m.start).replace(/\s+/g, "").toUpperCase().startsWith(id));
-    const mentions = modelMentionsInText(text);
-    const rootsOfLonger = new Set(
-      mentions.filter((m) => mentions.filter((o) => o.id === m.id).every(continuesIntoLonger)).map((m) => m.id),
-    );
-    const seen = new Set<string>();
-    return [
-      ...identities.filter((id) => !rootsOfLonger.has(id)).flatMap((id) => modelNumbersIn(id)),
-      ...unlistedModelNumbers(text),
-    ].filter((n) => (seen.has(n.key) ? false : (seen.add(n.key), true)));
-  };
   const recordFamilyNumbers = recordText ? catalogNumbersIn(recordText) : [];
   const siblingAsked = [...catalogNumbersIn(ownQuestion), ...catalogNumbersIn(carriedModelQuestion ?? ""), ...carriedNumbers].filter((n) =>
     recordFamilyNumbers.some((own) => own.key !== n.key && sameModelFamily(own, n)),
@@ -1912,7 +2041,17 @@ export async function retrieveNodeChunks(
     return [];
   }
 
-  const requestedModel = resolveModelFromObservationText(modelQuestion);
+  const rampParameter = driveRampParameter(opts.rawQuery ?? q);
+  const resolvedModel = resolveModelFromObservationText(modelQuestion);
+  // A GS10 family name paired with one of its members (GS10/GS11N) can
+  // identify one drive. Keep the member's normal document-applicability check.
+  const namedModels = docScopeOnly && rampParameter && resolvedModel.ambiguous
+    ? modelIdentitiesInText(modelQuestion)
+    : new Set<string>();
+  const namedGs10Member = namedModels.size === 2 && namedModels.has("GS10")
+    ? [...namedModels].find((model) => familyCovers("GS10", model))
+    : undefined;
+  const requestedModel = namedGs10Member ? { model: namedGs10Member, ambiguous: false } : resolvedModel;
   // 2026-10-17 prod-test item 1 (stacked on #4469): the question is not the
   // only source of model identity. The notebook is bound to ONE confirmed
   // machine (`opts.identity.model`, from the notebook row), and most
@@ -2024,9 +2163,10 @@ export async function retrieveNodeChunks(
           source_page,
           page_start,
           ${PAGE_LABEL_SQL},
+          metadata->>'chunk_index' AS page_chunk_order,
           section_path,
           metadata->>'filename' AS filename,
-          metadata->'table_models' AS table_models, metadata->'table_unqualified' AS table_unqualified,
+          metadata->'table_models' AS table_models, metadata->'table_unqualified' AS table_unqualified, metadata->>'table_scope' AS table_scope, metadata->>'table_header' AS table_header,
           ${documentHeadingSql},
           verified,
           tsvector_to_array(content_tsv) AS lexemes,
@@ -2082,9 +2222,10 @@ export async function retrieveNodeChunks(
           source_page,
           page_start,
           ${PAGE_LABEL_SQL},
+          metadata->>'chunk_index' AS page_chunk_order,
           section_path,
           metadata->>'filename' AS filename,
-          metadata->'table_models' AS table_models, metadata->'table_unqualified' AS table_unqualified,
+          metadata->'table_models' AS table_models, metadata->'table_unqualified' AS table_unqualified, metadata->>'table_scope' AS table_scope, metadata->>'table_header' AS table_header,
           ${documentHeadingSql},
           verified,
           tsvector_to_array(content_tsv) AS lexemes,
@@ -2198,9 +2339,10 @@ export async function retrieveNodeChunks(
             source_page,
             page_start,
             ${PAGE_LABEL_SQL},
+            metadata->>'chunk_index' AS page_chunk_order,
             section_path,
             metadata->>'filename' AS filename,
-            metadata->'table_models' AS table_models, metadata->'table_unqualified' AS table_unqualified,
+            metadata->'table_models' AS table_models, metadata->'table_unqualified' AS table_unqualified, metadata->>'table_scope' AS table_scope, metadata->>'table_header' AS table_header,
             ${documentHeadingSql},
             verified,
             tsvector_to_array(content_tsv) AS lexemes,
@@ -2250,6 +2392,22 @@ export async function retrieveNodeChunks(
     withoutIdentityCodes(withRawCodeTokens(expandIndustrialQuery(q), opts.rawQuery), opts.identity),
     requestedModel.model && !requestedModel.ambiguous ? { model: requestedModel.model } : null,
   );
+  const scopeModel = requestedModel.model ?? (identityConfirmed ? notebookModel : null);
+  // Use the drive pack as search vocabulary. Every resulting passage still
+  // passes the selected-document, tenant, revision and model admission checks.
+  const gs10RampParameter = docScopeOnly && !requestedModel.ambiguous && scopeModel &&
+    (scopeModel === "GS10" || familyCovers("GS10", scopeModel)) && rampParameter &&
+    !/\b(?:jog|s[ -]curve|p\d{2}[.-]\d{2})\b/i.test(opts.rawQuery ?? q)
+    ? gs10Pack.parameters.find((parameter) =>
+      parameter.name.toLowerCase() === `${rampParameter.name} ${rampParameter.index ?? "1"}`)
+    : undefined;
+  if (gs10RampParameter) {
+    expanded = {
+      ...expanded,
+      exactTokens: [...expanded.exactTokens, gs10RampParameter.parameter_id],
+      phrases: [...expanded.phrases, gs10RampParameter.name],
+    };
+  }
   // Query rewrite (NOTEBOOK_QUERY_REWRITE, query-rewrite.ts): the technician's
   // post restated in the manual's own vocabulary. ONE extra OR variant — it
   // joins the synonym passes below and feeds the rerank's synonym terms, and
@@ -2373,7 +2531,8 @@ export async function retrieveNodeChunks(
         `SELECT
             content, doc_id::text AS doc_id, source_url, source_page, page_start,
             ${PAGE_LABEL_SQL},
-            section_path, metadata->>'filename' AS filename, metadata->'table_models' AS table_models, metadata->'table_unqualified' AS table_unqualified, verified,
+            metadata->>'chunk_index' AS page_chunk_order,
+            section_path, metadata->>'filename' AS filename, metadata->'table_models' AS table_models, metadata->'table_unqualified' AS table_unqualified, metadata->>'table_scope' AS table_scope, metadata->>'table_header' AS table_header, verified,
             ${documentHeadingSql},
             tsvector_to_array(content_tsv) AS lexemes,
             0::float4 AS rank
@@ -2399,7 +2558,7 @@ export async function retrieveNodeChunks(
   // lane. Exact copies in one source consume one context slot, not one per
   // repeated page. Full text keeps differing qualifiers/warnings distinct.
   const pool: Record<string, unknown>[] = [];
-  const seen = new Set<string>();
+  const seen = new Map<string, Record<string, unknown>>();
   // A notebook is a document boundary, not proof that every attached manual
   // covers the model in the current question. Reject an explicitly different
   // model before ranking; a sibling manual must never become citation evidence.
@@ -2409,9 +2568,9 @@ export async function retrieveNodeChunks(
   // (so "which model is this" and "which identities does that resolve to"
   // never disagree). Null when the query named no single model — the filter
   // below is then skipped entirely, same as before.
-  const requestedIdentities: Set<string> | null = questionScoped
-    ? modelIdentitiesInText(modelQuestion)
-    : null;
+  const requestedIdentities: Set<string> | null = namedGs10Member
+    ? new Set([namedGs10Member])
+    : questionScoped ? modelIdentitiesInText(modelQuestion) : null;
   const keyOf = (r: Record<string, unknown>) =>
     JSON.stringify([r.doc_id, r.source_url, String(r.content ?? "")]);
   // CV-101 S6: what the named-ask refusals below declared. The claim "this
@@ -2615,51 +2774,11 @@ export async function retrieveNodeChunks(
   const recordNumber = recordText && !asksSiblingOfRecord ? recordText : null;
   if (opts.diagnostics) opts.diagnostics.recordNumber = recordNumber;
   const recordKey = recordNumber ? exactModelKey(recordNumber) || null : null;
-  const tableModelsOf = (r: Record<string, unknown>): string[] => {
-    const raw = r.table_models;
-    let list: unknown = raw;
-    if (typeof raw === "string") {
-      try {
-        list = JSON.parse(raw);
-      } catch {
-        list = [];
-      }
-    }
-    return Array.isArray(list) ? list.map((m) => exactModelKey(String(m))).filter((k) => k.length > 0) : [];
-  };
-  // A table line the layout parser could not tie to one column is stored as flat
-  // text tagged with EVERY model of its block and `table_unqualified` (table-rows.ts).
-  // Its values are nobody's in particular, so for a record with a number it is
-  // excluded even though the tag holds the record's key: an unreadable line of the
-  // record's own table is not the record's value (Gate 7 on #5429: it was admitted,
-  // and the GS10 p.26 "Cooling Method Convective Fan" line could answer for a drive
-  // whose own cooling method the line does not say). Reported as unresolved, so the
-  // refusal names the page and never calls the record's own table another model's.
-  const isUnresolvedTableLine = (r: Record<string, unknown>): boolean =>
-    r.table_unqualified === true || String(r.table_unqualified) === "true";
-  const excludedTableOf = (r: Record<string, unknown>): string[] | null => {
-    if (!recordKey) return null;
-    const tagged = tableModelsOf(r);
-    if (tagged.length > 0) {
-      // Codex r1 on #5451 (F1): a table keyed by numbers of ANOTHER family (parameter codes,
-      // accessory parts) is nobody's look-alike — for this record it is ordinary text. Only a
-      // table that carries a number of the record's own family is judged here. When the
-      // record's number cannot be read as a model (no family to compare), the old rule holds.
-      const ofRecordFamily =
-        recordFamilyNumbers.length === 0 ||
-        tagged.some((key) => modelNumbersIn(key).some((n) => recordFamilyNumbers.some((own) => sameModelFamily(own, n))));
-      if (!ofRecordFamily) return null;
-      return isUnresolvedTableLine(r) || !tagged.includes(recordKey) ? tagged : null;
-    }
-    if (recordFamilyNumbers.length === 0) return null;
-    const named = modelNumbersIn(String(r.content ?? ""));
-    if (named.some((n) => recordFamilyNumbers.some((own) => own.key === n.key))) return null;
-    const siblings = new Set<string>();
-    for (const n of named) {
-      if (recordFamilyNumbers.some((own) => sameModelFamily(own, n))) siblings.add(exactModelKey(n.label));
-    }
-    return siblings.size > 0 ? [...siblings] : null;
-  };
+  const tableModelsOf = tableModelKeysOf;
+  const isUnresolvedTableLine = isUnresolvedTableRow;
+  // The one passage-admission predicate for a record's tables lives at module level
+  // (tableExclusionFor) so the referenced-page reader applies exactly this rule.
+  const excludedTableOf = (r: Record<string, unknown>): string[] | null => tableExclusionFor(r, recordNumber);
   const excludedKeys = new Set<string>();
   const noteExcludedTable = (r: Record<string, unknown>, models: string[]) => {
     if (!opts.diagnostics) return;
@@ -2671,6 +2790,7 @@ export async function retrieveNodeChunks(
       page: Number.isFinite(page) ? page : null,
       models,
       ...(isUnresolvedTableLine(r) ? { unqualified: true as const } : {}),
+      ...(r.table_scope === "section" || r.table_scope === "unresolved" ? { section: true as const } : {}),
     });
   };
   // Which selected manuals admit() has judged. A manual the search returned no
@@ -2805,8 +2925,15 @@ export async function retrieveNodeChunks(
       if (!admit(r)) continue;
       admitted++;
       const key = keyOf(r);
-      if (seen.has(key)) continue;
-      seen.add(key);
+      const prev = seen.get(key);
+      if (prev) {
+        // Exact-token lanes insert candidates at rank 0 before the last-resort
+        // OR pass runs; keep the highest lexical rank seen for the chunk so its
+        // IDF coverage multiplier is not zeroed out by an earlier rank-0 insert.
+        if (Number(r.rank ?? 0) > Number(prev.rank ?? 0)) prev.rank = r.rank;
+        continue;
+      }
+      seen.set(key, r);
       pool.push(r);
     }
     return admitted;
@@ -2831,9 +2958,23 @@ export async function retrieveNodeChunks(
     if (rewritten !== undefined && v === rewritten) add(await runRetrieval(OR_TSQUERY, v));
     else await addLexical(OR_TSQUERY, v);
   }
+  // When the technician sent a bare referential follow-up ("ok so what do i do
+  // first") and buildRetrievalQuery augmented `q` with the thread's fault code
+  // or subject ("F004"), running rare-term / bare-OR / vector / question-IDF /
+  // cross-encoder on the bare filler words (`rawQ`) scores generic "OK"/"first"
+  // pages above the exact-matched fault page and suppresses the augmented OR
+  // recall pass. Keep `rawQ` for model-scope ownership (`ownQuestion`) and
+  // non-bare follow-ups; use the augmented `q` in those retrieval lanes.
+  const rawQ = opts.rawQuery?.trim();
+  // Photo-augmented queries carry quoted display literals and are controlled by
+  // `opts.includeQueryRecall`; conversation-augmented bare follow-ups carry
+  // unquoted thread tokens and switch the retrieval focus lanes onto `q`.
+  const photoAugmented = Boolean(rawQ && /"[^"]+"/.test(q) && !/"[^"]+"/.test(rawQ));
+  const bareFollowup = Boolean(rawQ && rawQ !== q && !photoAugmented && isBareReferentialFollowup(rawQ));
+  const retrievalFocusQuery = bareFollowup ? q : (rawQ || expanded.variants[0]);
   // Recall for the question's rare words. Not lexical coverage: the full OR pass
   // below must still run when the AND and synonym passes found nothing.
-  if (!lexicalV2) add(await runRetrieval(RARE_TSQUERY, opts.rawQuery?.trim() || expanded.variants[0]));
+  if (!lexicalV2) add(await runRetrieval(RARE_TSQUERY, retrievalFocusQuery));
   add(await runExactLane(expanded.exactTokens.map((t) => `%${t}%`)));
   // Garage pilot L3: the record's own catalog number is one more exact term, so
   // the row chunk holding its column ("GS11N-20P2: CT Rated Input Current …")
@@ -2856,9 +2997,11 @@ export async function retrieveNodeChunks(
   // Message-native pass: when the query was conversation-augmented, the raw
   // words get their own OR pass — otherwise the thread's exact IDs dominate
   // every variant and the chunk answering the message's OWN subject (keypad
-  // navigation) never enters the pool.
-  const rawQ = opts.rawQuery?.trim();
-  if (rawQ && rawQ !== q) await addLexical(OR_TSQUERY, rawQ);
+  // navigation) never enters the pool. Skip when `rawQ` is a bare referential
+  // follow-up with no topic words of its own ("ok so what do i do first"),
+  // whose filler words otherwise swamp the pool and suppress `expanded.variants[0]`
+  // OR recall below.
+  if (rawQ && rawQ !== q && !bareFollowup) await addLexical(OR_TSQUERY, rawQ);
   if (opts.includeQueryRecall === true) await addLexical(OR_TSQUERY, expanded.variants[0]);
 
   // Broad/enumeration questions ("what comm options?", "all the ways to command
@@ -2869,7 +3012,7 @@ export async function retrieveNodeChunks(
   // vocabulary so every proven facet lands in the pool; the answer still cites
   // and only lists a facet an excerpt proves.
   const broad = classifyBroad(q);
-  const intent = broad.broad ? "broad" : classifyIntent(q);
+  const intent = broad.broad ? "broad" : gs10RampParameter ? "param_lookup" : classifyIntent(q);
   if (broad.broad) {
     for (const facet of broad.facets) add(await runRetrieval(OR_TSQUERY, facet));
   } else if (intent === "comm") {
@@ -2931,7 +3074,7 @@ export async function retrieveNodeChunks(
   // embedder past its timeout, 2026-10-19 staging) looks identical to BM25.
   let vectorLane = "off";
   if (hybridRetrievalEnabled()) {
-    const embedded = await embedQueryDetailed(opts.rawQuery ?? q);
+    const embedded = await embedQueryDetailed(bareFollowup ? q : (opts.rawQuery ?? q));
     const queryVec = "vec" in embedded ? embedded.vec : null;
     if (!("vec" in embedded)) {
       vectorLane = `skipped_${embedded.reason}`;
@@ -2970,9 +3113,10 @@ export async function retrieveNodeChunks(
                 source_url,
                 source_page,
                 page_start,
+                metadata->>'chunk_index' AS page_chunk_order,
                 section_path,
                 metadata->>'filename' AS filename,
-                metadata->'table_models' AS table_models, metadata->'table_unqualified' AS table_unqualified,
+                metadata->'table_models' AS table_models, metadata->'table_unqualified' AS table_unqualified, metadata->>'table_scope' AS table_scope, metadata->>'table_header' AS table_header,
                 ${documentHeadingSql},
                 verified,
                 tsvector_to_array(content_tsv) AS lexemes,
@@ -3002,7 +3146,7 @@ export async function retrieveNodeChunks(
           const key = keyOf(r);
           if (!vectorKeys.includes(key)) vectorKeys.push(key);
           if (!seen.has(key)) {
-            seen.add(key);
+            seen.set(key, r);
             pool.push(r);
             vectorOnlyKeys.add(key);
           }
@@ -3055,7 +3199,7 @@ export async function retrieveNodeChunks(
     const catalogNames = identityTokens({ model: [...(requestedIdentities ?? [])]
       .filter((id) => isCatalogIdentity(id) && familyCovers("GS10", id.split("-")[0]))
       .join(" ") });
-    const rawQuestion = opts.rawQuery?.trim() || q;
+    const rawQuestion = bareFollowup ? q : (rawQ || q);
     const topicQuestion = rawQuestion.replace(/[a-z0-9]+/gi, (word) => catalogNames.has(word.toLowerCase()) ? " " : word);
     const idfQuestion = /[a-z0-9]/i.test(topicQuestion) ? topicQuestion : rawQuestion;
     const idfParams: unknown[] = [tenantId, boundBm25Query(idfQuestion), nodeIds, POOL, ...docParams, ...approvedParams];
@@ -3193,7 +3337,7 @@ export async function retrieveNodeChunks(
     const head = hybridRanked.slice(0, rerankPool());
     let fallbackReason: string | undefined;
     const rerankStart = Date.now();
-    const scores = await rerankScores(opts.rawQuery ?? q, head.map((c) => c.content), {
+    const scores = await rerankScores(bareFollowup ? q : (opts.rawQuery ?? q), head.map((c) => c.content), {
       log: (reason, detail) => {
         fallbackReason = reason;
         logRerankFallback(reason, detail);
@@ -3252,7 +3396,12 @@ export async function retrieveNodeChunks(
     }
   }
   if (recordRowsSeated > 0) setSpanAttrs({ "mira.retrieval.record_rows_seated": recordRowsSeated });
-  const rerankedAll = prioritizeCurrentCodeEvidence(seated, expanded.currentCodeTokens);
+  // A direct parameter definition from the selected documents leads a page
+  // that merely mentions the ramp, even if the latter matches more question words.
+  const leadingTerms = gs10RampParameter
+    ? [`${gs10RampParameter.parameter_id} ${gs10RampParameter.name}`]
+    : expanded.currentCodeTokens;
+  const rerankedAll = prioritizeCurrentCodeEvidence(seated, leadingTerms);
   // Facet-guaranteed slots (answer completeness): rerank picks the BEST chunks
   // overall, so one family (e.g. overload) can fill every slot while a planned
   // facet (overcurrent) sits uncovered in the pool. Every facet with pool
@@ -3322,6 +3471,10 @@ export async function retrieveNodeChunks(
     // Node/v2 path sources a real page from page_start — never a chunk ordinal —
     // so leave chunkIndex null and always render the page (the #2910 guard is a no-op here).
     chunkIndex: null,
+    pageChunkOrder:
+      r.page_chunk_order != null && /^[0-9]+$/.test(String(r.page_chunk_order).trim())
+        ? Number(String(r.page_chunk_order).trim())
+        : null,
     title: String(r.filename ?? r.section_path ?? "Attached document"),
     rank: Number(r.rank ?? 0),
     verified: r.verified === true,
@@ -3365,8 +3518,8 @@ The user selected this document. Every answer must be grounded in it.
  * Stable citation key for a chunk's source. Two chunks from the same document
  * page share one key (and therefore one citation number + one UI chip).
  */
-function sourceKey(c: Pick<ManualChunk, "sourceUrl" | "sourcePage">): string {
-  return `${c.sourceUrl}::${c.sourcePage ?? ""}`;
+function sourceKey(c: Pick<ManualChunk, "docId" | "sourceUrl" | "sourcePage">): string {
+  return citationSourceKey(c);
 }
 
 /**
@@ -3411,8 +3564,12 @@ export function displayPage(c: Pick<ManualChunk, "sourcePage" | "chunkIndex">): 
  */
 export function buildGroundedContext(chunks: ManualChunk[]): string {
   if (chunks.length === 0) return "";
-  const idx = citationIndex(chunks);
-  const blocks = chunks.map((c) => {
+  // #6030 F1: every DISTINCT passage, one copy of each duplicate (the line-broken copy when one was
+  // also retrieved flattened). Referenced pages ("see page N") are read upstream
+  // (capabilities/referenced-pages.ts) into these same chunks. The validators read the same set.
+  const deduped = modelVisibleChunks(chunks);
+  const idx = citationIndex(deduped);
+  const blocks = deduped.map((c) => {
     const n = idx.get(sourceKey(c))!;
     const headBits = [c.manufacturer, c.modelNumber].filter(Boolean);
     const head = headBits.join(" ") || c.title || "OEM document";
@@ -3511,12 +3668,12 @@ export function chunksToSources(chunks: ManualChunk[]): ManualSource[] {
 export type CitedPageRef = { docId: string; sourceUrl: string; page: number };
 
 /**
- * Case-insensitive superset of every trigger `extractManualSafetyStatement` can hit: the
+ * Case-insensitive superset of the cited-page warning and fallback triggers: the
  * WARNING/DANGER/CAUTION/ATTENTION/SHOCK HAZARD/BURN HAZARD markers and the prose fallbacks
- * (hazardous voltage, discharged capacitors, wait-N-minutes). A chunk without one of these words
- * can never yield a statement, so filtering on it never drops a warning (#4509 Codex r3 F1).
+ * (hazardous voltage, discharged capacitors, wait-N-minutes, fuel gas safety, operating notes that warn of damage).
+ * A chunk without one of these matches cannot yield a statement (#4509 Codex r3 F1).
  */
-export const CANDIDATE_PATTERN = "warning|danger|caution|attention|shock hazard|burn hazard|hazardous|discharged|wait";
+export const CANDIDATE_PATTERN = `warning|danger|caution|attention|shock hazard|burn hazard|hazardous|discharged|wait|${FUEL_GAS_SAFETY_PATTERN}|${OPERATING_CAUTION_PATTERN}`;
 /** Rows per keyset batch of the candidate read (#4509 Codex r4 F1). */
 export const CITED_PAGE_BATCH = 200;
 /** Wall-clock bound on the whole cited-page read; past it the caller decides from what was found. */
@@ -3531,17 +3688,17 @@ export const CITED_PAGE_DEADLINE_MS = 4_000;
  *
  * Bounded without a total-row cap (Codex r4 F1: a cap let 500 chunks that merely say "wait" hide
  * the page's only WARNING): only chunks matching CANDIDATE_PATTERN are read, in keyset batches of
- * CITED_PAGE_BATCH ordered by id, each under a transaction-local statement timeout. With `keep`,
- * only the chunks it accepts are retained (memory stays batch-bounded) and the scan stops as soon
- * as every cited page has one; the whole read stops at CITED_PAGE_DEADLINE_MS. The caller fails
- * open on any error.
+ * CITED_PAGE_BATCH ordered by id, each under a transaction-local statement timeout. Keep one
+ * chunk per cited page. Explicit warnings replace inferred warnings and operating notes.
+ * The scan stops when all cited pages have an explicit warning or at CITED_PAGE_DEADLINE_MS. The caller fails open
+ * on any error.
  */
 export async function retrieveCitedPageChunks(
   client: Pick<PoolClient, "query">,
   tenantId: string,
   pages: readonly CitedPageRef[],
-  opts: { approvedSourceDocIds?: string[]; keep?: (content: string) => boolean; now?: () => number } = {},
-): Promise<Array<{ content: string; sourceUrl: string; sourcePage: number }>> {
+  opts: { approvedSourceDocIds?: string[]; now?: () => number } = {},
+): Promise<Array<{ content: string; sourceUrl: string; sourcePage: number; docId?: string; pageChunkOrder?: number | null }>> {
   if (pages.length === 0) return [];
   const base: unknown[] = [
     tenantId,
@@ -3555,16 +3712,24 @@ export async function retrieveCitedPageChunks(
   if (admitApproved) base.push(approved);
   const now = opts.now ?? Date.now;
   const deadline = now() + CITED_PAGE_DEADLINE_MS;
-  const keyOf = (url: string, page: number) => `${url}\u0000${page}`;
-  const wanted = new Set(pages.map((p) => keyOf(p.sourceUrl, p.page)));
-  const found = new Set<string>();
-  const out: Array<{ content: string; sourceUrl: string; sourcePage: number }> = [];
+  const keyOf = (doc: string, url: string, page: number) => `${doc}\u0000${url}\u0000${page}`;
+  const wanted = new Set(pages.map((p) => keyOf(p.docId, p.sourceUrl, p.page)));
+  const warned = new Set<string>();
+  const inferred = new Set<string>();
+  const selected = new Map<string, { content: string; sourceUrl: string; sourcePage: number; docId?: string; pageChunkOrder?: number | null }>();
+  // A row that carries no document id (older callers/mocks) resolves to the ONE wanted document of that file+page.
+  const soleDoc = new Map<string, string | null>();
+  for (const p of pages) {
+    const k = `${p.sourceUrl}\u0000${p.page}`;
+    soleDoc.set(k, soleDoc.has(k) && soleDoc.get(k) !== p.docId ? null : p.docId);
+  }
   await client.query("SET LOCAL statement_timeout = '3s'");
   let cursor: string | null = null;
   for (;;) {
     const params = cursor === null ? base : [...base, cursor];
     const res = await client.query(
-      `SELECT id, content, source_url, COALESCE(page_start, source_page) AS page
+      `SELECT id, content, doc_id::text AS doc_id, source_url, COALESCE(page_start, source_page) AS page,
+              metadata->>'chunk_index' AS page_chunk_order
          FROM knowledge_entries
         WHERE tenant_id = $1
           AND ingest_route = 'v2'
@@ -3580,13 +3745,35 @@ export async function retrieveCitedPageChunks(
     );
     const rows = res.rows as Array<Record<string, unknown>>;
     for (const r of rows) {
-      const row = { content: String(r.content ?? ""), sourceUrl: String(r.source_url ?? ""), sourcePage: Number(r.page) };
-      if (opts.keep && !opts.keep(row.content)) continue;
-      out.push(row);
-      found.add(keyOf(row.sourceUrl, row.sourcePage));
+      const given = r.doc_id ? String(r.doc_id) : null;
+      const pco =
+        r.page_chunk_order != null && /^[0-9]+$/.test(String(r.page_chunk_order).trim())
+          ? Number(String(r.page_chunk_order).trim())
+          : null;
+      const row = {
+        content: String(r.content ?? ""),
+        sourceUrl: String(r.source_url ?? ""),
+        sourcePage: Number(r.page),
+        ...(given ? { docId: given } : {}),
+        ...(pco !== null ? { pageChunkOrder: pco } : {}),
+      };
+      const owner = given ?? soleDoc.get(`${row.sourceUrl}\u0000${row.sourcePage}`);
+      if (!owner) continue; // no document id and more than one candidate: never guessed
+      const key = keyOf(owner, row.sourceUrl, row.sourcePage);
+      if (warned.has(key)) continue;
+      const warning = extractManualSafetyStatement(row.content);
+      if (warning && warning.marker !== "WARNING (manual text)") {
+        selected.set(key, row);
+        warned.add(key);
+      } else if (warning && !inferred.has(key)) {
+        selected.set(key, row);
+        inferred.add(key);
+      } else if (!selected.has(key) && extractCitedOperatingCaution(row.content)) {
+        selected.set(key, row);
+      }
     }
     if (rows.length < CITED_PAGE_BATCH) break;
-    if (opts.keep && [...wanted].every((k) => found.has(k))) break;
+    if ([...wanted].every((k) => warned.has(k))) break;
     if (now() >= deadline) {
       console.warn(`[manual-rag] cited-page read stopped at its ${CITED_PAGE_DEADLINE_MS}ms deadline (notice from what was found)`);
       break;
@@ -3595,5 +3782,5 @@ export async function retrieveCitedPageChunks(
     if (typeof last !== "string" || last === cursor) break;
     cursor = last;
   }
-  return out;
+  return [...selected.values()];
 }

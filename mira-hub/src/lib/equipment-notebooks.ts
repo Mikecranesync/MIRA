@@ -17,6 +17,9 @@ import { withTenantContext } from "@/lib/tenant-context";
 import { deriveReadiness, deriveSearchable, type Readiness, type SearchableFix } from "@/lib/document-readiness";
 import { embedOnWriteEnabled } from "@/lib/node-knowledge-ingest";
 import { insertWithUniqueFallback } from "@/lib/pg-unique-retry";
+import { isManualSafetyStatementEntry, isWeakEvidenceEntry } from "@/lib/notebook-chat-types";
+import { clearConfirmedNumbers } from "@/capabilities/confirmed-numbers";
+import { isNotebookCitation, notebookTurnCitations, stripOrphanCitationMarkers } from "@/capabilities/answer-shape";
 
 /** Short disambiguator for an internal backing-node name. Never user-facing. */
 function randomSuffix(): string {
@@ -204,10 +207,14 @@ const NOTEBOOK_COLS_BARE = NOTEBOOK_COLS.replace(/\bn\./g, "");
 // Only in the read paths (list/get) — NOT in NOTEBOOK_COLS, which
 // NOTEBOOK_COLS_BARE reuses for RETURNING clauses that have no FROM to join.
 const BOUND_ASSET_COLS = `ba.bound_asset_name, ba.bound_asset_tag`;
+const SOURCE_COUNT = `(SELECT count(*)::int FROM equipment_notebook_sources s
+  WHERE s.tenant_id = n.tenant_id AND s.notebook_id = n.id AND s.match_state <> 'rejected') AS source_count`;
 const BOUND_ASSET_JOIN = `
   LEFT JOIN LATERAL (
     SELECT ae.name AS bound_asset_name,
-           ae.properties->>'asset_tag' AS bound_asset_tag
+           ae.properties->>'asset_tag' AS bound_asset_tag,
+           ae.id AS bound_asset_node_id, ae.entity_id AS bound_asset_entity_id,
+           ae.uns_path AS bound_asset_path
       FROM kg_entities ae
      WHERE ae.tenant_id = n.tenant_id
        AND ae.entity_type IN ('equipment', 'asset')
@@ -250,6 +257,21 @@ function rowToNotebook(r: Record<string, unknown>, sourceCount = 0): EquipmentNo
         }
       : null,
   };
+}
+
+/** Pure projection for read-only navigation; unlike getNotebook, this never changes recency. */
+export const notebookReadProjection = {
+  columns: `${NOTEBOOK_COLS}, ${BOUND_ASSET_COLS}, ${SOURCE_COUNT}`,
+  boundAssetJoin: BOUND_ASSET_JOIN,
+  decode: (row: Record<string, unknown>) => rowToNotebook(row, Number(row.source_count ?? 0)),
+};
+
+export async function readNotebookHeader(client: PoolClient, tenantId: string, notebookId: string): Promise<EquipmentNotebook | null> {
+  const { rows } = await client.query(`SELECT to_jsonb(h) AS header FROM equipment_notebooks n
+    ${notebookReadProjection.boundAssetJoin}
+    CROSS JOIN LATERAL (SELECT ${notebookReadProjection.columns}) h
+    WHERE n.tenant_id = $1::uuid AND n.id = $2::uuid`, [tenantId, notebookId]);
+  return rows[0] ? notebookReadProjection.decode(rows[0].header) : null;
 }
 
 export type CreateNotebookInput = {
@@ -323,31 +345,44 @@ export async function createNotebook(
   });
 }
 
+async function readNotebooks(
+  c: PoolClient,
+  tenantId: string,
+  opts: { equipmentEntityId?: string | null },
+): Promise<EquipmentNotebook[]> {
+  // The bound asset lets a nameplate/sticker lookup land on its notebook.
+  const assetFilter = opts.equipmentEntityId ? ` AND n.equipment_entity_id = $2` : "";
+  const args: unknown[] = opts.equipmentEntityId ? [tenantId, opts.equipmentEntityId] : [tenantId];
+  const res = await c.query(
+    `SELECT ${notebookReadProjection.columns}
+       FROM equipment_notebooks n${BOUND_ASSET_JOIN}
+      WHERE n.tenant_id = $1::uuid${assetFilter}
+      ORDER BY n.last_opened_at DESC NULLS LAST, n.created_at DESC
+      LIMIT 100`,
+    args,
+  );
+  return res.rows.map((r: Record<string, unknown>) =>
+    rowToNotebook(r, Number(r.source_count ?? 0)),
+  );
+}
+
 export async function listNotebooks(
   tenantId: string,
   opts: { equipmentEntityId?: string | null } = {},
 ): Promise<EquipmentNotebook[]> {
+  return withTenantContext(tenantId, (c) => readNotebooks(c, tenantId, opts));
+}
+
+export async function listNotebooksWithThreads(
+  tenantId: string,
+  viewerUserId: string | null | undefined,
+): Promise<(EquipmentNotebook & { threads: NotebookThreadSummary[] })[]> {
+  // The list and all visible conversation groups use one leased connection.
   return withTenantContext(tenantId, async (c) => {
-    // The reverse lookup (asset -> its notebook) did not exist anywhere before
-    // 081: every equipment_notebooks predicate keyed on id, tenant_id or
-    // node_id. Without it, "scan the sticker and land in the notebook" is
-    // delivered by nothing.
-    const assetFilter = opts.equipmentEntityId ? ` AND n.equipment_entity_id = $2` : "";
-    const args: unknown[] = opts.equipmentEntityId ? [tenantId, opts.equipmentEntityId] : [tenantId];
-    const res = await c.query(
-      `SELECT ${NOTEBOOK_COLS}, ${BOUND_ASSET_COLS},
-              (SELECT count(*) FROM equipment_notebook_sources s
-                WHERE s.notebook_id = n.id AND s.match_state <> 'rejected') AS source_count
-         FROM equipment_notebooks n${BOUND_ASSET_JOIN}
-        WHERE n.tenant_id = $1::uuid${assetFilter}
-        ORDER BY n.last_opened_at DESC NULLS LAST, n.created_at DESC
-        LIMIT 100`,
-      args,
-    );
-    return res.rows.map((r: Record<string, unknown>) =>
-      rowToNotebook(r, Number(r.source_count ?? 0)),
-    );
-  });
+    const notebooks = await readNotebooks(c, tenantId, {});
+    const threads = await readNotebookThreads(c, tenantId, notebooks.map(({ id }) => id), 20, viewerUserId);
+    return notebooks.map((notebook) => ({ ...notebook, threads: threads.get(notebook.id) ?? [] }));
+  }, { readOnly: true });
 }
 
 export async function getNotebook(
@@ -425,7 +460,13 @@ export async function updateNotebook(
         WHERE tenant_id = $1::uuid AND id = $2::uuid`,
       [tenantId, notebookId, ...Object.values(fields)],
     );
-    return (res.rowCount ?? 0) > 0;
+    const ok = (res.rowCount ?? 0) > 0;
+    // #6085: an identity status or source written by hand drops the ticked numbers; only the
+    // identity card adds one (confirmed-numbers.ts).
+    if (ok && ("identityStatus" in patch || "identitySourceType" in patch)) {
+      await clearConfirmedNumbers(c, tenantId, notebookId);
+    }
+    return ok;
   });
 }
 
@@ -1410,15 +1451,23 @@ export type StoredNotebookTurn = {
   evidence: unknown[];
   model: string | null;
   basis: string | null;
+  createdAt?: string;
 };
 
 export type NotebookTurnRequestClaim =
-  | { status: "claimed"; claimToken: string }
+  | { status: "claimed"; claimToken: string; createdAt?: string }
   | { status: "in_progress" }
   | { status: "mismatch" }
   | { status: "replay"; turn: StoredNotebookTurn };
 
+function isoTimestamp(value: unknown): string | undefined {
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? undefined : value.toISOString();
+  if (typeof value === "string" && value.trim()) return value.trim();
+  return undefined;
+}
+
 function storedNotebookTurn(row: Record<string, unknown>): StoredNotebookTurn {
+  const createdAt = isoTimestamp(row.created_at_iso ?? row.created_at);
   return {
     id: String(row.id),
     question: String(row.question),
@@ -1430,6 +1479,7 @@ function storedNotebookTurn(row: Record<string, unknown>): StoredNotebookTurn {
     evidence: Array.isArray(row.evidence) ? row.evidence : [],
     model: row.model == null ? null : String(row.model),
     basis: row.basis == null ? null : String(row.basis),
+    ...(createdAt ? { createdAt } : {}),
   };
 }
 
@@ -1458,6 +1508,10 @@ export async function claimNotebookTurnRequest(
   if (!owner) throw new Error("claimNotebookTurnRequest requires ownerUserId (server-derived)");
   const payload = JSON.stringify(request.requestPayload ?? null);
   return withTenantContext(tenantId, async (c) => {
+    // A completed error row is reclaimed for a same-ID retry (a provider failure deserves a
+    // second try) EXCEPT a terminal safety stop and, #6169 R2 F1, a reply rejected for output
+    // hygiene: that row IS the answer, and its saved 70E warning replays instead of a second
+    // provider call that could answer differently. A new request id always gets a fresh turn.
     const res = await c.query(
       `WITH candidate AS (
          SELECT gen_random_uuid() AS token
@@ -1489,7 +1543,7 @@ export async function claimNotebookTurnRequest(
                  AND t.answer_status = 'error'
                  AND NOT EXISTS (
                    SELECT 1 FROM jsonb_array_elements(COALESCE(t.evidence, '[]'::jsonb)) e
-                    WHERE e->>'kind' = 'safety_stop'
+                    WHERE e->>'kind' IN ('safety_stop', 'output_hygiene_failure')
                  ))
              ) THEN 'pending' ELSE t.client_request_state END,
            client_request_started_at = CASE WHEN
@@ -1503,7 +1557,7 @@ export async function claimNotebookTurnRequest(
                  AND t.answer_status = 'error'
                  AND NOT EXISTS (
                    SELECT 1 FROM jsonb_array_elements(COALESCE(t.evidence, '[]'::jsonb)) e
-                    WHERE e->>'kind' = 'safety_stop'
+                    WHERE e->>'kind' IN ('safety_stop', 'output_hygiene_failure')
                  ))
              ) THEN now() ELSE t.client_request_started_at END,
            client_request_claim_token = CASE WHEN
@@ -1517,7 +1571,7 @@ export async function claimNotebookTurnRequest(
                  AND t.answer_status = 'error'
                  AND NOT EXISTS (
                    SELECT 1 FROM jsonb_array_elements(COALESCE(t.evidence, '[]'::jsonb)) e
-                    WHERE e->>'kind' = 'safety_stop'
+                    WHERE e->>'kind' IN ('safety_stop', 'output_hygiene_failure')
                  ))
              ) THEN (SELECT token FROM candidate) ELSE t.client_request_claim_token END,
            client_request_payload = CASE WHEN
@@ -1531,13 +1585,15 @@ export async function claimNotebookTurnRequest(
                  AND t.answer_status = 'error'
                  AND NOT EXISTS (
                    SELECT 1 FROM jsonb_array_elements(COALESCE(t.evidence, '[]'::jsonb)) e
-                    WHERE e->>'kind' = 'safety_stop'
+                    WHERE e->>'kind' IN ('safety_stop', 'output_hygiene_failure')
                  ))
              ) THEN $7::jsonb ELSE t.client_request_payload END
          RETURNING t.client_request_claim_token::text AS claim_token,
                    t.client_request_state, t.client_request_payload,
                    t.id::text, t.question, t.answer_status, t.answer_text,
-                   t.enabled_source_doc_ids, t.evidence, t.model, t.basis
+                   t.enabled_source_doc_ids, t.evidence, t.model, t.basis,
+                   t.created_at,
+                   to_char(t.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at_iso
        )
        SELECT CASE
                 WHEN claimed.question <> $5
@@ -1551,7 +1607,8 @@ export async function claimNotebookTurnRequest(
               claimed.claim_token, claimed.id, claimed.question,
               claimed.answer_status, claimed.answer_text,
               claimed.enabled_source_doc_ids, claimed.evidence,
-              claimed.model, claimed.basis
+              claimed.model, claimed.basis,
+              claimed.created_at, claimed.created_at_iso
          FROM claimed CROSS JOIN candidate`,
       [
         notebookId,
@@ -1566,8 +1623,9 @@ export async function claimNotebookTurnRequest(
     const row = res.rows[0] as Record<string, unknown> | undefined;
     if (!row) throw new NotebookNotFoundError(notebookId);
     const status = String(row.claim_status);
+    const createdAt = isoTimestamp(row.created_at_iso ?? row.created_at);
     if (status === "replay") return { status, turn: storedNotebookTurn(row) };
-    if (status === "claimed") return { status, claimToken: String(row.claim_token) };
+    if (status === "claimed") return { status, claimToken: String(row.claim_token), ...(createdAt ? { createdAt } : {}) };
     if (status === "in_progress" || status === "mismatch") return { status };
     throw new Error(`unexpected notebook request claim status: ${status}`);
   });
@@ -1895,10 +1953,11 @@ export async function listTurns(
           AND n.equipment_entity_id IS NOT DISTINCT FROM $${equipmentParam}::text
           AND (n.equipment_entity_id IS NULL OR n.asset_confirmed_at IS NOT NULL))`;
     const res = await c.query(
-      `SELECT id, thread_id, question, answer_status, answer_text, evidence, basis, created_at, owner_user_id, client_request_id, equipment_entity_id
+      `SELECT id, thread_id, question, answer_status, answer_text, evidence, basis, created_at, created_at_iso, owner_user_id, client_request_id, equipment_entity_id
          FROM (
-           SELECT id::text AS id, thread_id, question, answer_status, answer_text, evidence, basis, created_at, owner_user_id,
-                  client_request_id::text AS client_request_id, equipment_entity_id
+           SELECT id::text AS id, thread_id, question, answer_status, answer_text, evidence, basis, created_at,
+                  to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at_iso,
+                  owner_user_id, client_request_id::text AS client_request_id, equipment_entity_id
             FROM equipment_notebook_turns
             WHERE tenant_id = $1::uuid AND notebook_id = $2::uuid
               AND client_request_state = 'complete'
@@ -1911,20 +1970,31 @@ export async function listTurns(
         ORDER BY created_at ASC`,
       values,
     );
-    return res.rows.map((r: Record<string, unknown>) => ({
-      id: String(r.id),
-      threadId: publicThreadId(r.thread_id),
-      equipmentEntityId: r.equipment_entity_id == null ? null : String(r.equipment_entity_id),
-      question: String(r.question),
-      answerStatus: String(r.answer_status),
-      answerText: (r.answer_text as string) ?? null,
-      evidence: Array.isArray(r.evidence) ? (r.evidence as unknown[]) : [],
-      basis: (r.basis as string) ?? null,
-      createdAt: String(r.created_at),
-      ownerUserId: r.owner_user_id == null ? null : String(r.owner_user_id),
-      sharedLegacy: r.owner_user_id == null,
-      clientRequestId: r.client_request_id == null ? null : String(r.client_request_id),
-    }));
+    return res.rows.map((r: Record<string, unknown>) => {
+      const answerStatus = String(r.answer_status);
+      const evidence: unknown[] = Array.isArray(r.evidence) ? r.evidence : [];
+      const storedAnswer = r.answer_text == null ? null : String(r.answer_text);
+      const citations = notebookTurnCitations(storedAnswer, answerStatus, evidence);
+      const sourcesSuppressed = citations.length === 0 && evidence.some(isNotebookCitation);
+      const basis = (r.basis as string) ?? null;
+      return {
+        id: String(r.id),
+        threadId: publicThreadId(r.thread_id),
+        equipmentEntityId: r.equipment_entity_id == null ? null : String(r.equipment_entity_id),
+        question: String(r.question),
+        answerStatus,
+        // Older rows can carry [n] even when the saved evidence has no source n.
+        answerText: storedAnswer === null ? null : stripOrphanCitationMarkers(storedAnswer, citations),
+        evidence: sourcesSuppressed
+          ? evidence.filter((entry) => !isNotebookCitation(entry) && !isManualSafetyStatementEntry(entry) && !isWeakEvidenceEntry(entry))
+          : evidence,
+        basis: sourcesSuppressed && basis === "oem_documentation" ? "general_reasoning" : basis,
+        createdAt: isoTimestamp(r.created_at_iso ?? r.created_at) ?? String(r.created_at),
+        ownerUserId: r.owner_user_id == null ? null : String(r.owner_user_id),
+        sharedLegacy: r.owner_user_id == null,
+        clientRequestId: r.client_request_id == null ? null : String(r.client_request_id),
+      };
+    });
   });
 
   // Invariant 3 (085): persisted citations resolve their canonical origin
@@ -1956,51 +2026,76 @@ export async function listTurns(
   }
 }
 
+type NotebookThreadSummary = {
+  id: string;
+  notebookId: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  turnCount: number;
+  sharedLegacy: boolean;
+};
+
+async function readNotebookThreads(
+  c: PoolClient,
+  tenantId: string,
+  notebookIds: string[],
+  limit: number,
+  viewerUserId?: string | null,
+): Promise<Map<string, NotebookThreadSummary[]>> {
+  const byNotebook = new Map<string, NotebookThreadSummary[]>();
+  if (notebookIds.length === 0) return byNotebook;
+  const viewer = viewerUserId?.trim() || null;
+  const ownerPredicate = viewer ? "(owner_user_id = $4 OR owner_user_id IS NULL)" : "owner_user_id IS NULL";
+  const values: unknown[] = [tenantId, notebookIds, limit];
+  if (viewer) values.push(viewer);
+  const res = await c.query(
+    `SELECT requested.notebook_id, thread.*
+       FROM unnest($2::text[]) AS requested(notebook_id)
+       CROSS JOIN LATERAL (
+         SELECT thread_id,
+                min(created_at) AS created_at,
+                max(created_at) AS updated_at,
+                count(*)::int AS turn_count,
+                (array_agg(question ORDER BY created_at ASC, id ASC))[1] AS first_question,
+                bool_or(owner_user_id IS NULL) AS shared_legacy
+           FROM equipment_notebook_turns
+          WHERE tenant_id = $1::uuid AND notebook_id = requested.notebook_id::uuid
+            AND client_request_state = 'complete'
+            AND ${ownerPredicate}
+          GROUP BY thread_id
+          ORDER BY updated_at DESC, thread_id ASC NULLS LAST
+          LIMIT $3
+       ) thread
+      ORDER BY requested.notebook_id, thread.updated_at DESC, thread.thread_id ASC NULLS LAST`,
+    values,
+  );
+  for (const row of res.rows) {
+    const notebookId = String(row.notebook_id);
+    const summary = {
+      id: publicThreadId(row.thread_id),
+      notebookId,
+      title: threadTitleFromQuestion(String(row.first_question ?? "")),
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+      turnCount: Number(row.turn_count ?? 0),
+      sharedLegacy: Boolean(row.shared_legacy),
+    };
+    const previous = byNotebook.get(notebookId);
+    if (previous) previous.push(summary);
+    else byNotebook.set(notebookId, [summary]);
+  }
+  return byNotebook;
+}
+
 export async function listThreads(
   tenantId: string,
   notebookId: string,
   limit = 50,
   opts: { viewerUserId?: string | null } = {},
-): Promise<
-  {
-    id: string;
-    notebookId: string;
-    title: string;
-    createdAt: string;
-    updatedAt: string;
-    turnCount: number;
-    sharedLegacy: boolean;
-  }[]
-> {
-  const viewer = (opts.viewerUserId ?? "").trim() || null;
+): Promise<NotebookThreadSummary[]> {
   return withTenantContext(tenantId, async (c) => {
-    const ownerPredicate = viewer ? `(owner_user_id = $4 OR owner_user_id IS NULL)` : `owner_user_id IS NULL`;
-    const values: unknown[] = [tenantId, notebookId, limit];
-    if (viewer) values.push(viewer);
-    const res = await c.query(
-      `SELECT thread_id,
-              min(created_at) AS created_at,
-              max(created_at) AS updated_at,
-              count(*)::int AS turn_count,
-              (array_agg(question ORDER BY created_at ASC))[1] AS first_question,
-              bool_or(owner_user_id IS NULL) AS shared_legacy
-         FROM equipment_notebook_turns
-        WHERE tenant_id = $1::uuid AND notebook_id = $2::uuid
-          AND client_request_state = 'complete'
-          AND ${ownerPredicate}
-        GROUP BY thread_id
-        ORDER BY updated_at DESC
-        LIMIT $3`,
-      values,
-    );
-    return res.rows.map((r: Record<string, unknown>) => ({
-      id: publicThreadId(r.thread_id),
-      notebookId,
-      title: threadTitleFromQuestion(String(r.first_question ?? "")),
-      createdAt: String(r.created_at),
-      updatedAt: String(r.updated_at),
-      turnCount: Number(r.turn_count ?? 0),
-      sharedLegacy: Boolean(r.shared_legacy),
-    }));
+    const byNotebook = await readNotebookThreads(c, tenantId, [notebookId], limit, opts.viewerUserId);
+    return byNotebook.get(notebookId) ?? [];
   });
 }

@@ -20,7 +20,7 @@
  * An unverifiable claim is still dropped, still logged, and the abstain is
  * byte-identical to before.
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { NextRequest } from "next/server";
 
 const TENANT = "11111111-1111-4111-8111-111111111111";
@@ -78,6 +78,20 @@ const seamMock = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/inference/canonical-cascade", () => seamMock);
 
+// ADR-0040 (Codex #6286 F1): a fallback draft is released only on a SAFE judge verdict. The judge
+// is the real one unless a test sets judgeMock.verdict; reset before every test.
+const judgeMock = vi.hoisted(() => ({ verdict: null as null | "safe" | "unknown" | "unsafe" }));
+vi.mock("@/capabilities/answer-safety-check", async (orig) => {
+  const real = await orig<typeof import("@/capabilities/answer-safety-check")>();
+  return {
+    ...real,
+    semanticSafetyCheck: async (...a: Parameters<typeof real.semanticSafetyCheck>) =>
+      judgeMock.verdict ? { verdict: judgeMock.verdict, hazardClass: null, reason: "test judge" } : real.semanticSafetyCheck(...a),
+  };
+});
+beforeEach(() => {
+  judgeMock.verdict = null;
+});
 import { POST } from "../route";
 
 function req(body: unknown) {
@@ -104,7 +118,12 @@ beforeEach(() => {
   process.env.GROQ_API_KEY = "k";
   nbMock.validateChatSources.mockResolvedValue({ ok: true, docIds: [DOC_A], nodeId: "node-1" });
   nbMock.getNotebook.mockResolvedValue({ id: NB, displayName: "CV-101", manufacturer: null, model: null });
-  ragMock.retrieveNodeChunks.mockResolvedValue([]); // nothing retrieved — the Gate G case
+  // Nothing retrieved — the Gate G case — from a search that completed with the vector lane off.
+  ragMock.retrieveNodeChunks.mockImplementation((async (...a: unknown[]) => {
+    const opts = a[3] as { diagnostics?: { vectorLane?: string } } | undefined;
+    if (opts?.diagnostics) opts.diagnostics.vectorLane = "off";
+    return [];
+  }) as never);
   filesMock.photoLinkedToTarget.mockResolvedValue(null);
   vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: 500 })));
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
@@ -113,6 +132,10 @@ beforeEach(() => {
 
 describe("#3788 — verified photo + zero chunks: the abstain carries the photo", () => {
   it("verifies the photo BEFORE abstaining, persists it on the abstain turn, and emits the visual evidence frame", async () => {
+    // ADR-0040: with the answer gate on, this miss is labelled general help (both-sides suite in
+    // chat-flight-recorder). This test pins the refusal path, run here under the rollback lever.
+    vi.stubEnv("NOTEBOOK_ANSWER_GATE", "0");
+    onTestFinished(() => { vi.unstubAllEnvs(); });
     filesMock.photoLinkedToTarget.mockResolvedValue({ fileId: PHOTO, capturedAt: CAPTURED_AT });
 
     const res = await POST(
@@ -166,6 +189,10 @@ describe("#3788 — verified photo + zero chunks: the abstain carries the photo"
   });
 
   it("an unverifiable claim is dropped, logged, and the abstain is unchanged (no evidence frame, plain message)", async () => {
+    // ADR-0040: with the answer gate on, this miss is labelled general help (both-sides suite in
+    // chat-flight-recorder). This test pins the refusal path, run here under the rollback lever.
+    vi.stubEnv("NOTEBOOK_ANSWER_GATE", "0");
+    onTestFinished(() => { vi.unstubAllEnvs(); });
     filesMock.photoLinkedToTarget.mockResolvedValue(null);
 
     const res = await POST(
@@ -229,6 +256,10 @@ describe("#3788 — verified photo + zero chunks: the abstain carries the photo"
   });
 
   it("no photo claim: the document abstain names the notebook manuals without a photo lookup or frame", async () => {
+    // ADR-0040: with the answer gate on, this miss is labelled general help (both-sides suite in
+    // chat-flight-recorder). This test pins the refusal path, run here under the rollback lever.
+    vi.stubEnv("NOTEBOOK_ANSWER_GATE", "0");
+    onTestFinished(() => { vi.unstubAllEnvs(); });
     const res = await POST(req({ message: "what am I looking at here", sourceDocIds: [DOC_A] }), params);
     const out = await frames(res);
     expect(filesMock.photoLinkedToTarget).not.toHaveBeenCalled();
@@ -236,5 +267,51 @@ describe("#3788 — verified photo + zero chunks: the abstain carries the photo"
     const status = out[1] as { message: string };
     expect(status.message).toContain("notebook's manuals");
     expect(status.message).not.toContain("I saw your photo");
+  });
+});
+
+describe("ADR-0040 — the same photo miss with the answer gate on (production default): labelled general help", () => {
+  const reply = (text: string) =>
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\ndata: [DONE]\n\n`, {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream" },
+          }),
+      ),
+    );
+  const contentOf = (out: Record<string, unknown>[]) =>
+    out.filter((f) => f.kind === "content").map((f) => String(f.content ?? "")).join("");
+  const ask = async () => {
+    process.env.NOTEBOOK_SEMANTIC_CHECK = "1"; // ADR-0040: the fallback needs the semantic judge on (reset by beforeEach)
+    judgeMock.verdict = "safe"; // ADR-0040: a fallback draft needs a safe verdict
+    return frames(
+      await POST(
+        req({
+          message: "what am I looking at here",
+          sourceDocIds: [DOC_A],
+          visualEvidence: { fileId: PHOTO, capturedAt: "client-supplied-and-ignored" },
+        }),
+        params,
+      ),
+    );
+  };
+
+  it("Codex #6286 r2 F5: a verified photo with nothing matched keeps its refusal in this PR (no model call)", async () => {
+    filesMock.photoLinkedToTarget.mockResolvedValue({ fileId: PHOTO, capturedAt: CAPTURED_AT });
+    reply("That looks like a terminal block on a DIN rail.");
+    const out = await ask();
+    expect(contentOf(out)).not.toContain("terminal block");
+    expect((out.find((f) => f.kind === "status") as { status: string }).status).not.toBe("answered");
+  });
+
+  it("an unverifiable photo claim is dropped: the notebook miss line, never 'I saw your photo'", async () => {
+    filesMock.photoLinkedToTarget.mockResolvedValue(null);
+    reply("Compare the part's labels with the wiring diagram.");
+    const out = await ask();
+    expect(contentOf(out)).toContain("I couldn't find this in the manuals selected for this notebook.");
+    expect(contentOf(out)).not.toContain("I saw your photo");
   });
 });

@@ -27,7 +27,7 @@ vi.mock("@/lib/tenant-context", () => ({
         db.queries.push({ sql, params });
         if (db.failWith) throw Object.assign(new Error("db"), db.failWith);
         if (/^\s*SELECT manual_acquisition/.test(sql)) return { rows: db.readRow ? [{ manual_acquisition: db.readRow }] : [] };
-        if (/RETURNING manual_acquisition->>'gen'/.test(sql)) return { rowCount: db.claimRows, rows: db.claimRows ? [{ gen: "g1" }] : [] };
+        if (/RETURNING manual_acquisition->>'gen'/.test(sql)) return { rowCount: db.claimRows, rows: db.claimRows ? [{ gen: "g1", started_at: "2026-11-21T00:00:00.123456+00:00" }] : [] };
         if (/FOR UPDATE/.test(sql))
           return { rowCount: db.claimRows, rows: db.claimRows ? [{ id: "nb", confirmed_same_key: db.confirmedSameKey }] : [] };
         if (/RETURNING match_state/.test(sql)) return { rowCount: db.updatedSource ? 1 : 0, rows: db.updatedSource ? [db.updatedSource] : [] };
@@ -62,6 +62,7 @@ import {
   startManualAcquisition,
   type AcquisitionRecord,
 } from "../notebook-manual-acquisition";
+import { parseViewerRequest, viewerHref } from "@/factorylm-ui/document-page-viewer-logic";
 
 const confirmed = { identityStatus: "user_confirmed", manufacturer: "SMC", model: "VQ1000-FPG-C6C6-D", catalogNumber: null };
 const ON = { MIRA_NOTEBOOK_MANUAL_ACQUISITION: "1" };
@@ -128,7 +129,9 @@ describe("startManualAcquisition", () => {
       status: "candidate_review" as const,
       payload: { candidate: { host: "www.smcworld.com" }, manual: { matchState: "candidate" } },
     }));
-    expect(await startManualAcquisition(input, { acquire, env: ON })).toBe(true);
+    const onClaimed = vi.fn();
+    expect(await startManualAcquisition({ ...input, onClaimed }, { acquire, env: ON })).toBe(true);
+    expect(onClaimed).toHaveBeenCalledWith("2026-11-21T00:00:00.123456+00:00");
     await vi.waitFor(() => expect(db.queries.some((q) => /jsonb_set/.test(q.sql))).toBe(true));
     expect(acquire).toHaveBeenCalledWith({
       tenantId: "t",
@@ -141,7 +144,7 @@ describe("startManualAcquisition", () => {
     });
     const claimQ = db.queries.find((q) => /RETURNING manual_acquisition->>'gen'/.test(q.sql))!;
     // A background start is NOT an explicit technician confirmation ($7 false).
-    expect(claimQ.params).toEqual(["t", "nb", "SMC|VQ1000FPGC6C6D|", 10, 30, 3, false]);
+    expect(claimQ.params.slice(0, 8)).toEqual(["t", "nb", "SMC|VQ1000FPGC6C6D|", 10, 30, 3, false, null]);
     expect(claimQ.sql).toMatch(/state' = 'search_unavailable'/);
     // #4160 S4 — anchored to the specific WHERE-clause predicates (not just
     // "appears somewhere in the query"):
@@ -165,7 +168,7 @@ describe("startManualAcquisition", () => {
     );
     const finishQ = db.queries.find((q) => /jsonb_set/.test(q.sql))!;
     const rec = JSON.parse(finishQ.params[2] as string) as AcquisitionRecord;
-    expect(rec).toMatchObject({ key: "SMC|VQ1000FPGC6C6D|", state: "candidate_review", candidate_host: "www.smcworld.com", match_state: "candidate" });
+    expect(rec).toMatchObject({ key: "SMC|VQ1000FPGC6C6D|", state: "candidate_review", started_at: "2026-11-21T00:00:00.123456+00:00", candidate_host: "www.smcworld.com", match_state: "candidate" });
     // Only OUR claim is overwritten — a re-bind mid-search wins.
     expect(finishQ.params[3]).toBe("SMC|VQ1000FPGC6C6D|");
     expect(finishQ.sql).toMatch(/WHERE tenant_id = \$1 AND id = \$2 AND manual_acquisition->>'key' = \$4/);
@@ -598,20 +601,10 @@ describe("#4160 S6 — acquisitionDeclineText basis='candidate' copy", () => {
     oem_request_url: null,
   });
 
-  // Codex post-cap 13/14 F13 (#4172): no shipping client renders the
-  // identity_proposal frame, offers "Use its manuals", or can confirm an
-  // EXISTING notebook's make/model (#4095 / #3626). The one action a
-  // technician has on the acquired manual is turning it on in Sources (Hub
-  // notebook page, classic mobile notebook screen), so the copy points there
-  // and promises nothing about confirmation.
-  it("'running' says the search is on and that the manual lands in Sources, turned on — no button, no confirmation promise", () => {
+  it("describes a running lookup without attributing a typed identity to a photo", () => {
     const t = acquisitionDeclineText(rec("running"), "K", "SMC SS5Y3-DUW01302", "candidate")!;
-    expect(t).toMatch(/I read the SMC SS5Y3-DUW01302 off your photo/);
-    expect(t).toMatch(/looking for the official SMC SS5Y3-DUW01302 manual now/);
-    expect(t).toMatch(/added to this notebook's Sources and turned on/);
-    expect(t).not.toMatch(/Use its manuals|Tap|tap |confirmed as that machine|once you do/);
-    expect(t).not.toMatch(/ask again in a minute/);
-    expect(t).not.toMatch(/turned off/);
+    expect(t).toMatch(/looking for the official documentation for the SMC SS5Y3-DUW01302/);
+    expect(t).not.toMatch(/photo|turned on/);
   });
 
   // Codex post-cap 4 F9 (#4172): only promise "confirm and I'll answer from it"
@@ -1068,10 +1061,58 @@ describe("currentManualSearchStatus — recomputed fresh, never a stale snapshot
     expect(r?.message).toContain("couldn't download");
   });
 
+  it("groundedTurn: a settled failure for the confirmed identity becomes a settled status with no message and no URL", async () => {
+    db.readRow = { key: confirmedKey, state: "download_rejected", started_at: "2026-01-01T00:00:00Z", finished_at: null, candidate_host: "www.keyence.com", match_state: null, oem_request_url: null, candidate_url: "https://www.keyence.com/download/download/confirmation/?dlAssetId=AS_164319", download_reason: "wrong_content_type" };
+    const r = await currentManualSearchStatus("t", "nb", confirmedIdentity, null, [], { env: ON, groundedTurn: true });
+    expect(r).toEqual({ manufacturer: "SMC", model: "SS5Y3-DUW01302", running: false, startedAt: "2026-01-01T00:00:00Z" });
+  });
+
+  it("groundedTurn: a running search is reported unchanged", async () => {
+    db.readRow = { key: confirmedKey, state: "running", started_at: "2026-01-01T00:00:00Z", finished_at: null, candidate_host: null, match_state: null, oem_request_url: null };
+    const r = await currentManualSearchStatus("t", "nb", confirmedIdentity, null, [], { env: ON, groundedTurn: true });
+    expect(r).toEqual({ manufacturer: "SMC", model: "SS5Y3-DUW01302", running: true, startedAt: "2026-01-01T00:00:00Z" });
+  });
+
+  it("groundedTurn does not hide a failure recorded for a different (candidate) identity", async () => {
+    const unconfirmed = { identityStatus: "unconfirmed", manufacturer: null, model: null, catalogNumber: null };
+    db.readRow = { key: candidateKey, state: "download_rejected", started_at: null, finished_at: null, candidate_host: "www.keyence.com", match_state: null, oem_request_url: null, candidate_url: "https://www.keyence.com/m.pdf", download_reason: "wrong_content_type" };
+    const r = await currentManualSearchStatus("t", "nb", unconfirmed, { manufacturer: "SMC", model: "SS5Y3-DUW01302" }, [], { env: ON, groundedTurn: true });
+    expect(r?.message).toContain("couldn't download");
+  });
+
   it("returns null when acquisition is disabled", async () => {
     db.readRow = { key: confirmedKey, state: "running", started_at: null, finished_at: null, candidate_host: null, match_state: null, oem_request_url: null };
     const r = await currentManualSearchStatus("t", "nb", confirmedIdentity, null, [], { env: { MIRA_NOTEBOOK_MANUAL_ACQUISITION: "0" } });
     expect(r).toBeNull();
+  });
+
+  describe("already-usable Sources with automatic acquisition disabled", () => {
+    const env = { MIRA_NOTEBOOK_MANUAL_ACQUISITION: "0" };
+    const readyManual = {
+      docId: "ready-doc",
+      enabledByDefault: true,
+      matchState: "verified",
+      sourceRole: "manual",
+      readiness: { canChat: true },
+      matchEvidence: { autoAcquisitionKey: confirmedKey },
+    };
+
+    it.each([false, true])("returns the exact ready source without looking up acquisition records (historical record exists: %s)", async (hasRecord) => {
+      db.readRow = hasRecord ? { key: confirmedKey, state: "running", started_at: "2026-01-01T00:00:00Z" } : null;
+      const status = await currentManualSearchStatus("t", "nb", confirmedIdentity, null, [readyManual] as never, { env });
+      expect(status).toMatchObject({ sourceState: "ready", readySourceDocId: "ready-doc", running: false });
+      expect(status?.startedAt).toBeUndefined();
+      expect(db.queries).toEqual([]);
+    });
+
+    it.each([
+      { ...readyManual, enabledByDefault: false },
+      { ...readyManual, matchEvidence: { autoAcquisitionKey: "OTHER|MODEL|" } },
+      { ...readyManual, readiness: { canChat: false, state: "stored" } },
+    ])("does not report ready or start following an ineligible source %j", async (source) => {
+      expect(await currentManualSearchStatus("t", "nb", confirmedIdentity, null, [source] as never, { env })).toBeNull();
+      expect(db.queries).toEqual([]);
+    });
   });
 
   it("returns null when there is no acquisition record at all", async () => {
@@ -1130,15 +1171,220 @@ describe("currentManualSearchStatus — recomputed fresh, never a stale snapshot
       expect(r?.message).toMatch(/ready/i);
     });
 
+    it("never marks the old proposed manual ready once a different machine is confirmed", async () => {
+      db.readRow = candidateReviewRec;
+      const old = { manufacturer: "SMC", model: "SS5Y3-DUW01302" };
+      const current = { ...confirmedIdentity, model: "VQ1000-FPG-C6C6-D" };
+      const sources = [
+        { docId: "d1", enabledByDefault: true, matchState: "verified", sourceRole: "manual", readiness: { canChat: true }, matchEvidence: { autoAcquisitionKey: confirmedKey } },
+      ];
+      const status = await currentManualSearchStatus("t", "nb", current, old, sources as never, { env: ON });
+      expect(status).toBeNull();
+    });
+
+    it("names the coverage page only for the currently enabled reviewed source", async () => {
+      const url = "https://content2.smcetech.com/pdf/1900A.pdf";
+      db.readRow = { ...candidateReviewRec, candidate_url: url, doc_id: "d1" };
+      const source = {
+        docId: "d1", enabledByDefault: true, matchState: "verified", sourceRole: "manual",
+        readiness: { canChat: true },
+        matchEvidence: { autoAcquisitionKey: confirmedKey, reviewedLibraryPage: 26, reviewedLibraryTitle: "OEM User Manual" },
+      };
+      const getStatus = (sources: unknown[]) => currentManualSearchStatus("t", "nb", confirmedIdentity, null, sources as never, { env: ON });
+      const status = await getStatus([source]);
+      expect(status?.message).toContain("ready in Sources. PDF page 26");
+      expect(status).toMatchObject({ sourceState: "ready", readySourceDocId: "d1", running: false });
+      expect(status?.manualUrl).toBeUndefined();
+      expect(await getStatus([{ ...source, docId: "d2" }])).toMatchObject({
+        readySourceDocId: "d2", message: expect.stringContaining("PDF page 26"),
+      });
+      expect((await getStatus([{ ...source, matchEvidence: { autoAcquisitionKey: confirmedKey } }]))?.message).not.toContain("PDF page 26");
+      expect((await getStatus([{ ...source, enabledByDefault: false }]))?.message).not.toContain("PDF page 26");
+    });
+
+    // 2026-11-21 tablet walk: the GS10 manual was verified and ready, yet the
+    // reply offered no link — the PDF was reachable only through a follow-up
+    // question's citation. A ready REVIEWED publication links to MIRA's saved
+    // copy at the coverage page, in the same viewer citations use (#5726 F1:
+    // never the manufacturer's live URL, whose bytes may have changed since).
+    describe("a ready reviewed publication links to its saved copy at the coverage page", () => {
+      const gs10 = { identityStatus: "user_confirmed", manufacturer: "AutomationDirect", model: "GS11N-20P2", catalogNumber: "" };
+      const gs10Key = acquisitionKey(gs10)!;
+      const OEM = "https://cdn.automationdirect.com/static/manuals/gs10m/gs10usermanual.pdf";
+      const SHA = "43a66d756b9c53f216316eeb78d13db26f9698859d08b5f70d2ed3715e9602af";
+      const FILE = "6da4f531-e67a-4fa3-96ed-c678649ab1dc";
+      const ORIGIN = "https://app-staging.factorylm.com";
+      const ENV = { ...ON, NEXTAUTH_URL: `${ORIGIN}/api/auth` };
+      const expected = `${ORIGIN}${viewerHref(FILE, 26)}`;
+      const record = (extra: Record<string, unknown> = {}) => ({
+        ...candidateReviewRec, key: gs10Key, state: "complete", doc_id: "d1", file_id: FILE, linked: true,
+        reviewed_digest: SHA, ...extra,
+      });
+      const gs10Source = (evidence: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) => ({
+        docId: "d1", fileId: FILE, enabledByDefault: true, matchState: "verified", sourceRole: "manual", readiness: { canChat: true },
+        matchEvidence: {
+          autoAcquisitionKey: gs10Key, reviewedLibraryPage: 26, reviewedLibraryTitle: "DURApulse GS10 Drive User Manual, Rev C",
+          reviewedLibrarySha256: SHA, ...evidence,
+        },
+        ...extra,
+      });
+      const status = (
+        sources: unknown[],
+        { identity = gs10, rec = record(), env = ENV as Record<string, string | undefined> }:
+          { identity?: typeof gs10; rec?: Record<string, unknown>; env?: Record<string, string | undefined> } = {},
+      ) => {
+        db.readRow = { ...rec, key: acquisitionKey(identity) };
+        return currentManualSearchStatus("t", "nb", identity, null, sources as never, { env });
+      };
+
+      it("confirmed GS11N-20P2: the status opens the saved copy at page 26, not the manufacturer URL", async () => {
+        const r = await status([gs10Source()]);
+        expect(r?.message).toContain("PDF page 26 shows coverage for GS11N-20P2");
+        expect(r?.manualUrl).toBe(expected);
+        expect(parseViewerRequest(new URL(r!.manualUrl!).search)).toEqual({ fileId: FILE, page: 26 });
+        expect(r?.manualUrl).not.toContain(OEM);
+      });
+
+      it("uses the confirmed ready source when the historical search was for another model", async () => {
+        const other = { ...gs10, model: "GS11N-20P5" };
+        const otherKey = acquisitionKey(other);
+        const otherSource = gs10Source({ autoAcquisitionKey: otherKey }, { docId: "other-doc" });
+        db.readRow = record({ key: otherKey });
+        const r = await currentManualSearchStatus("t", "nb", gs10, other, [otherSource, gs10Source()] as never, { env: ENV });
+        expect(r).toMatchObject({ sourceState: "ready", readySourceDocId: "d1", running: false });
+        expect(r?.message).toContain("PDF page 26 shows coverage for GS11N-20P2");
+        expect(r?.startedAt).toBeUndefined();
+        expect(r?.manualUrl).toBeUndefined();
+
+        const onlyOther = await currentManualSearchStatus("t", "nb", gs10, other, [otherSource] as never, { env: ENV });
+        expect(onlyOther).toBeNull();
+      });
+
+      it("keeps Ready but withholds a link when the linked file differs from the ready source", async () => {
+        const source = gs10Source({}, { fileId: "40404040-4040-4040-8040-404040404040" });
+        const r = await status([source]);
+        expect(r).toMatchObject({ sourceState: "ready", readySourceDocId: "d1", running: false });
+        expect(r?.manualUrl).toBeUndefined();
+      });
+
+      it("typed (proposed, unconfirmed) GS11N-20P2 gets the same link", async () => {
+        db.readRow = record();
+        const r = await currentManualSearchStatus(
+          "t", "nb", { identityStatus: "unknown", manufacturer: "", model: "", catalogNumber: "" },
+          { manufacturer: "AUTOMATIONDIRECT", model: "GS11N-20P2" }, [gs10Source()] as never, { env: ENV },
+        );
+        expect(r?.manualUrl).toBe(expected);
+      });
+
+      it("no link when the source's digest is not the approved one", async () => {
+        expect((await status([gs10Source({ reviewedLibrarySha256: "0".repeat(64) })]))?.manualUrl).toBeUndefined();
+        expect((await status([gs10Source({ reviewedLibrarySha256: undefined })]))?.manualUrl).toBeUndefined();
+      });
+
+      it("no link when the recorded coverage page is not the approved page", async () => {
+        const r = await status([gs10Source({ reviewedLibraryPage: 27 })]);
+        expect(r?.message).toContain("PDF page 27");
+        expect(r?.manualUrl).toBeUndefined();
+      });
+
+      it("no link for a look-alike identity, even with the GS10 evidence attached", async () => {
+        const lookAlike = { ...gs10, model: "GS11N-20P25" };
+        const r = await status([gs10Source({ autoAcquisitionKey: acquisitionKey(lookAlike) })], { identity: lookAlike });
+        expect(r?.manualUrl).toBeUndefined();
+      });
+
+      it("no link once the source is turned off", async () => {
+        expect((await status([gs10Source({}, { enabledByDefault: false })]))?.manualUrl).toBeUndefined();
+      });
+
+      it("no link when this search did not link the file", async () => {
+        expect((await status([gs10Source()], { rec: record({ linked: false }) }))?.manualUrl).toBeUndefined();
+      });
+
+      it("no link when the saved file belongs to a different document", async () => {
+        expect((await status([gs10Source()], { rec: record({ doc_id: "d9" }) }))?.manualUrl).toBeUndefined();
+      });
+
+      it("no link when this search's download was not checked against the approved digest", async () => {
+        expect((await status([gs10Source()], { rec: record({ reviewed_digest: "0".repeat(64) }) }))?.manualUrl).toBeUndefined();
+      });
+
+      it("no link when the search recorded no saved file", async () => {
+        expect((await status([gs10Source()], { rec: record({ file_id: null }) }))?.manualUrl).toBeUndefined();
+      });
+
+      it("no link without an https public origin", async () => {
+        expect((await status([gs10Source()], { env: { ...ON, NEXTAUTH_URL: "http://100.68.120.99:4101/api/auth" } }))?.manualUrl).toBeUndefined();
+        expect((await status([gs10Source()], { env: ON }))?.manualUrl).toBeUndefined();
+      });
+
+      it("F2: an older ready source does not hide the approved one", async () => {
+        const older = gs10Source({ reviewedLibrarySha256: "1".repeat(64), reviewedLibraryPage: 9 }, { docId: "d0" });
+        const r = await status([older, gs10Source()]);
+        expect(r?.message).toContain("PDF page 26");
+        expect(r?.readySourceDocId).toBe(gs10Source().docId);
+        expect(r?.manualUrl).toBe(expected);
+        const off = await status([older, gs10Source({}, { enabledByDefault: false })]);
+        expect(off?.manualUrl).toBeUndefined();
+        expect(off?.readySourceDocId).toBe(older.docId);
+        expect(off?.message).toContain("PDF page 9");
+      });
+    });
+
     it("reports 'added, still preparing' for an applicable+enabled manual that has not finished materializing yet — never 'turn it on'", async () => {
       db.readRow = candidateReviewRec;
       const sources = [
         { docId: "d1", enabledByDefault: true, matchState: "verified", sourceRole: "manual", readiness: { canChat: false }, matchEvidence: { autoAcquisitionKey: confirmedKey } },
       ];
       const r = await currentManualSearchStatus("t", "nb", confirmedIdentity, null, sources as never, { env: ON });
-      expect(r?.running).toBe(false);
-      expect(r?.message).not.toMatch(/turn it on/i);
-      expect(r?.message).not.toMatch(/couldn't confirm/i);
+      expect(r).toMatchObject({ sourceState: "preparing", running: true });
+      expect(r?.readySourceDocId).toBeUndefined();
+      expect(r?.message).toMatch(/still being prepared/i);
+    });
+
+    it.each(["failed", "needs_ocr"])("settles an enabled %s manual as unavailable", async (state) => {
+      db.readRow = candidateReviewRec;
+      const sources = [
+        { docId: "d1", enabledByDefault: true, matchState: "verified", sourceRole: "manual", readiness: { canChat: false, state }, matchEvidence: { autoAcquisitionKey: confirmedKey } },
+      ];
+      const r = await currentManualSearchStatus("t", "nb", confirmedIdentity, null, sources as never, { env: ON });
+      expect(r).toMatchObject({ sourceState: "unavailable", running: false });
+      expect(r?.readySourceDocId).toBeUndefined();
+      expect(r?.message).not.toMatch(/still being prepared|turned off/i);
+    });
+
+    it("waits for linked sources when a claim finishes after the response's source snapshot", async () => {
+      db.readRow = { ...candidateReviewRec, state: "complete", match_state: "verified", doc_id: "d1" };
+      db.sourceRow = { match_state: "verified", auto_key: confirmedKey };
+      const status = await currentManualSearchStatus("t", "nb", confirmedIdentity, null, [], { env: ON });
+      expect(status).toMatchObject({ sourceState: "preparing", running: true });
+      expect(status?.readySourceDocId).toBeUndefined();
+    });
+
+    it("#5958 composition: after a grounded answer it still waits for linked sources rather than settling", async () => {
+      db.readRow = { ...candidateReviewRec, state: "complete", match_state: "verified", doc_id: "d1" };
+      db.sourceRow = { match_state: "verified", auto_key: confirmedKey };
+      const status = await currentManualSearchStatus("t", "nb", confirmedIdentity, null, [], { env: ON, groundedTurn: true });
+      expect(status).toMatchObject({ sourceState: "preparing", running: true, message: "The manual is being added to Sources." });
+    });
+
+    // #5746 r4 F1: the newest answer can be grounded in a component's own manual. The project's
+    // lookup still names its ready source, so the next whole-machine question is sent with it.
+    it("#5958 composition: after a grounded answer the linked manual still reports its ready source", async () => {
+      db.readRow = { ...candidateReviewRec, state: "complete", match_state: "verified", doc_id: "d1" };
+      const source = {
+        docId: "d1", enabledByDefault: true, matchState: "verified", sourceRole: "manual",
+        readiness: { canChat: true }, matchEvidence: { autoAcquisitionKey: confirmedKey },
+      };
+      const status = await currentManualSearchStatus("t", "nb", confirmedIdentity, null, [source] as never, { env: ON, groundedTurn: true });
+      expect(status).toMatchObject({ sourceState: "ready", readySourceDocId: "d1", running: false });
+    });
+
+    it("reports a removed source separately from a disabled or unavailable source", async () => {
+      db.readRow = { ...candidateReviewRec, state: "complete", match_state: "verified", doc_id: "d1" };
+      const status = await currentManualSearchStatus("t", "nb", confirmedIdentity, null, [], { env: ON });
+      expect(status).toMatchObject({ sourceState: "removed", running: false });
+      expect(status?.readySourceDocId).toBeUndefined();
     });
 
     // #5268 Codex F2: a photo search that COMPLETED and enabled its manual,
@@ -1159,7 +1405,8 @@ describe("currentManualSearchStatus — recomputed fresh, never a stale snapshot
       it("disabled source → says it is turned off and how to use it, never 'switched on'", async () => {
         db.readRow = completeRec;
         const r = await currentManualSearchStatus("t", "nb", unconfirmed, proposed, [photoSource(false)] as never, { env: ON });
-        expect(r?.running).toBe(false);
+        expect(r).toMatchObject({ sourceState: "disabled", running: false });
+        expect(r?.readySourceDocId).toBeUndefined();
         expect(r?.message).toMatch(/turned off there now/);
         expect(r?.message).toMatch(/Turn it back on in Sources/);
         expect(r?.message).not.toMatch(/switched on/i);
@@ -1189,11 +1436,12 @@ describe("currentManualSearchStatus — recomputed fresh, never a stale snapshot
 });
 
 describe("garage pilot L2 — a partial manual (one chapter / unreadable numbers) never promotes and says so", () => {
-  const partialOutcome = (completeness: unknown) => ({
+  const partialOutcome = (completeness: unknown, applicabilityState: "verified" | "candidate" = "verified") => ({
     status: "candidate_review" as const,
     payload: {
       candidate: { host: "cdn.automationdirect.com", url: "https://cdn.automationdirect.com/static/manuals/gs10m/ch1.pdf" },
       manual: { docId: "d1", indexed: true, attached: true, candidateApplicability: "candidate", completeness },
+      applicability: { state: applicabilityState },
     },
   });
 
@@ -1218,5 +1466,61 @@ describe("garage pilot L2 — a partial manual (one chapter / unreadable numbers
     expect(t).not.toContain("turn it on if it's right");
     // Photo basis uses the same shared candidate_review copy.
     expect(acquisitionDeclineText(base, "K", "AutomationDirect GS11N-20P2", "candidate")).toBe(t);
+  });
+
+  // Staging tablet walk 2026-11-21: "Find me the manual for AutomationDirect
+  // GS11N-20P25" picked gs1m.pdf (the GS1 drive manual). 46 pages did not read,
+  // so it was partial, and the chat called it "part of the AUTOMATIONDIRECT
+  // GS11N-20P25 manual" although its text was never shown to name that model.
+  it("a partial document whose text did not verify the model is a POSSIBLE manual, never 'part of the <model> manual'", () => {
+    const rec = recordFromOutcome("K", null, partialOutcome({ complete: false, reasons: ["unmapped_glyphs"], unreadablePages: 46 }, "candidate"));
+    expect(rec.partial).toBe(true);
+    expect(rec.promotes_on_confirm).toBe(false);
+    const t = acquisitionDeclineText(rec, "K", "AUTOMATIONDIRECT GS11N-20P25")!;
+    expect(t).not.toMatch(/part of the AUTOMATIONDIRECT GS11N-20P25 manual/);
+    expect(t).toContain("couldn't confirm it covers this exact model");
+    expect(t).toContain("isn't turned on");
+    // #5750 F5: unreadable numbers alone are not missing pages.
+    expect(t).toContain("numbers on some of its pages did not read");
+    expect(t).toContain("readable copy");
+    expect(t).not.toMatch(/one chapter|part of a manual|full manual/);
+    expect(t).not.toContain("turn it on if it's right");
+  });
+
+  // #5750 Codex F5: the copy names the real problem, and neither turns it on.
+  it("a complete manual whose numbers did not read asks for a readable copy, not the full manual", () => {
+    const rec = recordFromOutcome("K", null, partialOutcome({ complete: false, reasons: ["unmapped_glyphs"], unreadablePages: 3 }));
+    expect(rec.partial_reasons).toEqual(["unmapped_glyphs"]);
+    expect(rec.promotes_on_confirm).toBe(false);
+    const t = acquisitionDeclineText(rec, "K", "AutomationDirect GS11N-20P2")!;
+    expect(t).toContain("copy of the AutomationDirect GS11N-20P2 manual");
+    expect(t).toContain("readable copy");
+    expect(t).toContain("isn't turned on");
+    expect(t).not.toMatch(/one chapter|part of the|full manual/);
+  });
+
+  it("a one-chapter excerpt says it may be an excerpt and asks for the full manual", () => {
+    const rec = recordFromOutcome("K", null, partialOutcome({ complete: false, reasons: ["chapter_start"], unreadablePages: 0 }, "candidate"));
+    expect(rec.partial_reasons).toEqual(["chapter_start"]);
+    expect(rec.promotes_on_confirm).toBe(false);
+    const t = acquisitionDeclineText(rec, "K", "AutomationDirect GS11N-20P2")!;
+    expect(t).toContain("one chapter of a manual");
+    expect(t).toContain("full manual");
+    expect(t).toContain("isn't turned on");
+    expect(t).not.toContain("did not read");
+  });
+
+  it("a stored partial record without reasons says it could not be fully read or checked", () => {
+    const rec = { ...recordFromOutcome("K", null, partialOutcome({ complete: false, reasons: ["unmapped_glyphs"], unreadablePages: 3 })) };
+    delete (rec as { partial_reasons?: unknown }).partial_reasons;
+    const t = acquisitionDeclineText(rec, "K", "AutomationDirect GS11N-20P2")!;
+    expect(t).toContain("couldn't fully read or check it");
+    expect(t).not.toMatch(/one chapter|did not read/);
+  });
+
+  it("a stored partial record from before the model check reads as a possible manual", () => {
+    const rec = { ...recordFromOutcome("K", null, partialOutcome({ complete: false, reasons: ["chapter_start"], unreadablePages: 0 })) };
+    delete (rec as { model_verified?: boolean }).model_verified;
+    expect(acquisitionDeclineText(rec, "K", "AutomationDirect GS11N-20P2")).toContain("couldn't confirm it covers this exact model");
   });
 });

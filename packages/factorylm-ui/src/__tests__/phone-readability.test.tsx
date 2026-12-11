@@ -1,20 +1,21 @@
 /**
  * Phone readability fixes from the 2026-10-21 grumpy walk at 390px
  * (#4613, #4614, #4615, #4616). Desktop is untouched: every size change lives
- * inside the existing `max-width: 48rem` phone block.
+ * inside the compact shell media block.
  */
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { getFixture } from "@factorylm/interaction";
 import { readFileSync } from "node:fs";
+import { NAVIGATION_LAYER_QUERY } from "../FactoryLMShell";
 import { renderHarness, type HarnessView } from "./harness";
 
 const shellCss = readFileSync(new URL("../shell.css", import.meta.url), "utf8");
 const conversationCss = readFileSync(new URL("../conversation.css", import.meta.url), "utf8");
 const partsSource = readFileSync(new URL("../parts.tsx", import.meta.url), "utf8");
 
-/** The body of the first `@media (max-width: 48rem)` block in a stylesheet. */
+/** The compact shell media block. */
 function phoneBlock(css: string): string {
-  const start = css.indexOf("@media (max-width: 48rem)");
+  const start = css.indexOf(`@media ${NAVIGATION_LAYER_QUERY}`);
   expect(start).toBeGreaterThanOrEqual(0);
   let depth = 0;
   for (let i = css.indexOf("{", start); i < css.length; i += 1) {
@@ -47,6 +48,12 @@ describe("#4614 phone drawer width", () => {
 });
 
 describe("#4562 sidebar search height", () => {
+  it("keeps the shared Send and Stop button at least 44 by 44 CSS pixels (#5418)", () => {
+    const rule = conversationCss.match(/\.fl-composer__send\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(rule).toMatch(/min-block-size:\s*max\(2\.75rem,\s*44px\)/);
+    expect(rule).toMatch(/min-inline-size:\s*max\(2\.75rem,\s*44px\)/);
+  });
+
   it("makes the search box a 44px control like its neighbours", () => {
     expect(shellCss).toMatch(/\.fl-shell__search\s*\{[^}]*min-block-size:\s*max\(2\.75rem,\s*44px\)/s);
   });

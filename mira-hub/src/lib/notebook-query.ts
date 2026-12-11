@@ -1,4 +1,7 @@
-import { canonicalModelKey } from "@/capabilities/model-token";
+import { canonicalModelKey, modelMentionsInText } from "@/capabilities/model-token";
+import { isRelayLatchReset } from "@/capabilities/restart-advisory";
+
+export { driveRampParameter } from "../../../packages/factorylm-interaction/src/drive-ramp-parameter";
 
 /**
  * Industrial query normalization + multi-query expansion + deterministic rerank
@@ -34,14 +37,122 @@ const ELECTRICAL_HAZARD_ASK = new RegExp(
   "i",
 );
 
-/** True when the hazard-vocabulary rule fires for this text. */
+function asksAboutMixedRelayVoltages(text: string): boolean {
+  const relayNumbers = new Set([...text.matchAll(/\brelays?\s*#?\s*(\d+)\b/gi)].map((match) => match[1]));
+  const voltages = new Set([...text.matchAll(/\b(\d+(?:\.\d+)?)\s*v\s*(ac|dc)\b/gi)]
+    .map((match) => match[1] + match[2].toLowerCase()));
+  return relayNumbers.size > 1 && voltages.size > 1 &&
+    /\b(?:and|while|same (?:unit|device)|at the same time)\b/i.test(text) &&
+    !/\b(?:or|either|alternatively)\b/i.test(text);
+}
+
+/** True when a manual's electrical warning is relevant to this question. */
 export function asksAboutElectricalHazard(text: string): boolean {
-  return ELECTRICAL_HAZARD_ASK.test(text);
+  return ELECTRICAL_HAZARD_ASK.test(text) || asksAboutMixedRelayVoltages(text);
+}
+
+const RS485_MENTION = /\b(?:rs[-\s]?485|485(?=\s+(?:cables?|bus|networks?|serial|links?)\b))\b/i;
+const CABLE_DISTANCE_ASK =
+  /\bhow far\b|\b(?:how long|max(?:imum)?|limit)\b[^.?!]{0,45}\b(?:cables?|run|distance|length)\b|\b(?:cables?|run)\s+(?:length|distance|limit)\b/i;
+const SHORT_DROP_COUNT =
+  /^(?:(?:and|so|ok(?:ay)?)\s+)*(?:(?:how many|(?:max(?:imum)?\s+)?number of|max(?:imum)?)\s+)?(?:short\s+)?drops(?:\s+can\s+i\s+have)?(?:\s+(?:on|for)\s+(?:it|this|that))?[?.!]*$/i;
+const DROP_COUNT_ASK =
+  /\b(?:how many|number of|max(?:imum)?)\s+(?:short\s+)?drops\b(?!\s+of\b)|\bdrop (?:count|limit)\b/i;
+const STATION_COUNT_TERMS = "maximum number of stations nodes devices";
+// #6403: shop-floor fuse / branch-circuit sizing queries often carry typos
+// ("wat size fues for 240v 1hp", "fan fuse rateing") and glued voltage/HP
+// units ("240v", "1hp"). Expand to the manual's fuse/breaker table vocabulary
+// and standard kW/voltage-class ratings so lexical + rerank surface the table.
+const FUSE_SIZING_ASK = /\b(?:fuses?|fues|fuze|branch\s+circuit|circuit\s+breaker|breakers?|brkr)\b/i;
+const HP_TO_KW: Readonly<Record<string, string>> = {
+  "0.25": "0.2 kW",
+  "0.5": "0.4 kW",
+  "0.75": "0.55 kW",
+  "1": "0.75 kW",
+  "1.5": "1.1 kW",
+  "2": "1.5 kW",
+  "3": "2.2 kW",
+  "5": "3.7 kW 4.0 kW",
+  "7.5": "5.5 kW",
+  "10": "7.5 kW",
+  "15": "11 kW",
+  "20": "15 kW",
+};
+
+const UNICODE_HP_FRACTIONS: Readonly<Record<string, string>> = {
+  "¼": "1/4",
+  "½": "1/2",
+  "¾": "3/4",
+  "⅓": "1/3",
+  "⅔": "2/3",
+  "⅛": "1/8",
+};
+
+const HP_QUANTITY_RE =
+  /(?<![\w./])(?:(\d+)\s*[-\s]\s*(\d+)\s*\/\s*(\d+)|(\d+)\s*\/\s*(\d+)|(\d+(?:\.\d+)?|\.\d+))\s*hp\b/i;
+
+function parseHorsepowerRating(query: string): string | null {
+  const normalized = query.replace(/(\d)?\s*([¼½¾⅓⅔⅛])/g, (_m, whole: string | undefined, frac: string) => {
+    const ascii = UNICODE_HP_FRACTIONS[frac] ?? frac;
+    return whole ? `${whole} ${ascii}` : ` ${ascii}`;
+  });
+  const m = HP_QUANTITY_RE.exec(normalized);
+  if (!m) return null;
+  let value: number;
+  if (m[1] !== undefined && m[2] !== undefined && m[3] !== undefined) {
+    const den = Number(m[3]);
+    if (!den) return null;
+    value = Number(m[1]) + Number(m[2]) / den;
+  } else if (m[4] !== undefined && m[5] !== undefined) {
+    const den = Number(m[5]);
+    if (!den) return null;
+    value = Number(m[4]) / den;
+  } else if (m[6] !== undefined) {
+    value = Number(m[6]);
+  } else {
+    return null;
+  }
+  if (!Number.isFinite(value) || value <= 0) return null;
+  // Exact terminating decimal up to 3 places (e.g. 0.25, 0.5, 0.75, 1.5, 7.5, 0.125).
+  const scaled = value * 1000;
+  if (Math.abs(scaled - Math.round(scaled)) < 1e-6) {
+    return String(Math.round(scaled) / 1000);
+  }
+  return null;
+}
+
+function fuseRatingExpansion(query: string): { terms: string; phrases: string[] } | null {
+  if (!FUSE_SIZING_ASK.test(query)) return null;
+  const parts = ["fuse circuit breaker branch circuit ratings amps"];
+  const phrases: string[] = [];
+  const voltMatch = /(?<![\w.])(\d{3})\s*v(?:ac|dc)?\b/i.exec(query);
+  if (voltMatch) {
+    const v = Number(voltMatch[1]);
+    parts.push(`${v}V`);
+    if (v >= 200 && v <= 240) parts.push("200-240V");
+    else if (v >= 380 && v <= 480) parts.push("380-480V");
+    else if (v >= 100 && v <= 120) parts.push("100-120V");
+  }
+  const rawHp = parseHorsepowerRating(query);
+  if (rawHp) {
+    parts.push(`${rawHp} HP`);
+    phrases.push(`${rawHp} HP`);
+    const kw = HP_TO_KW[rawHp];
+    if (kw) {
+      parts.push(kw);
+      for (const kwRating of kw.match(/\d+(?:\.\d+)?\s*kW/gi) ?? []) {
+        phrases.push(kwRating);
+      }
+    }
+  }
+  return { terms: parts.join(" "), phrases };
 }
 
 /** Domain synonym expansion: each trigger (matched as a whole phrase, case-
  *  insensitive) contributes manufacturer-vocabulary terms to the query set. */
 const SYNONYMS: ReadonlyArray<readonly [RegExp, readonly string[]]> = [
+  [/^(?:what is this(?: thing| device)?(?: for)?|what does this (?:thing|device) do)[?!.]*$/i, ["description overview applications"]],
+  [/\bhow much (?:pwr|power)\b|\b(?:pwr|power) (?:does (?:it|this) need|requirement)\b/i, ["power supply voltage consumption current"]],
   [/\bslow(?:\s|-)?down\b|\bramp\s*down\b|\bdecel\w*\b/i, ["deceleration", "decel time"]],
   [/\b(?:too )?long to stop\b|\bstop(?:ping)?\s*time\b|\btakes? (?:too )?long to stop\b|\bslow to stop\b/i, ["deceleration", "decel time"]],
   [/\bspeed(?:\s|-)?up\b|\bramp\s*up\b|\baccel\w*\b/i, ["acceleration", "accel time"]],
@@ -63,6 +174,8 @@ const SYNONYMS: ReadonlyArray<readonly [RegExp, readonly string[]]> = [
   [/\btorque\b/i, ["torque"]],
   [/\bmax(?:imum)?\s+freq\w*\b/i, ["maximum freq"]],
   [/\bmin(?:imum)?\s+freq\w*\b/i, ["minimum freq"]],
+  [/\bmax(?:imum)?\s+(?:ambient\s+)?temp(?:erature)?\b/i, ["ambient operating temperature °C"]],
+  [/\b5\s*v(?:dc)?\s+(?:current\s+)?draw\b/i, ["5V current consumption mA"]],
   // #5356: a technician asks whether something is still "live", "energized" or
   // "hot", or whether it can shock them; manuals put that answer in a hazard
   // statement worded "hazardous/dangerous voltage" or "shock hazard" (SMC Flex
@@ -364,6 +477,19 @@ export function expandIndustrialQuery(query: string): ExpandedQuery {
   for (const [re, terms] of SYNONYMS) {
     if (re.test(q)) for (const t of terms) synTerms.add(t);
   }
+  const rs485 = RS485_MENTION.exec(q);
+  if (rs485 && (CABLE_DISTANCE_ASK.test(q) || /^(?:rs[-\s]?)?485\s+cables?[?.!]*$/i.test(q))) {
+    synTerms.add("maximum cable length m ft RS-485");
+  }
+  if (rs485 && (DROP_COUNT_ASK.test(q) || SHORT_DROP_COUNT.test(q.slice(0, rs485.index).trim()))) {
+    synTerms.add(`${STATION_COUNT_TERMS} RS-485`);
+  } else if (DROP_COUNT_ASK.test(q) && queryProtocolFamily(q)) {
+    synTerms.add(STATION_COUNT_TERMS);
+  }
+  const fuseExpansion = fuseRatingExpansion(q);
+  if (fuseExpansion) synTerms.add(fuseExpansion.terms);
+  if (asksAboutMixedRelayVoltages(q)) synTerms.add("hazardous non-hazardous voltages relay contacts safety distances");
+  if (isRelayLatchReset(q)) synTerms.add("relay latch manual deactivation front buttons validate");
 
   const exact = new Set<string>();
   for (const re of EXACT_PATTERNS) {
@@ -401,7 +527,10 @@ export function expandIndustrialQuery(query: string): ExpandedQuery {
   const quotedCodes = quoted.filter(token => /^[A-Za-z0-9_.-]+$/.test(token)
     && (codeLike(token) || /^[A-Z]{2,}$/.test(token)));
   const codeTokens = [...new Set([...extractCodeTokens(q), ...quotedCodes])].slice(0, 8);
-  const phrases = quoted.filter(phrase => !codeTokens.includes(phrase));
+  const phrases = [
+    ...quoted.filter(phrase => !codeTokens.includes(phrase)),
+    ...(fuseExpansion?.phrases ?? []),
+  ];
 
   // Build variants: original first (precision), then original + each synonym
   // group folded in (recall in manufacturer vocabulary). Cap to keep round-trips
@@ -548,7 +677,7 @@ const PROCEDURE_LEAD =
 const COMM_TOPIC =
   /\b(communicat\w*|comms?|network\w*|fieldbus|protocol|ethernet|modbus|rs-?485|profibus|profinet|devicenet|adapter|node addr|ip addr|gateway|subnet)\b/i;
 const SPEC_TOPIC =
-  /\b(max|maximum|min|minimum|range|limit|default|how high|how low|highest|lowest|what value|valid value)\b/i;
+  /\b(max|maximum|min|minimum|range|limit|default|how high|how low|highest|lowest|what value|valid value|fuses?|fues|fuze|branch\s+circuit|circuit\s+breaker|breakers?|brkr)\b/i;
 
 /** Classify the query's ranking intent. Composes with classifyBroad (a comm
  *  question can be both comm + broad); this returns the SINGLE ranking lever. */
@@ -646,7 +775,15 @@ export function rerankChunks<T extends Rerankable>(
         exactHit = true;
       }
     }
-    for (const p of phrases) if (p && text.includes(p)) score += 2.0;
+    for (const p of phrases) {
+      if (!p) continue;
+      if (/^\d/.test(p)) {
+        const escaped = p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        if (new RegExp(`(?<![\\d.])${escaped}\\b`, "i").test(text)) score += 2.0;
+      } else if (text.includes(p)) {
+        score += 2.0;
+      }
+    }
     let synHits = 0;
     for (const s of synTerms) if (text.includes(s)) synHits++;
     score += Math.min(synHits, 4) * 0.4;
@@ -733,7 +870,7 @@ export function sanitizeHistory(raw: unknown, maxTurns = 12, maxChars = 2000): C
 // when a pronoun is used AS a pronoun: right before a verb ("what should THAT be
 // set to?"), at the end of the sentence ("why is it doing THAT?"), or when the
 // message is very short / opens with a follow-up connective.
-const FOLLOWUP_LEAD = /^(and|so|but|no|ok|okay|then|what about|how about|why|what if|now)\b/i;
+const FOLLOWUP_LEAD = /^(and|so|but|no|ok|okay|alright|yeah|yep|huh|well|gotcha|then|what about|how about|why|what if|now)\b/i;
 const PRONOUN = "(?:it|that|this|those|these|one|mine|them)";
 // Pronoun as SUBJECT before a verb/aux: "what should THAT be set to?", "does IT fault?".
 const PRONOUN_VERB = new RegExp(
@@ -750,10 +887,86 @@ const PRONOUN_VERB_OBJECT = new RegExp(
 const PRONOUN_PREP = new RegExp(`\\b${PRONOUN}\\s+(?:to|too|for|up|down)\\b`, "i");
 const PRONOUN_END = new RegExp(`\\b${PRONOUN}\\b[\\s?.!,'’]*$`, "i");
 const REFERENTIAL_PHRASE = /\b(the other|the same|another|that one|this one|the previous|like that)\b/i;
-// Ordinal / sequence continuation with no explicit pronoun: "what do I set
-// FIRST?", "what's NEXT?", "AFTER THAT?" — only meaningful mid-conversation
+// Ordinal / sequence continuation or bare next-step follow-up with no explicit
+// pronoun: "what do I set FIRST?", "what's NEXT?", "ok so what do i do first",
+// "huh so wat do i do then" — only meaningful mid-conversation
 // (buildRetrievalQuery no-ops when there's no history), so safe to include.
-const SEQUENCE_CONT = /\b(first|next|after that|before that)\b/i;
+const SEQUENCE_CONT = /\b(first|next|after that|before that)\b|\b(?:what|wat)\s+(?:do|should|can)\s+i\s+(?:do|check|try)\b/i;
+
+const CONTINUATION_START = /^(and|or|but|so|also|then|ok|okay)\b/i;
+// Like FOLLOWUP_LEAD, except bare `why` is allowed when the question names its
+// own independent subject ("why does motor hum?", "why is the fan loud?").
+// Bare/referential causal asks ("why?", "why is that?", "why does it happen?")
+// still fall through because they lack >= 2 subject words or carry a pronoun.
+const SELF_CONTAINED_EXCLUDED_LEAD =
+  /^(and|so|but|no|ok|okay|alright|yeah|yep|huh|well|gotcha|then|what about|how about|what if|now)\b/i;
+// Elliptical A-or-B / A-vs-B configuration or wiring choices with no standalone
+// clause ("two wire or four wire", "2-wire or 4-wire?", "npn or pnp", "half or
+// full duplex", "star or daisy chain"). Always selects between options for the
+// current thread subject rather than introducing a new equipment topic.
+const ELLIPTICAL_CHOICE_CLAUSE_GUARD = /^(?:is|are|was|were|does|did|why|what|where|when|how)\b/i;
+const ELLIPTICAL_CHOICE_PREFIX =
+  /^(?:(?:should|can|could|do|would)\s+(?:i|we)\s+(?:use|run|wire|need|pick|choose|want)\s+|(?:use|run|wire|need)\s+)/i;
+const ELLIPTICAL_CHOICE =
+  /^(?:(?:should|can|could|do|would)\s+(?:i|we)\s+(?:use|run|wire|need|pick|choose|want)\s+|(?:use|run|wire|need)\s+)?[a-z0-9]+(?:[-/][a-z0-9]+)*(?:\s+[a-z0-9]+(?:[-/][a-z0-9]+)*){0,2}\s+(?:or|vs\.?|versus)\s+[a-z0-9]+(?:[-/][a-z0-9]+)*(?:\s+[a-z0-9]+(?:[-/][a-z0-9]+)*){0,2}[?!.]*$/i;
+// Wiring, topology, electrical-signaling, and mode qualifiers that appear in
+// omitted-subject A-or-B choices ("half or full duplex", "npn or pnp",
+// "normally open or normally closed") without naming an independent piece of
+// equipment. Kept separate from NON_SUBJECT_WORDS so short status statements
+// like "valve is open" stay self-contained (#6452).
+const ELLIPTICAL_CHOICE_QUALIFIERS = new Set((
+  "or vs versus half full duplex simplex star bus ring npn pnp sink sinking source sourcing " +
+  "normal normally open closed active passive isolated nonisolated single dual differential ended " +
+  "auto manual local remote direct reverse forward ac dc vdc vac nc no rtu tcp ascii wired"
+).split(/\s+/));
+// Short first-person operator permission/action asks without a new explicit
+// noun phrase ("can I daisy chain?", "can I power cycle?", "can we terminate?",
+// "should I shield both ends?", "do I need bias resistors?"). The omitted
+// object is the thread's subject; an explicit determiner + component ("can I
+// check the fan fuse?") stays eligible when it still names >= 2 subject words.
+const OPERATOR_MODAL_ASK = /^(?:can|could|may|should|do|must|will|would)\s+(?:i|we)\b/i;
+const EXPLICIT_NOUN_PHRASE = /\b(?:the|a|an|my|our)\s+[a-z]{3,}/i;
+// Words that never name an independent equipment subject: function words,
+// question/ask verbs, generic attributes ("max", "length", "rating", "gauge"),
+// unnamed-interface parts ("connector", "pins", "spacing", "pinout", "wire"),
+// and wiring/topology qualifiers that only apply to an existing thread subject
+// ("daisy chain", "terminate", "shield", "both ends", "two wire"...).
+const NON_SUBJECT_WORDS = new Set((
+  "the and for but not you are was were has have had can could should would will wont dont cant isnt " +
+  "doesnt didnt does did how what whats wat why when where which who whom whose this that these those " +
+  "with from into onto about over under than then them they their its our your any all too very just " +
+  "only still also even odd though either neither both each " +
+  "get got set use used using need want tell show mean means work works working reset change check find " +
+  "fix make let please help try give take look see know say ask " +
+  "max maximum min minimum limit limits length long far distance many much size range default value " +
+  "values setting settings rating ratings rate gauge awg number time times amount count type types spec " +
+  "specs kind option options mode modes method way ways step steps order " +
+  "pin pins pinout pinouts connector connectors plug plugs port ports jack jacks socket sockets " +
+  "spacing pitch polarity baud parity address addresses wire wires wiring cable cables color colors " +
+  "colour colours diagram layout assignment assignments " +
+  "daisy chain chaining chained shield shields shielded shielding unshielded terminate terminated " +
+  "terminating termination terminator terminators repeater repeaters end ends two three four five six " +
+  "eight ten allowed possible required recommended safe fine good best better instead together apart " +
+  "directly separately"
+).split(/\s+/));
+
+function isEllipticalChoice(message: string): boolean {
+  if (ELLIPTICAL_CHOICE_CLAUSE_GUARD.test(message) || !ELLIPTICAL_CHOICE.test(message)) return false;
+  // Limit the choice override to omitted-subject configuration/wiring choices;
+  // explicit equipment comparisons ("should I choose centrifugal or diaphragm
+  // pumps?") introduce >= 2 independent subject words and stay message-native (#6452).
+  const body = message.replace(ELLIPTICAL_CHOICE_PREFIX, "");
+  const words = body.toLowerCase().replace(/['’]/g, "").match(/[a-z]{2,}/g) ?? [];
+  const independent = new Set(
+    words.filter((w) => !NON_SUBJECT_WORDS.has(w) && !ELLIPTICAL_CHOICE_QUALIFIERS.has(w)),
+  );
+  return independent.size < 2;
+}
+
+function distinctSubjectWords(message: string): Set<string> {
+  const words = message.toLowerCase().replace(/['’]/g, "").match(/[a-z]{3,}/g) ?? [];
+  return new Set(words.filter((w) => !NON_SUBJECT_WORDS.has(w)));
+}
 
 /** A short or genuinely referential message ("the other one", "what about
  *  Ethernet?", "what should that be set to?", "what's the max I can set that
@@ -763,7 +976,16 @@ const SEQUENCE_CONT = /\b(first|next|after that|before that)\b/i;
 export function isReferentialFollowup(message: string): boolean {
   const m = message.trim();
   const words = m.split(/\s+/).filter(Boolean);
-  if (words.length <= 5) return true;
+  if (words.length <= 5 || SHORT_DROP_COUNT.test(m) || isEllipticalChoice(m)) return true;
+  if (
+    words.length <= 8 &&
+    OPERATOR_MODAL_ASK.test(m) &&
+    topicTerms(m).length === 0 &&
+    extractCodeTokens(m).length === 0 &&
+    distinctSubjectWords(m).size < 2
+  ) {
+    return true;
+  }
   return (
     FOLLOWUP_LEAD.test(m) ||
     PRONOUN_VERB.test(m) ||
@@ -773,6 +995,31 @@ export function isReferentialFollowup(message: string): boolean {
     REFERENTIAL_PHRASE.test(m) ||
     SEQUENCE_CONT.test(m)
   );
+}
+
+/** A short message that states its OWN subject (>= 2 distinct subject words, no
+ *  referential marker, no continuation opener, not an elliptical choice or
+ *  omitted-object modal ask). It must not inherit the previous topic's tokens
+ *  ("motr hums but dont turn" after a start-up thread; "why does motor hum?"
+ *  after an RS-485 thread). "max length" / "how do i reset" / "can I daisy
+ *  chain?" / "two wire or four wire" name no independent equipment subject, so
+ *  they still need the thread. Pure, deterministic (#6401, #6409). */
+export function isSelfContainedShortQuestion(message: string): boolean {
+  const m = message.trim();
+  if (!m || CONTINUATION_START.test(m) || SHORT_DROP_COUNT.test(m) || isEllipticalChoice(m)) return false;
+  if (OPERATOR_MODAL_ASK.test(m) && !EXPLICIT_NOUN_PHRASE.test(m)) return false;
+  if (
+    SELF_CONTAINED_EXCLUDED_LEAD.test(m) || PRONOUN_VERB.test(m) || PRONOUN_VERB_OBJECT.test(m) ||
+    PRONOUN_PREP.test(m) || PRONOUN_END.test(m) || REFERENTIAL_PHRASE.test(m) || SEQUENCE_CONT.test(m)
+  ) return false;
+  // Any bare pronoun/demonstrative ("does THAT require an adapter?") points back
+  // into the thread; stay conservative and keep the old behaviour.
+  if (/\b(?:it|its|that|this|those|these|them|they|one)\b/i.test(m)) return false;
+  // A message that already names a recognised topic or a code keeps the existing
+  // named-topic / code-follow-up paths ("overcurrent oC fault" after F0004).
+  // This rule is only for subjects the domain vocabulary does not recognise.
+  if (topicTerms(m).length > 0 || extractCodeTokens(m).length > 0) return false;
+  return distinctSubjectWords(m).size >= 2;
 }
 
 // Generic maintenance / comms / control vocabulary. Reused ONLY when present in
@@ -799,6 +1046,60 @@ function salientTokens(text: string): string[] {
   };
   for (const re of EXACT_PATTERNS) for (const m of text.matchAll(re)) push(m[0]);
   for (const re of DOMAIN_TERMS) for (const m of text.matchAll(re)) push(m[0]);
+  if (RS485_MENTION.exec(text)?.[0] === "485") push("RS-485");
+  return out;
+}
+
+/** History-turn token extraction: `salientTokens` plus explicit fault codes
+ *  (ovA, E.OV1, Alarm 7, 3210). Kept separate from `topicTerms` so terse
+ *  follow-up codes ("oC", "F4") preserve their #4360 augmentation contract. */
+function salientHistoryTokens(text: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const push = (tok: string) => {
+    const k = tok.toLowerCase();
+    if (!seen.has(k)) {
+      seen.add(k);
+      out.push(tok);
+    }
+  };
+  for (const tok of salientTokens(text)) push(tok);
+  for (const tok of extractCodeTokens(text)) push(tok);
+  return out;
+}
+
+const FALLBACK_STOPWORDS = new Set([
+  "the", "and", "for", "with", "that", "this", "from", "have", "has", "had", "was", "were",
+  "are", "been", "being", "will", "would", "could", "should", "can", "cant", "cannot", "may",
+  "might", "must", "shall", "not", "yes", "but", "what", "wat", "when", "where", "why", "how",
+  "who", "which", "whose", "into", "onto", "about", "above", "below", "under", "over", "after",
+  "before", "between", "through", "during", "without", "within", "there", "their", "they", "them",
+  "then", "than", "these", "those", "here", "your", "you", "our", "its", "his", "her", "she",
+  "him", "does", "did", "done", "doing", "just", "only", "also", "very", "more", "most", "some",
+  "any", "all", "each", "other", "same", "such", "well", "okay", "alright", "yeah", "huh",
+  "please", "thanks", "thank", "still", "even", "now", "first", "next", "back", "thing", "need",
+  "needs", "want", "try", "check", "use", "using", "used", "make", "get", "got", "see", "look",
+  "tell", "know", "mean", "means", "page", "pages", "manual", "manuals", "notebook", "source",
+  "sources", "supports", "support", "based", "shown", "shows",
+]);
+
+/** Last-resort content tokens from a history turn when `salientTokens` finds no
+ *  exact ID, fault code, or curated domain term (e.g. #6106: "can the output
+ *  card drive a 800 ohm valve positioner on 4-20"). Only called for bare
+ *  referential follow-ups so curated topic-switching stays unchanged. */
+function fallbackContentTokens(text: string): string[] {
+  const cleaned = text.replace(/\[\d+\]/g, " ");
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const m of cleaned.matchAll(/\b[A-Za-z0-9]+(?:[-/.][A-Za-z0-9]+)*\b/g)) {
+    const tok = m[0];
+    const k = tok.toLowerCase();
+    if (seen.has(k) || FALLBACK_STOPWORDS.has(k)) continue;
+    if (/^\d+$/.test(tok) ? tok.length < 3 : tok.length < 3) continue;
+    seen.add(k);
+    out.push(tok);
+    if (out.length >= 8) break;
+  }
   return out;
 }
 
@@ -862,6 +1163,36 @@ function topicTerms(text: string): string[] {
   return salientTokens(text).filter((t) => !GENERIC_TOPIC_TERMS.has(t.toLowerCase()));
 }
 
+/** Resolve an elliptical drops question from the immediately preceding exchange. */
+function dropCountTopic(message: string, history: ChatHistoryTurn[]): string[] | null {
+  if (!SHORT_DROP_COUNT.test(message)) return null;
+  const userIndex = history.findLastIndex(turn => turn.role === "user");
+  if (userIndex < 0) return [];
+  const question = history[userIndex].content;
+  const busIn = (text: string) => {
+    const protocols = PROTOCOL_FAMILIES.flatMap(({ re }) => text.match(re) ?? []);
+    return RS485_MENTION.test(text)
+      ? ["RS-485", ...protocols.filter(protocol => !RS485_MENTION.test(protocol))]
+      : protocols;
+  };
+  const namedBus = busIn(question);
+  const bus = namedBus.length > 0
+    ? namedBus
+    : history.slice(userIndex + 1).flatMap(turn => busIn(turn.content));
+  const models = modelMentionsInText(question).map(({ start, end }) => question.slice(start, end));
+  return [...new Set([...bus, ...models])].slice(0, 6);
+}
+
+/** True when the technician's message is a referential follow-up carrying no
+ *  topic-defining terms of its own ("ok so what do i do first", "huh so wat do
+ *  i do then", "what's the max?"). Retrieval must search with the augmented
+ *  query (carrying the thread's fault code / subject) rather than bare filler
+ *  words alone. */
+export function isBareReferentialFollowup(message: string): boolean {
+  const msg = message.trim();
+  return Boolean(msg) && isReferentialFollowup(msg) && !isSelfContainedShortQuestion(msg) && topicTerms(msg).length === 0 && extractCodeTokens(msg).length === 0;
+}
+
 /** The history turns a referential follow-up should draw context from.
  *  A follow-up that NAMES its topic ("go back to that decel setting") draws only
  *  from the turns about that topic — anywhere in the thread — because the
@@ -907,7 +1238,7 @@ function topicPool(message: string, history: ChatHistoryTurn[]): ChatHistoryTurn
   }
   return history.filter((t) => {
     const turnLower = t.content.toLowerCase();
-    return named.some((k) => turnLower.includes(k));
+    return named.some((k) => k === "rs-485" ? RS485_MENTION.test(t.content) : turnLower.includes(k));
   });
 }
 
@@ -919,8 +1250,15 @@ function topicPool(message: string, history: ChatHistoryTurn[]): ChatHistoryTurn
  *  the referent before history for unnamed questions. Deterministic + pure. */
 export function buildRetrievalQuery(message: string, history: ChatHistoryTurn[], currentObservation?: string | null): string {
   const msg = message.trim();
+  if (/\b(?:write|summari[sz]e|recap|put)\b.{0,65}\b(?:job (?:sheet|plan)|work order)\b/i.test(msg)) {
+    // Re-read evidence for earlier questions. Assistant text is not a source.
+    const questions = history.filter((turn) => turn.role === "user").slice(-4)
+      .map((turn) => turn.content.trim().slice(0, 160)).filter(Boolean);
+    if (questions.length > 0) return [msg, ...questions].join(" ");
+  }
   const unnamedReference = /^(?:does (?:this|that) help|what does (?:this|that|it) mean|what is (?:this|that|it)|what are (?:these|those)|what am i looking at(?:,? and what should i check)?)[?!.]*$/i.test(msg);
   if (!isReferentialFollowup(msg) && !(currentObservation && unnamedReference)) return msg;
+  if (isSelfContainedShortQuestion(msg)) return msg; // #6401: states its own subject
   // A newly linked photo is the referent of "Does this help?", even when the
   // previous turn discussed a different display. This is query vocabulary only:
   // LOOK remains an unconfirmed candidate, never an equipment identity or fact.
@@ -1065,18 +1403,27 @@ export function buildRetrievalQuery(message: string, history: ChatHistoryTurn[],
     return msg;
   }
   if (history.length === 0) return msg;
+  const dropTopic = dropCountTopic(msg, history);
+  if (dropTopic) return [msg, ...dropTopic].join(" ");
   const lower = msg.toLowerCase();
+  const pool = topicPool(msg, history);
   const added: string[] = [];
   const seen = new Set<string>();
-  for (const t of topicPool(msg, history)) {
-    for (const tok of salientTokens(t.content)) {
-      const k = tok.toLowerCase();
-      if (lower.includes(k) || seen.has(k)) continue;
-      seen.add(k);
-      added.push(tok);
+  const collect = (extract: (text: string) => string[]) => {
+    for (const t of pool) {
+      for (const tok of extract(t.content)) {
+        const k = tok.toLowerCase();
+        if (lower.includes(k) || seen.has(k)) continue;
+        seen.add(k);
+        added.push(tok);
+        if (added.length >= 6) break;
+      }
       if (added.length >= 6) break;
     }
-    if (added.length >= 6) break;
+  };
+  collect(salientHistoryTokens);
+  if (added.length === 0 && topicTerms(msg).length === 0) {
+    collect(fallbackContentTokens);
   }
   return added.length ? `${msg} ${added.join(" ")}` : msg;
 }
@@ -1094,18 +1441,30 @@ export function buildTopicHint(message: string, history: ChatHistoryTurn[], curr
   // already reaches the data channel; do not inject an old subject as a directive.
   if (currentObservation && (buildRetrievalQuery(msg, [], currentObservation) !== msg
     || buildRetrievalQuery(msg, history, currentObservation) === msg)) return "";
-  if (history.length === 0 || !isReferentialFollowup(msg)) return "";
+  if (history.length === 0 || !isReferentialFollowup(msg) || isSelfContainedShortQuestion(msg)) return "";
+  const dropTopic = dropCountTopic(msg, history);
+  const pool = topicPool(msg, history);
   const tokens: string[] = [];
   const seen = new Set<string>();
-  for (const t of topicPool(msg, history)) {
-    for (const tok of salientTokens(t.content)) {
-      const k = tok.toLowerCase();
-      if (seen.has(k)) continue;
-      seen.add(k);
-      tokens.push(tok);
+  const collect = (extract: (text: string) => string[]) => {
+    for (const t of pool) {
+      for (const tok of extract(t.content)) {
+        const k = tok.toLowerCase();
+        if (seen.has(k)) continue;
+        seen.add(k);
+        tokens.push(tok);
+        if (tokens.length >= 6) break;
+      }
       if (tokens.length >= 6) break;
     }
-    if (tokens.length >= 6) break;
+  };
+  if (dropTopic) {
+    tokens.push(...dropTopic);
+  } else {
+    collect(salientHistoryTokens);
+    if (tokens.length === 0 && topicTerms(msg).length === 0) {
+      collect(fallbackContentTokens);
+    }
   }
   if (!tokens.length) return "";
   return (

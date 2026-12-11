@@ -85,6 +85,11 @@ function subtreeMatches(node: ProjectNode, filter: string | undefined, keep: Rea
   return node.kind === "folder" && node.children.some((child) => subtreeMatches(child, filter, keep));
 }
 
+/** A kept selection supplies navigation context only when the filter found a result. */
+function projectMatches(project: Project, filter: string, keep: ReadonlySet<string>): boolean {
+  return matches(project.name, filter) || project.children.some((child) => subtreeMatches(child, filter, keep));
+}
+
 const ITEM_ICON = { thread: ChatIcon, run: RunIcon, file: DocumentIcon, finding: FindingIcon } as const;
 // A chat row needs no tag: its icon already says chat, and the tag on every row
 // was noise (#4561). Runs, files and findings keep theirs to tell them apart.
@@ -100,6 +105,7 @@ function Row({ kind, current, onPath, disclosure, icon, label, meta, ...rest }: 
   readonly label: string;
   readonly meta?: string;
   readonly className: string;
+  readonly title?: string;
   readonly onClick?: () => void;
   readonly [data: `data-${string}`]: string | undefined;
 }) {
@@ -118,11 +124,17 @@ function Row({ kind, current, onPath, disclosure, icon, label, meta, ...rest }: 
 }
 
 export function ProjectTree({ projects, state, dispatch, onOpenItem, onSelectProject, filter }: ProjectTreeProps) {
-  if (projects.length === 0) return <p className="fl-shell__empty">No projects in this workspace.</p>;
+  if (projects.length === 0 && !filter) return <p className="fl-shell__empty">No projects in this workspace.</p>;
+  const noKeptRows: ReadonlySet<string> = new Set();
+  if (filter && !projects.some((project) => projectMatches(project, filter, noKeptRows))) {
+    return <p className="fl-shell__empty" role="status">No matches.</p>;
+  }
   const current = currentTreeRowId(state, projects);
   const path = ancestorsOf(current, projects);
   const keep = new Set<string>([...path, ...(current ? [current] : [])]);
-  const visible = projects.filter((project) => keep.has(project.id) || matches(project.name, filter) || project.children.some((child) => subtreeMatches(child, filter, keep)));
+  const visible = filter
+    ? projects.filter((project) => keep.has(project.id) || projectMatches(project, filter, keep))
+    : projects;
   if (visible.length === 0) return <p className="fl-shell__empty" role="status">No matches.</p>;
 
   return <ul className="fl-tree" aria-label="Projects">
@@ -137,6 +149,7 @@ export function ProjectTree({ projects, state, dispatch, onOpenItem, onSelectPro
           disclosure
           icon={<FolderIcon />}
           label={project.name}
+          title={project.name}
           onClick={() => { onSelectProject?.(project.id); selectAndCloseNavigation(dispatch, { type: "select-project", projectId: project.id }); }}
         />
         <Nodes nodes={project.children} state={state} dispatch={dispatch} onOpenItem={onOpenItem} filter={filter} current={current} path={path} keep={keep} />

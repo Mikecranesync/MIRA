@@ -1,20 +1,24 @@
 /**
  * Answer-stage hygiene: citation-marker normalization (gpt-oss 【n】 → [n]),
- * honest-refusal detection (→ no citations), and citation-entailment (ship only
- * the [n] the answer used). These are the guards that turn a correct-but-
- * unlinked answer into a cited one and kill "retrieved page shown as proof".
+ * honest-refusal detection (→ no citations), citation-entailment (ship only
+ * the [n] the answer used), and garbled output detection (#6004 — mixed scripts,
+ * draft markers). These are the guards that turn a correct-but-unlinked answer
+ * into a cited one and kill "retrieved page shown as proof".
  */
 import { describe, expect, it } from "vitest";
 import {
   makeCitationNormalizer,
-  isRefusal,
-  isCitedPartialAnswer,
-  refusalVerdict,
-  citationsUsedInAnswer,
   buildProviderMessages,
   isProviderCascadeError,
   makeGeneralBracketStripper,
 } from "../route";
+import {
+  citationsUsedInAnswer,
+  isCitedPartialAnswer,
+  isRefusal,
+  refusalVerdict,
+  stripOrphanCitationMarkers,
+} from "@/capabilities/answer-shape";
 import type { EvidenceCitation } from "@/lib/notebook-chat-types";
 import type { ChatHistoryTurn } from "@/lib/notebook-query";
 
@@ -28,14 +32,14 @@ const cite = (id: string): EvidenceCitation => ({
 });
 
 describe("makeCitationNormalizer", () => {
-  it("converts a plain fancy-bracket citation to [n]", () => {
+  it("converts a plain fancy-bracket citation to [n] without colliding with adjacent identifiers", () => {
     const n = makeCitationNormalizer();
-    expect(n.push("P042 sets decel【3】.") + n.flush()).toBe("P042 sets decel[3].");
+    expect(n.push("P042 sets decel【3】.") + n.flush()).toBe("P042 sets decel [3].");
   });
 
-  it("converts the gpt-oss file-citation form 【4†L1-L7】 to [4]", () => {
+  it("converts the gpt-oss file-citation form 【4†L1-L7】 to [4] with identifier separation", () => {
     const n = makeCitationNormalizer();
-    expect(n.push("shown by b002【4†L1-L7】 only") + n.flush()).toBe("shown by b002[4] only");
+    expect(n.push("shown by b002【4†L1-L7】 only") + n.flush()).toBe("shown by b002 [4] only");
   });
 
   it("handles a marker split across streamed deltas", () => {
@@ -45,6 +49,15 @@ describe("makeCitationNormalizer", () => {
     out += n.push("†L2-L4】 done");
     out += n.flush();
     expect(out).toBe("the ramp is P042 [3] done");
+  });
+
+  it("separates an attached provider marker split right after an identifier across deltas", () => {
+    const n = makeCitationNormalizer();
+    let out = n.push("reset state");
+    out += n.push("【1");
+    out += n.push("†L3-L4】.");
+    out += n.flush();
+    expect(out).toBe("reset state [1].");
   });
 
   it("leaves normal [n] markers untouched", () => {
@@ -212,6 +225,14 @@ describe("makeGeneralBracketStripper", () => {
     const s = makeGeneralBracketStripper();
     expect(s.push("terminal [A] and [B1]") + s.flush()).toBe("terminal [A] and [B1]");
   });
+
+  it("preserves split PLC indices and Markdown links while removing orphan citations", () => {
+    const s = makeGeneralBracketStripper();
+    const deltas = ["`FaultHistory", "[0", "]` and `Local:1:I.Data", "[3]`", " See [4]", "(/reference) [9]", " and the note【8", "】."];
+    expect(deltas.map(s.push).join("") + s.flush()).toBe(
+      "`FaultHistory[0]` and `Local:1:I.Data[3]` See [4](/reference) and the note.",
+    );
+  });
 });
 
 /**
@@ -267,6 +288,13 @@ describe("#3953 — a cited partial answer is not a refusal", () => {
     expect(refusalVerdict("The tags are A, B and C [9]. The reference does not provide definitions.", { docGrounded: true, citations: cites })).toBe(true);
   });
 
+  it("recognizes explicit missing-manual wording even with a lengthy uncited follow-up", () => {
+    const answer = "The requested code isn't listed in the manual [1]. " +
+      "Compare the exact model and manual revision before interpreting the code. ".repeat(6);
+    expect(answer.length).toBeGreaterThan(400);
+    expect(refusalVerdict(answer, { docGrounded: true, citations: cites })).toBe(true);
+  });
+
   it("a plain grounded answer with no limitation clause is untouched by the guard", () => {
     const plain = "The panel is supplied from 24 V DC [1].";
     expect(isRefusal(plain)).toBe(false);
@@ -275,5 +303,67 @@ describe("#3953 — a cited partial answer is not a refusal", () => {
 
   it("the guard needs substantive cited content, not a bare marker", () => {
     expect(refusalVerdict("[1]. The reference does not provide definitions.", { docGrounded: true, citations: cites })).toBe(true);
+  });
+
+  it("4. semicolon-qualified cited guidance stays grounded (#6405)", () => {
+    const rs485Answer = "The manual does not specify a fixed maximum RS-485 cable length; use repeaters for longer runs [1][2].";
+    expect(isRefusal(rs485Answer)).toBe(true);
+    expect(isCitedPartialAnswer(rs485Answer, cites)).toBe(true);
+    expect(refusalVerdict(rs485Answer, { docGrounded: true, citations: cites })).toBe(false);
+  });
+
+  it("5. pronoun-led refusal across a semicolon stays a refusal even when cited (#6422 F1)", () => {
+    const pronounRefusal =
+      "The supplied manual is the only reference available; it does not specify the requested current draw [1].";
+    expect(isRefusal(pronounRefusal)).toBe(true);
+    expect(isCitedPartialAnswer(pronounRefusal, cites)).toBe(false);
+    expect(refusalVerdict(pronounRefusal, { docGrounded: true, citations: cites })).toBe(true);
+
+    const setupCitedRefusal =
+      "The supplied manual [1] is the only reference available; it does not specify the requested current draw.";
+    expect(isRefusal(setupCitedRefusal)).toBe(true);
+    expect(isCitedPartialAnswer(setupCitedRefusal, cites)).toBe(false);
+    expect(refusalVerdict(setupCitedRefusal, { docGrounded: true, citations: cites })).toBe(true);
+  });
+
+  it("6. cited source attribution or evidence-availability clauses never override a refusal across semicolons or sentences (#6422 R2 F1)", () => {
+    const metaRefusals = [
+      "The supplied manual [1] is the only reference available; the manual does not specify the requested current draw.",
+      "The supplied manual [1] is the only reference available. The manual does not specify the requested current draw.",
+      "I checked the supplied manual [1]; the manual does not specify the 5 V current draw.",
+      "The selected reference [1] only lists the tag names; the reference does not provide definitions.",
+      "Only the PowerFlex 4M manual [1] is loaded for this machine; the manual does not specify the ambient rating.",
+      "The provided excerpts [1] are available in this notebook; the manual does not include the voltage rating.",
+    ];
+    for (const text of metaRefusals) {
+      expect(isRefusal(text), text).toBe(true);
+      expect(isCitedPartialAnswer(text, cites), text).toBe(false);
+      expect(refusalVerdict(text, { docGrounded: true, citations: cites }), text).toBe(true);
+    }
+
+    // Substantive technical guidance alongside a refusal still stays grounded.
+    const citedGuidanceWithRefusal =
+      "The drive supports 240 V AC single-phase input [1]; the manual does not specify the 5 V control draw.";
+    expect(isCitedPartialAnswer(citedGuidanceWithRefusal, cites)).toBe(true);
+    expect(refusalVerdict(citedGuidanceWithRefusal, { docGrounded: true, citations: cites })).toBe(false);
+  });
+
+  it("stripOrphanCitationMarkers removes raw [1][3] in prose without touching backtick, tilde, or container-nested code (#6405, #6422 R1/R2 F3)", () => {
+    expect(stripOrphanCitationMarkers("The manual does not specify a fixed length [1][3]."))
+      .toBe("The manual does not specify a fixed length.");
+    expect(stripOrphanCitationMarkers("Check `arr[1]` and ```\nx[2]\n``` without citation [3]."))
+      .toBe("Check `arr[1]` and ```\nx[2]\n``` without citation.");
+    expect(stripOrphanCitationMarkers("See:\n~~~\nx[2]\n~~~\nand ``inner `tick` y[4]`` with prose [1]."))
+      .toBe("See:\n~~~\nx[2]\n~~~\nand ``inner `tick` y[4]`` with prose.");
+    expect(stripOrphanCitationMarkers("> ~~~\n> x[2]\n> ~~~\nOutside prose [1]."))
+      .toBe("> ~~~\n> x[2]\n> ~~~\nOutside prose.");
+    expect(stripOrphanCitationMarkers("> > ~~~\n> > arr[3]\n> > ~~~\n> Quoted prose [2]."))
+      .toBe("> > ~~~\n> > arr[3]\n> > ~~~\n> Quoted prose.");
+    expect(stripOrphanCitationMarkers("- Example:\n  ~~~\n  z[4]\n  ~~~\n- Next bullet [5]."))
+      .toBe("- Example:\n  ~~~\n  z[4]\n  ~~~\n- Next bullet.");
+    expect(stripOrphanCitationMarkers("1. ```ts\n   val[6]\n   ```\nAfter list [7]."))
+      .toBe("1. ```ts\n   val[6]\n   ```\nAfter list.");
+    expect(stripOrphanCitationMarkers("> ~~~\n> unclosed[8]\n\nAfter blockquote [9]."))
+      .toBe("> ~~~\n> unclosed[8]\n\nAfter blockquote.");
   });
 });

@@ -31,6 +31,7 @@ import { LivingSheetPrint } from "./LivingSheetPrint";
 import { LivingSheetShiftReport } from "./LivingSheetShiftReport";
 import { JobSheetsLibrary } from "./JobSheetsLibrary";
 import { NotebookMachineBinding } from "./NotebookMachineBinding";
+import { useMenuItem } from "./notebook-actions-menu";
 import {
   apiGetJob,
   apiGetWorkOrderRequest,
@@ -245,14 +246,14 @@ export function conflictValues(event: SheetWriteEvent, serverView: SheetView | n
 }
 
 export const SHEET_PILL_STYLE: CSSProperties = {
-  background: "var(--fl-surface)", color: "var(--fl-text)", border: "1px solid var(--fl-line)",
+  background: "var(--fl-surface)", color: "var(--fl-ink)", border: "1px solid var(--fl-line)",
   borderRadius: "var(--fl-radius-pill, 999px)", padding: "10px 16px", fontSize: "var(--fl-fs-md, 17px)",
   minHeight: 48, cursor: "pointer",
 };
 
 const LAYER_STYLE: CSSProperties = {
   position: "fixed", inset: 0, zIndex: 70, overflowY: "auto",
-  background: "var(--fl-surface)", color: "var(--fl-text)", fontFamily: "var(--fl-font)",
+  background: "var(--fl-surface)", color: "var(--fl-ink)", fontFamily: "var(--fl-font)",
   padding: "var(--fl-space-4, 16px)", fontSize: "17px", boxSizing: "border-box",
 };
 
@@ -264,7 +265,7 @@ const SECTION_STYLE: CSSProperties = {
 const FIELD_STYLE: CSSProperties = {
   display: "block", width: "100%", minHeight: 48, marginTop: 6, padding: "10px",
   border: "1px solid var(--fl-line)", borderRadius: "var(--fl-radius)", background: "var(--fl-surface)",
-  color: "var(--fl-text)", fontSize: "17px", boxSizing: "border-box",
+  color: "var(--fl-ink)", fontSize: "17px", boxSizing: "border-box",
 };
 
 const BUTTON_STYLE: CSSProperties = {
@@ -273,7 +274,7 @@ const BUTTON_STYLE: CSSProperties = {
   cursor: "pointer", fontSize: "17px",
 };
 
-const GHOST_BUTTON_STYLE: CSSProperties = { ...BUTTON_STYLE, background: "var(--fl-surface)", color: "var(--fl-text)" };
+const GHOST_BUTTON_STYLE: CSSProperties = { ...BUTTON_STYLE, background: "var(--fl-surface)", color: "var(--fl-ink)" };
 
 const BADGE_STYLE: CSSProperties = {
   position: "sticky", top: 0, zIndex: 1, padding: "6px 10px", borderRadius: "var(--fl-radius)",
@@ -425,6 +426,8 @@ function NotAcceptedSection({
   );
 }
 
+const JOB_SHEET_ITEM = { id: "job-sheet", label: "Job sheet", description: "Steps, readings and photos for this job" } as const;
+
 export function LivingSheet({ notebookId, technicianName, onSheetOpenChange, receipt }: LivingSheetProps) {
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [open, setOpen] = useState(false);
@@ -540,6 +543,11 @@ export function LivingSheet({ notebookId, technicianName, onSheetOpenChange, rec
   useEffect(() => {
     onSheetOpenChangeRef.current = onSheetOpenChange;
   }, [onSheetOpenChange]);
+  // A hidden sheet may retain its selected job for reopening, but it cannot
+  // set chat's job rider, even if starting or loading a job finishes offscreen.
+  useEffect(() => {
+    onSheetOpenChangeRef.current(open && openJobId ? { notebookId, jobId: openJobId } : null);
+  }, [open, openJobId, notebookId]);
   useEffect(
     () => () => {
       onSheetOpenChangeRef.current(null);
@@ -719,7 +727,6 @@ export function LivingSheet({ notebookId, technicianName, onSheetOpenChange, rec
       setPendingPhotoAttempt((a) => (photoAttemptBelongsTo(a, notebookId, jobId) ? a : null));
       setPhotoError(null);
       setConfirmStep(null);
-      onSheetOpenChange({ notebookId, jobId });
       // Codex #5276 F2: the badge belongs to the job on screen. Another job's
       // replay finishing off screen must never leave this one on "Saving…".
       setBadge({ saving: drainingJobRef.current === jobId, queued: 0, conflict: false });
@@ -736,7 +743,7 @@ export function LivingSheet({ notebookId, technicianName, onSheetOpenChange, rec
         }
       });
     },
-    [notebookId, scopeId, onSheetOpenChange, loadSheet, refreshBadge, refreshWorkOrder],
+    [notebookId, scopeId, loadSheet, refreshBadge, refreshWorkOrder],
   );
 
   const closeJob = useCallback(() => {
@@ -749,8 +756,7 @@ export function LivingSheet({ notebookId, technicianName, onSheetOpenChange, rec
     setNotAccepted([]);
     setLastRejection(null);
     setRejectionError(null);
-    onSheetOpenChange(null);
-  }, [onSheetOpenChange]);
+  }, []);
 
   // #5212: dismiss removes the stored record; the row goes only once storage agrees.
   const onDismissRejected = useCallback(
@@ -1151,6 +1157,8 @@ export function LivingSheet({ notebookId, technicianName, onSheetOpenChange, rec
     setHandledProposalIds((prev) => new Set([...prev, proposalId]));
   }, []);
 
+  const { inMenu } = useMenuItem(enabled === true ? JOB_SHEET_ITEM : null, () => setOpen(true));
+
   if (enabled !== true) return null;
 
   const thisReceipt = receipt && openJobId && receipt.jobId === openJobId ? receipt : null;
@@ -1163,9 +1171,11 @@ export function LivingSheet({ notebookId, technicianName, onSheetOpenChange, rec
 
   return (
     <>
-      <button type="button" style={SHEET_PILL_STYLE} data-testid="living-sheet-pill" onClick={() => setOpen((v) => !v)}>
-        Job sheet
-      </button>
+      {inMenu ? null : (
+        <button type="button" style={SHEET_PILL_STYLE} data-testid="living-sheet-pill" onClick={() => setOpen((v) => !v)}>
+          Job sheet
+        </button>
+      )}
 
       {!open && proposals.length > 0 && (
         <button type="button" style={BANNER_STYLE} data-testid="living-sheet-receipt-banner" onClick={() => setOpen(true)}>

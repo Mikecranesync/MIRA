@@ -36,13 +36,8 @@ const HUB = (process.env.HUB_URL ?? "https://app.factorylm.com").replace(/\/$/, 
 // deadlock the merge). It runs post-deploy / locally when SMOKE_RATE_LIMIT_CHECK=1.
 const RUN_RATE_LIMIT_CHECK = process.env.SMOKE_RATE_LIMIT_CHECK === "1";
 
-// The paid product does not exist yet: there is no live Stripe SKU for anonymous
-// trial entry, so /api/checkout/session intentionally returns /pricing?checkout=error
-// rather than 303ing to checkout.stripe.com. The checkout→Stripe assertion is
-// therefore NON-BLOCKING until a sellable product ships — otherwise it reddens the
-// Smoke gate and jams every deploy for a product we can't sell. Re-enable the deploy
-// gate by setting SMOKE_CHECKOUT_CHECK=1 (in smoke-test.yml) once checkout is live.
-// See wayfinder #2577 / Drive Commander money-slice (backlog DC-H/I/J).
+// Opt in only after both MIRA prices are provisioned and checkout is enabled
+// for the target. Each successful request creates a Stripe session.
 const RUN_CHECKOUT_CHECK = process.env.SMOKE_CHECKOUT_CHECK === "1";
 
 // Screenshot Rule (root CLAUDE.md): proof screenshots → docs/promo-screenshots/.
@@ -137,11 +132,15 @@ test.describe("no leak — /api/documents tenant gate (P0-2)", () => {
 });
 
 test.describe("marketing acquisition entry (money path front door)", () => {
-  test("checkout session 303s to Stripe (anonymous trial entry)", async ({ request }) => {
-    // Non-blocking until a sellable product exists — see RUN_CHECKOUT_CHECK above.
-    test.skip(!RUN_CHECKOUT_CHECK, "checkout→Stripe gate is off until a sellable product ships (set SMOKE_CHECKOUT_CHECK=1)");
-    const res = await request.get(WEB + "/api/checkout/session", { maxRedirects: 0, failOnStatusCode: false });
-    expect(res.status()).toBe(303);
-    expect(res.headers()["location"] ?? "").toMatch(/checkout\.stripe\.com/i);
-  });
+  for (const plan of ["solo-tech", "plant-team"]) {
+    test(`${plan} checkout session 303s to Stripe`, async ({ request }) => {
+      test.skip(!RUN_CHECKOUT_CHECK, "Enable SMOKE_CHECKOUT_CHECK once both MIRA prices are provisioned.");
+      const res = await request.get(WEB + "/api/checkout/session?product=" + plan, {
+        maxRedirects: 0,
+        failOnStatusCode: false,
+      });
+      expect(res.status()).toBe(303);
+      expect(new URL(res.headers()["location"] ?? "/", WEB).hostname).toBe("checkout.stripe.com");
+    });
+  }
 });
