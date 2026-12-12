@@ -1235,51 +1235,123 @@ function isRetainedTurnEligibleForPassdown(exchange: RetainedPassdownCandidate):
 }
 
 /**
- * #6508: allow the Passdown button on a completed retained first answer right
- * away while saved-turn hydration catches up, while still blocking running,
- * error, stopped, and safety-stop turns.
+ * #6508 & #6542 R1 F3: allow the Passdown button on a completed answer both
+ * before and after saved-turn hydration, while blocking running, error,
+ * stopped, and safety-stop turns consistently in BOTH representations.
  */
 export function canRecordFixForTurn(
   turnId: string,
+  turns: readonly Pick<InteractionTurn, "id" | "lifecycle">[],
   retainedExchanges: readonly RetainedPassdownCandidate[] | undefined,
 ): boolean {
+  const projected = turns.find((turn) => turn.id === turnId);
+  if (!projected || projected.lifecycle !== "completed") return false;
   if (serverTurnIdFor(turnId) !== null) return true;
   const match = retainedExchanges?.find((exchange) => `${exchange.id}-a` === turnId);
   return Boolean(match && isRetainedTurnEligibleForPassdown(match));
 }
 
+export type PassdownOpenResolution = {
+  readonly eligible: boolean;
+  readonly sourceTurnId: string | null;
+  readonly originatingRequestId: string | null;
+};
+
 /**
- * #6508: resolve the server turn UUID for Passdown when available (either
- * directly from `turnId` or via `persistedByRequest` once hydration catches up),
- * and fall back to `sourceTurnId: null` (`direct_passdown`) for a completed
- * retained first answer whose row is still settling. Never spoofs a turn UUID.
+ * #6508 & #6542 R1 F1/F3/F4: resolve Passdown eligibility, server turn UUID (if
+ * already hydrated), and the stable originating chat `clientRequestId` across
+ * retained and persisted representations.
  */
 export function resolvePassdownSourceTurnId(
   turnId: string,
+  turns: readonly Pick<InteractionTurn, "id" | "lifecycle">[],
   retainedExchanges: readonly RetainedPassdownCandidate[] | undefined,
-  persistedByRequest: ReadonlyMap<string, { readonly id: string }>,
-): { readonly eligible: boolean; readonly sourceTurnId: string | null } {
+  persistedByRequest: ReadonlyMap<string, { readonly id: string; readonly clientRequestId?: string | null }>,
+  persistedTurns?: readonly { readonly id: string; readonly clientRequestId?: string | null }[],
+): PassdownOpenResolution {
+  const projected = turns.find((turn) => turn.id === turnId);
+  if (!projected || projected.lifecycle !== "completed") {
+    return { eligible: false, sourceTurnId: null, originatingRequestId: null };
+  }
   const direct = serverTurnIdFor(turnId);
-  if (direct) return { eligible: true, sourceTurnId: direct };
+  if (direct) {
+    const persisted = persistedTurns?.find((row) => row.id.toLowerCase() === direct);
+    return {
+      eligible: true,
+      sourceTurnId: direct,
+      originatingRequestId: persisted?.clientRequestId ?? null,
+    };
+  }
   const match = retainedExchanges?.find((exchange) => `${exchange.id}-a` === turnId);
   if (!match || !isRetainedTurnEligibleForPassdown(match)) {
-    return { eligible: false, sourceTurnId: null };
+    return { eligible: false, sourceTurnId: null, originatingRequestId: null };
   }
   return {
     eligible: true,
     sourceTurnId: persistedByRequest.get(match.clientRequestId)?.id ?? null,
+    originatingRequestId: match.clientRequestId,
   };
+}
+
+/**
+ * #6542 R1 F4: stable idempotency key for Passdown retries across hydration.
+ * Keyed on the originating chat request ID whenever known so a retry after
+ * hydration reuses the exact same `clientRequestId` instead of duplicating.
+ */
+export function passdownTurnKey(
+  turnId: string | null,
+  originatingRequestId: string | null,
+  notebookId: string,
+): string {
+  if (originatingRequestId) return `req:${originatingRequestId}`;
+  return turnId ?? `direct:${notebookId}`;
+}
+
+export type PassdownApprovalResolution =
+  | { readonly ok: true; readonly sourceTurnId: string | null; readonly recordMode: "from_turn" | "direct_passdown" }
+  | { readonly ok: false; readonly message: string };
+
+/**
+ * #6542 R1 F1: turn-linked Passdown approvals MUST resolve a persisted
+ * `sourceTurnId` before posting so the server always enforces machine-binding
+ * verification (`answer_machine_mismatch`) and preserves answer provenance.
+ * Explicit notebook-level Passdown (`isTurnLinked: false`) keeps `direct_passdown`.
+ */
+export async function resolvePassdownApprovalTarget(args: {
+  readonly isTurnLinked: boolean;
+  readonly sourceTurnId: string | null;
+  readonly originatingRequestId: string | null;
+  readonly persistedTurnId: string | null;
+  readonly fetchOriginatingTurnId: () => Promise<string | null>;
+}): Promise<PassdownApprovalResolution> {
+  if (!args.isTurnLinked) {
+    return { ok: true, sourceTurnId: null, recordMode: "direct_passdown" };
+  }
+  const resolved = args.sourceTurnId ??
+    args.persistedTurnId ??
+    (args.originatingRequestId ? await args.fetchOriginatingTurnId() : null);
+  if (!resolved) {
+    return {
+      ok: false,
+      message: "This answer is still syncing with the server. Wait a moment and tap Save again so it stays linked to the right machine.",
+    };
+  }
+  return { ok: true, sourceTurnId: resolved, recordMode: "from_turn" };
 }
 
 /** #6508: quiet retry delays (ms) when waiting for a newly answered turn row to hydrate. */
 export const SAVED_TURN_REFRESH_RETRY_DELAYS_MS: readonly number[] = [500, 1500];
 
 /**
- * #6474: on phone/narrow viewports, wrap long project names to two lines in
- * the header so the date and machine name remain readable, and let a tap on
- * the header title toggle full expansion. Design tokens only (no hex colors).
+ * #6474 & #6542 R1 F5: on phone/narrow viewports, wrap long project names to
+ * two lines in the header so the date and machine name remain readable, expose
+ * a keyboard-operable disclosure toggle (`.hub-header-title-toggle`), and let a
+ * tap on the header title toggle full expansion. Design tokens only (no hex).
  */
 export const HUB_HEADER_POLISH_CSS = `
+.hub-shell-host .hub-header-title-toggle {
+  display: none;
+}
 @media (max-width: 56rem) {
   .hub-shell-host .fl-shell__header {
     align-items: flex-start;
@@ -1298,6 +1370,25 @@ export const HUB_HEADER_POLISH_CSS = `
     display: block;
     -webkit-line-clamp: unset;
     overflow: visible;
+  }
+  .hub-shell-host .hub-header-title-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-block-size: max(2.75rem, 44px);
+    min-inline-size: max(2.75rem, 44px);
+    padding-inline: var(--fl-workspace-space-2);
+    border: 1px solid var(--fl-workspace-header-muted);
+    border-radius: var(--fl-workspace-radius-pill);
+    background: transparent;
+    color: var(--fl-workspace-header-ink);
+    font-size: var(--fl-workspace-fs-xs);
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .hub-shell-host .hub-header-title-toggle:focus-visible {
+    outline: 2px solid var(--fl-workspace-accent);
+    outline-offset: 2px;
   }
 }
 `.trim();

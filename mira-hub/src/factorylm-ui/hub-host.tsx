@@ -150,6 +150,8 @@ import {
   SAVED_TURN_REFRESH_RETRY_DELAYS_MS,
   canRecordFixForTurn,
   firstThreadQuestionTitle,
+  passdownTurnKey,
+  resolvePassdownApprovalTarget,
   resolvePassdownSourceTurnId,
 } from "./hub-host-logic";
 import { trackSafetyStop, type SafetyStopTracker } from "./safety-stop-marker";
@@ -275,7 +277,10 @@ export function HubShellHost() {
   const [openedPagesByNotebook, setOpenedPagesByNotebook] = useState<Record<string, OpenedPageEvent[]>>({});
   const [passdownDraft, setPassdownDraft] = useState<{
     notebookId: string;
+    threadId: string | null;
     turnKey: string;
+    isTurnLinked: boolean;
+    originatingRequestId: string | null;
     draft: PassdownDraft;
   } | null>(null);
   const [passdownBusy, setPassdownBusy] = useState(false);
@@ -1882,12 +1887,13 @@ export function HubShellHost() {
   // Plant memory + Automatic Shift Passdown (Slice 1): open a pre-populated,
   // deterministic passdown sheet (works with or without an AI turn — safe during AI outages).
   const openPassdownSheet = useCallback((turnId: string | null) => {
-    const notebookId = selectionRef.current?.notebookId;
+    const sel = selectionRef.current;
+    const notebookId = sel?.notebookId;
     if (!notebookId) return;
     const symptom = turnId ? fixSymptomFor(view.thread.turns, turnId) : null;
     const resolved = turnId
-      ? resolvePassdownSourceTurnId(turnId, retainedExchanges, persistedByRequest)
-      : { eligible: true, sourceTurnId: null };
+      ? resolvePassdownSourceTurnId(turnId, view.thread.turns, retainedExchanges, persistedByRequest, detail?.turns)
+      : { eligible: true, sourceTurnId: null, originatingRequestId: null };
     if (turnId && (!symptom || !resolved.eligible)) return;
     const sourceTurnId = resolved.sourceTurnId;
     const openedPages = openedPagesByNotebook[notebookId] ?? [];
@@ -1902,7 +1908,14 @@ export function HubShellHost() {
       sourceTurnId,
     });
     setPassdownError(null);
-    setPassdownDraft({ notebookId, turnKey: turnId ?? `direct:${notebookId}`, draft });
+    setPassdownDraft({
+      notebookId,
+      threadId: sel?.threadId ?? null,
+      turnKey: passdownTurnKey(turnId, resolved.originatingRequestId, notebookId),
+      isTurnLinked: turnId !== null,
+      originatingRequestId: resolved.originatingRequestId,
+      draft,
+    });
   }, [detail, openedPagesByNotebook, persistedByRequest, retainedExchanges, view.thread.turns]);
 
   const onRecordFix = useCallback((turnId: string) => {
@@ -1911,11 +1924,28 @@ export function HubShellHost() {
 
   const onApprovePassdown = useCallback(async (payload: PassdownApprovalPayload) => {
     if (!passdownDraft) return;
-    const { notebookId, turnKey } = passdownDraft;
+    const { notebookId, threadId, turnKey, isTurnLinked, originatingRequestId } = passdownDraft;
     const clientRequestId = fixRequestIds.idFor(turnKey, `${payload.symptom}|${payload.fix}|${payload.verificationStatus}|${payload.verificationNote ?? ""}`);
     setPassdownBusy(true);
     setPassdownError(null);
     try {
+      const target = await resolvePassdownApprovalTarget({
+        isTurnLinked,
+        sourceTurnId: payload.sourceTurnId,
+        originatingRequestId,
+        persistedTurnId: originatingRequestId ? persistedByRequest.get(originatingRequestId)?.id ?? null : null,
+        fetchOriginatingTurnId: async () => {
+          if (!originatingRequestId || !threadId) return null;
+          const res = await getJson<Detail>(
+            `/api/equipment-notebooks/${encodeURIComponent(notebookId)}/${detailQueryFor({ notebookId, threadId })}`,
+          ).catch(() => ({ status: 0, data: null }));
+          return res.data?.turns.find((row) => row.clientRequestId === originatingRequestId)?.id ?? null;
+        },
+      });
+      if (!target.ok) {
+        setPassdownError(target.message);
+        return;
+      }
       const res = await fetch(`${API_BASE}/api/equipment-notebooks/${encodeURIComponent(notebookId)}/fixes/`, {
         method: "POST",
         headers: { "content-type": "application/json", accept: "application/json" },
@@ -1924,8 +1954,8 @@ export function HubShellHost() {
           faultCode: payload.faultCode,
           fix: payload.fix,
           clientRequestId,
-          sourceTurnId: payload.sourceTurnId,
-          ...(payload.recordMode === "direct_passdown" ? { recordMode: "direct_passdown" } : {}),
+          sourceTurnId: target.sourceTurnId,
+          ...(target.recordMode === "direct_passdown" ? { recordMode: "direct_passdown" } : {}),
           evidence: payload.evidence,
           verificationStatus: payload.verificationStatus,
           verificationNote: payload.verificationNote,
@@ -1947,7 +1977,7 @@ export function HubShellHost() {
     } finally {
       setPassdownBusy(false);
     }
-  }, [fixRequestIds, passdownDraft]);
+  }, [fixRequestIds, passdownDraft, persistedByRequest]);
 
   // Keep a photo from this conversation as one of the machine's sources, then
   // reload the notebook so the next question's source scope includes it.
@@ -1997,7 +2027,7 @@ export function HubShellHost() {
     ...(selection?.notebookId
       ? {
         onRecordFix: (turnId: string) => void onRecordFix(turnId),
-        canRecordFix: (turnId: string) => canRecordFixForTurn(turnId, retainedExchanges),
+        canRecordFix: (turnId: string) => canRecordFixForTurn(turnId, view.thread.turns, retainedExchanges),
       }
       : {}),
     ...(selection?.notebookId ? { onConfirmIdentity: onConfirmIdentity } : {}),
@@ -2028,8 +2058,10 @@ export function HubShellHost() {
   // #5546: the action column stays off (and out of the taps of) any layer that covers the page.
   const actionsCovered = actionsCoveredByLayer(layers.top, view.profile.kind === "mobile" || layers.narrow);
 
-  const headerKey = selection ? `${selection.notebookId}:${selection.threadId}` : "home";
-  const headerExpanded = expandedHeaderKey === headerKey;
+  // #6474 & #6542 R1 F5: keyed by conversation AND visit (`navGeneration`) so A -> B -> A always resets collapsed.
+  const headerVisitKey = `${selection ? `${selection.notebookId}:${selection.threadId}` : "home"}#${navGeneration}`;
+  const headerExpanded = expandedHeaderKey === headerVisitKey;
+  const toggleHeaderExpanded = () => setExpandedHeaderKey((cur) => (cur === headerVisitKey ? null : headerVisitKey));
 
   if (signedOut) {
     return (
@@ -2048,7 +2080,7 @@ export function HubShellHost() {
       data-header-expanded={headerExpanded ? "true" : undefined}
       onClick={(event) => {
         if ((event.target as Element | null)?.closest?.(".fl-shell__header-title h1")) {
-          setExpandedHeaderKey((cur) => (cur === headerKey ? null : headerKey));
+          toggleHeaderExpanded();
         }
       }}
     >
@@ -2126,6 +2158,18 @@ export function HubShellHost() {
         onOpenItem={onOpenItem}
         onSelectProject={onSelectProject}
         headerActions={<>
+          {view.thread.title.length > 24 && (
+            <button
+              type="button"
+              className="hub-header-title-toggle"
+              data-testid="header-title-toggle"
+              aria-expanded={headerExpanded}
+              aria-label={headerExpanded ? "Collapse project title" : `Show full project title: ${view.thread.title}`}
+              onClick={toggleHeaderExpanded}
+            >
+              {headerExpanded ? "Less" : "Full title"}
+            </button>
+          )}
           <button
             type="button"
             className="fl-theme-toggle"

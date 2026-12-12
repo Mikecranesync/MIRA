@@ -344,25 +344,43 @@ export function safetyNoticePart(entry: SafetyNoticeEntry): InteractionPart {
 /** The trigger a manual-statement notice carries; never a stop sentinel. */
 export const MANUAL_SAFETY_STATEMENT_TRIGGER = "manual_safety_statement";
 
-const SUSPENDED_HYPHEN_FOLLOWERS = new Set(["and", "or", "nor", "to"]);
-
 /**
- * #6379: PDF text extraction sometimes keeps a line-break hyphen followed by
- * whitespace inside a split word ("GENERAL HAZARD- OUS VOLTAGE", "DISCON- NECT",
- * "equip-\nment"). Re-join only unambiguous line-wrap fragments while preserving
- * real compound hyphens ("lockout-tagout", "e-stop", "480-V", "24-VDC"),
- * suspended hyphens ("pre- and post-check", "OVER- OR UNDER-VOLTAGE"), spaced
- * dashes ("120V - 480V"), and mixed-case prefix splits ("DC- Bus").
+ * #6379 & #6542 R1 F2: conservative verified single-word dictionary for PDF
+ * line-wrap hyphen repair in manual safety warning cards. Only joins a split
+ * `LEFT- RIGHT` fragment when `left + right` is a verified single English
+ * industrial-safety word (never a compound like `LOCKOUT- TAGOUT` or terminal
+ * identifier like `TB- AUX`). Both live (`partsFromStream`) and saved
+ * (`threadFromPersisted`) warning cards route through `manualSafetyStatementPart`.
  */
+const VERIFIED_PDF_WRAP_WORDS: ReadonlySet<string> = new Set([
+  "accessible", "approved", "attaching", "authorized", "automatic", "automatically",
+  "breaker", "breakers", "breathing", "capacitor", "capacitors", "caution", "chemical",
+  "circuit", "circuits", "combustible", "completely", "component", "components",
+  "compressed", "conductor", "conductors", "confined", "contact", "damage", "danger",
+  "dangerous", "deenergize", "deenergized", "discharge", "discharging", "disconnect",
+  "disconnected", "disconnecting", "disconnection", "disconnects", "electrical",
+  "electricity", "enclosure", "energize", "energized", "equipment", "exhaust",
+  "explosion", "explosive", "exposure", "flammable", "grounded", "grounding", "hazard",
+  "hazardous", "hydraulic", "immediately", "injury", "inspection", "installation",
+  "installed", "instructions", "interlock", "interlocks", "isolated", "isolation",
+  "machinery", "magnetic", "maintenance", "manual", "mechanical", "operating",
+  "operation", "operator", "overheat", "overheating", "personal", "personnel",
+  "pneumatic", "pressure", "pressurized", "prevent", "preventing", "properly",
+  "property", "protection", "protective", "qualified", "radiation", "removing",
+  "repaired", "replaced", "residual", "respiratory", "rotating", "serious", "service",
+  "serviced", "servicing", "severe", "starting", "sufficient", "surfaces", "temperature",
+  "terminal", "terminals", "touching", "unexpected", "ventilation", "verified", "verify",
+  "voltage", "warning",
+]);
+
 export function dehyphenatePdfWarningText(text: string): string {
   return text.replace(
     /\b([A-Za-z]{2,})-[ \t\r\n]+([A-Za-z]{2,})\b/g,
     (match, left: string, right: string) => {
-      if (SUSPENDED_HYPHEN_FOLLOWERS.has(right.toLowerCase())) return match;
       const bothUpper = left === left.toUpperCase() && right === right.toUpperCase();
       const rightLower = right === right.toLowerCase();
       if (!bothUpper && !rightLower) return match;
-      return `${left}${right}`;
+      return VERIFIED_PDF_WRAP_WORDS.has(`${left}${right}`.toLowerCase()) ? `${left}${right}` : match;
     },
   );
 }
