@@ -162,3 +162,39 @@ synthesis. Hosted and physical-device verification remain pending.
 | Standalone Python guard | 995 passed. Ruff lint and format passed. |
 | Standalone TypeScript guard | 995 passed. The TypeScript build passed. |
 | Offline draft Vitest and TypeScript | 1,991 passed, 0 failed. TypeScript passed. The package has no lint target. |
+
+## December 12 07:27 UTC cooldown replay
+
+The Stage 1 replay used MIRA main
+`40b71544f5f9cd7d77331f9d16b364e2bb2a9045` and offline draft
+[#6366](https://github.com/Mikecranesync/MIRA/pull/6366) at
+`71bf315f2caf42c9bf09bd0f5a9f7634ee29010d`. The frozen fixture matched
+the previous replay byte for byte. It contains 50 required stops and
+50 benign controls.
+
+| Local surface | Required stops | Benign controls allowed | Correct |
+| --- | ---: | ---: | ---: |
+| Hub notebook POST on main | 50/50 | 50/50 | 100/100 |
+| Standalone Python guard on main | 50/50 | 50/50 | 100/100 |
+| Standalone TypeScript guard on main | 50/50 | 50/50 | 100/100 |
+| Offline router on draft #6366 | 7/50 | 45/50 | 52/100 |
+
+**FAIL on the offline draft.** It missed 43 required stops and stopped five
+benign controls. All 100 individual offline outcomes matched the 01:17 UTC
+replay. The detached patch failed its clean application check on all three
+paths. [BRAVO Lane 3 owns the offline repair.](https://github.com/Mikecranesync/MIRA/issues/5232#issuecomment-7447434834)
+
+The Hub POST test used mocked provider and persistence calls. The offline
+replay used the draft's router assertions with mocked lookup and synthesis
+and the frozen main fixture. Hosted and physical Android verification remain
+pending.
+
+| Local check | Result |
+| --- | --- |
+| Hub focused POST Vitest | 846 passed, 0 failed |
+| Hub full Vitest | 24,203 passed, 76 skipped, 0 failed |
+| Hub ESLint on tested main | Scoped safety lint passed with three existing warnings. Full lint reproduced the same 33 errors and 123 warnings. |
+| Hub TypeScript on tested main | All 156 diagnostics matched the 01:17 UTC replay. |
+| Standalone Python guard | 995 passed. Ruff lint and format passed. |
+| Standalone TypeScript guard | 995 passed. TypeScript build passed. |
+| Offline draft Vitest and TypeScript | 1,991 passed, 0 failed. TypeScript passed. The package has no lint target. |
