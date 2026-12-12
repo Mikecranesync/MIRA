@@ -3518,7 +3518,7 @@ The user selected this document. Every answer must be grounded in it.
  * Stable citation key for a chunk's source. Two chunks from the same document
  * page share one key (and therefore one citation number + one UI chip).
  */
-function sourceKey(c: Pick<ManualChunk, "docId" | "sourceUrl" | "sourcePage">): string {
+export function sourceKey(c: Pick<ManualChunk, "docId" | "sourceUrl" | "sourcePage">): string {
   return citationSourceKey(c);
 }
 
