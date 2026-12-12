@@ -79,6 +79,43 @@ tiers:
       license: public-domain
       description: "OSHA eTool — Electrical Safety"
 
+    # Public Air Force publications (2026-11-28, for the RFI FA558726R1000
+    # response). e-Publishing PDFs marked "no releasability restrictions";
+    # US Government works, so public domain. Base supplements are left out:
+    # they are local and would outrank nothing.
+    dafi_21_101:
+      url: "https://static.e-publishing.af.mil/production/1/af_a4/publication/dafi21-101/dafi21-101.pdf"
+      type: standard
+      format: pdf
+      license: public-domain
+      description: "DAFI 21-101 Aircraft and Equipment Maintenance Management"
+
+    dafman_91_203:
+      url: "https://static.e-publishing.af.mil/production/1/af_se/publication/dafman91-203/dafman91-203.pdf"
+      type: standard
+      format: pdf
+      license: public-domain
+      description: "DAFMAN 91-203 Air Force Occupational Safety, Fire, and Health Standards"
+
+    afi_24_302:
+      url: "https://static.e-publishing.af.mil/production/1/af_a4/publication/afi24-302/afi24-302.pdf"
+      type: standard
+      format: pdf
+      license: public-domain
+      description: "AFI 24-302 Vehicle Management"
+
+    # Publicly releasable technical order (Distribution Statement A, PA case
+    # 05-07418) posted by WR-ALC at Robins AFB as a back-up source; official
+    # copies come from ETIMS. This file is the 17 Nov 2023 edition (414 pages);
+    # the Robins listing shows a later REV dated 22 Jul 2024, so swap the URL
+    # when that file is located.
+    to_36_1_191:
+      url: "https://www.robins.af.mil/Portals/59/17%20Nov%202023_TO%2036-1-191_1.pdf"
+      type: standard
+      format: pdf
+      license: public-domain
+      description: "TO 36-1-191 Technical and Managerial Reference for Motor Vehicle Maintenance (17 Nov 2023)"
+
   # ── TIER 3: Manufacturer Free Docs ──────────────────────────────
   3_manufacturer:
     automationdirect_gs20:
