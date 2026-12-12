@@ -22,7 +22,7 @@ The architecture audit at [`docs/mira-ignition-secure-architecture.md`](../mira-
 
 ## Decision
 
-**MIRA's customer-deployable surface is an Ignition Module.** Today: a Perspective project + WebDev endpoints + gateway scripts, installable via `deploy_ignition.ps1` and (post-MVP) the Ignition Exchange. Tomorrow: a packaged Module JAR. Either way:
+**MIRA's customer-deployable surface is an Ignition Module.** The current architecture uses a read-only Perspective project, WebDev endpoints and gateway scripts. The Exchange resources provide the customer-facing packaging path, with a packaged Module JAR planned. These constraints apply to both package forms:
 
 1. **The Module runs inside the customer's Ignition Gateway JVM.** It does not run on its own VM, not in a sidecar container on the plant LAN, not as a service the customer's IT has to provision separately.
 2. **All plant-side I/O stays inside Ignition.** Modbus / EtherNet/IP / OPC-UA are Ignition's job — that is what Ignition was built for and what the customer already paid for. MIRA reads tags by browsing Ignition's tag space, never by opening its own protocol socket to the plant.
@@ -79,7 +79,7 @@ These are hard nos for the customer-shipped surface — anti-patterns from §8 o
 
 - The PRs implementing D1–D4 of the architecture audit (allowlist enforcement, HMAC-signed WebDev client, cloud chat endpoint, relay HMAC + tenant routing) land on `feat/hub-command-center` and ride to staging behind the normal gate (`docs/environments.md`).
 - Migration 031 (`mira-hub/db/migrations/031_ignition_audit_log.sql`) flows dev → staging → prod via `apply-migrations.yml`. No hand-edited schema.
-- The Ignition Exchange listing (#1625, D9) is the gate to a real customer install. Until then, customer installs are hand-driven by `deploy_ignition.ps1`.
+- The Ignition Exchange listing (#1625, D9) is the gate to a real customer install. `deploy_ignition.ps1` is for the isolated conveyor bench. Its tag import includes writable OPC-backed tags. Keep the installer and its tag bundle out of customer packages.
 
 ## Cross-references
 
