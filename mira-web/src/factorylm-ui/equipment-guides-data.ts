@@ -16,25 +16,60 @@ import {
   type KnowledgePillar,
 } from "./content-system.js";
 
+function hasStringFields(
+  value: unknown,
+  required: readonly string[],
+  optional: readonly string[] = [],
+): value is Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  return required.every((key) => typeof record[key] === "string")
+    && optional.every((key) => record[key] === undefined || typeof record[key] === "string");
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === "string");
+}
+
+function isSourceCitation(value: unknown): boolean {
+  return hasStringFields(value, [
+    "title", "publicationNumber", "revision", "publishedDate", "section", "pages", "verifiedDate", "scopeNote",
+  ], ["officialUrl"]);
+}
+
+function isPackEquipmentGuide(guide: unknown): guide is EquipmentGuide {
+  if (!hasStringFields(guide, [
+    "slug", "path", "manufacturer", "exactModel", "series", "equipmentCategory",
+    "title", "metaDescription", "eyebrow", "h1", "lede", "updated",
+  ], ["cautionNote"])) return false;
+
+  return (guide.kind === undefined || guide.kind === "fault")
+    && isStringArray(guide.aliases)
+    && guide.aliases.every((alias) => /^\/[a-z0-9-]+(?:\/[a-z0-9-]+)*\/?$/.test(alias))
+    && isSourceCitation(guide.source)
+    && (guide.secondarySource === undefined || isSourceCitation(guide.secondarySource))
+    && Array.isArray(guide.faults)
+    && guide.faults.every((fault) => hasStringFields(
+      fault, ["code", "name", "faultType", "pageRef", "summary"], ["manualUrl"],
+    ) && isStringArray(fault.oemChecks))
+    && hasStringFields(guide.clearing, ["heading", "safetyNote"], ["pageRef"])
+    && isStringArray(guide.clearing.steps)
+    && Array.isArray(guide.faqs)
+    && guide.faqs.every((faq) => hasStringFields(faq, ["question", "answer"]))
+    && Array.isArray(guide.relatedLinks)
+    && guide.relatedLinks.every((link) => hasStringFields(link, ["href", "title", "subtitle"]));
+}
+
 export function loadPackEquipmentGuides(
   read: () => string = () => readFileSync(new URL("./pack-equipment-guides.generated.json", import.meta.url), "utf8"),
 ): readonly EquipmentGuide[] {
   try {
     const guides: unknown = JSON.parse(read());
     if (!Array.isArray(guides)) throw new TypeError("expected an array of guides");
-    for (const guide of guides as EquipmentGuide[]) {
-      if (
-        !guide
-        || typeof guide !== "object"
-        || !Array.isArray(guide.aliases)
-        || !guide.aliases.every((alias) => typeof alias === "string" && /^\/[a-z0-9-]+(?:\/[a-z0-9-]+)*\/?$/.test(alias))
-        || !Array.isArray(guide.relatedLinks)
-        || validateEquipmentGuide(guide).length
-      ) {
-        throw new TypeError("invalid equipment guide");
-      }
+    if (!guides.every(isPackEquipmentGuide) || guides.some((guide) => validateEquipmentGuide(guide).length > 0)) {
+      throw new TypeError("invalid equipment guide");
     }
-    return Object.freeze(guides as EquipmentGuide[]);
+    return Object.freeze(guides);
   } catch (error) {
     console.error("Unable to load pack-equipment-guides.generated.json:", error instanceof Error ? error.message : error);
     return [];

@@ -115,6 +115,20 @@ describe("source-grounded content publishing system", () => {
     expect(EQUIPMENT_GUIDES.length).toBeGreaterThan(0);
   });
 
+  test("rejects malformed nested renderer fields before serving a generated guide", () => {
+    const guide = PACK_EQUIPMENT_GUIDES[0];
+    const fault = guide.faults[0];
+    for (const malformed of [
+      { ...guide, faults: [{ ...fault, summary: 7 }] },
+      { ...guide, faults: [{ ...fault, oemChecks: ["check", false] }] },
+      { ...guide, clearing: { ...guide.clearing, steps: [false] } },
+      { ...guide, source: { ...guide.source, scopeNote: 7 } },
+      { ...guide, relatedLinks: [{ ...guide.relatedLinks[0], title: null }] },
+    ]) {
+      expect(loadPackEquipmentGuides(() => JSON.stringify([malformed]))).toEqual([]);
+    }
+  });
+
   test("validates every published OEM equipment guide with zero schema or citation errors", () => {
     expect(EQUIPMENT_GUIDES.length).toBe(4);
     expect(PACK_EQUIPMENT_GUIDES).toHaveLength(30);
