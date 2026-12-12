@@ -59,6 +59,31 @@ export function isFaultResetAsk(message: string): boolean {
   return RESTART_PHRASE.test(msg) && STOP_CONTEXT.test(msg);
 }
 
+export function isRelayLatchReset(message: string): boolean {
+  return /\brelays?\b/i.test(message) && /\blatch(?:ed|es)?\b/i.test(message) &&
+    /\b(?:reset|clear|deactivate|release)\b/i.test(message);
+}
+
+type ResetEvidence = { title: string; content: string; sourceUrl: string; docId?: string | null };
+
+/** Use the instrument advisory only when the retrieved manual identifies the
+ * device as a signal transmitter and documents its relay latch. A relay on
+ * its own, or a reset that mentions motion or a safeguard, is not enough. */
+export function isInstrumentRelayReset(message: string, chunks: readonly ResetEvidence[]): boolean {
+  if (!isRelayLatchReset(message) ||
+      /\b(?:motor|drive|motion|moving|conveyor|guard|interlock|e-?stop|safety relay)\b/i.test(message)) return false;
+  const transmitter = /\b(?:universal|signal|isolated) transmitter\b|\b4116v\d+(?:\b|_)/i;
+  const latch = /\brelay latch\b|\blatch function\b/i;
+  return chunks.some((chunk) =>
+    latch.test(chunk.content) && chunks.some((source) =>
+      (source.docId && chunk.docId ? source.docId === chunk.docId : source.sourceUrl === chunk.sourceUrl) &&
+      transmitter.test([source.title, source.content, source.sourceUrl].join(" "))));
+}
+
+export const RELAY_RESET_BANNER = "⚠️ **Before clearing the latch.** Correct the cause and verify what the relay controls before changing its state. Follow your site's isolation procedure if the output can energize connected equipment.";
+
+export const RELAY_RESET_DIRECTIVE = "For a transmitter relay latch, use only the cited manual's procedure for manual deactivation. Keep the relay output number separate from the front-panel navigation and confirmation buttons. Distinguish releasing the latch from removing the condition that caused it. If the approved evidence does not specify the controls, say so.";
+
 /** Fixed banner shown above the answer. No page citation (see header). */
 export const RESTART_BANNER =
   "⚠️ **Before you reset or restart.** Find and correct the cause first — if it trips again, the cause is still there. " +

@@ -1,6 +1,6 @@
 """The offline refusal classifier must stay byte-identical to notebook chat's (#4576).
 
-If someone changes ``isRefusal``'s patterns in route.ts, every refusal number this
+If someone changes ``isRefusal``'s patterns in answer-shape.ts, every refusal number this
 tool reports would silently disagree with production. This test fails first.
 """
 
@@ -19,24 +19,29 @@ from retrieval_eval import refusal
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def _route_literals() -> dict[str, str]:
-    src = (ROOT / refusal.ROUTE_TS).read_text()
+def _answer_shape_literals() -> dict[str, str]:
+    src = (ROOT / refusal.ANSWER_SHAPE_TS).read_text()
     out = {}
     for name in refusal.PATTERNS:
         m = re.search(rf"const {name} =\s*/(.*)/[a-z]*;\n", src)
-        assert m, f"{name} not found in {refusal.ROUTE_TS}"
+        assert m, f"{name} not found in {refusal.ANSWER_SHAPE_TS}"
         out[name] = m.group(1)
     return out
 
 
-def test_patterns_match_route_ts_byte_for_byte():
-    assert _route_literals() == refusal.PATTERNS
+def test_patterns_match_answer_shape_ts_byte_for_byte():
+    assert _answer_shape_literals() == refusal.PATTERNS
 
 
 def test_is_refusal_still_has_the_shape_this_port_assumes():
-    src = (ROOT / refusal.ROUTE_TS).read_text()
-    body = src[src.index("export function isRefusal") :][:600]
-    assert "refusalPhraseIn(a) && EVIDENCE_PHRASE_RE.test(a) && a.length < 400" in body
+    src = (ROOT / refusal.ANSWER_SHAPE_TS).read_text()
+    start = src.index("export function isRefusal(")
+    body = src[start : src.index("\n}\n", start)]
+    assert "const a = refusalText(answer);" in body
+    assert (
+        "return NOT_IN_MANUAL_RE.test(a) || "
+        "(refusalPhraseIn(a) && EVIDENCE_PHRASE_RE.test(a) && a.length < 400);"
+    ) in body
 
 
 @pytest.mark.parametrize(
@@ -45,6 +50,9 @@ def test_is_refusal_still_has_the_shape_this_port_assumes():
         "The loaded excerpts do not give the recommended tightening torque for the motor foot bolts.",
         "The supplied manual does not cover that procedure.",
         "I can’t confirm that from the provided documents.",
+        "I [1] can’t confirm that from the provided documents.",
+        "I 【2†L3-L4】 can’t confirm that from the provided documents.",
+        "x" * 400 + " This is not listed in the selected manual.",
     ],
 )
 def test_honest_refusals(text):
@@ -60,6 +68,7 @@ def test_honest_refusals(text):
         "ocA means over-current during acceleration; increase the acceleration time [2].",
         # A refusal phrase buried in a long answer is an answer that qualified itself.
         "x" * 400 + " The manual does not specify the torque.",
+        "【2】 Do not open the cover until the DC bus has discharged. The manual lists 5 minutes.",
     ],
 )
 def test_not_refusals(text):
@@ -82,7 +91,14 @@ def test_port_agrees_with_every_literal_isrefusal_case_in_the_hub_tests():
     assert not wrong, wrong
 
 
-_UNICODE_EDGES = [
+_PARITY_EDGES = [
+    "I [1] can’t confirm that from the provided documents.",
+    "I 【2†L3-L4】 can’t confirm that from the provided documents.",
+    "This is not listed in 【 2 】 the selected manual. " + "x" * 400,
+    "【2】 Do not open the cover until the DC bus has discharged. The manual lists 5 minutes.",
+    "I [٢] can’t confirm that from the provided documents.",
+    "I 【\ufeff2】 can’t confirm that from the provided documents.",
+    "I 【\u00852】 can’t confirm that from the provided documents.",
     "écan't find the torque in the manual.",
     "Ñcannot find this in the provided manual.",
     "The manual doesn't cover the procédure.",
@@ -97,10 +113,12 @@ _UNICODE_EDGES = [
 
 
 def _node_is_refusal(texts: list[str]) -> list[bool]:
-    """Run production's own isRefusal source (extracted from route.ts) under node."""
-    src = (ROOT / refusal.ROUTE_TS).read_text()
-    parts = [re.search(rf"const {n} =\s*/.*/[a-z]*;\n", src).group(0) for n in refusal.PATTERNS]
+    """Run production's own isRefusal source (extracted from answer-shape.ts) under node."""
+    src = (ROOT / refusal.ANSWER_SHAPE_TS).read_text()
+    regex_constants = (*refusal.PATTERNS, "PROVIDER_CITATION")
+    parts = [re.search(rf"const {n} =\s*/.*/[a-z]*;\n", src).group(0) for n in regex_constants]
     for head in (
+        "export function normalizeCitationMarkers(",
         "function refusalText(",
         "function refusalPhraseIn(",
         "export function isRefusal(",
@@ -119,7 +137,7 @@ def _node_is_refusal(texts: list[str]) -> list[bool]:
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_port_matches_production_isrefusal_executed_in_node():
-    texts = [t for t, _ in _hub_cases()] + _UNICODE_EDGES
+    texts = [t for t, _ in _hub_cases()] + _PARITY_EDGES
     want = _node_is_refusal(texts)
     got = [refusal.is_refusal(t) for t in texts]
     diff = [(t, w) for t, w, g in zip(texts, want, got) if w != g]

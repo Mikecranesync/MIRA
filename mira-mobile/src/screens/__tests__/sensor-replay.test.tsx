@@ -13,12 +13,12 @@
 // Run: cd mira-mobile && bunx vitest run src/screens/__tests__/sensor-replay
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 vi.mock("@capacitor/core", () => ({
   Capacitor: { isNativePlatform: () => false, convertFileSrc: (p: string) => p },
   CapacitorHttp: { request: vi.fn() },
-  registerPlugin: () => ({}),
+  registerPlugin: () => ({ getApiBase: async () => ({ apiBase: "https://hub.invalid" }) }),
 }));
 vi.mock("@capacitor/preferences", () => ({
   Preferences: {
@@ -32,6 +32,14 @@ vi.mock("@capacitor/preferences", () => ({
     ),
     set: vi.fn(async () => {}),
     remove: vi.fn(async () => {}),
+  },
+}));
+vi.mock("qr-scanner", () => ({
+  default: class {
+    static hasCamera = async () => false;
+    start = async () => {};
+    stop() {}
+    destroy() {}
   },
 }));
 
@@ -96,6 +104,8 @@ function mount() {
   const backRef = { current: null as (() => boolean) | null };
   return render(<NotebookScreen id="nb1" backRef={backRef} onExit={() => {}} />);
 }
+const hubFetch = vi.fn<typeof fetch>();
+
 async function openReplay() {
   fireEvent.click(await screen.findByRole("button", { name: "Open Sensor" }));
   fireEvent.click(await screen.findByRole("button", { name: "REPLAY" }));
@@ -105,11 +115,76 @@ beforeEach(() => {
   askNotebook.mockReset();
   getNotebookDetail.mockReset();
   getAssetHistory.mockReset();
+  hubFetch.mockReset();
+  hubFetch.mockImplementation(async () => new Response(null, { status: 404 }));
+  vi.stubGlobal("fetch", hubFetch);
   Element.prototype.scrollTo = vi.fn();
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 describe("Sensor REPLAY (S4)", () => {
+  it("a manual READ lookup miss can be retried to bind CV-101 and ask about its recorded Replay in this notebook", async () => {
+    const confirmed = bound();
+    const boundNotebook = {
+      ...confirmed.notebook,
+      asset: { entityId: "asset-1", selectedVia: "manual_entry", confirmedBy: "user-1", confirmedAt: ANCHOR },
+    };
+    getNotebookDetail.mockResolvedValue(unbound());
+    getAssetHistory.mockImplementation(echoWindow("stale"));
+    askNotebook.mockResolvedValue({ answer: "Drive inhibit preceded the fault.", citations: [], status: "answered" });
+
+    hubFetch.mockImplementation(async (path, options) => {
+      switch (path) {
+        case "/api/assets/by-tag/CV-404/":
+          return Response.json({ error: "Asset not found", code: "asset_not_found" }, { status: 404 });
+        case "/api/assets/by-tag/CV-101/":
+          return Response.json({ id: "asset-1", tag: "CV-101", name: "Discharge Conveyor" });
+        case "/api/equipment-notebooks/nb1/asset/":
+          if (options?.method !== "PUT") return new Response(null, { status: 405 });
+          getNotebookDetail.mockResolvedValue({ ...confirmed, notebook: boundNotebook });
+          return Response.json({ notebook: boundNotebook });
+        default:
+          return new Response(null, { status: 404 });
+      }
+    });
+
+    async function submitTypedTag(tag: string) {
+      fireEvent.click(screen.getByRole("button", { name: /Scan FactoryLM QR/ }));
+      const scan = within(await screen.findByRole("dialog", { name: "Scan FactoryLM QR" }));
+      fireEvent.change(scan.getByPlaceholderText("e.g. ALLE-MMDHMQV0"), { target: { value: tag } });
+      fireEvent.click(scan.getByRole("button", { name: "Go" }));
+    }
+
+    mount();
+    await openReplay();
+    fireEvent.click(await screen.findByRole("button", { name: "Identify the machine with READ" }));
+    await submitTypedTag("CV-404");
+    expect((await screen.findByRole("status")).textContent).toMatch(/CV-404.*this workspace/);
+    expect(screen.getByTestId("asset-chip").getAttribute("data-tone")).toBe("unbound");
+    expect(hubFetch).not.toHaveBeenCalledWith("/api/equipment-notebooks/nb1/asset/", expect.anything());
+    expect(getAssetHistory).not.toHaveBeenCalled();
+
+    await submitTypedTag("CV-101");
+    await waitFor(() => expect(screen.getByTestId("asset-chip").getAttribute("data-tone")).toBe("confirmed"));
+    expect(hubFetch).toHaveBeenCalledWith("/api/equipment-notebooks/nb1/asset/", expect.objectContaining({
+      method: "PUT",
+      body: JSON.stringify({ assetRef: "asset-1", selectedVia: "manual_entry" }),
+    }));
+    fireEvent.click(screen.getByRole("button", { name: "← Modes" }));
+    fireEvent.click(screen.getByRole("button", { name: "REPLAY" }));
+    expect((await screen.findByTestId("replay-timeline")).textContent).toContain("photo_eye");
+    expect(getAssetHistory).toHaveBeenCalledWith("asset-1", { pre: 60, post: 10 });
+
+    fireEvent.click(screen.getByRole("button", { name: "Ask MIRA what happened" }));
+    await screen.findByText("Drive inhibit preceded the fault.");
+    expect(askNotebook).toHaveBeenCalledWith("nb1", expect.any(String), [], expect.objectContaining({
+      machineEvidence: { assetId: "asset-1", anchorAt: ANCHOR, pre: 60, post: 10 },
+    }));
+  });
+
   it("with no bound machine: explains, offers READ, and LOOK still works", async () => {
     getNotebookDetail.mockResolvedValue(unbound());
     mount();

@@ -566,6 +566,10 @@ jobs:
         # comments resetting the clock, a closed PR losing its branch, a dry run that
         # writes — fails the merge instead of a nightly run. Hermetic: no gh, no network.
         run: pytest tests/test_stale_pr_sweep.py -v
+      - name: Staging Atlas helpers (service account)
+        # tools/stg_atlas_service_account.py: hermetic, stub Atlas on localhost; never
+        # prints credentials (public logs).
+        run: pytest tests/test_stg_atlas_service_account.py -v
       - name: Answer Radar benchmark (rubric, rights gate, leakage split)
         # answer_radar/: the real-world maintenance-question benchmark (VCAD). Named
         # explicitly because root `tests/` is not collected wholesale in this job, and
@@ -687,6 +691,14 @@ jobs:
         # both deploys must rebuild mira-ask. Hermetic (reads repo files).
         run: pytest tests/test_mira_ask_wiring.py -v
 
+      - name: CV-101 relay route contract (tag-ingest receiver)
+        # mira-relay must be stageable (staging allowlist + compose), fail closed
+        # (RELAY_REQUIRE_HMAC + a proven unsigned 401), loopback-only in staging AND
+        # production (the prod overlay pins it despite RELAY_BIND_ADDR naming the
+        # retired droplet), and nginx must expose exactly POST /api/v1/tags/ingest.
+        # Static checks are hermetic; the rendered-config checks need docker compose.
+        run: pytest tests/test_cv101_relay_route_contract.py -v
+
       - name: PR merge-blocker resolver (#3109)
         # Pins the classification that keeps a bare "BLOCKED" from being reported
         # as a finding: QUEUED/IN_PROGRESS are pending (not failures), a REQUIRED
@@ -746,6 +758,7 @@ jobs:
         with:
           filters: |
             hub:
+              - 'package.json'
               - 'mira-hub/**'
               # guardrails.py is the SOURCE OF TRUTH for the hub safety-phrase
               # parity guard (mira-hub/src/lib/safety-phrases.test.ts). Editing
@@ -754,17 +767,26 @@ jobs:
               # undetected (the exact gap that shipped #3108). Enforced by
               # tests/test_hub_unit_filter_contract.py.
               - 'mira-bots/shared/guardrails.py'
+              - 'packages/mira-safety-guard/**'
               # TAG-001: the asset-tag grammar corpus is executed by the hub
               # suite (asset-tag-grammar-contract.test.ts). A corpus edit must
               # re-run it even when mira-hub/** is untouched — same drift
               # class as guardrails.py above. Mirror: Mobile Unit Tests
               # watches the hub-side grammar sources.
               - 'docs/contracts/asset-tag-grammar.json'
+              # notebook-retrieval-flag-guard.test.ts reads this registry and
+              # fails if notebook_lexical_idf is recorded on in staging or
+              # production while it still skips production lexical passes.
+              # A registry-only PR must still run Hub Unit Tests or that
+              # guard never fires (#5166). Enforced by
+              # tests/test_hub_unit_filter_contract.py.
+              - 'docs/architecture/convergence/CAPABILITY_CLOSURE.yaml'
+              - '.github/workflows/ci.yml'
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         if: steps.changes.outputs.hub == 'true'
         with:
-          bun-version: latest
+          bun-version-file: package.json
 
       - name: Install mira-hub dependencies
         if: steps.changes.outputs.hub == 'true'
@@ -779,6 +801,51 @@ jobs:
         if: steps.changes.outputs.hub == 'true'
         working-directory: mira-hub
         run: bun run test
+
+      - name: Prove retrieval flag guard rejects enabled bypasses
+        # Execute the assertions; source-text fragments cannot prove they run.
+        # Both temporary registry mutations are restored byte-for-byte.
+        if: steps.changes.outputs.hub == 'true'
+        working-directory: mira-hub
+        run: |
+          bun - <<'BUN'
+          import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+          import { tmpdir } from "node:os";
+          import { join, resolve } from "node:path";
+          import { spawnSync } from "node:child_process";
+
+          const registry = resolve("../docs/architecture/convergence/CAPABILITY_CLOSURE.yaml");
+          const original = readFileSync(registry);
+          const scratch = mkdtempSync(join(tmpdir(), "mira-flag-guard-"));
+          try {
+            for (const environment of ["staging", "production"]) {
+              const document = Bun.YAML.parse(original.toString("utf8"));
+              const capability = document.capabilities.find((entry) => entry.id === "notebook_lexical_idf");
+              if (!capability?.environments) throw new Error("Retrieval bypass capability is missing");
+              capability.environments[environment] = "1";
+              writeFileSync(registry, Bun.YAML.stringify(document, null, 2));
+              const reportPath = join(scratch, `${environment}.json`);
+              const result = spawnSync(resolve("node_modules/.bin/vitest"), [
+                "run", "src/lib/__tests__/notebook-retrieval-flag-guard.test.ts",
+                "--reporter=json", `--outputFile=${reportPath}`,
+              ], { encoding: "utf8", timeout: 60000, env: { ...process.env, NO_COLOR: "1" } });
+              if (result.error) throw result.error;
+              const report = JSON.parse(readFileSync(reportPath, "utf8"));
+              const failures = report.testResults.flatMap((file) => file.assertionResults)
+                .filter((test) => test.status === "failed");
+              const expected = `AssertionError: notebook_lexical_idf must stay off in ${environment} while it bypasses production passes:`;
+              if (result.status !== 1 || report.numFailedTests !== 1 || failures.length !== 1
+                || !failures[0].fullName.includes("NOTEBOOK_LEXICAL_V2 on:")
+                || !failures[0].failureMessages.some((message) => message.startsWith(expected))) {
+                throw new Error(`Retrieval guard did not reject the enabled ${environment} bypass for the expected reason`);
+              }
+              console.log(`Verified actual retrieval guard rejects ${environment}=1`);
+            }
+          } finally {
+            writeFileSync(registry, original);
+            rmSync(scratch, { recursive: true, force: true });
+          }
+          BUN
 
   mobile-unit-tests:
     name: Mobile Unit Tests
@@ -805,6 +872,8 @@ jobs:
         with:
           filters: |
             mobile:
+              - 'package.json'
+              - '.github/workflows/ci.yml'
               - 'mira-mobile/**'
               - 'packages/factorylm-*/**'
               - 'docs/contracts/asset-tag-grammar.json'
@@ -814,7 +883,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         if: steps.changes.outputs.mobile == 'true'
         with:
-          bun-version: latest
+          bun-version-file: package.json
 
       - name: Install mira-mobile dependencies
         if: steps.changes.outputs.mobile == 'true'
@@ -844,19 +913,21 @@ jobs:
         with:
           filters: |
             web:
+              - 'package.json'
+              - '.github/workflows/ci.yml'
               - 'mira-web/**'
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         if: steps.web.outputs.web == 'true'
         with:
-          bun-version: latest
+          bun-version-file: package.json
 
       - name: Install mira-web dependencies
         if: steps.web.outputs.web == 'true'
         working-directory: mira-web
         run: bun install --frozen-lockfile
 
-      - name: Run deterministic pack-truth + landing suites
+      - name: Run deterministic pack-truth + landing + marketing-claims suites
         if: steps.web.outputs.web == 'true'
         working-directory: mira-web
         run: >
@@ -865,6 +936,9 @@ jobs:
           src/__tests__/printsense-landing.test.ts
           src/lib/__tests__/components.test.ts
           src/lib/__tests__/hub-handoff.test.ts
+          src/capabilities/marketing-claims/capabilities.test.ts
+          src/views/__tests__/honest-claims.test.ts
+          src/capabilities/posthog-init-route.test.ts
 
   architecture-check:
     name: Architecture Check
@@ -911,12 +985,23 @@ jobs:
         # same "written but never wired" gap called out in the step below.
         run: pytest tests/test_rm_guard.py -v
 
+      - name: Stop-gate session receipt tests
+        # tests/test_stop_gate_receipt.py (#6185) runs the real stop-gate.sh in
+        # throwaway git repos and worktrees: each Stop leaves a receipt keyed by
+        # session in its own checkout, and a failed receipt write never changes
+        # the decision. Gated here (architecture-check is in ci-gate's needs) so
+        # the proof that a session's own guard ran cannot silently rot.
+        run: pytest tests/test_stop_gate_receipt.py -v
+
       - name: Check Hub Unit Tests path-filter contract
         # tests/test_hub_unit_filter_contract.py was written for this job
         # (its docstring: "pytest + pyyaml only — matches the Architecture
         # Check CI job's deps") but the step was never added, so the contract
         # guarding the hub filter's guardrails.py watch never executed in CI.
         run: pytest tests/test_hub_unit_filter_contract.py -q
+
+      - name: Check declared Bun toolchain
+        run: pytest tests/test_ci_bun_toolchain.py -q
 
       - name: Check env-var drift (docker-compose.saas.yml vs docs/env-vars.md + .env.template)
         # Stdlib-only static check (docs/known-issues.md) -- no extra deps needed.
@@ -1614,6 +1699,7 @@ jobs:
         with:
           filters: |
             lifecycle:
+              - 'package.json'
               - 'mira-hub/db/migrations/09*.sql'
               - 'mira-hub/db/migrations/032_decision_traces.sql'
               - 'mira-hub/src/capabilities/observability/**'
@@ -1627,11 +1713,15 @@ jobs:
               # #4597 LEXICAL_V2 determinism regression: the retrieval SQL and its test.
               - 'mira-hub/src/lib/manual-rag.ts'
               - 'mira-hub/tests/integration/lexical-v2-determinism.integration.test.ts'
+              - 'mira-hub/src/capabilities/model-token.ts'
+              - 'mira-hub/src/lib/drive-packs/gs10-pack.json'
+              - 'mira-hub/src/capabilities/__tests__/cv101-catalog-scope.integration.test.ts'
+              - 'mira-hub/src/capabilities/__tests__/cv101-photo-recall.integration.test.ts'
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         if: steps.changes.outputs.lifecycle == 'true'
         with:
-          bun-version: latest
+          bun-version-file: package.json
 
       - name: Install mira-hub dependencies
         if: steps.changes.outputs.lifecycle == 'true'
@@ -1653,6 +1743,8 @@ jobs:
             src/capabilities/observability/__tests__/turn-ingress.integration.test.ts \
             src/capabilities/__tests__/part-search-claim.integration.test.ts \
             tests/integration/lexical-v2-determinism.integration.test.ts \
+            src/capabilities/__tests__/cv101-catalog-scope.integration.test.ts \
+            src/capabilities/__tests__/cv101-photo-recall.integration.test.ts \
             2>&1 | tee /tmp/reconciliation.out
           # A skip here is the exact failure this job was added to prevent. The
           # suite self-skips when TEST_DATABASE_URL is unset, vitest then EXITS 0,
@@ -1683,6 +1775,161 @@ jobs:
           # cannot show that the determinism file itself ran. Require its own line.
           grep -qE "✓ tests/integration/lexical-v2-determinism\.integration\.test\.ts" /tmp/reconciliation.plain || {
             echo "::error::lexical-v2-determinism suite did not run and pass"; exit 1; }
+          grep -qE "✓ src/capabilities/__tests__/cv101-catalog-scope\.integration\.test\.ts" /tmp/reconciliation.plain || {
+            echo "::error::CV101 catalog SQL isolation suite did not run and pass"; exit 1; }
+          grep -qE "✓ src/capabilities/__tests__/cv101-photo-recall\.integration\.test\.ts" /tmp/reconciliation.plain || {
+            echo "::error::CV101 photo recall SQL suite did not run and pass"; exit 1; }
+
+  notebook-event-outbox-pg:
+    name: Notebook event outbox + CMMS dispatcher (disposable Postgres, migration 111)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # WHY THIS JOB EXISTS (#5020)
+    # The outbox's guarantees — fix + event commit together or not at all,
+    # one delivery per event under two concurrent workers (FOR UPDATE SKIP
+    # LOCKED + lease token), tenant isolation under RLS, per-aggregate
+    # ordering, poison isolation and outcome_unknown reconciliation — are
+    # properties of real Postgres, not of mocks. The suite lives behind
+    # vitest.integration.config.ts, which the unit run EXCLUDES, and it
+    # self-skips when TEST_DATABASE_URL is unset, so without this job it would
+    # silently never run. Same shape and the same anti-skip guard as
+    # turn-lifecycle-reconciliation above.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: testpw
+          POSTGRES_DB: mira_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgres://postgres:testpw@127.0.0.1:5432/mira_test
+      MIRA_TEST_DB_CONFIRM: DISPOSABLE
+      # asset_fix_records lineage (095-098) + the outbox (111) and its notebook
+      # FK (112). tenant_cmms_config comes from
+      # db/integration-fixtures/001_tenant_cmms_config.sql, applied before the
+      # extra migrations by setup-integration-db.mjs.
+      MIRA_INTEGRATION_EXTRA_MIGRATIONS: "095_asset_fix_records.sql,096_asset_fix_records_notebook_fk.sql,097_asset_fix_records_idempotency.sql,098_asset_fix_records_request_fingerprint.sql,111_notebook_domain_events_outbox.sql,112_notebook_domain_events_notebook_fk.sql,120_shift_passdown_evidence.sql"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3
+        id: changes
+        with:
+          filters: |
+            outbox:
+              - 'package.json'
+              - 'mira-hub/db/migrations/11[12]_notebook_domain_events_*.sql'
+              - 'mira-hub/db/migrations/09[5-8]_asset_fix_records*.sql'
+              - 'mira-hub/db/migrations/120_shift_passdown_evidence.sql'
+              - 'mira-hub/db/integration-fixtures/**'
+              - 'mira-hub/src/capabilities/cmms-dispatch/**'
+              - 'mira-hub/src/capabilities/fix-records.ts'
+              - 'mira-hub/src/lib/cmms/**'
+              - 'mira-hub/src/lib/atlas/**'
+              - 'mira-hub/src/capabilities/living-sheet/**'
+              - 'mira-hub/db/migrations/114_living_work_sheet.sql'
+              - 'mira-hub/src/app/api/equipment-notebooks/[id]/fixes/**'
+              - 'mira-hub/db/migrations/113_asset_observations.sql'
+              - 'mira-hub/src/capabilities/observations/**'
+              - 'mira-hub/src/app/api/equipment-notebooks/[id]/observations/**'
+              - 'mira-hub/scripts/cmms-sync-worker.ts'
+              - 'mira-hub/scripts/setup-integration-db.mjs'
+              - 'mira-hub/vitest.integration.config.ts'
+              - '.github/workflows/ci.yml'
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        if: steps.changes.outputs.outbox == 'true'
+        with:
+          bun-version-file: package.json
+
+      - name: Install mira-hub dependencies
+        if: steps.changes.outputs.outbox == 'true'
+        working-directory: mira-hub
+        run: bun install --frozen-lockfile
+
+      - name: Apply the outbox schema
+        if: steps.changes.outputs.outbox == 'true'
+        working-directory: mira-hub
+        run: node scripts/setup-integration-db.mjs
+
+      - name: Outbox + dispatcher suite (must RUN, not skip)
+        if: steps.changes.outputs.outbox == 'true'
+        working-directory: mira-hub
+        run: |
+          set -euo pipefail
+          node node_modules/vitest/vitest.mjs run \
+            --config vitest.integration.config.ts \
+            src/capabilities/cmms-dispatch/__tests__/dispatcher.integration.test.ts \
+            2>&1 | tee /tmp/outbox.out
+          # Same three-clause anti-skip guard as turn-lifecycle-reconciliation
+          # (strip ANSI first; vitest prints "N skipped", never "0 passed").
+          sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' /tmp/outbox.out > /tmp/outbox.plain
+          if grep -qiE "no test files found" /tmp/outbox.plain; then
+            echo "::error::no test file matched — the gate proved nothing"; exit 1
+          fi
+          if grep -qE "Tests +[0-9]+ skipped" /tmp/outbox.plain; then
+            echo "::error::outbox suite SKIPPED (TEST_DATABASE_URL unset?) — the gate proved nothing"; exit 1
+          fi
+          grep -qE "Tests +[1-9][0-9]* passed" /tmp/outbox.plain || {
+            echo "::error::could not confirm a positive passing test count"; exit 1; }
+          grep -qE "✓ src/capabilities/cmms-dispatch/__tests__/dispatcher\.integration\.test\.ts" /tmp/outbox.plain || {
+            echo "::error::dispatcher integration suite did not run and pass"; exit 1; }
+
+      # Mission 001 (#5088): observation record + same-transaction event against the
+      # same disposable DB. A separate step, AFTER the dispatcher suite, because its
+      # beforeAll applies migration 113 (widens the outbox event CHECK);
+      # running both files in parallel on one database would race that DDL.
+      - name: Observation store suite (must RUN, not skip)
+        if: steps.changes.outputs.outbox == 'true'
+        working-directory: mira-hub
+        run: |
+          set -euo pipefail
+          node node_modules/vitest/vitest.mjs run \
+            --config vitest.integration.config.ts \
+            src/capabilities/observations/__tests__/observations.integration.test.ts \
+            2>&1 | tee /tmp/observations.out
+          sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' /tmp/observations.out > /tmp/observations.plain
+          if grep -qiE "no test files found" /tmp/observations.plain; then
+            echo "::error::no test file matched — the gate proved nothing"; exit 1
+          fi
+          if grep -qE "Tests +[0-9]+ skipped" /tmp/observations.plain; then
+            echo "::error::observation suite SKIPPED (TEST_DATABASE_URL unset?) — the gate proved nothing"; exit 1
+          fi
+          grep -qE "Tests +[1-9][0-9]* passed" /tmp/observations.plain || {
+            echo "::error::could not confirm a positive passing test count"; exit 1; }
+          grep -qE "✓ src/capabilities/observations/__tests__/observations\.integration\.test\.ts" /tmp/observations.plain || {
+            echo "::error::observation integration suite did not run and pass"; exit 1; }
+
+      - name: Work-order request outbox suite (must RUN, not skip)
+        if: steps.changes.outputs.outbox == 'true'
+        working-directory: mira-hub
+        run: |
+          set -euo pipefail
+          node node_modules/vitest/vitest.mjs run \
+            --config vitest.integration.config.ts \
+            src/capabilities/living-sheet/__tests__/request-work-order-outbox.integration.test.ts \
+            src/capabilities/living-sheet/__tests__/migration-order.integration.test.ts \
+            2>&1 | tee /tmp/wo-request.out
+          sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' /tmp/wo-request.out > /tmp/wo-request.plain
+          if grep -qiE "no test files found" /tmp/wo-request.plain; then
+            echo "::error::no test file matched — the gate proved nothing"; exit 1
+          fi
+          if grep -qE "Tests +[0-9]+ skipped" /tmp/wo-request.plain; then
+            echo "::error::work-order request suite SKIPPED (TEST_DATABASE_URL unset?) — the gate proved nothing"; exit 1
+          fi
+          grep -qE "Tests +[1-9][0-9]* passed" /tmp/wo-request.plain || {
+            echo "::error::could not confirm a positive passing test count"; exit 1; }
+          grep -qE "✓ src/capabilities/living-sheet/__tests__/request-work-order-outbox\.integration\.test\.ts" /tmp/wo-request.plain || {
+            echo "::error::work-order request outbox suite did not run and pass"; exit 1; }
+          # Six order/population cases plus the113-only rollback: a partial skip must fail.
+          grep -qE "✓ src/capabilities/living-sheet/__tests__/migration-order\.integration\.test\.ts \(7 tests\)" /tmp/wo-request.plain || {
+            echo "::error::migration-order suite did not run and pass"; exit 1; }
 
   manual-search-quota-pg:
     name: Manual-search quota caps (disposable Postgres, migration 103)
@@ -1750,6 +1997,63 @@ jobs:
           grep -qE "(^|[^0-9])[1-9][0-9]* passed" /tmp/quota-pg.plain || {
             echo "::error::could not confirm a positive passing test count"; exit 1; }
 
+  ontology-db-contract:
+    name: Ontology bench contract (disposable Postgres; must RUN, not skip)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: testpw
+          POSTGRES_DB: mira_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgres://postgres:testpw@127.0.0.1:5432/mira_test
+      MIRA_TEST_DB_CONFIRM: DISPOSABLE
+      MIRA_INTEGRATION_EXTRA_MIGRATIONS: "018_relationship_proposals.sql,021_namespace_builder.sql,028_drives_relationship_type.sql,032_inferred_relationship_types.sql,038_relationship_type_asset_graph.sql,043_has_work_order_relationship_type.sql,050_kg_relationships_proposal_id.sql"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      # Always run: these real-database contracts are excluded from Hub unit CI.
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: package.json
+
+      - name: Install mira-hub dependencies
+        working-directory: mira-hub
+        run: bun install --frozen-lockfile
+
+      - name: Apply the integration schema
+        working-directory: mira-hub
+        run: node scripts/setup-integration-db.mjs
+      - name: Ontology database contract (must RUN, not skip)
+        working-directory: mira-hub
+        run: |
+          set -euo pipefail
+          node node_modules/vitest/vitest.mjs run \
+            --config vitest.integration.config.ts \
+            tests/integration/ontology/ \
+            2>&1 | tee "${RUNNER_TEMP}/ontology.out"
+          sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' "${RUNNER_TEMP}/ontology.out" > "${RUNNER_TEMP}/ontology.plain"
+          if grep -qiE "no test files found" "${RUNNER_TEMP}/ontology.plain"; then
+            echo "::error::no test file matched — the gate proved nothing"; exit 1
+          fi
+          if grep -qE "Tests +.*[0-9]+ skipped" "${RUNNER_TEMP}/ontology.plain"; then
+            echo "::error::ontology database suite SKIPPED — skipped is not passed"; exit 1
+          fi
+          grep -qE "Tests +[1-9][0-9]* passed" "${RUNNER_TEMP}/ontology.plain" || {
+            echo "::error::could not confirm a positive passing test count"; exit 1; }
+          for f in bench-context-contract bench-notebook-chat-route bench-notebook-source-scope bench-pilot-live-evidence; do
+            grep -qE "✓ tests/integration/ontology/${f}\.integration\.test\.ts" "${RUNNER_TEMP}/ontology.plain" || {
+              echo "::error::${f} did not run and pass"; exit 1; }
+          done
+
   ci-gate:
     name: CI Gate
     runs-on: ubuntu-latest
@@ -1765,6 +2069,8 @@ jobs:
       - mira-hub-unit
       - turn-lifecycle-reconciliation
       - manual-search-quota-pg
+      - notebook-event-outbox-pg
+      - ontology-db-contract
       - mobile-unit-tests
       - mira-web-pack-tests
       - architecture-check
@@ -1793,6 +2099,8 @@ jobs:
           HUB_UNIT_RESULT: ${{ needs.mira-hub-unit.result }}
           LIFECYCLE_RECON_RESULT: ${{ needs.turn-lifecycle-reconciliation.result }}
           QUOTA_PG_RESULT: ${{ needs.manual-search-quota-pg.result }}
+          OUTBOX_PG_RESULT: ${{ needs.notebook-event-outbox-pg.result }}
+          ONTOLOGY_DB_RESULT: ${{ needs.ontology-db-contract.result }}
           MOBILE_UNIT_RESULT: ${{ needs.mobile-unit-tests.result }}
           WEB_PACK_RESULT: ${{ needs.mira-web-pack-tests.result }}
           ARCH_RESULT: ${{ needs.architecture-check.result }}
@@ -1834,6 +2142,8 @@ jobs:
           require_success turn-lifecycle-reconciliation "$LIFECYCLE_RECON_RESULT"
           # #4160 S4: same shape — step-level paths filter, never job-level skipped.
           require_success manual-search-quota-pg "$QUOTA_PG_RESULT"
+          require_success notebook-event-outbox-pg "$OUTBOX_PG_RESULT"
+          require_success ontology-db-contract "$ONTOLOGY_DB_RESULT"
           # Added 2026-09-19: mobile-unit-tests was never in `needs` NOR read
           # here, so a red mobile suite could not fail the merge (observed on
           # #3837: "Mobile Unit Tests" FAIL while CI Gate was green). Same shape

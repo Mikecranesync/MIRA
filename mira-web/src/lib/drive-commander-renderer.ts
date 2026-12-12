@@ -24,6 +24,7 @@
  * NO Pro pack data is emitted into the free DOM. Every claim is cited from the pack;
  * nothing is generic-AI-generated.
  */
+import { loadCapabilities } from "../capabilities/marketing-claims/index.js";
 import type { DrivePackDisplay, FaultView, ParameterCard } from "./drive-pack-data.js";
 import {
   getFaultEntry,
@@ -34,12 +35,6 @@ import {
 } from "./drive-pack-data.js";
 
 const BASE_URL = "https://factorylm.com";
-// Live checkout: /api/checkout/session dispatches on ?product= and falls back
-// to /pricing?product=drive-commander-pro until STRIPE_DRIVE_COMMANDER_PRICE_ID
-// is provisioned in Doppler factorylm/prd.
-const PRICING_HREF = "/api/checkout/session?product=drive-commander-pro";
-const WAITLIST_HREF =
-  "mailto:hello@factorylm.com?subject=Drive%20Commander%20Pro%20interest";
 
 function escHtml(s: string): string {
   return s
@@ -199,13 +194,59 @@ function pageHead(title: string, description: string, canonical: string, jsonLd?
   <style>${STYLE}</style>`;
 }
 
+const ORG_PUBLISHER_LD = {
+  "@type": "Organization",
+  "@id": `${BASE_URL}/#organization`,
+  name: "FactoryLM",
+  url: `${BASE_URL}/`,
+};
+
+const MIRA_SOFTWARE_LD = {
+  "@type": "SoftwareApplication",
+  "@id": `${BASE_URL}/mira#software`,
+  name: "MIRA by FactoryLM",
+  url: `${BASE_URL}/mira`,
+};
+
+function dcBreadcrumbLd(trail: { name: string; url: string }[]): object {
+  return {
+    "@type": "BreadcrumbList",
+    itemListElement: trail.map((item, i) => ({
+      "@type": "ListItem",
+      position: i + 1,
+      name: item.name,
+      item: item.url,
+    })),
+  };
+}
+
+function canonicalGuideCallout(pack: DrivePackDisplay): string {
+  const guideLinks: Record<string, { href: string; label: string }> = {
+    "powerflex-525": {
+      href: "/powerflex-525-fault-codes",
+      label: "PowerFlex 525 complete fault-code guide (520-UM001O-EN-E)",
+    },
+    "siemens-g120": {
+      href: "/siemens-sinamics-g120-fault-codes",
+      label: "Siemens SINAMICS G120 / G120C complete fault-code guide",
+    },
+  };
+  const match = guideLinks[pack.modelSlug];
+  return `<div class="callout" style="margin-top:16px">Part of <strong>MIRA by FactoryLM</strong> &mdash; ${
+    match
+      ? `see the <a href="${match.href}">${escHtml(match.label)}</a> or `
+      : ""
+  }browse all <a href="/equipment">OEM equipment guides</a>.</div>`;
+}
+
 const NAV = `<nav id="main-nav" role="navigation" aria-label="Main navigation">
     <div class="nav-inner">
       <a href="/" class="nav-logo" aria-label="FactoryLM home">FactoryLM</a>
       <ul class="nav-links" role="list">
+        <li><a href="/mira">MIRA</a></li>
+        <li><a href="/equipment">Equipment Guides</a></li>
         <li><a href="/drive-commander/powerflex-525">Drive Commander</a></li>
         <li><a href="/blog">Blog</a></li>
-        <li><a href="/cmms">CMMS</a></li>
       </ul>
     </div>
   </nav>`;
@@ -213,12 +254,14 @@ const NAV = `<nav id="main-nav" role="navigation" aria-label="Main navigation">
 const FOOTER = `<footer role="contentinfo"><div class="inner"><div class="footer-inner">
     <a href="/" class="nav-logo" aria-label="FactoryLM home">FactoryLM</a>
     <ul class="footer-links" role="list">
+      <li><a href="/mira">MIRA</a></li>
+      <li><a href="/equipment">Equipment Guides</a></li>
       <li><a href="/drive-commander/powerflex-525">Drive Commander</a></li>
       <li><a href="/">Home</a></li>
-      <li><a href="mailto:hello@factorylm.com">Contact</a></li>
+      <li><a href="mailto:mike@factorylm.com">Contact</a></li>
     </ul>
   </div>
-  <p class="muted" style="margin-top:16px">Drive Commander is a read-only diagnostic product from FactoryLM, grounded by the MIRA knowledge layer. Answers are cited from OEM manuals — not generic AI.</p>
+  <p class="muted" style="margin-top:16px">Drive Commander is a read-only VFD diagnostic tool inside MIRA by FactoryLM. Answers are cited from OEM manuals — not generic AI.</p>
   </div></footer>`;
 
 function provBadge(pack: DrivePackDisplay): string {
@@ -228,9 +271,8 @@ function provBadge(pack: DrivePackDisplay): string {
 }
 
 function waitlistCTA(): string {
-  // Lead price is $197/yr annual (locked 2026-09-05). Monthly is not the primary offer.
-  return `<a class="cta" href="${PRICING_HREF}" data-cta="dc-pro-annual"><small>Individual technician license</small>Unlock Drive Commander Pro &mdash; $197/yr &rarr;</a>
-    <p class="price-note">Annual plan &middot; cancel anytime &middot; 30-day money-back guarantee</p>`;
+  const data = loadCapabilities();
+  return `<a class="cta" href="${escAttr(data.contact.href)}" data-cta="dc-pro-talk"><small>Drive Commander Pro</small>${escHtml(data.contact.cta)} &rarr;</a>`;
 }
 
 // The Pro teaser. IMPORTANT: no real pack data (no value tables, no full param
@@ -290,16 +332,28 @@ export function renderDriveLandingPage(
     (a, b) => Number(b.hasDetail) - Number(a.hasDetail),
   );
   const detailCount = faults.filter((f) => f.hasDetail).length;
-  const title = `${product} Fault Codes & Troubleshooting | Drive Commander`;
-  const description = `Look up any ${product} fault code and get the meaning plus the cited parameters to check — straight from the OEM manual, not generic AI. Free fault lookup from Drive Commander.`;
+  const title = `${product} Fault Codes & Troubleshooting | Drive Commander — MIRA by FactoryLM`;
+  const description = `Look up any ${product} fault code and get the meaning plus the cited parameters to check — straight from the OEM manual, not generic AI. Free fault lookup from Drive Commander — MIRA by FactoryLM.`;
   const jsonLd = {
     "@context": "https://schema.org",
-    "@type": "TechArticle",
-    headline: title,
-    about: `${product} VFD fault codes`,
-    description,
-    url: canonical,
-    isPartOf: { "@type": "WebSite", name: "FactoryLM" },
+    "@graph": [
+      {
+        "@type": "TechArticle",
+        headline: title,
+        about: `${product} VFD fault codes`,
+        description,
+        url: canonical,
+        citation: pack.manualDoc,
+        author: ORG_PUBLISHER_LD,
+        publisher: ORG_PUBLISHER_LD,
+        isPartOf: MIRA_SOFTWARE_LD,
+      },
+      dcBreadcrumbLd([
+        { name: "Home", url: `${BASE_URL}/` },
+        { name: "Equipment Guides", url: `${BASE_URL}/equipment` },
+        { name: `${product} Drive Commander`, url: canonical },
+      ]),
+    ],
   };
 
   // Every chip carries a consistent tag — no empty trailing spans.
@@ -320,7 +374,7 @@ export function renderDriveLandingPage(
           Your receipt is on its way from Stripe. Pro unlocks the full cited pack for this
           drive: value/setting tables, wiring &amp; I/O checks, reset workflow, and
           Ask-MIRA follow-ups. Reply to the receipt email or write
-          <a href="mailto:hello@factorylm.com">hello@factorylm.com</a> and we'll finish
+          <a href="mailto:mike@factorylm.com">mike@factorylm.com</a> and we'll finish
           your account setup within one business day.</div></div>`
       : opts?.checkout === "cancelled"
         ? `<div class="checkout-note" role="status">Checkout cancelled &mdash; no charge was made.
@@ -336,12 +390,12 @@ export function renderDriveLandingPage(
 <body>
   ${NAV}
   <main id="main-content"><div class="inner">
-    <div class="breadcrumb"><a href="/">Home</a> <span>&rsaquo;</span> Drive Commander <span>&rsaquo;</span> ${escHtml(product)}</div>
+    <div class="breadcrumb"><a href="/">Home</a> <span>&rsaquo;</span> <a href="/equipment">Equipment Guides</a> <span>&rsaquo;</span> Drive Commander <span>&rsaquo;</span> ${escHtml(product)}</div>
     ${checkoutBanner}
     <section class="hero">
-      <div class="section-label">Drive Commander &middot; ${escHtml(product)}</div>
+      <div class="section-label">MIRA by FactoryLM &middot; Drive Commander &middot; ${escHtml(product)}</div>
       <h1 class="dc-h1">${escHtml(product)} fault codes, decoded for the technician in front of the drive.</h1>
-      <p class="dc-lede">Search a fault code. Get what it means and the exact parameters to check &mdash; every answer cited to the ${escHtml(
+      <p class="dc-lede">Search a fault code. Get what it means and the exact parameters to check &mdash; each lookup cited to the ${escHtml(
         pack.family.series,
       )} manual. No PDF hunting, no generic AI guesses.</p>
       <div style="margin-bottom:8px">${provBadge(pack)}</div>
@@ -353,6 +407,7 @@ export function renderDriveLandingPage(
         <button type="submit"
           style="padding:8px 18px;border-radius:6px;background:var(--fl-accent);color:#fff;border:none;cursor:pointer;font-size:1rem;font-weight:600">Look up fault</button>
       </form>
+      ${canonicalGuideCallout(pack)}
     </section>
 
     <section class="block">
@@ -398,16 +453,28 @@ export function renderFaultPage(pack: DrivePackDisplay, fault: FaultView): strin
   const canonical = `${BASE_URL}/drive-commander/${pack.modelSlug}/faults/${fault.display}`;
   const product = productName(pack);
   const params = getParametersForFault(pack, fault.key);
-  const title = `${product} Fault ${fault.display} — ${fault.name} | Drive Commander`;
-  const description = `${product} fault ${fault.display} means "${fault.name}". See the cited parameters to check, straight from the ${pack.family.series} manual. Free lookup from Drive Commander.`;
+  const title = `${product} Fault ${fault.display} — ${fault.name} | MIRA by FactoryLM`;
+  const description = `${product} fault ${fault.display} means "${fault.name}". See the cited parameters to check, straight from the ${pack.family.series} manual. Free lookup from Drive Commander — MIRA by FactoryLM.`;
   const jsonLd = {
     "@context": "https://schema.org",
-    "@type": "TechArticle",
-    headline: `${product} Fault ${fault.display} — ${fault.name}`,
-    description,
-    url: canonical,
-    citation: pack.manualDoc,
-    isPartOf: { "@type": "WebSite", name: "FactoryLM" },
+    "@graph": [
+      {
+        "@type": "TechArticle",
+        headline: `${product} Fault ${fault.display} — ${fault.name}`,
+        description,
+        url: canonical,
+        citation: pack.manualDoc,
+        author: ORG_PUBLISHER_LD,
+        publisher: ORG_PUBLISHER_LD,
+        isPartOf: MIRA_SOFTWARE_LD,
+      },
+      dcBreadcrumbLd([
+        { name: "Home", url: `${BASE_URL}/` },
+        { name: "Equipment Guides", url: `${BASE_URL}/equipment` },
+        { name: product, url: `${BASE_URL}/drive-commander/${pack.modelSlug}` },
+        { name: fault.display, url: canonical },
+      ]),
+    ],
   };
 
   const faultEntry = getFaultEntry(pack, fault.key);
@@ -459,6 +526,7 @@ export function renderFaultPage(pack: DrivePackDisplay, fault: FaultView): strin
 
     <section class="block">
       ${free}
+      ${canonicalGuideCallout(pack)}
     </section>
 
     <section class="block">
@@ -472,7 +540,7 @@ export function renderFaultPage(pack: DrivePackDisplay, fault: FaultView): strin
 
 export function renderFaultNotFound(pack: DrivePackDisplay, code: string): string {
   const product = productName(pack);
-  const title = `Fault "${escHtml(code)}" not found — ${product} | Drive Commander`;
+  const title = `Fault "${escHtml(code)}" not found — ${product} | MIRA by FactoryLM`;
   const canonical = `${BASE_URL}/drive-commander/${pack.modelSlug}`;
   return `<!DOCTYPE html>
 <html lang="en"><head>${pageHead(
@@ -505,16 +573,28 @@ export function renderParameterPage(pack: DrivePackDisplay, param: ParameterCard
   const canonical = `${BASE_URL}/drive-commander/${pack.modelSlug}/parameters/${param.parameter_id}`;
   const product = productName(pack);
   const relFaults = getFaultsForParameter(pack, param);
-  const title = `${product} Parameter ${param.parameter_id} — ${param.name} | Drive Commander`;
-  const description = `${product} parameter ${param.parameter_id} (${param.name}): what it does, cited to the ${pack.family.series} manual. Free reference from Drive Commander.`;
+  const title = `${product} Parameter ${param.parameter_id} — ${param.name} | MIRA by FactoryLM`;
+  const description = `${product} parameter ${param.parameter_id} (${param.name}): what it does, cited to the ${pack.family.series} manual. Free reference from Drive Commander — MIRA by FactoryLM.`;
   const jsonLd = {
     "@context": "https://schema.org",
-    "@type": "TechArticle",
-    headline: `${product} Parameter ${param.parameter_id} — ${param.name}`,
-    description,
-    url: canonical,
-    citation: pack.manualDoc,
-    isPartOf: { "@type": "WebSite", name: "FactoryLM" },
+    "@graph": [
+      {
+        "@type": "TechArticle",
+        headline: `${product} Parameter ${param.parameter_id} — ${param.name}`,
+        description,
+        url: canonical,
+        citation: pack.manualDoc,
+        author: ORG_PUBLISHER_LD,
+        publisher: ORG_PUBLISHER_LD,
+        isPartOf: MIRA_SOFTWARE_LD,
+      },
+      dcBreadcrumbLd([
+        { name: "Home", url: `${BASE_URL}/` },
+        { name: "Equipment Guides", url: `${BASE_URL}/equipment` },
+        { name: product, url: `${BASE_URL}/drive-commander/${pack.modelSlug}` },
+        { name: param.parameter_id, url: canonical },
+      ]),
+    ],
   };
 
   const faultsBlock = relFaults.length
@@ -556,6 +636,7 @@ export function renderParameterPage(pack: DrivePackDisplay, param: ParameterCard
         ${param.purpose ? `<div class="p-purpose">${escHtml(param.purpose)}</div>` : ""}
         ${citeBlock(param)}
       </div>
+      ${canonicalGuideCallout(pack)}
     </section>
 
     ${faultsBlock}
@@ -571,7 +652,7 @@ export function renderParameterPage(pack: DrivePackDisplay, param: ParameterCard
 
 export function renderParameterNotFound(pack: DrivePackDisplay, pid: string): string {
   const product = productName(pack);
-  const title = `Parameter "${escHtml(pid)}" not found — ${product} | Drive Commander`;
+  const title = `Parameter "${escHtml(pid)}" not found — ${product} | MIRA by FactoryLM`;
   const canonical = `${BASE_URL}/drive-commander/${pack.modelSlug}`;
   return `<!DOCTYPE html>
 <html lang="en"><head>${pageHead(

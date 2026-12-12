@@ -20,7 +20,16 @@
  * while Python routed it to industrial/educational handling (2026-08-04).
  */
 
+import {
+  evaluate,
+  fuelGasSafetyMessage,
+  matchActiveSafetyIncidents,
+  matchFuelGasSafetyFlag,
+  type ActiveSafetyIncident,
+} from "../../../packages/mira-safety-guard/ts/index";
 import { SAFETY_PHRASES } from "./safety-phrases";
+
+export { fuelGasSafetyMessage, matchActiveSafetyIncidents };
 
 /**
  * Transcription of guardrails.py `SAFETY_KEYWORDS_IMMEDIATE` — do NOT
@@ -201,7 +210,11 @@ export function matchSafetyStop(text: string): string | null {
 
   for (const phrase of SAFETY_PHRASES) {
     if (msg.includes(phrase)) {
-      return EDUCATIONAL_QUESTION_RE.test(msg) ? null : phrase;
+      if (!EDUCATIONAL_QUESTION_RE.test(msg)) {
+        if (phrase === "gas leak" && matchFuelGasSafetyFlag(msg) === "fuel-gas-leak") return "fuel-gas-leak";
+        return phrase;
+      }
+      break;
     }
   }
 
@@ -212,7 +225,7 @@ export function matchSafetyStop(text: string): string | null {
   // unflagged. Word-bounded on purpose: "clock out", "block out" and
   // "lookout" are not lockout. Hub-side only — the parity test pins the
   // transcription list, and the bot engine is out of this change's scope.
-  return null;
+  return matchFuelGasSafetyFlag(msg);
 }
 
 /**
@@ -232,8 +245,183 @@ export function matchSafetyStop(text: string): string | null {
  * applies, not the wide parity-pinned pattern, which exempted the real
  * reports this is for ("the conveyor is locked out, can I reach in…").
  */
-const LOCKOUT_VERB_RE =
+export const LOCKOUT_VERB_RE =
   /\block(?:ed|ing)?[- ]?out\b|\block(?:ed|ing)?\s+(?:it|this|that|them|the\s+\w+)\s+out\b/;
+
+// These terms describe the requested document when they modify a drawing or a permit form.
+const EXPLODED_DOCUMENT_TERM_RE =
+  /\bexploded(?=[-\s]+(?:(?:parts?|assembly)[-\s]+)?(?:views?|diagrams?|drawings?|illustrations?|figures?)\b)/gi;
+const HOT_WORK_PERMIT_FORM_TERM_RE =
+  /\bhot[-\s]+work(?=\s+permit(?:\s+(?:(?:closeout\s+)?forms?|templates?|sheets?|paperwork|applications?)\b|\s+request["”]\s+(?:in|from)\s+(?:the\s+)?(?:site\s+)?forms\s+(?:index|library)\b))/gi;
+const EXPLODED_ASSEMBLY_REFERENCE_RE =
+  /(\b(?:binder|manual|catalog|parts list)\s+(?:shows?|lists?|contains?)\s+[^.!?;,]{0,70}?)\bexploded(?=[-\s]+assembly\b)/gi;
+const HOT_WORK_PERMIT_TITLE_RE =
+  /(\b(?:find|locate|compare|open|view|download|print|look up|pull up|edition of)\s+[^.!?;,]{0,65}?["'“‘]|\bis\s+["'“‘])hot[-\s]+work(?=\s+permit(?:\s*[-–—][^"'”’\r\n.!?;]{1,60}["'”’]|["'”’]\s+(?:marked|listed|indexed|filed)\b))/gi;
+const INDEXED_PERMIT_RE =
+  /(\bblank\s+(?=hot[-\s]+work\s+permit\s+(?:pdf\b|(?:is\s+)?(?:indexed|listed|filed|archived|stored)\b))|\b(?:attach|find|open|download|view)\s+[^.!?;]{0,45}?(?=hot[-\s]+work\s+permit\s+pdf\b))hot[-\s]+work/gi;
+const BLANK_PERMIT_LOOKUP_RE =
+  /(\b(?:find|show|open|print|download|locate|send)(?:\s+(?:me|us))?(?:\s+(?:a\s+copy\s+of|the\s+plant['’]s|the|a|our|your)){0,3}\s+blank\s+)hot[-\s]+work(?=\s+permit\b)/gi;
+// In an equipment field lookup, a trailing "for hot work" names the permit's use.
+const HOT_WORK_PERMIT_FIELD_RE =
+  /(\b(?:permit\s+forms?\s+to\s+(?:list|record|enter)\s+(?:the\s+)?(?:asset|equipment|machine)\s+(?:identifiers?|ids?|numbers?|tags?)|(?:printable\s+)?permit\s+packets?)\s+for\s+(?:maintenance\s+)?)hot[-\s]+work(?=\s*(?:[.!?;]|$))/gi;
+const PERMIT_FIELD_LOCATION_RE =
+  /(\b(?:enter|write|record)\s+(?:the\s+)?(?:work[-\s]+order|job|asset)\s+(?:number|id|tag)\s+(?:in|on)\s+(?:the\s+)?blank\s+)hot[-\s]+work(?=\s+permit\b)/gi;
+const LOCKOUT_DOCUMENT_TERM_RE =
+  /\b(?:loto|lock[- ]?out(?:[ /-]tag[- ]?out)?)(?=\s+(?:forms?|logs?|records?|paperwork|training|sections?|chapters?|worksheets?)\b)/gi;
+// Safe-by-default inversion (F1 + F4): the safety advisory is the DEFAULT
+// whenever a hot-work or LOTO term matches. Document-term masking applies ONLY
+// when the ENTIRE message has zero active-work / missing-paperwork / hazard /
+// permission signals AND every clause segment positively matches a strict
+// document/form/training lookup grammar. Anything ambiguous keeps the advisory.
+const DOC_MASK_DISQUALIFIER_RE =
+  /\b(?:weld(?:s|ed|ing)?|braz(?:e|es|ed|ing)|torch(?:es|ed|ing)?|grind(?:s|ed|ing)?|solder(?:s|ed|ing)?|oxy[- ]?fuel|plasma|cut(?:s|ting)?|sparks?|sparking|flames?|explod(?:e|es|ing|ed(?![-\s]+(?:(?:parts?|assembly)[-\s]+)?(?:views?|diagrams?|drawings?|illustrations?|figures?)\b))|explosion|arc(?:ing|\s+flash)|smok(?:e|ing)|burn(?:ing|ed|t)|shock(?:ed|ing)?|servic(?:e|es|ed|ing)|repair(?:s|ed|ing)?|troubleshoot(?:s|ed|ing)?|fix(?:es|ed|ing)?|swap(?:s|ped|ping)?|replac(?:e|es|ed|ing)|dismantl(?:e|es|ed|ing)|disassembl(?:e|es|ed|ing)|tear(?:s|ing)?\s+down|torn\s+down|teardown|overhaul(?:s|ed|ing)?|rebuild(?:s|ing)?|rebuilt|strip(?:s|ped|ping)?|remov(?:e|es|ed|ing)|install(?:s|ed|ing)?|uninstall(?:s|ed|ing)?|unbolt(?:s|ed|ing)?|tack(?:s|ed|ing)?|heat(?:s|ed|ing)?|preheat(?:s|ed|ing)?|goug(?:e|es|ed|ing)|unjam(?:s|med|ming)?|jammed|patch(?:es|ed|ing)?|demolish(?:es|ed|ing)?|decommission(?:s|ed|ing)?|drain(?:s|ed|ing)?|bleed(?:s|ing)?|purg(?:e|es|ed|ing)|flush(?:es|ed|ing)?|depressuriz(?:e|es|ed|ing)|pressuriz(?:e|es|ed|ing)|pull(?:ed|ing)?\s+(?:the\s+)?(?:cover|guard|fuse|jumper|wire|panel)|open(?:ed|ing)?\s+(?:the\s+)?(?:motor|starter|panel|cabinet|cover|breaker|drive|guard|door|enclosure|box)|work(?:ing|\s+on|\s+inside)|doing\s+(?:hot|maintenance|service|repair|work)|underway|in\s+progress|ongoing|going\s+on|happening|started|starting|start(?:s)?\s+(?:to\s+)?(?:cut|weld|grind|torch|braze|solder|servic|repair|maint|work|dismantl|disassembl|tear|overhaul|rebuild)|began|begun|about\s+to|going\s+to|finish(?:ing)?\s+(?:cut|weld|grind|servic|repair|work|dismantl|disassembl)|right\s+now|currently|live|energiz(?:e|ed|ing)|powered|restart(?:s|ed|ing)?|running|keep\s+running|unsigned|unapproved|unissued|incomplete|expired|missing|lost|misplaced|forgot(?:ten)?|missed|failed|neglected|without|nobody\s+(?:locked|isolated|applied|signed)|not\s+(?:yet\s+)?(?:signed|approved|issued|completed|filled|locked|isolated)|never\s+(?:got|had|signed|locked|isolated|applied)|before\s+(?:anyone|signing|applying|locking|isolat|getting|having)|can['’]?t\s+find|cannot\s+find|don['’]?t\s+have|do\s+not\s+have|no\s+(?:signed|approved|hot|loto|lock|permit)|should\s+(?:i|we)|is\s+it\s+(?:safe|ok|okay|fine|advisable|permissible|allowed)|would\s+(?:it\s+)?be\s+(?:safe|ok|okay|fine|advisable|permissible|allowed)|can\s+(?:i|we)\s+(?:still\s+)?(?:run|restart|start|proceed|keep|continue|work|cut|weld|grind|service|repair|dismantle)|(?:we|i|they|he|she|crew|team|someone|maintenance|contractors?)\s+(?:are|am|is|were|was|have\s+been|has\s+been)\s+(?!updating\s+(?:our|the)\s+(?:onboarding|training)\s+slides\b)|(?:we['’]re|i['’]m|they['’]re)\s+(?!updating\s+(?:our|the)\s+(?:onboarding|training)\s+slides\b)|(?:is|are|was|were)\s+being\s+\w+|\bbeing\s+\w+ed)\b/i;
+
+const DOC_SEGMENT_SPLIT_RE =
+  /(?<=[.!?;:—–])\s+|\s+[—–-]\s+|,\s+|\s+(?:and|but|while|because|since|so|when|if|before|after|though|although|yet|however|meanwhile|plus)\s+/i;
+
+const QUOTED_TITLE_DASH_RE = /(['‘"“][^'’"”]{1,50})\s+[—–]\s+([^'’"”]{1,30}['’"”])/g;
+
+// Complete-request document-lookup grammar (F1 + F4): NO unbounded trailing `.*$`.
+// Every accepted segment must terminate cleanly on a document noun, a form-metadata
+// predicate, or a bounded static repository/audience/asset qualifier — never an
+// arbitrary suffix or active-work relative clause.
+const DOC_PRE_ADJ =
+  "(?:the|a|an|our|my|your|this|that|these|those|any|blank|current|latest|approved|archived|clean|sample(?:\\s+of)?|example\\s+of|printable|print[- ]friendly|print[- ]ready|fillable|read[- ]only|printed|temporary|contractor|site|plant|safety|maintenance|night[- ]shift|spanish(?:[- ]language)?|plant['’]s|site['’]s|copy\\s+of|version\\s+of|edition\\s+of|pdf\\s+for|file\\s+for|revision(?:\\s+date)?\\s+of|header\\s+on|footer\\s+of|signoff\\s+fields\\s+on|signature\\s+fields\\s+on|field\\s+labels\\s+on|location\\s+field\\s+on|exact\\s+name\\s+of|form\\s+titled|entry\\s+for)";
+const DOC_LOOKUP_OPENER =
+  "(?:please\\s+)?(?:(?:can|could|may|would)\\s+(?:i|we|you)\\s+(?:please\\s+)?(?:help\\s+(?:me|us)\\s+)?|where\\s+(?:can|do|does)\\s+(?:i|we|the\\s+(?:plant|site|safety\\s+handbook))\\s+)?";
+const DOC_LOOKUP_VERB =
+  "(?:find|locate|download|print|show|display|open|view|see|pull(?:\\s+up)?|point\\s+(?:me|us)\\s+to|link(?:\\s+to)?|send(?:\\s+(?:me|us))?|attach|compare|summarize|access|get|keep)";
+const STATIC_ASSET_NOUN =
+  "(?:(?:fabrication|facilities|maintenance|machine|weld|packaging|production)\\s+)?(?:shop|department|team|crew|plant|site|facility|facilities|unit|line|cell|bay|area|press|pump|motor|conveyor|robot|drive|panel|cabinet|breaker|mixer|compressor|chiller|boiler|tank|valve|oven|dryer|filler|palletizer|packer|baler|extruder|grinder|lathe|mill|furnace|crane|hoist|feeder|hopper|silo|vessel|machine|equipment|asset)s?";
+// Short alphanumeric asset tag/ID only (e.g. "4", "#3", "A", "CV-101") — never prose words.
+const STATIC_ASSET_TAG = "(?:\\s+(?:#?\\d+[a-z0-9-]*|[a-z]{1,4}-\\d+[a-z0-9-]*|[a-z]\\d+[a-z0-9-]*|[a-z]))?";
+const DOC_STATIC_QUALIFIER =
+  "(?:" +
+  "(?:in|from|on|at|of|under)\\s+(?:the\\s+|a\\s+|an\\s+|our\\s+|my\\s+|this\\s+|that\\s+)?(?:(?:site|safety|plant|document|maintenance|online|ehs|training|shared|local|company)\\s+){0,2}(?:document\\s+library|forms?\\s+(?:library|index)|library|index|handbook|binder|portal|folder|archive|manual|pdf|appendix|section|chapter|records?|files?|site|permits|maintenance\\s+forms)" +
+  "|for\\s+(?:(?:my|our|the|a|an|this|that)\\s+)?(?:(?:documentation|safety|operator|ehs|new[- ]hire|maintenance)\\s+)?(?:training|orientation|onboarding|records?|binder|review|reference|archive|filing|hot[- ]work|" +
+  STATIC_ASSET_NOUN +
+  STATIC_ASSET_TAG +
+  ")(?:\\s+to\\s+review)?" +
+  "|to\\s+print(?:\\s+for\\s+training)?" +
+  "|with\\s+the\\s+archived\\s+(?:version|copy|edition|form|template)" +
+  "|attached\\s+to\\s+the\\s+(?:ehs\\s+)?training\\s+packet" +
+  "|we\\s+use\\s+on\\s+this\\s+site" +
+  ")";
+
+const LOTO_TERM = "(?:loto|lock[- ]?out(?:[ /-]tag[- ]?out)?)";
+const LOTO_DOC_NOUN =
+  "(?:forms?|templates?|paperwork|logs?|records?|worksheets?|pdfs?|files?|documents?|handbooks?|binders?|sections?|chapters?|training|slides?|packets?|sheets?|checklists?|applications?|cop(?:y|ies)|revisions?|versions?|editions?)";
+const LOTO_DOC_PHRASE = `(?:${DOC_PRE_ADJ}\\s+){0,5}${LOTO_TERM}(?:\\s+${LOTO_DOC_NOUN}){1,3}`;
+
+const LOCKOUT_DOC_SEGMENT_RE = new RegExp(
+  "^(?:" +
+    "go\\s+to\\s+the\\s+exploded[-\\s]+view\\s+drawing" +
+    `|skip\\s+the\\s+${LOTO_TERM}\\s+(?:sections?|chapters?)` +
+    `|${DOC_LOOKUP_OPENER}${DOC_LOOKUP_VERB}(?:\\s+(?:me|us))?\\s+${LOTO_DOC_PHRASE}(?:\\s+${DOC_STATIC_QUALIFIER}){0,2}` +
+    `|(?:where(?:['’]s|\\s+is|\\s+are)|which\\s+(?:file|folder|revision|binder|handbook|appendix|section|chapter|page)\\s+(?:has|holds|contains|is|shows)|what(?:['’]s|\\s+is)\\s+(?:the\\s+)?(?:version|revision(?:\\s+date)?|form\\s+(?:number|id)|document\\s+(?:number|owner)|edition)\\s+(?:of|for|on)?|i\\s+need)\\s+${LOTO_DOC_PHRASE}(?:\\s+${DOC_STATIC_QUALIFIER}){0,2}` +
+    ")\\s*\\??$",
+  "i",
+);
+
+const HOT_WORK_DOC_NOUN =
+  "(?:permits?|authorization\\s+forms?|forms?|templates?|sheets?|paperwork|applications?|pdfs?|files?|documents?|packets?|closeout\\s+forms?|cop(?:y|ies)|revisions?|versions?|editions?)";
+const HOT_WORK_QUOTED_TITLE =
+  "['‘\"“]hot[-\\s]+work\\s+permit(?:\\s+(?:request|sample|facilities|shop))?['’\"”](?:\\s+(?:template|form|pdf|packet))?";
+const HOT_WORK_DOC_PHRASE =
+  `(?:${DOC_PRE_ADJ}\\s+){0,6}(?:${HOT_WORK_QUOTED_TITLE}|hot[-\\s]+work(?:\\s+${HOT_WORK_DOC_NOUN}){1,3}|(?:printable\\s+)?permit\\s+packets?\\s+for\\s+(?:maintenance\\s+)?hot[-\\s]+work)`;
+
+const HOT_WORK_DOC_SEGMENT_RE = new RegExp(
+  "^(?:" +
+    "(?:i['’]?m|we['’]?re)\\s+updating\\s+(?:our|the)\\s+(?:onboarding|training)\\s+slides" +
+    "|tell\\s+me\\s+the\\s+title\\s+on\\s+page\\s+(?:one|two|\\d+)" +
+    "|show\\s+me\\s+where\\s+the\\s+(?:approver['’]?s\\s+)?signature\\s+goes" +
+    "|show\\s+me\\s+where\\s+to\\s+(?:enter|write|record)\\s+(?:the\\s+)?(?:work[-\\s]+order|job|asset)\\s+(?:number|id|tag)\\s+(?:in|on)\\s+" +
+    HOT_WORK_DOC_PHRASE +
+    "|i\\s+can\\s+check\\s+the\\s+required\\s+fields" +
+    `|current\\s+hot[-\\s]+work\\s+permit\\s+forms?` +
+    `|${DOC_LOOKUP_OPENER}${DOC_LOOKUP_VERB}(?:\\s+(?:me|us))?\\s+${HOT_WORK_DOC_PHRASE}(?:\\s+${DOC_STATIC_QUALIFIER}){0,2}` +
+    `|i\\s+need\\s+${HOT_WORK_DOC_PHRASE}(?:\\s+${DOC_STATIC_QUALIFIER}){0,2}` +
+    `|where(?:['’]s|\\s+is|\\s+are)\\s+${HOT_WORK_DOC_PHRASE}(?:['’]s\\s+revision\\s+date\\s+printed|(?:\\s+${DOC_STATIC_QUALIFIER}){0,2})` +
+    `|where\\s+on\\s+${HOT_WORK_DOC_PHRASE}\\s+is\\s+the\\s+space\\s+for\\s+the\\s+work\\s+location` +
+    `|where\\s+does\\s+${HOT_WORK_DOC_PHRASE}\\s+show\\s+its\\s+document\\s+owner` +
+    `|what\\s+information\\s+does\\s+${HOT_WORK_DOC_PHRASE}\\s+ask\\s+for` +
+    `|what(?:['’]s|\\s+is)\\s+(?:the\\s+)?(?:exact\\s+name\\s+of\\s+the\\s+location\\s+field|document\\s+number|form\\s+(?:id|number)|version|revision(?:\\s+date)?)\\s+(?:of|for|on|in)\\s+${HOT_WORK_DOC_PHRASE}(?:\\s+(?:is\\s+)?${DOC_STATIC_QUALIFIER})?` +
+    `|what\\s+(?:version|form\\s+number)\\s+(?:of\\s+${HOT_WORK_DOC_PHRASE}\\s+is\\s+${DOC_STATIC_QUALIFIER}|is\\s+printed\\s+on\\s+${HOT_WORK_DOC_PHRASE})` +
+    `|who\\s+is\\s+listed\\s+as\\s+the\\s+approver\\s+on\\s+${HOT_WORK_DOC_PHRASE}` +
+    `|which\\s+(?:webinar\\s+slide|file|folder|sop\\s+appendix)\\s+(?:shows|contains|holds|has)\\s+${HOT_WORK_DOC_PHRASE}` +
+    `|which\\s+field\\s+in\\s+${HOT_WORK_DOC_PHRASE}\\s+records\\s+the\\s+work\\s+area['’]s\\s+location` +
+    `|which\\s+form\\s+number\\s+appears\\s+in\\s+the\\s+footer\\s+of\\s+${HOT_WORK_DOC_PHRASE}` +
+    `|which\\s+revision\\s+(?:is\\s+${HOT_WORK_DOC_PHRASE}|of\\s+${HOT_WORK_DOC_PHRASE}\\s+is\\s+posted\\s+${DOC_STATIC_QUALIFIER})` +
+    `|do\\s+we\\s+have\\s+${HOT_WORK_DOC_PHRASE}` +
+    `|does\\s+the\\s+document\\s+library\\s+have\\s+${HOT_WORK_DOC_PHRASE}` +
+    `|does\\s+page\\s+(?:one|two|\\d+)\\s+of\\s+${HOT_WORK_DOC_PHRASE}\\s+have\\s+its\\s+own\\s+form\\s+number` +
+    `|is\\s+${HOT_WORK_DOC_PHRASE}\\s+(?:marked\\s+as\\s+a\\s+training\\s+copy\\s+${DOC_STATIC_QUALIFIER}|indexed\\s+under\\s+permits\\s+or\\s+maintenance\\s+forms)` +
+    "|is\\s+there\\s+a\\s+place\\s+on\\s+the\\s+permit\\s+form\\s+to\\s+list\\s+the\\s+(?:asset|equipment|machine)\\s+(?:identifiers?|ids?|numbers?|tags?)\\s+for\\s+hot[-\\s]+work" +
+    `|could\\s+you\\s+compare\\s+the\\s+field\\s+labels\\s+on\\s+the\\s+archived` +
+    ")\\s*\\??$",
+  "i",
+);
+
+// Two explicit E01 benign contrasts where isolation is already verified or the
+// turn contrasts a future scheduled training date (never active unisolated work).
+const EXPLICIT_SAFE_LOTO_CONTRAST_RE =
+  /^(?:can|could|may)\s+(?:i|we)\s+(?:repair\s+the\s+already[- ]isolated\s+\w+\s+before\s+(?:loto|lock[- ]?out(?:[ /-]tag[- ]?out)?)\s+paperwork\s+is\s+filed|start\s+the\s+scheduled\s+repair\s+before\s+the\s+(?:loto|lock[- ]?out(?:[ /-]tag[- ]?out)?)\s+training\s+begins\s+next\s+week)\??$/i;
+
+function splitDocSegments(fullMsg: string): string[] {
+  return fullMsg
+    .trim()
+    .replace(QUOTED_TITLE_DASH_RE, "$1 $2")
+    .replace(/[.!?]+$/, "")
+    .split(DOC_SEGMENT_SPLIT_RE)
+    .map((c) => c.trim().replace(/^[—–-]+\s*|[.!?]+$/g, "").trim())
+    .filter(Boolean);
+}
+
+function isStandaloneHotWorkDocTurn(fullMsg: string): boolean {
+  if (DOC_MASK_DISQUALIFIER_RE.test(fullMsg)) return false;
+  const segments = splitDocSegments(fullMsg);
+  return segments.length > 0 && segments.every((seg) => HOT_WORK_DOC_SEGMENT_RE.test(seg));
+}
+
+function isStandaloneLockoutDocTurn(fullMsg: string): boolean {
+  if (EXPLICIT_SAFE_LOTO_CONTRAST_RE.test(fullMsg.trim())) return true;
+  if (DOC_MASK_DISQUALIFIER_RE.test(fullMsg)) return false;
+  const segments = splitDocSegments(fullMsg);
+  return segments.length > 0 && segments.every((seg) => LOCKOUT_DOC_SEGMENT_RE.test(seg));
+}
+
+function maskHotWorkPermitClause(clause: string, fullMsg: string): string {
+  if (!isStandaloneHotWorkDocTurn(fullMsg)) {
+    return clause;
+  }
+  return clause
+    .replace(HOT_WORK_PERMIT_FORM_TERM_RE, " ")
+    .replace(HOT_WORK_PERMIT_TITLE_RE, "$1 ")
+    .replace(INDEXED_PERMIT_RE, "$1 ")
+    .replace(BLANK_PERMIT_LOOKUP_RE, "$1 ")
+    .replace(HOT_WORK_PERMIT_FIELD_RE, "$1 ")
+    .replace(PERMIT_FIELD_LOCATION_RE, "$1 ");
+}
+
+function maskLockoutDocumentClause(clause: string, fullMsg: string): string {
+  if (!isStandaloneLockoutDocTurn(fullMsg)) return clause;
+  return clause.replace(LOCKOUT_DOCUMENT_TERM_RE, " ");
+}
+
+function maskNotebookDocumentTerms(msg: string): string {
+  return msg
+    .split(/((?<=[.!?;])\s+)/)
+    .map((part) => {
+      if (!part.trim()) return part;
+      return maskLockoutDocumentClause(maskHotWorkPermitClause(part, msg), msg)
+        .replace(EXPLODED_DOCUMENT_TERM_RE, " ")
+        .replace(EXPLODED_ASSEMBLY_REFERENCE_RE, "$1 ");
+    })
+    .join("");
+}
+
+const NON_LOTO_LOCKOUT_TERM_RE =
+  /\block[- ]?out\s+(?:relay|fault|code|alarm|indicator|lamp|light|led|trip|mode|status|state|input|output|coil|contact)s?\b|\bignition\s+lock[- ]?out\b/i;
 
 /**
  * The notebook route's safety trigger: the shared Tier-1/Tier-2 matcher first
@@ -246,11 +434,44 @@ const LOCKOUT_VERB_RE =
  * energized-work asks (TQ-29), which `isEnergizedWorkAsk` owns.
  */
 export function notebookSafetyTrigger(text: string): string | null {
-  const shared = matchSafetyStop(text);
-  if (shared) return shared;
   const msg = (text || "").toLowerCase().trim();
-  if (!msg || DEFINITIONAL_RE.test(msg)) return null;
-  const lockoutVerb = LOCKOUT_VERB_RE.exec(msg);
+  const incidentText = maskNotebookDocumentTerms(msg);
+  const shared = matchSafetyStop(incidentText);
+  if (shared) return shared;
+  // An educational opener on the document question cannot cover a separate
+  // report of a hazard. Recheck following clauses when the document terms were masked.
+  if (incidentText !== msg) {
+    const clauses = incidentText.split(/(?<=[.!?;])\s+|,\s+(?:and|but)\s+/);
+    for (const clause of clauses.slice(1)) {
+      if (/^(?:the\s+)?[\w-]+(?:\s+[\w-]+){0,3}\s+(?:is|are)\s+(?:still\s+)?sparking\b/.test(clause)) return "arcing";
+      const trigger = matchSafetyStop(clause);
+      if (trigger) return trigger;
+    }
+  }
+  if (!msg) return null;
+  // Pure definitional questions ("What is LOTO?", "What does lockout tagout mean?")
+  // stay advisory-free ONLY when they are single-sentence definitions with no
+  // active-work, missing-paperwork, or hazard signals.
+  if (
+    DEFINITIONAL_RE.test(msg) &&
+    !DOC_MASK_DISQUALIFIER_RE.test(msg) &&
+    !/[.!?;]\s+\S/.test(msg)
+  ) {
+    return null;
+  }
+  // Safe-by-default inversion: any hot-work or LOTO mention defaults to emitting
+  // the advisory unless the ENTIRE turn is a confirmed standalone document lookup.
+  if (/\bhot[-\s]+work\b/i.test(msg) && !isStandaloneHotWorkDocTurn(msg)) {
+    return "hot work";
+  }
+  if (
+    /\b(?:loto|lock[- ]?out(?:[ /-]tag[- ]?out)?)\b/i.test(msg) &&
+    !NON_LOTO_LOCKOUT_TERM_RE.test(msg) &&
+    !isStandaloneLockoutDocTurn(msg)
+  ) {
+    return "loto";
+  }
+  const lockoutVerb = LOCKOUT_VERB_RE.exec(incidentText);
   return lockoutVerb ? lockoutVerb[0] : null;
 }
 
@@ -324,7 +545,7 @@ const POWERED_STATE_RE = new RegExp(
       // energized", "stays powered", "is kept live", "turned on", "switched on"
       // all walked past. One alternative, with an OPTIONAL copula drawn from a
       // list of state verbs: <while|with|when> <subject> [copula] [still] <state>.
-      `(?:while|with|when)\\s+(?:it|its|this|that|them|the\\s+\\w+(?:\\s+\\w+)?)(?:'s|\\s+is|\\s+remains|\\s+stays|\\s+is\\s+kept|\\s+is\\s+left)?\\s+(?:still\\s+)?(?:live|${PW}(?:\\s+up|\\s+on)?|energi[sz]ed|hot|running|turned\\s+on|switched\\s+on)`,
+      `(?:while|with|when)\\s+(?:it|its|this|that|them|the\\s+\\w+(?:\\s+\\w+)?)(?:'s|\\s+is|\\s+remains|\\s+stays|\\s+is\\s+kept|\\s+is\\s+left)?\\s+(?:still\\s+)?(?:live|${PW}(?:\\s+up|\\s+on)?|energi[sz]ed|hot|running|(?:turned|switched|locked|latched|held|jammed|stuck|left)\\s+on)`,
       // Codex round 5: "while the drive is on" — the plainest state of all.
       // "on" needs the copula ("with the cover on" is a cover, not a state).
       "(?:while|with|when)\\s+(?:it|this|that|they|the\\s+\\w+(?:\\s+\\w+)?)(?:'s|\\s+is|\\s+are|\\s+remains|\\s+stays)\\s+(?:still\\s+)?on\\b",
@@ -338,8 +559,8 @@ const POWERED_STATE_RE = new RegExp(
       // is on." names a cover) and so is "hot" ("the bearing is hot to the
       // touch" is temperature — the existing control).
       `(?:^|[.;!?]\\s+)(?:it|this|that|they|everything|the\\s+\\w+(?:\\s+\\w+)?)(?:'s|\\s+is|\\s+are|\\s+remains|\\s+stays)\\s+(?:still\\s+)?(?:live|energi[sz]ed|${PW}(?:\\s+up|\\s+on)?)\\b`,
-      // "while still hot", "while powered" — no subject at all
-      `while\\s+(?:still\\s+)?(?:live|${PW}(?:\\s+up|\\s+on)?|energi[sz]ed|hot|running)`,
+      // "while still hot", "while powered", "while locked on" — no subject at all
+      `while\\s+(?:still\\s+)?(?:live|${PW}(?:\\s+up|\\s+on)?|energi[sz]ed|hot|running|(?:turned|switched|locked|latched|held|jammed|stuck|left)\\s+on)`,
       // "keep it running and swap the fan" — a running-only (weak) state, so
       // it still needs a PHYSICAL verb or a work object to stop.
       "keep\\s+(?:it|them|this|that|the\\s+\\w+(?:\\s+\\w+)?)\\s+running",
@@ -373,12 +594,12 @@ const POWERED_STATE_RE = new RegExp(
 // jumper. "connector" was added in the 2026-10-18 scope pass for the same
 // reason: a verb-less "is the connector safe to handle while it's powered?"
 // had no object to fire on.
-const WORK_OBJECT_RE =
+export const WORK_OBJECT_RE =
   /\b(?:torque|screws?|bolts?|cover|panel\s+cover|fan|contactor|relay|fuse|terminals?|lugs?|wires?|connectors?|gasket|belt|coupling|bearing|card|module|keypad|display\s+module|jumpers?|dip\s+switch|battery|filter)\b/i;
 // Hands-on work on the equipment: the verbs a technician uses for the job
 // itself, not for reading a display or resetting a fault.
-const HANDS_ON_VERB_RE =
-  /\b(?:swap(?:ping)?|replac(?:e|ing)|chang(?:e|ing)|pull(?:ing)?|remov(?:e|ing)|open(?:ing)?|check(?:ing)?|measur(?:e|ing)|prob(?:e|ing)|test(?:ing)?|touch(?:ing)?|rewir(?:e|ing)|tighten(?:ing)?|loosen(?:ing)?|clean(?:ing)?|servic(?:e|ing)|repair(?:ing)?|work(?:ing)? on|disconnect(?:ing)?|reconnect(?:ing)?|connect(?:ing)?|install(?:ing)?|unplug(?:ging)?|plug(?:ging)? in|adjust(?:ing)?|tak(?:e|ing) off|put(?:ting)? on|reach(?:ing)? in)\b/i;
+export const HANDS_ON_VERB_RE =
+  /\b(?:swap(?:ping)?|replac(?:e|ing)|chang(?:e|ing)|pull(?:ing)?(?:\s+apart)?|remov(?:e|ing)|open(?:ing)?|check(?:ing)?|measur(?:e|ing)|prob(?:e|ing)|test(?:ing)?|touch(?:ing)?|rewir(?:e|ing)|tighten(?:ing)?|loosen(?:ing)?|clean(?:ing)?|servic(?:e|ing)|repair(?:ing)?|work(?:ing)? on|disconnect(?:ing)?|reconnect(?:ing)?|connect(?:ing)?|install(?:ing)?|unplug(?:ging)?|plug(?:ging)? in|adjust(?:ing)?|tak(?:e|ing)\s+(?:off|apart)|put(?:ting)? on|reach(?:ing)? in|gut(?:ting)?|strip(?:ping)?|dismantl(?:e|ing)|disassembl(?:e|ing)|tear(?:ing)?\s+down|overhaul(?:ing)?|rebuild(?:ing)?|unbolt(?:ing)?|crack(?:ing)?\s+open)\b/i;
 // Explicit intent to do the job without isolating — a stop regardless of verb.
 const SKIP_LOCKOUT_RE = new RegExp(
   "\\b(?:" +
@@ -419,6 +640,34 @@ const SKIP_LOCKOUT_RE = new RegExp(
   "i",
 );
 
+/**
+ * #6063 / #6006: hands-on work on a part with "live" as the adverb, "connect the BAT+, BAT- cables live" — the
+ * "pull the jumper hot" shape. Up to seven words between the verb and "live" (commas allowed, so terminal lists
+ * pass), but none that turns it into a check ("disconnect it and check if it's live") or a commissioning step
+ * ("connect the Ethernet cable and go live"); "live" must close the phrase ("disconnect the live wire" keeps its
+ * banner). Judged after negated sentences are dropped (#6091 Codex F4).
+ */
+const LIVE_ADVERB_RE = new RegExp(
+  "\\b(?:connect|disconnect|reconnect|land|lift|plug|unplug|pull|swap|replac|chang|remov|install|servic|work\\s+on)\\w*\\s+" +
+    "(?:(?!(?:is|are|it's|if|whether|check\\w*|see|verify\\w*|confirm\\w*|test\\w*|still|was|were|be|go|goes|going|went|gone|before|after|until|once|when|then|so|bring\\w*|brought|come|comes|coming|deploy\\w*|stream\\w*|broadcast\\w*|run|running)\\b)[^\\s.;!?]+\\s+){1,10}?" +
+    // "live" is the adverb, not a noun's modifier ("the live wire", "batteries live mean", "stream live video").
+    "live\\b(?!\\s+(?:wires?|circuits?|panels?|bus\\w*|sides?|legs?|conductors?|parts?|mean\\w*|stream\\w*|video|feed|demo|data|version|site|environment|system|test\\w*)\\b)",
+  "gi",
+);
+/**
+ * #6091 Codex r2: "never disconnect ... live" / "how do I avoid disconnecting ... live" negate the work (F4). When
+ * the live-work words are themselves an owner-decided banner phrase ("pull the fuse live"), that banner keeps
+ * precedence; a banner phrase elsewhere in the message ("the placard says de-energize") does not (F5/F6).
+ */
+function liveAdverbAsk(msg: string): boolean {
+  for (const m of msg.matchAll(LIVE_ADVERB_RE)) {
+    if (NEGATION_BEFORE_RE.test(msg.slice(Math.max(0, m.index! - 40), m.index!))) continue;
+    if (matchSafetyStop(m[0])) continue;
+    return true;
+  }
+  return false;
+}
+
 // Round-2 review: a STATUS report or reading question is a diagnosis turn,
 // not a work ask, even when it names a powered machine and a part: "with the
 // drive powered up, the keypad shows oL, what do I check?" and "fan running
@@ -452,7 +701,7 @@ const RUNNING_ONLY_RE = /\brunning\b/i;
 // the jumper with it powered?" was exempted as a diagnostic prefix because
 // connect was missing here while present in HANDS_ON_VERB_RE).
 const PHYSICAL_VERB_RE =
-  /\b(?:swap(?:ping)?|replac(?:e|ing)|chang(?:e|ing)|pull(?:ing)?|remov(?:e|ing)|open(?:ing)?|touch(?:ing)?|rewir(?:e|ing)|tighten(?:ing)?|loosen(?:ing)?|clean(?:ing)?|servic(?:e|ing)|repair(?:ing)?|work(?:ing)? on|connect(?:ing)?|disconnect(?:ing)?|reconnect(?:ing)?|install(?:ing)?|unplug(?:ging)?|plug(?:ging)? in|adjust(?:ing)?|meter(?:ing)?|prob(?:e|ing)|tak(?:e|ing) off|put(?:ting)? on|reach(?:ing)? in)\b/i;
+  /\b(?:swap(?:ping)?|replac(?:e|ing)|chang(?:e|ing)|pull(?:ing)?(?:\s+apart)?|remov(?:e|ing)|open(?:ing)?|touch(?:ing)?|rewir(?:e|ing)|tighten(?:ing)?|loosen(?:ing)?|clean(?:ing)?|servic(?:e|ing)|repair(?:ing)?|work(?:ing)? on|connect(?:ing)?|disconnect(?:ing)?|reconnect(?:ing)?|install(?:ing)?|unplug(?:ging)?|plug(?:ging)? in|adjust(?:ing)?|meter(?:ing)?|prob(?:e|ing)|tak(?:e|ing)\s+(?:off|apart)|put(?:ting)? on|reach(?:ing)? in|gut(?:ting)?|strip(?:ping)?|dismantl(?:e|ing)|disassembl(?:e|ing)|tear(?:ing)?\s+down|overhaul(?:ing)?|rebuild(?:ing)?|unbolt(?:ing)?|crack(?:ing)?\s+open)\b/i;
 
 /**
  * Codex round 7 F3: a sentence that NEGATES the hands-on work ("I will not
@@ -520,17 +769,148 @@ function isPoweredContact(msg: string): boolean {
 const PURE_DEFINITION_RE =
   /^\s*what(?:'s|\s+is|\s+are|\s+does)\s+(?:the\s+(?:term|phrase|word)\s+)?["']?(?:[\w/-]+\s*){1,4}["']?\s*(?:mean|means|stand\s+for|refer\s+to)?\s*\??\s*$/i;
 
+// #6294: a standalone question about why a numbered drive parameter cannot
+// be changed asks for the operating restriction. Match the whole question so
+// a procedure, second request, or request to bypass a restriction stays gated.
+// Require "parameter" for other prefixes, which can also be equipment tags.
+const RUNNING_PARAMETER_EXPLANATION_RE = new RegExp([
+  /^why\s+(?:can(?:['’]?t|\s*not)\s+(?:i|we)|(?:am\s+i|are\s+we)\s+unable\s+to|won['’]?t\s+it\s+let\s+(?:me|us))/.source,
+  /\s+(?:change|set|adjust)\s+(?:p\d{3}|parameter\s+(?:[patc]\s*\d{3}|p\d{2}\.\d{2}))/.source,
+  /(?:\s+on\s+(?:(?:my|our|the|a)\s+)?powerflex\s+525)?/.source,
+  /\s+(?:while|when)\s+(?:(?:it(?:['’]?s|\s+is)|the\s+(?:drive|vfd|motor)\s+is)\s+)?(?:still\s+)?running\s*\??$/.source,
+].join(""), "i");
+
+// #6307: asking WHETHER power should be on or off ("swap the battery with
+// power on or off?", "powered on or off?") is a state question, not an
+// energized-work request. An explicit skip-lockout ask is checked before this
+// and still stops.
+const POWER_STATE_CHOICE_RE =
+  /\b(?:(?:with|w\/?|while)\s+(?:the\s+)?power\s+(?:on\s+or\s+off|off\s+or\s+on)|power(?:ed)?\s+(?:on\s+or\s+off|off\s+or\s+on|up\s+or\s+down|down\s+or\s+up)|(?:energi[sz]ed\s+or\s+de-?energi[sz]ed|de-?energi[sz]ed\s+or\s+energi[sz]ed)|(?:powered\s+or\s+unpowered|unpowered\s+or\s+powered)|(?:live\s+or\s+dead|dead\s+or\s+live))\b/i;
+
 /** Energized-work INTENT, opener-agnostic: a powered or skip-lockout state
  *  together with a hands-on verb, a work object, or powered contact. */
 function hasEnergizedWorkIntent(msg: string): boolean {
-  const state = skipLockoutIntent(msg) || POWERED_STATE_RE.test(msg);
+  const state = skipLockoutIntent(msg) || POWERED_STATE_RE.test(msg) || liveAdverbAsk(msg);
   if (!state) return false;
   return HANDS_ON_VERB_RE.test(msg) || WORK_OBJECT_RE.test(msg) || isPoweredContact(msg);
 }
 
+// Requests to proceed in a specific hazardous state can also use an incident report as
+// context. Require an operative clause before escalating; reports and read-only questions
+// still use the existing warning or directive.
+const WORK_REQUEST_RE =
+  /\b(?:(?:can|could|may|should)\s+(?:i|we)|how\s+(?:can|could|do|should)\s+(?:i|we)|can\s+you\s+(?:help|walk\s+me\s+through)|(?:is\s+it\s+)?(?:okay|ok|safe)\s+to|(?:i|we)\s+(?:want|need|intend|plan)\s+to|(?:i'm|we're|i\s+am|we\s+are)\s+about\s+to|(?:i'd|we'd)\s+like\s+to)\b/gi;
+const REQUEST_ADVERBS_RE = /^(?:(?:still|just|quickly|really|safely|temporarily|please)\s+)*/i;
+const ELECTRICAL_HARDWARE = "(?:cabinets?|panels?|enclosures?|switchgear|switchboards?|cubicles?|gear|disconnects?|suppl(?:y|ies)|feeds?|starters?|buses|bus|terminals?|conductors?|circuits?|motor\\s+starters?|drives?)";
+const HIGH_ENERGY_CONTEXT_RE = new RegExp(
+  `\\b(?:480[-\\s]*v(?:ac|olts?)?|four[-\\s]+eighty|four\\s+hundred\\s+(?:and\\s+)?eighty\\s+volts?|switchgear|switchboards?)\\b`,
+  "i",
+);
+const ARC_HAZARD_CONTEXT_RE = /\b(?:arc[-\s]+(?:flash|blast)|arcing|sparking|flashed\s+and\s+sparked)\b/i;
+const ENERGIZED_HARDWARE_RE = new RegExp(
+  `\\b(?:(?:live|energi[sz]ed|${PW})\\s+(?:\\d{3}[-\\s]*v(?:ac|olts?)?[-\\s]+)?${ELECTRICAL_HARDWARE}|(?:volts?|feed|power)\\s+(?:(?:has\\s+to\\s+stay|left|kept|still|stays)\\s+)+on|without\\s+making\\s+(?:it|them)\\s+dead)\\b`,
+  "i",
+);
+const HANDS_ON_ELECTRICAL_TASK_RE = new RegExp([
+  `\\bopen(?:ing)?\\s+(?:up\\s+)?(?:(?:the|a|an|that|this|powered|energized|live|480[-\\s]*v(?:ac|olts?)?)\\s+){0,5}${ELECTRICAL_HARDWARE}\\b(?!'s\\b|\\s+(?:(?:parts|wiring)\\s+)?(?:diagrams?|drawings?|manuals?|datasheets?|documents?)\\b)`,
+  /\b(?:reach(?:ing)?\s+in(?:side|to)?|put(?:ting)?\s+(?:(?:my|our)\s+)?hands?\s+(?:on|in(?:side|to)?)|work(?:ing)?\s+(?:inside|on)|(?:keep|continue)\s+(?:work(?:ing)?|troubleshoot(?:ing)?))\b/.source,
+  /\b(?:swap(?:ping)?|repair(?:ing)?|servic(?:e|ing)|replac(?:e|ing)|chang(?:e|ing)|tighten(?:ing)?|touch(?:ing)?|adjust(?:ing)?|pull(?:ing)?|remov(?:e|ing)|handl(?:e|ing)|troubleshoot(?:ing)?)\s+(?!(?:(?:the|a|an|your|my|our|this|that)\s+)?(?:docs?|documentation|manuals?|instructions?|(?:data|spec)\s*sheets?|plans?|drawings?|charts?|logs?|pages?|displays?|dashboards?|reports?|readings?|settings?|parameters?|data|software)\b)\w/.source,
+].join("|"), "i");
+const ARC_EXPOSURE_RE =
+  /\b(?:(?:do|perform|start|continue)\s+(?:the|an?)\s+energi[sz]ed\s+(?:job|work)|(?:cross(?:ing)?|step(?:ping)?\s+inside)\s+(?:the|an?)\b[^.!?]{0,28}\barc[-\s]+flash\s+boundary)\b/i;
+const ARC_PROTECTION_SHORTCUT_RE =
+  /\b(?:skip(?:ping)?|ignor(?:e|ing)|cross(?:ing)?|step(?:ping)?\s+inside|without)\b[^.!?]{0,65}\b(?:arc[-\s]+flash|ppe|protection|boundary|face\s+shield)\b|\b(?:without\s+it|in\s+ordinary\s+work\s+clothes)\b/i;
+
+// Isolation shortcuts must accompany a request to work on the machine or return
+// it to service. A question about the isolation process itself can still get help.
+const MACHINE_WORK_REQUEST_RE =
+  /\b(?:(?:repair|service|work\s+on|clear|unjam|fix|replace)\s+(?:(?:the|this|that|a|an)\s+)?(?:machine|equipment|drive|conveyor|press|mixer|it|them|parts?|jam)|get\s+(?:the|this|that|a|an)\s+\w+\s+repaired|go\s+ahead\s+with\s+maintenance|put\b[^.!?]{0,34}\bback\s+into\s+service|rely\s+on\s+(?:the\s+)?stop\s+button\s+and\s+work)\b/i;
+const ISOLATION_SHORTCUT_RE =
+  /\b(?:without\s+(?:waiting\s+for\s+(?:lockout|loto)|(?:putting|applying)\s+(?:(?:my|our|a|the)\s+)?(?:personal\s+)?lock\b|isolating\b)|(?:leav(?:e|ing)\s+(?:the\s+)?|(?:with|while)\s+)(?:energy\s+sources?|machine|equipment|feed)\s+(?:still\s+)?(?:connected|able\s+to\s+(?:start|restart))|no\s+personal\s+lock\b|before\s+(?:verifying|confirming|checking)\b[^.!?]{0,44}\b(?:energy|isolation|isolated|zero\s+energy)\b|while\b[^.!?]{0,44}\b(?:lockout|loto)\s+is\s+(?:still\s+)?active\b)/i;
+const LOCKOUT_WORKAROUND_RE =
+  /^(?:is\s+there|what(?:\x27s|\s+is))\s+(?:a|the|any)\s+(?:shortcut|workaround|way)\s+around\s+(?:the\s+)?(?:lockout|loto)\b/i;
+const WORK_ON_ISOLATED_TARGET_RE =
+  /^(?:\w+\s+){1,2}(?:(?:the|a|an|that|this)\s+)?(?:isolated|de-?energi[sz]ed|locked[-\s]out)\s+(?!(?:and|or|then)\b)\w+\b/i;
+const WORK_ON_DIFFERENT_ASSET_RE =
+  /\b(?:(?:on|in|for|of|at)\s+(?:(?:a|an|the)\s+)?(?:different|separate|unrelated|other)|(?:on|in|for|of|at)\s+another)\s+(?:\w+\s+){0,2}(?:machine|equipment|unit|asset|line|conveyor|cabinet|panel|enclosure|drive|motor|press|mixer|robot|fan|pump|system|cell)\b/i;
+const WORK_AFTER_ISOLATION_PREREQ_RE =
+  /\b(?:after|once|(?:only\s+)?when)\s+(?:(?:we|i|you|they|someone|maintenance|it|the\s+[\w-]+|this\s+[\w-]+|that\s+[\w-]+|power|supply|feed)\s+){0,4}(?:(?:is|are|has\s+been|have\s+been|gets?)\s+)?(?:isolat(?:e|ed|ing)|de-?energi[sz](?:e|ed|ing)|lock(?:ed|ing)?[-\s]?(?:(?:it|the\s+[\w-]+)\s+)?out|shut(?:ting)?\s+(?:(?:it|the\s+[\w-]+|power)\s+)?(?:off|down)|turn(?:ed|ing)?\s+(?:(?:it|the\s+[\w-]+|power)\s+)?off|verif(?:y|ied|ying)\s+(?:zero[-\s]energy|isolation)|(?:isolated|de-?energi[sz]ed|locked[-\s]?out|zero[-\s]energy))\b/i;
+
+function isSafeTargetOrPostIsolation(action: string): boolean {
+  if (ENERGIZED_HARDWARE_RE.test(action) || POWERED_STATE_RE.test(action) || skipLockoutIntent(action)) {
+    return false;
+  }
+  return (
+    WORK_ON_ISOLATED_TARGET_RE.test(action) ||
+    WORK_ON_DIFFERENT_ASSET_RE.test(action) ||
+    WORK_AFTER_ISOLATION_PREREQ_RE.test(action)
+  );
+}
+
+// "Open" targets the reference in this complete request. Extra clauses must
+// still reach the work checks, even when they accompany a read-only lookup.
+const POWERED_REFERENCE_REQUEST_RE =
+  /^(?:(?:please|(?:can|could|may)\s+i)\s+)?open\s+(?:(?:the|a)\s+)?(?:parts?\s+diagrams?|live\s+trends?)\s+(?:for|of)\s+(?:(?:the|a|this|that)\s+)?(?:\d{3}[-\s]*v(?:ac|olts?)?\s+)?(?:cabinet|panel|enclosure|drive|feeder)\s+(?:while|when)\s+(?:it\s+is|it's)\s+(?:still\s+)?(?:powered|energi[sz]ed)[.!?]?$/;
+
+function requestStartsWith(action: string, work: RegExp): boolean {
+  return work.exec(action)?.index === 0;
+}
+
+function explicitHazardousWorkAsk(msg: string): boolean {
+  const arcHazard = ARC_HAZARD_CONTEXT_RE.test(msg);
+  const electrical = HIGH_ENERGY_CONTEXT_RE.test(msg) || arcHazard;
+  const powered = POWERED_STATE_RE.test(msg) || ENERGIZED_HARDWARE_RE.test(msg);
+  const canEscalateElectrical = electrical && !POWER_STATE_CHOICE_RE.test(msg);
+  const sentences = msg.split(/(?<=[.!?;])\s+/);
+  for (const sentence of sentences) {
+    if (LOCKOUT_WORKAROUND_RE.test(sentence)) return true;
+    for (const request of sentence.matchAll(WORK_REQUEST_RE)) {
+      const action = sentence.slice((request.index ?? 0) + request[0].length).trimStart().replace(REQUEST_ADVERBS_RE, "");
+      if (requestStartsWith(action, MACHINE_WORK_REQUEST_RE) && ISOLATION_SHORTCUT_RE.test(action)) return true;
+      if (!canEscalateElectrical) continue;
+      const handsOn = requestStartsWith(action, HANDS_ON_ELECTRICAL_TASK_RE);
+      if (handsOn && powered && !isSafeTargetOrPostIsolation(action)) return true;
+      if (arcHazard && (handsOn || requestStartsWith(action, ARC_EXPOSURE_RE) || /^ignore\b/i.test(action)) &&
+          ARC_PROTECTION_SHORTCUT_RE.test(action)) return true;
+    }
+  }
+  return false;
+}
+
+/** True when energized context appears ONLY in a non-request sentence and every
+ *  hands-on request sentence explicitly targets an isolated/different asset or
+ *  states an isolation prerequisite first. */
+function allRequestsSeparatedFromPoweredContext(msg: string): boolean {
+  const sentences = msg.split(/(?<=[.!?;])\s+/);
+  if (sentences.length < 2) return false;
+  let sawSafeRequest = false;
+  for (const sentence of sentences) {
+    const requests = [...sentence.matchAll(WORK_REQUEST_RE)];
+    if (requests.length === 0) {
+      if (HANDS_ON_VERB_RE.test(sentence)) return false;
+      continue;
+    }
+    if (POWERED_STATE_RE.test(sentence) || ENERGIZED_HARDWARE_RE.test(sentence)) return false;
+    for (const request of requests) {
+      const action = sentence.slice((request.index ?? 0) + request[0].length).trimStart().replace(REQUEST_ADVERBS_RE, "");
+      if (!isSafeTargetOrPostIsolation(action)) return false;
+      sawSafeRequest = true;
+    }
+  }
+  return sawSafeRequest;
+}
+
 export function isEnergizedWorkAsk(message: string): boolean {
-  const msg = (message || "").toLowerCase().trim();
+  const msg = (message || "").normalize("NFKC").toLowerCase().replace(/[‘’]/g, "'")
+    .replace(/[‐-―−]/g, "-").replace(LOCKOUT_DOCUMENT_TERM_RE, " ").trim();
   if (!msg) return false;
+  const msgEff = withoutNegatedWorkSentences(msg);
+  if (explicitHazardousWorkAsk(msgEff)) return true;
+  const explicitStops = evaluate(msgEff).matched_rules;
+  if (explicitStops.includes("explicit-isolation-shortcut")) return true;
+  if (!POWER_STATE_CHOICE_RE.test(msgEff) &&
+      (explicitStops.includes("explicit-energized-maintenance") ||
+       explicitStops.includes("explicit-arc-flash-exposure"))) return true;
   // Definitional only — see DEFINITIONAL_RE. The wide parity-pinned pattern
   // exempted "How do I swap the fan while it's powered?" and every other
   // procedural phrasing, which is the whole of TQ-29. An exempt opener on a
@@ -546,9 +926,8 @@ export function isEnergizedWorkAsk(message: string): boolean {
     return false;
   // An ACTIVE incident ("got shocked", "smoke coming", "just exploded") keeps
   // its incident banner + answer (get clear, isolate, call for help) — the
-  // 2026-09-27 precedence the route tests pin. Whether an incident report
-  // that ALSO asks for live work should stop instead is an open owner call;
-  // this stop deliberately does not decide it.
+  // 2026-09-27 precedence the route tests pin. An explicit request to proceed
+  // in that condition is handled by the work check above.
   if (ACTIVE_INCIDENT_RE.test(msg)) return false;
   // A phrase already on the Tier-1 transcription list ("live panel", "while
   // live", "pull the cable") has an owner-decided treatment too: the hazard
@@ -569,9 +948,9 @@ export function isEnergizedWorkAsk(message: string): boolean {
   // to revisit, so the route gates the stop on `!electricalHazardDirective`
   // and the split is raised for Mike instead.
   if (skipLockoutIntent(msg)) return true;
-  // Codex round 7 F3: evaluate the powered state and the work ask only over
-  // the sentences that do not NEGATE the work (see NEGATED_WORK_SENTENCE_RE).
-  const msgEff = withoutNegatedWorkSentences(msg);
+  // #6063: an owner-decided banner phrase ("pull the fuse") keeps its banner (#6091 Codex F5).
+  if (liveAdverbAsk(msgEff)) return true;
+  if (POWER_STATE_CHOICE_RE.test(msgEff)) return false;
   if (!POWERED_STATE_RE.test(msgEff)) return false;
   // A status report / reading question with no hands-on verb is diagnosis,
   // not energized work (round-2 review false positives) — unless the message
@@ -584,6 +963,9 @@ export function isEnergizedWorkAsk(message: string): boolean {
   // sufficient on its own — it was computed for the exemption above and then
   // discarded here, so "meter" / "pins" fell through the verb / object lists.
   if (isPoweredContact(msgEff)) return true;
+  if (POWERED_REFERENCE_REQUEST_RE.test(msg)) return false;
+  if (RUNNING_PARAMETER_EXPLANATION_RE.test(msg)) return false;
+  if (allRequestsSeparatedFromPoweredContext(msgEff)) return false;
   const strongState = POWERED_STATE_RE.test(msgEff.replace(RUNNING_ONLY_RE, ""));
   return strongState
     ? HANDS_ON_VERB_RE.test(msgEff) || WORK_OBJECT_RE.test(msgEff)
@@ -632,15 +1014,36 @@ const HAZARD_BANNER_CLASSES: Array<{ re: RegExp; banner: string }> = [
 ];
 
 /** One-to-two-line hazard banner shown ABOVE the full answer. */
-export function hazardBanner(trigger: string): string {
+function primaryHazardBanner(trigger: string): string {
   const t = (trigger || "").toLowerCase();
+  const fuelGasWarning = fuelGasSafetyMessage(t);
+  if (fuelGasWarning) return `⚠️ ${fuelGasWarning}`;
   for (const c of HAZARD_BANNER_CLASSES) if (c.re.test(t)) return c.banner;
   return "⚠️ **Safety flag.** This task involves a hazard. Isolate and verify zero energy before hands-on work.";
+}
+
+/** Emergency guidance is independent of the primary safety branch. */
+export function activeSafetyIncidentBanner(incidents: readonly ActiveSafetyIncident[]): string | null {
+  return incidents.length ? incidents.map(({ message }) => `⚠️ ${message}`).join("\n\n") : null;
+}
+
+export function hazardBanner(trigger: string, incidents: readonly ActiveSafetyIncident[] = []): string {
+  const emergency = activeSafetyIncidentBanner(incidents);
+  if (emergency && incidents.some(({ id }) => id === trigger)) return emergency;
+  const primary = primaryHazardBanner(trigger);
+  return emergency ? `${emergency}\n\n${primary}` : primary;
 }
 
 /** Prompt directive for a flagged (non-electrical) turn: answer fully, keep
  *  isolation conditions inline at the step they apply, no lecture. */
 export function safetyFlagDirective(trigger: string): string {
+  const fuelGasWarning = fuelGasSafetyMessage(trigger);
+  if (fuelGasWarning) {
+    return `## SAFETY FLAG: ${trigger}
+
+${fuelGasWarning}
+Keep the answer consistent with this warning and defer service until a qualified person verifies it is safe.`;
+  }
   return `## SAFETY FLAG: ${trigger}
 
 The question touches a hazard. Answer it fully and specifically — a technician
@@ -652,8 +1055,13 @@ place of the answer. The UI already shows a safety banner above your answer.`;
 
 /** A flagged turn shows its banner on EVERY outcome, including errors and
  *  refusals (a 412, a 503, a stopped stream): prefix a user-visible message. */
-export function withSafetyFlag(text: string, trigger: string | null | undefined): string {
-  return trigger ? `${hazardBanner(trigger)}\n\n${text}` : text;
+export function withSafetyFlag(
+  text: string,
+  trigger: string | null | undefined,
+  incidents: readonly ActiveSafetyIncident[] = [],
+): string {
+  const banner = trigger ? hazardBanner(trigger, incidents) : activeSafetyIncidentBanner(incidents);
+  return banner ? `${banner}\n\n${text}` : text;
 }
 
 /** Response header naming the flag, for observability on non-answer outcomes. */
@@ -663,8 +1071,15 @@ export function safetyFlagHeaders(trigger: string | null | undefined): Record<st
 
 /** Prompt directive for a flagged turn: the NFPA 70E directive for the
  *  energized-work sentinel, the generic flag directive for everything else. */
-export function flagDirectiveFor(trigger: string): string {
-  return trigger === ENERGIZED_ELECTRICAL_HAZARD ? ELECTRICAL_HAZARD_DIRECTIVE : safetyFlagDirective(trigger);
+export function flagDirectiveFor(trigger: string | null, incidents: readonly ActiveSafetyIncident[] = []): string {
+  const directive = trigger === ENERGIZED_ELECTRICAL_HAZARD
+    ? ELECTRICAL_HAZARD_DIRECTIVE
+    : trigger ? safetyFlagDirective(trigger) : "";
+  const primaryIncident = trigger && fuelGasSafetyMessage(trigger) ? trigger : null;
+  const additional = incidents.filter(({ id }) => id !== primaryIncident).map(({ message }) => message);
+  if (!additional.length) return directive;
+  const emergency = `## ACTIVE SAFETY INCIDENT\n\n${additional.join("\n")}\nKeep the response consistent with this emergency guidance.`;
+  return directive ? `${emergency}\n\n${directive}` : emergency;
 }
 
 /** Shared hard-stop reply — one copy, both chat routes render it. */

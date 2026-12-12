@@ -7,7 +7,7 @@ description: Use whenever a feature request, customer ask, or PR proposes expand
 
 Prevent feature creep. Keep the product sellable as a focused industrial-maintenance-intelligence SaaS.
 
-The product wedge is **a Slack-first maintenance copilot that grounds answers in real factory context**. Anything outside that needs strong justification.
+The product (ADR-0040, 2026-12-01) is **MIRA, the AI assistant for industrial maintenance, on FactoryLM's industrial context and knowledge layer**. Scope is industrial maintenance — general help across equipment is in scope; unrelated topics, SCADA/CMMS replacement and control writes are not. Adapters (Slack, Telegram, Teams, Ignition, QR, web) are retained surfaces that render the same answer: grounded and cited where approved context exists, labelled general guidance where it does not. Anything outside that needs strong justification.
 
 ## Three tiers
 
@@ -15,7 +15,7 @@ The product wedge is **a Slack-first maintenance copilot that grounds answers in
 
 These are the wedge. New features in these areas are usually good:
 
-- Slack technician copilot
+- Grounded technician answers on the existing chat and HMI surfaces
 - UNS location-confirmation gate
 - Manual ingestion (PDFs, drawings, datasheets)
 - Component profile generation
@@ -45,8 +45,8 @@ These break the wedge. Push back hard:
 - Generic executive dashboards (we're not Power BI)
 - Custom consulting-only dashboards (one-off, not reusable)
 - Uncontrolled write access to live equipment (safety-critical)
-- Generic chatbot functionality (we're not ChatGPT for factories)
-- Voice-only interfaces as primary surface (Slack first)
+- Off-topic, non-maintenance chatbot functionality (MIRA *is* the ChatGPT-class assistant for industrial maintenance — ADR-0040 — but not for unrelated topics)
+- Voice-only interfaces as primary surface (no voice-only primary surface)
 - Public-facing marketing-driven content generation (not the product)
 - Compliance / audit reporting as primary product (adjacent at best)
 
@@ -71,7 +71,7 @@ When invoked on a request:
 | "Show real-time downtime dashboard on a wall TV" | **Defer** | Generic dashboard. Not the wedge. |
 | "Have MIRA send commands to the conveyor (stop, reset)" | **Defer** | PLC writes. Safety-critical. Out. |
 | "Replace the customer's CMMS with MIRA-native work orders" | **Defer** | We integrate, we don't replace. |
-| "Add Teams + Telegram support" | **Core/Adjacent** | Telegram exists; Teams = adjacent. Same engine. |
+| "Add Teams + Telegram support" | **Core/Adjacent** | Telegram and Teams adapters already exist under `mira-bots/`; extending them is core. Same engine. |
 | "Build a marketing chatbot for the factorylm.com homepage" | **Defer** | Not the product. |
 | "Audit-report PDF generator" | **Defer / Adjacent** | Defer unless tied to component-profile evidence chain. |
 | "Detect repeat failures and suggest PM additions" | **Core** | Work-order miner. Build it. |
@@ -87,5 +87,5 @@ When invoked on a request:
 
 - `.claude/CLAUDE.md` — product rules
 - `.claude/skills/mira-architecture-guardian/SKILL.md` — architecture-level pushback
-- `.claude/skills/uns-location-gate-designer/SKILL.md` — gate that anchors the wedge
+- `.claude/skills/uns-location-gate-designer/SKILL.md` — gate that anchors the wedge (chat surfaces confirm the asset; direct connections are certified by the connection)
 - Root `CLAUDE.md` — current modules + deferred ones (mira-hud, mira-prototype archived; mira-connect deferred)

@@ -32,19 +32,37 @@ import { sameManufacturerModel } from "../../../packages/factorylm-interaction/s
 import type {
   EvidenceCitation,
   MachineEvidenceEntry,
+  ManualSafetyStatementEntry,
   SafetyNoticeEntry,
   VisualObservationEntry,
 } from "@/lib/notebook-chat-types";
-import { isMachineEvidenceEntry, isProviderFailureEntry, isSafetyNoticeEntry, isVisualObservationEntry } from "@/lib/notebook-chat-types";
+import { componentAttributionText, isComponentAttributionEntry } from "@/capabilities/bench-components/attribution";
+import { isTerminalSafetyNotice, safetyNoticesOf } from "@/capabilities/conversation-history";
+import {
+  isMachineEvidenceEntry,
+  isManualSafetyStatementEntry,
+  isIncidentNoticeEntry,
+  type IncidentNoticeEntry,
+  isOutputHygieneFailureEntry,
+  isProviderFailureEntry,
+  isSafetyNoticeEntry,
+  isVisualObservationEntry,
+  isWeakEvidenceEntry,
+} from "@/lib/notebook-chat-types";
+import { citationPageLabel } from "@/lib/citation-page";
 import { API_BASE } from "@/lib/config";
-import { ENERGIZED_ELECTRICAL_HAZARD } from "@/lib/safety-classifier";
+import { hazardBanner } from "@/lib/safety-classifier";
+import { viewerHref } from "./document-page-viewer-logic";
 import { PROVIDER_EXHAUSTION_COPY } from "@/capabilities/provider-health";
+import { OUTPUT_HYGIENE_STATUS_MESSAGE } from "@/capabilities/answer-hygiene";
+import { WEAK_EVIDENCE_LABEL } from "@/capabilities/observability/jev-weak-evidence";
 import type { PersistedTurn, StreamResult } from "@/components/equipment/notebook-chat-utils";
 import { BASIS_LABEL, splitEvidence } from "@/components/equipment/notebook-chat-utils";
 
 type StatusAwareStreamResult = StreamResult & { statusMessage?: string | null };
 
-const PROVIDER_FAILURE_MESSAGES = new Set(Object.values(PROVIDER_EXHAUSTION_COPY));
+// #6030 F8: the server's output-hygiene status is technician copy too, shown live and on reload alike.
+const PROVIDER_FAILURE_MESSAGES = new Set([...Object.values(PROVIDER_EXHAUSTION_COPY), OUTPUT_HYGIENE_STATUS_MESSAGE]);
 
 const GENERIC_ABSTENTION_COPY = "I couldn't find that in the selected sources.";
 const PHOTO_ABSTENTION_COPY =
@@ -140,11 +158,21 @@ function citesOnlyNotebookSources(citations: readonly EvidenceCitation[], notebo
  *  basis names the notebook only when that is provable from the citations
  *  (Codex #4301 F1); otherwise it names no scope. `authorized` is
  *  server-owned; nothing here carries it. */
-function basisPart(basis: string, citations: readonly EvidenceCitation[], notebookDocIds: readonly string[] | undefined): InteractionPart {
+function basisPart(
+  basis: string,
+  citations: readonly EvidenceCitation[],
+  notebookDocIds: readonly string[] | undefined,
+  hasMachine: boolean,
+  weakEvidence = false,
+): InteractionPart {
   const kind = basisKind(basis);
-  const label = kind === "oem_documentation" && !citesOnlyNotebookSources(citations, notebookDocIds)
-    ? CITED_DOCUMENTATION_CAPTION
-    : BASIS_CAPTION[kind];
+  let label = BASIS_CAPTION[kind];
+  if (kind === "oem_documentation") {
+    if (weakEvidence) label = WEAK_EVIDENCE_LABEL;
+    else if (!citesOnlyNotebookSources(citations, notebookDocIds)) label = CITED_DOCUMENTATION_CAPTION;
+  } else if (kind === "general_reasoning" && !hasMachine) {
+    label = "General guidance — not grounded in this notebook's sources.";
+  }
   return { type: "evidence_basis", basis: { kind, label, authorized: false } };
 }
 
@@ -174,12 +202,15 @@ export function fileUrl(fileId: string): string {
 /** Where a citation opens, by the classic source page's rule
  *  ((hub)/equipment/[id]/source/[docId]): the canonical origin wins (085), so a
  *  photo-derived doc opens the photograph, which has no page; otherwise the
- *  doc's own parked file at its cited page; otherwise a manufacturer manual's
- *  own http(s) address. Undefined when there is nothing to open. */
+ *  doc's own parked file at its cited page, through the cited-page viewer
+ *  (#5333: phones have no inline PDF viewer, so a framed PDF was blocked; the
+ *  viewer draws the page there and hands desktop browsers the file at
+ *  `#page=N`); otherwise a manufacturer manual's own http(s) address.
+ *  Undefined when there is nothing to open. */
 export function citationHref(citation: EvidenceCitation): string | undefined {
   const page = citation.page ? `#page=${citation.page}` : "";
   if (citation.originFileId) return fileUrl(citation.originFileId);
-  if (citation.fileId) return `${fileUrl(citation.fileId)}${page}`;
+  if (citation.fileId) return viewerHref(citation.fileId, citation.page);
   const url = citation.sourceUrl ?? "";
   if (/^https?:\/\//i.test(url)) return url.includes("#") ? url : `${url}${page}`;
   return undefined;
@@ -193,12 +224,27 @@ export function questionPhotoPart(entry: { fileId: string }): InteractionPart {
   };
 }
 
-export function sourceFor(citation: EvidenceCitation, turnId: string): SourceReference {
-  const page = citation.page ?? null;
-  const locator = page !== null ? `p. ${page}` : citation.quote ? citation.quote.slice(0, 80) : "cited passage";
+export function citationSourceId(
+  citation: EvidenceCitation,
+  turnId: string,
+  requestId?: string | null,
+): string {
+  if (!requestId) return sourceIdFor(turnId, citation.citationId);
+  return JSON.stringify([requestId, citation.citationId, citation.docId, citation.page, citation.fileId, citation.originFileId]);
+}
+
+export function citationDisplayPage(citation: EvidenceCitation): string | number | null {
+  return citationPageLabel(citation.pageLabel) ?? citation.page ?? null;
+}
+
+export function sourceFor(citation: EvidenceCitation, turnId: string, requestId?: string | null): SourceReference {
+  const page = citationDisplayPage(citation);
+  const locator = page !== null
+    ? `p. ${page}`
+    : citation.quote ? citation.quote.slice(0, 80) : "cited passage";
   const href = citationHref(citation);
   return {
-    id: sourceIdFor(turnId, citation.citationId),
+    id: citationSourceId(citation, turnId, requestId),
     title: citation.sourceTitle,
     kind: citation.fileId ? "workspace_file" : "oem_documentation",
     locator,
@@ -237,34 +283,50 @@ const SAFETY_STOP_MESSAGE =
 const ELECTRICAL_DIRECTIVE_MESSAGE =
   "Energized electrical work: this answer is framed by the NFPA 70E directive. De-energize, lock out, and verify absence of voltage before any hands-on step.";
 
-/**
- * The notebook route persists two kinds of `safety_notice` and discriminates
- * them with its OWN sentinel, not prose (chat/route.ts: `safetyTrigger ===
- * ENERGIZED_ELECTRICAL_HAZARD`): the energized-electrical DIRECTIVE, whose
- * answer still streams and completes, carries the sentinel as its trigger; a
- * terminal refusal (input-side hard stop, or an unsafe answer rejected by
- * output validation) carries the matched phrase / violation. Mirroring that
- * rule here keeps live and re-hydrated lifecycles identical (Codex #3839 round
- * 2 F1) and keeps refusal prose out of model history (F2).
- */
-export function isTerminalSafetyNotice(entry: SafetyNoticeEntry): boolean {
-  return entry.trigger !== ENERGIZED_ELECTRICAL_HAZARD;
-}
-
-/** Every `safety_notice` entry on a persisted row (a rejected unsafe answer can carry the directive AND the violation). */
-export function safetyNoticesOf(evidence: readonly unknown[]): SafetyNoticeEntry[] {
-  return evidence.filter(isSafetyNoticeEntry);
-}
-
-export function hasTerminalSafetyStop(evidence: readonly unknown[]): boolean {
-  return safetyNoticesOf(evidence).some(isTerminalSafetyNotice);
-}
+// The terminal-safety rule lives in ONE place, shared with the server's
+// selection history (#5504 Codex r2 F2); re-exported here for existing callers.
+export { hasTerminalSafetyStop, isTerminalSafetyNotice, safetyNoticesOf } from "@/capabilities/conversation-history";
 
 /** The classic notebook draws every safety banner ABOVE the answer (`NotebookChat`
  *  `Bubble`), and the shell renders parts in array order — so notices lead, live
  *  and hydrated alike. Caught by the fidelity harness (#4439). */
 function safetyFirst(parts: InteractionPart[]): InteractionPart[] {
-  return [...parts.filter((p) => p.type === "safety_notice"), ...parts.filter((p) => p.type !== "safety_notice")];
+  const notices = parts.filter((p) => p.type === "safety_notice");
+  const rest = parts.filter((p) => p.type !== "safety_notice");
+  // #5989: an answer that opens with the active-incident directive ("get clear, isolate power,
+  // call for help") shows that directive first. Only the directive paragraph moves: a Safety STOP
+  // stays above it, and the manual's warning, the turn's component label and the steps follow in
+  // their usual order (Codex #6011 F1/F3).
+  const at = rest.findIndex((p) => p.type === "text" && p.text.trimStart().startsWith(ACTIVE_INCIDENT_BANNER));
+  if (at < 0) return [...notices, ...rest];
+  const { directive, body } = splitIncidentDirective((rest[at] as Extract<InteractionPart, { type: "text" }>).text);
+  const after = body.trim() ? rest.map((p, i) => (i === at ? { type: "text" as const, text: body } : p)) : rest.filter((_, i) => i !== at);
+  const isStop = (p: InteractionPart) => p.type === "safety_notice" && p.notice.severity === "stop";
+  return [...notices.filter(isStop), { type: "text", text: directive }, ...notices.filter((p) => !isStop(p)), ...after];
+}
+
+/** The incident banner's paragraph (with any page mark the route appended) and the answer after it. */
+function splitIncidentDirective(text: string): { directive: string; body: string } {
+  const t = text.trimStart();
+  const gap = /\n[ \t]*\n/.exec(t);
+  return gap ? { directive: t.slice(0, gap.index).trimEnd(), body: t.slice(gap.index + gap[0].length) } : { directive: t.trimEnd(), body: "" };
+}
+
+/** The classifier's active-incident banner, which the chat route prefixes to the answer text. */
+const ACTIVE_INCIDENT_BANNER = hazardBanner("smoke");
+
+/**
+ * #5504 Codex r2 F1: an answer asked under a bench component names that component
+ * from its OWN record (the frame it streamed, or the saved attribution entry), never
+ * from the header, which shows what the NEXT question is about. It leads the answer,
+ * after any safety notice (`safetyFirst`), live and reloaded alike.
+ */
+function withComponentAttribution(parts: InteractionPart[], label: string | null | undefined): InteractionPart[] {
+  return label ? [{ type: "text", text: componentAttributionText(label) }, ...parts] : parts;
+}
+
+function incidentNoticePart(entry: IncidentNoticeEntry): InteractionPart {
+  return { type: "safety_notice", notice: { severity: "warning", message: entry.message, trigger: entry.kind } };
 }
 
 export function safetyNoticePart(entry: SafetyNoticeEntry): InteractionPart {
@@ -275,6 +337,27 @@ export function safetyNoticePart(entry: SafetyNoticeEntry): InteractionPart {
       severity: terminal ? "stop" : "warning",
       message: terminal ? SAFETY_STOP_MESSAGE : ELECTRICAL_DIRECTIVE_MESSAGE,
       ...(entry.trigger ? { trigger: entry.trigger } : {}),
+    },
+  };
+}
+
+/** The trigger a manual-statement notice carries; never a stop sentinel. */
+export const MANUAL_SAFETY_STATEMENT_TRIGGER = "manual_safety_statement";
+
+/**
+ * #4508 — the manual's own safety statement on a page the answer cited, as a
+ * WARNING notice: the marker and verbatim statement, then the cited source.
+ * Its own evidence kind (not `safety_notice`), so `isTerminalSafetyNotice`
+ * never sees it and it can never become a stop.
+ */
+export function manualSafetyStatementPart(entry: ManualSafetyStatementEntry): InteractionPart {
+  const where = [entry.sourceTitle, entry.page !== null ? `p. ${entry.page}` : null].filter(Boolean).join(", ");
+  return {
+    type: "safety_notice",
+    notice: {
+      severity: "warning",
+      message: `${entry.marker}: ${entry.statement}${where ? ` (${where})` : ""}`,
+      trigger: MANUAL_SAFETY_STATEMENT_TRIGGER,
     },
   };
 }
@@ -293,12 +376,7 @@ export function hasIdentityDispute(evidence: readonly unknown[]): boolean {
  * `identity_dispute` — no `docId`, not a typed entry it knows — so it is read
  * straight off the raw evidence array here, same pattern as
  * `hasIdentityDispute` above. chat/route.ts persists this entry on EVERY
- * reply path (answered and abstained) so a reload renders the SAME confirm
- * card the live turn offered (T2 acceptance). The live-stream half (while a
- * turn is still in flight) is a narrower, accepted gap: `readNotebookStream`
- * / `StreamResult` (`mira-hub/src/components/equipment/notebook-chat-utils.ts`)
- * are guarded legacy presentation under the Unified UI Cutover and do not
- * carry this field — see the PR body for the BLOCKED note.
+ * reply path (answered and abstained), so reloading preserves the card.
  */
 export function identityProposalOf(evidence: readonly unknown[]): IdentityProposal | null {
   for (const e of evidence) {
@@ -310,6 +388,7 @@ export function identityProposalOf(evidence: readonly unknown[]): IdentityPropos
       manufacturer: r.manufacturer,
       model: r.model,
       ...(typeof r.catalogNumber === "string" && r.catalogNumber ? { catalogNumber: r.catalogNumber } : {}),
+      ...(typeof r.offeredNumber === "string" && r.offeredNumber ? { offeredNumber: r.offeredNumber } : {}),
     };
   }
   return null;
@@ -329,22 +408,35 @@ export function identityProposalOf(evidence: readonly unknown[]): IdentityPropos
  * plain words until the first answer text arrives, then only the text (progress is never
  * mixed into the answer, its persistence, or its citations).
  */
-export function livePartsWhileRunning(content: string, progress: ProgressStage | undefined): InteractionPart[] {
-  if (content) return [{ type: "text", text: content }];
+export function livePartsWhileRunning(
+  content: string,
+  progress: ProgressStage | undefined,
+  component?: { expected: boolean; label: string | null },
+): InteractionPart[] {
+  // A turn asked under a component holds its text until the stream has named the
+  // component, so no answer is ever on screen without the component it is about.
+  const held = component?.expected === true && !component.label;
+  if (content && !held) return safetyFirst(withComponentAttribution([{ type: "text", text: content }], component?.label));
   return progress ? [{ type: "progress", stage: progress }] : [];
 }
 
-export function partsFromStream(result: StatusAwareStreamResult, opts: { stopped?: boolean; turnId: string; notebookDocIds?: readonly string[] }): InteractionPart[] {
+export function partsFromStream(
+  result: StatusAwareStreamResult,
+  opts: { stopped?: boolean; turnId: string; requestId?: string; notebookDocIds?: readonly string[]; componentLabel?: string | null; confirmedIdentity?: HubNotebookMeta["confirmedIdentity"]; hasMachine?: boolean },
+): InteractionPart[] {
   const parts: InteractionPart[] = [];
   const truncated = !result.sawStatus;
   const stopped = opts.stopped === true;
   const nonAnswer = truncated || stopped || result.status === "error";
+  const incidentPrefix = result.incidentNotice && result.incidentNotice.message + "\n\n";
+  const body = incidentPrefix && result.content.startsWith(incidentPrefix) ? result.content.slice(incidentPrefix.length) : result.content;
   const text =
-    result.content ||
+    body ||
     (!nonAnswer && result.status === "insufficient_evidence"
       ? result.statusMessage?.trim() || (result.visualEvidence ? PHOTO_ABSTENTION_COPY : GENERIC_ABSTENTION_COPY)
       : "");
 
+  if (result.incidentNotice) parts.push(incidentNoticePart(result.incidentNotice));
   if (text) parts.push({ type: "text", text });
   // A safety frame is an authoritative server determination even when the
   // stream loses its terminal status. Preserve that warning while continuing
@@ -352,8 +444,17 @@ export function partsFromStream(result: StatusAwareStreamResult, opts: { stopped
   if ((truncated || stopped) && result.safetyNotice) parts.push(safetyNoticePart(result.safetyNotice));
 
   if (!nonAnswer) {
-    for (const c of result.citations) parts.push({ type: "source", source: sourceFor(c, opts.turnId) });
-    if (result.basis) parts.push(basisPart(result.basis, result.citations, opts.notebookDocIds));
+    if (result.identityProposal) {
+      const priorOutcome = opts.confirmedIdentity
+        ? (sameManufacturerModel(result.identityProposal, opts.confirmedIdentity) ? "confirmed" : "superseded")
+        : undefined;
+      // #6104 r1 F2: the send's request id, which the saved copy carries too, keeps a tick.
+      parts.push({ type: "identity_proposal", ...result.identityProposal, ...(priorOutcome ? { priorOutcome } : {}), ...(opts.requestId ? { tickKey: opts.requestId } : {}) });
+    }
+    for (const c of result.citations) parts.push({ type: "source", source: sourceFor(c, opts.turnId, opts.requestId) });
+    if (result.basis) {
+      parts.push(basisPart(result.basis, result.citations, opts.notebookDocIds, opts.hasMachine !== false, result.weakEvidence));
+    }
     if (result.machineEvidence) parts.push(machineEvidencePart(result.machineEvidence));
     if (result.visualEvidence) parts.push(visualObservationPart(result.visualEvidence));
     if (result.safetyNotice) parts.push(safetyNoticePart(result.safetyNotice));
@@ -361,8 +462,10 @@ export function partsFromStream(result: StatusAwareStreamResult, opts: { stopped
     // `hazardNotice`; it classifies as a warning through the same rule the
     // hydrated row uses, so live and reloaded turns render identically.
     if (result.hazardNotice) parts.push(safetyNoticePart(result.hazardNotice));
+    // #6013: the manual's own warning, in the slot `turnsFromPersisted` gives it.
+    if (result.manualSafetyStatement) parts.push(manualSafetyStatementPart(result.manualSafetyStatement));
     if (result.followups.length) parts.push({ type: "followups", suggestions: result.followups });
-    return safetyFirst(parts);
+    return safetyFirst(withComponentAttribution(parts, opts.componentLabel));
   }
 
   if (stopped) {
@@ -385,7 +488,7 @@ export function partsFromStream(result: StatusAwareStreamResult, opts: { stopped
       parts.push({ type: "error", error: { code: "provider_failure", message: "The answer could not be completed.", retryable: true } });
     }
   }
-  return safetyFirst(parts);
+  return safetyFirst(withComponentAttribution(parts, opts.componentLabel));
 }
 
 /**
@@ -405,24 +508,28 @@ export function lifecycleFromStream(result: StreamResult, opts: { stopped?: bool
 /**
  * A persisted turn keeps the machine context it was SERVED with, not the
  * notebook's current binding (Codex #3839 Spec P1: rebinding a notebook must
- * not make old turns appear to concern the new machine). The only durable
- * record of that context is the row's own `machine_evidence` (086): its
- * `assetId` names the machine the answer was grounded in. A row with none was
- * served without machine context and stays `not_applicable`. The binding is
+ * not make old turns appear to concern the new machine). Prefer the row's
+ * equipment snapshot (081): document-only answers need no telemetry packet.
+ * Older history servers/rows can fall back to `machine_evidence.assetId`.
+ * With neither record, the turn stays `not_applicable`. The binding is
  * called confirmed only when it is the notebook's CURRENT confirmed asset —
  * a row from a since-rebound machine is shown, never re-authorized.
  */
 export function persistedMeta(
   meta: HubNotebookMeta,
   machineEvidence: readonly Pick<MachineEvidenceEntry, "assetId">[],
+  recordedEquipmentEntityId?: string | null,
 ): HubNotebookMeta {
-  const servedAssetId = machineEvidence[0]?.assetId ?? null;
+  const servedAssetId = (recordedEquipmentEntityId || machineEvidence[0]?.assetId) ?? null;
   if (!servedAssetId) return { ...meta, asset: null, identityConfirmed: false };
+  // Migration 081 stores opaque TEXT keys, resolved with exact SQL equality.
+  // UUID-looking keys are not a license to merge differently cased identities.
   const current = meta.asset && meta.asset.id === servedAssetId ? meta.asset : null;
   return {
     ...meta,
     asset: current ?? { id: servedAssetId, name: servedAssetId },
-    identityConfirmed: current !== null && meta.identityConfirmed,
+    identityConfirmed: current !== null && meta.identityConfirmed
+      && machineEvidence.every((entry) => entry.assetId === servedAssetId),
   };
 }
 
@@ -435,7 +542,7 @@ export function turnsFromPersisted(row: PersistedTurn & { createdAt?: string }, 
   const disputed = hasIdentityDispute(row.evidence);
   const threadId = threadIdFor(meta);
   const { citations, machineEvidence, visualEvidence } = splitEvidence(row.evidence);
-  const context = contextFor(persistedMeta(meta, machineEvidence), disputed);
+  const context = contextFor(persistedMeta(meta, machineEvidence, row.equipmentEntityId), disputed);
   // All safety entries, not `splitEvidence`'s single slot: a rejected unsafe
   // answer persists the directive AND the violation, and the violation decides.
   const notices = safetyNoticesOf(row.evidence);
@@ -454,7 +561,9 @@ export function turnsFromPersisted(row: PersistedTurn & { createdAt?: string }, 
   };
 
   const answerId = answerTurnId(row.id);
-  const parts: InteractionPart[] = [];
+  const parts: InteractionPart[] = (row.evidence as readonly unknown[])
+    .filter(isIncidentNoticeEntry)
+    .map(incidentNoticePart);
   const text =
     row.answerText ??
     (row.answerStatus === "error"
@@ -476,14 +585,22 @@ export function turnsFromPersisted(row: PersistedTurn & { createdAt?: string }, 
     // with.
     const current = meta.confirmedIdentity ?? null;
     const priorOutcome = current ? (sameManufacturerModel(proposal, current) ? "confirmed" : "superseded") : undefined;
-    parts.push({ type: "identity_proposal", ...proposal, ...(priorOutcome ? { priorOutcome } : {}) });
+    parts.push({ type: "identity_proposal", ...proposal, ...(priorOutcome ? { priorOutcome } : {}), ...(row.clientRequestId ? { tickKey: row.clientRequestId } : {}) });
   }
   if (!stopped && row.answerStatus !== "error") {
-    for (const c of citations) parts.push({ type: "source", source: sourceFor(c, answerId) });
-    if (row.basis) parts.push(basisPart(row.basis, citations, meta.notebookDocIds));
+    for (const c of citations) parts.push({ type: "source", source: sourceFor(c, answerId, row.clientRequestId) });
+    if (row.basis) {
+      const weakEvidence = row.answerStatus === "answered" && row.evidence.some(isWeakEvidenceEntry);
+      parts.push(basisPart(row.basis, citations, meta.notebookDocIds, Boolean(meta.asset), weakEvidence));
+    }
     for (const m of machineEvidence) parts.push(machineEvidencePart(m));
     for (const v of visualEvidence) parts.push(visualObservationPart(v));
     for (const n of notices) parts.push(safetyNoticePart(n));
+    // #4508: read off the raw evidence (`splitEvidence` drops unknown kinds).
+    // Persisted before the answer streams, so the reload that ends every live
+    // send (hub-host `loadDetail`) shows it too.
+    const manualStatement = (row.evidence as readonly unknown[]).find(isManualSafetyStatementEntry);
+    if (manualStatement) parts.push(manualSafetyStatementPart(manualStatement));
   } else if (stopped) {
     parts.push({ type: "error", error: { code: "stopped", message: "Stopped before the answer completed.", retryable: false } });
   } else {
@@ -492,7 +609,8 @@ export function turnsFromPersisted(row: PersistedTurn & { createdAt?: string }, 
     // idempotent request (#4374 Codex R2); a scoped Retry is tracked on #4366.
     // `PersistedTurn.evidence` (guarded legacy type) predates this marker; read it as unknown.
     const failure = (row.evidence as readonly unknown[]).find(isProviderFailureEntry);
-    const message = failure ? PROVIDER_EXHAUSTION_COPY[failure.reason] : "The answer could not be completed.";
+    const hygiene = (row.evidence as readonly unknown[]).some(isOutputHygieneFailureEntry);
+    const message = failure ? PROVIDER_EXHAUSTION_COPY[failure.reason] : hygiene ? OUTPUT_HYGIENE_STATUS_MESSAGE : "The answer could not be completed.";
     parts.push({ type: "error", error: { code: "provider_failure", message, retryable: false } });
   }
 
@@ -505,11 +623,13 @@ export function turnsFromPersisted(row: PersistedTurn & { createdAt?: string }, 
       : terminalStop
         ? "safety_stop"
         : "completed";
+  // #5504 Codex r2 F1: the saved attribution, never the header (persisted with the turn).
+  const attribution = (row.evidence as readonly unknown[]).find(isComponentAttributionEntry);
   const answer: InteractionTurn = {
     id: answerId,
     threadId,
     role: "assistant",
-    parts: safetyFirst(parts),
+    parts: safetyFirst(withComponentAttribution(parts, attribution?.label)),
     lifecycle,
     context,
     createdAt: at,
@@ -534,11 +654,18 @@ export function turnsFromPersisted(row: PersistedTurn & { createdAt?: string }, 
 export function withManualSearchStatus(
   turns: readonly InteractionTurn[],
   status: ManualSearchStatus | null,
+  /** #5750 r2: the answer this status was read with. A status is only shown
+   *  under the answer it was checked against, so a later answer (a streaming
+   *  look-alike request) never inherits the project's ready line before a
+   *  read that includes it. `null`: the read had no answer, so nothing to
+   *  attach to. Omitted: the last assistant turn, as before. */
+  anchorTurnId?: string | null,
 ): InteractionTurn[] {
-  if (!status) return [...turns];
+  if (!status || anchorTurnId === null) return [...turns];
   let lastAssistantIndex = -1;
   for (let i = 0; i < turns.length; i++) {
-    if (turns[i]!.role === "assistant") lastAssistantIndex = i;
+    if (turns[i]!.role !== "assistant") continue;
+    if (anchorTurnId === undefined || turns[i]!.id === anchorTurnId) lastAssistantIndex = i;
   }
   if (lastAssistantIndex === -1) return [...turns];
   const part: InteractionPart = {
@@ -552,16 +679,68 @@ export function withManualSearchStatus(
   return turns.map((t, i) => (i === lastAssistantIndex ? { ...t, parts: [...t.parts, part] } : t));
 }
 
+/** #5750 r3: the answer a status shown by the host belongs to — a saved answer
+ *  a detail read named (`manualSearchAnswer`), or the send whose live frame
+ *  carried it. */
+export type StatusOrigin = { readonly turnId: string } | { readonly requestId: string };
+
+/** One key per status the host can show: its search generation and the
+ *  machine it names. An origin recorded for one status never places another. */
+export function manualStatusKey(s: ManualSearchStatus): string {
+  const norm = (v: string) => v.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  return `${s.startedAt ?? ""}|${norm(s.manufacturer)}|${norm(s.model)}`;
+}
+
 /** The follow-up suggestions of the answer that just finished streaming, and
  *  the question they answered (#4454). */
 export interface SettledFollowups {
   readonly question: string;
   readonly suggestions: readonly string[];
+  readonly answerId?: string;
   /** Answer turn ids already in the thread when the send started. */
   readonly answeredBefore: readonly string[];
 }
 
-/** The question text a user turn carried, trimmed; null for any other turn. */
+/** The assistant-turn id the host gives a send still being shown live. */
+export function liveAnswerTurnId(requestId: string): string {
+  return `live-${requestId}-a`;
+}
+
+/**
+ * #5750 r2 F7 / r3 F11: the status the host shows, placed under the answer it
+ * belongs to and nowhere else. A detail read's status goes under the saved
+ * answer that read named; a live lookup's under the send that streamed it
+ * (the saved row of that send once it is saved). A status with no recorded
+ * origin, or whose answer is not in the thread, is not shown — never under
+ * the newest or a streaming answer by default.
+ */
+export function withHostManualStatus(
+  turns: readonly InteractionTurn[],
+  shown: ManualSearchStatus | null,
+  origin: StatusOrigin | null | undefined,
+  savedRows: readonly { readonly id: string; readonly clientRequestId?: string | null }[],
+): InteractionTurn[] {
+  if (!shown || !origin) return [...turns];
+  let anchor: string;
+  if ("turnId" in origin) anchor = answerTurnId(origin.turnId);
+  else {
+    const saved = savedRows.find((r) => r.clientRequestId === origin.requestId);
+    anchor = saved ? answerTurnId(saved.id) : liveAnswerTurnId(origin.requestId);
+  }
+  return withManualSearchStatus(turns, shown, anchor);
+}
+
+/**
+ * #5750 r3: the newest detail read withheld the project's status for this
+ * thread (it is about another model, or its subject is out of reach). No
+ * status shows then — not the detail's, and not one the host was still
+ * following from an earlier read, such as the project's search still running.
+ * A lookup this turn starts renders in place in its own answer, not here.
+ */
+export function manualStatusForThread<S>(visible: S | null, scope: string | null | undefined): S | null {
+  return scope ? null : visible;
+}
+
 function askedText(turn: InteractionTurn | undefined): string | null {
   if (turn?.role !== "user") return null;
   const text = turn.parts.find((p) => p.type === "text");
@@ -572,11 +751,9 @@ function askedText(turn: InteractionTurn | undefined): string | null {
  * #4454 — saved rows never carry follow-up suggestions, so once `hub-host.tsx`
  * re-loads the thread after a stream and drops the live turn, the chips the
  * technician just saw vanished. The host keeps the finished answer's
- * suggestions; this puts them back on the answer that send produced: the one
- * answer to that question that was not in the thread when the send started.
- * It must also be the LAST answer and have completed. If another device
- * answered the same question meanwhile, two answers qualify and neither can be
- * told apart from here, so neither gets them. Same overlay shape as
+ * suggestions; this puts them back on the answer that send produced. For
+ * older payloads without request IDs, require a unique new answer to the
+ * same question. The answer must still be last and have completed. Same overlay shape as
  * `withManualSearchStatus`, applied before it so the order matches the live turn.
  */
 export function withSettledFollowups(
@@ -592,7 +769,8 @@ export function withSettledFollowups(
     const t = turns[i]!;
     if (t.role !== "assistant") continue;
     lastAssistantIndex = i;
-    if (!before.has(t.id) && askedText(turns[i - 1]) === asked) produced.push(i);
+    const matches = settled.answerId ? t.id === settled.answerId : !before.has(t.id) && askedText(turns[i - 1]) === asked;
+    if (matches) produced.push(i);
   }
   if (produced.length !== 1 || produced[0] !== lastAssistantIndex) return [...turns];
   const answer = turns[lastAssistantIndex]!;
@@ -631,13 +809,14 @@ export function citationIndex(
   rows: readonly PersistedTurn[],
   live: readonly EvidenceCitation[] = [],
   liveTurnId: string | null = null,
+  liveRequestId?: string,
 ): ReadonlyMap<string, EvidenceCitation> {
   const index = new Map<string, EvidenceCitation>();
   for (const row of rows) {
     const turnId = answerTurnId(row.id);
-    for (const c of splitEvidence(row.evidence).citations) index.set(sourceIdFor(turnId, c.citationId), c);
+    for (const c of splitEvidence(row.evidence).citations) index.set(citationSourceId(c, turnId, row.clientRequestId), c);
   }
-  if (liveTurnId) for (const c of live) index.set(sourceIdFor(liveTurnId, c.citationId), c);
+  if (liveTurnId) for (const c of live) index.set(citationSourceId(c, liveTurnId, liveRequestId), c);
   return index;
 }
 

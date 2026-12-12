@@ -1,7 +1,7 @@
 /**
  * #4687 — truthful chat progress. With MIRA_CHAT_PROGRESS=1 AND a client that opts in with
  * `x-mira-progress: 1`, the route opens the SSE response immediately and emits a `progress`
- * frame at the moment each real stage starts (identity → retrieval → generation → answer check).
+ * frame at the moment each real stage starts (identity → retrieval → page check → generation → answer check).
  * Everyone else gets the exact stream they got before.
  *
  * Run: npx vitest run src/capabilities/__tests__/chat-progress-route.test.ts
@@ -19,6 +19,12 @@ vi.mock("@/lib/session", () => ({
 }));
 
 const nbMock = vi.hoisted(() => ({
+  claimNotebookTurnRequest: vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => ({
+    status: "claimed" as const,
+    claimToken: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    createdAt: "2026-12-08T02:00:00.123456Z",
+  })),
+  abandonNotebookTurnRequest: vi.fn(async () => undefined),
   validateChatSources: vi.fn(),
   getNotebook: vi.fn(),
   resolveBoundAsset: vi.fn(async () => ({ state: "unbound" as const })),
@@ -52,6 +58,7 @@ const LOCKOUT_CHUNK = {
 
 const ragMock = vi.hoisted(() => ({
   retrieveNodeChunks: vi.fn<(...args: unknown[]) => Promise<unknown[]>>(async () => []),
+  retrieveManualChunks: vi.fn(async () => [] as unknown[]),
   appendManualContext: vi.fn((p: string) => p),
   buildManualUserContent: vi.fn((q: string) => q),
   neutralizeReferenceText: vi.fn((t: string) => t),
@@ -68,8 +75,20 @@ vi.mock("@/lib/tenant-context", () => ({
     fn({ query: vi.fn(async () => ({ rows: [] })) }),
   ),
 }));
-vi.mock("@/lib/db", () => ({ default: { query: vi.fn(async () => ({ rows: [] })) } }));
-vi.mock("@/lib/inference/persist-usage", () => ({ persistTurnUsage: vi.fn(async () => undefined) }));
+vi.mock("@/lib/db", () => ({ default: {
+  query: vi.fn(async () => ({ rows: [] })),
+  connect: vi.fn(async () => ({ release: vi.fn() })),
+} }));
+// #6048: a committed turn is closed by the usage write even when delivery fails (no longer by
+// endRoot's bare closeTurn). The two writers are recorded apart (Codex round 2 on #6082, F7):
+// this mock used to return nothing, which the route reads as a failed write, so the turn was
+// then closed a second time by the fallback close and a test could not tell which one ran.
+vi.mock("@/lib/inference/persist-usage", () => ({
+  persistTurnUsage: vi.fn(async (meta: { outcome?: string }) => {
+    lifecycleSpy.usageWrites.push(String(meta.outcome));
+    return { persisted: true as const, traceId: "trace-1" };
+  }),
+}));
 
 const seamMock = vi.hoisted(() => ({
   canonicalSeamEnabled: vi.fn(() => true),
@@ -89,13 +108,13 @@ const ingressMock = vi.hoisted(() => ({
   recordArrival: vi.fn(async () => undefined),
   recordResponse: vi.fn<(r: { httpStatus: number; tenantId: string | null }) => Promise<undefined>>(async () => undefined),
 }));
-const lifecycleSpy = vi.hoisted(() => ({ outcomes: [] as string[] }));
+const lifecycleSpy = vi.hoisted(() => ({ usageWrites: [] as string[], fallbackCloses: [] as string[] }));
 vi.mock("@/capabilities/observability/turn-lifecycle", async (orig) => {
   const real = await orig<typeof import("@/capabilities/observability/turn-lifecycle")>();
   return {
     ...real,
     closeTurn: vi.fn((o: Parameters<typeof real.closeTurn>[0]) => {
-      lifecycleSpy.outcomes.push(String(o.outcome));
+      lifecycleSpy.fallbackCloses.push(String(o.outcome));
       return real.closeTurn(o);
     }),
   };
@@ -186,7 +205,7 @@ describe("#4687 chat progress frames", () => {
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toContain("text/event-stream");
     const out = await frames(res);
-    expect(stages(out)).toEqual(["finding_equipment", "searching_documentation", "generating_answer", "checking_answer"]);
+    expect(stages(out)).toEqual(["finding_equipment", "searching_documentation", "checking_cited_pages", "generating_answer", "checking_answer"]);
     const firstContent = kinds(out).indexOf("content");
     const lastProgress = kinds(out).lastIndexOf("progress");
     expect(firstContent).toBeGreaterThan(lastProgress);
@@ -198,7 +217,7 @@ describe("#4687 chat progress frames", () => {
     const gate = new Promise<void>((r) => { releaseRetrieval = r; });
     ragMock.retrieveNodeChunks.mockImplementation(async () => { await gate; return [TORQUE_CHUNK]; });
     const pending = POST(req({ message: ORDINARY, sourceDocIds: [DOC_A] }, { progress: true }), params);
-    const res = await Promise.race([pending, new Promise<null>((r) => setTimeout(() => r(null), 500))]);
+    const res = await Promise.race([pending, new Promise<null>((r) => setTimeout(() => r(null), 300))]);
     expect(res).not.toBeNull(); // headers are out before retrieval finished
     const reader = (res as Response).body!.getReader();
     const dec = new TextDecoder();
@@ -212,6 +231,50 @@ describe("#4687 chat progress frames", () => {
     expect(buf).not.toContain('"kind":"content"');
     releaseRetrieval();
     while (!(await reader.read()).done) { /* drain */ }
+  });
+
+
+  it("releases approved answer deltas only after history commits and sends verified sources after the last delta", async () => {
+    const answer = "The GS10 User Manual gives the cover screw torque as 10 in-lb (1.1 N·m) [1]. On reassembly, the same cited specification applies to the four M4 cover screws [1].";
+    providerAnswers(answer);
+    const historyWrite = Promise.withResolvers<undefined>();
+    nbMock.recordTurn.mockReturnValueOnce(historyWrite.promise);
+    const response = await POST(req({ message: ORDINARY, sourceDocIds: [DOC_A] }, { progress: true }), params);
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    let wire = "";
+    while (!wire.includes('"stage":"checking_answer"')) {
+      const part = await reader.read();
+      expect(part.done).toBe(false);
+      wire += decoder.decode(part.value);
+    }
+
+    try {
+      await vi.waitFor(() => expect(nbMock.recordTurn).toHaveBeenCalledTimes(1));
+      const next = reader.read();
+      const stillHeld = Symbol("held");
+      expect(await Promise.race([next, new Promise((resolve) => setImmediate(() => resolve(stillHeld)))])).toBe(stillHeld);
+
+      historyWrite.resolve(undefined);
+      const first = decoder.decode((await next).value);
+      expect(first).toContain('"kind":"content"');
+      expect(first).not.toContain('"kind":"sources"');
+      wire += first;
+      for (let part = await reader.read(); !part.done; part = await reader.read()) wire += decoder.decode(part.value);
+
+      const out = wire.split("\n\n").filter((frame) => frame.startsWith("data: {")).map((frame) => JSON.parse(frame.slice(6)));
+      const content = out.filter((frame) => frame.kind === "content");
+      expect(content.length).toBeGreaterThan(1);
+      expect(content.map((frame) => frame.content).join("")).toBe(answer);
+      expect(kinds(out).indexOf("sources")).toBeGreaterThan(kinds(out).lastIndexOf("content"));
+      expect(out.find((frame) => frame.kind === "sources")?.citations).toEqual([
+        expect.objectContaining({ citationId: "1", docId: DOC_A, page: 43 }),
+      ]);
+      expect(out.find((frame) => frame.kind === "status")?.status).toBe("answered");
+    } finally {
+      historyWrite.resolve(undefined);
+      await reader.cancel();
+    }
   });
 
   it("energized-work stop never claims generation or checking", async () => {
@@ -284,6 +347,16 @@ describe("#4687 chat progress frames", () => {
     expect(stages(out)).not.toContain("searching_documentation");
   });
 
+  it("reports OEM retrieval without announcing notebook cited-page expansion", async () => {
+    nbMock.validateChatSources.mockResolvedValue({ ok: true, docIds: [], nodeId: null });
+    ragMock.retrieveManualChunks.mockResolvedValueOnce([TORQUE_CHUNK]);
+    const out = await frames(await POST(req({ message: ORDINARY }, { progress: true }), params));
+    expect(ragMock.retrieveManualChunks).toHaveBeenCalledOnce();
+    expect(ragMock.retrieveNodeChunks).not.toHaveBeenCalled();
+    expect(stages(out)).toContain("searching_documentation");
+    expect(stages(out)).not.toContain("checking_cited_pages");
+  });
+
   it("F2: cancelling only the response stream during retrieval stops the turn before any provider call", async () => {
     let releaseRetrieval!: () => void;
     const gate = new Promise<void>((r) => { releaseRetrieval = r; });
@@ -320,7 +393,8 @@ describe("#4687 chat progress frames", () => {
   });
 
   it("F5: cancelling the progress stream during persistence cannot reclassify a committed answer", async () => {
-    lifecycleSpy.outcomes.length = 0;
+    lifecycleSpy.usageWrites.length = 0;
+    lifecycleSpy.fallbackCloses.length = 0;
     let release!: () => void;
     const held = new Promise<void>((r) => (release = r));
     nbMock.recordTurn.mockImplementationOnce(async () => { await held; return undefined; });
@@ -330,15 +404,18 @@ describe("#4687 chat progress frames", () => {
     const cancelled = reader.cancel(); // client gone while the committed write is in flight
     release();
     await cancelled;
-    await new Promise((r) => setTimeout(r, 50));
+    await vi.waitFor(() => expect(lifecycleSpy.usageWrites.length).toBeGreaterThan(0), { timeout: 5000, interval: 20 });
     const turn = (vi.mocked(nbMock.recordTurn).mock.calls[0] as unknown as unknown[])[2] as { answerStatus: string };
     expect(turn.answerStatus).toBe("answered");
-    expect(lifecycleSpy.outcomes.length).toBeGreaterThan(0);
-    expect(lifecycleSpy.outcomes).not.toContain("cancelled");
+    // Closed once, by the usage write, with the committed outcome; the fallback close never ran.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(lifecycleSpy.usageWrites).toEqual(["answered"]);
+    expect(lifecycleSpy.fallbackCloses).toEqual([]);
   });
 
   it("F5: cancelling right after the terminal status frame keeps the committed outcome", async () => {
-    lifecycleSpy.outcomes.length = 0;
+    lifecycleSpy.usageWrites.length = 0;
+    lifecycleSpy.fallbackCloses.length = 0;
     const res = await POST(req({ message: ORDINARY, sourceDocIds: [DOC_A] }, { progress: true }), params);
     const reader = res.body!.getReader();
     const dec = new TextDecoder();
@@ -350,7 +427,18 @@ describe("#4687 chat progress frames", () => {
     }
     expect(seen).toContain('"status":"answered"');
     await reader.cancel();
+    // Closed once, by the usage write, with the committed outcome; the fallback close never ran.
+    await vi.waitFor(() => expect(lifecycleSpy.usageWrites).toEqual(["answered"]), { timeout: 5000, interval: 20 });
     await new Promise((r) => setTimeout(r, 50));
-    expect(lifecycleSpy.outcomes).not.toContain("cancelled");
+    expect(lifecycleSpy.usageWrites).toEqual(["answered"]);
+    expect(lifecycleSpy.fallbackCloses).toEqual([]);
+  });
+
+  it("forwards x-mira-turn-created-at in the progress headers frame for claimed turns (#6371 R2 F3)", async () => {
+    const clientRequestId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const res = await POST(req({ message: ORDINARY, sourceDocIds: [DOC_A], clientRequestId }, { progress: true }), params);
+    const all = await frames(res);
+    const headersFrame = all.find((f) => f.kind === "headers") as { headers?: Record<string, string> } | undefined;
+    expect(headersFrame?.headers?.["x-mira-turn-created-at"]).toBe("2026-12-08T02:00:00.123456Z");
   });
 });

@@ -27,17 +27,27 @@
  *   GET  /qr-test                  → Branded QR display page (no auth; ?tenant_id &tenant_name)
  *   GET  /admin/qr-print          → Admin: list assets + select stickers (ADMIN only)
  *   POST /api/admin/qr-print-batch → Admin: UPSERT tags + generate Avery 5163 PDF (ADMIN only)
+ *   POST /api/pilot-request        → Store pilot request intake + notify owner + capture event (#4877, #4881 rework)
  */
 
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { serveStatic } from "hono/bun";
 import { cors } from "hono/cors";
 import { deployIdentity } from "./capabilities/deploy-identity.js";
 import { hubUrl } from "./capabilities/hub-origin.js";
+import { isCheckoutEnabled, isMiraCheckoutPlan, miraCheckoutPriceId } from "./capabilities/checkout-gate.js";
+import { withAdvisoryTerms } from "./factorylm-ui/advisory-terms.js";
+import { createFactorylmMarketingRouter, marketingAliasRedirect, pricingReturnLocation } from "./factorylm-ui/marketing-next.js";
+import {
+  submitPilotRequest,
+  ensurePilotRequestSchema,
+  pilotRequestLimiterKey,
+} from "./capabilities/pilot-request.js";
 import { renderHome } from "./views/home.js";
 import { renderCmms, renderSamplePlaceholder } from "./views/cmms.js";
 import { renderLimitations } from "./views/limitations.js";
 import { renderSecurity } from "./views/security.js";
+import { renderOffline } from "./views/offline.js";
 import {
   createMagicLink,
   validateAndConsumeToken,
@@ -111,6 +121,7 @@ import {
 } from "./lib/hub-provisioning-queue.js";
 import { FAULT_CODES } from "./data/fault-codes.js";
 import { BLOG_POSTS } from "./data/blog-posts.js";
+import { blogRedirectPath } from "./data/blog-redirects.js";
 import { buildSitemapXml } from "./lib/sitemap.js";
 import {
   renderBlogPost,
@@ -192,6 +203,10 @@ export const app = new Hono();
 // Middleware
 // Trim trailing slashes — /pricing/ → /pricing (simplifies routing, fixes #2179)
 app.use("*", async (c, next) => {
+  // Codex F33: the bounded marketing adapter answers its own aliases first
+  // (same-origin 302/no-store); generic normalization would 301 to production.
+  const alias = await marketingAliasRedirect(c.req.method, c.req.url, c.req.raw.headers);
+  if (alias) return alias;
   const target = trailingSlashRedirectTarget(c.req.url, c.req.raw.headers);
   if (target) return c.redirect(target, 301);
   await next();
@@ -350,6 +365,8 @@ app.use("/public/*", serveStatic({ root: "./" }));
 // /images/app-screenshot-desktop.png and that the v0.3.0 hero swap
 // also tripped on. Fixed here for v0.3.1.
 app.use("/images/*", serveStatic({ root: "./public" }));
+// Exact marketing routes only; default off. Existing API/policy/article handlers continue below.
+app.route("/", createFactorylmMarketingRouter());
 app.use("/manifest.json", serveStatic({ path: "./public/manifest.json" }));
 app.use("/sw.js", serveStatic({ path: "./public/sw.js" }));
 app.use("/robots.txt", serveStatic({ path: "./public/robots.txt" }));
@@ -361,7 +378,6 @@ app.use("/_components.css", serveStatic({ path: "./public/_components.css" }));
 app.use("/_dark-theme.css", serveStatic({ path: "./public/_dark-theme.css" }));
 app.use("/sun-toggle.js", serveStatic({ path: "./public/sun-toggle.js" }));
 app.use("/feature-cartoons.js", serveStatic({ path: "./public/feature-cartoons.js" }));
-app.use("/posthog-init.js", serveStatic({ path: "./public/posthog-init.js" }));
 app.use("/pwa-install.js", serveStatic({ path: "./public/pwa-install.js" }));
 app.use("/status", serveStatic({ path: "./public/status.html" }));
 
@@ -416,7 +432,7 @@ app.get("/posthog-init.js", (c) => {
   // HTML having to call posthog.capture() manually.
   return c.body(
     "!function(t,e){var o,n,p,r;e.__SV||(window.posthog=e,e._i=[],e.init=function(i,s,a){function g(t,e){var o=e.split(\".\");2==o.length&&(t=t[o[0]],e=o[1]),t[e]=function(){t.push([e].concat(Array.prototype.slice.call(arguments,0)))}}(p=t.createElement(\"script\")).type=\"text/javascript\",p.crossOrigin=\"anonymous\",p.async=!0,p.src=s.api_host.replace(\".i.posthog.com\",\"-assets.i.posthog.com\")+\"/static/array.js\",(r=t.getElementsByTagName(\"script\")[0]).parentNode.insertBefore(p,r);var u=e;for(void 0!==a?u=e[a]=[]:a=\"posthog\",u.people=u.people||[],u.toString=function(t){var e=\"posthog\";return\"posthog\"!==a&&(e+=\".\"+a),t||(e+=\" (stub)\"),e},u.people.toString=function(){return u.toString(1)+\".people (stub)\"},o=\"init capture register register_once register_for_session unregister unregister_for_session getFeatureFlag getFeatureFlagPayload isFeatureEnabled reloadFeatureFlags updateEarlyAccessFeatureEnrollment getEarlyAccessFeatures on onFeatureFlags onSurveysLoaded onSessionId getSurveys getActiveMatchingSurveys renderSurvey canRenderSurvey canRenderSurveyAsync identify setPersonProperties group resetGroups setPersonPropertiesForFlags resetPersonPropertiesForFlags setGroupPropertiesForFlags resetGroupPropertiesForFlags reset get_distinct_id getGroups get_session_id get_session_replay_url alias set_config startSessionRecording stopSessionRecording sessionRecordingStarted captureException loadToolbar get_property getSessionProperty createPersonProfile opt_in_capturing opt_out_capturing has_opted_in_capturing has_opted_out_capturing clear_opt_in_out_capturing\".split(\" \"),n=0;n<o.length;n++)g(u,o[n]);e._i.push([i,s,a])},e.__SV=1)}(document,window.posthog||[]);\n" +
-    `posthog.init(${JSON.stringify(key)}, { api_host: ${JSON.stringify(POSTHOG_HOST)}, person_profiles: "identified_only", capture_pageview: true });\n` +
+    `posthog.init(${JSON.stringify(key)}, { api_host: ${JSON.stringify(POSTHOG_HOST)}, person_profiles: "identified_only", capture_pageview: true, disable_session_recording: true });\n` +
     "document.addEventListener('click', function(e){var el=e.target.closest('[data-cta]');if(el){posthog.capture('cta_click',{cta:el.getAttribute('data-cta'),href:el.getAttribute('href')||null,page:location.pathname});}}, {capture:true});\n",
   );
 });
@@ -434,6 +450,11 @@ app.get("/limitations", (c) => {
 // Security page (#893) — infrastructure, data protection, AI safety, compliance roadmap
 app.get("/security", (c) => {
   return c.html(renderSecurity(c.req.url));
+});
+
+// Offline page — where the disconnected tablet build stands (#5265). Status page, not a launch.
+app.get("/offline", (c) => {
+  return c.html(renderOffline(c.req.url));
 });
 
 // Sample workspace placeholder (#SO-070 AC4) — Phase-0 destination after sign-in.
@@ -509,7 +530,7 @@ app.get("/privacy", async (c) => {
 
 app.get("/terms", async (c) => {
   const file = Bun.file("./public/terms.html");
-  return new Response(await file.text(), {
+  return new Response(withAdvisoryTerms(await file.text()), {
     headers: { "Content-Type": "text/html; charset=utf-8" },
   });
 });
@@ -552,6 +573,8 @@ app.get("/blog/fault-codes", (c) =>
 // Individual post or fault code article
 app.get("/blog/:slug", (c) => {
   const slug = c.req.param("slug");
+  const redirectTo = blogRedirectPath(slug);
+  if (redirectTo) return c.redirect(redirectTo, 301);
 
   // Check blog posts first
   const post = allBlogPosts.find((p) => p.slug === slug);
@@ -559,7 +582,7 @@ app.get("/blog/:slug", (c) => {
 
   // Then fault codes
   const fc = allFaultCodes.find((f) => f.slug === slug);
-  if (fc) return c.html(renderFaultCodePage(fc, allFaultCodes));
+  if (fc) return c.html(renderFaultCodePage(fc, allFaultCodes, undefined, allBlogPosts));
 
   return c.notFound();
 });
@@ -879,6 +902,116 @@ app.post("/api/register", async (c) => {
 });
 
 // ---------------------------------------------------------------------------
+// Free 30-day pilot request intake (#4877, reworked #4881) — first five pilot
+// customers, no price shown anywhere.
+//
+// Owner decision (#4881): the Hub signup flow is the pilot application; ads
+// use Meta/Google's native lead-gen forms, not a website-to-React
+// integration. So there is no `/pilot` presentation route here. This JSON
+// API is the intake behind that decision: it stores (and notifies on) a
+// pilot request regardless of where it originated — a lead-form export or
+// import, or any future first-party form — tagged by `lead_source`.
+//
+// Codex round-1 remediation (PR #4881, F2/F3 — both still hold after the
+// page removal; F1, the standalone-page BLOCKER, is resolved by deleting the
+// page rather than migrating it to the shared shell):
+// - F3: a dedicated per-IP rate bucket (NOT shared with /api/register — a
+//   flood of invalid cross-origin pilot submissions must not lock out real
+//   signups, and vice versa), plus a same-origin guard: Content-Type must be
+//   application/json (rejects the no-preflight "simple request" cross-site
+//   POST pattern, e.g. text/plain bodies), and the resolved Origin — or the
+//   Referer's origin when Origin is absent — must be in the allowlist.
+//   Reuses REGISTER_ALLOWED_ORIGINS (PLG_REGISTER_ALLOWED_ORIGINS) rather
+//   than inventing a second origin env var; add a staging web host there
+//   when one exists.
+// - F2: submitPilotRequest() itself no longer lets a stalled owner-email send
+//   block the response after the row has committed — see pilot-request.ts.
+// ---------------------------------------------------------------------------
+
+const PILOT_REQUEST_RATE_BUCKETS = new Map<string, { minute: number[]; hour: number[] }>();
+const PILOT_REQUEST_LIMIT_PER_MINUTE = 5;
+const PILOT_REQUEST_LIMIT_PER_HOUR = 20;
+
+function checkPilotRequestRateLimit(ip: string): { allowed: boolean; retryAfterSec: number } {
+  const now = Date.now();
+  const minuteAgo = now - 60_000;
+  const hourAgo = now - 3_600_000;
+  const bucket = PILOT_REQUEST_RATE_BUCKETS.get(ip) ?? { minute: [], hour: [] };
+  bucket.minute = bucket.minute.filter((t) => t > minuteAgo);
+  bucket.hour = bucket.hour.filter((t) => t > hourAgo);
+  if (bucket.minute.length >= PILOT_REQUEST_LIMIT_PER_MINUTE) {
+    return { allowed: false, retryAfterSec: Math.ceil((bucket.minute[0] + 60_000 - now) / 1000) };
+  }
+  if (bucket.hour.length >= PILOT_REQUEST_LIMIT_PER_HOUR) {
+    return { allowed: false, retryAfterSec: Math.ceil((bucket.hour[0] + 3_600_000 - now) / 1000) };
+  }
+  bucket.minute.push(now);
+  bucket.hour.push(now);
+  PILOT_REQUEST_RATE_BUCKETS.set(ip, bucket);
+  return { allowed: true, retryAfterSec: 0 };
+}
+
+/**
+ * Resolve the request's claimed origin for the pilot-request guard: the
+ * Origin header when present, else the origin parsed from Referer. Returns
+ * null when neither is present/parseable — callers must treat null as
+ * untrusted (reject), not as "same-origin, allow".
+ */
+function resolvePilotRequestOrigin(c: Context): string | null {
+  const origin = c.req.header("origin");
+  if (origin) return origin;
+  const referer = c.req.header("referer");
+  if (referer) {
+    try {
+      return new URL(referer).origin;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+app.post("/api/pilot-request", async (c) => {
+  const contentType = (c.req.header("content-type") || "").toLowerCase();
+  if (!contentType.startsWith("application/json")) {
+    return c.json({ error: "Content-Type must be application/json" }, 415);
+  }
+
+  const claimedOrigin = resolvePilotRequestOrigin(c);
+  if (!claimedOrigin || !REGISTER_ALLOWED_ORIGINS.includes(claimedOrigin)) {
+    return c.json({ error: "Forbidden origin" }, 403);
+  }
+
+  const ip = pilotRequestLimiterKey(c.req.raw.headers);
+  const rl = checkPilotRequestRateLimit(ip);
+  if (!rl.allowed) {
+    c.header("Retry-After", String(rl.retryAfterSec));
+    return c.json(
+      { error: "Too many requests. Please try again in a minute." },
+      429,
+    );
+  }
+
+  let body: unknown;
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ error: "Invalid request body" }, 400);
+  }
+
+  try {
+    const result = await submitPilotRequest(body);
+    if (!result.ok) {
+      return c.json({ errors: result.errors }, 400);
+    }
+    return c.json({ success: true, id: result.id });
+  } catch (err) {
+    console.error("[pilot-request] Error:", err);
+    return c.json({ error: "Could not submit your request. Please try again." }, 500);
+  }
+});
+
+// ---------------------------------------------------------------------------
 // Magic-link sign-in (#SO-070)
 // ---------------------------------------------------------------------------
 
@@ -1092,12 +1225,26 @@ app.get("/api/checkout/session", async (c) => {
       return c.redirect("/pricing?product=drive-commander-pro&checkout=error", 303);
     }
   }
+  // A direct link cannot bypass the marketing checkout gate.
+  if (!isCheckoutEnabled()) return c.json({ error: "Online MIRA checkout is unavailable." }, 410);
+  // Every return to pricing goes to the canonical plan page, or is refused when that page is not served.
+  const backToPricing = (search = "") => {
+    const to = pricingReturnLocation(c.req.url, c.req.raw.headers, search);
+    return to ? c.redirect(to, 303) : c.json({ error: "Online MIRA checkout is unavailable." }, 410);
+  };
+  // No plan named: the legacy single-price checkout is closed; send the visitor to choose a plan.
+  if (product === undefined) return backToPricing();
+  if (!isMiraCheckoutPlan(product)) {
+    return c.json({ error: "Unknown MIRA checkout plan." }, 400);
+  }
+  const plan = product;
+  if (!miraCheckoutPriceId(plan)) return backToPricing("?checkout=error");
   try {
-    const url = await createDirectCheckoutSession();
+    const url = await createDirectCheckoutSession(plan);
     return c.redirect(url, 303);
   } catch (err) {
     console.error("[checkout/session] Error:", err);
-    return c.redirect("/pricing?checkout=error", 303);
+    return backToPricing("?checkout=error");
   }
 });
 
@@ -1138,6 +1285,18 @@ app.get("/api/checkout", async (c) => {
 // Direct checkout from pricing page — finds/creates pending tenant then redirects to Stripe.
 // Accepts { email, company? }. Returns { url } for JS redirect or redirects directly.
 app.post("/api/checkout/start", async (c) => {
+  // Kill switch while pilots are free (#4369) — restore with PLG_CHECKOUT_ENABLED=1.
+  // Must stay first: before the rate limiter, any tenant lookup/creation, and any Stripe call.
+  if (!isCheckoutEnabled()) {
+    return c.json(
+      {
+        error:
+          `Online checkout is not available. Apply for a reviewed plant pilot at ${hubUrl("/signup?intent=pilot")}`,
+      },
+      410
+    );
+  }
+
   const ip = getClientIp(c.req.raw.headers);
   const rl = checkRegisterRateLimit(ip);
   if (!rl.allowed) {
@@ -2035,7 +2194,7 @@ app.notFound((c) => {
 const PORT = parseInt(process.env.PORT || "3000", 10);
 
 // Run schema migration on startup
-Promise.all([ensureSchema(), ensureConnectSchema()])
+Promise.all([ensureSchema(), ensureConnectSchema(), ensurePilotRequestSchema()])
   .then(() => console.log("[startup] NeonDB schema verified"))
   .catch((err) => console.warn("[startup] Schema migration skipped:", err));
 

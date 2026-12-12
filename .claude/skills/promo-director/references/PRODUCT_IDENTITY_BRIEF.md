@@ -12,7 +12,7 @@ MIRA is a maintenance-diagnostic AI co-pilot for industrial plants. A tech opens
 
 One sentence (homepage hero): *Diagnose a fault in 30 seconds, not 30 minutes.*
 
-One sentence (technical): *MIRA reads your manuals so your techs don't have to — every answer cites the source page.*
+One sentence (technical): *MIRA reads your manuals so your techs don't have to — every answer from your manuals cites the source page.*
 
 ## Who it's for
 

@@ -41,6 +41,7 @@
  * (`JEV_INSTRUCTIONS_VERSION` rides on the packet so the report can tell).
  */
 
+import { bookCv101ProviderAttempt, CV101_JEV_BOOK } from "../cv101-frozen-spend";
 import { jevShadowEnabled } from "./config";
 import { setSpanAttrs } from "./tracing";
 
@@ -150,12 +151,17 @@ export async function judgeEvidenceSufficiencyShadow(
   if (evidence.length === 0 && observations.length === 0) return { ...base, skipped_reason: "no_evidence" };
 
   const body = buildJevSufficiencyRequest(question, evidence, observations);
+  if (!bookCv101ProviderAttempt({ name: "Jev", model: JEV_MODEL }, CV101_JEV_BOOK.inputTokens, 0)) {
+    return { ...base, skipped_reason: "budget_exhausted" };
+  }
+
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   const started = Date.now();
   try {
     const res = await (opts.fetchImpl ?? fetch)(JEV_ENDPOINT, {
       method: "POST",
+      redirect: "error", // A redirect must not replay a metered POST.
       headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
       body: JSON.stringify(body),
       signal: controller.signal,

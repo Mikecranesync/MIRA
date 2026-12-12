@@ -8,6 +8,8 @@ This rule carves the **direct-connection** exception out of `.claude/rules/uns-c
 
 **A direct connection that does not carry a resolvable UNS identity is rejected.** It is NOT downgraded to a chat-gate confirmation. The connection is the gate.
 
+This is a payload contract, not a refusal to help (ADR-0040). A machine-bound surface that sends no machine identity has sent a malformed request, and the integration must be fixed; the technician has not been denied anything. The same question asked on a chat surface, with no machine attached, gets labelled general help as usual.
+
 ## What counts as a "direct connection" (UNS-certified by construction)
 
 A turn arrives over one of these surfaces, AND the surface supplies a UNS identifier:

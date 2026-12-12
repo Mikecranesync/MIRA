@@ -420,6 +420,33 @@ if [ -d "$LAB_LEDGERS" ] && [ -n "$(ls -A "$LAB_LEDGERS" 2>/dev/null)" ]; then
 fi
 
 # ------------------------------------------------------------------
+# Large-file guard (2 MB ceiling on newly added/modified staged files)
+# Prevents generated graphs, screenshots, and media binaries from
+# pushing the repository over GitHub's 100 MB hard limit.
+# Override for intentional fixtures: MIRA_ALLOW_LARGE_FILES=1
+# ------------------------------------------------------------------
+if [ "${MIRA_ALLOW_LARGE_FILES:-0}" != "1" ]; then
+  MAX_FILE_BYTES=2097152
+  LARGE_FILES=""
+  while IFS= read -r f; do
+    [ -z "$f" ] && continue
+    sz=$(git cat-file -s ":$f" 2>/dev/null || echo 0)
+    if [ "$sz" -gt "$MAX_FILE_BYTES" ]; then
+      mb=$(awk "BEGIN {printf \"%.2f\", $sz / 1048576}")
+      LARGE_FILES="${LARGE_FILES}  - ${f} (${mb} MB)\n"
+    fi
+  done < <(git diff --cached --name-only --diff-filter=AM)
+  if [ -n "$LARGE_FILES" ]; then
+    red "  ✗ Staged file(s) exceed 2 MB limit (store media/datasets outside git or set MIRA_ALLOW_LARGE_FILES=1):"
+    printf "%b" "$LARGE_FILES"
+    FAIL=$((FAIL + 1))
+  else
+    green "  ✓ Staged file sizes within 2 MB limit"
+    PASS=$((PASS + 1))
+  fi
+fi
+
+# ------------------------------------------------------------------
 # Summary
 # ------------------------------------------------------------------
 bold ""

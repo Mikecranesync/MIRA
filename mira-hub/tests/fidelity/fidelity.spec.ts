@@ -23,6 +23,7 @@ type Run = {
   request: Record<string, unknown> | null;
   /** Every chat POST the surface made during the whole drive (one send is expected). */
   chatPosts: number;
+  draftAfterSend: string;
   live: TurnRecord;
   hydrated: TurnRecord;
   /** First citation opened: file + page the viewer points at, and whether that file was actually fetched. */
@@ -69,8 +70,7 @@ async function drive(browser: Browser, baseURL: string, surface: Surface, scenar
     // Settle (#4454): the clone swaps its streamed turn for the persisted row in
     // place, and that row never carries follow-ups. What shows after the swap is
     // what the technician keeps until the next send, so read it before reloading.
-    // Wait for the live turn to LEAVE, not for the row to appear: the row renders
-    // beside the live turn while the host still awaits the notebook list.
+    // Wait for the streamed turn to hand off to the row for the same request.
     let followups: Run["followups"] = null;
     if (surface === "clone") {
       const turnSel = '.fl-turn--aui[data-role="assistant"]';
@@ -79,6 +79,7 @@ async function drive(browser: Browser, baseURL: string, surface: Surface, scenar
       await swapped.waitFor({ timeout: 30_000 });
       followups = { live: liveFollowups!, settled: await swapped.locator(chips).allInnerTexts() };
     }
+    const draftAfterSend = await ui.composer(page).inputValue();
     await page.goto(ui.url);
     const hydratedTurn = await ui.settled(page);
     const hydrated = await extractTurn(surface, hydratedTurn);
@@ -95,11 +96,18 @@ async function drive(browser: Browser, baseURL: string, surface: Surface, scenar
       const frame = ui.viewerFrame(page);
       await frame.waitFor({ timeout: 10_000 }).catch(() => undefined);
       const src = (await frame.count()) ? await frame.getAttribute("src") : null;
-      const m = src ? /\/api\/namespace\/files\/([^/#?]+)\/?(?:[^#]*)(?:#page=(\d+))?/.exec(src) : null;
-      opened = { fileId: m?.[1] ?? null, page: m?.[2] ?? null, fetched: await fetched };
+      // The classic page frames the file itself; /v3 frames the same-origin page
+      // viewer (#5333), which names the file and page in its query and fetches the file.
+      const direct = src ? /\/api\/namespace\/files\/([^/#?]+)\/?(?:[^#]*)(?:#page=(\d+))?/.exec(src) : null;
+      const viewer = src && !direct ? new URL(src, "http://x").searchParams : null;
+      opened = {
+        fileId: direct?.[1] ?? viewer?.get("file") ?? null,
+        page: direct?.[2] ?? viewer?.get("page") ?? null,
+        fetched: await fetched,
+      };
     }
     return {
-      request: cap.chatBodies[0] ?? null, chatPosts: cap.chatBodies.length, live, hydrated, opened,
+      request: cap.chatBodies[0] ?? null, chatPosts: cap.chatBodies.length, draftAfterSend, live, hydrated, opened,
       unrecognized: [...cap.unrecognized], offsite, turnIds: { live: liveId, hydrated: hydratedId }, followups,
     };
   } finally {
@@ -124,8 +132,8 @@ test.beforeAll(async ({ browser }, info) => {
   // Determinism evidence (AC7): one digest of every normalized record.
   const normalized = SURFACES.map((s) => SCENARIOS.map((sc) => ({
     s, sc, ...runs[s][sc], request: normalizeRequest(runs[s][sc].request),
-    // The live id embeds a timestamp; keep only its shape.
-    turnIds: { ...runs[s][sc].turnIds, live: runs[s][sc].turnIds.live?.replace(/\d+/g, "N") ?? null },
+    // The live turn id includes a random request id. Keep the assistant suffix.
+    turnIds: { ...runs[s][sc].turnIds, live: runs[s][sc].turnIds.live?.replace(/^live-.+-a$/, "live-REQUEST-a") ?? null },
   })));
   const out = path.join(__dirname, ".out");
   mkdirSync(out, { recursive: true });
@@ -174,6 +182,12 @@ test("request: exactly one chat POST per send (AC3)", () => {
   }
 });
 
+test("composer: a successful first send clears the submitted draft", () => {
+  for (const s of SURFACES) for (const sc of SCENARIOS) {
+    expect.soft(runs[s][sc].draftAfterSend, `${s}/${sc} composer after first send`).toBe("");
+  }
+});
+
 test("request: clientRequestId is unique per send (AC3)", () => {
   const ids = SURFACES.flatMap((s) => SCENARIOS.map((sc) => runs[s][sc].request?.clientRequestId));
   expect(ids.every((id) => typeof id === "string"), "every send carries a clientRequestId").toBe(true);
@@ -194,8 +208,11 @@ const withoutOrder = (r: TurnRecord) => ({ ...r, safety: { ...r.safety, first: u
 
 test("rendered turn: safety notice present (AC4, S)", () => {
   const ref = runs.reference.S.live;
+  const clone = runs.clone.S.live;
   expect(ref.safety.present, "reference precondition: S renders a safety notice").toBe(true);
-  expect(withoutOrder(runs.clone.S.live)).toEqual(withoutOrder(ref));
+  expect(ref.evidence).toBe("General guidance — not grounded in this machine's documents.");
+  expect(clone.evidence).toBe("General guidance — not grounded in this notebook's sources.");
+  expect(withoutOrder(clone)).toEqual(withoutOrder({ ...ref, evidence: clone.evidence }));
 });
 
 // Absolute, not just parity: a regression on BOTH surfaces must still fail (Codex #4441 F1).

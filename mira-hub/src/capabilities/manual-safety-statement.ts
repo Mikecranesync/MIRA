@@ -1,0 +1,465 @@
+/**
+ * Extract manual safety statements from chunk text.
+ *
+ * Grounded in the manual's own markers (WARNING, DANGER, CAUTION, ATTENTION,
+ * SHOCK HAZARD, BURN HAZARD) and narrow prose fallback patterns matched
+ * against MANUAL TEXT ONLY (never the user's question).
+ *
+ * Reference: Task #4508, Stranger Walk safety-notice integration.
+ */
+import { citationSourceKey } from './citation-source-key';
+import type { ManualSafetyStatementEntry } from '@/lib/notebook-chat-types';
+
+export interface ManualSafetyStatement {
+  marker: string;
+  statement: string;
+}
+
+// Shared with the cited-page SQL prefilter. Keep the condition and damage
+// consequence together and allow line breaks in text extracted from a PDF.
+export const OPERATING_CAUTION_PATTERN = String.raw`Note(?:\s+that|:)\s+((?:setting\s+(?:the\s+)?(?:acceleration|deceleration)\s+time\s+too\s+short|disabling\s+earth\s+fault\s+\(ground\s+fault\))\s+may\s+(?:cause\s+(?:motor|drive)\s+damage|damage\s+(?:the\s+)?drive))`;
+const OPERATING_CAUTION_START = new RegExp(String.raw`\b${OPERATING_CAUTION_PATTERN}\b`, 'gi');
+const NUMBERED_CAUTION_ABBREVIATION = /\b(?:approx|min|max|figs?|secs?|refs?|no)$/i;
+const INCOMPLETE_CAUTION_END = /\b(?:[a-z]{1,4}\d+|[ad]\.\s*c|figs?|secs?|refs?|no|approx)$/i;
+
+// Shared with the cited-page SQL prefilter. Keep these expressions compatible
+// with both Postgres ARE and JavaScript (word boundaries are added only in JS).
+export const FUEL_GAS_SAFETY_PATTERN = [
+  String.raw`(?:shut[\s-]*off|turn\s+off|isolate|disconnect|close)\s+(?:the\s+)?(?:main\s+|manual\s+)?(?:fuel[\s-]+)?gas\s+(?:supply|line|(?:shut[\s-]*off\s+)?valve)`,
+  String.raw`(?:fuel\s+)?gas\s+(?:supply|line|valve)(?:\s+[a-z]+){0,5}\s+(?:shut[\s-]*off|isolated|disconnected)`,
+  String.raw`(?:smell(?:s|ing)?\s+(?:of\s+)?(?:natural\s+gas|gas|propane)|gas\s+(?:odou?r|leaks?))`,
+  String.raw`gas\s+(?:connections?|lines?|piping)[^.!?]{0,55}(?:leak[\s-]*test(?:ed|ing)?|check(?:ed)?\s+for\s+leaks?)`,
+  String.raw`open\s+flame[^.!?]{0,45}(?:check|test|detect)[^.!?]{0,30}leaks?`,
+  String.raw`(?:only\s+qualified|do\s+not|never)[^.!?]{0,65}purg(?:e|ing)\s+(?:the\s+)?(?:fuel[\s-]+)?gas\s+(?:line|piping|supply)`,
+  String.raw`purg(?:e|ing)\s+(?:of\s+)?(?:the\s+)?(?:fuel[\s-]+)?gas\s+(?:line|piping|supply)[^.!?]{0,55}qualified\s+(?:personnel|technicians?)`,
+  String.raw`(?:combustion\s+(?:and\s+ventilation\s+)?air|carbon\s+monoxide)`,
+  String.raw`(?:do\s+not|never)(?:\s+(?:try|attempt)\s+to)?\s+(?:light|ignite|relight)\s+(?:any\s+appliance|(?:the\s+)?(?:pilot|burner))`,
+].join('|');
+const FUEL_GAS_SAFETY_TOPIC = new RegExp(String.raw`\b(?:${FUEL_GAS_SAFETY_PATTERN})\b`, 'i');
+const FUEL_GAS_SAFETY_WORDING = /\b(?:always|never|do\s+not|must|shall|only\s+qualified|before\s+(?:servicing|operation|start[\s-]*up|ignition)|(?:can|may)\s+(?:cause|result\s+in)|if\s+you\s+smell)\b/i;
+
+const SAFETY_MARKERS = [
+  'WARNING',
+  'DANGER',
+  'CAUTION',
+  'ATTENTION',
+  'SHOCK HAZARD',
+  'BURN HAZARD',
+] as const;
+
+/**
+ * Check if a line starts with a safety marker (case-sensitive uppercase as printed).
+ * The marker must be followed by a colon or whitespace to disambiguate from mid-word matches.
+ */
+function findMarkerAndStatement(text: string): ManualSafetyStatement | null {
+  const lines = text.split('\n');
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+
+    for (const marker of SAFETY_MARKERS) {
+      // The marker must open the line, after only whitespace and bullet/icon characters, and be
+      // followed by ":", "!" (ABB) or whitespace — so "XWARNING" and a marker word inside ordinary
+      // prose ("displays the WARNING: ACTIVE status") never count (#4509 Codex F2).
+      // End of line is a boundary too: a standalone "WARNING" heading line (#4509 Codex r5 F4).
+      const markerMatch = new RegExp(`^[\\s\\-•*▪●■◆►▶⚠!]*(${marker})(?:[:!\\s]|$)`).exec(line);
+      if (markerMatch) {
+        // Extract the statement following the marker. The prefix holds no letters, so the marker's
+        // offset is found directly — no delimiter is assumed consumed.
+        const markerIndex = markerMatch.index + markerMatch[0].indexOf(markerMatch[1]);
+        // Drop the marker's own punctuation ("ATTENTION:" → the sentence itself).
+        const afterMarker = line.substring(markerIndex + marker.length).replace(/^[\s:!\-–—]+/, '').trim();
+
+        // Collect sentences starting from the marker line
+        const statementLines: string[] = [];
+
+        // If marker line has content after the marker, include it
+        if (afterMarker) {
+          statementLines.push(afterMarker);
+        }
+
+        // Continue collecting lines until a sentence boundary or meaningful gap. A standalone
+        // marker may be separated from its text by up to two blank layout lines (#4509 Codex r2 F2).
+        // Count actual completed sentences (up to 3) so standard 3-sentence OEM warnings
+        // (e.g. Rockwell hazard + consequence + "Be sure that the area is nonhazardous before
+        // proceeding.", #6307 / #4831) stay intact instead of dropping the actionable caveat.
+        let sentenceCount = afterMarker ? (afterMarker.match(/[.!?](?:\s|$)/g) ?? []).length : 0;
+        let start = i + 1;
+        if (!afterMarker) {
+          for (let gap = 0; gap < 2 && start < lines.length && !lines[start].trim(); gap++) start++;
+        }
+        for (let j = start; j < lines.length && statementLines.join(' ').length < 500; j++) {
+          const nextLine = lines[j].trim();
+          if (!nextLine) break; // Stop at blank lines
+          if (
+            statementLines.length > 0 &&
+            (SAFETY_MARKERS.some((m) => new RegExp(`^[\\s\\-•*▪●■◆►▶⚠!]*(${m})(?:[:!\\s]|$)`).test(nextLine)) ||
+              /^[•▪●■◆►▶]/.test(nextLine))
+          ) {
+            break;
+          }
+          statementLines.push(nextLine);
+          const endsOnLine = (nextLine.match(/[.!?](?:\s|$)/g) ?? []).length;
+          if (endsOnLine > 0) {
+            sentenceCount += endsOnLine;
+            if (sentenceCount >= 3) break;
+          }
+        }
+
+        let statement = statementLines.join(' ').trim();
+
+        // Collapse whitespace and cap at ~400 chars on sentence boundary
+        statement = statement.replace(/\s+/g, ' ');
+        if (statement.length > 400) {
+          // Find last sentence boundary within 400 chars
+          const truncated = statement.substring(0, 400);
+          const lastDot = Math.max(
+            truncated.lastIndexOf('.'),
+            truncated.lastIndexOf('!'),
+            truncated.lastIndexOf('?'),
+          );
+          if (lastDot > 200) {
+            // Reasonable sentence boundary found
+            statement = statement.substring(0, lastDot + 1);
+          } else {
+            statement = truncated + '...';
+          }
+        }
+
+        // A marker with no statement after it is not a safety statement; keep looking.
+        if (statement) return { marker, statement };
+      }
+    }
+  }
+
+  // Prose fallback patterns (narrow, MANUAL TEXT ONLY)
+  return matchProseFallback(text);
+}
+
+/**
+ * Prose fallback for hazards stated without explicit markers.
+ *
+ * Patterns matched against MANUAL TEXT ONLY (never question text):
+ * 1. "hazardous voltage(s) ... present" (with variations)
+ * 2. Capacitor discharge context: "capacitors ... discharged ... voltage"
+ * 3. Wait-after-power-off: "wait (at least) N minutes"
+ * 4. Qualified safety wording about a fuel-gas hazard
+ */
+function matchProseFallback(text: string): ManualSafetyStatement | null {
+  // Pattern 1: Hazardous voltage(s) present
+  const hazardVoltageMatch = text.match(
+    /hazardous\s+voltages?\s+(?:are|remain)?\s*present/i,
+  );
+  if (hazardVoltageMatch) {
+    // Find the sentence containing this match
+    const idx = text.indexOf(hazardVoltageMatch[0]);
+    // Look backwards for sentence start
+    let sentenceStart = idx;
+    for (let i = idx - 1; i >= 0; i--) {
+      if (/[.!?]\s/.test(text.substring(i, i + 2))) {
+        sentenceStart = i + 2;
+        break;
+      }
+    }
+    // Look forwards for sentence end
+    let sentenceEnd = text.length;
+    for (let i = idx; i < text.length; i++) {
+      if (/[.!?]/.test(text[i])) {
+        sentenceEnd = i + 1;
+        break;
+      }
+    }
+    const statement = text
+      .substring(sentenceStart, sentenceEnd)
+      .trim()
+      .replace(/\s+/g, ' ')
+      .substring(0, 400);
+    if (statement.length > 3) {
+      return {
+        marker: 'WARNING (manual text)',
+        statement,
+      };
+    }
+  }
+
+  // Pattern 2: Capacitor discharge
+  const capacitorMatch = text.match(
+    /capacitors?\s+(?:have\s+)?(?:been\s+)?discharged|discharged.*(?:voltage|V)/i,
+  );
+  if (capacitorMatch) {
+    const sentences = text.split(/[.!?]/);
+    for (const sentence of sentences) {
+      if (sentence.toLowerCase().includes('capacitor') && sentence.toLowerCase().includes('discharged')) {
+        const statement = (sentence.trim() + '.').replace(/\s+/g, ' ').substring(0, 400);
+        return {
+          marker: 'WARNING (manual text)',
+          statement,
+        };
+      }
+    }
+  }
+
+  // Pattern 3: Wait after power-off (flexible - can have power-off context OR in a maintenance/power-down section)
+  const waitMatch = text.match(
+    /wait\s+(?:at\s+least\s+)?(\d+)\s+(?:minutes?|min|mins?)/i,
+  );
+  if (waitMatch) {
+    // Look for power-off context anywhere in the text (not just the immediate context)
+    const hasContext =
+      /(?:turn\s+off|power\s+off|shut\s+down|de\s*-?energize|discharge)/i.test(text);
+    if (hasContext) {
+      // Find the sentence containing the wait match
+      const idx = text.indexOf(waitMatch[0]);
+      let sentenceStart = idx;
+      for (let i = idx - 1; i >= 0; i--) {
+        if (/[.!?]\s/.test(text.substring(i, i + 2))) {
+          sentenceStart = i + 2;
+          break;
+        }
+      }
+      let sentenceEnd = text.length;
+      for (let i = idx; i < text.length; i++) {
+        if (/[.!?]/.test(text[i])) {
+          sentenceEnd = i + 1;
+          break;
+        }
+      }
+      const statement = text
+        .substring(sentenceStart, sentenceEnd)
+        .trim()
+        .replace(/\s+/g, ' ')
+        .substring(0, 400);
+      if (statement.length > 3 && statement.toLowerCase().includes('wait')) {
+        return {
+          marker: 'WARNING (manual text)',
+          statement,
+        };
+      }
+    }
+  }
+
+  // Keep the complete condition and warning together. PDF line wrapping is
+  // common, but text in a separate paragraph cannot supply the safety wording.
+  if (!FUEL_GAS_SAFETY_TOPIC.test(text)) return null;
+  for (const paragraph of text.split(/\n\s*\n/)) {
+    const sentences = paragraph.trim().replace(/\s+/g, ' ').split(/(?<=[.!?])\s+/);
+    for (const statement of sentences) {
+      if (statement.length > 400 || !/[.!?]$/.test(statement)) continue;
+      if (FUEL_GAS_SAFETY_WORDING.test(statement) && FUEL_GAS_SAFETY_TOPIC.test(statement)) {
+        return { marker: 'WARNING (manual text)', statement };
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Extract a manual safety statement from chunk text.
+ *
+ * Returns the marker (WARNING, CAUTION, etc.) and verbatim statement,
+ * or null if no safety statement is found.
+ */
+export function extractManualSafetyStatement(text: string): ManualSafetyStatement | null {
+  if (!text || typeof text !== 'string') {
+    return null;
+  }
+
+  try {
+    return findMarkerAndStatement(text);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Only cited-page notices use this fallback. It must not compete with existing
+ * warnings in retrieval ranking, Safety chapter selection, or reported notices.
+ */
+export function extractCitedOperatingCaution(text: string): ManualSafetyStatement | null {
+  const normalized = text.replace(/\s+/g, ' ');
+  const openers = [...normalized.matchAll(OPERATING_CAUTION_START)];
+  for (const [index, start] of openers.entries()) {
+    // A later caution cannot provide the sentence ending for an earlier note.
+    const suffix = normalized.slice(start.index + start[0].length, openers[index + 1]?.index);
+    for (const punctuation of suffix.slice(0, 161).matchAll(/[.!?]/g)) {
+      const offset = punctuation.index;
+      if (punctuation[0] === '.') {
+        const before = suffix.slice(0, offset);
+        const after = suffix.slice(offset + 1);
+        // A dot in a parameter or a decimal, and a reference followed by its number.
+        if (/^\d/.test(after) || (NUMBERED_CAUTION_ABBREVIATION.test(before) && /^\s*[+-]?\d/.test(after))) continue;
+        // The first dot of a.c. or d.c. and its final dot before a continuation.
+        if (/\b[ad]$/i.test(before) && /^\s*[cC]\./.test(after)) continue;
+        if (/\b[ad]\.\s*c$/i.test(before) && /^\s+[a-z0-9]/.test(after)) continue;
+        // An apparent end inside an identifier or abbreviation is ambiguous.
+        if (INCOMPLETE_CAUTION_END.test(before) || /\b[ad]$/.test(before)) break;
+      }
+      return { marker: 'CAUTION (manual text)', statement: start[1] + suffix.slice(0, offset + 1) };
+    }
+  }
+  return null;
+}
+
+/** The cited-source fields the helper reads (a subset of `EvidenceCitation`). */
+type CitedSource = { citationId: string; docId: string; sourceTitle: string; page: number | null };
+/** The retrieved-chunk fields the helper reads (a subset of `ManualChunk`). */
+type PageChunk = {
+  content: string;
+  sourceUrl: string;
+  sourcePage: number | null;
+  docId?: string | null;
+  pageChunkOrder?: number | null;
+};
+
+const pageKey = (c: { docId?: string | null; sourceUrl: string; sourcePage: number | null }) => citationSourceKey(c);
+/** The legacy (file, page) key: how a page chunk that carries no document id is matched. */
+const plainKey = (c: { sourceUrl: string; sourcePage: number | null }) => `${c.sourceUrl}::${c.sourcePage ?? ''}`;
+
+/** Retrieved chunks grouped by page, in `buildCitations` order: citationId n is group n. */
+function pageGroups(chunks: readonly PageChunk[]): PageChunk[][] {
+  const byKey = new Map<string, PageChunk[]>();
+  for (const c of chunks) byKey.set(pageKey(c), [...(byKey.get(pageKey(c)) ?? []), c]);
+  return [...byKey.values()];
+}
+
+/**
+ * The notebook (v2) pages behind `citations`, for `retrieveCitedPageChunks` (#4509 Codex F1):
+ * each cited page's document, file and page, taken from a chunk retrieval returned. Pages with
+ * no document id (the OEM path) or no page number are skipped.
+ */
+export function citedPagesFor(
+  citations: readonly CitedSource[],
+  chunks: readonly PageChunk[],
+): Array<{ docId: string; sourceUrl: string; page: number }> {
+  const groups = pageGroups(chunks);
+  const out: Array<{ docId: string; sourceUrl: string; page: number }> = [];
+  for (const c of citations) {
+    const first = groups[Number(c.citationId) - 1]?.[0];
+    if (first?.docId && first.sourcePage != null) out.push({ docId: first.docId, sourceUrl: first.sourceUrl, page: first.sourcePage });
+  }
+  return out;
+}
+
+/**
+ * Stitch chunks from the same cited page in order, collapsing overlap between
+ * consecutive chunks so a multi-sentence OEM warning split across a chunk
+ * boundary (e.g. Rockwell 1766-UM001P p. 2 splitting right before
+ * "Be sure that the area is nonhazardous before proceeding.", #6307 / #4831)
+ * is extracted intact.
+ */
+export function stitchPageChunks(chunks: readonly string[]): string {
+  const unique: string[] = [];
+  for (const raw of chunks) {
+    const c = raw.trim();
+    if (!c) continue;
+    if (unique.some((prev) => prev === c || prev.includes(c))) continue;
+    unique.push(c);
+  }
+  if (unique.length <= 1) return unique[0] ?? '';
+  let merged = unique[0];
+  for (let i = 1; i < unique.length; i++) {
+    const next = unique[i];
+    const maxOverlap = Math.min(merged.length, next.length, 400);
+    let forwardOverlap = 0;
+    for (let len = maxOverlap; len >= 20; len--) {
+      if (merged.endsWith(next.slice(0, len))) {
+        forwardOverlap = len;
+        break;
+      }
+    }
+    if (forwardOverlap > 0) {
+      merged = merged + next.slice(forwardOverlap);
+      continue;
+    }
+    let reverseOverlap = 0;
+    for (let len = maxOverlap; len >= 20; len--) {
+      if (next.endsWith(merged.slice(0, len))) {
+        reverseOverlap = len;
+        break;
+      }
+    }
+    merged = reverseOverlap > 0 ? next + merged.slice(reverseOverlap) : `${merged}\n${next}`;
+  }
+  return merged;
+}
+
+type OrderedPageItem = { content: string; order: number | null; seq: number };
+
+/**
+ * Order chunks belonging to a single cited page in true document reading order
+ * (`pageChunkOrder` ascending) when available, so retrieval-relevance ordering
+ * (e.g. middle chunk `[cidx=1]` returned ahead of top-of-page `[cidx=0]` and
+ * trailing `[cidx=2]`, Round 4 4b) never stitches an earlier page header/footer
+ * into the middle of a multi-sentence OEM warning.
+ */
+function orderSamePageChunks(items: readonly OrderedPageItem[]): string[] {
+  const hasOrder = items.some((it) => it.order != null);
+  if (!hasOrder) return items.map((it) => it.content);
+  return [...items]
+    .sort((a, b) => {
+      if (a.order != null && b.order != null && a.order !== b.order) return a.order - b.order;
+      if (a.order != null && b.order == null) return -1;
+      if (a.order == null && b.order != null) return 1;
+      return a.seq - b.seq;
+    })
+    .map((it) => it.content);
+}
+
+/**
+ * Select a notice from the pages behind the emitted citations (#4508).
+ * Citation IDs follow the same page grouping as `buildCitations`. An explicit
+ * OEM marker takes precedence across all cited pages, followed by a prose
+ * warning and then an operating caution. Each tier keeps citation order.
+ */
+export function manualSafetyStatementForCitations(
+  citations: readonly CitedSource[],
+  chunks: readonly PageChunk[],
+  pageChunks: readonly PageChunk[] = [],
+): ManualSafetyStatementEntry | null {
+  const groups = pageGroups(chunks);
+  // The rest of each cited page (#4509 Codex F1) joins ONLY a page retrieval already returned, so
+  // it can add text to a cited page but never a new page or a shifted citation number.
+  const index = new Map(groups.map((g, i) => [pageKey(g[0]), i] as const));
+  // A page chunk with no document id (a caller that predates doc-bound reads) matches by file+page, but
+  // only when exactly ONE retrieved document owns that page: it is never guessed between two.
+  const plain = new Map<string, number[]>();
+  groups.forEach((g, i) => plain.set(plainKey(g[0]), [...(plain.get(plainKey(g[0])) ?? []), i]));
+  let seq = 0;
+  const pages: OrderedPageItem[][] = groups.map((g) =>
+    g.map((c) => ({ content: c.content, order: c.pageChunkOrder ?? null, seq: seq++ })),
+  ); // citationId n ⇔ pages[n - 1]
+  for (const c of pageChunks) {
+    const i = c.docId ? index.get(pageKey(c)) : plain.get(plainKey(c))?.length === 1 ? plain.get(plainKey(c))![0] : undefined;
+    if (i !== undefined) pages[i].push({ content: c.content, order: c.pageChunkOrder ?? null, seq: seq++ });
+  }
+  const ordered = [...citations].sort((a, b) => Number(a.citationId) - Number(b.citationId));
+  let proseWarning: ManualSafetyStatementEntry | null = null;
+  let operatingCaution: ManualSafetyStatementEntry | null = null;
+  for (const c of ordered) {
+    const rawItems = pages[Number(c.citationId) - 1] ?? [];
+    const orderedContents = orderSamePageChunks(rawItems);
+    const candidates = orderedContents.length > 1 ? [stitchPageChunks(orderedContents), ...orderedContents] : orderedContents;
+    for (const content of candidates) {
+      const warning = extractManualSafetyStatement(content);
+      const hit = warning ?? (proseWarning || operatingCaution ? null : extractCitedOperatingCaution(content));
+      if (!hit) continue;
+      const notice: ManualSafetyStatementEntry = {
+        kind: 'manual_safety_statement',
+        marker: hit.marker,
+        statement: hit.statement,
+        sourceDocId: c.docId,
+        sourceCitationId: c.citationId,
+        sourceTitle: c.sourceTitle,
+        page: c.page,
+      };
+      if (SAFETY_MARKERS.some((marker) => marker === hit.marker)) return notice;
+      if (warning) {
+        proseWarning ??= notice;
+      } else {
+        operatingCaution = notice;
+      }
+    }
+  }
+  return proseWarning ?? operatingCaution;
+}

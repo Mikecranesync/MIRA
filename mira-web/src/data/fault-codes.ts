@@ -3,6 +3,14 @@
  * Each entry generates a /blog/:slug page targeting maintenance technician searches.
  */
 
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+const SIEMENS_G120C_F30011_BODY = readFileSync(
+  join(import.meta.dir, "fault-code-bodies/siemens-g120c-f30011-line-phase-failure.md"),
+  "utf8",
+);
+
 export interface FaultCode {
   slug: string;
   title: string;
@@ -20,6 +28,9 @@ export interface FaultCode {
   /** ISO date of last substantive content edit. Used for sitemap <lastmod>
    *  and the TroubleshootingGuide `dateModified` — never the render date. */
   updated?: string;
+  /** Optional full markdown body. When set, the article renders this
+   *  instead of the structured What / Causes / Fix template. */
+  body?: string;
 }
 
 export const FAULT_CODES: FaultCode[] = [
@@ -41,6 +52,7 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. Check the watchdog timer setting in Controller Properties — increase if the scan time legitimately needs more time.\n2. Profile the task scan times in RSLogix 5000 / Studio 5000 under Task Properties → Scan Time.\n3. Break heavy computations into multiple scans using state machines.\n4. If the fault persists after tuning, reflash the controller firmware and reload the project.",
     relatedCodes: ["allen-bradley-fault-16-io-not-responding"],
+    relatedPosts: ["common-allen-bradley-plc-faults", "predictive-vs-preventive-maintenance"],
     metaDescription:
       "Allen-Bradley Fault 01 watchdog timeout: common causes, step-by-step fix, and when to increase your scan time. Free diagnostic help from FactoryLM.",
   },
@@ -62,6 +74,7 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. Open I/O tree in Studio 5000 — identify which module shows a red X.\n2. Reseat the module firmly into the backplane.\n3. Check the power supply voltage at the backplane (24VDC within ±10%).\n4. For remote I/O, verify the EtherNet/IP cable and switch port LEDs.\n5. If a single module repeatedly faults, swap it with a known-good spare.",
     relatedCodes: ["allen-bradley-fault-01-watchdog"],
+    relatedPosts: ["common-allen-bradley-plc-faults", "predictive-vs-preventive-maintenance"],
     metaDescription:
       "Allen-Bradley Fault 16 I/O Not Responding: how to find the faulted module, check the backplane, and restore communication. Free help from FactoryLM.",
   },
@@ -82,6 +95,7 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. Check the module fault code in the I/O tree for the specific error.\n2. Verify firmware compatibility between the module and controller (use Rockwell Compatibility Matrix).\n3. Inspect cables and connectors for intermittent physical issues.\n4. Clear the fault via the CLR Major Fault routine or a GSV/SSV instruction in your logic.",
     relatedCodes: ["allen-bradley-fault-16-io-not-responding"],
+    relatedPosts: ["common-allen-bradley-plc-faults", "predictive-vs-preventive-maintenance"],
     metaDescription:
       "Allen-Bradley Fault 04 recoverable I/O fault: causes, how to check module status, and clearing the fault without a full reset.",
   },
@@ -108,6 +122,7 @@ export const FAULT_CODES: FaultCode[] = [
       "powerflex-f013-ground-fault",
       "powerflex-f002-auxiliary-input",
     ],
+    relatedPosts: ["how-to-read-vfd-fault-codes", "vfd-troubleshooting-checklist", "how-to-megger-test-a-motor"],
     metaDescription:
       "PowerFlex F012 overcurrent fault: motor megger test, cable inspection, accel time tuning, and when to replace the drive. Step-by-step guide.",
   },
@@ -128,6 +143,7 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. Disconnect motor cables at the drive and megger each phase to ground (expect >1 MΩ).\n2. If megger fails, isolate whether the fault is in the cable run or the motor by testing each separately.\n3. Inspect the motor junction box for moisture or contamination.\n4. For cable runs over 100m, install an output reactor (dV/dt filter) at the drive output.\n5. Repair or replace the faulted cable/motor.",
     relatedCodes: ["powerflex-f012-overcurrent"],
+    relatedPosts: ["how-to-read-vfd-fault-codes", "vfd-troubleshooting-checklist", "how-to-megger-test-a-motor"],
     metaDescription:
       "PowerFlex F013 ground fault: how to megger-test motor cables, find insulation breakdown, and fix ground current leakage.",
   },
@@ -148,6 +164,7 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. Identify which digital input is configured as the auxiliary fault (check Parameter 361–366 on PF525).\n2. Trace the wiring back to the external device.\n3. Reset the external device (overload relay, E-stop) if the condition has cleared.\n4. Verify 24VDC is present at the digital input when the external device is in the run-permissive state.\n5. If the wiring checks out and the external device is healthy, check for a loose terminal or broken wire.",
     relatedCodes: ["powerflex-f012-overcurrent"],
+    relatedPosts: ["how-to-read-vfd-fault-codes", "vfd-troubleshooting-checklist"],
     metaDescription:
       "PowerFlex F002 auxiliary input fault: trace the external fault wiring, identify the tripped device, and restore the drive to run.",
   },
@@ -168,6 +185,7 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. Check Parameter 545 (Start Inhibit) — clear any active inhibit.\n2. Verify the command source (P046) and speed reference (P047) match your intended control method.\n3. If using network control, confirm EtherNet/IP adapter is connected and the PLC is writing to the correct assembly instance.\n4. If the fault appeared after a parameter reset, reconfigure the drive from your saved parameter file.",
     relatedCodes: ["powerflex-f002-auxiliary-input"],
+    relatedPosts: ["how-to-read-vfd-fault-codes", "vfd-troubleshooting-checklist"],
     metaDescription:
       "PowerFlex F033 auto/manual fault: fix command source conflicts, restore network control, and clear start inhibits.",
   },
@@ -189,6 +207,7 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. Check and clean the drive's cooling fan and air intake. Replace the fan if it's not spinning.\n2. Measure ambient temperature inside the enclosure — add ventilation or A/C if above 40°C.\n3. Verify the motor FLA does not exceed the drive's continuous current rating.\n4. Allow the drive to cool, then reset. If F041 recurs immediately, the temperature sensor may be faulty.",
     relatedCodes: ["powerflex-f012-overcurrent"],
+    relatedPosts: ["how-to-read-vfd-fault-codes", "vfd-troubleshooting-checklist"],
     metaDescription:
       "PowerFlex F041 heatsink overtemp: clean the fan, check enclosure ventilation, verify current ratings. Step-by-step cooling fix.",
   },
@@ -211,6 +230,7 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. Check the mechanical load — look for jammed product, seized bearings, or broken couplings.\n2. Clamp-meter the motor current and compare to the nameplate FLA.\n3. Verify P01.01 (motor rated current) matches the motor nameplate.\n4. If the load is legitimate, consider upsizing the drive or motor.\n5. Reset with the STOP/RESET key after clearing the mechanical issue.",
     relatedCodes: ["gs20-eou-overvoltage", "gs20-eoh-overheating"],
+    relatedPosts: ["how-to-read-vfd-fault-codes", "vfd-troubleshooting-checklist", "how-to-megger-test-a-motor"],
     metaDescription:
       "GS20 E.OC overcurrent during operation: check the mechanical load, verify motor parameters, and clear the fault. Free diagnostic guide.",
   },
@@ -231,6 +251,7 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. Increase the deceleration time (P01.13) — try doubling it first.\n2. If the load has high inertia (fans, centrifuges, flywheels), install a dynamic braking resistor on the DB terminals.\n3. Measure incoming line voltage — should be within ±10% of drive rating.\n4. Enable stall prevention if available (P07.12) to auto-extend decel on overvoltage.\n5. For overhauling loads, a braking resistor is mandatory.",
     relatedCodes: ["gs20-eoc-overcurrent"],
+    relatedPosts: ["how-to-read-vfd-fault-codes", "vfd-troubleshooting-checklist"],
     metaDescription:
       "GS20 E.OU overvoltage fault: increase decel time, install a braking resistor, and check your line voltage. Complete troubleshooting guide.",
   },
@@ -252,6 +273,7 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. Verify the ambient temperature inside the enclosure is below 40°C.\n2. Ensure minimum clearances: 50mm above/below, 25mm sides.\n3. Check that the internal fan spins freely (applicable to larger frame sizes).\n4. Reduce the load or upgrade to a higher-rated drive if continuously overloading.\n5. Allow the drive to cool before resetting.",
     relatedCodes: ["gs20-eoc-overcurrent", "gs20-eou-overvoltage"],
+    relatedPosts: ["how-to-read-vfd-fault-codes", "vfd-troubleshooting-checklist"],
     metaDescription:
       "GS20 E.OH overheating fault: check ambient temp, enclosure ventilation, and fan operation. Cooling troubleshooting for AutomationDirect drives.",
   },
@@ -272,6 +294,7 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. Increase acceleration time (P01.12) — start by doubling the current setting.\n2. Check that the motor shaft rotates freely by hand.\n3. Reduce the torque boost (P01.07) if set above factory default.\n4. Verify drive rated current ≥ motor FLA × 1.1.\n5. For high-inertia loads, consider S-curve acceleration (P01.16/P01.17).",
     relatedCodes: ["gs20-eoc-overcurrent"],
+    relatedPosts: ["how-to-read-vfd-fault-codes", "vfd-troubleshooting-checklist", "how-to-megger-test-a-motor"],
     metaDescription:
       "GS20 E.OCA overcurrent during acceleration: extend accel time, check torque boost, and verify drive sizing for your motor.",
   },
@@ -295,6 +318,7 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. Jog the axis slowly — if it moves but alarms at speed, check the servo gains and mechanical resistance.\n2. Inspect the encoder cable for damage, especially at flex points.\n3. Check the servo amplifier for alarm LEDs (refer to amplifier manual for codes).\n4. Measure backlash on the ball screw and compare to machine specification.\n5. Temporarily increase the excess error threshold (parameter 1828) to diagnose, but restore it after.",
     relatedCodes: ["fanuc-410-servo-alarm-excess-error-decel"],
+    relatedPosts: ["vfd-troubleshooting-checklist", "predictive-vs-preventive-maintenance"],
     metaDescription:
       "FANUC Alarm 414 servo excess error: check encoder cables, servo gains, and mechanical binding. CNC troubleshooting guide.",
   },
@@ -315,6 +339,7 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. Check for physical obstruction or excessive friction on the axis.\n2. Swap the encoder cable with a known-good one to rule out signal noise.\n3. Monitor the servo amplifier alarm display for additional codes.\n4. Verify the in-position width (parameter 1826) and servo loop gain (parameter 1825).\n5. If mechanical and electrical checks pass, back up parameters and reload servo configuration.",
     relatedCodes: ["fanuc-414-servo-alarm-n-axis-excess-error"],
+    relatedPosts: ["vfd-troubleshooting-checklist", "predictive-vs-preventive-maintenance"],
     metaDescription:
       "FANUC Alarm 410 excess error during deceleration: troubleshoot servo feedback, encoder cables, and axis friction.",
   },
@@ -337,30 +362,34 @@ export const FAULT_CODES: FaultCode[] = [
     ],
     recommendedFix:
       "1. Check the motor temperature using an IR thermometer — compare to motor nameplate max temp.\n2. Verify the external cooling fan is running (common failure on 1LA7 motors).\n3. Check drive parameters P0335 (motor cooling type) and P0340 (motor thermal time constant) match the motor.\n4. If using a PTC/KTY sensor, measure the sensor resistance — PTC should read <1.5kΩ when cool.\n5. Reduce the load or duty cycle if the motor is genuinely overheating.",
-    relatedCodes: ["siemens-f30011-heatsink-overtemp"],
+    relatedCodes: ["siemens-g120c-f30011-line-phase-failure"],
+    relatedPosts: ["how-to-read-vfd-fault-codes", "vfd-troubleshooting-checklist"],
     metaDescription:
       "Siemens SINAMICS F07011 motor overtemp: check cooling fans, thermal model parameters, and PTC sensor wiring. Troubleshooting guide.",
   },
   {
-    slug: "siemens-f30011-heatsink-overtemp",
-    title: "Siemens SINAMICS Fault F30011 — Power Module Overtemperature",
-    equipment: "Siemens SINAMICS G120 / S120",
+    slug: "siemens-g120c-f30011-line-phase-failure",
+    title: "SINAMICS G120C F30011: line phase failure in the main circuit",
+    equipment: "Siemens SINAMICS G120C",
     manufacturer: "Siemens",
     faultCode: "F30011",
     description:
-      "F30011 means the power module's heatsink temperature exceeded the maximum allowed value. The drive trips to protect the IGBT power semiconductors from thermal destruction.",
+      "On SINAMICS G120C, F30011 is Power unit: Line phase failure in main circuit, caused by excessive DC link voltage ripple. Heatsink overtemperature is F30004.",
     commonCauses: [
-      "Blocked or failed cooling fan on the power module",
-      "Ambient temperature inside the cabinet exceeds 40°C",
-      "Switching frequency set too high (P1800) for the load",
-      "Continuous operation above rated output current",
-      "Dust accumulation on heatsink fins",
+      "A line phase has failed.",
+      "The 3 line phases are inadmissibly unsymmetrical.",
+      "The capacitance of the DC link capacitor forms a resonance frequency with the line inductance and the reactor integrated in the power unit.",
+      "The fuse of a phase of a main circuit has ruptured.",
+      "A motor phase has failed.",
     ],
     recommendedFix:
-      "1. Check the power module fan — it should spin freely and produce airflow. Replace if stalled.\n2. Measure cabinet internal temperature and add ventilation if above 40°C.\n3. Reduce the switching frequency (P1800) — lower values reduce IGBT losses.\n4. Clean dust from heatsink fins with compressed air (de-energized).\n5. Verify the drive is not continuously overloaded — check r0027 (motor current) vs rated current.",
+      "1. Check the main circuit fuses.\n2. Check whether a single-phase load is distorting the line voltages.\n3. Detune the resonant frequency with the line inductance by using an upstream line reactor.\n4. The list manual (p.525) says to \"Dampen the resonant frequency with the line inductance by switching over the DC link voltage compensation in the software (see p1810)\" or to \"increase the smoothing (see p1806).\" It adds: \"However, this can have a negative impact on the torque ripple at the motor output.\"\n5. Check the motor feeder cables.",
     relatedCodes: ["siemens-f07011-motor-overtemp"],
+    relatedPosts: ["how-to-read-vfd-fault-codes", "vfd-troubleshooting-checklist"],
     metaDescription:
-      "Siemens SINAMICS F30011 power module overtemp: fan check, cabinet cooling, and switching frequency tuning.",
+      "On SINAMICS G120C, F30011 is Power unit: Line phase failure in main circuit, caused by excessive DC link voltage ripple. Heatsink overtemperature is F30004.",
+    updated: "2026-11-25",
+    body: SIEMENS_G120C_F30011_BODY,
   },
 
   // ── Hydraulic Systems ──
@@ -382,6 +411,7 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. Check the oil cooler — clean fins, verify coolant flow (water or air), and confirm fan/pump operation.\n2. Verify reservoir oil level is at or above the minimum mark.\n3. Check the main relief valve setting against the circuit design pressure.\n4. Look for excessive internal leakage by checking pump case drain flow (should be <5% of pump output).\n5. Verify the oil viscosity grade matches the manufacturer's spec for ambient conditions.",
     relatedCodes: ["hydraulic-low-oil-level"],
+    relatedPosts: ["predictive-vs-preventive-maintenance", "what-is-cmms"],
     metaDescription:
       "Hydraulic high oil temperature: check the cooler, relief valve, reservoir level, and pump leakage. Complete troubleshooting for HPUs.",
   },
@@ -403,6 +433,7 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. STOP the pump immediately — cavitation damage is irreversible.\n2. Visually inspect all hoses, fittings, and cylinders for external leaks.\n3. Check the oil cooler for oil-in-water contamination (milky coolant).\n4. Verify the reservoir drain valve is closed.\n5. Top off with the correct fluid to the proper level, then restart and monitor.",
     relatedCodes: ["hydraulic-high-oil-temperature"],
+    relatedPosts: ["predictive-vs-preventive-maintenance", "what-is-cmms"],
     metaDescription:
       "Hydraulic low oil level fault: find the leak, stop the pump, and prevent cavitation damage. Step-by-step troubleshooting guide.",
   },
@@ -426,6 +457,7 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. Take vibration readings in horizontal, vertical, and axial directions at both bearings.\n2. Check mounting bolt torque and shim for soft foot.\n3. Laser-align the motor to the driven equipment.\n4. If bearing defect frequencies are present, plan a bearing replacement.\n5. For imbalance, have the rotating element dynamically balanced.",
     relatedCodes: ["motor-bearing-temperature-high"],
+    relatedPosts: ["how-to-megger-test-a-motor", "predictive-vs-preventive-maintenance"],
     metaDescription:
       "Motor high vibration alarm: check alignment, bearing condition, mounting bolts, and balance. ISO 10816 troubleshooting guide.",
   },
@@ -447,6 +479,7 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. Check the grease condition — if dry or discolored, re-grease per the motor manufacturer's schedule and quantity.\n2. Do NOT over-grease — use the calculated volume (V = 0.005 × D × B where D = OD, B = width in mm).\n3. Listen for bearing noise with a stethoscope — rough, growling sound indicates damage.\n4. Check shaft alignment and belt tension.\n5. If the bearing is damaged (noise, excessive play), plan a replacement during the next scheduled downtime.",
     relatedCodes: ["motor-high-vibration"],
+    relatedPosts: ["how-to-megger-test-a-motor", "predictive-vs-preventive-maintenance"],
     metaDescription:
       "Motor bearing temperature high: check lubrication, alignment, belt tension, and bearing condition. Prevent bearing failure.",
   },
@@ -469,6 +502,7 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. Connect with Connected Components Workbench (CCW) and check the fault log for the specific instruction address.\n2. Review the flagged rung for division operations — add a pre-check for zero divisors.\n3. Verify array sizes match the index range used in your logic.\n4. Re-download the program from your saved project file.\n5. Clear the fault in CCW and switch to Run mode.",
     relatedCodes: ["allen-bradley-fault-01-watchdog"],
+    relatedPosts: ["common-allen-bradley-plc-faults", "predictive-vs-preventive-maintenance"],
     metaDescription:
       "Micro820 user program error: find the faulted instruction in CCW, fix division by zero or array bounds, and re-download.",
   },
@@ -490,6 +524,7 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. Ping the target device IP from a laptop on the same network to confirm reachability.\n2. For Modbus RTU, verify RS-485 wiring: A↔A, B↔B, and 120Ω termination at both ends.\n3. Check the Micro820's IP configuration and subnet mask in CCW.\n4. Increase the communication timeout in the MSG instruction configuration.\n5. Check for duplicate IP addresses using an ARP scan.",
     relatedCodes: ["allen-bradley-fault-16-io-not-responding"],
+    relatedPosts: ["common-allen-bradley-plc-faults", "predictive-vs-preventive-maintenance"],
     metaDescription:
       "Micro820 communication timeout: check network cables, Modbus wiring, IP conflicts, and timeout settings. Troubleshooting guide.",
   },
@@ -513,6 +548,7 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. Disconnect motor cables at the drive U2/V2/W2 terminals.\n2. Megger-test the motor windings phase-to-phase and phase-to-ground (expect >1 MΩ).\n3. If motor passes, check cable insulation for damage.\n4. Increase the acceleration ramp time (parameter 22.02).\n5. If the fault trips with no motor connected, the drive has an internal IGBT failure.",
     relatedCodes: ["abb-acs880-fault-3220-earth-fault"],
+    relatedPosts: ["how-to-read-vfd-fault-codes", "vfd-troubleshooting-checklist", "how-to-megger-test-a-motor"],
     metaDescription:
       "ABB ACS880 Fault 2310 overcurrent: megger test motor, check cables, adjust accel ramp. Step-by-step troubleshooting.",
   },
@@ -533,6 +569,7 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. Disconnect motor cables from the drive and megger each phase to ground.\n2. If using long cables (>100m), check if the earth fault detection level (parameter 30.10) needs adjustment.\n3. Inspect motor junction box for moisture — dry and re-seal if wet.\n4. Test cable insulation separately from the motor by disconnecting at the motor terminal box.\n5. Replace any cable section that tests below 1 MΩ.",
     relatedCodes: ["abb-acs880-fault-2310-overcurrent"],
+    relatedPosts: ["how-to-read-vfd-fault-codes", "vfd-troubleshooting-checklist", "how-to-megger-test-a-motor"],
     metaDescription:
       "ABB ACS880 Fault 3220 earth fault: megger test, check cable insulation, inspect motor junction box for moisture.",
   },
@@ -553,6 +590,7 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. Measure the current at the drive's analog input terminal with a clamp meter (should be 4-20mA in normal operation).\n2. If <4mA, trace the wiring back to the transmitter.\n3. Verify 24VDC power at the transmitter.\n4. If the transmitter and wiring are healthy, check the analog input supervision parameters (12.03, 12.04).\n5. To temporarily bypass, set the AI supervision mode to 'Warning' instead of 'Fault' (parameter 30.06).",
     relatedCodes: ["abb-acs880-fault-2310-overcurrent"],
+    relatedPosts: ["how-to-read-vfd-fault-codes", "vfd-troubleshooting-checklist"],
     metaDescription:
       "ABB ACS880 Fault 7121 analog input supervision: check 4-20mA wiring, transmitter power, and supervision parameters.",
   },
@@ -576,6 +614,7 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. Check motor and cable insulation with a megger (>1 MΩ to ground).\n2. Inspect the mechanical load — clear any jams.\n3. Increase the acceleration time (C1-01).\n4. Run motor auto-tune (T1-01) to update the drive's motor model.\n5. If oC trips at start with no load, the drive may have an internal fault.",
     relatedCodes: ["yaskawa-gf-ground-fault"],
+    relatedPosts: ["how-to-read-vfd-fault-codes", "vfd-troubleshooting-checklist", "how-to-megger-test-a-motor"],
     metaDescription:
       "Yaskawa oC overcurrent fault: check motor insulation, clear mechanical jams, increase accel time, and run auto-tune.",
   },
@@ -596,6 +635,7 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. Disconnect motor cables from the drive.\n2. Megger each phase to ground — expect >1 MΩ.\n3. If the cable fails, isolate cable from motor and test each separately.\n4. For cable runs >50m, install a dV/dt filter or output reactor.\n5. Check the motor junction box for moisture and re-seal.",
     relatedCodes: ["yaskawa-oc-overcurrent", "yaskawa-ov-overvoltage"],
+    relatedPosts: ["how-to-read-vfd-fault-codes", "vfd-troubleshooting-checklist", "how-to-megger-test-a-motor"],
     metaDescription:
       "Yaskawa GF ground fault: megger test motor cables, check for moisture, and install output filters for long cable runs.",
   },
@@ -616,6 +656,7 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. Increase the deceleration time (C1-02) — double it as a first step.\n2. Enable the stall prevention function during deceleration (L3-04 = 1).\n3. If inertia demands fast stops, install a dynamic braking resistor.\n4. Measure incoming line voltage with a multimeter — must be within ±10% of nameplate.\n5. For constant regeneration, consider a regen unit instead of a braking resistor.",
     relatedCodes: ["yaskawa-gf-ground-fault", "yaskawa-oc-overcurrent"],
+    relatedPosts: ["how-to-read-vfd-fault-codes", "vfd-troubleshooting-checklist"],
     metaDescription:
       "Yaskawa oV overvoltage: increase decel time, enable stall prevention, install braking resistor. Complete troubleshooting guide.",
   },
@@ -639,6 +680,7 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. Clean the oil cooler — blow compressed air through the fins opposite to normal airflow direction.\n2. Check the oil level through the sight glass and top off if low.\n3. Verify the thermal bypass valve opens when the oil is cool and routes through the cooler when hot.\n4. Replace the air intake filter if restricted.\n5. Ensure minimum 1m clearance around the compressor for ventilation.",
     relatedCodes: ["compressor-high-current"],
+    relatedPosts: ["why-your-air-compressor-keeps-shutting-down", "predictive-vs-preventive-maintenance"],
     metaDescription:
       "Air compressor high discharge temperature: clean the oil cooler, check oil level, verify thermal valve, and ensure ventilation.",
   },
@@ -660,6 +702,7 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. Measure voltage at the motor terminals under load — should be within ±10% of nameplate.\n2. Check the differential pressure across the oil separator — replace if >1 bar / 15 psi above baseline.\n3. Verify the minimum pressure valve opens above its set point (~4.5 bar / 65 psi).\n4. Inspect motor terminal connections for corrosion or looseness.\n5. If current is high at unloaded state, suspect compressor element bearing wear.",
     relatedCodes: ["compressor-high-discharge-temperature"],
+    relatedPosts: ["why-your-air-compressor-keeps-shutting-down", "predictive-vs-preventive-maintenance"],
     metaDescription:
       "Air compressor high current fault: check supply voltage, oil separator, minimum pressure valve, and motor connections.",
   },
@@ -681,6 +724,7 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. STOP immediately — low oil damages the element within seconds.\n2. Check the oil level through the sight glass. Top off with the manufacturer-specified oil.\n3. Replace the oil filter if the pressure differential exceeds spec.\n4. Inspect for external oil leaks at fittings, hoses, and the separator tank.\n5. If oil is foaming, drain and replace with the correct compressor oil grade.",
     relatedCodes: ["compressor-high-discharge-temperature"],
+    relatedPosts: ["why-your-air-compressor-keeps-shutting-down", "predictive-vs-preventive-maintenance"],
     metaDescription:
       "Air compressor low oil pressure: stop immediately, check oil level, replace filter, inspect for leaks. Prevent element seizure.",
   },
@@ -704,6 +748,7 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. Check belt tension — adjust the take-up (gravity or screw type) to manufacturer specification.\n2. Clean the drive pulley surface and remove any contamination.\n3. Inspect the pulley lagging (rubber or ceramic) for wear — replace if smooth or detached.\n4. Reduce the load if the conveyor is consistently overloaded.\n5. Verify the speed sensor alignment and gap to the target wheel.",
     relatedCodes: ["conveyor-belt-tracking-fault"],
+    relatedPosts: ["predictive-vs-preventive-maintenance", "what-is-cmms"],
     metaDescription:
       "Conveyor belt slip fault: check tension, clean the drive pulley, inspect lagging, and verify speed sensor alignment.",
   },
@@ -725,6 +770,7 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. Check where the belt is tracking off — observe from the tail to the head.\n2. Adjust the idler closest to where mistracking starts: pivot the upstream end of the idler toward the direction the belt is running off.\n3. Verify the material is loading centered on the belt — adjust the chute or skirtboard.\n4. Check for seized rollers and replace them.\n5. Verify the conveyor frame is level and square using a string line.",
     relatedCodes: ["conveyor-belt-slip-fault"],
+    relatedPosts: ["predictive-vs-preventive-maintenance", "what-is-cmms"],
     metaDescription:
       "Conveyor belt tracking fault: adjust idlers, center the load, check for seized rollers, and level the frame. Alignment guide.",
   },
@@ -748,6 +794,7 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. Check the main air receiver pressure — if low, the compressor can't keep up (see compressor faults).\n2. Perform a leak audit: pressurize the system, shut off supply, monitor the pressure drop rate.\n3. Use an ultrasonic leak detector to pinpoint leaks at fittings and cylinders.\n4. Inspect and clean the FRL filter element — replace if clogged.\n5. Verify the regulator output pressure matches the system requirement (typically 6 bar / 90 psi).",
     relatedCodes: ["compressor-high-discharge-temperature"],
+    relatedPosts: ["why-your-air-compressor-keeps-shutting-down", "predictive-vs-preventive-maintenance"],
     metaDescription:
       "Pneumatic low air pressure: check for leaks, inspect the FRL, verify compressor capacity, and audit the system. Troubleshooting guide.",
   },
@@ -771,9 +818,10 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. Disconnect the motor cables from U, V, W terminals and megger-test.\n2. If motor and cables pass, re-run motor identification (P1910 = 1, commission).\n3. Increase the ramp-up time (P1120).\n4. Check for ground faults in the cable run.\n5. If F01001 persists with no motor connected, the power module needs replacement.",
     relatedCodes: [
-      "siemens-f30011-heatsink-overtemp",
+      "siemens-g120c-f30011-line-phase-failure",
       "siemens-f07011-motor-overtemp",
     ],
+    relatedPosts: ["how-to-read-vfd-fault-codes", "vfd-troubleshooting-checklist", "how-to-megger-test-a-motor"],
     metaDescription:
       "Siemens SINAMICS F01001 overcurrent: megger test motor, re-run identification, increase ramp time. Troubleshooting guide.",
   },
@@ -795,6 +843,7 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. Disconnect the motor from the load and try to start it unloaded.\n2. Rotate the motor shaft by hand — it should turn freely.\n3. Inspect the coupling, gearbox, and driven equipment for binding.\n4. Verify motor nameplate data matches drive parameters (P0304 voltage, P0305 current, P0307 power, P0310 frequency).\n5. If the motor runs freely but faults when coupled, the mechanical load is too high.",
     relatedCodes: ["siemens-f01001-overcurrent"],
+    relatedPosts: ["how-to-read-vfd-fault-codes", "vfd-troubleshooting-checklist", "how-to-megger-test-a-motor"],
     metaDescription:
       "Siemens SINAMICS F07900 motor stall: check for mechanical blockage, verify motor data, and inspect the coupling and gearbox.",
   },
@@ -817,6 +866,7 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. Compare P041 (motor rated current) with the actual motor nameplate FLA — adjust if wrong.\n2. Clamp-meter the output current during normal operation — if consistently >100% of drive rating, upsize the drive.\n3. Check if the application is cyclic — the drive may need to be rated for heavy-duty instead of normal-duty.\n4. Inspect motor cable insulation for marginal faults that don't trip F012 but cause elevated current.",
     relatedCodes: ["powerflex-f012-overcurrent", "powerflex-f041-heatsink-overtemp"],
+    relatedPosts: ["how-to-read-vfd-fault-codes", "vfd-troubleshooting-checklist", "how-to-megger-test-a-motor"],
     metaDescription:
       "PowerFlex F064 software overcurrent: check motor parameter settings, measure actual load current, and verify drive duty rating.",
   },
@@ -838,6 +888,7 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. Check the incoming power — measure voltage at the drive's L1/L2/L3 terminals.\n2. Inspect input fuses and the upstream breaker.\n3. Tighten all input power connections.\n4. If using a contactor ahead of the drive, verify it stays closed during operation.\n5. For frequent sags, consider enabling the ride-through function (kinetic buffering) if supported.",
     relatedCodes: ["powerflex-f012-overcurrent"],
+    relatedPosts: ["how-to-read-vfd-fault-codes", "vfd-troubleshooting-checklist"],
     metaDescription:
       "PowerFlex F070 power loss: check incoming voltage, inspect fuses and connections, verify upstream contactor. Troubleshooting guide.",
   },
@@ -861,6 +912,7 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. Check the servo amplifier LED display for an alarm code — refer to the amplifier maintenance manual.\n2. Verify the emergency stop circuit is fully released and the servo-on relay is energized.\n3. Check the magnetic contactor for servo power — it should close when the machine is enabled.\n4. Measure the DC bus voltage at the power supply module — should be ~300VDC for 200V class.\n5. If a specific axis amplifier has a blown fuse, replace and investigate the root cause.",
     relatedCodes: ["fanuc-414-servo-alarm-n-axis-excess-error"],
+    relatedPosts: ["vfd-troubleshooting-checklist", "predictive-vs-preventive-maintenance"],
     metaDescription:
       "FANUC Alarm 401 VRDY off: check servo amplifier LEDs, E-stop circuit, power contactor, and DC bus voltage.",
   },
@@ -882,6 +934,7 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. Let the motor cool — alarm will auto-clear when temperature drops.\n2. Check the servo motor cooling fan if equipped.\n3. Reduce cutting parameters (lower feed rate, reduce depth of cut).\n4. Lubricate the axis ways and check gib adjustment — excessive tightness increases motor effort.\n5. If the alarm trips during light cuts, the motor may need replacement (demagnetized magnets).",
     relatedCodes: ["fanuc-414-servo-alarm-n-axis-excess-error"],
+    relatedPosts: ["vfd-troubleshooting-checklist", "predictive-vs-preventive-maintenance"],
     metaDescription:
       "FANUC Alarm 306 servo overheating: cool the motor, check the fan, reduce cutting parameters, and lubricate ways.",
   },
@@ -905,6 +958,7 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. Verify the PLC communication program is running and actively polling the drive.\n2. Check RS-485 wiring: shield grounded at one end only, A↔A and B↔B, 120Ω termination at both ends of the bus.\n3. Confirm baud rate (P09.00) and data format (P09.04) match the PLC configuration.\n4. Increase the communication timeout (P09.01) if the PLC poll cycle is slow.\n5. For Modbus TCP, verify the IP address, subnet mask, and gateway in P09.30–P09.33.",
     relatedCodes: ["gs20-eoc-overcurrent"],
+    relatedPosts: ["how-to-read-vfd-fault-codes", "vfd-troubleshooting-checklist"],
     metaDescription:
       "GS20 E.CF communication fault: check RS-485 wiring, baud rate, PLC program status, and communication timeout setting.",
   },
@@ -926,6 +980,7 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. Compare P01.01 with the motor nameplate FLA — set to match.\n2. Clamp-meter the motor current during peak load — if consistently >FLA, the motor is undersized for the application.\n3. For TEFC motors running below 30Hz, add a forced-cooling fan to maintain airflow.\n4. If the duty cycle has heavy start/stop, consider upgrading to a motor with a higher thermal class (Class H).\n5. Reset by pressing STOP/RESET after the motor has cooled.",
     relatedCodes: ["gs20-eoc-overcurrent", "gs20-eoh-overheating"],
+    relatedPosts: ["how-to-read-vfd-fault-codes", "vfd-troubleshooting-checklist", "how-to-megger-test-a-motor"],
     metaDescription:
       "GS20 E.OL overload: check motor current parameter, measure actual load, add cooling for low-speed operation. Troubleshooting guide.",
   },
@@ -949,6 +1004,7 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. Check and clean the suction strainer.\n2. Measure suction pressure with a gauge — compare to the pump's NPSH required (from the pump curve).\n3. Verify the suction valve is fully open.\n4. If the fluid is hot, lower the temperature or increase the static head on the suction side.\n5. Throttle the discharge slightly to move the operating point left on the pump curve.",
     relatedCodes: ["pump-seal-leak-fault"],
+    relatedPosts: ["predictive-vs-preventive-maintenance", "what-is-cmms"],
     metaDescription:
       "Pump cavitation: check suction strainer, measure NPSH, verify suction valve, and adjust the operating point. Prevent impeller damage.",
   },
@@ -970,6 +1026,7 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. Confirm the leak location — mechanical seal or gasket?\n2. If the seal is weeping steadily, plan a seal replacement during the next scheduled downtime.\n3. If the seal is streaming, shut down the pump to prevent bearing contamination.\n4. When replacing, inspect the shaft sleeve for scoring — replace if grooved.\n5. Ensure the seal flush line is flowing (if equipped) to keep the seal faces cool and clean.",
     relatedCodes: ["pump-cavitation-noise"],
+    relatedPosts: ["predictive-vs-preventive-maintenance", "what-is-cmms"],
     metaDescription:
       "Pump mechanical seal leak: assess severity, plan replacement, inspect shaft sleeve, and verify seal flush. Maintenance guide.",
   },
@@ -993,6 +1050,7 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. DO NOT attempt to add cold water to an overheated boiler — this can cause thermal shock.\n2. Verify the sight glass water level visually.\n3. Check the feedwater pump operation and supply tank level.\n4. Inspect and clean the LWCO probe or float per manufacturer schedule.\n5. Test the LWCO by slowly draining water until it trips — it should shut the burner before the sight glass goes empty.",
     relatedCodes: [],
+    relatedPosts: ["predictive-vs-preventive-maintenance", "what-is-cmms"],
     metaDescription:
       "Boiler low water cutoff: check feedwater pump, clean the LWCO probe, verify the sight glass. Safety-critical troubleshooting.",
   },
@@ -1016,6 +1074,7 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. Clean the condenser coils with a coil cleaner and low-pressure water (air-cooled).\n2. Verify all condenser fans are running and rotating in the correct direction.\n3. For water-cooled, check the cooling tower performance and condenser water flow rate.\n4. Check the refrigerant charge level — if overcharged, recover excess to a cylinder.\n5. If subcooling is low and head pressure is high, suspect non-condensables — purge the system.",
     relatedCodes: [],
+    relatedPosts: ["predictive-vs-preventive-maintenance", "what-is-cmms"],
     metaDescription:
       "Chiller high head pressure: clean condenser coils, check fans, verify cooling tower, and check refrigerant charge.",
   },
@@ -1039,6 +1098,7 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. Lock out / tag out the faulted circuit per NFPA 70E.\n2. Megger-test each branch cable and motor on the circuit to isolate the faulted segment.\n3. Visually inspect cables for obvious damage, burn marks, or moisture ingress.\n4. Repair or replace the faulted cable/motor.\n5. Before re-energizing, verify the ground fault relay resets and the megger reading is >1 MΩ.",
     relatedCodes: [],
+    relatedPosts: ["how-to-megger-test-a-motor", "predictive-vs-preventive-maintenance"],
     metaDescription:
       "Ground fault relay trip (50G/51G): lock out, megger test to isolate, inspect cables and motors. NFPA 70E compliant guide.",
   },
@@ -1062,6 +1122,7 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. Cut the wire, remove the birdnest from the drive rolls.\n2. Replace the contact tip — use the correct size for your wire diameter.\n3. Check the liner for kinks — replace if the wire doesn't push through freely.\n4. Set drive roll tension: tight enough to feed, loose enough that the wire slips if the tip jams (prevents birdnesting).\n5. Verify the wire spool is mounted correctly and the brake tension prevents overrun.",
     relatedCodes: [],
+    relatedPosts: ["predictive-vs-preventive-maintenance", "what-is-cmms"],
     metaDescription:
       "MIG welder wire feed fault / birdnest: replace the contact tip, check liner, set drive roll tension. Quick fix guide.",
   },
@@ -1085,6 +1146,7 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. Check the label supply — reload if empty.\n2. Clean the label sensor lens with a dry cloth.\n3. Verify the sensor type matches the label style: gap sensor for clear-gap labels, mark sensor for black-mark labels.\n4. Re-thread the web through the peel plate and applicator.\n5. Clean adhesive residue from the peel plate edge with isopropyl alcohol.",
     relatedCodes: [],
+    relatedPosts: ["predictive-vs-preventive-maintenance", "what-is-cmms"],
     metaDescription:
       "Labeler no-label-detected fault: check the label roll, clean the sensor, match sensor type, and clean the peel plate.",
   },
@@ -1108,6 +1170,7 @@ export const FAULT_CODES: FaultCode[] = [
     recommendedFix:
       "1. Measure the signal at the PLC analog input terminal with a multimeter (mA or V).\n2. If <4mA or open, trace the wiring back to the transmitter.\n3. Verify 24VDC power at the transmitter.\n4. Check the transmitter sensor — use the transmitter's local display or HART communicator.\n5. Confirm the PLC analog module channel configuration matches the field wiring (2-wire/4-wire, mA/V).",
     relatedCodes: ["allen-bradley-fault-16-io-not-responding"],
+    relatedPosts: ["understanding-4-20ma-signals", "common-allen-bradley-plc-faults"],
     metaDescription:
       "PLC analog input out of range: check field wiring, transmitter power, sensor health, and module configuration. Universal guide.",
   },

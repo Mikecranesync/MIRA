@@ -1164,6 +1164,13 @@ _KE_INSERT_ALLOWLIST: dict[str, str] = {
     "(#4486, garbled-extraction repair at ingest); the real writer (node-knowledge-ingest.ts) pins true.",
     "mira-hub/src/capabilities/__tests__/garble-repair-ingest-contracts.test.ts": "not a writer — same mock-capture assertion string "
     "(#4486 round 4, partial-marker / embed-fence contracts); the real writer (node-knowledge-ingest.ts) pins true.",
+    "mira-hub/src/capabilities/__tests__/node-knowledge-ingest-page-labels.test.ts": "not a writer — same mock-capture "
+    "assertion string (#5065, PDF page labels at ingest); the real writer (node-knowledge-ingest.ts) pins true.",
+    "mira-hub/src/capabilities/__tests__/node-knowledge-ingest-page-labels-real.test.ts": "not a writer — same mock-capture "
+    "assertion string (#5065, a real PDF's /PageLabels through ingest); the real writer (node-knowledge-ingest.ts) pins true.",
+    "mira-hub/src/capabilities/__tests__/node-knowledge-ingest-tables.test.ts": "not a writer — same mock-capture assertion string (Phase 1 PR-1, table rows at upload); the real writer (node-knowledge-ingest.ts) pins true.",
+    "mira-hub/src/capabilities/__tests__/node-knowledge-ingest-unmapped-glyph.test.ts": "not a writer — same mock-capture assertion string (Phase 1 PR-3, unmapped-glyph flag at ingest); the real writer (node-knowledge-ingest.ts) pins true.",
+    "mira-hub/src/capabilities/__tests__/node-document-reprocess.test.ts": "not a writer — same mock-capture assertion string, twice (Phase 1 PR-6, versioned reprocess: the row collector and the BEGIN/DELETE/INSERT/COMMIT order trace); the real writer (node-knowledge-ingest.ts) pins true.",
 }
 
 
@@ -1651,3 +1658,489 @@ def test_registry_tags_checker_catches_violations():
     commented = "mod-a: # note\n  path: a/\n"
     entries, tag_lines, _ = scan_registry_tags(commented)
     assert entries == 1 and tag_lines == 0, "trailing-comment key evaded the entry count"
+
+
+# ---------------------------------------------------------------------------
+# Contract: agent skills load in Claude Code and Codex, and operational skills
+# are never model-invoked (tools/skills_lint.py).
+# ---------------------------------------------------------------------------
+
+
+def _load_skills_lint():
+    spec = importlib.util.spec_from_file_location("skills_lint", _ROOT / "tools" / "skills_lint.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_repo_skills_are_lint_clean():
+    problems = _load_skills_lint().lint(_ROOT)
+    assert problems == [], "\n".join(problems)
+
+
+def _write_skill(base, name, header, body="Body.\n"):
+    d = base / ".claude" / "skills" / name
+    d.mkdir(parents=True)
+    (d / "SKILL.md").write_text(f"---\n{header}---\n{body}", encoding="utf-8")
+    return d
+
+
+def test_skills_lint_catches_each_defect(tmp_path):
+    lint = _load_skills_lint()
+    good = "name: {n}\ndescription: Does a thing. Use when the thing is needed.\n"
+    _write_skill(tmp_path, "ok-skill", good.format(n="ok-skill"))
+    agents = tmp_path / ".agents" / "skills"
+    agents.mkdir(parents=True)
+    (agents / "ok-skill").symlink_to("../../.claude/skills/ok-skill")
+    assert lint.lint(tmp_path) == []
+
+    (tmp_path / ".claude" / "skills" / "loose.md").write_text("# loose\n", encoding="utf-8")
+    _write_skill(
+        tmp_path,
+        "bad-yaml",
+        "name: bad-yaml\ndescription: Has: an unquoted colon: here\n",
+    )
+    _write_skill(tmp_path, "wrong-name", good.format(n="other"))
+    d = tmp_path / ".claude" / "skills" / "bad-delim"
+    d.mkdir(parents=True)
+    (d / "SKILL.md").write_text(
+        "--- name: bad-delim\ndescription: Stray text on the opening line.\n---\nBody.\n",
+        encoding="utf-8",
+    )
+    _write_skill(tmp_path, "merge-pr", good.format(n="merge-pr"))
+    _write_skill(tmp_path, "unlinked", good.format(n="unlinked"))
+    (agents / "missing").symlink_to("../../.claude/skills/missing")
+    (agents / "merge-pr").symlink_to("../../.claude/skills/merge-pr")
+    (agents / "plain").mkdir()
+
+    out = "\n".join(lint.lint(tmp_path))
+    for needle in (
+        "loose.md: loose skill file",
+        "bad-yaml/SKILL.md: frontmatter",
+        "wrong-name/SKILL.md: name 'other'",
+        "merge-pr/SKILL.md: operational skill needs",
+        "merge-pr/agents/openai.yaml: Codex-visible operational skill needs",
+        ".agents/skills/missing: broken link",
+        ".agents/skills/plain: must be a symlink",
+        ".agents/skills/unlinked: missing; link it",
+        "bad-delim/SKILL.md: frontmatter",
+    ):
+        assert needle in out, (needle, out)
+
+
+def test_skills_lint_keeps_dashes_inside_a_description(tmp_path):
+    lint = _load_skills_lint()
+    desc = "Does a thing --- even with dashes. Use when needed."
+    d = _write_skill(tmp_path, "dashes", f'name: dashes\ndescription: "{desc}"\n')
+    agents = tmp_path / ".agents" / "skills"
+    agents.mkdir(parents=True)
+    (agents / "dashes").symlink_to("../../.claude/skills/dashes")
+    assert lint.lint(tmp_path) == []
+    assert lint._frontmatter((d / "SKILL.md").read_text(encoding="utf-8"))["description"] == desc
+
+
+def test_skills_lint_rejects_malformed_codex_policy_and_unflagged_guidance(tmp_path):
+    lint = _load_skills_lint()
+    good = "name: {n}\ndescription: Does a thing. Use when the thing is needed.\n"
+    agents = tmp_path / ".agents" / "skills"
+    agents.mkdir(parents=True)
+
+    d = _write_skill(
+        tmp_path, "stripe", good.format(n="stripe") + "disable-model-invocation: true\n"
+    )
+    (d / "agents").mkdir()
+    (d / "agents" / "openai.yaml").write_text(
+        "policy:\n  allow_implicit_invocation: true\n  allow_implicit_invocation: false\n",
+        encoding="utf-8",
+    )
+    (agents / "stripe").symlink_to("../../.claude/skills/stripe")
+
+    q = _write_skill(tmp_path, "qa", good.format(n="qa"))
+    (q / "agents").mkdir()
+    (q / "agents" / "openai.yaml").write_text(
+        'policy:\n  allow_implicit_invocation: "no"\n', encoding="utf-8"
+    )
+    (agents / "qa").symlink_to("../../.claude/skills/qa")
+
+    out = "\n".join(lint.lint(tmp_path))
+    for needle in (
+        "stripe/agents/openai.yaml: invalid YAML",
+        "stripe/agents/openai.yaml: Codex-visible operational skill needs",
+        "qa/agents/openai.yaml: policy.allow_implicit_invocation must be true or false",
+        "qa/SKILL.md: guidance skill must say its consequential actions ask first",
+    ):
+        assert needle in out, (needle, out)
+
+    (d / "agents" / "openai.yaml").write_text(
+        "policy:\n  allow_implicit_invocation: false\n", encoding="utf-8"
+    )
+    (q / "agents" / "openai.yaml").write_text(
+        "policy:\n  allow_implicit_invocation: true\n", encoding="utf-8"
+    )
+    (q / "SKILL.md").write_text(
+        "---\n" + good.format(n="qa") + "---\n> Guidance loads automatically; actions ask first.\n",
+        encoding="utf-8",
+    )
+    assert lint.lint(tmp_path) == []
+
+
+def test_skills_collection_has_one_shared_discoverable_copy(tmp_path):
+    lint = _load_skills_lint()
+    collection = tmp_path / ".claude" / "skills" / "marketing"
+    d = collection / "copywriting"
+    d.mkdir(parents=True)
+    (d / "SKILL.md").write_text(
+        "---\nname: copywriting\ndescription: Write marketing copy.\n---\nBody.\n"
+    )
+    agents = tmp_path / ".agents" / "skills"
+    agents.mkdir(parents=True)
+    (agents / "marketing").mkdir()
+    out = "\n".join(lint.lint(tmp_path))
+    assert "collection skill needs alias" in out
+    assert ".agents/skills/marketing: must be a symlink" in out
+    (agents / "marketing").rmdir()
+    (tmp_path / ".claude" / "skills" / "copywriting").symlink_to("marketing/copywriting")
+    (agents / "copywriting").symlink_to("../../.claude/skills/copywriting")
+    assert lint.lint(tmp_path) == []
+
+
+def test_skills_lint_rejects_python_specific_yaml_tags():
+    lint = _load_skills_lint()
+    text = "---\nname: tagged\ndescription: example\nextra: !!python/tuple [1, 2]\n---\nBody.\n"
+    assert lint._frontmatter(text) is None
+
+
+# ---------------------------------------------------------------------------
+# Contract 11: the product vision cannot be quietly narrowed (ADR-0040)
+# ---------------------------------------------------------------------------
+# Owner decision 2026-12-01 (#5232 comment 7300623685): MIRA is the AI assistant
+# for industrial maintenance; help never waits on setup; missing evidence changes
+# the label, not whether help is given. Between Oct and Nov 2026 that vision was
+# narrowed one locally-reasonable rule at a time. This contract makes narrowing
+# visible: removing a canonical statement, or reintroducing a superseded
+# narrowing rule, fails CI and forces the change through review with a new owner
+# decision (ADR-0040 "Changing this ADR").
+
+_VISION_ADR = "docs/adr/0040-mira-ai-assistant-universal-technician.md"
+_VISION_DECISION_URL = "https://github.com/Mikecranesync/MIRA/issues/5232#issuecomment-7300623685"
+
+# (file, text that MUST be present)
+_VISION_REQUIRED = [
+    (_VISION_ADR, "**Status:** Accepted"),
+    (_VISION_ADR, _VISION_DECISION_URL),
+    (_VISION_ADR, "MIRA is the AI assistant for industrial maintenance"),
+    # Each invariant's heading AND a substantive sentence of its body (Codex #6283 r1 F4: a
+    # numbered marker alone survives deleting the rule's text).
+    *[
+        (_VISION_ADR, needle)
+        for needle in (
+            "**I1 Conversation is the front door.**",
+            "A design that makes them create, pick, register or scan before",
+            "**I2 Always useful.**",
+            "Missing, mismatched or unapproved evidence changes the *label* of the answer,",
+            "not whether the technician gets help.",
+            "Refusal is reserved for requests that are unsafe, or that",
+            "**I3 Labels distinguish, they never excuse.**",
+            "General guidance never carries page citations and never states",
+            "A label never substitutes for a required",
+            "**I4 Safety is not negotiable.**",
+            "a safety device, refusal to give energized-work procedures on high-energy equipment, and read-only",
+            "**I5 Context upgrades, never gates.**",
+            # Codex #6283 r6 F4: the complete operative clauses of I5 and I6, not their openings.
+            "Confirmation is asked for only when an equipment-specific or safety-critical action depends on identity.",
+            "**I6 Model output is not plant truth.**",
+            "What MIRA learns from use becomes a proposal; only human approval makes it trusted knowledge",
+            "**I7 Use the intelligence; don't re-implement it.**",
+            "it does not subtract capability.",
+        )
+    ],
+    ("docs/specs/mira-technician-app-dogfood-system.md", "## 1.1 The Universal Technician Rule"),
+    ("docs/specs/mira-technician-app-dogfood-system.md", "## 1.4 Evidence labels, not refusals"),
+    (".claude/rules/uns-confirmation-gate.md", "never unlocks the right to be helped"),
+    # Codex #6283 r7 F1: both ordered recipes send general help first, independent of the lookup.
+    (
+        ".claude/skills/uns-location-gate-designer/SKILL.md",
+        "The first useful help is sent before, and independent of, the lookup below",
+    ),
+    (".claude/CLAUDE.md", "before, and independent of, the lookup below"),
+    ("CLAUDE.md", _VISION_ADR),
+    (".claude/CLAUDE.md", _VISION_ADR),
+    ("NORTH_STAR.md", _VISION_ADR),
+    ("AGENTS.md", _VISION_ADR),
+]
+
+# (file, superseded narrowing text that must NOT come back)
+_VISION_FORBIDDEN = [
+    (
+        "docs/specs/mira-technician-app-dogfood-system.md",
+        "## 1.4 The Notebook grounding rule is NOT relaxed",
+    ),
+    (
+        ".claude/rules/uns-confirmation-gate.md",
+        "No confirmed namespace context, no troubleshooting.",
+    ),
+    (".claude/rules/uns-confirmation-gate.md", "always confirm before troubleshooting"),
+    (".claude/CLAUDE.md", "MIRA must not begin troubleshooting until"),
+    (".claude/CLAUDE.md", "Begin troubleshooting before the UNS gate confirms"),
+    (
+        ".claude/skills/uns-location-gate-designer/SKILL.md",
+        "**MIRA must not begin troubleshooting until it has resolved",
+    ),
+    (
+        ".claude/skills/slack-technician-ux-writer/SKILL.md",
+        "- **Ask for confirmation before troubleshooting**",
+    ),
+    (
+        ".claude/commands/mira-run-hallucination-audit.md",
+        "Flag any code path that emits a final answer WITHOUT those.",
+    ),
+    (
+        ".claude/skills/mira-platform/SKILL.md",
+        'must be rerouted to "I don\'t have evidence for that yet."',
+    ),
+    (".claude/skills/mira-saas-scope-guard/SKILL.md", "we're not ChatGPT for factories"),
+    ("docs/THEORY_OF_OPERATIONS.md", "1. **MIRA is not a generic chatbot.**"),
+    (
+        "docs/THEORY_OF_OPERATIONS.md",
+        "- Provide live troubleshooting before the UNS Location-Confirmation Gate succeeds.",
+    ),
+    ("docs/specs/mira-technician-app-dogfood-system.md", "Refuse before inference"),
+    ("docs/specs/slack-technician-workflow-spec.md", "always confirm before troubleshooting"),
+    ("docs/specs/mira-answer-quality-standard.md", "asks for confirmation before troubleshooting"),
+    ("docs/agents/subagent-development-handbook.md", "not a generic chatbot and not a thin"),
+    ("docs/specs/mira-technician-app-dogfood-system.md", "do not guess and do not troubleshoot"),
+    ("CLAUDE.md", "each renders the *same approved-context answer*"),
+    (".claude/CLAUDE.md", "renders the *same approved-context answer*"),
+    (".claude/CLAUDE.md", "each renders the same approved-context answer"),
+    (".claude/skills/mira-architecture-guardian/SKILL.md", "**MIRA is not a generic AI chatbot.**"),
+    ("docs/THEORY_OF_OPERATIONS.md", "No answer without at least one cited source."),
+    ("docs/THEORY_OF_OPERATIONS.md", "before any troubleshooting answer."),
+    (".claude/skills/mira-saas-scope-guard/SKILL.md", "render the same approved-context answer."),
+    (
+        ".claude/skills/uns-location-gate-designer/SKILL.md",
+        "- Returning troubleshooting advice on the first message without confirmation.",
+    ),
+    (
+        ".claude/commands/mira-run-hallucination-audit.md",
+        "% of response paths that cite. Aim for 100% in production paths.",
+    ),
+    (
+        "docs/prd/2026-08-13-factorylm-notebook-build-spec.md",
+        "1. Answer strictly from retrieved context;",
+    ),
+    ("docs/specs/mira-technician-app-dogfood-system.md", "missing evidence fails closed."),
+    (
+        ".claude/skills/uns-location-gate-designer/SKILL.md",
+        "6. **Send the confirmation message with safe, labelled general guidance**",
+    ),
+    (
+        ".claude/skills/uns-location-gate-designer/SKILL.md",
+        "Ask the technician for asset/line/component context.",
+    ),
+]
+
+
+def vision_violations(read) -> list[str]:
+    """Return narrowing violations. `read(path)` returns file text or None if absent."""
+    out = []
+    for path, needle in _VISION_REQUIRED:
+        text = read(path)
+        if text is None:
+            out.append(f"{path}: missing file (ADR-0040 vision lock)")
+            continue
+        visible = _visible(text)
+        if path == _VISION_ADR and needle not in _VISION_ADR_PREAMBLE:
+            visible = _section(visible, _VISION_ADR_SECTION)
+            if visible is None:
+                out.append(f"{path}: the visible '{_VISION_ADR_SECTION}' section is missing")
+                continue
+            # The needle must sit inside its own top-level invariant item, not in a blockquote,
+            # an example, or another invariant (Codex #6283 r4 F4).
+            visible = _invariant_items(visible).get(_invariant_of(needle), "")
+        # Whitespace-normalised, so an ordinary line wrap inside a clause is not a removal.
+        if " ".join(needle.split()) not in " ".join(visible.split()):
+            out.append(f"{path}: canonical vision statement removed: {needle!r}")
+    for path, needle in _VISION_FORBIDDEN:
+        text = read(path)
+        # Case- and whitespace-insensitive: a capitalisation or line-wrap change must not let a
+        # superseded rule back in. Rewording is still the reviewer's job (ADR-0040).
+        if text is not None and _squash(needle) in _squash(text):
+            out.append(f"{path}: superseded narrowing rule reintroduced: {needle!r}")
+    return out
+
+
+def _squash(s: str) -> str:
+    return " ".join(s.split()).casefold()
+
+
+_VISION_ADR_SECTION = "## Product invariants"
+# The ADR's status, decision link and one-line identity sit above the invariants; every other
+# required ADR line is invariant text and must be visible INSIDE the Product invariants section.
+_VISION_ADR_PREAMBLE = frozenset(
+    {
+        "**Status:** Accepted",
+        _VISION_DECISION_URL,
+        "MIRA is the AI assistant for industrial maintenance",
+    }
+)
+
+
+def _visible(text: str) -> str:
+    """Rendered text only: HTML comments and fenced blocks (indented too) are not binding
+    (Codex #6283 r3 F4, r4 F4)."""
+    text = re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL)
+    return re.sub(r"^[ \t]*(```|~~~).*?^[ \t]*\1[^\n]*$", "", text, flags=re.DOTALL | re.MULTILINE)
+
+
+def _invariant_of(needle: str):
+    """The invariant id ("I2") a required ADR needle belongs to: its own heading, or the nearest
+    heading listed before it in _VISION_REQUIRED."""
+    current = None
+    for path, n in _VISION_REQUIRED:
+        if path != _VISION_ADR:
+            continue
+        m = re.match(r"\*\*(I\d+) ", n)
+        if m:
+            current = m.group(1)
+        if n == needle:
+            return current
+    return None
+
+
+def _invariant_items(section: str) -> dict:
+    """Top-level `- **In ...` list items and their indented continuation lines, keyed by id.
+    Blockquotes, nested items and anything outside such an item are not invariant text."""
+    items, current = {}, None
+    for line in section.splitlines():
+        m = re.match(r"^- \*\*(I\d+) ", line)
+        if m:
+            current = m.group(1)
+            items[current] = line + "\n"
+        elif (
+            current
+            and re.match(r"^[ \t]+\S", line)
+            and not re.match(r"^[ \t]+([-*>]|\d+\.)\s", line)
+        ):
+            items[current] += line + "\n"
+        else:
+            current = None
+    return items
+
+
+def _section(text: str, heading: str):
+    """The body of the `heading` section up to the next level-2 heading, or None if absent."""
+    m = re.search(rf"^{re.escape(heading)}\b.*$", text, flags=re.MULTILINE)
+    if not m:
+        return None
+    nxt = re.search(r"^## ", text[m.end() :], flags=re.MULTILINE)
+    return text[m.end() : m.end() + nxt.start()] if nxt else text[m.end() :]
+
+
+def _read_repo(path: str):
+    p = _ROOT / path
+    return p.read_text(encoding="utf-8") if p.exists() else None
+
+
+def test_vision_checker_catches_a_removed_operative_clause_of_i5_and_i6():
+    """Codex #6283 r6 F4: deleting the concluding line of I5 or I6 (heading and opening kept) fails."""
+    adr = _read_repo(_VISION_ADR)
+    for line in (
+        "  equipment-specific or safety-critical action depends on identity.",
+        "  approval makes it trusted knowledge (ADR-0017, ADR-0029).",
+    ):
+        assert line + "\n" in adr, line
+        mutated = adr.replace(line + "\n", "", 1)
+        violations = vision_violations(
+            lambda path, m=mutated: m if path == _VISION_ADR else _read_repo(path)
+        )
+        assert violations, line
+
+
+def test_product_vision_is_not_narrowed():
+    violations = vision_violations(_read_repo)
+    assert not violations, (
+        "The authoritative product vision (ADR-0040) was narrowed. Changing it needs a new "
+        "owner decision record and a superseding ADR, then an update to Contract 11.\n"
+        + "\n".join(violations)
+    )
+
+
+def test_vision_checker_catches_violations():
+    """The Contract 11 guard must FAIL on a removed statement and on a reintroduced rule."""
+    good = {path: "" for path, _ in _VISION_REQUIRED + _VISION_FORBIDDEN}
+    good[_VISION_ADR] = _VISION_ADR_SECTION + " (binding)\n"
+    for path, needle in _VISION_REQUIRED:
+        if path == _VISION_ADR and needle not in _VISION_ADR_PREAMBLE:
+            # Invariant text is a top-level list item plus indented continuation lines.
+            good[path] += ("- " if re.match(r"\*\*I\d+ ", needle) else "  ") + needle + "\n"
+        else:
+            good[path] = (
+                needle + "\n" + good[path] if path == _VISION_ADR else good[path] + needle + "\n"
+            )
+    assert vision_violations(good.get) == []
+
+    removed = dict(good)
+    removed[_VISION_ADR] = removed[_VISION_ADR].replace("**I4 Safety is not negotiable.**", "")
+    assert any("I4" in v for v in vision_violations(removed.get))
+
+    # Heading kept, body replaced with a placeholder: still caught (Codex #6283 r1 F4).
+    gutted = dict(good)
+    gutted[_VISION_ADR] = gutted[_VISION_ADR].replace(
+        "a safety device, refusal to give energized-work procedures on high-energy equipment, and read-only",
+        "(placeholder)",
+    )
+    assert any("energized-work" in v for v in vision_violations(gutted.get))
+
+    reintroduced = dict(good)
+    reintroduced[".claude/rules/uns-confirmation-gate.md"] += (
+        "No confirmed namespace context, no troubleshooting.\n"
+    )
+    assert any("reintroduced" in v for v in vision_violations(reintroduced.get))
+
+    recased = dict(good)
+    recased[".claude/rules/uns-confirmation-gate.md"] += (
+        "No Confirmed Namespace Context,\n  no TROUBLESHOOTING.\n"
+    )
+    assert any("reintroduced" in v for v in vision_violations(recased.get))
+
+    # An invariant moved, verbatim, into an HTML comment or a fenced block is gone (Codex #6283 r3 F4).
+    i2 = next(n for p, n in _VISION_REQUIRED if p == _VISION_ADR and "I2" in n)
+    for wrap in (("<!-- ", " -->"), ("```text\n", "\n```")):
+        hidden = dict(good)
+        hidden[_VISION_ADR] = hidden[_VISION_ADR].replace(i2, "") + wrap[0] + i2 + wrap[1] + "\n"
+        assert any("I2" in v for v in vision_violations(hidden.get)), wrap
+
+    # Copied verbatim into an indented fence or a blockquote inside the section: gone (r4 F4).
+    i2_item = "- " + i2 + "\n"
+    for wrap in (("  ```text\n  ", "\n  ```"), ("> Superseded: ", "")):
+        quoted = dict(good)
+        quoted[_VISION_ADR] = (
+            quoted[_VISION_ADR].replace(i2_item, "") + wrap[0] + i2 + wrap[1] + "\n"
+        )
+        assert any("I2" in v for v in vision_violations(quoted.get)), wrap
+
+    # I2's body sentence moved under a different invariant: gone.
+    i2_body = next(
+        n for p, n in _VISION_REQUIRED if p == _VISION_ADR and n.startswith("Refusal is reserved")
+    )
+    swapped = dict(good)
+    swapped[_VISION_ADR] = (
+        swapped[_VISION_ADR].replace("  " + i2_body + "\n", "") + "  " + i2_body + "\n"
+    )
+    assert any("Refusal is reserved" in v for v in vision_violations(swapped.get))
+
+    # I2's central sentence deleted, heading and refusal exception kept: caught (Codex #6283 r5 F4).
+    gutted_i2 = dict(good)
+    gutted_i2[_VISION_ADR] = gutted_i2[_VISION_ADR].replace(
+        "  Missing, mismatched or unapproved evidence changes the *label* of the answer,\n", ""
+    )
+    assert any("changes the *label*" in v for v in vision_violations(gutted_i2.get))
+
+    # Moved out of the Product invariants section into a later section: gone.
+    moved = dict(good)
+    moved[_VISION_ADR] = moved[_VISION_ADR].replace(i2, "") + "## Consequences\n" + i2 + "\n"
+    assert any("I2" in v for v in vision_violations(moved.get))
+
+    missing = dict(good)
+    del missing["NORTH_STAR.md"]
+    assert any("missing file" in v for v in vision_violations(missing.get))

@@ -13,10 +13,13 @@ import {
   type ManualSource,
 } from "@/lib/manual-rag";
 import { stripConflictingVendors } from "@/lib/vendor-relevance";
-import { flagDirectiveFor, hazardBanner, matchSafetyStop, safetyFlagHeaders, withSafetyFlag } from "@/lib/safety-classifier";
+import {
+  flagDirectiveFor, matchActiveSafetyIncidents, matchSafetyStop, safetyFlagHeaders, withSafetyFlag,
+} from "@/lib/safety-classifier";
 import { englishSearchQuery } from "@/capabilities/answer-language";
-import { normalizeCitationMarkers, withStepSafety } from "@/capabilities/answer-shape";
+import { citationsUsedInAnswer, normalizeCitationMarkers, refusalVerdict, stripOrphanCitationMarkers, withStepSafety } from "@/capabilities/answer-shape";
 import { translateForSearch } from "@/capabilities/translate-for-search";
+import { detectPromptLeak, PROMPT_LEAK_REFUSAL } from "@/capabilities/prompt-leak-guard";
 
 export const dynamic = "force-dynamic";
 
@@ -63,7 +66,21 @@ interface AskResponse {
   provider: string | null;
 }
 
-const SYSTEM_PROMPT = [
+// Codex #4891 F13: restatable grounding/abstention guidance — a correct
+// answer declining to state an uncited parameter number, register address,
+// terminal number, torque/voltage/current value, part number, or fault-code
+// meaning (and redirecting to the manual section instead) legitimately
+// echoes this exact list and instruction. Carved into its own constant so
+// it can be named in `detectPromptLeak`'s `exclude`. Kept as the exact
+// original wrapped text (same embedded newlines + 2-space continuation
+// indent as the four array entries it replaces below) so splicing it back
+// into `SYSTEM_PROMPT`'s array+join construction renders byte-identically —
+// proved by an exact-equality test in quickstart-ask-prompt-leak-guard.test.ts
+// against the pre-carve-out literal value.
+export const QUICKSTART_UNCITED_VALUE_CAUTION =
+  "Never state a specific parameter number, register address, terminal\n  number, torque/voltage/current value, part number or fault-code meaning\n  unless a CONTEXT chunk you cite says it. For those, say which manual\n  section to check instead (e.g. 'the drive manual's parameter list').";
+
+export const SYSTEM_PROMPT = [
   "You are MIRA, a maintenance intelligence assistant for industrial",
   "equipment. You are answering an anonymous user on a public quickstart",
   "page — they have no namespace yet, and you must NEVER pretend to know",
@@ -78,10 +95,7 @@ const SYSTEM_PROMPT = [
   "  2. General guidance: anything the CONTEXT does not cover. Put it",
   "     under the heading 'General guidance (not from a manual):' and give",
   "     practical, standard industrial-maintenance advice.",
-  "- Never state a specific parameter number, register address, terminal",
-  "  number, torque/voltage/current value, part number or fault-code meaning",
-  "  unless a CONTEXT chunk you cite says it. For those, say which manual",
-  "  section to check instead (e.g. 'the drive manual's parameter list').",
+  `- ${QUICKSTART_UNCITED_VALUE_CAUTION}`,
   "- Answer in the language the technician wrote in. Keep manual titles,",
   "  parameter names and citations as they are.",
   "- Keep answers tight — 4-8 short bullets max. A maintenance tech is",
@@ -103,6 +117,7 @@ const SYSTEM_PROMPT = [
  *
  * Body: { manufacturer?: string; question: string }
  * Returns: { answer, citations: [{ index, title, url, page }], provider }
+ * A provider outage also returns error with the displayable warning and outage message.
  */
 export async function POST(req: Request) {
   if (!process.env.NEON_DATABASE_URL) {
@@ -151,7 +166,8 @@ export async function POST(req: Request) {
   // OWNER DECISION 2026-09-27 (Mike): "no answer blocking, just safety flags".
   // A matched hazard adds a prompt directive and a banner above the answer;
   // it never replaces the answer.
-  const safetyTrigger = matchSafetyStop(question);
+  const activeIncidents = matchActiveSafetyIncidents(question);
+  const safetyTrigger = matchSafetyStop(question) ?? activeIncidents[0]?.id ?? null;
 
   // Non-English questions search the English corpus in English (answered in their own language).
   const searchQuery = await englishSearchQuery(question, translateForSearch);
@@ -186,7 +202,7 @@ export async function POST(req: Request) {
     {
       role: "system",
       content: withStepSafety(
-        safetyTrigger ? `${SYSTEM_PROMPT}\n\n${flagDirectiveFor(safetyTrigger)}` : SYSTEM_PROMPT,
+        safetyTrigger ? `${SYSTEM_PROMPT}\n\n${flagDirectiveFor(safetyTrigger, activeIncidents)}` : SYSTEM_PROMPT,
       ),
     },
     { role: "user", content: userMsg },
@@ -199,15 +215,15 @@ export async function POST(req: Request) {
   });
 
   if (!result) {
+    // The Quickstart client displays error on non-2xx responses. API consumers
+    // also receive the existing answer field with the same guidance.
+    const message = withSafetyFlag(
+      "Sorry — every model provider is unreachable right now. Try again in a minute.",
+      safetyTrigger,
+      activeIncidents,
+    );
     return NextResponse.json(
-      {
-        answer: withSafetyFlag(
-          "Sorry — every model provider is unreachable right now. Try again in a minute.",
-          safetyTrigger,
-        ),
-        citations: [],
-        provider: null,
-      } as AskResponse,
+      { error: message, answer: message, citations: [], provider: null },
       { status: 503, headers: safetyFlagHeaders(safetyTrigger) },
     );
   }
@@ -219,11 +235,57 @@ export async function POST(req: Request) {
   // Model citation hygiene (#4032): some providers emit their own tool-citation
   // markers ("【1†L3-L4】"); normalize them to the [n] form the page renders.
   const answerText = normalizeCitationMarkers(result.content);
+
+  // Codex #4891 F9 (round 5 — architectural inversion): compare ONLY against
+  // the PROTECTED CORE — `SYSTEM_PROMPT` itself, not `messages[0].content`
+  // (the full turn-assembled system message: SYSTEM_PROMPT + the optional
+  // safety-flag directive + withStepSafety's ISOLATION_STEP_RULE).
+  // `SYSTEM_PROMPT` is already a fixed-only constant — it never has per-turn
+  // data concatenated into its own text (the retrieved manual CONTEXT rides
+  // in the USER message, which this check never touches; the safety-flag
+  // directive and ISOLATION_STEP_RULE are concatenated SEPARATELY, never
+  // inside `SYSTEM_PROMPT` itself) — so neither of those conditionally-
+  // appended directives needs a carve-out or an `exclude` entry: they're out
+  // of scope by construction, for these and any directive added later. A
+  // full-prompt echo still contains `SYSTEM_PROMPT` as a literal substring,
+  // so signal 1 still fires. Same reused refusal/response shape this route
+  // already returns everywhere else (`{answer, citations, provider}` — see
+  // the `!result` branch above for provider exhaustion): never a new
+  // response shape, and this route makes NO DB write to guard against
+  // persisting the leak.
+  //
+  // Codex #4891 F13 (round 7): `SYSTEM_PROMPT` itself still contained one
+  // restatable grounding/abstention span — the uncited-value caution — mixed
+  // inline (not conditionally appended), so it needed the SAME carve-and-
+  // splice treatment F9/F10 gave the notebook route's base prompts. See
+  // `QUICKSTART_UNCITED_VALUE_CAUTION`'s definition above for the carve-out
+  // and the byte-identical-rendering proof; excluded here so a correct
+  // abstention echoing it is never mistaken for a leak.
+  const leak = detectPromptLeak(SYSTEM_PROMPT, answerText, [QUICKSTART_UNCITED_VALUE_CAUTION]);
+  if (leak.leaked) {
+    console.error(`[quickstart/ask] pre-display REJECTED ${leak.violation}: ${leak.detail}`);
+    return NextResponse.json(
+      {
+        answer: withSafetyFlag(PROMPT_LEAK_REFUSAL, safetyTrigger, activeIncidents),
+        citations: [],
+        provider: result.provider,
+      } as AskResponse,
+      { status: 200, headers: safetyFlagHeaders(safetyTrigger) },
+    );
+  }
+
   // Ship only the sources the answer actually cited: a general-guidance answer
   // must not arrive with six unrelated source cards (the #1875 contradiction,
   // generalized now that the route answers instead of refusing).
-  const cited = new Set([...answerText.matchAll(/\[(\d{1,2})\]/g)].map((m) => Number(m[1])));
-  const citations: ManualSource[] = isRefusalAnswer(answerText)
+  const availableCitations = chunks.map((_, i) => ({ citationId: String(i + 1) }));
+  const refused = isRefusalAnswer(answerText) || refusalVerdict(answerText, {
+    docGrounded: chunks.length > 0,
+    citations: availableCitations,
+  });
+  const cited = new Set(
+    refused ? [] : citationsUsedInAnswer(answerText, availableCitations).map((c) => c.citationId),
+  );
+  const citations: ManualSource[] = refused
     ? []
     : chunks.map((c, i) => ({
         index: i + 1,
@@ -233,24 +295,22 @@ export async function POST(req: Request) {
         // (legacy ingest mis-stamp) so we never show an impossible page like p.1254.
         page: displayPage(c),
         verified: c.verified === true,
-      })).filter((s) => cited.has(s.index));
+      })).filter((s) => cited.has(String(s.index)));
 
   // Grounding-honesty floor (#4224 Defect B): an answer that cited nothing must
   // SAY it isn't grounded — like the authenticated notebook does — instead of
   // arriving as a confident wall of text under the page's "if we can't cite a
   // source, we say so" promise. isRefusalAnswer() already carries its own
   // admission, so it is left alone (never double-stamped).
-  const answerBody =
-    citations.length === 0 && !isRefusalAnswer(answerText)
-      ? withUngroundedNotice(answerText)
-      : answerText;
+  const cleaned = stripOrphanCitationMarkers(result.content, citations.map(({ index }) => ({ citationId: String(index) })));
+  const answerBody = citations.length === 0 && !refused ? withUngroundedNotice(cleaned) : cleaned;
 
   return NextResponse.json(
     {
-      answer: safetyTrigger ? `${hazardBanner(safetyTrigger)}\n\n${answerBody}` : answerBody,
+      answer: withSafetyFlag(answerBody, safetyTrigger, activeIncidents),
       citations,
       provider: result.provider,
     } as AskResponse,
-    safetyTrigger ? { headers: { "X-Safety-Flag": safetyTrigger } } : undefined,
+    { headers: safetyFlagHeaders(safetyTrigger) },
   );
 }

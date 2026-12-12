@@ -73,9 +73,12 @@ export async function installRoutes(page: Page, scenario: Scenario) {
     if (m === "GET" && p === "/api/me") {
       return route.fulfill(json({ id: USER, tenantId: TENANT, status: "active", name: "Fidelity Harness", email: "fidelity@example.invalid" }));
     }
+    if (m === "GET" && p === "/api/version") {
+      return route.fulfill(json({ version: "0.0.0-fidelity", gitSha: "0000000" }));
+    }
     // next-auth client (SessionProvider): session read + its client logger.
     if (m === "GET" && p === "/api/auth/session") {
-      return route.fulfill(json({ user: { name: "Fidelity Harness", email: "fidelity@example.invalid" }, expires: "2099-01-01T00:00:00.000Z" }));
+      return route.fulfill(json({ user: { id: USER, tenantId: TENANT, name: "Fidelity Harness", email: "fidelity@example.invalid" }, expires: "2099-01-01T00:00:00.000Z" }));
     }
     if (m === "POST" && p === "/api/auth/_log") {
       return route.fulfill(json({}));
@@ -86,7 +89,13 @@ export async function installRoutes(page: Page, scenario: Scenario) {
     if (m === "GET" && p === nbPath) {
       if (!answered) return route.fulfill(json(oracle.detailEmpty));
       await released;
-      return route.fulfill(json(oracle[scenario].detailAfter)).catch(() => undefined);
+      const fixture = oracle[scenario];
+      // The real detail route returns the ID persisted from this browser's POST.
+      const turns = fixture.detailAfter.turns.map((turn: { clientRequestId: string | null }) =>
+        turn.clientRequestId === fixture.clientRequestId
+          ? { ...turn, clientRequestId: cap.chatBodies[0]?.clientRequestId }
+          : turn);
+      return route.fulfill(json({ ...fixture.detailAfter, turns })).catch(() => undefined);
     }
     if (m === "POST" && p === `${nbPath}/chat`) {
       cap.chatBodies.push(req.postDataJSON());
@@ -109,8 +118,39 @@ export async function installRoutes(page: Page, scenario: Scenario) {
     if (m === "GET" && p === `${nbPath}/procedure`) {
       return route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ error: "not_enabled" }) });
     }
+    // Mission 001 (#5088): the Machine state panel reads observed state for the open notebook.
+    // Off in this harness, as the route is when MIRA_OBSERVATION_STATE is unset; the panel hides.
+    if (m === "GET" && p === `${nbPath}/observations`) {
+      return route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ error: "observations_disabled" }) });
+    }
+    // #4982: the Work Packet panel reads availability for the open notebook. Off in this harness, as
+    // the route is when NOTEBOOK_WORK_PACKET is unset (404 not_enabled); the panel hides.
+    if (m === "GET" && p === `${nbPath}/work-packet`) {
+      return route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ error: "not_enabled" }) });
+    }
+    // #5207: the Living Work Sheet panel lists the open notebook's jobs. Off in this harness, as
+    // the route is when NOTEBOOK_LIVING_SHEET is unset (404 living_sheet_disabled); the panel hides.
+    if (m === "GET" && p === `${nbPath}/sheets`) {
+      return route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ error: "living_sheet_disabled" }) });
+    }
+    // #5089: the Saved fixes list reads the open notebook's saved fixes. None in this harness, as
+    // for a project where no fix has been recorded; the list shows no button and no panel.
+    if (m === "GET" && p === `${nbPath}/fixes`) {
+      return route.fulfill(json({ fixes: [], nextCursor: null, assetConfirmed: null }));
+    }
     if (m === "GET" && p === "/api/assets") {
       return route.fulfill(json([]));
+    }
+    // #5504: the bench-components panel reads the open notebook's checklist. Off in this harness, as
+    // the route is until migration 115 is applied (503 components_unavailable); the panel hides and
+    // no chat turn carries a component.
+    if (m === "GET" && p === `${nbPath}/components`) {
+      return route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "components_unavailable" }) });
+    }
+    // Equipment-first navigation (#5625): the Find equipment panel probes the smallest children read
+    // once. Off in this harness, as the route is when MIRA_EQUIPMENT_NAV is unset; the panel hides.
+    if (m === "GET" && p === "/api/equipment-browser/children") {
+      return route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ error: "equipment_nav_disabled" }) });
     }
     cap.unrecognized.push(`${m} ${p}`);
     return route.abort();

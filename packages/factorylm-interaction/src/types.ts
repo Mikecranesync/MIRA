@@ -305,6 +305,22 @@ export interface IdentityProposal {
   /** Rarely present today (#4120 proposals don't carry one yet); forward-compatible. */
   readonly catalogNumber?: string;
   /**
+   * #6085: the one typed number the server offers beside an unticked box on the card
+   * ("<number> is this machine's number"). Set by the host adapter from the server frame.
+   */
+  readonly offeredNumber?: string;
+  /**
+   * #6104 r1 F2: set by the HOST ADAPTER to the send's request id, the same on the streamed card
+   * and on its saved copy, so a tick survives the saved copy replacing the streamed card. Absent:
+   * a new card starts unticked.
+   */
+  readonly tickKey?: string;
+  /**
+   * #6085: set by the card, only when the technician ticked the offered number; the host sends
+   * it to the confirm route. Never set by an adapter.
+   */
+  readonly confirmedNumber?: string;
+  /**
    * Light-review fix (PR #4195, "a stale proposal can overwrite a later
    * confirmed identity"): set by the HOST ADAPTER — never the renderer, never
    * the server wire frame — by comparing this proposal to the notebook's
@@ -383,9 +399,8 @@ export interface ConfirmIdentityResult {
 }
 
 /**
- * Background manual-search progress for a proposed (not yet confirmed)
- * identity (#4160 S6 candidate-basis acquisition). Purely informational —
- * never implies the manual is usable; that is `ConfirmIdentityResult.manualReady`.
+ * Background manual-search progress. Only a scoped notebook detail response
+ * can identify the usable manual in the same response's sources.
  * `startedAt` (Codex round 2 F4/F8) identifies the search GENERATION — the
  * shared follower keys its retry budget on it so a later, different search
  * never inherits an already-spent budget.
@@ -394,8 +409,12 @@ export interface ManualSearchStatus {
   readonly manufacturer: string;
   readonly model: string;
   readonly running: boolean;
-  /** Human-readable outcome once the search is no longer running. Server copy — never invented client-side. */
+  /** Human-readable status from the server. */
   readonly message?: string;
+  /** Source state from the notebook detail response. Preparing is still running. */
+  readonly sourceState?: "ready" | "preparing" | "disabled" | "removed" | "unavailable";
+  /** The ready source in that same response. Present only with sourceState ready. */
+  readonly readySourceDocId?: string;
   /** Acquisition link only; never a citation or proof the manual was read. */
   readonly manualUrl?: string;
   readonly startedAt?: string;
@@ -406,6 +425,8 @@ export interface ContextSnapshot {
   readonly projectId?: string;
   readonly folderId?: string;
   readonly machineId?: string;
+  /** The component a question was asked about; absent = the whole machine. */
+  readonly componentId?: string;
   readonly machineIdentity: "confirmed" | "unconfirmed" | "not_applicable";
   readonly evidenceAuthorization: "authorized" | "not_authorized" | "not_applicable";
   readonly capturedAt: string;
@@ -423,13 +444,13 @@ export interface InteractionError {
 }
 
 /**
- * #4687 — the stage a server-side answer is in. The host reports a stage only
- * when the server says it started; the renderer turns it into plain words.
- * Order is the real order a turn moves through.
+ * Progress shown on a live turn. After local send feedback, the host follows
+ * the stages reported by the server.
  */
 export const PROGRESS_STAGES = [
   "finding_equipment",
   "searching_documentation",
+  "checking_cited_pages",
   "generating_answer",
   "checking_answer",
 ] as const;

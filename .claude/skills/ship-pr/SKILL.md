@@ -1,6 +1,8 @@
 ---
 name: ship-pr
 description: Use when turning working changes into a green, mergeable PR — branch fresh off main, run the affected tests + lint, distinguish pre-existing main failures from branch-introduced regressions, open a PR with an evidence body, and poll CI to green. The propose→CI→mergeable half of the ship loop. Hands off to the `ship` skill for merge→deploy→verify-live. Triggers on "open a PR", "get this PR green", "propose this change", "make this mergeable".
+# Manual-only: it creates branches, pushes and opens PRs. Start it only when a person asks; never auto-invoke.
+disable-model-invocation: true
 ---
 
 # ship-pr
@@ -32,7 +34,8 @@ ls "$(git rev-parse --git-dir)"/rebase-merge "$(git rev-parse --git-dir)"/rebase
   && echo "WEDGED — finish/abort the rebase before continuing"
 ```
 
-If wedged: `git rebase --continue` or `git rebase --abort` first. Never force a
+If wedged, stop and ask the user. Only continue or abort a rebase you started in
+this session. Never force a
 mutator past the guard (`MIRA_ALLOW_GIT_WEDGE=1`) unless you are deliberately
 scripting a rebase.
 
@@ -49,10 +52,12 @@ git rev-list --count HEAD..origin/main         # how far BEHIND main you are
 If behind by more than a handful, branch fresh and bring only your change:
 
 ```bash
-git stash                                      # if you have uncommitted work
-git checkout -b <type>/<short-desc> origin/main
-git stash pop
+git worktree add ../<name> -b <type>/<short-desc> origin/main
 ```
+
+Then copy your own changes in, or `git cherry-pick` your own commits. Never
+`git stash` in a shared checkout: the stash list is shared, and a stash can
+capture or restore another session's work.
 
 Scope the branch to ONE logical change (see `session-discipline.md` §3).
 
@@ -106,7 +111,7 @@ gh pr checks <PR#> --watch
 - **Green** → **Re-verify once more before declaring mergeable** (GitHub API caches responses; a single read is not enough, especially if it conflicts with what you expected). Wait a few seconds, then:
   ```bash
   sleep 2
-  gh pr checks <PR#> --json status,conclusion -q
+  gh pr checks <PR#> --required --json name,bucket --jq '[.[] | select(.bucket!="pass")] | length'   # 0 means green
   ```
   Only declare the PR "mergeable" if BOTH reads agree it's green. If they conflict, report the discrepancy explicitly rather than silently picking one.
 - **Red** → triage. Is it a real failure your branch introduced, or a known-
@@ -121,7 +126,7 @@ GitHub's API (`gh pr view`, `gh pr checks`) can lag behind the actual PR state b
 
 ## 5. Handoff
 
-Update `.planning/STATE.md` (and memory if a durable fact emerged): PR number,
+Update `.planning/STATE.md` if it exists in this checkout, otherwise put the checkpoint in the PR body (and memory if a durable fact emerged): PR number,
 what's green, what's blocked, what manual steps the operator still owes. This is
 the checkpoint a future session resumes from (`session-discipline.md` §5).
 
@@ -143,9 +148,9 @@ to `ship` for that.
 
 ## Cross-references
 
-- `.claude/skills/ship.md` — the merge→deploy→verify-live half this hands off to
-- `.claude/skills/design-ship-routine.md` — visible mira-web ship loop
-- `.claude/skills/smart-commit.md` — commit hygiene before a PR exists
+- `.claude/skills/ship/SKILL.md` — the merge→deploy→verify-live half this hands off to
+- `.claude/skills/design-ship-routine/SKILL.md` — visible mira-web ship loop
+- `.claude/skills/smart-commit/SKILL.md` — commit hygiene before a PR exists
 - `.claude/rules/session-discipline.md` — scoped commits, regression recheck, checkpointing
 - `tools/hooks/git-state-guard.sh` — the P0 preflight guard reused in §0
 - `docs/environments.md` — staging gate + promotion discipline

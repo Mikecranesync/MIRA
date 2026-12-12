@@ -1,3 +1,21 @@
+# Notebook false refusals core (carved out of #6030) - 2026-11-28
+
+Owner option C: #6030 closed; its reviewed-passing parts moved to draft branch `fix/notebook-false-refusals-core` (hub 2.70.2). Tables are bounded exactly as on main (1200 characters). Kept: distinct same-page passages shown once under one citation (line-broken copy wins), "see page N" references read upstream into one evidence set by printed label, one document-aware source key for prompt, chips, citations and validators, and one output-hygiene check on every buffered release candidate. Fixtures 73 and 76 run through the real notebook POST; the pipeline runner excludes them (#6157). Still open: late table rows past 1200 characters (#6200, with rounds 3-6 history and the R6 findings), retrieval ranking of pp.161-162 (#5998), #6194-#6197, #6169, staging/prod/device verification, and the pre-existing Next.js SecurityFatalError build gate. Details: `docs/investigations/2026-11-26-notebook-false-refusals.md`.
+
+---
+
+# Honest landing Codex round 2 — 2026-10-29
+
+Draft PR #4570 (`cursor/honest-landing-capabilities-ded8`). Codex round 2 on `c08384e0` (ISSUES_FOUND, 4 P2) fixed on the same draft: Drive Commander `/drive-commander/powerflex-525` drops `$197/yr` and checkout, CTA is Talk to Mike / free 30-day pilot; blog articles no longer claim auto work-order creation, a free CMMS tier, or "in seconds"; `provenText()` no longer falls back when a claim is unproven; honest-claims is recursive over public HTML, renders every real blog post plus Drive Commander and marketing renderers, uses semantic bans (auto+CMMS/work order, any `$`, timing promises), and has mutation + notebook-cited-answer flip tests. No merge, deploy, labels, ready, or Codex. mira-web full suite at new tip: 598 pass / 18 fail (21 fail on `origin/main`; the 18 remaining are pre-existing Neon/cookie/admin/DC-Pro).
+
+---
+
+# Honest landing Codex P2s — 2026-10-29
+
+Draft PR #4570 (`cursor/honest-landing-capabilities-ded8`). Mike approved all five Codex P2s on the same draft: registry `offers` (free 30-day pilot + limited free lifetime credit, no amounts), `chrome.connectors_note` (optional and not yet available), public prices stripped from terms/PrintSense, feature/blog/PrintSense copy sourced from proven claims, honest-claims widened to every public HTML + llms + feature pages + blog renderer + PrintSense + terms, `/buy` Talk to Mike uses `--amber` on `#0d0e11`. No merge, deploy, labels, ready, or Codex. mira-web full suite: 561 pass / 18 fail (19 pre-existed on main; none new).
+
+---
+
 # Conversation follow repair — 2026-10-24
 
 PR #4703 / #4680 incorporates merged runner fix #4700 without force-push. Follow now re-arms from an accepted Composer send, not changing message IDs, preserving scroll-away through live-to-persisted replacement. Focused regression red: 6 failures; green: 38 tests; shared suite: 440 pass; TypeScript/build pass. Exact-head review, CI and same-release deployed behavior remain gates. Watcher continuation and proof: `~/.factorylm/issue-repair-watch/queue.json`; worktree `conversation-continuity`. Foreman send/persistence and Notebook Prover answer ownership unchanged.

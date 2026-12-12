@@ -1,6 +1,8 @@
 ---
 name: work-order-history-miner
 description: Use when extracting maintenance intelligence from CMMS work-order history. Triggers on edits to `mira-mcp/server.py` CMMS tools, Atlas CMMS integration in `mira-cmms/`, or when a customer onboarding includes a CMMS export.
+# Manual-only: reads a tenant's work-order history (customer data). Never auto-invoke.
+disable-model-invocation: true
 ---
 
 # Work-Order History Miner
@@ -32,13 +34,13 @@ Turn raw CMMS work-order history into the intelligence MIRA needs to ground trou
   "finding_kind": "repeat_failure|common_fix|reset_only|...",
   "summary": "Occupancy Sensor B16.2 has 14 OCCUPIED_TOO_LONG faults in 6 months; 11 closed reset-only",
   "evidence": [
-    {"type": "wo_history", "wo_ids": ["wo_...", "wo_..."]},
+    {"type": "work_order", "wo_ids": ["wo_...", "wo_..."]},
     {"type": "duration_pattern", "median_minutes": 4}
   ],
   "recommended_kg_relationship": {
     "source": "component:pe_b16_2",
     "target": "fault:1.SOC_B16_2.OCCUPIED_TOO_LONG",
-    "relation": "HasChronicFault",
+    "relation": "HAS_FAILURE_MODE",
     "status": "proposed",
     "confidence": "high"
   },
@@ -57,7 +59,8 @@ Turn raw CMMS work-order history into the intelligence MIRA needs to ground trou
 - **Proposed by default.** Recommended KG relationships start as `proposed`. Never auto-verify.
 - **Tenant isolation.** Findings are per-tenant; don't cross-pollinate insights.
 - **Don't write to closed work orders.** They're immutable.
-- **Draft new work orders, don't commit them.** If a finding suggests a new work order (e.g., "schedule a sensor replacement"), call `create_draft_work_order`, not a live create.
+- **Never create or change work orders.** Draft work orders are not implemented. Never call `cmms_create_work_order`, `cmms_write_work_order` or `cmms_complete_work_order`. If a finding suggests a new work order (e.g., "schedule a sensor replacement"), write the suggestion as text in the finding.
+- **Customer data stays out of the repo and chat.** Scope reads to one tenant and the named assets. Do not paste raw work orders into chat. Anonymise technician names and notes.
 
 ## Useful aggregations
 
@@ -72,13 +75,13 @@ Turn raw CMMS work-order history into the intelligence MIRA needs to ground trou
 
 ## What to do when invoked
 
-1. Identify the CMMS surface — Atlas CMMS REST (`atlas-api:8080`), MaintainX via Nango (per memory), or other tenant CMMS
-2. Pull work-order history scoped to the relevant asset(s) — via `mira-mcp/server.py` `cmms_list_work_orders` or `mira-work-order-mcp` `search_work_orders`
+1. Identify the CMMS surface — Atlas CMMS (`mira-cmms/`), MaintainX via Nango, or other tenant CMMS
+2. Get work-order history scoped to one tenant and the named asset(s), read-only. Do not use `cmms_list_work_orders` for this: it takes only a status and a limit, reads whatever CMMS account the MCP server is configured with, and cannot filter by tenant or asset, so it can return another tenant's records and miss older ones. Ask the person for an authorized asset-scoped export (or a tenant-bound, asset-filtered, paginated source they confirm); if none exists, stop and say so
 3. Run the aggregations above
 4. Generate findings per schema
 5. Propose KG relationships → hand off to `knowledge-graph-proposer` skill
 6. Propose component-profile updates → hand off to `component-profile-builder` skill
-7. Write a mining report at `docs/work-order-mining/<asset_id>-<date>.md` (audit trail)
+7. Write the mining report outside the repo (the session scratchpad) unless the data is synthetic demo-tenant data. Do not commit it.
 
 ## Anti-patterns
 
@@ -92,6 +95,6 @@ Turn raw CMMS work-order history into the intelligence MIRA needs to ground trou
 
 - `mira-mcp/server.py` — existing `cmms_*` tools
 - `mira-cmms/` — Atlas CMMS integration
-- `.claude/mcp/mira-work-order-mcp-spec.md`
+- `.claude/mcp/mira-work-order-mcp-spec.md` (spec only, not built)
 - `.claude/skills/component-profile-builder/SKILL.md`
 - `.claude/skills/knowledge-graph-proposer/SKILL.md`

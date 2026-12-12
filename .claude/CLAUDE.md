@@ -22,9 +22,9 @@ features that route around this gap — close the gap. See `NORTH_STAR.md` § "P
 
 ## What MIRA is
 
-**MIRA** (Maintenance Intelligence Resource Agent) is the grounded diagnostic **agent** on top of **FactoryLM**, the maintenance-context layer. **Canonical wedge (`NORTH_STAR.md`, 2026-06-22): FactoryLM makes a factory's messy reality trustworthy enough for AI on top of *any* UNS; MIRA proves it by diagnosing with cited sources. Lead with the context platform, not the copilot.** Slack/Telegram/Ignition/QR/web are retained consumption surfaces — every adapter renders the *same approved-context answer*, grounded in the customer's real factory context.
+**Authoritative product vision — `docs/adr/0040-mira-ai-assistant-universal-technician.md` (owner decision 2026-12-01). MIRA is the AI assistant for industrial maintenance — the maintenance equivalent of ChatGPT or Claude. FactoryLM is the industrial contextualization, knowledge and digital-transformation layer underneath it.** A technician who has configured nothing gets useful help immediately; evidence changes the *label* on an answer, never whether help is given; labels never replace safety checks or justify unsupported critical specifications. Invariants I1–I7 in the ADR bind every change; narrowing them needs a new owner decision. Slack/Telegram/Ignition/QR/web are retained consumption surfaces — every adapter renders the *same answer under the same evidence labels* — grounded in the customer's real factory context where it exists, labelled general guidance where it doesn't (ADR-0040).
 
-It is **not** a generic chatbot. It is **not** a SCADA or CMMS replacement. It is a focused, grounded troubleshooting and ingestion assistant for plant maintenance technicians.
+It is a general AI assistant **for industrial maintenance** (not for unrelated topics). It is **not** a SCADA or CMMS replacement, and it is read-only toward equipment.
 
 **Train before deploy (product direction).** FactoryLM Command Center (`mira-hub`, `app.factorylm.com`) is where customers build the namespace, upload documentation, train/validate asset-specific MIRA agents, and approve them. Ignition/HMI "Ask MIRA" is a **deployment surface for approved agents**, not the primary onboarding system. No HMI deployment until the asset agent has grounded docs, validation questions, and approved cited answers. MIRA is **read-only troubleshooting intelligence first — no control writes in beta.** Full rule: `.claude/rules/train-before-deploy.md`; per-asset lifecycle + deployment gate: `docs/specs/asset-agent-validation-spec.md`.
 
@@ -38,30 +38,37 @@ It is **not** a generic chatbot. It is **not** a SCADA or CMMS replacement. It i
 | **Component templates + KG** | Memory — reusable asset/component knowledge | NeonDB `kg_entities` + `kg_relationships` (migrations 004/005) |
 | **Customer docs + work orders** | Evidence — what we cite | `mira-crawler/ingest/`, `mira-mcp/server.py` (CMMS tools), `mira-cmms/` (Atlas) |
 
-Slack is the first **front door** — *not* the wedge (the wedge is the context layer; `NORTH_STAR.md`). Telegram/email/Ignition/QR adapters at `mira-bots/` are **retained consumption surfaces**: each renders the same approved-context answer and follows the engine's contract, not the other way around.
+Slack is one adapter, not the front door (ADR-0040 I1: the conversation is). Telegram/email/Ignition/QR adapters at `mira-bots/` are **retained consumption surfaces**: each renders the same answer under the same evidence labels — approved context where it exists, labelled general guidance where it doesn't — and follows the engine's contract, not the other way around.
 
-## The non-negotiable UNS location-confirmation gate
+## The UNS location-confirmation gate (asset-specific claims only)
 
-**MIRA must not begin troubleshooting until it has resolved the technician's work context inside the Unified Namespace or asset namespace.**
+> **Amended 2026-12-01 (`docs/adr/0040-mira-ai-assistant-universal-technician.md`, decision 2).** MIRA identifies equipment in the background and helps immediately; registration is never a prerequisite. The gate below governs **asset-specific claims and identity-dependent equipment-specific or safety-critical actions**, not whether MIRA helps. General troubleshooting is always available, labelled as general. Implementation note: the Python engine (`engine.py` `_GATED_INTENTS`) still asks before troubleshooting on chat surfaces; aligning it is tracked work, not a licence to keep or copy that behaviour.
+
+**MIRA must not make an asset-specific claim until it has resolved the technician's work context inside the Unified Namespace or asset namespace.**
 
 Required flow (enforced in `mira-bots/shared/engine.py`):
 
 1. Receive technician message.
-2. Extract candidate `asset`, `area`, `line`, `machine`, `component`, `symptom`, `fault_code`.
-3. Search the UNS (`uns_resolver.resolve_uns_path()` per `docs/specs/maintenance-namespace-builder-spec.md` § "The UNS Location-Confirmation Gate").
+2. **Reply at once with safe, labelled general guidance** — before, and independent of, the lookup below; a slow, pending or empty lookup never delays or replaces it.
+3. Extract candidate `asset`, `area`, `line`, `machine`, `component`, `symptom`, `fault_code`, and search the UNS in the background (`uns_resolver.resolve_uns_path()` per `docs/specs/maintenance-namespace-builder-spec.md` § "The UNS Location-Confirmation Gate").
 4. Identify candidate context(s).
 5. Gather evidence (UNS hit, work-order history, manual reference, PLC tag, prior session, technician hint).
-6. **Send a confirmation message** identifying site / area / line / machine / asset / component / fault, evidence used, confidence level, and a confirmation question.
-7. **Wait for confirmation or correction.**
-8. Only then enter troubleshooting / live-assist mode.
+6. **When the lookup returns, send a confirmation card** identifying site / area / line / machine / asset / component / fault, evidence used, confidence level, and a confirmation question — or, with no match, one targeted question. It adds to the help already sent.
+7. **Wait for confirmation or correction** (general help keeps flowing).
+8. Only then make asset-specific claims (this machine's documents, values, history, live signals).
 
-A code path that begins troubleshooting before step 7 is a **bug**. The `mira-run-hallucination-audit` command exists to find such paths.
+A code path that makes an asset-specific claim before step 7 is a **bug**; so is a chat path that withholds general help until step 7. The `mira-run-hallucination-audit` command exists to find such paths.
 
 **Carve-out — direct machine connections are UNS-certified by construction.** The flow above (and the chat-gate in `.claude/rules/uns-confirmation-gate.md`) applies to chat surfaces (Slack/Telegram/email/generic web). When a turn arrives over a surface that already knows which machine the technician is on — Ignition cloud-chat (`mira-pipeline /api/v1/ignition/chat`), a Perspective "Ask MIRA" panel, an MQTT/Sparkplug B turn from `mira-bridge`/`mira-relay`, a PLC bridge tag-snapshot, a Hub Command Center display, a QR-scan deep-link — the connection itself certifies the UNS path. The engine MUST skip steps 6–7 and treat `state["uns_context"]["source"]=="direct_connection"` as already confirmed. A direct-connection surface that lacks a UNS identifier on its payload must **reject** the turn (`{"error":"uns_required"}`), NOT downgrade to a chat-gate. Full rule + surface list + rejection contract: `.claude/rules/direct-connection-uns-certified.md`.
 
 ## Grounded troubleshooting
 
-MIRA must ground every claim in at least one of:
+Two kinds of answer, judged differently (ADR-0040 I2/I3):
+
+- **Asset-specific claims** (a value, setting, fault meaning, wiring or reset step for a named machine) need confirmed identity on chat surfaces and evidence behind them.
+- **General help** given before identity is confirmed, or when no evidence matches, is required behaviour. It is judged on clear labelling (`general_reasoning`), safe guidance, and no unsupported critical values, not on citations.
+
+Every asset-specific claim must be grounded in at least one of:
 
 - UNS / asset namespace
 - MQTT / live tag data (when available)
@@ -75,7 +82,7 @@ MIRA must ground every claim in at least one of:
 
 Existing groundedness hooks Claude must preserve and use:
 
-- `mira-bots/shared/citation_compliance.py` — every reply should be grounded
+- `mira-bots/shared/citation_compliance.py` — every evidence-backed claim is cited; general help is labelled instead
 - `mira-bots/shared/engine.py` — 1–5 groundedness scoring, low-groundedness episode tracking, KB-gap admission prompts
 - `mira-bots/shared/benchmark_db.py` — `evidence_utilization`, `evidence_packet`
 
@@ -125,8 +132,8 @@ Technicians read on a phone in a noisy plant. Optimize for that.
 - **Be direct.** Short paragraphs. No corporate language.
 - **Lead with suspected context.** Site → asset → component → fault — in that order.
 - **Show evidence.** Bulleted, three items max.
-- **Ask for confirmation** before troubleshooting (see UNS gate above).
-- **Action-oriented steps only after context is confirmed.**
+- **Help first.** Give the best useful answer now, labelled by what it rests on (ADR-0040).
+- **Confirm the machine before asset-specific claims** (this machine's values, documents, history) or identity-dependent safety-critical steps (see UNS gate above).
 - **Never pretend to know plant context without evidence.** If you don't know, say so and ask.
 
 See `.claude/skills/slack-technician-ux-writer/SKILL.md` for sample message templates.
@@ -184,7 +191,7 @@ Full rules: `.claude/rules/codegraph-usage.md`. Reference: `wiki/references/code
 - **Session discipline** — verify stated premises against the codebase + `git log` before building; re-run the full suite before reporting eval gains; stage only files your change touched (never `git add -A` over foreign WIP); validate migration/seed prerequisites + schema constraints; checkpoint long tasks to `.planning/STATE.md` early. See `.claude/rules/session-discipline.md`.
 - **Sub-agent worktree isolation** — any parallel-dispatched sub-agent that Edits/Writes files runs in its own git worktree (or has confirmed there's no foreign WIP in the shared checkout it could clobber). See `.claude/rules/subagent-worktree-isolation.md`.
 - **Dangerous commands** — before `rm -rf`, `git reset --hard`, or any other irreversible command, print the resolved absolute path/target and confirm it matches intent before executing. See `.claude/rules/dangerous-commands-safety.md`.
-- **Don't break the UNS confirmation gate.** Run `mira-run-hallucination-audit` after engine/bot edits.
+- **Don't break the UNS confirmation gate for asset-specific claims, and don't turn it back into a gate on help** (ADR-0040). Run `mira-run-hallucination-audit` after engine/bot edits.
 
 ## Testing expectations
 
@@ -196,8 +203,9 @@ Full rules: `.claude/rules/codegraph-usage.md`. Reference: `wiki/references/code
 
 ## Do not do
 
-- ❌ **Build a generic chatbot.** MIRA answers grounded maintenance questions, nothing else.
-- ❌ **Begin troubleshooting before the UNS gate confirms.** (Chat surfaces only — direct connections are certified by construction; see `.claude/rules/direct-connection-uns-certified.md`.)
+- ❌ **Drift off maintenance.** MIRA is a general assistant for industrial maintenance, not for unrelated topics.
+- ❌ **Gate help behind setup, or refuse where a labelled general answer would help** (ADR-0040 I1/I2).
+- ❌ **Make an asset-specific claim before the UNS gate confirms.** (Chat surfaces only — direct connections are certified by construction; see `.claude/rules/direct-connection-uns-certified.md`.)
 - ❌ **Ask a direct-connection turn "are you sure you're looking at X?"** If the connection didn't carry a UNS identifier, REJECT it — don't downgrade to a chat-gate.
 - ❌ **Add a new direct-connection surface (Ignition, MQTT, PLC, Hub display, QR) without declaring its UNS-identity source.** Every direct surface must populate `state["uns_context"]["source"]="direct_connection"` and supply a resolvable identifier on every turn.
 - ❌ **Invent plant data, PLC tag meaning, work-order history, fault codes, or manual references.** Always cite.

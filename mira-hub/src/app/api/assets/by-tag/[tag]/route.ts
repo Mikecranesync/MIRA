@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { validateAssetTag } from "@/lib/asset-tag";
 import { sessionOr401 } from "@/lib/session";
 import { withTenantContext } from "@/lib/tenant-context";
 
@@ -45,18 +46,19 @@ export async function GET(
   if (!process.env.NEON_DATABASE_URL) {
     return NextResponse.json({ error: "DB not configured" }, { status: 503 });
   }
-  const ctx = await sessionOr401();
+  const ctx = await sessionOr401({ requireCurrentUser: "report_workspace_mismatch" });
   if (ctx instanceof NextResponse) return ctx;
 
-  const { tag: rawTag } = await params;
-  const tag = decodeURIComponent(rawTag).trim();
-  if (!tag || !/^[A-Za-z0-9_-]{1,64}$/.test(tag)) {
+  // The route matcher has already decoded the path parameter.
+  const validatedTag = validateAssetTag((await params).tag);
+  if (!validatedTag.ok || !validatedTag.value) {
     return NextResponse.json({ error: "invalid tag" }, { status: 400 });
   }
+  const tag = validatedTag.value;
 
   try {
-    const row = await withTenantContext(ctx.tenantId, (c) =>
-      c.query(
+    const rows = await withTenantContext(ctx.tenantId, async (c) => {
+      const find = (matchCase: boolean) => c.query(
         `SELECT
           id, equipment_number, manufacturer, model_number, serial_number,
           equipment_type, location, department, criticality,
@@ -67,14 +69,31 @@ export async function GET(
           cmms_id, plc_tag, scada_path, manufacturer_part_number,
           uns_topic_path, erp_asset_id, drawing_reference
         FROM cmms_equipment
-        WHERE equipment_number = $1 AND tenant_id = $2
-        LIMIT 1`,
+        WHERE ${matchCase
+          ? "equipment_number = $1"
+          : 'LOWER(equipment_number COLLATE "C") = LOWER($1::text COLLATE "C")'}
+          AND tenant_id = $2
+        LIMIT 2`,
         [tag, ctx.tenantId],
-      ).then((r) => r.rows[0] ?? null),
-    );
+      );
 
+      // Preserve exact QR matches before considering a case-insensitive tag.
+      const exact = await find(true);
+      return exact.rows.length ? exact.rows : (await find(false)).rows;
+    });
+
+    if (rows.length > 1) {
+      return NextResponse.json(
+        {
+          error: "More than one machine matches this tag. Check the exact tag or ask your workspace admin.",
+          code: "asset_tag_ambiguous",
+        },
+        { status: 409 },
+      );
+    }
+    const [row] = rows;
     if (!row) {
-      return NextResponse.json({ error: "Asset not found" }, { status: 404 });
+      return NextResponse.json({ error: "Asset not found", code: "asset_not_found" }, { status: 404 });
     }
 
     // Include sub-component children (assets whose parent_asset_id points

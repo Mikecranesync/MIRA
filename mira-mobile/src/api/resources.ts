@@ -262,7 +262,12 @@ export async function getAsset(id: string): Promise<Record<string, unknown> | nu
 }
 
 export async function getAssetByTag(tag: string): Promise<Asset | null> {
-  const r = await request(`/api/assets/by-tag/${encodeURIComponent(tag)}/`);
+  const r = await request(`/api/assets/by-tag/${encodeURIComponent(tag)}/`, { acceptStatuses: [404] });
+  if (r.status === 404) {
+    const body = r.data as { code?: string; error?: string } | null;
+    if (body?.code === "asset_not_found" || body?.error === "Asset not found") return null;
+    throw errorFromStatus(r.status, r.data);
+  }
   const d = r.data as { asset?: Asset } | Asset | null;
   return (d as { asset?: Asset })?.asset ?? (d as Asset) ?? null;
 }
@@ -1443,14 +1448,16 @@ export async function askNotebook(
       onChunk: (chunk) => {
         const before = parser.turn();
         const partial = parser.push(chunk);
-        // Text growth, or an authoritative marker landing before content. Both
-        // identity dispute and Safety STOP must reach screen state immediately;
-        // otherwise a transport failure before the first content byte can erase
-        // a warning the server has already committed.
+        // Text growth, or an authoritative marker landing before content. Identity
+        // dispute, Safety STOP and the energized directive (#6169 R3 F4: the Hub
+        // sends it before status) must reach screen state immediately; otherwise
+        // a transport failure after the frame can erase a warning the server has
+        // already sent.
         if (
           partial.answer !== before.answer ||
           partial.identityDisputed !== before.identityDisputed ||
-          partial.safetyTrigger !== before.safetyTrigger
+          partial.safetyTrigger !== before.safetyTrigger ||
+          partial.safetyDirective !== before.safetyDirective
         ) {
           opts.onUpdate?.(partial);
         }

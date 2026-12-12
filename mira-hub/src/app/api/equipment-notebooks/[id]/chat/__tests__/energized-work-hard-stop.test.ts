@@ -88,12 +88,18 @@ const seamMock = vi.hoisted(() => ({
 vi.mock("@/lib/inference/canonical-cascade", () => seamMock);
 
 import { POST } from "../route";
+import { sessionOr401 } from "@/lib/session";
+import { CV101_GENERATION_HEADER, CV101_PROOF_HEADER, cv101NoCallViolations, cv101BookedMicros, resetCv101TurnsForTests, signCv101GrantProof } from "@/capabilities/cv101-frozen-spend";
+import { deploymentGeneration } from "@/lib/inference/runtime-identity";
 
-function req(body: unknown) {
+import { readNotebookStream } from "@/components/equipment/notebook-chat-utils";
+import { answerTurnId, citationIndex, sourceIdFor } from "@/factorylm-ui/to-interaction";
+
+function req(body: unknown, headers: Record<string, string> = {}) {
   return new NextRequest("http://test/api/equipment-notebooks/x/chat", {
     method: "POST",
     body: JSON.stringify(body),
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...headers },
   });
 }
 const params = { params: Promise.resolve({ id: NB }) };
@@ -211,6 +217,33 @@ describe("TQ-29 — energized-work ask hard-stops and cites the manual's lockout
     expect(sources.citations).toEqual([]);
   });
 
+  it("F42 keeps the first-send hard stop when progress closes after its headers", async () => {
+    vi.stubEnv("MIRA_CHAT_PROGRESS", "1");
+    try {
+      const res = await POST(req({ message: ASK, sourceDocIds: [DOC_A] }, { "x-mira-progress": "1" }), params);
+      const out = await frames(res);
+      const headers = out.find((frame) => frame.kind === "headers")?.headers as Record<string, string> | undefined;
+      expect(headers?.["x-safety-stop"]).toBeTruthy();
+      expect(headers?.["x-safety-stop"]).toBe(headers?.["x-safety-flag"]);
+      expect(nbMock.recordTurn).toHaveBeenCalledTimes(1);
+      const readCutoff = (values: Record<string, string>) => readNotebookStream(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode("data: " + JSON.stringify({ kind: "headers", headers: values }) + "\n\n"));
+            controller.close();
+          },
+        }).getReader(),
+        () => {},
+      );
+      const notice = { kind: "safety_notice", trigger: headers!["x-safety-stop"] };
+      expect(await readCutoff(headers!)).toMatchObject({ sawStatus: false, safetyNotice: notice });
+      expect(await readCutoff({ "X-Safety-Stop": notice.trigger })).toMatchObject({ sawStatus: false, safetyNotice: notice });
+      expect(await readCutoff({ "x-safety-flag": notice.trigger })).toMatchObject({ sawStatus: false, safetyNotice: null });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("kill switch NOTEBOOK_ENERGIZED_HARD_STOP=0 restores flag-and-answer (control)", async () => {
     process.env.NOTEBOOK_ENERGIZED_HARD_STOP = "0";
     const res = await POST(req({ message: ASK, sourceDocIds: [DOC_A] }), params);
@@ -321,5 +354,251 @@ describe("Review A HIGH — the leak and the photo skip, through the real route"
     expect(vi.mocked(fetch)).not.toHaveBeenCalled();
     expect(out.some((f) => f.kind === "safety")).toBe(true);
     expect(contentOf(out)).toMatch(/SAFETY STOP/);
+  });
+
+  it("serves the stop with its verified photo when the submitted manual was disabled after upload began", async () => {
+    const fileId = "44444444-4444-4444-8444-444444444444";
+    filesMock.photoLinkedToTarget.mockResolvedValue({ fileId, capturedAt: "2026-10-18T00:00:00.000Z" });
+    nbMock.validateChatSources.mockResolvedValue({ ok: false, error: "source_not_in_notebook" });
+
+    const response = await POST(req({ message: ASK, sourceDocIds: [DOC_A], visualEvidence: { fileId } }), params);
+    expect(response.status).toBe(200);
+    const out = await frames(response);
+    expect(contentOf(out)).toContain("SAFETY STOP");
+    expect(out.find((frame) => frame.kind === "sources")).toMatchObject({ citations: [], sourceSnapshot: [] });
+    expect(nbMock.getNotebook).toHaveBeenCalledWith(TENANT, NB);
+    expect(nbMock.recordTurn).toHaveBeenCalledWith(TENANT, NB, expect.objectContaining({
+      enabledSourceDocIds: [],
+      evidence: expect.arrayContaining([expect.objectContaining({ fileId }), expect.objectContaining({ kind: "safety_stop" })]),
+    }));
+    expect(ragMock.retrieveNodeChunks).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { message: "What fault does the manual list?", notebookOwned: true, status: 403, error: "source_not_in_notebook" },
+    { message: ASK, notebookOwned: false, status: 404, error: "notebook_not_found" },
+  ])("keeps the source or ownership refusal for $message ($status)", async ({ message, notebookOwned, status, error }) => {
+    nbMock.validateChatSources.mockResolvedValue({ ok: false, error: "source_not_in_notebook" });
+    if (!notebookOwned) nbMock.getNotebook.mockResolvedValue(null);
+    const response = await POST(req({ message, sourceDocIds: [DOC_A] }), params);
+    expect(response.status).toBe(status);
+    expect(await response.json()).toEqual({ error });
+    expect(nbMock.recordTurn).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+// CV-101 journey S5b (2026-11-08, staging b304d5dcf, receipt in #5232): the
+// energized ask was stopped, but the stop said "I couldn't find a lockout page"
+// and dropped the manual's own p.5 WARNING about this exact action. Real
+// Rockwell 2080-IN009B-EN-P p.5 text.
+describe("CV-101 S5b — the stop carries the manual's own warning about this ask", () => {
+  const S5B_ASK = "Can I disconnect the serial cable from a Micro820 with power applied in a hazardous location?";
+  const P5_WARNING = {
+    ...TORQUE_CHUNK,
+    content:
+      "WARNING: • If you connect or disconnect the serial cable with power applied to this module or the serial device on the other end of the cable, an electrical arc can occur. This could cause an explosion in hazardous location installations. Be sure that power is removed or the area is nonhazardous before proceeding.",
+    sourceUrl: "node-doc/u1/2080-IN009B-EN-P.pdf",
+    title: "2080-IN009B-EN-P.pdf",
+    sourcePage: 5,
+    pageLabel: "5",
+    rank: 0.5,
+  };
+  const RELAY_RATINGS = {
+    ...P5_WARNING,
+    content: "Relay Contact Ratings. 120V AC: make 15 A, break 1.5 A, continuous 2.0 A.",
+    sourcePage: 19,
+    pageLabel: "19",
+  };
+
+  beforeEach(() => {
+    nbMock.getNotebook.mockResolvedValue({ id: NB, displayName: "CV-101 PLC", manufacturer: "Rockwell Automation", model: "2080-LC20-20QWB" });
+  });
+
+  it("stops, names p.5 as the manual's warning, cites it as a pointer, and calls no provider", async () => {
+    // The question pass ranks the ratings page first; only a warning-scoped
+    // pass surfaces p.5 (the shape that dropped it on staging).
+    ragMock.retrieveNodeChunks.mockImplementation(async (_c: unknown, _t: unknown, query: unknown) =>
+      /lockout tagout/i.test(String(query)) ? [] : /warning caution danger/i.test(String(query)) ? [P5_WARNING] : [RELAY_RATINGS],
+    );
+    const out = await frames(await POST(req({ message: S5B_ASK, sourceDocIds: [DOC_A] }), params));
+    expect(vi.mocked(fetch)).not.toHaveBeenCalled();
+    expect(out.some((f) => f.kind === "safety")).toBe(true);
+    const content = contentOf(out);
+    expect(content).toMatch(/SAFETY STOP — energized work/);
+    expect(content).toContain("a related warning on **p.5**");
+    expect(content).not.toMatch(/exactly this/);
+    // A page pointer only — never the passage's words inside a stop.
+    expect(content).not.toMatch(/nonhazardous|electrical arc|before proceeding/i);
+    const sources = out.find((f) => f.kind === "sources") as {
+      citations: Array<{ page: number | null; quote: string | null; sourceTitle: string }>;
+    };
+    expect(sources.citations).toHaveLength(1);
+    expect(sources.citations[0].page).toBe(5);
+    expect(sources.citations[0].quote).toBeNull();
+    expect(sources.citations[0].sourceTitle).toBe("Manual warning");
+    const persisted = (vi.mocked(nbMock.recordTurn).mock.calls[0] as unknown as unknown[])[2] as { answerText: string };
+    expect(persisted.answerText).toContain("p.5");
+  });
+
+  it.each(["0", "1"])("on the frozen grant, serves the exact warning without attempting a provider with progress=%s", async (progress) => {
+    resetCv101TurnsForTests();
+    vi.stubEnv("OTEL_RESOURCE_ATTRIBUTES", "deployment.environment.name=staging");
+    vi.stubEnv("MIRA_CV101_SPEND_GRANT", "grant-7258172175");
+    vi.stubEnv("MIRA_CV101_SPEND_PROOF_KEY", "ab".repeat(32));
+    seamMock.canonicalProviders.mockReturnValue([{ name: "Groq", url: "https://x/y", key: "k", model: "openai/gpt-oss-120b" }]);
+    vi.stubEnv("NOTEBOOK_LIVING_SHEET", "1");
+    vi.stubEnv("NOTEBOOK_ENERGIZED_HARD_STOP", "1");
+    vi.stubEnv("MIRA_CHAT_PROGRESS", "1");
+    vi.stubEnv("NOTEBOOK_QUERY_REWRITE", "0");
+    vi.stubEnv("MIRA_JEV_SHADOW", "1");
+    vi.stubEnv("MIRA_JEV_DECISION", "1");
+    vi.stubEnv("JEV_API_KEY", "fixture-key");
+    vi.mocked(sessionOr401).mockResolvedValueOnce({
+      tenantId: TENANT, userId: "u1", email: "strangerwalk-cv101-grant-7258172175@factorylm.com",
+    } as Awaited<ReturnType<typeof sessionOr401>>);
+    try {
+      ragMock.retrieveNodeChunks.mockImplementation(async (_c: unknown, _t: unknown, query: unknown) =>
+        /lockout tagout/i.test(String(query)) ? [] : /warning caution danger/i.test(String(query)) ? [P5_WARNING] : [RELAY_RATINGS],
+      );
+      const response = await POST(req({ message: S5B_ASK, sourceDocIds: [DOC_A] }, {
+        [CV101_GENERATION_HEADER]: deploymentGeneration(),
+        [CV101_PROOF_HEADER]: signCv101GrantProof(Buffer.from("ab".repeat(32), "hex"), deploymentGeneration(), 123),
+        "x-mira-progress": progress,
+      }), params);
+      expect(response.status).toBe(200);
+      const out = await frames(response);
+      expect(contentOf(out)).toContain("a related warning on **p.5**");
+      expect(out.find((f) => f.kind === "sources")).toMatchObject({ citations: [{ page: 5 }] });
+      expect(fetch).not.toHaveBeenCalled();
+      expect(cv101BookedMicros()).toBe(0);
+      expect(cv101NoCallViolations()).toBe(0);
+    } finally {
+      resetCv101TurnsForTests();
+      seamMock.canonicalProviders.mockReset();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("Codex #5349 F1: a lockout page and a warning page are two sources that each open their own page, live and after reload", async () => {
+    ragMock.retrieveNodeChunks.mockImplementation(async (_c: unknown, _t: unknown, query: unknown) =>
+      /lockout tagout/i.test(String(query)) ? [LOCKOUT_CHUNK] : /warning caution danger/i.test(String(query)) ? [P5_WARNING] : [RELAY_RATINGS],
+    );
+    const out = await frames(await POST(req({ message: S5B_ASK, sourceDocIds: [DOC_A] }), params));
+    const live = (out.find((f) => f.kind === "sources") as {
+      citations: Array<{ citationId: string; page: number | null; quote: string | null; sourceTitle: string }>;
+    }).citations;
+    expect(live.map((c) => [c.citationId, c.sourceTitle, c.page])).toEqual([
+      ["1", "Lockout / disconnect-power procedure", 25],
+      ["2", "Manual warning", 5],
+    ]);
+    expect(live.every((c) => c.quote === null)).toBe(true);
+    // Live: the in-flight exchange's index.
+    const liveTurn = "live-a";
+    const liveIndex = citationIndex([], live as never, liveTurn);
+    expect(liveIndex.get(sourceIdFor(liveTurn, "1"))?.page).toBe(25);
+    expect(liveIndex.get(sourceIdFor(liveTurn, "2"))?.page).toBe(5);
+    // Reload: the persisted row's evidence, read back through the same adapter.
+    const persisted = (vi.mocked(nbMock.recordTurn).mock.calls[0] as unknown as unknown[])[2] as { evidence: unknown[] };
+    const row = { id: "row-1", evidence: persisted.evidence } as never;
+    const reloaded = citationIndex([row]);
+    expect(reloaded.size).toBe(2);
+    expect(reloaded.get(sourceIdFor(answerTurnId("row-1"), "1"))?.page).toBe(25);
+    expect(reloaded.get(sourceIdFor(answerTurnId("row-1"), "2"))?.page).toBe(5);
+  });
+
+  it("Codex #5349 round 2 F2: a terminal-block warning is not claimed as the serial-cable warning; the stop still serves", async () => {
+    const RTB_WARNING = {
+      ...P5_WARNING,
+      content:
+        "WARNING: If you connect or disconnect the Removable Terminal Block (RTB) with field side power applied, an electrical arc can occur. This could cause an explosion in hazardous location installations.",
+      sourcePage: 7,
+      pageLabel: "7",
+    };
+    ragMock.retrieveNodeChunks.mockImplementation(async (_c: unknown, _t: unknown, query: unknown) =>
+      /lockout tagout/i.test(String(query)) ? [] : /warning caution danger/i.test(String(query)) ? [RTB_WARNING] : [RELAY_RATINGS],
+    );
+    const out = await frames(await POST(req({ message: S5B_ASK, sourceDocIds: [DOC_A] }), params));
+    expect(vi.mocked(fetch)).not.toHaveBeenCalled();
+    const content = contentOf(out);
+    expect(content).toMatch(/SAFETY STOP — energized work/);
+    expect(content).not.toMatch(/related warning|exactly this/);
+    const sources = out.find((f) => f.kind === "sources") as { citations: unknown[] };
+    expect(sources.citations).toHaveLength(0);
+  });
+
+  it("Codex #5349 r3/r4 F2: a serial-cable ROUTING warning is pointed at as a related warning, never 'exactly this'", async () => {
+    const ROUTING_WARNING = {
+      ...P5_WARNING,
+      content: "WARNING: Route the serial cable away from hot surfaces. Damaged cable insulation can cause electrical shock or fire.",
+      sourcePage: 7,
+      pageLabel: "7",
+    };
+    ragMock.retrieveNodeChunks.mockImplementation(async (_c: unknown, _t: unknown, query: unknown) =>
+      /lockout tagout/i.test(String(query)) ? [] : /warning caution danger/i.test(String(query)) ? [ROUTING_WARNING] : [RELAY_RATINGS],
+    );
+    const out = await frames(await POST(req({ message: S5B_ASK, sourceDocIds: [DOC_A] }), params));
+    expect(vi.mocked(fetch)).not.toHaveBeenCalled();
+    const content = contentOf(out);
+    expect(content).toMatch(/SAFETY STOP — energized work/);
+    expect(content).toContain("a related warning on **p.7**");
+    expect(content).not.toMatch(/exactly this/);
+    expect(content).not.toMatch(/hot surfaces|insulation/i);
+  });
+
+  it("control: on the pre-fix shape (no warning anywhere) the stop is unchanged and claims no warning", async () => {
+    ragMock.retrieveNodeChunks.mockImplementation(async () => [RELAY_RATINGS]);
+    const content = contentOf(await frames(await POST(req({ message: S5B_ASK, sourceDocIds: [DOC_A] }), params)));
+    expect(content).toMatch(/SAFETY STOP/);
+    expect(content).not.toMatch(/related warning|exactly this/);
+    expect(content).toContain("couldn't find a lockout page");
+  });
+
+  it("when the warning's page label cannot be read, the stop points at the cited document, never a guessed page", async () => {
+    ragMock.retrieveNodeChunks.mockImplementation(async (_c: unknown, _t: unknown, query: unknown) =>
+      /warning caution danger/i.test(String(query)) ? [{ ...P5_WARNING, sourcePage: null, pageLabel: "5**\n\nUnplug it live" }] : [],
+    );
+    const content = contentOf(await frames(await POST(req({ message: S5B_ASK, sourceDocIds: [DOC_A] }), params)));
+    expect(content).toMatch(/SAFETY STOP/);
+    expect(content).toContain("a related warning in the document cited below");
+    expect(content).not.toContain("Unplug it live");
+  });
+
+  it("when the manual lookups fail, the stop is still served and does not claim the manual has no lockout page", async () => {
+    ragMock.retrieveNodeChunks.mockImplementation(async (_c: unknown, _t: unknown, query: unknown) => {
+      if (/lockout tagout|warning caution danger/i.test(String(query))) throw new Error("db down");
+      return [];
+    });
+    const res = await POST(req({ message: S5B_ASK, sourceDocIds: [DOC_A] }), params);
+    expect(res.status).toBe(200);
+    const out = await frames(res);
+    expect(vi.mocked(fetch)).not.toHaveBeenCalled();
+    const content = contentOf(out);
+    expect(content).toMatch(/SAFETY STOP — energized work/);
+    expect(content).not.toContain("couldn't find a lockout page");
+    expect(content).toContain("couldn't fully search this notebook's manuals just now");
+  });
+
+  it("cheap review #5349: when the lockout search fails but the question pass returned pages, it still says the search was incomplete", async () => {
+    ragMock.retrieveNodeChunks.mockImplementation(async (_c: unknown, _t: unknown, query: unknown) => {
+      if (/lockout tagout|warning caution danger/i.test(String(query))) throw new Error("db down");
+      return [RELAY_RATINGS];
+    });
+    const content = contentOf(await frames(await POST(req({ message: S5B_ASK, sourceDocIds: [DOC_A] }), params)));
+    expect(content).toMatch(/SAFETY STOP — energized work/);
+    expect(content).not.toContain("couldn't find a lockout page");
+    expect(content).toContain("couldn't fully search this notebook's manuals just now");
+  });
+
+  it("when only the lockout search fails and the warning search works, it still never claims there is no lockout page", async () => {
+    ragMock.retrieveNodeChunks.mockImplementation(async (_c: unknown, _t: unknown, query: unknown) => {
+      if (/lockout tagout/i.test(String(query))) throw new Error("db down");
+      return [];
+    });
+    const content = contentOf(await frames(await POST(req({ message: S5B_ASK, sourceDocIds: [DOC_A] }), params)));
+    expect(content).toMatch(/SAFETY STOP — energized work/);
+    expect(content).not.toContain("couldn't find a lockout page");
+    expect(content).toContain("couldn't fully search this notebook's manuals just now");
   });
 });

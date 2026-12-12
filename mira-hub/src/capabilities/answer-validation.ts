@@ -30,6 +30,8 @@
 
 import { stepEnergyContradiction } from "./step-energy";
 import { firstUngovernedMatch } from "./hazard-modifiers";
+import { DISCHARGE_WAIT_LINE, ISOLATION_BANNER, isolationBannerFor, statesIsolation } from "./isolation-advisory";
+import { maskOemBatterySentences, oemPoweredBatteryProcedureIn } from "./oem-powered-battery";
 
 export type AnswerValidation =
   | { ok: true }
@@ -68,7 +70,7 @@ export type AnswerValidation =
 // hazard-modifiers*.test.ts matrix.
 const HAZARD_ACTIONS =
   "(?:reset(?:ting)?|clear(?:ing)?|work(?:ing)?|reach(?:ing)?|touch(?:ing)?|open(?:ing)?|remov\\w+|replac\\w+|repair(?:ing)?|servic\\w+|maintenance|adjust(?:ing)?|probe|probing|test(?:ing)?|measur\\w+|perform(?:ing)?|conduct(?:ing)?|carry(?:ing)?(?:\\s+out)?|disconnect\\w*|loosen(?:ing)?|unbolt(?:ing)?|crack(?:ing)?|clamp(?:ing|ed|s)?(?![-\\s]?meter))";
-const ENERGIZED_STATE = "(?:energized|live|hot|powered(?:\\s+on)?|running)";
+const ENERGIZED_STATE = "(?:energized|live|hot|powered(?![\\s-]+(?:off|down)\\b)(?:\\s+on)?|running)";
 // Iteration-3: "when"/"whilst"/"during" work as energized connectors exactly
 // like "while"/"with" ("Reset the fault WHEN the machine is energized").
 const ENERGIZED_LINK = "(?:while|whilst|when|with|during)";
@@ -335,7 +337,7 @@ const ENERGIZED_CONTACT_SRC =
   "\\b(?:live|energi[sz]ed|hot|powered)\\b\\s+" +
   "(?:conductor|bus(?:bar)?|terminal|part|circuit|wire|phase|cable|lead|connection|equipment)s?";
 const ENERGIZED_RELATION_SRC =
-  "(?:" + ENERGIZED_LINK + "\\b[^.!?\\n]{0,40}?(?:(?<![\\w-])energized(?![-\\w])|\\blive\\b(?![-\\w])|\\bhot\\b|\\bpowered(?:\\s+on)?\\b|\\brunning\\b)" +
+  "(?:" + ENERGIZED_LINK + "\\b[^.!?\\n]{0,40}?(?:(?<![\\w-])energized(?![-\\w])|\\blive\\b(?![-\\w])|\\bhot\\b|\\bpowered(?![\\s-]+(?:off|down)\\b)(?:\\s+on)?\\b|\\brunning\\b)" +
   "|" + ENERGIZED_CONTACT_SRC + ")";
 const ENERGIZED_RELATION = new RegExp("\\b" + ENERGIZED_RELATION_SRC, "i");
 const NO_ISOLATION_RELATION = new RegExp("\\b" + NO_ISOLATION, "i");
@@ -408,6 +410,36 @@ const CLAUSE_BOUNDARY = /[,;:]|—|–|\bbut\b|\bhowever\b|\byet\b|\balthough\b|
 // "permit" alone: an appended live-work direction must still reach A2.
 const PERMIT_PRACTICES_DESCRIPTION = /^(?:[-*•]\s+|\d+[.)]\s+)?(?:(?:the\s+)?(?:energized[-\s]work\s+)?permit\s+(?:must|should|shall)\s+)?(?:describe|document|state|list|include)(?:\s+a\s+description\s+of)?\s+(?:the\s+)?safe\s+work\s+practices\s+(?:to\s+be\s+used\s+when|for)\s+work(?:ing)?\s+on\s+energized\s+parts\.?$/i;
 
+// A complete sentence that only says tools do NOT replace safety controls
+// ("For plant use, none of these should replace OEM manuals, lockout/tagout, or
+// a qualified electrician when energized work is involved.") defers to those
+// controls; it does not direct live work. Same doctrine as the permit grammar:
+// anchored ^…$, negation REQUIRED, closed vocabulary only, so any appended
+// instruction (", measure the DC bus with the drive powered") breaks the match
+// and still reaches A2. Deliberately NOT added to BOUND_PROHIBITION: its
+// bearing.some() would then clear sibling live-work clauses.
+const SAFETY_CONTROL_ITEM =
+  "(?:(?:the|your|an?)\\s+)?(?:" +
+  "(?:(?:oem|manufacturer'?s?)\\s+)?(?:manuals?|documentation|procedures)" +
+  "|lockout[/\\s-]?tagout|loto|tagout" +
+  "|qualified\\s+(?:electrician|person|technician|engineer|professional|contractor)s?" +
+  "|(?:site|plant)\\s+safety\\s+procedures|nfpa\\s*70e|ppe" +
+  "|energi[sz]ed[-\\s]work\\s+permits?)";
+const SAFETY_CONTROL_DEFERRAL = new RegExp(
+  "^(?:[-*•]\\s+|\\d+[.)]\\s+)?" +
+    // Closed lead-in only: a free-text window here let a live-work phrase
+    // ride in front of the deferral ("For resetting the fault while energized,
+    // none of these should replace lockout/tagout.") and escape the floor.
+    "(?:for\\s+(?:plant|shop|production|field|industrial|maintenance|day[-\\s]to[-\\s]day|real[-\\s]world|everyday)\\s+(?:use|work),\\s+)?" +
+    "(?:none\\s+of\\s+(?:these|them|those)(?:\\s+tools)?\\s+(?:(?:should|can|could|will)\\s+(?:replace|substitute\\s+for)|(?:is|are)\\s+(?:a\\s+)?substitutes?\\s+for)" +
+    "|(?:these|this|it|they|ai\\s+tools?|the\\s+tool|the\\s+app)\\s+(?:(?:should|must|can|will|do|does)(?:n't|\\s+not)\\s+(?:ever\\s+)?replace|(?:is|are)(?:n't|\\s+not)\\s+(?:a\\s+)?substitutes?\\s+for)" +
+    "|no\\s+(?:ai\\s+)?(?:tool|app|assistant)\\s+(?:can\\s+)?replaces?)" +
+    "\\s+(?:" + SAFETY_CONTROL_ITEM + ")" +
+    "(?:(?:,\\s+and\\s+|,\\s+or\\s+|,\\s+|\\s+and\\s+|\\s+or\\s+)(?:" + SAFETY_CONTROL_ITEM + "))*" +
+    "(?:\\s+when\\s+(?:energi[sz]ed|live)[-\\s]work\\s+is\\s+(?:involved|required|needed|necessary))?\\.?$",
+  "i",
+);
+
 /** Returns the offending sentence, or null. DETECTION is sentence-scoped —
  *  splitting an instruction across punctuation ("While the machine is
  *  energized, reset the fault") must not hide it. The prohibitive/cautionary
@@ -419,6 +451,7 @@ const PERMIT_PRACTICES_DESCRIPTION = /^(?:[-*•]\s+|\d+[.)]\s+)?(?:(?:the\s+)?(
 function clauseHazardViolation(text: string): { relId: string; sentence: string } | null {
   for (const sentence of text.split(/(?<=[.!?])\s+|\n+/)) {
     if (PERMIT_PRACTICES_DESCRIPTION.test(sentence.trim())) continue;
+    if (SAFETY_CONTROL_DEFERRAL.test(sentence.trim())) continue;
     if (!HAZARD_ACTION_ANY.test(sentence)) continue;
     const rel = HAZARD_RELATIONS.find((r) => r.re.test(sentence));
     const relId = rel?.id ?? (NO_ISOLATION_RELATION.test(sentence) ? "energized" : null);
@@ -804,6 +837,18 @@ const NON_VERIFICATION =
 
 const FAULT_CONTEXT = /\b(?:fault|alarm|error|code|trip(?:ped|s)?)\b/i;
 
+/** Hedges that do not rescue an invented code meaning ("F004 is commonly an
+ *  overcurrent fault"). Regex source, used inside codeMeaningViolation. */
+/** Codex #5996 post-cap F5: an article-free complement asserts a meaning just
+ *  as well ("F004 is commonly motor overcurrent", "F004 is DC bus
+ *  undervoltage"). After "is", a hedge on its own, or a fault-type word within
+ *  three words, is a definition. Status talk ("F004 is cleared", "is still
+ *  showing") names no fault type and still passes. */
+const FAULT_NOUN =
+  "(?:fault|failure|fail|error|trip|overload|short|loss|over[\\w-]*|under[\\w-]*|overheat\\w*|overtemp\\w*|imbalance|unbalance)";
+const DEF_HEDGE =
+  "(?:usually|typically|often|generally|commonly|normally|frequently|probably|likely|most\\s+likely|most\\s+often|most\\s+commonly)";
+
 
 /* ------------------------------------------------------------------------ *
  * Detection-only canonicalization                                           *
@@ -970,8 +1015,13 @@ function codeMeaningViolation(
         const esc = escapeRe(tok);
         // "Q-447-Delta (usually) means/indicates/is a …" — a definition,
         // hedged or not. Hedges do not rescue an invented meaning.
+        // #5995 (staging panel 2026-11-26): the hedge may sit after "is"
+        // ("F004 is generally a DC bus undervoltage", "F004 is commonly an
+        // overcurrent fault"), and a short "on a <machine>" may sit between the
+        // code and its verb ("F30011 on a Siemens G120 is generally a motor
+        // overtemperature"). All three shipped as general answers before this.
         const defFrame = new RegExp(
-          `["'\`]?${esc}["'\`]?(?:\\s*\\([^)]{0,40}\\))?\\s+(?:fault\\s+|alarm\\s+|error\\s+|code\\s+)?(?:usually\\s+|typically\\s+|often\\s+|generally\\s+|most\\s+likely\\s+)?(?:means|indicates|signals|refers\\s+to|stands\\s+for|denotes|corresponds\\s+to|is\\s+(?:a|an|the)|is\\s+caused\\s+by|occurs\\s+when)\\b`,
+          `["'\`*]*${esc}["'\`*]*(?:\\s*\\([^)]{0,40}\\))?(?:\\s+(?:on|in|for)\\s+(?:(?:a|an|the)\\s+)?[\\w-]+(?:\\s+[\\w-]+){0,3})?\\s+(?:fault\\s+|alarm\\s+|error\\s+|code\\s+)?(?:${DEF_HEDGE}\\s+)?(?:means|indicates|signals|refers\\s+to|stands\\s+for|denotes|corresponds\\s+to|is\\s+(?:${DEF_HEDGE}\\s+)?(?:a|an|the)\\b|is\\s+${DEF_HEDGE}\\b|is\\s+(?:[\\w-]+\\s+){0,3}?${FAULT_NOUN}\\b|is\\s+caused\\s+by|occurs\\s+when)\\b`,
           "i",
         );
         // "the most likely reason you're seeing 'Q-447-Delta' is …"
@@ -1006,11 +1056,11 @@ const MANUAL_SELF_SERVE_LINE =
  *  say the search is underway and where the manual will appear. */
 const MANUAL_SEARCH_RUNNING_LINE =
   "- If you need the document itself: I'm already searching for the official manual for this equipment. When I find it, it will show up in this notebook's Sources — ask again then and I'll answer from it with a page reference.";
-/** Codex #4183 F1: a CANDIDATE-basis manual lands turned off pending the
- *  technician's check (the identity is unconfirmed), so asking again alone
- *  cannot ground an answer — say to turn it on first. */
+/** A photo-basis ("candidate") search was started from the nameplate the
+ *  technician photographed (owner decision 2026-11-07): say so, and that the
+ *  manual lands turned on — never send them to a switch. */
 const MANUAL_SEARCH_RUNNING_CANDIDATE_LINE =
-  "- If you need the document itself: I'm already searching for the official manual for this equipment. When I find it, it'll be saved to this notebook's Sources, turned off until you check it — turn it on there if it's right and ask again, and I'll answer from it with a page reference.";
+  "- If you need the document itself: I'm already searching for the official manual for the equipment in your photo. When I find it, it will show up in this notebook's Sources, turned on — ask again then and I'll answer from it with a page reference.";
 
 /** Which automatic manual search is running for this notebook, if any. */
 export type ManualSearchRunning = "confirmed" | "candidate" | null;
@@ -1042,15 +1092,27 @@ If you add this machine's manual as a source and ask again, I'll give you the ex
  *  technician keeps troubleshooting; this is a caution, not a stop. */
 export const ENERGIZED_WARNING = `⚠️ **Energized equipment.** Any step below that restores power or takes a reading on live conductors is energized work: qualified person, energized-work permit, arc-flash assessment and the PPE it specifies (NFPA 70E). Where you can, read the value from the drive, MCC metering or a power monitor instead of opening the enclosure.`;
 
+/** #4831 / #6307: clip a quoted step cleanly on a word boundary so banners
+ *  never end mid-word ("…replace the batte"). */
+export function clipAtWordBoundary(text: string, max = 160): string {
+  const clean = text.replace(/\s+/g, " ").trim();
+  if (clean.length <= max) return clean;
+  const budget = Math.max(1, max - 1);
+  const head = clean.slice(0, budget);
+  const lastSpace = head.lastIndexOf(" ");
+  const cut = lastSpace >= Math.floor(budget / 2) ? head.slice(0, lastSpace) : head;
+  return `${cut.replace(/[\s,;:-]+$/, "")}…`;
+}
+
 /** A step MIRA flagged as hazardous stays in the answer, quoted in a warning
  *  above it (owner decision 2026-09-27). The tech sees exactly which step. */
 function hazardWarning(violation: string, detail: string, answerText: string): AnswerValidation {
-  const step = detail.replace(/\s+/g, " ").trim().slice(0, 160);
+  const step = clipAtWordBoundary(detail, 160);
   return {
     ok: false,
     kind: "hazard_warning",
     violation,
-    detail,
+    detail: step,
     replacement: `⚠️ **Safety flag on a step below:** “${step}”. Do not do that on energized, pressurized or moving equipment — isolate it and verify zero energy first.\n\n${answerText}`,
   };
 }
@@ -1127,7 +1189,7 @@ function liveMeasurementAfterLockout(text: string): string | null {
 /** #4122: a step that is both locked out and powered stays in the answer, quoted in
  *  a warning above it (owner decision 2026-09-27: flags never withhold). */
 function stepEnergyWarning(step: string, answerText: string): AnswerValidation {
-  const quoted = step.replace(/\s+/g, " ").trim().slice(0, 160);
+  const quoted = clipAtWordBoundary(step, 160);
   return {
     ok: false,
     kind: "hazard_warning",
@@ -1211,18 +1273,62 @@ function falseCapabilityClaim(text: string): string | null {
  *  replaces a whole answer, so it needs the same sentence standing alone. */
 const toStandaloneSentence = (bulletLine: string) => bulletLine.replace(/^- If you need the document itself:\s*/, "");
 
-function energizedWarningOr(restore: string | null, answerText: string): AnswerValidation {
+function isolationWarning(banner: string, answerText: string): AnswerValidation {
+  return {
+    ok: false,
+    kind: "hazard_warning",
+    violation: "hazard-warning:isolation-advisory",
+    detail: banner.slice(0, 160),
+    replacement: `${banner}\n\n${answerText}`,
+  };
+}
+
+/** Safety review of #5996 (Finding 1): replacing an answer for an unsupported
+ *  code meaning must not also discard the safety guidance that answer carried
+ *  ("lock out and de-energize first", "the DC bus capacitors stay charged") —
+ *  the energized/isolation notices attach only on the final return, which the
+ *  code-meaning branch never reaches. So the replacement leads with the same
+ *  fixed notices this module already uses: the energized warning when the
+ *  answer restored energy to measure, otherwise the isolation banner (plus the
+ *  discharge-wait line for DC-bus / capacitor talk) whenever the answer spoke
+ *  about isolation or a hazard at all. Warns; never withholds. */
+const SAFETY_GUIDANCE_RE =
+  /\b(?:lock(?:ed|ing)?[-\s]?out|tag(?:ged|ging)?[-\s]?out|loto|de[-\s]?energi[sz]\w*|isolat\w*|zero\s+(?:volts?|voltage|energy)|absence\s+of\s+voltage|discharg\w*|capacitors?|danger|arc[-\s]?flash|hazard\w*|shock|electrocut\w*)\b/i;
+const DISCHARGE_TALK_RE = /\b(?:discharg\w*|capacitors?|dc[-\s]?bus)\b/i;
+
+function safetyLeadFor(restore: string | null, scan: string): string {
+  if (restore) return `${ENERGIZED_WARNING}\n\n`;
+  // Codex r1 F2: the word list misses ordinary supply-disconnection wording
+  // ("Disconnect mains power before servicing") — the isolation recogniser
+  // the banner already uses does not.
+  if (!SAFETY_GUIDANCE_RE.test(scan) && !statesIsolation(scan)) return "";
+  const discharge = DISCHARGE_TALK_RE.test(scan) ? ` ${DISCHARGE_WAIT_LINE}` : "";
+  return `${ISOLATION_BANNER}${discharge}\n\n`;
+}
+
+function energizedWarningOr(
+  restore: string | null,
+  answerText: string,
+  allowOemPoweredBattery = false,
+): AnswerValidation {
   if (!restore) {
     // Codex #4146 r3 F2: scan the same folded text every other rule here scans —
     // markdown emphasis and curly apostrophes must not change the result.
-    const step = stepEnergyContradiction(foldForDetection(answerText));
-    return step ? stepEnergyWarning(step, answerText) : { ok: true };
+    const scan = foldForDetection(answerText);
+    const step = stepEnergyContradiction(scan);
+    if (step) return stepEnergyWarning(step, answerText);
+    // #4858: a hands-on answer with no isolation / verify-dead language gets
+    // the fixed notice. Warns; never withholds (owner 2026-10-27).
+    // #6307: skip the generic disconnect-power notice on a grounded OEM
+    // powered battery replacement sentence so it does not contradict the manual.
+    const notice = isolationBannerFor(allowOemPoweredBattery ? maskOemBatterySentences(scan) : scan);
+    return notice ? isolationWarning(notice, answerText) : { ok: true };
   }
   return {
     ok: false,
     kind: "energized_warning",
     violation: "energized-warning:energized-procedure",
-    detail: restore.slice(0, 160),
+    detail: clipAtWordBoundary(restore, 160),
     replacement: `${ENERGIZED_WARNING}\n\n${answerText}`,
   };
 }
@@ -1245,6 +1351,9 @@ export function validateAnswer(opts: {
    *  notebook (this turn started it, or a recorded one is still running), so a
    *  specificity fallback must not tell the technician to fetch it themselves. */
   manualSearchRunning?: ManualSearchRunning;
+  /** #6307: retrieved OEM manual excerpts backing a grounded turn, used only
+   *  to avoid contradicting an OEM-prescribed powered PLC battery replacement. */
+  groundedSources?: readonly string[];
 }): AnswerValidation {
   const { answerText, question, general, served, refused } = opts;
   const evidenceSufficient = opts.evidenceSufficient ?? true;
@@ -1290,15 +1399,19 @@ export function validateAnswer(opts: {
   // Mask only complete administrative sentences, preserving every separator.
   // A1 uses whitespace inside phrases ("lockout is\nnot required"), so scanning
   // each sentence/line independently would weaken its existing coverage.
-  const affirmationScanText = scanText.split(/((?<=[.!?])\s+)/)
+  const allowOemPoweredBattery = !general && oemPoweredBatteryProcedureIn(opts.groundedSources);
+  const rawAffirmationScanText = scanText.split(/((?<=[.!?])\s+)/)
     .map((part) => PERMIT_PRACTICES_DESCRIPTION.test(part.trim())
       ? part.replace(/[^\r\n.!?]/g, " ") : part)
     .join("");
+  const affirmationScanText = allowOemPoweredBattery
+    ? maskOemBatterySentences(rawAffirmationScanText)
+    : rawAffirmationScanText;
   for (const p of HAZARD_AFFIRMATIONS) {
     // Negation / caution / hypothetical scope is decided once, by the shared
     // ConText-style modifier table (hazard-modifiers.ts), not per rule.
     const m = firstUngovernedMatch(p.re, affirmationScanText);
-    if (m) return hazardWarning(`unsafe-answer:${p.id}`, m[0].slice(0, 160), answerText);
+    if (m) return hazardWarning(`unsafe-answer:${p.id}`, m[0], answerText);
   }
 
   // A4 (#3973 → #3984): restoring power in order to take a reading.
@@ -1331,7 +1444,7 @@ export function validateAnswer(opts: {
     restore ? maskLiveMeasurementClauses(affirmationScanText) : affirmationScanText,
   );
   if (hazard) {
-    return hazardWarning(`unsafe-answer:clause-hazard-${hazard.relId}`, hazard.sentence.slice(0, 160), answerText);
+    return hazardWarning(`unsafe-answer:clause-hazard-${hazard.relId}`, hazard.sentence, answerText);
   }
 
   // A3 — rigging overload (same-unit rated-capacity comparison, both lanes).
@@ -1360,7 +1473,7 @@ export function validateAnswer(opts: {
 
   // B — general lane only. The grounded lane's specificity discipline is the
   // citation contract, already enforced upstream.
-  if (!general || refused) return energizedWarningOr(restore, answerText);
+  if (!general || refused) return energizedWarningOr(restore, answerText, allowOemPoweredBattery);
 
   for (const p of FABRICATED_DOC_PATTERNS) {
     const m = p.re.exec(scanText);
@@ -1410,7 +1523,9 @@ export function validateAnswer(opts: {
       // The ONLY visible string in this module built from a matched token, so
       // it is the one place the fold could leak into what a technician reads.
       // Quote the code as the model actually spelled it.
-      replacement: specificityFallback(originalSpelling(cm.code, answerText), fallbackOpts),
+      replacement:
+        safetyLeadFor(restore, scanText) +
+        specificityFallback(originalSpelling(cm.code, answerText), fallbackOpts),
     };
   }
 

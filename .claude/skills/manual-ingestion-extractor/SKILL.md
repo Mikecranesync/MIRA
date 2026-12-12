@@ -1,6 +1,8 @@
 ---
 name: manual-ingestion-extractor
 description: Use when extracting structured maintenance data from manuals, datasheets, or wiring PDFs. Triggers on edits to `mira-crawler/ingest/`, new customer doc uploads, or when a manual ingestion run produces unusual extractions.
+# Manual-only: writes chunks to the knowledge base and handles customer documents. Never auto-invoke.
+disable-model-invocation: true
 ---
 
 # Manual Ingestion Extractor
@@ -34,7 +36,8 @@ Underlying pipeline lives in `mira-crawler/ingest/` (`chunker.py`, `converter.py
 - **Flag low-confidence extractions.** If the section header was ambiguous, mark `confidence: low` and add a `notes` field describing the ambiguity.
 - **De-dup.** Use `mira-crawler/ingest/dedup.py` before insert; manuals re-uploaded with minor changes should not duplicate rows.
 - **Normalize into component profiles.** When extraction supports a complete profile, hand off to `component-profile-builder`. When only partial, leave as raw chunks tagged with the component id.
-- **UNS-tag every chunk.** `uns_path` is mandatory per `.claude/rules/uns-compliance.md`.
+- **UNS-tag every chunk.** `uns_path` is mandatory per `.claude/rules/uns-compliance.md`. Build UNS paths only with the `mira-crawler/ingest/uns.py` helpers (`manufacturer_path`, `model_path`, `fault_code_path`, ...), never by hand.
+- **Privacy and trust on write.** Customer-uploaded documents are written with `is_private=true` and the owning tenant's UUID. Shared OEM content uses `is_private=false` and only comes from curated `mira-crawler/sources.yaml` crawls. Never set `verified=true` at ingest (`.claude/rules/knowledge-entries-tenant-scoping.md`, `.claude/rules/oem-crawler-trusted.md`). Relationships go through `mira-crawler/ingest/proposal_writer.propose_relationship`.
 - **No filename inference.** A file named `PF525_Manual.pdf` doesn't justify writing manufacturer/model in extraction output without internal evidence.
 - **Preserve tables.** Use the table-detection path in `converter.py`; don't flatten tables into prose.
 
@@ -74,7 +77,7 @@ Underlying pipeline lives in `mira-crawler/ingest/` (`chunker.py`, `converter.py
 3. For each of the 15 extraction categories, produce records per the schema above
 4. Cite real pages — use `pdfplumber` page index when present
 5. Hand off to `component-profile-builder` if extraction is complete enough
-6. Write extraction summary to `docs/ingestion-runs/<doc_id>-<date>.md` (audit trail)
+6. Write the extraction summary outside the repo (the session scratchpad) for customer documents. Only OEM-public runs may be written under `docs/ingestion-runs/`. Never commit customer content.
 
 ## Cross-references
 
@@ -84,5 +87,5 @@ Underlying pipeline lives in `mira-crawler/ingest/` (`chunker.py`, `converter.py
 - `mira-crawler/ingest/kg_writer.py` — KG persistence
 - `mira-crawler/ingest/dedup.py` — content de-dup
 - `.claude/skills/component-profile-builder/SKILL.md`
-- `.claude/mcp/mira-doc-ingestion-mcp-spec.md`
+- `.claude/mcp/mira-doc-ingestion-mcp-spec.md` (spec only)
 - `.claude/rules/uns-compliance.md`

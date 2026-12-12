@@ -170,6 +170,9 @@ services:
     ports:
       - "127.0.0.1:3200:3000"
     environment:
+      - FACTORYLM_MARKETING_NEXT=${FACTORYLM_MARKETING_NEXT:-false}
+      - MIRA_FREE_TECHNICIANS=${MIRA_FREE_TECHNICIANS:-false}
+      - MIRA_PILOT_APPROVAL_REQUIRED=${MIRA_PILOT_APPROVAL_REQUIRED:-}
       - PORT=3000
       - PLG_JWT_SECRET=${PLG_JWT_SECRET}
       - PLG_API_ALLOWED_ORIGINS=${PLG_API_ALLOWED_ORIGINS:-}
@@ -181,10 +184,15 @@ services:
       - NEON_DATABASE_URL=${NEON_DATABASE_URL}
       - MCP_REST_API_KEY=${MCP_REST_API_KEY:-}
       - PLG_DAILY_FREE_QUERIES=${PLG_DAILY_FREE_QUERIES:-5}
+      - PLG_CHECKOUT_ENABLED=${PLG_CHECKOUT_ENABLED:-}  # unset = checkout off while pilots are free (#4369); set 1 to restore
       - RESEND_API_KEY=${RESEND_API_KEY:-}
+      - PLG_POSTHOG_KEY=${PLG_POSTHOG_KEY:-}  # site + server funnel events; empty = no-op stub
+      - PLG_POSTHOG_HOST=${PLG_POSTHOG_HOST:-}
       - RESEND_FROM_EMAIL=${RESEND_FROM_EMAIL:-noreply@factorylm.com}
       - STRIPE_SECRET_KEY=${STRIPE_SECRET_KEY:-}
       - STRIPE_PRICE_ID=${STRIPE_PRICE_ID:-}
+      - STRIPE_PRICE_SOLO_MONTHLY=${STRIPE_PRICE_SOLO_MONTHLY:-}
+      - STRIPE_PRICE_PLANT_MONTHLY=${STRIPE_PRICE_PLANT_MONTHLY:-}
       - STRIPE_WEBHOOK_SECRET=${STRIPE_WEBHOOK_SECRET:-}
       - STRIPE_DRIVE_COMMANDER_PRICE_ID=${STRIPE_DRIVE_COMMANDER_PRICE_ID:-}
       - RESEND_FROM_EMAIL=${RESEND_FROM_EMAIL:-noreply@factorylm.com}
@@ -423,6 +431,8 @@ services:
       - SLACK_SIGNING_SECRET=${SLACK_SIGNING_SECRET:-}
       - SLACK_ALLOWED_CHANNELS=${SLACK_ALLOWED_CHANNELS:-}
       - SLACK_EXPECTED_BOT_USER_ID=${SLACK_EXPECTED_BOT_USER_ID:-}
+      # Nameplate QR/DataMatrix identification link (#5070/#5077). Default off.
+      - MIRA_QR_IDENTIFICATION_LINK=${MIRA_QR_IDENTIFICATION_LINK:-0}
       # ISOLATED paid print-vision interpreter (PrintSense) — NOT part of the
       # Groq->Cerebras->Together cascade below. Mirrors mira-bot-telegram so
       # Slack electrical-print photos and follow-ups use the same backend lane.
@@ -584,6 +594,8 @@ services:
       MANUAL_SEARCH_TIMEOUT: "${MANUAL_SEARCH_TIMEOUT:-15}"
       MANUAL_HEAD_TIMEOUT: "${MANUAL_HEAD_TIMEOUT:-8}"
       MANUAL_DISCOVERY_TIMEOUT: "${MANUAL_DISCOVERY_TIMEOUT:-50}"
+      # Optional identification_link field on /manual-discovery/search (#5070/#5077). Default off.
+      MIRA_QR_IDENTIFICATION_LINK: "${MIRA_QR_IDENTIFICATION_LINK:-0}"
       # Atomic per-user/tenant/global provider-query caps (#4160 S4, PRD R13).
       # Enforced in shared/manual_search/quota.py against NEON_DATABASE_URL
       # (already set above via bot-common-env). User/tenant defaults are
@@ -602,8 +614,8 @@ services:
       # any failure. See docs/architecture/convergence/CAPABILITY_CLOSURE.yaml.
       MANUAL_JUDGE_ENABLED: "${MANUAL_JUDGE_ENABLED:-0}"
       MANUAL_JUDGE_MAX_CANDIDATES: "${MANUAL_JUDGE_MAX_CANDIDATES:-4}"
-      MANUAL_JUDGE_MAX_BYTES: "${MANUAL_JUDGE_MAX_BYTES:-26214400}"
-      MANUAL_JUDGE_FETCH_TIMEOUT: "${MANUAL_JUDGE_FETCH_TIMEOUT:-12}"
+      MANUAL_JUDGE_MAX_BYTES: "${MANUAL_JUDGE_MAX_BYTES:-62914560}"
+      MANUAL_JUDGE_FETCH_TIMEOUT: "${MANUAL_JUDGE_FETCH_TIMEOUT:-20}"
       MANUAL_JUDGE_LLM_TIMEOUT: "${MANUAL_JUDGE_LLM_TIMEOUT:-25}"
       MANUAL_JUDGE_EXTRACT_TIMEOUT: "${MANUAL_JUDGE_EXTRACT_TIMEOUT:-15}"
       MIRA_MANUAL_SENSE_WEB_ENABLED: "${MIRA_MANUAL_SENSE_WEB_ENABLED:-0}"
@@ -856,6 +868,10 @@ services:
       # environment sets NOTEBOOK_HYBRID_RETRIEVAL=1; it was never passed through,
       # so the Doppler value alone could not turn it on (#4513, 2026-10-18).
       - NOTEBOOK_HYBRID_RETRIEVAL=${NOTEBOOK_HYBRID_RETRIEVAL:-0}
+      # Query rewrite for notebook retrieval (T-1 rewrite round, 2026-10-30). OFF
+      # unless the environment sets NOTEBOOK_QUERY_REWRITE=1; passed through from
+      # day one so the Doppler value alone can turn it on (lesson of #4513).
+      - NOTEBOOK_QUERY_REWRITE=${NOTEBOOK_QUERY_REWRITE:-0}
       # #4515 kill switch for the +29 decode at ingest: default ON in code;
       # NOTEBOOK_GARBLE_DECODE=0 disables it without a rebuild.
       - NOTEBOOK_GARBLE_DECODE=${NOTEBOOK_GARBLE_DECODE:-1}
@@ -897,6 +913,13 @@ services:
       # Magic-link + team-invite email sender (Resend). Without this the Hub
       # silently skips the send and logs the magic URL instead (login broken).
       - RESEND_API_KEY=${RESEND_API_KEY:-}
+      - PLG_POSTHOG_KEY=${PLG_POSTHOG_KEY:-}  # pilot funnel events (pilot-funnel.ts); empty = no-op
+      - HUBSPOT_API_KEY=${HUBSPOT_API_KEY:-}  # signup lead capture (api/auth/register captureHubSpotLead); empty = no-op. Production only: staging test signups must not create leads
+      - PLG_POSTHOG_HOST=${PLG_POSTHOG_HOST:-}
+      - PILOT_OWNER_EMAIL=${PILOT_OWNER_EMAIL:-}
+      - MIRA_PILOT_APPROVAL_REQUIRED=${MIRA_PILOT_APPROVAL_REQUIRED:-}  # empty = off (open signup)
+      - MIRA_FREE_TECHNICIANS=${MIRA_FREE_TECHNICIANS:-false}  # opt-in non-expiring public technician accounts
+      - MIRA_MARKETING_ORIGIN=${MIRA_MARKETING_ORIGIN:-https://factorylm.com}
       - NEXTAUTH_URL=${NEXTAUTH_URL:-https://app.factorylm.com/api/auth}
       - NEXTAUTH_URL_INTERNAL=${NEXTAUTH_URL_INTERNAL:-https://app.factorylm.com/api/auth}
       # Sign-in OAuth client. Named HUB_AUTH_GOOGLE_* to avoid collision with
@@ -939,15 +962,29 @@ services:
       - ASK_API_KEY=${ASK_API_KEY:-}
       # Sent as X-Mira-Key to /manual-discovery/search only (#4160 S2).
       - MANUAL_DISCOVERY_API_KEY=${MANUAL_DISCOVERY_API_KEY:-}
-      # #4406: background manual search for a technician-confirmed identity, plus the
-      # manual harvester (/api/manual-harvester) that shares this switch. Off unless
-      # set in Doppler prd; same shape as docker-compose.staging-vps.yml.
-      - MIRA_NOTEBOOK_MANUAL_ACQUISITION=${MIRA_NOTEBOOK_MANUAL_ACQUISITION:-0}
-      # Comma-separated tenant UUIDs that the switch above applies to. Blank = every
-      # tenant, so set this BEFORE turning the switch on in prd.
-      - MIRA_NOTEBOOK_MANUAL_ACQUISITION_TENANTS=${MIRA_NOTEBOOK_MANUAL_ACQUISITION_TENANTS:-}
-      # #4160 S6 candidate takeover: off until a client can confirm a candidate identity.
-      - MIRA_NOTEBOOK_CANDIDATE_ACQUISITION=${MIRA_NOTEBOOK_CANDIDATE_ACQUISITION:-0}
+      # The ONE kill switch for the automatic official-manual search (confirmed
+      # identity, nameplate photo, and /api/manual-harvester alike). ON by default
+      # (owner decision 2026-11-07: the photo builds the notebook); set exactly 0
+      # in Doppler prd to stop it. The tenant allowlist and the separate
+      # candidate flag are gone. Same shape as docker-compose.staging-vps.yml.
+      - MIRA_NOTEBOOK_MANUAL_ACQUISITION=${MIRA_NOTEBOOK_MANUAL_ACQUISITION:-1}
+      # Emergency rollback levers for the notebook chat's safety layers. Each is ON
+      # by default in code; forwarding them here is what lets a Doppler 0 actually
+      # reach the container (#3328: a flag the compose file does not pass through
+      # cannot be pulled in an emergency). Never set 0 outside an incident.
+      - NOTEBOOK_ANSWER_GATE=${NOTEBOOK_ANSWER_GATE:-1}
+      - NOTEBOOK_ENERGIZED_HARD_STOP=${NOTEBOOK_ENERGIZED_HARD_STOP:-1}
+      - NOTEBOOK_SEMANTIC_CHECK=${NOTEBOOK_SEMANTIC_CHECK:-1}
+      - NODE_DOC_PROPOSALS=${NODE_DOC_PROPOSALS:-1}
+      - NODE_EMBED_ON_WRITE=${NODE_EMBED_ON_WRITE:-1}
+      # #6047 redraft step-support rule (r3), record only: with "shadow" it writes its
+      # verdict and counts to the turn packet and never changes an answer. OFF in
+      # production unless the owner sets exactly "shadow" in Doppler prd. When on, it
+      # runs in the request before the answer is sent, only on a turn that had a
+      # redraft, bounded by the adapter's size limits (redraft 3,000 characters,
+      # identity 600, question 4,000). Measured 2026-11-28: about 0.3 ms on a real
+      # redraft, 98 ms on the worst constructed input at the limits.
+      - NOTEBOOK_REDRAFT_STEP_SUPPORT=${NOTEBOOK_REDRAFT_STEP_SUPPORT:-off}
       # Nameplate crop-then-recognize (src/lib/nameplate/detect.ts): ONE shared
       # switch with the mira-ask endpoint above — the hub only calls
       # /nameplate/detect when this is "1", so a single Doppler flip turns the
@@ -1209,6 +1246,11 @@ services:
       - CMMS_SYNC_ENABLED=${CMMS_SYNC_ENABLED:-false}
       # Override default 60s tick by setting CMMS_SYNC_INTERVAL_MS in Doppler.
       - CMMS_SYNC_INTERVAL_MS=${CMMS_SYNC_INTERVAL_MS:-60000}
+      # #5020 notebook domain-event outbox → Atlas work-log dispatcher (second tick
+      # in this same worker). Deployed-disabled: both default to off/empty; enable only
+      # for a positively identified internal test tenant via Doppler.
+      - NOTEBOOK_EVENT_DISPATCH_ENABLED=${NOTEBOOK_EVENT_DISPATCH_ENABLED:-false}
+      - NOTEBOOK_EVENT_DISPATCH_TENANTS=${NOTEBOOK_EVENT_DISPATCH_TENANTS:-}
     command: ["bun", "run", "scripts/cmms-sync-worker.ts", "--interval-ms", "${CMMS_SYNC_INTERVAL_MS:-60000}"]
     networks:
       - mira-net

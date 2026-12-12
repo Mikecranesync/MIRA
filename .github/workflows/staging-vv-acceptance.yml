@@ -1,0 +1,151 @@
+name: Staging V&V acceptance (Web + Mobile + Tablet)
+
+# Automated multi-surface acceptance against live Staging right after
+# "Deploy to Staging VPS" succeeds, and on manual dispatch.
+#
+#   merge → deploy-staging → (retrieval-acceptance + THIS) → prove SHA → promote to prod
+#
+# Verifies three surfaces for the EXACT deployed gitSha on staging:
+#   1. Desktop Web Hub (1280x720) — health SHA, tenant 401 gate, /login, /v3 redirect
+#   2. Mobile Phone Web (390x844 touch) — zero horizontal overflow, visible sign-in
+#   3. Tablet Landscape Web (1316x648 touch, Galaxy Tab S9 FE shape) — zero overflow
+#   4. Native Mobile App unit verification (mira-mobile bun run test) at exact SHA
+
+on:
+  workflow_run:
+    workflows: ["Deploy to Staging VPS"]
+    types: [completed]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: staging-vv-surface
+  cancel-in-progress: false
+
+jobs:
+  staging-web-mobile-acceptance:
+    name: Staging Web + Mobile + Tablet V&V acceptance
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      HUB_URL: https://app-staging.factorylm.com
+
+    steps:
+      - name: Resolve live staging SHA and build identity
+        id: deployed
+        run: |
+          set -euo pipefail
+          body="$(curl -fsSL --max-time 30 --retry 4 --retry-delay 5 "$HUB_URL/api/health/")" || {
+            echo "::error::cannot read $HUB_URL/api/health/"
+            exit 1
+          }
+          sha="$(printf '%s' "$body" | python3 -c 'import json,sys; print((json.load(sys.stdin).get("gitSha") or "").strip())')"
+          version="$(printf '%s' "$body" | python3 -c 'import json,sys; print((json.load(sys.stdin).get("version") or "").strip())')"
+          built_at="$(printf '%s' "$body" | python3 -c 'import json,sys; print((json.load(sys.stdin).get("builtAt") or "").strip())')"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::invalid gitSha from staging health: $sha"; exit 1; }
+          {
+            echo "sha=$sha"
+            echo "version=$version"
+            echo "built_at=$built_at"
+          } >> "$GITHUB_OUTPUT"
+          echo "Auditing live staging $version ($sha, built $built_at)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Require deployed SHA to be reachable from main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOYED_SHA: ${{ steps.deployed.outputs.sha }}
+        run: |
+          set -euo pipefail
+          status="$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$DEPLOYED_SHA" --jq '.status' 2>/dev/null || true)"
+          case "$status" in
+            identical|behind) echo "$DEPLOYED_SHA is on main ($status)" ;;
+            *) echo "::error::deployed SHA $DEPLOYED_SHA is not on main (status=${status:-api error})"; exit 1 ;;
+          esac
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ steps.deployed.outputs.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.4.0"
+
+      - name: Verify mira-mobile unit suite at deployed SHA
+        id: mobile_unit
+        working-directory: mira-mobile
+        run: |
+          bun install --frozen-lockfile --ignore-scripts
+          bun run test
+
+      - name: Install mira-hub deps for Playwright V&V acceptance
+        working-directory: mira-hub
+        run: |
+          bun install --frozen-lockfile --ignore-scripts
+          ln -sfn ../mira-hub/node_modules ../packages/node_modules
+          npx playwright install chromium --with-deps
+
+      - name: Run Desktop Web + Mobile Phone + Tablet Landscape acceptance on staging
+        id: surface
+        working-directory: mira-hub
+        env:
+          HUB_URL: ${{ env.HUB_URL }}
+          EXPECT_GIT_SHA: ${{ steps.deployed.outputs.sha }}
+        run: npx playwright test --config playwright.vv-acceptance.config.ts
+
+      - name: Write staging V&V surface receipt
+        if: always() && steps.deployed.outputs.sha != ''
+        env:
+          DEPLOYED_SHA: ${{ steps.deployed.outputs.sha }}
+          DEPLOYED_VERSION: ${{ steps.deployed.outputs.version }}
+          BUILT_AT: ${{ steps.deployed.outputs.built_at }}
+          SURFACE_OUTCOME: ${{ steps.surface.outcome }}
+          MOBILE_OUTCOME: ${{ steps.mobile_unit.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 - <<'PY'
+          import json, os, datetime
+          receipt = {
+              "environment": "staging",
+              "hub_url": os.environ["HUB_URL"],
+              "git_sha": os.environ["DEPLOYED_SHA"],
+              "version": os.environ["DEPLOYED_VERSION"],
+              "built_at": os.environ["BUILT_AT"],
+              "surface_web_mobile_tablet": os.environ["SURFACE_OUTCOME"],
+              "mobile_unit_suite": os.environ["MOBILE_OUTCOME"],
+              "overall": "PASS" if (
+                  os.environ["SURFACE_OUTCOME"] == "success"
+                  and os.environ["MOBILE_OUTCOME"] == "success"
+              ) else "FAIL",
+              "run_url": os.environ["RUN_URL"],
+              "recorded_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+          }
+          with open("/tmp/staging-vv-surface-receipt.json", "w", encoding="utf-8") as fh:
+              json.dump(receipt, fh, indent=2)
+          print(json.dumps(receipt, indent=2))
+          PY
+
+      - name: Upload staging V&V surface receipt (90-day retention)
+        if: always() && steps.deployed.outputs.sha != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: staging-vv-surface-receipt-${{ steps.deployed.outputs.sha }}
+          path: /tmp/staging-vv-surface-receipt.json
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Upload failure screenshots
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: staging-vv-failures-${{ github.run_id }}
+          path: mira-hub/test-results/
+          retention-days: 7
+          if-no-files-found: ignore

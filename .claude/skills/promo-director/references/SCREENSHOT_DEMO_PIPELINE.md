@@ -84,7 +84,7 @@ frames:
 ## 4. Render command
 
 ```bash
-cd /Users/charlienode/MIRA
+cd "$(git rev-parse --show-toplevel)"
 PATH="/opt/homebrew/bin:$PATH"
 doppler run --project factorylm --config prd -- \
   .venv/bin/python marketing/comic-pipeline/build_screenshot_demo.py \
@@ -102,7 +102,7 @@ doppler run --project factorylm --config prd -- \
   crop). Reuses by the manifest's `tts_format` extension, so a groq manifest
   reuses `voiceover.wav`.
 - `marketing/videos/` is **gitignored** — MP4s/voiceovers are delivered directly,
-  not committed. The **manifests** ARE tracked; commit those.
+  not committed. The **manifests** ARE tracked; commit those on a feature branch in its own worktree, via a PR.
 
 ## 5. Hero-crop recipe (legibility for tall full-page screenshots)
 
@@ -152,8 +152,8 @@ phonetically in the narration ("factory L M dot com") and re-render.
 
 **c. Legibility spot-check (after a crop or layout change):**
 ```bash
-ffmpeg -y -loglevel error -ss <t> -i <slug>.mp4 -frames:v 1 /tmp/frame.png
-# then Read /tmp/frame.png and confirm the proof text is readable at phone size
+ffmpeg -y -loglevel error -ss <t> -i <slug>.mp4 -frames:v 1 ${TMPDIR:-/tmp}/frame.png
+# then Read ${TMPDIR:-/tmp}/frame.png and confirm the proof text is readable at phone size
 ```
 
 ## 7. Deliver to the user's phone

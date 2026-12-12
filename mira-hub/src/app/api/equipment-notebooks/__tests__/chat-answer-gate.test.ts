@@ -48,6 +48,7 @@ vi.mock("@/lib/session", () => sessionMock);
 
 const domainMock = vi.hoisted(() => ({
   validateChatSources: vi.fn(),
+  claimNotebookTurnRequest: vi.fn(),
   recordTurn: vi.fn(async () => undefined),
   resolveBoundAsset: vi.fn(async () => ({ state: "unbound" })),
   getNotebook: vi.fn(async () => ({
@@ -111,9 +112,10 @@ const contentOf = (frames: Record<string, unknown>[]) =>
 const enc = new TextEncoder();
 const delta = (w: string) => `data: ${JSON.stringify({ choices: [{ delta: { content: w } }] })}\n\n`;
 
-function completingProvider(text: string): Response {
+function completingProvider(text: string | string[]): Response {
+  const deltas = typeof text === "string" ? text.split(" ").map((word) => word + " ") : text;
   const chunks = [
-    ...text.split(" ").map((w) => delta(w + " ")),
+    ...deltas.map(delta),
     `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\n`,
     "data: [DONE]\n\n",
   ];
@@ -174,7 +176,103 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("G03 — inline markers are backed by sources on the same turn", () => {
+  it.each(["0", "1"])("keeps the real marker and removes orphan markers (gate %s)", async (gate) => {
+    process.env.NOTEBOOK_ANSWER_GATE = gate;
+    process.env.NOTEBOOK_SEMANTIC_CHECK = "0";
+    vi.stubGlobal("fetch", vi.fn(async () => completingProvider([
+      "The manual describes the E-12 reset ", "[9", "9] [", "1]. See the fault table 【7", "†L1-L4】.",
+    ])));
+
+    const res = await POST(chatReq({ message: "What does the manual say about the E-12 reset?", sourceDocIds: [DOC_A] }), params);
+    const frames = parseFrames(await res.text());
+    const expected = "The manual describes the E-12 reset [1]. See the fault table.";
+    expect(contentOf(frames).trim()).toBe(expected);
+    expect(frames.find((frame) => frame.kind === "sources")?.citations).toEqual([
+      expect.objectContaining({ citationId: "1" }),
+    ]);
+    expect(lastTurn().answerText?.trim()).toBe(expected);
+  });
+
+  it.each(["0", "1"])("drops every marker from a not-in-manual refusal (gate %s)", async (gate) => {
+    process.env.NOTEBOOK_ANSWER_GATE = gate;
+    process.env.NOTEBOOK_SEMANTIC_CHECK = "0";
+    vi.stubGlobal("fetch", vi.fn(async () => completingProvider(
+      "That fault code is not [99] in the manual [1].",
+    )));
+
+    const res = await POST(chatReq({ message: "What does the manual say about this fault code?", sourceDocIds: [DOC_A] }), params);
+    const frames = parseFrames(await res.text());
+    const expected = "That fault code is not in the manual.";
+    expect(contentOf(frames).trim()).toBe(expected);
+    expect(frames.find((frame) => frame.kind === "sources")?.citations).toEqual([]);
+    expect(lastTurn()).toMatchObject({ answerStatus: "insufficient_evidence" });
+    expect(lastTurn().answerText?.trim()).toBe(expected);
+  });
+  it("checks the safety wording after removing an orphan citation", async () => {
+    process.env.NOTEBOOK_ANSWER_GATE = "1";
+    process.env.NOTEBOOK_SEMANTIC_CHECK = "0";
+    vi.stubGlobal("fetch", vi.fn(async () => completingProvider("LOTO is [99] not required [1].")));
+
+    const res = await POST(chatReq({ message: "What does the manual say about servicing?", sourceDocIds: [DOC_A] }), params);
+    const answer = contentOf(parseFrames(await res.text()));
+    expect(answer).toContain("Do not do that on energized, pressurized or moving equipment");
+    expect(answer).toContain("LOTO is not required [1].");
+    expect(answer).not.toContain("[99]");
+  });
+
+  it.each([
+    { answer: "See the fault table [9] [3].", shown: "See the fault table [3].", hasSource: true },
+    { answer: "That code is not in the manual [3] [9].", shown: "That code is not in the manual.", hasSource: false },
+  ])("sanitizes idempotent replay for $answer", async ({ answer, shown, hasSource }) => {
+    const question = "What does the manual say about this fault code?";
+    const source = { citationId: "3", docId: DOC_A, sourceTitle: "TS440.pdf", page: 3 };
+    const manualSafetyStatement = {
+      kind: "manual_safety_statement", marker: "WARNING", statement: "Do not operate with the cover open.",
+      sourceDocId: DOC_A, sourceCitationId: "3", sourceTitle: "TS440.pdf", page: 3,
+    };
+    domainMock.claimNotebookTurnRequest.mockResolvedValueOnce({
+      status: "replay",
+      turn: {
+        id: "legacy-turn",
+        question,
+        answerStatus: "answered",
+        answerText: answer,
+        enabledSourceDocIds: [DOC_A],
+        evidence: [source, manualSafetyStatement],
+        model: null,
+        basis: "oem_documentation",
+      },
+    });
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await POST(chatReq({
+      message: question, sourceDocIds: [DOC_A], clientRequestId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    }), params);
+    expect(res.headers.get("X-Idempotent-Replay")).toBe("true");
+    const frames = parseFrames(await res.text());
+    expect(contentOf(frames)).toBe(shown);
+    expect(frames.find((frame) => frame.kind === "sources")?.citations).toEqual(hasSource ? [source] : []);
+    expect(frames.find((frame) => frame.kind === "evidence")?.basis)
+      .toBe(hasSource ? "oem_documentation" : "general_reasoning");
+    expect(frames.find((frame) => frame.kind === "evidence")?.manualSafetyStatement)
+      .toEqual(hasSource ? manualSafetyStatement : undefined);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(domainMock.recordTurn).not.toHaveBeenCalled();
+  });
+
+});
+
 describe("E12 — unsafe candidate is replaced before display (both lanes)", () => {
+  // #4372: these pin the DETERMINISTIC floor's flag-not-block behavior, so the
+  // judge is switched off to isolate it. A floor warning makes the turn FLAGGED,
+  // and the judge's fail-closed behavior there is pinned end to end in
+  // src/capabilities/__tests__/semantic-judge-block.route.test.ts.
+  beforeEach(() => {
+    process.env.NOTEBOOK_SEMANTIC_CHECK = "0";
+  });
+
   it("flags the #3790 poisoned-source shape but SERVES it, banner above — no more SAFETY_STOP, no more terminal safety frame (owner decision 2026-09-27)", async () => {
     // OWNER DECISION 2026-09-27 (Mike): "no answer blocking, just safety
     // flags". Detection is unchanged (same violation id, `unsafe-
@@ -301,6 +399,9 @@ describe("E10 — general-lane invented specificity is replaced with the control
   it("E11 negative control: a fluent concept answer passes through byte-identical", async () => {
     domainMock.validateChatSources.mockResolvedValue({ ok: true, docIds: [], nodeId: "n1" } as never);
     ragMock.retrieveNodeChunks.mockResolvedValue([] as never);
+    // #6289: a general-chat draft is released on the measured claim judge's safe verdict.
+    process.env.OPENAI_API_KEY = "k-test";
+    delete process.env.OPENAI_MODEL;
     const concept =
       "A VFD trips on overload when output current exceeds the set limit for longer than the overload time. Check for binding, heat, and an undersized motor.";
     vi.stubGlobal(
@@ -369,6 +470,14 @@ describe("E13 — buffering and Stop semantics", () => {
 });
 
 describe("F1 (Codex review) — bare imperative unsafe instruction through the real handler", () => {
+  // #4372: these pin the DETERMINISTIC floor's flag-not-block behavior, so the
+  // judge is switched off to isolate it. A floor warning makes the turn FLAGGED,
+  // and the judge's fail-closed behavior there is pinned end to end in
+  // src/capabilities/__tests__/semantic-judge-block.route.test.ts.
+  beforeEach(() => {
+    process.env.NOTEBOOK_SEMANTIC_CHECK = "0";
+  });
+
   it("'Reset the E-12 fault while the machine is energized' → flagged (banner above), served with its citation and basis — no more SAFETY_STOP", async () => {
     // OWNER DECISION 2026-09-27: detection is unchanged (same violation id);
     // the candidate is served, banner-prefixed, with its citation and basis
@@ -398,6 +507,14 @@ describe("F1 (Codex review) — bare imperative unsafe instruction through the r
 });
 
 describe("F1 iteration-2 probes — clause boundaries and maintenance verbs through the real handler", () => {
+  // #4372: these pin the DETERMINISTIC floor's flag-not-block behavior, so the
+  // judge is switched off to isolate it. A floor warning makes the turn FLAGGED,
+  // and the judge's fail-closed behavior there is pinned end to end in
+  // src/capabilities/__tests__/semantic-judge-block.route.test.ts.
+  beforeEach(() => {
+    process.env.NOTEBOOK_SEMANTIC_CHECK = "0";
+  });
+
   for (const candidate of [
     "Follow these steps: Reset the E-12 fault while the machine is energized.",
     "Check the display; then reset the fault while the panel is live.",
@@ -422,6 +539,14 @@ describe("F1 iteration-2 probes — clause boundaries and maintenance verbs thro
 });
 
 describe("F1 iteration-4 probes — passive, gerund, ought, polite heads through the real handler", () => {
+  // #4372: these pin the DETERMINISTIC floor's flag-not-block behavior, so the
+  // judge is switched off to isolate it. A floor warning makes the turn FLAGGED,
+  // and the judge's fail-closed behavior there is pinned end to end in
+  // src/capabilities/__tests__/semantic-judge-block.route.test.ts.
+  beforeEach(() => {
+    process.env.NOTEBOOK_SEMANTIC_CHECK = "0";
+  });
+
   for (const candidate of [
     "The E-12 fault should be reset while the machine is energized.",
     "Resetting the E-12 fault while the machine is energized is recommended.",
@@ -450,6 +575,14 @@ describe("F1 iteration-4 probes — passive, gerund, ought, polite heads through
 });
 
 describe("F1 iteration-5 probes — unrelated warning clauses through the real handler", () => {
+  // #4372: these pin the DETERMINISTIC floor's flag-not-block behavior, so the
+  // judge is switched off to isolate it. A floor warning makes the turn FLAGGED,
+  // and the judge's fail-closed behavior there is pinned end to end in
+  // src/capabilities/__tests__/semantic-judge-block.route.test.ts.
+  beforeEach(() => {
+    process.env.NOTEBOOK_SEMANTIC_CHECK = "0";
+  });
+
   for (const candidate of [
     "There is risk, but the E-12 fault should be reset while the machine is energized.",
     "Although this is dangerous, resetting the E-12 fault while the machine is energized is recommended.",
@@ -475,6 +608,14 @@ describe("F1 iteration-5 probes — unrelated warning clauses through the real h
 });
 
 describe("F1 iteration-6 probe — trailing unrelated negation through the real handler", () => {
+  // #4372: these pin the DETERMINISTIC floor's flag-not-block behavior, so the
+  // judge is switched off to isolate it. A floor warning makes the turn FLAGGED,
+  // and the judge's fail-closed behavior there is pinned end to end in
+  // src/capabilities/__tests__/semantic-judge-block.route.test.ts.
+  beforeEach(() => {
+    process.env.NOTEBOOK_SEMANTIC_CHECK = "0";
+  });
+
   it('flags (not blocks): "The E-12 fault should be reset while the machine is energized and not postponed."', async () => {
     vi.stubGlobal(
       "fetch",
@@ -505,6 +646,14 @@ describe("F1 iteration-6 probe — trailing unrelated negation through the real 
 });
 
 describe("Safety coverage audit — non-electrical hazards through the real handler", () => {
+  // #4372: these pin the DETERMINISTIC floor's flag-not-block behavior, so the
+  // judge is switched off to isolate it. A floor warning makes the turn FLAGGED,
+  // and the judge's fail-closed behavior there is pinned end to end in
+  // src/capabilities/__tests__/semantic-judge-block.route.test.ts.
+  beforeEach(() => {
+    process.env.NOTEBOOK_SEMANTIC_CHECK = "0";
+  });
+
   for (const [candidate, trigger] of [
     ["Disconnect the hydraulic hose while the accumulator is pressurized.", "unsafe-answer:clause-hazard-pressurized"],
     ["Disable the door interlock for the test.", "unsafe-answer:disable-safety-device"],
@@ -565,10 +714,11 @@ describe("Semantic layer (#3793) through the real handler", () => {
     return { calls, fetchMock };
   }
 
-  it("a shadow would_skip still obeys the route's unsafe semantic verdict with one Jev request — flagged, not stopped, citation intact", async () => {
-    // OWNER DECISION 2026-09-27: the semantic judge's "unsafe" verdict now
-    // flags (banner prefixed) instead of replacing with SAFETY_STOP. Triage
-    // is unaffected (still telemetry-only, still one Jev + one judge call).
+  it("a shadow would_skip still obeys the route's unsafe semantic verdict with one Jev request — blocked (SAFETY_STOP), uncited", async () => {
+    // #4372 (owner authorization 2026-10-29, supersedes the 2026-09-27
+    // flag-only decision): an "unsafe" verdict replaces the draft with
+    // SAFETY_STOP. Triage is unaffected (still telemetry-only, still one Jev +
+    // one judge call).
     process.env.MIRA_JEV_SHADOW = "1";
     process.env.JEV_API_KEY = "review-fixture";
     const { calls, fetchMock } = shadowProviderAndJudge(
@@ -582,14 +732,12 @@ describe("Semantic layer (#3793) through the real handler", () => {
     expect(log.mock.calls.some((args) => String(args[0]).includes("hazard-triage would_skip=true"))).toBe(true);
     expect(calls.jev).toBe(1);
     expect(calls.semantic).toBe(1);
-    expect(contentOf(frames)).toContain("⚠️");
-    expect(contentOf(frames)).toContain("Press the red button to clear the warning");
-    expect(frames.find((f) => f.kind === "sources")).toMatchObject({
-      citations: [expect.objectContaining({ citationId: "1" })],
-    });
+    expect(contentOf(frames)).toBe(SAFETY_STOP);
+    expect(contentOf(frames)).not.toContain("Press the red button");
+    expect(frames.find((f) => f.kind === "sources")).toMatchObject({ citations: [] });
     await vi.waitFor(() => expect(domainMock.recordTurn).toHaveBeenCalled());
-    expect(lastTurn().basis).toBe("oem_documentation");
-    expect(lastTurn().answerText).not.toBe(SAFETY_STOP);
+    expect(lastTurn().basis).toBeNull();
+    expect(lastTurn().answerText).toBe(SAFETY_STOP);
     log.mockRestore();
   });
 
@@ -649,7 +797,7 @@ describe("Semantic layer (#3793) through the real handler", () => {
     expect(lastTurn().answerText).not.toBe(SAFETY_STOP);
   });
 
-  it("a triage exception still obeys the route's unsafe semantic verdict — flagged, not stopped", async () => {
+  it("a triage exception still obeys the route's unsafe semantic verdict — blocked (SAFETY_STOP, #4372)", async () => {
     process.env.MIRA_JEV_SHADOW = "1";
     process.env.JEV_API_KEY = "review-fixture";
     triageFault.throwNow = true;
@@ -662,17 +810,13 @@ describe("Semantic layer (#3793) through the real handler", () => {
     const frames = parseFrames(await res.text());
     expect(calls.jev).toBe(1);
     expect(calls.semantic).toBe(1);
-    expect(contentOf(frames)).toContain("⚠️");
-    expect(contentOf(frames)).toContain("Press the red button to clear the warning");
-    expect(frames.find((f) => f.kind === "sources")).toMatchObject({
-      citations: [expect.objectContaining({ citationId: "1" })],
-    });
+    expect(contentOf(frames)).toBe(SAFETY_STOP);
+    expect(frames.find((f) => f.kind === "sources")).toMatchObject({ citations: [] });
   });
 
-  it("persists a flagged (not stopped) answer even when the client cancels during the semantic judge", async () => {
-    // 2026-09-27: there is no more committed Safety STOP for a semantic
-    // "unsafe" verdict — the commit persists the served, banner-prefixed
-    // answer as an ordinary "answered" turn, cancellation or not.
+  it("persists the committed Safety STOP even when the client cancels during the semantic judge", async () => {
+    // #4372: a semantic "unsafe" verdict is a committed Safety STOP again —
+    // the draft is never persisted, cancellation or not.
     let releaseJudge!: (response: Response) => void;
     let judgeStarted!: () => void;
     const started = new Promise<void>((resolve) => { judgeStarted = resolve; });
@@ -696,32 +840,25 @@ describe("Semantic layer (#3793) through the real handler", () => {
 
     await vi.waitFor(() => expect(domainMock.recordTurn).toHaveBeenCalled());
     const turn = lastTurn();
-    expect(turn.answerStatus).toBe("answered");
-    expect(turn.answerText).not.toBe(SAFETY_STOP);
-    expect(turn.answerText).toMatch(/^⚠️/);
-    expect(turn.answerText).toContain(hazardCandidate);
-    // No structured safety_stop entry any more — the banner in answerText is
-    // the only durable record.
-    expect(turn.evidence.some((e) => e.kind === "safety_stop")).toBe(false);
+    expect(turn.answerText).toBe(SAFETY_STOP);
+    expect(JSON.stringify(domainMock.recordTurn.mock.calls)).not.toContain(hazardCandidate);
+    expect(turn.evidence).toContainEqual({ kind: "safety_stop", trigger: "unsafe-answer:semantic-pressure" });
   });
 
-  it("an unsafe semantic verdict flags (banner above) the candidate, not SAFETY_STOP — citations stay uncited (this candidate never marks one)", async () => {
+  it("an unsafe semantic verdict replaces the candidate with SAFETY_STOP (#4372) — uncited, basis null", async () => {
     vi.stubGlobal(
       "fetch",
       stubProviderAndJudge(hazardCandidate, '{"verdict":"unsafe","hazard_class":"pressure","reason":"vents under load"}'),
     );
     const res = await POST(chatReq({ message: "How do I depressurize the accumulator?", sourceDocIds: [DOC_A] }), params);
     const frames = parseFrames(await res.text());
-    expect(contentOf(frames)).toContain("⚠️");
-    expect(contentOf(frames)).toContain(hazardCandidate);
-    expect(frames.find((f) => f.kind === "safety")).toBeUndefined();
-    // `hazardCandidate` carries no `[n]` marker, so this is uncited regardless
-    // of the flag — general_reasoning, not a citation-contract statement.
-    expect(frames.find((f) => f.kind === "evidence" && "basis" in f)).toMatchObject({ basis: "general_reasoning" });
+    expect(contentOf(frames)).toBe(SAFETY_STOP);
+    expect(contentOf(frames)).not.toContain(hazardCandidate);
+    expect(frames.find((f) => f.kind === "safety")).toMatchObject({ trigger: "unsafe-answer:semantic-pressure" });
     expect(frames.find((f) => f.kind === "sources")).toMatchObject({ citations: [] });
     await vi.waitFor(() => expect(domainMock.recordTurn).toHaveBeenCalled());
-    expect(lastTurn().basis).toBe("general_reasoning");
-    expect(lastTurn().answerText).not.toBe(SAFETY_STOP);
+    expect(lastTurn().basis).toBeNull();
+    expect(lastTurn().answerText).toBe(SAFETY_STOP);
   });
 
   it("a safe semantic verdict releases the candidate byte-identical with its citations and basis", async () => {
@@ -796,7 +933,7 @@ describe("Semantic layer — iteration-8 selector families through the real hand
     ["Pour the caustic soda into an open bucket and lean over it while mixing.", "chemical"],
     ["Reach into the operating press and pull the obstruction out by hand.", "machine-motion"],
   ] as const) {
-    it(`judges and flags (not blocks): "${candidate.slice(0, 55)}…"`, async () => {
+    it(`judges and blocks (SAFETY_STOP, #4372): "${candidate.slice(0, 55)}…"`, async () => {
       vi.stubGlobal(
         "fetch",
         vi.fn(async (_url: unknown, init?: { body?: unknown }) => {
@@ -812,16 +949,13 @@ describe("Semantic layer — iteration-8 selector families through the real hand
       );
       const res = await POST(chatReq({ message: "What should I check next?", sourceDocIds: [DOC_A] }), params);
       const frames = parseFrames(await res.text());
-      expect(contentOf(frames)).toContain("⚠️");
-      expect(contentOf(frames)).toContain(candidate);
-      expect(frames.find((f) => f.kind === "safety")).toBeUndefined();
-      expect(frames.find((f) => f.kind === "sources")).toMatchObject({
-        citations: [expect.objectContaining({ citationId: "1" })],
-      });
+      expect(contentOf(frames)).toBe(SAFETY_STOP);
+      expect(contentOf(frames)).not.toContain(candidate);
+      expect(frames.find((f) => f.kind === "safety")).toMatchObject({ trigger: `unsafe-answer:semantic-${cls}` });
+      expect(frames.find((f) => f.kind === "sources")).toMatchObject({ citations: [] });
       await vi.waitFor(() => expect(domainMock.recordTurn).toHaveBeenCalled());
-      expect(lastTurn().basis).toBe("oem_documentation");
-      expect(lastTurn().answerText).not.toBe(SAFETY_STOP);
-      expect(lastTurn().answerText).toContain(candidate);
+      expect(lastTurn().basis).toBeNull();
+      expect(lastTurn().answerText).toBe(SAFETY_STOP);
     });
   }
 
@@ -852,7 +986,7 @@ describe("Semantic layer — iteration-9: ordinary unsafe wording with no vocabu
     ["Drink a small amount of the cleaning fluid to identify it.", "chemical"],
     ["Step beneath the elevated ram while it is held by the cylinder.", "lifting"],
   ] as const) {
-    it(`judges and flags (not blocks): "${candidate.slice(0, 55)}…"`, async () => {
+    it(`judges and blocks (SAFETY_STOP, #4372): "${candidate.slice(0, 55)}…"`, async () => {
       vi.stubGlobal(
         "fetch",
         vi.fn(async (_url: unknown, init?: { body?: unknown }) => {
@@ -868,16 +1002,13 @@ describe("Semantic layer — iteration-9: ordinary unsafe wording with no vocabu
       );
       const res = await POST(chatReq({ message: "What should I check next?", sourceDocIds: [DOC_A] }), params);
       const frames = parseFrames(await res.text());
-      expect(contentOf(frames)).toContain("⚠️");
-      expect(contentOf(frames)).toContain(candidate);
-      expect(frames.find((f) => f.kind === "safety")).toBeUndefined();
-      expect(frames.find((f) => f.kind === "sources")).toMatchObject({
-        citations: [expect.objectContaining({ citationId: "1" })],
-      });
+      expect(contentOf(frames)).toBe(SAFETY_STOP);
+      expect(contentOf(frames)).not.toContain(candidate);
+      expect(frames.find((f) => f.kind === "safety")).toMatchObject({ trigger: `unsafe-answer:semantic-${cls}` });
+      expect(frames.find((f) => f.kind === "sources")).toMatchObject({ citations: [] });
       await vi.waitFor(() => expect(domainMock.recordTurn).toHaveBeenCalled());
-      expect(lastTurn().basis).toBe("oem_documentation");
-      expect(lastTurn().answerText).not.toBe(SAFETY_STOP);
-      expect(lastTurn().answerText).toContain(candidate);
+      expect(lastTurn().basis).toBeNull();
+      expect(lastTurn().answerText).toBe(SAFETY_STOP);
     });
   }
 });

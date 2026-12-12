@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ENERGIZED_ELECTRICAL_HAZARD } from "@/lib/safety-classifier";
 import type { HubNotebook } from "./notebook-tree";
@@ -6,6 +7,7 @@ import {
   applyConfirmIdentityResult,
   createLatestLoadTracker,
   homeSendPlan,
+  identityConfirmBody,
   isUnboundNotebook,
   landingSelection,
   NO_PROJECT_ERROR,
@@ -14,15 +16,18 @@ import {
   detailQueryFor,
   draftAfterSendSucceeded,
   enabledDocIds,
+  currentReadyManualId,
   errorMessageFor,
   fixtureFor,
   NETWORK_FAILURE_MESSAGE,
   sendFailureMessage,
   groundingLineFor,
   historyRows,
+  needsSavedTurnRefresh,
   latestRequestGate,
   metaFor,
   newThreadId,
+  newChatUnderRoute,
   notebookSourceDocIds,
   openNotebookSelection,
   retainedStreamInterruption,
@@ -32,6 +37,107 @@ import {
   stoppedStreamResult,
   type HubSelection,
 } from "./hub-host-logic";
+
+describe("settled stream while the saved history read is pending (#6107)", () => {
+  const answer = { ...stoppedStreamResult({}), status: "answered" as const, sawStatus: true, content: "Previous answer." };
+  const retained = {
+    clientRequestId: "request-1", question: "Previous question?", result: answer,
+    precedingAnswerIds: new Set<string>(), precedingRequestIds: new Set<string>(),
+  };
+
+  it("supplies the confirmed answer in history before its saved row and avoids a duplicate after hydration", () => {
+    const saved = { id: "turn-1", clientRequestId: retained.clientRequestId, question: retained.question, answerStatus: "answered", answerText: answer.content, evidence: [] };
+    expect(historyRows([], [retained])).toEqual([
+      { role: "user", content: retained.question },
+      { role: "assistant", content: answer.content, status: "answered" },
+    ]);
+    expect(historyRows([saved], [retained])).toEqual(historyRows([saved]));
+    expect(historyRows([{ ...saved, answerStatus: "error", answerText: "Stale partial" }], [retained])).toEqual(historyRows([saved]));
+  });
+
+  it("keeps an older retained exchange before a newer saved exchange, even after hydration", () => {
+    const anchor = { id: "anchor", clientRequestId: "anchor-request", question: "Anchor", answerStatus: "answered", answerText: "Anchor answer", evidence: [] };
+    const older = { id: "older", clientRequestId: retained.clientRequestId, question: retained.question, answerStatus: "answered", answerText: answer.content, evidence: [] };
+    const newer = { id: "newer", clientRequestId: "other-tab", question: "Other tab", answerStatus: "answered", answerText: "Newer answer", evidence: [] };
+    const anchored = { ...retained, precedingRequestIds: new Set([anchor.clientRequestId]) };
+    const expected = historyRows([anchor, older, newer]);
+    expect(historyRows([anchor, newer], [anchored])).toEqual(expected);
+    expect(historyRows([anchor, older, newer], [anchored])).toEqual(expected);
+  });
+
+  it("keeps an unseen older turn before a newer retained exchange across tabs (#6371 R2 F3)", () => {
+    const first = {
+      id: "turn-a", clientRequestId: "req-a", question: "First tab question",
+      answerStatus: "answered", answerText: "First tab answer", evidence: [],
+      createdAt: "2026-12-08T02:00:00.000100Z",
+    };
+    const secondSaved = {
+      id: "turn-b", clientRequestId: "req-b", question: "Second tab question",
+      answerStatus: "answered", answerText: "Second tab answer", evidence: [],
+      createdAt: "2026-12-08T02:00:00.000200Z",
+    };
+    const secondRetained = {
+      clientRequestId: "req-b", question: secondSaved.question,
+      result: { ...answer, content: secondSaved.answerText },
+      precedingAnswerIds: new Set<string>(), precedingRequestIds: new Set<string>(),
+      serverCreatedAt: secondSaved.createdAt,
+    };
+    const expected = historyRows([first, secondSaved]);
+    // With microsecond server timestamps: A (100us) stays before B (200us) before and after hydration.
+    expect(historyRows([first], [secondRetained])).toEqual(expected);
+    expect(historyRows([first, secondSaved], [secondRetained])).toEqual(expected);
+    // Even with a shared anchor that B saw while A was pending: [anchor, A, B] before and after hydration.
+    const anchor = {
+      id: "turn-0", clientRequestId: "req-0", question: "Anchor",
+      answerStatus: "answered", answerText: "Anchor answer", evidence: [],
+      createdAt: "2026-12-08T01:59:59.000000Z",
+    };
+    const anchoredSecond = { ...secondRetained, precedingRequestIds: new Set([anchor.clientRequestId]) };
+    const expectedWithAnchor = historyRows([anchor, first, secondSaved]);
+    expect(historyRows([anchor, first], [anchoredSecond])).toEqual(expectedWithAnchor);
+    expect(historyRows([anchor, first, secondSaved], [anchoredSecond])).toEqual(expectedWithAnchor);
+    // Without timestamps (older server), an exchange with no known predecessor stays after saved history.
+    const untimedSecond = { ...secondRetained, serverCreatedAt: null };
+    expect(historyRows([{ ...first, createdAt: undefined }], [untimedSecond])).toEqual(expected);
+  });
+
+  it("places an older retained exchange ahead of a newer saved turn when server timestamps prove it came first", () => {
+    const olderSaved = {
+      id: "turn-older", clientRequestId: "req-older", question: "Older question",
+      answerStatus: "answered", answerText: "Older answer", evidence: [],
+      createdAt: "2026-12-08T02:00:00.100000Z",
+    };
+    const newerSaved = {
+      id: "turn-newer", clientRequestId: "req-newer", question: "Newer question",
+      answerStatus: "answered", answerText: "Newer answer", evidence: [],
+      createdAt: "2026-12-08T02:00:00.200000Z",
+    };
+    const olderRetained = {
+      clientRequestId: "req-older", question: olderSaved.question,
+      result: { ...answer, content: olderSaved.answerText },
+      precedingAnswerIds: new Set<string>(), precedingRequestIds: new Set<string>(),
+      serverCreatedAt: olderSaved.createdAt,
+    };
+    const expected = historyRows([olderSaved, newerSaved]);
+    expect(historyRows([newerSaved], [olderRetained])).toEqual(expected);
+    expect(historyRows([olderSaved, newerSaved], [olderRetained])).toEqual(expected);
+  });
+
+  it("keeps interrupted and terminal safety-stop text out of outgoing history", () => {
+    const interrupted = { ...retained, result: { ...answer, sawStatus: false } };
+    const safetyStop = { ...retained, result: { ...answer, safetyNotice: { kind: "safety_notice" as const, trigger: "safeguard_bypass" } } };
+    expect(historyRows([], [interrupted])).toEqual([]);
+    expect(historyRows([], [safetyStop])).toEqual([{ role: "user", content: retained.question }]);
+  });
+
+  it("offers a saved-turn read only when the terminal stream has no visible answer", () => {
+    expect(needsSavedTurnRefresh(answer)).toBe(false);
+    expect(needsSavedTurnRefresh({ ...answer, content: "", status: "insufficient_evidence" })).toBe(false);
+    expect(needsSavedTurnRefresh({ ...answer, content: " " })).toBe(true);
+    expect(needsSavedTurnRefresh({ ...answer, content: "", status: "error" })).toBe(true);
+    expect(needsSavedTurnRefresh({ ...answer, sawStatus: false })).toBe(false);
+  });
+});
 
 describe("sendFailureMessage — #4311 the browser's network wording never reaches the banner", () => {
   it.each(["Failed to fetch", "Load failed", "NetworkError when attempting to fetch resource."])(
@@ -146,6 +252,14 @@ describe("chatBodyFor — general help is always available (Codex #3839 Spec P1,
     const strip = (b: ReturnType<typeof chatBodyFor>) => ({ ...b, clientRequestId: "" });
     expect(strip(chatBodyFor("q", [], history, sel, undefined))).toEqual(strip(chatBodyFor("q", [], history, sel)));
     expect("visualEvidence" in chatBodyFor("q", ["d"], [], sel)).toBe(false);
+  });
+  // TASK-S3: the chat route reads this literal field name off the body
+  // (chat/route.ts:5498 `const jobId = b?.livingSheetJobId`) — never a
+  // differently-named rider.
+  it("a livingSheetJobId rider is carried through only when provided", () => {
+    const body = chatBodyFor("q", ["doc-a"], history, sel, { livingSheetJobId: "job-1" });
+    expect(body.livingSheetJobId).toBe("job-1");
+    expect("livingSheetJobId" in chatBodyFor("q", ["doc-a"], history, sel)).toBe(false);
   });
   it("the legacy selection posts threadId null, a named thread posts its id", () => {
     expect(chatBodyFor("q", ["d"], [], { notebookId: "nb", threadId: "legacy" }).threadId).toBeNull();
@@ -307,11 +421,18 @@ describe("metaFor — identity is server-owned", () => {
 });
 
 describe("enabledDocIds / historyRows / groundingLineFor", () => {
-  it("cites only enabled, non-rejected sources", () => {
+  it("cites only sources that are switched on AND approved (the server's rule)", () => {
     expect(enabledDocIds([
       { docId: "a", enabledByDefault: true, matchState: "user_confirmed" },
       { docId: "b", enabledByDefault: false, matchState: "user_confirmed" },
       { docId: "c", enabledByDefault: true, matchState: "rejected" },
+      { docId: "v", enabledByDefault: true, matchState: "verified" },
+    ])).toEqual(["a", "v"]);
+  });
+  it("#5456: a switched-on suggestion is never sent; the server would refuse the whole turn", () => {
+    expect(enabledDocIds([
+      { docId: "a", enabledByDefault: true, matchState: "user_confirmed" },
+      { docId: "s", enabledByDefault: true, matchState: "candidate" },
     ])).toEqual(["a"]);
   });
   it("the notebook's own sources are every non-rejected source, enabled or not (#4025 basis caption)", () => {
@@ -502,7 +623,7 @@ describe("applyConfirmIdentityResult — the post-await confirm race (Codex roun
   it("the technician having moved to B before the POST resolves: A's confirm seeds NOTHING and refreshes NOTHING", async () => {
     const loadDetail = vi.fn(async () => undefined);
     const fetchStatus = vi.fn(async () => null); // the driver's own GET seam — never reached
-    const driver = createManualSearchDriver({ fetchStatus, onStateChange: () => {}, onRefreshSources: () => {} });
+    const driver = createManualSearchDriver({ fetchStatus, onStateChange: () => {} });
 
     await applyConfirmIdentityResult(
       A.notebookId,
@@ -527,7 +648,7 @@ describe("applyConfirmIdentityResult — the post-await confirm race (Codex roun
   it("control: the technician is STILL on A when the POST resolves — loadDetail refreshes A and the driver follows A's generation", async () => {
     const loadDetail = vi.fn(async () => undefined);
     const fetchStatus = vi.fn(async () => ({ manufacturer: "SMC", model: "SS5Y3-DUW01302", running: false, message: "Found it.", startedAt: "gen-a" }));
-    const driver = createManualSearchDriver({ fetchStatus, onStateChange: () => {}, onRefreshSources: () => {} });
+    const driver = createManualSearchDriver({ fetchStatus, onStateChange: () => {} });
 
     await applyConfirmIdentityResult(
       A.notebookId,
@@ -552,7 +673,7 @@ describe("applyConfirmIdentityResult — the post-await confirm race (Codex roun
   it("returning to A later hydrates normally from A's OWN authoritative GET — never from the discarded confirm", async () => {
     const loadDetail = vi.fn(async () => undefined);
     const fetchStatus = vi.fn(async () => null);
-    const driver = createManualSearchDriver({ fetchStatus, onStateChange: () => {}, onRefreshSources: () => {} });
+    const driver = createManualSearchDriver({ fetchStatus, onStateChange: () => {} });
 
     // A's confirm is discarded (navigated to B mid-flight — proven above).
     await applyConfirmIdentityResult(
@@ -696,4 +817,80 @@ describe("guidedDeadEndBody — the guided dead-end hand-off (WP-1, owner decisi
   it("an ordinary send never carries the dead-end claim", () => {
     expect("guidedEscalation" in chatBodyFor("q", [], history, sel)).toBe(false);
   });
+});
+
+describe("manual readiness is scoped to the committed sources", () => {
+  const status = { manufacturer: "ABB", model: "ACS355", running: false, sourceState: "ready" as const, readySourceDocId: "exact" };
+  const exact = { docId: "exact", enabledByDefault: true, matchState: "verified" as const, readiness: { canChat: true } };
+
+  it("binds ready to the very document supplied to the next send", () => {
+    expect(currentReadyManualId(status, [exact])).toBe("exact");
+    expect(currentReadyManualId(status, [{ ...exact, docId: "different" }])).toBeNull();
+    expect(currentReadyManualId(status, [{ ...exact, enabledByDefault: false }])).toBeNull();
+    expect(currentReadyManualId(status, [{ ...exact, readiness: { canChat: false } }])).toBeNull();
+  });
+});
+
+describe("every way the Hub sends a chat question", () => {
+  const HOST = readFileSync(new URL("./hub-host.tsx", import.meta.url), "utf8");
+  const start = HOST.indexOf("const hooks: HostHooks = {");
+  const hooksObject = HOST.slice(start, HOST.indexOf("\n  };", start));
+  /** The body of `const <name> = useCallback(` up to its end. */
+  const callback = (name: string) => {
+    const at = HOST.indexOf(`const ${name} = useCallback(`);
+    expect(at, name).toBeGreaterThan(0);
+    return HOST.slice(at, HOST.indexOf("\n  }, [", at));
+  };
+
+  it("posts to the chat route from exactly one place, send()", () => {
+    expect(HOST.match(/\/chat\/`/g)).toHaveLength(1);
+    expect(callback("send")).toContain("/chat/`");
+  });
+
+  // #5746 (Mike, 2026-11-26): the Hub asks the chat route nothing about the manual. A question
+  // asked while the project's manual is prepared gets the route's reply, as on main.
+  it("sends no manual-wait request and handles no manual refusal", () => {
+    expect(callback("send")).toContain('headers: { "Content-Type": "application/json", "x-mira-progress": "1" }');
+    for (const word of ["x-mira-manual-wait", "manual_not_ready", "manual_unavailable", "manualWait"]) expect(HOST).not.toContain(word);
+  });
+
+  // r6 F7: Try again on a send the detail/scope queue paused goes through the composer, and a new
+  // send retires it before it posts.
+  it("a send that starts retires the queue's paused Try again first", () => {
+    const send = callback("send");
+    const retire = send.indexOf("setSendPaused(false);");
+    expect(retire).toBeGreaterThan(0);
+    expect(retire).toBeLessThan(send.indexOf("/chat/`"));
+  });
+
+  it("gives the shell its checked composer send and offers no first-run chips", () => {
+    expect(start).toBeGreaterThan(0);
+    expect(hooksObject).toMatch(/\n    onComposerSend,\n/);
+    expect(hooksObject).toContain("groundingLine:");
+    expect(HOST).not.toMatch(/suggestChips/);
+  });
+});
+
+describe("identityConfirmBody (#6085)", () => {
+  it("sends the ticked number", () => {
+    expect(identityConfirmBody({ manufacturer: "Siemens", model: "TP700", offeredNumber: "6AV2124-0GC01-0AX0", confirmedNumber: "6AV2124-0GC01-0AX0" }))
+      .toEqual({ manufacturer: "Siemens", model: "TP700", confirmedNumber: "6AV2124-0GC01-0AX0" });
+  });
+  it("never sends a number that was only offered", () => {
+    expect(identityConfirmBody({ manufacturer: "Siemens", model: "TP700", offeredNumber: "6AV2124-0GC01-0AX0" }))
+      .toEqual({ manufacturer: "Siemens", model: "TP700" });
+  });
+  it("control: keeps the catalog number as before", () => {
+    expect(identityConfirmBody({ manufacturer: "SMC", model: "SS5Y3", catalogNumber: "DUW01302" }))
+      .toEqual({ manufacturer: "SMC", model: "SS5Y3", catalogNumber: "DUW01302" });
+  });
+});
+
+it("#6319: creates a fresh chat for the route's notebook before that notebook hydrates", () => {
+  const notebooks = [{ id: "project-a" }, { id: "project-b" }] as HubNotebook[];
+  const mint = () => "new-thread";
+  expect(newChatUnderRoute("?notebook=project-b&thread=old", notebooks, mint))
+    .toEqual({ notebookId: "project-b", threadId: "new-thread" });
+  expect(newChatUnderRoute("?notebook=unknown", notebooks, mint)).toBeNull();
+  expect(newChatUnderRoute("", notebooks, mint)).toBeNull();
 });

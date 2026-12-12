@@ -196,12 +196,15 @@ describe("STRM-2 — client stops generation mid-stream", () => {
     const fetchMock = vi.fn(async () => provider.res);
     vi.stubGlobal("fetch", fetchMock);
 
-    const res = await POST(chatReq({ message: "what is F004", sourceDocIds: [DOC_A] }), params);
+    const res = await POST(chatReq({
+      message: "what is F004", sourceDocIds: [DOC_A], clientRequestId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    }), params);
+    expect(res.headers.get("x-mira-turn-attempt")).toBeTruthy();
     const reader = res.body!.getReader();
     const dec = new TextDecoder();
     let received = "";
-    // Read until all three deltas have arrived, then stop.
-    while (!received.includes("means")) {
+    // The first citation and its suffix are held until the turn can ship sources.
+    while (!received.includes("undervoltage")) {
       const { value, done } = await reader.read();
       if (done) break;
       received += dec.decode(value, { stream: true });
@@ -213,8 +216,8 @@ describe("STRM-2 — client stops generation mid-stream", () => {
     expect(turn).toMatchObject({
       question: "what is F004",
       answerStatus: "error",
-      answerText: "DC bus undervoltage [1] means ",
-      evidence: [],
+      answerText: "DC bus undervoltage",
+      evidence: [{ kind: "stopped_attempt", attemptId: res.headers.get("x-mira-turn-attempt") }],
       basis: null,
       enabledSourceDocIds: [DOC_A],
     });
@@ -224,8 +227,9 @@ describe("STRM-2 — client stops generation mid-stream", () => {
     await vi.waitFor(() => expect(provider.state.cancelled).toBe(true));
     expect(fetchMock).toHaveBeenCalledTimes(1);
     // Only content frames ever reached the client — no sources/evidence/status.
-    const kinds = parseFrames(received).map((f) => f.kind);
-    expect(kinds.every((k) => k === "content")).toBe(true);
+    const frames = parseFrames(received);
+    expect(frames.every((f) => f.kind === "content")).toBe(true);
+    expect(frames.map((f) => f.content).join("")).toBe("DC bus undervoltage");
     // Legacy path: the Turn Flight Recorder still writes ONE ledger row for
     // the stopped turn (design §4: every completed path persists a packet),
     // with UNKNOWN spend — null tokens/cost, routeReason 'legacy_cascade' —
@@ -276,7 +280,7 @@ describe("STRM-2 — client stops generation mid-stream", () => {
     const reader = res.body!.getReader();
     const dec = new TextDecoder();
     let received = "";
-    while (!received.includes("the ")) {
+    while (!received.includes("the")) {
       const { value, done } = await reader.read();
       if (done) break;
       received += dec.decode(value, { stream: true });
@@ -285,14 +289,14 @@ describe("STRM-2 — client stops generation mid-stream", () => {
 
     await vi.waitFor(() => expect(domainMock.recordTurn).toHaveBeenCalledTimes(1));
     const [, , turn] = domainMock.recordTurn.mock.calls[0] as unknown as [string, string, Record<string, unknown>];
-    expect(turn).toMatchObject({ answerStatus: "error", answerText: "Check the ", evidence: [], basis: null });
+    expect(turn).toMatchObject({ answerStatus: "error", answerText: "Check the", evidence: [], basis: null });
 
     await vi.waitFor(() => expect(persistMock.persistTurnUsage).toHaveBeenCalledTimes(1));
     const [scope, usage] = persistMock.persistTurnUsage.mock.calls[0] as unknown as [
       Record<string, unknown>,
       Record<string, unknown>,
     ];
-    expect(scope).toMatchObject({ answerText: "Check the ", citationsPresent: false });
+    expect(scope).toMatchObject({ answerText: "Check the", citationsPresent: false });
     expect(usage).toMatchObject({ provider: "Groq", status: "error", routeReason: "primary" });
     await vi.waitFor(() => expect(provider.state.cancelled).toBe(true));
   });
@@ -407,7 +411,7 @@ describe("STRM-2 — client stops generation mid-stream", () => {
 
     await vi.waitFor(() => expect(domainMock.recordTurn).toHaveBeenCalledTimes(1));
     const [, , turn] = domainMock.recordTurn.mock.calls[0] as unknown as [string, string, Record<string, unknown>];
-    expect(turn).toMatchObject({ answerStatus: "error", answerText: "The plate reads ", basis: null });
+    expect(turn).toMatchObject({ answerStatus: "error", answerText: "The plate reads", basis: null });
     expect(turn.evidence).toEqual([
       { kind: "visual_observation", fileId: PHOTO, capturedAt: "2026-10-05T20:00:00.000Z", provenance: "phone_photo" },
     ]);

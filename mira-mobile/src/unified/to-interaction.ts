@@ -154,6 +154,58 @@ const SAFETY_STOP_MESSAGE =
 const ELECTRICAL_DIRECTIVE_MESSAGE =
   "Energized electrical work: this answer is framed by the NFPA 70E directive. De-energize, lock out, and verify absence of voltage before any hands-on step.";
 
+/** #6169: byte-for-byte the Hub's `OUTPUT_HYGIENE_STATUS_MESSAGE`
+ *  (`mira-hub/src/capabilities/answer-hygiene.ts`): the status the server streams, and the
+ *  reason its saved `output_hygiene_failure` marker stands for, when it rejects a garbled
+ *  reply. The two shells say the same thing about the same turn. */
+export const OUTPUT_HYGIENE_STATUS_MESSAGE = "I could not produce a clean reply this time. Please ask again.";
+
+function isHygieneMarker(part: MessagePart): boolean {
+  if (part.type !== "unknown") return false;
+  const raw = part.raw;
+  return typeof raw === "object" && raw !== null && (raw as { kind?: unknown }).kind === "output_hygiene_failure";
+}
+
+/** #6169: a failed reply the Hub rejected for output hygiene. The saved row carries the
+ *  marker in its evidence (it arrives here as an `unknown` part); a live turn carries it
+ *  once `withLiveHygieneMarkers` has read the server's status frame. Either way the turn's
+ *  error says the server's explanation (never retryable, as the Hub's own projection in
+ *  `mira-hub/src/factorylm-ui/to-interaction.ts`), the generic fallback text and the marker
+ *  itself are dropped, and EVERY other part is kept: a hygiene failure on an energized
+ *  electrical question still saves its safety_notice (route.ts `hazardEntries`), and a
+ *  safety notice is never hidden. */
+function withHygieneReason(msg: AdapterMessage): readonly MessagePart[] {
+  if (msg.lifecycle !== "failed" || !msg.parts.some(isHygieneMarker)) return msg.parts;
+  return msg.parts.filter((part) => part.type !== "text" && !isHygieneMarker(part));
+}
+
+function hygieneErrorPart(part: InteractionPart): InteractionPart {
+  return part.type === "error" && part.error.code === "provider_failure"
+    ? { type: "error", error: { code: "provider_failure", message: OUTPUT_HYGIENE_STATUS_MESSAGE, retryable: false } }
+    : part;
+}
+
+/** #6169: the live path's half. The server's hygiene status message reaches the phone only
+ *  on the live turn (`statusMessage`); the shared adapter folds error statuses into generic
+ *  copy before the canonical adapter sees them. Stamp the same marker the saved row
+ *  carries, so a live turn and its reload take one path. Ids follow `threadMessages`
+ *  (`live-<i>-a`); only a failed answer whose server status IS the hygiene message is touched. */
+export function withLiveHygieneMarkers(
+  messages: readonly AdapterMessage[],
+  live: readonly { readonly a: { readonly status: string; readonly statusMessage?: string } }[],
+): AdapterMessage[] {
+  const marked = new Set<string>();
+  live.forEach((turn, i) => {
+    if (turn.a.status === "error" && turn.a.statusMessage?.trim() === OUTPUT_HYGIENE_STATUS_MESSAGE) marked.add(`live-${i}-a`);
+  });
+  if (!marked.size) return [...messages];
+  return messages.map((msg) =>
+    marked.has(msg.id) && msg.lifecycle === "failed" && !msg.parts.some(isHygieneMarker)
+      ? { ...msg, parts: [...msg.parts, { type: "unknown", raw: { kind: "output_hygiene_failure" } }] }
+      : msg,
+  );
+}
+
 export function toInteractionPart(part: MessagePart): InteractionPart {
   switch (part.type) {
     case "text":
@@ -247,12 +299,35 @@ function rawString(raw: Record<string, unknown>, key: string): string | null {
 function unknownInteractionPart(raw: unknown): InteractionPart {
   if (typeof raw === "object" && raw !== null && !Array.isArray(raw)) {
     const r = raw as Record<string, unknown>;
-    if (r.kind === "identity_proposal") {
+    if (r.kind === "incident_notice" && typeof r.message === "string" && r.message.trim()) {
+      return { type: "safety_notice", notice: { severity: "warning", message: r.message, trigger: r.kind } };
+    }
+    if (r.kind === "manual_safety_statement") {
+      const marker = rawString(r, "marker");
+      const statement = rawString(r, "statement");
+      if (marker && statement && typeof r.sourceDocId === "string") {
+        const page = typeof r.page === "number" && Number.isSafeInteger(r.page) && r.page > 0 ? `p. ${r.page}` : null;
+        const where = [rawString(r, "sourceTitle"), page].filter(Boolean).join(", ");
+        return {
+          type: "safety_notice",
+          notice: {
+            severity: "warning",
+            message: `${marker}: ${statement}${where ? ` (${where})` : ""}`,
+            trigger: "manual_safety_statement",
+          },
+        };
+      }
+    } else if (r.kind === "identity_proposal") {
       const manufacturer = rawString(r, "manufacturer");
       const model = rawString(r, "model");
       if (manufacturer && model) {
         const catalogNumber = rawString(r, "catalogNumber");
-        return { type: "identity_proposal", manufacturer, model, ...(catalogNumber ? { catalogNumber } : {}) };
+        const offeredNumber = rawString(r, "offeredNumber");
+        return {
+          type: "identity_proposal", manufacturer, model,
+          ...(catalogNumber ? { catalogNumber } : {}),
+          ...(offeredNumber ? { offeredNumber } : {}),
+        };
       }
     } else if (r.kind === "manual_search_status") {
       const manufacturer = rawString(r, "manufacturer");
@@ -306,16 +381,63 @@ function settleIdentityProposal(part: InteractionPart, meta: UnifiedNotebookMeta
 
 export function toTurn(msg: AdapterMessage, meta: UnifiedNotebookMeta): InteractionTurn {
   const disputed = msg.parts.some((part) => part.type === "identity_dispute");
+  const hygiene = msg.lifecycle === "failed" && msg.parts.some(isHygieneMarker);
+  // A cited warning leads the answer, alongside any existing safety notice.
+  const parts = (hygiene ? withHygieneReason(msg).map(toInteractionPart).map(hygieneErrorPart) : msg.parts.map(toInteractionPart))
+    .map((part) => settleIdentityProposal(part, meta));
+  const notices = parts.filter((part) => part.type === "safety_notice");
+  const incident = notices.find((part) => part.notice.trigger === "incident_notice");
+  const content = parts.filter((part) => part.type !== "safety_notice").flatMap((part): InteractionPart[] => {
+    if (part.type !== "text" || !incident) return [part];
+    const prefix = incident.notice.message + "\n\n";
+    if (!part.text.startsWith(prefix)) return [part];
+    const text = part.text.slice(prefix.length);
+    return text ? [{ ...part, text }] : [];
+  });
   return {
     id: msg.id,
     threadId: threadIdFor(meta),
     role: msg.role,
-    parts: msg.parts.map(toInteractionPart).map((part) => settleIdentityProposal(part, meta)),
+    // #6169 R1 F2: the hygiene branch only drops the fallback text and marker and rewords the
+    // error; every retained part (an identity card included) settles exactly as on any turn.
+    parts: [...notices, ...content],
     lifecycle: lifecycleOf(msg),
     context: contextFor(meta, disputed),
     createdAt: meta.capturedAt,
     updatedAt: meta.capturedAt,
   };
+}
+
+/**
+ * #6104 r1 F2: the send's request id for each answer turn, by the answer's turn id
+ * (`<rowId>-a` saved, `live-<i>-a` streamed: the `threadMessages` id scheme). A saved answer's
+ * clientRequestId is its streamed turn's requestId, so its identity card keeps the tick the
+ * technician gave the streamed one, and a card from another send does not inherit it.
+ */
+export function answerTickKeys(
+  rows: readonly { readonly id: string }[],
+  live: readonly { readonly requestId?: string }[],
+): ReadonlyMap<string, string> {
+  const keys = new Map<string, string>();
+  for (const row of rows) {
+    const requestId = (row as { clientRequestId?: unknown }).clientRequestId;
+    if (typeof requestId === "string" && requestId) keys.set(`${row.id}-a`, requestId);
+  }
+  live.forEach((turn, i) => { if (turn.requestId) keys.set(`live-${i}-a`, turn.requestId); });
+  return keys;
+}
+
+/** #6104 r1 F2: stamps each identity card with its answer's tick key (see `answerTickKeys`). */
+export function withTickKeys(thread: InteractionThread, keys: ReadonlyMap<string, string>): InteractionThread {
+  if (!keys.size) return thread;
+  let changed = false;
+  const turns = thread.turns.map((turn) => {
+    const tickKey = keys.get(turn.id);
+    if (!tickKey || !turn.parts.some((p) => p.type === "identity_proposal")) return turn;
+    changed = true;
+    return { ...turn, parts: turn.parts.map((p) => (p.type === "identity_proposal" ? { ...p, tickKey } : p)) };
+  });
+  return changed ? { ...thread, turns } : thread;
 }
 
 export function toThread(messages: readonly AdapterMessage[], meta: UnifiedNotebookMeta): InteractionThread {
@@ -375,7 +497,14 @@ export function latestManualSearchStatus(
 export function withManualSearchOverride(
   thread: InteractionThread,
   override: ManualSearchStatus | null,
-  options: { readonly allowAppend?: boolean } = {},
+  options: {
+    readonly allowAppend?: boolean;
+    /** #5750 r2: append under the Nth answer (1-based), the answer this
+     *  status was read with, instead of the newest one. A later answer never
+     *  inherits the status before a read that includes it. 0, or an answer
+     *  the thread does not have, appends nowhere. */
+    readonly appendAt?: number;
+  } = {},
 ): InteractionThread {
   if (!override) return thread;
   const allowAppend = options.allowAppend ?? true;
@@ -406,7 +535,12 @@ export function withManualSearchOverride(
   if (replaced) return { ...thread, turns: replacedTurns };
   if (!allowAppend) return thread;
   let lastAssistantIndex = -1;
-  for (let i = 0; i < replacedTurns.length; i++) if (replacedTurns[i]!.role === "assistant") lastAssistantIndex = i;
+  let answers = 0;
+  for (let i = 0; i < replacedTurns.length; i++) {
+    if (replacedTurns[i]!.role !== "assistant") continue;
+    answers += 1;
+    if (options.appendAt === undefined || answers === options.appendAt) lastAssistantIndex = i;
+  }
   if (lastAssistantIndex === -1) return thread;
   return {
     ...thread,
@@ -443,12 +577,14 @@ export function withManualSearchOverrides(
   thread: InteractionThread,
   historical: readonly ManualSearchStatus[],
   active: ManualSearchStatus | null,
+  /** #5750 r2: the answer (1-based) the active status was read with. */
+  activeAnchor?: number,
 ): InteractionThread {
   const afterHistorical = historical.reduce(
     (acc, status) => withManualSearchOverride(acc, status, { allowAppend: false }),
     thread,
   );
-  return withManualSearchOverride(afterHistorical, active);
+  return withManualSearchOverride(afterHistorical, active, activeAnchor === undefined ? {} : { appendAt: activeAnchor });
 }
 
 /** Citation lookup so the host's own viewer opens the real `ChatCitation` behind a shell `source`. */

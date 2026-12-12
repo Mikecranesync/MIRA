@@ -1,0 +1,218 @@
+# FactoryLM robots.txt
+# Allows search engines, AI-search retrieval bots, and primary frontier LLM
+# crawlers (OpenAI, Anthropic, Google, Apple) on public marketing and guide
+# pages so MIRA by FactoryLM is accurately represented in AI answers.
+# Disallows generic bulk scrapers. Private application, auth, billing, and API
+# routes remain blocked for all bots.
+
+# ── Traditional search engines ────────────────────────────────────────────────
+User-agent: Googlebot
+Allow: /
+Disallow: /api/
+Disallow: /hub/
+Disallow: /admin/
+Disallow: /dashboard/
+Disallow: /login
+Disallow: /signup
+Disallow: /m/
+Disallow: /activated
+Disallow: /billing
+
+User-agent: Bingbot
+Allow: /
+Disallow: /api/
+Disallow: /hub/
+Disallow: /admin/
+Disallow: /dashboard/
+Disallow: /login
+Disallow: /signup
+Disallow: /m/
+Disallow: /activated
+Disallow: /billing
+
+User-agent: Applebot
+Allow: /
+Disallow: /api/
+Disallow: /hub/
+Disallow: /admin/
+Disallow: /dashboard/
+Disallow: /login
+Disallow: /signup
+Disallow: /m/
+Disallow: /activated
+Disallow: /billing
+
+# ── AI search & live citation fetchers (allowed on public content) ────────────
+User-agent: OAI-SearchBot
+Allow: /
+Disallow: /api/
+Disallow: /hub/
+Disallow: /admin/
+Disallow: /dashboard/
+Disallow: /login
+Disallow: /signup
+Disallow: /m/
+Disallow: /activated
+Disallow: /billing
+
+User-agent: ChatGPT-User
+Allow: /
+Disallow: /api/
+Disallow: /hub/
+Disallow: /admin/
+Disallow: /dashboard/
+Disallow: /login
+Disallow: /signup
+Disallow: /m/
+Disallow: /activated
+Disallow: /billing
+
+User-agent: PerplexityBot
+Allow: /
+Disallow: /api/
+Disallow: /hub/
+Disallow: /admin/
+Disallow: /dashboard/
+Disallow: /login
+Disallow: /signup
+Disallow: /m/
+Disallow: /activated
+Disallow: /billing
+
+User-agent: Perplexity-User
+Allow: /
+Disallow: /api/
+Disallow: /hub/
+Disallow: /admin/
+Disallow: /dashboard/
+Disallow: /login
+Disallow: /signup
+Disallow: /m/
+Disallow: /activated
+Disallow: /billing
+
+User-agent: Claude-SearchBot
+Allow: /
+Disallow: /api/
+Disallow: /hub/
+Disallow: /admin/
+Disallow: /dashboard/
+Disallow: /login
+Disallow: /signup
+Disallow: /m/
+Disallow: /activated
+Disallow: /billing
+
+User-agent: Claude-User
+Allow: /
+Disallow: /api/
+Disallow: /hub/
+Disallow: /admin/
+Disallow: /dashboard/
+Disallow: /login
+Disallow: /signup
+Disallow: /m/
+Disallow: /activated
+Disallow: /billing
+
+User-agent: DuckAssistBot
+Allow: /
+Disallow: /api/
+Disallow: /hub/
+Disallow: /admin/
+Disallow: /dashboard/
+Disallow: /login
+Disallow: /signup
+Disallow: /m/
+Disallow: /activated
+Disallow: /billing
+
+# ── Primary AI model & discovery crawlers (allowed on public content) ─────────
+User-agent: GPTBot
+Allow: /
+Disallow: /api/
+Disallow: /hub/
+Disallow: /admin/
+Disallow: /dashboard/
+Disallow: /login
+Disallow: /signup
+Disallow: /m/
+Disallow: /activated
+Disallow: /billing
+
+User-agent: Google-Extended
+Allow: /
+Disallow: /api/
+Disallow: /hub/
+Disallow: /admin/
+Disallow: /dashboard/
+Disallow: /login
+Disallow: /signup
+Disallow: /m/
+Disallow: /activated
+Disallow: /billing
+
+User-agent: Applebot-Extended
+Allow: /
+Disallow: /api/
+Disallow: /hub/
+Disallow: /admin/
+Disallow: /dashboard/
+Disallow: /login
+Disallow: /signup
+Disallow: /m/
+Disallow: /activated
+Disallow: /billing
+
+User-agent: ClaudeBot
+Allow: /
+Disallow: /api/
+Disallow: /hub/
+Disallow: /admin/
+Disallow: /dashboard/
+Disallow: /login
+Disallow: /signup
+Disallow: /m/
+Disallow: /activated
+Disallow: /billing
+
+User-agent: anthropic-ai
+Allow: /
+Disallow: /api/
+Disallow: /hub/
+Disallow: /admin/
+Disallow: /dashboard/
+Disallow: /login
+Disallow: /signup
+Disallow: /m/
+Disallow: /activated
+Disallow: /billing
+
+# ── Generic bulk scrapers (disallowed) ────────────────────────────────────────
+User-agent: CCBot
+Disallow: /
+
+User-agent: Bytespider
+Disallow: /
+
+User-agent: Meta-ExternalAgent
+Disallow: /
+
+User-agent: Amazonbot
+Disallow: /
+
+# ── Default policy ────────────────────────────────────────────────────────────
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /hub/
+Disallow: /admin/
+Disallow: /dashboard/
+Disallow: /login
+Disallow: /signup
+Disallow: /m/
+Disallow: /activated
+Disallow: /billing
+
+Sitemap: https://factorylm.com/sitemap.xml
+Sitemap: https://factorylm.com/sitemap-site.xml

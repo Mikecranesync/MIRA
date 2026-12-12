@@ -4,12 +4,14 @@
  * the shell's context snapshot says about the machine, which sources a turn is
  * allowed to cite, and what history the canonical route receives.
  */
-import { PROFILES, createShellState, shellReducer, type InteractionTurn, type ManualSearchStatus, type ShellAction, type ShellFixture, type ShellState } from "../../../packages/factorylm-interaction/src";
+import { PROFILES, createShellState, shellReducer, type Attachment, type IdentityProposal, type InteractionTurn, type ManualSearchStatus, type ShellAction, type QuestionTarget, type ShellFixture, type ShellState } from "../../../packages/factorylm-interaction/src";
 import type { EquipmentNotebook, NotebookSource } from "@/lib/equipment-notebooks";
 import { buildChatBody, isAbortError, type ChatBody, type PersistedTurn, type StreamResult } from "@/components/equipment/notebook-chat-utils";
 import { isSafetyNoticeEntry } from "@/lib/notebook-chat-types";
-import { LEGACY_THREAD_ID, machineNameFor, notebookLabel, threadItemId, type HubNotebook } from "./notebook-tree";
-import { contextFor, hasTerminalSafetyStop, threadFromPersisted, type HubNotebookMeta } from "./to-interaction";
+import { LEGACY_THREAD_ID, machineNameFor, notebookLabel, threadItemId, threadRefFromItem, type HubNotebook } from "./notebook-tree";
+import { historyFromSavedTurns, type HistoryRow } from "@/capabilities/conversation-history";
+import type { ScopeField } from "./bench-components-logic";
+import { answerTurnId, contextFor, threadFromPersisted, type HubNotebookMeta } from "./to-interaction";
 
 /** The shell's fixture before any notebook loads: an empty, untitled thread. */
 export const EMPTY_FIXTURE = {
@@ -33,7 +35,7 @@ export const EMPTY_FIXTURE = {
  * desktop the sidebar is static and this flag has no effect (the drawer CSS,
  * `inert` and `topLayer` all key on the narrow-viewport query).
  */
-export function initialHubShellState(): ShellState {
+export function initialHubShellState(): HubShellState {
   return shellReducer(createShellState(EMPTY_FIXTURE, PROFILES.hub), { type: "set-navigation-visible", visible: false });
 }
 
@@ -93,11 +95,106 @@ export function openNotebookSelection(nb: Pick<HubNotebook, "id">, mint: () => s
 }
 
 /**
+ * A component the technician asked to see, to be shown in that conversation's checklist.
+ * The navigator never selects (#5625 r2, Mike's B): the checklist opens on the component and
+ * the technician selects it there, through the checklist's own checked write.
+ */
+export type EquipmentFocus = { notebookId: string; threadId: string; componentId: string; token: number };
+
+/**
+ * An answer from the equipment navigator, shown as a button inside the panel. It never changes
+ * anything outside the panel by itself (#5625 r3 F12 / r4 F14, Mike's A): `here` = a part of the
+ * open notebook ("Show in checklist"), otherwise another notebook or HOME ("Open"). Only the
+ * technician's tap acts on it, and it lapses on any conversation change.
+ */
+export type EquipmentOffer = { target: QuestionTarget; here: boolean; generation: number; token: number };
+
+/**
+ * Where Ask about was pressed: the open conversation (null = HOME) and the host's navigation
+ * generation, which moves on every conversation change, a return to the same one included.
+ */
+export type PickOrigin = { conversation: HubSelection | null; generation: number };
+
+export type PickRoute =
+  | { kind: "none" }
+  | { kind: "offer"; offer: EquipmentOffer }
+  | { kind: "dropped"; reason: "conversation_changed" | "answer_in_progress" };
+
+/**
+ * What an "Ask about" answer from the equipment navigator does: at most it puts a button in
+ * the panel. The open notebook as a whole needs nothing. The answer arrives after the press; if
+ * any conversation change happened in between (leaving and coming back included, #5625 r2 F3),
+ * or an answer is streaming, it does nothing at all.
+ */
+export function pickRouteFor(
+  target: QuestionTarget,
+  origin: PickOrigin,
+  now: { generation: number; selection: HubSelection | null; answering: boolean },
+  token: number,
+): PickRoute {
+  if (origin.generation !== now.generation) return { kind: "dropped", reason: "conversation_changed" };
+  if (now.answering) return { kind: "dropped", reason: "answer_in_progress" };
+  const here = now.selection !== null && now.selection.notebookId === target.machineId;
+  if (here && !target.componentId) return { kind: "none" };
+  return { kind: "offer", offer: { target, here, generation: now.generation, token } };
+}
+
+/**
+ * The technician tapped an offer. A part of the open notebook is shown in this conversation's
+ * checklist; anything else opens that notebook in a fresh chat, as a project click does (#4444),
+ * and shows the part there. An offer from an earlier conversation does nothing.
+ */
+export function openOffer(
+  offer: EquipmentOffer,
+  now: { generation: number; selection: HubSelection | null },
+  mint: () => string = newThreadId,
+): { open: HubSelection | null; focus: EquipmentFocus | null } | null {
+  if (offer.generation !== now.generation) return null;
+  const componentId = offer.target.componentId;
+  const here = now.selection !== null && now.selection.notebookId === offer.target.machineId;
+  const conversation = here ? now.selection! : openNotebookSelection({ id: offer.target.machineId }, mint);
+  return {
+    open: here ? null : conversation,
+    focus: componentId ? { notebookId: conversation.notebookId, threadId: conversation.threadId, componentId, token: offer.token } : null,
+  };
+}
+
+/**
  * Where a fresh mount lands: HOME — no notebook, composer enabled. The 2026-09-07
  * stranger walk recorded "cold launch drops into the last thread" as a failure;
  * the ChatGPT-first lock's L0 is a composer home that answers immediately.
  * `openNotebookSelection` is the deep-link / project-click entry.
  */
+/**
+ * #3882: the URL's notebook/thread is restored only from the notebook list, so
+ * one failed list request on a cold restart used to strand the technician on
+ * HOME with no Job Sheet. Wait this long before each retry; 401 is never
+ * retried (signed out is an answer), and a superseded load stops early.
+ */
+export const NOTEBOOK_LIST_RETRY_DELAYS_MS: readonly number[] = [1000, 3000];
+export async function loadNotebookListWithRetry<T>(
+  get: () => Promise<{ status: number; data: T | null }>,
+  opts: { sleep?: (ms: number) => Promise<void>; warn?: (msg: string) => void; isCurrent?: () => boolean } = {},
+): Promise<{ status: number; data: T | null }> {
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const warn = opts.warn ?? ((msg: string) => console.warn(msg));
+  const isCurrent = opts.isCurrent ?? (() => true);
+  let last: { status: number; data: T | null } = { status: 0, data: null };
+  for (let attempt = 0; ; attempt++) {
+    try {
+      last = await get();
+      if (last.data || last.status === 401) return last;
+      warn(`[hub-host] notebook list failed: HTTP ${last.status} (attempt ${attempt + 1})`);
+    } catch (err) {
+      last = { status: 0, data: null };
+      warn(`[hub-host] notebook list failed: ${err instanceof Error ? err.message : String(err)} (attempt ${attempt + 1})`);
+    }
+    const delay = NOTEBOOK_LIST_RETRY_DELAYS_MS[attempt];
+    if (delay === undefined || !isCurrent()) return last;
+    await sleep(delay);
+    if (!isCurrent()) return last;
+  }
+}
 export function landingSelection(notebooks: readonly HubNotebook[]): HubSelection | null {
   void notebooks; // HOME regardless of how many projects exist
   return null;
@@ -170,6 +267,18 @@ export function selectionFromSearch(
   return { notebookId, threadId };
 }
 
+/** New chat belongs to the addressable notebook even before React hydrates it. */
+export function newChatUnderRoute(
+  search: string,
+  notebooks: readonly HubNotebook[],
+  mint: () => string = newThreadId,
+): HubSelection | null {
+  const notebookId = new URLSearchParams(search).get(NOTEBOOK_PARAM)?.trim();
+  return notebookId && notebooks.some((notebook) => notebook.id === notebookId)
+    ? { notebookId, threadId: mint() }
+    : null;
+}
+
 /** The query string for a selection; HOME is the bare route. */
 export function searchForSelection(sel: HubSelection | null): string {
   if (!sel) return "";
@@ -218,22 +327,349 @@ export function openThreadAction(sel: HubSelection, at: string): ShellAction {
 }
 
 /** The host's actions: the shell's, plus an automatic landing (deep link, reload, first load). */
-export type HubHostAction = ShellAction | { readonly type: "land-thread"; readonly selection: HubSelection; readonly at: string };
+export type HubSendRecovery = {
+  readonly body: ReturnType<typeof chatBodyFor> & { componentSelection?: ScopeField };
+  readonly composition?: ReturnType<typeof chatBodyFor>;
+  readonly attachedDocIds?: readonly string[];
+  readonly unposted?: boolean;
+  readonly bannerDismissed?: boolean;
+  readonly fromReload?: boolean;
+  readonly question: string;
+  readonly refusedScope?: ScopeField;
+  readonly recoveryId?: string;
+  readonly error: string | null;
+  readonly draftRevision?: number;
+};
+
+export const RELOAD_SEND_ERROR = "Not sent — Retry";
+
+function pendingSendPrefix(actor: string, threadId: string): string {
+  return `factorylm:pending-send:${encodeURIComponent(actor)}:${encodeURIComponent(threadId)}:`;
+}
+
+export function pendingSendKey(actor: string, threadId: string, recoveryId: string): string {
+  return pendingSendPrefix(actor, threadId) + recoveryId;
+}
+
+/** Persist the exact wire body before POST. Its request ID and payload are
+ * both required by the server's idempotency check. */
+export function keepPendingSend(storage: Storage, actor: string, threadId: string, recovery: HubSendRecovery): string {
+  const key = pendingSendKey(actor, threadId, sendRecoveryId(recovery));
+  storage.setItem(key, JSON.stringify(recovery));
+  return key;
+}
+
+export function pendingSends(storage: Storage, actor: string, threadId: string): { key: string; recovery: HubSendRecovery }[] {
+  const prefix = pendingSendPrefix(actor, threadId);
+  const found: { key: string; recovery: HubSendRecovery }[] = [];
+  for (let index = 0; index < storage.length; index++) {
+    const key = storage.key(index);
+    if (!key?.startsWith(prefix)) continue;
+    try {
+      const recovery = JSON.parse(storage.getItem(key) ?? "null") as HubSendRecovery | null;
+      if (typeof recovery?.question !== "string" || typeof recovery.body?.clientRequestId !== "string" ||
+          typeof recovery.body.message !== "string" || key !== prefix + sendRecoveryId(recovery)) continue;
+      found.push({ key, recovery });
+    } catch {
+      // One damaged entry must not hide the other pending questions.
+    }
+  }
+  return found;
+}
+
+export type HubHostAction =
+  | ShellAction
+  | { readonly type: "land-thread"; readonly selection: HubSelection; readonly at: string }
+  | { readonly type: "pending-attachments"; readonly threadIds: ReadonlySet<string>; readonly editedThreadId?: string }
+  | { readonly type: "sent-draft"; readonly threadId: string; readonly question: string; readonly revision: number }
+  | { readonly type: "recover-send"; readonly threadId: string; readonly recovery: HubSendRecovery; readonly restoreDraft: boolean }
+  | { readonly type: "recover-attachment-draft"; readonly threadId: string; readonly recoveryId: string; readonly text: string; readonly notice: string; readonly restoreDraft?: boolean; readonly requiredAttachmentKinds?: readonly Attachment["kind"][] }
+  | { readonly type: "restore-attachment-draft"; readonly threadId: string; readonly recoveryId: string }
+  | { readonly type: "clear-recovery"; readonly threadId: string; readonly recoveryId: string }
+  | { readonly type: "dismiss-recovery-error"; readonly threadId: string; readonly recoveryId: string }
+  | { readonly type: "reconcile-send"; readonly threadId: string; readonly requestIds: ReadonlySet<string>; readonly replayableErrorIds?: ReadonlySet<string>; readonly confirmedThreadTitle?: string; readonly confirmed?: boolean }
+  | { readonly type: "reconcile-notebook-list"; readonly notebooks: readonly Pick<HubNotebook, "id" | "threads">[] }
+  | { readonly type: "clear-attachment-recovery"; readonly threadId: string; readonly recoveryId: string }
+  | { readonly type: "dismiss-attachment-notice"; readonly threadId: string; readonly recoveryId: string }
+  | { readonly type: "discard-attachment-question"; readonly threadId: string; readonly recoveryId: string };
 
 /**
- * #4695: the Hub host's reducer. The shell's `hydrate` blanks the draft whenever
- * the thread id changes, which is right when the technician CHOOSES another
- * thread. An automatic landing is not a choice: what was already typed on HOME
- * belongs to the conversation that is opening. `land-thread` opens the thread
- * and keeps the draft of the SAME state it transitions, in one step, so no
- * separately held copy can be stale. That is a safeguard: the lost first word
- * seen on staging was text typed before hydration, fixed in the Composer
- * (#4695 part 4). Every other action is the shell's.
+ * #4311 — successful retry clears the question it retried. The Hub also checks
+ * draft revision so newly typed text survives even when it has the same words.
  */
-export function hubHostReducer(state: ShellState, action: HubHostAction): ShellState {
-  if (action.type !== "land-thread") return shellReducer(state, action);
-  const landed = shellReducer(state, openThreadAction(action.selection, action.at));
-  return state.draft && landed.draft !== state.draft ? shellReducer(landed, { type: "set-draft", draft: state.draft }) : landed;
+export function draftAfterSendSucceeded(draft: string, question: string): string | null {
+  return draft !== "" && draft.trim() === question.trim() ? "" : null;
+}
+
+type ParkedDraft = { readonly text: string; readonly revision: number };
+
+type AttachmentRecovery = {
+  readonly id: string;
+  readonly question: string;
+  readonly notice: string;
+  readonly noticeDismissed?: boolean;
+  readonly draftRevision?: number;
+
+  readonly requiredAttachmentKinds?: readonly Attachment["kind"][];
+};
+
+type HubShellState = ShellState & {
+  readonly draftRevision?: number;
+  readonly draftSequence?: number;
+  readonly draftsByThread?: ReadonlyMap<string, ParkedDraft>;
+  readonly attachmentDraftThreads?: ReadonlySet<string>;
+  readonly sendRecoveryByThread?: ReadonlyMap<string, readonly HubSendRecovery[]>;
+  readonly confirmedThreadTitles?: ReadonlyMap<string, string>;
+  readonly attachmentRecoveries?: ReadonlyMap<string, readonly AttachmentRecovery[]>;
+};
+
+/**
+ * Use the same composite conversation ID for parked text, pending photos and
+ * send recovery. The reducer sees the latest edit when navigation commits.
+ */
+export function sendRecoveryId(recovery: HubSendRecovery): string {
+  return recovery.recoveryId ?? recovery.body.clientRequestId;
+}
+
+export function recoveryOwnsDraft(
+  recovery: HubSendRecovery,
+  revision: number | undefined,
+  text: string,
+  hasAttachments: boolean,
+): boolean {
+  return recovery.draftRevision !== undefined && recovery.draftRevision === revision &&
+    recovery.question.trim() === text.trim() && !hasAttachments;
+}
+
+export function recoverySendBody(recovery: HubSendRecovery): HubSendRecovery["body"] {
+  if (recovery.unposted) return recovery.composition ?? recovery.body;
+  if (!recovery.refusedScope) return recovery.body;
+  return { ...(recovery.composition ?? recovery.body), clientRequestId: crypto.randomUUID() };
+}
+
+export function hubHostReducer(state: HubShellState, action: HubHostAction): HubShellState {
+  if (action.type === "land-thread") {
+    // #4695: automatic landing keeps what was typed on HOME during loading.
+    const landed = shellReducer(state, openThreadAction(action.selection, action.at));
+    return state.draft && landed.draft !== state.draft ? shellReducer(landed, { type: "set-draft", draft: state.draft }) : landed;
+  }
+
+  if (action.type === "pending-attachments") {
+    let next = { ...state, attachmentDraftThreads: action.threadIds };
+    const threadId = action.editedThreadId;
+    if (!threadId) return next;
+    const active = threadId === state.thread.id;
+    const parked = state.draftsByThread?.get(threadId);
+    const previousRevision = active ? state.draftRevision : parked?.revision;
+    if (previousRevision === undefined) return next;
+    const revision = (state.draftSequence ?? 0) + 1;
+    if (active) {
+      next = { ...next, draftRevision: revision, draftSequence: revision };
+    } else if (parked) {
+      const draftsByThread = new Map(state.draftsByThread);
+      draftsByThread.set(threadId, { ...parked, revision });
+      next = { ...next, draftsByThread, draftSequence: revision };
+    }
+    // A replacement file still belongs to an interrupted-upload question.
+    // Move that requirement with the draft while invalidating any older POST's
+    // ownership of the text.
+    const records = state.attachmentRecoveries?.get(threadId);
+    if (!records?.some((record) => record.draftRevision === previousRevision)) return next;
+    const attachmentRecoveries = new Map(state.attachmentRecoveries);
+    attachmentRecoveries.set(threadId, records.map((record) =>
+      record.draftRevision === previousRevision ? { ...record, draftRevision: revision } : record));
+    return { ...next, attachmentRecoveries };
+  }
+
+  if (action.type === "sent-draft") {
+    const active = action.threadId === state.thread.id;
+    const draft = active && state.draftRevision !== undefined
+      ? { text: state.draft, revision: state.draftRevision }
+      : state.draftsByThread?.get(action.threadId);
+    if (!draft || draft.revision !== action.revision || state.attachmentDraftThreads?.has(action.threadId) ||
+        draftAfterSendSucceeded(draft.text, action.question) === null) return state;
+    if (active) return hubHostReducer(state, { type: "set-draft", draft: "" });
+    const draftsByThread = new Map(state.draftsByThread);
+    draftsByThread.delete(action.threadId);
+    return { ...state, draftsByThread };
+  }
+
+  if (action.type === "reconcile-notebook-list") {
+    const confirmedThreadTitles = state.confirmedThreadTitles;
+    if (!confirmedThreadTitles?.size) return state;
+    const pending = new Map(confirmedThreadTitles);
+    for (const id of pending.keys()) {
+      const ref = threadRefFromItem(id);
+      const notebook = action.notebooks.find((item) => item.id === ref?.notebookId);
+      // A list response can omit the parent temporarily. The Projects
+      // projection hides the row in that case, but keeps its confirmed title.
+      if (notebook?.threads?.some((thread) => thread.id === ref?.threadId && thread.notebookId === notebook.id)) {
+        pending.delete(id);
+      }
+    }
+    return pending.size === confirmedThreadTitles.size ? state : { ...state, confirmedThreadTitles: pending };
+  }
+
+  if (action.type === "reconcile-send") {
+    let next = state;
+    for (const recovery of state.sendRecoveryByThread?.get(action.threadId) ?? []) {
+      const requestId = recovery.body.clientRequestId;
+      // A replayable saved error allows another exact POST. Detail may also
+      // still show this error while a newer attempt with the same ID settles.
+      if (recovery.unposted || !action.requestIds.has(requestId) || action.replayableErrorIds?.has(requestId)) continue;
+      next = hubHostReducer(next, { type: "clear-recovery", threadId: action.threadId, recoveryId: sendRecoveryId(recovery) });
+      if (recovery.draftRevision !== undefined) {
+        next = hubHostReducer(next, {
+          type: "sent-draft", threadId: action.threadId, question: recovery.question, revision: recovery.draftRevision,
+        });
+      }
+    }
+    if ((next !== state || action.confirmed) && action.confirmedThreadTitle !== undefined &&
+        state.confirmedThreadTitles?.get(action.threadId) !== action.confirmedThreadTitle) {
+      const confirmedThreadTitles = new Map(state.confirmedThreadTitles);
+      confirmedThreadTitles.set(action.threadId, action.confirmedThreadTitle);
+      return { ...next, confirmedThreadTitles };
+    }
+    return next;
+  }
+
+  if (action.type === "dismiss-recovery-error") {
+    const recoveries = state.sendRecoveryByThread?.get(action.threadId);
+    if (!recoveries?.some((recovery) => sendRecoveryId(recovery) === action.recoveryId)) return state;
+    const sendRecoveryByThread = new Map(state.sendRecoveryByThread);
+    sendRecoveryByThread.set(action.threadId, recoveries.map((recovery) =>
+      sendRecoveryId(recovery) === action.recoveryId ? { ...recovery, bannerDismissed: true } : recovery));
+    const next = { ...state, sendRecoveryByThread };
+    return action.threadId === state.thread.id
+      ? shellReducer(next, { type: "set-send-error", error: null })
+      : next;
+  }
+
+  if (action.type === "clear-recovery") {
+    const recoveries = state.sendRecoveryByThread?.get(action.threadId);
+    const remaining = recoveries?.filter((recovery) => sendRecoveryId(recovery) !== action.recoveryId);
+    if (!remaining || remaining.length === recoveries?.length) return state;
+    const sendRecoveryByThread = new Map(state.sendRecoveryByThread);
+    if (remaining.length) sendRecoveryByThread.set(action.threadId, remaining);
+    else sendRecoveryByThread.delete(action.threadId);
+    const next = { ...state, sendRecoveryByThread };
+    const latest = remaining.at(-1);
+    return action.threadId === state.thread.id && state.sendError === recoveries?.at(-1)?.error
+      ? shellReducer(next, { type: "set-send-error", error: latest?.bannerDismissed ? null : latest?.error ?? null })
+      : next;
+  }
+
+  if (action.type === "clear-attachment-recovery" || action.type === "restore-attachment-draft" ||
+      action.type === "dismiss-attachment-notice" || action.type === "discard-attachment-question") {
+    const records = state.attachmentRecoveries?.get(action.threadId);
+    const record = records?.find((item) => item.id === action.recoveryId);
+    if (!records || !record) return state;
+    const revision = action.threadId === state.thread.id
+      ? state.draftRevision : state.draftsByThread?.get(action.threadId)?.revision;
+    if (action.type === "discard-attachment-question" && record.draftRevision !== undefined &&
+        record.draftRevision === revision && state.attachmentDraftThreads?.has(action.threadId)) return state;
+    const attachmentRecoveries = new Map(state.attachmentRecoveries);
+    if (action.type === "restore-attachment-draft") {
+      if (action.threadId !== state.thread.id || state.draft || state.attachmentDraftThreads?.has(action.threadId)) return state;
+      const restored = hubHostReducer(state, { type: "set-draft", draft: record.question });
+      attachmentRecoveries.set(action.threadId, records.map((item) =>
+        item === record ? { ...item, draftRevision: restored.draftRevision } : item));
+      return { ...restored, attachmentRecoveries };
+    }
+    if (action.type === "dismiss-attachment-notice") {
+      attachmentRecoveries.set(action.threadId, records.map((item) =>
+        item === record ? { ...item, noticeDismissed: true } : item));
+      return { ...state, attachmentRecoveries };
+    }
+    const remaining = records.filter((item) => item !== record);
+    if (remaining.length) attachmentRecoveries.set(action.threadId, remaining);
+    else attachmentRecoveries.delete(action.threadId);
+    const next = { ...state, attachmentRecoveries };
+    return action.type === "discard-attachment-question" && record.draftRevision !== undefined
+      ? hubHostReducer(next, { type: "sent-draft", threadId: action.threadId, question: record.question, revision: record.draftRevision })
+      : next;
+  }
+
+  if (action.type === "recover-send" || action.type === "recover-attachment-draft") {
+    const active = action.threadId === state.thread.id;
+    const saved = state.draftsByThread?.get(action.threadId);
+    const restore = (action.type === "recover-attachment-draft" ? action.restoreDraft !== false : action.restoreDraft)
+      && !(active ? state.draft : saved) && !state.attachmentDraftThreads?.has(action.threadId);
+    const revision = (state.draftSequence ?? 0) + 1;
+
+    let next = state;
+    if (action.type === "recover-send") {
+      const sendRecoveryByThread = new Map(state.sendRecoveryByThread);
+      const existing = sendRecoveryByThread.get(action.threadId) ?? [];
+      const recoveryId = sendRecoveryId(action.recovery);
+      if (action.recovery.fromReload && existing.some((item) => sendRecoveryId(item) === recoveryId)) return state;
+      const recovery = {
+        ...action.recovery,
+        draftRevision: restore ? revision : action.recovery.draftRevision,
+      };
+      const peers = existing.filter((item) => sendRecoveryId(item) !== recoveryId);
+      sendRecoveryByThread.set(action.threadId, [...peers, recovery]);
+      next = { ...state, sendRecoveryByThread };
+      if (active) next = shellReducer(next, { type: "set-send-error", error: action.recovery.error });
+    } else {
+      const attachmentRecoveries = new Map(state.attachmentRecoveries);
+      const recovery: AttachmentRecovery = {
+        id: action.recoveryId, question: action.text, notice: action.notice,
+        draftRevision: restore ? revision : undefined,
+        requiredAttachmentKinds: action.requiredAttachmentKinds,
+      };
+      const peers = attachmentRecoveries.get(action.threadId) ?? [];
+      attachmentRecoveries.set(action.threadId, [...peers.filter((item) => item.id !== recovery.id), recovery]);
+      next = { ...state, attachmentRecoveries };
+      if (active && action.restoreDraft !== false) next = shellReducer(next, { type: "set-send-error", error: null });
+    }
+    if (!restore) return next;
+
+    const text = action.type === "recover-send" ? action.recovery.question : action.text;
+    if (active) {
+      const restored = shellReducer(next, { type: "set-draft", draft: text });
+      return { ...restored, draftSequence: revision, draftRevision: revision };
+    }
+    const draftsByThread = new Map(state.draftsByThread);
+    draftsByThread.set(action.threadId, { text, revision });
+    return { ...next, draftsByThread, draftSequence: revision };
+  }
+
+  const next = shellReducer(state, action);
+  if (action.type === "set-draft" && next !== state) {
+    const revision = (state.draftSequence ?? 0) + 1;
+    const draftRevision = next.draft ? revision : undefined;
+    const threadId = state.thread.id;
+    const records = state.attachmentRecoveries?.get(threadId);
+    const edited = { ...next, draftSequence: revision, draftRevision };
+    if (state.draftRevision === undefined || !records?.some((record) => record.draftRevision === state.draftRevision)) return edited;
+    // Editing the recovered question does not waive the need for its files.
+    // Clearing the field saves the interrupted question separately.
+    const attachmentRecoveries = new Map(state.attachmentRecoveries);
+    attachmentRecoveries.set(threadId, records.map((record) => record.draftRevision === state.draftRevision
+      ? { ...record, draftRevision, question: next.draft.trim() || record.question }
+      : record));
+    return { ...edited, attachmentRecoveries };
+  }
+  if (action.type !== "hydrate" || next.thread.id === state.thread.id) return next;
+
+  const outgoingDraft = state.thread.id !== EMPTY_FIXTURE.thread.id
+    && state.draft && state.draftRevision !== undefined
+    ? { text: state.draft, revision: state.draftRevision }
+    : undefined;
+  const incomingDraft = state.draftsByThread?.get(next.thread.id);
+  const incomingRecovery = state.sendRecoveryByThread?.get(next.thread.id)?.at(-1);
+  const incomingError = incomingRecovery?.bannerDismissed ? null : incomingRecovery?.error ?? null;
+  const opened = shellReducer(next, { type: "set-send-error", error: incomingError });
+  if (!outgoingDraft && !incomingDraft) return { ...opened, draftRevision: undefined };
+
+  const draftsByThread = new Map(state.draftsByThread);
+  if (outgoingDraft) draftsByThread.set(state.thread.id, outgoingDraft);
+  // The active composer owns the current draft. Clearing or sending it must
+  // never bring back an older parked copy on a later visit.
+  draftsByThread.delete(next.thread.id);
+  const restored = incomingDraft ? shellReducer(opened, { type: "set-draft", draft: incomingDraft.text }) : opened;
+  return { ...restored, draftsByThread, draftRevision: incomingDraft?.revision };
 }
 
 /**
@@ -299,10 +735,39 @@ export function metaFor(
   };
 }
 
-/** Which sources a turn may cite: enabled by default and not rejected — the
- *  classic notebook's rule, unchanged. */
+/** Which sources a turn may cite: switched on AND approved — the server's own
+ *  rule (`validateChatSources`). Sending a switched-on source that is only a
+ *  suggestion makes the server refuse the whole turn (`source_not_in_notebook`),
+ *  so one unapproved document would break every question in the project (#5456). */
 export function enabledDocIds(sources: readonly Pick<NotebookSource, "docId" | "enabledByDefault" | "matchState">[]): string[] {
-  return sources.filter((s) => s.enabledByDefault && s.matchState !== "rejected").map((s) => s.docId);
+  return sources.filter((s) => s.enabledByDefault && (s.matchState === "user_confirmed" || s.matchState === "verified")).map((s) => s.docId);
+}
+
+/** The ready manual a status names, only when this project's Sources would send it now. */
+export function currentReadyManualId(
+  status: { sourceState?: string; readySourceDocId?: string } | null | undefined,
+  sources: readonly (Pick<NotebookSource, "docId" | "enabledByDefault" | "matchState"> & { readiness?: { canChat: boolean } })[],
+): string | null {
+  if (status?.sourceState !== "ready" || !status.readySourceDocId) return null;
+  const source = sources.find(source => source.docId === status.readySourceDocId);
+  return source?.readiness?.canChat && enabledDocIds([source]).length > 0 ? source.docId : null;
+}
+
+/**
+ * Re-read a project only while it is still the one on screen (#5456, Codex r1
+ * F1 on #5488). A write started in project A can finish after the technician
+ * opened project B; re-reading A then would be the newest load, and A's detail
+ * would be committed under B's selection. Resolves false without loading when
+ * `sel` is no longer the current selection (another project, another thread,
+ * or the host is gone).
+ */
+export function reloadIfStillSelected(
+  current: Pick<HubSelection, "notebookId" | "threadId"> | null,
+  sel: HubSelection,
+  load: (sel: HubSelection) => Promise<boolean>,
+): Promise<boolean> {
+  if (!current || current.notebookId !== sel.notebookId || current.threadId !== sel.threadId) return Promise.resolve(false);
+  return load(sel);
 }
 
 /** The notebook's own sources, enabled or not — what the basis chip may call
@@ -311,25 +776,144 @@ export function notebookSourceDocIds(sources: readonly Pick<NotebookSource, "doc
   return sources.filter((s) => s.docId !== "" && s.matchState !== "rejected").map((s) => s.docId);
 }
 
-/** Multi-turn memory for the route: persisted rows first, then any completed
- *  live exchange. Stopped/errored answers never enter history (STRM-2), and
- *  neither does a TERMINAL safety refusal's text (Codex #3839 round 2 F2): the
- *  server persists a hard stop as answerStatus "answered" with the refusal
- *  sentence as its text, but that sentence was never an answer and must not
- *  steer retrieval or the model on the next turn. A directive-framed answer
- *  (energized-electrical) is a real answer and stays. The question is kept in
- *  both cases so the thread's shape is preserved. */
-export function historyRows(rows: readonly PersistedTurn[]): { role: "user" | "assistant"; content: string; status?: "answered" | "insufficient_evidence" | "error"; stopped?: boolean }[] {
-  const out: { role: "user" | "assistant"; content: string; status?: "answered" | "insufficient_evidence" | "error"; stopped?: boolean }[] = [];
-  for (const row of rows) {
-    const stopped = row.answerStatus === "error" && !!row.answerText;
-    out.push({ role: "user", content: row.question });
-    if (hasTerminalSafetyStop(row.evidence)) continue;
-    if (row.answerText && !stopped && row.answerStatus !== "error") {
-      out.push({ role: "assistant", content: row.answerText, status: row.answerStatus as "answered" | "insufficient_evidence" });
+type RetainedTurnAnchor = {
+  clientRequestId: string;
+  precedingAnswerIds: ReadonlySet<string>;
+  precedingRequestIds: ReadonlySet<string>;
+  serverCreatedAt?: string | null;
+};
+
+type ChronologicalTurn = PersistedTurn & { createdAt?: string };
+
+const ISO_TIMESTAMP_RE = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|([+-]\d{2}):?(\d{2}))$/i;
+
+type ParsedServerTimestamp = readonly [ms: number, subMsMicros: number];
+
+/** Parse a server-issued timestamp to `[epochMs, subMsMicros]` for exact
+ *  chronological ordering, preserving PostgreSQL's 6-digit microsecond precision. */
+function parseServerTimestamp(value: string | null | undefined): ParsedServerTimestamp | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const iso = ISO_TIMESTAMP_RE.exec(trimmed);
+  if (iso) {
+    const [, base, frac = "", tz, tzH, tzM] = iso;
+    const normalizedTz = tzH && tzM ? `${tzH}:${tzM}` : tz.toUpperCase();
+    const padded = frac.slice(0, 6).padEnd(6, "0");
+    const ms = Date.parse(`${base}.${padded.slice(0, 3)}${normalizedTz}`);
+    if (!Number.isFinite(ms)) return null;
+    return [ms, Number(padded.slice(3, 6))];
+  }
+  const ms = Date.parse(trimmed);
+  return Number.isFinite(ms) ? [ms, 0] : null;
+}
+
+function compareServerTimestamps(left: ParsedServerTimestamp, right: ParsedServerTimestamp): number {
+  return left[0] !== right[0] ? left[0] - right[0] : left[1] - right[1];
+}
+
+/** Place local exchanges in server creation order when the server supplied
+ *  timestamps; otherwise place after their known saved predecessor (or at the
+ *  tail when no predecessor is known, since an unseen pending turn from another
+ *  tab cannot appear in this tab's send-time snapshot). */
+export function orderConversationExchanges<T extends RetainedTurnAnchor>(
+  rows: readonly ChronologicalTurn[],
+  retained: readonly T[],
+): ({ savedIndex: number; retained?: T } | { savedIndex: null; retained: T })[] {
+  const savedRequestIds = new Set(rows.map((row) => row.clientRequestId));
+  const retainedByRequest = new Map(retained.map((exchange) => [exchange.clientRequestId, exchange]));
+  const rowTimestamps = rows.map((row) => parseServerTimestamp(row.createdAt));
+  const hasRowTimestamps = rowTimestamps.some((value) => value !== null);
+  const retainedBeforeAll: T[] = [];
+  const retainedAfter = new Map<string, T[]>();
+  const retainedAtTail: T[] = [];
+  const isKnownPredecessor = (row: ChronologicalTurn, exchange: T) =>
+    exchange.precedingAnswerIds.has(answerTurnId(row.id)) ||
+    (row.clientRequestId != null && exchange.precedingRequestIds.has(row.clientRequestId));
+
+  for (const exchange of retainedByRequest.values()) {
+    if (savedRequestIds.has(exchange.clientRequestId)) continue;
+    const exchangeTs = parseServerTimestamp(exchange.serverCreatedAt);
+    if (exchangeTs !== null && hasRowTimestamps) {
+      let anchorId: string | null = null;
+      for (let i = rows.length - 1; i >= 0; i--) {
+        const ts = rowTimestamps[i];
+        if (ts !== null ? compareServerTimestamps(ts, exchangeTs) <= 0 : isKnownPredecessor(rows[i], exchange)) {
+          anchorId = rows[i].id;
+          break;
+        }
+      }
+      if (anchorId === null) {
+        retainedBeforeAll.push(exchange);
+      } else {
+        const bucket = retainedAfter.get(anchorId) ?? [];
+        bucket.push(exchange);
+        retainedAfter.set(anchorId, bucket);
+      }
+      continue;
+    }
+    const predecessor = rows.findLast((row) => isKnownPredecessor(row, exchange));
+    if (predecessor) {
+      const bucket = retainedAfter.get(predecessor.id) ?? [];
+      bucket.push(exchange);
+      retainedAfter.set(predecessor.id, bucket);
+    } else {
+      retainedAtTail.push(exchange);
     }
   }
-  return out;
+
+  const sortBucket = (bucket: T[]) => {
+    if (bucket.length < 2) return bucket;
+    return [...bucket].sort((left, right) => {
+      const l = parseServerTimestamp(left.serverCreatedAt);
+      const r = parseServerTimestamp(right.serverCreatedAt);
+      if (l === null || r === null) return 0;
+      return compareServerTimestamps(l, r);
+    });
+  };
+
+  return [
+    ...sortBucket(retainedBeforeAll).map((exchange) => ({ savedIndex: null, retained: exchange })),
+    ...rows.flatMap((row, index) => [
+      { savedIndex: index, retained: row.clientRequestId ? retainedByRequest.get(row.clientRequestId) : undefined },
+      ...sortBucket(retainedAfter.get(row.id) ?? []).map((exchange) => ({ savedIndex: null, retained: exchange })),
+    ]),
+    ...sortBucket(retainedAtTail).map((exchange) => ({ savedIndex: null, retained: exchange })),
+  ];
+}
+
+/** Multi-turn memory for the route. Keep the transcript order, then apply the
+ * same safety and stopped/error filtering as the server's saved-turn history. */
+export function historyRows(
+  rows: readonly ChronologicalTurn[],
+  retained: readonly (RetainedTurnAnchor & { question: string; result: CompatibleStreamResult })[] = [],
+): HistoryRow[] {
+  if (!retained.length) return historyFromSavedTurns(rows);
+
+  const ordered = orderConversationExchanges(rows, retained.filter(({ result }) => result.sawStatus));
+  const turnFromStream = ({ question, result }: (typeof retained)[number]) => ({
+    question,
+    answerStatus: result.status,
+    answerText: result.content,
+    evidence: result.safetyNotice ? [result.safetyNotice] : [],
+  });
+  return historyFromSavedTurns(ordered.map(({ savedIndex, retained: exchange }) => {
+    if (savedIndex === null) return turnFromStream(exchange);
+    const saved = rows[savedIndex];
+    // A confirmed replay can replace the previous error for this request.
+    return exchange && saved.answerStatus === "error" && exchange.result.status !== "error"
+      ? turnFromStream(exchange)
+      : saved;
+  }));
+}
+
+/** A confirmed stream with a visible answer needs no prompt to load it. */
+export function needsSavedTurnRefresh(result: CompatibleStreamResult): boolean {
+  if (!result.sawStatus) return false;
+  if (result.status === "error") return true;
+  return result.status === "answered" && !(
+    result.content.trim() || result.safetyNotice || result.identityProposal || result.machineEvidence || result.visualEvidence
+  );
 }
 
 /** The first-run line under the greeting: claims only what this notebook can do. */
@@ -354,12 +938,22 @@ export function chatBodyFor(
   docIds: readonly string[],
   history: ReturnType<typeof historyRows>,
   sel: HubSelection,
-  rider?: { visualEvidence?: { fileId: string; capturedAt: string }; guidedEscalation?: { sessionId: string } },
+  rider?: {
+    visualEvidence?: { fileId: string; capturedAt: string };
+    guidedEscalation?: { sessionId: string };
+    /** TASK-S3: the open Living Work Sheet job, read by the chat route as
+     *  the literal field `livingSheetJobId` (chat/route.ts) to decide
+     *  whether to run the $0 proposer and tee a sheet_receipt frame. Sent
+     *  only while a sheet is open for THIS notebook — never a stale job id
+     *  left over from a different notebook. */
+    livingSheetJobId?: string;
+  },
 ): ChatBody & {
   threadId: string | null;
   mode?: "general";
   visualEvidence?: { fileId: string; capturedAt: string };
   guidedEscalation?: { sessionId: string };
+  livingSheetJobId?: string;
 } {
   const base = buildChatBody(question, [...docIds], history);
   const visual = rider?.visualEvidence;
@@ -373,6 +967,7 @@ export function chatBodyFor(
     ...(docIds.length === 0 ? { mode: "general" as const } : {}),
     ...(visual ? { visualEvidence: visual } : {}),
     ...(rider?.guidedEscalation ? { guidedEscalation: rider.guidedEscalation } : {}),
+    ...(rider?.livingSheetJobId ? { livingSheetJobId: rider.livingSheetJobId } : {}),
   };
 }
 
@@ -412,6 +1007,9 @@ export function errorMessageFor(code: string, status: number): string {
       return "The machine evidence attached to this question was not valid. Ask again without it.";
     case "invalid_json":
       return "The question could not be sent. Try again.";
+    // Bench components: the header's component no longer matches the server's.
+    case "selection_changed":
+      return "The component for this chat was changed on another screen. Check the header and ask again.";
     default:
       return status === 412
         ? "MIRA needs approved context for this machine before it will answer."
@@ -435,15 +1033,6 @@ export function sendFailureMessage(err: unknown): string {
   const raw = (err instanceof Error ? err.message : String(err ?? "")).trim();
   if (NETWORK_FAILURE_RE.test(raw)) return NETWORK_FAILURE_MESSAGE;
   return raw || "MIRA couldn't answer that just now.";
-}
-
-/**
- * #4311 — a failed send hands the question back to the composer; a successful
- * host retry must take it away again, but never clobber something new the
- * technician typed meanwhile. Returns the draft to set, or null to leave it.
- */
-export function draftAfterSendSucceeded(draft: string, question: string): string | null {
-  return draft !== "" && draft.trim() === question.trim() ? "" : null;
 }
 
 /** The initial shell fixture for a hydrated notebook. */
@@ -594,3 +1183,22 @@ export function createLatestLoadTracker(): {
   };
 }
 
+
+/** TASK-S3: a chat turn carries `livingSheetJobId` only when a sheet job is
+ *  open on the SAME notebook, so switching notebooks never sends a stale id. */
+export function withLivingSheetRider<B extends object>(
+  body: B,
+  notebookId: string,
+  openJob: { notebookId: string; jobId: string } | null,
+): B | (B & { livingSheetJobId: string }) {
+  return openJob && openJob.notebookId === notebookId ? { ...body, livingSheetJobId: openJob.jobId } : body;
+}
+
+/** The identity confirm request body (#6085: a ticked number rides as `confirmedNumber`; an
+ *  offered but unticked one is never sent). */
+export function identityConfirmBody(proposal: IdentityProposal): Record<string, string> {
+  const body: Record<string, string> = { manufacturer: proposal.manufacturer, model: proposal.model };
+  if (proposal.catalogNumber) body.catalogNumber = proposal.catalogNumber;
+  if (proposal.confirmedNumber) body.confirmedNumber = proposal.confirmedNumber;
+  return body;
+}

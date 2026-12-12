@@ -28,9 +28,13 @@ export function SourceViewer({ state, dispatch }: SourceViewerProps) {
       <p className="fl-card__label">{KIND_LABEL[source.kind]}</p>
       <button type="button" aria-label="Close source viewer" onClick={() => dispatch({ type: "select-source", sourceId: null })}>Close</button>
     </div>
-    <h2>{source.title}</h2>
-    <p className="fl-source-viewer__locator">{source.locator}</p>
-    {href ? <a className="fl-source-viewer__open" href={href} target="_blank" rel="noopener noreferrer">Open document in a new tab</a> : null}
+    <div className="fl-source-viewer__meta">
+      <div>
+        <h2>{source.title}</h2>
+        <p className="fl-source-viewer__locator">{source.locator}</p>
+      </div>
+      {href ? <a className="fl-source-viewer__open" href={href} target="_blank" rel="noopener noreferrer">Open document in a new tab</a> : null}
+    </div>
     {inline && source.media === "image"
       // A framed image renders at its native size, so a 4000 px phone photo
       // showed one corner. Fit the whole photo instead.

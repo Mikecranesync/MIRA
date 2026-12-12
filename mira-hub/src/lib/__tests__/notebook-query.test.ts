@@ -5,12 +5,15 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  leadWithRecordRows,
   expandIndustrialQuery,
   rerankChunks,
   sanitizeHistory,
   isReferentialFollowup,
   buildRetrievalQuery,
+  asksAboutElectricalHazard,
   buildTopicHint,
+  isBareReferentialFollowup,
   classifyBroad,
   classifyCoverage,
   ensureFacetRepresentation,
@@ -18,6 +21,7 @@ import {
   classifyIntent,
   diversifyByPage,
   codeTokenMatcher,
+  isNavigationChunk,
   type ChatHistoryTurn,
 } from "../notebook-query";
 
@@ -55,6 +59,37 @@ describe("expandIndustrialQuery", () => {
     expect(expandIndustrialQuery("what does fault F004 mean").exactTokens).toContain("F004");
     expect(expandIndustrialQuery("tell me about A410").exactTokens).toContain("A410");
     expect(expandIndustrialQuery("read b001").exactTokens).toContain("B001");
+  });
+
+  // #5127 — a catalog number whose prefix carries a letter (PowerFlex 4
+  // "22A-B4P5N104", Micro820 "2080-LC20-20QWB") was no exact token, so the
+  // ratings row it names never reached the excerpts under NOTEBOOK_LEXICAL_V2
+  // (staging replay: pf4.pdf p.78/p.83 hold it verbatim, top 6 missed both).
+  it("extracts a catalog number with a letter in its prefix verbatim", () => {
+    expect(expandIndustrialQuery("what is the input current for a 22A-B4P5N104").exactTokens).toContain("22A-B4P5N104");
+    expect(expandIndustrialQuery("wiring for the 2080-LC20-20QWB").exactTokens).toContain("2080-LC20-20QWB");
+    expect(expandIndustrialQuery("output current of the 25B-D4P0N114").exactTokens).toContain("25B-D4P0N114");
+  });
+
+  it("does not read a voltage range or a date as a catalog number", () => {
+    expect(expandIndustrialQuery("is it rated 120-240V").exactTokens).toEqual([]);
+    expect(expandIndustrialQuery("what changed on 2026-10-31").exactTokens).toEqual([]);
+    expect(expandIndustrialQuery("rated 380-480VAC input").exactTokens).toEqual([]);
+  });
+
+  // Codex F1 on #5139 — later segments may be numeric-only ("-12") or
+  // letter-only ("-AWA", "-EN", "-E"). The match must consume the whole
+  // hyphenated token; a leftover hyphen fails rather than emit a prefix.
+  it("extracts a multi-segment catalog number intact and not its prefix", () => {
+    const awa = expandIndustrialQuery("wiring for 2080-LC10-12-AWA").exactTokens;
+    expect(awa).toContain("2080-LC10-12-AWA");
+    expect(awa).not.toContain("2080-LC10");
+    const qwb = expandIndustrialQuery("wiring for the 2080-LC10-12-QWB").exactTokens;
+    expect(qwb).toContain("2080-LC10-12-QWB");
+    expect(qwb).not.toContain("2080-LC10");
+    const pub = expandIndustrialQuery("see 22B-UM001J-EN-E").exactTokens;
+    expect(pub).toContain("22B-UM001J-EN-E");
+    expect(pub).not.toContain("22B-UM001J");
   });
 
   it("extracts a terminal number as a zero-padded exact token", () => {
@@ -196,6 +231,16 @@ describe("rerankChunks", () => {
     const a = mk("alpha content", 0.9);
     const b = mk("beta content", 0.3);
     expect(rerankChunks(e, [b, a])).toEqual([a, b]);
+  });
+
+  // Codex F1 on #5139 — a shared family prefix as an exact token would
+  // give both LC10 variants the +3 dominance bonus, so ts_rank would keep
+  // the unasked variant first. The full catalog number must be the token.
+  it("ranks the asked LC10 variant above another LC10 variant", () => {
+    const e = expandIndustrialQuery("wiring for 2080-LC10-12-AWA");
+    const asked = mk("DC Inputs 2080-LC10-12-AWA wiring and COM0 terminals", 0.1, 10);
+    const other = mk("DC Inputs 2080-LC10-12-QWB 24V version wiring", 0.9, 11);
+    expect(rerankChunks(e, [other, asked])[0]).toBe(asked);
   });
 });
 
@@ -756,5 +801,300 @@ describe("expandIndustrialQuery — panel letter + 4-digit code also searches th
 
   it("control: a model token (ACS355) adds no bare-digit token", () => {
     expect(expandIndustrialQuery("ACS355 panel connection problem").exactTokens).not.toContain("355");
+  });
+});
+
+// Pre-registered 2026-10-26 (docs/evals/2026-10-26-lexical-v2-navigation-demotion-preregistration.md):
+// under NOTEBOOK_LEXICAL_V2 the Micro810 contents (p.5) and index (p.123) chunks led
+// over the page that explains the topic (p.51, "controller password").
+describe("isNavigationChunk + demoteNavigation", () => {
+  const mk = (content: string, rank: number, page: number) => ({ content, rank, sourcePage: page, docId: "d" });
+  const contents = [
+    "Table of Contents",
+    "Preface Who Should Use this Manual . . . . . . . . . . . . . . . 3",
+    "Purpose of this Manual . . . . . . . . . . . . . . . . . . . . 3",
+    "Controller Security . . . . . . . . . . . . . . . . . . . . . . 51",
+    "Controller Password . . . . . . . . . . . . . . . . . . . . . . 51",
+  ].join("\n");
+  const index = [
+    "Index",
+    "About Your Controller 11",
+    "Accessories 65",
+    "Agency Certifications 11",
+    "CE mark 11, 12",
+    "Compliance to European Union Directives 11",
+    "controller password 51",
+    "DIN Rail Mounting 23",
+    "disconnecting main power 15",
+    "low current relay chart 61",
+  ].join("\n");
+  const answer = mk(
+    "Controller Password. Set a password to restrict access to the controller. When the controller is locked, " +
+      "you must enter the password before you can upload or download the project.",
+    0.6,
+    51,
+  );
+  const faultTable = [
+    "Fault code Description Action",
+    "0xF003 The controller was powered off during execution. Cycle power and download the program.",
+    "0xF301 A hardware fault occurred. Replace the controller if the fault persists after a power cycle.",
+  ].join("\n");
+
+  it("recognises dot-leader contents and back-of-book index chunks", () => {
+    expect(isNavigationChunk(contents)).toBe(true);
+    expect(isNavigationChunk(index)).toBe(true);
+  });
+
+  it("does not flag prose or a fault table", () => {
+    expect(isNavigationChunk(answer.content)).toBe(false);
+    expect(isNavigationChunk(faultTable)).toBe(false);
+  });
+
+  it("does not flag a short spec list whose lines end in numbers", () => {
+    // A value table is an answer, not a pointer: under 8 entry lines never qualifies.
+    expect(isNavigationChunk("Input voltage 24\nOutput current 2\nNumber of relays 4\nWeight 450")).toBe(false);
+  });
+
+  it("recognises a heading-less index continuation chunk", () => {
+    const terms = ["backup", "baud rate", "battery", "cable", "coast", "configuration", "controller password",
+      "counter", "current cycle time", "data types", "directory structure", "disconnecting main power",
+      "embedded serial port", "execution rules", "function block", "grounding", "heat", "input states",
+      "installation", "jam detection", "keypad", "logic"];
+    expect(isNavigationChunk(terms.map((t, i) => `${t} ${10 + i}`).join("\n"))).toBe(true);
+  });
+
+  // Codex F1 on #4832: an 8-row spec table read as an index and fell out of the top 6.
+  it("keeps an 8-row specification table in the final context", () => {
+    const spec = mk(
+      ["Controller specifications", "Input voltage 24", "Output current 2", "Number of relays 4", "Weight 450",
+        "Digital inputs 8", "Analog inputs 2", "Digital outputs 4", "Analog outputs 1"].join("\n"),
+      1.0,
+      12,
+    );
+    expect(isNavigationChunk(spec.content)).toBe(false);
+    const prose = [1, 2, 3, 4, 5, 6].map((n) => mk(`General description of the controller family, part ${n}.`, 0.3, 20 + n));
+    const e = expandIndustrialQuery("What is the number of relays on this controller?");
+    const top6 = rerankChunks(e, [spec, ...prose], { intent: "spec", demoteNavigation: true }).slice(0, 6);
+    expect(top6).toContain(spec);
+  });
+
+  it("demotes contents/index chunks below the answer page when asked", () => {
+    const e = expandIndustrialQuery("Where does the Micro810 manual cover controller password?");
+    const pool = [mk(contents, 1.0, 5), mk(index, 0.95, 123), answer];
+    expect(rerankChunks(e, pool, { intent: "generic", demoteNavigation: true })[0]).toBe(answer);
+  });
+
+  it("leaves the order unchanged without demoteNavigation (flag-off parity)", () => {
+    const e = expandIndustrialQuery("Where does the Micro810 manual cover controller password?");
+    const pool = [mk(contents, 1.0, 5), mk(index, 0.95, 123), answer];
+    expect(rerankChunks(e, pool, { intent: "generic" })[0].sourcePage).toBe(5);
+  });
+
+  it("keeps a navigation chunk when it is the only candidate", () => {
+    const e = expandIndustrialQuery("controller password");
+    const only = mk(index, 0.5, 123);
+    expect(rerankChunks(e, [only], { demoteNavigation: true })).toEqual([only]);
+  });
+});
+
+describe("leadWithRecordRows (#5449)", () => {
+  type C = { id: string; own: boolean; shared: number };
+  const c = (id: string, own: boolean, shared: number): C => ({ id, own, shared });
+  const run = (xs: C[], seats?: number) => leadWithRecordRows(xs, (x) => x.own, (x) => x.shared, seats).map((x) => x.id);
+
+  it("moves own rows that share a question lexeme to the head, most shared first, keeping the rest in order", () => {
+    expect(run([c("p1", false, 3), c("p2", false, 2), c("own-a", true, 1), c("p3", false, 1), c("own-b", true, 2)])).toEqual(["own-b", "own-a", "p1", "p2", "p3"]);
+  });
+
+  it("seats at most `seats` rows", () => {
+    expect(run([c("p1", false, 3), c("own-a", true, 1), c("own-b", true, 1), c("own-c", true, 1)], 2)).toEqual(["own-a", "own-b", "p1", "own-c"]);
+  });
+
+  it("leaves an own row that shares no lexeme where it was, and returns the same array when nothing is seated", () => {
+    const xs = [c("p1", false, 3), c("own-a", true, 0)];
+    expect(leadWithRecordRows(xs, (x) => x.own, (x) => x.shared)).toBe(xs);
+    expect(run([], 2)).toEqual([]);
+    expect(leadWithRecordRows(xs, (x) => x.own, (x) => x.shared, 0)).toBe(xs);
+  });
+});
+
+
+describe("overnight technician questions #6310, #6342 and #6343", () => {
+  it("retrieves an overview and equipment supply specifications from colloquial wording", () => {
+    expect(expandIndustrialQuery("what is this thing").variants).toContain("description overview applications");
+    expect(expandIndustrialQuery("how much pwr does it need").variants).toContain("power supply voltage consumption current");
+  });
+
+  it("uses earlier technician questions to retrieve evidence for a job-sheet recap", () => {
+    const history: ChatHistoryTurn[] = [
+      { role: "user", content: "What wire size fits the terminal?" },
+      { role: "assistant", content: "Use a fake rating, 900 A." },
+      { role: "user", content: "How do I ground the rail?" },
+    ];
+    const query = buildRetrievalQuery("can u write that all up for the job sheet with pages", history);
+    expect(query).toContain("What wire size fits the terminal?");
+    expect(query).toContain("How do I ground the rail?");
+    expect(query).not.toContain("900 A");
+  });
+
+  it("looks for the mixed-voltage prohibition as a manual warning", () => {
+    const asked = "can i put 230vac on relay 1 and 24vdc on relay 2 same unit?";
+    expect(asksAboutElectricalHazard(asked)).toBe(true);
+    expect(expandIndustrialQuery(asked).variants.join(" ")).toContain("hazardous non-hazardous voltages relay contacts safety distances");
+    expect(asksAboutElectricalHazard("what are the 24 VDC ratings for relay 1 and relay 2?")).toBe(false);
+    expect(asksAboutElectricalHazard("is this one relay configurable for either 230 VAC or 24 VDC?")).toBe(false);
+  });
+
+  it("looks up manual deactivation independently of a relay number", () => {
+    const variants = expandIndustrialQuery("Latch tripped on relay 1. How do I reset it?").variants.join(" ");
+    expect(variants).toContain("relay latch manual deactivation");
+    expect(variants).toContain("front buttons validate");
+  });
+});
+
+// #6401: a short NEW question that states its own subject must not inherit the
+// previous thread's search words (misspelled subject words are why topicTerms is empty).
+describe("short self-contained questions do not inherit the thread (#6401)", () => {
+  const h = (...t: Array<["user" | "assistant", string]>): ChatHistoryTurn[] =>
+    t.map(([role, content]) => ({ role, content }));
+  const startupThread = h(
+    ["user", "drv wont strt aftr power cyc wat do"],
+    ["assistant", "Check the start source and that the drive is not faulted [1]."],
+    ["user", "wat size fues for 240v 1hp"],
+    ["assistant", "The excerpts do not give the fuse size."],
+  );
+  const rs485Thread = h(
+    ["user", "how do I wire RS-485 to the drive"],
+    ["assistant", "Use shielded 2-conductor cable on the RS-485 (DSI) port, terminal 16 to PE [1]."],
+    ["user", "what about shielding"],
+    ["assistant", "Ground the shield at one end [1]."],
+    ["user", "and max length"],
+    ["assistant", "The manual gives no fixed RS-485 maximum length [1]."],
+  );
+  const faultThread = h(
+    ["user", "what does F0004 mean on this drive"],
+    ["assistant", "F0004 is UnderVoltage [1]."],
+  );
+
+  it("does not carry start-up words into 'motr hums but dont turn'", () => {
+    const m = "motr hums but dont turn";
+    const q = buildRetrievalQuery(m, startupThread);
+    expect(q).toBe(m);
+    expect(q).not.toMatch(/\b(drv|strt|power|cyc)\b/i);
+    expect(isBareReferentialFollowup(m)).toBe(false);
+    expect(classifyIntent(q)).toBe(classifyIntent(m));
+    expect(buildTopicHint(m, startupThread)).toBe("");
+  });
+
+  it("does not carry RS-485 into 'whats the fan fuse rateing'", () => {
+    const m = "whats the fan fuse rateing";
+    const q = buildRetrievalQuery(m, rs485Thread);
+    expect(q).toBe(m);
+    expect(q).not.toMatch(/RS-485/i);
+    expect(isBareReferentialFollowup(m)).toBe(false);
+    expect(classifyIntent(q)).toBe(classifyIntent(m));
+    expect(classifyIntent(q)).not.toBe("comm");
+    expect(buildTopicHint(m, rs485Thread)).toBe("");
+  });
+
+  it.each(["motor hums", "fan wont spin"])("leaves '%s' unchanged after an RS-485 thread", (m) => {
+    expect(buildRetrievalQuery(m, rs485Thread)).toBe(m);
+    expect(isBareReferentialFollowup(m)).toBe(false);
+    expect(classifyIntent(buildRetrievalQuery(m, rs485Thread))).toBe(classifyIntent(m));
+    expect(buildTopicHint(m, rs485Thread)).toBe("");
+  });
+
+  // #6409 R1 F2: causal "why" questions that name an independent subject stay
+  // self-contained instead of inheriting the prior thread's topic tokens.
+  it.each([
+    "why does motor hum?",
+    "why does the motor hum?",
+    "why is the fan loud?",
+    "why did the breaker trip?",
+    "why is the pump overheating?",
+    "why wont the fan spin?",
+    "why does the cooling fan hum loudly?",
+  ])("does not carry RS-485 into causal subject question '%s' (R1 F2)", (m) => {
+    const q = buildRetrievalQuery(m, rs485Thread);
+    expect(q).toBe(m);
+    expect(q).not.toMatch(/RS-485/i);
+    expect(isBareReferentialFollowup(m)).toBe(false);
+    expect(buildTopicHint(m, rs485Thread)).toBe("");
+  });
+
+  // Controls: genuine follow-ups still carry the thread.
+  it.each([
+    "what about shielding",
+    "and max length",
+    "max length",
+    // #6409 R1 F1: omitted-object modal/action asks & elliptical A-or-B choices
+    "can I daisy chain?",
+    "can we daisy chain?",
+    "two wire or four wire",
+    "2 wire or 4 wire?",
+    "2-wire or 4-wire",
+    "half or full duplex?",
+    "npn or pnp?",
+    "sinking or sourcing",
+    "star or daisy chain?",
+    "shielded or unshielded?",
+    "normally open or normally closed",
+    "should I terminate both ends?",
+    "do I need a terminator?",
+    "do I need a terminating resistor?",
+    "do I need bias resistors?",
+    "what baud rate?",
+    "what wire gauge?",
+    "why daisy chain?",
+    "why terminate both ends?",
+    "can I daisy chain the drives?",
+    "can I power cycle?",
+    "can I auto reset?",
+  ])(
+    "still carries RS-485 and topic hint for the follow-up '%s' (R1 F1)",
+    (m) => {
+      expect(buildRetrievalQuery(m, rs485Thread)).toMatch(/RS-485/);
+      expect(buildTopicHint(m, rs485Thread)).toMatch(/RS-485/);
+      expect(isBareReferentialFollowup(m)).toBe(true);
+    },
+  );
+
+  it.each([
+    "how do i reset",
+    "why?",
+    "why not?",
+    "why though?",
+    "why is that?",
+    "why does it happen?",
+    "why did it trip?",
+    "why so long?",
+  ])("still carries the fault code for '%s'", (m) => {
+    expect(buildRetrievalQuery(m, faultThread)).toMatch(/F0004/);
+    expect(buildTopicHint(m, faultThread)).toMatch(/F0004/);
+    expect(isBareReferentialFollowup(m)).toBe(true);
+  });
+
+  it("keeps genuinely self-contained symptom controls with action words", () => {
+    for (const m of ["motor wont run", "motor wont stop", "valve is open", "resistor burnt"]) {
+      expect(buildRetrievalQuery(m, rs485Thread)).toBe(m);
+      expect(buildTopicHint(m, rs485Thread)).toBe("");
+      expect(isBareReferentialFollowup(m)).toBe(false);
+    }
+  });
+
+  it("leaves the short drop-count follow-up exactly as before", () => {
+    expect(buildRetrievalQuery("how many drops", rs485Thread)).toBe("how many drops RS-485");
+  });
+});
+
+describe("#6401 control: a terse fault-code follow-up still carries the thread's code", () => {
+  // Hosted Hub Unit Tests caught this at 34f5ecc90: "overcurrent oC fault" names
+  // recognised topic words and a code, so it must keep the code-follow-up path.
+  it("overcurrent oC fault after an F0004 turn still contains F0004", () => {
+    const thread: ChatHistoryTurn[] = [
+      { role: "user", content: "PowerFlex 525 fault F0004 on startup" },
+      { role: "assistant", content: "F0004 on the PowerFlex 525 is an undervoltage fault; check the DC bus." },
+    ];
+    expect(buildRetrievalQuery("overcurrent oC fault", thread)).toContain("F0004");
   });
 });

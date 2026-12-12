@@ -356,13 +356,20 @@ approved:
       FROM knowledge_entries
              WHERE ${where.join(" AND ")}
              GROUP BY source_url
-  "mira-hub/src/capabilities/manual-acquisition.ts:112":
+  "mira-hub/src/capabilities/manual-acquisition.ts:179":
     approved_classification: TENANT-ONLY
-    query_sha256: "b9cd5919d2433cbc64fa32f99515bb3c476081e62f6541b2e70e300e99dca43e"
-    reason: "chunksForDoc (moved verbatim from the nameplate confirm route to the shared manual-acquisition capability, #4118 — same query, same callers plus the background notebook search): the applicability assessor reads ONLY the caller's own uploaded document's chunks by (tenant_id, doc_id) under withTenantContext RLS, ordered by chunk_index, to prove the discovered manual actually covers the recognized component. Pure-tenant is the security property: it must never read another tenant's doc, and shared OEM rows are not confirm targets (no per-tenant doc_id flow reaches them). Same doctrine as retrieveNodeChunks above; a read failure returns null (retried later — Codex #4118 r13), never a false verified."
+    query_sha256: "090892734b9a8d72c0c41960f8f38d8157bf124aeec653fba75c31b0abb2b351"
+    reason: "chunksForDoc (#4118): under withTenantContext RLS, the applicability check reads only the caller's uploaded document by tenant_id and doc_id. The reviewed coverage page is sorted first within the same bounded sample. It cannot change the eligible rows, expose other tenants, or admit shared corpus rows. A read failure returns null and is retried."
     query_snippet: |
       FROM knowledge_entries
           WHERE tenant_id = $1 AND doc_id = $2::uuid
+  "mira-hub/src/capabilities/manual-acquisition.ts:219":
+    approved_classification: TENANT-ONLY
+    query_sha256: "fb54f7a3575dc0c4c9979302d80517883e9d65b16dfe66281a3d779fab1253f9"
+    reason: "LINE MOVE 2026-11-12 (#5429 Phase 1 tip, Gate 7 cheap-lane r5 HIGH, :208->:214; hash UNCHANGED because the checker's hashed context begins at this FROM line): the aggregate above it is now count(DISTINCT coalesce(source_page, -1)) so a glyph-bearing chunk with a NULL page counts as one unreadable page, matching assessCompleteness's own Set; the FROM/WHERE (tenant_id = $1 AND doc_id = $2::uuid AND content ~ $3) is byte-identical, re-reviewed TENANT-ONLY. ORIGINAL: countUnreadablePagesDocumentWide (Phase 1 PR-3 #5425 via Codex r1 F3 on #5429): a count(DISTINCT source_page) of the caller's OWN uploaded document's chunks whose text holds a digit-glyph-digit sequence, by (tenant_id, doc_id) under withTenantContext RLS — the completeness verdict's unreadable-page count must cover the whole document, not the first 80 chunks the assessor reads. Same scope and doctrine as chunksForDoc at :112 directly above: pure-tenant is the security property (never another tenant's doc), shared OEM rows are not acquisition targets (no per-tenant doc_id flow reaches them), and the read returns one integer, no row content. A read failure returns null and the acquisition is retried later, never marked ready."
+    query_snippet: |
+      FROM knowledge_entries
+          WHERE tenant_id = $1 AND doc_id = $2::uuid AND content ~ $3
   "mira-hub/src/app/api/namespace/node/[id]/chat/route.ts:309":
     approved_classification: TENANT-ONLY
     query_sha256: "5209062084e5e805827bd726ab6a33b5d79ffdcc54f86593ba652d50beec82e6"
@@ -473,18 +480,73 @@ approved:
               WHERE tenant_id = $1
                 AND ($2::text IS NOT NULL)
                 AND ingest_route = 'v2'
-  "mira-hub/src/lib/manual-rag.ts:1458":
+  "mira-hub/src/lib/manual-rag.ts:2131":
     approved_classification: TENANT-ONLY
-    query_sha256: "4a19a05da7838acfb04a41ded6cfbf728c2d6beaea014b9ebba061830b8f535b"
-    reason: "RE-APPROVED 2026-10-21 (#4597): the only change in this context is the IDF sum, now `sum(...::numeric)` for an exact, row-order-independent score; the scope predicates were re-read and are unchanged (tenant_id=$1, ingest_route='v2', the same approval/node/doc clauses). NEW (#4513, flag NOTEBOOK_LEXICAL_V2 default off; spec docs/specs/notebook-retrieval-idf-scoring.md): retrieveNodeChunks IDF-sum lexical pass. The `scope` CTE reads ONLY the BM25 pass's pure-tenant scope: tenant_id=$1, ingest_route='v2', and the SAME ${approvalClauseMain} / ${nodeClauseMain} / ${docClause} fragments at the SAME parameter positions ($3 node ids, $4 LIMIT, $5 validated doc scope, $6 server-derived confirmed set) as the ts_rank_cd pass it replaces under the flag. N and df are computed over this CTE only, so no out-of-scope row can shift a score. Node-attached uploads are the caller's own private rows, so this is a pure-tenant surface, not the OEM hybrid — TENANT-ONLY by the same rule as the BM25 pass and the vector lane (:1399)."
+    query_sha256: "f6a5e38f2870542775eb081e6c45d439959e7a418a8738880d89c025bd9344e3"
+    reason: "HASH MIGRATION 2026-11-12 (#5429 Phase 1 tip, Gate 7 cheap-lane r4 HIGH: unresolved table lines withheld from a bound record, :1894->:1907): the idfSql final SELECT list gained `metadata->'table_unqualified' AS table_unqualified` beside table_models (read only by admit()'s per-chunk exclusion); the `scope` CTE and every WHERE predicate are byte-identical, re-reviewed TENANT-ONLY. HASH MIGRATION 2026-11-12 (#5424 Phase 1 PR-2, look-alike table exclusion, :1490->:1894): the idfSql final SELECT list gained `metadata->'table_models' AS table_models` (read only by admit()'s per-chunk table-model exclusion); the `scope` CTE and every WHERE predicate are byte-identical (tenant_id=$1, ingest_route='v2', the same approval/node/doc clauses), re-reviewed TENANT-ONLY. HASH MIGRATION 2026-10-29 (#4979, :1458->:1490): the idfSql SELECT list gained `tsvector_to_array(content_tsv) AS lexemes` (read by the flag-off rerank only); the scope CTE and every WHERE predicate are byte-identical, re-reviewed TENANT-ONLY. RE-APPROVED 2026-10-21 (#4597): the only change in this context is the IDF sum, now `sum(...::numeric)` for an exact, row-order-independent score; the scope predicates were re-read and are unchanged (tenant_id=$1, ingest_route='v2', the same approval/node/doc clauses). NEW (#4513, flag NOTEBOOK_LEXICAL_V2 default off; spec docs/specs/notebook-retrieval-idf-scoring.md): retrieveNodeChunks IDF-sum lexical pass. The `scope` CTE reads ONLY the BM25 pass's pure-tenant scope: tenant_id=$1, ingest_route='v2', and the SAME ${approvalClauseMain} / ${nodeClauseMain} / ${docClause} fragments at the SAME parameter positions ($3 node ids, $4 LIMIT, $5 validated doc scope, $6 server-derived confirmed set) as the ts_rank_cd pass it replaces under the flag. N and df are computed over this CTE only, so no out-of-scope row can shift a score. Node-attached uploads are the caller's own private rows, so this is a pure-tenant surface, not the OEM hybrid — TENANT-ONLY by the same rule as the BM25 pass and the vector lane (:1399)."
+    hash_migration: "2026-12-05 (#6307 / PR #6339, :2006->:2131): projected `metadata->>'chunk_index' AS page_chunk_order` in SELECT list for deterministic within-page chunk ordering; scope CTE, WHERE predicates, and bound parameters are byte-identical. Previous approved SHA256 30c6a47c2459ba417b74d84ff7757353364b052af822291d656f64ed30de2400 retained. #5503 runtime review: exact header proof is now projected as metadata.table_header beside table_scope; only this SELECT projection differs from cd4c0bae. WHERE scopes and parameters remain normalized byte-identical. Previous approved context SHA256 3a368c1634e87edc97b86b7c204291a0fcb3e78087ef11be564f5ee2b9c105cd; earlier migrations retained below. #5503 / PR #5510: reviewed 1907 -> 2005; the only normalized-context change is the SELECT projection metadata.table_scope, consumed by the existing per-chunk admission predicate. Tenant, v2 route, approved-source/node/document predicates and bound parameters are unchanged. Original context SHA256 6d117824bfdf8b7b69aaea6ed6af06bf2786215e056014d2fe88068405f16dca retained here. No visibility expansion or checker change."
   "mira-hub/src/lib/manual-rag.ts:1485":
     approved_classification: TENANT-ONLY
     query_sha256: "38ede17090d609673dcb6b633683ec7064c6488077454c8ce74d3c7897df0e9c"
     reason: "NEW (#4513, flag NOTEBOOK_LEXICAL_V2 default off; spec docs/specs/notebook-retrieval-idf-scoring.md): retrieveNodeChunks IDF-sum lexical pass. Final select joins knowledge_entries back to the `scored` CTE by primary key; every id in `scored` comes from the tenant-scoped `scope` CTE, and the explicit `knowledge_entries.tenant_id = $1` repeats the tenant predicate as defence in depth. Never widens scope beyond the BM25 pass. TENANT-ONLY, pure-tenant node-attachment surface."
-  "mira-hub/src/lib/manual-rag.ts:1519":
+  "mira-hub/src/lib/manual-rag.ts:2188":
     approved_classification: TENANT-ONLY
-    query_sha256: "38ede17090d609673dcb6b633683ec7064c6488077454c8ce74d3c7897df0e9c"
-    reason: "NEW (#4513, flag NOTEBOOK_LEXICAL_V2 default off; spec docs/specs/notebook-retrieval-idf-scoring.md): retrieveNodeChunks IDF-sum lexical pass. Same final select as the entry above (the checker reports the join's second line separately); the correlated document_heading subquery it carries is the one already allowlisted for the BM25 pass. TENANT-ONLY, pure-tenant node-attachment surface."
+    query_sha256: "8141e07c117057fdcf0f07eda1f22637b728f14b7fb708a9dc54a80d44294836"
+    reason: "HASH MIGRATION 2026-11-12 (#5429 Phase 1 tip, Gate 7 cheap-lane r4 HIGH: unresolved table lines withheld from a bound record, :1950->:1963): the rareTermSql final SELECT list gained `metadata->'table_unqualified' AS table_unqualified` beside table_models (read only by admit()'s per-chunk exclusion); the `scope` CTE and every WHERE predicate are byte-identical, re-reviewed TENANT-ONLY. HASH MIGRATION 2026-11-12 (#5424 Phase 1 PR-2, look-alike table exclusion, :1545->:1950): the rareTermSql final SELECT list gained `metadata->'table_models' AS table_models` (read only by admit()'s per-chunk table-model exclusion); the `scope` CTE and every WHERE predicate are byte-identical, re-reviewed TENANT-ONLY. HASH MIGRATION 2026-10-29 (#4979, :1519->:1545): SELECT list gained `tsvector_to_array(content_tsv) AS lexemes`; the join and the explicit tenant predicate are byte-identical, re-reviewed TENANT-ONLY. NEW (#4513, flag NOTEBOOK_LEXICAL_V2 default off; spec docs/specs/notebook-retrieval-idf-scoring.md): retrieveNodeChunks IDF-sum lexical pass. Same final select as the entry above (the checker reports the join's second line separately); the correlated document_heading subquery it carries is the one already allowlisted for the BM25 pass. TENANT-ONLY, pure-tenant node-attachment surface."
+    hash_migration: "2026-12-05 (#6307 / PR #6339, :2062->:2188): projected `metadata->>'chunk_index' AS page_chunk_order` in SELECT list for deterministic within-page chunk ordering; scope CTE, WHERE predicates, and bound parameters are byte-identical. Previous approved SHA256 32183df986fe45278532be95fb47878d93445c694de6a2edab1101d0422c2913 retained. #5503 runtime review: exact header proof is now projected as metadata.table_header beside table_scope; only this SELECT projection differs from cd4c0bae. WHERE scopes and parameters remain normalized byte-identical. Previous approved context SHA256 227d5b5ea931c3d3bd1e4164f1c80729de502737a04800940903556e9393d23b; earlier migrations retained below. #5503 / PR #5510: reviewed 1963 -> 2061; the only normalized-context change is the SELECT projection metadata.table_scope, consumed by the existing per-chunk admission predicate. Tenant, v2 route, approved-source/node/document predicates and bound parameters are unchanged. Original context SHA256 e706957bf04b5626071469dec357c83a3cd1c7c87077e5719a1c6479dc4f3b3e retained here. No visibility expansion or checker change."
+  "mira-hub/src/lib/manual-rag.ts:1575":
+    approved_classification: TENANT-ONLY
+    query_sha256: "d38d7e923b479cd9edbf1d89ba3ab99060dfe1e1915189c2378dc3f001e42bae"
+    reason: "NEW (#4979, T-1 forum ranking, flag-off only): rareTermSql — the rare-term recall lane's final SELECT. Its `scope` CTE and this SELECT both read the SAME pure-tenant scope as the retrieveNodeChunks BM25 pass (:1108) and exact-token lane (:1163): tenant_id=$1, ingest_route='v2', and the same ${approvalClauseMain}/${nodeClauseMain}/${docClause} (or the exact lane's ${approvalClauseExact}/${nodeClauseExact}/doc clause) fragments at the same parameter positions. Node attachments are the caller's own private uploads, so this is a pure-tenant surface, not the OEM hybrid — TENANT-ONLY by the same rule. It adds candidates ranked by cover density over the question's rare lexemes; every row still passes admit() before entering the pool."
+  "mira-hub/src/lib/manual-rag.ts:2457":
+    approved_classification: TENANT-ONLY
+    query_sha256: "132c5e2a11f1cf368563f02f6fdfd65425095059a66b7b1add257fa56ab6de7d"
+    hash_migration: "B10-CI / #6357: GS10 query-expansion lines moved the prior context boundary outside the checker's 50-line lookback. Compared the complete code-selectivity SQL and bound tenant, route, node, document and approval predicates against main. They are byte-identical. Prior context SHA256 f077ab7014b149c0dbf4396d415593d5d814a5861f6792cb87338d495af4f7bf."
+    reason: "HASH MIGRATION (query-rewrite PR #5003, 2026-10-30, twice): the query is unchanged; its line moved 1685 -> 1701 and the comment above it (inside the checker's 50-line context window) was corrected once more, so the context hash was recomputed; the SQL text is byte-identical because the rewrittenQuery variant and its comment were inserted above it. NEW (#4979, T-1 forum ranking, flag-off only): code-selectivity count — per whole-token pattern, how many chunks IN SCOPE contain it. A correlated count subquery over the SAME pure-tenant scope as the retrieveNodeChunks BM25 pass (:1108) and exact-token lane (:1163): tenant_id=$1, ingest_route='v2', and the same ${approvalClauseMain}/${nodeClauseMain}/${docClause} (or the exact lane's ${approvalClauseExact}/${nodeClauseExact}/doc clause) fragments at the same parameter positions. Node attachments are the caller's own private uploads, so this is a pure-tenant surface, not the OEM hybrid — TENANT-ONLY by the same rule. It returns a count only (no content), used to drop a 'code' that names the product (>4 chunks and >5% of the scope) before the whole-token lane runs; it never admits a row."
+  "mira-hub/src/lib/manual-rag.ts:1708":
+    approved_classification: TENANT-ONLY
+    query_sha256: "dee656cf94155590b027157cfdb55518b25950383359bd299e7fc64b2b060df4"
+    reason: "HASH MIGRATION (query-rewrite PR, 2026-10-30): unchanged query, line moved 1692 -> 1708 (see the code-selectivity count above). NEW (#4979, T-1 forum ranking, flag-off only): code-selectivity scope size — count(*) over the same tenant/node/doc/approval scope as the entry above (:1701), the denominator for the >5% rule. Count only, no content; TENANT-ONLY by the same rule."
+  "mira-hub/src/lib/manual-rag.ts:2128":
+    approved_classification: TENANT-ONLY
+    query_sha256: "7c42969a5118f63398a8adb2ce8857250267013947907b031300c3c3ca287e21"
+    reason: "NEW (#4979, T-1 forum ranking, flag-off only): question-IDF table — the `scope` CTE reads the SAME pure-tenant scope as the retrieveNodeChunks BM25 pass (:1108) and exact-token lane (:1163): tenant_id=$1, ingest_route='v2', and the same ${approvalClauseMain}/${nodeClauseMain}/${docClause} (or the exact lane's ${approvalClauseExact}/${nodeClauseExact}/doc clause) fragments at the same parameter positions. Node attachments are the caller's own private uploads, so this is a pure-tenant surface, not the OEM hybrid — TENANT-ONLY by the same rule. It yields per-lexeme document frequency and the scope size (numbers only) for the rerank's coverage feature; no content leaves the query and no row is admitted by it."
+    hash_migration: "#5294: reviewed full scope/heading context after adding doc_id/page projection and same-document later-page cover predicate. Tenant, ingest route, approval/node/doc clauses and bound parameter positions are unchanged. No corpus visibility expansion; the new EXISTS only narrows cover-word classification. Old context ca93aab02d6d14c1c6e20f1d45767901d37940b42ee1eec599a1d03527996578 is retained here for audit."
+  "mira-hub/src/lib/manual-rag.ts:2139":
+    approved_classification: TENANT-ONLY
+    query_sha256: "53da2df19dda21e22cf254c55b0576b3c70cc47b2ae250f596bf78a0b793be07"
+    reason: "NEW (#4979, T-1 forum ranking, flag-off only): question-IDF table — the `heading` CTE reads the first chunk (left(content, 2000)) of each document in the SAME tenant/node/doc/approval scope as :2128, so cover-page words (brand, product, 'User Manual') can be left out of the IDF table. Same predicates, same parameter positions; the text is only tokenised into lexemes, never returned or cited. TENANT-ONLY by the same rule."
+    hash_migration: "#5294: reviewed full heading/hlex context with added doc_id/page projection and same-document later-page EXISTS. Approval/node/doc/tenant predicates and parameters unchanged; a single-page reading is no longer classified as a manual cover. Old context 515f57198d852f4251ed2d38850283306df25dda25c8a9f70a503a47fb94ef8c retained for audit."
+  "mira-hub/src/lib/manual-rag.ts:2228":
+    approved_classification: TENANT-ONLY
+    query_sha256: "e455019dd3de21c83da3f99de210a4ee903027a15074a1959f89ab613fa9d187"
+    reason: "NEW (#5369, an attached manual is not automatically an applicable one): the cover pre-pass of retrieveNodeChunks. It reads the FIRST chunk (DISTINCT ON (doc_id), left(content, 2000)) of each selected manual the lexical/exact passes returned no passage from, so that manual is still judged by its cover and a refusal's reason does not depend on what the search happened to find. Pure-tenant surface by the same rule as the BM25 pass (:1108) and the exact-token lane (:1163): tenant_id=$1 (the caller), ingest_route='v2', the same approved-source predicate (approvedSourceFilterSql, its doc-id set bound at $3 only when the approval gate admits one), and doc_id = ANY($2) where $2 is a SUBSET of the caller's selected documents. It runs ONLY when opts.validatedDocScope is true (docScopeOnly), i.e. inside the notebook chat after validateChatSources has proven every doc id is the caller's own and linked to this notebook; it carries no node clause because that validated selection is the scope, and it is strictly narrower than a bare tenant scope (same tenant AND selected docs AND v2 AND approved). These are the caller's private uploads, so hiding the shared OEM corpus is the intended behaviour, not bug class #1761. The rows are passed to admit() for its side effect only (the return value is discarded): they can mark a manual inapplicable, never add a passage to the pool, a citation, or the returned ManualChunk list. Covered by wrong-manual.test.ts (bench-project rows) and attached-is-not-applicable.route.test.ts."
+    query_snippet: |
+      FROM knowledge_entries
+        WHERE tenant_id = $1
+          AND doc_id::text = ANY($2::text[])
+          AND ingest_route = 'v2'
+  "mira-hub/src/lib/manual-rag.ts:1749":
+    approved_classification: TENANT-ONLY
+    query_sha256: "e4e8489e42987dbbd0863195debeaf14dd9fcd5fdb1e4f154d4fe03236b60d00"
+    reason: "NEW (#5389 review round 1, who wrote a photo-shaped document): the document-origin lookup in proveOrigins. A document whose first line is the product's own photo-OCR opener is read as a photo reading only when the product's OCR writer marked its passages (metadata.derived_from = 'photo_ocr', set in code by POST /api/files and never from file content); this read asks whether that mark exists. Pure-tenant by intent: tenant_id=$1 is the caller, and $2 is only doc ids that the retrieval passes of this same call just returned to this caller, so it can never widen what the caller sees. It returns doc ids and a constant, never content, a passage or a citation; its only effect is to let admit() read an already-returned document by its body instead of its cover. A mark written by another tenant must NOT vouch for a document (cv101-photo-recall.integration.test.ts pins that over real SQL), so adding the shared-corpus branch (is_private = false) here would be the defect, not the fix for bug class #1761. A failed or empty lookup leaves the document judged by its cover (fail closed). Covered by photo-document-origin.test.ts, photo-document-origin.vector-lane.test.ts, wrong-manual.test.ts rows X-47..X-54 and the cv101 real-SQL cases."
+    query_snippet: |
+      FROM knowledge_entries
+        WHERE tenant_id = $1
+          AND doc_id = ANY($2::uuid[])
+          AND ingest_route = 'v2'
+  "mira-hub/src/lib/__tests__/manual-rag-optional-reads.integration.test.ts:28":
+    approved_classification: TENANT-ONLY
+    query_sha256: "2f42be93066b7cff58ca9e5fce1de92b00f526fe3f3a8a14152333ab36f1f22b"
+    reason: "Integration test fixture cleanup (disposable Postgres only, TEST_DATABASE_URL + MIRA_TEST_DB_CONFIRM): deletes the test tenant's own seeded node-attachment rows before seeding. Not a product read path."
+  "mira-hub/src/lib/__tests__/manual-rag-optional-reads.integration.test.ts:42":
+    approved_classification: TENANT-ONLY
+    query_sha256: "4cb5f8037e50c0d741cae67cd0c990e6867907e18d47e56e5f95205e45f7fa41"
+    reason: "Integration test fixture cleanup (disposable Postgres only): deletes the test tenant's own seeded rows after the suite. Not a product read path."
+  "mira-hub/scripts/backfill-page-labels.ts:107":
+    approved_classification: TENANT-ONLY
+    query_sha256: "9d7a8532bedf59899c0310b5e824d44e96e439f39175f5f0158b13edba54f076"
+    reason: "NEW (#4508, PDF printed page labels): an operator-run CLI that reads ONE document's own node-attachment chunks (tenant_id = $1 AND doc_id = $2 AND ingest_route = 'v2' AND source_type = 'node_attachment') to plan a metadata.page_label backfill from a local copy of that PDF. Pure-tenant surface by the same rule as repair-garbled-chunks.ts: node attachments are per-tenant uploads (is_private = true at write, #1903), so the is_private hybrid filter does NOT apply; adding is_private = false would select the shared OEM corpus, which this script must never touch. DRY-RUN unless BOTH PAGE_LABEL_BACKFILL=1 and --apply are given; it refuses the document unless its sha256 equals hub_uploads.content_sha256 (no recorded hash = refused) and every stored row's text is on its recorded page of the local PDF; its UPDATE re-asserts tenant_id and only adds page_label where none exists, in one transaction. Not a retrieval/citation path."
   "mira-hub/scripts/repair-garbled-chunks.ts:67":
     approved_classification: TENANT-ONLY
     query_sha256: "e9cbc91a77a576d679e2961c08089c817bf2347efc4234c5a1c8ea6e6b7b44b3"
@@ -1376,3 +1438,217 @@ approved:
                ON k.doc_id = s.doc_id
               AND k.tenant_id = s.tenant_id
        WHERE s.tenant_id = $1::uuid
+  "mira-hub/src/lib/manual-rag.ts:2496":
+    approved_classification: TENANT-ONLY
+    query_sha256: "c65e84b944a74b413eba2080695196810bc035773ab641a9d2c6ddb87e3df83a"
+    reason: "NEW (#4509, the cited manual's own safety warning shown first): retrieveCitedPageChunks — reads the rest of each notebook page the answer CITES, so a page's WARNING in a chunk top-K retrieval left out still reaches the safety notice. Same pure-tenant scope as the retrieveNodeChunks BM25 pass (:1108): tenant_id=$1, ingest_route='v2', and the SAME approvedSourceFilterSql predicate retrieval uses (verified rows, or the caller's own private approved docs bound at $6). Each page is pinned to the exact (doc_id, source_url, page) tuple of a chunk retrieval already admitted ($2-$4), so it can never widen what the turn may read beyond pages the answer cites; only statement-candidate chunks ($5 regex) in id-keyset batches of 200 under a 3s statement timeout. Node attachments are the caller's own uploads — TENANT-ONLY by the same rule as :1108."
+    query_snippet: |
+      FROM knowledge_entries
+              WHERE tenant_id = $1
+                AND ingest_route = 'v2'
+  "mira-hub/src/capabilities/manual-safety-chapter.ts:141":
+    approved_classification: TENANT-ONLY
+    query_sha256: "37dfe2c276b61675f0036eacf39c3aeb5d232b5130efac37555b29fea423c2b2"
+    reason: "NEW (#4508 / PR #5056): chapterStarts document-level lookup for the manual's own 'chapter Safety on page N' cross-reference. Pure-tenant surface, same rule as retrieveNodeChunks (manual-rag.ts:1108): tenant_id=$1, ingest_route='v2', doc_id = ANY($2) where $2 is ONLY doc ids retrieval already returned for this turn (never caller-supplied), plus the same approvedSourceFilterSql clause retrieval uses (bound as $4 only when MIRA_ENFORCE_APPROVED_RETRIEVAL is on). Runs only on the notebook non-OEM path, so the shared OEM corpus is excluded by design (not the is_private hybrid). Read-only, SET LOCAL statement_timeout 2s, DISTINCT ON (doc_id) one row per already-admitted document; it cannot reach another tenant's rows or a document retrieval did not admit."
+    query_snippet: |
+      FROM knowledge_entries
+            WHERE tenant_id = $1
+              AND ingest_route = 'v2'
+  "mira-hub/src/capabilities/manual-safety-chapter.ts:180":
+    approved_classification: TENANT-ONLY
+    query_sha256: "ce599cb798a1b7f5908642af90653557d1fc6aad4b62371ab716dbf7b2fa80c5"
+    reason: "NEW (#5059, replaces the r2/r3 header read): resolveStarts finds the one PDF page whose stored metadata.page_label equals the printed Safety chapter page the manual refers to (labels are the PDF's own /PageLabels, saved at ingest by #5065). Returns only doc_id with min/max page per document (GROUP BY doc_id), never content. Pure-tenant surface, same rule as retrieveNodeChunks (manual-rag.ts): tenant_id=$1, ingest_route='v2', doc_id limited to documents retrieval already admitted for this turn, plus the same approved-source predicate retrieval uses when the gate is on. Node attachments are per-tenant uploads (is_private=true at write), so the is_private hybrid filter does not apply; adding is_private=false would read the shared OEM corpus, which this lookup must never do."
+  "mira-hub/src/capabilities/manual-safety-chapter.ts:245":
+    approved_classification: TENANT-ONLY
+    query_sha256: "1533f0cd180d7f5b8c9eb3a5c70e58da8148bb113f5ca001374c47494096fb0e"
+    reason: "NEW (#4508 / PR #5056): readChapterRows reads the referenced Safety chapter pages. Pure-tenant surface, same rule as retrieveNodeChunks (manual-rag.ts:1108): tenant_id=$1, ingest_route='v2', the same approvedSourceFilterSql clause retrieval uses (bound as $9 only when the approval gate is on), and (doc_id, source_url, page) IN unnest($2,$3,$4) where every tuple is built from documents retrieval already returned this turn and a page span of 4 from the manual's own cross-reference. Ranked per page by ROW_NUMBER and capped at $8 (40) rows per page; SET LOCAL statement_timeout 3s; read-only. It cannot reach another tenant's rows, another document, or a page outside the admitted tuples; the shared OEM corpus is excluded by design on this notebook non-OEM path. HASH MIGRATION (#5059 Codex r1 F1): the keyword filter was removed (a split page's continuation chunks carry no keyword) and chunk_index ordering was added; params renumbered; the tenant, route, approval and admitted-tuple predicates are unchanged, so the scope is identical."
+    query_snippet: |
+      FROM knowledge_entries
+          WHERE tenant_id = $1
+            AND ingest_route = 'v2'
+  "mira-hub/src/capabilities/bench-components/store.ts:449":
+    approved_classification: TENANT-ONLY
+    query_sha256: "bbd493fb500b78a9be2028521f4b2f086ab333a43bbe5442dcf446190974a85f"
+    reason: "NEW (PR #5504, bench components): readDocumentHeadings reads each attached document's opening text (the same cover manual-rag.ts documentHeadingSql reads, allowlisted at :1084) so the component checklist can list the model numbers a document's cover names. Pure-tenant surface, same rule as retrieveNodeChunks (manual-rag.ts:1108): withTenantContext, tenant_id=$1, ingest_route='v2', doc_id = ANY($2) where $2 is only the doc ids of the notebook's own validated sources (benchState in bench-components/http.ts, passed the route's NotebookSource list). DISTINCT ON (doc_id), left() to 2000 characters. Display only: it never admits a chunk to retrieval, never reaches a citation, and never establishes a component's identity. A document this tenant cannot read has no heading, which the checklist shows as 'not stated', never as a match, so the tenant-only filter can only hide a heading, never widen what anyone sees."
+  "mira-hub/src/capabilities/__tests__/notebook-source-unreadable-pages.test.ts:40":
+    approved_classification: UNFILTERED
+    query_sha256: "981727431a6ba26d154401e972e67cf8d1298d80896a706b52f4bbb960edc0d4"
+    reason: "Not a database read: a regex (/FROM knowledge_entries/.test) routing a MOCK pool's query() to a canned counts row so listSources can run with no connection and no data; the real read is equipment-notebooks.ts:1093 (approved). Phase 1 PR-3 (#5425), unmapped-glyph page count."
+  "mira-hub/src/capabilities/__tests__/notebook-source-unreadable-pages.test.ts:61":
+    approved_classification: UNFILTERED
+    query_sha256: "fcbf1d76698fbbf1803103158b0976db6cfcb75c4c5c31463fee2cef45068b27"
+    reason: "Not a database read: a regex assertion locating listSources' counts SQL in a MOCK client's call log to prove it counts unmapped_glyph pages (DISTINCT source_page). Phase 1 PR-3 (#5425). No connection, no data."
+  "mira-hub/src/capabilities/__tests__/notebook-source-indexing.test.ts:44":
+    approved_classification: UNFILTERED
+    query_sha256: "7c2184ecfc448078de8e49c3a73ce35d7487f9cc09ba9a40506a5220337f0684"
+    reason: "Not a database read: a regex (/FROM knowledge_entries/.test) routing a MOCK pool's query() to a canned counts row so listSources can run with no connection and no data; the real read is equipment-notebooks.ts:1093 (approved). Phase 1 PR-5 (#5426), 'indexing' until every chunk is embedded."
+  "mira-hub/src/lib/node-knowledge-ingest.ts:1095":
+    approved_classification: TENANT-ONLY
+    query_sha256: "53904c41c2b35b4347bc2e3dfc3c548a4e06c47f286c2a5ddf6a1bbfba2c8a01"
+    reason: "NEW (Phase 1 PR-6 #5427, reprocessNodeDocument): version census of ONE node document's chunks on the owner pool — tenant_id = $1::uuid AND doc_id = $2::uuid AND source_type = 'node_attachment'. Node attachments are the caller's own private uploads (is_private = true at write), so this is a pure-tenant surface, not the OEM hybrid — TENANT-ONLY by the same rule as listSources' counts (equipment-notebooks.ts:1093). It only decides no-op vs reprocess (counts and min extraction_version) and returns no row content."
+  "mira-hub/src/lib/node-knowledge-ingest.ts:1185":
+    approved_classification: TENANT-ONLY
+    query_sha256: "66a581b7655a32b146fb789fdef6af784f05258f0b7dbb076739a8e888348fb5"
+    reason: "NEW (Phase 1 PR-6 #5427, reprocessNodeDocument): the DELETE half of the versioned reprocess transaction (the checker's FROM regex matches DELETE FROM; this is a write, not a read). Inside BEGIN…COMMIT it removes exactly this tenant's rows for this doc_id with source_type = 'node_attachment' before the re-extracted rows are inserted. The hybrid law's OR is_private = false would be WRONG here (it would delete shared OEM rows); the pure-tenant predicate is the narrowest and only correct scope."
+  "mira-hub/src/capabilities/__tests__/notebook-source-extraction-version.test.ts:44":
+    approved_classification: UNFILTERED
+    query_sha256: "14db1854f38339533511f4d889d66166fa77c30312db6129366c7134f5db17a2"
+    reason: "Not a database read: a regex (/FROM knowledge_entries/.test) routing a MOCK pool's query() to a canned counts row so listSources can run with no connection and no data; the real read is equipment-notebooks.ts:1093 (approved). Phase 1 PR-6 (#5427), extraction_version shown per document."
+  "mira-hub/src/capabilities/__tests__/notebook-source-extraction-version.test.ts:62":
+    approved_classification: UNFILTERED
+    query_sha256: "252844eb70fd74a517dcccd1e093f2a4b0d07398a17695b58616576ee68fd0dd"
+    reason: "Not a database read: a regex assertion locating listSources' counts SQL in a MOCK client's call log to prove it reads extraction_version. Phase 1 PR-6 (#5427). No connection, no data."
+  "mira-hub/src/capabilities/__tests__/node-document-reprocess.test.ts:69":
+    approved_classification: UNFILTERED
+    query_sha256: "24fe7d12576a5339252bf2b12508771ffa7ef940248d6b5ab7708545bb4acb1a"
+    reason: "Not a database read: a regex routing a MOCK client's query() to the canned version-census row (count(*) … FROM knowledge_entries) so reprocessNodeDocument runs with no connection. Phase 1 PR-6 (#5427); the real read is node-knowledge-ingest.ts:1095 (approved)."
+  "mira-hub/src/capabilities/__tests__/node-document-reprocess.test.ts:70":
+    approved_classification: UNFILTERED
+    query_sha256: "e1000f500b2e7a1f16b94f877abdd69c724e1d777b6cf02b2c5ec7ad934ff09b"
+    reason: "Not a database read: a regex routing a MOCK client's DELETE FROM knowledge_entries to a canned rowCount. Phase 1 PR-6 (#5427); the real statement is node-knowledge-ingest.ts:1185 (approved)."
+  "mira-hub/src/capabilities/__tests__/node-document-reprocess.test.ts:170":
+    approved_classification: UNFILTERED
+    query_sha256: "3895956b8f0d5b817082d2e4d372ea69ae455a55ab59bbc01cee7bb060dd58d2"
+    reason: "Not a database read: a regex classifying the MOCK client's captured statements (BEGIN / DELETE FROM knowledge_entries / INSERT / COMMIT) to prove the delete-then-insert order inside one transaction. Phase 1 PR-6 (#5427). No connection, no data."
+  "mira-hub/src/capabilities/__tests__/node-document-reprocess.test.ts:299":
+    approved_classification: UNFILTERED
+    query_sha256: "d935c2590c1996f377a4c195c39a7ee13bf7167d670e85081c9b533ef388d2ff"
+    reason: "Not a database read: a regex over the MOCK client's call log proving that a sha_mismatch refusal issues no BEGIN, no DELETE FROM knowledge_entries and no INSERT (#5432 fix). Phase 1 PR-6 (#5427). No connection, no data."
+  "mira-hub/src/capabilities/__tests__/node-document-reprocess.integration.test.ts:74":
+    approved_classification: TENANT-ONLY
+    query_sha256: "230b95c65ddf91d200e1e0c804bd989ffa3511ffa86b8adffa408fc6c1e9d7e4"
+    reason: "Integration test (vitest.integration.config.ts, runs only with TEST_DATABASE_URL + MIRA_TEST_DB_CONFIRM=DISPOSABLE): reads back the version census of the rows this test itself wrote for its own tenant + doc_id (tenant_id = $1::uuid AND doc_id = $2::uuid AND source_type = 'node_attachment'). Pure-tenant by construction, mirrors node-knowledge-ingest.ts:1095; not a product surface. Phase 1 PR-6 (#5427)."
+  "mira-hub/src/capabilities/__tests__/node-document-reprocess.integration.test.ts:111":
+    approved_classification: TENANT-ONLY
+    query_sha256: "5f5699657d2f237727ad2e79fc603bd51d235f2e04449b67b97f91b851da071a"
+    reason: "Integration-test afterAll cleanup: DELETE FROM knowledge_entries WHERE tenant_id = the test's own disposable tenant (the checker's FROM regex matches DELETE FROM; this is a write). Disposable DB only (MIRA_TEST_DB_CONFIRM=DISPOSABLE). Phase 1 PR-6 (#5427)."
+  "mira-hub/src/capabilities/__tests__/node-document-reprocess.integration.test.ts:143":
+    approved_classification: TENANT-ONLY
+    query_sha256: "d8e4d3c7a88110744b0bf75b8045da3aae06b6b870153daabd79feabefabb221"
+    reason: "Integration test: reads back the rows this test wrote (tenant_id = $1::uuid AND doc_id = $2::uuid) to assert every reprocessed chunk still carries is_private = true (the write law) and the row form. Disposable DB only; pure-tenant by construction; not a product surface. Phase 1 PR-6 (#5427)."
+
+  "mira-hub/src/lib/__tests__/manual-rag-model-scope.integration.test.ts:777":
+    approved_classification: TENANT-ONLY
+    query_sha256: "2d1a32b455f5c3d82891b75bb8b47a4e76b64e11d7eb356d844b709adc5e4e60"
+    reason: "#5503 / PR #5510: actual-SQL test readback of stored section metadata for its fixed TENANT and pages18/19. Connection-local TEMP knowledge_entries table created in beforeAll, BEGIN/ROLLBACK only; fixture rows private=true. This is deliberately a private-upload test, not a shared OEM surface; no production pool or corpus data."
+
+    hash_migration: "#5503 / PR #5510: same reviewed TEMP-test context moved intact from mira-hub/src/capabilities/__tests__/micro820-section-scope.integration.test.ts:98 to the CI-selected model-scope suite; recomputed source-path-salted hash only. Original SHA256 0f9501f476933194e41253cce6bdc8a7e7a1040bda530239bea4dd023fb6b76c. No query, scope or approval broadening."
+
+  "mira-hub/src/lib/__tests__/manual-rag-model-scope.integration.test.ts:838":
+    approved_classification: TENANT-ONLY
+    query_sha256: "6bcb34ccfe73e0b3fb6d7ec26ffbab59c21759f661cf626524c5c786fcd0fba6"
+    reason: "#5503 / PR #5510: DELETE (reported by the read scanner) re-ingests only fixed TENANT plus DOCUMENT inside a SAVEPOINT in the actual-SQL layout-failure test. Target is the connection-local TEMP knowledge_entries table; finally ROLLBACK TO/RELEASE restores baseline and outer ROLLBACK drops the table. No production deletion, no OEM surface."
+
+    hash_migration: "#5503 / PR #5510: same reviewed TEMP-test context moved intact from mira-hub/src/capabilities/__tests__/micro820-section-scope.integration.test.ts:159 to the CI-selected model-scope suite; recomputed source-path-salted hash only. Original SHA256 eb524687a8dd10d96a0774bfb3ef47118b3c2197e1ef07c4240b1ebd81a6df29. No query, scope or approval broadening."
+
+  "mira-hub/src/lib/__tests__/manual-rag-model-scope.integration.test.ts:845":
+    approved_classification: TENANT-ONLY
+    query_sha256: "f300a41731200d41450fe67e78eeacda131eb980f31b8eb8fc807e4a1958bf53"
+    reason: "#5503 / PR #5510: failure-path test readback of unresolved metadata for fixed TENANT/page19 in the connection-local TEMP knowledge_entries table. BEGIN/ROLLBACK and inner SAVEPOINT only, no production corpus access; deliberately tests private-upload isolation, not shared OEM visibility."
+
+    hash_migration: "#5503 / PR #5510: same reviewed TEMP-test context moved intact from mira-hub/src/capabilities/__tests__/micro820-section-scope.integration.test.ts:166 to the CI-selected model-scope suite; recomputed source-path-salted hash only. Original SHA256 310cb958faa38cd4f53154f926016c464a115dc72d3c73d09fb7bd433dc2591c. No query, scope or approval broadening."
+
+  "mira-hub/src/lib/__tests__/manual-rag-model-scope.integration.test.ts:886":
+    approved_classification: TENANT-ONLY
+    query_sha256: "1687af0a6c3f81269fe43237a041dc30bb322882d6972e29dc915a1ab94394e5"
+    reason: "#5503 / PR #5510 F1/F2 regression only: DELETE reuploads synthetic review pages for fixed TENANT and DOCUMENT inside a SAVEPOINT. Connection-local TEMP knowledge_entries created under BEGIN; finally ROLLBACK TO/RELEASE and outer ROLLBACK. Requires MIRA_TEST_DB_CONFIRM=DISPOSABLE. Deliberately private=true test rows, no shared OEM or production access; no checker change."
+
+  "mira-hub/src/lib/__tests__/manual-rag-model-scope.integration.test.ts:910":
+    approved_classification: TENANT-ONLY
+    query_sha256: "5396ad8ee68859b124cfc2c7c3cb092618e07ab4e26e31149d767738788c4c01"
+    reason: "#5503 / PR #5510 F1/F2 regression only: SELECT reads back the synthetic review upload for fixed TENANT and page 19 (running-header continuation). Connection-local TEMP knowledge_entries created under BEGIN; finally ROLLBACK TO/RELEASE and outer ROLLBACK. Requires MIRA_TEST_DB_CONFIRM=DISPOSABLE. Deliberately private=true test rows, no shared OEM or production access; no checker change."
+
+  "mira-hub/src/lib/__tests__/manual-rag-model-scope.integration.test.ts:934":
+    approved_classification: TENANT-ONLY
+    query_sha256: "58300f1e82f700bed428ebac73515155a84eb5bc607b1c08922b590ec129c854"
+    reason: "#5503 / PR #5510 F1/F2 regression only: SELECT reads back the synthetic review upload for fixed TENANT and page 21 (contradictory or compatible extracted columns). Connection-local TEMP knowledge_entries created under BEGIN; finally ROLLBACK TO/RELEASE and outer ROLLBACK. Requires MIRA_TEST_DB_CONFIRM=DISPOSABLE. Deliberately private=true test rows, no shared OEM or production access; no checker change."
+
+  "mira-hub/src/lib/__tests__/manual-rag-model-scope.integration.test.ts:957":
+    approved_classification: TENANT-ONLY
+    query_sha256: "e129805fa2e7e52e991e762903d048f62c50fb63309a02affe3cb5fb670fdc31"
+    reason: "#5503 / PR #5510 F4/F5 regression only: inspect private synthetic upload rows for the fixed TENANT and page21/22 in the connection-local TEMP knowledge_entries table, under BEGIN, SAVEPOINT and final ROLLBACK. Requires confirmed disposable PostgreSQL. Production writer/retrieval is exercised separately; no shared OEM visibility policy or checker change."
+
+  "mira-hub/src/lib/__tests__/manual-rag-model-scope.integration.test.ts:982":
+    approved_classification: TENANT-ONLY
+    query_sha256: "f891394efb5278961c51a28e34a2fe9442b499acc3ec8eadee7dca3316197dec"
+    reason: "#5503 / PR #5510 F4/F5 regression only: inspect private synthetic upload rows for the fixed TENANT and page21/22 in the connection-local TEMP knowledge_entries table, under BEGIN, SAVEPOINT and final ROLLBACK. Requires confirmed disposable PostgreSQL. Production writer/retrieval is exercised separately; no shared OEM visibility policy or checker change."
+
+  "mira-hub/src/lib/__tests__/model-scope-gate.integration.test.ts:57":
+    approved_classification: TENANT-ONLY
+    query_sha256: "338fe465bb52dfe698fd64b66df32cc3263bf64681a5c3a3773e30c2df203de7"
+    reason: "#5503 / PR #5510 fail-closed gate: DELETE clears the fixed TENANT before re-running the real upload writer with the gate open or closed. Target is the connection-local TEMP knowledge_entries table created in beforeAll for a fixed synthetic TENANT, under BEGIN and final ROLLBACK (ON COMMIT DROP); requires a confirmed disposable PostgreSQL. Deliberately a private-upload test, not a shared OEM surface; no production pool or corpus data."
+
+  "mira-hub/src/lib/__tests__/model-scope-gate.integration.test.ts:107":
+    approved_classification: TENANT-ONLY
+    query_sha256: "8bb2c29f2d1cd2653872d84eb699f2d42fea6eaf0a11476a6b73b8324efaf860"
+    reason: "#5503 / PR #5510 fail-closed gate: control readback counting rows that affirm a model after the gate-open upload. Target is the connection-local TEMP knowledge_entries table created in beforeAll for a fixed synthetic TENANT, under BEGIN and final ROLLBACK (ON COMMIT DROP); requires a confirmed disposable PostgreSQL. Deliberately a private-upload test, not a shared OEM surface; no production pool or corpus data."
+
+  "mira-hub/src/lib/__tests__/model-scope-gate.integration.test.ts:118":
+    approved_classification: TENANT-ONLY
+    query_sha256: "eb100eb36e9b1aefbeed1d73f015a4fa449869593e900e0d05e1b56d36d45894"
+    reason: "#5503 / PR #5510 fail-closed gate: readback of every stored row's metadata to prove no row affirms a model when the page is not reviewed. Target is the connection-local TEMP knowledge_entries table created in beforeAll for a fixed synthetic TENANT, under BEGIN and final ROLLBACK (ON COMMIT DROP); requires a confirmed disposable PostgreSQL. Deliberately a private-upload test, not a shared OEM surface; no production pool or corpus data."
+
+  "mira-hub/src/lib/__tests__/model-scope-gate.integration.test.ts:150":
+    approved_classification: TENANT-ONLY
+    query_sha256: "941694f3756ecfdd3c5b7a6513a182723dcbd01c2195eaecd8caa36691177fe2"
+    reason: "#5503 / PR #5510 fail-closed gate: DELETE removes only the synthetic probe passage (zzsharedprobe) between admission checks. Target is the connection-local TEMP knowledge_entries table created in beforeAll for a fixed synthetic TENANT, under BEGIN and final ROLLBACK (ON COMMIT DROP); requires a confirmed disposable PostgreSQL. Deliberately a private-upload test, not a shared OEM surface; no production pool or corpus data."
+
+  "mira-hub/src/lib/__tests__/model-scope-gate.integration.test.ts:159":
+    approved_classification: TENANT-ONLY
+    query_sha256: "fc45869274388bf33284d85cb692e5f19a8589def76754f9122f9379131c0dbf"
+    reason: "#5503 / PR #5510 fail-closed gate: INSERT ... SELECT copies one real stored row of this upload as the probe passage, replacing only its text and model-scope fields. Target is the connection-local TEMP knowledge_entries table created in beforeAll for a fixed synthetic TENANT, under BEGIN and final ROLLBACK (ON COMMIT DROP); requires a confirmed disposable PostgreSQL. Deliberately a private-upload test, not a shared OEM surface; no production pool or corpus data."
+  "mira-hub/src/capabilities/referenced-pages.ts:161":
+    approved_classification: TENANT-ONLY
+    query_sha256: "6db05950b446df0214cef14b172fffb07b70e550af57cda735adc46024a26ba3"
+    reason: "NEW (#6030 F2/F3): retrieveReferencedPageChunks step 1 — resolves the PRINTED page a retrieved passage points to (\"see page 45\") to its single PHYSICAL page by the document's own stored metadata.page_label (the PDF /PageLabels saved at ingest). Returns only doc_id/source_url/label and min/max page per group (GROUP BY), never content. Pure-tenant surface, same rule as retrieveNodeChunks and manual-safety-chapter.ts resolveStarts: tenant_id=$1, ingest_route='v2', doc_id::text = ANY($2) where $2 is the route's validated notebook document set (validateChatSources), the same approvedSourceFilterSql clause retrieval uses (bound as $6 only when MIRA_ENFORCE_APPROVED_RETRIEVAL is on), and (doc_id, source_url, label) IN unnest($3,$4,$5) with every tuple built from a chunk retrieval already admitted this turn (never caller-supplied, never a cross product). Runs only on the notebook non-OEM path, so the shared OEM corpus is excluded by design (adding is_private=false would read exactly the corpus this must never read). Read-only, SET LOCAL statement_timeout capped by the remaining 4 s deadline. Proven on a real Postgres on both the withTenantContext/RLS lane and the raw owner pool in referenced-pages.integration.test.ts (other tenant with the same doc id/file/label, same file different document, unselected document, ambiguous or missing label)."
+    query_snippet: |
+      FROM knowledge_entries
+            WHERE tenant_id = $1
+              AND ingest_route = 'v2'
+              ${approvedSourceFilterSql(admitApproved ? 6 : null)}
+              AND doc_id::text = ANY($2::text[])
+              AND (doc_id::text, source_url, NULLIF(BTRIM(metadata->>'page_label'), '')) IN (
+                SELECT * FROM unnest($3::text[], $4::text[], $5::text[])
+              )
+            GROUP BY doc_id, source_url, NULLIF(BTRIM(metadata->>'page_label'), '')`,
+          p1,
+        );
+  "mira-hub/src/capabilities/referenced-pages.ts:198":
+    approved_classification: TENANT-ONLY
+    query_sha256: "024227ca6e393d5190c1b9f59146f908d95c05fe117bdee5be8dc5d18c072344"
+    reason: "NEW (#6030 F2/F3): retrieveReferencedPageChunks step 2 — reads the chunks of the pages step 1 resolved. Pure-tenant surface, same rule as retrieveNodeChunks (manual-rag.ts) and manual-safety-chapter.ts readChapterRows: tenant_id=$1, ingest_route='v2', doc_id::text = ANY($2) (the validated notebook document set), the same approvedSourceFilterSql clause retrieval uses (bound as $8 only when the approval gate is on), and (doc_id, source_url, page) IN unnest($3,$4,$5) where each tuple is the physical page step 1 resolved for a document retrieval already admitted. Bounded: a rank() window caps rows per page ($6), LIMIT $7 caps rows in total, SET LOCAL statement_timeout is capped by the remaining 4 s deadline and rows that arrive after the deadline are discarded. Notebook non-OEM path only, so the shared OEM corpus is excluded by design (is_private=false would read exactly the corpus this must never read). Returned rows are additionally held to the retrieval table-admission rule (tableExclusionFor) in code. Proven on a real Postgres on the RLS and raw-pool lanes in referenced-pages.integration.test.ts."
+    query_snippet: |
+      FROM knowledge_entries
+                WHERE tenant_id = $1
+                  AND ingest_route = 'v2'
+                  ${approvedSourceFilterSql(admitApproved ? 8 : null)}
+                  AND doc_id::text = ANY($2::text[])
+                  AND (doc_id::text, source_url, COALESCE(page_start, source_page)) IN (
+                    SELECT * FROM unnest($3::text[], $4::text[], $5::int[])
+                  )
+             ) t
+            WHERE rk <= $6
+            ORDER BY doc_id, source_url, pg, cidx NULLS LAST, id
+            LIMIT $7`,
+          p2,
+        );
+  "mira-hub/src/capabilities/referenced-pages.ts:469":
+    approved_classification: TENANT-ONLY
+    query_sha256: "c159057d923d19b488ceee2d92379f5bc9818ac727602f2b5a67c3041add8275"
+    reason: "NEW (#6300): retrieveSamePageSiblingChunks — reads the remaining admitted chunks of the same physical page(s) already retrieved (and when opts.query is set, immediately adjacent continuation pages pg±1 of retrieved spec-table pages that share the same module identifier and supply a missing question facet) on the notebook non-OEM path so dense multi-chunk spec tables stay whole. Pure-tenant surface, exact same scope predicates as retrieveReferencedPageChunks step 2: tenant_id=$1, ingest_route='v2', doc_id::text = ANY($2) (the validated notebook document set), the same approvedSourceFilterSql clause retrieval uses (bound as $8 only when the approval gate is on), and (doc_id, source_url, page) IN unnest($3,$4,$5) built strictly from chunks already admitted this turn. Bounded: row_number() window caps rows per page ($6), LIMIT $7 caps total rows, SET LOCAL statement_timeout enforces the 2s deadline, and returned rows face the same tableExclusionFor model-table admission filter. Notebook non-OEM path only, so is_private=false would read the shared OEM corpus this must exclude."
+    hash_migration: "2026-12-05 (#6307 / #6300 / PR #6339, :360->:469): projected `cidx AS page_chunk_order` in outer SELECT and extracted local helper readScopedPageRows shared by same-page and adjacent pg±1 same-module spec continuation reads; tenant, v2 route, approvedSourceFilterSql, doc_id scope, unnest tuple predicates, row_number/LIMIT bounds, and tableExclusionFor rules are identical. Previous approved SHA256 807ff88ecac069bdd391db8c5ce14deee910b3b18c31bcc71bfe390217770ceb retained."
+    query_snippet: |
+      FROM knowledge_entries
+                WHERE tenant_id = $1
+                  AND ingest_route = 'v2'
+                  ${approvedSourceFilterSql(admitApproved ? 8 : null)}
+                  AND doc_id::text = ANY($2::text[])
+                  AND (doc_id::text, source_url, COALESCE(page_start, source_page)) IN (
+                    SELECT * FROM unnest($3::text[], $4::text[], $5::int[])
+                  )
+             ) t
+            WHERE rn <= $6
+            ORDER BY doc_id, source_url, pg, cidx NULLS LAST, id
+            LIMIT $7`,
+          params,
+        );

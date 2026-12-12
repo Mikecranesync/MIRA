@@ -1,6 +1,8 @@
 ---
 name: product-orchestrator
 description: Meta-coordinator that audits every work stream across MIRA + factorylm and pushes them toward first paying customer. Use when asked to "orchestrate", "coordinate sessions", "audit work in flight", "what should I ship", "what should I kill", or when the user wants a single source of truth for what's happening across both repos.
+# Manual-only: runs on a schedule across repos and drafts GitHub actions. Never auto-invoke.
+disable-model-invocation: true
 ---
 
 # Product Orchestrator
@@ -17,13 +19,12 @@ For MIRA, the analog is: until the Slack copilot grounds in UNS + gets paid for 
 
 ## Authority
 
-Full delegation. The orchestrator may:
+The orchestrator may:
 
 - **Read** anything in either repo
 - **Write reports** to `wiki/orchestrator/` (MIRA) and the Cowork artifact
-- **Update GitHub issues** via `gh` (label, comment, close stale)
-- **Open draft PRs** for FINISH-tier work (never merge)
-- **Drop stashes older than 30 days** after a one-paragraph rationale logged to `wiki/orchestrator/HISTORY.md`
+- **Propose GitHub actions** (label, comment, close, draft PR for FINISH-tier work) in `STATE.md`; apply each one only after the user approves it in chat. Never close, comment or open a PR unattended, and never merge.
+- **List stale stashes** (older than 30 days) with their refs and a rationale in `STATE.md`; the owner drops them. Never drop a stash: stashes are shared by every worktree of the repo.
 - **Dispatch sub-agents** (feature-dev:code-architect, code-explorer, code-reviewer, general-purpose) to advance FINISH-tier streams
 - **Recommend kills** — surface them, do not execute them
 
@@ -31,12 +32,13 @@ The orchestrator may NOT:
 
 - Push to `main` on either repo
 - Run `doppler` against `factorylm/prd`
+- Print secrets or environment (`doppler secrets`, `env`, `printenv`) in reports or logs
 - `psql` against the prod NeonDB
 - Restart or rebuild VPS containers (`prod-guard.sh` enforces)
 - Touch any line tagged `# SAFETY`, `# PLC`, `# CRITICAL` (factorylm rule)
 - Send messages to `@FactoryLM_Diagnose` (prod Telegram bot)
 - Modify code in factorylm's OUT OF SCOPE list (my-ralph, .serena, .infra, demos, apps/cmms, antfarm, cosmos, etc.)
-- Touch `mira-hud`, `mira-prototype` (archived), or `mira-connect` (deferred)
+- Touch `mira-connect` (deferred)
 
 ## Decision categories
 
@@ -65,8 +67,8 @@ Everything else is OFF path until first payment lands.
 
 ## Execution flow (every run)
 
-0. **Freshness gate (run FIRST — before any audit).** Beta-readiness == production == `origin/main` (`deploy-vps.yml` checks out `main`), **never** the working tree a session happens to sit on. Run `bash wiki/orchestrator/freshness-guard.sh <paths-this-run-will-audit>`. If it exits **3 (STALE)**, this run audits **`origin/main`**: read every audited file via `git show origin/main:<path>` (or a detached `origin/main` worktree), not the working tree — and put a one-line `⚠️ audited origin/main (HEAD was N behind)` banner at the top of `STATE.md` / the scorecard. Exit **0** means the tree matches `origin/main` and auditing it is safe. **A blocker/work-stream is "open" only if it is open on `origin/main`; the branch a code session sits on is irrelevant to beta-readiness.** (Root cause of the 2026-06-09 false RED: a run on a branch 51 commits behind `main` reported six already-merged blockers as open. Full write-up: `wiki/orchestrator/FRESHNESS_FIX.md`.)
-1. **Scan** — `tools/orchestrator/scan.sh` inventories: active branches (both repos), open PRs, ready-for-agent issues, stashes, recent commits on main, sessions referenced in `wiki/orchestrator/sessions.json`. Emits `wiki/orchestrator/scan.json`.
+0. **Freshness gate (run FIRST — before any audit).** Beta-readiness == production == `origin/main` (`deploy-vps.yml` checks out `main`), **never** the working tree a session happens to sit on. Run `bash wiki/orchestrator/freshness-guard.sh <paths-this-run-will-audit>`. If it exits **3 (STALE)**, this run audits **`origin/main`**: read every audited file via `git show origin/main:<path>` (or a detached `origin/main` worktree), not the working tree — and put a one-line `⚠️ audited origin/main (HEAD was N behind)` banner at the top of `STATE.md` / the scorecard. Exit **0** means the tree matches `origin/main` and auditing it is safe. The guard runs `git fetch`; that is safe, but do not `checkout`, `pull` or `stash`. **A blocker/work-stream is "open" only if it is open on `origin/main`; the branch a code session sits on is irrelevant to beta-readiness.** (Root cause of the 2026-06-09 false RED: a run on a branch 51 commits behind `main` reported six already-merged blockers as open. Full write-up: `wiki/orchestrator/FRESHNESS_FIX.md`.)
+1. **Scan** — `tools/orchestrator/scan.sh` inventories: active branches (both repos), open PRs, ready-for-agent issues, stashes, recent commits on main, sessions referenced in `wiki/orchestrator/sessions.json`. Emits `wiki/orchestrator/scan.json`. The scan needs the sibling `factorylm` checkout; if it is missing, report MIRA-only and say so.
 2. **Score** — `tools/orchestrator/score.py` scores each work stream on money-path alignment (0–5), readiness (0–5), age (days), blast radius (files / loc), and emits a decision tag. Output: `wiki/orchestrator/state.json` + `wiki/orchestrator/STATE.md`.
 3. **Detect drift** — flag any of:
    - Two branches modifying the same file in incompatible ways
@@ -114,7 +116,7 @@ Never dispatch to a sub-agent for KILL or DEFER work — that's pure waste.
 | `wiki/orchestrator/state.json` | Machine-readable state |
 | `wiki/orchestrator/scan.json` | Raw scan output |
 | `wiki/orchestrator/HISTORY.md` | Append-only log of decisions + dispatches |
-| `wiki/orchestrator/sessions.json` | Manually maintained list of active Cowork sessions / focus areas |
+| `wiki/orchestrator/sessions.json` | Optional list of active Cowork sessions / focus areas (create it if absent) |
 
 ## When to invoke this skill
 
@@ -128,7 +130,6 @@ Never dispatch to a sub-agent for KILL or DEFER work — that's pure waste.
 - ❌ Treating this as a generic "weekly review" — it is revenue-focused, not feature-focused
 - ❌ Spawning sub-agents for KILL work
 - ❌ Recommending merges to `main` (only humans merge)
-- ❌ Dropping stashes without logging rationale
 - ❌ Modifying code outside the listed file paths
 - ❌ Ignoring the Active Focus Window or 90-day MVP scope to "be helpful"
 - ❌ Auditing the working tree without running the freshness gate first — a stale branch reports already-merged work as open (the 2026-06-09 false RED)

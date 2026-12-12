@@ -1,6 +1,7 @@
 import type { Attachment, PlatformAdapter, ShellAction, ShellState } from "@factorylm/interaction";
-import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type Dispatch, type DragEvent, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type Dispatch, type DragEvent, type FormEvent, type KeyboardEvent, type MutableRefObject, type ReactNode } from "react";
 import { AttachmentMenu } from "./AttachmentMenu";
+import { PlusIcon } from "./icons";
 import { Overlay } from "./Overlay";
 import { openableUrl } from "./links";
 import { ATTACHMENT_KIND_LABEL, machineName, type HostHooks } from "./parts";
@@ -14,6 +15,10 @@ export interface ComposerProps {
   readonly hooks?: HostHooks;
   /** The attachment sheet is the top-most layer (FactoryLMShell decides via topLayer). */
   readonly attachmentTrapsTab?: boolean;
+  /** Host content at the top of the composer (e.g. the question target), inside its sticky area. */
+  readonly accessory?: ReactNode;
+  /** Receives this composer's send (true when it started), so Try again can go through it (#5746 r6 F7). */
+  readonly submitRef?: MutableRefObject<(() => boolean) | null>;
 }
 
 export interface ComposerKeyEvent {
@@ -29,6 +34,21 @@ export function composerKeyAction(event: ComposerKeyEvent): "send" | "newline" |
   if (event.key !== "Enter") return "none";
   if (event.isComposing || event.keyCode === 229) return "none";
   return event.shiftKey ? "newline" : "send";
+}
+
+/** Stop takes Send's place, so the second tap of a double-tap would cancel the new answer (#5923).
+ * For this long after a send, pointer clicks on Stop are ignored; 600 ms covers a 450 ms second tap.
+ * Guard concept from #4924 / draft #5195. */
+const STOP_POINTER_GUARD_MS = 600;
+
+/** When the tap happened, not when its handler ran: a busy page can deliver a double-tap's second
+ * tap after the interval. A stamp not between `from` and now (zero, non-finite, future, older than
+ * the send) counts as now. */
+function tapTime(stamp: number, from: number): number {
+  const now = performance.now();
+  // Some engines stamp events with epoch milliseconds.
+  const at = stamp > now ? stamp - performance.timeOrigin : stamp;
+  return at >= from && at <= now ? at : now;
 }
 
 const OFFLINE_LABEL = { online: "Online", offline: "Offline", syncing: "Syncing", error: "Sync error" } as const;
@@ -48,7 +68,7 @@ function describeFailure(operation: AdapterOperation, error: unknown): string {
   return `${verb} failed${detail}. Try again.`;
 }
 
-export function Composer({ state, dispatch, adapter, hooks, attachmentTrapsTab = true }: ComposerProps) {
+export function Composer({ state, dispatch, adapter, hooks, attachmentTrapsTab = true, accessory, submitRef }: ComposerProps) {
   const [pending, setPending] = useState<readonly PendingAttachment[]>([]);
   const [busy, setBusy] = useState<AdapterOperation | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
@@ -58,6 +78,32 @@ export function Composer({ state, dispatch, adapter, hooks, attachmentTrapsTab =
   // previews. A sent attachment has already left `pending`, so its preview —
   // which the host's outgoing message may still show — is not touched.
   const pendingRef = useRef(pending);
+  const submitting = useRef(false);
+  // One per submission. It follows the host's `busyOperationId`, across a thread change, once there
+  // is one. Until then it holds to `threadId`, the thread Stop first appears on (not the one sent
+  // from: a host may open the new conversation's thread as part of the send).
+  const stopGuard = useRef<{ readonly from: number; readonly until: number; threadId?: string; operationId?: string } | null>(null);
+  useLayoutEffect(() => {
+    const guard = stopGuard.current;
+    const operationId = hooks?.busyOperationId;
+    if (!hooks?.busy) stopGuard.current = null;
+    else if (!guard) return;
+    else if (guard.operationId !== undefined) {
+      if (operationId !== guard.operationId) stopGuard.current = null;
+    } else {
+      guard.threadId ??= state.thread.id;
+      if (operationId === undefined) return;
+      if (guard.threadId === state.thread.id) guard.operationId = operationId;
+      else stopGuard.current = null;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- a thread switch alone must not re-bind
+  }, [hooks?.busy, hooks?.busyOperationId]);
+  const composerThread = useRef(state.thread.id);
+  const composerDraft = useRef(state.draft);
+  useLayoutEffect(() => {
+    composerThread.current = state.thread.id;
+    composerDraft.current = state.draft;
+  }, [state.thread.id, state.draft]);
   // Publish the composer's real height on the shell (#4620): it grows with the
   // sync banner, send errors, pending attachments and the safe-area inset, and a
   // followed sent turn must stop above it, not under it.
@@ -66,9 +112,12 @@ export function Composer({ state, dispatch, adapter, hooks, attachmentTrapsTab =
     const form = formRef.current;
     const shell = form?.closest<HTMLElement>(".fl-shell");
     if (!form || !shell || typeof ResizeObserver === "undefined") return;
-    const publish = () => shell.style.setProperty("--fl-composer-block-size", `${Math.ceil(form.getBoundingClientRect().height)}px`);
+    // Measure the whole sticky dock when there is one (#5572): a send error
+    // pinned above the form covers the conversation just like the form does.
+    const box = form.closest<HTMLElement>(".fl-shell__dock") ?? form;
+    const publish = () => shell.style.setProperty("--fl-composer-block-size", `${Math.ceil(box.getBoundingClientRect().height)}px`);
     const observer = new ResizeObserver(publish);
-    observer.observe(form);
+    observer.observe(box);
     publish();
     return () => { observer.disconnect(); shell.style.removeProperty("--fl-composer-block-size"); };
   }, []);
@@ -87,7 +136,13 @@ export function Composer({ state, dispatch, adapter, hooks, attachmentTrapsTab =
     if (typed && typed !== draftAtMount.current) dispatch({ type: "set-draft", draft: typed });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- deliberately once, at mount (#4695)
   }, []);
-  pendingRef.current = pending;
+  const onPendingAttachmentThreads = hooks?.onPendingAttachmentThreads;
+  useEffect(() => () => onPendingAttachmentThreads?.(new Set()), [onPendingAttachmentThreads]);
+  const updatePending = (next: typeof pending, editedThreadId?: string) => {
+    pendingRef.current = next;
+    setPending(next);
+    onPendingAttachmentThreads?.(new Set(next.map((item) => item.threadId)), editedThreadId);
+  };
   useEffect(() => () => {
     for (const item of pendingRef.current) adapter.release?.(item.attachment.id);
   }, [adapter]);
@@ -108,7 +163,7 @@ export function Composer({ state, dispatch, adapter, hooks, attachmentTrapsTab =
   const closeMenu = () => dispatch({ type: "set-attachment-menu-visible", visible: false });
 
   const run = <T,>(operation: AdapterOperation, call: () => Promise<T>, onResult: (value: T) => void) => {
-    if (busy) return;
+    if (busy || submitting.current) return;
     closeMenu();
     setBusy(operation);
     setFailure(null);
@@ -123,7 +178,7 @@ export function Composer({ state, dispatch, adapter, hooks, attachmentTrapsTab =
       machineLabel: machine ?? "no machine",
     };
     run(operation, pick, (attachment) => {
-      if (attachment) setPending((current) => [...current, { attachment, ...captured }]);
+      if (attachment) updatePending([...pendingRef.current, { attachment, ...captured }], captured.threadId);
     });
   };
 
@@ -133,7 +188,9 @@ export function Composer({ state, dispatch, adapter, hooks, attachmentTrapsTab =
     if (!adapter.adoptFiles || files.length === 0 || state.profile.publicDemo) return false;
     const accepted = adapter.adoptFiles(files);
     const captured = { threadId: state.thread.id, machineId: state.activeContext.machineId, machineLabel: machine ?? "no machine" };
-    if (accepted.length > 0) setPending((current) => [...current, ...accepted.map((attachment) => ({ attachment, ...captured }))]);
+    if (accepted.length > 0) {
+      updatePending([...pendingRef.current, ...accepted.map((attachment) => ({ attachment, ...captured }))], captured.threadId);
+    }
     setFailure(accepted.length < files.length ? "That file type can't be attached. Attach a photo, PDF, or text file." : null);
     return true;
   };
@@ -158,42 +215,61 @@ export function Composer({ state, dispatch, adapter, hooks, attachmentTrapsTab =
     if (machineId) dispatch({ type: "select-machine", machineId });
   });
 
-  const send = () => {
-    const text = state.draft.trim();
-    // While an answer is in flight the Send button is replaced by Stop, but
-    // Enter in the field still lands here. A host ignores a send while busy and
-    // returns normally, which below reads as "sent" and clears the draft and
-    // chips -- the technician's next question vanished unsent (#4443). Keep
-    // both until the answer finishes, the same as the disabled button.
-    if (!canSend || hooks?.busy) return;
-    if (hooks?.onSend) {
-      try {
-        const sent = visiblePending;
-        hooks.onSend(text, sent.map((item) => item.attachment));
-        // Clear only what we just handed over. Filtering by identity (not by
-        // thread, and not `setPending([])`) keeps an attachment captured in
-        // another thread, and one captured while this send was in flight.
-        if (sent.length > 0) {
-          const handed = new Set(sent.map((item) => item.attachment.id));
-          setPending((current) => current.filter((item) => !handed.has(item.attachment.id)));
-          // Synchronously too: an unmount in this same tick must not release
-          // what was just handed to the host (its message still shows it).
-          pendingRef.current = pendingRef.current.filter((item) => !handed.has(item.attachment.id));
-        }
-        dispatch({ type: "set-draft", draft: "" });
-        dispatch({ type: "set-send-error", error: null });
-      } catch (error) {
-        // Preserve the question in the composer and show a plain-language error
-        // (no status codes or technical details).
-        const errorMessage = error instanceof Error ? error.message : String(error);
-        const plainMessage = withoutStatusCode(errorMessage);
-        dispatch({ type: "set-send-error", error: plainMessage.trim() || "Couldn't reach MIRA. Your message is saved." });
-      }
-    } else {
+  const send = (): boolean => {
+    if (!canSend || hooks?.busy || submitting.current) return false;
+    const submittedDraft = state.draft;
+    const text = submittedDraft.trim();
+    const submittedThread = state.thread.id;
+    const sendToHost = hooks?.onComposerSend ?? hooks?.onSend;
+    if (!sendToHost) {
       dispatch({ type: "mock-send" });
       dispatch({ type: "set-send-error", error: null });
+      return true;
     }
+
+    const sent = visiblePending;
+    const accepted = () => {
+      if (sent.length) {
+        const handed = new Set(sent.map(item => item.attachment.id));
+        // The ref also keeps an unmount in this tick from releasing bytes
+        // that now belong to the host's outgoing message.
+        updatePending(pendingRef.current.filter(item => !handed.has(item.attachment.id)));
+      }
+      if (composerThread.current !== submittedThread) return;
+      if (composerDraft.current === submittedDraft) dispatch({ type: "set-draft", draft: "" });
+      dispatch({ type: "set-send-error", error: null });
+    };
+    const rejected = (error: unknown) => {
+      stopGuard.current = null;
+      if (composerThread.current !== submittedThread) return;
+      const message = error instanceof Error ? withoutStatusCode(error.message).trim() : "";
+      dispatch({ type: "set-send-error", error: message || "Couldn't reach MIRA. Your message is saved." });
+    };
+    // Armed before the host is called: it may show Stop before its send returns.
+    const armedAt = performance.now();
+    stopGuard.current = { from: armedAt, until: armedAt + STOP_POINTER_GUARD_MS };
+    try {
+      const attachments = sent.map(item => item.attachment);
+      const ready = hooks?.onComposerSend
+        ? hooks.onComposerSend(text, attachments)
+        : void sendToHost(text, attachments);
+      if (ready) {
+        submitting.current = true;
+        void ready.then(accepted, rejected).finally(() => { submitting.current = false; });
+      } else {
+        accepted();
+      }
+    } catch (error) {
+      rejected(error);
+    }
+    return true;
   };
+  // #5746 r6 F7: the shell's Try again sends through this, the same path as Send.
+  useEffect(() => {
+    if (!submitRef) return;
+    submitRef.current = send;
+    return () => { if (submitRef.current === send) submitRef.current = null; };
+  });
 
   const onSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -223,6 +299,7 @@ export function Composer({ state, dispatch, adapter, hooks, attachmentTrapsTab =
     onDragLeave={() => setDragOver(false)}
     onDrop={onDrop}
   >
+    {accessory}
     {state.offline.state !== "online" ? <p className="fl-composer__sync" role="status" aria-label="Sync status" aria-live="polite" aria-atomic="true" data-sync-state={state.offline.state}>
       {OFFLINE_LABEL[state.offline.state]} · {state.offline.pendingChanges} pending
       {state.offline.detail ? ` · ${state.offline.detail}` : ""}
@@ -267,9 +344,10 @@ export function Composer({ state, dispatch, adapter, hooks, attachmentTrapsTab =
           type="button"
           className="fl-composer__pending-remove"
           aria-label={`Remove ${item.attachment.name}`}
+          disabled={hooks?.busy && submitting.current}
           onClick={() => {
             adapter.release?.(item.attachment.id);
-            setPending((current) => current.filter((p) => p.attachment.id !== item.attachment.id));
+            updatePending(pendingRef.current.filter((p) => p.attachment.id !== item.attachment.id), item.threadId);
           }}
         >×</button>
       </li>)}
@@ -322,7 +400,7 @@ export function Composer({ state, dispatch, adapter, hooks, attachmentTrapsTab =
         aria-busy={busy !== null}
         onClick={() => dispatch({ type: "set-attachment-menu-visible", visible: !state.attachmentMenuVisible })}
       >
-        <span aria-hidden="true">＋</span><span className="fl-composer__label">Attach</span>
+        <PlusIcon className="fl-composer__attach-glyph" /><span className="fl-composer__label">Attach</span>
       </button>
       <textarea
         ref={fieldRef}
@@ -336,9 +414,24 @@ export function Composer({ state, dispatch, adapter, hooks, attachmentTrapsTab =
         onKeyDown={onKeyDown}
         onPaste={onPaste}
       />
+      {/* #5746 r7: separate elements (keys). One reused button became the submit button inside
+          Stop's own click, and the browser's default click action then sent the draft again. */}
       {hooks?.busy && hooks.onStop
-        ? <button type="button" className="fl-composer__send" aria-label="Stop" onClick={hooks.onStop}><span aria-hidden="true">■</span><span className="fl-composer__label">Stop</span></button>
-        : <button type="submit" className="fl-composer__send" aria-label="Send" disabled={!canSend || Boolean(hooks?.busy)}><span aria-hidden="true">↑</span><span className="fl-composer__label">Send</span></button>}
+        ? <button key="stop" type="button" className="fl-composer__send" aria-label="Stop" onClick={(event) => {
+            // A synchronous abort can render the Send control before the
+            // browser finishes processing this click.
+            event.preventDefault();
+            // Some touch clicks reach the handler with detail 0. A pointer
+            // type distinguishes those taps from keyboard/assistive activation.
+            const pointerClick = event.detail !== 0 ||
+              ("pointerType" in event.nativeEvent && Boolean(event.nativeEvent.pointerType));
+            const guard = stopGuard.current;
+            if (pointerClick && guard && tapTime(event.nativeEvent.timeStamp, guard.from) < guard.until
+              && (guard.operationId !== undefined || guard.threadId === state.thread.id)) return;
+            stopGuard.current = null;
+            hooks.onStop?.();
+          }}><span aria-hidden="true">■</span><span className="fl-composer__label">Stop</span></button>
+        : <button key="send" type="submit" className="fl-composer__send" aria-label="Send" disabled={!canSend || Boolean(hooks?.busy)}><span aria-hidden="true">↑</span><span className="fl-composer__label">Send</span></button>}
     </div>
   </form>;
 }

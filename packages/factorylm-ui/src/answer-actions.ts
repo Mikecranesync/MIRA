@@ -70,6 +70,50 @@ function dropCitationMarks(text: string, citationIds: ReadonlySet<string>): stri
   return text.replace(/\s*\[(\d+)\](?=\s*(?:[.,;:!?)\]\[]|$))/gm, (mark, n: string) => (citationIds.has(n) ? "" : mark));
 }
 
+/** Keep punctuation with the sentence when the source chips wrap to a new line. */
+export function attachCitationPunctuation(text: string, citationIds: ReadonlySet<string>): string {
+  if (citationIds.size === 0) return text;
+  return withCodeProtected(text, (prose) =>
+    prose.replace(/[ \t]*(\[\d+\](?:[ \t]*\[\d+\])*)\s*([.!?])(?=[ \t]*(?:\r?$|\r?\n))/gm,
+      (match, marks: string, punctuation: string, offset: number) => {
+        if (![...marks.matchAll(/\[(\d+)\]/g)].every((claim) => citationIds.has(claim[1]))) return match;
+        const previous = prose.slice(0, offset).trimEnd().at(-1) ?? "";
+        return (/[.!?]/.test(previous) ? "" : punctuation) + " " + marks;
+      }), (raw) => raw);
+}
+
+/**
+ * Put a space between directly adjacent citation markers (`[2][3][8]` → `[2] [3] [8]`)
+ * when both markers belong to this turn's citation set (#6404). Keeps each rendered
+ * pill visually distinct and prevents DOM / screen-reader text from concatenating
+ * consecutive chips into "238", while leaving code spans and unmatched `[n]` untouched.
+ */
+export function separateAdjacentCitations(text: string, citationIds: ReadonlySet<string>): string {
+  if (citationIds.size < 2) return text;
+  return withCodeProtected(text, (prose) =>
+    prose.replace(/\[(\d+)\](?=\[(\d+)\])/g, (mark, left: string, right: string) =>
+      citationIds.has(left) && citationIds.has(right) ? `${mark} ` : mark,
+    ), (raw) => raw);
+}
+
+function plainInlineText(text: string): string {
+  return text
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/(?<![A-Za-z0-9])(\*\*|\*|~~|__|_)(?=\S)|(?<=\S)(\*\*|\*|~~|__|_)(?![A-Za-z0-9])/g, "");
+}
+
+/** Clipboard text keeps citation numbers, paragraph structure, and literal code. */
+export function copyableAnswerText(text: string, citationIds: ReadonlySet<string> = NO_CITATIONS): string {
+  return withCodeProtected(
+    attachCitationPunctuation(text, citationIds),
+    (prose) => plainInlineText(prose
+      .replace(/^[ \t]{0,3}#{1,6}[ \t]+/gm, "")
+      .replace(/^([ \t]*)[-*+][ \t]+/gm, "$1• ")
+      .replace(/^[ \t]{0,3}>[ \t]?/gm, "")),
+    (_raw, body) => body,
+  ).trim();
+}
+
 /** Text fit for a speech engine: no citation marks, no markdown syntax. A
  *  voice reading "bracket one" or "asterisk asterisk" is worse than silence —
  *  but a technical token must survive intact: only `[n]` marks naming one of
@@ -81,14 +125,9 @@ export function speakableText(text: string, citationIds: ReadonlySet<string> = N
   // eat a `2*base`, a fenced "# comment" / "- item", or an "[1]" inside code.
   return withCodeProtected(
     text,
-    (prose) =>
-      dropCitationMarks(prose, citationIds)
-        .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
-        .replace(/^\s{0,3}#{1,6}\s+/gm, "")
-        .replace(/^\s*[-*+]\s+/gm, "")
-        // Emphasis delimiters only at a word edge — never inside a token such as
-        // VFD_01 or 2*base.
-        .replace(/(?<![A-Za-z0-9])(\*\*|\*|~~|__|_)(?=\S)|(?<=\S)(\*\*|\*|~~|__|_)(?![A-Za-z0-9])/g, ""),
+    (prose) => plainInlineText(dropCitationMarks(prose, citationIds)
+      .replace(/^\s{0,3}#{1,6}\s+/gm, "")
+      .replace(/^\s*[-*+]\s+/gm, "")),
     (_raw, body) => body,
   )
     .replace(/[ \t]+/g, " ")

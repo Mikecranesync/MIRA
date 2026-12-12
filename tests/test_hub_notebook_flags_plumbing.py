@@ -98,3 +98,10 @@ def test_staging_hub_forwards_lexical_v2_default_off() -> None:
 
 def test_lexical_v2_is_not_forwarded_to_production() -> None:
     assert "NOTEBOOK_LEXICAL_V2" not in _hub_env(_PROD, "mira-hub")
+
+
+def test_cv101_spend_settings_are_forwarded_only_to_staging_with_empty_defaults() -> None:
+    for flag in ("MIRA_CV101_SPEND_GRANT", "MIRA_CV101_SPEND_PROOF_KEY"):
+        assert _hub_env(_STAGING, "stg-mira-hub").get(flag) == f"${{{flag}:-}}"
+        assert flag not in _hub_env(_PROD, "mira-hub")
+        assert flag not in (_ROOT / "docker-compose.production.yml").read_text()

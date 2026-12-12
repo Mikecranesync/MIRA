@@ -1,0 +1,252 @@
+name: Post-Production Final Acceptance (SAT)
+
+# Automatic final acceptance check on LIVE PRODUCTION right after "Deploy to VPS"
+# succeeds (and on manual dispatch).
+#
+#   staging FAT PASS → deploy-vps (exact SHA) → THIS (prod SAT) → prod-acceptance-receipt-<sha>
+#
+# Strictly read-only / non-destructive against https://factorylm.com and
+# https://app.factorylm.com — creates no production user/DB rows and uses no
+# production write secrets. For an authenticated write+cleanup probe on prod,
+# dispatch `.github/workflows/beta-probe-prod.yml` manually.
+
+on:
+  workflow_run:
+    workflows: ["Deploy to VPS"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      expected_git_sha:
+        description: "Optional 40-char gitSha to assert against live app.factorylm.com/api/health/"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: post-prod-acceptance
+  cancel-in-progress: false
+
+jobs:
+  prod-acceptance:
+    name: Production Web + Mobile + Tablet final acceptance
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      WEB_URL: https://factorylm.com
+      HUB_URL: https://app.factorylm.com
+
+    steps:
+      - name: Verify live production health and capture deployed SHA
+        id: prod_health
+        env:
+          EXPECTED_SHA_INPUT: ${{ inputs.expected_git_sha || '' }}
+        run: |
+          set -euo pipefail
+          if [ -n "$EXPECTED_SHA_INPUT" ] && ! [[ "$EXPECTED_SHA_INPUT" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::expected_git_sha must be 40 lowercase hex chars (got $EXPECTED_SHA_INPUT)"
+            exit 1
+          fi
+          body=""
+          for _ in $(seq 1 12); do
+            if body="$(curl -fsSL --max-time 15 "$HUB_URL/api/health/" 2>/dev/null)"; then
+              st="$(printf '%s' "$body" | python3 -c 'import json,sys; print((json.load(sys.stdin).get("status") or "").strip())' 2>/dev/null || true)"
+              [ "$st" = "ok" ] && break
+            fi
+            sleep 5
+          done
+          [ -n "$body" ] || { echo "::error::production $HUB_URL/api/health/ did not become healthy"; exit 1; }
+          sha="$(printf '%s' "$body" | python3 -c 'import json,sys; print((json.load(sys.stdin).get("gitSha") or "").strip())')"
+          version="$(printf '%s' "$body" | python3 -c 'import json,sys; print((json.load(sys.stdin).get("version") or "").strip())')"
+          built_at="$(printf '%s' "$body" | python3 -c 'import json,sys; print((json.load(sys.stdin).get("builtAt") or "").strip())')"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::invalid gitSha from prod health: $sha"; exit 1; }
+          if [ -n "$EXPECTED_SHA_INPUT" ] && [ "$sha" != "$EXPECTED_SHA_INPUT" ]; then
+            echo "::error::prod health gitSha ($sha) != expected_git_sha ($EXPECTED_SHA_INPUT)"
+            exit 1
+          fi
+          {
+            echo "sha=$sha"
+            echo "version=$version"
+            echo "built_at=$built_at"
+          } >> "$GITHUB_OUTPUT"
+          echo "Production live health verified: $version ($sha, built $built_at)" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: main
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "20"
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.4.0"
+
+      - name: Install mira-hub Playwright deps
+        working-directory: mira-hub
+        run: |
+          bun install --frozen-lockfile --ignore-scripts
+          ln -sfn ../mira-hub/node_modules ../packages/node_modules
+          npx playwright install chromium --with-deps
+
+      - name: Run Desktop Web + Mobile Phone + Tablet Landscape acceptance on production
+        id: surface
+        working-directory: mira-hub
+        env:
+          WEB_URL: ${{ env.WEB_URL }}
+          HUB_URL: ${{ env.HUB_URL }}
+          EXPECT_GIT_SHA: ${{ steps.prod_health.outputs.sha }}
+        run: npx playwright test --config playwright.vv-acceptance.config.ts
+
+      - name: Run critical-path production smoke + money-path checks
+        id: smoke
+        working-directory: mira-hub
+        env:
+          WEB_URL: ${{ env.WEB_URL }}
+          HUB_URL: ${{ env.HUB_URL }}
+          SMOKE_CHECKOUT_CHECK: ""
+        run: npx playwright test --config playwright.smoke.config.ts
+
+      - name: Write production final acceptance receipt (SAT)
+        if: always() && steps.prod_health.outputs.sha != ''
+        env:
+          DEPLOYED_SHA: ${{ steps.prod_health.outputs.sha }}
+          DEPLOYED_VERSION: ${{ steps.prod_health.outputs.version }}
+          BUILT_AT: ${{ steps.prod_health.outputs.built_at }}
+          SURFACE_OUTCOME: ${{ steps.surface.outcome }}
+          SMOKE_OUTCOME: ${{ steps.smoke.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 - <<'PY'
+          import json, os, datetime
+          overall = "PASS" if (
+              os.environ["SURFACE_OUTCOME"] == "success"
+              and os.environ["SMOKE_OUTCOME"] == "success"
+          ) else "FAIL"
+          receipt = {
+              "environment": "production",
+              "web_url": os.environ["WEB_URL"],
+              "hub_url": os.environ["HUB_URL"],
+              "git_sha": os.environ["DEPLOYED_SHA"],
+              "version": os.environ["DEPLOYED_VERSION"],
+              "built_at": os.environ["BUILT_AT"],
+              "surface_web_mobile_tablet": os.environ["SURFACE_OUTCOME"],
+              "critical_path_smoke": os.environ["SMOKE_OUTCOME"],
+              "overall": overall,
+              "run_url": os.environ["RUN_URL"],
+              "recorded_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+          }
+          with open("/tmp/prod-acceptance-receipt.json", "w", encoding="utf-8") as fh:
+              json.dump(receipt, fh, indent=2)
+          print(json.dumps(receipt, indent=2))
+          PY
+
+      - name: Upload production final acceptance receipt (90-day retention)
+        if: always() && steps.prod_health.outputs.sha != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: prod-acceptance-receipt-${{ steps.prod_health.outputs.sha }}
+          path: /tmp/prod-acceptance-receipt.json
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Upload failure screenshots
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: prod-acceptance-failures-${{ github.run_id }}
+          path: mira-hub/test-results/
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Notify external tester bot
+        if: always() && !cancelled() && steps.prod_health.outputs.sha != ''
+        env:
+          WEBHOOK_URL: ${{ secrets.PROD_DEPLOY_WEBHOOK_URL }}
+          WEBHOOK_KEY: ${{ secrets.PROD_DEPLOY_WEBHOOK_KEY }}
+          DEPLOYED_SHA: ${{ steps.prod_health.outputs.sha }}
+          DEPLOYED_VERSION: ${{ steps.prod_health.outputs.version }}
+          SURFACE_OUTCOME: ${{ steps.surface.outcome }}
+          SMOKE_OUTCOME: ${{ steps.smoke.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          REPO: ${{ github.repository }}
+        run: |
+          set +e  # Never fail this step
+          
+          # Mask secrets before any output
+          if [ -n "$WEBHOOK_URL" ]; then
+            echo "::add-mask::$WEBHOOK_URL"
+          fi
+          if [ -n "$WEBHOOK_KEY" ]; then
+            echo "::add-mask::$WEBHOOK_KEY"
+          fi
+          
+          # Exit gracefully if secrets are unset
+          if [ -z "$WEBHOOK_URL" ] || [ -z "$WEBHOOK_KEY" ]; then
+            echo "PROD_DEPLOY_WEBHOOK_URL or PROD_DEPLOY_WEBHOOK_KEY not configured — skipping notification"
+            exit 0
+          fi
+          
+          # Determine overall SAT result
+          if [ "$SURFACE_OUTCOME" = "success" ] && [ "$SMOKE_OUTCOME" = "success" ]; then
+            SAT_RESULT="success"
+          else
+            SAT_RESULT="failure"
+          fi
+          
+          # Build JSON payload (jq ensures proper null handling for missing version)
+          TIMESTAMP="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          PAYLOAD="$(jq -n \
+            --arg sha "$DEPLOYED_SHA" \
+            --arg version "$DEPLOYED_VERSION" \
+            --arg result "$SAT_RESULT" \
+            --arg url "$RUN_URL" \
+            --arg repo "$REPO" \
+            --arg ts "$TIMESTAMP" \
+            '{
+              sha: $sha,
+              version: (if $version == "" then null else $version end),
+              sat_result: $result,
+              run_url: $url,
+              repo: $repo,
+              timestamp: $ts
+            }')"
+          
+          # POST with retry (max 3 attempts, 15s timeout)
+          # Note: -s (silent) but NOT -f (which exits non-zero on 4xx/5xx and can
+          # cause HTTP_CODE to become e.g. "404000"). Without -f, curl only fails
+          # on connection errors (unreachable, timeout), giving us clean 3-digit
+          # status codes or "000" on failure.
+          SUCCESS=false
+          for attempt in 1 2 3; do
+            echo "Webhook notification attempt $attempt..."
+            HTTP_CODE="$(curl -s --max-time 15 \
+              -X POST \
+              -H "Authorization: Bearer $WEBHOOK_KEY" \
+              -H "Content-Type: application/json" \
+              -d "$PAYLOAD" \
+              -o /dev/null \
+              -w "%{http_code}" \
+              "$WEBHOOK_URL" 2>/dev/null || true)"
+            [[ "$HTTP_CODE" =~ ^[0-9]{3}$ ]] || HTTP_CODE="000"
+            
+            if [ "$HTTP_CODE" -ge 200 ] && [ "$HTTP_CODE" -lt 300 ]; then
+              echo "Webhook notification sent successfully (HTTP $HTTP_CODE)"
+              SUCCESS=true
+              break
+            else
+              echo "Warning: webhook returned HTTP $HTTP_CODE"
+              [ $attempt -lt 3 ] && sleep 2
+            fi
+          done
+          
+          if [ "$SUCCESS" = "false" ]; then
+            echo "Warning: webhook notification failed after 3 attempts (non-fatal)"
+          fi
+          
+          exit 0  # Always succeed

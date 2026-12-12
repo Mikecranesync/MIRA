@@ -1,6 +1,7 @@
 ---
 name: ship
 description: Use when taking a merged-or-ready feature branch live end-to-end — rebase on main, merge the PR, deploy the affected VPS service, and verify the live endpoint before reporting success. The cross-service ship loop. For visible mira-web changes delegate to design-ship-routine; for mira-ask/kiosk follow the kiosk runbook. Triggers on "ship it", "deploy this", "take it live", "merge and deploy".
+disable-model-invocation: true
 ---
 
 # ship

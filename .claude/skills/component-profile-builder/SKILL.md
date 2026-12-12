@@ -1,6 +1,8 @@
 ---
 name: component-profile-builder
-description: Use when turning manuals, BOMs, PLC tags, wiring diagrams, work orders, and technician notes into reusable component profiles. Triggers on edits to `mira-crawler/ingest/`, manual ingestion flows, or when a customer onboarding spec arrives.
+description: Use when turning manuals, BOMs, PLC tags, wiring diagrams, work orders, and technician notes into reusable component profiles. Drafts the profile in memory or as a file; persisting proposals needs explicit authorization.
+# Manual-only: its last step can write knowledge-graph proposals to a database. Never auto-invoke.
+disable-model-invocation: true
 ---
 
 # Component Profile Builder
@@ -16,7 +18,7 @@ component_type:           # required, lowercase, underscore-separated, e.g. occu
 manufacturer:             # e.g. Banner — "unknown" if not extracted
 model:                    # e.g. Q4X — "unknown" if not extracted
 asset_context:            # list of UNS paths where this component instance appears
-  - enterprise.stardust_racers.site.garage_factory.area.conveyor_lab.line.line5.work_cell.conveyor_b16.pe_b16_2
+  - enterprise.stardust_racers.site.garage_factory.area.conveyor_lab.line.line5.work_cell.conveyor_b16.equipment.conveyor_b16.component.pe_b16_2
 
 normal_states:
   - name: clear
@@ -81,27 +83,27 @@ safety_notes:
 
 related_components:
   - component_type: conveyor_motor
-    relation: shares_line
+    relation: same_line  # no canonical edge type yet; needs a migration before it can be proposed
   - component_type: vfd
-    relation: drives_motor
+    relation: DRIVES
 
 verified_relationships:
   - target: "fault:1.SOC_B16_2.OCCUPIED_TOO_LONG"
-    relation: HasFaultMode
-    evidence: [{type: manual, doc_id: "...", page: 14}, {type: wo_history, count: 14}]
+    relation: HAS_FAILURE_MODE
+    evidence: [{type: document_page, doc_id: "...", page: 14}, {type: work_order, count: 14}]
     confidence: high
     verified_by: "..."
 
 proposed_relationships:
   - target: "component:conveyor_motor_b16"
-    relation: SharesLine
-    evidence: [{type: ladder_comment, ref: "MainProgram.Conveyor_B16.rung12"}]
+    relation: DEPENDS_ON
+    evidence: [{type: plc_rung, ref: "MainProgram.Conveyor_B16.rung12"}]
     confidence: medium
 
 evidence:
-  - {type: manual,      doc_id: "...", section: "Troubleshooting"}
-  - {type: wo_history,  asset_id: "...", count: 14}
-  - {type: technician,  user_id: "...", message_id: "..."}
+  - {type: document_page,   doc_id: "...", section: "Troubleshooting"}
+  - {type: work_order,      asset_id: "...", count: 14}
+  - {type: technician_note, user_id: "...", message_id: "..."}
 
 confidence: high     # overall — template (low) | proposed (medium) | verified (high)
 ```
@@ -113,18 +115,20 @@ confidence: high     # overall — template (low) | proposed (medium) | verified
 3. **Mark unknowns explicitly.** `unknown` (string) for missing fields. Don't best-guess.
 4. **Per-instance vs per-model.** A profile attached to an instance (a specific PE-B16-2) lives at `asset_context: [<uns_path>]`. A reusable model template has `asset_context: []`. Don't conflate.
 5. **No invention from filename.** A manual named `Banner_Q4X_Manual.pdf` doesn't justify writing `manufacturer: Banner, model: Q4X` unless the manual content confirms it.
-6. **UNS-tagged.** Profile entities live in `kg_entities` with `uns_path` populated (see `.claude/rules/uns-compliance.md`).
+6. **UNS-tagged.** Profile entities live in `kg_entities` with `uns_path` populated (see `.claude/rules/uns-compliance.md`). Build paths only with the `mira-crawler/ingest/uns.py` helpers.
+7. **Canonical edge types only.** Relations use the UPPERCASE `relationship_proposals.relationship_type` values (`HAS_COMPONENT`, `HAS_FAILURE_MODE`, `DRIVES`, and so on); evidence uses the `relationship_evidence.evidence_type` values. See `knowledge-graph-proposer`.
+8. **Never write `verified_relationships` from this skill.** Persist edges only as proposals.
 
 ## Build flow
 
 1. **Identify component_type** — from message context, manual title, or PLC tag prefix.
-2. **Search existing templates** — `docs/component-templates/<component_type>/`. Reuse where possible.
+2. **Search existing templates** — no template library exists in the repo yet; generate one with `/mira-generate-component-template`.
 3. **Extract from manuals** — call `manual-ingestion-extractor` skill to pull fault codes, PM schedule, troubleshooting table.
 4. **Pull from PLC tag map** — call `plc-tag-mapper` skill to find tags pointing at this component.
 5. **Mine work-order history** — call `work-order-history-miner` skill for known fixes + failure patterns.
 6. **Draft profile** — fill schema above. Unknowns stay `unknown`.
 7. **Score confidence** — overall is the **min** of populated-field confidences. A single low-confidence field caps the whole profile.
-8. **Propose relationships** — via `knowledge-graph-proposer` skill / `mira-component-graph-mcp`. Never auto-verify.
+8. **Stop with a draft.** Hand back the profile and its proposed relationships as a file or message. Persisting them through `mira-crawler/ingest/proposal_writer.propose_relationship` (see the `knowledge-graph-proposer` skill) happens only after the person names the environment and tenant and approves the proposals. Never auto-verify. `mira-component-graph-mcp` is spec-only.
 
 ## SaaS value
 
@@ -139,6 +143,6 @@ Component profiles are the **moat**:
 - `.claude/skills/plc-tag-mapper/SKILL.md`
 - `.claude/skills/work-order-history-miner/SKILL.md`
 - `.claude/skills/knowledge-graph-proposer/SKILL.md`
-- `.claude/mcp/mira-component-graph-mcp-spec.md`
+- `.claude/mcp/mira-component-graph-mcp-spec.md` (spec only)
 - `.claude/commands/mira-generate-component-template.md`
 - `docs/specs/mira-component-intelligence-architecture.md`

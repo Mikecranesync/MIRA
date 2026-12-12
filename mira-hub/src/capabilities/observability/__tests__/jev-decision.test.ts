@@ -93,12 +93,17 @@ describe("failure is a value, never an exception", () => {
     if (prev) process.env.JEV_API_KEY = prev;
   });
 
-  it("returns a record on HTTP failure instead of throwing", async () => {
+  it.each([429, 503, 529])("records HTTP %i after one standard-context attempt", async (status) => {
     process.env.MIRA_JEV_DECISION = "1";
-    const fetchImpl = vi.fn().mockResolvedValue({ ok: false, status: 503 });
-    const r = await evaluateTurnDecision(STATE, { fetchImpl: fetchImpl as unknown as typeof fetch, apiKey: "k" });
-    expect(r.skipped_reason).toBe("http_503");
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status }));
+    const r = await evaluateTurnDecision(STATE, { fetchImpl, apiKey: "k" });
+    expect(r.skipped_reason).toBe(`http_${status}`);
     expect(r.signals).toEqual({});
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchImpl.mock.calls[0];
+    expect(url).toBe("https://api.typesafe.ai/v1/systemone");
+    expect(new Headers(init?.headers).has("TypeSafe-Danger-Zone-Long-Context")).toBe(false);
+    expect(JSON.parse(String(init?.body)).model).toBe("jev-1.13.0");
   });
 
   it("returns a record on a network error instead of throwing", async () => {

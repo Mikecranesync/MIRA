@@ -1,6 +1,9 @@
 ---
 name: autonomous-run
-description: Use at the start of any autonomous, overnight, or unattended work session in the MIRA repo. Trigger on any prompt that implies multi-hour unsupervised execution — "run overnight", "while I sleep", "do this autonomously", "go for it", "work through the night", "unattended", "background run", "long-running session", "before I wake up", "kick this off and let it run", or anything similar. Enforces the prevention framework installed 2026-04-26: PLAN.md scope-lock, worktree isolation, Stop-hook + prod-guard validation, commit cadence, HANDOFF discipline, and the hard stop conditions that prevent the 2026-04-25 regression pattern (14 branches, 18 reviewer bugs). MUST trigger before the first real tool call on any unsupervised work — "I'll be careful" is not a substitute for executing the pre-flight.
+description: >-
+  Use at the start of any autonomous, overnight, or unattended work session in the MIRA repo. Trigger on any prompt that implies multi-hour unsupervised execution — "run overnight", "while I sleep", "do this autonomously", "go for it", "work through the night", "unattended", "background run", "long-running session", "before I wake up", "kick this off and let it run", or anything similar. Enforces the prevention framework installed 2026-04-26: PLAN.md scope-lock, worktree isolation, Stop-hook + prod-guard validation, commit cadence, HANDOFF discipline, and the hard stop conditions that prevent the 2026-04-25 regression pattern (14 branches, 18 reviewer bugs). MUST trigger before the first real tool call on any unsupervised work — "I'll be careful" is not a substitute for executing the pre-flight.
+# Manual-only: it sets up an unattended run. Start it only when a person asks; never auto-invoke.
+disable-model-invocation: true
 ---
 
 # Autonomous Run — Discipline for Unattended MIRA Sessions
@@ -13,17 +16,17 @@ The full theory of why long unsupervised LLM sessions degrade is in `wiki/refere
 
 A failed pre-flight is a STOP, not "proceed with caution". The 2026-04-25 run ignored its own setup; that's the failure mode this prevents. Run all seven, then ack the operator with the results before doing any work.
 
-1. **Worktree isolation.** `git rev-parse --show-toplevel` — must not be `/Users/charlienode/MIRA` itself. Worktrees live under `.claude/worktrees/<name>`. If you're on the main checkout, refuse and ask the operator for the worktree path.
+1. **Worktree isolation.** `[ "$(git rev-parse --git-dir)" != "$(git rev-parse --git-common-dir)" ]` must succeed, meaning you are in a linked worktree, not the primary checkout. Any worktree path is fine. If you're in the primary checkout, refuse and ask the operator for the worktree path.
 
 2. **Branch is not main/develop/dev.** `git branch --show-current` — if it returns any of those, refuse. The push target is your branch and only your branch.
 
-3. **PLAN.md exists at branch root.** `test -f PLAN.md` — if missing, refuse. Template: `docs/templates/overnight-PLAN.md`. The PLAN must contain a numbered scope list, an explicit OUT-of-scope list, and per-task success criteria. If any of those are absent, ask the operator to fill them in before proceeding.
+3. **PLAN.md exists at branch root.** `test -f PLAN.md` and `! git diff --quiet origin/main -- PLAN.md` — the plan must exist AND be created or changed on this branch. Root `PLAN.md` and `HANDOFF.md` are tracked on main, so a plain existence check passes on someone else's plan. If either check fails, refuse. Template: `docs/templates/overnight-PLAN.md`. The PLAN must contain a numbered scope list, an explicit OUT-of-scope list, and per-task success criteria. If any of those are absent, ask the operator to fill them in before proceeding.
 
-4. **Hooks are wired.** `jq '.hooks | keys' .claude/settings.json` should return at least `Stop`, `PreToolUse`, `PostToolUse`, `SessionStart`. Confirm `Stop[0].hooks[0].command` references `tools/hooks/stop-gate.sh` and `PreToolUse[0].hooks[0].command` references `tools/hooks/prod-guard.sh`. If missing, refuse — the hooks are the safety net.
+4. **Hooks are wired.** `jq '.hooks | keys' .claude/settings.json` should return at least `Stop`, `PreToolUse`, `PostToolUse`, `SessionStart`. Confirm `jq -e '[.hooks.Stop[].hooks[].command] | any(contains("stop-gate.sh"))' .claude/settings.json` and `jq -e '[.hooks.PreToolUse[].hooks[].command] | any(contains("prod-guard.sh"))' .claude/settings.json` both succeed. If missing, refuse — the hooks are the safety net.
 
 5. **No override env vars set.** `echo "${MIRA_ALLOW_PROD:-}/${MIRA_SKIP_STOP_GATE:-}"` should print `/`. Those overrides exist for human-supervised use; an autonomous session has no business invoking them.
 
-6. **Coordination check (per the 90-day MVP plan).** Read `docs/plans/2026-04-19-mira-90-day-mvp.md` "Currently in-flight" section AND run the 3-command coordination check it specifies. Confirm no other parallel work targets the same files PLAN.md touches.
+6. **Coordination check (per the 90-day MVP plan).** Run the 3-command coordination check in `docs/plans/2026-04-19-mira-90-day-mvp.md`. Its "Currently in-flight" section is historical (the plan window closed 2026-07-19), so rely on `git log origin/main -10`, `gh pr list --state open`, and `git worktree list` instead. Confirm no other parallel work targets the same files PLAN.md touches.
 
 7. **Read these operator-memory entries first** — they are standing rules, non-negotiable:
    - `automated_run_gates` — gates that MUST run before claiming done
@@ -44,7 +47,7 @@ Work in tight loops: re-read PLAN → execute the next item → commit → check
 
 **Re-read PLAN.md scope before starting each new numbered item.** Not the whole PLAN every turn — but before each task transition, glance at the scope and OUT-of-scope. If your next move would touch an OUT-of-scope path, STOP and write HANDOFF. Do not "expand the plan" mid-session — that's how 2026-04-25 produced 14 branches when it was asked for fewer.
 
-**Commit every 20–30 turns of useful work, even if a task is mid-flight.** Conventional commits (`feat/fix/security/docs/refactor/test/chore/BREAKING`). Push to your branch every commit. CI fires (`.github/workflows/code-review.yml`); if 🔴 IMPORTANT comments appear on the PR, run `bash scripts/pr_self_fix.sh <PR>` *once*. If still red after one self-fix round, STOP and write HANDOFF — do not loop forever on review fixes.
+**Commit every 20–30 turns of useful work, even if a task is mid-flight.** Conventional commits (`feat/fix/security/docs/refactor/test/chore/BREAKING`). Push to your branch every commit. CI fires (`.github/workflows/code-review.yml`); if 🔴 IMPORTANT comments appear on the PR, fix them by hand in the worktree. Do NOT run `scripts/pr_self_fix.sh` unattended: it sends the diff to third-party models and pushes their edits unreviewed, and its CI path was retired. If still red after one round, STOP and write HANDOFF — do not loop forever on review fixes.
 
 **Never push to main/develop/dev. Never.** The worktree is your sandbox; the operator merges in the morning after reading HANDOFF.
 
@@ -68,7 +71,7 @@ These are not suggestions. Several of these were hit on 2026-04-25 and ignored.
 | Pre-merge reviewer-style issue surfaces (the kind in `docs/competitors/pre-merge-review-2026-04-25.md`) | Stop, fix it, re-run gates. Do not "document and move on" — that's the anti-pattern |
 | **Remaining work is human-gated** (a PR merge needing approval, a vendor-admin click, a physical hardware action, an interactive login, a staging sign-off) | You cannot clear it. Stop ONCE with a precise handoff — do not retry. See below |
 
-When you stop, the LAST thing you do is write `HANDOFF.md` (template: `docs/templates/overnight-HANDOFF.md`) and commit it. Then literally stop.
+When you stop, the LAST thing you do is write `HANDOFF-<branch>.md` (template: `docs/templates/overnight-HANDOFF.md`) and commit it. Never overwrite the tracked root `HANDOFF.md`. Then literally stop.
 
 ### Human-gated goals — stop once, do not loop  (issue #1811)
 
@@ -97,8 +100,8 @@ The Stop hook will fire automatically and block "done" until the gates pass. But
 4. If any `mira-hub/*` changed: `cd mira-hub && npm run build` — must exit 0
 5. If any `.sh` changed: `shellcheck -S warning <files>` — must pass
 6. Offline eval suite (per `tests/eval/README.md`): `pytest tests/eval/ -q` — must not regress baseline
-7. Write `HANDOFF.md` with: what was done (vs PLAN row-by-row), what was skipped and why, what's risky, decisions needed from operator, exact reproduce commands
-8. Final commit (including HANDOFF.md), push to branch
+7. Write `HANDOFF-<branch>.md` with: what was done (vs PLAN row-by-row), what was skipped and why, what's risky, decisions needed from operator, exact reproduce commands
+8. Final commit (including `HANDOFF-<branch>.md`), push to branch
 9. Then — and only then — say "done"
 
 If a gate fails, fix it. Do NOT use `MIRA_SKIP_STOP_GATE=1` to bypass — that override exists for diagnosing the gate itself, not for shipping broken work. Same for `MIRA_ALLOW_PROD=1` — that's for human-supervised deploys.
@@ -118,7 +121,7 @@ If a gate fails, fix it. Do NOT use `MIRA_SKIP_STOP_GATE=1` to bypass — that o
 The operator will hand off the actual task after pre-flight passes and you ack. From that moment, the only legitimate "extending" is:
 
 - Clarifying questions BEFORE the operator leaves (use the AskUserQuestion tool — one batched question, not a stream).
-- HANDOFF questions written into HANDOFF.md when you stop.
+- HANDOFF questions written into `HANDOFF-<branch>.md` when you stop.
 
 Everything else is execute-the-plan. If a question arises mid-session that needs an operator answer, the answer is: stop and write it into HANDOFF.
 

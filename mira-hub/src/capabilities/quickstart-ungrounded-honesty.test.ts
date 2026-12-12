@@ -80,6 +80,15 @@ beforeEach(() => {
 });
 
 describe("POST /api/quickstart/ask — grounding-honesty floor (#4224 Defect B)", () => {
+  it("leads with the propane leak warning when no manual or provider is available", async () => {
+    cascade.cascadeComplete.mockResolvedValue(null);
+    const res = await POST(req({ question: "I smell propane near the Raypak heater." }));
+    expect(res.status).toBe(503);
+    const body = await res.json();
+    expect(body.answer).toMatch(/^⚠️.*leave the area immediately/i);
+    expect(body.citations).toEqual([]);
+  });
+
   it("prepends the no-source notice when candidates were retrieved but none cited (the F0004 case)", async () => {
     rag.retrieveManualChunks.mockResolvedValue([chunk(1), chunk(2)]);
     cascade.cascadeComplete.mockResolvedValue({ content: UNCITED_ANSWER, provider: "groq" });
@@ -105,23 +114,50 @@ describe("POST /api/quickstart/ask — grounding-honesty floor (#4224 Defect B)"
 
   it("does NOT add the notice to a cited answer (control)", async () => {
     rag.retrieveManualChunks.mockResolvedValue([chunk(1), chunk(2)]);
-    cascade.cascadeComplete.mockResolvedValue({ content: "Fault F005 is overvoltage [1]. Check the DC bus.", provider: "groq" });
+    cascade.cascadeComplete.mockResolvedValue({ content: "Fault F005 is overvoltage [1] [8]. Check the DC bus.", provider: "groq" });
 
     const body = await (await POST(req({ question: "PowerFlex 525 fault F005" }))).json();
 
     expect(body.citations.map((c: { index: number }) => c.index)).toEqual([1]);
-    expect(body.answer).not.toContain(QUICKSTART_UNGROUNDED_NOTICE);
+    expect(body.answer).toBe("Fault F005 is overvoltage [1]. Check the DC bus.");
+  });
+
+  it("ignores PLC indices and numeric Markdown links as manual citations while preserving literal notation", async () => {
+    rag.retrieveManualChunks.mockResolvedValue([chunk(1), chunk(2)]);
+    cascade.cascadeComplete.mockResolvedValue({
+      content: "Read FaultHistory[1] and open [2](/event-log).",
+      provider: "groq",
+    });
+
+    const body = await (await POST(req({ question: "Where do I inspect the fault log?" }))).json();
+
+    expect(body.citations).toEqual([]);
+    expect(body.answer.startsWith(QUICKSTART_UNGROUNDED_NOTICE)).toBe(true);
+    expect(body.answer).toContain("Read FaultHistory[1] and open [2](/event-log).");
+  });
+
+  it("control: ships only genuine standalone source markers alongside PLC indices and Markdown links", async () => {
+    rag.retrieveManualChunks.mockResolvedValue([chunk(1), chunk(2)]);
+    cascade.cascadeComplete.mockResolvedValue({
+      content: "Read FaultHistory[1] and open [2](/event-log). Confirm DC bus level [2].",
+      provider: "groq",
+    });
+
+    const body = await (await POST(req({ question: "Where do I inspect the fault log?" }))).json();
+
+    expect(body.citations.map((c: { index: number }) => c.index)).toEqual([2]);
+    expect(body.answer).toBe("Read FaultHistory[1] and open [2](/event-log). Confirm DC bus level [2].");
   });
 
   it("does NOT double-stamp an explicit refusal (control — it already admits it)", async () => {
     rag.retrieveManualChunks.mockResolvedValue([chunk(1)]);
-    cascade.cascadeComplete.mockResolvedValue({ content: `${QUICKSTART_REFUSAL_MARK}. Try rephrasing.`, provider: "groq" });
+    cascade.cascadeComplete.mockResolvedValue({ content: `${QUICKSTART_REFUSAL_MARK} [1]. Try rephrasing.`, provider: "groq" });
 
     const body = await (await POST(req({ question: "something with no coverage" }))).json();
 
     expect(body.citations).toEqual([]);
     expect(body.answer).not.toContain(QUICKSTART_UNGROUNDED_NOTICE);
-    expect(body.answer).toContain(QUICKSTART_REFUSAL_MARK);
+    expect(body.answer).toBe(`${QUICKSTART_REFUSAL_MARK}. Try rephrasing.`);
   });
 
   // Codex #4230 F1: empty citations prove only that THIS answer cited nothing,

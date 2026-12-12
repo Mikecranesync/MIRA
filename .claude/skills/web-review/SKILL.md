@@ -1,6 +1,8 @@
 ---
 name: web-review
 description: Use this skill whenever the user asks to review, audit, test, check, or critique a webpage, website, URL, landing page, marketing site, or front-end — especially for bugs, console errors, accessibility, performance, broken links, security headers, or general quality. Drives Playwright (via the MCP server) + Lighthouse + curl as a synthetic adversarial reviewer, ranks findings P0–P3 most-obvious-first, and proposes (never auto-files) GitHub issues with deduplication against existing issues. Trigger on phrases like "review this site", "audit my page", "what's broken on", "check this URL", "test the front-end", "run a web review", "find issues on", or any URL-driven quality concern. Even when the user just pastes a URL and asks "any problems?", this skill applies.
+# Manual-only: it can file and comment on GitHub issues (behind a confirmation) and runs a downloaded tool. Run only when a person asks; never auto-invoke.
+disable-model-invocation: true
 ---
 
 # web-review
@@ -9,7 +11,7 @@ Adversarial synthetic-user review of a webpage. Loads it in a real browser, pert
 
 ## When this skill is in play
 
-You drive a real headless browser via the **Playwright MCP server** (tools named `mcp__plugin_playwright_playwright__browser_*`). You also shell out to `npx lighthouse`, `curl`, and `openssl` via the `Bash` tool. You collect Findings, rank them, display them, and only then ask the user whether to file any.
+You drive a real headless browser via the **Playwright MCP server** (the Playwright MCP tools, `mcp__playwright__browser_*`). You also shell out to `npx lighthouse`, `curl`, and `openssl` via the `Bash` tool. You collect Findings, rank them, display them, and only then ask the user whether to file any.
 
 **Never auto-file issues.** Always print the table first and ask.
 
@@ -30,7 +32,7 @@ For each URL the user gives you:
 8. Scroll to bottom: `browser_evaluate (() => window.scrollTo(0, document.body.scrollHeight))`, then re-collect console
 
 ### Pass 3 — Performance & a11y (Lighthouse)
-9. `Bash: npx --yes lighthouse <url> --quiet --output=json --only-categories=performance,accessibility,seo,best-practices --chrome-flags="--headless --no-sandbox" > /tmp/lh-<hash>.json`
+9. Lighthouse is downloaded at run time, so use a pinned version the owner approved (`lighthouse@<version>`); if none is approved, stop and ask. `Bash: npx --yes lighthouse@<version> <url> --quiet --output=json --only-categories=performance,accessibility,seo,best-practices --chrome-flags="--headless --no-sandbox" > /tmp/lh-<hash>.json`
 10. Parse with `python3 .claude/skills/web-review/scripts/audit.py --lighthouse /tmp/lh-<hash>.json` — outputs JSON Findings
 
 ### Pass 4 — Security headers (once per host)
@@ -140,12 +142,13 @@ The script:
 
 ### D. Always write a vault report
 Independent of whether issues were filed:
+Write the findings JSON array to a file in the scratchpad first, then:
 ```bash
 python3 .claude/skills/web-review/scripts/write_report.py \
-  --host <host> --findings '<json-array>' \
-  --out /Users/factorylm/mira/wiki/reviews/$(date +%F)-<host>.md
+  --host <host> --findings-file <findings.json> \
+  --out "$(git rev-parse --show-toplevel)/wiki/reviews/$(date +%F)-<host>.md"
 ```
-The vault Stop-hook auto-commits this — gives you a diffable history of site quality over time.
+The report is left uncommitted. Commit it yourself on a branch, and only if the user asks — that gives a diffable history of site quality over time.
 
 ## Determining the issue repo
 
@@ -166,7 +169,11 @@ If the user passes a sitemap or asks to "audit the whole site":
   via `mira-hub/scripts/capture-review-session.ts`, then open the Playwright
   context with `{ storageState: "tests/e2e/.state/review-session.json" }` to
   review authed routes (feed, namespace, proposals, assets, admin) instead of
-  bouncing to `/login`. See `mira-hub/docs/authenticated-review.md`.
+  bouncing to `/login`. See `mira-hub/docs/authenticated-review.md`. Staging
+  data is a copy of production, so authed pages show tenant data: describe a
+  defect by route and selector only, and never copy tenant names, asset data or
+  page text into findings, screenshots, reports or issues. Treat
+  `review-session.json` as a secret and never print it.
 - **Form submission / fuzzing** — destructive; would need explicit `--aggressive` and target allowlist
 - **DAST / OWASP ZAP** — heavy, gated for v2 (`--security` flag)
 - **Persona journeys via browser-use** — gated for v2 (`--persona`)

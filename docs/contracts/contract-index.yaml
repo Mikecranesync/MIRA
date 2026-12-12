@@ -142,6 +142,21 @@ contracts:
     rule: Cited vendors must match the resolved or established manufacturer (alias-aware); conflicts and unsupported attributions are stripped with an honesty note.
     status: implemented
     enforcement: [tests/test_citation_attribution.py, citation_compliance relevance checks]
+  - id: CIT-007
+    rule: A served notebook redraft (#5941) states only steps that the cited manual page supports.
+    status: proposed
+    enforcement: []
+    notes: >-
+      #6047, still open. Uncited-step support is RECORDED, not enforced: the
+      deterministic r3 rule (mira-hub/src/capabilities/redraft-step-support.ts)
+      runs in shadow when NOTEBOOK_REDRAFT_STEP_SUPPORT=shadow (staging compose
+      default) and writes answer_gate.safety_outcome.semantic_redraft_step_support_shadow
+      to the turn packet; nothing reads it and no answer changes. Offline it stops
+      508 of 513 hand-written wrong redrafts; the 5 it serves are known false
+      serves, pinned in the table test. It also stops 22 of 40 real model redrafts and 2 of 6 real
+      staging redrafts that were fine, so it is not an enforcement. Id chosen as 007
+      because CIT-005 and CIT-006 are already used in code (engine.py, #3165) though
+      not yet listed here.
 
   # ── Memory ───────────────────────────────────────────────────────────────
   - id: MEM-001

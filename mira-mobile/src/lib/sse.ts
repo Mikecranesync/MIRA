@@ -212,6 +212,9 @@ export function createChatSseParser(httpStatus = 200): ChatSseParser {
         if (entries.length) machineEvidence = entries;
         const visual = visualObservationEntries(carried);
         if (visual.length) visualEvidence = visual;
+        // Route the cited manual's warning through the canonical interaction
+        // adapter, just like the copy in saved evidence[].
+        if (frame.manualSafetyStatement != null) (unknownFrames ??= []).push(frame.manualSafetyStatement);
         if (frame.identityDisputed === true) identityDisputed = true;
         // NON-terminal energized directive (#3841/#3893). The Hub rides it on
         // THIS frame's `hazardEntries` as `{kind:"safety_notice", trigger}`,

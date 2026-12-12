@@ -1,13 +1,17 @@
 import { useEffect, useRef } from "react";
 import type { InteractionThread } from "@factorylm/interaction";
 
+function scrollPosition(element: HTMLElement) {
+  return { top: element.scrollTop, width: element.clientWidth, height: element.clientHeight };
+}
+
 /** Follow the conversation across nested viewports and document-scrolling hosts.
  * A scroll away pauses answer following; opening a thread or sending re-arms it.
  */
 export function useConversationFollow<T extends HTMLElement = HTMLElement>(thread: InteractionThread, sendRevision = 0) {
   const rootRef = useRef<T>(null);
   const following = useRef(true);
-  const positions = useRef(new WeakMap<HTMLElement, number>());
+  const positions = useRef(new WeakMap<HTMLElement, ReturnType<typeof scrollPosition>>());
   const previous = useRef<{ id: string; sendRevision: number } | null>(null);
 
   useEffect(() => {
@@ -22,8 +26,13 @@ export function useConversationFollow<T extends HTMLElement = HTMLElement>(threa
       // Ignore non-scrolling elements and unrelated nested cards/PDF viewers.
       if (target.scrollHeight <= target.clientHeight ||
           (root.contains(target) && target !== root && !target.classList.contains("fl-thread__viewport"))) return;
-      const previousTop = positions.current.get(target);
-      positions.current.set(target, target.scrollTop);
+      const previousPosition = positions.current.get(target);
+      const currentPosition = scrollPosition(target);
+      positions.current.set(target, currentPosition);
+      // Rotation and browser keyboard changes may clamp scrollTop upward. Keep
+      // the technician's prior follow state and let resize schedule a new follow.
+      if (previousPosition &&
+          (previousPosition.width !== currentPosition.width || previousPosition.height !== currentPosition.height)) return;
       let atLatest: boolean;
       const latest = root.querySelectorAll<HTMLElement>("[data-turn-id]");
       const rect = latest.item(latest.length - 1)?.getBoundingClientRect();
@@ -37,7 +46,9 @@ export function useConversationFollow<T extends HTMLElement = HTMLElement>(threa
             bottom = Math.min(bottom, node.getBoundingClientRect().bottom);
           }
         }
-        const composer = root.closest(".fl-shell")?.querySelector(".fl-composer")?.getBoundingClientRect();
+        // The pinned dock (send error + composer, #5572), else the composer.
+        const shell = root.closest(".fl-shell");
+        const composer = (shell?.querySelector(".fl-shell__dock") ?? shell?.querySelector(".fl-composer"))?.getBoundingClientRect();
         if (composer && composer.top > 0 && composer.top < bottom) bottom = composer.top;
         atLatest = rect.bottom <= bottom + 32 && rect.bottom > 0;
       } else {
@@ -46,7 +57,7 @@ export function useConversationFollow<T extends HTMLElement = HTMLElement>(threa
       // Content growth and browser anchoring also emit scroll events. Only an
       // upward movement away from latest pauses following, not those events.
       if (atLatest) following.current = true;
-      else if (previousTop !== undefined && target.scrollTop < previousTop - 1) following.current = false;
+      else if (previousPosition && currentPosition.top < previousPosition.top - 1) following.current = false;
     };
     document.addEventListener("scroll", onScroll, true);
     return () => document.removeEventListener("scroll", onScroll, true);
@@ -77,7 +88,9 @@ export function useConversationFollow<T extends HTMLElement = HTMLElement>(threa
       // Checked unconditionally — not gated on the turn node below — so a
       // composer remount is still picked up even while the latest turn is
       // transiently absent from the DOM (#4714 cheap-review follow-up).
-      const composer = rootRef.current?.closest<HTMLElement>(".fl-shell")?.querySelector<HTMLElement>(".fl-composer") ?? undefined;
+      // Watch the whole pinned dock (send error + composer, #5572) when present.
+      const shell = rootRef.current?.closest<HTMLElement>(".fl-shell");
+      const composer = shell?.querySelector<HTMLElement>(".fl-shell__dock") ?? shell?.querySelector<HTMLElement>(".fl-composer") ?? undefined;
       if (composer !== composerObserved) {
         if (composerObserved) resize.unobserve(composerObserved);
         if (composer) resize.observe(composer);
@@ -91,7 +104,7 @@ export function useConversationFollow<T extends HTMLElement = HTMLElement>(threa
           // Seed even when already at latest: no browser scroll event is then
           // emitted, but the first PageUp/scrollbar movement must still pause.
           for (let parent: HTMLElement | null = node.parentElement; parent; parent = parent.parentElement) {
-            positions.current.set(parent, parent.scrollTop);
+            positions.current.set(parent, scrollPosition(parent));
           }
         }
       }

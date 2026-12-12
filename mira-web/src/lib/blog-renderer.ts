@@ -5,7 +5,13 @@
  */
 
 import type { FaultCode } from "../data/fault-codes.js";
-import type { BlogPost, BlogSection } from "../data/blog-posts.js";
+import { BLOG_POSTS, type BlogPost, type BlogSection } from "../data/blog-posts.js";
+import { renderMarkdown } from "./markdown.js";
+import {
+  loadCapabilities,
+  provenText,
+  type CapabilitiesFile,
+} from "../capabilities/marketing-claims/index.js";
 
 const BASE_URL = "https://factorylm.com";
 
@@ -95,13 +101,57 @@ function navLink(href: string, label: string, currentPath?: string): string {
   return `<li><a href="${href}"${current}>${label}</a></li>`;
 }
 
+const ORG_LD = {
+  "@type": "Organization",
+  "@id": `${BASE_URL}/#organization`,
+  name: "FactoryLM",
+  url: `${BASE_URL}/`,
+  logo: { "@type": "ImageObject", url: `${BASE_URL}/public/icons/mira-512.png` },
+};
+
+const WEBSITE_REF_LD = { "@id": `${BASE_URL}/#website` };
+
+/** Maps overlapping fault-code entries to their authoritative OEM guide & Drive Commander lookup. */
+function oemGuideCallout(fc: FaultCode): string {
+  const s = fc.slug.toLowerCase();
+  if (s.startsWith("powerflex-")) {
+    return `<div class="callout info">
+      <div class="callout-label">OEM Reference</div>
+      <p>For the complete fault table and parameter reference, see the <a href="/powerflex-525-fault-codes">PowerFlex 525 Fault Code Guide</a> or look up individual parameters in <a href="/drive-commander/powerflex-525">Drive Commander (MIRA by FactoryLM)</a>.</p>
+    </div>`;
+  }
+  if (s.startsWith("siemens-")) {
+    return `<div class="callout info">
+      <div class="callout-label">OEM Reference</div>
+      <p>For SINAMICS G120 / G120C fault tables and parameter references, see the <a href="/siemens-sinamics-g120-fault-codes">Siemens SINAMICS G120 Fault Code Guide</a> or <a href="/drive-commander/siemens-g120">Drive Commander (MIRA by FactoryLM)</a>.</p>
+    </div>`;
+  }
+  if (s.startsWith("abb-")) {
+    return `<div class="callout info">
+      <div class="callout-label">OEM Reference</div>
+      <p>For verified ABB drive fault tables, see the <a href="/abb-acs580-fault-codes">ABB ACS580 Fault Code Guide</a> or browse all <a href="/equipment">OEM equipment guides</a>.</p>
+    </div>`;
+  }
+  if (s.startsWith("gs20-")) {
+    return `<div class="callout info">
+      <div class="callout-label">OEM Reference</div>
+      <p>Also working with AutomationDirect DuraPulse drives? See the <a href="/durapulse-gs10-fault-codes">DuraPulse GS10 Fault Code Guide</a> or browse all <a href="/equipment">OEM equipment guides</a>.</p>
+    </div>`;
+  }
+  return `<div class="callout info">
+    <div class="callout-label">OEM Reference</div>
+    <p>Looking for OEM VFD fault tables and maintenance hubs? Browse all <a href="/equipment">OEM equipment guides from MIRA by FactoryLM</a>.</p>
+  </div>`;
+}
+
 function nav(opts: BlogNavOpts = {}): string {
   return `<nav id="main-nav" role="navigation" aria-label="Main navigation">
   <div class="nav-inner">
     <a href="/" class="nav-logo" aria-label="FactoryLM home">FactoryLM</a>
     <ul class="nav-links" role="list">
-      ${navLink("/cmms", "CMMS", opts.currentPath)}
-      ${navLink("/pricing", "Pricing", opts.currentPath)}
+      ${navLink("/mira", "MIRA", opts.currentPath)}
+      ${navLink("/equipment", "Equipment guides", opts.currentPath)}
+      ${navLink("/pricing", "Talk to Mike", opts.currentPath)}
       ${navLink("/blog", "Blog", opts.currentPath)}
       ${navLink("/limitations", "Limitations", opts.currentPath)}
       ${navLink("/security", "Security", opts.currentPath)}
@@ -117,6 +167,8 @@ function siteFooter(): string {
     <div class="footer-inner">
       <a href="/" class="footer-logo" aria-label="FactoryLM home">FactoryLM</a>
       <ul class="footer-links" role="list">
+        <li><a href="/mira">MIRA</a></li>
+        <li><a href="/equipment">Equipment guides</a></li>
         <li><a href="/limitations">Limitations</a></li>
         <li><a href="/trust">Trust</a></li>
         <li><a href="/privacy">Privacy</a></li>
@@ -136,6 +188,19 @@ function siteFooter(): string {
 // chat). Removed the FAB until /api/mira/session has a real backend.
 // See CRA-60 / GitHub #992.
 
+function marketingCtaCard(
+  heading: string,
+  data: CapabilitiesFile = loadCapabilities(),
+): string {
+  const body = provenText("notebook-cited-answer", data);
+  const bodyHtml = body ? `<p>${escHtml(body)}</p>` : "";
+  return `<div class="cta-card fade-in">
+    <h3>${escHtml(heading)}</h3>
+    ${bodyHtml}
+    <a href="${escAttr(data.contact.href)}" class="btn-primary">${escHtml(data.contact.cta)} ${ARROW_SVG}</a>
+  </div>`;
+}
+
 function scripts(): string {
   return `<script>
   (function(){var n=document.getElementById('main-nav');function u(){n.classList.toggle('scrolled',window.scrollY>10)}window.addEventListener('scroll',u,{passive:true});u()})();
@@ -151,6 +216,7 @@ export function renderBlogPost(
   post: BlogPost,
   allPosts: BlogPost[],
   allCodes: FaultCode[],
+  data: CapabilitiesFile = loadCapabilities(),
 ): string {
   const canonical = `${BASE_URL}/blog/${post.slug}`;
 
@@ -175,12 +241,9 @@ export function renderBlogPost(
           // Stable: actual last-edit date, NOT the render date. Falls back to
           // the publish date when the post hasn't been revised.
           dateModified: post.updated ?? post.date,
-          author: { "@type": "Organization", name: "FactoryLM" },
-          publisher: {
-            "@type": "Organization",
-            name: "FactoryLM",
-            logo: { "@type": "ImageObject", url: `${BASE_URL}/public/icons/mira-512.png` },
-          },
+          author: ORG_LD,
+          publisher: ORG_LD,
+          isPartOf: WEBSITE_REF_LD,
           mainEntityOfPage: { "@type": "WebPage", "@id": canonical },
         },
         breadcrumbLd([
@@ -216,11 +279,7 @@ ${nav({ currentPath: "/blog" })}
 
   ${buildRelatedHtml(related, relatedCodes)}
 
-  <div class="cta-card fade-in">
-    <h3>Try Mira — AI that reads your equipment manuals</h3>
-    <p>Type a fault code, describe a symptom, or upload a photo. Get the diagnostic answer in seconds.</p>
-    <a href="/cmms" class="btn-primary">Try free ${ARROW_SVG}</a>
-  </div>
+  ${marketingCtaCard("Have a question? Ask MIRA by FactoryLM.", data)}
 </article>
 
 </main>
@@ -238,6 +297,8 @@ ${scripts()}
 export function renderFaultCodePage(
   fc: FaultCode,
   allCodes: FaultCode[],
+  data: CapabilitiesFile = loadCapabilities(),
+  allPosts: BlogPost[] = BLOG_POSTS,
 ): string {
   const canonical = `${BASE_URL}/blog/${fc.slug}`;
   const causes = fc.commonCauses.map((c) => `      <li>${escHtml(c)}</li>`).join("\n");
@@ -252,15 +313,11 @@ export function renderFaultCodePage(
     .map((slug) => allCodes.find((c) => c.slug === slug))
     .filter(Boolean) as FaultCode[];
 
-  const relatedHtml =
-    related.length > 0
-      ? `<div class="related">
-    <h2>Related Fault Codes</h2>
-    <ul>
-${related.map((r) => `      <li><a href="/blog/${r.slug}">${escHtml(r.title)}</a></li>`).join("\n")}
-    </ul>
-  </div>`
-      : "";
+  const relatedGuides = (fc.relatedPosts ?? [])
+    .map((slug) => allPosts.find((p) => p.slug === slug))
+    .filter(Boolean) as BlogPost[];
+
+  const relatedHtml = buildRelatedHtml(relatedGuides, related);
 
   const fixStepsLd = fc.recommendedFix
     .split("\n")
@@ -278,7 +335,7 @@ ${related.map((r) => `      <li><a href="/blog/${r.slug}">${escHtml(r.title)}</a
     "@context": "https://schema.org",
     "@graph": [
       {
-        "@type": "TroubleshootingGuide",
+        "@type": "HowTo",
         "@id": `${canonical}#guide`,
         name: fc.title,
         description: fc.metaDescription,
@@ -287,17 +344,20 @@ ${related.map((r) => `      <li><a href="/blog/${r.slug}">${escHtml(r.title)}</a
         // made every fault-code page look modified on every crawl.
         datePublished: CONTENT_EPOCH,
         dateModified: fc.updated ?? CONTENT_EPOCH,
-        author: { "@type": "Organization", name: "FactoryLM", url: BASE_URL },
-        publisher: {
-          "@type": "Organization",
-          name: "FactoryLM",
-          logo: { "@type": "ImageObject", url: `${BASE_URL}/public/icons/mira-512.png` },
-        },
+        author: ORG_LD,
+        publisher: ORG_LD,
+        isPartOf: WEBSITE_REF_LD,
+        // A plain Thing, not a Product: Google treats any Product without
+        // offers/review/aggregateRating as a critical Product-snippet error,
+        // and we don't sell the equipment these pages describe.
         about: {
-          "@type": "Product",
+          "@type": "Thing",
           name: fc.equipment,
-          manufacturer: { "@type": "Organization", name: fc.manufacturer },
+          description: `Equipment by ${fc.manufacturer}`,
         },
+        // Keeps the manufacturer as a machine-readable entity (Thing has no
+        // manufacturer property; CreativeWork.mentions is valid here).
+        mentions: { "@type": "Organization", name: fc.manufacturer },
         step: fixStepsLd,
         mainEntity: {
           "@type": "FAQPage",
@@ -333,6 +393,28 @@ ${related.map((r) => `      <li><a href="/blog/${r.slug}">${escHtml(r.title)}</a
   }, null, 2)}
   </script>`;
 
+  if (fc.body) {
+    return `${htmlHead({ title: `${fc.title} | FactoryLM`, description: fc.metaDescription, canonical, jsonLd })}
+<body>
+${nav({ currentPath: "/blog" })}
+
+<main>
+<article class="article-wrap">
+  <div class="breadcrumb">
+    <a href="/">Home</a> &rsaquo; <a href="/blog">Blog</a> &rsaquo; <a href="/blog/fault-codes">Fault Codes</a> &rsaquo; ${escHtml(fc.faultCode)}
+  </div>
+
+${renderMarkdown(fc.body)}
+</article>
+
+</main>
+
+${siteFooter()}
+${scripts()}
+</body>
+</html>`;
+  }
+
   return `${htmlHead({ title: `${fc.title} | FactoryLM`, description: fc.metaDescription, canonical, jsonLd })}
 <body>
 ${nav({ currentPath: "/blog" })}
@@ -363,13 +445,11 @@ ${causes}
 ${fixSteps}
   </ol>
 
+  ${oemGuideCallout(fc)}
+
   ${relatedHtml}
 
-  <div class="cta-card fade-in">
-    <h3>Still stuck? Ask Mira.</h3>
-    <p>Paste your fault code into Mira and get an answer from your actual equipment manuals in seconds.</p>
-    <a href="/cmms" class="btn-primary">Try free ${ARROW_SVG}</a>
-  </div>
+  ${marketingCtaCard("Still stuck? Ask MIRA by FactoryLM.", data)}
 </article>
 
 </main>
@@ -387,6 +467,7 @@ ${scripts()}
 export function renderBlogIndex(
   posts: BlogPost[],
   faultCodeCount: number,
+  data: CapabilitiesFile = loadCapabilities(),
 ): string {
   const canonical = `${BASE_URL}/blog`;
   const sorted = [...posts].sort((a, b) => b.date.localeCompare(a.date));
@@ -412,7 +493,8 @@ export function renderBlogIndex(
     "name": "FactoryLM Blog",
     "description": "Maintenance guides, fault code troubleshooting, and industrial AI insights for field technicians.",
     "url": ${JSON.stringify(canonical)},
-    "publisher": { "@type": "Organization", "name": "FactoryLM" }
+    "publisher": { "@type": "Organization", "@id": "${BASE_URL}/#organization", "name": "FactoryLM", "url": "${BASE_URL}/" },
+    "isPartOf": { "@id": "${BASE_URL}/#website" }
   }
   </script>`;
 
@@ -443,6 +525,20 @@ ${postCards}
 
   <section class="blog-section">
     <h2>Reference</h2>
+    <a href="/equipment" class="fc-library-card fade-in" style="margin-bottom: 16px;">
+      <div class="fc-lib-text">
+        <h3>OEM Equipment &amp; VFD Fault Guides</h3>
+        <p>Verified OEM fault tables and maintenance hubs built for MIRA by FactoryLM &mdash; PowerFlex, DuraPulse GS10, Siemens SINAMICS G120, and ABB ACS580.</p>
+      </div>
+      <span class="btn-ghost">Explore ${ARROW_SVG}</span>
+    </a>
+    <a href="/drive-commander/powerflex-525" class="fc-library-card fade-in" style="margin-bottom: 16px;">
+      <div class="fc-lib-text">
+        <h3>Drive Commander &mdash; MIRA by FactoryLM</h3>
+        <p>Search VFD fault codes and OEM parameter references from Rockwell and Siemens drive manuals.</p>
+      </div>
+      <span class="btn-ghost">Look up ${ARROW_SVG}</span>
+    </a>
     <a href="/blog/fault-codes" class="fc-library-card fade-in">
       <div class="fc-lib-text">
         <h3>Equipment Fault Code Library</h3>
@@ -454,11 +550,7 @@ ${postCards}
 </div>
 
 <div class="inner" style="padding-bottom: 48px;">
-  <div class="cta-card fade-in">
-    <h3>Get answers faster with MIRA AI</h3>
-    <p>Type a fault code and get the fix from your equipment manuals in seconds.</p>
-    <a href="/cmms" class="btn-primary">Try free ${ARROW_SVG}</a>
-  </div>
+  ${marketingCtaCard("Ask MIRA by FactoryLM from your equipment manuals", data)}
 </div>
 
 </main>
@@ -473,7 +565,10 @@ ${scripts()}
 // Fault code library index
 // ═══════════════════════════════════════════════════════════════════════════
 
-export function renderFaultCodeIndex(faultCodes: FaultCode[]): string {
+export function renderFaultCodeIndex(
+  faultCodes: FaultCode[],
+  data: CapabilitiesFile = loadCapabilities(),
+): string {
   const canonical = `${BASE_URL}/blog/fault-codes`;
 
   const grouped = new Map<string, FaultCode[]>();
@@ -510,7 +605,8 @@ ${codes
     "name": "Equipment Fault Code Library",
     "description": "Troubleshooting guides for industrial fault codes \u2014 Allen-Bradley, PowerFlex, GS20, FANUC, Siemens, ABB, Yaskawa, and more.",
     "url": ${JSON.stringify(canonical)},
-    "publisher": { "@type": "Organization", "name": "FactoryLM" }
+    "publisher": { "@type": "Organization", "@id": "${BASE_URL}/#organization", "name": "FactoryLM", "url": "${BASE_URL}/" },
+    "isPartOf": { "@id": "${BASE_URL}/#website" }
   }
   </script>`;
 
@@ -532,13 +628,16 @@ ${nav({ currentPath: "/blog" })}
 </div>
 
 <div class="inner">
+  <a href="/equipment" class="fc-library-card fade-in" style="margin-bottom: 32px;">
+    <div class="fc-lib-text">
+      <h3>OEM Equipment &amp; VFD Fault Guides (MIRA by FactoryLM)</h3>
+      <p>Browse our verified OEM drive fault tables, maintenance hubs, and Drive Commander parameter lookups.</p>
+    </div>
+    <span class="btn-ghost">Open Hub ${ARROW_SVG}</span>
+  </a>
 ${sections}
 
-  <div class="cta-card fade-in" style="margin-bottom: 48px;">
-    <h3>Can\u2019t find your fault code?</h3>
-    <p>Ask Mira \u2014 AI that reads your equipment manuals and gives you the answer in seconds.</p>
-    <a href="/cmms" class="btn-primary">Try free ${ARROW_SVG}</a>
-  </div>
+  ${marketingCtaCard("Can\u2019t find your fault code?", data)}
 </div>
 
 </main>

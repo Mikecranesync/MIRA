@@ -14,7 +14,7 @@
  *     would trigger manual-rag's ltree subtree expansion and silently overrule
  *     the validated doc set, which is the notebook's entire safety model.
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { NextRequest } from "next/server";
 
 const sessionMock = vi.hoisted(() => ({
@@ -173,6 +173,10 @@ describe("turn snapshot", () => {
   });
 
   it("persists the asset on an ABSTAIN too — a refusal about a machine is still about that machine", async () => {
+    // ADR-0040: with the answer gate on, this miss is labelled general help (both-sides suite in
+    // chat-flight-recorder). This test pins the refusal path, run here under the rollback lever.
+    vi.stubEnv("NOTEBOOK_ANSWER_GATE", "0");
+    onTestFinished(() => { vi.unstubAllEnvs(); });
     domainMock.resolveBoundAsset.mockResolvedValue(RESOLVED_CONFIRMED);
     ragMock.retrieveNodeChunks.mockResolvedValue([]);
     await POST(chatReq({ message: "unanswerable", sourceDocIds: [DOC_A] }), params);
@@ -209,7 +213,10 @@ describe("turn snapshot", () => {
       expect.objectContaining({ equipmentEntityId: ENTITY, assetUnsPath: UNS, answerStatus: "answered" }),
     );
     const persisted = (domainMock.recordTurn.mock.calls[0] as unknown[])[2] as Record<string, unknown>;
-    expect(String(persisted.answerText)).toContain("⚠️");
+    // #4372: this is a FLAGGED turn and this file's judge stub returns no
+    // verdict, so the controlled unverified fallback is what persists — the
+    // snapshot still rides it.
+    expect(String(persisted.answerText)).toContain("safety review that could not be completed");
   });
 
   it("writes nulls, not undefined, when unbound", async () => {

@@ -10,6 +10,8 @@
 ## 0. One-Line Summary
 
 > **Slack is the front door. MIRA is the translator. UNS is the live factory language.**
+>
+> *(Scope note 2026-12-01, ADR-0040: this spec covers the Slack adapter. Product-wide, the conversation is the front door and Slack is one adapter.)*
 
 MIRA is a **Slack-first, natural-language input surface** for industrial maintenance. Technicians work in Slack — talking, photographing, asking, flagging. MIRA listens, resolves ambiguous human input into the customer's UNS (Unified Namespace), confirms context, then troubleshoots, monitors, and remembers.
 
@@ -35,7 +37,7 @@ MIRA is a **Slack-first, natural-language input surface** for industrial mainten
 
 ## 2. The UNS Location Confirmation Gate (HARD RULE)
 
-> **"No confirmed namespace context, no troubleshooting."**
+> *(Amended 2026-12-01, ADR-0040: confirmation gates asset-specific claims, not help.)* **"No confirmed namespace context, no asset-specific claims."**
 
 Before MIRA gives asset-specific troubleshooting guidance, live-signal interpretation, reset advice, wiring references, component recommendations, or fault reasoning, it **MUST** resolve and **confirm** the technician's current `Site/Area/Line/Asset/Component/Fault` context in the customer's UNS namespace.
 
@@ -66,18 +68,23 @@ General/educational questions answer immediately without the gate.
 ```
 1. Detect intent (asset-specific vs general)
 2. If asset-specific:
-   a. Resolve candidate context from signals:
+   a. Reply at once with safe, labelled general guidance for the symptom (ADR-0040 I2). This
+      reply never waits for resolution: it goes out the same way when the lookup below is slow,
+      fails, or finds nothing.
+   b. Resolve candidate context from signals:
       - QR scan (highest)
       - Slack channel topic / pinned asset
       - Thread parent's confirmed context
       - Message text ("PE-001", "the inverter", "line 3")
       - Attached photo (CV asset detection)
       - Fault code in conversation history
-   b. Compute confidence (high / medium / low / none)
-   c. Send confirmation card with proposed Site/Area/Line/Asset/Component
-   d. Wait for technician confirmation (Approve / Edit / Different asset)
-   e. On confirm: create Troubleshooting Session, then answer
-3. Even at HIGH confidence, always confirm before troubleshooting.
+   c. Compute confidence (high / medium / low / none)
+   d. Add the confirmation card with proposed Site/Area/Line/Asset/Component (with the first
+      reply when ready, otherwise as a follow-up); at confidence `none`, a targeted question
+   e. Wait for technician confirmation (Approve / Edit / Different asset) before asset-specific
+      claims or identity-dependent actions
+   f. On confirm: create Troubleshooting Session, then answer asset-specifically
+3. Give labelled general help immediately; even at HIGH confidence, confirm before asset-specific claims (ADR-0040).
 ```
 
 ### 2.4 Confidence levels
@@ -86,8 +93,8 @@ General/educational questions answer immediately without the gate.
 |-------|---------|----------|
 | `high` | QR scan, exact tag match, pinned channel asset, confirmed thread ancestor | Pre-fill confirmation card, single click to confirm |
 | `medium` | Strong text match + plausible channel context | Confirmation card with top 1-3 candidates |
-| `low` | Vague reference, photo-only, fault code without site | "Which asset are you on?" picker with browse |
-| `none` | Pure pronoun / no signal | Ask user to scan QR or pick from list |
+| `low` | Vague reference, photo-only, fault code without site | General help, plus "Which asset are you on?" picker with browse |
+| `none` | Pure pronoun / no signal | General help, plus a request to scan QR or pick from list |
 
 ---
 
@@ -392,11 +399,16 @@ A technician should never have to leave Slack to do their job with MIRA. Photos,
 
 ### 9.1 Happy path — known asset
 
+Per ADR-0040 I2, the first reply carries safe, labelled general guidance alongside the confirmation; only asset-specific claims and steps wait for it. (The Python engine's confirmation-only first reply is interim behaviour, #6284.)
+
 ```
 [#line-3-conveyor, thread]
 Tech: "PE-001 won't run. Fault light is flashing."
 
 MIRA (gate fires, high confidence — channel pinned to Line 3 Conveyor PE-001):
+  > General guidance while we confirm the machine: a flashing fault light usually
+  > means the drive latched a fault. Read the fault code on the drive display before
+  > resetting anything, and keep clear of the conveyor until it is isolated.
   > I think this is about:
   > Site: NorthPlant / Area: Packaging / Line: 3 / Asset: PE-001 (Conveyor) / Component: drive
   > [Approve] [Edit asset] [Different asset]
@@ -425,6 +437,8 @@ MIRA: Session closed. Resolution logged. KG updated: fault drive_fault on PE-001
 Tech: "the conveyor is stopped"
 
 MIRA (gate fires, low confidence — no channel binding, multiple conveyors exist):
+  > General guidance first: check for an active e-stop, a tripped drive or a jammed
+  > photo-eye before anything else, and keep clear until the conveyor is isolated.
   > Which conveyor? I see 4 on your site:
   > [ ] PE-001 — Line 3 Packaging
   > [ ] PE-104 — Line 1 Mixing
@@ -510,7 +524,7 @@ Out of scope for MVP (defer):
 These go in product copy, onboarding, and internal docs:
 
 - **"Slack is the front door. MIRA is the translator. UNS is the live factory language."**
-- **"No confirmed namespace context, no troubleshooting."**
+- **"No confirmed namespace context, no asset-specific claims."** (ADR-0040)
 - **"The LLM proposes. The graph remembers. The human verifies. MIRA gets smarter."**
 
 ---

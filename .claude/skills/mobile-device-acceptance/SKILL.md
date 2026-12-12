@@ -1,6 +1,8 @@
 ---
 name: mobile-device-acceptance
 description: Use when a FactoryLM mobile change must be proven on a real Pixel or the Android emulator — device acceptance, release-artifact certification, Sensor/Notebook journeys, or any claim that needs a screenshot from the phone rather than a unit test. Also use when adb/uiautomator/CDP driving misbehaves (black screencap, dropped keystrokes, connectOverCDP error, path mangling, taps landing on the wrong app).
+# Manual-only: installs on and drives a real phone, and release builds load production signing secrets.
+disable-model-invocation: true
 ---
 
 # Mobile device acceptance (Pixel + emulator)
@@ -9,6 +11,15 @@ description: Use when a FactoryLM mobile change must be proven on a real Pixel o
 Evidence from the phone beats assertion. The screen is the truth (a11y tree ≠ pixels); the
 build under test must be proven by bytes, not by "I installed it"; and Mike's phone is a
 shared, real device — touch it with etiquette or not at all.
+
+> **Before you start:** confirm with the user which device and which tenant this run may use.
+> Install on the real phone, and create the test notebook, only after that confirmation.
+> Release signing loads production secrets: build a release only when the user asks for a
+> release artifact, and never upload or publish it.
+>
+> **Host:** written for the Windows acceptance laptop (Git Bash paths such as `$LOCALAPPDATA`).
+> On macOS set `ADB` / `ANDROID_SERIAL` explicitly and use `apksigner` from your Android SDK
+> build-tools.
 
 ## When to use
 - Proving a mobile PR / release APK on `emulator-5554` or the Pixel (`adb devices -l`).

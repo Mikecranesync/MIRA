@@ -48,6 +48,7 @@ vi.mock("@/lib/node-knowledge-ingest", () => ({
 }));
 
 import { GET } from "../route";
+import { GET as GET_BYTES } from "@/app/api/namespace/files/[id]/route";
 import { sessionOr401 } from "@/lib/session";
 
 const TENANT = "3f000000-0000-4000-8000-000000000001";
@@ -115,6 +116,7 @@ async function wipe() {
   const tenants = [TENANT, OTHER_TENANT];
   await testPool.query(`DELETE FROM workspace_file_links WHERE tenant_id = ANY($1::uuid[])`, [tenants]);
   await testPool.query(`DELETE FROM namespace_direct_uploads WHERE tenant_id = ANY($1::uuid[])`, [tenants]);
+  await testPool.query(`DELETE FROM hub_uploads WHERE tenant_id = ANY($1::text[])`, [tenants]);
 }
 
 beforeAll(async () => {
@@ -196,5 +198,90 @@ describe("GET /api/namespace/node/[id]/files — filing lives in workspace_file_
     vi.mocked(sessionOr401).mockResolvedValue(session(OTHER_TENANT));
     const a = await listFiles(nodeA);
     expect(a.status).toBe(404);
+  });
+});
+
+// #6515/#6516: the pdf flag and the served type, through the real SQL (byte
+// slices from a TOASTed bytea) and the real owner-pool ingest-record read.
+describe("PDF decision from the database (#6515/#6516)", () => {
+  // A real-sized PDF: header at the start, %%EOF only at the very end, so the
+  // tail slice must come from the end of the stored value.
+  const bigPdf = Buffer.concat([
+    Buffer.from("%PDF-1.7\n"),
+    Buffer.alloc(300_000, 0x41),
+    Buffer.from("\ntrailer\n<<>>\n%%EOF\n"),
+  ]);
+  const note = Buffer.concat([
+    Buffer.from("bench note: the drive manual starts with %PDF-1.4 per the vendor\n"),
+    Buffer.alloc(4_000, 0x62),
+  ]);
+
+  async function park(filename: string, mime: string, content: Buffer, uploadId: string | null = null) {
+    const r = await testPool.query<{ id: string }>(
+      `INSERT INTO namespace_direct_uploads
+          (tenant_id, node_id, filename, mime_type, size_bytes, content, source, upload_id)
+       VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, 'user_upload', $7::uuid)
+       RETURNING id::text AS id`,
+      [TENANT, nodeA, filename, mime, content.length, content, uploadId],
+    );
+    return r.rows[0].id;
+  }
+  async function ingested(filename: string, mime: string | null) {
+    const r = await testPool.query<{ id: string }>(
+      `INSERT INTO hub_uploads (tenant_id, provider, filename, mime_type, status, kind, kg_entity_id, ingest_route)
+       VALUES ($1, 'local', $2, $3, 'parsed', 'document', $4::uuid, 'v2') RETURNING id::text AS id`,
+      [TENANT, filename, mime, nodeA],
+    );
+    return r.rows[0].id;
+  }
+  async function flags() {
+    const res = await GET(
+      new Request(`https://hub.test/api/namespace/node/${nodeA}/files`),
+      { params: Promise.resolve({ id: nodeA }) },
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { files: Array<{ id: string; source: string; pdf?: boolean }> };
+    return Object.fromEntries(body.files.filter((f) => f.source === "direct").map((f) => [f.id, f.pdf]));
+  }
+  async function served(id: string) {
+    const res = await GET_BYTES(new Request(`https://hub.test/api/namespace/files/${id}`), { params: Promise.resolve({ id }) });
+    expect(res.status).toBe(200);
+    return `${res.headers.get("content-type")} ${(res.headers.get("content-disposition") ?? "").split(";")[0]}`;
+  }
+
+  it("#6515: a real PDF stored as text/plain is a PDF while being read and after indexing", async () => {
+    const reading = await park("drive-manual.pdf", "text/plain", bigPdf);
+    const upload = await ingested("drive-manual.pdf", "text/plain");
+    const indexedId = await park("drive-manual-2.pdf", "text/plain", Buffer.concat([bigPdf, Buffer.from(" ")]), upload);
+    expect(await flags()).toEqual({ [reading]: true, [indexedId]: true });
+    expect(await served(reading)).toBe("application/pdf inline");
+    expect(await served(indexedId)).toBe("application/pdf inline");
+  });
+
+  it("#6516: a typeless note quoting the marker is not a PDF, while being read or after text indexing", async () => {
+    const reading = await park("bench-note.txt", "application/octet-stream", note);
+    const upload = await ingested("bench-note.txt", "application/octet-stream");
+    // Indexed as text even though these bytes are a complete PDF: the ingest record wins.
+    const indexedId = await park("bench-note-2.txt", "application/octet-stream", bigPdf, upload);
+    expect(await flags()).toEqual({ [reading]: false, [indexedId]: false });
+    expect(await served(reading)).toBe("application/octet-stream attachment");
+    expect(await served(indexedId)).toBe("application/octet-stream attachment");
+  });
+
+  it("control: a typeless PDF with leading bytes is a PDF (#6513 positive control)", async () => {
+    const id = await park("manual.bin", "application/octet-stream", Buffer.concat([Buffer.from("\r\n"), bigPdf]));
+    expect(await flags()).toEqual({ [id]: true });
+    expect(await served(id)).toBe("application/pdf inline");
+  });
+
+  it("control: another tenant's ingest record never decides this tenant's file", async () => {
+    const foreign = await testPool.query<{ id: string }>(
+      `INSERT INTO hub_uploads (tenant_id, provider, filename, mime_type, status)
+       VALUES ($1, 'local', 'x.pdf', 'application/pdf', 'parsed') RETURNING id::text AS id`,
+      [OTHER_TENANT],
+    );
+    const id = await park("note.txt", "text/plain", note, foreign.rows[0].id);
+    expect(await flags()).toEqual({ [id]: false });
+    expect(await served(id)).toBe("text/plain attachment");
   });
 });

@@ -1,19 +1,59 @@
 import type { PoolClient } from "pg";
+import gs10Pack from "@/lib/drive-packs/gs10-pack.json";
 import { citationPageLabel } from "@/lib/citation-page";
 import type { IdentityStatus } from "@/lib/equipment-notebooks";
 import { familySqlTerms, inferEquipmentType } from "@/lib/equipment-type";
 import { manufacturerInGroup, manufacturerSearchNames, normalizeManufacturer } from "@/lib/manufacturerNormalize";
-import { MODEL_PATTERNS, modelIdentitiesInText, resolveModelFromObservationText } from "@/capabilities/model-token";
+import { FAMILY_ROOTS, MODEL_PATTERNS, ROCKWELL, type ModelMention, familyCovers, modelIdentitiesInText, modelMentionsInText, resolveModelFromObservationText } from "@/capabilities/model-token";
+import { ambiguousSiblingModels } from "@/capabilities/named-model-mismatch";
+import { returnsToRecord } from "@/capabilities/conversation-subject";
+import {
+  coverDeclaredNumbers,
+  isTitleLine,
+  manualAnswersFor,
+  manualCoversNumber,
+  modelNumbersIn,
+  remarksOnCoverage,
+  sameModelFamily,
+  summarizeUnlistedRefusals,
+  titleLinesBelow,
+  unlistedModelNumbers,
+  type ExcludedTable,
+  type ManualVerdict,
+  type ModelNumber,
+  type OtherProductRefusal,
+  type UnlistedModelRefusal,
+} from "@/capabilities/manual-applicability";
+import { type PhotoDocumentKind, photoDocumentShape, productWrittenBody } from "@/capabilities/photo-document-text";
+import { withoutSharedTableHeader } from "@/capabilities/section-table-scope";
+import { exactModelKey } from "@/capabilities/table-rows";
+import { citationSourceKey } from "@/capabilities/citation-source-key";
+import { modelVisibleChunks, neutralizeReferenceText } from "@/capabilities/context-selection";
+import { confirmedCatalogNumber } from "@/capabilities/notebook-manual-identity";
 import { embedQueryDetailed, hybridRetrievalEnabled, rrfMerge, vectorLiteral } from "@/capabilities/hybrid-retrieval";
 import { setSpanAttrs } from "@/capabilities/observability/tracing";
-import { orderByScores, rerankEnabled, rerankPool, rerankScores } from "@/capabilities/reranker";
+import { extractCitedOperatingCaution, extractManualSafetyStatement, FUEL_GAS_SAFETY_PATTERN, OPERATING_CAUTION_PATTERN } from "@/capabilities/manual-safety-statement";
 import {
+  keepWhatPlainSearchKept,
+  logRerankFallback,
+  orderWithPinnedHead,
+  RERANK_PINNED_HEAD,
+  rerankEnabled,
+  rerankPool,
+  rerankScores,
+} from "@/capabilities/reranker";
+import {
+  asksAboutElectricalHazard,
   codeTokenMatcher,
+  driveRampParameter,
   expandIndustrialQuery,
+  isBareReferentialFollowup,
   withRawCodeTokens,
   withoutIdentityCodes,
+  identityTokens,
   type EquipmentIdentity,
   prioritizeCurrentCodeEvidence,
+  leadWithRecordRows,
   rerankChunks,
   classifyBroad,
   classifyIntent,
@@ -72,6 +112,19 @@ export interface ManualChunk {
    * a real page (e.g. node `page_start`) leave it null and always render the page.
    */
   chunkIndex?: number | null;
+  /**
+   * True within-page reading order from ingest (`metadata->>'chunk_index'`),
+   * carried separately from `chunkIndex` so v2 node rows keep `chunkIndex: null`
+   * (preserving the #2910 legacy guard) while same-page stitching reconstructs
+   * physical reading order (e.g. multi-chunk OEM warnings, #6307 / Round 4 4b).
+   */
+  pageChunkOrder?: number | null;
+  /**
+   * Garage pilot PR-1/PR-4: the exact keys (`exactModelKey`) of the models a stored table chunk is
+   * about (`metadata.table_models`), empty for prose. Node path only; the answer path's shadow claim
+   * verifier binds a quantity by the record's own row with it.
+   */
+  tableModels?: string[];
   title: string;
   rank: number;
   /**
@@ -83,6 +136,17 @@ export interface ManualChunk {
   verified?: boolean;
 }
 
+/** What an admitted document's cover says, as the safety stop needs it. */
+export type AdmittedCover = {
+  /** The models the cover declares, as the model reader's own identities
+   *  ("MICRO820"), never the cover's words. */
+  models: string[];
+  /** Numbers in THIS turn's question that the model reader has no pattern for
+   *  (a part number, a fault code, a tag), that are not the confirmed
+   *  machine's own recorded number, and that this cover does not list. */
+  unlisted: string[];
+};
+
 export interface ManualSource {
   index: number;
   title: string;
@@ -91,17 +155,106 @@ export interface ManualSource {
   verified: boolean;
 }
 
-const MAX_CONTENT_CHARS = 1200;
-const FORGED_HEADER_RE = /---\s*\[\s*\d+\s*\][^\n]*?---/gi;
-const SOURCE_TAG_RE = /\[Source:[^\]]+\]/gi;
+export const MAX_CONTENT_CHARS = 1200;
 
-// Exported (not just module-local) so other prompt-interpolation call sites —
-// e.g. the chat route's machine-memory section (review Q1, PR #2414) — can
-// reuse this same forged-header/source-tag stripping instead of duplicating it.
-export function neutralizeReferenceText(text: string): string {
-  return text
-    .replace(FORGED_HEADER_RE, "[REF_DELIMITER]")
-    .replace(SOURCE_TAG_RE, "[ref]");
+// Exported (not just module-local) so other prompt-interpolation call sites — e.g. the chat route's
+// machine-memory section (review Q1, PR #2414) — reuse the same forged-header/source-tag stripping.
+// Defined in context-selection.ts (import-free) so the route's output-hygiene evidence reads it too.
+export { neutralizeReferenceText };
+
+function catalogNumbersIn(text: string): ModelNumber[] {
+  // Two reviewed readers. The identity reader's numbers (it joins a spaced "GS11N - 20P2" that
+  // the generic reader would split) plus unlistedModelNumbers, which blanks each identity
+  // OCCURRENCE out of the text before reading the rest generically — so the split halves of a
+  // spaced number cannot survive, while a catalog number the identity reader left beside a
+  // product name (Micro820 2080-LC20-20QWB) and a separately named prefix sibling (CA3KN22BD
+  // beside CA3KN22BD3, GS11N-20P2 beside GS11N-20P2A) are kept whole. The identity reader also
+  // reads the bare family root of a catalog number (GS11N from GS11N-20P2), and a root pairs
+  // with another root (GS11N with GS13N) though with no full number — so a root is set aside,
+  // but only by its OCCURRENCE: a span-reader mention whose every occurrence continues into a
+  // longer identity read from that same position. Nothing compares one number against another
+  // elsewhere in the text (Codex r3–r6 on #5451: every rule that did — text-wide prefix,
+  // text-wide substring, identity-only prefix — dropped some separately named sibling).
+  const identities = [...modelIdentitiesInText(text)];
+  const continuesIntoLonger = (m: ModelMention) =>
+    identities.some((id) => id !== m.id && id.startsWith(m.id) && text.slice(m.start).replace(/\s+/g, "").toUpperCase().startsWith(id));
+  const mentions = modelMentionsInText(text);
+  const rootsOfLonger = new Set(
+    mentions.filter((m) => mentions.filter((o) => o.id === m.id).every(continuesIntoLonger)).map((m) => m.id),
+  );
+  const seen = new Set<string>();
+  return [
+    ...identities.filter((id) => !rootsOfLonger.has(id)).flatMap((id) => modelNumbersIn(id)),
+    ...unlistedModelNumbers(text),
+  ].filter((n) => (seen.has(n.key) ? false : (seen.add(n.key), true)));
+}
+
+function tableModelKeysOf(r: Record<string, unknown>): string[] {
+  const raw = r.table_models;
+  let list: unknown = raw;
+  if (typeof raw === "string") {
+    try {
+      list = JSON.parse(raw);
+    } catch {
+      list = [];
+    }
+  }
+  return Array.isArray(list) ? list.map((m) => exactModelKey(String(m))).filter((k) => k.length > 0) : [];
+
+}
+
+// A table line the layout parser could not tie to one column is stored as flat
+// text tagged with EVERY model of its block and `table_unqualified` (table-rows.ts).
+// Its values are nobody's in particular, so for a record with a number it is
+// excluded even though the tag holds the record's key: an unreadable line of the
+// record's own table is not the record's value (Gate 7 on #5429: it was admitted,
+// and the GS10 p.26 "Cooling Method Convective Fan" line could answer for a drive
+// whose own cooling method the line does not say). Reported as unresolved, so the
+// refusal names the page and never calls the record's own table another model's.
+
+function isUnresolvedTableRow(r: Record<string, unknown>): boolean {
+  return r.table_scope === "unresolved" || r.table_unqualified === true || String(r.table_unqualified) === "true";
+}
+
+/**
+ * THE passage-admission rule for a confirmed record's tables, shared by retrieveNodeChunks and the
+ * referenced-page reader (#6030): the models a row's table excludes it for, or null when it is
+ * admissible. `recordNumber` is the record number retrieval itself used (diagnostics.recordNumber:
+ * confirmed AND on record, null otherwise); null admits everything.
+ */
+export function tableExclusionFor(r: Record<string, unknown>, recordNumber: string | null): string[] | null {
+  const recordKey = recordNumber ? exactModelKey(recordNumber) || null : null;
+  if (!recordKey) return null;
+  const recordFamilyNumbers = catalogNumbersIn(recordNumber as string);
+  const tagged = tableModelKeysOf(r);
+  if (r.table_scope === "unresolved" && isUnresolvedTableRow(r)) return tagged;
+  if (r.table_scope === "section" && tagged.length > 0) {
+    // A physical caption/header explicitly bound this section to these catalogs.
+    // It cannot become generic merely because an OCR-like substitution changes
+    // its identifier family. Ordinary parameter/accessory table tags below have
+    // no such section assertion and retain their existing family rule.
+    return isUnresolvedTableRow(r) || !tagged.includes(recordKey) ? tagged : null;
+  }
+  if (tagged.length > 0) {
+    // Codex r1 on #5451 (F1): a table keyed by numbers of ANOTHER family (parameter codes,
+    // accessory parts) is nobody's look-alike — for this record it is ordinary text. Only a
+    // table that carries a number of the record's own family is judged here. When the
+    // record's number cannot be read as a model (no family to compare), the old rule holds.
+    const ofRecordFamily =
+      recordFamilyNumbers.length === 0 ||
+      tagged.some((key) => modelNumbersIn(key).some((n) => recordFamilyNumbers.some((own) => sameModelFamily(own, n))));
+    if (!ofRecordFamily) return null;
+    return isUnresolvedTableRow(r) || !tagged.includes(recordKey) ? tagged : null;
+  }
+  if (recordFamilyNumbers.length === 0) return null;
+  const content = String(r.content ?? "");
+  const named = modelNumbersIn(r.table_scope === "shared" ? withoutSharedTableHeader(content, r.table_header) : content);
+  if (named.some((n) => recordFamilyNumbers.some((own) => own.key === n.key))) return null;
+  const siblings = new Set<string>();
+  for (const n of named) {
+    if (recordFamilyNumbers.some((own) => sameModelFamily(own, n))) siblings.add(exactModelKey(n.label));
+  }
+  return siblings.size > 0 ? [...siblings] : null;
 }
 
 export function approvalGateEnabled(): boolean {
@@ -146,6 +299,11 @@ export function lexicalV2Enabled(): boolean {
 // lines down abstains under this rule — the title segment genuinely has no
 // model in it. That is the conservative failure mode this design accepts.
 function titleSegment(text: string): string {
+  return titleSpan(text).segment;
+}
+
+/** The title segment, and the text on the lines under it. */
+function titleSpan(text: string): { segment: string; below: string } {
   // Codex #4469 r2 F6: a layout line break is not the end of a title. A first
   // line that ends on a joining word or mark ("Micro810 and" / "Micro810 &" /
   // "Micro810/" / "Micro810,") continues on the next line, so the wrapped
@@ -153,6 +311,7 @@ function titleSegment(text: string): string {
   // any other newline still ends the title (the "Related documents" line).
   let rest = text;
   let head = "";
+  let below = "";
   for (;;) {
     const newline = rest.indexOf("\n");
     if (newline < 0) {
@@ -166,10 +325,11 @@ function titleSegment(text: string): string {
       continue;
     }
     head += line;
+    below = rest.slice(newline + 1);
     break;
   }
   const periodSpace = head.indexOf(". ");
-  return periodSpace >= 0 ? head.slice(0, periodSpace) : head;
+  return { segment: periodSpace >= 0 ? head.slice(0, periodSpace) : head, below };
 }
 
 // Codex #4469 r2 F2: a first-line cross-reference ("Micro810 User Manual — for
@@ -249,6 +409,145 @@ function ambiguousCoverIdentities(heading: string): Set<string> {
 const COVER_PROSE_RE =
   /\b(?:is|are|was|were|not|see|refer|refers|covered|covers|separate|also|related|documents?|instead|only|except|does|do|use|uses|for\s+the|this\s+manual)\b|[.!?]\s*$/i;
 
+/**
+ * #5369: the stricter reading of a cover whose title names only a RANGE.
+ *
+ * "Micro800 Programmable Controllers" alone is the range manual and answers
+ * for every member. But a title BLOCK that goes on to name members of that
+ * range is those members' manual, exactly as if the title line had named them
+ * ("Micro800 ... Micro850 User Manual", which documentCoversNamedAsk and
+ * documentCoversNotebook already refuse for a Micro820): the rest of the title
+ * line after its boundary ("Micro800 Programmable Controllers - Micro850
+ * 48-Point") and the title lines stacked under it ("Micro850 48-point
+ * Controllers User Manual"). Before this, such a cover answered for every
+ * member of the range, by name, by bare number and for a named question.
+ *
+ * Returns the title's identities plus those members, or null when the title
+ * names no range, already names a member of it, or nothing under it does.
+ * What counts as a title line is manual-applicability.ts's rule (isTitleLine,
+ * titleLinesBelow): a pointer, a remark or an exclusion under the title is
+ * prose and is not read, so "For the Micro850 see publication ..." leaves the
+ * range manual a range manual.
+ *
+ * All or nothing: when a title-like line further down names a member the
+ * block did not, the cover is not narrowed at all (see the end of the function).
+ *
+ * Refusal only. Callers hold a cover to BOTH readings (the title, and this
+ * one), so a line under a title can take an answer away and can never add one.
+ * Only members of a range the title itself declares are read, and only as
+ * model names: a catalog number under a range title is the catalog-number
+ * gate's to match (Siemens order numbers, which name their panel, excepted).
+ */
+/** The title of a cover that names a range and no member of it; null otherwise. */
+function rangeTitleOf(heading: string): { declared: Set<string>; tail: string; below: string[]; membersIn: (line: string) => string[] } | null {
+  let read = titleSpan(heading);
+  if (modelIdentitiesInText(declaredTitle(read.segment)).size === 0) {
+    // A generic opener: the title is the first model-bearing line, as in
+    // ambiguousCoverIdentities, and prose there declares nothing.
+    const lines = heading.split("\n");
+    const at = lines.findIndex((line) => modelIdentitiesInText(line).size > 0);
+    if (at < 0) return null;
+    read = titleSpan(lines.slice(at).join("\n"));
+    if (COVER_PROSE_RE.test(read.segment)) return null;
+  }
+  const title = declaredTitle(read.segment);
+  const declared = modelIdentitiesInText(title);
+  const named = [...withCatalogModels(declared)];
+  const roots = named.filter((id) => isFamilyRoot(id) && !named.some((m) => !isFamilyRoot(m) && familyCovers(id, m)));
+  if (roots.length === 0) return null;
+  const membersIn = (line: string) =>
+    [...withCatalogModels(modelIdentitiesInText(line))].filter((id) => !isFamilyRoot(id) && roots.some((root) => familyCovers(root, id)));
+  return { declared, tail: read.segment.slice(title.length), below: read.below.split("\n"), membersIn };
+}
+
+function rangeCoverMembers(heading: string): Set<string> | null {
+  const range = rangeTitleOf(heading);
+  if (range === null) return null;
+  const { declared, tail, membersIn } = range;
+  const block = titleLinesBelow(range.below, (line) => membersIn(line).length > 0);
+  const members = [...(tail.trim() && isTitleLine(tail) ? membersIn(tail) : []), ...block.declared.flatMap(membersIn)];
+  if (members.length === 0) return null;
+  // The block was not read to its end when a later line that itself reads as a
+  // title names a member the block did not ("PowerFlex 523\nPowerFlex 525",
+  // where the second line has no product word beside it; a member's own title
+  // under a "Related Publications" heading). The cover then does not say which
+  // members it is for, and it stays the range manual it was. A member named
+  // only in a sentence is not evidence either way, as everywhere on a cover.
+  const unread = block.rest.filter((line) => line.trim() && isTitleLine(line)).flatMap(membersIn);
+  if (unread.some((id) => !members.includes(id))) return null;
+  return new Set([...declared, ...members]);
+}
+
+/**
+ * #5369: the members a range cover SAYS it leaves out.
+ *
+ * "Micro800 Programmable Controllers User Manual\nMicro820 is not covered by
+ * this manual." answered for a Micro820 (on main too): the range name covers
+ * every member, and nothing under a title was read. An explicit exclusion must
+ * outweigh the range name. A member is excluded when a remark on coverage
+ * (manual-applicability.ts remarksOnCoverage: the listed negations, coverage
+ * words, phrases and marks, and nothing new) stands on the member's own line,
+ * or on the line under it when that line names no other model: the same two
+ * places an asked number is read. Only under a title that names the range and
+ * no member of it. Refusal only: it is never a reason to admit.
+ *
+ * Not read: an exclusion with no listed coverage word ("Not for use with
+ * Micro820"), and a heading over the member's line ("Not covered:\nMicro820").
+ * Stated cost, as for an asked number: a negation beside a coverage word about
+ * something else ("Micro820 controllers do not support motion") refuses.
+ */
+function rangeCoverExclusions(heading: string): Set<string> {
+  const excluded = new Set<string>();
+  const range = rangeTitleOf(heading);
+  if (range === null) return excluded;
+  const lines = [range.tail, ...range.below];
+  lines.forEach((line, at) => {
+    const members = range.membersIn(line);
+    if (members.length === 0) return;
+    const under = lines.slice(at + 1).find((l) => l.trim());
+    const underIsAboutThisLine = (l: string) => {
+      const named = modelIdentitiesInText(l);
+      return named.size === 0 || members.some((id) => named.has(id));
+    };
+    // A line that ends in a colon is a heading over what follows it ("Not
+    // covered:" above a list), not a remark on the line above.
+    const underIsHeading = under !== undefined && /:\s*$/.test(under);
+    if (remarksOnCoverage(line) || (under !== undefined && !underIsHeading && remarksOnCoverage(under) && underIsAboutThisLine(under))) {
+      for (const id of members) excluded.add(id);
+    }
+  });
+  return excluded;
+}
+
+/** Does the cover say it leaves out a model the question or the notebook names?
+ *  A bare notebook number ("820") is the member its maker's family makes of it. */
+function rangeCoverExcludes(heading: string, ids: Set<string>, manufacturer: string | null): boolean {
+  const excluded = rangeCoverExclusions(heading);
+  if (excluded.size === 0) return false;
+  for (const id of withCatalogModels(ids)) {
+    if (excluded.has(id)) return true;
+    if (!id.startsWith("#") || !manufacturer) continue;
+    for (const member of excluded) {
+      const m = FAMILY_DIGITS_RE.exec(member);
+      const vendor = m ? FAMILY_PREFIX_VENDORS.find(([prefix]) => prefix === m[1])?.[1] : undefined;
+      if (m && m[2] === id.slice(1) && vendor?.test(manufacturer)) return true;
+    }
+  }
+  return false;
+}
+
+/** The notebook passes the range-members reading, or the cover has none. */
+function coversNotebookByRangeMembers(heading: string, notebook: Set<string>, manufacturer: string | null): boolean {
+  const members = rangeCoverMembers(heading);
+  return members === null || documentCoversNotebook(notebook, members, manufacturer);
+}
+
+/** What a refusal names for such a cover: the members, not the range they belong to. */
+function withoutCoveredRoots(ids: Set<string>): Set<string> {
+  const all = [...ids];
+  return new Set(all.filter((id) => !(isFamilyRoot(id) && all.some((m) => !isFamilyRoot(m) && familyCovers(id, m)))));
+}
+
 /** Codex #4484 r4 F7: the proposal flow stores a FAMILY ROOT as digits too
  *  ("800" for a Micro800, "520" / "750" for the PowerFlex series). As "#800"
  *  it was scoped like a model and rejected the Micro850 manual, while the same
@@ -271,7 +570,14 @@ function bareNumberFamilyRoot(digits: string, manufacturer: string | null | unde
 // can never admit "6AV2124-0GC01-9AX0" for a "6AV2124-0GC01-0AX0" question.
 // With a catalog on only one side, the label match still applies (the
 // technician did not name a variant, or the manual covers the whole panel).
-const isCatalogIdentity = (id: string) => /^6AV/.test(id);
+const isCatalogIdentity = (id: string) => /^6AV/.test(id) || /^GS\d{1,2}[A-Z]?-[A-Z0-9]+$/.test(id);
+
+function catalogsConflict(requested: Set<string>, title: Set<string>): boolean {
+  const requestedCatalogs = [...requested].filter(isCatalogIdentity);
+  const titleCatalogs = [...title].filter(isCatalogIdentity);
+  return requestedCatalogs.length > 0 && titleCatalogs.length > 0
+    && !titleCatalogs.some((id) => requested.has(id));
+}
 
 // Round-2 review on #4484: a catalog number and its panel label never met —
 // a TP700 notebook could not cite a manual titled by order number, and a
@@ -334,16 +640,9 @@ function documentCoversRequest(requested: Set<string>, title: Set<string>): bool
 // Each root also names its vendor (Codex #4484 r2 F1): a bare-number identity
 // ("850") is resolved to a family ONLY through a root of the notebook's own
 // manufacturer, so an Allen-Bradley "850" reaches MICRO850 and never ACS850.
-const ROCKWELL = /rockwell|allen[\s-]*bradley/i;
-const FAMILY_ROOTS: ReadonlyArray<readonly [root: string, members: RegExp, vendor: RegExp]> = [
-  ["PF520", /^PF52\d$/, ROCKWELL], // PowerFlex 520-series: 523, 525, 527
-  ["PF750", /^PF75\d$/, ROCKWELL], // PowerFlex 750-series: 753, 755 (round-2 review)
-  ["MICRO800", /^MICRO8\d0$/, ROCKWELL], // Micro800: 810, 820, 830, 850, 870
-  ["COMFORT", /^TP\d{3,4}$/, /siemens/i], // SIMATIC Comfort Panels: TP700, TP900, TP1200, …
-];
+// The table itself lives in model-token.ts (FAMILY_ROOTS), shared with the
+// close-name ambiguity check (Codex #5359 r7 F9).
 const isFamilyRoot = (id: string) => FAMILY_ROOTS.some(([root]) => root === id);
-const familyCovers = (root: string, model: string) =>
-  FAMILY_ROOTS.some(([r, members]) => r === root && members.test(model));
 
 /** Named-ask applicability (Foreman T-038 fix A): the exact-identity rule, plus
  *  a title naming a family root that covers the requested model — so "PowerFlex
@@ -352,6 +651,7 @@ const familyCovers = (root: string, model: string) =>
  *  question did not ask for is that member's manual ("Micro800 … Micro810" is
  *  not the Micro820's), so it is not admitted on the family alone. */
 function documentCoversNamedAsk(requested: Set<string>, title: Set<string>): boolean {
+  if (catalogsConflict(requested, title)) return false;
   if (documentCoversRequest(requested, title)) return true;
   const req = withCatalogModels(requested);
   const declared = withCatalogModels(title);
@@ -366,11 +666,44 @@ function documentCoversNamedAsk(requested: Set<string>, title: Set<string>): boo
   return false;
 }
 
+/**
+ * No document is selected, so the turn's passages are the shared library's.
+ * That search is held to `boundModel` (the project's model, or one read off a
+ * photo) whatever the technician's message names. True when a page from it is
+ * for the machine this message is about: a model is bound, and the message
+ * names no known model or names one that a manual declaring the bound model
+ * covers (the same rule a selected document's cover is held to). With no bound
+ * model the search is asked for whatever the message gives and can widen to the
+ * whole maker, so nothing ties a page to a machine.
+ */
+export function libraryIsForTurnsMachine(message: string, boundModel: string | null, manufacturer: string | null): boolean {
+  const bound = boundModel?.trim();
+  if (!bound) return false;
+  const named = modelIdentitiesInText(message);
+  if (named.size === 0) return true;
+  // The propose-then-confirm flow stores a model as digits only ("820", "525")
+  // and a model read off a photo arrives the same way; no pattern reads bare
+  // digits. It is carried the way the selected-document path carries it: the
+  // family root of this maker those digits name ("800" is the Micro800 range),
+  // held to the rule a model stored by name is; else `#820`, which the message
+  // names only by its own digits under one of this maker's families
+  // (`documentCoversNotebook`), never by digits alone.
+  if (BARE_MODEL_NUMBER_RE.test(bound)) {
+    const root = bareNumberFamilyRoot(bound, manufacturer);
+    return root
+      ? documentCoversNamedAsk(named, new Set([root]))
+      : documentCoversNotebook(new Set([`#${bound}`]), named, manufacturer);
+  }
+  return documentCoversNamedAsk(named, modelIdentitiesInText(bound));
+}
+
 /** A notebook identity made ONLY of family roots ("Comfort", "Micro800") does
  *  not name a machine the filter could scope to — any TP or Micro8x0 manual
  *  attached to it is plausibly right, so the filter is skipped. */
 function identitiesAreFamilyOnly(ids: Set<string>): boolean {
-  return ids.size > 0 && [...ids].every(isFamilyRoot);
+  // GS10 was already a concrete notebook scope; adding catalog coverage must
+  // not turn its existing wrong-model filter off.
+  return ids.size > 0 && [...ids].every((id) => isFamilyRoot(id) && id !== "GS10");
 }
 
 /** Notebook-identity applicability: the exact-identity rule, plus a title
@@ -394,15 +727,23 @@ const FAMILY_PREFIX_VENDORS: ReadonlyArray<readonly [prefix: string, vendor: Reg
   ["V", /siemens/i],
 ];
 
+/** Is this detector identity ("MICRO820", "GS10") a family of some OTHER maker
+ *  than the one named? Unknown families answer no: nothing is proved. */
+function isAnotherMakersFamily(id: string, manufacturer: string): boolean {
+  const m = FAMILY_DIGITS_RE.exec(id);
+  const vendor = m ? FAMILY_PREFIX_VENDORS.find(([prefix]) => prefix === m[1])?.[1] : undefined;
+  return vendor !== undefined && !vendor.test(manufacturer);
+}
+
 function documentCoversNotebook(notebook: Set<string>, title: Set<string>, manufacturer: string | null): boolean {
   // Codex #4484 F2: a catalog-only notebook identity (6AV2124-0GC01-0AX0) must
   // reach the family check AS its panel label, or the Comfort Panels manual is
   // lost to it — expand before both comparisons.
   const nb = withCatalogModels(notebook);
-  if (documentCoversRequest(nb, title)) return true;
+  if (catalogsConflict(nb, title)) return false;
+  if (documentCoversNamedAsk(nb, title)) return true;
   for (const t of title) {
     for (const n of nb) {
-      if (familyCovers(t, n)) return true;
       if (n.startsWith("#")) {
         // Bare-number identity (r1 F1, tightened in r2 F1, split in r3 F5): the
         // digits alone name no family, so matching digits are NOT enough —
@@ -420,7 +761,12 @@ function documentCoversNotebook(notebook: Set<string>, title: Set<string>, manuf
         if (!vendor || !vendor.test(manufacturer)) continue;
         if (m[2] === digits) return true;
         const member = `${m[1]}${digits}`;
-        if (FAMILY_ROOTS.some(([root, members]) => t === root && members.test(member))) return true;
+        if (!FAMILY_ROOTS.some(([root, members]) => t === root && members.test(member))) continue;
+        // A title that names the range AND another member is that member's
+        // manual ("Micro800 … Micro850" is not the 820's), the rule
+        // documentCoversNamedAsk already applies to a notebook stored by name.
+        const siblings = [...withCatalogModels(title)].filter((id) => !isFamilyRoot(id) && familyCovers(t, id) && id !== member);
+        if (siblings.length === 0) return true;
       }
     }
   }
@@ -458,7 +804,7 @@ function approvalFilterSql(): string {
  * NARROW (it is intersected with the validated doc scope upstream), and with
  * no set — or the gate off — this collapses to the pre-existing predicate.
  */
-function approvedSourceFilterSql(approvedParam: number | null): string {
+export function approvedSourceFilterSql(approvedParam: number | null): string {
   if (!approvalGateEnabled()) return "";
   if (approvedParam == null) return approvalFilterSql();
   return `AND (verified = true OR (is_private = true AND doc_id = ANY($${approvedParam}::uuid[])))`;
@@ -694,6 +1040,59 @@ export function __resetCorpusManufacturersCache(): void {
   corpusManufacturersCache = null;
 }
 
+/** One model label the shared OEM corpus files under one manufacturer, with
+ *  how many chunks carry that pair. */
+export interface CorpusModelLabel {
+  manufacturer: string;
+  model: string;
+  rows: number;
+}
+
+/** Every (manufacturer, model_number) label pair in the SHARED OEM corpus
+ *  (`is_private = false`), manufacturer canonicalized, most chunks first.
+ *  Process-cached for 10 minutes like `corpusManufacturers`, on the raw pool
+ *  for the same reason. Feeds the #4095 no-maker proposal: a blank chat that
+ *  types "PowerFlex 525" but no maker can only be offered a machine whose
+ *  label the library actually holds, under the maker the library files it
+ *  under. */
+let corpusModelLabelsCache: { at: number; labels: CorpusModelLabel[] } | null = null;
+const CORPUS_MODEL_LABELS_LIMIT = 5000;
+
+export async function corpusModelLabels(client: PoolClient): Promise<CorpusModelLabel[]> {
+  const now = Date.now();
+  if (corpusModelLabelsCache && now - corpusModelLabelsCache.at < CORPUS_MANUFACTURERS_TTL_MS) {
+    return corpusModelLabelsCache.labels;
+  }
+  const { rows } = await client.query<{ manufacturer: string; model: string; n: number }>(
+    `SELECT manufacturer, model_number AS model, COUNT(*)::int AS n
+       FROM knowledge_entries
+      WHERE is_private = false
+        AND manufacturer IS NOT NULL AND manufacturer <> ''
+        AND model_number IS NOT NULL AND model_number <> ''
+      GROUP BY manufacturer, model_number
+      ORDER BY COUNT(*) DESC
+      LIMIT ${CORPUS_MODEL_LABELS_LIMIT}`,
+  );
+  // A cut-off list could drop a second maker's rows for a label and make the
+  // one-vendor-group check pass falsely. Staging held 272 pairs (2026-11-25).
+  if (rows.length >= CORPUS_MODEL_LABELS_LIMIT) {
+    console.warn(`[manual-rag] corpusModelLabels hit its ${CORPUS_MODEL_LABELS_LIMIT}-pair limit; maker-less proposals may be unsafe`);
+  }
+  const labels: CorpusModelLabel[] = [];
+  for (const r of rows) {
+    const manufacturer = normalizeManufacturer(String(r.manufacturer)).canonical.trim();
+    const model = String(r.model).trim();
+    if (manufacturer.length >= 3 && model) labels.push({ manufacturer, model, rows: Number(r.n) || 0 });
+  }
+  corpusModelLabelsCache = { at: now, labels };
+  return labels;
+}
+
+/** Test seam. */
+export function __resetCorpusModelLabelsCache(): void {
+  corpusModelLabelsCache = null;
+}
+
 /** The first corpus manufacturer whose name appears as a whole word in the
  *  observation text (a LOOK/nameplate reading), or null. Pure once the list
  *  is known; exported so the route can test it without a database. */
@@ -708,7 +1107,41 @@ export function manufacturerFromObservationText(text: string, manufacturers: rea
   return null;
 }
 
+/** What `retrieveManualChunks` reports when it withholds what it found. */
+export type LibraryNotForAsk = {
+  /** The known models the technician's message names (modelIdentitiesInText's shape). */
+  requested: string[];
+  /** The model the search was held to. */
+  boundModel: string;
+};
+
+/**
+ * The shared-library search, with one opt-in rule on top (`askedMachine`, the
+ * notebook chat with no document selected). The search is held to the caller's
+ * model whatever the technician's message names, so what it finds is that
+ * model's pages. When the message names a known model those pages do not cover
+ * (`libraryIsForTurnsMachine`), they are not about the machine asked about:
+ * nothing is returned, and the reason is written to `askedMachine.report` so
+ * the caller can say so instead of answering, citing or printing a page from
+ * another machine's manual. A search that found nothing reports nothing.
+ */
 export async function retrieveManualChunks(
+  client: PoolClient,
+  tenantId: string,
+  query: string,
+  opts: NonNullable<Parameters<typeof searchManualLibrary>[3]> & {
+    askedMachine?: { message: string; report: { libraryNotForAsk?: LibraryNotForAsk } };
+  } = {},
+): Promise<ManualChunk[]> {
+  const found = await searchManualLibrary(client, tenantId, query, opts);
+  const asked = opts.askedMachine;
+  const boundModel = opts.model?.trim();
+  if (!asked || !boundModel || found.length === 0 || libraryIsForTurnsMachine(asked.message, boundModel, opts.manufacturer ?? null)) return found;
+  asked.report.libraryNotForAsk = { requested: [...modelIdentitiesInText(asked.message)], boundModel };
+  return [];
+}
+
+async function searchManualLibrary(
   client: PoolClient,
   tenantId: string,
   query: string,
@@ -988,7 +1421,7 @@ const rowKey = (r: Record<string, unknown>): string =>
  * hold "2-15"; reading the text keys and never Number()-coercing them is what
  * lets the safety banner cite p.2-15 (TQ-29).
  */
-const PAGE_LABEL_SQL = `COALESCE(
+export const PAGE_LABEL_SQL = `COALESCE(
           NULLIF(BTRIM(metadata->>'page_label'), ''),
           NULLIF(BTRIM(metadata->>'page'), ''),
           NULLIF(BTRIM(metadata->>'page_num'), '')
@@ -1292,9 +1725,45 @@ export async function retrieveNodeChunks(
      *  (e.g. a thread's P042) can only ADD candidates — never crowd the
      *  message's own keywords ("keypad") out of the pool. */
     rawQuery?: string;
+    /** The technician's own question of this turn, when the search words are
+     *  not that question (the safety stop's lockout-page search is made with
+     *  fixed lockout words). It decides which machine is asked about, exactly
+     *  as the question does for a search made from it: every search of one
+     *  turn is held to the same manuals. Search words are unchanged by it. */
+    subjectQuestion?: string;
+    /** Garage pilot L8 (Mike 2026-11-12): what to do when the question names a
+     *  sibling of the record's confirmed catalog number. "refuse" (default): no
+     *  lane is queried and `diagnostics.siblingOfRecordAsk` is reported, so the
+     *  reply names both numbers and gives no value. "serve": the two safety-stop
+     *  passes only — the record is suspended (`recordNumber` null, the sibling's
+     *  page admitted by the cover rule) because a lockout page is never withheld
+     *  over a look-alike number; the stop itself calls the number out
+     *  (admittedCovers.unlisted). */
+    siblingAsk?: "refuse" | "serve";
+    /** Earlier questions of this conversation whose subject is still open
+     *  (conversation-subject.ts), NEWEST FIRST. Read only when this question
+     *  names no model and no confirmed notebook identity scopes it: the model
+     *  an earlier, unanswered question named is then still the subject. */
+    subjectQueries?: readonly string[];
+    /** True when the caller's widest read of earlier turns found no start to
+     *  the open run (conversation-subject.ts `complete: false`): a model named
+     *  further back than was read would still be the subject. A question that
+     *  names no model, with no model named in what WAS read, is then refused
+     *  (`diagnostics.subjectOutOfReach`) instead of being judged on its own. */
+    subjectOutOfReach?: boolean;
+    /** #4983 — the question rewritten into the manual's vocabulary (search
+     *  phrases a model produced from the forum-style post). Rides as one more
+     *  query variant: its own OR pass for recall and its terms in the rerank's
+     *  synonym boost, exactly like the static SYNONYMS table. Never replaces
+     *  the technician's words; absent = unchanged behaviour. */
+    rewrittenQuery?: string;
     /** The notebook's machine (manufacturer/model), so its own name is never
      *  read as a fault code by the whole-token lane (Codex r6 on #4360). */
     identity?: EquipmentIdentity | null;
+    /** The notebook's catalog-number field, recorded beside its model. Judged
+     *  with the model's own unreadable numbers, under the same confirmation
+     *  rule as `identity.model` (#5369). */
+    catalogNumber?: string | null;
     /** How the notebook's identity was established. Model-less questions are
      *  scoped to `identity.model` ONLY when this is `user_confirmed` or
      *  `verified`: an OCR `candidate` can misread a nameplate, and scoping to a
@@ -1324,7 +1793,60 @@ export async function retrieveNodeChunks(
      *  failed) so the caller can put it on its own retrieval span: callers
      *  start stage spans without activating them, so setSpanAttrs() on the
      *  active span alone never reached the trace (#4548). */
-    diagnostics?: { vectorLane?: string };
+    diagnostics?: {
+      vectorLane?: string;
+      rerank?: string;
+      rerankMs?: number | null;
+      /** #5370: warning passages plain search kept that the re-ordering dropped and this turn put back. */
+      warningsKept?: number;
+      searchPath?: string;
+      /** CV-101 S6: set only when a named ask refused pages and EVERY refused
+       *  page declared its own model — the evidence that the notebook's manual
+       *  is for a different model than the one asked about. */
+      namedModelMismatch?: { requested: string[]; declared: string[]; source?: "conversation" };
+      /** #5355: the question named two sibling models with no comparison cue;
+       *  nothing was retrieved and the reply asks which one. */
+      ambiguousModelAsk?: { named: string[] };
+      /** The question named no model, none of the earlier questions read names
+       *  one, and older unanswered turns exist that were not read: nothing was
+       *  retrieved and the reply asks for the model or a new conversation. */
+      subjectOutOfReach?: true;
+      /** #5369: a model or catalog number the detector has no pattern for, and
+       *  EVERY selected manual was refused because it is not shown to cover it. */
+      unlistedModelRefusal?: UnlistedModelRefusal;
+      /** The question named no model, the notebook's machine is confirmed, and
+       *  EVERY selected manual's cover declares some other product. */
+      otherProductRefusal?: OtherProductRefusal;
+      /** Whether this search knew which MODEL is meant: a model the question
+       *  (or an earlier open one) names, or the notebook's confirmed model.
+       *  A number alone is not enough, in the question (a fault code, a tag, a
+       *  part number) or in the confirmed record (a catalog number with only a
+       *  family name): a cover that says nothing about it is still admitted.
+       *  Absent = the search returned before deciding (and returned no passage). */
+      machineKnown?: boolean;
+      /** For each document a passage was admitted from: what its cover says,
+       *  for the safety stop to name whose manual its page is from. Decides
+       *  nothing here: it is written after a row is admitted. */
+      admittedCovers?: Record<string, AdmittedCover>;
+      /** Garage pilot L3/L4: passages of the admitted manuals that are ANOTHER
+       *  model's table (a row chunk stamped `table_models` at upload that does
+       *  not list the record's catalog number, or an untagged passage naming
+       *  only other numbers of its family). Excluded, never demoted; listed so
+       *  the answer can say "this manual's table for <number> was not found —
+       *  open page N" instead of answering from a sibling's column. */
+      excludedTables?: ExcludedTable[];
+      /** Garage pilot PR-4: the record's catalog number THIS search scoped by — the
+       *  confirmed number, or null when the question (or a carried earlier one)
+       *  named a sibling of its family and the record was suspended. The answer
+       *  path's shadow claim verifier binds rows by this, so a deliberate sibling
+       *  question is never flagged against the record's own column. */
+      recordNumber?: string | null;
+      /** Garage pilot L8 (Mike 2026-11-12): the notebook is confirmed with a catalog
+       *  number and the question (or an earlier open one) named ANOTHER number of
+       *  that number's family — a different unit. Nothing was retrieved; the reply
+       *  names both numbers and gives no value (named-model-mismatch.ts). */
+      siblingOfRecordAsk?: { asked: string[]; record: string };
+    };
   },
 ): Promise<ManualChunk[]> {
   const q = query.trim();
@@ -1414,7 +1936,122 @@ export async function retrieveNodeChunks(
   // out-ranked). POOL is retrieved per pass; the final slice is topK.
   const POOL = Math.max(topK * 4, 24);
 
-  const requestedModel = resolveModelFromObservationText(opts.rawQuery ?? q);
+  // The model an earlier, still-open question of this conversation named is the
+  // subject of a follow-up that names none ("It will not start" about a named
+  // drive, then "What supply voltage does it need?"). Narrow on purpose:
+  //   - only a model the detector reads, named in this question, ends the
+  //     carry (naming one wins). A number it cannot read never does, because
+  //     a fault code, a parameter and a machine tag read as numbers too:
+  //     "What does fault F0004 mean?" after a refused "RX420 will not start"
+  //     is still about the RX420 (Codex round 1 on #5389, F1);
+  //   - such a number in this question takes the place of the earlier numbers
+  //     of its own family, and of nothing else: "RX410" replaces a carried
+  //     "RX420", and a repeated "F0004" replaces only the earlier "F0004",
+  //     so asking about the same fault twice does not drop the model either;
+  //   - a document that itself covers a number this question names is judged
+  //     by that number, not by a carried known model (admit(), below): the
+  //     relay's own sheet answers "coil voltage of the CA3KN22BD?" whatever
+  //     drive was asked about before;
+  //   - the model is the one the NEWEST earlier question names, and nothing
+  //     older than that question is read: an older subject does not leak
+  //     past a newer named model;
+  //   - numbers the detector cannot read are taken from every question up to
+  //     that one. A number alone is not a boundary, because a fault code
+  //     reads as a number too (F0004), and a fault question in between must
+  //     not drop the model number asked before it.
+  // A confirmed notebook machine does not switch this off: "the plate reads
+  // <another product>" followed by "what voltage does it need?" is about that
+  // other product, whatever the notebook is set up for.
+  const ownQuestion = opts.subjectQuestion ?? opts.rawQuery ?? q;
+  const namesKnownModel = (text: string) => {
+    const named = resolveModelFromObservationText(text);
+    return Boolean(named.model) || named.ambiguous || modelIdentitiesInText(text).size > 0;
+  };
+  const ownNumbers = unlistedModelNumbers(ownQuestion);
+  // The project's confirmed catalog number — the unit "mine" refers to below,
+  // and the record the sibling rule further down judges against.
+  const recordText = confirmedCatalogNumber(opts);
+  // Mike's decision 2026-11-13 (CV-101 benchmark FU-A4; option A): a question
+  // that says it is back to the technician's OWN unit ("ok back to mine, what
+  // frame size is it") is about the record again, so nothing earlier carries
+  // into it — and nothing older than that return carries into the questions
+  // after it either, or the next bare follow-up would read past it to the
+  // refused look-alike and refuse once more. Only with a catalog number on
+  // record: without one "mine" has no referent the notebook knows, and the
+  // carried model may BE the technician's own unit ("the plate reads
+  // GS11N-20P2. It will not start." in a controller's notebook). Typing
+  // nothing after a sibling still means the sibling (the case below this one).
+  const openQuestions = opts.subjectQueries ?? [];
+  const returnsToOwn = Boolean(recordText) && returnsToRecord(ownQuestion);
+  const returnAt = recordText ? openQuestions.findIndex(returnsToRecord) : -1;
+  const earlierQuestions =
+    namesKnownModel(ownQuestion) || returnsToOwn ? [] : returnAt >= 0 ? openQuestions.slice(0, returnAt + 1) : openQuestions;
+  const modelAt = earlierQuestions.findIndex(namesKnownModel);
+  // The open run is longer than the caller could read, this question names
+  // no model, and nothing read names one: a model named further back would
+  // still be the subject, and it cannot be seen. Retrieve nothing rather than
+  // judge the question on its own words. A model named in what was read is
+  // carried as usual (it is the newest one; nothing older than it matters).
+  // A return to the record, in this question or in one read, is a start too.
+  if (opts.subjectOutOfReach && !namesKnownModel(ownQuestion) && !returnsToOwn && returnAt < 0 && modelAt < 0) {
+    if (opts.diagnostics) opts.diagnostics.subjectOutOfReach = true;
+    return [];
+  }
+  const carriedModelQuestion = modelAt >= 0 ? earlierQuestions[modelAt] : null;
+  const modelQuestion = carriedModelQuestion ?? ownQuestion;
+  const carriedNumbers = (modelAt >= 0 ? earlierQuestions.slice(0, modelAt + 1) : earlierQuestions)
+    .flatMap((text) => unlistedModelNumbers(text))
+    .filter((carried) => !ownNumbers.some((own) => sameModelFamily(own, carried)));
+  const carriedLabels = new Set(carriedNumbers.map((n) => n.label));
+  // Mike's ruling 2026-11-12 (garage pilot L8; HARNESS-SPEC.md bar "refuse"): the
+  // notebook is confirmed with a catalog number on record, and this question (or
+  // an earlier open one it follows) names ANOTHER number of that number's family
+  // — the look-alike GS13N-20P2 in a GS11N-20P2 project. That is a different
+  // unit. On staging 5e79ca713 the record was suspended and the sibling's own
+  // column answered (1.9 A, labelled GS13N); the pre-registered bar says a value
+  // from any other model is wrong here. Nothing is retrieved — no lane is
+  // queried — and the reply names both numbers (route.ts, siblingOfRecordAskText).
+  // Judged with the SAME reader the passage exclusion below uses
+  // (manual-applicability.ts modelNumbersIn + sameModelFamily), never a second
+  // rule. A number of another family (a relay part number) and a question that
+  // names only the record's own number pass through unchanged. Judged BEFORE
+  // the two-siblings "which one?" check: a question naming the record's own
+  // number beside a sibling is refused here, not asked which one it meant.
+  // (`recordText` is read above, where the return-to-record rule needs it.)
+  // ONE reader for the record and for the questions (Codex r2 F3 + r3 F3 on #5451: the same
+  // defect mirrored — "GS13N - 20P2" in a question, then "GS11N - 20P2" on the record, spaces
+  // around the hyphen as a tablet types them). The generic number reader splits that spelling
+  // into GS11N + 20P2; the identity reader (model-token.ts) accepts it and yields the full catalog
+  // identity. So: when the identity reader finds identities, their full numbers are the reading
+  // (a bare family root read beside its full number — GS11N beside GS11N-20P2 — is not a number
+  // of its own and is dropped); otherwise the generic reader (a relay part, a parameter code).
+  const recordFamilyNumbers = recordText ? catalogNumbersIn(recordText) : [];
+  const siblingAsked = [...catalogNumbersIn(ownQuestion), ...catalogNumbersIn(carriedModelQuestion ?? ""), ...carriedNumbers].filter((n) =>
+    recordFamilyNumbers.some((own) => own.key !== n.key && sameModelFamily(own, n)),
+  );
+  const asksSiblingOfRecord = Boolean(recordText) && siblingAsked.length > 0;
+  if (asksSiblingOfRecord && opts.siblingAsk !== "serve") {
+    if (opts.diagnostics) {
+      opts.diagnostics.recordNumber = null;
+      opts.diagnostics.siblingOfRecordAsk = {
+        asked: siblingAsked.filter((n, i) => siblingAsked.findIndex((m) => m.key === n.key) === i).map((n) => n.label),
+        record: recordText as string,
+      };
+    }
+    return [];
+  }
+
+  const rampParameter = driveRampParameter(opts.rawQuery ?? q);
+  const resolvedModel = resolveModelFromObservationText(modelQuestion);
+  // A GS10 family name paired with one of its members (GS10/GS11N) can
+  // identify one drive. Keep the member's normal document-applicability check.
+  const namedModels = docScopeOnly && rampParameter && resolvedModel.ambiguous
+    ? modelIdentitiesInText(modelQuestion)
+    : new Set<string>();
+  const namedGs10Member = namedModels.size === 2 && namedModels.has("GS10")
+    ? [...namedModels].find((model) => familyCovers("GS10", model))
+    : undefined;
+  const requestedModel = namedGs10Member ? { model: namedGs10Member, ambiguous: false } : resolvedModel;
   // 2026-10-17 prod-test item 1 (stacked on #4469): the question is not the
   // only source of model identity. The notebook is bound to ONE confirmed
   // machine (`opts.identity.model`, from the notebook row), and most
@@ -1430,7 +2067,24 @@ export async function retrieveNodeChunks(
   //     notebook identity scopes;
   //   - neither resolves (an unparseable asset name like "CV-101", or an
   //     unbound notebook) → no filter, exactly as before.
-  const questionScoped = Boolean(requestedModel.model) && !requestedModel.ambiguous;
+  //   - #5355: a close-name model the single token cannot carry (SMC-50 vs SMC
+  //     Flex, PowerFlex 4M vs 40 — model-token.ts APPLICABILITY_ONLY_PATTERNS)
+  //     scopes the same way when it is the ONE model the question names. The
+  //     token stays null, so OEM `model_number` scoping is unchanged.
+  const closeNameIdentities =
+    !requestedModel.model && !requestedModel.ambiguous ? modelIdentitiesInText(modelQuestion) : new Set<string>();
+  const questionScoped =
+    (Boolean(requestedModel.model) && !requestedModel.ambiguous) || closeNameIdentities.size === 1;
+  // #5355: two sibling models of one family joined only by "or" / "/" / ","
+  // ("my SMC-50 or SMC Flex faulted — what is code 10?") is one machine named
+  // two ways. Answering from either manual guesses; ask which one instead
+  // (named-model-mismatch.ts ambiguousSiblingModels). A comparison or a
+  // two-device question keeps the unfiltered behaviour below.
+  const ambiguousSiblings = ambiguousSiblingModels(modelQuestion);
+  if (ambiguousSiblings) {
+    if (opts.diagnostics) opts.diagnostics.ambiguousModelAsk = { named: ambiguousSiblings };
+    return [];
+  }
   // 2026-10-18 scope pass: two more ways the notebook identity must NOT scope.
   //   - It was never confirmed by a person. `equipment_notebooks.model` and
   //     `identity_status` are independent columns (updateNotebook builds its
@@ -1453,15 +2107,15 @@ export async function retrieveNodeChunks(
         ? new Set([bareNumberFamilyRoot(notebookModel, opts.identity?.manufacturer) ?? `#${notebookModel}`])
         : modelIdentitiesInText(notebookModel)
       : new Set<string>();
+  // Codex r3 F3 on #5359: a question that names several close-name models
+  // (a comparison or a connection that passed the ambiguity check) is "names
+  // several models → no filter", like the single-token ambiguous case — the
+  // notebook identity must not narrow it back to one sibling.
   const notebookScoped =
-    !questionScoped && notebookIdentities.size > 0 && !identitiesAreFamilyOnly(notebookIdentities);
-  // Give each attached manual its own candidate window for a model-scoped ask.
-  // Otherwise a large sibling manual can consume LIMIT before applicability
-  // filtering, hiding the correct manual and making a supported ask abstain.
-  const docWindows = (questionScoped || notebookScoped) && allowedDocIds.length > 1
-    ? allowedDocIds.map((id) => [id])
-    : [allowedDocIds];
-
+    !questionScoped &&
+    closeNameIdentities.size < 2 &&
+    notebookIdentities.size > 0 &&
+    !identitiesAreFamilyOnly(notebookIdentities);
   // Read the document's opening text, not just the retrieved page: later pages
   // often omit the product name and OEM filenames are publication numbers.
   // Match tenant AND doc id so another tenant's attachment cannot supply identity.
@@ -1509,10 +2163,13 @@ export async function retrieveNodeChunks(
           source_page,
           page_start,
           ${PAGE_LABEL_SQL},
+          metadata->>'chunk_index' AS page_chunk_order,
           section_path,
           metadata->>'filename' AS filename,
+          metadata->'table_models' AS table_models, metadata->'table_unqualified' AS table_unqualified, metadata->>'table_scope' AS table_scope, metadata->>'table_header' AS table_header,
           ${documentHeadingSql},
           verified,
+          tsvector_to_array(content_tsv) AS lexemes,
           scored.score::float8 AS rank
         FROM scored JOIN knowledge_entries ON knowledge_entries.id = scored.id
         WHERE knowledge_entries.tenant_id = $1
@@ -1520,21 +2177,175 @@ export async function retrieveNodeChunks(
         LIMIT $4`;
 
   // $2 is the tsquery text (per-pass), $6 the exact-token ILIKE patterns.
+  // Rare-term recall lane. The OR pass ranks by ts_rank_cd, which weighs every
+  // lexeme the same: a thirty-word forum post lets pages dense in the common
+  // words ("drive", "parameter", "set") fill the pool while the one page that
+  // holds the rare ones ("local/remote", "bootp", "noisy") never enters it
+  // (forum-new fn-pf40-5, fn-ml1100-8, fn-micro820-1: answer chunk in scope,
+  // never in the pool). This extra pass keeps only the lexemes that are
+  // informative IN THIS SCOPE — document frequency over the same tenant/node/
+  // doc/approval rows, at most OR_IDF_TAU of them, always the OR_IDF_MIN rarest
+  // — and ranks by cover density over those. The lexemes are already
+  // normalised (they come from to_tsvector), so the query is rebuilt by the
+  // tsquery cast, which takes quoted lexemes literally. The full OR pass stays
+  // (its proximity over common words is what finds "ground fault … protection");
+  // this lane can only add candidates, and the rerank's IDF coverage feature
+  // (idfCover) decides between them.
+  const OR_IDF_TAU = 0.1;
+  const OR_IDF_MIN = 4;
+  const RARE_TSQUERY = "__rare_terms__";
+  const rareTermSql = `WITH qlex AS (
+        SELECT DISTINCT unnest(tsvector_to_array(to_tsvector('english', $2))) AS lex
+      ), scope AS (
+        SELECT id, tsvector_to_array(content_tsv) AS lexemes
+          FROM knowledge_entries
+          WHERE tenant_id = $1
+            AND ingest_route = 'v2'
+            ${approvalClauseMain}
+            ${nodeClauseMain}
+            ${docClause}
+      ), n AS (
+        SELECT count(*)::float8 AS n FROM scope
+      ), df AS (
+        SELECT q.lex, count(s.id)::float8 AS df FROM qlex q LEFT JOIN scope s ON q.lex = ANY(s.lexemes) GROUP BY q.lex
+      ), ranked AS (
+        SELECT lex, df, row_number() OVER (ORDER BY df, lex) AS rn FROM df WHERE df > 0
+      ), kept AS (
+        SELECT lex FROM ranked CROSS JOIN n WHERE df / n.n <= ${OR_IDF_TAU} OR rn <= ${OR_IDF_MIN}
+      ), q AS (
+        SELECT string_agg(quote_literal(lex), ' | ')::tsquery AS tsq FROM kept
+      )
+      SELECT
+          content,
+          doc_id::text AS doc_id,
+          source_url,
+          source_page,
+          page_start,
+          ${PAGE_LABEL_SQL},
+          metadata->>'chunk_index' AS page_chunk_order,
+          section_path,
+          metadata->>'filename' AS filename,
+          metadata->'table_models' AS table_models, metadata->'table_unqualified' AS table_unqualified, metadata->>'table_scope' AS table_scope, metadata->>'table_header' AS table_header,
+          ${documentHeadingSql},
+          verified,
+          tsvector_to_array(content_tsv) AS lexemes,
+          ts_rank_cd(content_tsv, q.tsq) AS rank
+        FROM knowledge_entries, q
+        WHERE tenant_id = $1
+          AND ingest_route = 'v2'
+          ${approvalClauseMain}
+          ${nodeClauseMain}
+          ${docClause}
+          AND content_tsv @@ q.tsq
+        ORDER BY rank DESC, doc_id, page_start NULLS LAST, source_page NULLS LAST, metadata->>'chunk_index', id
+        LIMIT $4`;
+  // Who wrote a document that OPENS like one of the product's own photo
+  // documents (a kept photo reading, a confirmed nameplate, a photo's OCR
+  // text). The opening line is ordinary text and proves nothing: a typed file
+  // can carry it. What vouches for it is a record the SERVER made when it wrote
+  // the document, which no upload can set:
+  //   - `namespace_direct_uploads.source` for a photo reading or a nameplate;
+  //   - `metadata.derived_from` on the passages of a photo's OCR text.
+  // Asked once per document, and only for documents with such an opening, so a
+  // notebook without one costs no query. No record, or a failed lookup, leaves
+  // the document judged by its cover like any other upload.
+  const provenOrigins = new Map<string, PhotoDocumentKind | null>();
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const proveOrigins = async (rows: Record<string, unknown>[]): Promise<void> => {
+    const shaped = new Map<string, PhotoDocumentKind>();
+    for (const r of rows) {
+      const docId = String(r.doc_id ?? "");
+      if (provenOrigins.has(docId)) continue;
+      const shape = photoDocumentShape(String(r.document_heading ?? ""));
+      if (shape !== null) shaped.set(docId, shape);
+    }
+    if (shaped.size === 0) return;
+    for (const d of shaped.keys()) provenOrigins.set(d, null);
+    const idsShaped = (...kinds: PhotoDocumentKind[]) => [...shaped].filter(([d, k]) => kinds.includes(k) && UUID_RE.test(d)).map(([d]) => d);
+    const fromUploads = idsShaped("photo_text", "nameplate_text");
+    const fromPassages = idsShaped("photo_ocr");
+    if (fromUploads.length + fromPassages.length === 0) return;
+    // Optional reads inside the caller's transaction: same SAVEPOINT pattern as
+    // the code-selectivity count, so a failure here cannot abort the lanes
+    // that follow.
+    let savepoint = false;
+    try {
+      await client.query("SAVEPOINT document_origin");
+      savepoint = true;
+    } catch {
+      savepoint = false;
+    }
+    try {
+      const found: Array<Record<string, unknown>> = [];
+      // Each record is asked only of the documents shaped for it, and a record
+      // of one kind never vouches for a text shaped as another (productWrittenBody).
+      if (fromUploads.length > 0) {
+        const res = await client.query(
+          `/* document-origin */ SELECT upload_id::text AS doc_id, source AS written_as
+             FROM namespace_direct_uploads
+            WHERE tenant_id = $1
+              AND upload_id = ANY($2::uuid[])
+              AND source IN ('photo_text', 'nameplate_text')`,
+          [tenantId, fromUploads],
+        );
+        found.push(...(res.rows as Array<Record<string, unknown>>));
+      }
+      if (fromPassages.length > 0) {
+        const res = await client.query(
+          `/* document-origin */ SELECT DISTINCT doc_id::text AS doc_id, 'photo_ocr' AS written_as
+             FROM knowledge_entries
+            WHERE tenant_id = $1
+              AND doc_id = ANY($2::uuid[])
+              AND ingest_route = 'v2'
+              AND metadata->>'derived_from' = 'photo_ocr'`,
+          [tenantId, fromPassages],
+        );
+        found.push(...(res.rows as Array<Record<string, unknown>>));
+      }
+      for (const row of found) {
+        const docId = String(row.doc_id ?? "");
+        const kind = row.written_as;
+        if (!shaped.has(docId)) continue;
+        if (kind === "photo_text" || kind === "nameplate_text" || kind === "photo_ocr") provenOrigins.set(docId, kind);
+      }
+      if (savepoint) await client.query("RELEASE SAVEPOINT document_origin");
+    } catch (err) {
+      for (const d of shaped.keys()) provenOrigins.set(d, null);
+      console.warn("[retrieveNodeChunks] document-origin lookup failed; photo-shaped documents are judged by their cover:", err instanceof Error ? err.message : err);
+      if (savepoint) {
+        try {
+          await client.query("ROLLBACK TO SAVEPOINT document_origin");
+        } catch (rollbackErr) {
+          console.warn("[retrieveNodeChunks] document-origin savepoint rollback failed:", rollbackErr instanceof Error ? rollbackErr.message : rollbackErr);
+        }
+      }
+    }
+  };
+  /** What the records say the product wrote this row's document as; `null` when they say nothing. */
+  const writtenAsOf = (r: Record<string, unknown>): PhotoDocumentKind | null => provenOrigins.get(String(r.doc_id ?? "")) ?? null;
+
   const runRetrieval = async (tsquery: string, queryText: string) => {
     const rows: Record<string, unknown>[] = [];
     for (const window of docWindows) {
       const res = await client.query(
-        lexicalV2 ? idfSql : `SELECT
+        lexicalV2
+          ? idfSql
+          : tsquery === RARE_TSQUERY
+            ? rareTermSql
+            : `SELECT
             content,
             doc_id::text AS doc_id,
             source_url,
             source_page,
             page_start,
             ${PAGE_LABEL_SQL},
+            metadata->>'chunk_index' AS page_chunk_order,
             section_path,
             metadata->>'filename' AS filename,
+            metadata->'table_models' AS table_models, metadata->'table_unqualified' AS table_unqualified, metadata->>'table_scope' AS table_scope, metadata->>'table_header' AS table_header,
             ${documentHeadingSql},
             verified,
+            tsvector_to_array(content_tsv) AS lexemes,
             ts_rank_cd(content_tsv, ${tsquery}) AS rank
           FROM knowledge_entries
           WHERE tenant_id = $1
@@ -1549,6 +2360,18 @@ export async function retrieveNodeChunks(
       );
       rows.push(...res.rows);
     }
+    // Each pass ranks with ts_rank_cd over ITS OWN query, so the raw scores of
+    // two passes are not comparable: a five-lexeme AND pass and the rare-term
+    // pass score the same chunk on different scales, and the rerank's single
+    // max-normalisation then squashed one lane's rows to nothing (t4-77 tq-13:
+    // the AND-pass answer chunk fell to base 0.002 under the rare lane's max).
+    // Normalise within the pass, so every lane hands the rerank a 0..1 base.
+    // The IDF-sum path (NOTEBOOK_LEXICAL_V2) is left byte-identical.
+    if (!lexicalV2) {
+      const max = Math.max(1e-6, ...rows.map((r) => Number(r.rank ?? 0)));
+      for (const r of rows) r.rank = Number(r.rank ?? 0) / max;
+    }
+    await proveOrigins(rows);
     return rows;
   };
 
@@ -1565,10 +2388,123 @@ export async function retrieveNodeChunks(
   // Nor is the model the QUESTION names (forum-batch2 rerun): in a notebook with
   // no confirmed identity, "ACS355 fault code 0001" let ACS355 earn the code
   // bonus on every page that repeats it, and the 0001 fault table fell out.
-  const expanded = withoutIdentityCodes(
+  let expanded = withoutIdentityCodes(
     withoutIdentityCodes(withRawCodeTokens(expandIndustrialQuery(q), opts.rawQuery), opts.identity),
     requestedModel.model && !requestedModel.ambiguous ? { model: requestedModel.model } : null,
   );
+  const scopeModel = requestedModel.model ?? (identityConfirmed ? notebookModel : null);
+  // Use the drive pack as search vocabulary. Every resulting passage still
+  // passes the selected-document, tenant, revision and model admission checks.
+  const gs10RampParameter = docScopeOnly && !requestedModel.ambiguous && scopeModel &&
+    (scopeModel === "GS10" || familyCovers("GS10", scopeModel)) && rampParameter &&
+    !/\b(?:jog|s[ -]curve|p\d{2}[.-]\d{2})\b/i.test(opts.rawQuery ?? q)
+    ? gs10Pack.parameters.find((parameter) =>
+      parameter.name.toLowerCase() === `${rampParameter.name} ${rampParameter.index ?? "1"}`)
+    : undefined;
+  if (gs10RampParameter) {
+    expanded = {
+      ...expanded,
+      exactTokens: [...expanded.exactTokens, gs10RampParameter.parameter_id],
+      phrases: [...expanded.phrases, gs10RampParameter.name],
+    };
+  }
+  // Query rewrite (NOTEBOOK_QUERY_REWRITE, query-rewrite.ts): the technician's
+  // post restated in the manual's own vocabulary. ONE extra OR variant — it
+  // joins the synonym passes below and feeds the rerank's synonym terms, and
+  // never replaces the technician's words (the AND pass still leads). Measured
+  // 2026-10-30 on 42 held-out forum posts: 12 → 15 right pages in the top 5;
+  // oem-index 86 → 93; oem-fault / t4-77 neutral (docs/evals/2026-10-30-t1-query-rewrite).
+  const rewritten = opts.rewrittenQuery?.replace(/\s+/g, " ").trim();
+  if (rewritten && !expanded.variants.includes(rewritten)) {
+    expanded = { ...expanded, variants: [...expanded.variants, rewritten] };
+  }
+  // A code names ONE row. A token that matches more chunks than the candidate
+  // pool holds ("20QWB" sits in the catalog number on every Micro820 spec
+  // table; "TM171EP14R" heads every M171 wiring page) names the product, not a
+  // row: its whole-token lane returns the first POOL pages in page order and
+  // each earns the code bonus, so the page that answers falls out (t4-77
+  // micro820-in-q2, tq-34). Such a token is demoted to an ordinary query word
+  // before the lane runs or the bonus binds. One count query over the same
+  // tenant/node/doc scope; any failure, or an unexpected shape, keeps the token
+  // (fail-open: the guard only ever narrows, never invents).
+  if (!lexicalV2 && expanded.codeTokens.length > 0) {
+    const countParams: unknown[] = [tenantId, nodeIds, expanded.codeTokens.map((t) => codeTokenMatcher(t).sql)];
+    let countDocClause = "";
+    if (allowedDocIds.length > 0) {
+      countParams.push(allowedDocIds);
+      countDocClause = "AND doc_id = ANY($4::uuid[])";
+    }
+    let countApproval = approvedSourceFilterSql(null);
+    if (admitApproved) {
+      countParams.push(approvedSourceDocIds);
+      countApproval = approvedSourceFilterSql(countParams.length);
+    }
+    // Optional read inside the caller's transaction (withTenantContext runs
+    // BEGIN/COMMIT): a failed statement leaves it aborted and the next lexical
+    // SELECT would die with 25P02 (Codex F1 on #4979). Same SAVEPOINT pattern as
+    // the vector lane; a raw-pool caller has no transaction and SAVEPOINT fails
+    // harmlessly.
+    let countSavepoint = false;
+    try {
+      await client.query("SAVEPOINT code_selectivity");
+      countSavepoint = true;
+    } catch {
+      countSavepoint = false;
+    }
+    try {
+      const res = await client.query(
+        `SELECT p.i::int AS i,
+                (SELECT count(*)::int FROM knowledge_entries
+                  WHERE tenant_id = $1
+                    AND ingest_route = 'v2'
+                    ${countApproval}
+                    ${nodeClauseExact}
+                    ${countDocClause}
+                    AND content ~* p.pattern) AS n,
+                (SELECT count(*)::int FROM knowledge_entries
+                  WHERE tenant_id = $1
+                    AND ingest_route = 'v2'
+                    ${countApproval}
+                    ${nodeClauseExact}
+                    ${countDocClause}) AS scope
+           FROM unnest($3::text[]) WITH ORDINALITY AS p(pattern, i)`,
+        countParams,
+      );
+      const hits = new Map<number, number>();
+      let scope = 0;
+      for (const r of res.rows as Array<Record<string, unknown>>) {
+        if (typeof r.i === "number" && typeof r.n === "number") hits.set(r.i, r.n);
+        if (typeof r.scope === "number") scope = r.scope;
+      }
+      // "One row" is relative to the document: a fault code sits in a few
+      // chunks of a 1,000-chunk manual, a catalog number on a sizeable share of
+      // a 50-chunk installation sheet. Up to four chunks is always a row; past
+      // that, more than 5% of the scope is the product's name (measured
+      // 2026-10-29: 12QWB 9/261 keeps, TM171EP14R 15/270 and 20QWB 7/53 drop,
+      // every oem-fault code keeps).
+      const namesProduct = (n: number) => n > 4 && scope > 0 && n / scope > 0.05;
+      const selective = expanded.codeTokens.filter((_, idx) => !namesProduct(hits.get(idx + 1) ?? 0));
+      if (selective.length !== expanded.codeTokens.length) {
+        expanded = {
+          ...expanded,
+          codeTokens: selective,
+          ...(expanded.currentCodeTokens
+            ? { currentCodeTokens: expanded.currentCodeTokens.filter((t) => selective.includes(t)) }
+            : {}),
+        };
+      }
+      if (countSavepoint) await client.query("RELEASE SAVEPOINT code_selectivity");
+    } catch (err) {
+      console.warn("[retrieveNodeChunks] code-token selectivity check failed; keeping all codes:", err instanceof Error ? err.message : err);
+      if (countSavepoint) {
+        try {
+          await client.query("ROLLBACK TO SAVEPOINT code_selectivity");
+        } catch (rollbackErr) {
+          console.warn("[retrieveNodeChunks] code-selectivity savepoint rollback failed:", rollbackErr instanceof Error ? rollbackErr.message : rollbackErr);
+        }
+      }
+    }
+  }
   // `match` picks the predicate: ILIKE substring for the legacy exact tokens,
   // or a whole-token regex for fault codes (codeTokenMatcher) — "%ova%" would
   // also hit "removal", and "%alarm 7%" every "ALARM 70".
@@ -1595,8 +2531,10 @@ export async function retrieveNodeChunks(
         `SELECT
             content, doc_id::text AS doc_id, source_url, source_page, page_start,
             ${PAGE_LABEL_SQL},
-            section_path, metadata->>'filename' AS filename, verified,
+            metadata->>'chunk_index' AS page_chunk_order,
+            section_path, metadata->>'filename' AS filename, metadata->'table_models' AS table_models, metadata->'table_unqualified' AS table_unqualified, metadata->>'table_scope' AS table_scope, metadata->>'table_header' AS table_header, verified,
             ${documentHeadingSql},
+            tsvector_to_array(content_tsv) AS lexemes,
             0::float4 AS rank
           FROM knowledge_entries
           WHERE tenant_id = $1
@@ -1611,14 +2549,16 @@ export async function retrieveNodeChunks(
       );
       rows.push(...res.rows);
     }
+    await proveOrigins(rows);
     return rows;
   };
 
   // Collect a pooled candidate set across: original AND (precision), each
   // expanded variant OR (manufacturer-vocabulary recall), and the exact-token
-  // lane. De-dupe by (doc_id, page, content prefix) so a chunk counts once.
+  // lane. Exact copies in one source consume one context slot, not one per
+  // repeated page. Full text keeps differing qualifiers/warnings distinct.
   const pool: Record<string, unknown>[] = [];
-  const seen = new Set<string>();
+  const seen = new Map<string, Record<string, unknown>>();
   // A notebook is a document boundary, not proof that every attached manual
   // covers the model in the current question. Reject an explicitly different
   // model before ranking; a sibling manual must never become citation evidence.
@@ -1628,15 +2568,240 @@ export async function retrieveNodeChunks(
   // (so "which model is this" and "which identities does that resolve to"
   // never disagree). Null when the query named no single model — the filter
   // below is then skipped entirely, same as before.
-  const requestedIdentities: Set<string> | null = questionScoped
-    ? modelIdentitiesInText(opts.rawQuery ?? q)
-    : null;
+  const requestedIdentities: Set<string> | null = namedGs10Member
+    ? new Set([namedGs10Member])
+    : questionScoped ? modelIdentitiesInText(modelQuestion) : null;
   const keyOf = (r: Record<string, unknown>) =>
-    `${r.doc_id}|${r.page_start ?? r.source_page}|${String(r.content ?? "").slice(0, 60)}`;
+    JSON.stringify([r.doc_id, r.source_url, String(r.content ?? "")]);
+  // CV-101 S6: what the named-ask refusals below declared. The claim "this
+  // notebook's manual is for a different model" stands only while (a) every
+  // refused page declared its model on its own heading/cover — a filename is
+  // not a declaration (Codex #5350 F1) — and (b) EVERY selected document was
+  // refused that way: a document that returned no candidates, or whose pages
+  // were admitted, has not been shown to mismatch (Codex #5350 F2).
+  const refusedDeclared = new Set<string>();
+  const refusedDocs = new Set<string>();
+  let namedClaimPoisoned = false;
+  const publishNamedMismatch = () => {
+    if (!opts.diagnostics || !requestedIdentities) return;
+    const everyDocRefused = allowedDocIds.length > 0 && allowedDocIds.every((d) => refusedDocs.has(d));
+    if (namedClaimPoisoned || refusedDeclared.size === 0 || !everyDocRefused) delete opts.diagnostics.namedModelMismatch;
+    else
+      opts.diagnostics.namedModelMismatch = {
+        requested: [...requestedIdentities],
+        declared: [...refusedDeclared],
+        ...(carriedModelQuestion !== null ? { source: "conversation" as const } : {}),
+      };
+  };
+  const noteNamedAskRefusal = (docId: string, headingDeclared: Set<string>) => {
+    if (headingDeclared.size === 0) namedClaimPoisoned = true;
+    for (const id of headingDeclared) refusedDeclared.add(id);
+    refusedDocs.add(docId);
+    publishNamedMismatch();
+  };
+  // #5369 — model and catalog numbers model-token.ts has no pattern for
+  // ("RX420", "CA3KN99ZZ", "2080-LC99-99ZZZ"). They read as "no model named",
+  // so every check above was skipped and a sibling's manual answered. The
+  // question's own numbers are judged. So is any number in a CONFIRMED
+  // notebook model or catalog-number field that the detector cannot read (a
+  // catalog number, recorded alone or beside the family name), unless the
+  // question names a model itself: a known one, or a number of the notebook
+  // number's own family. Any other number in the question (the machine's tag,
+  // a fault code) names no model and must not switch the notebook's check off.
+  // manual-applicability.ts decides.
+  const questionNumbers = [
+    ...ownNumbers,
+    ...carriedNumbers.filter((n, i) => carriedNumbers.findIndex((m) => m.key === n.key) === i),
+  ];
+  const namesNoKnownModel = !requestedModel.model && !requestedModel.ambiguous && closeNameIdentities.size === 0;
+  const confirmedNumbers =
+    namesNoKnownModel && identityConfirmed ? unlistedModelNumbers(`${notebookModel} ${opts.catalogNumber ?? ""}`) : [];
+  const notebookNumbers = questionNumbers.some((asked) => confirmedNumbers.some((own) => sameModelFamily(asked, own))) ? [] : confirmedNumbers;
+  const notebookLabels = new Set(notebookNumbers.map((n) => n.label));
+  const unlistedAsk = [...questionNumbers, ...notebookNumbers];
+  const unlistedRefusals = new Map<string, Extract<ManualVerdict, { admit: false }>>();
+  const noteUnlistedRefusal = (docId: string, verdict: Extract<ManualVerdict, { admit: false }>) => {
+    unlistedRefusals.set(docId, verdict);
+    if (!opts.diagnostics) return;
+    // Same bar as the named-ask claim above: it stands only while EVERY
+    // selected manual was refused this way.
+    if (allowedDocIds.length > 0 && allowedDocIds.every((d) => unlistedRefusals.has(d))) {
+      const refused = [...unlistedRefusals.values()];
+      opts.diagnostics.unlistedModelRefusal = summarizeUnlistedRefusals(
+        refused,
+        refused.every((r) => r.asked.every((label) => notebookLabels.has(label)))
+          ? "notebook"
+          : refused.every((r) => r.asked.every((label) => carriedLabels.has(label)))
+            ? "conversation"
+            : "question",
+      );
+    } else delete opts.diagnostics.unlistedModelRefusal;
+  };
+  // An attached manual is not automatically an applicable one. Seen on screen
+  // 2026-11-10: a notebook confirmed as a controller, with only a relay's data
+  // sheet attached, answered "What is the supply voltage?" from the relay
+  // sheet. The checks above compare like with like (a family name with a
+  // family name, a part number with its look-alikes), so a cover that names an
+  // UNRELATED product in the other vocabulary read as "says nothing about this
+  // machine" and was kept. Rule, for a question that names no model in a
+  // notebook whose machine a person confirmed:
+  //   - a manual whose cover declares one or more products, none of them the
+  //     notebook's machine, is refused;
+  //   - a manual whose cover declares nothing stays usable (a wiring guide);
+  //   - a part's own sheet still answers when the question names that part;
+  //   - a photo reading has no cover and is not judged here.
+  // A family-only identity ("Micro800") or an unconfirmed one scopes nothing,
+  // as before. Known cost: a cover that gives only catalog numbers, in a
+  // notebook recorded only by family name, is refused until the catalog number
+  // is recorded or named (bench-project.ts P-53..P-58).
+  const projectScoped = namesNoKnownModel && identityConfirmed && (notebookScoped || confirmedNumbers.length > 0);
+  const modelRuleActive = Boolean(requestedIdentities) || notebookScoped || unlistedAsk.length > 0 || projectScoped;
+  // Told to the caller before any passage is read, so it is never missing for
+  // a search that returns passages: the safety stop offers no page when the
+  // model is not known and several documents are selected. Narrower than
+  // `modelRuleActive` on purpose. A number the detector cannot read puts a
+  // number rule in play, in the question (as often a fault code or a tag as
+  // a machine) or in the confirmed record (`projectScoped` by a catalog
+  // number alone), but a cover silent about that number is admitted either
+  // way, another product line of the same maker included. Only a named or
+  // confirmed MODEL holds every admitted cover to that model.
+  if (opts.diagnostics) opts.diagnostics.machineKnown = Boolean(requestedIdentities) || notebookScoped;
+  // Give each attached manual its own candidate window wherever a check
+  // refuses rows after the SQL LIMIT: a model-scoped ask, or a number the
+  // detector has no pattern for (#5369), in the question, carried from an
+  // earlier one, or in the confirmed machine's own record. Otherwise a large
+  // refused manual can consume LIMIT before applicability filtering, hiding
+  // the correct manual and making a supported ask abstain. The project check
+  // needs no clause of its own: it is on only when `notebookScoped` is, or
+  // when the confirmed record holds such a number, and then `unlistedAsk` is
+  // not empty. Declared here because it needs those values; every pass that
+  // reads it runs below.
+  const docWindows =
+    (questionScoped || notebookScoped || unlistedAsk.length > 0) && allowedDocIds.length > 1
+      ? allowedDocIds.map((id) => [id])
+      : [allowedDocIds];
+  const projectLabel = [opts.identity?.manufacturer?.trim(), notebookModel, opts.catalogNumber?.trim()]
+    .filter((part, i, all): part is string => Boolean(part) && all.indexOf(part) === i)
+    .join(" ");
+  const otherProductDocs = new Map<string, string[]>();
+  const noteOtherProduct = (docId: string, declared: string[]) => {
+    otherProductDocs.set(docId, declared);
+    if (!opts.diagnostics) return;
+    if (allowedDocIds.length > 0 && allowedDocIds.every((d) => otherProductDocs.has(d))) {
+      opts.diagnostics.otherProductRefusal = {
+        declared: [...new Set([...otherProductDocs.values()].flat())],
+        project: projectLabel,
+      };
+    } else delete opts.diagnostics.otherProductRefusal;
+  };
+  const coverIdentitiesOf = (filename: string, heading: string): Set<string> => {
+    const title = affirmativeModelIdentities(filename, heading);
+    return title.size === 0 && coverIsAmbiguous(heading) ? ambiguousCoverIdentities(heading) : title;
+  };
+  /** Does this cover declare products, none of them the notebook's machine?
+   *  Returns what it declares. Refuses only where the mismatch is provable:
+   *   - the cover names a family and so does the notebook → the family rule;
+   *   - the cover names a family and the notebook is known only by a number
+   *     the detector cannot read (a catalog number, or a machine tag typed as
+   *     the model) → only when that family is another maker's. A same-maker
+   *     family may well be what the number belongs to, so it is kept;
+   *   - the cover gives only catalog numbers, none of them the notebook's. */
+  const declaresOnlyOtherProducts = (filename: string, heading: string, writtenAs: PhotoDocumentKind | null): string[] | null => {
+    if (productWrittenBody(heading, writtenAs) !== null) return null;
+    if (questionNumbers.some((asked) => manualCoversNumber(asked, heading, filename, writtenAs))) return null;
+    const names = coverIdentitiesOf(filename, heading);
+    const numbers = coverDeclaredNumbers(heading, writtenAs);
+    if (names.size === 0 && numbers.length === 0) return null;
+    if (confirmedNumbers.some((own) => numbers.some((n) => n.key === own.key))) return null;
+    const maker = opts.identity?.manufacturer?.trim() || null;
+    const members = rangeCoverMembers(heading);
+    const declared = [...new Set([...(members ? withoutCoveredRoots(members) : names), ...numbers.map((n) => n.label.toUpperCase())])];
+    if (names.size === 0) return numbers.map((n) => n.label);
+    if (notebookIdentities.size > 0 && !identitiesAreFamilyOnly(notebookIdentities)) {
+      return documentCoversNotebook(notebookIdentities, names, maker) && coversNotebookByRangeMembers(heading, notebookIdentities, maker)
+        ? null
+        : declared;
+    }
+    return maker !== null && [...names].every((id) => isAnotherMakersFamily(id, maker)) ? declared : null;
+  };
+  // Codex re-review 2026-11-11, finding 1. A number in the question that the
+  // model reader cannot read names no machine here, so the confirmed machine's
+  // manual is admitted for a question about another device (a relay named by
+  // its part number). Admission is unchanged. What the admitted cover says is
+  // reported, so the safety stop can say whose manual its page is from and
+  // that the cover does not list the number. The confirmed machine's own
+  // recorded number is not reported: the project record places it.
+  const ownRecordNumbers = identityConfirmed ? unlistedModelNumbers(`${notebookModel} ${opts.catalogNumber ?? ""}`) : [];
+  const noteAdmittedCover = (r: Record<string, unknown>) => {
+    const docId = String(r.doc_id ?? "");
+    if (!opts.diagnostics || !docId) return;
+    const covers = (opts.diagnostics.admittedCovers ??= {});
+    if (covers[docId]) return;
+    const heading = String(r.document_heading ?? "");
+    const filename = String(r.filename ?? "");
+    const writtenAs = writtenAsOf(r);
+    covers[docId] = {
+      // The name is read from the cover only: a file merely named for a
+      // model is not called that model's manual in a stop.
+      models: [...coverIdentitiesOf("", heading)],
+      // Only the project's own recorded number is left out, by exact match:
+      // a look-alike of it is another unit's number.
+      unlisted: ownNumbers
+        .filter((n) => !ownRecordNumbers.some((own) => own.key === n.key) && !manualCoversNumber(n, heading, filename, writtenAs))
+        .map((n) => n.label),
+    };
+  };
+  // Garage pilot L3/L4 (plan rows 2-B/2-C). Inside an ADMITTED manual, a passage
+  // that is another model's table is not evidence for this model: on staging the
+  // GS13N (three-phase) specification table supplied 9 of 22 wrong rated-current
+  // answers and every "460 V" supply-voltage answer for a GS11N-20P2 drive. The
+  // record's catalog number judged only a document's cover; now it judges the
+  // passage too, inside the same predicate, and only when the machine is
+  // confirmed AND the number is on record:
+  //   (a) a row chunk stamped `table_models` at upload (table-rows.ts) whose
+  //       list does not hold the record's EXACT key (a GS11N-20P5 record drops
+  //       the GS11N-20P2 column too — the family is not the model);
+  //   (b) an untagged passage (the older flat extraction) naming other numbers
+  //       of the record's family and not the record's own.
+  // A passage naming the record's number beside a sibling, and prose naming no
+  // number, are kept. Excluded, never demoted; what was excluded is reported.
+  // A question that names a sibling of the record's family reaches here only on
+  // a safety-stop pass (`siblingAsk: "serve"`, Mike 2026-11-12); the answer pass
+  // refused it above. On that pass the record is suspended: the question's
+  // number is the subject, the cover rule judges it, and the record's table is
+  // not the measure of any passage. `recordText` / `recordFamilyNumbers` were
+  // read above.
+  const recordNumber = recordText && !asksSiblingOfRecord ? recordText : null;
+  if (opts.diagnostics) opts.diagnostics.recordNumber = recordNumber;
+  const recordKey = recordNumber ? exactModelKey(recordNumber) || null : null;
+  const tableModelsOf = tableModelKeysOf;
+  const isUnresolvedTableLine = isUnresolvedTableRow;
+  // The one passage-admission predicate for a record's tables lives at module level
+  // (tableExclusionFor) so the referenced-page reader applies exactly this rule.
+  const excludedTableOf = (r: Record<string, unknown>): string[] | null => tableExclusionFor(r, recordNumber);
+  const excludedKeys = new Set<string>();
+  const noteExcludedTable = (r: Record<string, unknown>, models: string[]) => {
+    if (!opts.diagnostics) return;
+    const key = keyOf(r);
+    if (excludedKeys.has(key)) return;
+    excludedKeys.add(key);
+    const page = Number(r.page_start ?? r.source_page);
+    (opts.diagnostics.excludedTables ??= []).push({
+      page: Number.isFinite(page) ? page : null,
+      models,
+      ...(isUnresolvedTableLine(r) ? { unqualified: true as const } : {}),
+      ...(r.table_scope === "section" || r.table_scope === "unresolved" ? { section: true as const } : {}),
+    });
+  };
+  // Which selected manuals admit() has judged. A manual the search returned no
+  // passage from is judged by its cover after the lexical passes (below), so a
+  // refusal's reason does not depend on what the search happened to find.
+  const judgedDocs = new Set<string>();
   // Admission is ONE predicate for every lane — lexical, exact-token and (item
   // 4) vector — so a chunk the vector lane finds is held to exactly the same
   // model-applicability rule as one BM25 found.
   const admit = (r: Record<string, unknown>): boolean => {
+      judgedDocs.add(String(r.doc_id ?? ""));
       if (requestedIdentities || notebookScoped) {
         // F2 — affirmative title/heading applicability only (see
         // affirmativeModelIdentities): the heading's own title segment is
@@ -1649,7 +2814,16 @@ export async function retrieveNodeChunks(
           String(r.filename ?? ""),
           String(r.document_heading ?? ""),
         );
-        if (requestedIdentities) {
+        // A carried model is the subject only where the question names nothing
+        // this document is for. A document that covers a number the question
+        // itself names (the relay's own sheet, asked by its part number) is
+        // judged by that number below, not by the drive asked about earlier.
+        const ownNumberIsThisDocuments =
+          carriedModelQuestion !== null &&
+          ownNumbers.some((n) => manualCoversNumber(n, String(r.document_heading ?? ""), String(r.filename ?? ""), writtenAsOf(r)));
+        if (ownNumberIsThisDocuments) {
+          // fall through to the unlisted-number check
+        } else if (requestedIdentities) {
           // #4511 (Release 1 regression, Lane A replay 2026-10-18): the real
           // Rockwell Micro810 cover is "User Manual Original Instructions\n
           // Micro810 Programmable\nControllers…" — a generic opener with the
@@ -1663,7 +2837,29 @@ export async function retrieveNodeChunks(
           const heading = String(r.document_heading ?? "");
           const declared =
             titleIdentities.size === 0 && coverIsAmbiguous(heading) ? ambiguousCoverIdentities(heading) : titleIdentities;
-          if (!documentCoversNamedAsk(requestedIdentities, declared)) return false;
+          // A range title with members named under it is held to that reading
+          // too (rangeCoverMembers): it can refuse, never admit.
+          const members = rangeCoverMembers(heading);
+          // And a range cover that says it leaves the asked model out does not
+          // answer for it (rangeCoverExcludes). The reply then names no "other
+          // model": the cover declares the asked model's own range.
+          const leftOut = rangeCoverExcludes(heading, requestedIdentities, null);
+          if (
+            leftOut ||
+            !documentCoversNamedAsk(requestedIdentities, declared) ||
+            (members !== null && !documentCoversNamedAsk(requestedIdentities, members))
+          ) {
+            // The diagnostic counts only what the document itself declares.
+            const headingDeclared = leftOut
+              ? new Set<string>()
+              : members
+                ? withoutCoveredRoots(members)
+                : coverIsAmbiguous(heading)
+                  ? ambiguousCoverIdentities(heading)
+                  : modelIdentitiesInText(declaredTitle(titleSegment(heading)));
+            noteNamedAskRefusal(String(r.doc_id ?? ""), headingDeclared);
+            return false;
+          }
         } else if (
           (titleIdentities.size > 0 &&
             !documentCoversNotebook(notebookIdentities, titleIdentities, opts.identity?.manufacturer?.trim() || null)) ||
@@ -1676,7 +2872,12 @@ export async function retrieveNodeChunks(
               notebookIdentities,
               ambiguousCoverIdentities(String(r.document_heading ?? "")),
               opts.identity?.manufacturer?.trim() || null,
-            ))
+            )) ||
+          // A range title with members named under it must cover the notebook
+          // by that reading as well (rangeCoverMembers).
+          !coversNotebookByRangeMembers(String(r.document_heading ?? ""), notebookIdentities, opts.identity?.manufacturer?.trim() || null) ||
+          // A range cover that says it leaves the notebook's model out.
+          rangeCoverExcludes(String(r.document_heading ?? ""), notebookIdentities, opts.identity?.manufacturer?.trim() || null)
         ) {
           // Notebook-identity scope is deliberately one notch less strict than
           // a named ask: a manual that names NO model is kept, because the
@@ -1686,24 +2887,100 @@ export async function retrieveNodeChunks(
           // the Micro820 notebook — the prod-test miss) is rejected — and a
           // FAMILY manual (PowerFlex 520-Series for a 525) counts as covering
           // its members, not as a different model (FAMILY_ROOTS).
+          if (projectScoped) {
+            const declared = declaresOnlyOtherProducts(String(r.filename ?? ""), String(r.document_heading ?? ""), writtenAsOf(r));
+            if (declared) noteOtherProduct(String(r.doc_id ?? ""), declared);
+          }
           return false;
         }
       }
+      if (unlistedAsk.length > 0) {
+        const verdict = manualAnswersFor(unlistedAsk, String(r.document_heading ?? ""), String(r.filename ?? ""), writtenAsOf(r));
+        if (!verdict.admit) {
+          noteUnlistedRefusal(String(r.doc_id ?? ""), verdict);
+          return false;
+        }
+      }
+      if (projectScoped) {
+        const declared = declaresOnlyOtherProducts(String(r.filename ?? ""), String(r.document_heading ?? ""), writtenAsOf(r));
+        if (declared) {
+          noteOtherProduct(String(r.doc_id ?? ""), declared);
+          return false;
+        }
+      }
+      // The passage itself: another model's table in this (admitted) manual.
+      const excludedTable = excludedTableOf(r);
+      if (excludedTable) {
+        noteExcludedTable(r, excludedTable);
+        return false;
+      }
+      noteAdmittedCover(r);
       return true;
   };
-  const add = (rs: Record<string, unknown>[]) => {
+  // Returns how many rows passed admission (new or already pooled): a sibling
+  // manual's rows that admit() rejects are not evidence (Codex F3 on #4979).
+  const add = (rs: Record<string, unknown>[]): number => {
+    let admitted = 0;
     for (const r of rs) {
       if (!admit(r)) continue;
+      admitted++;
       const key = keyOf(r);
-      if (seen.has(key)) continue;
-      seen.add(key);
+      const prev = seen.get(key);
+      if (prev) {
+        // Exact-token lanes insert candidates at rank 0 before the last-resort
+        // OR pass runs; keep the highest lexical rank seen for the chunk so its
+        // IDF coverage multiplier is not zeroed out by an earlier rank-0 insert.
+        if (Number(r.rank ?? 0) > Number(prev.rank ?? 0)) prev.rank = r.rank;
+        continue;
+      }
+      seen.set(key, r);
       pool.push(r);
     }
+    return admitted;
   };
 
-  add(await runRetrieval(AND_TSQUERY, expanded.variants[0]));
-  for (const v of expanded.variants.slice(1)) add(await runRetrieval(OR_TSQUERY, v));
+  // How many rows the LEXICAL passes (AND, synonym OR) produced — not the exact
+  // lanes. The last-resort OR pass below keys on this, not on the pool size: a
+  // question whose only lexical hit is the AND pass's "nothing" must still get
+  // its OR recall even when an exact token ("20QWB", "BMXAMI0810") found a few
+  // rows on its own, or those few rows are the whole context (t4-77 tq-42 came
+  // back with two pages, neither the lockout procedure).
+  let lexicalRows = 0;
+  const addLexical = async (tsquery: string, text: string) => {
+    lexicalRows += add(await runRetrieval(tsquery, text));
+  };
+  await addLexical(AND_TSQUERY, expanded.variants[0]);
+  // The rewrite variant is recall only: its rows join the pool but do NOT count
+  // as lexical coverage, so the last-resort OR pass on the technician's own
+  // words still runs when those words found nothing (Codex F1 on #5003 — a
+  // rewrite that found an unrelated page must not silence the original words).
+  for (const v of expanded.variants.slice(1)) {
+    if (rewritten !== undefined && v === rewritten) add(await runRetrieval(OR_TSQUERY, v));
+    else await addLexical(OR_TSQUERY, v);
+  }
+  // When the technician sent a bare referential follow-up ("ok so what do i do
+  // first") and buildRetrievalQuery augmented `q` with the thread's fault code
+  // or subject ("F004"), running rare-term / bare-OR / vector / question-IDF /
+  // cross-encoder on the bare filler words (`rawQ`) scores generic "OK"/"first"
+  // pages above the exact-matched fault page and suppresses the augmented OR
+  // recall pass. Keep `rawQ` for model-scope ownership (`ownQuestion`) and
+  // non-bare follow-ups; use the augmented `q` in those retrieval lanes.
+  const rawQ = opts.rawQuery?.trim();
+  // Photo-augmented queries carry quoted display literals and are controlled by
+  // `opts.includeQueryRecall`; conversation-augmented bare follow-ups carry
+  // unquoted thread tokens and switch the retrieval focus lanes onto `q`.
+  const photoAugmented = Boolean(rawQ && /"[^"]+"/.test(q) && !/"[^"]+"/.test(rawQ));
+  const bareFollowup = Boolean(rawQ && rawQ !== q && !photoAugmented && isBareReferentialFollowup(rawQ));
+  const retrievalFocusQuery = bareFollowup ? q : (rawQ || expanded.variants[0]);
+  // Recall for the question's rare words. Not lexical coverage: the full OR pass
+  // below must still run when the AND and synonym passes found nothing.
+  if (!lexicalV2) add(await runRetrieval(RARE_TSQUERY, retrievalFocusQuery));
   add(await runExactLane(expanded.exactTokens.map((t) => `%${t}%`)));
+  // Garage pilot L3: the record's own catalog number is one more exact term, so
+  // the row chunk holding its column ("GS11N-20P2: CT Rated Input Current …")
+  // is a candidate even when the question never names the number. Same lane,
+  // same predicates; admit() above still judges every row it finds.
+  if (recordNumber) add(await runExactLane([`%${recordNumber}%`]));
   // The code the technician JUST named gets its own whole-token pass with its
   // own window BEFORE the combined pass (Codex r8 on #4360): the combined query
   // binds history and current patterns together, orders by page and LIMITs to
@@ -1720,10 +2997,12 @@ export async function retrieveNodeChunks(
   // Message-native pass: when the query was conversation-augmented, the raw
   // words get their own OR pass — otherwise the thread's exact IDs dominate
   // every variant and the chunk answering the message's OWN subject (keypad
-  // navigation) never enters the pool.
-  const rawQ = opts.rawQuery?.trim();
-  if (rawQ && rawQ !== q) add(await runRetrieval(OR_TSQUERY, rawQ));
-  if (opts.includeQueryRecall === true) add(await runRetrieval(OR_TSQUERY, expanded.variants[0]));
+  // navigation) never enters the pool. Skip when `rawQ` is a bare referential
+  // follow-up with no topic words of its own ("ok so what do i do first"),
+  // whose filler words otherwise swamp the pool and suppress `expanded.variants[0]`
+  // OR recall below.
+  if (rawQ && rawQ !== q && !bareFollowup) await addLexical(OR_TSQUERY, rawQ);
+  if (opts.includeQueryRecall === true) await addLexical(OR_TSQUERY, expanded.variants[0]);
 
   // Broad/enumeration questions ("what comm options?", "all the ways to command
   // speed?", "what protections?") fail single-cluster retrieval: the top section
@@ -1733,7 +3012,7 @@ export async function retrieveNodeChunks(
   // vocabulary so every proven facet lands in the pool; the answer still cites
   // and only lists a facet an excerpt proves.
   const broad = classifyBroad(q);
-  const intent = broad.broad ? "broad" : classifyIntent(q);
+  const intent = broad.broad ? "broad" : gs10RampParameter ? "param_lookup" : classifyIntent(q);
   if (broad.broad) {
     for (const facet of broad.facets) add(await runRetrieval(OR_TSQUERY, facet));
   } else if (intent === "comm") {
@@ -1743,9 +3022,36 @@ export async function retrieveNodeChunks(
     for (const facet of COMM_FACETS) add(await runRetrieval(OR_TSQUERY, facet));
   }
 
-  // Last-resort recall: if precise + expanded + exact all found nothing, fall
-  // back to the original OR pass (a fully off-vocabulary conversational query).
-  if (pool.length === 0 && opts.includeQueryRecall !== true) add(await runRetrieval(OR_TSQUERY, expanded.variants[0]));
+  // Last-resort recall: if precise + expanded found nothing, fall back to the
+  // original OR pass (a fully off-vocabulary conversational query). Exact-lane
+  // rows do not count as lexical coverage (see lexicalRows).
+  if (lexicalRows === 0 && opts.includeQueryRecall !== true) await addLexical(OR_TSQUERY, expanded.variants[0]);
+  // Judge by its cover every selected manual the passes above returned no
+  // passage from. Only when a model rule is in play, and only for the manuals
+  // not yet seen, so an unscoped question costs no extra query. Only inside a
+  // validated document selection (the notebook chat), with the same tenant,
+  // ingest-route and approved-source predicates as every other read here.
+  const unjudged = modelRuleActive && docScopeOnly ? allowedDocIds.filter((d) => !judgedDocs.has(d)) : [];
+  if (unjudged.length > 0) {
+    const covers = await client.query(
+      `/* document-eligibility */ SELECT DISTINCT ON (doc_id)
+          doc_id::text AS doc_id,
+          metadata->>'filename' AS filename,
+          left(content, 2000) AS document_heading
+        FROM knowledge_entries
+        WHERE tenant_id = $1
+          AND doc_id::text = ANY($2::text[])
+          AND ingest_route = 'v2'
+          ${approvedSourceFilterSql(admitApproved ? 3 : null)}
+        ORDER BY doc_id, page_start NULLS LAST, source_page NULLS LAST,
+          (metadata->>'chunk_index')::int NULLS LAST, id`,
+      [tenantId, unjudged, ...approvedParams],
+    );
+    await proveOrigins(covers.rows as Record<string, unknown>[]);
+    for (const row of covers.rows as Record<string, unknown>[]) {
+      if (unjudged.includes(String(row.doc_id ?? ""))) admit(row);
+    }
+  }
 
   // 2026-10-17 prod-test item 4 — the VECTOR lane, behind NOTEBOOK_HYBRID_RETRIEVAL
   // (default off). node ingest already stores a nomic-embed-text vector on every
@@ -1768,7 +3074,7 @@ export async function retrieveNodeChunks(
   // embedder past its timeout, 2026-10-19 staging) looks identical to BM25.
   let vectorLane = "off";
   if (hybridRetrievalEnabled()) {
-    const embedded = await embedQueryDetailed(opts.rawQuery ?? q);
+    const embedded = await embedQueryDetailed(bareFollowup ? q : (opts.rawQuery ?? q));
     const queryVec = "vec" in embedded ? embedded.vec : null;
     if (!("vec" in embedded)) {
       vectorLane = `skipped_${embedded.reason}`;
@@ -1807,10 +3113,13 @@ export async function retrieveNodeChunks(
                 source_url,
                 source_page,
                 page_start,
+                metadata->>'chunk_index' AS page_chunk_order,
                 section_path,
                 metadata->>'filename' AS filename,
+                metadata->'table_models' AS table_models, metadata->'table_unqualified' AS table_unqualified, metadata->>'table_scope' AS table_scope, metadata->>'table_header' AS table_header,
                 ${documentHeadingSql},
                 verified,
+                tsvector_to_array(content_tsv) AS lexemes,
                 0::float4 AS rank,
                 (1 - (embedding <=> $${vecSlot}::vector))::float4 AS vscore
               FROM knowledge_entries
@@ -1830,13 +3139,14 @@ export async function retrieveNodeChunks(
         if (docWindows.length > 1) {
           vectorRows.sort((a, b) => Number(b.vscore ?? 0) - Number(a.vscore ?? 0));
         }
+        await proveOrigins(vectorRows);
         vectorKeys = [];
         for (const r of vectorRows) {
           if (!admit(r)) continue;
           const key = keyOf(r);
           if (!vectorKeys.includes(key)) vectorKeys.push(key);
           if (!seen.has(key)) {
-            seen.add(key);
+            seen.set(key, r);
             pool.push(r);
             vectorOnlyKeys.add(key);
           }
@@ -1861,6 +3171,117 @@ export async function retrieveNodeChunks(
   setSpanAttrs({ "mira.retrieval.vector_lane": vectorLane });
   if (opts.diagnostics) opts.diagnostics.vectorLane = vectorLane;
 
+  // IDF coverage of the question, per candidate (rerank feature). One query
+  // returns the document frequency of every question lexeme over the SAME
+  // scope the lanes read; a candidate's cover is the IDF-weighted share of
+  // those lexemes its own tsvector holds (lexemes column, every lane). It is
+  // 0..1, so a chunk holding the question's rare words leads one holding only
+  // its common words at equal ts_rank — the rarity ts_rank_cd ignores — while
+  // proximity, exact codes and intent features keep their say. Any failure
+  // leaves every cover at 0: the rerank is then exactly the pre-feature order.
+  const qIdf = new Map<string, number>();
+  let qIdfTotal = 0;
+  // Flag-off (production) only: NOTEBOOK_LEXICAL_V2 keeps its own IDF-sum scorer
+  // and its measured ranking (#4832) untouched (Codex F2 on #4979).
+  let idfSavepoint = false;
+  if (!lexicalV2) {
+    try {
+      await client.query("SAVEPOINT question_idf");
+      idfSavepoint = true;
+    } catch {
+      idfSavepoint = false;
+    }
+  }
+  if (!lexicalV2) try {
+    // A covered catalog identifies the drive, not the question's topic. Its
+    // rare suffix otherwise promotes specification pages over the requested
+    // parameter. Keep raw retrieval, exact-code lanes and admission unchanged.
+    const catalogNames = identityTokens({ model: [...(requestedIdentities ?? [])]
+      .filter((id) => isCatalogIdentity(id) && familyCovers("GS10", id.split("-")[0]))
+      .join(" ") });
+    const rawQuestion = bareFollowup ? q : (rawQ || q);
+    const topicQuestion = rawQuestion.replace(/[a-z0-9]+/gi, (word) => catalogNames.has(word.toLowerCase()) ? " " : word);
+    const idfQuestion = /[a-z0-9]/i.test(topicQuestion) ? topicQuestion : rawQuestion;
+    const idfParams: unknown[] = [tenantId, boundBm25Query(idfQuestion), nodeIds, POOL, ...docParams, ...approvedParams];
+    const res = await client.query(
+      `WITH qlex AS (
+          SELECT DISTINCT unnest(tsvector_to_array(to_tsvector('english', $2))) AS lex
+        ), scope AS (
+          SELECT id, doc_id, COALESCE(page_start, source_page) AS page,
+            tsvector_to_array(content_tsv) AS lexemes
+            FROM knowledge_entries
+            WHERE tenant_id = $1
+              AND ingest_route = 'v2'
+              ${approvalClauseMain}
+              ${nodeClauseMain}
+              ${docClause}
+        ), n AS (
+          SELECT count(*)::float8 AS n FROM scope
+        ), heading AS (
+          SELECT DISTINCT ON (doc_id) doc_id, COALESCE(page_start, source_page) AS page,
+            left(content, 2000) AS content
+            FROM knowledge_entries
+            WHERE tenant_id = $1
+              AND ingest_route = 'v2'
+              ${approvalClauseMain}
+              ${nodeClauseMain}
+              ${docClause}
+            ORDER BY doc_id, page_start NULLS LAST, source_page NULLS LAST, (metadata->>'chunk_index')::int NULLS LAST, id
+        ), hlex AS (
+          SELECT DISTINCT unnest(tsvector_to_array(to_tsvector('english', content))) AS lex FROM heading
+          WHERE EXISTS (SELECT 1 FROM scope s WHERE s.doc_id = heading.doc_id AND s.page > heading.page)
+        ), df AS (
+          SELECT q.lex, count(s.id)::float8 AS df, (q.lex IN (SELECT lex FROM hlex)) AS names_document
+            FROM qlex q LEFT JOIN scope s ON q.lex = ANY(s.lexemes) GROUP BY q.lex
+        )
+        SELECT df.lex, df.df, n.n, df.names_document FROM df CROSS JOIN n WHERE df.df > 0 AND ($4::int IS NOT NULL)`,
+      idfParams,
+    );
+    // A word on the document's own cover ("Allen-Bradley", "PowerFlex",
+    // "User Manual") names the document, not a page of it: it is rare in the
+    // body (the brand sits on the cover and the back page) and so would
+    // outweigh the topic words. forum-new fn-pf40-2 ("check fault history in
+    // Allen Bradley powerflex 40") led with the cover pages until the heading
+    // lexemes were left out. A cover requires a later in-scope page: the only
+    // page of a photo reading is its evidence, not a cover naming a document.
+    // Only when at least one topic lexeme remains.
+    const rows = res.rows as Array<Record<string, unknown>>;
+    const topical = rows.filter((r) => r.names_document !== true);
+    for (const r of topical.length > 0 ? topical : rows) {
+      const df = Number(r.df);
+      const n = Number(r.n);
+      if (!(df > 0) || !(n > 0)) continue;
+      const idf = Math.log((n - df + 0.5) / (df + 0.5) + 1);
+      qIdf.set(String(r.lex), idf);
+      qIdfTotal += idf;
+    }
+    if (idfSavepoint) await client.query("RELEASE SAVEPOINT question_idf");
+  } catch (err) {
+    console.warn("[retrieveNodeChunks] question IDF lookup failed; coverage feature off:", err instanceof Error ? err.message : err);
+    qIdf.clear();
+    qIdfTotal = 0;
+    if (idfSavepoint) {
+      try {
+        await client.query("ROLLBACK TO SAVEPOINT question_idf");
+      } catch (rollbackErr) {
+        console.warn("[retrieveNodeChunks] question-IDF savepoint rollback failed:", rollbackErr instanceof Error ? rollbackErr.message : rollbackErr);
+      }
+    }
+  }
+  const idfCoverOf = (r: Record<string, unknown>): number => {
+    if (qIdfTotal <= 0 || !Array.isArray(r.lexemes)) return 0;
+    let sum = 0;
+    for (const lex of r.lexemes as unknown[]) {
+      const w = qIdf.get(String(lex));
+      if (w) sum += w;
+    }
+    return sum / qIdfTotal;
+  };
+  // Chosen on the 19 forum questions plus t4-77 / oem-fault / oem-index (dev
+  // sets, 2026-10-29): 6 as a multiplier on the lexical base; the fresh forum
+  // set was held out and run once afterwards.
+  const IDF_COVER_WEIGHT = 6;
+
   // Deterministic rerank (exact-token/phrase/synonym boosts over ts_rank). For a
   // broad question, keep a bigger, page-DIVERSE slice so distinct facets survive
   // (no single page may fill the context); otherwise the tight topK.
@@ -1876,9 +3297,12 @@ export async function retrieveNodeChunks(
       rank: Number(r.rank ?? 0),
       sourcePage: r.page_start != null ? Number(r.page_start) : r.source_page == null ? null : Number(r.source_page),
       docId: r.doc_id == null ? null : String(r.doc_id),
+      idfCover: idfCoverOf(r),
       _row: r,
     })),
-    { intent, trace },
+    // Contents/index demotion only rides with IDF scoring, whose presence-only sum
+    // is what lets those pages lead; flag off stays byte-identical.
+    { intent, trace, demoteNavigation: lexicalV2, idfCoverWeight: lexicalV2 ? 0 : IDF_COVER_WEIGHT },
   );
   // Item 4 — Reciprocal Rank Fusion of the lexical rerank and the vector order
   // (hybrid-retrieval.ts). With no vector lane this IS lexicalRanked.
@@ -1896,24 +3320,128 @@ export async function retrieveNodeChunks(
   // Runs BEFORE prioritizeCurrentCodeEvidence so the code the technician just named still
   // leads the final cut (#4360). Broad questions keep their page-diverse, facet-guaranteed
   // shape and are not reranked. Any reranker failure returns null: today's order stands.
+  // #4579: the outcome is recorded on the span (off | ran | skipped_broad | skipped_short |
+  // fallback_<reason>), not only logged, so a staging A/B can tell whether rerank ran.
+  // rerank_ms is the service wait (null when no call was made), so a turn near the timeout
+  // is visible before it becomes a fallback.
   let modelRanked = hybridRanked;
-  if (!broad.broad && rerankEnabled() && hybridRanked.length > 1) {
+  let rerankOutcome: string;
+  let rerankMs: number | null = null;
+  if (!rerankEnabled()) {
+    rerankOutcome = "off";
+  } else if (broad.broad) {
+    rerankOutcome = "skipped_broad";
+  } else if (hybridRanked.length <= 1) {
+    rerankOutcome = "skipped_short";
+  } else {
     const head = hybridRanked.slice(0, rerankPool());
-    const scores = await rerankScores(opts.rawQuery ?? q, head.map((c) => c.content));
-    if (scores) modelRanked = [...orderByScores(head, scores), ...hybridRanked.slice(head.length)];
+    let fallbackReason: string | undefined;
+    const rerankStart = Date.now();
+    const scores = await rerankScores(bareFollowup ? q : (opts.rawQuery ?? q), head.map((c) => c.content), {
+      log: (reason, detail) => {
+        fallbackReason = reason;
+        logRerankFallback(reason, detail);
+      },
+    });
+    rerankMs = Date.now() - rerankStart;
+    if (scores) {
+      modelRanked = [...orderWithPinnedHead(head, scores), ...hybridRanked.slice(head.length)];
+      rerankOutcome = "ran";
+    } else {
+      rerankOutcome = `fallback_${fallbackReason ?? "unknown"}`;
+    }
   }
-  const rerankedAll = prioritizeCurrentCodeEvidence(modelRanked, expanded.currentCodeTokens);
+  // The search path whose order was actually served: the lexical mode, then each stage
+  // that changed the order this turn (a skipped or failed stage is absent).
+  const searchPath = [
+    lexicalV2 ? "lexical_v2" : "lexical",
+    ...(vectorKeys && vectorKeys.length > 0 ? ["vector"] : []),
+    ...(rerankOutcome === "ran" ? ["rerank"] : []),
+  ].join("+");
+  setSpanAttrs({
+    "mira.retrieval.rerank": rerankOutcome,
+    "mira.retrieval.rerank_ms": rerankMs,
+    "mira.retrieval.search_path": searchPath,
+  });
+  if (opts.diagnostics) {
+    opts.diagnostics.rerank = rerankOutcome;
+    opts.diagnostics.rerankMs = rerankMs;
+    opts.diagnostics.searchPath = searchPath;
+  }
+  // #5449 (garage pilot L4 / L14): the record's own table rows reach the pool through the
+  // catalog-number exact lane at rank 0, and the rerank — scoring the question's words — cut
+  // them behind prose when the row label did not carry those words ("supply voltage" never
+  // matched "Rated Voltage/Frequency"; the Micro820 row has no "Micro820" token): staging
+  // 5e79ca713 refused "What supply voltage does it need?" 10 of 10 with the right row stored.
+  // A row of the record's OWN table that shares a question lexeme is the most specific
+  // evidence the manual holds for a value question, so up to RECORD_ROW_SEATS of them keep
+  // a seat at the head of the cut. Rows sharing no lexeme (a fault-code question) stay where
+  // the rerank put them; unqualified rows never reach the pool (admit); without a confirmed
+  // number `recordKey` is null and nothing changes. The code the technician just named still
+  // leads (prioritizeCurrentCodeEvidence runs after).
+  const RECORD_ROW_SEATS = 2;
+  const sharedQuestionLexemes = (r: Record<string, unknown>): number =>
+    Array.isArray(r.lexemes) ? (r.lexemes as unknown[]).filter((lex) => qIdf.has(String(lex))).length : 0;
+  const seated = leadWithRecordRows(
+    modelRanked,
+    (c) => recordKey !== null && !isUnresolvedTableLine(c._row) && tableModelsOf(c._row).includes(recordKey),
+    (c) => sharedQuestionLexemes(c._row),
+    RECORD_ROW_SEATS,
+  );
+  let recordRowsSeated = 0;
+  if (seated !== modelRanked) {
+    for (const c of seated.slice(0, RECORD_ROW_SEATS)) {
+      if (recordKey !== null && tableModelsOf(c._row).includes(recordKey)) recordRowsSeated++;
+      else break;
+    }
+  }
+  if (recordRowsSeated > 0) setSpanAttrs({ "mira.retrieval.record_rows_seated": recordRowsSeated });
+  // A direct parameter definition from the selected documents leads a page
+  // that merely mentions the ramp, even if the latter matches more question words.
+  const leadingTerms = gs10RampParameter
+    ? [`${gs10RampParameter.parameter_id} ${gs10RampParameter.name}`]
+    : expanded.currentCodeTokens;
+  const rerankedAll = prioritizeCurrentCodeEvidence(seated, leadingTerms);
   // Facet-guaranteed slots (answer completeness): rerank picks the BEST chunks
   // overall, so one family (e.g. overload) can fill every slot while a planned
   // facet (overcurrent) sits uncovered in the pool. Every facet with pool
   // evidence gets representation; facets with none stay an explicit gap.
+  // #5370 — the cross-encoder may not drop a manual's warning that plain search kept. Measured
+  // on staging: for "are the terminals still live?", plain search placed the manual's hazard
+  // statement sixth of the eight kept; the cross-encoder scored it low, it fell to fourteenth, and
+  // the answer never saw it. On a question the hazard-vocabulary rule fires for, every passage
+  // that carries a manual safety statement and that the fallback order (this same list without the
+  // cross-encoder, cut at the same size) keeps is put back, in place of the lowest-placed passage
+  // that is neither a warning, nor one of the two pinned leaders, nor evidence for a code the
+  // technician just named. Any other question, and any turn where nothing was dropped, is cut
+  // exactly as before. It only restores passages already admitted for this machine.
+  let warningsKept = 0;
+  const cutKeepingWarnings = (): typeof rerankedAll => {
+    const cut = rerankedAll.slice(0, topK);
+    if (rerankOutcome !== "ran" || !(asksAboutElectricalHazard(q) || asksAboutElectricalHazard(opts.rawQuery ?? ""))) return cut;
+    const pinnedLeaders = new Set(hybridRanked.slice(0, RERANK_PINNED_HEAD));
+    const currentCodeRes = (expanded.currentCodeTokens ?? []).map((t) => codeTokenMatcher(t).re);
+    const kept = keepWhatPlainSearchKept(
+      rerankedAll,
+      prioritizeCurrentCodeEvidence(hybridRanked, expanded.currentCodeTokens),
+      topK,
+      (c) => extractManualSafetyStatement(c.content) !== null,
+      (c) => pinnedLeaders.has(c) || currentCodeRes.some((re) => re.test(c.content)),
+    );
+    warningsKept = kept.filter((c) => !cut.includes(c)).length;
+    return kept;
+  };
   const reranked = broad.broad
     ? ensureFacetRepresentation(
         diversifyByPage(rerankedAll, 2, Math.max(topK * 2, 12)),
         rerankedAll,
         broad.facets,
       )
-    : rerankedAll.slice(0, topK);
+    : cutKeepingWarnings();
+  if (warningsKept > 0) {
+    setSpanAttrs({ "mira.retrieval.warnings_kept": warningsKept });
+    if (opts.diagnostics) opts.diagnostics.warningsKept = warningsKept;
+  }
 
   if (trace) {
     // Observability (env-gated): the full ranked candidate set with per-chunk
@@ -1922,7 +3450,7 @@ export async function retrieveNodeChunks(
     console.log(
       `[retrieval-trace] q=${JSON.stringify(q)} intent=${intent} pool=${pool.length} ` +
         `final=${JSON.stringify(reranked.map((c) => c.sourcePage))} ` +
-        `cands=${JSON.stringify(trace.slice(0, 12).map((t) => ({ p: t.page, s: +t.score.toFixed(2), b: +t.base.toFixed(3), i: +t.index.toFixed(2), pr: +t.proc.toFixed(2), cm: +t.comm.toFixed(2), x: t.exactHit })))}`,
+        `cands=${JSON.stringify(trace.slice(0, 12).map((t) => ({ p: t.page, s: +t.score.toFixed(2), b: +t.base.toFixed(3), c: +t.cover.toFixed(2), i: +t.index.toFixed(2), pr: +t.proc.toFixed(2), cm: +t.comm.toFixed(2), x: t.exactHit })))}`,
     );
   }
 
@@ -1943,9 +3471,14 @@ export async function retrieveNodeChunks(
     // Node/v2 path sources a real page from page_start — never a chunk ordinal —
     // so leave chunkIndex null and always render the page (the #2910 guard is a no-op here).
     chunkIndex: null,
+    pageChunkOrder:
+      r.page_chunk_order != null && /^[0-9]+$/.test(String(r.page_chunk_order).trim())
+        ? Number(String(r.page_chunk_order).trim())
+        : null,
     title: String(r.filename ?? r.section_path ?? "Attached document"),
     rank: Number(r.rank ?? 0),
     verified: r.verified === true,
+    tableModels: tableModelsOf(r),
   }));
 }
 
@@ -1985,8 +3518,8 @@ The user selected this document. Every answer must be grounded in it.
  * Stable citation key for a chunk's source. Two chunks from the same document
  * page share one key (and therefore one citation number + one UI chip).
  */
-function sourceKey(c: Pick<ManualChunk, "sourceUrl" | "sourcePage">): string {
-  return `${c.sourceUrl}::${c.sourcePage ?? ""}`;
+function sourceKey(c: Pick<ManualChunk, "docId" | "sourceUrl" | "sourcePage">): string {
+  return citationSourceKey(c);
 }
 
 /**
@@ -2031,8 +3564,12 @@ export function displayPage(c: Pick<ManualChunk, "sourcePage" | "chunkIndex">): 
  */
 export function buildGroundedContext(chunks: ManualChunk[]): string {
   if (chunks.length === 0) return "";
-  const idx = citationIndex(chunks);
-  const blocks = chunks.map((c) => {
+  // #6030 F1: every DISTINCT passage, one copy of each duplicate (the line-broken copy when one was
+  // also retrieved flattened). Referenced pages ("see page N") are read upstream
+  // (capabilities/referenced-pages.ts) into these same chunks. The validators read the same set.
+  const deduped = modelVisibleChunks(chunks);
+  const idx = citationIndex(deduped);
+  const blocks = deduped.map((c) => {
     const n = idx.get(sourceKey(c))!;
     const headBits = [c.manufacturer, c.modelNumber].filter(Boolean);
     const head = headBits.join(" ") || c.title || "OEM document";
@@ -2125,4 +3662,125 @@ export function chunksToSources(chunks: ManualChunk[]): ManualSource[] {
     });
   }
   return out;
+}
+
+/** One page an answer cited on the notebook (v2) path: the chunk's document, file and page. */
+export type CitedPageRef = { docId: string; sourceUrl: string; page: number };
+
+/**
+ * Case-insensitive superset of the cited-page warning and fallback triggers: the
+ * WARNING/DANGER/CAUTION/ATTENTION/SHOCK HAZARD/BURN HAZARD markers and the prose fallbacks
+ * (hazardous voltage, discharged capacitors, wait-N-minutes, fuel gas safety, operating notes that warn of damage).
+ * A chunk without one of these matches cannot yield a statement (#4509 Codex r3 F1).
+ */
+export const CANDIDATE_PATTERN = `warning|danger|caution|attention|shock hazard|burn hazard|hazardous|discharged|wait|${FUEL_GAS_SAFETY_PATTERN}|${OPERATING_CAUTION_PATTERN}`;
+/** Rows per keyset batch of the candidate read (#4509 Codex r4 F1). */
+export const CITED_PAGE_BATCH = 200;
+/** Wall-clock bound on the whole cited-page read; past it the caller decides from what was found. */
+export const CITED_PAGE_DEADLINE_MS = 4_000;
+
+/**
+ * The statement-candidate chunks of each cited page (#4509 Codex F1). Top-K retrieval returns
+ * individual chunks, so a page's WARNING can sit in a chunk retrieval left out; this reads the
+ * rest of the page. Each page is pinned to the exact document, file and page of a chunk retrieval
+ * already admitted, under the same tenant and the same approval predicate retrieval uses, so it
+ * can never widen what the turn may read beyond pages the answer cites.
+ *
+ * Bounded without a total-row cap (Codex r4 F1: a cap let 500 chunks that merely say "wait" hide
+ * the page's only WARNING): only chunks matching CANDIDATE_PATTERN are read, in keyset batches of
+ * CITED_PAGE_BATCH ordered by id, each under a transaction-local statement timeout. Keep one
+ * chunk per cited page. Explicit warnings replace inferred warnings and operating notes.
+ * The scan stops when all cited pages have an explicit warning or at CITED_PAGE_DEADLINE_MS. The caller fails open
+ * on any error.
+ */
+export async function retrieveCitedPageChunks(
+  client: Pick<PoolClient, "query">,
+  tenantId: string,
+  pages: readonly CitedPageRef[],
+  opts: { approvedSourceDocIds?: string[]; now?: () => number } = {},
+): Promise<Array<{ content: string; sourceUrl: string; sourcePage: number; docId?: string; pageChunkOrder?: number | null }>> {
+  if (pages.length === 0) return [];
+  const base: unknown[] = [
+    tenantId,
+    pages.map((p) => p.docId),
+    pages.map((p) => p.sourceUrl),
+    pages.map((p) => p.page),
+    CANDIDATE_PATTERN,
+  ];
+  const approved = (opts.approvedSourceDocIds ?? []).filter(Boolean);
+  const admitApproved = approved.length > 0 && approvalGateEnabled();
+  if (admitApproved) base.push(approved);
+  const now = opts.now ?? Date.now;
+  const deadline = now() + CITED_PAGE_DEADLINE_MS;
+  const keyOf = (doc: string, url: string, page: number) => `${doc}\u0000${url}\u0000${page}`;
+  const wanted = new Set(pages.map((p) => keyOf(p.docId, p.sourceUrl, p.page)));
+  const warned = new Set<string>();
+  const inferred = new Set<string>();
+  const selected = new Map<string, { content: string; sourceUrl: string; sourcePage: number; docId?: string; pageChunkOrder?: number | null }>();
+  // A row that carries no document id (older callers/mocks) resolves to the ONE wanted document of that file+page.
+  const soleDoc = new Map<string, string | null>();
+  for (const p of pages) {
+    const k = `${p.sourceUrl}\u0000${p.page}`;
+    soleDoc.set(k, soleDoc.has(k) && soleDoc.get(k) !== p.docId ? null : p.docId);
+  }
+  await client.query("SET LOCAL statement_timeout = '3s'");
+  let cursor: string | null = null;
+  for (;;) {
+    const params = cursor === null ? base : [...base, cursor];
+    const res = await client.query(
+      `SELECT id, content, doc_id::text AS doc_id, source_url, COALESCE(page_start, source_page) AS page,
+              metadata->>'chunk_index' AS page_chunk_order
+         FROM knowledge_entries
+        WHERE tenant_id = $1
+          AND ingest_route = 'v2'
+          ${approvedSourceFilterSql(admitApproved ? 6 : null)}
+          AND (doc_id::text, source_url, COALESCE(page_start, source_page)) IN (
+            SELECT * FROM unnest($2::text[], $3::text[], $4::int[])
+          )
+          AND content ~* $5
+          ${cursor === null ? "" : `AND id > $${params.length}::uuid`}
+        ORDER BY id
+        LIMIT ${CITED_PAGE_BATCH}`,
+      params,
+    );
+    const rows = res.rows as Array<Record<string, unknown>>;
+    for (const r of rows) {
+      const given = r.doc_id ? String(r.doc_id) : null;
+      const pco =
+        r.page_chunk_order != null && /^[0-9]+$/.test(String(r.page_chunk_order).trim())
+          ? Number(String(r.page_chunk_order).trim())
+          : null;
+      const row = {
+        content: String(r.content ?? ""),
+        sourceUrl: String(r.source_url ?? ""),
+        sourcePage: Number(r.page),
+        ...(given ? { docId: given } : {}),
+        ...(pco !== null ? { pageChunkOrder: pco } : {}),
+      };
+      const owner = given ?? soleDoc.get(`${row.sourceUrl}\u0000${row.sourcePage}`);
+      if (!owner) continue; // no document id and more than one candidate: never guessed
+      const key = keyOf(owner, row.sourceUrl, row.sourcePage);
+      if (warned.has(key)) continue;
+      const warning = extractManualSafetyStatement(row.content);
+      if (warning && warning.marker !== "WARNING (manual text)") {
+        selected.set(key, row);
+        warned.add(key);
+      } else if (warning && !inferred.has(key)) {
+        selected.set(key, row);
+        inferred.add(key);
+      } else if (!selected.has(key) && extractCitedOperatingCaution(row.content)) {
+        selected.set(key, row);
+      }
+    }
+    if (rows.length < CITED_PAGE_BATCH) break;
+    if ([...wanted].every((k) => warned.has(k))) break;
+    if (now() >= deadline) {
+      console.warn(`[manual-rag] cited-page read stopped at its ${CITED_PAGE_DEADLINE_MS}ms deadline (notice from what was found)`);
+      break;
+    }
+    const last = rows[rows.length - 1]?.id;
+    if (typeof last !== "string" || last === cursor) break;
+    cursor = last;
+  }
+  return [...selected.values()];
 }

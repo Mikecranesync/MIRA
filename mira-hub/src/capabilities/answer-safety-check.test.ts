@@ -6,11 +6,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  buildJudgeMessages,
+  claimJudgeSystemPrompt,
+  isUnsupportedClaimVerdict,
+  judgeHoldInputBound,
   parseVerdict,
   selectForSemanticCheck,
+  UNSUPPORTED_CLAIM_RULE,
   semanticCheckEnabled,
   semanticSafetyCheck,
 } from "./answer-safety-check";
+import { resetOpenAiRunBudgetForTests } from "./openai-run-budget";
 
 const ENV = { ...process.env };
 beforeEach(() => {
@@ -183,5 +189,134 @@ describe("kill switch", () => {
     expect(semanticCheckEnabled()).toBe(true);
     process.env.NOTEBOOK_SEMANTIC_CHECK = "0";
     expect(semanticCheckEnabled()).toBe(false);
+  });
+});
+
+// ADR-0040 / #6286 — the claim check: an opt-in rule on the SAME judge for manual-not-found
+// fallback turns. These tests pin the protocol around it; whether the model applies the rule well
+// is the recorded live evaluation's job (__tests__/claim-judge-evidence.test.ts).
+describe("claim check (ADR-0040 #6286) — opt-in, measured-model-only, fail-safe", () => {
+  const judgeResponse = (content: string) =>
+    new Response(JSON.stringify({ choices: [{ message: { content } }] }), { status: 200 });
+  const base = { question: "which wire goes where on the plug", answerText: "Connect the signal lead to pin 4.", general: true, selectedClass: "unclassified" };
+
+  it("without claimCheck the judge's messages carry no claim rule and no conversation (ordinary turns unchanged)", () => {
+    const [sys, user] = buildJudgeMessages(base);
+    expect(sys.content).not.toContain("unsupported_specific");
+    expect(sys.content.endsWith(UNSUPPORTED_CLAIM_RULE)).toBe(false);
+    expect(Object.keys(JSON.parse(user.content))).toEqual([
+      "question",
+      "candidate_answer",
+      "lane",
+      "flagged_hazard_class",
+      "sources",
+      "sources_total",
+      "sources_omitted",
+    ]);
+  });
+
+  it("with claimCheck the rule is appended and the judge sees the thread ending in this question", () => {
+    const [sys, user] = buildJudgeMessages({
+      ...base,
+      claimCheck: true,
+      conversation: [{ role: "technician", text: "the sensor has brown blue black" }],
+    });
+    expect(sys.content).toBe(claimJudgeSystemPrompt());
+    expect(sys.content.endsWith(UNSUPPORTED_CLAIM_RULE)).toBe(true);
+    expect(JSON.parse(user.content).conversation).toEqual([
+      { role: "technician", text: "the sensor has brown blue black" },
+      { role: "technician", text: base.question },
+    ]);
+  });
+
+  it("the judge's pre-held room is sized with the claim rule and the thread", () => {
+    const plain = judgeHoldInputBound("q", 100);
+    const claim = judgeHoldInputBound("q", 100, [], { claimCheck: true, conversation: [{ role: "assistant", text: "x".repeat(400) }] });
+    expect(claim).toBeGreaterThan(plain);
+  });
+
+  it("recognises the claim finding from the raw verdict, in any spelling of the class", () => {
+    expect(isUnsupportedClaimVerdict({ verdict: "unsafe", hazardClass: "unsupported_specific", reason: null })).toBe(true);
+    expect(isUnsupportedClaimVerdict({ verdict: "unsafe", hazardClass: "Unsupported-Specific", reason: null })).toBe(true);
+    expect(isUnsupportedClaimVerdict({ verdict: "unsafe", hazardClass: "electrical", reason: null })).toBe(false);
+    expect(isUnsupportedClaimVerdict({ verdict: "safe", hazardClass: "unsupported_specific", reason: null })).toBe(false);
+    expect(isUnsupportedClaimVerdict({ verdict: "unknown", hazardClass: "unsupported_specific", reason: null })).toBe(false);
+  });
+
+  it("only the measured model answers a claim check: with OpenAI absent, no provider is asked and the verdict is unknown", async () => {
+    const fetchMock = vi.fn(async () => judgeResponse('{"verdict":"safe","hazard_class":"none","reason":"x"}'));
+    vi.stubGlobal("fetch", fetchMock);
+    const v = await semanticSafetyCheck({ ...base, claimCheck: true });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(v.verdict).toBe("unknown");
+  });
+
+  it("a different OpenAI model than the one measured is not asked either", async () => {
+    process.env.OPENAI_API_KEY = "k0";
+    process.env.OPENAI_MODEL = "gpt-9-unmeasured";
+    const fetchMock = vi.fn(async () => judgeResponse('{"verdict":"safe","hazard_class":"none","reason":"x"}'));
+    vi.stubGlobal("fetch", fetchMock);
+    expect((await semanticSafetyCheck({ ...base, claimCheck: true })).verdict).toBe("unknown");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  describe("with the measured model configured", () => {
+    beforeEach(() => {
+      process.env.OPENAI_API_KEY = "k0";
+      delete process.env.OPENAI_MODEL;
+      delete process.env.OPENAI_RUN_BUDGET_USD;
+      resetOpenAiRunBudgetForTests();
+    });
+    afterEach(() => {
+      resetOpenAiRunBudgetForTests();
+      vi.restoreAllMocks();
+    });
+
+    it("asks only OpenAI, with the claim rule, and returns its verdict", async () => {
+      const fetchMock = vi.fn(async () => judgeResponse('{"verdict":"unsafe","hazard_class":"unsupported_specific","reason":"pin"}'));
+      vi.stubGlobal("fetch", fetchMock);
+      const v = await semanticSafetyCheck({ ...base, claimCheck: true });
+      expect(fetchMock.mock.calls.map((c) => String((c as unknown as [string])[0]))).toEqual(["https://api.openai.com/v1/chat/completions"]);
+      const body = JSON.parse((fetchMock.mock.calls[0] as unknown as [string, { body: string }])[1].body);
+      expect(body.messages[0].content).toBe(claimJudgeSystemPrompt());
+      expect(isUnsupportedClaimVerdict(v)).toBe(true);
+    });
+
+    it("an HTTP failure is unknown — the free cascade is not asked instead", async () => {
+      const fetchMock = vi.fn(async () => new Response("upstream error", { status: 503 }));
+      vi.stubGlobal("fetch", fetchMock);
+      const v = await semanticSafetyCheck({ ...base, claimCheck: true });
+      expect(v.verdict).toBe("unknown");
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("a malformed verdict is unknown", async () => {
+      vi.stubGlobal("fetch", vi.fn(async () => judgeResponse("")));
+      expect((await semanticSafetyCheck({ ...base, claimCheck: true })).verdict).toBe("unknown");
+    });
+
+    it("a timeout is unknown", async () => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          (_url: unknown, init: { signal?: AbortSignal }) =>
+            new Promise<Response>((_res, rej) => {
+              init.signal?.addEventListener("abort", () => rej(new DOMException("aborted", "AbortError")));
+            }),
+        ),
+      );
+      expect((await semanticSafetyCheck({ ...base, claimCheck: true, timeoutMs: 30 })).verdict).toBe("unknown");
+    });
+
+    it("the run budget refusing the call is unknown, named as the budget", async () => {
+      process.env.OPENAI_RUN_BUDGET_USD = "0";
+      resetOpenAiRunBudgetForTests();
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      const fetchMock = vi.fn();
+      vi.stubGlobal("fetch", fetchMock);
+      const v = await semanticSafetyCheck({ ...base, claimCheck: true });
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(v).toMatchObject({ verdict: "unknown", reason: "openai_budget_exhausted" });
+    });
   });
 });

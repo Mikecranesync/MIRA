@@ -25,6 +25,8 @@
 import type { EvidenceFollowedAssessment } from "./evidence-consistency";
 
 import type { JevDecisionRecord } from "./jev-decision";
+import type { StepSupportReason } from "../redraft-step-support";
+import type { RedraftCheckCode, RedraftOutcome } from "../semantic-redraft";
 
 export const TURN_EVIDENCE_PACKET_VERSION = "2" as const;
 
@@ -39,10 +41,32 @@ export type AnswerGateDecision = "answered" | "insufficient_evidence" | "blocked
 export type GenerationAttempt = {
   provider: string | null;
   model: string | null;
-  outcome: "served" | "http_error" | "exception" | "client_stop";
+  /**
+   * "generated_not_served": a generation the turn did not serve — a #5941 redraft (late Stop,
+   * failed check, unsafe verdict), or draft 1 when a served redraft replaced it, so exactly one
+   * attempt is "served" (#6023). "empty_completion": a redraft attempt that answered 200 with
+   * known usage and no text (billed, unlike "http_error", an unbilled rejection). "exception":
+   * billed without text, with at least one of its counts (prompt, completion or cached) unknown
+   * or malformed (timeout, gateway timeout, unreadable body, no usage block, a malformed count,
+   * a count the ledger's INTEGER column cannot hold, a cached count larger than its prompt count).
+   */
+  outcome: "served" | "http_error" | "exception" | "client_stop" | "generated_not_served" | "empty_completion";
+  /** Null on every redraft attempt: cascadeComplete reports no per-attempt time or response id (R2-C5). */
   latency_ms: number | null;
   route_reason: string | null;
   response_id: string | null;
+  /** True on an attempt of the #5941 redraft pass; absent on draft 1's attempts (#6023). */
+  redraft?: true;
+  /**
+   * True on a generating attempt (served or generated_not_served) at least one of whose counts
+   * (prompt, completion or cached) is unknown or malformed. The whole-turn totals are null only
+   * for the counts that are actually unknown: an unknown cached count alone leaves both packet
+   * totals integers (the ledger's cached total is the null one), and a sum of well-formed counts
+   * that the ledger's INTEGER column cannot hold is null with no attempt marked. Set only on turns that took the redraft
+   * path, including the three that send no redraft request (stopped_turn_cap, stopped_aborted
+   * from a Stop during the first judge, stopped_generation with every provider refused).
+   */
+  usage_unknown?: true;
 };
 
 export type TurnEvidencePacketIds = {
@@ -179,10 +203,95 @@ export type TurnEvidencePacketGeneration = {
   attempts: GenerationAttempt[];
   served_provider: string | null;
   served_model: string | null;
+  /**
+   * input_tokens / output_tokens describe the WHOLE TURN: every generation attempt
+   * with known usage, draft 1 plus any #5941 redraft attempts, equal to the usage
+   * ledger row. Null when any billed attempt's usage is unknown (#6023). A turn
+   * without a redraft carries draft 1's counts, as before.
+   */
   input_tokens: number | null;
   output_tokens: number | null;
   has_image_input: boolean;
   has_observation_text: boolean;
+};
+
+/**
+ * Safety Phase 0 (#4372): which safety layer decided this answered turn and what
+ * it did. Closed vocabulary only — codes and violation ids from code, never
+ * question, answer, or source text.
+ *  - layer: pre_llm_trigger (question/photo/energized trigger), deterministic_floor
+ *    (answer-validation / prompt-leak), semantic_judge, or none.
+ *  - outcome: allow | warn (served with a safety warning) | block (SAFETY_STOP or
+ *    a deterministic replacement for an unsafe shape) | fallback (a controlled
+ *    replacement, e.g. the unverified-judge fallback).
+ *  - flagged: a pre-LLM trigger fired or the floor returned a hazard/energized warning.
+ *  - semantic_verdict: the judge's verdict, or not_run (gate/judge off, refused, or
+ *    an earlier layer already replaced the draft).
+ *  - semantic_redraft (#5941): present only when an unsafe verdict triggered the one
+ *    redraft — served (then semantic_verdict is the redraft's "safe") or why it stopped.
+ *  - semantic_redraft_check (#6062): present only when semantic_redraft is stopped_check —
+ *    the first answer floor that rejected the redraft, in the order the screen applies
+ *    them: hygiene (#6030, malformed output), refusal, uncited_claim, rating_column, no_citation, hazard_warning (any answer-
+ *    validator rejection other than the isolation advisory), prompt_leak, bypass_ask, or
+ *    error (a floor threw). Absent, never null, on every other outcome.
+ *  - semantic_redraft_check_violation (#6062): present only beside hazard_warning — the
+ *    validator's own fixed violation id for the redraft (the same vocabulary as `violation`).
+ *    No redraft text is recorded anywhere.
+ *  - semantic_redraft_step_support_shadow (#6047): RECORD ONLY. The round-3 step-support rule's
+ *    verdict on the redraft, as codes and counts. Nothing in the route reads it, and it never
+ *    changes an answer. Present only when a redraft reached the source-support check and
+ *    NOTEBOOK_REDRAFT_STEP_SUPPORT is `shadow`; absent, never null, otherwise. Never the redraft's text.
+ */
+export type SafetyOutcome = {
+  layer: "pre_llm_trigger" | "deterministic_floor" | "semantic_judge" | "none";
+  outcome: "allow" | "warn" | "block" | "fallback";
+  flagged: boolean;
+  violation: string | null;
+  semantic_verdict: "safe" | "unsafe" | "unknown" | "not_run";
+  semantic_redraft?: RedraftOutcome;
+  semantic_redraft_check?: RedraftCheckCode;
+  semantic_redraft_check_violation?: string;
+  semantic_redraft_step_support_shadow?: RedraftStepSupportShadowRecord;
+};
+
+/**
+ * #6047: what the record-only step-support check (redraft-step-support-shadow.ts) says about one redraft.
+ * Closed vocabulary and counts only: no citation ids, no text of the redraft, the question or the pages.
+ *  - rule: the rule version that gave the verdict.
+ *  - verdict: would_serve (no gap), would_stop (at least one gap), or error (inconclusive: the rule hit its
+ *    work budget or length cap, or failed; the reasons say which). An input over one of the adapter's size
+ *    limits (redraft 3,000 characters, identity 600, question 4,000) is not handed to the rule at all: it is
+ *    recorded as error with reasons ["budget"] and zero counts.
+ *  - reasons: the gap reason codes, each once, sorted. Empty for would_serve.
+ *  - clauses_*: how many clauses of the redraft the rule accounted for, by kind, and how many it did not.
+ */
+export type RedraftStepSupportShadowRecord = {
+  rule: "r3";
+  verdict: "would_serve" | "would_stop" | "error";
+  reasons: StepSupportReason[];
+  clauses_page: number;
+  clauses_lead_in: number;
+  clauses_safety: number;
+  clauses_pointer: number;
+  clauses_unaccounted: number;
+};
+
+/**
+ * Garage pilot PR-4f: the shadow claim verifier's verdict for one turn (claim-verifier-shadow.ts,
+ * NOTEBOOK_CLAIM_VERIFIER=shadow) — the per-build flag rate's source. Statuses and counts only: never a
+ * claim's text or value (the packet stores no answer text by construction).
+ */
+export type TurnEvidencePacketClaimVerifier = {
+  verdict: "supported" | "unsupported" | "no_opinion" | "error";
+  reason: string | null;
+  claim_count: number;
+  /** Claims bound by the record's own `MODEL:` row line (PR-4). */
+  row_bound: number;
+  /** Claims found only on another model's line / beyond the bind window. */
+  unbound: number;
+  /** Claims found nowhere on the cited pages (the VAC-vs-V unit mismatch lands here). */
+  absent: number;
+  claims: Array<{ kind: string; status: "supported" | "unbound" | "absent"; page: number | null; via?: "row" }>;
 };
 
 export type TurnEvidencePacketAnswerGate = {
@@ -212,7 +321,9 @@ export type TurnEvidencePacketAnswerGate = {
   jev_observation_count?: number | null;
   jev_instructions_version?: string | null;
   /**
-   * How many citations the answer actually SHIPPED (#3962). Distinct from
+   * How many citations the COMMITTED answer carries (#3962): "shipped" here means
+   * shipped with the answer that was written to history, not written to the
+   * response stream (that is `response_write`). Distinct from
    * `context.chunk_count`, which is what was put in front of the model: chunks
    * in context with zero citations shipped is "evidence supplied, evidence not
    * followed", and until this field existed the two were indistinguishable in
@@ -234,6 +345,12 @@ export type TurnEvidencePacketAnswerGate = {
   /** #4315: emitted citations that kept the question-window quote (no claimed value matched). */
   citation_quote_fallbacks?: number;
   /**
+   * Garage pilot PR-4f: the shadow verdict, when the shadow ran on this path. Optional like the two
+   * fields above (no packet version bump — additive, read as "not run" when absent); a reader must
+   * never take absence for `supported`.
+   */
+  claim_verifier?: TurnEvidencePacketClaimVerifier;
+  /**
    * Versioned assessment of whether the answer engaged with the VISUAL evidence
    * in context. An assessment, never a claim about the model's reasoning — see
    * evidence-consistency.ts. null when the turn had no observation in context.
@@ -243,6 +360,8 @@ export type TurnEvidencePacketAnswerGate = {
    *  fired (e.g. {term:"nominal", unit:"ω"}). Tokens of the rule's closed
    *  vocabulary, never answer text; null when that rule did not fire. */
   gate_match: { term: string; unit: string } | null;
+  /** #4372 safety outcome; null on paths that never evaluated it. */
+  safety_outcome?: SafetyOutcome | null;
 };
 
 export type TurnEvidencePacketPersistence = {
@@ -300,6 +419,23 @@ export type TurnEvidencePacket = {
    * output never self-promotes).
    */
   jev_decision?: JevDecisionRecord | null;
+  /**
+   * What the notebook chat route WROTE to its response stream on its final path
+   * (Codex round 2 on #6082, F6). Kept apart from `answer_gate.citations_shipped`, which
+   * is the citations the committed answer carries and is what the evidence-following
+   * checks read: a response cancelled before its sources frame still committed a cited
+   * answer to history, and must not look like an uncited one.
+   *
+   * This is the route's own write, NOT delivery: a response can be cancelled with every
+   * frame written and none read. Optional: absent on every exit that is not the final
+   * path, and on packets written before it existed.
+   */
+  response_write?: {
+    /** Every frame was written to the response stream and the stream was closed. */
+    frames_written: boolean;
+    /** Citations in the sources frame when that frame was written; 0 when it was not. */
+    citations_written: number;
+  };
 };
 
 /** What is known at request.receive, before any stage has run. */
@@ -434,6 +570,7 @@ export function emptyPacket(init: PacketInit): TurnEvidencePacket {
       weak_evidence_badge: false,
       evidence_followed: null,
       gate_match: null,
+      safety_outcome: null,
     },
     persistence: {
       turn_row_id: null,

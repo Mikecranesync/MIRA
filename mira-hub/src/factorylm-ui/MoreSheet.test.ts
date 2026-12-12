@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { NAV_ITEMS } from "@/providers/access-control";
-import { moreDestinations, sidebarDestinations, SIDEBAR_KEYS } from "./MoreSheet";
+import { moreDestinations, sidebarDestinations, SIDEBAR_KEYS, versionLabel } from "./MoreSheet";
 
 /**
  * `More ›` was a dead row — the 13→5 nav reduction shipped before its
@@ -123,5 +123,38 @@ describe("More › destinations", () => {
   it("returns nothing for an unknown role rather than everything", () => {
     // Fail-closed: an unrecognised role must not fall through to a full menu.
     expect(moreDestinations({ role: "nonsense", capabilities: [] }, false)).toEqual([]);
+  });
+});
+
+describe("More › versionLabel (#6408)", () => {
+  it("shows the version with a leading v and the first 7 characters of the commit", () => {
+    expect(versionLabel({ version: "3.478.2", gitSha: "27d4cd2150c70f6aa2ff2a744e66717d34873198" })).toBe("v3.478.2 · 27d4cd2");
+  });
+
+  it("does not double the v when the version already starts with one", () => {
+    expect(versionLabel({ version: "v3.478.2", gitSha: "27d4cd2150c7" })).toBe("v3.478.2 · 27d4cd2");
+  });
+
+  it("falls back to the short commit on staging when version is unknown, empty or missing (#6419)", () => {
+    expect(versionLabel({ version: "unknown", gitSha: "1f5f6b19441aa2fd6ee0f51c7769f9b5fd4a01f6" })).toBe("build 1f5f6b1");
+    expect(versionLabel({ version: "", gitSha: "27d4cd215" })).toBe("build 27d4cd2");
+    expect(versionLabel({ gitSha: "27d4cd2" })).toBe("build 27d4cd2");
+  });
+
+  it("shows nothing when both version and commit are unknown, empty or missing", () => {
+    expect(versionLabel({ version: "unknown", gitSha: "unknown" })).toBeNull();
+    expect(versionLabel({ version: "unknown", gitSha: "" })).toBeNull();
+    expect(versionLabel({ version: "unknown" })).toBeNull();
+    expect(versionLabel({})).toBeNull();
+  });
+
+  it("a missing or unknown commit leaves just the version", () => {
+    expect(versionLabel({ version: "3.478.2" })).toBe("v3.478.2");
+    expect(versionLabel({ version: "3.478.2", gitSha: "unknown" })).toBe("v3.478.2");
+    expect(versionLabel({ version: "3.478.2", gitSha: "" })).toBe("v3.478.2");
+  });
+
+  it("anything that is not an object shows nothing", () => {
+    for (const bad of [null, undefined, "3.478.2", 42, ["3.478.2"]]) expect(versionLabel(bad)).toBeNull();
   });
 });

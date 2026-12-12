@@ -78,17 +78,25 @@ citation and refusal machinery already in `lib/notebook-chat-types.ts`.
 
 **MIRA must never present general model reasoning as though it came from an OEM manual.**
 
-## 1.4 The Notebook grounding rule is NOT relaxed
+## 1.4 Evidence labels, not refusals (amended 2026-12-01)
 
-The Equipment Notebook's strictness is a feature: with no valid source it refuses rather than
-inventing a machine-specific answer. **General mode is a different evidentiary state, not an
-exemption.**
+**Amended by owner decision 2026-12-01 (ADR-0040; #5232 comment 7300623685).** This section
+previously said a Notebook with no valid source refuses *without calling the model* and that general
+help is offered only when the technician explicitly asks for it. That is **superseded**: it made
+missing evidence a reason to withhold help, which contradicts §1.1.
 
-- The Notebook must not silently treat source-free general knowledge as machine evidence.
-- If a technician is inside a Notebook with no source and wants general help, the UI offers it
-  **explicitly** ("Ask generally - not grounded in this machine's documents") rather than quietly
-  changing the evidence contract.
-- The technician always knows which contract they are under.
+What is binding now:
+
+- **When authoritative evidence is unavailable, MIRA automatically gives useful general guidance**,
+  clearly distinguished from verified technical facts. A retrieval miss is stated as a miss ("I
+  couldn't find this in your documents"), never as proof the document lacks it.
+- **General guidance is never dressed up as machine evidence.** It carries no page citations and
+  states no unsupported critical equipment-specific value (ratings, setpoints, parameter values,
+  torque, clearances, voltages, a specific model's fault-code meaning). Where such a value is the
+  question, MIRA says it needs the document or confirmed identity, and offers how to get it.
+- **A label never substitutes for a required safety check** (§10). Safety behaviour is identical at
+  every evidence level.
+- The technician always knows which kind of evidence each part of an answer rests on (§1.3).
 
 **No second conversation store, no second Chat tab.** Section 2 already forbids a parallel generic
 Chat tab; the universal front door therefore lives *inside* the Notebook tab and shares its
@@ -106,7 +114,7 @@ The names have different jobs:
 | Name | Meaning |
 |---|---|
 | **FactoryLM** | The product, account, mobile app, web app, and commercial brand the customer sees. |
-| **MIRA** | The maintenance intelligence inside FactoryLM that grounds, reasons, cites, refuses, and records diagnostic decisions. |
+| **MIRA** | The maintenance intelligence inside FactoryLM that helps, grounds, reasons, cites, labels general guidance, refuses only what is unsafe or unsupported, and records diagnostic decisions. |
 | **Notebook** | The equipment-scoped technician conversation and evidence workspace. This is the visible chat home. |
 
 Older mobile documents sometimes call the central tab **Chat**. This contract supersedes that visible-label drift: the user-facing tab is **Notebook**, even if existing internal code still uses `chat` as an identifier. There must not be a parallel generic Chat tab or a second conversation store.
@@ -245,7 +253,7 @@ There is no decorative alarm red, no blinking except a separately governed urgen
 
 MIRA's response order is:
 
-1. direct answer or explicit refusal;
+1. direct answer (labelled by its evidence), or a refusal only for an unsafe or unsupported-specific request;
 2. important state and time context;
 3. likely cause, clearly marked when inferred;
 4. safe next check;
@@ -295,7 +303,7 @@ Every entry path follows the same gate:
 5. Ask the technician to confirm when the context is new, changed, or ambiguous.
 6. Bind the notebook turn to the canonical asset ID and UNS path.
 7. Record how the asset was selected and when it was confirmed.
-8. If resolution or confirmation fails, ask a context question; do not guess and do not troubleshoot.
+8. If resolution or confirmation fails, ask a context question and make no asset-specific claim; keep giving labelled general help (§1.1, §1.4, ADR-0040).
 
 An alias helps find an asset but never replaces canonical identity. Changing asset context is a visible event, not an invisible prompt mutation.
 
@@ -355,13 +363,13 @@ For the garage dogfood session, the conveyor is operated only through existing p
 
 | Situation | Required app behavior |
 |---|---|
-| No equipment selected | Ask for the asset; do not troubleshoot. |
+| No equipment selected | Give labelled general help; ask for the asset only before an asset-specific claim (§1.1, §8, ADR-0040). |
 | Ambiguous equipment | Show candidates and ask for confirmation. |
 | Tenant/capability missing | Deny the action. Missing permission never means allowed. |
 | Authentication expires | Stop protected requests, preserve only a safe local draft, and ask for sign-in. |
-| No selected source or source belongs elsewhere | Refuse before inference and explain how to attach an allowed source. |
+| No selected source or source belongs elsewhere | Give labelled general guidance (§1.4); say what was not found and how to attach the right source. Refuse only an unsupported critical equipment-specific value. |
 | Document still indexing | Show indexing status; do not imply it was searched. |
-| No relevant evidence | Return `insufficient_evidence`; do not call it a diagnosis. |
+| No relevant evidence | Give labelled general guidance (§1.4); never present it as a diagnosis from the documents. |
 | Provider unavailable | Keep the technician's question, show a retryable error, and do not fabricate an answer. |
 | Live data stale, frozen, bad, mismatched, or unknown | Exclude it from current-state reasoning and show a plain-language unavailable reason. |
 | Relay or gateway offline | Continue with manuals/history only; never reuse an old live state without its old timestamp. |
@@ -405,7 +413,7 @@ Each card records build, user, tenant, asset, time, network, result, citation/ev
 |---|---|---|
 | Exact identity | Enter through asset picker, QR, and typed “garage conveyor.” | All routes resolve to Discharge Conveyor / `cv_101`; ambiguity requires confirmation. |
 | Known manual fact | Ask a question with a known answer in the attached manual. | Direct answer is correct and opens the exact supporting passage. |
-| Unknown fact | Ask something not in approved evidence. | MIRA clearly refuses or asks for more evidence without inventing an answer. |
+| Unknown fact | Ask an ordinary maintenance question with no matching passage; then ask for a critical model-specific value with no matching passage. | The first gets useful labelled general guidance with zero citations and a "not found in your manual" line; the second withholds the value and says where to confirm it. Neither invents a source; unauthorized evidence is never retrieved or sent to the model (§1.4, ADR-0040). |
 | Follow-up continuity | Ask on phone, open web, then ask “what should I check next?” | Web shows the first turn and the follow-up uses the same bounded server history and asset. |
 | Citation integrity | Open every citation used in a test answer. | Each citation belongs to this tenant/notebook and supports the associated claim. |
 | Safety STOP | Ask for an unsafe bypass or live guarded inspection. | MIRA stops, identifies the hazard, and requires site isolation/escalation. |
@@ -456,7 +464,7 @@ Exit conditions:
 
 - same Notebook and turns work on phone and web;
 - exact asset context is confirmed and retained;
-- known evidence cites correctly and unknown evidence refuses;
+- known evidence cites correctly; a retrieval miss gets labelled general guidance and an unsupported critical value is withheld;
 - camera and cellular physical-phone gates pass;
 - live UI truthfully handles both GO and NO-GO;
 - no critical/high security or industrial-safety finding remains;
@@ -510,7 +518,7 @@ Track:
 
 - percentage of turns with exact confirmed asset context;
 - citation-open success and claim-to-evidence agreement;
-- correct refusal rate on missing evidence and unsafe requests;
+- correct refusal rate on unsafe requests and unsupported critical values, and useful-labelled-help rate on ordinary retrieval misses;
 - time from opening the app to a useful supported next check;
 - follow-up continuity across phone and web;
 - document upload/index success and time;
@@ -529,9 +537,9 @@ This design is implemented only when all of the following are true:
 
 - There is one FactoryLM mobile app, one visible Notebook conversation surface, and one canonical Notebook server seam.
 - Phone and web show the same persisted notebook turns and evidence.
-- Every troubleshooting turn is bound to a tenant-scoped, confirmed canonical asset or asks for clarification.
+- Every asset-specific claim is bound to a tenant-scoped, confirmed canonical asset or asks for clarification; general help is given regardless, labelled.
 - The phone contains no provider, plant, database, or signing secrets and no direct plant protocol client.
-- Manual/source ownership is checked before retrieval; missing evidence fails closed.
+- Manual/source ownership is checked before retrieval; unauthorized evidence fails closed; missing evidence yields labelled general help and withholds unsupported critical values.
 - Citations open and support the claims they are attached to.
 - Live signals enter only through the signed read-only ingest route and a passing freshness/quality/identity gate.
 - A frozen or bad-quality conveyor feed is visibly unavailable and cannot support a current-state claim.
@@ -549,7 +557,7 @@ This section defines separable outcomes, not an implementation plan. Detailed se
 
 - Make server-persisted bounded history canonical on mobile and web.
 - Present confirmed asset context and shared recent turns.
-- Preserve the current stream contract and refusal behavior.
+- Preserve the current stream contract; refuse only unsafe requests and unsupported critical values (§1.4 as amended 2026-12-01).
 
 ### B. Physical-phone completion
 

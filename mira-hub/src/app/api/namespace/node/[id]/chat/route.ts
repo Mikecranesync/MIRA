@@ -32,7 +32,7 @@ import {
   approvedContextReady,
   buildApprovedContextRefusal,
 } from "@/lib/approved-context";
-import { flagDirectiveFor, hazardBanner, matchSafetyStop, safetyFlagHeaders, withSafetyFlag } from "@/lib/safety-classifier";
+import { flagDirectiveFor, hazardBanner, matchActiveSafetyIncidents, matchSafetyStop, safetyFlagHeaders, withSafetyFlag } from "@/lib/safety-classifier";
 import { withAnswerLanguage } from "@/capabilities/answer-language";
 import { withStepSafety } from "@/capabilities/answer-shape";
 import { linkedDocIdsForNode } from "@/lib/workspace-files";
@@ -153,7 +153,7 @@ async function streamFromProvider(
   // Per-run OpenAI spend hard stop (#4355): hold the worst case before the fetch;
   // refused at the cap → fall through like a provider that is down.
   const inputBound = boundInputTokens(messages);
-  const gate = reserveOpenAiAttempt(provider.name, "node-chat", inputBound, 800);
+  const gate = reserveOpenAiAttempt(provider.name, "node-chat", inputBound, 800, provider.model);
   if (!gate.ok) return false;
   const reservation = gate.reservation;
   try {
@@ -280,7 +280,8 @@ export async function POST(
   // OWNER DECISION 2026-09-27 (Mike): "no answer blocking, just safety flags".
   // A matched hazard frames the answer (prompt directive + banner as the first
   // content frame); it never replaces it.
-  const safetyFlag = matchSafetyStop(lastUser.content);
+  const activeIncidents = matchActiveSafetyIncidents(lastUser.content);
+  const safetyFlag = matchSafetyStop(lastUser.content) ?? activeIncidents[0]?.id ?? null;
 
   // Canonical files (migration 075): documents attached to THIS node through
   // workspace_file_links. The link derivation IS the membership proof, so these
@@ -401,7 +402,7 @@ export async function POST(
         });
   const systemPrompt = withStepSafety(withAnswerLanguage(
     appendManualContext(
-      safetyFlag ? `${baseSystemPrompt}\n\n${flagDirectiveFor(safetyFlag)}` : baseSystemPrompt,
+      safetyFlag ? `${baseSystemPrompt}\n\n${flagDirectiveFor(safetyFlag, activeIncidents)}` : baseSystemPrompt,
       nodeChunks,
     ),
   ));
@@ -419,7 +420,7 @@ export async function POST(
   if (approvedAskEnforcementEnabled() && !approvedContextReady(approvedSummary)) {
     const refusal = buildApprovedContextRefusal(approvedSummary);
     return NextResponse.json(
-      { ...refusal, reason: withSafetyFlag(refusal.reason, safetyFlag) },
+      { ...refusal, reason: withSafetyFlag(refusal.reason, safetyFlag, activeIncidents) },
       { status: 412, headers: safetyFlagHeaders(safetyFlag) },
     );
   }
@@ -447,7 +448,7 @@ export async function POST(
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
       if (safetyFlag) {
-        const banner = `${hazardBanner(safetyFlag)}\n\n`;
+        const banner = `${hazardBanner(safetyFlag, activeIncidents)}\n\n`;
         responseBuffer.push(banner);
         controller.enqueue(enc.encode(`data: ${JSON.stringify({ content: banner })}\n\n`));
       }

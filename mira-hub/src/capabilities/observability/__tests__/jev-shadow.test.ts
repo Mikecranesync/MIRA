@@ -223,12 +223,16 @@ describe("judgeEvidenceSufficiencyShadow — fail-open branches", () => {
     expect(init.body as string).not.toContain("test-key-never-logged");
   });
 
-  it("maps a non-2xx to http_<status> with noul null", async () => {
+  it.each([422, 429, 529])("records HTTP %i after one standard-context attempt", async (status) => {
     enable();
-    const r = await judgeEvidenceSufficiencyShadow("q", [{ content: "c" }], {
-      fetchImpl: (async () => jsonResponse({ detail: "nope" }, 422)) as never,
-    });
-    expect(r).toMatchObject({ noul: null, skipped_reason: "http_422" });
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(jsonResponse({ detail: "nope" }, status));
+    const r = await judgeEvidenceSufficiencyShadow("q", [{ content: "c" }], { fetchImpl });
+    expect(r).toMatchObject({ noul: null, skipped_reason: `http_${status}` });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchImpl.mock.calls[0];
+    expect(url).toBe(JEV_ENDPOINT);
+    expect(new Headers(init?.headers).has("TypeSafe-Danger-Zone-Long-Context")).toBe(false);
+    expect(JSON.parse(String(init?.body)).model).toBe("jev-1.13.0");
   });
 
   it("maps a response without a numeric noul to malformed", async () => {

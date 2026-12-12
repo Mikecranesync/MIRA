@@ -3,6 +3,16 @@
    fills the notebook panel instead. Tokens only (.claude/rules/ui-style.md). */
 .unified-host { display: flex; flex: 1 1 auto; min-block-size: 0; flex-direction: column; overflow: hidden; }
 .unified-host .fl-shell { min-block-size: 0; block-size: 100%; flex: 1 1 auto; }
+/* The wide sidebar fills the host below the status bar. The phone drawer
+   stays viewport-fixed and keeps the safe-area padding from shell.css. */
+@media (width > 48rem) {
+  .unified-host .fl-shell { grid-template-rows: minmax(0, 1fr); }
+  .unified-host .fl-shell__sidebar {
+    block-size: 100%;
+    max-block-size: 100%;
+    padding-block: var(--fl-workspace-space-4) calc(var(--fl-workspace-space-4) + env(safe-area-inset-bottom, 0px));
+  }
+}
 .unified-host .fl-shell__header h1 { font-size: var(--fl-workspace-fs-body); }
 .unified-host .fl-conversation { padding-block-end: var(--fl-workspace-space-4); }
 /* Inline [n] citation marks (AnswerMarkdown via HostHooks.renderText) must flow
@@ -19,6 +29,20 @@
 .unified-root .fl-shell__eyebrow { display: none; }
 .unified-root > .nb-screen, .unified-root .unified-host { flex: 1 1 auto; min-block-size: 0; }
 .unified-root__empty { padding: var(--fl-workspace-space-6); color: var(--fl-workspace-muted); }
+
+/* Reserve the taskbar at the scroll boundary so controls stay clear even
+   when the scanner, a Sensor mode, or a source preview needs to scroll. */
+.unified-root .sensor-overlay,
+.unified-root .sheet-backdrop {
+  padding-block-end: env(safe-area-inset-bottom, 0px);
+}
+.unified-root .sensor-overlay > .bottompad,
+.unified-root .sheet-backdrop > .sheet {
+  padding-block-end: var(--fl-workspace-space-4);
+}
+@media (orientation: landscape) {
+  .unified-root .sensor-overlay .scanbox { inline-size: min(100%, 50dvh); margin-inline: auto; }
+}
 
 /* Canonical About & Updates route. It uses the shared workspace tokens and
    card vocabulary without reaching back into the frozen classic screen. */

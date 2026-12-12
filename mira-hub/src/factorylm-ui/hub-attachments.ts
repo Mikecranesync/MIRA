@@ -49,6 +49,8 @@ export interface ComposedHubSend {
   readonly visualEvidence?: { fileId: string; capturedAt: string };
   /** The scope to send with; always contains any document this send attached. */
   readonly scope?: readonly string[];
+  /** Indexed documents attached by this upload, excluding those only seen in the detail read. */
+  readonly attachedDocIds?: readonly string[];
   /** The attachment did not make it; the caller must NOT send. */
   readonly failure?: string;
   /** false when re-attaching the same file cannot help (it was saved but is unreadable). */
@@ -76,6 +78,20 @@ export function pairAttachments(
     throw new Error("Attach one photo per question.");
   }
   return files;
+}
+
+/** Return the kinds still missing from a recovered upload, including repeats. */
+export function missingAttachmentKinds(
+  required: readonly Attachment["kind"][],
+  attachments: readonly Attachment[],
+): Attachment["kind"][] {
+  const available = attachments.map((attachment) => attachment.kind);
+  return required.filter((kind) => {
+    const index = available.indexOf(kind);
+    if (index < 0) return true;
+    available.splice(index, 1);
+    return false;
+  });
 }
 
 /**
@@ -106,8 +122,8 @@ export async function resolveUploadNode(
 export async function runAttachedSend(opts: {
   signal: AbortSignal;
   compose: () => Promise<ComposedHubSend>;
-  send: (composed: ComposedHubSend) => Promise<void>;
-}): Promise<"sent" | "cancelled" | ComposedHubSend> {
+  send: (composed: ComposedHubSend) => Promise<void | "deferred">;
+}): Promise<"sent" | "cancelled" | "deferred" | ComposedHubSend> {
   let composed: ComposedHubSend;
   try {
     composed = await opts.compose();
@@ -117,8 +133,7 @@ export async function runAttachedSend(opts: {
   }
   if (opts.signal.aborted) return "cancelled";
   if (composed.failure) return composed;
-  await opts.send(composed);
-  return "sent";
+  return (await opts.send(composed)) ?? "sent";
 }
 
 async function body(res: Response): Promise<Record<string, unknown>> {
@@ -158,8 +173,8 @@ export async function composeHubSend(
   if (tooBig) return { question, failure: `${tooBig.attachment.name} is over the ${deps.maxUploadMb} MB limit.` };
 
   let scope: readonly string[] = opts.baseScope;
+  const attached: string[] = [];
   if (documents.length > 0) {
-    const attached: string[] = [];
     for (const doc of documents) {
       const fd = new FormData();
       fd.append("file", doc.file);
@@ -246,5 +261,9 @@ export async function composeHubSend(
     };
   }
 
-  return { question, scope, ...(visualEvidence ? { visualEvidence } : {}) };
+  return {
+    question, scope,
+    ...(attached.length ? { attachedDocIds: attached } : {}),
+    ...(visualEvidence ? { visualEvidence } : {}),
+  };
 }

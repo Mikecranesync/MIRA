@@ -12,8 +12,8 @@ vi.mock("../../api/client", async (importOriginal) => {
   return { ...real, request };
 });
 
-import { ApiError } from "../../api/client";
-import { bindNotebookAsset, toNotebook, type Asset, type Notebook } from "../../api/resources";
+import { ApiError, errorFromStatus } from "../../api/client";
+import { bindNotebookAsset, getAssetByTag, toNotebook, type Asset, type Notebook } from "../../api/resources";
 import { bindRefusalMessage, readScan, type ReadDeps } from "../sensor-read";
 import { assetCardState, resolvedAssetFromNotebook } from "../notebook-asset-card";
 
@@ -30,7 +30,7 @@ function deps(over: Partial<ReadDeps> = {}): ReadDeps {
   };
 }
 
-beforeEach(() => request.mockReset());
+beforeEach(() => { request.mockReset(); });
 
 describe("readScan — progressive context (§2.6)", () => {
   it("L1→L2: an unbound notebook is upgraded IN PLACE, never replaced", async () => {
@@ -117,6 +117,45 @@ describe("readScan — progressive context (§2.6)", () => {
     const d = deps({ getAssetByTag: vi.fn(async () => null) });
     const out = await readScan("CV-999", { notebookId: "nb-1", boundEntityId: null }, d);
     expect(out.kind).toBe("notfound");
+    expect(d.bindNotebookAsset).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { error: "Asset not found" },
+    { error: "No asset with that tag in this workspace.", code: "asset_not_found" },
+  ])("treats a Hub asset miss as workspace-scoped: $error", async (data) => {
+    request.mockImplementation(async (_path, opts) => {
+      if (!opts?.acceptStatuses?.includes(404)) throw errorFromStatus(404, data);
+      return { status: 404, data };
+    });
+    const d = deps({ getAssetByTag });
+    expect(await readScan("CV-101", { notebookId: "nb-1", boundEntityId: null }, d))
+      .toEqual({ kind: "notfound" });
+    expect(d.bindNotebookAsset).not.toHaveBeenCalled();
+  });
+
+  it("reports an unrelated endpoint 404 as a lookup failure", async () => {
+    request.mockResolvedValue({ status: 404, data: null });
+    const d = deps({ getAssetByTag });
+    const result = await readScan("CV-101", { notebookId: "nb-1", boundEntityId: null }, d);
+    expect(result).toEqual({ kind: "failed", message: "Asset lookup is unavailable — try again shortly." });
+    expect(d.bindNotebookAsset).not.toHaveBeenCalled();
+  });
+
+  it("keeps a workspace change distinct from a missing asset", async () => {
+    const message = "Your workspace has changed. Sign in again to refresh it.";
+    request.mockRejectedValue(errorFromStatus(409, { error: message, code: "workspace_mismatch" }));
+    const d = deps({ getAssetByTag });
+    const result = await readScan("CV-101", { notebookId: "nb-1", boundEntityId: null }, d);
+    expect(result).toEqual({ kind: "failed", message });
+    expect(d.bindNotebookAsset).not.toHaveBeenCalled();
+  });
+
+  it("keeps a sign-in failure distinct from a missing asset", async () => {
+    request.mockRejectedValue(new ApiError("auth", 401, "Unauthorized"));
+    const d = deps({ getAssetByTag });
+    const result = await readScan("CV-101", { notebookId: "nb-1", boundEntityId: null }, d);
+    expect(result).toEqual({ kind: "failed", message: "Session expired — sign in again." });
     expect(d.bindNotebookAsset).not.toHaveBeenCalled();
   });
 });

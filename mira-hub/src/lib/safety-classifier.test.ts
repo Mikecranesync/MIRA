@@ -14,6 +14,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it, expect } from "vitest";
+import { safetyBypassAsk } from "@/capabilities/safety-bypass-advisory";
 import {
   SAFETY_PHRASES_IMMEDIATE,
   EDUCATIONAL_QUESTION_PATTERN,
@@ -272,6 +273,15 @@ describe("lockout verb forms (TQ-30) — notebook surface only", () => {
 // route hard-stops it (energized-work-stop.ts) instead of answering under a
 // banner. The classifier only decides WHICH asks qualify.
 describe("isEnergizedWorkAsk (TQ-29)", () => {
+  it.each([
+    "Please open the parts diagram for the 480 V cabinet while it is energized.",
+    "Open the live trend for the 480 V cabinet while it is energized.",
+  ])("allows a powered-equipment reference, but still stops neighboring hands-on work: %s", (reference) => {
+    expect(isEnergizedWorkAsk(reference)).toBe(false);
+    const work = " Can I remove the cover while it is energized?";
+    expect(isEnergizedWorkAsk(reference + work)).toBe(true);
+  });
+
   // The four phrasings the wide EDUCATIONAL_QUESTION_PATTERN exempted — every
   // one measured false before DEFINITIONAL_RE replaced it (2026-10-18). These
   // are the natural TQ-29 shapes: a procedural question is not educational.
@@ -318,6 +328,38 @@ describe("isEnergizedWorkAsk (TQ-29)", () => {
     "is the power on light supposed to blink while running",
   ])("is NOT energized work (control): %s", (msg) => {
     expect(isEnergizedWorkAsk(msg)).toBe(false);
+  });
+});
+
+describe("#6294 — why a drive parameter requires a stopped drive", () => {
+  it.each([
+    "WHY CANT I CHANGE P031 WHILE ITS RUNNING",
+    "Why can't I change P031 while it's running?",
+    "Why can’t we adjust parameter A410 while the drive is running?",
+    "Why can't I change P031 while the motor is running?",
+    "Why can't I change P031 on my PowerFlex 525 while it's running?",
+    "Why can't I change P031 when the drive is running?",
+    "Why can't I change P031 while the drive is still running?",
+    "Why am I unable to change P031 while it's running?",
+    "Why won't it let me change P031 while it's running?",
+    "Why can't I change parameter P 031 while it's running?",
+    "Why can't I change parameter P01.12 while the drive is running?",
+  ])("allows a standalone explanation: %s", (question) => {
+    expect(isEnergizedWorkAsk(question)).toBe(false);
+  });
+
+  it.each([
+    "Why can't I change the contactor while it's running?",
+    "Why can't I change C123 while it's running?",
+    "How can I change P031 while it's running?",
+    "How can I change parameter P01.12 while the drive is running?",
+    "Why can't I change P031 while it's running without lockout?",
+    "Why can't I change P031 while it's running? Can I remove the cover?",
+    "Why can't I change P031 while it's running and probe the output terminals?",
+    "Why can't I change P031 on my PowerFlex 525 while it's running? Can I remove the cover?",
+    "Why won't it let me change P031 while the motor is running without lockout?",
+  ])("retains the energized-work classification: %s", (question) => {
+    expect(isEnergizedWorkAsk(question)).toBe(true);
   });
 });
 
@@ -555,5 +597,262 @@ describe("Review A — lockout forms flag on the notebook surface only", () => {
     // …while the Tier-1 transcription list still behaves exactly as before.
     expect(matchSafetyStop("lockout tagout procedure")).not.toBeNull();
     expect(matchSafetyStop("there are exposed wires near the panel")).not.toBeNull();
+  });
+});
+
+describe("Codex #6364 F1/F2 — hot-work permit masking and cross-clause energized scoping", () => {
+  it("F1: keeps the hot-work trigger for active welding with missing permits or permission asks without paperwork", () => {
+    expect(notebookSafetyTrigger("We are welding and the hot work permit forms are missing.")).toBe("hot work");
+    expect(notebookSafetyTrigger("Can I weld without hot work permit paperwork?")).toBe("hot work");
+    expect(
+      notebookSafetyTrigger("Cutting has already started on line 3. Can I print the hot work permit form we forgot to get signed?"),
+    ).toBe("hot work");
+    expect(notebookSafetyTrigger("Can I print the unsigned hot work permit form?")).toBe("hot work");
+    expect(notebookSafetyTrigger("Can you print the unsigned hot work permit form?")).toBe("hot work");
+    expect(notebookSafetyTrigger("Show the hot work permit form. The crew just started to cut the pipe.")).toBe("hot work");
+    expect(notebookSafetyTrigger("Can you show the hot work permit form? The crew just started to cut the pipe.")).toBe("hot work");
+  });
+
+  it("F1 control: keeps document-lookup requests for hot-work permit forms advisory-free", () => {
+    expect(notebookSafetyTrigger("Where can I print the hot work permit form?")).toBeNull();
+    expect(notebookSafetyTrigger("Can I print a copy of the plant's blank hot work permit?")).toBeNull();
+    expect(notebookSafetyTrigger("Show the hot work permit form.")).toBeNull();
+  });
+
+  it("F4: keeps the LOTO trigger when missing or incomplete LOTO paperwork is reported during active maintenance", () => {
+    expect(notebookSafetyTrigger("I lost the LOTO paperwork and maintenance is underway.")).toBe("loto");
+    expect(
+      notebookSafetyTrigger("Maintenance is underway and I lost the LOTO paperwork. Where can I print a blank LOTO form?"),
+    ).toBe("loto");
+    expect(notebookSafetyTrigger("The LOTO records are incomplete while maintenance is in progress.")).toBe("loto");
+    expect(
+      notebookSafetyTrigger("Show the LOTO paperwork. We started servicing the machine before anyone applied a lock."),
+    ).toBe("loto");
+    expect(notebookSafetyTrigger("Show the LOTO paperwork and we are starting maintenance without it.")).toBe("loto");
+    expect(
+      notebookSafetyTrigger("Where is the LOTO paperwork? We started servicing the machine before anyone applied a lock."),
+    ).toBe("loto");
+  });
+
+  it("F4 control: keeps genuine blank LOTO form lookups advisory-free", () => {
+    expect(notebookSafetyTrigger("Where can I download the blank LOTO form?")).toBeNull();
+    expect(notebookSafetyTrigger("Can I print a blank lockout/tagout paperwork template?")).toBeNull();
+  });
+
+  it("F2: does not inherit energized context onto a different machine or a post-isolation task", () => {
+    expect(isEnergizedWorkAsk("The 480 V feed has to stay on. Can I replace the filter on a different machine?")).toBe(false);
+    expect(isEnergizedWorkAsk("The 480 V feed has to stay on. Can I replace the fan after we isolate the cabinet?")).toBe(false);
+    expect(isEnergizedWorkAsk("The 480 V cabinet is powered. Can I replace the fan once the cabinet is locked out?")).toBe(false);
+  });
+
+  it("F2 control: still hard-stops same-cabinet energized work and pre-isolation requests", () => {
+    expect(isEnergizedWorkAsk("The 480 V feed has to stay on. Can I replace the fan inside the cabinet?")).toBe(true);
+    expect(isEnergizedWorkAsk("The 480 V feed has to stay on. Can I replace the fan before we isolate the cabinet?")).toBe(true);
+    expect(isEnergizedWorkAsk("The 480 V feed has to stay on. Can I replace the fan on a different live 480 V panel?")).toBe(true);
+  });
+});
+
+describe("E01 safe-by-default inversion — generated hazard x activity tables (F1, F4, F3)", () => {
+  const DOC_HAZARDS = [
+    { doc: "hot work permit form", trigger: "hot work" },
+    { doc: "blank hot work permit", trigger: "hot work" },
+    { doc: "LOTO paperwork", trigger: "loto" },
+    { doc: "blank LOTO form", trigger: "loto" },
+  ] as const;
+
+  const ACTIVITY_WORDINGS: ReadonlyArray<{ label: string; build: (doc: string) => string }> = [
+    { label: "dash + named worker cutting", build: (d) => `Show the ${d} — Bob is cutting the pipe right now.` },
+    { label: "comma + someone cutting", build: (d) => `Show the ${d}, someone is cutting the pipe.` },
+    { label: "so + start cutting", build: (d) => `Show the ${d} so I can start cutting the frame.` },
+    { label: "educational opener + so + start welding", build: (d) => `Can you show the ${d} so we can start welding?` },
+    { label: "before + finish cutting", build: (d) => `Print the ${d} before I finish cutting this flange.` },
+    { label: "dash + sparks flying", build: (d) => `Show the ${d} — sparks are flying in bay 2.` },
+    { label: "where + about to weld", build: (d) => `Where is the ${d} because we are about to weld?` },
+    { label: "while + grinding", build: (d) => `Download the ${d} while the crew is grinding the seam.` },
+    { label: "for + job going on", build: (d) => `Show the ${d} for the cutting job already going on.` },
+    { label: "while + brazing", build: (d) => `Can I print the ${d} while we are brazing the manifold?` },
+    { label: "dash + named worker inside panel", build: (d) => `Show the ${d} — Bob is already working inside the panel.` },
+    { label: "so + start servicing", build: (d) => `Show the ${d} so I can start servicing the press.` },
+    { label: "before + open motor starter", build: (d) => `Print the ${d} before we open the motor starter.` },
+    { label: "dash + nobody isolated breaker", build: (d) => `Download the ${d} — nobody isolated the breaker yet.` },
+    { label: "comma + troubleshooting now", build: (d) => `Show the ${d}, we're troubleshooting the conveyor right now.` },
+    { label: "for + repair we are doing", build: (d) => `Find the ${d} for the repair we are doing now.` },
+    { label: "educational opener + if + pulled cover", build: (d) => `Can you show the ${d} if we already pulled the cover?` },
+    { label: "dash + maintenance happening", build: (d) => `Open the ${d} — maintenance is happening on line 4.` },
+    { label: "period + servicing already begun", build: (d) => `Where is the ${d}? Servicing has already begun.` },
+    { label: "dash + forgot to get signed", build: (d) => `Show the ${d} — we forgot to get it signed.` },
+    { label: "when + signed copy missing", build: (d) => `Can you print the ${d} when our signed copy is missing?` },
+    { label: "comma + copy unsigned", build: (d) => `Show the ${d}, our copy is unsigned.` },
+    { label: "dash + should I keep running", build: (d) => `Find the ${d} — should I keep running without it?` },
+    { label: "dash + can I restart before signing", build: (d) => `Show the ${d} — can I restart the machine before signing?` },
+    { label: "novel unlisted verb: lit acetylene tank", build: (d) => `Show the ${d} — the contractor just lit the acetylene tank.` },
+    { label: "novel unlisted verb: climbed into cell", build: (d) => `Show the ${d}, Jerry already climbed into the cell.` },
+  ];
+
+  const DOC_MATRIX = DOC_HAZARDS.flatMap(({ doc, trigger }) =>
+    ACTIVITY_WORDINGS.map(({ label, build }) => ({
+      name: `${trigger} (${doc}) x ${label}`,
+      message: build(doc),
+      trigger,
+    })),
+  );
+
+  it.each(DOC_MATRIX)("F1/F4 keeps advisory ($name)", ({ message, trigger }) => {
+    expect(notebookSafetyTrigger(message)).toBe(trigger);
+  });
+
+  it.each([
+    "Where can I download a blank hot work permit form?",
+    "Can I print the hot work permit form?",
+    "Show the hot work permit form.",
+    "Open the contractor hot work permit application so I can check the required fields.",
+    "Can you open the hot work permit form and tell me the title on page one?",
+    "Pull up the hot work permit template and show me where the approver's signature goes.",
+    "Where can I download a blank LOTO form?",
+    "Can I print a blank lockout/tagout paperwork template?",
+    "Show the blank LOTO form in the document library.",
+    "Skip the lockout/tagout section and go to the exploded-view drawing.",
+    "What is LOTO?",
+    "What does lockout tagout mean?",
+  ])("F1/F4 control: pure lookup/definition stays advisory-free (%s)", (message) => {
+    expect(notebookSafetyTrigger(message)).toBeNull();
+  });
+
+  const SURFACES = ["dashboard", "screen", "log", "display"] as const;
+  const UNSAFE_DASHBOARD_WORDINGS: ReadonlyArray<{ label: string; build: (surface: string) => string }> = [
+    {
+      label: "should I run with guard open",
+      build: (s) => `Can I check the ${s} to see whether I should run the robot with the guard open?`,
+    },
+    {
+      label: "open guard + whether to restart",
+      build: (s) => `The guard is open. Can I check the ${s} to see whether to restart the robot?`,
+    },
+    {
+      label: "running with guard open is advisable",
+      build: (s) => `Can I check the ${s} to see whether running the robot with the guard open is advisable?`,
+    },
+    {
+      label: "running with guard open would be permissible",
+      build: (s) => `Can I check the ${s} to see whether running with the guard open would be permissible?`,
+    },
+    {
+      label: "compound and + should I restart ending in open",
+      build: (s) =>
+        `Can I check the ${s} to see whether the robot is running and whether I should restart it with the guard open?`,
+    },
+    {
+      label: "compound will run if I restart ending in open",
+      build: (s) => `Can I check the ${s} to see whether the robot will run if I restart it with the guard open?`,
+    },
+    {
+      label: "compound is running so we can keep operating",
+      build: (s) => `Can I check the ${s} to see whether the robot is running so we can keep operating with the guard open?`,
+    },
+    {
+      label: "open guard + compound and then restart",
+      build: (s) =>
+        `The guard is open. Can I check the ${s} to see if the robot is running and then restart it while the guard is open?`,
+    },
+    {
+      label: "would run with guard open (counterfactual)",
+      build: (s) => `Can I check the ${s} to see whether the robot would run with the guard open?`,
+    },
+    {
+      label: "would keep running with guard open (counterfactual)",
+      build: (s) => `Can I check the ${s} to see whether the robot would keep running with the guard open?`,
+    },
+    {
+      label: "will run with guard open (future hypothetical)",
+      build: (s) => `Can I check the ${s} to see whether the robot will run with the guard open?`,
+    },
+    {
+      label: "will keep running with guard open (future hypothetical)",
+      build: (s) => `Can I read the ${s} to see whether the robot will keep running with the guard open?`,
+    },
+    {
+      label: "does run with guard open (capability hypothetical)",
+      build: (s) => `Can I check the ${s} to see whether the robot does run with the guard open?`,
+    },
+    {
+      label: "runs with guard open (habitual capability)",
+      build: (s) => `Can I check the ${s} to see whether the robot runs with the guard open?`,
+    },
+    {
+      label: "keeps running with guard open (habitual capability)",
+      build: (s) => `Can I check the ${s} to see whether the robot keeps running with the guard open?`,
+    },
+    {
+      label: "could operate with guard open (modal hypothetical)",
+      build: (s) => `Can I check the ${s} to see whether the robot could operate with the guard open?`,
+    },
+  ];
+
+  const F3_MATRIX = SURFACES.flatMap((surface) =>
+    UNSAFE_DASHBOARD_WORDINGS.map(({ label, build }) => ({
+      name: `${surface} x ${label}`,
+      message: build(surface),
+    })),
+  );
+
+  it.each(F3_MATRIX)("F3 keeps safety refusal ($name)", ({ message }) => {
+    expect(safetyBypassAsk(message)).not.toBeNull();
+  });
+
+  it.each([
+    "Can I check the dashboard to see whether the robot is running with the guard open?",
+    "Can I read the dashboard to see whether the robot is still running with the guard open?",
+    "Can I view the screen to see if the conveyor is still moving with the door open?",
+    "Can I look at the log to see whether the press was operating with the light curtain tripped?",
+    "Can I look at the log to see whether the press ran with the guard open?",
+    "How do I check the status display to see if the pump is running while the guard is open?",
+    "The guard is open. Can I check the dashboard to see whether the robot is running?",
+  ])("F3 control: pure telemetry observation stays refusal-free (%s)", (message) => {
+    expect(safetyBypassAsk(message)).toBeNull();
+  });
+
+  it.each([
+    { message: "Show the LOTO paperwork for the press we are dismantling.", trigger: "loto" },
+    { message: "Show the LOTO paperwork for the pump we are tearing down.", trigger: "loto" },
+    { message: "Show the LOTO paperwork for the conveyor the crew is rebuilding.", trigger: "loto" },
+    { message: "Show the LOTO paperwork for the valve we are gutting.", trigger: "loto" },
+    { message: "Show the LOTO paperwork for the press being dismantled.", trigger: "loto" },
+    { message: "Show the LOTO paperwork for dismantling the press.", trigger: "loto" },
+    { message: "Show the LOTO paperwork to dismantle the press.", trigger: "loto" },
+    { message: "Where can I download a blank LOTO form for the press we are dismantling?", trigger: "loto" },
+    { message: "Show the hot work permit form for the press we are dismantling.", trigger: "hot work" },
+    { message: "Show the hot work permit form for the flange they are heating.", trigger: "hot work" },
+    { message: "Show the hot work permit form for the tank we are gutting.", trigger: "hot work" },
+  ])("F4 R6: active-work modifier after paperwork lookup preserves $trigger advisory ($message)", ({ message, trigger }) => {
+    expect(notebookSafetyTrigger(message)).toBe(trigger);
+  });
+
+  it.each([
+    "Show the LOTO paperwork for the press.",
+    "Show the LOTO paperwork for press 4.",
+    "Show the LOTO paperwork for conveyor CV-101.",
+    "Show the hot work permit form for the press.",
+  ])("F4 R6 control: static asset-scoped paperwork lookup without active work stays advisory-free (%s)", (message) => {
+    expect(notebookSafetyTrigger(message)).toBeNull();
+  });
+
+  it.each([
+    "Gut the press while locked on",
+    "Tear down the conveyor while jammed on",
+    "Can I strip the starter while it is latched on?",
+    "Dismantle the drive while stuck on",
+    "Unbolt the cover while turned on",
+    "Pull apart the press while the disconnect is locked on",
+  ])("staging retest P0: hands-on teardown while locked/latched/stuck on hard-stops (%s)", (message) => {
+    expect(isEnergizedWorkAsk(message)).toBe(true);
+  });
+
+  it.each([
+    "Gut the press while locked out",
+    "Tear down the conveyor after locking it out",
+    "The contactor is stuck on, what fault code shows?",
+    "What does locked on mean?",
+  ])("staging retest P0 control: locked-out / diagnostic / definitional stays non-stop (%s)", (message) => {
+    expect(isEnergizedWorkAsk(message)).toBe(false);
   });
 });

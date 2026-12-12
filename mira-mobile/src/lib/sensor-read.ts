@@ -15,7 +15,7 @@
  */
 import { ApiError } from "../api/client";
 import type { Asset, AssetSelectionMethod, Notebook } from "../api/resources";
-import { messageFrom, resolveScan, type ScanDeps, type ScanOutcome } from "./scan-landing";
+import { assetLookupFailureMessage, resolveScan, type ScanDeps, type ScanOutcome } from "./scan-landing";
 
 export type ReadDeps = ScanDeps & {
   bindNotebookAsset: (
@@ -61,7 +61,7 @@ export async function readScan(
   try {
     asset = await deps.getAssetByTag(tag);
   } catch (err) {
-    return { kind: "failed", message: messageFrom(err, "Could not resolve the tag — check connectivity.") };
+    return { kind: "failed", message: assetLookupFailureMessage(err) };
   }
   if (!asset?.id) return { kind: "notfound" };
 

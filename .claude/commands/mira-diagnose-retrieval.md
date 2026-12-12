@@ -75,5 +75,5 @@ with eng.connect() as c:
 
 - After a backfill, re-run this command — the answer chunk should appear via the
   `vector`/`product` stream.
-- Prove the end-to-end lift with `mira_bench` (per-question net).
+- Re-check the raw recall output for the lift. `mira_bench` is disabled: it can send private rows to a cloud model (#6209).
 - Run `/mira-test-bot-grounding` before pushing any recall/RAG change.

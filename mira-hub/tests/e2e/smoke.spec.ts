@@ -19,6 +19,7 @@
  */
 
 import { test, expect } from "@playwright/test";
+import { assertMiraPricing } from "./mira-pricing-check";
 
 const WEB = (process.env.WEB_URL ?? "https://factorylm.com").replace(/\/$/, "");
 const HUB = (process.env.HUB_URL ?? "https://app.factorylm.com").replace(/\/$/, "");
@@ -41,20 +42,8 @@ test.describe("factorylm.com — marketing site", () => {
     await expect(page).toHaveTitle(/FactoryLM/i);
   });
 
-  test("pricing: 200 OK + pricing cards visible", async ({ page }) => {
-    const res = await page.goto(WEB + "/pricing", { waitUntil: "domcontentloaded" });
-    expect(res?.status()).toBe(200);
-
-    // At least one price tier with a dollar amount
-    const priceEl = page.locator(".card-price").first();
-    await expect(priceEl).toBeVisible({ timeout: 10_000 });
-
-    // Pricing page title
-    await expect(page).toHaveTitle(/Pricing/i);
-
-    // At least one CTA button on the page
-    const cta = page.locator(".card-cta").first();
-    await expect(cta).toBeVisible();
+  test("pricing: shows the MIRA plans or redirects to /demo while checkout is off", async ({ page }) => {
+    await assertMiraPricing(page, WEB);
   });
 
   test("cmms page: 200 OK + magic link email form present", async ({ page }) => {

@@ -580,6 +580,33 @@ describe("foreground sync converges on server truth (#4637 #4638 #4639)", () => 
     expect(screen.getAllByText("second answer")).toHaveLength(1);
   });
 
+  it("B10: a selected-manual ramp question saves one exchange even when retrieval misses", async () => {
+    const question = "How do I check or adjust acceleration time on this GS10/GS11N drive?";
+    const answer = "The selected manual excerpts could not confirm the setting.";
+    const source = { docId: "d1", filename: "gs10.pdf", status: "ready", enabledByDefault: true,
+      matchState: "user_confirmed", pages: 454, fileId: null, originFileId: null, sourceRole: "manual", matchEvidence: null };
+    const saved: ReturnType<typeof row>[] = [];
+    getNotebookDetail.mockImplementation(async () => ({ ...detail(saved.slice()), sources: [source] }));
+    askNotebook.mockImplementation(async (_id: string, q: string, scope: string[], opts: { clientRequestId: string }) => {
+      expect(scope).toEqual(["d1"]);
+      saved.push({ ...row(`row-${saved.length}`, q, answer, opts.clientRequestId), answerStatus: "insufficient_evidence" });
+      return { answer, citations: [], status: "insufficient_evidence" };
+    });
+
+    const view = mount();
+    await ask(question);
+    await screen.findByText(answer);
+    expect(askNotebook).toHaveBeenCalledTimes(1);
+    expect(saved).toHaveLength(1);
+    view.unmount();
+
+    mount();
+    await screen.findByText(answer);
+    expect(screen.getAllByText(question)).toHaveLength(1);
+    expect(screen.getAllByText(answer)).toHaveLength(1);
+    expect(screen.queryByText(/^Stop$/)).toBeNull();
+  });
+
   it("#4639: a general re-ask's live turn carries the re-ask's id, not the abstained one's", async () => {
     const SRC = { docId: "d1", filename: "manual.pdf", status: "ready", enabledByDefault: true, matchState: "user_confirmed",
       pages: 3, fileId: null, originFileId: null, sourceRole: "manual", matchEvidence: null };

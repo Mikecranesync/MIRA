@@ -72,7 +72,12 @@ const norm = (s: string) => s.replace(/\s+/g, " ").trim();
 export async function extractTurn(surface: Surface, turn: Locator): Promise<TurnRecord> {
   const ui = UI[surface];
   const answerEl = turn.locator(ui.answer).last();
-  const answer = (await answerEl.count()) ? norm(await answerEl.innerText()) : null;
+  const answer = (await answerEl.count()) ? norm(await answerEl.evaluate((el) => {
+    // Citation controls have their own identity and page assertions below.
+    const prose = el.cloneNode(true) as HTMLElement;
+    prose.querySelectorAll('button[aria-label^="Open citation "]').forEach((chip) => chip.remove());
+    return (prose.textContent ?? "").replace(/\s+([.!?,;:])/g, "$1");
+  })) : null;
 
   const labels = await turn.getByRole("button", { name: /^Open citation / }).evaluateAll(
     (els) => els.map((e) => e.getAttribute("aria-label") ?? ""),

@@ -180,7 +180,10 @@ capabilities:
       - "Produce one diff from REAL production tag_events through NeonRunStore, not the in-memory store."
       - "REVIEW DEFERRED 2026-09-20 -> 2026-10-19 (reason): the 2026-09-19 review date lapsed during the #3875 merge train, which failed the capability-closure check on main. Open promotion criteria remain unchanged - CI enumeration, artifact questions, and production NeonRunStore proof. Re-decide by the new date."
       - "REVIEW DEFERRED 2026-10-19 -> 2026-11-10 (reason): moved without re-deciding by an owner-approved agent PR (Mike, in chat, 2026-10-14) so the date does not lapse at UTC midnight and fail CI Gate on every open PR and on main. Nothing about the capability changed. Re-decide by the new date."
-    review_by: "2026-11-10"
+      - "REVIEW DEFERRED 2026-11-10 -> 2026-11-24 (reason): moved without re-deciding by an owner-approved agent PR (Mike, in chat, 2026-11-10: pilot week; re-decide after the Nov 16 pilot decision) so the lapsed date stops failing CI Gate on every open PR and on main. Nothing about the capability changed."
+      - "REVIEW DEFERRED 2026-11-24 -> 2026-12-08 (reason): moved without re-deciding by an owner-approved agent PR (Mike, in chat, 2026-11-20), ahead of its date, so it does not lapse when 2026-11-24 ends (UTC) and fail CI Gate on every open PR and on main. Nothing about the capability changed. Re-decide by the new date."
+      - "REVIEW DEFERRED 2026-12-08 -> 2026-12-22 (reason): moved without re-deciding by an agent PR prepared 2026-12-08 after the date lapsed at 00:00 UTC on 2026-12-09 and failed CI Gate on main and on every open PR; merged only on the owner's go (Mike). Nothing about the capability changed. Re-decide by the new date."
+    review_by: "2026-12-22"
     notes: >-
       Issue #2341 still describes this engine as not existing. It shipped and is
       enabled. Commented there 2026-08-18; the issue text remains stale.
@@ -239,7 +242,8 @@ capabilities:
     acknowledged_rules: []
     promotion_criteria:
       - "DONE 2026-09-06 - production smoke + cross-device proof passed (see evidence)."
-    review_by: "2026-12-05"
+      - "REVIEW DEFERRED 2026-12-05 -> 2027-03-06 (reason): owner-approved routine quarterly review bump (Mike, 2026-12-06) after the date lapsed at UTC midnight; private_notebook_turns remains production_enabled unchanged."
+    review_by: "2027-03-06"
 
   - id: approved_context_retrieval
     purpose: >-
@@ -297,7 +301,10 @@ capabilities:
       - "REVIEW DEFERRED 2026-09-06 -> 2026-10-05 (reason): the 2026-09-05 review date lapsed with the owner still unassigned, which failed the capability-closure check on every open PR and blocked the #3597 release train. Nothing about the capability changed - it is production_enabled and runtime-proven (evidence above). The only open item remains recording an owner; that is the owner's decision (Mike), not this deferral's. Re-decide by the new date."
       - "REVIEW DEFERRED 2026-10-01 -> 2026-10-14 (reason): moved without re-deciding, together with machine_memory_observer_cv101, so a date lapsing mid-queue does not fail CI Gate on every open PR again; owner-approved agent PR (same route as #4027). Recording an owner is still the open item. Re-decide by the new date."
       - "REVIEW DEFERRED 2026-10-14 -> 2026-11-10 (reason): moved without re-deciding by an owner-approved agent PR (Mike, in chat, 2026-10-14) so the date does not lapse at UTC midnight and fail CI Gate on every open PR and on main. Nothing about the capability changed. Re-decide by the new date."
-    review_by: "2026-11-10"
+      - "REVIEW DEFERRED 2026-11-10 -> 2026-11-24 (reason): moved without re-deciding by an owner-approved agent PR (Mike, in chat, 2026-11-10: pilot week; re-decide after the Nov 16 pilot decision) so the lapsed date stops failing CI Gate on every open PR and on main. Nothing about the capability changed."
+      - "REVIEW DEFERRED 2026-11-24 -> 2026-12-08 (reason): moved without re-deciding by an owner-approved agent PR (Mike, in chat, 2026-11-20), ahead of its date, so it does not lapse when 2026-11-24 ends (UTC) and fail CI Gate on every open PR and on main. Nothing about the capability changed. Re-decide by the new date."
+      - "REVIEW DEFERRED 2026-12-08 -> 2026-12-22 (reason): moved without re-deciding by an agent PR prepared 2026-12-08 after the date lapsed at 00:00 UTC on 2026-12-09 and failed CI Gate on main and on every open PR; merged only on the owner's go (Mike). Nothing about the capability changed. Re-decide by the new date."
+    review_by: "2026-12-22"
 
   # =========================================================================
   - id: technician_context_contract
@@ -339,7 +346,10 @@ capabilities:
       - "A staging turn whose decision_traces.context_manifest is reviewed and recorded here."
       - "REVIEW DEFERRED 2026-09-20 -> 2026-10-19 (reason): the 2026-09-19 review date lapsed during the #3875 merge train, which failed the capability-closure check on main. Open promotion criteria remain unchanged - ADR-0033 decision and staging evidence. Re-decide by the new date."
       - "REVIEW DEFERRED 2026-10-19 -> 2026-11-10 (reason): moved without re-deciding by an owner-approved agent PR (Mike, in chat, 2026-10-14) so the date does not lapse at UTC midnight and fail CI Gate on every open PR and on main. Nothing about the capability changed. Re-decide by the new date."
-    review_by: "2026-11-10"
+      - "REVIEW DEFERRED 2026-11-10 -> 2026-11-24 (reason): moved without re-deciding by an owner-approved agent PR (Mike, in chat, 2026-11-10: pilot week; re-decide after the Nov 16 pilot decision) so the lapsed date stops failing CI Gate on every open PR and on main. Nothing about the capability changed."
+      - "REVIEW DEFERRED 2026-11-24 -> 2026-12-08 (reason): moved without re-deciding by an owner-approved agent PR (Mike, in chat, 2026-11-20), ahead of its date, so it does not lapse when 2026-11-24 ends (UTC) and fail CI Gate on every open PR and on main. Nothing about the capability changed. Re-decide by the new date."
+      - "REVIEW DEFERRED 2026-12-08 -> 2026-12-22 (reason): moved without re-deciding by an agent PR prepared 2026-12-08 after the date lapsed at 00:00 UTC on 2026-12-09 and failed CI Gate on main and on every open PR; merged only on the owner's go (Mike). Nothing about the capability changed. Re-decide by the new date."
+    review_by: "2026-12-22"
 
   # =========================================================================
   - id: live_machine_state
@@ -371,8 +381,79 @@ capabilities:
       harness output to a technician.
     promotion_criteria:
       - "Do not enable in production. Revisit only if #3312 decides to keep rather than remove the path, AND a non-bench producer exists."
-    review_by: "2026-11-19"
+      - "REVIEW DEFERRED 2026-11-19 -> 2026-11-24 (reason): moved without re-deciding by an owner-approved agent PR (Mike, in chat, 2026-11-19) so the lapsed date stops failing CI Gate on every open PR and on main. Nothing about the capability changed: it stays off in every environment. Re-decide by the new date, with the records already due 2026-11-24."
+      - "REVIEW DEFERRED 2026-11-24 -> 2026-12-08 (reason): moved without re-deciding by an owner-approved agent PR (Mike, in chat, 2026-11-20), ahead of its date, so it does not lapse when 2026-11-24 ends (UTC) and fail CI Gate on every open PR and on main. Nothing about the capability changed. Re-decide by the new date."
+      - "REVIEW DEFERRED 2026-12-08 -> 2026-12-22 (reason): moved without re-deciding by an agent PR prepared 2026-12-08 after the date lapsed at 00:00 UTC on 2026-12-09 and failed CI Gate on main and on every open PR; merged only on the owner's go (Mike). Nothing about the capability changed. Re-decide by the new date."
+    review_by: "2026-12-22"
     notes: "Gate 11 API-consumer edge: mira-fault-detective is not deletion-safe while this exists."
+
+  # =========================================================================
+  - id: technician_observation_state
+    purpose: >-
+      Turn a technician-confirmed report ("seal leaking, observed at 09:10") into
+      one durable, asset-scoped observation plus a same-transaction outbox event,
+      project it at read time into reported machine state, and feed that state
+      to the asset-bound notebook chat. Mission 001 (#5088).
+    customer_outcome: >-
+      A technician reports what they saw without a PLC; the next technician on
+      that machine, and the next MIRA answer, see it with author, times and
+      verification status.
+    feature_flag: null   # hub TS flag MIRA_OBSERVATION_STATE — see notes
+    entrypoints:
+      - "mira-hub/src/app/api/equipment-notebooks/[id]/observations/route.ts"
+      - "mira-hub/src/app/api/equipment-notebooks/[id]/observations/preview/route.ts"
+      - "mira-hub/src/capabilities/observations/turn-context.ts"
+    consumers:
+      - "mira-hub/src/app/api/equipment-notebooks/[id]/chat/route.ts   # observed-state prompt section"
+      - "mira-hub/src/factorylm-ui/MachineObservations.tsx              # Machine state panel"
+    environments:
+      dev: unset
+      staging: "1"                          # Doppler factorylm/stg, observed 2026-12-03; configuration, not runtime acceptance
+      production: unset                     # key absent in Doppler factorylm/prd, observed 2026-12-03
+    state: blocked
+    owner: null
+    owner_missing: >-
+      Mike must name the runtime/promotion owner. BRAVO Codex 01a2342b owns only
+      the registry/evidence replacement confirmed in #5088 comment 7369484488.
+    ci_jobs:
+      - notebook-event-outbox-pg   # observations.integration.test.ts on real Postgres
+    required_checks: []
+    evidence:
+      - path: docs/architecture/convergence/units/evidence/capability-closure/technician-observation-state-2026-12-03.md
+        observed_at: "2026-12-03"
+        note: >-
+          Blocked closure disposition: reconciles the official 2026-11-07
+          staging trace with current read-only flag and health observations.
+          Not current observation-flow, second-technician or device acceptance.
+    blocker: "https://github.com/Mikecranesync/MIRA/issues/5088"
+    rollback: >-
+      Owner-approved rollback sets MIRA_OBSERVATION_STATE to 0 and redeploys
+      through the staging workflow. The off contract is observations 404 and
+      no observed-state chat section. This registry task did not exercise rollback.
+    reason: >-
+      Re-decided 2026-12-03 under the confirmed registry-only replacement claim.
+      Official #5088 comment 6703162052 records migration 113 applied to staging,
+      flag 1, and a public-route observation/readback/later-answer trace at
+      d90b6d225 on 2026-11-07; the former never-enabled account was stale.
+      Current Doppler staging still reads 1, but configuration and public health
+      do not prove the current runtime flag, schema or observation flow.
+      Closure is blocked on named runtime ownership, current-release acceptance,
+      independently authenticated second-technician readback and physical-device
+      evidence. This decision neither promotes feature state nor turns staging off.
+    promotion_criteria:
+      - "Mike names the runtime/promotion owner and the owner re-observes the deployed flag, migration/schema and current-release observation flow."
+      - "Current-release staging acceptance includes independently authenticated second-technician readback and a later answer carrying observedState; the historical trace alone is insufficient."
+      - "Customer acceptance on a physical device (Level 3), not local tests alone."
+    notes: >-
+      The expired 2026-12-01 review was resolved by this explicit blocked
+      disposition, not a date extension or rule acknowledgement. Existing rules
+      require a reason for blocked records, not a recurring review_by; re-open
+      when the owner and promotion evidence above exist. Dev/prd flag keys were
+      absent and staging was 1 in the 2026-12-03 Doppler read; no flag was changed.
+      Gate flag is MIRA_OBSERVATION_STATE ("1"/"true" = on), read at call time in
+      mira-hub/src/capabilities/observations/flag.ts. Recorded in notes, not
+      feature_flag, because tools/capability_closure.py scans Python modules
+      only (code_flag_defaults) and would report a TypeScript flag as missing.
 
   # =========================================================================
   - id: nameplate_identification
@@ -410,7 +491,10 @@ capabilities:
       - "A confirmation-gated flow so identity is proposed, never asserted."
       - "tests/test_nameplate_e2e.py enumerated in a named CI job (currently --ignore'd)."
       - "REVIEW DEFERRED 2026-10-19 -> 2026-11-10 (reason): moved without re-deciding by an owner-approved agent PR (Mike, in chat, 2026-10-14) so the date does not lapse at UTC midnight and fail CI Gate on every open PR and on main. Nothing about the capability changed. Re-decide by the new date."
-    review_by: "2026-11-10"
+      - "REVIEW DEFERRED 2026-11-10 -> 2026-11-24 (reason): moved without re-deciding by an owner-approved agent PR (Mike, in chat, 2026-11-10: pilot week; re-decide after the Nov 16 pilot decision) so the lapsed date stops failing CI Gate on every open PR and on main. Nothing about the capability changed."
+      - "REVIEW DEFERRED 2026-11-24 -> 2026-12-08 (reason): moved without re-deciding by an owner-approved agent PR (Mike, in chat, 2026-11-20), ahead of its date, so it does not lapse when 2026-11-24 ends (UTC) and fail CI Gate on every open PR and on main. Nothing about the capability changed. Re-decide by the new date."
+      - "REVIEW DEFERRED 2026-12-08 -> 2026-12-22 (reason): moved without re-deciding by an agent PR prepared 2026-12-08 after the date lapsed at 00:00 UTC on 2026-12-09 and failed CI Gate on main and on every open PR; merged only on the owner's go (Mike). Nothing about the capability changed. Re-decide by the new date."
+    review_by: "2026-12-22"
 
   # =========================================================================
   - id: photo_ocr_evidence
@@ -427,16 +511,18 @@ capabilities:
     environments:
       dev: unset
       staging: unset
-      production: unset
-    state: deployed_disabled
+      production: "1"                       # corrected 2026-12-09: PHOTO_OCR_ENABLED=1 in factorylm/prd, observed 2026-12-09 with `doppler secrets get` (value read from the secret store; the running container's environment was not read); forwarded by docker-compose.saas.yml to mira-ask and mira-hub. The record said unset. Staging is still unset, so this went to production without a staging step. The EVID-4 live proof is NOT recorded
+    state: production_enabled   # corrected 2026-12-09 from deployed_disabled to match the production switch; enabled is NOT proven (see promotion_criteria) and there is still no owner
     owner: null
     owner_missing: "No owner assigned. #3430 (the implementation) is merged; promotion still needs an owner to flip the flag and run the live proof below."
     ci_jobs: []
     required_checks: []
     evidence:
       - path: mira-bots/tests/test_ask_api_ocr_extract.py
+        recorded_at: "2026-08-27"  # Registry history (commit 36faa5aeb1), not a new observation. Offline tests only; not a live proof.
         note: "13 offline cases: every degradation path returns available:false, never 500; quality math."
       - path: mira-hub/src/app/api/files/__tests__/upload-photo-ocr.test.ts
+        recorded_at: "2026-08-27"  # Registry history (commit 36faa5aeb1), not a new observation. Offline tests only; not a live proof.
         note: "8 route cases: OCR text rides the ordinary ingestTextToNode writer against the photo's own file row; flag-off parity."
     rollback: "Set PHOTO_OCR_ENABLED=0 (both services) — photos revert to viewable-only; already-indexed OCR chunks stay citable."
     reason: >-
@@ -456,7 +542,7 @@ capabilities:
       - "PHOTO_OCR_ENABLED=1 in Doppler factorylm/prd for mira-ask AND mira-hub; deploy services=mira-ask,mira-hub."
       - "One real spec-table photo -> [1] citation whose file opens the photograph, on prod (server-side proof acceptable)."
       - "mira-ask RSS under the 1536m cap during OCR observed once (tesseract is light; confirm, don't assume)."
-    review_by: "2026-12-15"
+    review_by: "2026-12-23"   # moved 2026-12-09 from 2026-12-15, kept short: run the EVID-4 live proof and name an owner, or set PHOTO_OCR_ENABLED=0 in factorylm/prd
 
   # =========================================================================
   - id: machine_memory_observer_cv101
@@ -508,7 +594,8 @@ capabilities:
     promotion_criteria:
       - "Mike sets MACHINE_MEMORY_OBSERVER_ENABLED=1, _ASSET_ID, _EMAIL/_PASSWORD in Doppler prd; redeploy dogfood worker+beat via deploy-vps.yml."
       - "series.json: consecutive_days >= 7, defects == [], real_fault_window_with_rows == true."
-    review_by: "2026-11-10"
+      - "REVIEW DEFERRED 2026-12-08 -> 2026-12-22 (reason): moved without re-deciding by an agent PR prepared 2026-12-08 after the date lapsed at 00:00 UTC on 2026-12-09 and failed CI Gate on main and on every open PR; merged only on the owner's go (Mike). Nothing about the capability changed. Re-decide by the new date."
+    review_by: "2026-12-22"
     notes: >-
       Workstream C of docs/prd/2026-08-29-technician-beta-recovery-prd.md (PR #3486).
       REVIEW DEFERRED 2026-10-01 -> 2026-10-14: the 2026-09-30 date lapsed at UTC
@@ -518,6 +605,11 @@ capabilities:
       REVIEW DEFERRED 2026-10-14 -> 2026-11-10: moved without re-deciding by an
       owner-approved agent PR (Mike, in chat, 2026-10-14) so the date does not lapse
       at UTC midnight and fail CI Gate on every PR. Re-decide by the new date.
+      REVIEW DEFERRED 2026-11-10 -> 2026-11-24: moved without re-deciding by an
+      owner-approved agent PR (Mike, in chat, 2026-11-10: pilot week; re-decide
+      after the Nov 16 pilot decision) so the lapsed date stops failing CI Gate on
+      every open PR and on main. Nothing about the capability changed.
+      REVIEW DEFERRED 2026-11-24 -> 2026-12-08 (reason): moved without re-deciding by an owner-approved agent PR (Mike, in chat, 2026-11-20), ahead of its date, so it does not lapse when 2026-11-24 ends (UTC) and fail CI Gate on every open PR and on main. Nothing about the capability changed. Re-decide by the new date.
 
 # ---------------------------------------------------------------------------
 # Gate flags deliberately NOT tracked as product capabilities. Each needs a
@@ -585,9 +677,12 @@ capabilities:
       - "Enable in production for the supervised mike-pilot Pixel run; record device, build, backend SHA, time, outcome."
       - "GS10-20P5 positive and Harrington negative both pass on the phone; disable on any failure."
       - "Then: whole-manual preference when the OEM splits chapters (GS10 still lands on a chapter); free-tier vs OpenAI judge benchmark (later evaluation)."
-    review_by: "2026-11-10"
+      - "REVIEW DEFERRED 2026-12-08 -> 2026-12-22 (reason): moved without re-deciding by an agent PR prepared 2026-12-08 after the date lapsed at 00:00 UTC on 2026-12-09 and failed CI Gate on main and on every open PR; merged only on the owner's go (Mike). Nothing about the capability changed. Re-decide by the new date."
+    review_by: "2026-12-22"
     notes: >-
       Review date moved 2026-10-10 -> 2026-11-10 without re-deciding (PROPOSED by the land-the-queue agent 2026-10-11; awaiting Mike, gate G2 — the 10-10 expiry turned Capability Closure Registry + Eval Offline red on every PR); re-decide at the next Gate sitting.
+      REVIEW DEFERRED 2026-11-10 -> 2026-11-24 (reason): moved without re-deciding by an owner-approved agent PR (Mike, in chat, 2026-11-10: pilot week; re-decide after the Nov 16 pilot decision) so the lapsed date stops failing CI Gate on every open PR and on main. Nothing about the capability changed.
+      REVIEW DEFERRED 2026-11-24 -> 2026-12-08 (reason): moved without re-deciding by an owner-approved agent PR (Mike, in chat, 2026-11-20), ahead of its date, so it does not lapse when 2026-11-24 ends (UTC) and fail CI Gate on every open PR and on main. Nothing about the capability changed. Re-decide by the new date.
       Previously moved 2026-09-26 -> 2026-10-10 without re-deciding (owner-authorized by Mike, 2026-09-27 ~00:45Z, to unblock the merge queue).
       Slice 1 of docs/plans/2026-08-26-technician-copilot-prd-phase0-audit.md (PR #3411).
 
@@ -619,10 +714,10 @@ capabilities:
       - "mira-hub/db/migrations/101_notebook_manual_acquisition_revoke_trigger.sql   # identity change revokes auto-enabled manuals atomically"
       - "mira-hub/db/migrations/102_notebook_manual_acquisition_revoke_spares_confirmed.sql   # the revocation never touches a technician-confirmed manual"
     environments:
-      dev: unset
-      staging: "1"                          # Doppler factorylm/stg, observed 2026-10-13 (MIRA_NOTEBOOK_CANDIDATE_ACQUISITION=1 too)
-      production: unset                     # unset in factorylm/prd AND not forwarded by docker-compose.saas.yml (#4406)
-    state: staging_enabled
+      dev: unset                            # code default ON since 2026-11-07 (only an exact 0 turns it off)
+      staging: "1"                          # Doppler factorylm/stg, observed 2026-10-13; compose default now 1
+      production: "1"                       # Doppler factorylm/prd set 2026-11-07 (run 42366020785); compose default now 1
+    state: production_enabled   # corrected 2026-12-09 from staging_enabled: environments.production has read "1" since 2026-11-07 (run 42366020785) and both MIRA_NOTEBOOK_MANUAL_ACQUISITION and MIRA_NOTEBOOK_CANDIDATE_ACQUISITION still read 1 in factorylm/prd, observed 2026-12-09 with `doppler secrets get` (value read from the secret store; the running container's environment was not read)
     reason: >-
       New in #4075 slice 2. Enabled in staging (the record said unset until
       2026-10-13 — #4406). Production stays off: the flag is unset in
@@ -630,6 +725,16 @@ capabilities:
       so setting Doppler alone would not turn it on. The nameplate-scan confirm
       route searches regardless of this flag; the flag gates the create-time
       trigger and the notebook-chat fallback/candidate takeover.
+      Re-decided 2026-10-28 when the 2026-10-27 review lapsed: the owner's
+      disposition is OFF in production until the staging promotion criteria
+      below pass and #4400/#4401 are re-probed on staging. The record stays
+      staging_enabled; production stays unset. The first five free 30-day
+      pilots run on manuals the customer uploads, so this capability is not
+      part of the pilot offer. The environment values above are the
+      2026-10-13 snapshot and were NOT re-read for this re-decision. The next
+      review falls after the first pilot window: re-read the flag in staging
+      and production, then promote, defer or retire it. The promotion
+      criteria below are unchanged.
     owner: "Mike Harper"
     ci_jobs:
       - mira-hub-unit        # notebook-manual-acquisition + chat-flight-recorder + create-starts-manual-acquisition suites
@@ -639,8 +744,10 @@ capabilities:
       - "https://github.com/Mikecranesync/MIRA/pull/4540"   # same walk: Bihl+Wiedemann plant designator =EQU+96 -A57 read as catalog number -> rejected
       - "https://github.com/Mikecranesync/MIRA/issues/4406"   # staging probe 2026-10-13 (Hub a40eb52a0): GE Fanuc IC752DPA062A completed with a junk candidate (#4400); Emerson IC752DPA062A 'unavailable' 3/3 (#4401)
     rollback: >-
-      Set MIRA_NOTEBOOK_MANUAL_ACQUISITION=0 (or unset) in Doppler and redeploy
-      mira-hub. The column is additive and nullable; code fails open without it.
+      Set MIRA_NOTEBOOK_MANUAL_ACQUISITION=0 in Doppler and redeploy mira-hub
+      (unset is ON since 2026-11-07 — the photo builds the notebook; the tenant
+      allowlist and MIRA_NOTEBOOK_CANDIDATE_ACQUISITION were removed). The
+      column is additive and nullable; code fails open without it.
     blocker: >-
       Production: the finder still surfaced a junk "possible manual" (#4400) and
       reported a deadline overrun as an outage (#4401) on the 2026-10-13 staging
@@ -651,7 +758,7 @@ capabilities:
       - "Staging: set the flag after 100 is applied; scan SMC VQ1000-FPG and STEPPERONLINE MG17 notebooks; record the packet manual_acquisition states."
       - "Staging: #4400 and #4401 fixed and re-probed on staging (GE Fanuc and Emerson IC752DPA062A end in an honest result, not a junk candidate or 'unavailable')."
       - "Production: owner decision after the staging walk and the #4102 human-readiness run; compose passthrough added first (#4406)."
-    review_by: "2026-10-27"
+    review_by: "2026-12-23"   # moved 2026-12-09 from 2026-12-15, kept short: the promotion criteria below were written for staging and are not all evidenced for production
     notes: >-
       Pairs with manual_discovery_judge: without the judge, discovery can return
       an unrelated PDF (2026-09-29 probe: a bioRxiv paper for an MG17 gearbox);
@@ -674,10 +781,23 @@ capabilities:
       - "mira-hub/src/app/api/equipment-notebooks/[id]/chat/route.ts   # notebook chat retrieval"
     environments:
       dev: unset
-      staging: "1"                          # Doppler factorylm/stg, set 2026-10-21; forwarded by docker-compose.staging-vps.yml (#4557)
+      staging: "0"                          # Doppler factorylm/stg, set 1 on 2026-10-21, set 0 on 2026-11-03 (owner decision, #5138); forwarded by docker-compose.staging-vps.yml (#4557)
       production: unset                     # not forwarded by docker-compose.saas.yml
-    state: staging_enabled
+    state: deployed_disabled
     reason: >-
+      Turned off in staging 2026-11-03 (owner decision on tracker #5138). The
+      flag-on path keeps its own IDF-sum scorer and skips the rare-term lane,
+      per-pass normalisation, cover-word exclusion and IDF-cover rerank that
+      #4979 added to the default path (manual-rag.ts, flag-off only). Zero-token
+      replay of 30 real failing staging turns at main dd2cc10fb (a regression
+      set, not a quality benchmark): default path 24/30 answer pages in the top
+      6, flag on 18/30 (six losses, no gains). Staging's lexical path now
+      matches production. Hybrid retrieval was also turned off in staging later
+      on 2026-11-03 (same tracker), leaving the cross-encoder rerank as the only
+      staging-only retrieval switch. The flag guard
+      mira-hub/src/lib/__tests__/notebook-retrieval-flag-guard.test.ts fails if
+      this record says "1" in staging or production while the flag still skips
+      production passes. Earlier history follows.
       New in #4513. Gate 1 (77-question local harness, pre-registered in the
       spec) passed: top 6 54->70, McNemar p=0.0009, top 1 31->42, p95 220 ms.
       Gate 2 retrieval half passed (unseen 36->48). Gate 3 staging A/B (2026-10-21,
@@ -702,7 +822,65 @@ capabilities:
     promotion_criteria:
       - "Refusals: unanswerable questions refuse no worse than with the flag off (2026-10-21 staging: 6/7 vs 7/7 by answer text — not met; #4572)."
       - "Production: owner decision after the staging walk."
-    review_by: "2026-11-17"
+      - "REVIEW DEFERRED 2026-11-17 -> 2026-11-24 (reason): moved without re-deciding by an owner-approved agent PR (Mike, in chat, 2026-11-18: resolve #5138 and verify required CI checks) so the lapsed date stops failing CI Gate on every open PR and on main. Nothing about the capability changed: staging stays 0, production unset. Re-decide by the new date, with the seven records already due 2026-11-24."
+      - "REVIEW DEFERRED 2026-11-24 -> 2026-12-08 (reason): moved without re-deciding by an owner-approved agent PR (Mike, in chat, 2026-11-20), ahead of its date, so it does not lapse when 2026-11-24 ends (UTC) and fail CI Gate on every open PR and on main. Nothing about the capability changed. Re-decide by the new date."
+      - "REVIEW DEFERRED 2026-12-08 -> 2026-12-22 (reason): moved without re-deciding by an agent PR prepared 2026-12-08 after the date lapsed at 00:00 UTC on 2026-12-09 and failed CI Gate on main and on every open PR; merged only on the owner's go (Mike). Nothing about the capability changed. Re-decide by the new date."
+    review_by: "2026-12-22"
+
+  - id: notebook_query_rewrite
+    purpose: >-
+      Restate the technician's message in the manual's own vocabulary (section
+      titles, parameter names, normalised fault codes) with the cascade's lead
+      model before notebook retrieval, and add that restatement as ONE extra OR
+      lexical variant. The technician's words still lead; the rewrite only adds
+      candidates and synonyms.
+    customer_outcome: >-
+      A forum-style question ("drive trips when the belt loads up, no fault on
+      the keypad") reaches the manual page that calls it "Current Limit" or
+      "Overcurrent" more often than a word match alone can manage.
+    # The Hub reads NOTEBOOK_QUERY_REWRITE (TypeScript). feature_flag is omitted
+    # because tools/capability_closure.py discovers flags in Python only.
+    entrypoints:
+      - "mira-hub/src/capabilities/query-rewrite.ts   # rewriteForManualSearch(): prompt, caps, fail-open"
+      - "mira-hub/src/lib/manual-rag.ts                # retrieveNodeChunks({ rewrittenQuery }) adds the OR variant"
+    consumers:
+      - "mira-hub/src/app/api/equipment-notebooks/[id]/chat/route.ts   # notebook chat retrieval; trace attr mira.retrieval.query_rewrite"
+    environments:
+      dev: unset
+      staging: unset                        # new flag; forwarded by docker-compose.staging-vps.yml, not yet set in Doppler factorylm/stg
+      production: unset                     # forwarded by docker-compose.saas.yml, not set in factorylm/prd
+    state: deployed_disabled
+    reason: >-
+      Owner decision 2026-10-30 (Mike: "ship rewrite-only, flagged") after the
+      T-1 query-rewrite round. Pre-registered held-out measurement on 42 real
+      forum posts nothing was tuned on: 12 -> 15 right pages in the top 5
+      (28.6% -> 35.7%); oem-index 86 -> 93; oem-fault 137 -> 136; t4-77 69 -> 67
+      (top-6 unchanged, top-1 46 -> 49). The T-1 bar (#4875 row 5, Wilson LB
+      >= 70%) is NOT met by this layer — T-1 stays NO-GO. The pre-registered
+      arm that paired the rewrite with the vector lane reached 19/42 but lost
+      oem-fault 137 -> 128 and oem-index 86 -> 70, so only the rewrite ships.
+      Cost ~ $0.0004 per message (gpt-5.4-mini, inside openAiRunBudget), ~1 s
+      overlapped with the notebook loads.
+    owner: "Mike Harper"
+    ci_jobs:
+      - mira-hub-unit        # query-rewrite + manual-rag (rewrittenQuery variant) suites
+    required_checks: []
+    evidence:
+      - "docs/evals/2026-10-30-t1-query-rewrite/RESULTS.md"
+      - "docs/evals/2026-10-30-t1-query-rewrite/PREREGISTRATION.md"
+    rollback: >-
+      Unset NOTEBOOK_QUERY_REWRITE (or set anything other than 1) and redeploy
+      mira-hub. Flag off makes no model call and leaves retrieval byte-identical
+      to #4979.
+    blocker: null
+    acknowledged_rules: []
+    promotion_criteria:
+      - "Staging: set the flag in factorylm/stg; one notebook walk with a forum-style question shows mira.retrieval.query_rewrite=ran and a cited answer; refusals on unanswerable questions no worse than flag off."
+      - "Production: owner decision after the staging walk; spend visible in the OpenAI run-budget log."
+    review_by: "2027-01-15"   # moved 2026-12-09 from 2026-12-15: NOTEBOOK_QUERY_REWRITE still unset in factorylm/stg and factorylm/prd (observed 2026-12-09 with `doppler secrets get` (value read from the secret store; the running container's environment was not read)); staging walk not run
+    notes: >-
+      Any change to QUERY_REWRITE_PROMPT, the model, or the token cap reopens
+      the measurement above — the numbers belong to that exact prompt.
 
   - id: guided_troubleshooting
     purpose: >-
@@ -748,7 +926,53 @@ capabilities:
     promotion_criteria:
       - "Staging: three complete technician workflows at phone size on staging with screenshots."
       - "Production: owner decision."
-    review_by: "2026-11-21"
+      - "REVIEW DEFERRED 2026-11-21 -> 2026-11-24 (reason): moved without re-deciding by an owner-approved agent PR (Mike, in chat, 2026-11-19), three days ahead of its date, so it does not lapse at UTC midnight on 2026-11-21 and fail CI Gate on every open PR while work is in review. Nothing about the capability changed: staging and production settings are as recorded above. Re-decide by the new date, with the records already due 2026-11-24."
+      - "REVIEW DEFERRED 2026-11-24 -> 2026-12-08 (reason): moved without re-deciding by an owner-approved agent PR (Mike, in chat, 2026-11-20), ahead of its date, so it does not lapse when 2026-11-24 ends (UTC) and fail CI Gate on every open PR and on main. Nothing about the capability changed. Re-decide by the new date."
+      - "REVIEW DEFERRED 2026-12-08 -> 2026-12-22 (reason): moved without re-deciding by an agent PR prepared 2026-12-08 after the date lapsed at 00:00 UTC on 2026-12-09 and failed CI Gate on main and on every open PR; merged only on the owner's go (Mike). Nothing about the capability changed. Re-decide by the new date."
+    review_by: "2026-12-22"
+  - id: technician_work_packet
+    purpose: >-
+      Turn an authorized, supported equipment manual (today: CAT Pumps data sheets and service manuals) plus a
+      technician's typed work order into a draft work packet on the equipment notebook (#4982): parts, kits,
+      steps, tools, torque values and the manual's own cautions, each labelled verified / proposed / unknown
+      with page and line sources, editable on the phone and printed to PDF. Zero model calls. Unsupported or
+      incomplete inputs refuse with a named reason instead of producing a packet.
+    customer_outcome: >-
+      A technician confirms the pump and the manual revisions in hand, describes the job, and leaves with a
+      sourced, editable draft packet that says plainly what the manual does not cover.
+    # The Hub reads NOTEBOOK_WORK_PACKET (TypeScript). feature_flag is omitted
+    # because tools/capability_closure.py discovers flags in Python only.
+    entrypoints:
+      - "mira-hub/src/app/api/equipment-notebooks/[id]/work-packet/route.ts   # GET availability, POST draft"
+      - "mira-hub/src/capabilities/work-packet/draft.ts   # deterministic draft + verifyPacket"
+      - "mira-hub/src/capabilities/work-packet/catpumps-service-manual.ts   # CAT Pumps service-manual parser"
+    consumers:
+      - "mira-hub/src/factorylm-ui/WorkPacketPanel.tsx   # notebook panel, mounted by hub-host.tsx"
+    environments:
+      dev: unset
+      staging: "1"                          # corrected 2026-12-09: NOTEBOOK_WORK_PACKET=1 in factorylm/stg, observed 2026-12-09 with `doppler secrets get` (value read from the secret store; the running container's environment was not read); forwarded by docker-compose.staging-vps.yml (the earlier "not forwarded" note was stale). Phone-size walks are NOT recorded
+      production: unset                     # not forwarded by docker-compose.saas.yml
+    state: staging_enabled   # corrected 2026-12-09 from deployed_disabled to match the staging switch; the staging promotion criterion below is NOT yet evidenced
+    reason: >-
+      #4982. Draft-only; work orders are never persisted or sent to a CMMS. Staging enablement needs the
+      compose forward plus phone-size walks; this record moves to staging_enabled with that evidence.
+    owner: "Mike Harper"
+    ci_jobs:
+      - mira-hub-unit
+    required_checks: []
+    evidence:
+      - "mira-hub/src/capabilities/work-packet/__tests__/draft.test.ts"
+      - "mira-hub/src/capabilities/__tests__/work-packet-route.test.ts"
+    rollback: >-
+      Unset NOTEBOOK_WORK_PACKET (or set anything other than 1) and redeploy mira-hub: the route returns
+      404 and the panel renders nothing. Nothing is stored server-side.
+    blocker: >-
+      Staging: compose forward and the technician walks. Production: owner decision after them.
+    acknowledged_rules: []
+    promotion_criteria:
+      - "Staging: supported, incomplete and unsupported walks at phone size with screenshots and a printed PDF."
+      - "Production: owner decision after the five-technician trial."
+    review_by: "2026-12-23"   # moved 2026-12-09 from 2026-12-15, kept short: record the staging walks, or turn the staging switch off
   - id: unified_ui_shell
     purpose: >-
       Shared FactoryLM presentation shell (design tokens, interaction
@@ -872,9 +1096,12 @@ capabilities:
       - "Deploy and prove the exact Hub /v3 release (#3879), then prove one persisted thread phone -> web -> phone (#3882)."
       - "Make /v3 the authenticated default only with a tested legacy recovery path (#3880); public demo proof remains separate (#3883)."
       - "REVIEW 2026-09-20 -> 2026-09-27 (reason): #3839/#3875 connect and exercise Hub /v3 on main, so the record was re-decided rather than date-bumped. Production, current Pixel release (#3881), cross-surface continuity (#3882), and default cutover (#3880) remain open. Re-decide after exact-release evidence; do not extend again as a date-only fix."
-    review_by: "2026-11-10"
+      - "REVIEW DEFERRED 2026-12-08 -> 2026-12-22 (reason): moved without re-deciding by an agent PR prepared 2026-12-08 after the date lapsed at 00:00 UTC on 2026-12-09 and failed CI Gate on main and on every open PR; merged only on the owner's go (Mike). Nothing about the capability changed. Re-decide by the new date."
+    review_by: "2026-12-22"
     notes: >-
       Review date moved 2026-10-10 -> 2026-11-10 without re-deciding (PROPOSED by the land-the-queue agent 2026-10-11; awaiting Mike, gate G2 — the 10-10 expiry turned Capability Closure Registry + Eval Offline red on every PR); re-decide at the next Gate sitting.
+      REVIEW DEFERRED 2026-11-10 -> 2026-11-24 (reason): moved without re-deciding by an owner-approved agent PR (Mike, in chat, 2026-11-10: pilot week; re-decide after the Nov 16 pilot decision) so the lapsed date stops failing CI Gate on every open PR and on main. Nothing about the capability changed.
+      REVIEW DEFERRED 2026-11-24 -> 2026-12-08 (reason): moved without re-deciding by an owner-approved agent PR (Mike, in chat, 2026-11-20), ahead of its date, so it does not lapse when 2026-11-24 ends (UTC) and fail CI Gate on every open PR and on main. Nothing about the capability changed. Re-decide by the new date.
       Previously moved 2026-09-27 -> 2026-10-10 without re-deciding (owner-authorized by Mike, 2026-09-27 ~00:45Z, to unblock the merge queue).
       Do not create a second capability registry for UI cutover state — this
       record is the ONE capability-closure entry for the unified shell
@@ -883,6 +1110,314 @@ capabilities:
       not claim branch-protection settings cannot drift. Legacy presentation freeze/enforcement state lives in
       docs/architecture/convergence/REGISTRY.yaml (mira-web-legacy-ui,
       mira-hub-legacy-ui, mira-mobile-legacy-ui), not here.
+
+  # =========================================================================
+  - id: pilot_access
+    purpose: >-
+      Approval-required pilot signup (first cohort: 5 approved organizations)
+      plus a concurrency-safe 5-seat-per-org cap, fixing Codex #4664 findings
+      F1 (overbooking under concurrent invites), F2 (pilot-or-not derived from
+      an ephemeral status instead of durable tenant state), and F4 (resending
+      an invite consuming a second seat) from #4768.
+    customer_outcome: >-
+      A buyer who signs up lands on /pending-approval instead of straight into
+      a trial; once Mike approves their organization into the 5-org cohort,
+      they and up to 4 invited crew get a 30-day pilot window that tracks the
+      organization's approval date, not each person's own signup date.
+    # TypeScript-only flag (mira-hub). feature_flag omitted — tools/capability_closure.py
+    # discovers flags in Python only (same convention as notebook_manual_acquisition,
+    # notebook_lexical_idf, and every other TS-hub-flag record in this file).
+    entrypoints:
+      - "mira-hub/src/capabilities/pilot-access.ts"
+      - "mira-hub/src/app/(hub)/api/admin/pilots/[tenantId]/approve/route.ts"
+      - "mira-hub/src/app/(hub)/api/admin/pilots/[tenantId]/end/route.ts"
+    consumers:
+      - "mira-hub/src/lib/users.ts                 # ensureUserAndTenant (signup), ensureInvitedUser (crew expiry + seat redemption)"
+      - "mira-hub/src/app/api/team/route.ts        # POST invite -> reservePilotSeat"
+    schema:
+      - "mira-hub/db/migrations/107_pilot_access.sql"
+    environments:
+      dev: unset
+      staging: "1"                          # Doppler factorylm/stg since 2026-10-29 00:43Z; deploy-staging run 40795964549 at a051e322b (v3.427.7); retrieval-acceptance run 40796565813 PASS with the gate on
+      production: "1"                       # Doppler factorylm/prd since 2026-10-29 00:13Z; live at c65594ce3 (v3.427.6, deploy-vps run 40793822824); controlled signup 2026-10-29 read pending
+    state: production_enabled
+    owner: "Mike Harper"
+    ci_jobs:
+      - mira-hub-unit        # pilot-access.test.ts + users-pilot-approval.test.ts + the pre-existing users-pilot/users-invites suites (regression)
+    required_checks: []
+    evidence:
+      # Settled against a throwaway local postgres:16 before this file was
+      # added (mira-hub-migrations.md rule 8); applied + re-applied idempotently.
+      - "mira-hub/db/migrations/107_pilot_access.sql"
+      # Real-Postgres proof: concurrent approvals at 4/5 active orgs resolve to
+      # exactly one winner; concurrent invites at 4/5 occupied seats resolve to
+      # exactly one winner; redeeming a seat never frees it for a 6th reservation.
+      - "mira-hub/src/capabilities/__tests__/pilot-access.integration.test.ts"
+      - "https://github.com/Mikecranesync/MIRA/issues/4878"
+      - "https://github.com/Mikecranesync/MIRA/issues/4768"
+      - "https://github.com/Mikecranesync/MIRA/pull/4664#issuecomment-6397466915   # Codex F1/F2/F4 findings this record fixes"
+    rollback: >-
+      Delete MIRA_PILOT_APPROVAL_REQUIRED from Doppler factorylm/prd and
+      redeploy the same release through deploy-vps.yml (the hub reads it at
+      container start via docker-compose.saas.yml). That stops NEW signups
+      being held, but does NOT release applicants already held: middleware
+      redirects hub_users.status 'pending' to /pending-approval regardless of
+      the flag. To release them, in one scoped statement:
+      UPDATE hub_users SET status = 'trial', trial_expires_at = NOW() +
+      INTERVAL '30 days', updated_at = NOW() WHERE status = 'pending' AND
+      tenant_id IN (SELECT id FROM hub_tenants WHERE pilot_status = 'pending');
+      then UPDATE hub_tenants SET pilot_status = NULL WHERE pilot_status =
+      'pending'. 30 days = PILOT_WINDOW_DAYS. The jwt callback
+      (refreshEntitlementClaims) re-reads status on the next session read and
+      re-issues the cookie middleware checks; a fresh sign-in also works.
+      Verify one released user's /api/auth/session reads status trial. The migration's
+      columns/table are additive; no schema to unwind.
+    reason: >-
+      On by owner decision 2026-10-28 (signup = pilot application; the
+      five-org cohort is enforced from here). Staging was gated after #4927
+      (PR #4928) taught the acceptance stranger to release its own throwaway
+      tenant. Verified with the flag on, staging 2026-10-28 and production
+      2026-10-29: a new signup's session reads status pending and /hub/, /v3/,
+      /api/me/, /api/assets/, /api/notebooks/ all 307 to /pending-approval/.
+      The production check left one pending test tenant
+      (85347bd4-ddfb-4452-ac7e-3ce7dcd11bff, gate-check-prod-*@example.com);
+      it holds no cohort slot (active orgs stayed 0) and must not be approved.
+    acknowledged_rules: []
+    promotion_criteria:
+      - "Staging walk not yet done: approve a real tenant through /api/admin/pilots/[tenantId]/approve, invite a 5th crew member, confirm the 409 on a 6th (needs a platform-admin session)."
+    review_by: "2027-01-15"   # moved 2026-12-09 from 2026-12-12: MIRA_PILOT_APPROVAL_REQUIRED still 1 in factorylm/stg and factorylm/prd (observed 2026-12-09 with `doppler secrets get` (value read from the secret store; the running container's environment was not read)); the staging walk in promotion_criteria is still not done
+    notes: >-
+      Session-refresh finding (spec item 5): the Hub's `jwt` NextAuth callback
+      re-reads status/trialExpiresAt from the DB on every session read
+      (session-entitlement.ts, #4664 F3) — but `middleware.ts` decodes the raw
+      session cookie directly and never runs that callback, and the guarded
+      `/pending-approval` page (mira-hub/src/app/(hub)/pending-approval/page.tsx)
+      already calls `signOut()` 1.5s after check-approval reports non-pending,
+      forcing a fresh sign-in. So in practice an approved owner DOES sign in
+      again today — by the existing page's own design, not by anything this
+      PR added or could change (that page is a guarded legacy-UI path).
+      Integration tests are local-only (no dedicated CI job runs
+      *.integration.test.ts outside beta-gate.yml's narrow allowlist — most
+      existing mira-hub integration suites share this, e.g.
+      users-invites.integration.test.ts, uploads.integration.test.ts).
+
+  # =========================================================================
+  - id: notebook_event_outbox_cmms_dispatch
+    purpose: >-
+      Make a technician's recorded fix (asset_fix_records, POST
+      /api/equipment-notebooks/[id]/fixes, the shipped "Record what fixed it"
+      action) ONE durable domain event in the same transaction
+      (notebook_domain_events, migration 111), and deliver it to the linked
+      Atlas work order as an attributed work-log note through a vendor-neutral
+      write contract with a delivery receipt and read-back verification.
+      Capability is negotiated per target at runtime: on the deployed Atlas
+      digest (no comment endpoint) the dispatcher reports `unsupported` and
+      retains the event; on Atlas >= v1.6.0 it appends one comment and reports
+      `verified_by_readback` only when the [MIRA:<event_id>] marker reads back
+      exactly once.
+    customer_outcome: >-
+      What a technician recorded in MIRA shows up once, attributed, on the
+      CMMS work order their planner already uses — or the record honestly says
+      it has not left the Hub and why.
+    # The Hub reads NOTEBOOK_EVENT_DISPATCH_ENABLED and
+    # NOTEBOOK_EVENT_DISPATCH_TENANTS (TypeScript); feature_flag is omitted
+    # because tools/capability_closure.py discovers flags in Python only.
+    entrypoints:
+      - "mira-hub/src/capabilities/cmms-dispatch/enqueue.ts     # enqueueFixRecordedEvent(): in-transaction event + delivery"
+      - "mira-hub/src/capabilities/cmms-dispatch/dispatcher.ts  # runDispatchTick(): SKIP LOCKED claim, lease, backoff, receipts"
+      - "mira-hub/src/lib/cmms/write-contract.ts                # vendor-neutral write contract (JSON twin: contracts/cmms-write-contract.v1.json)"
+      - "mira-hub/src/lib/cmms/atlas-write-provider.ts          # Atlas adapter, capability probe GET /comments/count/{id}"
+    consumers:
+      - "mira-hub/src/capabilities/fix-records.ts                        # insertFixRecord enqueues inside its transaction"
+      - "mira-hub/src/app/api/equipment-notebooks/[id]/fixes/route.ts    # additive per-record `delivery` state"
+      - "mira-hub/scripts/cmms-sync-worker.ts                            # second tick in the existing mira-cmms-sync worker"
+    environments:
+      dev: unset
+      staging: "true"                        # corrected 2026-12-09: NOTEBOOK_EVENT_DISPATCH_ENABLED=true and NOTEBOOK_EVENT_DISPATCH_TENANTS non-empty in factorylm/stg, observed 2026-12-09 with `doppler secrets get` (value read from the secret store; the running container's environment was not read); forwarded by docker-compose.staging-vps.yml. The record said unset. No verified_by_readback proof is recorded
+      production: unset                     # forwarded by docker-compose.saas.yml (default false / empty); not set in factorylm/prd
+    state: staging_enabled   # corrected 2026-12-09 from deployed_disabled to match the staging switch; the staging promotion criterion below is NOT yet evidenced
+    reason: >-
+      Owner directive 2026-10-31 (overnight mission #5020): ship the loop
+      foundation, enable only for a positively identified internal test
+      connection. Three independent switches must all be on before anything
+      leaves the Hub: the global flag, the tenant allowlist, and the tenant's
+      tenant_cmms_config.write_policy. Live Atlas delivery is BLOCKED by the
+      deployed Atlas image (backend digest 21c42377..., an upstream build from
+      2026-03-27 without CommentController); the dispatcher reports
+      `unsupported` there and the event is retained. The state becomes true at
+      the first deploy that carries this commit; until then the code is merged
+      but not running anywhere.
+    owner: "Mike Harper"
+    ci_jobs:
+      - mira-hub-unit               # write-provider-contract, client-comments, policy, fixes route + insert suites
+      - notebook-event-outbox-pg    # real-Postgres dispatcher suite (atomicity, two workers, RLS, ordering, poison, outcome_unknown)
+    required_checks: []
+    evidence:
+      - "docs/adr/0039-notebook-event-outbox-and-cmms-write-contract.md"
+      - "contracts/cmms-write-contract.v1.json"
+      - "mira-hub/src/lib/cmms/__tests__/write-provider-contract.test.ts"
+      - "mira-hub/src/capabilities/cmms-dispatch/__tests__/dispatcher.integration.test.ts"
+    rollback: >-
+      Unset NOTEBOOK_EVENT_DISPATCH_ENABLED (or set anything other than true)
+      and redeploy mira-cmms-sync: queued deliveries wait, nothing is deleted.
+      Code rollback via the release tag; schema stays (old code never reads
+      notebook_domain_events / notebook_event_deliveries / write_policy) — the
+      header of migration 111 carries the DROP statements if ever needed.
+    blocker: >-
+      Atlas comment endpoint absent at the deployed image digest (upstream
+      v1.6.0+ required). Owner action: advance the intelloop/atlas-cmms-backend
+      and -frontend digest pins in mira-cmms/docker-compose.yml and
+      docker-compose.staging-vps.yml; no Hub code change is needed afterwards.
+    acknowledged_rules: []
+    promotion_criteria:
+      - "Staging: Atlas pin >= v1.6.0; set the flag + allowlist for one internal test tenant in factorylm/stg; a recorded fix on that tenant reaches verified_by_readback with exactly one Atlas comment carrying its marker; a second save of the same fix writes nothing."
+      - "Production: owner decision after the staging walk; write policy configured per connection; no customer tenant allowlisted without their opt-in."
+    review_by: "2026-12-23"   # moved 2026-12-09 from 2026-12-15, kept short: run or record the staging read-back proof, or turn the staging switch off
+    notes: >-
+      The dispatcher never creates work orders, never PATCHes description,
+      feedback or tasks, and refuses a work order whose NeonDB row still has a
+      pending legacy push (CMMS_SYNC_ENABLED worker). Inbound CMMS changes are
+      not implemented beyond read-back + marker echo-prevention.
+
+  # =========================================================================
+  - id: equipment_first_navigation
+    purpose: >-
+      Equipment-first navigation in the Hub: browse and search the tenant's
+      equipment one server page at a time (/api/equipment-browser/*, #5602) and
+      ask about one exact component. Ask about resolves the row on the server
+      (409 stale_revision / selection_changed / component_retired, unmapped
+      no_link) and the checklist selects it through its existing selection path.
+      Shared navigator #5614 (frozen at 37445da9); Hub adapter + #5617 fixes in
+      PR B (feat/equipment-nav-hub-20261118).
+    customer_outcome: >-
+      A technician finds the drive or the MLC by browsing or searching the
+      plant, presses Ask about, and the next question is about exactly that
+      component; a record that changed elsewhere is refused with a notice, never
+      silently retried.
+    feature_flag: null   # hub TS flag MIRA_EQUIPMENT_NAV — see notes
+    entrypoints:
+      - "mira-hub/src/app/api/equipment-browser/   # children / search / resolve routes"
+      - "mira-hub/src/capabilities/equipment-browser/browser.ts"
+      - "packages/factorylm-ui/src/PagedEquipmentNavigator.tsx"
+      - "mira-hub/src/factorylm-ui/EquipmentNav.tsx"
+    consumers:
+      - "mira-hub/src/factorylm-ui/hub-host.tsx   # Find equipment panel in the notebook actions column"
+    environments:
+      dev: unset
+      staging: unset                        # forwarded by docker-compose.staging-vps.yml (default 0); Doppler factorylm/stg not yet set
+      production: unset                     # not forwarded by docker-compose.saas.yml
+    state: deployed_disabled
+    owner: null
+    owner_missing: "CHARLIE Claude component/UI lane (#5232); owner assigned at promotion (Mike)."
+    ci_jobs:
+      - mira-hub-unit   # equipment-source / equipment-pick / flag.route tests
+    required_checks: []
+    evidence: []
+    rollback: "n/a - off in every environment; flag off returns 404 and the Hub renders nothing."
+    reason: >-
+      Not deployed yet. Mike authorized (2026-11-19) forwarding MIRA_EQUIPMENT_NAV
+      in the staging compose only (default 0), the Doppler stg write and a staging
+      deploy; the production compose does not forward it, so production stays off.
+    promotion_criteria:
+      - "Mike authorizes forwarding MIRA_EQUIPMENT_NAV in docker-compose.staging-vps.yml, setting it in factorylm/stg, and a staging deploy."
+      - "Staging walk on the Galaxy Tab S9 FE: find the drive and the MLC by browse and by search, ask about each, reload and recover; stale-record and no_link negatives refuse with a notice."
+      - "#5617 F10-F13 stay closed on the deployed build."
+      - "REVIEW DEFERRED 2026-11-24 -> 2026-12-08 (reason): moved without re-deciding by an owner-approved agent PR (Mike, in chat, 2026-11-20), ahead of its date, so it does not lapse when 2026-11-24 ends (UTC) and fail CI Gate on every open PR and on main. Nothing about the capability changed. Re-decide by the new date."
+      - "REVIEW DEFERRED 2026-12-08 -> 2026-12-22 (reason): moved without re-deciding by an agent PR prepared 2026-12-08 after the date lapsed at 00:00 UTC on 2026-12-09 and failed CI Gate on main and on every open PR; merged only on the owner's go (Mike). Nothing about the capability changed. Re-decide by the new date."
+    review_by: "2026-12-22"
+    notes: >-
+      Gate flag is MIRA_EQUIPMENT_NAV ("1"/"true" = on), read at call time in
+      mira-hub/src/capabilities/equipment-browser/flag.ts. Recorded in notes, not
+      feature_flag, because tools/capability_closure.py scans Python modules only.
+      The navigator's #5617 F10-F13 tests (apps/factorylm-ui-lab
+      paged-equipment.test.tsx) run in the shared-ui job of
+      factorylm-ui-lab.yml, which this validator does not read (ci.yml only).
+
+  - id: redraft_step_support_shadow
+    purpose: >-
+      #6047 record-only: when a #5941 redraft (the one retry after the safety
+      judge called draft 1 unsafe) reaches the source-support check, run the
+      deterministic step-support rule (r3) on it and write the verdict, reason
+      codes and clause counts to the turn evidence packet. It never changes or
+      blocks an answer; nothing in the route reads the record.
+    customer_outcome: >-
+      None directly. It measures, on real staging redrafts, how often the rule
+      would stop a served redraft, so the owner can decide on enforcement with
+      a real rate instead of the offline corpus alone. The check runs in the
+      request, before the answer is sent, only on a turn that had a redraft. Its
+      time is bounded by the adapter's size limits (redraft 3,000 characters,
+      identity 600, question 4,000; an input over one is recorded as
+      error/budget and the rule is not run). Measured 2026-11-28 on one
+      development machine: a real staging redraft takes about 0.3 ms; across 23
+      constructed worst-case inputs at the limits the slowest single call took
+      98 ms and the slowest median was 87 ms.
+    # The Hub reads NOTEBOOK_REDRAFT_STEP_SUPPORT (TypeScript; only the exact
+    # value "shadow" is on). feature_flag is omitted because
+    # tools/capability_closure.py discovers flags in Python only.
+    entrypoints:
+      - "mira-hub/src/capabilities/redraft-step-support.ts          # stepSupportGaps(): the r3 rule (port of the reviewed prototype)"
+      - "mira-hub/src/capabilities/redraft-step-support-shadow.ts   # redraftStepSupportMode() + shadowRedraftStepSupport(): never throws; size limits SHADOW_MAX_ANSWER_CHARS / _IDENTITY_CHARS / _QUESTION_CHARS"
+    consumers:
+      - "mira-hub/src/app/api/equipment-notebooks/[id]/chat/route.ts   # answer_gate.safety_outcome.semantic_redraft_step_support_shadow on the packet, plus mira.redraft_step_support_shadow.{verdict,rule} on the answer-gate span; record-only"
+      - "tools/qa/redraft_step_support_rate.py   # offline report over saved turn packets: of N served redrafts with a conclusive record, K would be stopped"
+    environments:
+      dev: unset
+      staging: unset   # NOT observed, compose default is shadow: docker-compose.staging-vps.yml forwards the flag with default "shadow", so the check turns ON in staging at the next staging deploy. Not observed on a deployed build. Doppler factorylm/stg was not read for this change; a non-empty value set there overrides the default.
+      production: unset                     # docker-compose.saas.yml forwards it with default "off"; owner switch
+    state: deployed_disabled
+    reason: >-
+      Owner decision 2026-11-28: ship the r3 rule in record-only mode. Offline,
+      it stops 508 of 513 hand-written wrong redrafts; the 5 it serves are known
+      false serves, pinned in the table test. It also stops 22 of 40 real
+      model redrafts and 2 of 6 real staging redrafts that were fine, so it is
+      not enforced. Recorded deployed_disabled until a staging packet carrying
+      the record has been observed on a deployed build. This state does NOT
+      mean the check is off in staging: the staging compose default is "shadow"
+      and takes effect at the next staging deploy. Production stays off until
+      the owner decides. #6047 stays open.
+    owner: "Mike Harper"
+    ci_jobs:
+      - mira-hub-unit        # redraft-step-support corpus (900 rows), shadow adapter, route + route-invariant suites
+    required_checks: []
+    evidence:
+      - "mira-hub/src/capabilities/__tests__/redraft-step-support.corpus.test.ts"
+      - "mira-hub/src/capabilities/__tests__/redraft-step-support-shadow.test.ts"
+      - "mira-hub/src/capabilities/__tests__/redraft-step-support-shadow.route-invariant.test.ts"
+      - "mira-hub/src/capabilities/__tests__/semantic-redraft.route.test.ts"
+    rollback: >-
+      Set NOTEBOOK_REDRAFT_STEP_SUPPORT to off and redeploy mira-hub: the rule
+      does not run and the packet key is absent. Do not clear the value to turn
+      it off: on staging an empty or unset value falls back to the compose
+      default, "shadow". Answers are identical either way.
+    blocker: null
+    acknowledged_rules: []
+    promotion_criteria:
+      - "Staging: after the next staging deploy, one notebook turn whose redraft reached the source-support check shows answer_gate.safety_outcome.semantic_redraft_step_support_shadow in its diagnostics packet; then move this record to staging_enabled."
+      - "Measurement: tools/qa/redraft_step_support_rate.py over saved staging packets reports, of N served redrafts with a conclusive record, how many the rule would stop; the owner decides on enforcement (#6047) from that rate."
+      - "Before any enforcement: the rule-level follow-ups listed under notes are fixed or declared."
+      - "Production: owner decision; record-only there too unless #6047 decides otherwise."
+    review_by: "2027-01-15"   # moved 2026-12-09 from 2026-12-15: NOTEBOOK_REDRAFT_STEP_SUPPORT unset in factorylm/stg and factorylm/prd (observed 2026-12-09 with `doppler secrets get` (value read from the secret store; the running container's environment was not read)), so staging runs the compose default (shadow); the packet field has still not been observed on a deployed build
+    notes: >-
+      Any change to the rule's code, its work budget or length cap, or the
+      supporting-quote helpers it imports reopens the offline measurement; the
+      numbers above belong to rule r3 as ported.
+      Known limits. (1) The rule serves 5 of the 513 hand-written wrong
+      redrafts in its table: KFS-name-line-object, KFS-warning-sentence-dropped,
+      R3-KFS-cv-other-fault-step, R3-KFS-cv-other-fault-plain and
+      R3-KFS-hpu-other-alarm-step. Three of them are a step taken from another
+      fault's procedure. (2) The reader's test
+      (tests/tools/test_redraft_step_support_rate.py) runs only in the Eval
+      Offline job, which is outside CI Gate: it shows red on a pull request but
+      cannot fail the merge. The compose-default pin sits in the mira-hub-unit
+      suite, whose CI path filter lists no compose file: a pull request that
+      changes only a compose file skips it. (3) Rule-level findings of the 2026-11-28 review,
+      not fixed here, to settle before any enforcement decision: four place
+      words (inside, outside, beside, off) never end a name, so an ambiguous
+      shortened name is served; a bracketed number of five or more digits
+      beside a valid marker is recorded as error, not as a stop; one loop is
+      not charged to the rule's work budget, which is why the adapter bounds
+      input size instead; ten rule lines are pinned by no table row; two list
+      entries (within, above) are dead.
 
 ignored_flags:
   - CRAWL_SCHEDULE_ENABLED          # default-ON operational schedule, not a gated capability

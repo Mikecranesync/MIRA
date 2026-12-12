@@ -13,7 +13,7 @@
  * technician-CONFIRMED asset binding that matches what the client asked about;
  * a client-supplied asset id is a request, not truth.
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { NextRequest, NextResponse } from "next/server";
 
 const TENANT = "11111111-1111-4111-8111-111111111111";
@@ -237,6 +237,10 @@ describe("every persisted turn is owned by the authenticated technician", () => 
   });
 
   it("grounded abstain (Gate G) is owned by the session user", async () => {
+    // ADR-0040: with the answer gate on, this miss is labelled general help (both-sides suite in
+    // chat-flight-recorder). This test pins the refusal path, run here under the rollback lever.
+    vi.stubEnv("NOTEBOOK_ANSWER_GATE", "0");
+    onTestFinished(() => { vi.unstubAllEnvs(); });
     const res = await POST(req({ message: "Which coil?", sourceDocIds: [DOC_A] }), params);
     expect(res.status).toBe(200);
     await frames(res);
@@ -483,6 +487,10 @@ describe("a disputed identity is on the wire FIRST on every path — live ≡ hy
   });
 
   it("abstention (Gate G): dispute frame first, no basis, then the honest insufficient_evidence status", async () => {
+    // ADR-0040: with the answer gate on, this miss is labelled general help (both-sides suite in
+    // chat-flight-recorder). This test pins the refusal path, run here under the rollback lever.
+    vi.stubEnv("NOTEBOOK_ANSWER_GATE", "0");
+    onTestFinished(() => { vi.unstubAllEnvs(); });
     const res = await POST(req({ message: "Which coil?", sourceDocIds: [DOC_A], machineEvidence: mismatch }), params);
     expect(res.status).toBe(200);
     const fr = await frames(res);
@@ -509,6 +517,10 @@ describe("a disputed identity is on the wire FIRST on every path — live ≡ hy
   });
 
   it("control: an UNDISPUTED flagged turn and an abstention carry no identity-dispute marker", async () => {
+    // ADR-0040: with the answer gate on, this miss is labelled general help (both-sides suite in
+    // chat-flight-recorder). This test pins the refusal path, run here under the rollback lever.
+    vi.stubEnv("NOTEBOOK_ANSWER_GATE", "0");
+    onTestFinished(() => { vi.unstubAllEnvs(); });
     nbMock.validateChatSources.mockResolvedValue({ ok: false, error: "no_sources_selected" });
     const flagged = await frames(await POST(req({ message: SMOKE, sourceDocIds: [] }), params));
     expect(flagged.some((f) => f.kind === "evidence" && f.identityDisputed === true)).toBe(false);

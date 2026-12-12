@@ -38,6 +38,15 @@
  * "Not this" (reject) is NOT a server endpoint: the contract is "no identity
  * write" (T2 acceptance #2), which a pure client-side dismissal already
  * satisfies with nothing to confirm server-side.
+ *
+ * #6085: a ticked "confirmedNumber" is decided inside `confirmNotebookIdentity`'s own locked
+ * transaction, for the thread status scope only: only the confirm that settles the identity may
+ * add it (#6104 r2 F3), never alongside a catalog number (r2 F4), and it never changes the identity
+ * write. A settling confirm whose ticked number cannot be saved fails as a whole and commits
+ * nothing, so the card keeps its tick for the technician to press again (#6116). Before migration
+ * 118 the identity still confirms and the response says the number was not saved. An unticked
+ * settle fails only when even emptying the numbers fails, so it never commits over a number an
+ * earlier identity left (round-3 pre-screen 3).
  */
 import { NextRequest, NextResponse } from "next/server";
 import { sessionOr401 } from "@/lib/session";
@@ -48,6 +57,7 @@ import {
   applicableReadySource,
   confirmNotebookIdentity,
   readAcquisition,
+  machineOrderNumber,
   startManualAcquisition,
 } from "@/capabilities/notebook-manual-acquisition";
 
@@ -62,6 +72,16 @@ const MAX_FIELD_LEN = 200;
 function readString(body: Record<string, unknown>, key: string): string {
   const v = body[key];
   return typeof v === "string" ? v.trim().slice(0, MAX_FIELD_LEN) : "";
+}
+
+/** #6085: the number the technician ticked on the identity card, with the order number it is.
+ *  Accepted only when it is at most 64 characters and exactly one order number of the card's own
+ *  machine, the rule the status scope reads saved numbers with (#6104 r1 F1/F4, r3 F6); anything
+ *  else is ignored, never an error. */
+function readConfirmedNumber(body: Record<string, unknown>, model: string): { number: string; code: string } | null {
+  const value = readString(body, "confirmedNumber");
+  const code = value && value.length <= 64 ? machineOrderNumber(value, model) : null;
+  return code ? { number: value, code } : null;
 }
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -96,6 +116,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   }
   // See header: written unconditionally, "" when absent — never left out.
   const catalogNumber = readString(body, "catalogNumber");
+  const confirmedNumber = readConfirmedNumber(body, model);
 
   const notebook = await getNotebook(ctx.tenantId, notebookId);
   if (!notebook) {
@@ -140,11 +161,12 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   // performs, and this guard does not touch that route. "Not this" (reject)
   // never writes here either (see the route header above), so it needs no
   // change.
-  const confirmResult = await confirmNotebookIdentity(ctx.tenantId, notebookId, {
-    manufacturer,
-    model,
-    catalogNumber,
-  });
+  // An unticked confirm makes exactly the call it always made; a ticked one hands the number to the
+  // confirm's own transaction (#6104 r2 F3/F4).
+  const confirmIdentity = { manufacturer, model, catalogNumber };
+  const confirmResult = confirmedNumber
+    ? await confirmNotebookIdentity(ctx.tenantId, notebookId, confirmIdentity, confirmedNumber)
+    : await confirmNotebookIdentity(ctx.tenantId, notebookId, confirmIdentity);
   if (!confirmResult.ok) {
     if (confirmResult.error === "identity_already_confirmed") {
       return NextResponse.json(
@@ -158,6 +180,11 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     }
     return NextResponse.json({ error: "confirm_failed" }, { status: 500 });
   }
+
+  // #6085: present only when a ticked number came with the confirm; false when it was refused, or
+  // before migration 118 (the identity is confirmed, with no number). A settling confirm whose
+  // number write fails throws above instead and commits nothing (#6116).
+  const numberSaved = confirmedNumber ? confirmResult.numberSaved === true : undefined;
 
   const identity = {
     identityStatus: "user_confirmed" as const,
@@ -200,10 +227,6 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   // candidate-basis search may have started it before this confirmation —
   // startManualAcquisition's own claim() already refused the duplicate).
   let searching = false;
-  // Codex round 3 F4: the structured `startedAt` the host-side follower keys
-  // its retry budget on (`manual-search-follow.ts`'s generation). Resolved
-  // by reading the record back after claiming it — `claim()`'s `started_at`
-  // is the DB's own `now()`, never a value this route invents.
   let startedAt: string | null = null;
   if (!manualReady && acquisitionEnabled(ctx.tenantId)) {
     const justClaimed = await startManualAcquisition({
@@ -212,22 +235,23 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       notebookId,
       nodeId: notebook.nodeId,
       identity,
+      onClaimed: (value) => { startedAt = value; },
     });
-    try {
-      const rec = await readAcquisition(ctx.tenantId, notebookId);
-      const key = acquisitionKey(identity);
-      const isThisSearch = rec !== null && key !== null && rec.key === key && rec.state === "running";
-      searching = justClaimed || isThisSearch;
-      if (isThisSearch) startedAt = rec!.started_at;
-    } catch (err) {
-      // Fail-safe: the identity write (and the claim, if this call made one)
-      // already succeeded; an unreadable record just means this response
-      // can't attach a generation or confirm someone ELSE's search is
-      // running — it still honestly reports a search THIS call started.
-      searching = justClaimed;
-      console.warn(
-        `[identity-confirm] readAcquisition failed notebook=${notebookId}: ${(err as Error).message}`,
-      );
+    searching = justClaimed;
+    if (!startedAt) {
+      // A refused claim may mean this identity's search was already running.
+      try {
+        const rec = await readAcquisition(ctx.tenantId, notebookId);
+        const key = acquisitionKey(identity);
+        if (rec && key && rec.key === key && rec.state === "running") {
+          searching = true;
+          startedAt = rec.started_at;
+        }
+      } catch (err) {
+        console.warn(
+          `[identity-confirm] readAcquisition failed notebook=${notebookId}: ${(err as Error).message}`,
+        );
+      }
     }
   }
 
@@ -238,6 +262,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     model,
     catalogNumber,
     manualReady,
+    ...(numberSaved !== undefined ? { numberSaved } : {}),
     // Codex F4 round 2 (MEDIUM): a structured signal — not scraped from
     // `message` text — telling the canonical adapters (`UnifiedChat.tsx`,
     // `hub-host.tsx`) whether to START following search progress. Only

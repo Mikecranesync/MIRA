@@ -27,6 +27,10 @@ import { answerBody } from "../lib/chat-copy";
 import { isStoppedTurn, type NotebookServerTurn } from "../api/resources";
 import type { AdapterMessage, MessagePart } from "./contract";
 
+function isWeakEvidenceEntry(entry: Record<string, unknown>): boolean {
+  return entry.kind === "weak_evidence" && typeof entry.rule === "string" && typeof entry.jev_sufficient === "number";
+}
+
 /** Evidence-array entries that are neither citations nor known evidence
  *  kinds — preserved as inspectable unknown parts (PRD §9.2). */
 export function unknownEvidenceEntries(evidence: unknown[] | undefined): unknown[] {
@@ -40,7 +44,11 @@ export function unknownEvidenceEntries(evidence: unknown[] | undefined): unknown
       r.kind !== "visual_observation" &&
       r.kind !== "safety_notice" &&
       r.kind !== "safety_stop" &&
-      r.kind !== "identity_dispute"
+      r.kind !== "identity_dispute" &&
+      !isWeakEvidenceEntry(r) &&
+      // The live evidence frame carries this provenance for replay, too.
+      !(r.kind === "observed_state" && typeof r.stateVersion === "string" &&
+        Array.isArray(r.observationIds) && r.observationIds.every((id) => typeof id === "string"))
     );
   });
 }
@@ -268,6 +276,10 @@ export function hydrateMessages(rows: NotebookServerTurn[]): AdapterMessage[] {
           machine: machineEvidenceEntries(t.evidence ?? []),
           visual: visualEvidence,
           basis: t.basis,
+          basisLabel: t.basis === "oem_documentation" && t.evidence?.some((value) =>
+            typeof value === "object" && value !== null && isWeakEvidenceEntry(value as Record<string, unknown>))
+            ? "Documentation may not cover this — the cited pages may not answer the question."
+            : null,
           safetyTrigger: safetyNotice?.trigger,
           safetyDirective,
           identityDisputed: hasIdentityDispute(t.evidence),
@@ -279,6 +291,25 @@ export function hydrateMessages(rows: NotebookServerTurn[]): AdapterMessage[] {
       },
     ];
   });
+}
+
+/** #6169 R2 F4: the live record of a turn whose transport broke before the authoritative
+ *  `status` frame — the stream ended early, or it threw after frames had arrived. Partial text only:
+ *  no citations, basis or follow-ups, because nothing was finished. Safety already on the wire is
+ *  kept. A hard stop stays a hard stop, and the non-terminal energized directive (which the Hub
+ *  sends BEFORE status) stays a warning, so a dropped connection never removes a warning the
+ *  technician was already sent. */
+export function interruptedTurn(a: ChatTurn): ChatTurn {
+  return {
+    answer: a.answer,
+    citations: [],
+    status: "",
+    sawStatus: false,
+    ...(a.safetyTrigger !== undefined ? { safetyTrigger: a.safetyTrigger } : {}),
+    // A hard stop still wins over the directive in assistantParts.
+    ...(a.safetyDirective !== undefined ? { safetyDirective: a.safetyDirective } : {}),
+    ...(a.identityDisputed ? { identityDisputed: true as const } : {}),
+  };
 }
 
 /** One completed live turn → canonical messages. `idx` keys the session-only
@@ -309,6 +340,9 @@ export function liveTurnMessages(q: string, a: ChatTurn, idx: number): AdapterMe
           // downgrade a LOTO refusal to a plain "Incomplete" answer, which is
           // exactly the misread this slice exists to prevent.
           safetyTrigger: a.safetyTrigger,
+          // #6169 R2 F4: a received energized directive is kept on the interrupted turn as a
+          // NON-terminal warning (assistantParts lets a hard stop win). The retry stays.
+          safetyDirective: a.safetyDirective,
           identityDisputed: a.identityDisputed === true,
           ...(safetyTerminal ? {} : { error: "provider_failure" as const }),
         }),
@@ -356,9 +390,8 @@ export function liveTurnMessages(q: string, a: ChatTurn, idx: number): AdapterMe
         basisLabel: a.evidenceLabel || null,
         followups: a.status === "answered" ? a.followups : undefined,
         safetyTrigger: a.safetyTrigger,
-        // #3893: the non-terminal energized directive rides the completed
-        // (answered) live turn only — a truncated/stopped turn above is not an
-        // answer, so its framing warning is moot and stays out of that branch.
+        // #3893: the non-terminal energized directive rides this completed turn.
+        // A truncated turn above keeps it too (#6169 R2 F4); a stopped turn does not.
         safetyDirective: a.safetyDirective,
         identityDisputed: a.identityDisputed === true,
         unknown: a.unknownFrames,

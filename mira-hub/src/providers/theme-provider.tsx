@@ -12,7 +12,12 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [theme, setTheme] = useState<Theme>("light");
 
   useEffect(() => {
-    const stored = localStorage.getItem("hub_theme") as Theme | null;
+    let stored: Theme | null = null;
+    try {
+      stored = localStorage.getItem("hub_theme") as Theme | null;
+    } catch {
+      // Use the system theme when storage is blocked.
+    }
     const initial: Theme = stored
       ?? (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
     document.documentElement.classList.toggle("dark", initial === "dark");
@@ -23,7 +28,11 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   function toggleTheme() {
     setTheme(prev => {
       const next = prev === "light" ? "dark" : "light";
-      localStorage.setItem("hub_theme", next);
+      try {
+        localStorage.setItem("hub_theme", next);
+      } catch {
+        // The theme still applies for this page.
+      }
       document.documentElement.classList.toggle("dark", next === "dark");
       return next;
     });

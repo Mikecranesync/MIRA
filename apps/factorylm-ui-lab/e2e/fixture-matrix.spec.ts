@@ -101,3 +101,47 @@ test("at 1440x900 the navigation footer (settings / account) is inside the viewp
     expect(b!.y + b!.height, String(name)).toBeLessThanOrEqual(900);
   }
 });
+
+for (const renderer of ["classic", "assistant"] as const) {
+  test(`844x390 (${renderer}) puts navigation in a drawer and keeps the draft on rotation`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`/?surface=hub&scenario=grounded-answer&thread=${renderer}&embed=1`);
+    await page.getByRole("button", { name: "Close navigation", exact: true }).click();
+    const composer = page.getByRole("textbox", { name: "Ask MIRA", exact: true });
+    await composer.fill("Check the drive again");
+    await page.setViewportSize({ width: 844, height: 390 });
+
+    const toggle = page.getByRole("button", { name: "Open navigation", exact: true });
+    await expect(toggle).toBeVisible();
+    await expect(page.getByRole("complementary", { name: "FactoryLM navigation" })).toBeHidden();
+    await expect(composer).toHaveValue("Check the drive again");
+    expect((await page.getByRole("main").boundingBox())?.width).toBe(844);
+    expect((await page.locator(".fl-shell__header").boundingBox())?.height).toBeLessThanOrEqual(54);
+    const citation = page.locator(".fl-source");
+    await expect(citation).toHaveCount(1);
+    await expect(citation.locator("..")).toHaveCSS("grid-template-columns", /^\d+(?:\.\d+)?px \d+(?:\.\d+)?px \d+(?:\.\d+)?px$/);
+    expect((await citation.boundingBox())?.width).toBeLessThan(844 / 3);
+
+    await toggle.click();
+    await expect(page.locator('.fl-scrim[data-layer="navigation"]')).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(toggle).toBeFocused();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(composer).toHaveValue("Check the drive again");
+  });
+}
+
+test("desktop projects expose their full names and long names get two lines", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/?surface=hub&scenario=project-tree&embed=1");
+  const project = page.getByRole("button", { name: "Launch 2 Reliability", exact: true });
+  await expect(project).toHaveAttribute("title", "Launch 2 Reliability");
+  const label = project.locator(".fl-tree__label");
+  const metrics = await label.evaluate((element) => {
+    element.textContent = "Overnight QA 2026-11-28 DRT1-COM GT1 (test)";
+    const style = getComputedStyle(element);
+    return { height: element.clientHeight, lineHeight: Number.parseFloat(style.lineHeight) };
+  });
+  expect(metrics.height).toBeGreaterThan(metrics.lineHeight);
+  expect(metrics.height).toBeLessThanOrEqual(metrics.lineHeight * 2 + 1);
+});

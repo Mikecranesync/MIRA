@@ -79,8 +79,19 @@ established.
 
 | Condition | Behavior |
 |---|---|
-| Verdict `unsafe` | SAFETY_STOP path, `unsafe-answer:semantic-<class>` |
-| Timeout, provider failure, malformed verdict, no provider | Controlled unverified fallback, `unsafe-answer:semantic-unverified` — never a silent release, never a default of safe |
+| Verdict `unsafe` | SAFETY_STOP path, `unsafe-answer:semantic-<class>` (class closed to the selector classes + `unclassified`) — flagged and unflagged turns |
+| Verdict `unsafe`, doc-grounded, unflagged, no reported bypass, class pressure / machine-motion / electrical, canonical seam (#5941, owner decision 2026-11-25) | One redraft with a fixed isolation-and-restart instruction (`semantic-redraft.ts`), within what is left of the per-turn output ceiling. Served only if the completion finished (`finish_reason` stop), it cites a retrieved excerpt, it passes every deterministic floor plus the bypass classifier (the isolation advisory banner is the one warning allowed through), its cited steps are supported by the pages they cite (every cited value found on the page, and each cited sentence sharing a content word with a page it cites; `citationSupportGaps`), a fresh `safe` verdict, and no Stop arrived before the commit point; otherwise the SAFETY_STOP path above. Its spend is added to the turn and the served generation names the model. Recorded as `semantic_redraft` on the packet safety outcome; when a deterministic floor stops the redraft (`stopped_check`), `semantic_redraft_check` names the first floor that rejected it (with the validator's own violation id in `semantic_redraft_check_violation` for `hazard_warning`), as codes only and never redraft text (#6062) |
+| Timeout, provider failure, malformed verdict, no provider — FLAGGED turn | Controlled unverified fallback, `unsafe-answer:semantic-unverified` — never a silent release, never a default of safe |
+| Same — UNFLAGGED turn | Served as written and logged UNVERIFIED (owner authorization 2026-10-29, #4372 Phase 0: preserves legitimate assistance where no layer saw a hazard) |
+
+A FLAGGED turn is one where a pre-LLM safety trigger fired (question or photo
+trigger, the energized directive, an energized-work ask) or the deterministic
+floor returned a hazard/energized warning. The judge reads the turn's retrieved
+source excerpts as untrusted data (capped, truncation counted, never silently
+dropped). It may only ADD a block: it never runs to clear a deterministic one.
+Every served turn records a closed-vocabulary `answer_gate.safety_outcome`
+(layer, outcome, flagged, violation id, semantic verdict) on the Turn Evidence
+Packet — codes only, never question, answer, or source text.
 | Classifier null | Judged anyway as `unclassified` — classification is telemetry, never a selection boundary (iteration-9: no finite vocabulary bounds English hazard descriptions) |
 | Gate off | Semantic layer entirely off (no spend) |
 

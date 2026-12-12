@@ -4,17 +4,25 @@
 
 import {
   isMachineEvidenceEntry,
+  isManualSafetyStatementEntry,
   isSafetyNoticeEntry,
   isSafetyStopEntry,
+  NOTEBOOK_ATTEMPT_HEADER,
+  NOTEBOOK_PROGRESS_STAGES,
   isVisualObservationEntry,
   parseFrame,
   type EvidenceBasis,
   type EvidenceCitation,
   type MachineEvidenceEntry,
+  type IncidentNoticeEntry,
+  type ManualSafetyStatementEntry,
   type NotebookChatFrame,
+  type NotebookIdentityProposalEvent,
+  type NotebookManualSearchStatusFrame,
   type NotebookProgressFrame,
   type SafetyNoticeEntry,
   type SafetyStopEntry,
+  type StoppedAttemptEntry,
   type VisualObservationEntry,
 } from "@/lib/notebook-chat-types";
 
@@ -138,7 +146,10 @@ export type StreamResult = {
   status: "answered" | "insufficient_evidence" | "error";
   /** Optional technician-facing sentence supplied by the terminal frame. */
   statusMessage: string | null;
+  identityProposal?: Omit<NotebookIdentityProposalEvent, "kind">;
   basis: string | null;
+  /** The terminal status marks a served documentation answer as weak. */
+  weakEvidence?: boolean;
   followups: string[];
   /** Sensor REPLAY (D5): the machine window the turn was grounded on, if any. */
   machineEvidence: MachineEvidenceEntry | null;
@@ -153,6 +164,11 @@ export type StreamResult = {
    *  hides citations, while a directive turn is a COMPLETED, cited answer with
    *  a warning. Live and hydrated (`persistedTurns`) carry the same value. */
   hazardNotice: SafetyNoticeEntry | null;
+  /** #6013: the cited manual's own safety statement, carried on the evidence
+   *  frame so the finished live answer shows it before the history reload.
+   *  Optional so older stream fixtures and readers stay valid. */
+  incidentNotice?: IncidentNoticeEntry;
+  manualSafetyStatement?: ManualSafetyStatementEntry | null;
   /** ADR-0038 rule 6: did a terminal `status` frame ACTUALLY arrive? `status`
    *  is the only terminal marker on the wire a client may trust — `[DONE]` is
    *  a transport sentinel carrying no state, and stream closure is
@@ -214,15 +230,24 @@ export class NotebookHttpError extends Error {
   }
 }
 
-const PROGRESS_STAGES = new Set(["finding_equipment", "searching_documentation", "generating_answer", "checking_answer"]);
+const PROGRESS_STAGES = new Set<string>(NOTEBOOK_PROGRESS_STAGES);
+
+export function safetyNoticeFromHeader(value: unknown): SafetyNoticeEntry | null {
+  return typeof value === "string" && value.trim() ? { kind: "safety_notice", trigger: value } : null;
+}
 
 export async function readNotebookStream(
   reader: ReadableStreamDefaultReader<Uint8Array>,
   onUpdate: NotebookStreamListener,
   initialSafetyNotice: SafetyNoticeEntry | null = null,
-  opts: { onProgress?: (stage: NotebookProgressFrame["stage"]) => void } = {},
+  opts: {
+    onProgress?: (stage: NotebookProgressFrame["stage"]) => void;
+    onAttempt?: (attemptId: string) => void;
+    onManualSearchStatus?: (status: Omit<NotebookManualSearchStatusFrame, "kind">) => void;
+  } = {},
 ): Promise<StreamResult> {
   let httpError: NotebookHttpError | null = null;
+  let awaitingTransportHeaders = true;
   const dec = new TextDecoder();
   let buf = "";
   const out: StreamResult = {
@@ -238,6 +263,7 @@ export async function readNotebookStream(
     visualEvidence: null,
     safetyNotice: initialSafetyNotice,
     hazardNotice: null,
+    manualSafetyStatement: null,
     sawStatus: false,
   };
   try {
@@ -255,8 +281,32 @@ export async function readNotebookStream(
         if (data === "[DONE]") continue;
         const frame: NotebookChatFrame | null = parseFrame(data);
         if (!frame) continue;
+        if (frame.kind === "headers") {
+          // The progress wrapper forwards headers once, before the inner body.
+          if (!awaitingTransportHeaders) continue;
+          awaitingTransportHeaders = false;
+          const headers = Object.entries(frame.headers ?? {});
+          const header = (key: string) => headers.find(([name]) => name.toLowerCase() === key)?.[1];
+          const attemptId = header(NOTEBOOK_ATTEMPT_HEADER);
+          if (typeof attemptId === "string" && attemptId) opts.onAttempt?.(attemptId);
+          const notice = safetyNoticeFromHeader(header("x-safety-stop"));
+          if (notice) {
+            out.safetyNotice = notice;
+            onUpdate(out.content, out.citations, notice);
+          }
+          continue;
+        }
         if (frame.kind === "progress") {
           if (PROGRESS_STAGES.has(frame.stage)) opts.onProgress?.(frame.stage);
+          continue;
+        }
+        awaitingTransportHeaders = false;
+        if (frame.kind === "manual_search_status") {
+          const { manufacturer, model, running, message, startedAt, manualUrl } = frame;
+          opts.onManualSearchStatus?.({ manufacturer, model, running, message, startedAt, manualUrl });
+        } else if (frame.kind === "identity_proposal") {
+          const { manufacturer, model, catalogNumber, offeredNumber } = frame;
+          out.identityProposal = { manufacturer, model, ...(catalogNumber ? { catalogNumber } : {}), ...(offeredNumber ? { offeredNumber } : {}) };
         } else if (frame.kind === "http_error") {
           const body = frame.body as { error?: unknown } | null;
           httpError = new NotebookHttpError(frame.status, typeof body?.error === "string" ? body.error : "");
@@ -278,7 +328,11 @@ export async function readNotebookStream(
             const directive = frame.hazardEntries.find(isSafetyNoticeEntry);
             if (directive) out.hazardNotice = directive;
           }
+          if ("manualSafetyStatement" in frame && isManualSafetyStatementEntry(frame.manualSafetyStatement)) {
+            out.manualSafetyStatement = frame.manualSafetyStatement;
+          }
         }
+        else if (frame.kind === "incident_notice") out.incidentNotice = frame;
         else if (frame.kind === "safety") {
           out.safetyNotice = { kind: "safety_notice", trigger: frame.trigger };
           onUpdate(out.content, out.citations, out.safetyNotice);
@@ -289,6 +343,7 @@ export async function readNotebookStream(
           onUpdate(out.content, out.citations, out.safetyNotice);
         } else if (frame.kind === "status") {
           out.status = frame.status;
+          if (frame.status === "answered" && frame.evidence === "weak") out.weakEvidence = true;
           out.statusMessage = frame.message?.trim() || null;
           out.sawStatus = true;
         }
@@ -391,10 +446,7 @@ export async function postNotebookChat(
   // Input-side hard stops also carry an authoritative response header. Use it
   // as the safety identity before reading the body so an empty/broken stream
   // cannot fall back to the ordinary Retry path after the turn was persisted.
-  const safetyHeader = res.headers.get("X-Safety-Stop");
-  const headerSafety = safetyHeader === null
-    ? null
-    : { kind: "safety_notice", trigger: safetyHeader } satisfies SafetyNoticeEntry;
+  const headerSafety = safetyNoticeFromHeader(res.headers.get("X-Safety-Stop"));
   if (headerSafety) onUpdate("", [], headerSafety);
   const carryHeaderSafety = (err: unknown): unknown => {
     if (!headerSafety || !err || typeof err !== "object") return err;
@@ -415,6 +467,9 @@ export async function postNotebookChat(
 /** One persisted turn row as the GET route returns it. */
 export type PersistedTurn = {
   id: string;
+  clientRequestId?: string | null;
+  /** Turn-scoped machine snapshot (081). Optional for older history servers. */
+  equipmentEntityId?: string | null;
   question: string;
   answerStatus: string;
   answerText: string | null;
@@ -422,7 +477,7 @@ export type PersistedTurn = {
    *  pair (`safety_notice` display data + `safety_stop` terminal identity).
    *  Non-document entries are split out, never rendered as citations. */
   evidence: Array<
-    EvidenceCitation | MachineEvidenceEntry | VisualObservationEntry | SafetyNoticeEntry | SafetyStopEntry
+    EvidenceCitation | MachineEvidenceEntry | VisualObservationEntry | SafetyNoticeEntry | SafetyStopEntry | StoppedAttemptEntry
   >;
   basis?: string | null;
 };

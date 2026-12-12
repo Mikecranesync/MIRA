@@ -7,6 +7,20 @@
 
 ---
 
+## Shared delivery coordination — required for every agent
+
+At session start/resume, read [DELIVERY.md](DELIVERY.md) for goals, ET deadlines and lane ownership, then refresh your existing owner status in [#5232](https://github.com/Mikecranesync/MIRA/issues/5232). Record the plan revision you read; update at material changes, handoff and session end, and link that comment from delivery PRs. Follow the plan's evidence and same-lane ownership rules. This adds no merge/deploy/spend authority or replacement for existing claims/reviews. Coordination roles, message templates and the review-operator rule: [docs/ORCHESTRATOR.md](docs/ORCHESTRATOR.md).
+
+Follow its **Product convergence operating loop**: the orchestrator Mike designates ([docs/ORCHESTRATOR.md](docs/ORCHESTRATOR.md)) is the single sequencing and dispatch authority, Claude Desktop supports coordination, Codex Desktop independently audits, and CLI workers execute existing claims. Report intended outcome, plan, reuse, progress/evidence, blockers and next action using its template. Consume the linked acceptance/recovery crosswalk; recover and reuse before new code. Active sessions acknowledge the exact revision; existing ownership and safety/SDLC gates persist.
+
+## Authoritative product vision
+
+`docs/adr/0040-mira-ai-assistant-universal-technician.md` (owner decision 2026-12-01): MIRA is the AI assistant for industrial maintenance; FactoryLM is the industrial layer underneath. Help never waits on setup; missing evidence changes the label, not whether help is given; labels never replace safety checks or justify unsupported critical specifications. Invariants I1–I7 bind every change; narrowing them needs a new owner decision.
+
+## Reuse task guidance
+
+Before broad exploration, consult the matching `.agents/skills/<name>/SKILL.md`: retrieval regression checks → `bot-grounding-tests`; retrieval failures → `retrieval-diagnostics`; QA evidence/run planning → `qa`; completion → `finish-capability`; handoff/resume → `session-handoff`. Load only matching guidance and needed references. Existing user authorization remains valid; guidance does not grant new action authority.
+
 ## Coding Principles → `wiki/references/coding-principles.md`
 ## KANBAN Board → `wiki/references/kanban.md`
 
@@ -117,7 +131,7 @@ bash install/smoke_test.sh
 - **ADRs:** `docs/adr/`
 - **Ops wiki:** `wiki/` — **Session start: read `wiki/hot.md`. Session end: update it.**
 - **Wiki schema:** `wiki/SCHEMA.md`
-- **Skills:** `.Codex/skills/`
+- **Skills:** `.claude/skills/<name>/SKILL.md` (single source); Codex reads the same files through the symlinks in `.agents/skills/` (every skill; the marketing collection is reached through top-level aliases). Skills that act (merge, deploy, spend, write data) are manual-only: `disable-model-invocation: true` for Claude and `agents/openai.yaml` with `allow_implicit_invocation: false` for Codex. Five guidance skills (qa, retrieval-diagnostics, bot-grounding-tests, finish-capability, session-handoff) use automatic task routing in both tools. Guidance adds no action authority; honor existing user authorization and ask only when authorization is missing. `python3 tools/skills_lint.py` checks all of this. The links need a checkout with symlinks enabled (`git config core.symlinks` true, the default on macOS and Linux; on Windows turn on Developer Mode, set it, and re-checkout). With symlinks off they arrive as plain text files and Codex finds none of them
 - **Sprint state:** `.planning/STATE.md`
 - **Active 90-day MVP plan:** `docs/plans/2026-04-19-mira-90-day-mvp.md` — locked 2026-04-19 → 2026-07-19; **read its "Currently in-flight" section + run the 3-command coordination check before claiming any work**
 - **Dev loop (pre-commit + watcher):** `wiki/references/dev-loop.md`

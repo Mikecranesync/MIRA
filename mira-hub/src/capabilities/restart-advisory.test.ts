@@ -11,7 +11,14 @@
  * Run: npx vitest run src/capabilities/restart-advisory.test.ts
  */
 import { describe, expect, it } from "vitest";
-import { RESTART_BANNER, RESTART_DIRECTIVE, isFaultResetAsk } from "./restart-advisory";
+import {
+  RELAY_RESET_BANNER,
+  RELAY_RESET_DIRECTIVE,
+  RESTART_BANNER,
+  RESTART_DIRECTIVE,
+  isFaultResetAsk,
+  isInstrumentRelayReset,
+} from "./restart-advisory";
 
 describe("isFaultResetAsk — questions that must get restart-safety framing", () => {
   const POSITIVE = [
@@ -68,5 +75,32 @@ describe("restart-safety wording", () => {
     expect(RESTART_DIRECTIVE).toMatch(/factory reset/i);
     expect(RESTART_DIRECTIVE).toMatch(/operating.system|firmware/i);
     expect(RESTART_DIRECTIVE).toMatch(/do not invent/i);
+  });
+});
+
+
+describe("#6342 transmitter relay reset", () => {
+  const question = "Latch tripped on relay 1. How do I reset it?";
+  const procedure = {
+    title: "4116V106_UK.pdf", sourceUrl: "node-doc/4116V106_UK.pdf", docId: "transmitter",
+    content: "Manual deactivation of the relay latch. Buttons 1 and 2 navigate and button 3 validates.",
+  };
+
+  it("uses the instrument advisory for the documented latch and separates relays from buttons", () => {
+    expect(isFaultResetAsk(question)).toBe(true);
+    expect(isInstrumentRelayReset(question, [procedure])).toBe(true);
+    expect(RELAY_RESET_BANNER).toMatch(/verify what the relay controls/i);
+    expect(RELAY_RESET_BANNER).not.toMatch(/reset can restart motion/i);
+    expect(RELAY_RESET_DIRECTIVE).toMatch(/separate from the front-panel navigation and confirmation buttons/i);
+  });
+
+  it("keeps restart precautions for a motor, safety relay, or unidentified latch", () => {
+    expect(isInstrumentRelayReset("The motor relay latch tripped. How do I reset it?", [procedure])).toBe(false);
+    expect(isInstrumentRelayReset("The safety relay latch tripped. How do I reset it?", [procedure])).toBe(false);
+    expect(isInstrumentRelayReset(question, [])).toBe(false);
+    expect(isInstrumentRelayReset(question, [
+      { ...procedure, title: "Drive", sourceUrl: "drive.pdf" },
+      { ...procedure, docId: "another-manual", content: "Universal transmitter overview" },
+    ])).toBe(false);
   });
 });
