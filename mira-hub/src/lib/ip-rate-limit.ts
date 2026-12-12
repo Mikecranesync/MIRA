@@ -42,17 +42,18 @@ export async function clientIpHash(): Promise<string> {
   return createHash("sha256").update(rawIp).digest("hex");
 }
 
-/**
- * Returns true if `key` (typically an IP hash) has exceeded `max` requests in
- * the trailing `windowMs` for the named `bucket`. Records the current request
- * either way (so callers should treat a `true` result as "reject this one").
- */
-export function rateLimited(
+export interface RateLimitStatus {
+  remaining: number;
+  retryAfterSeconds: number | null;
+}
+
+/** Record one hit and report quota for a caller's sliding window. */
+export function consumeRateLimit(
   bucket: string,
   key: string,
   max: number,
   windowMs: number,
-): boolean {
+): RateLimitStatus {
   const now = Date.now();
   const cutoff = now - windowMs;
   let b = buckets.get(bucket);
@@ -69,5 +70,21 @@ export function rateLimited(
       if (v.every((t) => t <= cutoff)) b.delete(k);
     }
   }
-  return hits.length > max;
+  const firstBlockingHit = hits[hits.length - Math.max(1, max)];
+  return {
+    remaining: Math.max(0, max - hits.length),
+    retryAfterSeconds: hits.length > max
+      ? Math.max(1, Math.ceil((firstBlockingHit + windowMs - now) / 1000))
+      : null,
+  };
+}
+
+/** Record one hit and return whether it exceeded the window's quota. */
+export function rateLimited(
+  bucket: string,
+  key: string,
+  max: number,
+  windowMs: number,
+): boolean {
+  return consumeRateLimit(bucket, key, max, windowMs).retryAfterSeconds !== null;
 }
