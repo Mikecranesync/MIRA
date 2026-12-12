@@ -8,7 +8,7 @@
 // (/api/assets/[id]/machine-memory/stream) assemble the byte-identical
 // response from a single place. See docs/perf/live-latency-budget.md Tier 2.
 
-import { fetchMachineMemory, fetchLiveSignals, type MachineMemoryClient } from "@/lib/machine-memory";
+import { fetchMachineMemory, fetchLiveSignals, type LiveSignalRow, type MachineMemoryClient } from "@/lib/machine-memory";
 import { resolveAssetUnsPath } from "@/lib/asset-uns-path";
 import { classifyTagFreshness, rollupFreshness, tagStatuses } from "@/lib/command-center-freshness";
 import { deriveCurrentState, type WindowRow, type CurrentState } from "@/lib/machine-current-state";
@@ -84,6 +84,11 @@ export interface MachineMemoryResponse {
   changed_recently?: string[];
 }
 
+/** The observed cache value before any equipment-specific decoding. */
+export function cachedSignalValue(signal: LiveSignalRow): string | number | boolean | null {
+  return signal.last_value_text ?? signal.last_value_numeric ?? signal.last_value_bool ?? null;
+}
+
 /**
  * Build the full Machine Memory response for one asset (tenant + id).
  *
@@ -125,8 +130,9 @@ export async function buildMachineMemoryResponse(
   // window may be closed/stale — deriveCurrentState downgrades to
   // comm_down/unknown when the signal stream dried up.
   const signals = await fetchLiveSignals(client, tenantId, unsPath);
+  const timestamp = (value: string | Date | null) => value instanceof Date ? value.toISOString() : value;
   const liveTags: LiveTag[] = signals.map((s) => {
-    const raw = s.last_value_text ?? s.last_value_numeric ?? s.last_value_bool ?? null;
+    const raw = cachedSignalValue(s);
     const formatted = formatTagValue(s.plc_tag, raw);
     return {
       tag_path: s.plc_tag,
@@ -134,8 +140,8 @@ export async function buildMachineMemoryResponse(
       display: formatted.display,
       numeric: formatted.numeric,
       unit: formatted.unit,
-      last_seen_at: s.last_seen_at,
-      last_changed_at: s.last_changed_at,
+      last_seen_at: timestamp(s.last_seen_at),
+      last_changed_at: timestamp(s.last_changed_at),
       freshness: classifyTagFreshness(s, nowMs),
     };
   });

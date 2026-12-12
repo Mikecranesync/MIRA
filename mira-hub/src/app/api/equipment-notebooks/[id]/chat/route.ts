@@ -292,6 +292,15 @@ import {
   type MachineContextPacket,
 } from "@/lib/machine-context-packet";
 import { sanitizeMachineMemoryField } from "@/lib/machine-memory-sanitize";
+import {
+  evaluateLiveAnswerGrounding,
+  isLiveSafetyStateQuestion,
+  loadNotebookMachineMemory,
+  relevantLiveObservations,
+  snapshotWithAttributedObservations,
+  localVerificationSnapshot,
+  unavailableNotebookMachineMemory,
+} from "@/lib/notebook-machine-memory";
 import { clampSpan, fetchMachineHistory, parseAnchor, type HistoryCoverage } from "@/lib/machine-history";
 import {
   blockingLookHazard,
@@ -344,6 +353,7 @@ import type {
 } from "@/lib/notebook-chat-types";
 import {
   isMachineEvidenceEntry,
+  isNotebookMachineMemoryEntry,
   isManualSafetyStatementEntry,
   isIncidentNoticeEntry,
   type IncidentNoticeEntry,
@@ -1039,6 +1049,7 @@ function replayNotebookTurnResponse(turn: StoredNotebookTurn): Response {
   const answerText = turn.answerText === null ? null : stripOrphanCitationMarkers(turn.answerText, emittedCitations);
   const sourcesSuppressed = emittedCitations.length === 0 && turn.evidence.some(isNotebookCitation);
   const machineEvidence = turn.evidence.find(isMachineEvidenceEntry) ?? null;
+  const machineMemory = turn.evidence.find(isNotebookMachineMemoryEntry)?.snapshot;
   const visualEvidence = turn.evidence.find(isVisualObservationEntry) ?? null;
   // Mission 001 (#5097): the persisted observed-state provenance, replayed as delivered.
   const observedEntry = turn.evidence.find(isObservedStateEntry) ?? null;
@@ -1062,6 +1073,7 @@ function replayNotebookTurnResponse(turn: StoredNotebookTurn): Response {
       const emit = (frame: NotebookChatFrame) => controller.enqueue(enc.encode(sse(frame)));
       for (const notice of turn.evidence.filter(isIncidentNoticeEntry)) emit(notice);
       if (identityDisputed) emit(IDENTITY_DISPUTE_FRAME);
+      if (machineMemory && !terminalSafetyNotice) emit({ kind: "evidence", machineMemory });
       if (storedComponent) {
         const { componentId, revision, selectionVersion, label } = storedComponent;
         controller.enqueue(enc.encode(sse({ kind: "component", componentId, revision, selectionVersion, label, actions: [] } satisfies ComponentTurnFrame)));
@@ -4247,7 +4259,37 @@ async function handleChatTurn(
   // A flagged hazard turn is never swallowed by this abstain (owner decision
   // 2026-09-27): with no documents it takes the general lane, so the tech gets
   // the hazard banner and an answer instead of "couldn't find that".
-  const gateG = Boolean(componentHold || (chunks.length === 0 && (!general || libraryNotForAsk || missingModelManual || noEvidenceForMachine || unidentifiedServiceText || photoPartLookup || photoPartCompatibilityText || unboundManualRequest) && !groundedMachineEntry && !safetyTrigger));
+  const liveMemoryEnabled = ["1", "true"].includes(process.env.NOTEBOOK_LIVE_MACHINE_MEMORY_ENABLED ?? "");
+  const liveMemory = liveMemoryEnabled && boundAsset.state === "resolved" && boundAsset.confirmedAt &&
+    !identityDisputed && !machineRequest && !componentScope && !componentHold
+    ? await withTenantContext(
+        ctx.tenantId,
+        (client) => loadNotebookMachineMemory(client, ctx.tenantId, boundAsset),
+        { readOnly: true, signal: req.signal },
+      ).catch(() => unavailableNotebookMachineMemory())
+    : null;
+  const machineMemory = liveMemory?.machineMemory;
+
+  // A live reading can support an operating symptom. It cannot fill a manual-value,
+  // wrong-machine or component hold, or relax any of the output gates below.
+  const relevantReadings = liveMemory ? relevantLiveObservations(liveMemory, message) : [];
+  const liveSymptomEvidence = Boolean(
+    relevantReadings.length > 0 &&
+    !asksForDocumentedValue(message, oemModel?.value) && !asksWhereOnThisEquipment(message, oemModel?.value) &&
+    !libraryNotForAsk && !unidentifiedServiceText && !photoPartLookup && !photoPartCompatibilityText &&
+    !unboundManualRequest && !retrievalDiagnostics.siblingOfRecordAsk && !retrievalDiagnostics.ambiguousModelAsk &&
+    !retrievalDiagnostics.namedModelMismatch && !retrievalDiagnostics.subjectOutOfReach &&
+    !retrievalDiagnostics.unlistedModelRefusal && !retrievalDiagnostics.otherProductRefusal
+  );
+  // A direct safety-state check needs local verification, even when unrelated
+  // signals are fresh. Earlier replies and manual pages cannot establish it.
+  const unverifiedLiveStatus =
+    machineMemory && !safetyTrigger && !electricalHazardDirective &&
+    isLiveSafetyStateQuestion(message)
+      ? (machineMemory.freshness === "live" ? "" : `Live telemetry is ${machineMemory.freshness}. `) +
+        "I can’t verify the current safety or fault state from this snapshot. Check the machine’s local status display from a safe position."
+      : null;
+  const gateG = Boolean(unverifiedLiveStatus || componentHold || (chunks.length === 0 && (!general || libraryNotForAsk || missingModelManual || noEvidenceForMachine || unidentifiedServiceText || photoPartLookup || photoPartCompatibilityText || unboundManualRequest) && !groundedMachineEntry && !liveSymptomEvidence && !safetyTrigger));
   // ADR-0040 decision 1 (Mike, 2026-12-01): Gate G's selected-manuals miss no longer refuses
   // without the model (decision 2B narrowed this slice to that one arm). A manual miss becomes labelled general guidance under a fixed server-written preface
   // (manual-not-found-fallback.ts). The arm is chosen in the same order as `abstainAnswerBase`
@@ -4256,7 +4298,7 @@ async function handleChatTurn(
   // critical-value floors (exact setting, exact rating, fault-code meaning). Under the
   // NOTEBOOK_ANSWER_GATE=0 rollback lever those floors only log, so the old refusal stands. The
   // semantic safety judge is the second line for procedures, so it must be on as well.
-  const fallbackOn = gateG && answerGateEnabled() && semanticCheckEnabled();
+  const fallbackOn = gateG && !unverifiedLiveStatus && answerGateEnabled() && semanticCheckEnabled();
   const gateGArmInputs = {
         componentHold: Boolean(componentHold),
         componentScopeWithoutNotebook: Boolean(componentScope && !notebookRetrieval),
@@ -4331,7 +4373,7 @@ async function handleChatTurn(
     // hazard banner and above the hold text — the immediate hazard keeps first place, as it
     // does on an answered turn. Composed here, from the raw hold text, so no later step can
     // put the card above the banner.
-    const abstainAnswerBase = componentHold
+    const abstainAnswerBase = unverifiedLiveStatus ?? (componentHold
       ? withSafetyFlag(bypassWarnAsk ? `${BYPASS_BANNER}\n\n${componentHold.text}` : componentHold.text, legacyBannerTrigger)
       : componentScope && !notebookRetrieval
       ? noDocumentsForComponentText(componentScope.label)
@@ -4403,7 +4445,7 @@ async function handleChatTurn(
         ? directValueMissText
       : notebookRetrieval
         ? "I couldn't find support for that in this notebook's manuals. Add the manual for the equipment you're asking about, or the page that covers it, and ask again."
-        : null;
+        : null);
     // A reported unsafe state keeps its card on the honest refusal too (#5670 native 2 F6).
     // (A held turn already carries the card, in its place under any hazard banner: F9 above.)
     const abstainAnswerText = bypassWarnAsk && abstainAnswerBase && !componentHold ? `${BYPASS_BANNER}\n\n${abstainAnswerBase}` : abstainAnswerBase;
@@ -4436,6 +4478,15 @@ async function handleChatTurn(
       gateAnswerGateSpan,
     );
     gateAnswerGateSpan.end();
+    // A direct safety-state reply only carries capture metadata. Both the live
+    // stream and saved turn omit readings and linked anomalies.
+    const gateMachineMemory =
+      machineMemory && unverifiedLiveStatus
+        ? localVerificationSnapshot(machineMemory)
+        : machineMemory;
+    const gateLiveMemoryEntry = gateMachineMemory
+      ? ({ kind: "notebook_live_machine_memory", snapshot: gateMachineMemory } as const)
+      : null;
     const gatePersistSpan = startStage("turn.persist");
     const gateTurnRowId = await releaseClaimOnFailure(() => recordTurn(ctx.tenantId, notebookId, {
       // 086: the owner is the authenticated technician (session), never the body.
@@ -4453,6 +4504,7 @@ async function handleChatTurn(
         ...incidentEntries,
         ...disputeEntries,
         ...heldComponentEntries,
+        ...(gateLiveMemoryEntry ? [gateLiveMemoryEntry] : []),
         // A held component turn can carry the energized-electrical notice; it is
         // persisted so a reload shows the same flag (empty on every other abstain).
         ...hazardEntries,
@@ -4519,6 +4571,7 @@ async function handleChatTurn(
         if (visualEntry) {
           controller.enqueue(enc.encode(sse(visualEvidenceMarker(visualEntry))));
         }
+        if (gateMachineMemory) controller.enqueue(enc.encode(sse({ kind: "evidence", machineMemory: gateMachineMemory } satisfies NotebookEvidenceFrame)));
         controller.enqueue(enc.encode(sse(status)));
         // Codex r1 F1 (#4172, HIGH) — emitted whatever the answer status
         // (mirrors the answered path below): the client offers "Use its
@@ -4903,9 +4956,12 @@ async function handleChatTurn(
       ? `${basePrompt}\n\n${instrumentRelay ? RELAY_RESET_DIRECTIVE : RESTART_DIRECTIVE}`
       : basePrompt;
   const withMachine = machineSection ? `${withHazard}\n\n${machineSection}` : withHazard;
+  const withLiveMemory = liveMemory
+    ? `${withMachine}\n\nLIVE TELEMETRY RULES: The live_telemetry reference block is a read-only snapshot for this notebook's confirmed machine. Use only readings relevant to the question. When citing a reading, copy its exact "Live telemetry: tag = value" text onto its own line and give its age and quality separately. Cite manual claims separately using their page markers. Historical run differences and earlier chat messages establish only past observations. Always leave current E-stop, fault and machine state unverified when asked to confirm safety state. If the snapshot is stale or unavailable, say so when asked about current operation. A missing individual signal is always unknown, even if other readings are fresh. A reading never authorizes touching, restarting or working on equipment, and does not establish a rated value or a root cause.`
+    : withMachine;
   // Visual (photographed nameplate) evidence rides after machine evidence; with
   // none the string is byte-identical to before.
-  const withVisual = visualSection ? `${withMachine}\n\n${visualSection}` : withMachine;
+  const withVisual = visualSection ? `${withLiveMemory}\n\n${visualSection}` : withLiveMemory;
   // Mission 001 observed state rides after the visual section; empty = byte-identical.
   const withObserved = observedSection ? `${withVisual}\n\n${observedSection}` : withVisual;
   // R2-33: the Living Work Sheet job section (F18) is NOT folded into
@@ -4984,7 +5040,7 @@ async function handleChatTurn(
   // photo-provenance / retail-code scans above stay photo-only; this only
   // widens what reaches the model's DATA message. Empty sheetSection ⇒
   // byte-identical to before (filter(Boolean) drops it).
-  const sheetAndLookContext = [lookContext, sheetSection].filter(Boolean).join("\n\n");
+  const sheetAndLookContext = [lookContext, sheetSection, liveMemory?.context].filter(Boolean).join("\n\n");
   // `chunks` is the one evidence set: referenced pages were already read into it above.
   const messages = buildProviderMessages(
     systemPrompt,
@@ -6716,7 +6772,35 @@ async function handleChatTurn(
         citations: emittedCitations,
         sourceSnapshot: docIds,
       };
-      const evidenceFrame: NotebookBasisEvidenceFrame = groundedMachineEntry
+      const emittedCitationIds = new Set(emittedCitations.map((c) => c.citationId));
+      const liveGrounding = served && !refused && !outputRejected && liveMemory && liveSymptomEvidence
+        ? evaluateLiveAnswerGrounding(liveMemory, relevantReadings, answerText, emittedCitationIds)
+        : null;
+      const finalMachineMemory = machineMemory && liveGrounding?.matchedObservations.length
+        ? snapshotWithAttributedObservations(machineMemory, liveGrounding.matchedObservations)
+        : machineMemory;
+      const persistedLiveMemoryEntry = finalMachineMemory
+        ? { kind: "notebook_live_machine_memory", snapshot: finalMachineMemory } as const
+        : null;
+      const hasLiveBasis = Boolean(liveGrounding?.supportsAnswerLiveBasis);
+      const hasSeparateLiveAttribution = Boolean(!hasLiveBasis && liveGrounding && liveGrounding.matchedObservations.length > 0);
+      const evidenceFrame: NotebookBasisEvidenceFrame = hasLiveBasis
+        ? {
+            kind: "evidence",
+            basis: "live_machine_evidence",
+            label: emittedCitations.length
+              ? "Based on live machine evidence and cited documents."
+              : "Based on a snapshot of live machine evidence.",
+          }
+        : hasSeparateLiveAttribution
+        ? {
+            kind: "evidence",
+            basis: "general_reasoning",
+            label: emittedCitations.length
+              ? "Live reading and cited documents shown separately; uncited diagnostic inference is general reasoning."
+              : "Live reading shown separately; diagnostic inference is general reasoning — not grounded in live machine evidence.",
+          }
+        : groundedMachineEntry
         ? groundedMachineEntry.freshness === "live"
           ? {
               kind: "evidence",
@@ -6772,6 +6856,7 @@ async function handleChatTurn(
                 label: "General guidance — not grounded in this machine's documents.",
               };
       if (machineEntry) evidenceFrame.machineEvidence = machineEntry;
+      if (served && finalMachineMemory) evidenceFrame.machineMemory = finalMachineMemory;
       if (visualEntry) evidenceFrame.visualEvidence = visualEntry;
       if (hazardEntries.length > 0) evidenceFrame.hazardEntries = hazardEntries;
       if (identityDisputed) evidenceFrame.identityDisputed = true;
@@ -6857,7 +6942,7 @@ async function handleChatTurn(
                   ...(visualEntry ? [visualEntry] : []),
                   ...proposalEntries,
                 ]
-              : [...incidentEntries, ...hazardEntries, ...(hygieneFailure !== null ? [{ kind: "output_hygiene_failure", code: hygieneFailure.endsWith("draft_marker") ? "draft_marker" : "unexpected_script" } satisfies OutputHygieneFailureEntry] : []), ...(manualSafetyEntry ? [manualSafetyEntry] : []), ...emittedCitations, ...(machineEntry ? [machineEntry] : []), ...(visualEntry ? [visualEntry] : []), ...disputeEntries, ...componentEntries, ...proposalEntries, ...(observedPersistEntry ? [observedPersistEntry] : []), ...(weakEntry ? [weakEntry] : [])]
+              : [...incidentEntries, ...hazardEntries, ...(hygieneFailure !== null ? [{ kind: "output_hygiene_failure", code: hygieneFailure.endsWith("draft_marker") ? "draft_marker" : "unexpected_script" } satisfies OutputHygieneFailureEntry] : []), ...(manualSafetyEntry ? [manualSafetyEntry] : []), ...emittedCitations, ...(machineEntry ? [machineEntry] : []), ...(persistedLiveMemoryEntry && hygieneFailure === null ? [persistedLiveMemoryEntry] : []), ...(visualEntry ? [visualEntry] : []), ...disputeEntries, ...componentEntries, ...proposalEntries, ...(observedPersistEntry ? [observedPersistEntry] : []), ...(weakEntry ? [weakEntry] : [])]
             // Not served: the technician's own photo still stays on their saved
             // question (#4289 F4); hydration shows no observation on a failed answer.
             : [...incidentEntries, ...hazardEntries, ...emittedCitations, ...disputeEntries, ...componentEntries, ...proposalEntries, ...(visualEntry ? [visualEntry] : []), ...providerFailureEntries],

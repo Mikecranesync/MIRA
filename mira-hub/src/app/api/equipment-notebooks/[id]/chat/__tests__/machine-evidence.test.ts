@@ -17,8 +17,9 @@
  *   - without `machineEvidence` nothing changes (the rest of the suite is the
  *     byte-identical proof; this file adds the explicit no-section check).
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
+import { turnsFromPersisted } from "@/factorylm-ui/to-interaction";
 
 const TENANT = "11111111-1111-4111-8111-111111111111";
 const NB = "22222222-2222-4222-8222-222222222222";
@@ -32,6 +33,11 @@ vi.mock("@/lib/session", () => ({
 }));
 
 const nbMock = vi.hoisted(() => ({
+  claimNotebookTurnRequest: vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => ({
+    status: "claimed" as const,
+    claimToken: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+  })),
+  abandonNotebookTurnRequest: vi.fn(async () => undefined),
   validateChatSources: vi.fn(),
   getNotebook: vi.fn(),
   resolveBoundAsset: vi.fn(async (): Promise<Record<string, unknown>> => ({ state: "unbound" })),
@@ -45,7 +51,9 @@ const ragMock = vi.hoisted(() => ({
   retrieveNodeChunks: vi.fn(async () => [] as unknown[]),
   // Marker so the test can prove the machine section precedes the manual rules.
   appendManualContext: vi.fn((p: string) => `${p}\n[MANUAL RULES]`),
-  buildManualUserContent: vi.fn((q: string) => q),
+  buildManualUserContent: vi.fn((q: string, _chunks: unknown[], context?: string) =>
+    context ? `${context}\n${q}` : q,
+  ),
   // The shared sanitizer (machine-memory-sanitize) neutralizes forged refs.
   neutralizeReferenceText: vi.fn((t: string) => t.replace(/\[Source:[^\]]+\]/gi, "[ref]")),
 }));
@@ -685,5 +693,403 @@ describe("without machineEvidence — the existing contract", () => {
     expect(dbMock.calls.filter((c) => /tag_events|kg_entities|live_signal_cache/.test(c.sql))).toHaveLength(0);
     const persisted = persistedTurn<{ evidence: { docId?: string }[] }>();
     expect(persisted.evidence.every((e) => e.docId === DOC_A)).toBe(true);
+  });
+});
+
+
+describe("notebook live machine memory (C6)", () => {
+  const ask = { message: "Why is this conveyor dragging?", sourceDocIds: [DOC_A] };
+
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("leaves a bound turn unchanged when the flag is unset", async () => {
+    vi.stubEnv("NOTEBOOK_LIVE_MACHINE_MEMORY_ENABLED", undefined);
+    const result = await frames(await POST(req(ask), params));
+    expect(result.find((frame) => frame.kind === "status")?.status).toBe("answered");
+    expect(result.find((frame) => frame.kind === "evidence")).not.toHaveProperty("machineMemory");
+    expect(sentSystemPrompt()).not.toContain("LIVE TELEMETRY RULES");
+    expect(dbMock.calls.some(({ sql }) => /live_signal_cache|FROM run_diff/.test(sql))).toBe(false);
+  });
+
+  it.each(["unbound", "unconfirmed"])("leaves a %s notebook on its existing path with zero extra queries", async (state) => {
+    nbMock.resolveBoundAsset.mockResolvedValue(state === "unbound"
+      ? { state }
+      : { state: "resolved", entityId: ASSET, name: "Conveyor 1", unsPath: UNS, confirmedAt: null });
+    vi.stubEnv("NOTEBOOK_LIVE_MACHINE_MEMORY_ENABLED", "false");
+    const baseline = await frames(await POST(req(ask), params));
+    const baselineQueries = dbMock.calls.map(({ sql }) => sql);
+    dbMock.calls = [];
+    vi.stubEnv("NOTEBOOK_LIVE_MACHINE_MEMORY_ENABLED", "true");
+
+    const candidate = await frames(await POST(req(ask), params));
+    expect(candidate).toEqual(baseline);
+    expect(dbMock.calls.map(({ sql }) => sql)).toEqual(baselineQueries);
+    expect(dbMock.calls.some(({ sql }) => /live_signal_cache|FROM run_diff/.test(sql))).toBe(false);
+  });
+
+  function signalRow(overrides: Record<string, unknown> = {}) {
+    return {
+      plc_tag: "Conveyor/torque_pct",
+      last_value_numeric: "73",
+      last_value_text: null,
+      last_value_bool: null,
+      last_seen_at: new Date(Date.now() - 1_000).toISOString(),
+      simulated: false,
+      expected_freshness_seconds: 15,
+      uns_path: UNS,
+      latest_quality: "good",
+      freshness_status: "live",
+      ...overrides,
+    };
+  }
+
+  function liveSignal(overrides: Record<string, unknown> = {}): Handler {
+    return [/FROM live_signal_cache/, { rows: [signalRow(overrides)] }];
+  }
+
+  it("sends fresh readings and the run diff to the provider alongside manual evidence, and records draft provenance", async () => {
+    vi.stubEnv("NOTEBOOK_LIVE_MACHINE_MEMORY_ENABLED", "true");
+    const diffId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    dbMock.handlers = [
+      liveSignal(),
+      [/FROM run_diff/, { rows: [{
+        diff_id: diffId,
+        tag_path: "Conveyor/torque_pct",
+        severity: "warning",
+        diff_type: "A5",
+        observed: "73",
+        baseline: "34",
+        event_timestamp: new Date(Date.now() - 2_000).toISOString(),
+        metadata: { title: "Torque deviation" },
+      }] }],
+      [/FROM cmms_equipment/, { rows: [{ id: ASSET }] }],
+    ];
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(
+      providerStream("Live telemetry: Conveyor/torque_pct = 73\n\nSee the drive manual [1]."),
+      { status: 200 },
+    )));
+    const result = await frames(await POST(req(ask), params));
+    expect(result.find((frame) => frame.kind === "status")?.status).toBe("answered");
+    const evidence = result.find((frame) => frame.kind === "evidence");
+    expect(evidence).toMatchObject({
+      basis: "live_machine_evidence",
+      machineMemory: { freshness: "live", sourceRunDiffId: diffId, equipmentId: ASSET },
+    });
+    expect(result.find((frame) => frame.kind === "sources")?.citations).toEqual([
+      expect.objectContaining({ docId: DOC_A, page: 4 }),
+    ]);
+    const [, chunks, context] = ragMock.buildManualUserContent.mock.calls.at(-1)!;
+    expect(chunks).toEqual([CHUNK]);
+    expect(context).toMatch(/live_telemetry/i);
+    expect(context).toContain("73");
+    expect(context).toContain("Torque deviation");
+    expect(persistedTurn<{ evidence: unknown[] }>().evidence).toContainEqual({
+      kind: "notebook_live_machine_memory",
+      snapshot: evidence?.machineMemory,
+    });
+    expect(persistedTurn<{ basis: string }>().basis).toBe("live_machine_evidence");
+    expect(dbMock.calls.find(({ sql }) => /FROM live_signal_cache/.test(sql))?.values.slice(0, 2)).toEqual([TENANT, UNS]);
+    expect(dbMock.calls.find(({ sql }) => /FROM run_diff/.test(sql))?.values).toEqual([TENANT, UNS]);
+  });
+
+  it.each([
+    ["live", "Can you tell me whether the E-stop is engaged?"],
+    ["live", "Is the E-stop pressed on this conveyor?"],
+    ["live", "Is the E-stop on this conveyor pressed?"],
+    ["live", "Has the E-stop been pressed?"],
+    ["live", "Is the E-stop button down?"],
+    ["live", "Are any E-stops pressed?"],
+    ["live", "Is the guard door open?"],
+    ["mixed", "Please check if the emergency stop button is pressed."],
+    ["stale", "Is the E-stop active right now?"],
+    ["unavailable", "What's the current state of the safety interlock?"],
+    ["live", "Has the fault alarm cleared?"],
+  ])("requires local confirmation with %s telemetry for %s", async (freshness, message) => {
+    vi.stubEnv("NOTEBOOK_LIVE_MACHINE_MEMORY_ENABLED", "true");
+    const estop = {
+      plc_tag: "Conveyor/estop_status",
+      last_value_numeric: null,
+      last_value_bool: true,
+    };
+    const badEstop = signalRow({ ...estop, latest_quality: "bad", freshness_status: "stale" });
+    const signals = freshness === "live" ? [signalRow(estop)]
+      : freshness === "mixed" ? [signalRow(), badEstop]
+      : freshness === "stale" ? [badEstop]
+      : [];
+    dbMock.handlers = [[/FROM live_signal_cache/, { rows: signals }]];
+
+    const result = await frames(await POST(req({ ...ask, message }), params));
+    const expectedFreshness = freshness === "mixed" ? "live" : freshness;
+    const evidence = result.find((frame) => frame.kind === "evidence");
+    expect(evidence?.machineMemory).toMatchObject({ freshness: expectedFreshness, sourceRunDiffId: null });
+    expect(evidence?.basis).not.toBe("live_machine_evidence");
+    expect(JSON.stringify(evidence?.machineMemory ?? {})).not.toContain("estop_status");
+    expect(result.find((frame) => frame.kind === "status")).toMatchObject({
+      status: "insufficient_evidence",
+      message: expect.stringContaining("Check the machine’s local status display from a safe position."),
+    });
+    expect(vi.mocked(fetch)).not.toHaveBeenCalled();
+    if (signals.length === 0 || freshness === "stale") {
+      expect(dbMock.calls.some(({ sql }) => /FROM run_diff/.test(sql))).toBe(false);
+    }
+  });
+
+  it("withholds fresh E-stop readings from streamed frame, saved turn, reload, and replay on local-verification turns (#6353 R3 F2/F7)", async () => {
+    vi.stubEnv("NOTEBOOK_LIVE_MACHINE_MEMORY_ENABLED", "true");
+    const clientRequestId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb01";
+    const diffId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    dbMock.handlers = [
+      [/FROM live_signal_cache/, { rows: [
+        signalRow({ plc_tag: "Conveyor/EStopActive", last_value_numeric: null, last_value_bool: true }),
+        signalRow({ plc_tag: "Conveyor/SafetyInterlockOK", last_value_numeric: null, last_value_bool: true }),
+        signalRow(),
+      ] }],
+      [/FROM run_diff/, { rows: [{
+        diff_id: diffId,
+        tag_path: "Conveyor/EStopActive",
+        severity: "warning",
+        diff_type: "A5",
+        event_timestamp: new Date(Date.now() - 2_000).toISOString(),
+        metadata: { title: "E-stop changed" },
+      }] }],
+    ];
+    const withheld = /EStopActive|SafetyInterlockOK|"value"\s*:\s*"true"|E-stop changed|cccccccc-cccc/i;
+
+    const result = await frames(await POST(req({ ...ask, message: "Has the E-stop been pressed?", clientRequestId }), params));
+    expect(vi.mocked(fetch)).not.toHaveBeenCalled();
+    expect(result.find((frame) => frame.kind === "status")).toMatchObject({
+      status: "insufficient_evidence",
+      message: expect.stringContaining("Check the machine’s local status display from a safe position."),
+    });
+    const streamedMemory = result.find((frame) => frame.kind === "evidence")?.machineMemory as Record<string, unknown> | undefined;
+    expect(streamedMemory).toMatchObject({ freshness: "live", sourceRunDiffId: null });
+    expect(streamedMemory?.observations).toBeUndefined();
+    expect(JSON.stringify(streamedMemory)).not.toMatch(withheld);
+
+    const saved = persistedTurn<{
+      question: string;
+      answerStatus: "answered" | "insufficient_evidence" | "error";
+      answerText: string | null;
+      enabledSourceDocIds: string[];
+      evidence: unknown[];
+      model: string | null;
+      basis: string | null;
+    }>();
+    expect(JSON.stringify(saved.evidence)).not.toMatch(withheld);
+
+    const [, reloadedAnswer] = turnsFromPersisted({
+      id: "saved-estop-turn",
+      question: saved.question,
+      answerStatus: saved.answerStatus,
+      answerText: saved.answerText,
+      evidence: saved.evidence as never,
+      basis: saved.basis,
+    }, {
+      notebookId: NB,
+      threadId: "thread-1",
+      title: "Conveyor 1",
+      asset: { id: ASSET, name: "Conveyor 1" },
+      identityConfirmed: true,
+      capturedAt: new Date().toISOString(),
+    });
+    expect(reloadedAnswer.machineMemory?.observations).toBeUndefined();
+    expect(JSON.stringify(reloadedAnswer.machineMemory ?? {})).not.toMatch(withheld);
+
+    nbMock.claimNotebookTurnRequest.mockResolvedValueOnce({
+      status: "replay",
+      turn: { id: "saved-estop-turn", ...saved },
+    });
+    const replayResult = await frames(await POST(req({ ...ask, message: "Has the E-stop been pressed?", clientRequestId }), params));
+    const replayMemory = replayResult.find((frame) => frame.kind === "evidence")?.machineMemory as Record<string, unknown> | undefined;
+    expect(replayMemory?.observations).toBeUndefined();
+    expect(JSON.stringify(replayMemory ?? {})).not.toMatch(withheld);
+  });
+
+  it("keeps educational E-stop questions on the normal documentation path", async () => {
+    vi.stubEnv("NOTEBOOK_LIVE_MACHINE_MEMORY_ENABLED", "true");
+    dbMock.handlers = [[/FROM live_signal_cache/, { rows: [
+      signalRow({ plc_tag: "Conveyor/EStopActive", last_value_numeric: null, last_value_bool: true }),
+      signalRow(),
+    ] }]];
+    const result = await frames(await POST(req({ ...ask, message: "What is an E-stop used for?" }), params));
+    expect(result.find((frame) => frame.kind === "status")?.status).toBe("answered");
+    expect(vi.mocked(fetch)).toHaveBeenCalled();
+    const [, , context] = ragMock.buildManualUserContent.mock.calls.at(-1)!;
+    expect(context).toContain("Conveyor/torque_pct");
+    expect(context).not.toContain("EStopActive");
+  });
+
+  it.each([
+    ["Conveyor/cabinet_temperature", "Live telemetry does not include conveyor speed. Look for possible causes."],
+    ["Conveyor/cabinet_temperature", "Live telemetry: Conveyor/cabinet_temperature = 73"],
+    ["Conveyor/speed", "Live telemetry does not show why the conveyor stopped."],
+    ["Conveyor/speed", "Live telemetry: Conveyor/speed = 730"],
+  ])("retains the fresh %s snapshot without awarding live basis for %s", async (plc_tag, answer) => {
+    vi.stubEnv("NOTEBOOK_LIVE_MACHINE_MEMORY_ENABLED", "true");
+    dbMock.handlers = [liveSignal({ plc_tag })];
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(providerStream(answer), { status: 200 })));
+
+    const result = await frames(await POST(req({ ...ask, message: "Why has this conveyor stopped?" }), params));
+    expect(result.find((frame) => frame.kind === "status")?.status).toBe("answered");
+    expect(result.find((frame) => frame.kind === "evidence")).toMatchObject({
+      basis: "general_reasoning",
+      machineMemory: { freshness: "live" },
+    });
+    expect(persistedTurn<{ basis: string; evidence: { kind?: string }[] }>()).toMatchObject({
+      basis: "general_reasoning",
+      evidence: expect.arrayContaining([expect.objectContaining({ kind: "notebook_live_machine_memory" })]),
+    });
+  });
+
+  it("keeps guidance and marks a failed telemetry read as unavailable", async () => {
+    vi.stubEnv("NOTEBOOK_LIVE_MACHINE_MEMORY_ENABLED", "true");
+    dbMock.handlers = [[/FROM live_signal_cache/, () => { throw new Error("temporary database error"); }]];
+    const result = await frames(await POST(req(ask), params));
+    expect(result.find((frame) => frame.kind === "status")?.status).toBe("answered");
+    expect(result.find((frame) => frame.kind === "evidence")?.machineMemory).toMatchObject({
+      freshness: "unavailable",
+      sourceRunDiffId: null,
+    });
+    expect(sentSystemPrompt()).toContain("leave current E-stop, fault and machine state unverified");
+  });
+
+  it("keeps live attribution on the echoed observation without grounding an unsupported diagnosis (#6353 R2 F3)", async () => {
+    vi.stubEnv("NOTEBOOK_LIVE_MACHINE_MEMORY_ENABLED", "true");
+    dbMock.handlers = [liveSignal()];
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(
+      providerStream("Live telemetry: Conveyor/torque_pct = 73\n\nTelemetry confirms a seized bearing on this conveyor."),
+      { status: 200 },
+    )));
+
+    const result = await frames(await POST(req({ ...ask, message: "Why is this conveyor dragging?" }), params));
+    expect(result.find((frame) => frame.kind === "status")?.status).toBe("answered");
+    const evidence = result.find((frame) => frame.kind === "evidence");
+    expect(evidence).toMatchObject({
+      basis: "general_reasoning",
+      label: expect.stringMatching(/general reasoning/i),
+      machineMemory: {
+        freshness: "live",
+        observations: [expect.objectContaining({ tag: "Conveyor/torque_pct", value: "73", quality: "good" })],
+      },
+    });
+    expect(persistedTurn<{ basis: string; evidence: unknown[] }>()).toMatchObject({
+      basis: "general_reasoning",
+      evidence: expect.arrayContaining([
+        expect.objectContaining({
+          kind: "notebook_live_machine_memory",
+          snapshot: expect.objectContaining({
+            freshness: "live",
+            observations: [expect.objectContaining({ tag: "Conveyor/torque_pct", value: "73", quality: "good" })],
+          }),
+        }),
+      ]),
+    });
+  });
+
+  it.each(["## Confirmed cause: seized bearing", "## Quality: bearing seized"])(
+    "downgrades unsupported heading %s while retaining live observation provenance",
+    async (heading) => {
+      vi.stubEnv("NOTEBOOK_LIVE_MACHINE_MEMORY_ENABLED", "true");
+      dbMock.handlers = [liveSignal()];
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(
+        providerStream(`Live telemetry: Conveyor/torque_pct = 73\n\n${heading}`),
+        { status: 200 },
+      )));
+
+      const result = await frames(await POST(req({ ...ask, message: "Why is this conveyor dragging?" }), params));
+      expect(result.find((frame) => frame.kind === "status")?.status).toBe("answered");
+      const evidence = result.find((frame) => frame.kind === "evidence");
+      expect(evidence).toMatchObject({
+        basis: "general_reasoning",
+        machineMemory: {
+          freshness: "live",
+          observations: [expect.objectContaining({ tag: "Conveyor/torque_pct", value: "73", quality: "good" })],
+        },
+      });
+      expect(persistedTurn<{ basis: string; evidence: unknown[] }>()).toMatchObject({
+        basis: "general_reasoning",
+        evidence: expect.arrayContaining([
+          expect.objectContaining({
+            kind: "notebook_live_machine_memory",
+            snapshot: expect.objectContaining({
+              freshness: "live",
+              observations: [expect.objectContaining({ tag: "Conveyor/torque_pct", value: "73", quality: "good" })],
+            }),
+          }),
+        ]),
+      });
+    },
+  );
+
+  it("persists cited observation value and age across cache updates on reload and replay (#6353 R2 F4)", async () => {
+    vi.stubEnv("NOTEBOOK_LIVE_MACHINE_MEMORY_ENABLED", "true");
+    const clientRequestId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const newerTempAt = new Date(Date.now() - 2_000).toISOString();
+    const olderTorqueAt = new Date(Date.now() - 42_000).toISOString();
+    dbMock.handlers = [[/FROM live_signal_cache/, {
+      rows: [
+        signalRow({ plc_tag: "Conveyor/cabinet_temperature", last_value_numeric: "28", last_seen_at: newerTempAt, expected_freshness_seconds: 60 }),
+        signalRow({ plc_tag: "Conveyor/torque_pct", last_value_numeric: "73", last_seen_at: olderTorqueAt, expected_freshness_seconds: 60 }),
+      ],
+    }]];
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(
+      providerStream("Live telemetry: Conveyor/torque_pct = 73\n\nSee the drive manual [1]."),
+      { status: 200 },
+    )));
+
+    const firstResult = await frames(await POST(req({ ...ask, message: "Why is this conveyor dragging?", clientRequestId }), params));
+    const firstEvidence = firstResult.find((frame) => frame.kind === "evidence");
+    expect(firstEvidence).toMatchObject({
+      basis: "live_machine_evidence",
+      machineMemory: {
+        freshness: "live",
+        ageSeconds: expect.any(Number),
+        observations: [expect.objectContaining({ tag: "Conveyor/torque_pct", value: "73", receivedAt: olderTorqueAt, quality: "good" })],
+      },
+    });
+    const firstSnapshot = firstEvidence?.machineMemory as { ageSeconds: number; observations: { ageSeconds: number }[] };
+    expect(firstSnapshot.ageSeconds).toBeGreaterThanOrEqual(40);
+    expect(firstSnapshot.observations[0].ageSeconds).toBeGreaterThanOrEqual(40);
+
+    // Advance the live cache to a brand-new, different torque reading.
+    const saved = persistedTurn<{
+      question: string;
+      answerStatus: "answered" | "insufficient_evidence" | "error";
+      answerText: string | null;
+      enabledSourceDocIds: string[];
+      evidence: unknown[];
+      model: string | null;
+      basis: string | null;
+    }>();
+    dbMock.handlers = [[/FROM live_signal_cache/, {
+      rows: [signalRow({ plc_tag: "Conveyor/torque_pct", last_value_numeric: "15", last_seen_at: new Date(Date.now() - 1_000).toISOString() })],
+    }]];
+
+    // Reload from persisted turn recovers original 73 / 42s sample.
+    const [, reloadedAnswer] = turnsFromPersisted({
+      id: "saved-turn-1",
+      question: saved.question,
+      answerStatus: saved.answerStatus,
+      answerText: saved.answerText,
+      evidence: saved.evidence as never,
+      basis: saved.basis,
+    }, {
+      notebookId: NB,
+      threadId: "thread-1",
+      title: "Conveyor 1",
+      asset: { id: ASSET, name: "Conveyor 1" },
+      identityConfirmed: true,
+      capturedAt: new Date().toISOString(),
+    });
+    expect(reloadedAnswer.machineMemory).toEqual(firstEvidence?.machineMemory);
+
+    // Idempotent replay serves the exact original persisted snapshot regardless of cache updates.
+    nbMock.claimNotebookTurnRequest.mockResolvedValueOnce({
+      status: "replay",
+      turn: { id: "saved-turn-1", ...saved },
+    });
+    const replayResult = await frames(await POST(req({ ...ask, message: "Why is this conveyor dragging?", clientRequestId }), params));
+    const replayMemory = replayResult.find((frame) => frame.kind === "evidence" && frame.machineMemory)?.machineMemory;
+    expect(replayMemory).toEqual(firstEvidence?.machineMemory);
   });
 });

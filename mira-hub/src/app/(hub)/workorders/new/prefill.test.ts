@@ -1,4 +1,9 @@
 import { describe, expect, it } from "vitest";
+import {
+  buildWorkOrderSubmitPayload,
+  INVALID_SOURCE_RUN_DIFF_CODE,
+  isSourceRunDiffRejection,
+} from "@/factorylm-ui/new-work-order-logic";
 import { parseWorkOrderPrefill } from "./prefill";
 
 // Anomaly→work-order deep link (master-plan T4): MachineMemoryCard's "Create
@@ -39,5 +44,53 @@ describe("parseWorkOrderPrefill", () => {
       description: "critical — next check: inspect",
       sourceRunDiffId: "abc-123",
     });
+  });
+
+  it("detects a rejected source_run_diff_id and rebuilds the submit payload without it while preserving edits (#6353 R2 F5)", () => {
+    const params = new URLSearchParams({
+      prefill_title: "Torque deviation",
+      prefill_description: "Initial telemetry draft",
+      source_run_diff_id: "351bfe0f-6e0a-4e4b-b57c-3263e334d68b",
+      prefill_equipment_id: "b3260803-610d-477b-99a1-6ceedf7f4f40",
+    });
+    const prefill = parseWorkOrderPrefill(params);
+    const editedDescription = "Technician inspected belt tension and adjusted tracking.";
+
+    const firstAttempt = buildWorkOrderSubmitPayload({
+      equipmentId: prefill.equipmentId!,
+      assetName: "Conveyor CV-101",
+      prefillTitle: prefill.title,
+      description: editedDescription,
+      priority: "High",
+      sourceRunDiffId: prefill.sourceRunDiffId,
+    });
+    expect(firstAttempt).toMatchObject({
+      equipment_id: prefill.equipmentId,
+      title: "Torque deviation",
+      description: editedDescription,
+      source_run_diff_id: prefill.sourceRunDiffId,
+    });
+
+    expect(isSourceRunDiffRejection(400, { code: INVALID_SOURCE_RUN_DIFF_CODE, error: "Source run diff is invalid or unavailable" })).toBe(true);
+    expect(isSourceRunDiffRejection(400, { error: "Source run diff is invalid or unavailable" })).toBe(true);
+    expect(isSourceRunDiffRejection(400, { error: "description is required" })).toBe(false);
+    expect(isSourceRunDiffRejection(500, { code: INVALID_SOURCE_RUN_DIFF_CODE })).toBe(false);
+
+    const retryWithoutLink = buildWorkOrderSubmitPayload({
+      equipmentId: prefill.equipmentId!,
+      assetName: "Conveyor CV-101",
+      prefillTitle: prefill.title,
+      description: editedDescription,
+      priority: "High",
+      sourceRunDiffId: "",
+    });
+    expect(retryWithoutLink).toEqual({
+      equipment_id: prefill.equipmentId,
+      title: "Torque deviation",
+      description: editedDescription,
+      fault_description: editedDescription,
+      priority: "high",
+    });
+    expect(retryWithoutLink).not.toHaveProperty("source_run_diff_id");
   });
 });

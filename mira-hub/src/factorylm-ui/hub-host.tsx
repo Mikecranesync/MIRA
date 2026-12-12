@@ -95,7 +95,8 @@ import { NotebookActionsMenu, NotebookActionsMenuProvider } from "./notebook-act
 import { BenchComponents } from "./BenchComponents";
 import { benchSendRefusal, createBenchSendGate, expectsComponentFrame, isScopeRefusalCode, parseComponentFrames, prepareChatSend, conversationKey, heldEvidenceNote, heldQuestionForSend, recordBenchScope, retryTargetCheck, targetReviewMessage, type BenchScopes, type BenchState, type ComponentTurnFrame, type ScopeField } from "./bench-components-logic";
 import { LEGACY_THREAD_ID, notebookMachines, notebookProjects, threadRefFromItem, notebookIdFromProject, projectIdForNotebook, type HubNotebook, type HubThreadSummary } from "./notebook-tree";
-import { answerTurnId, citationDisplayPage, citationIndex, contextFor, lifecycleFromStream, livePartsWhileRunning, partsFromStream, questionPhotoPart, manualStatusForThread, manualStatusKey, withHostManualStatus, withSettledFollowups, type SettledFollowups, type StatusOrigin } from "./to-interaction";
+import { answerTurnId, citationDisplayPage, citationIndex, contextFor, lifecycleFromStream, livePartsWhileRunning, machineMemoryForStream, partsFromStream, questionPhotoPart, manualStatusForThread, manualStatusKey, withHostManualStatus, withSettledFollowups, type HubInteractionTurn, type SettledFollowups, type StatusOrigin } from "./to-interaction";
+import { NotebookMachineMemory } from "./NotebookMachineMemory";
 import {
   EMPTY_FIXTURE,
   NO_PROJECT_ERROR,
@@ -760,8 +761,10 @@ export function HubShellHost() {
       });
       lifecycle = live.stopped ? "stopped" : "running";
     }
-    const a: InteractionTurn = {
+    const machineMemory = live.result && machineMemoryForStream(live.result, live.stopped);
+    const a: HubInteractionTurn = {
       id: aId, threadId, role: "assistant", parts, lifecycle, context,
+      ...(machineMemory ? { machineMemory } : {}),
       createdAt: live.startedAt, updatedAt: new Date().toISOString(),
     };
     return [q, a];
@@ -1719,6 +1722,8 @@ export function HubShellHost() {
     dispatch({ type: "select-source", sourceId });
   }, [citations, view]);
 
+  const activeMachineId = view.activeContext.machineId;
+
   // Answer text renders through the classic notebook's markdown + inline
   // citation marks, gated on the turn's own source parts.
   const renderText = useCallback((text: string, turn: InteractionTurn): ReactNode => {
@@ -1745,8 +1750,20 @@ export function HubShellHost() {
     );
     // #4690: the server's ⚠️ lines above the answer get their own warning block,
     // the shell's safety styling, instead of reading as the answer's first paragraph.
-    return <AnswerWithSafety text={text} markdown={markdown} />;
-  }, [citations, openSource]);
+    const { machineMemory } = turn as HubInteractionTurn;
+    if (!machineMemory || turn.parts.findLast((part) => part.type === "text")?.text !== text) {
+      return <AnswerWithSafety text={text} markdown={markdown} />;
+    }
+    return <>
+      <AnswerWithSafety text={text} markdown={markdown} />
+      <NotebookMachineMemory
+        snapshot={machineMemory}
+        canDraft={turn.lifecycle === "completed"
+          && turn.context.evidenceAuthorization === "authorized"
+          && turn.context.machineId === activeMachineId}
+      />
+    </>;
+  }, [activeMachineId, citations, openSource]);
 
   const onCopy = useCallback((turnId: string) => {
     const turn = view.thread.turns.find((t) => t.id === turnId);
