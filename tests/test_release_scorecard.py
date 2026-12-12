@@ -53,8 +53,10 @@ def test_metrics_require_swap_receipt_inclusion_and_incident_evidence() -> None:
             False,
             swap_at=dt("2026-12-10T08:30:00Z"),
             services=("mira-hub", "mira-web"),
-            runtime_shas={"mira-hub": "b" * 40, "mira-web": "b" * 40},
-            receipt_includes_prs=(100,),
+            runtime_shas={
+                "mira-hub": "40b71544f5f9cd7d77331f9d16b364e2bb2a9045",
+                "mira-web": "40b71544f5f9cd7d77331f9d16b364e2bb2a9045",
+            },
             evidence_complete=True,
         ),
         # This successful deploy is beyond snapshot `now` and cannot be counted.
@@ -71,9 +73,27 @@ def test_metrics_require_swap_receipt_inclusion_and_incident_evidence() -> None:
         ),
     ]
     prs = [
-        MergedPR(100, dt("2026-12-10T08:00:00Z"), affected_services=("mira-hub", "mira-web")),
+        MergedPR(
+            100,
+            dt("2026-12-10T08:00:00Z"),
+            merge_commit_sha="c6477adf6b75486f5396208b82b3563c8b8a2cbb",
+            affected_services=("mira-hub", "mira-web"),
+        ),
         # A PR merged after the candidate was pinned is not in the receipt's inclusion proof.
-        MergedPR(101, dt("2026-12-10T08:45:00Z"), affected_services=("mira-hub",)),
+        MergedPR(
+            101,
+            dt("2026-12-10T08:45:00Z"),
+            merge_commit_sha="135289decc1ce6424bd6ec9ad9704cd7d7b813bd",
+            affected_services=("mira-hub",),
+        ),
+        # This PR merged before swap and targets the right service, but its merge
+        # commit is a sibling to the service's runtime SHA, so it was never shipped.
+        MergedPR(
+            102,
+            dt("2026-12-10T08:10:00Z"),
+            merge_commit_sha="135289decc1ce6424bd6ec9ad9704cd7d7b813bd",
+            affected_services=("mira-hub",),
+        ),
     ]
     incident = Incident(
         dt("2026-12-10T08:35:00Z"), dt("2026-12-10T09:05:00Z"), 10, 1, ("mira-hub",)

@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import statistics
 import subprocess
 import sys
@@ -49,7 +50,6 @@ class DeployRun:
     swap_at: datetime | None = None
     services: tuple[str, ...] = ()
     runtime_shas: dict[str, str] | None = None
-    receipt_includes_prs: tuple[int, ...] = ()
     evidence_complete: bool = False
 
 
@@ -126,6 +126,21 @@ def _percentile(values: list[float], pct: float) -> float:
     return ordered[lo] + (ordered[hi] - ordered[lo]) * (k - lo)
 
 
+def _is_commit_ancestor(ancestor: str, descendant: str) -> bool:
+    """Prove runtime inclusion with the local Git object graph; unknown is false."""
+    if not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", ancestor) or not re.fullmatch(
+        r"(?:[0-9a-f]{40}|[0-9a-f]{64})", descendant
+    ):
+        return False
+    result = subprocess.run(
+        ["git", "merge-base", "--is-ancestor", ancestor, descendant],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+    return result.returncode == 0
+
+
 def compute_dora_metrics(
     *,
     prod_runs: list[DeployRun],
@@ -183,12 +198,13 @@ def compute_dora_metrics(
         if not pr.affected_services:
             continue
         for run in forward_success:
-            if run.swap_at < pr.merged_at or pr.number not in run.receipt_includes_prs:
+            if run.swap_at < pr.merged_at or not pr.merge_commit_sha:
                 continue
             receipt_services = set(run.services)
             runtime = run.runtime_shas or {}
             if set(pr.affected_services) <= receipt_services and all(
-                runtime.get(service) for service in pr.affected_services
+                runtime.get(service) and _is_commit_ancestor(pr.merge_commit_sha, runtime[service])
+                for service in pr.affected_services
             ):
                 lead_hours.append((run.swap_at - pr.merged_at).total_seconds() / 3600.0)
                 break
@@ -200,16 +216,30 @@ def compute_dora_metrics(
 
     # Change failure rate: failed prod deploys + rollback prod deploys (deduped by run_id).
     incident_rows = [i for i in (incidents or []) if cutoff <= i.first_seen <= ref_now]
-    incident_keys = {
+    swapped_keys = {(r.run_id, r.attempt) for r in p_runs}
+    run_services = {(r.run_id, r.attempt): set(r.services) for r in p_runs}
+    attributed = {
         (i.deploy_run_id, i.deploy_attempt)
         for i in incident_rows
-        if i.deploy_run_id is not None and i.deploy_attempt is not None and not i.external_cause
+        if i.deploy_run_id is not None
+        and i.deploy_attempt is not None
+        and not i.external_cause
+        and (i.deploy_run_id, i.deploy_attempt) in swapped_keys
+        and bool(set(i.services) & run_services[(i.deploy_run_id, i.deploy_attempt)])
     }
-    swapped_keys = {(r.run_id, r.attempt) for r in p_runs}
-    attributed = incident_keys & swapped_keys
     # Incident records are the denominator's attribution evidence. If any included
     # deployment/incident record is incomplete, report CFR unavailable.
-    cfr_complete = coverage_complete and all(r.evidence_complete for r in p_runs)
+    cfr_complete = (
+        coverage_complete
+        and all(r.evidence_complete and bool(r.services) for r in p_runs)
+        and all(
+            i.external_cause
+            or i.deploy_run_id is None
+            or i.deploy_attempt is None
+            or bool(i.services)
+            for i in incident_rows
+        )
+    )
     cfr = (
         round(len(attributed) * 100.0 / len(p_runs), 1)
         if p_runs and cfr_complete
@@ -344,7 +374,6 @@ def _parse_snapshot(
                     swap_at=_parse_iso(str(it["swapAt"])) if it.get("swapAt") else None,
                     services=tuple(sorted(set(map(str, it.get("services", []))))),
                     runtime_shas=dict(it.get("runtimeShas", {})) or None,
-                    receipt_includes_prs=tuple(int(n) for n in it.get("receiptIncludesPRs", [])),
                     evidence_complete=bool(it.get("evidenceComplete", False)),
                 )
             )
