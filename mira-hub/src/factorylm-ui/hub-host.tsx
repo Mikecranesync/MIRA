@@ -150,9 +150,7 @@ import {
   HUB_COMPOSER_POLISH_CSS,
   busyDraftHintText,
   isPendingSendSuperseded,
-  isRecoveryOlderThan,
   supersededErrorRequestIds,
-  wireRequestTimestamp,
   type ComposerBusyPhase,
 } from "./hub-host-logic";
 import { trackSafetyStop, type SafetyStopTracker } from "./safety-stop-marker";
@@ -972,14 +970,11 @@ export function HubShellHost() {
     // An unclassified failure can be replayed only with the original request payload.
     const outBody = replayOriginal ? body : prepared.body;
     const earlierExchanges = retainedByThreadRef.current.get(threadId) ?? [];
-    const sendAnchor = {
-      createdAt: wireRequestTimestamp(retry, outBody.clientRequestId, new Date().toISOString()),
-    };
     let pendingKey: string | undefined;
     try {
       if (recoveryActor) {
         pendingKey = keepPendingSend(window.localStorage, recoveryActor, threadId, {
-          body: outBody, composition, ...attachedMeta, ...sendAnchor, question, recoveryId, error: RELOAD_SEND_ERROR,
+          body: outBody, composition, ...attachedMeta, question, recoveryId, error: RELOAD_SEND_ERROR,
         });
         observedPendingSends.current.add(pendingKey);
       }
@@ -1151,7 +1146,7 @@ export function HubShellHost() {
           dispatch({
             type: "recover-send", threadId, restoreDraft: true,
             recovery: {
-              body: outBody, composition, ...attachedMeta, ...sendAnchor, question, recoveryId, draftRevision: retry?.draftRevision,
+              body: outBody, composition, ...attachedMeta, question, recoveryId, draftRevision: retry?.draftRevision,
               error: "MIRA didn't confirm the send. Try again to check the original request.",
             },
           });
@@ -1159,22 +1154,6 @@ export function HubShellHost() {
         if (ownsVisibleSend()) void loadDetail(sel).catch(() => false);
       } else {
         settleRetry();
-        if (ownsAttempt() && result.status !== "error") {
-          dispatch({ type: "clear-stale-recoveries", threadId, supersededBefore: sendAnchor.createdAt });
-          if (recoveryActor) {
-            try {
-              const storage = window.localStorage;
-              for (const entry of pendingSends(storage, recoveryActor, threadId)) {
-                if (entry.key !== pendingKey && isRecoveryOlderThan(entry.recovery, sendAnchor.createdAt)) {
-                  storage.removeItem(entry.key);
-                  observedPendingSends.current.delete(entry.key);
-                }
-              }
-            } catch {
-              // Storage may be blocked; in-memory recoveries were already cleared.
-            }
-          }
-        }
         setLive((cur) => (cur && cur.id === id ? null : cur));
         dropOutgoing(outgoingId);
         if (ownsVisibleSend()) {
@@ -1226,7 +1205,7 @@ export function HubShellHost() {
         dispatch({
           type: "recover-send", threadId, restoreDraft: true,
           recovery: {
-            body: outBody, composition, ...attachedMeta, ...sendAnchor, question, recoveryId, ...(refusedScope ? { refusedScope } : {}),
+            body: outBody, composition, ...attachedMeta, question, recoveryId, ...(refusedScope ? { refusedScope } : {}),
             error: rejectionStatus === undefined ? sendFailureMessage(caught) : errorMessageFor(rejectionCode, rejectionStatus),
             draftRevision: retry?.draftRevision,
           },
@@ -1246,7 +1225,7 @@ export function HubShellHost() {
         );
         if (!retained.stopped) {
           const message = sendFailureMessage(err);
-          dispatch({ type: "recover-send", threadId, recovery: { body: outBody, composition, ...attachedMeta, ...sendAnchor, question, recoveryId, error: message, draftRevision: retry?.draftRevision }, restoreDraft: false });
+          dispatch({ type: "recover-send", threadId, recovery: { body: outBody, composition, ...attachedMeta, question, recoveryId, error: message, draftRevision: retry?.draftRevision }, restoreDraft: false });
         }
         return;
       }
@@ -1262,7 +1241,7 @@ export function HubShellHost() {
       if (scopeRefused) setBenchView((cur) => (cur && cur.key === `${sel.notebookId}|${sel.threadId}` ? null : cur));
       dispatch({
         type: "recover-send", threadId, restoreDraft: true,
-        recovery: { body: outBody, composition, ...attachedMeta, ...sendAnchor, question, recoveryId, ...(refusedScope ? { refusedScope } : {}), error: message, draftRevision: retry?.draftRevision },
+        recovery: { body: outBody, composition, ...attachedMeta, question, recoveryId, ...(refusedScope ? { refusedScope } : {}), error: message, draftRevision: retry?.draftRevision },
       });
     } finally {
       if (sendAttempts.current.get(threadId) === ctrl) sendAttempts.current.delete(threadId);
@@ -2060,7 +2039,7 @@ export function HubShellHost() {
   }
 
   const activeBusyPhase: ComposerBusyPhase = busy
-    ? (busyPhase === "idle" ? "waiting" : busyPhase)
+    ? (busyPhase === "idle" ? "preparing" : busyPhase)
     : waitingToSend
       ? "waiting"
       : "idle";

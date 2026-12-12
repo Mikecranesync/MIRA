@@ -334,8 +334,6 @@ export type HubSendRecovery = {
   readonly unposted?: boolean;
   readonly bannerDismissed?: boolean;
   readonly fromReload?: boolean;
-  /** Client ISO timestamp when this wire request was initiated (same-browser ordering for F2). */
-  readonly createdAt?: string;
   readonly question: string;
   readonly refusedScope?: ScopeField;
   readonly recoveryId?: string;
@@ -388,7 +386,6 @@ export type HubHostAction =
   | { readonly type: "recover-attachment-draft"; readonly threadId: string; readonly recoveryId: string; readonly text: string; readonly notice: string; readonly restoreDraft?: boolean; readonly requiredAttachmentKinds?: readonly Attachment["kind"][] }
   | { readonly type: "restore-attachment-draft"; readonly threadId: string; readonly recoveryId: string }
   | { readonly type: "clear-recovery"; readonly threadId: string; readonly recoveryId: string }
-  | { readonly type: "clear-stale-recoveries"; readonly threadId: string; readonly supersededBefore: string }
   | { readonly type: "dismiss-recovery-error"; readonly threadId: string; readonly recoveryId: string }
   | {
     readonly type: "reconcile-send";
@@ -557,25 +554,6 @@ export function hubHostReducer(state: HubShellState, action: HubHostAction): Hub
       return { ...next, confirmedThreadTitles };
     }
     return next;
-  }
-
-  if (action.type === "clear-stale-recoveries") {
-    const recoveries = state.sendRecoveryByThread?.get(action.threadId);
-    if (!recoveries?.length) return state;
-    // #6541 R1 F2: only remove recoveries strictly older than the send that just completed.
-    const remaining = recoveries.filter((recovery) => !isRecoveryOlderThan(recovery, action.supersededBefore));
-    if (remaining.length === recoveries.length) return state;
-    const sendRecoveryByThread = new Map(state.sendRecoveryByThread);
-    if (remaining.length) sendRecoveryByThread.set(action.threadId, remaining);
-    else sendRecoveryByThread.delete(action.threadId);
-    const next = { ...state, sendRecoveryByThread };
-    const latest = remaining.at(-1);
-    const removedActiveError = recoveries.some(
-      (recovery) => isRecoveryOlderThan(recovery, action.supersededBefore) && recovery.error !== null && state.sendError === recovery.error,
-    );
-    return action.threadId === state.thread.id && removedActiveError
-      ? shellReducer(next, { type: "set-send-error", error: latest?.bannerDismissed ? null : latest?.error ?? null })
-      : next;
   }
 
   if (action.type === "dismiss-recovery-error") {
@@ -1263,24 +1241,6 @@ function isCompletedPersistedTurn(row: PersistedTurnLike): boolean {
   );
 }
 
-function parseIsoMs(value: string | undefined): number | null {
-  if (!value) return null;
-  const ms = Date.parse(value);
-  return Number.isFinite(ms) ? ms : null;
-}
-
-/**
- * #6541 R1 F2: true only when `recovery` carries a valid client timestamp
- * strictly earlier than `supersededBefore` (same-browser clock). Newer
- * pending sends from another tab or legacy entries without timestamps are
- * never blindly deleted.
- */
-export function isRecoveryOlderThan(recovery: Pick<HubSendRecovery, "createdAt">, supersededBefore: string): boolean {
-  const recMs = parseIsoMs(recovery.createdAt);
-  const cutMs = parseIsoMs(supersededBefore);
-  return recMs !== null && cutMs !== null && recMs < cutMs;
-}
-
 /**
  * #6438 & #6473: an earlier failed turn in a thread is superseded as soon as a
  * newer turn in that same thread completes (answered, insufficient_evidence, or
@@ -1307,33 +1267,15 @@ export function supersededErrorRequestIds(turns: readonly PersistedTurnLike[]): 
 }
 
 /**
- * #6541 R2 F2: compute the same-browser ordering timestamp for a wire send.
- * A retry that replays the exact same wire `clientRequestId` keeps its original
- * timestamp; a fresh send or a retargeted retry that minted a new wire
- * `clientRequestId` receives a fresh timestamp so an earlier concurrent tab
- * completion cannot delete the newer replacement attempt.
- */
-export function wireRequestTimestamp(
-  retry: Pick<HubSendRecovery, "createdAt" | "body"> | undefined,
-  wireRequestId: string,
-  nowIso: string,
-): string {
-  if (retry && retry.body.clientRequestId === wireRequestId && retry.createdAt) {
-    return retry.createdAt;
-  }
-  return nowIso;
-}
-
-/**
- * #6438, #6473, #6541 R2 F1/F6: server-authoritative supersession check shared
- * identically by browser-storage cleanup and reducer reconciliation.
+ * #6438, #6473, #6541 R2/R3 F1/F2/F6: server-authoritative supersession check
+ * shared identically by browser-storage cleanup and reducer reconciliation.
  * - Returns `true` ONLY when `saved` is a persisted non-completed error row in
  *   server-ordered `turns` followed by a newer completed server row.
  * - Exact confirmation (`saved` completed) returns `false` (settled via the
  *   exact-match path so untouched restored drafts clear cleanly).
- * - Unposted/unseen requests (`!saved`) ALWAYS return `false` so clock skew or
- *   previously unseen history rows never delete a newer failed request or its
- *   saved photo reference.
+ * - Unposted/unseen requests (`!saved`) ALWAYS return `false` so clock skew,
+ *   unseen history rows, or concurrent tab retries never delete a saved request
+ *   or its photo reference.
  */
 export function isPendingSendSuperseded(
   recovery: HubSendRecovery,
@@ -1353,12 +1295,12 @@ export function isBusyDraftHintVisible(busy: boolean, draft: string): boolean {
   return busy && draft.trim().length > 0;
 }
 
-export type ComposerBusyPhase = "idle" | "waiting" | "uploading" | "answering";
+export type ComposerBusyPhase = "idle" | "preparing" | "waiting" | "uploading" | "answering";
 
 /**
- * #4798 & #6541 R1 F5 / R2 F5: drive the composer hint from the active
- * operation phase so Stop copy always matches what Stop actually cancels
- * (waiting to send vs uploading an attachment vs answering a chat turn).
+ * #4798 & #6541 R1–R3 F5: drive the composer hint from the active operation
+ * phase so Stop copy only claims Stop cancels an operation that `onStop`
+ * actually aborts (never promising Stop cancels uncancellable project setup).
  */
 export function busyDraftHintText(phase: ComposerBusyPhase, draft: string): string | null {
   if (draft.trim().length === 0) return null;
@@ -1370,6 +1312,9 @@ export function busyDraftHintText(phase: ComposerBusyPhase, draft: string): stri
   }
   if (phase === "waiting") {
     return "Waiting for this conversation to finish loading before sending your question. Tap Stop to pause sending.";
+  }
+  if (phase === "preparing") {
+    return "Setting up your new project before sending — your next question is saved here.";
   }
   return null;
 }
