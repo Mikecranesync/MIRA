@@ -138,8 +138,11 @@ export function validateSwapPair(pair: SwapPairGuide): string[] {
   if (!src || !tgt) {
     errors.push(`${pair.slug}: missing source or target model in SWAP_CATALOG`);
   }
-  if (pair.sharedConceptIds.length < 7) {
-    errors.push(`${pair.slug}: indexed pair must have at least 7 shared concepts`);
+  if (pair.sharedConceptIds.length < 4) {
+    errors.push(`${pair.slug}: indexed pair must have at least 4 shared concepts`);
+  }
+  if (src && tgt && pair.sharedConceptIds.some((id) => !src.mappings[id]?.pageRef || !tgt.mappings[id]?.pageRef)) {
+    errors.push(`${pair.slug}: each indexed equivalent needs citations from both models`);
   }
   if (pair.faqs.length < 3) {
     errors.push(`${pair.slug}: must include at least 3 FAQs`);
@@ -166,13 +169,13 @@ const SWAP_HUB_FAQS: readonly GuideFaq[] = [
 ];
 
 function renderRowsHtml(src: SwapModel, tgt: SwapModel, concepts: readonly SwapConcept[]): { rowsHtml: string; sharedCount: number; unmappedCount: number } {
-  const shared = concepts.filter((c) => Boolean(src.mappings[c.conceptId] && tgt.mappings[c.conceptId]));
+  const shared = concepts.filter((c) => src.mappings[c.conceptId]?.pageRef && tgt.mappings[c.conceptId]?.pageRef);
   const unmappedCount = concepts.length - shared.length;
   const rowsHtml = shared
     .map((c) => {
       const s = src.mappings[c.conceptId];
       const t = tgt.mappings[c.conceptId];
-      const cite = [s.pageRef || "OEM manual", t.pageRef || "OEM manual"].join(" ↔ ");
+      const cite = [s.pageRef, t.pageRef].join(" ↔ ");
       const searchBlob = `${c.label} ${c.kind} ${s.code} ${s.title} ${t.code} ${t.title}`.toLowerCase();
       return `<tr id="concept-${escapeHtml(c.conceptId.replaceAll(":", "-"))}" data-swap-row data-search="${escapeHtml(searchBlob)}">
   <td><span class="badge-kind">${escapeHtml(c.kind)}</span><br><strong>${escapeHtml(c.label)}</strong></td>

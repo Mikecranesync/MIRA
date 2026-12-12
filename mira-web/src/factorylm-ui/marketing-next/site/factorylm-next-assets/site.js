@@ -112,7 +112,11 @@
         if (colTgt) colTgt.textContent = tgt.exactModel + ' (Target)';
         var q = (filterInput ? filterInput.value : '').trim().toLowerCase();
         var tokens = q ? q.split(/\s+/) : [];
-        var shared = concepts.filter(function (c) { return src.mappings[c.conceptId] && tgt.mappings[c.conceptId]; });
+        var shared = concepts.filter(function (c) {
+          var s = src.mappings[c.conceptId];
+          var t = tgt.mappings[c.conceptId];
+          return s && s.pageRef && t && t.pageRef;
+        });
         var unmapped = concepts.length - shared.length;
         tbody.textContent = '';
         var shown = 0;
@@ -149,7 +153,7 @@
           var tdP = document.createElement('td');
           tdP.style.whiteSpace = 'nowrap';
           tdP.style.fontSize = '13px';
-          tdP.textContent = (s.pageRef || 'OEM manual') + ' ↔ ' + (t.pageRef || 'OEM manual');
+          tdP.textContent = s.pageRef + ' ↔ ' + t.pageRef;
           var tdV = document.createElement('td');
           var vSpan = document.createElement('span');
           vSpan.className = 'badge-verified';

@@ -405,7 +405,7 @@ def generate_swap_catalog(
     db_path: Path,
     *,
     min_model_concepts: int = 4,
-    min_indexed_shared: int = 7,
+    min_indexed_shared: int = 8,
     max_indexed_pairs: int = 50,
     verified_date: str | None = None,
 ) -> dict[str, Any]:
@@ -442,15 +442,12 @@ def generate_swap_catalog(
                 continue
             code = _normalize_code(r["code"] or "")
             title = _clean_text(r["title"], max_len=72)
-            if not code or not title:
-                continue
             page_ref = _clean_page_ref(r["page_ref"])
+            if not code or not title or not page_ref:
+                continue
             models_meta[meta.slug] = meta
             slot = model_mappings.setdefault(meta.slug, {})
-            prev = slot.get(cid)
-            # Keep first cited mapping; upgrade an uncited mapping if a cited one arrives.
-            if prev is None or (not prev["pageRef"] and page_ref):
-                slot[cid] = {"code": code, "title": title, "pageRef": page_ref}
+            slot.setdefault(cid, {"code": code, "title": title, "pageRef": page_ref})
 
         models_list: list[dict[str, Any]] = []
         for slug, mappings in model_mappings.items():
@@ -485,11 +482,11 @@ def generate_swap_catalog(
                     for c in concepts
                     if c["conceptId"] in src["mappings"] and c["conceptId"] in tgt["mappings"]
                 ]
-                if len(shared_ids) < min_indexed_shared:
-                    continue
                 cross_brand = 1 if src["manufacturer"] != tgt["manufacturer"] else 0
-                # Allow same-brand only for flagship family upgrades (e.g. PowerFlex 40 <-> 525)
-                if not cross_brand and (src["flagshipRank"] + tgt["flagshipRank"] < 16):
+                flagship_pair = src["flagshipRank"] + tgt["flagshipRank"] >= 16
+                index_general_pair = cross_brand and len(shared_ids) >= min_indexed_shared
+                index_flagship_pair = flagship_pair and len(shared_ids) >= 4
+                if not (index_general_pair or index_flagship_pair):
                     continue
 
                 src_meta = models_meta[src["slug"]]
@@ -585,7 +582,7 @@ def main() -> int:
     parser.add_argument("--db", type=Path, default=DEFAULT_DB, help="Path to mira_offline_packs.db")
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help="Output JSON file path")
     parser.add_argument("--min-model-concepts", type=int, default=4)
-    parser.add_argument("--min-indexed-shared", type=int, default=7)
+    parser.add_argument("--min-indexed-shared", type=int, default=8)
     parser.add_argument("--max-indexed-pairs", type=int, default=50)
     parser.add_argument("--verified-date", type=str, default=None, help="Override ISO YYYY-MM-DD")
     args = parser.parse_args()

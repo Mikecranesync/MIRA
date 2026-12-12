@@ -149,46 +149,6 @@
       }
     },
     {
-      "slug": "abb-acs580",
-      "manufacturer": "ABB",
-      "exactModel": "ACS580",
-      "series": "ACS580 General Purpose Drive",
-      "pubNumber": "3AXD50000016097",
-      "faultGuidePath": "/abb-acs580-fault-codes",
-      "mappings": {
-        "fault:overcurrent": {
-          "code": "F001",
-          "title": "Overcurrent",
-          "pageRef": ""
-        },
-        "fault:ground_fault": {
-          "code": "F016",
-          "title": "Earth Fault",
-          "pageRef": ""
-        },
-        "fault:overvoltage": {
-          "code": "F002",
-          "title": "Overvoltage",
-          "pageRef": ""
-        },
-        "fault:undervoltage": {
-          "code": "F003",
-          "title": "Undervoltage",
-          "pageRef": ""
-        },
-        "fault:motor_stalled": {
-          "code": "F032",
-          "title": "Motor Stall",
-          "pageRef": ""
-        },
-        "fault:power_loss": {
-          "code": "F008",
-          "title": "Output Phase Loss",
-          "pageRef": ""
-        }
-      }
-    },
-    {
       "slug": "durapulse-gs10",
       "manufacturer": "AutomationDirect",
       "exactModel": "DURApulse GS10",
@@ -260,11 +220,6 @@
           "code": "DC Bus Discharge Wait Time",
           "title": "DC Bus Discharge Wait Time",
           "pageRef": "p.6-4"
-        },
-        "fault:overvoltage": {
-          "code": "OV",
-          "title": "Overvoltage",
-          "pageRef": ""
         }
       }
     },
@@ -330,16 +285,6 @@
           "code": "P01.00",
           "title": "Maximum Operation Frequency",
           "pageRef": "p.B–17"
-        },
-        "fault:ground_fault": {
-          "code": "GF",
-          "title": "Ground Fault",
-          "pageRef": ""
-        },
-        "fault:overvoltage": {
-          "code": "OV",
-          "title": "Overvoltage",
-          "pageRef": ""
         }
       }
     },
@@ -635,11 +580,6 @@
           "code": "P 1.02",
           "title": "Acceleration Time",
           "pageRef": "p.40"
-        },
-        "param:fault_clear": {
-          "code": "P 6.01",
-          "title": "Auto Restart after Fault",
-          "pageRef": ""
         },
         "spec:ambient_temp": {
           "code": "Ambient Operating Temperature",
@@ -1160,41 +1100,6 @@
           "code": "p2000",
           "title": "Reference speed reference frequency",
           "pageRef": "p.173"
-        },
-        "fault:overcurrent": {
-          "code": "F30001",
-          "title": "Power unit: Overcurrent",
-          "pageRef": ""
-        },
-        "fault:overvoltage": {
-          "code": "F30002",
-          "title": "Power unit: DC link voltage overvoltage",
-          "pageRef": ""
-        },
-        "fault:undervoltage": {
-          "code": "F30003",
-          "title": "Power unit: DC link voltage undervoltage",
-          "pageRef": ""
-        },
-        "fault:heatsink_overtemp": {
-          "code": "F30004",
-          "title": "Power unit: Overtemperature heat sink AC inverter",
-          "pageRef": ""
-        },
-        "fault:motor_overload": {
-          "code": "F30005",
-          "title": "Power unit: Overload I2t",
-          "pageRef": ""
-        },
-        "fault:motor_stalled": {
-          "code": "F12",
-          "title": "Motor Stall",
-          "pageRef": ""
-        },
-        "fault:power_loss": {
-          "code": "F35",
-          "title": "Input Phase Fault",
-          "pageRef": ""
         }
       }
     },
@@ -1294,56 +1199,6 @@
       }
     },
     {
-      "slug": "yaskawa-a1000",
-      "manufacturer": "Yaskawa",
-      "exactModel": "A1000",
-      "series": "A1000 Vector Control Drive",
-      "pubNumber": "SIEP-C710616",
-      "faultGuidePath": null,
-      "mappings": {
-        "fault:aux_interlock_open": {
-          "code": "BB",
-          "title": "Base Block",
-          "pageRef": ""
-        },
-        "fault:ground_fault": {
-          "code": "GF",
-          "title": "Ground Fault",
-          "pageRef": ""
-        },
-        "fault:power_loss": {
-          "code": "LF",
-          "title": "Output Phase Loss",
-          "pageRef": ""
-        },
-        "fault:overcurrent": {
-          "code": "OC",
-          "title": "Overcurrent",
-          "pageRef": ""
-        },
-        "fault:heatsink_overtemp": {
-          "code": "OH",
-          "title": "Heatsink Overtemperature",
-          "pageRef": ""
-        },
-        "fault:motor_overload": {
-          "code": "OL1",
-          "title": "Motor Overload",
-          "pageRef": ""
-        },
-        "fault:overvoltage": {
-          "code": "OV",
-          "title": "DC Bus Overvoltage",
-          "pageRef": ""
-        },
-        "fault:undervoltage": {
-          "code": "UV1",
-          "title": "DC Bus Undervoltage",
-          "pageRef": ""
-        }
-      }
-    },
-    {
       "slug": "yaskawa-ga500",
       "manufacturer": "Yaskawa",
       "exactModel": "GA500",
@@ -1408,7 +1263,6 @@
       "sharedConceptIds": [
         "fault:aux_interlock_open",
         "fault:undervoltage",
-        "fault:overvoltage",
         "fault:heatsink_overtemp",
         "fault:power_loss",
         "fault:motor_overload",
@@ -1420,11 +1274,11 @@
         "param:motor_np_hz",
         "param:motor_np_volts"
       ],
-      "sharedCount": 13,
-      "faultCount": 8,
+      "sharedCount": 12,
+      "faultCount": 7,
       "paramCount": 5,
       "title": "DURApulse GS10 to PowerFlex 525 Swap Guide | FactoryLM",
-      "metaDescription": "DURApulse GS10 to PowerFlex 525 crosswalk: 13 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
+      "metaDescription": "DURApulse GS10 to PowerFlex 525 crosswalk: 12 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
       "updated": "2026-12-11",
       "faqs": [
         {
@@ -1437,50 +1291,6 @@
         },
         {
           "question": "What safety checks apply when swapping a DURApulse GS10 and PowerFlex 525?",
-          "answer": "Verify voltage class, motor FLA, wiring terminals, and site lockout/tagout (OSHA 1910.147) plus NFPA 70E zero-energy and DC bus discharge checks before disconnecting power or commissioning the replacement drive."
-        }
-      ]
-    },
-    {
-      "slug": "powerflex-525-to-siemens-sinamics-g120",
-      "path": "/swap/powerflex-525-to-siemens-sinamics-g120",
-      "reversePath": "/swap/siemens-sinamics-g120-to-powerflex-525",
-      "sourceSlug": "powerflex-525",
-      "targetSlug": "siemens-sinamics-g120",
-      "sourceManufacturer": "Rockwell Automation",
-      "targetManufacturer": "Siemens",
-      "sourceModel": "PowerFlex 525",
-      "targetModel": "SINAMICS G120",
-      "sharedConceptIds": [
-        "fault:undervoltage",
-        "fault:overvoltage",
-        "fault:heatsink_overtemp",
-        "fault:power_loss",
-        "fault:motor_stalled",
-        "fault:motor_overload",
-        "fault:overcurrent",
-        "param:decel_time_1",
-        "param:motor_np_hz",
-        "param:motor_np_fla",
-        "param:motor_np_volts"
-      ],
-      "sharedCount": 11,
-      "faultCount": 7,
-      "paramCount": 4,
-      "title": "PowerFlex 525 to SINAMICS G120 Swap Guide | FactoryLM",
-      "metaDescription": "PowerFlex 525 to SINAMICS G120 crosswalk: 11 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
-      "updated": "2026-12-11",
-      "faqs": [
-        {
-          "question": "What is the SINAMICS G120 equivalent of PowerFlex 525 F004 (DC Bus / Line Undervoltage)?",
-          "answer": "For DC Bus / Line Undervoltage, PowerFlex 525 uses F004 (UnderVoltage, p.161) and SINAMICS G120 uses F30003 (Power unit: DC link voltage undervoltage). Verify both OEM manuals before commissioning."
-        },
-        {
-          "question": "How does DC Bus Overvoltage map between PowerFlex 525 and SINAMICS G120?",
-          "answer": "PowerFlex 525 maps DC Bus Overvoltage to F005 (OverVoltage), while SINAMICS G120 maps it to F30002 (Power unit: DC link voltage overvoltage)."
-        },
-        {
-          "question": "What safety checks apply when swapping a PowerFlex 525 and SINAMICS G120?",
           "answer": "Verify voltage class, motor FLA, wiring terminals, and site lockout/tagout (OSHA 1910.147) plus NFPA 70E zero-energy and DC bus discharge checks before disconnecting power or commissioning the replacement drive."
         }
       ]
@@ -1527,47 +1337,38 @@
       ]
     },
     {
-      "slug": "durapulse-gs20-to-powerflex-525",
-      "path": "/swap/durapulse-gs20-to-powerflex-525",
-      "reversePath": "/swap/powerflex-525-to-durapulse-gs20",
-      "sourceSlug": "durapulse-gs20",
-      "targetSlug": "powerflex-525",
-      "sourceManufacturer": "AutomationDirect",
-      "targetManufacturer": "Rockwell Automation",
-      "sourceModel": "DURApulse GS20",
-      "targetModel": "PowerFlex 525",
+      "slug": "powerflex-525-to-siemens-sinamics-g120",
+      "path": "/swap/powerflex-525-to-siemens-sinamics-g120",
+      "reversePath": "/swap/siemens-sinamics-g120-to-powerflex-525",
+      "sourceSlug": "powerflex-525",
+      "targetSlug": "siemens-sinamics-g120",
+      "sourceManufacturer": "Rockwell Automation",
+      "targetManufacturer": "Siemens",
+      "sourceModel": "PowerFlex 525",
+      "targetModel": "SINAMICS G120",
       "sharedConceptIds": [
-        "fault:aux_interlock_open",
-        "fault:undervoltage",
-        "fault:overvoltage",
-        "fault:heatsink_overtemp",
-        "fault:power_loss",
-        "fault:motor_stalled",
-        "fault:motor_overload",
-        "fault:ground_fault",
-        "fault:overcurrent",
-        "param:accel_time_1",
         "param:decel_time_1",
-        "param:max_freq",
-        "param:motor_np_hz"
+        "param:motor_np_hz",
+        "param:motor_np_fla",
+        "param:motor_np_volts"
       ],
-      "sharedCount": 13,
-      "faultCount": 9,
+      "sharedCount": 4,
+      "faultCount": 0,
       "paramCount": 4,
-      "title": "DURApulse GS20 to PowerFlex 525 Swap Guide | FactoryLM",
-      "metaDescription": "DURApulse GS20 to PowerFlex 525 crosswalk: 13 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
+      "title": "PowerFlex 525 to SINAMICS G120 Swap Guide | FactoryLM",
+      "metaDescription": "PowerFlex 525 to SINAMICS G120 crosswalk: 4 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
       "updated": "2026-12-11",
       "faqs": [
         {
-          "question": "What is the PowerFlex 525 equivalent of DURApulse GS20 EF (Auxiliary / External Interlock Open)?",
-          "answer": "For Auxiliary / External Interlock Open, DURApulse GS20 uses EF (External fault (EF), p.6–39) and PowerFlex 525 uses F002 (Auxiliary Input, p.161). Verify both OEM manuals before commissioning."
+          "question": "What is the SINAMICS G120 equivalent of PowerFlex 525 P042 (Deceleration Ramp Time 1)?",
+          "answer": "For Deceleration Ramp Time 1, PowerFlex 525 uses P042 (Decel Time 1, p.66) and SINAMICS G120 uses p1121 (Ramp-function generator ramp-down time, p.124). Verify both OEM manuals before commissioning."
         },
         {
-          "question": "How does DC Bus / Line Undervoltage map between DURApulse GS20 and PowerFlex 525?",
-          "answer": "DURApulse GS20 maps DC Bus / Line Undervoltage to Lvd (Low-voltage during deceleration (Lvd)), while PowerFlex 525 maps it to F004 (UnderVoltage)."
+          "question": "How does Motor Nameplate Base Frequency (Hz) map between PowerFlex 525 and SINAMICS G120?",
+          "answer": "PowerFlex 525 maps Motor Nameplate Base Frequency (Hz) to P032 (Motor NP Hertz), while SINAMICS G120 maps it to p0310 (Rated motor frequency)."
         },
         {
-          "question": "What safety checks apply when swapping a DURApulse GS20 and PowerFlex 525?",
+          "question": "What safety checks apply when swapping a PowerFlex 525 and SINAMICS G120?",
           "answer": "Verify voltage class, motor FLA, wiring terminals, and site lockout/tagout (OSHA 1910.147) plus NFPA 70E zero-energy and DC bus discharge checks before disconnecting power or commissioning the replacement drive."
         }
       ]
@@ -1663,43 +1464,45 @@
       ]
     },
     {
-      "slug": "durapulse-gs10-to-siemens-sinamics-g120",
-      "path": "/swap/durapulse-gs10-to-siemens-sinamics-g120",
-      "reversePath": "/swap/siemens-sinamics-g120-to-durapulse-gs10",
-      "sourceSlug": "durapulse-gs10",
-      "targetSlug": "siemens-sinamics-g120",
+      "slug": "durapulse-gs20-to-powerflex-525",
+      "path": "/swap/durapulse-gs20-to-powerflex-525",
+      "reversePath": "/swap/powerflex-525-to-durapulse-gs20",
+      "sourceSlug": "durapulse-gs20",
+      "targetSlug": "powerflex-525",
       "sourceManufacturer": "AutomationDirect",
-      "targetManufacturer": "Siemens",
-      "sourceModel": "DURApulse GS10",
-      "targetModel": "SINAMICS G120",
+      "targetManufacturer": "Rockwell Automation",
+      "sourceModel": "DURApulse GS20",
+      "targetModel": "PowerFlex 525",
       "sharedConceptIds": [
+        "fault:aux_interlock_open",
         "fault:undervoltage",
-        "fault:overvoltage",
         "fault:heatsink_overtemp",
         "fault:power_loss",
+        "fault:motor_stalled",
         "fault:motor_overload",
         "fault:overcurrent",
+        "param:accel_time_1",
         "param:decel_time_1",
-        "param:motor_np_hz",
-        "param:motor_np_volts"
+        "param:max_freq",
+        "param:motor_np_hz"
       ],
-      "sharedCount": 9,
-      "faultCount": 6,
-      "paramCount": 3,
-      "title": "DURApulse GS10 to SINAMICS G120 Swap Guide | FactoryLM",
-      "metaDescription": "DURApulse GS10 to SINAMICS G120 crosswalk: 9 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
+      "sharedCount": 11,
+      "faultCount": 7,
+      "paramCount": 4,
+      "title": "DURApulse GS20 to PowerFlex 525 Swap Guide | FactoryLM",
+      "metaDescription": "DURApulse GS20 to PowerFlex 525 crosswalk: 11 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
       "updated": "2026-12-11",
       "faqs": [
         {
-          "question": "What is the SINAMICS G120 equivalent of DURApulse GS10 Lvd (DC Bus / Line Undervoltage)?",
-          "answer": "For DC Bus / Line Undervoltage, DURApulse GS10 uses Lvd (Low-voltage during deceleration (Lvd), p.6-22) and SINAMICS G120 uses F30003 (Power unit: DC link voltage undervoltage). Verify both OEM manuals before commissioning."
+          "question": "What is the PowerFlex 525 equivalent of DURApulse GS20 EF (Auxiliary / External Interlock Open)?",
+          "answer": "For Auxiliary / External Interlock Open, DURApulse GS20 uses EF (External fault (EF), p.6–39) and PowerFlex 525 uses F002 (Auxiliary Input, p.161). Verify both OEM manuals before commissioning."
         },
         {
-          "question": "How does DC Bus Overvoltage map between DURApulse GS10 and SINAMICS G120?",
-          "answer": "DURApulse GS10 maps DC Bus Overvoltage to OV (Overvoltage), while SINAMICS G120 maps it to F30002 (Power unit: DC link voltage overvoltage)."
+          "question": "How does DC Bus / Line Undervoltage map between DURApulse GS20 and PowerFlex 525?",
+          "answer": "DURApulse GS20 maps DC Bus / Line Undervoltage to Lvd (Low-voltage during deceleration (Lvd)), while PowerFlex 525 maps it to F004 (UnderVoltage)."
         },
         {
-          "question": "What safety checks apply when swapping a DURApulse GS10 and SINAMICS G120?",
+          "question": "What safety checks apply when swapping a DURApulse GS20 and PowerFlex 525?",
           "answer": "Verify voltage class, motor FLA, wiring terminals, and site lockout/tagout (OSHA 1910.147) plus NFPA 70E zero-energy and DC bus discharge checks before disconnecting power or commissioning the replacement drive."
         }
       ]
@@ -1746,41 +1549,40 @@
       ]
     },
     {
-      "slug": "durapulse-gs4-to-siemens-sinamics-g120",
-      "path": "/swap/durapulse-gs4-to-siemens-sinamics-g120",
-      "reversePath": "/swap/siemens-sinamics-g120-to-durapulse-gs4",
-      "sourceSlug": "durapulse-gs4",
-      "targetSlug": "siemens-sinamics-g120",
-      "sourceManufacturer": "AutomationDirect",
-      "targetManufacturer": "Siemens",
-      "sourceModel": "DURApulse GS4",
-      "targetModel": "SINAMICS G120",
+      "slug": "powerflex-525-to-yaskawa-ga500",
+      "path": "/swap/powerflex-525-to-yaskawa-ga500",
+      "reversePath": "/swap/yaskawa-ga500-to-powerflex-525",
+      "sourceSlug": "powerflex-525",
+      "targetSlug": "yaskawa-ga500",
+      "sourceManufacturer": "Rockwell Automation",
+      "targetManufacturer": "Yaskawa",
+      "sourceModel": "PowerFlex 525",
+      "targetModel": "GA500",
       "sharedConceptIds": [
         "fault:overvoltage",
-        "fault:heatsink_overtemp",
         "fault:power_loss",
         "fault:motor_overload",
         "fault:overcurrent",
-        "param:decel_time_1",
-        "param:speed_ref"
+        "param:accel_time_1",
+        "param:decel_time_1"
       ],
-      "sharedCount": 7,
-      "faultCount": 5,
+      "sharedCount": 6,
+      "faultCount": 4,
       "paramCount": 2,
-      "title": "DURApulse GS4 to SINAMICS G120 Swap Guide | FactoryLM",
-      "metaDescription": "DURApulse GS4 to SINAMICS G120 crosswalk: 7 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
+      "title": "PowerFlex 525 to GA500 Swap Guide | FactoryLM",
+      "metaDescription": "PowerFlex 525 to GA500 crosswalk: 6 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
       "updated": "2026-12-11",
       "faqs": [
         {
-          "question": "What is the SINAMICS G120 equivalent of DURApulse GS4 7 (DC Bus Overvoltage)?",
-          "answer": "For DC Bus Overvoltage, DURApulse GS4 uses 7 (OV at Accel, p.6–17) and SINAMICS G120 uses F30002 (Power unit: DC link voltage overvoltage). Verify both OEM manuals before commissioning."
+          "question": "What is the GA500 equivalent of PowerFlex 525 F005 (DC Bus Overvoltage)?",
+          "answer": "For DC Bus Overvoltage, PowerFlex 525 uses F005 (OverVoltage, p.161) and GA500 uses ov (Overvoltage, p.34). Verify both OEM manuals before commissioning."
         },
         {
-          "question": "How does Drive Heatsink / Inverter Overtemperature map between DURApulse GS4 and SINAMICS G120?",
-          "answer": "DURApulse GS4 maps Drive Heatsink / Inverter Overtemperature to oH1 (IGBT Over Heat), while SINAMICS G120 maps it to F30004 (Power unit: Overtemperature heat sink AC inverter)."
+          "question": "How does Input Power Loss / Phase Loss map between PowerFlex 525 and GA500?",
+          "answer": "PowerFlex 525 maps Input Power Loss / Phase Loss to F003 (Power Loss), while GA500 maps it to PF (Input Phase Loss)."
         },
         {
-          "question": "What safety checks apply when swapping a DURApulse GS4 and SINAMICS G120?",
+          "question": "What safety checks apply when swapping a PowerFlex 525 and GA500?",
           "answer": "Verify voltage class, motor FLA, wiring terminals, and site lockout/tagout (OSHA 1910.147) plus NFPA 70E zero-energy and DC bus discharge checks before disconnecting power or commissioning the replacement drive."
         }
       ]
@@ -1844,7 +1646,6 @@
       "sharedConceptIds": [
         "fault:aux_interlock_open",
         "fault:undervoltage",
-        "fault:overvoltage",
         "fault:heatsink_overtemp",
         "fault:power_loss",
         "fault:motor_overload",
@@ -1855,11 +1656,11 @@
         "param:motor_np_hz",
         "spec:dc_bus_wait"
       ],
-      "sharedCount": 12,
-      "faultCount": 7,
+      "sharedCount": 11,
+      "faultCount": 6,
       "paramCount": 4,
       "title": "DURApulse GS10 to IMPULSE G+ Mini Swap Guide | FactoryLM",
-      "metaDescription": "DURApulse GS10 to IMPULSE G+ Mini crosswalk: 12 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
+      "metaDescription": "DURApulse GS10 to IMPULSE G+ Mini crosswalk: 11 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
       "updated": "2026-12-11",
       "faqs": [
         {
@@ -1872,48 +1673,6 @@
         },
         {
           "question": "What safety checks apply when swapping a DURApulse GS10 and IMPULSE G+ Mini?",
-          "answer": "Verify voltage class, motor FLA, wiring terminals, and site lockout/tagout (OSHA 1910.147) plus NFPA 70E zero-energy and DC bus discharge checks before disconnecting power or commissioning the replacement drive."
-        }
-      ]
-    },
-    {
-      "slug": "durapulse-gs20-to-siemens-sinamics-g120",
-      "path": "/swap/durapulse-gs20-to-siemens-sinamics-g120",
-      "reversePath": "/swap/siemens-sinamics-g120-to-durapulse-gs20",
-      "sourceSlug": "durapulse-gs20",
-      "targetSlug": "siemens-sinamics-g120",
-      "sourceManufacturer": "AutomationDirect",
-      "targetManufacturer": "Siemens",
-      "sourceModel": "DURApulse GS20",
-      "targetModel": "SINAMICS G120",
-      "sharedConceptIds": [
-        "fault:undervoltage",
-        "fault:overvoltage",
-        "fault:heatsink_overtemp",
-        "fault:power_loss",
-        "fault:motor_stalled",
-        "fault:motor_overload",
-        "fault:overcurrent",
-        "param:decel_time_1",
-        "param:motor_np_hz"
-      ],
-      "sharedCount": 9,
-      "faultCount": 7,
-      "paramCount": 2,
-      "title": "DURApulse GS20 to SINAMICS G120 Swap Guide | FactoryLM",
-      "metaDescription": "DURApulse GS20 to SINAMICS G120 crosswalk: 9 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
-      "updated": "2026-12-11",
-      "faqs": [
-        {
-          "question": "What is the SINAMICS G120 equivalent of DURApulse GS20 Lvd (DC Bus / Line Undervoltage)?",
-          "answer": "For DC Bus / Line Undervoltage, DURApulse GS20 uses Lvd (Low-voltage during deceleration (Lvd), p.6–30) and SINAMICS G120 uses F30003 (Power unit: DC link voltage undervoltage). Verify both OEM manuals before commissioning."
-        },
-        {
-          "question": "How does DC Bus Overvoltage map between DURApulse GS20 and SINAMICS G120?",
-          "answer": "DURApulse GS20 maps DC Bus Overvoltage to OV (Overvoltage), while SINAMICS G120 maps it to F30002 (Power unit: DC link voltage overvoltage)."
-        },
-        {
-          "question": "What safety checks apply when swapping a DURApulse GS20 and SINAMICS G120?",
           "answer": "Verify voltage class, motor FLA, wiring terminals, and site lockout/tagout (OSHA 1910.147) plus NFPA 70E zero-energy and DC bus discharge checks before disconnecting power or commissioning the replacement drive."
         }
       ]
@@ -1961,90 +1720,6 @@
       ]
     },
     {
-      "slug": "durapulse-gs30-to-siemens-sinamics-g120",
-      "path": "/swap/durapulse-gs30-to-siemens-sinamics-g120",
-      "reversePath": "/swap/siemens-sinamics-g120-to-durapulse-gs30",
-      "sourceSlug": "durapulse-gs30",
-      "targetSlug": "siemens-sinamics-g120",
-      "sourceManufacturer": "AutomationDirect",
-      "targetManufacturer": "Siemens",
-      "sourceModel": "DURApulse GS30",
-      "targetModel": "SINAMICS G120",
-      "sharedConceptIds": [
-        "fault:undervoltage",
-        "fault:heatsink_overtemp",
-        "fault:power_loss",
-        "fault:motor_stalled",
-        "fault:motor_overload",
-        "fault:overcurrent",
-        "param:decel_time_1",
-        "param:motor_np_fla",
-        "param:speed_ref"
-      ],
-      "sharedCount": 9,
-      "faultCount": 6,
-      "paramCount": 3,
-      "title": "DURApulse GS30 to SINAMICS G120 Swap Guide | FactoryLM",
-      "metaDescription": "DURApulse GS30 to SINAMICS G120 crosswalk: 9 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
-      "updated": "2026-12-11",
-      "faqs": [
-        {
-          "question": "What is the SINAMICS G120 equivalent of DURApulse GS30 Lvd (DC Bus / Line Undervoltage)?",
-          "answer": "For DC Bus / Line Undervoltage, DURApulse GS30 uses Lvd (Low-voltage during deceleration (Lvd), p.6–32) and SINAMICS G120 uses F30003 (Power unit: DC link voltage undervoltage). Verify both OEM manuals before commissioning."
-        },
-        {
-          "question": "How does Drive Heatsink / Inverter Overtemperature map between DURApulse GS30 and SINAMICS G120?",
-          "answer": "DURApulse GS30 maps Drive Heatsink / Inverter Overtemperature to oHI (IGBT over-heating warning (oH1)), while SINAMICS G120 maps it to F30004 (Power unit: Overtemperature heat sink AC inverter)."
-        },
-        {
-          "question": "What safety checks apply when swapping a DURApulse GS30 and SINAMICS G120?",
-          "answer": "Verify voltage class, motor FLA, wiring terminals, and site lockout/tagout (OSHA 1910.147) plus NFPA 70E zero-energy and DC bus discharge checks before disconnecting power or commissioning the replacement drive."
-        }
-      ]
-    },
-    {
-      "slug": "magnetek-impulse-g-mini-to-siemens-sinamics-g120",
-      "path": "/swap/magnetek-impulse-g-mini-to-siemens-sinamics-g120",
-      "reversePath": "/swap/siemens-sinamics-g120-to-magnetek-impulse-g-mini",
-      "sourceSlug": "magnetek-impulse-g-mini",
-      "targetSlug": "siemens-sinamics-g120",
-      "sourceManufacturer": "Magnetek",
-      "targetManufacturer": "Siemens",
-      "sourceModel": "IMPULSE G+ Mini",
-      "targetModel": "SINAMICS G120",
-      "sharedConceptIds": [
-        "fault:undervoltage",
-        "fault:overvoltage",
-        "fault:heatsink_overtemp",
-        "fault:power_loss",
-        "fault:motor_overload",
-        "fault:overcurrent",
-        "param:decel_time_1",
-        "param:motor_np_hz",
-        "param:speed_ref"
-      ],
-      "sharedCount": 9,
-      "faultCount": 6,
-      "paramCount": 3,
-      "title": "IMPULSE G+ Mini to SINAMICS G120 Swap Guide | FactoryLM",
-      "metaDescription": "IMPULSE G+ Mini to SINAMICS G120 crosswalk: 9 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
-      "updated": "2026-12-11",
-      "faqs": [
-        {
-          "question": "What is the SINAMICS G120 equivalent of IMPULSE G+ Mini Uv Flashing (DC Bus / Line Undervoltage)?",
-          "answer": "For DC Bus / Line Undervoltage, IMPULSE G+ Mini uses Uv Flashing (DC Bus Undervolt, p.140) and SINAMICS G120 uses F30003 (Power unit: DC link voltage undervoltage). Verify both OEM manuals before commissioning."
-        },
-        {
-          "question": "How does DC Bus Overvoltage map between IMPULSE G+ Mini and SINAMICS G120?",
-          "answer": "IMPULSE G+ Mini maps DC Bus Overvoltage to oV (DC Bus Overvolt Overvoltage Fault), while SINAMICS G120 maps it to F30002 (Power unit: DC link voltage overvoltage)."
-        },
-        {
-          "question": "What safety checks apply when swapping a IMPULSE G+ Mini and SINAMICS G120?",
-          "answer": "Verify voltage class, motor FLA, wiring terminals, and site lockout/tagout (OSHA 1910.147) plus NFPA 70E zero-energy and DC bus discharge checks before disconnecting power or commissioning the replacement drive."
-        }
-      ]
-    },
-    {
       "slug": "durapulse-gs4-to-yaskawa-ga500",
       "path": "/swap/durapulse-gs4-to-yaskawa-ga500",
       "reversePath": "/swap/yaskawa-ga500-to-durapulse-gs4",
@@ -2086,47 +1761,6 @@
       ]
     },
     {
-      "slug": "powerflex-525-to-yaskawa-a1000",
-      "path": "/swap/powerflex-525-to-yaskawa-a1000",
-      "reversePath": "/swap/yaskawa-a1000-to-powerflex-525",
-      "sourceSlug": "powerflex-525",
-      "targetSlug": "yaskawa-a1000",
-      "sourceManufacturer": "Rockwell Automation",
-      "targetManufacturer": "Yaskawa",
-      "sourceModel": "PowerFlex 525",
-      "targetModel": "A1000",
-      "sharedConceptIds": [
-        "fault:aux_interlock_open",
-        "fault:undervoltage",
-        "fault:overvoltage",
-        "fault:heatsink_overtemp",
-        "fault:power_loss",
-        "fault:motor_overload",
-        "fault:ground_fault",
-        "fault:overcurrent"
-      ],
-      "sharedCount": 8,
-      "faultCount": 8,
-      "paramCount": 0,
-      "title": "PowerFlex 525 to A1000 Swap Guide | FactoryLM",
-      "metaDescription": "PowerFlex 525 to A1000 crosswalk: 8 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
-      "updated": "2026-12-11",
-      "faqs": [
-        {
-          "question": "What is the A1000 equivalent of PowerFlex 525 F002 (Auxiliary / External Interlock Open)?",
-          "answer": "For Auxiliary / External Interlock Open, PowerFlex 525 uses F002 (Auxiliary Input, p.161) and A1000 uses BB (Base Block). Verify both OEM manuals before commissioning."
-        },
-        {
-          "question": "How does DC Bus / Line Undervoltage map between PowerFlex 525 and A1000?",
-          "answer": "PowerFlex 525 maps DC Bus / Line Undervoltage to F004 (UnderVoltage), while A1000 maps it to UV1 (DC Bus Undervoltage)."
-        },
-        {
-          "question": "What safety checks apply when swapping a PowerFlex 525 and A1000?",
-          "answer": "Verify voltage class, motor FLA, wiring terminals, and site lockout/tagout (OSHA 1910.147) plus NFPA 70E zero-energy and DC bus discharge checks before disconnecting power or commissioning the replacement drive."
-        }
-      ]
-    },
-    {
       "slug": "danfoss-vlt-fc302-to-durapulse-gs10",
       "path": "/swap/danfoss-vlt-fc302-to-durapulse-gs10",
       "reversePath": "/swap/durapulse-gs10-to-danfoss-vlt-fc302",
@@ -2138,18 +1772,17 @@
       "targetModel": "DURApulse GS10",
       "sharedConceptIds": [
         "fault:undervoltage",
-        "fault:overvoltage",
         "fault:heatsink_overtemp",
         "fault:power_loss",
         "fault:motor_overload",
         "fault:overcurrent",
         "param:accel_time_1"
       ],
-      "sharedCount": 7,
-      "faultCount": 6,
+      "sharedCount": 6,
+      "faultCount": 5,
       "paramCount": 1,
       "title": "VLT FC 302 to DURApulse GS10 Swap Guide | FactoryLM",
-      "metaDescription": "VLT FC 302 to DURApulse GS10 crosswalk: 7 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
+      "metaDescription": "VLT FC 302 to DURApulse GS10 crosswalk: 6 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
       "updated": "2026-12-11",
       "faqs": [
         {
@@ -2157,8 +1790,8 @@
           "answer": "For DC Bus / Line Undervoltage, VLT FC 302 uses WARNING/ALARM 8 (DC Undervoltage, p.45) and DURApulse GS10 uses Lvd (Low-voltage during deceleration (Lvd), p.6-22). Verify both OEM manuals before commissioning."
         },
         {
-          "question": "How does DC Bus Overvoltage map between VLT FC 302 and DURApulse GS10?",
-          "answer": "VLT FC 302 maps DC Bus Overvoltage to WARNING/ALARM 7 (DC Overvoltage), while DURApulse GS10 maps it to OV (Overvoltage)."
+          "question": "How does Drive Heatsink / Inverter Overtemperature map between VLT FC 302 and DURApulse GS10?",
+          "answer": "VLT FC 302 maps Drive Heatsink / Inverter Overtemperature to ALARM 29 (Heat Sink Temp), while DURApulse GS10 maps it to oH1 (IGBT overheating (oH1))."
         },
         {
           "question": "What safety checks apply when swapping a VLT FC 302 and DURApulse GS10?",
@@ -2167,41 +1800,117 @@
       ]
     },
     {
-      "slug": "danfoss-vlt-fc302-to-siemens-sinamics-g120",
-      "path": "/swap/danfoss-vlt-fc302-to-siemens-sinamics-g120",
-      "reversePath": "/swap/siemens-sinamics-g120-to-danfoss-vlt-fc302",
+      "slug": "danfoss-vlt-fc302-to-durapulse-gs4",
+      "path": "/swap/danfoss-vlt-fc302-to-durapulse-gs4",
+      "reversePath": "/swap/durapulse-gs4-to-danfoss-vlt-fc302",
       "sourceSlug": "danfoss-vlt-fc302",
-      "targetSlug": "siemens-sinamics-g120",
+      "targetSlug": "durapulse-gs4",
       "sourceManufacturer": "Danfoss",
-      "targetManufacturer": "Siemens",
+      "targetManufacturer": "AutomationDirect",
       "sourceModel": "VLT FC 302",
-      "targetModel": "SINAMICS G120",
+      "targetModel": "DURApulse GS4",
       "sharedConceptIds": [
-        "fault:undervoltage",
         "fault:overvoltage",
         "fault:heatsink_overtemp",
         "fault:power_loss",
         "fault:motor_overload",
         "fault:overcurrent",
-        "param:motor_np_fla"
+        "param:accel_time_1"
       ],
-      "sharedCount": 7,
-      "faultCount": 6,
+      "sharedCount": 6,
+      "faultCount": 5,
       "paramCount": 1,
-      "title": "VLT FC 302 to SINAMICS G120 Swap Guide | FactoryLM",
-      "metaDescription": "VLT FC 302 to SINAMICS G120 crosswalk: 7 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
+      "title": "VLT FC 302 to DURApulse GS4 Swap Guide | FactoryLM",
+      "metaDescription": "VLT FC 302 to DURApulse GS4 crosswalk: 6 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
       "updated": "2026-12-11",
       "faqs": [
         {
-          "question": "What is the SINAMICS G120 equivalent of VLT FC 302 WARNING/ALARM 8 (DC Bus / Line Undervoltage)?",
-          "answer": "For DC Bus / Line Undervoltage, VLT FC 302 uses WARNING/ALARM 8 (DC Undervoltage, p.45) and SINAMICS G120 uses F30003 (Power unit: DC link voltage undervoltage). Verify both OEM manuals before commissioning."
+          "question": "What is the DURApulse GS4 equivalent of VLT FC 302 WARNING/ALARM 7 (DC Bus Overvoltage)?",
+          "answer": "For DC Bus Overvoltage, VLT FC 302 uses WARNING/ALARM 7 (DC Overvoltage, p.45) and DURApulse GS4 uses 7 (OV at Accel, p.6–17). Verify both OEM manuals before commissioning."
         },
         {
-          "question": "How does DC Bus Overvoltage map between VLT FC 302 and SINAMICS G120?",
-          "answer": "VLT FC 302 maps DC Bus Overvoltage to WARNING/ALARM 7 (DC Overvoltage), while SINAMICS G120 maps it to F30002 (Power unit: DC link voltage overvoltage)."
+          "question": "How does Drive Heatsink / Inverter Overtemperature map between VLT FC 302 and DURApulse GS4?",
+          "answer": "VLT FC 302 maps Drive Heatsink / Inverter Overtemperature to ALARM 29 (Heat Sink Temp), while DURApulse GS4 maps it to oH1 (IGBT Over Heat)."
         },
         {
-          "question": "What safety checks apply when swapping a VLT FC 302 and SINAMICS G120?",
+          "question": "What safety checks apply when swapping a VLT FC 302 and DURApulse GS4?",
+          "answer": "Verify voltage class, motor FLA, wiring terminals, and site lockout/tagout (OSHA 1910.147) plus NFPA 70E zero-energy and DC bus discharge checks before disconnecting power or commissioning the replacement drive."
+        }
+      ]
+    },
+    {
+      "slug": "powerflex-525-to-siemens-sinamics-v20",
+      "path": "/swap/powerflex-525-to-siemens-sinamics-v20",
+      "reversePath": "/swap/siemens-sinamics-v20-to-powerflex-525",
+      "sourceSlug": "powerflex-525",
+      "targetSlug": "siemens-sinamics-v20",
+      "sourceManufacturer": "Rockwell Automation",
+      "targetManufacturer": "Siemens",
+      "sourceModel": "PowerFlex 525",
+      "targetModel": "SINAMICS V20",
+      "sharedConceptIds": [
+        "fault:undervoltage",
+        "fault:overvoltage",
+        "fault:heatsink_overtemp",
+        "fault:overcurrent",
+        "param:motor_np_fla",
+        "param:motor_np_volts"
+      ],
+      "sharedCount": 6,
+      "faultCount": 4,
+      "paramCount": 2,
+      "title": "PowerFlex 525 to SINAMICS V20 Swap Guide | FactoryLM",
+      "metaDescription": "PowerFlex 525 to SINAMICS V20 crosswalk: 6 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
+      "updated": "2026-12-11",
+      "faqs": [
+        {
+          "question": "What is the SINAMICS V20 equivalent of PowerFlex 525 F004 (DC Bus / Line Undervoltage)?",
+          "answer": "For DC Bus / Line Undervoltage, PowerFlex 525 uses F004 (UnderVoltage, p.161) and SINAMICS V20 uses F3 (Undervoltage, p.254). Verify both OEM manuals before commissioning."
+        },
+        {
+          "question": "How does DC Bus Overvoltage map between PowerFlex 525 and SINAMICS V20?",
+          "answer": "PowerFlex 525 maps DC Bus Overvoltage to F005 (OverVoltage), while SINAMICS V20 maps it to F2 (Overvoltage)."
+        },
+        {
+          "question": "What safety checks apply when swapping a PowerFlex 525 and SINAMICS V20?",
+          "answer": "Verify voltage class, motor FLA, wiring terminals, and site lockout/tagout (OSHA 1910.147) plus NFPA 70E zero-energy and DC bus discharge checks before disconnecting power or commissioning the replacement drive."
+        }
+      ]
+    },
+    {
+      "slug": "durapulse-gs10-to-yaskawa-ga500",
+      "path": "/swap/durapulse-gs10-to-yaskawa-ga500",
+      "reversePath": "/swap/yaskawa-ga500-to-durapulse-gs10",
+      "sourceSlug": "durapulse-gs10",
+      "targetSlug": "yaskawa-ga500",
+      "sourceManufacturer": "AutomationDirect",
+      "targetManufacturer": "Yaskawa",
+      "sourceModel": "DURApulse GS10",
+      "targetModel": "GA500",
+      "sharedConceptIds": [
+        "fault:power_loss",
+        "fault:motor_overload",
+        "fault:overcurrent",
+        "param:accel_time_1",
+        "param:decel_time_1"
+      ],
+      "sharedCount": 5,
+      "faultCount": 3,
+      "paramCount": 2,
+      "title": "DURApulse GS10 to GA500 Swap Guide | FactoryLM",
+      "metaDescription": "DURApulse GS10 to GA500 crosswalk: 5 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
+      "updated": "2026-12-11",
+      "faqs": [
+        {
+          "question": "What is the GA500 equivalent of DURApulse GS10 orP (Input Power Loss / Phase Loss)?",
+          "answer": "For Input Power Loss / Phase Loss, DURApulse GS10 uses orP (Phase loss protection (orP), p.6–23) and GA500 uses PF (Input Phase Loss, p.34). Verify both OEM manuals before commissioning."
+        },
+        {
+          "question": "How does Motor Thermal / Electronic Overload (I2t) map between DURApulse GS10 and GA500?",
+          "answer": "DURApulse GS10 maps Motor Thermal / Electronic Overload (I2t) to oL3 (Low frequency overload protection), while GA500 maps it to oL1 (Motor Overload)."
+        },
+        {
+          "question": "What safety checks apply when swapping a DURApulse GS10 and GA500?",
           "answer": "Verify voltage class, motor FLA, wiring terminals, and site lockout/tagout (OSHA 1910.147) plus NFPA 70E zero-energy and DC bus discharge checks before disconnecting power or commissioning the replacement drive."
         }
       ]
@@ -2264,7 +1973,6 @@
       "sharedConceptIds": [
         "fault:aux_interlock_open",
         "fault:undervoltage",
-        "fault:overvoltage",
         "fault:heatsink_overtemp",
         "fault:power_loss",
         "fault:motor_overload",
@@ -2274,11 +1982,11 @@
         "param:motor_np_hz",
         "param:motor_np_volts"
       ],
-      "sharedCount": 11,
-      "faultCount": 8,
+      "sharedCount": 10,
+      "faultCount": 7,
       "paramCount": 3,
       "title": "DURApulse GS10 to PowerFlex 40 Swap Guide | FactoryLM",
-      "metaDescription": "DURApulse GS10 to PowerFlex 40 crosswalk: 11 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
+      "metaDescription": "DURApulse GS10 to PowerFlex 40 crosswalk: 10 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
       "updated": "2026-12-11",
       "faqs": [
         {
@@ -2308,7 +2016,6 @@
       "sharedConceptIds": [
         "fault:aux_interlock_open",
         "fault:undervoltage",
-        "fault:overvoltage",
         "fault:heatsink_overtemp",
         "fault:power_loss",
         "fault:motor_overload",
@@ -2318,11 +2025,11 @@
         "param:max_freq",
         "param:motor_np_hz"
       ],
-      "sharedCount": 11,
-      "faultCount": 7,
+      "sharedCount": 10,
+      "faultCount": 6,
       "paramCount": 4,
       "title": "DURApulse GS20 to IMPULSE G+ Mini Swap Guide | FactoryLM",
-      "metaDescription": "DURApulse GS20 to IMPULSE G+ Mini crosswalk: 11 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
+      "metaDescription": "DURApulse GS20 to IMPULSE G+ Mini crosswalk: 10 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
       "updated": "2026-12-11",
       "faqs": [
         {
@@ -2335,49 +2042,6 @@
         },
         {
           "question": "What safety checks apply when swapping a DURApulse GS20 and IMPULSE G+ Mini?",
-          "answer": "Verify voltage class, motor FLA, wiring terminals, and site lockout/tagout (OSHA 1910.147) plus NFPA 70E zero-energy and DC bus discharge checks before disconnecting power or commissioning the replacement drive."
-        }
-      ]
-    },
-    {
-      "slug": "powerflex-40-to-siemens-sinamics-g120",
-      "path": "/swap/powerflex-40-to-siemens-sinamics-g120",
-      "reversePath": "/swap/siemens-sinamics-g120-to-powerflex-40",
-      "sourceSlug": "powerflex-40",
-      "targetSlug": "siemens-sinamics-g120",
-      "sourceManufacturer": "Rockwell Automation",
-      "targetManufacturer": "Siemens",
-      "sourceModel": "PowerFlex 40",
-      "targetModel": "SINAMICS G120",
-      "sharedConceptIds": [
-        "fault:undervoltage",
-        "fault:overvoltage",
-        "fault:heatsink_overtemp",
-        "fault:power_loss",
-        "fault:motor_stalled",
-        "fault:motor_overload",
-        "fault:overcurrent",
-        "param:motor_np_hz",
-        "param:motor_np_fla",
-        "param:motor_np_volts"
-      ],
-      "sharedCount": 10,
-      "faultCount": 7,
-      "paramCount": 3,
-      "title": "PowerFlex 40 to SINAMICS G120 Swap Guide | FactoryLM",
-      "metaDescription": "PowerFlex 40 to SINAMICS G120 crosswalk: 10 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
-      "updated": "2026-12-11",
-      "faqs": [
-        {
-          "question": "What is the SINAMICS G120 equivalent of PowerFlex 40 F004 (DC Bus / Line Undervoltage)?",
-          "answer": "For DC Bus / Line Undervoltage, PowerFlex 40 uses F004 (UnderVoltage, p.93) and SINAMICS G120 uses F30003 (Power unit: DC link voltage undervoltage). Verify both OEM manuals before commissioning."
-        },
-        {
-          "question": "How does DC Bus Overvoltage map between PowerFlex 40 and SINAMICS G120?",
-          "answer": "PowerFlex 40 maps DC Bus Overvoltage to F005 (OverVoltage), while SINAMICS G120 maps it to F30002 (Power unit: DC link voltage overvoltage)."
-        },
-        {
-          "question": "What safety checks apply when swapping a PowerFlex 40 and SINAMICS G120?",
           "answer": "Verify voltage class, motor FLA, wiring terminals, and site lockout/tagout (OSHA 1910.147) plus NFPA 70E zero-energy and DC bus discharge checks before disconnecting power or commissioning the replacement drive."
         }
       ]
@@ -2424,47 +2088,6 @@
       ]
     },
     {
-      "slug": "durapulse-gs10-to-yaskawa-a1000",
-      "path": "/swap/durapulse-gs10-to-yaskawa-a1000",
-      "reversePath": "/swap/yaskawa-a1000-to-durapulse-gs10",
-      "sourceSlug": "durapulse-gs10",
-      "targetSlug": "yaskawa-a1000",
-      "sourceManufacturer": "AutomationDirect",
-      "targetManufacturer": "Yaskawa",
-      "sourceModel": "DURApulse GS10",
-      "targetModel": "A1000",
-      "sharedConceptIds": [
-        "fault:aux_interlock_open",
-        "fault:undervoltage",
-        "fault:overvoltage",
-        "fault:heatsink_overtemp",
-        "fault:power_loss",
-        "fault:motor_overload",
-        "fault:ground_fault",
-        "fault:overcurrent"
-      ],
-      "sharedCount": 8,
-      "faultCount": 8,
-      "paramCount": 0,
-      "title": "DURApulse GS10 to A1000 Swap Guide | FactoryLM",
-      "metaDescription": "DURApulse GS10 to A1000 crosswalk: 8 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
-      "updated": "2026-12-11",
-      "faqs": [
-        {
-          "question": "What is the A1000 equivalent of DURApulse GS10 EF (Auxiliary / External Interlock Open)?",
-          "answer": "For Auxiliary / External Interlock Open, DURApulse GS10 uses EF (External fault (EF), p.6–31) and A1000 uses BB (Base Block). Verify both OEM manuals before commissioning."
-        },
-        {
-          "question": "How does DC Bus / Line Undervoltage map between DURApulse GS10 and A1000?",
-          "answer": "DURApulse GS10 maps DC Bus / Line Undervoltage to Lvd (Low-voltage during deceleration (Lvd)), while A1000 maps it to UV1 (DC Bus Undervoltage)."
-        },
-        {
-          "question": "What safety checks apply when swapping a DURApulse GS10 and A1000?",
-          "answer": "Verify voltage class, motor FLA, wiring terminals, and site lockout/tagout (OSHA 1910.147) plus NFPA 70E zero-energy and DC bus discharge checks before disconnecting power or commissioning the replacement drive."
-        }
-      ]
-    },
-    {
       "slug": "magnetek-impulse-g-mini-to-yaskawa-ga500",
       "path": "/swap/magnetek-impulse-g-mini-to-yaskawa-ga500",
       "reversePath": "/swap/yaskawa-ga500-to-magnetek-impulse-g-mini",
@@ -2501,46 +2124,6 @@
         },
         {
           "question": "What safety checks apply when swapping a IMPULSE G+ Mini and GA500?",
-          "answer": "Verify voltage class, motor FLA, wiring terminals, and site lockout/tagout (OSHA 1910.147) plus NFPA 70E zero-energy and DC bus discharge checks before disconnecting power or commissioning the replacement drive."
-        }
-      ]
-    },
-    {
-      "slug": "danfoss-vlt-fc302-to-durapulse-gs20",
-      "path": "/swap/danfoss-vlt-fc302-to-durapulse-gs20",
-      "reversePath": "/swap/durapulse-gs20-to-danfoss-vlt-fc302",
-      "sourceSlug": "danfoss-vlt-fc302",
-      "targetSlug": "durapulse-gs20",
-      "sourceManufacturer": "Danfoss",
-      "targetManufacturer": "AutomationDirect",
-      "sourceModel": "VLT FC 302",
-      "targetModel": "DURApulse GS20",
-      "sharedConceptIds": [
-        "fault:undervoltage",
-        "fault:overvoltage",
-        "fault:heatsink_overtemp",
-        "fault:power_loss",
-        "fault:motor_overload",
-        "fault:overcurrent",
-        "param:accel_time_1"
-      ],
-      "sharedCount": 7,
-      "faultCount": 6,
-      "paramCount": 1,
-      "title": "VLT FC 302 to DURApulse GS20 Swap Guide | FactoryLM",
-      "metaDescription": "VLT FC 302 to DURApulse GS20 crosswalk: 7 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
-      "updated": "2026-12-11",
-      "faqs": [
-        {
-          "question": "What is the DURApulse GS20 equivalent of VLT FC 302 WARNING/ALARM 8 (DC Bus / Line Undervoltage)?",
-          "answer": "For DC Bus / Line Undervoltage, VLT FC 302 uses WARNING/ALARM 8 (DC Undervoltage, p.45) and DURApulse GS20 uses Lvd (Low-voltage during deceleration (Lvd), p.6–30). Verify both OEM manuals before commissioning."
-        },
-        {
-          "question": "How does DC Bus Overvoltage map between VLT FC 302 and DURApulse GS20?",
-          "answer": "VLT FC 302 maps DC Bus Overvoltage to WARNING/ALARM 7 (DC Overvoltage), while DURApulse GS20 maps it to OV (Overvoltage)."
-        },
-        {
-          "question": "What safety checks apply when swapping a VLT FC 302 and DURApulse GS20?",
           "answer": "Verify voltage class, motor FLA, wiring terminals, and site lockout/tagout (OSHA 1910.147) plus NFPA 70E zero-energy and DC bus discharge checks before disconnecting power or commissioning the replacement drive."
         }
       ]
@@ -2626,46 +2209,6 @@
       ]
     },
     {
-      "slug": "durapulse-gs3-to-siemens-sinamics-g120",
-      "path": "/swap/durapulse-gs3-to-siemens-sinamics-g120",
-      "reversePath": "/swap/siemens-sinamics-g120-to-durapulse-gs3",
-      "sourceSlug": "durapulse-gs3",
-      "targetSlug": "siemens-sinamics-g120",
-      "sourceManufacturer": "AutomationDirect",
-      "targetManufacturer": "Siemens",
-      "sourceModel": "DURApulse GS3",
-      "targetModel": "SINAMICS G120",
-      "sharedConceptIds": [
-        "fault:overvoltage",
-        "fault:power_loss",
-        "fault:motor_overload",
-        "fault:overcurrent",
-        "param:decel_time_1",
-        "param:motor_np_hz",
-        "param:speed_ref"
-      ],
-      "sharedCount": 7,
-      "faultCount": 4,
-      "paramCount": 3,
-      "title": "DURApulse GS3 to SINAMICS G120 Swap Guide | FactoryLM",
-      "metaDescription": "DURApulse GS3 to SINAMICS G120 crosswalk: 7 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
-      "updated": "2026-12-11",
-      "faqs": [
-        {
-          "question": "What is the SINAMICS G120 equivalent of DURApulse GS3 OV (DC Bus Overvoltage)?",
-          "answer": "For DC Bus Overvoltage, DURApulse GS3 uses OV (OVER-VOLTAGE, p.6–3) and SINAMICS G120 uses F30002 (Power unit: DC link voltage overvoltage). Verify both OEM manuals before commissioning."
-        },
-        {
-          "question": "How does Input Power Loss / Phase Loss map between DURApulse GS3 and SINAMICS G120?",
-          "answer": "DURApulse GS3 maps Input Power Loss / Phase Loss to PL (MOM POWER LOSS), while SINAMICS G120 maps it to F35 (Input Phase Fault)."
-        },
-        {
-          "question": "What safety checks apply when swapping a DURApulse GS3 and SINAMICS G120?",
-          "answer": "Verify voltage class, motor FLA, wiring terminals, and site lockout/tagout (OSHA 1910.147) plus NFPA 70E zero-energy and DC bus discharge checks before disconnecting power or commissioning the replacement drive."
-        }
-      ]
-    },
-    {
       "slug": "durapulse-gs30-to-yaskawa-ga500",
       "path": "/swap/durapulse-gs30-to-yaskawa-ga500",
       "reversePath": "/swap/yaskawa-ga500-to-durapulse-gs30",
@@ -2746,6 +2289,310 @@
       ]
     },
     {
+      "slug": "danfoss-vlt-fc302-to-durapulse-gs20",
+      "path": "/swap/danfoss-vlt-fc302-to-durapulse-gs20",
+      "reversePath": "/swap/durapulse-gs20-to-danfoss-vlt-fc302",
+      "sourceSlug": "danfoss-vlt-fc302",
+      "targetSlug": "durapulse-gs20",
+      "sourceManufacturer": "Danfoss",
+      "targetManufacturer": "AutomationDirect",
+      "sourceModel": "VLT FC 302",
+      "targetModel": "DURApulse GS20",
+      "sharedConceptIds": [
+        "fault:undervoltage",
+        "fault:heatsink_overtemp",
+        "fault:power_loss",
+        "fault:motor_overload",
+        "fault:overcurrent",
+        "param:accel_time_1"
+      ],
+      "sharedCount": 6,
+      "faultCount": 5,
+      "paramCount": 1,
+      "title": "VLT FC 302 to DURApulse GS20 Swap Guide | FactoryLM",
+      "metaDescription": "VLT FC 302 to DURApulse GS20 crosswalk: 6 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
+      "updated": "2026-12-11",
+      "faqs": [
+        {
+          "question": "What is the DURApulse GS20 equivalent of VLT FC 302 WARNING/ALARM 8 (DC Bus / Line Undervoltage)?",
+          "answer": "For DC Bus / Line Undervoltage, VLT FC 302 uses WARNING/ALARM 8 (DC Undervoltage, p.45) and DURApulse GS20 uses Lvd (Low-voltage during deceleration (Lvd), p.6–30). Verify both OEM manuals before commissioning."
+        },
+        {
+          "question": "How does Drive Heatsink / Inverter Overtemperature map between VLT FC 302 and DURApulse GS20?",
+          "answer": "VLT FC 302 maps Drive Heatsink / Inverter Overtemperature to ALARM 29 (Heat Sink Temp), while DURApulse GS20 maps it to oH1 (IGBT overheating (oH1))."
+        },
+        {
+          "question": "What safety checks apply when swapping a VLT FC 302 and DURApulse GS20?",
+          "answer": "Verify voltage class, motor FLA, wiring terminals, and site lockout/tagout (OSHA 1910.147) plus NFPA 70E zero-energy and DC bus discharge checks before disconnecting power or commissioning the replacement drive."
+        }
+      ]
+    },
+    {
+      "slug": "durapulse-gs4-to-powerflex-40",
+      "path": "/swap/durapulse-gs4-to-powerflex-40",
+      "reversePath": "/swap/powerflex-40-to-durapulse-gs4",
+      "sourceSlug": "durapulse-gs4",
+      "targetSlug": "powerflex-40",
+      "sourceManufacturer": "AutomationDirect",
+      "targetManufacturer": "Rockwell Automation",
+      "sourceModel": "DURApulse GS4",
+      "targetModel": "PowerFlex 40",
+      "sharedConceptIds": [
+        "fault:aux_interlock_open",
+        "fault:overvoltage",
+        "fault:heatsink_overtemp",
+        "fault:power_loss",
+        "fault:motor_overload",
+        "fault:overcurrent"
+      ],
+      "sharedCount": 6,
+      "faultCount": 6,
+      "paramCount": 0,
+      "title": "DURApulse GS4 to PowerFlex 40 Swap Guide | FactoryLM",
+      "metaDescription": "DURApulse GS4 to PowerFlex 40 crosswalk: 6 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
+      "updated": "2026-12-11",
+      "faqs": [
+        {
+          "question": "What is the PowerFlex 40 equivalent of DURApulse GS4 EF (Auxiliary / External Interlock Open)?",
+          "answer": "For Auxiliary / External Interlock Open, DURApulse GS4 uses EF (External Fault, p.6–21) and PowerFlex 40 uses F002 (Auxiliary Input, p.93). Verify both OEM manuals before commissioning."
+        },
+        {
+          "question": "How does DC Bus Overvoltage map between DURApulse GS4 and PowerFlex 40?",
+          "answer": "DURApulse GS4 maps DC Bus Overvoltage to 7 (OV at Accel), while PowerFlex 40 maps it to F005 (OverVoltage)."
+        },
+        {
+          "question": "What safety checks apply when swapping a DURApulse GS4 and PowerFlex 40?",
+          "answer": "Verify voltage class, motor FLA, wiring terminals, and site lockout/tagout (OSHA 1910.147) plus NFPA 70E zero-energy and DC bus discharge checks before disconnecting power or commissioning the replacement drive."
+        }
+      ]
+    },
+    {
+      "slug": "abb-acs150-to-powerflex-525",
+      "path": "/swap/abb-acs150-to-powerflex-525",
+      "reversePath": "/swap/powerflex-525-to-abb-acs150",
+      "sourceSlug": "abb-acs150",
+      "targetSlug": "powerflex-525",
+      "sourceManufacturer": "ABB",
+      "targetManufacturer": "Rockwell Automation",
+      "sourceModel": "ACS150",
+      "targetModel": "PowerFlex 525",
+      "sharedConceptIds": [
+        "fault:aux_interlock_open",
+        "fault:power_loss",
+        "fault:motor_stalled",
+        "fault:ground_fault",
+        "fault:overcurrent"
+      ],
+      "sharedCount": 5,
+      "faultCount": 5,
+      "paramCount": 0,
+      "title": "ACS150 to PowerFlex 525 Swap Guide | FactoryLM",
+      "metaDescription": "ACS150 to PowerFlex 525 crosswalk: 5 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
+      "updated": "2026-12-11",
+      "faqs": [
+        {
+          "question": "What is the PowerFlex 525 equivalent of ACS150 F0014 (Auxiliary / External Interlock Open)?",
+          "answer": "For Auxiliary / External Interlock Open, ACS150 uses F0014 (EXT FAULT 1, p.107) and PowerFlex 525 uses F002 (Auxiliary Input, p.161). Verify both OEM manuals before commissioning."
+        },
+        {
+          "question": "How does Input Power Loss / Phase Loss map between ACS150 and PowerFlex 525?",
+          "answer": "ACS150 maps Input Power Loss / Phase Loss to F0022 (INPUT PHASE LOSS), while PowerFlex 525 maps it to F003 (Power Loss)."
+        },
+        {
+          "question": "What safety checks apply when swapping a ACS150 and PowerFlex 525?",
+          "answer": "Verify voltage class, motor FLA, wiring terminals, and site lockout/tagout (OSHA 1910.147) plus NFPA 70E zero-energy and DC bus discharge checks before disconnecting power or commissioning the replacement drive."
+        }
+      ]
+    },
+    {
+      "slug": "danfoss-vlt-fc302-to-yaskawa-ga500",
+      "path": "/swap/danfoss-vlt-fc302-to-yaskawa-ga500",
+      "reversePath": "/swap/yaskawa-ga500-to-danfoss-vlt-fc302",
+      "sourceSlug": "danfoss-vlt-fc302",
+      "targetSlug": "yaskawa-ga500",
+      "sourceManufacturer": "Danfoss",
+      "targetManufacturer": "Yaskawa",
+      "sourceModel": "VLT FC 302",
+      "targetModel": "GA500",
+      "sharedConceptIds": [
+        "fault:overvoltage",
+        "fault:power_loss",
+        "fault:motor_overload",
+        "fault:overcurrent",
+        "param:accel_time_1"
+      ],
+      "sharedCount": 5,
+      "faultCount": 4,
+      "paramCount": 1,
+      "title": "VLT FC 302 to GA500 Swap Guide | FactoryLM",
+      "metaDescription": "VLT FC 302 to GA500 crosswalk: 5 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
+      "updated": "2026-12-11",
+      "faqs": [
+        {
+          "question": "What is the GA500 equivalent of VLT FC 302 WARNING/ALARM 7 (DC Bus Overvoltage)?",
+          "answer": "For DC Bus Overvoltage, VLT FC 302 uses WARNING/ALARM 7 (DC Overvoltage, p.45) and GA500 uses ov (Overvoltage, p.34). Verify both OEM manuals before commissioning."
+        },
+        {
+          "question": "How does Input Power Loss / Phase Loss map between VLT FC 302 and GA500?",
+          "answer": "VLT FC 302 maps Input Power Loss / Phase Loss to WARNING/ALARM 4 (Mains Phase Loss), while GA500 maps it to PF (Input Phase Loss)."
+        },
+        {
+          "question": "What safety checks apply when swapping a VLT FC 302 and GA500?",
+          "answer": "Verify voltage class, motor FLA, wiring terminals, and site lockout/tagout (OSHA 1910.147) plus NFPA 70E zero-energy and DC bus discharge checks before disconnecting power or commissioning the replacement drive."
+        }
+      ]
+    },
+    {
+      "slug": "durapulse-gs20-to-yaskawa-ga500",
+      "path": "/swap/durapulse-gs20-to-yaskawa-ga500",
+      "reversePath": "/swap/yaskawa-ga500-to-durapulse-gs20",
+      "sourceSlug": "durapulse-gs20",
+      "targetSlug": "yaskawa-ga500",
+      "sourceManufacturer": "AutomationDirect",
+      "targetManufacturer": "Yaskawa",
+      "sourceModel": "DURApulse GS20",
+      "targetModel": "GA500",
+      "sharedConceptIds": [
+        "fault:power_loss",
+        "fault:motor_overload",
+        "fault:overcurrent",
+        "param:accel_time_1",
+        "param:decel_time_1"
+      ],
+      "sharedCount": 5,
+      "faultCount": 3,
+      "paramCount": 2,
+      "title": "DURApulse GS20 to GA500 Swap Guide | FactoryLM",
+      "metaDescription": "DURApulse GS20 to GA500 crosswalk: 5 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
+      "updated": "2026-12-11",
+      "faqs": [
+        {
+          "question": "What is the GA500 equivalent of DURApulse GS20 oPL1 (Input Power Loss / Phase Loss)?",
+          "answer": "For Input Power Loss / Phase Loss, DURApulse GS20 uses oPL1 (Output phase loss U phase (oPL1), p.6–45) and GA500 uses PF (Input Phase Loss, p.34). Verify both OEM manuals before commissioning."
+        },
+        {
+          "question": "How does Motor Thermal / Electronic Overload (I2t) map between DURApulse GS20 and GA500?",
+          "answer": "DURApulse GS20 maps Motor Thermal / Electronic Overload (I2t) to oL3 (Low frequency overload protection), while GA500 maps it to oL1 (Motor Overload)."
+        },
+        {
+          "question": "What safety checks apply when swapping a DURApulse GS20 and GA500?",
+          "answer": "Verify voltage class, motor FLA, wiring terminals, and site lockout/tagout (OSHA 1910.147) plus NFPA 70E zero-energy and DC bus discharge checks before disconnecting power or commissioning the replacement drive."
+        }
+      ]
+    },
+    {
+      "slug": "omron-3g3mx2-to-powerflex-525",
+      "path": "/swap/omron-3g3mx2-to-powerflex-525",
+      "reversePath": "/swap/powerflex-525-to-omron-3g3mx2",
+      "sourceSlug": "omron-3g3mx2",
+      "targetSlug": "powerflex-525",
+      "sourceManufacturer": "Omron",
+      "targetManufacturer": "Rockwell Automation",
+      "sourceModel": "3G3MX2",
+      "targetModel": "PowerFlex 525",
+      "sharedConceptIds": [
+        "fault:overcurrent",
+        "param:accel_time_1",
+        "param:decel_time_1",
+        "param:max_freq",
+        "param:motor_np_hz"
+      ],
+      "sharedCount": 5,
+      "faultCount": 1,
+      "paramCount": 4,
+      "title": "3G3MX2 to PowerFlex 525 Swap Guide | FactoryLM",
+      "metaDescription": "3G3MX2 to PowerFlex 525 crosswalk: 5 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
+      "updated": "2026-12-11",
+      "faqs": [
+        {
+          "question": "What is the PowerFlex 525 equivalent of 3G3MX2 E03 (Overcurrent / Hardware Overcurrent)?",
+          "answer": "For Overcurrent / Hardware Overcurrent, 3G3MX2 uses E03 (Overcurrent trip, p.270) and PowerFlex 525 uses F012 (HW OverCurrent, p.161). Verify both OEM manuals before commissioning."
+        },
+        {
+          "question": "How does Acceleration Ramp Time 1 map between 3G3MX2 and PowerFlex 525?",
+          "answer": "3G3MX2 maps Acceleration Ramp Time 1 to F002 (Acceleration time 1), while PowerFlex 525 maps it to P041 (Accel Time 1)."
+        },
+        {
+          "question": "What safety checks apply when swapping a 3G3MX2 and PowerFlex 525?",
+          "answer": "Verify voltage class, motor FLA, wiring terminals, and site lockout/tagout (OSHA 1910.147) plus NFPA 70E zero-energy and DC bus discharge checks before disconnecting power or commissioning the replacement drive."
+        }
+      ]
+    },
+    {
+      "slug": "durapulse-gs10-to-siemens-sinamics-v20",
+      "path": "/swap/durapulse-gs10-to-siemens-sinamics-v20",
+      "reversePath": "/swap/siemens-sinamics-v20-to-durapulse-gs10",
+      "sourceSlug": "durapulse-gs10",
+      "targetSlug": "siemens-sinamics-v20",
+      "sourceManufacturer": "AutomationDirect",
+      "targetManufacturer": "Siemens",
+      "sourceModel": "DURApulse GS10",
+      "targetModel": "SINAMICS V20",
+      "sharedConceptIds": [
+        "fault:undervoltage",
+        "fault:heatsink_overtemp",
+        "fault:overcurrent",
+        "param:motor_np_volts"
+      ],
+      "sharedCount": 4,
+      "faultCount": 3,
+      "paramCount": 1,
+      "title": "DURApulse GS10 to SINAMICS V20 Swap Guide | FactoryLM",
+      "metaDescription": "DURApulse GS10 to SINAMICS V20 crosswalk: 4 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
+      "updated": "2026-12-11",
+      "faqs": [
+        {
+          "question": "What is the SINAMICS V20 equivalent of DURApulse GS10 Lvd (DC Bus / Line Undervoltage)?",
+          "answer": "For DC Bus / Line Undervoltage, DURApulse GS10 uses Lvd (Low-voltage during deceleration (Lvd), p.6-22) and SINAMICS V20 uses F3 (Undervoltage, p.254). Verify both OEM manuals before commissioning."
+        },
+        {
+          "question": "How does Drive Heatsink / Inverter Overtemperature map between DURApulse GS10 and SINAMICS V20?",
+          "answer": "DURApulse GS10 maps Drive Heatsink / Inverter Overtemperature to oH1 (IGBT overheating (oH1)), while SINAMICS V20 maps it to F4 (Inverter overtemperature)."
+        },
+        {
+          "question": "What safety checks apply when swapping a DURApulse GS10 and SINAMICS V20?",
+          "answer": "Verify voltage class, motor FLA, wiring terminals, and site lockout/tagout (OSHA 1910.147) plus NFPA 70E zero-energy and DC bus discharge checks before disconnecting power or commissioning the replacement drive."
+        }
+      ]
+    },
+    {
+      "slug": "durapulse-gs4-to-siemens-sinamics-v20",
+      "path": "/swap/durapulse-gs4-to-siemens-sinamics-v20",
+      "reversePath": "/swap/siemens-sinamics-v20-to-durapulse-gs4",
+      "sourceSlug": "durapulse-gs4",
+      "targetSlug": "siemens-sinamics-v20",
+      "sourceManufacturer": "AutomationDirect",
+      "targetManufacturer": "Siemens",
+      "sourceModel": "DURApulse GS4",
+      "targetModel": "SINAMICS V20",
+      "sharedConceptIds": [
+        "fault:overvoltage",
+        "fault:heatsink_overtemp",
+        "fault:overcurrent",
+        "param:fault_clear"
+      ],
+      "sharedCount": 4,
+      "faultCount": 3,
+      "paramCount": 1,
+      "title": "DURApulse GS4 to SINAMICS V20 Swap Guide | FactoryLM",
+      "metaDescription": "DURApulse GS4 to SINAMICS V20 crosswalk: 4 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
+      "updated": "2026-12-11",
+      "faqs": [
+        {
+          "question": "What is the SINAMICS V20 equivalent of DURApulse GS4 7 (DC Bus Overvoltage)?",
+          "answer": "For DC Bus Overvoltage, DURApulse GS4 uses 7 (OV at Accel, p.6–17) and SINAMICS V20 uses F2 (Overvoltage, p.254). Verify both OEM manuals before commissioning."
+        },
+        {
+          "question": "How does Drive Heatsink / Inverter Overtemperature map between DURApulse GS4 and SINAMICS V20?",
+          "answer": "DURApulse GS4 maps Drive Heatsink / Inverter Overtemperature to oH1 (IGBT Over Heat), while SINAMICS V20 maps it to F4 (Inverter overtemperature)."
+        },
+        {
+          "question": "What safety checks apply when swapping a DURApulse GS4 and SINAMICS V20?",
+          "answer": "Verify voltage class, motor FLA, wiring terminals, and site lockout/tagout (OSHA 1910.147) plus NFPA 70E zero-energy and DC bus discharge checks before disconnecting power or commissioning the replacement drive."
+        }
+      ]
+    },
+    {
       "slug": "durapulse-gs3-to-magnetek-impulse-g-mini",
       "path": "/swap/durapulse-gs3-to-magnetek-impulse-g-mini",
       "reversePath": "/swap/magnetek-impulse-g-mini-to-durapulse-gs3",
@@ -2786,50 +2633,6 @@
         },
         {
           "question": "What safety checks apply when swapping a DURApulse GS3 and IMPULSE G+ Mini?",
-          "answer": "Verify voltage class, motor FLA, wiring terminals, and site lockout/tagout (OSHA 1910.147) plus NFPA 70E zero-energy and DC bus discharge checks before disconnecting power or commissioning the replacement drive."
-        }
-      ]
-    },
-    {
-      "slug": "durapulse-gs20-to-powerflex-40",
-      "path": "/swap/durapulse-gs20-to-powerflex-40",
-      "reversePath": "/swap/powerflex-40-to-durapulse-gs20",
-      "sourceSlug": "durapulse-gs20",
-      "targetSlug": "powerflex-40",
-      "sourceManufacturer": "AutomationDirect",
-      "targetManufacturer": "Rockwell Automation",
-      "sourceModel": "DURApulse GS20",
-      "targetModel": "PowerFlex 40",
-      "sharedConceptIds": [
-        "fault:aux_interlock_open",
-        "fault:undervoltage",
-        "fault:overvoltage",
-        "fault:heatsink_overtemp",
-        "fault:power_loss",
-        "fault:motor_stalled",
-        "fault:motor_overload",
-        "fault:ground_fault",
-        "fault:overcurrent",
-        "param:max_freq",
-        "param:motor_np_hz"
-      ],
-      "sharedCount": 11,
-      "faultCount": 9,
-      "paramCount": 2,
-      "title": "DURApulse GS20 to PowerFlex 40 Swap Guide | FactoryLM",
-      "metaDescription": "DURApulse GS20 to PowerFlex 40 crosswalk: 11 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
-      "updated": "2026-12-11",
-      "faqs": [
-        {
-          "question": "What is the PowerFlex 40 equivalent of DURApulse GS20 EF (Auxiliary / External Interlock Open)?",
-          "answer": "For Auxiliary / External Interlock Open, DURApulse GS20 uses EF (External fault (EF), p.6–39) and PowerFlex 40 uses F002 (Auxiliary Input, p.93). Verify both OEM manuals before commissioning."
-        },
-        {
-          "question": "How does DC Bus / Line Undervoltage map between DURApulse GS20 and PowerFlex 40?",
-          "answer": "DURApulse GS20 maps DC Bus / Line Undervoltage to Lvd (Low-voltage during deceleration (Lvd)), while PowerFlex 40 maps it to F004 (UnderVoltage)."
-        },
-        {
-          "question": "What safety checks apply when swapping a DURApulse GS20 and PowerFlex 40?",
           "answer": "Verify voltage class, motor FLA, wiring terminals, and site lockout/tagout (OSHA 1910.147) plus NFPA 70E zero-energy and DC bus discharge checks before disconnecting power or commissioning the replacement drive."
         }
       ]
@@ -2921,42 +2724,43 @@
       ]
     },
     {
-      "slug": "durapulse-gs20-to-yaskawa-a1000",
-      "path": "/swap/durapulse-gs20-to-yaskawa-a1000",
-      "reversePath": "/swap/yaskawa-a1000-to-durapulse-gs20",
+      "slug": "durapulse-gs20-to-powerflex-40",
+      "path": "/swap/durapulse-gs20-to-powerflex-40",
+      "reversePath": "/swap/powerflex-40-to-durapulse-gs20",
       "sourceSlug": "durapulse-gs20",
-      "targetSlug": "yaskawa-a1000",
+      "targetSlug": "powerflex-40",
       "sourceManufacturer": "AutomationDirect",
-      "targetManufacturer": "Yaskawa",
+      "targetManufacturer": "Rockwell Automation",
       "sourceModel": "DURApulse GS20",
-      "targetModel": "A1000",
+      "targetModel": "PowerFlex 40",
       "sharedConceptIds": [
         "fault:aux_interlock_open",
         "fault:undervoltage",
-        "fault:overvoltage",
         "fault:heatsink_overtemp",
         "fault:power_loss",
+        "fault:motor_stalled",
         "fault:motor_overload",
-        "fault:ground_fault",
-        "fault:overcurrent"
+        "fault:overcurrent",
+        "param:max_freq",
+        "param:motor_np_hz"
       ],
-      "sharedCount": 8,
-      "faultCount": 8,
-      "paramCount": 0,
-      "title": "DURApulse GS20 to A1000 Swap Guide | FactoryLM",
-      "metaDescription": "DURApulse GS20 to A1000 crosswalk: 8 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
+      "sharedCount": 9,
+      "faultCount": 7,
+      "paramCount": 2,
+      "title": "DURApulse GS20 to PowerFlex 40 Swap Guide | FactoryLM",
+      "metaDescription": "DURApulse GS20 to PowerFlex 40 crosswalk: 9 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
       "updated": "2026-12-11",
       "faqs": [
         {
-          "question": "What is the A1000 equivalent of DURApulse GS20 EF (Auxiliary / External Interlock Open)?",
-          "answer": "For Auxiliary / External Interlock Open, DURApulse GS20 uses EF (External fault (EF), p.6–39) and A1000 uses BB (Base Block). Verify both OEM manuals before commissioning."
+          "question": "What is the PowerFlex 40 equivalent of DURApulse GS20 EF (Auxiliary / External Interlock Open)?",
+          "answer": "For Auxiliary / External Interlock Open, DURApulse GS20 uses EF (External fault (EF), p.6–39) and PowerFlex 40 uses F002 (Auxiliary Input, p.93). Verify both OEM manuals before commissioning."
         },
         {
-          "question": "How does DC Bus / Line Undervoltage map between DURApulse GS20 and A1000?",
-          "answer": "DURApulse GS20 maps DC Bus / Line Undervoltage to Lvd (Low-voltage during deceleration (Lvd)), while A1000 maps it to UV1 (DC Bus Undervoltage)."
+          "question": "How does DC Bus / Line Undervoltage map between DURApulse GS20 and PowerFlex 40?",
+          "answer": "DURApulse GS20 maps DC Bus / Line Undervoltage to Lvd (Low-voltage during deceleration (Lvd)), while PowerFlex 40 maps it to F004 (UnderVoltage)."
         },
         {
-          "question": "What safety checks apply when swapping a DURApulse GS20 and A1000?",
+          "question": "What safety checks apply when swapping a DURApulse GS20 and PowerFlex 40?",
           "answer": "Verify voltage class, motor FLA, wiring terminals, and site lockout/tagout (OSHA 1910.147) plus NFPA 70E zero-energy and DC bus discharge checks before disconnecting power or commissioning the replacement drive."
         }
       ]
@@ -3003,246 +2807,6 @@
       ]
     },
     {
-      "slug": "automationdirect-gs2-to-siemens-sinamics-g120",
-      "path": "/swap/automationdirect-gs2-to-siemens-sinamics-g120",
-      "reversePath": "/swap/siemens-sinamics-g120-to-automationdirect-gs2",
-      "sourceSlug": "automationdirect-gs2",
-      "targetSlug": "siemens-sinamics-g120",
-      "sourceManufacturer": "AutomationDirect",
-      "targetManufacturer": "Siemens",
-      "sourceModel": "GS2 AC Drive",
-      "targetModel": "SINAMICS G120",
-      "sharedConceptIds": [
-        "fault:undervoltage",
-        "fault:overvoltage",
-        "fault:power_loss",
-        "fault:motor_overload",
-        "fault:overcurrent",
-        "param:motor_np_hz",
-        "param:speed_ref"
-      ],
-      "sharedCount": 7,
-      "faultCount": 5,
-      "paramCount": 2,
-      "title": "GS2 AC Drive to SINAMICS G120 Swap Guide | FactoryLM",
-      "metaDescription": "GS2 AC Drive to SINAMICS G120 crosswalk: 7 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
-      "updated": "2026-12-11",
-      "faqs": [
-        {
-          "question": "What is the SINAMICS G120 equivalent of GS2 AC Drive Lu (DC Bus / Line Undervoltage)?",
-          "answer": "For DC Bus / Line Undervoltage, GS2 AC Drive uses Lu (Undervoltage, p.143) and SINAMICS G120 uses F30003 (Power unit: DC link voltage undervoltage). Verify both OEM manuals before commissioning."
-        },
-        {
-          "question": "How does DC Bus Overvoltage map between GS2 AC Drive and SINAMICS G120?",
-          "answer": "GS2 AC Drive maps DC Bus Overvoltage to ou (Overvoltage), while SINAMICS G120 maps it to F30002 (Power unit: DC link voltage overvoltage)."
-        },
-        {
-          "question": "What safety checks apply when swapping a GS2 AC Drive and SINAMICS G120?",
-          "answer": "Verify voltage class, motor FLA, wiring terminals, and site lockout/tagout (OSHA 1910.147) plus NFPA 70E zero-energy and DC bus discharge checks before disconnecting power or commissioning the replacement drive."
-        }
-      ]
-    },
-    {
-      "slug": "danfoss-vlt-fc302-to-powerflex-40",
-      "path": "/swap/danfoss-vlt-fc302-to-powerflex-40",
-      "reversePath": "/swap/powerflex-40-to-danfoss-vlt-fc302",
-      "sourceSlug": "danfoss-vlt-fc302",
-      "targetSlug": "powerflex-40",
-      "sourceManufacturer": "Danfoss",
-      "targetManufacturer": "Rockwell Automation",
-      "sourceModel": "VLT FC 302",
-      "targetModel": "PowerFlex 40",
-      "sharedConceptIds": [
-        "fault:undervoltage",
-        "fault:overvoltage",
-        "fault:heatsink_overtemp",
-        "fault:power_loss",
-        "fault:motor_overload",
-        "fault:overcurrent",
-        "param:motor_np_fla"
-      ],
-      "sharedCount": 7,
-      "faultCount": 6,
-      "paramCount": 1,
-      "title": "VLT FC 302 to PowerFlex 40 Swap Guide | FactoryLM",
-      "metaDescription": "VLT FC 302 to PowerFlex 40 crosswalk: 7 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
-      "updated": "2026-12-11",
-      "faqs": [
-        {
-          "question": "What is the PowerFlex 40 equivalent of VLT FC 302 WARNING/ALARM 8 (DC Bus / Line Undervoltage)?",
-          "answer": "For DC Bus / Line Undervoltage, VLT FC 302 uses WARNING/ALARM 8 (DC Undervoltage, p.45) and PowerFlex 40 uses F004 (UnderVoltage, p.93). Verify both OEM manuals before commissioning."
-        },
-        {
-          "question": "How does DC Bus Overvoltage map between VLT FC 302 and PowerFlex 40?",
-          "answer": "VLT FC 302 maps DC Bus Overvoltage to WARNING/ALARM 7 (DC Overvoltage), while PowerFlex 40 maps it to F005 (OverVoltage)."
-        },
-        {
-          "question": "What safety checks apply when swapping a VLT FC 302 and PowerFlex 40?",
-          "answer": "Verify voltage class, motor FLA, wiring terminals, and site lockout/tagout (OSHA 1910.147) plus NFPA 70E zero-energy and DC bus discharge checks before disconnecting power or commissioning the replacement drive."
-        }
-      ]
-    },
-    {
-      "slug": "durapulse-gs30-to-yaskawa-a1000",
-      "path": "/swap/durapulse-gs30-to-yaskawa-a1000",
-      "reversePath": "/swap/yaskawa-a1000-to-durapulse-gs30",
-      "sourceSlug": "durapulse-gs30",
-      "targetSlug": "yaskawa-a1000",
-      "sourceManufacturer": "AutomationDirect",
-      "targetManufacturer": "Yaskawa",
-      "sourceModel": "DURApulse GS30",
-      "targetModel": "A1000",
-      "sharedConceptIds": [
-        "fault:aux_interlock_open",
-        "fault:undervoltage",
-        "fault:heatsink_overtemp",
-        "fault:power_loss",
-        "fault:motor_overload",
-        "fault:ground_fault",
-        "fault:overcurrent"
-      ],
-      "sharedCount": 7,
-      "faultCount": 7,
-      "paramCount": 0,
-      "title": "DURApulse GS30 to A1000 Swap Guide | FactoryLM",
-      "metaDescription": "DURApulse GS30 to A1000 crosswalk: 7 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
-      "updated": "2026-12-11",
-      "faqs": [
-        {
-          "question": "What is the A1000 equivalent of DURApulse GS30 EF (Auxiliary / External Interlock Open)?",
-          "answer": "For Auxiliary / External Interlock Open, DURApulse GS30 uses EF (External fault, p.6–43) and A1000 uses BB (Base Block). Verify both OEM manuals before commissioning."
-        },
-        {
-          "question": "How does DC Bus / Line Undervoltage map between DURApulse GS30 and A1000?",
-          "answer": "DURApulse GS30 maps DC Bus / Line Undervoltage to Lvd (Low-voltage during deceleration (Lvd)), while A1000 maps it to UV1 (DC Bus Undervoltage)."
-        },
-        {
-          "question": "What safety checks apply when swapping a DURApulse GS30 and A1000?",
-          "answer": "Verify voltage class, motor FLA, wiring terminals, and site lockout/tagout (OSHA 1910.147) plus NFPA 70E zero-energy and DC bus discharge checks before disconnecting power or commissioning the replacement drive."
-        }
-      ]
-    },
-    {
-      "slug": "magnetek-impulse-g-mini-to-yaskawa-a1000",
-      "path": "/swap/magnetek-impulse-g-mini-to-yaskawa-a1000",
-      "reversePath": "/swap/yaskawa-a1000-to-magnetek-impulse-g-mini",
-      "sourceSlug": "magnetek-impulse-g-mini",
-      "targetSlug": "yaskawa-a1000",
-      "sourceManufacturer": "Magnetek",
-      "targetManufacturer": "Yaskawa",
-      "sourceModel": "IMPULSE G+ Mini",
-      "targetModel": "A1000",
-      "sharedConceptIds": [
-        "fault:aux_interlock_open",
-        "fault:undervoltage",
-        "fault:overvoltage",
-        "fault:heatsink_overtemp",
-        "fault:power_loss",
-        "fault:motor_overload",
-        "fault:overcurrent"
-      ],
-      "sharedCount": 7,
-      "faultCount": 7,
-      "paramCount": 0,
-      "title": "IMPULSE G+ Mini to A1000 Swap Guide | FactoryLM",
-      "metaDescription": "IMPULSE G+ Mini to A1000 crosswalk: 7 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
-      "updated": "2026-12-11",
-      "faqs": [
-        {
-          "question": "What is the A1000 equivalent of IMPULSE G+ Mini bb flashing (Auxiliary / External Interlock Open)?",
-          "answer": "For Auxiliary / External Interlock Open, IMPULSE G+ Mini uses bb flashing (Base Block, p.135) and A1000 uses BB (Base Block). Verify both OEM manuals before commissioning."
-        },
-        {
-          "question": "How does DC Bus / Line Undervoltage map between IMPULSE G+ Mini and A1000?",
-          "answer": "IMPULSE G+ Mini maps DC Bus / Line Undervoltage to Uv Flashing (DC Bus Undervolt), while A1000 maps it to UV1 (DC Bus Undervoltage)."
-        },
-        {
-          "question": "What safety checks apply when swapping a IMPULSE G+ Mini and A1000?",
-          "answer": "Verify voltage class, motor FLA, wiring terminals, and site lockout/tagout (OSHA 1910.147) plus NFPA 70E zero-energy and DC bus discharge checks before disconnecting power or commissioning the replacement drive."
-        }
-      ]
-    },
-    {
-      "slug": "powerflex-525-to-siemens-sirius-3rw44",
-      "path": "/swap/powerflex-525-to-siemens-sirius-3rw44",
-      "reversePath": "/swap/siemens-sirius-3rw44-to-powerflex-525",
-      "sourceSlug": "powerflex-525",
-      "targetSlug": "siemens-sirius-3rw44",
-      "sourceManufacturer": "Rockwell Automation",
-      "targetManufacturer": "Siemens",
-      "sourceModel": "PowerFlex 525",
-      "targetModel": "SIRIUS 3RW44",
-      "sharedConceptIds": [
-        "fault:overvoltage",
-        "fault:heatsink_overtemp",
-        "fault:motor_stalled",
-        "fault:motor_overload",
-        "fault:ground_fault",
-        "fault:overcurrent",
-        "param:min_freq"
-      ],
-      "sharedCount": 7,
-      "faultCount": 6,
-      "paramCount": 1,
-      "title": "PowerFlex 525 to SIRIUS 3RW44 Swap Guide | FactoryLM",
-      "metaDescription": "PowerFlex 525 to SIRIUS 3RW44 crosswalk: 7 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
-      "updated": "2026-12-11",
-      "faqs": [
-        {
-          "question": "What is the SIRIUS 3RW44 equivalent of PowerFlex 525 F005 (DC Bus Overvoltage)?",
-          "answer": "For DC Bus Overvoltage, PowerFlex 525 uses F005 (OverVoltage, p.161) and SIRIUS 3RW44 uses Line overvoltage for product ver (Line overvoltage (for product version  E04 devices), p.120). Verify both OEM manuals before commissioning."
-        },
-        {
-          "question": "How does Drive Heatsink / Inverter Overtemperature map between PowerFlex 525 and SIRIUS 3RW44?",
-          "answer": "PowerFlex 525 maps Drive Heatsink / Inverter Overtemperature to F008 (Heatsink OvrTmp), while SIRIUS 3RW44 maps it to Power unit overheated (Power unit overheated)."
-        },
-        {
-          "question": "What safety checks apply when swapping a PowerFlex 525 and SIRIUS 3RW44?",
-          "answer": "Verify voltage class, motor FLA, wiring terminals, and site lockout/tagout (OSHA 1910.147) plus NFPA 70E zero-energy and DC bus discharge checks before disconnecting power or commissioning the replacement drive."
-        }
-      ]
-    },
-    {
-      "slug": "sew-movitrac-lte-b-to-siemens-sinamics-g120",
-      "path": "/swap/sew-movitrac-lte-b-to-siemens-sinamics-g120",
-      "reversePath": "/swap/siemens-sinamics-g120-to-sew-movitrac-lte-b",
-      "sourceSlug": "sew-movitrac-lte-b",
-      "targetSlug": "siemens-sinamics-g120",
-      "sourceManufacturer": "SEW-EURODRIVE",
-      "targetManufacturer": "Siemens",
-      "sourceModel": "MOVITRAC LTE-B",
-      "targetModel": "SINAMICS G120",
-      "sharedConceptIds": [
-        "fault:undervoltage",
-        "fault:overvoltage",
-        "fault:heatsink_overtemp",
-        "fault:motor_overload",
-        "fault:overcurrent",
-        "param:motor_np_fla",
-        "param:motor_np_volts"
-      ],
-      "sharedCount": 7,
-      "faultCount": 5,
-      "paramCount": 2,
-      "title": "MOVITRAC LTE-B to SINAMICS G120 Swap Guide | FactoryLM",
-      "metaDescription": "MOVITRAC LTE-B to SINAMICS G120 crosswalk: 7 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
-      "updated": "2026-12-11",
-      "faqs": [
-        {
-          "question": "What is the SINAMICS G120 equivalent of MOVITRAC LTE-B U.Uolt (DC Bus / Line Undervoltage)?",
-          "answer": "For DC Bus / Line Undervoltage, MOVITRAC LTE-B uses U.Uolt (DC link undervoltage, p.40) and SINAMICS G120 uses F30003 (Power unit: DC link voltage undervoltage). Verify both OEM manuals before commissioning."
-        },
-        {
-          "question": "How does DC Bus Overvoltage map between MOVITRAC LTE-B and SINAMICS G120?",
-          "answer": "MOVITRAC LTE-B maps DC Bus Overvoltage to O.Uolt (DC link overvoltage), while SINAMICS G120 maps it to F30002 (Power unit: DC link voltage overvoltage)."
-        },
-        {
-          "question": "What safety checks apply when swapping a MOVITRAC LTE-B and SINAMICS G120?",
-          "answer": "Verify voltage class, motor FLA, wiring terminals, and site lockout/tagout (OSHA 1910.147) plus NFPA 70E zero-energy and DC bus discharge checks before disconnecting power or commissioning the replacement drive."
-        }
-      ]
-    },
-    {
       "slug": "automationdirect-gs2-to-magnetek-impulse-g-mini",
       "path": "/swap/automationdirect-gs2-to-magnetek-impulse-g-mini",
       "reversePath": "/swap/magnetek-impulse-g-mini-to-automationdirect-gs2",
@@ -3259,17 +2823,16 @@
         "fault:motor_overload",
         "fault:overcurrent",
         "param:accel_time_1",
-        "param:fault_clear",
         "param:motor_np_hz",
         "param:speed_ref",
         "param:start_source",
         "spec:ambient_temp"
       ],
-      "sharedCount": 11,
+      "sharedCount": 10,
       "faultCount": 5,
-      "paramCount": 5,
+      "paramCount": 4,
       "title": "GS2 AC Drive to IMPULSE G+ Mini Swap Guide | FactoryLM",
-      "metaDescription": "GS2 AC Drive to IMPULSE G+ Mini crosswalk: 11 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
+      "metaDescription": "GS2 AC Drive to IMPULSE G+ Mini crosswalk: 10 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
       "updated": "2026-12-11",
       "faqs": [
         {
@@ -3328,162 +2891,426 @@
       ]
     },
     {
-      "slug": "powerflex-40-to-yaskawa-a1000",
-      "path": "/swap/powerflex-40-to-yaskawa-a1000",
-      "reversePath": "/swap/yaskawa-a1000-to-powerflex-40",
+      "slug": "durapulse-gs10-to-durapulse-gs4",
+      "path": "/swap/durapulse-gs10-to-durapulse-gs4",
+      "reversePath": "/swap/durapulse-gs4-to-durapulse-gs10",
+      "sourceSlug": "durapulse-gs10",
+      "targetSlug": "durapulse-gs4",
+      "sourceManufacturer": "AutomationDirect",
+      "targetManufacturer": "AutomationDirect",
+      "sourceModel": "DURApulse GS10",
+      "targetModel": "DURApulse GS4",
+      "sharedConceptIds": [
+        "fault:aux_interlock_open",
+        "fault:heatsink_overtemp",
+        "fault:power_loss",
+        "fault:motor_overload",
+        "fault:overcurrent",
+        "param:accel_time_1",
+        "param:decel_time_1",
+        "spec:dc_bus_wait"
+      ],
+      "sharedCount": 8,
+      "faultCount": 5,
+      "paramCount": 2,
+      "title": "DURApulse GS10 to DURApulse GS4 Swap Guide | FactoryLM",
+      "metaDescription": "DURApulse GS10 to DURApulse GS4 crosswalk: 8 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
+      "updated": "2026-12-11",
+      "faqs": [
+        {
+          "question": "What is the DURApulse GS4 equivalent of DURApulse GS10 EF (Auxiliary / External Interlock Open)?",
+          "answer": "For Auxiliary / External Interlock Open, DURApulse GS10 uses EF (External fault (EF), p.6–31) and DURApulse GS4 uses EF (External Fault, p.6–21). Verify both OEM manuals before commissioning."
+        },
+        {
+          "question": "How does Drive Heatsink / Inverter Overtemperature map between DURApulse GS10 and DURApulse GS4?",
+          "answer": "DURApulse GS10 maps Drive Heatsink / Inverter Overtemperature to oH1 (IGBT overheating (oH1)), while DURApulse GS4 maps it to oH1 (IGBT Over Heat)."
+        },
+        {
+          "question": "What safety checks apply when swapping a DURApulse GS10 and DURApulse GS4?",
+          "answer": "Verify voltage class, motor FLA, wiring terminals, and site lockout/tagout (OSHA 1910.147) plus NFPA 70E zero-energy and DC bus discharge checks before disconnecting power or commissioning the replacement drive."
+        }
+      ]
+    },
+    {
+      "slug": "powerflex-40-to-powerflex-525",
+      "path": "/swap/powerflex-40-to-powerflex-525",
+      "reversePath": "/swap/powerflex-525-to-powerflex-40",
       "sourceSlug": "powerflex-40",
-      "targetSlug": "yaskawa-a1000",
+      "targetSlug": "powerflex-525",
       "sourceManufacturer": "Rockwell Automation",
-      "targetManufacturer": "Yaskawa",
+      "targetManufacturer": "Rockwell Automation",
       "sourceModel": "PowerFlex 40",
-      "targetModel": "A1000",
+      "targetModel": "PowerFlex 525",
       "sharedConceptIds": [
         "fault:aux_interlock_open",
         "fault:undervoltage",
         "fault:overvoltage",
         "fault:heatsink_overtemp",
         "fault:power_loss",
+        "fault:motor_stalled",
         "fault:motor_overload",
         "fault:ground_fault",
-        "fault:overcurrent"
+        "fault:overcurrent",
+        "param:max_freq",
+        "param:min_freq",
+        "param:motor_np_hz",
+        "param:motor_np_fla",
+        "param:motor_np_volts"
       ],
-      "sharedCount": 8,
-      "faultCount": 8,
-      "paramCount": 0,
-      "title": "PowerFlex 40 to A1000 Swap Guide | FactoryLM",
-      "metaDescription": "PowerFlex 40 to A1000 crosswalk: 8 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
+      "sharedCount": 14,
+      "faultCount": 9,
+      "paramCount": 5,
+      "title": "PowerFlex 40 to PowerFlex 525 Swap Guide | FactoryLM",
+      "metaDescription": "PowerFlex 40 to PowerFlex 525 crosswalk: 14 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
       "updated": "2026-12-11",
       "faqs": [
         {
-          "question": "What is the A1000 equivalent of PowerFlex 40 F002 (Auxiliary / External Interlock Open)?",
-          "answer": "For Auxiliary / External Interlock Open, PowerFlex 40 uses F002 (Auxiliary Input, p.93) and A1000 uses BB (Base Block). Verify both OEM manuals before commissioning."
+          "question": "What is the PowerFlex 525 equivalent of PowerFlex 40 F002 (Auxiliary / External Interlock Open)?",
+          "answer": "For Auxiliary / External Interlock Open, PowerFlex 40 uses F002 (Auxiliary Input, p.93) and PowerFlex 525 uses F002 (Auxiliary Input, p.161). Verify both OEM manuals before commissioning."
         },
         {
-          "question": "How does DC Bus / Line Undervoltage map between PowerFlex 40 and A1000?",
-          "answer": "PowerFlex 40 maps DC Bus / Line Undervoltage to F004 (UnderVoltage), while A1000 maps it to UV1 (DC Bus Undervoltage)."
+          "question": "How does DC Bus / Line Undervoltage map between PowerFlex 40 and PowerFlex 525?",
+          "answer": "PowerFlex 40 maps DC Bus / Line Undervoltage to F004 (UnderVoltage), while PowerFlex 525 maps it to F004 (UnderVoltage)."
         },
         {
-          "question": "What safety checks apply when swapping a PowerFlex 40 and A1000?",
+          "question": "What safety checks apply when swapping a PowerFlex 40 and PowerFlex 525?",
           "answer": "Verify voltage class, motor FLA, wiring terminals, and site lockout/tagout (OSHA 1910.147) plus NFPA 70E zero-energy and DC bus discharge checks before disconnecting power or commissioning the replacement drive."
         }
       ]
     },
     {
-      "slug": "automationdirect-gs2-to-yaskawa-ga500",
-      "path": "/swap/automationdirect-gs2-to-yaskawa-ga500",
-      "reversePath": "/swap/yaskawa-ga500-to-automationdirect-gs2",
-      "sourceSlug": "automationdirect-gs2",
-      "targetSlug": "yaskawa-ga500",
+      "slug": "durapulse-gs10-to-durapulse-gs30",
+      "path": "/swap/durapulse-gs10-to-durapulse-gs30",
+      "reversePath": "/swap/durapulse-gs30-to-durapulse-gs10",
+      "sourceSlug": "durapulse-gs10",
+      "targetSlug": "durapulse-gs30",
       "sourceManufacturer": "AutomationDirect",
-      "targetManufacturer": "Yaskawa",
-      "sourceModel": "GS2 AC Drive",
-      "targetModel": "GA500",
+      "targetManufacturer": "AutomationDirect",
+      "sourceModel": "DURApulse GS10",
+      "targetModel": "DURApulse GS30",
       "sharedConceptIds": [
-        "fault:overvoltage",
+        "fault:aux_interlock_open",
+        "fault:undervoltage",
+        "fault:heatsink_overtemp",
+        "fault:power_loss",
+        "fault:motor_overload",
+        "fault:ground_fault",
+        "fault:overcurrent",
+        "param:accel_time_1",
+        "param:decel_time_1",
+        "param:max_freq",
+        "spec:dc_bus_wait"
+      ],
+      "sharedCount": 11,
+      "faultCount": 7,
+      "paramCount": 3,
+      "title": "DURApulse GS10 to DURApulse GS30 Swap Guide | FactoryLM",
+      "metaDescription": "DURApulse GS10 to DURApulse GS30 crosswalk: 11 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
+      "updated": "2026-12-11",
+      "faqs": [
+        {
+          "question": "What is the DURApulse GS30 equivalent of DURApulse GS10 EF (Auxiliary / External Interlock Open)?",
+          "answer": "For Auxiliary / External Interlock Open, DURApulse GS10 uses EF (External fault (EF), p.6–31) and DURApulse GS30 uses EF (External fault, p.6–43). Verify both OEM manuals before commissioning."
+        },
+        {
+          "question": "How does DC Bus / Line Undervoltage map between DURApulse GS10 and DURApulse GS30?",
+          "answer": "DURApulse GS10 maps DC Bus / Line Undervoltage to Lvd (Low-voltage during deceleration (Lvd)), while DURApulse GS30 maps it to Lvd (Low-voltage during deceleration (Lvd))."
+        },
+        {
+          "question": "What safety checks apply when swapping a DURApulse GS10 and DURApulse GS30?",
+          "answer": "Verify voltage class, motor FLA, wiring terminals, and site lockout/tagout (OSHA 1910.147) plus NFPA 70E zero-energy and DC bus discharge checks before disconnecting power or commissioning the replacement drive."
+        }
+      ]
+    },
+    {
+      "slug": "durapulse-gs10-to-durapulse-gs20",
+      "path": "/swap/durapulse-gs10-to-durapulse-gs20",
+      "reversePath": "/swap/durapulse-gs20-to-durapulse-gs10",
+      "sourceSlug": "durapulse-gs10",
+      "targetSlug": "durapulse-gs20",
+      "sourceManufacturer": "AutomationDirect",
+      "targetManufacturer": "AutomationDirect",
+      "sourceModel": "DURApulse GS10",
+      "targetModel": "DURApulse GS20",
+      "sharedConceptIds": [
+        "fault:aux_interlock_open",
+        "fault:undervoltage",
+        "fault:heatsink_overtemp",
         "fault:power_loss",
         "fault:motor_overload",
         "fault:overcurrent",
         "param:accel_time_1",
-        "param:speed_ref",
-        "param:start_source"
+        "param:decel_time_1",
+        "param:max_freq",
+        "param:motor_np_hz"
       ],
-      "sharedCount": 7,
-      "faultCount": 4,
-      "paramCount": 3,
-      "title": "GS2 AC Drive to GA500 Swap Guide | FactoryLM",
-      "metaDescription": "GS2 AC Drive to GA500 crosswalk: 7 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
+      "sharedCount": 10,
+      "faultCount": 6,
+      "paramCount": 4,
+      "title": "DURApulse GS10 to DURApulse GS20 Swap Guide | FactoryLM",
+      "metaDescription": "DURApulse GS10 to DURApulse GS20 crosswalk: 10 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
       "updated": "2026-12-11",
       "faqs": [
         {
-          "question": "What is the GA500 equivalent of GS2 AC Drive ou (DC Bus Overvoltage)?",
-          "answer": "For DC Bus Overvoltage, GS2 AC Drive uses ou (Overvoltage, p.143) and GA500 uses ov (Overvoltage, p.34). Verify both OEM manuals before commissioning."
+          "question": "What is the DURApulse GS20 equivalent of DURApulse GS10 EF (Auxiliary / External Interlock Open)?",
+          "answer": "For Auxiliary / External Interlock Open, DURApulse GS10 uses EF (External fault (EF), p.6–31) and DURApulse GS20 uses EF (External fault (EF), p.6–39). Verify both OEM manuals before commissioning."
         },
         {
-          "question": "How does Input Power Loss / Phase Loss map between GS2 AC Drive and GA500?",
-          "answer": "GS2 AC Drive maps Input Power Loss / Phase Loss to PHL (Input Power 3 phase loss), while GA500 maps it to PF (Input Phase Loss)."
+          "question": "How does DC Bus / Line Undervoltage map between DURApulse GS10 and DURApulse GS20?",
+          "answer": "DURApulse GS10 maps DC Bus / Line Undervoltage to Lvd (Low-voltage during deceleration (Lvd)), while DURApulse GS20 maps it to Lvd (Low-voltage during deceleration (Lvd))."
         },
         {
-          "question": "What safety checks apply when swapping a GS2 AC Drive and GA500?",
+          "question": "What safety checks apply when swapping a DURApulse GS10 and DURApulse GS20?",
           "answer": "Verify voltage class, motor FLA, wiring terminals, and site lockout/tagout (OSHA 1910.147) plus NFPA 70E zero-energy and DC bus discharge checks before disconnecting power or commissioning the replacement drive."
         }
       ]
     },
     {
-      "slug": "durapulse-gs3-to-powerflex-40",
-      "path": "/swap/durapulse-gs3-to-powerflex-40",
-      "reversePath": "/swap/powerflex-40-to-durapulse-gs3",
-      "sourceSlug": "durapulse-gs3",
-      "targetSlug": "powerflex-40",
+      "slug": "durapulse-gs30-to-durapulse-gs4",
+      "path": "/swap/durapulse-gs30-to-durapulse-gs4",
+      "reversePath": "/swap/durapulse-gs4-to-durapulse-gs30",
+      "sourceSlug": "durapulse-gs30",
+      "targetSlug": "durapulse-gs4",
       "sourceManufacturer": "AutomationDirect",
-      "targetManufacturer": "Rockwell Automation",
+      "targetManufacturer": "AutomationDirect",
+      "sourceModel": "DURApulse GS30",
+      "targetModel": "DURApulse GS4",
+      "sharedConceptIds": [
+        "fault:aux_interlock_open",
+        "fault:heatsink_overtemp",
+        "fault:power_loss",
+        "fault:motor_overload",
+        "fault:overcurrent",
+        "param:accel_time_1",
+        "param:decel_time_1",
+        "param:speed_ref",
+        "param:start_source",
+        "spec:dc_bus_wait"
+      ],
+      "sharedCount": 10,
+      "faultCount": 5,
+      "paramCount": 4,
+      "title": "DURApulse GS30 to DURApulse GS4 Swap Guide | FactoryLM",
+      "metaDescription": "DURApulse GS30 to DURApulse GS4 crosswalk: 10 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
+      "updated": "2026-12-11",
+      "faqs": [
+        {
+          "question": "What is the DURApulse GS4 equivalent of DURApulse GS30 EF (Auxiliary / External Interlock Open)?",
+          "answer": "For Auxiliary / External Interlock Open, DURApulse GS30 uses EF (External fault, p.6–43) and DURApulse GS4 uses EF (External Fault, p.6–21). Verify both OEM manuals before commissioning."
+        },
+        {
+          "question": "How does Drive Heatsink / Inverter Overtemperature map between DURApulse GS30 and DURApulse GS4?",
+          "answer": "DURApulse GS30 maps Drive Heatsink / Inverter Overtemperature to oHI (IGBT over-heating warning (oH1)), while DURApulse GS4 maps it to oH1 (IGBT Over Heat)."
+        },
+        {
+          "question": "What safety checks apply when swapping a DURApulse GS30 and DURApulse GS4?",
+          "answer": "Verify voltage class, motor FLA, wiring terminals, and site lockout/tagout (OSHA 1910.147) plus NFPA 70E zero-energy and DC bus discharge checks before disconnecting power or commissioning the replacement drive."
+        }
+      ]
+    },
+    {
+      "slug": "durapulse-gs20-to-durapulse-gs4",
+      "path": "/swap/durapulse-gs20-to-durapulse-gs4",
+      "reversePath": "/swap/durapulse-gs4-to-durapulse-gs20",
+      "sourceSlug": "durapulse-gs20",
+      "targetSlug": "durapulse-gs4",
+      "sourceManufacturer": "AutomationDirect",
+      "targetManufacturer": "AutomationDirect",
+      "sourceModel": "DURApulse GS20",
+      "targetModel": "DURApulse GS4",
+      "sharedConceptIds": [
+        "fault:aux_interlock_open",
+        "fault:heatsink_overtemp",
+        "fault:power_loss",
+        "fault:motor_overload",
+        "fault:overcurrent",
+        "param:accel_time_1",
+        "param:decel_time_1"
+      ],
+      "sharedCount": 7,
+      "faultCount": 5,
+      "paramCount": 2,
+      "title": "DURApulse GS20 to DURApulse GS4 Swap Guide | FactoryLM",
+      "metaDescription": "DURApulse GS20 to DURApulse GS4 crosswalk: 7 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
+      "updated": "2026-12-11",
+      "faqs": [
+        {
+          "question": "What is the DURApulse GS4 equivalent of DURApulse GS20 EF (Auxiliary / External Interlock Open)?",
+          "answer": "For Auxiliary / External Interlock Open, DURApulse GS20 uses EF (External fault (EF), p.6–39) and DURApulse GS4 uses EF (External Fault, p.6–21). Verify both OEM manuals before commissioning."
+        },
+        {
+          "question": "How does Drive Heatsink / Inverter Overtemperature map between DURApulse GS20 and DURApulse GS4?",
+          "answer": "DURApulse GS20 maps Drive Heatsink / Inverter Overtemperature to oH1 (IGBT overheating (oH1)), while DURApulse GS4 maps it to oH1 (IGBT Over Heat)."
+        },
+        {
+          "question": "What safety checks apply when swapping a DURApulse GS20 and DURApulse GS4?",
+          "answer": "Verify voltage class, motor FLA, wiring terminals, and site lockout/tagout (OSHA 1910.147) plus NFPA 70E zero-energy and DC bus discharge checks before disconnecting power or commissioning the replacement drive."
+        }
+      ]
+    },
+    {
+      "slug": "durapulse-gs3-to-durapulse-gs4",
+      "path": "/swap/durapulse-gs3-to-durapulse-gs4",
+      "reversePath": "/swap/durapulse-gs4-to-durapulse-gs3",
+      "sourceSlug": "durapulse-gs3",
+      "targetSlug": "durapulse-gs4",
+      "sourceManufacturer": "AutomationDirect",
+      "targetManufacturer": "AutomationDirect",
       "sourceModel": "DURApulse GS3",
-      "targetModel": "PowerFlex 40",
+      "targetModel": "DURApulse GS4",
       "sharedConceptIds": [
         "fault:aux_interlock_open",
         "fault:overvoltage",
         "fault:power_loss",
         "fault:motor_overload",
-        "fault:ground_fault",
         "fault:overcurrent",
-        "param:motor_np_hz"
+        "param:accel_time_1",
+        "param:decel_time_1",
+        "param:speed_ref",
+        "param:start_source",
+        "spec:ambient_temp",
+        "spec:dc_bus_wait"
       ],
-      "sharedCount": 7,
-      "faultCount": 6,
-      "paramCount": 1,
-      "title": "DURApulse GS3 to PowerFlex 40 Swap Guide | FactoryLM",
-      "metaDescription": "DURApulse GS3 to PowerFlex 40 crosswalk: 7 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
+      "sharedCount": 11,
+      "faultCount": 5,
+      "paramCount": 4,
+      "title": "DURApulse GS3 to DURApulse GS4 Swap Guide | FactoryLM",
+      "metaDescription": "DURApulse GS3 to DURApulse GS4 crosswalk: 11 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
       "updated": "2026-12-11",
       "faqs": [
         {
-          "question": "What is the PowerFlex 40 equivalent of DURApulse GS3 EF (Auxiliary / External Interlock Open)?",
-          "answer": "For Auxiliary / External Interlock Open, DURApulse GS3 uses EF (EXTERNAL FAULT, p.6–4) and PowerFlex 40 uses F002 (Auxiliary Input, p.93). Verify both OEM manuals before commissioning."
+          "question": "What is the DURApulse GS4 equivalent of DURApulse GS3 EF (Auxiliary / External Interlock Open)?",
+          "answer": "For Auxiliary / External Interlock Open, DURApulse GS3 uses EF (EXTERNAL FAULT, p.6–4) and DURApulse GS4 uses EF (External Fault, p.6–21). Verify both OEM manuals before commissioning."
         },
         {
-          "question": "How does DC Bus Overvoltage map between DURApulse GS3 and PowerFlex 40?",
-          "answer": "DURApulse GS3 maps DC Bus Overvoltage to OV (OVER-VOLTAGE), while PowerFlex 40 maps it to F005 (OverVoltage)."
+          "question": "How does DC Bus Overvoltage map between DURApulse GS3 and DURApulse GS4?",
+          "answer": "DURApulse GS3 maps DC Bus Overvoltage to OV (OVER-VOLTAGE), while DURApulse GS4 maps it to 7 (OV at Accel)."
         },
         {
-          "question": "What safety checks apply when swapping a DURApulse GS3 and PowerFlex 40?",
+          "question": "What safety checks apply when swapping a DURApulse GS3 and DURApulse GS4?",
           "answer": "Verify voltage class, motor FLA, wiring terminals, and site lockout/tagout (OSHA 1910.147) plus NFPA 70E zero-energy and DC bus discharge checks before disconnecting power or commissioning the replacement drive."
         }
       ]
     },
     {
-      "slug": "automationdirect-gs2-to-powerflex-40",
-      "path": "/swap/automationdirect-gs2-to-powerflex-40",
-      "reversePath": "/swap/powerflex-40-to-automationdirect-gs2",
-      "sourceSlug": "automationdirect-gs2",
-      "targetSlug": "powerflex-40",
+      "slug": "durapulse-gs20-to-durapulse-gs30",
+      "path": "/swap/durapulse-gs20-to-durapulse-gs30",
+      "reversePath": "/swap/durapulse-gs30-to-durapulse-gs20",
+      "sourceSlug": "durapulse-gs20",
+      "targetSlug": "durapulse-gs30",
       "sourceManufacturer": "AutomationDirect",
-      "targetManufacturer": "Rockwell Automation",
-      "sourceModel": "GS2 AC Drive",
-      "targetModel": "PowerFlex 40",
+      "targetManufacturer": "AutomationDirect",
+      "sourceModel": "DURApulse GS20",
+      "targetModel": "DURApulse GS30",
       "sharedConceptIds": [
+        "fault:aux_interlock_open",
         "fault:undervoltage",
-        "fault:overvoltage",
+        "fault:heatsink_overtemp",
+        "fault:power_loss",
+        "fault:motor_stalled",
+        "fault:motor_overload",
+        "fault:overcurrent",
+        "param:accel_time_1",
+        "param:decel_time_1",
+        "param:max_freq"
+      ],
+      "sharedCount": 10,
+      "faultCount": 7,
+      "paramCount": 3,
+      "title": "DURApulse GS20 to DURApulse GS30 Swap Guide | FactoryLM",
+      "metaDescription": "DURApulse GS20 to DURApulse GS30 crosswalk: 10 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
+      "updated": "2026-12-11",
+      "faqs": [
+        {
+          "question": "What is the DURApulse GS30 equivalent of DURApulse GS20 EF (Auxiliary / External Interlock Open)?",
+          "answer": "For Auxiliary / External Interlock Open, DURApulse GS20 uses EF (External fault (EF), p.6–39) and DURApulse GS30 uses EF (External fault, p.6–43). Verify both OEM manuals before commissioning."
+        },
+        {
+          "question": "How does DC Bus / Line Undervoltage map between DURApulse GS20 and DURApulse GS30?",
+          "answer": "DURApulse GS20 maps DC Bus / Line Undervoltage to Lvd (Low-voltage during deceleration (Lvd)), while DURApulse GS30 maps it to Lvd (Low-voltage during deceleration (Lvd))."
+        },
+        {
+          "question": "What safety checks apply when swapping a DURApulse GS20 and DURApulse GS30?",
+          "answer": "Verify voltage class, motor FLA, wiring terminals, and site lockout/tagout (OSHA 1910.147) plus NFPA 70E zero-energy and DC bus discharge checks before disconnecting power or commissioning the replacement drive."
+        }
+      ]
+    },
+    {
+      "slug": "durapulse-gs10-to-durapulse-gs3",
+      "path": "/swap/durapulse-gs10-to-durapulse-gs3",
+      "reversePath": "/swap/durapulse-gs3-to-durapulse-gs10",
+      "sourceSlug": "durapulse-gs10",
+      "targetSlug": "durapulse-gs3",
+      "sourceManufacturer": "AutomationDirect",
+      "targetManufacturer": "AutomationDirect",
+      "sourceModel": "DURApulse GS10",
+      "targetModel": "DURApulse GS3",
+      "sharedConceptIds": [
+        "fault:aux_interlock_open",
         "fault:power_loss",
         "fault:motor_overload",
         "fault:ground_fault",
         "fault:overcurrent",
-        "param:motor_np_hz"
+        "param:accel_time_1",
+        "param:decel_time_1",
+        "param:motor_np_hz",
+        "spec:dc_bus_wait"
       ],
-      "sharedCount": 7,
-      "faultCount": 6,
-      "paramCount": 1,
-      "title": "GS2 AC Drive to PowerFlex 40 Swap Guide | FactoryLM",
-      "metaDescription": "GS2 AC Drive to PowerFlex 40 crosswalk: 7 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
+      "sharedCount": 9,
+      "faultCount": 5,
+      "paramCount": 3,
+      "title": "DURApulse GS10 to DURApulse GS3 Swap Guide | FactoryLM",
+      "metaDescription": "DURApulse GS10 to DURApulse GS3 crosswalk: 9 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
       "updated": "2026-12-11",
       "faqs": [
         {
-          "question": "What is the PowerFlex 40 equivalent of GS2 AC Drive Lu (DC Bus / Line Undervoltage)?",
-          "answer": "For DC Bus / Line Undervoltage, GS2 AC Drive uses Lu (Undervoltage, p.143) and PowerFlex 40 uses F004 (UnderVoltage, p.93). Verify both OEM manuals before commissioning."
+          "question": "What is the DURApulse GS3 equivalent of DURApulse GS10 EF (Auxiliary / External Interlock Open)?",
+          "answer": "For Auxiliary / External Interlock Open, DURApulse GS10 uses EF (External fault (EF), p.6–31) and DURApulse GS3 uses EF (EXTERNAL FAULT, p.6–4). Verify both OEM manuals before commissioning."
         },
         {
-          "question": "How does DC Bus Overvoltage map between GS2 AC Drive and PowerFlex 40?",
-          "answer": "GS2 AC Drive maps DC Bus Overvoltage to ou (Overvoltage), while PowerFlex 40 maps it to F005 (OverVoltage)."
+          "question": "How does Input Power Loss / Phase Loss map between DURApulse GS10 and DURApulse GS3?",
+          "answer": "DURApulse GS10 maps Input Power Loss / Phase Loss to orP (Phase loss protection (orP)), while DURApulse GS3 maps it to PL (MOM POWER LOSS)."
         },
         {
-          "question": "What safety checks apply when swapping a GS2 AC Drive and PowerFlex 40?",
+          "question": "What safety checks apply when swapping a DURApulse GS10 and DURApulse GS3?",
+          "answer": "Verify voltage class, motor FLA, wiring terminals, and site lockout/tagout (OSHA 1910.147) plus NFPA 70E zero-energy and DC bus discharge checks before disconnecting power or commissioning the replacement drive."
+        }
+      ]
+    },
+    {
+      "slug": "powerflex-525-to-powerflex-700",
+      "path": "/swap/powerflex-525-to-powerflex-700",
+      "reversePath": "/swap/powerflex-700-to-powerflex-525",
+      "sourceSlug": "powerflex-525",
+      "targetSlug": "powerflex-700",
+      "sourceManufacturer": "Rockwell Automation",
+      "targetManufacturer": "Rockwell Automation",
+      "sourceModel": "PowerFlex 525",
+      "targetModel": "PowerFlex 700",
+      "sharedConceptIds": [
+        "fault:aux_interlock_open",
+        "fault:undervoltage",
+        "fault:overvoltage",
+        "fault:motor_overload",
+        "fault:overcurrent"
+      ],
+      "sharedCount": 5,
+      "faultCount": 5,
+      "paramCount": 0,
+      "title": "PowerFlex 525 to PowerFlex 700 Swap Guide | FactoryLM",
+      "metaDescription": "PowerFlex 525 to PowerFlex 700 crosswalk: 5 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
+      "updated": "2026-12-11",
+      "faqs": [
+        {
+          "question": "What is the PowerFlex 700 equivalent of PowerFlex 525 F002 (Auxiliary / External Interlock Open)?",
+          "answer": "For Auxiliary / External Interlock Open, PowerFlex 525 uses F002 (Auxiliary Input, p.161) and PowerFlex 700 uses F002 (Auxiliary Input, p.86). Verify both OEM manuals before commissioning."
+        },
+        {
+          "question": "How does DC Bus / Line Undervoltage map between PowerFlex 525 and PowerFlex 700?",
+          "answer": "PowerFlex 525 maps DC Bus / Line Undervoltage to F004 (UnderVoltage), while PowerFlex 700 maps it to F004 (UnderVoltage)."
+        },
+        {
+          "question": "What safety checks apply when swapping a PowerFlex 525 and PowerFlex 700?",
           "answer": "Verify voltage class, motor FLA, wiring terminals, and site lockout/tagout (OSHA 1910.147) plus NFPA 70E zero-energy and DC bus discharge checks before disconnecting power or commissioning the replacement drive."
         }
       ]

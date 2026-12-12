@@ -53,7 +53,11 @@ describe("Rosetta Stone Cross-Vendor Swap catalog & SEO gates (PR 5B-2)", () => 
   });
 
   test("validates all 50 canonical swap pairs with zero schema, clean-room, or canonical-direction errors", () => {
-    expect(SWAP_CATALOG.models.length).toBeGreaterThanOrEqual(20);
+    const supportedDirections = SWAP_CATALOG.models.reduce((total, source) =>
+      total + SWAP_CATALOG.models.filter((target) => target.slug !== source.slug &&
+        Object.entries(source.mappings).some(([concept, mapping]) =>
+          mapping.pageRef && target.mappings[concept]?.pageRef)).length, 0);
+    expect(supportedDirections).toBeGreaterThanOrEqual(326);
     expect(SWAP_CATALOG.indexedPairs.length).toBeGreaterThanOrEqual(40);
     expect(SWAP_CATALOG.indexedPairs.length).toBeLessThanOrEqual(50);
     expect(SWAP_PAIR_BY_PATH.size).toBe(SWAP_CATALOG.indexedPairs.length);
@@ -65,6 +69,7 @@ describe("Rosetta Stone Cross-Vendor Swap catalog & SEO gates (PR 5B-2)", () => 
         expect(mapping.code).not.toMatch(/^\d+\s+F\d+\s+F\d+$/);
         expect(mapping.pageRef).not.toContain("9902");
         expect(mapping.pageRef).not.toContain("2203");
+        expect(mapping.pageRef).not.toBe("");
       }
     }
 

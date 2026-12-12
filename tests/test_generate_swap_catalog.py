@@ -160,15 +160,16 @@ def test_swap_catalog_clean_room_canonical_direction_and_hygiene(tmp_path):
     pf = catalog["models"][1]
     assert pf["mappings"]["fault:overcurrent"]["code"] == "F004"
 
-    # Corrupt page ref p. 9902 stripped cleanly
+    # A corrupt page reference cannot support a verified swap row.
     gs = catalog["models"][0]
-    assert gs["mappings"]["param:max_freq"]["pageRef"] == ""
+    assert "param:max_freq" not in gs["mappings"]
 
     assert len(catalog["indexedPairs"]) == 1
     pair = catalog["indexedPairs"][0]
     assert pair["path"] == "/swap/durapulse-gs10-to-powerflex-525"
     assert pair["reversePath"] == "/swap/powerflex-525-to-durapulse-gs10"
-    assert pair["sharedCount"] == 8
+    assert pair["sharedCount"] == 7
+    assert "param:max_freq" not in pair["sharedConceptIds"]
     assert len(pair["title"]) <= 60
     assert 120 <= len(pair["metaDescription"]) <= 160
     assert len(pair["faqs"]) == 3
