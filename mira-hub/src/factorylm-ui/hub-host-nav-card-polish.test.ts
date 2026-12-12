@@ -20,6 +20,7 @@ import {
   canRecordFixForTurn,
   createPassdownSubmissionStore,
   firstThreadQuestionTitle,
+  passdownFormKey,
   passdownTurnKey,
   resolvePassdownApprovalTarget,
   resolvePassdownSourceTurnId,
@@ -155,7 +156,7 @@ describe("#6508 & R1/R2 F1/F3/F4/F6 — new chat sidebar title and safe first-an
     expect(direct).toEqual({ ok: true, sourceTurnId: null, recordMode: "direct_passdown" });
   });
 
-  it("R1/R2 F4: preserves the exact submitted payload and clientRequestId across reopening and late attachment hydration", () => {
+  it("R1–R3 F4/F8: keeps faultCode in the form key and preserves each unresolved (id, body) pair across intervening edits and reverts", () => {
     const preHydration = resolvePassdownSourceTurnId(
       "live-abc-123-a",
       [{ id: "live-abc-123-a", lifecycle: "completed" }],
@@ -174,44 +175,62 @@ describe("#6508 & R1/R2 F1/F3/F4/F6 — new chat sidebar title and safe first-an
     const keyAfter = passdownTurnKey(`${SERVER_UUID}-a`, postHydration.originatingRequestId, "nb-1");
     expect(keyBefore).toBe(keyAfter);
 
+    const f004Key = passdownFormKey({
+      symptom: "low pressure",
+      faultCode: "F004",
+      fix: "replaced check valve",
+      verificationStatus: "verified",
+      verificationNote: "",
+    });
+    const f005Key = passdownFormKey({
+      symptom: "low pressure",
+      faultCode: "F005",
+      fix: "replaced check valve",
+      verificationStatus: "verified",
+      verificationNote: "",
+    });
+    // R3 F8: fault-code-only edit MUST produce a distinct form key
+    expect(f005Key).not.toBe(f004Key);
+
     const store = createPassdownSubmissionStore();
     let seq = 0;
     const first = store.prepare(
       keyBefore,
-      "low pressure|replaced check valve|verified|",
-      (clientRequestId) => ({ clientRequestId, evidence: [] as string[] }),
+      f004Key,
+      (clientRequestId) => ({ clientRequestId, faultCode: "F004", evidence: [] as string[] }),
       () => `fix-id-${++seq}`,
     );
-    // Reopen after hydration added a newly visible job photo -> retry MUST replay exact original payload & ID
-    const retryAfterHydration = store.prepare(
+    // R3 F8: changing only faultCode F004 -> F005 builds a new submission with F005 (never replays F004)
+    const editedFault = store.prepare(
       keyAfter,
-      "low pressure|replaced check valve|verified|",
-      (clientRequestId) => ({ clientRequestId, evidence: ["newly-hydrated-photo"] }),
+      f005Key,
+      (clientRequestId) => ({ clientRequestId, faultCode: "F005", evidence: ["newly-hydrated-photo"] }),
       () => `fix-id-${++seq}`,
     );
-    expect(retryAfterHydration.clientRequestId).toBe("fix-id-1");
-    expect(retryAfterHydration.body).toEqual(first.body);
-    expect(seq).toBe(1);
+    expect(editedFault.clientRequestId).toBe("fix-id-2");
+    expect(editedFault.body.faultCode).toBe("F005");
 
-    // Explicit edit creates a new submission payload & ID
-    const edited = store.prepare(
+    // R3 F4: reverting back to original F004 after the intervening F005 attempt MUST still replay
+    // the exact original F004 (clientRequestId, body) pair so no 409/duplicate occurs!
+    const revertedOriginal = store.prepare(
       keyAfter,
-      "low pressure|replaced check valve + belt|verified|",
-      (clientRequestId) => ({ clientRequestId, evidence: ["newly-hydrated-photo"] }),
+      f004Key,
+      (clientRequestId) => ({ clientRequestId, faultCode: "F004", evidence: ["newly-hydrated-photo"] }),
       () => `fix-id-${++seq}`,
     );
-    expect(edited.clientRequestId).toBe("fix-id-2");
-    expect(edited.body.evidence).toEqual(["newly-hydrated-photo"]);
+    expect(revertedOriginal.clientRequestId).toBe("fix-id-1");
+    expect(revertedOriginal.body).toEqual(first.body);
+    expect(seq).toBe(2);
 
-    // After settlement, a brand-new submission gets a fresh ID
-    store.settle(keyAfter);
-    const afterSettle = store.prepare(
+    // Settling F004 leaves F005 intact and allows a fresh F004 save later
+    store.settle(keyAfter, f004Key);
+    const freshF004 = store.prepare(
       keyAfter,
-      "low pressure|replaced check valve + belt|verified|",
-      (clientRequestId) => ({ clientRequestId, evidence: ["newly-hydrated-photo"] }),
+      f004Key,
+      (clientRequestId) => ({ clientRequestId, faultCode: "F004", evidence: ["newly-hydrated-photo"] }),
       () => `fix-id-${++seq}`,
     );
-    expect(afterSettle.clientRequestId).toBe("fix-id-3");
+    expect(freshF004.clientRequestId).toBe("fix-id-3");
   });
 
   it("retries saved-turn hydration more than once so newly persisted answers hydrate reliably", () => {
@@ -228,9 +247,9 @@ describe("#6379 & R1/R2 F2/F7 — conservative prefix-guarded PDF dehyphenation 
     expect(dehyphenatePdfWarningText("Prevent equip-\nment damage during servic- ing.")).toBe(
       "Prevent equipment damage during servicing.",
     );
-    // R1/R2 F2: genuine wrapped selector labels, compounds, and terminal tags MUST retain their hyphens
+    // R1–R3 F2: genuine wrapped selector labels (AUTO- MATIC, DE- ENERGIZE), compounds, and terminal tags MUST retain their hyphens
     const preserved =
-      "CHECK THE DE- ENERGIZE SELECTOR LABEL. FOLLOW LOCKOUT- TAGOUT PROCEDURES. Check TB- AUX and 480-V / 24-VDC (pre- and post-check, OVER- OR UNDER-VOLTAGE, 120V - 480V, DC- Bus).";
+      "VERIFY THAT THE AUTO- MATIC INDICATOR IS OFF. CHECK THE DE- ENERGIZE SELECTOR LABEL. FOLLOW LOCKOUT- TAGOUT PROCEDURES. Check TB- AUX and 480-V / 24-VDC (pre- and post-check, OVER- OR UNDER-VOLTAGE, 120V - 480V, DC- Bus).";
     expect(dehyphenatePdfWarningText(preserved)).toBe(preserved);
   });
 
@@ -319,6 +338,7 @@ describe("#6474 & R1/R2 F5 — phone header wraps to 2 lines with keyboard discl
     expect(host).toContain("resolvePassdownSourceTurnId(");
     expect(host).toContain("resolvePassdownApprovalTarget(");
     expect(host).toContain("createPassdownSubmissionStore(");
+    expect(host).toContain("passdownFormKey(");
     expect(host).toContain("passdownTurnKey(");
     expect(host).toContain("SAVED_TURN_REFRESH_RETRY_DELAYS_MS");
   });

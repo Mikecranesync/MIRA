@@ -345,48 +345,40 @@ export function safetyNoticePart(entry: SafetyNoticeEntry): InteractionPart {
 export const MANUAL_SAFETY_STATEMENT_TRIGGER = "manual_safety_statement";
 
 /**
- * #6379 & #6542 R1/R2 F2: conservative verified single-word dictionary for PDF
- * line-wrap hyphen repair in manual safety warning cards. Only joins a split
- * `LEFT- RIGHT` fragment when:
- *   1. `left` is NOT a standard English/technical hyphenated prefix (`de-`,
- *      `re-`, `pre-`, `post-`, `non-`, `anti-`, `sub-`, `semi-`, `self-`,
- *      `multi-`, `two-`, `three-`, `high-`, `low-`), AND
- *   2. `left + right` is a verified unhyphenated single English industrial-safety
- *      word (never a compound like `LOCKOUT- TAGOUT`, selector label like
- *      `DE- ENERGIZE`, or terminal identifier like `TB- AUX`).
- * Both live (`partsFromStream`) and saved (`threadFromPersisted`) warning cards
- * route through `manualSafetyStatementPart`.
+ * #6379 & #6542 R1–R3 F2: explicit verified discretionary PDF syllable-split
+ * pairs (`left-right` lowercased) for manual safety warning cards. Keying on
+ * exact verified broken-syllable pairs (rather than arbitrary joined-word
+ * membership) repairs PDF line-wrap splits like `HAZARD- OUS`, `DISCON- NECT`,
+ * `EQUIP- MENT`, and `SERVIC- ING` while guaranteeing that genuine wrapped
+ * labels and compounds (`AUTO- MATIC`, `DE- ENERGIZE`, `LOCKOUT- TAGOUT`,
+ * `TB- AUX`) are NEVER altered. Both live (`partsFromStream`) and saved
+ * (`threadFromPersisted`) cards route through `manualSafetyStatementPart`.
  */
-const HYPHEN_PREFIX_GUARD = /^(?:de|re|pre|post|non|anti|sub|semi|self|multi|two|three|high|low)$/i;
-
-const VERIFIED_PDF_WRAP_WORDS: ReadonlySet<string> = new Set([
-  "accessible", "approved", "attaching", "authorized", "automatic", "automatically",
-  "breaker", "breakers", "breathing", "capacitor", "capacitors", "caution", "chemical",
-  "circuit", "circuits", "combustible", "completely", "component", "components",
-  "compressed", "conductor", "conductors", "confined", "contact", "damage", "danger",
-  "dangerous", "discharge", "discharging", "disconnect", "disconnected", "disconnecting",
-  "disconnection", "disconnects", "electrical", "electricity", "enclosure", "energize",
-  "energized", "equipment", "exhaust", "explosion", "explosive", "exposure", "flammable",
-  "grounded", "grounding", "hazard", "hazardous", "hydraulic", "immediately", "injury",
-  "inspection", "installation", "installed", "instructions", "isolated", "isolation",
-  "machinery", "magnetic", "maintenance", "manual", "mechanical", "operating",
-  "operation", "operator", "personal", "personnel", "pneumatic", "pressure",
-  "pressurized", "prevent", "preventing", "properly", "property", "protection",
-  "protective", "qualified", "radiation", "removing", "repaired", "replaced", "residual",
-  "respiratory", "rotating", "serious", "service", "serviced", "servicing", "severe",
-  "starting", "sufficient", "surfaces", "temperature", "terminal", "terminals",
-  "touching", "unexpected", "ventilation", "verified", "verify", "voltage", "warning",
+const VERIFIED_DISCRETIONARY_PDF_SPLITS: ReadonlySet<string> = new Set([
+  "access-ible", "author-ized", "breath-ing", "capac-itor", "capac-itors",
+  "cau-tion", "cir-cuit", "cir-cuits", "combus-tible", "compon-ent", "compon-ents",
+  "conduc-tor", "conduc-tors", "dan-ger", "dan-gerous", "dischar-ging",
+  "discon-nect", "discon-nected", "discon-necting", "discon-nection", "discon-nects",
+  "elec-trical", "electri-cal", "electri-city", "enclo-sure", "ener-gize", "ener-gized",
+  "equip-ment", "explos-ion", "explos-ive", "flamma-ble", "ground-ing",
+  "hazar-dous", "hazard-ous", "hydrau-lic", "immedi-ately", "instal-lation",
+  "instruc-tions", "isolat-ed", "isolat-ion", "machin-ery", "mainte-nance",
+  "mainten-ance", "mechani-cal", "opera-ting", "opera-tion", "opera-tor", "operat-ing",
+  "person-nel", "pneuma-tic", "pres-sure", "pressur-ized", "pro-perty",
+  "protec-tion", "protec-tive", "qualif-ied", "resid-ual", "respir-atory",
+  "rotat-ing", "seri-ous", "servic-ing", "suffi-cient", "tem-perature",
+  "tempera-ture", "termi-nal", "termi-nals", "unex-pected", "ventila-tion",
+  "volt-age", "warn-ing",
 ]);
 
 export function dehyphenatePdfWarningText(text: string): string {
   return text.replace(
     /\b([A-Za-z]{2,})-[ \t\r\n]+([A-Za-z]{2,})\b/g,
     (match, left: string, right: string) => {
-      if (HYPHEN_PREFIX_GUARD.test(left)) return match;
       const bothUpper = left === left.toUpperCase() && right === right.toUpperCase();
       const rightLower = right === right.toLowerCase();
       if (!bothUpper && !rightLower) return match;
-      return VERIFIED_PDF_WRAP_WORDS.has(`${left}${right}`.toLowerCase()) ? `${left}${right}` : match;
+      return VERIFIED_DISCRETIONARY_PDF_SPLITS.has(`${left}-${right}`.toLowerCase()) ? `${left}${right}` : match;
     },
   );
 }

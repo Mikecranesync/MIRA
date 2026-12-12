@@ -151,6 +151,7 @@ import {
   canRecordFixForTurn,
   createPassdownSubmissionStore,
   firstThreadQuestionTitle,
+  passdownFormKey,
   passdownTurnKey,
   resolvePassdownApprovalTarget,
   resolvePassdownSourceTurnId,
@@ -1931,7 +1932,7 @@ export function HubShellHost() {
   const onApprovePassdown = useCallback(async (payload: PassdownApprovalPayload) => {
     if (!passdownDraft) return;
     const { notebookId, threadId, turnKey, isTurnLinked, originatingRequestId } = passdownDraft;
-    const formKey = `${payload.symptom}|${payload.fix}|${payload.verificationStatus}|${payload.verificationNote ?? ""}`;
+    const formKey = passdownFormKey(payload);
     setPassdownBusy(true);
     setPassdownError(null);
     const lookupCtrl = new AbortController();
@@ -1983,7 +1984,7 @@ export function HubShellHost() {
       if (res.ok) {
         setFixesSaved((n) => n + 1);
         fixRequestIds.settle(turnKey, formKey);
-        passdownSubmissions.settle(turnKey);
+        passdownSubmissions.settle(turnKey, formKey);
         setPassdownDraft(null);
         return;
       }
@@ -1991,7 +1992,7 @@ export function HubShellHost() {
       const refusal = fixRefusalMessage(body?.error);
       if (refusal) {
         fixRequestIds.settle(turnKey, formKey);
-        passdownSubmissions.settle(turnKey);
+        passdownSubmissions.settle(turnKey, formKey);
       }
       setPassdownError(refusal ?? body?.message ?? "Could not save the passdown. Try again.");
     } catch {

@@ -1312,11 +1312,32 @@ export type PassdownApprovalResolution =
   | { readonly ok: false; readonly message: string };
 
 /**
- * #6542 R2 F4: retain the exact submitted Passdown wire payload alongside its
- * `clientRequestId` while a save's outcome is unknown. Reopening after detail
- * hydration (e.g. a newly visible photo) replays the exact original payload
- * and ID so the server's idempotency fingerprint matches 100% and recovers the
- * original commit instead of returning 409 and duplicating on retry.
+ * #6542 R3 F8: structured form key covering EVERY editable Passdown field,
+ * including `faultCode`, so changing only the fault code never replays an old
+ * cached submission.
+ */
+export function passdownFormKey(fields: {
+  readonly symptom: string;
+  readonly faultCode?: string | null;
+  readonly fix: string;
+  readonly verificationStatus: string;
+  readonly verificationNote?: string | null;
+}): string {
+  return JSON.stringify([
+    fields.symptom,
+    fields.faultCode ?? "",
+    fields.fix,
+    fields.verificationStatus,
+    fields.verificationNote ?? "",
+  ]);
+}
+
+/**
+ * #6542 R2/R3 F4: retain each unresolved `(turnKey, formKey)` wire payload
+ * paired with its exact `clientRequestId` until its outcome is known.
+ * Keyed per `(turnKey, formKey)` (matching `createFixRequestIds`), so even an
+ * intervening edit + revert still retrieves the exact original `(id, body)`
+ * pair across reopening and hydration — avoiding 409 conflicts and duplicates.
  */
 export type PendingPassdownSubmission<P extends Record<string, unknown> = Record<string, unknown>> = {
   readonly formKey: string;
@@ -1331,24 +1352,26 @@ export interface PassdownSubmissionStore {
     buildBody: (clientRequestId: string) => P,
     nextId: () => string,
   ): PendingPassdownSubmission<P>;
-  settle(turnKey: string): void;
+  settle(turnKey: string, formKey: string): void;
 }
 
 export function createPassdownSubmissionStore(): PassdownSubmissionStore {
   const pending = new Map<string, PendingPassdownSubmission>();
+  const key = (turnKey: string, formKey: string) => `${turnKey}\u0000${formKey}`;
   return {
     prepare(turnKey, formKey, buildBody, nextId) {
-      const existing = pending.get(turnKey);
-      if (existing && existing.formKey === formKey) {
+      const k = key(turnKey, formKey);
+      const existing = pending.get(k);
+      if (existing) {
         return existing as PendingPassdownSubmission<ReturnType<typeof buildBody>>;
       }
       const clientRequestId = nextId();
       const entry = { formKey, clientRequestId, body: buildBody(clientRequestId) };
-      pending.set(turnKey, entry);
+      pending.set(k, entry);
       return entry;
     },
-    settle(turnKey) {
-      pending.delete(turnKey);
+    settle(turnKey, formKey) {
+      pending.delete(key(turnKey, formKey));
     },
   };
 }
