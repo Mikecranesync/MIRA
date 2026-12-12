@@ -197,12 +197,13 @@ const browser = await chromium.launch({ args: ["--disable-background-networking"
 const browserVersion = browser.version();
 try {
   for (const view of views) {
-    const surfaces = view.width === 800 || view.width === 1280 ? ["hub", "mobile"] as const : ["hub"] as const;
+    const hasTouch = view.width !== 1440;
+    const surfaces = hasTouch ? ["hub", "mobile"] as const : ["hub"] as const;
     for (const surface of surfaces) {
       for (const thread of ["classic", "assistant"] as const) {
         const context = await browser.newContext({
           viewport: { width: view.width, height: view.height },
-          hasTouch: view.width !== 1440,
+          hasTouch,
           reducedMotion: "reduce",
         });
         try {
