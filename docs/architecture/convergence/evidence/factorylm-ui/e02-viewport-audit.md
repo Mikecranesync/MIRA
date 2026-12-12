@@ -1,6 +1,6 @@
 # E02 five-viewport responsive and inertness audit
 
-December 12, 2026 · Stage 1 pilot · 00:05 UTC board tick · MIRA main `ec125712bac4a09eacb38096e121c64bec334a56`
+December 12, 2026 · Stage 1 pilot · 06:14 UTC board tick · MIRA main `40b71544f5f9cd7d77331f9d16b364e2bb2a9045`
 
 The local UI Lab ran the grounded-answer fixture in Chromium 147.0.7727.15. Both thread renderers ran at all five sizes. Both phone and tablet orientations also ran with the simulated mobile host CSS. All 18 scenarios completed with their requested synthetic safe-area insets. The runner allowed loopback requests only.
 
@@ -14,7 +14,9 @@ The local UI Lab ran the grounded-answer fixture in Chromium 147.0.7727.15. Both
 | Loopback assertion | | 1 | 0 | |
 | **Total** | **18** | **659** | **84** | **60 safe area, 22 pointer, 2 inertness** |
 
-Zero checks were skipped. All 72 horizontal-overflow checks passed, including measurements of navigation, attachment, and source panels. All 220 sampled target boxes measured at least 44 × 44 CSS pixels. The former 14-scenario sweep returned 505 passes and 58 failures on the same base. The four added mobile phone scenarios contributed 22 safe-area and four pointer failures, all in landscape. The composer recovered pointer access after both the attachment menu and source viewer closed in all 18 scenarios.
+Zero checks were skipped. All 72 horizontal-overflow checks passed, including measurements of navigation, attachment, and source panels. All 220 sampled target boxes measured at least 44 × 44 CSS pixels. The composer recovered pointer access after both the attachment menu and source viewer closed in all 18 scenarios.
+
+The two current runs agreed on all 743 assertion outcomes and matched the 00:05 UTC run on `ec125712b`. Fresh captures matched all three linked screenshots byte for byte.
 
 ## Findings
 
@@ -43,8 +45,6 @@ In another terminal, run the audit. The runner exits 1 on failed checks and writ
 bun apps/factorylm-ui-lab/scripts/e02-viewport-audit.ts http://127.0.0.1:4175 /tmp/mira-e02-results
 ```
 
-Lab verification passed 1,657 tests. The TypeScript build, scoped ESLint, bundle budget, license audit, and both Python verification-lane contract tests passed.
+Lab verification passed 1,657 tests and all 54 Python workflow contract tests. TypeScript, scoped ESLint, the production bundle budget, and the dependency license audit passed.
 
-Both expanded audit runs agreed on all 743 assertion outcomes.
-
-The full Lab Playwright suite first returned 124 passes and two failures. An isolated replay returned 125 passes and one failure. Both runs skipped zero tests. The classic portrait case failed twice when the navigation overlay's Account button intercepted Add attachment. The assistant landscape case failed the same way on the first run and passed on replay.
+The full Lab Playwright suite returned 125 passes, one failure, and zero skips. The classic portrait Add attachment test timed out because the Account button in the navigation overlay intercepted the click. The isolated replay of that test passed.
