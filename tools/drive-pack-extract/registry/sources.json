@@ -140,7 +140,7 @@
       "gold_path": null,
       "generator": null,
       "candidate_dir": "candidates",
-      "pack_trust_status": "beta",
+      "pack_trust_status": "trusted",
       "known_residuals": [],
       "oem_catalog": {
         "visibility": "public_oem",
@@ -148,9 +148,9 @@
         "extraction_sha256": "141497f302370eed6105670c4f9279005293111f6b70e9a492b0100954ca6dd3"
       },
       "approval": {
-        "approved_by": null,
-        "approved_at": null,
-        "note": "Bound for public OEM catalog sync via tools/sync_oem_packs_to_neon.py; Neon approval is stamped separately per doc_id via --approve-doc."
+        "approved_by": "mike@factorylm.com",
+        "approved_at": "2026-12-12T22:18:00+00:00",
+        "note": "Owner-approved public OEM catalog revision for /api/v1 and MIRA Quickstart (2026-12-12)."
       }
     },
     {
@@ -178,7 +178,7 @@
       "gold_path": null,
       "generator": null,
       "candidate_dir": "candidates",
-      "pack_trust_status": "beta",
+      "pack_trust_status": "trusted",
       "known_residuals": [],
       "oem_catalog": {
         "visibility": "public_oem",
@@ -186,9 +186,9 @@
         "extraction_sha256": "44632b62d29acae573673b6b0fbdeb38994f7381a11ca1d62d1fc442572ee3af"
       },
       "approval": {
-        "approved_by": null,
-        "approved_at": null,
-        "note": "Bound for public OEM catalog sync via tools/sync_oem_packs_to_neon.py; Neon approval is stamped separately per doc_id via --approve-doc."
+        "approved_by": "mike@factorylm.com",
+        "approved_at": "2026-12-12T22:18:00+00:00",
+        "note": "Owner-approved public OEM catalog revision for /api/v1 and MIRA Quickstart (2026-12-12)."
       }
     },
     {
@@ -216,7 +216,7 @@
       "gold_path": null,
       "generator": null,
       "candidate_dir": "candidates",
-      "pack_trust_status": "beta",
+      "pack_trust_status": "trusted",
       "known_residuals": [],
       "oem_catalog": {
         "visibility": "public_oem",
@@ -224,9 +224,9 @@
         "extraction_sha256": "b91ad900eabcfaef30788b79707cba325021509eac02a1cb32a42a72f8905521"
       },
       "approval": {
-        "approved_by": null,
-        "approved_at": null,
-        "note": "Bound for public OEM catalog sync via tools/sync_oem_packs_to_neon.py; Neon approval is stamped separately per doc_id via --approve-doc."
+        "approved_by": "mike@factorylm.com",
+        "approved_at": "2026-12-12T22:18:00+00:00",
+        "note": "Owner-approved public OEM catalog revision for /api/v1 and MIRA Quickstart (2026-12-12)."
       }
     },
     {
@@ -254,7 +254,7 @@
       "gold_path": null,
       "generator": null,
       "candidate_dir": "candidates",
-      "pack_trust_status": "beta",
+      "pack_trust_status": "trusted",
       "known_residuals": [],
       "oem_catalog": {
         "visibility": "public_oem",
@@ -262,9 +262,9 @@
         "extraction_sha256": "2598cf69b631d0d31d6374f73cb1ba85eabaa1c0380775a71ed45055b47b87cd"
       },
       "approval": {
-        "approved_by": null,
-        "approved_at": null,
-        "note": "Bound for public OEM catalog sync via tools/sync_oem_packs_to_neon.py; Neon approval is stamped separately per doc_id via --approve-doc."
+        "approved_by": "mike@factorylm.com",
+        "approved_at": "2026-12-12T22:18:00+00:00",
+        "note": "Owner-approved public OEM catalog revision for /api/v1 and MIRA Quickstart (2026-12-12)."
       }
     },
     {
@@ -292,7 +292,7 @@
       "gold_path": null,
       "generator": null,
       "candidate_dir": "candidates",
-      "pack_trust_status": "beta",
+      "pack_trust_status": "trusted",
       "known_residuals": [],
       "oem_catalog": {
         "visibility": "public_oem",
@@ -300,9 +300,9 @@
         "extraction_sha256": "f2d3ff7d72b44ee9f31e3ebd69537b8a392299596236628b49d1a8fbbab3c2bd"
       },
       "approval": {
-        "approved_by": null,
-        "approved_at": null,
-        "note": "Bound for public OEM catalog sync via tools/sync_oem_packs_to_neon.py; Neon approval is stamped separately per doc_id via --approve-doc."
+        "approved_by": "mike@factorylm.com",
+        "approved_at": "2026-12-12T22:18:00+00:00",
+        "note": "Owner-approved public OEM catalog revision for /api/v1 and MIRA Quickstart (2026-12-12)."
       }
     },
     {
@@ -330,7 +330,7 @@
       "gold_path": null,
       "generator": null,
       "candidate_dir": "candidates",
-      "pack_trust_status": "beta",
+      "pack_trust_status": "trusted",
       "known_residuals": [],
       "oem_catalog": {
         "visibility": "public_oem",
@@ -338,9 +338,9 @@
         "extraction_sha256": "68502fe43f649c59d9a867d6c9a0d64f727da8b52224a2e422304c95d8288470"
       },
       "approval": {
-        "approved_by": null,
-        "approved_at": null,
-        "note": "Bound for public OEM catalog sync via tools/sync_oem_packs_to_neon.py; Neon approval is stamped separately per doc_id via --approve-doc."
+        "approved_by": "mike@factorylm.com",
+        "approved_at": "2026-12-12T22:18:00+00:00",
+        "note": "Owner-approved public OEM catalog revision for /api/v1 and MIRA Quickstart (2026-12-12)."
       }
     },
     {
@@ -368,7 +368,7 @@
       "gold_path": null,
       "generator": null,
       "candidate_dir": "candidates",
-      "pack_trust_status": "beta",
+      "pack_trust_status": "trusted",
       "known_residuals": [],
       "oem_catalog": {
         "visibility": "public_oem",
@@ -376,9 +376,9 @@
         "extraction_sha256": "b7057239a27794248c202911edce63312f8fe5ee24eafb379c3b776d24082259"
       },
       "approval": {
-        "approved_by": null,
-        "approved_at": null,
-        "note": "Bound for public OEM catalog sync via tools/sync_oem_packs_to_neon.py; Neon approval is stamped separately per doc_id via --approve-doc."
+        "approved_by": "mike@factorylm.com",
+        "approved_at": "2026-12-12T22:18:00+00:00",
+        "note": "Owner-approved public OEM catalog revision for /api/v1 and MIRA Quickstart (2026-12-12)."
       }
     },
     {
@@ -406,7 +406,7 @@
       "gold_path": null,
       "generator": null,
       "candidate_dir": "candidates",
-      "pack_trust_status": "beta",
+      "pack_trust_status": "trusted",
       "known_residuals": [],
       "oem_catalog": {
         "visibility": "public_oem",
@@ -414,9 +414,9 @@
         "extraction_sha256": "54ead14e5dba6d9ff8add748ce21367e88ac08af144b4ac9617a38dd18de7aa4"
       },
       "approval": {
-        "approved_by": null,
-        "approved_at": null,
-        "note": "Bound for public OEM catalog sync via tools/sync_oem_packs_to_neon.py; Neon approval is stamped separately per doc_id via --approve-doc."
+        "approved_by": "mike@factorylm.com",
+        "approved_at": "2026-12-12T22:18:00+00:00",
+        "note": "Owner-approved public OEM catalog revision for /api/v1 and MIRA Quickstart (2026-12-12)."
       }
     },
     {
@@ -444,7 +444,7 @@
       "gold_path": null,
       "generator": null,
       "candidate_dir": "candidates",
-      "pack_trust_status": "beta",
+      "pack_trust_status": "trusted",
       "known_residuals": [],
       "oem_catalog": {
         "visibility": "public_oem",
@@ -452,9 +452,9 @@
         "extraction_sha256": "8dacf79e34c6ec10821a7491fb9d02deb237614b1c70384452e89f2abe7d23d7"
       },
       "approval": {
-        "approved_by": null,
-        "approved_at": null,
-        "note": "Bound for public OEM catalog sync via tools/sync_oem_packs_to_neon.py; Neon approval is stamped separately per doc_id via --approve-doc."
+        "approved_by": "mike@factorylm.com",
+        "approved_at": "2026-12-12T22:18:00+00:00",
+        "note": "Owner-approved public OEM catalog revision for /api/v1 and MIRA Quickstart (2026-12-12)."
       }
     },
     {
@@ -482,7 +482,7 @@
       "gold_path": null,
       "generator": null,
       "candidate_dir": "candidates",
-      "pack_trust_status": "beta",
+      "pack_trust_status": "trusted",
       "known_residuals": [],
       "oem_catalog": {
         "visibility": "public_oem",
@@ -490,9 +490,9 @@
         "extraction_sha256": "3d17748b0257e27eed05a1d92bc2cba07001a75ba9f7209f2df4a404d593bc01"
       },
       "approval": {
-        "approved_by": null,
-        "approved_at": null,
-        "note": "Bound for public OEM catalog sync via tools/sync_oem_packs_to_neon.py; Neon approval is stamped separately per doc_id via --approve-doc."
+        "approved_by": "mike@factorylm.com",
+        "approved_at": "2026-12-12T22:18:00+00:00",
+        "note": "Owner-approved public OEM catalog revision for /api/v1 and MIRA Quickstart (2026-12-12)."
       }
     },
     {
@@ -520,7 +520,7 @@
       "gold_path": null,
       "generator": null,
       "candidate_dir": "candidates",
-      "pack_trust_status": "beta",
+      "pack_trust_status": "trusted",
       "known_residuals": [],
       "oem_catalog": {
         "visibility": "public_oem",
@@ -528,9 +528,9 @@
         "extraction_sha256": "6196744473d18e9ef8004259899551486cc17b620a6bd369c89bf53bcffdaea1"
       },
       "approval": {
-        "approved_by": null,
-        "approved_at": null,
-        "note": "Bound for public OEM catalog sync via tools/sync_oem_packs_to_neon.py; Neon approval is stamped separately per doc_id via --approve-doc."
+        "approved_by": "mike@factorylm.com",
+        "approved_at": "2026-12-12T22:18:00+00:00",
+        "note": "Owner-approved public OEM catalog revision for /api/v1 and MIRA Quickstart (2026-12-12)."
       }
     },
     {
@@ -558,7 +558,7 @@
       "gold_path": null,
       "generator": null,
       "candidate_dir": "candidates",
-      "pack_trust_status": "beta",
+      "pack_trust_status": "trusted",
       "known_residuals": [],
       "oem_catalog": {
         "visibility": "public_oem",
@@ -566,9 +566,9 @@
         "extraction_sha256": "0e5deef80a7e0e52b04a19ee4e53cda1fbc27bca5d32a99e7d14c3c25540f53d"
       },
       "approval": {
-        "approved_by": null,
-        "approved_at": null,
-        "note": "Bound for public OEM catalog sync via tools/sync_oem_packs_to_neon.py; Neon approval is stamped separately per doc_id via --approve-doc."
+        "approved_by": "mike@factorylm.com",
+        "approved_at": "2026-12-12T22:18:00+00:00",
+        "note": "Owner-approved public OEM catalog revision for /api/v1 and MIRA Quickstart (2026-12-12)."
       }
     },
     {
@@ -596,7 +596,7 @@
       "gold_path": null,
       "generator": null,
       "candidate_dir": "candidates",
-      "pack_trust_status": "beta",
+      "pack_trust_status": "trusted",
       "known_residuals": [],
       "oem_catalog": {
         "visibility": "public_oem",
@@ -604,9 +604,9 @@
         "extraction_sha256": "bdd0e5fc5b8caabb841df4d7ccc9d084e74087044cdd47723b87da05936540b8"
       },
       "approval": {
-        "approved_by": null,
-        "approved_at": null,
-        "note": "Bound for public OEM catalog sync via tools/sync_oem_packs_to_neon.py; Neon approval is stamped separately per doc_id via --approve-doc."
+        "approved_by": "mike@factorylm.com",
+        "approved_at": "2026-12-12T22:18:00+00:00",
+        "note": "Owner-approved public OEM catalog revision for /api/v1 and MIRA Quickstart (2026-12-12)."
       }
     },
     {
@@ -634,7 +634,7 @@
       "gold_path": null,
       "generator": null,
       "candidate_dir": "candidates",
-      "pack_trust_status": "beta",
+      "pack_trust_status": "trusted",
       "known_residuals": [],
       "oem_catalog": {
         "visibility": "public_oem",
@@ -642,9 +642,9 @@
         "extraction_sha256": "8896ac2cd5cffe490314f56111cb9aedcdb28d44a9808f5b896ce5a9525b3f63"
       },
       "approval": {
-        "approved_by": null,
-        "approved_at": null,
-        "note": "Bound for public OEM catalog sync via tools/sync_oem_packs_to_neon.py; Neon approval is stamped separately per doc_id via --approve-doc."
+        "approved_by": "mike@factorylm.com",
+        "approved_at": "2026-12-12T22:18:00+00:00",
+        "note": "Owner-approved public OEM catalog revision for /api/v1 and MIRA Quickstart (2026-12-12)."
       }
     },
     {
@@ -672,7 +672,7 @@
       "gold_path": null,
       "generator": null,
       "candidate_dir": "candidates",
-      "pack_trust_status": "beta",
+      "pack_trust_status": "trusted",
       "known_residuals": [],
       "oem_catalog": {
         "visibility": "public_oem",
@@ -680,9 +680,9 @@
         "extraction_sha256": "243d27dd7805901aaf98167ffbdd10fd1ff5f8cc1df4a239f6b3e1c0770d8416"
       },
       "approval": {
-        "approved_by": null,
-        "approved_at": null,
-        "note": "Bound for public OEM catalog sync via tools/sync_oem_packs_to_neon.py; Neon approval is stamped separately per doc_id via --approve-doc."
+        "approved_by": "mike@factorylm.com",
+        "approved_at": "2026-12-12T22:18:00+00:00",
+        "note": "Owner-approved public OEM catalog revision for /api/v1 and MIRA Quickstart (2026-12-12)."
       }
     },
     {
@@ -710,7 +710,7 @@
       "gold_path": null,
       "generator": null,
       "candidate_dir": "candidates",
-      "pack_trust_status": "beta",
+      "pack_trust_status": "trusted",
       "known_residuals": [],
       "oem_catalog": {
         "visibility": "public_oem",
@@ -718,9 +718,9 @@
         "extraction_sha256": "ab47be03a94d735ab4de728887067c3fe61de2f87ddb82ce0186679e2fc868ac"
       },
       "approval": {
-        "approved_by": null,
-        "approved_at": null,
-        "note": "Bound for public OEM catalog sync via tools/sync_oem_packs_to_neon.py; Neon approval is stamped separately per doc_id via --approve-doc."
+        "approved_by": "mike@factorylm.com",
+        "approved_at": "2026-12-12T22:18:00+00:00",
+        "note": "Owner-approved public OEM catalog revision for /api/v1 and MIRA Quickstart (2026-12-12)."
       }
     }
   ]
