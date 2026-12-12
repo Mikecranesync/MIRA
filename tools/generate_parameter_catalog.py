@@ -375,7 +375,9 @@ _PAGE_NUM_RE = re.compile(r"(\d+)")
 _RANGE_RE = re.compile(r"(?:^|\|\s*)Range:\s*([^|]+)", re.IGNORECASE)
 _DEFAULT_RE = re.compile(r"(?:^|\|\s*)Default:\s*([^|]+)", re.IGNORECASE)
 _UNITS_RE = re.compile(r"(?:^|\|\s*)Units?:\s*([^|]+)", re.IGNORECASE)
-_UNIT = r"(?:%|hz|khz|rpm|r/min|s|sec|ms|min|h|v|mv|a|ma|kw|w|hp|nm|n·m|°c|°f|db|bps|kbps|mbps|ohm|Ω)"
+_UNIT = (
+    r"(?:%|hz|khz|rpm|r/min|s|sec|ms|min|h|v|mv|a|ma|kw|w|hp|nm|n·m|°c|°f|db|bps|kbps|mbps|ohm|Ω)"
+)
 _NUMBER = r"[+\-−]?(?:\d+(?:\.\d+)?|\.\d+)"
 _VALUE = rf"{_NUMBER}(?:\s*{_UNIT})?"
 _VALUE_RE = re.compile(
@@ -467,9 +469,7 @@ def _parse_structured_fields(body: str | None) -> tuple[str | None, str | None, 
     dfl = _DEFAULT_RE.search(raw)
     unt = _UNITS_RE.search(raw)
 
-    def _norm(
-        m: re.Match[str] | None, pattern: re.Pattern[str], limit: int
-    ) -> str | None:
+    def _norm(m: re.Match[str] | None, pattern: re.Pattern[str], limit: int) -> str | None:
         if not m:
             return None
         val = _WS_RE.sub(" ", m.group(1).strip())
