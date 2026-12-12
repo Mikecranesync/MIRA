@@ -11,7 +11,7 @@
 | Surface | Count |
 |---|---|
 | Pages | **71** (12 dynamic) |
-| API routes | **215** (90 dynamic) |
+| API routes | **218** (90 dynamic) |
 
 ## Pages (71)
 
@@ -89,7 +89,7 @@
 | `/workorders/[id]` | dynamic | `(hub)/workorders/[id]/page.tsx` |
 | `/workorders/new` | static | `(hub)/workorders/new/page.tsx` |
 
-## API routes (215)
+## API routes (218)
 
 | Route | Kind | Source |
 |---|---|---|
@@ -103,6 +103,9 @@
 | `/api/agents/morning-brief` | static | `api/agents/morning-brief/route.ts` |
 | `/api/agents/pm-escalation/check` | static | `api/agents/pm-escalation/check/route.ts` |
 | `/api/agents/safety-events` | static | `api/agents/safety-events/route.ts` |
+| `/api/alldata/v1/crosswalk` | static | `api/alldata/v1/crosswalk/route.ts` |
+| `/api/alldata/v1/faults` | static | `api/alldata/v1/faults/route.ts` |
+| `/api/alldata/v1/specs` | static | `api/alldata/v1/specs/route.ts` |
 | `/api/assets` | static | `api/assets/route.ts` |
 | `/api/assets/[id]` | dynamic | `api/assets/[id]/route.ts` |
 | `/api/assets/[id]/agent-status` | dynamic | `api/assets/[id]/agent-status/route.ts` |

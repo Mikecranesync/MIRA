@@ -2,7 +2,7 @@
   "basePath": "/hub",
   "counts": {
     "pages": 71,
-    "apiRoutes": 215
+    "apiRoutes": 218
   },
   "pages": [
     "/admin",
@@ -88,6 +88,9 @@
     "/api/agents/morning-brief",
     "/api/agents/pm-escalation/check",
     "/api/agents/safety-events",
+    "/api/alldata/v1/crosswalk",
+    "/api/alldata/v1/faults",
+    "/api/alldata/v1/specs",
     "/api/assets",
     "/api/assets/[id]",
     "/api/assets/[id]/agent-status",
