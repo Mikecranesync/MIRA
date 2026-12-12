@@ -506,8 +506,56 @@ describe("#6472 r4 F1: a statement split over chunks that do not extract alone",
     let calls = 0;
     const out = await retrieveCitedPageChunks(client, TENANT, [targetPage], { now: () => (calls++ < 3 ? 0 : 10_000) });
     const neighborCalls = query.mock.calls.filter(([sql]) => !/SET LOCAL|content ~\* /.test(sql));
-    expect(neighborCalls).toHaveLength(1);
-    expect(neighborCalls[0][1][4]).toContain(5001);
+    // The first neighbor read is the DANGER's own window and nothing else.
+    expect(neighborCalls[0][1][4]).toEqual([4999, 5001, 5002, 5003]);
     expect(manualSafetyStatementForCitations(cited, retrieved, out)).toMatchObject({ marker: "DANGER", statement: hazard });
+  });
+
+  it("r5 F1: a bare DANGER found in the first full batch is completed before later weak batches use the deadline", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const hazard = "Stored energy remains on the DC bus after power is removed.";
+    const action = "Lock out the supply and prove zero energy with a meter before touching any terminal.";
+    expect(pattern.test(hazard)).toBe(false);
+    expect(pattern.test(action)).toBe(false);
+    const rows = [
+      row(1, 5000, "Before you begin\nDANGER"),
+      row(2, 5001, hazard),
+      row(3, 5002, action),
+      ...Array.from({ length: 600 }, (_, i) => row(i + 10, 10 + i * 10, `Please wait (${i}).`)),
+    ];
+    const { client, query } = dbClient(rows);
+    // Only the reading that sets the deadline is before it: every later reading is past it.
+    let calls = 0;
+    const out = await retrieveCitedPageChunks(client, TENANT, [targetPage], { now: () => (calls++ < 1 ? 0 : 10_000) });
+    // Precondition: the scan did stop at the deadline, after its first full batch.
+    expect(query.mock.calls.filter(([sql]) => /content ~\* /.test(sql))).toHaveLength(1);
+    const turn = { question: "What is the input rating?", answerText: "Rated 480V 3-phase [1]." };
+    expect(manualSafetyStatementForCitations(cited, retrieved, out, turn)).toMatchObject({
+      marker: "DANGER",
+      statement: `${hazard} ${action}`,
+      page: 12,
+    });
+  });
+
+  it("r5 F1 control: past the deadline, chunks that merely match the pattern get no neighbor read", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const rows = Array.from({ length: 600 }, (_, i) => row(i + 10, 10 + i * 10, `Please wait (${i}).`));
+    const { client, query } = dbClient(rows);
+    let calls = 0;
+    await retrieveCitedPageChunks(client, TENANT, [targetPage], { now: () => (calls++ < 1 ? 0 : 10_000) });
+    expect(query.mock.calls.filter(([sql]) => !/SET LOCAL|content ~\* /.test(sql))).toHaveLength(0);
+  });
+
+  it("r5 F1: a failed early neighbor read ends the scan with what was found", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const rows = [row(1, 5000, "DANGER: Stored energy remains on the DC bus."), ...Array.from({ length: 600 }, (_, i) => row(i + 10, 10 + i * 10, `Please wait (${i}).`))];
+    const { query } = dbClient(rows);
+    const failing = vi.fn(async (sql: string, params: unknown[]) => {
+      if (!/SET LOCAL|content ~\* /.test(sql)) throw new Error("canceling statement due to statement timeout");
+      return query(sql, params);
+    });
+    const out = await retrieveCitedPageChunks({ query: failing } as never, TENANT, [targetPage]);
+    expect(failing.mock.calls.filter(([sql]) => /content ~\* /.test(sql))).toHaveLength(1);
+    expect(manualSafetyStatementForCitations(cited, retrieved, out)).toMatchObject({ marker: "DANGER" });
   });
 });

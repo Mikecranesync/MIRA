@@ -191,6 +191,14 @@ function extractAllMarkerStatements(text: string): ExtractedMarkerStatement[] {
             /[.!?]["')\]]*$/.test(statementLines[statementLines.length - 1])
               ? classifyLabelledLine(nextLine)
               : 'warning';
+          // A bare marker followed by a line that is itself a marked statement has no text of
+          // its own: it never takes that statement under its own marker (#6472 r5 F5).
+          if (
+            statementLines.length === 0 &&
+            SAFETY_MARKERS.some((m) => new RegExp(`^[\\s\\-•*▪●■◆►▶⚠!]*(${m})[:!]\\s*\\S`).test(nextLine))
+          ) {
+            break;
+          }
           if (
             statementLines.length > 0 &&
             (SAFETY_MARKERS.some((m) => new RegExp(`^[\\s\\-•*▪●■◆►▶⚠!]*(${m})(?:[:!\\s]|$)`).test(nextLine)) ||
@@ -569,26 +577,24 @@ function orderSamePageItems(items: readonly OrderedPageItem[]): OrderedPageItem[
 }
 
 /**
- * Stitch ordered chunks from a single cited page into contiguous runs,
- * separating non-adjacent `pageChunkOrder` gaps with a blank line so a heading
- * or sentence from an unrelated chunk cannot bleed into a distant warning
- * (#6472 r3 F1).
+ * Stitch ordered chunks from a single cited page into contiguous runs. Each run is returned by
+ * itself and extracted by itself: a gap in `pageChunkOrder` is a hard boundary, so a bare marker
+ * can never take its statement from a chunk that is not next to it (#6472 r3 F1, r5 F7). On a
+ * page that carries positions, a chunk without one is next to nothing known and is its own run.
  */
-function stitchOrderedPageItems(items: readonly OrderedPageItem[]): string {
+function stitchOrderedPageRuns(items: readonly OrderedPageItem[]): string[] {
   const ordered = orderSamePageItems(items);
-  if (ordered.length <= 1) return ordered[0]?.content.trim() ?? '';
+  const positioned = ordered.some((it) => it.order != null);
   const runs: string[][] = [];
   let current: string[] = [];
   let prevOrder: number | null = null;
   for (const item of ordered) {
     const trimmed = item.content.trim();
     if (!trimmed) continue;
-    if (
-      current.length > 0 &&
-      prevOrder != null &&
-      item.order != null &&
-      item.order - prevOrder > 1
-    ) {
+    const adjacent = positioned
+      ? prevOrder != null && item.order != null && item.order - prevOrder <= 1
+      : true;
+    if (current.length > 0 && !adjacent) {
       runs.push(current);
       current = [trimmed];
     } else {
@@ -597,7 +603,7 @@ function stitchOrderedPageItems(items: readonly OrderedPageItem[]): string {
     prevOrder = item.order;
   }
   if (current.length > 0) runs.push(current);
-  return runs.map((run) => stitchPageChunks(run)).filter(Boolean).join('\n\n');
+  return runs.map((run) => stitchPageChunks(run)).filter(Boolean);
 }
 
 const GENERIC_SAFETY_TOKENS = new Set([
@@ -711,6 +717,27 @@ interface SafetyCandidate {
   scoreText?: string;
   citationOrder: number;
   seq: number;
+}
+
+const sentenceKeys = (statement: string): string[] =>
+  statement.split(/(?<=[.!?])\s+/).map(normalizeStatementKey).filter(Boolean);
+
+/** True when `longer` opens with all the words of `shorter` and goes on: one text cut short. */
+export function statementOpensWith(longer: string, shorter: string): boolean {
+  const b = normalizeStatementKey(shorter);
+  return b !== '' && normalizeStatementKey(longer).startsWith(`${b} `);
+}
+
+/** True when `shorter` is the opening words, or a run of whole sentences, of `longer`. */
+export function coversWholeSentences(longer: string, shorter: string): boolean {
+  if (!normalizeStatementKey(shorter)) return false;
+  if (statementOpensWith(longer, shorter)) return true;
+  const long = sentenceKeys(longer);
+  const short = sentenceKeys(shorter);
+  for (let i = 0; i + short.length <= long.length; i++) {
+    if (short.every((s, k) => long[i + k] === s)) return true;
+  }
+  return false;
 }
 
 /** How severe a printed marker is, for consolidating one statement printed under two of them. */
@@ -899,7 +926,11 @@ export function manualSafetyStatementForCitations(
     // same position when both carry one) is one chunk, not a repeat on the page.
     const order = c.pageChunkOrder ?? null;
     const text = c.content.trim();
-    if (pages[i].some((it) => it.content.trim() === text && (it.order === null || order === null || it.order === order))) continue;
+    const same = pages[i].find((it) => it.content.trim() === text && (it.order === null || order === null || it.order === order));
+    if (same) {
+      if (same.order === null) same.order = order;
+      continue;
+    }
     pages[i].push({ content: c.content, order, seq: seq++ });
   }
   const ordered = [...citations].sort((a, b) => Number(a.citationId) - Number(b.citationId));
@@ -912,7 +943,7 @@ export function manualSafetyStatementForCitations(
     const orderedContents = orderedItems.map((it) => it.content);
     const contents =
       orderedItems.length > 1
-        ? [stitchOrderedPageItems(orderedItems), ...orderedContents]
+        ? [...stitchOrderedPageRuns(orderedItems), ...orderedContents]
         : orderedContents;
     // #6472 r3 F4: keep distinct heading/marker contexts through scoring so
     // byte-identical generic warnings under different parameter headings (e.g.
@@ -928,39 +959,38 @@ export function manualSafetyStatementForCitations(
       const norm = normalizeStatementKey(hit.statement);
       if (!norm) return;
       const normCtx = normalizeStatementKey(contextText);
-      // #6472 r4 F5: one statement printed under two markers is one card: the more severe marker
-      // with the more complete text, in either order. Nothing is dropped for a less severe copy.
-      // Only marked warnings merge: unmarked text (severity 0) never takes or loses a marker.
+      // #6472 r4 F5 / r5 F5: a marker, its statement and its context always come from one
+      // printed occurrence. The SAME statement under two markers is one card, the more severe
+      // occurrence. A statement that only contains another one is a different statement and
+      // keeps its own marker: "Keep clear of the rotor." is inside "You do not need to keep
+      // clear of the rotor." and means the opposite.
       const severity = tier === 'explicit_marker' ? markerSeverity(hit.marker) : 0;
-      let marker = hit.marker;
+      const sameContext = (prevCtx: string) => !normCtx || prevCtx === normCtx;
       for (const prev of seenOnPage) {
         if (prev.norm === norm && prev.marker === hit.marker && prev.normCtx === normCtx) return;
-        if (prev.norm.includes(norm) && (!normCtx || prev.normCtx === normCtx)) {
-          if (prev.severity > 0 && prev.severity < severity) {
-            prev.candidate.notice.marker = hit.marker;
-            prev.marker = hit.marker;
-            prev.severity = severity;
+        if (severity > 0) {
+          if (prev.severity === 0 || !sameContext(prev.normCtx)) continue;
+          if (prev.norm === norm) {
+            if (severity > prev.severity) {
+              prev.candidate.notice.marker = hit.marker;
+              prev.candidate.notice.statement = hit.statement;
+              prev.candidate.contextText = contextText;
+              prev.candidate.scoreText = scoreText;
+              prev.marker = hit.marker;
+              prev.severity = severity;
+            }
+            return;
           }
-          return;
+          // The same marker over the same opening words is one warning read twice (the page
+          // and one of its chunks): the copy cut short is dropped, nothing is relabelled.
+          if (prev.marker === hit.marker && statementOpensWith(prev.candidate.notice.statement, hit.statement)) return;
+          continue;
         }
+        // Unmarked text is dropped only as whole sentences of a statement already kept.
+        if (sameContext(prev.normCtx) && coversWholeSentences(prev.candidate.notice.statement, hit.statement)) return;
       }
-      let kept = severity;
-      for (let k = seenOnPage.length - 1; k >= 0; k--) {
-        const prev = seenOnPage[k];
-        // A copy is replaced only when the merged card carries a marker that is shown whatever the
-        // turn asks (DANGER, SHOCK HAZARD, BURN HAZARD). Below that the shorter copy may be the one
-        // the turn is about, so both stay, as before.
-        if (Math.max(kept, prev.severity) < 3) continue;
-        if (severity === 0 || prev.severity === 0 || prev.severity === kept || !norm.includes(prev.norm) || !(!prev.normCtx || prev.normCtx === normCtx)) continue;
-        // The earlier, shorter copy carried a different marker: this longer one replaces it and
-        // takes whichever marker is more severe.
-        if (prev.severity > kept) {
-          kept = prev.severity;
-          marker = prev.marker;
-        }
-        collected.splice(collected.indexOf(prev.candidate), 1);
-        seenOnPage.splice(k, 1);
-      }
+      const marker = hit.marker;
+      const kept = severity;
       const candidate: SafetyCandidate = {
         notice: {
           kind: 'manual_safety_statement',

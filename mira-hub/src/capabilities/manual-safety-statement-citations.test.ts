@@ -4,7 +4,7 @@
  * Run: npx vitest run src/capabilities/manual-safety-statement-citations.test.ts
  */
 import { describe, expect, it } from "vitest";
-import { extractManualSafetyStatement, manualSafetyStatementForCitations } from "./manual-safety-statement";
+import { coversWholeSentences, extractManualSafetyStatement, manualSafetyStatementForCitations, statementOpensWith } from "./manual-safety-statement";
 
 const WARN = "WARNING: Hazardous voltage. Disconnect power before servicing the drive.";
 const CAUTION = "CAUTION: Hot surfaces can cause burns. Allow the heatsink to cool.";
@@ -573,13 +573,13 @@ describe("#6472 r4: review findings on card extraction and selection", () => {
     }
   });
 
-  it("F5: a copy that also prints the action keeps the action under the more severe marker, in either order", () => {
+  it("F5 (r5 F5): a longer copy under a lesser marker does not lend its text to the DANGER, in either order", () => {
     const hazard = "Keep the cover closed while the drive runs.";
     const action = "Stop the drive before opening it.";
     for (const content of [`CAUTION: ${hazard} ${action}\n\nDANGER: ${hazard}`, `DANGER: ${hazard}\n\nCAUTION: ${hazard} ${action}`]) {
       expect(manualSafetyStatementForCitations([cite("1", 1)], [page(1, content)], [], RATING), content).toMatchObject({
         marker: "DANGER",
-        statement: `${hazard} ${action}`,
+        statement: hazard,
       });
     }
   });
@@ -687,5 +687,116 @@ describe("#6472 r4: review findings on card extraction and selection", () => {
     const once = manualSafetyStatementForCitations([cite("1", 1)], chunks, []);
     expect(once).toMatchObject({ marker: "WARNING", statement: "Hazardous voltage. Disconnect power first. Torque the lugs evenly" });
     expect(manualSafetyStatementForCitations([cite("1", 1)], chunks, [page(1, "Disconnect power first.")])).toEqual(once);
+  });
+});
+
+describe("#6472 r5: a marker and its statement come from one printed occurrence", () => {
+  const ordered = (order: number, content: string) => ({ content, sourceUrl: "m.pdf", sourcePage: 1, pageChunkOrder: order });
+  const WEIGHT = { question: "What does the motor weigh?", answerText: "The motor weighs 42 kg [1]." };
+  const one = (content: string, turn = WEIGHT) => manualSafetyStatementForCitations([cite("1", 1)], [page(1, content)], [], turn);
+
+  it("F5: opposite instructions on one page keep their own markers, in either order", () => {
+    const negated = "You do not need to keep clear of the rotor.";
+    const danger = "Keep clear of the rotor.";
+    for (const content of [`WARNING: ${negated}\n\nDANGER: ${danger}`, `DANGER: ${danger}\n\nWARNING: ${negated}`]) {
+      expect(one(content), content).toMatchObject({ marker: "DANGER", statement: danger, page: 1 });
+    }
+  });
+
+  it("F5: the DANGER that is the longer of the two keeps its own text too, in either order", () => {
+    const danger = "You do not need to keep clear of the rotor while it is locked.";
+    const warning = "Keep clear of the rotor.";
+    for (const content of [`WARNING: ${warning}\n\nDANGER: ${danger}`, `DANGER: ${danger}\n\nWARNING: ${warning}`]) {
+      expect(one(content), content).toMatchObject({ marker: "DANGER", statement: danger });
+    }
+  });
+
+  it("F5: under one marker, a statement inside another one is not dropped for it", () => {
+    const negated = "You do not need to keep clear of the rotor.";
+    const danger = "Keep clear of the rotor.";
+    expect(one(`DANGER: ${danger}\n\nDANGER: ${negated}`)).toMatchObject({ marker: "DANGER", statement: danger });
+    expect(one(`DANGER: ${negated}\n\nDANGER: ${danger}`)).toMatchObject({ marker: "DANGER", statement: negated });
+    // The shorter one is still a candidate: asked about with only a WARNING level, it is the card.
+    const turn = { question: "Do I keep clear of the rotor?", answerText: "Keep clear of the rotor [1]." };
+    const got = one(`WARNING: ${negated} Guards are fitted at the works.\n\nWARNING: ${danger}`, turn);
+    expect([`${negated} Guards are fitted at the works.`, danger]).toContain(got?.statement);
+    const kept = one(`WARNING: Torque the lugs evenly on the busbar.\n\nWARNING: ${danger}`, turn);
+    expect(kept).toMatchObject({ marker: "WARNING", statement: danger });
+  });
+
+  it("F5: only a text cut short, or whole sentences of a text, count as a copy of it", () => {
+    const negated = "You do not need to keep clear of the rotor.";
+    const danger = "Keep clear of the rotor.";
+    expect(statementOpensWith(negated, danger)).toBe(false);
+    expect(coversWholeSentences(negated, danger)).toBe(false);
+    expect(statementOpensWith(danger, danger)).toBe(false);
+    expect(statementOpensWith("Keep clear of the rotor while it turns.", "Keep clear of the")).toBe(true);
+    expect(statementOpensWith("Keep clear of the rotors.", "Keep clear of the rotor")).toBe(false);
+    expect(coversWholeSentences(`Rotating parts can crush. ${danger} Fit the guard.`, danger)).toBe(true);
+    expect(coversWholeSentences(`Rotating parts can crush. ${danger} Fit the guard.`, `${danger} Fit the guard.`)).toBe(true);
+    expect(coversWholeSentences(`Rotating parts can crush. ${danger} Fit the guard.`, "Rotating parts can crush. Fit the guard.")).toBe(false);
+    expect(coversWholeSentences(danger, "")).toBe(false);
+  });
+
+  it("F5: a bare marker does not take the marked statement on the next line", () => {
+    const content = "Intro text.\nDANGER\nWARNING: Hot surface. Do not touch.";
+    expect(extractManualSafetyStatement(content)).toMatchObject({ marker: "WARNING", statement: "Hot surface. Do not touch." });
+    expect(one(content, { question: "Is the surface hot?", answerText: "The surface is hot, do not touch [1]." })).toMatchObject({
+      marker: "WARNING",
+      statement: "Hot surface. Do not touch.",
+    });
+    // Control: a bare marker over a bare sub-heading and its text is one warning, as before.
+    expect(extractManualSafetyStatement("WARNING\nSHOCK HAZARD\nDisconnect power before servicing.")).toMatchObject({ marker: "WARNING" });
+  });
+
+  it("F5 control: the same statement under two markers is still one card, the more severe occurrence", () => {
+    const text = "Keep the cover closed while the drive is energized.";
+    for (const content of [`WARNING: ${text}\nDANGER: ${text}`, `DANGER: ${text}\nWARNING: ${text}`]) {
+      expect(one(content), content).toMatchObject({ marker: "DANGER", statement: text });
+    }
+  });
+
+  it("F5 control: one DANGER read from the page and from its first chunk is one card with the whole text", () => {
+    const chunks = [ordered(0, "DANGER: Stored energy remains on the DC bus. Wait five"), ordered(1, "minutes before touching the terminals.")];
+    expect(manualSafetyStatementForCitations([cite("1", 1)], chunks, [], WEIGHT)).toMatchObject({
+      marker: "DANGER",
+      statement: "Stored energy remains on the DC bus. Wait five minutes before touching the terminals.",
+    });
+  });
+
+  it("F7: a bare DANGER cannot take its statement from a chunk that is not next to it", () => {
+    const far = "The enclosure is painted blue.";
+    const chunks = [ordered(0, "DANGER"), ordered(8, far)];
+    expect(manualSafetyStatementForCitations([cite("1", 1)], chunks, [], WEIGHT)).toBeNull();
+    expect(manualSafetyStatementForCitations([cite("1", 1)], chunks, [])).toBeNull();
+    const hazard = "Rotating parts can crush. Keep clear of the rotor.";
+    expect(manualSafetyStatementForCitations([cite("1", 1)], [...chunks, ordered(1, hazard)], [], WEIGHT)).toMatchObject({
+      marker: "DANGER",
+      statement: hazard,
+    });
+  });
+
+  it("F7: on a page with positions, a chunk with no position is next to nothing", () => {
+    const far = "The enclosure is painted blue.";
+    expect(manualSafetyStatementForCitations([cite("1", 1)], [ordered(0, "DANGER"), page(1, far)], [], WEIGHT)).toBeNull();
+    expect(manualSafetyStatementForCitations([cite("1", 1)], [page(1, far), ordered(0, "DANGER")], [], WEIGHT)).toBeNull();
+  });
+
+  it("F7: a retrieved chunk with no position takes the one the page read gives it", () => {
+    const hazard = "Rotating parts can crush. Keep clear of the rotor.";
+    const got = manualSafetyStatementForCitations([cite("1", 1)], [page(1, "DANGER")], [ordered(4, "DANGER"), ordered(5, hazard), ordered(9, "The enclosure is painted blue.")], WEIGHT);
+    expect(got).toMatchObject({ marker: "DANGER", statement: hazard });
+  });
+
+  it("F7 control: a bare DANGER still takes the chunk next to it, and unpositioned pages stitch as before", () => {
+    const hazard = "Rotating parts can crush. Keep clear of the rotor.";
+    expect(manualSafetyStatementForCitations([cite("1", 1)], [ordered(1, hazard), ordered(0, "DANGER")], [], WEIGHT)).toMatchObject({
+      marker: "DANGER",
+      statement: hazard,
+    });
+    expect(manualSafetyStatementForCitations([cite("1", 1)], [page(1, "DANGER"), page(1, hazard)], [], WEIGHT)).toMatchObject({
+      marker: "DANGER",
+      statement: hazard,
+    });
   });
 });

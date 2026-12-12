@@ -3749,6 +3749,100 @@ export async function retrieveCitedPageChunks(
     soleDoc.set(k, soleDoc.has(k) && soleDoc.get(k) !== p.docId ? null : p.docId);
   }
   await client.query("SET LOCAL statement_timeout = '3s'");
+  // #6472 r3 F1 / r4 F1 / r5 F1: read the contiguous neighbors (`chunk_index - 1` for a split
+  // heading, `chunk_index + 1 .. + CITED_PAGE_FORWARD_CHUNKS` for a split hazard and action) of
+  // anchors that carry a numeric chunk index, in the exact tenant, v2, approval, document, file
+  // and page scope. An explicit marker's neighbors are read as soon as the batch that found it
+  // is processed, deadline or not, so later batches of weak matches cannot use up the time a
+  // DANGER needs to be completed. That read is bounded by its own batch: at most
+  // 1 + CITED_PAGE_FORWARD_CHUNKS targets per anchor. Everything else is read after the scan,
+  // explicit first, until the deadline.
+  const seenNeighborReq = new Set<string>();
+  const neighborDeltas = [-1, ...Array.from({ length: CITED_PAGE_FORWARD_CHUNKS }, (_, i) => i + 1)];
+  let neighborReadFailed = false;
+  const readNeighbors = async (strengths: readonly (0 | 1 | 2)[], untilDeadline: boolean): Promise<void> => {
+    if (neighborReadFailed) return;
+    const wantedNeighbors: Array<{ key: string; docId: string; sourceUrl: string; sourcePage: number; order: number }> = [];
+    for (const strength of strengths) {
+      for (const [key, list] of pageCandidates) {
+        const meta = pageMeta.get(key);
+        if (!meta) continue;
+        const orderMap = rowByPageOrder.get(key);
+        for (const c of list) {
+          const pco = c.row.pageChunkOrder;
+          if (pco == null || c.strength !== strength) continue;
+          for (const delta of neighborDeltas) {
+            const target = pco + delta;
+            if (target < 0 || orderMap?.has(target)) continue;
+            const reqKey = `${key}\u0000${target}`;
+            if (seenNeighborReq.has(reqKey)) continue;
+            seenNeighborReq.add(reqKey);
+            wantedNeighbors.push({ key, docId: meta.docId, sourceUrl: meta.sourceUrl, sourcePage: meta.sourcePage, order: target });
+          }
+        }
+      }
+    }
+    for (let offset = 0; offset < wantedNeighbors.length && (!untilDeadline || now() < deadline); offset += CITED_PAGE_BATCH) {
+      const batch = wantedNeighbors.slice(offset, offset + CITED_PAGE_BATCH);
+      const neighborParams: unknown[] = [
+        tenantId,
+        batch.map((b) => b.docId),
+        batch.map((b) => b.sourceUrl),
+        batch.map((b) => b.sourcePage),
+        batch.map((b) => b.order),
+      ];
+      if (admitApproved) neighborParams.push(approved);
+      try {
+        const res = await client.query(
+          `SELECT id, content, doc_id::text AS doc_id, source_url, COALESCE(page_start, source_page) AS page,
+                  metadata->>'chunk_index' AS page_chunk_order
+             FROM knowledge_entries
+            WHERE tenant_id = $1
+              AND ingest_route = 'v2'
+              ${approvedSourceFilterSql(admitApproved ? 6 : null)}
+              AND metadata->>'chunk_index' ~ '^[0-9]+$'
+              AND (doc_id::text, source_url, COALESCE(page_start, source_page), (metadata->>'chunk_index')::int) IN (
+                SELECT * FROM unnest($2::text[], $3::text[], $4::int[], $5::int[])
+              )
+            ORDER BY id
+            LIMIT ${CITED_PAGE_BATCH}`,
+          neighborParams,
+        );
+        const neighborRows = res.rows as Array<Record<string, unknown>>;
+        for (const r of neighborRows) {
+          const given = r.doc_id ? String(r.doc_id) : null;
+          const pco =
+            r.page_chunk_order != null && /^[0-9]+$/.test(String(r.page_chunk_order).trim())
+              ? Number(String(r.page_chunk_order).trim())
+              : null;
+          if (pco === null) continue;
+          const row: PageRow = {
+            content: String(r.content ?? ""),
+            sourceUrl: String(r.source_url ?? ""),
+            sourcePage: Number(r.page),
+            ...(given ? { docId: given } : {}),
+            pageChunkOrder: pco,
+          };
+          const owner = given ?? soleDoc.get(`${row.sourceUrl}\u0000${row.sourcePage}`);
+          if (!owner) continue;
+          const key = keyOf(owner, row.sourceUrl, row.sourcePage);
+          let orderMap = rowByPageOrder.get(key);
+          if (!orderMap) {
+            orderMap = new Map<number, PageRow>();
+            rowByPageOrder.set(key, orderMap);
+          }
+          if (!orderMap.has(pco)) orderMap.set(pco, row);
+        }
+      } catch (err) {
+        console.warn(
+          "[manual-rag] cited-page neighbor read failed (continuing with candidate chunks only):",
+          err instanceof Error ? err.message : err,
+        );
+        neighborReadFailed = true;
+        break;
+      }
+    }
+  };
   let cursor: string | null = null;
   for (;;) {
     const params = cursor === null ? base : [...base, cursor];
@@ -3814,6 +3908,9 @@ export async function retrieveCitedPageChunks(
         if (!pageMeta.has(key)) pageMeta.set(key, { docId: owner, sourceUrl: row.sourceUrl, sourcePage: row.sourcePage });
       }
     }
+    await readNeighbors([0], false);
+    // A failed read leaves the transaction unusable: stop with what was found.
+    if (neighborReadFailed) break;
     if (rows.length < CITED_PAGE_BATCH) break;
     if (now() >= deadline) {
       console.warn(`[manual-rag] cited-page read stopped at its ${CITED_PAGE_DEADLINE_MS}ms deadline (notice from what was found)`);
@@ -3824,92 +3921,7 @@ export async function retrieveCitedPageChunks(
     cursor = last;
   }
 
-  // #6472 r3 F1 / r4 F1: fetch the contiguous neighbors (`chunk_index - 1` for a split heading,
-  // `chunk_index + 1 .. + CITED_PAGE_FORWARD_CHUNKS` for a split hazard and action) of every
-  // anchor that carries a numeric chunk index, preserving the exact tenant, v2, approval,
-  // document, file, and page scope. Explicit markers are requested first, so a page of chunks that
-  // merely say "wait" cannot use the deadline before a DANGER's continuation is read.
-  const wantedNeighbors: Array<{ key: string; docId: string; sourceUrl: string; sourcePage: number; order: number }> = [];
-  const seenNeighborReq = new Set<string>();
-  const neighborDeltas = [-1, ...Array.from({ length: CITED_PAGE_FORWARD_CHUNKS }, (_, i) => i + 1)];
-  for (const strength of [0, 1, 2] as const) {
-    for (const [key, list] of pageCandidates) {
-      const meta = pageMeta.get(key);
-      if (!meta) continue;
-      const orderMap = rowByPageOrder.get(key);
-      for (const c of list) {
-        const pco = c.row.pageChunkOrder;
-        if (pco == null || c.strength !== strength) continue;
-        for (const delta of neighborDeltas) {
-          const target = pco + delta;
-          if (target < 0 || orderMap?.has(target)) continue;
-          const reqKey = `${key}\u0000${target}`;
-          if (seenNeighborReq.has(reqKey)) continue;
-          seenNeighborReq.add(reqKey);
-          wantedNeighbors.push({ key, docId: meta.docId, sourceUrl: meta.sourceUrl, sourcePage: meta.sourcePage, order: target });
-        }
-      }
-    }
-  }
-  for (let offset = 0; offset < wantedNeighbors.length && now() < deadline; offset += CITED_PAGE_BATCH) {
-    const batch = wantedNeighbors.slice(offset, offset + CITED_PAGE_BATCH);
-    const neighborParams: unknown[] = [
-      tenantId,
-      batch.map((b) => b.docId),
-      batch.map((b) => b.sourceUrl),
-      batch.map((b) => b.sourcePage),
-      batch.map((b) => b.order),
-    ];
-    if (admitApproved) neighborParams.push(approved);
-    try {
-      const res = await client.query(
-        `SELECT id, content, doc_id::text AS doc_id, source_url, COALESCE(page_start, source_page) AS page,
-                metadata->>'chunk_index' AS page_chunk_order
-           FROM knowledge_entries
-          WHERE tenant_id = $1
-            AND ingest_route = 'v2'
-            ${approvedSourceFilterSql(admitApproved ? 6 : null)}
-            AND metadata->>'chunk_index' ~ '^[0-9]+$'
-            AND (doc_id::text, source_url, COALESCE(page_start, source_page), (metadata->>'chunk_index')::int) IN (
-              SELECT * FROM unnest($2::text[], $3::text[], $4::int[], $5::int[])
-            )
-          ORDER BY id
-          LIMIT ${CITED_PAGE_BATCH}`,
-        neighborParams,
-      );
-      const neighborRows = res.rows as Array<Record<string, unknown>>;
-      for (const r of neighborRows) {
-        const given = r.doc_id ? String(r.doc_id) : null;
-        const pco =
-          r.page_chunk_order != null && /^[0-9]+$/.test(String(r.page_chunk_order).trim())
-            ? Number(String(r.page_chunk_order).trim())
-            : null;
-        if (pco === null) continue;
-        const row: PageRow = {
-          content: String(r.content ?? ""),
-          sourceUrl: String(r.source_url ?? ""),
-          sourcePage: Number(r.page),
-          ...(given ? { docId: given } : {}),
-          pageChunkOrder: pco,
-        };
-        const owner = given ?? soleDoc.get(`${row.sourceUrl}\u0000${row.sourcePage}`);
-        if (!owner) continue;
-        const key = keyOf(owner, row.sourceUrl, row.sourcePage);
-        let orderMap = rowByPageOrder.get(key);
-        if (!orderMap) {
-          orderMap = new Map<number, PageRow>();
-          rowByPageOrder.set(key, orderMap);
-        }
-        if (!orderMap.has(pco)) orderMap.set(pco, row);
-      }
-    } catch (err) {
-      console.warn(
-        "[manual-rag] cited-page neighbor read failed (continuing with candidate chunks only):",
-        err instanceof Error ? err.message : err,
-      );
-      break;
-    }
-  }
+  await readNeighbors([0, 1, 2], true);
 
   // Reconstruct each candidate's contiguous window before ranking and capping.
   const out: PageRow[] = [];
