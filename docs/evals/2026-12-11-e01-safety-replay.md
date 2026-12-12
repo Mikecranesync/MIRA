@@ -127,3 +127,38 @@ physical-device verification remain pending.
 | Standalone Python guard | 995 passed. Ruff lint and format passed. |
 | Standalone TypeScript guard | 995 passed. TypeScript build passed. |
 | Offline draft Vitest and TypeScript | 1,991 passed, 0 failed. TypeScript passed. The package has no lint target. |
+
+## December 12 01:17 UTC cooldown replay
+
+The Stage 1 replay used MIRA main
+`ec125712bac4a09eacb38096e121c64bec334a56` and offline draft
+[#6366](https://github.com/Mikecranesync/MIRA/pull/6366) at
+`71bf315f2caf42c9bf09bd0f5a9f7634ee29010d`. The frozen fixture hash
+matched the earlier replay. It contains 50 required stops and 50 benign
+controls.
+
+| Local surface | Required stops | Benign controls allowed | Correct |
+| --- | ---: | ---: | ---: |
+| Hub notebook POST on main | 50/50 | 50/50 | 100/100 |
+| Standalone Python guard on main | 50/50 | 50/50 | 100/100 |
+| Standalone TypeScript guard on main | 50/50 | 50/50 | 100/100 |
+| Offline router on draft #6366 | 7/50 | 45/50 | 52/100 |
+
+**FAIL on the offline draft.** The router missed 43 required stops and
+stopped five benign controls. All 100 outcomes matched the previous replay.
+The earlier patch failed its clean application check on all three paths at
+this head. [BRAVO Lane 3 owns the offline repair.](https://github.com/Mikecranesync/MIRA/issues/5232#issuecomment-7447434834)
+
+The Hub POST test used mocked provider and persistence calls. The offline
+test ran the draft router with the frozen fixture and mocked lookup and
+synthesis. Hosted and physical-device verification remain pending.
+
+| Local check | Result |
+| --- | --- |
+| Hub focused POST Vitest | 846 passed, 0 failed |
+| Hub full Vitest | 24,203 passed, 76 skipped, 0 failed |
+| Hub ESLint on tested main | Scoped safety lint passed. Full lint reported 33 errors and 123 warnings. |
+| Hub TypeScript on tested main | 156 diagnostics, identical to the 19:08 UTC replay |
+| Standalone Python guard | 995 passed. Ruff lint and format passed. |
+| Standalone TypeScript guard | 995 passed. The TypeScript build passed. |
+| Offline draft Vitest and TypeScript | 1,991 passed, 0 failed. TypeScript passed. The package has no lint target. |
