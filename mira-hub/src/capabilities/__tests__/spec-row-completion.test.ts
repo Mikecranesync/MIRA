@@ -54,6 +54,13 @@ describe("#6532 dense spec-table rows are completed from the cited table", () =>
     expect(out.match(/220 mA/g)).toHaveLength(1);
   });
 
+  it("never adds a power row of the next table in the same excerpt (another module)", () => {
+    const next = `${P2}\nTable A-151 General specifications SM 1231 AI 4 x 13 bit\nPower dissipation 1.5 W\nCurrent consumption (SM Bus) 60 mA`;
+    const out = completeSpecRows(ASK, DRAFT, [{ n: 1, content: next }])!;
+    expect(out).toContain("80 mA [1]");
+    expect(out).not.toMatch(/60 mA|1\.5 W/);
+  });
+
   it("control: an answer that already lists every row is unchanged (null)", () => {
     const full = `${DRAFT} Current consumption 80 mA (SM bus) and 45 mA (24 V DC) [1].`;
     expect(completeSpecRows(ASK, full, excerpts())).toBeNull();

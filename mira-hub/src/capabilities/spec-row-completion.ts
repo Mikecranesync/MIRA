@@ -14,7 +14,21 @@
  * quoted as written, so a multi-column row keeps its columns.
  */
 
+import { citationSourceKey } from "@/capabilities/citation-source-key";
+import { modelVisibleChunks } from "@/capabilities/context-selection";
+
 export type CitedExcerpt = { n: number; content: string };
+
+/**
+ * The excerpts the model saw, each with the `[n]` manual-rag's buildGroundedContext gave it:
+ * the same model-visible dedupe and the same per-source, first-appearance numbering.
+ */
+export function citedExcerpts<C extends { content: string; docId?: string | null; sourceUrl: string; sourcePage: number | null }>(chunks: C[]): CitedExcerpt[] {
+  const visible = modelVisibleChunks(chunks);
+  const idx = new Map<string, number>();
+  for (const c of visible) if (!idx.has(citationSourceKey(c))) idx.set(citationSourceKey(c), idx.size + 1);
+  return visible.map((c) => ({ n: idx.get(citationSourceKey(c))!, content: c.content }));
+}
 
 const POWER_ASK = /\b(power|current)\s*(draw|consumption|requirements?|loss|dissipation|usage)\b|\bhow much (power|current)\b/i;
 const POWER_ROW = /^(power\s+(dissipation|loss|consumption)\b.*|current\s+consumption\b.*|from\s+\+?\d+(\.\d+)?\s*V\s*DC\b.*)$/i;

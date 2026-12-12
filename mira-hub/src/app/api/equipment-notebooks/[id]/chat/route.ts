@@ -220,6 +220,7 @@ import { asksToFindManual, exactManualIdentity, extractCandidateIdentity, isSafe
 import { manufacturerInGroup } from "@/lib/manufacturerNormalize";
 import { citationTitle } from "@/capabilities/citation-title";
 import { ratingColumnFinding, ratingColumnText } from "@/capabilities/rating-column";
+import { citedExcerpts, completeSpecRows } from "@/capabilities/spec-row-completion";
 import { claimPartSearchProposal } from "@/capabilities/part-search-claim";
 import { translateForSearch } from "@/capabilities/translate-for-search";
 import { rewriteForManualSearch, type QueryRewrite } from "@/capabilities/query-rewrite";
@@ -5832,6 +5833,9 @@ async function handleChatTurn(
       // A refused or general reply has no sources. Validate the text without
       // markers, including after any quoted recovery from the model's draft.
       if (!docGrounded || refused) answerText = stripOrphanCitationMarkers(answerText, []);
+      // #6532/#6368: a power-draw answer that quotes one row of a cited spec table gets the
+      // table's other power and current rows, verbatim, before validation. Held answers only.
+      if (gate && served && docGrounded && !refused) answerText = completeSpecRows(message, answerText, citedExcerpts(chunks)) ?? answerText;
 
       // B2/B3 (#3790/#3787, PR #3791): pre-display validation on the COMPLETE
       // candidate. Under the gate nothing has been released yet, so a rejected
