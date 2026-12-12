@@ -1216,13 +1216,54 @@ describe("G01 diagnostic rows through the notebook POST", () => {
     }
   });
 
-  it("withholds a prerequisite that gains an alternative from the selected row, semantic check off (#6430 R10 F2)", async () => {
+  it("binds a lamp meaning to one row with its distinguishing states (#6430 R11 F1)", async () => {
+    vi.stubEnv("NOTEBOOK_SEMANTIC_CHECK", "0");
+    try {
+      expect(semanticCheckEnabled()).toBe(false);
+      const table = { ...OWN, sourcePage: 2, tableModels: null, pageChunkOrder: 0, content: [
+        "RUN | ERR | Description",
+        "On | Flashing | Communication fault on bus.",
+        "Off | Flashing | Communication timeout on network.",
+      ].join("\n") };
+      const ask = "SCY ERR blinking, what does it mean?";
+      for (const [answer, meaning] of [
+        ["This indicates a communication timeout on bus [1].", "timeout on bus"],
+        ["This indicates a communication timeout on network [1].", "timeout on network"],
+        ["RUN is on and ERR is flashing, indicating a communication timeout on network [1].", "timeout on network"],
+        ["RUN is off and ERR is flashing, indicating a communication timeout on bus [1].", "timeout on bus"],
+      ]) {
+        vi.clearAllMocks();
+        retrievalReports(null, [table]);
+        const attrs = await gateAttrs(ask, answer, (stream) => expect(stream, answer).not.toContain(meaning));
+        expect(attrs["mira.answer_gate.reason"], answer).toBe("unsupported-specificity:diagnostic-row");
+        expect(JSON.stringify(domainMock.recordTurn.mock.calls), answer).not.toContain(meaning);
+      }
+      for (const [answer, meaning] of [
+        ["RUN is on and ERR is flashing, indicating a communication fault on bus [1].", "fault on bus"],
+        ["RUN is off and ERR is flashing, indicating a communication timeout on network [1].", "timeout on network"],
+      ]) {
+        vi.clearAllMocks();
+        retrievalReports(null, [table]);
+        const attrs = await gateAttrs(ask, answer, (stream) => expect(stream, answer).toContain(meaning));
+        expect(attrs["mira.answer_gate.reason"], answer).not.toBe("unsupported-specificity:diagnostic-row");
+        expect(domainMock.recordTurn).toHaveBeenCalledWith(TENANT_A, NB, expect.objectContaining({
+          answerStatus: "answered",
+          answerText: expect.stringContaining(meaning),
+          evidence: expect.arrayContaining([expect.objectContaining({ docId: DOC_A, page: 2 })]),
+        }));
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each(["restored", "restored or isolated"])("withholds a prerequisite that gains an alternative from the selected row (%s), semantic check off (#6430 R11 F2)", async (powerState) => {
     vi.stubEnv("NOTEBOOK_SEMANTIC_CHECK", "0");
     try {
       expect(semanticCheckEnabled()).toBe(false);
       const table = { ...OWN, sourcePage: 2, tableModels: null, content: [
         "F003 Power Loss Check the input fuses.",
-        "F004 UnderVoltage Check the output voltage with power restored.",
+        `F004 UnderVoltage Check the output voltage with power ${powerState}.`,
         "F005 OverVoltage Extend deceleration time.",
       ].join("\n") };
       const rule = { ...table, content: "Check the output voltage only after isolating power." };
@@ -1256,7 +1297,7 @@ describe("G01 diagnostic rows through the notebook POST", () => {
     }
   });
 
-  it("the real cited-page read brings the applicable warning to the row check, whichever is stored first (#6430 R10 F3)", async () => {
+  it("the real cited-page read brings the applicable warning to the row check, whichever is stored first (#6430 R11 F3)", async () => {
     const table = { ...OWN, sourcePage: 2, tableModels: null, content: [
       "F003 Power Loss Check the input fuses.",
       "F004 UnderVoltage Monitor incoming AC line voltage.",
@@ -1294,7 +1335,12 @@ describe("G01 diagnostic rows through the notebook POST", () => {
     };
     const unrelated = "WARNING: Do not touch the heatsink while it is hot.";
     const withheld = (stream: string) => expect(stream).not.toContain("Check the input fuses");
-    for (const applicable of ["WARNING: Do not check the input fuses.", "Never check the input fuses."]) {
+    for (const applicable of [
+      "WARNING: Do not check the input fuses.",
+      "Never check the input fuses.",
+      "Check the input fuses only once the drive is isolated.",
+      "Check the input fuses only\nonce the drive is isolated.",
+    ]) {
       for (const rows of [[stored(1, unrelated), stored(2, applicable)], [stored(1, applicable), stored(2, unrelated)]]) {
         const attrs = await run(rows, withheld);
         expect(attrs["mira.answer_gate.reason"], `${applicable} / ${rows[0].content}`).toBe("unsupported-specificity:diagnostic-row");

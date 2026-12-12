@@ -3734,7 +3734,7 @@ export const CANDIDATE_PATTERN = `warning|danger|caution|attention|shock hazard|
  * such chunk of a cited page, marked as a warning or not: "Do not check the input fuses." matches
  * nothing in CANDIDATE_PATTERN.
  */
-export const RESTRICTION_READ_PATTERN = "do not|don't|never|must not|shall not|cannot|only after|only when|only if|only with|only while|before|until|unless|prior to|without";
+export const RESTRICTION_READ_PATTERN = String.raw`do\s+not|don't|never|must\s+not|shall\s+not|should\s+not|may\s+not|cannot|after|before|prior\s+to|until|unless|only\s+(when|once|if|while|with)|without`;
 /** Most chunks of one cited page handed to the diagnostic-row check; past it the read is reported incomplete. */
 export const CITED_PAGE_RESTRICTION_CHUNKS = 200;
 /** What the diagnostic-row check is given by the cited-page read: every restriction-candidate

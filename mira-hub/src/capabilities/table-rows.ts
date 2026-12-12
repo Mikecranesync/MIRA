@@ -104,8 +104,9 @@ export function sameLedState(question: string, row: string, rated: readonly bool
     (!rated[index] && printed[index] === "flashing" && state.startsWith("flashing-")));
 }
 
-type DiagnosticRowScope = { own: string[]; adjacent: string[]; excerpt: string };
-type DiagnosticRow = { key: string; text: string; header?: string };
+type DiagnosticRowScope = { own: string[]; adjacent: string[]; excerpt: string; lampRows: BoundLampRow[] };
+type BoundLampRow = { text: string; lampStates: LampState[] };
+type DiagnosticRow = { key: string; text: string; header?: string; lampStates?: LampState[] };
 
 function codeFamily(code: string): string {
   return code.startsWith("0x")
@@ -183,6 +184,7 @@ function scanLedTable(lines: string[], indicators: readonly LampState[]): { rows
   const rows: DiagnosticRow[] = [];
   let header: string | undefined;
   let columns: number[] | undefined;
+  let lampHeadings: string[] = [];
   let lamps = 0;
   // The row a wrapped description line continues; cleared at any boundary.
   let open: DiagnosticRow | undefined;
@@ -196,6 +198,7 @@ function scanLedTable(lines: string[], indicators: readonly LampState[]): { rows
       columns = positions.every((index) => index >= 0 && index < commentsIndex) ? positions : undefined;
       header = line.trim();
       lamps = commentsIndex;
+      lampHeadings = headings.slice(0, lamps);
       open = undefined;
       continue;
     }
@@ -209,7 +212,12 @@ function scanLedTable(lines: string[], indicators: readonly LampState[]): { rows
         const keys = columns.map((column) => ledState(states[column]));
         open = undefined;
         if (keys.every(Boolean)) {
-          open = { key: keys.join("/"), text: line.trim(), header };
+          const lampStates = states.flatMap((cell, index) => {
+            const state = ledState(cell);
+            const lamp = lampHeadings[index];
+            return state && LED_LAMP.test(lamp) ? [{ lamp, state, negated: false }] : [];
+          });
+          open = { key: keys.join("/"), text: line.trim(), header, lampStates };
           rows.push(open);
         }
         continue;
@@ -240,7 +248,8 @@ function scanLedTable(lines: string[], indicators: readonly LampState[]): { rows
     const otherLamp = line.split(/[^A-Za-z0-9]+/).some((word) => word.toUpperCase() !== indicators[0]?.lamp &&
       (word === "RUN" || (word.toUpperCase() !== "RUN" && LED_LAMP.test(word.toUpperCase()))));
     if (labeled?.[1].toUpperCase() === indicators[0].lamp && !otherLamp) {
-      rows.push({ key: ledState(labeled[2]), text: line.trim() });
+      const state = ledState(labeled[2]);
+      rows.push({ key: state, text: line.trim(), lampStates: [{ lamp: indicators[0].lamp, state, negated: false }] });
     }
   }
   return { rows, columnsOpen: columns !== undefined };
@@ -256,6 +265,7 @@ function matchRows(rows: DiagnosticRow[], key: string): DiagnosticRowScope | nul
   const own = rows.filter((row) => sameLedState(key, row.key, rated));
   return {
     own: own.map((row) => row.text),
+    lampRows: own.flatMap(({ text, lampStates }) => lampStates ? [{ text, lampStates }] : []),
     adjacent: rows.filter((row) => !own.includes(row)).map((row) => row.text),
     excerpt: own.flatMap((row, index) => row.header && row.header !== own[index - 1]?.header
       ? [row.header, row.text] : [row.text]).join("\n"),
