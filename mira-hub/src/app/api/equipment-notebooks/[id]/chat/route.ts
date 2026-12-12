@@ -937,6 +937,20 @@ const REPLAY_BASES = new Set<EvidenceBasis>([
   "live_machine_evidence",
 ]);
 
+const ATTACHED_PHOTO_READING_LABEL = "Grounded in the attached photo — an unconfirmed reading.";
+const LEGACY_PHOTO_READING_LABEL = "Grounded in a photo — an unconfirmed reading.";
+
+/** The server-issued caption for workspace grounding in an unconfirmed photo.
+ *  Saved independently of the attachment card, which can also accompany
+ *  answers grounded in documentation or machine evidence. */
+type PhotoReadingBasisEntry = { kind: "photo_reading_basis"; label: string };
+
+function isPhotoReadingBasisEntry(e: unknown): e is PhotoReadingBasisEntry {
+  if (!e || typeof e !== "object") return false;
+  const entry = e as Partial<PhotoReadingBasisEntry>;
+  return entry.kind === "photo_reading_basis" && typeof entry.label === "string" && entry.label.trim() !== "";
+}
+
 function replayBasisLabel(basis: EvidenceBasis): string {
   switch (basis) {
     case "general_reasoning":
@@ -950,7 +964,7 @@ function replayBasisLabel(basis: EvidenceBasis): string {
     case "identified_component":
       return "Grounded in the identified component.";
     case "workspace_evidence":
-      return "Grounded in an attached photo — an unconfirmed reading.";
+      return LEGACY_PHOTO_READING_LABEL;
   }
 }
 
@@ -1053,6 +1067,13 @@ function replayNotebookTurnResponse(turn: StoredNotebookTurn): Response {
   const storedComponent = turn.evidence.find(isComponentAttributionEntry) ?? null;
   const storedBasis = REPLAY_BASES.has(turn.basis as EvidenceBasis) ? turn.basis as EvidenceBasis : null;
   const basis = sourcesSuppressed && storedBasis === "oem_documentation" ? "general_reasoning" : storedBasis;
+  // Historical answered workspace_evidence rows were all produced by the
+  // unconfirmed-photo-reading branches (attached, earlier, or kept photo).
+  // Retain the conservative unconfirmed-reading caveat when no explicit
+  // photo_reading_basis marker is stored, without falsely naming a specific photo.
+  const photoReadingLabel = basis === "workspace_evidence" && turn.answerStatus === "answered"
+    ? (turn.evidence.find(isPhotoReadingBasisEntry)?.label ?? LEGACY_PHOTO_READING_LABEL)
+    : null;
   // The weak-evidence badge replays exactly as it was delivered: the persisted
   // marker (not a re-run of the rule) decides, and only on the basis it fired for.
   const weakEvidence = basis === "oem_documentation" && turn.evidence.some(isWeakEvidenceEntry);
@@ -1097,7 +1118,7 @@ function replayNotebookTurnResponse(turn: StoredNotebookTurn): Response {
           emit({
             kind: "evidence",
             basis,
-            label: weakEvidence ? WEAK_EVIDENCE_LABEL : replayBasisLabel(basis),
+            label: weakEvidence ? WEAK_EVIDENCE_LABEL : photoReadingLabel ?? replayBasisLabel(basis),
             ...(machineEvidence ? { machineEvidence } : {}),
             ...(visualEvidence ? { visualEvidence } : {}),
             ...(identityDisputed ? { identityDisputed: true } : {}),
@@ -1264,12 +1285,16 @@ async function handleChatTurn(
   } catch {
     return NextResponse.json({ error: "invalid_json" }, { status: 400 });
   }
+  // Isolated Studio artifact generation (B13 F4): enforces selected-source
+  // scope, ignores thread history and earlier LOOK observations, and never
+  // persists generated prompts into technician chat history.
+  const studioArtifact = body.mode === "studio";
   // Visual-evidence claim (D3). Never a 4xx: a malformed or foreign claim is
   // dropped silently and the turn is answered without it. The claim is a FILE
   // ID and nothing else — `capturedAt` is client-supplied, so it is neither
   // required nor read (the server derives the capture time from the file row).
   let visualClaimFileId: string | null = null;
-  if (body.visualEvidence && typeof body.visualEvidence === "object") {
+  if (!studioArtifact && body.visualEvidence && typeof body.visualEvidence === "object") {
     const raw = body.visualEvidence.fileId;
     const fileId = typeof raw === "string" ? raw.trim() : "";
     if (fileId) visualClaimFileId = fileId;
@@ -1279,7 +1304,7 @@ async function handleChatTurn(
   // grounding. So general mode is opt-in per turn: the client asks for it, the
   // answer is labelled, and it can carry no citations. Grounded mode below is
   // untouched; with zero chunks it still abstains without calling a provider.
-  const general = body.mode === "general";
+  const general = !studioArtifact && body.mode === "general";
   const message = (body.message ?? "").trim();
   const spendRefusal = admitCv101Turn(ctx.email, deploymentGeneration(), message, cv101RuntimeSpendProfile() !== null);
   if (spendRefusal) return NextResponse.json({ error: spendRefusal }, { status: 409 });
@@ -1287,22 +1312,28 @@ async function handleChatTurn(
   if (message.length > 4000) {
     return NextResponse.json({ error: "message_too_long" }, { status: 400 });
   }
-  const threadId = body.threadId == null ? null : normalizeNotebookThreadId(body.threadId);
-  if (body.threadId != null && !threadId) {
+  const threadId = studioArtifact
+    ? null
+    : body.threadId == null ? null : normalizeNotebookThreadId(body.threadId);
+  if (!studioArtifact && body.threadId != null && !threadId) {
     return NextResponse.json({ error: "invalid_thread_id" }, { status: 400 });
   }
   // F18: never a 4xx on a malformed/foreign id — same "claim is dropped
   // silently" discipline as visualClaimFileId above. Validity (does this
   // job belong to this tenant+notebook) is re-checked by loadJob itself.
-  const livingSheetJobId = typeof body.livingSheetJobId === "string" && isUuid(body.livingSheetJobId) ? body.livingSheetJobId : null;
-  const clientRequestId = body.clientRequestId == null
+  const livingSheetJobId = !studioArtifact && typeof body.livingSheetJobId === "string" && isUuid(body.livingSheetJobId) ? body.livingSheetJobId : null;
+  const clientRequestId = studioArtifact
     ? null
-    : typeof body.clientRequestId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.clientRequestId)
-      ? body.clientRequestId
-      : null;
-  if (body.clientRequestId != null && !clientRequestId) {
+    : body.clientRequestId == null
+      ? null
+      : typeof body.clientRequestId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.clientRequestId)
+        ? body.clientRequestId
+        : null;
+  if (!studioArtifact && body.clientRequestId != null && !clientRequestId) {
     return NextResponse.json({ error: "invalid_client_request_id" }, { status: 400 });
   }
+  const persistTurn = (input: Parameters<typeof recordTurn>[2]): Promise<string | null> =>
+    studioArtifact ? Promise.resolve(null) : recordTurn(ctx.tenantId, notebookId, input);
   // Bench components: a malformed selection is a 400, never "answered for the
   // whole machine". A component scopes the turn's manuals, so it cannot ride a
   // general-mode turn (which reads none), and the turn is stamped with it by
@@ -1324,7 +1355,7 @@ async function handleChatTurn(
   // instead (as it ignores the component scope above), so an optional rider cannot turn
   // the fixed refusal into a 400. A well-formed window is read exactly as before.
   let machineRequest: { assetId: string; at: string; pre: number; post: number } | null = null;
-  if (body.machineEvidence !== undefined && body.machineEvidence !== null) {
+  if (!studioArtifact && body.machineEvidence !== undefined && body.machineEvidence !== null) {
     const me = body.machineEvidence;
     const assetId = typeof me?.assetId === "string" ? me.assetId.trim() : "";
     const at = parseAnchor(me?.anchorAt);
@@ -1360,7 +1391,7 @@ async function handleChatTurn(
   // pass it to the model for continuity, and use it to rewrite the retrieval
   // query so a referential follow-up ("what about Ethernet?", "the other one")
   // retrieves on the thread's subject instead of its own thin words.
-  const history = sanitizeHistory(body.history);
+  const history = studioArtifact ? [] : sanitizeHistory(body.history);
 
   // ── Turn Flight Recorder (design §1–2) ──────────────────────────────────
   // Root span for the whole turn, created HERE ("request.receive", right
@@ -1861,12 +1892,12 @@ async function handleChatTurn(
   // that sent no component frame would leave the screen on the old version (the next ordinary
   // send would then be rejected as stale). The refusal needs no component, so it touches none:
   // no advance, no stamp, no attribution; live, replay and hydration agree.
-  if (!componentRequest && !bypassStopEarly) {
+  if (!componentRequest && !bypassStopEarly && !studioArtifact) {
     wholeMachine = await releaseClaimOnFailure(() =>
       checkWholeMachineScope(ctx.tenantId, notebookId, ctx.userId, threadId, wholeMachineRequest),
     );
   }
-  const resolved = componentRequest && clientRequestId && !bypassStopEarly
+  const resolved = !studioArtifact && componentRequest && clientRequestId && !bypassStopEarly
     ? await releaseClaimOnFailure(() =>
       resolveComponentTurn(ctx.tenantId, notebookId, ctx.userId, threadId ?? LEGACY_THREAD_ID, componentRequest, message, clientRequestId),
     )
@@ -2084,7 +2115,7 @@ async function handleChatTurn(
     offTopicGateSpan.end();
     const offTopicPersistSpan = startStage("turn.persist");
     const offTopicTurnRowId = await releaseClaimOnFailure(() =>
-      recordTurn(ctx.tenantId, notebookId, {
+      persistTurn({
         ownerUserId: ctx.userId,
         threadId,
         clientRequestId,
@@ -2192,7 +2223,7 @@ async function handleChatTurn(
   // A current explicit photo owns its turn, so prior recall is skipped then.
   let priorLookRows: VisualEvidenceRow[] = [];
   let priorLookFileIds: string[] = [];
-  if (!visualEntry) {
+  if (!visualEntry && !studioArtifact) {
     try {
       const recent = await listTurns(ctx.tenantId, notebookId, 6, { viewerUserId: ctx.userId, threadId });
       // Dec 6 staging walk & #6106: direct API callers (or a client returning
@@ -2478,7 +2509,7 @@ async function handleChatTurn(
     );
     stopGateSpan.end();
     const stopPersistSpan = startStage("turn.persist");
-    const stopTurnRowId = await releaseClaimOnFailure(() => recordTurn(ctx.tenantId, notebookId, {
+    const stopTurnRowId = await releaseClaimOnFailure(() => persistTurn({
       ownerUserId: ctx.userId,
       threadId,
       clientRequestId,
@@ -2782,7 +2813,7 @@ async function handleChatTurn(
       safety_classification: "none",
       safety_outcome: { layer: "none", outcome: "allow", flagged: false, violation: null, semantic_verdict: "not_run" },
     });
-    const rowId = await releaseClaimOnFailure(() => recordTurn(ctx.tenantId, notebookId, {
+    const rowId = await releaseClaimOnFailure(() => persistTurn({
       ownerUserId: ctx.userId, threadId, clientRequestId, claimToken: requestClaimToken,
       question: message, answerStatus: "answered", answerText: responseText, enabledSourceDocIds: docIds,
       evidence: [], model: null, basis: null, ...assetSnapshot,
@@ -2883,7 +2914,7 @@ async function handleChatTurn(
   // judged on its own words (subjectOutOfReach, manual-rag.ts).
   let subjectQueries: string[] = [];
   let subjectOutOfReach = false;
-  if (notebookRetrieval) {
+  if (notebookRetrieval && !studioArtifact) {
     try {
       for (const limit of SUBJECT_READ_STEPS) {
         // Under a selected component only the questions asked under this
@@ -4169,7 +4200,7 @@ async function handleChatTurn(
     );
     stopGateSpan.end();
     const stopPersistSpan = startStage("turn.persist");
-    const stopTurnRowId = await releaseClaimOnFailure(() => recordTurn(ctx.tenantId, notebookId, {
+    const stopTurnRowId = await releaseClaimOnFailure(() => persistTurn({
       ownerUserId: ctx.userId,
       threadId,
       clientRequestId,
@@ -4437,7 +4468,7 @@ async function handleChatTurn(
     );
     gateAnswerGateSpan.end();
     const gatePersistSpan = startStage("turn.persist");
-    const gateTurnRowId = await releaseClaimOnFailure(() => recordTurn(ctx.tenantId, notebookId, {
+    const gateTurnRowId = await releaseClaimOnFailure(() => persistTurn({
       // 086: the owner is the authenticated technician (session), never the body.
       ownerUserId: ctx.userId,
       threadId,
@@ -5642,7 +5673,7 @@ async function handleChatTurn(
         const stoppedPersistSpan = startStage("turn.persist");
         let stoppedTurnRowId: string | null = null;
         try {
-          stoppedTurnRowId = await recordTurn(ctx.tenantId, notebookId, {
+          stoppedTurnRowId = await persistTurn({
             // 086: the owner is the authenticated technician (session), never the body.
             ownerUserId: ctx.userId,
             threadId,
@@ -6764,7 +6795,7 @@ async function handleChatTurn(
                 basis: "workspace_evidence",
                 label: priorLookRows.length > 0 && !lookRow
                   ? "Grounded in a photo attached earlier in this conversation — an unconfirmed reading."
-                  : "Grounded in the attached photo — an unconfirmed reading.",
+                  : ATTACHED_PHOTO_READING_LABEL,
               }
             : {
                 kind: "evidence",
@@ -6816,6 +6847,11 @@ async function handleChatTurn(
         );
       }
 
+      const photoReadingBasis: PhotoReadingBasisEntry[] =
+        answerStatus === "answered" && !outputRejected && evidenceFrame.basis === "workspace_evidence"
+          ? [{ kind: "photo_reading_basis", label: evidenceFrame.label }]
+          : [];
+
       // Complete the durable turn before touching the response controller.
       // Cancellation during the semantic judge closes that controller; a
       // later enqueue may throw, but terminal truth must already be replayable.
@@ -6833,7 +6869,9 @@ async function handleChatTurn(
       // nothing for a decision that never reached history).
       let historyRecorded = false;
       try {
-        finalTurnRowId = await recordTurn(ctx.tenantId, notebookId, {
+        finalTurnRowId = studioArtifact
+          ? null
+          : await recordTurn(ctx.tenantId, notebookId, {
           ownerUserId: ctx.userId,
           threadId,
           clientRequestId,
@@ -6857,7 +6895,7 @@ async function handleChatTurn(
                   ...(visualEntry ? [visualEntry] : []),
                   ...proposalEntries,
                 ]
-              : [...incidentEntries, ...hazardEntries, ...(hygieneFailure !== null ? [{ kind: "output_hygiene_failure", code: hygieneFailure.endsWith("draft_marker") ? "draft_marker" : "unexpected_script" } satisfies OutputHygieneFailureEntry] : []), ...(manualSafetyEntry ? [manualSafetyEntry] : []), ...emittedCitations, ...(machineEntry ? [machineEntry] : []), ...(visualEntry ? [visualEntry] : []), ...disputeEntries, ...componentEntries, ...proposalEntries, ...(observedPersistEntry ? [observedPersistEntry] : []), ...(weakEntry ? [weakEntry] : [])]
+              : [...incidentEntries, ...hazardEntries, ...(hygieneFailure !== null ? [{ kind: "output_hygiene_failure", code: hygieneFailure.endsWith("draft_marker") ? "draft_marker" : "unexpected_script" } satisfies OutputHygieneFailureEntry] : []), ...(manualSafetyEntry ? [manualSafetyEntry] : []), ...emittedCitations, ...(machineEntry ? [machineEntry] : []), ...(visualEntry ? [visualEntry] : []), ...photoReadingBasis, ...disputeEntries, ...componentEntries, ...proposalEntries, ...(observedPersistEntry ? [observedPersistEntry] : []), ...(weakEntry ? [weakEntry] : [])]
             // Not served: the technician's own photo still stays on their saved
             // question (#4289 F4); hydration shows no observation on a failed answer.
             : [...incidentEntries, ...hazardEntries, ...emittedCitations, ...disputeEntries, ...componentEntries, ...proposalEntries, ...(visualEntry ? [visualEntry] : []), ...providerFailureEntries],
@@ -6865,7 +6903,7 @@ async function handleChatTurn(
           basis: served ? (outputRejected?.kind === "unsafe_answer" || outputRejected?.kind === "output_hygiene" ? null : evidenceFrame.basis) : null,
           ...assetSnapshot,
         });
-        historyRecorded = true;
+        historyRecorded = !studioArtifact;
       } catch (err) {
         console.error("[notebook-chat] recordTurn failed:", err instanceof Error ? err.message : err);
         setSpanAttrs({ "mira.persist.outcome": "failed", "mira.persist.error_code": "record_turn_failed" }, finalPersistSpan);

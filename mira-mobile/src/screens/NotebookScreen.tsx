@@ -43,7 +43,7 @@ import { AnswerMarkdown } from "./AnswerMarkdown";
 import { createSubmitGuard, deleteFailureMessage } from "../lib/notebook-delete";
 import { isTruncatedTurn, normalizeCitations, type ChatCitation, type ChatTurn } from "../lib/sse";
 import {
-  photoCapturedLabel,
+  photoTimingLabel,
   visualCardTitle,
   visualObservationEntries,
   type VisualObservationEntry,
@@ -72,6 +72,9 @@ import { canCancelChatTransport } from "../lib/chat-transport-presentation";
 import { Loading, Empty, ErrorState, load, type Loadable } from "./common";
 import { dropPersistedLiveTurns } from "../unified/live-turn-reconcile";
 import { useThreadSync } from "../unified/use-thread-sync";
+import { NativeLookPicker } from "../factorylm-ui/sensor/NativeLookPicker";
+import { isTurnCompatibleWithMachine } from "../factorylm-ui/passdown/ShiftPassdown";
+import { useUnifiedNotebookTools } from "../factorylm-ui/studio/UnifiedNotebookTools";
 
 type Panel = "sources" | "chat" | "studio";
 
@@ -246,11 +249,53 @@ export function NotebookScreen({
   const preferredChatSurface = useChatUiChoice(chatV2Available);
   const chatSurface = chromeless && unifiedShell ? "unified" : preferredChatSurface;
   const chatV2 = chatSurface === null ? null : chatSurface === "v2";
+  const readyNotebook = detail.state === "ready" ? detail.data.notebook : null;
+  const readySources = detail.state === "ready" ? detail.data.sources : [];
+  const readyPhotos = detail.state === "ready" ? (detail.data.photos ?? []) : [];
+  const readyScope = enabledDocIds(readySources.filter(canBeChatSource));
+  const boundAsset = readyNotebook?.asset;
+  const passdownBinding = boundAsset ? JSON.stringify([boundAsset.entityId, boundAsset.confirmedAt]) : null;
+  const expectedAssetEntityId = boundAsset?.entityId ?? null;
 
   const openSensor = (start: "menu" | "read-scan" = "menu") => {
     setSensorStart(start);
     setSensorOpen(true);
   };
+
+  const unifiedTools = useUnifiedNotebookTools({
+    enabled: chatSurface === "unified",
+    notebookId: readyNotebook?.id,
+    machineName: readyNotebook?.displayName,
+    assetBinding: passdownBinding,
+    expectedAssetEntityId,
+    studioScope: readyScope,
+    onCitation: setViewCitation,
+    onOpenSensor: () => openSensor(),
+    getPassdownInput: () => {
+      const latestSaved = turns.filter((turn) => turn.answerStatus === "answered").at(-1);
+      const saved = isTurnCompatibleWithMachine(latestSaved, expectedAssetEntityId) ? latestSaved : undefined;
+      const live = liveTurns.filter((turn) => turn.a.status === "answered" && !turn.a.identityDisputed).at(-1);
+      const pictured = new Set([
+        ...(live?.a.visualEvidence ?? visualObservationEntries(saved?.evidence)).map((photo) => photo.fileId),
+        lastLook?.result.fileId,
+      ]);
+      const attachedPhotoIds = readyPhotos
+        .filter((photo) => pictured.has(photo.fileId))
+        .map((photo) => photo.fileId);
+      return {
+        symptom: live?.q ?? saved?.question,
+        attachedPhotoIds,
+        sourceTurnId: !live && saved?.id ? saved.id : null,
+      };
+    },
+    renderSourcePreview: (page) => (
+      <FilePreview
+        fileId={page.fileId}
+        filename={page.filename ?? "OEM manual"}
+        page={page.page}
+      />
+    ),
+  });
 
   // Sheets/dialogs no longer appear here: every open transient surface
   // registers in lib/transient-layer.ts, and the app-level backButton listener
@@ -982,6 +1027,7 @@ export function NotebookScreen({
           }
           suggestChips={() => QUICK_STARTS.map((text, index) => ({ id: `quick-${index}`, text }))}
           host={unifiedShell}
+          headerActions={unifiedTools.headerActions}
           meta={{
             notebookId: notebook.id,
             threadId: `notebook-${notebook.id}:thread-${threadId ?? "legacy"}`,
@@ -1318,6 +1364,7 @@ export function NotebookScreen({
           onCitation={setViewCitation}
         />
       )}
+      {unifiedTools.surfaces}
 
       {viewCitation && (
         <Sheet
@@ -1472,7 +1519,7 @@ export function NotebookScreen({
         <Sheet label={openPhoto.filename ?? "Photo"} onClose={() => setOpenPhoto(null)}>
           <h3>{openPhoto.filename ?? "Photo"}</h3>
           <div className="meta" style={{ marginBottom: 10 }}>
-            {photoCapturedLabel(openPhoto.createdAt ?? openPhoto.linkedAt)}
+            {photoTimingLabel(openPhoto.createdAt)}
           </div>
           {/* The SAME viewer a source uses — bytes fetched with the session
               (requestBinary), rendered in-app. No second viewer. */}
@@ -1519,6 +1566,7 @@ export function NotebookScreen({
         <SensorSheet
           threadId={threadId}
           notebook={notebook}
+          photos={photos}
           onClose={() => setSensorOpen(false)}
           onChanged={refresh}
           onOpenNotebook={(nid) => {
@@ -1535,6 +1583,11 @@ export function NotebookScreen({
           onLook={setLastLook}
           initialMode={sensorStart === "read-scan" ? "read" : undefined}
           initialReadState={sensorStart === "read-scan" ? "scan" : undefined}
+          renderNativeLookPicker={
+            chatSurface === "unified" && canPickNatively()
+              ? (onPhoto) => <NativeLookPicker onPhoto={onPhoto} />
+              : undefined
+          }
           onAsk={(question, evidence) => {
             // One conversation (§2.3): the observation goes through the same
             // send path as the composer — same scope, same history, same route.
@@ -1584,7 +1637,7 @@ function NotebookPhotos({
           <SourceThumb fileId={p.fileId} />
           <div className="grow">
             <div className="title">{p.filename ?? "Photo"}</div>
-            <div className="meta">{photoCapturedLabel(p.createdAt ?? p.linkedAt)}</div>
+            <div className="meta">{photoTimingLabel(p.createdAt)}</div>
           </div>
           <button
             className="detach row-action"
@@ -1600,10 +1653,9 @@ function NotebookPhotos({
 }
 
 /** Sensor LOOK in the conversation (§4.5, S5 D3): the persisted
- *  `{kind:"visual_observation"}` entries render as a "Visual observation ·
- *  Photo captured · HH:MM:SS" card with the parked photo's thumbnail
- *  (`SourceThumb`, never a markdown <img>). Not a citation, not a chip, and
- *  never part of the basis. No entry, no card. */
+ *  `{kind:"visual_observation"}` entries render the saved photo's timestamp
+ *  with its thumbnail via `SourceThumb`. The photo card provides context
+ *  separately from citations and basis. */
 function VisualEvidenceCards({ entries }: { entries: VisualObservationEntry[] }) {
   if (entries.length === 0) return null;
   return (

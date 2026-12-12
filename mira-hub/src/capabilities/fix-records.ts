@@ -15,6 +15,9 @@
 import { createHash } from "node:crypto";
 import { withTenantContext } from "@/lib/tenant-context";
 import { enqueueFixRecordedEvent, type EnqueueResult } from "@/capabilities/cmms-dispatch";
+import type { FixCitedPage, FixDraftCorrection, FixEvidence, FixVerificationStatus } from "./fix-records/evidence";
+
+export type { FixCitedPage, FixDraftCorrection, FixEvidence, FixVerificationStatus } from "./fix-records/evidence";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -25,29 +28,6 @@ const VERIFICATION_NOTE_MAX = 1000;
 const MAX_CITED_PAGES = 12;
 const MAX_PHOTO_IDS = 8;
 const MAX_CORRECTIONS = 10;
-
-export type FixVerificationStatus = "unverified" | "pending_verification" | "verified";
-
-export type FixCitedPage = {
-  fileId: string;
-  page: number;
-  docId?: string | null;
-  filename?: string | null;
-  printedLabel?: string | null;
-  openedAt?: string | null;
-  provenance: "page_opened";
-};
-
-export type FixEvidence = {
-  citedPages: FixCitedPage[];
-  photoFileIds: string[];
-};
-
-export type FixDraftCorrection = {
-  field: string;
-  draftValue: string;
-  approvedValue: string;
-};
 
 export type FixRecord = {
   id: string;
@@ -78,6 +58,11 @@ export type ValidatedFixInput = {
    *  and an unkeyed save would have no way to be deduplicated. */
   clientRequestId: string;
   recordMode?: "direct_passdown";
+  /** Optional server-enforced machine binding precondition captured when a
+   *  passdown draft opened (B13 F3): `null` asserts unbound, a string asserts
+   *  that exact confirmed equipment_entity_id, `undefined` preserves legacy
+   *  callers that do not send a binding precondition. */
+  expectedAssetEntityId?: string | null;
   evidence?: FixEvidence;
   verificationStatus?: FixVerificationStatus;
   verificationNote?: string | null;
@@ -254,6 +239,21 @@ export function validateFixInput(body: unknown): ValidateFixInputResult {
     }
   }
 
+  let expectedAssetEntityId: string | null | undefined;
+  if (b.expectedAssetEntityId !== undefined) {
+    if (b.expectedAssetEntityId === null) {
+      expectedAssetEntityId = null;
+    } else if (typeof b.expectedAssetEntityId !== "string") {
+      return { ok: false, error: "invalid_expected_asset_entity_id" };
+    } else {
+      const trimmed = b.expectedAssetEntityId.trim();
+      if (!trimmed || trimmed.length > 128) {
+        return { ok: false, error: "invalid_expected_asset_entity_id" };
+      }
+      expectedAssetEntityId = trimmed;
+    }
+  }
+
   const value: ValidatedFixInput = {
     symptom,
     fix,
@@ -261,6 +261,7 @@ export function validateFixInput(body: unknown): ValidateFixInputResult {
     sourceTurnId,
     clientRequestId,
     ...(directPassdown ? { recordMode: "direct_passdown" as const } : {}),
+    ...(expectedAssetEntityId !== undefined ? { expectedAssetEntityId } : {}),
     ...(evidence !== undefined ? { evidence } : {}),
     ...(verificationStatus !== undefined ? { verificationStatus } : {}),
     ...(verificationNote !== undefined ? { verificationNote } : {}),

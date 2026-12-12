@@ -18,7 +18,10 @@ class ResizeObserverStub {
 if (!("scrollTo" in Element.prototype)) {
   Object.defineProperty(Element.prototype, "scrollTo", { value: () => {}, writable: true });
 }
-import { cleanup, fireEvent, render, screen, act } from "@testing-library/react";
+if (!("scrollIntoView" in Element.prototype)) {
+  Object.defineProperty(Element.prototype, "scrollIntoView", { value: () => {}, writable: true });
+}
+import { cleanup, fireEvent, render, screen, act, within } from "@testing-library/react";
 
 vi.mock("@capacitor/core", () => ({
   Capacitor: { isNativePlatform: () => false, convertFileSrc: (p: string) => p },
@@ -430,6 +433,145 @@ describe("NotebookScreen composer", () => {
     expect(newProject.disabled).toBe(false);
     fireEvent.click(newProject);
     expect(onCreateProject).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens Sensor, the cited Studio generator, and Shift Passdown from the native notebook bar", async () => {
+    getNotebookDetail.mockResolvedValue({
+      ...detail(),
+      sources: [{ docId: "oem-doc", status: "materialized", enabledByDefault: true, matchState: "verified" }],
+      turns: [{ id: "turn-1", question: "The drive trips on startup", answerStatus: "answered", answerText: "Check the fault history." }],
+    });
+    askNotebook.mockResolvedValue({
+      answer: "| Spec | Value |\n| --- | --- |\n| GS10 model | GS11N [1] |",
+      citations: [{ citationId: "1", sourceTitle: "GS10 manual", page: 139 }],
+      status: "answered",
+    });
+    render(
+      <NotebookScreen
+        id="nb1"
+        threadId="thread-one"
+        backRef={{ current: null }}
+        onExit={() => {}}
+        chromeless
+        unifiedShell={{ projects: [], machines: [], onOpenItem: () => {} }}
+      />,
+    );
+
+    const bar = within(await screen.findByRole("banner"));
+    fireEvent.click(bar.getByRole("button", { name: "Sensor" }));
+    const sensor = screen.getByRole("dialog", { name: "Sensor" });
+    expect(within(sensor).getByRole("button", { name: /^LOOK/ })).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    fireEvent.click(bar.getByRole("button", { name: "Studio" }));
+    const studio = screen.getByRole("dialog", { name: "Studio" });
+    fireEvent.click(within(studio).getByRole("button", { name: /Spec & parts table/ }));
+    const table = await within(studio).findByRole("table");
+    expect(within(table).getByRole("cell", { name: /GS11N/ })).toBeTruthy();
+    expect(within(studio).getByRole("button", { name: /1 · GS10 manual/ })).toBeTruthy();
+    expect(askNotebook).toHaveBeenCalledOnce();
+    expect(askNotebook).toHaveBeenCalledWith("nb1", expect.stringContaining("citing each row"), ["oem-doc"], { mode: "studio" });
+    fireEvent.click(within(studio).getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog", { name: "Studio" })).toBeNull();
+
+    fireEvent.click(bar.getByRole("button", { name: "Shift Passdown" }));
+    const passdown = screen.getByRole("dialog", { name: "Approve shift passdown" });
+    expect(within(passdown).getByRole("textbox", { name: /Problem \/ symptom/ })).toHaveProperty("value", "The drive trips on startup");
+    expect(within(passdown).getByRole("button", { name: "Approve & save passdown" })).toHaveProperty("disabled", true);
+    fireEvent.click(within(passdown).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog", { name: "Approve shift passdown" })).toBeNull();
+  });
+
+  it("B13 R2 F1: classic NotebookScreen retains original div Studio tiles and { threadId } while unified uses CanonicalStudioPanel", async () => {
+    getNotebookDetail.mockResolvedValue({
+      ...detail(),
+      sources: [{ docId: "oem-doc", status: "materialized", enabledByDefault: true, matchState: "verified" }],
+      turns: [],
+    });
+    askNotebook.mockResolvedValue({
+      answer: "| Spec | Value |\n| --- | --- |\n| Torque | 12 Nm [1] |",
+      citations: [{ citationId: "1", sourceTitle: "GS10 manual", page: 44 }],
+      status: "answered",
+    });
+
+    // 1. Classic NotebookScreen: original <div> tiles + { threadId } request wiring.
+    const classic = render(
+      <NotebookScreen
+        id="nb1"
+        threadId="thread-one"
+        backRef={{ current: null }}
+        onExit={() => {}}
+      />,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "More options" }));
+    fireEvent.click(screen.getByRole("button", { name: /Studio/ }));
+    expect(screen.queryByRole("button", { name: /Spec & parts table/ })).toBeNull();
+    const classicTileTitle = screen.getByText("Spec & parts table");
+    expect(classicTileTitle.closest("button")).toBeNull();
+    fireEvent.click(classicTileTitle);
+    expect(await screen.findByRole("table")).toBeTruthy();
+    expect(screen.getByText(/grounded in your sources/)).toBeTruthy();
+    expect(askNotebook).toHaveBeenLastCalledWith("nb1", expect.stringContaining("citing each row"), ["oem-doc"], { threadId: "thread-one" });
+    classic.unmount();
+
+    // 2. Unified NotebookScreen: CanonicalStudioPanel <button> tiles + { mode: "studio" }.
+    askNotebook.mockClear();
+    render(
+      <NotebookScreen
+        id="nb1"
+        threadId="thread-one"
+        backRef={{ current: null }}
+        onExit={() => {}}
+        chromeless
+        unifiedShell={{ projects: [], machines: [], onOpenItem: () => {} }}
+      />,
+    );
+    const bar = within(await screen.findByRole("banner"));
+    fireEvent.click(bar.getByRole("button", { name: "Studio" }));
+    const studioDialog = screen.getByRole("dialog", { name: "Studio" });
+    fireEvent.click(within(studioDialog).getByRole("button", { name: /Spec & parts table/ }));
+    expect(await within(studioDialog).findByRole("table")).toBeTruthy();
+    expect(askNotebook).toHaveBeenLastCalledWith("nb1", expect.stringContaining("citing each row"), ["oem-doc"], { mode: "studio" });
+  });
+
+  it("B13 R2 F6: ignores an earlier machine's answer when opening Shift Passdown after a rebind to confirmed machine B", async () => {
+    getNotebookDetail.mockResolvedValue({
+      ...detail(),
+      notebook: {
+        ...detail().notebook,
+        displayName: "Pump B",
+        asset: { entityId: "asset-B", name: "Pump B", confirmedAt: "2026-12-10T00:00:00Z" },
+      },
+      photos: [{ fileId: "photo-old-a", filename: "old-machine.jpg", mimeType: "image/jpeg", sizeBytes: 1200, createdAt: null, linkedAt: null }],
+      turns: [
+        {
+          id: "turn-from-a",
+          question: "Old question for Machine A",
+          answerStatus: "answered",
+          answerText: "Machine A answer.",
+          equipmentEntityId: "asset-A",
+          evidence: [{ kind: "visual_observation", fileId: "photo-old-a", filename: "old-machine.jpg", reading: "F004" }],
+        },
+      ],
+    });
+    render(
+      <NotebookScreen
+        id="nb1"
+        threadId="thread-one"
+        backRef={{ current: null }}
+        onExit={() => {}}
+        chromeless
+        unifiedShell={{ projects: [], machines: [], onOpenItem: () => {} }}
+      />,
+    );
+
+    const bar = within(await screen.findByRole("banner"));
+    fireEvent.click(bar.getByRole("button", { name: "Shift Passdown" }));
+    const passdown = screen.getByRole("dialog", { name: "Approve shift passdown" });
+    // Symptom must NOT pull Machine A's question, no old photo attached, and not linked to turn-from-a.
+    expect(within(passdown).getByRole("textbox", { name: /Problem \/ symptom/ })).toHaveProperty("value", "Shift work on Pump B");
+    expect(within(passdown).queryByText(/Job photos attached/)).toBeNull();
+    expect(within(passdown).queryByText(/Linked to latest answer/)).toBeNull();
   });
 
   it("detail-error boundary keeps '← Notebooks' in the classic host", async () => {

@@ -88,6 +88,7 @@ vi.mock("../../unified/attachments", async (importOriginal) => {
 
 import { UnifiedChat } from "../UnifiedChat";
 import type { NotebookServerTurn } from "../../api/resources";
+import { photoTimingLabel } from "../../lib/sensor";
 
 const { keepRequest } = vi.hoisted(() => ({ keepRequest: vi.fn(async () => ({ data: { observationId: "obs-1", text: "-F53.3 /150", reviewed: false } })) }));
 vi.mock("../../api/client", async (importOriginal) => ({
@@ -105,7 +106,10 @@ const PROPOSAL_TURN: NotebookServerTurn = {
   basis: null,
 };
 
-function mount(onSend: (text: string, evidence?: unknown, scope?: readonly string[]) => void) {
+function mount(
+  onSend: (text: string, evidence?: unknown, scope?: readonly string[]) => void,
+  turns: NotebookServerTurn[] = [PROPOSAL_TURN],
+) {
   // The StrictMode wrapper is the whole point of this file: `main.tsx`
   // renders the real app inside it, so a component that only works OUTSIDE
   // StrictMode is not actually proven to work in the dev build technicians
@@ -113,7 +117,7 @@ function mount(onSend: (text: string, evidence?: unknown, scope?: readonly strin
   return render(
     <React.StrictMode>
       <UnifiedChat
-        turns={[PROPOSAL_TURN]}
+        turns={turns}
         liveTurns={[]}
         pending={null}
         busy={false}
@@ -236,6 +240,17 @@ describe("UnifiedChat — a confirm finishing after unmount never restarts follo
 
 
 describe("Keep photo conversation scope", () => {
+  it("labels a reopened photo's server clock as saved and leaves the original capture unknown", async () => {
+    const savedAt = "2026-10-23T00:00:00Z";
+    mount(vi.fn(), [{
+      id: "photo-turn", question: "Read this", answerStatus: "answered", answerText: "A drive display.",
+      evidence: [{ kind: "visual_observation", fileId: "photo-1", capturedAt: savedAt, provenance: "phone_photo" }],
+      basis: null,
+    }]);
+    expect(await screen.findByText(photoTimingLabel(savedAt))).toBeTruthy();
+    expect(screen.queryByText("Captured", { exact: true })).toBeNull();
+  });
+
   it.each([null, undefined, "thread-1"])("sends explicit scope for attachment thread %s", async (attachmentThreadId) => {
     keepRequest.mockClear();
     render(<UnifiedChat

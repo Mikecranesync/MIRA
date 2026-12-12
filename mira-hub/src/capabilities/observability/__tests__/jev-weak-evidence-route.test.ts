@@ -72,7 +72,7 @@ describe("weak-evidence badge — placement in the chat route", () => {
 
   it("changes the caption to the weak-evidence label, and nothing else about the evidence frame's basis", () => {
     only(/evidenceFrame\.label = WEAK_EVIDENCE_LABEL;/, "the caption swap");
-    expect(src).not.toMatch(/evidenceFrame\.basis\s*=/);
+    expect(src).not.toMatch(/evidenceFrame\.basis\s*=(?!=)/);
   });
 
   it("marks the live answered status frame only through the decision", () => {
@@ -103,7 +103,7 @@ describe("weak-evidence badge — replay", () => {
   });
 
   it("replays the same caption the live stream showed", () => {
-    only(/label: weakEvidence \? WEAK_EVIDENCE_LABEL : replayBasisLabel\(basis\),/, "the replay caption");
+    only(/label: weakEvidence \? WEAK_EVIDENCE_LABEL : photoReadingLabel \?\? replayBasisLabel\(basis\),/, "the replay caption");
     expect(WEAK_EVIDENCE_LABEL.length).toBeGreaterThan(0);
   });
 
