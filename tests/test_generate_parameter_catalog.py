@@ -100,7 +100,7 @@ def _create_fixture_db(path: Path) -> Path:
                 f"4-{i}",
                 "COPYRIGHTED_EXCERPT_MUST_NOT_LEAK",
                 "manual_cited",
-                "param:accel_time_1" if i == 1 else "",
+                "param:accel_time_1" if i in (1, 3) else "",
             ),
         )
     conn.execute(
@@ -142,7 +142,7 @@ def _create_fixture_db(path: Path) -> Path:
                 "PowerFlex 525",
                 "parameter",
                 code,
-                f"Accel Parameter {i}",
+                "Accel Time 1" if i == 1 else f"Accel Parameter {i}",
                 "",
                 str(70 + i),
                 "",
@@ -151,20 +151,33 @@ def _create_fixture_db(path: Path) -> Path:
                 "param:accel_time_1" if i == 1 else "",
             ),
         )
-    conn.execute(
+    conn.executemany(
         "INSERT INTO concept_mappings (concept_id, doc_id, series, item_id, code, title, page_ref, excerpt, provenance_tier) "
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (
-            "param:accel_time_1",
-            "powerflex_525",
-            "PowerFlex 525",
-            1,
-            "P101",
-            "Accel Time 1",
-            "p. 71",
-            "SECRET",
-            "manual_cited",
-        ),
+        [
+            (
+                "param:accel_time_1",
+                "powerflex_525",
+                "PowerFlex 525",
+                1,
+                "P099",
+                "Accel Time 1",
+                "p. 70",
+                "SECRET",
+                "manual_cited",
+            ),
+            (
+                "param:accel_time_1",
+                "powerflex_525",
+                "PowerFlex 525",
+                1,
+                "P101",
+                "Accel Time 1",
+                "p. 71",
+                "SECRET",
+                "manual_cited",
+            ),
+        ],
     )
 
     # 3. Thin pack (DANFOSS-FC51 with 4 params — must be excluded)
@@ -214,10 +227,13 @@ def test_parameter_catalog_clean_room_equivalents_and_anti_thin(tmp_path):
     assert p1["conceptId"] == "param:accel_time_1"
     assert p1["equivalents"][0]["slug"] == "powerflex-525"
     assert p1["equivalents"][0]["href"] == "/parameters/powerflex-525#param-p101"
+    assert p1["equivalents"][0]["pageRef"] == "PDF p. 71"
     p2 = gs4["parameters"][1]
     assert p2["name"] == "Parameter P01.02"
     assert p2["range"] is p2["defaultValue"] is p2["units"] is None
     assert p2["pageRef"] == "p. 4-2"
+    assert "equivalents" not in gs4["parameters"][2]
+    assert "conceptId" not in gs4["parameters"][2]
 
     # Missing range/default falls back cleanly to OEM page pointer
     pf = guides[1]

@@ -63,9 +63,14 @@ describe("Universal Parameter Lookup catalog & SEO gates (PR 5B-1)", () => {
         expect(param.pageRef).not.toContain("9902");
         expect(param.pageRef).not.toContain("2203");
         if (param.equivalents?.length) {
-          equivCount += 1;
           for (const eq of param.equivalents) {
-            expect(PARAMETER_GUIDE_BY_PATH.has(`/parameters/${eq.slug}`)).toBe(true);
+            equivCount += 1;
+            const [path, anchor] = eq.href.split("#");
+            expect(path).toBe(`/parameters/${eq.slug}`);
+            const target = PARAMETER_GUIDE_BY_PATH.get(path)?.parameters.find((entry) => entry.anchor === anchor);
+            expect(target?.conceptId).toBe(param.conceptId);
+            expect(target?.code).toBe(eq.code);
+            expect(target?.pageRef).toBe(eq.pageRef);
           }
         }
       }

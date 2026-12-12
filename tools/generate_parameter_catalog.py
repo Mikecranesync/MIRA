@@ -25,6 +25,11 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+if __package__:
+    from .generate_oem_mapping_checks import supports_oem_concept
+else:
+    from generate_oem_mapping_checks import supports_oem_concept
+
 DEFAULT_DB = Path("/Users/charlienode/factorylm/tools/colab/results/mira_offline_packs.db")
 DEFAULT_OUT = (
     Path(__file__).resolve().parents[1] / "mira-web/src/factorylm-ui/pack-parameters.generated.json"
@@ -576,40 +581,28 @@ def generate_parameter_catalog(
         except sqlite3.OperationalError:
             pass
 
-        # Map (doc_id, code_lower) -> concept_id AND concept_id -> list of equivalents
+        # Keep cited concept associations whose labels agree with the concept.
         doc_code_concept: dict[tuple[str, str], str] = {}
-        concept_to_models: dict[str, list[dict[str, str]]] = {}
         try:
             for r in conn.execute(
                 """
-                SELECT cm.concept_id, cm.doc_id, cm.code, cm.page_ref
+                SELECT cm.concept_id, cm.doc_id, cm.code, cm.title
                 FROM concept_mappings AS cm
                 JOIN canonical_concepts AS c ON c.concept_id = cm.concept_id
                 WHERE c.kind = 'parameter' AND nullif(trim(cm.code), '') IS NOT NULL
+                  AND cm.provenance_tier = 'manual_cited'
                 ORDER BY cm.id
                 """
             ):
                 doc_id = r["doc_id"]
-                meta = CANONICAL_PARAM_META.get(doc_id)
-                if not meta:
+                if doc_id not in CANONICAL_PARAM_META:
                     continue
                 code_clean = _CODE_CLEAN_RE.sub("", (r["code"] or "").strip())[:32].strip()
                 if not code_clean:
                     continue
                 cid = r["concept_id"]
-                doc_code_concept.setdefault((doc_id, code_clean.lower()), cid)
-                existing_slugs = {e["slug"] for e in concept_to_models.get(cid, [])}
-                if meta.slug not in existing_slugs:
-                    concept_to_models.setdefault(cid, []).append(
-                        {
-                            "slug": meta.slug,
-                            "manufacturer": meta.manufacturer,
-                            "exactModel": meta.exact_model,
-                            "code": code_clean,
-                            "pageRef": _clean_text(r["page_ref"] or "", max_len=24),
-                            "href": f"/parameters/{meta.slug}#param-{_slugify_anchor(code_clean)}",
-                        }
-                    )
+                if supports_oem_concept(cid, r["title"]):
+                    doc_code_concept.setdefault((doc_id, code_clean.lower()), cid)
         except sqlite3.OperationalError:
             pass
 
@@ -665,9 +658,15 @@ def generate_parameter_catalog(
 
                 rng, dfl, units = _parse_structured_fields(r["body"])
                 cid = doc_code_concept.get((doc_id, code_val.lower()))
+                if cid and not supports_oem_concept(cid, r["title"]):
+                    cid = None
                 if not cid and r["concepts"]:
                     for tok in str(r["concepts"]).split():
-                        if tok.startswith("param:") and tok in concepts:
+                        if (
+                            tok.startswith("param:")
+                            and tok in concepts
+                            and supports_oem_concept(tok, r["title"])
+                        ):
                             cid = tok
                             break
                 concept_label = concepts.get(cid) if cid else None
@@ -758,18 +757,29 @@ def generate_parameter_catalog(
         guides = [item[1] for item in candidates_by_slug.values()]
         guides.sort(key=lambda g: (g["manufacturer"].lower(), g["exactModel"].lower()))
 
-        # Second pass: attach cross-vendor equivalents ONLY to models published in this catalog
-        # so every equivalent link is guaranteed live (0 broken internal links).
-        published_slugs = {g["slug"] for g in guides}
+        # Index only published rows so every equivalent points to a real cited anchor.
+        published_equivalents: dict[str, dict[str, dict[str, str]]] = {}
+        for guide in guides:
+            for entry in guide["parameters"]:
+                if cid := entry.get("conceptId"):
+                    published_equivalents.setdefault(cid, {}).setdefault(
+                        guide["slug"],
+                        {
+                            "slug": guide["slug"],
+                            "manufacturer": guide["manufacturer"],
+                            "exactModel": guide["exactModel"],
+                            "code": entry["code"],
+                            "pageRef": entry["pageRef"],
+                            "href": f"{guide['path']}#{entry['anchor']}",
+                        },
+                    )
         for g in guides:
             for entry in g["parameters"]:
                 cid = entry.get("conceptId")
                 if not cid:
                     continue
                 equivs = [
-                    eq
-                    for eq in concept_to_models.get(cid, [])
-                    if eq["slug"] != g["slug"] and eq["slug"] in published_slugs
+                    eq for slug, eq in published_equivalents[cid].items() if slug != g["slug"]
                 ][:4]
                 if equivs:
                     entry["equivalents"] = equivs
