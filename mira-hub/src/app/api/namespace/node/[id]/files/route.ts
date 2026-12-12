@@ -5,7 +5,7 @@ import { withTenantContext } from "@/lib/tenant-context";
 import { ingestPdfToNode, ingestTextToNode, deleteOrphanNodeIngest } from "@/lib/node-knowledge-ingest";
 import { findDuplicateUpload } from "@/lib/uploads";
 import pool from "@/lib/db";
-import { PDF_PROBE_BYTES, storedFileIsPdf, type IngestRecord } from "@/capabilities/stored-pdf";
+import { PDF_PROBE_BYTES, storedFileIsPdf, type IngestLookup, type IngestRecord } from "@/capabilities/stored-pdf";
 import { MAX_UPLOAD_BYTES, MAX_UPLOAD_MB } from "@/lib/config";
 import {
   parkOrReuseFile,
@@ -203,9 +203,12 @@ export async function GET(
     // #6515/#6516: the ingest record (incoming name and type) of each indexed
     // file's document, which says whether it was read as a PDF. hub_uploads has
     // no grant for the tenant role, so this runs on the owner pool with an
-    // explicit tenant predicate. A failed read marks no indexed file as a PDF
-    // (the panel checks again on its next poll) and never breaks the list.
+    // explicit tenant predicate. A failed read never breaks the list.
+    // #6520: it never answers either. An indexed file then reports pdf null
+    // (unknown), so pending-manual recovery reports a failed check and keeps
+    // the manual pending, instead of reading "not a PDF" and hiding it.
     const ingestRecords = new Map<string, IngestRecord>();
+    let lookupFailed = false;
     const uploadIds = [...parkedUploadIds] as string[];
     if (uploadIds.length > 0) {
       try {
@@ -218,9 +221,16 @@ export async function GET(
         );
         for (const row of r.rows) ingestRecords.set(row.id, { filename: row.filename, mimeType: row.mime_type });
       } catch (err) {
-        console.warn("[api/namespace/node/:id/files] ingest record lookup skipped", err);
+        console.warn("[api/namespace/node/:id/files] ingest record lookup failed", err);
+        lookupFailed = true;
       }
     }
+    // #6521: a file whose document was deleted keeps a stale upload_id (no
+    // foreign key). Its bytes are not read here: recovery could only offer a
+    // document that no longer exists, so it is listed as not a PDF. The byte
+    // route still serves it by its bytes.
+    const ingestOf = (uploadId: string): IngestLookup =>
+      lookupFailed ? "failed" : ingestRecords.get(uploadId) ?? "missing";
 
     // Strip the internal join key and byte slices before responding.
     const direct = files.map((f) => ({
@@ -236,7 +246,7 @@ export async function GET(
         mimeType: f.mime_type,
         filename: f.filename,
         indexed: f.upload_id !== null,
-        ingest: f.upload_id ? ingestRecords.get(f.upload_id) ?? null : null,
+        ingest: f.upload_id ? ingestOf(f.upload_id) : null,
         head: f.pdf_head,
         tail: f.pdf_tail,
       }),
