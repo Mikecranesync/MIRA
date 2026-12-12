@@ -446,6 +446,18 @@ jobs:
         # clarification invariants. Hermetic, no LLM, runs in <1s.
         run: pytest tests/bot_regression.py -v
 
+      - name: MCP OEM pack & profile guard tests (run by name)
+        # mira-mcp/tests/ is outside mira-core/ and mira-bots/, so the steps above
+        # never collect it. Hermetic (stdlib + packages/mira-safety-guard), <1s.
+        run: |
+          set -euo pipefail
+          PYTHONPATH=mira-mcp:packages/mira-safety-guard/python \
+            pytest mira-mcp/tests/test_oem_pack_tools.py -v
+          PYTHONPATH=mira-mcp:packages/mira-safety-guard/python \
+            pytest "mira-mcp/tests/test_oem_pack_tools.py::test_external_readonly_profile_hides_ops_and_write_tools" \
+            --collect-only -q > /dev/null \
+            || { echo "::error::MCP OEM pack guard test not collected — it is not gating anything"; exit 1; }
+
       - name: Golden-case harvester (flywheel Phase 4a)
         # Pure core of tools/harvest_golden_cases.py — renders corrected
         # conversation_eval rows into paste-ready bot_regression GOLDEN_CASES.
@@ -1570,7 +1582,7 @@ jobs:
       - name: Build mira-mcp
         run: |
           docker buildx build \
-            -f mira-mcp/Dockerfile mira-mcp/ \
+            -f mira-mcp/Dockerfile . \
             --cache-from type=gha,scope=mira-mcp \
             --cache-to type=gha,mode=max,scope=mira-mcp \
             -t mira-mcp:scan --load

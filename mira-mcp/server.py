@@ -11,6 +11,7 @@ import httpx as _httpx
 from cmms.atlas import AtlasCMMS
 from cmms.factory import create_cmms_adapter
 from fastmcp import FastMCP
+from mcp_profile import make_tool_registrar
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 from tenant_resolver import resolve_atlas_creds
@@ -68,6 +69,7 @@ if not MCP_REST_API_KEY:
 # Transport (host/port/SSE) is configured in run_http_async below.
 # The former `description=` kwarg is dropped — metadata lives in tool docstrings.
 mcp = FastMCP("mira-mcp")
+_mcp_tool = make_tool_registrar(mcp)
 
 
 def _ensure_schema():
@@ -157,7 +159,7 @@ def _equipment_type_from_name(filename: str) -> str:
     return stem[:40] or "general"
 
 
-@mcp.tool
+@_mcp_tool
 def get_equipment_status(equipment_id: str = "") -> dict:
     """Get current status of equipment. Pass equipment_id to filter, or omit for all."""
     db = _get_db()
@@ -220,7 +222,7 @@ def _conveyor_events_as_faults(db) -> list:
         return []  # bench-only table absent in most deployments
 
 
-@mcp.tool
+@_mcp_tool
 def list_active_faults() -> dict:
     """List all currently active faults across all equipment.
 
@@ -239,7 +241,7 @@ def list_active_faults() -> dict:
     return {"active_faults": rows}
 
 
-@mcp.tool
+@_mcp_tool
 def get_fault_history(equipment_id: str = "", limit: int = 50) -> dict:
     """Get fault history. Optionally filter by equipment_id. Returns most recent first."""
     db = _get_db()
@@ -267,7 +269,7 @@ def get_fault_history(equipment_id: str = "", limit: int = 50) -> dict:
     return {"fault_history": rows, "viking_context": context_chunks}
 
 
-@mcp.tool
+@_mcp_tool
 def get_maintenance_notes(
     equipment_id: str = "", category: str = "", limit: int = 50
 ) -> list[dict]:
@@ -296,7 +298,7 @@ def get_maintenance_notes(
 # ── Diagnostic Case Recording (always-on, writes to internal Atlas store) ──
 
 
-@mcp.tool
+@_mcp_tool
 async def diagnostic_record_case(
     title: str,
     description: str,
@@ -327,7 +329,7 @@ async def diagnostic_record_case(
 # ── External CMMS Tools (write to customer's MaintainX/Limble/UpKeep) ──
 
 
-@mcp.tool
+@_mcp_tool
 async def cmms_write_work_order(
     title: str,
     description: str,
@@ -357,7 +359,7 @@ async def cmms_write_work_order(
     )
 
 
-@mcp.tool
+@_mcp_tool
 async def cmms_create_work_order(
     title: str,
     description: str,
@@ -379,7 +381,7 @@ async def cmms_create_work_order(
     return await diagnostic_record_case(title, description, priority, asset_id, category)
 
 
-@mcp.tool
+@_mcp_tool
 async def cmms_list_work_orders(status: str = "", limit: int = 20) -> dict:
     """List work orders. Uses external CMMS if configured, otherwise internal store."""
     adapter = _cmms or _atlas_internal
@@ -389,7 +391,7 @@ async def cmms_list_work_orders(status: str = "", limit: int = 20) -> dict:
     return {"work_orders": orders, "count": len(orders)}
 
 
-@mcp.tool
+@_mcp_tool
 async def cmms_complete_work_order(work_order_id: int, feedback: str = "") -> dict:
     """Mark a work order as complete. Uses external CMMS if configured, otherwise internal store."""
     adapter = _cmms or _atlas_internal
@@ -398,7 +400,7 @@ async def cmms_complete_work_order(work_order_id: int, feedback: str = "") -> di
     return await adapter.complete_work_order(str(work_order_id), feedback)
 
 
-@mcp.tool
+@_mcp_tool
 async def cmms_list_assets(limit: int = 50) -> dict:
     """List equipment assets. Uses external CMMS if configured, otherwise internal store."""
     adapter = _cmms or _atlas_internal
@@ -408,7 +410,7 @@ async def cmms_list_assets(limit: int = 50) -> dict:
     return {"assets": assets, "count": len(assets)}
 
 
-@mcp.tool
+@_mcp_tool
 async def cmms_get_asset(asset_id: int) -> dict:
     """Get details for a specific asset. Uses external CMMS if configured, otherwise internal store."""
     adapter = _cmms or _atlas_internal
@@ -417,7 +419,7 @@ async def cmms_get_asset(asset_id: int) -> dict:
     return await adapter.get_asset(str(asset_id))
 
 
-@mcp.tool
+@_mcp_tool
 async def cmms_list_pm_schedules(asset_id: int = 0, limit: int = 20) -> dict:
     """List preventive maintenance schedules. Uses external CMMS if configured, otherwise internal store."""
     adapter = _cmms or _atlas_internal
@@ -430,7 +432,7 @@ async def cmms_list_pm_schedules(asset_id: int = 0, limit: int = 20) -> dict:
     return {"pm_schedules": schedules, "count": len(schedules)}
 
 
-@mcp.tool
+@_mcp_tool
 async def cmms_health() -> dict:
     """Check CMMS API connectivity. Reports both internal and external status."""
     result = {}
@@ -445,7 +447,7 @@ async def cmms_health() -> dict:
     return result
 
 
-@mcp.tool
+@_mcp_tool
 async def create_asset_from_nameplate(
     tenant_id: str,
     manufacturer: str,
@@ -592,7 +594,7 @@ def _pipeline_headers() -> dict:
     return h
 
 
-@mcp.tool
+@_mcp_tool
 async def run_kb_builder() -> dict:
     """Run the KB Builder agent to detect under-covered manufacturers and trigger documentation crawls.
 
@@ -612,7 +614,7 @@ async def run_kb_builder() -> dict:
         return {"error": str(exc), "agent": "kb_builder"}
 
 
-@mcp.tool
+@_mcp_tool
 async def run_prompt_optimizer() -> dict:
     """Run the Prompt Optimizer agent to detect eval failure clusters and propose prompt improvements.
 
@@ -632,7 +634,7 @@ async def run_prompt_optimizer() -> dict:
         return {"error": str(exc), "agent": "prompt_optimizer"}
 
 
-@mcp.tool
+@_mcp_tool
 async def run_infra_guardian() -> dict:
     """Run the Infrastructure Guardian agent to check VPS service health and auto-restart failures.
 
@@ -652,7 +654,7 @@ async def run_infra_guardian() -> dict:
         return {"error": str(exc), "agent": "infra_guardian"}
 
 
-@mcp.tool
+@_mcp_tool
 async def get_agent_status() -> dict:
     """Get the current status and recent run history for all autonomous MIRA agents.
 
@@ -677,7 +679,7 @@ async def get_agent_status() -> dict:
 # external agents, Claude Desktop). All require INTERNAL_KG_API_KEY.
 
 
-@mcp.tool
+@_mcp_tool
 def kg_maintenance_context(
     tenant_id: str,
     equipment_entity_id: str = "",
@@ -717,7 +719,7 @@ def kg_maintenance_context(
         return {"ok": False, "error": str(exc)}
 
 
-@mcp.tool
+@_mcp_tool
 def kg_impact_analysis(tenant_id: str, entity_id: str) -> dict:
     """Walk `feeds` forward from this entity and return downstream nodes,
     blocked lines, and partially-impacted lines (those with an alternate feed).
@@ -731,7 +733,7 @@ def kg_impact_analysis(tenant_id: str, entity_id: str) -> dict:
         return {"ok": False, "error": str(exc)}
 
 
-@mcp.tool
+@_mcp_tool
 def kg_root_cause_chain(tenant_id: str, fault_entity_id: str) -> dict:
     """Walk `caused_by` from a fault entity and return the cause chain plus
     sibling alternates from prior conversations. `fault_entity_id` is the
@@ -745,7 +747,7 @@ def kg_root_cause_chain(tenant_id: str, fault_entity_id: str) -> dict:
         return {"ok": False, "error": str(exc)}
 
 
-@mcp.tool
+@_mcp_tool
 def kg_traverse_chain(
     tenant_id: str,
     start_entity_id: str,
@@ -775,7 +777,7 @@ def kg_traverse_chain(
         return {"ok": False, "error": str(exc)}
 
 
-@mcp.tool
+@_mcp_tool
 def kg_flag_pm_mismatches(
     tenant_id: str,
     lookback_days: int = 365,
@@ -800,7 +802,7 @@ def kg_flag_pm_mismatches(
         return {"ok": False, "error": str(exc)}
 
 
-@mcp.tool
+@_mcp_tool
 def mira_browse_namespace(tenant_id: str, uns_path: str, limit: int = 100) -> dict:
     """Browse the UNS tree under an ltree path. Returns the descendant
     entities (`<@` ltree query) so the caller can render a tree view or
@@ -829,7 +831,7 @@ def mira_browse_namespace(tenant_id: str, uns_path: str, limit: int = 100) -> di
         return {"ok": False, "error": str(exc)}
 
 
-@mcp.tool
+@_mcp_tool
 def mira_get_equipment(
     tenant_id: str,
     uns_path: str = "",
@@ -864,7 +866,7 @@ def mira_get_equipment(
         return {"ok": False, "error": str(exc)}
 
 
-@mcp.tool
+@_mcp_tool
 def kg_extract_schematic(
     image_path: str,
     parent_equipment_id: str = "",
@@ -898,6 +900,74 @@ def kg_extract_schematic(
         drawing_ref=drawing_ref or None,
     )
     return {"ok": True, "result": payload}
+
+
+@_mcp_tool
+def lookup_oem_fault(
+    query: str,
+    manufacturer: str = "",
+    model: str = "",
+    code: str = "",
+    limit: int = 5,
+) -> dict:
+    """Look up cite-verified OEM fault codes and corrective actions (read-only).
+
+    Runs OSHA 1910.147 / NFPA 70E / fuel-gas safety screening before reading the
+    canonical OEM pack database. Returns structured equipment facts and exact PDF
+    page references (omitting verbatim OEM prose under ``external_readonly``), or
+    ``status="not_found"`` when no grounded entry exists.
+    """
+    from oem_pack_store import lookup_oem_fault as _lookup_oem_fault
+
+    return _lookup_oem_fault(
+        query=query,
+        manufacturer=manufacturer,
+        model=model,
+        code=code,
+        limit=limit,
+    )
+
+
+@_mcp_tool
+def lookup_oem_spec(
+    query: str,
+    manufacturer: str = "",
+    model: str = "",
+    limit: int = 5,
+) -> dict:
+    """Look up cite-verified OEM technical specs, ratings, and commissioning parameters (read-only).
+
+    Screens safety hazards first, then searches the canonical OEM pack database
+    for environmental specs, bus limits, and parameters with exact PDF page citations.
+    """
+    from oem_pack_store import lookup_oem_spec as _lookup_oem_spec
+
+    return _lookup_oem_spec(
+        query=query,
+        manufacturer=manufacturer,
+        model=model,
+        limit=limit,
+    )
+
+
+@_mcp_tool
+def swap_equipment_crosswalk(
+    source_model: str,
+    target_model: str,
+    code: str = "",
+) -> dict:
+    """Translate equivalent fault codes and commissioning parameters between two OEM models (read-only).
+
+    Uses MIRA's canonical Rosetta Stone concept graph to map parameters and faults
+    across vendors (e.g. PowerFlex 525 -> GS10) with cited page references on both sides.
+    """
+    from oem_pack_store import swap_equipment_crosswalk as _swap_equipment_crosswalk
+
+    return _swap_equipment_crosswalk(
+        source_model=source_model,
+        target_model=target_model,
+        code=code,
+    )
 
 
 if __name__ == "__main__":
