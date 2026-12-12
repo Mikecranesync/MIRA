@@ -361,6 +361,9 @@ export async function readNotebookStream(
       // continue to discard citations, basis, machine/visual evidence, and
       // follow-ups from the interrupted result.
       safetyNotice: out.safetyNotice,
+      // #6240 R1 F2: the energized directive is a warning, not an evidence claim, so it rides a
+      // throwing interruption too. Without it a reset after the warning frame loses the warning.
+      hazardNotice: out.hazardNotice,
     });
   }
   // Thrown outside the read loop on purpose: it is a refused request, not an

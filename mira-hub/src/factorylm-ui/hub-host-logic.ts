@@ -50,8 +50,9 @@ export type CompatibleStreamResult = StreamResult & { statusMessage?: string | n
 
 /**
  * Sanitize a throwing stream abort into the only state a stopped shell turn
- * may retain: partial text plus an already-received authoritative Safety STOP.
- * Every evidence claim is reset explicitly.
+ * may retain: partial text, an already-received authoritative Safety STOP, and
+ * an already-received energized directive (#6240 R1 F2). Every evidence claim
+ * is reset explicitly.
  */
 export function stoppedStreamResult(err: unknown): CompatibleStreamResult {
   const interrupted = err && typeof err === "object" ? err as Record<string, unknown> : {};
@@ -65,9 +66,9 @@ export function stoppedStreamResult(err: unknown): CompatibleStreamResult {
     machineEvidence: null,
     visualEvidence: null,
     safetyNotice: isSafetyNoticeEntry(interrupted.safetyNotice) ? interrupted.safetyNotice : null,
-    // An interrupted stream keeps no evidence claim; the directive rides the
-    // evidence frame, so it is not carried through a throwing abort (#3841).
-    hazardNotice: null,
+    // #6240 R1 F2: the directive rides the evidence frame but is a warning, not
+    // an evidence claim, so an interrupted turn keeps the one it received.
+    hazardNotice: isSafetyNoticeEntry(interrupted.hazardNotice) ? interrupted.hazardNotice : null,
     sawStatus: false,
   };
 }
@@ -80,7 +81,28 @@ export function retainedStreamInterruption(
 ): { result: CompatibleStreamResult; stopped: boolean } | null {
   const result = stoppedStreamResult(err);
   const stopped = isAbortError(err);
-  return stopped || result.safetyNotice ? { result, stopped } : null;
+  return stopped || result.safetyNotice || result.hazardNotice ? { result, stopped } : null;
+}
+
+/** What keeps an interrupted exchange on screen: answer text, a hard stop, or
+ *  the energized directive (#6240 R1 F2: a warning-only exchange is kept). */
+export function interruptionHasContent(
+  result: Pick<CompatibleStreamResult, "content" | "safetyNotice" | "hazardNotice">,
+): boolean {
+  return Boolean(result.content || result.safetyNotice || result.hazardNotice);
+}
+
+/** A read that ended without throwing: the result the live turn shows, whether
+ *  it is a technician Stop, and whether the exchange is kept. */
+export function settledStreamExit(
+  result: CompatibleStreamResult,
+  aborted: boolean,
+): { observed: CompatibleStreamResult; stopped: boolean; retain: boolean } {
+  const stopped = !result.sawStatus && aborted;
+  const observed = stopped
+    ? stoppedStreamResult({ partial: result.content, safetyNotice: result.safetyNotice, hazardNotice: result.hazardNotice })
+    : result;
+  return { observed, stopped, retain: observed.sawStatus || interruptionHasContent(observed) };
 }
 
 /**

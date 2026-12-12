@@ -129,7 +129,9 @@ import {
   type EquipmentOffer,
   type PickOrigin,
   openThreadAction,
+  interruptionHasContent,
   retainedStreamInterruption,
+  settledStreamExit,
   stoppedStreamResult,
   searchForSelection,
   selectionFromSearch,
@@ -1027,7 +1029,7 @@ export function HubShellHost() {
     const settleExplicitStop = (result: CompatibleStreamResult) => {
       // A posted conversation can be saved even if Stop precedes any answer
       // text. Keep it reachable while the notebook list catches up.
-      if (ownsAttempt() && (responseStarted || result.content || result.safetyNotice)) retainExchange(result, true);
+      if (ownsAttempt() && (responseStarted || interruptionHasContent(result))) retainExchange(result, true);
       settleRetry();
       if (ownsVisibleSend()) {
         setLive((cur) => (cur?.id === id ? { ...cur, content: result.content, result, stopped: true } : cur));
@@ -1112,15 +1114,13 @@ export function HubShellHost() {
       }));
       // Both readers end with the stream; the finished answer carries its label.
       if (componentRead) await componentRead;
-      const stopped = !result.sawStatus && ctrl.signal.aborted;
-      const observed = stopped
-        ? stoppedStreamResult({ partial: result.content, safetyNotice: result.safetyNotice })
-        : result;
+      const exit = settledStreamExit(result, ctrl.signal.aborted);
+      const { observed, stopped } = exit;
       if (stopped && explicitStops.current.has(ctrl)) {
         settleExplicitStop(observed);
         return;
       }
-      if (ownsAttempt() && (observed.sawStatus || observed.content || observed.safetyNotice)) retainExchange(observed, stopped);
+      if (ownsAttempt() && exit.retain) retainExchange(observed, stopped);
       if (!result.sawStatus) {
         if (ownsAttempt()) {
           dispatch({
@@ -1174,7 +1174,7 @@ export function HubShellHost() {
         return;
       }
       const retained = rejectionStatus === undefined ? retainedStreamInterruption(interruption) : null;
-      if (retained && (retained.result.safetyNotice || retained.result.content)) {
+      if (retained && interruptionHasContent(retained.result)) {
         retainExchange(retained.result, retained.stopped);
       }
       if (!ownsVisibleSend()) {
