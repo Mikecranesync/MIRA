@@ -1070,6 +1070,10 @@ jobs:
         # env-coupled mira-hub guard, fail-closed manifest verification, and pinned action SHAs.
         run: pytest tests/test_rc_images.py tests/test_publish_rc_service.py tests/test_next_version.py -v
 
+      - name: DORA release scorecard tests
+        # tools/release/scorecard.py — pure stdlib DORA + WIP scorecard generator.
+        run: pytest tests/test_release_scorecard.py -v
+
   simlab-gate:
     name: SimLab Grader Gate
     runs-on: ubuntu-latest
