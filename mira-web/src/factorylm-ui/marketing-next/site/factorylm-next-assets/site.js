@@ -92,7 +92,8 @@
     var tracked = false;
 
     function applyFilter() {
-      var q = (input ? input.value.slice(0, 160) : '').trim().toLowerCase();
+      var maxLength = input && input.maxLength > 0 ? input.maxLength : 160;
+      var q = (input ? input.value.slice(0, maxLength) : '').trim().toLowerCase();
       var tokens = q ? q.split(/\s+/) : [];
       var shown = 0;
       items.forEach(function (el) {
