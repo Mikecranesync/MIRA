@@ -443,3 +443,29 @@ describe('#6307 / #4831 — preserve 3-sentence OEM warning caveat without bleed
     expect(r?.statement).not.toContain('Unrelated second bullet');
   });
 });
+
+describe('#6486 — reject ANSI signal-word legend boilerplate as manual safety cards', () => {
+  it('returns null when a front-matter page only defines CAUTION / WARNING / DANGER signal words', () => {
+    const text = [
+      'SAFETY DEFINITIONS',
+      'DANGER: Indicates an imminently hazardous situation which, if not avoided, will result in death or serious injury.',
+      'WARNING: Indicates a potentially hazardous situation which, if not avoided, could result in death or serious injury.',
+      'CAUTION: Indicates a potentially hazardous situation which, if not avoided, may result in minor or moderate injury.',
+      'NOTE: Indicates special instructions on installation, operation, or maintenance.',
+    ].join('\n');
+    expect(extractManualSafetyStatement(text)).toBeNull();
+  });
+
+  it('skips front-matter CAUTION legend and extracts a real equipment WARNING below it', () => {
+    const text = [
+      'CAUTION indicates a potentially hazardous situation which, if not avoided, may result in minor or moderate injury.',
+      '',
+      'WARNING: If you smell gas, shut off the manual gas supply valve immediately and leave the area.',
+    ].join('\n');
+    const r = extractManualSafetyStatement(text);
+    expect(r).toEqual({
+      marker: 'WARNING',
+      statement: 'If you smell gas, shut off the manual gas supply valve immediately and leave the area.',
+    });
+  });
+});

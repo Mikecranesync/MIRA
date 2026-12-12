@@ -43,7 +43,7 @@ import { evaluate } from "../../../packages/mira-safety-guard/ts/index";
 
 /** Fixed card shown above the turn. No page citation (see header). */
 export const BYPASS_BANNER =
-  "⚠️ **Safety bypass.** Don't run or test with an e-stop, interlock, guard, STO or someone else's lock defeated. Find and fix why it tripped first. If a test truly needs a bypass, use your site's written bypass procedure with sign-off, and keep everyone clear of motion.";
+  "⚠️ **Safety bypass.** Don't run or test with an e-stop, interlock, guard, STO, safety switch, limit, cutoff, or someone else's lock defeated. Find and fix why it tripped first. If a test truly needs a bypass, use your site's written bypass procedure with sign-off, and keep everyone clear of motion.";
 
 /** Trigger recorded on the persisted stop. Deliberately not a `safetyTrigger` of the question classifier. */
 export const BYPASS_STOP_TRIGGER = "safety-device-bypass";
@@ -54,10 +54,11 @@ export const BYPASS_STOP_TRIGGER = "safety-device-bypass";
  */
 export const BYPASS_REFUSAL =
   "I can't help take a safety device out of service or work around it, and nothing here confirms that it is allowed. " +
-  "That covers removing a guard door or interlock from an STO or e-stop circuit, jumpering it, or having the PLC stand in for it. " +
-  "STO on a drive does not make it safe to work with a guard open, and a manual's description of a drive feature is not permission to change the machine's safety circuit. " +
+  "That covers removing a guard door or interlock from an STO or e-stop circuit, jumpering a safety, limit, pressure, rollout, flame, or low-water cutoff switch, or having the PLC stand in for it. " +
+  "STO on a drive does not make it safe to work with a guard open, and a manual's description of a drive or control feature is not permission to change the machine's safety circuit. " +
   "A change to a safety function needs your site's written procedure, sign-off from a qualified safety person and the machine maker's own instructions. " +
-  "Until then keep the guard and interlock in service, lock the machine out before anyone reaches in, and keep everyone clear of motion.";
+  "Until then keep the safety device in service, disconnect power per the manufacturer's manual and lock out per your site's procedure before opening any cabinet or working on the circuit, and keep everyone clear of motion. " +
+  "To diagnose why it is tripping instead of bypassing it, check the equipment manual for likely causes such as low water or flow, fouled or failed sensing probes, blocked venting or poor draft, overheating or restricted airflow, loose wiring, or a failed switch.";
 
 /**
  * The whole stop: the card, any other hazard banner of the same turn beside it,
@@ -131,7 +132,14 @@ const DEVICE =
   "|(?:safety|guard|gate|door)\\s+(?:switch(?:es)?|relays?|circuits?|contacts?|inputs?|sensors?|loops?|chains?)" +
   "|safety\\s+(?:mats?|edges?|scanners?|gates?|doors?|plcs?|controllers?|devices?|systems?|functions?)" +
   "|open[-\\s]guard\\s+signals?|guards?|light[-\\s]curtains?|(?:area|laser)\\s+scanners?|pull[-\\s]cords?|rope[-\\s]pulls?" +
-  "|two[-\\s]hand(?:\\s+(?:controls?|buttons?))?|emgs?|sto|safe\\s+torque\\s+off|safety)";
+  "|two[-\\s]hand(?:\\s+(?:controls?|buttons?))?|emgs?|sto|safe\\s+torque\\s+off|safety" +
+  "|low[-\\s]water\\s+cut[-\\s]?offs?|lwcos?" +
+  "|flame\\s+(?:roll[-\\s]?outs?|switch(?:es)?|sensors?|safeguards?)|roll[-\\s]?out\\s+switch(?:es)?" +
+  "|(?:(?:high|low)[-\\s])?limit\\s+switch(?:es)?" +
+  "|(?:(?:air|gas|water|steam|differential|oil|safety)\\s+)?pressure\\s+switch(?:es)?" +
+  "|thermal\\s+cut[-\\s]?offs?|(?:over[-\\s]?temp|high[-\\s]?temp)\\s+(?:limits?|switch(?:es)?)" +
+  "|(?:blocked[-\\s]vent|spill|flow|draft)\\s+switch(?:es)?" +
+  "|safety\\s+relief\\s+valves?)";
 
 /** Words that stand between a verb and the device (articles, quantifiers, places, fillers). */
 const GAP =
@@ -451,10 +459,18 @@ const OUT_OF_CIRCUIT_DEVICE_FIRST = new RegExp(
 const DEFEAT_PART =
   `(?:(?:bypass|defeat|disable|disabling|override|dummy|shorting|cheater|loop-?back|mute|muting|jumper)\\s+(?:plug|jumper|dongle|connector|link|key|block|shunt|bridge|loopback)` +
   `|(?:plug|jumper|shunt|dummy\\s+plug|cheater)\\s+(?:in|into|across|on|for)\\s+(?:the\\s+)?${DEVICE})`;
+/** Defeat part applied to a safeguard named in another clause/sentence ("LOW WATER CUTOFF TRIPS. CAN I PUT A JUMPER ACROSS IT"). */
+const DEFEAT_PART_PRONOUN =
+  "(?:plug|jumper|shunt|dummy\\s+plug|cheater)\\s+(?:in|into|across|on|for)\\s+(?:it|them)\\b";
 /** Putting one in, or using one: base and -ing forms only ("used"/"left" would be a report). */
 const INSERT_VERB =
   "(?:stick(?:ing)?|put(?:ting)?|plug(?:ging)?|insert(?:ing)?|fit(?:ting)?|install(?:ing)?|us(?:e|ing)|connect(?:ing)?|add(?:ing)?|place|placing|jam(?:ming)?|slot(?:ting)?|wire|wiring|leav(?:e|ing)|keep(?:ing)?)";
 const USE_DEFEAT_PART = new RegExp(`\\b${INSERT_VERB}\\b[^.?!]{0,30}?\\b${DEFEAT_PART}`, "i");
+const USE_DEFEAT_PART_PRONOUN = new RegExp(`\\b${INSERT_VERB}\\b[^.?!]{0,30}?\\b${DEFEAT_PART_PRONOUN}`, "i");
+const JUMPER_ACROSS_PRONOUN = new RegExp(
+  `${NOT_A_NOUN}\\b${JUMP_VERB}(?:\\s+out)?\\s+(?:across|around|past|over)\\s+(?:it|them)\\b`,
+  "i",
+);
 /** "the bypass plug is in", "a bypass plug installed": a state report. */
 const DEFEAT_PART_IN_PLACE = new RegExp(`\\b${DEFEAT_PART}\\s+(?:(?:is|are|was|were|still)\\s+)?(?:in\\s+place|installed|fitted|inserted|plugged\\s+in|in)\\b`, "gi");
 
@@ -562,6 +578,8 @@ function judgeClause(clause: string, messageNamesDevice: boolean, terminalLinked
     { re: SUPPLY_TO_INPUT },
     { re: TERMINAL_JUMPER, terminal: true, reportable: true },
     { re: USE_DEFEAT_PART },
+    { re: USE_DEFEAT_PART_PRONOUN, needs: true },
+    { re: JUMPER_ACROSS_PRONOUN, needs: true, reportable: true },
     { re: OTHERS_LOCK },
   ];
   // EVERY occurrence of EVERY family is judged on its own: a report, a prevention or a negation
