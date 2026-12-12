@@ -6,12 +6,13 @@ import { cascadeComplete, type CascadeMessage } from "@/lib/llm/cascade";
 import {
   retrieveManualChunks,
   buildGroundedContext,
-  displayPage,
+  chunksToSources,
   isRefusalAnswer,
   withUngroundedNotice,
   type ManualChunk,
   type ManualSource,
 } from "@/lib/manual-rag";
+import { lookupOemPackItems, oemPackItemsToManualChunks } from "@/capabilities/oem-pack-lookup";
 import { stripConflictingVendors } from "@/lib/vendor-relevance";
 import {
   flagDirectiveFor, matchActiveSafetyIncidents, matchSafetyStop, safetyFlagHeaders, withSafetyFlag,
@@ -185,6 +186,24 @@ export async function POST(req: Request) {
     // Continue — the model can still refuse with no context.
   }
 
+  // Fallback to the compiled ALLDATA OEM pack catalog (migration 121) when
+  // `knowledge_entries` has no matching chunks yet. Fail-open if unmigrated.
+  if (chunks.length === 0) {
+    try {
+      const packItems = await withTenantContext(quickstartTenantId(), async (client) =>
+        lookupOemPackItems(client, searchQuery, {
+          manufacturer,
+          limit: 6,
+        }),
+      );
+      if (packItems.length > 0) {
+        chunks = oemPackItemsToManualChunks(packItems);
+      }
+    } catch (err) {
+      console.error("[quickstart/ask] oem pack lookup failed:", err);
+    }
+  }
+
   // Cross-vendor conflict strip (mirrors rag_worker.CROSS_VENDOR_FILTER): the
   // tenant-only / OR fallback in retrieveManualChunks can surface a chunk from
   // the wrong manufacturer (e.g. a Siemens chunk for a Danfoss question). Drop
@@ -274,10 +293,12 @@ export async function POST(req: Request) {
     );
   }
 
-  // Ship only the sources the answer actually cited: a general-guidance answer
-  // must not arrive with six unrelated source cards (the #1875 contradiction,
-  // generalized now that the route answers instead of refusing).
-  const availableCitations = chunks.map((_, i) => ({ citationId: String(i + 1) }));
+  // Ship only the sources the answer actually cited using the same canonical
+  // source numbering as `buildGroundedContext` (F11): two manuals on the same
+  // page get distinct numbers, and two excerpts from the same manual+page share
+  // one number.
+  const allSources = chunksToSources(chunks);
+  const availableCitations = allSources.map((s) => ({ citationId: String(s.index) }));
   const refused = isRefusalAnswer(answerText) || refusalVerdict(answerText, {
     docGrounded: chunks.length > 0,
     citations: availableCitations,
@@ -287,15 +308,7 @@ export async function POST(req: Request) {
   );
   const citations: ManualSource[] = refused
     ? []
-    : chunks.map((c, i) => ({
-        index: i + 1,
-        title: [c.manufacturer, c.modelNumber].filter(Boolean).join(" ") || c.title,
-        url: c.sourceUrl || null,
-        // #2910: suppress a page label when it's actually the chunk ordinal
-        // (legacy ingest mis-stamp) so we never show an impossible page like p.1254.
-        page: displayPage(c),
-        verified: c.verified === true,
-      })).filter((s) => cited.has(String(s.index)));
+    : allSources.filter((s) => cited.has(String(s.index)));
 
   // Grounding-honesty floor (#4224 Defect B): an answer that cited nothing must
   // SAY it isn't grounded — like the authenticated notebook does — instead of
