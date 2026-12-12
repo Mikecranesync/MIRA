@@ -334,6 +334,7 @@ export type HubSendRecovery = {
   readonly unposted?: boolean;
   readonly bannerDismissed?: boolean;
   readonly fromReload?: boolean;
+  readonly baseTurnCount?: number;
   readonly question: string;
   readonly refusedScope?: ScopeField;
   readonly recoveryId?: string;
@@ -386,8 +387,18 @@ export type HubHostAction =
   | { readonly type: "recover-attachment-draft"; readonly threadId: string; readonly recoveryId: string; readonly text: string; readonly notice: string; readonly restoreDraft?: boolean; readonly requiredAttachmentKinds?: readonly Attachment["kind"][] }
   | { readonly type: "restore-attachment-draft"; readonly threadId: string; readonly recoveryId: string }
   | { readonly type: "clear-recovery"; readonly threadId: string; readonly recoveryId: string }
+  | { readonly type: "clear-stale-recoveries"; readonly threadId: string }
   | { readonly type: "dismiss-recovery-error"; readonly threadId: string; readonly recoveryId: string }
-  | { readonly type: "reconcile-send"; readonly threadId: string; readonly requestIds: ReadonlySet<string>; readonly replayableErrorIds?: ReadonlySet<string>; readonly confirmedThreadTitle?: string; readonly confirmed?: boolean }
+  | {
+    readonly type: "reconcile-send";
+    readonly threadId: string;
+    readonly requestIds: ReadonlySet<string>;
+    readonly replayableErrorIds?: ReadonlySet<string>;
+    readonly supersededErrorIds?: ReadonlySet<string>;
+    readonly latestCompletedTurnCount?: number;
+    readonly confirmedThreadTitle?: string;
+    readonly confirmed?: boolean;
+  }
   | { readonly type: "reconcile-notebook-list"; readonly notebooks: readonly Pick<HubNotebook, "id" | "threads">[] }
   | { readonly type: "clear-attachment-recovery"; readonly threadId: string; readonly recoveryId: string }
   | { readonly type: "dismiss-attachment-notice"; readonly threadId: string; readonly recoveryId: string }
@@ -514,11 +525,13 @@ export function hubHostReducer(state: HubShellState, action: HubHostAction): Hub
     let next = state;
     for (const recovery of state.sendRecoveryByThread?.get(action.threadId) ?? []) {
       const requestId = recovery.body.clientRequestId;
-      // A replayable saved error allows another exact POST. Detail may also
-      // still show this error while a newer attempt with the same ID settles.
-      if (recovery.unposted || !action.requestIds.has(requestId) || action.replayableErrorIds?.has(requestId)) continue;
+      const superseded = Boolean(action.supersededErrorIds?.has(requestId)) ||
+        (recovery.baseTurnCount !== undefined && (action.latestCompletedTurnCount ?? 0) > recovery.baseTurnCount);
+      // A replayable saved error allows another exact POST unless a newer turn
+      // in the same thread has already completed (#6438, #6473).
+      if (!superseded && (recovery.unposted || !action.requestIds.has(requestId) || action.replayableErrorIds?.has(requestId))) continue;
       next = hubHostReducer(next, { type: "clear-recovery", threadId: action.threadId, recoveryId: sendRecoveryId(recovery) });
-      if (recovery.draftRevision !== undefined) {
+      if (!superseded && recovery.draftRevision !== undefined) {
         next = hubHostReducer(next, {
           type: "sent-draft", threadId: action.threadId, question: recovery.question, revision: recovery.draftRevision,
         });
@@ -531,6 +544,18 @@ export function hubHostReducer(state: HubShellState, action: HubHostAction): Hub
       return { ...next, confirmedThreadTitles };
     }
     return next;
+  }
+
+  if (action.type === "clear-stale-recoveries") {
+    const recoveries = state.sendRecoveryByThread?.get(action.threadId);
+    if (!recoveries?.length) return state;
+    const sendRecoveryByThread = new Map(state.sendRecoveryByThread);
+    sendRecoveryByThread.delete(action.threadId);
+    const next = { ...state, sendRecoveryByThread };
+    const ownsActiveError = recoveries.some((recovery) => recovery.error !== null && state.sendError === recovery.error);
+    return action.threadId === state.thread.id && ownsActiveError
+      ? shellReducer(next, { type: "set-send-error", error: null })
+      : next;
   }
 
   if (action.type === "dismiss-recovery-error") {
@@ -1202,3 +1227,118 @@ export function identityConfirmBody(proposal: IdentityProposal): Record<string, 
   if (proposal.confirmedNumber) body.confirmedNumber = proposal.confirmedNumber;
   return body;
 }
+
+type PersistedTurnLike = {
+  readonly clientRequestId?: string | null;
+  readonly answerStatus: string;
+  readonly evidence?: readonly unknown[];
+};
+
+function isCompletedPersistedTurn(row: PersistedTurnLike): boolean {
+  if (row.answerStatus !== "error") return true;
+  return Array.isArray(row.evidence) && row.evidence.some(
+    (entry) => typeof entry === "object" && entry !== null && "kind" in entry && (entry as { kind?: unknown }).kind === "safety_stop",
+  );
+}
+
+/**
+ * #6438 & #6473: an earlier failed turn in a thread is superseded as soon as a
+ * newer turn in that same thread completes (answered, insufficient_evidence, or
+ * authoritative safety_stop). Superseded errors must not reopen a stale
+ * "Couldn't reach MIRA" banner or resurface in the saved-question recovery box.
+ */
+export function supersededErrorRequestIds(turns: readonly PersistedTurnLike[]): Set<string> {
+  let lastCompletedIndex = -1;
+  for (let i = turns.length - 1; i >= 0; i--) {
+    if (isCompletedPersistedTurn(turns[i]!)) {
+      lastCompletedIndex = i;
+      break;
+    }
+  }
+  const superseded = new Set<string>();
+  if (lastCompletedIndex <= 0) return superseded;
+  for (let i = 0; i < lastCompletedIndex; i++) {
+    const row = turns[i]!;
+    if (row.clientRequestId && !isCompletedPersistedTurn(row)) {
+      superseded.add(row.clientRequestId);
+    }
+  }
+  return superseded;
+}
+
+/**
+ * #6438 & #6473: returns true when a persisted-storage pending send belongs to
+ * an older failed turn or an unposted draft from before newer completed turns.
+ */
+export function isPendingSendSuperseded(
+  recovery: HubSendRecovery,
+  turns: readonly PersistedTurnLike[],
+  saved: PersistedTurnLike | undefined,
+): boolean {
+  if (saved?.clientRequestId) {
+    return supersededErrorRequestIds(turns).has(saved.clientRequestId);
+  }
+  if (recovery.baseTurnCount === undefined || turns.length <= recovery.baseTurnCount) return false;
+  const latest = turns[turns.length - 1];
+  return latest ? isCompletedPersistedTurn(latest) : false;
+}
+
+/**
+ * #4798: tell the technician their typed next question is held until MIRA
+ * finishes answering, and that the composer button currently acts as Stop.
+ */
+export function isBusyDraftHintVisible(busy: boolean, draft: string): boolean {
+  return busy && draft.trim().length > 0;
+}
+
+/**
+ * #6509 & #4798: Hub-scoped composer polish using design tokens only (no
+ * hardcoded hex). Separates Retry/Discard recovery actions into 44px touch
+ * targets and visually distinguishes the active Stop state from Send.
+ */
+export const HUB_COMPOSER_POLISH_CSS = `
+.hub-shell-host .hub-recovery__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--fl-workspace-space-2);
+  margin-block-start: var(--fl-workspace-space-2);
+}
+.hub-shell-host .hub-recovery__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-block-size: max(2.75rem, 44px);
+  min-inline-size: max(2.75rem, 44px);
+  padding-inline: var(--fl-workspace-space-3);
+  border: 1px solid var(--fl-workspace-line);
+  border-radius: var(--fl-workspace-radius);
+  background: var(--fl-workspace-surface);
+  color: var(--fl-workspace-ink);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.hub-shell-host .hub-recovery__btn--primary {
+  border-color: var(--fl-workspace-accent);
+  background: var(--fl-workspace-accent);
+  color: var(--fl-workspace-surface);
+}
+.hub-shell-host .hub-recovery__btn--primary:hover:not(:disabled) {
+  border-color: var(--fl-workspace-accent-hover);
+  background: var(--fl-workspace-accent-hover);
+}
+.hub-shell-host .hub-recovery__btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.hub-shell-host .fl-composer__send[aria-label="Stop"] {
+  border: 2px solid var(--fl-workspace-fault);
+  background: var(--fl-workspace-fault-tint);
+  color: var(--fl-workspace-ink);
+}
+.hub-shell-host .fl-composer__send[aria-label="Stop"]:hover:not(:disabled) {
+  border-color: var(--fl-workspace-fault);
+  background: var(--fl-workspace-fault);
+  color: var(--fl-workspace-surface);
+}
+`.trim();

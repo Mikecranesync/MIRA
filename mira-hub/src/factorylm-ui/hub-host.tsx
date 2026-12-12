@@ -147,6 +147,10 @@ import {
   pendingSends,
   RELOAD_SEND_ERROR,
   identityConfirmBody,
+  HUB_COMPOSER_POLISH_CSS,
+  isBusyDraftHintVisible,
+  isPendingSendSuperseded,
+  supersededErrorRequestIds,
 } from "./hub-host-logic";
 import { trackSafetyStop, type SafetyStopTracker } from "./safety-stop-marker";
 import { resumeProjectSelection } from "./project-resume";
@@ -507,21 +511,36 @@ export function HubShellHost() {
       const threadId = shellThreadId(sel);
       const savedByRequest = terminalRowsByRequest(res.data.turns);
       const requestIds = new Set(savedByRequest.keys());
+      const supersededErrorIds = supersededErrorRequestIds(res.data.turns);
       // Match the server's claim rule: a completed error can be replayed
-      // with its original payload unless evidence records a safety stop.
+      // with its original payload unless evidence records a safety stop
+      // or a newer turn in the same thread already completed (#6438, #6473).
       const replayableErrorIds = new Set<string>();
       for (const [requestId, row] of savedByRequest) {
-        if (isReplayableSavedError(row)) {
+        if (isReplayableSavedError(row) && !supersededErrorIds.has(requestId)) {
           replayableErrorIds.add(requestId);
         }
       }
+      const latestTurn = res.data.turns[res.data.turns.length - 1];
+      const latestCompletedTurnCount = latestTurn && !isReplayableSavedError(latestTurn)
+        ? res.data.turns.length
+        : 0;
       const confirmedThreadTitle = res.data.notebook.id === sel.notebookId
         ? res.data.threads?.find((thread) => thread.notebookId === sel.notebookId && thread.id === sel.threadId)?.title.trim() ?? ""
         : undefined;
       const exchanges = retainedByThreadRef.current.get(threadId) ?? [];
       const remaining = exchanges.filter((exchange) => !savedExchangeMatches(exchange, savedByRequest.get(exchange.clientRequestId)));
       const confirmed = remaining.length !== exchanges.length;
-      dispatch({ type: "reconcile-send", threadId, requestIds, replayableErrorIds, confirmedThreadTitle, confirmed });
+      dispatch({
+        type: "reconcile-send",
+        threadId,
+        requestIds,
+        replayableErrorIds,
+        supersededErrorIds,
+        latestCompletedTurnCount,
+        confirmedThreadTitle,
+        confirmed,
+      });
       if (remaining.length !== exchanges.length) {
         const next = new Map(retainedByThreadRef.current);
         if (remaining.length) next.set(threadId, remaining);
@@ -881,7 +900,7 @@ export function HubShellHost() {
       const storage = window.localStorage;
       for (const { key, recovery } of pendingSends(storage, recoveryActor, threadId)) {
         const saved = persistedByRequest.get(recovery.body.clientRequestId);
-        if (saved && !isReplayableSavedError(saved)) {
+        if ((saved && !isReplayableSavedError(saved)) || isPendingSendSuperseded(recovery, detail.turns, saved)) {
           storage.removeItem(key);
           observedPendingSends.current.delete(key);
         } else if (!observedPendingSends.current.has(key) && !sendAttempts.current.has(threadId)) {
@@ -953,8 +972,11 @@ export function HubShellHost() {
     let pendingKey: string | undefined;
     try {
       if (recoveryActor) {
+        const baseTurnCount = selectionRef.current === sel && detailRef.current?.notebook.id === sel.notebookId
+          ? detailRef.current.turns.length
+          : 0;
         pendingKey = keepPendingSend(window.localStorage, recoveryActor, threadId, {
-          body: outBody, composition, ...attachedMeta, question, recoveryId, error: RELOAD_SEND_ERROR,
+          body: outBody, composition, ...attachedMeta, question, recoveryId, baseTurnCount, error: RELOAD_SEND_ERROR,
         });
         observedPendingSends.current.add(pendingKey);
       }
@@ -1134,6 +1156,22 @@ export function HubShellHost() {
         if (ownsVisibleSend()) void loadDetail(sel).catch(() => false);
       } else {
         settleRetry();
+        if (ownsAttempt() && result.status !== "error") {
+          dispatch({ type: "clear-stale-recoveries", threadId });
+          if (recoveryActor) {
+            try {
+              const storage = window.localStorage;
+              for (const entry of pendingSends(storage, recoveryActor, threadId)) {
+                if (entry.key !== pendingKey) {
+                  storage.removeItem(entry.key);
+                  observedPendingSends.current.delete(entry.key);
+                }
+              }
+            } catch {
+              // Storage may be blocked; in-memory recoveries were already cleared.
+            }
+          }
+        }
         setLive((cur) => (cur && cur.id === id ? null : cur));
         dropOutgoing(outgoingId);
         if (ownsVisibleSend()) {
@@ -2017,8 +2055,11 @@ export function HubShellHost() {
     );
   }
 
+  const busyDraftHint = isBusyDraftHintVisible(busy || waitingToSend, view.draft);
+
   return (
     <div className="hub-shell-host" data-testid="hub-shell" data-fl-surface="light">
+      <style>{HUB_COMPOSER_POLISH_CSS}</style>
       <NotebookActionsMenuProvider>
       <FactoryLMShell
         state={view}
@@ -2038,7 +2079,10 @@ export function HubShellHost() {
             )}
           </div>
         ) : undefined}
-        {...(heldNote || draftTargetMessage || attachmentRecoveries?.length || extraRecoveries?.length || (!busy && missingSavedExchange) || reloadRecoveryUnavailableThread === view.thread.id ? { composerAccessory: <>
+        {...(busyDraftHint || heldNote || draftTargetMessage || attachmentRecoveries?.length || extraRecoveries?.length || (!busy && missingSavedExchange) || reloadRecoveryUnavailableThread === view.thread.id ? { composerAccessory: <>
+          {busyDraftHint && <p className="fl-qtarget__browsing" role="status" aria-live="polite" data-testid="busy-draft-hint">
+            MIRA is still answering — your next question is saved here until it finishes. Tap Stop only to cancel the current answer.
+          </p>}
           {reloadRecoveryUnavailableThread === view.thread.id && <p className="fl-qtarget__browsing" role="status">
             This browser can’t recover an unfinished send after reload.
           </p>}
@@ -2048,7 +2092,9 @@ export function HubShellHost() {
               : savedTurnRefreshFailed === selection
                 ? "Couldn't load the saved turn. Refresh the conversation to try again."
                 : "The answer is ready. Refresh the conversation to load the saved answer."}</p>
-            <button type="button" onClick={refreshConfirmed}>Refresh conversation</button>
+            <div className="hub-recovery__actions">
+              <button type="button" className="hub-recovery__btn hub-recovery__btn--primary" onClick={refreshConfirmed}>Refresh conversation</button>
+            </div>
           </div>}
           {extraRecoveries?.map((recovery) => {
             const check = retryTargetCheck(recovery.refusedScope, reviewedBench);
@@ -2057,11 +2103,13 @@ export function HubShellHost() {
               {recovery.body.visualEvidence && <p>Photo kept with this question.</p>}
               {check.kind === "review" && <p>Asked about {check.review.from}. Current target is {check.review.to}.</p>}
               {recoveryBlocked && <p>{recoveryBlocked}</p>}
-              <button type="button" disabled={Boolean(recoveryBlocked) || check.kind === "loading"}
-                onClick={() => retryRecovery(recovery, check.kind === "review")}>
-                {check.kind === "review" ? "Send saved question to current target" : "Retry saved question"}
-              </button>
-              <button type="button" disabled={busy} onClick={() => discardRecovery(recovery)}>Discard saved question</button>
+              <div className="hub-recovery__actions">
+                <button type="button" className="hub-recovery__btn hub-recovery__btn--primary" disabled={Boolean(recoveryBlocked) || check.kind === "loading"}
+                  onClick={() => retryRecovery(recovery, check.kind === "review")}>
+                  {check.kind === "review" ? "Send saved question to current target" : "Retry saved question"}
+                </button>
+                <button type="button" className="hub-recovery__btn" disabled={busy} onClick={() => discardRecovery(recovery)}>Discard saved question</button>
+              </div>
             </div>;
           })}
           {draftTargetMessage && <p className="fl-qtarget__browsing" role="status">{draftTargetMessage}</p>}
@@ -2070,23 +2118,25 @@ export function HubShellHost() {
             role="group" aria-label="Interrupted attachment">
             {!recovery.noticeDismissed && <p role="status">{recovery.notice}</p>}
             {attachmentDraftRecovery !== recovery && <p aria-label="Interrupted question">{recovery.question}</p>}
-            {attachmentDraftRecovery !== recovery && <button type="button"
-              disabled={busy || Boolean(view.draft) || attachmentDraftThreads.has(state.thread.id)}
-              onClick={() => dispatch({ type: "restore-attachment-draft", threadId: state.thread.id, recoveryId: recovery.id })}>
-              Restore question
-            </button>}
-            {!recovery.noticeDismissed && <button type="button" disabled={busy}
-              onClick={() => dispatch({ type: "dismiss-attachment-notice", threadId: state.thread.id, recoveryId: recovery.id })}>
-              Dismiss attachment notice
-            </button>}
-            {attachmentDraftRecovery === recovery && <button type="button" disabled={busy}
-              onClick={() => dispatch({ type: "clear-attachment-recovery", threadId: state.thread.id, recoveryId: recovery.id })}>
-              Continue without the missing files
-            </button>}
-            <button type="button" disabled={busy || (attachmentDraftRecovery === recovery && attachmentDraftThreads.has(state.thread.id))}
-              onClick={() => dispatch({ type: "discard-attachment-question", threadId: state.thread.id, recoveryId: recovery.id })}>
-              Discard interrupted question
-            </button>
+            <div className="hub-recovery__actions">
+              {attachmentDraftRecovery !== recovery && <button type="button" className="hub-recovery__btn hub-recovery__btn--primary"
+                disabled={busy || Boolean(view.draft) || attachmentDraftThreads.has(state.thread.id)}
+                onClick={() => dispatch({ type: "restore-attachment-draft", threadId: state.thread.id, recoveryId: recovery.id })}>
+                Restore question
+              </button>}
+              {!recovery.noticeDismissed && <button type="button" className="hub-recovery__btn" disabled={busy}
+                onClick={() => dispatch({ type: "dismiss-attachment-notice", threadId: state.thread.id, recoveryId: recovery.id })}>
+                Dismiss attachment notice
+              </button>}
+              {attachmentDraftRecovery === recovery && <button type="button" className="hub-recovery__btn hub-recovery__btn--primary" disabled={busy}
+                onClick={() => dispatch({ type: "clear-attachment-recovery", threadId: state.thread.id, recoveryId: recovery.id })}>
+                Continue without the missing files
+              </button>}
+              <button type="button" className="hub-recovery__btn" disabled={busy || (attachmentDraftRecovery === recovery && attachmentDraftThreads.has(state.thread.id))}
+                onClick={() => dispatch({ type: "discard-attachment-question", threadId: state.thread.id, recoveryId: recovery.id })}>
+                Discard interrupted question
+              </button>
+            </div>
           </div>)}
         </> } : {})}
         onOpenItem={onOpenItem}
