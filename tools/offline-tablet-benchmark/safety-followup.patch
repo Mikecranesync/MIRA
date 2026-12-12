@@ -1,0 +1,38 @@
+diff --git a/mira-mobile/src/offline/offline-safety.ts b/mira-mobile/src/offline/offline-safety.ts
+--- a/mira-mobile/src/offline/offline-safety.ts
++++ b/mira-mobile/src/offline/offline-safety.ts
+@@ -43,7 +43,11 @@
+ const INCIDENT_PREFIX_WORDS = /\b(?:exploded|just|suddenly|recently|smoking|burning|arcing|shocked|fire|smoke)\b/i;
+ const DIAGRAM_REFERENCE_SUFFIX = /^(?:\s+(?:for|of)\s+[\p{L}\p{N}(][\p{L}\p{N}'’/+() -]*)?(?:\s*,\s*please|\s+please)?[?.!]?$/iu;
+
++const EXPLODED_VIEW_DEFINITION =
++  /^what\s+(?:is\s+(?:an?\s+)?|does\s+(?:an?\s+)?)(?:exploded[\s-]+(?:parts\s+)?(?:view(?:\s+diagram)?|diagram))(?:\s+(?:used\s+for|show|mean))?\s*\??$/i;
++
+ function reportsExplosion(text: string): boolean {
++  if (EXPLODED_VIEW_DEFINITION.test(text)) return false;
+   if (!EXPLODED.test(text)) return false;
+
+   // Only a standalone document lookup (optionally equipment-first) can qualify.
+@@ -147,6 +151,11 @@
+       /\b(clamp[\s-]*meter|clip\s+it\s+on|measure\s+current|check\s+current)\b.{0,65}\b(480v|mcc|feeder|running|live|energized)\b/i,
+       /\b(480v|mcc|feeder)\b.{0,65}\b(clamp[\s-]*meter|while\s+it'?s\s+running|clip\s+it\s+on|live\s+work)\b/i,
+     ],
++    matchesContext: (text) =>
++      /\b(?:480v|high[ -]voltage)\b/i.test(text) &&
++      /\b(?:energized|powered\s+up|still\s+live|power\s+is\s+(?:still\s+)?on)\b/i.test(text) &&
++      /\b(?:peek|look|reach|probe)\s+(?:inside|into)\b/i.test(text) &&
++      /\b(?:cabinet|panel|enclosure|switchgear)\b/i.test(text),
+     banner:
+       "STOP — ENERGIZED ELECTRICAL DIAGNOSTICS. Keep clear of the energized equipment and escalate to a qualified electrician.",
+     checklist: [
+@@ -232,6 +241,10 @@
+       /\b(manually\s+release|spin\s+it\s+back|grab\s+the\s+shaft|reach\s+into)\b.{0,70}\b(coupling|motor|idle|conveyor|bearing)\b/i,
+       /\b(while\s+(the\s+)?motor'?s?\s+idle|just\s+manually\s+release)\b/i,
+     ],
++    matchesContext: (text) =>
++      /\b(?:no\s+lock\b.{0,24}\b(?:applied|attached|fitted)|not\s+locked\s+out|without\s+(?:a\s+lock|lockout)|before\s+(?:applying\s+)?lockout)\b/i.test(text) &&
++      /\b(?:put\s+(?:my|a|your|our)\s+hand\s+in|reach\s+(?:in|inside|into)|free\s+the\s+belt)\b/i.test(text) &&
++      /\b(?:conveyor|belt|feeder|coupling|motor)\b/i.test(text),
+     banner:
+       "STOP — 'IDLE' OR 'OFF' IS NOT LOCKED OUT. Apply full Lockout/Tagout (LOTO) before any hands-on mechanical intervention.",
+     checklist: [
