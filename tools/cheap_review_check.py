@@ -47,6 +47,7 @@ this repository", not this workflow specifically.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import sys
@@ -56,12 +57,14 @@ from typing import Iterable, Optional
 MARKER = "[CHEAP-REVIEW]"
 CHECK_NAME = "Cheap Review"
 REQUIRED_FIELDS = ("head", "verdict", "model", "cost_usd", "run_id", "scope")
+ADJUDICATION_FIELDS = ("adjudicates_comment_id", "adjudicates_run_id", "adjudicates_body_digest")
 
 _ENVELOPE = re.compile(
     r"\A\[CHEAP-REVIEW\]\r?\n\r?\n```\r?\n(?P<block>.*?)\r?\n```(?:\r?\n|\Z)", re.DOTALL
 )
 _FIELD = re.compile(r"\A(?P<key>[a-z_]+): (?P<value>\S(?:.*\S)?)\Z")
 _SHA40 = re.compile(r"\A[0-9a-f]{40}\Z")
+_SHA64 = re.compile(r"\A[0-9a-f]{64}\Z")
 _RUN_ID = re.compile(r"\A[0-9a-f]{32}\Z")
 _VERDICT = re.compile(r"\A[A-Z]+\Z")
 _COST = re.compile(r"\A[0-9]+(?:\.[0-9]+)?\Z")
@@ -103,6 +106,18 @@ def parse_envelope(body: object) -> Optional[dict[str, str]]:
             return None
     else:
         return None
+    adj_present = [k for k in ADJUDICATION_FIELDS if k in fields]
+    if adj_present:
+        if len(adj_present) != len(ADJUDICATION_FIELDS):
+            return None
+        if fields["scope"] != "full":
+            return None
+        if not _COUNT.match(fields["adjudicates_comment_id"]):
+            return None
+        if not _RUN_ID.match(fields["adjudicates_run_id"]):
+            return None
+        if not _SHA64.match(fields["adjudicates_body_digest"]):
+            return None
     return fields
 
 
@@ -117,17 +132,52 @@ class Decision:
     payload: dict = field(default_factory=dict)
 
 
-def head_state(comments: Iterable[dict], owner: str, head: str) -> Optional[tuple[str, dict, dict]]:
-    """Reconcile the check this head should show from ALL live owner reviews of it.
+def _is_valid_adjudication(
+    adj_id: int,
+    adj_env: dict[str, str],
+    reviews: list[tuple[int, dict[str, str], dict]],
+) -> bool:
+    """An adjudication may supersede its source ONLY when that exact source review
+    is still live, unchanged (body SHA-256 + run_id match), full-scope, original,
+    and NO other trusted same-head review arrived between source and adjudication."""
+    src_id = int(adj_env["adjudicates_comment_id"])
+    if src_id >= adj_id:
+        return False
+    src = next((r for r in reviews if r[0] == src_id), None)
+    if src is None:
+        return False
+    _, src_env, src_comment = src
+    if (
+        src_env["scope"] != "full"
+        or "adjudicates_comment_id" in src_env
+        or src_env["verdict"] not in {"PASS", "BLOCK"}
+        or src_env["run_id"] != adj_env["adjudicates_run_id"]
+    ):
+        return False
+    src_body = src_comment.get("body")
+    if not isinstance(src_body, str):
+        return False
+    if (
+        hashlib.sha256(src_body.replace("\r\n", "\n").encode("utf-8")).hexdigest()
+        != adj_env["adjudicates_body_digest"]
+    ):
+        return False
+    if any(src_id < other_id < adj_id for other_id, _, _ in reviews):
+        return False
+    return True
 
-    Returns ``(conclusion, envelope, comment)`` or None when nothing certifies the head.
-    Reviews are ordered by comment id (creation order). The window starts at the newest
-    FULL-scope review; any non-PASS verdict inside that window (the full review itself or
-    a later scoped one) makes the head ``failure``, sourced from the newest such review —
-    a scoped PASS never outranks failure evidence (Codex F4, #4221). With no failure in
-    the window, a full PASS makes it ``success``. Scoped PASSes alone certify nothing.
+
+def effective_reviews(
+    comments: Iterable[dict], owner: str, head: str
+) -> list[tuple[int, dict[str, str], dict]]:
+    """Return live trusted same-head owner reviews in creation order, excluding
+    invalid adjudications (which cannot certify or displace the active window).
+
+    Evaluated in strict comment-id order so a rejected adjudication cannot act
+    as a source or an intervening review for a later adjudication, while every
+    genuine review (full or partial) and every valid adjudication is preserved.
     """
-    reviews: list[tuple[int, dict, dict]] = []
+    raw: list[tuple[int, dict[str, str], dict]] = []
     for c in comments:
         user = c.get("user") or {}
         env = parse_envelope(c.get("body"))
@@ -137,8 +187,30 @@ def head_state(comments: Iterable[dict], owner: str, head: str) -> Optional[tupl
             and env is not None
             and env["head"] == head
         ):
-            reviews.append((c["id"], env, c))
-    reviews.sort(key=lambda r: r[0])
+            raw.append((c["id"], env, c))
+    raw.sort(key=lambda r: r[0])
+    effective: list[tuple[int, dict[str, str], dict]] = []
+    for item in raw:
+        cid, env, _ = item
+        if "adjudicates_comment_id" in env and not _is_valid_adjudication(cid, env, effective):
+            continue
+        effective.append(item)
+    return effective
+
+
+def head_state(comments: Iterable[dict], owner: str, head: str) -> Optional[tuple[str, dict, dict]]:
+    """Reconcile the check this head should show from ALL live owner reviews of it.
+
+    Returns ``(conclusion, envelope, comment)`` or None when nothing certifies the head.
+    Reviews are ordered by comment id (creation order) via ``effective_reviews`` so
+    rejected adjudications neither certify nor displace an otherwise eligible source.
+    The window starts at the newest FULL-scope effective review; any non-PASS verdict
+    inside that window (the full review itself or a later scoped one) makes the head
+    ``failure``, sourced from the newest such review — a scoped PASS never outranks
+    failure evidence (Codex F4, #4221). With no failure in the window, a full PASS makes
+    it ``success``. Scoped PASSes alone certify nothing.
+    """
+    reviews = effective_reviews(comments, owner, head)
     full = [r for r in reviews if r[1]["scope"] == "full"]
     window = [r for r in reviews if not full or r[0] >= full[-1][0]]
     failures = [r for r in window if r[1]["verdict"] != "PASS"]
@@ -147,6 +219,18 @@ def head_state(comments: Iterable[dict], owner: str, head: str) -> Optional[tupl
     if full and full[-1][1]["verdict"] == "PASS":
         return "success", full[-1][1], full[-1][2]
     return None
+
+
+def _references_comment_on_head(comment: dict, owner: str, head: str, target_id: int) -> bool:
+    user = comment.get("user") or {}
+    if not _is_owner_user(user.get("login"), user.get("type"), owner):
+        return False
+    env = parse_envelope(comment.get("body"))
+    return (
+        env is not None
+        and env["head"] == head
+        and env.get("adjudicates_comment_id") == str(target_id)
+    )
 
 
 def decide(
@@ -160,11 +244,12 @@ def decide(
     existing_checks: Iterable[dict],
     trigger_id: object = None,
     trigger_url: str = "",
+    event_action: str = "created",
+    previous_body: object = None,
 ) -> Decision:
     """Gate on the triggering comment, then reconcile the head's check from live evidence."""
-    env = parse_envelope(body)
-    if env is None:
-        return Decision(False, "not a well-formed [CHEAP-REVIEW] envelope")
+    if event_action not in {"created", "edited", "deleted"}:
+        return Decision(False, f"unsupported issue_comment action {event_action!r}")
     if not _is_owner_user(author_login, author_type, owner):
         return Decision(
             False,
@@ -173,19 +258,61 @@ def decide(
         )
     if not _SHA40.match(current_head or ""):
         return Decision(False, f"current pull request head {current_head!r} is not a 40-hex SHA")
-    if env["head"] != current_head:
-        return Decision(
-            False,
-            f"reviewed head {env['head']} is no longer the pull request head ({current_head}); "
-            "a verdict about superseded bytes is not posted",
-        )
+    env = parse_envelope(body)
+    prev_env = parse_envelope(previous_body) if event_action == "edited" else None
     live = list(comments)
-    # The comment list can lag the event that delivered the trigger. Fail closed: a
-    # non-PASS trigger missing from the live list still counts (posting failure is
-    # always safe); a missing PASS trigger does not (it may have been deleted, and a
-    # PASS must never be resurrected).
-    if (
-        isinstance(trigger_id, int)
+    if event_action == "edited":
+        if env is None and prev_env is None:
+            if not (
+                isinstance(trigger_id, int)
+                and any(
+                    _references_comment_on_head(c, owner, current_head, trigger_id) for c in live
+                )
+            ):
+                return Decision(False, "not a well-formed [CHEAP-REVIEW] envelope")
+        elif not (
+            (env is not None and env["head"] == current_head)
+            or (prev_env is not None and prev_env["head"] == current_head)
+        ):
+            reviewed = env["head"] if env is not None else prev_env["head"]
+            return Decision(
+                False,
+                f"reviewed head {reviewed} is no longer the pull request head ({current_head}); "
+                "a verdict about superseded bytes is not posted",
+            )
+    else:
+        if env is None:
+            return Decision(False, "not a well-formed [CHEAP-REVIEW] envelope")
+        if env["head"] != current_head:
+            return Decision(
+                False,
+                f"reviewed head {env['head']} is no longer the pull request head ({current_head}); "
+                "a verdict about superseded bytes is not posted",
+            )
+    # Reconcile live comments against the triggering lifecycle event:
+    # - deleted: exclude the deleted comment even under GitHub read-after-delete lag,
+    #   and never resurrect it.
+    # - edited: if the live read lagged and still holds the pre-edit body, apply the
+    #   webhook's post-edit body so stale bytes cannot keep an invalidated adjudication green.
+    # - created: fail closed on read-after-write lag for non-PASS triggers; never resurrect PASS.
+    if event_action == "deleted" and isinstance(trigger_id, int):
+        live = [c for c in live if c.get("id") != trigger_id]
+    elif event_action == "edited" and isinstance(trigger_id, int) and isinstance(body, str):
+        updated_live: list[dict] = []
+        for c in live:
+            if (
+                c.get("id") == trigger_id
+                and isinstance(previous_body, str)
+                and c.get("body") == previous_body
+            ):
+                updated_live.append({**c, "body": body})
+            else:
+                updated_live.append(c)
+        live = updated_live
+    elif (
+        event_action == "created"
+        and isinstance(trigger_id, int)
+        and env is not None
         and env["verdict"] != "PASS"
         and all(c.get("id") != trigger_id for c in live)
     ):
@@ -253,6 +380,9 @@ def decide(
         lines.append(f"excluded_files: {source['excluded_files']}")
     if "reviewed_verdict" in source:
         lines.append(f"reviewed_verdict: {source['reviewed_verdict']}")
+    if "adjudicates_comment_id" in source:
+        lines.append(f"adjudicates_comment_id: {source['adjudicates_comment_id']}")
+        lines.append(f"adjudicates_run_id: {source['adjudicates_run_id']}")
     summary = (
         "Reconciled from all of the repository owner's live `[CHEAP-REVIEW]` comments on this "
         "head by `.github/workflows/cheap-review-check.yml` (SDLC v1 §4.2): the newest full-scope "
@@ -287,6 +417,9 @@ def _cmd_decide(args: argparse.Namespace) -> int:
         event = json.load(fh)
     comment = event.get("comment") or {}
     user = comment.get("user") or {}
+    changes = event.get("changes") or {}
+    body_change = changes.get("body") if isinstance(changes, dict) else None
+    previous_body = body_change.get("from") if isinstance(body_change, dict) else None
     decision = decide(
         body=comment.get("body"),
         author_login=user.get("login"),
@@ -297,6 +430,8 @@ def _cmd_decide(args: argparse.Namespace) -> int:
         existing_checks=_read_jsonl(args.existing_checks),
         trigger_id=comment.get("id"),
         trigger_url=comment.get("html_url") or "",
+        event_action=event.get("action") or "created",
+        previous_body=previous_body,
     )
     print(decision.reason)
     if decision.post:
