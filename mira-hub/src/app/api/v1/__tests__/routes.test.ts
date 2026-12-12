@@ -11,7 +11,7 @@ const { dbQuery, itemLookup, crosswalkLookup } = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/db", () => ({ default: { query: dbQuery } }));
-vi.mock("@/lib/alldata/catalog", () => ({
+vi.mock("@/lib/partner-api/catalog", () => ({
   lookupPartnerItems: itemLookup,
   lookupPartnerCrosswalk: crosswalkLookup,
 }));
@@ -52,7 +52,7 @@ function request(
   params: Record<string, string>,
   key: string | null = bearer,
 ): NextRequest {
-  const url = new URL(`https://hub.example/api/alldata/v1/${endpoint}`);
+  const url = new URL(`https://hub.example/api/v1/${endpoint}`);
   url.search = new URLSearchParams(params).toString();
   return new NextRequest(url, { headers: key ? { Authorization: `Bearer ${key}` } : {} });
 }
@@ -78,13 +78,14 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("ALLDATA partner routes", () => {
+describe("FactoryLM Partner API v1 routes", () => {
   it.each([null, "unknown-test-bearer", disabledBearer])(
     "returns 401 before querying the catalog with credential %s",
     async (key) => {
       const response = await getFaults(request("faults", { q: "overvoltage" }, key));
 
       expect(response.status).toBe(401);
+      expect(response.headers.get("WWW-Authenticate")).toBe('Bearer realm="FactoryLM"');
       expect(itemLookup).not.toHaveBeenCalled();
       expect(crosswalkLookup).not.toHaveBeenCalled();
       if (key === null) {
@@ -335,16 +336,16 @@ describe("ALLDATA partner routes", () => {
   });
 });
 
-it("exempts only the three ALLDATA v1 bearer routes from session middleware", () => {
+it("exempts only the three FactoryLM v1 bearer routes from session middleware", () => {
   for (const endpoint of ["faults", "specs", "crosswalk"]) {
-    expect(unstable_doesMiddlewareMatch({ config, url: `/api/alldata/v1/${endpoint}` })).toBe(false);
-    expect(unstable_doesMiddlewareMatch({ config, url: `/api/alldata/v1/${endpoint}/` })).toBe(false);
+    expect(unstable_doesMiddlewareMatch({ config, url: `/api/v1/${endpoint}` })).toBe(false);
+    expect(unstable_doesMiddlewareMatch({ config, url: `/api/v1/${endpoint}/` })).toBe(false);
   }
   for (const path of [
-    "/api/alldata/v1/faults-extra",
-    "/api/alldata/v1/specs/history",
-    "/api/alldata/v1/internal",
-    "/api/alldata/v2/crosswalk",
+    "/api/v1/faults-extra",
+    "/api/v1/specs/history",
+    "/api/v1/internal",
+    "/api/v2/crosswalk",
     "/api/work-orders",
   ]) {
     expect(unstable_doesMiddlewareMatch({ config, url: path })).toBe(true);

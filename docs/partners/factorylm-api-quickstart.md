@@ -1,16 +1,16 @@
-# ALLDATA partner API quickstart
+# FactoryLM Fault & Parts API quickstart
 
-Use the ALLDATA API to look up OEM fault codes, specifications, and cross-vendor mappings from a CMMS or integration. Ask your MIRA administrator for the Hub base URL and an enabled i3X bearer key for your tenant. Keep the key in your integration's secret store.
+Use the FactoryLM Fault & Parts API to look up OEM fault codes, specifications, and cross-vendor mappings from a CMMS or integration. Ask your MIRA administrator for the Hub base URL and an enabled i3X bearer key for your tenant. Keep the key in your integration's secret store.
 
 ## Make a lookup
 
-Set `ALLDATA_BASE_URL` to the supplied HTTPS URL without a trailing slash. Load the key into `ALLDATA_API_KEY` from your secret store before running the examples.
+Set `FACTORYLM_BASE_URL` to the supplied HTTPS URL without a trailing slash. Load the key into `FACTORYLM_API_KEY` from your secret store before running the examples.
 
 ### Faults
 
 ```sh
-curl --silent --show-error --get "${ALLDATA_BASE_URL}/api/alldata/v1/faults" \
-  --header "Authorization: Bearer ${ALLDATA_API_KEY}" \
+curl --silent --show-error --get "${FACTORYLM_BASE_URL}/api/v1/faults" \
+  --header "Authorization: Bearer ${FACTORYLM_API_KEY}" \
   --data-urlencode "q=overvoltage" \
   --data-urlencode "limit=5"
 ```
@@ -18,8 +18,8 @@ curl --silent --show-error --get "${ALLDATA_BASE_URL}/api/alldata/v1/faults" \
 ### Specifications and parameters
 
 ```sh
-curl --silent --show-error --get "${ALLDATA_BASE_URL}/api/alldata/v1/specs" \
-  --header "Authorization: Bearer ${ALLDATA_API_KEY}" \
+curl --silent --show-error --get "${FACTORYLM_BASE_URL}/api/v1/specs" \
+  --header "Authorization: Bearer ${FACTORYLM_API_KEY}" \
   --data-urlencode "q=acceleration time" \
   --data-urlencode "limit=5"
 ```
@@ -27,8 +27,8 @@ curl --silent --show-error --get "${ALLDATA_BASE_URL}/api/alldata/v1/specs" \
 ### Cross-vendor mappings
 
 ```sh
-curl --silent --show-error --get "${ALLDATA_BASE_URL}/api/alldata/v1/crosswalk" \
-  --header "Authorization: Bearer ${ALLDATA_API_KEY}" \
+curl --silent --show-error --get "${FACTORYLM_BASE_URL}/api/v1/crosswalk" \
+  --header "Authorization: Bearer ${FACTORYLM_API_KEY}" \
   --data-urlencode "concept=fault:overcurrent" \
   --data-urlencode "limit=5"
 ```

@@ -103,9 +103,6 @@
 | `/api/agents/morning-brief` | static | `api/agents/morning-brief/route.ts` |
 | `/api/agents/pm-escalation/check` | static | `api/agents/pm-escalation/check/route.ts` |
 | `/api/agents/safety-events` | static | `api/agents/safety-events/route.ts` |
-| `/api/alldata/v1/crosswalk` | static | `api/alldata/v1/crosswalk/route.ts` |
-| `/api/alldata/v1/faults` | static | `api/alldata/v1/faults/route.ts` |
-| `/api/alldata/v1/specs` | static | `api/alldata/v1/specs/route.ts` |
 | `/api/assets` | static | `api/assets/route.ts` |
 | `/api/assets/[id]` | dynamic | `api/assets/[id]/route.ts` |
 | `/api/assets/[id]/agent-status` | dynamic | `api/assets/[id]/agent-status/route.ts` |
@@ -299,6 +296,9 @@
 | `/api/uploads/local` | static | `api/uploads/local/route.ts` |
 | `/api/usage` | static | `api/usage/route.ts` |
 | `/api/user/preferences` | static | `api/user/preferences/route.ts` |
+| `/api/v1/crosswalk` | static | `api/v1/crosswalk/route.ts` |
+| `/api/v1/faults` | static | `api/v1/faults/route.ts` |
+| `/api/v1/specs` | static | `api/v1/specs/route.ts` |
 | `/api/version` | static | `api/version/route.ts` |
 | `/api/visual/evidence/[id]/regions` | dynamic | `api/visual/evidence/[id]/regions/route.ts` |
 | `/api/visual/evidence/[id]/view` | dynamic | `api/visual/evidence/[id]/view/route.ts` |

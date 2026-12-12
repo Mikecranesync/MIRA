@@ -1,7 +1,7 @@
 import {
   lookupPartnerCrosswalk,
   lookupPartnerItems,
-} from "@/lib/alldata/catalog";
+} from "@/lib/partner-api/catalog";
 import { hashKey, parseBearer, resolveI3xTenant } from "@/lib/i3x/auth";
 import { consumeRateLimit } from "@/lib/ip-rate-limit";
 import { evaluate } from "../../../../packages/mira-safety-guard/ts/index";
@@ -25,12 +25,12 @@ export async function handlePartnerLookup(
   const token = parseBearer(request.headers.get("authorization"));
   const tenantId = token && await resolveI3xTenant(request);
   if (!token || !tenantId) {
-    headers.set("WWW-Authenticate", 'Bearer realm="ALLDATA"');
+    headers.set("WWW-Authenticate", 'Bearer realm="FactoryLM"');
     return json({ error: "unauthorized" }, 401);
   }
 
   const quota = consumeRateLimit(
-    "alldata-partner-v1",
+    "factorylm-partner-v1",
     `${tenantId}:${hashKey(token)}`,
     REQUEST_LIMIT,
     WINDOW_MS,

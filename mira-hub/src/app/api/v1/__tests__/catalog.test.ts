@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { lookupPartnerCrosswalk, lookupPartnerItems } from "@/lib/alldata/catalog";
+import { lookupPartnerCrosswalk, lookupPartnerItems } from "@/lib/partner-api/catalog";
 
 const mocks = vi.hoisted(() => ({
   query: vi.fn(),

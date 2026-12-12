@@ -1,4 +1,4 @@
-import { handlePartnerLookup } from "@/lib/alldata/partner-handler";
+import { handlePartnerLookup } from "@/lib/partner-api/partner-handler";
 
 export const dynamic = "force-dynamic";
 
