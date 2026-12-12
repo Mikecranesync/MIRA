@@ -58,6 +58,31 @@ def test_missing_or_out_of_order_event_fails():
 
 
 @pytest.mark.parametrize(
+    ("index", "field", "value", "message"),
+    [
+        (0, "slug", "siemens-sinamics-g120", "filtered model"),
+        (1, "target_slug", "durapulse-gs4", "different models"),
+        (1, "match_count", 0, "cited equivalent"),
+        (2, "slug", "abb-acs580", "selected model"),
+        (3, "slug", "abb-acs580-to-durapulse-gs4", "canonical swap pair"),
+        (3, "tool", "parameter", "from the swap tool"),
+    ],
+)
+def test_ordered_events_must_describe_one_cited_swap(index, field, value, message):
+    events = captures()
+    events[index]["properties"][field] = value
+    with pytest.raises(ValueError, match=message):
+        checker.check_funnel(events)
+
+
+def test_reverse_selection_can_handoff_from_the_canonical_pair():
+    events = captures()
+    events[0]["properties"]["slug"] = "powerflex-525"
+    events[1]["properties"].update(source_slug="powerflex-525", target_slug="durapulse-gs4")
+    checker.check_funnel(events)
+
+
+@pytest.mark.parametrize(
     ("key", "value", "message"),
     [
         ("match_count", True, "invalid match_count"),

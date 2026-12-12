@@ -26,6 +26,7 @@ def check_funnel(events: object) -> None:
         raise ValueError("capture must be a JSON list")
     names = iter(FUNNEL)
     expected = next(names)
+    ordered = []
     for entry in events:
         if not isinstance(entry, dict) or not isinstance(event := entry.get("event"), str):
             raise ValueError("each capture entry needs an event name")
@@ -48,9 +49,26 @@ def check_funnel(events: object) -> None:
             if not valid:
                 raise ValueError(f"{event} has an invalid {key}")
         if event == expected:
+            ordered.append(props)
             expected = next(names, None)
     if expected is not None:
         raise ValueError(f"capture is missing the ordered {expected} step")
+
+    filtered, pair, bulletin, handoff = ordered
+    source = pair["source_slug"]
+    target = pair["target_slug"]
+    if filtered["tool"] != "parameter" or filtered["slug"] != source:
+        raise ValueError("the swap must start with the filtered model in the parameter tool")
+    if source == target:
+        raise ValueError("the swap must compare different models")
+    if pair["match_count"] < 1:
+        raise ValueError("the swap must include a cited equivalent")
+    if bulletin["slug"] not in (source, target):
+        raise ValueError("the advisory must apply to a selected model")
+    if handoff["tool"] != "swap":
+        raise ValueError("the MIRA handoff must come from the swap tool")
+    if handoff["slug"] != "-to-".join(sorted((source, target))):
+        raise ValueError("the MIRA handoff must identify the canonical swap pair")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -62,7 +80,7 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError) as exc:
         print(f"Equipment funnel: {exc}", file=sys.stderr)
         return 1
-    print("Equipment funnel: all four ordered events match the public data contract")
+    print("Equipment funnel: all four events describe one cited swap journey")
     return 0
 
 

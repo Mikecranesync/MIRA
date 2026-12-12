@@ -58,7 +58,10 @@ and click the MIRA handoff. Export the captured JSON array and run:
 python3 tools/check_equipment_funnel.py /path/to/equipment-funnel-capture.json
 ```
 
-The assertion checks the four ordered events and their allowed properties.
+Use one technician journey per capture. The assertion checks the four ordered
+events, their allowed properties, and that the filter, cited swap, advisory,
+and handoff refer to the same equipment. Start with a model-specific parameter
+page and select a pair with at least one cited equivalent.
 Keep the browser capture alongside the tested release SHA. The fixture
 assertion alone does not establish that the deployed browser emitted events.
 
