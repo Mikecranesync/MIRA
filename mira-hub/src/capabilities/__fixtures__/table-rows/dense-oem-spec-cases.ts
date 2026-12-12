@@ -115,6 +115,12 @@ export const specCases: readonly SpecCase[] = [
     distractors: [
       { name: "break column", answer: "Relay make current is 1.5 A", knownMiss: true },
       {
+        name: "continuous rating from the 120 V AC row",
+        answer: "Relay make current is 2.5 A",
+        evidence: /120V AC 2\.5 A \(1\) 15 A 1\.5 A/,
+        knownMiss: true,
+      },
+      {
         name: "240 V AC make-current row",
         answer: "Relay make current is 7.5 A",
         evidence: /240V AC 2\.5 A \(1\) 7\.5 A 0\.75 A/,
