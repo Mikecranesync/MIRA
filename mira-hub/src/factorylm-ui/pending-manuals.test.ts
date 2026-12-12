@@ -1,7 +1,7 @@
 /** #5302: a manual still being read when the setup sheet closes is not abandoned. Fake fetch only; no DOM. */
 import { describe, expect, it, vi } from "vitest";
 import { createNewProjectSetup, type SetupDeps } from "./new-project-setup-logic";
-import { approvedFiles, checkPendingManuals, filedManuals, knownSources, outstandingAttached, reuploadPendingManual, settleAttachments } from "./pending-manuals";
+import { approvedFiles, checkPendingManuals, filedManuals, knownSources, outstandingAttached, pdfUnknown, reuploadPendingManual, settleAttachments } from "./pending-manuals";
 
 type Call = { method: string; path: string; body?: unknown };
 type Reply = { status: number; body: Record<string, unknown> };
@@ -211,6 +211,26 @@ describe("#6511/#6512 a pending manual is a filed file whose bytes are a PDF, no
     const r = await checkPendingManuals(input(["f-txt"]), deps(h.fetch));
     expect(r.pending).toEqual([]);
     expect(attaches(h.calls)).toHaveLength(0);
+  });
+
+  it("#6520: reading poll, then a failed ingest lookup, then a good one: the check fails (never hides it) and the manual is attached exactly once", async () => {
+    let reads = 0;
+    const h = harness({
+      [NODE]: () => { reads++; return { status: 200, body: { files: [pdf({ indexed: reads >= 2, pdf: reads === 2 ? null : true })] } }; },
+      "GET /api/files/f-202": () => (reads >= 2 ? fileLookup("f-202", "up-late") : fileLookup("f-202", null, true)),
+      [SRC]: { status: 201, body: { ok: true } },
+    });
+    expect((await checkPendingManuals(input(["f-202"]), deps(h.fetch))).pending[0]?.state).toBe("reading");
+    expect(await checkPendingManuals(input(["f-202"]), deps(h.fetch))).toMatchObject({ ok: false, attached: [] });
+    expect(attaches(h.calls)).toHaveLength(0);
+    expect((await checkPendingManuals(input(["f-202"]), deps(h.fetch))).attached).toEqual(["f-202"]);
+    expect(attaches(h.calls)).toHaveLength(1);
+  });
+
+  it("#6520 control: an unknown file that is already a source does not fail the check", () => {
+    expect(pdfUnknown({ files: [pdf({ pdf: null })] }, [{ docId: "up-1", fileId: "f-202" }])).toBe(false);
+    expect(pdfUnknown({ files: [pdf({ pdf: null })] }, [])).toBe(true);
+    expect(pdfUnknown({ files: [pdf({ pdf: false })] }, [])).toBe(false);
   });
 
   it("control: a row with no byte reading from the server is not listed", () => {

@@ -244,7 +244,7 @@ describe("GET /api/namespace/node/[id]/files — pdf flag (#6511/#6512/#6515/#65
     }) as never);
     const res = await GET(makeReq(), makeParams(VALID_UUID));
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { files: Array<{ id: string; pdf: boolean }> };
+    const body = (await res.json()) as { files: Array<{ id: string; pdf: boolean | null }> };
     expect(client.query).toHaveBeenCalledTimes(2);
     return Object.fromEntries(body.files.map((f) => [f.id, f.pdf]));
   }
@@ -285,9 +285,23 @@ describe("GET /api/namespace/node/[id]/files — pdf flag (#6511/#6512/#6515/#65
     });
   });
 
-  it("indexed: a failed ingest-record read marks no indexed file as a PDF and never breaks the list", async () => {
-    expect(await flagsFor([indexed("text-plain-pdf-6515", "drive-manual.pdf", "text/plain", "u-6515")], "fail"))
-      .toEqual({ "text-plain-pdf-6515": false });
+  it("#6520: a failed ingest-record read reports indexed files as unknown (null), never as not a PDF, and never breaks the list", async () => {
+    expect(await flagsFor([
+      indexed("text-plain-pdf-6515", "drive-manual.pdf", "text/plain", "u-6515"),
+      indexed("typeless-note-6516", "bench-note.txt", "application/octet-stream", "u-6516"),
+      unindexed("typed-pdf", "pump.pdf", "application/pdf", PDF),
+      unindexed("typeless-note", "bench-note.txt", "application/octet-stream", NOTE_QUOTING),
+    ], "fail")).toEqual({
+      "text-plain-pdf-6515": null,
+      "typeless-note-6516": null,
+      "typed-pdf": true,
+      "typeless-note": false,
+    });
+  });
+
+  it("#6521: a file whose ingest record was deleted is not offered to recovery (its document is gone)", async () => {
+    expect(await flagsFor([indexed("record-deleted", "manual.bin", "application/octet-stream", "u-deleted")]))
+      .toEqual({ "record-deleted": false });
   });
 
   it("reads ingest records tenant-scoped, by the listed files' document ids only", async () => {
