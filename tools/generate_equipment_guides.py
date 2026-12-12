@@ -375,6 +375,11 @@ CANONICAL_MODEL_META: dict[str, ModelMeta] = {
 _WS_RE = re.compile(r"\s+")
 _CODE_CLEAN_RE = re.compile(r"[^A-Za-z0-9._/\- +]+")
 _PAGE_NUM_RE = re.compile(r"(\d+)")
+_PROSE_START_RE = re.compile(
+    r"^(?:activates|adjusts|allows|can|defines|describes|disables|enables|"
+    r"if|must|sets|specifies|the|this|use|when)\b",
+    re.IGNORECASE,
+)
 
 KIND_LABEL = {
     "fault": "Fault",
@@ -396,14 +401,18 @@ def _clean_text(value: str | None, max_len: int = 140) -> str:
     return f"{cut}…" if cut else text[: max_len - 1] + "…"
 
 
-def _clean_title(value: str | None, max_len: int = 80) -> str:
-    """Keep a crisp short label — strip trailing prose sentences before bounding length."""
-    text = _WS_RE.sub(" ", (value or "").strip()).replace("<", "").replace(">", "")
-    if ". " in text:
-        head = text.split(". ", 1)[0].strip()
-        if len(head) >= 8:
-            text = head
-    return _clean_text(text, max_len=max_len)
+def _entry_label(title: str, kind: str, code: str) -> str:
+    """Keep short factual labels and fall back to the cited entry identifier."""
+    label = _WS_RE.sub(" ", title.strip()).replace("<", "").replace(">", "")
+    if (
+        not label
+        or len(label) > 80
+        or len(label.split()) > 9
+        or re.search(r"[!?…]|[.;]\s|\.\s*$", label)
+        or _PROSE_START_RE.match(label)
+    ):
+        return f"{KIND_LABEL.get(kind, 'Entry')} {code}"
+    return label
 
 
 def _normalize_code(raw: str) -> str:
@@ -601,9 +610,8 @@ def generate_guides(
             for r in rows:
                 kind = (r["kind"] or "fault").strip().lower()
                 raw_code = _normalize_code(r["code"] or "")
-                title = _clean_title(r["title"], max_len=80)
                 page_ref = _format_page_ref(r["printed_page"], r["pdf_page"])
-                if not page_ref or not title:
+                if not page_ref or not (r["title"] or "").strip():
                     continue
                 if not raw_code or (len(raw_code) > 24 and " " in raw_code):
                     prefix = {"spec": "SPEC", "safety_caution": "SAFE", "parameter": "PARAM"}.get(
@@ -614,6 +622,7 @@ def generate_guides(
                 code_key = code_val.upper()
                 if not code_val or code_key in seen_codes:
                     continue
+                title = _entry_label(r["title"], kind, code_val)
                 seen_codes.add(code_key)
                 if r["pdf_page"]:
                     pdf_pages.append(str(r["pdf_page"]))

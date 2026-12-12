@@ -744,89 +744,89 @@
       },
       {
         "code": "STO2 LOST",
-        "name": "STO (Safe torque off) input channel 2 has not de-energized, but channel 1 has.",
+        "name": "Fault STO2 LOST",
         "faultType": "Fault",
         "pageRef": "p. 366",
-        "summary": "ACS355 fault STO2 LOST: STO (Safe torque off) input channel 2 has not de-energized, but channel 1 has.. Cited in 3AUA0000066143 (p. 366).",
+        "summary": "ACS355 fault STO2 LOST: Fault STO2 LOST. Cited in 3AUA0000066143 (p. 366).",
         "oemChecks": [
-          "Verify ACS355 code STO2 LOST (STO (Safe torque off) input channel 2 has not de-energized, but channel 1 has.) against 3AUA0000066143 (p. 366) before resetting.",
+          "Verify ACS355 code STO2 LOST (Fault STO2 LOST) against 3AUA0000066143 (p. 366) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
       {
         "code": "SERF CORRUPT",
-        "name": "Drive internal error.",
+        "name": "Fault SERF CORRUPT",
         "faultType": "Fault",
         "pageRef": "p. 366",
-        "summary": "ACS355 fault SERF CORRUPT: Drive internal error.. Cited in 3AUA0000066143 (p. 366).",
+        "summary": "ACS355 fault SERF CORRUPT: Fault SERF CORRUPT. Cited in 3AUA0000066143 (p. 366).",
         "oemChecks": [
-          "Verify ACS355 code SERF CORRUPT (Drive internal error.) against 3AUA0000066143 (p. 366) before resetting.",
+          "Verify ACS355 code SERF CORRUPT (Fault SERF CORRUPT) against 3AUA0000066143 (p. 366) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
       {
         "code": "SERF MACRO",
-        "name": "Drive internal error.",
+        "name": "Fault SERF MACRO",
         "faultType": "Fault",
         "pageRef": "p. 366",
-        "summary": "ACS355 fault SERF MACRO: Drive internal error.. Cited in 3AUA0000066143 (p. 366).",
+        "summary": "ACS355 fault SERF MACRO: Fault SERF MACRO. Cited in 3AUA0000066143 (p. 366).",
         "oemChecks": [
-          "Verify ACS355 code SERF MACRO (Drive internal error.) against 3AUA0000066143 (p. 366) before resetting.",
+          "Verify ACS355 code SERF MACRO (Fault SERF MACRO) against 3AUA0000066143 (p. 366) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
       {
         "code": "DSP T1 OVERLOAD",
-        "name": "Drive internal error.",
+        "name": "Fault DSP T1 OVERLOAD",
         "faultType": "Fault",
         "pageRef": "p. 366",
-        "summary": "ACS355 fault DSP T1 OVERLOAD: Drive internal error.. Cited in 3AUA0000066143 (p. 366).",
+        "summary": "ACS355 fault DSP T1 OVERLOAD: Fault DSP T1 OVERLOAD. Cited in 3AUA0000066143 (p. 366).",
         "oemChecks": [
-          "Verify ACS355 code DSP T1 OVERLOAD (Drive internal error.) against 3AUA0000066143 (p. 366) before resetting.",
+          "Verify ACS355 code DSP T1 OVERLOAD (Fault DSP T1 OVERLOAD) against 3AUA0000066143 (p. 366) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
       {
         "code": "DSP T2 OVERLOAD",
-        "name": "Drive internal error.",
+        "name": "Fault DSP T2 OVERLOAD",
         "faultType": "Fault",
         "pageRef": "p. 366",
-        "summary": "ACS355 fault DSP T2 OVERLOAD: Drive internal error.. Cited in 3AUA0000066143 (p. 366).",
+        "summary": "ACS355 fault DSP T2 OVERLOAD: Fault DSP T2 OVERLOAD. Cited in 3AUA0000066143 (p. 366).",
         "oemChecks": [
-          "Verify ACS355 code DSP T2 OVERLOAD (Drive internal error.) against 3AUA0000066143 (p. 366) before resetting.",
+          "Verify ACS355 code DSP T2 OVERLOAD (Fault DSP T2 OVERLOAD) against 3AUA0000066143 (p. 366) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
       {
         "code": "DSP T3 OVERLOAD",
-        "name": "Drive internal error.",
+        "name": "Fault DSP T3 OVERLOAD",
         "faultType": "Fault",
         "pageRef": "p. 366",
-        "summary": "ACS355 fault DSP T3 OVERLOAD: Drive internal error.. Cited in 3AUA0000066143 (p. 366).",
+        "summary": "ACS355 fault DSP T3 OVERLOAD: Fault DSP T3 OVERLOAD. Cited in 3AUA0000066143 (p. 366).",
         "oemChecks": [
-          "Verify ACS355 code DSP T3 OVERLOAD (Drive internal error.) against 3AUA0000066143 (p. 366) before resetting.",
+          "Verify ACS355 code DSP T3 OVERLOAD (Fault DSP T3 OVERLOAD) against 3AUA0000066143 (p. 366) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
       {
         "code": "DSP STACK ERROR",
-        "name": "Drive internal error.",
+        "name": "Fault DSP STACK ERROR",
         "faultType": "Fault",
         "pageRef": "p. 366",
-        "summary": "ACS355 fault DSP STACK ERROR: Drive internal error.. Cited in 3AUA0000066143 (p. 366).",
+        "summary": "ACS355 fault DSP STACK ERROR: Fault DSP STACK ERROR. Cited in 3AUA0000066143 (p. 366).",
         "oemChecks": [
-          "Verify ACS355 code DSP STACK ERROR (Drive internal error.) against 3AUA0000066143 (p. 366) before resetting.",
+          "Verify ACS355 code DSP STACK ERROR (Fault DSP STACK ERROR) against 3AUA0000066143 (p. 366) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
       {
         "code": "CB ID ERROR",
-        "name": "Drive internal error.",
+        "name": "Fault CB ID ERROR",
         "faultType": "Fault",
         "pageRef": "p. 366",
-        "summary": "ACS355 fault CB ID ERROR: Drive internal error.. Cited in 3AUA0000066143 (p. 366).",
+        "summary": "ACS355 fault CB ID ERROR: Fault CB ID ERROR. Cited in 3AUA0000066143 (p. 366).",
         "oemChecks": [
-          "Verify ACS355 code CB ID ERROR (Drive internal error.) against 3AUA0000066143 (p. 366) before resetting.",
+          "Verify ACS355 code CB ID ERROR (Fault CB ID ERROR) against 3AUA0000066143 (p. 366) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
@@ -1145,152 +1145,152 @@
       },
       {
         "code": "2609 NOISE SMOOTHING",
-        "name": "Enables the noise smoothing function",
+        "name": "Parameter 2609 NOISE SMOOTHING",
         "faultType": "Parameter",
         "pageRef": "p. 245",
-        "summary": "ACS355 parameter 2609 NOISE SMOOTHING: Enables the noise smoothing function. Cited in 3AUA0000066143 (p. 245).",
+        "summary": "ACS355 parameter 2609 NOISE SMOOTHING: Parameter 2609 NOISE SMOOTHING. Cited in 3AUA0000066143 (p. 245).",
         "oemChecks": [
-          "Check ACS355 parameter 2609 NOISE SMOOTHING (Enables the noise smoothing function) in 3AUA0000066143 (p. 245) and record the as-found value before editing."
+          "Check ACS355 parameter 2609 NOISE SMOOTHING (Parameter 2609 NOISE SMOOTHING) in 3AUA0000066143 (p. 245) and record the as-found value before editing."
         ]
       },
       {
         "code": "2610 USER DEFINED U1",
-        "name": "Defines the first voltage point of the custom U/f curve",
+        "name": "Parameter 2610 USER DEFINED U1",
         "faultType": "Parameter",
         "pageRef": "p. 245",
-        "summary": "ACS355 parameter 2610 USER DEFINED U1: Defines the first voltage point of the custom U/f curve. Cited in 3AUA0000066143 (p. 245).",
+        "summary": "ACS355 parameter 2610 USER DEFINED U1: Parameter 2610 USER DEFINED U1. Cited in 3AUA0000066143 (p. 245).",
         "oemChecks": [
-          "Check ACS355 parameter 2610 USER DEFINED U1 (Defines the first voltage point of the custom U/f curve) in 3AUA0000066143 (p. 245) and record the as-found value before editing."
+          "Check ACS355 parameter 2610 USER DEFINED U1 (Parameter 2610 USER DEFINED U1) in 3AUA0000066143 (p. 245) and record the as-found value before editing."
         ]
       },
       {
         "code": "2611 USER DEFINED F1",
-        "name": "Defines the first frequency point of the custom U/f curve",
+        "name": "Parameter 2611 USER DEFINED F1",
         "faultType": "Parameter",
         "pageRef": "p. 245",
-        "summary": "ACS355 parameter 2611 USER DEFINED F1: Defines the first frequency point of the custom U/f curve. Cited in 3AUA0000066143 (p. 245).",
+        "summary": "ACS355 parameter 2611 USER DEFINED F1: Parameter 2611 USER DEFINED F1. Cited in 3AUA0000066143 (p. 245).",
         "oemChecks": [
-          "Check ACS355 parameter 2611 USER DEFINED F1 (Defines the first frequency point of the custom U/f curve) in 3AUA0000066143 (p. 245) and record the as-found value before editing."
+          "Check ACS355 parameter 2611 USER DEFINED F1 (Parameter 2611 USER DEFINED F1) in 3AUA0000066143 (p. 245) and record the as-found value before editing."
         ]
       },
       {
         "code": "2612 USER DEFINED U2",
-        "name": "Defines the second voltage point of the custom U/f curve",
+        "name": "Parameter 2612 USER DEFINED U2",
         "faultType": "Parameter",
         "pageRef": "p. 245",
-        "summary": "ACS355 parameter 2612 USER DEFINED U2: Defines the second voltage point of the custom U/f curve. Cited in 3AUA0000066143 (p. 245).",
+        "summary": "ACS355 parameter 2612 USER DEFINED U2: Parameter 2612 USER DEFINED U2. Cited in 3AUA0000066143 (p. 245).",
         "oemChecks": [
-          "Check ACS355 parameter 2612 USER DEFINED U2 (Defines the second voltage point of the custom U/f curve) in 3AUA0000066143 (p. 245) and record the as-found value before editing."
+          "Check ACS355 parameter 2612 USER DEFINED U2 (Parameter 2612 USER DEFINED U2) in 3AUA0000066143 (p. 245) and record the as-found value before editing."
         ]
       },
       {
         "code": "2613 USER DEFINED F2",
-        "name": "Defines the second frequency point of the custom U/f curve",
+        "name": "Parameter 2613 USER DEFINED F2",
         "faultType": "Parameter",
         "pageRef": "p. 245",
-        "summary": "ACS355 parameter 2613 USER DEFINED F2: Defines the second frequency point of the custom U/f curve. Cited in 3AUA0000066143 (p. 245).",
+        "summary": "ACS355 parameter 2613 USER DEFINED F2: Parameter 2613 USER DEFINED F2. Cited in 3AUA0000066143 (p. 245).",
         "oemChecks": [
-          "Check ACS355 parameter 2613 USER DEFINED F2 (Defines the second frequency point of the custom U/f curve) in 3AUA0000066143 (p. 245) and record the as-found value before editing."
+          "Check ACS355 parameter 2613 USER DEFINED F2 (Parameter 2613 USER DEFINED F2) in 3AUA0000066143 (p. 245) and record the as-found value before editing."
         ]
       },
       {
         "code": "2614 USER DEFINED U3",
-        "name": "Defines the third voltage point of the custom U/f curve",
+        "name": "Parameter 2614 USER DEFINED U3",
         "faultType": "Parameter",
         "pageRef": "p. 245",
-        "summary": "ACS355 parameter 2614 USER DEFINED U3: Defines the third voltage point of the custom U/f curve. Cited in 3AUA0000066143 (p. 245).",
+        "summary": "ACS355 parameter 2614 USER DEFINED U3: Parameter 2614 USER DEFINED U3. Cited in 3AUA0000066143 (p. 245).",
         "oemChecks": [
-          "Check ACS355 parameter 2614 USER DEFINED U3 (Defines the third voltage point of the custom U/f curve) in 3AUA0000066143 (p. 245) and record the as-found value before editing."
+          "Check ACS355 parameter 2614 USER DEFINED U3 (Parameter 2614 USER DEFINED U3) in 3AUA0000066143 (p. 245) and record the as-found value before editing."
         ]
       },
       {
         "code": "2615 USER DEFINED F3",
-        "name": "Defines the third frequency point of the custom U/f curve",
+        "name": "Parameter 2615 USER DEFINED F3",
         "faultType": "Parameter",
         "pageRef": "p. 245",
-        "summary": "ACS355 parameter 2615 USER DEFINED F3: Defines the third frequency point of the custom U/f curve. Cited in 3AUA0000066143 (p. 245).",
+        "summary": "ACS355 parameter 2615 USER DEFINED F3: Parameter 2615 USER DEFINED F3. Cited in 3AUA0000066143 (p. 245).",
         "oemChecks": [
-          "Check ACS355 parameter 2615 USER DEFINED F3 (Defines the third frequency point of the custom U/f curve) in 3AUA0000066143 (p. 245) and record the as-found value before editing."
+          "Check ACS355 parameter 2615 USER DEFINED F3 (Parameter 2615 USER DEFINED F3) in 3AUA0000066143 (p. 245) and record the as-found value before editing."
         ]
       },
       {
         "code": "2616 USER DEFINED U4",
-        "name": "Defines the fourth voltage point of the custom U/f curve",
+        "name": "Parameter 2616 USER DEFINED U4",
         "faultType": "Parameter",
         "pageRef": "p. 245",
-        "summary": "ACS355 parameter 2616 USER DEFINED U4: Defines the fourth voltage point of the custom U/f curve. Cited in 3AUA0000066143 (p. 245).",
+        "summary": "ACS355 parameter 2616 USER DEFINED U4: Parameter 2616 USER DEFINED U4. Cited in 3AUA0000066143 (p. 245).",
         "oemChecks": [
-          "Check ACS355 parameter 2616 USER DEFINED U4 (Defines the fourth voltage point of the custom U/f curve) in 3AUA0000066143 (p. 245) and record the as-found value before editing."
+          "Check ACS355 parameter 2616 USER DEFINED U4 (Parameter 2616 USER DEFINED U4) in 3AUA0000066143 (p. 245) and record the as-found value before editing."
         ]
       },
       {
         "code": "2617 USER DEFINED F4",
-        "name": "Defines the fourth frequency point of the custom U/f curve",
+        "name": "Parameter 2617 USER DEFINED F4",
         "faultType": "Parameter",
         "pageRef": "p. 245",
-        "summary": "ACS355 parameter 2617 USER DEFINED F4: Defines the fourth frequency point of the custom U/f curve. Cited in 3AUA0000066143 (p. 245).",
+        "summary": "ACS355 parameter 2617 USER DEFINED F4: Parameter 2617 USER DEFINED F4. Cited in 3AUA0000066143 (p. 245).",
         "oemChecks": [
-          "Check ACS355 parameter 2617 USER DEFINED F4 (Defines the fourth frequency point of the custom U/f curve) in 3AUA0000066143 (p. 245) and record the as-found value before editing."
+          "Check ACS355 parameter 2617 USER DEFINED F4 (Parameter 2617 USER DEFINED F4) in 3AUA0000066143 (p. 245) and record the as-found value before editing."
         ]
       },
       {
         "code": "2618 FW VOLTAGE",
-        "name": "Defines the voltage of the U/f curve when frequency is equal to or exceeds the…",
+        "name": "Parameter 2618 FW VOLTAGE",
         "faultType": "Parameter",
         "pageRef": "p. 245",
-        "summary": "ACS355 parameter 2618 FW VOLTAGE: Defines the voltage of the U/f curve when frequency is equal to or exceeds the…. Cited in 3AUA0000066143 (p. 245).",
+        "summary": "ACS355 parameter 2618 FW VOLTAGE: Parameter 2618 FW VOLTAGE. Cited in 3AUA0000066143 (p. 245).",
         "oemChecks": [
-          "Check ACS355 parameter 2618 FW VOLTAGE (Defines the voltage of the U/f curve when frequency is equal to or exceeds the…) in 3AUA0000066143 (p. 245) and record the as-found value before editing."
+          "Check ACS355 parameter 2618 FW VOLTAGE (Parameter 2618 FW VOLTAGE) in 3AUA0000066143 (p. 245) and record the as-found value before editing."
         ]
       },
       {
         "code": "3104 AR OVERCURRENT",
-        "name": "Activates/deactivates the automatic reset for the overcurrent fault",
+        "name": "Parameter 3104 AR OVERCURRENT",
         "faultType": "Parameter",
         "pageRef": "p. 258",
-        "summary": "ACS355 parameter 3104 AR OVERCURRENT: Activates/deactivates the automatic reset for the overcurrent fault. Cited in 3AUA0000066143 (p. 258).",
+        "summary": "ACS355 parameter 3104 AR OVERCURRENT: Parameter 3104 AR OVERCURRENT. Cited in 3AUA0000066143 (p. 258).",
         "oemChecks": [
-          "Check ACS355 parameter 3104 AR OVERCURRENT (Activates/deactivates the automatic reset for the overcurrent fault) in 3AUA0000066143 (p. 258) and record the as-found value before editing."
+          "Check ACS355 parameter 3104 AR OVERCURRENT (Parameter 3104 AR OVERCURRENT) in 3AUA0000066143 (p. 258) and record the as-found value before editing."
         ]
       },
       {
         "code": "3105 AR OVERVOLTAGE",
-        "name": "Activates/deactivates the automatic reset for the intermediate link…",
+        "name": "Parameter 3105 AR OVERVOLTAGE",
         "faultType": "Parameter",
         "pageRef": "p. 258",
-        "summary": "ACS355 parameter 3105 AR OVERVOLTAGE: Activates/deactivates the automatic reset for the intermediate link…. Cited in 3AUA0000066143 (p. 258).",
+        "summary": "ACS355 parameter 3105 AR OVERVOLTAGE: Parameter 3105 AR OVERVOLTAGE. Cited in 3AUA0000066143 (p. 258).",
         "oemChecks": [
-          "Check ACS355 parameter 3105 AR OVERVOLTAGE (Activates/deactivates the automatic reset for the intermediate link…) in 3AUA0000066143 (p. 258) and record the as-found value before editing."
+          "Check ACS355 parameter 3105 AR OVERVOLTAGE (Parameter 3105 AR OVERVOLTAGE) in 3AUA0000066143 (p. 258) and record the as-found value before editing."
         ]
       },
       {
         "code": "3106 AR UNDERVOLTAGE",
-        "name": "Activates/deactivates the automatic reset for the intermediate link…",
+        "name": "Parameter 3106 AR UNDERVOLTAGE",
         "faultType": "Parameter",
         "pageRef": "p. 258",
-        "summary": "ACS355 parameter 3106 AR UNDERVOLTAGE: Activates/deactivates the automatic reset for the intermediate link…. Cited in 3AUA0000066143 (p. 258).",
+        "summary": "ACS355 parameter 3106 AR UNDERVOLTAGE: Parameter 3106 AR UNDERVOLTAGE. Cited in 3AUA0000066143 (p. 258).",
         "oemChecks": [
-          "Check ACS355 parameter 3106 AR UNDERVOLTAGE (Activates/deactivates the automatic reset for the intermediate link…) in 3AUA0000066143 (p. 258) and record the as-found value before editing."
+          "Check ACS355 parameter 3106 AR UNDERVOLTAGE (Parameter 3106 AR UNDERVOLTAGE) in 3AUA0000066143 (p. 258) and record the as-found value before editing."
         ]
       },
       {
         "code": "3107 AR AIMIN",
-        "name": "Activates/deactivates the automatic reset for AIMIN faults",
+        "name": "Parameter 3107 AR AIMIN",
         "faultType": "Parameter",
         "pageRef": "p. 258",
-        "summary": "ACS355 parameter 3107 AR AIMIN: Activates/deactivates the automatic reset for AIMIN faults. Cited in 3AUA0000066143 (p. 258).",
+        "summary": "ACS355 parameter 3107 AR AIMIN: Parameter 3107 AR AIMIN. Cited in 3AUA0000066143 (p. 258).",
         "oemChecks": [
-          "Check ACS355 parameter 3107 AR AIMIN (Activates/deactivates the automatic reset for AIMIN faults) in 3AUA0000066143 (p. 258) and record the as-found value before editing."
+          "Check ACS355 parameter 3107 AR AIMIN (Parameter 3107 AR AIMIN) in 3AUA0000066143 (p. 258) and record the as-found value before editing."
         ]
       },
       {
         "code": "3108 AR EXTERNAL FLT",
-        "name": "Activates/deactivates the automatic reset for faults EXT FAULT 1 and EXT FAULT 2",
+        "name": "Parameter 3108 AR EXTERNAL FLT",
         "faultType": "Parameter",
         "pageRef": "p. 258",
-        "summary": "ACS355 parameter 3108 AR EXTERNAL FLT: Activates/deactivates the automatic reset for faults EXT FAULT 1 and EXT FAULT 2. Cited in 3AUA0000066143 (p. 258).",
+        "summary": "ACS355 parameter 3108 AR EXTERNAL FLT: Parameter 3108 AR EXTERNAL FLT. Cited in 3AUA0000066143 (p. 258).",
         "oemChecks": [
-          "Check ACS355 parameter 3108 AR EXTERNAL FLT (Activates/deactivates the automatic reset for faults EXT FAULT 1 and EXT FAULT 2) in 3AUA0000066143 (p. 258) and record the as-found value before editing."
+          "Check ACS355 parameter 3108 AR EXTERNAL FLT (Parameter 3108 AR EXTERNAL FLT) in 3AUA0000066143 (p. 258) and record the as-found value before editing."
         ]
       },
       {
@@ -1363,7 +1363,7 @@
       },
       {
         "question": "Where is ACS355 STO2 LOST documented?",
-        "answer": "ACS355 entry STO2 LOST (STO (Safe torque off) input channel 2 has not de-energized, but channel 1 has.) is cited at p. 366 of ABB ACS355 Drives User's Manual (3AUA0000066143)."
+        "answer": "ACS355 entry STO2 LOST (Fault STO2 LOST) is cited at p. 366 of ABB ACS355 Drives User's Manual (3AUA0000066143)."
       },
       {
         "question": "What safety checks apply before resetting a ACS355?",
@@ -1953,42 +1953,42 @@
       },
       {
         "code": "kW Range Max",
-        "name": "Upper limit for the active power for the analog output",
+        "name": "Parameter kW Range Max",
         "faultType": "Parameter",
         "pageRef": "p. 164",
-        "summary": "PST Softstarter parameter kW Range Max: Upper limit for the active power for the analog output. Cited in 1SFC132003M0201 (p. 164).",
+        "summary": "PST Softstarter parameter kW Range Max: Parameter kW Range Max. Cited in 1SFC132003M0201 (p. 164).",
         "oemChecks": [
-          "Check PST Softstarter parameter kW Range Max (Upper limit for the active power for the analog output) in 1SFC132003M0201 (p. 164) and record the as-found value before editing."
+          "Check PST Softstarter parameter kW Range Max (Parameter kW Range Max) in 1SFC132003M0201 (p. 164) and record the as-found value before editing."
         ]
       },
       {
         "code": "hp Range Max",
-        "name": "Upper limit for the active power for the analog output",
+        "name": "Parameter hp Range Max",
         "faultType": "Parameter",
         "pageRef": "p. 164",
-        "summary": "PST Softstarter parameter hp Range Max: Upper limit for the active power for the analog output. Cited in 1SFC132003M0201 (p. 164).",
+        "summary": "PST Softstarter parameter hp Range Max: Parameter hp Range Max. Cited in 1SFC132003M0201 (p. 164).",
         "oemChecks": [
-          "Check PST Softstarter parameter hp Range Max (Upper limit for the active power for the analog output) in 1SFC132003M0201 (p. 164) and record the as-found value before editing."
+          "Check PST Softstarter parameter hp Range Max (Parameter hp Range Max) in 1SFC132003M0201 (p. 164) and record the as-found value before editing."
         ]
       },
       {
         "code": "Q Range Max",
-        "name": "Upper limit for the reactive power for the analog output",
+        "name": "Parameter Q Range Max",
         "faultType": "Parameter",
         "pageRef": "p. 164",
-        "summary": "PST Softstarter parameter Q Range Max: Upper limit for the reactive power for the analog output. Cited in 1SFC132003M0201 (p. 164).",
+        "summary": "PST Softstarter parameter Q Range Max: Parameter Q Range Max. Cited in 1SFC132003M0201 (p. 164).",
         "oemChecks": [
-          "Check PST Softstarter parameter Q Range Max (Upper limit for the reactive power for the analog output) in 1SFC132003M0201 (p. 164) and record the as-found value before editing."
+          "Check PST Softstarter parameter Q Range Max (Parameter Q Range Max) in 1SFC132003M0201 (p. 164) and record the as-found value before editing."
         ]
       },
       {
         "code": "S Range Max",
-        "name": "Upper limit for the apparent power for the analog output",
+        "name": "Parameter S Range Max",
         "faultType": "Parameter",
         "pageRef": "p. 164",
-        "summary": "PST Softstarter parameter S Range Max: Upper limit for the apparent power for the analog output. Cited in 1SFC132003M0201 (p. 164).",
+        "summary": "PST Softstarter parameter S Range Max: Parameter S Range Max. Cited in 1SFC132003M0201 (p. 164).",
         "oemChecks": [
-          "Check PST Softstarter parameter S Range Max (Upper limit for the apparent power for the analog output) in 1SFC132003M0201 (p. 164) and record the as-found value before editing."
+          "Check PST Softstarter parameter S Range Max (Parameter S Range Max) in 1SFC132003M0201 (p. 164) and record the as-found value before editing."
         ]
       },
       {
@@ -3007,12 +3007,12 @@
       },
       {
         "code": "EB",
-        "name": "EXT. BASE-BLOCK",
+        "name": "Fault EB",
         "faultType": "Fault",
         "pageRef": "p. 6–4",
-        "summary": "DURApulse GS3 fault EB: EXT. BASE-BLOCK. Cited in GS3-M (p. 6–4).",
+        "summary": "DURApulse GS3 fault EB: Fault EB. Cited in GS3-M (p. 6–4).",
         "oemChecks": [
-          "Verify DURApulse GS3 code EB (EXT. BASE-BLOCK) against GS3-M (p. 6–4) before resetting.",
+          "Verify DURApulse GS3 code EB (Fault EB) against GS3-M (p. 6–4) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
@@ -3062,12 +3062,12 @@
       },
       {
         "code": "ENC SIGNAL ERROR",
-        "name": "Encoder A/B phase signal is in error when the control mode is from the encoder",
+        "name": "Fault ENC SIGNAL ERROR",
         "faultType": "Fault",
         "pageRef": "p. 6–5",
-        "summary": "DURApulse GS3 fault ENC SIGNAL ERROR: Encoder A/B phase signal is in error when the control mode is from the encoder. Cited in GS3-M (p. 6–5).",
+        "summary": "DURApulse GS3 fault ENC SIGNAL ERROR: Fault ENC SIGNAL ERROR. Cited in GS3-M (p. 6–5).",
         "oemChecks": [
-          "Verify DURApulse GS3 code ENC SIGNAL ERROR (Encoder A/B phase signal is in error when the control mode is from the encoder) against GS3-M (p. 6–5) before resetting.",
+          "Verify DURApulse GS3 code ENC SIGNAL ERROR (Fault ENC SIGNAL ERROR) against GS3-M (p. 6–5) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
@@ -3303,12 +3303,12 @@
       },
       {
         "code": "SPEC-47",
-        "name": "Max. Peak Discharge Current (A)",
+        "name": "Specification SPEC-47",
         "faultType": "Specification",
         "pageRef": "p. A–35",
-        "summary": "DURApulse GS3 specification SPEC-47: Max. Peak Discharge Current (A). Cited in GS3-M (p. A–35).",
+        "summary": "DURApulse GS3 specification SPEC-47: Specification SPEC-47. Cited in GS3-M (p. A–35).",
         "oemChecks": [
-          "Confirm DURApulse GS3 rating for Max. Peak Discharge Current (A) in GS3-M (p. A–35) against the equipment nameplate."
+          "Confirm DURApulse GS3 rating for Specification SPEC-47 in GS3-M (p. A–35) against the equipment nameplate."
         ]
       },
       {
@@ -3879,12 +3879,12 @@
       },
       {
         "code": "occ",
-        "name": "IGBT short circuit between upper bridge and lower bridge (occ)",
+        "name": "Fault occ",
         "faultType": "Fault",
         "pageRef": "p. 6–30",
-        "summary": "DURApulse GS30 fault occ: IGBT short circuit between upper bridge and lower bridge (occ). Cited in GS30-UMW (p. 6–30).",
+        "summary": "DURApulse GS30 fault occ: Fault occ. Cited in GS30-UMW (p. 6–30).",
         "oemChecks": [
-          "Verify DURApulse GS30 code occ (IGBT short circuit between upper bridge and lower bridge (occ)) against GS30-UMW (p. 6–30) before resetting.",
+          "Verify DURApulse GS30 code occ (Fault occ) against GS30-UMW (p. 6–30) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
@@ -5138,12 +5138,12 @@
       },
       {
         "code": "EF",
-        "name": "DI terminal EF-CM goes from OFF to ON, or 4-20mA AI signal is lost",
+        "name": "Fault EF",
         "faultType": "Fault",
         "pageRef": "p. 144",
-        "summary": "GS2 AC Drive fault EF: DI terminal EF-CM goes from OFF to ON, or 4-20mA AI signal is lost. Cited in GS2-M (p. 144).",
+        "summary": "GS2 AC Drive fault EF: Fault EF. Cited in GS2-M (p. 144).",
         "oemChecks": [
-          "Verify GS2 AC Drive code EF (DI terminal EF-CM goes from OFF to ON, or 4-20mA AI signal is lost) against GS2-M (p. 144) before resetting.",
+          "Verify GS2 AC Drive code EF (Fault EF) against GS2-M (p. 144) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
@@ -6004,45 +6004,45 @@
       },
       {
         "code": "F5123",
-        "name": "Option in slot A: Hardware incompatible with the control board hardware",
+        "name": "Fault F5123",
         "faultType": "Fault",
         "pageRef": "p. 52",
-        "summary": "VLT FC 302 fault F5123: Option in slot A: Hardware incompatible with the control board hardware. Cited in MG33U (p. 52).",
+        "summary": "VLT FC 302 fault F5123: Fault F5123. Cited in MG33U (p. 52).",
         "oemChecks": [
-          "Verify VLT FC 302 code F5123 (Option in slot A: Hardware incompatible with the control board hardware) against MG33U (p. 52) before resetting.",
+          "Verify VLT FC 302 code F5123 (Fault F5123) against MG33U (p. 52) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
       {
         "code": "F5124",
-        "name": "Option in slot B: Hardware incompatible with the control board hardware",
+        "name": "Fault F5124",
         "faultType": "Fault",
         "pageRef": "p. 52",
-        "summary": "VLT FC 302 fault F5124: Option in slot B: Hardware incompatible with the control board hardware. Cited in MG33U (p. 52).",
+        "summary": "VLT FC 302 fault F5124: Fault F5124. Cited in MG33U (p. 52).",
         "oemChecks": [
-          "Verify VLT FC 302 code F5124 (Option in slot B: Hardware incompatible with the control board hardware) against MG33U (p. 52) before resetting.",
+          "Verify VLT FC 302 code F5124 (Fault F5124) against MG33U (p. 52) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
       {
         "code": "F5125",
-        "name": "Option in slot C0: Hardware incompatible with the control board hardware",
+        "name": "Fault F5125",
         "faultType": "Fault",
         "pageRef": "p. 52",
-        "summary": "VLT FC 302 fault F5125: Option in slot C0: Hardware incompatible with the control board hardware. Cited in MG33U (p. 52).",
+        "summary": "VLT FC 302 fault F5125: Fault F5125. Cited in MG33U (p. 52).",
         "oemChecks": [
-          "Verify VLT FC 302 code F5125 (Option in slot C0: Hardware incompatible with the control board hardware) against MG33U (p. 52) before resetting.",
+          "Verify VLT FC 302 code F5125 (Fault F5125) against MG33U (p. 52) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
       {
         "code": "F5126",
-        "name": "Option in slot C1: Hardware incompatible with the control board hardware",
+        "name": "Fault F5126",
         "faultType": "Fault",
         "pageRef": "p. 52",
-        "summary": "VLT FC 302 fault F5126: Option in slot C1: Hardware incompatible with the control board hardware. Cited in MG33U (p. 52).",
+        "summary": "VLT FC 302 fault F5126: Fault F5126. Cited in MG33U (p. 52).",
         "oemChecks": [
-          "Verify VLT FC 302 code F5126 (Option in slot C1: Hardware incompatible with the control board hardware) against MG33U (p. 52) before resetting.",
+          "Verify VLT FC 302 code F5126 (Fault F5126) against MG33U (p. 52) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
@@ -6092,12 +6092,12 @@
       },
       {
         "code": "A43",
-        "name": "Ext. Supply",
+        "name": "Fault A43",
         "faultType": "Fault",
         "pageRef": "p. 52",
-        "summary": "VLT FC 302 fault A43: Ext. Supply. Cited in MG33U (p. 52).",
+        "summary": "VLT FC 302 fault A43: Fault A43. Cited in MG33U (p. 52).",
         "oemChecks": [
-          "Verify VLT FC 302 code A43 (Ext. Supply) against MG33U (p. 52) before resetting.",
+          "Verify VLT FC 302 code A43 (Fault A43) against MG33U (p. 52) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
@@ -7033,133 +7033,133 @@
       },
       {
         "code": "oPE03",
-        "name": "Terminal Multi-Function Input Setting Fault",
+        "name": "Fault oPE03",
         "faultType": "Fault",
         "pageRef": "p. 139",
-        "summary": "IMPULSE G+ Mini fault oPE03: Terminal Multi-Function Input Setting Fault. Cited in IMPULSE-G-MINI-TM (p. 139).",
+        "summary": "IMPULSE G+ Mini fault oPE03: Fault oPE03. Cited in IMPULSE-G-MINI-TM (p. 139).",
         "oemChecks": [
-          "Verify IMPULSE G+ Mini code oPE03 (Terminal Multi-Function Input Setting Fault) against IMPULSE-G-MINI-TM (p. 139) before resetting.",
+          "Verify IMPULSE G+ Mini code oPE03 (Fault oPE03) against IMPULSE-G-MINI-TM (p. 139) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
       {
         "code": "oPE04",
-        "name": "Terminal Parameters do not match",
+        "name": "Fault oPE04",
         "faultType": "Fault",
         "pageRef": "p. 139",
-        "summary": "IMPULSE G+ Mini fault oPE04: Terminal Parameters do not match. Cited in IMPULSE-G-MINI-TM (p. 139).",
+        "summary": "IMPULSE G+ Mini fault oPE04: Fault oPE04. Cited in IMPULSE-G-MINI-TM (p. 139).",
         "oemChecks": [
-          "Verify IMPULSE G+ Mini code oPE04 (Terminal Parameters do not match) against IMPULSE-G-MINI-TM (p. 139) before resetting.",
+          "Verify IMPULSE G+ Mini code oPE04 (Fault oPE04) against IMPULSE-G-MINI-TM (p. 139) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
       {
         "code": "oPE07",
-        "name": "Analog Selection Multi-Function Analog Input Setting Fault",
+        "name": "Fault oPE07",
         "faultType": "Fault",
         "pageRef": "p. 139",
-        "summary": "IMPULSE G+ Mini fault oPE07: Analog Selection Multi-Function Analog Input Setting Fault. Cited in IMPULSE-G-MINI-TM (p. 139).",
+        "summary": "IMPULSE G+ Mini fault oPE07: Fault oPE07. Cited in IMPULSE-G-MINI-TM (p. 139).",
         "oemChecks": [
-          "Verify IMPULSE G+ Mini code oPE07 (Analog Selection Multi-Function Analog Input Setting Fault) against IMPULSE-G-MINI-TM (p. 139) before resetting.",
+          "Verify IMPULSE G+ Mini code oPE07 (Fault oPE07) against IMPULSE-G-MINI-TM (p. 139) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
       {
         "code": "oPE08",
-        "name": "Terminal Selection Parameter error",
+        "name": "Fault oPE08",
         "faultType": "Fault",
         "pageRef": "p. 139",
-        "summary": "IMPULSE G+ Mini fault oPE08: Terminal Selection Parameter error. Cited in IMPULSE-G-MINI-TM (p. 139).",
+        "summary": "IMPULSE G+ Mini fault oPE08: Fault oPE08. Cited in IMPULSE-G-MINI-TM (p. 139).",
         "oemChecks": [
-          "Verify IMPULSE G+ Mini code oPE08 (Terminal Selection Parameter error) against IMPULSE-G-MINI-TM (p. 139) before resetting.",
+          "Verify IMPULSE G+ Mini code oPE08 (Fault oPE08) against IMPULSE-G-MINI-TM (p. 139) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
       {
         "code": "oPE10",
-        "name": "V/f Ptrn Setting V/f Parameter Setting Error.",
+        "name": "Fault oPE10",
         "faultType": "Fault",
         "pageRef": "p. 139",
-        "summary": "IMPULSE G+ Mini fault oPE10: V/f Ptrn Setting V/f Parameter Setting Error.. Cited in IMPULSE-G-MINI-TM (p. 139).",
+        "summary": "IMPULSE G+ Mini fault oPE10: Fault oPE10. Cited in IMPULSE-G-MINI-TM (p. 139).",
         "oemChecks": [
-          "Verify IMPULSE G+ Mini code oPE10 (V/f Ptrn Setting V/f Parameter Setting Error.) against IMPULSE-G-MINI-TM (p. 139) before resetting.",
+          "Verify IMPULSE G+ Mini code oPE10 (Fault oPE10) against IMPULSE-G-MINI-TM (p. 139) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
       {
         "code": "oPE23",
-        "name": "Load Check Load Check setting error.",
+        "name": "Fault oPE23",
         "faultType": "Fault",
         "pageRef": "p. 139",
-        "summary": "IMPULSE G+ Mini fault oPE23: Load Check Load Check setting error.. Cited in IMPULSE-G-MINI-TM (p. 139).",
+        "summary": "IMPULSE G+ Mini fault oPE23: Fault oPE23. Cited in IMPULSE-G-MINI-TM (p. 139).",
         "oemChecks": [
-          "Verify IMPULSE G+ Mini code oPE23 (Load Check Load Check setting error.) against IMPULSE-G-MINI-TM (p. 139) before resetting.",
+          "Verify IMPULSE G+ Mini code oPE23 (Fault oPE23) against IMPULSE-G-MINI-TM (p. 139) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
       {
         "code": "OT1",
-        "name": "Overtorque Det 1 Overtorque Detection Level 1 Fault",
+        "name": "Fault OT1",
         "faultType": "Fault",
         "pageRef": "p. 139",
-        "summary": "IMPULSE G+ Mini fault OT1: Overtorque Det 1 Overtorque Detection Level 1 Fault. Cited in IMPULSE-G-MINI-TM (p. 139).",
+        "summary": "IMPULSE G+ Mini fault OT1: Fault OT1. Cited in IMPULSE-G-MINI-TM (p. 139).",
         "oemChecks": [
-          "Verify IMPULSE G+ Mini code OT1 (Overtorque Det 1 Overtorque Detection Level 1 Fault) against IMPULSE-G-MINI-TM (p. 139) before resetting.",
+          "Verify IMPULSE G+ Mini code OT1 (Fault OT1) against IMPULSE-G-MINI-TM (p. 139) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
       {
         "code": "OT2",
-        "name": "Overtorque Det 2 Overtorque Detection Level 2 Fault",
+        "name": "Fault OT2",
         "faultType": "Fault",
         "pageRef": "p. 139",
-        "summary": "IMPULSE G+ Mini fault OT2: Overtorque Det 2 Overtorque Detection Level 2 Fault. Cited in IMPULSE-G-MINI-TM (p. 139).",
+        "summary": "IMPULSE G+ Mini fault OT2: Fault OT2. Cited in IMPULSE-G-MINI-TM (p. 139).",
         "oemChecks": [
-          "Verify IMPULSE G+ Mini code OT2 (Overtorque Det 2 Overtorque Detection Level 2 Fault) against IMPULSE-G-MINI-TM (p. 139) before resetting.",
+          "Verify IMPULSE G+ Mini code OT2 (Fault OT2) against IMPULSE-G-MINI-TM (p. 139) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
       {
         "code": "oV",
-        "name": "DC Bus Overvolt Overvoltage Fault",
+        "name": "Fault oV",
         "faultType": "Fault",
         "pageRef": "p. 139",
-        "summary": "IMPULSE G+ Mini fault oV: DC Bus Overvolt Overvoltage Fault. Cited in IMPULSE-G-MINI-TM (p. 139).",
+        "summary": "IMPULSE G+ Mini fault oV: Fault oV. Cited in IMPULSE-G-MINI-TM (p. 139).",
         "oemChecks": [
-          "Verify IMPULSE G+ Mini code oV (DC Bus Overvolt Overvoltage Fault) against IMPULSE-G-MINI-TM (p. 139) before resetting.",
+          "Verify IMPULSE G+ Mini code oV (Fault oV) against IMPULSE-G-MINI-TM (p. 139) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
       {
         "code": "oV flashing",
-        "name": "DC Bus Overvolt Overvoltage Fault",
+        "name": "Fault oV flashing",
         "faultType": "Fault",
         "pageRef": "p. 139",
-        "summary": "IMPULSE G+ Mini fault oV flashing: DC Bus Overvolt Overvoltage Fault. Cited in IMPULSE-G-MINI-TM (p. 139).",
+        "summary": "IMPULSE G+ Mini fault oV flashing: Fault oV flashing. Cited in IMPULSE-G-MINI-TM (p. 139).",
         "oemChecks": [
-          "Verify IMPULSE G+ Mini code oV flashing (DC Bus Overvolt Overvoltage Fault) against IMPULSE-G-MINI-TM (p. 139) before resetting.",
+          "Verify IMPULSE G+ Mini code oV flashing (Fault oV flashing) against IMPULSE-G-MINI-TM (p. 139) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
       {
         "code": "PF",
-        "name": "Input Pha Loss Input Phase Loss Fault",
+        "name": "Fault PF",
         "faultType": "Fault",
         "pageRef": "p. 139",
-        "summary": "IMPULSE G+ Mini fault PF: Input Pha Loss Input Phase Loss Fault. Cited in IMPULSE-G-MINI-TM (p. 139).",
+        "summary": "IMPULSE G+ Mini fault PF: Fault PF. Cited in IMPULSE-G-MINI-TM (p. 139).",
         "oemChecks": [
-          "Verify IMPULSE G+ Mini code PF (Input Pha Loss Input Phase Loss Fault) against IMPULSE-G-MINI-TM (p. 139) before resetting.",
+          "Verify IMPULSE G+ Mini code PF (Fault PF) against IMPULSE-G-MINI-TM (p. 139) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
       {
         "code": "UL1",
-        "name": "Upper Limit 1 Err Upper Limit 1—SLOW DOWN Indicator",
+        "name": "Fault UL1",
         "faultType": "Fault",
         "pageRef": "p. 139",
-        "summary": "IMPULSE G+ Mini fault UL1: Upper Limit 1 Err Upper Limit 1—SLOW DOWN Indicator. Cited in IMPULSE-G-MINI-TM (p. 139).",
+        "summary": "IMPULSE G+ Mini fault UL1: Fault UL1. Cited in IMPULSE-G-MINI-TM (p. 139).",
         "oemChecks": [
-          "Verify IMPULSE G+ Mini code UL1 (Upper Limit 1 Err Upper Limit 1—SLOW DOWN Indicator) against IMPULSE-G-MINI-TM (p. 139) before resetting.",
+          "Verify IMPULSE G+ Mini code UL1 (Fault UL1) against IMPULSE-G-MINI-TM (p. 139) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
@@ -7616,22 +7616,22 @@
       },
       {
         "code": "SPEC-10",
-        "name": "Input signal - Freq",
+        "name": "Specification SPEC-10",
         "faultType": "Specification",
         "pageRef": "p. 7",
-        "summary": "3G3MX2 specification SPEC-10: Input signal - Freq. Cited in I570-E2 (p. 7).",
+        "summary": "3G3MX2 specification SPEC-10: Specification SPEC-10. Cited in I570-E2 (p. 7).",
         "oemChecks": [
-          "Confirm 3G3MX2 rating for Input signal - Freq in I570-E2 (p. 7) against the equipment nameplate."
+          "Confirm 3G3MX2 rating for Specification SPEC-10 in I570-E2 (p. 7) against the equipment nameplate."
         ]
       },
       {
         "code": "SPEC-11",
-        "name": "Input signal - Freq",
+        "name": "Specification SPEC-11",
         "faultType": "Specification",
         "pageRef": "p. 7",
-        "summary": "3G3MX2 specification SPEC-11: Input signal - Freq. Cited in I570-E2 (p. 7).",
+        "summary": "3G3MX2 specification SPEC-11: Specification SPEC-11. Cited in I570-E2 (p. 7).",
         "oemChecks": [
-          "Confirm 3G3MX2 rating for Input signal - Freq in I570-E2 (p. 7) against the equipment nameplate."
+          "Confirm 3G3MX2 rating for Specification SPEC-11 in I570-E2 (p. 7) against the equipment nameplate."
         ]
       },
       {
@@ -7716,12 +7716,12 @@
       },
       {
         "code": "Allowable max. current",
-        "name": "Allowable max",
+        "name": "Specification Allowable max. current",
         "faultType": "Specification",
         "pageRef": "p. 196",
-        "summary": "3G3MX2 specification Allowable max. current: Allowable max. Cited in I570-E2 (p. 196).",
+        "summary": "3G3MX2 specification Allowable max. current: Specification Allowable max. current. Cited in I570-E2 (p. 196).",
         "oemChecks": [
-          "Confirm 3G3MX2 rating for Allowable max in I570-E2 (p. 196) against the equipment nameplate."
+          "Confirm 3G3MX2 rating for Specification Allowable max. current in I570-E2 (p. 196) against the equipment nameplate."
         ]
       },
       {
@@ -7776,22 +7776,22 @@
       },
       {
         "code": "SPEC-26",
-        "name": "Allowable max",
+        "name": "Specification SPEC-26",
         "faultType": "Specification",
         "pageRef": "p. 196",
-        "summary": "3G3MX2 specification SPEC-26: Allowable max. Cited in I570-E2 (p. 196).",
+        "summary": "3G3MX2 specification SPEC-26: Specification SPEC-26. Cited in I570-E2 (p. 196).",
         "oemChecks": [
-          "Confirm 3G3MX2 rating for Allowable max in I570-E2 (p. 196) against the equipment nameplate."
+          "Confirm 3G3MX2 rating for Specification SPEC-26 in I570-E2 (p. 196) against the equipment nameplate."
         ]
       },
       {
         "code": "SPEC-27",
-        "name": "Max. speed for RS485 Modbus communication",
+        "name": "Specification SPEC-27",
         "faultType": "Specification",
         "pageRef": "p. 196",
-        "summary": "3G3MX2 specification SPEC-27: Max. speed for RS485 Modbus communication. Cited in I570-E2 (p. 196).",
+        "summary": "3G3MX2 specification SPEC-27: Specification SPEC-27. Cited in I570-E2 (p. 196).",
         "oemChecks": [
-          "Confirm 3G3MX2 rating for Max. speed for RS485 Modbus communication in I570-E2 (p. 196) against the equipment nameplate."
+          "Confirm 3G3MX2 rating for Specification SPEC-27 in I570-E2 (p. 196) against the equipment nameplate."
         ]
       },
       {
@@ -10770,12 +10770,12 @@
       },
       {
         "code": "E93",
-        "name": "Motion set-up parameters calculate an acceleration value above or below the…",
+        "name": "Fault E93",
         "faultType": "Fault",
         "pageRef": "p. 157",
-        "summary": "Kinetix 300 fault E93: Motion set-up parameters calculate an acceleration value above or below the…. Cited in 2097-UM001 (p. 157).",
+        "summary": "Kinetix 300 fault E93: Fault E93. Cited in 2097-UM001 (p. 157).",
         "oemChecks": [
-          "Verify Kinetix 300 code E93 (Motion set-up parameters calculate an acceleration value above or below the…) against 2097-UM001 (p. 157) before resetting.",
+          "Verify Kinetix 300 code E93 (Fault E93) against 2097-UM001 (p. 157) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
@@ -11284,67 +11284,67 @@
       },
       {
         "code": "0xF014",
-        "name": "A memory module memory error occurred.",
+        "name": "Fault 0xF014",
         "faultType": "Fault",
         "pageRef": "p. 36",
-        "summary": "Micro810 PLC fault 0xF014: A memory module memory error occurred.. Cited in 2080-UM001 (p. 36).",
+        "summary": "Micro810 PLC fault 0xF014: Fault 0xF014. Cited in 2080-UM001 (p. 36).",
         "oemChecks": [
-          "Verify Micro810 PLC code 0xF014 (A memory module memory error occurred.) against 2080-UM001 (p. 36) before resetting.",
+          "Verify Micro810 PLC code 0xF014 (Fault 0xF014) against 2080-UM001 (p. 36) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
       {
         "code": "0xF019",
-        "name": "An unexpected software error occurred due to memory or other controller…",
+        "name": "Fault 0xF019",
         "faultType": "Fault",
         "pageRef": "p. 36",
-        "summary": "Micro810 PLC fault 0xF019: An unexpected software error occurred due to memory or other controller…. Cited in 2080-UM001 (p. 36).",
+        "summary": "Micro810 PLC fault 0xF019: Fault 0xF019. Cited in 2080-UM001 (p. 36).",
         "oemChecks": [
-          "Verify Micro810 PLC code 0xF019 (An unexpected software error occurred due to memory or other controller…) against 2080-UM001 (p. 36) before resetting.",
+          "Verify Micro810 PLC code 0xF019 (Fault 0xF019) against 2080-UM001 (p. 36) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
       {
         "code": "0xF020",
-        "name": "The base hardware faulted or is incompatible with the Micro800 controller’s…",
+        "name": "Fault 0xF020",
         "faultType": "Fault",
         "pageRef": "p. 36",
-        "summary": "Micro810 PLC fault 0xF020: The base hardware faulted or is incompatible with the Micro800 controller’s…. Cited in 2080-UM001 (p. 36).",
+        "summary": "Micro810 PLC fault 0xF020: Fault 0xF020. Cited in 2080-UM001 (p. 36).",
         "oemChecks": [
-          "Verify Micro810 PLC code 0xF020 (The base hardware faulted or is incompatible with the Micro800 controller’s…) against 2080-UM001 (p. 36) before resetting.",
+          "Verify Micro810 PLC code 0xF020 (Fault 0xF020) against 2080-UM001 (p. 36) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
       {
         "code": "0xF021",
-        "name": "The I/O configuration in the user program is invalid or does not exist in the…",
+        "name": "Fault 0xF021",
         "faultType": "Fault",
         "pageRef": "p. 36",
-        "summary": "Micro810 PLC fault 0xF021: The I/O configuration in the user program is invalid or does not exist in the…. Cited in 2080-UM001 (p. 36).",
+        "summary": "Micro810 PLC fault 0xF021: Fault 0xF021. Cited in 2080-UM001 (p. 36).",
         "oemChecks": [
-          "Verify Micro810 PLC code 0xF021 (The I/O configuration in the user program is invalid or does not exist in the…) against 2080-UM001 (p. 36) before resetting.",
+          "Verify Micro810 PLC code 0xF021 (Fault 0xF021) against 2080-UM001 (p. 36) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
       {
         "code": "0xF022",
-        "name": "The user program in the memory module is incompatible with the Micro800…",
+        "name": "Fault 0xF022",
         "faultType": "Fault",
         "pageRef": "p. 36",
-        "summary": "Micro810 PLC fault 0xF022: The user program in the memory module is incompatible with the Micro800…. Cited in 2080-UM001 (p. 36).",
+        "summary": "Micro810 PLC fault 0xF022: Fault 0xF022. Cited in 2080-UM001 (p. 36).",
         "oemChecks": [
-          "Verify Micro810 PLC code 0xF022 (The user program in the memory module is incompatible with the Micro800…) against 2080-UM001 (p. 36) before resetting.",
+          "Verify Micro810 PLC code 0xF022 (Fault 0xF022) against 2080-UM001 (p. 36) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
       {
         "code": "F030",
-        "name": "Power down information in persistent memory may not be written properly",
+        "name": "Fault F030",
         "faultType": "Fault",
         "pageRef": "p. 37",
-        "summary": "Micro810 PLC fault F030: Power down information in persistent memory may not be written properly. Cited in 2080-UM001 (p. 37).",
+        "summary": "Micro810 PLC fault F030: Fault F030. Cited in 2080-UM001 (p. 37).",
         "oemChecks": [
-          "Verify Micro810 PLC code F030 (Power down information in persistent memory may not be written properly) against 2080-UM001 (p. 37) before resetting.",
+          "Verify Micro810 PLC code F030 (Fault F030) against 2080-UM001 (p. 37) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
@@ -11482,12 +11482,12 @@
       },
       {
         "code": "F29z",
-        "name": "A module fault is detected on your expansion I/O module",
+        "name": "Fault F29z",
         "faultType": "Fault",
         "pageRef": "p. 38",
-        "summary": "Micro810 PLC fault F29z: A module fault is detected on your expansion I/O module. Cited in 2080-UM001 (p. 38).",
+        "summary": "Micro810 PLC fault F29z: Fault F29z. Cited in 2080-UM001 (p. 38).",
         "oemChecks": [
-          "Verify Micro810 PLC code F29z (A module fault is detected on your expansion I/O module) against 2080-UM001 (p. 38) before resetting.",
+          "Verify Micro810 PLC code F29z (Fault F29z) against 2080-UM001 (p. 38) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
@@ -11515,56 +11515,56 @@
       },
       {
         "code": "F300",
-        "name": "The memory module is present but memory module is empty and restore operation…",
+        "name": "Fault F300",
         "faultType": "Fault",
         "pageRef": "p. 38",
-        "summary": "Micro810 PLC fault F300: The memory module is present but memory module is empty and restore operation…. Cited in 2080-UM001 (p. 38).",
+        "summary": "Micro810 PLC fault F300: Fault F300. Cited in 2080-UM001 (p. 38).",
         "oemChecks": [
-          "Verify Micro810 PLC code F300 (The memory module is present but memory module is empty and restore operation…) against 2080-UM001 (p. 38) before resetting.",
+          "Verify Micro810 PLC code F300 (Fault F300) against 2080-UM001 (p. 38) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
       {
         "code": "F301",
-        "name": "The memory module’s project is not compatible with the controller",
+        "name": "Fault F301",
         "faultType": "Fault",
         "pageRef": "p. 38",
-        "summary": "Micro810 PLC fault F301: The memory module’s project is not compatible with the controller. Cited in 2080-UM001 (p. 38).",
+        "summary": "Micro810 PLC fault F301: Fault F301. Cited in 2080-UM001 (p. 38).",
         "oemChecks": [
-          "Verify Micro810 PLC code F301 (The memory module’s project is not compatible with the controller) against 2080-UM001 (p. 38) before resetting.",
+          "Verify Micro810 PLC code F301 (Fault F301) against 2080-UM001 (p. 38) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
       {
         "code": "F302",
-        "name": "The password is mismatched between memory module and controller",
+        "name": "Fault F302",
         "faultType": "Fault",
         "pageRef": "p. 38",
-        "summary": "Micro810 PLC fault F302: The password is mismatched between memory module and controller. Cited in 2080-UM001 (p. 38).",
+        "summary": "Micro810 PLC fault F302: Fault F302. Cited in 2080-UM001 (p. 38).",
         "oemChecks": [
-          "Verify Micro810 PLC code F302 (The password is mismatched between memory module and controller) against 2080-UM001 (p. 38) before resetting.",
+          "Verify Micro810 PLC code F302 (Fault F302) against 2080-UM001 (p. 38) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
       {
         "code": "F303",
-        "name": "The memory module is not present and restore operation is requested",
+        "name": "Fault F303",
         "faultType": "Fault",
         "pageRef": "p. 38",
-        "summary": "Micro810 PLC fault F303: The memory module is not present and restore operation is requested. Cited in 2080-UM001 (p. 38).",
+        "summary": "Micro810 PLC fault F303: Fault F303. Cited in 2080-UM001 (p. 38).",
         "oemChecks": [
-          "Verify Micro810 PLC code F303 (The memory module is not present and restore operation is requested) against 2080-UM001 (p. 38) before resetting.",
+          "Verify Micro810 PLC code F303 (Fault F303) against 2080-UM001 (p. 38) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
       {
         "code": "F0Az",
-        "name": "The plug-in I/O module experienced an error during operation",
+        "name": "Fault F0Az",
         "faultType": "Fault",
         "pageRef": "p. 38",
-        "summary": "Micro810 PLC fault F0Az: The plug-in I/O module experienced an error during operation. Cited in 2080-UM001 (p. 38).",
+        "summary": "Micro810 PLC fault F0Az: Fault F0Az. Cited in 2080-UM001 (p. 38).",
         "oemChecks": [
-          "Verify Micro810 PLC code F0Az (The plug-in I/O module experienced an error during operation) against 2080-UM001 (p. 38) before resetting.",
+          "Verify Micro810 PLC code F0Az (Fault F0Az) against 2080-UM001 (p. 38) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
@@ -11724,34 +11724,34 @@
       },
       {
         "code": "0xFFzz",
-        "name": "A user-created fault from Connected Components Workbench has occurred.",
+        "name": "Fault 0xFFzz",
         "faultType": "Fault",
         "pageRef": "p. 41",
-        "summary": "Micro810 PLC fault 0xFFzz: A user-created fault from Connected Components Workbench has occurred.. Cited in 2080-UM001 (p. 41).",
+        "summary": "Micro810 PLC fault 0xFFzz: Fault 0xFFzz. Cited in 2080-UM001 (p. 41).",
         "oemChecks": [
-          "Verify Micro810 PLC code 0xFFzz (A user-created fault from Connected Components Workbench has occurred.) against 2080-UM001 (p. 41) before resetting.",
+          "Verify Micro810 PLC code 0xFFzz (Fault 0xFFzz) against 2080-UM001 (p. 41) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
       {
         "code": "0xD00F",
-        "name": "A particular hardware type (for example, embedded I/O) was selected in the…",
+        "name": "Fault 0xD00F",
         "faultType": "Fault",
         "pageRef": "p. 41",
-        "summary": "Micro810 PLC fault 0xD00F: A particular hardware type (for example, embedded I/O) was selected in the…. Cited in 2080-UM001 (p. 41).",
+        "summary": "Micro810 PLC fault 0xD00F: Fault 0xD00F. Cited in 2080-UM001 (p. 41).",
         "oemChecks": [
-          "Verify Micro810 PLC code 0xD00F (A particular hardware type (for example, embedded I/O) was selected in the…) against 2080-UM001 (p. 41) before resetting.",
+          "Verify Micro810 PLC code 0xD00F (Fault 0xD00F) against 2080-UM001 (p. 41) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
       {
         "code": "0xD011",
-        "name": "The program scan time exceeded the watchdog timeout value.",
+        "name": "Fault 0xD011",
         "faultType": "Fault",
         "pageRef": "p. 41",
-        "summary": "Micro810 PLC fault 0xD011: The program scan time exceeded the watchdog timeout value.. Cited in 2080-UM001 (p. 41).",
+        "summary": "Micro810 PLC fault 0xD011: Fault 0xD011. Cited in 2080-UM001 (p. 41).",
         "oemChecks": [
-          "Verify Micro810 PLC code 0xD011 (The program scan time exceeded the watchdog timeout value.) against 2080-UM001 (p. 41) before resetting.",
+          "Verify Micro810 PLC code 0xD011 (Fault 0xD011) against 2080-UM001 (p. 41) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
@@ -11922,12 +11922,12 @@
       },
       {
         "code": "0x0003",
-        "name": "Invalid value in an object specific data parameter of a service request",
+        "name": "Fault 0x0003",
         "faultType": "Fault",
         "pageRef": "p. 92",
-        "summary": "Micro820 PLC fault 0x0003: Invalid value in an object specific data parameter of a service request. Cited in 2080-UM005 (p. 92).",
+        "summary": "Micro820 PLC fault 0x0003: Fault 0x0003. Cited in 2080-UM005 (p. 92).",
         "oemChecks": [
-          "Verify Micro820 PLC code 0x0003 (Invalid value in an object specific data parameter of a service request) against 2080-UM005 (p. 92) before resetting.",
+          "Verify Micro820 PLC code 0x0003 (Fault 0x0003) against 2080-UM005 (p. 92) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
@@ -11999,23 +11999,23 @@
       },
       {
         "code": "0x000C",
-        "name": "Service Request Error: Invalid mode or state for service request",
+        "name": "Fault 0x000C",
         "faultType": "Fault",
         "pageRef": "p. 93",
-        "summary": "Micro820 PLC fault 0x000C: Service Request Error: Invalid mode or state for service request. Cited in 2080-UM005 (p. 93).",
+        "summary": "Micro820 PLC fault 0x000C: Fault 0x000C. Cited in 2080-UM005 (p. 93).",
         "oemChecks": [
-          "Verify Micro820 PLC code 0x000C (Service Request Error: Invalid mode or state for service request) against 2080-UM005 (p. 93) before resetting.",
+          "Verify Micro820 PLC code 0x000C (Fault 0x000C) against 2080-UM005 (p. 93) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
       {
         "code": "0x0010",
-        "name": "Mode or state of module does not allow object to perform requested service",
+        "name": "Fault 0x0010",
         "faultType": "Fault",
         "pageRef": "p. 93",
-        "summary": "Micro820 PLC fault 0x0010: Mode or state of module does not allow object to perform requested service. Cited in 2080-UM005 (p. 93).",
+        "summary": "Micro820 PLC fault 0x0010: Fault 0x0010. Cited in 2080-UM005 (p. 93).",
         "oemChecks": [
-          "Verify Micro820 PLC code 0x0010 (Mode or state of module does not allow object to perform requested service) against 2080-UM005 (p. 93) before resetting.",
+          "Verify Micro820 PLC code 0x0010 (Fault 0x0010) against 2080-UM005 (p. 93) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
@@ -12032,12 +12032,12 @@
       },
       {
         "code": "0x0012",
-        "name": "Requested service specifies an operation that is going to fragment a primitive…",
+        "name": "Fault 0x0012",
         "faultType": "Fault",
         "pageRef": "p. 93",
-        "summary": "Micro820 PLC fault 0x0012: Requested service specifies an operation that is going to fragment a primitive…. Cited in 2080-UM005 (p. 93).",
+        "summary": "Micro820 PLC fault 0x0012: Fault 0x0012. Cited in 2080-UM005 (p. 93).",
         "oemChecks": [
-          "Verify Micro820 PLC code 0x0012 (Requested service specifies an operation that is going to fragment a primitive…) against 2080-UM005 (p. 93) before resetting.",
+          "Verify Micro820 PLC code 0x0012 (Fault 0x0012) against 2080-UM005 (p. 93) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
@@ -12175,12 +12175,12 @@
       },
       {
         "code": "0x0114",
-        "name": "Electronic Keying Mismatch: Electronic keying product code and/or vendor ID…",
+        "name": "Fault 0x0114",
         "faultType": "Fault",
         "pageRef": "p. 96",
-        "summary": "Micro820 PLC fault 0x0114: Electronic Keying Mismatch: Electronic keying product code and/or vendor ID…. Cited in 2080-UM005 (p. 96).",
+        "summary": "Micro820 PLC fault 0x0114: Fault 0x0114. Cited in 2080-UM005 (p. 96).",
         "oemChecks": [
-          "Verify Micro820 PLC code 0x0114 (Electronic Keying Mismatch: Electronic keying product code and/or vendor ID…) against 2080-UM005 (p. 96) before resetting.",
+          "Verify Micro820 PLC code 0x0114 (Fault 0x0114) against 2080-UM005 (p. 96) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
@@ -12197,12 +12197,12 @@
       },
       {
         "code": "0x0116",
-        "name": "Electronic Keying Mismatch: Major and/or Minor revision invalid or incorrect",
+        "name": "Fault 0x0116",
         "faultType": "Fault",
         "pageRef": "p. 96",
-        "summary": "Micro820 PLC fault 0x0116: Electronic Keying Mismatch: Major and/or Minor revision invalid or incorrect. Cited in 2080-UM005 (p. 96).",
+        "summary": "Micro820 PLC fault 0x0116: Fault 0x0116. Cited in 2080-UM005 (p. 96).",
         "oemChecks": [
-          "Verify Micro820 PLC code 0x0116 (Electronic Keying Mismatch: Major and/or Minor revision invalid or incorrect) against 2080-UM005 (p. 96) before resetting.",
+          "Verify Micro820 PLC code 0x0116 (Fault 0x0116) against 2080-UM005 (p. 96) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
@@ -12362,12 +12362,12 @@
       },
       {
         "code": "0x0305",
-        "name": "Connection Request Error: ControlNet configuration in controller does not…",
+        "name": "Fault 0x0305",
         "faultType": "Fault",
         "pageRef": "p. 98",
-        "summary": "Micro820 PLC fault 0x0305: Connection Request Error: ControlNet configuration in controller does not…. Cited in 2080-UM005 (p. 98).",
+        "summary": "Micro820 PLC fault 0x0305: Fault 0x0305. Cited in 2080-UM005 (p. 98).",
         "oemChecks": [
-          "Verify Micro820 PLC code 0x0305 (Connection Request Error: ControlNet configuration in controller does not…) against 2080-UM005 (p. 98) before resetting.",
+          "Verify Micro820 PLC code 0x0305 (Fault 0x0305) against 2080-UM005 (p. 98) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
@@ -12428,23 +12428,23 @@
       },
       {
         "code": "0x0318",
-        "name": "Connection Request Error: Invalid link address - Cannot route to self",
+        "name": "Fault 0x0318",
         "faultType": "Fault",
         "pageRef": "p. 99",
-        "summary": "Micro820 PLC fault 0x0318: Connection Request Error: Invalid link address - Cannot route to self. Cited in 2080-UM005 (p. 99).",
+        "summary": "Micro820 PLC fault 0x0318: Fault 0x0318. Cited in 2080-UM005 (p. 99).",
         "oemChecks": [
-          "Verify Micro820 PLC code 0x0318 (Connection Request Error: Invalid link address - Cannot route to self) against 2080-UM005 (p. 99) before resetting.",
+          "Verify Micro820 PLC code 0x0318 (Fault 0x0318) against 2080-UM005 (p. 99) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
       {
         "code": "0x0319",
-        "name": "Connection Request Error: No secondary resources available in redundant chassis",
+        "name": "Fault 0x0319",
         "faultType": "Fault",
         "pageRef": "p. 99",
-        "summary": "Micro820 PLC fault 0x0319: Connection Request Error: No secondary resources available in redundant chassis. Cited in 2080-UM005 (p. 99).",
+        "summary": "Micro820 PLC fault 0x0319: Fault 0x0319. Cited in 2080-UM005 (p. 99).",
         "oemChecks": [
-          "Verify Micro820 PLC code 0x0319 (Connection Request Error: No secondary resources available in redundant chassis) against 2080-UM005 (p. 99) before resetting.",
+          "Verify Micro820 PLC code 0x0319 (Fault 0x0319) against 2080-UM005 (p. 99) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
@@ -12483,12 +12483,12 @@
       },
       {
         "code": "0x0322",
-        "name": "Connection Request Error: Data format for requested connection does not match…",
+        "name": "Fault 0x0322",
         "faultType": "Fault",
         "pageRef": "p. 99",
-        "summary": "Micro820 PLC fault 0x0322: Connection Request Error: Data format for requested connection does not match…. Cited in 2080-UM005 (p. 99).",
+        "summary": "Micro820 PLC fault 0x0322: Fault 0x0322. Cited in 2080-UM005 (p. 99).",
         "oemChecks": [
-          "Verify Micro820 PLC code 0x0322 (Connection Request Error: Data format for requested connection does not match…) against 2080-UM005 (p. 99) before resetting.",
+          "Verify Micro820 PLC code 0x0322 (Fault 0x0322) against 2080-UM005 (p. 99) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
@@ -12538,12 +12538,12 @@
       },
       {
         "code": "0xFD02",
-        "name": "Connection Request Error: No error code is supplied by an I/O module to…",
+        "name": "Fault 0xFD02",
         "faultType": "Fault",
         "pageRef": "p. 100",
-        "summary": "Micro820 PLC fault 0xFD02: Connection Request Error: No error code is supplied by an I/O module to…. Cited in 2080-UM005 (p. 100).",
+        "summary": "Micro820 PLC fault 0xFD02: Fault 0xFD02. Cited in 2080-UM005 (p. 100).",
         "oemChecks": [
-          "Verify Micro820 PLC code 0xFD02 (Connection Request Error: No error code is supplied by an I/O module to…) against 2080-UM005 (p. 100) before resetting.",
+          "Verify Micro820 PLC code 0xFD02 (Fault 0xFD02) against 2080-UM005 (p. 100) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
@@ -12633,12 +12633,12 @@
     "faults": [
       {
         "code": "F007",
-        "name": "destination file is too small for number of words requested",
+        "name": "Fault F007",
         "faultType": "Fault",
         "pageRef": "p. 237",
-        "summary": "PLC-5 Controller fault F007: destination file is too small for number of words requested. Cited in 1785-RM001 (p. 237).",
+        "summary": "PLC-5 Controller fault F007: Fault F007. Cited in 1785-RM001 (p. 237).",
         "oemChecks": [
-          "Verify PLC-5 Controller code F007 (destination file is too small for number of words requested) against 1785-RM001 (p. 237) before resetting.",
+          "Verify PLC-5 Controller code F007 (Fault F007) against 1785-RM001 (p. 237) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
@@ -12666,12 +12666,12 @@
       },
       {
         "code": "F077",
-        "name": "Missing file or file of wrong type for step, action or transition",
+        "name": "Fault F077",
         "faultType": "Fault",
         "pageRef": "p. 326",
-        "summary": "PLC-5 Controller fault F077: Missing file or file of wrong type for step, action or transition. Cited in 1785-RM001 (p. 326).",
+        "summary": "PLC-5 Controller fault F077: Fault F077. Cited in 1785-RM001 (p. 326).",
         "oemChecks": [
-          "Verify PLC-5 Controller code F077 (Missing file or file of wrong type for step, action or transition) against 1785-RM001 (p. 326) before resetting.",
+          "Verify PLC-5 Controller code F077 (Fault F077) against 1785-RM001 (p. 326) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
@@ -13062,8 +13062,8 @@
     "cautionNote": "Structured factual index for Rockwell Automation PLC-5 Controller; FactoryLM is independent of Rockwell Automation. Always verify against the OEM manual.",
     "faqs": [
       {
-        "question": "What does PLC-5 Controller F007 (destination file is too small for number of words requested) refer to?",
-        "answer": "In Rockwell Automation 1785-RM001 (p. 237), F007 maps to destination file is too small for number of words requested (Fault). Confirm the exact equipment nameplate and manual revision before acting."
+        "question": "What does PLC-5 Controller F007 (Fault F007) refer to?",
+        "answer": "In Rockwell Automation 1785-RM001 (p. 237), F007 maps to Fault F007 (Fault). Confirm the exact equipment nameplate and manual revision before acting."
       },
       {
         "question": "Where is PLC-5 Controller F074 documented?",
@@ -14996,12 +14996,12 @@
       },
       {
         "code": "CHCF",
-        "name": "Channel mode config.",
+        "name": "Parameter CHCF",
         "faultType": "Parameter",
         "pageRef": "p. 189",
-        "summary": "Altivar ATV320 parameter CHCF: Channel mode config.. Cited in NVE41295 (p. 189).",
+        "summary": "Altivar ATV320 parameter CHCF: Parameter CHCF. Cited in NVE41295 (p. 189).",
         "oemChecks": [
-          "Check Altivar ATV320 parameter CHCF (Channel mode config.) in NVE41295 (p. 189) and record the as-found value before editing."
+          "Check Altivar ATV320 parameter CHCF (Parameter CHCF) in NVE41295 (p. 189) and record the as-found value before editing."
         ]
       },
       {
@@ -15126,12 +15126,12 @@
       },
       {
         "code": "Speed ref. assign. FPI",
-        "name": "Speed ref",
+        "name": "Parameter Speed ref. assign. FPI",
         "faultType": "Parameter",
         "pageRef": "p. 264",
-        "summary": "Altivar ATV320 parameter Speed ref. assign. FPI: Speed ref. Cited in NVE41295 (p. 264).",
+        "summary": "Altivar ATV320 parameter Speed ref. assign. FPI: Parameter Speed ref. assign. FPI. Cited in NVE41295 (p. 264).",
         "oemChecks": [
-          "Check Altivar ATV320 parameter Speed ref. assign. FPI (Speed ref) in NVE41295 (p. 264) and record the as-found value before editing."
+          "Check Altivar ATV320 parameter Speed ref. assign. FPI (Parameter Speed ref. assign. FPI) in NVE41295 (p. 264) and record the as-found value before editing."
         ]
       },
       {
@@ -15569,22 +15569,22 @@
       },
       {
         "code": "SPEC-23",
-        "name": "Max. motor cable length Shielded",
+        "name": "Specification SPEC-23",
         "faultType": "Specification",
         "pageRef": "p. 53",
-        "summary": "MOVITRAC LTE-B specification SPEC-23: Max. motor cable length Shielded. Cited in 20045344-EN (p. 53).",
+        "summary": "MOVITRAC LTE-B specification SPEC-23: Specification SPEC-23. Cited in 20045344-EN (p. 53).",
         "oemChecks": [
-          "Confirm MOVITRAC LTE-B rating for Max. motor cable length Shielded in 20045344-EN (p. 53) against the equipment nameplate."
+          "Confirm MOVITRAC LTE-B rating for Specification SPEC-23 in 20045344-EN (p. 53) against the equipment nameplate."
         ]
       },
       {
         "code": "SPEC-24",
-        "name": "Max. motor cable length Unshielded",
+        "name": "Specification SPEC-24",
         "faultType": "Specification",
         "pageRef": "p. 53",
-        "summary": "MOVITRAC LTE-B specification SPEC-24: Max. motor cable length Unshielded. Cited in 20045344-EN (p. 53).",
+        "summary": "MOVITRAC LTE-B specification SPEC-24: Specification SPEC-24. Cited in 20045344-EN (p. 53).",
         "oemChecks": [
-          "Confirm MOVITRAC LTE-B rating for Max. motor cable length Unshielded in 20045344-EN (p. 53) against the equipment nameplate."
+          "Confirm MOVITRAC LTE-B rating for Specification SPEC-24 in 20045344-EN (p. 53) against the equipment nameplate."
         ]
       },
       {
@@ -15629,12 +15629,12 @@
       },
       {
         "code": "Max. Motor Cable Length",
-        "name": "Max. Motor Cable Length",
+        "name": "Specification Max. Motor Cable Length",
         "faultType": "Specification",
         "pageRef": "p. 54",
-        "summary": "MOVITRAC LTE-B specification Max. Motor Cable Length: Max. Motor Cable Length. Cited in 20045344-EN (p. 54).",
+        "summary": "MOVITRAC LTE-B specification Max. Motor Cable Length: Specification Max. Motor Cable Length. Cited in 20045344-EN (p. 54).",
         "oemChecks": [
-          "Confirm MOVITRAC LTE-B rating for Max. Motor Cable Length in 20045344-EN (p. 54) against the equipment nameplate."
+          "Confirm MOVITRAC LTE-B rating for Specification Max. Motor Cable Length in 20045344-EN (p. 54) against the equipment nameplate."
         ]
       },
       {
@@ -16033,12 +16033,12 @@
       },
       {
         "code": "ManualEnable",
-        "name": "Enables or disables the manual operation mode",
+        "name": "Parameter ManualEnable",
         "faultType": "Parameter",
         "pageRef": "p. 1",
-        "summary": "SIMATIC S7-1200 parameter ManualEnable: Enables or disables the manual operation mode. Cited in A5E02486680 (p. 1).",
+        "summary": "SIMATIC S7-1200 parameter ManualEnable: Parameter ManualEnable. Cited in A5E02486680 (p. 1).",
         "oemChecks": [
-          "Check SIMATIC S7-1200 parameter ManualEnable (Enables or disables the manual operation mode) in A5E02486680 (p. 1) and record the as-found value before editing."
+          "Check SIMATIC S7-1200 parameter ManualEnable (Parameter ManualEnable) in A5E02486680 (p. 1) and record the as-found value before editing."
         ]
       },
       {
@@ -16782,12 +16782,12 @@
       },
       {
         "code": "F395",
-        "name": "Cloning has occurred",
+        "name": "Fault F395",
         "faultType": "Fault",
         "pageRef": "p. 275",
-        "summary": "SINAMICS V20 fault F395: Cloning has occurred. Cited in A5E34559884 (p. 275).",
+        "summary": "SINAMICS V20 fault F395: Fault F395. Cited in A5E34559884 (p. 275).",
         "oemChecks": [
-          "Verify SINAMICS V20 code F395 (Cloning has occurred) against A5E34559884 (p. 275) before resetting.",
+          "Verify SINAMICS V20 code F395 (Fault F395) against A5E34559884 (p. 275) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
@@ -17163,12 +17163,12 @@
       },
       {
         "code": "P0927",
-        "name": "Specifies the interfaces which can be used to change parameters",
+        "name": "Parameter P0927",
         "faultType": "Parameter",
         "pageRef": "p. 3",
-        "summary": "SINAMICS V20 parameter P0927: Specifies the interfaces which can be used to change parameters. Cited in A5E34559884 (p. 3).",
+        "summary": "SINAMICS V20 parameter P0927: Parameter P0927. Cited in A5E34559884 (p. 3).",
         "oemChecks": [
-          "Check SINAMICS V20 parameter P0927 (Specifies the interfaces which can be used to change parameters) in A5E34559884 (p. 3) and record the as-found value before editing."
+          "Check SINAMICS V20 parameter P0927 (Parameter P0927) in A5E34559884 (p. 3) and record the as-found value before editing."
         ]
       },
       {
@@ -17439,23 +17439,23 @@
       },
       {
         "code": "REF-14",
-        "name": "Line overvoltage (for product version E04 devices)",
+        "name": "Line overvoltage (for product version  E04 devices)",
         "faultType": "Fault",
         "pageRef": "p. 120",
         "summary": "SIRIUS 3RW44 fault REF-14: Line overvoltage (for product version E04 devices). Cited in 3ZX1012-0RW44 (p. 120).",
         "oemChecks": [
-          "Verify SIRIUS 3RW44 code REF-14 (Line overvoltage (for product version E04 devices)) against 3ZX1012-0RW44 (p. 120) before resetting.",
+          "Verify SIRIUS 3RW44 code REF-14 (Line overvoltage (for product version  E04 devices)) against 3ZX1012-0RW44 (p. 120) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
       {
         "code": "REF-15",
-        "name": "Line voltage too high (for product version ≥ E04 devices)",
+        "name": "Fault REF-15",
         "faultType": "Fault",
         "pageRef": "p. 120",
-        "summary": "SIRIUS 3RW44 fault REF-15: Line voltage too high (for product version ≥ E04 devices). Cited in 3ZX1012-0RW44 (p. 120).",
+        "summary": "SIRIUS 3RW44 fault REF-15: Fault REF-15. Cited in 3ZX1012-0RW44 (p. 120).",
         "oemChecks": [
-          "Verify SIRIUS 3RW44 code REF-15 (Line voltage too high (for product version ≥ E04 devices)) against 3ZX1012-0RW44 (p. 120) before resetting.",
+          "Verify SIRIUS 3RW44 code REF-15 (Fault REF-15) against 3ZX1012-0RW44 (p. 120) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
@@ -17549,12 +17549,12 @@
       },
       {
         "code": "REF-24",
-        "name": "Max. starting time exceeded",
+        "name": "Fault REF-24",
         "faultType": "Fault",
         "pageRef": "p. 121",
-        "summary": "SIRIUS 3RW44 fault REF-24: Max. starting time exceeded. Cited in 3ZX1012-0RW44 (p. 121).",
+        "summary": "SIRIUS 3RW44 fault REF-24: Fault REF-24. Cited in 3ZX1012-0RW44 (p. 121).",
         "oemChecks": [
-          "Verify SIRIUS 3RW44 code REF-24 (Max. starting time exceeded) against 3ZX1012-0RW44 (p. 121) before resetting.",
+          "Verify SIRIUS 3RW44 code REF-24 (Fault REF-24) against 3ZX1012-0RW44 (p. 121) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
@@ -18000,12 +18000,12 @@
     "faults": [
       {
         "code": "1",
-        "name": "Internal buffer overflow (max",
+        "name": "Fault 1",
         "faultType": "Fault",
         "pageRef": "p. 237",
-        "summary": "750-8202 PFC200 fault 1: Internal buffer overflow (max. Cited in m07508202 (p. 237).",
+        "summary": "750-8202 PFC200 fault 1: Fault 1. Cited in m07508202 (p. 237).",
         "oemChecks": [
-          "Verify 750-8202 PFC200 code 1 (Internal buffer overflow (max) against m07508202 (p. 237) before resetting.",
+          "Verify 750-8202 PFC200 code 1 (Fault 1) against m07508202 (p. 237) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
@@ -18055,33 +18055,33 @@
       },
       {
         "code": "6",
-        "name": "The I/O module configuration after a local bus reset differs from the one…",
+        "name": "Fault 6",
         "faultType": "Fault",
         "pageRef": "p. 237",
-        "summary": "750-8202 PFC200 fault 6: The I/O module configuration after a local bus reset differs from the one…. Cited in m07508202 (p. 237).",
+        "summary": "750-8202 PFC200 fault 6: Fault 6. Cited in m07508202 (p. 237).",
         "oemChecks": [
-          "Verify 750-8202 PFC200 code 6 (The I/O module configuration after a local bus reset differs from the one…) against m07508202 (p. 237) before resetting.",
+          "Verify 750-8202 PFC200 code 6 (Fault 6) against m07508202 (p. 237) before resetting.",
           "Confirm zero-energy isolation (OSHA 1910.147 LOTO) and inspect power/control wiring before cabinet entry."
         ]
       },
       {
         "code": "PLC stop behavior",
-        "name": "Response of the Modbus slave when the controller has halted (controller in…",
+        "name": "Parameter PLC stop behavior",
         "faultType": "Parameter",
         "pageRef": "p. 185",
-        "summary": "750-8202 PFC200 parameter PLC stop behavior: Response of the Modbus slave when the controller has halted (controller in…. Cited in m07508202 (p. 185).",
+        "summary": "750-8202 PFC200 parameter PLC stop behavior: Parameter PLC stop behavior. Cited in m07508202 (p. 185).",
         "oemChecks": [
-          "Check 750-8202 PFC200 parameter PLC stop behavior (Response of the Modbus slave when the controller has halted (controller in…) in m07508202 (p. 185) and record the as-found value before editing."
+          "Check 750-8202 PFC200 parameter PLC stop behavior (Parameter PLC stop behavior) in m07508202 (p. 185) and record the as-found value before editing."
         ]
       },
       {
         "code": "Fieldbus error response",
-        "name": "Response of the Modbus slave to detected fieldbus errors (interruption of…",
+        "name": "Parameter Fieldbus error response",
         "faultType": "Parameter",
         "pageRef": "p. 185",
-        "summary": "750-8202 PFC200 parameter Fieldbus error response: Response of the Modbus slave to detected fieldbus errors (interruption of…. Cited in m07508202 (p. 185).",
+        "summary": "750-8202 PFC200 parameter Fieldbus error response: Parameter Fieldbus error response. Cited in m07508202 (p. 185).",
         "oemChecks": [
-          "Check 750-8202 PFC200 parameter Fieldbus error response (Response of the Modbus slave to detected fieldbus errors (interruption of…) in m07508202 (p. 185) and record the as-found value before editing."
+          "Check 750-8202 PFC200 parameter Fieldbus error response (Parameter Fieldbus error response) in m07508202 (p. 185) and record the as-found value before editing."
         ]
       },
       {
@@ -18226,42 +18226,42 @@
       },
       {
         "code": "4130",
-        "name": "Number of registers in the Modbus input process image in the PAA",
+        "name": "Parameter 4130",
         "faultType": "Parameter",
         "pageRef": "p. 198",
-        "summary": "750-8202 PFC200 parameter 4130: Number of registers in the Modbus input process image in the PAA. Cited in m07508202 (p. 198).",
+        "summary": "750-8202 PFC200 parameter 4130: Parameter 4130. Cited in m07508202 (p. 198).",
         "oemChecks": [
-          "Check 750-8202 PFC200 parameter 4130 (Number of registers in the Modbus input process image in the PAA) in m07508202 (p. 198) and record the as-found value before editing."
+          "Check 750-8202 PFC200 parameter 4130 (Parameter 4130) in m07508202 (p. 198) and record the as-found value before editing."
         ]
       },
       {
         "code": "4131",
-        "name": "Number of registers in the Modbus output process image in the PAE",
+        "name": "Parameter 4131",
         "faultType": "Parameter",
         "pageRef": "p. 198",
-        "summary": "750-8202 PFC200 parameter 4131: Number of registers in the Modbus output process image in the PAE. Cited in m07508202 (p. 198).",
+        "summary": "750-8202 PFC200 parameter 4131: Parameter 4131. Cited in m07508202 (p. 198).",
         "oemChecks": [
-          "Check 750-8202 PFC200 parameter 4131 (Number of registers in the Modbus output process image in the PAE) in m07508202 (p. 198) and record the as-found value before editing."
+          "Check 750-8202 PFC200 parameter 4131 (Parameter 4131) in m07508202 (p. 198) and record the as-found value before editing."
         ]
       },
       {
         "code": "4132",
-        "name": "Number of bits in the Modbus input process image in the PAA",
+        "name": "Parameter 4132",
         "faultType": "Parameter",
         "pageRef": "p. 198",
-        "summary": "750-8202 PFC200 parameter 4132: Number of bits in the Modbus input process image in the PAA. Cited in m07508202 (p. 198).",
+        "summary": "750-8202 PFC200 parameter 4132: Parameter 4132. Cited in m07508202 (p. 198).",
         "oemChecks": [
-          "Check 750-8202 PFC200 parameter 4132 (Number of bits in the Modbus input process image in the PAA) in m07508202 (p. 198) and record the as-found value before editing."
+          "Check 750-8202 PFC200 parameter 4132 (Parameter 4132) in m07508202 (p. 198) and record the as-found value before editing."
         ]
       },
       {
         "code": "4133",
-        "name": "Number of bits in the Modbus output process image in the PAE",
+        "name": "Parameter 4133",
         "faultType": "Parameter",
         "pageRef": "p. 198",
-        "summary": "750-8202 PFC200 parameter 4133: Number of bits in the Modbus output process image in the PAE. Cited in m07508202 (p. 198).",
+        "summary": "750-8202 PFC200 parameter 4133: Parameter 4133. Cited in m07508202 (p. 198).",
         "oemChecks": [
-          "Check 750-8202 PFC200 parameter 4133 (Number of bits in the Modbus output process image in the PAE) in m07508202 (p. 198) and record the as-found value before editing."
+          "Check 750-8202 PFC200 parameter 4133 (Parameter 4133) in m07508202 (p. 198) and record the as-found value before editing."
         ]
       },
       {
@@ -18556,12 +18556,12 @@
       },
       {
         "code": "ICMP echo protection",
-        "name": "Enable or disable the “ICMP echo” protection for the respective bridge",
+        "name": "Parameter ICMP echo protection",
         "faultType": "Parameter",
         "pageRef": "p. 332",
-        "summary": "750-8202 PFC200 parameter ICMP echo protection: Enable or disable the “ICMP echo” protection for the respective bridge. Cited in m07508202 (p. 332).",
+        "summary": "750-8202 PFC200 parameter ICMP echo protection: Parameter ICMP echo protection. Cited in m07508202 (p. 332).",
         "oemChecks": [
-          "Check 750-8202 PFC200 parameter ICMP echo protection (Enable or disable the “ICMP echo” protection for the respective bridge) in m07508202 (p. 332) and record the as-found value before editing."
+          "Check 750-8202 PFC200 parameter ICMP echo protection (Parameter ICMP echo protection) in m07508202 (p. 332) and record the as-found value before editing."
         ]
       },
       {
@@ -18576,12 +18576,12 @@
       },
       {
         "code": "PARAM-58",
-        "name": "Specify the maximum number of “ICMP echo bursts” per second",
+        "name": "Parameter PARAM-58",
         "faultType": "Parameter",
         "pageRef": "p. 332",
-        "summary": "750-8202 PFC200 parameter PARAM-58: Specify the maximum number of “ICMP echo bursts” per second. Cited in m07508202 (p. 332).",
+        "summary": "750-8202 PFC200 parameter PARAM-58: Parameter PARAM-58. Cited in m07508202 (p. 332).",
         "oemChecks": [
-          "Check 750-8202 PFC200 parameter PARAM-58 (Specify the maximum number of “ICMP echo bursts” per second) in m07508202 (p. 332) and record the as-found value before editing."
+          "Check 750-8202 PFC200 parameter PARAM-58 (Parameter PARAM-58) in m07508202 (p. 332) and record the as-found value before editing."
         ]
       },
       {
@@ -18619,8 +18619,8 @@
     "cautionNote": "Structured factual index for WAGO 750-8202 PFC200; FactoryLM is independent of WAGO. Always verify against the OEM manual.",
     "faqs": [
       {
-        "question": "What does 750-8202 PFC200 1 (Internal buffer overflow (max) refer to?",
-        "answer": "In WAGO m07508202 (p. 237), 1 maps to Internal buffer overflow (max (Fault). Confirm the exact equipment nameplate and manual revision before acting."
+        "question": "What does 750-8202 PFC200 1 (Fault 1) refer to?",
+        "answer": "In WAGO m07508202 (p. 237), 1 maps to Fault 1 (Fault). Confirm the exact equipment nameplate and manual revision before acting."
       },
       {
         "question": "Where is 750-8202 PFC200 2 documented?",

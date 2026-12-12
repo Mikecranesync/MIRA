@@ -63,7 +63,9 @@ def _create_fixture_db(path: Path) -> Path:
                 "DURApulse GS4",
                 "fault",
                 f"F{i:03d}",
-                f"Overcurrent Fault {i}",
+                "The PRIVATE_OEM_LABEL_PROSE is a sentence."
+                if i == 1
+                else f"Overcurrent Fault {i}",
                 "PROPRIETARY_BODY_PROSE_MUST_NOT_LEAK",
                 str(10 + i),
                 f"6-{i}",
@@ -168,6 +170,8 @@ def test_generator_enforces_clean_room_dedup_and_anti_thin_gates(tmp_path):
     assert len(gs4["title"]) <= 60
     assert 120 <= len(gs4["metaDescription"]) <= 160
     assert len(gs4["faults"]) == 22
+    assert gs4["faults"][0]["name"] == "Fault F001"
+    assert gs4["faults"][0]["pageRef"] == "p. 6-1"
     assert len(gs4["faqs"]) == 3
     assert "not affiliated with or endorsed by" in gs4["source"]["scopeNote"]
 
@@ -175,6 +179,7 @@ def test_generator_enforces_clean_room_dedup_and_anti_thin_gates(tmp_path):
     serialized = str(guides)
     assert "COPYRIGHTED_VERBATIM_EXCERPT_MUST_NOT_LEAK" not in serialized
     assert "PROPRIETARY_BODY_PROSE_MUST_NOT_LEAK" not in serialized
+    assert "PRIVATE_OEM_LABEL_PROSE" not in serialized
 
     # Canonical dedup kept the richer 25-item GS2 pack over the 20-item duplicate
     gs2 = guides[1]
