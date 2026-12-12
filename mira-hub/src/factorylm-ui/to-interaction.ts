@@ -344,19 +344,43 @@ export function safetyNoticePart(entry: SafetyNoticeEntry): InteractionPart {
 /** The trigger a manual-statement notice carries; never a stop sentinel. */
 export const MANUAL_SAFETY_STATEMENT_TRIGGER = "manual_safety_statement";
 
+const SUSPENDED_HYPHEN_FOLLOWERS = new Set(["and", "or", "nor", "to"]);
+
+/**
+ * #6379: PDF text extraction sometimes keeps a line-break hyphen followed by
+ * whitespace inside a split word ("GENERAL HAZARD- OUS VOLTAGE", "DISCON- NECT",
+ * "equip-\nment"). Re-join only unambiguous line-wrap fragments while preserving
+ * real compound hyphens ("lockout-tagout", "e-stop", "480-V", "24-VDC"),
+ * suspended hyphens ("pre- and post-check", "OVER- OR UNDER-VOLTAGE"), spaced
+ * dashes ("120V - 480V"), and mixed-case prefix splits ("DC- Bus").
+ */
+export function dehyphenatePdfWarningText(text: string): string {
+  return text.replace(
+    /\b([A-Za-z]{2,})-[ \t\r\n]+([A-Za-z]{2,})\b/g,
+    (match, left: string, right: string) => {
+      if (SUSPENDED_HYPHEN_FOLLOWERS.has(right.toLowerCase())) return match;
+      const bothUpper = left === left.toUpperCase() && right === right.toUpperCase();
+      const rightLower = right === right.toLowerCase();
+      if (!bothUpper && !rightLower) return match;
+      return `${left}${right}`;
+    },
+  );
+}
+
 /**
  * #4508 — the manual's own safety statement on a page the answer cited, as a
- * WARNING notice: the marker and verbatim statement, then the cited source.
- * Its own evidence kind (not `safety_notice`), so `isTerminalSafetyNotice`
- * never sees it and it can never become a stop.
+ * WARNING notice: the marker and statement (with PDF line-wrap hyphens repaired,
+ * #6379), then the cited source. Its own evidence kind (not `safety_notice`),
+ * so `isTerminalSafetyNotice` never sees it and it can never become a stop.
  */
 export function manualSafetyStatementPart(entry: ManualSafetyStatementEntry): InteractionPart {
   const where = [entry.sourceTitle, entry.page !== null ? `p. ${entry.page}` : null].filter(Boolean).join(", ");
+  const statement = dehyphenatePdfWarningText(entry.statement);
   return {
     type: "safety_notice",
     notice: {
       severity: "warning",
-      message: `${entry.marker}: ${entry.statement}${where ? ` (${where})` : ""}`,
+      message: `${entry.marker}: ${statement}${where ? ` (${where})` : ""}`,
       trigger: MANUAL_SAFETY_STATEMENT_TRIGGER,
     },
   };

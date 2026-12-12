@@ -48,7 +48,6 @@ import {
   fixRefusalMessage,
   fixSymptomFor,
   separateAdjacentCitations,
-  serverTurnIdFor,
   spokenAnswerText,
   type HostHooks,
 } from "@factorylm/ui";
@@ -147,6 +146,11 @@ import {
   pendingSends,
   RELOAD_SEND_ERROR,
   identityConfirmBody,
+  HUB_HEADER_POLISH_CSS,
+  SAVED_TURN_REFRESH_RETRY_DELAYS_MS,
+  canRecordFixForTurn,
+  firstThreadQuestionTitle,
+  resolvePassdownSourceTurnId,
 } from "./hub-host-logic";
 import { trackSafetyStop, type SafetyStopTracker } from "./safety-stop-marker";
 import { resumeProjectSelection } from "./project-resume";
@@ -263,6 +267,8 @@ export function HubShellHost() {
   // Holds the linked notebook id, so only that notebook's packet opens.
   const [packetLink] = useState(() => (wantsPacketOpen(readSearch()) ? new URLSearchParams(readSearch()).get("notebook") : null));
   const [signedOut, setSignedOut] = useState(false);
+  // #6474: tap-to-expand long project titles on narrow viewports (auto-resets per thread).
+  const [expandedHeaderKey, setExpandedHeaderKey] = useState<string | null>(null);
   // #5089: bumped after a fix is saved, so the Saved fixes list re-reads without a reload.
   const [fixesSaved, setFixesSaved] = useState(0);
   // Shift passdown (Slice 1): session-local opened OEM pages (per notebook) + pre-populated draft sheet.
@@ -515,10 +521,11 @@ export function HubShellHost() {
           replayableErrorIds.add(requestId);
         }
       }
-      const confirmedThreadTitle = res.data.notebook.id === sel.notebookId
-        ? res.data.threads?.find((thread) => thread.notebookId === sel.notebookId && thread.id === sel.threadId)?.title.trim() ?? ""
-        : undefined;
       const exchanges = retainedByThreadRef.current.get(threadId) ?? [];
+      const confirmedThreadTitle = res.data.notebook.id === sel.notebookId
+        ? res.data.threads?.find((thread) => thread.notebookId === sel.notebookId && thread.id === sel.threadId)?.title.trim() ||
+          firstThreadQuestionTitle(res.data.turns[0]?.question ?? exchanges[0]?.question)
+        : undefined;
       const remaining = exchanges.filter((exchange) => !savedExchangeMatches(exchange, savedByRequest.get(exchange.clientRequestId)));
       const confirmed = remaining.length !== exchanges.length;
       dispatch({ type: "reconcile-send", threadId, requestIds, replayableErrorIds, confirmedThreadTitle, confirmed });
@@ -562,10 +569,13 @@ export function HubShellHost() {
       await loadDetail(sel).catch(() => false);
       if (!isCurrent() || !hasUnhydratedTurn()) return;
 
-      // Storage can briefly lag a settled stream. Give it one quiet retry.
-      await new Promise<void>((resolve) => setTimeout(resolve, 500));
-      if (!isCurrent() || !hasUnhydratedTurn()) return;
-      await loadDetail(sel).catch(() => false);
+      // Storage can briefly lag a settled stream. Retry quietly before asking the technician to refresh (#6508).
+      for (const delay of SAVED_TURN_REFRESH_RETRY_DELAYS_MS) {
+        await new Promise<void>((resolve) => setTimeout(resolve, delay));
+        if (!isCurrent() || !hasUnhydratedTurn()) return;
+        await loadDetail(sel).catch(() => false);
+        if (!isCurrent() || !hasUnhydratedTurn()) return;
+      }
       offerRefresh();
     } finally {
       clearTimeout(gracePeriod);
@@ -671,7 +681,9 @@ export function HubShellHost() {
     ]);
     for (const [threadId, exchanges] of retainedByThread) {
       if (localTitles.has(threadId)) continue;
-      if (exchanges.some((exchange) => exchange.result.sawStatus)) localTitles.set(threadId, "");
+      if (exchanges.some((exchange) => exchange.result.sawStatus)) {
+        localTitles.set(threadId, firstThreadQuestionTitle(exchanges[0]?.question));
+      }
       // An explicit Stop may retire the draft before the notebook list sees
       // the reply. Keep the stopped conversation reachable in Projects.
       else if (!unsentThreads.has(threadId) && !state.draftsByThread?.has(threadId) &&
@@ -1871,8 +1883,11 @@ export function HubShellHost() {
     const notebookId = selectionRef.current?.notebookId;
     if (!notebookId) return;
     const symptom = turnId ? fixSymptomFor(view.thread.turns, turnId) : null;
-    const sourceTurnId = turnId ? serverTurnIdFor(turnId) : null;
-    if (turnId && (!symptom || !sourceTurnId)) return;
+    const resolved = turnId
+      ? resolvePassdownSourceTurnId(turnId, retainedExchanges, persistedByRequest)
+      : { eligible: true, sourceTurnId: null };
+    if (turnId && (!symptom || !resolved.eligible)) return;
+    const sourceTurnId = resolved.sourceTurnId;
     const openedPages = openedPagesByNotebook[notebookId] ?? [];
     const attachedPhotoIds = (detail?.sources ?? [])
       .map((s) => s.originFileId)
@@ -1886,7 +1901,7 @@ export function HubShellHost() {
     });
     setPassdownError(null);
     setPassdownDraft({ notebookId, turnKey: turnId ?? `direct:${notebookId}`, draft });
-  }, [detail, openedPagesByNotebook, view.thread.turns]);
+  }, [detail, openedPagesByNotebook, persistedByRequest, retainedExchanges, view.thread.turns]);
 
   const onRecordFix = useCallback((turnId: string) => {
     openPassdownSheet(turnId);
@@ -1978,7 +1993,10 @@ export function HubShellHost() {
     onCopy,
     ...(readAloud ? { onReadAloud } : {}),
     ...(selection?.notebookId
-      ? { onRecordFix: (turnId: string) => void onRecordFix(turnId), canRecordFix: (turnId: string) => serverTurnIdFor(turnId) !== null }
+      ? {
+        onRecordFix: (turnId: string) => void onRecordFix(turnId),
+        canRecordFix: (turnId: string) => canRecordFixForTurn(turnId, retainedExchanges),
+      }
       : {}),
     ...(selection?.notebookId ? { onConfirmIdentity: onConfirmIdentity } : {}),
     ...(selection?.notebookId ? { onKeepPhoto, onReviewPhoto, onRefreshPhotoScope, isPhotoKept: (fileId: string) => keptPhotoIds.has(fileId) } : {}),
@@ -2008,6 +2026,9 @@ export function HubShellHost() {
   // #5546: the action column stays off (and out of the taps of) any layer that covers the page.
   const actionsCovered = actionsCoveredByLayer(layers.top, view.profile.kind === "mobile" || layers.narrow);
 
+  const headerKey = selection ? `${selection.notebookId}:${selection.threadId}` : "home";
+  const headerExpanded = expandedHeaderKey === headerKey;
+
   if (signedOut) {
     return (
       <main style={{ padding: "var(--fl-space-8)", fontFamily: "var(--fl-font)" }}>
@@ -2018,7 +2039,18 @@ export function HubShellHost() {
   }
 
   return (
-    <div className="hub-shell-host" data-testid="hub-shell" data-fl-surface="light">
+    <div
+      className="hub-shell-host"
+      data-testid="hub-shell"
+      data-fl-surface="light"
+      data-header-expanded={headerExpanded ? "true" : undefined}
+      onClick={(event) => {
+        if ((event.target as Element | null)?.closest?.(".fl-shell__header-title h1")) {
+          setExpandedHeaderKey((cur) => (cur === headerKey ? null : headerKey));
+        }
+      }}
+    >
+      <style>{HUB_HEADER_POLISH_CSS}</style>
       <NotebookActionsMenuProvider>
       <FactoryLMShell
         state={view}

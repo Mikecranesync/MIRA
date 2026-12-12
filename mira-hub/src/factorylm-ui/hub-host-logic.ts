@@ -12,6 +12,7 @@ import { LEGACY_THREAD_ID, machineNameFor, notebookLabel, threadItemId, threadRe
 import { historyFromSavedTurns, type HistoryRow } from "@/capabilities/conversation-history";
 import type { ScopeField } from "./bench-components-logic";
 import { answerTurnId, contextFor, threadFromPersisted, type HubNotebookMeta } from "./to-interaction";
+import { serverTurnIdFor } from "../../../packages/factorylm-ui/src/answer-actions";
 
 /** The shell's fixture before any notebook loads: an empty, untitled thread. */
 export const EMPTY_FIXTURE = {
@@ -1202,3 +1203,101 @@ export function identityConfirmBody(proposal: IdentityProposal): Record<string, 
   if (proposal.confirmedNumber) body.confirmedNumber = proposal.confirmedNumber;
   return body;
 }
+
+const THREAD_TITLE_MAX_CHARS = 60;
+
+/**
+ * #6508: derive a readable sidebar thread title from the first user question
+ * while the notebook list catches up, instead of falling back to the generic
+ * "Saved conversation" placeholder. Returns empty string only when no question
+ * text exists yet.
+ */
+export function firstThreadQuestionTitle(question: string | null | undefined): string {
+  const clean = (question ?? "").trim().replace(/\s+/g, " ");
+  if (!clean) return "";
+  return clean.length > THREAD_TITLE_MAX_CHARS
+    ? `${clean.slice(0, THREAD_TITLE_MAX_CHARS - 1).trimEnd()}…`
+    : clean;
+}
+
+export type RetainedPassdownCandidate = {
+  readonly id: string;
+  readonly clientRequestId: string;
+  readonly stopped: boolean;
+  readonly result: Pick<CompatibleStreamResult, "sawStatus" | "status" | "safetyNotice">;
+};
+
+function isRetainedTurnEligibleForPassdown(exchange: RetainedPassdownCandidate): boolean {
+  return exchange.result.sawStatus &&
+    !exchange.stopped &&
+    exchange.result.status !== "error" &&
+    !exchange.result.safetyNotice;
+}
+
+/**
+ * #6508: allow the Passdown button on a completed retained first answer right
+ * away while saved-turn hydration catches up, while still blocking running,
+ * error, stopped, and safety-stop turns.
+ */
+export function canRecordFixForTurn(
+  turnId: string,
+  retainedExchanges: readonly RetainedPassdownCandidate[] | undefined,
+): boolean {
+  if (serverTurnIdFor(turnId) !== null) return true;
+  const match = retainedExchanges?.find((exchange) => `${exchange.id}-a` === turnId);
+  return Boolean(match && isRetainedTurnEligibleForPassdown(match));
+}
+
+/**
+ * #6508: resolve the server turn UUID for Passdown when available (either
+ * directly from `turnId` or via `persistedByRequest` once hydration catches up),
+ * and fall back to `sourceTurnId: null` (`direct_passdown`) for a completed
+ * retained first answer whose row is still settling. Never spoofs a turn UUID.
+ */
+export function resolvePassdownSourceTurnId(
+  turnId: string,
+  retainedExchanges: readonly RetainedPassdownCandidate[] | undefined,
+  persistedByRequest: ReadonlyMap<string, { readonly id: string }>,
+): { readonly eligible: boolean; readonly sourceTurnId: string | null } {
+  const direct = serverTurnIdFor(turnId);
+  if (direct) return { eligible: true, sourceTurnId: direct };
+  const match = retainedExchanges?.find((exchange) => `${exchange.id}-a` === turnId);
+  if (!match || !isRetainedTurnEligibleForPassdown(match)) {
+    return { eligible: false, sourceTurnId: null };
+  }
+  return {
+    eligible: true,
+    sourceTurnId: persistedByRequest.get(match.clientRequestId)?.id ?? null,
+  };
+}
+
+/** #6508: quiet retry delays (ms) when waiting for a newly answered turn row to hydrate. */
+export const SAVED_TURN_REFRESH_RETRY_DELAYS_MS: readonly number[] = [500, 1500];
+
+/**
+ * #6474: on phone/narrow viewports, wrap long project names to two lines in
+ * the header so the date and machine name remain readable, and let a tap on
+ * the header title toggle full expansion. Design tokens only (no hex colors).
+ */
+export const HUB_HEADER_POLISH_CSS = `
+@media (max-width: 56rem) {
+  .hub-shell-host .fl-shell__header {
+    align-items: flex-start;
+    gap: var(--fl-workspace-space-2);
+  }
+  .hub-shell-host .fl-shell__header h1 {
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-height: 1.25;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+  }
+  .hub-shell-host[data-header-expanded="true"] .fl-shell__header h1 {
+    display: block;
+    -webkit-line-clamp: unset;
+    overflow: visible;
+  }
+}
+`.trim();
