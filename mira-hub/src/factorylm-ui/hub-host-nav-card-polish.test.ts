@@ -12,6 +12,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { ManualSafetyStatementEntry } from "@/lib/notebook-chat-types";
+import type { PersistedTurn } from "@/components/equipment/notebook-chat-utils";
 import {
   HUB_HEADER_POLISH_CSS,
   PASSDOWN_LOOKUP_TIMEOUT_MS,
@@ -61,9 +62,7 @@ const RETAINED_SAFETY_STOP: RetainedPassdownCandidate = {
     status: "answered",
     safetyNotice: {
       kind: "safety_notice",
-      severity: "stop",
       trigger: "bypass_interlock",
-      message: "Stop.",
     },
   },
 };
@@ -258,7 +257,8 @@ describe("#6379 & R1/R2 F2/F7 — conservative prefix-guarded PDF dehyphenation 
         content: "Check terminal box.",
         citations: [],
         status: "answered",
-        basis: "oem_documentation",
+        statusMessage: null,
+        basis: "oem_only",
         followups: [],
         machineEvidence: null,
         visualEvidence: null,
@@ -279,7 +279,8 @@ describe("#6379 & R1/R2 F2/F7 — conservative prefix-guarded PDF dehyphenation 
           question: "wiring check?",
           answerStatus: "answered",
           answerText: "Check terminal box.",
-          evidence: [manualSafetyStatement],
+          // PersistedTurn.evidence is a frozen legacy union that predates manual_safety_statement (#4508).
+          evidence: [manualSafetyStatement] as unknown as PersistedTurn["evidence"],
         },
       ],
       {
