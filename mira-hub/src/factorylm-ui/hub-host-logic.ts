@@ -334,12 +334,8 @@ export type HubSendRecovery = {
   readonly unposted?: boolean;
   readonly bannerDismissed?: boolean;
   readonly fromReload?: boolean;
-  /** Client ISO timestamp when this send was initiated (same-browser ordering for F2). */
+  /** Client ISO timestamp when this wire request was initiated (same-browser ordering for F2). */
   readonly createdAt?: string;
-  /** Request IDs already known in this thread (persisted + retained) before this send started (F1/F3). */
-  readonly precedingRequestIds?: readonly string[];
-  /** Server turn IDs already loaded in this thread before this send started (F3 50-turn window). */
-  readonly precedingTurnIds?: readonly string[];
   readonly question: string;
   readonly refusedScope?: ScopeField;
   readonly recoveryId?: string;
@@ -400,7 +396,6 @@ export type HubHostAction =
     readonly requestIds: ReadonlySet<string>;
     readonly replayableErrorIds?: ReadonlySet<string>;
     readonly supersededErrorIds?: ReadonlySet<string>;
-    readonly turns?: readonly PersistedTurnLike[];
     readonly confirmedThreadTitle?: string;
     readonly confirmed?: boolean;
   }
@@ -541,12 +536,19 @@ export function hubHostReducer(state: HubShellState, action: HubHostAction): Hub
         }
         continue;
       }
-      // 2. Otherwise drop only recoveries proven superseded by a newer completed
-      //    turn in this thread (#6438, #6473, #6541 R1 F1/F3).
-      const superseded = Boolean(action.supersededErrorIds?.has(requestId)) ||
-        Boolean(action.turns && isPendingSendSuperseded(recovery, action.turns, undefined));
-      if (!superseded) continue;
+      // 2. Server-ordered supersession (#6438, #6473, #6541 R2 F1/F4/F6): ONLY
+      //    drop a persisted error row proven superseded by a later completed
+      //    server row in this thread. Unposted/unseen requests are preserved
+      //    so clock skew or unseen rows never erase a newer failed send; any
+      //    untouched draft owned by the superseded recovery is retired safely
+      //    via `sent-draft` (preserving edits and newly attached files).
+      if (!action.supersededErrorIds?.has(requestId)) continue;
       next = hubHostReducer(next, { type: "clear-recovery", threadId: action.threadId, recoveryId: sendRecoveryId(recovery) });
+      if (recovery.draftRevision !== undefined) {
+        next = hubHostReducer(next, {
+          type: "sent-draft", threadId: action.threadId, question: recovery.question, revision: recovery.draftRevision,
+        });
+      }
     }
     if ((next !== state || action.confirmed) && action.confirmedThreadTitle !== undefined &&
         state.confirmedThreadTitles?.get(action.threadId) !== action.confirmedThreadTitle) {
@@ -1305,43 +1307,42 @@ export function supersededErrorRequestIds(turns: readonly PersistedTurnLike[]): 
 }
 
 /**
- * #6438, #6473, #6541 R1 F1/F3/F4: returns true ONLY when server history proves
- * a strictly newer completed turn superseded this recovery.
- * - Exact confirmation (`saved` is completed) is NOT supersession (F4).
- * - Persisted error (`saved` is replayable error) is superseded iff a later turn
- *   in `turns` completed.
- * - Unposted recovery (`!saved`) requires an explicit ordering anchor
- *   (`precedingRequestIds` / `precedingTurnIds` / `createdAt`) and is superseded
- *   iff ANY completed row in `turns` (including inside a 50-turn rolling window
- *   or before a later error) is neither its own request nor an already-known
- *   preceding turn/request (F1/F3).
+ * #6541 R2 F2: compute the same-browser ordering timestamp for a wire send.
+ * A retry that replays the exact same wire `clientRequestId` keeps its original
+ * timestamp; a fresh send or a retargeted retry that minted a new wire
+ * `clientRequestId` receives a fresh timestamp so an earlier concurrent tab
+ * completion cannot delete the newer replacement attempt.
+ */
+export function wireRequestTimestamp(
+  retry: Pick<HubSendRecovery, "createdAt" | "body"> | undefined,
+  wireRequestId: string,
+  nowIso: string,
+): string {
+  if (retry && retry.body.clientRequestId === wireRequestId && retry.createdAt) {
+    return retry.createdAt;
+  }
+  return nowIso;
+}
+
+/**
+ * #6438, #6473, #6541 R2 F1/F6: server-authoritative supersession check shared
+ * identically by browser-storage cleanup and reducer reconciliation.
+ * - Returns `true` ONLY when `saved` is a persisted non-completed error row in
+ *   server-ordered `turns` followed by a newer completed server row.
+ * - Exact confirmation (`saved` completed) returns `false` (settled via the
+ *   exact-match path so untouched restored drafts clear cleanly).
+ * - Unposted/unseen requests (`!saved`) ALWAYS return `false` so clock skew or
+ *   previously unseen history rows never delete a newer failed request or its
+ *   saved photo reference.
  */
 export function isPendingSendSuperseded(
   recovery: HubSendRecovery,
   turns: readonly PersistedTurnLike[],
   saved: PersistedTurnLike | undefined,
 ): boolean {
-  if (saved) {
-    if (isCompletedPersistedTurn(saved)) return false;
-    return saved.clientRequestId ? supersededErrorRequestIds(turns).has(saved.clientRequestId) : false;
-  }
-  const hasAnchor = recovery.precedingRequestIds !== undefined ||
-    recovery.precedingTurnIds !== undefined ||
-    recovery.createdAt !== undefined;
-  if (!hasAnchor) return false;
-  const knownRequests = new Set(recovery.precedingRequestIds ?? []);
-  const knownTurnIds = new Set(recovery.precedingTurnIds ?? []);
-  const recMs = parseIsoMs(recovery.createdAt);
-  for (const row of turns) {
-    if (!isCompletedPersistedTurn(row)) continue;
-    if (row.clientRequestId && row.clientRequestId === recovery.body.clientRequestId) continue;
-    if (row.clientRequestId && knownRequests.has(row.clientRequestId)) continue;
-    if (row.id && knownTurnIds.has(row.id)) continue;
-    const rowMs = parseIsoMs(row.createdAt);
-    if (recMs !== null && rowMs !== null && rowMs <= recMs) continue;
-    return true;
-  }
-  return false;
+  void recovery;
+  if (!saved || isCompletedPersistedTurn(saved)) return false;
+  return saved.clientRequestId ? supersededErrorRequestIds(turns).has(saved.clientRequestId) : false;
 }
 
 /**
@@ -1352,17 +1353,22 @@ export function isBusyDraftHintVisible(busy: boolean, draft: string): boolean {
   return busy && draft.trim().length > 0;
 }
 
+export type ComposerBusyPhase = "idle" | "waiting" | "uploading" | "answering";
+
 /**
- * #4798 & #6541 R1 F5: distinguish an active answer (`busy`) from a queued
- * send waiting on checklist/detail hydration (`waitingToSend`), so the hint
- * never claims MIRA is already answering before the POST has started.
+ * #4798 & #6541 R1 F5 / R2 F5: drive the composer hint from the active
+ * operation phase so Stop copy always matches what Stop actually cancels
+ * (waiting to send vs uploading an attachment vs answering a chat turn).
  */
-export function busyDraftHintText(busy: boolean, waitingToSend: boolean, draft: string): string | null {
+export function busyDraftHintText(phase: ComposerBusyPhase, draft: string): string | null {
   if (draft.trim().length === 0) return null;
-  if (busy) {
+  if (phase === "answering") {
     return "MIRA is still answering — your next question is saved here until it finishes. Tap Stop only to cancel the current answer.";
   }
-  if (waitingToSend) {
+  if (phase === "uploading") {
+    return "Uploading your attachment — your next question is saved here until it finishes. Tap Stop only to cancel the upload.";
+  }
+  if (phase === "waiting") {
     return "Waiting for this conversation to finish loading before sending your question. Tap Stop to pause sending.";
   }
   return null;
