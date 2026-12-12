@@ -17,21 +17,22 @@
 import { citationSourceKey } from "@/capabilities/citation-source-key";
 import { modelVisibleChunks, neutralizeReferenceText } from "@/capabilities/context-selection";
 
-export type CitedExcerpt = { n: number; content: string };
+/** `order` is the passage's physical position on its page (pageChunkOrder), when known. */
+export type CitedExcerpt = { n: number; content: string; order?: number | null };
 
 /**
  * The passages the model was shown, each with the `[n]` manual-rag's buildGroundedContext gave it:
  * the same model-visible dedupe, per-source numbering, character limit and neutralisation
  * (#6543 R1 F2). A cut passage loses its last, possibly partial, line.
  */
-export function citedExcerpts<C extends { content: string; docId?: string | null; sourceUrl: string; sourcePage: number | null }>(chunks: C[], maxChars: number): CitedExcerpt[] {
+export function citedExcerpts<C extends { content: string; docId?: string | null; sourceUrl: string; sourcePage: number | null; pageChunkOrder?: number | null }>(chunks: C[], maxChars: number): CitedExcerpt[] {
   const visible = modelVisibleChunks(chunks);
   const idx = new Map<string, number>();
   for (const c of visible) if (!idx.has(citationSourceKey(c))) idx.set(citationSourceKey(c), idx.size + 1);
   return visible.map((c) => {
     const cut = c.content.length > maxChars;
     const shown = cut ? c.content.slice(0, maxChars).split("\n").slice(0, -1).join("\n") : c.content;
-    return { n: idx.get(citationSourceKey(c))!, content: neutralizeReferenceText(shown) };
+    return { n: idx.get(citationSourceKey(c))!, content: neutralizeReferenceText(shown), order: c.pageChunkOrder ?? null };
   });
 }
 
@@ -77,39 +78,64 @@ function qualifier(row: string): string {
   return from ? squash(from[1]!) : "";
 }
 
+type Clause = { text: string; q: string; modules: Set<string> };
+
+/**
+ * The answer's clauses (split at sentence ends, semicolons and lines), each with the modules it is
+ * about: its own, or those of the heading line above it when it names none (#6543 R2 F1, F7).
+ */
+function clauses(answer: string): Clause[] {
+  const out: Clause[] = [];
+  let heading = new Set<string>();
+  for (const line of answer.split(/\n+/)) {
+    const own = modules(line);
+    if (own.size > 0 && !/\[\d+\]/.test(line) && values(line).length === 0) heading = own;
+    for (const text of line.split(/;|(?<=[.!?])\s+/).map((t) => t.trim()).filter(Boolean)) {
+      const m = modules(text);
+      out.push({ text, q: squash(text), modules: m.size > 0 ? m : own.size > 0 ? new Set<string>() : heading });
+    }
+  }
+  return out;
+}
+
+/** Passages of one cited page, in physical order; read together only when that order is known (#6543 R2 F4). */
+function pageTexts(passages: readonly CitedExcerpt[]): string[] {
+  const orders = passages.map((p) => p.order);
+  const known = orders.every((o) => typeof o === "number") && new Set(orders).size === orders.length;
+  if (passages.length > 1 && !known) return passages.map((p) => p.content);
+  return [[...passages].sort((a, b) => (a.order ?? 0) - (b.order ?? 0)).map((p) => p.content).join("\n")];
+}
+
 /** The answer with the missing rows appended, or null when nothing is missing or the match is ambiguous. */
 export function completeSpecRows(question: string, answer: string, excerpts: readonly CitedExcerpt[]): string | null {
   if (!POWER_ASK.test(question)) return null;
-  // #6543 R1 F4: sibling passages of one cited page are read as one text, in prompt order.
-  const byN = new Map<number, string>();
-  for (const ex of excerpts) byN.set(ex.n, byN.has(ex.n) ? `${byN.get(ex.n)}\n${ex.content}` : ex.content);
-  const sentences = answer.split(/(?<=[.!?])\s+|\n+/).map((s) => s.trim()).filter(Boolean);
+  const byN = new Map<number, CitedExcerpt[]>();
+  for (const ex of excerpts) byN.set(ex.n, [...(byN.get(ex.n) ?? []), ex]);
+  const parts = clauses(answer);
   const groups: string[] = [];
-  for (const [n, content] of byN) {
-    const all = tables(content);
+  for (const [n, passages] of byN) {
+    const all = pageTexts(passages).flatMap(tables);
     const done = new Set<Table>();
-    for (const anchor of sentences) {
-      // #6543 R1 F1: the anchor is a sentence that cites [n], names a module, and quotes one of its power values.
-      if (!anchor.includes(`[${n}]`)) continue;
-      const named = modules(anchor);
-      if (named.size === 0) continue;
-      const matches = all.filter((t) => t.rows.some((r) => values(r).some((v) => has(anchor, v))) && [...named].some((m) => t.modules.has(m)));
+    for (const anchor of parts) {
+      // #6543 R1 F1 / R2 F1: one clause cites [n], is about exactly one module, and quotes one of its power values.
+      if (!anchor.text.includes(`[${n}]`) || anchor.modules.size !== 1) continue;
+      const [module] = [...anchor.modules];
+      const matches = all.filter((t) => t.modules.has(module!) && t.rows.some((r) => values(r).some((v) => has(anchor.text, v))));
       if (matches.length !== 1 || done.has(matches[0]!)) continue;
       const table = matches[0]!;
       done.add(table);
-      // #6543 R1 F3: a row is covered only by sentences about this table's module (or citing [n] and naming
-      // no module); when another
-      // row shares its value, the sentence must also name the row's supply or condition.
-      const about = sentences
-        .filter((s) => { const m = modules(s); return m.size === 0 ? s.includes(`[${n}]`) : [...m].some((x) => table.modules.has(x)); })
-        .map((s) => ({ s, q: squash(s) }));
+      // #6543 R1 F3 / R2 F3: a row is present only in a clause about this module (or citing [n] and naming
+      // no module); when another row shares its value, the same clause must name the row's supply.
+      const about = parts.filter((c) => (c.modules.size === 0 ? c.text.includes(`[${n}]`) : c.modules.has(module!)));
+      // #6543 R2 F6: a row with one value per model column is never appended, since its column cannot be named.
       const missing = table.rows.filter((r) => {
+        if (values(r).length !== 1) return false;
         const shared = table.rows.some((o) => o !== r && values(o).some((v) => values(r).includes(v)));
         const q = qualifier(r);
-        return !about.some(({ s, q: sq }) => values(r).some((v) => has(s, v)) && (!shared || (q !== "" && sq.includes(q))));
+        return !about.some((c) => values(r).some((v) => has(c.text, v)) && (!shared || (q !== "" && c.q.includes(q))));
       });
       if (missing.length === 0) continue;
-      const label = [table.heading, [...named].filter((m) => table.modules.has(m)).join(", ")].filter(Boolean).join(", ");
+      const label = [table.heading, module].filter(Boolean).join(", ");
       groups.push(`Also listed in ${label}: ${missing.map((r) => `${r} [${n}]`).join("; ")}.`);
     }
   }

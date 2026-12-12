@@ -83,17 +83,39 @@ describe("#6532 dense spec-table rows are completed from the cited table", () =>
     expect(out).not.toContain("(backplane) 45 mA [1]");
   });
 
-  it("#6543 R1 F4: sibling passages of the cited page are read together", () => {
+  it("#6543 R1 F4 / R2 F4: sibling passages are read in physical order, whatever the retrieval order", () => {
     const page = { docId: "d", sourceUrl: "upload://d", sourcePage: 2 };
-    const ex = citedExcerpts([
-      { ...page, content: "Table A-149 General specifications\nTechnical data SM 1232 AQ 2 x 14 bit\nPower dissipation 1.8 W 2.0 W" },
-      { ...page, content: "Current consumption (SM Bus) 80 mA" },
-      { ...page, content: "Current consumption (24 V DC) 45 mA (no load)" },
-    ], 1200);
-    expect(new Set(ex.map((e) => e.n))).toEqual(new Set([1]));
-    const out = completeSpecRows(ASK, "SM 1232 AQ 2x14: 1.8 W [1].", ex)!;
+    const sm = { ...page, pageChunkOrder: 0, content: "Table A-149 General specifications\nTechnical data SM 1232 AQ 2 x 14 bit\nPower dissipation 1.8 W" };
+    const cur = { ...page, pageChunkOrder: 1, content: "Current consumption (SM Bus) 80 mA" };
+    const other = { ...page, pageChunkOrder: 2, content: "Table A-200 General specifications\nTechnical data SM 1231 AI 8 x 13 bit\nPower dissipation 1.5 W\nCurrent consumption (SM Bus) 240 mA" };
+    const outs = [[sm, cur, other], [other, cur, sm], [cur, other, sm], [cur, sm, other]].map((order) => completeSpecRows(ASK, "SM 1232 AQ 2x14: 1.8 W [1].", citedExcerpts(order, 1200)));
+    for (const out of outs) {
+      expect(out).toContain("Current consumption (SM Bus) 80 mA [1]");
+      expect(out).not.toContain("240 mA");
+    }
+    // Without a physical order the passages are not joined, and nothing is added.
+    const unordered = [sm, cur].map(({ pageChunkOrder: _o, ...c }) => c);
+    expect(completeSpecRows(ASK, "SM 1232 AQ 2x14: 1.8 W [1].", citedExcerpts(unordered, 1200))).toBeNull();
+  });
+
+  it("#6543 R2 F1: a module cited for isolation in another clause of the same sentence gets no power rows", () => {
+    const cm = "Table A-259 Power supply\nTechnical data CM 1241 RS422/485\nPower loss (dissipation) 1.8 W\nFrom +5 V DC 220 mA";
+    const out = completeSpecRows(ASK, "SM 1232 AQ 2x14: 1.8 W [1]; the CM 1241 is isolated [2].", [{ n: 1, content: P2 }, { n: 2, content: cm }])!;
     expect(out).toContain("80 mA [1]");
-    expect(out).toContain("45 mA (no load) [1]");
+    expect(out).not.toContain("220 mA");
+    expect(completeSpecRows(ASK, "SM 1232 and CM 1241 draw 1.8 W [1].", [{ n: 1, content: P2 }])).toBeNull();
+  });
+
+  it("#6543 R2 F6: a row with one value per model column is never appended", () => {
+    const two = "Table A-149 General specifications\nTechnical data SM 1232 AQ 2 x 14 bit SM 1232 AQ 4 x 14 bit\nPower dissipation 1.8 W 2.0 W\nCurrent consumption (SM Bus) 80 mA 160 mA\nCurrent consumption (24 V DC) 45 mA (no load)";
+    const out = completeSpecRows(ASK, "SM 1232 AQ 2x14: 1.8 W [1].", [{ n: 1, content: two }])!;
+    expect(out).not.toContain("160 mA");
+    expect(out).toContain("Current consumption (24 V DC) 45 mA (no load) [1]");
+  });
+
+  it("#6543 R2 F7: a module heading followed by a cited power bullet is completed", () => {
+    const out = completeSpecRows(ASK, "**SM 1232 AQ 2x14**\n- Power dissipation: 1.8 W [1]", [{ n: 1, content: P2 }])!;
+    expect(out).toContain("80 mA [1]");
   });
 
   it("#6543 R1 F2: only what the prompt showed: a cut passage loses its partial last row", () => {
