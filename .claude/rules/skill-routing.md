@@ -4,6 +4,7 @@ Before broad file exploration, consult the matching skill for these tasks:
 
 - Selecting or running retrieval/grounding regression checks → `bot-grounding-tests`.
 - Diagnosing missing, irrelevant, or uncited retrieved evidence → `retrieval-diagnostics`.
+- Hub equipment-notebook chat answers, citations or retrieval flags → `notebook-answer-path`.
 - Reviewing QA/Playwright results or planning deployed-environment QA → `qa`.
 - Checking whether a capability is finished → `finish-capability`.
 - Preparing a session handoff or resuming recorded work → `session-handoff`.

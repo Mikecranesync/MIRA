@@ -30,6 +30,8 @@ the answer chunk is present at all. This is the F004/F0004 lesson
 
 ## Two retrieval paths — diagnose the one the failing surface uses
 
+**Hub equipment-notebook chat is not in this table: use `notebook-answer-path`.**
+
 There are **two independent retrieval implementations**. A fix in one does NOT touch
 the other. Identify which one the failing surface uses BEFORE you diagnose:
 
