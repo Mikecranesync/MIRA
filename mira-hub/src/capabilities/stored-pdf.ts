@@ -22,6 +22,11 @@
  *   for each), on a row whose stored type or name could have been read as a PDF.
  * - Indexed, but the ingest record could not be read (#6520): unknown (null).
  *   A failed lookup is never an answer; each caller says what it does instead.
+ * - #6527: for a linked original (it has a document) whose record is gone or
+ *   unreadable, the stored name and type are not a gate. Dedup keeps the row
+ *   first parked under another name and type, so a PDF first saved as
+ *   manual.txt / text/plain keeps that metadata after a later PDF upload. The
+ *   PDF structure alone decides (linkedBytesArePdf).
  */
 
 export const PDF_PROBE_BYTES = 1024;
@@ -55,6 +60,14 @@ export function hasPdfStructure(head: Buffer, tail: Buffer): boolean {
   );
 }
 
+/**
+ * #6527: a linked original with no readable ingest record is a PDF exactly when
+ * its bytes have the PDF structure, whatever name and type its row kept.
+ */
+export function linkedBytesArePdf(head: Buffer | null, tail: Buffer | null): boolean {
+  return !!head && !!tail && hasPdfStructure(head, tail);
+}
+
 export function storedFileIsPdf(f: {
   mimeType: string | null;
   filename: string;
@@ -69,6 +82,7 @@ export function storedFileIsPdf(f: {
   if (f.indexed) {
     if (f.ingest === "failed" || f.ingest === null) return null;
     if (f.ingest !== "missing") return ingestedAsPdf(f.ingest);
+    return linkedBytesArePdf(f.head, f.tail);
   }
   const candidate =
     PDF_CANDIDATE_TYPES.has(f.mimeType ?? "") || f.filename.toLowerCase().endsWith(".pdf");

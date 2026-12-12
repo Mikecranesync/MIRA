@@ -75,13 +75,20 @@ export function filedManuals(body: unknown, sources: readonly SourceRef[]): File
  * manuals are all attached.
  */
 export function pdfUnknown(body: unknown, sources: readonly SourceRef[]): boolean {
+  return unknownFiled(body, sources).length > 0;
+}
+
+/** File ids of the filed files that pdfUnknown counts, in list order. */
+function unknownFiled(body: unknown, sources: readonly SourceRef[]): string[] {
   const files = (body as { files?: unknown } | null)?.files;
-  if (!Array.isArray(files)) return false;
+  if (!Array.isArray(files)) return [];
   const sourceFiles = new Set(sources.map((s) => s.fileId).filter((id): id is string => !!id));
-  return files.some((raw) => {
+  const out: string[] = [];
+  for (const raw of files) {
     const f = (raw ?? {}) as Record<string, unknown>;
-    return f.source === "direct" && typeof f.id === "string" && !sourceFiles.has(f.id) && f.pdf === null;
-  });
+    if (f.source === "direct" && typeof f.id === "string" && !sourceFiles.has(f.id) && f.pdf === null) out.push(f.id);
+  }
+  return out;
 }
 
 /**
@@ -110,7 +117,24 @@ export type PendingCheck = {
   failed: Array<{ fileId: string; message: string }>;
   /** Display name of every file this check found, attached ones included. */
   filenames: Record<string, string>;
+  /**
+   * #6525: filed files this check could not decide (whether it is a PDF, #6520),
+   * and that are not a known source by file or document id (#6526). They never
+   * stop the confirmed PDFs from being followed; the panel offers Check again.
+   */
+  unknown: string[];
 };
+
+/**
+ * #6525: the rows the panel shows after a check. A file the check could not
+ * decide keeps the row the panel already showed for it (never hidden by a
+ * failed lookup, #6520); every other row is this check's.
+ */
+export function shownAfterCheck(shown: readonly PendingManual[], r: Pick<PendingCheck, "pending" | "unknown">): PendingManual[] {
+  const listed = new Set(r.pending.map((p) => p.fileId));
+  const undecided = new Set(r.unknown);
+  return [...r.pending, ...shown.filter((p) => undecided.has(p.fileId) && !listed.has(p.fileId))];
+}
 
 export const ATTACH_FAILED = "Couldn't be added as a source. Try again.";
 
@@ -155,14 +179,23 @@ export async function checkPendingManuals(
   deps: SetupDeps,
   stale: () => boolean = () => false,
 ): Promise<PendingCheck> {
-  const none: PendingCheck = { ok: false, pending: [], attached: [], attachedDocIds: [], failed: [], filenames: {} };
+  const none: PendingCheck = { ok: false, pending: [], attached: [], attachedDocIds: [], failed: [], filenames: {}, unknown: [] };
   const res = await call(deps, "GET", `/api/namespace/node/${encodeURIComponent(input.nodeId)}/files/`);
   if (!res.ok || stale()) return none;
-  // Unknown is not "not a PDF": report the check failed (the panel offers
-  // Check again) and keep showing what it already found, as for a failed lookup below.
-  if (pdfUnknown(res.body, input.sources)) return none;
-  const filed = filedManuals(res.body, input.sources);
   const sourceDocs = new Set(input.sources.map((s) => s.docId));
+  // Unknown is not "not a PDF" (#6520), but it is not a reason to stop
+  // following the confirmed PDFs either (#6525). A file attached moments ago is
+  // known only by its document id (knownSources), so resolve each unknown file
+  // to its document before reporting it (#6526).
+  const unknown: string[] = [];
+  for (const fileId of unknownFiled(res.body, input.sources)) {
+    const doc = await documentOf(fileId, deps);
+    if (stale()) return none;
+    if (doc === "gone") continue;
+    if (doc !== "unknown" && doc.docId && sourceDocs.has(doc.docId)) continue;
+    unknown.push(fileId);
+  }
+  const filed = filedManuals(res.body, input.sources);
   const pending: PendingManual[] = [];
   for (const f of filed) {
     // Every filed PDF is looked up: the list's `indexed` flag cannot say whether
@@ -183,12 +216,12 @@ export async function checkPendingManuals(
   const failed: PendingCheck["failed"] = [];
   for (const p of pending) {
     if (p.state !== "readable" || !p.docId || !input.approved.has(p.fileId)) continue;
-    if (stale()) return { ok: false, pending, attached, attachedDocIds, failed, filenames };
+    if (stale()) return { ok: false, pending, attached, attachedDocIds, failed, filenames, unknown };
     const att = await attach(input.notebookId, p.docId, deps);
     if (att.ok) { attached.push(p.fileId); attachedDocIds.push(p.docId); }
     else failed.push({ fileId: p.fileId, message: attachMessage(att) });
   }
-  return { ok: true, pending: pending.filter((p) => !attached.includes(p.fileId)), attached, attachedDocIds, failed, filenames };
+  return { ok: true, pending: pending.filter((p) => !attached.includes(p.fileId)), attached, attachedDocIds, failed, filenames, unknown };
 }
 
 /**

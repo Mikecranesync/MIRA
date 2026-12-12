@@ -21,7 +21,9 @@ const ownerTenant = randomUUID();
 const otherTenant = randomUUID();
 const fileId = randomUUID();
 const filename = "cited-uploaded-manual.pdf";
-const content = Buffer.from("%PDF-1.4\n% synthetic byte fixture\n");
+// #6528: a structurally complete PDF (header and end-of-file marker). The route
+// serves a file as an inline PDF only when both markers are present (#6519).
+const content = Buffer.from("%PDF-1.4\n% synthetic byte fixture\ntrailer\n<<>>\n%%EOF\n");
 
 const signIn = (tenantId: string) => vi.mocked(sessionOr401).mockResolvedValue({
   userId: randomUUID(), tenantId, email: "technician@example.test", status: "trial", trialExpiresAt: null,

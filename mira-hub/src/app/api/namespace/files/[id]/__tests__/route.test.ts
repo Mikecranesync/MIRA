@@ -177,6 +177,36 @@ describe("GET /api/namespace/files/[id] — a PDF stored under another type open
     expect((await serveFull(row("application/octet-stream", noteQuoting, "bench-note.txt", "u-gone"))).type).toBe("application/octet-stream");
   });
 
+  // #6527: a PDF first parked through the workspace door as manual.txt / text/plain,
+  // then uploaded to a node as manual.pdf. Dedup reuses the first row, which keeps
+  // its text name and type; upload_id links the PDF document.
+  const parkedAsText = (uploadId: string) => row("text/plain", pdfBytes, "manual.txt", uploadId);
+
+  it("#6527: a deduped PDF kept as manual.txt / text/plain opens as a PDF when its record is found", async () => {
+    ingestRecord("manual.pdf", "application/pdf");
+    expect(await serveFull(parkedAsText("u-6527"))).toEqual({ type: "application/pdf", disposition: "inline", cache: "private, max-age=3600" });
+  });
+
+  it("#6527: the same file opens as a PDF, uncached, when the ingest lookup throws", async () => {
+    vi.mocked(pool.query).mockRejectedValue(new Error("pool down"));
+    expect(await serveFull(parkedAsText("u-6527"))).toEqual({ type: "application/pdf", disposition: "inline", cache: "no-store" });
+  });
+
+  it("#6527: the same file opens as a PDF when the lookup succeeds but the record was deleted", async () => {
+    vi.mocked(pool.query).mockResolvedValue({ rows: [] } as never);
+    expect(await serveFull(parkedAsText("u-6527"))).toEqual({ type: "application/pdf", disposition: "inline", cache: "private, max-age=3600" });
+  });
+
+  it("#6527 control: a linked plain-text note stays text/plain whether its record is found, gone or unreadable", async () => {
+    const note = row("text/plain", textNote, "notes.txt", "u-note");
+    ingestRecord("notes.txt", "text/plain");
+    expect((await serveFull(note)).type).toBe("text/plain");
+    vi.mocked(pool.query).mockResolvedValue({ rows: [] } as never);
+    expect((await serveFull(note)).type).toBe("text/plain");
+    vi.mocked(pool.query).mockRejectedValue(new Error("pool down"));
+    expect(await serveFull(note)).toEqual({ type: "text/plain", disposition: "attachment", cache: "no-store" });
+  });
+
   it("control: a text/plain note not named .pdf is served as stored, whatever its bytes", async () => {
     expect((await serve(row("text/plain", pdfBytes, "notes.txt"))).type).toBe("text/plain");
   });

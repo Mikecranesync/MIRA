@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { sessionOr401 } from "@/lib/session";
 import { withTenantContext } from "@/lib/tenant-context";
 import pool from "@/lib/db";
-import { PDF_PROBE_BYTES, storedFileIsPdf, type IngestLookup } from "@/capabilities/stored-pdf";
+import { PDF_PROBE_BYTES, linkedBytesArePdf, storedFileIsPdf, type IngestLookup } from "@/capabilities/stored-pdf";
 
 export const dynamic = "force-dynamic";
 
@@ -47,7 +47,9 @@ function servedType(row: FileContentRow, ingest: IngestLookup | null): { type: s
   };
   let pdf = storedFileIsPdf({ ...bytes, indexed: row.upload_id !== null, ingest });
   const degraded = pdf === null;
-  if (pdf === null) pdf = storedFileIsPdf({ ...bytes, indexed: false, ingest: null }) === true;
+  // #6527: an unreadable record on a linked original: its bytes decide, never
+  // the name and type a deduped row kept from its first upload.
+  if (pdf === null) pdf = linkedBytesArePdf(bytes.head, bytes.tail);
   if (pdf) return { type: "application/pdf", degraded };
   return { type: row.mime_type === "application/pdf" ? "application/octet-stream" : row.mime_type, degraded };
 }
