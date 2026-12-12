@@ -453,6 +453,16 @@ jobs:
         # this file is named explicitly (like bot_regression.py above).
         run: pytest tests/test_harvest_golden_cases.py -v
 
+      - name: Clean-room OEM equipment guide generator (PR 5A)
+        # Stdlib + sqlite3 only, hermetic (<1s). Named explicitly so root tests/
+        # regressions gate CI instead of running only in non-gating Eval Offline.
+        run: |
+          set -euo pipefail
+          pytest tests/test_generate_equipment_guides.py -v
+          pytest "tests/test_generate_equipment_guides.py::test_generator_enforces_clean_room_dedup_and_anti_thin_gates" \
+            --collect-only -q > /dev/null \
+            || { echo "::error::equipment guide generator test not collected"; exit 1; }
+
       - name: Materialized Evidence contract + document-receipt lane
         # `materialized_evidence/` and the batch-document receipt lane it feeds
         # (mira-crawler step 6) were covered by ~90 tests that NO workflow ran —
@@ -939,6 +949,8 @@ jobs:
           src/capabilities/marketing-claims/capabilities.test.ts
           src/views/__tests__/honest-claims.test.ts
           src/capabilities/posthog-init-route.test.ts
+          src/factorylm-ui/seo-geo-content.test.ts
+          src/factorylm-ui/marketing-next.test.ts
 
   architecture-check:
     name: Architecture Check

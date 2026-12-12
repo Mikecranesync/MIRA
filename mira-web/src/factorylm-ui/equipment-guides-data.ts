@@ -6,8 +6,77 @@
  * revision, and page reference below was verified directly against the cited OEM
  * manual on 2026-12-06 (PowerFlex 525 verified 2026-11-25 on /powerflex-525-fault-codes).
  */
+import { readFileSync } from "node:fs";
 import { FAULT_GUIDES } from "./fault-guides-data.js";
-import type { EquipmentCatalogCard, EquipmentGuide, GuideFaq, KnowledgePillar } from "./content-system.js";
+import {
+  validateEquipmentGuide,
+  type EquipmentCatalogCard,
+  type EquipmentGuide,
+  type GuideFaq,
+  type KnowledgePillar,
+} from "./content-system.js";
+
+function hasStringFields(
+  value: unknown,
+  required: readonly string[],
+  optional: readonly string[] = [],
+): value is Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  return required.every((key) => typeof record[key] === "string")
+    && optional.every((key) => record[key] === undefined || typeof record[key] === "string");
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === "string");
+}
+
+function isSourceCitation(value: unknown): boolean {
+  return hasStringFields(value, [
+    "title", "publicationNumber", "revision", "publishedDate", "section", "pages", "verifiedDate", "scopeNote",
+  ], ["officialUrl"]);
+}
+
+function isPackEquipmentGuide(guide: unknown): guide is EquipmentGuide {
+  if (!hasStringFields(guide, [
+    "slug", "path", "manufacturer", "exactModel", "series", "equipmentCategory",
+    "title", "metaDescription", "eyebrow", "h1", "lede", "updated",
+  ], ["cautionNote"])) return false;
+
+  return (guide.kind === undefined || guide.kind === "fault")
+    && isStringArray(guide.aliases)
+    && guide.aliases.every((alias) => /^\/[a-z0-9-]+(?:\/[a-z0-9-]+)*\/?$/.test(alias))
+    && isSourceCitation(guide.source)
+    && (guide.secondarySource === undefined || isSourceCitation(guide.secondarySource))
+    && Array.isArray(guide.faults)
+    && guide.faults.every((fault) => hasStringFields(
+      fault, ["code", "name", "faultType", "pageRef", "summary"], ["manualUrl"],
+    ) && isStringArray(fault.oemChecks))
+    && hasStringFields(guide.clearing, ["heading", "safetyNote"], ["pageRef"])
+    && isStringArray(guide.clearing.steps)
+    && Array.isArray(guide.faqs)
+    && guide.faqs.every((faq) => hasStringFields(faq, ["question", "answer"]))
+    && Array.isArray(guide.relatedLinks)
+    && guide.relatedLinks.every((link) => hasStringFields(link, ["href", "title", "subtitle"]));
+}
+
+export function loadPackEquipmentGuides(
+  read: () => string = () => readFileSync(new URL("./pack-equipment-guides.generated.json", import.meta.url), "utf8"),
+): readonly EquipmentGuide[] {
+  try {
+    const guides: unknown = JSON.parse(read());
+    if (!Array.isArray(guides)) throw new TypeError("expected an array of guides");
+    if (!guides.every(isPackEquipmentGuide) || guides.some((guide) => validateEquipmentGuide(guide).length > 0)) {
+      throw new TypeError("invalid equipment guide");
+    }
+    return Object.freeze(guides);
+  } catch (error) {
+    console.error("Unable to load pack-equipment-guides.generated.json:", error instanceof Error ? error.message : error);
+    return [];
+  }
+}
+
+export const PACK_EQUIPMENT_GUIDES = loadPackEquipmentGuides();
 
 export const CONTENT_LAST_UPDATED = "2026-12-06";
 
@@ -64,6 +133,16 @@ export const EQUIPMENT_CATALOG_CARDS: readonly EquipmentCatalogCard[] = [
     pages: "pp. 538, 553–565",
     codeCountLabel: "26 verified codes",
   },
+  ...PACK_EQUIPMENT_GUIDES.map((guide): EquipmentCatalogCard => ({
+    path: guide.path,
+    manufacturer: guide.manufacturer,
+    exactModel: guide.exactModel,
+    summary: guide.lede,
+    publicationNumber: guide.source.publicationNumber,
+    revision: guide.source.revision,
+    pages: guide.source.pages,
+    codeCountLabel: `${guide.faults.length} cited entries`,
+  })),
   ...FAULT_GUIDES.map((guide): EquipmentCatalogCard => ({
     path: guide.path,
     title: guide.h1,
@@ -1280,7 +1359,11 @@ export const EQUIPMENT_GUIDES: readonly EquipmentGuide[] = [
   },
 ];
 
-export const PUBLISHED_EQUIPMENT_GUIDES = [...EQUIPMENT_GUIDES, ...FAULT_GUIDES];
+export const PUBLISHED_EQUIPMENT_GUIDES = [
+  ...EQUIPMENT_GUIDES,
+  ...PACK_EQUIPMENT_GUIDES,
+  ...FAULT_GUIDES,
+];
 
 export const EQUIPMENT_GUIDE_BY_PATH = new Map<string, EquipmentGuide>(
   PUBLISHED_EQUIPMENT_GUIDES.map((g) => [g.path, g]),
