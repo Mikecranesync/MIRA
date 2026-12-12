@@ -11,6 +11,9 @@ Product convergence: [acceptance matrix and recovery order](docs/plans/2026-11-2
 [observed resources and ownership](docs/plans/2026-11-27-product-convergence-inventory.md).
 These are evidence crosswalks for the existing queue, not additional assignment queues.
 
+Continuous improvement direction (PROPOSED): [master plan](docs/plans/2026-11-30-continuous-improvement-master-plan.md),
+[Phase 1 crosswalk, backlog and missions](docs/plans/2026-11-30-continuous-improvement-phase1.md). Same queue (#5232); no new authority.
+
 ## North stars and end goals
 
 1. **Trustworthy context:** turn messy maintenance information into human-approved,

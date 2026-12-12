@@ -203,7 +203,7 @@ layer between plant-floor OT and enterprise maintenance systems.
 
 Two commitments make it defensible: **(1) build the canonical graph first, connectors map *into* it**
 (no connector owns a shape); **(2) read-only for OT by default.** Architecture:
-`docs/mira/canonical-asset-graph.md`, governed by `docs/plans/2026-06-01-mira-master-architecture-plan.md`.
+`docs/mira/canonical-asset-graph.md`, governed by the [Continuous Improvement Master Plan](docs/plans/2026-11-30-continuous-improvement-master-plan.md) (the June 2026 master architecture plan is superseded; its open items carry forward in the Phase 1 plan §9).
 
 ## The deployable edge — Maintenance Intelligence Module
 
