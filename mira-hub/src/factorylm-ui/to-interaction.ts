@@ -345,18 +345,58 @@ export function safetyNoticePart(entry: SafetyNoticeEntry): InteractionPart {
 export const MANUAL_SAFETY_STATEMENT_TRIGGER = "manual_safety_statement";
 
 /**
+ * #6379 & #6542 R1–R3 F2: explicit verified discretionary PDF syllable-split
+ * pairs (`left-right` lowercased) for manual safety warning cards. Keying on
+ * exact verified broken-syllable pairs (rather than arbitrary joined-word
+ * membership) repairs PDF line-wrap splits like `HAZARD- OUS`, `DISCON- NECT`,
+ * `EQUIP- MENT`, and `SERVIC- ING` while guaranteeing that genuine wrapped
+ * labels and compounds (`AUTO- MATIC`, `DE- ENERGIZE`, `LOCKOUT- TAGOUT`,
+ * `TB- AUX`) are NEVER altered. Both live (`partsFromStream`) and saved
+ * (`threadFromPersisted`) cards route through `manualSafetyStatementPart`.
+ */
+const VERIFIED_DISCRETIONARY_PDF_SPLITS: ReadonlySet<string> = new Set([
+  "access-ible", "author-ized", "breath-ing", "capac-itor", "capac-itors",
+  "cau-tion", "cir-cuit", "cir-cuits", "combus-tible", "compon-ent", "compon-ents",
+  "conduc-tor", "conduc-tors", "dan-ger", "dan-gerous", "dischar-ging",
+  "discon-nect", "discon-nected", "discon-necting", "discon-nection", "discon-nects",
+  "elec-trical", "electri-cal", "electri-city", "enclo-sure", "ener-gize", "ener-gized",
+  "equip-ment", "explos-ion", "explos-ive", "flamma-ble", "ground-ing",
+  "hazar-dous", "hazard-ous", "hydrau-lic", "immedi-ately", "instal-lation",
+  "instruc-tions", "isolat-ed", "isolat-ion", "machin-ery", "mainte-nance",
+  "mainten-ance", "mechani-cal", "opera-ting", "opera-tion", "opera-tor", "operat-ing",
+  "person-nel", "pneuma-tic", "pres-sure", "pressur-ized", "pro-perty",
+  "protec-tion", "protec-tive", "qualif-ied", "resid-ual", "respir-atory",
+  "rotat-ing", "seri-ous", "servic-ing", "suffi-cient", "tem-perature",
+  "tempera-ture", "termi-nal", "termi-nals", "unex-pected", "ventila-tion",
+  "volt-age", "warn-ing",
+]);
+
+export function dehyphenatePdfWarningText(text: string): string {
+  return text.replace(
+    /\b([A-Za-z]{2,})-[ \t\r\n]+([A-Za-z]{2,})\b/g,
+    (match, left: string, right: string) => {
+      const bothUpper = left === left.toUpperCase() && right === right.toUpperCase();
+      const rightLower = right === right.toLowerCase();
+      if (!bothUpper && !rightLower) return match;
+      return VERIFIED_DISCRETIONARY_PDF_SPLITS.has(`${left}-${right}`.toLowerCase()) ? `${left}${right}` : match;
+    },
+  );
+}
+
+/**
  * #4508 — the manual's own safety statement on a page the answer cited, as a
- * WARNING notice: the marker and verbatim statement, then the cited source.
- * Its own evidence kind (not `safety_notice`), so `isTerminalSafetyNotice`
- * never sees it and it can never become a stop.
+ * WARNING notice: the marker and statement (with PDF line-wrap hyphens repaired,
+ * #6379), then the cited source. Its own evidence kind (not `safety_notice`),
+ * so `isTerminalSafetyNotice` never sees it and it can never become a stop.
  */
 export function manualSafetyStatementPart(entry: ManualSafetyStatementEntry): InteractionPart {
   const where = [entry.sourceTitle, entry.page !== null ? `p. ${entry.page}` : null].filter(Boolean).join(", ");
+  const statement = dehyphenatePdfWarningText(entry.statement);
   return {
     type: "safety_notice",
     notice: {
       severity: "warning",
-      message: `${entry.marker}: ${entry.statement}${where ? ` (${where})` : ""}`,
+      message: `${entry.marker}: ${statement}${where ? ` (${where})` : ""}`,
       trigger: MANUAL_SAFETY_STATEMENT_TRIGGER,
     },
   };

@@ -12,6 +12,7 @@ import { LEGACY_THREAD_ID, machineNameFor, notebookLabel, threadItemId, threadRe
 import { historyFromSavedTurns, type HistoryRow } from "@/capabilities/conversation-history";
 import type { ScopeField } from "./bench-components-logic";
 import { answerTurnId, contextFor, threadFromPersisted, type HubNotebookMeta } from "./to-interaction";
+import { serverTurnIdFor } from "../../../packages/factorylm-ui/src/answer-actions";
 
 /** The shell's fixture before any notebook loads: an empty, untitled thread. */
 export const EMPTY_FIXTURE = {
@@ -1202,3 +1203,281 @@ export function identityConfirmBody(proposal: IdentityProposal): Record<string, 
   if (proposal.confirmedNumber) body.confirmedNumber = proposal.confirmedNumber;
   return body;
 }
+
+const THREAD_TITLE_MAX_CHARS = 60;
+
+/**
+ * #6508: derive a readable sidebar thread title from the first user question
+ * while the notebook list catches up, instead of falling back to the generic
+ * "Saved conversation" placeholder. Returns empty string only when no question
+ * text exists yet.
+ */
+export function firstThreadQuestionTitle(question: string | null | undefined): string {
+  const clean = (question ?? "").trim().replace(/\s+/g, " ");
+  if (!clean) return "";
+  return clean.length > THREAD_TITLE_MAX_CHARS
+    ? `${clean.slice(0, THREAD_TITLE_MAX_CHARS - 1).trimEnd()}…`
+    : clean;
+}
+
+export type RetainedPassdownCandidate = {
+  readonly id: string;
+  readonly clientRequestId: string;
+  readonly stopped: boolean;
+  readonly result: Pick<CompatibleStreamResult, "sawStatus" | "status" | "safetyNotice">;
+};
+
+function isRetainedTurnEligibleForPassdown(exchange: RetainedPassdownCandidate): boolean {
+  return exchange.result.sawStatus &&
+    !exchange.stopped &&
+    exchange.result.status !== "error" &&
+    !exchange.result.safetyNotice;
+}
+
+/**
+ * #6508 & #6542 R1 F3: allow the Passdown button on a completed answer both
+ * before and after saved-turn hydration, while blocking running, error,
+ * stopped, and safety-stop turns consistently in BOTH representations.
+ */
+export function canRecordFixForTurn(
+  turnId: string,
+  turns: readonly Pick<InteractionTurn, "id" | "lifecycle">[],
+  retainedExchanges: readonly RetainedPassdownCandidate[] | undefined,
+): boolean {
+  const projected = turns.find((turn) => turn.id === turnId);
+  if (!projected || projected.lifecycle !== "completed") return false;
+  if (serverTurnIdFor(turnId) !== null) return true;
+  const match = retainedExchanges?.find((exchange) => `${exchange.id}-a` === turnId);
+  return Boolean(match && isRetainedTurnEligibleForPassdown(match));
+}
+
+export type PassdownOpenResolution = {
+  readonly eligible: boolean;
+  readonly sourceTurnId: string | null;
+  readonly originatingRequestId: string | null;
+};
+
+/**
+ * #6508 & #6542 R1 F1/F3/F4: resolve Passdown eligibility, server turn UUID (if
+ * already hydrated), and the stable originating chat `clientRequestId` across
+ * retained and persisted representations.
+ */
+export function resolvePassdownSourceTurnId(
+  turnId: string,
+  turns: readonly Pick<InteractionTurn, "id" | "lifecycle">[],
+  retainedExchanges: readonly RetainedPassdownCandidate[] | undefined,
+  persistedByRequest: ReadonlyMap<string, { readonly id: string; readonly clientRequestId?: string | null }>,
+  persistedTurns?: readonly { readonly id: string; readonly clientRequestId?: string | null }[],
+): PassdownOpenResolution {
+  const projected = turns.find((turn) => turn.id === turnId);
+  if (!projected || projected.lifecycle !== "completed") {
+    return { eligible: false, sourceTurnId: null, originatingRequestId: null };
+  }
+  const direct = serverTurnIdFor(turnId);
+  if (direct) {
+    const persisted = persistedTurns?.find((row) => row.id.toLowerCase() === direct);
+    return {
+      eligible: true,
+      sourceTurnId: direct,
+      originatingRequestId: persisted?.clientRequestId ?? null,
+    };
+  }
+  const match = retainedExchanges?.find((exchange) => `${exchange.id}-a` === turnId);
+  if (!match || !isRetainedTurnEligibleForPassdown(match)) {
+    return { eligible: false, sourceTurnId: null, originatingRequestId: null };
+  }
+  return {
+    eligible: true,
+    sourceTurnId: persistedByRequest.get(match.clientRequestId)?.id ?? null,
+    originatingRequestId: match.clientRequestId,
+  };
+}
+
+/**
+ * #6542 R1 F4: stable idempotency key for Passdown retries across hydration.
+ * Keyed on the originating chat request ID whenever known so a retry after
+ * hydration reuses the exact same `clientRequestId` instead of duplicating.
+ */
+export function passdownTurnKey(
+  turnId: string | null,
+  originatingRequestId: string | null,
+  notebookId: string,
+): string {
+  if (originatingRequestId) return `req:${originatingRequestId}`;
+  return turnId ?? `direct:${notebookId}`;
+}
+
+export type PassdownApprovalResolution =
+  | { readonly ok: true; readonly sourceTurnId: string | null; readonly recordMode: "from_turn" | "direct_passdown" }
+  | { readonly ok: false; readonly message: string };
+
+/**
+ * #6542 R3 F8: structured form key covering EVERY editable Passdown field,
+ * including `faultCode`, so changing only the fault code never replays an old
+ * cached submission.
+ */
+export function passdownFormKey(fields: {
+  readonly symptom: string;
+  readonly faultCode?: string | null;
+  readonly fix: string;
+  readonly verificationStatus: string;
+  readonly verificationNote?: string | null;
+}): string {
+  return JSON.stringify([
+    fields.symptom,
+    fields.faultCode ?? "",
+    fields.fix,
+    fields.verificationStatus,
+    fields.verificationNote ?? "",
+  ]);
+}
+
+/**
+ * #6542 R2/R3 F4: retain each unresolved `(turnKey, formKey)` wire payload
+ * paired with its exact `clientRequestId` until its outcome is known.
+ * Keyed per `(turnKey, formKey)` (matching `createFixRequestIds`), so even an
+ * intervening edit + revert still retrieves the exact original `(id, body)`
+ * pair across reopening and hydration — avoiding 409 conflicts and duplicates.
+ */
+export type PendingPassdownSubmission<P extends Record<string, unknown> = Record<string, unknown>> = {
+  readonly formKey: string;
+  readonly clientRequestId: string;
+  readonly body: P;
+};
+
+export interface PassdownSubmissionStore {
+  prepare<P extends Record<string, unknown>>(
+    turnKey: string,
+    formKey: string,
+    buildBody: (clientRequestId: string) => P,
+    nextId: () => string,
+  ): PendingPassdownSubmission<P>;
+  settle(turnKey: string, formKey: string): void;
+}
+
+export function createPassdownSubmissionStore(): PassdownSubmissionStore {
+  const pending = new Map<string, PendingPassdownSubmission>();
+  const key = (turnKey: string, formKey: string) => `${turnKey}\u0000${formKey}`;
+  return {
+    prepare(turnKey, formKey, buildBody, nextId) {
+      const k = key(turnKey, formKey);
+      const existing = pending.get(k);
+      if (existing) {
+        return existing as PendingPassdownSubmission<ReturnType<typeof buildBody>>;
+      }
+      const clientRequestId = nextId();
+      const entry = { formKey, clientRequestId, body: buildBody(clientRequestId) };
+      pending.set(k, entry);
+      return entry;
+    },
+    settle(turnKey, formKey) {
+      pending.delete(key(turnKey, formKey));
+    },
+  };
+}
+
+/** #6542 R2 F6: maximum wait for on-demand turn lookup before releasing Saving state. */
+export const PASSDOWN_LOOKUP_TIMEOUT_MS = 8_000;
+
+/**
+ * #6542 R1 F1 & R2 F6: turn-linked Passdown approvals MUST resolve a persisted
+ * `sourceTurnId` before posting so the server always enforces machine-binding
+ * verification (`answer_machine_mismatch`) and preserves answer provenance.
+ * Bounded by `timeoutMs` so a stalled lookup never traps the sheet in Saving.
+ * Explicit notebook-level Passdown (`isTurnLinked: false`) keeps `direct_passdown`.
+ */
+export async function resolvePassdownApprovalTarget(args: {
+  readonly isTurnLinked: boolean;
+  readonly sourceTurnId: string | null;
+  readonly originatingRequestId: string | null;
+  readonly persistedTurnId: string | null;
+  readonly fetchOriginatingTurnId: (signal: AbortSignal) => Promise<string | null>;
+  readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
+}): Promise<PassdownApprovalResolution> {
+  if (!args.isTurnLinked) {
+    return { ok: true, sourceTurnId: null, recordMode: "direct_passdown" };
+  }
+  const immediate = args.sourceTurnId ?? args.persistedTurnId;
+  if (immediate) {
+    return { ok: true, sourceTurnId: immediate, recordMode: "from_turn" };
+  }
+  let resolved: string | null = null;
+  if (args.originatingRequestId) {
+    const ctrl = new AbortController();
+    const timeoutMs = args.timeoutMs ?? PASSDOWN_LOOKUP_TIMEOUT_MS;
+    const onParentAbort = () => ctrl.abort();
+    if (args.signal?.aborted) ctrl.abort();
+    else args.signal?.addEventListener("abort", onParentAbort, { once: true });
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      resolved = await args.fetchOriginatingTurnId(ctrl.signal);
+    } catch {
+      resolved = null;
+    } finally {
+      clearTimeout(timer);
+      args.signal?.removeEventListener("abort", onParentAbort);
+    }
+  }
+  if (!resolved) {
+    return {
+      ok: false,
+      message: "This answer is still syncing with the server. Wait a moment and tap Save again so it stays linked to the right machine.",
+    };
+  }
+  return { ok: true, sourceTurnId: resolved, recordMode: "from_turn" };
+}
+
+/** #6508: quiet retry delays (ms) when waiting for a newly answered turn row to hydrate. */
+export const SAVED_TURN_REFRESH_RETRY_DELAYS_MS: readonly number[] = [500, 1500];
+
+/**
+ * #6474 & #6542 R1 F5: on phone/narrow viewports, wrap long project names to
+ * two lines in the header so the date and machine name remain readable, expose
+ * a keyboard-operable disclosure toggle (`.hub-header-title-toggle`), and let a
+ * tap on the header title toggle full expansion. Design tokens only (no hex).
+ */
+export const HUB_HEADER_POLISH_CSS = `
+.hub-shell-host .hub-header-title-toggle {
+  display: none;
+}
+@media (max-width: 56rem) {
+  .hub-shell-host .fl-shell__header {
+    align-items: flex-start;
+    gap: var(--fl-workspace-space-2);
+  }
+  .hub-shell-host .fl-shell__header h1 {
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-height: 1.25;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+  }
+  .hub-shell-host[data-header-expanded="true"] .fl-shell__header h1 {
+    display: block;
+    -webkit-line-clamp: unset;
+    overflow: visible;
+  }
+  .hub-shell-host .hub-header-title-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-block-size: max(2.75rem, 44px);
+    min-inline-size: max(2.75rem, 44px);
+    padding-inline: var(--fl-workspace-space-2);
+    border: 1px solid var(--fl-workspace-header-muted);
+    border-radius: var(--fl-workspace-radius-pill);
+    background: transparent;
+    color: var(--fl-workspace-header-ink);
+    font-size: var(--fl-workspace-fs-xs);
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .hub-shell-host .hub-header-title-toggle:focus-visible {
+    outline: 2px solid var(--fl-workspace-accent);
+    outline-offset: 2px;
+  }
+}
+`.trim();
