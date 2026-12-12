@@ -294,3 +294,57 @@ test("real Terms keep the service agreement and include the MIRA advisory bounda
   expect(html).toContain("OSHA 1910.147");
   expect(html).toContain("NFPA 70E");
 });
+
+test("POST /api/checkout/start is permanently retired (410 Gone) even when PLG_CHECKOUT_ENABLED=1", async () => {
+  for (const enabled of [undefined, "1", "true"]) {
+    if (enabled === undefined) delete process.env.PLG_CHECKOUT_ENABLED;
+    else process.env.PLG_CHECKOUT_ENABLED = enabled;
+    process.env.STRIPE_PRICE_ID = "price_legacy_97";
+
+    const res = await app.request(STAGING + "/api/checkout/start", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email: "buyer@example.com" }),
+    });
+    expect(res.status).toBe(410);
+    const body = await res.json();
+    expect(body.retired).toBe(true);
+    expect(body.replacement).toBe("/pricing");
+  }
+});
+
+test("GET /api/checkout/complete lands first-time buyers on Hub /signup/ and returning Hub users on /v3/", async () => {
+  delete process.env.PLG_HUB_URL;
+
+  const firstTime = await app.request("https://app.factorylm.com/api/checkout/complete?plan=solo-tech", {
+    headers: { host: "app.factorylm.com" },
+  });
+  expect(firstTime.status).toBe(303);
+  expect(firstTime.headers.get("cache-control")).toBe("no-store");
+  expect(firstTime.headers.get("location")).toBe("https://app.factorylm.com/signup/?checkout=success&plan=solo-tech");
+
+  const returning = await app.request("https://app.factorylm.com/api/checkout/complete?plan=plant-team", {
+    headers: {
+      host: "app.factorylm.com",
+      cookie: "__Secure-next-auth.session-token=fake-session",
+    },
+  });
+  expect(returning.status).toBe(303);
+  expect(returning.headers.get("cache-control")).toBe("no-store");
+  expect(returning.headers.get("location")).toBe("https://app.factorylm.com/v3/?checkout=success&plan=plant-team");
+
+  // Unknown/injected plan parameter is stripped safely.
+  const injected = await app.request("https://app.factorylm.com/api/checkout/complete?plan=../../evil", {
+    headers: { host: "app.factorylm.com" },
+  });
+  expect(injected.status).toBe(303);
+  expect(injected.headers.get("location")).toBe("https://app.factorylm.com/signup/?checkout=success");
+
+  // Staging respects PLG_HUB_URL and never leaks to production.
+  process.env.PLG_HUB_URL = "https://app-staging.factorylm.com";
+  const staging = await app.request("https://app-staging.factorylm.com/api/checkout/complete?plan=solo-tech", {
+    headers: { host: "app-staging.factorylm.com" },
+  });
+  expect(staging.status).toBe(303);
+  expect(staging.headers.get("location")).toBe("https://app-staging.factorylm.com/signup/?checkout=success&plan=solo-tech");
+});

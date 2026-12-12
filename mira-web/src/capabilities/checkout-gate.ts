@@ -1,20 +1,21 @@
 /**
- * Kill switch for the public, unauthenticated `POST /api/checkout/start`
- * route (mira-web/src/server.ts) while FactoryLM pilots are free (issue
- * #4369 — checkout charges the wrong price and there is no in-product way
- * to pay for the pilot yet).
+ * Checkout gate & plan/redirect helpers for `mira-web` (`src/server.ts`).
  *
- * Mike authorized disabling the endpoint reversibly: default OFF (returns
- * HTTP 410 before any rate-limit check, tenant lookup/creation, or Stripe
- * call), restorable at any time by setting PLG_CHECKOUT_ENABLED=1 — no code
- * change, no redeploy of anything but the env var.
+ * Legacy `POST /api/checkout/start` ($97/mo `STRIPE_PRICE_ID`, issue #4369)
+ * is permanently retired and always returns HTTP 410 Gone regardless of
+ * `PLG_CHECKOUT_ENABLED`.
+ *
+ * `PLG_CHECKOUT_ENABLED` gates `GET /api/checkout/session?product=solo-tech|plant-team`
+ * and the Option B `/pricing` page: default OFF (HTTP 410), enabled by setting
+ * `PLG_CHECKOUT_ENABLED=1` (or `"true"`).
  *
  * `/api/stripe/webhook` is untouched by this gate — existing subscriptions
- * must keep renewing/cancelling while the pilot is free.
+ * must keep renewing/cancelling regardless of the flag.
  *
  * Side-effect-free module (like deploy-identity.ts / hub-origin.ts) so it is
  * unit-testable without importing server.ts.
  */
+import { hubUrl } from "./hub-origin.js";
 
 export function isCheckoutEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   const raw = env.PLG_CHECKOUT_ENABLED;
@@ -32,4 +33,41 @@ export function isMiraCheckoutPlan(value: string): value is MiraCheckoutPlan {
 export function miraCheckoutPriceId(plan: MiraCheckoutPlan, env: NodeJS.ProcessEnv = process.env): string | undefined {
   const key = plan === "solo-tech" ? "STRIPE_PRICE_SOLO_MONTHLY" : "STRIPE_PRICE_PLANT_MONTHLY";
   return env[key]?.trim() || undefined;
+}
+
+/**
+ * Path on the Hub origin that Stripe redirects to after checkout succeeds.
+ * nginx proxies `location /api/checkout` on the Hub host to `mira-web`, so the
+ * browser sends any existing Hub NextAuth session cookie on this return hop.
+ */
+export function checkoutCompletePath(plan?: MiraCheckoutPlan): string {
+  return plan ? `/api/checkout/complete?plan=${plan}` : "/api/checkout/complete";
+}
+
+/** Absolute Stripe `success_url` on the environment's Hub origin. */
+export function checkoutSuccessUrl(
+  plan?: MiraCheckoutPlan,
+  env?: Record<string, string | undefined>,
+): string {
+  return hubUrl(checkoutCompletePath(plan), env);
+}
+
+/**
+ * Decide where `/api/checkout/complete` lands the buyer after payment:
+ * - Returning Hub user (session cookie present) → `/v3/?checkout=success`
+ * - First-time buyer who paid before creating a Hub account → `/signup/?checkout=success`
+ *   (avoids the dead `/login` bounce while their activation is queued in
+ *   `plg_pending_hub_provisioning`).
+ */
+export function resolveCheckoutCompleteLocation(options: {
+  hasHubSession: boolean;
+  plan?: MiraCheckoutPlan;
+  env?: Record<string, string | undefined>;
+}): string {
+  const qs = options.plan
+    ? `?checkout=success&plan=${options.plan}`
+    : "?checkout=success";
+  return options.hasHubSession
+    ? hubUrl(`/v3/${qs}`, options.env)
+    : hubUrl(`/signup/${qs}`, options.env);
 }

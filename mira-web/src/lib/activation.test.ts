@@ -18,6 +18,7 @@ const baseTenant = {
   provisioning_attempts: 0,
   provisioning_last_attempt_at: null,
   provisioning_last_error: null,
+  inbox_slug: null,
   created_at: "2026-04-15T00:00:00Z",
 } as const;
 
@@ -52,19 +53,54 @@ describe("finalizeActivation", () => {
     expect(deps.recordProvisioningAttempt).toHaveBeenCalledWith("t_123", null);
   });
 
-  test("atlas fails: short-circuits, no seed, no email, records error", async () => {
+  test("atlas fails: logs error, skips demo seed, STILL sends activation email", async () => {
     const deps = makeDeps({
       signupUser: mock(async () => { throw new Error("atlas 500"); }),
     });
     const result = await finalizeActivation(baseTenant, deps);
     expect(result.atlas).toBe("failed");
     expect(result.demo).toBe("pending");
-    expect(result.email).toBe("pending");
-    expect(result.token).toBeNull();
+    expect(result.email).toBe("sent");
+    expect(result.token).toBe("jwt");
     expect(deps.seedDemoData).not.toHaveBeenCalled();
-    expect(deps.sendActivatedEmail).not.toHaveBeenCalled();
+    expect(deps.signToken).toHaveBeenCalledWith({
+      tenantId: "t_123",
+      email: "mike@example.com",
+      tier: "active",
+      atlasCompanyId: 0,
+      atlasUserId: 0,
+      atlasRole: "ADMIN",
+    });
+    expect(deps.sendActivatedEmail).toHaveBeenCalledTimes(1);
     expect(deps.updateTenantAtlas).toHaveBeenCalledWith("t_123", 0, 0, "failed");
     expect(deps.recordProvisioningAttempt).toHaveBeenCalledWith("t_123", "atlas 500");
+    expect(deps.updateTenantEmailStatus).toHaveBeenCalledWith("t_123", "sent");
+  });
+
+  test("atlas fails AND atlas bookkeeping throws: activation email STILL sends", async () => {
+    const deps = makeDeps({
+      signupUser: mock(async () => { throw new Error("atlas timeout"); }),
+      updateTenantAtlas: mock(async () => { throw new Error("db timeout"); }),
+    });
+    const result = await finalizeActivation(baseTenant, deps);
+    expect(result.atlas).toBe("failed");
+    expect(result.demo).toBe("pending");
+    expect(result.email).toBe("sent");
+    expect(result.token).toBe("jwt");
+    expect(deps.sendActivatedEmail).toHaveBeenCalledTimes(1);
+  });
+
+  test("atlas fails AND email also fails: returns structured failure without throwing", async () => {
+    const deps = makeDeps({
+      signupUser: mock(async () => { throw new Error("atlas timeout"); }),
+      sendActivatedEmail: mock(async () => false),
+    });
+    const result = await finalizeActivation(baseTenant, deps);
+    expect(result.atlas).toBe("failed");
+    expect(result.demo).toBe("pending");
+    expect(result.email).toBe("failed");
+    expect(result.token).toBe("jwt");
+    expect(deps.updateTenantEmailStatus).toHaveBeenCalledWith("t_123", "failed");
   });
 
   test("demo seed fails: non-fatal, email still sends", async () => {
