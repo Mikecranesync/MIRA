@@ -112,6 +112,7 @@ describe("Universal Parameter Lookup catalog & SEO gates (PR 5B-1)", () => {
     const idxHtml = await idxRes.text();
     expect(idxHtml).toContain('<link rel="canonical" href="https://factorylm.com/parameters">');
     expect(idxHtml).toContain('data-filter-input');
+    expect(idxHtml).toContain('maxlength="160" data-filter-input');
     expect(idxHtml).toContain('href="/parameters/powerflex-525"');
     expect(idxHtml).toContain('href="/parameters/durapulse-gs4"');
     const idxHead = await app.request("https://factorylm.com/parameters", { method: "HEAD" });
@@ -123,6 +124,7 @@ describe("Universal Parameter Lookup catalog & SEO gates (PR 5B-1)", () => {
       const res = await app.request(`https://factorylm.com${path}`);
       expect(res.status).toBe(200);
       const html = await res.text();
+      expect(html).toContain('maxlength="160" data-filter-input');
       expect(html).toContain(`<link rel="canonical" href="https://factorylm.com${path}">`);
       expect(html).toContain("OSHA 1910.147");
       expect(html).toContain('data-cta="param_mira_handoff"');

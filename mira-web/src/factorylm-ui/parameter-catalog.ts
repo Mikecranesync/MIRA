@@ -253,7 +253,7 @@ ${renderSharedHeader()}
 </div></section>
 <section class="doc"><div class="wrap" data-filter-scope data-tool="parameter-index">
   <div class="filter-bar">
-    <input class="filter-input" type="search" data-filter-input placeholder="Filter by manufacturer, model, or publication (e.g., PowerFlex 525, GS4, SINAMICS V20, Magnetek)..." aria-label="Filter equipment models">
+    <input class="filter-input" type="search" maxlength="160" data-filter-input placeholder="Filter by manufacturer, model, or publication (e.g., PowerFlex 525, GS4, SINAMICS V20, Magnetek)..." aria-label="Filter equipment models">
     <span class="filter-count" data-filter-count>${guides.length} models</span>
   </div>
   <div class="mfg-pills" role="group" aria-label="Filter by manufacturer">
@@ -387,7 +387,7 @@ ${renderSharedHeader()}
     <p><strong>OSHA 1910.147 &amp; NFPA 70E Safety Notice:</strong> Record as-found parameter values before changing settings. Follow site lockout/tagout (LOTO), verify zero energy, and allow DC bus capacitor discharge before opening enclosures or servicing ${escapeHtml(guide.exactModel)} power circuits.</p>
   </div>
   <div class="filter-bar">
-    <input class="filter-input" type="search" data-filter-input placeholder="Filter ${guide.parameters.length} ${escapeHtml(guide.exactModel)} parameters by code or keyword (e.g., accel, FLA, frequency, reset)..." aria-label="Filter ${escapeHtml(guide.exactModel)} parameters">
+    <input class="filter-input" type="search" maxlength="160" data-filter-input placeholder="Filter ${guide.parameters.length} ${escapeHtml(guide.exactModel)} parameters by code or keyword (e.g., accel, FLA, frequency, reset)..." aria-label="Filter ${escapeHtml(guide.exactModel)} parameters">
     <span class="filter-count" data-filter-count>${guide.parameters.length} parameters</span>
   </div>
   <div class="table-wrap">
