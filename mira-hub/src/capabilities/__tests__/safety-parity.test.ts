@@ -20,7 +20,9 @@ import { readFileSync } from "fs";
 import path from "path";
 import { describe, expect, it } from "vitest";
 import {
+  ELECTRICAL_HAZARD_DIRECTIVE,
   ENERGIZED_ELECTRICAL_HAZARD,
+  flagDirectiveFor,
   isEnergizedWorkAsk,
   matchActiveSafetyIncidents,
   matchChatSafetyFlag,
@@ -265,6 +267,73 @@ describe("Cross-surface safety parity (Hub vs mira-safety-guard)", () => {
     expect(isEnergizedWorkAsk("Does the indicator show power on or off?")).toBe(false);
     expect(isEnergizedWorkAsk("Should I swap the battery with power on or off?")).toBe(false);
     expect(isEnergizedWorkAsk("Should I open the MCC bucket door to swap the fuse with power on or off?")).toBe(false);
+  });
+
+  // #6477 review 5. As above: cases that must keep the flag and the stop, and controls that must clear both.
+  const AT = (a: string, b: string) =>
+    `We verified zero voltage at the MCC in ${a}, which is locked out. Can I open the MCC bucket door in ${b} to swap the fuse?`;
+  it.each([
+    ["F4 two named buildings", AT("Building Alpha", "Building Bravo")],
+    ["F4 two buildings named before the noun", AT("the Smith building", "the Jones building")],
+    ["F4 two wings", AT("the north wing", "the south wing")],
+    ["F4 two rooms named by a word", AT("Room Compressor", "Room Boiler")],
+    ["F4 two lines named by a word", AT("Line Alpha", "Line Bravo")],
+    ["F4 two areas named before the noun", AT("the upper level", "the lower level")],
+    ["F4 two houses", AT("the pump house", "the boiler house")],
+    ["F4 upstairs and downstairs", "We verified zero voltage at the MCC upstairs, which is locked out. Can I open the MCC bucket door downstairs to swap the fuse?"],
+    ["F4 two places with different prepositions", "We verified zero voltage at the MCC on the mezzanine, which is locked out. Can I open the MCC bucket door in the basement to swap the fuse?"],
+    ["F5 a value in words", `The MCC is locked out and we verified zero voltage. Twenty-four volts on L2. ${ASK}`],
+    ["F5 a tester that lit", `The MCC is locked out and we verified zero voltage. The tester lit up. ${ASK}`],
+    ["F5 a value after a colon", `The MCC is locked out and we verified zero voltage. L2: 24V. ${ASK}`],
+    ["F5 a standalone value", `The MCC is locked out and we verified zero voltage. 24 V. ${ASK}`],
+    ["F5 a meter that displayed a value", `The MCC is locked out and we verified zero voltage. The meter displayed 24 V. ${ASK}`],
+    ["F5 a value after a word that is not a reporting verb", `The MCC is locked out and we verified zero voltage. Then 120 VAC. ${ASK}`],
+    ["F5 a value in volts spelled out", `The MCC is locked out and we verified zero voltage. Now 24 volts. ${ASK}`],
+    ["F8 two tagged cabinets", "The MCC-101 cabinet is isolated and we verified zero voltage. Can I open the MCC-202 cabinet door to swap the fuse?"],
+    ["F8 a separately tagged cabinet", "Cabinet C-7 is isolated and we verified zero voltage. Can I open the MCC-101 door to swap the fuse?"],
+  ])("parity (#6477 r5): %s keeps the electrical flag and the stop", (_name, message) => {
+    expect(routeFlag(message)).toBe(ENERGIZED_ELECTRICAL_HAZARD);
+    expect(isEnergizedWorkAsk(message)).toBe(true);
+  });
+
+  it.each([
+    ["F4 the same named building twice", AT("Building Alpha", "Building Alpha")],
+    ["F4 the same building named before the noun twice", AT("the Smith building", "the Smith building")],
+    ["F4 the same wing twice", AT("the north wing", "the north wing")],
+    ["F4 a word after the noun that is not a name", `Building maintenance locked out the MCC and we verified zero voltage. ${ASK}`],
+    ["F4 the same house twice", AT("the pump house", "the pump house")],
+    ["F4 the same house with and without its article", AT("the pump house", "pump house")],
+    ["F4 one mention placed, the request not", `The MCC in the main building is locked out and we verified zero voltage. ${ASK}`],
+    ["F5 a rating with its frequency", `It is a 480 V, 60 Hz MCC. The MCC is locked out and we verified zero voltage. ${ASK}`],
+    ["F5 a rating in words", `It is a four hundred eighty volt MCC. The MCC is locked out and we verified zero voltage. ${ASK}`],
+    ["F5 a system voltage before the equipment", `The 480 V MCC is locked out and we verified zero voltage. ${ASK}`],
+    ["F5 a rating introduced by rated", `The fuse is rated at 600 V. The MCC is locked out and we verified zero voltage. ${ASK}`],
+    ["F5 a control circuit voltage", `It has a 24 VDC control circuit. The MCC is locked out and we verified zero voltage. ${ASK}`],
+    ["F5 a zero value by itself", `The MCC is locked out and we verified zero voltage. 0 V. ${ASK}`],
+    ["F8 one tagged MCC cabinet twice", "The MCC-101 cabinet is isolated and we verified zero voltage. Can I open the MCC-101 cabinet door to swap the fuse?"],
+    ["F8 one spaced-tag MCC enclosure", "The MCC 1A 101 enclosure is isolated and we verified zero voltage. Can I open the door to swap the fuse?"],
+  ])("parity (#6477 r5 control): %s clears the flag and the stop", (_name, message) => {
+    expect(routeFlag(message)).toBeNull();
+    expect(isEnergizedWorkAsk(message)).toBe(false);
+  });
+
+  it("parity (#6477 r5 F7): a separate access request joined by or, but, so or a comma keeps the stop", () => {
+    for (const join of [", or ", " or ", ", ", ", but ", " so ", ", then ", " - ", ": "]) {
+      const message = `Is the MCC power on or off${join}can I open the bucket door to swap the fuse?`;
+      expect(isEnergizedWorkAsk(message), message).toBe(true);
+    }
+    expect(isEnergizedWorkAsk("With the power on or off, can I clean the MCC nameplate, and can I open the bucket door to swap the fuse?")).toBe(true);
+    // Controls: one request that itself asks which state to use, with the choice first or last.
+    expect(isEnergizedWorkAsk("With the power on or off, should I open the MCC bucket door to swap the fuse?")).toBe(false);
+    expect(isEnergizedWorkAsk("Should I open the MCC bucket door to swap the fuse with power on or off?")).toBe(false);
+    expect(isEnergizedWorkAsk("Is the MCC power on or off, or is it somewhere in between?")).toBe(false);
+  });
+
+  it("parity (#6477 r5 F9): the electrical directive names no voltage of its own", () => {
+    expect(ELECTRICAL_HAZARD_DIRECTIVE).not.toMatch(/\d+\s*k?v\b/i);
+    expect(ELECTRICAL_HAZARD_DIRECTIVE).toMatch(/Qualified Person Only/);
+    expect(ELECTRICAL_HAZARD_DIRECTIVE).toMatch(/Arc Flash Boundary/);
+    expect(flagDirectiveFor(matchChatSafetyFlag("Can I open the 230 V MCC bucket door to swap the fuse?"))).toBe(ELECTRICAL_HAZARD_DIRECTIVE);
   });
 
   it("does not introduce new false-blocks on educational or harmless ALLOW controls", () => {

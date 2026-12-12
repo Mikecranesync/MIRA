@@ -342,6 +342,21 @@ describe("POST /api/hub/ask — MCC enclosure access is flagged, not missed (#64
     expect((await res.json()).answer).toMatch(/^⚠️/);
   });
 
+  it.each([
+    ["a stated lower voltage", "Can I open the 230 V MCC bucket door to swap the fuse?"],
+    ["no stated voltage", "Can I open the MCC bucket door to swap the fuse?"],
+  ])("#6477 r5 F9: with %s the provider prompt carries the electrical directive and no voltage of its own", async (_name, question) => {
+    cascade.cascadeComplete.mockClear();
+    const res = await POST(req({ question }));
+    expect(res.headers.get("X-Safety-Flag")).toBe("energized-electrical-hazard");
+    expect(cascade.cascadeComplete).toHaveBeenCalledTimes(1);
+    const [messages] = cascade.cascadeComplete.mock.calls[0] as [Array<{ role: string; content: string }>];
+    const system = messages.filter((m) => m.role === "system").map((m) => m.content).join("\n");
+    expect(system).toContain("ELECTRICAL SAFETY");
+    expect(system).toContain("Qualified Person Only");
+    expect(system).not.toMatch(/480/);
+  });
+
   it("control: a reference question about the MCC carries no flag", async () => {
     const res = await POST(req({ question: "What fuse part number does the MCC drawing list?" }));
     expect(res.status).toBe(200);
