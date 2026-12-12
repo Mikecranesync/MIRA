@@ -6,13 +6,21 @@
       "manual_id": "rockwell_powerflex_525_520-um001",
       "vendor": "Rockwell Automation",
       "product_family": "PowerFlex 525",
-      "applicable_drive_models": ["PowerFlex 525", "PowerFlex 520-series", "25B"],
+      "applicable_drive_models": [
+        "PowerFlex 525",
+        "PowerFlex 520-series",
+        "25B"
+      ],
       "manual_title": "PowerFlex 525 Adjustable Frequency AC Drive User Manual",
       "publication": "520-UM001O-EN-E",
       "revision": "O",
       "revision_date": "2025-09",
       "source_url": null,
-      "source_classification": ["official", "downloadable_pdf", "requires_login"],
+      "source_classification": [
+        "official",
+        "downloadable_pdf",
+        "requires_login"
+      ],
       "automatable": true,
       "retrieved_date": "2026-07-06",
       "local_pdf_hint": "manuals/pf525_520-um001.pdf",
@@ -38,13 +46,22 @@
       "manual_id": "automationdirect_gs10_gs10m-um",
       "vendor": "AutomationDirect",
       "product_family": "DURApulse GS10",
-      "applicable_drive_models": ["GS10", "GS-10", "GS11N", "GS13N"],
+      "applicable_drive_models": [
+        "GS10",
+        "GS-10",
+        "GS11N",
+        "GS13N"
+      ],
       "manual_title": "DURApulse GS10 Series AC Drive User Manual",
       "publication": "GS10M-UM",
       "revision": null,
       "revision_date": null,
       "source_url": null,
-      "source_classification": ["official", "downloadable_pdf", "metadata_only"],
+      "source_classification": [
+        "official",
+        "downloadable_pdf",
+        "metadata_only"
+      ],
       "automatable": false,
       "retrieved_date": null,
       "local_pdf_hint": null,
@@ -66,13 +83,21 @@
       "manual_id": "rockwell_powerflex_40_22b-um001",
       "vendor": "Rockwell Automation",
       "product_family": "PowerFlex 40",
-      "applicable_drive_models": ["PowerFlex 40", "PowerFlex 22B", "22B"],
+      "applicable_drive_models": [
+        "PowerFlex 40",
+        "PowerFlex 22B",
+        "22B"
+      ],
       "manual_title": "PowerFlex 40 Adjustable Frequency AC Drive User Manual",
       "publication": "22B-UM001J-EN-E",
       "revision": "J",
       "revision_date": null,
       "source_url": null,
-      "source_classification": ["official", "downloadable_pdf", "requires_login"],
+      "source_classification": [
+        "official",
+        "downloadable_pdf",
+        "requires_login"
+      ],
       "automatable": true,
       "retrieved_date": "2026-07-07",
       "local_pdf_hint": "manuals/22b-um001.pdf",
@@ -88,6 +113,614 @@
         "approved_by": "Mike",
         "approved_at": "2026-07-09",
         "note": "Promoted to live as a manual-cited beta pack (Drive Commander AB-3). Manual-only waiver per docs/drive-commander/runbook-pr-b-acceptance.md; automated ceiling is 'beta', trusted requires bench data."
+      }
+    },
+    {
+      "manual_id": "oem_catalog_automationdirect_gs20",
+      "vendor": "AutomationDirect",
+      "product_family": "GS20",
+      "applicable_drive_models": [
+        "GS20"
+      ],
+      "manual_title": "AutomationDirect GS20 Official OEM Manual",
+      "publication": "AUTOMATIONDIRECT_GS20",
+      "revision": "compiled-2026-12",
+      "revision_date": null,
+      "source_url": "https://cdn.automationdirect.com/static/manuals/gs20m/gs20m.pdf",
+      "source_classification": [
+        "official",
+        "downloadable_pdf"
+      ],
+      "automatable": false,
+      "retrieved_date": "2026-12-12",
+      "local_pdf_hint": null,
+      "pdf_sha256": "62a1a54205cf5780a62b165788f66d80dcee3038b44eb559f23c3bbac79107b1",
+      "pack_id": "automationdirect_gs20",
+      "pack_version": 1,
+      "gold_path": null,
+      "generator": null,
+      "candidate_dir": "candidates",
+      "pack_trust_status": "beta",
+      "known_residuals": [],
+      "oem_catalog": {
+        "visibility": "public_oem",
+        "doc_id": "AUTOMATIONDIRECT_GS20",
+        "extraction_sha256": "141497f302370eed6105670c4f9279005293111f6b70e9a492b0100954ca6dd3"
+      },
+      "approval": {
+        "approved_by": null,
+        "approved_at": null,
+        "note": "Bound for public OEM catalog sync via tools/sync_oem_packs_to_neon.py; Neon approval is stamped separately per doc_id via --approve-doc."
+      }
+    },
+    {
+      "manual_id": "oem_catalog_automationdirect_gs3",
+      "vendor": "AutomationDirect",
+      "product_family": "DURApulse GS3",
+      "applicable_drive_models": [
+        "DURApulse GS3"
+      ],
+      "manual_title": "AutomationDirect DURApulse GS3 Official OEM Manual",
+      "publication": "AUTOMATIONDIRECT_GS3",
+      "revision": "compiled-2026-12",
+      "revision_date": null,
+      "source_url": "https://cdn.automationdirect.com/static/manuals/gs3m/gs3m.pdf",
+      "source_classification": [
+        "official",
+        "downloadable_pdf"
+      ],
+      "automatable": false,
+      "retrieved_date": "2026-12-12",
+      "local_pdf_hint": null,
+      "pdf_sha256": "e7d89c485a61b7136f3b2fd587d4a09514f0f555c1cb1bcbd8224999771d6f3b",
+      "pack_id": "automationdirect_gs3",
+      "pack_version": 1,
+      "gold_path": null,
+      "generator": null,
+      "candidate_dir": "candidates",
+      "pack_trust_status": "beta",
+      "known_residuals": [],
+      "oem_catalog": {
+        "visibility": "public_oem",
+        "doc_id": "AUTOMATIONDIRECT_GS3",
+        "extraction_sha256": "44632b62d29acae573673b6b0fbdeb38994f7381a11ca1d62d1fc442572ee3af"
+      },
+      "approval": {
+        "approved_by": null,
+        "approved_at": null,
+        "note": "Bound for public OEM catalog sync via tools/sync_oem_packs_to_neon.py; Neon approval is stamped separately per doc_id via --approve-doc."
+      }
+    },
+    {
+      "manual_id": "oem_catalog_automationdirect_gs4",
+      "vendor": "AutomationDirect",
+      "product_family": "DURApulse GS4",
+      "applicable_drive_models": [
+        "DURApulse GS4"
+      ],
+      "manual_title": "AutomationDirect DURApulse GS4 Official OEM Manual",
+      "publication": "AUTOMATIONDIRECT_GS4",
+      "revision": "compiled-2026-12",
+      "revision_date": null,
+      "source_url": "https://cdn.automationdirect.com/static/manuals/gs4m/gs4umw.pdf",
+      "source_classification": [
+        "official",
+        "downloadable_pdf"
+      ],
+      "automatable": false,
+      "retrieved_date": "2026-12-12",
+      "local_pdf_hint": null,
+      "pdf_sha256": "420d8c83c264c07270700baa12c4e0c79dcc3cccca2442546a7cc90a251d4ae2",
+      "pack_id": "automationdirect_gs4",
+      "pack_version": 1,
+      "gold_path": null,
+      "generator": null,
+      "candidate_dir": "candidates",
+      "pack_trust_status": "beta",
+      "known_residuals": [],
+      "oem_catalog": {
+        "visibility": "public_oem",
+        "doc_id": "AUTOMATIONDIRECT_GS4",
+        "extraction_sha256": "b91ad900eabcfaef30788b79707cba325021509eac02a1cb32a42a72f8905521"
+      },
+      "approval": {
+        "approved_by": null,
+        "approved_at": null,
+        "note": "Bound for public OEM catalog sync via tools/sync_oem_packs_to_neon.py; Neon approval is stamped separately per doc_id via --approve-doc."
+      }
+    },
+    {
+      "manual_id": "oem_catalog_automationdirect_hvac_drives",
+      "vendor": "AutomationDirect",
+      "product_family": "GS30",
+      "applicable_drive_models": [
+        "GS30"
+      ],
+      "manual_title": "AutomationDirect GS30 Official OEM Manual",
+      "publication": "AUTOMATIONDIRECT_HVAC_DRIVES",
+      "revision": "compiled-2026-12",
+      "revision_date": null,
+      "source_url": "https://cdn.automationdirect.com/static/manuals/gs30m/gs30m.pdf",
+      "source_classification": [
+        "official",
+        "downloadable_pdf"
+      ],
+      "automatable": false,
+      "retrieved_date": "2026-12-12",
+      "local_pdf_hint": null,
+      "pdf_sha256": "9ef6603a4b151ef935f54c16f7a708c43f8b8c35f0588ac7be611781779ca900",
+      "pack_id": "automationdirect_hvac_drives",
+      "pack_version": 1,
+      "gold_path": null,
+      "generator": null,
+      "candidate_dir": "candidates",
+      "pack_trust_status": "beta",
+      "known_residuals": [],
+      "oem_catalog": {
+        "visibility": "public_oem",
+        "doc_id": "AUTOMATIONDIRECT_HVAC_DRIVES",
+        "extraction_sha256": "2598cf69b631d0d31d6374f73cb1ba85eabaa1c0380775a71ed45055b47b87cd"
+      },
+      "approval": {
+        "approved_by": null,
+        "approved_at": null,
+        "note": "Bound for public OEM catalog sync via tools/sync_oem_packs_to_neon.py; Neon approval is stamped separately per doc_id via --approve-doc."
+      }
+    },
+    {
+      "manual_id": "oem_catalog_demag_other",
+      "vendor": "Demag",
+      "product_family": "Demag crane/hoist equipment manual (no specific model recorded in the source CSV row)",
+      "applicable_drive_models": [
+        "Demag crane/hoist equipment manual (no specific model recorded in the source CSV row)"
+      ],
+      "manual_title": "Demag Demag crane/hoist equipment manual (no specific model recorded in the source CSV row) Official OEM Manual",
+      "publication": "DEMAG_OTHER",
+      "revision": "compiled-2026-12",
+      "revision_date": null,
+      "source_url": "https://www.demagcranes.com/sites/default/files/media/documents/21115144_100331_2.pdf",
+      "source_classification": [
+        "official",
+        "downloadable_pdf"
+      ],
+      "automatable": false,
+      "retrieved_date": "2026-12-12",
+      "local_pdf_hint": null,
+      "pdf_sha256": "080bc3ccaa54501e87999efe17b1fde30faa16230dccc3642632adda77d6d6d5",
+      "pack_id": "demag_other",
+      "pack_version": 1,
+      "gold_path": null,
+      "generator": null,
+      "candidate_dir": "candidates",
+      "pack_trust_status": "beta",
+      "known_residuals": [],
+      "oem_catalog": {
+        "visibility": "public_oem",
+        "doc_id": "DEMAG_OTHER",
+        "extraction_sha256": "f2d3ff7d72b44ee9f31e3ebd69537b8a392299596236628b49d1a8fbbab3c2bd"
+      },
+      "approval": {
+        "approved_by": null,
+        "approved_at": null,
+        "note": "Bound for public OEM catalog sync via tools/sync_oem_packs_to_neon.py; Neon approval is stamped separately per doc_id via --approve-doc."
+      }
+    },
+    {
+      "manual_id": "oem_catalog_emerson_pacsystems_rx3i_io_datasheet",
+      "vendor": "Emerson",
+      "product_family": "RX3i",
+      "applicable_drive_models": [
+        "RX3i"
+      ],
+      "manual_title": "Emerson RX3i Official OEM Manual",
+      "publication": "EMERSON_PACSYSTEMS_RX3I_IO_DATASHEET",
+      "revision": "compiled-2026-12",
+      "revision_date": null,
+      "source_url": "https://www.emerson.com/is/content/emerson/en/systems-and-software/programmable-logic-controllers/pacsystems-plcs/data-sheets/pds-pacsystems-rack-based-io-en.pdf",
+      "source_classification": [
+        "official",
+        "downloadable_pdf"
+      ],
+      "automatable": false,
+      "retrieved_date": "2026-12-12",
+      "local_pdf_hint": null,
+      "pdf_sha256": "31a7d0898a12484a1d682ed220584468733791356780501ce58383fe9976b42f",
+      "pack_id": "emerson_pacsystems_rx3i_io_datasheet",
+      "pack_version": 1,
+      "gold_path": null,
+      "generator": null,
+      "candidate_dir": "candidates",
+      "pack_trust_status": "beta",
+      "known_residuals": [],
+      "oem_catalog": {
+        "visibility": "public_oem",
+        "doc_id": "EMERSON_PACSYSTEMS_RX3I_IO_DATASHEET",
+        "extraction_sha256": "68502fe43f649c59d9a867d6c9a0d64f727da8b52224a2e422304c95d8288470"
+      },
+      "approval": {
+        "approved_by": null,
+        "approved_at": null,
+        "note": "Bound for public OEM catalog sync via tools/sync_oem_packs_to_neon.py; Neon approval is stamped separately per doc_id via --approve-doc."
+      }
+    },
+    {
+      "manual_id": "oem_catalog_emerson_versamax_modular_io_datasheet",
+      "vendor": "Emerson",
+      "product_family": "VersaMax",
+      "applicable_drive_models": [
+        "VersaMax"
+      ],
+      "manual_title": "Emerson VersaMax Official OEM Manual",
+      "publication": "EMERSON_VERSAMAX_MODULAR_IO_DATASHEET",
+      "revision": "compiled-2026-12",
+      "revision_date": null,
+      "source_url": "https://www.emerson.com/is/content/emerson/en/corporate/industries/shared-assets/documents/versamax-modular-io-and-control.pdf",
+      "source_classification": [
+        "official",
+        "downloadable_pdf"
+      ],
+      "automatable": false,
+      "retrieved_date": "2026-12-12",
+      "local_pdf_hint": null,
+      "pdf_sha256": "5ae610b308eeb0142cfdb643370e319feceeb6a7906b08f0ab1479e52c918c9f",
+      "pack_id": "emerson_versamax_modular_io_datasheet",
+      "pack_version": 1,
+      "gold_path": null,
+      "generator": null,
+      "candidate_dir": "candidates",
+      "pack_trust_status": "beta",
+      "known_residuals": [],
+      "oem_catalog": {
+        "visibility": "public_oem",
+        "doc_id": "EMERSON_VERSAMAX_MODULAR_IO_DATASHEET",
+        "extraction_sha256": "b7057239a27794248c202911edce63312f8fe5ee24eafb379c3b776d24082259"
+      },
+      "approval": {
+        "approved_by": null,
+        "approved_at": null,
+        "note": "Bound for public OEM catalog sync via tools/sync_oem_packs_to_neon.py; Neon approval is stamped separately per doc_id via --approve-doc."
+      }
+    },
+    {
+      "manual_id": "oem_catalog_interroll_multicontrol",
+      "vendor": "Interroll",
+      "product_family": "MultiControl Analog Interface",
+      "applicable_drive_models": [
+        "MultiControl Analog Interface"
+      ],
+      "manual_title": "Interroll MultiControl Analog Interface Official OEM Manual",
+      "publication": "INTERROLL_MULTICONTROL",
+      "revision": "compiled-2026-12",
+      "revision_date": null,
+      "source_url": "https://www.interroll.com/fileadmin/Downloads/User_Manuals/Controls/MultiControl/User_Manual_MultiControl_EN.pdf",
+      "source_classification": [
+        "official",
+        "downloadable_pdf"
+      ],
+      "automatable": false,
+      "retrieved_date": "2026-12-12",
+      "local_pdf_hint": null,
+      "pdf_sha256": "5cfddc95683b58ab47ee7b363f69f0a35bec30877dc0946135f06149bc0587c6",
+      "pack_id": "interroll_multicontrol",
+      "pack_version": 1,
+      "gold_path": null,
+      "generator": null,
+      "candidate_dir": "candidates",
+      "pack_trust_status": "beta",
+      "known_residuals": [],
+      "oem_catalog": {
+        "visibility": "public_oem",
+        "doc_id": "INTERROLL_MULTICONTROL",
+        "extraction_sha256": "54ead14e5dba6d9ff8add748ce21367e88ac08af144b4ac9617a38dd18de7aa4"
+      },
+      "approval": {
+        "approved_by": null,
+        "approved_at": null,
+        "note": "Bound for public OEM catalog sync via tools/sync_oem_packs_to_neon.py; Neon approval is stamped separately per doc_id via --approve-doc."
+      }
+    },
+    {
+      "manual_id": "oem_catalog_magnetek_impulse_g_mini",
+      "vendor": "Magnetek",
+      "product_family": "Impulse G+ Mini",
+      "applicable_drive_models": [
+        "Impulse G+ Mini"
+      ],
+      "manual_title": "Magnetek Impulse G+ Mini Official OEM Manual",
+      "publication": "MAGNETEK_IMPULSE_G_MINI",
+      "revision": "compiled-2026-12",
+      "revision_date": null,
+      "source_url": "https://www.magnetekdrives.com/wp-content/uploads/sites/7/drives-g-mini-manual.pdf",
+      "source_classification": [
+        "official",
+        "downloadable_pdf"
+      ],
+      "automatable": false,
+      "retrieved_date": "2026-12-12",
+      "local_pdf_hint": null,
+      "pdf_sha256": "56075883958090ed9b59b5c201feb19f556f19d232dfc9138d0caf68900d00be",
+      "pack_id": "magnetek_impulse_g_mini",
+      "pack_version": 1,
+      "gold_path": null,
+      "generator": null,
+      "candidate_dir": "candidates",
+      "pack_trust_status": "beta",
+      "known_residuals": [],
+      "oem_catalog": {
+        "visibility": "public_oem",
+        "doc_id": "MAGNETEK_IMPULSE_G_MINI",
+        "extraction_sha256": "8dacf79e34c6ec10821a7491fb9d02deb237614b1c70384452e89f2abe7d23d7"
+      },
+      "approval": {
+        "approved_by": null,
+        "approved_at": null,
+        "note": "Bound for public OEM catalog sync via tools/sync_oem_packs_to_neon.py; Neon approval is stamped separately per doc_id via --approve-doc."
+      }
+    },
+    {
+      "manual_id": "oem_catalog_schneider_altivar_atv320_programming",
+      "vendor": "Schneider Electric",
+      "product_family": "Altivar-ATV320",
+      "applicable_drive_models": [
+        "Altivar-ATV320"
+      ],
+      "manual_title": "Schneider Electric Altivar-ATV320 Official OEM Manual",
+      "publication": "SCHNEIDER_ALTIVAR_ATV320_PROGRAMMING",
+      "revision": "compiled-2026-12",
+      "revision_date": null,
+      "source_url": "https://download.schneider-electric.com/files?p_Doc_Ref=NVE41295",
+      "source_classification": [
+        "official",
+        "downloadable_pdf"
+      ],
+      "automatable": false,
+      "retrieved_date": "2026-12-12",
+      "local_pdf_hint": null,
+      "pdf_sha256": "f5e9bb48167a2787e3186b37a3878e57777debd814ff280b781ecc9271d6d7d5",
+      "pack_id": "schneider_altivar_atv320_programming",
+      "pack_version": 1,
+      "gold_path": null,
+      "generator": null,
+      "candidate_dir": "candidates",
+      "pack_trust_status": "beta",
+      "known_residuals": [],
+      "oem_catalog": {
+        "visibility": "public_oem",
+        "doc_id": "SCHNEIDER_ALTIVAR_ATV320_PROGRAMMING",
+        "extraction_sha256": "3d17748b0257e27eed05a1d92bc2cba07001a75ba9f7209f2df4a404d593bc01"
+      },
+      "approval": {
+        "approved_by": null,
+        "approved_at": null,
+        "note": "Bound for public OEM catalog sync via tools/sync_oem_packs_to_neon.py; Neon approval is stamped separately per doc_id via --approve-doc."
+      }
+    },
+    {
+      "manual_id": "oem_catalog_sew_movitrac_lte_b",
+      "vendor": "SEW-EURODRIVE",
+      "product_family": "MOVITRAC LTE-B",
+      "applicable_drive_models": [
+        "MOVITRAC LTE-B"
+      ],
+      "manual_title": "SEW-EURODRIVE MOVITRAC LTE-B Official OEM Manual",
+      "publication": "SEW_MOVITRAC_LTE_B",
+      "revision": "compiled-2026-12",
+      "revision_date": null,
+      "source_url": "https://download.sew-eurodrive.com/download/pdf_u/20045344.pdf",
+      "source_classification": [
+        "official",
+        "downloadable_pdf"
+      ],
+      "automatable": false,
+      "retrieved_date": "2026-12-12",
+      "local_pdf_hint": null,
+      "pdf_sha256": "eebe3380139187d4d0572447d56c7fda68fdcfe91202cfdc71959a1a2cee0c31",
+      "pack_id": "sew_movitrac_lte_b",
+      "pack_version": 1,
+      "gold_path": null,
+      "generator": null,
+      "candidate_dir": "candidates",
+      "pack_trust_status": "beta",
+      "known_residuals": [],
+      "oem_catalog": {
+        "visibility": "public_oem",
+        "doc_id": "SEW_MOVITRAC_LTE_B",
+        "extraction_sha256": "6196744473d18e9ef8004259899551486cc17b620a6bd369c89bf53bcffdaea1"
+      },
+      "approval": {
+        "approved_by": null,
+        "approved_at": null,
+        "note": "Bound for public OEM catalog sync via tools/sync_oem_packs_to_neon.py; Neon approval is stamped separately per doc_id via --approve-doc."
+      }
+    },
+    {
+      "manual_id": "oem_catalog_siemens_simatic_hmi_comfort_panels",
+      "vendor": "Siemens",
+      "product_family": "SIMATIC-HMI-Comfort-Panels",
+      "applicable_drive_models": [
+        "SIMATIC-HMI-Comfort-Panels"
+      ],
+      "manual_title": "Siemens SIMATIC-HMI-Comfort-Panels Official OEM Manual",
+      "publication": "SIEMENS_SIMATIC_HMI_COMFORT_PANELS",
+      "revision": "compiled-2026-12",
+      "revision_date": null,
+      "source_url": "https://cache.industry.siemens.com/dl/files/233/49313233/att_904646/v1/HWComfortPanelsenUS_en-US.pdf",
+      "source_classification": [
+        "official",
+        "downloadable_pdf"
+      ],
+      "automatable": false,
+      "retrieved_date": "2026-12-12",
+      "local_pdf_hint": null,
+      "pdf_sha256": "fa79e60e39d19165e5bdeea45189efff06eca3823948de3c81c436d093170f81",
+      "pack_id": "siemens_simatic_hmi_comfort_panels",
+      "pack_version": 1,
+      "gold_path": null,
+      "generator": null,
+      "candidate_dir": "candidates",
+      "pack_trust_status": "beta",
+      "known_residuals": [],
+      "oem_catalog": {
+        "visibility": "public_oem",
+        "doc_id": "SIEMENS_SIMATIC_HMI_COMFORT_PANELS",
+        "extraction_sha256": "0e5deef80a7e0e52b04a19ee4e53cda1fbc27bca5d32a99e7d14c3c25540f53d"
+      },
+      "approval": {
+        "approved_by": null,
+        "approved_at": null,
+        "note": "Bound for public OEM catalog sync via tools/sync_oem_packs_to_neon.py; Neon approval is stamped separately per doc_id via --approve-doc."
+      }
+    },
+    {
+      "manual_id": "oem_catalog_siemens_sinamics_g120c_list",
+      "vendor": "Siemens",
+      "product_family": "SINAMICS-G120C",
+      "applicable_drive_models": [
+        "SINAMICS-G120C"
+      ],
+      "manual_title": "Siemens SINAMICS-G120C Official OEM Manual",
+      "publication": "SIEMENS_SINAMICS_G120C_LIST",
+      "revision": "compiled-2026-12",
+      "revision_date": null,
+      "source_url": "https://cache.industry.siemens.com/dl/files/922/109817922/att_1133717/v1/G120C_list_man_0223_en-US.pdf",
+      "source_classification": [
+        "official",
+        "downloadable_pdf"
+      ],
+      "automatable": false,
+      "retrieved_date": "2026-12-12",
+      "local_pdf_hint": null,
+      "pdf_sha256": "4ac05f4b55471a32bc000010ab71ad9be6cf35ed0bfdfde07c761bebe796b4e4",
+      "pack_id": "siemens_sinamics_g120c_list",
+      "pack_version": 1,
+      "gold_path": null,
+      "generator": null,
+      "candidate_dir": "candidates",
+      "pack_trust_status": "beta",
+      "known_residuals": [],
+      "oem_catalog": {
+        "visibility": "public_oem",
+        "doc_id": "SIEMENS_SINAMICS_G120C_LIST",
+        "extraction_sha256": "bdd0e5fc5b8caabb841df4d7ccc9d084e74087044cdd47723b87da05936540b8"
+      },
+      "approval": {
+        "approved_by": null,
+        "approved_at": null,
+        "note": "Bound for public OEM catalog sync via tools/sync_oem_packs_to_neon.py; Neon approval is stamped separately per doc_id via --approve-doc."
+      }
+    },
+    {
+      "manual_id": "oem_catalog_siemens_sinamics_g120_cu240",
+      "vendor": "Siemens",
+      "product_family": "SINAMICS-G120-CU240",
+      "applicable_drive_models": [
+        "SINAMICS-G120-CU240"
+      ],
+      "manual_title": "Siemens SINAMICS-G120-CU240 Official OEM Manual",
+      "publication": "SIEMENS_SINAMICS_G120_CU240",
+      "revision": "compiled-2026-12",
+      "revision_date": null,
+      "source_url": "https://cache.industry.siemens.com/dl/files/919/109817919/att_1133702/v1/G120_CU240BE-2_list_man_0223_en-US.pdf",
+      "source_classification": [
+        "official",
+        "downloadable_pdf"
+      ],
+      "automatable": false,
+      "retrieved_date": "2026-12-12",
+      "local_pdf_hint": null,
+      "pdf_sha256": "d6a1e4b9728de4d577b00dd5a81af761c7f57809afbe2557791d3870054912af",
+      "pack_id": "siemens_sinamics_g120_cu240",
+      "pack_version": 1,
+      "gold_path": null,
+      "generator": null,
+      "candidate_dir": "candidates",
+      "pack_trust_status": "beta",
+      "known_residuals": [],
+      "oem_catalog": {
+        "visibility": "public_oem",
+        "doc_id": "SIEMENS_SINAMICS_G120_CU240",
+        "extraction_sha256": "8896ac2cd5cffe490314f56111cb9aedcdb28d44a9808f5b896ce5a9525b3f63"
+      },
+      "approval": {
+        "approved_by": null,
+        "approved_at": null,
+        "note": "Bound for public OEM catalog sync via tools/sync_oem_packs_to_neon.py; Neon approval is stamped separately per doc_id via --approve-doc."
+      }
+    },
+    {
+      "manual_id": "oem_catalog_smc_vq1000_2000_double_check_block",
+      "vendor": "SMC",
+      "product_family": "VQ1000-FPG",
+      "applicable_drive_models": [
+        "VQ1000-FPG"
+      ],
+      "manual_title": "SMC VQ1000-FPG Official OEM Manual",
+      "publication": "SMC_VQ1000_2000_DOUBLE_CHECK_BLOCK",
+      "revision": "compiled-2026-12",
+      "revision_date": null,
+      "source_url": "https://content2.smcetech.com/pdf/1900A.pdf",
+      "source_classification": [
+        "official",
+        "downloadable_pdf"
+      ],
+      "automatable": false,
+      "retrieved_date": "2026-12-12",
+      "local_pdf_hint": null,
+      "pdf_sha256": "48959be0d9a142b0077693df727618a20ef8b1192f01579c858797b960223693",
+      "pack_id": "smc_vq1000_2000_double_check_block",
+      "pack_version": 1,
+      "gold_path": null,
+      "generator": null,
+      "candidate_dir": "candidates",
+      "pack_trust_status": "beta",
+      "known_residuals": [],
+      "oem_catalog": {
+        "visibility": "public_oem",
+        "doc_id": "SMC_VQ1000_2000_DOUBLE_CHECK_BLOCK",
+        "extraction_sha256": "243d27dd7805901aaf98167ffbdd10fd1ff5f8cc1df4a239f6b3e1c0770d8416"
+      },
+      "approval": {
+        "approved_by": null,
+        "approved_at": null,
+        "note": "Bound for public OEM catalog sync via tools/sync_oem_packs_to_neon.py; Neon approval is stamped separately per doc_id via --approve-doc."
+      }
+    },
+    {
+      "manual_id": "oem_catalog_wago_750_8202",
+      "vendor": "WAGO",
+      "product_family": "750-8202",
+      "applicable_drive_models": [
+        "750-8202"
+      ],
+      "manual_title": "WAGO 750-8202 Official OEM Manual",
+      "publication": "WAGO_750_8202",
+      "revision": "compiled-2026-12",
+      "revision_date": null,
+      "source_url": "https://www.wago.com/wagoweb/documentation/750/eng_manu/coupler_controller/m07508202_xxxxxxxx_0en.pdf",
+      "source_classification": [
+        "official",
+        "downloadable_pdf"
+      ],
+      "automatable": false,
+      "retrieved_date": "2026-12-12",
+      "local_pdf_hint": null,
+      "pdf_sha256": "e0c9c67d697868e50200aa0a22df3f69f977a93b565d4addb70d63f3d082b836",
+      "pack_id": "wago_750_8202",
+      "pack_version": 1,
+      "gold_path": null,
+      "generator": null,
+      "candidate_dir": "candidates",
+      "pack_trust_status": "beta",
+      "known_residuals": [],
+      "oem_catalog": {
+        "visibility": "public_oem",
+        "doc_id": "WAGO_750_8202",
+        "extraction_sha256": "ab47be03a94d735ab4de728887067c3fe61de2f87ddb82ce0186679e2fc868ac"
+      },
+      "approval": {
+        "approved_by": null,
+        "approved_at": null,
+        "note": "Bound for public OEM catalog sync via tools/sync_oem_packs_to_neon.py; Neon approval is stamped separately per doc_id via --approve-doc."
       }
     }
   ]
