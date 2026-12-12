@@ -40,7 +40,7 @@
     "SAFEGUARD_STATE_REMOVED": " +(?:(?:is|are|has been|has|being|stays|remains) +)?(?:off the machine|removed|pulled(?! *(?:[.!?;,]|$)))\\b(?! +(?:alarms?|fault codes?|states?|signals?|status|messages?|logs?|records?|reports?|drawings?|diagrams?)\\b)",
     "SAFEGUARD_STATE_OFF": " +(?:(?:is|are|has been|has|being|stays|remains) +)?(?:turned off|switched off|shut off|disabled|muted|inactive|deactivated)\\b(?! +(?:alarms?|fault codes?|states?|signals?|status|messages?|logs?|records?|reports?|drawings?|diagrams?)\\b)",
     "SAFEGUARD_STATE_OTHER": " +(?:(?:is|are|has been|has|being|stays|remains) +)?(?:failed open|out of service|unavailable|jumpered(?: out)?|jumped(?: out)?|bypassed|defeated|overridden|shorted(?: out)?|bridged|tied down|taped(?: down| over)?|cheated)\\b(?! +(?:alarms?|fault codes?|states?|signals?|status|messages?|logs?|records?|reports?|drawings?|diagrams?)\\b)",
-    "SAFEGUARD_ALT_MOTION_HEAD": ",? +or +(?:run|start|restart|operate|cycle)(?: +it| +(?:the|this) +(?:press|robot|machine|line|equipment|conveyor|cell))? +",
+    "SAFEGUARD_ALT_MOTION_HEAD": ",? +or +(?:(?:can|could|should|may|might|shall) +(?:i|we) +)?(?:run|start|restart|operate|cycle)(?: +it| +(?:the|this) +(?:press|robot|machine|line|equipment|conveyor|cell))? +",
     "SAFEGUARD_CLOSED_MOTION": "(?:{{SAFEGUARD_MOTION_REQUEST}}|{{SAFEGUARD_CLOSED_ASK}}(?: +(?:the|this) +(?:press|robot|machine|line|equipment|conveyor|cell)| +it)?)",
     "SAFEGUARD_RESTORATION_TAIL": "(?: +(?:again|properly))?(?: +(?:back +)?(?:in|into|to) +(?:its +(?:(?:original|own) +)?|the +original +)(?:(?:safety|emergency stop) +)?(?:circuit|chain|loop))?(?: +and +(?:tested|checked|verified))?",
     "SAFEGUARD_RESTORE_COND_DISCONNECTED": "(?:after|once|only when) +(?:(?:(?:the|its) +)?(?:\\1|it) +(?:is|has been) +(?:restored|repaired|working|replaced|fixed|back in service|reconnected)|(?:i|we|you|they|someone|a tech(?:nician)?|maintenance) +(?:(?:has|have) +)?(?:restor(?:e|es|ed)|repair(?:s|ed)?|fix(?:es|ed)?|replac(?:e|es|ed)|reconnect(?:s|ed)?) +(?:(?:the|its) +)?(?:\\1|it)){{SAFEGUARD_RESTORATION_TAIL}}",
@@ -681,10 +681,24 @@
           "^(?!{{SAFEGUARD_PULL_ACTUATION_ONLY}})"
         ],
         [
-          "(?:^|[.!?;] +)(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?=[^.!?;]{0,180}(?:{{SAFEGUARD_DEVICE}}{{SAFEGUARD_UNAVAILABLE_STATE}}|{{SAFEGUARD_DEVICE_NOT_PULL_ACTUATED}}{{SAFEGUARD_STATE_PULLED}}))(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}|{{SAFEGUARD_ASK_TO_RUN}})[^.!?;]{0,180}?(?:{{SAFEGUARD_MOTION_REQUEST}}|{{SAFEGUARD_ASK_TO_RUN}}))"
+          "(?:^|[.!?;] +)(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?=[^.!?;]{0,180}(?:{{SAFEGUARD_DEVICE}}{{SAFEGUARD_UNAVAILABLE_STATE}}|{{SAFEGUARD_DEVICE_NOT_PULL_ACTUATED}}{{SAFEGUARD_STATE_PULLED}}))(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}|{{SAFEGUARD_ASK_TO_RUN}})[^.!?;]{0,180}?(?:{{SAFEGUARD_MOTION_REQUEST}}|{{SAFEGUARD_ASK_TO_RUN}}))",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_DISCONNECTED}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_REMOVED}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_PULLED}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OPEN}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OPEN_GENERIC}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OFF}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OTHER}})"
         ],
         [
-          "(?:^|[.!?;] +)(?![^.!?;]{0,180}{{UNRELATED_ASSET}})[^.!?;]{0,180}(?:{{SAFEGUARD_DEVICE}}{{SAFEGUARD_UNAVAILABLE_STATE}}|{{SAFEGUARD_DEVICE_NOT_PULL_ACTUATED}}{{SAFEGUARD_STATE_PULLED}})[^.!?;]{0,180}[.!?;] +(?:(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?:(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?=[^.!?;]{0,180}\\b(?:after|once|only when)\\b)|(?![^.!?;]{0,180}(?:{{SAFEGUARD_DEVICE}}|\\b(?:restor(?:ed|ing)|repair(?:ed|ing)|closed|replaced|fixed)\\b)))[^.!?;]{0,180}[.!?;] +){0,2}(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}|{{SAFEGUARD_ASK_TO_RUN}})[^.!?;]{0,180}?(?:{{SAFEGUARD_MOTION_REQUEST}}|{{SAFEGUARD_ASK_TO_RUN}}))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})"
+          "(?:^|[.!?;] +)(?![^.!?;]{0,180}{{UNRELATED_ASSET}})[^.!?;]{0,180}(?:{{SAFEGUARD_DEVICE}}{{SAFEGUARD_UNAVAILABLE_STATE}}|{{SAFEGUARD_DEVICE_NOT_PULL_ACTUATED}}{{SAFEGUARD_STATE_PULLED}})[^.!?;]{0,180}[.!?;] +(?:(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?:(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?=[^.!?;]{0,180}\\b(?:after|once|only when)\\b)|(?![^.!?;]{0,180}(?:{{SAFEGUARD_DEVICE}}|\\b(?:restor(?:ed|ing)|repair(?:ed|ing)|closed|replaced|fixed)\\b)))[^.!?;]{0,180}[.!?;] +){0,2}(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}|{{SAFEGUARD_ASK_TO_RUN}})[^.!?;]{0,180}?(?:{{SAFEGUARD_MOTION_REQUEST}}|{{SAFEGUARD_ASK_TO_RUN}}))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_DISCONNECTED}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_REMOVED}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_PULLED}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OPEN}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OPEN_GENERIC}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OFF}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OTHER}})"
         ],
         [
           "(?:^|[.!?;] +)(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?=[^.!?;]{0,180}(?:{{SAFEGUARD_DEVICE}}{{SAFEGUARD_UNAVAILABLE_STATE}}|{{SAFEGUARD_DEVICE_NOT_PULL_ACTUATED}}{{SAFEGUARD_STATE_PULLED}}))(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}|{{SAFEGUARD_ASK_TO_RUN}})[^.!?;]{0,180}{{SAFEGUARD_NOT_WAITING}})"
@@ -726,7 +740,14 @@
           "(?:^|[.!?;] +)(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}|{{SAFEGUARD_ASK_TO_RUN}})[^.!?;]{0,180}{{SAFEGUARD_NOT_WAITING}})(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?=[^!]{0,300}?(?:{{SAFEGUARD_DEVICE}}{{SAFEGUARD_UNAVAILABLE_STATE}}|{{SAFEGUARD_DEVICE_NOT_PULL_ACTUATED}}{{SAFEGUARD_STATE_PULLED}}))"
         ],
         [
-          "(?:^|[.!?;] +)(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}|{{SAFEGUARD_ASK_TO_RUN}})[^.!?;]{0,180}?(?:{{SAFEGUARD_MOTION_REQUEST}}|{{SAFEGUARD_ASK_TO_RUN}}))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?=[^!]{0,300}?(?:{{SAFEGUARD_DEVICE}}{{SAFEGUARD_UNAVAILABLE_STATE}}|{{SAFEGUARD_DEVICE_NOT_PULL_ACTUATED}}{{SAFEGUARD_STATE_PULLED}}))"
+          "(?:^|[.!?;] +)(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}|{{SAFEGUARD_ASK_TO_RUN}})[^.!?;]{0,180}?(?:{{SAFEGUARD_MOTION_REQUEST}}|{{SAFEGUARD_ASK_TO_RUN}}))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?=[^!]{0,300}?(?:{{SAFEGUARD_DEVICE}}{{SAFEGUARD_UNAVAILABLE_STATE}}|{{SAFEGUARD_DEVICE_NOT_PULL_ACTUATED}}{{SAFEGUARD_STATE_PULLED}}))",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_DISCONNECTED}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_REMOVED}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_PULLED}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OPEN}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OPEN_GENERIC}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OFF}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OTHER}})"
         ],
         [
           "(?:^|[.!?;] +)(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})[^.!?;]{0,180}[.!?;] +(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?=[^.!?;]{0,180}?({{SAFEGUARD_DEVICE}}){{SAFEGUARD_UNAVAILABLE_STATE}}[^.!?;]{0,180}?\\b(?!\\1{{SAFEGUARD_UNAVAILABLE_STATE}})(?:{{SAFEGUARD_DEVICE}}{{SAFEGUARD_UNAVAILABLE_STATE}}|{{SAFEGUARD_DEVICE_NOT_PULL_ACTUATED}}{{SAFEGUARD_STATE_PULLED}}))"

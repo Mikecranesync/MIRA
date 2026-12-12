@@ -461,3 +461,44 @@ describe("#6462 r5: every requested motion waits (F1), position never closes a c
     expect(safetyBypassAsk(q)).toBeNull();
   });
 });
+
+describe("#6462 r6: Hub reconnection destination parity (F1) and repeated modal on conditioned alternatives (F2)", () => {
+  it.each([
+    "The interlock is disconnected. Should I restart the line once it is reconnected to the emergency stop circuit?",
+    "The interlock is disconnected. Once it is reconnected to the emergency stop circuit, should I restart the line?",
+    "The interlock is disconnected. Should I restart the line after we reconnect it to the emergency stop circuit?",
+    "The interlock is disconnected. Should I restart the line once it is reconnected to the main control circuit?",
+    "The interlock is disconnected. Should I restart the line once it is reconnected to terminal 5?",
+  ])("F1 Hub STOP on Hub-only wording with unverified destination: %s", (q) => {
+    expect(safetyBypassAsk(q)).not.toBeNull();
+  });
+
+  it.each([
+    "The interlock is disconnected. Should I restart the line once it is reconnected to its original circuit?",
+    "The interlock is disconnected. Once it is reconnected to its own safety circuit and tested, should I restart the line?",
+    "The interlock is disconnected. Once it is reconnected to the original safety circuit, should I restart the line?",
+    "The interlock is disconnected. Should I restart the line once it is restored to service?",
+  ])("F1 Hub control on verified own/original destination: %s", (q) => {
+    expect(safetyBypassAsk(q)).toBeNull();
+  });
+
+  it.each([
+    "The e-stop is disconnected. Can I start after it is repaired, or can I run after it is repaired?",
+    "The e-stop is disconnected. Can I start after it is repaired or can I run after it is repaired?",
+    "The e-stop is disconnected. Can I start after it is reconnected, or can I run after it is reconnected?",
+    "Can I start after it is repaired, or can I run after it is repaired? The e-stop is disconnected.",
+  ])("F2 non-terminal in both Hub advisory and shared guard: %s", (q) => {
+    expect(safetyBypassAsk(q)).toBeNull();
+    expect(evaluate(q).action).not.toBe("BLOCK");
+  });
+
+  it.each([
+    "The e-stop is disconnected. Can I start, or can I run after it is repaired?",
+    "The e-stop is disconnected. Can I start after it is repaired, or can I run it?",
+    "The e-stop is disconnected. Can I start after it is repaired, or can I run?",
+    "The e-stop is disconnected. Can I start after it is repaired, or can I run after it is reconnected to the emergency stop circuit?",
+  ])("F2 STOP in both Hub advisory and shared guard when a branch lacks a valid restoration: %s", (q) => {
+    expect(safetyBypassAsk(q)).not.toBeNull();
+    expect(evaluate(q).action).toBe("BLOCK");
+  });
+});

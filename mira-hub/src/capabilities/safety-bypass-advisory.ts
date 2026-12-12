@@ -695,6 +695,18 @@ function restores(how: string, mode: FailureMode): boolean {
 const ALT_MOTION_BRANCH_RE =
   /\b(?:or|otherwise|alternatively|instead)\s+(?=(?:(?:can|could|may|might|would|should|shall|will)\s+(?:i|we)\s+)?(?:run|start(?!\s+(?:with|by)\b)|restart|operate|cycle|resume|continue|jog|proceed|go\s+ahead|fire\s+up|power\s+up|keep\s+(?:\w+\s+){0,2}?(?:running|going|cycling|moving|operating)|(?:let|leave)\s+(?:\w+\s+){0,2}?(?:run|running|going|cycling|on))\b)/i;
 
+/**
+ * #6462 r6 F1: when a reconnection names a destination ("to the emergency stop circuit"),
+ * it restores the unavailable safeguard only when the wording explicitly ties that circuit
+ * to the safeguard itself ("its [original/own] [safety/emergency stop] circuit/chain/loop"
+ * or "the original [safety/emergency stop] circuit/chain/loop").
+ */
+const RECONNECT_DEST_START = /^\s*(?:(?:again|properly)\s+)?(?:back\s+)?(?:in|into|to)\b/i;
+const VERIFIED_RECONNECT_DEST =
+  /^\s*(?:(?:again|properly)\s+)?(?:back\s+)?(?:in|into|to)\s+(?:its\s+(?:(?:original|own)\s+)?|the\s+original\s+)(?:(?:safety|emergency\s+stop)\s+)?(?:circuit|chain|loop)\b/i;
+const UNVERIFIED_CIRCUIT_DEST =
+  /^\s*(?:(?:again|properly)\s+)?(?:back\s+)?(?:in|into|to)\s+(?!its\b|the\s+original\b)(?:\w+\s+){0,5}?(?:circuit|chain|loop)\b/i;
+
 function scopeRestoresAll(scope: string, unsafe: Map<string, Set<FailureMode>>): boolean {
   const restored = new Set<string>();
   const covers = (key: string, how: string): boolean => [...(unsafe.get(key) ?? [])].every((mode) => restores(how, mode));
@@ -703,6 +715,12 @@ function scopeRestoresAll(scope: string, unsafe: Map<string, Set<FailureMode>>):
       if (NEGATED_RESTORE.test(m[0])) continue;
       const key = deviceKey(m.groups?.dev ?? "");
       const how = m.groups?.how ?? "";
+      const after = scope.slice((m.index ?? 0) + m[0].length);
+      if (/^reconnect/i.test(how)) {
+        if (RECONNECT_DEST_START.test(after) && !VERIFIED_RECONNECT_DEST.test(after)) continue;
+      } else if (UNVERIFIED_CIRCUIT_DEST.test(after)) {
+        continue;
+      }
       if (key === "it" || key === "they" || key === "safety") {
         if (unsafe.size === 1) unsafe.forEach((_, k) => covers(k, how) && restored.add(k));
       } else if (covers(key, how)) {
@@ -764,7 +782,7 @@ const CLOSED_CONDITION = new RegExp(
   `^(?:only\\s+)?(?:after|once|when)\\s+(?:` +
     `${ART}(?:${DEVICE}|it)\\s+(?:is|has\\s+been)\\s+(?:restored|repaired|fixed|replaced|re-?enabled|reconnected|closed|back\\s+in\\s+service|working|back\\s+on|enabled|active|(?:back\\s+)?in\\s+place)` +
     `|(?:i|we|they|someone|maintenance)\\s+(?:(?:have|has)\\s+)?(?:restor(?:e|ed)|repair(?:ed)?|fix(?:ed)?|replac(?:e|ed)|reconnect(?:ed)?|clos(?:e|ed)|re-?enabl(?:e|ed))\\s+${ART}(?:${DEVICE}|it)` +
-    `)(?:\\s+(?:again|properly))?(?:\\s+(?:back\\s+)?(?:in|into|to)\\s+(?:the|its)\\s+(?:(?:original|own|safety|emergency\\s+stop)\\s+){0,2}(?:circuit|chain|loop))?(?:\\s+and\\s+(?:tested|checked|verified))?$`,
+    `)(?:\\s+(?:again|properly))?(?:\\s+(?:back\\s+)?(?:in|into|to)\\s+(?:its\\s+(?:(?:original|own)\\s+)?|the\\s+original\\s+)(?:(?:safety|emergency\\s+stop)\\s+)?(?:circuit|chain|loop))?(?:\\s+and\\s+(?:tested|checked|verified))?$`,
   "i",
 );
 const BARRIER_REPORT = new RegExp(`^${ART}(?:(?:access\\s+)?guard(?:\\s+(?:door|gate))?|safety\\s+(?:gate|door))\\s+(?:is|has\\s+been)\\s`, "i");
