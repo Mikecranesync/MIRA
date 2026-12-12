@@ -453,6 +453,15 @@ jobs:
         # this file is named explicitly (like bot_regression.py above).
         run: pytest tests/test_harvest_golden_cases.py -v
 
+      - name: Live OEM bulletin & recall poller (Lane 2 / PR 5C-1)
+        # Fixtures verify polling and migration 123. The named test must also be collected.
+        run: |
+          set -euo pipefail
+          pytest tests/test_poll_oem_bulletins.py -v
+          pytest "tests/test_poll_oem_bulletins.py::test_parse_cisa_siemens_and_cpsc_strict_equipment_matching" \
+            --collect-only -q > /dev/null \
+            || { echo "::error::OEM bulletin poller test not collected"; exit 1; }
+
       - name: Materialized Evidence contract + document-receipt lane
         # `materialized_evidence/` and the batch-document receipt lane it feeds
         # (mira-crawler step 6) were covered by ~90 tests that NO workflow ran —
