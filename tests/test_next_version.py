@@ -8,6 +8,8 @@ to provide. So the unknown/garbage paths are tested as carefully as the happy on
 from __future__ import annotations
 
 import importlib.util
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -163,3 +165,39 @@ def test_steady_state_after_version_file_retires() -> None:
     assert nv.next_version("v3.232.0", "feat!: a", floor=None) == "4.0.0"
     assert nv.next_version("v3.232.0", "chore: x", floor=None) == "3.232.1"
     assert nv.next_version("v3.232.0", "Merge pull request #1", floor=None) == "3.232.1"
+
+
+def test_latest_tag_discovery_ignores_rc_tags(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        nv,
+        "_git",
+        lambda *args: "v3.483.0-rc.1\nv3.482.0\nv3.481.21",
+    )
+    assert nv.latest_tag_from_git() == "v3.482.0"
+
+
+def test_cli_uses_latest_stable_tag_when_rc_tag_is_newer(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "user.email", "test@example.invalid"], check=True
+    )
+    (repo / "README").write_text("fixture\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "README"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "fix: fixture"], check=True)
+    subprocess.run(["git", "-C", str(repo), "tag", "v3.482.0"], check=True)
+    subprocess.run(["git", "-C", str(repo), "tag", "v3.483.0-rc.1"], check=True)
+    tool = repo / "tools" / "release"
+    tool.mkdir(parents=True)
+    shutil.copy2(_MOD, tool / "next_version.py")
+
+    result = subprocess.run(
+        [sys.executable, str(tool / "next_version.py"), "--subject", "fix: next"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert result.stdout.strip() == "3.482.1"

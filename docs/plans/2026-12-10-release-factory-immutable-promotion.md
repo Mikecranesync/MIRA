@@ -63,11 +63,11 @@ Implement as two focused PRs (or replace this Draft PR with Slice 1 once Bundle 
 
 2. **Build-Once Immutable GHCR Workflow (`.github/workflows/build-rc-images.yml`)**
    - Triggered on `v*-rc.*` tags or `workflow_dispatch(approved_rc_sha)`.
-   - Builds the production/staging service images once with Docker Buildx, pushes to `ghcr.io/mikecranesync/mira/<service>`, and emits a signed/committed digest manifest artifact (`rc-digests-<sha>.json`) mapping each service → `ghcr.io/...@sha256:...`.
+   - Builds the production/staging service images once with Docker Buildx, pushes to `ghcr.io/mikecranesync/mira/<service>`, and emits a digest manifest artifact (`rc-digests-<rc-identity>.json`) mapping each service → `ghcr.io/...@sha256:...`.
    - Preserves `#5194` digest-pinned image identity verification and existing Trivy CVE scan discipline (`#6321`).
 
 3. **Digest-Pinned Promotion in `deploy-staging.yml` and `deploy-vps.yml`**
-   - Add an immutable-digest deploy path (pulling pinned `sha256:` digests from `rc-digests-<sha>.json` via compose override) while keeping every `#3919` / `#3930` safeguard intact:
+   - Reuse a published service digest for the same RC identity on retries; intentional rebuilds require a new `vX.Y.Z-rc.N` identity. Add an immutable-digest deploy path (pulling pinned `sha256:` digests from `rc-digests-<rc-identity>.json` via compose override) while keeping every `#3919` / `#3930` safeguard intact:
      - `approved_rc_sha == checked-out == built-digest-source == deployed == runtime /api/health gitSha`
      - Staging compose isolation (`#3930` safeguards 1–5) unchanged
      - `tools/staging_receipt.py` & `tools/acceptance_receipt.py` extended to record and verify the exact GHCR image digests alongside `approved_rc_sha`
@@ -93,6 +93,6 @@ Implement as two focused PRs (or replace this Draft PR with Slice 1 once Bundle 
 ## 4. Verification Proof Required Before Merging Implementation
 
 1. **Local & CI tests:** `ruff format --check . && ruff check . && pytest -q` green on full suite (including new `tests/ci/test_expand_only_migration.py` and `tests/test_release_scorecard.py`); verify every imported package is installed in the CI runner.
-2. **Staging dry-run proof:** Cut a test RC, verify `build-rc-images.yml` publishes GHCR digests, deploy to Staging via `deploy-staging.yml` with **zero** on-VPS `docker compose build`, and verify `/api/health/` + `docker inspect` Image Digest match `rc-digests-<sha>.json` byte-for-byte.
+2. **Staging dry-run proof:** Cut a test RC, verify `build-rc-images.yml` publishes GHCR digests, deploy to Staging via `deploy-staging.yml` with **zero** on-VPS `docker compose build`, and verify `/api/health/` + `docker inspect` Image Digest match `rc-digests-<rc-identity>.json` byte-for-byte.
 3. **Rollback drill proof:** Trigger the watchdog failure condition in Staging (never untested in Production) and verify automatic reversion to the previous pinned digest within <3 minutes.
 4. **Hazard ledger:** Confirm no Staging/Prod compose ports, networks, Neon DB targets, or `#3919` / `#3930` isolation invariants were weakened.

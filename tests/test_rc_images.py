@@ -235,6 +235,23 @@ class TestManifestAndOverrideBehavior:
         assert plan[0]["image_repo"] == f"{DEFAULT_REGISTRY}/mira-web"
 
 
+def test_rc_identity_is_write_once_and_new_intentional_rc_requires_a_new_tag() -> None:
+    assert _MOD.resolve_rc_identity(SHA_A) == f"sha-{SHA_A}"
+    assert _MOD.resolve_rc_identity(SHA_A, "v3.483.0-rc.2") == "v3.483.0-rc.2"
+    with pytest.raises(ValueError, match="explicit RC tag"):
+        _MOD.resolve_rc_identity(SHA_A, "v3.483.0")
+
+    manifest = assemble_manifest(
+        approved_rc_sha=SHA_A,
+        digests_by_service={"mira-web": DIGEST_1},
+        release_tag="v3.483.0-rc.2",
+    )
+    assert manifest["rc_identity"] == "v3.483.0-rc.2"
+    assert verify_manifest(manifest, expected_sha=SHA_A) == []
+    manifest["rc_identity"] = "v3.483.0-rc.1"
+    assert any("rc_identity" in err for err in verify_manifest(manifest, expected_sha=SHA_A))
+
+
 class TestBuildRcImagesWorkflowContract:
     def test_workflow_pins_actions_checks_main_ancestry_and_uses_no_untrusted_ref_inputs(
         self,
@@ -259,3 +276,40 @@ class TestBuildRcImagesWorkflowContract:
                 assert len(ref) == 40 and all(c in "0123456789abcdef" for c in ref), (
                     f"Unpinned action in build-rc-images.yml: {stripped}"
                 )
+
+    def test_rc_publish_requires_main_production_boundary_and_uses_per_job_write_scope(
+        self,
+    ) -> None:
+        wf_path = REPO_ROOT / ".github" / "workflows" / "build-rc-images.yml"
+        wf = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+        wf = wf.get("on", wf.get(True))
+        assert set(wf) == {"workflow_dispatch"}
+        permissions = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+        assert "inputs.release_tag || inputs.approved_rc_sha" in permissions["concurrency"]["group"]
+        assert permissions["permissions"] == {"contents": "read"}
+        publish = permissions["jobs"]["build-service"]
+        assert publish["if"] == "github.ref == 'refs/heads/main'"
+        assert publish["environment"] == "production"
+        assert publish["permissions"] == {"packages": "write"}
+
+    def test_rc_images_reuse_existing_identity_and_never_retag_short_sha(self) -> None:
+        raw = (REPO_ROOT / ".github" / "workflows" / "build-rc-images.yml").read_text(
+            encoding="utf-8"
+        )
+        assert "tools/release/publish_rc_service.py" in raw
+        assert '"${IMAGE_REPO}:sha-${SHORT_SHA}"' not in raw
+        assert "name: rc-digests-${{ needs.authorize-and-plan.outputs.rc_identity }}" in raw
+
+        publish = (REPO_ROOT / "tools" / "release" / "publish_rc_service.py").read_text(
+            encoding="utf-8"
+        )
+        assert '"docker", "buildx", "imagetools", "inspect"' in publish
+        assert '"buildx",\n                "build",' in publish
+        assert "refusing a possible overwrite" in publish
+
+    def test_stable_tag_workflow_uses_semver_filtered_tag_discovery(self) -> None:
+        raw = (REPO_ROOT / ".github" / "workflows" / "version-tag.yml").read_text(encoding="utf-8")
+        assert 'next_version.py --subject "$SUBJECT"' in raw
+        assert "--latest-tag" not in raw
+        assert "grep -E '^v[0-9]+\\.[0-9]+\\.[0-9]+$'" in raw
+        assert "sed -n '2p'" in raw

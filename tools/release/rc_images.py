@@ -29,11 +29,11 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-MANIFEST_SCHEMA = "factorylm.rc-image-manifest/1"
+MANIFEST_SCHEMA = "factorylm.rc-image-manifest/2"
 DEFAULT_REGISTRY = "ghcr.io/mikecranesync/mira"
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 _DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
-_TAG_RE = re.compile(r"^v\d+\.\d+\.\d+(?:-rc\.\d+)?$")
+_RC_TAG_RE = re.compile(r"^v\d+\.\d+\.\d+-rc\.\d+$")
 _REGISTRY_RE = re.compile(r"^ghcr\.io/[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*$")
 
 
@@ -254,6 +254,22 @@ def build_plan(services: list[str], *, registry: str = DEFAULT_REGISTRY) -> list
     return plan
 
 
+def resolve_rc_identity(approved_rc_sha: str, release_tag: str | None = None) -> str:
+    """Return the one-time RC identity used for immutable per-service image tags.
+
+    A SHA-only cut has one canonical identity. An intentional rebuild of the same
+    source must use a new RC tag (for example v3.483.0-rc.2), never overwrite the
+    SHA identity or an earlier RC identity.
+    """
+    if not _SHA_RE.fullmatch(approved_rc_sha):
+        raise ValueError("approved_rc_sha must be 40 lowercase hex chars")
+    if release_tag:
+        if not _RC_TAG_RE.fullmatch(release_tag):
+            raise ValueError(f"release_tag must be an explicit RC tag: {release_tag!r}")
+        return release_tag
+    return f"sha-{approved_rc_sha}"
+
+
 def assemble_manifest(
     *,
     approved_rc_sha: str,
@@ -262,13 +278,12 @@ def assemble_manifest(
     release_tag: str | None = None,
     built_at: str | None = None,
 ) -> dict[str, object]:
-    """Assemble and validate an immutable ``factorylm.rc-image-manifest/1`` document."""
+    """Assemble and validate an immutable ``factorylm.rc-image-manifest/2`` document."""
     if not _SHA_RE.match(approved_rc_sha):
         raise ValueError(f"approved_rc_sha must be 40 lowercase hex chars, got {approved_rc_sha!r}")
     if not _REGISTRY_RE.match(registry):
         raise ValueError(f"Invalid GHCR registry prefix: {registry!r}")
-    if release_tag is not None and release_tag != "" and not _TAG_RE.match(release_tag):
-        raise ValueError(f"Invalid release_tag format: {release_tag!r}")
+    rc_identity = resolve_rc_identity(approved_rc_sha, release_tag)
     if not digests_by_service:
         raise ValueError("digests_by_service must not be empty")
 
@@ -290,6 +305,7 @@ def assemble_manifest(
     manifest: dict[str, object] = {
         "schema": MANIFEST_SCHEMA,
         "approved_rc_sha": approved_rc_sha,
+        "rc_identity": rc_identity,
         "release_tag": release_tag or None,
         "built_at": built_at or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "registry": registry,
@@ -329,6 +345,17 @@ def verify_manifest(
         errors.append(f"invalid approved_rc_sha: {sha!r}")
     elif sha != expected_sha:
         errors.append(f"manifest approved_rc_sha {sha} != expected {expected_sha}")
+
+    release_tag = manifest.get("release_tag")
+    if release_tag is not None and (
+        not isinstance(release_tag, str) or not _RC_TAG_RE.fullmatch(release_tag)
+    ):
+        errors.append(f"invalid release_tag: {release_tag!r}")
+    expected_identity = f"sha-{expected_sha}" if release_tag is None else release_tag
+    if manifest.get("rc_identity") != expected_identity:
+        errors.append(
+            f"manifest rc_identity {manifest.get('rc_identity')!r} != expected {expected_identity!r}"
+        )
 
     registry = manifest.get("registry")
     if not isinstance(registry, str) or not _REGISTRY_RE.match(registry):
@@ -494,7 +521,7 @@ def main(argv: list[str] | None = None) -> int:
     p_plan.set_defaults(func=_cmd_plan)
 
     p_asm = sub.add_parser(
-        "assemble", help="Assemble rc-digests-<sha>.json from per-service digest JSON files."
+        "assemble", help="Assemble rc-digests-<rc-identity>.json from per-service digests."
     )
     p_asm.add_argument("--approved-rc-sha", required=True)
     p_asm.add_argument("--release-tag", default="")
@@ -504,7 +531,7 @@ def main(argv: list[str] | None = None) -> int:
     p_asm.set_defaults(func=_cmd_assemble)
 
     p_ver = sub.add_parser(
-        "verify-manifest", help="Fail-closed verification of rc-digests-<sha>.json."
+        "verify-manifest", help="Fail-closed verification of an RC identity manifest."
     )
     p_ver.add_argument("--manifest", required=True)
     p_ver.add_argument("--approved-rc-sha", required=True)
