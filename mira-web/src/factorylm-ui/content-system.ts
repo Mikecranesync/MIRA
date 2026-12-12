@@ -332,7 +332,7 @@ export function renderSharedFooter(): string {
 </footer>`;
 }
 
-function renderHead(opts: {
+export function renderHead(opts: {
   readonly title: string;
   readonly description: string;
   readonly canonicalPath: string;
@@ -375,7 +375,7 @@ function renderHead(opts: {
 </head>`;
 }
 
-const GUIDE_EXTRA_CSS = `
+export const GUIDE_EXTRA_CSS = `
 .oem-source-card{border:1px solid var(--border-hi,rgba(255,255,255,.16));border-left:4px solid var(--accent,#FF6B1A);border-radius:10px;padding:16px 18px;margin:0 0 24px;background:var(--surface,#131A2B)}
 .oem-source-card dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px 18px;margin:10px 0 0}
 .oem-source-card dt{font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted,#94A3B8)}
