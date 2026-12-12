@@ -1,4 +1,4 @@
--- Migration 123: Shared read-only OEM technical bulletins, recalls, and
+-- Migration 122: Shared read-only OEM technical bulletins, recalls, and
 -- ICS security/firmware advisories (Lane 2 / PR 5C-1).
 --
 -- WHY (FactoryLM Equipment Intelligence & Live Technical Bulletins):
