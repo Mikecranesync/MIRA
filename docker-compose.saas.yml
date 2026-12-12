@@ -128,7 +128,9 @@ services:
       start_period: 15s
 
   mira-mcp:
-    build: ./mira-mcp
+    build:
+      context: .
+      dockerfile: mira-mcp/Dockerfile
     container_name: mira-mcp-saas
     ports:
       - "127.0.0.1:8009:8000"
