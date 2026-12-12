@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { extractManualSafetyStatement, ManualSafetyStatement } from './manual-safety-statement';
+import { extractManualSafetyStatement } from './manual-safety-statement';
 
 /**
  * Fixture: Real page text extracted from the 50 corpus pages.
@@ -251,12 +251,12 @@ describe('extractManualSafetyStatement', () => {
     });
 
     it('should return null for null input', () => {
-      const result = extractManualSafetyStatement(null as any);
+      const result = extractManualSafetyStatement(null as unknown as string);
       expect(result).toBeNull();
     });
 
     it('should return null for non-string input', () => {
-      const result = extractManualSafetyStatement(123 as any);
+      const result = extractManualSafetyStatement(123 as unknown as string);
       expect(result).toBeNull();
     });
 
@@ -378,6 +378,20 @@ Verify voltage before working.`;
     it('a marker with no statement after it is not a safety statement', () => {
       expect(extractManualSafetyStatement('WARNING:\n\n')).toBeNull();
       expect(extractManualSafetyStatement('WARNING:')).toBeNull();
+    });
+  });
+});
+
+describe('#6472 R6 F8 — an empty marker cannot consume the next marker', () => {
+  it.each(['WARNING', '⚠ WARNING'])('keeps a standalone %s separate from DANGER', (marker) => {
+    expect(extractManualSafetyStatement(`DANGER\n${marker}\nKeep away from rotating parts.`)).toEqual({
+      marker: 'WARNING', statement: 'Keep away from rotating parts.',
+    });
+  });
+
+  it('keeps a whitespace-delimited warning separate from DANGER', () => {
+    expect(extractManualSafetyStatement('DANGER\nWARNING Keep away from rotating parts.')).toEqual({
+      marker: 'WARNING', statement: 'Keep away from rotating parts.',
     });
   });
 });

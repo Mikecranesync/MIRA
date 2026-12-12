@@ -3704,7 +3704,7 @@ export const CITED_PAGE_DEADLINE_MS = 4_000;
  * chunks, and the selector chooses the one the turn is about (#6472 r1 F1, r2 F1).
  * The scan reads every candidate of the cited pages and stops only when they are exhausted or at
  * CITED_PAGE_DEADLINE_MS: stopping at the first warning dropped the relevant one in a later batch.
- * The caller fails open on any error.
+ * A canceled statement returns the already recovered warnings. Other query errors reach the caller.
  */
 export async function retrieveCitedPageChunks(
   client: Pick<PoolClient, "query">,
@@ -3748,20 +3748,34 @@ export async function retrieveCitedPageChunks(
     const k = `${p.sourceUrl}\u0000${p.page}`;
     soleDoc.set(k, soleDoc.has(k) && soleDoc.get(k) !== p.docId ? null : p.docId);
   }
-  await client.query("SET LOCAL statement_timeout = '3s'");
-  // #6472 r3 F1 / r4 F1 / r5 F1: read the contiguous neighbors (`chunk_index - 1` for a split
-  // heading, `chunk_index + 1 .. + CITED_PAGE_FORWARD_CHUNKS` for a split hazard and action) of
-  // anchors that carry a numeric chunk index, in the exact tenant, v2, approval, document, file
-  // and page scope. An explicit marker's neighbors are read as soon as the batch that found it
-  // is processed, deadline or not, so later batches of weak matches cannot use up the time a
-  // DANGER needs to be completed. That read is bounded by its own batch: at most
-  // 1 + CITED_PAGE_FORWARD_CHUNKS targets per anchor. Everything else is read after the scan,
-  // explicit first, until the deadline.
+  // Candidate and neighbor reads share one deadline. Recover a canceled SELECT
+  // without aborting the tenant transaction or throwing away completed evidence.
+  const readWithinDeadline = async (sql: string, params: unknown[]) => {
+    if (now() >= deadline) return null;
+    await client.query("SAVEPOINT cited_page_read");
+    try {
+      const remaining = Math.floor(deadline - now());
+      if (remaining < 1) return null;
+      await client.query(`SET LOCAL statement_timeout = '${Math.min(3000, remaining)}ms'`);
+      if (now() >= deadline) return null;
+      return await client.query(sql, params);
+    } catch (error) {
+      if (!(error instanceof Error) || !("code" in error) || error.code !== "57014") throw error;
+      console.warn("[manual-rag] cited-page query canceled (notice from completed reads)");
+      return null;
+    } finally {
+      // Roll back transaction-local timeout settings even after successful reads.
+      await client.query("ROLLBACK TO SAVEPOINT cited_page_read");
+      await client.query("RELEASE SAVEPOINT cited_page_read");
+    }
+  };
+  // Resolve explicit anchors as soon as their batch arrives, before continuing
+  // to weaker candidates. The read still uses the same tenant, approval and page scope.
   const seenNeighborReq = new Set<string>();
   const neighborDeltas = [-1, ...Array.from({ length: CITED_PAGE_FORWARD_CHUNKS }, (_, i) => i + 1)];
-  let neighborReadFailed = false;
-  const readNeighbors = async (strengths: readonly (0 | 1 | 2)[], untilDeadline: boolean): Promise<void> => {
-    if (neighborReadFailed) return;
+  let citedReadStopped = false;
+  const readNeighbors = async (strengths: readonly (0 | 1 | 2)[]): Promise<void> => {
+    if (citedReadStopped) return;
     const wantedNeighbors: Array<{ key: string; docId: string; sourceUrl: string; sourcePage: number; order: number }> = [];
     for (const strength of strengths) {
       for (const [key, list] of pageCandidates) {
@@ -3782,7 +3796,7 @@ export async function retrieveCitedPageChunks(
         }
       }
     }
-    for (let offset = 0; offset < wantedNeighbors.length && (!untilDeadline || now() < deadline); offset += CITED_PAGE_BATCH) {
+    for (let offset = 0; offset < wantedNeighbors.length && now() < deadline; offset += CITED_PAGE_BATCH) {
       const batch = wantedNeighbors.slice(offset, offset + CITED_PAGE_BATCH);
       const neighborParams: unknown[] = [
         tenantId,
@@ -3793,7 +3807,7 @@ export async function retrieveCitedPageChunks(
       ];
       if (admitApproved) neighborParams.push(approved);
       try {
-        const res = await client.query(
+        const res = await readWithinDeadline(
           `SELECT id, content, doc_id::text AS doc_id, source_url, COALESCE(page_start, source_page) AS page,
                   metadata->>'chunk_index' AS page_chunk_order
              FROM knowledge_entries
@@ -3808,6 +3822,10 @@ export async function retrieveCitedPageChunks(
             LIMIT ${CITED_PAGE_BATCH}`,
           neighborParams,
         );
+        if (!res) {
+          citedReadStopped = true;
+          break;
+        }
         const neighborRows = res.rows as Array<Record<string, unknown>>;
         for (const r of neighborRows) {
           const given = r.doc_id ? String(r.doc_id) : null;
@@ -3838,7 +3856,7 @@ export async function retrieveCitedPageChunks(
           "[manual-rag] cited-page neighbor read failed (continuing with candidate chunks only):",
           err instanceof Error ? err.message : err,
         );
-        neighborReadFailed = true;
+        citedReadStopped = true;
         break;
       }
     }
@@ -3846,7 +3864,7 @@ export async function retrieveCitedPageChunks(
   let cursor: string | null = null;
   for (;;) {
     const params = cursor === null ? base : [...base, cursor];
-    const res = await client.query(
+    const res = await readWithinDeadline(
       `SELECT id, content, doc_id::text AS doc_id, source_url, COALESCE(page_start, source_page) AS page,
               metadata->>'chunk_index' AS page_chunk_order
          FROM knowledge_entries
@@ -3862,6 +3880,10 @@ export async function retrieveCitedPageChunks(
         LIMIT ${CITED_PAGE_BATCH}`,
       params,
     );
+    if (!res) {
+      citedReadStopped = true;
+      break;
+    }
     const rows = res.rows as Array<Record<string, unknown>>;
     for (const r of rows) {
       const given = r.doc_id ? String(r.doc_id) : null;
@@ -3908,9 +3930,9 @@ export async function retrieveCitedPageChunks(
         if (!pageMeta.has(key)) pageMeta.set(key, { docId: owner, sourceUrl: row.sourceUrl, sourcePage: row.sourcePage });
       }
     }
-    await readNeighbors([0], false);
-    // A failed read leaves the transaction unusable: stop with what was found.
-    if (neighborReadFailed) break;
+    await readNeighbors([0]);
+    // Preserve completed results if the shared budget expires or a read fails.
+    if (citedReadStopped) break;
     if (rows.length < CITED_PAGE_BATCH) break;
     if (now() >= deadline) {
       console.warn(`[manual-rag] cited-page read stopped at its ${CITED_PAGE_DEADLINE_MS}ms deadline (notice from what was found)`);
@@ -3921,7 +3943,7 @@ export async function retrieveCitedPageChunks(
     cursor = last;
   }
 
-  await readNeighbors([0, 1, 2], true);
+  await readNeighbors([0, 1, 2]);
 
   // Reconstruct each candidate's contiguous window before ranking and capping.
   const out: PageRow[] = [];

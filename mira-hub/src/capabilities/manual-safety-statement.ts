@@ -124,6 +124,9 @@ const SAFETY_MARKERS = [
   'BURN HAZARD',
 ] as const;
 
+// A marker starts the line, after whitespace or a printed bullet/icon.
+const LINE_SAFETY_MARKER = new RegExp(String.raw`^[\s\-•*▪●■◆►▶⚠!]*(${SAFETY_MARKERS.join('|')})(?:[:!\s]|$)`);
+
 /**
  * Extract ALL explicit line-opening safety marker statements from `text`,
  * preserving each statement's immediate preceding heading/context lines so
@@ -138,122 +141,110 @@ function extractAllMarkerStatements(text: string): ExtractedMarkerStatement[] {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
 
-    for (const marker of SAFETY_MARKERS) {
-      // The marker must open the line, after only whitespace and bullet/icon characters, and be
-      // followed by ":", "!" (ABB) or whitespace — so "XWARNING" and a marker word inside ordinary
-      // prose ("displays the WARNING: ACTIVE status") never count (#4509 Codex F2).
-      // End of line is a boundary too: a standalone "WARNING" heading line (#4509 Codex r5 F4).
-      const markerMatch = new RegExp(`^[\\s\\-•*▪●■◆►▶⚠!]*(${marker})(?:[:!\\s]|$)`).exec(line);
-      if (markerMatch) {
-        // Capture up to 2 immediately preceding non-blank non-marker lines as local heading context.
-        const contextLines: string[] = [];
-        for (let prev = i - 1; prev >= 0 && contextLines.length < 2; prev--) {
-          const prevTrimmed = lines[prev].trim();
-          if (!prevTrimmed) break;
-          if (SAFETY_MARKERS.some((m) => new RegExp(`^[\\s\\-•*▪●■◆►▶⚠!]*(${m})(?:[:!\\s]|$)`).test(prevTrimmed))) {
-            break;
-          }
-          contextLines.unshift(prevTrimmed);
-        }
-
-        // Extract the statement following the marker. The prefix holds no letters, so the marker's
-        // offset is found directly — no delimiter is assumed consumed.
-        const markerIndex = markerMatch.index + markerMatch[0].indexOf(markerMatch[1]);
-        // Drop the marker's own punctuation ("ATTENTION:" → the sentence itself).
-        const afterMarker = line.substring(markerIndex + marker.length).replace(/^[\s:!\-–—]+/, '').trim();
-
-        // Collect sentences starting from the marker line
-        const statementLines: string[] = [];
-
-        // If marker line has content after the marker, include it
-        if (afterMarker) {
-          statementLines.push(afterMarker);
-        }
-
-        // Continue collecting lines until a sentence boundary or meaningful gap. A standalone
-        // marker may be separated from its text by up to two blank layout lines (#4509 Codex r2 F2).
-        // Count actual completed sentences (up to 3) so standard 3-sentence OEM warnings
-        // (e.g. Rockwell hazard + consequence + "Be sure that the area is nonhazardous before
-        // proceeding.", #6307 / #4831) stay intact instead of dropping the actionable caveat.
-        let sentenceCount = afterMarker ? (afterMarker.match(/[.!?](?:\s|$)/g) ?? []).length : 0;
-        let start = i + 1;
-        if (!afterMarker) {
-          for (let gap = 0; gap < 2 && start < lines.length && !lines[start].trim(); gap++) start++;
-        }
-        let lastConsumed = i;
-        let scoredLines: number | null = null;
-        for (let j = start; j < lines.length && statementLines.join(' ').length < 500; j++) {
-          const nextLine = lines[j].trim();
-          if (!nextLine) break; // Stop at blank lines
-          const labelled =
-            statementLines.length > 0 &&
-            sentenceCount >= 1 &&
-            /[.!?]["')\]]*$/.test(statementLines[statementLines.length - 1])
-              ? classifyLabelledLine(nextLine)
-              : 'warning';
-          // A bare marker followed by a line that is itself a marked statement has no text of
-          // its own: it never takes that statement under its own marker (#6472 r5 F5).
-          if (
-            statementLines.length === 0 &&
-            SAFETY_MARKERS.some((m) => new RegExp(`^[\\s\\-•*▪●■◆►▶⚠!]*(${m})[:!]\\s*\\S`).test(nextLine))
-          ) {
-            break;
-          }
-          if (
-            statementLines.length > 0 &&
-            (SAFETY_MARKERS.some((m) => new RegExp(`^[\\s\\-•*▪●■◆►▶⚠!]*(${m})(?:[:!\\s]|$)`).test(nextLine)) ||
-              /^[•▪●■◆►▶]/.test(nextLine) ||
-              labelled === 'section')
-          ) {
-            break;
-          }
-          // #6472 r4 F4: a parameter heading printed after a finished sentence ("A092 [Auto Rstrt
-          // Tries]") opens the next parameter; it is never the end of this statement.
-          if (
-            sentenceCount >= 1 &&
-            /[.!?]["')\]]*$/.test(statementLines[statementLines.length - 1] ?? '') &&
-            PARAMETER_HEADING_LINE_RE.test(nextLine)
-          ) {
-            break;
-          }
-          if (labelled === 'aside' && scoredLines === null) scoredLines = statementLines.length;
-          statementLines.push(nextLine);
-          lastConsumed = j;
-          const endsOnLine = (nextLine.match(/[.!?](?:\s|$)/g) ?? []).length;
-          if (endsOnLine > 0) {
-            sentenceCount += endsOnLine;
-            if (sentenceCount >= 3) break;
-          }
-        }
-
-        let statement = statementLines.join(' ').trim();
-
-        // Collapse whitespace and cap at ~400 chars on sentence boundary
-        statement = statement.replace(/\s+/g, ' ');
-        if (statement.length > 400) {
-          // Find last sentence boundary within 400 chars
-          const truncated = statement.substring(0, 400);
-          const lastDot = Math.max(
-            truncated.lastIndexOf('.'),
-            truncated.lastIndexOf('!'),
-            truncated.lastIndexOf('?'),
-          );
-          if (lastDot > 200) {
-            // Reasonable sentence boundary found
-            statement = statement.substring(0, lastDot + 1);
-          } else {
-            statement = truncated + '...';
-          }
-        }
-
-        // A marker with no statement after it is not a safety statement; keep looking.
-        if (statement) {
-          const scoreText = statementLines.slice(0, scoredLines ?? statementLines.length).join(' ');
-          results.push({ marker, statement, contextText: contextLines.join(' '), scoreText });
-          i = lastConsumed;
-        }
+    const markerMatch = LINE_SAFETY_MARKER.exec(line);
+    if (!markerMatch) continue;
+    const marker = markerMatch[1];
+    // Capture up to 2 immediately preceding non-blank non-marker lines as local heading context.
+    const contextLines: string[] = [];
+    for (let prev = i - 1; prev >= 0 && contextLines.length < 2; prev--) {
+      const prevTrimmed = lines[prev].trim();
+      if (!prevTrimmed) break;
+      if (LINE_SAFETY_MARKER.test(prevTrimmed)) {
         break;
       }
+      contextLines.unshift(prevTrimmed);
+    }
+
+    // Extract the statement following the marker. The prefix holds no letters, so the marker's
+    // offset is found directly — no delimiter is assumed consumed.
+    const markerIndex = markerMatch.index + markerMatch[0].indexOf(markerMatch[1]);
+    // Drop the marker's own punctuation ("ATTENTION:" → the sentence itself).
+    const afterMarker = line.substring(markerIndex + marker.length).replace(/^[\s:!\-–—]+/, '').trim();
+
+    // Collect sentences starting from the marker line
+    const statementLines: string[] = [];
+
+    // If marker line has content after the marker, include it
+    if (afterMarker) {
+      statementLines.push(afterMarker);
+    }
+
+    // Continue collecting lines until a sentence boundary or meaningful gap. A standalone
+    // marker may be separated from its text by up to two blank layout lines (#4509 Codex r2 F2).
+    // Count actual completed sentences (up to 3) so standard 3-sentence OEM warnings
+    // (e.g. Rockwell hazard + consequence + "Be sure that the area is nonhazardous before
+    // proceeding.", #6307 / #4831) stay intact instead of dropping the actionable caveat.
+    let sentenceCount = afterMarker ? (afterMarker.match(/[.!?](?:\s|$)/g) ?? []).length : 0;
+    let start = i + 1;
+    if (!afterMarker) {
+      for (let gap = 0; gap < 2 && start < lines.length && !lines[start].trim(); gap++) start++;
+    }
+    let lastConsumed = i;
+    let scoredLines: number | null = null;
+    for (let j = start; j < lines.length && statementLines.join(' ').length < 500; j++) {
+      const nextLine = lines[j].trim();
+      if (!nextLine) break;
+      const nextMarker = LINE_SAFETY_MARKER.exec(nextLine);
+      if (nextMarker) {
+        // A bare hazard heading can label the body beneath a severity marker.
+        // Another severity marker, or a hazard marker with its own text, starts a new statement.
+        const isHazardHeading = statementLines.length === 0 && !marker.endsWith(' HAZARD') &&
+          nextMarker[1].endsWith(' HAZARD') && !nextLine.slice(nextMarker[0].length).replace(/^[\s:!\-–—]+/, '');
+        if (!isHazardHeading) break;
+      }
+      const labelled =
+        statementLines.length > 0 &&
+        sentenceCount >= 1 &&
+        /[.!?]["')\]]*$/.test(statementLines[statementLines.length - 1])
+          ? classifyLabelledLine(nextLine)
+          : 'warning';
+      if (statementLines.length > 0 && (/^[•▪●■◆►▶]/.test(nextLine) || labelled === 'section')) {
+        break;
+      }
+      // #6472 r4 F4: a parameter heading printed after a finished sentence ("A092 [Auto Rstrt
+      // Tries]") opens the next parameter; it is never the end of this statement.
+      if (
+        sentenceCount >= 1 &&
+        /[.!?]["')\]]*$/.test(statementLines[statementLines.length - 1] ?? '') &&
+        PARAMETER_HEADING_LINE_RE.test(nextLine)
+      ) {
+        break;
+      }
+      if (labelled === 'aside' && scoredLines === null) scoredLines = statementLines.length;
+      statementLines.push(nextLine);
+      lastConsumed = j;
+      const endsOnLine = (nextLine.match(/[.!?](?:\s|$)/g) ?? []).length;
+      if (endsOnLine > 0) {
+        sentenceCount += endsOnLine;
+        if (sentenceCount >= 3) break;
+      }
+    }
+
+    let statement = statementLines.join(' ').trim();
+
+    // Collapse whitespace and cap at ~400 chars on sentence boundary
+    statement = statement.replace(/\s+/g, ' ');
+    if (statement.length > 400) {
+      // Find last sentence boundary within 400 chars
+      const truncated = statement.substring(0, 400);
+      const lastDot = Math.max(
+        truncated.lastIndexOf('.'),
+        truncated.lastIndexOf('!'),
+        truncated.lastIndexOf('?'),
+      );
+      if (lastDot > 200) {
+        // Reasonable sentence boundary found
+        statement = statement.substring(0, lastDot + 1);
+      } else {
+        statement = truncated + '...';
+      }
+    }
+
+    // A marker with no statement after it is not a safety statement; keep looking.
+    if (statement) {
+      const scoreText = statementLines.slice(0, scoredLines ?? statementLines.length).join(' ');
+      results.push({ marker, statement, contextText: contextLines.join(' '), scoreText });
+      i = lastConsumed;
     }
   }
 

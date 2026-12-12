@@ -4,7 +4,7 @@
  * file, page) tuples, and the same approval predicate retrieval uses.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CANDIDATE_PATTERN, CITED_PAGE_FORWARD_CHUNKS, retrieveCitedPageChunks } from "@/lib/manual-rag";
+import { CANDIDATE_PATTERN, CITED_PAGE_DEADLINE_MS, CITED_PAGE_FORWARD_CHUNKS, retrieveCitedPageChunks } from "@/lib/manual-rag";
 import {
   citedPageChunkRank,
   manualSafetyStatementForCitations,
@@ -16,8 +16,12 @@ const TENANT = "11111111-1111-4111-8111-111111111111";
 const DOC = "22222222-2222-4222-8222-222222222222";
 const page = { docId: DOC, sourceUrl: "pf40.pdf", page: 73 };
 
+const pageRead = (sql: string): boolean => /FROM knowledge_entries/.test(sql);
+const candidateRead = (sql: string): boolean => /content ~\* /.test(sql);
+const neighborRead = (sql: string): boolean => pageRead(sql) && !candidateRead(sql);
+
 function fakeClient(rows: Record<string, unknown>[] = []) {
-  const query = vi.fn(async (_sql: string, _params: unknown[]) => ({ rows }));
+  const query = vi.fn<(sql: string, params: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>>(async () => ({ rows }));
   return { client: { query } as never, query };
 }
 
@@ -35,7 +39,7 @@ describe("retrieveCitedPageChunks (#4509 Codex F1)", () => {
   it("scopes to the tenant, v2 rows and the exact (document, file, page) tuples", async () => {
     const { client, query } = fakeClient([{ content: "WARNING: x.", source_url: "pf40.pdf", page: 73 }]);
     const out = await retrieveCitedPageChunks(client, TENANT, [page]);
-    const [sql, params] = query.mock.calls[query.mock.calls.length - 1];
+    const [sql, params] = query.mock.calls.findLast(([sql]) => candidateRead(sql))!;
     expect(sql).toMatch(/WHERE tenant_id = \$1/);
     expect(sql).toMatch(/ingest_route = 'v2'/);
     expect(sql).toMatch(/\(doc_id::text, source_url, COALESCE\(page_start, source_page\)\) IN/);
@@ -48,13 +52,14 @@ describe("retrieveCitedPageChunks (#4509 Codex F1)", () => {
     await retrieveCitedPageChunks(client, TENANT, [page]);
     const sqls = query.mock.calls.map(([q]) => q);
     // A statement timeout scoped to this transaction runs before the read.
-    expect(sqls[0]).toMatch(/SET LOCAL statement_timeout/);
-    const read = sqls[sqls.length - 1];
+    const readAt = sqls.findIndex(candidateRead);
+    expect(sqls.slice(0, readAt).some((sql) => /SET LOCAL statement_timeout/.test(sql))).toBe(true);
+    const read = sqls[readAt];
     // Only chunks that could hold a statement, by a case-insensitive superset of every extractor
     // trigger, and a fixed row bound.
     expect(read).toMatch(/content ~\* /);
     expect(read).toMatch(/\bLIMIT \d+/);
-    expect(query.mock.calls[query.mock.calls.length - 1][1]).toContain(CANDIDATE_PATTERN);
+    expect(query.mock.calls.findLast(([sql]) => candidateRead(sql))![1]).toContain(CANDIDATE_PATTERN);
   });
 
   it("the candidate pattern keeps every chunk the extractor can hit, and drops plain text", () => {
@@ -107,7 +112,7 @@ describe("retrieveCitedPageChunks (#4509 Codex F1)", () => {
     vi.stubEnv("MIRA_ENFORCE_APPROVED_RETRIEVAL", "true");
     const { client, query } = fakeClient();
     await retrieveCitedPageChunks(client, TENANT, [page], { approvedSourceDocIds: [DOC] });
-    const [sql, params] = query.mock.calls[query.mock.calls.length - 1];
+    const [sql, params] = query.mock.calls.findLast(([sql]) => candidateRead(sql))!;
     expect(sql).toMatch(/AND \(verified = true OR \(is_private = true AND doc_id = ANY\(\$6::uuid\[\]\)\)\)/);
     expect(params).toHaveLength(6);
     expect(params[5]).toEqual([DOC]);
@@ -117,7 +122,7 @@ describe("retrieveCitedPageChunks (#4509 Codex F1)", () => {
     vi.stubEnv("MIRA_ENFORCE_APPROVED_RETRIEVAL", "true");
     const { client, query } = fakeClient();
     await retrieveCitedPageChunks(client, TENANT, [page]);
-    const [sql, params] = query.mock.calls[query.mock.calls.length - 1];
+    const [sql, params] = query.mock.calls.findLast(([sql]) => candidateRead(sql))!;
     expect(sql).toMatch(/AND verified = true/);
     expect(params).toHaveLength(5);
   });
@@ -126,7 +131,7 @@ describe("retrieveCitedPageChunks (#4509 Codex F1)", () => {
     vi.stubEnv("MIRA_ENFORCE_APPROVED_RETRIEVAL", "false");
     const { client, query } = fakeClient();
     await retrieveCitedPageChunks(client, TENANT, [page], { approvedSourceDocIds: [DOC] });
-    const [sql, params] = query.mock.calls[query.mock.calls.length - 1];
+    const [sql, params] = query.mock.calls.findLast(([sql]) => candidateRead(sql))!;
     expect(sql).not.toMatch(/verified/);
     expect(params).toHaveLength(5);
   });
@@ -138,7 +143,7 @@ function pagedClient(n: number, contentAt: (i: number) => string) {
   const table = Array.from({ length: n }, (_, i) => ({ id: id(i), content: contentAt(i), source_url: "manual.txt", page: 1 }));
   let peak = 0;
   const query = vi.fn(async (sql: string, params: unknown[]) => {
-    if (/SET LOCAL/.test(sql)) return { rows: [] };
+    if (!pageRead(sql)) return { rows: [] };
     const limit = Number(/LIMIT (\d+)/.exec(sql)?.[1]);
     const after = /AND id > \$(\d+)::uuid/.exec(sql);
     const cursor = after ? String(params[Number(after[1]) - 1]) : null;
@@ -156,7 +161,7 @@ describe("cited-page read: keyset batches, no total-row cap (#4509 Codex r4 F1)"
     const { client, query, peak } = pagedClient(N, (i) => (i === N - 1 ? "WARNING: Hazardous voltage. Disconnect power before servicing." : `Please wait while the parameter saves (${i}).`));
     const out = await retrieveCitedPageChunks(client, TENANT, [onePage]);
     expect(out.map((r) => r.content)).toEqual(["WARNING: Hazardous voltage. Disconnect power before servicing."]);
-    const reads = query.mock.calls.filter(([q]) => !/SET LOCAL/.test(q));
+    const reads = query.mock.calls.filter(([q]) => pageRead(q));
     // 295 full batches, then the empty read that shows the page is exhausted (#6472 r2 F1: no early stop).
     expect(reads.length).toBe(N / 200 + 1);
     for (const [q] of reads) expect(q).toMatch(/ORDER BY id\s+LIMIT 200\b/);
@@ -171,7 +176,7 @@ describe("cited-page read: keyset batches, no total-row cap (#4509 Codex r4 F1)"
       i === 0 ? caution : i === 205 ? danger : `Please wait (${i}).`);
     const out = await retrieveCitedPageChunks(client, TENANT, [onePage]);
     expect(out.map((row) => row.content)).toEqual([danger, caution]);
-    expect(query.mock.calls.filter(([q]) => !/SET LOCAL/.test(q))).toHaveLength(3);
+    expect(query.mock.calls.filter(([q]) => pageRead(q))).toHaveLength(3);
   });
 
   it("returns explicit DANGER ahead of an inferred gas warning read earlier on the same page", async () => {
@@ -181,14 +186,14 @@ describe("cited-page read: keyset batches, no total-row cap (#4509 Codex r4 F1)"
       i === 0 ? ventilation : i === 205 ? danger : `Please wait (${i}).`);
     const out = await retrieveCitedPageChunks(client, TENANT, [onePage]);
     expect(out.map((row) => row.content)).toEqual([danger, ventilation]);
-    expect(query.mock.calls.filter(([sql]) => !/SET LOCAL/.test(sql))).toHaveLength(3);
+    expect(query.mock.calls.filter(([sql]) => pageRead(sql))).toHaveLength(3);
   });
 
   it("#6472 r2 F1: keeps reading after the first warning; the scan ends when the page is exhausted", async () => {
     const { client, query } = pagedClient(1_000, (i) => (i === 10 ? "WARNING: Hot surface. Allow to cool." : `Please wait (${i}).`));
     const out = await retrieveCitedPageChunks(client, TENANT, [onePage]);
     expect(out).toHaveLength(1);
-    expect(query.mock.calls.filter(([q]) => !/SET LOCAL/.test(q))).toHaveLength(Math.ceil(1_000 / 200) + 1);
+    expect(query.mock.calls.filter(([q]) => pageRead(q))).toHaveLength(Math.ceil(1_000 / 200) + 1);
   });
 
   it("#6472 r2 F1: a relevant prohibition in the batch AFTER a full batch with an unrelated warning is returned", async () => {
@@ -207,7 +212,7 @@ describe("cited-page read: keyset batches, no total-row cap (#4509 Codex r4 F1)"
     const { client, query } = pagedClient(10_000, (i) => (i === 10 ? "WARNING: Hot surface. Allow to cool." : `Please wait (${i}).`));
     const out = await retrieveCitedPageChunks(client, TENANT, [onePage], { now: () => (t += 1_000) });
     expect(out).toHaveLength(1);
-    expect(query.mock.calls.filter(([q]) => !/SET LOCAL/.test(q)).length).toBeLessThan(10);
+    expect(query.mock.calls.filter(([q]) => pageRead(q)).length).toBeLessThan(10);
   });
 
   it("stops at the wall-clock deadline and returns what it found (fail open)", async () => {
@@ -216,7 +221,7 @@ describe("cited-page read: keyset batches, no total-row cap (#4509 Codex r4 F1)"
     const { client, query } = pagedClient(10_000, (i) => `Please wait (${i}).`);
     const out = await retrieveCitedPageChunks(client, TENANT, [onePage], { now: () => (t += 1_000) });
     expect(out).toEqual([]);
-    expect(query.mock.calls.filter(([q]) => !/SET LOCAL/.test(q)).length).toBeLessThan(10);
+    expect(query.mock.calls.filter(([q]) => pageRead(q)).length).toBeLessThan(10);
   });
 });
 
@@ -330,7 +335,7 @@ describe("cited-page read: every statement chunk of a cited page reaches the sel
     expect(pattern.test(allRows[2].content)).toBe(false);
 
     const query = vi.fn(async (sql: string, params: unknown[]) => {
-      if (/SET LOCAL/.test(sql)) return { rows: [] };
+      if (!pageRead(sql)) return { rows: [] };
       if (/content ~\* /.test(sql)) {
         return { rows: allRows.filter((r) => pattern.test(r.content)) };
       }
@@ -397,7 +402,7 @@ describe("cited-page read: every statement chunk of a cited page reaches the sel
     expect(pattern.test(a092Heading.content)).toBe(false);
 
     const query = vi.fn(async (sql: string, params: unknown[]) => {
-      if (/SET LOCAL/.test(sql)) return { rows: [] };
+      if (!pageRead(sql)) return { rows: [] };
       if (/content ~\* /.test(sql)) return { rows: allRows.filter((r) => pattern.test(r.content)) };
       const orders = params[4] as number[];
       return { rows: allRows.filter((r) => orders.includes(Number(r.page_chunk_order))) };
@@ -439,7 +444,7 @@ describe("#6472 r4 F1: a statement split over chunks that do not extract alone",
   });
   const dbClient = (rows: Row[]) => {
     const query = vi.fn(async (sql: string, params: unknown[]) => {
-      if (/SET LOCAL/.test(sql)) return { rows: [] };
+      if (!pageRead(sql)) return { rows: [] };
       if (/content ~\* /.test(sql)) {
         const after = /AND id > /.test(sql) ? String(params[params.length - 1]) : "";
         return { rows: rows.filter((r) => pattern.test(r.content) && r.id > after).slice(0, 200) };
@@ -488,7 +493,7 @@ describe("#6472 r4 F1: a statement split over chunks that do not extract alone",
     const rows = [row(1, 4, "DANGER"), ...Array.from({ length: 8 }, (_, i) => row(i + 2, 5 + i, `Plain continuation line ${i} with no end`))];
     const { client, query } = dbClient(rows);
     await retrieveCitedPageChunks(client, TENANT, [targetPage]);
-    const asked = query.mock.calls.filter(([sql]) => !/SET LOCAL|content ~\* /.test(sql)).flatMap(([, params]) => params[4] as number[]);
+    const asked = query.mock.calls.filter(([sql]) => neighborRead(sql)).flatMap(([, params]) => params[4] as number[]);
     expect(Math.max(...asked)).toBe(4 + CITED_PAGE_FORWARD_CHUNKS);
     expect(Math.min(...asked)).toBe(3);
   });
@@ -501,11 +506,15 @@ describe("#6472 r4 F1: a statement split over chunks that do not extract alone",
       row(900, 5000, "DANGER"),
       row(901, 5001, hazard),
     ];
-    const { client, query } = dbClient(rows);
-    // The clock passes the deadline after the first neighbor batch.
-    let calls = 0;
-    const out = await retrieveCitedPageChunks(client, TENANT, [targetPage], { now: () => (calls++ < 3 ? 0 : 10_000) });
-    const neighborCalls = query.mock.calls.filter(([sql]) => !/SET LOCAL|content ~\* /.test(sql));
+    const { query } = dbClient(rows);
+    let time = 0;
+    const timed = (async (sql: string, args: unknown[]) => {
+      const result = await query(sql, args);
+      if (neighborRead(sql)) time = CITED_PAGE_DEADLINE_MS;
+      return result;
+    }) as never;
+    const out = await retrieveCitedPageChunks({ query: timed }, TENANT, [targetPage], { now: () => time });
+    const neighborCalls = query.mock.calls.filter(([sql]) => neighborRead(sql));
     // The first neighbor read is the DANGER's own window and nothing else.
     expect(neighborCalls[0][1][4]).toEqual([4999, 5001, 5002, 5003]);
     expect(manualSafetyStatementForCitations(cited, retrieved, out)).toMatchObject({ marker: "DANGER", statement: hazard });
@@ -523,10 +532,15 @@ describe("#6472 r4 F1: a statement split over chunks that do not extract alone",
       row(3, 5002, action),
       ...Array.from({ length: 600 }, (_, i) => row(i + 10, 10 + i * 10, `Please wait (${i}).`)),
     ];
-    const { client, query } = dbClient(rows);
-    // Only the reading that sets the deadline is before it: every later reading is past it.
-    let calls = 0;
-    const out = await retrieveCitedPageChunks(client, TENANT, [targetPage], { now: () => (calls++ < 1 ? 0 : 10_000) });
+    const { query } = dbClient(rows);
+    let time = 0;
+    const timed = (async (sql: string, args: unknown[]) => {
+      const result = await query(sql, args);
+      if (candidateRead(sql)) time = CITED_PAGE_DEADLINE_MS - 25;
+      if (neighborRead(sql)) time = CITED_PAGE_DEADLINE_MS;
+      return result;
+    }) as never;
+    const out = await retrieveCitedPageChunks({ query: timed }, TENANT, [targetPage], { now: () => time });
     // Precondition: the scan did stop at the deadline, after its first full batch.
     expect(query.mock.calls.filter(([sql]) => /content ~\* /.test(sql))).toHaveLength(1);
     const turn = { question: "What is the input rating?", answerText: "Rated 480V 3-phase [1]." };
@@ -537,13 +551,40 @@ describe("#6472 r4 F1: a statement split over chunks that do not extract alone",
     });
   });
 
+  it("#6472 R6 F9 bounds each early neighbor batch by the shared deadline", async () => {
+    const hazard = "Stored energy remains on the DC bus after power is removed.";
+    const { query } = dbClient([
+      ...Array.from({ length: 200 }, (_, i) => row(i + 1, 10 + i * 10, "DANGER")),
+      row(201, 11, hazard),
+    ]);
+    let time = 0;
+    const neighborStarts: number[] = [];
+    const bound: number[] = [];
+    let timeout = 0;
+    const timed = vi.fn(async (sql: string, params: unknown[]) => {
+      const timeoutMatch = /SET LOCAL statement_timeout = '(\d+)(ms|s)'/.exec(sql);
+      if (timeoutMatch) timeout = Number(timeoutMatch[1]) * (timeoutMatch[2] === "s" ? 1000 : 1);
+      if (/FROM knowledge_entries/.test(sql) && !/content ~\* /.test(sql)) {
+        neighborStarts.push(time);
+        bound.push(timeout);
+        time = neighborStarts.length === 1 ? 3990 : 4000;
+      }
+      if (/^(SAVEPOINT|RELEASE SAVEPOINT|ROLLBACK TO SAVEPOINT)/.test(sql)) return { rows: [] };
+      return query(sql, params);
+    });
+    const out = await retrieveCitedPageChunks({ query: timed } as never, TENANT, [targetPage], { now: () => time });
+    expect(neighborStarts).toEqual([0, 3990]);
+    expect(bound).toEqual([3000, 10]);
+    expect(manualSafetyStatementForCitations(cited, retrieved, out)).toMatchObject({ marker: "DANGER", statement: hazard });
+  });
+
   it("r5 F1 control: past the deadline, chunks that merely match the pattern get no neighbor read", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const rows = Array.from({ length: 600 }, (_, i) => row(i + 10, 10 + i * 10, `Please wait (${i}).`));
     const { client, query } = dbClient(rows);
     let calls = 0;
     await retrieveCitedPageChunks(client, TENANT, [targetPage], { now: () => (calls++ < 1 ? 0 : 10_000) });
-    expect(query.mock.calls.filter(([sql]) => !/SET LOCAL|content ~\* /.test(sql))).toHaveLength(0);
+    expect(query.mock.calls.filter(([sql]) => neighborRead(sql))).toHaveLength(0);
   });
 
   it("r5 F1: a failed early neighbor read ends the scan with what was found", async () => {
@@ -551,7 +592,7 @@ describe("#6472 r4 F1: a statement split over chunks that do not extract alone",
     const rows = [row(1, 5000, "DANGER: Stored energy remains on the DC bus."), ...Array.from({ length: 600 }, (_, i) => row(i + 10, 10 + i * 10, `Please wait (${i}).`))];
     const { query } = dbClient(rows);
     const failing = vi.fn(async (sql: string, params: unknown[]) => {
-      if (!/SET LOCAL|content ~\* /.test(sql)) throw new Error("canceling statement due to statement timeout");
+      if (neighborRead(sql)) throw Object.assign(new Error("canceling statement due to statement timeout"), { code: "57014" });
       return query(sql, params);
     });
     const out = await retrieveCitedPageChunks({ query: failing } as never, TENANT, [targetPage]);

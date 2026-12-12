@@ -476,6 +476,43 @@ describe("the rest of a cited page is read (#4509 Codex F1)", () => {
     expect(entries).toEqual([expect.objectContaining({ marker: "ATTENTION", sourceCitationId: "1", page: 73 })]);
   });
 
+  it("#6472 R6 F1 preserves reconstructed DANGER through a later SQL cancellation", async () => {
+    const actual = await vi.importActual<typeof import("@/lib/manual-rag")>("@/lib/manual-rag");
+    const hazard = "Stored energy remains on the DC bus after power is removed.";
+    const warning = { marker: "DANGER", statement: hazard, sourceCitationId: "1", page: 73 };
+    const row = (id: number, content: string, order: number | null = null) => ({
+      id: `00000000-0000-4000-8000-${String(id).padStart(12, "0")}`,
+      content, doc_id: DOC_A, source_url: "pf40.pdf", page: 73, page_chunk_order: order,
+    });
+    let candidateBatches = 0;
+    let transactionFailed = false;
+    const query = vi.fn(async (sql: string) => {
+      if (/^ROLLBACK TO SAVEPOINT/.test(sql)) {
+        transactionFailed = false;
+        return { rows: [] };
+      }
+      if (transactionFailed) throw new Error("transaction is aborted");
+      if (/content ~\* /.test(sql)) {
+        if (++candidateBatches === 1) {
+          return { rows: [row(1, "DANGER", 50), ...Array.from({ length: 199 }, (_, i) => row(i + 3, "Please wait."))] };
+        }
+        transactionFailed = true;
+        throw Object.assign(new Error("canceling statement due to statement timeout"), { code: "57014" });
+      }
+      if (/FROM knowledge_entries/.test(sql)) return { rows: [row(2, hazard, 51)] };
+      return { rows: [] };
+    });
+    ragMock.retrieveNodeChunks.mockResolvedValue([chunk(73, PLAIN_TEXT)]);
+    ragMock.retrieveCitedPageChunks.mockImplementationOnce((async (_client: unknown, tenant: string, pages: never, opts: never) =>
+      actual.retrieveCitedPageChunks({ query } as never, tenant, pages, opts)) as never);
+    stubProvider("Set A092 to the number of restart attempts [1].");
+    const stream = await (await POST(chatReq({ message: QUESTION, sourceDocIds: [DOC_A] }), params)).text();
+    expect(candidateBatches).toBe(2);
+    expect(evidenceFrame(stream).manualSafetyStatement).toMatchObject(warning);
+    expect(recorded().evidence.filter(isManualSafetyStatementEntry)).toEqual([expect.objectContaining(warning)]);
+    expect(transactionFailed).toBe(false);
+  });
+
   it("B10: serves the cited ramp definition and its operating caution without Stop", async () => {
     const question = "How do I check or adjust acceleration time on this GS10/GS11N drive?";
     const definition = "P01.12 Acceleration Time 1 defines the ramp to the maximum operation frequency.";
@@ -761,7 +798,7 @@ describe("the rest of a cited page is read (#4509 Codex F1)", () => {
 
     const fakeDbClient = {
       query: vi.fn(async (sql: string, qParams: unknown[] = []) => {
-        if (/SET LOCAL/.test(sql)) return { rows: [] };
+        if (!/FROM knowledge_entries/.test(sql)) return { rows: [] };
         if (/content ~\* /.test(sql)) return { rows: dbRows.filter((r) => pattern.test(r.content)) };
         const orders = qParams[4] as number[];
         return { rows: dbRows.filter((r) => orders.includes(Number(r.page_chunk_order))) };
@@ -828,7 +865,7 @@ describe("the rest of a cited page is read (#4509 Codex F1)", () => {
       }));
       const fakeDbClient = {
         query: vi.fn(async (sql: string, qParams: unknown[] = []) => {
-          if (/SET LOCAL/.test(sql)) return { rows: [] };
+          if (!/FROM knowledge_entries/.test(sql)) return { rows: [] };
           if (/content ~\* /.test(sql)) return { rows: dbRows.filter((r) => pattern.test(r.content)) };
           const orders = qParams[4] as number[];
           return { rows: dbRows.filter((r) => orders.includes(Number(r.page_chunk_order))) };
