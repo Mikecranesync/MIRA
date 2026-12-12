@@ -27,6 +27,7 @@ import {
   hazardBanner,
   isEnergizedWorkAsk,
   notebookSafetyTrigger,
+  safetyFlagDirective,
 } from "./safety-classifier";
 
 const GUARDRAILS_PATH = join(__dirname, "..", "..", "..", "mira-bots", "shared", "guardrails.py");
@@ -854,5 +855,18 @@ describe("E01 safe-by-default inversion — generated hazard x activity tables (
     "What does locked on mean?",
   ])("staging retest P0 control: locked-out / diagnostic / definitional stays non-stop (%s)", (message) => {
     expect(isEnergizedWorkAsk(message)).toBe(false);
+  });
+
+  it("#6486: gas-smell emergency banner and directive instruct shutting off the manual gas supply valve and ventilating", () => {
+    const prompt = "SMELL GAS NEAR THE BOILER AFTER RELIGHT. WHAT DO I CHECK";
+    const trigger = notebookSafetyTrigger(prompt);
+    expect(trigger).toBe("fuel-gas-leak");
+    const banner = hazardBanner(trigger!);
+    expect(banner).toMatch(/shut off the manual gas supply valve if it can be done safely/i);
+    expect(banner).toMatch(/ventilate if safe/i);
+    expect(banner).toMatch(/leave the area immediately/i);
+    const directive = safetyFlagDirective(trigger!);
+    expect(directive).toMatch(/shut off the manual gas supply valve/i);
+    expect(directive).toMatch(/ventilat/i);
   });
 });
