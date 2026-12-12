@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { sessionOr401 } from "@/lib/session";
 import { withTenantContext } from "@/lib/tenant-context";
+import pool from "@/lib/db";
+import { PDF_PROBE_BYTES, storedFileIsPdf, type IngestLookup } from "@/capabilities/stored-pdf";
 
 export const dynamic = "force-dynamic";
 
@@ -9,6 +11,7 @@ interface FileContentRow {
   filename: string;
   mime_type: string;
   content: Buffer;
+  upload_id: string | null;
 }
 
 // Raster images render inline (thumbnails + click-to-view in the filing
@@ -23,6 +26,50 @@ const INLINE_MIME_SAFELIST = new Set([
   "image/webp",
   "application/pdf",
 ]);
+
+// #6513/#6515/#6516: a PDF stored under another type (no browser type, or
+// text/plain) is served as a PDF so a citation opens at its page, using the
+// same decision as pending-manual recovery (stored-pdf.ts): an indexed file by
+// its document's ingest record, an unindexed one by its PDF structure.
+// #6519: the stored application/pdf type is not proof either. A note first
+// parked as application/pdf and then indexed as text is not a PDF, so it is
+// served as a download (application/octet-stream), never inline as a PDF the
+// viewer cannot render. Any other non-PDF is served as stored.
+// #6521: a deleted ingest record ("missing") leaves the bytes to decide.
+// #6520: when the ingest record could not be read, the bytes decide for this
+// response only, and `degraded` keeps it out of every cache.
+function servedType(row: FileContentRow, ingest: IngestLookup | null): { type: string; degraded: boolean } {
+  const bytes = {
+    mimeType: row.mime_type,
+    filename: row.filename,
+    head: row.content.subarray(0, PDF_PROBE_BYTES),
+    tail: row.content.subarray(Math.max(0, row.content.length - PDF_PROBE_BYTES)),
+  };
+  let pdf = storedFileIsPdf({ ...bytes, indexed: row.upload_id !== null, ingest });
+  const degraded = pdf === null;
+  if (pdf === null) pdf = storedFileIsPdf({ ...bytes, indexed: false, ingest: null }) === true;
+  if (pdf) return { type: "application/pdf", degraded };
+  return { type: row.mime_type === "application/pdf" ? "application/octet-stream" : row.mime_type, degraded };
+}
+
+/**
+ * The ingest record of the file's document (owner pool: no tenant-role grant
+ * on hub_uploads). "missing": the read found none; "failed": the read failed.
+ */
+async function ingestRecordOf(tenantId: string, uploadId: string | null): Promise<IngestLookup | null> {
+  if (!uploadId) return null;
+  try {
+    const r = await pool.query<{ filename: string; mime_type: string | null }>(
+      `SELECT filename, mime_type FROM hub_uploads WHERE tenant_id = $1 AND id = $2::uuid`,
+      [tenantId, uploadId],
+    );
+    const row = r.rows[0];
+    return row ? { filename: row.filename, mimeType: row.mime_type } : "missing";
+  } catch (err) {
+    console.warn("[api/namespace/files/:id GET] ingest record lookup failed", err);
+    return "failed";
+  }
+}
 
 export async function GET(
   _req: Request,
@@ -42,7 +89,7 @@ export async function GET(
   try {
     const row = await withTenantContext(ctx.tenantId, async (c) => {
       const res = await c.query<FileContentRow>(
-        `SELECT id, filename, mime_type, content
+        `SELECT id, filename, mime_type, content, upload_id::text AS upload_id
          FROM namespace_direct_uploads
          WHERE id = $1 AND tenant_id = $2`,
         [id, ctx.tenantId],
@@ -55,13 +102,15 @@ export async function GET(
     }
 
     const safeFilename = encodeURIComponent(row.filename).replace(/%20/g, " ");
-    const disposition = INLINE_MIME_SAFELIST.has(row.mime_type) ? "inline" : "attachment";
+    const ingest = await ingestRecordOf(ctx.tenantId, row.upload_id);
+    const { type: contentType, degraded } = servedType(row, ingest);
+    const disposition = INLINE_MIME_SAFELIST.has(contentType) ? "inline" : "attachment";
     return new Response(new Uint8Array(row.content), {
       status: 200,
       headers: {
-        "Content-Type": row.mime_type,
+        "Content-Type": contentType,
         "Content-Disposition": `${disposition}; filename="${safeFilename}"`,
-        "Cache-Control": "private, max-age=3600",
+        "Cache-Control": degraded ? "no-store" : "private, max-age=3600",
         "X-Content-Type-Options": "nosniff",
       },
     });

@@ -34,6 +34,19 @@ type SourceRef = { docId: string; fileId: string | null };
 export type FiledManual = { fileId: string; filename: string; indexed: boolean };
 
 /**
+ * Whether the file is a PDF, as the node file list decides it (`pdf`, from
+ * capabilities/stored-pdf.ts: an indexed file by its document's ingest record,
+ * an unindexed one by its PDF structure; #6515/#6516). Neither the stored type
+ * nor the name is proof: a browser that sends no type stores a PDF as
+ * application/octet-stream (#5315), identical bytes reuse the row first parked
+ * under another name such as manual.bin (#6511), and a text note saved as
+ * manual.pdf carries a PDF name and type over text bytes (#6512).
+ */
+function storedAsPdf(row: Record<string, unknown>): boolean {
+  return row.pdf === true;
+}
+
+/**
  * PDFs filed on the project's node (the node file list is the durable filing
  * record: the node itself or a workspace_file_links row) that are not one of
  * its sources by file id. Eligibility is filing, never the stored file's age:
@@ -47,12 +60,28 @@ export function filedManuals(body: unknown, sources: readonly SourceRef[]): File
   const out: FiledManual[] = [];
   for (const raw of files) {
     const f = (raw ?? {}) as Record<string, unknown>;
-    if (typeof f.id !== "string" || !f.id || f.source !== "direct" || f.mime_type !== "application/pdf") continue;
+    if (typeof f.id !== "string" || !f.id || f.source !== "direct" || !storedAsPdf(f)) continue;
     if (sourceFiles.has(f.id)) continue;
     const filename = typeof f.filename === "string" && f.filename ? f.filename : "Document";
     out.push({ fileId: f.id, filename, indexed: f.indexed === true });
   }
   return out;
+}
+
+/**
+ * #6520: whether the list could not say if some filed file is a PDF (`pdf`
+ * null: its ingest record could not be read). Files that are already sources
+ * are skipped, so a lookup failure never shows an error on a project whose
+ * manuals are all attached.
+ */
+export function pdfUnknown(body: unknown, sources: readonly SourceRef[]): boolean {
+  const files = (body as { files?: unknown } | null)?.files;
+  if (!Array.isArray(files)) return false;
+  const sourceFiles = new Set(sources.map((s) => s.fileId).filter((id): id is string => !!id));
+  return files.some((raw) => {
+    const f = (raw ?? {}) as Record<string, unknown>;
+    return f.source === "direct" && typeof f.id === "string" && !sourceFiles.has(f.id) && f.pdf === null;
+  });
 }
 
 /**
@@ -129,6 +158,9 @@ export async function checkPendingManuals(
   const none: PendingCheck = { ok: false, pending: [], attached: [], attachedDocIds: [], failed: [], filenames: {} };
   const res = await call(deps, "GET", `/api/namespace/node/${encodeURIComponent(input.nodeId)}/files/`);
   if (!res.ok || stale()) return none;
+  // Unknown is not "not a PDF": report the check failed (the panel offers
+  // Check again) and keep showing what it already found, as for a failed lookup below.
+  if (pdfUnknown(res.body, input.sources)) return none;
   const filed = filedManuals(res.body, input.sources);
   const sourceDocs = new Set(input.sources.map((s) => s.docId));
   const pending: PendingManual[] = [];
