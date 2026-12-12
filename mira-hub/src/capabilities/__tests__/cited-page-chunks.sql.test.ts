@@ -16,7 +16,8 @@ const TENANT = "11111111-1111-4111-8111-111111111111";
 const DOC = "22222222-2222-4222-8222-222222222222";
 const page = { docId: DOC, sourceUrl: "pf40.pdf", page: 73 };
 
-const pageRead = (sql: string): boolean => /FROM knowledge_entries/.test(sql);
+// The reader's transaction-control statements have no result rows.
+const pageRead = (sql: string): boolean => /^\s*SELECT\b/i.test(sql);
 const candidateRead = (sql: string): boolean => /content ~\* /.test(sql);
 const neighborRead = (sql: string): boolean => pageRead(sql) && !candidateRead(sql);
 
@@ -564,7 +565,7 @@ describe("#6472 r4 F1: a statement split over chunks that do not extract alone",
     const timed = vi.fn(async (sql: string, params: unknown[]) => {
       const timeoutMatch = /SET LOCAL statement_timeout = '(\d+)(ms|s)'/.exec(sql);
       if (timeoutMatch) timeout = Number(timeoutMatch[1]) * (timeoutMatch[2] === "s" ? 1000 : 1);
-      if (/FROM knowledge_entries/.test(sql) && !/content ~\* /.test(sql)) {
+      if (neighborRead(sql)) {
         neighborStarts.push(time);
         bound.push(timeout);
         time = neighborStarts.length === 1 ? 3990 : 4000;

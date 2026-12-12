@@ -499,7 +499,7 @@ describe("the rest of a cited page is read (#4509 Codex F1)", () => {
         transactionFailed = true;
         throw Object.assign(new Error("canceling statement due to statement timeout"), { code: "57014" });
       }
-      if (/FROM knowledge_entries/.test(sql)) return { rows: [row(2, hazard, 51)] };
+      if (/^\s*SELECT\b/i.test(sql)) return { rows: [row(2, hazard, 51)] };
       return { rows: [] };
     });
     ragMock.retrieveNodeChunks.mockResolvedValue([chunk(73, PLAIN_TEXT)]);
@@ -798,7 +798,7 @@ describe("the rest of a cited page is read (#4509 Codex F1)", () => {
 
     const fakeDbClient = {
       query: vi.fn(async (sql: string, qParams: unknown[] = []) => {
-        if (!/FROM knowledge_entries/.test(sql)) return { rows: [] };
+        if (!/^\s*SELECT\b/i.test(sql)) return { rows: [] };
         if (/content ~\* /.test(sql)) return { rows: dbRows.filter((r) => pattern.test(r.content)) };
         const orders = qParams[4] as number[];
         return { rows: dbRows.filter((r) => orders.includes(Number(r.page_chunk_order))) };
@@ -865,7 +865,7 @@ describe("the rest of a cited page is read (#4509 Codex F1)", () => {
       }));
       const fakeDbClient = {
         query: vi.fn(async (sql: string, qParams: unknown[] = []) => {
-          if (!/FROM knowledge_entries/.test(sql)) return { rows: [] };
+          if (!/^\s*SELECT\b/i.test(sql)) return { rows: [] };
           if (/content ~\* /.test(sql)) return { rows: dbRows.filter((r) => pattern.test(r.content)) };
           const orders = qParams[4] as number[];
           return { rows: dbRows.filter((r) => orders.includes(Number(r.page_chunk_order))) };
