@@ -100,14 +100,17 @@ describe("Rosetta Stone Cross-Vendor Swap catalog & SEO gates (PR 5B-2)", () => 
 
     // Trailing slash redirect on /swap/
     const slash = await app.request("https://factorylm.com/swap/");
-    expect(slash.status).toBe(302);
+    expect(slash.status).toBe(301);
     expect(slash.headers.get("location")).toBe("/swap");
 
     // Reverse pair redirects to canonical A-to-B path
     const sample = SWAP_CATALOG.indexedPairs[0];
     const rev = await app.request(`https://factorylm.com${sample.reversePath}`);
-    expect(rev.status).toBe(302);
+    expect(rev.status).toBe(301);
     expect(rev.headers.get("location")).toBe(sample.path);
+    const reverseSlash = await app.request(`https://factorylm.com${sample.reversePath}/?from=equipment`);
+    expect(reverseSlash.status).toBe(301);
+    expect(reverseSlash.headers.get("location")).toBe(`${sample.path}?from=equipment`);
 
     // /swap interactive hub
     const hubRes = await app.request("https://factorylm.com/swap");
@@ -117,6 +120,10 @@ describe("Rosetta Stone Cross-Vendor Swap catalog & SEO gates (PR 5B-2)", () => 
     expect(hubHtml).toContain('id="rosetta-matrix-data"');
     expect(hubHtml).toContain("data-swap-from");
     expect(hubHtml).toContain("data-swap-to");
+    const desktop = hubHtml.match(/<nav class="nav-links"[^>]*>(.*?)<\/nav>/s)?.[1] ?? "";
+    expect([...desktop.matchAll(/<a href="[^"]+">([^<]+)<\/a>/g)].map((link) => link[1])).toEqual([
+      "MIRA", "Equipment Library", "How it works", "For teams", "About",
+    ]);
     const hubHead = await app.request("https://factorylm.com/swap", { method: "HEAD" });
     expect(hubHead.status).toBe(200);
     expect(hubHead.headers.get("content-length")).toBe(String(Buffer.byteLength(hubHtml)));

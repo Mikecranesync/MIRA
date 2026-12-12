@@ -147,16 +147,18 @@ export async function marketingAliasRedirect(method: string, requestUrl: string,
       return new Response(null, { status: 302, headers: { Location: "/pricing" + url.search, "Cache-Control": "no-store" } });
     }
   }
+  const canonicalSwap = SWAP_REVERSE_REDIRECTS[bare]
+    ?? (slashVariant && (bare === "/swap" || SWAP_PAIR_BY_PATH.has(bare)) ? bare : undefined);
+  if (canonicalSwap) {
+    return new Response(null, { status: 301, headers: { Location: canonicalSwap + url.search } });
+  }
   const { manifest: map } = await manifest();
   const dynamicTarget =
     EQUIPMENT_ALIAS_REDIRECTS[url.pathname]
-    ?? SWAP_REVERSE_REDIRECTS[url.pathname]
-    ?? (slashVariant ? EQUIPMENT_ALIAS_REDIRECTS[bare] ?? SWAP_REVERSE_REDIRECTS[bare] : undefined);
+    ?? (slashVariant ? EQUIPMENT_ALIAS_REDIRECTS[bare] : undefined);
   const dynamicCanonical =
     bare === "/equipment"
-    || bare === "/swap"
-    || EQUIPMENT_GUIDE_BY_PATH.has(bare)
-    || SWAP_PAIR_BY_PATH.has(bare);
+    || EQUIPMENT_GUIDE_BY_PATH.has(bare);
   const target = dynamicTarget
     ?? map.redirects[url.pathname]
     ?? (slashVariant
