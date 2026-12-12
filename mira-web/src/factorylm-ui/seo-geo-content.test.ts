@@ -13,6 +13,7 @@ import {
   EQUIPMENT_CATALOG_CARDS,
   EQUIPMENT_GUIDES,
   KNOWLEDGE_PILLARS,
+  loadPackEquipmentGuides,
   PACK_EQUIPMENT_GUIDES,
   PUBLISHED_EQUIPMENT_GUIDES,
 } from "./equipment-guides-data";
@@ -104,6 +105,14 @@ function extractJsonLdGraph(html: string): Record<string, unknown>[] {
 }
 
 describe("source-grounded content publishing system", () => {
+  test("a missing or invalid generated catalog leaves built-in guides available", () => {
+    expect(loadPackEquipmentGuides(() => { throw new Error("catalog unavailable"); })).toEqual([]);
+    expect(loadPackEquipmentGuides(() => "{")).toEqual([]);
+    expect(loadPackEquipmentGuides(() => "{}")).toEqual([]);
+    expect(loadPackEquipmentGuides(() => "[null]")).toEqual([]);
+    expect(EQUIPMENT_GUIDES.length).toBeGreaterThan(0);
+  });
+
   test("validates every published OEM equipment guide with zero schema or citation errors", () => {
     expect(EQUIPMENT_GUIDES.length).toBe(4);
     expect(PACK_EQUIPMENT_GUIDES.length).toBeGreaterThanOrEqual(25);
@@ -114,6 +123,7 @@ describe("source-grounded content publishing system", () => {
       EQUIPMENT_CATALOG_CARDS.length,
     );
     expect(PUBLISHED_EQUIPMENT_GUIDES).toHaveLength(14 + PACK_EQUIPMENT_GUIDES.length); // PowerFlex 525 overview is a static route.
+    expect(new Set(PUBLISHED_EQUIPMENT_GUIDES.map(({ path }) => path)).size).toBe(PUBLISHED_EQUIPMENT_GUIDES.length);
     for (const guide of PUBLISHED_EQUIPMENT_GUIDES) {
       expect(validateEquipmentGuide(guide)).toEqual([]);
       expect(guide.title.length).toBeLessThanOrEqual(60);

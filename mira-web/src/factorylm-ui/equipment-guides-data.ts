@@ -8,13 +8,33 @@
  */
 import { readFileSync } from "node:fs";
 import { FAULT_GUIDES } from "./fault-guides-data.js";
-import type { EquipmentCatalogCard, EquipmentGuide, GuideFaq, KnowledgePillar } from "./content-system.js";
+import {
+  validateEquipmentGuide,
+  type EquipmentCatalogCard,
+  type EquipmentGuide,
+  type GuideFaq,
+  type KnowledgePillar,
+} from "./content-system.js";
 
-export const PACK_EQUIPMENT_GUIDES: readonly EquipmentGuide[] = Object.freeze(
-  JSON.parse(
-    readFileSync(new URL("./pack-equipment-guides.generated.json", import.meta.url), "utf8"),
-  ) as EquipmentGuide[],
-);
+export function loadPackEquipmentGuides(
+  read: () => string = () => readFileSync(new URL("./pack-equipment-guides.generated.json", import.meta.url), "utf8"),
+): readonly EquipmentGuide[] {
+  try {
+    const guides: unknown = JSON.parse(read());
+    if (!Array.isArray(guides)) throw new TypeError("expected an array of guides");
+    for (const guide of guides as EquipmentGuide[]) {
+      if (!guide || typeof guide !== "object" || validateEquipmentGuide(guide).length) {
+        throw new TypeError("invalid equipment guide");
+      }
+    }
+    return Object.freeze(guides as EquipmentGuide[]);
+  } catch (error) {
+    console.error("Unable to load pack-equipment-guides.generated.json:", error instanceof Error ? error.message : error);
+    return [];
+  }
+}
+
+export const PACK_EQUIPMENT_GUIDES = loadPackEquipmentGuides();
 
 export const CONTENT_LAST_UPDATED = "2026-12-06";
 
