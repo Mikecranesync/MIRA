@@ -82,4 +82,118 @@
   });
   updateSummary();
 
+  /* ---- Rosetta Stone interactive drive swap picker & filter (zero inline JS) ---- */
+  var swapRoot = document.querySelector('[data-rosetta-swap]');
+  var matrixTag = document.getElementById('rosetta-matrix-data');
+  if (swapRoot && matrixTag) {
+    try {
+      var matrix = JSON.parse(matrixTag.textContent || '{}');
+      var modelsBySlug = {};
+      (matrix.models || []).forEach(function (m) { modelsBySlug[m.slug] = m; });
+      var concepts = matrix.concepts || [];
+      var indexedPaths = matrix.indexedPaths || {};
+      var fromSel = swapRoot.querySelector('[data-swap-from]');
+      var toSel = swapRoot.querySelector('[data-swap-to]');
+      var flipBtn = swapRoot.querySelector('[data-swap-flip]');
+      var filterInput = swapRoot.querySelector('[data-swap-filter]');
+      var countEl = swapRoot.querySelector('[data-swap-count]');
+      var tbody = swapRoot.querySelector('[data-swap-tbody]');
+      var colSrc = swapRoot.querySelector('[data-swap-col-src]');
+      var colTgt = swapRoot.querySelector('[data-swap-col-tgt]');
+      var unmappedEl = swapRoot.querySelector('[data-swap-unmapped]');
+      var permalinkEl = swapRoot.querySelector('[data-swap-permalink]');
+
+      function renderSwapTable(trackEvent) {
+        if (!fromSel || !toSel || !tbody) return;
+        var src = modelsBySlug[fromSel.value];
+        var tgt = modelsBySlug[toSel.value];
+        if (!src || !tgt) return;
+        if (colSrc) colSrc.textContent = src.exactModel + ' (Source)';
+        if (colTgt) colTgt.textContent = tgt.exactModel + ' (Target)';
+        var q = (filterInput ? filterInput.value : '').trim().toLowerCase();
+        var tokens = q ? q.split(/\s+/) : [];
+        var shared = concepts.filter(function (c) { return src.mappings[c.conceptId] && tgt.mappings[c.conceptId]; });
+        var unmapped = concepts.length - shared.length;
+        tbody.textContent = '';
+        var shown = 0;
+        shared.forEach(function (c) {
+          var s = src.mappings[c.conceptId];
+          var t = tgt.mappings[c.conceptId];
+          var hay = (c.label + ' ' + c.kind + ' ' + s.code + ' ' + s.title + ' ' + t.code + ' ' + t.title).toLowerCase();
+          if (!tokens.every(function (tok) { return hay.indexOf(tok) !== -1; })) return;
+          shown += 1;
+          var tr = document.createElement('tr');
+          var tdC = document.createElement('td');
+          var kindSpan = document.createElement('span');
+          kindSpan.className = 'badge-kind';
+          kindSpan.textContent = c.kind;
+          tdC.appendChild(kindSpan);
+          tdC.appendChild(document.createElement('br'));
+          var lblStrong = document.createElement('strong');
+          lblStrong.textContent = c.label;
+          tdC.appendChild(lblStrong);
+          var tdS = document.createElement('td');
+          var sCode = document.createElement('code');
+          var sStrong = document.createElement('strong');
+          sStrong.textContent = s.code;
+          sCode.appendChild(sStrong);
+          tdS.appendChild(sCode);
+          tdS.appendChild(document.createTextNode(' · ' + s.title));
+          var tdT = document.createElement('td');
+          var tCode = document.createElement('code');
+          var tStrong = document.createElement('strong');
+          tStrong.textContent = t.code;
+          tCode.appendChild(tStrong);
+          tdT.appendChild(tCode);
+          tdT.appendChild(document.createTextNode(' · ' + t.title));
+          var tdP = document.createElement('td');
+          tdP.style.whiteSpace = 'nowrap';
+          tdP.style.fontSize = '13px';
+          tdP.textContent = (s.pageRef || 'OEM manual') + ' ↔ ' + (t.pageRef || 'OEM manual');
+          var tdV = document.createElement('td');
+          var vSpan = document.createElement('span');
+          vSpan.className = 'badge-verified';
+          vSpan.textContent = 'Verified';
+          tdV.appendChild(vSpan);
+          tr.appendChild(tdC);
+          tr.appendChild(tdS);
+          tr.appendChild(tdT);
+          tr.appendChild(tdP);
+          tr.appendChild(tdV);
+          tbody.appendChild(tr);
+        });
+        if (countEl) countEl.textContent = shown + ' of ' + shared.length + ' verified equivalents';
+        if (unmappedEl) {
+          unmappedEl.textContent = 'Showing ' + shared.length + ' verified equivalents (' + unmapped + ' concepts not yet mapped between ' + src.exactModel + ' and ' + tgt.exactModel + '). Need a parameter not listed? Open both manuals in MIRA (free).';
+        }
+        if (permalinkEl) {
+          var pairKey = src.slug < tgt.slug ? src.slug + '|' + tgt.slug : tgt.slug + '|' + src.slug;
+          var href = indexedPaths[pairKey];
+          permalinkEl.textContent = '';
+          if (href) {
+            permalinkEl.appendChild(document.createTextNode('Direct canonical swap page: '));
+            var a = document.createElement('a');
+            a.href = href;
+            a.textContent = src.exactModel + ' → ' + tgt.exactModel + ' Swap Guide';
+            permalinkEl.appendChild(a);
+          }
+        }
+        if (trackEvent && window.posthog && typeof window.posthog.capture === 'function') {
+          window.posthog.capture('swap_pair_selected', { source_slug: src.slug, target_slug: tgt.slug, match_count: shared.length });
+        }
+      }
+
+      if (fromSel) fromSel.addEventListener('change', function () { renderSwapTable(true); });
+      if (toSel) toSel.addEventListener('change', function () { renderSwapTable(true); });
+      if (filterInput) filterInput.addEventListener('input', function () { renderSwapTable(false); });
+      if (flipBtn) flipBtn.addEventListener('click', function () {
+        if (!fromSel || !toSel) return;
+        var tmp = fromSel.value;
+        fromSel.value = toSel.value;
+        toSel.value = tmp;
+        renderSwapTable(true);
+      });
+    } catch (e) {}
+  }
+
 })();
