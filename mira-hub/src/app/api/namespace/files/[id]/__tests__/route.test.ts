@@ -229,6 +229,23 @@ describe("GET /api/namespace/files/[id] — a PDF stored under another type open
     expect((await serveFull(opensWithMarker)).type).toBe("text/plain");
   });
 
+  it("#6539 R2 F3: a note transcribing a PDF header and trailer keeps its type when the record is gone or unreadable", async () => {
+    const transcript = Buffer.from("%PDF-1.4\nbench note: the damaged manual ended like this:\ntrailer\nstartxref\n9\n%%EOF\n");
+    const note = row("text/plain", transcript, "notes.txt", "u-note");
+    vi.mocked(pool.query).mockResolvedValue({ rows: [] } as never);
+    expect(await serveFull(note)).toEqual({ type: "text/plain", disposition: "attachment", cache: "private, max-age=3600" });
+    vi.mocked(pool.query).mockRejectedValue(new Error("pool down"));
+    expect(await serveFull(note)).toEqual({ type: "text/plain", disposition: "attachment", cache: "no-store" });
+  });
+
+  it("#6539 R2 F4: a readable PDF with an exporter comment after its last %%EOF still opens as a PDF", async () => {
+    const withSuffix = Buffer.concat([pdfBytes, Buffer.from("% exported by PlantDocs 4.2\n")]);
+    vi.mocked(pool.query).mockResolvedValue({ rows: [] } as never);
+    expect(await serveFull(row("text/plain", withSuffix, "manual.txt", "u-6527"))).toEqual({ type: "application/pdf", disposition: "inline", cache: "private, max-age=3600" });
+    vi.mocked(pool.query).mockRejectedValue(new Error("pool down"));
+    expect(await serveFull(row("application/pdf", withSuffix, "manual.pdf", "u-6527"))).toEqual({ type: "application/pdf", disposition: "inline", cache: "no-store" });
+  });
+
   it("control: a text/plain note not named .pdf is served as stored, whatever its bytes", async () => {
     expect((await serve(row("text/plain", pdfBytes, "notes.txt"))).type).toBe("text/plain");
   });

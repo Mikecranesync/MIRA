@@ -99,8 +99,8 @@ function unknownFiled(body: unknown, sources: readonly SourceRef[]): string[] {
  * follows), and whether the server holds a live ingest on it (file.ingesting,
  * #5316). "gone": the file no longer exists. "unknown": the read failed.
  */
-async function documentOf(fileId: string, deps: SetupDeps): Promise<{ docId: string | null; ingesting: boolean } | "gone" | "unknown"> {
-  const res = await call(deps, "GET", `/api/files/${encodeURIComponent(fileId)}`);
+async function documentOf(fileId: string, deps: SetupDeps, signal?: AbortSignal): Promise<{ docId: string | null; ingesting: boolean } | "gone" | "unknown"> {
+  const res = await call(deps, "GET", `/api/files/${encodeURIComponent(fileId)}`, { signal });
   if (res.status === 404) return "gone";
   if (!res.ok) return "unknown";
   const file = (res.body.file ?? {}) as { uploadId?: unknown; ingesting?: unknown };
@@ -132,6 +132,8 @@ export type Undecided = { fileId: string; docId: string | null; ingesting: boole
 
 /** #6525 F1: the most an undecided file's lookup may hold up a check. */
 export const UNDECIDED_LOOKUP_MS = 4000;
+/** #6539 R2 F5: undecided lookups in flight at once, so confirmed reads keep capacity. */
+export const UNDECIDED_LOOKUP_CONCURRENCY = 2;
 
 /** The promise's value, or null once `ms` passes first. */
 async function withDeadline<T>(p: Promise<T>, ms: number): Promise<T | null> {
@@ -197,9 +199,32 @@ export function approvedFiles(setup: ReadonlySet<string>, retried: Iterable<stri
  * `stale()` true (the project closed or changed) stops before any write.
  */
 export async function checkPendingManuals(
-  input: { notebookId: string; nodeId: string; sources: readonly SourceRef[]; approved: ReadonlySet<string> },
+  input: {
+    notebookId: string; nodeId: string; sources: readonly SourceRef[]; approved: ReadonlySet<string>;
+    /**
+     * #6539 R2 F1: told of each attachment the moment its POST succeeds, even
+     * when the check is retired afterwards, so a committed attach is never lost.
+     */
+    onAttach?: (fileId: string, docId: string, filename: string) => void;
+  },
   deps: SetupDeps,
   stale: () => boolean = () => false,
+): Promise<PendingCheck> {
+  // #6539 R2 F5: every undecided lookup this check starts is aborted when the
+  // check ends (deadline, retirement or completion), so none outlives it.
+  const abort = new AbortController();
+  try {
+    return await runCheck(input, deps, stale, abort.signal);
+  } finally {
+    abort.abort();
+  }
+}
+
+async function runCheck(
+  input: Parameters<typeof checkPendingManuals>[0],
+  deps: SetupDeps,
+  stale: () => boolean,
+  signal: AbortSignal,
 ): Promise<PendingCheck> {
   const none: PendingCheck = { ok: false, pending: [], attached: [], attachedDocIds: [], failed: [], filenames: {}, unknown: [] };
   const res = await call(deps, "GET", `/api/namespace/node/${encodeURIComponent(input.nodeId)}/files/`);
@@ -211,10 +236,19 @@ export async function checkPendingManuals(
   // resolved to its document before it is reported (#6526). Those lookups run
   // beside the confirmed pass under a deadline, so a slow one never holds up
   // recovery (#6525 F1).
-  const lookups = Promise.all(unknownFiled(res.body, input.sources).map(async (fileId) => ({
-    fileId,
-    doc: (await withDeadline(documentOf(fileId, deps).catch(() => "unknown" as const), UNDECIDED_LOOKUP_MS)) ?? ("unknown" as const),
-  })));
+  // At most UNDECIDED_LOOKUP_CONCURRENCY run at once (#6539 R2 F5); a file not
+  // answered by the deadline counts as unknown.
+  const ids = unknownFiled(res.body, input.sources);
+  const answered = new Map<string, Awaited<ReturnType<typeof documentOf>>>();
+  let next = 0;
+  const worker = async () => {
+    while (next < ids.length && !signal.aborted) {
+      const fileId = ids[next++]!;
+      answered.set(fileId, await documentOf(fileId, deps, signal).catch(() => "unknown" as const));
+    }
+  };
+  const settled = withDeadline(Promise.all(Array.from({ length: Math.min(UNDECIDED_LOOKUP_CONCURRENCY, ids.length) }, worker)), UNDECIDED_LOOKUP_MS);
+  const lookups = settled.then(() => ids.map((fileId) => ({ fileId, doc: answered.get(fileId) ?? ("unknown" as const) })));
   const filed = filedManuals(res.body, input.sources);
   const pending: PendingManual[] = [];
   for (const f of filed) {
@@ -247,7 +281,7 @@ export async function checkPendingManuals(
     if (p.state !== "readable" || !p.docId || !input.approved.has(p.fileId)) continue;
     if (stale()) return { ok: false, pending, attached, attachedDocIds, failed, filenames, unknown: [] };
     const att = await attach(input.notebookId, p.docId, deps);
-    if (att.ok) { attached.push(p.fileId); attachedDocIds.push(p.docId); }
+    if (att.ok) { attached.push(p.fileId); attachedDocIds.push(p.docId); input.onAttach?.(p.fileId, p.docId, p.filename); }
     else failed.push({ fileId: p.fileId, message: attachMessage(att) });
   }
   const unknown = await undecidedOf();

@@ -1,7 +1,7 @@
 /** #5302: a manual still being read when the setup sheet closes is not abandoned. Fake fetch only; no DOM. */
 import { describe, expect, it, vi } from "vitest";
 import { createNewProjectSetup, type SetupDeps } from "./new-project-setup-logic";
-import { approvedFiles, checkPendingManuals, filedManuals, knownSources, outstandingAttached, pdfUnknown, reuploadPendingManual, settleAttachments, shownAfterCheck, UNDECIDED_LOOKUP_MS } from "./pending-manuals";
+import { approvedFiles, checkPendingManuals, filedManuals, knownSources, outstandingAttached, pdfUnknown, reuploadPendingManual, settleAttachments, shownAfterCheck, UNDECIDED_LOOKUP_CONCURRENCY, UNDECIDED_LOOKUP_MS } from "./pending-manuals";
 
 type Call = { method: string; path: string; body?: unknown };
 type Reply = { status: number; body: Record<string, unknown> };
@@ -295,6 +295,45 @@ describe("#6511/#6512 a pending manual is a filed file whose bytes are a PDF, no
     expect(shownAfterCheck([reading, other], { pending: [], unknown: u(false) })).toEqual([{ ...reading, docId: "d", state: "unverified" }]);
     expect(shownAfterCheck([reading], { pending: [{ ...reading, state: "readable", docId: "d" }], unknown: u(false) })).toEqual([{ ...reading, state: "readable", docId: "d" }]);
     expect(shownAfterCheck([reading], { pending: [], unknown: [] })).toEqual([]);
+  });
+
+  it("#6539 R2 F1: an attachment is reported the moment its POST succeeds, even when the check is retired right after", async () => {
+    let retired = false;
+    const h = harness({
+      [NODE]: { status: 200, body: { files: [pdf({ indexed: true })] } },
+      "GET /api/files/f-202": fileLookup("f-202", "up-late"),
+      [SRC]: () => { retired = true; return { status: 201, body: { ok: true } }; },
+    });
+    const seen: string[][] = [];
+    const r = await checkPendingManuals({ ...input(["f-202"]), onAttach: (f, d, n) => seen.push([f, d, n]) }, deps(h.fetch), () => retired);
+    expect(r.ok).toBe(false);
+    expect(seen).toEqual([["f-202", "up-late", "manual.pdf"]]);
+    expect(attaches(h.calls)).toHaveLength(1);
+  });
+
+  it("#6539 R2 F5: undecided lookups run two at a time and every one still open is aborted when the check ends", async () => {
+    vi.useFakeTimers();
+    try {
+      const signals: AbortSignal[] = [];
+      const fetchFn = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const path = String(input);
+        if (path.startsWith("/api/namespace/node/node-g/files/")) {
+          return Promise.resolve({ status: 200, ok: true, json: async () => ({ files: ["n1", "n2", "n3"].map((id) => pdf({ id, indexed: true, pdf: null })) }) } as Response);
+        }
+        if (path.startsWith("/api/files/n")) { signals.push(init!.signal!); return new Promise<Response>(() => {}); }
+        throw new Error(`unexpected ${path}`);
+      });
+      const check = checkPendingManuals(input([]), deps(fetchFn as unknown as typeof fetch));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(signals).toHaveLength(UNDECIDED_LOOKUP_CONCURRENCY);
+      expect(signals.every((s) => !s.aborted)).toBe(true);
+      await vi.advanceTimersByTimeAsync(UNDECIDED_LOOKUP_MS);
+      const r = await check;
+      expect(r.unknown.map((u) => u.fileId)).toEqual(["n1", "n2", "n3"]);
+      expect(signals.every((s) => s.aborted)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("#6539 F1: a hung lookup for an undecided note never holds up the confirmed manual: it is attached first, and the check ends by the deadline", async () => {

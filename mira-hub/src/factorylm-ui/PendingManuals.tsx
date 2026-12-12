@@ -44,6 +44,8 @@ export function PendingManuals({ notebookId, nodeId, sources, approved, onAttach
   const [unchecked, setUnchecked] = useState(false);
   /** The rows last shown, so an undecided file keeps its row (shownAfterCheck). */
   const shown = useRef<PendingManual[]>([]);
+  /** The project now open; an attachment from a retired poll of another project is not recorded here. */
+  const openNotebook = useRef(notebookId);
   const latest = useRef({ sources, approved, onAttached });
   useEffect(() => { latest.current = { sources, approved, onAttached }; }, [sources, approved, onAttached]);
   /** Documents this panel attached; counted as sources until the host's refresh lists them (#5325). */
@@ -53,7 +55,7 @@ export function PendingManuals({ notebookId, nodeId, sources, approved, onAttach
   useEffect(() => { attachedDocs.current = outstandingAttached(attachedDocs.current, sources); }, [sources]);
   /** Files sent with Upload again in this project that the server is still reading (#5322). */
   const retried = useRef(new Set<string>());
-  useEffect(() => { retried.current = new Set(); attachedDocs.current = new Set(); shown.current = []; }, [notebookId]);
+  useEffect(() => { retried.current = new Set(); attachedDocs.current = new Set(); shown.current = []; openNotebook.current = notebookId; }, [notebookId]);
   const names = useRef(new Map<string, string>());
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -63,7 +65,15 @@ export function PendingManuals({ notebookId, nodeId, sources, approved, onAttach
       setStatus("checking");
       setUnchecked(false);
       for (let poll = 1; poll <= POLL_MAX && alive; poll++) {
-        const r = await checkPendingManuals({ notebookId, nodeId, sources: knownSources(latest.current.sources, attachedDocs.current), approved: approvedFiles(latest.current.approved, retried.current) }, deps, () => !alive);
+        // #6539 R2 F1: an attachment is recorded the moment its POST succeeds, so a
+        // Check again that retires this poll can never discard it or post it twice.
+        const onAttach = (fileId: string, docId: string, filename: string) => {
+          if (openNotebook.current !== notebookId) return;
+          settleAttachments({ attached: [fileId], attachedDocIds: [docId] }, attachedDocs.current, retried.current);
+          addNotice(fileId, filename);
+          latest.current.onAttached([fileId]);
+        };
+        const r = await checkPendingManuals({ notebookId, nodeId, sources: knownSources(latest.current.sources, attachedDocs.current), approved: approvedFiles(latest.current.approved, retried.current), onAttach }, deps, () => !alive);
         if (!alive) return;
         if (!r.ok) { setStatus("error"); return; }
         for (const [id, name] of Object.entries(r.filenames)) names.current.set(id, name);
@@ -74,11 +84,6 @@ export function PendingManuals({ notebookId, nodeId, sources, approved, onAttach
         setPending(rows);
         setUnchecked(r.unknown.length > 0);
         setFailed(Object.fromEntries(r.failed.map((f) => [f.fileId, f.message])));
-        if (r.attached.length) {
-          settleAttachments(r, attachedDocs.current, retried.current);
-          for (const id of r.attached) addNotice(id, names.current.get(id) ?? "Document");
-          latest.current.onAttached(r.attached);
-        }
         if (!rows.some((p) => p.state === "reading")) { setStatus("idle"); return; }
         if (poll < POLL_MAX) await deps.sleep(POLL_INTERVAL_MS);
       }
