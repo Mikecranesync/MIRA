@@ -2,7 +2,9 @@ services:
   mira-mcp:
     mem_limit: 512m
     memswap_limit: 512m
-    build: .
+    build:
+      context: ..
+      dockerfile: mira-mcp/Dockerfile
     container_name: mira-mcp
     ports:
       - "127.0.0.1:${MCP_SSE_PORT:-8009}:8000"
