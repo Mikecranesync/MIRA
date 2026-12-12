@@ -48,6 +48,8 @@ class DeployRun:
     # prove that production changed or that a particular PR reached production.
     attempt: int = 1
     swap_at: datetime | None = None
+    receipt_at: datetime | None = None
+    receipt_verified: bool = False
     services: tuple[str, ...] = ()
     runtime_shas: dict[str, str] | None = None
     evidence_complete: bool = False
@@ -150,6 +152,7 @@ def compute_dora_metrics(
     window_days: int,
     now: datetime | None = None,
     incidents: list[Incident] | None = None,
+    incidents_complete: bool = False,
     coverage_complete: bool = True,
     evidence_gaps: tuple[str, ...] = (),
 ) -> DoraMetrics:
@@ -191,14 +194,28 @@ def compute_dora_metrics(
     # Deployment frequency (successful production deploys per 7-day week)
     deploys_per_week = round(len(p_success) * 7.0 / window_days, 2) if coverage_complete else None
 
-    # Lead time: for each merged PR, find the first non-rollback successful prod deploy at/after merge.
+    # Lead time: for each merged PR, find its first verified production receipt.
     lead_hours: list[float] = []
-    forward_success = [r for r in p_success if r.is_rollback is False and r.evidence_complete]
+    # A verified production receipt proves shipment even if a later workflow
+    # hygiene step failed. Lead time ends when the receipt was created, not when
+    # the deploy workflow's swap or final step completed.
+    forward_receipts = sorted(
+        (
+            r
+            for r in p_runs
+            if r.is_rollback is False
+            and r.evidence_complete
+            and r.receipt_verified
+            and r.receipt_at is not None
+            and r.receipt_at <= ref_now
+        ),
+        key=lambda r: r.receipt_at,
+    )
     for pr in m_prs:
         if not pr.affected_services:
             continue
-        for run in forward_success:
-            if run.swap_at < pr.merged_at or not pr.merge_commit_sha:
+        for run in forward_receipts:
+            if run.receipt_at < pr.merged_at or not pr.merge_commit_sha:
                 continue
             receipt_services = set(run.services)
             runtime = run.runtime_shas or {}
@@ -206,7 +223,7 @@ def compute_dora_metrics(
                 runtime.get(service) and _is_commit_ancestor(pr.merge_commit_sha, runtime[service])
                 for service in pr.affected_services
             ):
-                lead_hours.append((run.swap_at - pr.merged_at).total_seconds() / 3600.0)
+                lead_hours.append((run.receipt_at - pr.merged_at).total_seconds() / 3600.0)
                 break
 
     lt_median = (
@@ -229,16 +246,16 @@ def compute_dora_metrics(
     }
     # Incident records are the denominator's attribution evidence. If any included
     # deployment/incident record is incomplete, report CFR unavailable.
+    incident_attribution_complete = all(
+        i.external_cause
+        or (i.deploy_run_id is not None and i.deploy_attempt is not None and bool(i.services))
+        for i in incident_rows
+    )
     cfr_complete = (
         coverage_complete
+        and incidents_complete
+        and incident_attribution_complete
         and all(r.evidence_complete and bool(r.services) for r in p_runs)
-        and all(
-            i.external_cause
-            or i.deploy_run_id is None
-            or i.deploy_attempt is None
-            or bool(i.services)
-            for i in incident_rows
-        )
     )
     cfr = (
         round(len(attributed) * 100.0 / len(p_runs), 1)
@@ -372,6 +389,8 @@ def _parse_snapshot(
                     is_rollback=is_rb,
                     attempt=int(it.get("attempt", 1)),
                     swap_at=_parse_iso(str(it["swapAt"])) if it.get("swapAt") else None,
+                    receipt_at=(_parse_iso(str(it["receiptAt"])) if it.get("receiptAt") else None),
+                    receipt_verified=bool(it.get("receiptVerified", False)),
                     services=tuple(sorted(set(map(str, it.get("services", []))))),
                     runtime_shas=dict(it.get("runtimeShas", {})) or None,
                     evidence_complete=bool(it.get("evidenceComplete", False)),
@@ -523,6 +542,9 @@ def main(argv: list[str] | None = None) -> int:
             window_days=args.days,
             now=now,
             incidents=_parse_incidents(snapshot.get("incidents", [])),
+            incidents_complete=bool(
+                snapshot.get("incidents_complete", False) and "incidents" in snapshot
+            ),
             coverage_complete=bool(snapshot.get("coverage_complete", False)),
             evidence_gaps=tuple(map(str, snapshot.get("evidence_gaps", []))),
         )

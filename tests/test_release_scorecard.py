@@ -42,16 +42,19 @@ def test_metrics_require_swap_receipt_inclusion_and_incident_evidence(monkeypatc
             dt("2026-12-10T07:00:00Z"),
             dt("2026-12-10T07:01:00Z"),
         ),
-        # Dispatch predates cutoff, but the proven swap falls inside the window.
+        # Receipt verifies inclusion at 09:00. A later workflow hygiene failure
+        # must not erase the proven shipment; lead time ends at receipt, not swap.
         DeployRun(
             10,
             "deploy-vps.yml",
             "a" * 40,
-            "success",
+            "failure",
             dt("2026-12-10T07:59:00Z"),
             dt("2026-12-10T09:00:00Z"),
             False,
             swap_at=dt("2026-12-10T08:30:00Z"),
+            receipt_at=dt("2026-12-10T09:00:00Z"),
+            receipt_verified=True,
             services=("mira-hub", "mira-web"),
             runtime_shas={
                 "mira-hub": "40b71544f5f9cd7d77331f9d16b364e2bb2a9045",
@@ -119,14 +122,16 @@ def test_metrics_require_swap_receipt_inclusion_and_incident_evidence(monkeypatc
         merged_prs=prs,
         open_prs=[],
         incidents=[incident],
+        incidents_complete=True,
         window_days=2,
         now=now,
         coverage_complete=True,
     )
     assert result.prod_deploys_total == 1
-    assert result.prod_deploys_success == 1
+    assert result.prod_deploys_success == 0
+    assert result.prod_deploys_failed == 1
     assert result.prs_shipped == 1
-    assert result.lead_time_median_hours == 0.5
+    assert result.lead_time_median_hours == 1.0
     assert result.change_failure_rate_pct == 100.0
     assert result.mttr_median_minutes == 30.0
 
@@ -156,6 +161,7 @@ def test_incident_dedup_uses_run_attempt_and_open_incident_is_not_recovered() ->
         merged_prs=[],
         open_prs=[],
         incidents=incidents,
+        incidents_complete=True,
         window_days=2,
         now=now,
         coverage_complete=True,
@@ -164,6 +170,43 @@ def test_incident_dedup_uses_run_attempt_and_open_incident_is_not_recovered() ->
     assert result.mttr_median_minutes is None
     assert result.open_incidents == 2
     assert "n/a (recovery evidence unavailable)" in render(result, train="test", generated_at=now)
+
+
+def test_cfr_requires_complete_incident_feed_and_triaged_attribution() -> None:
+    now = dt("2026-12-11T12:00:00Z")
+    run = DeployRun(
+        21,
+        "deploy-vps.yml",
+        "a" * 40,
+        "success",
+        dt("2026-12-10T10:00:00Z"),
+        dt("2026-12-10T10:05:00Z"),
+        False,
+        swap_at=dt("2026-12-10T10:02:00Z"),
+        services=("mira-hub",),
+        evidence_complete=True,
+    )
+
+    def result_for(incidents, *, complete: bool):
+        return compute(
+            prod_runs=[run],
+            staging_runs=[],
+            merged_prs=[],
+            open_prs=[],
+            incidents=incidents,
+            incidents_complete=complete,
+            window_days=2,
+            now=now,
+            coverage_complete=True,
+        )
+
+    # Absent feed is not equivalent to a verified empty feed.
+    assert result_for(None, complete=False).change_failure_rate_pct is None
+    # An incident awaiting run/service attribution makes the feed incomplete.
+    untriaged = Incident(dt("2026-12-10T10:03:00Z"), None, None, None, ())
+    assert result_for([untriaged], complete=True).change_failure_rate_pct is None
+    # Only an explicitly complete and empty incident feed supports a 0% rate.
+    assert result_for([], complete=True).change_failure_rate_pct == 0.0
 
 
 def test_missing_swap_or_receipt_evidence_fails_closed_and_rollback_title_is_not_signal() -> None:
@@ -175,6 +218,8 @@ def test_missing_swap_or_receipt_evidence_fails_closed_and_rollback_title_is_not
                 "createdAt": "2026-12-10T00:00:00Z",
                 "updatedAt": "2026-12-10T01:00:00Z",
                 "conclusion": "success",
+                "receiptAt": "2026-12-10T00:30:00Z",
+                "receiptVerified": True,
             }
         ],
         "staging_runs": [],
@@ -184,6 +229,8 @@ def test_missing_swap_or_receipt_evidence_fails_closed_and_rollback_title_is_not
     prod, _, _, _ = parse(raw)
     assert prod[0].is_rollback is None
     assert prod[0].swap_at is None
+    assert prod[0].receipt_at == dt("2026-12-10T00:30:00Z")
+    assert prod[0].receipt_verified is True
     result = compute(
         prod_runs=prod,
         staging_runs=[],
