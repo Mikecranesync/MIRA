@@ -59,7 +59,9 @@ class OemBulletinStore:
         self._read = read
         self._evaluate = evaluate
         self._now = now
-        self._cache: OrderedDict[tuple[str, str], tuple[float, list[dict[str, str]]]] = OrderedDict()
+        self._cache: OrderedDict[tuple[str, str], tuple[float, list[dict[str, str]]]] = (
+            OrderedDict()
+        )
 
     def lookup(self, manufacturer: str = "", model: str = "", limit: int = 5) -> dict:
         if not isinstance(manufacturer, str) or not isinstance(model, str):

@@ -73,7 +73,9 @@ def test_default_database_adapter_uses_only_a_bound_read_only_query(monkeypatch)
     monkeypatch.setitem(sys.modules, "psycopg", Mock(connect=connect))
     monkeypatch.setenv("NEON_DATABASE_URL", "postgresql://example.test/advisories")
 
-    assert OemBulletinStore(evaluate=allow).lookup("Rockwell Automation", "PowerFlex 525")["bulletins"]
+    assert OemBulletinStore(evaluate=allow).lookup("Rockwell Automation", "PowerFlex 525")[
+        "bulletins"
+    ]
     assert "default_transaction_read_only=on" in connect.call_args.kwargs["options"]
     query, params = conn.execute.call_args.args
     assert conn.execute.call_count == 1
