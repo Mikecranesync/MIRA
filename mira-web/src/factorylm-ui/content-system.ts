@@ -288,7 +288,8 @@ export function renderSharedHeader(): string {
     <a class="logo" href="/" aria-label="FactoryLM home"><svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="7" fill="#FF6B1A"/><path d="M7 20V8h3.2l3.8 6 3.8-6H21v12h-3v-7.2l-4 6.2-4-6.2V20z" fill="#0B1220"/></svg><span>FactoryLM</span></a>
     <nav class="nav-links" aria-label="Primary">
       <a href="/mira">MIRA</a>
-      <a href="/equipment">Equipment guides</a>
+      <a href="/equipment">Equipment Library</a>
+      <a href="/#how-it-works">How it works</a>
       <a href="/#for-teams">For teams</a>
       <a href="/about">About</a>
     </nav>
@@ -300,7 +301,7 @@ export function renderSharedHeader(): string {
   </div>
   <div class="drawer" id="drawer" hidden>
     <a href="/mira">MIRA</a>
-    <a href="/equipment">Equipment guides</a>
+    <a href="/equipment">Equipment Library</a>
     <a href="/#how-it-works">How it works</a>
     <a href="/#for-teams">For teams</a>
     <a href="/about">About</a>
@@ -332,7 +333,7 @@ export function renderSharedFooter(): string {
 </footer>`;
 }
 
-function renderHead(opts: {
+export function renderHead(opts: {
   readonly title: string;
   readonly description: string;
   readonly canonicalPath: string;
@@ -375,7 +376,7 @@ function renderHead(opts: {
 </head>`;
 }
 
-const GUIDE_EXTRA_CSS = `
+export const GUIDE_EXTRA_CSS = `
 .oem-source-card{border:1px solid var(--border-hi,rgba(255,255,255,.16));border-left:4px solid var(--accent,#FF6B1A);border-radius:10px;padding:16px 18px;margin:0 0 24px;background:var(--surface,#131A2B)}
 .oem-source-card dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px 18px;margin:10px 0 0}
 .oem-source-card dt{font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted,#94A3B8)}
@@ -582,7 +583,7 @@ ${renderSharedHeader()}
 <main id="main">
 <section class="page-hero"><div class="wrap"><p class="eyebrow">OEM-verified maintenance reference · Updated ${escapeHtml(opts.updated)}</p><h1>Industrial equipment &amp; fault code guides</h1><p class="lede">Every fault code table below cites the exact OEM publication, revision, and page number. MIRA starts as a general industrial maintenance AI assistant and becomes equipment-specific as you add verified manuals, equipment identity, and shift history.</p><div class="cta-row"><a class="btn btn-primary" href="https://app.factorylm.com/signup/">Start free in MIRA</a><a class="btn btn-ghost" href="/demo">Request a plant demo</a></div></div></section>
 <section class="doc"><div class="wrap">
-<h2 id="drives">OEM VFD fault-code guides</h2>
+<h2 id="drives">OEM equipment fault-code guides</h2>
 <p>Each guide below was audited against primary manufacturer documentation with exact document revisions and page citations. No specifications or fault meanings are invented.</p>
 <div class="pillar-grid">
 ${equipmentCardsHtml}
