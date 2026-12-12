@@ -30,7 +30,7 @@ def dt(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc)
 
 
-def test_metrics_require_swap_receipt_inclusion_and_incident_evidence() -> None:
+def test_metrics_require_swap_receipt_inclusion_and_incident_evidence(monkeypatch) -> None:
     now = dt("2026-12-11T12:00:00Z")
     runs = [
         # Authorization failure did not reach swap; excluded from all deploy rates.
@@ -79,7 +79,7 @@ def test_metrics_require_swap_receipt_inclusion_and_incident_evidence() -> None:
             merge_commit_sha="c6477adf6b75486f5396208b82b3563c8b8a2cbb",
             affected_services=("mira-hub", "mira-web"),
         ),
-        # A PR merged after the candidate was pinned is not in the receipt's inclusion proof.
+        # A PR merged after the candidate was pinned is outside the swap event.
         MergedPR(
             101,
             dt("2026-12-10T08:45:00Z"),
@@ -97,6 +97,21 @@ def test_metrics_require_swap_receipt_inclusion_and_incident_evidence() -> None:
     ]
     incident = Incident(
         dt("2026-12-10T08:35:00Z"), dt("2026-12-10T09:05:00Z"), 10, 1, ("mira-hub",)
+    )
+    ancestry = {
+        (
+            "c6477adf6b75486f5396208b82b3563c8b8a2cbb",
+            "40b71544f5f9cd7d77331f9d16b364e2bb2a9045",
+        ): True,
+        (
+            "135289decc1ce6424bd6ec9ad9704cd7d7b813bd",
+            "40b71544f5f9cd7d77331f9d16b364e2bb2a9045",
+        ): False,
+    }
+    monkeypatch.setattr(
+        _MOD,
+        "_is_commit_ancestor",
+        lambda ancestor, descendant: ancestry.get((ancestor, descendant), False),
     )
     result = compute(
         prod_runs=runs,
