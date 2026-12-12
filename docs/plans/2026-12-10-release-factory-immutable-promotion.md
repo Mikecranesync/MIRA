@@ -65,11 +65,12 @@ Implement as two focused PRs (or replace this Draft PR with Slice 1 once Bundle 
    - Triggered only by `workflow_dispatch` on protected `main`, with an exact merged `approved_rc_sha` and an optional RC identity tag that must point to that SHA.
    - Builds the production/staging service images once with Docker Buildx, pushes to `ghcr.io/mikecranesync/mira/<service>`, and emits a digest manifest artifact (`rc-digests-<rc-identity>.json`) mapping each service → `ghcr.io/...@sha256:...`.
    - Keep the workflow revision's release tools separate from the requested source checkout, so historical source SHAs can be built without depending on release tooling existing in that source commit.
-   - GHCR writes require `GHCR_PUBLISHER_USERNAME` and `GHCR_PUBLISHER_TOKEN` production-environment secrets. The repository `GITHUB_TOKEN` stays read-only; package Actions access must grant the repository read access only and grant write access to the dedicated publisher identity. Provision and verify those package/secret settings before the first dispatch.
+   - GHCR writes require `GHCR_PUBLISHER_USERNAME` and `GHCR_PUBLISHER_TOKEN` production-environment secrets. The production environment must have an explicit main-only deployment branch policy with administrator bypass disabled. The repository `GITHUB_TOKEN` stays read-only; package Actions access must grant the repository read access only and grant write access to the dedicated publisher identity. Provision and verify those package/secret settings before the first dispatch.
    - Preserves `#5194` digest-pinned image identity verification and existing Trivy CVE scan discipline (`#6321`).
 
 3. **Digest-Pinned Promotion in `deploy-staging.yml` and `deploy-vps.yml`**
    - Reuse a published service digest for the same RC identity on retries; intentional rebuilds require a new `vX.Y.Z-rc.N` identity. Add an immutable-digest deploy path (pulling pinned `sha256:` digests from `rc-digests-<rc-identity>.json` via compose override) while keeping every `#3919` / `#3930` safeguard intact:
+     - Production deploy resolution selects stable `vX.Y.Z` tags only, using the workflow's trusted resolver even for a historical source SHA; the remote verification rechecks the exact authorized stable tag against that SHA.
      - `approved_rc_sha == checked-out == built-digest-source == deployed == runtime /api/health gitSha`
      - Staging compose isolation (`#3930` safeguards 1–5) unchanged
      - `tools/staging_receipt.py` & `tools/acceptance_receipt.py` extended to record and verify the exact GHCR image digests alongside `approved_rc_sha`
