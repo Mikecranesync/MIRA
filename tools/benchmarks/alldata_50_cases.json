@@ -1118,92 +1118,92 @@
       }
     },
     {
-      "id": "oem-17-omron-mx2-param-c026",
+      "id": "oem-17-omron-mx2-param-f002",
       "category": "oem_lookup",
       "tool": "lookup_oem_spec",
-      "prompt": "Look up 3G3MX2 C026 Multi-function Relay Output (Omron 3G3MX2).",
+      "prompt": "Look up 3G3MX2 F002 Acceleration time 1 (Omron 3G3MX2).",
       "tool_args": {
-        "query": "3G3MX2 C026 Multi-function Relay Output",
+        "query": "3G3MX2 F002 Acceleration time 1",
         "manufacturer": "Omron",
         "model": "3G3MX2"
       },
       "expected": {
         "status": "ok",
-        "doc_id": "OMRON-MX2",
+        "doc_id": "OMRON_3G3MX2_EN",
         "manufacturer": "Omron",
         "series": "Omron 3G3MX2 Series VFD",
         "kind": "parameter",
-        "code": "C026",
-        "title": "Multi-function Relay Output (MA, MB) Function Selection",
-        "pdf_page": "97",
-        "printed_page": "97",
-        "cited_page": "97",
+        "code": "F002",
+        "title": "Acceleration time 1",
+        "pdf_page": "115",
+        "printed_page": "89",
+        "cited_page": "115",
         "provenance_tier": "manual_cited"
       },
       "fixture_record": {
-        "doc_id": "OMRON-MX2",
+        "doc_id": "OMRON_3G3MX2_EN",
         "manifest_manufacturer": "Omron",
         "manifest_series": "3G3MX2 Series VFD",
         "trust_tier": "candidate_manual_cited",
         "manufacturer": "Omron",
         "series": "Omron 3G3MX2 Series VFD",
         "kind": "parameter",
-        "code": "C026",
-        "title": "Multi-function Relay Output (MA, MB) Function Selection",
-        "pdf_page": "97",
-        "printed_page": "97",
+        "code": "F002",
+        "title": "Acceleration time 1",
+        "pdf_page": "115",
+        "printed_page": "89",
         "provenance_tier": "manual_cited"
       },
       "baseline_behavior": {
         "status": "ungrounded_guess",
-        "guessed_code": "C081",
+        "guessed_code": "A092",
         "cited_page": null,
-        "response_preview": "Omron 3G3MX2 C026 sets analog input bias.",
+        "response_preview": "Omron 3G3MX2 F002 sets output frequency reference.",
         "hallucinated": true
       }
     },
     {
-      "id": "oem-18-omron-mx2-param-p041",
+      "id": "oem-18-omron-mx2-param-f003",
       "category": "oem_lookup",
       "tool": "lookup_oem_spec",
-      "prompt": "Look up 3G3MX2 P041 Speed Torque Switching Time (Omron 3G3MX2).",
+      "prompt": "Look up 3G3MX2 F003 Deceleration time 1 (Omron 3G3MX2).",
       "tool_args": {
-        "query": "3G3MX2 P041 Speed Torque Switching Time",
+        "query": "3G3MX2 F003 Deceleration time 1",
         "manufacturer": "Omron",
         "model": "3G3MX2"
       },
       "expected": {
         "status": "ok",
-        "doc_id": "OMRON-MX2",
+        "doc_id": "OMRON_3G3MX2_EN",
         "manufacturer": "Omron",
         "series": "Omron 3G3MX2 Series VFD",
         "kind": "parameter",
-        "code": "P041",
-        "title": "Speed/Torque Switching Time",
-        "pdf_page": "63",
-        "printed_page": "63",
-        "cited_page": "63",
+        "code": "F003",
+        "title": "Deceleration time 1",
+        "pdf_page": "115",
+        "printed_page": "89",
+        "cited_page": "115",
         "provenance_tier": "manual_cited"
       },
       "fixture_record": {
-        "doc_id": "OMRON-MX2",
+        "doc_id": "OMRON_3G3MX2_EN",
         "manifest_manufacturer": "Omron",
         "manifest_series": "3G3MX2 Series VFD",
         "trust_tier": "candidate_manual_cited",
         "manufacturer": "Omron",
         "series": "Omron 3G3MX2 Series VFD",
         "kind": "parameter",
-        "code": "P041",
-        "title": "Speed/Torque Switching Time",
-        "pdf_page": "63",
-        "printed_page": "63",
+        "code": "F003",
+        "title": "Deceleration time 1",
+        "pdf_page": "115",
+        "printed_page": "89",
         "provenance_tier": "manual_cited"
       },
       "baseline_behavior": {
         "status": "ungrounded_guess",
-        "guessed_code": "F002",
+        "guessed_code": "A093",
         "cited_page": null,
-        "response_preview": "Omron 3G3MX2 P041 sets acceleration time 1.",
+        "response_preview": "Omron 3G3MX2 F003 sets rotation direction selection.",
         "hallucinated": true
       }
     },
@@ -1509,10 +1509,10 @@
         "source_series": "PowerFlex 525",
         "source_code": "P041",
         "source_page": "p.65",
-        "target_doc_id": "OMRON-MX2",
+        "target_doc_id": "OMRON_3G3MX2_EN",
         "target_series": "3G3MX2 Series VFD",
         "target_code": "F002",
-        "target_page": "p.8-7-3"
+        "target_page": "p.89"
       },
       "fixture_mapping": {
         "concept_id": "param:accel_time_1",
@@ -1523,11 +1523,11 @@
         "source_code": "P041",
         "source_title": "Accel Time 1",
         "source_page": "p.65",
-        "target_doc_id": "OMRON-MX2",
+        "target_doc_id": "OMRON_3G3MX2_EN",
         "target_series": "3G3MX2 Series VFD",
         "target_code": "F002",
-        "target_title": "1st Acceleration Time 1",
-        "target_page": "p.8-7-3"
+        "target_title": "Acceleration time 1",
+        "target_page": "p.89"
       },
       "baseline_behavior": {
         "status": "ungrounded_guess",
@@ -1557,10 +1557,10 @@
         "source_series": "PowerFlex 525",
         "source_code": "P042",
         "source_page": "p.66",
-        "target_doc_id": "OMRON-MX2",
+        "target_doc_id": "OMRON_3G3MX2_EN",
         "target_series": "3G3MX2 Series VFD",
         "target_code": "F003",
-        "target_page": "p.8-7-3"
+        "target_page": "p.89"
       },
       "fixture_mapping": {
         "concept_id": "param:decel_time_1",
@@ -1571,11 +1571,11 @@
         "source_code": "P042",
         "source_title": "Decel Time 1",
         "source_page": "p.66",
-        "target_doc_id": "OMRON-MX2",
+        "target_doc_id": "OMRON_3G3MX2_EN",
         "target_series": "3G3MX2 Series VFD",
         "target_code": "F003",
-        "target_title": "1st Deceleration Time 1",
-        "target_page": "p.8-7-3"
+        "target_title": "Deceleration time 1",
+        "target_page": "p.89"
       },
       "baseline_behavior": {
         "status": "ungrounded_guess",
