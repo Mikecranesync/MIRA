@@ -209,6 +209,67 @@ def test_cfr_requires_complete_incident_feed_and_triaged_attribution() -> None:
     assert result_for([], complete=True).change_failure_rate_pct == 0.0
 
 
+def test_cli_requires_boolean_receipt_evidence_and_explicit_complete_collections(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(_MOD, "_is_commit_ancestor", lambda ancestor, descendant: True)
+    snapshot = {
+        "now": "2026-12-11T12:00:00Z",
+        "coverage_complete": True,
+        "incidents_complete": True,
+        "incidents": [],
+        "prod_runs": [
+            {
+                "databaseId": 31,
+                "createdAt": "2026-12-10T08:00:00Z",
+                "updatedAt": "2026-12-10T09:00:00Z",
+                "conclusion": "success",
+                "isRollback": False,
+                "swapAt": "2026-12-10T08:30:00Z",
+                "receiptAt": "2026-12-10T09:00:00Z",
+                "receiptVerified": True,
+                "services": ["mira-hub"],
+                "runtimeShas": {"mira-hub": "a" * 40},
+                "evidenceComplete": True,
+            }
+        ],
+        "staging_runs": [],
+        "merged_prs": [
+            {
+                "number": 31,
+                "mergedAt": "2026-12-10T08:00:00Z",
+                "mergeCommit": {"oid": "b" * 40},
+                "affectedServices": ["mira-hub"],
+            }
+        ],
+        "open_prs": [],
+    }
+
+    def run_snapshot(value, name: str):
+        source = tmp_path / f"{name}.json"
+        output = tmp_path / f"{name}.out.json"
+        candidate = json.loads(json.dumps(snapshot))
+        candidate["prod_runs"][0]["receiptVerified"] = value
+        source.write_text(json.dumps(candidate), encoding="utf-8")
+        return main(
+            ["--from-json", str(source), "--format", "json", "--output", str(output)]
+        ), output
+
+    code_true, out_true = run_snapshot(True, "true")
+    code_false, out_false = run_snapshot(False, "false")
+    code_string, _ = run_snapshot("false", "string-false")
+    assert code_true == code_false == 0
+    assert json.loads(out_true.read_text(encoding="utf-8"))["prs_shipped"] == 1
+    assert json.loads(out_false.read_text(encoding="utf-8"))["prs_shipped"] == 0
+    assert code_string == 1
+
+    incomplete = json.loads(json.dumps(snapshot))
+    del incomplete["prod_runs"]
+    source = tmp_path / "missing-runs.json"
+    source.write_text(json.dumps(incomplete), encoding="utf-8")
+    assert main(["--from-json", str(source), "--train", "test"]) == 1
+
+
 def test_missing_swap_or_receipt_evidence_fails_closed_and_rollback_title_is_not_signal() -> None:
     raw = {
         "prod_runs": [

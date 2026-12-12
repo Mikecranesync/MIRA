@@ -116,6 +116,55 @@ def _parse_iso(ts: str) -> datetime:
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
+def _bool_value(value: Any, *, field: str, default: bool = False) -> bool:
+    """Accept JSON booleans only; strings such as ``"false"`` are invalid."""
+    if value is None:
+        return default
+    if not isinstance(value, bool):
+        raise ValueError(f"{field} must be a JSON boolean")
+    return value
+
+
+def _validate_snapshot(data: dict[str, Any]) -> None:
+    """Validate evidence-bearing JSON before coercion can turn bad data true."""
+    if not isinstance(data, dict):
+        raise ValueError("snapshot must be a JSON object")
+    collections = ("prod_runs", "staging_runs", "merged_prs", "open_prs")
+    for key in collections:
+        if key not in data or not isinstance(data[key], list):
+            raise ValueError(f"{key} must be an explicit JSON array")
+    for key in ("coverage_complete", "incidents_complete"):
+        if key in data:
+            _bool_value(data[key], field=key)
+    if data.get("incidents_complete") is True and (
+        "incidents" not in data or not isinstance(data["incidents"], list)
+    ):
+        raise ValueError("incidents must be an explicit JSON array when incidents_complete is true")
+    if "incidents" in data and not isinstance(data["incidents"], list):
+        raise ValueError("incidents must be a JSON array")
+
+    for key in ("prod_runs", "staging_runs"):
+        for index, item in enumerate(data[key]):
+            if not isinstance(item, dict):
+                raise ValueError(f"{key}[{index}] must be a JSON object")
+            for field in ("receiptVerified", "evidenceComplete"):
+                if field in item:
+                    _bool_value(item[field], field=f"{key}[{index}].{field}")
+            rollback = item.get("isRollback")
+            if rollback is not None and not isinstance(rollback, bool):
+                raise ValueError(f"{key}[{index}].isRollback must be a JSON boolean or null")
+    for index, item in enumerate(data["open_prs"]):
+        if not isinstance(item, dict):
+            raise ValueError(f"open_prs[{index}] must be a JSON object")
+        if "isDraft" in item:
+            _bool_value(item["isDraft"], field=f"open_prs[{index}].isDraft")
+    for index, item in enumerate(data.get("incidents", [])):
+        if not isinstance(item, dict):
+            raise ValueError(f"incidents[{index}] must be a JSON object")
+        if "external_cause" in item:
+            _bool_value(item["external_cause"], field=f"incidents[{index}].external_cause")
+
+
 def _percentile(values: list[float], pct: float) -> float:
     ordered = sorted(values)
     if len(ordered) == 1:
@@ -390,10 +439,14 @@ def _parse_snapshot(
                     attempt=int(it.get("attempt", 1)),
                     swap_at=_parse_iso(str(it["swapAt"])) if it.get("swapAt") else None,
                     receipt_at=(_parse_iso(str(it["receiptAt"])) if it.get("receiptAt") else None),
-                    receipt_verified=bool(it.get("receiptVerified", False)),
+                    receipt_verified=_bool_value(
+                        it.get("receiptVerified"), field="receiptVerified"
+                    ),
                     services=tuple(sorted(set(map(str, it.get("services", []))))),
                     runtime_shas=dict(it.get("runtimeShas", {})) or None,
-                    evidence_complete=bool(it.get("evidenceComplete", False)),
+                    evidence_complete=_bool_value(
+                        it.get("evidenceComplete"), field="evidenceComplete"
+                    ),
                 )
             )
         return out
@@ -414,7 +467,7 @@ def _parse_snapshot(
         OpenPR(
             number=int(p["number"]),
             updated_at=_parse_iso(str(p["updatedAt"])),
-            is_draft=bool(p.get("isDraft", False)),
+            is_draft=_bool_value(p.get("isDraft"), field="isDraft"),
             labels=tuple(
                 lbl["name"] if isinstance(lbl, dict) else str(lbl) for lbl in p.get("labels", [])
             ),
@@ -450,7 +503,7 @@ def _parse_incidents(items: list[dict[str, Any]]) -> list[Incident]:
                     int(item["deploy_attempt"]) if item.get("deploy_attempt") is not None else None
                 ),
                 services=tuple(sorted(set(map(str, item.get("services", []))))),
-                external_cause=bool(item.get("external_cause", False)),
+                external_cause=_bool_value(item.get("external_cause"), field="external_cause"),
             )
         )
     return parsed
@@ -532,6 +585,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.from_json
             else _fetch_live_snapshot()
         )
+        _validate_snapshot(snapshot)
         prod_runs, staging_runs, merged_prs, open_prs = _parse_snapshot(snapshot)
         now = _parse_iso(snapshot["now"]) if "now" in snapshot else datetime.now(timezone.utc)
         metrics = compute_dora_metrics(
@@ -542,10 +596,12 @@ def main(argv: list[str] | None = None) -> int:
             window_days=args.days,
             now=now,
             incidents=_parse_incidents(snapshot.get("incidents", [])),
-            incidents_complete=bool(
-                snapshot.get("incidents_complete", False) and "incidents" in snapshot
+            incidents_complete=_bool_value(
+                snapshot.get("incidents_complete"), field="incidents_complete"
             ),
-            coverage_complete=bool(snapshot.get("coverage_complete", False)),
+            coverage_complete=_bool_value(
+                snapshot.get("coverage_complete"), field="coverage_complete"
+            ),
             evidence_gaps=tuple(map(str, snapshot.get("evidence_gaps", []))),
         )
     except (
