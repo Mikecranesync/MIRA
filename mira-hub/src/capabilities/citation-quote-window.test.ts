@@ -1371,3 +1371,22 @@ describe("claimIdentifiers — only a code the question marks is the claim", () 
     expect(ids("How do I set P041 on PowerFlex 525")).toEqual([]);
   });
 });
+
+describe("proseLampStatements (#6430 R10 F4)", () => {
+  it("binds a sentence naming the asked lamp, its state and a meaning, and nothing negated, plural or tabular", async () => {
+    const { proseLampStatements } = await import("./table-rows");
+    const asked = { lamp: "ERR", state: "flashing", negated: false };
+    expect(proseLampStatements("The ERR lamp flashes when the bus is down.", asked)).toEqual(["The ERR lamp flashes when the bus is down."]);
+    expect(proseLampStatements("ERR LED is blinking: the module has lost its configuration.", asked)).toHaveLength(1);
+    for (const text of [
+      "The ERR lamp flashing does not mean the bus is down.",
+      "The ERR lamp never flashes when the bus is down.",
+      "The ERR and RUN lamps flash when the bus is down.",
+      "The COM lamp flashes when the bus is down.",
+      "The ERR lamp is on when the bus is down.",
+      "State | ERR flashing | Network traffic.",
+      "The ERR lamp flashes.",
+    ]) expect(proseLampStatements(text, asked), text).toEqual([]);
+  });
+});
+

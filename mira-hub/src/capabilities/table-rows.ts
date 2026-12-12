@@ -85,7 +85,7 @@ const LED_STATE_WORD = String.raw`flashing|flashes|flash|blinking|blinks|blink|s
 const LED_STATE_PHRASE = String.raw`(?:(?:${FLASH_RATE})[ \t]+)?(?:${LED_STATE_WORD})\b(?:[ \t]+(?:${FLASH_RATE})\b(?![ \t]+(?:(?:${FLASH_RATE})[ \t]+)*(?:${LED_STATE_WORD})\b))?`;
 
 /** A printed flash rate is part of the state: fast and slow flashing mean different things (R6 F15). */
-function ledState(value: string): string {
+export function ledState(value: string): string {
   const word = LED_STATE.exec(value)?.[1].toLowerCase();
   if (word === "solid" || word === "steady") return "on";
   if (!(word?.startsWith("flash") || word?.startsWith("blink"))) return word ?? "";
@@ -260,6 +260,31 @@ function matchRows(rows: DiagnosticRow[], key: string): DiagnosticRowScope | nul
     excerpt: own.flatMap((row, index) => row.header && row.header !== own[index - 1]?.header
       ? [row.header, row.text] : [row.text]).join("\n"),
   };
+}
+
+/** #6430 R10 F4: a prose sentence that binds the asked lamp, its state and a meaning in one
+ *  statement ("The ERR lamp flashes when the bus is down."). It names one lamp and no other,
+ *  states it without negation or an alternative, and says something beyond the lamp and state.
+ *  Table fragments with no lamp name, and sentences about another lamp, are not such a sentence. */
+const PROSE_LAMP_STATE = new RegExp(String.raw`\b(RUN|ERR|COM|CH\d+)\b(?:[ \t]+(?:led|lamp|light|indicator))?[ \t]+(?:is[ \t]+|that[ \t]+is[ \t]+)?(${LED_STATE_PHRASE})`, "i");
+export function proseLampStatements(text: string, asked: LampState): string[] {
+  const out: string[] = [];
+  for (const raw of text.split(/(?<=[.!?])\s+|\r?\n/)) {
+    const sentence = raw.trim();
+    if (!sentence || sentence.includes("|")) continue;
+    const match = PROSE_LAMP_STATE.exec(sentence);
+    if (!match || match[1].toUpperCase() !== asked.lamp) continue;
+    const lamps = new Set(sentence.split(/[^A-Za-z0-9]+/).filter((word) => LED_LAMP.test(word.toUpperCase())).map((word) => word.toUpperCase()));
+    if (lamps.size !== 1) continue;
+    if (/\b(?:not|never|no|isn['’]t|doesn['’]t)\b/i.test(sentence)) continue;
+    const after = sentence.slice(match.index + match[0].length);
+    if (COORDINATED_STATE.test(after)) continue;
+    if (!sameLedState(asked.state, ledState(match[2]))) continue;
+    const meaning = after.replace(/[^A-Za-z0-9 ]+/g, " ").split(/\s+/).filter((word) => /[a-z]/i.test(word) && word.length > 2);
+    if (meaning.length < 2) continue;
+    out.push(sentence);
+  }
+  return out;
 }
 
 /** Explicit states of labeled indicators, without guessing from neighboring lamps. */

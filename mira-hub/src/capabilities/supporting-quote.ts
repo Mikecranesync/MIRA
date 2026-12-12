@@ -18,7 +18,7 @@ import { citationSourceKey } from "./citation-source-key";
 import { modelVisibleChunks } from "./context-selection";
 import { hasNegation } from "./manual-applicability";
 import { extractManualSafetyStatement } from "./manual-safety-statement";
-import { diagnosticFaultCodes, diagnosticLampConditions, diagnosticLampStates, diagnosticProsePassages, diagnosticRowScope, lampStateQuestion, printsLampHeader, sameLedState, tableContinuation } from "./table-rows";
+import { diagnosticFaultCodes, diagnosticLampConditions, diagnosticLampStates, diagnosticProsePassages, diagnosticRowScope, lampStateQuestion, printsLampHeader, proseLampStatements, sameLedState, tableContinuation } from "./table-rows";
 import { startsWithSafetyMarker } from "./manual-safety-statement";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -739,11 +739,18 @@ function pageRowScopes(chunks: readonly PageChunk[], question: string): Map<stri
     // recognized as a row. A question that only parses as a lamp state ("what does it run on")
     // is held to this on a page that prints a lamp header, and left alone elsewhere.
     const lampQuestion = explicitLamp || (parsesAsLamp && page.some((chunk) => printsLampHeader(visibleText(chunk))));
+    // #6430 R10 F4: on a lamp question, a sentence that binds the one asked lamp, its state and a
+    // meaning is that lamp's own row, whatever the page's table shape.
+    const asked = diagnosticLampConditions(question);
+    const prose = lampQuestion && asked.length === 1
+      ? [...new Set(segments.flatMap((segment) => proseLampStatements(segment, asked[0])))]
+        .filter((sentence) => !found.some((scope) => scope.own.includes(sentence)))
+      : [];
     if (found.length > 0 || lampQuestion) {
       scopes.set(key, {
-        own: found.flatMap((scope) => scope.own),
+        own: [...found.flatMap((scope) => scope.own), ...prose],
         adjacent: found.flatMap((scope) => scope.adjacent),
-        excerpt: found.map((scope) => scope.excerpt).filter(Boolean).join("\n"),
+        excerpt: [...found.map((scope) => scope.excerpt), ...prose].filter(Boolean).join("\n"),
       });
     }
   }
@@ -1012,13 +1019,21 @@ function keepsRestriction(sentence: string, statement: string, rowTerms: readonl
     return said.some((_, at) => printed.every((word, offset) => said[at + offset] === word) &&
       said.every((word, index) => (index >= at && index < at + printed.length) || word === "" || QUOTE_FRAMING.has(word) || /\d/.test(word)));
   }
-  if (said.some((word) => CONTRARY_WORDS.has(word) && !clause.split(" ").includes(word))) return false;
+  const printedWords = clause.split(" ");
+  if (said.some((word) => CONTRARY_WORDS.has(word) && !printedWords.includes(word))) return false;
   const { action, condition } = splitStep(clause, statement);
   const phrase = condition.filter((word) => word !== "only");
-  const printsPhrase = phrase.length === 0 || said.some((_, at) => phrase.every((word, offset) => {
+  const heardAt = (at: number): boolean => phrase.every((word, offset) => {
     const heard = said[at + offset];
     return heard !== undefined && (CONDITION_WORDS.has(word) || CONDITION_WORDS.has(heard) ? heard === word : termOnPage(heard, [word]));
-  }));
+  });
+  // #6430 R10 F2: the condition is the whole of it. What the sentence says after the condition
+  // is the rule's own words or framing ("... only after isolating power, as the manual notes");
+  // a word from anywhere else there ("... or with power restored") widens what the OEM allows,
+  // and a row that prints the word does not vouch for it.
+  const nothingAdded = (at: number): boolean => said.slice(at + phrase.length).every((word) =>
+    word === "" || word === "and" || /^\d+$/.test(word) || QUOTE_FRAMING.has(word) || SENTENCE_FRAMING.has(word) || printedWords.includes(word));
+  const printsPhrase = phrase.length === 0 || said.some((_, at) => heardAt(at) && nothingAdded(at));
   if (!printsPhrase) return false;
   // Plain words, not supportTerms: that reader drops isolation vocabulary, which is what a restriction requires.
   const required = action.filter((word) => word.length >= 4 &&
@@ -1158,6 +1173,15 @@ export function diagnosticRowSupportGaps(
   const faultCodes = diagnosticFaultCodes(question);
   const faultCode = askedLamps.length === 0 && faultCodes.length === 1 ? faultCodes[0] : null;
   const gaps = new Map<string, CitationSupportGap>();
+  const ownTermsCache = new Map<string, string[]>();
+  const ownTermsOf = (pageKey: string): string[] => {
+    let found = ownTermsCache.get(pageKey);
+    if (!found) {
+      found = supportTerms((scoped.get(pageKey)?.own ?? []).join(" "));
+      ownTermsCache.set(pageKey, found);
+    }
+    return found;
+  };
   // The restriction floor (#6430 R6). The earlier check asks whether a draft repeats a restricted
   // step in the manual's word order, which any rewording escapes: a passive ("the input fuses
   // should be checked"), another verb ("inspect"), a reversed condition ("before isolating power").
@@ -1276,7 +1300,16 @@ export function diagnosticRowSupportGaps(
       asked.lamp === lamp && (negated ? sameLedState(asked.state, state) : !sameLedState(asked.state, state))));
     const namesAdjacentRow = terms.some((term) => termOnPage(term, alternatives));
     const namesOwnRow = terms.some((term) => termOnPage(term, targetTerms) && !termOnPage(term, questionTerms));
-    const citesOwnRow = ids.some((id) => pages[Number(id) - 1]?.some((text) => own.some((row) => text.includes(row))));
+    // #6430 R10 F1: the selected rows are pooled over pages to find a claim's words; whether a
+    // citation supports them is decided page by page. Every selected-row word of the sentence
+    // must be printed by the selected rows of ONE page it cites, so a meaning printed on page 2
+    // is not carried by a citation to page 1 that shares a lamp, a code or a word with it.
+    const rowWords = terms.filter((term) => termOnPage(term, targetTerms) && !termOnPage(term, questionTerms));
+    const citesOwnRow = ids.some((id) => {
+      const cited = ownTermsOf(pageKeys[Number(id) - 1] ?? "");
+      return pages[Number(id) - 1]?.some((text) => own.some((row) => text.includes(row))) === true &&
+        rowWords.every((term) => termOnPage(term, cited));
+    });
     // On a lamp-state question a sentence may say only what a bound row, the question or the
     // diagnostic context prints (#6430 R8 F1): the meaning of a row no header bound is held
     // because it is not a bound row's, whatever shape that row was stored in.

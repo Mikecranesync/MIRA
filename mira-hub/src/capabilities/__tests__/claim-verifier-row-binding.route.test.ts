@@ -1177,4 +1177,172 @@ describe("G01 diagnostic rows through the notebook POST", () => {
     expect(saved).not.toMatch(wrongRow);
     expect(saved).not.toContain('"kind":"citation"');
   });
+
+  it("withholds a lamp meaning printed on one page and cited to another, semantic check off (#6430 R10 F1)", async () => {
+    vi.stubEnv("NOTEBOOK_SEMANTIC_CHECK", "0");
+    try {
+      expect(semanticCheckEnabled()).toBe(false);
+      const mk = (content: string, page: number) => ({ ...OWN, sourcePage: page, tableModels: null, content, pageChunkOrder: 0 });
+      const bus = mk("RUN | ERR | Description\nOn | Flashing | Communication fault on bus.", 2);
+      const net = mk("RUN | ERR | Description\nOn | Flashing | Communication timeout on network.", 3);
+      const ask = "SCY ERR blinking, what does it mean?";
+      for (const [answer, held] of [
+        ["This indicates a communication timeout on network [1].", /timeout on network/i],
+        ["This indicates a communication fault on bus [2].", /fault on bus/i],
+      ] as const) {
+        vi.clearAllMocks();
+        retrievalReports(null, [bus, net]);
+        const attrs = await gateAttrs(ask, answer, (stream) => expect(stream).not.toMatch(held));
+        expect(attrs["mira.answer_gate.reason"], answer).toBe("unsupported-specificity:diagnostic-row");
+        expect(JSON.stringify(domainMock.recordTurn.mock.calls), answer).not.toMatch(held);
+      }
+      // Control: each meaning under the page that prints it is served and saved with that page.
+      for (const [answer, kept, page] of [
+        ["This indicates a communication fault on bus [1].", "communication fault on bus", 2],
+        ["This indicates a communication timeout on network [2].", "communication timeout on network", 3],
+      ] as const) {
+        vi.clearAllMocks();
+        retrievalReports(null, [bus, net]);
+        const attrs = await gateAttrs(ask, answer, (stream) => expect(stream).toContain(kept));
+        expect(attrs["mira.answer_gate.reason"], answer).not.toBe("unsupported-specificity:diagnostic-row");
+        expect(domainMock.recordTurn).toHaveBeenCalledWith(TENANT_A, NB, expect.objectContaining({
+          answerStatus: "answered",
+          answerText: expect.stringContaining(kept),
+          evidence: expect.arrayContaining([expect.objectContaining({ docId: DOC_A, page })]),
+        }));
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("withholds a prerequisite that gains an alternative from the selected row, semantic check off (#6430 R10 F2)", async () => {
+    vi.stubEnv("NOTEBOOK_SEMANTIC_CHECK", "0");
+    try {
+      expect(semanticCheckEnabled()).toBe(false);
+      const table = { ...OWN, sourcePage: 2, tableModels: null, content: [
+        "F003 Power Loss Check the input fuses.",
+        "F004 UnderVoltage Check the output voltage with power restored.",
+        "F005 OverVoltage Extend deceleration time.",
+      ].join("\n") };
+      const rule = { ...table, content: "Check the output voltage only after isolating power." };
+      const ask = "PowerFlex 525 F004, what should I check?";
+      for (const answer of [
+        "Check the output voltage only after isolating power or with power restored [1].",
+        "Check the output voltage only after isolating power and with power restored [1].",
+        "Check the output voltage with power restored or only after isolating power [1].",
+        "Either with power restored, or only after isolating power, check the output voltage [1].",
+      ]) {
+        vi.clearAllMocks();
+        retrievalReports(null, [table, rule]);
+        const attrs = await gateAttrs(ask, answer, (stream) => expect(stream, answer).not.toMatch(/power restored/i));
+        expect(attrs["mira.answer_gate.reason"], answer).toBe("unsupported-specificity:diagnostic-row");
+        expect(JSON.stringify(domainMock.recordTurn.mock.calls), answer).not.toMatch(/power restored/i);
+      }
+      // Control: the rule as printed, bare or attributed, is served and saved.
+      for (const answer of [
+        "Check the output voltage only after isolating power [1].",
+        "The manual states: check the output voltage only after isolating power [1].",
+        "After isolating power, check the output voltage [1].",
+      ]) {
+        vi.clearAllMocks();
+        retrievalReports(null, [table, rule]);
+        const attrs = await gateAttrs(ask, answer, (stream) => expect(stream, answer).toMatch(/isolating power/i));
+        expect(attrs["mira.answer_gate.reason"], answer).not.toBe("unsupported-specificity:diagnostic-row");
+        expect(domainMock.recordTurn).toHaveBeenCalledWith(TENANT_A, NB, expect.objectContaining({ answerStatus: "answered" }));
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("the real cited-page read brings the applicable warning to the row check, whichever is stored first (#6430 R10 F3)", async () => {
+    const table = { ...OWN, sourcePage: 2, tableModels: null, content: [
+      "F003 Power Loss Check the input fuses.",
+      "F004 UnderVoltage Monitor incoming AC line voltage.",
+      "F005 OverVoltage Extend deceleration time.",
+    ].join("\n") };
+    const procedure = { ...table, content: "F004 troubleshooting\nCheck the input fuses." };
+    const actualRag = await vi.importActual<typeof import("@/lib/manual-rag")>("@/lib/manual-rag");
+    const stored = (n: number, content: string) => ({
+      id: `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`, doc_id: table.docId, source_url: table.sourceUrl, page: 2,
+      page_chunk_order: String(n + 10), content,
+    });
+    type Stored = ReturnType<typeof stored>;
+    const db = (rows: Stored[], fail = false) => ({
+      query: vi.fn(async (sql: string, params: unknown[]) => {
+        if (/SET LOCAL/.test(sql)) return { rows: [] };
+        if (fail) throw new Error("canceling statement due to statement timeout");
+        const pattern = new RegExp(String(params[4]), "i");
+        return { rows: rows.filter((r) => pattern.test(r.content)) };
+      }),
+    });
+    const run = async (rows: Stored[], check: (stream: string) => void, fail = false) => {
+      vi.clearAllMocks();
+      retrievalReports(null, [table, procedure]);
+      const client = db(rows, fail);
+      ragMock.retrieveCitedPageChunks.mockImplementationOnce((async (_c: unknown, tenant: string, pages: never, opts: never) =>
+        actualRag.retrieveCitedPageChunks(client as never, tenant, pages, opts)) as never);
+      try {
+        const attrs = await gateAttrs("PowerFlex 525 F004, what should I check?", "Check the input fuses [1].", check);
+        // Precondition: the real reader ran its page query (or was made to fail on it).
+        expect(client.query.mock.calls.some(([sql]) => /content ~\* /.test(sql))).toBe(true);
+        return attrs;
+      } finally {
+        ragMock.retrieveCitedPageChunks.mockReset().mockResolvedValue([]);
+      }
+    };
+    const unrelated = "WARNING: Do not touch the heatsink while it is hot.";
+    const withheld = (stream: string) => expect(stream).not.toContain("Check the input fuses");
+    for (const applicable of ["WARNING: Do not check the input fuses.", "Never check the input fuses."]) {
+      for (const rows of [[stored(1, unrelated), stored(2, applicable)], [stored(1, applicable), stored(2, unrelated)]]) {
+        const attrs = await run(rows, withheld);
+        expect(attrs["mira.answer_gate.reason"], `${applicable} / ${rows[0].content}`).toBe("unsupported-specificity:diagnostic-row");
+        expect(domainMock.recordTurn).not.toHaveBeenCalledWith(TENANT_A, NB, expect.objectContaining({
+          answerText: expect.stringContaining("Check the input fuses"),
+        }));
+      }
+    }
+    // A read that fails leaves the step unverified: held, not served.
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const failed = await run([stored(1, unrelated)], withheld, true);
+    expect(failed["mira.answer_gate.reason"]).toBe("unsupported-specificity:diagnostic-row");
+
+    // Control: two warnings about something else, read to the end, leave the answer as it was.
+    const ok = await run([stored(1, unrelated), stored(2, "WARNING: Do not block the cooling vents.")], (stream) => {
+      expect(stream).toContain("Check the input fuses");
+    });
+    expect(ok["mira.answer_gate.reason"]).not.toBe("unsupported-specificity:diagnostic-row");
+    expect(domainMock.recordTurn).toHaveBeenCalledWith(TENANT_A, NB, expect.objectContaining({
+      answerStatus: "answered",
+      answerText: expect.stringContaining("Check the input fuses"),
+    }));
+  });
+
+  it("serves a lamp meaning printed as a prose sentence that names the lamp and state (#6430 R10 F4)", async () => {
+    const mk = (content: string) => ({ ...OWN, sourcePage: 2, tableModels: null, content, pageChunkOrder: 0 });
+    const ask = "SCY ERR blinking, what does it mean?";
+    vi.clearAllMocks();
+    retrievalReports(null, [mk("Status indicators\nThe ERR lamp flashes when the bus is down.\nThe RUN lamp is on during normal operation.")]);
+    const attrs = await gateAttrs(ask, "The ERR lamp flashes when the bus is down [1].", (stream) => expect(stream).toContain("bus is down"));
+    expect(attrs["mira.answer_gate.reason"]).not.toBe("unsupported-specificity:diagnostic-row");
+    expect(domainMock.recordTurn).toHaveBeenCalledWith(TENANT_A, NB, expect.objectContaining({
+      answerStatus: "answered",
+      answerText: expect.stringContaining("bus is down"),
+      evidence: expect.arrayContaining([expect.objectContaining({ docId: DOC_A, page: 2 })]),
+    }));
+    // Controls: a headerless table fragment, a sentence about another lamp, and a negated one stay withheld.
+    for (const [content, answer, held] of [
+      ["Status indicators\nOn | Flashing | Network traffic.", "This indicates network traffic [1].", /network traffic/i],
+      ["Status indicators\nThe COM lamp flashes when the bus is down.", "The ERR lamp flashes when the bus is down [1].", /bus is down/i],
+      ["Status indicators\nThe ERR lamp does not flash when the bus is down.", "The ERR lamp flashes when the bus is down [1].", /bus is down/i],
+      ["Status indicators\nThe ERR lamp flashing does not mean the bus is down.", "The ERR lamp flashing means the bus is down [1].", /bus is down/i],
+      ["Status indicators\nState | ERR flashing | Network traffic.", "This indicates network traffic [1].", /network traffic/i],
+    ] as const) {
+      vi.clearAllMocks();
+      retrievalReports(null, [mk(content)]);
+      await gateAttrs(ask, answer, (stream) => expect(stream, content).not.toMatch(held));
+      expect(JSON.stringify(domainMock.recordTurn.mock.calls), content).not.toMatch(held);
+    }
+  });
 });

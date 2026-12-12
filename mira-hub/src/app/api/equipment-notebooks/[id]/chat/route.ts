@@ -267,6 +267,7 @@ import {
   libraryIsForTurnsMachine,
   type LibraryNotForAsk,
   retrieveCitedPageChunks,
+  type CitedPageRestrictionRead,
   retrieveNodeChunks,
   type AdmittedCover,
   type ManualChunk,
@@ -6386,6 +6387,7 @@ async function handleChatTurn(
       // below. Read here, before the commit point, so the tail after it stays synchronous.
       // Fail-open: a failed read only means the notice is decided from the retrieved chunks.
       let citedPageChunks: Awaited<ReturnType<typeof retrieveCitedPageChunks>> = [];
+      const restrictionRead: CitedPageRestrictionRead = { chunks: [], incomplete: false };
       const citedPages =
         !notebookRetrieval || !docGrounded || !served || refused || outputRejected
           ? []
@@ -6393,9 +6395,10 @@ async function handleChatTurn(
       if (citedPages.length > 0) {
         try {
           citedPageChunks = await withTenantContext(ctx.tenantId, (c) =>
-            retrieveCitedPageChunks(c, ctx.tenantId, citedPages, { approvedSourceDocIds: docIds }),
+            retrieveCitedPageChunks(c, ctx.tenantId, citedPages, { approvedSourceDocIds: docIds, restrictions: restrictionRead }),
           );
         } catch (err) {
+          restrictionRead.incomplete = true;
           console.warn("[notebook-chat] cited-page read failed (notice from retrieved chunks only):", err instanceof Error ? err.message : err);
         }
       }
@@ -6407,10 +6410,20 @@ async function handleChatTurn(
       // Only a turn whose diagnostic rows were selected is judged again: its draft is held until
       // validation (`gate` above), so nothing has been released. Any other turn may already have
       // streamed its prose, and recovered chunks never start a row check it did not have.
-      const recoveredChunks = citedPageChunks.filter((c) =>
-        !rawChunks.some((r) => r.sourceUrl === c.sourceUrl && r.sourcePage === c.sourcePage && r.content.trim() === c.content.trim()));
-      if (recoveredChunks.length > 0 && !outputRejected && chunks !== rawChunks &&
-        diagnosticRowSupportGaps(draftBeforeBanner, [...rawChunks, ...recoveredChunks], chunks, message).length > 0) {
+      // #6430 R10 F3: judged with EVERY restriction-candidate chunk the read saw on the cited
+      // pages, not only the one chunk chosen for the notice: the first warning in storage order
+      // may be about another task and the one after it about this step. A read that could not
+      // finish (deadline, cap, error) leaves the step unverified, and an unverified diagnostic
+      // step is held like a contradicted one.
+      const seenRecovered = new Set<string>();
+      const recoveredChunks = [...citedPageChunks, ...restrictionRead.chunks].filter((c) => {
+        const id = `${c.sourceUrl}\u0000${c.sourcePage}\u0000${c.content.trim()}`;
+        if (seenRecovered.has(id)) return false;
+        seenRecovered.add(id);
+        return !rawChunks.some((r) => r.sourceUrl === c.sourceUrl && r.sourcePage === c.sourcePage && r.content.trim() === c.content.trim());
+      });
+      if (!outputRejected && chunks !== rawChunks && (restrictionRead.incomplete || (recoveredChunks.length > 0 &&
+        diagnosticRowSupportGaps(draftBeforeBanner, [...rawChunks, ...recoveredChunks], chunks, message).length > 0))) {
         outputRejected = { kind: "unsupported_specificity", violation: "unsupported-specificity:diagnostic-row" };
         answerText = specificityFallback(null, { manualSearchRunning: fallbackSearchRunning });
         if (flagBanner) answerText = `${flagBanner}\n\n${answerText}`;
