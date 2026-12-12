@@ -1,6 +1,6 @@
 /**
  * Fail-open cached reader and HTML banner renderer for live OEM technical
- * bulletins, recalls, and ICS advisories (`oem_bulletins`, migration 122).
+ * bulletins, recalls, and ICS advisories (`oem_bulletins`, migration 123).
  *
  * Design contract (Equipment Intelligence Handoff Plan — Lane 2 / PR 5C-2):
  *   - Read-only consumer of the shared `oem_bulletins` table.
@@ -108,14 +108,21 @@ export function getBulletinCacheSize(): number {
   return bulletinCache.size;
 }
 
-/** Validate that a URL is strictly an `https://` URL with a non-empty host. */
+/** Validate that a URL is strictly an `https://` URL with a non-empty host and no userinfo. */
 export function sanitizeHttpsUrl(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim();
   if (!trimmed || /[\u0000-\u001F\u007F\s]/.test(trimmed)) return null;
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol !== "https:" || !parsed.hostname) return null;
+    if (
+      parsed.protocol !== "https:" ||
+      !parsed.hostname ||
+      parsed.username ||
+      parsed.password
+    ) {
+      return null;
+    }
     return parsed.toString();
   } catch {
     return null;
@@ -259,7 +266,7 @@ async function defaultNeonQuery(
       published_at
     FROM oem_bulletins
     WHERE is_active = TRUE
-      AND ${slug} = ANY(matched_slugs)
+      AND matched_slugs @> ARRAY[${slug}]::text[]
     ORDER BY published_at DESC, bulletin_id ASC
     LIMIT ${limit}
   `;
@@ -364,7 +371,9 @@ export function latestBulletinDate(
 }
 
 function formatFeedLabel(sourceFeed: string): string {
-  return FEED_LABELS[sourceFeed] ?? sourceFeed;
+  return Object.hasOwn(FEED_LABELS, sourceFeed)
+    ? FEED_LABELS[sourceFeed]
+    : sourceFeed;
 }
 
 /**
@@ -401,8 +410,9 @@ export function renderBulletinBannerHtml(
   const listHtml = safeItems
     .map((item) => {
       const dateStr = item.publishedAt.slice(0, 10);
-      const typeLabel =
-        ADVISORY_TYPE_LABELS[item.advisoryType] ?? "SECURITY ADVISORY";
+      const typeLabel = Object.hasOwn(ADVISORY_TYPE_LABELS, item.advisoryType)
+        ? ADVISORY_TYPE_LABELS[item.advisoryType]
+        : "SECURITY ADVISORY";
       const sourceLabel = escapeHtml(formatFeedLabel(item.sourceFeed));
       const severityAttr = escapeHtml(item.severity);
       const titleHtml = escapeHtml(item.title);

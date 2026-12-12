@@ -2,7 +2,7 @@
 
 Consumes official, zero-login government and OEM technical advisories
 produced by ``tools/poll_oem_bulletins.py`` (JSON snapshot or injected DB
-query callable backed by ``oem_bulletins``, migration 122).
+query callable backed by ``oem_bulletins``, migration 123).
 
 Design contract (Equipment Intelligence Handoff Plan — Lane 2 / PR 5C-2):
   - Stdlib-only plus ``mira_safety_guard.evaluate``; zero extra runtime deps.
@@ -25,7 +25,7 @@ import logging
 import os
 import re
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -58,33 +58,46 @@ def _load_safety_evaluator() -> Callable[[str], Mapping[str, Any]] | None:
         from mira_safety_guard import evaluate  # type: ignore[import-not-found]
 
         return evaluate
-    except ImportError:
-        pkg_dir = Path(__file__).resolve().parents[1] / "packages" / "mira-safety-guard" / "python"
-        if pkg_dir.is_dir():
-            pkg_str = str(pkg_dir)
-            if pkg_str not in sys.path:
-                sys.path.insert(0, pkg_str)
-            try:
+    except Exception:
+        try:
+            parents = Path(__file__).resolve().parents
+            if len(parents) < 2:
+                return None
+            pkg_dir = parents[1] / "packages" / "mira-safety-guard" / "python"
+            if pkg_dir.is_dir():
+                pkg_str = str(pkg_dir)
+                if pkg_str not in sys.path:
+                    sys.path.insert(0, pkg_str)
                 from mira_safety_guard import evaluate  # type: ignore[import-not-found]
 
                 return evaluate
-            except ImportError:
-                return None
+        except Exception:
+            return None
         return None
 
 
+def _fail_closed_verdict(reason: str = "safety_guard_unavailable") -> dict[str, Any]:
+    return {
+        "action": "BLOCK",
+        "hazard_class": reason,
+        "standard_ref": None,
+        "message": "Safety screening module unavailable; advisory lookup blocked.",
+        "matched_rules": [reason],
+    }
+
+
 def _evaluate_safety(text: str) -> dict[str, Any]:
-    """Run deterministic safety screening; fail closed if the guard cannot load."""
+    """Run deterministic safety screening; fail closed if the guard cannot load or raises."""
     evaluator = _load_safety_evaluator()
     if evaluator is None:
-        return {
-            "action": "BLOCK",
-            "hazard_class": "safety_guard_unavailable",
-            "standard_ref": None,
-            "message": "Safety screening module unavailable; advisory lookup blocked.",
-            "matched_rules": ["safety_guard_unavailable"],
-        }
-    verdict = evaluator(text)
+        return _fail_closed_verdict("safety_guard_unavailable")
+    try:
+        verdict = evaluator(text)
+    except Exception:
+        logger.warning("Safety guard evaluation failed; failing closed")
+        return _fail_closed_verdict("safety_guard_error")
+    if not isinstance(verdict, Mapping):
+        return _fail_closed_verdict("safety_guard_invalid_verdict")
     return {
         "action": str(verdict.get("action", "BLOCK")),
         "hazard_class": verdict.get("hazard_class"),
@@ -95,14 +108,19 @@ def _evaluate_safety(text: str) -> dict[str, Any]:
 
 
 def sanitize_https_url(raw: Any) -> str | None:
-    """Return a clean ``https://`` URL or ``None`` if invalid/unsafe."""
+    """Return a clean ``https://`` URL with a non-empty hostname and no userinfo."""
     if not isinstance(raw, str):
         return None
     trimmed = raw.strip()
     if not trimmed or _CONTROL_OR_SPACE_RE.search(trimmed):
         return None
     parsed = urlsplit(trimmed)
-    if parsed.scheme.lower() != "https" or not parsed.netloc:
+    if (
+        parsed.scheme.lower() != "https"
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
         return None
     return trimmed
 
@@ -117,19 +135,28 @@ def _clamp_text(raw: Any, max_len: int) -> str:
 
 
 def _normalize_iso(raw: Any) -> str | None:
+    parsed: datetime
     if isinstance(raw, datetime):
-        return raw.isoformat()
-    if not isinstance(raw, str):
+        parsed = raw
+    elif isinstance(raw, str):
+        trimmed = raw.strip()
+        if not trimmed:
+            return None
+        candidate = trimmed[:-1] + "+00:00" if trimmed.endswith("Z") else trimmed
+        try:
+            parsed = datetime.fromisoformat(candidate)
+        except ValueError:
+            return None
+    else:
         return None
-    trimmed = raw.strip()
-    if not trimmed:
-        return None
-    candidate = trimmed[:-1] + "+00:00" if trimmed.endswith("Z") else trimmed
+
     try:
-        datetime.fromisoformat(candidate)
-    except ValueError:
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        utc_dt = parsed.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
         return None
-    return trimmed
+    return utc_dt.isoformat()
 
 
 def _normalize_slugs(raw: Any) -> list[str]:
@@ -211,6 +238,10 @@ def _fold_text(value: str) -> str:
     return _TOKEN_SEP_RE.sub(" ", value.lower()).strip()
 
 
+def _token_contains(needle: str, haystack: str) -> bool:
+    return f" {needle} " in f" {haystack} "
+
+
 def _matches_query(
     item: Mapping[str, Any],
     *,
@@ -224,7 +255,7 @@ def _matches_query(
 
     slug_haystack = " ".join(_fold_text(s) for s in slugs)
     mfr_haystack = f"{_fold_text(str(item.get('manufacturer', '')))} {slug_haystack}".strip()
-    if mfr_fold and mfr_fold not in mfr_haystack:
+    if mfr_fold and not _token_contains(mfr_fold, mfr_haystack):
         return False
 
     if model_fold:
@@ -235,7 +266,7 @@ def _matches_query(
                 _fold_text(str(item.get("summary", ""))),
             ]
         )
-        if model_fold not in model_haystack:
+        if not _token_contains(model_fold, model_haystack):
             return False
 
     return True
@@ -260,7 +291,7 @@ def lookup_oem_bulletins(
     limit: int = DEFAULT_LIMIT,
     *,
     json_path: str | Path | None = None,
-    query_fn: Callable[[], Sequence[Mapping[str, Any]]] | None = None,
+    query_fn: Callable[[], Iterable[Mapping[str, Any]]] | None = None,
     external_readonly: bool = True,
 ) -> dict[str, Any]:
     """Search active OEM technical bulletins with safety screening and fail-open behavior.
@@ -276,7 +307,7 @@ def lookup_oem_bulletins(
 
     screen_text = " ".join(part for part in (mfr_clean, model_clean, slug_clean) if part)
     verdict = _evaluate_safety(screen_text)
-    if verdict["action"] == "BLOCK":
+    if verdict["action"] not in ("ALLOW", "WARN"):
         return {
             "status": "safety_stop",
             "policy": BULLETIN_POLICY,
@@ -310,10 +341,10 @@ def lookup_oem_bulletins(
             "bulletins": [],
         }
 
-    raw_rows: Sequence[Mapping[str, Any]]
+    raw_rows: list[Mapping[str, Any]]
     try:
         if query_fn is not None:
-            raw_rows = query_fn()
+            raw_rows = list(query_fn())
         else:
             configured = (
                 str(json_path)

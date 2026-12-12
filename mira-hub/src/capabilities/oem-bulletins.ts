@@ -1,6 +1,6 @@
 /**
  * Fail-open OEM technical bulletin lookup and MIRA chat advisory card
- * formatter (`oem_bulletins`, migration 122).
+ * formatter (`oem_bulletins`, migration 123).
  *
  * Design contract (Equipment Intelligence Handoff Plan — Lane 2 / PR 5C-2):
  *   - Read-only advisory surface: never blocks a technician's MIRA turn,
@@ -122,14 +122,21 @@ export function getHubBulletinCacheSize(): number {
   return hubBulletinCache.size;
 }
 
-/** Validate that an official bulletin URL is strictly `https://` with a non-empty host. */
+/** Validate that an official bulletin URL is strictly `https://` with a non-empty host and no userinfo. */
 export function sanitizeHubBulletinUrl(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim();
   if (!trimmed || /[\u0000-\u001F\u007F\s]/.test(trimmed)) return null;
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol !== "https:" || !parsed.hostname) return null;
+    if (
+      parsed.protocol !== "https:" ||
+      !parsed.hostname ||
+      parsed.username ||
+      parsed.password
+    ) {
+      return null;
+    }
     return parsed.toString();
   } catch {
     return null;
@@ -144,7 +151,18 @@ function clampText(raw: unknown, maxLen: number): string {
 }
 
 function escapeMarkdownText(input: string): string {
-  return input.replace(/([\\[\]()*_`])/g, "\\$1");
+  return input
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/([\\[\]()*_`<>#~!|])/g, "\\$1");
+}
+
+function escapeMarkdownHref(url: string): string {
+  return url
+    .replace(/\(/g, "%28")
+    .replace(/\)/g, "%29")
+    .replace(/</g, "%3C")
+    .replace(/>/g, "%3E");
 }
 
 function normalizeIsoTimestamp(raw: unknown): string | null {
@@ -260,7 +278,7 @@ async function defaultPoolQuery(
        published_at
      FROM oem_bulletins
      WHERE is_active = TRUE
-       AND $1 = ANY(matched_slugs)
+       AND matched_slugs @> ARRAY[$1]::text[]
      ORDER BY published_at DESC, bulletin_id ASC
      LIMIT $2`,
     [slug, limit]
@@ -394,8 +412,11 @@ export function formatBulletinWarningCard(
   const bulletLines = cardItems.map((item) => {
     const dateStr = item.publishedAt.slice(0, 10);
     const titleSafe = escapeMarkdownText(item.title);
-    const tag = `${item.advisoryType.toUpperCase()} · ${item.severity.toUpperCase()} · ${dateStr}`;
-    return `- **${tag}** — [${titleSafe}](${item.officialUrl})`;
+    const hrefSafe = escapeMarkdownHref(item.officialUrl);
+    const tagSafe = escapeMarkdownText(
+      `${item.advisoryType.toUpperCase()} · ${item.severity.toUpperCase()} · ${dateStr}`
+    );
+    return `- **${tagSafe}** — [${titleSafe}](${hrefSafe})`;
   });
 
   const markdown = [

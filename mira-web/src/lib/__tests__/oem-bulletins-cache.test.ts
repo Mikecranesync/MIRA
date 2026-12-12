@@ -44,6 +44,8 @@ describe("sanitizeHttpsUrl", () => {
     expect(sanitizeHttpsUrl("javascript:alert(1)")).toBeNull();
     expect(sanitizeHttpsUrl("data:text/html,<script>alert(1)</script>")).toBeNull();
     expect(sanitizeHttpsUrl("https://evil.test/foo bar")).toBeNull();
+    expect(sanitizeHttpsUrl("https://www.cisa.gov@evil.test/advisory")).toBeNull();
+    expect(sanitizeHttpsUrl("https://user:pass@www.cisa.gov/advisory")).toBeNull();
     expect(sanitizeHttpsUrl("")).toBeNull();
     expect(sanitizeHttpsUrl(null)).toBeNull();
   });
@@ -213,7 +215,7 @@ describe("renderBulletinBannerHtml", () => {
       advisoryType: "recall",
       severity: "critical",
       manufacturer: "Square D",
-      matchedSlugs: ["schneider-atv320"],
+      matchedSlugs: ["schneider-altivar-atv320"],
       title: 'Thermal trip recall <script>alert("xss")</script>',
       summary: 'Inspect panel <img src=x onerror=alert(1)> per notice.',
       officialUrl: "https://www.cpsc.gov/Recalls/2026/example-breaker-recall",
@@ -229,5 +231,25 @@ describe("renderBulletinBannerHtml", () => {
     expect(html).not.toContain("<script>");
     expect(html).not.toContain("<img ");
     expect(html).toContain("&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;");
+  });
+
+  test("handles prototype keys like toString/constructor safely without throwing", () => {
+    const protoItem = {
+      bulletinId: "proto-1",
+      sourceFeed: "toString",
+      externalId: "x",
+      advisoryType: "constructor",
+      severity: "info",
+      manufacturer: "Siemens",
+      matchedSlugs: ["siemens-s7-1200"],
+      title: "Prototype key safety test",
+      summary: "Summary text.",
+      officialUrl: "https://cert-portal.siemens.com/productcert/html/ssa-1.html",
+      publishedAt: "2026-12-10T00:00:00.000Z",
+    } as unknown as OemBulletin;
+
+    const html = renderBulletinBannerHtml([protoItem], "Siemens S7-1200");
+    expect(html).toContain("SECURITY ADVISORY");
+    expect(html).toContain("toString");
   });
 });

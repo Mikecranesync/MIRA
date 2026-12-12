@@ -38,6 +38,7 @@ describe("mira-hub OEM bulletins capability", () => {
       )
     ).toBe("https://cert-portal.siemens.com/productcert/html/ssa-625789.html");
     expect(sanitizeHubBulletinUrl("http://cert-portal.siemens.com/ssa")).toBeNull();
+    expect(sanitizeHubBulletinUrl("https://cert-portal.siemens.com@evil.test/ssa")).toBeNull();
     expect(sanitizeHubBulletinUrl("javascript:alert(1)")).toBeNull();
   });
 
@@ -139,7 +140,7 @@ describe("mira-hub OEM bulletins capability", () => {
       advisoryType: "recall",
       severity: "critical",
       manufacturer: "Square D",
-      matchedSlugs: ["schneider-atv320"],
+      matchedSlugs: ["schneider-altivar-atv320"],
       title: "Square D Breaker Recall [Thermal Hazard](https://evil.example)",
       summary: "Check date code on breaker label per official CPSC recall notice.",
       officialUrl: "https://www.cpsc.gov/Recalls/2026/square-d-example",
@@ -167,5 +168,35 @@ describe("mira-hub OEM bulletins capability", () => {
     expect(card?.markdown).toContain("https://www.cpsc.gov/Recalls/2026/square-d-example");
     // Injected markdown link brackets/parens inside title must be escaped
     expect(card?.markdown).toContain("\\[Thermal Hazard\\]\\(https://evil.example\\)");
+  });
+
+  it("blocks Markdown URL paren breakout, autolink injection, and newline blockquote breakout", () => {
+    const hostile: HubOemBulletin = {
+      bulletinId: "md-1",
+      sourceFeed: "cisa_ics",
+      externalId: "x",
+      advisoryType: "security_advisory",
+      severity: "high",
+      manufacturer: "Siemens",
+      matchedSlugs: ["siemens-s7-1200"],
+      title: "Line 1\n# Injected Heading\n> fake quote",
+      summary: "Summary",
+      officialUrl: "https://www.cisa.gov/advisory)![tracker](https://evil.test/x",
+      publishedAt: "2026-12-10T00:00:00.000Z",
+    };
+
+    const card = formatBulletinWarningCard(
+      [hostile],
+      "Drive <https://evil.test>"
+    );
+    expect(card).not.toBeNull();
+    // Autolink angle brackets in headline must be escaped
+    expect(card?.markdown).toContain("\\<https://evil.test\\>");
+    expect(card?.markdown).not.toContain("<https://evil.test>");
+    // URL parentheses must be percent-encoded so link cannot break out into an image/link
+    expect(card?.markdown).toContain("%29![tracker]%28");
+    expect(card?.markdown).not.toContain(")![tracker](");
+    // Title newlines must be collapsed to a single line inside the blockquote
+    expect(card?.markdown.split("\n")).toHaveLength(3);
   });
 });

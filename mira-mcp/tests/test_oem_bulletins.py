@@ -185,3 +185,64 @@ def test_utc_newest_first_sorting_and_limit_clamping() -> None:
     assert res["total_matched"] == 2
     assert res["count"] == 1
     assert res["bulletins"][0]["bulletin_id"] == "newer-offset"
+
+
+def test_safety_guard_unavailable_and_unexpected_action_fail_closed(monkeypatch: Any) -> None:
+    called = False
+
+    def storage_probe() -> list[dict[str, Any]]:
+        nonlocal called
+        called = True
+        return SAMPLE_BULLETINS
+
+    monkeypatch.setattr(store, "_load_safety_evaluator", lambda: None)
+    res_missing = store.lookup_oem_bulletins(manufacturer="Siemens", query_fn=storage_probe)
+    assert called is False
+    assert res_missing["status"] == "safety_stop"
+    assert res_missing["safety_verdict"]["hazard_class"] == "safety_guard_unavailable"
+
+    monkeypatch.setattr(store, "_load_safety_evaluator", lambda: lambda _t: {"action": "UNKNOWN"})
+    res_weird = store.lookup_oem_bulletins(manufacturer="Siemens", query_fn=storage_probe)
+    assert called is False
+    assert res_weird["status"] == "safety_stop"
+
+
+def test_failing_lazy_generator_and_extreme_timestamp_fail_open_cleanly() -> None:
+    def failing_iter() -> Any:
+        yield SAMPLE_BULLETINS[1]
+        raise RuntimeError("cursor dropped on postgresql://secret@neon.internal/db")
+
+    res_fail = store.lookup_oem_bulletins(
+        manufacturer="Siemens",
+        query_fn=failing_iter,
+        external_readonly=True,
+    )
+    assert res_fail["status"] == "unavailable"
+    assert "secret" not in json.dumps(res_fail)
+
+    overflow_row = {
+        **SAMPLE_BULLETINS[1],
+        "bulletin_id": "overflow-ts",
+        "published_at": "9999-12-31T23:59:59-05:00",
+    }
+    res_ts = store.lookup_oem_bulletins(
+        manufacturer="Siemens",
+        query_fn=lambda: [overflow_row, SAMPLE_BULLETINS[1]],
+    )
+    assert res_ts["status"] == "ok"
+    assert [b["bulletin_id"] for b in res_ts["bulletins"]] == ["0ba025de480eddb7671337aab2c37c44"]
+
+
+def test_userinfo_url_rejected_and_whole_token_matching_prevents_gs1_gs10_collision() -> None:
+    assert store.sanitize_https_url("https://www.cisa.gov@evil.test/advisory") is None
+    assert store.sanitize_https_url("https://user:pass@www.cisa.gov/advisory") is None
+
+    gs10_row = {
+        **SAMPLE_BULLETINS[1],
+        "bulletin_id": "gs10-row",
+        "manufacturer": "AutomationDirect",
+        "matched_slugs": ["durapulse-gs10"],
+        "title": "DURApulse GS10 firmware note",
+    }
+    assert store.lookup_oem_bulletins(model="GS1", query_fn=lambda: [gs10_row])["count"] == 0
+    assert store.lookup_oem_bulletins(model="GS10", query_fn=lambda: [gs10_row])["count"] == 1
