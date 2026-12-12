@@ -137,7 +137,7 @@ components:
     required: true
     expected:
       # The highest-numbered migration this release expects applied.
-      level: "120_shift_passdown_evidence.sql"
+      level: "123_oem_bulletins.sql"
     probe:
       kind: none
       why: >-

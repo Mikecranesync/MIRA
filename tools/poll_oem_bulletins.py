@@ -8,7 +8,8 @@ Follows ``docs/drive-commander/runbook-rss-product-update-adapter.md``:
   - Strict equipment-identity matcher requiring explicit OEM + model-family tokens
     (zero fuzzy guessing, zero consumer-product false positives).
   - Safe by default (``--dry-run``): prints/writes matched advisory proof JSON without
-    touching NeonDB unless ``--write-neon`` is explicitly passed.
+    touching NeonDB unless ``--write-neon`` is explicitly passed. Write mode requires
+    migration ``123_oem_bulletins.sql``.
 
 Usage:
     # Live read-only dry-run proof (0 DB writes, $0 spend):

@@ -1,4 +1,4 @@
-"""Hermetic fixture tests for tools/poll_oem_bulletins.py and 122_oem_bulletins.sql."""
+"""Hermetic fixture tests for tools/poll_oem_bulletins.py and 123_oem_bulletins.sql."""
 
 from __future__ import annotations
 
@@ -114,13 +114,13 @@ def test_parse_cisa_siemens_and_cpsc_strict_equipment_matching():
     )
 
 
-def test_migration_122_exists_and_follows_expand_only_contract():
+def test_migration_123_exists_and_follows_expand_only_contract():
     repo_root = Path(__file__).resolve().parents[1]
-    mig = repo_root / "mira-hub/db/migrations/122_oem_bulletins.sql"
+    mig = repo_root / "mira-hub/db/migrations/123_oem_bulletins.sql"
     sql = mig.read_text(encoding="utf-8")
     assert "CREATE TABLE IF NOT EXISTS oem_bulletins" in sql
     assert "ROLLBACK-BEGIN" in sql and "ROLLBACK-END" in sql
     assert "GRANT SELECT ON oem_bulletins TO factorylm_app" in sql
     assert "SET LOCAL lock_timeout" in sql
     compat = (repo_root / "tools/migration_compat.txt").read_text(encoding="utf-8")
-    assert "mira-hub/db/migrations/122_oem_bulletins.sql" in compat
+    assert "mira-hub/db/migrations/123_oem_bulletins.sql" in compat
