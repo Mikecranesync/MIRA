@@ -23,14 +23,19 @@ import hashlib
 import json
 import os
 import re
+import runpy
 import sqlite3
 import sys
-from collections import defaultdict
-from dataclasses import dataclass
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
+CANONICAL_APPROVAL_SOURCE = "canonical_drive_pack_registry:extraction-bound-v1"
 SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$", re.IGNORECASE)
+MAX_BUILD_GENERATION = (1 << 63) - 1
 POSITIVE_INT_PAGE_RE = re.compile(r"^\s*[1-9][0-9]*\s*$")
 ELIGIBLE_PROVENANCE_TIERS = frozenset(
     {
@@ -53,7 +58,7 @@ TENANT_EXPORT_DENY_MARKERS = (
     "customer_kb",
 )
 ALLOWED_INVENTORY_KEYS = frozenset(
-    {"doc_ids", "min_manifests", "min_items", "min_concepts", "min_mappings"}
+    {"doc_ids", "min_manifests", "min_items", "min_concepts", "min_mappings", "min_items_by_doc"}
 )
 
 
@@ -63,6 +68,7 @@ class PackSnapshot:
     items: list[tuple[Any, ...]]
     concepts: list[tuple[Any, ...]]
     mappings: list[tuple[Any, ...]]
+    build_generation: int | None = None
 
 
 def _canonical_sha(raw: Any) -> str:
@@ -96,12 +102,85 @@ def is_public_oem_manifest(manifest: tuple[Any, ...]) -> bool:
     return True
 
 
-def filter_public_oem_snapshot(snapshot: PackSnapshot) -> tuple[PackSnapshot, dict[str, int]]:
+def _load_canonical_registry() -> dict[str, Any]:
+    registry = Path(__file__).resolve().parent / "drive-pack-extract" / "registry" / "registry.py"
+    return runpy.run_path(str(registry))["load_registry"]()
+
+
+def _public_source_descriptor(entry: dict[str, Any]) -> dict[str, str] | None:
+    """Resolve the independently curated locator, never an extractor-local filename."""
+    labels = set(entry["source_classification"])
+    if not {"official", "downloadable_pdf"} <= labels or labels & {
+        "unofficial",
+        "requires_login",
+        "metadata_only",
+        "update_advisory_only",
+    }:
+        return None
+    url = str(entry.get("source_url") or "").strip()
+    title = str(entry.get("manual_title") or "").strip()
+    publication = str(entry.get("publication") or "").strip()
+    revision = str(entry.get("revision") or "").strip()
+    try:
+        address = urlsplit(url)
+        usable_url = (
+            address.scheme == "https"
+            and address.hostname
+            and "." in address.hostname
+            and address.username is None
+            and address.password is None
+            and not any(character.isspace() for character in url)
+        )
+    except ValueError:
+        return None
+    if not usable_url or not title or not (publication or revision):
+        return None
+    return {
+        "kind": "public_oem_source",
+        "title": title,
+        "publication": publication,
+        "revision": revision,
+        "url": url,
+    }
+
+
+def _verified_public_sources(
+    snapshot: PackSnapshot, registry: dict[str, Any] | None
+) -> dict[str, dict[str, str]]:
+    """Allowlist only exact revisions reviewed for public OEM distribution."""
+    registry = _load_canonical_registry() if registry is None else registry
+    digests = compute_extraction_digests(snapshot)
+    manifests = {m[0]: m for m in snapshot.manifests if is_public_oem_manifest(m)}
+    verified: dict[str, dict[str, str]] = {}
+    for entry in registry["manuals"]:
+        binding = entry.get("oem_catalog")
+        if not isinstance(binding, dict) or binding.get("visibility") != "public_oem":
+            continue
+        doc = binding.get("doc_id")
+        manifest = manifests.get(doc)
+        if (
+            manifest is None
+            or _canonical_sha(entry.get("pdf_sha256")) != _canonical_sha(manifest[3])
+            or _canonical_sha(binding.get("extraction_sha256")) != digests[doc]
+        ):
+            continue
+        descriptor = _public_source_descriptor(entry)
+        if descriptor is not None:
+            if doc in verified:
+                raise ValueError(f"Ambiguous verified public OEM source for {doc!r}")
+            verified[doc] = descriptor
+    return verified
+
+
+def filter_public_oem_snapshot(
+    snapshot: PackSnapshot, *, registry: dict[str, Any] | None = None
+) -> tuple[PackSnapshot, dict[str, int]]:
     """Strip non-public / tenant-scoped manifests and cascade-remove dependent rows (F9/F14).
 
     Also canonicalizes `pdf_sha256`, `trust_tier`, and `provenance_tier`
     whitespace/casing so Python eligibility, SQL joins, and approvals agree (F14).
     """
+    public_sources = _verified_public_sources(snapshot, registry)
     kept_manifests: list[tuple[Any, ...]] = []
     excluded_manifests = 0
     for m in snapshot.manifests:
@@ -113,7 +192,7 @@ def filter_public_oem_snapshot(snapshot: PackSnapshot) -> tuple[PackSnapshot, di
             _canonical_tier(m[4]),
             str(m[5] or "").strip(),
         )
-        if is_public_oem_manifest(canon_m):
+        if canon_m[0] in public_sources:
             kept_manifests.append(canon_m)
         else:
             excluded_manifests += 1
@@ -169,7 +248,7 @@ def filter_public_oem_snapshot(snapshot: PackSnapshot) -> tuple[PackSnapshot, di
     kept_concepts = [
         (str(c[0] or "").strip(), str(c[1] or "").strip(), str(c[2] or "").strip())
         for c in snapshot.concepts
-        if not referenced_concepts or str(c[0] or "").strip() in referenced_concepts
+        if str(c[0] or "").strip() in referenced_concepts
     ]
 
     filtered = PackSnapshot(
@@ -177,6 +256,7 @@ def filter_public_oem_snapshot(snapshot: PackSnapshot) -> tuple[PackSnapshot, di
         items=kept_items,
         concepts=kept_concepts,
         mappings=kept_mappings,
+        build_generation=snapshot.build_generation,
     )
     return filtered, {
         "excluded_non_public_manifests": excluded_manifests,
@@ -276,6 +356,25 @@ def load_sqlite_snapshot(sqlite_path: Path) -> PackSnapshot:
     try:
         cur = conn.cursor()
         cur.execute("BEGIN DEFERRED")
+        build_generation = None
+        if cur.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'pack_metadata'"
+        ).fetchone():
+            generations = cur.execute(
+                "SELECT value FROM pack_metadata WHERE key = ? LIMIT 2", ("build_generation",)
+            ).fetchall()
+            if generations:
+                value = str(generations[0][0])
+                if (
+                    len(generations) != 1
+                    or not re.fullmatch(r"[1-9][0-9]{0,18}", value)
+                    or int(value) > MAX_BUILD_GENERATION
+                ):
+                    raise ValueError(
+                        "Invalid build_generation metadata: expected one positive BIGINT"
+                    )
+                build_generation = int(value)
+
         manifests = [
             (
                 str(r[0] or "").strip(),
@@ -348,6 +447,7 @@ def load_sqlite_snapshot(sqlite_path: Path) -> PackSnapshot:
         items=items,
         concepts=concepts,
         mappings=mappings,
+        build_generation=build_generation,
     )
 
 
@@ -364,6 +464,7 @@ class ExpectedInventory:
     min_items: int = 1
     min_concepts: int = 0
     min_mappings: int = 0
+    min_items_by_doc: dict[str, int] = field(default_factory=dict)
 
 
 def load_expected_inventory(inventory_path: Path) -> ExpectedInventory:
@@ -384,12 +485,18 @@ def load_expected_inventory(inventory_path: Path) -> ExpectedInventory:
     min_manifests = int(raw.get("min_manifests", len(doc_ids)))
     if min_manifests < len(doc_ids):
         raise ValueError("Expected inventory 'min_manifests' cannot be less than len(doc_ids)")
+    per_doc = raw.get("min_items_by_doc", {})
+    if not isinstance(per_doc, dict) or any(
+        doc not in doc_ids or type(count) is not int or count < 0 for doc, count in per_doc.items()
+    ):
+        raise ValueError("min_items_by_doc must map required doc_ids to non-negative integers")
     return ExpectedInventory(
         required_doc_ids=doc_ids,
         min_manifests=min_manifests,
         min_items=int(raw["min_items"]),
         min_concepts=max(0, int(raw.get("min_concepts", 0))),
         min_mappings=max(0, int(raw.get("min_mappings", 0))),
+        min_items_by_doc=per_doc,
     )
 
 
@@ -440,6 +547,16 @@ def validate_snapshot(
             raise ValueError(
                 f"Snapshot is missing expected doc_id(s): {', '.join(missing_docs[:10])}"
             )
+        item_counts = Counter(item[1] for item in snapshot.items)
+        missing_evidence = []
+        for doc in sorted(expected_inventory.required_doc_ids):
+            minimum = expected_inventory.min_items_by_doc.get(doc, 1)
+            if item_counts[doc] < minimum:
+                missing_evidence.append(f"{doc} ({item_counts[doc]} < {minimum})")
+        if missing_evidence:
+            raise ValueError(
+                f"Required documents have too few evidence items: {', '.join(missing_evidence[:10])}"
+            )
 
     for item in snapshot.items:
         if item[1] not in manifest_ids:
@@ -470,25 +587,11 @@ def _enforce_no_unintended_shrink(
     cur: Any,
     snapshot: PackSnapshot,
     *,
-    build_generation: int,
     allow_shrink: bool,
-    allow_rollback: bool = False,
     allow_remove_docs: frozenset[str] = frozenset(),
     expected_inventory: ExpectedInventory | None = None,
 ) -> None:
-    """Guard against stale generations (F10) and unintended catalog/mapping loss (F3/F5/F11/F13)."""
-    cur.execute("SELECT COALESCE(MAX(build_generation), 0) FROM oem_pack_manifests")
-    gen_row = cur.fetchone()
-    live_max_gen = int(gen_row[0] or 0) if gen_row else 0
-    if live_max_gen > 0 and not allow_rollback and build_generation <= live_max_gen:
-        raise ValueError(
-            f"Refusing stale build_generation {build_generation} <= live {live_max_gen}. "
-            "Pass --allow-rollback to authorize an intentional generation rollback."
-        )
-
-    if allow_shrink:
-        return
-
+    """Guard against unintended catalog and mapping loss."""
     cur.execute(
         """
         SELECT
@@ -504,10 +607,10 @@ def _enforce_no_unintended_shrink(
     live_manifests, live_items, live_concepts, live_mappings = (int(x or 0) for x in row)
     if live_manifests == 0 and live_items == 0:
         if expected_inventory is None:
-            raise ValueError(
-                "First publication to an empty catalog requires --expected-inventory "
-                "(or explicit --allow-shrink)."
-            )
+            raise ValueError("First publication to an empty catalog requires --expected-inventory.")
+        return
+
+    if allow_shrink:
         return
 
     cur.execute(
@@ -526,7 +629,7 @@ def _enforce_no_unintended_shrink(
     # F13: Subtract live rows belonging to explicitly removed documents from
     # aggregate baselines so `--allow-remove-doc DOC_B` works without disabling
     # coverage checks for retained documents.
-    allowed_removed_docs = allow_remove_docs & set(live_doc_counts)
+    allowed_removed_docs = (allow_remove_docs & set(live_doc_counts)) - incoming_doc_ids
     removed_manifest_baseline = len(allowed_removed_docs)
     removed_item_baseline = sum(live_doc_counts[d] for d in allowed_removed_docs)
 
@@ -543,14 +646,21 @@ def _enforce_no_unintended_shrink(
 
     incoming_doc_counts: dict[str, int] = defaultdict(int)
     incoming_entry_counts: dict[tuple[str, str, str, str], int] = defaultdict(int)
-    item_key_by_id: dict[int, tuple[str, str, str]] = {}
+    item_key_by_id: dict[int, tuple[str, ...]] = {}
     for item in snapshot.items:
         doc_id = str(item[1])
         kind = str(item[4]).strip().lower()
         code = str(item[5]).strip().lower()
         title = str(item[6]).strip().lower()
         incoming_doc_counts[doc_id] += 1
-        item_key_by_id[int(item[0])] = (kind, code, title)
+        item_key_by_id[int(item[0])] = (
+            kind,
+            code,
+            title,
+            str(item[8]).strip(),
+            str(item[9]).strip(),
+            str(item[7]),
+        )
         if code or title:
             incoming_entry_counts[(doc_id, kind, code, title)] += 1
 
@@ -561,9 +671,7 @@ def _enforce_no_unintended_shrink(
     shrunk_docs = sorted(
         doc_id
         for doc_id, live_cnt in live_doc_counts.items()
-        if doc_id in incoming_doc_ids
-        and doc_id not in allow_remove_docs
-        and incoming_doc_counts.get(doc_id, 0) < live_cnt
+        if doc_id in incoming_doc_ids and incoming_doc_counts.get(doc_id, 0) < live_cnt
     )
     if shrunk_docs:
         deficits.append(f"reduced item count for doc_id(s): {', '.join(shrunk_docs[:10])}")
@@ -586,7 +694,7 @@ def _enforce_no_unintended_shrink(
         code = str(r[2]).strip().lower()
         title = str(r[3]).strip().lower() if len(r) >= 4 else ""
         live_entry_cnt = int(r[4] or 1) if len(r) >= 5 else 1
-        if doc not in incoming_doc_ids or doc in allow_remove_docs:
+        if doc not in incoming_doc_ids:
             continue
         if incoming_entry_counts.get((doc, kind, code, title), 0) < live_entry_cnt:
             label = f"{doc}:{kind}:{code}:{title}" if title else f"{doc}:{kind}:{code}"
@@ -596,41 +704,35 @@ def _enforce_no_unintended_shrink(
         deficits.append(f"dropped evidence key(s): {', '.join(dropped_cov[:10])}")
 
     # F11: Verify retained documents do not silently lose cross-vendor concept mappings.
-    incoming_mapping_keys = {
-        (
-            str(m[2]),
-            str(m[1]).strip().lower(),
-            *item_key_by_id.get(
-                int(m[4]), ("", str(m[5]).strip().lower(), str(m[6]).strip().lower())
-            ),
-        )
+    incoming_mapping_counts = Counter(
+        (str(m[2]), str(m[1]).strip().lower(), *item_key_by_id[int(m[4])])
         for m in snapshot.mappings
-    }
+    )
     cur.execute(
         """
         SELECT m.doc_id, lower(btrim(m.concept_id)),
-               lower(i.kind), lower(btrim(i.code)), lower(btrim(i.title))
+               lower(i.kind), lower(btrim(i.code)), lower(btrim(i.title)),
+               btrim(i.pdf_page), btrim(i.printed_page), i.body
         FROM oem_concept_mappings m
         JOIN oem_pack_items i ON i.id = m.item_id
         """
     )
-    live_map_rows = cur.fetchall() if hasattr(cur, "fetchall") else []
-    dropped_mappings: list[str] = []
-    for r in live_map_rows or []:
-        if len(r) < 5:
-            continue
-        doc = str(r[0])
-        if doc not in incoming_doc_ids or doc in allow_remove_docs:
-            continue
-        key = (
-            doc,
-            str(r[1]).strip().lower(),
-            str(r[2]).strip().lower(),
-            str(r[3]).strip().lower(),
-            str(r[4]).strip().lower(),
+    live_mapping_counts = Counter(
+        (
+            str(row[0]),
+            *(str(value).strip().lower() for value in row[1:5]),
+            str(row[5]).strip(),
+            str(row[6]).strip(),
+            str(row[7]),
         )
-        if key not in incoming_mapping_keys:
-            dropped_mappings.append(f"{doc}:{key[1]}:{key[3]}")
+        for row in cur.fetchall()
+        if str(row[0]) in incoming_doc_ids
+    )
+    dropped_mappings = [
+        f"{key[0]}:{key[1]}:{key[3]}"
+        for key, count in live_mapping_counts.items()
+        if incoming_mapping_counts[key] < count
+    ]
     dropped_mappings.sort()
     if dropped_mappings:
         deficits.append(f"dropped concept mapping(s): {', '.join(dropped_mappings[:10])}")
@@ -647,32 +749,29 @@ def sync_snapshot_to_postgres(
     snapshot: PackSnapshot,
     dsn: str,
     *,
-    build_generation: int = 1,
+    build_generation: int | None = None,
     allow_shrink: bool = False,
     allow_rollback: bool = False,
     allow_remove_docs: frozenset[str] = frozenset(),
     expected_inventory: ExpectedInventory | None = None,
+    registry: dict[str, Any] | None = None,
     connect_fn: Any | None = None,
     execute_values_fn: Any | None = None,
 ) -> dict[str, int]:
     """Atomically reconcile a public OEM snapshot into Postgres in one transaction."""
-    if build_generation < 1:
-        raise ValueError("build_generation must be a positive integer")
+    source_generation = snapshot.build_generation
+    if type(source_generation) is not int or not 1 <= source_generation <= MAX_BUILD_GENERATION:
+        raise ValueError("Publishing requires valid SQLite pack build_generation metadata")
+    if build_generation is not None and build_generation != source_generation:
+        raise ValueError("Requested build_generation does not match SQLite pack metadata")
     validate_snapshot(snapshot, expected_inventory=expected_inventory)
-    extraction_digests = compute_extraction_digests(snapshot)
-    manifest_rows = [
-        (
-            str(m[0]).strip(),
-            str(m[1]).strip(),
-            str(m[2]).strip(),
-            _canonical_sha(m[3]),
-            extraction_digests[str(m[0])],
-            int(build_generation),
-            _canonical_tier(m[4]),
-            str(m[5]).strip(),
+    public_sources = _verified_public_sources(snapshot, registry)
+    unverified_docs = sorted({m[0] for m in snapshot.manifests} - public_sources.keys())
+    if unverified_docs:
+        raise ValueError(
+            f"Missing verified public OEM source for {', '.join(unverified_docs[:10])}"
         )
-        for m in snapshot.manifests
-    ]
+    extraction_digests = compute_extraction_digests(snapshot)
     canonical_items = [
         (
             int(i[0]),
@@ -720,15 +819,36 @@ def sync_snapshot_to_postgres(
         with conn:
             with conn.cursor() as cur:
                 cur.execute("SELECT pg_advisory_xact_lock(%s)", (OEM_PACK_SYNC_LOCK_KEY,))
+                cur.execute("SELECT COALESCE(MAX(build_generation), 0) FROM oem_pack_manifests")
+                gen_row = cur.fetchone()
+                live_max_gen = int(gen_row[0] or 0) if gen_row else 0
+                if not allow_rollback and source_generation <= live_max_gen:
+                    raise ValueError(
+                        f"Refusing stale build_generation {source_generation} <= live {live_max_gen}. "
+                        "Pass --allow-rollback to authorize an intentional generation rollback."
+                    )
+                # Preserve the publication high-water mark across authorized rollbacks.
+                publication_high_water = max(source_generation, live_max_gen)
                 _enforce_no_unintended_shrink(
                     cur,
                     snapshot,
-                    build_generation=build_generation,
                     allow_shrink=allow_shrink,
-                    allow_rollback=allow_rollback,
                     allow_remove_docs=allow_remove_docs,
                     expected_inventory=expected_inventory,
                 )
+                manifest_rows = [
+                    (
+                        str(m[0]).strip(),
+                        str(m[1]).strip(),
+                        str(m[2]).strip(),
+                        _canonical_sha(m[3]),
+                        extraction_digests[str(m[0])],
+                        publication_high_water,
+                        _canonical_tier(m[4]),
+                        json.dumps(public_sources[m[0]], sort_keys=True, separators=(",", ":")),
+                    )
+                    for m in snapshot.manifests
+                ]
                 cur.execute("DELETE FROM oem_concept_mappings")
                 cur.execute("DELETE FROM oem_canonical_concepts")
                 cur.execute("DELETE FROM oem_pack_items")
@@ -797,14 +917,18 @@ def sync_snapshot_to_postgres(
                       AND a.revoked_at IS NULL
                       AND btrim(a.canonical_pack_ref) <> ''
                       AND btrim(a.approved_by) <> ''
-                      AND btrim(a.approval_source) <> ''
+                      AND a.approval_source = %s
                     WHERE lower(p.trust_tier) = ANY(%s)
                       AND p.pdf_sha256 ~* '^[0-9a-f]{64}$'
                       AND p.extraction_sha256 ~* '^[0-9a-f]{64}$'
                       AND lower(i.provenance_tier) = ANY(%s)
                       AND i.pdf_page ~ '^\\s*[1-9][0-9]*\\s*$'
                     """,
-                    (sorted(ELIGIBLE_PROVENANCE_TIERS), sorted(ELIGIBLE_PROVENANCE_TIERS)),
+                    (
+                        CANONICAL_APPROVAL_SOURCE,
+                        sorted(ELIGIBLE_PROVENANCE_TIERS),
+                        sorted(ELIGIBLE_PROVENANCE_TIERS),
+                    ),
                 )
                 count_row = cur.fetchone()
                 approved_items_live = int(count_row[0] or 0) if count_row else 0
@@ -817,10 +941,160 @@ def sync_snapshot_to_postgres(
         "items": len(snapshot.items),
         "concepts": len(snapshot.concepts),
         "mappings": len(snapshot.mappings),
-        "build_generation": int(build_generation),
+        "build_generation": source_generation,
+        "publication_high_water": publication_high_water,
         "eligible_approved_items": approved_items_live,
         **eligibility,
     }
+
+
+def _canonical_approval(
+    doc_id: str, extraction_sha256: str, registry: dict[str, Any] | None
+) -> tuple[str, str, str, datetime, datetime | None]:
+    """Resolve a single current, revision-bound decision from the drive-pack registry."""
+    registry = _load_canonical_registry() if registry is None else registry
+    matches = []
+    for entry in registry["manuals"]:
+        binding = entry.get("oem_catalog")
+        if (
+            isinstance(binding, dict)
+            and binding.get("visibility") == "public_oem"
+            and binding.get("doc_id") == doc_id
+            and _canonical_sha(binding.get("extraction_sha256")) == extraction_sha256
+            and _public_source_descriptor(entry) is not None
+        ):
+            matches.append(entry)
+    if len(matches) != 1:
+        raise ValueError(
+            f"Expected one canonical approval record for {doc_id!r} and the exact extraction"
+        )
+    entry = matches[0]
+    approval = entry.get("approval")
+    if not isinstance(approval, dict):
+        raise ValueError(f"Missing canonical approval for {doc_id!r}")
+    actor = str(approval.get("approved_by") or "").strip()
+    pdf_sha256 = _canonical_sha(entry.get("pdf_sha256"))
+    pack_id = entry.get("pack_id")
+    version = entry.get("pack_version")
+    if (
+        not actor
+        or not SHA256_HEX_RE.fullmatch(pdf_sha256)
+        or not isinstance(pack_id, str)
+        or not re.fullmatch(r"[a-zA-Z0-9_-]+", pack_id)
+        or type(version) is not int
+        or version < 1
+    ):
+        raise ValueError(f"Incomplete canonical approval identity for {doc_id!r}")
+    try:
+        approved_at = datetime.fromisoformat(str(approval.get("approved_at") or ""))
+        revoked_at = (
+            datetime.fromisoformat(str(approval["revoked_at"]))
+            if approval.get("revoked_at")
+            else None
+        )
+    except ValueError as exc:
+        raise ValueError(f"Invalid canonical decision timestamp for {doc_id!r}") from exc
+    if approved_at.utcoffset() is None or (
+        revoked_at is not None and (revoked_at.utcoffset() is None or revoked_at <= approved_at)
+    ):
+        raise ValueError(f"Invalid canonical decision order or timezone for {doc_id!r}")
+    if revoked_at is None and entry.get("pack_trust_status") != "trusted":
+        raise ValueError(f"Canonical approval for {doc_id!r} is not currently trusted")
+    return pdf_sha256, f"drive-pack:{pack_id}@v{version}", actor, approved_at, revoked_at
+
+
+def _project_approval_decision(
+    dsn: str,
+    *,
+    doc_id: str,
+    extraction_sha256: str,
+    requested_approval: tuple[str, str, str] | None,
+    registry: dict[str, Any] | None,
+    connect_fn: Any | None,
+) -> dict[str, Any]:
+    doc_id = doc_id.strip()
+    extraction_sha256 = _canonical_sha(extraction_sha256)
+    if not doc_id or not SHA256_HEX_RE.fullmatch(extraction_sha256):
+        raise ValueError("doc_id and a 64-hex extraction SHA-256 are required")
+    if connect_fn is None:
+        import psycopg2
+
+        connect_fn = psycopg2.connect
+
+    conn = connect_fn(dsn)
+    try:
+        with conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT pg_advisory_xact_lock(%s)", (OEM_PACK_SYNC_LOCK_KEY,))
+                pdf, ref, approver, approved_at, revoked_at = _canonical_approval(
+                    doc_id, extraction_sha256, registry
+                )
+                if requested_approval is not None:
+                    if revoked_at is not None or requested_approval != (pdf, ref, approver):
+                        raise ValueError(
+                            "Requested approval does not match the current canonical decision"
+                        )
+                    cur.execute(
+                        """
+                        SELECT pdf_sha256, extraction_sha256, trust_tier
+                        FROM oem_pack_manifests WHERE doc_id = %s
+                        """,
+                        (doc_id,),
+                    )
+                    row = cur.fetchone()
+                    if (
+                        not row
+                        or (_canonical_sha(row[0]), _canonical_sha(row[1]))
+                        != (pdf, extraction_sha256)
+                        or _canonical_tier(row[2]) not in ELIGIBLE_PROVENANCE_TIERS
+                    ):
+                        raise ValueError("Published revision does not match the canonical approval")
+                elif revoked_at is None:
+                    raise ValueError(
+                        "The current canonical decision does not revoke this extraction"
+                    )
+
+                # Retain revocations even when the extraction is no longer active.
+                # Compare canonical decision times, never retry or job invocation time.
+                cur.execute(
+                    """
+                    INSERT INTO oem_pack_approvals
+                        (doc_id, pdf_sha256, extraction_sha256, canonical_pack_ref,
+                         approved_by, approval_source, approved_at, revoked_at)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (doc_id, pdf_sha256, extraction_sha256) DO UPDATE
+                      SET canonical_pack_ref = EXCLUDED.canonical_pack_ref,
+                          approved_by = EXCLUDED.approved_by,
+                          approval_source = EXCLUDED.approval_source,
+                          approved_at = EXCLUDED.approved_at,
+                          revoked_at = EXCLUDED.revoked_at
+                    WHERE GREATEST(oem_pack_approvals.approved_at, oem_pack_approvals.revoked_at)
+                          < GREATEST(EXCLUDED.approved_at, EXCLUDED.revoked_at)
+                    """,
+                    (
+                        doc_id,
+                        pdf,
+                        extraction_sha256,
+                        ref,
+                        approver,
+                        CANONICAL_APPROVAL_SOURCE,
+                        approved_at,
+                        revoked_at,
+                    ),
+                )
+                if cur.rowcount != 1:
+                    raise ValueError("Canonical decision is already projected or superseded")
+                return {
+                    "mode": "revoked" if revoked_at else "approved",
+                    "doc_id": doc_id,
+                    "pdf_sha256": pdf,
+                    "extraction_sha256": extraction_sha256,
+                    "canonical_pack_ref": ref,
+                    "approved_by": approver,
+                    "approval_source": CANONICAL_APPROVAL_SOURCE,
+                }
+    finally:
+        conn.close()
 
 
 def approve_oem_pack_revision(
@@ -832,94 +1106,24 @@ def approve_oem_pack_revision(
     canonical_pack_ref: str,
     approved_by: str,
     approval_source: str,
+    registry: dict[str, Any] | None = None,
     connect_fn: Any | None = None,
 ) -> dict[str, Any]:
-    """Project a canonical drive-pack/evidence approval into `oem_pack_approvals` (F2/F6/F12)."""
-    clean_doc = doc_id.strip()
-    clean_pdf = _canonical_sha(expected_pdf_sha256)
-    clean_ext = _canonical_sha(expected_extraction_sha256)
-    clean_ref = canonical_pack_ref.strip()
-    clean_by = approved_by.strip()
-    clean_src = approval_source.strip()
-    if not clean_doc or not clean_ref or not clean_by or not clean_src:
-        raise ValueError(
-            "doc_id, canonical_pack_ref, approved_by, and approval_source must be non-empty"
-        )
-    if not SHA256_HEX_RE.match(clean_pdf):
-        raise ValueError(f"expected_pdf_sha256 must be a 64-hex SHA-256 digest: {clean_pdf!r}")
-    if not SHA256_HEX_RE.match(clean_ext):
-        raise ValueError(
-            f"expected_extraction_sha256 must be a 64-hex SHA-256 digest: {clean_ext!r}"
-        )
-
-    if connect_fn is None:
-        import psycopg2
-
-        connect_fn = psycopg2.connect
-
-    conn = connect_fn(dsn)
-    try:
-        with conn:
-            with conn.cursor() as cur:
-                cur.execute("SELECT pg_advisory_xact_lock(%s)", (OEM_PACK_SYNC_LOCK_KEY,))
-                cur.execute(
-                    """
-                    SELECT pdf_sha256, extraction_sha256, trust_tier
-                    FROM oem_pack_manifests
-                    WHERE doc_id = %s
-                    """,
-                    (clean_doc,),
-                )
-                row = cur.fetchone()
-                if not row:
-                    raise ValueError(
-                        f"Manifest doc_id {clean_doc!r} not found in oem_pack_manifests"
-                    )
-                pdf_sha256, extraction_sha256, trust_tier = (
-                    _canonical_sha(row[0]),
-                    _canonical_sha(row[1]),
-                    _canonical_tier(row[2]),
-                )
-                if pdf_sha256 != clean_pdf:
-                    raise ValueError(
-                        f"Manifest {clean_doc!r} pdf_sha256 mismatch: published={pdf_sha256!r} "
-                        f"expected={clean_pdf!r}"
-                    )
-                if extraction_sha256 != clean_ext:
-                    raise ValueError(
-                        f"Manifest {clean_doc!r} extraction_sha256 mismatch: "
-                        f"published={extraction_sha256!r} expected={clean_ext!r}"
-                    )
-                if trust_tier not in ELIGIBLE_PROVENANCE_TIERS:
-                    raise ValueError(
-                        f"Manifest {clean_doc!r} has ineligible trust_tier {trust_tier!r}"
-                    )
-                cur.execute(
-                    """
-                    INSERT INTO oem_pack_approvals
-                        (doc_id, pdf_sha256, extraction_sha256, canonical_pack_ref,
-                         approved_by, approval_source, revoked_at)
-                    VALUES (%s, %s, %s, %s, %s, %s, NULL)
-                    ON CONFLICT (doc_id, pdf_sha256, extraction_sha256) DO UPDATE
-                      SET canonical_pack_ref = EXCLUDED.canonical_pack_ref,
-                          approved_by = EXCLUDED.approved_by,
-                          approval_source = EXCLUDED.approval_source,
-                          approved_at = now(),
-                          revoked_at = NULL
-                    """,
-                    (clean_doc, clean_pdf, clean_ext, clean_ref, clean_by, clean_src),
-                )
-                return {
-                    "mode": "approved",
-                    "doc_id": clean_doc,
-                    "pdf_sha256": clean_pdf,
-                    "extraction_sha256": clean_ext,
-                    "canonical_pack_ref": clean_ref,
-                    "approved_by": clean_by,
-                    "approval_source": clean_src,
-                }
-    finally:
-        conn.close()
+    """Project only the current canonical drive-pack decision."""
+    if approval_source != "canonical_drive_pack_registry":
+        raise ValueError("Unsupported canonical approval source")
+    return _project_approval_decision(
+        dsn,
+        doc_id=doc_id,
+        extraction_sha256=expected_extraction_sha256,
+        requested_approval=(
+            _canonical_sha(expected_pdf_sha256),
+            canonical_pack_ref.strip(),
+            approved_by.strip(),
+        ),
+        registry=registry,
+        connect_fn=connect_fn,
+    )
 
 
 def revoke_oem_pack_revision(
@@ -927,39 +1131,18 @@ def revoke_oem_pack_revision(
     *,
     doc_id: str,
     expected_extraction_sha256: str,
+    registry: dict[str, Any] | None = None,
     connect_fn: Any | None = None,
 ) -> dict[str, Any]:
-    """Revoke a projected approval when the canonical approval is revoked (F12)."""
-    clean_doc = doc_id.strip()
-    clean_ext = _canonical_sha(expected_extraction_sha256)
-    if not clean_doc or not SHA256_HEX_RE.match(clean_ext):
-        raise ValueError("doc_id and 64-hex expected_extraction_sha256 are required")
-
-    if connect_fn is None:
-        import psycopg2
-
-        connect_fn = psycopg2.connect
-
-    conn = connect_fn(dsn)
-    try:
-        with conn:
-            with conn.cursor() as cur:
-                cur.execute("SELECT pg_advisory_xact_lock(%s)", (OEM_PACK_SYNC_LOCK_KEY,))
-                cur.execute(
-                    """
-                    UPDATE oem_pack_approvals
-                    SET revoked_at = now()
-                    WHERE doc_id = %s AND lower(extraction_sha256) = %s AND revoked_at IS NULL
-                    """,
-                    (clean_doc, clean_ext),
-                )
-                return {
-                    "mode": "revoked",
-                    "doc_id": clean_doc,
-                    "extraction_sha256": clean_ext,
-                }
-    finally:
-        conn.close()
+    """Project canonical revocation without allowing an older decision to resurrect it."""
+    return _project_approval_decision(
+        dsn,
+        doc_id=doc_id,
+        extraction_sha256=expected_extraction_sha256,
+        requested_approval=None,
+        registry=registry,
+        connect_fn=connect_fn,
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -986,7 +1169,7 @@ def main(argv: list[str] | None = None) -> int:
         "--build-generation",
         type=int,
         default=None,
-        help="Monotonic build generation number (defaults to SQLite mtime_ns, F10).",
+        help="Optional assertion that the SQLite pack embeds this build generation.",
     )
     parser.add_argument(
         "--expected-inventory",
@@ -1081,22 +1264,21 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(receipt))
         return 0
 
-    raw_snapshot = load_sqlite_snapshot(args.sqlite_path)
-    snapshot, exclusion_counts = filter_public_oem_snapshot(raw_snapshot)
-    expected_inventory = (
-        load_expected_inventory(args.expected_inventory) if args.expected_inventory else None
-    )
     try:
+        raw_snapshot = load_sqlite_snapshot(args.sqlite_path)
+        snapshot, exclusion_counts = filter_public_oem_snapshot(raw_snapshot)
+        expected_inventory = (
+            load_expected_inventory(args.expected_inventory) if args.expected_inventory else None
+        )
         validate_snapshot(snapshot, expected_inventory=expected_inventory)
     except ValueError as exc:
         print(f"Snapshot validation failed: {exc}", file=sys.stderr)
         return 1
 
-    build_gen = (
-        int(args.build_generation)
-        if args.build_generation is not None
-        else max(1, int(args.sqlite_path.expanduser().resolve().stat().st_mtime_ns))
-    )
+    build_gen = snapshot.build_generation
+    if args.build_generation is not None and args.build_generation != build_gen:
+        print("Requested build_generation does not match SQLite pack metadata", file=sys.stderr)
+        return 1
     eligibility = count_approval_eligible_rows(snapshot)
     counts = {
         "manifests": len(snapshot.manifests),
@@ -1112,6 +1294,9 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"mode": "dry_run", "sqlite_path": str(args.sqlite_path), **counts}))
         return 0
 
+    if build_gen is None:
+        print("Publishing requires SQLite pack build_generation metadata", file=sys.stderr)
+        return 1
     dsn = os.getenv("NEON_DATABASE_URL", "").strip()
     if not dsn:
         print("NEON_DATABASE_URL is not set", file=sys.stderr)
@@ -1121,7 +1306,7 @@ def main(argv: list[str] | None = None) -> int:
         synced = sync_snapshot_to_postgres(
             snapshot,
             dsn,
-            build_generation=build_gen,
+            build_generation=args.build_generation,
             allow_shrink=args.allow_shrink,
             allow_rollback=args.allow_rollback,
             allow_remove_docs=frozenset(d.strip() for d in args.allow_remove_doc if d.strip()),
