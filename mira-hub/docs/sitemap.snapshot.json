@@ -2,7 +2,7 @@
   "basePath": "/hub",
   "counts": {
     "pages": 71,
-    "apiRoutes": 215
+    "apiRoutes": 218
   },
   "pages": [
     "/admin",
@@ -281,6 +281,9 @@
     "/api/uploads/local",
     "/api/usage",
     "/api/user/preferences",
+    "/api/v1/crosswalk",
+    "/api/v1/faults",
+    "/api/v1/specs",
     "/api/version",
     "/api/visual/evidence/[id]/regions",
     "/api/visual/evidence/[id]/view",

@@ -240,7 +240,7 @@ export function extractCodeTokens(query: string): string[] {
     .slice(0, 6);
 }
 
-function parsePublicSource(raw: unknown): OemPackPublicSource | null {
+export function parsePublicSource(raw: unknown): OemPackPublicSource | null {
   if (typeof raw !== "string") return null;
   try {
     const value: unknown = JSON.parse(raw);
