@@ -2,7 +2,7 @@
 
 See also: /llms.txt (summary), /sitemap.xml, /sitemap-site.xml
 
-> FactoryLM builds MIRA (Maintenance Intelligence Resource Agent), a general industrial maintenance AI assistant that becomes increasingly equipment-specific as verified OEM documentation, equipment identity, and maintenance history accumulate. Free for individual technicians.
+> FactoryLM builds MIRA (Maintenance Intelligence Reliability Agent), a general industrial maintenance AI assistant that becomes increasingly equipment-specific as verified OEM documentation, equipment identity, and maintenance history accumulate. Free for individual technicians.
 
 ## Product positioning
 

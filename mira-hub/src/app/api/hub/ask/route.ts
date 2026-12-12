@@ -12,7 +12,7 @@ import {
 } from "@/lib/manual-rag";
 import { clientIpHash, rateLimited } from "@/lib/ip-rate-limit";
 import { stripConflictingVendors } from "@/lib/vendor-relevance";
-import { flagDirectiveFor, hazardBanner, matchActiveSafetyIncidents, matchSafetyStop, safetyFlagHeaders, withSafetyFlag } from "@/lib/safety-classifier";
+import { flagDirectiveFor, hazardBanner, matchActiveSafetyIncidents, matchChatSafetyFlag, safetyFlagHeaders, withSafetyFlag } from "@/lib/safety-classifier";
 import { englishSearchQuery, withAnswerLanguage } from "@/capabilities/answer-language";
 import { citationsUsedInAnswer, normalizeCitationMarkers, refusalVerdict, stripOrphanCitationMarkers, withStepSafety } from "@/capabilities/answer-shape";
 import { translateForSearch } from "@/capabilities/translate-for-search";
@@ -145,7 +145,7 @@ export async function POST(req: Request) {
   // A matched hazard adds a prompt directive and a banner above the answer;
   // it never replaces the answer.
   const activeIncidents = matchActiveSafetyIncidents(question);
-  const safetyTrigger = matchSafetyStop(question) ?? activeIncidents[0]?.id ?? null;
+  const safetyTrigger = matchChatSafetyFlag(question) ?? activeIncidents[0]?.id ?? null;
 
   // Cost control BEFORE retrieval or inference. This endpoint is authenticated,
   // but authentication is not an allowance: one trial or compromised account

@@ -554,7 +554,7 @@ describe("Phase 1 SEO entity unification & cross-linking", () => {
       };
       const org = graph.find((n) => n["@type"] === "Organization") as { sameAs?: string[] };
       expect(sw?.name).toBe("MIRA by FactoryLM");
-      expect(sw?.alternateName).toEqual(expect.arrayContaining(["MIRA", "Maintenance Intelligence Resource Agent"]));
+      expect(sw?.alternateName).toEqual(expect.arrayContaining(["MIRA", "Maintenance Intelligence Reliability Agent"]));
       expect(org?.sameAs).toEqual(
         expect.arrayContaining([
           "https://www.linkedin.com/company/factorylm",

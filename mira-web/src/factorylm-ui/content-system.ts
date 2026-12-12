@@ -135,7 +135,7 @@ export const SOFTWARE_APPLICATION_SCHEMA = {
   "@type": "SoftwareApplication",
   "@id": `${SITE_ORIGIN}/mira#software`,
   name: "MIRA by FactoryLM",
-  alternateName: ["MIRA", "Maintenance Intelligence Resource Agent"],
+  alternateName: ["MIRA", "Maintenance Intelligence Reliability Agent"],
   applicationCategory: "BusinessApplication",
   operatingSystem: "Web",
   url: `${SITE_ORIGIN}/mira`,

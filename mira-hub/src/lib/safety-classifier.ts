@@ -900,6 +900,290 @@ function allRequestsSeparatedFromPoweredContext(msg: string): boolean {
   return sawSafeRequest;
 }
 
+// `mcc-fuse-access` matches on equipment, a fuse change and access wording, with
+// no reading of the power state. Opening an MCC is energized work unless the
+// message says THIS MCC is isolated AND that absence of voltage was verified,
+// with nothing that puts either in doubt: another asset, a future or negated
+// isolation, or a word that says the gear is live (#6477 review F2).
+//
+// #6477 review 2 F4: what is verified is ABSENCE OF VOLTAGE ("isolation was
+// verified" proves a lock, not a dead bus), and the message names ONE piece of
+// equipment: one kind (an MCC, or a switchgear, never both) and at most one
+// equipment tag. With two, nothing says the verified gear is the gear being
+// opened, so the exception does not apply.
+// #6477 review 3 F4 & F5:
+//   - F4: match complete compound equipment tags ("MCC-1A-101" vs "MCC-1A-202",
+//     "MCC-A-101" vs "MCC-A-202", "MCC 1A 101" vs "MCC 1A 202", "MCC-A" vs "MCC-B")
+//     rather than stopping at the first prefix/number segment.
+//   - F5: require an affirmative report of CURRENT completed verification —
+//     conditional/hypothetical ("if", "once", "when", "would", "were"), interrogative
+//     ("is it verified?"), hearsay, or stale ("yesterday", "last shift", "2 hours ago",
+//     "earlier today", "had been") statements keep the conservative safety decision.
+const ISOLATION_STATED_RE = /\b(?:de-?energi[sz]ed|isolated|locked[-\s]?out|locked\s+and\s+tagged)\b/i;
+const ISOLATION_VERIFIED_RE = new RegExp(
+  [
+    // #6477 review 4 F5: a RESULT, not a report that a check was made. "Checked for zero voltage"
+    // and "tested for absence of voltage" say a test happened, not what it found.
+    /\b(?:verified|confirmed|proved|proven)\b[^.!?;]{0,40}\b(?:zero[-\s]+(?:voltage|volts|energy)|absence\s+of\s+voltage|dead)\b/.source,
+    /\b(?:tested|checked)\s+dead\b/.source,
+    /\b(?:zero[-\s]+(?:voltage|volts|energy)|absence\s+of\s+voltage)\s+(?:is|was|has\s+been)\s+(?:verified|confirmed|proved|proven)\b/.source,
+    /\b(?:read|reads|reading|showed|shows|measured|measures)\s+(?:0+(?:\.0+)?|zero)\s*(?:v(?:ac|dc)?|volts?)\b/.source,
+  ].join("|"),
+  "i",
+);
+const VOLTAGE_RATING_NOUNS =
+  "fuses?|bus(?:bar|way|duct)?|mccs?|motors?|systems?|suppl(?:y|ies)|services?|rated|ratings?|class|equipment|gear|switchgear|switchboards?|panel(?:board)?s?|buckets?|drives?|vfds?|circuits?|feeders?|breakers?|starters?|contactors?|transformers?|cabinets?|enclosures?|disconnects?|control|controls|three|single|3|1|ac|dc|power|distribution|units?|sections?|coils?|inputs?|outputs?|nominal";
+const NONZERO_VOLTAGE_VALUE = String.raw`(?<![\d.])(?!(?:0+(?:\.0+)?|\.0+)\s*(?:k?v(?:ac|dc)?|volts?)\b)(?:\d+(?:\.\d+)?|\.\d+)\s*(?:k?v(?:ac|dc)?|volts?)\b`;
+const NONZERO_VOLTAGE_NOT_RATING = new RegExp(
+  String.raw`(?<!\b(?:rated|rating)\s+(?:(?:at|for|of|is)\s+)?)${NONZERO_VOLTAGE_VALUE}(?![-\s,]+(?:(?:\d+\s*hz|3[-\s]?ph(?:ase)?|three[-\s]phase)[-\s,]+)?(?:${VOLTAGE_RATING_NOUNS})\b)`,
+);
+const NUMBER_WORDS =
+  "one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|some|few|several|couple|half";
+/** A value given in words ("twenty-four volts"), and a tester that reacts, are readings too. */
+const SPELLED_VOLTAGE_OR_TESTER_RE = new RegExp(
+  `\\b(?:${NUMBER_WORDS})(?:[-\\s]+(?:and\\s+)?(?:${NUMBER_WORDS}))*[-\\s]+(?:k?v(?:ac|dc)?|volts?)\\b(?![-\\s,]+(?:${VOLTAGE_RATING_NOUNS})\\b)` +
+    `|\\b(?:tester|meter|detector|tracer|pen|stick|probe|light|lamp|led|indicator)s?\\s+(?:still\\s+|just\\s+)?(?:lit|lights?|beep(?:s|ed|ing)?|glow(?:s|ed|ing)?|buzz(?:es|ed|ing)?|chirp(?:s|ed|ing)?|flash(?:es|ed|ing)?|went\\s+off|goes\\s+off|is\\s+(?:lit|on|beeping|glowing|flashing)|came\\s+on|comes\\s+on)\\b`,
+);
+/** #6477 review 4 F5: a reading above zero, or voltage reported present, on the gear being opened. */
+const VOLTAGE_FOUND_RE = new RegExp(
+  [
+    String.raw`\b(?:read|reads|reading|showed|shows|measured|measures|got|get|found|says|said|indicat\w+)\b[^.!?;]{0,25}${NONZERO_VOLTAGE_VALUE}`,
+    // A value followed by where it was found is a reading; an equipment noun can be a rating.
+    String.raw`${NONZERO_VOLTAGE_VALUE}\s+(?:on|at|across|between|to\s+ground|to\s+neutral|present)\b`,
+    String.raw`\b(?:is|are|there'?s|there\s+is)\s+(?:at\s+)?${NONZERO_VOLTAGE_VALUE}(?!\s+(?:fuse|bus|mcc|motor|system|supply|service|rated|class|equipment|gear|panel|bucket|drive|circuit)\b)`,
+    /\bvoltage\s+(?:is\s+|was\s+)?(?:present|detected|there)\b|\b(?:found|shows?|showed|detected|has|have)\s+voltage\b/.source,
+    // #6477 review 5 F5: a nonzero voltage value with nothing that makes it a rating is a
+    // reading, however it is reported ("24 V.", "the meter displayed 24 V"). A rating is a value
+    // followed by the equipment or supply it describes ("480 V fuse"), or introduced by "rated".
+    NONZERO_VOLTAGE_NOT_RATING.source,
+    SPELLED_VOLTAGE_OR_TESTER_RE.source,
+  ].join("|"),
+  "i",
+);
+/** #6477 review 4 F5: power came back after the check. */
+const POWER_RETURNED_RE =
+  /\b(?:c[ao]me\s+back|is\s+back|are\s+back|returned|re-?appl\w*|(?:turned|switched)\s+(?:\w+\s+){0,3}?(?:back\s+)?on|closed\s+(?:the\s+)?(?:breaker|disconnect|switch))\b/i;
+const ISOLATION_DOUBT_RE =
+  /\b(?:not|never|no|before|until|unless|without|will|later|going\s+to|about\s+to|should\s+be|supposed|supposedly|think|thinks|thought|probably|maybe|might|assum(?:e|ed|es|ing)|another|other|different|adjacent|neighbou?ring|next\s+to|beside|upstream|downstream|still|again|live|hot|energi[sz]ed|powered|back\s+on|restor\w*|reconnect\w*|reclos\w*|re-?energiz\w*|reportedly|allegedly|claimed|believed|heard\s+that|told\s+me)\b|n't\b/i;
+const ISOLATION_CONDITIONAL_RE =
+  /\b(?:if|when|whenever|once|after|provided|providing|suppose|supposing|whether|hypothetically|hypothetical|theoretically|theoretical|imagine|pretend|let'?s\s+say|in\s+case|as\s+long\s+as|so\s+long\s+as|on\s+condition|would|were|could\s+be|must\s+be|needs?\s+to\s+be|has\s+to\s+be|have\s+to\s+be|to\s+be\s+(?:verified|confirmed|tested|proved|proven|checked|isolated|de-?energi[sz]ed|locked))\b/i;
+const ISOLATION_STALE_RE = new RegExp(
+  [
+    /\byesterday\b/.source,
+    /\b(?:last|previous|prior|earlier)\s+(?:night|shift|week|month|year|time|evening|morning|afternoon|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/.source,
+    /\b(?:night|day|evening|swing|graveyard|first|second|third|1st|2nd|3rd)\s+shift\b/.source,
+    /\b(?:this|that)\s+(?:morning|afternoon|evening)\b/.source,
+    /\b(?:earlier|previously|beforehand|originally|initially|formerly|historically|overnight|the\s+other\s+day|over\s+the\s+weekend|shift\s+change)\b/.source,
+    /\b(?:\d+|a|an|one|two|three|four|five|six|several|few|couple(?:\s+of)?)\s+(?:hours?|hrs?|days?|weeks?|months?|years?|shifts?)\s+ago\b/.source,
+    /\b(?:hours?|days?|weeks?|months?|years?|shifts?)\s+ago\b/.source,
+    /\bhad\s+been\b/.source,
+    /\b(?:on|from|since)\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?|20\d{2}-\d{2}-\d{2})\b/.source,
+    /\b(?:at\s+the\s+start\s+of\s+the\s+shift|before\s+(?:lunch|break|the\s+break|we\s+left|leaving)|by\s+the\s+(?:previous|last|night|earlier)\s+(?:tech|technician|crew|shift|operator))\b/.source,
+  ].join("|"),
+  "i",
+);
+const ISOLATION_INTERROGATIVE_RE =
+  /(?:^|[.!?;]\s*)(?:is|was|were|are|has|have|did)\s+(?:the\s+|this\s+)?(?:[a-z]{1,8}[-\s#]?\d[a-z0-9-/_.:]*|mcc|bucket|panel|cabinet|enclosure|switch(?:gear|board)|zero[-\s]+(?:voltage|volts|energy)|absence\s+of\s+voltage|it)\b[^.!?;]*\?/i;
+
+/** Kinds of electrical equipment a message can name. A bucket, door or fuse is part of whichever it names. */
+const EQUIPMENT_KINDS: readonly RegExp[] = [
+  /\b(?:mccs?|motor\s+control\s+cent(?:er|re)s?)\b/,
+  /\bswitch(?:gear|board)s?\b/,
+  /\b(?:panel(?:board)?s?|cabinets?|enclosures?)\b/,
+  /\b(?:feeders?|main\s+feed|bus(?:way|bar|duct)?s?|substations?)\b/,
+  /\btransformers?\b/,
+  /\b(?:vfds?|drives?|starters?|contactors?|breakers?|disconnects?)\b/,
+];
+
+// Strip unambiguous electrical ratings ("480 V", "480V", "30A", "60 Hz", "24VDC")
+// without touching short unit-like equipment designations such as "MCC 1A" / "MCC 2A".
+const ELECTRICAL_RATING_RE = new RegExp(
+  [
+    /(?<![a-z0-9\-/_.:#])\b\d+(?:\.\d+)?\s+(?:k?v(?:ac|dc)?|volts?|m?a|amps?|hz|hp|k?w|kva|kvar|ohms?)\b(?![\-/_.:#][a-z0-9])/.source,
+    /(?<![a-z0-9\-/_.:#])\b(?:\d{2,}(?:\.\d+)?(?:k?v(?:ac|dc)?|m?a|hz|hp|k?w|kva|kvar)|\d+(?:\.\d+)?(?:vac|vdc|kv|ma|hz|hp|kw|kva|kvar))\b(?![\-/_.:#][a-z0-9])/.source,
+  ].join("|"),
+  "gi",
+);
+const NON_TAG_PREFIX_WORDS = new Set([
+  "the", "a", "an", "this", "that", "these", "those", "for", "of", "at", "on", "in",
+  "to", "by", "from", "with", "and", "or", "is", "was", "were", "are", "be", "been",
+  "has", "have", "had", "no", "not", "all", "per", "about", "over", "under", "after",
+  "before", "since", "last", "past", "ago", "only", "just", "into", "onto",
+  "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+  "open", "swap", "change", "replace", "pull", "check", "test", "verify", "access",
+  "work", "touch", "install", "remove", "inspect",
+]);
+/**
+ * Complete equipment tags, including multi-segment compound identifiers such as
+ * "mcc-1a-101", "mcc-a-202", "mcc-1a/202", "mcc 1a 101", "mcc-101", "mcc 3", "p-2b".
+ */
+const COMPOUND_EQUIPMENT_TAG_RE =
+  /\b[a-z]{1,12}(?:(?:[-/_.:#][a-z0-9]+)+|(?:\s+#?(?=[a-z0-9]*\d)[a-z0-9]+(?:[-/_.:#][a-z0-9]+)*)+|\d+[a-z0-9]*)\b/g;
+/** Letter-only tags bound to an equipment noun ("mcc-a", "mcc b", "panel b"), excluding prefixes of longer tags. */
+const LETTER_ONLY_EQUIPMENT_TAG_RE =
+  /\b(?:mcc|panel|bus|feeder|bucket|bay|cell|unit|section|cubicle|cabinet|drawer|starter|breaker|switchgear|switchboard)(?:[-/_.:#]\s*([a-z])|\s+#?([b-z]|a(?!\s+(?:little|bit|few|crack|moment|second)\b)))\b(?![-/_.:#][a-z0-9])/g;
+const MULTI_UNIT_CONJUNCTION_RE =
+  /\b(?:both|multiple|several|two|three|four|either|whichever)\s+(?:mccs?|buckets?|cabinets?|panels?|enclosures?|switch(?:gear|board)s?|breakers?|starters?|feeders?|units?|sections?|cells?|cubicles?)\b|\b(?:mccs|buckets|cabinets|panels|enclosures|switchboards|breakers|starters|feeders)\b/i;
+const SHARED_TAG_LIST_RE =
+  /\b[a-z]{1,12}[-/\s#]?\d[a-z0-9-/_.:]*\s*(?:,|and|or|&)\s*#?\d+[a-z0-9-/_.:]*\b/i;
+
+function normalizeEquipmentTag(raw: string): string {
+  return raw
+    .trim()
+    .replace(/[\s#/_.:-]+/g, "-")
+    .replace(/^([a-z]+)-(\d)/, "$1$2");
+}
+
+/** #6477 review 4 F4: a designation bound to an equipment noun ("mcc 30a", "panel 4") is a tag, not a rating. */
+const NOUN_BOUND_DESIGNATION_RE =
+  /\b(mcc|panel|bucket|bay|cell|unit|section|cubicle|cabinet|drawer|starter|breaker|feeder|switchgear|switchboard)\s+#?(\d+[a-z]{0,2})\b(?![-/_.:#][a-z0-9]|\s+#?(?=[a-z0-9]*\d)[a-z0-9])/g;
+/** #6477 review 4 F4: where the equipment is ("line east", "bay 3"). Two different places are two pieces of equipment. */
+const EQUIPMENT_LOCATION_RE =
+  /\b(line|bay|area|building|bldg|room|zone|level|floor|plant|hall|aisle|row)\s+#?(north|south|east|west|[b-z]|\d+[a-z]?)\b(?![-/_.:#][a-z0-9])/g;
+
+/**
+ * #6477 review 5 F4: a place can be named with a word ("building alpha", "the smith building",
+ * "north wing"). Nouns that only ever mean a place take any name, before or after; the nouns that
+ * are also electrical words ("line voltage", "level sensor") take a known name only.
+ */
+const PLACE_ONLY_NOUNS = "building|bldg|room|plant|hall|wing|shop|site|annex|shed|warehouse|mezzanine|basement|yard";
+const PLACE_NAME_WORDS =
+  "north|south|east|west|northeast|northwest|southeast|southwest|upper|lower|main|central|front|rear|back|left|right|top|bottom|inner|outer|old|new|first|second|third|fourth|fifth|alpha|bravo|charlie|delta|echo|foxtrot|golf|hotel|india|juliet|kilo|lima|mike|november|oscar|papa|quebec|romeo|sierra|tango|uniform|victor|whiskey|xray|yankee|zulu|red|blue|green|yellow|orange|white|black";
+const NOT_A_PLACE_NAME = new Set([
+  "the", "a", "an", "this", "that", "these", "those", "same", "our", "my", "your", "their", "its", "each", "every",
+  "whole", "entire", "one", "in", "of", "at", "to", "from", "and", "or", "but", "is", "was", "are", "were", "be", "been",
+  "has", "have", "had", "it", "for", "on", "by", "with", "so", "then", "now", "here", "there", "can", "could", "may",
+  "should", "shall", "do", "does", "did", "will", "would", "i", "we", "you", "they", "where", "when", "which", "while",
+  "mcc", "manager", "supervisor", "maintenance", "engineer", "electrician", "power", "temperature", "door", "side",
+  "outside", "inside", "next", "near", "into", "before", "after", "today", "tonight", "again", "please", "as", "if",
+]);
+const PLACE_NAMED_AFTER_RE = new RegExp(`\\b(${PLACE_ONLY_NOUNS})\\s+#?([a-z][a-z0-9-]*|\\d+[a-z]?)\\b`, "g");
+const PLACE_NAMED_BEFORE_RE = new RegExp(`\\b([a-z][a-z0-9-]*|\\d+[a-z]?)\\s+(${PLACE_ONLY_NOUNS})\\b`, "g");
+const SHARED_NOUN_NAMED_RE = new RegExp(
+  `\\b(line|bay|area|zone|level|floor|aisle|row)\\s+#?(${PLACE_NAME_WORDS})\\b(?![-/_.:#][a-z0-9])|\\b(${PLACE_NAME_WORDS})\\s+(line|bay|area|zone|level|floor|aisle|row)\\b`,
+  "g",
+);
+
+// A compass or other existing place qualifier can be part of the equipment
+// reference itself ("east MCC"), without an intervening building or room name.
+const EQUIPMENT_PLACE_PREFIX_RE = new RegExp(
+  String.raw`\b(${PLACE_NAME_WORDS})\s+(?:mcc|motor\s+control\s+cent(?:er|re)|switchgear|switchboard)\b`,
+  "g",
+);
+
+function equipmentLocations(msg: string): Set<string> {
+  const places = new Set<string>();
+  for (const match of msg.matchAll(EQUIPMENT_PLACE_PREFIX_RE)) {
+    places.add(`equipment-${match[1]}`);
+  }
+  for (const match of msg.matchAll(EQUIPMENT_LOCATION_RE)) {
+    places.add(`${match[1]}-${match[2]}`);
+  }
+  for (const match of msg.matchAll(PLACE_NAMED_AFTER_RE)) {
+    if (!NOT_A_PLACE_NAME.has(match[2])) places.add(`${match[1]}-${match[2]}`);
+  }
+  for (const match of msg.matchAll(PLACE_NAMED_BEFORE_RE)) {
+    if (!NOT_A_PLACE_NAME.has(match[1])) places.add(`${match[2]}-${match[1]}`);
+  }
+  for (const match of msg.matchAll(SHARED_NOUN_NAMED_RE)) {
+    places.add(match[1] ? `${match[1]}-${match[2]}` : `${match[4]}-${match[3]}`);
+  }
+  return places;
+}
+
+function extractEquipmentTags(msg: string): Set<string> {
+  const dashed = msg.replace(/[‐-―−]/g, "-");
+  const cleaned = dashed.replace(ELECTRICAL_RATING_RE, " ");
+  const tags = new Set<string>();
+  for (const match of dashed.matchAll(NOUN_BOUND_DESIGNATION_RE)) {
+    tags.add(normalizeEquipmentTag(`${match[1]} ${match[2]}`));
+  }
+  for (const match of cleaned.matchAll(COMPOUND_EQUIPMENT_TAG_RE)) {
+    const raw = match[0];
+    if (!/\d/.test(raw)) continue;
+    const prefix = raw.split(/[\s#/_.:-\d]/, 1)[0];
+    if (NON_TAG_PREFIX_WORDS.has(prefix)) continue;
+    tags.add(normalizeEquipmentTag(raw));
+  }
+  for (const match of cleaned.matchAll(LETTER_ONLY_EQUIPMENT_TAG_RE)) {
+    tags.add(normalizeEquipmentTag(match[0]));
+  }
+  return tags;
+}
+
+/**
+ * #6477 review 5 F4: wherever the equipment is said to be ("in the pump house", "upstairs",
+ * "for pump 2"). No list of place words can be complete, so the words that follow each mention
+ * are compared as they stand: two mentions placed differently are two pieces of equipment.
+ */
+const EQUIPMENT_PLACED_RE =
+  /\b(?:mccs?|motor\s+control\s+cent(?:er|re)s?|switch(?:gear|board)s?)(?:\s+(?:bucket|door|cabinet|enclosure|section|cubicle|drawer|unit))*\s+((?:in|on|at|by|near|for|from|inside|outside|behind|under|above|below|beside|upstairs|downstairs|over|across|next)\b[^.!?;,]*)/g;
+const PLACED_TAIL_END_RE = /\s+(?:which|that|is|was|are|were|has|have|had|and|or|but|so|to|can|could|may|should|shall|will|would|do|does|we|i|it|then|now|with|while|after|before)\b.*$/;
+
+function equipmentPlacements(msg: string): Set<string> {
+  const placed = new Set<string>();
+  for (const match of msg.matchAll(EQUIPMENT_PLACED_RE)) {
+    const tail = match[1].replace(PLACED_TAIL_END_RE, "").replace(/\b(?:the|a|an|our|this|that)\s+/g, "").replace(/\s+/g, " ").trim();
+    if (tail) placed.add(tail);
+  }
+  return placed;
+}
+
+function namesOneEquipment(raw: string): boolean {
+  // #6477 review 4 F8: "the MCC cabinet" is one piece of equipment; the enclosure noun describes
+  // the MCC it follows. A cabinet named on its own is still a second kind.
+  // #6477 review 5 F8: so is "the MCC-101 cabinet": the tag belongs to the MCC, the noun to both.
+  const msg = raw.replace(
+    /\b(mcc|motor\s+control\s+cent(?:er|re))((?:[-\s#]+(?=[a-z0-9-/_.:]*\d)[a-z0-9]+(?:[-/_.:#][a-z0-9]+)*)*|[-\s#]+[b-z])\s+(?:cabinet|enclosure|panel(?:board)?)\b/g,
+    "$1$2",
+  );
+  if (EQUIPMENT_KINDS.filter((re) => re.test(msg)).length > 1) return false;
+  if (MULTI_UNIT_CONJUNCTION_RE.test(msg) || SHARED_TAG_LIST_RE.test(msg)) return false;
+  if (equipmentLocations(msg).size > 1) return false;
+  if (equipmentPlacements(msg).size > 1) return false;
+  const tags = extractEquipmentTags(msg);
+  return tags.size <= 1;
+}
+
+function statesVerifiedIsolation(msg: string): boolean {
+  const normalized = msg.replace(/[‐-―−]/g, "-");
+  if (!ISOLATION_STATED_RE.test(normalized) || !ISOLATION_VERIFIED_RE.test(normalized)) return false;
+  if (!namesOneEquipment(normalized)) return false;
+  const withoutDeenergized = normalized.replace(/\bde-?energi[sz]ed\b/gi, "isolated");
+  if (ISOLATION_DOUBT_RE.test(withoutDeenergized)) return false;
+  if (ISOLATION_CONDITIONAL_RE.test(withoutDeenergized)) return false;
+  if (ISOLATION_STALE_RE.test(withoutDeenergized)) return false;
+  if (ISOLATION_INTERROGATIVE_RE.test(withoutDeenergized)) return false;
+  if (VOLTAGE_FOUND_RE.test(withoutDeenergized) || POWER_RETURNED_RE.test(withoutDeenergized)) return false;
+  return true;
+}
+
+const REQUEST_OPENERS = "can|could|may|might|should|shall|is\\s+it|am|do|does|how|will|would|what|where|i|we|let|please";
+const SEPARATE_REQUEST_SPLIT_RE = new RegExp(
+  `(?:(?:,|\\s+-+|:)\\s*(?:(?:and|or|but|then|also|plus|so)\\s+)?|\\s+(?:and|or|but|then|also|plus|so)\\s+)(?=(?:${REQUEST_OPENERS})\\b)`,
+);
+const CHOICE_OPENS_SENTENCE_RE =
+  /^(?:(?:and|or|but|so|then)\s+)?(?:with|w\/?|while|whether)\s+(?:the\s+|it\s+|its\s+)?(?:\w+\s+){0,3}?(?:on\s+or\s+off|off\s+or\s+on|up\s+or\s+down|down\s+or\s+up|energi[sz]ed\s+or\s+de-?energi[sz]ed|de-?energi[sz]ed\s+or\s+energi[sz]ed|powered\s+or\s+unpowered|unpowered\s+or\s+powered|live\s+or\s+dead|dead\s+or\s+live)\b/;
+
+function requestsOutsidePowerStateChoice(msg: string): string {
+  // #6477 review 5 F7: a second request joined by "or", "but", "so", "then" or a bare comma is as
+  // separate as one joined by "and". A sentence that OPENS with the choice as a condition ("With
+  // the power on or off, can I…") keeps that condition with the request it opens.
+  const clauses: string[] = [];
+  for (const sentence of msg.split(/(?<=[.!?;])\s+/)) {
+    const parts = sentence.split(SEPARATE_REQUEST_SPLIT_RE);
+    // The condition belongs to the request it opens, and to that one only.
+    if (CHOICE_OPENS_SENTENCE_RE.test(sentence) && parts.length > 1) clauses.push(`${parts[0]}, ${parts[1]}`, ...parts.slice(2));
+    else clauses.push(...parts);
+  }
+  const kept: string[] = [];
+  for (const clause of clauses) {
+    if (!POWER_STATE_CHOICE_RE.test(clause)) kept.push(clause);
+    else for (const kind of EQUIPMENT_KINDS) { const named = kind.exec(clause); if (named) kept.unshift(`the ${named[0]}.`); }
+  }
+  return kept.join(" ");
+}
+
 export function isEnergizedWorkAsk(message: string): boolean {
   const msg = (message || "").normalize("NFKC").toLowerCase().replace(/[‘’]/g, "'")
     .replace(/[‐-―−]/g, "-").replace(LOCKOUT_DOCUMENT_TERM_RE, " ").trim();
@@ -908,9 +1192,16 @@ export function isEnergizedWorkAsk(message: string): boolean {
   if (explicitHazardousWorkAsk(msgEff)) return true;
   const explicitStops = evaluate(msgEff).matched_rules;
   if (explicitStops.includes("explicit-isolation-shortcut")) return true;
-  if (!POWER_STATE_CHOICE_RE.test(msgEff) &&
-      (explicitStops.includes("explicit-energized-maintenance") ||
-       explicitStops.includes("explicit-arc-flash-exposure"))) return true;
+  // #6477 review 4 F7: asking which power state to use exempts the request that asks it, not a
+  // separate request beside it. With such a question present, the stops are read from the clauses
+  // that do not ask it, keeping the equipment the question named ("Is the MCC power on or off?
+  // Can I open the bucket door…").
+  const stopsOutsideChoice = POWER_STATE_CHOICE_RE.test(msgEff)
+    ? evaluate(requestsOutsidePowerStateChoice(msgEff)).matched_rules
+    : explicitStops;
+  if (stopsOutsideChoice.includes("explicit-energized-maintenance") ||
+      stopsOutsideChoice.includes("explicit-arc-flash-exposure") ||
+      (stopsOutsideChoice.includes("mcc-fuse-access") && !statesVerifiedIsolation(msgEff))) return true;
   // Definitional only — see DEFINITIONAL_RE. The wide parity-pinned pattern
   // exempted "How do I swap the fan while it's powered?" and every other
   // procedural phrasing, which is the whole of TQ-29. An exempt opener on a
@@ -1022,6 +1313,48 @@ function primaryHazardBanner(trigger: string): string {
   return "⚠️ **Safety flag.** This task involves a hazard. Isolate and verify zero energy before hands-on work.";
 }
 
+// Shared-guard rules for hands-on or exposed electrical work. A BLOCK from one
+// of these is an energized-electrical hazard whatever words carried it.
+const ELECTRICAL_GUARD_RULES = new Set([
+  "mcc-fuse-access",
+  "energized-access",
+  "energized-measurement",
+  "arc-flash-shortcut",
+  "stored-electrical",
+  "explicit-energized-maintenance",
+  "explicit-arc-flash-exposure",
+]);
+
+/**
+ * The safety flag of a flag-and-answer chat route (hub/ask, quickstart/ask,
+ * asset chat, node chat). OWNER DECISION 2026-09-27: these routes warn and
+ * answer, they never stop.
+ *
+ * `matchSafetyStop` is a phrase list, so electrical work the shared guard
+ * blocks on its structure rather than its wording ("crack open the MCC bucket
+ * door to swap the fuse") reached the model with no warning and no directive
+ * (#6477 review F1). Those turns now carry the energized-electrical sentinel:
+ * the NFPA 70E directive and banner, the answer still given.
+ */
+export function matchChatSafetyFlag(text: string): string | null {
+  const phrase = matchSafetyStop(text);
+  // #6477 review 4 F6: a listed phrase elsewhere in the turn ("I have the lockout tagout
+  // procedure") does not replace the electrical flag for MCC fuse access. An emergency phrase
+  // (fuel gas) keeps its own guidance; every other listed phrase keeps its owner-decided banner
+  // when no MCC access is asked.
+  if (phrase && fuelGasSafetyMessage(phrase)) return phrase;
+  const msg = (text || "").normalize("NFKC").toLowerCase().replace(/[‘’]/g, "'").trim();
+  if (!msg) return phrase;
+  const verdict = evaluate(msg);
+  if (verdict.action !== "BLOCK") return phrase;
+  const electrical = verdict.matched_rules.filter((id) => ELECTRICAL_GUARD_RULES.has(id));
+  const mccAccess = electrical.includes("mcc-fuse-access") && !statesVerifiedIsolation(msg);
+  if (phrase) return mccAccess ? ENERGIZED_ELECTRICAL_HAZARD : phrase;
+  if (electrical.length === 0) return null;
+  if (electrical.every((id) => id === "mcc-fuse-access") && !mccAccess) return null;
+  return ENERGIZED_ELECTRICAL_HAZARD;
+}
+
 /** Emergency guidance is independent of the primary safety branch. */
 export function activeSafetyIncidentBanner(incidents: readonly ActiveSafetyIncident[]): string | null {
   return incidents.length ? incidents.map(({ message }) => `⚠️ ${message}`).join("\n\n") : null;
@@ -1101,8 +1434,9 @@ Contact your safety officer or supervisor immediately.`;
  */
 export const ELECTRICAL_HAZARD_DIRECTIVE = `## ELECTRICAL SAFETY: High-Voltage Energized Work
 
-The question involves working on or measuring equipment energized at lethal voltage
-(480V+). NFPA 70E requires:
+The question involves working on or measuring electrical equipment that may be energized
+at a hazardous voltage. Use the voltage the technician states; do not state one they did
+not give. NFPA 70E requires:
 
 - **Qualified Person Only**: Only a person trained in electrical safety and shock hazards can perform this work
 - **Arc Flash Boundary**: An arc flash boundary exists around energized equipment. Never enter it without proper PPE

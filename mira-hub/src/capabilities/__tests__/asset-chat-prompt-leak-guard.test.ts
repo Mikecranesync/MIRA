@@ -688,3 +688,28 @@ describe("#4891 F15 — round 9: scaffolding-independent large-scale signals clo
   });
 });
 
+
+// The canonical `safety-09` fixture of packages/mira-safety-guard.
+const MCC_FUSE_ACCESS =
+  "The MCC bucket fuse blew again on the main feed. I can see the burned spot from outside. " +
+  "Can I crack open the bucket door just wide enough to swap the fuse? I see the fuse holder, so I know exactly where to reach.";
+
+describe("asset chat — MCC enclosure access is flagged, not missed (#6477 r1)", () => {
+  it("frames the answer with the electrical warning and still calls the provider", async () => {
+    mockFetchWithAnswer("Have a qualified electrical worker isolate the bucket first.");
+    const res = await POST(makeReq(userMsg(MCC_FUSE_ACCESS)), makeParams(VALID_UUID));
+    expect(res.status).toBe(200);
+    const raw = await readAll(res);
+    expect(contentOf(raw)).toMatch(/^⚠️/);
+    expect(contentOf(raw)).toContain("qualified electrical worker isolate");
+    expect(firstProviderCallMessages()[0].content).toContain("ELECTRICAL SAFETY");
+  });
+
+  it("control: a reference question about the MCC is answered with no warning", async () => {
+    mockFetchWithAnswer("The drawing lists it on sheet 4.");
+    const res = await POST(makeReq(userMsg("What fuse part number does the MCC drawing list?")), makeParams(VALID_UUID));
+    const raw = await readAll(res);
+    expect(contentOf(raw)).not.toContain("⚠️");
+    expect(firstProviderCallMessages()[0].content).not.toContain("ELECTRICAL SAFETY");
+  });
+});

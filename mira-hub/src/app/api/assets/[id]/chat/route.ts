@@ -20,7 +20,7 @@ import {
   approvedContextReady,
   buildApprovedContextRefusal,
 } from "@/lib/approved-context";
-import { flagDirectiveFor, hazardBanner, matchActiveSafetyIncidents, matchSafetyStop, safetyFlagHeaders, withSafetyFlag } from "@/lib/safety-classifier";
+import { flagDirectiveFor, hazardBanner, matchActiveSafetyIncidents, matchChatSafetyFlag, safetyFlagHeaders, withSafetyFlag } from "@/lib/safety-classifier";
 import { withAnswerLanguage } from "@/capabilities/answer-language";
 import { withStepSafety } from "@/capabilities/answer-shape";
 import {
@@ -373,7 +373,7 @@ export async function POST(
   // A matched hazard frames the answer (prompt directive + banner as the first
   // content frame); it never replaces it.
   const activeIncidents = matchActiveSafetyIncidents(lastUser.content);
-  const safetyFlag = matchSafetyStop(lastUser.content) ?? activeIncidents[0]?.id ?? null;
+  const safetyFlag = matchChatSafetyFlag(lastUser.content) ?? activeIncidents[0]?.id ?? null;
 
   // Fetch asset context + manual chunks. Both are non-fatal: chat still works
   // without them.
