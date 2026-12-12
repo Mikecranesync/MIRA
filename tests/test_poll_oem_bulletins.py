@@ -124,3 +124,82 @@ def test_migration_123_exists_and_follows_expand_only_contract():
     assert "SET LOCAL lock_timeout" in sql
     compat = (repo_root / "tools/migration_compat.txt").read_text(encoding="utf-8")
     assert "mira-hub/db/migrations/123_oem_bulletins.sql" in compat
+
+
+def test_security_hardening_dtd_ssrf_userinfo_and_precision_rules():
+    import pytest
+
+    # XML DTD / entity bomb must be rejected before parsing
+    dtd_xml = (
+        b'<?xml version="1.0"?>'
+        b'<!DOCTYPE lolz [<!ENTITY lol "lol">]>'
+        b"<rss><channel><item><title>&lol;</title></item></channel></rss>"
+    )
+    with pytest.raises(ValueError, match="DTD/entity"):
+        poller.parse_rss_items(dtd_xml, source_feed="cisa_ics", default_type="security_advisory")
+
+    # fetch_url rejects non-https and userinfo URLs before opening network
+    with pytest.raises(ValueError, match="https://"):
+        poller.fetch_url("http://www.cisa.gov/feed.xml")
+    with pytest.raises(ValueError, match="https://"):
+        poller.fetch_url("file:///etc/passwd")
+    with pytest.raises(ValueError, match="https://"):
+        poller.fetch_url("https://www.cisa.gov@evil.test/feed.xml")
+
+    # Userinfo / whitespace official URLs and undated entries are rejected
+    bad_rss = b"""<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0"><channel>
+      <item>
+        <title>Rockwell Automation PowerFlex 525 Advisory</title>
+        <link>https://www.cisa.gov@evil.test/icsa-1</link>
+        <pubDate>Thu, 10 Dec 2026 12:00:00 +0000</pubDate>
+      </item>
+      <item>
+        <title>Rockwell Automation PowerFlex 525 Undated Advisory</title>
+        <link>https://www.cisa.gov/news-events/ics-advisories/icsa-2</link>
+      </item>
+    </channel></rss>"""
+    assert (
+        poller.parse_rss_items(bad_rss, source_feed="cisa_ics", default_type="security_advisory")
+        == []
+    )
+
+    # Tightened model regex precision checks (zero sibling cross-contamination)
+    assert poller.match_equipment("Rockwell FactoryTalk View CVE-2026-1756") == ("", [])
+    assert poller.match_equipment("Rockwell Allen-Bradley 1756-EN2T Firmware") == (
+        "Rockwell Automation",
+        ["allen-bradley-controllogix-1756"],
+    )
+    assert poller.match_equipment("Schneider Electric Altivar ATV930 Vulnerability") == ("", [])
+    assert poller.match_equipment("Schneider Electric Altivar ATV320 Firmware") == (
+        "Schneider Electric",
+        ["schneider-altivar-atv320"],
+    )
+    assert poller.match_equipment("Danfoss VLT Micro Drive FC 51 Issue") == ("", [])
+    assert poller.match_equipment("Danfoss VLT AutomationDrive FC 302 Advisory") == (
+        "Danfoss",
+        ["danfoss-vlt-fc302"],
+    )
+    assert poller.match_equipment("Yaskawa GA800 Drive Security Notice") == ("", [])
+    assert poller.match_equipment("Yaskawa GA500 Firmware Update") == (
+        "Yaskawa",
+        ["yaskawa-ga500"],
+    )
+    assert poller.match_equipment("WAGO 750 Series Coupler Update") == ("", [])
+    assert poller.match_equipment("SEW-EURODRIVE MOVITRAC B Notice") == ("", [])
+    assert poller.match_equipment("Magnetek IMPULSE G+ Series 4 Drive") == ("", [])
+    assert poller.match_equipment("Magnetek IMPULSE G+ Mini Firmware") == (
+        "Magnetek",
+        ["magnetek-impulse-g-mini"],
+    )
+
+    # Severity boilerplate must NOT inflate info advisories to critical/high
+    assert (
+        poller._infer_severity(
+            "Critical Manufacturing Sector update to v4.2 or higher.", "security_advisory"
+        )
+        == "info"
+    )
+    # Non-string CPSC fields do not crash
+    bad_cpsc = json.dumps([{"Title": 12345, "Description": ["bad"]}]).encode("utf-8")
+    assert poller.parse_cpsc_recalls(bad_cpsc, source_feed="cpsc_industrial") == []

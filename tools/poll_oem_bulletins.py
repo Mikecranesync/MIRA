@@ -25,19 +25,25 @@ import argparse
 import email.utils
 import hashlib
 import html
+import ipaddress
 import json
 import os
 import re
+import socket
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+import xml.parsers.expat as expat
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 USER_AGENT = "FactoryLM-OEM-Bulletin-Poller/1.0 (+https://factorylm.com)"
+MAX_FEED_BYTES = 10 * 1024 * 1024  # 10 MiB hard cap per feed
+_CONTROL_OR_SPACE_RE = re.compile(r"[\x00-\x1f\x7f\s]")
 
 OFFICIAL_FEEDS: dict[str, dict[str, str]] = {
     "cisa_ics": {
@@ -101,7 +107,7 @@ EQUIPMENT_MATCH_RULES: tuple[EquipmentMatchRule, ...] = (
         "allen-bradley-controllogix-1756",
         "Rockwell Automation",
         re.compile(r"\b(?:rockwell|allen[- ]bradley)\b", re.I),
-        re.compile(r"\b(?:controllogix|1756)\b", re.I),
+        re.compile(r"\b(?:controllogix|1756-[a-z0-9]+)\b", re.I),
     ),
     EquipmentMatchRule(
         "allen-bradley-micro820",
@@ -163,7 +169,7 @@ EQUIPMENT_MATCH_RULES: tuple[EquipmentMatchRule, ...] = (
         "schneider-altivar-atv320",
         "Schneider Electric",
         re.compile(r"\bschneider(?:\s+electric)?\b", re.I),
-        re.compile(r"\b(?:altivar|atv320|atv\d{3})\b", re.I),
+        re.compile(r"\b(?:altivar\s*320|atv\s*320)\b", re.I),
     ),
     EquipmentMatchRule(
         "schneider-lexium-32a",
@@ -220,13 +226,13 @@ EQUIPMENT_MATCH_RULES: tuple[EquipmentMatchRule, ...] = (
         "danfoss-vlt-fc302",
         "Danfoss",
         re.compile(r"\bdanfoss\b", re.I),
-        re.compile(r"\b(?:vlt|fc\s*302|fc\s*301)\b", re.I),
+        re.compile(r"\b(?:vlt\s+automationdrive\s+fc\s*30[12]|fc\s*302|fc\s*301)\b", re.I),
     ),
     EquipmentMatchRule(
         "yaskawa-ga500",
         "Yaskawa",
         re.compile(r"\byaskawa\b", re.I),
-        re.compile(r"\b(?:ga500|ga800|a1000|v1000)\b", re.I),
+        re.compile(r"\bga\s*500\b", re.I),
     ),
     EquipmentMatchRule(
         "omron-3g3mx2",
@@ -244,19 +250,19 @@ EQUIPMENT_MATCH_RULES: tuple[EquipmentMatchRule, ...] = (
         "wago-750-8202-pfc200",
         "WAGO",
         re.compile(r"\bwago\b", re.I),
-        re.compile(r"\b(?:pfc200|750-?8202|750\s*series)\b", re.I),
+        re.compile(r"\b(?:pfc\s*200|750-?820[0-9])\b", re.I),
     ),
     EquipmentMatchRule(
         "sew-movitrac-lte-b",
         "SEW-EURODRIVE",
         re.compile(r"\bsew[- ]eurodrive\b", re.I),
-        re.compile(r"\bmovitrac\b", re.I),
+        re.compile(r"\bmovitrac\s+lte[- ]?b\b", re.I),
     ),
     EquipmentMatchRule(
         "magnetek-impulse-g-mini",
         "Magnetek",
         re.compile(r"\bmagnetek\b|\bcolumbus\s+mckinnon\b", re.I),
-        re.compile(r"\bimpulse\s*g\+?\b", re.I),
+        re.compile(r"\bimpulse\s*g\+?\s*mini\b", re.I),
     ),
     EquipmentMatchRule(
         "eaton-breakers-panels",
@@ -303,8 +309,49 @@ class MatchedBulletin:
     published_at: str
 
 
-def _clean_plain_text(raw: str | None, max_len: int) -> str:
-    unescaped = html.unescape(raw or "")
+def _validate_https_url(raw: Any) -> str | None:
+    """Validate that a URL is a clean ``https://`` URL with a host and no userinfo."""
+    if not isinstance(raw, str):
+        return None
+    trimmed = raw.strip()
+    if not trimmed or _CONTROL_OR_SPACE_RE.search(trimmed):
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(trimmed)
+    except ValueError:
+        return None
+    if (
+        parsed.scheme.lower() != "https"
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        return None
+    return trimmed
+
+
+def _parse_xml_safely(xml_bytes: bytes) -> ET.Element:
+    """Reject XML DTD/ENTITY declarations and oversized feeds before ElementTree parsing."""
+    if len(xml_bytes) > MAX_FEED_BYTES:
+        raise ValueError(f"XML feed exceeds {MAX_FEED_BYTES} byte limit")
+
+    def _forbid(*_args: Any, **_kwargs: Any) -> None:
+        raise ValueError("XML DTD/entity declarations are forbidden")
+
+    guard = expat.ParserCreate()
+    guard.StartDoctypeDeclHandler = _forbid
+    guard.EntityDeclHandler = _forbid
+    guard.UnparsedEntityDeclHandler = _forbid
+    guard.ExternalEntityRefHandler = lambda *_a: (_forbid() or 0)
+    guard.Parse(xml_bytes, True)
+
+    return ET.fromstring(xml_bytes)  # noqa: S314 (DTD/entity rejected by Expat guard above)
+
+
+def _clean_plain_text(raw: Any, max_len: int) -> str:
+    if not isinstance(raw, str):
+        return ""
+    unescaped = html.unescape(raw)
     stripped = _HTML_TAG_RE.sub(" ", unescaped)
     text = _WS_RE.sub(" ", stripped).strip()
     if len(text) <= max_len:
@@ -313,17 +360,19 @@ def _clean_plain_text(raw: str | None, max_len: int) -> str:
     return f"{cut}…" if cut else text[: max_len - 1] + "…"
 
 
-def _parse_iso_datetime(raw: str | None) -> str:
-    val = (raw or "").strip()
+def _parse_iso_datetime(raw: Any) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    val = raw.strip()
     if not val:
-        return datetime.now(timezone.utc).isoformat()
+        return None
     # Try ISO-8601 first (Atom / CPSC)
     try:
         dt = datetime.fromisoformat(val.replace("Z", "+00:00"))
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
         return dt.astimezone(timezone.utc).isoformat()
-    except ValueError:
+    except (ValueError, OverflowError):
         pass
     # Try RFC 2822 (RSS pubDate)
     try:
@@ -332,19 +381,37 @@ def _parse_iso_datetime(raw: str | None) -> str:
             dt = dt.replace(tzinfo=timezone.utc)
         return dt.astimezone(timezone.utc).isoformat()
     except Exception:
-        return datetime.now(timezone.utc).isoformat()
+        return None
+
+
+_CRITICAL_BOILERPLATE_RE = re.compile(
+    r"\bcritical\s+(?:infrastructure|manufacturing|sector|sectors)\b", re.I
+)
+_CRITICAL_SEV_RE = re.compile(
+    r"\b(?:critical\s+(?:vulnerability|vulnerabilities|severity|flaw|cvss|firmware|security|update|advisory)"
+    r"|severity\s*[:=-]?\s*critical|cvss(?:\s+v\d(?:\.\d)?)?\s*[:=-]?\s*(?:9\.\d|10\.0)"
+    r"|fire\s+hazard|shock\s+hazard|electrocution)\b",
+    re.I,
+)
+_HIGH_SEV_RE = re.compile(
+    r"\b(?:high\s+(?:severity|risk|impact|firmware|security|vulnerability)|severity\s*[:=-]?\s*high"
+    r"|cvss(?:\s+v\d(?:\.\d)?)?\s*[:=-]?\s*[78]\.\d|recall|safety\s+advisory)\b",
+    re.I,
+)
+_MEDIUM_SEV_RE = re.compile(
+    r"\b(?:medium\s+(?:severity|risk|impact)|severity\s*[:=-]?\s*medium"
+    r"|cvss(?:\s+v\d(?:\.\d)?)?\s*[:=-]?\s*[456]\.\d)\b",
+    re.I,
+)
 
 
 def _infer_severity(text: str, default_type: str) -> str:
-    low = text.lower()
-    if any(
-        k in low
-        for k in ("critical", "cvss 9.", "cvss 10.", "fire hazard", "shock hazard", "electrocution")
-    ):
+    cleaned = _CRITICAL_BOILERPLATE_RE.sub(" ", text)
+    if _CRITICAL_SEV_RE.search(cleaned):
         return "critical"
-    if any(k in low for k in ("high", "cvss 8.", "cvss 7.", "recall", "safety advisory")):
+    if _HIGH_SEV_RE.search(cleaned):
         return "high"
-    if any(k in low for k in ("medium", "cvss 6.", "cvss 5.", "cvss 4.")):
+    if _MEDIUM_SEV_RE.search(cleaned):
         return "medium"
     return "high" if default_type == "recall" else "info"
 
@@ -381,15 +448,15 @@ def make_bulletin_id(source_feed: str, external_id: str) -> str:
 def parse_rss_items(
     xml_bytes: bytes, *, source_feed: str, default_type: str
 ) -> list[MatchedBulletin]:
-    root = ET.fromstring(xml_bytes)
+    root = _parse_xml_safely(xml_bytes)
     results: list[MatchedBulletin] = []
     for item in root.findall(".//item"):
         title = _clean_plain_text(item.findtext("title"), 200)
-        link = (item.findtext("link") or "").strip()
+        link = _validate_https_url(item.findtext("link"))
         guid = (item.findtext("guid") or link or title).strip()
         desc = _clean_plain_text(item.findtext("description"), 300)
         pub = _parse_iso_datetime(item.findtext("pubDate"))
-        if not title or not link.startswith("https://"):
+        if not title or link is None or pub is None:
             continue
         blob = f"{title} {desc}"
         mfg, slugs = match_equipment(blob)
@@ -416,7 +483,7 @@ def parse_rss_items(
 def parse_atom_entries(
     xml_bytes: bytes, *, source_feed: str, default_type: str, default_mfg: str = ""
 ) -> list[MatchedBulletin]:
-    root = ET.fromstring(xml_bytes)
+    root = _parse_xml_safely(xml_bytes)
     results: list[MatchedBulletin] = []
     entries = root.findall("atom:entry", _ATOM_NS) or root.findall(".//entry")
     for entry in entries:
@@ -439,13 +506,14 @@ def parse_atom_entries(
             or entry.findtext("atom:published", default="", namespaces=_ATOM_NS)
             or entry.findtext("updated")
         )
-        link = ""
+        pub = _parse_iso_datetime(updated)
+        link: str | None = None
         for lnk in entry.findall("atom:link", _ATOM_NS) or entry.findall("link"):
-            href = (lnk.attrib.get("href") or "").strip()
+            href = _validate_https_url(lnk.attrib.get("href"))
             rel = lnk.attrib.get("rel", "alternate")
-            if href.startswith("https://") and (rel == "alternate" or not link):
+            if href is not None and (rel == "alternate" or link is None):
                 link = href
-        if not title or not link.startswith("https://"):
+        if not title or link is None or pub is None:
             continue
         ext_id = entry_id or link
         blob = f"{title} {summary}"
@@ -464,7 +532,7 @@ def parse_atom_entries(
                 title=title,
                 summary=summary or title,
                 official_url=link,
-                published_at=_parse_iso_datetime(updated),
+                published_at=pub,
             )
         )
     return results
@@ -482,10 +550,11 @@ def parse_cpsc_recalls(
             continue
         title = _clean_plain_text(rec.get("Title"), 200)
         desc = _clean_plain_text(rec.get("Description"), 300)
-        url = str(rec.get("URL") or "").strip()
-        if url.startswith("http://www.cpsc.gov/"):
-            url = "https://" + url[len("http://") :]
-        rec_num = str(rec.get("RecallNumber") or rec.get("RecallID") or url).strip()
+        url_raw = str(rec.get("URL") or "").strip()
+        if url_raw.startswith("http://www.cpsc.gov/"):
+            url_raw = "https://" + url_raw[len("http://") :]
+        url = _validate_https_url(url_raw)
+        rec_num = str(rec.get("RecallNumber") or rec.get("RecallID") or url or "").strip()
         pub = _parse_iso_datetime(rec.get("RecallDate") or rec.get("LastPublishDate"))
         mfg_names = " ".join(
             str(m.get("Name") or "")
@@ -495,7 +564,7 @@ def parse_cpsc_recalls(
         hazards = " ".join(
             str(h.get("Name") or "") for h in (rec.get("Hazards") or []) if isinstance(h, dict)
         )
-        if not title or not url.startswith("https://"):
+        if not title or url is None or pub is None:
             continue
         blob = f"{mfg_names} {title} {desc} {hazards}"
         mfg, slugs = match_equipment(blob)
@@ -519,10 +588,46 @@ def parse_cpsc_recalls(
     return results
 
 
+def _assert_safe_fetch_target(url: str) -> str:
+    clean = _validate_https_url(url)
+    if clean is None:
+        raise ValueError("Feed URL must be a clean https:// URL without userinfo")
+    hostname = urllib.parse.urlsplit(clean).hostname or ""
+    infos = socket.getaddrinfo(hostname, 443, type=socket.SOCK_STREAM)
+    if not infos:
+        raise ValueError(f"Could not resolve feed host: {hostname}")
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        if not ip.is_global:
+            raise ValueError(f"Refusing non-global IP for feed host {hostname}: {ip}")
+    return clean
+
+
+class _SafeHttpsRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Allow only HTTPS redirects resolving to global IP addresses."""
+
+    def redirect_request(  # type: ignore[override]
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        _assert_safe_fetch_target(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def fetch_url(url: str, timeout: int = 15) -> bytes:
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.read()
+    clean = _assert_safe_fetch_target(url)
+    opener = urllib.request.build_opener(_SafeHttpsRedirectHandler())
+    req = urllib.request.Request(clean, headers={"User-Agent": USER_AGENT})
+    with opener.open(req, timeout=timeout) as resp:  # noqa: S310
+        data = resp.read(MAX_FEED_BYTES + 1)
+    if len(data) > MAX_FEED_BYTES:
+        raise ValueError(f"Feed response exceeded {MAX_FEED_BYTES} byte limit")
+    return data
 
 
 def poll_all_feeds(feed_names: list[str] | None = None, *, timeout: int = 15) -> dict[str, Any]:
@@ -592,11 +697,14 @@ def upsert_to_neon(bulletins: list[dict[str, Any]], database_url: str) -> int:
             %(published_at)s, NOW(), TRUE
         )
         ON CONFLICT (bulletin_id) DO UPDATE SET
+            advisory_type = EXCLUDED.advisory_type,
             severity = EXCLUDED.severity,
+            manufacturer = EXCLUDED.manufacturer,
             matched_slugs = EXCLUDED.matched_slugs,
             title = EXCLUDED.title,
             summary = EXCLUDED.summary,
             official_url = EXCLUDED.official_url,
+            published_at = EXCLUDED.published_at,
             fetched_at = NOW(),
             is_active = TRUE
     """
@@ -641,6 +749,9 @@ def main() -> int:
         report["upserted_rows"] = written
 
     sys.stdout.write(json.dumps(report, indent=2) + "\n")
+    feeds = report.get("feeds") or []
+    if feeds and all(f.get("status") == "error" for f in feeds):
+        return 1
     return 0
 
 
