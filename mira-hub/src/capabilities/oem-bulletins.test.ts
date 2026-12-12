@@ -5,6 +5,7 @@ const row = {
   title: "Manufacturer advisory",
   official_url: "https://example.test/advisory",
   published_at: new Date("2026-12-01T00:00:00Z"),
+  severity: "critical" as const,
   summary: "unpublished source text",
 };
 
@@ -29,6 +30,7 @@ describe("hub bulletin cards", () => {
         title: row.title,
         official_url: row.official_url,
         published_at: row.published_at.toISOString(),
+        severity: row.severity,
       }]);
       expect(read).toHaveBeenCalledTimes(2);
     },

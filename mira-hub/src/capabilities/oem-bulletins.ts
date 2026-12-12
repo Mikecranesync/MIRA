@@ -6,6 +6,7 @@ export interface OemBulletinCard {
   title: string;
   official_url: string;
   published_at: string;
+  severity: "critical" | "high" | "medium" | "low" | "info";
 }
 
 type AdvisoryRow = Omit<OemBulletinCard, "label" | "published_at"> & {
@@ -20,7 +21,7 @@ const EMPTY: readonly OemBulletinCard[] = Object.freeze([]);
 async function readBulletins(slug: string): Promise<AdvisoryRow[]> {
   if (!process.env.NEON_DATABASE_URL) return [];
   const query: QueryConfig & { query_timeout: number } = {
-    text: `SELECT title, official_url, published_at
+    text: `SELECT title, official_url, published_at, severity
            FROM oem_bulletins
            WHERE is_active AND matched_slugs @> ARRAY[$1]::text[]
            ORDER BY published_at DESC, bulletin_id
@@ -52,7 +53,7 @@ export function createOemBulletinCards(
     }
     const pending = Promise.resolve()
       .then(() => read(slug))
-      .then((rows) => Object.freeze(rows.flatMap(({ title, official_url, published_at }) => {
+      .then((rows) => Object.freeze(rows.flatMap(({ title, official_url, published_at, severity }) => {
         const published = new Date(published_at);
         if (!official_url.startsWith("https://") || !Number.isFinite(published.getTime())) return [];
         return [Object.freeze({
@@ -60,6 +61,7 @@ export function createOemBulletinCards(
           title,
           official_url,
           published_at: published.toISOString(),
+          severity,
         })];
       })))
       .catch(() => EMPTY);

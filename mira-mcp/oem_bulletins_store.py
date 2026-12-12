@@ -14,6 +14,18 @@ _TTL_SECONDS = 15 * 60
 _MAX_KEYS = 256
 _SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 _MANUFACTURER = re.compile(r"[a-z0-9]+(?:[ -][a-z0-9]+)*")
+_MANUFACTURER_ALIASES = {
+    "allen-bradley": "rockwell automation",
+    "allen bradley": "rockwell automation",
+    "automation direct": "automationdirect",
+    "schneider": "schneider electric",
+}
+# These catalog slug prefixes differ from the advisory table's manufacturer name.
+_MANUFACTURER_SLUG_PREFIXES = {
+    "automationdirect": ("automationdirect", "durapulse"),
+    "rockwell automation": ("allen-bradley",),
+    "schneider electric": ("schneider", "schneider-altivar"),
+}
 EXTERNAL_ADVISORY = (
     "Confirm the bulletin applies to the exact model, revision and serial range. "
     "Follow site safety procedures and the official OEM advisory."
@@ -22,7 +34,7 @@ EXTERNAL_ADVISORY = (
 _QUERY = """
     SELECT title, official_url, published_at
     FROM oem_bulletins
-    WHERE is_active AND matched_slugs @> ARRAY[%s]::text[]
+    WHERE is_active AND matched_slugs && %s::text[]
       AND (%s = '' OR lower(manufacturer) = %s)
     ORDER BY published_at DESC, bulletin_id
     LIMIT 5
@@ -41,12 +53,18 @@ def _read_bulletins(slug: str, manufacturer: str) -> list[tuple[str, str, dateti
         return []
     import psycopg
 
+    candidates = [slug]
+    if manufacturer:
+        prefixes = _MANUFACTURER_SLUG_PREFIXES.get(manufacturer, (manufacturer.replace(" ", "-"),))
+        candidates.extend(
+            f"{prefix}-{slug}" for prefix in prefixes if not slug.startswith(prefix + "-")
+        )
     with psycopg.connect(
         url,
         connect_timeout=2,
         options="-c default_transaction_read_only=on -c statement_timeout=750",
     ) as conn:
-        return conn.execute(_QUERY, (slug, manufacturer, manufacturer)).fetchall()
+        return conn.execute(_QUERY, (candidates, manufacturer, manufacturer)).fetchall()
 
 
 class OemBulletinStore:
@@ -75,6 +93,7 @@ class OemBulletinStore:
 
         slug = "-".join(model.strip().lower().split())
         manufacturer = " ".join(manufacturer.lower().split())
+        manufacturer = _MANUFACTURER_ALIASES.get(manufacturer, manufacturer)
         if not (
             len(slug) <= 80
             and _SLUG.fullmatch(slug)
@@ -115,5 +134,5 @@ _store = OemBulletinStore()
 
 
 def lookup_oem_bulletins(manufacturer: str = "", model: str = "", limit: int = 5) -> dict:
-    """Return current official notices for an exact canonical equipment slug."""
+    """Return current official notices for a model and manufacturer or an exact slug."""
     return _store.lookup(manufacturer, model, limit)

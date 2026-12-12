@@ -4,6 +4,7 @@ export interface OemBulletin {
   title: string;
   official_url: string;
   published_at: string;
+  severity: "critical" | "high" | "medium" | "low" | "info";
   source_feed: string;
   external_id: string;
 }
@@ -21,7 +22,7 @@ async function readBulletins(slug: string): Promise<AdvisoryRow[]> {
 
   const sql = neon(url, { fetchOptions: { signal: AbortSignal.timeout(750) } });
   return (await sql`
-    SELECT title, official_url, published_at, source_feed, external_id
+    SELECT title, official_url, published_at, severity, source_feed, external_id
     FROM oem_bulletins
     WHERE is_active AND matched_slugs @> ARRAY[${slug}]::text[]
     ORDER BY published_at DESC, bulletin_id
@@ -50,10 +51,10 @@ export function createOemBulletinsCache(
     const pending = Promise.resolve()
       .then(() => read(slug))
       .then((rows) => Object.freeze(rows.flatMap(
-        ({ title, official_url, published_at, source_feed, external_id }) => {
+        ({ title, official_url, published_at, severity, source_feed, external_id }) => {
           const published = new Date(published_at);
           if (!official_url.startsWith("https://") || !Number.isFinite(published.getTime())) return [];
-          return [Object.freeze({ title, official_url, published_at: published.toISOString(), source_feed, external_id })];
+          return [Object.freeze({ title, official_url, published_at: published.toISOString(), severity, source_feed, external_id })];
         },
       )))
       .catch(() => EMPTY);

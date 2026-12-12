@@ -4,6 +4,7 @@ import { createOemBulletinsCache } from "./oem-bulletins-cache";
 const row = {
   title: "Manufacturer advisory",
   official_url: "https://example.test/advisory",
+  severity: "high" as const,
   published_at: new Date("2026-12-01T00:00:00Z"),
   source_feed: "test:official",
   external_id: "A-1",
@@ -29,7 +30,7 @@ describe("web bulletin cache", () => {
       const items = await get(slug);
       expect(items).toEqual([{
         title: row.title, official_url: row.official_url, published_at: row.published_at.toISOString(),
-        source_feed: row.source_feed, external_id: row.external_id,
+        severity: row.severity, source_feed: row.source_feed, external_id: row.external_id,
       }]);
       expect(read).toHaveBeenCalledTimes(2);
     },

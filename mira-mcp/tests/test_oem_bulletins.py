@@ -81,7 +81,54 @@ def test_default_database_adapter_uses_only_a_bound_read_only_query(monkeypatch)
     assert conn.execute.call_count == 1
     assert query.lstrip().startswith("SELECT title, official_url, published_at")
     assert "pack_items" not in query
-    assert params == ("powerflex-525", "rockwell automation", "rockwell automation")
+    assert params == (
+        ["powerflex-525", "allen-bradley-powerflex-525"],
+        "rockwell automation",
+        "rockwell automation",
+    )
+
+
+@pytest.mark.parametrize(
+    ("manufacturer", "model", "expected"),
+    [
+        ("Siemens", "SINAMICS G120", True),
+        ("Siemens", "siemens-sinamics-g120", True),
+        ("Siemens", "SINAMICS G120C", False),
+        ("ABB", "SINAMICS G120", False),
+        ("Allen-Bradley", "Kinetix 300", True),
+        ("Schneider", "ATV320", True),
+        ("Schneider", "ATV630", False),
+        ("Automation Direct", "GS4", True),
+        ("", "siemens-sinamics-g120", True),
+        ("", "SINAMICS G120", False),
+    ],
+)
+def test_database_adapter_matches_exact_model_and_manufacturer(
+    monkeypatch, manufacturer, model, expected
+):
+    rows = {
+        "siemens-sinamics-g120": "siemens",
+        "allen-bradley-kinetix-300": "rockwell automation",
+        "schneider-altivar-atv320": "schneider electric",
+        "durapulse-gs4": "automationdirect",
+    }
+
+    def query(_sql, params):
+        candidates, vendor, _ = params
+        return Mock(
+            fetchall=lambda: [
+                ROW for slug, owner in rows.items() if slug in candidates and vendor in ("", owner)
+            ]
+        )
+
+    session = Mock()
+    session.__enter__ = Mock(return_value=Mock(execute=query))
+    session.__exit__ = Mock(return_value=False)
+    monkeypatch.setitem(sys.modules, "psycopg", Mock(connect=Mock(return_value=session)))
+    monkeypatch.setenv("NEON_DATABASE_URL", "postgresql://example.test/advisories")
+    assert (
+        bool(OemBulletinStore(evaluate=allow).lookup(manufacturer, model)["bulletins"]) is expected
+    )
 
 
 def test_exact_models_and_limit_only_return_projected_https_rows():
