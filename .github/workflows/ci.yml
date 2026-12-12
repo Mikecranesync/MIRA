@@ -737,6 +737,20 @@ jobs:
           python tools/validate_ontology.py
           pytest tests/test_ontology_attribution.py -v
 
+      - name: OEM bulletins MCP consumer tests (Lane 2 / PR 5C-2)
+        # Guards mira-mcp/oem_bulletins_store.py: safety-first evaluation
+        # before storage reads, clean-room update_advisory_only projection,
+        # https-only official URLs, and fail-open error sanitization.
+        # Hermetic (stdlib + packages/mira-safety-guard/python, no network/DB).
+        run: |
+          set -euo pipefail
+          PYTHONPATH=mira-mcp:packages/mira-safety-guard/python \
+            pytest mira-mcp/tests/test_oem_bulletins.py -v
+          PYTHONPATH=mira-mcp:packages/mira-safety-guard/python \
+            pytest "mira-mcp/tests/test_oem_bulletins.py::test_safety_guard_blocks_before_reading_storage" \
+            --collect-only -q > /dev/null \
+            || { echo "::error::OEM bulletins MCP test not collected — it is not gating anything"; exit 1; }
+
   mira-hub-unit:
     name: Hub Unit Tests
     runs-on: ubuntu-latest
@@ -939,6 +953,7 @@ jobs:
           src/capabilities/marketing-claims/capabilities.test.ts
           src/views/__tests__/honest-claims.test.ts
           src/capabilities/posthog-init-route.test.ts
+          src/lib/__tests__/oem-bulletins-cache.test.ts
 
   architecture-check:
     name: Architecture Check
