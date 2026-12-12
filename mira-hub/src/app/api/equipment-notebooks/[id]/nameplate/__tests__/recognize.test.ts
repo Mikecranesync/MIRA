@@ -222,6 +222,237 @@ describe("the photo survives every recognition outcome", () => {
 });
 
 describe("success", () => {
+  it.each([
+    ["GS11N-20P2", "GS11N", true],
+    ["GS11N-20P25", "GS11N", false],
+    ["GS11N‑20P2", "GS11N‑20P2", true],
+    ["GS11N-20P2‑5", "GS11N-20P2‑5", false],
+    ["GS11N-20P2—5", "GS11N-20P2", false],
+  ])("uses the complete model %s from the OCR line", async (model, providerModel, matches) => {
+    vi.mocked(defaultRecognizer).mockReturnValue({
+      name: "together-vision",
+      recognize: vi.fn().mockResolvedValue({
+        manufacturer: "AutomationDirect.com",
+        model: providerModel,
+        rawText: [`MODEL: ${model}`],
+      }),
+    } as never);
+
+    const result = await (await POST(makeReq(), makeParams(NOTEBOOK_ID))).json();
+    expect(result.candidate.model).toBe(model);
+    if (matches) {
+      expect(result.manualSuggestion).toEqual({
+        title: "DURApulse GS10 Drive User Manual, Rev C",
+        sha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+      });
+    } else {
+      expect(result.manualSuggestion).toBeNull();
+    }
+    expect(attachFileToTargets).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { field: "model", label: "MODEL" },
+    { field: "catalogNumber", label: "CAT" },
+  ])("preserves a longer provider $field when the labeled line contains only its prefix", async ({ field, label }) => {
+    const longer = "GS11N-20P2‑5";
+    vi.mocked(defaultRecognizer).mockReturnValue({
+      name: "together-vision",
+      recognize: vi.fn().mockResolvedValue({
+        manufacturer: "AutomationDirect.com",
+        [field]: longer,
+        rawText: [`${label}: GS11N-20P2`],
+      }),
+    });
+
+    const result = await (await POST(makeReq(), makeParams(NOTEBOOK_ID))).json();
+    expect(result.candidate[field]).toBe(longer);
+    expect(result.manualSuggestion).toBeNull();
+  });
+
+  it("withholds the manual when a labeled catalog number extends the reviewed model", async () => {
+    const catalogNumber = "GS11N-20P2‑5";
+    vi.mocked(defaultRecognizer).mockReturnValue({
+      name: "together-vision",
+      recognize: vi.fn().mockResolvedValue({
+        manufacturer: "AutomationDirect.com",
+        model: "GS11N-20P2",
+        catalogNumber: "GS11N-20P2",
+        rawText: ["MODEL: GS11N-20P2", `P/N: ${catalogNumber}`],
+      }),
+    });
+
+    const result = await (await POST(makeReq(), makeParams(NOTEBOOK_ID))).json();
+    expect(result.candidate.catalogNumber).toBe(catalogNumber);
+    expect(result.manualSuggestion).toBeNull();
+  });
+
+  it("F2: withholds the reviewed manual when provider and anchored OCR readings materially disagree (O vs 0)", async () => {
+    vi.mocked(defaultRecognizer).mockReturnValue({
+      name: "together-vision",
+      recognize: vi.fn().mockResolvedValue({
+        manufacturer: "AutomationDirect.com",
+        model: "GS11N-2OP2\u20115",
+        rawText: ["MODEL: GS11N\u201120P2 \u20115"],
+      }),
+    });
+
+    const result = await (await POST(makeReq(), makeParams(NOTEBOOK_ID))).json();
+    expect(result.manualSuggestion).toBeNull();
+    expect(result.candidate.model).toBe("GS11N\u201120P2 \u20115");
+    expect(result.conflictingReadings).toEqual([
+      { field: "model", anchored: "GS11N\u201120P2 \u20115", provider: "GS11N-2OP2\u20115" },
+    ]);
+  });
+
+  const UNICODE_DASH_CASES = [
+    { name: "U+002D HYPHEN-MINUS", sep: "\u002D" },
+    { name: "U+058A ARMENIAN HYPHEN", sep: "\u058A" },
+    { name: "U+05BE HEBREW PUNCTUATION MAQAF", sep: "\u05BE" },
+    { name: "U+1400 CANADIAN SYLLABICS HYPHEN", sep: "\u1400" },
+    { name: "U+1806 MONGOLIAN TODO SOFT HYPHEN", sep: "\u1806" },
+    { name: "U+2010 HYPHEN", sep: "\u2010" },
+    { name: "U+2011 NON-BREAKING HYPHEN", sep: "\u2011" },
+    { name: "U+2012 FIGURE DASH", sep: "\u2012" },
+    { name: "U+2013 EN DASH", sep: "\u2013" },
+    { name: "U+2014 EM DASH", sep: "\u2014" },
+    { name: "U+2015 HORIZONTAL BAR", sep: "\u2015" },
+    { name: "U+2212 MINUS SIGN", sep: "\u2212" },
+    { name: "U+2043 HYPHEN BULLET", sep: "\u2043" },
+    { name: "U+2E17 DOUBLE OBLIQUE HYPHEN", sep: "\u2E17" },
+    { name: "U+2E1A HYPHEN WITH DIAERESIS", sep: "\u2E1A" },
+    { name: "U+2E3A TWO-EM DASH", sep: "\u2E3A" },
+    { name: "U+2E3B THREE-EM DASH", sep: "\u2E3B" },
+    { name: "U+2E40 DOUBLE HYPHEN", sep: "\u2E40" },
+    { name: "U+301C WAVE DASH", sep: "\u301C" },
+    { name: "U+3030 WAVY DASH", sep: "\u3030" },
+    { name: "U+30A0 KATAKANA-HIRAGANA DOUBLE HYPHEN", sep: "\u30A0" },
+    { name: "U+FE31 VERTICAL EM DASH", sep: "\uFE31" },
+    { name: "U+FE32 VERTICAL EN DASH", sep: "\uFE32" },
+    { name: "U+FE58 SMALL EM DASH", sep: "\uFE58" },
+    { name: "U+FE63 SMALL HYPHEN-MINUS", sep: "\uFE63" },
+    { name: "U+FF0D FULLWIDTH HYPHEN-MINUS", sep: "\uFF0D" },
+    { name: "U+10EAD YEZIDI HYPHENATION MARK", sep: "\u{10EAD}" },
+  ].flatMap(({ name, sep }) => [
+    { label: `${name} (space before)`, raw: `MODEL: GS11N-20P2 ${sep}5 S/N: 998877`, expected: `GS11N-20P2 ${sep}5` },
+    { label: `${name} (space after)`, raw: `MODEL: GS11N-20P2${sep} 5 S/N: 998877`, expected: `GS11N-20P2${sep} 5` },
+    { label: `${name} (spaces both sides)`, raw: `MODEL: GS11N-20P2 ${sep} 5 S/N: 998877`, expected: `GS11N-20P2 ${sep} 5` },
+  ]);
+
+  it.each(UNICODE_DASH_CASES)(
+    "F5 class: preserves spaced Unicode dash suffix ($label) and withholds the reviewed manual",
+    async ({ raw, expected }) => {
+      vi.mocked(defaultRecognizer).mockReturnValue({
+        name: "together-vision",
+        recognize: vi.fn().mockResolvedValue({
+          manufacturer: "AutomationDirect.com",
+          model: "GS11N-20P2",
+          rawText: [raw],
+        }),
+      });
+
+      const result = await (await POST(makeReq(), makeParams(NOTEBOOK_ID))).json();
+      expect(result.candidate.model).toBe(expected);
+      expect(result.manualSuggestion).toBeNull();
+      expect(result.conflictingReadings).toBeUndefined();
+    },
+  );
+
+  it.each([
+    { label: "adjacent U+FF0D", rawText: ["MODEL", "GS11N-20P2 \uFF0D5"], expected: "GS11N-20P2 \uFF0D5" },
+    { label: "adjacent U+FE63", rawText: ["MODEL", "GS11N-20P2 \uFE635"], expected: "GS11N-20P2 \uFE635" },
+    { label: "adjacent U+2043", rawText: ["MODEL", "GS11N-20P2 \u2043 5"], expected: "GS11N-20P2 \u2043 5" },
+    {
+      label: "F11 wrapped fullwidth suffix on next line",
+      rawText: ["MODEL: GS11N-20P2", "\uFF0D5", "S/N: 998877"],
+      expected: "GS11N-20P2 \uFF0D5",
+    },
+    {
+      label: "F11 wrapped ASCII suffix on next line",
+      rawText: ["MODEL: GS11N-20P2", "-5", "S/N: 998877"],
+      expected: "GS11N-20P2 -5",
+    },
+    {
+      label: "F11 wrapped after trailing dash",
+      rawText: ["MODEL: GS11N-20P2-", "5", "S/N: 998877"],
+      expected: "GS11N-20P2- 5",
+    },
+    {
+      label: "F11 two-line anchor plus wrapped suffix",
+      rawText: ["MODEL NO:", "GS11N-20P2", "\uFF0D5", "S/N: 998877"],
+      expected: "GS11N-20P2 \uFF0D5",
+    },
+    {
+      label: "F13 wrapped suffix followed by voltage rating",
+      rawText: ["MODEL: GS11N-20P2", "\uFF0D5 230V"],
+      expected: "GS11N-20P2 \uFF0D5",
+    },
+  ])(
+    "F5/F11: preserves spaced or wrapped Unicode dash suffix ($label) and withholds the reviewed manual",
+    async ({ rawText, expected }) => {
+      vi.mocked(defaultRecognizer).mockReturnValue({
+        name: "together-vision",
+        recognize: vi.fn().mockResolvedValue({
+          manufacturer: "AutomationDirect.com",
+          model: "GS11N-20P2",
+          rawText,
+        }),
+      });
+
+      const result = await (await POST(makeReq(), makeParams(NOTEBOOK_ID))).json();
+      expect(result.candidate.model).toBe(expected);
+      expect(result.manualSuggestion).toBeNull();
+    },
+  );
+
+  it.each([
+    { label: "F13 control: exact model followed by a voltage rating", rawText: ["MODEL: GS11N-20P2", "230V"] },
+    { label: "F11 control: exact model followed only by serial label", rawText: ["MODEL: GS11N-20P2", "S/N: 998877"] },
+    { label: "R6 F14: comma with no space before the serial label", rawText: ["MODEL: GS11N-20P2,S/N: 998877"] },
+    { label: "R6 F14: semicolon with no space before the serial label", rawText: ["MODEL: GS11N-20P2;SN 998877"] },
+    { label: "R6 F14 control: comma and space before the serial label", rawText: ["MODEL: GS11N-20P2, S/N: 998877"] },
+    { label: "F12: MODEL NO: qualifier", rawText: ["MODEL NO: GS11N-20P2", "S/N: 998877"] },
+    { label: "F12: MODEL NO. qualifier", rawText: ["MODEL NO. GS11N-20P2", "S/N: 998877"] },
+    { label: "F12: MODEL NUMBER: qualifier", rawText: ["MODEL NUMBER: GS11N-20P2", "S/N: 998877"] },
+    { label: "F12: two-line MODEL NO: label", rawText: ["MODEL NO:", "GS11N-20P2", "S/N: 998877"] },
+    { label: "F12: two-line MODEL NUMBER: label", rawText: ["MODEL NUMBER:", "GS11N-20P2", "S/N: 998877"] },
+  ])("$label offers the reviewed manual with no false conflict", async ({ rawText }) => {
+    vi.mocked(defaultRecognizer).mockReturnValue({
+      name: "together-vision",
+      recognize: vi.fn().mockResolvedValue({
+        manufacturer: "AutomationDirect.com",
+        model: "GS11N-20P2",
+        rawText,
+      }),
+    });
+
+    const result = await (await POST(makeReq(), makeParams(NOTEBOOK_ID))).json();
+    expect(result.candidate.model).toBe("GS11N-20P2");
+    expect(result.conflictingReadings).toBeUndefined();
+    expect(result.manualSuggestion).toEqual({
+      title: "DURApulse GS10 Drive User Manual, Rev C",
+      sha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+    });
+  });
+
+  it("F2 control: still offers the reviewed manual for equivalent hyphen spellings of the exact model", async () => {
+    vi.mocked(defaultRecognizer).mockReturnValue({
+      name: "together-vision",
+      recognize: vi.fn().mockResolvedValue({
+        manufacturer: "AutomationDirect.com",
+        model: "GS11N-20P2",
+        rawText: ["MODEL: GS11N\u201120P2"],
+      }),
+    });
+
+    const result = await (await POST(makeReq(), makeParams(NOTEBOOK_ID))).json();
+    expect(result.conflictingReadings).toBeUndefined();
+    expect(result.manualSuggestion).toEqual({
+      title: "DURApulse GS10 Drive User Manual, Rev C",
+      sha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+    });
+  });
+
   it("returns the candidate, raw observation, and the notebook attachment", async () => {
     const candidate = {
       manufacturer: "Allen-Bradley",

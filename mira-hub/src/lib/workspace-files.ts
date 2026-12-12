@@ -207,6 +207,26 @@ export interface ParkResult {
   uploadId: string | null;
 }
 
+async function findParkedFile(client: PoolClient, tenantId: string, sha256: string): Promise<ParkResult | null> {
+  const result = await client.query<{ id: string; upload_id: string | null }>(
+    `SELECT id::text AS id, upload_id::text AS upload_id
+       FROM namespace_direct_uploads
+      WHERE tenant_id = $1::uuid AND content_sha256 = $2
+      LIMIT 1`,
+    [tenantId, sha256],
+  );
+  const row = result.rows[0];
+  return row ? { fileId: row.id, reused: true, uploadId: row.upload_id } : null;
+}
+
+/** Resolve previously indexed, exact bytes within the current workspace. */
+export async function findIndexedWorkspaceFile(tenantId: string, sha256: string): Promise<ParkResult | null> {
+  return withTenantContext(tenantId, async (client) => {
+    const file = await findParkedFile(client, tenantId, sha256);
+    return file?.uploadId ? file : null;
+  });
+}
+
 /**
  * Park original bytes as a canonical file, or resolve identical bytes to the
  * existing canonical row. Concurrency-safe: the partial unique index on
@@ -228,16 +248,8 @@ export async function parkOrReuseFile(opts: {
   const sha = sha256Hex(opts.buffer);
   const mime = normalizeMime(opts.mimeType);
   return withTenantContext(opts.tenantId, async (c) => {
-    const existing = await c.query<{ id: string; upload_id: string | null }>(
-      `SELECT id::text AS id, upload_id::text AS upload_id
-         FROM namespace_direct_uploads
-        WHERE tenant_id = $1::uuid AND content_sha256 = $2
-        LIMIT 1`,
-      [opts.tenantId, sha],
-    );
-    if (existing.rows.length > 0) {
-      return { fileId: existing.rows[0].id, reused: true, uploadId: existing.rows[0].upload_id };
-    }
+    const existing = await findParkedFile(c, opts.tenantId, sha);
+    if (existing) return existing;
     const ins = await c.query<{ id: string }>(
       `INSERT INTO namespace_direct_uploads
           (tenant_id, node_id, filename, mime_type, size_bytes, content,
@@ -262,17 +274,9 @@ export async function parkOrReuseFile(opts: {
       return { fileId: ins.rows[0].id, reused: false, uploadId: null };
     }
     // Lost a concurrent race — the winner's row is the canonical file.
-    const winner = await c.query<{ id: string; upload_id: string | null }>(
-      `SELECT id::text AS id, upload_id::text AS upload_id
-         FROM namespace_direct_uploads
-        WHERE tenant_id = $1::uuid AND content_sha256 = $2
-        LIMIT 1`,
-      [opts.tenantId, sha],
-    );
-    if (winner.rows.length === 0) {
-      throw new Error("canonical file insert race resolved to no row");
-    }
-    return { fileId: winner.rows[0].id, reused: true, uploadId: winner.rows[0].upload_id };
+    const winner = await findParkedFile(c, opts.tenantId, sha);
+    if (!winner) throw new Error("canonical file insert race resolved to no row");
+    return winner;
   });
 }
 

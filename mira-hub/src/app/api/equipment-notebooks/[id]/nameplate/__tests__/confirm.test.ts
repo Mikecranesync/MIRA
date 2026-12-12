@@ -20,6 +20,7 @@ vi.mock("@/lib/session", () => ({ sessionOr401: vi.fn() }));
 vi.mock("@/lib/tenant-context", () => ({ withTenantContext: vi.fn() }));
 vi.mock("@/lib/equipment-notebooks", () => ({
   getNotebook: vi.fn(),
+  listSources: vi.fn(),
   attachSource: vi.fn(),
   setSourceState: vi.fn(),
   updateNotebook: vi.fn(),
@@ -30,9 +31,11 @@ vi.mock("@/lib/equipment-notebooks", () => ({
 }));
 vi.mock("@/lib/workspace-files", () => ({
   getFile: vi.fn(),
+  findIndexedWorkspaceFile: vi.fn(),
   parkOrReuseFile: vi.fn(),
   linkFileToUpload: vi.fn(),
   attachFileToTargets: vi.fn(),
+  attachFileToTargetsTx: vi.fn(async () => ({ ok: true, links: [] })),
   claimIngest: vi.fn(),
   releaseIngestClaim: vi.fn(),
 }));
@@ -61,7 +64,8 @@ vi.mock("@/lib/manual-discovery", async (importOriginal) => {
     allowedHostsForCandidate: vi.fn(() => ["rockwellautomation.com"]),
   };
 });
-vi.mock("@/lib/safe-download", () => ({
+vi.mock("@/lib/safe-download", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/safe-download")>()),
   safeDownloadPdf: vi.fn(),
   safePdfFilename: vi.fn(() => "520-um001.pdf"),
 }));
@@ -75,12 +79,14 @@ vi.mock("@/lib/visual-evidence-context", () => ({
 
 import { POST } from "../confirm/route";
 import { acquireManualForIdentity } from "@/capabilities/manual-acquisition";
+import { reviewedManualFor } from "@/capabilities/reviewed-manual-library";
 import { recordFromOutcome } from "@/capabilities/notebook-manual-acquisition";
 import { MANUAL_SEARCH_LIMIT_COPY, MANUAL_SEARCH_UNAVAILABLE_COPY } from "@/capabilities/manual-search-copy";
 import { sessionOr401 } from "@/lib/session";
 import { withTenantContext } from "@/lib/tenant-context";
 import {
   getNotebook,
+  listSources,
   attachSource,
   setSourceState,
   updateNotebook,
@@ -88,7 +94,7 @@ import {
   markNameplateDocVerified,
   supersedePriorOriginSources,
 } from "@/lib/equipment-notebooks";
-import { getFile, parkOrReuseFile, linkFileToUpload, attachFileToTargets, claimIngest, releaseIngestClaim } from "@/lib/workspace-files";
+import { getFile, findIndexedWorkspaceFile, parkOrReuseFile, linkFileToUpload, attachFileToTargets, claimIngest, releaseIngestClaim } from "@/lib/workspace-files";
 import { ingestTextToNode, ingestPdfToNode, deleteOrphanNodeIngest, NoExtractableTextError } from "@/lib/node-knowledge-ingest";
 import { discoverManual } from "@/lib/manual-discovery";
 import { safeDownloadPdf } from "@/lib/safe-download";
@@ -365,6 +371,117 @@ describe("the confirmed nameplate becomes a citable source", () => {
     await POST(makeReq(baseBody), makeParams(NOTEBOOK_ID));
     expect(updateNotebook).not.toHaveBeenCalled();
   });
+});
+
+describe("one-tap reviewed manual", () => {
+  const identity = { manufacturer: "AutomationDirect.com", model: "GS11N-20P2" };
+  const sha256 = reviewedManualFor(identity)!.sha256;
+
+  it.each([true, false])("reuses the indexed GS10 PDF and checks persisted searchability (%s)", async (searchable) => {
+    vi.mocked(findIndexedWorkspaceFile).mockResolvedValue({
+      fileId: MANUAL_FILE_ID, uploadId: MANUAL_DOC_ID, reused: true,
+    });
+    vi.mocked(listSources).mockResolvedValue([{ docId: MANUAL_DOC_ID, searchable } as never]);
+    stubManualChunks([
+      { content: "DURApulse GS10 Drive User Manual\nOriginal Instructions", page: 1 },
+      { content: "Warnings and Trademarks", page: 3 },
+      { content: "AutomationDirect GS10 Drives. Model Name: GS11N-20P2 GS11N-20P5.", page: 26 },
+    ]);
+
+    const res = await POST(makeReq({ ...baseBody, identity, reviewedManualSha256: sha256 }), makeParams(NOTEBOOK_ID));
+    const body = await res.json();
+    expect(body.status).toBe(searchable ? "complete" : "reviewed_manual_unavailable");
+    expect(body.manual?.docId ?? null).toBe(MANUAL_DOC_ID);
+    expect(findIndexedWorkspaceFile).toHaveBeenCalledWith(session.tenantId, sha256);
+    expect(listSources).toHaveBeenCalledWith(session.tenantId, NOTEBOOK_ID);
+    expect(discoverManual).not.toHaveBeenCalled();
+    expect(safeDownloadPdf).not.toHaveBeenCalled();
+    expect(ingestPdfToNode).not.toHaveBeenCalled();
+  });
+
+  it("refuses the old match after a model correction", async () => {
+    const res = await POST(makeReq({
+      ...baseBody,
+      identity: { ...identity, model: "GS11N-20P25" },
+      reviewedManualSha256: sha256,
+    }), makeParams(NOTEBOOK_ID));
+    expect((await res.json()).status).toBe("reviewed_manual_unavailable");
+    expect(findIndexedWorkspaceFile).not.toHaveBeenCalled();
+    expect(discoverManual).not.toHaveBeenCalled();
+    expect(safeDownloadPdf).not.toHaveBeenCalled();
+  });
+
+  it("F3: preserves retained manual reference, candidate, and completeness reason when indexed text is incomplete", async () => {
+    vi.mocked(findIndexedWorkspaceFile).mockResolvedValue({
+      fileId: MANUAL_FILE_ID, uploadId: MANUAL_DOC_ID, reused: true,
+    });
+    vi.mocked(listSources).mockResolvedValue([{ docId: MANUAL_DOC_ID, searchable: false } as never]);
+    // Incomplete manual: chapter-only first page with unmapped decimal glyphs (51 A) fails completeness.
+    stubManualChunks([
+      { content: "Chapter 1: Getting Started\nRated current 5\uFFFD1 A.", page: 1 },
+      { content: "AutomationDirect GS10 Drives. Model Name: GS11N-20P2 GS11N-20P5.", page: 26 },
+    ]);
+
+    const res = await POST(makeReq({ ...baseBody, identity, reviewedManualSha256: sha256 }), makeParams(NOTEBOOK_ID));
+    const body = await res.json();
+    expect(body.status).toBe("reviewed_manual_unavailable");
+    expect(body.manual).toMatchObject({
+      fileId: MANUAL_FILE_ID,
+      docId: MANUAL_DOC_ID,
+      enabledByDefault: false,
+      completeness: expect.objectContaining({ complete: false }),
+    });
+    expect(body.candidate).toMatchObject({ url: expect.any(String), title: expect.any(String) });
+    expect(String(body.message)).toMatch(/Manual saved but left off/i);
+  });
+
+  it("F8: replaces acquisition success copy and reports missing sourceProjection when listSources omits the attached doc", async () => {
+    vi.mocked(findIndexedWorkspaceFile).mockResolvedValue({
+      fileId: MANUAL_FILE_ID, uploadId: MANUAL_DOC_ID, reused: true,
+    });
+    vi.mocked(listSources).mockResolvedValue([]);
+    stubManualChunks([
+      { content: "DURApulse GS10 Drive User Manual\nOriginal Instructions", page: 1 },
+      { content: "Warnings and Trademarks", page: 3 },
+      { content: "AutomationDirect GS10 Drives. Model Name: GS11N-20P2 GS11N-20P5.", page: 26 },
+    ]);
+
+    const res = await POST(makeReq({ ...baseBody, identity, reviewedManualSha256: sha256 }), makeParams(NOTEBOOK_ID));
+    const body = await res.json();
+    expect(body.status).toBe("reviewed_manual_unavailable");
+    expect(body.sourceProjection).toEqual({ present: false, searchable: false, disabled: false });
+    expect(body.manual).toMatchObject({ docId: MANUAL_DOC_ID, indexed: false, enabledByDefault: false });
+    expect(String(body.message)).toMatch(/could not be verified as a searchable source/i);
+    expect(String(body.message)).not.toMatch(/found and attached|searchable source in this notebook\.$/i);
+  });
+
+  it.each([
+    { enabledByDefault: true, disabled: false, expectedCopy: /listed in Sources, but it is not searchable yet/i },
+    { enabledByDefault: false, disabled: true, expectedCopy: /saved in Sources as disabled and is not searchable yet/i },
+  ])(
+    "F8: reports projection-derived copy when source row is present but unsearchable (enabledByDefault=$enabledByDefault)",
+    async ({ enabledByDefault, disabled, expectedCopy }) => {
+      vi.mocked(findIndexedWorkspaceFile).mockResolvedValue({
+        fileId: MANUAL_FILE_ID, uploadId: MANUAL_DOC_ID, reused: true,
+      });
+      vi.mocked(listSources).mockResolvedValue([
+        { docId: MANUAL_DOC_ID, searchable: false, enabledByDefault } as never,
+      ]);
+      stubManualChunks([
+        { content: "DURApulse GS10 Drive User Manual\nOriginal Instructions", page: 1 },
+        { content: "Warnings and Trademarks", page: 3 },
+        { content: "AutomationDirect GS10 Drives. Model Name: GS11N-20P2 GS11N-20P5.", page: 26 },
+      ]);
+
+      const res = await POST(makeReq({ ...baseBody, identity, reviewedManualSha256: sha256 }), makeParams(NOTEBOOK_ID));
+      const body = await res.json();
+      expect(body.status).toBe("reviewed_manual_unavailable");
+      expect(body.sourceProjection).toEqual({ present: true, searchable: false, disabled });
+      expect(body.manual).toMatchObject({ docId: MANUAL_DOC_ID, indexed: false, enabledByDefault });
+      expect(String(body.message)).toMatch(expectedCopy);
+      expect(String(body.message)).not.toMatch(/found and attached/i);
+    },
+  );
 });
 
 describe("discovery terminal states", () => {
@@ -2094,6 +2211,80 @@ describe("#4160 S7 — confirm-time acquisition is recorded for server-side reco
       expect((await res.json()).status).toBe("search_limit_reached");
       expect(claimed(queries)).toBe(false);
       expect(finishedState(queries)).toBeNull();
+    });
+  });
+
+  it("F4: stale reviewedManualSha256 does not claim acquisition or block a subsequent automatic acquisition", async () => {
+    const gs10Identity = { manufacturer: "AutomationDirect.com", model: "GS11N-20P2" };
+    const currentReviewed = reviewedManualFor(gs10Identity)!;
+    const olderDigest = "0".repeat(64);
+    await withFlag(true, async () => {
+      vi.mocked(getNotebook).mockResolvedValue({
+        ...(notebook as object),
+        manufacturer: gs10Identity.manufacturer,
+        model: gs10Identity.model,
+        catalogNumber: null,
+        identityStatus: "user_confirmed",
+      } as never);
+      const queries = lifecycleDb("wins");
+
+      const staleRes = await POST(
+        makeReq({ ...baseBody, identity: gs10Identity, reviewedManualSha256: olderDigest }),
+        makeParams(NOTEBOOK_ID),
+      );
+      const staleBody = await staleRes.json();
+      expect(staleBody.status).toBe("reviewed_manual_unavailable");
+      expect(staleBody.staleSuggestion).toBe(true);
+      expect(staleBody.manualSuggestion).toEqual({
+        title: currentReviewed.title,
+        sha256: currentReviewed.sha256,
+      });
+      expect(claimed(queries)).toBe(false);
+      expect(finishedState(queries)).toBeNull();
+
+      // Subsequent acquisition using the refreshed suggestion claims and completes normally.
+      vi.mocked(findIndexedWorkspaceFile).mockResolvedValue({
+        fileId: MANUAL_FILE_ID, uploadId: MANUAL_DOC_ID, reused: true,
+      });
+      vi.mocked(listSources).mockResolvedValue([{ docId: MANUAL_DOC_ID, searchable: true } as never]);
+      const baseImpl = vi.mocked(withTenantContext).getMockImplementation()!;
+      const manualChunks = [
+        { content: "DURApulse GS10 Drive User Manual\nOriginal Instructions", page: 1 },
+        { content: "Warnings and Trademarks", page: 3 },
+        { content: "AutomationDirect GS10 Drives. Model Name: GS11N-20P2 GS11N-20P5.", page: 26 },
+      ];
+      vi.mocked(withTenantContext).mockImplementation((async (t: string, fn: (c: unknown) => unknown) =>
+        baseImpl(t, (async (c: unknown) => {
+          const client = c as { query: (sql: string, params: unknown[]) => Promise<unknown> };
+          const orig = client.query;
+          client.query = vi.fn(async (sql: string, params: unknown[]) => {
+            if (/^\s*SELECT\b[\s\S]*prior_doc_id/.test(sql)) {
+              return { rows: [{ prior_doc: null, prior_file: null }] };
+            }
+            if (sql.includes("UPDATE equipment_notebook_sources")) {
+              const [tenant, nb, doc, matchState, enabledByDefault, evidence] =
+                params as [string, string, string, "candidate" | "verified", boolean, string];
+              const updated = await setSourceState(tenant, nb, doc, {
+                matchState, enabledByDefault, matchEvidence: JSON.parse(evidence),
+              });
+              return { rows: updated ? [{ match_state: matchState, enabled_by_default: enabledByDefault }] : [] };
+            }
+            if (sql.includes("SELECT content, source_page")) {
+              return { rows: manualChunks.map(({ content, page }) => ({ content, source_page: page })) };
+            }
+            return orig(sql, params);
+          });
+          return fn(client);
+        }) as never)) as never);
+      const nextRes = await POST(
+        makeReq({ ...baseBody, identity: gs10Identity, reviewedManualSha256: staleBody.manualSuggestion.sha256 }),
+        makeParams(NOTEBOOK_ID),
+      );
+      const nextBody = await nextRes.json();
+      expect(nextBody.status).toBe("complete");
+      expect(nextBody.manual?.docId).toBe(MANUAL_DOC_ID);
+      expect(claimed(queries)).toBe(true);
+      expect(finishedState(queries)).toBe("complete");
     });
   });
 });
