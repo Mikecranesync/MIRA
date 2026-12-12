@@ -23,7 +23,7 @@
  * one-photo turn contract cannot carry (F3).
  */
 import type { Attachment } from "../../../packages/factorylm-interaction/src";
-import { enabledDocIds } from "./hub-host-logic";
+import { enabledDocIds, notebookManualDocIds } from "./hub-host-logic";
 
 /** Same copy as mobile (#3837), so both surfaces say the same thing. */
 export const PHOTO_ANALYSIS_UNAVAILABLE =
@@ -51,6 +51,8 @@ export interface ComposedHubSend {
   readonly scope?: readonly string[];
   /** Indexed documents attached by this upload, excluding those only seen in the detail read. */
   readonly attachedDocIds?: readonly string[];
+  /** Attached documents confirmed as manuals by the same server scope read. */
+  readonly attachedManualDocIds?: readonly string[];
   /** The attachment did not make it; the caller must NOT send. */
   readonly failure?: string;
   /** false when re-attaching the same file cannot help (it was saved but is unreadable). */
@@ -174,6 +176,7 @@ export async function composeHubSend(
 
   let scope: readonly string[] = opts.baseScope;
   const attached: string[] = [];
+  let attachedManualDocIds: string[] = [];
   if (documents.length > 0) {
     for (const doc of documents) {
       const fd = new FormData();
@@ -218,7 +221,10 @@ export async function composeHubSend(
       });
       if (r.ok) {
         const sources = (await body(r)).sources;
-        if (Array.isArray(sources)) scope = enabledDocIds(sources as Parameters<typeof enabledDocIds>[0]);
+        if (Array.isArray(sources)) {
+          scope = enabledDocIds(sources);
+          attachedManualDocIds = notebookManualDocIds(sources).filter((id) => attached.includes(id) && scope.includes(id));
+        }
       }
     } catch {
       // Keep the base scope; the attached ids are added below either way.
@@ -264,6 +270,7 @@ export async function composeHubSend(
   return {
     question, scope,
     ...(attached.length ? { attachedDocIds: attached } : {}),
+    ...(attachedManualDocIds.length ? { attachedManualDocIds } : {}),
     ...(visualEvidence ? { visualEvidence } : {}),
   };
 }
