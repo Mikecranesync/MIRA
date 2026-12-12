@@ -16,7 +16,11 @@ from typing import Sequence
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 _DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 _TAG_RE = re.compile(r"^rc-(?:sha-[0-9a-f]{40}|v\d+\.\d+\.\d+-rc\.\d+)$")
-_NOT_FOUND_RE = re.compile(r"manifest unknown|manifest not found|no such manifest", re.IGNORECASE)
+_NOT_FOUND_RE = re.compile(
+    r"(?:\bmanifest\s+(?:unknown|not found)\b|\bno such manifest\b|"
+    r"\bfailed to resolve reference\b[^\n]*:\s*not found\s*$|\b404\s+not found\b)",
+    re.IGNORECASE | re.MULTILINE,
+)
 
 
 class PublishError(RuntimeError):
@@ -27,6 +31,38 @@ def _run(
     command: Sequence[str], *, env: dict[str, str] | None = None
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(command, capture_output=True, text=True, check=False, env=env)
+
+
+def _registry_digest(image_ref: str) -> str | None:
+    """Return a registry manifest digest, None only for a confirmed missing tag."""
+    inspected = _run(
+        [
+            "docker",
+            "buildx",
+            "imagetools",
+            "inspect",
+            "--format",
+            "{{json .Manifest}}",
+            image_ref,
+        ]
+    )
+    if inspected.returncode:
+        if _NOT_FOUND_RE.search(inspected.stderr):
+            return None
+        raise PublishError(
+            f"cannot safely determine whether {image_ref} exists; refusing a possible overwrite: "
+            f"{inspected.stderr.strip()}"
+        )
+    try:
+        manifest = json.loads(inspected.stdout)
+        digest = manifest["digest"]
+    except (json.JSONDecodeError, KeyError, TypeError) as exc:
+        raise PublishError(
+            f"registry returned invalid manifest data for {image_ref}: {exc}"
+        ) from exc
+    if not isinstance(digest, str) or not _DIGEST_RE.fullmatch(digest):
+        raise PublishError(f"registry returned invalid digest for {image_ref}: {digest!r}")
+    return digest
 
 
 def publish_or_reuse(
@@ -47,30 +83,32 @@ def publish_or_reuse(
         raise PublishError("approved source SHA must be 40 lowercase hex characters")
     if not _TAG_RE.fullmatch(rc_image_tag):
         raise PublishError(f"invalid write-once RC image tag: {rc_image_tag!r}")
-    if not re.fullmatch(r"ghcr\.io/[a-z0-9][a-z0-9._-]*/mira/[a-z0-9][a-z0-9._-]*", image_repo):
+    ghcr_repo = re.fullmatch(r"ghcr\.io/[a-z0-9][a-z0-9._-]*/mira/[a-z0-9][a-z0-9._-]*", image_repo)
+    local_test_repo = re.fullmatch(
+        r"localhost:\d+/[a-z0-9][a-z0-9._-]*/mira/[a-z0-9][a-z0-9._-]*", image_repo
+    )
+    if not ghcr_repo and not (
+        local_test_repo and os.environ.get("MIRA_ALLOW_LOCAL_RC_REGISTRY") == "1"
+    ):
         raise PublishError(f"invalid GHCR service image repository: {image_repo!r}")
     image_ref = f"{image_repo}:{rc_image_tag}"
     metadata_path.parent.mkdir(parents=True, exist_ok=True)
     digest_path.parent.mkdir(parents=True, exist_ok=True)
 
-    inspected = _run(
-        ["docker", "buildx", "imagetools", "inspect", "--format", "{{.Digest}}", image_ref]
-    )
-    if inspected.returncode == 0:
-        digest = inspected.stdout.strip()
-        if not _DIGEST_RE.fullmatch(digest):
-            raise PublishError(f"existing RC image returned invalid digest {digest!r}")
-        pulled = _run(["docker", "pull", "--platform", "linux/amd64", image_ref])
+    digest = _registry_digest(image_ref)
+    if digest is not None:
+        digest_ref = f"{image_repo}@{digest}"
+        pulled = _run(["docker", "pull", "--platform", "linux/amd64", digest_ref])
         if pulled.returncode:
             raise PublishError(
-                f"could not pull existing RC identity {image_ref}: {pulled.stderr.strip()}"
+                f"could not pull existing RC digest {digest_ref}: {pulled.stderr.strip()}"
             )
         revision = _run(
             [
                 "docker",
                 "image",
                 "inspect",
-                image_ref,
+                digest_ref,
                 "--format",
                 '{{ index .Config.Labels "org.opencontainers.image.revision" }}',
             ]
@@ -80,7 +118,7 @@ def publish_or_reuse(
                 "docker",
                 "image",
                 "inspect",
-                image_ref,
+                digest_ref,
                 "--format",
                 '{{ index .Config.Labels "org.opencontainers.image.source" }}',
             ]
@@ -92,13 +130,10 @@ def publish_or_reuse(
             )
         if source.returncode or source.stdout.strip() != source_url:
             raise PublishError(f"existing RC identity {image_ref} has unexpected source label")
+        if _registry_digest(image_ref) != digest:
+            raise PublishError(f"existing RC identity {image_ref} changed during verification")
         result = "reused"
     else:
-        if not _NOT_FOUND_RE.search(inspected.stderr):
-            raise PublishError(
-                f"cannot safely determine whether {image_ref} exists; refusing a possible overwrite: "
-                f"{inspected.stderr.strip()}"
-            )
         build_env = os.environ.copy()
         for name in (
             "OTEL_EXPORTER_OTLP_ENDPOINT",
@@ -145,13 +180,11 @@ def publish_or_reuse(
             raise PublishError(f"missing Buildx digest metadata for {service}: {exc}") from exc
         if not isinstance(digest, str) or not _DIGEST_RE.fullmatch(digest):
             raise PublishError(f"Buildx returned invalid digest for {service}: {digest!r}")
-        published = _run(
-            ["docker", "buildx", "imagetools", "inspect", "--format", "{{.Digest}}", image_ref]
-        )
-        if published.returncode or published.stdout.strip() != digest:
+        published_digest = _registry_digest(image_ref)
+        if published_digest != digest:
             raise PublishError(
                 f"published RC identity digest mismatch for {service}: "
-                f"build={digest!r}, registry={published.stdout.strip()!r}"
+                f"build={digest!r}, registry={published_digest!r}"
             )
         result = "built"
 

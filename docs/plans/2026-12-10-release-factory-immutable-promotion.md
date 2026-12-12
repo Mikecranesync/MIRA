@@ -62,8 +62,10 @@ Implement as two focused PRs (or replace this Draft PR with Slice 1 once Bundle 
    - **Priority:** Land before `#6476` (Migration 121) merges into `train:v3.483`.
 
 2. **Build-Once Immutable GHCR Workflow (`.github/workflows/build-rc-images.yml`)**
-   - Triggered on `v*-rc.*` tags or `workflow_dispatch(approved_rc_sha)`.
+   - Triggered only by `workflow_dispatch` on protected `main`, with an exact merged `approved_rc_sha` and an optional RC identity tag that must point to that SHA.
    - Builds the production/staging service images once with Docker Buildx, pushes to `ghcr.io/mikecranesync/mira/<service>`, and emits a digest manifest artifact (`rc-digests-<rc-identity>.json`) mapping each service → `ghcr.io/...@sha256:...`.
+   - Keep the workflow revision's release tools separate from the requested source checkout, so historical source SHAs can be built without depending on release tooling existing in that source commit.
+   - GHCR writes require `GHCR_PUBLISHER_USERNAME` and `GHCR_PUBLISHER_TOKEN` production-environment secrets. The repository `GITHUB_TOKEN` stays read-only; package Actions access must grant the repository read access only and grant write access to the dedicated publisher identity. Provision and verify those package/secret settings before the first dispatch.
    - Preserves `#5194` digest-pinned image identity verification and existing Trivy CVE scan discipline (`#6321`).
 
 3. **Digest-Pinned Promotion in `deploy-staging.yml` and `deploy-vps.yml`**

@@ -282,6 +282,7 @@ class TestBuildRcImagesWorkflowContract:
     ) -> None:
         wf_path = REPO_ROOT / ".github" / "workflows" / "build-rc-images.yml"
         wf = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+        raw = wf_path.read_text(encoding="utf-8")
         wf = wf.get("on", wf.get(True))
         assert set(wf) == {"workflow_dispatch"}
         permissions = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
@@ -290,20 +291,35 @@ class TestBuildRcImagesWorkflowContract:
         publish = permissions["jobs"]["build-service"]
         assert publish["if"] == "github.ref == 'refs/heads/main'"
         assert publish["environment"] == "production"
-        assert publish["permissions"] == {"packages": "write"}
+        assert publish["permissions"] == {"contents": "read"}
+        assert "secrets.GHCR_PUBLISHER_USERNAME" in raw
+        assert "secrets.GHCR_PUBLISHER_TOKEN" in raw
+        assert "packages: write" not in raw
+        assert "ref: ${{ github.sha }}" in raw
+        assert "version: v0.31.1" in raw
 
     def test_rc_images_reuse_existing_identity_and_never_retag_short_sha(self) -> None:
         raw = (REPO_ROOT / ".github" / "workflows" / "build-rc-images.yml").read_text(
             encoding="utf-8"
         )
         assert "tools/release/publish_rc_service.py" in raw
+        assert "path: trusted" in raw
+        assert "path: source" in raw
+        assert "outputs.workflow_sha" in raw
+        assert "$GITHUB_WORKSPACE/trusted/tools/release/publish_rc_service.py" in raw
+        assert "$GITHUB_WORKSPACE/source/$CONTEXT" in raw
         assert '"${IMAGE_REPO}:sha-${SHORT_SHA}"' not in raw
         assert "name: rc-digests-${{ needs.authorize-and-plan.outputs.rc_identity }}" in raw
 
         publish = (REPO_ROOT / "tools" / "release" / "publish_rc_service.py").read_text(
             encoding="utf-8"
         )
-        assert '"docker", "buildx", "imagetools", "inspect"' in publish
+        assert (
+            '"docker",\n            "buildx",\n            "imagetools",\n            "inspect"'
+            in publish
+        )
+        assert "{{json .Manifest}}" in publish
+        assert "image_repo}@{digest}" in publish
         assert '"buildx",\n                "build",' in publish
         assert "refusing a possible overwrite" in publish
 

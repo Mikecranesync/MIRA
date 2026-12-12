@@ -10,7 +10,7 @@ name: Build RC Images (GHCR Immutable Digests)
 # Security & integrity invariants:
 #   - Only merged commits reachable from `main` may be built (exact 40-char SHA).
 #   - No tag-triggered privileged runs; GHCR publication waits on the main-only
-#     `production` environment and package-write permission exists only on publisher jobs.
+#     `production` environment and uses only its protected publisher credential.
 #   - Every build job checks out the exact authorized SHA
 #     and asserts `git rev-parse HEAD == approved_rc_sha`.
 #   - `mira-hub` is explicitly excluded until NEXT_PUBLIC_PIPELINE_API_URL is moved from
@@ -54,11 +54,12 @@ jobs:
       rc_identity: ${{ steps.resolve.outputs.rc_identity }}
       rc_image_tag: ${{ steps.resolve.outputs.rc_image_tag }}
       registry: ${{ steps.resolve.outputs.registry }}
+      workflow_sha: ${{ steps.resolve.outputs.workflow_sha }}
       matrix: ${{ steps.plan.outputs.matrix }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: main
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -113,6 +114,7 @@ jobs:
             echo "rc_identity=$RC_IDENTITY"
             echo "rc_image_tag=$RC_IMAGE_TAG"
             echo "registry=$REGISTRY"
+            echo "workflow_sha=$GITHUB_SHA"
           } >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
@@ -136,7 +138,7 @@ jobs:
     if: github.ref == 'refs/heads/main'
     environment: production
     permissions:
-      packages: write
+      contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -145,30 +147,51 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          ref: ${{ needs.authorize-and-plan.outputs.workflow_sha }}
+          fetch-depth: 1
+          persist-credentials: false
+          path: trusted
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
           ref: ${{ needs.authorize-and-plan.outputs.approved_rc_sha }}
           fetch-depth: 1
           persist-credentials: false
+          path: source
 
       - name: Require HEAD == approved_rc_sha
         env:
           APPROVED_RC_SHA: ${{ needs.authorize-and-plan.outputs.approved_rc_sha }}
+          WORKFLOW_SHA: ${{ needs.authorize-and-plan.outputs.workflow_sha }}
         run: |
           set -euo pipefail
-          ACTUAL="$(git rev-parse HEAD)"
+          ACTUAL="$(git -C source rev-parse HEAD)"
           if [ "$ACTUAL" != "$APPROVED_RC_SHA" ]; then
             echo "::error::HEAD ($ACTUAL) != approved_rc_sha ($APPROVED_RC_SHA)"
+            exit 1
+          fi
+          TRUSTED="$(git -C trusted rev-parse HEAD)"
+          if [ "$TRUSTED" != "$WORKFLOW_SHA" ]; then
+            echo "::error::trusted workflow tools ($TRUSTED) != workflow_sha ($WORKFLOW_SHA)"
             exit 1
           fi
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+        with:
+          version: v0.31.1
 
       - name: Log in to GHCR
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_PUBLISHER_USERNAME: ${{ secrets.GHCR_PUBLISHER_USERNAME }}
+          GHCR_PUBLISHER_TOKEN: ${{ secrets.GHCR_PUBLISHER_TOKEN }}
         run: |
           set -euo pipefail
-          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          if [ -z "$GHCR_PUBLISHER_USERNAME" ] || [ -z "$GHCR_PUBLISHER_TOKEN" ]; then
+            echo "::error::GHCR_PUBLISHER_USERNAME and GHCR_PUBLISHER_TOKEN must be configured as production environment secrets"
+            exit 1
+          fi
+          printf '%s' "$GHCR_PUBLISHER_TOKEN" | docker login ghcr.io -u "$GHCR_PUBLISHER_USERNAME" --password-stdin
 
       - name: Build once or reuse the immutable RC image
         env:
@@ -185,14 +208,16 @@ jobs:
           APP_VERSION="${RELEASE_TAG:-sha-${SHORT_SHA}}"
           META_FILE="$RUNNER_TEMP/build-meta-${SERVICE}.json"
           mkdir -p "$RUNNER_TEMP/digests"
-          python3 -I tools/release/publish_rc_service.py \
+          CONTEXT_PATH="$GITHUB_WORKSPACE/source/$CONTEXT"
+          DOCKERFILE_PATH="$GITHUB_WORKSPACE/source/$DOCKERFILE"
+          python3 -I "$GITHUB_WORKSPACE/trusted/tools/release/publish_rc_service.py" \
             --service "$SERVICE" \
             --image-repo "$IMAGE_REPO" \
             --rc-image-tag "$RC_IMAGE_TAG" \
             --approved-rc-sha "$APPROVED_RC_SHA" \
             --source-url "https://github.com/${{ github.repository }}" \
-            --context "$CONTEXT" \
-            --dockerfile "$DOCKERFILE" \
+            --context "$CONTEXT_PATH" \
+            --dockerfile "$DOCKERFILE_PATH" \
             --app-version "$APP_VERSION" \
             --metadata-path "$META_FILE" \
             --digest-path "$RUNNER_TEMP/digests/${SERVICE}.json"
@@ -213,9 +238,10 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: main
+          ref: ${{ needs.authorize-and-plan.outputs.workflow_sha }}
           fetch-depth: 1
           persist-credentials: false
+          path: trusted
 
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
@@ -237,14 +263,14 @@ jobs:
         run: |
           set -euo pipefail
           OUT="$RUNNER_TEMP/rc-digests-${RC_IDENTITY}.json"
-          python3 -I tools/release/rc_images.py assemble \
+          python3 -I "$GITHUB_WORKSPACE/trusted/tools/release/rc_images.py" assemble \
             --approved-rc-sha "$APPROVED_RC_SHA" \
             --release-tag "$RELEASE_TAG" \
             --registry "$REGISTRY" \
             --output "$OUT" \
             "$RUNNER_TEMP"/digests/*.json
 
-          python3 -I tools/release/rc_images.py verify-manifest \
+          python3 -I "$GITHUB_WORKSPACE/trusted/tools/release/rc_images.py" verify-manifest \
             --manifest "$OUT" \
             --approved-rc-sha "$APPROVED_RC_SHA" \
             --registry "$REGISTRY"
