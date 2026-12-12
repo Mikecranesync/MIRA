@@ -203,6 +203,116 @@ describe("GET /api/namespace/node/[id]/files — merge + filing-cabinet dedupe",
   });
 });
 
+describe("GET /api/namespace/node/[id]/files — pdf flag (#6511/#6512/#6515/#6516)", () => {
+  // A structurally complete PDF: header in the first 1024 bytes, %%EOF in the last 1024.
+  const PDF = Buffer.from("%PDF-1.7\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n");
+  const NOTE_QUOTING = Buffer.from("bench note: the drive manual starts with %PDF-1.4 per the vendor\n");
+
+  const unindexed = (id: string, filename: string, mime_type: string, content: Buffer) => ({
+    id, filename, mime_type, size_bytes: "10", source: "direct",
+    created_at: "2026-12-11T00:00:00Z", upload_id: null, verified: false,
+    pdf_head: content.subarray(0, 1024), pdf_tail: content.subarray(Math.max(0, content.length - 1024)),
+  });
+  const indexed = (id: string, filename: string, mime_type: string, upload_id: string) => ({
+    id, filename, mime_type, size_bytes: "10", source: "direct",
+    created_at: "2026-12-11T00:00:00Z", upload_id, verified: false, pdf_head: null, pdf_tail: null,
+  });
+  // The document each indexed file was ingested from: its incoming name and type.
+  const ingest: Record<string, { filename: string; mime_type: string | null }> = {
+    "u-6515": { filename: "drive-manual.pdf", mime_type: "text/plain" },
+    "u-6511": { filename: "manual.pdf", mime_type: "application/octet-stream" },
+    "u-6516": { filename: "bench-note.txt", mime_type: "application/octet-stream" },
+    "u-6512": { filename: "notes.txt", mime_type: "text/plain" },
+  };
+
+  async function flagsFor(direct: unknown[], lookup: "ok" | "fail" = "ok") {
+    vi.mocked(sessionOr401).mockResolvedValue(goodSession);
+    const client = {
+      query: vi.fn()
+        .mockResolvedValueOnce({ rows: [{ id: VALID_UUID }] })
+        .mockResolvedValueOnce({ rows: direct }),
+    };
+    // Run the real callback so the row mapping under test executes.
+    vi.mocked(withTenantContext).mockImplementation(
+      async (_t: string, fn: (c: never) => Promise<unknown>) => fn(client as never),
+    );
+    vi.mocked(pool.query).mockImplementation((async (sql: string, params: unknown[]) => {
+      if (!sql.includes("id = ANY")) return { rows: [] };
+      if (lookup === "fail") throw new Error("pool down");
+      const ids = params[1] as string[];
+      return { rows: ids.filter((i) => ingest[i]).map((i) => ({ id: i, ...ingest[i] })) };
+    }) as never);
+    const res = await GET(makeReq(), makeParams(VALID_UUID));
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { files: Array<{ id: string; pdf: boolean | null }> };
+    expect(client.query).toHaveBeenCalledTimes(2);
+    return Object.fromEntries(body.files.map((f) => [f.id, f.pdf]));
+  }
+
+  it("not yet indexed: only a structurally complete PDF on a row that could be read as one", async () => {
+    expect(await flagsFor([
+      unindexed("typed-pdf", "pump.pdf", "application/pdf", PDF),
+      unindexed("generic-pdf-leading-bytes", "manual.bin", "application/octet-stream", Buffer.concat([Buffer.from("\r\n"), PDF])),
+      unindexed("text-plain-pdf-6515", "drive-manual.pdf", "text/plain", PDF),
+      unindexed("typeless-note-6516", "bench-note.txt", "application/octet-stream", NOTE_QUOTING),
+      unindexed("text-note-full-structure", "notes.txt", "text/plain", PDF),
+      unindexed("image-quoting-header", "wiring.png", "image/png", PDF),
+      unindexed("pdf-type-text-bytes", "manual.pdf", "application/pdf", Buffer.from("plain text, not a PDF")),
+    ])).toEqual({
+      "typed-pdf": true,
+      "generic-pdf-leading-bytes": true,
+      "text-plain-pdf-6515": true,
+      "typeless-note-6516": false,
+      "text-note-full-structure": false,
+      "image-quoting-header": false,
+      "pdf-type-text-bytes": false,
+    });
+  });
+
+  it("indexed: the document's ingest record decides, never the stored row's name, type or bytes", async () => {
+    expect(await flagsFor([
+      indexed("text-plain-pdf-6515", "drive-manual.pdf", "text/plain", "u-6515"),
+      indexed("reused-bin-6511", "manual.bin", "application/octet-stream", "u-6511"),
+      indexed("typeless-note-6516", "bench-note.txt", "application/octet-stream", "u-6516"),
+      indexed("pdf-named-text-6512", "manual.pdf", "application/pdf", "u-6512"),
+      indexed("record-missing", "lost.pdf", "application/pdf", "u-missing"),
+    ])).toEqual({
+      "text-plain-pdf-6515": true,
+      "reused-bin-6511": true,
+      "typeless-note-6516": false,
+      "pdf-named-text-6512": false,
+      "record-missing": false,
+    });
+  });
+
+  it("#6520: a failed ingest-record read reports indexed files as unknown (null), never as not a PDF, and never breaks the list", async () => {
+    expect(await flagsFor([
+      indexed("text-plain-pdf-6515", "drive-manual.pdf", "text/plain", "u-6515"),
+      indexed("typeless-note-6516", "bench-note.txt", "application/octet-stream", "u-6516"),
+      unindexed("typed-pdf", "pump.pdf", "application/pdf", PDF),
+      unindexed("typeless-note", "bench-note.txt", "application/octet-stream", NOTE_QUOTING),
+    ], "fail")).toEqual({
+      "text-plain-pdf-6515": null,
+      "typeless-note-6516": null,
+      "typed-pdf": true,
+      "typeless-note": false,
+    });
+  });
+
+  it("#6521: a file whose ingest record was deleted is not offered to recovery (its document is gone)", async () => {
+    expect(await flagsFor([indexed("record-deleted", "manual.bin", "application/octet-stream", "u-deleted")]))
+      .toEqual({ "record-deleted": false });
+  });
+
+  it("reads ingest records tenant-scoped, by the listed files' document ids only", async () => {
+    await flagsFor([indexed("a", "a.pdf", "application/pdf", "u-6515"), unindexed("b", "b.pdf", "application/pdf", PDF)]);
+    const call = vi.mocked(pool.query).mock.calls.find((c) => String(c[0]).includes("id = ANY"));
+    expect(call).toBeDefined();
+    expect(String(call![0])).toContain("tenant_id = $1");
+    expect(call![1]).toEqual([TENANT_ID, ["u-6515"]]);
+  });
+});
+
 describe("POST /api/namespace/node/[id]/files — originals are parked, never lost", () => {
   const makePostReq = (filename: string, type: string) => {
     const fd = new FormData();
@@ -537,7 +647,7 @@ describe("GET — a file filed only through workspace_file_links (#3396)", () =>
     // Bound to the requested node + tenant, not interpolated.
     expect(client.query).toHaveBeenCalledWith(
       expect.stringContaining("workspace_file_links"),
-      [VALID_UUID, TENANT_ID],
+      [VALID_UUID, TENANT_ID, 1024],
     );
   });
 });
