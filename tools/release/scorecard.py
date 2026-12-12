@@ -50,6 +50,7 @@ class DeployRun:
     swap_at: datetime | None = None
     receipt_at: datetime | None = None
     receipt_verified: bool = False
+    pre_swap_refusal: bool | None = None
     services: tuple[str, ...] = ()
     runtime_shas: dict[str, str] | None = None
     evidence_complete: bool = False
@@ -91,7 +92,7 @@ class DoraMetrics:
     prod_deploys_total: int
     prod_deploys_success: int
     prod_deploys_failed: int
-    prod_rollbacks: int
+    prod_rollbacks: int | None
     staging_deploys_total: int
     staging_deploys_failed: int
     deploys_per_week: float | None
@@ -107,8 +108,10 @@ class DoraMetrics:
     coverage_complete: bool = False
     evidence_gaps: tuple[str, ...] = ()
     open_incidents: int = 0
-    prod_pre_swap_refusals: int = 0
-    staging_pre_swap_refusals: int = 0
+    prod_pre_swap_refusals: int | None = 0
+    staging_pre_swap_refusals: int | None = 0
+    prod_swap_state_unknown: int = 0
+    staging_swap_state_unknown: int = 0
 
 
 def _parse_iso(ts: str) -> datetime:
@@ -147,12 +150,24 @@ def _validate_snapshot(data: dict[str, Any]) -> None:
         for index, item in enumerate(data[key]):
             if not isinstance(item, dict):
                 raise ValueError(f"{key}[{index}] must be a JSON object")
-            for field in ("receiptVerified", "evidenceComplete"):
+            for field in ("receiptVerified", "evidenceComplete", "preSwapRefusal"):
                 if field in item:
                     _bool_value(item[field], field=f"{key}[{index}].{field}")
             rollback = item.get("isRollback")
             if rollback is not None and not isinstance(rollback, bool):
                 raise ValueError(f"{key}[{index}].isRollback must be a JSON boolean or null")
+            if data.get("coverage_complete") is True:
+                has_swap = bool(item.get("swapAt"))
+                has_proven_refusal = item.get("preSwapRefusal") is True and str(
+                    item.get("conclusion", "")
+                ).lower() in ("failure", "timed_out")
+                if not has_swap and not has_proven_refusal:
+                    raise ValueError(
+                        f"{key}[{index}] lacks swapAt or proven preSwapRefusal for complete coverage"
+                    )
+    for index, item in enumerate(data["merged_prs"]):
+        if not isinstance(item, dict):
+            raise ValueError(f"merged_prs[{index}] must be a JSON object")
     for index, item in enumerate(data["open_prs"]):
         if not isinstance(item, dict):
             raise ValueError(f"open_prs[{index}] must be a JSON object")
@@ -227,18 +242,26 @@ def compute_dora_metrics(
     p_failed = [r for r in p_runs if r.conclusion in ("failure", "timed_out")]
     p_rollbacks = [r for r in p_runs if r.is_rollback]
     s_failed = [r for r in s_runs if r.conclusion in ("failure", "timed_out")]
-    prod_refusals = sum(
-        r.swap_at is None
-        and cutoff <= r.created_at <= ref_now
-        and r.conclusion in ("failure", "timed_out")
+    prod_attempts = [
+        r
         for r in prod_runs
-    )
-    staging_refusals = sum(
-        r.swap_at is None
-        and cutoff <= r.created_at <= ref_now
-        and r.conclusion in ("failure", "timed_out")
+        if cutoff <= r.created_at <= ref_now and r.conclusion in ("failure", "timed_out")
+    ]
+    staging_attempts = [
+        r
         for r in staging_runs
+        if cutoff <= r.created_at <= ref_now and r.conclusion in ("failure", "timed_out")
+    ]
+    prod_refusals = sum(r.pre_swap_refusal is True for r in prod_attempts)
+    staging_refusals = sum(r.pre_swap_refusal is True for r in staging_attempts)
+    prod_swap_unknown = sum(
+        r.swap_at is None and r.pre_swap_refusal is not True for r in prod_attempts
     )
+    staging_swap_unknown = sum(
+        r.swap_at is None and r.pre_swap_refusal is not True for r in staging_attempts
+    )
+    prod_refusals_value = None if prod_swap_unknown else prod_refusals
+    staging_refusals_value = None if staging_swap_unknown else staging_refusals
 
     # Deployment frequency (successful production deploys per 7-day week)
     deploys_per_week = round(len(p_success) * 7.0 / window_days, 2) if coverage_complete else None
@@ -350,7 +373,12 @@ def compute_dora_metrics(
         prod_deploys_total=len(p_runs),
         prod_deploys_success=len(p_success),
         prod_deploys_failed=len(p_failed),
-        prod_rollbacks=len(p_rollbacks),
+        prod_rollbacks=(
+            len(p_rollbacks)
+            if coverage_complete
+            and all(r.is_rollback is not None and r.evidence_complete for r in p_runs)
+            else None
+        ),
         staging_deploys_total=len(s_runs),
         staging_deploys_failed=len(s_failed),
         deploys_per_week=deploys_per_week,
@@ -366,8 +394,10 @@ def compute_dora_metrics(
         coverage_complete=coverage_complete,
         evidence_gaps=evidence_gaps,
         open_incidents=sum(1 for i in incident_rows if i.restored_at is None),
-        prod_pre_swap_refusals=prod_refusals,
-        staging_pre_swap_refusals=staging_refusals,
+        prod_pre_swap_refusals=prod_refusals_value,
+        staging_pre_swap_refusals=staging_refusals_value,
+        prod_swap_state_unknown=prod_swap_unknown,
+        staging_swap_state_unknown=staging_swap_unknown,
     )
 
 
@@ -405,9 +435,9 @@ def render_markdown(
         "",
         "| DORA / Factory Metric | Value | Detail |",
         "|---|---|---|",
-        f"| **Deployment Frequency** | `{metrics.deploys_per_week if metrics.deploys_per_week is not None else 'n/a'}/week` | {metrics.prod_deploys_success} observed successful / {metrics.prod_deploys_total} observed swap(s); {metrics.prod_pre_swap_refusals} pre-swap refusals |",
+        f"| **Deployment Frequency** | `{metrics.deploys_per_week if metrics.deploys_per_week is not None else 'n/a'}/week` | {metrics.prod_deploys_success} observed successful / {metrics.prod_deploys_total} observed swap(s); {metrics.prod_pre_swap_refusals if metrics.prod_pre_swap_refusals is not None else 'n/a'} pre-swap refusals; {metrics.prod_swap_state_unknown} unknown swap state(s) |",
         f"| **Lead Time for Changes** | `{lt_med}` median (`{lt_p90}` p90) | {metrics.prs_shipped} merged PRs observed through prod deploy |",
-        f"| **Change Failure Rate (CFR)** | `{cfr}` | {metrics.prod_deploys_failed} failed prod, {metrics.prod_rollbacks} verified rollback(s); {metrics.prod_pre_swap_refusals} pre-swap refusals excluded; {metrics.staging_deploys_failed}/{metrics.staging_deploys_total} staging failures after swap, {metrics.staging_pre_swap_refusals} pre-swap refusals |",
+        f"| **Change Failure Rate (CFR)** | `{cfr}` | {metrics.prod_deploys_failed} failed prod, {metrics.prod_rollbacks if metrics.prod_rollbacks is not None else 'n/a'} verified rollback(s); {metrics.prod_pre_swap_refusals if metrics.prod_pre_swap_refusals is not None else 'n/a'} pre-swap refusals excluded; {metrics.staging_deploys_failed}/{metrics.staging_deploys_total} staging failures after swap, {metrics.staging_pre_swap_refusals if metrics.staging_pre_swap_refusals is not None else 'n/a'} pre-swap refusals |",
         f"| **MTTR** | `{mttr}` | Median time from failed prod deploy to next healthy prod deploy |",
         f"| **Open PR WIP** | `{metrics.open_prs_total}` open (`{metrics.open_prs_train}` train-labeled) | {metrics.open_prs_stale_14_21d} idle 14d+ (warning required), {metrics.open_prs_close_eligible_gt_21d} close-eligible after authentic warning grace |",
         f"| **Evidence coverage** | `{'complete' if metrics.coverage_complete else 'incomplete'}` | {len(metrics.evidence_gaps)} evidence gap(s); {metrics.open_incidents} open attributable incident(s) |",
@@ -441,6 +471,11 @@ def _parse_snapshot(
                     receipt_at=(_parse_iso(str(it["receiptAt"])) if it.get("receiptAt") else None),
                     receipt_verified=_bool_value(
                         it.get("receiptVerified"), field="receiptVerified"
+                    ),
+                    pre_swap_refusal=(
+                        _bool_value(it.get("preSwapRefusal"), field="preSwapRefusal")
+                        if "preSwapRefusal" in it
+                        else None
                     ),
                     services=tuple(sorted(set(map(str, it.get("services", []))))),
                     runtime_shas=dict(it.get("runtimeShas", {})) or None,

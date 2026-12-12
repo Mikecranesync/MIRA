@@ -270,6 +270,57 @@ def test_cli_requires_boolean_receipt_evidence_and_explicit_complete_collections
     assert main(["--from-json", str(source), "--train", "test"]) == 1
 
 
+def test_complete_snapshot_rejects_unknown_swap_and_live_metrics_mark_it_unknown(
+    tmp_path: Path, capsys
+) -> None:
+    snapshot = {
+        "now": "2026-12-11T12:00:00Z",
+        "coverage_complete": True,
+        "incidents_complete": True,
+        "incidents": [],
+        "prod_runs": [
+            {
+                "databaseId": 41,
+                "createdAt": "2026-12-10T08:00:00Z",
+                "updatedAt": "2026-12-10T09:00:00Z",
+                "conclusion": "success",
+                "isRollback": False,
+                "receiptVerified": False,
+                "services": ["mira-hub"],
+                "evidenceComplete": True,
+            }
+        ],
+        "staging_runs": [],
+        "merged_prs": [],
+        "open_prs": [],
+    }
+    source = tmp_path / "unknown-swap.json"
+    source.write_text(json.dumps(snapshot), encoding="utf-8")
+    assert main(["--from-json", str(source), "--train", "test"]) == 1
+    assert "lacks swapAt or proven preSwapRefusal" in capsys.readouterr().err
+
+    # In an incomplete live snapshot, an unknown failure remains unknown and
+    # does not become a refusal or a zero-rollback claim.
+    snapshot["coverage_complete"] = False
+    snapshot["prod_runs"][0]["conclusion"] = "failure"
+    output = tmp_path / "unknown-output.json"
+    source.write_text(json.dumps(snapshot), encoding="utf-8")
+    assert main(["--from-json", str(source), "--format", "json", "--output", str(output)]) == 0
+    metrics = json.loads(output.read_text(encoding="utf-8"))
+    assert metrics["prod_pre_swap_refusals"] is None
+    assert metrics["prod_swap_state_unknown"] == 1
+    assert metrics["prod_rollbacks"] is None
+
+    # A documented, failed pre-swap refusal remains countable in a complete feed.
+    snapshot["coverage_complete"] = True
+    snapshot["prod_runs"][0]["preSwapRefusal"] = True
+    source.write_text(json.dumps(snapshot), encoding="utf-8")
+    assert main(["--from-json", str(source), "--format", "json", "--output", str(output)]) == 0
+    metrics = json.loads(output.read_text(encoding="utf-8"))
+    assert metrics["prod_pre_swap_refusals"] == 1
+    assert metrics["prod_swap_state_unknown"] == 0
+
+
 def test_missing_swap_or_receipt_evidence_fails_closed_and_rollback_title_is_not_signal() -> None:
     raw = {
         "prod_runs": [
