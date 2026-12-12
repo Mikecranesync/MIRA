@@ -166,8 +166,9 @@ export type SetupDeps = {
   sleep: (ms: number) => Promise<void>;
 };
 
-export async function call(deps: SetupDeps, method: string, path: string, opts: { json?: unknown; form?: FormData } = {}): Promise<HttpResult> {
+export async function call(deps: SetupDeps, method: string, path: string, opts: { json?: unknown; form?: FormData; signal?: AbortSignal } = {}): Promise<HttpResult> {
   const init: RequestInit = { method, credentials: "include", cache: "no-store" };
+  if (opts.signal) init.signal = opts.signal;
   if (opts.form) init.body = opts.form;
   else if (opts.json !== undefined) {
     init.headers = { "content-type": "application/json" };

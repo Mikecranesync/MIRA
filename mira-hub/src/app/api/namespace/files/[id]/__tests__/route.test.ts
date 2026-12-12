@@ -72,11 +72,22 @@ describe("GET /api/namespace/files/[id] — inline pictures, attachment for the 
   });
 });
 
+function minimalPdf(): Buffer {
+  const objs = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>", "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>"];
+  let out = "%PDF-1.4\n";
+  const offsets: number[] = [];
+  objs.forEach((o, i) => { offsets.push(out.length); out += `${i + 1} 0 obj\n${o}\nendobj\n`; });
+  const xref = out.length;
+  out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n` + offsets.map((o) => `${String(o).padStart(10, "0")} 00000 n \n`).join("");
+  out += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(out, "latin1");
+}
+
 describe("GET /api/namespace/files/[id] — a PDF stored under another type opens as a PDF (#6513/#6515/#6516)", () => {
   const row = (mime: string, content: Buffer, filename = "manual.pdf", upload_id: string | null = null) =>
     ({ id: VALID_UUID, filename, mime_type: mime, content, upload_id });
-  // Structurally complete: header in the first 1024 bytes, %%EOF in the last 1024.
-  const pdfBytes = Buffer.from("%PDF-1.7\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n");
+  // A readable one-page PDF (header first, xref, startxref and %%EOF last), #6539 F3.
+  const pdfBytes = minimalPdf();
   const noteQuoting = Buffer.from("bench note: the drive manual starts with %PDF-1.4 per the vendor\n");
   const serve = async (r: ReturnType<typeof row>) => {
     vi.mocked(sessionOr401).mockResolvedValue(goodSession);
@@ -175,6 +186,76 @@ describe("GET /api/namespace/files/[id] — a PDF stored under another type open
   it("#6521 control: a deleted ingest record does not turn a quoting note into a PDF", async () => {
     vi.mocked(pool.query).mockResolvedValue({ rows: [] } as never);
     expect((await serveFull(row("application/octet-stream", noteQuoting, "bench-note.txt", "u-gone"))).type).toBe("application/octet-stream");
+  });
+
+  // #6527: a PDF first parked through the workspace door as manual.txt / text/plain,
+  // then uploaded to a node as manual.pdf. Dedup reuses the first row, which keeps
+  // its text name and type; upload_id links the PDF document.
+  const parkedAsText = (uploadId: string) => row("text/plain", pdfBytes, "manual.txt", uploadId);
+
+  it("#6527: a deduped PDF kept as manual.txt / text/plain opens as a PDF when its record is found", async () => {
+    ingestRecord("manual.pdf", "application/pdf");
+    expect(await serveFull(parkedAsText("u-6527"))).toEqual({ type: "application/pdf", disposition: "inline", cache: "private, max-age=3600" });
+  });
+
+  it("#6527: the same file opens as a PDF, uncached, when the ingest lookup throws", async () => {
+    vi.mocked(pool.query).mockRejectedValue(new Error("pool down"));
+    expect(await serveFull(parkedAsText("u-6527"))).toEqual({ type: "application/pdf", disposition: "inline", cache: "no-store" });
+  });
+
+  it("#6527: the same file opens as a PDF when the lookup succeeds but the record was deleted", async () => {
+    vi.mocked(pool.query).mockResolvedValue({ rows: [] } as never);
+    expect(await serveFull(parkedAsText("u-6527"))).toEqual({ type: "application/pdf", disposition: "inline", cache: "private, max-age=3600" });
+  });
+
+  it("#6527 control: a linked plain-text note stays text/plain whether its record is found, gone or unreadable", async () => {
+    const note = row("text/plain", textNote, "notes.txt", "u-note");
+    ingestRecord("notes.txt", "text/plain");
+    expect((await serveFull(note)).type).toBe("text/plain");
+    vi.mocked(pool.query).mockResolvedValue({ rows: [] } as never);
+    expect((await serveFull(note)).type).toBe("text/plain");
+    vi.mocked(pool.query).mockRejectedValue(new Error("pool down"));
+    expect(await serveFull(note)).toEqual({ type: "text/plain", disposition: "attachment", cache: "no-store" });
+  });
+
+  it("#6539 F3: a linked text note quoting both PDF markers keeps its type when the record is gone or unreadable", async () => {
+    const quoting = Buffer.from("bench note: the manual header reads %PDF-1.4 and the file ends at %%EOF, but it will not open\n");
+    const note = row("text/plain", quoting, "notes.txt", "u-note");
+    vi.mocked(pool.query).mockResolvedValue({ rows: [] } as never);
+    expect(await serveFull(note)).toEqual({ type: "text/plain", disposition: "attachment", cache: "private, max-age=3600" });
+    vi.mocked(pool.query).mockRejectedValue(new Error("pool down"));
+    expect(await serveFull(note)).toEqual({ type: "text/plain", disposition: "attachment", cache: "no-store" });
+    const opensWithMarker = row("text/plain", Buffer.from("%PDF-1.4 is the header my manual should have\nit ends with %%EOF\n"), "notes.txt", "u-note");
+    expect((await serveFull(opensWithMarker)).type).toBe("text/plain");
+  });
+
+  it("#6539 R2 F3: a note transcribing a PDF header and trailer keeps its type when the record is gone or unreadable", async () => {
+    const transcript = Buffer.from("%PDF-1.4\nbench note: the damaged manual ended like this:\ntrailer\nstartxref\n9\n%%EOF\n");
+    const note = row("text/plain", transcript, "notes.txt", "u-note");
+    vi.mocked(pool.query).mockResolvedValue({ rows: [] } as never);
+    expect(await serveFull(note)).toEqual({ type: "text/plain", disposition: "attachment", cache: "private, max-age=3600" });
+    vi.mocked(pool.query).mockRejectedValue(new Error("pool down"));
+    expect(await serveFull(note)).toEqual({ type: "text/plain", disposition: "attachment", cache: "no-store" });
+  });
+
+  it("#6539 R2 F4: a readable PDF with an exporter comment after its last %%EOF still opens as a PDF", async () => {
+    const withSuffix = Buffer.concat([pdfBytes, Buffer.from("% exported by PlantDocs 4.2\n")]);
+    vi.mocked(pool.query).mockResolvedValue({ rows: [] } as never);
+    expect(await serveFull(row("text/plain", withSuffix, "manual.txt", "u-6527"))).toEqual({ type: "application/pdf", disposition: "inline", cache: "private, max-age=3600" });
+    vi.mocked(pool.query).mockRejectedValue(new Error("pool down"));
+    expect(await serveFull(row("application/pdf", withSuffix, "manual.pdf", "u-6527"))).toEqual({ type: "application/pdf", disposition: "inline", cache: "no-store" });
+  });
+
+  it("#6539 R3 F3: a pointer to an ordinary object is not a cross-reference stream", async () => {
+    const fake = Buffer.from("%PDF-1.4\n1 0 obj\n<< /Note (bench) >>\nendobj\nstartxref\n9\n%%EOF\n");
+    vi.mocked(pool.query).mockResolvedValue({ rows: [] } as never);
+    expect((await serveFull(row("text/plain", fake, "notes.txt", "u-note"))).type).toBe("text/plain");
+  });
+
+  it("#6539 R3 F4: a readable PDF that starts with a byte-order mark still opens as a PDF", async () => {
+    const bom = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), pdfBytes]);
+    vi.mocked(pool.query).mockRejectedValue(new Error("pool down"));
+    expect(await serveFull(row("application/pdf", bom, "manual.pdf", "u-bom"))).toEqual({ type: "application/pdf", disposition: "inline", cache: "no-store" });
   });
 
   it("control: a text/plain note not named .pdf is served as stored, whatever its bytes", async () => {
