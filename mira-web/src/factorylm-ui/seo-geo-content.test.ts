@@ -110,12 +110,14 @@ describe("source-grounded content publishing system", () => {
     expect(loadPackEquipmentGuides(() => "{")).toEqual([]);
     expect(loadPackEquipmentGuides(() => "{}")).toEqual([]);
     expect(loadPackEquipmentGuides(() => "[null]")).toEqual([]);
+    expect(loadPackEquipmentGuides(() => JSON.stringify([{ ...PACK_EQUIPMENT_GUIDES[0], aliases: null }]))).toEqual([]);
+    expect(loadPackEquipmentGuides(() => JSON.stringify([{ ...PACK_EQUIPMENT_GUIDES[0], relatedLinks: null }]))).toEqual([]);
     expect(EQUIPMENT_GUIDES.length).toBeGreaterThan(0);
   });
 
   test("validates every published OEM equipment guide with zero schema or citation errors", () => {
     expect(EQUIPMENT_GUIDES.length).toBe(4);
-    expect(PACK_EQUIPMENT_GUIDES.length).toBeGreaterThanOrEqual(25);
+    expect(PACK_EQUIPMENT_GUIDES).toHaveLength(30);
     expect(EQUIPMENT_CATALOG_CARDS.length).toBe(15 + PACK_EQUIPMENT_GUIDES.length);
     expect(KNOWLEDGE_PILLARS.length).toBe(7);
 

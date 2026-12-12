@@ -23,7 +23,14 @@ export function loadPackEquipmentGuides(
     const guides: unknown = JSON.parse(read());
     if (!Array.isArray(guides)) throw new TypeError("expected an array of guides");
     for (const guide of guides as EquipmentGuide[]) {
-      if (!guide || typeof guide !== "object" || validateEquipmentGuide(guide).length) {
+      if (
+        !guide
+        || typeof guide !== "object"
+        || !Array.isArray(guide.aliases)
+        || !guide.aliases.every((alias) => typeof alias === "string" && /^\/[a-z0-9-]+(?:\/[a-z0-9-]+)*\/?$/.test(alias))
+        || !Array.isArray(guide.relatedLinks)
+        || validateEquipmentGuide(guide).length
+      ) {
         throw new TypeError("invalid equipment guide");
       }
     }
