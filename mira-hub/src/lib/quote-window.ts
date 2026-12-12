@@ -12,6 +12,8 @@
  * (yesterday's behavior).
  */
 
+import { diagnosticRowScope } from "../capabilities/table-rows";
+
 const SEGMENT_RE = /[^.!?:;\n]+[.!?:;\n]*/g;
 
 export function queryTerms(query: string): string[] {
@@ -63,7 +65,8 @@ export function claimIdentifiers(query: string): Set<string> {
 }
 
 export function relevantQuoteWindow(text: string, query: string, span = 240): string {
-  const clean = text.trim();
+  const scope = diagnosticRowScope(text, query);
+  const clean = (scope?.excerpt ?? text).trim();
   if (clean.length <= span) return clean;
 
   const terms = queryTerms(query);

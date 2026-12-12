@@ -466,7 +466,7 @@ describe("the rest of a cited page is read (#4509 Codex F1)", () => {
     expect(ragMock.retrieveCitedPageChunks.mock.calls[0].slice(1)).toEqual([
       expect.any(String),
       [{ docId: DOC_A, sourceUrl: "pf40.pdf", page: 73 }],
-      { approvedSourceDocIds: [DOC_A] },
+      expect.objectContaining({ approvedSourceDocIds: [DOC_A] }),
     ]);
     const entries = recorded().evidence.filter(isManualSafetyStatementEntry);
     expect(entries).toEqual([expect.objectContaining({ marker: "ATTENTION", sourceCitationId: "1", page: 73 })]);

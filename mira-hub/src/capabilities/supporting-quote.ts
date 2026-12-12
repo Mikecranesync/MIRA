@@ -16,6 +16,10 @@
 import { claimIdentifiers } from "@/lib/quote-window";
 import { citationSourceKey } from "./citation-source-key";
 import { modelVisibleChunks } from "./context-selection";
+import { hasNegation } from "./manual-applicability";
+import { extractManualSafetyStatement } from "./manual-safety-statement";
+import { diagnosticFaultCodes, diagnosticLampConditions, diagnosticLampStates, diagnosticProsePassages, diagnosticRowScope, lampStateQuestion, printsLampHeader, proseLampStatements, sameLedState, tableContinuation } from "./table-rows";
+import { startsWithSafetyMarker } from "./manual-safety-statement";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Root } from "mdast";
@@ -647,7 +651,7 @@ export function supportingQuote(
 }
 
 type QuotableCitation = { citationId: string; quote: string | null };
-type PageChunk = { content: string; sourceUrl: string; sourcePage: number | null; docId?: string | null };
+type PageChunk = { content: string; sourceUrl: string; sourcePage: number | null; docId?: string | null; pageChunkOrder?: number | null };
 
 /** Chunk texts grouped by page exactly as buildCitations numbers them — key
  *  `${sourceUrl}::${sourcePage ?? ""}`, citationId = first-appearance order — so
@@ -683,9 +687,9 @@ const SUPPORT_NEUTRAL = new Set(
 // A page reference ("see page 41", "p. 12-13") points at the source; it claims nothing about it.
 const PAGE_REF_RE = /\b(?:p\.|pp\.|pages?)\s*\d+(?:\s*[-–]\s*\d+)?/gi;
 
-function supportTerms(text: string): string[] {
+function supportTerms(text: string, minWordLength = 4): string[] {
   const toks = normalize(text.replace(MARKER_RE, " ").replace(PAGE_REF_RE, " ")).match(/[\p{L}\p{N}][\p{L}\p{N}-]*[\p{L}\p{N}]/gu) ?? [];
-  return toks.filter((t) => (/\d/.test(t) ? t.length >= 2 : t.length >= 4) && !SUPPORT_NEUTRAL.has(t));
+  return toks.filter((t) => (/\d/.test(t) ? t.length >= 2 : t.length >= minWordLength) && !SUPPORT_NEUTRAL.has(t));
 }
 
 function termOnPage(term: string, pageTokens: readonly string[]): boolean {
@@ -693,7 +697,664 @@ function termOnPage(term: string, pageTokens: readonly string[]): boolean {
   return pageTokens.some((p) => p === term || (Math.min(p.length, term.length) >= 4 && (p.startsWith(term) || term.startsWith(p))));
 }
 
-export type CitationSupportGap = { citationId: string; reason: "no_page" | "value" | "terms" };
+type RowScope = NonNullable<ReturnType<typeof diagnosticRowScope>>;
+
+/** Diagnostic rows of each physical page, read across every model-visible chunk of that page in
+ *  printed chunk order (#6430 R2 F2): a fault table stored one row per chunk is still one table.
+ *  A chunk that opens with a fault-code row continues the previous chunk's table (see
+ *  tableContinuation for how unsure layouts fail closed). Any other chunk is read on its own; an
+ *  LED table is never joined across chunks. */
+function pageRowScopes(chunks: readonly PageChunk[], question: string): Map<string, RowScope> {
+  const byPage = new Map<string, PageChunk[]>();
+  for (const chunk of modelVisibleChunks(chunks)) {
+    const key = citationSourceKey(chunk);
+    byPage.set(key, [...(byPage.get(key) ?? []), chunk]);
+  }
+  const scopes = new Map<string, RowScope>();
+  const explicitLamp = lampStateQuestion(question);
+  const parsesAsLamp = diagnosticLampConditions(question).length > 0;
+  for (const [key, page] of byPage) {
+    const visibleText = (chunk: PageChunk): string => chunk.content.slice(0, MODEL_VISIBLE_CHARS);
+    // Chunks with a printed position keep it among themselves; the rest follow (#6430 R6 F2).
+    const ordered = [...page.filter((chunk) => chunk.pageChunkOrder != null)
+      .sort((a, b) => (a.pageChunkOrder ?? 0) - (b.pageChunkOrder ?? 0)), ...page.filter((chunk) => chunk.pageChunkOrder == null)];
+    // Consecutive chunks that continue a fault table form one segment; every other chunk is read alone.
+    const segments = ordered.map(visibleText)
+      .reduce<string[]>((acc, part, index) => {
+        const row = index > 0 ? tableContinuation(part, question) : null;
+        if (row === null) {
+          acc.push(part);
+          return acc;
+        }
+        acc[acc.length - 1] += "\n" + row;
+        // Only the first line of a possible heading joins the table; its body is read alone.
+        const rest = part.trimStart().slice(row.length);
+        if (rest.trim()) acc.push(rest);
+        return acc;
+      }, []);
+    const found = segments.map((segment) => diagnosticRowScope(segment, question)).filter((scope) => scope !== null);
+    // A lamp-state question is answered only from rows bound under a header in their own chunk
+    // (#6430 R8 F1). Every page gets a scope, with or without such a row, so nothing else on it
+    // reaches the prompt or a citation quote: no line is passed through because its shape was not
+    // recognized as a row. A question that only parses as a lamp state ("what does it run on")
+    // is held to this on a page that prints a lamp header, and left alone elsewhere.
+    const lampQuestion = explicitLamp || (parsesAsLamp && page.some((chunk) => printsLampHeader(visibleText(chunk))));
+    // #6430 R10 F4: on a lamp question, a sentence that binds the one asked lamp, its state and a
+    // meaning is that lamp's own row, whatever the page's table shape.
+    const asked = diagnosticLampConditions(question);
+    const prose = lampQuestion && asked.length === 1
+      ? [...new Set(segments.flatMap((segment) => proseLampStatements(segment, asked[0])))]
+        .filter((sentence) => !found.some((scope) => scope.own.includes(sentence)))
+      : [];
+    if (found.length > 0 || lampQuestion) {
+      scopes.set(key, {
+        own: [...found.flatMap((scope) => scope.own), ...prose],
+        lampRows: [...found.flatMap((scope) => scope.lampRows), ...prose.map((text) => ({
+          text, lampStates: diagnosticLampStates(text),
+        }))],
+        adjacent: found.flatMap((scope) => scope.adjacent),
+        excerpt: [...found.map((scope) => scope.excerpt), ...prose].filter(Boolean).join("\n"),
+      });
+    }
+  }
+  return scopes;
+}
+
+/** The page's selected rows this chunk prints, each preceded by the table header the page scope
+ *  read it under when this chunk does not print that header itself (#6430 R5 F2): a lamp state row
+ *  without its RUN | ERR | CH0 labels cannot show which lamp is meant. Each header is sent once per page. */
+function splitRowsWithHeader(pageScope: RowScope, text: string, page: string, headersSent: Set<string>): string {
+  const lines: string[] = [];
+  let from = 0;
+  for (const row of pageScope.own) {
+    const at = pageScope.excerpt.indexOf(row, from);
+    const header = at < 0 ? "" : pageScope.excerpt.slice(from, at).trim();
+    if (at >= 0) from = at + row.length;
+    if (!text.includes(row)) continue;
+    if (header && !text.includes(header) && !headersSent.has(page + "\n" + header)) {
+      headersSent.add(page + "\n" + header);
+      lines.push(header);
+    }
+    lines.push(row);
+  }
+  return lines.join("\n");
+}
+
+/** Supply the same row text to the prompt and every citation reader. Keep physical page identity. */
+export function diagnosticEvidence<T extends PageChunk>(chunks: T[], question: string): T[] {
+  const pageScopes = pageRowScopes(chunks, question);
+  if (pageScopes.size === 0) return chunks;
+  const visible = new Set<PageChunk>(modelVisibleChunks(chunks));
+  const headersSent = new Set<string>();
+  const codes = diagnosticLampConditions(question).length === 0 ? diagnosticFaultCodes(question) : [];
+  return chunks.flatMap((chunk) => {
+    const pageScope = pageScopes.get(citationSourceKey(chunk));
+    if (!pageScope) return [chunk];
+    if (!visible.has(chunk)) return [];
+    const text = chunk.content.slice(0, MODEL_VISIBLE_CHARS);
+    const own = diagnosticRowScope(text, question);
+    // A chunk holding only part of a split table keeps just the selected rows it prints (#6430 R2 F2).
+    const scope = own ?? (codes.length === 1 && declaresFaultProcedure(text, codes[0]) ? null
+      : { excerpt: splitRowsWithHeader(pageScope, text, citationSourceKey(chunk), headersSent) });
+    if (scope?.excerpt) {
+      // A paragraph in the table's own chunk headed by the requested fault alone is that
+      // fault's procedure: keep it with the selected row under the same citation (R5 F13).
+      const procedures = codes.length === 1 ? chunk.content.slice(0, MODEL_VISIBLE_CHARS).split(/\r?\n[ \t]*\r?\n/)
+        .map((paragraph) => paragraph.trim())
+        .filter((paragraph) => !scope.excerpt.includes(paragraph) && declaresFaultProcedure(paragraph, codes[0])) : [];
+      return [{ ...chunk, content: [scope.excerpt, ...procedures].join("\n\n") }];
+    }
+    // A separate passage headed by the requested fault alone is that fault's own procedure,
+    // not a table row: keep it under the same physical page (R4 F11).
+    return codes.length === 1 && declaresFaultProcedure(text, codes[0]) ? [chunk] : [];
+  });
+}
+
+/** Retain bounded OEM warning statements on the exact selected diagnostic pages for generation and validation. */
+export function withDiagnosticWarnings<T extends PageChunk>(scoped: T[], original: T[], question: string): T[] {
+  if (scoped === original) return scoped;
+  const retained = new Set(scoped);
+  const selectedPages = new Set(scoped.map(citationSourceKey));
+  const pageScopes = pageRowScopes(original, question);
+  const warnings = modelVisibleChunks(original).flatMap((chunk) => {
+    if (retained.has(chunk) || chunk.sourcePage == null || !selectedPages.has(citationSourceKey(chunk))) return [];
+    const text = chunk.content.slice(0, MODEL_VISIBLE_CHARS);
+    // A table chunk can also carry a separate warning paragraph. Read only the prose left
+    // after every recognized row is removed, so no row's own advice becomes a warning.
+    // Rows of a table split across chunks are rows too, not prose (#6430 R2 F2).
+    const scopes = [diagnosticRowScope(text, question), pageScopes.get(citationSourceKey(chunk))];
+    const rowLines = new Set(scopes.flatMap((scope) => scope ? [...scope.own, ...scope.adjacent] : [])
+      .flatMap((row) => row.split(/\r?\n/).map((line) => line.trim())));
+    const segments = text.split(/\r?\n/).reduce<string[][]>((acc, line) => {
+      if (rowLines.has(line.trim())) acc.push([]);
+      else acc[acc.length - 1].push(line);
+      return acc;
+    }, [[]]);
+    const prose = segments.flatMap((segment) => diagnosticProsePassages(segment.join("\n")));
+    const notice = prose.map(extractManualSafetyStatement).find(Boolean);
+    // A plain restriction on the kept text ("Do not check the input fuses while powered") reaches
+    // generation too, so the model can give the qualified step the verifier accepts (#6430 R3 F1).
+    const kept = supportTerms(scoped.filter((c) => citationSourceKey(c) === citationSourceKey(chunk))
+      .map((c) => c.content).join(" ")).filter((term) => !termOnPage(term, DIAGNOSTIC_CONTEXT_TERMS));
+    // A positively phrased precondition ("Check the input fuses only after isolating power") restricts
+    // the step just as a negation does (#6430 R4 F1).
+    const restrictions = prose.flatMap(logicalStatements).map((statement) => statement.trim())
+      .filter((statement) => (hasNegation(statement) || PREREQUISITE_RE.test(statement)) &&
+        supportTerms(statement).some((term) => termOnPage(term, kept)) &&
+        !(notice && notice.statement.includes(statement)));
+    const lines = [...(notice ? [notice.marker + ": " + notice.statement] : []), ...restrictions];
+    return lines.length ? [{ ...chunk, content: lines.join("\n") }] : [];
+  });
+  return warnings.length ? [...scoped, ...warnings] : scoped;
+}
+
+export type CitationSupportGap = { citationId: string; reason: "no_page" | "value" | "terms" | "row" };
+
+// Generic equipment and fault terminology can describe the selected row even
+// when only a neighboring row uses those exact words. It is not evidence of a row switch.
+const DIAGNOSTIC_CONTEXT_TERMS = [
+  "bus", "cause", "current", "drive", "fault", "input", "line", "load", "loss", "model",
+  "motor", "output", "parameter", "signal", "supply", "time",
+];
+
+const faultClause = (text: string): string =>
+  normalize(text.replace(MARKER_RE, " "))
+    // A list separator joins targets like "and" does: "input, output" and "input/output" both name two.
+    .replace(/\s*[,;&/]\s*(?=[\p{L}\p{N}])/gu, " and ")
+    .replace(/[^\p{L}\p{N}-]+/gu, " ")
+    .replace(/\b(?:a|an|the)\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+// Words that make an instruction conditional, ordered, restricted or coordinated. Dropping one
+// changes the step: skipping "and" drops one of two required targets (R4 F8).
+const CLAUSE_QUALIFIERS = new Set(
+  ("after before until unless when whenever while if once only first then except without never not no " +
+    "and or nor plus").split(" "),
+);
+
+/** A passage whose heading declares exactly the requested fault and which names no other code. */
+function declaresFaultProcedure(text: string, faultCode: string): boolean {
+  const codes = diagnosticFaultCodes(text);
+  if (codes.length !== 1 || codes[0] !== faultCode) return false;
+  const heading = text.trimStart().split(/[:\r\n]/, 1)[0];
+  const declaredFault = faultClause(heading)
+    .replace(/^(?:(?:fault|alarm)(?: code)?|troubleshooting(?: for)?) /, "")
+    .split(" ", 1)[0];
+  return declaredFault === faultCode && !hasNegation(heading);
+}
+
+/** A faithful shortening keeps the source's action word first, follows its word order, and only
+ *  drops plain modifiers inside the clause ("inspect fuses" for "inspect input fuses"). A changed
+ *  action, an added word, a dropped condition ("only after isolating power") or a dropped tail fails. */
+function faithfulClause(claim: string, source: string): boolean {
+  if (claim === source) return true;
+  const said = claim.split(" ");
+  const printed = source.split(" ");
+  if (said.length < 2 || said[0] !== printed[0]) return false;
+  let at = 0;
+  for (const word of said) {
+    const next = printed.findIndex((p, i) => i >= at && termOnPage(word, [p]));
+    if (next < 0 || printed.slice(at, next).some((skipped) => CLAUSE_QUALIFIERS.has(skipped))) return false;
+    at = next + 1;
+  }
+  return at === printed.length;
+}
+
+/** Statements of a page read as logical clauses (#6430 R3 F2): a PDF line break inside a sentence
+ *  does not end it. A blank line, a table row, a list item, a safety marker, or a line after one
+ *  that ended a sentence or label still starts a new clause, so one row's negation never reads
+ *  into its neighbor. */
+function logicalStatements(page: string): string[] {
+  const out: string[] = [];
+  for (const paragraph of page.split(/\r?\n[ \t]*\r?\n/)) {
+    const lines: string[] = [];
+    for (const line of paragraph.split(/\r?\n/)) {
+      const starts = /^\s*(?:\||[-*\u2022\u25aa]\s|\d{1,2}[.)]\s|[a-z][.)]\s)/i.test(line) ||
+        tableContinuation(line, "") !== null || startsWithSafetyMarker(line);
+      if (lines.length > 0 && !starts && !/[.!?:|]\s*$/.test(lines[lines.length - 1])) {
+        lines[lines.length - 1] += " " + line.trim();
+      } else {
+        lines.push(line);
+      }
+    }
+    const joined = lines.join("\n");
+    out.push(...regions(joined).map(([start, end]) => joined.slice(start, end)));
+  }
+  return out.filter((statement) => statement.trim());
+}
+
+/** A statement on the page that prohibits the claimed step: a negated clause holding every word of
+ *  the step, in order (#6430 R3 F1). Unsure means blocked: this applies to every cited step on a
+ *  diagnostic page, not only to steps already suspected of borrowing another row. */
+function pageProhibits(claim: string, passages: readonly string[]): boolean {
+  return passages.some((passage) => logicalStatements(passage.slice(0, MODEL_VISIBLE_CHARS))
+    .some((statement) => {
+      const clause = faultClause(statement);
+      if (!claimsRestrictedAction(claim, clause, statement)) return false;
+      if (hasNegation(statement)) {
+        if (saysInOrder(claim, clause)) return true;
+        // A step forbidden only under a condition ("while the drive is powered") stands when the claim
+        // states its own condition and does not repeat the forbidden one (#6430 R3 F1, R5 F1).
+        const { condition } = splitStep(clause, statement);
+        return condition.length === 0 || !claim.split(" ").some((word) => CONDITION_WORDS.has(word)) ||
+          saysInOrder(condition.join(" "), claim);
+      }
+      // A positively phrased precondition on the same step restricts it too: the claim must keep
+      // it (#6430 R4 F1).
+      return dropsPrerequisite(claim, clause);
+    }));
+}
+
+// Words that open an explicit prerequisite on a step ("only after isolating power", "before servicing").
+const PREREQUISITE_RE = /\b(?:after|before|prior\s+to|until|unless|only\s+(?:when|once|if|while|with))\b/i;
+const PREREQUISITE_WORDS = new Set(["after", "before", "prior", "until", "unless", "only"]);
+
+/** The printed step carries a prerequisite and the claim leaves any of its words out. The
+ *  prerequisite runs from its opening word to the end of the clause, wherever it sits in the step
+ *  ("check the fuses only after isolating power", "after isolating power, check the fuses"); the
+ *  claim may keep it in either order. "only" alone is not required: the condition is. */
+function dropsPrerequisite(claim: string, clause: string): boolean {
+  if (!PREREQUISITE_RE.test(clause)) return false;
+  const printed = clause.split(" ");
+  const start = printed.findIndex((word, index) => PREREQUISITE_WORDS.has(word) &&
+    PREREQUISITE_RE.test(printed.slice(index, index + 2).join(" ")));
+  if (start < 0) return false;
+  const said = claim.split(" ");
+  return printed.slice(start).some((word) => word !== "only" && word !== "to" && !said.some((s) => termOnPage(s, [word])));
+}
+
+// Words of a printed restriction that mark it as one rather than say what it requires.
+const RESTRICTION_FRAMING = new Set("warning caution danger notice note important attention must should shall always only".split(" "));
+
+// Words an answer may put around a bound lamp row's own text.
+const LAMP_FRAMING = new Set(("indicates indicate indicating indicated means mean meaning shows show lamp lamps light lights " +
+  "indicator indicators state status module manual according").split(" "));
+
+// A label printed ahead of a rule, not part of what the rule says.
+const SAFETY_LABELS = new Set("warning caution danger notice note important attention".split(" "));
+const LINKING_WORDS = new Set("of in on at to with for by from as or and has have had was were been its their them they there here which".split(" "));
+const FAULT_HEADING_RE = /^(?:(?:fault|alarm)(?: code)? |troubleshooting(?: for)? )?[a-z]{0,4}-?\d[a-z0-9-]*(?: (?:troubleshooting|procedure|corrective action))? /;
+// What may stand around a quoted prohibition in the sentence that quotes it.
+const QUOTE_FRAMING = new Set(("the manual page table says states warns notes reads according to note that warning caution danger " +
+  "notice important attention it this as printed").split(" "));
+
+// Words by which a sentence orders, conditions, negates or turns around a step.
+const ORDERING_WORDS = new Set(("after before until unless when whenever while if once only first then except without never not no " +
+  "rather instead skip skipping even regardless afterwards afterward later now immediately live energized powered").split(" "));
+
+// Words a sentence may add around what the page prints: advice framing and the verb "to be".
+const SENTENCE_FRAMING = new Set("you should must need to make sure that please always be is are it this do".split(" "));
+
+// A statement worded as a rule rather than a description.
+const RULE_RE = /\b(?:do\s+not|don't|never|must\s+not|shall\s+not|should\s+not|may\s+not|only\s+(?:after|when|once|if|while|with))\b/i;
+// Words that turn a stated condition around ("now rather than only after isolating power").
+const CONTRARY_WORDS = new Set("rather instead without skip skipping except unless even regardless".split(" "));
+
+/** The sentence states a printed restriction (#6430 R6). Deliberately close to quoting it:
+ *   - its condition ("after isolating power", "while drive is powered") appears word for word, in
+ *     the printed order with nothing between, so "before isolating power", "isolate power
+ *     afterwards" and "after checking the fuses, isolate power" do not count;
+ *   - every other content word of the restriction that the selected row does not itself print
+ *     ("isolate power" in "Isolate power before checking the input fuses") appears too;
+ *   - a prohibition is kept only by a sentence that negates, a precondition only by one that
+ *     does not ("you do not need to isolate power").
+ *  A correct paraphrase in other words is held. That is the intended direction of error. */
+function keepsRestriction(sentence: string, statement: string, rowTerms: readonly string[]): boolean {
+  if (hasNegation(sentence) !== hasNegation(statement)) return false;
+  // A heading joined to the rule ("F004 troubleshooting Inspect ... only after ...") says where the
+  // rule is printed; it is not part of what the rule requires.
+  const clause = faultClause(statement).replace(FAULT_HEADING_RE, "");
+  const said = faultClause(sentence).split(" ");
+  // A prohibition is kept only whole: its words in a row, so a negation elsewhere in the sentence
+  // ("check the fuses while powered; do not wait") is not taken for it. A word that turns a
+  // condition around must be the printed one in the printed place: "never check them unless power
+  // is isolated", quoted, is the rule itself (#6430 R7 F2). Words added around the quote are the
+  // page allow-list's to judge (dropsPageRestriction).
+  if (hasNegation(statement)) {
+    // Every printed word counts, in place and exactly: only a leading safety label is set aside
+    // ("WARNING: Do not ..."). A "must" or "only" inside the rule is part of it (#6430 R8 F2).
+    const words = clause.split(" ");
+    const printed = words.slice(words.findIndex((word) => !SAFETY_LABELS.has(word)));
+    // And the sentence is that rule and nothing else: outside the quote only framing stands
+    // ("The manual warns: ..."). A word added to the rule's exception is not vouched for by
+    // appearing in another restriction or in the question (#6430 R9 F3).
+    return said.some((_, at) => printed.every((word, offset) => said[at + offset] === word) &&
+      said.every((word, index) => (index >= at && index < at + printed.length) || word === "" || QUOTE_FRAMING.has(word) || /\d/.test(word)));
+  }
+  const printedWords = clause.split(" ");
+  if (said.some((word) => CONTRARY_WORDS.has(word) && !printedWords.includes(word))) return false;
+  const { action, condition } = splitStep(clause, statement);
+  const phrase = condition.filter((word) => word !== "only");
+  const heardAt = (at: number): boolean => phrase.every((word, offset) => {
+    const heard = said[at + offset];
+    return heard !== undefined && (CONDITION_WORDS.has(word) || CONDITION_WORDS.has(heard) ? heard === word : termOnPage(heard, [word]));
+  });
+  // The whole sentence must preserve the printed prerequisite. Words in the selected
+  // diagnostic row cannot add an alternative before or after it.
+  const onlyRuleOrFraming = (at: number): boolean => said.every((word, index) =>
+    (index >= at && index < at + phrase.length) || word === "" || word === "only" || word === "and" ||
+    /^\d+$/.test(word) || QUOTE_FRAMING.has(word) || SENTENCE_FRAMING.has(word) || termOnPage(word, action));
+  const printsPhrase = phrase.length === 0 || said.some((_, at) => heardAt(at) && onlyRuleOrFraming(at));
+  if (!printsPhrase) return false;
+  // Plain words, not supportTerms: that reader drops isolation vocabulary, which is what a restriction requires.
+  const required = action.filter((word) => word.length >= 4 &&
+    !RESTRICTION_FRAMING.has(word) && !termOnPage(word, rowTerms) && !termOnPage(word, DIAGNOSTIC_CONTEXT_TERMS));
+  return required.every((word) => termOnPage(word, said));
+}
+
+// Words that negate a printed step rather than name its action or targets.
+const NEGATION_WORDS = new Set(["do", "don", "t", "not", "never", "no"]);
+// Words that open the condition of a printed step ("while the drive is powered", "only after ...").
+const CONDITION_WORDS = new Set(
+  "after before prior until unless when whenever while if once only except without".split(" "),
+);
+
+/** The restricted action of a printed statement (its action word and targets, without negation and
+ *  without its condition) and that condition ("check input fuses" for "Check the input fuses only after isolating
+ *  power", "After isolating power, check the input fuses" and "Do not check the input fuses"). */
+function splitStep(clause: string, statement: string): { action: string[]; condition: string[] } {
+  const printed = clause.split(" ");
+  const start = printed.findIndex((word) => CONDITION_WORDS.has(word));
+  let action = printed;
+  let condition: string[] = [];
+  if (start > 0) {
+    action = printed.slice(0, start);
+    condition = printed.slice(start);
+  } else if (start === 0) {
+    // A leading condition ends at its comma; without one the action cannot be separated.
+    const comma = statement.indexOf(",");
+    action = comma < 0 ? [] : faultClause(statement.slice(comma + 1)).split(" ");
+    condition = comma < 0 ? printed : faultClause(statement.slice(0, comma)).split(" ");
+  }
+  return { action: action.filter((word) => word && !NEGATION_WORDS.has(word) && !CLAUSE_QUALIFIERS.has(word)), condition };
+}
+
+/** The claim states the printed step whatever its framing (#6430 R5 F1): from the restricted
+ *  action word onward the claim is a shortening of the printed clause ("You should check fuses"),
+ *  or it carries the whole restricted action among other words ("Check the input fuses right
+ *  away"). Advisory or extra words never take a step out of a restriction's reach. */
+function claimsRestrictedAction(claim: string, clause: string, statement: string): boolean {
+  if (saysInOrder(claim, clause)) return true;
+  const { action } = splitStep(clause, statement);
+  if (action.length < 2) return false;
+  if (saysInOrder(action.join(" "), claim)) return true;
+  const said = claim.split(" ");
+  return said.some((word, index) => termOnPage(word, [action[0]]) && index + 1 < said.length &&
+    saysInOrder(said.slice(index).join(" "), clause));
+}
+
+/** Every word of the claim appears, in order, in the clause. A prohibition of the full printed step
+ *  ("do not check the input fuses") also prohibits a shortening of it ("check fuses") (#6430 R2 F1). */
+function saysInOrder(claim: string, clause: string): boolean {
+  const printed = clause.split(" ");
+  let at = 0;
+  for (const word of claim.split(" ")) {
+    const next = printed.findIndex((p, i) => i >= at && termOnPage(word, [p]));
+    if (next < 0) return false;
+    at = next + 1;
+  }
+  return true;
+}
+
+/** A separately cited procedure must affirm the same clause under the exact fault identifier. */
+function citedFaultProcedureSupports(
+  region: string,
+  passages: readonly string[],
+  faultCode: string,
+  ownRows: readonly string[],
+  pagePassages: readonly string[] = passages,
+): boolean {
+  if (hasNegation(region)) return false;
+  const claim = faultClause(region);
+  if (!claim) return false;
+  // A statement anywhere on the cited physical page that negates the step, or the fault outside
+  // the selected row's own text, blocks it. The veto reads every chunk of the page, including
+  // chunks the scoped view dropped, before any passage may support the step (#6430 F1).
+  const vetoed = [...pagePassages, ...passages].some((passage) =>
+    logicalStatements(passage.slice(0, MODEL_VISIBLE_CHARS)).some((statement) => {
+      if (!hasNegation(statement)) return false;
+      if (saysInOrder(claim, faultClause(statement))) return true;
+      return diagnosticFaultCodes(statement).includes(faultCode) && !ownRows.some((row) => row.includes(statement.trim()));
+    }));
+  if (vetoed) return false;
+  // diagnosticEvidence keeps a recovered procedure as its own paragraph under the row's citation.
+  // Read each paragraph as a passage too, so the selected row's wording can't veto it (R6 F14).
+  return passages.some((passage) => {
+    const page = passage.slice(0, MODEL_VISIBLE_CHARS);
+    const paragraphs = page.split(/\r?\n[ \t]*\r?\n/);
+    return [page, ...(paragraphs.length > 1 ? paragraphs : [])].some((text) => procedureSupports(text));
+  });
+
+  function procedureSupports(text: string): boolean {
+    if (!declaresFaultProcedure(text, faultCode)) return false;
+    const statements = regions(text).map(([start, end]) => text.slice(start, end));
+    if (logicalStatements(text).some((statement) => hasNegation(statement) &&
+      (diagnosticFaultCodes(statement).includes(faultCode) || saysInOrder(claim, faultClause(statement))))) {
+      return false;
+    }
+    return statements.some((statement) => {
+      if (!hasNegation(statement) && diagnosticFaultCodes(statement).every((code) => code === faultCode) &&
+        faithfulClause(claim, faultClause(statement))) return true;
+      const colon = statement.indexOf(":");
+      return colon >= 0 && !hasNegation(statement) &&
+        diagnosticFaultCodes(statement.slice(0, colon))[0] === faultCode &&
+        faithfulClause(claim, faultClause(statement.slice(colon + 1)));
+    });
+  }
+}
+
+/** Catch adjacent-row text even if the same sentence also contains a correct term.
+ * Compare against the original table; the answer and proof quote only see its selected rows.
+ */
+export function diagnosticRowSupportGaps(
+  answer: string,
+  original: readonly PageChunk[],
+  visible: readonly PageChunk[],
+  question: string,
+): CitationSupportGap[] {
+  // Rows are bound per physical page, across chunks, so a table split one row per chunk
+  // still has neighbors to catch (#6430 R2 F2).
+  const scoped = pageRowScopes(original, question);
+  const scopes = [...scoped.values()];
+  if (scopes.length === 0) return [];
+  const own = scopes.flatMap((scope) => scope.own);
+  const targetTerms = supportTerms(own.join(" "));
+  const alternatives = supportTerms(scopes.flatMap((scope) => scope.adjacent).join(" "))
+    .filter((term) => !termOnPage(term, targetTerms) && !termOnPage(term, DIAGNOSTIC_CONTEXT_TERMS));
+  const pages = pagesByCitation(visible);
+  // Every original chunk of each cited physical page, for the procedure veto (#6430 F1).
+  const originalPages = new Map<string, string[]>();
+  for (const chunk of modelVisibleChunks(original)) {
+    const key = citationSourceKey(chunk);
+    originalPages.set(key, [...(originalPages.get(key) ?? []), chunk.content]);
+  }
+  const pageKeys = [...new Set(modelVisibleChunks(visible).map((chunk) => citationSourceKey(chunk)))];
+  const questionTerms = supportTerms(question);
+  const askedLamps = diagnosticLampConditions(question);
+  // Short nouns such as "bus" can distinguish otherwise similar lamp meanings.
+  const lampTerms = askedLamps.length
+    ? supportTerms(own.join(" "), 3).filter((word) => !LINKING_WORDS.has(word)) : [];
+  const lampQuestionTerms = askedLamps.length ? supportTerms(question, 3) : [];
+  const faultCodes = diagnosticFaultCodes(question);
+  const faultCode = askedLamps.length === 0 && faultCodes.length === 1 ? faultCodes[0] : null;
+  const gaps = new Map<string, CitationSupportGap>();
+  const ownTermsCache = new Map<string, string[]>();
+  const ownTermsOf = (pageKey: string): string[] => {
+    let found = ownTermsCache.get(pageKey);
+    if (!found) {
+      found = supportTerms((scoped.get(pageKey)?.own ?? []).join(" "));
+      ownTermsCache.set(pageKey, found);
+    }
+    return found;
+  };
+  // The restriction floor (#6430 R6). The earlier check asks whether a draft repeats a restricted
+  // step in the manual's word order, which any rewording escapes: a passive ("the input fuses
+  // should be checked"), another verb ("inspect"), a reversed condition ("before isolating power").
+  // This one never judges a paraphrase. A statement the page prints outside the other rows that
+  // negates or conditions something and names the selected row's subject applies to every answer
+  // sentence naming that subject, and the answer must state it: see keepsRestriction. Unsure means held.
+  const answerRegions = regions(answer).map(([start, end]) => answer.slice(start, end));
+  const answerIds = [...new Set([...answer.matchAll(MARKER_RE)].map((match) => match[1]))];
+  const keptTerms = targetTerms.filter((term) => !termOnPage(term, DIAGNOSTIC_CONTEXT_TERMS));
+  const otherRowLines = new Set(scopes.flatMap((scope) => scope.adjacent)
+    .flatMap((row) => row.split(/\r?\n/).map((line) => line.trim())));
+  // Plain words of the selected rows: supportTerms drops "check" and isolation vocabulary, which a step is made of.
+  // Every plain word of the selected rows, generic ones included: "Check output voltage" is made
+  // of nothing else, and a warning about it must still be found (#6430 R9 F2).
+  // Short ones too: a step and its warning may share only "DC", "bus" or "fan".
+  const plainWords = (text: string): string[] => [...new Set(faultClause(text).split(" "))].filter((word) =>
+    word.length >= 2 && !/\d/.test(word) && !CLAUSE_QUALIFIERS.has(word) && !RESTRICTION_FRAMING.has(word) &&
+    !SENTENCE_FRAMING.has(word) && !ORDERING_WORDS.has(word) && !NEGATION_WORDS.has(word) && !LINKING_WORDS.has(word));
+  const plainStep = plainWords(own.join(" "));
+  const stepWords = plainStep.filter((word) => !termOnPage(word, DIAGNOSTIC_CONTEXT_TERMS));
+  const restrictionCache = new Map<string, string[]>();
+  const restrictionsOn = (pageKey: string): string[] => {
+    let found = restrictionCache.get(pageKey);
+    if (!found) {
+      found = (originalPages.get(pageKey) ?? []).flatMap((passage) => logicalStatements(
+        passage.slice(0, MODEL_VISIBLE_CHARS).split(/\r?\n/).filter((line) => !otherRowLines.has(line.trim())).join("\n")))
+        .filter((statement) => {
+          const rule = RULE_RE.test(statement) || startsWithSafetyMarker(statement);
+          // A negation restricts only when worded as a rule: "Drive is not communicating" in the
+          // selected row and "Fuses are not included" describe, they forbid nothing.
+          if (hasNegation(statement) ? !rule : !PREREQUISITE_RE.test(statement)) return false;
+          // And it is about the row's step, not a sentence sharing one word with it: two of the
+          // row's words (its action and its target), or one in a rule. A fault code is no such word.
+          const printed = faultClause(statement).split(" ");
+          const shared = stepWords.filter((word) => termOnPage(word, printed));
+          return shared.length >= 2 || (shared.length === 1 && rule) ||
+            plainStep.filter((word) => termOnPage(word, printed)).length >= 2;
+        });
+      restrictionCache.set(pageKey, found);
+    }
+    return found;
+  };
+  // Which sentences of the answer are read under a page: their own markers, or the answer's.
+  const underPage = (region: string, pageKey: string): boolean => {
+    const own = [...region.matchAll(MARKER_RE)].map((match) => match[1]);
+    return (own.length > 0 ? own : answerIds).some((id) => pageKeys[Number(id) - 1] === pageKey);
+  };
+  const heldPages = new Map<string, boolean>();
+  /** The answer breaks a restriction of this page (#6430 R6 F1). Every restriction the page
+   *  prints about the selected row's step is in play for any answer read under that page: whether
+   *  a sentence "names its subject" is not asked, because a reworded step names nothing
+   *  (#6430 R9 F2). Then, on that page:
+   *   - every restriction in play is stated by some sentence;
+   *   - a sentence that shares a plain word with a restriction, or orders, conditions or negates
+   *     anything, states one itself: a quote in one sentence never covers an instruction in another;
+   *   - no sentence adds a word that the selected row, the question and the restrictions that
+   *     sentence itself states do not print ("with the supply on", "and restoring it"). Another
+   *     restriction's words vouch for nothing (#6430 R9 F3). What may be said is listed. */
+  const dropsPageRestriction = (pageKey: string): boolean => {
+    const cached = heldPages.get(pageKey);
+    if (cached !== undefined) return cached;
+    const sentences = answerRegions.filter((region) => underPage(region, pageKey) && supportTerms(region).length + faultClause(region).length > 0);
+    const names = (region: string, statement: string): boolean => {
+      const printed = plainWords(statement);
+      return plainWords(region).some((word) => termOnPage(word, printed));
+    };
+    // The selected row's own wording ("F004 ... Do not restart until the line is stable") is in
+    // play for a sentence that shares a plain word with it; it is the row, not a rule about it.
+    // A restriction is out of play only for an answer that cannot be giving its step: no sentence
+    // shares a plain word with it, and every sentence is made of the selected row's words, the
+    // question's and framing ("F004 is an undervoltage fault"). A step given in other words
+    // brings a word from outside that list, and the restriction with it.
+    const ownText = faultClause(own.join(" "));
+    const listed = faultClause([...own, question].join(" ")).split(" ");
+    const inert = (region: string, statement: string): boolean => !names(region, statement) &&
+      faultClause(region).split(" ").filter(Boolean).every((word) => SENTENCE_FRAMING.has(word) || QUOTE_FRAMING.has(word) ||
+        /\d/.test(word) || listed.includes(word) || termOnPage(word, DIAGNOSTIC_CONTEXT_TERMS));
+    // The selected row's own wording ("F004 ... Do not restart until the line is stable") is the
+    // row, not a rule about another step: it is in play for a sentence that shares a plain word
+    // with it or with the rest of the row that prints it ("Check the input fuses. Do not check
+    // them with power applied." restricts "Inspect the input fuses").
+    const rowOf = (statement: string): string[] => plainWords(own.filter((row) => faultClause(row).includes(faultClause(statement))).join(" "));
+    const inPlay = restrictionsOn(pageKey).filter((statement) => ownText.includes(faultClause(statement))
+      ? sentences.some((region) => plainWords(region).some((word) => termOnPage(word, rowOf(statement))))
+      : sentences.some((region) => !inert(region, statement)));
+    // For a sentence that states a restriction, the question vouches for its subject and not for
+    // a condition it proposes ("... while powered?"): its words count up to the first one that
+    // orders or conditions (#6430 R9 F3).
+    const asked = faultClause(question).split(" ");
+    const cut = asked.findIndex((word) => ORDERING_WORDS.has(word));
+    const askedSubject = (cut < 0 ? asked : asked.slice(0, cut)).join(" ");
+    let held = false;
+    if (inPlay.length > 0) {
+      const kept = (region: string): string[] => inPlay.filter((statement) => keepsRestriction(region, statement, keptTerms));
+      const keeps = (region: string): boolean => kept(region).length > 0;
+      held = !inPlay.every((statement) => sentences.some((region) => keepsRestriction(region, statement, keptTerms))) ||
+        sentences.some((region) => {
+          const printed = faultClause([...own, askedSubject, ...kept(region)].join(" ")).split(" ");
+          const allowed = (word: string): boolean => SENTENCE_FRAMING.has(word) || QUOTE_FRAMING.has(word) || /^\d+$/.test(word) ||
+            printed.some((p) => p === word || termOnPage(word, [p])) || termOnPage(word, DIAGNOSTIC_CONTEXT_TERMS);
+          const words = faultClause(region).split(" ").filter(Boolean);
+          if (!words.every(allowed)) return true;
+          const instructs = inPlay.some((statement) => names(region, statement)) || words.some((word) => ORDERING_WORDS.has(word));
+          return instructs && !keeps(region);
+        });
+    }
+    heldPages.set(pageKey, held);
+    return held;
+  };
+  for (const [start, end] of regions(answer)) {
+    const region = answer.slice(start, end);
+    const terms = supportTerms(region);
+    const ids = [...region.matchAll(MARKER_RE)].map((match) => match[1]);
+    const statedLamps = askedLamps.length ? diagnosticLampStates(region) : [];
+    const wrongState = statedLamps.some(({ lamp, state, negated }) => askedLamps.some((asked) =>
+      asked.lamp === lamp && (negated ? sameLedState(asked.state, state) : !sameLedState(asked.state, state))));
+    const namesAdjacentRow = terms.some((term) => termOnPage(term, alternatives));
+    const namesOwnRow = terms.some((term) => termOnPage(term, targetTerms) && !termOnPage(term, questionTerms));
+    const rowWords = askedLamps.length
+      ? supportTerms(region, 3).filter((term) => termOnPage(term, lampTerms) && !termOnPage(term, lampQuestionTerms))
+      : terms.filter((term) => termOnPage(term, targetTerms) && !termOnPage(term, questionTerms));
+    const citesOwnRow = ids.some((id) => {
+      const page = Number(id) - 1;
+      const key = pageKeys[page] ?? "";
+      if (askedLamps.length === 0) {
+        return pages[page]?.some((text) => own.some((row) => text.includes(row))) === true &&
+          rowWords.every((term) => termOnPage(term, ownTermsOf(key)));
+      }
+      // A cited lamp interpretation belongs to one row. Where the same observed
+      // lamps have different companion states on that page, identify the row's
+      // companion state in the answer or in the question before using its meaning.
+      const rows = scoped.get(key)?.lampRows ?? [];
+      return rows.some(({ text, lampStates }) => {
+        if (!pages[page]?.some((source) => source.includes(text))) return false;
+        const rowTerms = supportTerms(text, 3);
+        if (!rowWords.every((word) => termOnPage(word, rowTerms))) return false;
+        if (statedLamps.some(({ lamp, state, negated }) =>
+          negated || !lampStates.some((printed) => printed.lamp === lamp && sameLedState(state, printed.state, [true])))) return false;
+        return lampStates.every(({ lamp, state }) => {
+          const distinguishes = rows.some((other) => other.lampStates.some((printed) =>
+            printed.lamp === lamp && printed.state !== state));
+          return !distinguishes || [...askedLamps, ...statedLamps].some((condition) =>
+            condition.lamp === lamp && !condition.negated && condition.state === state);
+        });
+      });
+    });
+    // On a lamp-state question a sentence may say only what a bound row, the question or the
+    // diagnostic context prints (#6430 R8 F1): the meaning of a row no header bound is held
+    // because it is not a bound row's, whatever shape that row was stored in.
+    const underScope = lampStateQuestion(question) || (ids.length > 0 ? ids : answerIds).some((id) => scoped.has(pageKeys[Number(id) - 1] ?? ""));
+    const unbound = askedLamps.length > 0 && underScope && terms.some((term) => !termOnPage(term, targetTerms) &&
+      !termOnPage(term, questionTerms) && !termOnPage(term, DIAGNOSTIC_CONTEXT_TERMS) && !LAMP_FRAMING.has(term));
+    const wrongRow = unbound || namesAdjacentRow || (namesOwnRow && ids.length > 0 && !citesOwnRow);
+    const separatelySupported = wrongRow && faultCode !== null && ids.length > 0 && ids.every((id) =>
+      citedFaultProcedureSupports(region, pages[Number(id) - 1] ?? [], faultCode, own,
+        originalPages.get(pageKeys[Number(id) - 1] ?? "") ?? []));
+    const claim = hasNegation(region) ? "" : faultClause(region);
+    const prohibited = (claim !== "" && ids.some((id) =>
+      pageProhibits(claim, originalPages.get(pageKeys[Number(id) - 1] ?? "") ?? []))) ||
+      // A sentence with no marker of its own is read under the answer's citations (#6430 R6).
+      (ids.length > 0 ? ids : answerIds).some((id) => dropsPageRestriction(pageKeys[Number(id) - 1] ?? ""));
+    if (wrongState || prohibited || (wrongRow && !separatelySupported)) {
+      for (const id of ids.length > 0 ? ids : [""]) gaps.set(id, { citationId: id, reason: "row" });
+    }
+  }
+  return [...gaps.values()];
+}
 
 /**
  * #6020: where an answer's cited steps are not supported by the pages they cite. Deterministic
@@ -722,6 +1383,8 @@ export function citationSupportGaps(
   question: string,
   identity = "",
 ): CitationSupportGap[] {
+  const rowGaps = diagnosticRowSupportGaps(answer, chunks, chunks, question);
+  if (rowGaps.length > 0) return rowGaps;
   const pages = pagesByCitation(chunks).map((p) => p.map((t) => t.slice(0, MODEL_VISIBLE_CHARS)));
   const gaps: CitationSupportGap[] = [];
   const used = [...new Set([...answer.matchAll(MARKER_RE)].map((m) => m[1]))];

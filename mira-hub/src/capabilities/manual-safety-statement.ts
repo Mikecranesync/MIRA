@@ -47,6 +47,13 @@ const SAFETY_MARKERS = [
   'BURN HAZARD',
 ] as const;
 
+const MARKER_LINE = new RegExp(`^[\\s\\-•*▪●■◆►▶⚠!]*(?:${SAFETY_MARKERS.join('|')})(?:[:!\\s]|$)`);
+
+/** A line that opens with a printed OEM safety marker, by the same test the extractor uses. */
+export function startsWithSafetyMarker(line: string): boolean {
+  return MARKER_LINE.test(line);
+}
+
 /**
  * Check if a line starts with a safety marker (case-sensitive uppercase as printed).
  * The marker must be followed by a colon or whitespace to disambiguate from mid-word matches.

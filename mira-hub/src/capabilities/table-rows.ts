@@ -5,9 +5,11 @@
  * file implements literally. Pure, deterministic, zero tokens: no model call, no vendor-shape
  * regex (the only shape test is "an identifier cell": letters AND digits, >=5 chars, no spaces).
  */
+import { isSerialInterfaceCell } from "./sibling-serial-interface";
 import { findValues, tableUnit } from "./supporting-quote";
 import { hasNegation, modelNumbersIn } from "./manual-applicability";
 import { catalogIdentifierView } from "./catalog-identifier";
+import { startsWithSafetyMarker } from "./manual-safety-statement";
 
 /** `vr`: indices of the page's painted vertical rules crossing this item's baseline (absent = no rule evidence); `vrx`: those rules' x positions, index-aligned. */
 /** `vertical`: the PDF sets this text rotated 90 degrees counter-clockwise; it then reads upward from (x, y) and `w` is its length along y. */
@@ -68,6 +70,308 @@ export function exactModelKey(cell: string): string {
   const upper = cell.toUpperCase();
   const noSuffix = upper.replace(/\([^()]*\)\s*$/, "");
   return noSuffix.replace(/[^A-Z0-9]/g, "");
+}
+
+// Flattened manual tables retain newlines even when their PDF column geometry is absent.
+const CODE_ROW = /^[ \t]*(?:\|[ \t]*)?((?:0x[0-9a-f]{3,4}|[a-z]{1,3}\d{2,4}[a-z]?))(?:\(\d+\))?(?:[ \t]*\|[ \t]*|[ \t]+)(?=[a-z])/gim;
+const CODE_ROW_START = new RegExp(CODE_ROW.source, "i");
+const LED_STATE = /\b(flashing|flashes|flash|blinking|blinks|blink|solid|steady|on|off)\b/i;
+
+const FLASH_RATE = String.raw`fast|rapid(?:ly)?|quick(?:ly)?|slow(?:ly)?`;
+const LED_STATE_WORD = String.raw`flashing|flashes|flash|blinking|blinks|blink|solid|steady|on|off`;
+/** One state grammar for labeled rows, table cells and questions: a printed rate may come before
+ *  or after the state word ("slow flashing", "flashing slowly"). A trailing rate that a following
+ *  state word claims ("fast flashing slow flashing") stays with that next state (#6430 F2). */
+const LED_STATE_PHRASE = String.raw`(?:(?:${FLASH_RATE})[ \t]+)?(?:${LED_STATE_WORD})\b(?:[ \t]+(?:${FLASH_RATE})\b(?![ \t]+(?:(?:${FLASH_RATE})[ \t]+)*(?:${LED_STATE_WORD})\b))?`;
+
+/** A printed flash rate is part of the state: fast and slow flashing mean different things (R6 F15). */
+export function ledState(value: string): string {
+  const word = LED_STATE.exec(value)?.[1].toLowerCase();
+  if (word === "solid" || word === "steady") return "on";
+  if (!(word?.startsWith("flash") || word?.startsWith("blink"))) return word ?? "";
+  const rate = new RegExp(String.raw`\b(${FLASH_RATE})\b`, "i").exec(value)?.[1].toLowerCase();
+  return rate ? (rate.startsWith("slow") ? "flashing-slow" : "flashing-fast") : "flashing";
+}
+
+/** A state with no printed rate matches either rate; an explicit rate never matches the other.
+ *  `rated[i]` marks a lamp whose column prints rates: there a rate the question names needs a row
+ *  that prints that rate (#6430 F2). Another lamp's printed rate never sets it (#6430 R2 F3). */
+export function sameLedState(question: string, row: string, rated: readonly boolean[] = []): boolean {
+  const asked = question.split("/");
+  const printed = row.split("/");
+  return asked.length === printed.length && asked.every((state, index) => state === printed[index] ||
+    (state === "flashing" && printed[index].startsWith("flashing-")) ||
+    (!rated[index] && printed[index] === "flashing" && state.startsWith("flashing-")));
+}
+
+type DiagnosticRowScope = { own: string[]; adjacent: string[]; excerpt: string; lampRows: BoundLampRow[] };
+type BoundLampRow = { text: string; lampStates: LampState[] };
+type DiagnosticRow = { key: string; text: string; header?: string; lampStates?: LampState[] };
+
+function codeFamily(code: string): string {
+  return code.startsWith("0x")
+    ? "0x" + code.slice(2).replace(/[0-9a-f]/g, "#")
+    : code.replace(/^(f\d{3})[a-z]$/, "$1").replace(/\d/g, "#");
+}
+
+function codeRows(text: string, key: string): DiagnosticRow[] {
+  const family = codeFamily(key);
+  const starts = [...text.matchAll(CODE_ROW)];
+  const inFamily = starts.map((hit) => codeFamily(hit[1].toLowerCase()) === family);
+  // Table boundaries come from layout, never from code family: consecutive code rows belong to
+  // one table unless prose follows a blank line between them (R6 F12).
+  const table: number[] = [];
+  starts.forEach((hit, index) => {
+    const before = index === 0 ? "" : text.slice(starts[index - 1].index, hit.index);
+    table.push(index === 0 ? 0 : table[index - 1] + (/\r?\n[ \t]*\r?\n[\s\S]*\S/.test(before) ? 1 : 0));
+  });
+  const familyTables = new Set(table.filter((_, index) => inFamily[index]));
+  const rows = starts.flatMap((hit, index) => {
+    const rowKey = hit[1].toLowerCase();
+    // Every row of another code family in the same table as this family's rows is a neighbor:
+    // never selected, but kept as adjacent-row evidence for the verifier (R5/R6 F12).
+    if (!inFamily[index] && !familyTables.has(table[index]) && !inFamily[index - 1] && !inFamily[index + 1]) return [];
+    // Every recognized code ends the previous row, even if it is from another family.
+    // A blank line also ends a wrapped row before unrelated prose, and so does a line that
+    // opens with a printed safety marker: that notice is page prose, not this row's text.
+    const lines = text.slice(hit.index, starts[index + 1]?.index).split(/\r?\n[ \t]*\r?\n/, 1)[0].split(/\r?\n/);
+    const end = lines.findIndex((line, i) => i > 0 && startsWithSafetyMarker(line));
+    const body = (end < 0 ? lines : lines.slice(0, end)).join("\n").trim();
+    return [{ key: rowKey, text: body }];
+  });
+  return inFamily.filter(Boolean).length >= 2 ? rows : [];
+}
+
+const LED_COMMENT = /^(?:COMMENTS?|MEANING|DESCRIPTION)$/;
+const LED_CELL_TEXT = String.raw`(?:(?:(?:red|green|yellow|amber|orange|blue|white)[ \t]+)*${LED_STATE_PHRASE}(?:[ \t]*\(\d+\))?|\(\d+\)|[-–—*])`;
+const LED_CELL = new RegExp(`^(?:${LED_CELL_TEXT})?$`, "i");
+const LED_ROW_PREFIX = new RegExp(String.raw`^\s*((?:${LED_CELL_TEXT}[ \t]+)+)`, "i");
+const LED_FLAT_CELL = new RegExp(LED_CELL_TEXT, "gi");
+const LED_LABELED_ROW = new RegExp(String.raw`^\s*\|?\s*(RUN|ERR|COM|CH\d+)\s*(?:LED\b)?[ \t|:–-]+(?:(?:red|green|yellow)\b[ \t|:–-]+)?(${LED_STATE_PHRASE})`, "i");
+
+type LampState = { lamp: string; state: string; negated: boolean };
+
+const LED_LAMP = /^(?:RUN|ERR|COM|CH\d+)$/;
+const LED_NAMED_STATE = new RegExp(String.raw`\b(RUN|ERR|COM|CH\d+)[ \t]*(?:LED\b[ \t]*)?(?:is[ \t]+)?[ \t:–-]*(?:(not|isn['’]t)[ \t]+)?(${LED_STATE_PHRASE})`, "gi");
+/** A second state joined to a named lamp's state without its own lamp name. */
+/** A second rate ("flashing fast or slow") is an alternative too, not one row (R6 F15). */
+const COORDINATED_STATE = new RegExp(String.raw`^(?:[ \t]*[,/][ \t]*|[ \t]+(?:or|and|nor|vs\.?|versus)[ \t]+)(?:(?:is|it['’]?s)[ \t]+)?(?:(?:not|isn['’]t)[ \t]+)?(?:flashing|flashes|flash|blinking|blinks|blink|solid|steady|on|off|${FLASH_RATE})\b`, "i");
+
+/** Read wrapped manual prose without crossing a diagnostic table boundary. */
+export function diagnosticProsePassages(text: string): string[] {
+  const lines = text.split(/\r?\n/);
+  const passages: string[] = [];
+  let start = 0;
+  for (const [index, line] of lines.entries()) {
+    const cells = line.trim().split(/\s*\|\s*/);
+    const flat = LED_ROW_PREFIX.exec(line)?.[1].match(LED_FLAT_CELL);
+    const tableRow = (cells.length > 1 && (!cells[0] || LED_LAMP.test(cells[0].toUpperCase()) || LED_CELL.test(cells[0])))
+      || (flat?.length ?? 0) >= 2 || LED_LABELED_ROW.test(line) || line.match(CODE_ROW);
+    if (!tableRow) continue;
+    if (index > start) passages.push(lines.slice(start, index).join("\n"));
+    start = index + 1;
+  }
+  if (start < lines.length) passages.push(lines.slice(start).join("\n"));
+  return passages;
+}
+
+function ledRows(lines: string[], indicators: readonly LampState[]): DiagnosticRow[] {
+  return scanLedTable(lines, indicators).rows;
+}
+
+/** LED rows, and whether a recognized header's lamp columns are still open after the last line. */
+function scanLedTable(lines: string[], indicators: readonly LampState[]): { rows: DiagnosticRow[]; columnsOpen: boolean } {
+  const rows: DiagnosticRow[] = [];
+  let header: string | undefined;
+  let columns: number[] | undefined;
+  let lampHeadings: string[] = [];
+  let lamps = 0;
+  // The row a wrapped description line continues; cleared at any boundary.
+  let open: DiagnosticRow | undefined;
+  for (const line of lines) {
+    const cells = line.trim().replace(/^\|\s*|\s*\|$/g, "").split(/\s*\|\s*/);
+    const words = cells.length > 1 ? cells : line.trim().split(/\s+/);
+    const headings = words.map((word) => word.toUpperCase());
+    const commentsIndex = headings.findIndex((word) => LED_COMMENT.test(word));
+    if (commentsIndex > 0 && headings.slice(0, commentsIndex).some((word) => LED_LAMP.test(word))) {
+      const positions = indicators.map(({ lamp }) => headings.indexOf(lamp));
+      columns = positions.every((index) => index >= 0 && index < commentsIndex) ? positions : undefined;
+      header = line.trim();
+      lamps = commentsIndex;
+      lampHeadings = headings.slice(0, lamps);
+      open = undefined;
+      continue;
+    }
+    if (columns) {
+      if (cells.every((cell) => /^:?-{2,}:?$/.test(cell))) continue;
+      // Only the declared lamp columns are states. Description and action columns are prose.
+      const states = cells.length > 1 ? cells.slice(0, Math.min(lamps, cells.length - 1))
+        : (LED_ROW_PREFIX.exec(line)?.[1].match(LED_FLAT_CELL) ?? []).slice(0, lamps);
+      const blankStates = cells.length > 1 && states.length === lamps && states.every((state) => !state);
+      if (!blankStates && states.length === lamps && states.every((state) => LED_CELL.test(state))) {
+        const keys = columns.map((column) => ledState(states[column]));
+        open = undefined;
+        if (keys.every(Boolean)) {
+          const lampStates = states.flatMap((cell, index) => {
+            const state = ledState(cell);
+            const lamp = lampHeadings[index];
+            return state && LED_LAMP.test(lamp) ? [{ lamp, state, negated: false }] : [];
+          });
+          open = { key: keys.join("/"), text: line.trim(), header, lampStates };
+          rows.push(open);
+        }
+        continue;
+      }
+      // Wrapped prose without state cells can't establish a new lamp state.
+      if (!line.trim() || /^\s*(?:key|legend)\s*:/i.test(line)) {
+        columns = undefined;
+        open = undefined;
+      } else if (open && blankStates && !CODE_ROW_START.test(line) &&
+        !/:\s*$/.test(line) && !/^[^a-z]*[A-Z]{3}[^a-z]*$/.test(line.trim())) {
+        // A description wrapped into the row's own empty lamp cells belongs to the row above it.
+        // Flattened text can't tell a wrapped description from a new section, so it never continues a row.
+        open.text += "\n" + line.trim();
+        continue;
+      } else {
+        // A line that is not a row of this table ends it: a caption, a paragraph or a header this
+        // reader does not recognize may open another table, and its rows must not be read under
+        // this header (#6430 R8 F1). Rows after it are bound by nothing. A line that still reads
+        // as a row of lamp states, though not one this reader can key, is skipped as before.
+        const rowLike = cells.length > 1 ? states.some((state) => state !== "" && LED_CELL.test(state))
+          : states.length >= Math.max(2, lamps - 1);
+        if (!rowLike) columns = undefined;
+        open = undefined;
+      }
+    }
+    const labeled = indicators.length === 1 ? LED_LABELED_ROW.exec(line) : null;
+    // A line that opens with the asked lamp but names another lamp too does not say whose meaning it gives.
+    const otherLamp = line.split(/[^A-Za-z0-9]+/).some((word) => word.toUpperCase() !== indicators[0]?.lamp &&
+      (word === "RUN" || (word.toUpperCase() !== "RUN" && LED_LAMP.test(word.toUpperCase()))));
+    if (labeled?.[1].toUpperCase() === indicators[0].lamp && !otherLamp) {
+      const state = ledState(labeled[2]);
+      rows.push({ key: state, text: line.trim(), lampStates: [{ lamp: indicators[0].lamp, state, negated: false }] });
+    }
+  }
+  return { rows, columnsOpen: columns !== undefined };
+}
+
+function matchRows(rows: DiagnosticRow[], key: string): DiagnosticRowScope | null {
+  if (rows.length === 0) return null;
+  // A rate the question names needs a row printing that rate whenever the table prints rates for
+  // that lamp; a lamp column that prints no rate keeps its plain flashing row (#6430 F2). Decided
+  // per lamp column: one lamp's printed rate says nothing about another's (#6430 R2 F3).
+  const rated = key.split("/").map((state, index) => state.startsWith("flashing-") &&
+    rows.some((row) => row.key.split("/")[index]?.startsWith("flashing-")));
+  const own = rows.filter((row) => sameLedState(key, row.key, rated));
+  return {
+    own: own.map((row) => row.text),
+    lampRows: own.flatMap(({ text, lampStates }) => lampStates ? [{ text, lampStates }] : []),
+    adjacent: rows.filter((row) => !own.includes(row)).map((row) => row.text),
+    excerpt: own.flatMap((row, index) => row.header && row.header !== own[index - 1]?.header
+      ? [row.header, row.text] : [row.text]).join("\n"),
+  };
+}
+
+/** #6430 R10 F4: a prose sentence that binds the asked lamp, its state and a meaning in one
+ *  statement ("The ERR lamp flashes when the bus is down."). It names one lamp and no other,
+ *  states it without negation or an alternative, and says something beyond the lamp and state.
+ *  Table fragments with no lamp name, and sentences about another lamp, are not such a sentence. */
+const PROSE_LAMP_STATE = new RegExp(String.raw`\b(RUN|ERR|COM|CH\d+)\b(?:[ \t]+(?:led|lamp|light|indicator))?[ \t]+(?:is[ \t]+|that[ \t]+is[ \t]+)?(${LED_STATE_PHRASE})`, "i");
+export function proseLampStatements(text: string, asked: LampState): string[] {
+  const out: string[] = [];
+  for (const raw of text.split(/(?<=[.!?])\s+|\r?\n/)) {
+    const sentence = raw.trim();
+    if (!sentence || sentence.includes("|")) continue;
+    const match = PROSE_LAMP_STATE.exec(sentence);
+    if (!match || match[1].toUpperCase() !== asked.lamp) continue;
+    const lamps = new Set(sentence.split(/[^A-Za-z0-9]+/).filter((word) => LED_LAMP.test(word.toUpperCase())).map((word) => word.toUpperCase()));
+    if (lamps.size !== 1) continue;
+    if (/\b(?:not|never|no|isn['’]t|doesn['’]t)\b/i.test(sentence)) continue;
+    const after = sentence.slice(match.index + match[0].length);
+    if (COORDINATED_STATE.test(after)) continue;
+    if (!sameLedState(asked.state, ledState(match[2]))) continue;
+    const meaning = after.replace(/[^A-Za-z0-9 ]+/g, " ").split(/\s+/).filter((word) => /[a-z]/i.test(word) && word.length > 2);
+    if (meaning.length < 2) continue;
+    out.push(sentence);
+  }
+  return out;
+}
+
+/** Explicit states of labeled indicators, without guessing from neighboring lamps. */
+export function diagnosticLampStates(text: string): LampState[] {
+  return [...text.matchAll(LED_NAMED_STATE)].map((match) => ({
+    lamp: match[1].toUpperCase(),
+    state: ledState(match[3]),
+    negated: Boolean(match[2]),
+  }));
+}
+
+/** The question says in so many words that it is about indicator lamps: a flashing state, or the
+ *  word LED/lamp/light/indicator. A plain on/off state does not settle it, in any case and for any
+ *  lamp: "what does it run on", "What baud rate is COM on this drive?" and "Is CH1 on the analog
+ *  module 4-20 mA?" all parse as a lamp that is on (#6430 R8 F1). */
+export function lampStateQuestion(question: string): boolean {
+  const conditions = diagnosticLampConditions(question);
+  if (conditions.length === 0) return false;
+  return /\b(?:leds?|lamps?|lights?|indicators?)\b/i.test(question) ||
+    conditions.some(({ state }) => state !== "on" && state !== "off");
+}
+
+/** The text prints a lamp table header: two different lamp names on one line. For a question that
+ *  only parses as a lamp state, the page settles whether lamps are meant. */
+export function printsLampHeader(text: string): boolean {
+  return text.split(/\r?\n/).some((line) =>
+    new Set(line.split(/[^A-Za-z0-9]+/).filter((word) => LED_LAMP.test(word))).size >= 2);
+}
+
+/** Comparisons and alternatives don't establish simultaneous lamp conditions. */
+export function diagnosticLampConditions(text: string): LampState[] {
+  const states = diagnosticLampStates(text);
+  if (states.some(({ negated }) => negated)) return [];
+  // "ERR on or blinking" names one lamp but two states; it is a comparison, not one row.
+  if ([...text.matchAll(LED_NAMED_STATE)].some((match) =>
+    COORDINATED_STATE.test(text.slice(match.index + match[0].length)))) return [];
+  if (states.length < 2) return states;
+  if (/\b(?:or|versus|vs|compare|comparing|difference|respectively)\b/i.test(text)) return [];
+  const byLamp = new Map<string, LampState>();
+  for (const condition of states) {
+    const prior = byLamp.get(condition.lamp);
+    if (prior && prior.state !== condition.state) return [];
+    byLamp.set(condition.lamp, condition);
+  }
+  return [...byLamp.values()];
+}
+
+/** The part of a chunk that continues a fault-code table split across chunks, or null. A chunk
+ *  continues a table when its first line opens with one same-family code row. Unsure layouts fail
+ *  closed (#6430 R3 F3): an unpunctuated first line still counts as a row, so a run of flat rows
+ *  stays one table. A multi-line chunk opening with the ASKED code without cell or sentence
+ *  punctuation may be a heading over that fault's procedure: only its first line joins, so the
+ *  selected row never absorbs a procedure body. Another code's chunk joins whole, as a neighbor. */
+export function tableContinuation(text: string, question: string): string | null {
+  const body = text.trimStart();
+  const first = body.split(/\r?\n/, 1)[0];
+  const code = CODE_ROW_START.exec(first)?.[1].toLowerCase();
+  if (!code || diagnosticFaultCodes(first).length > 1) return null;
+  if (first.includes("|") || /[.!?]\s*$/.test(first)) return body;
+  const asked = diagnosticFaultCodes(question);
+  return asked.length === 1 && asked[0] === code ? first : body;
+}
+
+/** Exact diagnostic identifiers in a question or manual passage. */
+export function diagnosticFaultCodes(text: string): string[] {
+  return [...new Set(text.toLowerCase().match(/\b(?:0x[0-9a-f]{3,4}|f\d{3}[a-z]?)\b/g) ?? [])];
+}
+
+/** Bind an explicitly named diagnostic to one code or all named lamp states on one row. */
+export function diagnosticRowScope(text: string, question: string): DiagnosticRowScope | null {
+  const indicators = diagnosticLampConditions(question);
+  if (indicators.length > 0) {
+    const key = indicators.map(({ state }) => state).join("/");
+    return matchRows(ledRows(text.split(/\r?\n/), indicators), key);
+  }
+  const codes = diagnosticFaultCodes(question);
+  return codes.length === 1 ? matchRows(codeRows(text, codes[0]), codes[0]) : null;
 }
 
 /** letters AND digits, length >= 5, no internal spaces (the only shape test used anywhere here). */
@@ -144,7 +448,7 @@ export function ordinaryKeyedTableHeaders(items: readonly LayoutItem[]): number[
 
 /** A line's identifier-shaped cells (candidate header models), x-ordered. */
 function identifierCells(line: Line): LayoutItem[] {
-  return line.items.filter((i) => isIdentifierCell(i.str));
+  return line.items.filter((i) => isIdentifierCell(i.str) && !isSerialInterfaceCell(i.str));
 }
 
 /** A header line: >= 2 distinct identifier cells. */

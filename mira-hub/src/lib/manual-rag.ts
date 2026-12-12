@@ -5,6 +5,7 @@ import type { IdentityStatus } from "@/lib/equipment-notebooks";
 import { familySqlTerms, inferEquipmentType } from "@/lib/equipment-type";
 import { manufacturerInGroup, manufacturerSearchNames, normalizeManufacturer } from "@/lib/manufacturerNormalize";
 import { FAMILY_ROOTS, MODEL_PATTERNS, ROCKWELL, type ModelMention, familyCovers, modelIdentitiesInText, modelMentionsInText, resolveModelFromObservationText } from "@/capabilities/model-token";
+import { serialInterfaceEvidence, siblingSerialInterfaceQuestion, type ModelSerialInterfaceProof } from "@/capabilities/sibling-serial-interface";
 import { ambiguousSiblingModels } from "@/capabilities/named-model-mismatch";
 import { returnsToRecord } from "@/capabilities/conversation-subject";
 import {
@@ -125,6 +126,8 @@ export interface ManualChunk {
    * verifier binds a quantity by the record's own row with it.
    */
   tableModels?: string[];
+  /** Qualified serial comparisons keep model proofs independent when a physical page is shared. */
+  serialInterfaceProofs?: ModelSerialInterfaceProof[];
   title: string;
   rank: number;
   /**
@@ -1740,6 +1743,8 @@ export async function retrieveNodeChunks(
      *  over a look-alike number; the stop itself calls the number out
      *  (admittedCovers.unlisted). */
     siblingAsk?: "refuse" | "serve";
+    /** Notebook chat only: a direct, read-only comparison of serial interface types. */
+    serialInterfaceComparison?: boolean;
     /** Earlier questions of this conversation whose subject is still open
      *  (conversation-subject.ts), NEWEST FIRST. Read only when this question
      *  names no model and no confirmed notebook identity scopes it: the model
@@ -1800,6 +1805,7 @@ export async function retrieveNodeChunks(
       /** #5370: warning passages plain search kept that the re-ordering dropped and this turn put back. */
       warningsKept?: number;
       searchPath?: string;
+      serialInterfaceComparison?: true;
       /** CV-101 S6: set only when a named ask refused pages and EVERY refused
        *  page declared its own model — the evidence that the notebook's manual
        *  is for a different model than the one asked about. */
@@ -1963,6 +1969,9 @@ export async function retrieveNodeChunks(
   // <another product>" followed by "what voltage does it need?" is about that
   // other product, whatever the notebook is set up for.
   const ownQuestion = opts.subjectQuestion ?? opts.rawQuery ?? q;
+  const serialComparison = docScopeOnly && !opts.subjectQuestion && opts.serialInterfaceComparison
+    ? siblingSerialInterfaceQuestion(ownQuestion)
+    : null;
   const namesKnownModel = (text: string) => {
     const named = resolveModelFromObservationText(text);
     return Boolean(named.model) || named.ambiguous || modelIdentitiesInText(text).size > 0;
@@ -2030,7 +2039,7 @@ export async function retrieveNodeChunks(
     recordFamilyNumbers.some((own) => own.key !== n.key && sameModelFamily(own, n)),
   );
   const asksSiblingOfRecord = Boolean(recordText) && siblingAsked.length > 0;
-  if (asksSiblingOfRecord && opts.siblingAsk !== "serve") {
+  if (asksSiblingOfRecord && !serialComparison && opts.siblingAsk !== "serve") {
     if (opts.diagnostics) {
       opts.diagnostics.recordNumber = null;
       opts.diagnostics.siblingOfRecordAsk = {
@@ -2771,7 +2780,7 @@ export async function retrieveNodeChunks(
   // number is the subject, the cover rule judges it, and the record's table is
   // not the measure of any passage. `recordText` / `recordFamilyNumbers` were
   // read above.
-  const recordNumber = recordText && !asksSiblingOfRecord ? recordText : null;
+  const recordNumber = recordText && !asksSiblingOfRecord && !serialComparison ? recordText : null;
   if (opts.diagnostics) opts.diagnostics.recordNumber = recordNumber;
   const recordKey = recordNumber ? exactModelKey(recordNumber) || null : null;
   const tableModelsOf = tableModelKeysOf;
@@ -2938,6 +2947,77 @@ export async function retrieveNodeChunks(
     }
     return admitted;
   };
+
+  const chunkOf = (r: Record<string, unknown>): ManualChunk => ({
+    content: String(r.content ?? ""),
+    docId: r.doc_id == null ? null : String(r.doc_id),
+    // Node attachments have no manufacturer/model — the filename is the citable title.
+    manufacturer: "",
+    modelNumber: "",
+    sourceUrl: String(r.source_url ?? ""),
+    sourcePage:
+      r.page_start != null
+        ? Number(r.page_start)
+        : r.source_page == null
+          ? null
+          : Number(r.source_page),
+    pageLabel: pageLabelFromRow(r),
+    // Node/v2 path sources a real page from page_start — never a chunk ordinal —
+    // so leave chunkIndex null and always render the page (the #2910 guard is a no-op here).
+    chunkIndex: null,
+    pageChunkOrder:
+      r.page_chunk_order != null && /^[0-9]+$/.test(String(r.page_chunk_order).trim())
+        ? Number(String(r.page_chunk_order).trim())
+        : null,
+    title: String(r.filename ?? r.section_path ?? "Attached document"),
+    rank: Number(r.rank ?? 0),
+    verified: r.verified === true,
+    tableModels: tableModelsOf(r),
+  });
+
+  // This comparison is two lookups. A document may prove its own model
+  // without covering the other terminal. Topic relevance alone cannot turn a
+  // family-level mention, ambiguous column, or variant into either answer.
+  if (serialComparison) {
+    if (opts.diagnostics) {
+      opts.diagnostics.serialInterfaceComparison = true;
+      opts.diagnostics.searchPath = "per_model_interface";
+    }
+    const comparisonChunks = new Map<string, ManualChunk & {
+      tableModels: string[];
+      serialInterfaceProofs: ModelSerialInterfaceProof[];
+    }>();
+    for (const model of serialComparison) {
+      const rows = await runRetrieval(AND_TSQUERY, `${model.label} interface`);
+      const candidates = rows.flatMap((r) => {
+        if (isUnresolvedTableLine(r)) return [];
+        const chunk = chunkOf(r);
+        if (!chunk.docId || chunk.sourcePage == null || !Number.isInteger(chunk.sourcePage) ||
+            chunk.sourcePage < 1 || !allowedDocIds.includes(chunk.docId)) return [];
+        const verdict = manualAnswersFor(
+          [model], String(r.document_heading ?? ""), String(r.filename ?? ""), writtenAsOf(r),
+        );
+        if (!verdict.admit) return [];
+        return serialInterfaceEvidence(chunk.content, model, chunk.tableModels).map((proof) => ({ chunk, proof }));
+      });
+      const distinct = new Set(candidates.map(({ proof }) => [...proof.standards].sort().join("/")));
+      if (distinct.size !== 1) continue;
+      const [{ chunk, proof }] = candidates;
+      const key = citationSourceKey(chunk);
+      const acceptedProof = { ...proof, modelKey: model.key };
+      const existing = comparisonChunks.get(key);
+      if (!existing) {
+        comparisonChunks.set(key, {
+          ...chunk, content: proof.quote, tableModels: [model.key], serialInterfaceProofs: [acceptedProof],
+        });
+      } else {
+        existing.tableModels.push(model.key);
+        existing.serialInterfaceProofs.push(acceptedProof);
+        if (existing.content !== proof.quote) existing.content += `\n${proof.quote}`;
+      }
+    }
+    return [...comparisonChunks.values()];
+  }
 
   // How many rows the LEXICAL passes (AND, synonym OR) produced — not the exact
   // lanes. The last-resort OR pass below keys on this, not on the pool size: a
@@ -3454,32 +3534,7 @@ export async function retrieveNodeChunks(
     );
   }
 
-  return reranked.map(({ _row: r }) => ({
-    content: String(r.content ?? ""),
-    docId: r.doc_id == null ? null : String(r.doc_id),
-    // Node attachments have no manufacturer/model — the filename is the citable title.
-    manufacturer: "",
-    modelNumber: "",
-    sourceUrl: String(r.source_url ?? ""),
-    sourcePage:
-      r.page_start != null
-        ? Number(r.page_start)
-        : r.source_page == null
-          ? null
-          : Number(r.source_page),
-    pageLabel: pageLabelFromRow(r),
-    // Node/v2 path sources a real page from page_start — never a chunk ordinal —
-    // so leave chunkIndex null and always render the page (the #2910 guard is a no-op here).
-    chunkIndex: null,
-    pageChunkOrder:
-      r.page_chunk_order != null && /^[0-9]+$/.test(String(r.page_chunk_order).trim())
-        ? Number(String(r.page_chunk_order).trim())
-        : null,
-    title: String(r.filename ?? r.section_path ?? "Attached document"),
-    rank: Number(r.rank ?? 0),
-    verified: r.verified === true,
-    tableModels: tableModelsOf(r),
-  }));
+  return reranked.map(({ _row }) => chunkOf(_row));
 }
 
 /**
@@ -3674,6 +3729,20 @@ export type CitedPageRef = { docId: string; sourceUrl: string; page: number };
  * A chunk without one of these matches cannot yield a statement (#4509 Codex r3 F1).
  */
 export const CANDIDATE_PATTERN = `warning|danger|caution|attention|shock hazard|burn hazard|hazardous|discharged|wait|${FUEL_GAS_SAFETY_PATTERN}|${OPERATING_CAUTION_PATTERN}`;
+/**
+ * Words a restriction on a step is made of (#6430 R10 F3). The diagnostic-row check needs every
+ * such chunk of a cited page, marked as a warning or not: "Do not check the input fuses." matches
+ * nothing in CANDIDATE_PATTERN.
+ */
+export const RESTRICTION_READ_PATTERN = String.raw`do\s+not|don't|never|must\s+not|shall\s+not|should\s+not|may\s+not|cannot|after|before|prior\s+to|until|unless|only\s+(when|once|if|while|with)|without`;
+/** Most chunks of one cited page handed to the diagnostic-row check; past it the read is reported incomplete. */
+export const CITED_PAGE_RESTRICTION_CHUNKS = 200;
+/** What the diagnostic-row check is given by the cited-page read: every restriction-candidate
+ *  chunk it saw, and whether it saw all of them (deadline, cap or failure make it incomplete). */
+export interface CitedPageRestrictionRead {
+  chunks: Array<{ content: string; sourceUrl: string; sourcePage: number; docId?: string; pageChunkOrder?: number | null }>;
+  incomplete: boolean;
+}
 /** Rows per keyset batch of the candidate read (#4509 Codex r4 F1). */
 export const CITED_PAGE_BATCH = 200;
 /** Wall-clock bound on the whole cited-page read; past it the caller decides from what was found. */
@@ -3697,15 +3766,20 @@ export async function retrieveCitedPageChunks(
   client: Pick<PoolClient, "query">,
   tenantId: string,
   pages: readonly CitedPageRef[],
-  opts: { approvedSourceDocIds?: string[]; now?: () => number } = {},
+  opts: { approvedSourceDocIds?: string[]; now?: () => number; restrictions?: CitedPageRestrictionRead } = {},
 ): Promise<Array<{ content: string; sourceUrl: string; sourcePage: number; docId?: string; pageChunkOrder?: number | null }>> {
   if (pages.length === 0) return [];
+  // #6430 R10 F3: the returned rows are the ONE notice chunk per page, chosen as before. A caller
+  // that also judges a diagnostic step passes `restrictions` and is given every candidate chunk
+  // of the cited pages, the later and the unmarked ones included, in the same scan and scope.
+  const collect = opts.restrictions;
+  const collected = new Map<string, number>();
   const base: unknown[] = [
     tenantId,
     pages.map((p) => p.docId),
     pages.map((p) => p.sourceUrl),
     pages.map((p) => p.page),
-    CANDIDATE_PATTERN,
+    collect ? `${CANDIDATE_PATTERN}|${RESTRICTION_READ_PATTERN}` : CANDIDATE_PATTERN,
   ];
   const approved = (opts.approvedSourceDocIds ?? []).filter(Boolean);
   const admitApproved = approved.length > 0 && approvalGateEnabled();
@@ -3760,6 +3834,15 @@ export async function retrieveCitedPageChunks(
       const owner = given ?? soleDoc.get(`${row.sourceUrl}\u0000${row.sourcePage}`);
       if (!owner) continue; // no document id and more than one candidate: never guessed
       const key = keyOf(owner, row.sourceUrl, row.sourcePage);
+      if (collect) {
+        const count = collected.get(key) ?? 0;
+        if (count < CITED_PAGE_RESTRICTION_CHUNKS) {
+          collect.chunks.push(row);
+          collected.set(key, count + 1);
+        } else {
+          collect.incomplete = true;
+        }
+      }
       if (warned.has(key)) continue;
       const warning = extractManualSafetyStatement(row.content);
       if (warning && warning.marker !== "WARNING (manual text)") {
@@ -3773,8 +3856,9 @@ export async function retrieveCitedPageChunks(
       }
     }
     if (rows.length < CITED_PAGE_BATCH) break;
-    if ([...wanted].every((k) => warned.has(k))) break;
+    if (!collect && [...wanted].every((k) => warned.has(k))) break;
     if (now() >= deadline) {
+      if (collect) collect.incomplete = true;
       console.warn(`[manual-rag] cited-page read stopped at its ${CITED_PAGE_DEADLINE_MS}ms deadline (notice from what was found)`);
       break;
     }
