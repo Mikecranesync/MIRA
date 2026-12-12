@@ -46,6 +46,8 @@ export function PendingManuals({ notebookId, nodeId, sources, approved, onAttach
   const shown = useRef<PendingManual[]>([]);
   /** The project now open; an attachment from a retired poll of another project is not recorded here. */
   const openNotebook = useRef(notebookId);
+  /** #6539 R3 F1: attach POSTs in flight, shared by every poll of this project. */
+  const attaching = useRef(new Set<string>());
   const latest = useRef({ sources, approved, onAttached });
   useEffect(() => { latest.current = { sources, approved, onAttached }; }, [sources, approved, onAttached]);
   /** Documents this panel attached; counted as sources until the host's refresh lists them (#5325). */
@@ -55,7 +57,7 @@ export function PendingManuals({ notebookId, nodeId, sources, approved, onAttach
   useEffect(() => { attachedDocs.current = outstandingAttached(attachedDocs.current, sources); }, [sources]);
   /** Files sent with Upload again in this project that the server is still reading (#5322). */
   const retried = useRef(new Set<string>());
-  useEffect(() => { retried.current = new Set(); attachedDocs.current = new Set(); shown.current = []; openNotebook.current = notebookId; }, [notebookId]);
+  useEffect(() => { retried.current = new Set(); attachedDocs.current = new Set(); shown.current = []; openNotebook.current = notebookId; attaching.current = new Set(); }, [notebookId]);
   const names = useRef(new Map<string, string>());
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -73,7 +75,7 @@ export function PendingManuals({ notebookId, nodeId, sources, approved, onAttach
           addNotice(fileId, filename);
           latest.current.onAttached([fileId]);
         };
-        const r = await checkPendingManuals({ notebookId, nodeId, sources: knownSources(latest.current.sources, attachedDocs.current), approved: approvedFiles(latest.current.approved, retried.current), onAttach }, deps, () => !alive);
+        const r = await checkPendingManuals({ notebookId, nodeId, sources: knownSources(latest.current.sources, attachedDocs.current), approved: approvedFiles(latest.current.approved, retried.current), onAttach, attaching: attaching.current }, deps, () => !alive);
         if (!alive) return;
         if (!r.ok) { setStatus("error"); return; }
         for (const [id, name] of Object.entries(r.filenames)) names.current.set(id, name);

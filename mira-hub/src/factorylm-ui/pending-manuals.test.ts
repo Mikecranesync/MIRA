@@ -311,6 +311,45 @@ describe("#6511/#6512 a pending manual is a filed file whose bytes are a PDF, no
     expect(attaches(h.calls)).toHaveLength(1);
   });
 
+  it("#6539 R3 F1: a document whose attach is already in flight from an earlier poll is not posted again", async () => {
+    const h = harness({
+      [NODE]: { status: 200, body: { files: [pdf({ indexed: true })] } },
+      "GET /api/files/f-202": fileLookup("f-202", "up-late"),
+      [SRC]: { status: 201, body: { ok: true } },
+    });
+    const attaching = new Set(["up-late"]);
+    const r = await checkPendingManuals({ ...input(["f-202"]), attaching }, deps(h.fetch));
+    expect(attaches(h.calls)).toHaveLength(0);
+    expect(r.attached).toEqual([]);
+    attaching.clear();
+    await checkPendingManuals({ ...input(["f-202"]), attaching }, deps(h.fetch));
+    expect(attaches(h.calls)).toHaveLength(1);
+    expect(attaching.size).toBe(0);
+  });
+
+  it("#6539 R3 F5: once the deadline passes, no further undecided lookup starts, even while the check is still running", async () => {
+    vi.useFakeTimers();
+    try {
+      const started: string[] = [];
+      const later = (ms: number, body: Record<string, unknown>) => new Promise<Response>((resolve) => setTimeout(() => resolve({ status: 200, ok: true, json: async () => body } as Response), ms));
+      const fetchFn = vi.fn((input: RequestInfo | URL) => {
+        const path = String(input);
+        if (path.startsWith("/api/namespace/node/node-g/files/")) {
+          return Promise.resolve({ status: 200, ok: true, json: async () => ({ files: [...["n1", "n2", "n3"].map((id) => pdf({ id, indexed: true, pdf: null })), pdf({ indexed: true })] }) } as Response);
+        }
+        if (path.startsWith("/api/files/n")) { started.push(path); return later(UNDECIDED_LOOKUP_MS * 1.5, { file: { uploadId: "up-x", ingesting: false } }); }
+        if (path.startsWith("/api/files/f-202")) return later(UNDECIDED_LOOKUP_MS * 3, { file: { uploadId: null, ingesting: true } });
+        throw new Error(`unexpected ${path}`);
+      });
+      const check = checkPendingManuals(input([]), deps(fetchFn as unknown as typeof fetch));
+      await vi.advanceTimersByTimeAsync(UNDECIDED_LOOKUP_MS * 4);
+      await check;
+      expect(started).toHaveLength(UNDECIDED_LOOKUP_CONCURRENCY);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("#6539 R2 F5: undecided lookups run two at a time and every one still open is aborted when the check ends", async () => {
     vi.useFakeTimers();
     try {
@@ -331,6 +370,9 @@ describe("#6511/#6512 a pending manual is a filed file whose bytes are a PDF, no
       const r = await check;
       expect(r.unknown.map((u) => u.fileId)).toEqual(["n1", "n2", "n3"]);
       expect(signals.every((s) => s.aborted)).toBe(true);
+      // #6539 R3 F5: no lookup starts after the deadline.
+      await vi.advanceTimersByTimeAsync(UNDECIDED_LOOKUP_MS);
+      expect(signals).toHaveLength(UNDECIDED_LOOKUP_CONCURRENCY);
     } finally {
       vi.useRealTimers();
     }

@@ -206,6 +206,8 @@ export async function checkPendingManuals(
      * when the check is retired afterwards, so a committed attach is never lost.
      */
     onAttach?: (fileId: string, docId: string, filename: string) => void;
+    /** #6539 R3 F1: documents whose attach POST is in flight across polls; never posted twice. */
+    attaching?: Set<string>;
   },
   deps: SetupDeps,
   stale: () => boolean = () => false,
@@ -239,15 +241,19 @@ async function runCheck(
   // At most UNDECIDED_LOOKUP_CONCURRENCY run at once (#6539 R2 F5); a file not
   // answered by the deadline counts as unknown.
   const ids = unknownFiled(res.body, input.sources);
+  // #6539 R3 F5: undecided reads stop at their own deadline or when the check ends.
+  const undecided = new AbortController();
+  signal.addEventListener("abort", () => undecided.abort(), { once: true });
   const answered = new Map<string, Awaited<ReturnType<typeof documentOf>>>();
   let next = 0;
   const worker = async () => {
-    while (next < ids.length && !signal.aborted) {
+    while (next < ids.length && !undecided.signal.aborted) {
       const fileId = ids[next++]!;
-      answered.set(fileId, await documentOf(fileId, deps, signal).catch(() => "unknown" as const));
+      answered.set(fileId, await documentOf(fileId, deps, undecided.signal).catch(() => "unknown" as const));
     }
   };
   const settled = withDeadline(Promise.all(Array.from({ length: Math.min(UNDECIDED_LOOKUP_CONCURRENCY, ids.length) }, worker)), UNDECIDED_LOOKUP_MS);
+  void settled.then((v) => { if (v === null) undecided.abort(); });
   const lookups = settled.then(() => ids.map((fileId) => ({ fileId, doc: answered.get(fileId) ?? ("unknown" as const) })));
   const filed = filedManuals(res.body, input.sources);
   const pending: PendingManual[] = [];
@@ -280,7 +286,9 @@ async function runCheck(
   for (const p of pending) {
     if (p.state !== "readable" || !p.docId || !input.approved.has(p.fileId)) continue;
     if (stale()) return { ok: false, pending, attached, attachedDocIds, failed, filenames, unknown: [] };
-    const att = await attach(input.notebookId, p.docId, deps);
+    if (input.attaching?.has(p.docId)) continue;
+    input.attaching?.add(p.docId);
+    const att = await attach(input.notebookId, p.docId, deps).finally(() => input.attaching?.delete(p.docId!));
     if (att.ok) { attached.push(p.fileId); attachedDocIds.push(p.docId); input.onAttach?.(p.fileId, p.docId, p.filename); }
     else failed.push({ fileId: p.fileId, message: attachMessage(att) });
   }

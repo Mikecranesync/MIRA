@@ -61,7 +61,7 @@ export function hasPdfStructure(head: Buffer, tail: Buffer): boolean {
 }
 
 /** A PDF file starts with its header (after optional whitespace). */
-const PDF_LEADING = /^\s*%PDF-\d\.\d/;
+const PDF_LEADING = /^(?:\xEF\xBB\xBF)?\s*%PDF-\d\.\d/;
 /** Its cross-reference pointer and end-of-file marker, near the end. */
 const STARTXREF = /startxref\s+(\d+)\s+%%EOF/g;
 
@@ -79,9 +79,15 @@ export function linkedBytesArePdf(content: Buffer | null): boolean {
   const tail = content.subarray(Math.max(0, content.length - PDF_PROBE_BYTES)).toString("latin1");
   let offset: number | null = null;
   for (const m of tail.matchAll(STARTXREF)) offset = Number(m[1]);
-  if (offset === null || offset <= 0 || offset >= content.length) return false;
-  const at = content.subarray(offset, offset + 32).toString("latin1");
-  return /^xref\b/.test(at) || /^\d+\s+\d+\s+obj\b/.test(at);
+  if (offset === null || offset <= 0) return false;
+  // #6539 R3 F4: readers count offsets from the header, so a leading BOM shifts them.
+  const header = content.subarray(0, PDF_PROBE_BYTES).indexOf("%PDF-");
+  return [offset, header + offset].some((o) => {
+    if (o >= content.length) return false;
+    const at = content.subarray(o, o + 512).toString("latin1");
+    // #6539 R3 F3: a table, or an object that is itself a cross-reference stream.
+    return /^xref\b/.test(at) || /^\d+\s+\d+\s+obj\s*<<[^]*?\/Type\s*\/XRef\b/.test(at);
+  });
 }
 
 export function storedFileIsPdf(f: {

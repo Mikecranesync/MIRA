@@ -246,6 +246,18 @@ describe("GET /api/namespace/files/[id] — a PDF stored under another type open
     expect(await serveFull(row("application/pdf", withSuffix, "manual.pdf", "u-6527"))).toEqual({ type: "application/pdf", disposition: "inline", cache: "no-store" });
   });
 
+  it("#6539 R3 F3: a pointer to an ordinary object is not a cross-reference stream", async () => {
+    const fake = Buffer.from("%PDF-1.4\n1 0 obj\n<< /Note (bench) >>\nendobj\nstartxref\n9\n%%EOF\n");
+    vi.mocked(pool.query).mockResolvedValue({ rows: [] } as never);
+    expect((await serveFull(row("text/plain", fake, "notes.txt", "u-note"))).type).toBe("text/plain");
+  });
+
+  it("#6539 R3 F4: a readable PDF that starts with a byte-order mark still opens as a PDF", async () => {
+    const bom = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), pdfBytes]);
+    vi.mocked(pool.query).mockRejectedValue(new Error("pool down"));
+    expect(await serveFull(row("application/pdf", bom, "manual.pdf", "u-bom"))).toEqual({ type: "application/pdf", disposition: "inline", cache: "no-store" });
+  });
+
   it("control: a text/plain note not named .pdf is served as stored, whatever its bytes", async () => {
     expect((await serve(row("text/plain", pdfBytes, "notes.txt"))).type).toBe("text/plain");
   });
