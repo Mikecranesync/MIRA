@@ -1312,9 +1312,55 @@ export type PassdownApprovalResolution =
   | { readonly ok: false; readonly message: string };
 
 /**
- * #6542 R1 F1: turn-linked Passdown approvals MUST resolve a persisted
+ * #6542 R2 F4: retain the exact submitted Passdown wire payload alongside its
+ * `clientRequestId` while a save's outcome is unknown. Reopening after detail
+ * hydration (e.g. a newly visible photo) replays the exact original payload
+ * and ID so the server's idempotency fingerprint matches 100% and recovers the
+ * original commit instead of returning 409 and duplicating on retry.
+ */
+export type PendingPassdownSubmission<P extends Record<string, unknown> = Record<string, unknown>> = {
+  readonly formKey: string;
+  readonly clientRequestId: string;
+  readonly body: P;
+};
+
+export interface PassdownSubmissionStore {
+  prepare<P extends Record<string, unknown>>(
+    turnKey: string,
+    formKey: string,
+    buildBody: (clientRequestId: string) => P,
+    nextId: () => string,
+  ): PendingPassdownSubmission<P>;
+  settle(turnKey: string): void;
+}
+
+export function createPassdownSubmissionStore(): PassdownSubmissionStore {
+  const pending = new Map<string, PendingPassdownSubmission>();
+  return {
+    prepare(turnKey, formKey, buildBody, nextId) {
+      const existing = pending.get(turnKey);
+      if (existing && existing.formKey === formKey) {
+        return existing as PendingPassdownSubmission<ReturnType<typeof buildBody>>;
+      }
+      const clientRequestId = nextId();
+      const entry = { formKey, clientRequestId, body: buildBody(clientRequestId) };
+      pending.set(turnKey, entry);
+      return entry;
+    },
+    settle(turnKey) {
+      pending.delete(turnKey);
+    },
+  };
+}
+
+/** #6542 R2 F6: maximum wait for on-demand turn lookup before releasing Saving state. */
+export const PASSDOWN_LOOKUP_TIMEOUT_MS = 8_000;
+
+/**
+ * #6542 R1 F1 & R2 F6: turn-linked Passdown approvals MUST resolve a persisted
  * `sourceTurnId` before posting so the server always enforces machine-binding
  * verification (`answer_machine_mismatch`) and preserves answer provenance.
+ * Bounded by `timeoutMs` so a stalled lookup never traps the sheet in Saving.
  * Explicit notebook-level Passdown (`isTurnLinked: false`) keeps `direct_passdown`.
  */
 export async function resolvePassdownApprovalTarget(args: {
@@ -1322,14 +1368,34 @@ export async function resolvePassdownApprovalTarget(args: {
   readonly sourceTurnId: string | null;
   readonly originatingRequestId: string | null;
   readonly persistedTurnId: string | null;
-  readonly fetchOriginatingTurnId: () => Promise<string | null>;
+  readonly fetchOriginatingTurnId: (signal: AbortSignal) => Promise<string | null>;
+  readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
 }): Promise<PassdownApprovalResolution> {
   if (!args.isTurnLinked) {
     return { ok: true, sourceTurnId: null, recordMode: "direct_passdown" };
   }
-  const resolved = args.sourceTurnId ??
-    args.persistedTurnId ??
-    (args.originatingRequestId ? await args.fetchOriginatingTurnId() : null);
+  const immediate = args.sourceTurnId ?? args.persistedTurnId;
+  if (immediate) {
+    return { ok: true, sourceTurnId: immediate, recordMode: "from_turn" };
+  }
+  let resolved: string | null = null;
+  if (args.originatingRequestId) {
+    const ctrl = new AbortController();
+    const timeoutMs = args.timeoutMs ?? PASSDOWN_LOOKUP_TIMEOUT_MS;
+    const onParentAbort = () => ctrl.abort();
+    if (args.signal?.aborted) ctrl.abort();
+    else args.signal?.addEventListener("abort", onParentAbort, { once: true });
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      resolved = await args.fetchOriginatingTurnId(ctrl.signal);
+    } catch {
+      resolved = null;
+    } finally {
+      clearTimeout(timer);
+      args.signal?.removeEventListener("abort", onParentAbort);
+    }
+  }
   if (!resolved) {
     return {
       ok: false,

@@ -4,17 +4,20 @@
  *          and completed retained first answers expose the Passdown action immediately
  * - #6474: Phone header wraps long project names to 2 lines and supports keyboard + tap expansion
  * - #6379: PDF line-break hyphens ("HAZARD- OUS VOLTAGE") are conservatively re-joined in manual
- *          warning cards without ever altering genuine wrapped compounds or identifiers
- * - #6542 R1 F1–F5: turn-linked Passdown provenance & machine-mismatch enforcement, conservative
- *   warning dehyphenation across live & saved cards, pre/post-hydration safety-stop exclusion,
- *   stable retry idempotency key across hydration, and keyboard-accessible visit-reset header toggle.
+ *          warning cards without ever altering genuine wrapped compounds or selector labels
+ * - #6542 R1/R2 F1–F7: turn-linked Passdown provenance, exact-payload replay across hydration,
+ *   bounded lookup timeout, conservative prefix-guarded dehyphenation, pre/post-hydration safety-stop
+ *   exclusion, narrow-viewport keyboard disclosure for any clipped title, and type-safe fixtures.
  */
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import type { ManualSafetyStatementEntry } from "@/lib/notebook-chat-types";
 import {
   HUB_HEADER_POLISH_CSS,
+  PASSDOWN_LOOKUP_TIMEOUT_MS,
   SAVED_TURN_REFRESH_RETRY_DELAYS_MS,
   canRecordFixForTurn,
+  createPassdownSubmissionStore,
   firstThreadQuestionTitle,
   passdownTurnKey,
   resolvePassdownApprovalTarget,
@@ -56,14 +59,19 @@ const RETAINED_SAFETY_STOP: RetainedPassdownCandidate = {
   result: {
     sawStatus: true,
     status: "answered",
-    safetyNotice: { kind: "safety_stop", trigger: "bypass_interlock" } as never,
+    safetyNotice: {
+      kind: "safety_notice",
+      severity: "stop",
+      trigger: "bypass_interlock",
+      message: "Stop.",
+    },
   },
 };
 
 const SERVER_UUID = "11111111-2222-3333-4444-555555555555";
 const SAFETY_UUID = "22222222-3333-4444-5555-666666666666";
 
-describe("#6508 & R1 F1/F3/F4 — new chat sidebar title and safe first-answer Passdown", () => {
+describe("#6508 & R1/R2 F1/F3/F4/F6 — new chat sidebar title and safe first-answer Passdown", () => {
   it("derives a concise sidebar title from the first user question and falls back to empty when blank", () => {
     expect(firstThreadQuestionTitle("  What  is the   torque on valve plugs?  ")).toBe(
       "What is the torque on valve plugs?",
@@ -88,21 +96,17 @@ describe("#6508 & R1 F1/F3/F4 — new chat sidebar title and safe first-answer P
       { id: "live-safe-1-a", lifecycle: "safety_stop" as const },
       { id: "live-running-a", lifecycle: "running" as const },
     ];
-    // Completed turns (hydrated UUID and retained first answer) are eligible
     expect(canRecordFixForTurn(`${SERVER_UUID}-a`, turns, retained)).toBe(true);
     expect(canRecordFixForTurn("live-abc-123-a", turns, retained)).toBe(true);
-    // Safety-stop turns are BLOCKED both before AND after hydration (R1 F3)
     expect(canRecordFixForTurn("live-safe-1-a", turns, retained)).toBe(false);
     expect(canRecordFixForTurn(`${SAFETY_UUID}-a`, turns, retained)).toBe(false);
-    // Failed / stopped / running / unknown turns stay ineligible
     expect(canRecordFixForTurn("live-err-1-a", turns, retained)).toBe(false);
     expect(canRecordFixForTurn("live-stop-1-a", turns, retained)).toBe(false);
     expect(canRecordFixForTurn("live-running-a", turns, retained)).toBe(false);
     expect(canRecordFixForTurn("live-unknown-a", turns, retained)).toBe(false);
   });
 
-  it("R1 F1: resolves sourceTurnId on demand for turn-linked Passdown and never downgrades it to direct_passdown", async () => {
-    // Hydrated while sheet was open -> resolves server UUID and posts as from_turn (preserves answer_machine_mismatch check)
+  it("R1 F1 & R2 F6: resolves sourceTurnId on demand, bounds stalled lookups, and never downgrades to direct_passdown", async () => {
     const fromPersisted = await resolvePassdownApprovalTarget({
       isTurnLinked: true,
       sourceTurnId: null,
@@ -112,7 +116,6 @@ describe("#6508 & R1 F1/F3/F4 — new chat sidebar title and safe first-answer P
     });
     expect(fromPersisted).toEqual({ ok: true, sourceTurnId: SERVER_UUID, recordMode: "from_turn" });
 
-    // Still unhydrated at approve click -> fetches originating thread detail on demand
     const fromFetch = await resolvePassdownApprovalTarget({
       isTurnLinked: true,
       sourceTurnId: null,
@@ -122,15 +125,25 @@ describe("#6508 & R1 F1/F3/F4 — new chat sidebar title and safe first-answer P
     });
     expect(fromFetch).toEqual({ ok: true, sourceTurnId: SERVER_UUID, recordMode: "from_turn" });
 
-    // Still unavailable on server -> blocks write instead of silently downgrading to direct_passdown
-    const blocked = await resolvePassdownApprovalTarget({
+    // R2 F6: a stalled lookup aborts cleanly after timeout instead of trapping the sheet in Saving
+    expect(PASSDOWN_LOOKUP_TIMEOUT_MS).toBeGreaterThan(0);
+    let aborted = false;
+    const stalled = await resolvePassdownApprovalTarget({
       isTurnLinked: true,
       sourceTurnId: null,
       originatingRequestId: "req-first-turn",
       persistedTurnId: null,
-      fetchOriginatingTurnId: async () => null,
+      timeoutMs: 20,
+      fetchOriginatingTurnId: (signal) =>
+        new Promise<string | null>((_resolve, reject) => {
+          signal.addEventListener("abort", () => {
+            aborted = true;
+            reject(new Error("aborted"));
+          }, { once: true });
+        }),
     });
-    expect(blocked.ok).toBe(false);
+    expect(aborted).toBe(true);
+    expect(stalled.ok).toBe(false);
 
     // Explicit notebook-level Passdown (More menu) preserves direct_passdown
     const direct = await resolvePassdownApprovalTarget({
@@ -143,7 +156,7 @@ describe("#6508 & R1 F1/F3/F4 — new chat sidebar title and safe first-answer P
     expect(direct).toEqual({ ok: true, sourceTurnId: null, recordMode: "direct_passdown" });
   });
 
-  it("R1 F4: produces the exact same Passdown retry key before and after saved-turn hydration", () => {
+  it("R1/R2 F4: preserves the exact submitted payload and clientRequestId across reopening and late attachment hydration", () => {
     const preHydration = resolvePassdownSourceTurnId(
       "live-abc-123-a",
       [{ id: "live-abc-123-a", lifecycle: "completed" }],
@@ -158,11 +171,48 @@ describe("#6508 & R1 F1/F3/F4 — new chat sidebar title and safe first-answer P
       new Map([["req-first-turn", { id: SERVER_UUID, clientRequestId: "req-first-turn" }]]),
       [{ id: SERVER_UUID, clientRequestId: "req-first-turn" }],
     );
-    expect(preHydration.originatingRequestId).toBe("req-first-turn");
-    expect(postHydration.originatingRequestId).toBe("req-first-turn");
-    expect(passdownTurnKey("live-abc-123-a", preHydration.originatingRequestId, "nb-1")).toBe(
-      passdownTurnKey(`${SERVER_UUID}-a`, postHydration.originatingRequestId, "nb-1"),
+    const keyBefore = passdownTurnKey("live-abc-123-a", preHydration.originatingRequestId, "nb-1");
+    const keyAfter = passdownTurnKey(`${SERVER_UUID}-a`, postHydration.originatingRequestId, "nb-1");
+    expect(keyBefore).toBe(keyAfter);
+
+    const store = createPassdownSubmissionStore();
+    let seq = 0;
+    const first = store.prepare(
+      keyBefore,
+      "low pressure|replaced check valve|verified|",
+      (clientRequestId) => ({ clientRequestId, evidence: [] as string[] }),
+      () => `fix-id-${++seq}`,
     );
+    // Reopen after hydration added a newly visible job photo -> retry MUST replay exact original payload & ID
+    const retryAfterHydration = store.prepare(
+      keyAfter,
+      "low pressure|replaced check valve|verified|",
+      (clientRequestId) => ({ clientRequestId, evidence: ["newly-hydrated-photo"] }),
+      () => `fix-id-${++seq}`,
+    );
+    expect(retryAfterHydration.clientRequestId).toBe("fix-id-1");
+    expect(retryAfterHydration.body).toEqual(first.body);
+    expect(seq).toBe(1);
+
+    // Explicit edit creates a new submission payload & ID
+    const edited = store.prepare(
+      keyAfter,
+      "low pressure|replaced check valve + belt|verified|",
+      (clientRequestId) => ({ clientRequestId, evidence: ["newly-hydrated-photo"] }),
+      () => `fix-id-${++seq}`,
+    );
+    expect(edited.clientRequestId).toBe("fix-id-2");
+    expect(edited.body.evidence).toEqual(["newly-hydrated-photo"]);
+
+    // After settlement, a brand-new submission gets a fresh ID
+    store.settle(keyAfter);
+    const afterSettle = store.prepare(
+      keyAfter,
+      "low pressure|replaced check valve + belt|verified|",
+      (clientRequestId) => ({ clientRequestId, evidence: ["newly-hydrated-photo"] }),
+      () => `fix-id-${++seq}`,
+    );
+    expect(afterSettle.clientRequestId).toBe("fix-id-3");
   });
 
   it("retries saved-turn hydration more than once so newly persisted answers hydrate reliably", () => {
@@ -171,34 +221,33 @@ describe("#6508 & R1 F1/F3/F4 — new chat sidebar title and safe first-answer P
   });
 });
 
-describe("#6379 & R1 F2 — conservative PDF line-break dehyphenation across live and saved warning cards", () => {
-  it("re-joins verified split industrial safety words while preserving genuine wrapped compounds and identifiers", () => {
+describe("#6379 & R1/R2 F2/F7 — conservative prefix-guarded PDF dehyphenation across live and saved cards", () => {
+  it("repairs verified split safety words while preserving DE- ENERGIZE, LOCKOUT- TAGOUT, TB- AUX, and real compounds", () => {
     expect(dehyphenatePdfWarningText("GENERAL HAZARD- OUS VOLTAGE. DISCON- NECT POWER.")).toBe(
       "GENERAL HAZARDOUS VOLTAGE. DISCONNECT POWER.",
     );
-    expect(dehyphenatePdfWarningText("Prevent over- heating and equip-\nment damage.")).toBe(
-      "Prevent overheating and equipment damage.",
+    expect(dehyphenatePdfWarningText("Prevent equip-\nment damage during servic- ing.")).toBe(
+      "Prevent equipment damage during servicing.",
     );
-    // R1 F2: genuine wrapped compounds & terminal identifiers MUST NEVER lose their hyphens
-    expect(dehyphenatePdfWarningText("FOLLOW LOCKOUT- TAGOUT PROCEDURES. Check the TB- AUX label.")).toBe(
-      "FOLLOW LOCKOUT- TAGOUT PROCEDURES. Check the TB- AUX label.",
-    );
-    const technical =
-      "Follow lockout-tagout and e-stop rules for 480-V / 24-VDC circuits (pre- and post-check, OVER- OR UNDER-VOLTAGE, 120V - 480V, DC- Bus).";
-    expect(dehyphenatePdfWarningText(technical)).toBe(technical);
+    // R1/R2 F2: genuine wrapped selector labels, compounds, and terminal tags MUST retain their hyphens
+    const preserved =
+      "CHECK THE DE- ENERGIZE SELECTOR LABEL. FOLLOW LOCKOUT- TAGOUT PROCEDURES. Check TB- AUX and 480-V / 24-VDC (pre- and post-check, OVER- OR UNDER-VOLTAGE, 120V - 480V, DC- Bus).";
+    expect(dehyphenatePdfWarningText(preserved)).toBe(preserved);
   });
 
-  it("applies the exact same repaired statement on both live stream and saved-turn warning cards", () => {
-    const manualSafetyStatement = {
-      kind: "manual_safety_statement" as const,
-      marker: "WARNING" as const,
-      statement: "GENERAL HAZARD- OUS VOLTAGE. FOLLOW LOCKOUT- TAGOUT and check TB- AUX before DISCON- NECT.",
+  it("applies the exact same repaired statement on both live stream and saved-turn warning cards with type-valid fixtures", () => {
+    const manualSafetyStatement: ManualSafetyStatementEntry = {
+      kind: "manual_safety_statement",
+      marker: "WARNING",
+      statement:
+        "GENERAL HAZARD- OUS VOLTAGE. CHECK THE DE- ENERGIZE SELECTOR LABEL, FOLLOW LOCKOUT- TAGOUT, and check TB- AUX before DISCON- NECT.",
       sourceDocId: "doc-mn400",
+      sourceCitationId: "1",
       sourceTitle: "Baldor MN400 Manual",
       page: 4,
     };
     const expected =
-      "WARNING: GENERAL HAZARDOUS VOLTAGE. FOLLOW LOCKOUT- TAGOUT and check TB- AUX before DISCONNECT. (Baldor MN400 Manual, p. 4)";
+      "WARNING: GENERAL HAZARDOUS VOLTAGE. CHECK THE DE- ENERGIZE SELECTOR LABEL, FOLLOW LOCKOUT- TAGOUT, and check TB- AUX before DISCONNECT. (Baldor MN400 Manual, p. 4)";
 
     const direct = manualSafetyStatementPart(manualSafetyStatement);
     expect(direct.type).toBe("safety_notice");
@@ -230,7 +279,7 @@ describe("#6379 & R1 F2 — conservative PDF line-break dehyphenation across liv
           question: "wiring check?",
           answerStatus: "answered",
           answerText: "Check terminal box.",
-          evidence: [{ kind: "manual_safety_statement", ...manualSafetyStatement }] as never,
+          evidence: [manualSafetyStatement],
         },
       ],
       {
@@ -246,7 +295,7 @@ describe("#6379 & R1 F2 — conservative PDF line-break dehyphenation across liv
   });
 });
 
-describe("#6474 & R1 F5 — phone header wraps to 2 lines with keyboard-operable disclosure and visit-reset", () => {
+describe("#6474 & R1/R2 F5 — phone header wraps to 2 lines with keyboard disclosure for any clipped title", () => {
   it("defines narrow-viewport 2-line clamp, expanded override, and keyboard disclosure button using design tokens only", () => {
     expect(HUB_HEADER_POLISH_CSS).toContain("@media (max-width: 56rem)");
     expect(HUB_HEADER_POLISH_CSS).toContain("-webkit-line-clamp: 2");
@@ -255,17 +304,20 @@ describe("#6474 & R1 F5 — phone header wraps to 2 lines with keyboard-operable
     expect(HUB_HEADER_POLISH_CSS).not.toMatch(/#[0-9a-f]{3,8}\b/i);
   });
 
-  it("hub-host.tsx wires HUB_HEADER_POLISH_CSS, keyboard header toggle with aria-expanded, visit-keyed reset, and safe Passdown", () => {
+  it("hub-host.tsx wires HUB_HEADER_POLISH_CSS, unthresholded keyboard header toggle, visit-keyed reset, and safe Passdown", () => {
     const host = readFileSync(new URL("./hub-host.tsx", import.meta.url), "utf8");
     expect(host).toContain("HUB_HEADER_POLISH_CSS");
     expect(host).toContain("data-header-expanded");
     expect(host).toContain('data-testid="header-title-toggle"');
+    expect(host).toContain("view.thread.title.trim().length > 0");
+    expect(host).not.toContain("view.thread.title.length > 24");
     expect(host).toContain("aria-expanded={headerExpanded}");
     expect(host).toContain("navGeneration");
     expect(host).toContain("firstThreadQuestionTitle(");
     expect(host).toContain("canRecordFixForTurn(");
     expect(host).toContain("resolvePassdownSourceTurnId(");
     expect(host).toContain("resolvePassdownApprovalTarget(");
+    expect(host).toContain("createPassdownSubmissionStore(");
     expect(host).toContain("passdownTurnKey(");
     expect(host).toContain("SAVED_TURN_REFRESH_RETRY_DELAYS_MS");
   });

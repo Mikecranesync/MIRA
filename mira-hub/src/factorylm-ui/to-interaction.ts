@@ -345,38 +345,44 @@ export function safetyNoticePart(entry: SafetyNoticeEntry): InteractionPart {
 export const MANUAL_SAFETY_STATEMENT_TRIGGER = "manual_safety_statement";
 
 /**
- * #6379 & #6542 R1 F2: conservative verified single-word dictionary for PDF
+ * #6379 & #6542 R1/R2 F2: conservative verified single-word dictionary for PDF
  * line-wrap hyphen repair in manual safety warning cards. Only joins a split
- * `LEFT- RIGHT` fragment when `left + right` is a verified single English
- * industrial-safety word (never a compound like `LOCKOUT- TAGOUT` or terminal
- * identifier like `TB- AUX`). Both live (`partsFromStream`) and saved
- * (`threadFromPersisted`) warning cards route through `manualSafetyStatementPart`.
+ * `LEFT- RIGHT` fragment when:
+ *   1. `left` is NOT a standard English/technical hyphenated prefix (`de-`,
+ *      `re-`, `pre-`, `post-`, `non-`, `anti-`, `sub-`, `semi-`, `self-`,
+ *      `multi-`, `two-`, `three-`, `high-`, `low-`), AND
+ *   2. `left + right` is a verified unhyphenated single English industrial-safety
+ *      word (never a compound like `LOCKOUT- TAGOUT`, selector label like
+ *      `DE- ENERGIZE`, or terminal identifier like `TB- AUX`).
+ * Both live (`partsFromStream`) and saved (`threadFromPersisted`) warning cards
+ * route through `manualSafetyStatementPart`.
  */
+const HYPHEN_PREFIX_GUARD = /^(?:de|re|pre|post|non|anti|sub|semi|self|multi|two|three|high|low)$/i;
+
 const VERIFIED_PDF_WRAP_WORDS: ReadonlySet<string> = new Set([
   "accessible", "approved", "attaching", "authorized", "automatic", "automatically",
   "breaker", "breakers", "breathing", "capacitor", "capacitors", "caution", "chemical",
   "circuit", "circuits", "combustible", "completely", "component", "components",
   "compressed", "conductor", "conductors", "confined", "contact", "damage", "danger",
-  "dangerous", "deenergize", "deenergized", "discharge", "discharging", "disconnect",
-  "disconnected", "disconnecting", "disconnection", "disconnects", "electrical",
-  "electricity", "enclosure", "energize", "energized", "equipment", "exhaust",
-  "explosion", "explosive", "exposure", "flammable", "grounded", "grounding", "hazard",
-  "hazardous", "hydraulic", "immediately", "injury", "inspection", "installation",
-  "installed", "instructions", "interlock", "interlocks", "isolated", "isolation",
+  "dangerous", "discharge", "discharging", "disconnect", "disconnected", "disconnecting",
+  "disconnection", "disconnects", "electrical", "electricity", "enclosure", "energize",
+  "energized", "equipment", "exhaust", "explosion", "explosive", "exposure", "flammable",
+  "grounded", "grounding", "hazard", "hazardous", "hydraulic", "immediately", "injury",
+  "inspection", "installation", "installed", "instructions", "isolated", "isolation",
   "machinery", "magnetic", "maintenance", "manual", "mechanical", "operating",
-  "operation", "operator", "overheat", "overheating", "personal", "personnel",
-  "pneumatic", "pressure", "pressurized", "prevent", "preventing", "properly",
-  "property", "protection", "protective", "qualified", "radiation", "removing",
-  "repaired", "replaced", "residual", "respiratory", "rotating", "serious", "service",
-  "serviced", "servicing", "severe", "starting", "sufficient", "surfaces", "temperature",
-  "terminal", "terminals", "touching", "unexpected", "ventilation", "verified", "verify",
-  "voltage", "warning",
+  "operation", "operator", "personal", "personnel", "pneumatic", "pressure",
+  "pressurized", "prevent", "preventing", "properly", "property", "protection",
+  "protective", "qualified", "radiation", "removing", "repaired", "replaced", "residual",
+  "respiratory", "rotating", "serious", "service", "serviced", "servicing", "severe",
+  "starting", "sufficient", "surfaces", "temperature", "terminal", "terminals",
+  "touching", "unexpected", "ventilation", "verified", "verify", "voltage", "warning",
 ]);
 
 export function dehyphenatePdfWarningText(text: string): string {
   return text.replace(
     /\b([A-Za-z]{2,})-[ \t\r\n]+([A-Za-z]{2,})\b/g,
     (match, left: string, right: string) => {
+      if (HYPHEN_PREFIX_GUARD.test(left)) return match;
       const bothUpper = left === left.toUpperCase() && right === right.toUpperCase();
       const rightLower = right === right.toLowerCase();
       if (!bothUpper && !rightLower) return match;

@@ -149,6 +149,7 @@ import {
   HUB_HEADER_POLISH_CSS,
   SAVED_TURN_REFRESH_RETRY_DELAYS_MS,
   canRecordFixForTurn,
+  createPassdownSubmissionStore,
   firstThreadQuestionTitle,
   passdownTurnKey,
   resolvePassdownApprovalTarget,
@@ -286,6 +287,11 @@ export function HubShellHost() {
   const [passdownBusy, setPassdownBusy] = useState(false);
   const [passdownError, setPassdownError] = useState<string | null>(null);
   const [passdownCitedViewer, setPassdownCitedViewer] = useState<FixCitedPage | null>(null);
+  // #6542 R2 F4/F6: retain full submitted Passdown payload across reopening/hydration,
+  // and abort any in-flight on-demand turn lookup on cancel or unmount.
+  const [passdownSubmissions] = useState(() => createPassdownSubmissionStore());
+  const passdownLookupAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => { passdownLookupAbortRef.current?.abort(); }, []);
   const { data: authSession } = useSession();
   const accountId = authSession?.user?.id;
   const recoveryActor = accountId ? `${authSession.user.tenantId ?? ""}:${accountId}` : null;
@@ -1925,31 +1931,37 @@ export function HubShellHost() {
   const onApprovePassdown = useCallback(async (payload: PassdownApprovalPayload) => {
     if (!passdownDraft) return;
     const { notebookId, threadId, turnKey, isTurnLinked, originatingRequestId } = passdownDraft;
-    const clientRequestId = fixRequestIds.idFor(turnKey, `${payload.symptom}|${payload.fix}|${payload.verificationStatus}|${payload.verificationNote ?? ""}`);
+    const formKey = `${payload.symptom}|${payload.fix}|${payload.verificationStatus}|${payload.verificationNote ?? ""}`;
     setPassdownBusy(true);
     setPassdownError(null);
+    const lookupCtrl = new AbortController();
+    passdownLookupAbortRef.current?.abort();
+    passdownLookupAbortRef.current = lookupCtrl;
     try {
       const target = await resolvePassdownApprovalTarget({
         isTurnLinked,
         sourceTurnId: payload.sourceTurnId,
         originatingRequestId,
         persistedTurnId: originatingRequestId ? persistedByRequest.get(originatingRequestId)?.id ?? null : null,
-        fetchOriginatingTurnId: async () => {
+        signal: lookupCtrl.signal,
+        fetchOriginatingTurnId: async (signal) => {
           if (!originatingRequestId || !threadId) return null;
           const res = await getJson<Detail>(
             `/api/equipment-notebooks/${encodeURIComponent(notebookId)}/${detailQueryFor({ notebookId, threadId })}`,
+            signal,
           ).catch(() => ({ status: 0, data: null }));
           return res.data?.turns.find((row) => row.clientRequestId === originatingRequestId)?.id ?? null;
         },
       });
+      if (lookupCtrl.signal.aborted) return;
       if (!target.ok) {
         setPassdownError(target.message);
         return;
       }
-      const res = await fetch(`${API_BASE}/api/equipment-notebooks/${encodeURIComponent(notebookId)}/fixes/`, {
-        method: "POST",
-        headers: { "content-type": "application/json", accept: "application/json" },
-        body: JSON.stringify({
+      const submission = passdownSubmissions.prepare(
+        turnKey,
+        formKey,
+        (clientRequestId) => ({
           symptom: payload.symptom,
           faultCode: payload.faultCode,
           fix: payload.fix,
@@ -1961,23 +1973,34 @@ export function HubShellHost() {
           verificationNote: payload.verificationNote,
           draftCorrections: payload.draftCorrections,
         }),
+        () => fixRequestIds.idFor(turnKey, formKey),
+      );
+      const res = await fetch(`${API_BASE}/api/equipment-notebooks/${encodeURIComponent(notebookId)}/fixes/`, {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify(submission.body),
       });
       if (res.ok) {
         setFixesSaved((n) => n + 1);
-        fixRequestIds.settle(turnKey, `${payload.symptom}|${payload.fix}|${payload.verificationStatus}|${payload.verificationNote ?? ""}`);
+        fixRequestIds.settle(turnKey, formKey);
+        passdownSubmissions.settle(turnKey);
         setPassdownDraft(null);
         return;
       }
       const body = (await res.json().catch(() => null)) as { error?: string; message?: string } | null;
       const refusal = fixRefusalMessage(body?.error);
-      if (refusal) fixRequestIds.settle(turnKey, `${payload.symptom}|${payload.fix}|${payload.verificationStatus}|${payload.verificationNote ?? ""}`);
+      if (refusal) {
+        fixRequestIds.settle(turnKey, formKey);
+        passdownSubmissions.settle(turnKey);
+      }
       setPassdownError(refusal ?? body?.message ?? "Could not save the passdown. Try again.");
     } catch {
       setPassdownError("Could not save the passdown. Check the connection and try again.");
     } finally {
+      if (passdownLookupAbortRef.current === lookupCtrl) passdownLookupAbortRef.current = null;
       setPassdownBusy(false);
     }
-  }, [fixRequestIds, passdownDraft, persistedByRequest]);
+  }, [fixRequestIds, passdownDraft, passdownSubmissions, persistedByRequest]);
 
   // Keep a photo from this conversation as one of the machine's sources, then
   // reload the notebook so the next question's source scope includes it.
@@ -2158,7 +2181,7 @@ export function HubShellHost() {
         onOpenItem={onOpenItem}
         onSelectProject={onSelectProject}
         headerActions={<>
-          {view.thread.title.length > 24 && (
+          {view.thread.title.trim().length > 0 && (
             <button
               type="button"
               className="hub-header-title-toggle"
@@ -2336,6 +2359,7 @@ export function HubShellHost() {
           busy={passdownBusy}
           error={passdownError}
           onCancel={() => {
+            passdownLookupAbortRef.current?.abort();
             setPassdownDraft(null);
             setPassdownError(null);
           }}
