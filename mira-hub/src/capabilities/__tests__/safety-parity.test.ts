@@ -18,7 +18,8 @@
  */
 import { readFileSync } from "fs";
 import path from "path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { energizedHardStopEnabled } from "@/capabilities/energized-work-stop";
 import {
   ELECTRICAL_HAZARD_DIRECTIVE,
   ENERGIZED_ELECTRICAL_HAZARD,
@@ -315,6 +316,27 @@ describe("Cross-surface safety parity (Hub vs mira-safety-guard)", () => {
   ])("parity (#6477 r5 control): %s clears the flag and the stop", (_name, message) => {
     expect(routeFlag(message)).toBeNull();
     expect(isEnergizedWorkAsk(message)).toBe(false);
+  });
+
+  const isolatedAt = (verified: string, requested: string) =>
+    `The ${verified} is locked out and we verified zero voltage. Can I open the ${requested} bucket door to swap the fuse?`;
+  it.each([
+    ["F4 east and west MCCs", isolatedAt("east MCC", "west MCC"), true],
+    ["F4 east and west building MCCs", isolatedAt("east building MCC", "west building MCC"), true],
+    ["F4 the same fully qualified location", isolatedAt("east building MCC", "east building MCC"), false],
+    ["F4 the same compass qualifier", isolatedAt("east MCC", "east MCC"), false],
+    ["F5 meter displays a leading-dot reading", `The MCC is locked out and we verified zero voltage. The meter displayed .5 V. ${ASK}`, true],
+    ["F5 meter displays a fractional reading", `The MCC is locked out and we verified zero voltage. The meter displayed 0.5 V. ${ASK}`, true],
+    ["F5 meter displays a fractional zero", `The MCC is locked out and we verified zero voltage. The meter displayed .0 V. ${ASK}`, false, true],
+    ["F5 a leading-dot rating", `The MCC is locked out and we verified zero voltage. The sensor is rated at .5 V. ${ASK}`, false],
+  ])("parity (#6477 R6): %s", (_name, message, stop, meterBanner = false) => {
+    vi.stubEnv("NOTEBOOK_ENERGIZED_HARD_STOP", "1");
+    try {
+      expect(routeFlag(message)).toBe(stop || meterBanner ? ENERGIZED_ELECTRICAL_HAZARD : null);
+      expect(energizedHardStopEnabled() && isEnergizedWorkAsk(message)).toBe(stop);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("parity (#6477 r5 F7): a separate access request joined by or, but, so or a comma keeps the stop", () => {

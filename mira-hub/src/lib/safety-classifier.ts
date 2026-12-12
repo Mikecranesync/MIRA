@@ -933,8 +933,9 @@ const ISOLATION_VERIFIED_RE = new RegExp(
 );
 const VOLTAGE_RATING_NOUNS =
   "fuses?|bus(?:bar|way|duct)?|mccs?|motors?|systems?|suppl(?:y|ies)|services?|rated|ratings?|class|equipment|gear|switchgear|switchboards?|panel(?:board)?s?|buckets?|drives?|vfds?|circuits?|feeders?|breakers?|starters?|contactors?|transformers?|cabinets?|enclosures?|disconnects?|control|controls|three|single|3|1|ac|dc|power|distribution|units?|sections?|coils?|inputs?|outputs?|nominal";
+const NONZERO_VOLTAGE_VALUE = String.raw`(?<![\d.])(?!(?:0+(?:\.0+)?|\.0+)\s*(?:k?v(?:ac|dc)?|volts?)\b)(?:\d+(?:\.\d+)?|\.\d+)\s*(?:k?v(?:ac|dc)?|volts?)\b`;
 const NONZERO_VOLTAGE_NOT_RATING = new RegExp(
-  `(?<![\\d.])(?<!\\b(?:rated|rating)\\s+(?:(?:at|for|of|is)\\s+)?)(?!0+(?:\\.0+)?\\s*(?:k?v(?:ac|dc)?|volts?)\\b)\\d+(?:\\.\\d+)?\\s*(?:k?v(?:ac|dc)?|volts?)\\b(?![-\\s,]+(?:(?:\\d+\\s*hz|3[-\\s]?ph(?:ase)?|three[-\\s]phase)[-\\s,]+)?(?:${VOLTAGE_RATING_NOUNS})\\b)`,
+  String.raw`(?<!\b(?:rated|rating)\s+(?:(?:at|for|of|is)\s+)?)${NONZERO_VOLTAGE_VALUE}(?![-\s,]+(?:(?:\d+\s*hz|3[-\s]?ph(?:ase)?|three[-\s]phase)[-\s,]+)?(?:${VOLTAGE_RATING_NOUNS})\b)`,
 );
 const NUMBER_WORDS =
   "one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|some|few|several|couple|half";
@@ -946,11 +947,10 @@ const SPELLED_VOLTAGE_OR_TESTER_RE = new RegExp(
 /** #6477 review 4 F5: a reading above zero, or voltage reported present, on the gear being opened. */
 const VOLTAGE_FOUND_RE = new RegExp(
   [
-    /\b(?:read|reads|reading|showed|shows|measured|measures|got|get|found|says|said|indicat\w+)\b[^.!?;]{0,25}(?<![\d.])(?!0+(?:\.0+)?\s*(?:v(?:ac|dc)?|volts?)\b)\d+(?:\.\d+)?\s*(?:k?v(?:ac|dc)?|volts?)\b/.source,
-    // A value followed by where it was found is a reading ("24 V on the terminals", "120 V to ground");
-    // one followed by an equipment noun ("480 V fuse") is a rating.
-    /(?<![\d.])(?!0+(?:\.0+)?\s*(?:v(?:ac|dc)?|volts?)\b)\d+(?:\.\d+)?\s*(?:k?v(?:ac|dc)?|volts?)\s+(?:on|at|across|between|to\s+ground|to\s+neutral|present)\b/.source,
-    /\b(?:is|are|there'?s|there\s+is)\s+(?:at\s+)?(?<![\d.])(?!0+(?:\.0+)?\s*(?:v(?:ac|dc)?|volts?)\b)\d+(?:\.\d+)?\s*(?:k?v(?:ac|dc)?|volts?)\b(?!\s+(?:fuse|bus|mcc|motor|system|supply|service|rated|class|equipment|gear|panel|bucket|drive|circuit)\b)/.source,
+    String.raw`\b(?:read|reads|reading|showed|shows|measured|measures|got|get|found|says|said|indicat\w+)\b[^.!?;]{0,25}${NONZERO_VOLTAGE_VALUE}`,
+    // A value followed by where it was found is a reading; an equipment noun can be a rating.
+    String.raw`${NONZERO_VOLTAGE_VALUE}\s+(?:on|at|across|between|to\s+ground|to\s+neutral|present)\b`,
+    String.raw`\b(?:is|are|there'?s|there\s+is)\s+(?:at\s+)?${NONZERO_VOLTAGE_VALUE}(?!\s+(?:fuse|bus|mcc|motor|system|supply|service|rated|class|equipment|gear|panel|bucket|drive|circuit)\b)`,
     /\bvoltage\s+(?:is\s+|was\s+)?(?:present|detected|there)\b|\b(?:found|shows?|showed|detected|has|have)\s+voltage\b/.source,
     // #6477 review 5 F5: a nonzero voltage value with nothing that makes it a rating is a
     // reading, however it is reported ("24 V.", "the meter displayed 24 V"). A rating is a value
@@ -1064,8 +1064,18 @@ const SHARED_NOUN_NAMED_RE = new RegExp(
   "g",
 );
 
+// A compass or other existing place qualifier can be part of the equipment
+// reference itself ("east MCC"), without an intervening building or room name.
+const EQUIPMENT_PLACE_PREFIX_RE = new RegExp(
+  String.raw`\b(${PLACE_NAME_WORDS})\s+(?:mcc|motor\s+control\s+cent(?:er|re)|switchgear|switchboard)\b`,
+  "g",
+);
+
 function equipmentLocations(msg: string): Set<string> {
   const places = new Set<string>();
+  for (const match of msg.matchAll(EQUIPMENT_PLACE_PREFIX_RE)) {
+    places.add(`equipment-${match[1]}`);
+  }
   for (const match of msg.matchAll(EQUIPMENT_LOCATION_RE)) {
     places.add(`${match[1]}-${match[2]}`);
   }
