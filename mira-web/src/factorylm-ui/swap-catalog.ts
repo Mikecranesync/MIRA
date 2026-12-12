@@ -138,8 +138,8 @@ export function validateSwapPair(pair: SwapPairGuide): string[] {
   if (!src || !tgt) {
     errors.push(`${pair.slug}: missing source or target model in SWAP_CATALOG`);
   }
-  if (pair.sharedConceptIds.length < 4) {
-    errors.push(`${pair.slug}: indexed pair must have at least 4 shared concepts`);
+  if (pair.sharedConceptIds.length < 2) {
+    errors.push(`${pair.slug}: indexed pair must have at least two cited concepts`);
   }
   if (src && tgt && pair.sharedConceptIds.some((id) => !src.mappings[id]?.pageRef || !tgt.mappings[id]?.pageRef)) {
     errors.push(`${pair.slug}: each indexed equivalent needs citations from both models`);

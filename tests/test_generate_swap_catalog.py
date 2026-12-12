@@ -90,6 +90,23 @@ def _create_fixture_db(path: Path) -> Path:
 
     # DURApulse GS10 split across 2 duplicate doc_ids (should merge onto durapulse-gs10)
     gs_rows = [
+        ("fault:power_loss", "durapulse_gs10", "GS10", "oPL1", "Output phase loss", "p. 6-15"),
+        (
+            "param:accel_time_1",
+            "durapulse_gs10",
+            "GS10",
+            "P01.15",
+            "Acceleration time 4",
+            "p. 6-15",
+        ),
+        (
+            "param:decel_time_1",
+            "durapulse_gs10",
+            "GS10",
+            "P01.16",
+            "Deceleration selector bit",
+            "p. 6-15",
+        ),
         (
             "fault:overcurrent",
             "durapulse_gs10",
@@ -163,12 +180,16 @@ def test_swap_catalog_clean_room_canonical_direction_and_hygiene(tmp_path):
     # A corrupt page reference cannot support a verified swap row.
     gs = catalog["models"][0]
     assert "param:max_freq" not in gs["mappings"]
+    assert "fault:power_loss" not in gs["mappings"]
+    assert gs["mappings"]["param:accel_time_1"]["code"] == "P01.12"
+    assert gs["mappings"]["param:decel_time_1"]["code"] == "P01.13"
+    assert "param:motor_np_fla" not in pf["mappings"]
 
     assert len(catalog["indexedPairs"]) == 1
     pair = catalog["indexedPairs"][0]
     assert pair["path"] == "/swap/durapulse-gs10-to-powerflex-525"
     assert pair["reversePath"] == "/swap/powerflex-525-to-durapulse-gs10"
-    assert pair["sharedCount"] == 7
+    assert pair["sharedCount"] == 6
     assert "param:max_freq" not in pair["sharedConceptIds"]
     assert len(pair["title"]) <= 60
     assert 120 <= len(pair["metaDescription"]) <= 160
@@ -177,3 +198,28 @@ def test_swap_catalog_clean_room_canonical_direction_and_hygiene(tmp_path):
     serialized = str(catalog)
     assert "SECRET_OEM_EXCERPT_MUST_NOT_LEAK" not in serialized
     assert "SECRET_GS10_EXCERPT" not in serialized
+
+
+def test_public_fault_rows_require_exact_manual_corroboration(tmp_path):
+    db = _create_fixture_db(tmp_path / "packs.db")
+    with sqlite3.connect(db) as conn:
+        conn.executemany(
+            """
+            INSERT INTO concept_mappings
+            (concept_id, doc_id, series, code, title, page_ref, provenance_tier)
+            VALUES (?, 'neon_fc_rockwell_automation_powerflex_700', 'PowerFlex 700',
+                    ?, ?, ?, 'neon_public_fault_code')
+            """,
+            [
+                ("fault:overvoltage", "88 F88 F088", "OverVoltage", "p.89"),
+                ("fault:undervoltage", "4 F4 F004", "UnderVoltage", "p.89"),
+                ("fault:overcurrent", "36 F36 F036", "SW OverCurrent", "p.89"),
+                ("fault:motor_overload", "64 F64 F064", "Drive OverLoad", "p.86"),
+            ],
+        )
+    catalog = gen.generate_swap_catalog(db)
+    pf700 = next(model for model in catalog["models"] if model["slug"] == "powerflex-700")
+    assert {
+        concept: (mapping["code"], mapping["pageRef"])
+        for concept, mapping in pf700["mappings"].items()
+    } == {"fault:undervoltage": ("4", "p.89"), "fault:overcurrent": ("36", "p.89")}
