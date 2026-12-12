@@ -342,7 +342,7 @@ def _parse_xml_safely(xml_bytes: bytes) -> ET.Element:
     guard.StartDoctypeDeclHandler = _forbid
     guard.EntityDeclHandler = _forbid
     guard.UnparsedEntityDeclHandler = _forbid
-    guard.ExternalEntityRefHandler = lambda *_a: (_forbid() or 0)
+    guard.ExternalEntityRefHandler = lambda *_a: _forbid() or 0
     guard.Parse(xml_bytes, True)
 
     return ET.fromstring(xml_bytes)  # noqa: S314 (DTD/entity rejected by Expat guard above)
