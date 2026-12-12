@@ -1,11 +1,13 @@
 /**
  * Three-step post-Stripe activation finalizer.
  *
- * Step A (Atlas CMMS signup) is fatal — if it fails, we don't proceed
- * to seed or email, and the user sees a Retry button on /activated.
- * Step B (demo seed) is non-fatal — the user gets an empty CMMS but
- * still receives their login link.
- * Step C (email) is tracked so support can resend on failure.
+ * Step A (Atlas CMMS signup) is non-fatal for Step C — if Atlas fails or times
+ * out, we log the error, record `atlas_provisioning_status = 'failed'`, skip
+ * demo seeding (`demo: 'pending'`), and STILL run Step C so a paying customer
+ * ALWAYS receives their welcome/activation email.
+ * Step B (demo seed) runs when Step A succeeded and is non-fatal — the user
+ * gets an empty CMMS but still receives their login link.
+ * Step C (email) always runs and is tracked so support can resend on failure.
  *
  * Idempotent: if atlas_provisioning_status is already 'ok', Step A is
  * skipped. Steps B and C always run (they may have been the ones that
@@ -93,24 +95,30 @@ export async function finalizeActivation(
       atlasStatus = "ok";
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      console.error("[activation] step A (atlas) failed; continuing to activation email:", msg);
+      atlasCompanyId = 0;
+      atlasUserId = 0;
+      atlasStatus = "failed";
       try {
         await deps.updateTenantAtlas(tenant.id, 0, 0, "failed");
         await deps.recordProvisioningAttempt(tenant.id, msg);
       } catch (dbErr) {
         console.error("[activation] bookkeeping (atlas-failed) failed:", dbErr);
       }
-      return { atlas: "failed", demo: "pending", email: "pending", token: null };
     }
   }
 
-  // Step B: Demo seed — non-fatal
-  let demoStatus: "ok" | "failed" = "ok";
-  try {
-    await deps.seedDemoData(atlasToken || undefined, tenant.id);
-    await deps.updateTenantSeedStatus(tenant.id, "ok");
-  } catch {
-    await deps.updateTenantSeedStatus(tenant.id, "failed");
-    demoStatus = "failed";
+  // Step B: Demo seed — runs only when Atlas is provisioned; non-fatal
+  let demoStatus: "ok" | "failed" | "pending" = "pending";
+  if (atlasStatus === "ok") {
+    demoStatus = "ok";
+    try {
+      await deps.seedDemoData(atlasToken || undefined, tenant.id);
+      await deps.updateTenantSeedStatus(tenant.id, "ok");
+    } catch {
+      await deps.updateTenantSeedStatus(tenant.id, "failed");
+      demoStatus = "failed";
+    }
   }
 
   // Step C: Activation email

@@ -17,8 +17,11 @@
  */
 
 import Stripe from "stripe";
-import { miraCheckoutPriceId, type MiraCheckoutPlan } from "../capabilities/checkout-gate.js";
-import { hubUrl } from "../capabilities/hub-origin.js";
+import {
+  checkoutSuccessUrl,
+  miraCheckoutPriceId,
+  type MiraCheckoutPlan,
+} from "../capabilities/checkout-gate.js";
 
 let _stripe: Stripe | null = null;
 
@@ -71,7 +74,7 @@ export async function createCheckoutSession(
     subscription_data: {
       metadata: { tenant_id: tenantId },
     },
-    success_url: hubUrl("/v3/?checkout=success"),
+    success_url: checkoutSuccessUrl(),
     cancel_url: `${BASE_URL()}/pricing?checkout=cancelled`,
   });
 
@@ -99,8 +102,8 @@ export async function createPortalSession(
  * Stripe collects email + card on its own hosted page.
  * Used for direct "Buy Now" buttons on the pricing page.
  */
-export async function createDirectCheckoutSession(plan?: MiraCheckoutPlan): Promise<string> {
-  const priceId = plan ? miraCheckoutPriceId(plan) : process.env.STRIPE_PRICE_ID;
+export async function createDirectCheckoutSession(plan: MiraCheckoutPlan): Promise<string> {
+  const priceId = miraCheckoutPriceId(plan);
   if (!priceId) throw new Error("No recurring Stripe price configured for this checkout");
 
   const stripe = getStripe();
@@ -109,20 +112,18 @@ export async function createDirectCheckoutSession(plan?: MiraCheckoutPlan): Prom
   // Accounts V2 (new Stripe accounts) rejects customerless Checkout in test mode.
   // Pre-create an anonymous customer so Stripe collects email+card on its hosted page.
   const customer = await stripe.customers.create({
-    metadata: { source: "pricing_page_direct", ...(plan ? { mira_plan: plan } : {}) },
+    metadata: { source: "pricing_page_direct", mira_plan: plan },
   });
 
   const session = await stripe.checkout.sessions.create({
     mode: "subscription",
     line_items: [{ price: priceId, quantity: 1 }],
     customer: customer.id,
-    success_url: hubUrl("/v3/?checkout=success"),
+    success_url: checkoutSuccessUrl(plan),
     cancel_url: `${base}/pricing?checkout=cancelled`,
     allow_promotion_codes: true,
-    ...(plan ? {
-      metadata: { mira_plan: plan },
-      subscription_data: { metadata: { mira_plan: plan } },
-    } : {}),
+    metadata: { mira_plan: plan },
+    subscription_data: { metadata: { mira_plan: plan } },
   });
 
   if (!session.url) throw new Error("Stripe session created without URL");

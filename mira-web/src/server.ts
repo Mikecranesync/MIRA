@@ -35,7 +35,13 @@ import { serveStatic } from "hono/bun";
 import { cors } from "hono/cors";
 import { deployIdentity } from "./capabilities/deploy-identity.js";
 import { hubUrl } from "./capabilities/hub-origin.js";
-import { isCheckoutEnabled, isMiraCheckoutPlan, miraCheckoutPriceId } from "./capabilities/checkout-gate.js";
+import {
+  isCheckoutEnabled,
+  isMiraCheckoutPlan,
+  miraCheckoutPriceId,
+  resolveCheckoutCompleteLocation,
+} from "./capabilities/checkout-gate.js";
+import { hubSessionPresent } from "./lib/hub-handoff.js";
 import { withAdvisoryTerms } from "./factorylm-ui/advisory-terms.js";
 import { createFactorylmMarketingRouter, marketingAliasRedirect, pricingReturnLocation } from "./factorylm-ui/marketing-next.js";
 import {
@@ -58,7 +64,7 @@ import {
 } from "./lib/magic-link.js";
 import { sendMagicLinkEmail } from "./lib/mailer.js";
 import { signToken, requireAuth, requireActive, type MiraTokenPayload } from "./lib/auth.js";
-import { buildSessionCookie } from "./lib/cookie-session.js";
+import { buildSessionCookie, parseCookies } from "./lib/cookie-session.js";
 import {
   createWorkOrder,
   listWorkOrders,
@@ -1248,6 +1254,23 @@ app.get("/api/checkout/session", async (c) => {
   }
 });
 
+// Post-Stripe checkout return handler: avoids bouncing first-time buyers who
+// paid before creating a Hub account to a dead /login screen.
+// Proxied under `location /api/checkout` on the Hub origin so returning Hub
+// users carry their NextAuth session cookie straight to /v3/?checkout=success
+// while first-time buyers land cleanly on /signup/?checkout=success.
+app.get("/api/checkout/complete", (c) => {
+  const rawPlan = c.req.query("plan") ?? "";
+  const plan = isMiraCheckoutPlan(rawPlan) ? rawPlan : undefined;
+  const cookies = parseCookies(c.req.header("cookie"));
+  const target = resolveCheckoutCompleteLocation({
+    hasHubSession: hubSessionPresent(cookies),
+    plan,
+  });
+  c.header("Cache-Control", "no-store");
+  return c.redirect(target, 303);
+});
+
 // Checkout redirect (unauthenticated — called from payment email link)
 app.get("/api/checkout", async (c) => {
   const tid = c.req.query("tid");
@@ -1282,69 +1305,19 @@ app.get("/api/checkout", async (c) => {
   }
 });
 
-// Direct checkout from pricing page — finds/creates pending tenant then redirects to Stripe.
-// Accepts { email, company? }. Returns { url } for JS redirect or redirects directly.
-app.post("/api/checkout/start", async (c) => {
-  // Kill switch while pilots are free (#4369) — restore with PLG_CHECKOUT_ENABLED=1.
-  // Must stay first: before the rate limiter, any tenant lookup/creation, and any Stripe call.
-  if (!isCheckoutEnabled()) {
-    return c.json(
-      {
-        error:
-          `Online checkout is not available. Apply for a reviewed plant pilot at ${hubUrl("/signup?intent=pilot")}`,
-      },
-      410
-    );
-  }
-
-  const ip = getClientIp(c.req.raw.headers);
-  const rl = checkRegisterRateLimit(ip);
-  if (!rl.allowed) {
-    c.header("Retry-After", String(rl.retryAfterSec));
-    return c.json({ error: "Too many attempts. Try again shortly." }, 429);
-  }
-
-  let body: { email?: string; company?: string };
-  try { body = await c.req.json(); } catch { return c.json({ error: "Invalid JSON" }, 400); }
-
-  const { email, company } = body;
-  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    return c.json({ error: "Valid email required" }, 400);
-  }
-
-  try {
-    let tenantId: string;
-    const existing = await findTenantByEmail(email);
-    if (existing) {
-      tenantId = existing.id;
-      if (existing.tier === "active") {
-        return c.json({ url: "/cmms?payment=success" });
-      }
-    } else {
-      tenantId = crypto.randomUUID();
-      await createTenant({
-        id: tenantId,
-        email,
-        company: company || email.split("@")[1] || "unknown",
-        firstName: "",
-        tier: "pending",
-        atlasPassword: "",
-        atlasCompanyId: 0,
-        atlasUserId: 0,
-      });
-    }
-
-    const checkoutUrl = await createCheckoutSession(tenantId, email);
-    captureServerEvent({
-      event: "checkout_started",
-      distinctId: tenantId,
-      properties: { source: "pricing_page" },
-    });
-    return c.json({ url: checkoutUrl });
-  } catch (err) {
-    console.error("[checkout/start] Error:", err);
-    return c.json({ error: "Failed to create checkout session" }, 500);
-  }
+// Permanently retired (#4369): legacy $97/mo STRIPE_PRICE_ID checkout route.
+// Always returns HTTP 410 Gone even when PLG_CHECKOUT_ENABLED=1.
+// Use GET /api/checkout/session?product=solo-tech|plant-team instead.
+app.post("/api/checkout/start", (c) => {
+  return c.json(
+    {
+      error:
+        "Legacy checkout endpoint has been permanently retired. Choose a plan at /pricing or use GET /api/checkout/session?product=solo-tech|plant-team.",
+      retired: true,
+      replacement: "/pricing",
+    },
+    410
+  );
 });
 
 // Stripe webhook (unauthenticated — Stripe sends events here)
@@ -1523,7 +1496,7 @@ app.post("/api/stripe/webhook", async (c) => {
       });
       console.log("[stripe-webhook] Activation result for %s:", tenantId, result);
 
-      if (result.atlas === "ok") {
+      if (result.atlas === "ok" || result.email === "sent") {
         captureServerEvent({
           event: "activation_completed",
           distinctId: tenantId,
