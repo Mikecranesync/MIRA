@@ -295,7 +295,8 @@ export function parseInsulation(lines: string[]): string | null {
 // variant into an exact match for a different model. Only a field delimiter may
 // end the capture.
 const ID_SEP = "[\\p{Pd}\\u2212\\u2043]";
-const ID_TOKEN = `([A-Z0-9]\\S{2,}?(?:\\s+${ID_SEP}\\s*[A-Z0-9][^\\s,;:]*(?![:])|${ID_SEP}\\s+[A-Z0-9][^\\s,;:]*(?![:]))*)(?=[,;]?(?:\\s|$))`;
+// #6363 R6 F14: the token also ends at a comma or semicolon field delimiter with no space after it.
+const ID_TOKEN = `([A-Z0-9]\\S{2,}?(?:\\s+${ID_SEP}\\s*[A-Z0-9][^\\s,;:]*(?![:])|${ID_SEP}\\s+[A-Z0-9][^\\s,;:]*(?![:]))*)(?=[,;]|\\s|$)`;
 const ADJACENT_ID_VALUE = new RegExp(
   `^[A-Z0-9][A-Z0-9/.\\p{Pd}\\u2212\\u2043]{2,}(?:(?:\\s+${ID_SEP}\\s*|${ID_SEP}\\s+)[A-Z0-9][A-Z0-9/.\\p{Pd}\\u2212\\u2043]*)*$`,
   "iu",

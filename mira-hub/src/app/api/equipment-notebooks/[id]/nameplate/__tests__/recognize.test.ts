@@ -408,6 +408,9 @@ describe("success", () => {
   it.each([
     { label: "F13 control: exact model followed by a voltage rating", rawText: ["MODEL: GS11N-20P2", "230V"] },
     { label: "F11 control: exact model followed only by serial label", rawText: ["MODEL: GS11N-20P2", "S/N: 998877"] },
+    { label: "R6 F14: comma with no space before the serial label", rawText: ["MODEL: GS11N-20P2,S/N: 998877"] },
+    { label: "R6 F14: semicolon with no space before the serial label", rawText: ["MODEL: GS11N-20P2;SN 998877"] },
+    { label: "R6 F14 control: comma and space before the serial label", rawText: ["MODEL: GS11N-20P2, S/N: 998877"] },
     { label: "F12: MODEL NO: qualifier", rawText: ["MODEL NO: GS11N-20P2", "S/N: 998877"] },
     { label: "F12: MODEL NO. qualifier", rawText: ["MODEL NO. GS11N-20P2", "S/N: 998877"] },
     { label: "F12: MODEL NUMBER: qualifier", rawText: ["MODEL NUMBER: GS11N-20P2", "S/N: 998877"] },
