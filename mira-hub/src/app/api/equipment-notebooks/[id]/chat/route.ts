@@ -5835,7 +5835,11 @@ async function handleChatTurn(
       if (!docGrounded || refused) answerText = stripOrphanCitationMarkers(answerText, []);
       // #6532/#6368: a power-draw answer that quotes one row of a cited spec table gets the
       // table's other power and current rows, verbatim, before validation. Held answers only.
-      if (gate && served && docGrounded && !refused) answerText = completeSpecRows(message, answerText, citedExcerpts(chunks)) ?? answerText;
+      // The completed text must pass the same hygiene and rating-column checks, or the draft stands (#6543 R1 F2).
+      if (gate && served && docGrounded && !refused) {
+        const completed = completeSpecRows(message, answerText, citedExcerpts(chunks, MODEL_VISIBLE_CHARS));
+        if (completed !== null && hygieneIn(completed).ok && ratingColumnFor(completed) === null) answerText = completed;
+      }
 
       // B2/B3 (#3790/#3787, PR #3791): pre-display validation on the COMPLETE
       // candidate. Under the gate nothing has been released yet, so a rejected

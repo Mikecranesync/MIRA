@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { chunkText } from "@/lib/node-knowledge-ingest";
-import { completeSpecRows } from "../spec-row-completion";
+import { citedExcerpts, completeSpecRows } from "../spec-row-completion";
 
 const P2 = [
   "A.10.2 SM 1232 analog output module specifications",
@@ -59,6 +59,48 @@ describe("#6532 dense spec-table rows are completed from the cited table", () =>
     const out = completeSpecRows(ASK, DRAFT, [{ n: 1, content: next }])!;
     expect(out).toContain("80 mA [1]");
     expect(out).not.toMatch(/60 mA|1\.5 W/);
+  });
+
+  it("#6543 R1 F1: a shared power value never pulls another module's rows, on the same page or a page cited for something else", () => {
+    const other = "Table A-200 General specifications\nTechnical data SM 1231 AI 8 x 13 bit\nPower dissipation 1.8 W\nCurrent consumption (SM Bus) 240 mA";
+    const out = completeSpecRows(ASK, "SM 1232 AQ 2x14: 1.8 W [1].", [{ n: 1, content: `${P2}\n${other}` }])!;
+    expect(out).toContain("Current consumption (SM Bus) 80 mA [1]");
+    expect(out).not.toContain("240 mA");
+    const cm = "Table A-259 Power supply\nTechnical data CM 1241 RS422/485\nPower loss (dissipation) 1.8 W\nFrom +5 V DC 220 mA";
+    const iso = completeSpecRows(ASK, "SM 1232 AQ 2x14: 1.8 W [1]. The CM 1241 is isolated [2].", [{ n: 1, content: P2 }, { n: 2, content: cm }])!;
+    expect(iso).not.toContain("220 mA");
+  });
+
+  it("#6543 R1 F1: when two tables of the same module both match the quoted value, nothing is added", () => {
+    const twin = "Table A-151 General specifications\nTechnical data SM 1232 AQ 4 x 14 bit\nPower dissipation 1.8 W\nCurrent consumption (SM Bus) 91 mA";
+    expect(completeSpecRows(ASK, "SM 1232 AQ 2x14: 1.8 W [1].", [{ n: 1, content: `${P2}\n${twin}` }])).toBeNull();
+  });
+
+  it("#6543 R1 F3: two rows with the same value are told apart by their supply", () => {
+    const table = "Table A-149 General specifications\nTechnical data SM 1232 AQ 2 x 14 bit\nPower dissipation 1.8 W\nCurrent consumption (backplane) 45 mA\nCurrent consumption (24 V DC) 45 mA";
+    const out = completeSpecRows(ASK, "SM 1232 AQ 2x14: 1.8 W, 45 mA from the backplane [1].", [{ n: 1, content: table }])!;
+    expect(out).toContain("Current consumption (24 V DC) 45 mA [1]");
+    expect(out).not.toContain("(backplane) 45 mA [1]");
+  });
+
+  it("#6543 R1 F4: sibling passages of the cited page are read together", () => {
+    const page = { docId: "d", sourceUrl: "upload://d", sourcePage: 2 };
+    const ex = citedExcerpts([
+      { ...page, content: "Table A-149 General specifications\nTechnical data SM 1232 AQ 2 x 14 bit\nPower dissipation 1.8 W 2.0 W" },
+      { ...page, content: "Current consumption (SM Bus) 80 mA" },
+      { ...page, content: "Current consumption (24 V DC) 45 mA (no load)" },
+    ], 1200);
+    expect(new Set(ex.map((e) => e.n))).toEqual(new Set([1]));
+    const out = completeSpecRows(ASK, "SM 1232 AQ 2x14: 1.8 W [1].", ex)!;
+    expect(out).toContain("80 mA [1]");
+    expect(out).toContain("45 mA (no load) [1]");
+  });
+
+  it("#6543 R1 F2: only what the prompt showed: a cut passage loses its partial last row", () => {
+    const content = "Table A-149 General specifications\nTechnical data SM 1232\nPower dissipation 1.8 W\nCurrent consumption (SM Bus) 80 mA";
+    const ex = citedExcerpts([{ docId: "d", sourceUrl: "upload://d", sourcePage: 2, content }], content.length - 3);
+    expect(ex[0]!.content).not.toContain("80");
+    expect(completeSpecRows(ASK, "SM 1232: 1.8 W [1].", ex)).toBeNull();
   });
 
   it("control: an answer that already lists every row is unchanged (null)", () => {

@@ -15,58 +15,104 @@
  */
 
 import { citationSourceKey } from "@/capabilities/citation-source-key";
-import { modelVisibleChunks } from "@/capabilities/context-selection";
+import { modelVisibleChunks, neutralizeReferenceText } from "@/capabilities/context-selection";
 
 export type CitedExcerpt = { n: number; content: string };
 
 /**
- * The excerpts the model saw, each with the `[n]` manual-rag's buildGroundedContext gave it:
- * the same model-visible dedupe and the same per-source, first-appearance numbering.
+ * The passages the model was shown, each with the `[n]` manual-rag's buildGroundedContext gave it:
+ * the same model-visible dedupe, per-source numbering, character limit and neutralisation
+ * (#6543 R1 F2). A cut passage loses its last, possibly partial, line.
  */
-export function citedExcerpts<C extends { content: string; docId?: string | null; sourceUrl: string; sourcePage: number | null }>(chunks: C[]): CitedExcerpt[] {
+export function citedExcerpts<C extends { content: string; docId?: string | null; sourceUrl: string; sourcePage: number | null }>(chunks: C[], maxChars: number): CitedExcerpt[] {
   const visible = modelVisibleChunks(chunks);
   const idx = new Map<string, number>();
   for (const c of visible) if (!idx.has(citationSourceKey(c))) idx.set(citationSourceKey(c), idx.size + 1);
-  return visible.map((c) => ({ n: idx.get(citationSourceKey(c))!, content: c.content }));
+  return visible.map((c) => {
+    const cut = c.content.length > maxChars;
+    const shown = cut ? c.content.slice(0, maxChars).split("\n").slice(0, -1).join("\n") : c.content;
+    return { n: idx.get(citationSourceKey(c))!, content: neutralizeReferenceText(shown) };
+  });
 }
 
 const POWER_ASK = /\b(power|current)\s*(draw|consumption|requirements?|loss|dissipation|usage)\b|\bhow much (power|current)\b/i;
 const POWER_ROW = /^(power\s+(dissipation|loss|consumption)\b.*|current\s+consumption\b.*|from\s+\+?\d+(\.\d+)?\s*V\s*DC\b.*)$/i;
 const TABLE_HEADING = /^Table\s+[A-Z]?-?\d+/i;
 const VALUE = /(\d+(?:\.\d+)?)\s*(mA|W|A)\b/g;
+/** A module designation such as "SM 1232" or "CM 1241" (letters, then a 3-4 digit number). */
+const MODULE = /\b([A-Z]{2,4})\s?-?(\d{3,4})\b/g;
 
-function values(row: string): string[] {
-  return [...row.matchAll(VALUE)].map((m) => `${m[1]} ${m[2]}`);
-}
+type Table = { heading: string | null; text: string; rows: string[]; modules: Set<string> };
 
-function answerHas(answer: string, value: string): boolean {
+const values = (text: string): string[] => [...text.matchAll(VALUE)].map((m) => `${m[1]} ${m[2]}`);
+const modules = (text: string): Set<string> => new Set([...text.matchAll(MODULE)].map((m) => `${m[1]}${m[2]}`.toUpperCase()));
+const squash = (text: string): string => text.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+function has(text: string, value: string): boolean {
   const [num, unit] = value.split(" ");
-  return new RegExp(`(?<![\\d.])${num!.replace(".", "\\.")}\\s*${unit}\\b`).test(answer);
+  return new RegExp(`(?<![\\d.])${num!.replace(".", "\\.")}\\s*${unit}\\b`).test(text);
 }
 
-function tables(content: string): string[][] {
-  const out: string[][] = [[]];
+function tables(content: string): Table[] {
+  const out: { heading: string | null; lines: string[] }[] = [{ heading: null, lines: [] }];
   for (const raw of content.split("\n")) {
     const line = raw.trim();
     if (!line) continue;
-    if (TABLE_HEADING.test(line)) out.push([]);
-    out[out.length - 1]!.push(line);
+    if (TABLE_HEADING.test(line)) out.push({ heading: line, lines: [] });
+    out[out.length - 1]!.lines.push(line);
   }
-  return out;
+  return out.map((t) => ({
+    heading: t.heading,
+    text: t.lines.join("\n"),
+    rows: t.lines.filter((l) => POWER_ROW.test(l) && values(l).length > 0),
+    modules: modules(t.lines.join("\n")),
+  }));
 }
 
-/** The answer with the missing rows appended, or null when nothing is missing. */
+/** The row's supply or condition, e.g. "SM Bus" or "+5 V DC": what tells two equal values apart. */
+function qualifier(row: string): string {
+  const paren = row.match(/\(([^)]*)\)/);
+  if (paren) return squash(paren[1]!);
+  const from = row.match(/^from\s+(\+?\d+(?:\.\d+)?\s*V\s*DC)/i);
+  return from ? squash(from[1]!) : "";
+}
+
+/** The answer with the missing rows appended, or null when nothing is missing or the match is ambiguous. */
 export function completeSpecRows(question: string, answer: string, excerpts: readonly CitedExcerpt[]): string | null {
   if (!POWER_ASK.test(question)) return null;
-  const added: string[] = [];
-  for (const ex of excerpts) {
-    if (!answer.includes(`[${ex.n}]`)) continue;
-    for (const table of tables(ex.content)) {
-      const rows = table.filter((l) => POWER_ROW.test(l) && values(l).length > 0);
-      if (!rows.some((r) => values(r).some((v) => answerHas(answer, v)))) continue;
-      for (const r of rows) if (!values(r).some((v) => answerHas(answer, v))) added.push(`${r} [${ex.n}]`);
+  // #6543 R1 F4: sibling passages of one cited page are read as one text, in prompt order.
+  const byN = new Map<number, string>();
+  for (const ex of excerpts) byN.set(ex.n, byN.has(ex.n) ? `${byN.get(ex.n)}\n${ex.content}` : ex.content);
+  const sentences = answer.split(/(?<=[.!?])\s+|\n+/).map((s) => s.trim()).filter(Boolean);
+  const groups: string[] = [];
+  for (const [n, content] of byN) {
+    const all = tables(content);
+    const done = new Set<Table>();
+    for (const anchor of sentences) {
+      // #6543 R1 F1: the anchor is a sentence that cites [n], names a module, and quotes one of its power values.
+      if (!anchor.includes(`[${n}]`)) continue;
+      const named = modules(anchor);
+      if (named.size === 0) continue;
+      const matches = all.filter((t) => t.rows.some((r) => values(r).some((v) => has(anchor, v))) && [...named].some((m) => t.modules.has(m)));
+      if (matches.length !== 1 || done.has(matches[0]!)) continue;
+      const table = matches[0]!;
+      done.add(table);
+      // #6543 R1 F3: a row is covered only by sentences about this table's module (or citing [n] and naming
+      // no module); when another
+      // row shares its value, the sentence must also name the row's supply or condition.
+      const about = sentences
+        .filter((s) => { const m = modules(s); return m.size === 0 ? s.includes(`[${n}]`) : [...m].some((x) => table.modules.has(x)); })
+        .map((s) => ({ s, q: squash(s) }));
+      const missing = table.rows.filter((r) => {
+        const shared = table.rows.some((o) => o !== r && values(o).some((v) => values(r).includes(v)));
+        const q = qualifier(r);
+        return !about.some(({ s, q: sq }) => values(r).some((v) => has(s, v)) && (!shared || (q !== "" && sq.includes(q))));
+      });
+      if (missing.length === 0) continue;
+      const label = [table.heading, [...named].filter((m) => table.modules.has(m)).join(", ")].filter(Boolean).join(", ");
+      groups.push(`Also listed in ${label}: ${missing.map((r) => `${r} [${n}]`).join("; ")}.`);
     }
   }
-  if (added.length === 0) return null;
-  return `${answer}\n\nAlso listed in the same table: ${added.join("; ")}.`;
+  if (groups.length === 0) return null;
+  return `${answer}\n\n${groups.join("\n")}`;
 }
