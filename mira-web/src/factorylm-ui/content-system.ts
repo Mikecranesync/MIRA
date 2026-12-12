@@ -289,7 +289,7 @@ export function renderSharedHeader(): string {
     <nav class="nav-links" aria-label="Primary">
       <a href="/mira">MIRA</a>
       <a href="/equipment">Equipment Library</a>
-      <a href="/swap">Drive swap</a>
+      <a href="/#how-it-works">How it works</a>
       <a href="/#for-teams">For teams</a>
       <a href="/about">About</a>
     </nav>
@@ -302,7 +302,6 @@ export function renderSharedHeader(): string {
   <div class="drawer" id="drawer" hidden>
     <a href="/mira">MIRA</a>
     <a href="/equipment">Equipment Library</a>
-    <a href="/swap">Rosetta Stone Swap</a>
     <a href="/#how-it-works">How it works</a>
     <a href="/#for-teams">For teams</a>
     <a href="/about">About</a>
