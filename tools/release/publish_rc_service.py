@@ -18,7 +18,8 @@ _DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 _TAG_RE = re.compile(r"^rc-(?:sha-[0-9a-f]{40}|v\d+\.\d+\.\d+-rc\.\d+)$")
 _NOT_FOUND_RE = re.compile(
     r"(?:\bmanifest\s+(?:unknown|not found)\b|\bno such manifest\b|"
-    r"\bfailed to resolve reference\b[^\n]*:\s*not found\s*$|\b404\s+not found\b)",
+    r"\bfailed to resolve reference\b[^\n]*:\s*not found\s*$|"
+    r"(?:^|\n)ERROR:\s+\S+:\s*not found\s*$|\b404\s+not found\b)",
     re.IGNORECASE | re.MULTILINE,
 )
 

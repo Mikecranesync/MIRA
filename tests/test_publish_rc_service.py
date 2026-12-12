@@ -97,10 +97,7 @@ def test_missing_identity_builds_once_and_checks_registry_digest(
             if inspections == 1:
                 return _completed(
                     command,
-                    stderr=(
-                        "ERROR: failed to solve: rpc error: code = NotFound desc = "
-                        f'failed to resolve reference "{IMAGE_REPO}:{IMAGE_TAG}": not found'
-                    ),
+                    stderr=f"ERROR: {IMAGE_REPO}:{IMAGE_TAG}: not found",
                     code=1,
                 )
             return _completed(command, stdout=_manifest_output(DIGEST))
@@ -179,7 +176,7 @@ def test_published_digest_mismatch_fails_closed(tmp_path: Path, monkeypatch) -> 
             if sum(c[:5] == command[:5] for c in calls) == 1:
                 return _completed(
                     command,
-                    stderr=f'failed to resolve reference "{IMAGE_REPO}:{IMAGE_TAG}": not found',
+                    stderr=f"ERROR: {IMAGE_REPO}:{IMAGE_TAG}: not found",
                     code=1,
                 )
             return _completed(command, stdout=_manifest_output("sha256:" + "2" * 64))
