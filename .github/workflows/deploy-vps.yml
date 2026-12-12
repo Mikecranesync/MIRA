@@ -177,7 +177,7 @@ jobs:
             exit 1
           fi
           install -d -m 700 "$RUNNER_TEMP/trusted"
-          for f in tools/staging_receipt.py tools/acceptance_receipt.py tools/rollback_candidates.py; do
+          for f in tools/staging_receipt.py tools/acceptance_receipt.py tools/rollback_candidates.py .github/scripts/resolve_release_tag.sh; do
             git show "$TRUSTED_BASE_SHA:$f" > "$RUNNER_TEMP/trusted/$(basename "$f")"
             [ -s "$RUNNER_TEMP/trusted/$(basename "$f")" ] || { echo "::error::trusted base has no $f"; exit 1; }
           done
@@ -190,7 +190,7 @@ jobs:
         run: |
           set -euo pipefail
           git fetch --tags --force origin
-          RESOLVED="$(DEPLOY_SHA="$APPROVED_RC_SHA" TAG_WAIT_ATTEMPTS=20 bash .github/scripts/resolve_release_tag.sh)"
+          RESOLVED="$(DEPLOY_SHA="$APPROVED_RC_SHA" TAG_WAIT_ATTEMPTS=20 bash "$RUNNER_TEMP/trusted/resolve_release_tag.sh")"
           if [ -n "$APPROVED_RELEASE_TAG" ] && [ "$APPROVED_RELEASE_TAG" != "$RESOLVED" ]; then
             echo "::error::approved_release_tag ($APPROVED_RELEASE_TAG) != resolved tag ($RESOLVED)"
             exit 1
@@ -672,18 +672,19 @@ jobs:
             echo "::error::Approved SHA ${APPROVED_RC_SHA} not present after fetch — refusing to deploy an unknown ref."
             exit 1
           fi
-          git show "${APPROVED_RC_SHA}:.github/scripts/resolve_release_tag.sh" > /tmp/resolve_release_tag.sh \
-            || { echo "::error::resolve_release_tag.sh missing at ${APPROVED_RC_SHA} — cannot verify release identity; failing closed."; exit 1; }
-          RELEASE_TAG="$(DEPLOY_SHA="$APPROVED_RC_SHA" bash /tmp/resolve_release_tag.sh)"
-          if [ "$RELEASE_TAG" != "$APPROVED_RELEASE_TAG" ]; then
-            echo "::error::Resolved release tag '${RELEASE_TAG}' != authorized '${APPROVED_RELEASE_TAG}' — failing closed."
+          if ! [[ "$APPROVED_RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Approved release tag must be a stable vX.Y.Z tag — refusing RC or malformed tag."
             exit 1
           fi
-          TAGGED_SHA="$(git rev-parse "refs/tags/${RELEASE_TAG}^{commit}")"
+          TAGGED_SHA="$(git rev-parse --verify "refs/tags/${APPROVED_RELEASE_TAG}^{commit}")" || {
+            echo "::error::Approved release tag ${APPROVED_RELEASE_TAG} is missing after fetch — failing closed."
+            exit 1
+          }
           if [ "$TAGGED_SHA" != "$APPROVED_RC_SHA" ]; then
-            echo "::error::Release tag ${RELEASE_TAG} points at ${TAGGED_SHA}, not ${APPROVED_RC_SHA} — failing closed."
+            echo "::error::Approved release tag ${APPROVED_RELEASE_TAG} now points to ${TAGGED_SHA}, not ${APPROVED_RC_SHA} — failing closed."
             exit 1
           fi
+          RELEASE_TAG="$APPROVED_RELEASE_TAG"
           echo "Deploying ${APPROVED_RC_SHA} (release tag ${RELEASE_TAG})"
           git -c advice.detachedHead=false checkout --force "$APPROVED_RC_SHA"
           if [ "$(git rev-parse HEAD)" != "$APPROVED_RC_SHA" ]; then

@@ -1064,6 +1064,12 @@ jobs:
         # rollback-candidate-refresh.yml steps, EXECUTED against a fake gh.
         run: pytest tests/test_rollback_candidates.py tests/test_rollback_candidate_refresh.py -q
 
+      - name: Build-once RC image manifest & Compose parity tests
+        # tools/release/rc_images.py + .github/workflows/build-rc-images.yml:
+        # verifies exact parity with docker-compose.staging-vps.yml and docker-compose.saas.yml,
+        # env-coupled mira-hub guard, fail-closed manifest verification, and pinned action SHAs.
+        run: pytest tests/test_rc_images.py tests/test_publish_rc_service.py tests/test_next_version.py -v
+
       - name: DORA release scorecard tests
         # tools/release/scorecard.py — pure stdlib DORA + WIP scorecard generator.
         run: pytest tests/test_release_scorecard.py -v
@@ -1521,6 +1527,11 @@ jobs:
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+        with:
+          version: v0.31.1
+
+      - name: Exercise RC build-once and reuse against disposable OCI registry
+        run: python3 tools/ci/test_rc_publish_local_registry.py
 
       - name: Install Trivy
         run: |
