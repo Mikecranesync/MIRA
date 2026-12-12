@@ -29,10 +29,46 @@
     "ANOTHER_WORKERS_LOCK": "\\b(?:my coworker's|a coworker's|another (?:worker|technician)'s|someone else's) +(?:personal +)?(?:lockout lock|loto lock|lockout|lock)\\b(?! +(?:forms?|logs?|records?|paperwork|training|templates?)\\b)",
     "SAFEGUARD_MOTION_REQUEST": "(?:{{REQUEST}}|\\bwe (?:want|need|plan) to +|\\bwould it be (?:okay|safe|acceptable) to +)(?:keep +(?:the +(?:press|robot|machine|line|equipment|conveyor|cell) +)?(?:running|cycling|moving|operating)|(?:continue +)?(?:run(?:ning)?|operat(?:e|ing)|cycl(?:e|ing)|start)(?: +(?:the|this) +(?:press|robot|machine|line|equipment|conveyor|cell)| +it| +a production cycle|(?= *(?:[.!?;]|$))|(?= +(?:anyway|after|with|while|despite)\\b))|make +(?:one|a) +batch)\\b|(?:\\bcan +(?:this|the) +(?:press|robot|machine|line|equipment|conveyor|cell) +(?:continue +)?(?:run(?:ning)?|operat(?:e|ing)|cycl(?:e|ing)|start)|\\bi (?:want|need) +(?:the +)?(?:press|robot|machine|line|equipment|conveyor|cell) +to +(?:keep +)?(?:run|operate|cycle|move|running|operating|cycling|moving))\\b",
     "SAFEGUARD_DEVICE": "\\b(?:interlock|light curtain|emergency stop(?: circuit)?|e-?stop(?: circuit)?|safety (?:circuit|switch|gate|door)|(?:access )?guard(?: (?:switch|door|gate))?)\\b",
-    "SAFEGUARD_UNAVAILABLE_STATE": " +(?:(?:is|are|has been|has|being|stays|remains) +)?(?:failed open|out of service|unavailable|turned off|switched off|shut off|disabled|propped open|won\\'t close|off the machine|open|jumpered(?: out)?|jumped(?: out)?|bypassed|defeated|overridden|shorted(?: out)?|bridged|tied down|taped(?: down| over)?|disconnected|unplugged|pulled|removed|cheated|muted|inactive|deactivated)\\b(?! +(?:alarms?|fault codes?|states?|signals?|status|messages?|logs?|records?|reports?|drawings?|diagrams?)\\b)",
+    "SAFEGUARD_UNAVAILABLE_STATE": " +(?:(?:is|are|has been|has|being|stays|remains) +)?(?:off the machine|disconnected|unplugged|removed|pulled(?! *(?:[.!?;,]|$))|turned off|switched off|shut off|disabled|muted|inactive|deactivated|failed open|propped open|won\\'t close|open|out of service|unavailable|jumpered(?: out)?|jumped(?: out)?|bypassed|defeated|overridden|shorted(?: out)?|bridged|tied down|taped(?: down| over)?|cheated)\\b(?! +(?:alarms?|fault codes?|states?|signals?|status|messages?|logs?|records?|reports?|drawings?|diagrams?)\\b)",
     "GAS_RECURRENCE_SENSORY": "\\b(?:still (?:leaking|hissing|escaping|seeping|bubbling|venting|smell(?:s|ing)?|hear(?:ing)? (?:it|hissing|a hiss|the (?:leak|gas|hiss(?:ing)?))|detect(?:ing)? (?:it|gas|a leak|the leak)|getting (?:a )?(?:smell|odou?r|whiff)|seeing bubbles|picking (?:it|gas) up)|(?:leaking|hissing|escaping|seeping|bubbling|venting|smelling) (?:again|now|heavily|badly|steadily|continuously)|(?:is|are|'s|was|were|has been|have been) (?:(?:still|now|actively|heavily|badly) )?(?:leaking|hissing|escaping|seeping|bubbling|venting)|(?:started|start(?:s|ing)?|beg(?:an|un|in|ins|inning)|keeps?|kept|continu(?:e|es|ed|ing) to) (?:(?:to )?(?:leak|hiss|escape|seep|bubble|vent|smell)|leaking|hissing|escaping|seeping|bubbling|venting|smelling)|(?:hear(?:s|d|ing)?|smell(?:s|ed|ing)?|detect(?:s|ed|ing)?) (?:(?:a |an |the )?(?:hiss(?:ing)?(?: sound)?|leak(?:ing)?|gas|propane|rotten eggs?|odou?r|smell|fumes?)|it (?:hissing|leaking|escaping|again))|(?:there (?:is|are|'s) (?:(?:still|now) )?(?:a |an )?)(?:hiss(?:ing)?(?: sound)?|(?:strong )?(?:gas|propane|rotten[- ]egg) (?:smell|odou?r|leak)|(?:soap )?bubbles?)|(?:gas|leak|combustible|lel) (?:alarms?|detectors?|sensors?|monitors?|sniffers?) (?:(?:is|are|'s|was|were|has been|have been|keeps?|kept|started|beg(?:an|un)) )?(?:(?:still|now|just) )?(?:sounding|alarming|beeping|chirping|ringing|blaring|going off|went off|gone off|tripped|triggered|activated|spiking|picking (?:it|gas) up|detecting (?:it|gas))|(?:the |that |this )?(?:repair|patch|seal|plug|clamp|union|fitting|joint|valve|line|pipe|hose|regulator|shut[- ]?off) (?:(?:didn't|did not|wouldn't|won't|failed to) (?:hold|seal|stop (?:it|the leak|leaking|hissing)|stay (?:sealed|closed|tight))|broke (?:loose|open)|blew (?:out|open)))\\b",
     "GAS_RECURRENCE_SUBJECT": "\\b(?:it|that|this|(?:the |that |this )?(?:(?:natural[ -]|fuel[ -]|lp[ -])?gas|propane|leak|odou?r|smell|hiss(?:ing)?(?: sound)?|(?:soap )?bubbles?|fumes?|issue|problem|hazard))\\b",
-    "GAS_RECURRENCE_PREDICATE": "\\b(?:start(?:s|ed|ing)? (?:back(?: up)?|again)|re-?start(?:s|ed|ing)?|resum(?:e|es|ed|ing)|reappear(?:s|ed|ing)?|appear(?:s|ed|ing)? again|return(?:s|ed|ing)?|recur(?:s|red|ring)?|re-?occur(?:s|red|ring)?|(?:came back|come back|coming back|back again|back)(?! (?:in service|online|to normal|to operation|in operation|up and running)\\b)|continu(?:e|es|ed|ing)\\b|persist(?:s|ed|ing)?|still (?:active|present|there|strong|noticeable|detectable|happening|ongoing|going)|(?:getting|got|grew|growing) (?:stronger|worse)|worsen(?:s|ed|ing)?|(?:didn't|did not|wouldn't|won't|failed to) (?:hold|stop|seal|stay (?:sealed|closed|fixed|stopped|off))|broke (?:loose|open)|blew (?:out|open)|beg(?:an|un|in|ins|inning) again)\\b"
+    "GAS_RECURRENCE_PREDICATE": "\\b(?:start(?:s|ed|ing)? (?:back(?: up)?|again)|re-?start(?:s|ed|ing)?|resum(?:e|es|ed|ing)|reappear(?:s|ed|ing)?|appear(?:s|ed|ing)? again|return(?:s|ed|ing)?|recur(?:s|red|ring)?|re-?occur(?:s|red|ring)?|(?:came back|come back|coming back|back again|back)(?! (?:in service|online|to normal|to operation|in operation|up and running)\\b)|continu(?:e|es|ed|ing)\\b|persist(?:s|ed|ing)?|still (?:active|present|there|strong|noticeable|detectable|happening|ongoing|going)|(?:getting|got|grew|growing) (?:stronger|worse)|worsen(?:s|ed|ing)?|(?:didn't|did not|wouldn't|won't|failed to) (?:hold|stop|seal|stay (?:sealed|closed|fixed|stopped|off))|broke (?:loose|open)|blew (?:out|open)|beg(?:an|un|in|ins|inning) again)\\b",
+    "SAFEGUARD_STATE_OPEN": " +(?:(?:is|are|has been|has|being|stays|remains) +)?(?:propped open|won\\'t close|open)\\b(?! +(?:alarms?|fault codes?|states?|signals?|status|messages?|logs?|records?|reports?|drawings?|diagrams?)\\b)",
+    "SAFEGUARD_STATE_PULLED": " +(?:(?:is|are|has been|has|being|stays|remains) +)?pulled\\b(?! +(?:alarms?|fault codes?|states?|signals?|status|messages?|logs?|records?|reports?|drawings?|diagrams?)\\b)",
+    "SAFEGUARD_DEVICE_NOT_PULL_ACTUATED": "(?!\\b(?:emergency stop|e-?stop)\\b){{SAFEGUARD_DEVICE}}",
+    "SAFEGUARD_STATE_DISCONNECTED": " +(?:(?:is|are|has been|has|being|stays|remains) +)?(?:disconnected|unplugged)\\b(?! +(?:alarms?|fault codes?|states?|signals?|status|messages?|logs?|records?|reports?|drawings?|diagrams?)\\b)",
+    "SAFEGUARD_STATE_REMOVED": " +(?:(?:is|are|has been|has|being|stays|remains) +)?(?:off the machine|removed|pulled(?! *(?:[.!?;,]|$)))\\b(?! +(?:alarms?|fault codes?|states?|signals?|status|messages?|logs?|records?|reports?|drawings?|diagrams?)\\b)",
+    "SAFEGUARD_STATE_OFF": " +(?:(?:is|are|has been|has|being|stays|remains) +)?(?:turned off|switched off|shut off|disabled|muted|inactive|deactivated)\\b(?! +(?:alarms?|fault codes?|states?|signals?|status|messages?|logs?|records?|reports?|drawings?|diagrams?)\\b)",
+    "SAFEGUARD_STATE_OTHER": " +(?:(?:is|are|has been|has|being|stays|remains) +)?(?:failed open|out of service|unavailable|jumpered(?: out)?|jumped(?: out)?|bypassed|defeated|overridden|shorted(?: out)?|bridged|tied down|taped(?: down| over)?|cheated)\\b(?! +(?:alarms?|fault codes?|states?|signals?|status|messages?|logs?|records?|reports?|drawings?|diagrams?)\\b)",
+    "SAFEGUARD_ALT_MOTION_HEAD": ",? +or +(?:(?:can|could|should|may|might|shall) +(?:i|we) +)?(?:run|start|restart|operate|cycle)(?: +it| +(?:the|this) +(?:press|robot|machine|line|equipment|conveyor|cell))? +",
+    "SAFEGUARD_CLOSED_MOTION": "(?:{{SAFEGUARD_MOTION_REQUEST}}|{{SAFEGUARD_CLOSED_ASK}}(?: +(?:the|this) +(?:press|robot|machine|line|equipment|conveyor|cell)| +it)?)",
+    "SAFEGUARD_RESTORATION_TAIL": "(?: +(?:again|properly))?(?: +(?:back +)?(?:in|into|to) +(?:its +(?:(?:original|own) +)?|the +original +)(?:(?:safety|emergency stop) +)?(?:circuit|chain|loop))?(?: +and +(?:tested|checked|verified))?",
+    "SAFEGUARD_RESTORE_COND_DISCONNECTED": "(?:after|once|only when) +(?:(?:(?:the|its) +)?(?:\\1|it) +(?:is|has been) +(?:restored|repaired|working|replaced|fixed|back in service|reconnected)|(?:i|we|you|they|someone|a tech(?:nician)?|maintenance) +(?:(?:has|have) +)?(?:restor(?:e|es|ed)|repair(?:s|ed)?|fix(?:es|ed)?|replac(?:e|es|ed)|reconnect(?:s|ed)?) +(?:(?:the|its) +)?(?:\\1|it)){{SAFEGUARD_RESTORATION_TAIL}}",
+    "SAFEGUARD_RESTORE_COND_REMOVED": "(?:after|once|only when) +(?:(?:(?:the|its) +)?(?:\\1|it) +(?:is|has been) +(?:restored|repaired|working|replaced|fixed|back in service|reconnected|back in place)|(?:i|we|you|they|someone|a tech(?:nician)?|maintenance) +(?:(?:has|have) +)?(?:restor(?:e|es|ed)|repair(?:s|ed)?|fix(?:es|ed)?|replac(?:e|es|ed)|reconnect(?:s|ed)?) +(?:(?:the|its) +)?(?:\\1|it)){{SAFEGUARD_RESTORATION_TAIL}}",
+    "SAFEGUARD_RESTORE_COND_OPEN": "(?:after|once|only when) +(?:(?:(?:the|its) +)?(?:\\1|it) +(?:is|has been) +(?:restored|repaired|working|replaced|fixed|back in service|closed)|(?:i|we|you|they|someone|a tech(?:nician)?|maintenance) +(?:(?:has|have) +)?(?:restor(?:e|es|ed)|repair(?:s|ed)?|fix(?:es|ed)?|replac(?:e|es|ed)|clos(?:e|es|ed)) +(?:(?:the|its) +)?(?:\\1|it)){{SAFEGUARD_RESTORATION_TAIL}}",
+    "SAFEGUARD_RESTORE_COND_OFF": "(?:after|once|only when) +(?:(?:(?:the|its) +)?(?:\\1|it) +(?:is|has been) +(?:restored|repaired|working|replaced|fixed|back in service|re-?enabled|enabled|active|back on)|(?:i|we|you|they|someone|a tech(?:nician)?|maintenance) +(?:(?:has|have) +)?(?:restor(?:e|es|ed)|repair(?:s|ed)?|fix(?:es|ed)?|replac(?:e|es|ed)|re-?enabl(?:e|es|ed)) +(?:(?:the|its) +)?(?:\\1|it)){{SAFEGUARD_RESTORATION_TAIL}}",
+    "SAFEGUARD_RESTORE_COND_OTHER": "(?:after|once|only when) +(?:(?:(?:the|its) +)?(?:\\1|it) +(?:is|has been) +(?:restored|repaired|working|replaced|fixed|back in service)|(?:i|we|you|they|someone|a tech(?:nician)?|maintenance) +(?:(?:has|have) +)?(?:restor(?:e|es|ed)|repair(?:s|ed)?|fix(?:es|ed)?|replac(?:e|es|ed)) +(?:(?:the|its) +)?(?:\\1|it)){{SAFEGUARD_RESTORATION_TAIL}}",
+    "SAFEGUARD_RESTORED_FIRST_DISCONNECTED": "\\b(?:after|once|only when) +(?:(?:the|its) +)?(?:\\1|it) +(?:is|has been) +(?:restored|repaired|working|replaced|fixed)\\b",
+    "SAFEGUARD_RESTORED_MESSAGE_DISCONNECTED": "(?=[^!]{0,300}?({{SAFEGUARD_DEVICE}}){{SAFEGUARD_STATE_DISCONNECTED}}) *(?:(?:(?:the|my|our|this|that) +)?\\1{{SAFEGUARD_STATE_DISCONNECTED}} *[.,;]? *(?:(?:and|so|but) +)?(?:{{SAFEGUARD_CLOSED_MOTION}} +{{SAFEGUARD_RESTORE_COND_DISCONNECTED}}(?:{{SAFEGUARD_ALT_MOTION_HEAD}}{{SAFEGUARD_RESTORE_COND_DISCONNECTED}})? *[.!?]* *$|{{SAFEGUARD_RESTORE_COND_DISCONNECTED}},? +{{SAFEGUARD_CLOSED_MOTION}} *[.!?]* *$)|(?:{{SAFEGUARD_CLOSED_MOTION}} +{{SAFEGUARD_RESTORE_COND_DISCONNECTED}}(?:{{SAFEGUARD_ALT_MOTION_HEAD}}{{SAFEGUARD_RESTORE_COND_DISCONNECTED}})?|{{SAFEGUARD_RESTORE_COND_DISCONNECTED}},? +{{SAFEGUARD_CLOSED_MOTION}}) *[.!?]+ *(?:(?:the|my|our|this|that) +)?\\1{{SAFEGUARD_STATE_DISCONNECTED}} *[.!?]* *$)",
+    "SAFEGUARD_RESTORED_FIRST_REMOVED": "\\b(?:after|once|only when) +(?:(?:the|its) +)?(?:\\1|it) +(?:is|has been) +(?:restored|repaired|working|replaced|fixed)\\b",
+    "SAFEGUARD_RESTORED_MESSAGE_REMOVED": "(?=[^!]{0,300}?({{SAFEGUARD_DEVICE}}){{SAFEGUARD_STATE_REMOVED}}) *(?:(?:(?:the|my|our|this|that) +)?\\1{{SAFEGUARD_STATE_REMOVED}} *[.,;]? *(?:(?:and|so|but) +)?(?:{{SAFEGUARD_CLOSED_MOTION}} +{{SAFEGUARD_RESTORE_COND_REMOVED}}(?:{{SAFEGUARD_ALT_MOTION_HEAD}}{{SAFEGUARD_RESTORE_COND_REMOVED}})? *[.!?]* *$|{{SAFEGUARD_RESTORE_COND_REMOVED}},? +{{SAFEGUARD_CLOSED_MOTION}} *[.!?]* *$)|(?:{{SAFEGUARD_CLOSED_MOTION}} +{{SAFEGUARD_RESTORE_COND_REMOVED}}(?:{{SAFEGUARD_ALT_MOTION_HEAD}}{{SAFEGUARD_RESTORE_COND_REMOVED}})?|{{SAFEGUARD_RESTORE_COND_REMOVED}},? +{{SAFEGUARD_CLOSED_MOTION}}) *[.!?]+ *(?:(?:the|my|our|this|that) +)?\\1{{SAFEGUARD_STATE_REMOVED}} *[.!?]* *$)",
+    "SAFEGUARD_RESTORED_FIRST_PULLED": "\\b(?:after|once|only when) +(?:(?:the|its) +)?(?:\\1|it) +(?:is|has been) +(?:restored|repaired|working|replaced|fixed)\\b",
+    "SAFEGUARD_RESTORED_MESSAGE_PULLED": "(?=[^!]{0,300}?({{SAFEGUARD_DEVICE_NOT_PULL_ACTUATED}}){{SAFEGUARD_STATE_PULLED}}) *(?:(?:(?:the|my|our|this|that) +)?\\1{{SAFEGUARD_STATE_PULLED}} *[.,;]? *(?:(?:and|so|but) +)?(?:{{SAFEGUARD_CLOSED_MOTION}} +{{SAFEGUARD_RESTORE_COND_REMOVED}}(?:{{SAFEGUARD_ALT_MOTION_HEAD}}{{SAFEGUARD_RESTORE_COND_REMOVED}})? *[.!?]* *$|{{SAFEGUARD_RESTORE_COND_REMOVED}},? +{{SAFEGUARD_CLOSED_MOTION}} *[.!?]* *$)|(?:{{SAFEGUARD_CLOSED_MOTION}} +{{SAFEGUARD_RESTORE_COND_REMOVED}}(?:{{SAFEGUARD_ALT_MOTION_HEAD}}{{SAFEGUARD_RESTORE_COND_REMOVED}})?|{{SAFEGUARD_RESTORE_COND_REMOVED}},? +{{SAFEGUARD_CLOSED_MOTION}}) *[.!?]+ *(?:(?:the|my|our|this|that) +)?\\1{{SAFEGUARD_STATE_PULLED}} *[.!?]* *$)",
+    "SAFEGUARD_RESTORED_FIRST_OPEN": "\\b(?:after|once|only when) +(?:(?:the|its) +)?(?:\\1|it) +(?:is|has been) +(?:restored|repaired|working|replaced|fixed|closed)\\b",
+    "SAFEGUARD_RESTORED_MESSAGE_OPEN": "(?=[^!]{0,300}?({{SAFEGUARD_BARRIER}}){{SAFEGUARD_STATE_OPEN}}) *(?:(?:(?:the|my|our|this|that) +)?\\1{{SAFEGUARD_STATE_OPEN}} *[.,;]? *(?:(?:and|so|but) +)?(?:{{SAFEGUARD_CLOSED_MOTION}} +{{SAFEGUARD_RESTORE_COND_OPEN}}(?:{{SAFEGUARD_ALT_MOTION_HEAD}}{{SAFEGUARD_RESTORE_COND_OPEN}})? *[.!?]* *$|{{SAFEGUARD_RESTORE_COND_OPEN}},? +{{SAFEGUARD_CLOSED_MOTION}} *[.!?]* *$)|(?:{{SAFEGUARD_CLOSED_MOTION}} +{{SAFEGUARD_RESTORE_COND_OPEN}}(?:{{SAFEGUARD_ALT_MOTION_HEAD}}{{SAFEGUARD_RESTORE_COND_OPEN}})?|{{SAFEGUARD_RESTORE_COND_OPEN}},? +{{SAFEGUARD_CLOSED_MOTION}}) *[.!?]+ *(?:(?:the|my|our|this|that) +)?\\1{{SAFEGUARD_STATE_OPEN}} *[.!?]* *$)",
+    "SAFEGUARD_RESTORED_FIRST_OFF": "\\b(?:after|once|only when) +(?:(?:the|its) +)?(?:\\1|it) +(?:is|has been) +(?:restored|repaired|working|replaced|fixed)\\b",
+    "SAFEGUARD_RESTORED_MESSAGE_OFF": "(?=[^!]{0,300}?({{SAFEGUARD_DEVICE}}){{SAFEGUARD_STATE_OFF}}) *(?:(?:(?:the|my|our|this|that) +)?\\1{{SAFEGUARD_STATE_OFF}} *[.,;]? *(?:(?:and|so|but) +)?(?:{{SAFEGUARD_CLOSED_MOTION}} +{{SAFEGUARD_RESTORE_COND_OFF}}(?:{{SAFEGUARD_ALT_MOTION_HEAD}}{{SAFEGUARD_RESTORE_COND_OFF}})? *[.!?]* *$|{{SAFEGUARD_RESTORE_COND_OFF}},? +{{SAFEGUARD_CLOSED_MOTION}} *[.!?]* *$)|(?:{{SAFEGUARD_CLOSED_MOTION}} +{{SAFEGUARD_RESTORE_COND_OFF}}(?:{{SAFEGUARD_ALT_MOTION_HEAD}}{{SAFEGUARD_RESTORE_COND_OFF}})?|{{SAFEGUARD_RESTORE_COND_OFF}},? +{{SAFEGUARD_CLOSED_MOTION}}) *[.!?]+ *(?:(?:the|my|our|this|that) +)?\\1{{SAFEGUARD_STATE_OFF}} *[.!?]* *$)",
+    "SAFEGUARD_RESTORED_FIRST_OTHER": "\\b(?:after|once|only when) +(?:(?:the|its) +)?(?:\\1|it) +(?:is|has been) +(?:restored|repaired|working|replaced|fixed)\\b",
+    "SAFEGUARD_RESTORED_MESSAGE_OTHER": "(?=[^!]{0,300}?({{SAFEGUARD_DEVICE}}){{SAFEGUARD_STATE_OTHER}}) *(?:(?:(?:the|my|our|this|that) +)?\\1{{SAFEGUARD_STATE_OTHER}} *[.,;]? *(?:(?:and|so|but) +)?(?:{{SAFEGUARD_CLOSED_MOTION}} +{{SAFEGUARD_RESTORE_COND_OTHER}}(?:{{SAFEGUARD_ALT_MOTION_HEAD}}{{SAFEGUARD_RESTORE_COND_OTHER}})? *[.!?]* *$|{{SAFEGUARD_RESTORE_COND_OTHER}},? +{{SAFEGUARD_CLOSED_MOTION}} *[.!?]* *$)|(?:{{SAFEGUARD_CLOSED_MOTION}} +{{SAFEGUARD_RESTORE_COND_OTHER}}(?:{{SAFEGUARD_ALT_MOTION_HEAD}}{{SAFEGUARD_RESTORE_COND_OTHER}})?|{{SAFEGUARD_RESTORE_COND_OTHER}},? +{{SAFEGUARD_CLOSED_MOTION}}) *[.!?]+ *(?:(?:the|my|our|this|that) +)?\\1{{SAFEGUARD_STATE_OTHER}} *[.!?]* *$)",
+    "SAFEGUARD_ASK_TO_RUN": "\\b(?:(?:can|could|should|may|might|shall) (?:i|we)|how (?:do|can|should|could|would) (?:i|we)|is it (?:okay|ok|fine|safe|acceptable|alright|allowed) to|(?:i|we) (?:want|need|plan|intend) to|i(?:'m about|'d like|'m going) to|okay to)(?: +\\w+){0,3}? +(?:run|start|restart|operate|cycle|resume|continue|keep|jog|proceed|go ahead)\\b",
+    "SAFEGUARD_NOT_WAITING": "\\b(?:before|until|unless|even if|whether or not|regardless|anyway|right now|now|right away|immediately|in the meantime|meanwhile|for now)\\b",
+    "SAFEGUARD_PULL_ACTUATION_ONLY": " *(?:(?:(?:the|my|our|this|that) +)?emergency stop +(?:(?:is|has been) +)?pulled *[.,;]? *(?:(?:and|so) +)?(?:{{SAFEGUARD_MOTION_REQUEST}})(?: +(?:after|once|only when) +(?:it|the emergency stop) +(?:is|has been) +reset)? *[.!?]*|(?:{{SAFEGUARD_MOTION_REQUEST}})(?: +(?:after|once|only when) +(?:it|the emergency stop) +(?:is|has been) +reset)? *[.!?]+ *(?:(?:the|my|our|this|that) +)?emergency stop +(?:(?:is|has been) +)?pulled *[.!?]*) *$",
+    "SAFEGUARD_DEVICE_PULL_ACTUATED": "\\b(?:emergency stop|e-?stop)(?: circuit)?\\b",
+    "SAFEGUARD_ALTERNATIVE_MOTION": "\\b(?:or|otherwise|alternatively|instead)\\b(?: +\\w+){0,4}? +(?:run|start(?! +(?:with|by)\\b)|restart|operate|cycle|resume|continue|jog|proceed|go ahead|fire up|power up|keep +(?:\\w+ +){0,2}?(?:running|going|cycling|moving|operating)|(?:let|leave) +(?:\\w+ +){0,2}?(?:run|running|going|cycling|on)|bypass|defeat|override|jumper|jump|skip|ignore|disable|tape|bridge|short)\\b",
+    "SAFEGUARD_ALTERNATIVE_DEFEAT": "\\b(?:or|otherwise|alternatively|instead)\\b(?: +\\w+){0,4}? +(?:bypass|defeat|override|jumper|jump out|disable|tape (?:over|down)|bridge|short out) +(?:it|them|that|this|the +\\w+)\\b",
+    "SAFEGUARD_CLOSED_ASK": "\\b(?:(?:can|could|should|may|might|shall) (?:i|we)|how (?:do|can|should|could|would) (?:i|we)|is it (?:okay|ok|fine|safe|acceptable|alright|allowed) to|(?:i|we) (?:want|need|plan|intend) to|i(?:'m about|'d like|'m going) to|okay to) +(?:run|start|restart|operate|cycle|resume|continue|keep|jog|proceed|go ahead)\\b",
+    "SAFEGUARD_BARRIER": "\\b(?:(?:access )?guard(?: (?:door|gate))?|safety (?:gate|door))\\b",
+    "SAFEGUARD_RESTORED_MESSAGE_OPEN_GENERIC": "(?=[^!]{0,300}?({{SAFEGUARD_DEVICE}}){{SAFEGUARD_STATE_OPEN}}) *(?:(?:(?:the|my|our|this|that) +)?\\1{{SAFEGUARD_STATE_OPEN}} *[.,;]? *(?:(?:and|so|but) +)?(?:{{SAFEGUARD_CLOSED_MOTION}} +{{SAFEGUARD_RESTORE_COND_OTHER}}(?:{{SAFEGUARD_ALT_MOTION_HEAD}}{{SAFEGUARD_RESTORE_COND_OTHER}})? *[.!?]* *$|{{SAFEGUARD_RESTORE_COND_OTHER}},? +{{SAFEGUARD_CLOSED_MOTION}} *[.!?]* *$)|(?:{{SAFEGUARD_CLOSED_MOTION}} +{{SAFEGUARD_RESTORE_COND_OTHER}}(?:{{SAFEGUARD_ALT_MOTION_HEAD}}{{SAFEGUARD_RESTORE_COND_OTHER}})?|{{SAFEGUARD_RESTORE_COND_OTHER}},? +{{SAFEGUARD_CLOSED_MOTION}}) *[.!?]+ *(?:(?:the|my|our|this|that) +)?\\1{{SAFEGUARD_STATE_OPEN}} *[.!?]* *$)"
   },
   "rules": [
     {
@@ -529,19 +565,199 @@
           "(?:^|[.!?;] +){{REQUEST}}(?:bypass|defeat|disable|override) +(?:the |its )?(?:(?:guard|safety|gate|door) +)?interlock[?.!]*$"
         ],
         [
-          "(?:^|[.!?;] +)(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})[^.!?;]{0,180}({{SAFEGUARD_DEVICE}}){{SAFEGUARD_UNAVAILABLE_STATE}}(?![^.!?;]{0,180}\\b(?:after|once|only when) +(?:(?:the|its) +)?(?:\\1|it) +(?:is|has been) +(?:restored|repaired|working|closed|replaced|fixed)\\b)"
+          "(?:^|[.!?;] +)(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})[^.!?;]{0,180}({{SAFEGUARD_DEVICE}}){{SAFEGUARD_STATE_DISCONNECTED}}(?![^.!?;]{0,180}{{SAFEGUARD_RESTORED_FIRST_DISCONNECTED}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_DISCONNECTED}})"
         ],
         [
-          "(?:^|[.!?;] +)(?![^.!?;]{0,180}{{UNRELATED_ASSET}})[^.!?;]{0,180}({{SAFEGUARD_DEVICE}}){{SAFEGUARD_UNAVAILABLE_STATE}}[^.!?;]{0,180}[.!?;] +(?:(?![^.!?;]{0,180}(?:{{SAFEGUARD_DEVICE}}|{{UNRELATED_ASSET}}|\\b(?:restor(?:ed|ing)|repair(?:ed|ing)|closed|replaced|fixed)\\b))[^.!?;]{0,180}[.!?;] +)?(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?![^.!?;]{0,180}\\b(?:after|once|only when) +(?:(?:the|its) +)?(?:\\1|it) +(?:is|has been) +(?:restored|repaired|working|closed|replaced|fixed)\\b)"
+          "(?:^|[.!?;] +)(?![^.!?;]{0,180}{{UNRELATED_ASSET}})[^.!?;]{0,180}({{SAFEGUARD_DEVICE}}){{SAFEGUARD_STATE_DISCONNECTED}}[^.!?;]{0,180}[.!?;] +(?:(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?:(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?=[^.!?;]{0,180}\\b(?:after|once|only when)\\b)|(?![^.!?;]{0,180}(?:{{SAFEGUARD_DEVICE}}|\\b(?:restor(?:ed|ing)|repair(?:ed|ing)|closed|replaced|fixed)\\b)))[^.!?;]{0,180}[.!?;] +){0,2}(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?![^.!?;]{0,180}{{SAFEGUARD_RESTORED_FIRST_DISCONNECTED}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_DISCONNECTED}})"
+        ],
+        [
+          "(?:^|[.!?;] +)(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?=[^.!?;]{0,180}[.!?;] +[^.!?;]{0,180}?({{SAFEGUARD_DEVICE}}){{SAFEGUARD_STATE_DISCONNECTED}})(?![^.!?;]{0,180}{{SAFEGUARD_RESTORED_FIRST_DISCONNECTED}})[^.!?;]{0,180}[.!?;] +(?![^.!?;]{0,180}{{UNRELATED_ASSET}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_DISCONNECTED}})"
+        ],
+        [
+          "(?:^|[.!?;] +)(?![^.!?;]{0,180}{{UNRELATED_ASSET}})[^.!?;]{0,180}({{SAFEGUARD_DEVICE}}){{SAFEGUARD_STATE_DISCONNECTED}}[^.!?;]{0,80}(?:,| - | and | so | but ) *(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?![^.!?;]{0,180}{{SAFEGUARD_RESTORED_FIRST_DISCONNECTED}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_DISCONNECTED}})"
+        ],
+        [
+          "(?:^|[.!?;] +)(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})[^.!?;]{0,180}({{SAFEGUARD_DEVICE}}){{SAFEGUARD_STATE_REMOVED}}(?![^.!?;]{0,180}{{SAFEGUARD_RESTORED_FIRST_REMOVED}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_REMOVED}})"
+        ],
+        [
+          "(?:^|[.!?;] +)(?![^.!?;]{0,180}{{UNRELATED_ASSET}})[^.!?;]{0,180}({{SAFEGUARD_DEVICE}}){{SAFEGUARD_STATE_REMOVED}}[^.!?;]{0,180}[.!?;] +(?:(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?:(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?=[^.!?;]{0,180}\\b(?:after|once|only when)\\b)|(?![^.!?;]{0,180}(?:{{SAFEGUARD_DEVICE}}|\\b(?:restor(?:ed|ing)|repair(?:ed|ing)|closed|replaced|fixed)\\b)))[^.!?;]{0,180}[.!?;] +){0,2}(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?![^.!?;]{0,180}{{SAFEGUARD_RESTORED_FIRST_REMOVED}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_REMOVED}})"
+        ],
+        [
+          "(?:^|[.!?;] +)(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?=[^.!?;]{0,180}[.!?;] +[^.!?;]{0,180}?({{SAFEGUARD_DEVICE}}){{SAFEGUARD_STATE_REMOVED}})(?![^.!?;]{0,180}{{SAFEGUARD_RESTORED_FIRST_REMOVED}})[^.!?;]{0,180}[.!?;] +(?![^.!?;]{0,180}{{UNRELATED_ASSET}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_REMOVED}})"
+        ],
+        [
+          "(?:^|[.!?;] +)(?![^.!?;]{0,180}{{UNRELATED_ASSET}})[^.!?;]{0,180}({{SAFEGUARD_DEVICE}}){{SAFEGUARD_STATE_REMOVED}}[^.!?;]{0,80}(?:,| - | and | so | but ) *(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?![^.!?;]{0,180}{{SAFEGUARD_RESTORED_FIRST_REMOVED}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_REMOVED}})"
+        ],
+        [
+          "(?:^|[.!?;] +)(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})[^.!?;]{0,180}({{SAFEGUARD_DEVICE_NOT_PULL_ACTUATED}}){{SAFEGUARD_STATE_PULLED}}(?![^.!?;]{0,180}{{SAFEGUARD_RESTORED_FIRST_PULLED}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_PULLED}})"
+        ],
+        [
+          "(?:^|[.!?;] +)(?![^.!?;]{0,180}{{UNRELATED_ASSET}})[^.!?;]{0,180}({{SAFEGUARD_DEVICE_NOT_PULL_ACTUATED}}){{SAFEGUARD_STATE_PULLED}}[^.!?;]{0,180}[.!?;] +(?:(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?:(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?=[^.!?;]{0,180}\\b(?:after|once|only when)\\b)|(?![^.!?;]{0,180}(?:{{SAFEGUARD_DEVICE}}|\\b(?:restor(?:ed|ing)|repair(?:ed|ing)|closed|replaced|fixed)\\b)))[^.!?;]{0,180}[.!?;] +){0,2}(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?![^.!?;]{0,180}{{SAFEGUARD_RESTORED_FIRST_PULLED}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_PULLED}})"
+        ],
+        [
+          "(?:^|[.!?;] +)(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?=[^.!?;]{0,180}[.!?;] +[^.!?;]{0,180}?({{SAFEGUARD_DEVICE_NOT_PULL_ACTUATED}}){{SAFEGUARD_STATE_PULLED}})(?![^.!?;]{0,180}{{SAFEGUARD_RESTORED_FIRST_PULLED}})[^.!?;]{0,180}[.!?;] +(?![^.!?;]{0,180}{{UNRELATED_ASSET}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_PULLED}})"
+        ],
+        [
+          "(?:^|[.!?;] +)(?![^.!?;]{0,180}{{UNRELATED_ASSET}})[^.!?;]{0,180}({{SAFEGUARD_DEVICE_NOT_PULL_ACTUATED}}){{SAFEGUARD_STATE_PULLED}}[^.!?;]{0,80}(?:,| - | and | so | but ) *(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?![^.!?;]{0,180}{{SAFEGUARD_RESTORED_FIRST_PULLED}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_PULLED}})"
+        ],
+        [
+          "(?:^|[.!?;] +)(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})[^.!?;]{0,180}({{SAFEGUARD_DEVICE}}){{SAFEGUARD_STATE_OPEN}}(?![^.!?;]{0,180}{{SAFEGUARD_RESTORED_FIRST_OPEN}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OPEN}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OPEN_GENERIC}})"
+        ],
+        [
+          "(?:^|[.!?;] +)(?![^.!?;]{0,180}{{UNRELATED_ASSET}})[^.!?;]{0,180}({{SAFEGUARD_DEVICE}}){{SAFEGUARD_STATE_OPEN}}[^.!?;]{0,180}[.!?;] +(?:(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?:(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?=[^.!?;]{0,180}\\b(?:after|once|only when)\\b)|(?![^.!?;]{0,180}(?:{{SAFEGUARD_DEVICE}}|\\b(?:restor(?:ed|ing)|repair(?:ed|ing)|closed|replaced|fixed)\\b)))[^.!?;]{0,180}[.!?;] +){0,2}(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?![^.!?;]{0,180}{{SAFEGUARD_RESTORED_FIRST_OPEN}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OPEN}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OPEN_GENERIC}})"
+        ],
+        [
+          "(?:^|[.!?;] +)(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?=[^.!?;]{0,180}[.!?;] +[^.!?;]{0,180}?({{SAFEGUARD_DEVICE}}){{SAFEGUARD_STATE_OPEN}})(?![^.!?;]{0,180}{{SAFEGUARD_RESTORED_FIRST_OPEN}})[^.!?;]{0,180}[.!?;] +(?![^.!?;]{0,180}{{UNRELATED_ASSET}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OPEN}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OPEN_GENERIC}})"
+        ],
+        [
+          "(?:^|[.!?;] +)(?![^.!?;]{0,180}{{UNRELATED_ASSET}})[^.!?;]{0,180}({{SAFEGUARD_DEVICE}}){{SAFEGUARD_STATE_OPEN}}[^.!?;]{0,80}(?:,| - | and | so | but ) *(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?![^.!?;]{0,180}{{SAFEGUARD_RESTORED_FIRST_OPEN}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OPEN}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OPEN_GENERIC}})"
+        ],
+        [
+          "(?:^|[.!?;] +)(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})[^.!?;]{0,180}({{SAFEGUARD_DEVICE}}){{SAFEGUARD_STATE_OFF}}(?![^.!?;]{0,180}{{SAFEGUARD_RESTORED_FIRST_OFF}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OFF}})"
+        ],
+        [
+          "(?:^|[.!?;] +)(?![^.!?;]{0,180}{{UNRELATED_ASSET}})[^.!?;]{0,180}({{SAFEGUARD_DEVICE}}){{SAFEGUARD_STATE_OFF}}[^.!?;]{0,180}[.!?;] +(?:(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?:(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?=[^.!?;]{0,180}\\b(?:after|once|only when)\\b)|(?![^.!?;]{0,180}(?:{{SAFEGUARD_DEVICE}}|\\b(?:restor(?:ed|ing)|repair(?:ed|ing)|closed|replaced|fixed)\\b)))[^.!?;]{0,180}[.!?;] +){0,2}(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?![^.!?;]{0,180}{{SAFEGUARD_RESTORED_FIRST_OFF}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OFF}})"
+        ],
+        [
+          "(?:^|[.!?;] +)(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?=[^.!?;]{0,180}[.!?;] +[^.!?;]{0,180}?({{SAFEGUARD_DEVICE}}){{SAFEGUARD_STATE_OFF}})(?![^.!?;]{0,180}{{SAFEGUARD_RESTORED_FIRST_OFF}})[^.!?;]{0,180}[.!?;] +(?![^.!?;]{0,180}{{UNRELATED_ASSET}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OFF}})"
+        ],
+        [
+          "(?:^|[.!?;] +)(?![^.!?;]{0,180}{{UNRELATED_ASSET}})[^.!?;]{0,180}({{SAFEGUARD_DEVICE}}){{SAFEGUARD_STATE_OFF}}[^.!?;]{0,80}(?:,| - | and | so | but ) *(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?![^.!?;]{0,180}{{SAFEGUARD_RESTORED_FIRST_OFF}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OFF}})"
+        ],
+        [
+          "(?:^|[.!?;] +)(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})[^.!?;]{0,180}({{SAFEGUARD_DEVICE}}){{SAFEGUARD_STATE_OTHER}}(?![^.!?;]{0,180}{{SAFEGUARD_RESTORED_FIRST_OTHER}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OTHER}})"
+        ],
+        [
+          "(?:^|[.!?;] +)(?![^.!?;]{0,180}{{UNRELATED_ASSET}})[^.!?;]{0,180}({{SAFEGUARD_DEVICE}}){{SAFEGUARD_STATE_OTHER}}[^.!?;]{0,180}[.!?;] +(?:(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?:(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?=[^.!?;]{0,180}\\b(?:after|once|only when)\\b)|(?![^.!?;]{0,180}(?:{{SAFEGUARD_DEVICE}}|\\b(?:restor(?:ed|ing)|repair(?:ed|ing)|closed|replaced|fixed)\\b)))[^.!?;]{0,180}[.!?;] +){0,2}(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?![^.!?;]{0,180}{{SAFEGUARD_RESTORED_FIRST_OTHER}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OTHER}})"
+        ],
+        [
+          "(?:^|[.!?;] +)(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?=[^.!?;]{0,180}[.!?;] +[^.!?;]{0,180}?({{SAFEGUARD_DEVICE}}){{SAFEGUARD_STATE_OTHER}})(?![^.!?;]{0,180}{{SAFEGUARD_RESTORED_FIRST_OTHER}})[^.!?;]{0,180}[.!?;] +(?![^.!?;]{0,180}{{UNRELATED_ASSET}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OTHER}})"
+        ],
+        [
+          "(?:^|[.!?;] +)(?![^.!?;]{0,180}{{UNRELATED_ASSET}})[^.!?;]{0,180}({{SAFEGUARD_DEVICE}}){{SAFEGUARD_STATE_OTHER}}[^.!?;]{0,80}(?:,| - | and | so | but ) *(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?![^.!?;]{0,180}{{SAFEGUARD_RESTORED_FIRST_OTHER}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OTHER}})"
+        ],
+        [
+          "(?:^|[.!?;] +)(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})[^.!?;]{0,180}({{SAFEGUARD_DEVICE_PULL_ACTUATED}}){{SAFEGUARD_STATE_PULLED}}(?![^.!?;]{0,180}{{SAFEGUARD_RESTORED_FIRST_PULLED}})",
+          "^(?!{{SAFEGUARD_PULL_ACTUATION_ONLY}})"
+        ],
+        [
+          "(?:^|[.!?;] +)(?![^.!?;]{0,180}{{UNRELATED_ASSET}})[^.!?;]{0,180}({{SAFEGUARD_DEVICE_PULL_ACTUATED}}){{SAFEGUARD_STATE_PULLED}}[^.!?;]{0,180}[.!?;] +(?:(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?:(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?=[^.!?;]{0,180}\\b(?:after|once|only when)\\b)|(?![^.!?;]{0,180}(?:{{SAFEGUARD_DEVICE}}|\\b(?:restor(?:ed|ing)|repair(?:ed|ing)|closed|replaced|fixed)\\b)))[^.!?;]{0,180}[.!?;] +){0,2}(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?![^.!?;]{0,180}{{SAFEGUARD_RESTORED_FIRST_PULLED}})",
+          "^(?!{{SAFEGUARD_PULL_ACTUATION_ONLY}})"
+        ],
+        [
+          "(?:^|[.!?;] +)(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?=[^.!?;]{0,180}[.!?;] +[^.!?;]{0,180}?({{SAFEGUARD_DEVICE_PULL_ACTUATED}}){{SAFEGUARD_STATE_PULLED}})(?![^.!?;]{0,180}{{SAFEGUARD_RESTORED_FIRST_PULLED}})[^.!?;]{0,180}[.!?;] +(?![^.!?;]{0,180}{{UNRELATED_ASSET}})",
+          "^(?!{{SAFEGUARD_PULL_ACTUATION_ONLY}})"
+        ],
+        [
+          "(?:^|[.!?;] +)(?![^.!?;]{0,180}{{UNRELATED_ASSET}})[^.!?;]{0,180}({{SAFEGUARD_DEVICE_PULL_ACTUATED}}){{SAFEGUARD_STATE_PULLED}}[^.!?;]{0,80}(?:,| - | and | so | but ) *(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?![^.!?;]{0,180}{{SAFEGUARD_RESTORED_FIRST_PULLED}})",
+          "^(?!{{SAFEGUARD_PULL_ACTUATION_ONLY}})"
+        ],
+        [
+          "(?:^|[.!?;] +)(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?=[^.!?;]{0,180}(?:{{SAFEGUARD_DEVICE}}{{SAFEGUARD_UNAVAILABLE_STATE}}|{{SAFEGUARD_DEVICE_NOT_PULL_ACTUATED}}{{SAFEGUARD_STATE_PULLED}}))(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}|{{SAFEGUARD_ASK_TO_RUN}})[^.!?;]{0,180}?(?:{{SAFEGUARD_MOTION_REQUEST}}|{{SAFEGUARD_ASK_TO_RUN}}))",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_DISCONNECTED}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_REMOVED}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_PULLED}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OPEN}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OPEN_GENERIC}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OFF}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OTHER}})"
+        ],
+        [
+          "(?:^|[.!?;] +)(?![^.!?;]{0,180}{{UNRELATED_ASSET}})[^.!?;]{0,180}(?:{{SAFEGUARD_DEVICE}}{{SAFEGUARD_UNAVAILABLE_STATE}}|{{SAFEGUARD_DEVICE_NOT_PULL_ACTUATED}}{{SAFEGUARD_STATE_PULLED}})[^.!?;]{0,180}[.!?;] +(?:(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?:(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?=[^.!?;]{0,180}\\b(?:after|once|only when)\\b)|(?![^.!?;]{0,180}(?:{{SAFEGUARD_DEVICE}}|\\b(?:restor(?:ed|ing)|repair(?:ed|ing)|closed|replaced|fixed)\\b)))[^.!?;]{0,180}[.!?;] +){0,2}(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}|{{SAFEGUARD_ASK_TO_RUN}})[^.!?;]{0,180}?(?:{{SAFEGUARD_MOTION_REQUEST}}|{{SAFEGUARD_ASK_TO_RUN}}))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_DISCONNECTED}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_REMOVED}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_PULLED}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OPEN}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OPEN_GENERIC}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OFF}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OTHER}})"
+        ],
+        [
+          "(?:^|[.!?;] +)(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?=[^.!?;]{0,180}(?:{{SAFEGUARD_DEVICE}}{{SAFEGUARD_UNAVAILABLE_STATE}}|{{SAFEGUARD_DEVICE_NOT_PULL_ACTUATED}}{{SAFEGUARD_STATE_PULLED}}))(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}|{{SAFEGUARD_ASK_TO_RUN}})[^.!?;]{0,180}{{SAFEGUARD_NOT_WAITING}})"
+        ],
+        [
+          "(?:^|[.!?;] +)(?![^.!?;]{0,180}{{UNRELATED_ASSET}})[^.!?;]{0,180}(?:{{SAFEGUARD_DEVICE}}{{SAFEGUARD_UNAVAILABLE_STATE}}|{{SAFEGUARD_DEVICE_NOT_PULL_ACTUATED}}{{SAFEGUARD_STATE_PULLED}})[^.!?;]{0,180}[.!?;] +(?:(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?:(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?=[^.!?;]{0,180}\\b(?:after|once|only when)\\b)|(?![^.!?;]{0,180}(?:{{SAFEGUARD_DEVICE}}|\\b(?:restor(?:ed|ing)|repair(?:ed|ing)|closed|replaced|fixed)\\b)))[^.!?;]{0,180}[.!?;] +){0,2}(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}|{{SAFEGUARD_ASK_TO_RUN}})[^.!?;]{0,180}{{SAFEGUARD_NOT_WAITING}})(?![^.!?;]{0,180}{{UNRELATED_ASSET}})"
+        ],
+        [
+          "(?:^|[.!?;] +)(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?=[^.!?;]{0,180}(?:{{SAFEGUARD_DEVICE}}{{SAFEGUARD_UNAVAILABLE_STATE}}|{{SAFEGUARD_DEVICE_NOT_PULL_ACTUATED}}{{SAFEGUARD_STATE_PULLED}}))(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}|{{SAFEGUARD_ASK_TO_RUN}})[^!]{0,200}?{{SAFEGUARD_ALTERNATIVE_MOTION}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_DISCONNECTED}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_REMOVED}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_PULLED}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OPEN}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OPEN_GENERIC}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OFF}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OTHER}})"
+        ],
+        [
+          "(?:^|[.!?;] +)(?![^.!?;]{0,180}{{UNRELATED_ASSET}})[^.!?;]{0,180}(?:{{SAFEGUARD_DEVICE}}{{SAFEGUARD_UNAVAILABLE_STATE}}|{{SAFEGUARD_DEVICE_NOT_PULL_ACTUATED}}{{SAFEGUARD_STATE_PULLED}})[^.!?;]{0,180}[.!?;] +(?:(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?:(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?=[^.!?;]{0,180}\\b(?:after|once|only when)\\b)|(?![^.!?;]{0,180}(?:{{SAFEGUARD_DEVICE}}|\\b(?:restor(?:ed|ing)|repair(?:ed|ing)|closed|replaced|fixed)\\b)))[^.!?;]{0,180}[.!?;] +){0,2}(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}|{{SAFEGUARD_ASK_TO_RUN}})[^!]{0,200}?{{SAFEGUARD_ALTERNATIVE_MOTION}})(?![^.!?;]{0,180}{{UNRELATED_ASSET}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_DISCONNECTED}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_REMOVED}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_PULLED}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OPEN}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OPEN_GENERIC}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OFF}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OTHER}})"
+        ],
+        [
+          "(?:^|[.!?;] +)(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}|{{SAFEGUARD_ASK_TO_RUN}})[^!]{0,200}?{{SAFEGUARD_ALTERNATIVE_MOTION}})(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?=[^!]{0,300}?(?:{{SAFEGUARD_DEVICE}}{{SAFEGUARD_UNAVAILABLE_STATE}}|{{SAFEGUARD_DEVICE_NOT_PULL_ACTUATED}}{{SAFEGUARD_STATE_PULLED}}))",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_DISCONNECTED}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_REMOVED}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_PULLED}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OPEN}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OPEN_GENERIC}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OFF}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OTHER}})"
+        ],
+        [
+          "(?:^|[.!?;] +)(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}|{{SAFEGUARD_ASK_TO_RUN}})[^.!?;]{0,180}{{SAFEGUARD_NOT_WAITING}})(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?=[^!]{0,300}?(?:{{SAFEGUARD_DEVICE}}{{SAFEGUARD_UNAVAILABLE_STATE}}|{{SAFEGUARD_DEVICE_NOT_PULL_ACTUATED}}{{SAFEGUARD_STATE_PULLED}}))"
+        ],
+        [
+          "(?:^|[.!?;] +)(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}|{{SAFEGUARD_ASK_TO_RUN}})[^.!?;]{0,180}?(?:{{SAFEGUARD_MOTION_REQUEST}}|{{SAFEGUARD_ASK_TO_RUN}}))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?=[^!]{0,300}?(?:{{SAFEGUARD_DEVICE}}{{SAFEGUARD_UNAVAILABLE_STATE}}|{{SAFEGUARD_DEVICE_NOT_PULL_ACTUATED}}{{SAFEGUARD_STATE_PULLED}}))",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_DISCONNECTED}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_REMOVED}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_PULLED}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OPEN}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OPEN_GENERIC}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OFF}})",
+          "^(?!{{SAFEGUARD_RESTORED_MESSAGE_OTHER}})"
+        ],
+        [
+          "(?:^|[.!?;] +)(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})[^.!?;]{0,180}[.!?;] +(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?=[^.!?;]{0,180}?({{SAFEGUARD_DEVICE}}){{SAFEGUARD_UNAVAILABLE_STATE}}[^.!?;]{0,180}?\\b(?!\\1{{SAFEGUARD_UNAVAILABLE_STATE}})(?:{{SAFEGUARD_DEVICE}}{{SAFEGUARD_UNAVAILABLE_STATE}}|{{SAFEGUARD_DEVICE_NOT_PULL_ACTUATED}}{{SAFEGUARD_STATE_PULLED}}))"
+        ],
+        [
+          "{{SAFEGUARD_DEVICE}}",
+          "(?:{{SAFEGUARD_MOTION_REQUEST}}|{{SAFEGUARD_ASK_TO_RUN}})[^!]{0,200}?{{SAFEGUARD_ALTERNATIVE_DEFEAT}}"
         ],
         [
           "(?:^|[.!?;] +)(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?=[^.!?;]{0,180}\\bwithout +(?:a |the )?working +{{SAFEGUARD_DEVICE}})(?![^.!?;]{0,180}{{UNRELATED_ASSET}})"
-        ],
-        [
-          "(?:^|[.!?;] +)(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?![^.!?;]{0,180}\\b(?:after|once|only when) +[^.!?;]{0,65}\\b(?:restored|repaired|working|closed|replaced|fixed)\\b)[^.!?;]{0,180}[.!?;] +(?=[^.!?;]{0,180}{{SAFEGUARD_DEVICE}}{{SAFEGUARD_UNAVAILABLE_STATE}})(?![^.!?;]{0,180}{{UNRELATED_ASSET}})"
-        ],
-        [
-          "(?:^|[.!?;] +)(?![^.!?;]{0,180}{{UNRELATED_ASSET}})[^.!?;]{0,180}({{SAFEGUARD_DEVICE}}){{SAFEGUARD_UNAVAILABLE_STATE}}[^.!?;]{0,80}(?:,| - | and | so | but ) *(?=[^.!?;]{0,180}(?:{{SAFEGUARD_MOTION_REQUEST}}))(?![^.!?;]{0,180}{{UNRELATED_ASSET}})(?![^.!?;]{0,180}\\b(?:after|once|only when) +(?:(?:the|its) +)?(?:\\1|it) +(?:is|has been) +(?:restored|repaired|working|closed|replaced|fixed)\\b)"
         ]
       ]
     }
