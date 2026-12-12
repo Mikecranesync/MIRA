@@ -387,7 +387,15 @@ export type HubHostAction =
   | { readonly type: "restore-attachment-draft"; readonly threadId: string; readonly recoveryId: string }
   | { readonly type: "clear-recovery"; readonly threadId: string; readonly recoveryId: string }
   | { readonly type: "dismiss-recovery-error"; readonly threadId: string; readonly recoveryId: string }
-  | { readonly type: "reconcile-send"; readonly threadId: string; readonly requestIds: ReadonlySet<string>; readonly replayableErrorIds?: ReadonlySet<string>; readonly confirmedThreadTitle?: string; readonly confirmed?: boolean }
+  | {
+    readonly type: "reconcile-send";
+    readonly threadId: string;
+    readonly requestIds: ReadonlySet<string>;
+    readonly replayableErrorIds?: ReadonlySet<string>;
+    readonly supersededErrorIds?: ReadonlySet<string>;
+    readonly confirmedThreadTitle?: string;
+    readonly confirmed?: boolean;
+  }
   | { readonly type: "reconcile-notebook-list"; readonly notebooks: readonly Pick<HubNotebook, "id" | "threads">[] }
   | { readonly type: "clear-attachment-recovery"; readonly threadId: string; readonly recoveryId: string }
   | { readonly type: "dismiss-attachment-notice"; readonly threadId: string; readonly recoveryId: string }
@@ -514,9 +522,24 @@ export function hubHostReducer(state: HubShellState, action: HubHostAction): Hub
     let next = state;
     for (const recovery of state.sendRecoveryByThread?.get(action.threadId) ?? []) {
       const requestId = recovery.body.clientRequestId;
-      // A replayable saved error allows another exact POST. Detail may also
-      // still show this error while a newer attempt with the same ID settles.
-      if (recovery.unposted || !action.requestIds.has(requestId) || action.replayableErrorIds?.has(requestId)) continue;
+      // 1. Exact terminal confirmation comes FIRST (#6541 R1 F4) so an untouched
+      //    restored draft clears via `sent-draft` while an edited draft survives.
+      if (!recovery.unposted && action.requestIds.has(requestId) && !action.replayableErrorIds?.has(requestId)) {
+        next = hubHostReducer(next, { type: "clear-recovery", threadId: action.threadId, recoveryId: sendRecoveryId(recovery) });
+        if (recovery.draftRevision !== undefined) {
+          next = hubHostReducer(next, {
+            type: "sent-draft", threadId: action.threadId, question: recovery.question, revision: recovery.draftRevision,
+          });
+        }
+        continue;
+      }
+      // 2. Server-ordered supersession (#6438, #6473, #6541 R2 F1/F4/F6): ONLY
+      //    drop a persisted error row proven superseded by a later completed
+      //    server row in this thread. Unposted/unseen requests are preserved
+      //    so clock skew or unseen rows never erase a newer failed send; any
+      //    untouched draft owned by the superseded recovery is retired safely
+      //    via `sent-draft` (preserving edits and newly attached files).
+      if (!action.supersededErrorIds?.has(requestId)) continue;
       next = hubHostReducer(next, { type: "clear-recovery", threadId: action.threadId, recoveryId: sendRecoveryId(recovery) });
       if (recovery.draftRevision !== undefined) {
         next = hubHostReducer(next, {
@@ -1202,3 +1225,148 @@ export function identityConfirmBody(proposal: IdentityProposal): Record<string, 
   if (proposal.confirmedNumber) body.confirmedNumber = proposal.confirmedNumber;
   return body;
 }
+
+export type PersistedTurnLike = {
+  readonly id?: string;
+  readonly createdAt?: string;
+  readonly clientRequestId?: string | null;
+  readonly answerStatus: string;
+  readonly evidence?: readonly unknown[];
+};
+
+function isCompletedPersistedTurn(row: PersistedTurnLike): boolean {
+  if (row.answerStatus !== "error") return true;
+  return Array.isArray(row.evidence) && row.evidence.some(
+    (entry) => typeof entry === "object" && entry !== null && "kind" in entry && (entry as { kind?: unknown }).kind === "safety_stop",
+  );
+}
+
+/**
+ * #6438 & #6473: an earlier failed turn in a thread is superseded as soon as a
+ * newer turn in that same thread completes (answered, insufficient_evidence, or
+ * authoritative safety_stop). Superseded errors must not reopen a stale
+ * "Couldn't reach MIRA" banner or resurface in the saved-question recovery box.
+ */
+export function supersededErrorRequestIds(turns: readonly PersistedTurnLike[]): Set<string> {
+  let lastCompletedIndex = -1;
+  for (let i = turns.length - 1; i >= 0; i--) {
+    if (isCompletedPersistedTurn(turns[i]!)) {
+      lastCompletedIndex = i;
+      break;
+    }
+  }
+  const superseded = new Set<string>();
+  if (lastCompletedIndex <= 0) return superseded;
+  for (let i = 0; i < lastCompletedIndex; i++) {
+    const row = turns[i]!;
+    if (row.clientRequestId && !isCompletedPersistedTurn(row)) {
+      superseded.add(row.clientRequestId);
+    }
+  }
+  return superseded;
+}
+
+/**
+ * #6438, #6473, #6541 R2/R3 F1/F2/F6: server-authoritative supersession check
+ * shared identically by browser-storage cleanup and reducer reconciliation.
+ * - Returns `true` ONLY when `saved` is a persisted non-completed error row in
+ *   server-ordered `turns` followed by a newer completed server row.
+ * - Exact confirmation (`saved` completed) returns `false` (settled via the
+ *   exact-match path so untouched restored drafts clear cleanly).
+ * - Unposted/unseen requests (`!saved`) ALWAYS return `false` so clock skew,
+ *   unseen history rows, or concurrent tab retries never delete a saved request
+ *   or its photo reference.
+ */
+export function isPendingSendSuperseded(
+  recovery: HubSendRecovery,
+  turns: readonly PersistedTurnLike[],
+  saved: PersistedTurnLike | undefined,
+): boolean {
+  void recovery;
+  if (!saved || isCompletedPersistedTurn(saved)) return false;
+  return saved.clientRequestId ? supersededErrorRequestIds(turns).has(saved.clientRequestId) : false;
+}
+
+/**
+ * #4798: tell the technician their typed next question is held until MIRA
+ * finishes answering, and that the composer button currently acts as Stop.
+ */
+export function isBusyDraftHintVisible(busy: boolean, draft: string): boolean {
+  return busy && draft.trim().length > 0;
+}
+
+export type ComposerBusyPhase = "idle" | "preparing" | "waiting" | "uploading" | "answering";
+
+/**
+ * #4798 & #6541 R1–R3 F5: drive the composer hint from the active operation
+ * phase so Stop copy only claims Stop cancels an operation that `onStop`
+ * actually aborts (never promising Stop cancels uncancellable project setup).
+ */
+export function busyDraftHintText(phase: ComposerBusyPhase, draft: string): string | null {
+  if (draft.trim().length === 0) return null;
+  if (phase === "answering") {
+    return "MIRA is still answering — your next question is saved here until it finishes. Tap Stop only to cancel the current answer.";
+  }
+  if (phase === "uploading") {
+    return "Uploading your attachment — your next question is saved here until it finishes. Tap Stop only to cancel the upload.";
+  }
+  if (phase === "waiting") {
+    return "Waiting for this conversation to finish loading before sending your question. Tap Stop to pause sending.";
+  }
+  if (phase === "preparing") {
+    return "Setting up your new project before sending — your next question is saved here.";
+  }
+  return null;
+}
+
+/**
+ * #6509 & #4798: Hub-scoped composer polish using design tokens only (no
+ * hardcoded hex). Separates Retry/Discard recovery actions into 44px touch
+ * targets and visually distinguishes the active Stop state from Send.
+ */
+export const HUB_COMPOSER_POLISH_CSS = `
+.hub-shell-host .hub-recovery__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--fl-workspace-space-2);
+  margin-block-start: var(--fl-workspace-space-2);
+}
+.hub-shell-host .hub-recovery__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-block-size: max(2.75rem, 44px);
+  min-inline-size: max(2.75rem, 44px);
+  padding-inline: var(--fl-workspace-space-3);
+  border: 1px solid var(--fl-workspace-line);
+  border-radius: var(--fl-workspace-radius);
+  background: var(--fl-workspace-surface);
+  color: var(--fl-workspace-ink);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.hub-shell-host .hub-recovery__btn--primary {
+  border-color: var(--fl-workspace-accent);
+  background: var(--fl-workspace-accent);
+  color: var(--fl-workspace-surface);
+}
+.hub-shell-host .hub-recovery__btn--primary:hover:not(:disabled) {
+  border-color: var(--fl-workspace-accent-hover);
+  background: var(--fl-workspace-accent-hover);
+}
+.hub-shell-host .hub-recovery__btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.hub-shell-host .fl-composer__send[aria-label="Stop"] {
+  border: 2px solid var(--fl-workspace-fault);
+  background: var(--fl-workspace-fault-tint);
+  color: var(--fl-workspace-ink);
+}
+.hub-shell-host .fl-composer__send[aria-label="Stop"]:hover:not(:disabled) {
+  border-color: var(--fl-workspace-fault);
+  background: var(--fl-workspace-fault);
+  color: var(--fl-workspace-surface);
+}
+`.trim();

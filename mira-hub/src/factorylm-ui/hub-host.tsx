@@ -147,6 +147,11 @@ import {
   pendingSends,
   RELOAD_SEND_ERROR,
   identityConfirmBody,
+  HUB_COMPOSER_POLISH_CSS,
+  busyDraftHintText,
+  isPendingSendSuperseded,
+  supersededErrorRequestIds,
+  type ComposerBusyPhase,
 } from "./hub-host-logic";
 import { trackSafetyStop, type SafetyStopTracker } from "./safety-stop-marker";
 import { resumeProjectSelection } from "./project-resume";
@@ -320,6 +325,7 @@ export function HubShellHost() {
   // The technician's message from the moment Send is tapped (outgoing-turn.ts).
   const [outgoing, setOutgoing] = useState<Outgoing | null>(null);
   const [busy, setBusy] = useState(false);
+  const [busyPhase, setBusyPhase] = useState<ComposerBusyPhase>("idle");
   const [reloadRecoveryUnavailableThread, setReloadRecoveryUnavailableThread] = useState<string | null>(null);
   // The open project's detail could not be read after the retries below.
   const [detailUnavailable, setDetailUnavailable] = useState(false);
@@ -507,11 +513,13 @@ export function HubShellHost() {
       const threadId = shellThreadId(sel);
       const savedByRequest = terminalRowsByRequest(res.data.turns);
       const requestIds = new Set(savedByRequest.keys());
+      const supersededErrorIds = supersededErrorRequestIds(res.data.turns);
       // Match the server's claim rule: a completed error can be replayed
-      // with its original payload unless evidence records a safety stop.
+      // with its original payload unless evidence records a safety stop
+      // or a newer turn in the same thread already completed (#6438, #6473).
       const replayableErrorIds = new Set<string>();
       for (const [requestId, row] of savedByRequest) {
-        if (isReplayableSavedError(row)) {
+        if (isReplayableSavedError(row) && !supersededErrorIds.has(requestId)) {
           replayableErrorIds.add(requestId);
         }
       }
@@ -521,7 +529,15 @@ export function HubShellHost() {
       const exchanges = retainedByThreadRef.current.get(threadId) ?? [];
       const remaining = exchanges.filter((exchange) => !savedExchangeMatches(exchange, savedByRequest.get(exchange.clientRequestId)));
       const confirmed = remaining.length !== exchanges.length;
-      dispatch({ type: "reconcile-send", threadId, requestIds, replayableErrorIds, confirmedThreadTitle, confirmed });
+      dispatch({
+        type: "reconcile-send",
+        threadId,
+        requestIds,
+        replayableErrorIds,
+        supersededErrorIds,
+        confirmedThreadTitle,
+        confirmed,
+      });
       if (remaining.length !== exchanges.length) {
         const next = new Map(retainedByThreadRef.current);
         if (remaining.length) next.set(threadId, remaining);
@@ -884,6 +900,9 @@ export function HubShellHost() {
         if (saved && !isReplayableSavedError(saved)) {
           storage.removeItem(key);
           observedPendingSends.current.delete(key);
+        } else if (!sendAttempts.current.has(threadId) && isPendingSendSuperseded(recovery, detail.turns, saved)) {
+          storage.removeItem(key);
+          observedPendingSends.current.delete(key);
         } else if (!observedPendingSends.current.has(key) && !sendAttempts.current.has(threadId)) {
           observedPendingSends.current.add(key);
           dispatch({ type: "recover-send", threadId, restoreDraft: !saved,
@@ -950,6 +969,7 @@ export function HubShellHost() {
     }
     // An unclassified failure can be replayed only with the original request payload.
     const outBody = replayOriginal ? body : prepared.body;
+    const earlierExchanges = retainedByThreadRef.current.get(threadId) ?? [];
     let pendingKey: string | undefined;
     try {
       if (recoveryActor) {
@@ -981,7 +1001,6 @@ export function HubShellHost() {
     // #4454: which answers were already there, so the kept follow-ups land on the one this send produces.
     const answeredBefore = (detailRef.current?.turns ?? []).map((row) => answerTurnId(row.id));
     dispatch({ type: "set-send-error", error: null });
-    const earlierExchanges = retainedByThreadRef.current.get(threadId) ?? [];
     const prior = earlierExchanges.find((item) => item.clientRequestId === outBody.clientRequestId);
     const startedAt = prior?.startedAt ?? new Date().toISOString();
     const precedingAnswerIds = prior?.precedingAnswerIds ?? new Set(answeredBefore);
@@ -1036,6 +1055,7 @@ export function HubShellHost() {
       }
     };
     setBusy(true);
+    setBusyPhase("answering");
     // The route refused the scope (the selection moved): a retry is asked again under what the
     // header shows after the re-read, never replayed under the scope that was refused.
     let scopeRefused = false;
@@ -1226,7 +1246,7 @@ export function HubShellHost() {
     } finally {
       if (sendAttempts.current.get(threadId) === ctrl) sendAttempts.current.delete(threadId);
       benchGate.endSend();
-      if (abortRef.current === ctrl) { abortRef.current = null; setBusy(false); }
+      if (abortRef.current === ctrl) { abortRef.current = null; setBusy(false); setBusyPhase("idle"); }
       // A turn can change the checklist (its tallies) or find the selection moved (409).
       setBenchRefresh((n) => n + 1);
     }
@@ -1344,6 +1364,7 @@ export function HubShellHost() {
     recoveryId = crypto.randomUUID(),
   ) => {
     setBusy(true);
+    setBusyPhase("uploading");
     dispatch({ type: "set-send-error", error: null });
     // A HOME send created its controller before the node read (round 3 F2);
     // reuse it so a Stop or navigation during that read already counts.
@@ -1397,7 +1418,7 @@ export function HubShellHost() {
       dispatch({ type: "clear-attachment-recovery", threadId, recoveryId });
       if (outcome === "sent") return;
     }
-    if (!uploadAbortRef.current && !abortRef.current) setBusy(false);
+    if (!uploadAbortRef.current && !abortRef.current) { setBusy(false); setBusyPhase("idle"); }
     dropOutgoing(outgoingId);
     if (outcome === "deferred" || !hostMountedRef.current) return;
     const notice = outcome === "cancelled"
@@ -2017,8 +2038,16 @@ export function HubShellHost() {
     );
   }
 
+  const activeBusyPhase: ComposerBusyPhase = busy
+    ? (busyPhase === "idle" ? "preparing" : busyPhase)
+    : waitingToSend
+      ? "waiting"
+      : "idle";
+  const busyDraftHint = busyDraftHintText(activeBusyPhase, view.draft);
+
   return (
     <div className="hub-shell-host" data-testid="hub-shell" data-fl-surface="light">
+      <style>{HUB_COMPOSER_POLISH_CSS}</style>
       <NotebookActionsMenuProvider>
       <FactoryLMShell
         state={view}
@@ -2038,7 +2067,10 @@ export function HubShellHost() {
             )}
           </div>
         ) : undefined}
-        {...(heldNote || draftTargetMessage || attachmentRecoveries?.length || extraRecoveries?.length || (!busy && missingSavedExchange) || reloadRecoveryUnavailableThread === view.thread.id ? { composerAccessory: <>
+        {...(busyDraftHint || heldNote || draftTargetMessage || attachmentRecoveries?.length || extraRecoveries?.length || (!busy && missingSavedExchange) || reloadRecoveryUnavailableThread === view.thread.id ? { composerAccessory: <>
+          {busyDraftHint && <p className="fl-qtarget__browsing" role="status" aria-live="polite" data-testid="busy-draft-hint">
+            {busyDraftHint}
+          </p>}
           {reloadRecoveryUnavailableThread === view.thread.id && <p className="fl-qtarget__browsing" role="status">
             This browser can’t recover an unfinished send after reload.
           </p>}
@@ -2048,7 +2080,9 @@ export function HubShellHost() {
               : savedTurnRefreshFailed === selection
                 ? "Couldn't load the saved turn. Refresh the conversation to try again."
                 : "The answer is ready. Refresh the conversation to load the saved answer."}</p>
-            <button type="button" onClick={refreshConfirmed}>Refresh conversation</button>
+            <div className="hub-recovery__actions">
+              <button type="button" className="hub-recovery__btn hub-recovery__btn--primary" onClick={refreshConfirmed}>Refresh conversation</button>
+            </div>
           </div>}
           {extraRecoveries?.map((recovery) => {
             const check = retryTargetCheck(recovery.refusedScope, reviewedBench);
@@ -2057,11 +2091,13 @@ export function HubShellHost() {
               {recovery.body.visualEvidence && <p>Photo kept with this question.</p>}
               {check.kind === "review" && <p>Asked about {check.review.from}. Current target is {check.review.to}.</p>}
               {recoveryBlocked && <p>{recoveryBlocked}</p>}
-              <button type="button" disabled={Boolean(recoveryBlocked) || check.kind === "loading"}
-                onClick={() => retryRecovery(recovery, check.kind === "review")}>
-                {check.kind === "review" ? "Send saved question to current target" : "Retry saved question"}
-              </button>
-              <button type="button" disabled={busy} onClick={() => discardRecovery(recovery)}>Discard saved question</button>
+              <div className="hub-recovery__actions">
+                <button type="button" className="hub-recovery__btn hub-recovery__btn--primary" disabled={Boolean(recoveryBlocked) || check.kind === "loading"}
+                  onClick={() => retryRecovery(recovery, check.kind === "review")}>
+                  {check.kind === "review" ? "Send saved question to current target" : "Retry saved question"}
+                </button>
+                <button type="button" className="hub-recovery__btn" disabled={busy} onClick={() => discardRecovery(recovery)}>Discard saved question</button>
+              </div>
             </div>;
           })}
           {draftTargetMessage && <p className="fl-qtarget__browsing" role="status">{draftTargetMessage}</p>}
@@ -2070,23 +2106,25 @@ export function HubShellHost() {
             role="group" aria-label="Interrupted attachment">
             {!recovery.noticeDismissed && <p role="status">{recovery.notice}</p>}
             {attachmentDraftRecovery !== recovery && <p aria-label="Interrupted question">{recovery.question}</p>}
-            {attachmentDraftRecovery !== recovery && <button type="button"
-              disabled={busy || Boolean(view.draft) || attachmentDraftThreads.has(state.thread.id)}
-              onClick={() => dispatch({ type: "restore-attachment-draft", threadId: state.thread.id, recoveryId: recovery.id })}>
-              Restore question
-            </button>}
-            {!recovery.noticeDismissed && <button type="button" disabled={busy}
-              onClick={() => dispatch({ type: "dismiss-attachment-notice", threadId: state.thread.id, recoveryId: recovery.id })}>
-              Dismiss attachment notice
-            </button>}
-            {attachmentDraftRecovery === recovery && <button type="button" disabled={busy}
-              onClick={() => dispatch({ type: "clear-attachment-recovery", threadId: state.thread.id, recoveryId: recovery.id })}>
-              Continue without the missing files
-            </button>}
-            <button type="button" disabled={busy || (attachmentDraftRecovery === recovery && attachmentDraftThreads.has(state.thread.id))}
-              onClick={() => dispatch({ type: "discard-attachment-question", threadId: state.thread.id, recoveryId: recovery.id })}>
-              Discard interrupted question
-            </button>
+            <div className="hub-recovery__actions">
+              {attachmentDraftRecovery !== recovery && <button type="button" className="hub-recovery__btn hub-recovery__btn--primary"
+                disabled={busy || Boolean(view.draft) || attachmentDraftThreads.has(state.thread.id)}
+                onClick={() => dispatch({ type: "restore-attachment-draft", threadId: state.thread.id, recoveryId: recovery.id })}>
+                Restore question
+              </button>}
+              {!recovery.noticeDismissed && <button type="button" className="hub-recovery__btn" disabled={busy}
+                onClick={() => dispatch({ type: "dismiss-attachment-notice", threadId: state.thread.id, recoveryId: recovery.id })}>
+                Dismiss attachment notice
+              </button>}
+              {attachmentDraftRecovery === recovery && <button type="button" className="hub-recovery__btn hub-recovery__btn--primary" disabled={busy}
+                onClick={() => dispatch({ type: "clear-attachment-recovery", threadId: state.thread.id, recoveryId: recovery.id })}>
+                Continue without the missing files
+              </button>}
+              <button type="button" className="hub-recovery__btn" disabled={busy || (attachmentDraftRecovery === recovery && attachmentDraftThreads.has(state.thread.id))}
+                onClick={() => dispatch({ type: "discard-attachment-question", threadId: state.thread.id, recoveryId: recovery.id })}>
+                Discard interrupted question
+              </button>
+            </div>
           </div>)}
         </> } : {})}
         onOpenItem={onOpenItem}
