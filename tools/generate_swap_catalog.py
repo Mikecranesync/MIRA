@@ -30,6 +30,11 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+if __package__:
+    from .generate_oem_mapping_checks import supports_oem_concept
+else:
+    from generate_oem_mapping_checks import supports_oem_concept
+
 DEFAULT_DB = Path("/Users/charlienode/factorylm/tools/colab/results/mira_offline_packs.db")
 DEFAULT_OUT = (
     Path(__file__).resolve().parents[1] / "mira-web/src/factorylm-ui/pack-swaps.generated.json"
@@ -97,7 +102,7 @@ CANONICAL_SWAP_META: dict[str, SwapModelMeta] = {
         manufacturer="Rockwell Automation",
         exact_model="PowerFlex 700",
         series="PowerFlex 700 AC Drives",
-        pub_number="20B-UM002",
+        pub_number="20B-UM002H-EN-P",
         flagship_rank=6,
     ),
     "ROCKWELL-SMC-50": SwapModelMeta(
@@ -308,6 +313,30 @@ CANONICAL_SWAP_META: dict[str, SwapModelMeta] = {
     ),
 }
 
+# Match the public-export rows to the exact codes and page corroborated in
+# Rockwell 20B-UM002H-EN-P, printed p. 89. Its p. 90 identifies 88 as a
+# software fault, so the export's 88 overvoltage row remains excluded.
+# https://literature.rockwellautomation.com/idc/groups/literature/documents/um/20b-um002_-en-p.pdf#page=89
+_REVIEWED_POWERFLEX_700 = {
+    ("F004", "fault:undervoltage", "Undervoltage", "p.89"): "4",
+    ("F036", "fault:overcurrent", "SW OverCurrent", "p.89"): "36",
+}
+_FLAGSHIP_MODELS = frozenset(
+    {
+        "powerflex-525",
+        "durapulse-gs10",
+        "durapulse-gs4",
+        "durapulse-gs20",
+        "abb-acs580",
+        "siemens-sinamics-g120",
+        "siemens-sinamics-v20",
+        "danfoss-vlt-fc302",
+        "yaskawa-ga500",
+        "schneider-altivar-atv320",
+        "magnetek-impulse-g-mini",
+    }
+)
+
 _WS_RE = re.compile(r"\s+")
 _CODE_CLEAN_RE = re.compile(r"[^A-Za-z0-9._/\- +]+")
 
@@ -404,7 +433,7 @@ def _open_readonly(db_path: Path) -> sqlite3.Connection:
 def generate_swap_catalog(
     db_path: Path,
     *,
-    min_model_concepts: int = 4,
+    min_model_concepts: int = 1,
     min_indexed_shared: int = 8,
     max_indexed_pairs: int = 50,
     verified_date: str | None = None,
@@ -427,8 +456,11 @@ def generate_swap_catalog(
 
         rows = conn.execute(
             """
-            SELECT concept_id, doc_id, code, title, page_ref
+            SELECT concept_id, doc_id, code, title, page_ref, provenance_tier
             FROM concept_mappings
+            WHERE provenance_tier = 'manual_cited'
+               OR (doc_id = 'neon_fc_rockwell_automation_powerflex_700'
+                   AND provenance_tier = 'neon_public_fault_code')
             ORDER BY
               CASE WHEN nullif(trim(page_ref), '') IS NOT NULL THEN 0 ELSE 1 END,
               id
@@ -443,7 +475,11 @@ def generate_swap_catalog(
             code = _normalize_code(r["code"] or "")
             title = _clean_text(r["title"], max_len=72)
             page_ref = _clean_page_ref(r["page_ref"])
-            if not code or not title or not page_ref:
+            if r["provenance_tier"] == "neon_public_fault_code":
+                if title.casefold() == "undervoltage":
+                    title = "Undervoltage"
+                code = _REVIEWED_POWERFLEX_700.get((code, cid, title, page_ref), "")
+            if not code or not page_ref or not supports_oem_concept(cid, r["title"]):
                 continue
             models_meta[meta.slug] = meta
             slot = model_mappings.setdefault(meta.slug, {})
@@ -483,10 +519,12 @@ def generate_swap_catalog(
                     if c["conceptId"] in src["mappings"] and c["conceptId"] in tgt["mappings"]
                 ]
                 cross_brand = 1 if src["manufacturer"] != tgt["manufacturer"] else 0
-                flagship_pair = src["flagshipRank"] + tgt["flagshipRank"] >= 16
-                index_general_pair = cross_brand and len(shared_ids) >= min_indexed_shared
-                index_flagship_pair = flagship_pair and len(shared_ids) >= 4
-                if not (index_general_pair or index_flagship_pair):
+                top_pair = src["flagshipRank"] + tgt["flagshipRank"] >= 16 and (
+                    src["slug"] in _FLAGSHIP_MODELS or tgt["slug"] in _FLAGSHIP_MODELS
+                )
+                if not cross_brand or not (
+                    len(shared_ids) >= min_indexed_shared or (top_pair and len(shared_ids) >= 2)
+                ):
                     continue
 
                 src_meta = models_meta[src["slug"]]
@@ -581,7 +619,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", type=Path, default=DEFAULT_DB, help="Path to mira_offline_packs.db")
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help="Output JSON file path")
-    parser.add_argument("--min-model-concepts", type=int, default=4)
+    parser.add_argument("--min-model-concepts", type=int, default=1)
     parser.add_argument("--min-indexed-shared", type=int, default=8)
     parser.add_argument("--max-indexed-pairs", type=int, default=50)
     parser.add_argument("--verified-date", type=str, default=None, help="Override ISO YYYY-MM-DD")
