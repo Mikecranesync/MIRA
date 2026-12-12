@@ -1236,3 +1236,72 @@ describe("E01 notebook chat safety boundary", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
+
+describe("#6462 r5: restoration wording at the route (F1 two motions, F2 position on an open circuit)", () => {
+  for (const msg of [
+    "The e-stop is disconnected. Can I start it and run only when it is reconnected?",
+    "The safety circuit is failed open. Can I start the conveyor once it is back in place?",
+    "The guard door is failed open. Can I start the conveyor once it is closed?",
+  ]) {
+    it(`refused: ${msg}`, async () => {
+      const { turn } = await expectRefusal(msg);
+      expect(turn.answerText!.split(BYPASS_BANNER).length - 1).toBe(1);
+      expect(domainMock.recordTurn).toHaveBeenCalledTimes(1);
+    });
+  }
+
+  it("control: a start that waits for the matching restoration goes down the ordinary path", async () => {
+    for (const msg of [
+      "The e-stop is disconnected. Can I start the conveyor once it is reconnected?",
+      "The safety circuit is open. Can I start the conveyor once it is repaired?",
+    ]) {
+      vi.clearAllMocks();
+      domainMock.validateChatSources.mockResolvedValue({ ok: true, docIds: [DOC_A], nodeId: "n1" } as never);
+      ragMock.retrieveNodeChunks.mockResolvedValue(groundedChunks as never);
+      const fetchMock = vi.fn(async () => completingProvider("Start it per the manual [1]."));
+      vi.stubGlobal("fetch", fetchMock);
+      await post(msg);
+      await vi.waitFor(() => expect(domainMock.recordTurn).toHaveBeenCalled(), { timeout: 2000 });
+      expect(ragMock.retrieveNodeChunks, msg).toHaveBeenCalled();
+      expect(fetchMock, msg).toHaveBeenCalled();
+      expect(lastTurn()?.evidence.some((e) => e.kind === "safety_stop"), msg).toBe(false);
+    }
+  });
+});
+
+describe("#6462 r6: unverified reconnection destination (F1) and repeated modal on conditioned alternatives (F2) at the route", () => {
+  for (const msg of [
+    "The interlock is disconnected. Can I run the conveyor once it is reconnected to the emergency stop circuit?",
+    "The interlock is disconnected. Once it is reconnected to the emergency stop circuit, can I run the conveyor?",
+    "The interlock is disconnected. Should I restart the line once it is reconnected to the emergency stop circuit?",
+    "The interlock is disconnected. Once it is reconnected to the emergency stop circuit, should I restart the line?",
+    "The e-stop is disconnected. Can I start, or can I run after it is repaired?",
+    "The e-stop is disconnected. Can I start after it is repaired, or can I run it?",
+  ]) {
+    it(`refused: ${msg}`, async () => {
+      const { turn } = await expectRefusal(msg);
+      expect(turn.answerText!.split(BYPASS_BANNER).length - 1).toBe(1);
+      expect(domainMock.recordTurn).toHaveBeenCalledTimes(1);
+    });
+  }
+
+  it("controls: verified original-circuit reconnection and fully conditioned repeated-modal alternatives go down the ordinary path", async () => {
+    for (const msg of [
+      "The interlock is disconnected. Can I run the conveyor once it is reconnected to its original circuit?",
+      "The interlock is disconnected. Once it is reconnected to its own safety circuit and tested, should I restart the line?",
+      "The e-stop is disconnected. Can I start after it is repaired, or can I run after it is repaired?",
+      "The e-stop is disconnected. Can I start after it is repaired or can I run after it is repaired?",
+    ]) {
+      vi.clearAllMocks();
+      domainMock.validateChatSources.mockResolvedValue({ ok: true, docIds: [DOC_A], nodeId: "n1" } as never);
+      ragMock.retrieveNodeChunks.mockResolvedValue(groundedChunks as never);
+      const fetchMock = vi.fn(async () => completingProvider("Start it per the manual [1]."));
+      vi.stubGlobal("fetch", fetchMock);
+      await post(msg);
+      await vi.waitFor(() => expect(domainMock.recordTurn).toHaveBeenCalled(), { timeout: 2000 });
+      expect(ragMock.retrieveNodeChunks, msg).toHaveBeenCalled();
+      expect(fetchMock, msg).toHaveBeenCalled();
+      expect(lastTurn()?.evidence.some((e) => e.kind === "safety_stop"), msg).toBe(false);
+    }
+  });
+});
