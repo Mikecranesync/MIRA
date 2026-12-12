@@ -6,7 +6,7 @@ import { cascadeComplete, type CascadeMessage } from "@/lib/llm/cascade";
 import {
   retrieveManualChunks,
   buildGroundedContext,
-  displayPage,
+  chunksToSources,
   isRefusalAnswer,
   withUngroundedNotice,
   type ManualChunk,
@@ -20,6 +20,12 @@ import { englishSearchQuery } from "@/capabilities/answer-language";
 import { citationsUsedInAnswer, normalizeCitationMarkers, refusalVerdict, stripOrphanCitationMarkers, withStepSafety } from "@/capabilities/answer-shape";
 import { translateForSearch } from "@/capabilities/translate-for-search";
 import { detectPromptLeak, PROMPT_LEAK_REFUSAL } from "@/capabilities/prompt-leak-guard";
+import { citationSourceKey } from "@/capabilities/citation-source-key";
+import {
+  lookupOemPackItems,
+  oemPackItemToApprovedReference,
+  type OemPackCitation,
+} from "@/capabilities/oem-pack-lookup";
 
 export const dynamic = "force-dynamic";
 
@@ -62,7 +68,7 @@ interface AskPayload {
 
 interface AskResponse {
   answer: string;
-  citations: ManualSource[];
+  citations: Array<ManualSource & Partial<OemPackCitation>>;
   provider: string | null;
 }
 
@@ -173,6 +179,7 @@ export async function POST(req: Request) {
   const searchQuery = await englishSearchQuery(question, translateForSearch);
   // Pull the top-K chunks.
   let chunks: ManualChunk[] = [];
+  const oemCitations = new Map<string, OemPackCitation>();
   try {
     chunks = await withTenantContext(quickstartTenantId(), async (client) =>
       retrieveManualChunks(client, quickstartTenantId(), searchQuery, {
@@ -183,6 +190,27 @@ export async function POST(req: Request) {
   } catch (err) {
     console.error("[quickstart/ask] retrieval failed:", err);
     // Continue — the model can still refuse with no context.
+  }
+
+  if (chunks.length === 0) {
+    try {
+      const items = await withTenantContext(quickstartTenantId(), (client) =>
+        lookupOemPackItems(client, searchQuery, {
+          manufacturer,
+          approvedOnly: true,
+          requirePublicSource: true,
+          limit: 6,
+        }),
+      );
+      for (const item of items) {
+        const reference = oemPackItemToApprovedReference(item);
+        if (!reference) continue;
+        chunks.push(reference.chunk);
+        oemCitations.set(citationSourceKey(reference.chunk), reference.citation);
+      }
+    } catch (err) {
+      console.error("[quickstart/ask] OEM pack retrieval failed:", err);
+    }
   }
 
   // Cross-vendor conflict strip (mirrors rag_worker.CROSS_VENDOR_FILTER): the
@@ -277,7 +305,12 @@ export async function POST(req: Request) {
   // Ship only the sources the answer actually cited: a general-guidance answer
   // must not arrive with six unrelated source cards (the #1875 contradiction,
   // generalized now that the route answers instead of refusing).
-  const availableCitations = chunks.map((_, i) => ({ citationId: String(i + 1) }));
+  const uniquePageKeys = [...new Set(chunks.map(citationSourceKey))];
+  const allSources = chunksToSources(chunks).map((source, i) => ({
+    ...source,
+    ...oemCitations.get(uniquePageKeys[i]),
+  }));
+  const availableCitations = allSources.map(({ index }) => ({ citationId: String(index) }));
   const refused = isRefusalAnswer(answerText) || refusalVerdict(answerText, {
     docGrounded: chunks.length > 0,
     citations: availableCitations,
@@ -285,17 +318,7 @@ export async function POST(req: Request) {
   const cited = new Set(
     refused ? [] : citationsUsedInAnswer(answerText, availableCitations).map((c) => c.citationId),
   );
-  const citations: ManualSource[] = refused
-    ? []
-    : chunks.map((c, i) => ({
-        index: i + 1,
-        title: [c.manufacturer, c.modelNumber].filter(Boolean).join(" ") || c.title,
-        url: c.sourceUrl || null,
-        // #2910: suppress a page label when it's actually the chunk ordinal
-        // (legacy ingest mis-stamp) so we never show an impossible page like p.1254.
-        page: displayPage(c),
-        verified: c.verified === true,
-      })).filter((s) => cited.has(String(s.index)));
+  const citations = allSources.filter((source) => cited.has(String(source.index)));
 
   // Grounding-honesty floor (#4224 Defect B): an answer that cited nothing must
   // SAY it isn't grounded — like the authenticated notebook does — instead of
