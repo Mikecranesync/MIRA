@@ -522,9 +522,11 @@ export function HubShellHost() {
         }
       }
       const exchanges = retainedByThreadRef.current.get(threadId) ?? [];
+      const hasAnsweredTurn = res.data.turns.some((turn) => turn.answerStatus !== "error") ||
+        exchanges.some((exchange) => exchange.result.sawStatus);
       const confirmedThreadTitle = res.data.notebook.id === sel.notebookId
         ? res.data.threads?.find((thread) => thread.notebookId === sel.notebookId && thread.id === sel.threadId)?.title.trim() ||
-          firstThreadQuestionTitle(res.data.turns[0]?.question ?? exchanges[0]?.question)
+          (hasAnsweredTurn ? firstThreadQuestionTitle(res.data.turns[0]?.question ?? exchanges[0]?.question) : "")
         : undefined;
       const remaining = exchanges.filter((exchange) => !savedExchangeMatches(exchange, savedByRequest.get(exchange.clientRequestId)));
       const confirmed = remaining.length !== exchanges.length;
