@@ -148,8 +148,9 @@ import {
   RELOAD_SEND_ERROR,
   identityConfirmBody,
   HUB_COMPOSER_POLISH_CSS,
-  isBusyDraftHintVisible,
+  busyDraftHintText,
   isPendingSendSuperseded,
+  isRecoveryOlderThan,
   supersededErrorRequestIds,
 } from "./hub-host-logic";
 import { trackSafetyStop, type SafetyStopTracker } from "./safety-stop-marker";
@@ -521,10 +522,6 @@ export function HubShellHost() {
           replayableErrorIds.add(requestId);
         }
       }
-      const latestTurn = res.data.turns[res.data.turns.length - 1];
-      const latestCompletedTurnCount = latestTurn && !isReplayableSavedError(latestTurn)
-        ? res.data.turns.length
-        : 0;
       const confirmedThreadTitle = res.data.notebook.id === sel.notebookId
         ? res.data.threads?.find((thread) => thread.notebookId === sel.notebookId && thread.id === sel.threadId)?.title.trim() ?? ""
         : undefined;
@@ -537,7 +534,7 @@ export function HubShellHost() {
         requestIds,
         replayableErrorIds,
         supersededErrorIds,
-        latestCompletedTurnCount,
+        turns: res.data.turns,
         confirmedThreadTitle,
         confirmed,
       });
@@ -900,7 +897,10 @@ export function HubShellHost() {
       const storage = window.localStorage;
       for (const { key, recovery } of pendingSends(storage, recoveryActor, threadId)) {
         const saved = persistedByRequest.get(recovery.body.clientRequestId);
-        if ((saved && !isReplayableSavedError(saved)) || isPendingSendSuperseded(recovery, detail.turns, saved)) {
+        if (saved && !isReplayableSavedError(saved)) {
+          storage.removeItem(key);
+          observedPendingSends.current.delete(key);
+        } else if (!sendAttempts.current.has(threadId) && isPendingSendSuperseded(recovery, detail.turns, saved)) {
           storage.removeItem(key);
           observedPendingSends.current.delete(key);
         } else if (!observedPendingSends.current.has(key) && !sendAttempts.current.has(threadId)) {
@@ -969,14 +969,25 @@ export function HubShellHost() {
     }
     // An unclassified failure can be replayed only with the original request payload.
     const outBody = replayOriginal ? body : prepared.body;
+    const earlierExchanges = retainedByThreadRef.current.get(threadId) ?? [];
+    const loadedTurns = selectionRef.current === sel && detailRef.current?.notebook.id === sel.notebookId
+      ? detailRef.current.turns
+      : [];
+    const sendAnchor = {
+      createdAt: retry?.createdAt ?? new Date().toISOString(),
+      precedingRequestIds: retry?.precedingRequestIds ?? [
+        ...new Set([
+          ...loadedTurns.map((row) => row.clientRequestId).filter((reqId): reqId is string => Boolean(reqId)),
+          ...earlierExchanges.map((item) => item.clientRequestId),
+        ].filter((reqId) => reqId !== outBody.clientRequestId)),
+      ],
+      precedingTurnIds: retry?.precedingTurnIds ?? loadedTurns.map((row) => row.id),
+    };
     let pendingKey: string | undefined;
     try {
       if (recoveryActor) {
-        const baseTurnCount = selectionRef.current === sel && detailRef.current?.notebook.id === sel.notebookId
-          ? detailRef.current.turns.length
-          : 0;
         pendingKey = keepPendingSend(window.localStorage, recoveryActor, threadId, {
-          body: outBody, composition, ...attachedMeta, question, recoveryId, baseTurnCount, error: RELOAD_SEND_ERROR,
+          body: outBody, composition, ...attachedMeta, ...sendAnchor, question, recoveryId, error: RELOAD_SEND_ERROR,
         });
         observedPendingSends.current.add(pendingKey);
       }
@@ -1003,7 +1014,6 @@ export function HubShellHost() {
     // #4454: which answers were already there, so the kept follow-ups land on the one this send produces.
     const answeredBefore = (detailRef.current?.turns ?? []).map((row) => answerTurnId(row.id));
     dispatch({ type: "set-send-error", error: null });
-    const earlierExchanges = retainedByThreadRef.current.get(threadId) ?? [];
     const prior = earlierExchanges.find((item) => item.clientRequestId === outBody.clientRequestId);
     const startedAt = prior?.startedAt ?? new Date().toISOString();
     const precedingAnswerIds = prior?.precedingAnswerIds ?? new Set(answeredBefore);
@@ -1148,7 +1158,7 @@ export function HubShellHost() {
           dispatch({
             type: "recover-send", threadId, restoreDraft: true,
             recovery: {
-              body: outBody, composition, ...attachedMeta, question, recoveryId, draftRevision: retry?.draftRevision,
+              body: outBody, composition, ...attachedMeta, ...sendAnchor, question, recoveryId, draftRevision: retry?.draftRevision,
               error: "MIRA didn't confirm the send. Try again to check the original request.",
             },
           });
@@ -1157,12 +1167,12 @@ export function HubShellHost() {
       } else {
         settleRetry();
         if (ownsAttempt() && result.status !== "error") {
-          dispatch({ type: "clear-stale-recoveries", threadId });
+          dispatch({ type: "clear-stale-recoveries", threadId, supersededBefore: sendAnchor.createdAt });
           if (recoveryActor) {
             try {
               const storage = window.localStorage;
               for (const entry of pendingSends(storage, recoveryActor, threadId)) {
-                if (entry.key !== pendingKey) {
+                if (entry.key !== pendingKey && isRecoveryOlderThan(entry.recovery, sendAnchor.createdAt)) {
                   storage.removeItem(entry.key);
                   observedPendingSends.current.delete(entry.key);
                 }
@@ -1223,7 +1233,7 @@ export function HubShellHost() {
         dispatch({
           type: "recover-send", threadId, restoreDraft: true,
           recovery: {
-            body: outBody, composition, ...attachedMeta, question, recoveryId, ...(refusedScope ? { refusedScope } : {}),
+            body: outBody, composition, ...attachedMeta, ...sendAnchor, question, recoveryId, ...(refusedScope ? { refusedScope } : {}),
             error: rejectionStatus === undefined ? sendFailureMessage(caught) : errorMessageFor(rejectionCode, rejectionStatus),
             draftRevision: retry?.draftRevision,
           },
@@ -1243,7 +1253,7 @@ export function HubShellHost() {
         );
         if (!retained.stopped) {
           const message = sendFailureMessage(err);
-          dispatch({ type: "recover-send", threadId, recovery: { body: outBody, composition, ...attachedMeta, question, recoveryId, error: message, draftRevision: retry?.draftRevision }, restoreDraft: false });
+          dispatch({ type: "recover-send", threadId, recovery: { body: outBody, composition, ...attachedMeta, ...sendAnchor, question, recoveryId, error: message, draftRevision: retry?.draftRevision }, restoreDraft: false });
         }
         return;
       }
@@ -1259,7 +1269,7 @@ export function HubShellHost() {
       if (scopeRefused) setBenchView((cur) => (cur && cur.key === `${sel.notebookId}|${sel.threadId}` ? null : cur));
       dispatch({
         type: "recover-send", threadId, restoreDraft: true,
-        recovery: { body: outBody, composition, ...attachedMeta, question, recoveryId, ...(refusedScope ? { refusedScope } : {}), error: message, draftRevision: retry?.draftRevision },
+        recovery: { body: outBody, composition, ...attachedMeta, ...sendAnchor, question, recoveryId, ...(refusedScope ? { refusedScope } : {}), error: message, draftRevision: retry?.draftRevision },
       });
     } finally {
       if (sendAttempts.current.get(threadId) === ctrl) sendAttempts.current.delete(threadId);
@@ -2055,7 +2065,7 @@ export function HubShellHost() {
     );
   }
 
-  const busyDraftHint = isBusyDraftHintVisible(busy || waitingToSend, view.draft);
+  const busyDraftHint = busyDraftHintText(busy, waitingToSend, view.draft);
 
   return (
     <div className="hub-shell-host" data-testid="hub-shell" data-fl-surface="light">
@@ -2081,7 +2091,7 @@ export function HubShellHost() {
         ) : undefined}
         {...(busyDraftHint || heldNote || draftTargetMessage || attachmentRecoveries?.length || extraRecoveries?.length || (!busy && missingSavedExchange) || reloadRecoveryUnavailableThread === view.thread.id ? { composerAccessory: <>
           {busyDraftHint && <p className="fl-qtarget__browsing" role="status" aria-live="polite" data-testid="busy-draft-hint">
-            MIRA is still answering — your next question is saved here until it finishes. Tap Stop only to cancel the current answer.
+            {busyDraftHint}
           </p>}
           {reloadRecoveryUnavailableThread === view.thread.id && <p className="fl-qtarget__browsing" role="status">
             This browser can’t recover an unfinished send after reload.

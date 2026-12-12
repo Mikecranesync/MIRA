@@ -334,7 +334,12 @@ export type HubSendRecovery = {
   readonly unposted?: boolean;
   readonly bannerDismissed?: boolean;
   readonly fromReload?: boolean;
-  readonly baseTurnCount?: number;
+  /** Client ISO timestamp when this send was initiated (same-browser ordering for F2). */
+  readonly createdAt?: string;
+  /** Request IDs already known in this thread (persisted + retained) before this send started (F1/F3). */
+  readonly precedingRequestIds?: readonly string[];
+  /** Server turn IDs already loaded in this thread before this send started (F3 50-turn window). */
+  readonly precedingTurnIds?: readonly string[];
   readonly question: string;
   readonly refusedScope?: ScopeField;
   readonly recoveryId?: string;
@@ -387,7 +392,7 @@ export type HubHostAction =
   | { readonly type: "recover-attachment-draft"; readonly threadId: string; readonly recoveryId: string; readonly text: string; readonly notice: string; readonly restoreDraft?: boolean; readonly requiredAttachmentKinds?: readonly Attachment["kind"][] }
   | { readonly type: "restore-attachment-draft"; readonly threadId: string; readonly recoveryId: string }
   | { readonly type: "clear-recovery"; readonly threadId: string; readonly recoveryId: string }
-  | { readonly type: "clear-stale-recoveries"; readonly threadId: string }
+  | { readonly type: "clear-stale-recoveries"; readonly threadId: string; readonly supersededBefore: string }
   | { readonly type: "dismiss-recovery-error"; readonly threadId: string; readonly recoveryId: string }
   | {
     readonly type: "reconcile-send";
@@ -395,7 +400,7 @@ export type HubHostAction =
     readonly requestIds: ReadonlySet<string>;
     readonly replayableErrorIds?: ReadonlySet<string>;
     readonly supersededErrorIds?: ReadonlySet<string>;
-    readonly latestCompletedTurnCount?: number;
+    readonly turns?: readonly PersistedTurnLike[];
     readonly confirmedThreadTitle?: string;
     readonly confirmed?: boolean;
   }
@@ -525,17 +530,23 @@ export function hubHostReducer(state: HubShellState, action: HubHostAction): Hub
     let next = state;
     for (const recovery of state.sendRecoveryByThread?.get(action.threadId) ?? []) {
       const requestId = recovery.body.clientRequestId;
-      const superseded = Boolean(action.supersededErrorIds?.has(requestId)) ||
-        (recovery.baseTurnCount !== undefined && (action.latestCompletedTurnCount ?? 0) > recovery.baseTurnCount);
-      // A replayable saved error allows another exact POST unless a newer turn
-      // in the same thread has already completed (#6438, #6473).
-      if (!superseded && (recovery.unposted || !action.requestIds.has(requestId) || action.replayableErrorIds?.has(requestId))) continue;
-      next = hubHostReducer(next, { type: "clear-recovery", threadId: action.threadId, recoveryId: sendRecoveryId(recovery) });
-      if (!superseded && recovery.draftRevision !== undefined) {
-        next = hubHostReducer(next, {
-          type: "sent-draft", threadId: action.threadId, question: recovery.question, revision: recovery.draftRevision,
-        });
+      // 1. Exact terminal confirmation comes FIRST (#6541 R1 F4) so an untouched
+      //    restored draft clears via `sent-draft` while an edited draft survives.
+      if (!recovery.unposted && action.requestIds.has(requestId) && !action.replayableErrorIds?.has(requestId)) {
+        next = hubHostReducer(next, { type: "clear-recovery", threadId: action.threadId, recoveryId: sendRecoveryId(recovery) });
+        if (recovery.draftRevision !== undefined) {
+          next = hubHostReducer(next, {
+            type: "sent-draft", threadId: action.threadId, question: recovery.question, revision: recovery.draftRevision,
+          });
+        }
+        continue;
       }
+      // 2. Otherwise drop only recoveries proven superseded by a newer completed
+      //    turn in this thread (#6438, #6473, #6541 R1 F1/F3).
+      const superseded = Boolean(action.supersededErrorIds?.has(requestId)) ||
+        Boolean(action.turns && isPendingSendSuperseded(recovery, action.turns, undefined));
+      if (!superseded) continue;
+      next = hubHostReducer(next, { type: "clear-recovery", threadId: action.threadId, recoveryId: sendRecoveryId(recovery) });
     }
     if ((next !== state || action.confirmed) && action.confirmedThreadTitle !== undefined &&
         state.confirmedThreadTitles?.get(action.threadId) !== action.confirmedThreadTitle) {
@@ -549,12 +560,19 @@ export function hubHostReducer(state: HubShellState, action: HubHostAction): Hub
   if (action.type === "clear-stale-recoveries") {
     const recoveries = state.sendRecoveryByThread?.get(action.threadId);
     if (!recoveries?.length) return state;
+    // #6541 R1 F2: only remove recoveries strictly older than the send that just completed.
+    const remaining = recoveries.filter((recovery) => !isRecoveryOlderThan(recovery, action.supersededBefore));
+    if (remaining.length === recoveries.length) return state;
     const sendRecoveryByThread = new Map(state.sendRecoveryByThread);
-    sendRecoveryByThread.delete(action.threadId);
+    if (remaining.length) sendRecoveryByThread.set(action.threadId, remaining);
+    else sendRecoveryByThread.delete(action.threadId);
     const next = { ...state, sendRecoveryByThread };
-    const ownsActiveError = recoveries.some((recovery) => recovery.error !== null && state.sendError === recovery.error);
-    return action.threadId === state.thread.id && ownsActiveError
-      ? shellReducer(next, { type: "set-send-error", error: null })
+    const latest = remaining.at(-1);
+    const removedActiveError = recoveries.some(
+      (recovery) => isRecoveryOlderThan(recovery, action.supersededBefore) && recovery.error !== null && state.sendError === recovery.error,
+    );
+    return action.threadId === state.thread.id && removedActiveError
+      ? shellReducer(next, { type: "set-send-error", error: latest?.bannerDismissed ? null : latest?.error ?? null })
       : next;
   }
 
@@ -1228,7 +1246,9 @@ export function identityConfirmBody(proposal: IdentityProposal): Record<string, 
   return body;
 }
 
-type PersistedTurnLike = {
+export type PersistedTurnLike = {
+  readonly id?: string;
+  readonly createdAt?: string;
   readonly clientRequestId?: string | null;
   readonly answerStatus: string;
   readonly evidence?: readonly unknown[];
@@ -1239,6 +1259,24 @@ function isCompletedPersistedTurn(row: PersistedTurnLike): boolean {
   return Array.isArray(row.evidence) && row.evidence.some(
     (entry) => typeof entry === "object" && entry !== null && "kind" in entry && (entry as { kind?: unknown }).kind === "safety_stop",
   );
+}
+
+function parseIsoMs(value: string | undefined): number | null {
+  if (!value) return null;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * #6541 R1 F2: true only when `recovery` carries a valid client timestamp
+ * strictly earlier than `supersededBefore` (same-browser clock). Newer
+ * pending sends from another tab or legacy entries without timestamps are
+ * never blindly deleted.
+ */
+export function isRecoveryOlderThan(recovery: Pick<HubSendRecovery, "createdAt">, supersededBefore: string): boolean {
+  const recMs = parseIsoMs(recovery.createdAt);
+  const cutMs = parseIsoMs(supersededBefore);
+  return recMs !== null && cutMs !== null && recMs < cutMs;
 }
 
 /**
@@ -1267,20 +1305,43 @@ export function supersededErrorRequestIds(turns: readonly PersistedTurnLike[]): 
 }
 
 /**
- * #6438 & #6473: returns true when a persisted-storage pending send belongs to
- * an older failed turn or an unposted draft from before newer completed turns.
+ * #6438, #6473, #6541 R1 F1/F3/F4: returns true ONLY when server history proves
+ * a strictly newer completed turn superseded this recovery.
+ * - Exact confirmation (`saved` is completed) is NOT supersession (F4).
+ * - Persisted error (`saved` is replayable error) is superseded iff a later turn
+ *   in `turns` completed.
+ * - Unposted recovery (`!saved`) requires an explicit ordering anchor
+ *   (`precedingRequestIds` / `precedingTurnIds` / `createdAt`) and is superseded
+ *   iff ANY completed row in `turns` (including inside a 50-turn rolling window
+ *   or before a later error) is neither its own request nor an already-known
+ *   preceding turn/request (F1/F3).
  */
 export function isPendingSendSuperseded(
   recovery: HubSendRecovery,
   turns: readonly PersistedTurnLike[],
   saved: PersistedTurnLike | undefined,
 ): boolean {
-  if (saved?.clientRequestId) {
-    return supersededErrorRequestIds(turns).has(saved.clientRequestId);
+  if (saved) {
+    if (isCompletedPersistedTurn(saved)) return false;
+    return saved.clientRequestId ? supersededErrorRequestIds(turns).has(saved.clientRequestId) : false;
   }
-  if (recovery.baseTurnCount === undefined || turns.length <= recovery.baseTurnCount) return false;
-  const latest = turns[turns.length - 1];
-  return latest ? isCompletedPersistedTurn(latest) : false;
+  const hasAnchor = recovery.precedingRequestIds !== undefined ||
+    recovery.precedingTurnIds !== undefined ||
+    recovery.createdAt !== undefined;
+  if (!hasAnchor) return false;
+  const knownRequests = new Set(recovery.precedingRequestIds ?? []);
+  const knownTurnIds = new Set(recovery.precedingTurnIds ?? []);
+  const recMs = parseIsoMs(recovery.createdAt);
+  for (const row of turns) {
+    if (!isCompletedPersistedTurn(row)) continue;
+    if (row.clientRequestId && row.clientRequestId === recovery.body.clientRequestId) continue;
+    if (row.clientRequestId && knownRequests.has(row.clientRequestId)) continue;
+    if (row.id && knownTurnIds.has(row.id)) continue;
+    const rowMs = parseIsoMs(row.createdAt);
+    if (recMs !== null && rowMs !== null && rowMs <= recMs) continue;
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -1289,6 +1350,22 @@ export function isPendingSendSuperseded(
  */
 export function isBusyDraftHintVisible(busy: boolean, draft: string): boolean {
   return busy && draft.trim().length > 0;
+}
+
+/**
+ * #4798 & #6541 R1 F5: distinguish an active answer (`busy`) from a queued
+ * send waiting on checklist/detail hydration (`waitingToSend`), so the hint
+ * never claims MIRA is already answering before the POST has started.
+ */
+export function busyDraftHintText(busy: boolean, waitingToSend: boolean, draft: string): string | null {
+  if (draft.trim().length === 0) return null;
+  if (busy) {
+    return "MIRA is still answering — your next question is saved here until it finishes. Tap Stop only to cancel the current answer.";
+  }
+  if (waitingToSend) {
+    return "Waiting for this conversation to finish loading before sending your question. Tap Stop to pause sending.";
+  }
+  return null;
 }
 
 /**
