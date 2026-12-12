@@ -1042,7 +1042,7 @@ export function safetyFlagDirective(trigger: string): string {
     return `## SAFETY FLAG: ${trigger}
 
 ${fuelGasWarning}
-Keep the answer consistent with this warning and defer service until a qualified person verifies it is safe.`;
+Keep the answer consistent with this warning, lead with shutting off the manual gas supply valve if safe and ventilating/leaving the area when a fuel gas leak is suspected, and defer service until a qualified person verifies it is safe.`;
   }
   return `## SAFETY FLAG: ${trigger}
 
