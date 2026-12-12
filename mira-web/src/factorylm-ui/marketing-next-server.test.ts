@@ -5,6 +5,7 @@
  * adapter now answers its own aliases first: same origin, 302, no-store.
  */
 import { afterEach, describe, expect, test } from "bun:test";
+import { RETIRED_FAULT_CODE_SLUGS } from "../data/blog-redirects.js";
 import { app } from "../server.js";
 
 const prior = {
@@ -293,4 +294,20 @@ test("real Terms keep the service agreement and include the MIRA advisory bounda
   expect(html).toContain("qualified, licensed technician");
   expect(html).toContain("OSHA 1910.147");
   expect(html).toContain("NFPA 70E");
+});
+
+describe("legacy fault retirement", () => {
+  test.each(["true", "false"])("returns 410 for ambiguous fault guides with rollout %s", async (enabled) => {
+    process.env.FACTORYLM_MARKETING_NEXT = enabled;
+    process.env.MIRA_FREE_TECHNICIANS = enabled;
+    for (const slug of RETIRED_FAULT_CODE_SLUGS) {
+      const response = await app.request(`https://factorylm.com/blog/${slug}`, { redirect: "manual" });
+      expect(response.status).toBe(410);
+      expect(response.headers.get("location")).toBeNull();
+      const html = await response.text();
+      expect(html).toContain("exact drive model");
+      expect(html).toContain('href="/blog/fault-codes"');
+      expect(html).not.toContain("acs580");
+    }
+  });
 });

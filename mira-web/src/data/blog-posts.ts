@@ -110,9 +110,8 @@ export const BLOG_POSTS: BlogPost[] = [
     ],
     relatedPosts: ["vfd-troubleshooting-checklist", "how-to-megger-test-a-motor"],
     relatedFaultCodes: [
-      "powerflex-f012-overcurrent",
+      "siemens-g120c-f30011-line-phase-failure",
       "yaskawa-oc-overcurrent",
-      "abb-acs880-fault-2310-overcurrent",
       "gs20-eoc-overcurrent",
     ],
   },
@@ -275,9 +274,9 @@ export const BLOG_POSTS: BlogPost[] = [
     ],
     relatedPosts: ["how-to-read-vfd-fault-codes"],
     relatedFaultCodes: [
-      "powerflex-f012-overcurrent",
-      "powerflex-f013-ground-fault",
+      "ground-fault-relay-trip",
       "yaskawa-gf-ground-fault",
+      "motor-bearing-temperature-high",
     ],
   },
 
@@ -441,7 +440,6 @@ export const BLOG_POSTS: BlogPost[] = [
     ],
     relatedPosts: ["common-allen-bradley-plc-faults"],
     relatedFaultCodes: [
-      "abb-acs880-fault-7121-ai-supervision",
       "plc-analog-input-out-of-range",
     ],
   },
@@ -492,9 +490,9 @@ export const BLOG_POSTS: BlogPost[] = [
     ],
     relatedPosts: ["how-to-read-vfd-fault-codes", "how-to-megger-test-a-motor"],
     relatedFaultCodes: [
-      "powerflex-f041-heatsink-overtemp",
       "gs20-eoh-overheating",
       "siemens-g120c-f30011-line-phase-failure",
+      "yaskawa-ov-overvoltage",
     ],
   },
 

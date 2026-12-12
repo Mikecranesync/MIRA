@@ -100,118 +100,6 @@ export const FAULT_CODES: FaultCode[] = [
       "Allen-Bradley Fault 04 recoverable I/O fault: causes, how to check module status, and clearing the fault without a full reset.",
   },
 
-  // ── PowerFlex VFDs ──
-  {
-    slug: "powerflex-f012-overcurrent",
-    title: "PowerFlex Fault F012 — HW Overcurrent",
-    equipment: "PowerFlex 525 / 753 / 755",
-    manufacturer: "Allen-Bradley",
-    faultCode: "F012",
-    description:
-      "F012 indicates the drive's hardware overcurrent protection tripped. The instantaneous current exceeded the drive's rating, shutting down the output to protect the IGBTs.",
-    commonCauses: [
-      "Short circuit in motor cables or motor windings",
-      "Ground fault between motor leads and conduit",
-      "Drive undersized for the motor load",
-      "Acceleration time set too aggressively",
-      "Damaged or degraded IGBT module inside the drive",
-    ],
-    recommendedFix:
-      "1. Disconnect the motor cables at the drive output terminals and megger-test the motor (should read >1 MΩ to ground).\n2. Check motor cable insulation for damage, especially at conduit entries.\n3. If motor and cables pass, increase the acceleration time (Parameter 42 on PF525).\n4. Verify the drive's rated current matches or exceeds the motor FLA on the nameplate.\n5. If F012 recurs with no motor connected, the drive's IGBT module has failed — replace the drive.",
-    relatedCodes: [
-      "powerflex-f013-ground-fault",
-      "powerflex-f002-auxiliary-input",
-    ],
-    relatedPosts: ["how-to-read-vfd-fault-codes", "vfd-troubleshooting-checklist", "how-to-megger-test-a-motor"],
-    metaDescription:
-      "PowerFlex F012 overcurrent fault: motor megger test, cable inspection, accel time tuning, and when to replace the drive. Step-by-step guide.",
-  },
-  {
-    slug: "powerflex-f013-ground-fault",
-    title: "PowerFlex Fault F013 — Ground Fault",
-    equipment: "PowerFlex 525 / 753 / 755",
-    manufacturer: "Allen-Bradley",
-    faultCode: "F013",
-    description:
-      "F013 means the drive detected current leaking to ground on the output side. This protects personnel and equipment from insulation breakdown.",
-    commonCauses: [
-      "Damaged motor cable insulation (especially in wet or corrosive environments)",
-      "Motor winding insulation breakdown",
-      "Condensation inside the motor junction box",
-      "Output cable too long without an output reactor",
-    ],
-    recommendedFix:
-      "1. Disconnect motor cables at the drive and megger each phase to ground (expect >1 MΩ).\n2. If megger fails, isolate whether the fault is in the cable run or the motor by testing each separately.\n3. Inspect the motor junction box for moisture or contamination.\n4. For cable runs over 100m, install an output reactor (dV/dt filter) at the drive output.\n5. Repair or replace the faulted cable/motor.",
-    relatedCodes: ["powerflex-f012-overcurrent"],
-    relatedPosts: ["how-to-read-vfd-fault-codes", "vfd-troubleshooting-checklist", "how-to-megger-test-a-motor"],
-    metaDescription:
-      "PowerFlex F013 ground fault: how to megger-test motor cables, find insulation breakdown, and fix ground current leakage.",
-  },
-  {
-    slug: "powerflex-f002-auxiliary-input",
-    title: "PowerFlex Fault F002 — Auxiliary Input",
-    equipment: "PowerFlex 525 / 753 / 755",
-    manufacturer: "Allen-Bradley",
-    faultCode: "F002",
-    description:
-      "F002 indicates an external fault signal was received on one of the drive's digital inputs configured as a fault input. This is typically wired to an external safety device or overload relay.",
-    commonCauses: [
-      "External overload relay tripped",
-      "E-stop circuit opened",
-      "Safety interlock opened (guard door, pull cord, light curtain)",
-      "Wiring fault on the digital input circuit",
-    ],
-    recommendedFix:
-      "1. Identify which digital input is configured as the auxiliary fault (check Parameter 361–366 on PF525).\n2. Trace the wiring back to the external device.\n3. Reset the external device (overload relay, E-stop) if the condition has cleared.\n4. Verify 24VDC is present at the digital input when the external device is in the run-permissive state.\n5. If the wiring checks out and the external device is healthy, check for a loose terminal or broken wire.",
-    relatedCodes: ["powerflex-f012-overcurrent"],
-    relatedPosts: ["how-to-read-vfd-fault-codes", "vfd-troubleshooting-checklist"],
-    metaDescription:
-      "PowerFlex F002 auxiliary input fault: trace the external fault wiring, identify the tripped device, and restore the drive to run.",
-  },
-  {
-    slug: "powerflex-f033-auto-manual",
-    title: "PowerFlex Fault F033 — Auto/Manual Fault",
-    equipment: "PowerFlex 525 / 753 / 755",
-    manufacturer: "Allen-Bradley",
-    faultCode: "F033",
-    description:
-      "F033 occurs when the drive's command source or speed reference source changes unexpectedly, or a conflict exists between the configured source and the actual input state.",
-    commonCauses: [
-      "Speed reference source parameter changed while drive is running",
-      "Communication loss to PLC providing speed reference over EtherNet/IP",
-      "Conflicting start commands from multiple sources (keypad + network)",
-      "Incorrect parameter configuration after a parameter reset",
-    ],
-    recommendedFix:
-      "1. Check Parameter 545 (Start Inhibit) — clear any active inhibit.\n2. Verify the command source (P046) and speed reference (P047) match your intended control method.\n3. If using network control, confirm EtherNet/IP adapter is connected and the PLC is writing to the correct assembly instance.\n4. If the fault appeared after a parameter reset, reconfigure the drive from your saved parameter file.",
-    relatedCodes: ["powerflex-f002-auxiliary-input"],
-    relatedPosts: ["how-to-read-vfd-fault-codes", "vfd-troubleshooting-checklist"],
-    metaDescription:
-      "PowerFlex F033 auto/manual fault: fix command source conflicts, restore network control, and clear start inhibits.",
-  },
-  {
-    slug: "powerflex-f041-heatsink-overtemp",
-    title: "PowerFlex Fault F041 — Heatsink Overtemp",
-    equipment: "PowerFlex 525 / 753 / 755",
-    manufacturer: "Allen-Bradley",
-    faultCode: "F041",
-    description:
-      "F041 means the drive's internal heatsink temperature exceeded the safe operating threshold. The drive shuts down to prevent thermal damage to the power electronics.",
-    commonCauses: [
-      "Blocked or dirty cooling fan / air filter",
-      "Ambient temperature above drive rating (typically 40°C / 104°F)",
-      "Enclosure ventilation inadequate for heat dissipation",
-      "Drive operating above rated current continuously",
-      "Failed internal cooling fan",
-    ],
-    recommendedFix:
-      "1. Check and clean the drive's cooling fan and air intake. Replace the fan if it's not spinning.\n2. Measure ambient temperature inside the enclosure — add ventilation or A/C if above 40°C.\n3. Verify the motor FLA does not exceed the drive's continuous current rating.\n4. Allow the drive to cool, then reset. If F041 recurs immediately, the temperature sensor may be faulty.",
-    relatedCodes: ["powerflex-f012-overcurrent"],
-    relatedPosts: ["how-to-read-vfd-fault-codes", "vfd-troubleshooting-checklist"],
-    metaDescription:
-      "PowerFlex F041 heatsink overtemp: clean the fan, check enclosure ventilation, verify current ratings. Step-by-step cooling fix.",
-  },
-
   // ── AutomationDirect GS20 VFDs ──
   {
     slug: "gs20-eoc-overcurrent",
@@ -343,30 +231,6 @@ export const FAULT_CODES: FaultCode[] = [
     metaDescription:
       "FANUC Alarm 410 excess error during deceleration: troubleshoot servo feedback, encoder cables, and axis friction.",
   },
-
-  // ── Siemens S7 / SINAMICS ──
-  {
-    slug: "siemens-f07011-motor-overtemp",
-    title: "Siemens SINAMICS Fault F07011 — Motor Overtemperature",
-    equipment: "Siemens SINAMICS G120 / S120",
-    manufacturer: "Siemens",
-    faultCode: "F07011",
-    description:
-      "F07011 indicates the motor temperature calculated by the drive's I²t thermal model (or measured by a PTC/KTY sensor) exceeded the warning/trip threshold. The drive shuts down to prevent motor insulation damage.",
-    commonCauses: [
-      "Motor operating above rated current for extended periods",
-      "Ambient temperature above motor nameplate rating",
-      "Blocked motor cooling fan (on TEFC motors, external fan failure)",
-      "Incorrect motor thermal data in drive parameters (P0335, P0340)",
-      "Motor PTC sensor wiring fault giving a false overtemp signal",
-    ],
-    recommendedFix:
-      "1. Check the motor temperature using an IR thermometer — compare to motor nameplate max temp.\n2. Verify the external cooling fan is running (common failure on 1LA7 motors).\n3. Check drive parameters P0335 (motor cooling type) and P0340 (motor thermal time constant) match the motor.\n4. If using a PTC/KTY sensor, measure the sensor resistance — PTC should read <1.5kΩ when cool.\n5. Reduce the load or duty cycle if the motor is genuinely overheating.",
-    relatedCodes: ["siemens-g120c-f30011-line-phase-failure"],
-    relatedPosts: ["how-to-read-vfd-fault-codes", "vfd-troubleshooting-checklist"],
-    metaDescription:
-      "Siemens SINAMICS F07011 motor overtemp: check cooling fans, thermal model parameters, and PTC sensor wiring. Troubleshooting guide.",
-  },
   {
     slug: "siemens-g120c-f30011-line-phase-failure",
     title: "SINAMICS G120C F30011: line phase failure in the main circuit",
@@ -384,7 +248,7 @@ export const FAULT_CODES: FaultCode[] = [
     ],
     recommendedFix:
       "1. Check the main circuit fuses.\n2. Check whether a single-phase load is distorting the line voltages.\n3. Detune the resonant frequency with the line inductance by using an upstream line reactor.\n4. The list manual (p.525) says to \"Dampen the resonant frequency with the line inductance by switching over the DC link voltage compensation in the software (see p1810)\" or to \"increase the smoothing (see p1806).\" It adds: \"However, this can have a negative impact on the torque ripple at the motor output.\"\n5. Check the motor feeder cables.",
-    relatedCodes: ["siemens-f07011-motor-overtemp"],
+    relatedCodes: [],
     relatedPosts: ["how-to-read-vfd-fault-codes", "vfd-troubleshooting-checklist"],
     metaDescription:
       "On SINAMICS G120C, F30011 is Power unit: Line phase failure in main circuit, caused by excessive DC link voltage ripple. Heatsink overtemperature is F30004.",
@@ -529,72 +393,6 @@ export const FAULT_CODES: FaultCode[] = [
       "Micro820 communication timeout: check network cables, Modbus wiring, IP conflicts, and timeout settings. Troubleshooting guide.",
   },
 
-  // ── ABB VFDs ──
-  {
-    slug: "abb-acs880-fault-2310-overcurrent",
-    title: "ABB ACS880 Fault 2310 — Overcurrent",
-    equipment: "ABB ACS880 / ACS580",
-    manufacturer: "ABB",
-    faultCode: "Fault 2310",
-    description:
-      "Fault 2310 indicates the drive output current exceeded the hardware overcurrent limit. The drive trips immediately to protect the power semiconductors.",
-    commonCauses: [
-      "Short circuit in motor cables",
-      "Motor winding failure (phase-to-phase or phase-to-ground)",
-      "Acceleration time too short for the mechanical load",
-      "Drive undersized for the motor",
-      "IGBT failure inside the drive",
-    ],
-    recommendedFix:
-      "1. Disconnect motor cables at the drive U2/V2/W2 terminals.\n2. Megger-test the motor windings phase-to-phase and phase-to-ground (expect >1 MΩ).\n3. If motor passes, check cable insulation for damage.\n4. Increase the acceleration ramp time (parameter 22.02).\n5. If the fault trips with no motor connected, the drive has an internal IGBT failure.",
-    relatedCodes: ["abb-acs880-fault-3220-earth-fault"],
-    relatedPosts: ["how-to-read-vfd-fault-codes", "vfd-troubleshooting-checklist", "how-to-megger-test-a-motor"],
-    metaDescription:
-      "ABB ACS880 Fault 2310 overcurrent: megger test motor, check cables, adjust accel ramp. Step-by-step troubleshooting.",
-  },
-  {
-    slug: "abb-acs880-fault-3220-earth-fault",
-    title: "ABB ACS880 Fault 3220 — Earth Fault",
-    equipment: "ABB ACS880 / ACS580",
-    manufacturer: "ABB",
-    faultCode: "Fault 3220",
-    description:
-      "Fault 3220 means the drive detected leakage current to ground on the output phase. This is a safety-critical fault protecting against insulation breakdown.",
-    commonCauses: [
-      "Motor cable insulation damage (abrasion, rodent damage, heat)",
-      "Motor winding insulation breakdown",
-      "Moisture ingress into the motor or junction box",
-      "Long cable runs causing capacitive leakage exceeding detection threshold",
-    ],
-    recommendedFix:
-      "1. Disconnect motor cables from the drive and megger each phase to ground.\n2. If using long cables (>100m), check if the earth fault detection level (parameter 30.10) needs adjustment.\n3. Inspect motor junction box for moisture — dry and re-seal if wet.\n4. Test cable insulation separately from the motor by disconnecting at the motor terminal box.\n5. Replace any cable section that tests below 1 MΩ.",
-    relatedCodes: ["abb-acs880-fault-2310-overcurrent"],
-    relatedPosts: ["how-to-read-vfd-fault-codes", "vfd-troubleshooting-checklist", "how-to-megger-test-a-motor"],
-    metaDescription:
-      "ABB ACS880 Fault 3220 earth fault: megger test, check cable insulation, inspect motor junction box for moisture.",
-  },
-  {
-    slug: "abb-acs880-fault-7121-ai-supervision",
-    title: "ABB ACS880 Fault 7121 — Analog Input Supervision",
-    equipment: "ABB ACS880 / ACS580",
-    manufacturer: "ABB",
-    faultCode: "Fault 7121",
-    description:
-      "Fault 7121 triggers when an analog input (4-20mA or 0-10V) drops below the configured minimum supervision level. This typically means the sensor or transmitter has failed or lost its wiring.",
-    commonCauses: [
-      "Broken wire to the 4-20mA transmitter",
-      "Transmitter power supply failure",
-      "Sensor failure causing signal to drop below 4mA",
-      "Loose terminal connection at the drive or transmitter",
-    ],
-    recommendedFix:
-      "1. Measure the current at the drive's analog input terminal with a clamp meter (should be 4-20mA in normal operation).\n2. If <4mA, trace the wiring back to the transmitter.\n3. Verify 24VDC power at the transmitter.\n4. If the transmitter and wiring are healthy, check the analog input supervision parameters (12.03, 12.04).\n5. To temporarily bypass, set the AI supervision mode to 'Warning' instead of 'Fault' (parameter 30.06).",
-    relatedCodes: ["abb-acs880-fault-2310-overcurrent"],
-    relatedPosts: ["how-to-read-vfd-fault-codes", "vfd-troubleshooting-checklist"],
-    metaDescription:
-      "ABB ACS880 Fault 7121 analog input supervision: check 4-20mA wiring, transmitter power, and supervision parameters.",
-  },
-
   // ── Yaskawa VFDs ──
   {
     slug: "yaskawa-oc-overcurrent",
@@ -613,7 +411,7 @@ export const FAULT_CODES: FaultCode[] = [
     ],
     recommendedFix:
       "1. Check motor and cable insulation with a megger (>1 MΩ to ground).\n2. Inspect the mechanical load — clear any jams.\n3. Increase the acceleration time (C1-01).\n4. Run motor auto-tune (T1-01) to update the drive's motor model.\n5. If oC trips at start with no load, the drive may have an internal fault.",
-    relatedCodes: ["yaskawa-gf-ground-fault"],
+    relatedCodes: ["yaskawa-gf-ground-fault", "siemens-g120c-f30011-line-phase-failure"],
     relatedPosts: ["how-to-read-vfd-fault-codes", "vfd-troubleshooting-checklist", "how-to-megger-test-a-motor"],
     metaDescription:
       "Yaskawa oC overcurrent fault: check motor insulation, clear mechanical jams, increase accel time, and run auto-tune.",
@@ -797,100 +595,6 @@ export const FAULT_CODES: FaultCode[] = [
     relatedPosts: ["why-your-air-compressor-keeps-shutting-down", "predictive-vs-preventive-maintenance"],
     metaDescription:
       "Pneumatic low air pressure: check for leaks, inspect the FRL, verify compressor capacity, and audit the system. Troubleshooting guide.",
-  },
-
-  // ── More Siemens ──
-  {
-    slug: "siemens-f01001-overcurrent",
-    title: "Siemens SINAMICS Fault F01001 — Overcurrent",
-    equipment: "Siemens SINAMICS G120 / S120",
-    manufacturer: "Siemens",
-    faultCode: "F01001",
-    description:
-      "F01001 indicates the drive's output current exceeded the hardware overcurrent limit. The Control Unit shuts down the pulse pattern immediately to protect the IGBTs.",
-    commonCauses: [
-      "Short circuit in motor cables or motor windings",
-      "Ground fault on the output side",
-      "Motor auto-identification (P1910) not completed after motor replacement",
-      "Ramp time (P1120) too short for the load inertia",
-      "IGBT module failure inside the power module",
-    ],
-    recommendedFix:
-      "1. Disconnect the motor cables from U, V, W terminals and megger-test.\n2. If motor and cables pass, re-run motor identification (P1910 = 1, commission).\n3. Increase the ramp-up time (P1120).\n4. Check for ground faults in the cable run.\n5. If F01001 persists with no motor connected, the power module needs replacement.",
-    relatedCodes: [
-      "siemens-g120c-f30011-line-phase-failure",
-      "siemens-f07011-motor-overtemp",
-    ],
-    relatedPosts: ["how-to-read-vfd-fault-codes", "vfd-troubleshooting-checklist", "how-to-megger-test-a-motor"],
-    metaDescription:
-      "Siemens SINAMICS F01001 overcurrent: megger test motor, re-run identification, increase ramp time. Troubleshooting guide.",
-  },
-  {
-    slug: "siemens-f07900-motor-locked-rotor",
-    title: "Siemens SINAMICS Fault F07900 — Motor Stall / Locked Rotor",
-    equipment: "Siemens SINAMICS G120 / S120",
-    manufacturer: "Siemens",
-    faultCode: "F07900",
-    description:
-      "F07900 triggers when the drive detects the motor is stalled (rotor not turning despite current flowing). This protects the motor from thermal damage due to locked-rotor current.",
-    commonCauses: [
-      "Mechanical blockage preventing motor rotation",
-      "Coupling or gearbox failure locking the shaft",
-      "Bearing seizure",
-      "Overload exceeding the motor's breakdown torque",
-      "Incorrect motor data in the drive causing false detection",
-    ],
-    recommendedFix:
-      "1. Disconnect the motor from the load and try to start it unloaded.\n2. Rotate the motor shaft by hand — it should turn freely.\n3. Inspect the coupling, gearbox, and driven equipment for binding.\n4. Verify motor nameplate data matches drive parameters (P0304 voltage, P0305 current, P0307 power, P0310 frequency).\n5. If the motor runs freely but faults when coupled, the mechanical load is too high.",
-    relatedCodes: ["siemens-f01001-overcurrent"],
-    relatedPosts: ["how-to-read-vfd-fault-codes", "vfd-troubleshooting-checklist", "how-to-megger-test-a-motor"],
-    metaDescription:
-      "Siemens SINAMICS F07900 motor stall: check for mechanical blockage, verify motor data, and inspect the coupling and gearbox.",
-  },
-
-  // ── More PowerFlex ──
-  {
-    slug: "powerflex-f064-software-overcurrent",
-    title: "PowerFlex Fault F064 — Software Overcurrent",
-    equipment: "PowerFlex 525 / 753 / 755",
-    manufacturer: "Allen-Bradley",
-    faultCode: "F064",
-    description:
-      "F064 is a software-level overcurrent fault, distinct from F012 (hardware). The drive's firmware calculated that the output current exceeded 150% of the rated current for the configured time, and tripped before the hardware limit.",
-    commonCauses: [
-      "Sustained overload condition just under hardware trip level",
-      "Motor nameplate current parameter (P041) set lower than actual FLA",
-      "Marginal motor cable insulation causing intermittent leakage",
-      "Application exceeding the drive's duty cycle rating",
-    ],
-    recommendedFix:
-      "1. Compare P041 (motor rated current) with the actual motor nameplate FLA — adjust if wrong.\n2. Clamp-meter the output current during normal operation — if consistently >100% of drive rating, upsize the drive.\n3. Check if the application is cyclic — the drive may need to be rated for heavy-duty instead of normal-duty.\n4. Inspect motor cable insulation for marginal faults that don't trip F012 but cause elevated current.",
-    relatedCodes: ["powerflex-f012-overcurrent", "powerflex-f041-heatsink-overtemp"],
-    relatedPosts: ["how-to-read-vfd-fault-codes", "vfd-troubleshooting-checklist", "how-to-megger-test-a-motor"],
-    metaDescription:
-      "PowerFlex F064 software overcurrent: check motor parameter settings, measure actual load current, and verify drive duty rating.",
-  },
-  {
-    slug: "powerflex-f070-power-loss",
-    title: "PowerFlex Fault F070 — Power Loss",
-    equipment: "PowerFlex 525 / 753 / 755",
-    manufacturer: "Allen-Bradley",
-    faultCode: "F070",
-    description:
-      "F070 indicates the drive detected a drop in the DC bus voltage below the minimum operating level, typically caused by a momentary or sustained loss of input AC power.",
-    commonCauses: [
-      "Incoming power interruption (utility sag, transfer switch)",
-      "Loose input power connections",
-      "Blown input fuse or tripped breaker",
-      "Contactor in the power feed opening unexpectedly",
-      "Power supply voltage too low for the drive rating",
-    ],
-    recommendedFix:
-      "1. Check the incoming power — measure voltage at the drive's L1/L2/L3 terminals.\n2. Inspect input fuses and the upstream breaker.\n3. Tighten all input power connections.\n4. If using a contactor ahead of the drive, verify it stays closed during operation.\n5. For frequent sags, consider enabling the ride-through function (kinetic buffering) if supported.",
-    relatedCodes: ["powerflex-f012-overcurrent"],
-    relatedPosts: ["how-to-read-vfd-fault-codes", "vfd-troubleshooting-checklist"],
-    metaDescription:
-      "PowerFlex F070 power loss: check incoming voltage, inspect fuses and connections, verify upstream contactor. Troubleshooting guide.",
   },
 
   // ── More FANUC ──
