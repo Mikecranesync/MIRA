@@ -61,6 +61,7 @@ export function PendingManuals({ notebookId, nodeId, sources, approved, onAttach
     let alive = true;
     void (async () => {
       setStatus("checking");
+      setUnchecked(false);
       for (let poll = 1; poll <= POLL_MAX && alive; poll++) {
         const r = await checkPendingManuals({ notebookId, nodeId, sources: knownSources(latest.current.sources, attachedDocs.current), approved: approvedFiles(latest.current.approved, retried.current) }, deps, () => !alive);
         if (!alive) return;
@@ -128,7 +129,9 @@ export function PendingManuals({ notebookId, nodeId, sources, approved, onAttach
       {added.map((n) => <NoticeLine key={`a${n.id}`} onDismiss={() => dropNotice(n.id)}>{n.text} was added as a source of this project.</NoticeLine>)}
       {pending.map((p) => (
         <p key={p.fileId} style={{ margin: "4px 0" }}>
-          {p.state === "reading"
+          {p.state === "unverified"
+            ? <>{p.filename} is saved here, but this check couldn&apos;t confirm it is a readable PDF.</>
+            : p.state === "reading"
             ? <>{p.filename} is saved here and still being read. It is not searchable yet.{approvedFiles(approved, retried.current).has(p.fileId) ? " It is added as a source when it is ready." : " Once readable, add it as a source here."}</>
             : p.state === "unread"
               ? <>{p.filename} is saved here but wasn&apos;t read, so it is not searchable.{busy === p.fileId
@@ -138,7 +141,7 @@ export function PendingManuals({ notebookId, nodeId, sources, approved, onAttach
           {failed[p.fileId] ? <span role="alert" style={{ display: "block", color: "var(--fl-fault)" }}>{failed[p.fileId]}</span> : null}
         </p>
       ))}
-      {status === "capped" ? <p style={{ margin: "4px 0" }}>Still being read.{again}</p> : null}
+      {status === "capped" ? <p style={{ margin: "4px 0" }}>Still being read.{cantCheck ? null : again}</p> : null}
       {cantCheck ? <p role="alert" style={{ margin: "4px 0" }}>Couldn&apos;t check this project&apos;s documents.{again}</p> : null}
     </section>
   );

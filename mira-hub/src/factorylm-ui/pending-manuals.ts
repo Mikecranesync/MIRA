@@ -24,8 +24,10 @@ export type PendingManual = {
    * readable: it has a document and can become a source.
    * unread (#5316): no document and no ingest running, so it is not being read
    * (a failed or abandoned ingest). It needs Upload again, never a wait.
+   * unverified (#6525 F2): shown before, but this check could not say whether
+   * it is a PDF. Kept visible, never described as being read, not polled.
    */
-  state: "reading" | "readable" | "unread";
+  state: "reading" | "readable" | "unread" | "unverified";
 };
 
 type SourceRef = { docId: string; fileId: string | null };
@@ -122,8 +124,21 @@ export type PendingCheck = {
    * and that are not a known source by file or document id (#6526). They never
    * stop the confirmed PDFs from being followed; the panel offers Check again.
    */
-  unknown: string[];
+  unknown: Undecided[];
 };
+
+/** #6525: a filed file this check could not decide, with what its file lookup said (#6525 F2). */
+export type Undecided = { fileId: string; docId: string | null; ingesting: boolean };
+
+/** #6525 F1: the most an undecided file's lookup may hold up a check. */
+export const UNDECIDED_LOOKUP_MS = 4000;
+
+/** The promise's value, or null once `ms` passes first. */
+async function withDeadline<T>(p: Promise<T>, ms: number): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), ms); });
+  try { return await Promise.race([p, deadline]); } finally { clearTimeout(timer); }
+}
 
 /**
  * #6525: the rows the panel shows after a check. A file the check could not
@@ -132,8 +147,15 @@ export type PendingCheck = {
  */
 export function shownAfterCheck(shown: readonly PendingManual[], r: Pick<PendingCheck, "pending" | "unknown">): PendingManual[] {
   const listed = new Set(r.pending.map((p) => p.fileId));
-  const undecided = new Set(r.unknown);
-  return [...r.pending, ...shown.filter((p) => undecided.has(p.fileId) && !listed.has(p.fileId))];
+  const undecided = new Map(r.unknown.map((u) => [u.fileId, u]));
+  const kept: PendingManual[] = [];
+  for (const p of shown) {
+    const u = undecided.get(p.fileId);
+    if (!u || listed.has(p.fileId)) continue;
+    // #6525 F2: current evidence, not the old row: reading only while an ingest runs.
+    kept.push({ ...p, docId: u.docId ?? p.docId, state: u.ingesting ? "reading" : "unverified" });
+  }
+  return [...r.pending, ...kept];
 }
 
 export const ATTACH_FAILED = "Couldn't be added as a source. Try again.";
@@ -185,16 +207,14 @@ export async function checkPendingManuals(
   const sourceDocs = new Set(input.sources.map((s) => s.docId));
   // Unknown is not "not a PDF" (#6520), but it is not a reason to stop
   // following the confirmed PDFs either (#6525). A file attached moments ago is
-  // known only by its document id (knownSources), so resolve each unknown file
-  // to its document before reporting it (#6526).
-  const unknown: string[] = [];
-  for (const fileId of unknownFiled(res.body, input.sources)) {
-    const doc = await documentOf(fileId, deps);
-    if (stale()) return none;
-    if (doc === "gone") continue;
-    if (doc !== "unknown" && doc.docId && sourceDocs.has(doc.docId)) continue;
-    unknown.push(fileId);
-  }
+  // known only by its document id (knownSources), so each unknown file is
+  // resolved to its document before it is reported (#6526). Those lookups run
+  // beside the confirmed pass under a deadline, so a slow one never holds up
+  // recovery (#6525 F1).
+  const lookups = Promise.all(unknownFiled(res.body, input.sources).map(async (fileId) => ({
+    fileId,
+    doc: (await withDeadline(documentOf(fileId, deps).catch(() => "unknown" as const), UNDECIDED_LOOKUP_MS)) ?? ("unknown" as const),
+  })));
   const filed = filedManuals(res.body, input.sources);
   const pending: PendingManual[] = [];
   for (const f of filed) {
@@ -211,16 +231,27 @@ export async function checkPendingManuals(
     pending.push({ fileId: f.fileId, filename: f.filename, docId: doc.docId, state });
   }
   const filenames = Object.fromEntries(pending.map((p) => [p.fileId, p.filename]));
+  const undecidedOf = async (): Promise<Undecided[]> => {
+    const out: Undecided[] = [];
+    for (const { fileId, doc } of await lookups) {
+      if (doc === "gone") continue;
+      if (doc !== "unknown" && doc.docId && sourceDocs.has(doc.docId)) continue;
+      out.push({ fileId, docId: doc === "unknown" ? null : doc.docId, ingesting: doc !== "unknown" && doc.ingesting });
+    }
+    return out;
+  };
   const attached: string[] = [];
   const attachedDocIds: string[] = [];
   const failed: PendingCheck["failed"] = [];
   for (const p of pending) {
     if (p.state !== "readable" || !p.docId || !input.approved.has(p.fileId)) continue;
-    if (stale()) return { ok: false, pending, attached, attachedDocIds, failed, filenames, unknown };
+    if (stale()) return { ok: false, pending, attached, attachedDocIds, failed, filenames, unknown: [] };
     const att = await attach(input.notebookId, p.docId, deps);
     if (att.ok) { attached.push(p.fileId); attachedDocIds.push(p.docId); }
     else failed.push({ fileId: p.fileId, message: attachMessage(att) });
   }
+  const unknown = await undecidedOf();
+  if (stale()) return { ok: false, pending, attached, attachedDocIds, failed, filenames, unknown: [] };
   return { ok: true, pending: pending.filter((p) => !attached.includes(p.fileId)), attached, attachedDocIds, failed, filenames, unknown };
 }
 

@@ -72,11 +72,22 @@ describe("GET /api/namespace/files/[id] — inline pictures, attachment for the 
   });
 });
 
+function minimalPdf(): Buffer {
+  const objs = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>", "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>"];
+  let out = "%PDF-1.4\n";
+  const offsets: number[] = [];
+  objs.forEach((o, i) => { offsets.push(out.length); out += `${i + 1} 0 obj\n${o}\nendobj\n`; });
+  const xref = out.length;
+  out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n` + offsets.map((o) => `${String(o).padStart(10, "0")} 00000 n \n`).join("");
+  out += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(out, "latin1");
+}
+
 describe("GET /api/namespace/files/[id] — a PDF stored under another type opens as a PDF (#6513/#6515/#6516)", () => {
   const row = (mime: string, content: Buffer, filename = "manual.pdf", upload_id: string | null = null) =>
     ({ id: VALID_UUID, filename, mime_type: mime, content, upload_id });
-  // Structurally complete: header in the first 1024 bytes, %%EOF in the last 1024.
-  const pdfBytes = Buffer.from("%PDF-1.7\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n");
+  // A readable one-page PDF (header first, xref, startxref and %%EOF last), #6539 F3.
+  const pdfBytes = minimalPdf();
   const noteQuoting = Buffer.from("bench note: the drive manual starts with %PDF-1.4 per the vendor\n");
   const serve = async (r: ReturnType<typeof row>) => {
     vi.mocked(sessionOr401).mockResolvedValue(goodSession);
@@ -205,6 +216,17 @@ describe("GET /api/namespace/files/[id] — a PDF stored under another type open
     expect((await serveFull(note)).type).toBe("text/plain");
     vi.mocked(pool.query).mockRejectedValue(new Error("pool down"));
     expect(await serveFull(note)).toEqual({ type: "text/plain", disposition: "attachment", cache: "no-store" });
+  });
+
+  it("#6539 F3: a linked text note quoting both PDF markers keeps its type when the record is gone or unreadable", async () => {
+    const quoting = Buffer.from("bench note: the manual header reads %PDF-1.4 and the file ends at %%EOF, but it will not open\n");
+    const note = row("text/plain", quoting, "notes.txt", "u-note");
+    vi.mocked(pool.query).mockResolvedValue({ rows: [] } as never);
+    expect(await serveFull(note)).toEqual({ type: "text/plain", disposition: "attachment", cache: "private, max-age=3600" });
+    vi.mocked(pool.query).mockRejectedValue(new Error("pool down"));
+    expect(await serveFull(note)).toEqual({ type: "text/plain", disposition: "attachment", cache: "no-store" });
+    const opensWithMarker = row("text/plain", Buffer.from("%PDF-1.4 is the header my manual should have\nit ends with %%EOF\n"), "notes.txt", "u-note");
+    expect((await serveFull(opensWithMarker)).type).toBe("text/plain");
   });
 
   it("control: a text/plain note not named .pdf is served as stored, whatever its bytes", async () => {

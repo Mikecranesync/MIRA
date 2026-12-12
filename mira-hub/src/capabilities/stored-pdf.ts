@@ -60,12 +60,22 @@ export function hasPdfStructure(head: Buffer, tail: Buffer): boolean {
   );
 }
 
+/** A PDF file starts with its header (after optional whitespace) ... */
+const PDF_LEADING = /^\s*%PDF-\d\.\d/;
+/** ... and ends with its cross-reference pointer and end-of-file marker. */
+const PDF_TRAILING = /startxref\s+\d+\s+%%EOF\s*$/;
+
 /**
  * #6527: a linked original with no readable ingest record is a PDF exactly when
- * its bytes have the PDF structure, whatever name and type its row kept.
+ * its bytes are laid out as a PDF file, whatever name and type its row kept.
+ * Stricter than hasPdfStructure (#6539 F3): the header must open the file and
+ * the file must end with startxref and %%EOF, so a note that merely quotes the
+ * two markers keeps its stored type.
  */
 export function linkedBytesArePdf(head: Buffer | null, tail: Buffer | null): boolean {
-  return !!head && !!tail && hasPdfStructure(head, tail);
+  if (!head || !tail) return false;
+  return PDF_LEADING.test(head.subarray(0, PDF_PROBE_BYTES).toString("latin1")) &&
+    PDF_TRAILING.test(tail.subarray(Math.max(0, tail.length - PDF_PROBE_BYTES)).toString("latin1"));
 }
 
 export function storedFileIsPdf(f: {
