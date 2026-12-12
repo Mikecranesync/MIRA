@@ -58,17 +58,18 @@ failed batch is NOT marked submitted so the next run retries cleanly.
 All public Equipment Intelligence CTAs and interactive controls report via
 PostHog (`data-cta` attributes and client events — never logging customer PII):
 
-| Event / `data-cta` | Trigger | Required Properties |
+| Event / `data-cta` | Trigger | Destination / Scope |
 |---|---|---|
-| `guide_filter_used` | Technician filters a fault, parameter, or swap table | `tool` (`fault` \| `parameter` \| `swap`), `slug` |
-| `swap_pair_selected` | Technician picks `From Drive A → To Drive B` on `/swap` | `source_slug`, `target_slug`, `match_count` |
-| `bulletin_link_clicked` | Technician clicks an official OEM/CISA/CPSC advisory link | `source_feed`, `external_id`, `slug` |
-| `guide_mira_handoff_click` | Technician clicks *"Open in MIRA — Free"* from a public guide | `tool`, `slug`, `manufacturer` |
+| `param_mira_handoff` | Technician clicks *"Open in MIRA — Free"* from `/parameters/*` | `https://app.factorylm.com/signup/` |
+| `swap_mira_handoff` | Technician clicks *"Open both manuals in MIRA — Free"* from `/swap/*` | `https://app.factorylm.com/signup/` |
+| `bulletin_link_clicked` | Technician clicks an official OEM/CISA/CPSC advisory link | Official `https://` OEM/gov advisory URL |
+| `guide_filter_used` | Technician filters a fault, parameter, or swap table (optional client event) | `tool` (`fault` \| `parameter` \| `swap`), `slug` |
+| `swap_pair_selected` | Technician picks `From Drive A → To Drive B` on `/swap` (optional client event) | `source_slug`, `target_slug`, `match_count` |
 
 ## 5. Weekly Organic Scorecard Checklist
 
 Track weekly in PostHog + Search Console:
 1. Indexed pages by prefix (`/parameters/`, `/swap/`, `*-fault-codes`).
 2. Organic impressions & clicks by top 20 equipment queries.
-3. Click-through rate from public pages → `guide_mira_handoff_click` → `/start` sign-up.
+3. Click-through rate from public pages → `param_mira_handoff` / `swap_mira_handoff` → `https://app.factorylm.com/signup/`.
 4. Zero `5xx` errors or crawl anomalies on `/equipment`, `/parameters`, `/swap`.

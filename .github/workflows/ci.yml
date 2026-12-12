@@ -739,14 +739,14 @@ jobs:
 
       - name: IndexNow diff submitter tests (Lane 3 / PR 5D)
         # Guards tools/ping_indexnow.py: sitemap + pack-JSON URL extraction,
-        # host/https-only validation, diff-only state manifest, dry-run safety,
-        # batching, and error fail-closed state handling. Hermetic, stdlib-only.
+        # host/https-only validation, XML DOCTYPE guard, diff-only atomic state,
+        # dry-run safety, batching, and error fail-closed state handling.
         run: |
           set -euo pipefail
-          pytest tests/test_ping_indexnow.py -v
-          pytest "tests/test_ping_indexnow.py::test_diff_submits_only_new_and_bumped_lastmod_urls" \
-            --collect-only -q > /dev/null \
-            || { echo "::error::IndexNow test not collected — it is not gating anything"; exit 1; }
+          out="$(pytest tests/test_ping_indexnow.py -v)"
+          printf '%s\n' "$out"
+          printf '%s\n' "$out" | grep -q "test_diff_submits_only_new_and_bumped_lastmod_urls PASSED" \
+            || { echo "::error::IndexNow test did not pass — it is not gating anything"; exit 1; }
 
   mira-hub-unit:
     name: Hub Unit Tests
