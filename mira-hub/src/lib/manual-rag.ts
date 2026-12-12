@@ -32,7 +32,7 @@ import { modelVisibleChunks, neutralizeReferenceText } from "@/capabilities/cont
 import { confirmedCatalogNumber } from "@/capabilities/notebook-manual-identity";
 import { embedQueryDetailed, hybridRetrievalEnabled, rrfMerge, vectorLiteral } from "@/capabilities/hybrid-retrieval";
 import { setSpanAttrs } from "@/capabilities/observability/tracing";
-import { extractCitedOperatingCaution, extractManualSafetyStatement, FUEL_GAS_SAFETY_PATTERN, OPERATING_CAUTION_PATTERN } from "@/capabilities/manual-safety-statement";
+import { compareRanks, extractCitedOperatingCaution, extractManualSafetyStatement, safetyStatementSignature, FUEL_GAS_SAFETY_PATTERN, OPERATING_CAUTION_PATTERN, stitchPageChunks } from "@/capabilities/manual-safety-statement";
 import {
   keepWhatPlainSearchKept,
   logRerankFallback,
@@ -3673,7 +3673,16 @@ export type CitedPageRef = { docId: string; sourceUrl: string; page: number };
  * (hazardous voltage, discharged capacitors, wait-N-minutes, fuel gas safety, operating notes that warn of damage).
  * A chunk without one of these matches cannot yield a statement (#4509 Codex r3 F1).
  */
-export const CANDIDATE_PATTERN = `warning|danger|caution|attention|shock hazard|burn hazard|hazardous|discharged|wait|${FUEL_GAS_SAFETY_PATTERN}|${OPERATING_CAUTION_PATTERN}`;
+export const CANDIDATE_PATTERN = `warning|danger|caution|attention|shock hazard|burn hazard|hazardous|discharged|wait|do\\s+not|never|${FUEL_GAS_SAFETY_PATTERN}|${OPERATING_CAUTION_PATTERN}`;
+/** Statement chunks kept per cited page, explicit warnings first (#6472 r1 F1). */
+export const CITED_PAGE_CHUNKS_PER_PAGE = 8;
+/**
+ * How far the cited-page read follows a statement into the chunks after the one that matched
+ * (#6472 r4 F1). A marker, its hazard and its action can each sit in a chunk of their own, so the
+ * read takes the chunk before (a heading) and up to this many after, stopping sooner once another
+ * chunk no longer changes what is extracted.
+ */
+export const CITED_PAGE_FORWARD_CHUNKS = 3;
 /** Rows per keyset batch of the candidate read (#4509 Codex r4 F1). */
 export const CITED_PAGE_BATCH = 200;
 /** Wall-clock bound on the whole cited-page read; past it the caller decides from what was found. */
@@ -3688,16 +3697,20 @@ export const CITED_PAGE_DEADLINE_MS = 4_000;
  *
  * Bounded without a total-row cap (Codex r4 F1: a cap let 500 chunks that merely say "wait" hide
  * the page's only WARNING): only chunks matching CANDIDATE_PATTERN are read, in keyset batches of
- * CITED_PAGE_BATCH ordered by id, each under a transaction-local statement timeout. Keep one
- * chunk per cited page. Explicit warnings replace inferred warnings and operating notes.
- * The scan stops when all cited pages have an explicit warning or at CITED_PAGE_DEADLINE_MS. The caller fails open
- * on any error.
+ * CITED_PAGE_BATCH ordered by id, each under a transaction-local statement timeout. Every chunk
+ * that yields a statement is a candidate; each cited page returns its best
+ * CITED_PAGE_CHUNKS_PER_PAGE, ranked by `opts.rank` (the selector's own order for this turn; explicit warnings
+ * first when absent), then read order. A page can print several, in separate
+ * chunks, and the selector chooses the one the turn is about (#6472 r1 F1, r2 F1).
+ * The scan reads every candidate of the cited pages and stops only when they are exhausted or at
+ * CITED_PAGE_DEADLINE_MS: stopping at the first warning dropped the relevant one in a later batch.
+ * A canceled statement returns the already recovered warnings. Other query errors reach the caller.
  */
 export async function retrieveCitedPageChunks(
   client: Pick<PoolClient, "query">,
   tenantId: string,
   pages: readonly CitedPageRef[],
-  opts: { approvedSourceDocIds?: string[]; now?: () => number } = {},
+  opts: { approvedSourceDocIds?: string[]; now?: () => number; rank?: (row: { content: string; docId?: string | null; page?: number | null }) => readonly number[] } = {},
 ): Promise<Array<{ content: string; sourceUrl: string; sourcePage: number; docId?: string; pageChunkOrder?: number | null }>> {
   if (pages.length === 0) return [];
   const base: unknown[] = [
@@ -3713,21 +3726,145 @@ export async function retrieveCitedPageChunks(
   const now = opts.now ?? Date.now;
   const deadline = now() + CITED_PAGE_DEADLINE_MS;
   const keyOf = (doc: string, url: string, page: number) => `${doc}\u0000${url}\u0000${page}`;
-  const wanted = new Set(pages.map((p) => keyOf(p.docId, p.sourceUrl, p.page)));
-  const warned = new Set<string>();
-  const inferred = new Set<string>();
-  const selected = new Map<string, { content: string; sourceUrl: string; sourcePage: number; docId?: string; pageChunkOrder?: number | null }>();
+  type PageRow = { content: string; sourceUrl: string; sourcePage: number; docId?: string; pageChunkOrder?: number | null };
+  // `strength`: 0 an explicit marker (or a bare one ending the chunk), 1 another statement, 2 a
+  // chunk that matched the candidate pattern but yields no statement alone (#6472 r4 F1: half of a
+  // split instruction). Neighbors are requested strongest first.
+  type RawCandidate = { row: PageRow; explicit: boolean; seq: number; strength: 0 | 1 | 2 };
+  // #6472 r2 F1 / r3 F1: collect every statement chunk of each cited page during
+  // the bounded candidate scan, fetch contiguous adjacent neighbor chunks
+  // (`chunk_index - 1` for split headings, `chunk_index + 1` for split actions)
+  // within the exact same tenant/approval/doc/page scope, then reconstruct each
+  // candidate's contiguous window BEFORE ranking and applying the per-page cap.
+  const TRAILING_STANDALONE_MARKER_RE =
+    /^[\s\-•*▪●■◆►▶⚠!]*(?:WARNING|DANGER|CAUTION|ATTENTION|SHOCK HAZARD|BURN HAZARD)[\s:!\-–—]*$/;
+  const pageCandidates = new Map<string, RawCandidate[]>();
+  const pageMeta = new Map<string, { docId: string; sourceUrl: string; sourcePage: number }>();
+  const rowByPageOrder = new Map<string, Map<number, PageRow>>();
+  let seq = 0;
   // A row that carries no document id (older callers/mocks) resolves to the ONE wanted document of that file+page.
   const soleDoc = new Map<string, string | null>();
   for (const p of pages) {
     const k = `${p.sourceUrl}\u0000${p.page}`;
     soleDoc.set(k, soleDoc.has(k) && soleDoc.get(k) !== p.docId ? null : p.docId);
   }
-  await client.query("SET LOCAL statement_timeout = '3s'");
+  // Candidate and neighbor reads share one deadline. Recover a canceled SELECT
+  // without aborting the tenant transaction or throwing away completed evidence.
+  const readWithinDeadline = async (sql: string, params: unknown[]) => {
+    if (now() >= deadline) return null;
+    await client.query("SAVEPOINT cited_page_read");
+    try {
+      const remaining = Math.floor(deadline - now());
+      if (remaining < 1) return null;
+      await client.query(`SET LOCAL statement_timeout = '${Math.min(3000, remaining)}ms'`);
+      if (now() >= deadline) return null;
+      return await client.query(sql, params);
+    } catch (error) {
+      if (!(error instanceof Error) || !("code" in error) || error.code !== "57014") throw error;
+      console.warn("[manual-rag] cited-page query canceled (notice from completed reads)");
+      return null;
+    } finally {
+      // Roll back transaction-local timeout settings even after successful reads.
+      await client.query("ROLLBACK TO SAVEPOINT cited_page_read");
+      await client.query("RELEASE SAVEPOINT cited_page_read");
+    }
+  };
+  // Resolve explicit anchors as soon as their batch arrives, before continuing
+  // to weaker candidates. The read still uses the same tenant, approval and page scope.
+  const seenNeighborReq = new Set<string>();
+  const neighborDeltas = [-1, ...Array.from({ length: CITED_PAGE_FORWARD_CHUNKS }, (_, i) => i + 1)];
+  let citedReadStopped = false;
+  const readNeighbors = async (strengths: readonly (0 | 1 | 2)[]): Promise<void> => {
+    if (citedReadStopped) return;
+    const wantedNeighbors: Array<{ key: string; docId: string; sourceUrl: string; sourcePage: number; order: number }> = [];
+    for (const strength of strengths) {
+      for (const [key, list] of pageCandidates) {
+        const meta = pageMeta.get(key);
+        if (!meta) continue;
+        const orderMap = rowByPageOrder.get(key);
+        for (const c of list) {
+          const pco = c.row.pageChunkOrder;
+          if (pco == null || c.strength !== strength) continue;
+          for (const delta of neighborDeltas) {
+            const target = pco + delta;
+            if (target < 0 || orderMap?.has(target)) continue;
+            const reqKey = `${key}\u0000${target}`;
+            if (seenNeighborReq.has(reqKey)) continue;
+            seenNeighborReq.add(reqKey);
+            wantedNeighbors.push({ key, docId: meta.docId, sourceUrl: meta.sourceUrl, sourcePage: meta.sourcePage, order: target });
+          }
+        }
+      }
+    }
+    for (let offset = 0; offset < wantedNeighbors.length && now() < deadline; offset += CITED_PAGE_BATCH) {
+      const batch = wantedNeighbors.slice(offset, offset + CITED_PAGE_BATCH);
+      const neighborParams: unknown[] = [
+        tenantId,
+        batch.map((b) => b.docId),
+        batch.map((b) => b.sourceUrl),
+        batch.map((b) => b.sourcePage),
+        batch.map((b) => b.order),
+      ];
+      if (admitApproved) neighborParams.push(approved);
+      try {
+        const res = await readWithinDeadline(
+          `SELECT id, content, doc_id::text AS doc_id, source_url, COALESCE(page_start, source_page) AS page,
+                  metadata->>'chunk_index' AS page_chunk_order
+             FROM knowledge_entries
+            WHERE tenant_id = $1
+              AND ingest_route = 'v2'
+              ${approvedSourceFilterSql(admitApproved ? 6 : null)}
+              AND metadata->>'chunk_index' ~ '^[0-9]+$'
+              AND (doc_id::text, source_url, COALESCE(page_start, source_page), (metadata->>'chunk_index')::int) IN (
+                SELECT * FROM unnest($2::text[], $3::text[], $4::int[], $5::int[])
+              )
+            ORDER BY id
+            LIMIT ${CITED_PAGE_BATCH}`,
+          neighborParams,
+        );
+        if (!res) {
+          citedReadStopped = true;
+          break;
+        }
+        const neighborRows = res.rows as Array<Record<string, unknown>>;
+        for (const r of neighborRows) {
+          const given = r.doc_id ? String(r.doc_id) : null;
+          const pco =
+            r.page_chunk_order != null && /^[0-9]+$/.test(String(r.page_chunk_order).trim())
+              ? Number(String(r.page_chunk_order).trim())
+              : null;
+          if (pco === null) continue;
+          const row: PageRow = {
+            content: String(r.content ?? ""),
+            sourceUrl: String(r.source_url ?? ""),
+            sourcePage: Number(r.page),
+            ...(given ? { docId: given } : {}),
+            pageChunkOrder: pco,
+          };
+          const owner = given ?? soleDoc.get(`${row.sourceUrl}\u0000${row.sourcePage}`);
+          if (!owner) continue;
+          const key = keyOf(owner, row.sourceUrl, row.sourcePage);
+          let orderMap = rowByPageOrder.get(key);
+          if (!orderMap) {
+            orderMap = new Map<number, PageRow>();
+            rowByPageOrder.set(key, orderMap);
+          }
+          if (!orderMap.has(pco)) orderMap.set(pco, row);
+        }
+      } catch (err) {
+        console.warn(
+          "[manual-rag] cited-page neighbor read failed (continuing with candidate chunks only):",
+          err instanceof Error ? err.message : err,
+        );
+        citedReadStopped = true;
+        break;
+      }
+    }
+  };
   let cursor: string | null = null;
   for (;;) {
     const params = cursor === null ? base : [...base, cursor];
-    const res = await client.query(
+    const res = await readWithinDeadline(
       `SELECT id, content, doc_id::text AS doc_id, source_url, COALESCE(page_start, source_page) AS page,
               metadata->>'chunk_index' AS page_chunk_order
          FROM knowledge_entries
@@ -3743,6 +3880,10 @@ export async function retrieveCitedPageChunks(
         LIMIT ${CITED_PAGE_BATCH}`,
       params,
     );
+    if (!res) {
+      citedReadStopped = true;
+      break;
+    }
     const rows = res.rows as Array<Record<string, unknown>>;
     for (const r of rows) {
       const given = r.doc_id ? String(r.doc_id) : null;
@@ -3750,7 +3891,7 @@ export async function retrieveCitedPageChunks(
         r.page_chunk_order != null && /^[0-9]+$/.test(String(r.page_chunk_order).trim())
           ? Number(String(r.page_chunk_order).trim())
           : null;
-      const row = {
+      const row: PageRow = {
         content: String(r.content ?? ""),
         sourceUrl: String(r.source_url ?? ""),
         sourcePage: Number(r.page),
@@ -3760,20 +3901,39 @@ export async function retrieveCitedPageChunks(
       const owner = given ?? soleDoc.get(`${row.sourceUrl}\u0000${row.sourcePage}`);
       if (!owner) continue; // no document id and more than one candidate: never guessed
       const key = keyOf(owner, row.sourceUrl, row.sourcePage);
-      if (warned.has(key)) continue;
+      if (pco !== null) {
+        let orderMap = rowByPageOrder.get(key);
+        if (!orderMap) {
+          orderMap = new Map<number, PageRow>();
+          rowByPageOrder.set(key, orderMap);
+        }
+        if (!orderMap.has(pco)) orderMap.set(pco, row);
+      }
       const warning = extractManualSafetyStatement(row.content);
-      if (warning && warning.marker !== "WARNING (manual text)") {
-        selected.set(key, row);
-        warned.add(key);
-      } else if (warning && !inferred.has(key)) {
-        selected.set(key, row);
-        inferred.add(key);
-      } else if (!selected.has(key) && extractCitedOperatingCaution(row.content)) {
-        selected.set(key, row);
+      const lastNonEmpty = row.content
+        .split("\n")
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .at(-1);
+      const trailingBareMarker = pco !== null && Boolean(lastNonEmpty && TRAILING_STANDALONE_MARKER_RE.test(lastNonEmpty));
+      if ((warning && warning.marker !== "WARNING (manual text)") || trailingBareMarker) {
+        const list = pageCandidates.get(key) ?? [];
+        list.push({ row, explicit: true, seq: seq++, strength: 0 });
+        pageCandidates.set(key, list);
+        if (!pageMeta.has(key)) pageMeta.set(key, { docId: owner, sourceUrl: row.sourceUrl, sourcePage: row.sourcePage });
+      } else if (warning || extractCitedOperatingCaution(row.content) || pco !== null) {
+        // #6472 r4 F1: a chunk that matched the pattern but yields nothing alone is still an
+        // anchor when it has a position: its neighbors may complete the instruction.
+        const list = pageCandidates.get(key) ?? [];
+        list.push({ row, explicit: false, seq: seq++, strength: warning || extractCitedOperatingCaution(row.content) ? 1 : 2 });
+        pageCandidates.set(key, list);
+        if (!pageMeta.has(key)) pageMeta.set(key, { docId: owner, sourceUrl: row.sourceUrl, sourcePage: row.sourcePage });
       }
     }
+    await readNeighbors([0]);
+    // Preserve completed results if the shared budget expires or a read fails.
+    if (citedReadStopped) break;
     if (rows.length < CITED_PAGE_BATCH) break;
-    if ([...wanted].every((k) => warned.has(k))) break;
     if (now() >= deadline) {
       console.warn(`[manual-rag] cited-page read stopped at its ${CITED_PAGE_DEADLINE_MS}ms deadline (notice from what was found)`);
       break;
@@ -3782,5 +3942,74 @@ export async function retrieveCitedPageChunks(
     if (typeof last !== "string" || last === cursor) break;
     cursor = last;
   }
-  return [...selected.values()];
+
+  await readNeighbors([0, 1, 2]);
+
+  // Reconstruct each candidate's contiguous window before ranking and capping.
+  const out: PageRow[] = [];
+  for (const [key, list] of pageCandidates) {
+    const orderMap = rowByPageOrder.get(key);
+    type Ranked = { candidate: RawCandidate; neighbors: PageRow[]; rank: readonly number[] };
+    const ranked: Ranked[] = [];
+    for (const candidate of list) {
+      const pco = candidate.row.pageChunkOrder;
+      const neighbors: PageRow[] = [];
+      let assembled = candidate.row.content;
+      if (pco != null && orderMap) {
+        const prev = orderMap.get(pco - 1);
+        const windowRows: PageRow[] = [];
+        if (prev) {
+          windowRows.push(prev);
+          neighbors.push(prev);
+        }
+        windowRows.push(candidate.row);
+        const stitch = () => (windowRows.length > 1 ? stitchPageChunks(windowRows.map((w) => w.content)) : candidate.row.content);
+        assembled = stitch();
+        // Follow the statement forward while another contiguous chunk still changes what is
+        // extracted, to at most CITED_PAGE_FORWARD_CHUNKS (#6472 r4 F1).
+        let signature = safetyStatementSignature(assembled);
+        for (let step = 1; step <= CITED_PAGE_FORWARD_CHUNKS; step++) {
+          const next = orderMap.get(pco + step);
+          if (!next) break;
+          windowRows.push(next);
+          const grown = stitch();
+          const grownSignature = safetyStatementSignature(grown);
+          if (grownSignature === signature && signature !== "") {
+            windowRows.pop();
+            break;
+          }
+          neighbors.push(next);
+          assembled = grown;
+          signature = grownSignature;
+        }
+      }
+      const assembledWarning = extractManualSafetyStatement(assembled);
+      const hasStatement = Boolean(assembledWarning || extractCitedOperatingCaution(assembled));
+      if (!hasStatement) continue;
+      const explicit = Boolean(
+        (assembledWarning && assembledWarning.marker !== "WARNING (manual text)") || candidate.explicit,
+      );
+      const rank = opts.rank
+        ? opts.rank({ content: assembled, docId: candidate.row.docId, page: candidate.row.sourcePage })
+        : [explicit ? 0 : 1];
+      ranked.push({ candidate, neighbors, rank });
+    }
+    ranked.sort((a, b) => compareRanks(a.rank, b.rank) || a.candidate.seq - b.candidate.seq);
+    const winners = ranked.slice(0, CITED_PAGE_CHUNKS_PER_PAGE);
+    const emittedOrders = new Set<number>();
+    const emittedRows: PageRow[] = [];
+    const emitRow = (r: PageRow) => {
+      if (r.pageChunkOrder != null) {
+        if (emittedOrders.has(r.pageChunkOrder)) return;
+        emittedOrders.add(r.pageChunkOrder);
+      }
+      emittedRows.push(r);
+    };
+    for (const w of winners) {
+      emitRow(w.candidate.row);
+      for (const n of w.neighbors) emitRow(n);
+    }
+    out.push(...emittedRows);
+  }
+  return out;
 }
