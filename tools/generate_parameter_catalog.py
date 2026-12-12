@@ -375,6 +375,20 @@ _PAGE_NUM_RE = re.compile(r"(\d+)")
 _RANGE_RE = re.compile(r"(?:^|\|\s*)Range:\s*([^|]+)", re.IGNORECASE)
 _DEFAULT_RE = re.compile(r"(?:^|\|\s*)Default:\s*([^|]+)", re.IGNORECASE)
 _UNITS_RE = re.compile(r"(?:^|\|\s*)Units?:\s*([^|]+)", re.IGNORECASE)
+_UNIT = r"(?:%|hz|khz|rpm|r/min|s|sec|ms|min|h|v|mv|a|ma|kw|w|hp|nm|n·m|°c|°f|db|bps|kbps|mbps|ohm|Ω)"
+_NUMBER = r"[+\-−]?(?:\d+(?:\.\d+)?|\.\d+)"
+_VALUE = rf"{_NUMBER}(?:\s*{_UNIT})?"
+_VALUE_RE = re.compile(
+    rf"(?:{_VALUE}(?:\s*(?:[-–—~…/]|\.{{2,3}}|to|,)\s*{_VALUE})*|"
+    r"on|off|on/off|off/on|enabled|disabled|true|false|auto|manual)",
+    re.IGNORECASE,
+)
+_UNIT_RE = re.compile(_UNIT, re.IGNORECASE)
+_PROSE_START_RE = re.compile(
+    r"^(?:activates|deactivates|adjusts|allows|can|defines|determines|"
+    r"disables|enables|if|must|sets|specifies|the|this|use|when)\b",
+    re.IGNORECASE,
+)
 
 
 def _clean_text(value: str | None, max_len: int = 120) -> str:
@@ -392,6 +406,19 @@ def _clean_title(value: str | None, max_len: int = 84) -> str:
         if len(head) >= 8:
             text = head
     return _clean_text(text, max_len=max_len)
+
+
+def _parameter_label(value: str | None, code: str) -> str:
+    label = _WS_RE.sub(" ", (value or "").strip())
+    if (
+        not label
+        or len(label) > 84
+        or len(label.split()) > 9
+        or re.search(r"[!?]|[.;]\s|\.\s*$", label)
+        or _PROSE_START_RE.match(label)
+    ):
+        return f"Parameter {code}"
+    return _clean_title(label)
 
 
 def _parse_int_page(val: str | None) -> int | None:
@@ -440,15 +467,17 @@ def _parse_structured_fields(body: str | None) -> tuple[str | None, str | None, 
     dfl = _DEFAULT_RE.search(raw)
     unt = _UNITS_RE.search(raw)
 
-    def _norm(m: re.Match[str] | None, limit: int) -> str | None:
+    def _norm(
+        m: re.Match[str] | None, pattern: re.Pattern[str], limit: int
+    ) -> str | None:
         if not m:
             return None
-        val = _clean_text(m.group(1), max_len=limit)
-        if not val or val.lower() in {"none", "n/a", "-", "null", "unknown"}:
+        val = _WS_RE.sub(" ", m.group(1).strip())
+        if len(val) > limit or not pattern.fullmatch(val):
             return None
         return val
 
-    return _norm(rng, 64), _norm(dfl, 40), _norm(unt, 24)
+    return _norm(rng, _VALUE_RE, 64), _norm(dfl, _VALUE_RE, 40), _norm(unt, _UNIT_RE, 24)
 
 
 def _build_clean_room_explanation(
@@ -618,9 +647,8 @@ def generate_parameter_catalog(
 
             for r in rows:
                 raw_code = _CODE_CLEAN_RE.sub("", (r["code"] or "").strip())
-                title = _clean_title(r["title"], max_len=84)
                 page_ref = _format_page_ref(r["printed_page"], r["pdf_page"])
-                if not raw_code or not title or not page_ref:
+                if not raw_code or not r["title"] or not page_ref:
                     continue
                 if len(raw_code) > 24 and " " in raw_code:
                     continue
@@ -628,6 +656,7 @@ def generate_parameter_catalog(
                 code_key = code_val.upper()
                 if not code_val or code_key in seen_codes:
                     continue
+                title = _parameter_label(r["title"], code_val)
                 seen_codes.add(code_key)
                 if r["pdf_page"]:
                     pdf_pages.append(str(r["pdf_page"]))

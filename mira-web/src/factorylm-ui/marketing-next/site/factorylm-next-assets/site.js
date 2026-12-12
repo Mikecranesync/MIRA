@@ -92,7 +92,7 @@
     var tracked = false;
 
     function applyFilter() {
-      var q = (input ? input.value : '').trim().toLowerCase();
+      var q = (input ? input.value.slice(0, 160) : '').trim().toLowerCase();
       var tokens = q ? q.split(/\s+/) : [];
       var shown = 0;
       items.forEach(function (el) {
@@ -112,8 +112,8 @@
         tracked = true;
         if (window.posthog && typeof window.posthog.capture === 'function') {
           window.posthog.capture('guide_filter_used', {
-            tool: scope.getAttribute('data-tool') || 'parameter',
-            slug: scope.getAttribute('data-slug') || '',
+            tool: 'parameter',
+            slug: scope.getAttribute('data-slug') || 'parameters',
           });
         }
       }
@@ -122,7 +122,7 @@
     if (input) input.addEventListener('input', applyFilter);
     pills.forEach(function (pill) {
       pill.addEventListener('click', function () {
-        activeMfg = pill.getAttribute('data-mfg-filter') || 'all';
+        activeMfg = (pill.getAttribute('data-mfg-filter') || 'all').toLowerCase();
         pills.forEach(function (p) { p.setAttribute('aria-pressed', p === pill ? 'true' : 'false'); });
         applyFilter();
       });

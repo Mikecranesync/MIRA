@@ -81,6 +81,8 @@ def _create_fixture_db(path: Path) -> Path:
             "Range: 0.00–600.0 sec | Default: 10.00 | "
             "PROPRIETARY_MANUAL_PARAGRAPH_MUST_NOT_LEAK_INTO_PUBLIC_WEB."
         )
+        if i == 2:
+            body = "Range: 0–100 when PRIVATE_RANGE_PROSE | Default: consult PRIVATE_DEFAULT_PROSE | Units: sec PRIVATE_UNITS_PROSE"
         conn.execute(
             "INSERT INTO pack_items (doc_id, manufacturer, series, kind, code, title, body, pdf_page, printed_page, excerpt, provenance_tier, concepts) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -90,7 +92,7 @@ def _create_fixture_db(path: Path) -> Path:
                 "DURApulse GS4",
                 "parameter",
                 code,
-                f"Acceleration Time {i}",
+                "Activates PRIVATE_LABEL_PROSE in this mode" if i == 2 else f"Acceleration Time {i}",
                 body,
                 str(40 + i),
                 f"4-{i}",
@@ -210,6 +212,10 @@ def test_parameter_catalog_clean_room_equivalents_and_anti_thin(tmp_path):
     assert p1["conceptId"] == "param:accel_time_1"
     assert p1["equivalents"][0]["slug"] == "powerflex-525"
     assert p1["equivalents"][0]["href"] == "/parameters/powerflex-525#param-p101"
+    p2 = gs4["parameters"][1]
+    assert p2["name"] == "Parameter P01.02"
+    assert p2["range"] is p2["defaultValue"] is p2["units"] is None
+    assert p2["pageRef"] == "p. 4-2"
 
     # Missing range/default falls back cleanly to OEM page pointer
     pf = guides[1]
@@ -220,3 +226,4 @@ def test_parameter_catalog_clean_room_equivalents_and_anti_thin(tmp_path):
     assert "PROPRIETARY_MANUAL_PARAGRAPH_MUST_NOT_LEAK_INTO_PUBLIC_WEB" not in serialized
     assert "COPYRIGHTED_EXCERPT_MUST_NOT_LEAK" not in serialized
     assert "SECRET_PF525_EXCERPT" not in serialized
+    assert not any(f"PRIVATE_{field}_PROSE" in serialized for field in ("RANGE", "DEFAULT", "UNITS", "LABEL"))
