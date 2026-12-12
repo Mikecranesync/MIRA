@@ -42,7 +42,15 @@ class DeployRun:
     conclusion: str
     created_at: datetime
     updated_at: datetime
-    is_rollback: bool = False
+    is_rollback: bool | None = None
+    # Evidence fields are intentionally optional. Workflow completion alone does not
+    # prove that production changed or that a particular PR reached production.
+    attempt: int = 1
+    swap_at: datetime | None = None
+    services: tuple[str, ...] = ()
+    runtime_shas: dict[str, str] | None = None
+    receipt_includes_prs: tuple[int, ...] = ()
+    evidence_complete: bool = False
 
 
 @dataclass(frozen=True)
@@ -50,6 +58,7 @@ class MergedPR:
     number: int
     merged_at: datetime
     merge_commit_sha: str = ""
+    affected_services: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -58,6 +67,20 @@ class OpenPR:
     updated_at: datetime
     is_draft: bool
     labels: tuple[str, ...]
+    last_human_activity: datetime | None = None
+    authentic_stale_warning_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class Incident:
+    """An SDLC §10.3 incident record attributed to a deploy attempt/service set."""
+
+    first_seen: datetime
+    restored_at: datetime | None
+    deploy_run_id: int | None
+    deploy_attempt: int | None
+    services: tuple[str, ...]
+    external_cause: bool = False
 
 
 @dataclass(frozen=True)
@@ -69,7 +92,7 @@ class DoraMetrics:
     prod_rollbacks: int
     staging_deploys_total: int
     staging_deploys_failed: int
-    deploys_per_week: float
+    deploys_per_week: float | None
     prs_shipped: int
     lead_time_median_hours: float | None
     lead_time_p90_hours: float | None
@@ -79,6 +102,11 @@ class DoraMetrics:
     open_prs_train: int
     open_prs_stale_14_21d: int
     open_prs_close_eligible_gt_21d: int
+    coverage_complete: bool = False
+    evidence_gaps: tuple[str, ...] = ()
+    open_incidents: int = 0
+    prod_pre_swap_refusals: int = 0
+    staging_pre_swap_refusals: int = 0
 
 
 def _parse_iso(ts: str) -> datetime:
@@ -106,6 +134,9 @@ def compute_dora_metrics(
     open_prs: list[OpenPR],
     window_days: int,
     now: datetime | None = None,
+    incidents: list[Incident] | None = None,
+    coverage_complete: bool = True,
+    evidence_gaps: tuple[str, ...] = (),
 ) -> DoraMetrics:
     """Pure deterministic DORA + WIP computation over normalized inputs."""
     if window_days <= 0:
@@ -113,14 +144,15 @@ def compute_dora_metrics(
     ref_now = now or datetime.now(timezone.utc)
     cutoff = ref_now - timedelta(days=window_days)
 
-    _COMPLETED = ("success", "failure", "timed_out")
+    # A workflow can be refused before touching production. Count only attempts
+    # with an observed swap timestamp; the event timestamp defines the window.
     p_runs = sorted(
-        (r for r in prod_runs if r.created_at >= cutoff and r.conclusion in _COMPLETED),
-        key=lambda r: r.created_at,
+        (r for r in prod_runs if r.swap_at is not None and cutoff <= r.swap_at <= ref_now),
+        key=lambda r: r.swap_at,
     )
     s_runs = sorted(
-        (r for r in staging_runs if r.created_at >= cutoff and r.conclusion in _COMPLETED),
-        key=lambda r: r.created_at,
+        (r for r in staging_runs if r.swap_at is not None and cutoff <= r.swap_at <= ref_now),
+        key=lambda r: r.swap_at,
     )
     m_prs = [p for p in merged_prs if p.merged_at >= cutoff]
 
@@ -128,37 +160,76 @@ def compute_dora_metrics(
     p_failed = [r for r in p_runs if r.conclusion in ("failure", "timed_out")]
     p_rollbacks = [r for r in p_runs if r.is_rollback]
     s_failed = [r for r in s_runs if r.conclusion in ("failure", "timed_out")]
+    prod_refusals = sum(
+        r.swap_at is None
+        and cutoff <= r.created_at <= ref_now
+        and r.conclusion in ("failure", "timed_out")
+        for r in prod_runs
+    )
+    staging_refusals = sum(
+        r.swap_at is None
+        and cutoff <= r.created_at <= ref_now
+        and r.conclusion in ("failure", "timed_out")
+        for r in staging_runs
+    )
 
     # Deployment frequency (successful production deploys per 7-day week)
-    deploys_per_week = round(len(p_success) * 7.0 / window_days, 2)
+    deploys_per_week = round(len(p_success) * 7.0 / window_days, 2) if coverage_complete else None
 
     # Lead time: for each merged PR, find the first non-rollback successful prod deploy at/after merge.
     lead_hours: list[float] = []
-    forward_success_times = sorted(r.updated_at for r in p_success if not r.is_rollback)
+    forward_success = [r for r in p_success if r.is_rollback is False and r.evidence_complete]
     for pr in m_prs:
-        next_deploy = next((t for t in forward_success_times if t >= pr.merged_at), None)
-        if next_deploy is not None:
-            lead_hours.append((next_deploy - pr.merged_at).total_seconds() / 3600.0)
+        if not pr.affected_services:
+            continue
+        for run in forward_success:
+            if run.swap_at < pr.merged_at or pr.number not in run.receipt_includes_prs:
+                continue
+            receipt_services = set(run.services)
+            runtime = run.runtime_shas or {}
+            if set(pr.affected_services) <= receipt_services and all(
+                runtime.get(service) for service in pr.affected_services
+            ):
+                lead_hours.append((run.swap_at - pr.merged_at).total_seconds() / 3600.0)
+                break
 
-    lt_median = round(statistics.median(lead_hours), 2) if lead_hours else None
-    lt_p90 = round(_percentile(lead_hours, 0.90), 2) if lead_hours else None
+    lt_median = (
+        round(statistics.median(lead_hours), 2) if lead_hours and coverage_complete else None
+    )
+    lt_p90 = round(_percentile(lead_hours, 0.90), 2) if lead_hours and coverage_complete else None
 
     # Change failure rate: failed prod deploys + rollback prod deploys (deduped by run_id).
-    failed_or_rollback_ids = {r.run_id for r in p_failed} | {r.run_id for r in p_rollbacks}
-    cfr = round(len(failed_or_rollback_ids) * 100.0 / len(p_runs), 1) if p_runs else None
+    incident_rows = [i for i in (incidents or []) if cutoff <= i.first_seen <= ref_now]
+    incident_keys = {
+        (i.deploy_run_id, i.deploy_attempt)
+        for i in incident_rows
+        if i.deploy_run_id is not None and i.deploy_attempt is not None and not i.external_cause
+    }
+    swapped_keys = {(r.run_id, r.attempt) for r in p_runs}
+    attributed = incident_keys & swapped_keys
+    # Incident records are the denominator's attribution evidence. If any included
+    # deployment/incident record is incomplete, report CFR unavailable.
+    cfr_complete = coverage_complete and all(r.evidence_complete for r in p_runs)
+    cfr = (
+        round(len(attributed) * 100.0 / len(p_runs), 1)
+        if p_runs and cfr_complete
+        else (0.0 if cfr_complete and not p_runs else None)
+    )
 
     # MTTR: for each failed prod deploy, time until the next subsequent successful prod deploy.
-    recovery_minutes: list[float] = []
-    for fail_run in p_failed:
-        next_ok = next((r for r in p_success if r.created_at > fail_run.created_at), None)
-        if next_ok is not None:
-            delta_min = (next_ok.updated_at - fail_run.updated_at).total_seconds() / 60.0
-            recovery_minutes.append(max(0.0, delta_min))
-    mttr = round(statistics.median(recovery_minutes), 1) if recovery_minutes else None
+    recovery_minutes: list[float] = [
+        (i.restored_at - i.first_seen).total_seconds() / 60.0
+        for i in incident_rows
+        if i.restored_at is not None and not i.external_cause
+    ]
+    mttr = (
+        round(statistics.median(recovery_minutes), 1)
+        if recovery_minutes and coverage_complete
+        else None
+    )
 
     # Open PR WIP & SDLC §1.5 idle hygiene buckets
     cut_14d = ref_now - timedelta(days=14)
-    cut_21d = ref_now - timedelta(days=21)
     train_count = 0
     stale_14_21 = 0
     close_gt_21 = 0
@@ -166,11 +237,16 @@ def compute_dora_metrics(
         label_set = set(pr.labels)
         if any(lbl.startswith("train:") for lbl in label_set):
             train_count += 1
-        elif "keep" in label_set:
+        if "keep" in label_set:
             continue
-        elif pr.updated_at < cut_21d:
+        activity = pr.last_human_activity
+        if activity is None:
+            # updatedAt includes bot traffic and is not an SDLC idle clock.
+            continue
+        warning = pr.authentic_stale_warning_at
+        if warning and warning > activity and ref_now - warning >= timedelta(days=7):
             close_gt_21 += 1
-        elif pr.updated_at < cut_14d:
+        elif activity <= cut_14d:
             stale_14_21 += 1
 
     return DoraMetrics(
@@ -191,6 +267,11 @@ def compute_dora_metrics(
         open_prs_train=train_count,
         open_prs_stale_14_21d=stale_14_21,
         open_prs_close_eligible_gt_21d=close_gt_21,
+        coverage_complete=coverage_complete,
+        evidence_gaps=evidence_gaps,
+        open_incidents=sum(1 for i in incident_rows if i.restored_at is None),
+        prod_pre_swap_refusals=prod_refusals,
+        staging_pre_swap_refusals=staging_refusals,
     )
 
 
@@ -218,7 +299,7 @@ def render_markdown(
     mttr = (
         f"{metrics.mttr_median_minutes:.1f} min"
         if metrics.mttr_median_minutes is not None
-        else "n/a (0 failures)"
+        else "n/a (recovery evidence unavailable)"
     )
 
     lines = [
@@ -228,13 +309,16 @@ def render_markdown(
         "",
         "| DORA / Factory Metric | Value | Detail |",
         "|---|---|---|",
-        f"| **Deployment Frequency** | `{metrics.deploys_per_week}/week` | {metrics.prod_deploys_success} successful / {metrics.prod_deploys_total} total prod deploys |",
+        f"| **Deployment Frequency** | `{metrics.deploys_per_week if metrics.deploys_per_week is not None else 'n/a'}/week` | {metrics.prod_deploys_success} observed successful / {metrics.prod_deploys_total} observed swap(s); {metrics.prod_pre_swap_refusals} pre-swap refusals |",
         f"| **Lead Time for Changes** | `{lt_med}` median (`{lt_p90}` p90) | {metrics.prs_shipped} merged PRs observed through prod deploy |",
-        f"| **Change Failure Rate (CFR)** | `{cfr}` | {metrics.prod_deploys_failed} failed prod, {metrics.prod_rollbacks} rollback(s) ({metrics.staging_deploys_failed}/{metrics.staging_deploys_total} staging catches) |",
+        f"| **Change Failure Rate (CFR)** | `{cfr}` | {metrics.prod_deploys_failed} failed prod, {metrics.prod_rollbacks} verified rollback(s); {metrics.prod_pre_swap_refusals} pre-swap refusals excluded; {metrics.staging_deploys_failed}/{metrics.staging_deploys_total} staging failures after swap, {metrics.staging_pre_swap_refusals} pre-swap refusals |",
         f"| **MTTR** | `{mttr}` | Median time from failed prod deploy to next healthy prod deploy |",
-        f"| **Open PR WIP** | `{metrics.open_prs_total}` open (`{metrics.open_prs_train}` on active trains) | {metrics.open_prs_stale_14_21d} stale (14–21d), {metrics.open_prs_close_eligible_gt_21d} close-eligible (>21d, SDLC §1.5) |",
+        f"| **Open PR WIP** | `{metrics.open_prs_total}` open (`{metrics.open_prs_train}` train-labeled) | {metrics.open_prs_stale_14_21d} idle 14d+ (warning required), {metrics.open_prs_close_eligible_gt_21d} close-eligible after authentic warning grace |",
+        f"| **Evidence coverage** | `{'complete' if metrics.coverage_complete else 'incomplete'}` | {len(metrics.evidence_gaps)} evidence gap(s); {metrics.open_incidents} open attributable incident(s) |",
         "",
     ]
+    if metrics.evidence_gaps:
+        lines.extend(["**Evidence gaps:**", *[f"- {gap}" for gap in metrics.evidence_gaps], ""])
     return "\n".join(lines)
 
 
@@ -244,8 +328,9 @@ def _parse_snapshot(
     def _runs(items: list[dict[str, Any]], workflow: str) -> list[DeployRun]:
         out: list[DeployRun] = []
         for it in items:
-            title = str(it.get("displayTitle", "") or "")
-            is_rb = bool(it.get("isRollback")) or ("rollback" in title.lower())
+            # Titles are presentation text, not rollback evidence. None means unknown.
+            rollback_value = it.get("isRollback")
+            is_rb = rollback_value if isinstance(rollback_value, bool) else None
             out.append(
                 DeployRun(
                     run_id=int(it.get("databaseId", it.get("run_id", 0))),
@@ -255,6 +340,12 @@ def _parse_snapshot(
                     created_at=_parse_iso(str(it["createdAt"])),
                     updated_at=_parse_iso(str(it.get("updatedAt") or it["createdAt"])),
                     is_rollback=is_rb,
+                    attempt=int(it.get("attempt", 1)),
+                    swap_at=_parse_iso(str(it["swapAt"])) if it.get("swapAt") else None,
+                    services=tuple(sorted(set(map(str, it.get("services", []))))),
+                    runtime_shas=dict(it.get("runtimeShas", {})) or None,
+                    receipt_includes_prs=tuple(int(n) for n in it.get("receiptIncludesPRs", [])),
+                    evidence_complete=bool(it.get("evidenceComplete", False)),
                 )
             )
         return out
@@ -266,6 +357,7 @@ def _parse_snapshot(
             number=int(p["number"]),
             merged_at=_parse_iso(str(p["mergedAt"])),
             merge_commit_sha=str((p.get("mergeCommit") or {}).get("oid", "")),
+            affected_services=tuple(sorted(set(map(str, p.get("affectedServices", []))))),
         )
         for p in data.get("merged_prs", [])
         if p.get("mergedAt")
@@ -278,10 +370,42 @@ def _parse_snapshot(
             labels=tuple(
                 lbl["name"] if isinstance(lbl, dict) else str(lbl) for lbl in p.get("labels", [])
             ),
+            last_human_activity=(
+                _parse_iso(str(p["lastHumanActivity"])) if p.get("lastHumanActivity") else None
+            ),
+            authentic_stale_warning_at=(
+                _parse_iso(str(p["authenticStaleWarningAt"]))
+                if p.get("authenticStaleWarningAt")
+                else None
+            ),
         )
         for p in data.get("open_prs", [])
     ]
     return prod_runs, staging_runs, merged_prs, open_prs
+
+
+def _parse_incidents(items: list[dict[str, Any]]) -> list[Incident]:
+    parsed: list[Incident] = []
+    for item in items:
+        parsed.append(
+            Incident(
+                first_seen=_parse_iso(str(item["first_seen"])),
+                restored_at=(
+                    _parse_iso(str(item["restored_at"]))
+                    if item.get("restored_at") and str(item["restored_at"]).lower() != "open"
+                    else None
+                ),
+                deploy_run_id=(
+                    int(item["deploy_run"]) if str(item.get("deploy_run", "")).isdigit() else None
+                ),
+                deploy_attempt=(
+                    int(item["deploy_attempt"]) if item.get("deploy_attempt") is not None else None
+                ),
+                services=tuple(sorted(set(map(str, item.get("services", []))))),
+                external_cause=bool(item.get("external_cause", False)),
+            )
+        )
+    return parsed
 
 
 def _fetch_live_snapshot() -> dict[str, Any]:
@@ -289,55 +413,51 @@ def _fetch_live_snapshot() -> dict[str, Any]:
         raw = subprocess.check_output(cmd, text=True)
         return json.loads(raw)
 
-    prod = _gh_json(
-        [
-            "gh",
-            "run",
-            "list",
-            "--workflow=deploy-vps.yml",
-            "--limit=50",
-            "--json",
-            "databaseId,headSha,conclusion,createdAt,updatedAt,displayTitle",
-        ]
+    repo = str(_gh_json(["gh", "repo", "view", "--json", "nameWithOwner"])["nameWithOwner"])
+    # Fetch all run pages: a run dispatched before the lookback can still cross
+    # the boundary at its actual swap time.
+
+    def _paginated_rows(endpoint: str, jq: str) -> list[dict[str, Any]]:
+        cmd = ["gh", "api", "--paginate", endpoint, "--jq", jq]
+        raw = subprocess.check_output(cmd, text=True)
+        return [json.loads(line) for line in raw.splitlines() if line.strip()]
+
+    # REST pagination removes gh's prior 50/100/500 result caps. Only runs
+    # created within the requested lookback plus older runs that completed later
+    # need examination; fetch a wider created-time range to cover long deploys.
+    prod = _paginated_rows(
+        f"repos/{repo}/actions/workflows/deploy-vps.yml/runs?per_page=100",
+        ".workflow_runs[] | {databaseId:.id,headSha:.head_sha,conclusion,createdAt:.created_at,updatedAt:.updated_at,displayTitle:.display_title,attempt:.run_attempt}",
     )
-    staging = _gh_json(
-        [
-            "gh",
-            "run",
-            "list",
-            "--workflow=deploy-staging.yml",
-            "--limit=50",
-            "--json",
-            "databaseId,headSha,conclusion,createdAt,updatedAt,displayTitle",
-        ]
+    staging = _paginated_rows(
+        f"repos/{repo}/actions/workflows/deploy-staging.yml/runs?per_page=100",
+        ".workflow_runs[] | {databaseId:.id,headSha:.head_sha,conclusion,createdAt:.created_at,updatedAt:.updated_at,displayTitle:.display_title,attempt:.run_attempt}",
     )
-    merged = _gh_json(
-        [
-            "gh",
-            "pr",
-            "list",
-            "--state=merged",
-            "--limit=100",
-            "--json",
-            "number,mergedAt,mergeCommit",
-        ]
+    all_prs = _paginated_rows(
+        f"repos/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page=100",
+        ".[] | {number,mergedAt:.merged_at,mergeCommit:{oid:.merge_commit_sha}}",
     )
-    opened = _gh_json(
-        [
-            "gh",
-            "pr",
-            "list",
-            "--state=open",
-            "--limit=500",
-            "--json",
-            "number,updatedAt,isDraft,labels",
-        ]
+    merged = [p for p in all_prs if p.get("mergedAt")]
+    opened = _paginated_rows(
+        f"repos/{repo}/pulls?state=open&per_page=100",
+        ".[] | {number,updatedAt:.updated_at,isDraft:.draft,labels:[.labels[].name]}",
     )
     return {
         "prod_runs": prod,
         "staging_runs": staging,
         "merged_prs": merged,
         "open_prs": opened,
+        "now": datetime.now(timezone.utc).isoformat(),
+        # GitHub workflow records do not prove swap events, signed production
+        # receipt scope, service ancestry, rollback identity, or incident links.
+        # Keep the report visibly incomplete until those records are collected.
+        "coverage_complete": False,
+        "evidence_gaps": [
+            "swap timestamps and per-attempt service scope not collected",
+            "production receipt runtime identities and PR inclusion not collected",
+            "structured rollback identity and incident records not collected",
+            "human-only PR activity and authentic stale-warning history not collected",
+        ],
     }
 
 
@@ -373,6 +493,9 @@ def main(argv: list[str] | None = None) -> int:
             open_prs=open_prs,
             window_days=args.days,
             now=now,
+            incidents=_parse_incidents(snapshot.get("incidents", [])),
+            coverage_complete=bool(snapshot.get("coverage_complete", False)),
+            evidence_gaps=tuple(map(str, snapshot.get("evidence_gaps", []))),
         )
     except (
         OSError,
