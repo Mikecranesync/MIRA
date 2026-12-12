@@ -152,6 +152,8 @@ import {
   isPendingSendSuperseded,
   isRecoveryOlderThan,
   supersededErrorRequestIds,
+  wireRequestTimestamp,
+  type ComposerBusyPhase,
 } from "./hub-host-logic";
 import { trackSafetyStop, type SafetyStopTracker } from "./safety-stop-marker";
 import { resumeProjectSelection } from "./project-resume";
@@ -325,6 +327,7 @@ export function HubShellHost() {
   // The technician's message from the moment Send is tapped (outgoing-turn.ts).
   const [outgoing, setOutgoing] = useState<Outgoing | null>(null);
   const [busy, setBusy] = useState(false);
+  const [busyPhase, setBusyPhase] = useState<ComposerBusyPhase>("idle");
   const [reloadRecoveryUnavailableThread, setReloadRecoveryUnavailableThread] = useState<string | null>(null);
   // The open project's detail could not be read after the retries below.
   const [detailUnavailable, setDetailUnavailable] = useState(false);
@@ -534,7 +537,6 @@ export function HubShellHost() {
         requestIds,
         replayableErrorIds,
         supersededErrorIds,
-        turns: res.data.turns,
         confirmedThreadTitle,
         confirmed,
       });
@@ -970,18 +972,8 @@ export function HubShellHost() {
     // An unclassified failure can be replayed only with the original request payload.
     const outBody = replayOriginal ? body : prepared.body;
     const earlierExchanges = retainedByThreadRef.current.get(threadId) ?? [];
-    const loadedTurns = selectionRef.current === sel && detailRef.current?.notebook.id === sel.notebookId
-      ? detailRef.current.turns
-      : [];
     const sendAnchor = {
-      createdAt: retry?.createdAt ?? new Date().toISOString(),
-      precedingRequestIds: retry?.precedingRequestIds ?? [
-        ...new Set([
-          ...loadedTurns.map((row) => row.clientRequestId).filter((reqId): reqId is string => Boolean(reqId)),
-          ...earlierExchanges.map((item) => item.clientRequestId),
-        ].filter((reqId) => reqId !== outBody.clientRequestId)),
-      ],
-      precedingTurnIds: retry?.precedingTurnIds ?? loadedTurns.map((row) => row.id),
+      createdAt: wireRequestTimestamp(retry, outBody.clientRequestId, new Date().toISOString()),
     };
     let pendingKey: string | undefined;
     try {
@@ -1068,6 +1060,7 @@ export function HubShellHost() {
       }
     };
     setBusy(true);
+    setBusyPhase("answering");
     // The route refused the scope (the selection moved): a retry is asked again under what the
     // header shows after the re-read, never replayed under the scope that was refused.
     let scopeRefused = false;
@@ -1274,7 +1267,7 @@ export function HubShellHost() {
     } finally {
       if (sendAttempts.current.get(threadId) === ctrl) sendAttempts.current.delete(threadId);
       benchGate.endSend();
-      if (abortRef.current === ctrl) { abortRef.current = null; setBusy(false); }
+      if (abortRef.current === ctrl) { abortRef.current = null; setBusy(false); setBusyPhase("idle"); }
       // A turn can change the checklist (its tallies) or find the selection moved (409).
       setBenchRefresh((n) => n + 1);
     }
@@ -1392,6 +1385,7 @@ export function HubShellHost() {
     recoveryId = crypto.randomUUID(),
   ) => {
     setBusy(true);
+    setBusyPhase("uploading");
     dispatch({ type: "set-send-error", error: null });
     // A HOME send created its controller before the node read (round 3 F2);
     // reuse it so a Stop or navigation during that read already counts.
@@ -1445,7 +1439,7 @@ export function HubShellHost() {
       dispatch({ type: "clear-attachment-recovery", threadId, recoveryId });
       if (outcome === "sent") return;
     }
-    if (!uploadAbortRef.current && !abortRef.current) setBusy(false);
+    if (!uploadAbortRef.current && !abortRef.current) { setBusy(false); setBusyPhase("idle"); }
     dropOutgoing(outgoingId);
     if (outcome === "deferred" || !hostMountedRef.current) return;
     const notice = outcome === "cancelled"
@@ -2065,7 +2059,12 @@ export function HubShellHost() {
     );
   }
 
-  const busyDraftHint = busyDraftHintText(busy, waitingToSend, view.draft);
+  const activeBusyPhase: ComposerBusyPhase = busy
+    ? (busyPhase === "idle" ? "waiting" : busyPhase)
+    : waitingToSend
+      ? "waiting"
+      : "idle";
+  const busyDraftHint = busyDraftHintText(activeBusyPhase, view.draft);
 
   return (
     <div className="hub-shell-host" data-testid="hub-shell" data-fl-surface="light">
