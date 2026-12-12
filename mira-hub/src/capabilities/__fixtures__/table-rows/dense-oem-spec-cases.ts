@@ -80,6 +80,18 @@ export const specCases: readonly SpecCase[] = [
     answer: "Nominal on-state current is 8.5 mA",
     distractors: [
       { name: "non-isolated input column", answer: "Nominal on-state current is 2.1 mA", knownMiss: true },
+      {
+        name: "maximum on-state row for isolated inputs",
+        answer: "Nominal on-state current is 12.0 mA",
+        evidence: /12\.0 mA @ 30V DC/,
+        knownMiss: true,
+      },
+      {
+        name: "maximum off-state row for isolated inputs",
+        answer: "Nominal on-state current is 1.5 mA",
+        evidence: /Off-state current[^\n]*1\.5 mA/i,
+        knownMiss: true,
+      },
     ],
     forbid: /Maximum switching time/,
   },
