@@ -19,6 +19,12 @@
 import { createHash, randomBytes } from "node:crypto";
 import { neon } from "@neondatabase/serverless";
 import { hubUrl } from "./hub-origin.js";
+import {
+  bindPartnerApiSubscription,
+  isValidUuid,
+  type PartnerApiSubscriptionBinding,
+  type SqlTag,
+} from "./partner-key-revocation.js";
 
 export type StripeProductRoute = "partner-api" | "plant-pilot" | "hub";
 
@@ -67,6 +73,7 @@ export interface SpecialProductRoutingDeps {
     keyHash: string;
     label: string;
   }) => Promise<PartnerKeyInsertResult>;
+  bindPartnerSubscription?: (binding: PartnerApiSubscriptionBinding) => Promise<boolean>;
   generateApiKey?: () => string;
   sendRawEmail?: (opts: {
     to: string;
@@ -143,15 +150,14 @@ export async function resolveCheckoutPriceIds(
   }
 }
 
-async function defaultInsertApiKeyIdempotent(params: {
-  tenantId: string;
-  keyHash: string;
-  label: string;
-}): Promise<PartnerKeyInsertResult> {
-  const url = process.env.NEON_DATABASE_URL;
-  if (!url) throw new Error("NEON_DATABASE_URL not set");
-  const db = neon(url);
-
+export async function insertApiKeyIdempotentWithDb(
+  db: SqlTag,
+  params: {
+    tenantId: string;
+    keyHash: string;
+    label: string;
+  },
+): Promise<PartnerKeyInsertResult> {
   const existing = (await db`
     SELECT id
       FROM i3x_api_keys
@@ -173,6 +179,16 @@ async function defaultInsertApiKeyIdempotent(params: {
   return { minted: true, duplicate: false, keyId: inserted[0]?.id ?? null };
 }
 
+async function defaultInsertApiKeyIdempotent(params: {
+  tenantId: string;
+  keyHash: string;
+  label: string;
+}): Promise<PartnerKeyInsertResult> {
+  const url = process.env.NEON_DATABASE_URL;
+  if (!url) throw new Error("NEON_DATABASE_URL not set");
+  return insertApiKeyIdempotentWithDb(neon(url) as unknown as SqlTag, params);
+}
+
 function buildPartnerApiEmail(plaintextKey: string, apiBase: string): {
   subject: string;
   html: string;
@@ -181,6 +197,7 @@ function buildPartnerApiEmail(plaintextKey: string, apiBase: string): {
   const faultsUrl = `${apiBase}/api/v1/faults`;
   const specsUrl = `${apiBase}/api/v1/specs`;
   const crosswalkUrl = `${apiBase}/api/v1/crosswalk`;
+  const mcpUrl = `${apiBase}/api/v1/mcp`;
 
   const subject = "Your FactoryLM Fault & Parts API Key + Quickstart";
   const text = [
@@ -193,6 +210,7 @@ function buildPartnerApiEmail(plaintextKey: string, apiBase: string): {
     `1) Fault lookup:\n   curl -sS --get "${faultsUrl}" -H "Authorization: Bearer ${plaintextKey}" --data-urlencode "q=overvoltage" --data-urlencode "limit=3"`,
     `2) Spec / parameter lookup:\n   curl -sS --get "${specsUrl}" -H "Authorization: Bearer ${plaintextKey}" --data-urlencode "q=acceleration time" --data-urlencode "limit=3"`,
     `3) Cross-vendor crosswalk:\n   curl -sS --get "${crosswalkUrl}" -H "Authorization: Bearer ${plaintextKey}" --data-urlencode "concept=fault:overcurrent" --data-urlencode "limit=3"`,
+    `4) Hosted read-only MCP endpoint (Streamable HTTP JSON-RPC 2.0):\n   POST ${mcpUrl} with header "Authorization: Bearer ${plaintextKey}"`,
     "",
     "Need custom OEM packs or key rotation? Reply directly to mike@factorylm.com.",
     "— Mike Harper, FactoryLM",
@@ -209,6 +227,7 @@ function buildPartnerApiEmail(plaintextKey: string, apiBase: string): {
         <li><code>GET ${faultsUrl}?q=overvoltage&amp;limit=3</code></li>
         <li><code>GET ${specsUrl}?q=acceleration+time&amp;limit=3</code></li>
         <li><code>GET ${crosswalkUrl}?concept=fault:overcurrent&amp;limit=3</code></li>
+        <li><code>POST ${mcpUrl}</code> (Streamable HTTP MCP JSON-RPC 2.0)</li>
       </ul>
       <pre style="background:#f3f4f6;padding:12px 14px;border-radius:6px;overflow-x:auto;"><code>curl -sS --get "${faultsUrl}" \\
   -H "Authorization: Bearer ${plaintextKey}" \\
@@ -281,11 +300,17 @@ export async function handleSpecialProductCheckout(
     typeof session.subscription === "string"
       ? session.subscription
       : session.subscription?.id || "";
-  const sessionTenantId = deterministicSessionTenantId(session.id);
+  const rawMetadataTenant = session.metadata?.tenant_id?.trim();
+  const sessionTenantId = isValidUuid(rawMetadataTenant)
+    ? rawMetadataTenant
+    : deterministicSessionTenantId(session.id);
 
   if (route === "partner-api") {
     const generateKey = deps.generateApiKey ?? generatePartnerApiKey;
     const insertKey = deps.insertApiKeyIdempotent ?? defaultInsertApiKeyIdempotent;
+    const bindSub =
+      deps.bindPartnerSubscription ??
+      (deps.insertApiKeyIdempotent ? undefined : bindPartnerApiSubscription);
     const plaintextKey = generateKey();
     const keyHash = hashPartnerKey(plaintextKey);
 
@@ -294,6 +319,16 @@ export async function handleSpecialProductCheckout(
       keyHash,
       label: FOUNDING_API_KEY_LABEL,
     });
+
+    if (subscriptionId && bindSub) {
+      await bindSub({
+        stripeSubscriptionId: subscriptionId,
+        stripeCustomerId: customerId,
+        checkoutSessionId: session.id,
+        tenantId: sessionTenantId,
+        keyLabel: FOUNDING_API_KEY_LABEL,
+      });
+    }
 
     if (insertResult.duplicate) {
       return {

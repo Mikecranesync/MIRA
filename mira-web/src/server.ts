@@ -127,6 +127,11 @@ import {
   defaultBillingDeps,
 } from "./capabilities/billing-status.js";
 import { handleSpecialProductCheckout } from "./capabilities/stripe-product-routing.js";
+import {
+  defaultPartnerKeyRevocationDeps,
+  revokePartnerKeysForSubscription,
+  shouldRevokePartnerKeysForEvent,
+} from "./capabilities/partner-key-revocation.js";
 import { ensureDCProTenant } from "./lib/dc-pro-activation.js";
 import {
   activateHubUserByEmail,
@@ -1547,9 +1552,10 @@ app.post("/api/stripe/webhook", async (c) => {
       break;
     }
 
-    // Failed / recovered payments: record billing_status + audit row. Access is
-    // NOT changed here — Stripe's retry schedule is the grace period and its
-    // final `customer.subscription.deleted` below already downgrades the tenant.
+    // Failed / recovered payments: record billing_status + audit row.
+    // On terminal subscription states (canceled / unpaid / incomplete_expired),
+    // also automatically and idempotently revoke active partner API keys
+    // scoped strictly to that subscription's tenant.
     case "customer.subscription.updated":
     case "invoice.payment_failed":
     case "invoice.paid":
@@ -1558,6 +1564,20 @@ app.post("/api/stripe/webhook", async (c) => {
       if (signal) {
         const outcome = await applyBillingSignal(signal, defaultBillingDeps());
         console.log("[stripe-webhook] Billing status %s:", event.type, outcome);
+      }
+      if (event.type === "customer.subscription.updated") {
+        const revocationTrigger = shouldRevokePartnerKeysForEvent(event);
+        if (revocationTrigger) {
+          const revocationOutcome = await revokePartnerKeysForSubscription(
+            revocationTrigger,
+            defaultPartnerKeyRevocationDeps(),
+          );
+          console.log(
+            "[stripe-webhook] Partner API key revocation (%s):",
+            revocationTrigger.reason,
+            revocationOutcome,
+          );
+        }
       }
       break;
     }
@@ -1634,6 +1654,21 @@ app.post("/api/stripe/webhook", async (c) => {
             console.error("[stripe-webhook] Failed to queue Hub retry:", queueErr);
           }
         }
+      }
+
+      // Automatically and idempotently revoke all active partner API keys
+      // scoped strictly to the cancelled subscription/tenant.
+      const revocationTrigger = shouldRevokePartnerKeysForEvent(event);
+      if (revocationTrigger) {
+        const revocationOutcome = await revokePartnerKeysForSubscription(
+          revocationTrigger,
+          defaultPartnerKeyRevocationDeps(),
+        );
+        console.log(
+          "[stripe-webhook] Partner API key revocation (%s):",
+          revocationTrigger.reason,
+          revocationOutcome,
+        );
       }
       break;
     }

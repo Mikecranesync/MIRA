@@ -23,6 +23,13 @@ describe("middleware matcher — i3X API bypasses Hub session auth", () => {
     expect(matcherRe.test("/api/version/")).toBe(false);
   });
 
+  it("does NOT match /api/v1/{faults,specs,crosswalk,mcp} (partner bearer auth applies)", () => {
+    for (const endpoint of ["faults", "specs", "crosswalk", "mcp"]) {
+      expect(matcherRe.test(`/api/v1/${endpoint}`)).toBe(false);
+      expect(matcherRe.test(`/api/v1/${endpoint}/`)).toBe(false);
+    }
+  });
+
   it("still protects other /api routes (no over-broad exclusion)", () => {
     expect(matcherRe.test("/api/work-orders")).toBe(true);
     expect(matcherRe.test("/api/cmms/assets")).toBe(true);
@@ -31,5 +38,7 @@ describe("middleware matcher — i3X API bypasses Hub session auth", () => {
   it("does not accidentally exclude lookalike paths", () => {
     // a route that merely starts with the same letters must still be gated
     expect(matcherRe.test("/api/i3xtra")).toBe(true);
+    expect(matcherRe.test("/api/v1/mcp-extra")).toBe(true);
+    expect(matcherRe.test("/api/v1/mcp/admin")).toBe(true);
   });
 });

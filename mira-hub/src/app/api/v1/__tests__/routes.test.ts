@@ -2,6 +2,7 @@ import { unstable_doesMiddlewareMatch } from "next/experimental/testing/server";
 import { NextRequest } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hashKey } from "@/lib/i3x/auth";
+import { EXTERNAL_ADVISORY } from "@/lib/partner-api/partner-handler";
 import { config } from "@/middleware";
 
 const { dbQuery, itemLookup, crosswalkLookup } = vi.hoisted(() => ({
@@ -127,6 +128,7 @@ describe("FactoryLM Partner API v1 routes", () => {
         status: "ok",
         catalogAvailable: true,
         items: [result],
+        advisory: EXTERNAL_ADVISORY,
       });
       expect(itemLookup).toHaveBeenCalledWith(tenantId, {
         kind: endpoint,
@@ -164,7 +166,12 @@ describe("FactoryLM Partner API v1 routes", () => {
     const response = await getCrosswalk(req);
 
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ status: "ok", catalogAvailable: true, items: [pair] });
+    expect(await response.json()).toEqual({
+      status: "ok",
+      catalogAvailable: true,
+      items: [pair],
+      advisory: EXTERNAL_ADVISORY,
+    });
     expect(crosswalkLookup).toHaveBeenCalledWith(tenantId, {
       concept: "fault:overvoltage",
       q: "unused",
@@ -197,7 +204,12 @@ describe("FactoryLM Partner API v1 routes", () => {
     const response = await getSpecs(request("specs", { q: "unknown fixture" }));
 
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ status: "not_found", catalogAvailable: true, items: [] });
+    expect(await response.json()).toEqual({
+      status: "not_found",
+      catalogAvailable: true,
+      items: [],
+      advisory: EXTERNAL_ADVISORY,
+    });
   });
 
   it("fails closed when the catalog schema is absent", async () => {
@@ -206,7 +218,12 @@ describe("FactoryLM Partner API v1 routes", () => {
     const response = await getCrosswalk(req);
 
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ status: "not_found", catalogAvailable: false, items: [] });
+    expect(await response.json()).toEqual({
+      status: "not_found",
+      catalogAvailable: false,
+      items: [],
+      advisory: EXTERNAL_ADVISORY,
+    });
     expect(crosswalkLookup).toHaveBeenCalledWith(tenantId, expect.objectContaining({
       q: "overvoltage",
       limit: 10,
@@ -243,6 +260,7 @@ describe("FactoryLM Partner API v1 routes", () => {
         hazard_class: "arc_flash",
         standard_ref: "NFPA 70E",
       }),
+      advisory: EXTERNAL_ADVISORY,
     });
   });
 
@@ -275,6 +293,7 @@ describe("FactoryLM Partner API v1 routes", () => {
         action: "BLOCK",
         hazard_class: "bypass_interlock",
       }),
+      advisory: EXTERNAL_ADVISORY,
     });
     expect(itemLookup).not.toHaveBeenCalled();
   });
@@ -291,6 +310,7 @@ describe("FactoryLM Partner API v1 routes", () => {
       items: [],
       refusal: { code: "unsafe_request" },
       safety_notice: expect.objectContaining({ action: "BLOCK" }),
+      advisory: EXTERNAL_ADVISORY,
     });
     expect(crosswalkLookup).not.toHaveBeenCalled();
     expect(itemLookup).not.toHaveBeenCalled();
@@ -422,14 +442,16 @@ describe("FactoryLM Partner API v1 routes", () => {
   });
 });
 
-it("exempts only the three FactoryLM v1 bearer routes from session middleware", () => {
-  for (const endpoint of ["faults", "specs", "crosswalk"]) {
+it("exempts only the four FactoryLM v1 bearer routes (faults, specs, crosswalk, mcp) from session middleware", () => {
+  for (const endpoint of ["faults", "specs", "crosswalk", "mcp"]) {
     expect(unstable_doesMiddlewareMatch({ config, url: `/api/v1/${endpoint}` })).toBe(false);
     expect(unstable_doesMiddlewareMatch({ config, url: `/api/v1/${endpoint}/` })).toBe(false);
   }
   for (const path of [
     "/api/v1/faults-extra",
     "/api/v1/specs/history",
+    "/api/v1/mcp-extra",
+    "/api/v1/mcp/admin",
     "/api/v1/internal",
     "/api/v2/crosswalk",
     "/api/work-orders",
