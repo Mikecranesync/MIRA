@@ -206,7 +206,7 @@ export function renderOptionBPricingHtml(options: OptionBPricingOptions = {}): s
           <li>Read-only Ignition and UNS connection</li>
           <li>Hands-on onboarding</li>
         </ul>
-        <p class="fine">Ask about a free 30-day pilot for the first five plants.</p>
+        <p class="fine">Ask about a pilot.</p>
         <div class="plg-actions">
           <a class="btn btn-ghost btn-block" href="/demo?intent=connected-pilot" data-cta="request_connected_pilot">Request a pilot</a>
         </div>

@@ -307,6 +307,73 @@ describe("FactoryLM Partner API v1 routes", () => {
     expect(afterWindow.headers.get("X-RateLimit-Remaining")).toBe("59");
   });
 
+  it("enforces 50/day daily quota for trial-50-per-day keys and blocks call 51 with 429 + daily headers", async () => {
+    const trialBearer = "trial-50-daily-test-credential";
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_900_000_000_000);
+    dbQuery.mockImplementation(async (_sql: string, [digest]: [string]) => {
+      if (digest === hashKey(trialBearer)) {
+        return { rows: [{ tenant_id: tenantId, enabled: true, label: "trial-50-per-day" }] };
+      }
+      return { rows: [] };
+    });
+
+    for (let i = 0; i < 50; i += 1) {
+      const response = await getFaults(request("faults", { q: "overvoltage" }, trialBearer));
+      expect(response.status).toBe(200);
+      expect(response.headers.get("X-RateLimit-Daily-Limit")).toBe("50");
+      expect(response.headers.get("X-RateLimit-Daily-Remaining")).toBe(String(49 - i));
+    }
+
+    const blocked = await getFaults(request("faults", { q: "overvoltage" }, trialBearer));
+    expect(blocked.status).toBe(429);
+    expect(await blocked.json()).toEqual({ error: "daily_quota_exceeded" });
+    expect(blocked.headers.get("X-RateLimit-Daily-Limit")).toBe("50");
+    expect(blocked.headers.get("X-RateLimit-Daily-Remaining")).toBe("0");
+    expect(Number(blocked.headers.get("Retry-After"))).toBeGreaterThan(0);
+    expect(itemLookup).toHaveBeenCalledTimes(50);
+
+    // After 24h window expires, calls succeed again
+    clock.mockReturnValue(1_900_000_000_000 + 24 * 60 * 60 * 1_000 + 1);
+    const reset = await getFaults(request("faults", { q: "overvoltage" }, trialBearer));
+    expect(reset.status).toBe(200);
+    expect(reset.headers.get("X-RateLimit-Daily-Remaining")).toBe("49");
+  });
+
+  it("enforces 1,000/day daily quota for founding-api-499 keys (allows >50, blocks call 1,001 with 429)", async () => {
+    const paidBearer = "paid-1000-daily-test-credential";
+    let now = 2_000_000_000_000;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    dbQuery.mockImplementation(async (_sql: string, [digest]: [string]) => {
+      if (digest === hashKey(paidBearer)) {
+        return { rows: [{ tenant_id: tenantId, enabled: true, label: "founding-api-499" }] };
+      }
+      return { rows: [] };
+    });
+
+    for (let i = 0; i < 1_000; i += 1) {
+      // Advance 61s every 50 calls so the 60/min burst limit resets while staying in the same 24h day
+      if (i > 0 && i % 50 === 0) {
+        now += 61_000;
+      }
+      const response = await getSpecs(request("specs", { q: "acceleration" }, paidBearer));
+      expect(response.status).toBe(200);
+      if (i === 50) {
+        expect(response.headers.get("X-RateLimit-Daily-Limit")).toBe("1000");
+        expect(response.headers.get("X-RateLimit-Daily-Remaining")).toBe("949");
+      }
+    }
+
+    now += 61_000;
+    const blocked = await getSpecs(request("specs", { q: "acceleration" }, paidBearer));
+    expect(blocked.status).toBe(429);
+    expect(await blocked.json()).toEqual({ error: "daily_quota_exceeded" });
+    expect(blocked.headers.get("X-RateLimit-Daily-Limit")).toBe("1000");
+    expect(blocked.headers.get("X-RateLimit-Daily-Remaining")).toBe("0");
+    expect(Number(blocked.headers.get("Retry-After"))).toBeGreaterThan(0);
+    expect(itemLookup).toHaveBeenCalledTimes(1_000);
+    clock.mockRestore();
+  });
+
   it("keeps plaintext and hashed keys out of auth and catalog errors", async () => {
     const logs = (["error", "warn", "info", "log"] as const).map((method) =>
       vi.spyOn(console, method).mockImplementation(() => {}),

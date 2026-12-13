@@ -16,11 +16,44 @@ export function parseBearer(header: string | null): string | null {
 type KeyRow = {
   tenant_id: string;
   enabled: boolean;
+  label?: string | null;
 };
+
+export interface I3xKeyIdentity {
+  tenantId: string;
+  label: string | null;
+}
 
 /** Pure: map a looked-up key row to a tenantId (or null). */
 export function resolveTenantFromKeyRow(row: KeyRow | null): string | null {
   return row && row.enabled ? row.tenant_id : null;
+}
+
+/** Pure: map a looked-up key row to its tenant + label (or null). */
+export function resolveKeyFromRow(row: KeyRow | null): I3xKeyIdentity | null {
+  return row && row.enabled
+    ? { tenantId: row.tenant_id, label: row.label ?? null }
+    : null;
+}
+
+/**
+ * Resolve the tenant and key label for a request from its bearer key. Runs as
+ * owner (the key identifies the tenant before any RLS context exists). Returns
+ * null on any failure — callers turn that into a 401. NEVER logs the plaintext key.
+ */
+export async function resolveI3xKey(req: Request): Promise<I3xKeyIdentity | null> {
+  const token = parseBearer(req.headers.get("authorization"));
+  if (!token) return null;
+  try {
+    const { rows } = await pool.query<KeyRow>(
+      "SELECT tenant_id, enabled, label FROM i3x_api_keys WHERE key_hash = $1 AND enabled = true LIMIT 1",
+      [hashKey(token)],
+    );
+    return resolveKeyFromRow(rows[0] ?? null);
+  } catch {
+    console.error("i3x key lookup failed");
+    return null;
+  }
 }
 
 /**
@@ -29,16 +62,6 @@ export function resolveTenantFromKeyRow(row: KeyRow | null): string | null {
  * failure — callers turn that into a 401. NEVER logs the plaintext key.
  */
 export async function resolveI3xTenant(req: Request): Promise<string | null> {
-  const token = parseBearer(req.headers.get("authorization"));
-  if (!token) return null;
-  try {
-    const { rows } = await pool.query<KeyRow>(
-      "SELECT tenant_id, enabled FROM i3x_api_keys WHERE key_hash = $1 AND enabled = true LIMIT 1",
-      [hashKey(token)],
-    );
-    return resolveTenantFromKeyRow(rows[0] ?? null);
-  } catch {
-    console.error("i3x key lookup failed");
-    return null;
-  }
+  const key = await resolveI3xKey(req);
+  return key ? key.tenantId : null;
 }

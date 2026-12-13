@@ -73,6 +73,42 @@ interface SendEmailOpts {
 }
 
 /**
+ * Send a raw HTML + plain-text email via Resend HTTP API.
+ * Falls back gracefully if RESEND_API_KEY is not set.
+ */
+export async function sendRawEmail(opts: {
+  to: string;
+  subject: string;
+  html: string;
+  text: string;
+}): Promise<boolean> {
+  const apiKey = RESEND_API_KEY();
+  if (!apiKey) {
+    console.warn("[mailer] RESEND_API_KEY not set — email skipped:", opts.subject);
+    return false;
+  }
+
+  try {
+    const resp = await resendFetch({
+      from: `${FROM_NAME} <${FROM_EMAIL()}>`,
+      to: [opts.to],
+      subject: opts.subject,
+      html: opts.html,
+      text: opts.text,
+    });
+    if (!resp.ok) {
+      const errText = await resp.text();
+      console.error("[mailer] Resend API error:", resp.status, errText);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.error("[mailer] Send failed:", err);
+    return false;
+  }
+}
+
+/**
  * Send a templated email via Resend HTTP API.
  * Falls back gracefully if RESEND_API_KEY is not set.
  */
