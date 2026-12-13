@@ -8,8 +8,8 @@ info:
     fault codes, technical specifications/parameters, and canonical Rosetta Stone
     crosswalks. Verbatim OEM prose (`body`, `excerpt`) is never returned. Every
     request passes deterministic industrial safety screening (`mira-safety-guard`)
-    before querying the database and returns the canonical trademark non-affiliation
-    and LOTO `advisory`.
+    on each supplied field individually and joined before querying the database,
+    and returns the canonical trademark non-affiliation and LOTO `advisory`.
   contact:
     name: FactoryLM
     email: mike@factorylm.com
@@ -37,7 +37,16 @@ paths:
         "200":
           description: 'Grounded lookup result (status "ok" or "not_found")'
           headers:
-            $ref: "#/components/headers/RateLimitHeaders"
+            Cache-Control:
+              $ref: "#/components/headers/Cache-Control"
+            X-RateLimit-Limit:
+              $ref: "#/components/headers/X-RateLimit-Limit"
+            X-RateLimit-Remaining:
+              $ref: "#/components/headers/X-RateLimit-Remaining"
+            X-RateLimit-Daily-Limit:
+              $ref: "#/components/headers/X-RateLimit-Daily-Limit"
+            X-RateLimit-Daily-Remaining:
+              $ref: "#/components/headers/X-RateLimit-Daily-Remaining"
           content:
             application/json:
               schema:
@@ -70,7 +79,16 @@ paths:
         "200":
           description: 'Grounded lookup result (status "ok" or "not_found")'
           headers:
-            $ref: "#/components/headers/RateLimitHeaders"
+            Cache-Control:
+              $ref: "#/components/headers/Cache-Control"
+            X-RateLimit-Limit:
+              $ref: "#/components/headers/X-RateLimit-Limit"
+            X-RateLimit-Remaining:
+              $ref: "#/components/headers/X-RateLimit-Remaining"
+            X-RateLimit-Daily-Limit:
+              $ref: "#/components/headers/X-RateLimit-Daily-Limit"
+            X-RateLimit-Daily-Remaining:
+              $ref: "#/components/headers/X-RateLimit-Daily-Remaining"
           content:
             application/json:
               schema:
@@ -128,7 +146,16 @@ paths:
         "200":
           description: 'Grounded crosswalk pairs (status "ok" or "not_found")'
           headers:
-            $ref: "#/components/headers/RateLimitHeaders"
+            Cache-Control:
+              $ref: "#/components/headers/Cache-Control"
+            X-RateLimit-Limit:
+              $ref: "#/components/headers/X-RateLimit-Limit"
+            X-RateLimit-Remaining:
+              $ref: "#/components/headers/X-RateLimit-Remaining"
+            X-RateLimit-Daily-Limit:
+              $ref: "#/components/headers/X-RateLimit-Daily-Limit"
+            X-RateLimit-Daily-Remaining:
+              $ref: "#/components/headers/X-RateLimit-Daily-Remaining"
           content:
             application/json:
               schema:
@@ -152,8 +179,12 @@ paths:
         Hosted read-only Model Context Protocol server (`protocolVersion: 2025-03-26`,
         `serverInfo.name: factorylm-knowledge-mcp`). Shares tenant Bearer auth,
         60 req/min burst rate limits, and 50/day or 1,000/day quotas with
-        `/api/v1/{faults,specs,crosswalk}`. Exposes strictly 3 read-only tools:
-        `lookup_oem_fault`, `lookup_oem_spec`, and `swap_equipment_crosswalk`.
+        `/api/v1/{faults,specs,crosswalk}` (including handshake/list calls).
+        Enforces a 64 KiB maximum request body size (`413 Payload Too Large`).
+        Exposes strictly 3 read-only tools: `lookup_oem_fault`, `lookup_oem_spec`,
+        and `swap_equipment_crosswalk`. Note: Hub runs with `trailingSlash: true`,
+        so strict HTTP clients that do not preserve POST bodies across 308
+        redirects should target `/api/v1/mcp/`.
       requestBody:
         required: true
         content:
@@ -164,35 +195,84 @@ paths:
         "200":
           description: JSON-RPC 2.0 success or error response
           headers:
-            $ref: "#/components/headers/RateLimitHeaders"
+            Cache-Control:
+              $ref: "#/components/headers/Cache-Control"
+            X-RateLimit-Limit:
+              $ref: "#/components/headers/X-RateLimit-Limit"
+            X-RateLimit-Remaining:
+              $ref: "#/components/headers/X-RateLimit-Remaining"
+            X-RateLimit-Daily-Limit:
+              $ref: "#/components/headers/X-RateLimit-Daily-Limit"
+            X-RateLimit-Daily-Remaining:
+              $ref: "#/components/headers/X-RateLimit-Daily-Remaining"
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/JsonRpcResponse"
         "202":
           description: Accepted JSON-RPC notification (e.g., `notifications/initialized`)
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/Cache-Control"
+            X-RateLimit-Limit:
+              $ref: "#/components/headers/X-RateLimit-Limit"
+            X-RateLimit-Remaining:
+              $ref: "#/components/headers/X-RateLimit-Remaining"
+            X-RateLimit-Daily-Limit:
+              $ref: "#/components/headers/X-RateLimit-Daily-Limit"
+            X-RateLimit-Daily-Remaining:
+              $ref: "#/components/headers/X-RateLimit-Daily-Remaining"
         "400":
           description: JSON-RPC parse error (`-32700`) or invalid request (`-32600`)
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/Cache-Control"
+            X-RateLimit-Limit:
+              $ref: "#/components/headers/X-RateLimit-Limit"
+            X-RateLimit-Remaining:
+              $ref: "#/components/headers/X-RateLimit-Remaining"
+            X-RateLimit-Daily-Limit:
+              $ref: "#/components/headers/X-RateLimit-Daily-Limit"
+            X-RateLimit-Daily-Remaining:
+              $ref: "#/components/headers/X-RateLimit-Daily-Remaining"
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/JsonRpcResponse"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
         "429":
           $ref: "#/components/responses/RateLimited"
     get:
       operationId: hostedMcpGetNotAllowed
       summary: Unsupported HTTP method (stateless Streamable HTTP uses POST)
+      security: []
       responses:
         "405":
-          description: "Method Not Allowed (Allow: POST)"
+          $ref: "#/components/responses/MethodNotAllowed"
     delete:
       operationId: hostedMcpDeleteNotAllowed
       summary: Unsupported HTTP method (stateless Streamable HTTP has no server session)
+      security: []
       responses:
         "405":
-          description: "Method Not Allowed (Allow: POST)"
+          $ref: "#/components/responses/MethodNotAllowed"
+    put:
+      operationId: hostedMcpPutNotAllowed
+      summary: Unsupported HTTP method (stateless Streamable HTTP uses POST)
+      security: []
+      responses:
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+    patch:
+      operationId: hostedMcpPatchNotAllowed
+      summary: Unsupported HTTP method (stateless Streamable HTTP uses POST)
+      security: []
+      responses:
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
 
 components:
   securitySchemes:
@@ -248,14 +328,61 @@ components:
         default: 10
 
   headers:
-    RateLimitHeaders:
-      description: Per-minute burst and 24-hour daily quota headers
+    Cache-Control:
+      description: Disables response caching for tenant-authenticated partner lookups (`no-store`).
       schema:
-        type: object
+        type: string
+        example: no-store
+    X-RateLimit-Limit:
+      description: Per-minute burst allowance (`60` requests per 60 seconds per tenant and key).
+      schema:
+        type: integer
+        example: 60
+    X-RateLimit-Remaining:
+      description: Remaining requests in the current 60-second burst window.
+      schema:
+        type: integer
+        example: 59
+    X-RateLimit-Daily-Limit:
+      description: Daily quota allowance (`50` for `trial-50-per-day`, `1000` for `founding-api-499`).
+      schema:
+        type: integer
+        example: 1000
+    X-RateLimit-Daily-Remaining:
+      description: Remaining requests in the current 24-hour sliding window.
+      schema:
+        type: integer
+        example: 999
+    Retry-After:
+      description: Seconds to wait before retrying after HTTP 429.
+      schema:
+        type: integer
+        example: 60
+    WWW-Authenticate:
+      description: Bearer authentication challenge returned on HTTP 401.
+      schema:
+        type: string
+        example: 'Bearer realm="FactoryLM"'
+    Allow:
+      description: Permitted HTTP methods on `/api/v1/mcp`.
+      schema:
+        type: string
+        example: POST
 
   responses:
     InvalidRequest:
       description: Missing required parameter, invalid limit, or malformed term
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/Cache-Control"
+        X-RateLimit-Limit:
+          $ref: "#/components/headers/X-RateLimit-Limit"
+        X-RateLimit-Remaining:
+          $ref: "#/components/headers/X-RateLimit-Remaining"
+        X-RateLimit-Daily-Limit:
+          $ref: "#/components/headers/X-RateLimit-Daily-Limit"
+        X-RateLimit-Daily-Remaining:
+          $ref: "#/components/headers/X-RateLimit-Daily-Remaining"
       content:
         application/json:
           schema:
@@ -267,6 +394,11 @@ components:
                 enum: [invalid_request]
     Unauthorized:
       description: 'Missing, invalid, or revoked Bearer API key (WWW-Authenticate Bearer realm="FactoryLM")'
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/Cache-Control"
+        WWW-Authenticate:
+          $ref: "#/components/headers/WWW-Authenticate"
       content:
         application/json:
           schema:
@@ -278,6 +410,17 @@ components:
                 enum: [unauthorized]
     SafetyRefusal:
       description: Deterministic safety guard BLOCK refusal (zero catalog queries executed)
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/Cache-Control"
+        X-RateLimit-Limit:
+          $ref: "#/components/headers/X-RateLimit-Limit"
+        X-RateLimit-Remaining:
+          $ref: "#/components/headers/X-RateLimit-Remaining"
+        X-RateLimit-Daily-Limit:
+          $ref: "#/components/headers/X-RateLimit-Daily-Limit"
+        X-RateLimit-Daily-Remaining:
+          $ref: "#/components/headers/X-RateLimit-Daily-Remaining"
       content:
         application/json:
           schema:
@@ -302,8 +445,63 @@ components:
                 $ref: "#/components/schemas/SafetyVerdict"
               advisory:
                 type: string
+    MethodNotAllowed:
+      description: "Method Not Allowed (Allow: POST)"
+      headers:
+        Allow:
+          $ref: "#/components/headers/Allow"
+        Cache-Control:
+          $ref: "#/components/headers/Cache-Control"
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error, message]
+            properties:
+              error:
+                type: string
+                enum: [method_not_allowed]
+              message:
+                type: string
+    PayloadTooLarge:
+      description: Request body exceeded the 64 KiB maximum size limit on `POST /api/v1/mcp`
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/Cache-Control"
+        X-RateLimit-Limit:
+          $ref: "#/components/headers/X-RateLimit-Limit"
+        X-RateLimit-Remaining:
+          $ref: "#/components/headers/X-RateLimit-Remaining"
+        X-RateLimit-Daily-Limit:
+          $ref: "#/components/headers/X-RateLimit-Daily-Limit"
+        X-RateLimit-Daily-Remaining:
+          $ref: "#/components/headers/X-RateLimit-Daily-Remaining"
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error, message]
+            properties:
+              error:
+                type: string
+                enum: [payload_too_large]
+              message:
+                type: string
     RateLimited:
       description: Per-minute burst limit (60/min) or daily quota (50/day trial or 1,000/day paid) exceeded
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/Cache-Control"
+        Retry-After:
+          $ref: "#/components/headers/Retry-After"
+        X-RateLimit-Limit:
+          $ref: "#/components/headers/X-RateLimit-Limit"
+        X-RateLimit-Remaining:
+          $ref: "#/components/headers/X-RateLimit-Remaining"
+        X-RateLimit-Daily-Limit:
+          $ref: "#/components/headers/X-RateLimit-Daily-Limit"
+        X-RateLimit-Daily-Remaining:
+          $ref: "#/components/headers/X-RateLimit-Daily-Remaining"
       content:
         application/json:
           schema:
@@ -315,6 +513,17 @@ components:
                 enum: [rate_limited, daily_quota_exceeded]
     CatalogUnavailable:
       description: Transient upstream catalog error
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/Cache-Control"
+        X-RateLimit-Limit:
+          $ref: "#/components/headers/X-RateLimit-Limit"
+        X-RateLimit-Remaining:
+          $ref: "#/components/headers/X-RateLimit-Remaining"
+        X-RateLimit-Daily-Limit:
+          $ref: "#/components/headers/X-RateLimit-Daily-Limit"
+        X-RateLimit-Daily-Remaining:
+          $ref: "#/components/headers/X-RateLimit-Daily-Remaining"
       content:
         application/json:
           schema:

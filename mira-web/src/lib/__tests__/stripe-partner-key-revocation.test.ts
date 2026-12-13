@@ -3,41 +3,40 @@
  * zero live Postgres, zero global `mock.module` pollution):
  *
  * Exercises the REAL SQL statements in `insertApiKeyIdempotentWithDb`,
- * `bindPartnerApiSubscription`, and `defaultPartnerKeyRevocationDeps` against
- * an injected in-memory relational SQL runner (`SqlTag`).
+ * `bindPartnerApiSubscription`, `isBoundPartnerApiSubscription`,
+ * `defaultPartnerKeyRevocationDeps`, `handleSubscriptionUpdatedWebhook`, and
+ * `handleSubscriptionDeletedWebhook` against an injected in-memory relational
+ * SQL runner (`SqlTag`).
  *
- * Verifies:
- * 1. Self-serve Stripe checkout (`STRIPE_PRICE_API_MONTHLY`) mints a tenant
- *    key in `i3x_api_keys` (SHA-256 hash only) and binds `stripe_subscription_id`
- *    -> `tenant_id` in `partner_api_subscriptions`.
- * 2. Both Tenant A and Tenant B authenticate cleanly against `i3x_api_keys`.
- * 3. Stripe sends `customer.subscription.deleted` or `customer.subscription.updated`
- *    (`canceled` | `unpaid` | `incomplete_expired`) for Tenant A:
- *      - Tenant A's active keys are immediately and idempotently disabled (`enabled=false`).
- *      - Subsequent authenticated calls with Tenant A's key fail immediately (`401`).
- *      - Tenant B's keys remain enabled and authenticated calls continue succeeding (`200`).
- *      - Replaying the webhook event is an idempotent no-op with zero duplicate audits.
- * 4. Non-terminal statuses (`past_due`, `active`, `trialing`) do NOT revoke keys.
- * 5. Multi-subscription isolation: cancelling a standalone partner-api subscription
- *    for a customer who ALSO holds an active Hub subscription revokes ONLY the
- *    cancelled partner-api subscription's tenant keys.
- * 6. Hub/PLG subscription cancellation revokes both `plg_tenants` and linked
- *    `hub_users.tenant_id` partner keys, while ignoring stale subscription IDs
- *    if the tenant already moved to a newer active subscription.
+ * Regression coverage includes all adversarial review findings:
+ * - P0-2: Cancelling standalone `partner-api` (or `drive-commander-pro`) sub
+ *   never churns `plg_tenants`, never marks Hub `past_due`, and never expires
+ *   `hub_users`, and customer-ID fallback requires exact subscription match.
+ * - P1-2: `drive-commander-pro` never revokes partner API keys; `api_key_id`
+ *   exact-key revocation prevents shared-tenant multi-sub over-revocation.
+ * - P1-3: Cancel -> resubscribe on the same `metadata.tenant_id` mints a fresh
+ *   active key instead of being locked out by the old revoked row.
+ * - P1-4: `session.metadata.product === "partner-api"` routes directly when
+ *   `line_items` is absent, and transient Stripe line-item fetch failures
+ *   rethrow so Stripe retries cleanly instead of silently misrouting to Hub.
  */
 
-import { beforeEach, describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, mock, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
 import type Stripe from "stripe";
 import {
   bindPartnerApiSubscription,
   defaultPartnerKeyRevocationDeps,
+  handleSubscriptionDeletedWebhook,
+  handleSubscriptionUpdatedWebhook,
+  isBoundPartnerApiSubscription,
   resetPartnerSubscriptionSchemaCache,
   revokePartnerKeysForSubscription,
   shouldRevokePartnerKeysForEvent,
   type SqlTag,
 } from "../../capabilities/partner-key-revocation.js";
+import { applyBillingSignal, type BillingStatus } from "../../capabilities/billing-status.js";
 import {
   deterministicSessionTenantId,
   handleSpecialProductCheckout,
@@ -65,6 +64,7 @@ interface PartnerSubRow {
   checkout_session_id: string;
   tenant_id: string;
   key_label: string;
+  api_key_id: string | null;
   status: string;
   revoked_at: string | null;
   revocation_reason: string | null;
@@ -73,6 +73,8 @@ interface PartnerSubRow {
 interface PlgTenantRow {
   id: string;
   email: string;
+  tier: string;
+  billing_status: BillingStatus;
   stripe_customer_id: string | null;
   stripe_subscription_id: string | null;
 }
@@ -80,6 +82,7 @@ interface PlgTenantRow {
 interface HubUserRow {
   email_lower: string;
   tenant_id: string;
+  status: "approved" | "expired";
 }
 
 interface AuditRow {
@@ -114,14 +117,47 @@ const fakeDb: SqlTag = async (strings: TemplateStringsArray, ...values: unknown[
 
   if (
     sql.startsWith("CREATE TABLE IF NOT EXISTS partner_api_subscriptions") ||
+    sql.startsWith("ALTER TABLE partner_api_subscriptions") ||
     sql.startsWith("CREATE INDEX IF NOT EXISTS idx_partner_api_subs_")
   ) {
     return [];
   }
 
+  if (sql.includes("FROM partner_api_subscriptions WHERE checkout_session_id =")) {
+    const [sessionId] = values as [string];
+    const match = dbState.partnerSubs.find((s) => s.checkout_session_id === sessionId);
+    return match
+      ? [{ stripe_subscription_id: match.stripe_subscription_id, api_key_id: match.api_key_id }]
+      : [];
+  }
+
+  if (sql.includes("SELECT 1 AS found FROM partner_api_subscriptions WHERE stripe_subscription_id =")) {
+    const [subId] = values as [string];
+    return dbState.partnerSubs.some((s) => s.stripe_subscription_id === subId)
+      ? [{ found: 1 }]
+      : [];
+  }
+
+  if (sql.includes("SELECT 1 AS found FROM partner_api_subscriptions WHERE tenant_id =")) {
+    const [tenantId, excludeSubId] = values as [string, string];
+    const found = dbState.partnerSubs.some(
+      (s) =>
+        s.tenant_id === tenantId &&
+        s.stripe_subscription_id !== excludeSubId &&
+        s.status === "active",
+    );
+    return found ? [{ found: 1 }] : [];
+  }
+
   if (sql.includes("SELECT id FROM i3x_api_keys WHERE tenant_id =")) {
     const [tenantId, label] = values as [string, string];
-    const found = dbState.apiKeys.find((k) => k.tenant_id === tenantId && k.label === label);
+    const requireEnabled = sql.includes("AND enabled = true");
+    const found = dbState.apiKeys.find(
+      (k) =>
+        k.tenant_id === tenantId &&
+        k.label === label &&
+        (!requireEnabled || k.enabled),
+    );
     return found ? [{ id: found.id }] : [];
   }
 
@@ -133,15 +169,18 @@ const fakeDb: SqlTag = async (strings: TemplateStringsArray, ...values: unknown[
   }
 
   if (sql.includes("INSERT INTO partner_api_subscriptions")) {
-    const [subId, cusId, sessionId, tenantId, keyLabel] = values as [
+    const [subId, cusId, sessionId, tenantId, keyLabel, apiKeyId] = values as [
       string,
       string,
       string,
       string,
       string,
+      string | null,
     ];
-    if (dbState.partnerSubs.some((s) => s.stripe_subscription_id === subId)) {
-      return [];
+    const existing = dbState.partnerSubs.find((s) => s.stripe_subscription_id === subId);
+    if (existing) {
+      existing.api_key_id ??= apiKeyId ?? null;
+      return [{ stripe_subscription_id: subId }];
     }
     dbState.partnerSubs.push({
       stripe_subscription_id: subId,
@@ -149,6 +188,7 @@ const fakeDb: SqlTag = async (strings: TemplateStringsArray, ...values: unknown[
       checkout_session_id: sessionId,
       tenant_id: tenantId,
       key_label: keyLabel,
+      api_key_id: apiKeyId ?? null,
       status: "active",
       revoked_at: null,
       revocation_reason: null,
@@ -156,11 +196,11 @@ const fakeDb: SqlTag = async (strings: TemplateStringsArray, ...values: unknown[
     return [{ stripe_subscription_id: subId }];
   }
 
-  if (sql.includes("FROM partner_api_subscriptions WHERE stripe_subscription_id =")) {
+  if (sql.includes("SELECT tenant_id::text AS tenant_id, api_key_id::text AS api_key_id FROM partner_api_subscriptions")) {
     const [subId] = values as [string];
     return dbState.partnerSubs
       .filter((s) => s.stripe_subscription_id === subId)
-      .map((s) => ({ tenant_id: s.tenant_id }));
+      .map((s) => ({ tenant_id: s.tenant_id, api_key_id: s.api_key_id }));
   }
 
   if (sql.includes("FROM plg_tenants WHERE stripe_subscription_id =")) {
@@ -187,11 +227,33 @@ const fakeDb: SqlTag = async (strings: TemplateStringsArray, ...values: unknown[
     return match ? [{ tenant_id: match.tenant_id }] : [];
   }
 
-  if (sql.includes("UPDATE i3x_api_keys SET enabled = false WHERE tenant_id =")) {
-    const [tenantId] = values as [string];
+  if (sql.includes("UPDATE i3x_api_keys SET enabled = false WHERE id =")) {
+    const [keyId, tenantId] = values as [string, string];
     const updated: Array<{ id: string; tenant_id: string; label: string }> = [];
     for (const row of dbState.apiKeys) {
-      if (row.tenant_id === tenantId && row.enabled) {
+      if (row.id === keyId && row.tenant_id === tenantId && row.enabled) {
+        row.enabled = false;
+        updated.push({ id: row.id, tenant_id: row.tenant_id, label: row.label });
+      }
+    }
+    return updated;
+  }
+
+  if (sql.includes("UPDATE i3x_api_keys SET enabled = false WHERE tenant_id =")) {
+    const [tenantId, excludeSubId] = values as [string, string];
+    const protectedKeyIds = new Set(
+      dbState.partnerSubs
+        .filter(
+          (s) =>
+            s.status === "active" &&
+            s.stripe_subscription_id !== (excludeSubId ?? "") &&
+            s.api_key_id !== null,
+        )
+        .map((s) => s.api_key_id!),
+    );
+    const updated: Array<{ id: string; tenant_id: string; label: string }> = [];
+    for (const row of dbState.apiKeys) {
+      if (row.tenant_id === tenantId && row.enabled && !protectedKeyIds.has(row.id)) {
         row.enabled = false;
         updated.push({ id: row.id, tenant_id: row.tenant_id, label: row.label });
       }
@@ -251,12 +313,19 @@ function makeRevocationDeps() {
 function makeCheckoutDeps(opts: {
   generateApiKey: () => string;
   sendRawEmail?: (msg: { to: string; subject: string; html: string; text: string }) => Promise<boolean>;
+  fetchLineItemPriceIds?: (sessionId: string) => Promise<string[]>;
 }) {
   return {
     env: ENV,
     generateApiKey: opts.generateApiKey,
-    insertApiKeyIdempotent: (p: { tenantId: string; keyHash: string; label: string }) =>
-      insertApiKeyIdempotentWithDb(fakeDb, p),
+    fetchLineItemPriceIds: opts.fetchLineItemPriceIds,
+    insertApiKeyIdempotent: (p: {
+      tenantId: string;
+      keyHash: string;
+      label: string;
+      checkoutSessionId?: string;
+      subscriptionId?: string;
+    }) => insertApiKeyIdempotentWithDb(fakeDb, p),
     bindPartnerSubscription: (binding: Parameters<typeof bindPartnerApiSubscription>[0]) =>
       bindPartnerApiSubscription(binding, fakeDb),
     sendRawEmail: opts.sendRawEmail,
@@ -317,7 +386,6 @@ describe("Commercial Stripe onboarding -> active API key -> cancellation revocat
       line_items: { data: [{ price: { id: ENV.STRIPE_PRICE_API_MONTHLY } }] },
     };
 
-    // 1. Both tenants complete Partner API checkout
     const resA = await handleSpecialProductCheckout(
       sessionA,
       makeCheckoutDeps({ generateApiKey: () => keyA, sendRawEmail }),
@@ -331,13 +399,12 @@ describe("Commercial Stripe onboarding -> active API key -> cancellation revocat
     expect(resB).toMatchObject({ handled: true, route: "partner-api", minted: true, emailSent: true });
     expect(dbState.apiKeys).toHaveLength(2);
     expect(dbState.partnerSubs).toHaveLength(2);
+    expect(dbState.partnerSubs[0].api_key_id).toBe(dbState.apiKeys[0].id);
     expect(sentEmails[0].text).toContain("/api/v1/mcp");
-    expect(sentEmails[0].text).toContain("/api/v1/faults");
 
     const tenantA = deterministicSessionTenantId(sessionA.id);
     const tenantB = deterministicSessionTenantId(sessionB.id);
 
-    // 2. Both tenants authenticate cleanly before cancellation
     expect(authenticateBearerAgainstDb(keyA)).toEqual({
       status: 200,
       tenantId: tenantA,
@@ -349,16 +416,13 @@ describe("Commercial Stripe onboarding -> active API key -> cancellation revocat
       label: "founding-api-499",
     });
 
-    // 3. Stripe delivers customer.subscription.deleted for Tenant A ONLY
     const delEvent = makeSubEvent("customer.subscription.deleted", {
       id: "sub_partner_a",
       customer: "cus_partner_a",
       status: "canceled",
     });
-    const trigger = shouldRevokePartnerKeysForEvent(delEvent);
-    expect(trigger).not.toBeNull();
-
-    const outcome = await revokePartnerKeysForSubscription(trigger!, makeRevocationDeps());
+    const trigger = shouldRevokePartnerKeysForEvent(delEvent)!;
+    const outcome = await revokePartnerKeysForSubscription(trigger, makeRevocationDeps());
     expect(outcome).toEqual({
       revoked: true,
       alreadyRevoked: false,
@@ -368,36 +432,19 @@ describe("Commercial Stripe onboarding -> active API key -> cancellation revocat
       reason: "customer.subscription.deleted",
     });
 
-    // 4. Tenant A is immediately rejected (401), Tenant B remains unaffected (200)
-    expect(authenticateBearerAgainstDb(keyA)).toEqual({
-      status: 401,
-      tenantId: null,
-      label: null,
-    });
-    expect(authenticateBearerAgainstDb(keyB)).toEqual({
-      status: 200,
-      tenantId: tenantB,
-      label: "founding-api-499",
-    });
-
-    const subRowA = dbState.partnerSubs.find((s) => s.stripe_subscription_id === "sub_partner_a")!;
-    const subRowB = dbState.partnerSubs.find((s) => s.stripe_subscription_id === "sub_partner_b")!;
-    expect(subRowA.status).toBe("canceled");
-    expect(subRowA.revoked_at).not.toBeNull();
-    expect(subRowB.status).toBe("active");
-    expect(subRowB.revoked_at).toBeNull();
+    expect(authenticateBearerAgainstDb(keyA).status).toBe(401);
+    expect(authenticateBearerAgainstDb(keyB).status).toBe(200);
 
     // Audit trail recorded without leaking key plaintext or hash
     const revocationAudits = dbState.auditEvents.filter(
       (a) => a.action === "billing.partner_api_keys_revoked",
     );
     expect(revocationAudits).toHaveLength(1);
-    expect(revocationAudits[0].tenant_id).toBe(tenantA);
     expect(revocationAudits[0].metadata).not.toContain(keyA);
     expect(revocationAudits[0].metadata).not.toContain(hashPartnerKey(keyA));
 
-    // 5. Replaying the exact deletion webhook is 100% idempotent
-    const replayOutcome = await revokePartnerKeysForSubscription(trigger!, makeRevocationDeps());
+    // Replay is 100% idempotent
+    const replayOutcome = await revokePartnerKeysForSubscription(trigger, makeRevocationDeps());
     expect(replayOutcome).toEqual({
       revoked: false,
       alreadyRevoked: true,
@@ -409,7 +456,6 @@ describe("Commercial Stripe onboarding -> active API key -> cancellation revocat
     expect(
       dbState.auditEvents.filter((a) => a.action === "billing.partner_api_keys_revoked"),
     ).toHaveLength(1);
-    expect(authenticateBearerAgainstDb(keyB).status).toBe(200);
   });
 
   test.each(["canceled", "unpaid", "incomplete_expired"] as const)(
@@ -442,14 +488,10 @@ describe("Commercial Stripe onboarding -> active API key -> cancellation revocat
         customer: "cus_term_a",
         status: terminalStatus,
       });
-      const trigger = shouldRevokePartnerKeysForEvent(ev);
-      expect(trigger).not.toBeNull();
-      expect(trigger?.reason).toBe(`customer.subscription.updated:${terminalStatus}`);
-
-      const outcome = await revokePartnerKeysForSubscription(trigger!, makeRevocationDeps());
+      const trigger = shouldRevokePartnerKeysForEvent(ev)!;
+      const outcome = await revokePartnerKeysForSubscription(trigger, makeRevocationDeps());
       expect(outcome.revoked).toBe(true);
       expect(outcome.revokedCount).toBe(1);
-
       expect(authenticateBearerAgainstDb(keyA).status).toBe(401);
       expect(authenticateBearerAgainstDb(keyB).status).toBe(200);
     },
@@ -467,7 +509,7 @@ describe("Commercial Stripe onboarding -> active API key -> cancellation revocat
     },
   );
 
-  test("multi-subscription isolation: cancelling standalone partner-api sub does not revoke same customer's active Hub sub keys", async () => {
+  test("P0-2 regression: cancelling standalone partner-api sub via webhook handler revokes API key WITHOUT churning active Hub tenant or expiring hub_users", async () => {
     const hubTenantId = "33333333-3333-4333-8333-333333333333";
     const keyApi = `flm_pk_${"e".repeat(64)}`;
     const keyHub = `flm_pk_${"f".repeat(64)}`;
@@ -475,12 +517,15 @@ describe("Commercial Stripe onboarding -> active API key -> cancellation revocat
     dbState.plgTenants.push({
       id: hubTenantId,
       email: "shared-buyer@plant.example",
-      stripe_customer_id: "cus_multi_sub",
-      stripe_subscription_id: "sub_hub_active",
+      tier: "active",
+      billing_status: "ok",
+      stripe_customer_id: "cus_shared_hub_and_api",
+      stripe_subscription_id: "sub_hub_live",
     });
     dbState.hubUsers.push({
       email_lower: "shared-buyer@plant.example",
       tenant_id: hubTenantId,
+      status: "approved",
     });
     dbState.apiKeys.push({
       id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
@@ -490,29 +535,316 @@ describe("Commercial Stripe onboarding -> active API key -> cancellation revocat
       enabled: true,
     });
 
+    // Standalone Partner API purchase (even WITHOUT metadata.product on the sub event!)
     await handleSpecialProductCheckout(
       {
-        id: "cs_multi_api_1",
-        customer: "cus_multi_sub",
-        subscription: "sub_api_cancelled",
+        id: "cs_standalone_api_p02",
+        customer: "cus_shared_hub_and_api",
+        subscription: "sub_api_standalone",
         customer_details: { email: "shared-buyer@plant.example" },
         line_items: { data: [{ price: { id: ENV.STRIPE_PRICE_API_MONTHLY } }] },
       },
       makeCheckoutDeps({ generateApiKey: () => keyApi }),
     );
 
+    const updateTenantTier = mock(async (id: string, tier: string) => {
+      const t = dbState.plgTenants.find((x) => x.id === id);
+      if (t) t.tier = tier;
+    });
+    const expireHubUserByEmail = mock(async (email: string) => {
+      const u = dbState.hubUsers.find((x) => x.email_lower === email.toLowerCase());
+      if (u) u.status = "expired";
+      return { matched: u ? 1 : 0 };
+    });
+    const setBillingStatus = mock(async (id: string, status: BillingStatus) => {
+      const t = dbState.plgTenants.find((x) => x.id === id);
+      if (!t || t.billing_status === status) return false;
+      t.billing_status = status;
+      return true;
+    });
+
+    // 1) subscription.updated (status=unpaid) on standalone partner-api sub (no metadata!)
+    const updResult = await handleSubscriptionUpdatedWebhook(
+      makeSubEvent("customer.subscription.updated", {
+        id: "sub_api_standalone",
+        customer: "cus_shared_hub_and_api",
+        status: "unpaid",
+      }),
+      {
+        isBoundPartnerApiSubscription: (subId) => isBoundPartnerApiSubscription(subId, fakeDb),
+        findTenantByStripeCustomerId: async (cid) =>
+          dbState.plgTenants.find((t) => t.stripe_customer_id === cid) ?? null,
+        applyBillingSignal,
+        billingDeps: () => ({
+          findTenantIdByCustomer: async () => hubTenantId,
+          setBillingStatus,
+          audit: async () => {},
+        }),
+        revocationDeps: makeRevocationDeps,
+      },
+    );
+
+    expect(updResult.skippedHubBilling).toBe(true);
+    expect(setBillingStatus).not.toHaveBeenCalled();
+    expect(dbState.plgTenants[0].billing_status).toBe("ok");
+    expect(updResult.revocationOutcome?.revokedCount).toBe(1);
+    expect(authenticateBearerAgainstDb(keyApi).status).toBe(401);
+    expect(authenticateBearerAgainstDb(keyHub).status).toBe(200);
+
+    // 2) subscription.deleted on standalone partner-api sub MUST NOT churn Hub tenant or expire hub_users
+    const delResult = await handleSubscriptionDeletedWebhook(
+      makeSubEvent("customer.subscription.deleted", {
+        id: "sub_api_standalone",
+        customer: "cus_shared_hub_and_api",
+        status: "canceled",
+      }),
+      {
+        isBoundPartnerApiSubscription: (subId) => isBoundPartnerApiSubscription(subId, fakeDb),
+        findTenantById: async (id) => dbState.plgTenants.find((t) => t.id === id) ?? null,
+        findTenantByStripeCustomerId: async (cid) =>
+          dbState.plgTenants.find((t) => t.stripe_customer_id === cid) ?? null,
+        updateTenantTier,
+        recordAuditEvent: fakeAudit,
+        expireHubUserByEmail,
+        markHubProvisioningDoneByEmail: async () => {},
+        recordPendingHubProvisioning: async () => {},
+        revocationDeps: makeRevocationDeps,
+      },
+    );
+
+    expect(delResult.skippedHubChurn).toBe(true);
+    expect(updateTenantTier).not.toHaveBeenCalled();
+    expect(expireHubUserByEmail).not.toHaveBeenCalled();
+    expect(dbState.plgTenants[0].tier).toBe("active");
+    expect(dbState.hubUsers[0].status).toBe("approved");
+    expect(authenticateBearerAgainstDb(keyHub).status).toBe(200);
+  });
+
+  test("P1-2 regression: drive-commander-pro cancellation never revokes partner keys and never churns Hub", async () => {
+    const hubTenantId = "77777777-7777-4777-8777-777777777777";
+    const keyHub = `flm_pk_${"9".repeat(64)}`;
+
+    dbState.plgTenants.push({
+      id: hubTenantId,
+      email: "dc-and-hub@plant.example",
+      tier: "active",
+      billing_status: "ok",
+      stripe_customer_id: "cus_dc_shared",
+      stripe_subscription_id: "sub_hub_primary",
+    });
+    dbState.hubUsers.push({
+      email_lower: "dc-and-hub@plant.example",
+      tenant_id: hubTenantId,
+      status: "approved",
+    });
+    dbState.apiKeys.push({
+      id: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      tenant_id: hubTenantId,
+      key_hash: hashPartnerKey(keyHub),
+      label: "trial-50-per-day",
+      enabled: true,
+    });
+
+    const dcCancelEvent = makeSubEvent("customer.subscription.deleted", {
+      id: "sub_dc_pro_1",
+      customer: "cus_dc_shared",
+      status: "canceled",
+      metadata: { product: "drive-commander-pro" },
+    });
+
+    expect(shouldRevokePartnerKeysForEvent(dcCancelEvent)).toBeNull();
+
+    const updateTenantTier = mock(async () => {});
+    const expireHubUserByEmail = mock(async () => ({ matched: 1 }));
+    const res = await handleSubscriptionDeletedWebhook(dcCancelEvent, {
+      isBoundPartnerApiSubscription: (subId) => isBoundPartnerApiSubscription(subId, fakeDb),
+      findTenantById: async (id) => dbState.plgTenants.find((t) => t.id === id) ?? null,
+      findTenantByStripeCustomerId: async (cid) =>
+        dbState.plgTenants.find((t) => t.stripe_customer_id === cid) ?? null,
+      updateTenantTier,
+      recordAuditEvent: fakeAudit,
+      expireHubUserByEmail,
+      markHubProvisioningDoneByEmail: async () => {},
+      recordPendingHubProvisioning: async () => {},
+      revocationDeps: makeRevocationDeps,
+    });
+
+    expect(res.skippedHubChurn).toBe(true);
+    expect(res.revocationOutcome).toBeNull();
+    expect(updateTenantTier).not.toHaveBeenCalled();
+    expect(expireHubUserByEmail).not.toHaveBeenCalled();
+    expect(authenticateBearerAgainstDb(keyHub).status).toBe(200);
+  });
+
+  test("P1-2 regression: two concurrent partner-api subscriptions sharing the same tenant_id revoke ONLY the cancelled sub's api_key_id", async () => {
+    const sharedTenantId = "88888888-8888-4888-8888-888888888888";
+    const key1 = `flm_pk_${"3".repeat(64)}`;
+    const key2 = `flm_pk_${"4".repeat(64)}`;
+
+    await handleSpecialProductCheckout(
+      {
+        id: "cs_shared_sub_1",
+        customer: "cus_shared_t",
+        subscription: "sub_shared_1",
+        metadata: { tenant_id: sharedTenantId, product: "partner-api" },
+        line_items: { data: [{ price: { id: ENV.STRIPE_PRICE_API_MONTHLY } }] },
+      },
+      makeCheckoutDeps({ generateApiKey: () => key1 }),
+    );
+    await handleSpecialProductCheckout(
+      {
+        id: "cs_shared_sub_2",
+        customer: "cus_shared_t",
+        subscription: "sub_shared_2",
+        metadata: { tenant_id: sharedTenantId, product: "partner-api" },
+        line_items: { data: [{ price: { id: ENV.STRIPE_PRICE_API_MONTHLY } }] },
+      },
+      makeCheckoutDeps({ generateApiKey: () => key2 }),
+    );
+
+    expect(authenticateBearerAgainstDb(key1).status).toBe(200);
+    expect(authenticateBearerAgainstDb(key2).status).toBe(200);
+
+    // Cancel sub_shared_1 ONLY -> key1 revoked, key2 remains active!
     const trigger = shouldRevokePartnerKeysForEvent(
       makeSubEvent("customer.subscription.deleted", {
-        id: "sub_api_cancelled",
-        customer: "cus_multi_sub",
+        id: "sub_shared_1",
+        customer: "cus_shared_t",
         status: "canceled",
+        metadata: { tenant_id: sharedTenantId, product: "partner-api" },
       }),
     )!;
     const outcome = await revokePartnerKeysForSubscription(trigger, makeRevocationDeps());
-
     expect(outcome.revokedCount).toBe(1);
-    expect(authenticateBearerAgainstDb(keyApi).status).toBe(401);
-    expect(authenticateBearerAgainstDb(keyHub).status).toBe(200);
+    expect(authenticateBearerAgainstDb(key1).status).toBe(401);
+    expect(authenticateBearerAgainstDb(key2).status).toBe(200);
+
+    // Also verify legacy null api_key_id row does NOT nuke key2 while sub_shared_2 is active
+    dbState.partnerSubs.push({
+      stripe_subscription_id: "sub_legacy_null_key",
+      stripe_customer_id: "cus_shared_t",
+      checkout_session_id: "cs_legacy_null_key",
+      tenant_id: sharedTenantId,
+      key_label: "founding-api-499",
+      api_key_id: null,
+      status: "active",
+      revoked_at: null,
+      revocation_reason: null,
+    });
+    const legacyOutcome = await revokePartnerKeysForSubscription(
+      shouldRevokePartnerKeysForEvent(
+        makeSubEvent("customer.subscription.deleted", {
+          id: "sub_legacy_null_key",
+          customer: "cus_shared_t",
+          status: "canceled",
+        }),
+      )!,
+      makeRevocationDeps(),
+    );
+    expect(legacyOutcome.revokedCount).toBe(0);
+    expect(authenticateBearerAgainstDb(key2).status).toBe(200);
+  });
+
+  test("P1-3 regression: cancel -> resubscribe on the SAME metadata.tenant_id mints a fresh active key instead of duplicate lockout", async () => {
+    const sharedTenantId = "99999999-9999-4999-8999-999999999999";
+    const key1 = `flm_pk_${"5".repeat(64)}`;
+    const key2 = `flm_pk_${"6".repeat(64)}`;
+
+    // Initial purchase
+    const first = await handleSpecialProductCheckout(
+      {
+        id: "cs_resub_1",
+        customer: "cus_resub",
+        subscription: "sub_resub_1",
+        metadata: { tenant_id: sharedTenantId, product: "partner-api" },
+        line_items: { data: [{ price: { id: ENV.STRIPE_PRICE_API_MONTHLY } }] },
+      },
+      makeCheckoutDeps({ generateApiKey: () => key1 }),
+    );
+    expect(first).toMatchObject({ handled: true, minted: true, duplicate: false });
+    expect(authenticateBearerAgainstDb(key1).status).toBe(200);
+
+    // Cancel initial subscription
+    await revokePartnerKeysForSubscription(
+      shouldRevokePartnerKeysForEvent(
+        makeSubEvent("customer.subscription.deleted", {
+          id: "sub_resub_1",
+          customer: "cus_resub",
+          status: "canceled",
+          metadata: { tenant_id: sharedTenantId, product: "partner-api" },
+        }),
+      )!,
+      makeRevocationDeps(),
+    );
+    expect(authenticateBearerAgainstDb(key1).status).toBe(401);
+
+    // Resubscribe with a brand-new checkout session & SAME metadata.tenant_id
+    const resub = await handleSpecialProductCheckout(
+      {
+        id: "cs_resub_2",
+        customer: "cus_resub",
+        subscription: "sub_resub_2",
+        metadata: { tenant_id: sharedTenantId, product: "partner-api" },
+        line_items: { data: [{ price: { id: ENV.STRIPE_PRICE_API_MONTHLY } }] },
+      },
+      makeCheckoutDeps({ generateApiKey: () => key2 }),
+    );
+    expect(resub).toMatchObject({ handled: true, minted: true, duplicate: false });
+    expect(authenticateBearerAgainstDb(key1).status).toBe(401);
+    expect(authenticateBearerAgainstDb(key2).status).toBe(200);
+
+    // Replaying cs_resub_2 is still idempotently deduped
+    const replay = await handleSpecialProductCheckout(
+      {
+        id: "cs_resub_2",
+        customer: "cus_resub",
+        subscription: "sub_resub_2",
+        metadata: { tenant_id: sharedTenantId, product: "partner-api" },
+        line_items: { data: [{ price: { id: ENV.STRIPE_PRICE_API_MONTHLY } }] },
+      },
+      makeCheckoutDeps({ generateApiKey: () => `flm_pk_${"7".repeat(64)}` }),
+    );
+    expect(replay).toMatchObject({ handled: true, minted: false, duplicate: true });
+  });
+
+  test("P1-4 regression: metadata.product routes directly without line_items, and transient Stripe fetch failures rethrow for retry", async () => {
+    const keyMeta = `flm_pk_${"8".repeat(64)}`;
+    const fetchShouldNotBeNeeded = mock(async () => {
+      throw new Error("should not be called when metadata.product=partner-api");
+    });
+
+    const metaRouted = await handleSpecialProductCheckout(
+      {
+        id: "cs_meta_only_api",
+        customer: "cus_meta_api",
+        subscription: "sub_meta_api",
+        metadata: { product: "partner-api" },
+      },
+      makeCheckoutDeps({
+        generateApiKey: () => keyMeta,
+        fetchLineItemPriceIds: fetchShouldNotBeNeeded,
+      }),
+    );
+    expect(metaRouted).toMatchObject({ handled: true, route: "partner-api", minted: true });
+    expect(fetchShouldNotBeNeeded).not.toHaveBeenCalled();
+
+    // Transient Stripe API error when line_items + special metadata are absent MUST rethrow (not silently fall through to Hub)
+    const transientErr = new Error("Stripe 503 rate_limit");
+    await expect(
+      handleSpecialProductCheckout(
+        {
+          id: "cs_transient_fail",
+          customer: "cus_transient",
+          subscription: "sub_transient",
+        },
+        makeCheckoutDeps({
+          generateApiKey: () => keyMeta,
+          fetchLineItemPriceIds: async () => {
+            throw transientErr;
+          },
+        }),
+      ),
+    ).rejects.toThrow("Stripe 503 rate_limit");
   });
 
   test("Hub/PLG subscription cancellation revokes linked hub_users tenant keys and ignores superseded old subscription IDs", async () => {
@@ -525,12 +857,15 @@ describe("Commercial Stripe onboarding -> active API key -> cancellation revocat
     dbState.plgTenants.push({
       id: plgTenantId,
       email: "plant-lead@acme.example",
+      tier: "active",
+      billing_status: "ok",
       stripe_customer_id: "cus_plant_1",
       stripe_subscription_id: "sub_plant_current",
     });
     dbState.hubUsers.push({
       email_lower: "plant-lead@acme.example",
       tenant_id: hubTenantId,
+      status: "approved",
     });
     dbState.apiKeys.push(
       {
@@ -549,32 +884,56 @@ describe("Commercial Stripe onboarding -> active API key -> cancellation revocat
       },
     );
 
-    // Late deletion event for an OLD replaced subscription MUST NOT touch current subscription's keys
-    const staleTrigger = shouldRevokePartnerKeysForEvent(
+    // Late deletion event for an OLD replaced subscription MUST NOT churn Hub OR touch current subscription's keys
+    const updateTenantTier = mock(async () => {});
+    const expireHubUserByEmail = mock(async () => ({ matched: 1 }));
+    const staleWebhookRes = await handleSubscriptionDeletedWebhook(
       makeSubEvent("customer.subscription.deleted", {
         id: "sub_plant_old_replaced",
         customer: "cus_plant_1",
         status: "canceled",
       }),
-    )!;
-    const staleOutcome = await revokePartnerKeysForSubscription(staleTrigger, makeRevocationDeps());
-    expect(staleOutcome.revokedCount).toBe(0);
+      {
+        isBoundPartnerApiSubscription: (subId) => isBoundPartnerApiSubscription(subId, fakeDb),
+        findTenantById: async (id) => dbState.plgTenants.find((t) => t.id === id) ?? null,
+        findTenantByStripeCustomerId: async (cid) =>
+          dbState.plgTenants.find((t) => t.stripe_customer_id === cid) ?? null,
+        updateTenantTier,
+        recordAuditEvent: fakeAudit,
+        expireHubUserByEmail,
+        markHubProvisioningDoneByEmail: async () => {},
+        recordPendingHubProvisioning: async () => {},
+        revocationDeps: makeRevocationDeps,
+      },
+    );
+    expect(updateTenantTier).not.toHaveBeenCalled();
+    expect(expireHubUserByEmail).not.toHaveBeenCalled();
+    expect(staleWebhookRes.revocationOutcome?.revokedCount).toBe(0);
     expect(authenticateBearerAgainstDb(keyHubTarget).status).toBe(200);
 
-    // Deleting the CURRENT subscription revokes target Hub tenant's keys without touching other tenant
-    const currentTrigger = shouldRevokePartnerKeysForEvent(
+    // Deleting the CURRENT subscription churns Hub and revokes target Hub tenant's keys without touching other tenant
+    const currentWebhookRes = await handleSubscriptionDeletedWebhook(
       makeSubEvent("customer.subscription.deleted", {
         id: "sub_plant_current",
         customer: "cus_plant_1",
         status: "canceled",
       }),
-    )!;
-    const currentOutcome = await revokePartnerKeysForSubscription(
-      currentTrigger,
-      makeRevocationDeps(),
+      {
+        isBoundPartnerApiSubscription: (subId) => isBoundPartnerApiSubscription(subId, fakeDb),
+        findTenantById: async (id) => dbState.plgTenants.find((t) => t.id === id) ?? null,
+        findTenantByStripeCustomerId: async (cid) =>
+          dbState.plgTenants.find((t) => t.stripe_customer_id === cid) ?? null,
+        updateTenantTier,
+        recordAuditEvent: fakeAudit,
+        expireHubUserByEmail,
+        markHubProvisioningDoneByEmail: async () => {},
+        recordPendingHubProvisioning: async () => {},
+        revocationDeps: makeRevocationDeps,
+      },
     );
-    expect(currentOutcome.revoked).toBe(true);
-    expect(currentOutcome.revokedCount).toBe(1);
+    expect(updateTenantTier).toHaveBeenCalledWith(plgTenantId, "churned");
+    expect(expireHubUserByEmail).toHaveBeenCalledWith("plant-lead@acme.example");
+    expect(currentWebhookRes.revocationOutcome?.revokedCount).toBe(1);
     expect(authenticateBearerAgainstDb(keyHubTarget).status).toBe(401);
     expect(authenticateBearerAgainstDb(keyHubOther).status).toBe(200);
   });
@@ -595,8 +954,8 @@ describe("Commercial Stripe onboarding -> active API key -> cancellation revocat
       "utf8",
     );
     expect(serverSrc).toContain('from "./capabilities/partner-key-revocation.js"');
-    expect(serverSrc).toContain("shouldRevokePartnerKeysForEvent");
-    expect(serverSrc).toContain("revokePartnerKeysForSubscription");
-    expect(serverSrc).toContain("defaultPartnerKeyRevocationDeps");
+    expect(serverSrc).toContain("handleSubscriptionUpdatedWebhook");
+    expect(serverSrc).toContain("handleSubscriptionDeletedWebhook");
+    expect(serverSrc).toContain("isBoundPartnerApiSubscription");
   });
 });

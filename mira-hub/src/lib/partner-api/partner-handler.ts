@@ -4,7 +4,7 @@ import {
 } from "@/lib/partner-api/catalog";
 import { hashKey, parseBearer, resolveI3xKey } from "@/lib/i3x/auth";
 import { consumeRateLimit } from "@/lib/ip-rate-limit";
-import { evaluate } from "../../../../packages/mira-safety-guard/ts/index";
+import { evaluate, type Verdict } from "../../../../packages/mira-safety-guard/ts/index";
 
 export const REQUEST_LIMIT = 60;
 export const WINDOW_MS = 60_000;
@@ -103,6 +103,51 @@ export async function authenticateAndMeterPartnerRequest(
   return { ok: true, tenantId, label, headers };
 }
 
+const ACTION_SEVERITY: Record<Verdict["action"], number> = {
+  ALLOW: 0,
+  WARN: 1,
+  BLOCK: 2,
+};
+
+/**
+ * Evaluate `mira-safety-guard` on EVERY individual user-supplied term AND on
+ * the joined string, returning the highest-severity verdict (`BLOCK` > `WARN`
+ * > `ALLOW`). Evaluating each term independently prevents secondary fields
+ * from being pushed past start-of-string (`^`) anchors in rules such as
+ * `skip-isolation` and `defeat-safeguard`, while evaluating the joined string
+ * continues to catch hazards split across multiple fields.
+ */
+export function evaluatePartnerTerms(terms: readonly string[]): Verdict {
+  const nonEmpty = terms.map((t) => t.trim()).filter(Boolean);
+  const candidates: Verdict[] = nonEmpty.map((term) => evaluate(term));
+  if (nonEmpty.length > 1) {
+    candidates.push(evaluate(nonEmpty.join(". ")));
+  }
+  if (candidates.length === 0) {
+    return evaluate("");
+  }
+
+  let strongest = candidates[0];
+  for (let i = 1; i < candidates.length; i += 1) {
+    if (ACTION_SEVERITY[candidates[i].action] > ACTION_SEVERITY[strongest.action]) {
+      strongest = candidates[i];
+    }
+  }
+
+  if (strongest.action === "ALLOW") {
+    return strongest;
+  }
+
+  const sameAction = candidates.filter((v) => v.action === strongest.action);
+  const matchedRules = [...new Set(sameAction.flatMap((v) => v.matched_rules))];
+  const messages = [...new Set(sameAction.map((v) => v.message).filter(Boolean))];
+  return {
+    ...strongest,
+    message: strongest.action === "WARN" ? messages.join(" ") : strongest.message,
+    matched_rules: matchedRules,
+  };
+}
+
 export async function handlePartnerLookup(
   request: Request,
   kind: LookupKind,
@@ -140,8 +185,10 @@ export async function handlePartnerLookup(
     return json({ error: "invalid_request" }, 400);
   }
 
-  // Keep unrelated filters from changing the safety context of the query.
-  const verdict = evaluate(terms.join(". "));
+  // Evaluate each supplied field individually AND joined so neither start-of-string
+  // anchored rules (e.g. skip-isolation, defeat-safeguard) nor cross-field hazards
+  // can be bypassed.
+  const verdict = evaluatePartnerTerms(terms);
   if (verdict.action === "BLOCK") {
     return json({
       status: "not_found",

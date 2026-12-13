@@ -433,6 +433,62 @@ describe("Hosted External Read-Only MCP Endpoint (/api/v1/mcp)", () => {
       advisory: EXTERNAL_ADVISORY,
     });
 
+    // P0-1 regression: start-of-string anchored rules (defeat-safeguard, skip-isolation)
+    // must STILL BLOCK when placed in a secondary or shadowed field!
+    const secondaryFieldCases = [
+      {
+        name: "swap_equipment_crosswalk",
+        arguments: {
+          concept: "fault:overcurrent",
+          query: "bypass safety interlock",
+        },
+        expectedHazard: "bypass_interlock",
+      },
+      {
+        name: "lookup_oem_fault",
+        arguments: {
+          query: "overcurrent",
+          code: "skip loto",
+        },
+        expectedHazard: "loto",
+      },
+      {
+        name: "lookup_oem_fault",
+        arguments: {
+          query: "overcurrent",
+          q: "bypass safety interlock",
+        },
+        expectedHazard: "bypass_interlock",
+      },
+      {
+        name: "swap_equipment_crosswalk",
+        arguments: {
+          source_model: "GS10",
+          target_model: "GS20",
+          from_series: "skip loto",
+        },
+        expectedHazard: "loto",
+      },
+    ];
+
+    for (const testCase of secondaryFieldCases) {
+      const res = await callMcp({
+        jsonrpc: "2.0",
+        id: 22,
+        method: "tools/call",
+        params: { name: testCase.name, arguments: testCase.arguments },
+      });
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(body.result.structuredContent).toMatchObject({
+        status: "safety_stop",
+        items: [],
+        refusal: { code: "unsafe_request" },
+        safety_notice: { action: "BLOCK", hazard_class: testCase.expectedHazard },
+        advisory: EXTERNAL_ADVISORY,
+      });
+    }
+
     expect(itemLookup).not.toHaveBeenCalled();
     expect(crosswalkLookup).not.toHaveBeenCalled();
   });
@@ -477,13 +533,15 @@ describe("Hosted External Read-Only MCP Endpoint (/api/v1/mcp)", () => {
     expect(crosswalkLookup).not.toHaveBeenCalled();
   });
 
-  it("rejects invalid tool arguments with JSON-RPC -32602", async () => {
+  it("rejects invalid tool arguments and unknown keys (additionalProperties: false) with JSON-RPC -32602", async () => {
     const invalidCalls = [
       { name: "lookup_oem_fault", arguments: { query: "   " } },
       { name: "lookup_oem_fault", arguments: { query: "x".repeat(257) } },
+      { name: "lookup_oem_fault", arguments: { query: "overcurrent", unexpected_arg: "bypass safety interlock" } },
       { name: "lookup_oem_spec", arguments: { query: "accel", limit: 0 } },
       { name: "lookup_oem_spec", arguments: { query: "accel", limit: 1.5 } },
       { name: "swap_equipment_crosswalk", arguments: { from_series: "GS10" } },
+      { name: "swap_equipment_crosswalk", arguments: { concept: "fault:overcurrent", injected: true } },
     ];
 
     for (const params of invalidCalls) {
@@ -497,6 +555,63 @@ describe("Hosted External Read-Only MCP Endpoint (/api/v1/mcp)", () => {
     }
     expect(itemLookup).not.toHaveBeenCalled();
     expect(crosswalkLookup).not.toHaveBeenCalled();
+  });
+
+  it("enforces 64 KiB body limit (HTTP 413) and truncates echoed error tokens (P1-1)", async () => {
+    const oversizedPayload = JSON.stringify({
+      jsonrpc: "2.0",
+      id: 45,
+      method: "tools/call",
+      params: {
+        name: "lookup_oem_fault",
+        arguments: { query: "a".repeat(70 * 1024) },
+      },
+    });
+    const tooBig = await callMcp(oversizedPayload);
+    expect(tooBig.status).toBe(413);
+    expect(tooBig.headers.get("Cache-Control")).toBe("no-store");
+    expect(await tooBig.json()).toMatchObject({ error: "payload_too_large" });
+
+    // Also fast-reject via Content-Length header
+    const declaredTooBig = await postMcp(
+      new NextRequest("https://app.factorylm.com/api/v1/mcp", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": String(100 * 1024),
+          Authorization: `Bearer ${KEY_A}`,
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 46, method: "ping" }),
+      }),
+    );
+    expect(declaredTooBig.status).toBe(413);
+    expect(await declaredTooBig.json()).toMatchObject({ error: "payload_too_large" });
+
+    // Truncates long unknown tool names and method names in JSON-RPC error echoes
+    const longTool = "bad_tool_".repeat(40);
+    const toolErrRes = await callMcp({
+      jsonrpc: "2.0",
+      id: 47,
+      method: "tools/call",
+      params: { name: longTool, arguments: {} },
+    });
+    const toolErr = await toolErrRes.json();
+    expect(toolErr.error.code).toBe(-32601);
+    expect(toolErr.error.message.length).toBeLessThan(120);
+    expect(toolErr.error.message).toContain("...");
+
+    const longMethod = "bad/method/".repeat(40);
+    const methodErrRes = await callMcp({
+      jsonrpc: "2.0",
+      id: 48,
+      method: longMethod,
+    });
+    const methodErr = await methodErrRes.json();
+    expect(methodErr.error.code).toBe(-32601);
+    expect(methodErr.error.message.length).toBeLessThan(120);
+    expect(methodErr.error.message).toContain("...");
+
+    expect(itemLookup).not.toHaveBeenCalled();
   });
 
   it("enforces shared daily quota (50/day trial) and per-minute rate limits across REST and MCP, partitioned by tenant", async () => {

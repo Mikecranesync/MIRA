@@ -109,9 +109,11 @@ console.log(body.status, body.items.length, body.advisory);
 
 ## Hosted Read-Only MCP Quickstart (`POST /api/v1/mcp`)
 
-FactoryLM exposes a stateless **Streamable-HTTP JSON-RPC 2.0 MCP server** at `POST https://app.factorylm.com/api/v1/mcp` (`protocolVersion: "2025-03-26"`, `serverInfo.name: "factorylm-knowledge-mcp"`).
+FactoryLM exposes a stateless **Streamable-HTTP JSON-RPC 2.0 MCP server** at `POST https://app.factorylm.com/api/v1/mcp/` (`protocolVersion: "2025-03-26"`, `serverInfo.name: "factorylm-knowledge-mcp"`).
 
-Unsupported HTTP verbs (`GET`, `DELETE`, `PUT`, `PATCH`) return `HTTP 405 Method Not Allowed` with `Allow: POST`.
+- **Trailing-slash note:** The Hub runs with Next.js `trailingSlash: true`. `/api/v1/mcp` and `/api/v1/mcp/` both bypass session middleware, but strict HTTP clients that do not preserve `POST` bodies across `308` redirects should target `https://app.factorylm.com/api/v1/mcp/` directly.
+- **Metering & body limits:** Every authenticated `POST` to `/api/v1/mcp/` — including handshake/discovery calls (`initialize`, `notifications/initialized`, `ping`, `tools/list`) as well as `tools/call` — counts toward the shared per-tenant burst (`60/min`) and daily (`50/day` trial or `1,000/day` paid) quota. Request bodies are bounded at **64 KiB** (`HTTP 413 Payload Too Large` if exceeded).
+- **Unsupported HTTP methods:** `GET`, `DELETE`, `PUT`, and `PATCH` return `HTTP 405 Method Not Allowed` with `Allow: POST` (unauthenticated).
 
 ### Exposed Read-Only Tools (Strict 3-Tool Allowlist)
 

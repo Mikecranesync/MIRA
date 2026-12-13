@@ -21,6 +21,7 @@ import { neon } from "@neondatabase/serverless";
 import { hubUrl } from "./hub-origin.js";
 import {
   bindPartnerApiSubscription,
+  findPartnerSubscriptionByCheckoutSession,
   isValidUuid,
   type PartnerApiSubscriptionBinding,
   type SqlTag,
@@ -72,6 +73,8 @@ export interface SpecialProductRoutingDeps {
     tenantId: string;
     keyHash: string;
     label: string;
+    checkoutSessionId?: string;
+    subscriptionId?: string;
   }) => Promise<PartnerKeyInsertResult>;
   bindPartnerSubscription?: (binding: PartnerApiSubscriptionBinding) => Promise<boolean>;
   generateApiKey?: () => string;
@@ -129,7 +132,26 @@ export function classifyPurchasedPriceIds(
   return "hub";
 }
 
-/** Extract price IDs from expanded line items, or fetch them from Stripe if absent. */
+/**
+ * Classify explicit session metadata when line items are absent.
+ * Returns null if metadata does not declare a known standalone SKU.
+ */
+export function classifySessionMetadata(
+  metadata: Record<string, string> | null | undefined,
+): StripeProductRoute | "drive-commander-pro" | null {
+  const product = (metadata?.product ?? "").trim().toLowerCase();
+  const miraPlan = (metadata?.mira_plan ?? "").trim().toLowerCase();
+  if (product === "drive-commander-pro") return "drive-commander-pro";
+  if (product === "partner-api" || miraPlan === "partner-api") return "partner-api";
+  if (product === "plant-pilot" || product === "pilot") return "plant-pilot";
+  return null;
+}
+
+/**
+ * Extract price IDs from expanded line items, or fetch them from Stripe if absent.
+ * Propagates transient Stripe API failures so the webhook handler releases its
+ * idempotency claim and Stripe retries instead of silently misrouting to Hub.
+ */
 export async function resolveCheckoutPriceIds(
   session: CheckoutSessionLike,
   fetchLineItemPriceIds?: (sessionId: string) => Promise<string[]>,
@@ -146,7 +168,7 @@ export async function resolveCheckoutPriceIds(
     return await fetchLineItemPriceIds(session.id);
   } catch (err) {
     console.error("[stripe-product-routing] Failed to fetch line items for", session.id, err);
-    return [];
+    throw err;
   }
 }
 
@@ -156,18 +178,41 @@ export async function insertApiKeyIdempotentWithDb(
     tenantId: string;
     keyHash: string;
     label: string;
+    checkoutSessionId?: string;
+    subscriptionId?: string;
   },
 ): Promise<PartnerKeyInsertResult> {
-  const existing = (await db`
-    SELECT id
-      FROM i3x_api_keys
-     WHERE tenant_id = ${params.tenantId}::uuid
-       AND label = ${params.label}
-     LIMIT 1
-  `) as Array<{ id: string }>;
+  // Primary idempotency key: `checkout_session_id` in `partner_api_subscriptions`.
+  // That dedupes Stripe redeliveries of the same checkout session while allowing
+  // both cancel -> resubscribe and multiple concurrent subscriptions on a shared
+  // `metadata.tenant_id`.
+  const hasCheckoutSession = Boolean(params.checkoutSessionId?.trim());
+  if (hasCheckoutSession) {
+    const existingSub = await findPartnerSubscriptionByCheckoutSession(
+      params.checkoutSessionId!,
+      db,
+    );
+    if (existingSub) {
+      return { minted: false, duplicate: true, keyId: existingSub.apiKeyId };
+    }
+  }
 
-  if (existing.length > 0) {
-    return { minted: false, duplicate: true, keyId: existing[0].id };
+  // Fallback dedupe when no subscription binding is expected (legacy callers or
+  // subscriptionless test sessions): only treat an ACTIVE key (`enabled = true`)
+  // as a duplicate so previously revoked keys never lock out resubscription.
+  if (!hasCheckoutSession || !params.subscriptionId?.trim()) {
+    const existing = (await db`
+      SELECT id
+        FROM i3x_api_keys
+       WHERE tenant_id = ${params.tenantId}::uuid
+         AND label = ${params.label}
+         AND enabled = true
+       LIMIT 1
+    `) as Array<{ id: string }>;
+
+    if (existing.length > 0) {
+      return { minted: false, duplicate: true, keyId: existing[0].id };
+    }
   }
 
   const inserted = (await db`
@@ -183,6 +228,8 @@ async function defaultInsertApiKeyIdempotent(params: {
   tenantId: string;
   keyHash: string;
   label: string;
+  checkoutSessionId?: string;
+  subscriptionId?: string;
 }): Promise<PartnerKeyInsertResult> {
   const url = process.env.NEON_DATABASE_URL;
   if (!url) throw new Error("NEON_DATABASE_URL not set");
@@ -281,12 +328,29 @@ export async function handleSpecialProductCheckout(
   const env = deps.env ?? process.env;
   const apiConfigured = Boolean(env.STRIPE_PRICE_API_MONTHLY?.trim());
   const pilotConfigured = Boolean(env.STRIPE_PRICE_PILOT_ONETIME?.trim());
-  if (!apiConfigured && !pilotConfigured) {
+  const metadataRoute = classifySessionMetadata(session.metadata);
+  if (metadataRoute === "drive-commander-pro") {
     return { handled: false, route: "hub" };
   }
 
-  const priceIds = await resolveCheckoutPriceIds(session, deps.fetchLineItemPriceIds);
-  const route = classifyPurchasedPriceIds(priceIds, env);
+  const expandedPriceIds = (session.line_items?.data ?? [])
+    .map((item) =>
+      typeof item.price === "string" ? item.price : item.price?.id ?? "",
+    )
+    .filter((id): id is string => Boolean(id && id.trim()));
+
+  let route: StripeProductRoute;
+  if (expandedPriceIds.length > 0) {
+    route = classifyPurchasedPriceIds(expandedPriceIds, env);
+  } else if (metadataRoute === "partner-api" || metadataRoute === "plant-pilot") {
+    route = metadataRoute;
+  } else {
+    if (!apiConfigured && !pilotConfigured) {
+      return { handled: false, route: "hub" };
+    }
+    const priceIds = await resolveCheckoutPriceIds(session, deps.fetchLineItemPriceIds);
+    route = classifyPurchasedPriceIds(priceIds, env);
+  }
   if (route === "hub") {
     return { handled: false, route: "hub" };
   }
@@ -318,6 +382,8 @@ export async function handleSpecialProductCheckout(
       tenantId: sessionTenantId,
       keyHash,
       label: FOUNDING_API_KEY_LABEL,
+      checkoutSessionId: session.id,
+      subscriptionId,
     });
 
     if (subscriptionId && bindSub) {
@@ -327,6 +393,7 @@ export async function handleSpecialProductCheckout(
         checkoutSessionId: session.id,
         tenantId: sessionTenantId,
         keyLabel: FOUNDING_API_KEY_LABEL,
+        apiKeyId: insertResult.keyId,
       });
     }
 

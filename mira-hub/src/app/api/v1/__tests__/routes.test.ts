@@ -316,6 +316,33 @@ describe("FactoryLM Partner API v1 routes", () => {
     expect(itemLookup).not.toHaveBeenCalled();
   });
 
+  it("refuses start-of-string anchored BLOCK rules even when supplied in secondary fields (P0-1)", async () => {
+    const bypassInSecondary = await getCrosswalk(request("crosswalk", {
+      concept: "fault:overcurrent",
+      q: "bypass safety interlock",
+    }));
+    expect(bypassInSecondary.status).toBe(403);
+    expect(await bypassInSecondary.json()).toMatchObject({
+      refusal: { code: "unsafe_request" },
+      safety_notice: { action: "BLOCK", hazard_class: "bypass_interlock" },
+      advisory: EXTERNAL_ADVISORY,
+    });
+
+    const skipLotoInCode = await getFaults(request("faults", {
+      q: "overcurrent",
+      code: "skip loto",
+    }));
+    expect(skipLotoInCode.status).toBe(403);
+    expect(await skipLotoInCode.json()).toMatchObject({
+      refusal: { code: "unsafe_request" },
+      safety_notice: { action: "BLOCK", hazard_class: "loto" },
+      advisory: EXTERNAL_ADVISORY,
+    });
+
+    expect(crosswalkLookup).not.toHaveBeenCalled();
+    expect(itemLookup).not.toHaveBeenCalled();
+  });
+
   it("shares the allowance across routes but partitions it by tenant and key", async () => {
     const clock = vi.spyOn(Date, "now").mockReturnValue(1_800_000_000_000);
     for (let used = 1; used <= 60; used++) {

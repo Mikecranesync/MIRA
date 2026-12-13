@@ -7,17 +7,21 @@ import {
 import {
   authenticateAndMeterPartnerRequest,
   DEFAULT_RESULT_LIMIT,
+  evaluatePartnerTerms,
   EXTERNAL_ADVISORY,
   MAX_RESULT_LIMIT,
   MAX_TERM_LENGTH,
 } from "@/lib/partner-api/partner-handler";
-import { evaluate, type Verdict } from "../../../../packages/mira-safety-guard/ts/index";
+import type { Verdict } from "../../../../packages/mira-safety-guard/ts/index";
 
 export const MCP_PROTOCOL_VERSION = "2025-03-26";
 export const MCP_SERVER_INFO = {
   name: "factorylm-knowledge-mcp",
   version: "1.0.0",
 } as const;
+
+export const MAX_MCP_BODY_BYTES = 64 * 1024;
+const MAX_ERROR_ECHO_LENGTH = 64;
 
 export const EXTERNAL_MCP_ADVISORY = EXTERNAL_ADVISORY;
 
@@ -32,7 +36,12 @@ export type HostedMcpToolName = (typeof HOSTED_MCP_TOOL_NAMES)[number];
 export interface McpToolDefinition {
   name: HostedMcpToolName;
   description: string;
-  inputSchema: Record<string, unknown>;
+  inputSchema: {
+    type: "object";
+    properties: Record<string, unknown>;
+    required?: readonly string[];
+    additionalProperties: false;
+  };
   annotations: {
     readOnlyHint: true;
     destructiveHint: false;
@@ -52,6 +61,10 @@ export const HOSTED_MCP_TOOLS: readonly McpToolDefinition[] = [
         query: {
           type: "string",
           description: "Fault symptom, code, or keyword (1-256 characters).",
+        },
+        q: {
+          type: "string",
+          description: "Optional alias for query.",
         },
         manufacturer: {
           type: "string",
@@ -97,6 +110,10 @@ export const HOSTED_MCP_TOOLS: readonly McpToolDefinition[] = [
         query: {
           type: "string",
           description: "Specification, parameter name, or keyword (1-256 characters).",
+        },
+        q: {
+          type: "string",
+          description: "Optional alias for query.",
         },
         manufacturer: {
           type: "string",
@@ -147,6 +164,10 @@ export const HOSTED_MCP_TOOLS: readonly McpToolDefinition[] = [
           type: "string",
           description: "Search term, fault code, or parameter name.",
         },
+        q: {
+          type: "string",
+          description: "Optional alias for query.",
+        },
         code: {
           type: "string",
           description: "Optional fault or parameter code (used as query if query is omitted).",
@@ -186,6 +207,13 @@ export const HOSTED_MCP_TOOLS: readonly McpToolDefinition[] = [
   },
 ] as const;
 
+const ALLOWED_TOOL_ARG_KEYS = new Map<HostedMcpToolName, ReadonlySet<string>>(
+  HOSTED_MCP_TOOLS.map((tool) => [
+    tool.name,
+    new Set(Object.keys(tool.inputSchema.properties)),
+  ]),
+);
+
 type JsonRpcId = string | number | null;
 
 interface JsonRpcRequest {
@@ -206,6 +234,64 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isAllowedToolName(name: string): name is HostedMcpToolName {
   return (HOSTED_MCP_TOOL_NAMES as readonly string[]).includes(name);
+}
+
+/** Bound and sanitize user-supplied tokens echoed in JSON-RPC error strings. */
+function truncateForError(value: string, maxLen = MAX_ERROR_ECHO_LENGTH): string {
+  const cleaned = value.replace(/[\x00-\x1f\x7f]/g, " ").trim();
+  if (cleaned.length <= maxLen) return cleaned;
+  return `${cleaned.slice(0, maxLen)}...`;
+}
+
+/**
+ * Read a UTF-8 request body up to `maxBytes`, aborting early if either
+ * `Content-Length` or streamed bytes exceed the ceiling.
+ */
+async function readBoundedBodyText(
+  request: Request,
+  maxBytes = MAX_MCP_BODY_BYTES,
+): Promise<{ ok: true; text: string } | { ok: false; tooLarge: true }> {
+  const rawLength = request.headers.get("content-length")?.trim();
+  if (rawLength && /^\d+$/.test(rawLength)) {
+    const declared = Number(rawLength);
+    if (declared > maxBytes) {
+      return { ok: false, tooLarge: true };
+    }
+  }
+
+  if (request.body) {
+    const reader = request.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        totalBytes += value.byteLength;
+        if (totalBytes > maxBytes) {
+          await reader.cancel().catch(() => {});
+          return { ok: false, tooLarge: true };
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const merged = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return { ok: true, text: new TextDecoder().decode(merged) };
+  }
+
+  const text = await request.text();
+  if (Buffer.byteLength(text, "utf8") > maxBytes) {
+    return { ok: false, tooLarge: true };
+  }
+  return { ok: true, text };
 }
 
 function jsonRpcSuccess(id: JsonRpcId, result: unknown, headers: Headers): Response {
@@ -327,6 +413,18 @@ async function executeHostedTool(
   | { ok: true; result: ReturnType<typeof buildToolCallResult> }
   | { ok: false; code: number; message: string }
 > {
+  // Enforce `additionalProperties: false` strictly against the tool schema.
+  const allowedKeys = ALLOWED_TOOL_ARG_KEYS.get(toolName)!;
+  for (const key of Object.keys(rawArgs)) {
+    if (!allowedKeys.has(key)) {
+      return {
+        ok: false,
+        code: JSONRPC_INVALID_PARAMS,
+        message: `Unknown parameter: "${truncateForError(key)}".`,
+      };
+    }
+  }
+
   const limitRes = parseLimit(rawArgs);
   if (!limitRes.ok) {
     return { ok: false, code: JSONRPC_INVALID_PARAMS, message: limitRes.message };
@@ -357,10 +455,16 @@ async function executeHostedTool(
     }
 
     const series = seriesRes.value ?? modelRes.value;
-    const safetyTerms = [q, mfgRes.value, series, codeRes.value].filter(
-      (v): v is string => Boolean(v),
-    );
-    const verdict = evaluate(safetyTerms.join(". "));
+    // Screen EVERY supplied string argument (including shadowed aliases) individually AND joined.
+    const safetyTerms = [
+      queryRes.value,
+      qAliasRes.value,
+      mfgRes.value,
+      seriesRes.value,
+      modelRes.value,
+      codeRes.value,
+    ].filter((v): v is string => Boolean(v));
+    const verdict = evaluatePartnerTerms(safetyTerms);
     if (verdict.action === "BLOCK") {
       return { ok: true, result: buildToolCallResult(buildSafetyStopPayload(verdict), false) };
     }
@@ -444,10 +548,18 @@ async function executeHostedTool(
     };
   }
 
-  const safetyTerms = [concept, q, fromSeries, toSeries].filter(
-    (v): v is string => Boolean(v),
-  );
-  const verdict = evaluate(safetyTerms.join(". "));
+  // Screen EVERY supplied string argument (including shadowed aliases) individually AND joined.
+  const safetyTerms = [
+    conceptRes.value,
+    queryRes.value,
+    qAliasRes.value,
+    codeRes.value,
+    fromRes.value,
+    toRes.value,
+    sourceModelRes.value,
+    targetModelRes.value,
+  ].filter((v): v is string => Boolean(v));
+  const verdict = evaluatePartnerTerms(safetyTerms);
   if (verdict.action === "BLOCK") {
     return { ok: true, result: buildToolCallResult(buildSafetyStopPayload(verdict), false) };
   }
@@ -500,9 +612,20 @@ export async function handlePartnerMcpRequest(request: Request): Promise<Respons
 
   const { tenantId, headers } = auth;
 
+  const bounded = await readBoundedBodyText(request, MAX_MCP_BODY_BYTES);
+  if (!bounded.ok) {
+    return Response.json(
+      {
+        error: "payload_too_large",
+        message: `Request body exceeds maximum size of ${MAX_MCP_BODY_BYTES} bytes.`,
+      },
+      { status: 413, headers },
+    );
+  }
+
   let body: unknown;
   try {
-    body = await request.json();
+    body = JSON.parse(bounded.text);
   } catch {
     return jsonRpcError(null, JSONRPC_PARSE_ERROR, "Parse error: invalid JSON body.", headers, 400);
   }
@@ -545,7 +668,7 @@ export async function handlePartnerMcpRequest(request: Request): Promise<Respons
 
   if (req.method === "tools/call") {
     if (!isRecord(req.params) || typeof req.params.name !== "string" || !req.params.name.trim()) {
-      return jsonRpcError(id, JSONRPC_INVALID_PARAMS, 'tools/call requires params.name.', headers);
+      return jsonRpcError(id, JSONRPC_INVALID_PARAMS, "tools/call requires params.name.", headers);
     }
 
     const toolName = req.params.name.trim();
@@ -553,7 +676,7 @@ export async function handlePartnerMcpRequest(request: Request): Promise<Respons
       return jsonRpcError(
         id,
         JSONRPC_METHOD_NOT_FOUND,
-        `Unknown or disallowed tool: ${toolName}`,
+        `Unknown or disallowed tool: ${truncateForError(toolName)}`,
         headers,
       );
     }
@@ -575,7 +698,12 @@ export async function handlePartnerMcpRequest(request: Request): Promise<Respons
     return jsonRpcSuccess(id, outcome.result, headers);
   }
 
-  return jsonRpcError(id, JSONRPC_METHOD_NOT_FOUND, `Method not found: ${req.method}`, headers);
+  return jsonRpcError(
+    id,
+    JSONRPC_METHOD_NOT_FOUND,
+    `Method not found: ${truncateForError(req.method)}`,
+    headers,
+  );
 }
 
 /** Standard Streamable-HTTP response for unsupported HTTP methods (GET/DELETE/etc.). */
