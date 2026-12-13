@@ -11,11 +11,26 @@ import {
   CONTENT_LAST_UPDATED,
   EQUIPMENT_ALIAS_REDIRECTS,
   EQUIPMENT_CATALOG_CARDS,
+  PACK_EQUIPMENT_GUIDES,
   PUBLISHED_EQUIPMENT_GUIDES,
   EQUIPMENT_GUIDE_BY_PATH,
   KNOWLEDGE_HUB_FAQS,
   KNOWLEDGE_PILLARS,
 } from "./equipment-guides-data.js";
+import {
+  PACK_PARAMETER_GUIDES,
+  PARAMETER_CATALOG_UPDATED,
+  PARAMETER_GUIDE_BY_PATH,
+  renderParameterGuideHtml,
+  renderParameterIndexHtml,
+} from "./parameter-catalog.js";
+import {
+  SWAP_CATALOG,
+  SWAP_PAIR_BY_PATH,
+  SWAP_REVERSE_REDIRECTS,
+  renderSwapHubHtml,
+  renderSwapPairHtml,
+} from "./swap-catalog.js";
 
 interface MarketingManifest {
   routes: Record<string, string>;
@@ -140,9 +155,20 @@ export async function marketingAliasRedirect(method: string, requestUrl: string,
       return new Response(null, { status: 302, headers: { Location: "/pricing" + url.search, "Cache-Control": "no-store" } });
     }
   }
+  const canonicalSwap = SWAP_REVERSE_REDIRECTS[bare]
+    ?? (slashVariant && (bare === "/swap" || SWAP_PAIR_BY_PATH.has(bare)) ? bare : undefined);
+  if (canonicalSwap) {
+    return new Response(null, { status: 301, headers: { Location: canonicalSwap + url.search } });
+  }
   const { manifest: map } = await manifest();
-  const dynamicTarget = EQUIPMENT_ALIAS_REDIRECTS[url.pathname] ?? (slashVariant ? EQUIPMENT_ALIAS_REDIRECTS[bare] : undefined);
-  const dynamicCanonical = bare === "/equipment" || EQUIPMENT_GUIDE_BY_PATH.has(bare);
+  const dynamicTarget =
+    EQUIPMENT_ALIAS_REDIRECTS[url.pathname]
+    ?? (slashVariant ? EQUIPMENT_ALIAS_REDIRECTS[bare] : undefined);
+  const dynamicCanonical =
+    bare === "/equipment"
+    || bare === "/parameters"
+    || EQUIPMENT_GUIDE_BY_PATH.has(bare)
+    || PARAMETER_GUIDE_BY_PATH.has(bare);
   const target = dynamicTarget
     ?? map.redirects[url.pathname]
     ?? (slashVariant
@@ -258,7 +284,15 @@ export function createFactorylmMarketingRouter() {
       const legacy = c.res;
       if (legacy.status !== 200 || !(legacy.headers.get("content-type") ?? "").includes("xml")) return;
       const includePricing = isCheckoutEnabled();
-      const dynamicRoutes = ["/equipment", ...PUBLISHED_EQUIPMENT_GUIDES.map((g) => g.path), ...(includePricing ? ["/pricing"] : [])];
+      const dynamicRoutes = [
+        "/equipment",
+        "/parameters",
+        "/swap",
+        ...PUBLISHED_EQUIPMENT_GUIDES.map((g) => g.path),
+        ...PACK_PARAMETER_GUIDES.map((g) => g.path),
+        ...SWAP_CATALOG.indexedPairs.map((p) => p.path),
+        ...(includePricing ? ["/pricing"] : []),
+      ];
       const routes = [...new Set([...Object.keys(map.routes).filter((route) => route !== "/404"), ...dynamicRoutes])];
       // lastmod is the edit date recorded in the checked sitemap-site.xml or guide metadata, never the request date.
       const own = (await readFile(new URL("site/sitemap-site.xml", directory), "utf8"))
@@ -266,8 +300,12 @@ export function createFactorylmMarketingRouter() {
       const lastmods: Record<string, string> = {
         ...Object.fromEntries([...own].map((m) => [m[1], m[2]])),
         "/equipment": FAULT_GUIDES_UPDATED,
+        "/parameters": PARAMETER_CATALOG_UPDATED,
+        "/swap": SWAP_CATALOG.updated,
         ...(includePricing ? { "/pricing": CONTENT_LAST_UPDATED } : {}),
         ...Object.fromEntries(PUBLISHED_EQUIPMENT_GUIDES.map((g) => [g.path, g.updated])),
+        ...Object.fromEntries(PACK_PARAMETER_GUIDES.map((g) => [g.path, g.updated])),
+        ...Object.fromEntries(SWAP_CATALOG.indexedPairs.map((p) => [p.path, p.updated])),
       };
       const xml = rewriteLegacySitemap(await legacy.text(), routes, SITE_ORIGIN, lastmods, { includePricing });
       c.res = new Response(c.req.method === "HEAD" ? null : xml, {
@@ -310,6 +348,20 @@ export function createFactorylmMarketingRouter() {
         }),
       );
     }
+    if (url.pathname === "/parameters") {
+      return renderDynamicHtml(renderParameterIndexHtml(PACK_PARAMETER_GUIDES));
+    }
+    const parameterGuide = PARAMETER_GUIDE_BY_PATH.get(url.pathname);
+    if (parameterGuide) {
+      return renderDynamicHtml(renderParameterGuideHtml(parameterGuide));
+    }
+    if (url.pathname === "/swap") {
+      return renderDynamicHtml(renderSwapHubHtml());
+    }
+    const swapPair = SWAP_PAIR_BY_PATH.get(url.pathname);
+    if (swapPair) {
+      return renderDynamicHtml(renderSwapPairHtml(swapPair));
+    }
     const equipmentGuide = EQUIPMENT_GUIDE_BY_PATH.get(url.pathname);
     if (equipmentGuide) {
       return renderDynamicHtml(renderEquipmentGuideHtml(equipmentGuide, { includePricing: isCheckoutEnabled() }));
@@ -330,10 +382,28 @@ export function createFactorylmMarketingRouter() {
     let body: string | typeof bytes = bytes;
     if (file === "llms.txt" || file === "llms-full.txt") {
       const topics = FAULT_GUIDES.map((guide) => `- [${guide.h1}](${SITE_ORIGIN}${guide.path}): ${guide.lede}`);
-      body = `${bytes.toString("utf8").trimEnd()}\n\n## Fault troubleshooting by code\n\n${topics.join("\n")}\n`;
+      const packLinks = PACK_EQUIPMENT_GUIDES.map((guide) => `- [${guide.h1}](${SITE_ORIGIN}${guide.path}): ${guide.lede}`);
+      const paramLinks = PACK_PARAMETER_GUIDES.map(
+        (g) => `- [${g.manufacturer} ${g.exactModel} Parameters](${SITE_ORIGIN}${g.path}): ${g.parameters.length} cited parameters (${g.pubNumber}, ${g.pages})`,
+      );
+      const swapLinks = SWAP_CATALOG.indexedPairs.map(
+        (p) => `- [${p.sourceModel} to ${p.targetModel} Swap Guide](${SITE_ORIGIN}${p.path}): ${p.sharedCount} verified fault & parameter equivalents`,
+      );
+      body = `${bytes.toString("utf8").trimEnd()}\n\n## Fault troubleshooting by code\n\n${topics.join("\n")}\n\n## OEM equipment fault & reference guides (${PACK_EQUIPMENT_GUIDES.length} models)\n\n${packLinks.join("\n")}\n\n## OEM Parameter Lookup (${PACK_PARAMETER_GUIDES.length} models)\n\n- [Universal Parameter Lookup Directory](${SITE_ORIGIN}/parameters)\n${paramLinks.join("\n")}\n\n## Rosetta Stone Cross-Vendor Drive Swaps (${SWAP_CATALOG.indexedPairs.length} canonical pairs)\n\n- [Rosetta Stone Universal Drive Swap Tool](${SITE_ORIGIN}/swap)\n${swapLinks.join("\n")}\n`;
     } else if (file === "sitemap-site.xml") {
-      body = rewriteLegacySitemap(bytes.toString("utf8"), FAULT_GUIDES.map((g) => g.path), SITE_ORIGIN,
-        Object.fromEntries(FAULT_GUIDES.map((g) => [g.path, g.updated])));
+      const dynamicGuideRoutes = [...FAULT_GUIDES, ...PACK_EQUIPMENT_GUIDES];
+      body = rewriteLegacySitemap(
+        bytes.toString("utf8"),
+        ["/parameters", "/swap", ...dynamicGuideRoutes.map((g) => g.path), ...PACK_PARAMETER_GUIDES.map((g) => g.path), ...SWAP_CATALOG.indexedPairs.map((p) => p.path)],
+        SITE_ORIGIN,
+        {
+          "/parameters": PARAMETER_CATALOG_UPDATED,
+          "/swap": SWAP_CATALOG.updated,
+          ...Object.fromEntries(dynamicGuideRoutes.map((g) => [g.path, g.updated])),
+          ...Object.fromEntries(PACK_PARAMETER_GUIDES.map((g) => [g.path, g.updated])),
+          ...Object.fromEntries(SWAP_CATALOG.indexedPairs.map((p) => [p.path, p.updated])),
+        },
+      );
     } else if (html) {
       const source = bytes.toString("utf8");
       body = instrumentMarketingHtml(url.pathname === "/" ? withProofVideoSlots(source) : source)

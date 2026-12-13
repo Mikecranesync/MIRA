@@ -2,7 +2,7 @@
   "basePath": "/hub",
   "counts": {
     "pages": 71,
-    "apiRoutes": 218
+    "apiRoutes": 219
   },
   "pages": [
     "/admin",
@@ -248,6 +248,7 @@
     "/api/namespace/path",
     "/api/namespace/tree",
     "/api/observability/coverage",
+    "/api/partner-keys",
     "/api/picker/dropbox/key",
     "/api/picker/google/token",
     "/api/pm-schedules",
