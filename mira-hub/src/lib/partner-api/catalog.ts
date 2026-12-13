@@ -3,6 +3,16 @@ import {
   isApprovedOemPackItem,
   parsePublicSource,
 } from "@/capabilities/oem-pack-lookup";
+import {
+  buildManufacturerSqlFilter,
+  buildSeriesSqlFilter,
+  hasMeaningfulToken,
+  matchesManufacturer,
+  matchesSeriesModel,
+  sanitizeCleanRoomFacts,
+  type ManufacturerSqlFilter,
+  type SeriesSqlFilter,
+} from "@/lib/partner-api/equipment-identity";
 import { withTenantContext } from "@/lib/tenant-context";
 import type { PoolClient } from "pg";
 
@@ -22,6 +32,7 @@ export interface PartnerItem {
   source_title: string;
   source_publication: string;
   source_revision: string;
+  structured_facts: Record<string, unknown>;
 }
 
 export interface PartnerCrosswalkPair {
@@ -44,6 +55,7 @@ export interface PartnerItemLookup {
 export interface PartnerCrosswalkLookup {
   concept?: string;
   q?: string;
+  code?: string;
   fromSeries?: string;
   toSeries?: string;
   limit: number;
@@ -55,8 +67,11 @@ interface CatalogResult<Item> {
 }
 
 type CatalogItemRow = Omit<
-  PartnerItem, "source_url" | "source_title" | "source_publication" | "source_revision"
+  PartnerItem,
+  "source_url" | "source_title" | "source_publication" | "source_revision" | "structured_facts"
 > & {
+  structured_facts?: unknown;
+  manifest_series?: string;
   extraction_sha256: string;
   approved_revision: boolean;
   source_file: string;
@@ -77,6 +92,7 @@ const ITEM_FIELDS = `
   i.pdf_page,
   i.printed_page,
   i.provenance_tier,
+  i.structured_facts,
   p.pdf_sha256,
   p.extraction_sha256,
   p.trust_tier,
@@ -105,6 +121,84 @@ const APPROVED_ITEM = `
       AND a.revoked_at IS NULL
   )`;
 
+function pushParam(params: unknown[], value: unknown): string {
+  params.push(value);
+  return `$${params.length}`;
+}
+
+function buildManufacturerPredicate(
+  params: unknown[],
+  filter: ManufacturerSqlFilter,
+  itemAlias: string,
+  manifestAlias: string,
+): string {
+  const exactParam = pushParam(params, filter.exact);
+  const branches: string[] = [
+    `lower(trim(${itemAlias}.manufacturer)) = ANY(${exactParam}::text[])`,
+    `lower(trim(${manifestAlias}.manufacturer)) = ANY(${exactParam}::text[])`,
+  ];
+  if (filter.likePatterns.length > 0) {
+    const likeParam = pushParam(params, filter.likePatterns);
+    branches.push(
+      `EXISTS (SELECT 1 FROM unnest(${likeParam}::text[]) AS pat WHERE lower(${itemAlias}.manufacturer) LIKE pat ESCAPE '\\' OR lower(${manifestAlias}.manufacturer) LIKE pat ESCAPE '\\')`,
+    );
+  }
+  if (filter.seriesBrandPatterns.length > 0) {
+    const brandParam = pushParam(params, filter.seriesBrandPatterns);
+    branches.push(
+      `EXISTS (SELECT 1 FROM unnest(${brandParam}::text[]) AS pat WHERE lower(${itemAlias}.series) LIKE pat ESCAPE '\\' OR lower(${manifestAlias}.series) LIKE pat ESCAPE '\\')`,
+    );
+  }
+  return `(${branches.join(" OR ")})`;
+}
+
+function buildSeriesPredicate(
+  params: unknown[],
+  filter: SeriesSqlFilter,
+  seriesCol: string,
+  manifestSeriesCol: string,
+): string {
+  const compactItem = `regexp_replace(lower(${seriesCol}), '[^a-z0-9]+', '', 'g')`;
+  const compactManifest = `regexp_replace(lower(${manifestSeriesCol}), '[^a-z0-9]+', '', 'g')`;
+  const spacedItem = `btrim(regexp_replace(lower(${seriesCol}), '[-_/\\s]+', ' ', 'g'))`;
+  const spacedManifest = `btrim(regexp_replace(lower(${manifestSeriesCol}), '[-_/\\s]+', ' ', 'g'))`;
+
+  const exactParam = pushParam(params, filter.exactCompact);
+  const branches: string[] = [
+    `${compactItem} = ANY(${exactParam}::text[])`,
+    `${compactManifest} = ANY(${exactParam}::text[])`,
+  ];
+  if (filter.compactPatterns.length > 0) {
+    const compactParam = pushParam(params, filter.compactPatterns);
+    branches.push(
+      `EXISTS (SELECT 1 FROM unnest(${compactParam}::text[]) AS pat WHERE ${compactItem} LIKE pat ESCAPE '\\' OR ${compactManifest} LIKE pat ESCAPE '\\')`,
+    );
+  }
+  if (filter.spacedPatterns.length > 0) {
+    const spacedParam = pushParam(params, filter.spacedPatterns);
+    branches.push(
+      `EXISTS (SELECT 1 FROM unnest(${spacedParam}::text[]) AS pat WHERE ${spacedItem} LIKE pat ESCAPE '\\' OR ${spacedManifest} LIKE pat ESCAPE '\\')`,
+    );
+  }
+  if (filter.rangePatterns.length > 0) {
+    const rangeParam = pushParam(params, filter.rangePatterns);
+    branches.push(
+      `EXISTS (SELECT 1 FROM unnest(${rangeParam}::text[]) AS pat WHERE lower(${seriesCol}) LIKE pat ESCAPE '\\' OR lower(${manifestSeriesCol}) LIKE pat ESCAPE '\\')`,
+    );
+  }
+  return `(${branches.join(" OR ")})`;
+}
+
+function rowMatchesSeries(row: Pick<CatalogItemRow, "series" | "manifest_series">, requested: string): boolean {
+  if (matchesSeriesModel(row.series, requested)) return true;
+  if (row.manifest_series && matchesSeriesModel(row.manifest_series, requested)) return true;
+  return false;
+}
+
+function rowMatchesManufacturer(row: Pick<CatalogItemRow, "manufacturer" | "series">, requested: string): boolean {
+  return matchesManufacturer(row.manufacturer, requested) || matchesManufacturer(row.series, requested);
+}
+
 function toPartnerItem(row: CatalogItemRow): PartnerItem | null {
   const source = parsePublicSource(row.source_file);
   if (!source || !row.doc_id.trim() || !isApprovedOemPackItem({
@@ -132,6 +226,7 @@ function toPartnerItem(row: CatalogItemRow): PartnerItem | null {
     source_title: source.title,
     source_publication: source.publication,
     source_revision: source.revision,
+    structured_facts: sanitizeCleanRoomFacts(row.structured_facts),
   };
 }
 
@@ -154,36 +249,165 @@ async function readCatalog<Item>(
   }
 }
 
-export function lookupPartnerItems(tenantId: string, input: PartnerItemLookup, signal?: AbortSignal) {
+export async function lookupPartnerItems(
+  tenantId: string,
+  input: PartnerItemLookup,
+  signal?: AbortSignal,
+): Promise<CatalogResult<PartnerItem>> {
+  if (!hasMeaningfulToken(input.q)) {
+    return { catalogAvailable: true, items: [] };
+  }
+
+  const mfgFilter =
+    input.manufacturer !== undefined ? buildManufacturerSqlFilter(input.manufacturer) : null;
+  if (mfgFilter && !mfgFilter.valid) {
+    return { catalogAvailable: true, items: [] };
+  }
+
+  const seriesFilter =
+    input.series !== undefined ? buildSeriesSqlFilter(input.series) : null;
+  if (seriesFilter && !seriesFilter.valid) {
+    return { catalogAvailable: true, items: [] };
+  }
+
+  const codeFilter = input.code !== undefined ? input.code.trim() : null;
+  if (codeFilter !== null && !hasMeaningfulToken(codeFilter)) {
+    return { catalogAvailable: true, items: [] };
+  }
+
   const kinds = input.kind === "faults" ? ["fault"] : ["spec", "parameter", "safety_caution"];
+  const params: unknown[] = [APPROVED_PACK_PROVENANCE_TIERS, input.q.trim(), kinds];
+  const extraFilters: string[] = [];
+
+  if (mfgFilter) {
+    extraFilters.push(`AND ${buildManufacturerPredicate(params, mfgFilter, "i", "p")}`);
+  }
+  if (seriesFilter) {
+    extraFilters.push(`AND ${buildSeriesPredicate(params, seriesFilter, "i.series", "p.series")}`);
+  }
+  if (codeFilter !== null) {
+    const codeParam = pushParam(params, codeFilter);
+    extraFilters.push(`AND lower(trim(i.code)) = lower(${codeParam})`);
+  }
+
+  // Over-fetch modestly when series filtering is active so sibling rows recalled
+  // by normalized LIKE cannot crowd out exact matches before strict model check.
+  const sqlLimit = seriesFilter
+    ? Math.min(Math.max(input.limit * 4, input.limit), 100)
+    : input.limit;
+  const limitParam = pushParam(params, sqlLimit);
+
   return readCatalog(tenantId, async (client) => {
     const result = await client.query<CatalogItemRow>(`
       WITH search AS (SELECT plainto_tsquery('english', $2) AS tsq)
-      SELECT ${ITEM_FIELDS}
+      SELECT ${ITEM_FIELDS}, p.series AS manifest_series
       FROM oem_pack_items i
       JOIN oem_pack_manifests p ON p.doc_id = i.doc_id
       CROSS JOIN search
       WHERE ${APPROVED_ITEM}
         AND lower(i.kind) = ANY($3::text[])
-        AND ($4::text IS NULL OR lower(i.manufacturer) = lower($4))
-        AND ($5::text IS NULL OR lower(i.series) = lower($5) OR lower(p.series) = lower($5))
-        AND ($6::text IS NULL OR lower(i.code) = lower($6))
-        AND (i.search_tsv @@ search.tsq OR lower(i.code) = lower($2))
-      ORDER BY (lower(i.code) = lower($2)) DESC, ts_rank_cd(i.search_tsv, search.tsq) DESC, i.id
-      LIMIT $7
-    `, [
-      APPROVED_PACK_PROVENANCE_TIERS, input.q, kinds, input.manufacturer ?? null,
-      input.series ?? null, input.code ?? null, input.limit,
-    ]);
-    return result.rows.map(toPartnerItem).filter((item) => item !== null);
+        ${extraFilters.join("\n        ")}
+        AND (i.search_tsv @@ search.tsq OR lower(trim(i.code)) = lower($2))
+      ORDER BY (lower(trim(i.code)) = lower($2)) DESC, ts_rank_cd(i.search_tsv, search.tsq) DESC, i.id
+      LIMIT ${limitParam}
+    `, params);
+
+    const items: PartnerItem[] = [];
+    for (const row of result.rows) {
+      if (input.manufacturer !== undefined && !rowMatchesManufacturer(row, input.manufacturer)) {
+        continue;
+      }
+      if (input.series !== undefined && !rowMatchesSeries(row, input.series)) {
+        continue;
+      }
+      const partnerItem = toPartnerItem(row);
+      if (partnerItem) {
+        items.push(partnerItem);
+        if (items.length >= input.limit) break;
+      }
+    }
+    return items;
   }, signal);
 }
 
-export function lookupPartnerCrosswalk(
+export async function lookupPartnerCrosswalk(
   tenantId: string,
   input: PartnerCrosswalkLookup,
   signal?: AbortSignal,
-) {
+): Promise<CatalogResult<PartnerCrosswalkPair>> {
+  const concept = input.concept !== undefined ? input.concept.trim() : null;
+  if (concept !== null && !hasMeaningfulToken(concept)) {
+    return { catalogAvailable: true, items: [] };
+  }
+
+  const query = !concept && input.q !== undefined ? input.q.trim() : null;
+  if (query !== null && !hasMeaningfulToken(query)) {
+    return { catalogAvailable: true, items: [] };
+  }
+
+  const code = input.code !== undefined ? input.code.trim() : null;
+  if (code !== null && !hasMeaningfulToken(code)) {
+    return { catalogAvailable: true, items: [] };
+  }
+
+  if (!concept && !query && !code) {
+    return { catalogAvailable: true, items: [] };
+  }
+
+  const fromFilter =
+    input.fromSeries !== undefined ? buildSeriesSqlFilter(input.fromSeries) : null;
+  if (fromFilter && !fromFilter.valid) {
+    return { catalogAvailable: true, items: [] };
+  }
+
+  const toFilter =
+    input.toSeries !== undefined ? buildSeriesSqlFilter(input.toSeries) : null;
+  if (toFilter && !toFilter.valid) {
+    return { catalogAvailable: true, items: [] };
+  }
+
+  const params: unknown[] = [APPROVED_PACK_PROVENANCE_TIERS, concept];
+  const whereClauses: string[] = [];
+
+  if (query !== null) {
+    const qParam = pushParam(params, query);
+    whereClauses.push(`(
+      lower(c.concept_id) = lower(${qParam})
+      OR to_tsvector('english', c.label) @@ plainto_tsquery('english', ${qParam})
+      OR lower(trim(s.code)) = lower(${qParam})
+      OR lower(trim(t.code)) = lower(${qParam})
+      OR lower(${qParam}) = ANY(regexp_split_to_array(lower(trim(s.code)), '\\s*[,/]\\s*'))
+      OR lower(${qParam}) = ANY(regexp_split_to_array(lower(trim(t.code)), '\\s*[,/]\\s*'))
+    )`);
+  }
+
+  if (code !== null) {
+    const codeParam = pushParam(params, code);
+    whereClauses.push(`(
+      lower(trim(s.code)) = lower(${codeParam})
+      OR lower(trim(t.code)) = lower(${codeParam})
+      OR lower(${codeParam}) = ANY(regexp_split_to_array(lower(trim(s.code)), '\\s*[,/]\\s*'))
+      OR lower(${codeParam}) = ANY(regexp_split_to_array(lower(trim(t.code)), '\\s*[,/]\\s*'))
+    )`);
+  }
+
+  if (fromFilter) {
+    whereClauses.push(buildSeriesPredicate(params, fromFilter, "s.series", "s.manifest_series"));
+  }
+  if (toFilter) {
+    whereClauses.push(buildSeriesPredicate(params, toFilter, "t.series", "t.manifest_series"));
+  }
+  if (!fromFilter && !toFilter) {
+    whereClauses.push("s.doc_id < t.doc_id");
+  }
+
+  const sqlLimit =
+    fromFilter || toFilter
+      ? Math.min(Math.max(input.limit * 4, input.limit), 100)
+      : input.limit;
+  const limitParam = pushParam(params, sqlLimit);
+  const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join("\n        AND ")}` : "";
+
   return readCatalog(tenantId, async (client) => {
     const result = await client.query<CatalogPairRow>(`
       WITH concepts AS (
@@ -200,29 +424,36 @@ export function lookupPartnerCrosswalk(
           AND lower(m.provenance_tier) = ANY($1::text[])
           AND i.kind = c.kind
       )
-      SELECT DISTINCT ON (c.concept_id, s.doc_id, t.doc_id)
+      SELECT DISTINCT ON (c.concept_id, s.doc_id, t.doc_id, lower(trim(s.code)), lower(trim(t.code)))
         c.concept_id, c.kind, c.label, row_to_json(s) AS source, row_to_json(t) AS target
       FROM concepts c
       JOIN candidates s ON s.concept_id = c.concept_id
       JOIN candidates t ON t.concept_id = c.concept_id AND s.doc_id <> t.doc_id
-      WHERE ($3::text IS NULL OR lower(c.concept_id) = lower($3)
-          OR to_tsvector('english', c.label) @@ plainto_tsquery('english', $3)
-          OR lower(s.code) = lower($3) OR lower(t.code) = lower($3))
-        AND ($4::text IS NULL OR lower(s.series) = lower($4) OR lower(s.manifest_series) = lower($4))
-        AND ($5::text IS NULL OR lower(t.series) = lower($5) OR lower(t.manifest_series) = lower($5))
-        AND ($4::text IS NOT NULL OR $5::text IS NOT NULL OR s.doc_id < t.doc_id)
-      ORDER BY c.concept_id, s.doc_id, t.doc_id, s.id, t.id
-      LIMIT $6
-    `, [
-      APPROVED_PACK_PROVENANCE_TIERS, input.concept ?? null, input.concept ? null : input.q ?? null,
-      input.fromSeries ?? null, input.toSeries ?? null, input.limit,
-    ]);
+      ${whereSql}
+      ORDER BY c.concept_id, s.doc_id, t.doc_id, lower(trim(s.code)), lower(trim(t.code)), s.id, t.id
+      LIMIT ${limitParam}
+    `, params);
 
     const pairs: PartnerCrosswalkPair[] = [];
     for (const row of result.rows) {
+      if (input.fromSeries !== undefined && !rowMatchesSeries(row.source, input.fromSeries)) {
+        continue;
+      }
+      if (input.toSeries !== undefined && !rowMatchesSeries(row.target, input.toSeries)) {
+        continue;
+      }
       const source = toPartnerItem(row.source);
       const target = toPartnerItem(row.target);
-      if (source && target) pairs.push({ concept_id: row.concept_id, kind: row.kind, label: row.label, source, target });
+      if (source && target) {
+        pairs.push({
+          concept_id: row.concept_id,
+          kind: row.kind,
+          label: row.label,
+          source,
+          target,
+        });
+        if (pairs.length >= input.limit) break;
+      }
     }
     return pairs;
   }, signal);

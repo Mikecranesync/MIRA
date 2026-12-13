@@ -208,3 +208,93 @@ describe("approved citation metadata", () => {
     });
   });
 });
+
+describe("unified v2 equipment identity & clean-room structured_facts parity", () => {
+  it("sanitizes structured_facts on OemPackItem and omits forbidden prose keys", async () => {
+    const { db } = mockDb([
+      row({
+        structured_facts: {
+          fault_class: "external_fault",
+          reset_mode: "manual",
+          body: "forbidden body prose",
+          excerpt: "forbidden excerpt",
+          verbatim_excerpt: "forbidden verbatim",
+          raw_text: "forbidden raw",
+          prose: "forbidden prose",
+        },
+      }),
+    ]);
+    const results = await lookupOemPackItems(db, "GS10 EF", { requirePublicSource: true });
+    expect(results).toHaveLength(1);
+    expect(results[0].structured_facts).toEqual({
+      fault_class: "external_fault",
+      reset_mode: "manual",
+    });
+    const ref = oemPackItemToApprovedReference(results[0])!;
+    expect(ref.chunk.content).toContain("Structured facts:");
+    expect(ref.chunk.content).toContain("external_fault");
+    expect(ref.chunk.content).not.toContain("forbidden");
+  });
+
+  it("expands canonical manufacturer aliases and fails closed on wildcard-only manufacturer input", async () => {
+    const { db, query } = mockDb([
+      row({
+        id: 77,
+        doc_id: "ROCKWELL_PF525",
+        manufacturer: "Rockwell Automation",
+        series: "PowerFlex 525",
+        code: "F004",
+      }),
+    ]);
+    const results = await lookupOemPackItems(db, "PF525 F004", {
+      manufacturer: "Allen-Bradley",
+      approvedOnly: true,
+    });
+    expect(results.map((item) => item.id)).toEqual([77]);
+    const [sql, params] = query.mock.calls[0];
+    expect(sql).toContain("ESCAPE '\\'");
+    expect(params).toContainEqual(expect.arrayContaining(["rockwell automation", "allen-bradley"]));
+    const refs = [...new Set([...sql.matchAll(/\$(\d+)/g)].map((m) => Number(m[1])))].sort((a, b) => a - b);
+    expect(refs).toEqual(params.map((_, i) => i + 1));
+
+    const wildcardMock = mockDb([row()]);
+    await expect(lookupOemPackItems(wildcardMock.db, "GS10 EF", { manufacturer: "%%%" }))
+      .resolves.toEqual([]);
+    expect(wildcardMock.query).not.toHaveBeenCalled();
+  });
+
+  it("handles Altivar-ATV320, CU240E_2, MultiControl AI/BI, and PST(B)30...1050 bounds without model substitution", async () => {
+    const atvDb = mockDb([
+      row({ id: 10, manufacturer: "Schneider Electric", series: "Altivar Machine ATV320", code: "OCF" }),
+      row({ id: 11, manufacturer: "Schneider Electric", series: "Altivar Machine ATV340", code: "OCF" }),
+    ]);
+    const atv = await lookupOemPackItems(atvDb.db, "Altivar-ATV320 OCF", { approvedOnly: true });
+    expect(atv.map((item) => item.id)).toEqual([10]);
+
+    const cuDb = mockDb([
+      row({ id: 20, manufacturer: "Siemens", series: "SINAMICS G120 CU240E-2", code: "F30011" }),
+      row({ id: 21, manufacturer: "Siemens", series: "SINAMICS G120 CU240B-2", code: "F30011" }),
+    ]);
+    const cu = await lookupOemPackItems(cuDb.db, "CU240E_2 F30011", { approvedOnly: true });
+    expect(cu.map((item) => item.id)).toEqual([20]);
+
+    const mcDb = mockDb([
+      row({ id: 30, manufacturer: "Interroll", series: "Interroll MultiControl AI/BI", code: "E01" }),
+      row({ id: 31, manufacturer: "Interroll", series: "Interroll MultiControl CI", code: "E01" }),
+    ]);
+    const mc = await lookupOemPackItems(mcDb.db, "MultiControl BI E01", { approvedOnly: true });
+    expect(mc.map((item) => item.id)).toEqual([30]);
+
+    const pstInRangeDb = mockDb([
+      row({ id: 40, manufacturer: "ABB", series: "PST(B)30...1050", code: "F01" }),
+    ]);
+    const pstOk = await lookupOemPackItems(pstInRangeDb.db, "PSTB142 F01", { approvedOnly: true });
+    expect(pstOk.map((item) => item.id)).toEqual([40]);
+
+    const pstOutRangeDb = mockDb([
+      row({ id: 40, manufacturer: "ABB", series: "PST(B)30...1050", code: "F01" }),
+    ]);
+    const pstBad = await lookupOemPackItems(pstOutRangeDb.db, "PSTB2000 F01", { approvedOnly: true });
+    expect(pstBad).toEqual([]);
+  });
+});

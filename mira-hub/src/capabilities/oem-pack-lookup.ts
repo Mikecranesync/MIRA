@@ -1,6 +1,6 @@
 /**
  * Read-only lookup over the compiled ALLDATA OEM pack catalog in Postgres
- * (`oem_pack_manifests`, `oem_pack_items`, and `oem_pack_approvals`, migrations 121–122).
+ * (`oem_pack_manifests`, `oem_pack_items`, and `oem_pack_approvals`, migrations 121–123).
  *
  * An unavailable catalog or pending migration leaves the normal retrieval path available.
  */
@@ -8,6 +8,13 @@
 import type { Pool, PoolClient } from "pg";
 import { approvalGateEnabled, type ManualChunk } from "@/lib/manual-rag";
 import { modelIdentitiesInText } from "@/capabilities/model-token";
+import {
+  buildManufacturerSqlFilter,
+  matchesManufacturer,
+  matchesSeriesModel,
+  parseSeriesRange,
+  sanitizeCleanRoomFacts,
+} from "@/lib/partner-api/equipment-identity";
 import { isBlockedHost, isPublicHttpsUrl } from "@/lib/safe-download";
 
 export type OemPackQueryable = Pick<Pool, "query"> | Pick<PoolClient, "query">;
@@ -49,6 +56,7 @@ export interface OemPackItem {
   canonicalPackRef: string;
   publicSource: OemPackPublicSource | null;
   concepts: string;
+  structured_facts: Record<string, unknown>;
   rank: number;
 }
 
@@ -147,25 +155,58 @@ export function isApprovedOemPackItem(
 
 /**
  * Normalize presentation variants before reading the existing canonical model
- * detector. Space or hyphen within FC/GS is part of the spelling, while a
+ * detector. Space or hyphen within FC/GS/ATV is part of the spelling, while a
  * suffix after the number is part of the exact catalog identity.
  */
 function modelText(text: string): string {
   return text
+    .replace(/[\u2013\u2014]/g, "-")
+    .replace(/\u2026/g, "...")
     .replace(/\b(power[ \t-]*flex|pf|gs|fc)[ \t-]+(?=\d)/gi, (_match, prefix: string) =>
       prefix.toLowerCase().startsWith("power") ? "PF" : prefix)
     .replace(/\bpower[ \t-]*flex(?=\d)/gi, "PF")
+    .replace(
+      /\baltivar(?:[ \t_-]+(?:machine|process|lift|easy|solar|plus))?[ \t_-]+(?:atv[ \t_-]*)?(?=\d{2,4})/gi,
+      "ATV",
+    )
+    .replace(/\batv[ \t_-]+(?=\d{2,4})/gi, "ATV")
     .replace(/\b(GS\d{1,2}[a-z]?)[ \t]*-[ \t]*(?=[a-z0-9]*\d)/gi, "$1-")
-    .replace(/\b(G120)[ \t]+(?:control[ \t]+units?[ \t]+)?(CU\d+[a-z]?(?:[ \t]*-[ \t]*\d+)?)/gi,
-      (_match, series: string, unit: string) => `${series}-${unit.replace(/[ \t]+/g, "")}`);
+    .replace(/\b(CU\d{2,4}[a-z]?)[ \t]*_[ \t]*(\d+)/gi, "$1-$2")
+    .replace(/\b(G120)[ \t]+(?:control[ \t]+units?[ \t]+)?(CU\d+[a-z]?(?:[ \t]*[-_][ \t]*\d+)?)/gi,
+      (_match, series: string, unit: string) => `${series}-${unit.replace(/[ \t]+/g, "").replace(/_/g, "-")}`);
 }
 
 /** Read model scope from the technician's words, never from a document key or vendor alone. */
 export function extractEquipmentModelHints(query: string): string[] {
   const text = modelText(query);
   const found = new Set(modelIdentitiesInText(text));
+
+  // Explicit range-bounded series specs (e.g. "PST(B)30...1050").
+  const rangeSpec = parseSeriesRange(text);
+  const firstRangeMatch = text.match(
+    /\b[a-z]{2,8}(?:\([a-z]{1,3}\))?[ \t_-]*\d{1,5}[ \t]*(?:\.{2,3}|-)[ \t]*\d{1,5}\b/i,
+  )?.[0];
+  if (rangeSpec && firstRangeMatch) {
+    found.add(firstRangeMatch.replace(/\s+/g, "").toUpperCase());
+  }
+
+  // MultiControl AI/BI family variants (no digits, so handled explicitly).
+  for (const match of text.matchAll(/\bmulticontrol[ \t_-]+(ai[ \t]*[/_-][ \t]*bi|ai|bi)\b/gi)) {
+    const suffix = match[1].toUpperCase().replace(/[ \t_-]+/g, "").replace("/", "/");
+    found.add(`MULTICONTROL-${suffix === "AIBI" ? "AI/BI" : suffix}`);
+  }
+
+  // Strip matched range expressions before scanning generic alphanumeric tokens
+  // so "PST(B)30...1050" does not also emit bare "PST" or "30".
+  const catalogSource = rangeSpec
+    ? text.replace(
+        /\b[a-z]{2,8}(?:\([a-z]{1,3}\))?[ \t_-]*\d{1,5}[ \t]*(?:\.{2,3}|-)[ \t]*\d{1,5}\b/gi,
+        " ",
+      )
+    : text;
+
   const catalog = /\b(?:6av[0-9a-z.-]+|[a-z]{1,5}\d{1,4}[a-z0-9]*(?:-[a-z0-9]+)*|FR-[a-z]\d+[a-z0-9]*|CompactLogix|ControlLogix)\b/gi;
-  for (const match of text.matchAll(catalog)) {
+  for (const match of catalogSource.matchAll(catalog)) {
     const raw = match[0].toUpperCase();
     if (FAULT_OR_PARAM_CODE_RE.test(raw)) continue;
     if (/^(?:480V|240V|120V|24V|60HZ|50HZ)$/i.test(raw)) continue;
@@ -188,38 +229,80 @@ export function extractEquipmentModelHints(query: string): string[] {
 
 /**
  * PostgreSQL ARE and JavaScript accept this same bounded pattern. In particular
- * PowerFlex 4 and PF4 share a predicate, G120 and G120C do not, and a base
- * model never admits a hyphenated catalog sibling.
+ * PowerFlex 4 and PF4 share a predicate, Altivar 320 and ATV320 share a
+ * predicate, G120 and G120C do not, and a base model never admits a hyphenated
+ * catalog sibling.
  */
 function modelPattern(identity: string): string | null {
   const model = identity.toLowerCase();
+
+  // MultiControl AI/BI slash-variant patterns.
+  if (model === "multicontrol-ai/bi") {
+    return "(^|[^a-z0-9-])multicontrol[ \\t_-]+ai[ \\t/_-]+bi(?![ \\t]*[-_][ \\t]*[a-z0-9])(?=$|[^a-z0-9-])";
+  }
+  if (model === "multicontrol-ai") {
+    return "(^|[^a-z0-9-])multicontrol[ \\t_-]+ai(?:[ \\t]*[/_-][ \\t]*bi)?(?![ \\t]*[-_][ \\t]*[a-z0-9])(?=$|[^a-z0-9-])";
+  }
+  if (model === "multicontrol-bi") {
+    return "(^|[^a-z0-9-])multicontrol[ \\t_-]+(?:ai[ \\t]*[/_-][ \\t]*)?bi(?![ \\t]*[-_][ \\t]*[a-z0-9])(?=$|[^a-z0-9-])";
+  }
+
+  // Range-bounded series specs (e.g. "PST(B)30...1050").
+  const rangeSpec = parseSeriesRange(model);
+  if (rangeSpec) {
+    const prefixAlt = rangeSpec.prefixes.map((p) => p.replace(/[^a-z0-9]/g, "")).join("|");
+    const base = rangeSpec.prefixes[0];
+    const opt = rangeSpec.prefixes.length > 1 ? rangeSpec.prefixes[1].slice(base.length) : "";
+    const optGroup = opt ? `(?:\\(${opt}\\)|${opt})?` : "";
+    return `(^|[^a-z0-9-])(?:${base}${optGroup}|${prefixAlt})[ \\t_-]*${rangeSpec.min}[ \\t]*(?:\\.{2,3}|-)[ \\t]*${rangeSpec.max}(?=$|[^a-z0-9-])`;
+  }
+
   if (!/^[a-z0-9][a-z0-9.-]*$/.test(model)) return null;
-  const alias = /^(pf|gs|fc|acs|micro|ktp|tp|smc|v)(\d.*|flex)$/.exec(model);
+  const alias = /^(pf|gs|fc|acs|atv|micro|ktp|tp|smc|v)(\d.*|flex)$/.exec(model);
   let core = model.replaceAll(".", "\\.");
   if (alias) {
     const [, prefix, number] = alias;
-    const family = prefix === "pf" ? "(?:pf|power[ \t-]*flex)" : prefix;
-    core = `${family}[ \t-]*${number.replaceAll(".", "\\.")}`;
+    const family =
+      prefix === "pf"
+        ? "(?:pf|power[ \t-]*flex)"
+        : prefix === "atv"
+          ? "(?:altivar(?:[ \t_-]+(?:machine|process|lift|easy|solar|plus))?[ \t_-]*(?:atv)?|atv)"
+          : prefix;
+    core = `${family}[ \t_-]*${number.replaceAll(".", "\\.")}`;
   }
-  core = core.replace(/-(?=[a-z0-9])/g, "[ \t]*-[ \t]*");
+  core = core.replace(/-(?=[a-z0-9])/g, "[ \t]*[-_][ \t]*");
   if (model.startsWith("g120-cu")) {
-    core = core.replace("g120[ \t]*-[ \t]*", "g120(?:[ \t]*-[ \t]*|[ \t]+(?:control[ \t]+units?[ \t]+)?)");
+    core = core.replace("g120[ \t]*[-_][ \t]*", "g120(?:[ \t]*[-_][ \t]*|[ \t]+(?:control[ \t]+units?[ \t]+)?)");
   }
   const separateControlUnit = model === "g120"
     ? "(?![ \t]+(?:control[ \t]+units?[ \t]+)?cu[0-9])"
     : "";
-  return `(^|[^a-z0-9-])${core}(?![ \t]*-[ \t]*[a-z0-9])${separateControlUnit}(?=$|[^a-z0-9-])`;
+
+  // Concrete ABB PST/PSTB model numbers (e.g. PSTB142) also recall range-bounded
+  // manuals like PST(B)30...1050 in SQL; post-SQL `matchesSeriesModel` then
+  // enforces the numeric range bounds strictly.
+  const pstConcrete = /^pstb?(\d{1,5})$/.exec(model);
+  if (pstConcrete) {
+    const rangeClause = `pst(?:\\(b\\)|b)?[ \\t_-]*\\d{1,5}[ \\t]*(?:\\.{2,3}|-)[ \\t]*\\d{1,5}`;
+    return `(^|[^a-z0-9-])(?:${core}|${rangeClause})(?![ \\t]*[-_][ \\t]*[a-z0-9])(?=$|[^a-z0-9-])`;
+  }
+
+  return `(^|[^a-z0-9-])${core}(?![ \t]*[-_][ \t]*[a-z0-9])${separateControlUnit}(?=$|[^a-z0-9-])`;
 }
 
-function modelPatterns(labels: readonly string[]): string[] {
-  const patterns = new Set<string>();
+function modelPatterns(labels: readonly string[]): { pattern: string; identity: string }[] {
+  const seen = new Set<string>();
+  const out: { pattern: string; identity: string }[] = [];
   for (const label of labels) {
     for (const model of extractEquipmentModelHints(label)) {
       const pattern = modelPattern(model);
-      if (pattern) patterns.add(pattern);
+      if (pattern && !seen.has(pattern)) {
+        seen.add(pattern);
+        out.push({ pattern, identity: model });
+      }
     }
   }
-  return [...patterns];
+  return out;
 }
 
 /**
@@ -277,8 +360,9 @@ function approvedOemPackCitation(item: OemPackItem): OemPackCitation | null {
 
 /**
  * Search compiled OEM pack items by free text (covering manufacturer, series,
- * code, title, body, and concepts) with exact-code matching under established
- * model/series scope, extraction-bound approval, and SQL-level model filtering.
+ * code, title, body, concepts, and structured_facts) with exact-code matching
+ * under established model/series scope, canonical manufacturer alias matching,
+ * extraction-bound approval, and SQL-level model filtering.
  */
 export async function lookupOemPackItems(
   db: OemPackQueryable,
@@ -292,12 +376,17 @@ export async function lookupOemPackItems(
   const limit = clampLimit(options.limit);
   const approvedOnly = options.approvedOnly ?? approvalGateEnabled();
   const namedModels = options.modelIdentities ?? extractEquipmentModelHints(trimmed);
-  const patterns = modelPatterns(options.series?.trim() ? [options.series] : namedModels);
+  const scopedLabels = options.series?.trim() ? [options.series] : namedModels;
+  const patterns = modelPatterns(scopedLabels);
   // A vendor selection or bare fault token does not establish equipment
   // applicability. Use this guard for BOTH full-text and exact-code branches.
   if (patterns.length !== 1) return [];
 
-  const [pattern] = patterns;
+  const mfgRaw = options.manufacturer?.trim() ?? "";
+  const mfgFilter = mfgRaw ? buildManufacturerSqlFilter(mfgRaw) : null;
+  if (mfgFilter && !mfgFilter.valid) return [];
+
+  const [{ pattern, identity }] = patterns;
   const codeQuery = modelText(trimmed).replace(new RegExp(pattern, "gi"), " ");
   const codeTokens = extractCodeTokens(codeQuery);
   const baseParams: unknown[] = [trimmed, pattern];
@@ -320,9 +409,28 @@ export async function lookupOemPackItems(
       `a.doc_id IS NOT NULL AND lower(p.trust_tier) = ANY(${tierParam}) AND p.pdf_sha256 ~* '^[0-9a-f]{64}$' AND p.extraction_sha256 ~* '^[0-9a-f]{64}$' AND lower(i.provenance_tier) = ANY(${tierParam}) AND i.pdf_page ~ '^\\s*[1-9][0-9]*\\s*$'`,
     );
   }
-  if (options.manufacturer?.trim()) {
-    baseParams.push(options.manufacturer.trim().toLowerCase());
-    filters.push(`lower(i.manufacturer) = $${baseParams.length}`);
+  if (mfgFilter) {
+    baseParams.push(mfgFilter.exact);
+    const exactParam = `$${baseParams.length}::text[]`;
+    const branches = [
+      `lower(trim(i.manufacturer)) = ANY(${exactParam})`,
+      `lower(trim(p.manufacturer)) = ANY(${exactParam})`,
+    ];
+    if (mfgFilter.likePatterns.length > 0) {
+      baseParams.push(mfgFilter.likePatterns);
+      const likeParam = `$${baseParams.length}::text[]`;
+      branches.push(
+        `EXISTS (SELECT 1 FROM unnest(${likeParam}) AS pat WHERE lower(i.manufacturer) LIKE pat ESCAPE '\\' OR lower(p.manufacturer) LIKE pat ESCAPE '\\')`,
+      );
+    }
+    if (mfgFilter.seriesBrandPatterns.length > 0) {
+      baseParams.push(mfgFilter.seriesBrandPatterns);
+      const brandParam = `$${baseParams.length}::text[]`;
+      branches.push(
+        `EXISTS (SELECT 1 FROM unnest(${brandParam}) AS pat WHERE lower(i.series) LIKE pat ESCAPE '\\' OR lower(p.series) LIKE pat ESCAPE '\\')`,
+      );
+    }
+    filters.push(`(${branches.join(" OR ")})`);
   }
   if (options.kind?.trim()) {
     baseParams.push(options.kind.trim().toLowerCase());
@@ -364,6 +472,7 @@ export async function lookupOemPackItems(
       COALESCE(a.canonical_pack_ref, '') AS canonical_pack_ref,
       p.source_file,
       i.concepts,
+      i.structured_facts,
       ${rankExpr} AS rank
     FROM oem_pack_items i
     JOIN oem_pack_manifests p ON p.doc_id = i.doc_id
@@ -402,14 +511,18 @@ export async function lookupOemPackItems(
     canonicalPackRef: String(r.canonical_pack_ref ?? "").trim(),
     publicSource: parsePublicSource(r.source_file),
     concepts: String(r.concepts ?? ""),
+    structured_facts: sanitizeCleanRoomFacts(r.structured_facts),
     rank: Number(r.rank ?? 0),
   });
 
   try {
     const result = await db.query(sql, [...baseParams, limit]);
     const applies = new RegExp(pattern, "i");
+    const isRangeCheckNeeded = /^pstb?\d{1,5}$/i.test(identity);
     return (result.rows as Record<string, unknown>[]).map(mapRow).filter((item) =>
       applies.test(item.series) &&
+      (!isRangeCheckNeeded || !parseSeriesRange(item.series) || matchesSeriesModel(item.series, identity)) &&
+      (!mfgRaw || matchesManufacturer(item.manufacturer, mfgRaw) || matchesManufacturer(item.series, mfgRaw)) &&
       (!approvedOnly || isApprovedOemPackItem(item)) &&
       (!options.requirePublicSource || approvedOemPackCitation(item) !== null),
     ).slice(0, limit);
@@ -439,10 +552,14 @@ export function oemPackItemToApprovedReference(
   if (!citation) return null;
   const { pdfSha256, extractionSha256 } = citation.provenance;
   const header = [item.code, item.title].filter(Boolean).join(" — ");
+  const facts = sanitizeCleanRoomFacts(item.structured_facts);
+  const factsSummary = Object.keys(facts).length > 0
+    ? `Structured facts: ${JSON.stringify(facts)}`
+    : "";
   return {
     citation,
     chunk: {
-      content: [header, item.body || item.excerpt].filter(Boolean).join("\n"),
+      content: [header, item.body || item.excerpt, factsSummary].filter(Boolean).join("\n"),
       docId: `oem-pack:${item.docId}@${pdfSha256}:${extractionSha256}`,
       manufacturer: item.manufacturer,
       modelNumber: item.series,

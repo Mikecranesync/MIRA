@@ -41,6 +41,13 @@ function catalogRow(overrides: Record<string, unknown> = {}) {
   };
 }
 
+function assertContiguousParams(sql: string, params: unknown[]) {
+  const refs = [...new Set([...sql.matchAll(/\$(\d+)/g)].map((m) => Number(m[1])))].sort(
+    (a, b) => a - b,
+  );
+  expect(refs).toEqual(params.map((_, idx) => idx + 1));
+}
+
 beforeEach(() => {
   vi.resetAllMocks();
   mocks.tenantContext.mockImplementation(
@@ -50,8 +57,19 @@ beforeEach(() => {
 });
 
 describe("partner catalog lookups", () => {
-  it("reads the approved external projection in one read-only transaction", async () => {
-    mocks.query.mockResolvedValue({ rows: [catalogRow()] });
+  it("reads the approved external projection in one read-only transaction with canonical alias predicates", async () => {
+    mocks.query.mockResolvedValue({
+      rows: [
+        catalogRow({
+          structured_facts: {
+            trip_threshold_pct: 200,
+            reset_mode: "manual",
+            body: "must be stripped",
+            excerpt: "must also be stripped",
+          },
+        }),
+      ],
+    });
     const signal = new AbortController().signal;
 
     await expect(lookupPartnerItems(TENANT, {
@@ -75,6 +93,10 @@ describe("partner catalog lookups", () => {
         source_title: "Demo GS10 drive manual",
         source_publication: "GS10M",
         source_revision: "C",
+        structured_facts: {
+          trip_threshold_pct: 200,
+          reset_mode: "manual",
+        },
       }],
     });
 
@@ -83,13 +105,143 @@ describe("partner catalog lookups", () => {
     );
     expect(mocks.query).toHaveBeenCalledTimes(1);
     const [sql, params] = mocks.query.mock.calls[0];
-    expect(params).toEqual([expect.any(Array), "overcurrent", ["fault"], "AutomationDirect", "GS10", "OC", 7]);
+    assertContiguousParams(sql, params);
+    expect(sql).toContain("i.structured_facts");
+    expect(sql).toContain("ESCAPE '\\'");
     expect(sql).toContain("lower(a.pdf_sha256) = lower(p.pdf_sha256)");
     expect(sql).toContain("lower(a.extraction_sha256) = lower(p.extraction_sha256)");
     expect(sql).toContain("a.revoked_at IS NULL");
     expect(sql).toContain("canonical_drive_pack_registry:extraction-bound-v1");
     expect(sql).not.toContain("i.body");
     expect(sql).not.toContain("i.excerpt");
+    // Canonical AutomationDirect <-> DURApulse alias expansion in SQL params
+    expect(params).toContainEqual(expect.arrayContaining(["automationdirect", "durapulse"]));
+    expect(params).toContainEqual(expect.arrayContaining(["%durapulse%"]));
+  });
+
+  it("handles legacy rows without structured_facts cleanly as empty object", async () => {
+    mocks.query.mockResolvedValue({ rows: [catalogRow()] });
+    const res = await lookupPartnerItems(TENANT, {
+      kind: "faults", q: "OC", limit: 5,
+    });
+    expect(res.items).toHaveLength(1);
+    expect(res.items[0].structured_facts).toEqual({});
+  });
+
+  it("matches canonical manufacturer aliases and rejects wrong vendors like Omron vs Yaskawa", async () => {
+    mocks.query.mockResolvedValue({
+      rows: [
+        catalogRow({
+          doc_id: "PF525",
+          manufacturer: "Rockwell Automation",
+          series: "PowerFlex 525",
+          code: "F004",
+          title: "UnderVoltage",
+        }),
+        catalogRow({
+          doc_id: "OMRON_MX2",
+          manufacturer: "Omron",
+          series: "MX2",
+          code: "F004",
+          title: "Unrelated vendor",
+        }),
+      ],
+    });
+    const res = await lookupPartnerItems(TENANT, {
+      kind: "faults",
+      q: "F004",
+      manufacturer: "Allen-Bradley",
+      limit: 5,
+    });
+    expect(res.items.map((item) => item.doc_id)).toEqual(["PF525"]);
+    const [sql, params] = mocks.query.mock.calls[0];
+    assertContiguousParams(sql, params);
+    expect(params).toContainEqual(expect.arrayContaining(["rockwell automation", "allen-bradley"]));
+
+    mocks.query.mockResolvedValueOnce({
+      rows: [
+        catalogRow({ doc_id: "YASKAWA_A1000", manufacturer: "Yaskawa", series: "A1000" }),
+      ],
+    });
+    const omronRes = await lookupPartnerItems(TENANT, {
+      kind: "faults",
+      q: "OC",
+      manufacturer: "Omron",
+      limit: 5,
+    });
+    expect(omronRes.items).toEqual([]);
+  });
+
+  it("matches normalized series variants (Altivar-ATV320, PST(B)30...1050, MultiControl AI/BI, CU240E-2) without silent model substitution", async () => {
+    mocks.query.mockResolvedValueOnce({
+      rows: [
+        catalogRow({ doc_id: "ATV320", manufacturer: "Schneider Electric", series: "Altivar Machine ATV320" }),
+        catalogRow({ doc_id: "ATV340", manufacturer: "Schneider Electric", series: "Altivar Machine ATV340" }),
+      ],
+    });
+    const atvRes = await lookupPartnerItems(TENANT, {
+      kind: "faults", q: "OC", series: "Altivar-ATV320", limit: 5,
+    });
+    expect(atvRes.items.map((item) => item.doc_id)).toEqual(["ATV320"]);
+
+    mocks.query.mockResolvedValueOnce({
+      rows: [
+        catalogRow({ doc_id: "ABB_PSTB", manufacturer: "ABB", series: "PST(B)30...1050" }),
+      ],
+    });
+    const pstInRange = await lookupPartnerItems(TENANT, {
+      kind: "faults", q: "OC", series: "PSTB142", limit: 5,
+    });
+    expect(pstInRange.items.map((item) => item.doc_id)).toEqual(["ABB_PSTB"]);
+
+    mocks.query.mockResolvedValueOnce({
+      rows: [
+        catalogRow({ doc_id: "ABB_PSTB", manufacturer: "ABB", series: "PST(B)30...1050" }),
+      ],
+    });
+    const pstOutOfRange = await lookupPartnerItems(TENANT, {
+      kind: "faults", q: "OC", series: "PSTB2000", limit: 5,
+    });
+    expect(pstOutOfRange.items).toEqual([]);
+
+    mocks.query.mockResolvedValueOnce({
+      rows: [
+        catalogRow({ doc_id: "MC_AIBI", manufacturer: "Interroll", series: "MultiControl AI/BI" }),
+      ],
+    });
+    const mcRes = await lookupPartnerItems(TENANT, {
+      kind: "faults", q: "OC", series: "MultiControl BI", limit: 5,
+    });
+    expect(mcRes.items.map((item) => item.doc_id)).toEqual(["MC_AIBI"]);
+
+    mocks.query.mockResolvedValueOnce({
+      rows: [
+        catalogRow({ doc_id: "G120_CU240E", manufacturer: "Siemens", series: "SINAMICS G120 CU240E-2" }),
+        catalogRow({ doc_id: "G120_CU240B", manufacturer: "Siemens", series: "SINAMICS G120 CU240B-2" }),
+      ],
+    });
+    const cuRes = await lookupPartnerItems(TENANT, {
+      kind: "faults", q: "OC", series: "CU240E_2", limit: 5,
+    });
+    expect(cuRes.items.map((item) => item.doc_id)).toEqual(["G120_CU240E"]);
+  });
+
+  it("fails closed on empty or wildcard-only filters without querying Postgres", async () => {
+    await expect(lookupPartnerItems(TENANT, { kind: "faults", q: "%%%", limit: 5 }))
+      .resolves.toEqual({ catalogAvailable: true, items: [] });
+    await expect(lookupPartnerItems(TENANT, { kind: "faults", q: "OC", manufacturer: "%%%", limit: 5 }))
+      .resolves.toEqual({ catalogAvailable: true, items: [] });
+    await expect(lookupPartnerItems(TENANT, { kind: "faults", q: "OC", series: "___", limit: 5 }))
+      .resolves.toEqual({ catalogAvailable: true, items: [] });
+    await expect(lookupPartnerItems(TENANT, { kind: "faults", q: "OC", code: "   ", limit: 5 }))
+      .resolves.toEqual({ catalogAvailable: true, items: [] });
+    await expect(lookupPartnerCrosswalk(TENANT, { q: "%%%", limit: 5 }))
+      .resolves.toEqual({ catalogAvailable: true, items: [] });
+    await expect(lookupPartnerCrosswalk(TENANT, { q: "LF", fromSeries: "%%%", limit: 5 }))
+      .resolves.toEqual({ catalogAvailable: true, items: [] });
+    await expect(lookupPartnerCrosswalk(TENANT, { q: "LF", toSeries: "___", limit: 5 }))
+      .resolves.toEqual({ catalogAvailable: true, items: [] });
+    expect(mocks.query).not.toHaveBeenCalled();
   });
 
   it("withholds rows without an approved edition, approved public source or positive page", async () => {
@@ -108,38 +260,71 @@ describe("partner catalog lookups", () => {
     expect(mocks.query.mock.calls[0][1]).toContainEqual(["spec", "parameter", "safety_caution"]);
   });
 
-  it("checks both independent crosswalk approvals and uses the cited item on each side", async () => {
-    const approvedPair = {
-      concept_id: "fault:overcurrent",
+  it("checks both independent crosswalk approvals, preserves multi-code swaps, and filters codes on either side", async () => {
+    const magnetekSource = catalogRow({
+      doc_id: "MAGNETEK_G_MINI",
+      manufacturer: "Magnetek",
+      series: "IMPULSE G+ Mini",
+      code: "LF",
+      title: "Output Phase Loss",
+      structured_facts: { fault_class: "output_phase_loss", excerpt: "strip" },
+    });
+    const pairs = ["oPL1", "oPL2", "oPL3"].map((targetCode, idx) => ({
+      concept_id: "fault:output_phase_loss",
       kind: "fault",
-      label: "Overcurrent",
-      source: catalogRow(),
-      target: catalogRow({ doc_id: "GS20", series: "GS20", code: "ocA", pdf_page: "125", printed_page: "" }),
-    };
-    mocks.query.mockResolvedValue({ rows: [
-      approvedPair,
-      { ...approvedPair, source: catalogRow({ approved_revision: false }) },
-      { ...approvedPair, target: catalogRow({ source_file: "/private/target.pdf" }) },
-    ] });
-
-    await expect(lookupPartnerCrosswalk(TENANT, {
-      concept: "fault:overcurrent", fromSeries: "GS10", toSeries: "GS20", limit: 5,
-    })).resolves.toEqual({
-      catalogAvailable: true,
-      items: [{
-        concept_id: "fault:overcurrent",
-        kind: "fault",
-        label: "Overcurrent",
-        source: expect.objectContaining({ doc_id: "GS10", pdf_page: "43" }),
-        target: expect.objectContaining({ doc_id: "GS20", pdf_page: "125", printed_page: null }),
-      }],
+      label: "Output Phase Loss",
+      source: magnetekSource,
+      target: catalogRow({
+        doc_id: "GS20",
+        manufacturer: "AutomationDirect",
+        series: "DURApulse GS20",
+        code: targetCode,
+        title: `Output phase loss ${idx + 1}`,
+        pdf_page: String(125 + idx),
+        printed_page: "",
+        structured_facts: { phase: idx + 1, verbatim_excerpt: "strip" },
+      }),
+    }));
+    mocks.query.mockResolvedValue({
+      rows: [
+        ...pairs,
+        { ...pairs[0], source: catalogRow({ approved_revision: false }) },
+        { ...pairs[0], target: catalogRow({ source_file: "/private/target.pdf" }) },
+      ],
     });
 
+    const result = await lookupPartnerCrosswalk(TENANT, {
+      q: "oPL2",
+      fromSeries: "IMPULSE G+ Mini",
+      toSeries: "GS20",
+      limit: 5,
+    });
+
+    expect(result.catalogAvailable).toBe(true);
+    expect(result.items).toHaveLength(3);
+    expect(result.items.map((pair) => [pair.source.code, pair.target.code])).toEqual([
+      ["LF", "oPL1"],
+      ["LF", "oPL2"],
+      ["LF", "oPL3"],
+    ]);
+    expect(result.items[0].source.structured_facts).toEqual({ fault_class: "output_phase_loss" });
+    expect(result.items[1].target.structured_facts).toEqual({ phase: 2 });
+    expect(result.items[0].target.printed_page).toBeNull();
+
     const [sql, params] = mocks.query.mock.calls[0];
-    expect(params).toEqual([expect.any(Array), "fault:overcurrent", null, "GS10", "GS20", 5]);
+    assertContiguousParams(sql, params);
+    expect(sql).toContain(
+      "SELECT DISTINCT ON (c.concept_id, s.doc_id, t.doc_id, lower(trim(s.code)), lower(trim(t.code)))",
+    );
+    expect(sql).toContain(
+      "ORDER BY c.concept_id, s.doc_id, t.doc_id, lower(trim(s.code)), lower(trim(t.code)), s.id, t.id",
+    );
+    expect(sql).toContain("lower(trim(s.code)) = lower($3)");
+    expect(sql).toContain("lower(trim(t.code)) = lower($3)");
     expect(sql).toContain("i.id = m.item_id AND i.doc_id = m.doc_id");
     expect(sql).toContain("lower(m.provenance_tier) = ANY($1::text[])");
     expect(sql).toContain("s.doc_id <> t.doc_id");
+    expect(sql).toContain("ESCAPE '\\'");
   });
 
   it.each(["42P01", "42703"])("fails closed if catalog tables or migration columns are missing (%s)", async (code) => {

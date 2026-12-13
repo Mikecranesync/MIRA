@@ -855,3 +855,102 @@ def test_retained_evidence_and_mapping_targets_survive_publication(
             check()
     else:
         check()
+
+
+def _make_v2_sample_db(path: Path, *, structured_facts: str = '{"trip_pct": 200}') -> Path:
+    db = _make_sample_db(path)
+    with sqlite3.connect(db) as conn:
+        conn.execute("ALTER TABLE pack_items ADD COLUMN structured_facts TEXT DEFAULT '{}'")
+        conn.execute("UPDATE pack_items SET structured_facts = ? WHERE id = 1", (structured_facts,))
+    return db
+
+
+def test_v2_structured_facts_load_sanitize_digest_and_sync(tmp_path: Path) -> None:
+    """V2 structured_facts sync cleanly, sanitize forbidden prose keys, and bind extraction_sha256."""
+    v1_snap = sync_mod.load_sqlite_snapshot(_make_sample_db(tmp_path / "v1.db"))
+    v2_empty_snap = sync_mod.load_sqlite_snapshot(
+        _make_v2_sample_db(tmp_path / "v2_empty.db", structured_facts="{}")
+    )
+    # Empty structured_facts preserves exact v1 extraction digest (no approval churn on legacy packs).
+    assert (
+        sync_mod.compute_extraction_digests(v1_snap)["MAGNETEK_G_MINI"]
+        == sync_mod.compute_extraction_digests(v2_empty_snap)["MAGNETEK_G_MINI"]
+    )
+
+    raw_facts = json.dumps(
+        {
+            "fault_class": "overcurrent",
+            "trip_pct": 200,
+            "body": "forbidden body",
+            "excerpt": "forbidden excerpt",
+            "verbatim_excerpt": "forbidden verbatim",
+            "raw_text": "forbidden raw",
+            "prose": "forbidden prose",
+            "nested": {"reset_mode": "manual", "verbatimExcerpt": "strip nested"},
+            "long_note": "a" * 300,
+        }
+    )
+    v2_db = _set_build_generation(
+        _make_v2_sample_db(tmp_path / "v2.db", structured_facts=raw_facts),
+        "5",
+    )
+    v2_snap = sync_mod.load_sqlite_snapshot(v2_db)
+    loaded_facts = json.loads(v2_snap.items[0][13])
+    assert loaded_facts["fault_class"] == "overcurrent"
+    assert loaded_facts["trip_pct"] == 200
+    assert loaded_facts["nested"] == {"reset_mode": "manual"}
+    assert len(loaded_facts["long_note"]) == sync_mod.MAX_FACTS_STRING_LENGTH
+    for forbidden in ("body", "excerpt", "verbatim_excerpt", "raw_text", "prose"):
+        assert forbidden not in loaded_facts
+
+    # Non-empty structured_facts MUST bind into extraction_sha256.
+    assert (
+        sync_mod.compute_extraction_digests(v2_snap)["MAGNETEK_G_MINI"]
+        != sync_mod.compute_extraction_digests(v1_snap)["MAGNETEK_G_MINI"]
+    )
+
+    # Modifying structured_facts changes extraction_sha256 and invalidates prior approval.
+    v2_modified = replace(
+        v2_snap,
+        items=[
+            (*v2_snap.items[0][:13], json.dumps({"fault_class": "overcurrent", "trip_pct": 250}))
+        ],
+    )
+    assert (
+        sync_mod.compute_extraction_digests(v2_snap)["MAGNETEK_G_MINI"]
+        != sync_mod.compute_extraction_digests(v2_modified)["MAGNETEK_G_MINI"]
+    )
+
+    # Sync passes structured_facts with ::jsonb template and reports count.
+    captured: list[tuple[str, list[tuple], str | None]] = []
+
+    def capture_values(cur, sql: str, rows, **kwargs) -> None:
+        captured.append((sql, list(rows), kwargs.get("template")))
+        store.execute_values(cur, sql, rows, **kwargs)
+
+    store = _GenerationStore()
+    receipt = sync_mod.sync_snapshot_to_postgres(
+        v2_snap,
+        "postgres://unused",
+        registry=_catalog_registry(v2_snap),
+        expected_inventory=sync_mod.ExpectedInventory(),
+        connect_fn=lambda _dsn: store,
+        execute_values_fn=capture_values,
+    )
+    assert receipt["items_with_structured_facts"] == 1
+    item_inserts = [entry for entry in captured if "INSERT INTO oem_pack_items" in entry[0]]
+    assert len(item_inserts) == 1
+    insert_sql, insert_rows, insert_template = item_inserts[0]
+    assert "structured_facts" in insert_sql
+    assert insert_template and "%s::jsonb" in insert_template
+    assert json.loads(insert_rows[0][13])["fault_class"] == "overcurrent"
+
+
+def test_v2_malformed_structured_facts_fails_closed(tmp_path: Path) -> None:
+    bad_json_db = _make_v2_sample_db(tmp_path / "bad.db", structured_facts="{not json")
+    with pytest.raises(ValueError, match="Invalid structured_facts JSON"):
+        sync_mod.load_sqlite_snapshot(bad_json_db)
+
+    non_obj_db = _make_v2_sample_db(tmp_path / "arr.db", structured_facts='["not", "an", "object"]')
+    with pytest.raises(ValueError, match="must be a JSON object"):
+        sync_mod.load_sqlite_snapshot(non_obj_db)
