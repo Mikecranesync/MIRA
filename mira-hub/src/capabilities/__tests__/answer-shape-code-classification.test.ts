@@ -98,6 +98,31 @@ describe("F3: indented code is code; an indented continuation is prose", () => {
   });
 });
 
+describe("F7: a closing fence may be indented by at most three columns", () => {
+  it("does not close on a four-space tilde line, in batch or across streaming splits", () => {
+    const answer = "~~~\n[1]\n    ~~~\n[2]\n~~~";
+    expect(used(answer, 1, 2)).toEqual([]);
+    expect(stripOrphanCitationMarkers(answer, [])).toBe(answer);
+    for (const parts of everySplit(answer)) expect(streamed(parts, []), JSON.stringify(parts)).toBe(answer);
+  });
+
+  it("control: a three-space closing fence ends the code block", () => {
+    const answer = "~~~\n[1]\n   ~~~\nOutside [2].";
+    const want = "~~~\n[1]\n   ~~~\nOutside.";
+    expect(used(answer, 1, 2)).toEqual(["2"]);
+    expect(stripOrphanCitationMarkers(answer, [])).toBe(want);
+    for (const parts of everySplit(answer)) expect(streamed(parts, []), JSON.stringify(parts)).toBe(want);
+  });
+
+  it("measures the three columns from the active list container's content", () => {
+    const answer = "- ~~~\n  [1]\n     ~~~\n  Outside [2].";
+    const want = "- ~~~\n  [1]\n     ~~~\n  Outside.";
+    expect(used(answer, 1, 2)).toEqual(["2"]);
+    expect(stripOrphanCitationMarkers(answer, [])).toBe(want);
+    for (const parts of everySplit(answer)) expect(streamed(parts, []), JSON.stringify(parts)).toBe(want);
+  });
+});
+
 describe("F4: a provider marker sits on one line and never swallows code", () => {
   const answer = "【1†a\n~~~\n[2]\n~~~\nb】";
 

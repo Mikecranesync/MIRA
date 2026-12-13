@@ -36,7 +36,8 @@ jobs:
       MIRA_TEST_DB_CONFIRM: DISPOSABLE
       EQUIPMENT_BROWSER_MEASUREMENTS: /tmp/equipment-browser-proof/measurements.json
       EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
-      EXPECTED_BASE: ${{ github.event.pull_request.base.sha }}
+      BASE_REF: ${{ github.event.pull_request.base.ref }}
+      EVENT_BASE: ${{ github.event.pull_request.base.sha }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -51,11 +52,19 @@ jobs:
           import json, os, pathlib, subprocess
           def git(*args): return subprocess.check_output(['git', *args], text=True).strip()
           parents = git('show','-s','--format=%P','HEAD').split()
-          head, base = os.environ['EXPECTED_HEAD'], os.environ['EXPECTED_BASE']
+          head = os.environ['EXPECTED_HEAD']
+          base_ref = os.environ['BASE_REF']
+          event_base = os.environ['EVENT_BASE']
+          tracking_ref = f'refs/remotes/origin/{base_ref}'
+          subprocess.run(['git','fetch','--no-tags','origin',f'+refs/heads/{base_ref}:{tracking_ref}'],check=True)
+          base = git('rev-parse',tracking_ref)
+          if subprocess.run(['git','merge-base','--is-ancestor',event_base,base]).returncode != 0:
+              raise SystemExit('PR event base is not an ancestor of the current target branch')
           if len(parents) != 2 or set(parents) != {head, base}:
-              raise SystemExit('Actual checkout is not the expected current base + candidate')
+              raise SystemExit('Actual checkout is not the current target base + candidate')
           binding = {'checkout': git('rev-parse','HEAD'), 'tree': git('rev-parse','HEAD^{tree}'), 'parents': parents,
-                     'candidate': head, 'base': base, 'run': os.environ['GITHUB_RUN_ID'], 'attempt': os.environ['GITHUB_RUN_ATTEMPT']}
+                     'candidate': head, 'base': base, 'event_base': event_base, 'base_ref': base_ref,
+                     'run': os.environ['GITHUB_RUN_ID'], 'attempt': os.environ['GITHUB_RUN_ATTEMPT']}
           pathlib.Path('/tmp/equipment-browser-proof/checkout.json').write_text(json.dumps(binding,indent=2)+'\n')
           print(json.dumps(binding))
           PY
