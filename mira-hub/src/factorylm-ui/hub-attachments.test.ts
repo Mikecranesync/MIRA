@@ -9,8 +9,10 @@
  * through /look — never a photo question without the photo.
  */
 import { describe, expect, it, vi } from "vitest";
-
+import { readNotebookStream } from "@/components/equipment/notebook-chat-utils";
+import { notebookManualDocIds, notebookSourceDocIds } from "./hub-host-logic";
 import { composeHubSend, pairAttachments, resolveUploadNode, runAttachedSend, PHOTO_ANALYSIS_UNAVAILABLE, type HubUploadDeps } from "./hub-attachments";
+import { partsFromStream, turnsFromPersisted } from "./to-interaction";
 
 type Call = { url: string; method: string; body: unknown };
 
@@ -60,12 +62,65 @@ describe("composeHubSend — documents", () => {
     expect(out.question).toBe("what is the carrier frequency");
     expect(out.scope).toEqual(["doc-old", "doc-new"]);
     expect(out.attachedDocIds).toEqual(["doc-new"]);
+    expect(out.attachedManualDocIds).toBeUndefined();
     expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
       "POST /api/namespace/node/node-1/files/",
       "POST /api/equipment-notebooks/nb-1/sources/",
       "GET /api/equipment-notebooks/nb-1/?threadId=t-1",
     ]);
     expect(JSON.parse(String(calls[1].body))).toEqual({ docId: "doc-new", sourceRole: "manual" });
+  });
+
+  it("retains only server-confirmed manual metadata for this attachment ahead of the post-send read", async () => {
+    const proof = { discoveryUrl: "https://oem.example/search", finalUrl: "https://oem.example/manual.pdf", decisionMethod: "exact_model" };
+    const { deps } = server({ detail: () => Response.json({ sources: [
+      { docId: "doc-old", matchState: "verified", enabledByDefault: true, sourceRole: "manual", matchEvidence: proof },
+      { docId: "doc-new", matchState: "verified", enabledByDefault: true, sourceRole: "manual", matchEvidence: proof },
+    ] }) });
+    const out = await composeHubSend({ ...base, text: "q", files: [{ attachment: att("a1", "pdf", "gs10.pdf"), file: file("gs10.pdf") }] }, deps);
+    expect(out.scope).toEqual(["doc-old", "doc-new"]);
+    expect(out.attachedManualDocIds).toEqual(["doc-new"]);
+  });
+
+  it.each([
+    ["a server-acquired manual", { discoveryUrl: "https://oem.example/search", finalUrl: "https://oem.example/manual.pdf", decisionMethod: "exact_model" }, "Cited from your manual p.4-69"],
+    ["a work order with the legacy manual role", null, "Grounded in this notebook's sources."],
+  ])("keeps the same caption for %s before the post-send read and on reopen", async (_name, matchEvidence, expected) => {
+    vi.stubEnv("NEXT_PUBLIC_GROUNDEDNESS_BADGE_ENABLED", "true");
+    try {
+      const sources = [{ docId: "doc-new", matchState: "user_confirmed" as const, enabledByDefault: true, sourceRole: "manual", matchEvidence }];
+      const { calls, deps } = server({ detail: () => Response.json({ sources }) });
+      const out = await composeHubSend({ ...base, text: "q", files: [{ attachment: att("a1", "pdf", "source.pdf"), file: file("source.pdf") }] }, deps);
+      const citations = [{ docId: "doc-new", citationId: "1", sourceTitle: "Source", fileId: "file-1", page: 139, pageLabel: "4-69", quote: null }];
+      const answerText = "See the source [1].";
+      const basis = "oem_documentation";
+      const wire = new Response([
+        { kind: "content", content: answerText },
+        { kind: "sources", citations },
+        { kind: "evidence", basis },
+        { kind: "status", status: "answered" },
+      ].map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join(""));
+      const stream = await readNotebookStream(wire.body!.getReader(), () => undefined);
+      const live = partsFromStream(stream, {
+        turnId: "live-a",
+        notebookDocIds: out.attachedDocIds,
+        notebookManualDocIds: out.attachedManualDocIds,
+      });
+      const [, saved] = turnsFromPersisted({ id: "saved", question: "q", basis, answerStatus: "answered", answerText, evidence: citations }, {
+        notebookId: base.notebookId,
+        title: "Project",
+        identityConfirmed: false,
+        capturedAt: "2026-12-11T00:00:00Z",
+        notebookDocIds: notebookSourceDocIds(sources),
+        notebookManualDocIds: notebookManualDocIds(sources),
+      });
+      expect(calls.filter((call) => call.method === "GET")).toHaveLength(1);
+      for (const parts of [live, saved.parts]) {
+        expect(parts.find((part) => part.type === "evidence_basis")?.basis.label).toBe(expected);
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("an attachment with no typed question still asks something", async () => {
@@ -106,6 +161,7 @@ describe("composeHubSend — documents", () => {
     const out = await composeHubSend({ ...base, text: "q", files: [{ attachment: att("a1", "pdf", "m.pdf"), file: file("m.pdf") }] }, deps);
     expect(out.failure).toBeUndefined();
     expect(out.scope).toEqual(["doc-old", "doc-new"]);
+    expect(out.attachedManualDocIds).toBeUndefined();
   });
 
   it("a re-read that somehow omits the new document still includes it", async () => {

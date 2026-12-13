@@ -1111,6 +1111,43 @@ capabilities:
       docs/architecture/convergence/REGISTRY.yaml (mira-web-legacy-ui,
       mira-hub-legacy-ui, mira-mobile-legacy-ui), not here.
 
+  - id: hub_groundedness_badge
+    purpose: >-
+      Add provenance captions to completed answers in the Hub notebook adapter,
+      with the cited manual's display page when the source is known.
+    customer_outcome: >-
+      A technician can distinguish guidance without citations from an answer
+      that points to a particular page in the notebook's manual.
+    owner: "@Mikecranesync"
+    feature_flag: null   # TypeScript build-time flag NEXT_PUBLIC_GROUNDEDNESS_BADGE_ENABLED
+    entrypoints:
+      - mira-hub/src/factorylm-ui/to-interaction.ts
+    consumers:
+      - "mira-hub /v3 notebook conversation"
+    environments:
+      dev: unset
+      staging: unknown
+      production: unknown
+    state: blocked
+    ci_jobs:
+      - mira-hub-unit
+    reason: >-
+      The supported Hub image builds default the flag to false. A separately
+      authorized staging rollout with exact-build browser evidence is pending.
+    rollback: >-
+      Build the previous reviewed image or rebuild with the flag unset. A
+      runtime environment change cannot replace a flag in the client bundle.
+    promotion_criteria:
+      - "Verify the enabled and unset builds on live and reopened notebook answers."
+      - "Confirm the cited page opens at the correct physical PDF index and weak-evidence warnings remain visible."
+    evidence:
+      - path: mira-hub/src/factorylm-ui/to-interaction.test.ts
+        recorded_at: "2026-12-11"
+        note: "Offline live/saved adapter parity and unset flag tests."
+    notes: >-
+      Hub TypeScript reads NEXT_PUBLIC_GROUNDEDNESS_BADGE_ENABLED. The
+      capability-closure flag scanner recognizes Python runtime reads only.
+
   # =========================================================================
   - id: pilot_access
     purpose: >-

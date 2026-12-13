@@ -418,6 +418,20 @@ describe("metaFor — identity is server-owned", () => {
     expect(metaFor(nb(), sel, null, "T", sources).notebookDocIds).toEqual(["a"]);
     expect(metaFor(nb(), sel, null, "T").notebookDocIds).toBeUndefined();
   });
+
+  it("only identifies acquired manuals, even on reload from older generic uploads tagged manual", () => {
+    const acquisition = { discoveryUrl: "https://oem.example/search", finalUrl: "https://oem.example/manual.pdf", decisionMethod: "exact_model" };
+    const sources = [
+      { docId: "work-order", sourceRole: "manual", matchState: "user_confirmed" as const, matchEvidence: null },
+      { docId: "drawing", sourceRole: "drawing", matchState: "user_confirmed" as const, matchEvidence: acquisition },
+      { docId: "manual", sourceRole: "manual", matchState: "verified" as const, matchEvidence: acquisition },
+      { docId: "excluded", sourceRole: "manual", matchState: "rejected" as const, matchEvidence: acquisition },
+    ];
+    expect(metaFor(nb(), sel, null, "T", sources)).toMatchObject({
+      notebookDocIds: ["work-order", "drawing", "manual"],
+      notebookManualDocIds: ["manual"],
+    });
+  });
 });
 
 describe("enabledDocIds / historyRows / groundingLineFor", () => {

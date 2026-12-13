@@ -66,7 +66,7 @@ import { AnswerWithSafety } from "./answer-with-safety";
 import { UserTurnText } from "./user-turn-text";
 import { browserAdapterDeps, createWebAdapter } from "./web-adapter";
 import { HOME_THREAD, createOutgoingOwner, withOutgoing, type Outgoing } from "./outgoing-turn";
-import { composeHubSend, missingAttachmentKinds, pairAttachments, resolveUploadNode, runAttachedSend, type HeldFile } from "./hub-attachments";
+import { composeHubSend, missingAttachmentKinds, pairAttachments, resolveUploadNode, runAttachedSend, type ComposedHubSend, type HeldFile } from "./hub-attachments";
 import { createManualSearchDriver, type ManualSearchDriver } from "./manual-search-driver";
 import { GuidedProcedure } from "./GuidedProcedure";
 import { MachineObservations } from "./MachineObservations";
@@ -182,6 +182,8 @@ type Live = {
   readonly result: CompatibleStreamResult | null;
   readonly stopped: boolean;
   readonly startedAt: string;
+  readonly notebookDocIds: readonly string[];
+  readonly notebookManualDocIds: readonly string[];
   /** The outgoing message this stream answers (null: a retry, or none). */
   readonly outgoingId: string | null;
   /** #4687: the latest stage the server reported, shown until answer text arrives. */
@@ -744,7 +746,8 @@ export function HubShellHost() {
     let lifecycle: InteractionTurn["lifecycle"];
     if (live.result) {
       parts = partsFromStream(live.result, {
-        stopped: live.stopped, turnId: aId, requestId: live.clientRequestId, notebookDocIds: meta?.notebookDocIds,
+        stopped: live.stopped, turnId: aId, requestId: live.clientRequestId, notebookDocIds: live.notebookDocIds,
+        notebookManualDocIds: live.notebookManualDocIds,
         componentLabel: live.componentLabel, confirmedIdentity: meta?.confirmedIdentity, hasMachine: Boolean(meta?.asset),
       });
       lifecycle = lifecycleFromStream(live.result, { stopped: live.stopped });
@@ -902,7 +905,7 @@ export function HubShellHost() {
     sel: HubSelection | null = selection,
     retry?: HubSendRecovery,
     uploadTarget?: ScopeField,
-    attachedDocIds?: readonly string[],
+    attachments?: Pick<ComposedHubSend, "attachedDocIds" | "attachedManualDocIds">,
   ) => {
     if (!sel) return;
     // Never while a component change is saving (this send would carry the version the
@@ -927,8 +930,8 @@ export function HubShellHost() {
     });
     const threadId = shellThreadId(sel);
     const recoveryId = retry ? sendRecoveryId(retry) : body.clientRequestId;
-    const newlyAttachedDocIds = attachedDocIds?.length
-      ? attachedDocIds
+    const newlyAttachedDocIds = attachments?.attachedDocIds?.length
+      ? attachments.attachedDocIds
       : retry?.attachedDocIds?.length ? retry.attachedDocIds : undefined;
     const attachedMeta = newlyAttachedDocIds ? { attachedDocIds: newlyAttachedDocIds } : {};
     const scopeMoved = uploadTarget && prepared.ok &&
@@ -987,10 +990,17 @@ export function HubShellHost() {
     const precedingAnswerIds = prior?.precedingAnswerIds ?? new Set(answeredBefore);
     const precedingRequestIds = prior?.precedingRequestIds ?? new Set(earlierExchanges.map((item) => item.clientRequestId));
     const originDetail = detailRef.current?.notebook.id === sel.notebookId ? detailRef.current : null;
-    const context = originDetail
-      ? contextFor(metaFor(originDetail.notebook, sel, null, startedAt, originDetail.sources))
+    const originMeta = originDetail
+      ? metaFor(originDetail.notebook, sel, null, startedAt, originDetail.sources)
+      : null;
+    const context = originMeta
+      ? contextFor(originMeta)
       : { ...EMPTY_FIXTURE.activeContext, projectId: projectIdForNotebook(sel.notebookId), capturedAt: startedAt };
-    const exchange = { id, clientRequestId: outBody.clientRequestId, recoveryId, question, context, startedAt, outgoingId };
+    const exchange = {
+      id, clientRequestId: outBody.clientRequestId, recoveryId, question, context, startedAt, outgoingId,
+      notebookDocIds: [...(originMeta?.notebookDocIds ?? []), ...(newlyAttachedDocIds ?? [])],
+      notebookManualDocIds: [...(originMeta?.notebookManualDocIds ?? []), ...(attachments?.attachedManualDocIds ?? [])],
+    };
     // Show the accepted send immediately, even while the POST is waiting for headers.
     setLive({
       ...exchange, content: "", citations: [], result: null, stopped: false,
@@ -1382,7 +1392,7 @@ export function HubShellHost() {
           const addedDuringUpload = (composed.scope ?? []).filter(id => !fallbackScope.includes(id));
           const scope = [...new Set([...presentScope, ...addedDuringUpload, ...(composed.attachedDocIds ?? [])])];
           return send(chatBodyFor(composed.question, scope, current ? historyFor(sel, current.turns) : history, sel, rider),
-            composed.question, sel, undefined, uploadTarget, composed.attachedDocIds);
+            composed.question, sel, undefined, uploadTarget, composed);
         },
       });
     } catch {

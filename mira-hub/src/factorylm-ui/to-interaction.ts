@@ -93,6 +93,7 @@ export interface HubNotebookMeta {
    *  names the notebook only for an answer whose citations are all among
    *  these; omitted, it never does (#4025, Codex #4301 F1). */
   readonly notebookDocIds?: readonly string[];
+  readonly notebookManualDocIds?: readonly string[];
   /** One ISO timestamp per hydrate/turn; the caller passes it so tests stay deterministic. */
   readonly capturedAt: string;
 }
@@ -152,6 +153,28 @@ function citesOnlyNotebookSources(citations: readonly EvidenceCitation[], notebo
   return citations.every((c) => c.docId !== "" && notebookDocIds.includes(c.docId));
 }
 
+/** Describe the pages cited from one manual identified in the notebook metadata. */
+function groundednessLabel(
+  kind: EvidenceBasisKind,
+  citations: readonly EvidenceCitation[],
+  manualDocIds: readonly string[] | undefined,
+): string | undefined {
+  if (kind === "general_reasoning" && citations.length === 0) {
+    return "General guidance — upload manual for exact parameters";
+  }
+  const docId = citations[0]?.docId;
+  if (kind !== "oem_documentation" || !docId || !manualDocIds?.includes(docId)) return;
+  const pages = new Set<string>();
+  for (const citation of citations) {
+    const page = citationDisplayPage(citation);
+    if (citation.docId !== docId || citation.originFileId || page === null ||
+        (typeof page === "number" && (!Number.isSafeInteger(page) || page < 1))) return;
+    pages.add(String(page));
+  }
+  const ordered = [...pages].sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
+  return `Cited from your manual ${ordered.length === 1 ? "p." : "pp."}${ordered.join(", ")}`;
+}
+
 /** The answer's basis chip. Its words are a caption for the kind (#4025: it
  *  read "● oem_documentation" under a technician's own cited upload), so an
  *  unknown value reads as general guidance, never as itself. A documentation
@@ -163,11 +186,20 @@ function basisPart(
   citations: readonly EvidenceCitation[],
   notebookDocIds: readonly string[] | undefined,
   hasMachine: boolean,
+  badge: { answered: boolean; manualDocIds?: readonly string[] },
   weakEvidence = false,
 ): InteractionPart {
   const kind = basisKind(basis);
+  const newLabel =
+    badge.answered &&
+    !(kind === "oem_documentation" && weakEvidence) &&
+    process.env.NEXT_PUBLIC_GROUNDEDNESS_BADGE_ENABLED === "true"
+      ? groundednessLabel(kind, citations, badge.manualDocIds)
+      : undefined;
   let label = BASIS_CAPTION[kind];
-  if (kind === "oem_documentation") {
+  if (newLabel) {
+    label = newLabel;
+  } else if (kind === "oem_documentation") {
     if (weakEvidence) label = WEAK_EVIDENCE_LABEL;
     else if (!citesOnlyNotebookSources(citations, notebookDocIds)) label = CITED_DOCUMENTATION_CAPTION;
   } else if (kind === "general_reasoning" && !hasMachine) {
@@ -422,7 +454,7 @@ export function livePartsWhileRunning(
 
 export function partsFromStream(
   result: StatusAwareStreamResult,
-  opts: { stopped?: boolean; turnId: string; requestId?: string; notebookDocIds?: readonly string[]; componentLabel?: string | null; confirmedIdentity?: HubNotebookMeta["confirmedIdentity"]; hasMachine?: boolean },
+  opts: { stopped?: boolean; turnId: string; requestId?: string; notebookDocIds?: readonly string[]; notebookManualDocIds?: readonly string[]; componentLabel?: string | null; confirmedIdentity?: HubNotebookMeta["confirmedIdentity"]; hasMachine?: boolean },
 ): InteractionPart[] {
   const parts: InteractionPart[] = [];
   const truncated = !result.sawStatus;
@@ -453,7 +485,22 @@ export function partsFromStream(
     }
     for (const c of result.citations) parts.push({ type: "source", source: sourceFor(c, opts.turnId, opts.requestId) });
     if (result.basis) {
-      parts.push(basisPart(result.basis, result.citations, opts.notebookDocIds, opts.hasMachine !== false, result.weakEvidence));
+      parts.push(
+        basisPart(
+          result.basis,
+          result.citations,
+          opts.notebookDocIds,
+          opts.hasMachine !== false,
+          {
+            answered:
+              result.status === "answered" &&
+              Boolean(result.content.trim()) &&
+              lifecycleFromStream(result) === "completed",
+            manualDocIds: opts.notebookManualDocIds,
+          },
+          result.weakEvidence,
+        ),
+      );
     }
     if (result.machineEvidence) parts.push(machineEvidencePart(result.machineEvidence));
     if (result.visualEvidence) parts.push(visualObservationPart(result.visualEvidence));
@@ -591,7 +638,19 @@ export function turnsFromPersisted(row: PersistedTurn & { createdAt?: string }, 
     for (const c of citations) parts.push({ type: "source", source: sourceFor(c, answerId, row.clientRequestId) });
     if (row.basis) {
       const weakEvidence = row.answerStatus === "answered" && row.evidence.some(isWeakEvidenceEntry);
-      parts.push(basisPart(row.basis, citations, meta.notebookDocIds, Boolean(meta.asset), weakEvidence));
+      parts.push(
+        basisPart(
+          row.basis,
+          citations,
+          meta.notebookDocIds,
+          Boolean(meta.asset),
+          {
+            answered: row.answerStatus === "answered" && Boolean(row.answerText?.trim()) && !terminalStop,
+            manualDocIds: meta.notebookManualDocIds,
+          },
+          weakEvidence,
+        ),
+      );
     }
     for (const m of machineEvidence) parts.push(machineEvidencePart(m));
     for (const v of visualEvidence) parts.push(visualObservationPart(v));
