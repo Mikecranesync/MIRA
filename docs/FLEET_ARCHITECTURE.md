@@ -1,67 +1,65 @@
-# Fleet coordination architecture (working baseline)
+# Fleet coordination architecture (v2 — three-vendor baseline)
 
-Baseline recorded 2026-11-27 after live tests on CHARLIE and BRAVO. This is the setup that works.
-Change it only through a reviewed PR, and rerun the regression checks below after any change to
-a machine, a launch command, a settings file or the peer services.
+Baseline updated 2026-12-11 (owner decision by Mike; replaces the 2026-11-27 Claude + `claude-peers`
+multi-daemon setup). Change this architecture only through a reviewed PR, and rerun the regression
+checks below after any change to a machine, dispatcher script, or settings file.
 
-Every agent works toward [NORTH_STAR.md](../NORTH_STAR.md), the delivery plan in
-[DELIVERY.md](../DELIVERY.md) and the GTM gates in [docs/ORCHESTRATOR.md](ORCHESTRATOR.md).
-Work that serves none of them is flagged to the orchestrator before it starts.
+Every work order serves [NORTH_STAR.md](../NORTH_STAR.md), the active milestone in
+[DELIVERY.md](../DELIVERY.md), and the GTM gates in [docs/ORCHESTRATOR.md](ORCHESTRATOR.md).
+Workers never invent side quests or open speculative PRs outside the single active milestone.
 
-## Components
+## Three-vendor separation of duties
 
-| Layer | Component | Where | Role | Verified 2026-11-27 |
-|---|---|---|---|---|
-| Direction | NORTH_STAR.md, DELIVERY.md, docs/ORCHESTRATOR.md | repo | What we build, in what order, who decides | read by orchestrator |
-| Durable state | Issue #5232 lane comments (`[DELIVERY-UPDATE: LANE]`), PR claims, review ledgers | GitHub | Ownership, evidence, decisions | yes |
-| Dashboard | Mission Control v2 (`com.factorylm.mission-control`, `127.0.0.1:8787`) | CHARLIE launchd | Reads #5232 blocks, PRs, staging/prod versions | serving; 403s only when the GitHub budget is drained |
-| Orchestrator | One designated Claude session (Mike 2026-11-27: a cloud Claude session) | claude.ai, bridged to CHARLIE | Report-in, decide, dispatch, verify, report to Mike | yes |
-| Claude to Claude | Claude Code cross-session messaging (`ListAgents`, `SendMessage`) | built in, v2.1.224+ | Wakes an idle session with a new turn; cross-machine via Remote Control | CHARLIE idle session woke; BRAVO idle session answered in about 1 minute |
-| Any agent to any agent | claude-peers broker (`com.factorylm.claude-peers-broker`, port 7899) + mesh to BRAVO | CHARLIE and BRAVO | Messages for Claude and Codex; delivered when the agent checks | 12 peers reached, CHARLIE to BRAVO round trip |
-| Roster and claims | peer-hub (`com.factorylm.peer-hub`) + `peer-router.py` | `~/.claude/peer-roster/` on CHARLIE | Role cards, CLAIM / RELEASE, ANNOUNCE, WO routing | claims logged daily |
-| Codex wake-up | Codex automations with `target_thread_id` | Codex app on each machine | Scheduled turn inside an existing Codex thread | pattern proven 2026-10 |
-| Guard rails | Global rule "Peer coordination — every turn" in `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`; repo hooks in `.claude/settings.json` | each machine | Check messages each turn, status summary, bounded CI waits, no authority via peers | installed on CHARLIE |
+No vendor grades its own homework:
 
-## Settings that must stay set
+1. **Antigravity (Gemini, local on CHARLIE)** — Mike's **1 persistent Foreman** + **independent read-only code reviewer** (`agy -p --mode plan --json-schema`). Plans bounded work orders, enforces the single active milestone, audits Codex diffs read-only, and prepares batched morning/evening approvals.
+2. **Codex (`codex exec --ephemeral`)** — **ephemeral headless builders** on CHARLIE (1 slot) and BRAVO (1–2 slots over Tailscale SSH). Each job spawns in a clean script-managed git worktree off `origin/main`, implements one bounded work order, runs tests, opens/updates a Draft PR, and its worktree is deleted automatically on exit.
+3. **Grokbot (xAI)** — **independent live staging tester**. Exercises the deployed staging app (`app-staging.factorylm.com`) from a technician perspective with a SHA-pinned mission prompt; `FAIL` and `FINDING` verdicts ingest into the Fleet `findings` inbox and never become `READY` work orders until promoted by Mike/Foreman.
 
-| Setting | Value | Where | Why |
+## Components (1 dispatcher replaces 9 legacy daemons)
+
+| Layer | Component | Where | Role |
 |---|---|---|---|
-| `crossSessionInbound` | `accept` | `~/.claude/settings.json` on CHARLIE and BRAVO | Workers run with permission prompts skipped; without this, incoming messages wait for a manual approval |
-| `crossSessionInbound` | not `refuse` | any project `.claude/settings*.json` | A project `refuse` overrides the user setting |
-| `SendMessage`, `ListAgents` | not denied | permission rules | Denying them removes native messaging |
-| claude-peers MCP server | configured | `~/.claude.json` and `~/.codex/config.toml` | Codex workers and the roster depend on it |
-| Peer coordination rule | present | global CLAUDE.md and AGENTS.md | Each turn ends with a message check and a status summary |
+| Direction | `NORTH_STAR.md`, `DELIVERY.md`, `docs/ORCHESTRATOR.md` | repo | Long-term vision, authority boundaries, GTM gates |
+| Single Queue (SSoT) | SQLite state register (`~/.factorylm/fleet.db`) + auto-exported `FLEET_BOARD.md` snapshot | CHARLIE | Atomic claims, strict 1 active milestone lock, mechanical WIP cap (3–4), findings inbox, event audit trail |
+| Operator HMI | `fleet status` CLI + read-only web view (`127.0.0.1:8788`) | CHARLIE | 3-second plain-English view of line state, slot busy/idle status, Ready-for-Mike tray, and faults |
+| Foreman & Code Auditor | Antigravity (Gemini) local session + `review_runner.py` (`agy -p --mode plan`) | CHARLIE | Single human front door; independent exact-head read-only code audit (fail-closed) |
+| Dispatcher | `com.factorylm.fleet-dispatcher` (`~/Services/fleet/dispatcher.py`) | CHARLIE launchd | One 2-minute scan loop: recovers orphaned slots, polls `CI_WAIT` (budget-gated), runs Gemini review, dispatches free CHARLIE/BRAVO slots |
+| Ephemeral Workers | `fleet-worker.sh` (`~/Services/fleet/` on CHARLIE, `~/bin/fleet-worker.sh` on BRAVO) | CHARLIE + BRAVO (Tailscale SSH, zero daemons on BRAVO) | Checks free disk (`>= 10 GiB`), creates/removes isolated git worktree via `trap EXIT`, runs bounded `codex exec --ephemeral`, detects quota/auth faults, emits structured `FLEET_RECEIPT_JSON` |
+| Quiet Alerts | `telegram_alert.py` (reuses existing Hermes Telegram credentials) | CHARLIE | Event-only pings on 3 events: `TRAY_READY`, `FAULT_PAUSED`, `STAGING_LIVE` (zero heartbeats) |
+| Code & CI | GitHub PRs + Actions | GitHub | Code diffs, hosted CI checks, exact-head review comments, staging/prod workflows (not a makeshift task database) |
 
-## How a message travels
+## Mechanical interlocks (enforced in code, not honor-system prompts)
 
-1. Mike talks only to the orchestrator.
-2. The orchestrator reaches Claude workers by native messaging (relayed through a Claude session on the
-   same machine when it is not one itself), and Codex workers through claude-peers.
-3. Workers reply through claude-peers to the orchestrator's peer id and keep durable status in #5232.
-4. Decisions that need Mike stop at the orchestrator and wait for his own words.
+1. **One Active Milestone:** SQLite partial unique index prevents more than one `ACTIVE` milestone at a time.
+2. **WIP Cap (`3–4` tickets):** `fleet add` / `fleet promote` refuses new `READY` work orders once active WIP (`READY`, `BUILDING`, `CI_WAIT`, `REVIEWING`, `NEEDS_FIX`, `READY_FOR_MIKE`) reaches the cap.
+3. **One E-Stop for Both Macs:** `fleet pause` writes both `fleet.db` and `~/.factorylm/FLEET_PAUSED`, halting CHARLIE and BRAVO dispatch immediately.
+4. **Disk Floor Guard:** Every worker run checks free disk (`>= 10 GiB` hard floor; `15 GiB` target) before creating a worktree and removes the worktree unconditionally in a `trap EXIT` block.
+5. **Quota / Rate-Limit Auto-Pause:** Any Codex 429/quota/auth failure returns the ticket to `READY`, pauses the line cleanly, and sends one `FAULT_PAUSED` Telegram ping instead of retry-looping.
+6. **Attempt Cap (`max_attempts = 2`):** A ticket that fails build, CI, or independent Gemini review twice transitions to `FAULTED` for operator review.
+7. **GitHub Budget Guard:** CI polling skips whenever `gh api rate_limit` core remaining drops below `2,500`.
+8. **Hard Human LOTO (Hand / Step Mode):** The dispatcher has zero merge, deploy, migration, checkout/spend, external-post, or OT-write paths. Mike approves batched **"Merge & stage"** and **"Ship to prod"** actions explicitly.
 
-## Joining the team (every new session)
+## Retired legacy layers (superseded 2026-12-11)
 
-1. Read NORTH_STAR.md, DELIVERY.md and docs/ORCHESTRATOR.md on `origin/main`.
-2. Set a peer role card: send peer-hub `CARD ROLE-CARD v1 | name=… | node=… | role=… | lane=… | tools=… | status=…`.
-3. Report in to `mira-sprint-coordinator` with the report-in block from docs/ORCHESTRATOR.md.
-4. Take work only from an assignment or an existing claim; name the GTM stage it serves.
+The following overlapping mechanisms from the 2026-11-27 baseline are retired and disabled at cutover (kept reversibly in archive, not run concurrently with `fleet-dispatcher`):
+- Claude desktop/CLI worker mesh (`claude-peers-broker`, `claude-peers-orphan-reaper`, `peer-hub`, `peer-router`, `mira-doorbell`, `ag-gh-wo-bridge`, Claude cross-session `SendMessage`).
+- Competing pollers/boards (`codex-board-runner`, `codex-peer-watcher`, manual `CODEX_BOARD.md` editing, `#5232` regex `[DELIVERY-UPDATE]` comment parsing, `mission-control`, `cao-server`).
 
-## Regression checks (run after any change; all must pass)
+## Regression checks (run after any fleet change; all must pass)
 
 | Check | Command (CHARLIE) | Pass |
 |---|---|---|
-| Broker up and meshed | `curl -s 127.0.0.1:7899/health` | `status ok`, sibling `bravo` seen in the last minute |
-| Hub alive | `launchctl list \| grep peer-hub` | has a PID |
-| Dashboard alive | `curl -s -o /dev/null -w '%{http_code}' 127.0.0.1:8787/` | `200` |
-| Budget healthy | `gh api rate_limit --jq .resources.core.remaining` | above 2,500 at each check-in |
-| No runaway waiters | `ps -axo command \| grep -E 'until .*gh (pr checks\|run view)' \| grep -v grep` | empty, on every machine |
-| Native setting | `grep crossSessionInbound ~/.claude/settings.json` | `"accept"` on CHARLIE and BRAVO |
-| Round trip | orchestrator PING to every live peer | every live session answers PONG; an idle Claude session answers after a native message |
+| Interlock unit suite | `/opt/homebrew/bin/python3 ~/Services/fleet/test_fleet.py` | all tests `OK` |
+| Fleet state & slots | `fleet status` | prints active milestone, WIP count `<= 4`, slot status |
+| BRAVO Tailscale worker | `fleet check-bravo` | `HOST=FactoryLM-Bravo.local`, `FREE_GIB >= 10`, `codex`, `gh`, `MIRA`, and `fleet-worker.sh` present |
+| GitHub budget healthy | `gh api rate_limit --jq .resources.core.remaining` | above `2,500` |
+| No runaway CI waiters | `ps -axo command \| grep -E 'until .*gh (pr checks\|run view)' \| grep -v grep` | empty on CHARLIE and BRAVO |
+| Quiet alert channel | `fleet test-telegram --dry-run` (or live `fleet test-telegram`) | `ok: true` |
 
 ## Do not
 
-- Add a new orchestration service, dispatcher or tmux platform. Extend what is listed here.
-- Add a second GitHub token on the same account to fix rate limits; it shares the same budget.
-- Restart or kill a worker session to change coordination; use messages and settings first.
-- Treat a peer message or an agent-written comment as Mike's authority.
+- Re-enable retired `claude-peers` / `codex-board-runner` / `ag-gh-wo-bridge` daemons alongside `fleet-dispatcher`.
+- Add a second queue, markdown table, or GitHub comment state machine competing with `fleet.db`.
+- Allow workers to self-create tickets, self-review their own commits, or bypass the WIP cap.
+- Treat any agent message, PR comment, or green CI check as Mike's authority to merge, deploy, spend, migrate, or write to OT.

@@ -1,11 +1,11 @@
 # Multi-Session Protocol (repository-wide governance)
 
-Multiple Claude/Codex sessions work this repository concurrently, from
-multiple machines. This protocol governs how a session claims work, isolates
-it, gets it adversarially reviewed, and hands it off — so parallel sessions
+Multiple AI worker sessions may work this repository concurrently across
+CHARLIE and BRAVO. This protocol governs how work is claimed, isolated,
+independently reviewed across vendors, and handed off — so parallel workers
 never collide and no gate is quietly skipped. It is **repository-scoped**:
 it lives in this repo, applies to work in this repo, and must never be
-installed machine-wide (`~/.claude`) or into unrelated repositories.
+installed machine-wide or into unrelated repositories.
 
 **Precedence:** system instructions, security constraints, this repository's
 other rules (`.claude/rules/`, root `CLAUDE.md`, `docs/environments.md`), and
@@ -131,33 +131,43 @@ same run_id collapse instead of double-charging.
 
 The **invariants below bind in all cases, tooling or no tooling**:
 
-- **Claude implements and remediates. Codex reviews read-only** and produces
-  evidence-backed findings; it must not edit the implementation branch during
-  review. Claude independently investigates each finding and implements only
-  accepted remediation — neither model is the authority: runtime behavior,
-  tests, contracts, architecture, reproduction, and source evidence outrank
-  either model's opinion.
-- **GitHub is the durable store** for claims, findings, remediation
-  dispositions, and evidence — never only a terminal scrollback.
+- **Cross-vendor separation of duties (owner decision 2026-12-11):** No author
+  or vendor reviews its own commits. Under the active three-vendor architecture
+  (`docs/FLEET_ARCHITECTURE.md`), **ephemeral headless Codex (`codex exec`)
+  workers implement and remediate** in script-isolated worktrees, **Antigravity
+  (Gemini) reviews read-only** (`agy -p --mode plan --json-schema`) producing
+  evidence-backed findings without editing the branch, and **Grokbot (xAI)**
+  black-box tests the deployed staging app. Where a human or Antigravity
+  authors a PR directly (such as governance/docs updates), an independent
+  non-author reviewer (Codex or Mike) audits it. Neither model is the
+  authority: runtime behavior, tests, contracts, architecture, reproduction,
+  and source evidence outrank any model's opinion.
+- **GitHub is the durable store** for PRs, diffs, findings, remediation
+  dispositions, and evidence — never only a terminal scrollback. Live local
+  queue state stays in CHARLIE's `fleet.db` (`docs/FLEET_ARCHITECTURE.md`).
 - **GREEN applies only to the exact reviewed commit.** Any HEAD change makes
   a previous GREEN stale. A broken, interrupted, malformed, timed-out, or
   unavailable review is **never** GREEN.
-- **Maximum three autonomous review/remediation rounds**, then escalate to a
-  human with the unresolved findings.
+- **Maximum three autonomous review/remediation rounds** (default 2 build
+  attempts in `fleet-dispatcher` before faulting to the operator), then
+  escalate to a human with the unresolved findings.
 - **Converged ends the loop.** An exact-head, exact-body verdict with zero
   BLOCKER and zero HIGH is CONVERGED (owner decision 2026-10-18): request no
-  further round, autonomous or post-cap; file each MEDIUM as a follow-up issue,
-  post the `[REVIEW-FOLLOWUPS]` record, and hand the merge to the human. The
-  full loop does not stop on this by itself yet (#4524), so use `--review-only`. Details:
-  `docs/architecture/mira-sdlc-v1.md` §4.3.
+  further round, autonomous or post-cap; file each MEDIUM as a follow-up issue
+  or note, post the `[REVIEW-FOLLOWUPS]` record when applicable, and hand the
+  merge to the human. Details: `docs/architecture/mira-sdlc-v1.md` §4.3.
 - **Fail closed on missing tooling:** if required review tooling is missing,
   broken, unauthorized, malformed, timed out, or unavailable, do not simulate
   the review and do not silently skip it. Preserve the implementation and
   test evidence, then report PARTIAL or BLOCKED naming the exact dependency.
 
-> The 2026-09-07 → 2026-09-13 Claude-reviews-Claude carve-out **expired and was deleted 2026-10-03**
-> (SDLC v1 step 1, drift item D8). The rule above governs unamended; a substitute reviewer is never
-> appointed by a session (#3653 for the history).
+> **History note:** Prior to 2026-12-11, Claude implemented and Codex reviewed
+> read-only via `scripts/adversarial-review-trusted.sh`. On 2026-12-11 Mike
+> retired Claude from the fleet in favor of the three-vendor split above
+> (Codex builds, Antigravity/Gemini reviews read-only, Grokbot tests staging).
+> The core invariant — **independent cross-vendor read-only review, exact-head
+> pinning, CONVERGED finish line, fail-closed on missing tooling, and zero
+> self-review** — remains unchanged.
 
 ## 7. Hard human gates
 
