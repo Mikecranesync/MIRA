@@ -115,6 +115,16 @@ import {
   constructWebhookEvent,
   verifyDCProSession,
 } from "./lib/stripe.js";
+import {
+  claimStripeEvent,
+  markStripeEventDone,
+  releaseStripeEvent,
+} from "./capabilities/stripe-events.js";
+import {
+  applyBillingSignal,
+  billingSignalFromEvent,
+  defaultBillingDeps,
+} from "./capabilities/billing-status.js";
 import { ensureDCProTenant } from "./lib/dc-pro-activation.js";
 import {
   activateHubUserByEmail,
@@ -1342,6 +1352,19 @@ app.post("/api/stripe/webhook", async (c) => {
 
   console.log("[stripe-webhook] Event:", event.type, event.id);
 
+  // Stripe delivers at-least-once. A redelivered event must not re-run
+  // activation (which re-sends the welcome email with a fresh login token).
+  const claim = await claimStripeEvent(event.id, event.type);
+  if (claim === "duplicate") {
+    console.log("[stripe-webhook] Duplicate event ignored:", event.id);
+    return c.json({ received: true, duplicate: true });
+  }
+  if (claim === "in_progress") {
+    // Another delivery of this event is mid-flight; non-2xx makes Stripe retry later.
+    return c.json({ received: false, status: "in_progress" }, 409);
+  }
+
+  try {
   switch (event.type) {
     case "checkout.session.completed": {
       const session = event.data.object;
@@ -1510,11 +1533,17 @@ app.post("/api/stripe/webhook", async (c) => {
       break;
     }
 
-    case "customer.subscription.updated": {
-      const sub = event.data.object;
-      const tenantId = sub.metadata?.tenant_id;
-      if (tenantId && (sub.status === "past_due" || sub.status === "unpaid")) {
-        console.warn("[stripe-webhook] Subscription %s for tenant %s", sub.status, tenantId);
+    // Failed / recovered payments: record billing_status + audit row. Access is
+    // NOT changed here — Stripe's retry schedule is the grace period and its
+    // final `customer.subscription.deleted` below already downgrades the tenant.
+    case "customer.subscription.updated":
+    case "invoice.payment_failed":
+    case "invoice.paid":
+    case "invoice.payment_succeeded": {
+      const signal = billingSignalFromEvent(event);
+      if (signal) {
+        const outcome = await applyBillingSignal(signal, defaultBillingDeps());
+        console.log("[stripe-webhook] Billing status %s:", event.type, outcome);
       }
       break;
     }
@@ -1595,6 +1624,19 @@ app.post("/api/stripe/webhook", async (c) => {
       break;
     }
   }
+
+  } catch (err) {
+    // Give the claim back so Stripe's retry of this event is processed.
+    await releaseStripeEvent(event.id).catch((releaseErr) =>
+      console.error("[stripe-webhook] Failed to release event claim:", releaseErr),
+    );
+    throw err;
+  }
+
+  // Work is done; a ledger hiccup here must not make Stripe resend the event.
+  await markStripeEventDone(event.id).catch((markErr) =>
+    console.error("[stripe-webhook] Failed to mark event done:", markErr),
+  );
 
   // Always return 200 quickly
   return c.json({ received: true });
