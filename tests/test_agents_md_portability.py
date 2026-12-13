@@ -7,11 +7,14 @@ and free of known-false statements. The Codex guard port is in PR #6569.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 AGENTS = REPO / "AGENTS.md"
 RULES = REPO / ".claude" / "rules"
+DEV_GUARDS = REPO / "docs" / "agents" / "dev-guards.md"
+RETIREMENT = REPO / "docs" / "agents" / "claude-retirement.md"
 
 FORBIDDEN = ["Anthropic API", "Codex API", "v3.4.0", "GSDEngine"]
 
@@ -57,3 +60,29 @@ def test_agents_md_keeps_cloud_egress_boundary() -> None:
         "docs/zta/together-governed-cloud-exception.md",
     ):
         assert needle in section, f"hard constraints lost the egress reference: {needle}"
+
+
+def test_force_lease_is_pinned_to_expected_sha() -> None:
+    """A bare --force-with-lease reads the tracking ref at push time (review F10)."""
+    text = DEV_GUARDS.read_text(encoding="utf-8")
+    bare = re.findall(r"--force-with-lease(?!=)", text)
+    assert bare == [], "bare --force-with-lease found; pin it as --force-with-lease=<branch>:<sha>"
+    assert "--force-with-lease=${branch}:${expected}" in text
+
+
+def test_push_scan_covers_outgoing_commits_not_index() -> None:
+    """`gitleaks protect --staged` scans the index only; pushes need the outgoing range (review F9)."""
+    text = DEV_GUARDS.read_text(encoding="utf-8")
+    assert "gitleaks git --log-opts" in text
+    assert "--not --remotes=origin" in text
+    assert "@{u}..HEAD" in text
+
+
+def test_hooks_path_prerequisite_is_stated() -> None:
+    """Fresh clones need core.hooksPath set before the pre-commit hook runs (review F8)."""
+    text = RETIREMENT.read_text(encoding="utf-8")
+    assert "git config core.hooksPath .githooks" in text
+    assert "still run on every commit" not in text
+    agents = _agents_text()
+    assert "still run" not in agents or "core.hooksPath .githooks" in agents
+    assert "git config core.hooksPath .githooks" in agents
