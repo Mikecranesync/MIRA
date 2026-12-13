@@ -1,9 +1,15 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 
-vi.mock("@/lib/db", () => ({ default: { query: vi.fn(), connect: vi.fn() } }));
+type Query = (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>;
+type TestClient = { query: Mock<Query>; release: () => void };
+
+const { queryMock, connectMock } = vi.hoisted(() => ({
+  queryMock: vi.fn<Query>(),
+  connectMock: vi.fn<() => Promise<TestClient>>(),
+}));
+vi.mock("@/lib/db", () => ({ default: { query: queryMock, connect: connectMock } }));
 vi.mock("@/lib/data-schema", () => ({ ensureDataSchema: vi.fn() }));
 
-import pool from "@/lib/db";
 import {
   INVITE_MAGIC_LINK_TTL_MINUTES,
   LOGIN_MAGIC_LINK_TTL_MINUTES,
@@ -14,22 +20,18 @@ import {
   ensureUserAndTenant,
 } from "@/lib/users";
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const queryMock = (pool as any).query as ReturnType<typeof vi.fn>;
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const connectMock = (pool as any).connect as ReturnType<typeof vi.fn>;
-
 function callMatching(pattern: RegExp): { sql: string; params: unknown[] } {
-  const call = queryMock.mock.calls.find((args) => pattern.test(String(args[0])));
+  const call = queryMock.mock.calls.find(([sql]) => pattern.test(sql));
   if (!call) throw new Error(`No query matched ${pattern}`);
-  return { sql: String(call[0]), params: (call[1] as unknown[]) ?? [] };
+  const [sql, params = []] = call;
+  return { sql, params };
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
   queryMock.mockResolvedValue({ rows: [] });
   connectMock.mockResolvedValue({
-    query: vi.fn().mockResolvedValue({ rows: [] }),
+    query: vi.fn<Query>().mockResolvedValue({ rows: [] }),
     release: vi.fn(),
   });
 });
@@ -56,7 +58,7 @@ describe("pilot invite and trial window persistence (#4362)", () => {
   });
 
   it("creates the buyer trial for the full 30-day window", async () => {
-    const clientQuery = vi.fn(async (sql: string) => {
+    const clientQuery = vi.fn<Query>(async (sql) => {
       if (/INSERT INTO hub_tenants/.test(sql)) {
         return { rows: [{ id: "tenant-1" }] };
       }
@@ -78,7 +80,7 @@ describe("pilot invite and trial window persistence (#4362)", () => {
       email: "buyer@example.com",
     });
 
-    const insert = clientQuery.mock.calls.find((args) => /INSERT INTO hub_users/.test(String(args[0])));
+    const insert = clientQuery.mock.calls.find(([sql]) => /INSERT INTO hub_users/.test(sql));
     expect(insert).toBeTruthy();
     expect(String(insert?.[0])).toMatch(/\$6::int \* INTERVAL '1 day'/);
     expect(insert?.[1]).toEqual([

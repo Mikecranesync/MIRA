@@ -19,7 +19,7 @@
  * per job, the short id and the event seq as of the window's end
  * (`report.jobSnapshots`) — so an export can be matched to an exact state.
  */
-import { useCallback, useEffect, useState, type CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import type { ShiftReport, ShiftReportJobSnapshot } from "@/capabilities/living-sheet/shift-report";
 import { apiGetShiftReport } from "./living-sheet-client";
 import { PRINT_PORTAL_CLASS, PRINT_PORTAL_CSS, PrintPortal } from "./print-portal";
@@ -146,26 +146,22 @@ export function LivingSheetShiftReport({ onClose }: LivingSheetShiftReportProps)
   // does not drift between an on-screen look and the printed/saved PDF.
   const [exportedAt] = useState(() => new Date().toISOString());
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await apiGetShiftReport(reportWindow);
+  useEffect(() => {
+    let active = true;
+    void apiGetShiftReport(reportWindow).then((res) => {
+      if (!active) return;
       if (!res.ok) {
         setError(res.body.message ?? "The shift report could not be loaded.");
         return;
       }
       setReport(res.body.report ?? null);
-    } catch {
-      setError("No reply from the server.");
-    } finally {
-      setLoading(false);
-    }
+    }).catch(() => {
+      if (active) setError("No reply from the server.");
+    }).finally(() => {
+      if (active) setLoading(false);
+    });
+    return () => { active = false; };
   }, [reportWindow]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
 
   return (
     <section role="dialog" aria-label="Shift report" style={LAYER_STYLE} data-testid="shift-report-layer">

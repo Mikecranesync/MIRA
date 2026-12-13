@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Client } from "pg";
 
 vi.mock("@/lib/demo-auth", () => ({ sessionOrDemo: vi.fn() }));
 vi.mock("@/lib/tenant-context", () => ({ withTenantContext: vi.fn() }));
@@ -27,13 +28,14 @@ function req(question = "What fails when this conveyor stops?") {
 }
 
 function mockClient(rowsBySql: Array<{ match: string; rows: Array<Record<string, unknown>> }>, calls: string[]) {
-  return {
+  return Object.assign(new Client(), {
     query: vi.fn(async (sql: string) => {
       calls.push(sql);
       const hit = rowsBySql.find((entry) => sql.includes(entry.match));
       return { rows: hit?.rows ?? [] };
     }),
-  };
+    release: vi.fn(),
+  });
 }
 
 describe("POST /api/mira/ask approved-context gate", () => {
@@ -41,8 +43,15 @@ describe("POST /api/mira/ask approved-context gate", () => {
 
   beforeEach(() => {
     process.env = { ...oldEnv, NEON_DATABASE_URL: "postgres://test", MIRA_ENFORCE_APPROVED_ASK: "true" };
-    vi.mocked(sessionOrDemo).mockResolvedValue({ tenantId, userId: "user-1" });
-    vi.mocked(cascadeComplete).mockResolvedValue({ content: "answer", provider: "mock", latencyMs: 1 });
+    vi.mocked(sessionOrDemo).mockResolvedValue({
+      tenantId,
+      userId: "user-1",
+      email: "technician@example.com",
+      status: "trial",
+      trialExpiresAt: null,
+      isDemo: false,
+    });
+    vi.mocked(cascadeComplete).mockResolvedValue({ content: "answer", provider: "mock", durationMs: 1 });
   });
 
   afterEach(() => {

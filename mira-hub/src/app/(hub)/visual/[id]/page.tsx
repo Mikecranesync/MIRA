@@ -65,7 +65,6 @@ export default function VisualSessionPage({
   const [evidence, setEvidence] = useState<EvidenceRow[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const selectedIdRef = useRef<string | null>(null);
-  selectedIdRef.current = selectedId;
   // Regions are stored WITH the evidence id they belong to, so a slow
   // response for evidence A can never seed the viewer while evidence B is
   // selected (out-of-order guard), and switching evidence immediately clears
@@ -86,63 +85,75 @@ export default function VisualSessionPage({
     [evidence, selectedId],
   );
 
-  const loadSession = useCallback(async () => {
-    const res = await fetch(`${API_BASE}/api/visual/sessions/${sessionId}/`, {
-      cache: "no-store",
-    });
-    if (res.status === 404) {
-      setNotFound(true);
-      return;
-    }
-    if (res.ok) {
-      const body = (await res.json()) as { session: SessionRow };
-      setSession(body.session);
-    }
-  }, [sessionId]);
+  const selectEvidence = useCallback((evidenceId: string) => {
+    if (selectedIdRef.current === evidenceId) return;
+    selectedIdRef.current = evidenceId;
+    setSelectedId(evidenceId);
+    setRegionsFor(null);
+    setRegions([]);
+    setSavedClientIds(new Set());
+    setAnnotations([]);
+  }, []);
 
-  const loadEvidence = useCallback(async () => {
-    const res = await fetch(`${API_BASE}/api/visual/sessions/${sessionId}/evidence/`, {
+  const loadEvidence = useCallback((signal?: AbortSignal) =>
+    fetch(`${API_BASE}/api/visual/sessions/${sessionId}/evidence/`, {
       cache: "no-store",
-    });
-    if (!res.ok) return;
-    const body = (await res.json()) as { evidence: EvidenceRow[] };
-    const items = (body.evidence ?? []).filter((e) => e.has_content);
-    setEvidence(items);
-    setSelectedId((cur) => cur ?? items[0]?.evidence_id ?? null);
-  }, [sessionId]);
+      signal,
+    }).then(async (res) => {
+      if (!res.ok) return;
+      const body = (await res.json()) as { evidence: EvidenceRow[] };
+      if (signal?.aborted) return;
+      const items = (body.evidence ?? []).filter((e) => e.has_content);
+      setEvidence(items);
+      if (selectedIdRef.current === null && items[0]) selectEvidence(items[0].evidence_id);
+    }), [sessionId, selectEvidence]);
 
-  const loadRegions = useCallback(async (evidenceId: string) => {
-    const res = await fetch(`${API_BASE}/api/visual/evidence/${evidenceId}/regions/`, {
+  const loadRegions = useCallback((evidenceId: string, signal?: AbortSignal) =>
+    fetch(`${API_BASE}/api/visual/evidence/${evidenceId}/regions/`, {
       cache: "no-store",
-    }).catch(() => null);
-    if (!res || !res.ok) {
-      setError("Could not refresh regions — reload the page before saving again.");
-      return false;
-    }
-    const body = (await res.json()) as { regions: RegionRow[] };
-    // Out-of-order guard: only apply if this evidence is still the one shown.
-    if (selectedIdRef.current === evidenceId) {
+      signal,
+    }).catch(() => null).then(async (res) => {
+      if (signal?.aborted || selectedIdRef.current !== evidenceId) return false;
+      if (!res || !res.ok) {
+        setError("Could not refresh regions — reload the page before saving again.");
+        return false;
+      }
+      const body = (await res.json()) as { regions: RegionRow[] };
+      // The evidence may have changed while the body was being read.
+      if (signal?.aborted || selectedIdRef.current !== evidenceId) return false;
       setRegionsFor(evidenceId);
       setRegions(body.regions ?? []);
       setSavedClientIds(new Set());
       setViewerEpoch((n) => n + 1); // remount the viewer with the fresh seed
-    }
-    return true;
-  }, []);
+      return true;
+    }), []);
 
   useEffect(() => {
-    void loadSession();
-    void loadEvidence();
-  }, [loadSession, loadEvidence]);
+    const controller = new AbortController();
+    void fetch(`${API_BASE}/api/visual/sessions/${sessionId}/`, {
+      cache: "no-store",
+      signal: controller.signal,
+    }).then(async (res) => {
+      if (res.status === 404 && !controller.signal.aborted) setNotFound(true);
+      if (!res.ok) return;
+      const body = (await res.json()) as { session: SessionRow };
+      if (!controller.signal.aborted) setSession(body.session);
+    }).catch(() => {
+      // A session title is optional. Its evidence can still load separately.
+    });
+    void loadEvidence(controller.signal).catch(() => {
+      // The evidence rail remains empty when the initial GET cannot be read.
+    });
+    return () => controller.abort();
+  }, [sessionId, loadEvidence]);
 
   useEffect(() => {
-    // Clear the previous evidence's seed immediately — never render evidence
-    // A's regions over evidence B while the fetch is in flight.
-    setRegionsFor(null);
-    setRegions([]);
-    setSavedClientIds(new Set());
-    setViewerEpoch((n) => n + 1);
-    if (selectedId) void loadRegions(selectedId);
+    if (!selectedId) return;
+    const controller = new AbortController();
+    void loadRegions(selectedId, controller.signal).catch(() => {
+      if (!controller.signal.aborted) setError("Could not refresh regions — reload the page before saving again.");
+    });
+    return () => controller.abort();
   }, [selectedId, loadRegions]);
 
   const handleAnnotationsChange = useCallback((next: Annotation[]) => {
@@ -170,7 +181,7 @@ export default function VisualSessionPage({
       }
       const body = (await res.json()) as { evidence: EvidenceRow };
       await loadEvidence();
-      setSelectedId(body.evidence.evidence_id);
+      selectEvidence(body.evidence.evidence_id);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Upload failed.");
     } finally {
@@ -197,7 +208,9 @@ export default function VisualSessionPage({
         // Mark THIS annotation persisted the moment its POST succeeds — a
         // later failure (or a failed list refresh) must never let a retry
         // re-POST it into the append-only ledger.
-        setSavedClientIds((prev) => new Set(prev).add(a.id));
+        if (selectedIdRef.current === selectedId) {
+          setSavedClientIds((prev) => new Set(prev).add(a.id));
+        }
       }
       await loadRegions(selectedId);
     } catch (err) {
@@ -294,7 +307,7 @@ export default function VisualSessionPage({
               <li key={e.evidence_id}>
                 <button
                   type="button"
-                  onClick={() => setSelectedId(e.evidence_id)}
+                  onClick={() => selectEvidence(e.evidence_id)}
                   aria-pressed={e.evidence_id === selectedId}
                   style={{
                     width: "100%",

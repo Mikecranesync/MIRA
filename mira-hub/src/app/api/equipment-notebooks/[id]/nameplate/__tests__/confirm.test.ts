@@ -90,7 +90,7 @@ import {
 } from "@/lib/equipment-notebooks";
 import { getFile, parkOrReuseFile, linkFileToUpload, attachFileToTargets, claimIngest, releaseIngestClaim } from "@/lib/workspace-files";
 import { ingestTextToNode, ingestPdfToNode, deleteOrphanNodeIngest, NoExtractableTextError } from "@/lib/node-knowledge-ingest";
-import { discoverManual } from "@/lib/manual-discovery";
+import { discoverManual, type DiscoveryResult } from "@/lib/manual-discovery";
 import { safeDownloadPdf } from "@/lib/safe-download";
 import { promoteVisualObservations, correctVisualObservations } from "@/lib/visual-evidence-context";
 
@@ -159,7 +159,7 @@ const baseBody = {
 };
 
 /** Discovery that returns an auto-importable OEM PDF. */
-function importableDiscovery() {
+function importableDiscovery(): DiscoveryResult {
   return {
     serviceAvailable: true,
     found: true,
@@ -169,17 +169,9 @@ function importableDiscovery() {
     oemHost: true,
     trustedDistributorHost: false,
     reason: "validated OEM PDF",
+    oemRequestUrl: null,
+    quotaExceeded: false,
   };
-}
-
-/**
- * #4160 S6 — the full `DiscoveryResult` shape (`importableDiscovery()` predates
- * `oemRequestUrl`/`quotaExceeded`, same pre-existing gap the S4 test above
- * works around with its own literal). Used only by new S6 tests so they add
- * no tsc error beyond this file's pre-existing baseline.
- */
-function importableDiscoveryTyped() {
-  return { ...importableDiscovery(), oemRequestUrl: null, quotaExceeded: false };
 }
 
 function pdfDownload() {
@@ -310,6 +302,8 @@ describe("the confirmed nameplate becomes a citable source", () => {
       oemHost: false,
       trustedDistributorHost: false,
       reason: "no official manual found",
+      oemRequestUrl: null,
+      quotaExceeded: false,
     });
 
     const res = await POST(makeReq(baseBody), makeParams(NOTEBOOK_ID));
@@ -351,6 +345,8 @@ describe("the confirmed nameplate becomes a citable source", () => {
       oemHost: false,
       trustedDistributorHost: false,
       reason: "search service unavailable",
+      oemRequestUrl: null,
+      quotaExceeded: false,
     });
     await POST(makeReq(baseBody), makeParams(NOTEBOOK_ID));
     await POST(makeReq(baseBody), makeParams(NOTEBOOK_ID));
@@ -378,6 +374,8 @@ describe("discovery terminal states", () => {
       oemHost: false,
       trustedDistributorHost: false,
       reason: "search service unavailable",
+      oemRequestUrl: null,
+      quotaExceeded: false,
     });
     const res = await POST(makeReq(baseBody), makeParams(NOTEBOOK_ID));
     expect(res.status).toBe(200);
@@ -402,6 +400,8 @@ describe("discovery terminal states", () => {
       oemHost: false,
       trustedDistributorHost: false,
       reason: "no official manual found",
+      oemRequestUrl: null,
+      quotaExceeded: false,
     });
     const res = await POST(makeReq(baseBody), makeParams(NOTEBOOK_ID));
     expect((await res.json()).status).toBe("no_manual_found");
@@ -543,7 +543,7 @@ describe("manual import: candidate until the document proves itself", () => {
 
   describe("either identity basis requires discovered source review", () => {
     it("a candidate identity and validated discovery still persist a disabled candidate", async () => {
-      vi.mocked(discoverManual).mockResolvedValue(importableDiscoveryTyped());
+      vi.mocked(discoverManual).mockResolvedValue(importableDiscovery());
       vi.mocked(safeDownloadPdf).mockResolvedValue(pdfDownload());
       provingText();
       const writeSourceState = vi.fn(async () => ({ matchState: "candidate", enabledByDefault: false }));
@@ -559,7 +559,7 @@ describe("manual import: candidate until the document proves itself", () => {
     });
 
     it("a confirmed identity and the same discovery still persist a disabled source", async () => {
-      vi.mocked(discoverManual).mockResolvedValue(importableDiscoveryTyped());
+      vi.mocked(discoverManual).mockResolvedValue(importableDiscovery());
       vi.mocked(safeDownloadPdf).mockResolvedValue(pdfDownload());
       provingText();
       const writeSourceState = vi.fn(async () => ({ matchState: "candidate", enabledByDefault: false }));
@@ -570,7 +570,7 @@ describe("manual import: candidate until the document proves itself", () => {
     });
 
     it("an unproven document (candidate verdict) stays candidate either way, and still stamps candidateApplicability='candidate' for basis='candidate'", async () => {
-      vi.mocked(discoverManual).mockResolvedValue(importableDiscoveryTyped());
+      vi.mocked(discoverManual).mockResolvedValue(importableDiscovery());
       vi.mocked(safeDownloadPdf).mockResolvedValue(pdfDownload());
       stubManualChunks([{ content: "SEW MOVITRAC B operating instructions", page: 1 }]);
       const writeSourceState = vi.fn(async () => ({ matchState: "candidate", enabledByDefault: false }));
@@ -582,7 +582,7 @@ describe("manual import: candidate until the document proves itself", () => {
     });
 
     it("R4: a candidate-basis identity with no catalogNumber reaches discoverManual as manufacturer + model only", async () => {
-      vi.mocked(discoverManual).mockResolvedValue(importableDiscoveryTyped());
+      vi.mocked(discoverManual).mockResolvedValue(importableDiscovery());
       vi.mocked(safeDownloadPdf).mockResolvedValue(pdfDownload());
       provingText();
       const noCatalog = { ...acquireInput, identity: { manufacturer: "SMC", model: "SS5Y3-DUW01302", catalogNumber: undefined }, basis: "candidate" as const };
@@ -595,7 +595,7 @@ describe("manual import: candidate until the document proves itself", () => {
 
   describe("Codex r1 F3 (#4172) — identity confirmation cannot promote discovered manuals", () => {
     it("keeps an independently OEM-hosted unvalidated result as a review candidate", async () => {
-      vi.mocked(discoverManual).mockResolvedValue({ ...importableDiscoveryTyped(), validated: false });
+      vi.mocked(discoverManual).mockResolvedValue({ ...importableDiscovery(), validated: false });
       vi.mocked(safeDownloadPdf).mockResolvedValue(pdfDownload());
       provingText();
       const writeSourceState = vi.fn(async () => ({ matchState: "candidate", enabledByDefault: false }));
@@ -612,7 +612,7 @@ describe("manual import: candidate until the document proves itself", () => {
     });
 
     it("validated discovery also remains ineligible for promotion on identity confirmation", async () => {
-      vi.mocked(discoverManual).mockResolvedValue(importableDiscoveryTyped());
+      vi.mocked(discoverManual).mockResolvedValue(importableDiscovery());
       vi.mocked(safeDownloadPdf).mockResolvedValue(pdfDownload());
       provingText();
       const writeSourceState = vi.fn(async () => ({ matchState: "candidate", enabledByDefault: false }));
@@ -630,7 +630,7 @@ describe("manual import: candidate until the document proves itself", () => {
   // already had as verified and the technician switched off keeps its own
   // state and evidence (upsert preserves them), so confirming cannot enable it.
   it("Codex post-cap 5 F10: a re-found source persisted verified+disabled never reports promotes_on_confirm", async () => {
-    vi.mocked(discoverManual).mockResolvedValue(importableDiscoveryTyped());
+    vi.mocked(discoverManual).mockResolvedValue(importableDiscovery());
     vi.mocked(safeDownloadPdf).mockResolvedValue(pdfDownload());
     provingText();
     const writeSourceState = vi.fn(async () => ({ matchState: "verified", enabledByDefault: false }));
@@ -1071,6 +1071,8 @@ describe("atomic, idempotent materialization (Codex P1, 2026-08-16)", () => {
     vi.mocked(discoverManual).mockResolvedValue({
       serviceAvailable: false, found: false, candidate: null, validated: false,
       isDirectPdf: false, oemHost: false, trustedDistributorHost: false, reason: "unavailable",
+      oemRequestUrl: null,
+      quotaExceeded: false,
     });
     const res = await POST(makeReq(baseBody), makeParams(NOTEBOOK_ID));
     const body = await res.json();
@@ -1111,6 +1113,8 @@ describe("atomic, idempotent materialization (Codex P1, 2026-08-16)", () => {
     vi.mocked(discoverManual).mockResolvedValue({
       serviceAvailable: false, found: false, candidate: null, validated: false,
       isDirectPdf: false, oemHost: false, trustedDistributorHost: false, reason: "unavailable",
+      oemRequestUrl: null,
+      quotaExceeded: false,
     });
     const res = await POST(makeReq(baseBody), makeParams(NOTEBOOK_ID));
     const body = await res.json();

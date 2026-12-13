@@ -11,7 +11,7 @@
  * Before mount (SSR / renderToStaticMarkup) the children render inline, so
  * static tests still see them.
  */
-import { useEffect, useState, type ReactNode } from "react";
+import { useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 export const PRINT_PORTAL_CLASS = "fl-print-portal";
@@ -27,9 +27,11 @@ export const PRINT_PORTAL_CSS = `
 }
 `;
 
+const subscribeToBody = () => () => {};
+const browserBody = () => document.body;
+const serverBody = () => null;
+
 export function PrintPortal({ children }: { children: ReactNode }) {
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => setMounted(true), []);
-  if (!mounted || typeof document === "undefined") return <>{children}</>;
-  return createPortal(children, document.body);
+  const body = useSyncExternalStore(subscribeToBody, browserBody, serverBody);
+  return body ? createPortal(children, body) : <>{children}</>;
 }

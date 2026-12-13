@@ -9,6 +9,7 @@
 //   2. insertDrivePackSuggestion(tenantId, suggestion) — insert + idempotency
 //      (dedup on registry_manual_id + pdf_sha256), asserted via a mock client.
 
+import type { PoolClient } from "pg";
 import { describe, it, expect, vi } from "vitest";
 import {
   candidateToSuggestion,
@@ -113,7 +114,7 @@ describe("insertDrivePackSuggestion", () => {
       }),
     };
     vi.mocked(withTenantContext).mockImplementation(
-      async (_tid: string, fn: (c: unknown) => unknown) => fn(client),
+      async (_tenantId, callback) => callback(client as unknown as PoolClient),
     );
     return { client, calls };
   }

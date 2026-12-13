@@ -119,9 +119,16 @@ export default function VisualWorkspace({
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const imageRef = useRef<HTMLImageElement | null>(null);
-  const [imageReady, setImageReady] = useState(false);
-  const [imageError, setImageError] = useState(false);
+  const [imageLoad, setImageLoad] = useState<{
+    src: string;
+    image: HTMLImageElement | null;
+    failed: boolean;
+  }>(() => ({ src: imageSrc, image: null, failed: false }));
+  if (imageLoad.src !== imageSrc) {
+    setImageLoad({ src: imageSrc, image: null, failed: false });
+  }
+  const image = imageLoad.src === imageSrc ? imageLoad.image : null;
+  const imageError = imageLoad.src === imageSrc && imageLoad.failed;
   const panLast = useRef<ScreenPoint | null>(null);
 
   const imageSize = useMemo<Size>(
@@ -138,20 +145,10 @@ export default function VisualWorkspace({
   // A failed load (broken/404 evidence URL) is handled gracefully — the canvas
   // stays usable for annotation and a muted notice is shown — never a crash.
   useEffect(() => {
-    setImageReady(false);
-    setImageError(false);
-    imageRef.current = null;
-    if (typeof window === "undefined") return;
     const img = new window.Image();
     img.decoding = "async";
-    img.onload = () => {
-      imageRef.current = img;
-      setImageReady(true);
-    };
-    img.onerror = () => {
-      imageRef.current = null;
-      setImageError(true);
-    };
+    img.onload = () => setImageLoad({ src: imageSrc, image: img, failed: false });
+    img.onerror = () => setImageLoad({ src: imageSrc, image: null, failed: true });
     img.src = imageSrc;
     return () => {
       img.onload = null;
@@ -190,9 +187,9 @@ export default function VisualWorkspace({
     const muted = token(container, "--foreground-subtle", "#94A3B8");
 
     // Image.
-    if (imageRef.current) {
+    if (image) {
       const r = imageScreenRect(containerSize, imageSize, viewport);
-      ctx.drawImage(imageRef.current, r.x, r.y, r.width, r.height);
+      ctx.drawImage(image, r.x, r.y, r.width, r.height);
     }
 
     const toScreen = (nx: number, ny: number) =>
@@ -248,7 +245,7 @@ export default function VisualWorkspace({
       }
       ctx.restore();
     }
-  }, [containerSize, imageSize, viewport, state.annotations, state.draft, imageReady]);
+  }, [containerSize, imageSize, viewport, state.annotations, state.draft, image]);
 
   const toNorm = useCallback(
     (e: { clientX: number; clientY: number }) => {

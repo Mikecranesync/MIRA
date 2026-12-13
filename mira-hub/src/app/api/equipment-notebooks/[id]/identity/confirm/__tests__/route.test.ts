@@ -31,7 +31,7 @@ const acqMock = vi.hoisted(() => ({
   acquisitionEnabled: vi.fn(() => true),
   startManualAcquisition: vi.fn(async () => true),
   readAcquisition: vi.fn(async () => null as unknown),
-  confirmNotebookIdentity: vi.fn(async () => ({ ok: true }) as unknown),
+  confirmNotebookIdentity: vi.fn<typeof confirmNotebookIdentity>(async () => ({ ok: true })),
 }));
 vi.mock("@/capabilities/notebook-manual-acquisition", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/capabilities/notebook-manual-acquisition")>();
@@ -53,7 +53,7 @@ import { sessionOr401 } from "@/lib/session";
 import { getNotebook, listSources } from "@/lib/equipment-notebooks";
 // The real exported contract — proves the confirm route's key input shape
 // matches the candidate-basis search's own key exactly (not re-implemented).
-import { acquisitionKey } from "@/capabilities/notebook-manual-acquisition";
+import { acquisitionKey, type confirmNotebookIdentity } from "@/capabilities/notebook-manual-acquisition";
 
 const NB = "11111111-2222-3333-4444-555555555555";
 const TENANT = "00000000-0000-0000-0000-0000000000d1";
@@ -512,11 +512,7 @@ describe("POST identity/confirm", () => {
 
   it("writes an identity whose acquisitionKey matches the candidate-basis search's own key exactly (migration 104's promotion predicate)", async () => {
     await POST(req({ manufacturer: "SMC", model: "SS5Y3-DUW01302" }), params);
-    const written = acqMock.confirmNotebookIdentity.mock.calls[0][2] as {
-      manufacturer: string;
-      model: string;
-      catalogNumber: string;
-    };
+    const [, , written] = acqMock.confirmNotebookIdentity.mock.calls[0];
     const confirmedKey = acquisitionKey({
       identityStatus: "user_confirmed",
       manufacturer: written.manufacturer,

@@ -677,11 +677,11 @@ describe("POST /api/assets/[id]/chat", () => {
     vi.mocked(buildGraphContext).mockResolvedValue("");
     vi.mocked(retrieveManualChunks).mockResolvedValue([]);
 
-    let sentBody: Record<string, unknown> | null = null;
+    const driveRequest: { body?: unknown } = {};
     fetchSpy.mockImplementation(async (url: string | URL, init?: RequestInit) => {
       const u = typeof url === "string" ? url : url.toString();
       if (u.includes("/drive-pack/ask")) {
-        sentBody = JSON.parse(String(init?.body ?? "{}"));
+        driveRequest.body = JSON.parse(String(init?.body ?? "{}"));
         return new Response(
           JSON.stringify({
             matched: true,
@@ -709,9 +709,10 @@ describe("POST /api/assets/[id]/chat", () => {
     const res = await POST(makeReq(userMsg("what does CE10 mean?")), makeParams(VALID_UUID));
 
     // The asset's manufacturer + model_number are sent as the `drive` fallback.
-    expect(sentBody).not.toBeNull();
-    expect((sentBody as Record<string, unknown>).question).toBe("what does CE10 mean?");
-    expect((sentBody as Record<string, unknown>).drive).toBe("FactoryLM M100");
+    expect(driveRequest.body).toMatchObject({
+      question: "what does CE10 mean?",
+      drive: "FactoryLM M100",
+    });
     // And the pack answer short-circuits the cascade.
     expect(res.headers.get("X-Drive-Pack")).toBe("durapulse_gs10");
     await drain(res);

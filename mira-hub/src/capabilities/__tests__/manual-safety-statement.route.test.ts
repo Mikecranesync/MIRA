@@ -99,7 +99,12 @@ function stubProvider(answer: string) {
   );
 }
 
-type Recorded = { evidence: unknown[]; answerStatus: string };
+type Recorded = {
+  evidence: unknown[];
+  answerStatus: string;
+  answerText: string | null;
+  basis: string | null;
+};
 function recorded(): Recorded {
   const calls = domainMock.recordTurn.mock.calls as unknown as Array<[string, string, Recorded]>;
   expect(calls).toHaveLength(1);

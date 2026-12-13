@@ -224,7 +224,13 @@ export function BenchComponents({
   );
 
   // The navigator never writes a selection: it opens the checklist on what it found.
-  const consumedFocus = useRef(new Set<number>());
+  const [consumedFocusTokens, setConsumedFocusTokens] = useState<ReadonlySet<number>>(() => new Set());
+  const consumedFocus = useRef(consumedFocusTokens);
+  const consumeFocus = useCallback((token: number) => {
+    const next = new Set(consumedFocus.current).add(token);
+    consumedFocus.current = next;
+    setConsumedFocusTokens(next);
+  }, []);
   // One fresh read per hand-off before a component is called missing or the read failed (#5625 r3 F13, r4 F16).
   const reread = useRef(new Map<number, "pending" | "done">());
   const [rereadDone, setRereadDone] = useState(0);
@@ -242,7 +248,7 @@ export function BenchComponents({
       });
       return;
     }
-    consumedFocus.current.add(focus.token);
+    consumeFocus(focus.token);
     if (step === "show") {
       setFocused(focus.componentId);
       setShown((n) => n + 1);
@@ -257,12 +263,12 @@ export function BenchComponents({
         : "The component list isn't available here, so the component wasn't shown. Nothing was changed.";
     setMessage(text);
     onFocusDone?.(focus.token, { ok: false, message: text });
-  }, [focus, bench, available, readFailed, onFocusDone, load, rereadDone, card]);
+  }, [focus, bench, available, readFailed, onFocusDone, load, rereadDone, card, consumeFocus]);
   // Close is the technician saying they're done: a hand-off still waiting on an open label editor is
   // dropped, not replayed once the editor goes away (#5637). Save and the editor's Cancel keep it.
   const closeChecklist = useCallback(() => {
     if (focus && !consumedFocus.current.has(focus.token)) {
-      consumedFocus.current.add(focus.token);
+      consumeFocus(focus.token);
       onFocusDone?.(focus.token, { ok: true });
     }
     setOpen(false);
@@ -270,7 +276,7 @@ export function BenchComponents({
     setFocused(null);
     serialSave.current += 1;
     setSerialNotice(null);
-  }, [focus, onFocusDone]);
+  }, [focus, onFocusDone, consumeFocus]);
   // The pill closes the sheet as well as opening it. Closing it ends a repeated-serial warning as Close
   // does, shown or still on its way; everything else about the sheet is left as it was.
   const togglePanel = useCallback(() => {
@@ -469,7 +475,7 @@ export function BenchComponents({
             />
           )}
 
-          {card && focus && !consumedFocus.current.has(focus.token) && (
+          {card && focus && !consumedFocusTokens.has(focus.token) && (
             <p role="status" data-testid="bench-focus-waiting">
               {`${bench?.components.find((c) => c.id === focus.componentId)?.label ?? "The component you found"} will be shown when you finish this label.`}
             </p>
