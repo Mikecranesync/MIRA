@@ -274,7 +274,7 @@ ${renderSharedHeader()}
 </div></section>
 </main>
 ${renderSharedFooter()}
-<script src="/factorylm-next-assets/site.js?v=efe0d8b6e49d" defer></script>
+<script src="/factorylm-next-assets/site.js?v=b218ca6f9825" defer></script>
 </body>
 </html>`;
 }
@@ -418,7 +418,7 @@ ${renderSharedHeader()}
 </div></section>
 </main>
 ${renderSharedFooter()}
-<script src="/factorylm-next-assets/site.js?v=efe0d8b6e49d" defer></script>
+<script src="/factorylm-next-assets/site.js?v=b218ca6f9825" defer></script>
 </body>
 </html>`;
 }

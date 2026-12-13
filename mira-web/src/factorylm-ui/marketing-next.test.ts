@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
+import { runInNewContext } from "node:vm";
 import { Hono } from "hono";
 import { createFactorylmMarketingRouter, INDEXNOW_KEY } from "./marketing-next";
 
@@ -148,6 +149,7 @@ describe("next FactoryLM public adapter", () => {
       expect(response.headers.get("content-type")).toContain("text/plain");
       expect(text).toContain("Free for individual technicians");
       expect(text).toContain("https://app.factorylm.com/signup/");
+      expect(text).toContain("https://www.youtube.com/@FactoryLM_AI");
       expect(text).not.toContain("factorylm.com/cmms");
     }
     process.env.FACTORYLM_MARKETING_NEXT = "false";
@@ -371,4 +373,76 @@ test("marketing landing includes three responsive proof-video slots without play
     expect(html).toContain('data-proof-video="' + key + '"');
     expect(html).toContain("<figcaption>" + title + "</figcaption>");
   }
+});
+
+test("site.js propagates sanitized UTM params to Hub signup/login and /demo links across session navigation", async () => {
+  process.env.FACTORYLM_MARKETING_NEXT = "true";
+  const js = await (await app().request("/factorylm-next-assets/site.js")).text();
+
+  const makeLink = (href: string) => {
+    const attrs: Record<string, string> = { href };
+    return {
+      getAttribute: (k: string) => attrs[k] ?? null,
+      setAttribute: (k: string, v: string) => { attrs[k] = v; },
+      hrefOf: () => attrs.href,
+    };
+  };
+
+  const store = new Map<string, string>();
+  const runPage = (search: string, links: ReturnType<typeof makeLink>[]) => {
+    const win: Record<string, unknown> = {
+      location: { origin: "https://factorylm.com", search },
+      innerWidth: 1280,
+      addEventListener: () => {},
+    };
+    const sandbox: Record<string, unknown> = {
+      window: win,
+      URL,
+      URLSearchParams,
+      sessionStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => { store.set(k, v); },
+      },
+      document: {
+        querySelector: () => null,
+        getElementById: () => null,
+        querySelectorAll: (sel: string) => (sel === "a[href]" ? links : []),
+        addEventListener: () => {},
+      },
+    };
+    runInNewContext(js, sandbox);
+  };
+
+  // Landing on a guide page with UTMs + one invalid/PII param
+  const firstPageLinks = [
+    makeLink("https://app.factorylm.com/signup/"),
+    makeLink("https://app.factorylm.com/signup/?utm_source=explicit"),
+    makeLink("/demo?intent=pilot"),
+    makeLink("https://example.com/unrelated"),
+    makeLink("mailto:mike@factorylm.com"),
+  ];
+  runPage(
+    "?utm_source=youtube&utm_medium=video&utm_campaign=camp-2026-12-13-001&utm_term=bad%20email@foo.com",
+    firstPageLinks,
+  );
+  expect(firstPageLinks[0].hrefOf()).toBe(
+    "https://app.factorylm.com/signup/?utm_source=youtube&utm_medium=video&utm_campaign=camp-2026-12-13-001",
+  );
+  // Explicit utm_source is preserved while missing utm_medium/utm_campaign are appended
+  expect(firstPageLinks[1].hrefOf()).toBe(
+    "https://app.factorylm.com/signup/?utm_source=explicit&utm_medium=video&utm_campaign=camp-2026-12-13-001",
+  );
+  expect(firstPageLinks[2].hrefOf()).toBe(
+    "/demo?intent=pilot&utm_source=youtube&utm_medium=video&utm_campaign=camp-2026-12-13-001",
+  );
+  // Unrelated external link and mailto stay untouched
+  expect(firstPageLinks[3].hrefOf()).toBe("https://example.com/unrelated");
+  expect(firstPageLinks[4].hrefOf()).toBe("mailto:mike@factorylm.com");
+
+  // Navigating to a second internal page without query string still forwards session UTMs
+  const secondPageLinks = [makeLink("https://app-staging.factorylm.com/signup/")];
+  runPage("", secondPageLinks);
+  expect(secondPageLinks[0].hrefOf()).toBe(
+    "https://app-staging.factorylm.com/signup/?utm_source=youtube&utm_medium=video&utm_campaign=camp-2026-12-13-001",
+  );
 });
