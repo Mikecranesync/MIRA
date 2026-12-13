@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate clean-room SEO/GEO EquipmentGuide JSON from mira_offline_packs.db.
 
-Reads the canonical ALLDATA OEM pack SQLite database in strict read-only URI
+Reads the canonical FactoryLM OEM pack SQLite database in strict read-only URI
 mode (``?mode=ro``), applies anti-thin-content and canonical-slug deduplication
 gates, strips all verbatim OEM prose (``pack_items.excerpt`` is never read),
 and emits ``mira-web/src/factorylm-ui/pack-equipment-guides.generated.json``
