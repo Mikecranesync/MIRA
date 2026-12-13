@@ -8,13 +8,10 @@ governs discovery. The *customer-shipped surface* has a stricter rule:
 **no customer-shipped MIRA module ever opens a Modbus / EtherNet/IP / OPC-UA
 socket to the plant.** Customer-side PLC reads go through Ignition (or the
 future Sparkplug subscriber in `mira-connect`); customer-side PLC writes do
-not exist. The two scripts that *do* write — `plc/live_monitor.py` (GS10 F/R/S/X
-commands) and `plc/live-plc-bridge/bridge.py` (direct Modbus TCP poll from a
-MIRA-named container) — are **bench/developer tools only**. They carry
-prominent BENCH-ONLY headers, never appear in a customer-facing
-docker-compose, and never get referenced from any path that ships in the
-Ignition Module. See `docs/mira-ignition-secure-architecture.md` §8
-anti-patterns #1, #4, and #6.
+not exist. The bench tools listed below write to the PLC or poll it directly.
+They belong on the development bench. Keep them out of customer-facing
+Compose files and Ignition Module packages. See
+`docs/mira-ignition-secure-architecture.md` §8 anti-patterns #1, #4, and #6.
 
 ## Carve-out: the customer-run Drive Commander desktop (ADR-0025)
 
@@ -87,10 +84,9 @@ without ever issuing a write.
 - Sending a control/command word, fault reset, or run/stop.
 - BACnet WriteProperty, OPC-UA Write, S7 write — never.
 
-Config-writes are a **separate, deliberate** concern. The pattern already exists:
-`plc/deploy_modbus_map.py` writes config on purpose; `plc/live_monitor.py` only reads.
-Keep `discover.py` in the read-only camp. If a future tool needs to *set* an IP or
-baud, it is a new, explicitly-gated tool — not a flag on the scanner.
+`plc/deploy_modbus_map.py` is a deliberate bench configuration tool.
+Keep `discover.py` read-only. An IP or baud change requires its own
+explicitly gated tool.
 
 ## Scan etiquette (also part of "read-only" in spirit)
 
@@ -119,8 +115,9 @@ customer-shipped surface:
 | File | Why bench-only |
 |---|---|
 | `plc/live_monitor.py` | F/R/S/X commands write GS10 control words. Used to drive the bench during ladder development. |
-| `plc/live-plc-bridge/bridge.py` | Direct Modbus TCP poll from a MIRA container. Right shape for the bench Fault-Detective demo; wrong shape for any customer install (would mean MIRA reaches into the plant LAN). |
-| `plc/deploy_modbus_map.py` | Writes the Modbus address-map config to the PLC. Already understood as a deliberate config-write tool, not a runtime path. |
+| `plc/vfd_fix_attempts.py` | Writes Modbus coils and registers during legacy bench VFD diagnostics. |
+| `plc/live-plc-bridge/bridge.py` | The bench Fault-Detective container polls via read-only Modbus TCP. |
+| `plc/deploy_modbus_map.py` | Updates the Modbus address map in a local bench CCW project. Deploying that project is a separate operator step. |
 
 Rules for *anything new* under `plc/` or that touches a fieldbus:
 

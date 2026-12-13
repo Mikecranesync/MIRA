@@ -124,7 +124,7 @@ The product wedge depends on this being a **boring** install for the customer's 
 ### 4.2 Tag access
 
 - **Allowlist-first.** `approved_tags.json` lives in the Ignition project. A tag NOT in this file is invisible to MIRA — the WebDev tag-browse endpoint filters to the allowlist; gateway-script subscriptions only subscribe to allowlisted paths.
-- **Read-only by default.** No WebDev or gateway-script path in MIRA's bundle calls `system.tag.writeBlocking`. (Distinct from `plc/live_monitor.py` which writes — that script ships in the *bench-development* tree, never in the customer module — see §11.) **Enforced** by `tests/regime7_ignition/test_no_customer_write_paths.py` (CI fails if a shipped Perspective view re-introduces `system.tag.write*`). The `SpeedControl` control view and the `FaultLog` clear-faults write were removed from the bundle on 2026-06-17 (v3.26.1) — VFD control is bench-only.
+- **Read-only toward plant equipment.** The anomaly gateway scripts update a local alert memory tag. VFD control belongs to the bench. `tests/regime7_ignition/test_no_customer_write_paths.py` checks explicit tag-write calls in shipped Perspective views and checks that the `SpeedControl` view stays outside that bundle. Review installer tag imports separately. The legacy conveyor installer imports writable OPC-backed tags and is for the isolated bench.
 - **Writes require explicit two-step approval.** Even in a future "operator-assisted" mode: (1) tag added to a `writable_tags.json` by an Ignition admin (out-of-band) AND (2) cloud-side per-prompt approval bypass token. MVP ships with this feature **disabled** and the code path absent.
 - **Per-tag observability.** Every read goes into `audit_log` with `{tag_path, asset_id, requester (chat/tag-stream), timestamp}`. The admin Perspective page shows a live tail.
 
@@ -277,7 +277,7 @@ Honest assessment of what's pulling toward the target vs. away from it.
 | **`ignition/` directory + WebDev endpoints + Perspective views** | The embryonic Ignition Module already lives in the repo. ✅ |
 | **`ignition/webdev/FactoryLM/api/chat/doPost.py`** | Already implements: "receive query → snapshot tags → forward to MIRA → return grounded answer". Right shape, wrong target URL. ✅ shape |
 | **`mira-machine-logic-graph/`** | TypeScript builder that produces Ignition tag exports from PLC ST source. Helps customers *ingest* their tag list — aligns with tag-import wizard (D8). ✅ |
-| **`deploy_ignition.ps1`** | 3-command idempotent install — the right primitive for an Exchange listing. ✅ |
+| **`deploy_ignition.ps1`** | Legacy conveyor bench installer. Its tag import contains writable OPC-backed tags and belongs only on the bench. |
 | **Knowledge graph + KG proposal queue + Hub `/proposals`** | The reasoning substrate the Ignition Module's chat path consumes. Already shipped through Phase 2 (project memory). ✅ |
 | **Conversational engine v2 (3-layer)** (PR #1531 spec, #1551 impl) | Front-desk / router / grounded-specialist split is interface-agnostic. Plays nicely with adding Perspective as a third adapter. ✅ |
 | **QA regression routine** | Locks against silent regressions — protects the bot grounding for ALL adapters including Perspective. ✅ |

@@ -190,7 +190,9 @@ _FORBIDDEN_DEFS = {
 
 # A write that lands the canonical stores directly (must go through ingest_batch).
 _STORE_WRITE_RE = re.compile(
-    r"\b(insert\s+into|update)\s+(public\.)?(tag_events|live_signal_cache)\b", re.IGNORECASE
+    r"\b(?:insert\s+into|update|delete\s+from|merge\s+into|truncate(?:\s+table)?)\s+"
+    r'(?:"?public"?\s*\.\s*)?"?(?P<table>tag_events|live_signal_cache)\b"?',
+    re.IGNORECASE,
 )
 # Querying the allowlist table directly (enforcement belongs to ingest_batch).
 _ALLOWLIST_SQL_RE = re.compile(
@@ -289,6 +291,55 @@ def test_one_pipeline_allowlist_is_honest():
         assert len(reason) >= 30, f"allowlist entry needs a real reason: {rel}"
 
 
+def test_live_signal_cache_writers_outside_relay_are_accounted_for():
+    """Track direct cache writes outside the Python ingest surface."""
+    paths = subprocess.run(
+        [
+            "git",
+            "grep",
+            "-zil",
+            "-e",
+            "live_signal_cache",
+            "--",
+            "*.py",
+            "*.ts",
+            "*.tsx",
+            "*.js",
+            "*.mjs",
+            "*.cjs",
+            "*.sql",
+            "*.sh",
+            ":(exclude,glob)**/tests/**",
+            ":(exclude,glob)**/__tests__/**",
+            ":(exclude,glob)**/test_*.py",
+            ":(exclude,glob)**/*.test.*",
+            ":(exclude,glob)**/*.spec.*",
+        ],
+        cwd=_ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.split("\0")
+    noncanonical_writes: dict[str, int] = {}
+    for rel_path in paths:
+        if not rel_path or rel_path == "mira-relay/tag_ingest.py":
+            continue
+        source = (_ROOT / rel_path).read_text(encoding="utf-8", errors="replace")
+        writes = sum(
+            match["table"].lower() == "live_signal_cache"
+            for match in _STORE_WRITE_RE.finditer(source)
+        )
+        if writes:
+            noncanonical_writes[rel_path] = writes
+
+    # Seam 14 in docs/discovery/integration-seams-register.md records this
+    # existing demo-only bypass. Remove it here when the recorder is migrated.
+    assert noncanonical_writes == {"mira-hub/src/lib/signal-recorder.ts": 2}, (
+        f"Noncanonical live_signal_cache write sites changed: {noncanonical_writes}. "
+        "Route new ingestion through mira-relay/tag_ingest.py."
+    )
+
+
 def test_one_pipeline_checker_catches_violations():
     """The guard must FAIL on obvious forks (so a green run means something)."""
     bad_cases = {
@@ -297,6 +348,8 @@ def test_one_pipeline_checker_catches_violations():
         "own persistence": "class S:\n    def persist_batch(self, e, s):\n        return 0\n",
         "rival batch shape": "payload = {'source_system': 'mqtt', 'tags': []}\n",
         "direct store write": "cur.execute('INSERT INTO tag_events (x) VALUES (1)')\n",
+        "quoted cache write": """cur.execute('UPDATE "public"."live_signal_cache" SET x=1')\n""",
+        "direct cache deletion": "cur.execute('DELETE FROM live_signal_cache WHERE x=1')\n",
         "direct allowlist query": "cur.execute('SELECT 1 FROM approved_tags WHERE x=1')\n",
         "rival persist call": "store.persist_batch(events, state)\n",
     }
@@ -307,6 +360,7 @@ def test_one_pipeline_checker_catches_violations():
     good = (
         "from ingest_contract import build_ingest_batch, build_tag_entry\n"
         "from tag_ingest import ingest_batch\n"
+        "query = 'SELECT * FROM live_signal_cache'\n"
         "def land(msgs, tenant, store):\n"
         "    tags = [build_tag_entry(m['p'], m['v']) for m in msgs]\n"
         "    return ingest_batch(build_ingest_batch('mqtt', tags), tenant, store)\n"

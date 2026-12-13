@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+# +--------------------------------------------------------------------------+
+# | BENCH-ONLY. This utility writes Modbus coils and registers.               |
+# | Keep it out of customer installs and packages.                            |
+# | Rules: .claude/rules/fieldbus-readonly.md                                  |
+# | Architecture: docs/mira-ignition-secure-architecture.md                   |
+# +--------------------------------------------------------------------------+
 """
 vfd_fix_attempts.py -- Systematic VFD comm troubleshooter
 Tries 5 different fixes via Modbus TCP, logs all results.
