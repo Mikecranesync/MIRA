@@ -48,7 +48,6 @@ import {
   fixRefusalMessage,
   fixSymptomFor,
   separateAdjacentCitations,
-  serverTurnIdFor,
   spokenAnswerText,
   type HostHooks,
 } from "@factorylm/ui";
@@ -147,6 +146,15 @@ import {
   pendingSends,
   RELOAD_SEND_ERROR,
   identityConfirmBody,
+  HUB_HEADER_POLISH_CSS,
+  SAVED_TURN_REFRESH_RETRY_DELAYS_MS,
+  canRecordFixForTurn,
+  createPassdownSubmissionStore,
+  firstThreadQuestionTitle,
+  passdownFormKey,
+  passdownTurnKey,
+  resolvePassdownApprovalTarget,
+  resolvePassdownSourceTurnId,
 } from "./hub-host-logic";
 import { trackSafetyStop, type SafetyStopTracker } from "./safety-stop-marker";
 import { resumeProjectSelection } from "./project-resume";
@@ -263,18 +271,28 @@ export function HubShellHost() {
   // Holds the linked notebook id, so only that notebook's packet opens.
   const [packetLink] = useState(() => (wantsPacketOpen(readSearch()) ? new URLSearchParams(readSearch()).get("notebook") : null));
   const [signedOut, setSignedOut] = useState(false);
+  // #6474: tap-to-expand long project titles on narrow viewports (auto-resets per thread).
+  const [expandedHeaderKey, setExpandedHeaderKey] = useState<string | null>(null);
   // #5089: bumped after a fix is saved, so the Saved fixes list re-reads without a reload.
   const [fixesSaved, setFixesSaved] = useState(0);
   // Shift passdown (Slice 1): session-local opened OEM pages (per notebook) + pre-populated draft sheet.
   const [openedPagesByNotebook, setOpenedPagesByNotebook] = useState<Record<string, OpenedPageEvent[]>>({});
   const [passdownDraft, setPassdownDraft] = useState<{
     notebookId: string;
+    threadId: string | null;
     turnKey: string;
+    isTurnLinked: boolean;
+    originatingRequestId: string | null;
     draft: PassdownDraft;
   } | null>(null);
   const [passdownBusy, setPassdownBusy] = useState(false);
   const [passdownError, setPassdownError] = useState<string | null>(null);
   const [passdownCitedViewer, setPassdownCitedViewer] = useState<FixCitedPage | null>(null);
+  // #6542 R2 F4/F6: retain full submitted Passdown payload across reopening/hydration,
+  // and abort any in-flight on-demand turn lookup on cancel or unmount.
+  const [passdownSubmissions] = useState(() => createPassdownSubmissionStore());
+  const passdownLookupAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => { passdownLookupAbortRef.current?.abort(); }, []);
   const { data: authSession } = useSession();
   const accountId = authSession?.user?.id;
   const recoveryActor = accountId ? `${authSession.user.tenantId ?? ""}:${accountId}` : null;
@@ -515,10 +533,13 @@ export function HubShellHost() {
           replayableErrorIds.add(requestId);
         }
       }
-      const confirmedThreadTitle = res.data.notebook.id === sel.notebookId
-        ? res.data.threads?.find((thread) => thread.notebookId === sel.notebookId && thread.id === sel.threadId)?.title.trim() ?? ""
-        : undefined;
       const exchanges = retainedByThreadRef.current.get(threadId) ?? [];
+      const hasAnsweredTurn = res.data.turns.some((turn) => turn.answerStatus !== "error") ||
+        exchanges.some((exchange) => exchange.result.sawStatus);
+      const confirmedThreadTitle = res.data.notebook.id === sel.notebookId
+        ? res.data.threads?.find((thread) => thread.notebookId === sel.notebookId && thread.id === sel.threadId)?.title.trim() ||
+          (hasAnsweredTurn ? firstThreadQuestionTitle(res.data.turns[0]?.question ?? exchanges[0]?.question) : "")
+        : undefined;
       const remaining = exchanges.filter((exchange) => !savedExchangeMatches(exchange, savedByRequest.get(exchange.clientRequestId)));
       const confirmed = remaining.length !== exchanges.length;
       dispatch({ type: "reconcile-send", threadId, requestIds, replayableErrorIds, confirmedThreadTitle, confirmed });
@@ -562,10 +583,13 @@ export function HubShellHost() {
       await loadDetail(sel).catch(() => false);
       if (!isCurrent() || !hasUnhydratedTurn()) return;
 
-      // Storage can briefly lag a settled stream. Give it one quiet retry.
-      await new Promise<void>((resolve) => setTimeout(resolve, 500));
-      if (!isCurrent() || !hasUnhydratedTurn()) return;
-      await loadDetail(sel).catch(() => false);
+      // Storage can briefly lag a settled stream. Retry quietly before asking the technician to refresh (#6508).
+      for (const delay of SAVED_TURN_REFRESH_RETRY_DELAYS_MS) {
+        await new Promise<void>((resolve) => setTimeout(resolve, delay));
+        if (!isCurrent() || !hasUnhydratedTurn()) return;
+        await loadDetail(sel).catch(() => false);
+        if (!isCurrent() || !hasUnhydratedTurn()) return;
+      }
       offerRefresh();
     } finally {
       clearTimeout(gracePeriod);
@@ -671,7 +695,9 @@ export function HubShellHost() {
     ]);
     for (const [threadId, exchanges] of retainedByThread) {
       if (localTitles.has(threadId)) continue;
-      if (exchanges.some((exchange) => exchange.result.sawStatus)) localTitles.set(threadId, "");
+      if (exchanges.some((exchange) => exchange.result.sawStatus)) {
+        localTitles.set(threadId, firstThreadQuestionTitle(exchanges[0]?.question));
+      }
       // An explicit Stop may retire the draft before the notebook list sees
       // the reply. Keep the stopped conversation reachable in Projects.
       else if (!unsentThreads.has(threadId) && !state.draftsByThread?.has(threadId) &&
@@ -1868,11 +1894,15 @@ export function HubShellHost() {
   // Plant memory + Automatic Shift Passdown (Slice 1): open a pre-populated,
   // deterministic passdown sheet (works with or without an AI turn — safe during AI outages).
   const openPassdownSheet = useCallback((turnId: string | null) => {
-    const notebookId = selectionRef.current?.notebookId;
+    const sel = selectionRef.current;
+    const notebookId = sel?.notebookId;
     if (!notebookId) return;
     const symptom = turnId ? fixSymptomFor(view.thread.turns, turnId) : null;
-    const sourceTurnId = turnId ? serverTurnIdFor(turnId) : null;
-    if (turnId && (!symptom || !sourceTurnId)) return;
+    const resolved = turnId
+      ? resolvePassdownSourceTurnId(turnId, view.thread.turns, retainedExchanges, persistedByRequest, detail?.turns)
+      : { eligible: true, sourceTurnId: null, originatingRequestId: null };
+    if (turnId && (!symptom || !resolved.eligible)) return;
+    const sourceTurnId = resolved.sourceTurnId;
     const openedPages = openedPagesByNotebook[notebookId] ?? [];
     const attachedPhotoIds = (detail?.sources ?? [])
       .map((s) => s.originFileId)
@@ -1885,8 +1915,15 @@ export function HubShellHost() {
       sourceTurnId,
     });
     setPassdownError(null);
-    setPassdownDraft({ notebookId, turnKey: turnId ?? `direct:${notebookId}`, draft });
-  }, [detail, openedPagesByNotebook, view.thread.turns]);
+    setPassdownDraft({
+      notebookId,
+      threadId: sel?.threadId ?? null,
+      turnKey: passdownTurnKey(turnId, resolved.originatingRequestId, notebookId),
+      isTurnLinked: turnId !== null,
+      originatingRequestId: resolved.originatingRequestId,
+      draft,
+    });
+  }, [detail, openedPagesByNotebook, persistedByRequest, retainedExchanges, view.thread.turns]);
 
   const onRecordFix = useCallback((turnId: string) => {
     openPassdownSheet(turnId);
@@ -1894,43 +1931,77 @@ export function HubShellHost() {
 
   const onApprovePassdown = useCallback(async (payload: PassdownApprovalPayload) => {
     if (!passdownDraft) return;
-    const { notebookId, turnKey } = passdownDraft;
-    const clientRequestId = fixRequestIds.idFor(turnKey, `${payload.symptom}|${payload.fix}|${payload.verificationStatus}|${payload.verificationNote ?? ""}`);
+    const { notebookId, threadId, turnKey, isTurnLinked, originatingRequestId } = passdownDraft;
+    const formKey = passdownFormKey(payload);
     setPassdownBusy(true);
     setPassdownError(null);
+    const lookupCtrl = new AbortController();
+    passdownLookupAbortRef.current?.abort();
+    passdownLookupAbortRef.current = lookupCtrl;
     try {
-      const res = await fetch(`${API_BASE}/api/equipment-notebooks/${encodeURIComponent(notebookId)}/fixes/`, {
-        method: "POST",
-        headers: { "content-type": "application/json", accept: "application/json" },
-        body: JSON.stringify({
+      const target = await resolvePassdownApprovalTarget({
+        isTurnLinked,
+        sourceTurnId: payload.sourceTurnId,
+        originatingRequestId,
+        persistedTurnId: originatingRequestId ? persistedByRequest.get(originatingRequestId)?.id ?? null : null,
+        signal: lookupCtrl.signal,
+        fetchOriginatingTurnId: async (signal) => {
+          if (!originatingRequestId || !threadId) return null;
+          const res = await getJson<Detail>(
+            `/api/equipment-notebooks/${encodeURIComponent(notebookId)}/${detailQueryFor({ notebookId, threadId })}`,
+            signal,
+          ).catch(() => ({ status: 0, data: null }));
+          return res.data?.turns.find((row) => row.clientRequestId === originatingRequestId)?.id ?? null;
+        },
+      });
+      if (lookupCtrl.signal.aborted) return;
+      if (!target.ok) {
+        setPassdownError(target.message);
+        return;
+      }
+      const submission = passdownSubmissions.prepare(
+        turnKey,
+        formKey,
+        (clientRequestId) => ({
           symptom: payload.symptom,
           faultCode: payload.faultCode,
           fix: payload.fix,
           clientRequestId,
-          sourceTurnId: payload.sourceTurnId,
-          ...(payload.recordMode === "direct_passdown" ? { recordMode: "direct_passdown" } : {}),
+          sourceTurnId: target.sourceTurnId,
+          ...(target.recordMode === "direct_passdown" ? { recordMode: "direct_passdown" } : {}),
           evidence: payload.evidence,
           verificationStatus: payload.verificationStatus,
           verificationNote: payload.verificationNote,
           draftCorrections: payload.draftCorrections,
         }),
+        () => fixRequestIds.idFor(turnKey, formKey),
+      );
+      const res = await fetch(`${API_BASE}/api/equipment-notebooks/${encodeURIComponent(notebookId)}/fixes/`, {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify(submission.body),
       });
       if (res.ok) {
         setFixesSaved((n) => n + 1);
-        fixRequestIds.settle(turnKey, `${payload.symptom}|${payload.fix}|${payload.verificationStatus}|${payload.verificationNote ?? ""}`);
+        fixRequestIds.settle(turnKey, formKey);
+        passdownSubmissions.settle(turnKey, formKey);
         setPassdownDraft(null);
         return;
       }
       const body = (await res.json().catch(() => null)) as { error?: string; message?: string } | null;
       const refusal = fixRefusalMessage(body?.error);
-      if (refusal) fixRequestIds.settle(turnKey, `${payload.symptom}|${payload.fix}|${payload.verificationStatus}|${payload.verificationNote ?? ""}`);
+      if (refusal) {
+        fixRequestIds.settle(turnKey, formKey);
+        passdownSubmissions.settle(turnKey, formKey);
+      }
       setPassdownError(refusal ?? body?.message ?? "Could not save the passdown. Try again.");
     } catch {
       setPassdownError("Could not save the passdown. Check the connection and try again.");
     } finally {
+      if (passdownLookupAbortRef.current === lookupCtrl) passdownLookupAbortRef.current = null;
       setPassdownBusy(false);
     }
-  }, [fixRequestIds, passdownDraft]);
+  }, [fixRequestIds, passdownDraft, passdownSubmissions, persistedByRequest]);
 
   // Keep a photo from this conversation as one of the machine's sources, then
   // reload the notebook so the next question's source scope includes it.
@@ -1978,7 +2049,10 @@ export function HubShellHost() {
     onCopy,
     ...(readAloud ? { onReadAloud } : {}),
     ...(selection?.notebookId
-      ? { onRecordFix: (turnId: string) => void onRecordFix(turnId), canRecordFix: (turnId: string) => serverTurnIdFor(turnId) !== null }
+      ? {
+        onRecordFix: (turnId: string) => void onRecordFix(turnId),
+        canRecordFix: (turnId: string) => canRecordFixForTurn(turnId, view.thread.turns, retainedExchanges),
+      }
       : {}),
     ...(selection?.notebookId ? { onConfirmIdentity: onConfirmIdentity } : {}),
     ...(selection?.notebookId ? { onKeepPhoto, onReviewPhoto, onRefreshPhotoScope, isPhotoKept: (fileId: string) => keptPhotoIds.has(fileId) } : {}),
@@ -2008,6 +2082,11 @@ export function HubShellHost() {
   // #5546: the action column stays off (and out of the taps of) any layer that covers the page.
   const actionsCovered = actionsCoveredByLayer(layers.top, view.profile.kind === "mobile" || layers.narrow);
 
+  // #6474 & #6542 R1 F5: keyed by conversation AND visit (`navGeneration`) so A -> B -> A always resets collapsed.
+  const headerVisitKey = `${selection ? `${selection.notebookId}:${selection.threadId}` : "home"}#${navGeneration}`;
+  const headerExpanded = expandedHeaderKey === headerVisitKey;
+  const toggleHeaderExpanded = () => setExpandedHeaderKey((cur) => (cur === headerVisitKey ? null : headerVisitKey));
+
   if (signedOut) {
     return (
       <main style={{ padding: "var(--fl-space-8)", fontFamily: "var(--fl-font)" }}>
@@ -2018,7 +2097,18 @@ export function HubShellHost() {
   }
 
   return (
-    <div className="hub-shell-host" data-testid="hub-shell" data-fl-surface="light">
+    <div
+      className="hub-shell-host"
+      data-testid="hub-shell"
+      data-fl-surface="light"
+      data-header-expanded={headerExpanded ? "true" : undefined}
+      onClick={(event) => {
+        if ((event.target as Element | null)?.closest?.(".fl-shell__header-title h1")) {
+          toggleHeaderExpanded();
+        }
+      }}
+    >
+      <style>{HUB_HEADER_POLISH_CSS}</style>
       <NotebookActionsMenuProvider>
       <FactoryLMShell
         state={view}
@@ -2092,6 +2182,18 @@ export function HubShellHost() {
         onOpenItem={onOpenItem}
         onSelectProject={onSelectProject}
         headerActions={<>
+          {view.thread.title.trim().length > 0 && (
+            <button
+              type="button"
+              className="hub-header-title-toggle"
+              data-testid="header-title-toggle"
+              aria-expanded={headerExpanded}
+              aria-label={headerExpanded ? "Collapse project title" : `Show full project title: ${view.thread.title}`}
+              onClick={toggleHeaderExpanded}
+            >
+              {headerExpanded ? "Less" : "Full title"}
+            </button>
+          )}
           <button
             type="button"
             className="fl-theme-toggle"
@@ -2258,6 +2360,7 @@ export function HubShellHost() {
           busy={passdownBusy}
           error={passdownError}
           onCancel={() => {
+            passdownLookupAbortRef.current?.abort();
             setPassdownDraft(null);
             setPassdownError(null);
           }}

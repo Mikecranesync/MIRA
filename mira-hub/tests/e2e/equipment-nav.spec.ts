@@ -1520,7 +1520,10 @@ test("#6371 F2 restores the saved-answer action after a transient detail failure
     await send.click();
     await expect(answer).toHaveAttribute("data-lifecycle", "completed");
     await expect.poll(() => postAnswerReads).toBe(2);
-    await expect(recordFix).toHaveCount(0);
+    // #6508: completed first answers expose Passdown before saved-turn hydration finishes;
+    // the turn still carries its client-side live id until the detail response arrives.
+    await expect(answer).not.toHaveAttribute("data-turn-id", `${turnId}-a`);
+    await expect(recordFix).toBeVisible();
 
     const draft = "What do I check next?";
     await composer(page).fill(draft);
@@ -1653,7 +1656,9 @@ test("#6371 R2 F2 exposes Refresh conversation on re-entry when opening reads fa
     await composer(page).fill(saved.question);
     await page.getByRole("button", { name: "Send", exact: true }).click();
     await expect(answer).toHaveAttribute("data-lifecycle", "completed");
-    await expect(recordFix).toHaveCount(0);
+    // #6508: completed first answers expose Passdown immediately while saved-turn hydration catches up.
+    await expect(answer).not.toHaveAttribute("data-turn-id", `${turnId}-a`);
+    await expect(recordFix).toBeVisible();
 
     // Leave while the post-answer detail read is pending, then return via sidebar while opening reads fail.
     await page.getByRole("button", { name: "New chat", exact: true }).click();
@@ -3512,7 +3517,8 @@ for (const settlement of ["early stream cutoff", "terminal retry"]) {
       await expect.poll(() => failedReads).toBeGreaterThan(0);
       await page.getByRole("button", { name: "Try again", exact: true }).click();
       await expect.poll(() => failedReads).toBeGreaterThan(1);
-      const pendingRow = projects.getByRole("button", { name: "Saved conversation", exact: true });
+      // #6508: while the notebook list catches up, the sidebar titles the new chat from its first question.
+      const pendingRow = projects.getByRole("button", { name: question, exact: true });
       await page.getByRole("button", { name: "New chat", exact: true }).click();
       await expect(pendingRow).toBeVisible();
       detailOnline = true;
