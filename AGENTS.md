@@ -63,9 +63,7 @@ rules, ingestion and KG proposal rules, Slack UX, "Do not do" list.
 ## 3. Hard constraints (PRD §4)
 
 1. **Licenses:** Apache 2.0 or MIT only (GPL/AGPL/UNKNOWN are denied by `ci.yml` `license-check`).
-2. **Cloud LLMs:** OpenAI (`OPENAI_API_KEY`, metered, watch spend) → OpenRouter (`OPENROUTER_API_KEY`).
-   That is the live cascade. Groq and Together are deprecated; Cerebras is archived. No Anthropic in the
-   diagnostic cascade. Sole owner-authorised carve-out: PrintSynth print-photo vision (PR #2661), never chat or diagnosis.
+2. **Cloud LLMs and egress:** OpenAI (`OPENAI_API_KEY`, metered) → OpenRouter (`OPENROUTER_API_KEY`) is the live cascade; no Anthropic in the diagnostic cascade (sole carve-out: PrintSynth print-photo vision, PR #2661). No other cloud egress: the baseline is NeonDB plus the governed exceptions only. Serper identity-only manual discovery is capped and authenticated per `docs/adr/0036-hub-nameplate-vision-and-discovery-egress.md` § "Accepted Serper scope"; paid Together training is governed by `docs/zta/together-governed-cloud-exception.md`. Judge any new egress against those documents before use.
 3. **Forbidden frameworks:** LangChain, TensorFlow, n8n, or any framework that abstracts the LLM call.
 4. **Secrets:** all via Doppler (`factorylm/dev`, `factorylm/stg`, `factorylm/prd`). Never commit `.env`.
    Never paste prod values into a dev shell.

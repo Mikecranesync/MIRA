@@ -6,20 +6,20 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"$(git rev-parse --show-toplevel)/tools/hooks/codex-gitleaks-staged.sh\"",
+            "command": "ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || { echo \"MIRA hook: not inside a git checkout; blocked fail-closed\" >&2; exit 2; }; [ -f \"$ROOT/tools/hooks/codex-gitleaks-staged.sh\" ] || { echo \"MIRA hook guard not found: tools/hooks/codex-gitleaks-staged.sh; blocked fail-closed\" >&2; exit 2; }; [ \"$(shasum -a 256 \"$ROOT/tools/hooks/codex-gitleaks-staged.sh\" 2>/dev/null | cut -d' ' -f1)\" = \"e84ff245c596f1f49e7dbfa0fb3b65cd321092be7fe7cf9255a1f55cdad80233\" ] || { echo \"MIRA hook guard tools/hooks/codex-gitleaks-staged.sh differs from its pin in .codex/hooks.json; blocked fail-closed until the pin is reviewed and the project hooks re-trusted\" >&2; exit 2; }; bash \"$ROOT/tools/hooks/codex-gitleaks-staged.sh\"",
             "statusMessage": "Scanning staged changes for secrets..."
           },
           {
             "type": "command",
-            "command": "bash \"$(git rev-parse --show-toplevel)/tools/hooks/git-state-guard.sh\""
+            "command": "ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || { echo \"MIRA hook: not inside a git checkout; blocked fail-closed\" >&2; exit 2; }; [ -f \"$ROOT/tools/hooks/git-state-guard.sh\" ] || { echo \"MIRA hook guard not found: tools/hooks/git-state-guard.sh; blocked fail-closed\" >&2; exit 2; }; [ \"$(shasum -a 256 \"$ROOT/tools/hooks/git-state-guard.sh\" 2>/dev/null | cut -d' ' -f1)\" = \"434ed5e6ff0c97a39de6dcc7825b50d53ce0cd34ef5449d86ef20c6e4e1412ce\" ] || { echo \"MIRA hook guard tools/hooks/git-state-guard.sh differs from its pin in .codex/hooks.json; blocked fail-closed until the pin is reviewed and the project hooks re-trusted\" >&2; exit 2; }; bash \"$ROOT/tools/hooks/git-state-guard.sh\""
           },
           {
             "type": "command",
-            "command": "bash \"$(git rev-parse --show-toplevel)/tools/hooks/prod-guard.sh\""
+            "command": "ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || { echo \"MIRA hook: not inside a git checkout; blocked fail-closed\" >&2; exit 2; }; [ -f \"$ROOT/tools/hooks/prod-guard.sh\" ] || { echo \"MIRA hook guard not found: tools/hooks/prod-guard.sh; blocked fail-closed\" >&2; exit 2; }; [ \"$(shasum -a 256 \"$ROOT/tools/hooks/prod-guard.sh\" 2>/dev/null | cut -d' ' -f1)\" = \"c23ecc7c4e73d302e2628928d9fc485aa182c5027e6cd612d2ed3595711bb81f\" ] || { echo \"MIRA hook guard tools/hooks/prod-guard.sh differs from its pin in .codex/hooks.json; blocked fail-closed until the pin is reviewed and the project hooks re-trusted\" >&2; exit 2; }; bash \"$ROOT/tools/hooks/prod-guard.sh\""
           },
           {
             "type": "command",
-            "command": "bash \"$(git rev-parse --show-toplevel)/tools/hooks/rm-guard.sh\""
+            "command": "ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || { echo \"MIRA hook: not inside a git checkout; blocked fail-closed\" >&2; exit 2; }; [ -f \"$ROOT/tools/hooks/rm_guard.py\" ] || { echo \"MIRA hook guard not found: tools/hooks/rm_guard.py; blocked fail-closed\" >&2; exit 2; }; [ \"$(shasum -a 256 \"$ROOT/tools/hooks/rm_guard.py\" 2>/dev/null | cut -d' ' -f1)\" = \"aeb0c823caacb1eabef7130bc6858d82b0117d3f251a39c85a717c25e99d0b22\" ] || { echo \"MIRA hook guard tools/hooks/rm_guard.py differs from its pin in .codex/hooks.json; blocked fail-closed until the pin is reviewed and the project hooks re-trusted\" >&2; exit 2; }; [ -f \"$ROOT/tools/hooks/rm-guard.sh\" ] || { echo \"MIRA hook guard not found: tools/hooks/rm-guard.sh; blocked fail-closed\" >&2; exit 2; }; [ \"$(shasum -a 256 \"$ROOT/tools/hooks/rm-guard.sh\" 2>/dev/null | cut -d' ' -f1)\" = \"0c91d5ad1429e34d0c2255730a603ecb46fdc985a039e18b55ff6f0849d53af5\" ] || { echo \"MIRA hook guard tools/hooks/rm-guard.sh differs from its pin in .codex/hooks.json; blocked fail-closed until the pin is reviewed and the project hooks re-trusted\" >&2; exit 2; }; bash \"$ROOT/tools/hooks/rm-guard.sh\""
           }
         ]
       },
@@ -28,7 +28,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"$(git rev-parse --show-toplevel)/tools/hooks/worktree-file-guard.sh\""
+            "command": "ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || { echo \"MIRA hook: not inside a git checkout; blocked fail-closed\" >&2; exit 2; }; [ -f \"$ROOT/tools/hooks/worktree-file-guard.sh\" ] || { echo \"MIRA hook guard not found: tools/hooks/worktree-file-guard.sh; blocked fail-closed\" >&2; exit 2; }; [ \"$(shasum -a 256 \"$ROOT/tools/hooks/worktree-file-guard.sh\" 2>/dev/null | cut -d' ' -f1)\" = \"388ef633b44ef1140bba9b4f6dd6a8c59dfca7e7153ca3a3888d14b86a237908\" ] || { echo \"MIRA hook guard tools/hooks/worktree-file-guard.sh differs from its pin in .codex/hooks.json; blocked fail-closed until the pin is reviewed and the project hooks re-trusted\" >&2; exit 2; }; [ -f \"$ROOT/tools/hooks/codex-patch-guard.sh\" ] || { echo \"MIRA hook guard not found: tools/hooks/codex-patch-guard.sh; blocked fail-closed\" >&2; exit 2; }; [ \"$(shasum -a 256 \"$ROOT/tools/hooks/codex-patch-guard.sh\" 2>/dev/null | cut -d' ' -f1)\" = \"bf1d4ed23bc763492b924e7e24d67adf7f58bdddea918fc0c739bbf15ede560b\" ] || { echo \"MIRA hook guard tools/hooks/codex-patch-guard.sh differs from its pin in .codex/hooks.json; blocked fail-closed until the pin is reviewed and the project hooks re-trusted\" >&2; exit 2; }; bash \"$ROOT/tools/hooks/codex-patch-guard.sh\""
           }
         ]
       }

@@ -43,6 +43,46 @@ Verified 2026-12-13 with codex-cli 0.177.4 in a scratch git repo (not MIRA):
 - The first canary attempt, without the trust flags, never invoked the hook and the command ran.
   A hook that silently does not run is a fail-open. Verify the hook fires before trusting it.
 
+## 2b. Codex hook mirror: fail-closed behaviour and residual risk (review 6568 R1)
+
+What `.codex/hooks.json` now does (each command is run by Codex through a shell):
+
+- **Missing guard = block.** Every command resolves the repo root from `git rev-parse --show-toplevel`
+  and exits 2 with a diagnostic if a guard file is absent or the repo root cannot be found. A missing
+  script no longer lets the pending tool call run unguarded.
+- **Content pins.** Each command checks the SHA-256 of the guard file(s) it executes against a value
+  written into the declaration. A changed guard exits 2 with "differs from its pin" until the pin is
+  re-reviewed and updated in `.codex/hooks.json` and the project hooks are trusted again. Pinned files:
+  the four Bash guards, `rm_guard.py`, `codex-patch-guard.sh`, `worktree-file-guard.sh`,
+  `codex-gitleaks-staged.sh`. `tests/test_codex_hooks.py` fails when a pin is stale or a
+  executed hook file has no pin.
+- **Patch targets.** `apply_patch` (Codex sends it in `tool_input.command`) is parsed for Add, Update,
+  Delete and Move-to destinations; each goes through `worktree-file-guard.sh`. The guard warns and never
+  blocks, as it does for Claude.
+- **Secret scan scope.** Commit: `gitleaks protect --staged`, and when the command auto-stages (`-a`,
+  `--all`) or chains `git add`, a scan of the tracked diff. Push: `gitleaks git` over the outgoing range
+  (`@{u}..HEAD`, else `origin/main..HEAD`); no bound means a block.
+
+Residual risk, not closed by this mirror:
+
+1. **Trust is per declaration, not per file (F2).** Codex 0.177.4 hashes the normalised declaration
+   when a human trusts the project hooks. The content pins above stop a silently changed helper, but
+   they are themselves in the declaration, so an approved declaration that is edited to match a changed
+   helper is trusted again only if a human re-approves it. Transitive dependencies (`python3`, the
+   `gitleaks` binary, `.gitleaks.toml`, `shasum`) are not pinned. Treat any change under `tools/hooks/`
+   or `.codex/hooks.json` as a re-trust event.
+2. **Warnings from `apply_patch` are advisory (F3).** The sibling-worktree warning is written to stderr
+   and as a `systemMessage` JSON line on exit 0. Whether Codex 0.177.4 shows exit-0 hook output to the
+   operator has not been verified by canary. Until it has, rely on the Git and `git-state-guard` gates,
+   not on this warning.
+3. **The early secret scan is not the authority (F4).** Untracked files that a chained `git add` stages
+   are visible only to the Git pre-commit hook (`.githooks/pre-commit`), which scans the final index. The
+   push scan is bounded by the upstream or `origin/main`, not per pushed ref. `.githooks/` has no
+   pre-push hook, so for a push that bypasses Codex this check is the only push-time secret scan.
+4. **Only one Bash guard has a block-case test.** `rm-guard.sh` has a must-block and a control test;
+   `git-state-guard.sh` and `prod-guard.sh` are covered by allow-control tests, the missing-file and
+   tamper tests, and the pin tests.
+
 ## 3. Remaining Anthropic dependencies (names only)
 
 | Where | Name | Purpose |
@@ -69,7 +109,7 @@ print-photo vision only.
 
 ## 5. Manual actions for Mike
 
-1. Trust the project hooks once in the Codex TUI (`/hooks`) on each machine that runs Codex in this repo.
+1. Trust the project hooks once in the Codex TUI (`/hooks`) on each machine that runs Codex in this repo, and again after any change to `.codex/hooks.json` or `tools/hooks/`.
 2. Decide the PostToolUse ruff and review hook mapping for Codex edit tools.
 3. Re-point or retire `com.mira.eval-fixer` and the `paperclip/` CLI dependency before 2026-12-15.
 4. Hold the backup passphrase; verify the archive restores before deleting anything.

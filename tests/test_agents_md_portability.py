@@ -79,3 +79,19 @@ def test_codex_hooks_mirror_claude_pretooluse_guards() -> None:
     missing = sorted(claude_guards - codex_guards)
     assert missing == [], f".codex/hooks.json does not invoke these Claude guards: {missing}"
     assert "codex-gitleaks-staged.sh" in codex_text, "Codex gitleaks gate not wired"
+
+
+def test_agents_md_keeps_cloud_egress_boundary() -> None:
+    """The entry point must send a new-egress question to the controlling policy (review F6)."""
+    text = _agents_text()
+    start = text.index("## 3. Hard constraints")
+    end = text.index("\n## ", start + 1)
+    section = text[start:end]
+    for needle in (
+        "NeonDB",
+        "Serper",
+        "docs/adr/0036-hub-nameplate-vision-and-discovery-egress.md",
+        "Together",
+        "docs/zta/together-governed-cloud-exception.md",
+    ):
+        assert needle in section, f"hard constraints lost the egress reference: {needle}"
