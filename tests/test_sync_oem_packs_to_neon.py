@@ -954,3 +954,66 @@ def test_v2_malformed_structured_facts_fails_closed(tmp_path: Path) -> None:
     non_obj_db = _make_v2_sample_db(tmp_path / "arr.db", structured_facts='["not", "an", "object"]')
     with pytest.raises(ValueError, match="must be a JSON object"):
         sync_mod.load_sqlite_snapshot(non_obj_db)
+
+    nan_db = _make_v2_sample_db(tmp_path / "nan.db", structured_facts='{"trip_pct": NaN}')
+    with pytest.raises(ValueError, match="Non-finite JSON constant"):
+        sync_mod.load_sqlite_snapshot(nan_db)
+
+    inf_db = _make_v2_sample_db(tmp_path / "inf.db", structured_facts='{"trip_pct": Infinity}')
+    with pytest.raises(ValueError, match="Non-finite JSON constant"):
+        sync_mod.load_sqlite_snapshot(inf_db)
+
+
+def test_v2_sanitizer_blocks_host_paths_key_bypasses_and_nul_bytes() -> None:
+    """P0-1, P0-2, P2-2: strip host paths, path keys, obfuscated prose keys, and NUL bytes."""
+    raw = {
+        "rated_v": "480\x00V",
+        "source_file": "/Users/charlienode/manual.pdf",
+        "file_path": "/tmp/a.pdf",
+        "pdf_path": "C:\\Users\\tech\\drive.pdf",
+        "local_path": "/home/ops/drive.pdf",
+        "source_path": "/private/tmp/a.db",
+        "host_path": "/opt/mira/x.pdf",
+        "disk_path": "/Volumes/Disk/m.pdf",
+        "absolute_path": "/etc/passwd",
+        # Host paths smuggled inside arbitrary keys and lists
+        "note_users": "copied from /Users/mike/gs20.pdf",
+        "note_tmp": "/tmp/pack.pdf",
+        "note_home": "/home/runner/pack.pdf",
+        "note_win": "C:\\Users\\admin\\vfd.pdf",
+        "note_uri": "file:///Users/mike/gs20.pdf",
+        # Obfuscated prose/path key bypass variants
+        "raw__text": "double underscore",
+        "verbatim__excerpt": "double underscore verbatim",
+        "raw_-text": "mixed separators",
+        "raw.text": "dot separator",
+        "RAWText": "uppercase acronym",
+        "PDFPath": "/Users/leak.pdf",
+        "raw\x00_text": "nul split",
+        "Constructor": "proto",
+        "toString": "proto",
+        "refs": [
+            "Table 4-1",
+            "/Users/mike/leak.pdf",
+            "/tmp/leak.pdf",
+            "C:\\Users\\leak\\a.pdf",
+            "file:///etc/hosts",
+            "480V\x00 3ph",
+        ],
+        "nested_list": [
+            {
+                "keep": 1,
+                "raw__text": "nested bypass",
+                "verbatim__excerpt": "nested verbatim",
+                "raw.text": "nested dot",
+                "RAWText": "nested acronym",
+                "local__path": "/tmp/nested.pdf",
+            }
+        ],
+    }
+    sanitized = sync_mod.sanitize_clean_room_facts(raw)
+    assert sanitized == {
+        "rated_v": "480V",
+        "refs": ["Table 4-1", "480V 3ph"],
+        "nested_list": [{"keep": 1}],
+    }

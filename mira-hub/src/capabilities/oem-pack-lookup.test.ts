@@ -297,4 +297,67 @@ describe("unified v2 equipment identity & clean-room structured_facts parity", (
     const pstBad = await lookupOemPackItems(pstOutRangeDb.db, "PSTB2000 F01", { approvedOnly: true });
     expect(pstBad).toEqual([]);
   });
+
+  it("preserves multi-model ambiguity guard on GS10-20 vs PST(B)30...1050 and avoids false range extraction (P1-1)", async () => {
+    expect(extractEquipmentModelHints("GS10-20 vs PST(B)30...1050")).toEqual(
+      expect.arrayContaining(["GS10-20", "PST(B)30...1050"]),
+    );
+    const ambigDb = mockDb([row({ series: "PST(B)30...1050" })]);
+    await expect(lookupOemPackItems(ambigDb.db, "GS10-20 vs PST(B)30...1050 F01")).resolves.toEqual([]);
+    expect(ambigDb.query).not.toHaveBeenCalled();
+
+    expect(extractEquipmentModelHints("What does drive 10-20 fault mean?")).toEqual([]);
+  });
+
+  it("prevents series override on conflicting manufacturer, checks manifest_manufacturer, and over-fetches SQL limit (P1-3)", async () => {
+    const db = mockDb([
+      row({
+        id: 80,
+        manufacturer: "Yaskawa",
+        manifest_manufacturer: "Yaskawa",
+        series: "A1000 Delta-Wye Starter",
+        code: "OC",
+      }),
+      row({
+        id: 81,
+        manufacturer: "",
+        manifest_manufacturer: "Delta Electronics",
+        series: "A1000",
+        code: "OC",
+      }),
+    ]);
+    const res = await lookupOemPackItems(db.db, "A1000 OC", {
+      manufacturer: "Delta",
+      approvedOnly: true,
+      limit: 2,
+    });
+    expect(res.map((item) => item.id)).toEqual([81]);
+    const [sql, params] = db.query.mock.calls[0];
+    expect(sql).toContain("COALESCE(p.manufacturer, '') AS manifest_manufacturer");
+    expect(params.at(-1)).toBe(8); // over-fetched limit * 4
+  });
+
+  it("achieves full Hub/Partner series parity for CU240E 2, PST 30, Unicode ellipsis, generic ranges, and bare/multi-unit CU (P1-4)", async () => {
+    const cuSpacedDb = mockDb([
+      row({ id: 90, manufacturer: "Siemens", series: "CU240E-2", code: "F30011" }),
+      row({ id: 91, manufacturer: "Siemens", series: "G120 Control Units CU240B-2 / CU240E-2", code: "F30011" }),
+      row({ id: 92, manufacturer: "Siemens", series: "SINAMICS G120 CU240B-2", code: "F30011" }),
+    ]);
+    const g120Cu = await lookupOemPackItems(cuSpacedDb.db, "G120 CU240E 2 F30011", { approvedOnly: true });
+    expect(g120Cu.map((item) => item.id)).toEqual([90, 91]);
+
+    const unicodePstDb = mockDb([
+      row({ id: 93, manufacturer: "ABB", series: "PST(B)30\u20261050", code: "F01" }),
+    ]);
+    const pstSpaced = await lookupOemPackItems(unicodePstDb.db, "PST 30 F01", { approvedOnly: true });
+    expect(pstSpaced.map((item) => item.id)).toEqual([93]);
+
+    const genericRangeDb = mockDb([
+      row({ id: 94, manufacturer: "ABB", series: "PSE18...370", code: "F01" }),
+    ]);
+    const pseOk = await lookupOemPackItems(genericRangeDb.db, "PSE 142 F01", { approvedOnly: true });
+    expect(pseOk.map((item) => item.id)).toEqual([94]);
+    const pseOut = await lookupOemPackItems(genericRangeDb.db, "PSE500 F01", { approvedOnly: true });
+    expect(pseOut).toEqual([]);
+  });
 });

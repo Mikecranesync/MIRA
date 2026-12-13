@@ -73,16 +73,21 @@ export async function handlePartnerLookup(
   const term = (name: string) => params.get(name)?.trim() || undefined;
   const q = term("q") ?? "";
   const concept = kind === "crosswalk" ? term("concept") : undefined;
+  const code = term("code");
   const filters = kind === "crosswalk"
-    ? { fromSeries: term("from_series"), toSeries: term("to_series") }
-    : { manufacturer: term("manufacturer"), series: term("series"), code: term("code") };
+    ? {
+      fromSeries: term("from_series"),
+      toSeries: term("to_series"),
+      ...(code ? { code } : {}),
+    }
+    : { manufacturer: term("manufacturer"), series: term("series"), code };
   const terms = [q, concept, ...Object.values(filters)].filter(
     (value): value is string => !!value,
   );
   const rawLimit = params.get("limit");
   const limit = rawLimit === null ? DEFAULT_RESULT_LIMIT : Math.min(Number(rawLimit), MAX_RESULT_LIMIT);
   if (
-    (!q && !concept) ||
+    (!q && !concept && !(kind === "crosswalk" && code)) ||
     (rawLimit !== null && !/^\d+$/.test(rawLimit)) ||
     limit < 1 ||
     terms.some((value) => value.length > MAX_TERM_LENGTH || value.includes("\0"))

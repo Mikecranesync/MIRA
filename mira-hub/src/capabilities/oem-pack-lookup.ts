@@ -10,7 +10,8 @@ import { approvalGateEnabled, type ManualChunk } from "@/lib/manual-rag";
 import { modelIdentitiesInText } from "@/capabilities/model-token";
 import {
   buildManufacturerSqlFilter,
-  matchesManufacturer,
+  extractSeriesRangeSpans,
+  matchesEquipmentManufacturer,
   matchesSeriesModel,
   parseSeriesRange,
   sanitizeCleanRoomFacts,
@@ -170,8 +171,9 @@ function modelText(text: string): string {
       "ATV",
     )
     .replace(/\batv[ \t_-]+(?=\d{2,4})/gi, "ATV")
+    .replace(/\b(pstb?|pse|psr)[ \t_-]+(\d{1,5})(?=$|[^a-z0-9])/gi, "$1$2")
     .replace(/\b(GS\d{1,2}[a-z]?)[ \t]*-[ \t]*(?=[a-z0-9]*\d)/gi, "$1-")
-    .replace(/\b(CU\d{2,4}[a-z]?)[ \t]*_[ \t]*(\d+)/gi, "$1-$2")
+    .replace(/\b(CU\d{2,4}[a-z]?)[ \t_-]+(\d+[a-z]?)(?=$|[^a-z0-9])/gi, "$1-$2")
     .replace(/\b(G120)[ \t]+(?:control[ \t]+units?[ \t]+)?(CU\d+[a-z]?(?:[ \t]*[-_][ \t]*\d+)?)/gi,
       (_match, series: string, unit: string) => `${series}-${unit.replace(/[ \t]+/g, "").replace(/_/g, "-")}`);
 }
@@ -181,13 +183,12 @@ export function extractEquipmentModelHints(query: string): string[] {
   const text = modelText(query);
   const found = new Set(modelIdentitiesInText(text));
 
-  // Explicit range-bounded series specs (e.g. "PST(B)30...1050").
-  const rangeSpec = parseSeriesRange(text);
-  const firstRangeMatch = text.match(
-    /\b[a-z]{2,8}(?:\([a-z]{1,3}\))?[ \t_-]*\d{1,5}[ \t]*(?:\.{2,3}|-)[ \t]*\d{1,5}\b/i,
-  )?.[0];
-  if (rangeSpec && firstRangeMatch) {
-    found.add(firstRangeMatch.replace(/\s+/g, "").toUpperCase());
+  // Explicit strict range-bounded series specs (e.g. "PST(B)30...1050", "PSE18...370").
+  // Uses the exact shared grammar from equipment-identity.ts so plain hyphenated
+  // catalog numbers ("GS10-20") or phrases ("drive 10-20") are never misread as ranges.
+  const rangeSpans = extractSeriesRangeSpans(text);
+  for (const span of rangeSpans) {
+    found.add(span.raw.replace(/\s+/g, "").toUpperCase());
   }
 
   // MultiControl AI/BI family variants (no digits, so handled explicitly).
@@ -196,14 +197,17 @@ export function extractEquipmentModelHints(query: string): string[] {
     found.add(`MULTICONTROL-${suffix === "AIBI" ? "AI/BI" : suffix}`);
   }
 
-  // Strip matched range expressions before scanning generic alphanumeric tokens
-  // so "PST(B)30...1050" does not also emit bare "PST" or "30".
-  const catalogSource = rangeSpec
-    ? text.replace(
-        /\b[a-z]{2,8}(?:\([a-z]{1,3}\))?[ \t_-]*\d{1,5}[ \t]*(?:\.{2,3}|-)[ \t]*\d{1,5}\b/gi,
-        " ",
-      )
-    : text;
+  // Mask ONLY the exact matched range spans before generic alphanumeric scanning
+  // so "GS10-20 vs PST(B)30...1050" preserves BOTH identities and trips ambiguity refusal.
+  let catalogSource = text;
+  for (let i = rangeSpans.length - 1; i >= 0; i -= 1) {
+    const span = rangeSpans[i];
+    if (!span) continue;
+    catalogSource =
+      catalogSource.slice(0, span.start) +
+      " ".repeat(span.end - span.start) +
+      catalogSource.slice(span.end);
+  }
 
   const catalog = /\b(?:6av[0-9a-z.-]+|[a-z]{1,5}\d{1,4}[a-z0-9]*(?:-[a-z0-9]+)*|FR-[a-z]\d+[a-z0-9]*|CompactLogix|ControlLogix)\b/gi;
   for (const match of catalogSource.matchAll(catalog)) {
@@ -247,14 +251,14 @@ function modelPattern(identity: string): string | null {
     return "(^|[^a-z0-9-])multicontrol[ \\t_-]+(?:ai[ \\t]*[/_-][ \\t]*)?bi(?![ \\t]*[-_][ \\t]*[a-z0-9])(?=$|[^a-z0-9-])";
   }
 
-  // Range-bounded series specs (e.g. "PST(B)30...1050").
+  // Range-bounded series specs (e.g. "PST(B)30...1050", "PST(B)30…1050", "PSE18...370").
   const rangeSpec = parseSeriesRange(model);
   if (rangeSpec) {
     const prefixAlt = rangeSpec.prefixes.map((p) => p.replace(/[^a-z0-9]/g, "")).join("|");
     const base = rangeSpec.prefixes[0];
     const opt = rangeSpec.prefixes.length > 1 ? rangeSpec.prefixes[1].slice(base.length) : "";
     const optGroup = opt ? `(?:\\(${opt}\\)|${opt})?` : "";
-    return `(^|[^a-z0-9-])(?:${base}${optGroup}|${prefixAlt})[ \\t_-]*${rangeSpec.min}[ \\t]*(?:\\.{2,3}|-)[ \\t]*${rangeSpec.max}(?=$|[^a-z0-9-])`;
+    return `(^|[^a-z0-9-])(?:${base}${optGroup}|${prefixAlt})[ \\t_-]*${rangeSpec.min}[ \\t]*(?:\\.{2,3}|\\u2026|-)[ \\t]*${rangeSpec.max}(?=$|[^a-z0-9-])`;
   }
 
   if (!/^[a-z0-9][a-z0-9.-]*$/.test(model)) return null;
@@ -272,18 +276,28 @@ function modelPattern(identity: string): string | null {
   }
   core = core.replace(/-(?=[a-z0-9])/g, "[ \t]*[-_][ \t]*");
   if (model.startsWith("g120-cu")) {
-    core = core.replace("g120[ \t]*[-_][ \t]*", "g120(?:[ \t]*[-_][ \t]*|[ \t]+(?:control[ \t]+units?[ \t]+)?)");
+    // Allow "G120 CU240E-2" to match "SINAMICS G120 CU240E-2", bare "CU240E-2",
+    // and multi-unit titles like "G120 Control Units CU240B-2 / CU240E-2",
+    // while still rejecting bare "G120" and wrong control units ("CU240B-2").
+    const cuPart = core.slice("g120[ \t]*[-_][ \t]*".length);
+    core = `(?:g120(?:[ \t]*[-_][ \t]*|[ \t]+(?:control[ \t]+units?[ \t]+)?)?)?${cuPart}`;
   }
   const separateControlUnit = model === "g120"
     ? "(?![ \t]+(?:control[ \t]+units?[ \t]+)?cu[0-9])"
     : "";
 
-  // Concrete ABB PST/PSTB model numbers (e.g. PSTB142) also recall range-bounded
-  // manuals like PST(B)30...1050 in SQL; post-SQL `matchesSeriesModel` then
-  // enforces the numeric range bounds strictly.
-  const pstConcrete = /^pstb?(\d{1,5})$/.exec(model);
-  if (pstConcrete) {
-    const rangeClause = `pst(?:\\(b\\)|b)?[ \\t_-]*\\d{1,5}[ \\t]*(?:\\.{2,3}|-)[ \\t]*\\d{1,5}`;
+  // Generic concrete prefix+number models (len(prefix) >= 3, e.g. PSTB142, PST30,
+  // PSE142, PSR72, ACS580) also recall range-bounded manuals (e.g. PST(B)30...1050,
+  // PST(B)30…1050, PSE18...370) in SQL; post-SQL `matchesSeriesModel` enforces
+  // exact prefix and numeric range bounds.
+  const concretePrefixNum = /^([a-z]{3,8})(\d{1,5})$/.exec(model);
+  if (concretePrefixNum) {
+    const prefix = concretePrefixNum[1];
+    const stemPattern =
+      prefix.length >= 4
+        ? `(?:${prefix}(?:\\([a-z]{1,3}\\))?|${prefix.slice(0, -1)}(?:\\(${prefix.slice(-1)}\\)|${prefix.slice(-1)})?)`
+        : `${prefix}(?:\\([a-z]{1,3}\\))?`;
+    const rangeClause = `${stemPattern}[ \\t_-]*\\d{1,5}[ \\t]*(?:\\.{2,3}|\\u2026|-)[ \\t]*\\d{1,5}`;
     return `(^|[^a-z0-9-])(?:${core}|${rangeClause})(?![ \\t]*[-_][ \\t]*[a-z0-9])(?=$|[^a-z0-9-])`;
   }
 
@@ -465,6 +479,7 @@ export async function lookupOemPackItems(
       i.printed_page,
       i.excerpt,
       i.provenance_tier,
+      COALESCE(p.manufacturer, '') AS manifest_manufacturer,
       COALESCE(p.trust_tier, '') AS manifest_trust_tier,
       COALESCE(p.pdf_sha256, '') AS manifest_pdf_sha256,
       COALESCE(p.extraction_sha256, '') AS manifest_extraction_sha256,
@@ -515,17 +530,29 @@ export async function lookupOemPackItems(
     rank: Number(r.rank ?? 0),
   });
 
+  const isRangeCheckNeeded = /^[a-z]{3,8}\d{1,5}$/i.test(identity);
+  const sqlLimit =
+    mfgFilter || isRangeCheckNeeded
+      ? Math.min(Math.max(limit * 4, limit), 200)
+      : limit;
+
   try {
-    const result = await db.query(sql, [...baseParams, limit]);
+    const result = await db.query(sql, [...baseParams, sqlLimit]);
     const applies = new RegExp(pattern, "i");
-    const isRangeCheckNeeded = /^pstb?\d{1,5}$/i.test(identity);
-    return (result.rows as Record<string, unknown>[]).map(mapRow).filter((item) =>
-      applies.test(item.series) &&
-      (!isRangeCheckNeeded || !parseSeriesRange(item.series) || matchesSeriesModel(item.series, identity)) &&
-      (!mfgRaw || matchesManufacturer(item.manufacturer, mfgRaw) || matchesManufacturer(item.series, mfgRaw)) &&
-      (!approvedOnly || isApprovedOemPackItem(item)) &&
-      (!options.requirePublicSource || approvedOemPackCitation(item) !== null),
-    ).slice(0, limit);
+    return (result.rows as Record<string, unknown>[])
+      .map((r) => ({
+        item: mapRow(r),
+        manifestManufacturer: String(r.manifest_manufacturer ?? ""),
+      }))
+      .filter(({ item, manifestManufacturer }) =>
+        applies.test(item.series) &&
+        (!isRangeCheckNeeded || !parseSeriesRange(item.series) || matchesSeriesModel(item.series, identity)) &&
+        (!mfgRaw || matchesEquipmentManufacturer(item.manufacturer, manifestManufacturer, item.series, mfgRaw)) &&
+        (!approvedOnly || isApprovedOemPackItem(item)) &&
+        (!options.requirePublicSource || approvedOemPackCitation(item) !== null),
+      )
+      .map(({ item }) => item)
+      .slice(0, limit);
   } catch (err) {
     if (isCatalogUnavailable(err)) {
       return [];

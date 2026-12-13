@@ -16,6 +16,7 @@ export const MAX_FACTS_LIST_LENGTH = 25;
 export const MAX_FACTS_STRING_LENGTH = 200;
 
 export const FORBIDDEN_PROSE_KEYS: ReadonlySet<string> = new Set([
+  // Verbatim OEM prose / text fields
   "body",
   "excerpt",
   "verbatim_excerpt",
@@ -25,20 +26,41 @@ export const FORBIDDEN_PROSE_KEYS: ReadonlySet<string> = new Set([
   "target_excerpt",
   "raw_body",
   "full_text",
+  // Local host filesystem / source path fields
+  "source_file",
+  "file_path",
+  "pdf_path",
+  "local_path",
+  "source_path",
+  "host_path",
+  "disk_path",
+  "absolute_path",
 ]);
+
+const FORBIDDEN_PROSE_COMPACT_KEYS: ReadonlySet<string> = new Set(
+  [...FORBIDDEN_PROSE_KEYS].map((key) => key.replaceAll("_", "")),
+);
 
 const PROTO_POLLUTION_KEYS: ReadonlySet<string> = new Set([
   "__proto__",
   "constructor",
   "prototype",
+  "tostring",
+  "valueof",
+  "hasownproperty",
 ]);
+
+/** Matches Unix/Windows/URI host filesystem paths that must never leak externally. */
+const HOST_PATH_RE =
+  /(?:^|[\s"'(=])(?:\/(?:Users|home|tmp|private|var|opt|etc|root|Volumes)\/|[A-Za-z]:\\|file:\/\/)/i;
 
 export interface ManufacturerAliasGroup {
   readonly canonical: string;
   readonly aliases: readonly string[];
   /**
    * Unambiguous sub-brand/product-line tokens that belong exclusively to this
-   * vendor and may appear in `series` even when `manufacturer` is abbreviated.
+   * vendor and may appear in `series` even when `manufacturer` is blank or
+   * unrecognized. Never used to override a conflicting known manufacturer.
    */
   readonly seriesBrandTokens?: readonly string[];
 }
@@ -156,6 +178,13 @@ export interface SeriesRange {
   prefixes: string[];
   min: number;
   max: number;
+}
+
+export interface SeriesRangeSpan {
+  raw: string;
+  start: number;
+  end: number;
+  range: SeriesRange;
 }
 
 export interface SeriesSqlFilter {
@@ -331,6 +360,51 @@ export function matchesManufacturer(
   return false;
 }
 
+/**
+ * Determine whether an equipment row (carrying item + manifest manufacturer and
+ * series) belongs to `requestedManufacturer`.
+ *
+ * Checks `itemManufacturer` and `manifestManufacturer` first. Only falls back
+ * to unambiguous sub-brand tokens in `series` when BOTH manufacturer fields are
+ * blank or unrecognized — NEVER letting a series string (e.g. "A1000 Delta-Wye
+ * Starter") override a conflicting known manufacturer (e.g. "Yaskawa").
+ */
+export function matchesEquipmentManufacturer(
+  itemManufacturer: string | null | undefined,
+  manifestManufacturer: string | null | undefined,
+  series: string | null | undefined,
+  requestedManufacturer: string | null | undefined,
+): boolean {
+  if (!hasMeaningfulToken(requestedManufacturer)) return false;
+
+  const explicit = [itemManufacturer, manifestManufacturer].filter((m): m is string =>
+    hasMeaningfulToken(m),
+  );
+
+  for (const mfg of explicit) {
+    if (matchesManufacturer(mfg, requestedManufacturer)) return true;
+  }
+
+  // If any explicit manufacturer resolves to a known OEM group, it conflicted above:
+  // refuse immediately rather than letting `series` override vendor identity.
+  for (const mfg of explicit) {
+    if (findManufacturerGroup(mfg) !== null) return false;
+  }
+
+  // Blank or unrecognized manufacturer only: allow unambiguous vendor sub-brand
+  // tokens in `series` (e.g. GE / blank + "PACSystems RX3i" -> Emerson).
+  if (!hasMeaningfulToken(series)) return false;
+  const requestedGroup = findManufacturerGroup(requestedManufacturer!);
+  if (!requestedGroup?.seriesBrandTokens?.length) return false;
+
+  const seriesNorm = collapseSpaces(series!);
+  return requestedGroup.seriesBrandTokens.some((token) => {
+    if (alnumCompact(token).length < MIN_SUBSTRING_MATCH_LENGTH) return false;
+    const re = new RegExp(`(?:^|[^a-z0-9])${escapeRegex(token)}(?:$|[^a-z0-9])`, "i");
+    return re.test(seriesNorm);
+  });
+}
+
 // Leading vendor/product-line words that add vendor context without changing the
 // underlying model identity when stripped for comparison.
 const LEADING_BRAND_PATTERNS: readonly RegExp[] = [
@@ -347,6 +421,64 @@ const LEADING_BRAND_PATTERNS: readonly RegExp[] = [
   /^(?:mitsubishi(?:\s+electric)?|fuji(?:\s+electric)?|wago|interroll|yaskawa|omron)\s+/i,
 ];
 
+const BARE_BRAND_EXACT: ReadonlySet<string> = new Set([
+  ...MANUFACTURER_ALIAS_GROUPS.flatMap((g) => [
+    collapseSpaces(g.canonical),
+    ...g.aliases,
+    ...(g.seriesBrandTokens ?? []),
+  ]),
+  "vlt",
+  "vlt automationdrive",
+  "vlt micro drive",
+  "vlt midi drive",
+  "powerflex",
+  "impulse",
+  "multicontrol",
+]);
+
+const GENERIC_SERIES_WORDS: ReadonlySet<string> = new Set([
+  "series",
+  "mini",
+  "micro",
+  "drive",
+  "drives",
+  "vfd",
+  "plc",
+  "hmi",
+  "motor",
+  "starter",
+  "softstarter",
+  "controller",
+  "control",
+  "unit",
+  "units",
+  "panel",
+  "panels",
+  "module",
+  "machine",
+  "process",
+  "lift",
+  "easy",
+  "solar",
+  "plus",
+  "manual",
+  "guide",
+  "full",
+  "pro",
+  "pn",
+  "dp",
+  "ac",
+  "dc",
+  "ai",
+  "bi",
+  "ci",
+  "standard",
+  "compact",
+  "comfort",
+  "basic",
+  "advanced",
+]);
+
 function stripLeadingBrands(text: string): string {
   let current = text.trim();
   let changed = true;
@@ -361,6 +493,29 @@ function stripLeadingBrands(text: string): string {
     }
   }
   return current;
+}
+
+/**
+ * True when `raw` is too short (`< 3` alnum chars), a bare manufacturer/brand
+ * label ("SINAMICS", "Rockwell", "DURApulse"), or composed purely of generic
+ * non-identifying words ("Series", "Mini", "Drive", "Control Unit").
+ */
+export function isBareBrandOrGenericSeries(raw: string): boolean {
+  const norm = collapseSpaces(raw);
+  const spaced = separatorSpaced(raw);
+  const compact = alnumCompact(raw);
+  if (compact.length < MIN_SUBSTRING_MATCH_LENGTH) return true;
+  if (BARE_BRAND_EXACT.has(norm) || BARE_BRAND_EXACT.has(spaced)) return true;
+
+  // Check if stripping leading brand tokens leaves nothing behind.
+  const sentinel = "__model_sentinel__";
+  if (stripLeadingBrands(`${norm} ${sentinel}`) === sentinel) return true;
+
+  const words = spaced.split(" ").filter(Boolean);
+  if (words.length > 0 && words.every((w) => GENERIC_SERIES_WORDS.has(w))) {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -395,39 +550,52 @@ export function normalizeSeriesText(raw: string): string {
     .trim();
 }
 
+const RANGE_ELLIPSIS_OR_TO_RE =
+  /\b([a-z]{2,8})(?:\(([a-z]{1,3})\))?[ \t_-]*(\d{1,5})[ \t]*(?:\.{2,3}|\u2026|[ \t]+to[ \t]+)[ \t]*(\d{1,5})\b/gi;
+
+const RANGE_PAREN_DASH_RE =
+  /\b([a-z]{2,8})\(([a-z]{1,3})\)[ \t_-]*(\d{1,5})[ \t]*[\u2013\u2014-][ \t]*(\d{1,5})\b/gi;
+
+/**
+ * Extract all strict range-bounded series spans (such as `PST(B)30...1050`,
+ * `PST(B)30…1050`, `PST(B)30-1050`, or `PSE18...370`) with their exact source
+ * offsets. Plain hyphenated catalog numbers like `GS10-20` or `drive 10-20`
+ * are NEVER treated as ranges.
+ */
+export function extractSeriesRangeSpans(raw: string): SeriesRangeSpan[] {
+  const spans: SeriesRangeSpan[] = [];
+  const collect = (re: RegExp) => {
+    for (const match of raw.matchAll(re)) {
+      const start = match.index ?? 0;
+      const end = start + match[0].length;
+      if (spans.some((s) => start < s.end && end > s.start)) continue;
+      const base = match[1].toLowerCase();
+      const opt = match[2]?.toLowerCase() ?? "";
+      const min = Number.parseInt(match[3], 10);
+      const max = Number.parseInt(match[4], 10);
+      if (!Number.isSafeInteger(min) || !Number.isSafeInteger(max) || min > max) {
+        continue;
+      }
+      const prefixes = opt ? [base, `${base}${opt}`] : [base];
+      spans.push({
+        raw: match[0],
+        start,
+        end,
+        range: { prefixes, min, max },
+      });
+    }
+  };
+  collect(RANGE_ELLIPSIS_OR_TO_RE);
+  collect(RANGE_PAREN_DASH_RE);
+  return spans.sort((a, b) => a.start - b.start);
+}
+
 /**
  * Parse a range-bounded series specification such as `PST(B)30...1050`,
- * `PST(B)30-1050`, or `PST30...300`.
+ * `PST(B)30…1050`, `PST(B)30-1050`, or `PSE18...370`.
  */
 export function parseSeriesRange(raw: string): SeriesRange | null {
-  const cleaned = raw
-    .trim()
-    .toLowerCase()
-    .replace(/[\u2013\u2014]/g, "-")
-    .replace(/\u2026/g, "...");
-
-  const ellipsisMatch =
-    /\b([a-z]{2,8})(?:\(([a-z]{1,3})\))?[ \t_-]*(\d{1,5})[ \t]*(?:\.{2,3}|[ \t]+to[ \t]+)[ \t]*(\d{1,5})\b/i.exec(
-      cleaned,
-    );
-  const parenDashMatch =
-    !ellipsisMatch
-      ? /\b([a-z]{2,8})\(([a-z]{1,3})\)[ \t_-]*(\d{1,5})[ \t]*-[ \t]*(\d{1,5})\b/i.exec(cleaned)
-      : null;
-
-  const match = ellipsisMatch ?? parenDashMatch;
-  if (!match) return null;
-
-  const base = match[1].toLowerCase();
-  const opt = match[2]?.toLowerCase() ?? "";
-  const min = Number.parseInt(match[3], 10);
-  const max = Number.parseInt(match[4], 10);
-  if (!Number.isSafeInteger(min) || !Number.isSafeInteger(max) || min > max) {
-    return null;
-  }
-
-  const prefixes = opt ? [base, `${base}${opt}`] : [base];
-  return { prefixes, min, max };
+  return extractSeriesRangeSpans(raw)[0]?.range ?? null;
 }
 
 function parseConcretePrefixNumber(
@@ -541,6 +709,8 @@ export function expandSlashSeriesVariants(raw: string): string[] {
 
 function isBoundedSubphrase(haystack: string, needle: string): boolean {
   if (!haystack || !needle) return false;
+  if (alnumCompact(needle).length < MIN_SUBSTRING_MATCH_LENGTH) return false;
+  if (isBareBrandOrGenericSeries(needle)) return false;
   if (haystack === needle) return true;
 
   // Bare G120 must never match G120 CU240B-2 / G120 CU240E-2 (preserve model isolation).
@@ -567,6 +737,10 @@ export function matchesSeriesModel(
   const candRaw = candidate!.trim();
   const queryRaw = query!.trim();
 
+  // Fail closed on bare vendor/brand labels, generic words ("Series", "Mini"),
+  // or < 3-char tokens ("4", "AI", "PN", "G+") that do not identify a model.
+  if (isBareBrandOrGenericSeries(queryRaw)) return false;
+
   // 1. Range-bound matching (e.g. "PST(B)30...1050" <-> "PSTB142", "PST 30", "PST(B)30-1050").
   const candRange = parseSeriesRange(candRaw);
   const queryRange = parseSeriesRange(queryRaw);
@@ -589,8 +763,8 @@ export function matchesSeriesModel(
   // 3. Bounded model-subphrase matching when the candidate includes extra
   // leading context (e.g. "SINAMICS G120 CU240E-2" matched by "CU240E-2", or
   // "IMPULSE G+ Mini" matched by "G+ Mini"). Guarded so base models never
-  // absorb hyphenated catalog variants (GS10 !-> GS10-21P0) or control-unit
-  // siblings (G120 !-> G120 CU240B-2).
+  // absorb hyphenated catalog variants (GS10 !-> GS10-21P0), control-unit
+  // siblings (G120 !-> G120 CU240B-2), or bare brands/short tokens.
   for (const cv of candVariants) {
     for (const qv of queryVariants) {
       if (isBoundedSubphrase(cv, qv)) return true;
@@ -620,7 +794,7 @@ export function matchesSeriesModel(
 export function buildSeriesSqlFilter(
   raw: string | null | undefined,
 ): SeriesSqlFilter {
-  if (!hasMeaningfulToken(raw)) {
+  if (!hasMeaningfulToken(raw) || isBareBrandOrGenericSeries(raw!)) {
     return {
       valid: false,
       exactCompact: [],
@@ -675,11 +849,19 @@ export function buildSeriesSqlFilter(
       addCompact(`altivar${atvMatch[1]}`);
       spacedPatternSet.add(`%altivar%${escapeLike(atvMatch[1])}%`);
     }
+
+    // Reverse control-unit SQL recall (P2-3): "G120 CU240E-2" must recall
+    // bare "CU240E-2" and "G120 Control Units CU240B-2 / CU240E-2" rows.
+    const cuMatch = /\b(cu\d{2,4}[a-z]?-\d+[a-z]?)\b/i.exec(variant);
+    if (cuMatch) {
+      addCompact(cuMatch[1]);
+      addSpaced(cuMatch[1]);
+    }
   }
 
   // Range recall: if input is a range ("PST(B)30...1050") or a concrete
-  // prefix+number ("PSTB142"), emit prefix range patterns so range-bounded DB
-  // rows are recalled by SQL and strictly verified by `matchesSeriesModel`.
+  // prefix+number ("PSTB142", "PST 30", "PSE142"), emit prefix range patterns
+  // so range-bounded DB rows are recalled by SQL and verified by `matchesSeriesModel`.
   const parsedRange = parseSeriesRange(trimmed);
   if (parsedRange) {
     for (const prefix of parsedRange.prefixes) {
@@ -691,7 +873,7 @@ export function buildSeriesSqlFilter(
     const concrete = parseConcretePrefixNumber(trimmed);
     if (concrete && concrete.prefix.length >= MIN_SUBSTRING_MATCH_LENGTH) {
       // Base stem handles optional parenthetical letter, e.g. "pstb" -> "pst"
-      // so "PSTB142" recalls "PST(B)30...1050".
+      // so "PSTB142" recalls "PST(B)30...1050" and "PST(B)30…1050".
       const stems = new Set<string>([concrete.prefix]);
       if (concrete.prefix.length >= MIN_SUBSTRING_MATCH_LENGTH + 1) {
         stems.add(concrete.prefix.slice(0, -1));
@@ -716,19 +898,33 @@ export function buildSeriesSqlFilter(
   };
 }
 
+function stripNul(text: string): string {
+  return text.replaceAll("\u0000", "");
+}
+
 function normalizeFactKey(key: string): string {
-  return key
+  return stripNul(key)
     .trim()
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2")
     .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
     .toLowerCase()
-    .replace(/[-\s]+/g, "_");
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
 }
 
 function isForbiddenFactKey(key: string): boolean {
-  const trimmed = key.trim();
-  if (!trimmed || trimmed.length > MAX_FACTS_KEY_LENGTH) return true;
-  if (PROTO_POLLUTION_KEYS.has(trimmed)) return true;
-  return FORBIDDEN_PROSE_KEYS.has(normalizeFactKey(trimmed));
+  const cleaned = stripNul(key).trim();
+  if (!cleaned || cleaned.length > MAX_FACTS_KEY_LENGTH) return true;
+  const lowerCleaned = cleaned.toLowerCase();
+  if (PROTO_POLLUTION_KEYS.has(lowerCleaned)) return true;
+  const normalized = normalizeFactKey(cleaned);
+  if (!normalized || PROTO_POLLUTION_KEYS.has(normalized)) return true;
+  if (FORBIDDEN_PROSE_KEYS.has(normalized)) return true;
+  return FORBIDDEN_PROSE_COMPACT_KEYS.has(normalized.replaceAll("_", ""));
+}
+
+function containsHostPath(value: string): boolean {
+  return HOST_PATH_RE.test(value);
 }
 
 function sanitizeFactValue(value: unknown, depth: number): unknown {
@@ -738,7 +934,8 @@ function sanitizeFactValue(value: unknown, depth: number): unknown {
     return Number.isFinite(value) ? value : undefined;
   }
   if (typeof value === "string") {
-    const normalized = value.replace(/\s+/g, " ").trim();
+    const normalized = stripNul(value).replace(/\s+/g, " ").trim();
+    if (containsHostPath(normalized)) return undefined;
     return normalized.length > MAX_FACTS_STRING_LENGTH
       ? normalized.slice(0, MAX_FACTS_STRING_LENGTH)
       : normalized;
@@ -763,7 +960,12 @@ function sanitizeFactValue(value: unknown, depth: number): unknown {
       if (isForbiddenFactKey(k)) continue;
       const sanitized = sanitizeFactValue(v, depth + 1);
       if (sanitized !== undefined) {
-        out[k.trim()] = sanitized;
+        Object.defineProperty(out, stripNul(k).trim(), {
+          value: sanitized,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
         count += 1;
       }
     }
@@ -775,15 +977,17 @@ function sanitizeFactValue(value: unknown, depth: number): unknown {
 
 /**
  * Clean-room sanitizer for `structured_facts` JSONB payloads.
- * Strips forbidden prose keys (`body`, `excerpt`, `verbatim_excerpt`,
- * `raw_text`, `prose`, etc.) recursively and enforces strict caps on string,
- * object, list, and nesting lengths so zero verbatim OEM prose can leak.
+ * Strips forbidden prose & local-path keys (`body`, `excerpt`,
+ * `verbatim_excerpt`, `raw_text`, `prose`, `source_file`, `file_path`, etc.)
+ * across all separator/casing variants recursively, drops string values
+ * containing host filesystem paths, strips NUL bytes, and enforces strict caps
+ * on string, object, list, and nesting lengths.
  */
 export function sanitizeCleanRoomFacts(raw: unknown): Record<string, unknown> {
   if (raw === null || raw === undefined) return {};
   let parsed: unknown = raw;
   if (typeof raw === "string") {
-    const trimmed = raw.trim();
+    const trimmed = stripNul(raw).trim();
     if (!trimmed) return {};
     try {
       parsed = JSON.parse(trimmed);

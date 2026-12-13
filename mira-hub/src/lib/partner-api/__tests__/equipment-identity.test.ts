@@ -6,7 +6,10 @@ import {
   buildSeriesSqlFilter,
   escapeLike,
   expandManufacturerAliases,
+  extractSeriesRangeSpans,
   hasMeaningfulToken,
+  isBareBrandOrGenericSeries,
+  matchesEquipmentManufacturer,
   matchesManufacturer,
   matchesSeriesModel,
   MAX_FACTS_DEPTH,
@@ -154,12 +157,75 @@ describe("normalized series/model token matching", () => {
       min: 30,
       max: 1050,
     });
+    expect(parseSeriesRange("PST(B)30\u20261050")).toEqual({
+      prefixes: ["pst", "pstb"],
+      min: 30,
+      max: 1050,
+    });
     expect(parseSeriesRange("PST(B)30-1050")).toEqual({
       prefixes: ["pst", "pstb"],
       min: 30,
       max: 1050,
     });
+    expect(parseSeriesRange("PSE18...370")).toEqual({
+      prefixes: ["pse"],
+      min: 18,
+      max: 370,
+    });
     expect(parseSeriesRange("CU240E-2")).toBeNull();
+    expect(extractSeriesRangeSpans("GS10-20 vs PST(B)30...1050")).toHaveLength(1);
+    expect(extractSeriesRangeSpans("GS10-20 vs PST(B)30...1050")[0]?.raw).toBe("PST(B)30...1050");
+    expect(extractSeriesRangeSpans("drive 10-20 fault")).toEqual([]);
+  });
+
+  it("rejects < 3 char tokens and bare brand/generic-only series queries (P1-2)", () => {
+    const invalidQueries = [
+      ["SINAMICS G120", "SINAMICS"],
+      ["Rockwell Automation PowerFlex 4", "Rockwell"],
+      ["DURApulse GS10", "DURApulse"],
+      ["IMPULSE G+ Series 4", "Series"],
+      ["IMPULSE G+ Mini", "Mini"],
+      ["Rockwell Automation PowerFlex 4", "4"],
+      ["Interroll MultiControl AI/BI", "AI"],
+      ["SINAMICS G120 CU240E-2 PN", "PN"],
+      ["IMPULSE G+ Mini", "G+"],
+    ] as const;
+    for (const [candidate, query] of invalidQueries) {
+      expect(isBareBrandOrGenericSeries(query)).toBe(true);
+      expect(matchesSeriesModel(candidate, query)).toBe(false);
+      expect(buildSeriesSqlFilter(query).valid).toBe(false);
+    }
+  });
+
+  it("supports generic range manuals, Unicode ellipsis, and reverse CU SQL recall (P1-4 & P2-3)", () => {
+    expect(matchesSeriesModel("PST(B)30\u20261050", "PST 30")).toBe(true);
+    expect(matchesSeriesModel("PSE18...370", "PSE142")).toBe(true);
+    expect(matchesSeriesModel("PSE18...370", "PSE500")).toBe(false);
+    expect(matchesSeriesModel("CU240E-2", "G120 CU240E-2")).toBe(true);
+    expect(matchesSeriesModel("G120 Control Units CU240B-2 / CU240E-2", "G120 CU240E-2")).toBe(true);
+
+    const cuFilter = buildSeriesSqlFilter("G120 CU240E-2");
+    expect(cuFilter.valid).toBe(true);
+    expect(cuFilter.compactPatterns).toContain("%cu240e2%");
+    expect(cuFilter.spacedPatterns).toContain("%cu240e%2%");
+  });
+
+  it("prevents series strings from overriding a conflicting known manufacturer (P1-3)", () => {
+    // Known manufacturer Yaskawa must NEVER be overridden by "Delta" in series
+    expect(
+      matchesEquipmentManufacturer("Yaskawa", "Yaskawa", "A1000 Delta-Wye Starter", "Delta"),
+    ).toBe(false);
+    expect(
+      matchesEquipmentManufacturer("Yaskawa", "Yaskawa", "Replacement for Altivar", "Schneider Electric"),
+    ).toBe(false);
+    // Manifest manufacturer matches when item manufacturer is blank
+    expect(
+      matchesEquipmentManufacturer("", "Rockwell Automation", "PowerFlex 525", "Allen-Bradley"),
+    ).toBe(true);
+    // Unrecognized/blank manufacturer may fall back to unambiguous sub-brand token in series
+    expect(
+      matchesEquipmentManufacturer("GE", "GE", "PACSystems RX3i", "Emerson"),
+    ).toBe(true);
   });
 
   it("builds wildcard-escaped series SQL filters and fails closed on wildcard-only input", () => {
@@ -241,6 +307,71 @@ describe("clean-room structured_facts sanitizer", () => {
     expect(
       sanitizeCleanRoomFacts('{"min_hz":0,"max_hz":400,"excerpt":"strip me"}'),
     ).toEqual({ min_hz: 0, max_hz: 400 });
+  });
+
+  it("strips local host filesystem paths, path-bearing keys, and NUL bytes (P0-1 & P2-2)", () => {
+    const sanitized = sanitizeCleanRoomFacts({
+      rated_v: "480\u0000V",
+      source_file: "/Users/charlienode/secret.pdf",
+      file_path: "/tmp/manual.pdf",
+      pdf_path: "C:\\Users\\tech\\drive.pdf",
+      local_path: "/home/ops/manual.pdf",
+      source_path: "/private/var/pack.db",
+      host_path: "/opt/mira/manual.pdf",
+      disk_path: "/Volumes/Drive/m.pdf",
+      absolute_path: "/etc/passwd",
+      // Host paths smuggled under innocent keys and inside lists
+      note_unix_users: "extracted from /Users/mike/manuals/gs20.pdf",
+      note_tmp: "/tmp/scratch/pack.pdf",
+      note_home: "/home/runner/work/manual.pdf",
+      note_win: "see C:\\Users\\admin\\docs\\vfd.pdf",
+      note_file_uri: "file:///Users/mike/manual.pdf",
+      refs: [
+        "Table 4-1",
+        "/Users/mike/leak.pdf",
+        "/tmp/leak.txt",
+        "C:\\Users\\leak\\a.pdf",
+        "file:///etc/hosts",
+        "480V\u0000 3-phase",
+      ],
+    });
+    expect(sanitized).toEqual({
+      rated_v: "480V",
+      refs: ["Table 4-1", "480V 3-phase"],
+    });
+  });
+
+  it("blocks separator, dot, acronym, prototype-pollution, and nested bypass variants (P0-2)", () => {
+    const raw: Record<string, unknown> = {
+      ok_fact: "clean",
+      raw__text: "double underscore bypass",
+      verbatim__excerpt: "double underscore verbatim",
+      "raw_-text": "mixed separator bypass",
+      "raw.text": "dot separator bypass",
+      RAWText: "uppercase acronym bypass",
+      PDFPath: "/Users/leak.pdf",
+      "source..file": "foo.pdf",
+      "raw\u0000_text": "nul split bypass",
+      Constructor: "proto bypass",
+      TOSTRING: "proto bypass",
+      valueOf: "proto bypass",
+      hasOwnProperty: "proto bypass",
+      nested_list: [
+        {
+          keep: 1,
+          raw__text: "nested list bypass",
+          verbatim__excerpt: "nested verbatim",
+          "raw.text": "nested dot",
+          RAWText: "nested acronym",
+          local__path: "/tmp/nested.pdf",
+        },
+      ],
+    };
+    const sanitized = sanitizeCleanRoomFacts(raw);
+    expect(sanitized).toEqual({
+      ok_fact: "clean",
+      nested_list: [{ keep: 1 }],
+    });
   });
 });
 

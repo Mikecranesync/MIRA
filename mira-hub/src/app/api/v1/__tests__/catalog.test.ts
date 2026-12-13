@@ -170,6 +170,35 @@ describe("partner catalog lookups", () => {
       limit: 5,
     });
     expect(omronRes.items).toEqual([]);
+
+    // P1-3: series must NEVER override a conflicting known manufacturer, and
+    // manifest_manufacturer matches when item manufacturer is blank, with over-fetch limit.
+    mocks.query.mockResolvedValueOnce({
+      rows: [
+        catalogRow({
+          doc_id: "YASKAWA_DELTA_WYE",
+          manufacturer: "Yaskawa",
+          manifest_manufacturer: "Yaskawa",
+          series: "A1000 Delta-Wye Starter",
+        }),
+        catalogRow({
+          doc_id: "DELTA_MS300",
+          manufacturer: "",
+          manifest_manufacturer: "Delta Electronics",
+          series: "MS300",
+        }),
+      ],
+    });
+    const deltaRes = await lookupPartnerItems(TENANT, {
+      kind: "faults",
+      q: "OC",
+      manufacturer: "Delta",
+      limit: 3,
+    });
+    expect(deltaRes.items.map((item) => item.doc_id)).toEqual(["DELTA_MS300"]);
+    const [deltaSql, deltaParams] = mocks.query.mock.calls.at(-1)!;
+    expect(deltaSql).toContain("p.manufacturer AS manifest_manufacturer");
+    expect(deltaParams.at(-1)).toBe(12); // over-fetched limit * 4 when mfgFilter is active
   });
 
   it("matches normalized series variants (Altivar-ATV320, PST(B)30...1050, MultiControl AI/BI, CU240E-2) without silent model substitution", async () => {
@@ -260,7 +289,7 @@ describe("partner catalog lookups", () => {
     expect(mocks.query.mock.calls[0][1]).toContainEqual(["spec", "parameter", "safety_caution"]);
   });
 
-  it("checks both independent crosswalk approvals, preserves multi-code swaps, and filters codes on either side", async () => {
+  it("checks both independent crosswalk approvals, preserves 1:N multi-code swaps (q=LF), and supports targeted reverse code lookup (q=oPL2 / code=oPL2)", async () => {
     const magnetekSource = catalogRow({
       doc_id: "MAGNETEK_G_MINI",
       manufacturer: "Magnetek",
@@ -285,31 +314,32 @@ describe("partner catalog lookups", () => {
         structured_facts: { phase: idx + 1, verbatim_excerpt: "strip" },
       }),
     }));
-    mocks.query.mockResolvedValue({
+
+    // Case A: q="LF" expands 1:N to all three target codes (oPL1, oPL2, oPL3) without truncation.
+    mocks.query.mockResolvedValueOnce({
       rows: [
         ...pairs,
         { ...pairs[0], source: catalogRow({ approved_revision: false }) },
         { ...pairs[0], target: catalogRow({ source_file: "/private/target.pdf" }) },
       ],
     });
-
-    const result = await lookupPartnerCrosswalk(TENANT, {
-      q: "oPL2",
+    const expandResult = await lookupPartnerCrosswalk(TENANT, {
+      q: "LF",
       fromSeries: "IMPULSE G+ Mini",
       toSeries: "GS20",
       limit: 5,
     });
 
-    expect(result.catalogAvailable).toBe(true);
-    expect(result.items).toHaveLength(3);
-    expect(result.items.map((pair) => [pair.source.code, pair.target.code])).toEqual([
+    expect(expandResult.catalogAvailable).toBe(true);
+    expect(expandResult.items).toHaveLength(3);
+    expect(expandResult.items.map((pair) => [pair.source.code, pair.target.code])).toEqual([
       ["LF", "oPL1"],
       ["LF", "oPL2"],
       ["LF", "oPL3"],
     ]);
-    expect(result.items[0].source.structured_facts).toEqual({ fault_class: "output_phase_loss" });
-    expect(result.items[1].target.structured_facts).toEqual({ phase: 2 });
-    expect(result.items[0].target.printed_page).toBeNull();
+    expect(expandResult.items[0].source.structured_facts).toEqual({ fault_class: "output_phase_loss" });
+    expect(expandResult.items[1].target.structured_facts).toEqual({ phase: 2 });
+    expect(expandResult.items[0].target.printed_page).toBeNull();
 
     const [sql, params] = mocks.query.mock.calls[0];
     assertContiguousParams(sql, params);
@@ -325,6 +355,22 @@ describe("partner catalog lookups", () => {
     expect(sql).toContain("lower(m.provenance_tier) = ANY($1::text[])");
     expect(sql).toContain("s.doc_id <> t.doc_id");
     expect(sql).toContain("ESCAPE '\\'");
+
+    // Case B: targeted reverse code lookup via code="oPL2" returns ONLY the matching pair.
+    mocks.query.mockResolvedValueOnce({ rows: [pairs[1]] });
+    const targetedResult = await lookupPartnerCrosswalk(TENANT, {
+      code: "oPL2",
+      fromSeries: "IMPULSE G+ Mini",
+      toSeries: "GS20",
+      limit: 5,
+    });
+    expect(targetedResult.items.map((pair) => [pair.source.code, pair.target.code])).toEqual([
+      ["LF", "oPL2"],
+    ]);
+    const [targetSql, targetParams] = mocks.query.mock.calls[1];
+    assertContiguousParams(targetSql, targetParams);
+    expect(targetParams).toContain("oPL2");
+    expect(targetSql).toContain("lower(trim(t.code)) = lower($3)");
   });
 
   it.each(["42P01", "42703"])("fails closed if catalog tables or migration columns are missing (%s)", async (code) => {

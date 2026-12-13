@@ -174,6 +174,25 @@ describe("FactoryLM Partner API v1 routes", () => {
     }, req.signal);
   });
 
+  it("forwards the ?code= filter to crosswalk lookups with or without q/concept", async () => {
+    const req = request("crosswalk", {
+      code: "oPL2",
+      from_series: "IMPULSE G+ Mini",
+      to_series: "GS20",
+    });
+    const response = await getCrosswalk(req);
+
+    expect(response.status).toBe(200);
+    expect(crosswalkLookup).toHaveBeenCalledWith(tenantId, {
+      concept: undefined,
+      q: undefined,
+      code: "oPL2",
+      fromSeries: "IMPULSE G+ Mini",
+      toSeries: "GS20",
+      limit: 10,
+    }, req.signal);
+  });
+
   it("returns a grounded miss for an unknown item", async () => {
     const response = await getSpecs(request("specs", { q: "unknown fixture" }));
 

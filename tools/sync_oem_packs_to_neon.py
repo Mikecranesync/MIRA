@@ -77,12 +77,28 @@ FORBIDDEN_PROSE_KEYS = frozenset(
         "target_excerpt",
         "raw_body",
         "full_text",
+        "source_file",
+        "file_path",
+        "pdf_path",
+        "local_path",
+        "source_path",
+        "host_path",
+        "disk_path",
+        "absolute_path",
     }
 )
-PROTO_POLLUTION_KEYS = frozenset({"__proto__", "constructor", "prototype"})
+FORBIDDEN_PROSE_COMPACT_KEYS = frozenset(k.replace("_", "") for k in FORBIDDEN_PROSE_KEYS)
+PROTO_POLLUTION_KEYS = frozenset(
+    {"__proto__", "constructor", "prototype", "tostring", "valueof", "hasownproperty"}
+)
+_ACRONYM_SPLIT_RE = re.compile(r"([A-Z]+)([A-Z][a-z])")
 _CAMEL_TO_SNAKE_RE = re.compile(r"([a-z0-9])([A-Z])")
-_KEY_SEP_RE = re.compile(r"[-\s]+")
+_KEY_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
 _WS_RE = re.compile(r"\s+")
+_HOST_PATH_RE = re.compile(
+    r"""(?:^|[\s"'(=])(?:/(?:Users|home|tmp|private|var|opt|etc|root|Volumes)/|[A-Za-z]:\\|file://)""",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -102,14 +118,33 @@ def _canonical_tier(raw: Any) -> str:
     return str(raw or "").strip().lower()
 
 
+def _strip_nul(text: str) -> str:
+    return text.replace("\x00", "")
+
+
+def _normalize_fact_key(key: str) -> str:
+    cleaned = _strip_nul(key).strip()
+    split_acronyms = _ACRONYM_SPLIT_RE.sub(r"\1_\2", cleaned)
+    split_camel = _CAMEL_TO_SNAKE_RE.sub(r"\1_\2", split_acronyms)
+    return _KEY_NON_ALNUM_RE.sub("_", split_camel.lower()).strip("_")
+
+
 def _is_forbidden_fact_key(key: str) -> bool:
-    trimmed = key.strip()
-    if not trimmed or len(trimmed) > MAX_FACTS_KEY_LENGTH:
+    cleaned = _strip_nul(key).strip()
+    if not cleaned or len(cleaned) > MAX_FACTS_KEY_LENGTH:
         return True
-    if trimmed in PROTO_POLLUTION_KEYS:
+    if cleaned.lower() in PROTO_POLLUTION_KEYS:
         return True
-    normalized = _KEY_SEP_RE.sub("_", _CAMEL_TO_SNAKE_RE.sub(r"\1_\2", trimmed).lower())
-    return normalized in FORBIDDEN_PROSE_KEYS
+    normalized = _normalize_fact_key(cleaned)
+    if not normalized or normalized in PROTO_POLLUTION_KEYS:
+        return True
+    if normalized in FORBIDDEN_PROSE_KEYS:
+        return True
+    return normalized.replace("_", "") in FORBIDDEN_PROSE_COMPACT_KEYS
+
+
+def _reject_non_finite_json(token: str) -> Any:
+    raise ValueError(f"Non-finite JSON constant in structured_facts: {token}")
 
 
 def _sanitize_fact_value(value: Any, depth: int) -> tuple[bool, Any]:
@@ -120,7 +155,9 @@ def _sanitize_fact_value(value: Any, depth: int) -> tuple[bool, Any]:
     if isinstance(value, float):
         return (True, value) if math.isfinite(value) else (False, None)
     if isinstance(value, str):
-        collapsed = _WS_RE.sub(" ", value).strip()
+        collapsed = _WS_RE.sub(" ", _strip_nul(value)).strip()
+        if _HOST_PATH_RE.search(collapsed):
+            return False, None
         return True, collapsed[:MAX_FACTS_STRING_LENGTH]
     if depth >= MAX_FACTS_DEPTH:
         return False, None
@@ -142,22 +179,22 @@ def _sanitize_fact_value(value: Any, depth: int) -> tuple[bool, Any]:
                 continue
             ok, sanitized = _sanitize_fact_value(v, depth + 1)
             if ok:
-                out_dict[k.strip()] = sanitized
+                out_dict[_strip_nul(k).strip()] = sanitized
         return True, out_dict
     return False, None
 
 
 def sanitize_clean_room_facts(raw: Any) -> dict[str, Any]:
-    """Strip forbidden OEM prose keys and cap lengths/depth on structured_facts."""
+    """Strip forbidden OEM prose/path keys, host path values, and NUL bytes; cap sizes."""
     if raw is None:
         return {}
     parsed: Any = raw
     if isinstance(raw, str):
-        trimmed = raw.strip()
+        trimmed = _strip_nul(raw).strip()
         if not trimmed:
             return {}
         try:
-            parsed = json.loads(trimmed)
+            parsed = json.loads(trimmed, parse_constant=_reject_non_finite_json)
         except json.JSONDecodeError as exc:
             raise ValueError(f"Invalid structured_facts JSON: {exc}") from exc
     if not isinstance(parsed, dict):

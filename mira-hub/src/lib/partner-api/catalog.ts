@@ -7,7 +7,7 @@ import {
   buildManufacturerSqlFilter,
   buildSeriesSqlFilter,
   hasMeaningfulToken,
-  matchesManufacturer,
+  matchesEquipmentManufacturer,
   matchesSeriesModel,
   sanitizeCleanRoomFacts,
   type ManufacturerSqlFilter,
@@ -71,6 +71,7 @@ type CatalogItemRow = Omit<
   "source_url" | "source_title" | "source_publication" | "source_revision" | "structured_facts"
 > & {
   structured_facts?: unknown;
+  manifest_manufacturer?: string;
   manifest_series?: string;
   extraction_sha256: string;
   approved_revision: boolean;
@@ -93,6 +94,7 @@ const ITEM_FIELDS = `
   i.printed_page,
   i.provenance_tier,
   i.structured_facts,
+  p.manufacturer AS manifest_manufacturer,
   p.pdf_sha256,
   p.extraction_sha256,
   p.trust_tier,
@@ -195,8 +197,16 @@ function rowMatchesSeries(row: Pick<CatalogItemRow, "series" | "manifest_series"
   return false;
 }
 
-function rowMatchesManufacturer(row: Pick<CatalogItemRow, "manufacturer" | "series">, requested: string): boolean {
-  return matchesManufacturer(row.manufacturer, requested) || matchesManufacturer(row.series, requested);
+function rowMatchesManufacturer(
+  row: Pick<CatalogItemRow, "manufacturer" | "manifest_manufacturer" | "series">,
+  requested: string,
+): boolean {
+  return matchesEquipmentManufacturer(
+    row.manufacturer,
+    row.manifest_manufacturer,
+    row.series,
+    requested,
+  );
 }
 
 function toPartnerItem(row: CatalogItemRow): PartnerItem | null {
@@ -290,11 +300,13 @@ export async function lookupPartnerItems(
     extraFilters.push(`AND lower(trim(i.code)) = lower(${codeParam})`);
   }
 
-  // Over-fetch modestly when series filtering is active so sibling rows recalled
-  // by normalized LIKE cannot crowd out exact matches before strict model check.
-  const sqlLimit = seriesFilter
-    ? Math.min(Math.max(input.limit * 4, input.limit), 100)
-    : input.limit;
+  // Over-fetch modestly when manufacturer or series filtering is active so
+  // non-matching rows recalled by broad SQL LIKE cannot starve exact matches
+  // before post-SQL vendor/model verification.
+  const sqlLimit =
+    mfgFilter || seriesFilter
+      ? Math.min(Math.max(input.limit * 4, input.limit), 200)
+      : input.limit;
   const limitParam = pushParam(params, sqlLimit);
 
   return readCatalog(tenantId, async (client) => {
@@ -403,7 +415,7 @@ export async function lookupPartnerCrosswalk(
 
   const sqlLimit =
     fromFilter || toFilter
-      ? Math.min(Math.max(input.limit * 4, input.limit), 100)
+      ? Math.min(Math.max(input.limit * 4, input.limit), 200)
       : input.limit;
   const limitParam = pushParam(params, sqlLimit);
   const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join("\n        AND ")}` : "";
