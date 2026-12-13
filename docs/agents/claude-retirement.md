@@ -17,7 +17,7 @@ This file contains **secret names only, never secret values**, and no passphrase
 | `.claude/settings.json` PreToolUse guards | Tracked `.codex/hooks.json` (gitleaks, git-state, prod, rm, worktree-file guards) | Ported; canary verified (section 2) |
 | `.claude/settings.json` PostToolUse (ruff, review hook) | Not mirrored yet; matcher and payload shape for file edits unverified in Codex | Open: decide per edit tool; ruff stays a CI and pre-commit gate |
 | `.claude/settings.json` SessionStart and Stop hooks | Not mirrored | Open; `tools/hooks/stop-gate.sh` is the logic to reuse |
-| Auto-memory (`~/.claude/projects/*/memory`) | Memory export in the private factorylm repo | Memory export: see PR in Mikecranesync/factorylm, CLAUDE-RETIREMENT-001 |
+| Auto-memory (`~/.claude/projects/*/memory`) | Memory export in the private factorylm repo | Exported (624 files, gitleaks clean) to `knowledge/agent-memory/claude-export-2026-12-13/` in the private factorylm repo, draft PR Mikecranesync/factorylm#254 (merge is Mike's) |
 | claude-peers MCP | Works with Codex through MCP config (CHARLIE config already wires it) | Portable |
 | Plugins enabled in settings (superpowers, feature-dev, etc.) | No equivalent; skills that matter were copied into `.agents/skills` | Cannot migrate as plugins |
 | Claude Code `/loop`, `/schedule`, Routines | Cron or launchd jobs calling the agent CLI | Replace with scheduled jobs |
