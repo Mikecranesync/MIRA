@@ -139,13 +139,13 @@ Cluster nodes and addresses: `deployment/network.yml`.
 - Versioning and tags: `docs/versioning.md`; env vars: `docs/env-vars.md`; known issues: `docs/known-issues.md`
 - Testing: `tests/eval/README.md`; mobile regression: `tools/mobile-e2e/README.md`
 - Ops wiki: `wiki/hot.md` (read at start, update at end); wiki schema: `wiki/SCHEMA.md`
-- Skills: `.agents/skills/<name>/SKILL.md` (shared, symlinked from `.claude/skills/`); lint: `python3 tools/skills_lint.py`
+- Skills: `.agents/skills/<name>/SKILL.md` (symlinks into the canonical `.claude/skills/`); lint: `python3 tools/skills_lint.py`
 - Sprint state: `.planning/STATE.md`; 90-day plan: `docs/plans/2026-04-19-mira-90-day-mvp.md`
 - Portability and Claude retirement: `docs/agents/claude-retirement.md`
 
 ## 8. Skills
 
-Procedures live once in `.agents/skills/<name>/SKILL.md` (Claude reads them via `.claude/skills/` symlinks). Routing: `.claude/rules/skill-routing.md`.
+Procedures live once in `.claude/skills/<name>/SKILL.md`; other agents read them through the `.agents/skills/` symlinks. Routing: `.claude/rules/skill-routing.md`.
 
 ## 9. Testing and evidence
 

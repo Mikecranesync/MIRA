@@ -11,7 +11,7 @@ This file contains **secret names only, never secret values**, and no passphrase
 |---|---|---|
 | `CLAUDE.md` (root and `.claude/CLAUDE.md`) | `AGENTS.md` (map) plus `.claude/CLAUDE.md` as the binding product guide | Ported; `AGENTS.md` is the entry point for non-Claude agents |
 | `.claude/rules/*.md` (27 files) | Every file named and summarised in `AGENTS.md` section 2; bodies stay in place and bind all agents | Ported (index); bodies unchanged |
-| `.claude/skills/*` | `.agents/skills/*` (canonical), `.claude/skills` symlinks | Already portable; `python3 tools/skills_lint.py` |
+| `.claude/skills/*` | `.claude/skills/*` (canonical), read by other agents through `.agents/skills/*` symlinks | Already portable; `python3 tools/skills_lint.py` |
 | `.claude/agents/*.md` subagents | Prompt files runnable with `codex exec`; CHARLIE already uses `.codex/agents/*.toml` | Partly portable; per-role prompts need re-expression |
 | `.claude/commands/*.md` | Runnable as prompt files by any agent that reads markdown | Portable as text; no auto slash-command loader outside Claude |
 | `.claude/settings.json` PreToolUse guards | Tracked `.codex/hooks.json` (gitleaks, git-state, prod, rm, worktree-file guards) | Ported; canary verified (section 2) |
@@ -73,5 +73,16 @@ print-photo vision only.
 2. Decide the PostToolUse ruff and review hook mapping for Codex edit tools.
 3. Re-point or retire `com.mira.eval-fixer` and the `paperclip/` CLI dependency before 2026-12-15.
 4. Hold the backup passphrase; verify the archive restores before deleting anything.
-5. Rotate or revoke `ANTHROPIC_API_KEY` and `CLAUDE_CODE_OAUTH_TOKEN` only after the replacements are live.
-6. Confirm the memory export PR in the private factorylm repo (CLAUDE-RETIREMENT-001) and replace the placeholder above.
+5. Keep `ANTHROPIC_API_KEY`: production PrintSynth (telegram/slack bots) and the ME2.0 brief analyzer still bill against it. `CLAUDE_CODE_OAUTH_TOKEN` can be revoked once `com.mira.eval-fixer` is retired.
+6. Review and merge the memory export draft PR Mikecranesync/factorylm#254.
+
+## 6. Unfinished work that is not on main
+
+A fresh clone of main cannot see this work. Start here before rebuilding anything:
+
+- Open PRs and live claims: `gh pr list --state open` and issue #5232.
+- Handoffs on branches without a PR, for example ALLDATA Ticket 3 on branch
+  `docs/alldata-ticket3-cli-handoff-20261212` (`docs/handoffs/2026-12-12-alldata-ticket3.md`).
+  Find others with `git branch -r --list 'origin/docs/*handoff*'`.
+- Local-only commits, stashes and detached worktree heads on BRAVO and CHARLIE are pinned under
+  `refs/rescue/retirement-20261213/*` in each local clone, and bundled into the encrypted backups.
