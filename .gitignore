@@ -210,8 +210,7 @@ wiki/.smart-env/
 # .claude/skills/<name>, so Claude's copy stays the single source of truth.
 .agents/*
 !.agents/skills/
-.codex/*
-!.codex/hooks.json
+.codex/
 .serena/
 
 # Comic-pipeline reference images (large generated PNGs, regenerable)

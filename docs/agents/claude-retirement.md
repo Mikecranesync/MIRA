@@ -14,7 +14,7 @@ This file contains **secret names only, never secret values**, and no passphrase
 | `.claude/skills/*` | `.claude/skills/*` (canonical), read by other agents through `.agents/skills/*` symlinks | Already portable; `python3 tools/skills_lint.py` |
 | `.claude/agents/*.md` subagents | Prompt files runnable with `codex exec`; CHARLIE already uses `.codex/agents/*.toml` | Partly portable; per-role prompts need re-expression |
 | `.claude/commands/*.md` | Runnable as prompt files by any agent that reads markdown | Portable as text; no auto slash-command loader outside Claude |
-| `.claude/settings.json` PreToolUse guards | Tracked `.codex/hooks.json` (gitleaks, git-state, prod, rm, worktree-file guards) | Ported; canary verified (section 2) |
+| `.claude/settings.json` PreToolUse guards | Codex guard port (gitleaks, git-state, prod, rm, worktree-file guards) is NOT on main; it lives in PR #6569 (draft). Until it merges, Codex sessions are NOT protected by these guards | Open; see section 2b |
 | `.claude/settings.json` PostToolUse (ruff, review hook) | Not mirrored yet; matcher and payload shape for file edits unverified in Codex | Open: decide per edit tool; ruff stays a CI and pre-commit gate |
 | `.claude/settings.json` SessionStart and Stop hooks | Not mirrored | Open; `tools/hooks/stop-gate.sh` is the logic to reuse |
 | Auto-memory (`~/.claude/projects/*/memory`) | Memory export in the private factorylm repo | Exported (624 files, gitleaks clean) to `knowledge/agent-memory/claude-export-2026-12-13/` in the private factorylm repo, draft PR Mikecranesync/factorylm#254 (merge is Mike's) |
@@ -43,45 +43,13 @@ Verified 2026-12-13 with codex-cli 0.177.4 in a scratch git repo (not MIRA):
 - The first canary attempt, without the trust flags, never invoked the hook and the command ran.
   A hook that silently does not run is a fail-open. Verify the hook fires before trusting it.
 
-## 2b. Codex hook mirror: fail-closed behaviour and residual risk (review 6568 R1)
+## 2b. Codex guard port: status
 
-What `.codex/hooks.json` now does (each command is run by Codex through a shell):
+The Codex PreToolUse guard mirror (`.codex/hooks.json`, `tools/hooks/codex-*.sh`, `tests/test_codex_hooks.py`) was split out of this PR into its own PR: [#6569](https://github.com/Mikecranesync/MIRA/pull/6569). That PR is a draft with open Codex R2 findings (F1, F2, F4, F8, F3, F5) and is not merged.
 
-- **Missing guard = block.** Every command resolves the repo root from `git rev-parse --show-toplevel`
-  and exits 2 with a diagnostic if a guard file is absent or the repo root cannot be found. A missing
-  script no longer lets the pending tool call run unguarded.
-- **Content pins.** Each command checks the SHA-256 of the guard file(s) it executes against a value
-  written into the declaration. A changed guard exits 2 with "differs from its pin" until the pin is
-  re-reviewed and updated in `.codex/hooks.json` and the project hooks are trusted again. Pinned files:
-  the four Bash guards, `rm_guard.py`, `codex-patch-guard.sh`, `worktree-file-guard.sh`,
-  `codex-gitleaks-staged.sh`. `tests/test_codex_hooks.py` fails when a pin is stale or a
-  executed hook file has no pin.
-- **Patch targets.** `apply_patch` (Codex sends it in `tool_input.command`) is parsed for Add, Update,
-  Delete and Move-to destinations; each goes through `worktree-file-guard.sh`. The guard warns and never
-  blocks, as it does for Claude.
-- **Secret scan scope.** Commit: `gitleaks protect --staged`, and when the command auto-stages (`-a`,
-  `--all`) or chains `git add`, a scan of the tracked diff. Push: `gitleaks git` over the outgoing range
-  (`@{u}..HEAD`, else `origin/main..HEAD`); no bound means a block.
+Until #6569 merges, Codex sessions in this repo are **not protected by the PreToolUse guards**. The Claude Code guards cover Claude sessions only. CI jobs and `.githooks/pre-commit` still run on every commit; the pre-commit gitleaks scan is skipped when the binary is missing. Do not rely on Codex to stop a destructive git command or a production action until #6569 merges.
 
-Residual risk, not closed by this mirror:
-
-1. **Trust is per declaration, not per file (F2).** Codex 0.177.4 hashes the normalised declaration
-   when a human trusts the project hooks. The content pins above stop a silently changed helper, but
-   they are themselves in the declaration, so an approved declaration that is edited to match a changed
-   helper is trusted again only if a human re-approves it. Transitive dependencies (`python3`, the
-   `gitleaks` binary, `.gitleaks.toml`, `shasum`) are not pinned. Treat any change under `tools/hooks/`
-   or `.codex/hooks.json` as a re-trust event.
-2. **Warnings from `apply_patch` are advisory (F3).** The sibling-worktree warning is written to stderr
-   and as a `systemMessage` JSON line on exit 0. Whether Codex 0.177.4 shows exit-0 hook output to the
-   operator has not been verified by canary. Until it has, rely on the Git and `git-state-guard` gates,
-   not on this warning.
-3. **The early secret scan is not the authority (F4).** Untracked files that a chained `git add` stages
-   are visible only to the Git pre-commit hook (`.githooks/pre-commit`), which scans the final index. The
-   push scan is bounded by the upstream or `origin/main`, not per pushed ref. `.githooks/` has no
-   pre-push hook, so for a push that bypasses Codex this check is the only push-time secret scan.
-4. **Only one Bash guard has a block-case test.** `rm-guard.sh` has a must-block and a control test;
-   `git-state-guard.sh` and `prod-guard.sh` are covered by allow-control tests, the missing-file and
-   tamper tests, and the pin tests.
+The residual-risk notes from the R1 review (trust per declaration, advisory `apply_patch` warnings, the early secret scan not being the authority, and the single block-case test) move with the port to #6569 and must be re-read there.
 
 ## 3. Remaining Anthropic dependencies (names only)
 
@@ -109,7 +77,7 @@ print-photo vision only.
 
 ## 5. Manual actions for Mike
 
-1. Trust the project hooks once in the Codex TUI (`/hooks`) on each machine that runs Codex in this repo, and again after any change to `.codex/hooks.json` or `tools/hooks/`.
+1. After #6569 merges: trust the project hooks once in the Codex TUI (`/hooks`) on each machine that runs Codex in this repo, and again after any change to `.codex/hooks.json` or `tools/hooks/`. Until then there are no project hooks to trust.
 2. Decide the PostToolUse ruff and review hook mapping for Codex edit tools.
 3. Re-point or retire `com.mira.eval-fixer` and the `paperclip/` CLI dependency before 2026-12-15.
 4. Hold the backup passphrase; verify the archive restores before deleting anything.
