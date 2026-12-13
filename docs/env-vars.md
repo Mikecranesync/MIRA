@@ -11,6 +11,8 @@ Full reference. Top 10 are in `CLAUDE.md`; this file has all of them.
 | `PLG_CHECKOUT_ENABLED` | mira-web — `1`/`true` exposes MIRA pricing checkout. Unset or any other value returns 410 on MIRA GET /api/checkout/session and POST /api/checkout/start. |
 | `STRIPE_PRICE_SOLO_MONTHLY` | mira-web — recurring Stripe price ID for the $29/mo Solo Tech checkout, required for that plan. |
 | `STRIPE_PRICE_PLANT_MONTHLY` | mira-web — recurring Stripe price ID for the $499/mo Plant Team checkout, required for that plan. |
+| `STRIPE_PRICE_API_MONTHLY` | mira-web — recurring Stripe price ID for the $499/mo FactoryLM Fault & Parts API key-only tier (`founding-api-499`). |
+| `STRIPE_PRICE_PILOT_ONETIME` | mira-web — one-time Stripe price ID for the $2,500 30-Day Plant Pilot (audit + owner alert only, no Hub account). |
 | `SLACK_BOT_TOKEN`    | mira-bot-slack                       |
 | `SLACK_APP_TOKEN`    | mira-bot-slack (Socket Mode)         |
 | `SLACK_SIGNING_SECRET` | mira-bot-slack - optional; retained for request-verification/OAuth-era compatibility. Socket Mode runtime requires `SLACK_APP_TOKEN`. |
