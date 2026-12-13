@@ -148,6 +148,12 @@ jobs:
             echo "effective_services=$EFFECTIVE"
           } >> "$GITHUB_OUTPUT"
           echo "deploy target set: $EFFECTIVE" >> "$GITHUB_STEP_SUMMARY"
+      - name: Warn on partial service deploy (Hub/Web skew risk)
+        if: ${{ inputs.services != '' }}
+        env:
+          SERVICES: ${{ inputs.services }}
+        run: |
+          echo "::warning::Partial deploy requested (services='$SERVICES'). Deploying a subset of services creates Hub/Web version skew; leave inputs.services blank to keep mira-hub, mira-web, and mira-ask in lockstep."
       - name: Require HEAD == approved_rc_sha
         env:
           APPROVED_RC_SHA: ${{ steps.validate.outputs.approved_rc_sha }}

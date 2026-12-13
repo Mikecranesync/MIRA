@@ -1,0 +1,77 @@
+name: Production Hub/Web Version-Skew Check
+
+# Read-only guard that verifies live production mira-hub (app.factorylm.com)
+# and mira-web (factorylm.com) are running the exact same gitSha.
+# Fails loudly with the exact Deploy to VPS re-sync command if skewed.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 13 * * *"
+  workflow_run:
+    workflows: ["Deploy to VPS"]
+    types: [completed]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prod-version-skew-check
+  cancel-in-progress: false
+
+jobs:
+  version-skew-check:
+    name: Compare production Hub and Web gitSha
+    runs-on: ubuntu-latest
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
+    steps:
+      - name: Fetch and compare live production Hub and Web gitSha
+        run: |
+          set -euo pipefail
+
+          HUB_URL="https://app.factorylm.com/api/health"
+          WEB_URL="https://factorylm.com/api/health"
+
+          HUB_JSON="$(curl -fsSL --retry 2 --retry-delay 3 --max-time 20 "$HUB_URL")"
+          WEB_JSON="$(curl -fsSL --retry 2 --retry-delay 3 --max-time 20 "$WEB_URL")"
+
+          HUB_SHA="$(printf '%s' "$HUB_JSON" | jq -r '.gitSha // ""')"
+          HUB_VER="$(printf '%s' "$HUB_JSON" | jq -r '.version // "unknown"')"
+          WEB_SHA="$(printf '%s' "$WEB_JSON" | jq -r '.gitSha // ""')"
+          WEB_VER="$(printf '%s' "$WEB_JSON" | jq -r '.version // "unknown"')"
+
+          echo "mira-hub ($HUB_URL): version=$HUB_VER gitSha=$HUB_SHA"
+          echo "mira-web ($WEB_URL): version=$WEB_VER gitSha=$WEB_SHA"
+
+          if ! [[ "$HUB_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Invalid or missing mira-hub gitSha from $HUB_URL (got '$HUB_SHA')"
+            exit 1
+          fi
+          if ! [[ "$WEB_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Invalid or missing mira-web gitSha from $WEB_URL (got '$WEB_SHA')"
+            exit 1
+          fi
+
+          if [ "$HUB_SHA" = "$WEB_SHA" ]; then
+            {
+              echo "## Production Hub/Web Version Lockstep: PASS"
+              echo "- **mira-hub:** \`$HUB_VER\` (\`$HUB_SHA\`)"
+              echo "- **mira-web:** \`$WEB_VER\` (\`$WEB_SHA\`)"
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "OK: production mira-hub and mira-web are in lockstep at $HUB_SHA ($HUB_VER)."
+            exit 0
+          fi
+
+          {
+            echo "## Production Hub/Web Version Skew Detected: FAIL"
+            echo "- **mira-hub:** \`$HUB_VER\` (\`$HUB_SHA\`)"
+            echo "- **mira-web:** \`$WEB_VER\` (\`$WEB_SHA\`)"
+            echo ""
+            echo "Re-sync both services (plus mira-ask) to the exact same SHA by running Deploy to VPS with \`services\` left blank:"
+            echo '```bash'
+            echo 'gh workflow run deploy-vps.yml -R Mikecranesync/MIRA -f approved_rc_sha=<40-hex-main-sha> -f services=""'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          echo "::error::Production Hub/Web version skew detected! mira-hub=$HUB_VER ($HUB_SHA) vs mira-web=$WEB_VER ($WEB_SHA). Re-sync via: gh workflow run deploy-vps.yml -R Mikecranesync/MIRA -f approved_rc_sha=<40-hex-main-sha> -f services=\"\""
+          exit 1
