@@ -25,12 +25,16 @@ name: Cheap Review Check
 #     protection counts as passing); an unchanged state posts nothing.
 #   * ADVISORY: no branch-protection rule consumes `Cheap Review` yet. Making it
 #     required is a separate settings action, never this file.
-#   * Only `created` comments: an edited comment does not re-decide a posted check.
+#   * `created`, `edited`, and `deleted` owner review comments trigger reconciliation so
+#     editing or deleting a source review immediately invalidates a published adjudication
+#     check (even when an edit removes the `[CHEAP-REVIEW]` marker).
 
 on:
   issue_comment:
     types:
       - created
+      - edited
+      - deleted
 
 concurrency:
   group: cheap-review-check-${{ github.event.issue.number }}
@@ -43,7 +47,7 @@ jobs:
     name: Post the head-bound Cheap Review check-run
     # The owner filter here only spares a runner for comments that could never post;
     # tools/cheap_review_check.py re-checks login AND account type authoritatively.
-    if: ${{ github.event.issue.pull_request && startsWith(github.event.comment.body, '[CHEAP-REVIEW]') && github.event.comment.user.login == github.repository_owner && github.event.comment.user.type == 'User' }}
+    if: ${{ github.event.issue.pull_request && github.event.comment.user.login == github.repository_owner && github.event.comment.user.type == 'User' && (startsWith(github.event.comment.body, '[CHEAP-REVIEW]') || (github.event.action == 'edited' && startsWith(github.event.changes.body.from, '[CHEAP-REVIEW]'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
