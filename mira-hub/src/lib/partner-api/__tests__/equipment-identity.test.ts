@@ -189,6 +189,7 @@ describe("normalized series/model token matching", () => {
       ["Interroll MultiControl AI/BI", "AI"],
       ["SINAMICS G120 CU240E-2 PN", "PN"],
       ["IMPULSE G+ Mini", "G+"],
+      ["VLT AutomationDrive FC302", "AutomationDrive"],
     ] as const;
     for (const [candidate, query] of invalidQueries) {
       expect(isBareBrandOrGenericSeries(query)).toBe(true);
@@ -325,18 +326,28 @@ describe("clean-room structured_facts sanitizer", () => {
       note_tmp: "/tmp/scratch/pack.pdf",
       note_home: "/home/runner/work/manual.pdf",
       note_win: "see C:\\Users\\admin\\docs\\vfd.pdf",
+      note_win_slash: "C:/Users/x/drive.pdf",
+      note_colon_unix: "path:/Users/x/manual.pdf",
+      note_colab: "/content/drive/MyDrive/x/pack.db",
       note_file_uri: "file:///Users/mike/manual.pdf",
+      terminal_pin: "X2:14",
+      public_doc_url: "https://example.com/manual.pdf",
       refs: [
         "Table 4-1",
         "/Users/mike/leak.pdf",
         "/tmp/leak.txt",
         "C:\\Users\\leak\\a.pdf",
+        "C:/Users/x",
+        "path:/Users/x",
+        "/content/drive/MyDrive/x",
         "file:///etc/hosts",
         "480V\u0000 3-phase",
       ],
     });
     expect(sanitized).toEqual({
       rated_v: "480V",
+      terminal_pin: "X2:14",
+      public_doc_url: "https://example.com/manual.pdf",
       refs: ["Table 4-1", "480V 3-phase"],
     });
   });

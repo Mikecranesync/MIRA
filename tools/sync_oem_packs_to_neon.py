@@ -96,7 +96,7 @@ _CAMEL_TO_SNAKE_RE = re.compile(r"([a-z0-9])([A-Z])")
 _KEY_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
 _WS_RE = re.compile(r"\s+")
 _HOST_PATH_RE = re.compile(
-    r"""(?:^|[\s"'(=])(?:/(?:Users|home|tmp|private|var|opt|etc|root|Volumes)/|[A-Za-z]:\\|file://)""",
+    r"""(?:^|[\s"'(=:\[{])(?:/(?:Users|home|tmp|private|var|opt|etc|root|Volumes|content/drive)/|[A-Za-z]:[/\\]|file://)""",
     re.IGNORECASE,
 )
 

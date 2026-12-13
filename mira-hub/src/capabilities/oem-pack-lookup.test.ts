@@ -359,5 +359,33 @@ describe("unified v2 equipment identity & clean-room structured_facts parity", (
     expect(pseOk.map((item) => item.id)).toEqual([94]);
     const pseOut = await lookupOemPackItems(genericRangeDb.db, "PSE500 F01", { approvedOnly: true });
     expect(pseOut).toEqual([]);
+
+    const pstDashParenDb = mockDb([
+      row({ id: 95, manufacturer: "ABB", series: "PST(B)30-1050", code: "F01" }),
+    ]);
+    const pstDashOk = await lookupOemPackItems(pstDashParenDb.db, "PSTB142 F01", { approvedOnly: true });
+    expect(pstDashOk.map((item) => item.id)).toEqual([95]);
   });
+
+  it.each<[string, string, string[]]>([
+    ["ACS580 F001", "ABB ACS580", ["ACS880-01", "ACS550-01", "ACS355-03"]],
+    ["ATV320 OCF", "Altivar Machine ATV320", ["ATV340-01", "ATV630-07"]],
+    ["Micro820 F001", "Micro820", ["Micro850-20"]],
+    ["PSTB142 F01", "PST(B)30-1050", ["PSTB2000-600", "PST30-600"]],
+  ])(
+    "never lets range recall match bare hyphenated sibling catalog models for %s (R2-P0-1)",
+    async (question, exact, forbiddenSiblings) => {
+      const siblingRows = forbiddenSiblings.map((series, idx) => row({ id: idx + 1, series }));
+      const exactRow = row({ id: 100, series: exact });
+      const { db, query } = mockDb([...siblingRows, exactRow]);
+      const res = await lookupOemPackItems(db, question, { approvedOnly: true, limit: 10 });
+      expect(res.map((item) => item.id)).toEqual([100]);
+      // Verify the SQL regex itself rejects every bare hyphenated sibling before LIMIT.
+      const sqlRegex = new RegExp(String(query.mock.calls[0][1][1]), "i");
+      for (const sibling of forbiddenSiblings) {
+        expect(sqlRegex.test(sibling)).toBe(false);
+      }
+      expect(sqlRegex.test(exact)).toBe(true);
+    },
+  );
 });

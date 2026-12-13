@@ -981,7 +981,12 @@ def test_v2_sanitizer_blocks_host_paths_key_bypasses_and_nul_bytes() -> None:
         "note_tmp": "/tmp/pack.pdf",
         "note_home": "/home/runner/pack.pdf",
         "note_win": "C:\\Users\\admin\\vfd.pdf",
+        "note_win_slash": "C:/Users/x/vfd.pdf",
+        "note_colon_unix": "path:/Users/x/manual.pdf",
+        "note_colab": "/content/drive/MyDrive/x/pack.db",
         "note_uri": "file:///Users/mike/gs20.pdf",
+        "terminal_pin": "X2:14",
+        "public_doc_url": "https://example.com/manual.pdf",
         # Obfuscated prose/path key bypass variants
         "raw__text": "double underscore",
         "verbatim__excerpt": "double underscore verbatim",
@@ -997,6 +1002,9 @@ def test_v2_sanitizer_blocks_host_paths_key_bypasses_and_nul_bytes() -> None:
             "/Users/mike/leak.pdf",
             "/tmp/leak.pdf",
             "C:\\Users\\leak\\a.pdf",
+            "C:/Users/x",
+            "path:/Users/x",
+            "/content/drive/MyDrive/x",
             "file:///etc/hosts",
             "480V\x00 3ph",
         ],
@@ -1014,6 +1022,8 @@ def test_v2_sanitizer_blocks_host_paths_key_bypasses_and_nul_bytes() -> None:
     sanitized = sync_mod.sanitize_clean_room_facts(raw)
     assert sanitized == {
         "rated_v": "480V",
+        "terminal_pin": "X2:14",
+        "public_doc_url": "https://example.com/manual.pdf",
         "refs": ["Table 4-1", "480V 3ph"],
         "nested_list": [{"keep": 1}],
     }

@@ -231,24 +231,34 @@ export function extractEquipmentModelHints(query: string): string[] {
   return [...found];
 }
 
+interface CompiledModelPattern {
+  pattern: string;
+  exactPattern: string;
+  identity: string;
+  hasRangeRecall: boolean;
+}
+
 /**
  * PostgreSQL ARE and JavaScript accept this same bounded pattern. In particular
  * PowerFlex 4 and PF4 share a predicate, Altivar 320 and ATV320 share a
  * predicate, G120 and G120C do not, and a base model never admits a hyphenated
  * catalog sibling.
  */
-function modelPattern(identity: string): string | null {
+function modelPattern(identity: string): CompiledModelPattern | null {
   const model = identity.toLowerCase();
 
   // MultiControl AI/BI slash-variant patterns.
   if (model === "multicontrol-ai/bi") {
-    return "(^|[^a-z0-9-])multicontrol[ \\t_-]+ai[ \\t/_-]+bi(?![ \\t]*[-_][ \\t]*[a-z0-9])(?=$|[^a-z0-9-])";
+    const p = "(^|[^a-z0-9-])multicontrol[ \\t_-]+ai[ \\t/_-]+bi(?![ \\t]*[-_][ \\t]*[a-z0-9])(?=$|[^a-z0-9-])";
+    return { pattern: p, exactPattern: p, identity, hasRangeRecall: false };
   }
   if (model === "multicontrol-ai") {
-    return "(^|[^a-z0-9-])multicontrol[ \\t_-]+ai(?:[ \\t]*[/_-][ \\t]*bi)?(?![ \\t]*[-_][ \\t]*[a-z0-9])(?=$|[^a-z0-9-])";
+    const p = "(^|[^a-z0-9-])multicontrol[ \\t_-]+ai(?:[ \\t]*[/_-][ \\t]*bi)?(?![ \\t]*[-_][ \\t]*[a-z0-9])(?=$|[^a-z0-9-])";
+    return { pattern: p, exactPattern: p, identity, hasRangeRecall: false };
   }
   if (model === "multicontrol-bi") {
-    return "(^|[^a-z0-9-])multicontrol[ \\t_-]+(?:ai[ \\t]*[/_-][ \\t]*)?bi(?![ \\t]*[-_][ \\t]*[a-z0-9])(?=$|[^a-z0-9-])";
+    const p = "(^|[^a-z0-9-])multicontrol[ \\t_-]+(?:ai[ \\t]*[/_-][ \\t]*)?bi(?![ \\t]*[-_][ \\t]*[a-z0-9])(?=$|[^a-z0-9-])";
+    return { pattern: p, exactPattern: p, identity, hasRangeRecall: false };
   }
 
   // Range-bounded series specs (e.g. "PST(B)30...1050", "PST(B)30…1050", "PSE18...370").
@@ -258,7 +268,8 @@ function modelPattern(identity: string): string | null {
     const base = rangeSpec.prefixes[0];
     const opt = rangeSpec.prefixes.length > 1 ? rangeSpec.prefixes[1].slice(base.length) : "";
     const optGroup = opt ? `(?:\\(${opt}\\)|${opt})?` : "";
-    return `(^|[^a-z0-9-])(?:${base}${optGroup}|${prefixAlt})[ \\t_-]*${rangeSpec.min}[ \\t]*(?:\\.{2,3}|\\u2026|-)[ \\t]*${rangeSpec.max}(?=$|[^a-z0-9-])`;
+    const p = `(^|[^a-z0-9-])(?:${base}${optGroup}|${prefixAlt})[ \\t_-]*${rangeSpec.min}[ \\t]*(?:\\.{2,3}|\\u2026|[ \\t]+to[ \\t]+|-)[ \\t]*${rangeSpec.max}(?=$|[^a-z0-9-])`;
+    return { pattern: p, exactPattern: p, identity, hasRangeRecall: false };
   }
 
   if (!/^[a-z0-9][a-z0-9.-]*$/.test(model)) return null;
@@ -286,10 +297,13 @@ function modelPattern(identity: string): string | null {
     ? "(?![ \t]+(?:control[ \t]+units?[ \t]+)?cu[0-9])"
     : "";
 
+  const exactPattern = `(^|[^a-z0-9-])${core}(?![ \t]*[-_][ \t]*[a-z0-9])${separateControlUnit}(?=$|[^a-z0-9-])`;
+
   // Generic concrete prefix+number models (len(prefix) >= 3, e.g. PSTB142, PST30,
-  // PSE142, PSR72, ACS580) also recall range-bounded manuals (e.g. PST(B)30...1050,
-  // PST(B)30…1050, PSE18...370) in SQL; post-SQL `matchesSeriesModel` enforces
-  // exact prefix and numeric range bounds.
+  // PSE142, PSR72, ACS580) also recall strict range-bounded manuals in SQL
+  // (ellipsis/`to` ranges OR dash ranges with an explicit parenthetical optional
+  // suffix such as `PST(B)30-1050` — NEVER bare hyphenated catalog numbers like
+  // `ACS880-01`, `ATV340-01`, `MICRO850-20`, or `PSTB2000-600`).
   const concretePrefixNum = /^([a-z]{3,8})(\d{1,5})$/.exec(model);
   if (concretePrefixNum) {
     const prefix = concretePrefixNum[1];
@@ -297,22 +311,31 @@ function modelPattern(identity: string): string | null {
       prefix.length >= 4
         ? `(?:${prefix}(?:\\([a-z]{1,3}\\))?|${prefix.slice(0, -1)}(?:\\(${prefix.slice(-1)}\\)|${prefix.slice(-1)})?)`
         : `${prefix}(?:\\([a-z]{1,3}\\))?`;
-    const rangeClause = `${stemPattern}[ \\t_-]*\\d{1,5}[ \\t]*(?:\\.{2,3}|\\u2026|-)[ \\t]*\\d{1,5}`;
-    return `(^|[^a-z0-9-])(?:${core}|${rangeClause})(?![ \\t]*[-_][ \\t]*[a-z0-9])(?=$|[^a-z0-9-])`;
+    const parenStemPattern =
+      prefix.length >= 4
+        ? `(?:${prefix}\\([a-z]{1,3}\\)|${prefix.slice(0, -1)}\\(${prefix.slice(-1)}\\))`
+        : `${prefix}\\([a-z]{1,3}\\)`;
+    const rangeClause = `${stemPattern}[ \\t_-]*\\d{1,5}[ \\t]*(?:\\.{2,3}|\\u2026|[ \\t]+to[ \\t]+)[ \\t]*\\d{1,5}|${parenStemPattern}[ \\t_-]*\\d{1,5}[ \\t]*-[ \\t]*\\d{1,5}`;
+    return {
+      pattern: `(^|[^a-z0-9-])(?:${core}|${rangeClause})(?![ \\t]*[-_][ \\t]*[a-z0-9])(?=$|[^a-z0-9-])`,
+      exactPattern,
+      identity,
+      hasRangeRecall: true,
+    };
   }
 
-  return `(^|[^a-z0-9-])${core}(?![ \t]*[-_][ \t]*[a-z0-9])${separateControlUnit}(?=$|[^a-z0-9-])`;
+  return { pattern: exactPattern, exactPattern, identity, hasRangeRecall: false };
 }
 
-function modelPatterns(labels: readonly string[]): { pattern: string; identity: string }[] {
+function modelPatterns(labels: readonly string[]): CompiledModelPattern[] {
   const seen = new Set<string>();
-  const out: { pattern: string; identity: string }[] = [];
+  const out: CompiledModelPattern[] = [];
   for (const label of labels) {
     for (const model of extractEquipmentModelHints(label)) {
-      const pattern = modelPattern(model);
-      if (pattern && !seen.has(pattern)) {
-        seen.add(pattern);
-        out.push({ pattern, identity: model });
+      const compiled = modelPattern(model);
+      if (compiled && !seen.has(compiled.pattern)) {
+        seen.add(compiled.pattern);
+        out.push(compiled);
       }
     }
   }
@@ -400,7 +423,7 @@ export async function lookupOemPackItems(
   const mfgFilter = mfgRaw ? buildManufacturerSqlFilter(mfgRaw) : null;
   if (mfgFilter && !mfgFilter.valid) return [];
 
-  const [{ pattern, identity }] = patterns;
+  const [{ pattern, exactPattern, identity, hasRangeRecall }] = patterns;
   const codeQuery = modelText(trimmed).replace(new RegExp(pattern, "gi"), " ");
   const codeTokens = extractCodeTokens(codeQuery);
   const baseParams: unknown[] = [trimmed, pattern];
@@ -530,15 +553,15 @@ export async function lookupOemPackItems(
     rank: Number(r.rank ?? 0),
   });
 
-  const isRangeCheckNeeded = /^[a-z]{3,8}\d{1,5}$/i.test(identity);
   const sqlLimit =
-    mfgFilter || isRangeCheckNeeded
+    mfgFilter || hasRangeRecall
       ? Math.min(Math.max(limit * 4, limit), 200)
       : limit;
 
   try {
     const result = await db.query(sql, [...baseParams, sqlLimit]);
     const applies = new RegExp(pattern, "i");
+    const exactApplies = new RegExp(exactPattern, "i");
     return (result.rows as Record<string, unknown>[])
       .map((r) => ({
         item: mapRow(r),
@@ -546,7 +569,9 @@ export async function lookupOemPackItems(
       }))
       .filter(({ item, manifestManufacturer }) =>
         applies.test(item.series) &&
-        (!isRangeCheckNeeded || !parseSeriesRange(item.series) || matchesSeriesModel(item.series, identity)) &&
+        (!hasRangeRecall ||
+          exactApplies.test(item.series) ||
+          (parseSeriesRange(item.series) !== null && matchesSeriesModel(item.series, identity))) &&
         (!mfgRaw || matchesEquipmentManufacturer(item.manufacturer, manifestManufacturer, item.series, mfgRaw)) &&
         (!approvedOnly || isApprovedOemPackItem(item)) &&
         (!options.requirePublicSource || approvedOemPackCitation(item) !== null),

@@ -50,9 +50,9 @@ const PROTO_POLLUTION_KEYS: ReadonlySet<string> = new Set([
   "hasownproperty",
 ]);
 
-/** Matches Unix/Windows/URI host filesystem paths that must never leak externally. */
+/** Matches Unix/Colab/Windows/URI host filesystem paths that must never leak externally. */
 const HOST_PATH_RE =
-  /(?:^|[\s"'(=])(?:\/(?:Users|home|tmp|private|var|opt|etc|root|Volumes)\/|[A-Za-z]:\\|file:\/\/)/i;
+  /(?:^|[\s"'(=:\[{])(?:\/(?:Users|home|tmp|private|var|opt|etc|root|Volumes|content\/drive)\/|[A-Za-z]:[/\\]|file:\/\/)/i;
 
 export interface ManufacturerAliasGroup {
   readonly canonical: string;
@@ -428,6 +428,7 @@ const BARE_BRAND_EXACT: ReadonlySet<string> = new Set([
     ...(g.seriesBrandTokens ?? []),
   ]),
   "vlt",
+  "automationdrive",
   "vlt automationdrive",
   "vlt micro drive",
   "vlt midi drive",
