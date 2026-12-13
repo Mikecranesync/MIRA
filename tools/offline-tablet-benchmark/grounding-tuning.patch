@@ -1,0 +1,143 @@
+diff --git a/mira-mobile/src/offline/pack-search.ts b/mira-mobile/src/offline/pack-search.ts
+--- a/mira-mobile/src/offline/pack-search.ts
++++ b/mira-mobile/src/offline/pack-search.ts
+@@ -122,6 +122,90 @@
+
+ const normalize = (value: string) => value.toLowerCase().replace(/\s+/g, " ").trim();
+
++// Use a family-bound path for explicit drive questions. Unknown families still
++// use FTS, and a requested crosswalk is resolved before this path.
++const LOOKUP_FAMILIES = [
++  { name: /\b(?:dura\s*pulse\s+)?gs\s*10\b/i, series: "%gs10%" },
++  { name: /\b(?:power\s*flex|pf)\s*525\b/i, series: "%powerflex 525%" },
++  { name: /\bacs\s*150\b/i, series: "%acs150%" },
++  { name: /\bga\s*500\b/i, series: "%ga500%" },
++  { name: /\b(?:sinamics\s+)?v\s*20\b/i, series: "%sinamics v20%" },
++  { name: /\b(?:sinamics\s+)?g\s*120c\b/i, series: "%sinamics g120c converter%" },
++  { name: /\b(?:sinamics\s+)?g\s*120\b/i, series: "%sinamics g120 sinamics%" },
++  { name: /\bfc\s*302\b/i, series: "%fc 302%" },
++  { name: /\bfc\s*51\b/i, series: "%fc 51%" },
++  { name: /\bimpulse\s+g\+?\s+mini\b/i, series: "%impulse g+ mini%" },
++  { name: /\b(?:3g3)?mx2\b/i, series: "%3g3mx2%" },
++];
++
++const FAMILY_ITEMS = `
++  SELECT i.doc_id, i.series, i.kind, i.code, i.title,
++    i.body, i.excerpt, i.printed_page, i.pdf_page, i.provenance_tier, m.trust_tier
++  FROM pack_items AS i
++  JOIN pack_manifests AS m ON m.doc_id = i.doc_id
++  WHERE lower(i.series) LIKE ?
++    AND i.kind IN ('fault', 'parameter')
++    AND i.code IS NOT NULL AND trim(i.code) <> ''
++    AND i.provenance_tier = 'manual_cited'
++    AND (nullif(trim(i.printed_page), '') IS NOT NULL OR nullif(trim(i.pdf_page), '') IS NOT NULL)
++  ORDER BY CASE WHEN m.trust_tier LIKE 'candidate_%' THEN 1 ELSE 0 END, i.id`;
++
++const PARAMETER_INTENT = /\b(parameter|setting|sets?|controls?|adjust|check against)\b/;
++const PARAMETER_WORDS = new Set([
++  "parameter", "time", "rated", "motor", "run", "operation", "selection", "voltage", "current",
++  "accel", "decel", "ramp", "up", "down", "jog", "frequency", "minimum", "maximum", "reference",
++  "nameplate", "curve", "begin", "base", "speed", "command", "1", "2", "3",
++]);
++
++function parameterWords(value: string): Set<string> {
++  const text = normalize(value)
++    .replace(/\b(?:acceleration|accelerate|accelerating)\b/g, "accel")
++    .replace(/\b(?:deceleration|decelerate|decelerating)\b/g, "decel")
++    .replace(/\b(?:freq|hertz|hz)\b/g, "frequency")
++    .replace(/\b(?:motor np|nameplate motor|motor nameplate)\b/g, "motor nameplate")
++    .replace(/\b(?:nom|nominal|rated)\b/g, "rated")
++    .replace(/\bvolts?\b/g, "voltage")
++    .replace(/\bmin\b/g, "minimum")
++    .replace(/\bmax\b/g, "maximum")
++    .replace(/\b(?:1st|first)\b/g, "1")
++    .replace(/\b(?:2nd|second)\b/g, "2");
++  return new Set((text.match(/[a-z]+|\d+/g) ?? []).filter((word) => PARAMETER_WORDS.has(word)));
++}
++
++function equivalentCode(code: string | null): string {
++  return code?.toLowerCase().replace(/^p(?=\d+-\d+$)/, "") ?? "";
++}
++
++function containsCode(question: string, code: string): boolean {
++  const literal = normalize(code).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
++  return new RegExp(`(?:^|[^a-z0-9])${literal}(?![a-z0-9])`, "i").test(question);
++}
++
++async function searchFamilyItem(text: string, query: QueryPack): Promise<PackItem | undefined> {
++  const families = LOOKUP_FAMILIES.filter((family) => family.name.test(text));
++  if (families.length !== 1) return;
++  const family = families[0];
++  const request = normalize(text.replace(family.name, " "));
++  const items = await query<PackItem>(FAMILY_ITEMS, [family.series]);
++  const parameterIntent = PARAMETER_INTENT.test(request);
++  const exact = items.filter(({ code, kind }) => code &&
++    (!parameterIntent || kind === "parameter") && containsCode(request, code));
++  const distinctCodes = new Set(exact.map(({ code }) => equivalentCode(code)));
++  if (distinctCodes.size === 1) return exact[0];
++  if (!parameterIntent || distinctCodes.size > 1) return;
++
++  const requestedWords = parameterWords(request);
++  const candidates = items.filter((item) => item.kind === "parameter").map((item) => {
++    const titleWords = parameterWords(item.title);
++    const significant = [...titleWords].filter((word) => requestedWords.has(word));
++    const score = significant.length - [...titleWords].filter((word) => !requestedWords.has(word)).length / 4;
++    return { item, score, matches: significant.length };
++  }).sort((a, b) => b.score - a.score);
++  const best = candidates[0];
++  const nextCode = candidates.find(({ item }) => equivalentCode(item.code) !== equivalentCode(best?.item.code ?? null));
++  if (best && best.matches >= 2 && best.score > (nextCode?.score ?? 0)) return best.item;
++}
++
+ export async function searchPack(question: string, query: QueryPack): Promise<PackResult> {
+   const normalized = normalize(question).slice(0, 500);
+   const swap = normalized.split(/\s*(?:->|→)\s*|\s+(?:to|vs\.?)\s+/, 2);
+@@ -137,6 +221,9 @@
+     }
+   }
+
++  const anchored = await searchFamilyItem(normalized, query);
++  if (anchored) return { kind: "lookup", items: [anchored] };
++
+   const text = source ? normalized.replace(source.name, "") : normalized;
+   const tokens = (text.match(/[a-z0-9]+/g) ?? []).filter((token) => !COMMON_WORDS.has(token)).slice(0, 12);
+   if (tokens.length === 0) return { kind: "lookup", items: [] };
+diff --git a/mira-mobile/src/offline/local-llm-synthesizer.ts b/mira-mobile/src/offline/local-llm-synthesizer.ts
+--- a/mira-mobile/src/offline/local-llm-synthesizer.ts
++++ b/mira-mobile/src/offline/local-llm-synthesizer.ts
+@@ -43,6 +43,11 @@
+ }
+
+ const GROUNDED_SYSTEM_PROMPT =
++  "Answer from ONLY the provided manual pack excerpts. Name the fault or parameter and copy its code exactly. " +
++  "Give one sentence explaining the matching entry. If the excerpt does not answer the question, say so. " +
++  "The app displays the source pages separately. Do not add citations, setpoints, ratings, or repair steps.";
++
++const CROSSWALK_SYSTEM_PROMPT =
+   "You are MIRA, an industrial maintenance assistant running offline on a technician's tablet. " +
+   "Explain and synthesize ONLY the provided manual pack excerpts below. " +
+   "Keep every fault code, parameter number, doc_id, and printed p. / PDF p. page reference verbatim. " +
+@@ -50,11 +55,9 @@
+   "Keep the answer concise and practical, and remind the technician to follow Lockout/Tagout (LOTO) and isolation procedures before hands-on work.";
+
+ const UNGROUNDED_SYSTEM_PROMPT =
+-  "You are MIRA, an industrial maintenance assistant running offline on a technician's tablet. " +
+-  "No matching manual was found in the offline pack library for this question. " +
+-  "Explicitly state that no matching manual was found in the offline pack library, then give practical general industrial troubleshooting guidance. " +
+-  "NEVER invent model-specific fault code meanings, parameter numbers, voltage ratings, or manual page citations. " +
+-  "Remind the technician to apply Lockout/Tagout (LOTO) and verify zero-energy isolation before any hands-on inspection.";
++  "Start with: No matching manual was found in the offline packs. " +
++  "For a definition, explain the term in one sentence. For equipment questions, ask for the exact nameplate model and fault code. " +
++  "Never invent drive-specific meanings, settings, ratings, sources, or work steps. Refer hands-on work to site LOTO procedures.";
+
+ export interface LocalSynthesisPrompt {
+   systemPrompt: string;
+@@ -160,7 +163,7 @@
+   }
+
+   return {
+-    systemPrompt: GROUNDED_SYSTEM_PROMPT,
++    systemPrompt: packResult.kind === "crosswalk" ? CROSSWALK_SYSTEM_PROMPT : GROUNDED_SYSTEM_PROMPT,
+     userPrompt: `Question: ${cleanQuestion}\n\nOffline Pack Excerpts:\n${bounded.join("\n\n")}`,
+     hasPackHits: true,
+   };
