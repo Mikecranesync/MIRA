@@ -288,7 +288,8 @@ export function renderSharedHeader(): string {
     <a class="logo" href="/" aria-label="FactoryLM home"><svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="7" fill="#FF6B1A"/><path d="M7 20V8h3.2l3.8 6 3.8-6H21v12h-3v-7.2l-4 6.2-4-6.2V20z" fill="#0B1220"/></svg><span>FactoryLM</span></a>
     <nav class="nav-links" aria-label="Primary">
       <a href="/mira">MIRA</a>
-      <a href="/equipment">Equipment guides</a>
+      <a href="/equipment">Equipment Library</a>
+      <a href="/#how-it-works">How it works</a>
       <a href="/#for-teams">For teams</a>
       <a href="/about">About</a>
     </nav>
@@ -300,7 +301,7 @@ export function renderSharedHeader(): string {
   </div>
   <div class="drawer" id="drawer" hidden>
     <a href="/mira">MIRA</a>
-    <a href="/equipment">Equipment guides</a>
+    <a href="/equipment">Equipment Library</a>
     <a href="/#how-it-works">How it works</a>
     <a href="/#for-teams">For teams</a>
     <a href="/about">About</a>
@@ -582,7 +583,7 @@ ${renderSharedHeader()}
 <main id="main">
 <section class="page-hero"><div class="wrap"><p class="eyebrow">OEM-verified maintenance reference · Updated ${escapeHtml(opts.updated)}</p><h1>Industrial equipment &amp; fault code guides</h1><p class="lede">Every fault code table below cites the exact OEM publication, revision, and page number. MIRA starts as a general industrial maintenance AI assistant and becomes equipment-specific as you add verified manuals, equipment identity, and shift history.</p><div class="cta-row"><a class="btn btn-primary" href="https://app.factorylm.com/signup/">Start free in MIRA</a><a class="btn btn-ghost" href="/demo">Request a plant demo</a></div></div></section>
 <section class="doc"><div class="wrap">
-<h2 id="drives">OEM VFD fault-code guides</h2>
+<h2 id="drives">OEM equipment fault-code guides</h2>
 <p>Each guide below was audited against primary manufacturer documentation with exact document revisions and page citations. No specifications or fault meanings are invented.</p>
 <div class="pillar-grid">
 ${equipmentCardsHtml}
