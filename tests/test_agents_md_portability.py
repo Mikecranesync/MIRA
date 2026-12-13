@@ -7,7 +7,6 @@ and free of known-false statements. The Codex guard port is in PR #6569.
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -62,20 +61,12 @@ def test_agents_md_keeps_cloud_egress_boundary() -> None:
         assert needle in section, f"hard constraints lost the egress reference: {needle}"
 
 
-def test_force_lease_is_pinned_to_expected_sha() -> None:
-    """A bare --force-with-lease reads the tracking ref at push time (review F10)."""
-    text = DEV_GUARDS.read_text(encoding="utf-8")
-    bare = re.findall(r"--force-with-lease(?!=)", text)
-    assert bare == [], "bare --force-with-lease found; pin it as --force-with-lease=<branch>:<sha>"
-    assert "--force-with-lease=${branch}:${expected}" in text
-
-
-def test_push_scan_covers_outgoing_commits_not_index() -> None:
-    """`gitleaks protect --staged` scans the index only; pushes need the outgoing range (review F9)."""
-    text = DEV_GUARDS.read_text(encoding="utf-8")
-    assert "gitleaks git --log-opts" in text
-    assert "--not --remotes=origin" in text
-    assert "@{u}..HEAD" in text
+def test_hook_skip_on_missing_gitleaks_is_stated() -> None:
+    """The retirement guide must say the pre-commit hook skips gitleaks when absent (review F8)."""
+    text = RETIREMENT.read_text(encoding="utf-8")
+    assert "skips gitleaks when it is not installed" in text
+    assert "command -v gitleaks" in text
+    assert "readiness" not in text.lower()
 
 
 def test_hooks_path_prerequisite_is_stated() -> None:

@@ -35,15 +35,14 @@ personal details. Summary pointer: `AGENTS.md` section 5.
 
 - **Never commit on a detached HEAD.** Check with `git symbolic-ref -q --short HEAD || echo DETACHED`. Create or switch to a branch first.
 - **Never mutate during a wedged rebase.** `git rebase --continue`, `--abort`, `--skip` and `--quit` are the only allowed actions. If a rebase is wedged for another reason, stop and ask a human. Do not use `git reset --hard` or delete `.git/rebase-merge`.
-- **Rebase or force push:** prove ancestry first with `git merge-base --is-ancestor <base> HEAD`. Record the remote tip you reviewed, `expected=$(git ls-remote origin refs/heads/${branch} | awk '{print $1}')`, then pin the lease to it: `git push --force-with-lease=${branch}:${expected} origin HEAD:refs/heads/${branch}`. A lease without a pinned SHA compares against the local remote-tracking ref at push time, so a concurrent update fetched in the meantime passes it. If the lease is refused, stop and inspect the branch. Never retry with `--force`.
+- **Rebase or force push:** follow the Git Workflow section of the root `CLAUDE.md` and `.claude/rules/dangerous-commands-safety.md`. Print the resolved remote and target before any destructive push.
 - **Prove a push** with `git ls-remote origin <branch>` equal to `git rev-parse HEAD`. Do not infer success from another command's exit code.
 - **Stage only your own files.** Never `git add -A` over foreign work. Never touch another session's stash; use `git stash push -u -m "<tag>"` only if you must, and never bare `pop`.
 
 ## Secrets
 
-- Before any commit: `gitleaks protect --staged` must be clean. `--staged` scans only the index, so it says nothing about commits already made.
-- Before any push: scan the outgoing commits, not the index. Run `git fetch origin`, then take the outgoing set for each ref being pushed: `git rev-list HEAD --not --remotes=origin`, or `@{u}..HEAD` when the branch has an upstream. If the set cannot be determined, stop. Scan that same range with `gitleaks git --log-opts="<range>"` and require it clean.
-- A missing gitleaks is a failed gate, not a pass.
+- Secret scanning is enforced by `.githooks/pre-commit` (staged changes) and by CI (`.github/workflows/ci.yml`). Neither one replaces reviewing what you push.
+- `.githooks/pre-commit` skips gitleaks when it is not installed, so `command -v gitleaks` must succeed in your clone.
 - Secrets come from Doppler (`factorylm/dev|stg|prd`). Never write a secret value, a private email, a transcript or a passphrase into this public repo.
 
 ## Build and tests
