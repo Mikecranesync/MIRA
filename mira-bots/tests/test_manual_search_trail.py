@@ -640,7 +640,10 @@ def test_a_slow_read_stops_at_the_search_deadline_instead_of_an_outage(monkeypat
     body = client.post(
         "/manual-discovery/search", json={"manufacturer": "ExampleOEM", "model": "Model X"}
     ).json()
-    assert body["reason"] != "search_unavailable"
+    assert body["reason"] == judge.REASON_JUDGE_UNAVAILABLE
+    assert body["validated"] is False
+    assert "ran out of time while downloading" in body["reason_detail"]
+    assert "review before use" in body["reason_detail"]
     trail = body["candidate_trail"]
     assert trail["stop"] == "search_deadline"
     row = trail["candidates"][0]
@@ -753,7 +756,7 @@ def _with_userinfo(url: str) -> str:
     return f"{scheme}://{_USER}:{_PASSWORD}@{rest}"
 
 
-def _discover(monkeypatch, caplog, enabled, hits, manufacturer, **fields):
+def _discover(monkeypatch, caplog, enabled, hits, manufacturer, *, fetch_pdf=None, **fields):
     """The real discovery endpoint around the real search, with only the network
     edges stubbed: every query returns ``hits``, and no URL probes as a PDF.
     Returns the response body and the one MANUAL_ACQUISITION_TRAIL line it logged."""
@@ -781,7 +784,7 @@ def _discover(monkeypatch, caplog, enabled, hits, manufacturer, **fields):
     monkeypatch.setattr(search_mod, "_serper_search", serper)
     monkeypatch.setattr(search_mod, "validate_pdf", no_pdf)
     monkeypatch.setattr(md, "oem_request_link", no_link)
-    monkeypatch.setattr(judge, "fetch_pdf_bytes", unreachable)
+    monkeypatch.setattr(judge, "fetch_pdf_bytes", fetch_pdf or unreachable)
     app = FastAPI()
     app.include_router(md.router)
     client = TestClient(app, headers={"X-Mira-Key": "k", "X-Mira-Tenant": "t", "X-Mira-User": "u"})
@@ -797,6 +800,68 @@ def _discover(monkeypatch, caplog, enabled, hits, manufacturer, **fields):
     ]
     assert len(logged) == 1, logged
     return body, logged[0]
+
+
+@pytest.mark.parametrize(
+    "failure,status,detail",
+    [
+        ("fetch_timeout", "unfetched", "download timed out"),
+        ("byte_cap", "unfetched", "exceeded the download size limit"),
+        ("ssrf_blocked", "unfetched", "blocked by the document download policy"),
+        ("extract_timeout", "no_text", "text extraction timed out"),
+        ("judge_unavailable", "unavailable", "model verification was unavailable"),
+        ("judge_provider_overloaded", "unavailable", "verification service was overloaded"),
+        ("judge_timeout", "unavailable", "Verification timed out"),
+        ("judge_unparseable", "unavailable", "verification gave an incomplete result"),
+    ],
+)
+def test_unverified_candidate_explains_the_recorded_failure(
+    monkeypatch, caplog, failure, status, detail
+):
+    import shared.manual_search.quota as quota
+
+    async def reserve(_identity):
+        return "ok"
+
+    async def fetch(url, max_bytes=judge.MAX_BYTES):
+        if status == "unfetched":
+            judge._why(failure)
+            return None
+        return b"%PDF-1.4 fixture"
+
+    async def extract(data):
+        if status == "no_text":
+            judge._why(failure)
+            return ""
+        return EN_TEXT
+
+    async def unavailable(make, model, cand, text):
+        if failure != "judge_unavailable":
+            judge._why(failure)
+        return None
+
+    monkeypatch.setattr(quota, "reserve_provider_query", reserve)
+    monkeypatch.setattr(judge, "extract_text", extract)
+    monkeypatch.setattr(judge, "judge_text", unavailable)
+
+    body, _ = _discover(
+        monkeypatch,
+        caplog,
+        "1",
+        [_SCORED],
+        "AutomationDirect",
+        model="GS10",
+        fetch_pdf=fetch,
+    )
+    assert body["found"] is True and body["validated"] is False
+    assert body["reason"] == judge.REASON_JUDGE_UNAVAILABLE
+    assert detail in body["reason_detail"]
+    assert "review before use" in body["reason_detail"]
+    row = next(row for row in body["candidate_trail"]["candidates"] if row["selected"])
+    assert row["read"] == body["judge"]["status"] == status
+    assert row["read_reason"] == body["judge"]["reason"]
+    if failure != "judge_unavailable":
+        assert row["read_reason"] == failure
 
 
 _CASES = {

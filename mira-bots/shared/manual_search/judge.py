@@ -66,6 +66,7 @@ MAX_CHARS = _int_env("MANUAL_JUDGE_MAX_CHARS", 7000)
 FETCH_TIMEOUT = float(os.getenv("MANUAL_JUDGE_FETCH_TIMEOUT", "20"))
 EXTRACT_TIMEOUT = float(os.getenv("MANUAL_JUDGE_EXTRACT_TIMEOUT", "15"))
 LLM_TIMEOUT = float(os.getenv("MANUAL_JUDGE_LLM_TIMEOUT", "25"))
+LLM_RETRY_DELAY = 0.25  # absorb a short overload without extending the total deadline
 
 # Which VOLUME wins, not only "is it a manual" (2026-10-04, Golden Walk + Pixel 9a).
 # "Is this a user manual for THIS model?" is truthfully yes for a PowerFlex 525
@@ -160,9 +161,8 @@ REASON_JUDGED_REJECTED = "judged_not_applicable"
 REASON_JUDGE_UNAVAILABLE = "judge_unavailable"
 
 
-# Why the last fetch/extract in THIS task returned nothing (acquisition trail
-# only). A context variable, not a return value, so the fetch/extract
-# signatures — and every test double standing in for them — stay unchanged.
+# Why the last fetch, extraction, or model call in this task could not
+# finish. The context variable keeps concurrent candidates independent.
 _READ_REASON: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "manual_judge_read_reason", default=None
 )
@@ -371,18 +371,29 @@ def _get_router() -> Any:
 
 
 async def judge_text(make: str, model: str, cand: dict, text: str) -> dict[str, Any] | None:
-    """One narrow model call (retried once on unparseable output — canary run 1
-    lost the only real GS10 hit to a malformed answer). Returns the parsed
-    verdict, or ``None`` when the cascade is disabled/unavailable or both
-    attempts returned nothing parseable."""
+    """Use at most two cascade calls under one timeout, including backoff."""
+    _READ_REASON.set(None)
     router = _get_router()
     if not getattr(router, "enabled", False):
+        _why("judge_disabled")
         return None
-    for attempt in range(2):
-        verdict = await _judge_text_once(make, model, cand, text, attempt)
-        if verdict is not None:
-            return verdict
-    return None
+    try:
+        async with asyncio.timeout(LLM_TIMEOUT):
+            verdict = await _judge_text_once(make, model, cand, text, 0)
+            if verdict is not None:
+                return verdict
+            failure = _READ_REASON.get()
+            if failure in {"judge_provider_overloaded", "judge_cascade_empty"}:
+                # The canonical cascade already tries its configured fallbacks.
+                # An empty cascade does not prove a particular provider failed.
+                await asyncio.sleep(LLM_RETRY_DELAY)
+            elif failure != "judge_unparseable":
+                return None
+            return await _judge_text_once(make, model, cand, text, 1)
+    except TimeoutError:
+        _why("judge_timeout")
+        logger.info("judge model deadline exhausted")
+        return None
 
 
 async def _judge_text_once(
@@ -397,22 +408,39 @@ async def _judge_text_once(
     )
     t0 = time.monotonic()
     try:
-        content, _usage = await asyncio.wait_for(
-            router.complete(
-                [{"role": "system", "content": _JUDGE_SYSTEM}, {"role": "user", "content": user}],
-                # 1200, not 400: gpt-oss reasons before it answers and a 400 cap
-                # truncated the JSON mid-object (live 2026-08-26 → verdict None).
-                max_tokens=1200,
-                session_id="manual_judge",
-            ),
-            timeout=LLM_TIMEOUT,
+        content, _usage = await router.complete(
+            [{"role": "system", "content": _JUDGE_SYSTEM}, {"role": "user", "content": user}],
+            # A 400-token cap truncated verdicts on models that reason before returning JSON.
+            max_tokens=1200,
+            session_id="manual_judge",
         )
-    except (asyncio.TimeoutError, Exception) as e:  # noqa: BLE001
-        logger.info("judge model call failed: %s", e)
+    except httpx.HTTPStatusError as e:
+        status = e.response.status_code
+        _why("judge_provider_overloaded" if status in {503, 529} else "judge_provider_error")
+        logger.info("judge model call returned HTTP %d", status)
         return None
+    except (httpx.TimeoutException, TimeoutError):
+        _why("judge_timeout")
+        return None
+    except Exception as e:  # noqa: BLE001
+        _why("judge_provider_error")
+        logger.info("judge model call failed: %s", type(e).__name__)
+        return None
+
+    if not content:
+        error = (_usage or {}).get("error")
+        if error == "budget_exhausted":
+            _why("judge_budget_exhausted")
+        elif error == "service":
+            _why("judge_provider_overloaded")
+        else:
+            _why("judge_provider_error" if error else "judge_cascade_empty")
+        return None
+
     latency_ms = int((time.monotonic() - t0) * 1000)
     verdict = _extract_json(content)
-    if not verdict or "is_manual_for_model" not in verdict:
+    if not verdict or not isinstance(verdict.get("is_manual_for_model"), bool):
+        _why("judge_unparseable")
         logger.info(
             "MANUAL_JUDGE_VERDICT %s",
             json.dumps(
@@ -495,7 +523,7 @@ async def _judge_one(make: str, model: str, cand: dict) -> dict:
     if verdict is None:
         cand["judge"] = {
             "status": "unavailable",
-            "reason": "judge_model_unavailable_or_unparseable",
+            "reason": _READ_REASON.get() or "judge_model_unavailable_or_unparseable",
         }
         return cand
     verdict["status"] = "judged"

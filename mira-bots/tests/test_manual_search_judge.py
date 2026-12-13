@@ -19,6 +19,7 @@ import sys
 import types
 from urllib.parse import urlparse
 
+import httpx
 import pytest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
@@ -589,6 +590,120 @@ async def test_every_judgment_and_the_pick_are_logged_as_json(wired, caplog):
     assert match["text_chars"] > 0
     assert picks[0]["top_url"] == SERIES3 and picks[0]["top_is_match"] is True
     assert picks[0]["rejected"] >= 1
+
+
+@pytest.mark.parametrize("status", [503, 529])
+async def test_judge_retries_overload_once(status, wired, monkeypatch):
+    calls = 0
+
+    async def complete(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            request = httpx.Request("POST", "https://judge.example.test/v1/chat/completions")
+            httpx.Response(status, request=request).raise_for_status()
+        return json.dumps({"is_manual_for_model": True, "doc_type": "user_manual"}), {}
+
+    monkeypatch.setattr(wired, "complete", complete)
+    cand = {"url": SERIES3, "title": ""}
+    await judge._judge_one("Harrington", "UMS3-0335", cand)
+    assert calls == 2
+    assert judge.is_match(cand)
+
+
+@pytest.mark.parametrize("recovers", [True, False])
+async def test_judge_handles_service_errors_collapsed_by_real_cascade(recovers, wired, monkeypatch):
+    from shared.inference import router as inference
+
+    calls = 0
+
+    def respond(request):
+        nonlocal calls
+        calls += 1
+        if calls == 1 or not recovers:
+            return httpx.Response(503)
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {"is_manual_for_model": True, "doc_type": "user_manual"}
+                            ),
+                        }
+                    }
+                ],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 10},
+            },
+        )
+
+    real_client = httpx.AsyncClient
+    transport = httpx.MockTransport(respond)
+    monkeypatch.setattr(
+        inference.httpx, "AsyncClient", lambda **kwargs: real_client(transport=transport, **kwargs)
+    )
+    provider = inference._Provider(
+        "openrouter", "https://judge.example.test/v1/chat/completions", "fixture-key", "fixture"
+    )
+    monkeypatch.setattr(inference, "_build_providers", lambda: [provider])
+    monkeypatch.setenv("INFERENCE_BACKEND", "cloud")
+    cascade = inference.InferenceRouter()
+    monkeypatch.setattr(cascade, "write_api_usage", lambda **kwargs: None)
+    monkeypatch.setattr(judge, "_router", cascade)
+    cand = {"url": SERIES3, "title": ""}
+    await judge._judge_one("Harrington", "UMS3-0335", cand)
+    assert calls == 2
+    assert judge.is_match(cand) is recovers
+    if not recovers:
+        assert cand["judge"] == {"status": "unavailable", "reason": "judge_cascade_empty"}
+
+
+async def test_judge_budget_refusal_does_not_retry(wired, monkeypatch):
+    calls = 0
+
+    async def complete(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return "", {"provider": "openai", "error": "budget_exhausted"}
+
+    monkeypatch.setattr(wired, "complete", complete)
+    cand = {"url": SERIES3, "title": ""}
+    await judge._judge_one("Harrington", "UMS3-0335", cand)
+    assert calls == 1
+    assert cand["judge"] == {"status": "unavailable", "reason": "judge_budget_exhausted"}
+
+
+async def test_judge_timeout_includes_overload_backoff(wired, monkeypatch):
+    calls = 0
+
+    async def complete(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return "", {}
+
+    monkeypatch.setattr(wired, "complete", complete)
+    monkeypatch.setattr(judge, "LLM_TIMEOUT", 0.03)
+    cand = {"url": SERIES3, "title": ""}
+    await judge._judge_one("Harrington", "UMS3-0335", cand)
+    assert calls == 1
+    assert cand["judge"] == {"status": "unavailable", "reason": "judge_timeout"}
+
+
+async def test_judge_retries_non_boolean_model_verdict_without_accepting_it(wired, monkeypatch):
+    calls = 0
+
+    async def complete(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        match = "false" if calls == 1 else False
+        return json.dumps({"is_manual_for_model": match, "doc_type": "user_manual"}), {}
+
+    monkeypatch.setattr(wired, "complete", complete)
+    cand = {"url": SERIES3, "title": ""}
+    await judge._judge_one("Harrington", "UMS3-0335", cand)
+    assert calls == 2
+    assert judge.is_rejected(cand)
 
 
 async def test_unparseable_verdict_is_retried_once(wired, monkeypatch):
