@@ -388,8 +388,8 @@ describe("pilot approval gate: the walk releases only its own throwaway tenant (
     const persist = spec.indexOf("persistTenant(created);");
     const release = spec.indexOf("await releaseOwnPilotHold(created, EMAIL);");
     // The session cookie still says 'pending' until a session read re-runs the jwt callback.
-    const refresh = spec.indexOf('fetch("/api/auth/session/")');
-    const wait = spec.indexOf("await page.waitForURL(/\\/v3\\/?/");
+    const refresh = spec.indexOf('${base}/api/auth/session/');
+    const wait = spec.indexOf('await page.goto(`${base}/v3/`);');
     expect(persist).toBeGreaterThan(-1);
     expect(release).toBeGreaterThan(persist);
     expect(refresh).toBeGreaterThan(release);
@@ -402,7 +402,7 @@ describe("frozen manuals are reproduced before any account exists (OEM URLs are 
   it("every in-scope manual is fetched and sha-verified before signUp; the loop reuses those bytes", () => {
     const fetchAll = spec.indexOf("pdfs.set(m.id, await manualBytes(m, cacheDir))");
     const abort = spec.indexOf("throw new Error(`no frozen manual could be reproduced");
-    const signup = spec.indexOf("await signUp(page, base);");
+    const signup = spec.indexOf("await signUp(page, base,");
     expect(fetchAll).toBeGreaterThan(-1);
     expect(abort).toBeGreaterThan(fetchAll);
     expect(signup).toBeGreaterThan(abort);

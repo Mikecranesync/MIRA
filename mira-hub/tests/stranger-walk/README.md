@@ -7,10 +7,12 @@ first citation. One number, nightly: **CORRECT / 50**.
 
 ## What a run does
 
-1. **Sign up** on `/signup/` as `strangerwalk-<run id>@factorylm.com` (a fresh throwaway tenant;
-   its id is written to `<out>/tenant.txt` immediately).
-2. **Per manual** (10): *New project* → attach the manual to the **first question** (in `/v3`
-   the upload rides the send — `hub-attachments.ts`; there is no separate upload step).
+1. **Sign up** on `/signup/` as `strangerwalk-<run id>@factorylm.com`. The walk intercepts
+   email delivery and seeds a single-use staging token as the CV-101 journey does. The browser
+   redeems the token through the real signup UI. The throwaway tenant ID is saved immediately.
+2. **Per manual** (10): *New project* → *General (no machine)* → *Next* → *Upload PDF* →
+   *Review* → *Create project* → *Continue* → *Open project*. The walk verifies that the PDF
+   is searchable before asking its first question.
 3. **Per question** (5 per manual): *New chat* (fresh thread, no history), wait until the
    project's source reads `canChat` / **"Ready to ask"** (the readiness the page itself fetches —
    `/v3` shows no readiness label; see Findings), ask, wait for the answer to settle, record the
@@ -23,6 +25,17 @@ first citation. One number, nightly: **CORRECT / 50**.
 Extraction is the fidelity harness's `surfaces.ts` (`/v3` = the "clone" surface), so both
 harnesses read a turn the same way. The walk never retries a row: a row records what it settled
 to, and the repeat run lists flakes by name.
+
+### Optional release probes
+
+Set `STRANGER_WALK_RELEASE_PROBES=1` on an approved staging run after #6476 and #6477
+are present on the deployed SHA. Both checks use the existing walk reservation. The
+Quickstart browser query requires the GS10 acceleration parameter and a verified
+citation matching the pack's known page. Quickstart exposes the citation but has no
+per-turn ledger or source-origin marker. The harness retains its full conservative
+booking. The live MCC bucket probe uses a separate empty notebook and requires a
+rendered terminal safety marker plus a matching zero-call ledger receipt. Both
+results are saved outside the 50-question score. Dry mode skips both dispatches.
 
 ## Scoring (fixed in `score.ts` before any run)
 
