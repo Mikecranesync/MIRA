@@ -367,6 +367,7 @@ export function liveTurnMessages(q: string, a: ChatTurn, idx: number): AdapterMe
           // Same stickiness: stopping the stream after a safety frame keeps
           // the safety identity (partial text + "Stopped" + the banner).
           safetyTrigger: a.safetyTrigger,
+          safetyDirective: a.safetyDirective,
           identityDisputed: a.identityDisputed === true,
           error: "stopped",
         }),
@@ -391,7 +392,7 @@ export function liveTurnMessages(q: string, a: ChatTurn, idx: number): AdapterMe
         followups: a.status === "answered" ? a.followups : undefined,
         safetyTrigger: a.safetyTrigger,
         // #3893: the non-terminal energized directive rides this completed turn.
-        // A truncated turn above keeps it too (#6169 R2 F4); a stopped turn does not.
+        // The incomplete branches above also keep a directive the technician received.
         safetyDirective: a.safetyDirective,
         identityDisputed: a.identityDisputed === true,
         unknown: a.unknownFrames,

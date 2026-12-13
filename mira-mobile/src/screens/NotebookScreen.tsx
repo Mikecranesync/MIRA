@@ -390,16 +390,22 @@ export function NotebookScreen({
       ...(sensor?.machineEvidence ? { machineEvidence: sensor.machineEvidence } : {}),
       ...(sensor?.visualEvidence ? { visualEvidence: sensor.visualEvidence } : {}),
     };
-    // A clean transport truncation stays visible until Retry. Replace that
-    // local partial when replay begins; the server owns the same request id,
-    // so the UI must not show two exchanges for one logical send.
-    if (replay) {
-      setLiveTurns((current) => {
-        const last = current.at(-1);
-        return last?.requestId === replay.clientRequestId && isTruncatedTurn(last.a) && last.a.safetyTrigger === undefined
-          ? current.slice(0, -1)
-          : current;
-      });
+    const lastTurn = liveTurns.at(-1);
+    const interruptedReplay = replay && lastTurn?.requestId === replay.clientRequestId
+      && isTruncatedTurn(lastTurn.a) && lastTurn.a.safetyTrigger === undefined
+      ? lastTurn
+      : undefined;
+    // #6242: move this request's interrupted row into the pending slot during retry.
+    // A warning the technician already received stays visible until a complete
+    // replacement arrives, even if the retry never receives another warning frame.
+    const warnedReplay = interruptedReplay?.a.safetyDirective === undefined ? undefined : interruptedReplay.a;
+    const retryWarning = warnedReplay?.safetyDirective;
+    const retainRetryWarning = (turn: ChatTurn): ChatTurn =>
+      retryWarning !== undefined && turn.safetyDirective === undefined
+        ? { ...turn, safetyDirective: retryWarning }
+        : turn;
+    if (interruptedReplay) {
+      setLiveTurns((current) => current.at(-1) === interruptedReplay ? current.slice(0, -1) : current);
     }
     const ctl = new AbortController();
     abortRef.current = ctl;
@@ -412,7 +418,7 @@ export function NotebookScreen({
     setFailedSend(null);
     setBusy(true);
     setChatError(null);
-    setPending({ q: question, a: EMPTY_TURN });
+    setPending({ q: question, a: warnedReplay ?? EMPTY_TURN });
     try {
       const ask = (send: PendingSend) =>
         askNotebook(id, send.question, send.scope, {
@@ -423,7 +429,7 @@ export function NotebookScreen({
           machineEvidence: send.machineEvidence,
           visualEvidence: send.visualEvidence,
           signal: ctl.signal,
-          onUpdate: (partial) => setPending({ q: question, a: partial }),
+          onUpdate: (partial) => setPending({ q: question, a: retainRetryWarning(partial) }),
         });
       let a = await ask(body);
       // A grounded turn the selected sources could not answer, on an UNBOUND
@@ -452,7 +458,7 @@ export function NotebookScreen({
       }
       if (isTruncatedTurn(a)) {
         const interrupted: ChatTurn = interruptedTurn(a);
-        setLiveTurns((t) => [...t, { q: question, a: interrupted, requestId }]);
+        setLiveTurns((t) => [...t, { q: question, a: retainRetryWarning(interrupted), requestId }]);
         if (a.safetyTrigger === undefined) {
           setFailedSend(active);
           setChatError("The answer was interrupted — retry the same request.");
