@@ -82,4 +82,82 @@
   });
   updateSummary();
 
+  /* ---- cross-subdomain UTM passthrough (factorylm.com -> app.factorylm.com/signup & /demo) ---- */
+  var UTM_KEYS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term'];
+  var UTM_SAFE = /^[A-Za-z0-9._:/-]{1,64}$/;
+  var UTM_STORAGE_KEY = 'flm-utms-v1';
+  var HUB_HOSTS = { 'app.factorylm.com': true, 'app-staging.factorylm.com': true };
+
+  function sanitizeUtm(raw) {
+    if (typeof raw !== 'string') return '';
+    var trimmed = raw.trim();
+    return UTM_SAFE.test(trimmed) ? trimmed : '';
+  }
+
+  function readUtms() {
+    var found = {};
+    var hasUrlUtm = false;
+    try {
+      var params = new URLSearchParams(window.location.search || '');
+      UTM_KEYS.forEach(function (key) {
+        var val = sanitizeUtm(params.get(key));
+        if (val) { found[key] = val; hasUrlUtm = true; }
+      });
+    } catch (e) {}
+    if (hasUrlUtm) {
+      try { sessionStorage.setItem(UTM_STORAGE_KEY, JSON.stringify(found)); } catch (e) {}
+      return found;
+    }
+    try {
+      var cached = JSON.parse(sessionStorage.getItem(UTM_STORAGE_KEY) || '{}');
+      if (cached && typeof cached === 'object') {
+        UTM_KEYS.forEach(function (key) {
+          var val = sanitizeUtm(cached[key]);
+          if (val) found[key] = val;
+        });
+      }
+    } catch (e) {}
+    return found;
+  }
+
+  function isAttributionTarget(targetUrl) {
+    var host = (targetUrl.hostname || '').toLowerCase();
+    var path = targetUrl.pathname || '';
+    if (HUB_HOSTS[host] && (path.indexOf('/signup') === 0 || path.indexOf('/login') === 0)) {
+      return true;
+    }
+    if (targetUrl.origin === window.location.origin && (path === '/demo' || path === '/demo/')) {
+      return true;
+    }
+    return false;
+  }
+
+  function propagateUtms() {
+    var utms = readUtms();
+    var keys = Object.keys(utms);
+    if (!keys.length) return;
+    document.querySelectorAll('a[href]').forEach(function (link) {
+      var href = link.getAttribute('href');
+      if (!href || href.indexOf('mailto:') === 0 || href.indexOf('tel:') === 0 || href.indexOf('#') === 0) return;
+      var resolved;
+      try { resolved = new URL(href, window.location.origin); } catch (e) { return; }
+      if (!isAttributionTarget(resolved)) return;
+      var changed = false;
+      keys.forEach(function (key) {
+        if (!resolved.searchParams.has(key)) {
+          resolved.searchParams.set(key, utms[key]);
+          changed = true;
+        }
+      });
+      if (!changed) return;
+      if (href.indexOf('/') === 0 && resolved.origin === window.location.origin) {
+        link.setAttribute('href', resolved.pathname + resolved.search + resolved.hash);
+      } else {
+        link.setAttribute('href', resolved.toString());
+      }
+    });
+  }
+
+  propagateUtms();
+
 })();

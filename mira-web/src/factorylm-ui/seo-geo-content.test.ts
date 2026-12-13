@@ -559,6 +559,7 @@ describe("Phase 1 SEO entity unification & cross-linking", () => {
         expect.arrayContaining([
           "https://www.linkedin.com/company/factorylm",
           "https://github.com/Mikecranesync",
+          "https://www.youtube.com/@FactoryLM_AI",
         ]),
       );
     },

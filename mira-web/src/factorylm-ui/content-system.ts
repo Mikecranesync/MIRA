@@ -120,6 +120,7 @@ export const ORGANIZATION_SCHEMA = {
   sameAs: [
     "https://www.linkedin.com/company/factorylm",
     "https://github.com/Mikecranesync",
+    "https://www.youtube.com/@FactoryLM_AI",
   ],
 } as const;
 
@@ -479,7 +480,7 @@ ${faqItems}
 </div></div></section>
 </main>
 ${renderSharedFooter()}
-<script src="/factorylm-next-assets/site.js?v=2abeac5339a8" defer></script>
+<script src="/factorylm-next-assets/site.js?v=4127d3523fe7" defer></script>
 </body>
 </html>`;
 }
@@ -604,7 +605,7 @@ ${faqHtml}
 </div></section>
 </main>
 ${renderSharedFooter()}
-<script src="/factorylm-next-assets/site.js?v=2abeac5339a8" defer></script>
+<script src="/factorylm-next-assets/site.js?v=4127d3523fe7" defer></script>
 </body>
 </html>`;
 }
