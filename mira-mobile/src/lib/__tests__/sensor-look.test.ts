@@ -24,7 +24,7 @@ import {
   lastObservationTitle,
   lookErrorCopy,
   lookQuestion,
-  photoCapturedLabel,
+  photoTimingLabel,
   visualCardTitle,
   visualObservationEntries,
   LOOK_DEFAULT_QUESTION,
@@ -131,6 +131,15 @@ describe("lookAtPhoto request shape", () => {
     });
   });
 
+  it("leaves the observation timestamp unknown when the older response omits it", async () => {
+    uploadMultipart.mockResolvedValue({
+      status: 200,
+      data: { fileId: "f-park", observation: { text: "Panel indicator is lit." } },
+    });
+    const result = await lookAtPhoto("nb-1", new File(["x"], "a.jpg", { type: "image/jpeg" }), "k");
+    expect(result.observation).toMatchObject({ text: "Panel indicator is lit.", capturedAt: null });
+  });
+
   it("omits an empty question and never invents an observation", async () => {
     uploadMultipart.mockResolvedValue({ status: 200, data: { fileId: "f-2", observation: null } });
     const r = await lookAtPhoto("nb-1", new File(["x"], "a.png", { type: "image/png" }), "k");
@@ -199,8 +208,8 @@ describe("S5 D3: the persisted {kind:\"visual_observation\"} entry", () => {
   const citation = { citationId: "1", sourceTitle: "gs10.pdf", page: 12, docId: "d1" };
   const machine = { kind: "machine_evidence", assetId: "a", anchorAt: CAPTURED, pre: 60, post: 10, rowCount: 2, freshness: "stale" };
 
-  it("card title is exactly 'Visual observation · Photo captured · HH:MM:SS'", () => {
-    expect(visualCardTitle(CAPTURED)).toBe(`Visual observation · Photo captured · ${hhmmss(CAPTURED)}`);
+  it("uses the shared saved-photo timing label in chat evidence", () => {
+    expect(visualCardTitle(CAPTURED)).toBe(`Visual observation · ${photoTimingLabel(CAPTURED)}`);
   });
 
   it("is read by visualObservationEntries only; citations and machine readers skip it", () => {
@@ -300,19 +309,19 @@ describe("notebook photos mapping", () => {
 });
 
 describe("photo + restored-card copy", () => {
-  it("photoCapturedLabel names the capture clock, or says it is unknown", () => {
-    expect(photoCapturedLabel("2026-08-28T02:14:21")).toBe(
-      `Photo captured · ${hhmmss("2026-08-28T02:14:21")}`,
+  it("labels the server's save clock and keeps original capture time unknown", () => {
+    const saved = new Date(2026, 7, 28, 2, 14, 21);
+    expect(photoTimingLabel(saved)).toBe(
+      `Photo saved · ${saved.toLocaleDateString()} 02:14:21 · ${PHOTO_CAPTURE_UNKNOWN}`,
     );
-    // Never a placeholder clock: "--:--:--" would read as a real reading.
-    expect(photoCapturedLabel(null)).toBe(PHOTO_CAPTURE_UNKNOWN);
-    expect(photoCapturedLabel("")).toBe(PHOTO_CAPTURE_UNKNOWN);
-    expect(photoCapturedLabel("garbage")).toBe(PHOTO_CAPTURE_UNKNOWN);
+    expect(photoTimingLabel(null)).toBe(PHOTO_CAPTURE_UNKNOWN);
+    expect(photoTimingLabel("")).toBe(PHOTO_CAPTURE_UNKNOWN);
+    expect(photoTimingLabel("garbage")).toBe(PHOTO_CAPTURE_UNKNOWN);
   });
 
   it("a session-restored LOOK card is titled as the LAST observation, not a fresh one", () => {
     const at = "2026-08-28T02:14:21";
-    expect(lastObservationTitle(at)).toBe(`Last observation · ${hhmmss(at)}`);
+    expect(lastObservationTitle(at)).toBe(`Last observation · ${photoTimingLabel(at)}`);
     expect(lastObservationTitle(at)).not.toBe(visualCardTitle(at));
   });
 });

@@ -524,6 +524,8 @@ export interface NotebookServerTurn {
   /** 084 (#3387): the evidence-ladder basis the answer was SERVED under.
    *  Never inferred from "zero citations" — absent means no claim. */
   basis?: string | null;
+  /** Server-authoritative machine binding the turn was answered for (null = unbound or unconfirmed). */
+  equipmentEntityId?: string | null;
 }
 
 /** A photograph LINKED to this notebook (`workspace_file_links`, role
@@ -537,7 +539,7 @@ export interface NotebookPhoto {
   filename: string | null;
   mimeType: string | null;
   sizeBytes: number | null;
-  /** When the file was parked — the capture time we can honestly show. */
+  /** When the server first saved the file. */
   createdAt: string | null;
   /** When it was linked to THIS notebook (a re-used file can predate it). */
   linkedAt: string | null;
@@ -1039,7 +1041,8 @@ export async function recognizeComponentNameplate(
 export interface LookObservation {
   /** What the vision pass SAW — observations only, never a diagnosis. */
   text: string;
-  capturedAt: string;
+  /** The server's observation receipt time, when supplied. */
+  capturedAt: string | null;
   provenance: string; // "phone_photo"
 }
 
@@ -1106,7 +1109,7 @@ export async function lookAtPhoto(
       obs && typeof obs.text === "string" && obs.text.trim()
         ? {
             text: obs.text,
-            capturedAt: String(obs.capturedAt ?? new Date().toISOString()),
+            capturedAt: typeof obs.capturedAt === "string" ? obs.capturedAt : null,
             provenance: String(obs.provenance ?? "phone_photo"),
           }
         : null,
@@ -1403,7 +1406,8 @@ export async function askNotebook(
      * fallback, because silently downgrading a grounded question to general
      * reasoning is precisely the evidence-contract change 1.4 forbids.
      */
-    mode?: "general";
+    /** "general" = no-sources fallback; "studio" = isolated selected-source artifact generation (B13 F4). */
+    mode?: "general" | "studio";
     /** Recent thread for multi-turn memory (CONV-3) — server-sanitized. */
     history?: ChatHistoryTurn[];
     /** Stable across Retry; scopes server-side turn-write idempotency. */

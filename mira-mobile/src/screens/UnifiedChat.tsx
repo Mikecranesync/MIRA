@@ -54,6 +54,7 @@ import { confirmIdentityProposal } from "../api/identity-confirm";
 import { fetchManualSearchStatus, type ManualSearchRead, type ManualSearchReadStatus } from "../api/manual-search-status";
 import { canBeChatSource, enabledDocIds, getNotebookDetail, type NotebookServerTurn } from "../api/resources";
 import { threadMessages } from "../chat-adapter/turns-to-parts";
+import { photoTimingLabel } from "../lib/sensor";
 import type { ChatCitation, ChatTurn } from "../lib/sse";
 import { registerTransientLayer } from "../lib/transient-layer";
 import { createCapacitorAdapter } from "../unified/capacitor-adapter";
@@ -361,6 +362,7 @@ export interface UnifiedChatProps {
   readonly handlers: UnifiedChatHandlers;
   readonly meta: Omit<UnifiedNotebookMeta, "capturedAt">;
   readonly host?: UnifiedShellHost;
+  readonly headerActions?: ReactNode;
   readonly initialQuestion?: string | null;
   readonly onInitialQuestionSent?: () => void;
   readonly failedQuestion?: string | null;
@@ -444,6 +446,7 @@ function UnifiedChatForNotebook({
   handlers,
   meta,
   host,
+  headerActions,
   initialQuestion,
   onInitialQuestionSent,
   failedQuestion,
@@ -1146,6 +1149,7 @@ function UnifiedChatForNotebook({
     onSend,
     renderText,
     renderPhoto: fileId => <OriginalPhoto fileId={fileId} />,
+    photoTimingLabel,
     onCopy,
     ...(readAloud ? { onReadAloud } : {}),
     ...(meta.notebookId
@@ -1283,6 +1287,7 @@ function UnifiedChatForNotebook({
       onOpenItem={host?.onOpenItem}
       onSelectProject={host?.onSelectProject}
       navigationFooter={host?.navigationFooter}
+      headerActions={headerActions}
     />
   </div>;
 }

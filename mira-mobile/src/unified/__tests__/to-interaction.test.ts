@@ -119,6 +119,81 @@ describe("cited replies across a notebook reopen", () => {
   });
 });
 
+describe("photo grounding captions after reopening a conversation", () => {
+  const visual = { kind: "visual_observation", fileId: "photo-1", capturedAt: META.capturedAt, provenance: "phone_photo" } as const;
+  const attachedLabel = "Grounded in the attached photo — an unconfirmed reading.";
+  const question = "What is shown?";
+  const answer = "It appears to be a contactor.";
+  const saved = { id: "t1", question, answerText: answer, answerStatus: "answered", basis: "workspace_evidence" };
+
+  it.each([
+    { label: attachedLabel, observation: visual },
+    { label: "Grounded in a photo attached earlier in this conversation — an unconfirmed reading." },
+    { label: "Grounded in a photo kept on this machine — an unconfirmed reading." },
+  ])("keeps the live caption: $label", ({ label, observation }) => {
+    const [, live] = liveTurnMessages(question, {
+      answer, status: "answered", citations: [], evidenceBasis: "workspace_evidence",
+      evidenceLabel: label, visualEvidence: observation ? [observation] : [],
+    }, 0);
+    const [, reopened] = hydrateMessages([{
+      ...saved,
+      evidence: [...(observation ? [observation] : []), { kind: "photo_reading_basis", label }],
+    }]);
+    expect(toTurn(reopened, META).parts).toEqual(toTurn(live, META).parts);
+  });
+
+  it("retains the unconfirmed-photo caveat on an old row with matching basis and evidence", () => {
+    const [, reopened] = hydrateMessages([{ ...saved, evidence: [visual] }]);
+    const parts = toTurn(reopened, META).parts;
+    expect(parts).toContainEqual({
+      type: "evidence_basis",
+      basis: { kind: "workspace_evidence", label: "Grounded in a photo — an unconfirmed reading.", authorized: false },
+    });
+    expect(parts).toContainEqual(expect.objectContaining({
+      type: "visual_observation", observation: expect.objectContaining({ verified: false }),
+    }));
+  });
+
+  it.each(["oem_documentation", "machine_history", "live_machine_evidence", "general_reasoning"])(
+    "never replaces %s just because a photo is present", (basis) => {
+      const [, reopened] = hydrateMessages([{
+        ...saved, basis, evidence: [visual, { kind: "photo_reading_basis", label: attachedLabel }],
+      }]);
+      const parts = toTurn(reopened, META).parts;
+      expect(parts.find((part) => part.type === "evidence_basis"))
+        .toEqual(toInteractionPart({ type: "basis", basis, label: null }));
+    },
+  );
+
+  it("B13 F5: retains unconfirmed-reading caveat for legacy cited kept-photo and earlier-photo turns, never adding a badge to a hard stop", () => {
+    const [, earlierPhoto] = hydrateMessages([{ ...saved, evidence: [] }]);
+    expect(toTurn(earlierPhoto, META).parts.find((part) => part.type === "evidence_basis")).toEqual({
+      type: "evidence_basis",
+      basis: { kind: "workspace_evidence", label: "Grounded in a photo — an unconfirmed reading.", authorized: false },
+    });
+
+    const [, citedKeptPhoto] = hydrateMessages([{
+      ...saved,
+      evidence: [{ citationId: "1", docId: "doc-photo", sourceTitle: "Unconfirmed photo reading.txt", page: 1 }],
+    }]);
+    expect(toTurn(citedKeptPhoto, META).parts.find((part) => part.type === "evidence_basis")).toEqual({
+      type: "evidence_basis",
+      basis: { kind: "workspace_evidence", label: "Grounded in a photo — an unconfirmed reading.", authorized: false },
+    });
+
+    const [, stop] = hydrateMessages([{
+      ...saved, basis: null,
+      evidence: [visual, { kind: "photo_reading_basis", label: attachedLabel },
+        { kind: "safety_notice", trigger: "loto" }, { kind: "safety_stop", trigger: "loto" }],
+    }]);
+    const parts = toTurn(stop, META).parts;
+    expect(parts.some((part) => part.type === "evidence_basis")).toBe(false);
+    expect(parts).toContainEqual(expect.objectContaining({
+      type: "safety_notice", notice: expect.objectContaining({ severity: "stop" }),
+    }));
+  });
+});
+
 describe("toInteractionPart", () => {
   it("maps every mobile part to exactly one shared part, in order, preserving unknowns", () => {
     const mapped = PARTS.map(toInteractionPart);

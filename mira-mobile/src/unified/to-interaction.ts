@@ -98,8 +98,8 @@ const BASIS_BY_VALUE: Readonly<Record<string, EvidenceBasisKind>> = {
   general_reasoning: "general_reasoning",
 };
 
-/** The chip's caption when the server sent no label — a reloaded turn, whose
- *  persisted row carries the basis only. The same words as the /v3 web chip
+/** The chip's caption when the server sent no label or persisted provenance.
+ *  The same words as the /v3 web chip
  *  (mira-hub/src/factorylm-ui/to-interaction.ts) so both surfaces describe a
  *  saved answer alike. A documentation basis names no scope: the route sends
  *  `oem_documentation` for a shared-library answer too, and nothing on this
@@ -257,7 +257,7 @@ export function toInteractionPart(part: MessagePart): InteractionPart {
       // `authorized` is server-owned truth. The mobile BasisPart carries only the
       // basis string and a caption, so it is never asserted here — the kind is a
       // display grouping from keywords and must not be read as authorization.
-      // A reloaded turn has no server label; it gets a caption, never the key (#4025).
+      // With no server label, use the default caption, never the key (#4025).
       const kind = basisKind(part.basis);
       const label = part.label?.trim() ? part.label : BASIS_CAPTION[kind];
       return { type: "evidence_basis", basis: { kind, label, authorized: false } };
@@ -379,11 +379,39 @@ function settleIdentityProposal(part: InteractionPart, meta: UnifiedNotebookMeta
   return { ...part, priorOutcome: sameManufacturerModel(part, current) ? "confirmed" : "superseded" };
 }
 
+function photoReadingLabel(part: MessagePart): string | null {
+  if (part.type !== "unknown" || !part.raw || typeof part.raw !== "object") return null;
+  const raw = part.raw as Record<string, unknown>;
+  if (raw.kind !== "photo_reading_basis") return null;
+  const label = rawString(raw, "label");
+  return label?.trim() ? label : null;
+}
+
+/** The saved caption distinguishes this attachment, an earlier photo, and a
+ *  kept photo. A legacy row with workspace grounding and an uncited photo
+ *  can keep the unconfirmed-reading caveat without naming which photo. */
+function withPhotoReadingLabel(msg: AdapterMessage, parts: readonly MessagePart[]): readonly MessagePart[] {
+  let savedLabel: string | null = null;
+  const displayParts = parts.filter((part) => {
+    const label = photoReadingLabel(part);
+    if (label === null) return true;
+    savedLabel ??= label;
+    return false;
+  });
+  if (msg.lifecycle !== "completed" || msg.status !== "answered") return displayParts;
+  return displayParts.map((part) => {
+    if (part.type !== "basis" || basisKind(part.basis) !== "workspace_evidence" || part.label?.trim()) return part;
+    return { ...part, label: savedLabel ?? "Grounded in a photo — an unconfirmed reading." };
+  });
+}
+
 export function toTurn(msg: AdapterMessage, meta: UnifiedNotebookMeta): InteractionTurn {
   const disputed = msg.parts.some((part) => part.type === "identity_dispute");
   const hygiene = msg.lifecycle === "failed" && msg.parts.some(isHygieneMarker);
   // A cited warning leads the answer, alongside any existing safety notice.
-  const parts = (hygiene ? withHygieneReason(msg).map(toInteractionPart).map(hygieneErrorPart) : msg.parts.map(toInteractionPart))
+  const labeledParts = withPhotoReadingLabel(msg, hygiene ? withHygieneReason(msg) : msg.parts);
+  const mappedParts = labeledParts.map(toInteractionPart);
+  const parts = (hygiene ? mappedParts.map(hygieneErrorPart) : mappedParts)
     .map((part) => settleIdentityProposal(part, meta));
   const notices = parts.filter((part) => part.type === "safety_notice");
   const incident = notices.find((part) => part.notice.trigger === "incident_notice");

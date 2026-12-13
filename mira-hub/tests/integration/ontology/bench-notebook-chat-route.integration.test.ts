@@ -211,8 +211,13 @@ describe("pilot path, real chat route: a corrected reading replaces the old one 
     expect(saved.rows).toHaveLength(1);
     expect(saved.rows[0].answer_status).toBe("answered");
     expect(saved.rows[0].enabled_source_doc_ids).toEqual([NEW]);
-    expect(saved.rows[0].evidence).toHaveLength(1);
-    expect(saved.rows[0].evidence[0]).toMatchObject({ docId: NEW, originFileId: PHOTO });
+    const savedEvidence = saved.rows[0].evidence as Array<Record<string, unknown>>;
+    const savedCitations = savedEvidence.filter((e) => !("kind" in e));
+    expect(savedCitations).toHaveLength(1);
+    expect(savedCitations[0]).toMatchObject({ docId: NEW, originFileId: PHOTO });
+    expect(savedEvidence.filter((e) => "kind" in e)).toEqual([
+      expect.objectContaining({ kind: "photo_reading_basis" }),
+    ]);
     expect(JSON.stringify(saved.rows[0])).not.toContain(OLD);
     expect(JSON.stringify(saved.rows[0])).not.toContain("4.2 amps");
 

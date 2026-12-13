@@ -149,6 +149,44 @@ describe("validateFixInput", () => {
       expect(res.value.draftCorrections).toHaveLength(1);
     }
   });
+
+  it("validates optional expectedAssetEntityId for B13 F3 machine-binding checks", () => {
+    const withId = validateFixInput({
+      symptom: "Trip on startup",
+      fix: "Reset overload",
+      clientRequestId: RID,
+      sourceTurnId: TURN,
+      expectedAssetEntityId: "  asset-A  ",
+    });
+    expect(withId.ok).toBe(true);
+    if (withId.ok) expect(withId.value.expectedAssetEntityId).toBe("asset-A");
+
+    const withNull = validateFixInput({
+      symptom: "Trip on startup",
+      fix: "Reset overload",
+      clientRequestId: RID,
+      sourceTurnId: TURN,
+      expectedAssetEntityId: null,
+    });
+    expect(withNull.ok).toBe(true);
+    if (withNull.ok) expect(withNull.value.expectedAssetEntityId).toBeNull();
+
+    expect(validateFixInput({
+      symptom: "Trip on startup",
+      fix: "Reset overload",
+      clientRequestId: RID,
+      sourceTurnId: TURN,
+      expectedAssetEntityId: "   ",
+    })).toEqual({ ok: false, error: "invalid_expected_asset_entity_id" });
+
+    expect(validateFixInput({
+      symptom: "Trip on startup",
+      fix: "Reset overload",
+      clientRequestId: RID,
+      sourceTurnId: TURN,
+      expectedAssetEntityId: 42,
+    })).toEqual({ ok: false, error: "invalid_expected_asset_entity_id" });
+  });
 });
 
 describe("clientRequestId / isUuid", () => {

@@ -25,10 +25,12 @@ const sessionMock = vi.hoisted(() => ({
 vi.mock("@/lib/session", () => sessionMock);
 
 const domainMock = vi.hoisted(() => ({
+  claimNotebookTurnRequest: vi.fn(),
   validateChatSources: vi.fn(),
   recordTurn: vi.fn(async () => undefined),
   resolveBoundAsset: vi.fn(async () => ({ state: "unbound" })),
   getNotebook: vi.fn(async () => ({ id: "22222222-2222-4222-8222-222222222222", displayName: "Ride A", manufacturer: null, model: null })),
+  listTurns: vi.fn(async () => []),
   listSources: vi.fn(async () => [{ filename: "Unconfirmed photo reading 2026-10-23.txt", docId: "33333333-3333-4333-8333-333333333333" }]),
   originFileIdsByDoc: vi.fn(async () => new Map<string, string>()),
 }));
@@ -56,6 +58,7 @@ vi.mock("@/lib/inference/persist-usage", () => ({
 }));
 
 import { POST } from "@/app/api/equipment-notebooks/[id]/chat/route";
+import type { StoredNotebookTurn } from "@/lib/equipment-notebooks";
 
 const chatReq = (body: unknown) =>
   new NextRequest("http://test/api/equipment-notebooks/nb/chat", {
@@ -98,7 +101,7 @@ const photoChunk = (verified: boolean) => ({
 
 function lastTurn() {
   const calls = domainMock.recordTurn.mock.calls as unknown as unknown[][];
-  return calls[calls.length - 1]?.[2] as { basis: string | null; answerText?: string; answerStatus?: string };
+  return calls[calls.length - 1]?.[2] as Omit<StoredNotebookTurn, "id">;
 }
 
 const ENV = { ...process.env };
@@ -123,25 +126,131 @@ async function ask() {
   return parseFrames(await res.text());
 }
 
+async function replayBasisFrame(turn: Omit<StoredNotebookTurn, "id">) {
+  domainMock.claimNotebookTurnRequest.mockResolvedValueOnce({
+    status: "replay",
+    turn: { id: "saved-turn", ...turn },
+  });
+  const replay = await POST(chatReq({
+    message: turn.question, sourceDocIds: turn.enabledSourceDocIds, clientRequestId: PHOTO,
+  }), params);
+  return parseFrames(await replay.text()).find((f) => f.kind === "evidence" && "basis" in f);
+}
+
 describe("an answer resting only on a kept photo reading", () => {
-  it("is labelled an unconfirmed reading, live and persisted", async () => {
+  it("keeps the same unconfirmed reading caption on the saved row and replay", async () => {
     ragMock.retrieveNodeChunks.mockResolvedValue([photoChunk(false)] as never);
     const frames = await ask();
     expect(frames.find((f) => f.kind === "sources")).toMatchObject({
       citations: [expect.objectContaining({ docId: DOC_PHOTO, originFileId: PHOTO })],
     });
+    const label = "Grounded in a photo kept on this machine — an unconfirmed reading.";
     expect(frames.find((f) => f.kind === "evidence" && "basis" in f)).toMatchObject({
       basis: "workspace_evidence",
-      label: "Grounded in a photo kept on this machine — an unconfirmed reading.",
+      label,
     });
     await vi.waitFor(() => expect(domainMock.recordTurn).toHaveBeenCalled());
     expect(lastTurn().basis).toBe("workspace_evidence");
+    expect(lastTurn().evidence).toContainEqual({ kind: "photo_reading_basis", label });
+
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await replayBasisFrame(lastTurn()))
+      .toMatchObject({ basis: "workspace_evidence", label });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("control: a confirmed (verified) photo-derived source keeps the documentation label", async () => {
     ragMock.retrieveNodeChunks.mockResolvedValue([photoChunk(true)] as never);
     const frames = await ask();
     expect(frames.find((f) => f.kind === "evidence" && "basis" in f)).toMatchObject({ basis: "oem_documentation" });
+    expect(lastTurn().evidence).not.toContainEqual(expect.objectContaining({ kind: "photo_reading_basis" }));
+  });
+});
+
+describe("legacy evidence replay", () => {
+  const visual = { kind: "visual_observation", fileId: PHOTO, capturedAt: "2026-10-23T00:00:00.000Z", provenance: "phone_photo" };
+  const citedPhoto = {
+    citationId: "1",
+    docId: DOC_PHOTO,
+    sourceTitle: "Unconfirmed photo reading 2026-10-23.txt",
+    page: 1,
+    originFileId: PHOTO,
+  };
+
+  it.each([
+    { labelName: "legacy current photo", basis: "workspace_evidence", evidence: [visual], label: "Grounded in a photo — an unconfirmed reading." },
+    { labelName: "F5 legacy cited kept photo", basis: "workspace_evidence", evidence: [citedPhoto], label: "Grounded in a photo — an unconfirmed reading." },
+    { labelName: "F5 legacy earlier-photo follow-up (no current visual entry)", basis: "workspace_evidence", evidence: [], label: "Grounded in a photo — an unconfirmed reading." },
+    { labelName: "documentation control", basis: "oem_documentation", evidence: [visual], label: "Grounded in this notebook's sources." },
+  ])("restores $labelName -> $label from the saved basis and evidence", async ({ basis, evidence, label }) => {
+    expect(await replayBasisFrame({
+      question: "What is this?",
+      answerStatus: "answered",
+      answerText: "A contactor.",
+      enabledSourceDocIds: [],
+      evidence,
+      model: null,
+      basis,
+    })).toMatchObject({ basis, label });
+  });
+});
+
+describe("B13 F4: isolated Studio artifact generation mode", () => {
+  it("enforces selected sources, ignores earlier LOOK/thread history, and never persists a chat turn", async () => {
+    const manualDocId = "55555555-5555-4555-8555-555555555555";
+    domainMock.validateChatSources.mockResolvedValue({ ok: true, docIds: [manualDocId], nodeId: "n1" } as never);
+    domainMock.listSources.mockResolvedValue([{ filename: "GS10 Manual.pdf", docId: manualDocId }] as never);
+    domainMock.originFileIdsByDoc.mockResolvedValue(new Map());
+    domainMock.listTurns.mockResolvedValue([
+      {
+        id: "prior-turn-1",
+        question: "What fault is on the display?",
+        answerStatus: "answered",
+        answerText: "The photo shows PRIOR_LOOK_SENTINEL_7741.",
+        enabledSourceDocIds: [manualDocId],
+        evidence: [{ kind: "visual_observation", fileId: PHOTO, capturedAt: "2026-10-23T00:00:00.000Z", provenance: "phone_photo" }],
+        model: "groq",
+        basis: "workspace_evidence",
+      },
+    ] as never);
+    ragMock.retrieveNodeChunks.mockResolvedValue([
+      {
+        docId: manualDocId,
+        filename: "GS10 Manual.pdf",
+        title: "GS10 Manual.pdf",
+        page: 12,
+        content: "Input voltage: 230 V AC, rated current: 1.6 A.",
+        verified: true,
+      },
+    ] as never);
+    const fetchMock = vi.fn(async () => completingProvider("| Spec | Value |\n| --- | --- |\n| Input | 230 V AC [1] |"));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await POST(
+      chatReq({
+        message: "Build a Spec & parts table from the selected manuals.",
+        sourceDocIds: [manualDocId],
+        mode: "studio",
+        threadId: "thread-with-look",
+        history: [{ role: "user", content: "Prior LOOK question" }],
+        visualEvidence: { fileId: PHOTO },
+      }),
+      params,
+    );
+    expect(res.status).toBe(200);
+    const frames = parseFrames(await res.text());
+    expect(frames.find((f) => f.kind === "sources")).toMatchObject({
+      citations: [expect.objectContaining({ docId: manualDocId })],
+    });
+    expect(domainMock.listTurns).not.toHaveBeenCalled();
+    expect(domainMock.recordTurn).not.toHaveBeenCalled();
+    expect(filesMock.photoLinkedToTarget).not.toHaveBeenCalled();
+    const firstCall = fetchMock.mock.calls[0] as unknown[] | undefined;
+    const sentBody = JSON.parse(String((firstCall?.[1] as { body?: string } | undefined)?.body ?? "{}"));
+    const serializedMessages = JSON.stringify(sentBody.messages ?? []);
+    expect(serializedMessages).not.toContain("Prior LOOK question");
+    expect(serializedMessages).not.toContain("PRIOR_LOOK_SENTINEL_7741");
   });
 });
 
