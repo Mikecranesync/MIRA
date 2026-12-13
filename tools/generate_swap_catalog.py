@@ -368,6 +368,8 @@ def _clean_page_ref(raw: str | None) -> str:
     s = _WS_RE.sub(" ", (raw or "").strip()).replace("<", "").replace(">", "")
     if not s or s.lower() in {"none", "null", "n/a", "-"}:
         return ""
+    if re.fullmatch(r"(?:PDF\s+)?(?:p\.?\s*)?[A-Za-z]\d{2,}", s, re.IGNORECASE):
+        return ""
     m = re.fullmatch(r"(?:PDF\s+)?p\.?\s*(\d+)", s, re.IGNORECASE)
     if m and int(m.group(1)) > 1500:
         return ""

@@ -223,3 +223,11 @@ def test_public_fault_rows_require_exact_manual_corroboration(tmp_path):
         concept: (mapping["code"], mapping["pageRef"])
         for concept, mapping in pf700["mappings"].items()
     } == {"fault:undervoltage": ("4", "p.89"), "fault:overcurrent": ("36", "p.89")}
+
+
+def test_clean_page_ref_rejects_parameter_code_leaks():
+    assert gen._clean_page_ref("p.A003") == ""
+    assert gen._clean_page_ref("p. A003") == ""
+    assert gen._clean_page_ref("A003") == ""
+    assert gen._clean_page_ref("p. 89") == "p. 89"
+    assert gen._clean_page_ref("89") == "p. 89"

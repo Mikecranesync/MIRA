@@ -69,6 +69,7 @@ describe("Rosetta Stone Cross-Vendor Swap catalog & SEO gates (PR 5B-2)", () => 
         expect(mapping.code).not.toMatch(/^\d+\s+F\d+\s+F\d+$/);
         expect(mapping.pageRef).not.toContain("9902");
         expect(mapping.pageRef).not.toContain("2203");
+        expect(mapping.pageRef).not.toMatch(/^p\.?\s*[A-Z]\d{2,}/i);
         expect(mapping.pageRef).not.toBe("");
       }
     }
