@@ -11,7 +11,7 @@
 | Surface | Count |
 |---|---|
 | Pages | **71** (12 dynamic) |
-| API routes | **218** (90 dynamic) |
+| API routes | **219** (90 dynamic) |
 
 ## Pages (71)
 
@@ -89,7 +89,7 @@
 | `/workorders/[id]` | dynamic | `(hub)/workorders/[id]/page.tsx` |
 | `/workorders/new` | static | `(hub)/workorders/new/page.tsx` |
 
-## API routes (218)
+## API routes (219)
 
 | Route | Kind | Source |
 |---|---|---|
@@ -263,6 +263,7 @@
 | `/api/namespace/path` | static | `api/namespace/path/route.ts` |
 | `/api/namespace/tree` | static | `api/namespace/tree/route.ts` |
 | `/api/observability/coverage` | static | `api/observability/coverage/route.ts` |
+| `/api/partner-keys` | static | `api/partner-keys/route.ts` |
 | `/api/picker/dropbox/key` | static | `api/picker/dropbox/key/route.ts` |
 | `/api/picker/google/token` | static | `api/picker/google/token/route.ts` |
 | `/api/pm-schedules` | static | `api/pm-schedules/route.ts` |
