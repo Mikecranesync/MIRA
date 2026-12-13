@@ -11,6 +11,7 @@ import {
   CONTENT_LAST_UPDATED,
   EQUIPMENT_ALIAS_REDIRECTS,
   EQUIPMENT_CATALOG_CARDS,
+  PACK_EQUIPMENT_GUIDES,
   PUBLISHED_EQUIPMENT_GUIDES,
   EQUIPMENT_GUIDE_BY_PATH,
   KNOWLEDGE_HUB_FAQS,
@@ -330,10 +331,16 @@ export function createFactorylmMarketingRouter() {
     let body: string | typeof bytes = bytes;
     if (file === "llms.txt" || file === "llms-full.txt") {
       const topics = FAULT_GUIDES.map((guide) => `- [${guide.h1}](${SITE_ORIGIN}${guide.path}): ${guide.lede}`);
-      body = `${bytes.toString("utf8").trimEnd()}\n\n## Fault troubleshooting by code\n\n${topics.join("\n")}\n`;
+      const packLinks = PACK_EQUIPMENT_GUIDES.map((guide) => `- [${guide.h1}](${SITE_ORIGIN}${guide.path}): ${guide.lede}`);
+      body = `${bytes.toString("utf8").trimEnd()}\n\n## Fault troubleshooting by code\n\n${topics.join("\n")}\n\n## OEM equipment fault & reference guides (${PACK_EQUIPMENT_GUIDES.length} models)\n\n${packLinks.join("\n")}\n`;
     } else if (file === "sitemap-site.xml") {
-      body = rewriteLegacySitemap(bytes.toString("utf8"), FAULT_GUIDES.map((g) => g.path), SITE_ORIGIN,
-        Object.fromEntries(FAULT_GUIDES.map((g) => [g.path, g.updated])));
+      const dynamicGuideRoutes = [...FAULT_GUIDES, ...PACK_EQUIPMENT_GUIDES];
+      body = rewriteLegacySitemap(
+        bytes.toString("utf8"),
+        dynamicGuideRoutes.map((g) => g.path),
+        SITE_ORIGIN,
+        Object.fromEntries(dynamicGuideRoutes.map((g) => [g.path, g.updated])),
+      );
     } else if (html) {
       const source = bytes.toString("utf8");
       body = instrumentMarketingHtml(url.pathname === "/" ? withProofVideoSlots(source) : source)

@@ -13,6 +13,8 @@ import {
   EQUIPMENT_CATALOG_CARDS,
   EQUIPMENT_GUIDES,
   KNOWLEDGE_PILLARS,
+  loadPackEquipmentGuides,
+  PACK_EQUIPMENT_GUIDES,
   PUBLISHED_EQUIPMENT_GUIDES,
 } from "./equipment-guides-data";
 import { createFactorylmMarketingRouter } from "./marketing-next";
@@ -103,13 +105,41 @@ function extractJsonLdGraph(html: string): Record<string, unknown>[] {
 }
 
 describe("source-grounded content publishing system", () => {
+  test("a missing or invalid generated catalog leaves built-in guides available", () => {
+    expect(loadPackEquipmentGuides(() => { throw new Error("catalog unavailable"); })).toEqual([]);
+    expect(loadPackEquipmentGuides(() => "{")).toEqual([]);
+    expect(loadPackEquipmentGuides(() => "{}")).toEqual([]);
+    expect(loadPackEquipmentGuides(() => "[null]")).toEqual([]);
+    expect(loadPackEquipmentGuides(() => JSON.stringify([{ ...PACK_EQUIPMENT_GUIDES[0], aliases: null }]))).toEqual([]);
+    expect(loadPackEquipmentGuides(() => JSON.stringify([{ ...PACK_EQUIPMENT_GUIDES[0], relatedLinks: null }]))).toEqual([]);
+    expect(EQUIPMENT_GUIDES.length).toBeGreaterThan(0);
+  });
+
+  test("rejects malformed nested renderer fields before serving a generated guide", () => {
+    const guide = PACK_EQUIPMENT_GUIDES[0];
+    const fault = guide.faults[0];
+    for (const malformed of [
+      { ...guide, faults: [{ ...fault, summary: 7 }] },
+      { ...guide, faults: [{ ...fault, oemChecks: ["check", false] }] },
+      { ...guide, clearing: { ...guide.clearing, steps: [false] } },
+      { ...guide, source: { ...guide.source, scopeNote: 7 } },
+      { ...guide, relatedLinks: [{ ...guide.relatedLinks[0], title: null }] },
+    ]) {
+      expect(loadPackEquipmentGuides(() => JSON.stringify([malformed]))).toEqual([]);
+    }
+  });
+
   test("validates every published OEM equipment guide with zero schema or citation errors", () => {
     expect(EQUIPMENT_GUIDES.length).toBe(4);
-    expect(EQUIPMENT_CATALOG_CARDS.length).toBe(15);
+    expect(PACK_EQUIPMENT_GUIDES).toHaveLength(30);
+    expect(EQUIPMENT_CATALOG_CARDS.length).toBe(15 + PACK_EQUIPMENT_GUIDES.length);
     expect(KNOWLEDGE_PILLARS.length).toBe(7);
 
-    expect(new Set(EQUIPMENT_CATALOG_CARDS.map(({ path }) => path)).size).toBe(15);
-    expect(PUBLISHED_EQUIPMENT_GUIDES).toHaveLength(14); // PowerFlex 525 overview is a static route.
+    expect(new Set(EQUIPMENT_CATALOG_CARDS.map(({ path }) => path)).size).toBe(
+      EQUIPMENT_CATALOG_CARDS.length,
+    );
+    expect(PUBLISHED_EQUIPMENT_GUIDES).toHaveLength(14 + PACK_EQUIPMENT_GUIDES.length); // PowerFlex 525 overview is a static route.
+    expect(new Set(PUBLISHED_EQUIPMENT_GUIDES.map(({ path }) => path)).size).toBe(PUBLISHED_EQUIPMENT_GUIDES.length);
     for (const guide of PUBLISHED_EQUIPMENT_GUIDES) {
       expect(validateEquipmentGuide(guide)).toEqual([]);
       expect(guide.title.length).toBeLessThanOrEqual(60);
@@ -117,6 +147,54 @@ describe("source-grounded content publishing system", () => {
       expect(guide.metaDescription.length).toBeLessThanOrEqual(160);
       if (guide.kind !== "fault") expect(guide.faults.length).toBeGreaterThanOrEqual(20);
       expect(guide.faqs.length).toBeGreaterThanOrEqual(3);
+    }
+    for (const guide of PACK_EQUIPMENT_GUIDES) {
+      expect(guide.source.scopeNote).toContain("not affiliated with or endorsed by");
+      expect(guide.source.publishedDate).not.toBe("2026");
+      expect(guide.h1).not.toMatch(/^(ABB|Omron|WAGO|Yaskawa)\s+\1\b/i);
+      expect(guide.source.pages).not.toContain("2203");
+      for (const entry of guide.faults) {
+        expect("verbatim_excerpt" in entry).toBe(false);
+        expect("excerpt" in entry).toBe(false);
+        expect(entry.code).not.toMatch(/^\d+\s+F\d+\s+F\d+$/);
+        expect(entry.pageRef).not.toContain("9902");
+        expect(entry.pageRef).not.toContain("2203");
+      }
+    }
+  });
+
+  test("exposes pack-generated guides via live routes, /llms.txt, /llms-full.txt, and /sitemap-site.xml", async () => {
+    const app = new Hono();
+    app.route("/", createFactorylmMarketingRouter());
+    const prevFree = process.env.MIRA_FREE_TECHNICIANS;
+    const prevNext = process.env.FACTORYLM_MARKETING_NEXT;
+    const prevHub = process.env.MIRA_HUB_ORIGIN;
+    process.env.MIRA_FREE_TECHNICIANS = "true";
+    process.env.FACTORYLM_MARKETING_NEXT = "true";
+    process.env.MIRA_HUB_ORIGIN = "https://app.factorylm.com";
+    try {
+      for (const path of ["/durapulse-gs4-fault-codes", "/abb-acs150-fault-codes", "/magnetek-impulse-g-mini-fault-codes"]) {
+        const res = await app.request(`https://factorylm.com${path}`);
+        expect(res.status).toBe(200);
+        const html = await res.text();
+        expect(html).toContain(`<link rel="canonical" href="https://factorylm.com${path}">`);
+        expect(html).not.toContain("ABB ABB ");
+        const head = await app.request(`https://factorylm.com${path}`, { method: "HEAD" });
+        expect(head.status).toBe(200);
+        expect(head.headers.get("content-length")).toBe(String(Buffer.byteLength(html)));
+      }
+      for (const idxPath of ["/llms.txt", "/llms-full.txt", "/sitemap-site.xml"]) {
+        const text = await (await app.request(`https://factorylm.com${idxPath}`)).text();
+        expect(text).toContain("https://factorylm.com/durapulse-gs4-fault-codes");
+        expect(text).toContain("https://factorylm.com/abb-acs150-fault-codes");
+      }
+    } finally {
+      if (prevFree === undefined) delete process.env.MIRA_FREE_TECHNICIANS;
+      else process.env.MIRA_FREE_TECHNICIANS = prevFree;
+      if (prevNext === undefined) delete process.env.FACTORYLM_MARKETING_NEXT;
+      else process.env.FACTORYLM_MARKETING_NEXT = prevNext;
+      if (prevHub === undefined) delete process.env.MIRA_HUB_ORIGIN;
+      else process.env.MIRA_HUB_ORIGIN = prevHub;
     }
   });
 
