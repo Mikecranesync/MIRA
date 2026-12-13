@@ -5,15 +5,15 @@
  *   STRIPE_SECRET_KEY                — Stripe API secret
  *   STRIPE_WEBHOOK_SECRET            — Webhook endpoint signing secret (whsec_...)
  *   STRIPE_PRICE_ID                  — Price ID for legacy $97/mo beta subscription (CMMS/Hub)
- *   STRIPE_PRICE_SOLO_MONTHLY        — Price ID for new Solo Tech checkout
- *   STRIPE_PRICE_PLANT_MONTHLY       — Price ID for new Plant Team checkout
- *   STRIPE_DRIVE_COMMANDER_PRICE_ID  — Price ID for Drive Commander Pro ($197/yr annual,
+ *   STRIPE_PRICE_SOLO_MONTHLY        — Price ID for Solo Tech ($29/mo) checkout
+ *   STRIPE_PRICE_PLANT_MONTHLY       — Price ID for Plant Team ($499/mo) checkout
+ *   STRIPE_PRICE_API_MONTHLY         — Price ID for Fault & Parts API ($499/mo key-only)
+ *   STRIPE_PRICE_PILOT_ONETIME       — Price ID for 30-Day Plant Pilot ($2,500 one-time)
+ *   STRIPE_DRIVE_COMMANDER_PRICE_ID  — Price ID for Drive Commander Pro ($29/mo,
  *                                      Doppler key factorylm/prd:STRIPE_DRIVE_COMMANDER_PRICE_ID)
  *
- * Drive Commander Pro pricing: $197/yr annual is the lead SKU (locked by Mike 2026-09-05).
- * The Stripe price must be configured as a recurring/annual interval in the Stripe dashboard
- * before setting the env var. Leave STRIPE_DRIVE_COMMANDER_PRICE_ID unset in dev to exercise
- * the graceful fallback to /pricing?product=drive-commander-pro.
+ * Leave STRIPE_DRIVE_COMMANDER_PRICE_ID unset in dev to exercise the graceful
+ * fallback to /pricing?product=drive-commander-pro.
  */
 
 import Stripe from "stripe";
@@ -205,6 +205,23 @@ export async function verifyDCProSession(
     console.error("[verifyDCProSession] Stripe lookup failed:", err);
     return null;
   }
+}
+
+/**
+ * Fetch the Stripe price IDs purchased in a Checkout Session.
+ * Used by `checkout.session.completed` webhook routing when line items are not
+ * expanded on the event payload.
+ */
+export async function listCheckoutSessionPriceIds(
+  sessionId: string,
+): Promise<string[]> {
+  const stripe = getStripe();
+  const items = await stripe.checkout.sessions.listLineItems(sessionId, {
+    limit: 10,
+  });
+  return items.data
+    .map((item) => item.price?.id ?? "")
+    .filter((id): id is string => Boolean(id));
 }
 
 /**

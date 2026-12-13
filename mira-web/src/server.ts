@@ -98,7 +98,7 @@ import {
 import { seedDemoData } from "./seed/demo-data.js";
 import { seedAssetFromNameplate } from "./seed/knowledge-seed.js";
 import { importCSV } from "./lib/csv-import.js";
-import { sendBetaWelcomeEmail, sendActivatedEmail } from "./lib/mailer.js";
+import { sendBetaWelcomeEmail, sendActivatedEmail, sendRawEmail } from "./lib/mailer.js";
 import { startDripScheduler } from "./lib/drip.js";
 import { recordAuditEvent, requestMetadata } from "./lib/audit.js";
 import {
@@ -113,6 +113,7 @@ import {
   createDriveCommanderCheckoutSession,
   createPortalSession,
   constructWebhookEvent,
+  listCheckoutSessionPriceIds,
   verifyDCProSession,
 } from "./lib/stripe.js";
 import {
@@ -125,6 +126,7 @@ import {
   billingSignalFromEvent,
   defaultBillingDeps,
 } from "./capabilities/billing-status.js";
+import { handleSpecialProductCheckout } from "./capabilities/stripe-product-routing.js";
 import { ensureDCProTenant } from "./lib/dc-pro-activation.js";
 import {
   activateHubUserByEmail,
@@ -1369,7 +1371,7 @@ app.post("/api/stripe/webhook", async (c) => {
     case "checkout.session.completed": {
       const session = event.data.object;
 
-      // Drive Commander Pro (individual $197/yr annual, lead SKU locked 2026-09-05) — record the purchase and STOP.
+      // Drive Commander Pro (individual $29/mo) — record the purchase and STOP.
       // This is NOT a CMMS team tenant: no tier activation, no Atlas, no Hub
       // provisioning. Entitlement delivery is tracked separately.
       if (session.metadata?.product === "drive-commander-pro") {
@@ -1394,6 +1396,18 @@ app.post("/api/stripe/webhook", async (c) => {
             properties: { subscription_id: dcSubscription },
           });
         }
+        break;
+      }
+
+      // Product-aware routing for non-Hub SKUs ($499/mo Fault & Parts API key-only,
+      // $2,500 30-Day Plant Pilot) — stops before Hub activation/provisioning.
+      const specialProduct = await handleSpecialProductCheckout(session, {
+        fetchLineItemPriceIds: listCheckoutSessionPriceIds,
+        sendRawEmail,
+        recordAuditEvent,
+      });
+      if (specialProduct.handled) {
+        console.log("[stripe-webhook] Special product handled:", specialProduct);
         break;
       }
 
