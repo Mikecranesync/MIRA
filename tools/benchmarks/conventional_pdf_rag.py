@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import sqlite3
 import sys
@@ -26,9 +27,12 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 
-from pypdf import PdfReader
-
-DEFAULT_MANUALS_ROOT = Path("/Users/charlienode/factorylm/tools/colab/public_manuals")
+DEFAULT_MANUALS_ROOT = Path(
+    os.environ.get(
+        "FACTORYLM_MANUALS_ROOT",
+        str(Path.home() / "factorylm" / "tools" / "colab" / "public_manuals"),
+    )
+)
 DEFAULT_CHUNK_CHARS = 1000
 DEFAULT_OVERLAP_CHARS = 200
 
@@ -81,6 +85,8 @@ def _extract_pdf_chunks(
     chunk_chars: int,
     overlap_chars: int,
 ) -> dict[str, Any]:
+    from pypdf import PdfReader
+
     path = Path(pdf_path_str)
     sha = hashlib.sha256(path.read_bytes()).hexdigest()
     reader = PdfReader(str(path))

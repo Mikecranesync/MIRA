@@ -354,5 +354,5 @@ packages/node_modules
 wiki/orchestrator/kg/graph.json
 
 # Private sealed benchmark evaluation datasets (never commit to git history)
-tools/benchmarks/unseen_30_*
-tools/benchmarks/holdout_100_*
+**/unseen_30_*
+**/holdout_100_*
