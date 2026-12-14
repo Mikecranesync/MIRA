@@ -519,3 +519,33 @@ def test_smc_catalogs_reach_the_shared_corpus():
     ):
         allowed, is_private, reason = enforce_visibility(url, False)
         assert allowed and not is_private, (url, reason)
+
+
+def test_quarantined_tier4_and_demag_origins_are_blocked_from_shared_corpus(policy):
+    """Gate 0A PR 0: quarantined origins stay blocked in provenance_policy and absent from feeders."""
+    quarantined_urls = (
+        "https://forums.ni.com/attachments/ni/170/107329/1/CM5003%20Vibration%20Guide1.pdf",
+        "https://www.demagcranes.com/sites/default/files/media/documents/21115144_100331_2.pdf",
+        "https://www.iaeng.org/publication/IMECS2009/IMECS2009_pp1558-1563.pdf",
+        "https://www.nema.org/docs/default-source/standards-document-library/mg-1-part-31-watermark.pdf",
+        "https://www.stle.org/images/pdf/STLE_ORG/BOK/LS/Grease/Lubricant%20Application_Grease%20Volumes%20and%20Frequencies_tlt%20article_April09.pdf",
+    )
+    for url in quarantined_urls:
+        cls, _ = provenance.classify_origin(url, policy=policy)
+        assert cls == "blocked", f"{url} classified {cls!r}, expected 'blocked'"
+        allowed, _ = provenance.shared_corpus_allowed(url, policy=policy)
+        assert allowed is False, f"{url} must not be allowed into shared corpus"
+        vis_allowed, _, _ = provenance.enforce_visibility(url, False)
+        assert vis_allowed is False, f"{url} must be refused at write boundary"
+
+    configured = origins_mod.discover_feeder_origins()
+    for host in (
+        "forums.ni.com",
+        "www.demagcranes.com",
+        "www.iaeng.org",
+        "www.nema.org",
+        "www.stle.org",
+    ):
+        assert host not in configured, (
+            f"quarantined host {host} still present in feeder {configured[host]}"
+        )

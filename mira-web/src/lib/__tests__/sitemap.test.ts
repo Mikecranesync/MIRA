@@ -52,4 +52,8 @@ describe("buildSitemapXml()", () => {
       new RegExp(`<loc>${BASE}/blog/edited-post</loc>\\s*<lastmod>2026-05-01</lastmod>`),
     );
   });
+
+  it("omits retired /drive-commander/* verbatim prose URLs", () => {
+    expect(xml).not.toContain("/drive-commander");
+  });
 });

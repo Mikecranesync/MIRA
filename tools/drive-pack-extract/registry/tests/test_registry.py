@@ -100,6 +100,26 @@ def test_shipped_registry_has_no_duplicates():
     assert registry.detect_duplicate_identities(reg["manuals"]) == set()
 
 
+def test_demag_other_is_quarantined_and_revoked_with_preserved_approval_lineage():
+    reg = registry.load_registry()
+    demag = registry.find_entry(reg, "oem_catalog_demag_other")
+    assert demag is not None
+    assert demag["pack_trust_status"] == "quarantined"
+    approval = demag["approval"]
+    assert approval["approved_by"] == "mike@factorylm.com"
+    assert approval["approved_at"]
+    assert approval["revoked_at"].endswith("+00:00")
+    assert approval["revoked_at"] > approval["approved_at"]
+    assert approval["revoked_by"]
+    assert "no specific model recorded" in approval["revocation_reason"]
+
+
+def test_shipped_registry_uses_neutral_manufacturer_publication_titles():
+    reg = registry.load_registry()
+    for entry in reg["manuals"]:
+        assert "Official OEM Manual" not in entry["manual_title"], entry["manual_id"]
+
+
 def test_duplicate_ids_fail_load(tmp_path):
     dup = {
         "schema_version": 1,

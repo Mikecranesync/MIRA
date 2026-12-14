@@ -37,8 +37,16 @@ NEEDS_INITIAL_CANDIDATE = "needs_initial_candidate"  # registered but never hash
 ALL_STATES = (NEW_MANUAL, UNCHANGED, CHANGED_BY_HASH, NEEDS_INITIAL_CANDIDATE)
 
 # Trust statuses a pack may carry (Phase 6 vocabulary). The automated grader
-# never emits ``trusted``/``superseded`` — those are human-recorded here.
-TRUST_STATUSES = ("candidate", "internal_only", "beta", "trusted", "rejected", "superseded")
+# never emits ``trusted``/``superseded``/``quarantined`` — those are human-recorded here.
+TRUST_STATUSES = (
+    "candidate",
+    "internal_only",
+    "beta",
+    "trusted",
+    "rejected",
+    "superseded",
+    "quarantined",
+)
 
 # Every source-classification tag the registry may use (Phase 3 vocabulary).
 SOURCE_CLASSIFICATIONS = (

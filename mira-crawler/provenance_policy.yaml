@@ -106,11 +106,10 @@ origins:
     reason: "trade press / vendor content marketing, ingested as rss_article. Public and fetchable, but NOT equipment documentation — it must not become citable shared-corpus truth. Ingested tenant-scoped so it stays searchable without grounding a cited answer."
     feeders: [rss.RSS_FEEDS]
   "forums.ni.com":
-    classification: curated
-    visibility: shared
-    confirmed_by: "sources.yaml"
-    reason: "present in sources.yaml — the pre-existing human curation gate"
-    feeders: [foundational.DIRECT_TARGETS]
+    classification: blocked
+    visibility: none
+    confirmed_by: "Gate 0A PR 0 (2026-12-13) — quarantined per docs/zta/2026-12-13-oem-clean-room-redistribution-policy.md"
+    reason: "Quarantined third-party forum re-host (SKF CM5003 attachment on forums.ni.com), not an official manufacturer origin; blocked per 2026-12-13 clean-room & redistribution policy."
   "ibiblio.org":
     classification: curated
     visibility: shared
@@ -184,10 +183,10 @@ origins:
     reason: "publicly-published OEM documentation portal, configured in a crawler manifest but never added to sources.yaml"
     feeders: [discover.MANUFACTURER_TARGETS, sitemaps.SITEMAP_URLS]
   "www.demagcranes.com":
-    classification: curated
-    visibility: shared
-    confirmed_by: "sources.yaml"
-    reason: "present in sources.yaml — the pre-existing human curation gate"
+    classification: blocked
+    visibility: none
+    confirmed_by: "Gate 0A PR 0 (2026-12-13) — quarantined per docs/zta/2026-12-13-oem-clean-room-redistribution-policy.md"
+    reason: "Quarantined unknown crane/hoist model (DEMAG_OTHER, no specific model recorded); blocked pending verified exact model manual and PE safety sign-off."
   "www.efficientplantmag.com":
     classification: private
     visibility: tenant
@@ -229,10 +228,10 @@ origins:
     reason: "YouTube Data API endpoint, never ingested"
     feeders: [youtube_intent._YT_BASE]
   "www.iaeng.org":
-    classification: curated
-    visibility: shared
-    confirmed_by: "sources.yaml"
-    reason: "present in sources.yaml — the pre-existing human curation gate"
+    classification: blocked
+    visibility: none
+    confirmed_by: "Gate 0A PR 0 (2026-12-13) — quarantined per docs/zta/2026-12-13-oem-clean-room-redistribution-policy.md"
+    reason: "Quarantined Tier-4 copyrighted conference paper (IMECS 2009); lacks open redistribution license per 2026-12-13 clean-room & redistribution policy."
   "www.interroll.com":
     classification: curated
     visibility: shared
@@ -262,10 +261,10 @@ origins:
     reason: "third-party manual aggregator, not the OEM; provenance is not the publisher — cannot be attributed to a publisher, so it must not enter the shared corpus"
     feeders: [manualslib_scraper._BASE_URL]
   "www.nema.org":
-    classification: curated
-    visibility: shared
-    confirmed_by: "sources.yaml"
-    reason: "present in sources.yaml — the pre-existing human curation gate"
+    classification: blocked
+    visibility: none
+    confirmed_by: "Gate 0A PR 0 (2026-12-13) — quarantined per docs/zta/2026-12-13-oem-clean-room-redistribution-policy.md"
+    reason: "Quarantined Tier-4 watermarked proprietary industry standard (NEMA MG-1 Part 31); requires paid standards license per 2026-12-13 clean-room & redistribution policy."
   "www.osha.gov":
     classification: curated
     visibility: shared
@@ -320,10 +319,10 @@ origins:
     confirmed_by: "sources.yaml"
     reason: "present in sources.yaml — the pre-existing human curation gate (SMC double check block catalog, #4113)"
   "www.stle.org":
-    classification: curated
-    visibility: shared
-    confirmed_by: "sources.yaml"
-    reason: "present in sources.yaml — the pre-existing human curation gate"
+    classification: blocked
+    visibility: none
+    confirmed_by: "Gate 0A PR 0 (2026-12-13) — quarantined per docs/zta/2026-12-13-oem-clean-room-redistribution-policy.md"
+    reason: "Quarantined Tier-4 copyrighted trade magazine article (STLE TLT April 2009); blocked per 2026-12-13 clean-room & redistribution policy."
   "www.wago.com":
     classification: curated
     visibility: shared

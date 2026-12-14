@@ -1,3 +1,6 @@
+> [!WARNING]
+> **SUPERSEDED (2026-12-13):** This historical governance record and its prior external training/redistribution grant are formally **revoked and superseded** by [`docs/zta/2026-12-13-oem-clean-room-redistribution-policy.md`](./2026-12-13-oem-clean-room-redistribution-policy.md). Do not rely on this record to authorize model training, redistribution of OEM-authored prose, or public publication of verbatim OEM manual text. Retained in place strictly for audit-trail integrity.
+
 # Drive Commander — OEM Training-Rights Governance Record
 
 Build: `technician-dataset-v0`
